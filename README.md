@@ -51,7 +51,8 @@ yarn test:scripts                                  # 릴리스 스크립트
 2. `brand.json` 을 자기 제품 값으로 바꾼다 — 이름·`slug`·`identifier`·키체인 서비스·릴리스 저장소 둘, 새 MSI 업그레이드 코드(UUID),
    새로 만든 업데이터 키 쌍의 공개키. 템플릿 값을 하나라도 남기면 빌드가 그 키 이름을 대며 멈춘다.
 3. `yarn gen:tauri-conf` 로 `app/src-tauri/tauri.conf.json` 을 다시 만든다.
-4. `yarn check:brand` 로 템플릿의 이름이 남은 곳을 본다(아직 전환 중이라 코어에 남은 것이 있다).
+4. `yarn check:brand` 로 템플릿의 이름이 남은 곳을 본다. 템플릿이 일부러 남긴 이름(프로토콜 라벨 등)은 이유와 함께
+   `app/scripts/brand-accepted.tsv` 에 있고, 그 밖의 것이 하나라도 나오면 실패한다.
 5. 제품 코드는 코어 밖 — `server/`(도메인·REST·에이전트 도구), `web/`, 앱 자체 화면 — 에 넣는다. 확장점은 설명서 §6.
 
 ## 문서
