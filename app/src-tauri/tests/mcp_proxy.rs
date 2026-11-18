@@ -60,7 +60,7 @@ fn fixture(session: &str) -> Fixture {
     ctx.set_tool_host(BUNDLED_ORIGIN, Some(host.clone() as Arc<dyn ToolHost>));
     let shared: SharedRuntime = ctx.clone();
     let gate = Arc::new(ToolGate::new(shared.clone(), Arc::new(Elevations::new())));
-    let url = mcp_proxy::register(&shared, BUNDLED_ORIGIN, session, Arc::clone(&gate)).expect("register");
+    let url = mcp_proxy::register(&shared, BUNDLED_ORIGIN, session, "ari-00000001", Arc::clone(&gate)).expect("register");
     Fixture { table: PermissionTable::new(shared), ctx, gate, host, url }
 }
 
@@ -208,7 +208,7 @@ async fn a_request_that_goes_away_closes_its_prompt() {
 async fn a_session_without_a_conversation_gets_no_tools() {
     let f = fixture("session-joined");
     let ctx: SharedRuntime = f.ctx.clone();
-    let stray = mcp_proxy::register(&ctx, BUNDLED_ORIGIN, "session-of-nobody", Arc::clone(&f.gate)).expect("register");
+    let stray = mcp_proxy::register(&ctx, BUNDLED_ORIGIN, "session-of-nobody", "ari-00000002", Arc::clone(&f.gate)).expect("register");
     let tools = json_of(post(&stray, rpc("tools/list", json!({}))).await).await;
     assert_eq!(tools["result"]["tools"], json!([]), "{tools}");
     let call = json_of(post(&stray, rpc("tools/call", json!({ "name": "list_notes", "arguments": {} }))).await).await;
@@ -224,7 +224,7 @@ async fn a_resumed_session_gets_a_fresh_capability_and_the_old_one_dies() {
     let f = fixture("session-r");
     let ctx: SharedRuntime = f.ctx.clone();
     let first = f.url.clone();
-    let second = mcp_proxy::register(&ctx, BUNDLED_ORIGIN, "session-r", Arc::clone(&f.gate)).expect("register");
+    let second = mcp_proxy::register(&ctx, BUNDLED_ORIGIN, "session-r", "ari-00000003", Arc::clone(&f.gate)).expect("register");
     assert_ne!(first, second);
     let list = || rpc("tools/list", json!({}));
     assert_eq!(post(&first, list()).await.status(), 404);

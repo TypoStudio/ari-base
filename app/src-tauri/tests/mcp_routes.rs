@@ -166,7 +166,8 @@ async fn a_session_is_handed_a_minted_token_and_never_the_login_token() {
     let dir = ctx.dir().join("session-1");
     tokio::fs::create_dir_all(&dir).await.expect("session dir");
     let proxy_url = "http://127.0.0.1:1/mcp/capability";
-    let path = mcp::write_claude_config(&dir, proxy_url)
+    let server = mcp::ServerEntry { alias: mcp::server_alias(), url: proxy_url.into() };
+    let path = mcp::write_claude_config(&dir, &server)
         .await
         .expect("write mcp.json");
     let written = tokio::fs::read_to_string(&path).await.expect("read it back");

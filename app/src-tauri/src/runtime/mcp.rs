@@ -40,8 +40,21 @@ use crate::storage::secrets::SecretScope;
 use super::context::{OriginFile, RuntimeContext};
 use super::vault::{self, VaultError};
 
-/// Name the agent sees for this server. Also the prefix of its tool names.
-pub(crate) const SERVER_NAME: &str = "issue-tracker";
+/// The name a session's config gives the app's MCP server (plan P4 §1.7): `<brand slug>-<8 hex>`,
+/// new at every launch. It is the middle of the agent's tool names (`mcp__<alias>__add_note`), and
+/// nothing in a user's or a repository's own MCP configuration can carry it, so "this request is
+/// for our server" cannot be forged by configuration. The slug is the fork's own (`brand.json`).
+pub fn server_alias() -> String {
+    use rand_core::RngCore as _;
+    format!("{}-{:08x}", env!("BRAND_SLUG"), rand_core::OsRng.next_u32())
+}
+
+/// The app's server as one launch's config names it: the alias and the proxy capability URL.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ServerEntry {
+    pub alias: String,
+    pub url: String,
+}
 
 /// Credential-store name for a minted MCP token, under `SecretScope::Deployment`.
 ///
@@ -477,25 +490,20 @@ async fn mint_api_token(base: &str, jwt: &str, expires_at: &str) -> Option<Strin
 
 /// ACP `McpServer`, HTTP variant, pointed at the session's proxy URL. `headers` is required by the
 /// schema and empty: the proxy supplies the credential.
-pub fn acp_entry(url: &str) -> Value {
+pub fn acp_entry(server: &ServerEntry) -> Value {
     json!({
         "type": "http",
-        "name": SERVER_NAME,
-        "url": url,
+        "name": server.alias,
+        "url": server.url,
         "headers": []
     })
 }
 
 /// Contents of the file handed to `--mcp-config`, pointed at the session's proxy URL.
-pub fn claude_config(url: &str) -> Value {
-    json!({
-        "mcpServers": {
-            SERVER_NAME: {
-                "type": "http",
-                "url": url
-            }
-        }
-    })
+pub fn claude_config(server: &ServerEntry) -> Value {
+    let mut servers = serde_json::Map::new();
+    servers.insert(server.alias.clone(), json!({ "type": "http", "url": server.url }));
+    json!({ "mcpServers": servers })
 }
 
 /// An `--mcp-config` file naming no servers. Paired with `--strict-mcp-config` this is what
@@ -514,10 +522,10 @@ pub async fn write_empty_claude_config(
 /// Kept out of the command line so the capability URL is not visible in the process list.
 pub async fn write_claude_config(
     dir: &std::path::Path,
-    url: &str,
+    server: &ServerEntry,
 ) -> Result<std::path::PathBuf, String> {
     let path = dir.join("mcp.json");
-    let text = serde_json::to_string_pretty(&claude_config(url))
+    let text = serde_json::to_string_pretty(&claude_config(server))
         .map_err(|e| format!("serialize mcp config: {e}"))?;
     tokio::fs::write(&path, text.as_bytes())
         .await
@@ -540,7 +548,7 @@ pub async fn write_claude_config(
 /// leave a second copy of a credential to go stale or leak.
 pub async fn write_codex_home(
     dir: &std::path::Path,
-    url: Option<&str>,
+    server: Option<&ServerEntry>,
     cli: &super::runners::CliRunner,
 ) -> Result<std::path::PathBuf, String> {
     let home = dir.join("codex-home");
@@ -550,8 +558,9 @@ pub async fn write_codex_home(
 
     // Only the server this session is attached to, or nothing at all. No bearer token: the URL is
     // the session's proxy capability and the proxy supplies the credential.
-    let config = match url {
-        Some(url) => format!("[mcp_servers.{SERVER_NAME}]\nurl = \"{url}\"\n"),
+    // The alias is `[a-z0-9-]` and the URL the proxy's own, so neither needs TOML quoting beyond this.
+    let config = match server {
+        Some(server) => format!("[mcp_servers.{}]\nurl = \"{}\"\n", server.alias, server.url),
         None => String::new(),
     };
     let config_path = home.join("config.toml");

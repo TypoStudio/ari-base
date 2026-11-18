@@ -160,6 +160,11 @@ impl Bridge {
             }
             sessions::EVENT_SESSION_EVENT => {
                 let mut produced = self.on_output(deployment_id, &conversation, &event.payload);
+                // A call to this launch's own server reads as the host's tool by its own name, on
+                // every path (plan P4 §1.7): `mcp__<alias>__add_note` → `add_note`, `source: "host"`.
+                if let Some(alias) = super::mcp_proxy::alias_for(deployment_id, partition) {
+                    produced = host_named(produced, &alias);
+                }
                 if quick {
                     produced.retain(|event| {
                         !matches!(event, InnerEvent::ConversationDelta(delta) if delta.channel == "assistant")
@@ -529,6 +534,32 @@ pub fn spawn(ctx: Arc<dyn RuntimeContext>) {
     let bridge = Arc::new(Bridge::new(ctx));
     bridge.close_orphaned_prompts();
     tauri::async_runtime::spawn(bridge.run());
+}
+
+/// Tool calls of the app's own MCP server under this launch's `alias`, renamed to the host's own tool
+/// name and marked [`TOOL_SOURCE_HOST`](super::protocol::TOOL_SOURCE_HOST). Only an exact
+/// `mcp__<alias>__<name>` (claude) or `<alias>/<name>` (codex) whose rest is a valid tool name; a
+/// runner's own tool keeps its name and has no `source`. Display only: nothing is decided by it.
+fn host_named(events: Vec<InnerEvent>, alias: &str) -> Vec<InnerEvent> {
+    events
+        .into_iter()
+        .map(|event| match event {
+            InnerEvent::ConversationToolCall(mut call) => {
+                // claude: `mcp__<alias>__<name>`; codex: `<alias>/<name>` (its `server`/`tool`).
+                let codex = call
+                    .name
+                    .strip_prefix(alias)
+                    .and_then(|rest| rest.strip_prefix('/'))
+                    .filter(|rest| super::toolhost::ToolName::parse(rest).is_some());
+                if let Some(name) = super::mcp_proxy::host_tool_name(&call.name, alias).or(codex) {
+                    call.name = name.to_string();
+                    call.source = Some(super::protocol::TOOL_SOURCE_HOST.to_string());
+                }
+                InnerEvent::ConversationToolCall(call)
+            }
+            other => other,
+        })
+        .collect()
 }
 
 /// `turn_` + 22 base64url characters = 128 bits (§1).
@@ -1954,5 +1985,30 @@ mod tests {
             Some(("assistant".into(), "부분".into()))
         );
         assert_eq!(text_of(&serde_json::json!({ "type": "result" })), None);
+    }
+
+    /// Plan P4 §1.7: a call to this launch's own server reads as the host's tool, by the host's
+    /// name, on every runner; another server's tool and a look-alike keep their names.
+    #[test]
+    fn a_host_tool_is_named_as_the_host_names_it() {
+        let call = |name: &str| {
+            InnerEvent::ConversationToolCall(crate::runtime::protocol::ConversationToolCall {
+                conversation_id: String::new(), generation: 0, seq: 0, emitted_at_ms: 0, turn_id: "turn_1".into(),
+                tool_use_id: "t".into(), name: name.into(), input: serde_json::json!({}), input_truncated: false, source: None,
+            })
+        };
+        let alias = "ari-1a2b3c4d";
+        for (name, shown, host) in [
+            ("mcp__ari-1a2b3c4d__add_note", "add_note", true),
+            ("ari-1a2b3c4d/add_note", "add_note", true),
+            ("mcp__ari-1a2b3c4d__x.y", "mcp__ari-1a2b3c4d__x.y", false),
+            ("mcp__ari-1a2b3c4dx__add_note", "mcp__ari-1a2b3c4dx__add_note", false),
+            ("mcp__other__add_note", "mcp__other__add_note", false),
+            ("Bash", "Bash", false),
+        ] {
+            let [InnerEvent::ConversationToolCall(out)] = &host_named(vec![call(name)], alias)[..] else { panic!() };
+            assert_eq!(out.name, shown, "{name}");
+            assert_eq!(out.source.as_deref() == Some("host"), host, "{name}");
+        }
     }
 }

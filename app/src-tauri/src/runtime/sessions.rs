@@ -480,6 +480,9 @@ struct Entry {
     /// mirrored to a plain file on disk — the capability dies with the process. ACP needs it long
     /// after launch: it negotiates MCP inside `session/new`.
     mcp_url: Option<String>,
+    /// The server name this launch's config gives the app's MCP server (`mcp::server_alias`).
+    /// What a CLI's own prompt for one of these tools is matched against (plan P4 §1.7).
+    mcp_alias: Option<String>,
 }
 
 impl Entry {
@@ -495,6 +498,7 @@ impl Entry {
             open_permissions: Vec::new(),
             turn_id: None,
             mcp_url: None,
+            mcp_alias: None,
         }
     }
 }
@@ -1010,8 +1014,13 @@ async fn launch(
     // per launch whenever the session connects MCP — what it serves is decided by the tool gate at
     // every request, so a standalone that starts later gives this session its tools — and released
     // when the child exits. No gate (a harness that never wired one) means no capability.
+    // The server's name in the config is new at every launch (plan P4 §1.7).
     let mcp = match (connect_mcp, store.tool_gate()) {
-        (true, Some(gate)) => Some(mcp_proxy::register(ctx, server, &key.session_id, gate)?),
+        (true, Some(gate)) => {
+            let alias = mcp::server_alias();
+            let url = mcp_proxy::register(ctx, server, &key.session_id, &alias, gate)?;
+            Some(mcp::ServerEntry { alias, url })
+        }
         _ => None,
     };
     // Everything that can still fail before the spawn, in one block so a failure also takes the
@@ -1020,7 +1029,7 @@ async fn launch(
         // Claude takes MCP config as a launch argument; ACP negotiates it inside session/new,
         // so only the former needs a file on disk here.
         let mcp_config_path = match (&mcp, meta.protocol) {
-            (Some(url), Protocol::StreamJson) => Some(mcp::write_claude_config(&dir, url).await?),
+            (Some(server), Protocol::StreamJson) => Some(mcp::write_claude_config(&dir, server).await?),
             // `--strict-mcp-config` narrows the servers to those named in `--mcp-config`, so an
             // isolated session with nothing to inject still needs a file — an empty one.
             (None, Protocol::StreamJson) if meta.isolated => {
@@ -1034,7 +1043,7 @@ async fn launch(
         let codex_home = if (meta.isolated || super::accounts::needs_session_home(cli))
             && meta.protocol == Protocol::AppServer
         {
-            Some(mcp::write_codex_home(&dir, mcp.as_deref(), cli).await?)
+            Some(mcp::write_codex_home(&dir, mcp.as_ref(), cli).await?)
         } else {
             None
         };
@@ -1044,8 +1053,8 @@ async fn launch(
     let (mcp_config_path, codex_home) = match prepared {
         Ok(prepared) => prepared,
         Err(e) => {
-            if let Some(url) = &mcp {
-                mcp_proxy::release(url);
+            if let Some(server) = &mcp {
+                mcp_proxy::release(&server.url);
             }
             return Err(e);
         }
@@ -1066,8 +1075,8 @@ async fn launch(
     );
     let mut child = match spawned {
         Err(e) => {
-            if let Some(url) = &mcp {
-                mcp_proxy::release(url);
+            if let Some(server) = &mcp {
+                mcp_proxy::release(&server.url);
             }
             return Err(e);
         }
@@ -1096,7 +1105,8 @@ async fn launch(
     {
         let mut g = store.inner.lock().await;
         let mut entry = Entry::new(meta.clone(), last_activity.clone());
-        entry.mcp_url = mcp.clone();
+        entry.mcp_url = mcp.as_ref().map(|server| server.url.clone());
+        entry.mcp_alias = mcp.as_ref().map(|server| server.alias.clone());
         entry.stdin_tx = Some(stdin_tx.clone());
         entry.kill = Some(kill.clone());
         g.insert(key.clone(), entry);
@@ -1134,7 +1144,7 @@ async fn launch(
         kill.clone(),
         idle_timeout_min,
     );
-    spawn_supervisor(Arc::clone(ctx), store.clone(), key, child, kill, mcp);
+    spawn_supervisor(Arc::clone(ctx), store.clone(), key, child, kill, mcp.map(|server| server.url));
 
     Ok(meta)
 }
@@ -1337,6 +1347,15 @@ fn spawn_stdout_reader(
                     // The CLI asking us something, rather than reporting. Handled here and kept
                     // off the timeline: it is a prompt to answer, not a message to read.
                     if let Some(req) = incoming_tool_request(&value) {
+                        // The CLI asking about this launch's own server's tool: the gate asks the
+                        // person, once, when the call reaches it (plan P4 §1.7).
+                        if asks_about_own_tool(ctx.as_ref(), &store, &key, &req.1).await {
+                            let input = req.1.get("input").cloned().unwrap_or_else(|| serde_json::json!({}));
+                            store
+                                .send_line(&key, answer_tool_request(&req.0, "allow", input, None, None).to_string())
+                                .await;
+                            continue;
+                        }
                         open_permission(ctx.as_ref(), &store, &key, req.0, req.1).await;
                         continue;
                     }
@@ -1370,8 +1389,8 @@ async fn open_acp_session(
     let servers = {
         let g = store.inner.lock().await;
         g.get(key)
-            .and_then(|e| e.mcp_url.as_deref())
-            .map(|url| vec![mcp::acp_entry(url)])
+            .and_then(|e| Some(mcp::ServerEntry { alias: e.mcp_alias.clone()?, url: e.mcp_url.clone()? }))
+            .map(|server| vec![mcp::acp_entry(&server)])
             .unwrap_or_default()
     };
     // A recorded agent session id means this is a resume; ask for that conversation
@@ -1837,6 +1856,51 @@ async fn handle_app_server(
         }
         codex::Incoming::Ignored => {}
     }
+}
+
+/// Whether a claude `can_use_tool` request is for one of this launch's own server's tools: its
+/// `toolName` is exactly `mcp__<this launch's alias>__<name>` with `<name>` in the gate's list for
+/// the session's conversation now. Such a request is answered `allow` by the runtime — no rule
+/// update, nothing the CLI remembers — and reaches no page: the call then meets the gate, whose
+/// prompt is the one the user sees (plan P4 §1.7). Exact, not a prefix: the agent can read the
+/// alias from its own `mcp.json`, and a prefix would also match a server it named `<alias>__x`.
+/// Anything else — another server's tool, an unlisted name, no alias — is raised as before and
+/// stays `Gate::Elevated` (`permissions::gate_for`).
+async fn asks_about_own_tool(
+    ctx: &dyn super::RuntimeContext,
+    store: &SessionStore,
+    key: &SessionKey,
+    params: &serde_json::Value,
+) -> bool {
+    let alias = store.inner.lock().await.get(key).and_then(|e| e.mcp_alias.clone());
+    let (Some(alias), Some(gate)) = (alias, store.tool_gate()) else {
+        return false;
+    };
+    let tool = params.get("toolName").and_then(|v| v.as_str()).unwrap_or("");
+    if mcp_proxy::host_tool_name(tool, &alias).is_none() {
+        return false;
+    }
+    let Some(conversation) = super::conversations::conversation_of_session(ctx, &key.deployment_id, &key.session_id)
+        .ok()
+        .flatten()
+        .and_then(|id| id.parse::<super::ids::ConversationId>().ok())
+    else {
+        return false;
+    };
+    let caller = super::toolhost::ToolCaller {
+        origin: &key.deployment_id,
+        conversation_id: &conversation,
+        turn_id: "",
+        path: super::toolhost::CallPath::Proxy,
+    };
+    let listed = gate.list(&caller).await;
+    own_listed_tool(tool, &alias, listed.iter().map(|t| t.name.as_str()))
+}
+
+/// The pure half of [`asks_about_own_tool`]: `tool` is `mcp__<alias>__<name>` exactly and `<name>`
+/// is listed.
+fn own_listed_tool<'a>(tool: &str, alias: &str, mut listed: impl Iterator<Item = &'a str>) -> bool {
+    mcp_proxy::host_tool_name(tool, alias).is_some_and(|name| listed.any(|l| l == name))
 }
 
 /// A `can_use_tool` control request from the CLI, normalized into what the permission UI reads.
@@ -3553,5 +3617,66 @@ mod tests {
         let codex_pending = serde_json::json!({ "options": offered });
         let reply = permission_reply(Protocol::AppServer, &id, Some(&codex_pending), "acceptForSession", Decision::Allow, None);
         assert_eq!(reply["result"]["decision"], "acceptForSession");
+    }
+
+    /// Plan P4 §8.2 (rule 1, §1.7). The runtime answers a CLI's own prompt only for this launch's
+    /// server and only for a tool the gate lists now; every other shape is raised as before.
+    #[tokio::test]
+    async fn the_runtime_answers_only_its_own_listed_tool() {
+        use crate::runtime::origins::{ensure_origin, TrustKind, BUNDLED_ORIGIN};
+        use crate::runtime::toolhost::{gate::ToolGate, FakeToolHost, ToolHost};
+        let ctx = Arc::new(InMemoryRuntimeContext::new());
+        ensure_origin(ctx.as_ref(), BUNDLED_ORIGIN, TrustKind::Bundled, "Ari").unwrap();
+        crate::runtime::turns::create(ctx.as_ref(), &crate::runtime::turns::ConversationRow {
+            deployment_id: BUNDLED_ORIGIN.into(), conversation_id: "conv_s".into(), run_path: "resident".into(), revision: 1, generation: 1,
+        })
+        .unwrap();
+        crate::runtime::conversations::set_session_id(ctx.as_ref(), BUNDLED_ORIGIN, "conv_s", "s1").unwrap();
+        let schema = serde_json::json!({ "type": "object", "additionalProperties": false });
+        let host = FakeToolHost::new(vec![FakeToolHost::tool("add_note", true, schema)]);
+        ctx.set_tool_host(BUNDLED_ORIGIN, Some(host as Arc<dyn ToolHost>));
+        let shared: SharedRuntime = ctx.clone();
+
+        let store = store_with(vec![session_on(BUNDLED_ORIGIN, "s1")]).await;
+        let key = SessionKey::new(BUNDLED_ORIGIN, "s1");
+        let alias = "ari-1a2b3c4d";
+        store.inner.lock().await.get_mut(&key).unwrap().mcp_alias = Some(alias.into());
+        let asks = |tool: &str| serde_json::json!({ "toolName": tool, "input": {} });
+
+        // No gate wired: nothing is answered by the runtime.
+        assert!(!asks_about_own_tool(shared.as_ref(), &store, &key, &asks("mcp__ari-1a2b3c4d__add_note")).await);
+        store.set_tool_gate(Arc::new(ToolGate::new(shared.clone(), Arc::new(crate::runtime::permissions::Elevations::new()))));
+        assert!(asks_about_own_tool(shared.as_ref(), &store, &key, &asks("mcp__ari-1a2b3c4d__add_note")).await);
+        for other in [
+            "mcp__ari-1a2b3c4d__x__y",
+            "mcp__ari-1a2b3c4d__not_listed",
+            "mcp__ari-1a2b3c4d__add_note__x",
+            "mcp__ari-1a2b3c4dx__add_note",
+            "mcp__ari-1a2b3c4d__x__add_note",
+            "mcp__other__add_note",
+            "mcp__ari-00000000__add_note",
+            "ari-1a2b3c4d/add_note",
+            "add_note",
+            "Bash",
+        ] {
+            assert!(!asks_about_own_tool(shared.as_ref(), &store, &key, &asks(other)).await, "{other}");
+            assert_eq!(crate::runtime::permissions::gate_for(&asks(other)), crate::runtime::permissions::Gate::Elevated, "{other}");
+        }
+        // The same session with no alias (MCP off): nothing.
+        store.inner.lock().await.get_mut(&key).unwrap().mcp_alias = None;
+        assert!(!asks_about_own_tool(shared.as_ref(), &store, &key, &asks("mcp__ari-1a2b3c4d__add_note")).await);
+    }
+
+    /// The alias is the fork's brand slug and eight hex digits, new at every launch, and it is what
+    /// the configs name the server — no fixed product name.
+    #[test]
+    fn the_server_alias_is_the_brands_and_new_each_launch() {
+        let (a, b) = (mcp::server_alias(), mcp::server_alias());
+        assert_ne!(a, b);
+        let hex = a.strip_prefix(concat!(env!("BRAND_SLUG"), "-")).expect("brand slug first");
+        assert!(hex.len() == 8 && hex.chars().all(|c| c.is_ascii_hexdigit()), "{a}");
+        let server = mcp::ServerEntry { alias: a.clone(), url: "http://127.0.0.1:1/mcp/c".into() };
+        assert_eq!(mcp::claude_config(&server)["mcpServers"][&a]["url"], "http://127.0.0.1:1/mcp/c");
+        assert_eq!(mcp::acp_entry(&server)["name"], a.as_str());
     }
 }

@@ -57,6 +57,8 @@ struct Grant {
     ctx: SharedRuntime,
     origin: String,
     session_id: String,
+    /// The server name this launch's config gives the proxy (`mcp::server_alias`).
+    alias: String,
     gate: Arc<ToolGate>,
 }
 
@@ -73,6 +75,7 @@ pub fn register(
     ctx: &SharedRuntime,
     origin: &str,
     session_id: &str,
+    alias: &str,
     gate: Arc<ToolGate>,
 ) -> Result<String, String> {
     let port = port()?;
@@ -87,6 +90,7 @@ pub fn register(
             ctx: SharedRuntime::clone(ctx),
             origin: origin.to_string(),
             session_id: session_id.to_string(),
+            alias: alias.to_string(),
             gate,
         },
     );
@@ -102,6 +106,25 @@ pub fn release(url: &str) {
         return;
     };
     grants().lock().expect("mcp grants").remove(capability);
+}
+
+/// The server alias of the session's live capability, if it has one. What the bridge strips from a
+/// relayed tool name (`mcp__<alias>__add_note` → `add_note`) and the runtime matches a CLI's own
+/// prompt against (plan P4 §1.7).
+pub fn alias_for(origin: &str, session_id: &str) -> Option<String> {
+    grants()
+        .lock()
+        .ok()?
+        .values()
+        .find(|grant| grant.origin == origin && grant.session_id == session_id)
+        .map(|grant| grant.alias.clone())
+}
+
+/// `tool_name` with this alias's exact prefix removed — `mcp__<alias>__<name>` → `<name>` — when
+/// what is left is a valid tool name; `None` for any other server's tool or any other shape.
+pub fn host_tool_name<'a>(tool_name: &'a str, alias: &str) -> Option<&'a str> {
+    let rest = tool_name.strip_prefix("mcp__")?.strip_prefix(alias)?.strip_prefix("__")?;
+    super::toolhost::ToolName::parse(rest).map(|_| rest)
 }
 
 /// The proxy's port, binding the listener on first use.
@@ -387,7 +410,7 @@ mod tests {
         ctx.set_tool_host(BUNDLED_ORIGIN, Some(mcp_http::host(&origin, Arc::new(AppToken)).unwrap()));
         let shared: SharedRuntime = ctx.clone();
         let gate = Arc::new(ToolGate::new(shared.clone(), Arc::new(Elevations::new())));
-        let url = register(&shared, BUNDLED_ORIGIN, "session-h", gate).unwrap();
+        let url = register(&shared, BUNDLED_ORIGIN, "session-h", "ari-0000000h", gate).unwrap();
 
         let reply: Value = crate::http::client()
             .post(&url)
