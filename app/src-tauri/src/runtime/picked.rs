@@ -125,7 +125,8 @@ pub enum Refusal {
     VolumeRoot,
     /// The home directory, by file identity — another spelling of it is still it.
     Home,
-    /// A directory the home directory sits under (`/Users`, `/`).
+    /// A directory the home directory sits under (`/Users`, `/`), by any spelling
+    /// (`/System/Volumes/Data`).
     AboveHome,
     /// One of the standard user folders (`Desktop`, `Documents`, …), the folder itself.
     UserFolder,
@@ -189,7 +190,9 @@ fn refusal_with(path: &Path, home: Option<&Path>, app_data: Option<&Path>) -> Op
     if path.parent() == Some(Path::new("/Volumes")) {
         return Some(Refusal::VolumeRoot);
     }
-    if SYSTEM_DIRS.iter().any(|d| path == Path::new(d)) {
+    // By identity, like home below: the path is canonical, and `/etc` canonicalises to
+    // `/private/etc` (P3 verification F4).
+    if SYSTEM_DIRS.iter().any(|d| same(path, Path::new(d))) {
         return Some(Refusal::System);
     }
     if let Some(home) = home {
@@ -197,6 +200,14 @@ fn refusal_with(path: &Path, home: Option<&Path>, app_data: Option<&Path>) -> Op
             return Some(Refusal::Home);
         }
         if home.ancestors().skip(1).any(|above| same(path, above)) {
+            return Some(Refusal::AboveHome);
+        }
+        // A folder that contains home under another spelling: `/System/Volumes/Data` holds
+        // `Users/<me>` through a firmlink without being `/` (P3 verification F4).
+        let contains_home = home.ancestors().skip(1).any(|above| {
+            home.strip_prefix(above).is_ok_and(|below| same(&path.join(below), home))
+        });
+        if contains_home {
             return Some(Refusal::AboveHome);
         }
         if USER_FOLDERS.iter().any(|name| same(path, &home.join(name))) {
@@ -410,6 +421,31 @@ mod tests {
         assert_ne!(alias, home, "two spellings");
         assert_eq!(refusal_with(&alias, Some(&home), None), Some(Refusal::Home));
         assert_eq!(refusal_with(&alias.join(".ssh"), Some(&home), None), Some(Refusal::HomePrivate));
+    }
+
+    /// P3 verification F4, with a home of the test's own: a folder that is not an ancestor of home
+    /// but holds it under another spelling (here a link standing in for the data volume's firmlink)
+    /// is refused, and so is a system directory named by its canonical spelling.
+    #[cfg(unix)]
+    #[test]
+    fn a_folder_holding_home_under_another_spelling_and_canonical_system_dirs_are_refused() {
+        let root = tempfile::tempdir().expect("temp dir");
+        let base = root.path().canonicalize().unwrap();
+        let home = base.join("vol/u/me");
+        std::fs::create_dir_all(home.join("work")).unwrap();
+        let volume = base.join("data");
+        std::fs::create_dir_all(&volume).unwrap();
+        std::os::unix::fs::symlink(base.join("vol"), volume.join("vol")).unwrap();
+        let tail = home.strip_prefix(&base).unwrap();
+        assert!(same(&volume.join(tail), &home), "the stand-in volume holds home");
+
+        assert_eq!(refusal_with(&volume, Some(&home), None), Some(Refusal::AboveHome));
+        assert_eq!(refusal_with(&home.join("work"), Some(&home), None), None, "a folder under home");
+        assert_eq!(refusal_with(&base.join("vol").join("u").join("me").join("work"), Some(&home), None), None);
+        for raw in ["/etc", "/var"] {
+            let canonical = Path::new(raw).canonicalize().unwrap();
+            assert_eq!(refusal_with(&canonical, Some(&home), None), Some(Refusal::System), "{canonical:?}");
+        }
     }
 
     #[test]
