@@ -24,6 +24,7 @@
 #![allow(dead_code)]
 
 pub(crate) mod client;
+pub(crate) mod handler;
 mod types;
 mod wire;
 
@@ -31,5 +32,9 @@ pub(crate) use types::{ToolError, ToolName, ToolOutcome, ToolSpec};
 
 #[cfg(test)]
 mod client_tests;
+#[cfg(test)]
+mod handler_tests;
+#[cfg(test)]
+mod interop_tests;
 #[cfg(test)]
 mod test_support;
