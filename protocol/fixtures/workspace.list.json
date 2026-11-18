@@ -1,6 +1,6 @@
 {
   "outer": {
-    "protocolVersion": 1,
+    "protocolVersion": 2,
     "deploymentId": "http://localhost:5173",
     "keyGeneration": 0,
     "senderId": "brw_TBMV29Rc0_IWkCf2Zu423Q",

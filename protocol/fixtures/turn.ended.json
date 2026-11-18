@@ -1,6 +1,6 @@
 {
   "outer": {
-    "protocolVersion": 1,
+    "protocolVersion": 2,
     "deploymentId": "https://issue.example-a.test",
     "keyGeneration": 0,
     "senderId": "dev_5BsJZSPshSbKBs11uZRzuQ",

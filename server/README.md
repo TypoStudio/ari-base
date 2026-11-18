@@ -59,7 +59,7 @@ Node 프로세스 하나, 저장은 내장 `node:sqlite`, 실행 의존성은 �
 
 | 경로 | 인증 | 내용 |
 |---|---|---|
-| `GET /.well-known/<slug>-agent.json` | 없음 | `{ protocolVersions: [1], mcp: true }`. 봉투 프로토콜은 P3 에서 2 로 올린다 |
+| `GET /.well-known/<slug>-agent.json` | 없음 | `{ protocolVersions: [2], mcp: true }` — 앱이 말하는 봉투 프로토콜 버전 |
 | `GET /api/health` | 있음 | `{ ok, version }` |
 | `/api/notes`, `/api/notes/:id` | 있음 | 예제 메모 CRUD(GET·POST·PATCH·DELETE). 메모는 `{id, title, body, summary, tags, createdAt, updatedAt}` — `summary` 는 문자열이나 `null`(기본), `tags` 는 문자열 배열(기본 `[]`). PATCH 는 준 필드만 바꾸고 `summary: null` 은 요약을 지운다 |
 | `POST /api/mcp` | 있음 | MCP. 아래 |

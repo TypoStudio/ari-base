@@ -1,0 +1,27 @@
+{
+  "outer": {
+    "protocolVersion": 2,
+    "deploymentId": "app://bundled",
+    "keyGeneration": 0,
+    "senderId": "brw_19CAqY3_VUp3r-nz-R9mxA",
+    "targetId": "dev_5BsJZSPshSbKBs11uZRzuQ",
+    "conversationId": "conv_eBDSuDrJ2V6vMAmsykyHJg",
+    "seq": 0,
+    "expiresAtMs": 1789000030000,
+    "direction": "browser-to-device",
+    "ciphertext": "B42MBIUjpbPA6Nktw3ty-rjbuDgE7P_voetAUlcJwQUhrHj17G8ZHnJ64W2MEvPwYwNqsygpP3HH0y0B0Ikm0f4IzkvIvfmwS6VfTNtvRh5t9U7FuzQq4xIo0MPbkJJQ",
+    "signature": "f_wKzXMjqbP9YpkUJKneU_8nsxM0UCg6Ld2-0Hd5oFa6RcBSyxNK6PcMIStrYf7770cZaDBz6oPUcfNjO3-aew"
+  },
+  "inner": {
+    "type": "conversation.start",
+    "commandId": "cmd_p4uP3tA6QTTqFVvPaiHCfw",
+    "clientRequestId": "req_qtjcwa3GyQS4ngf89Vi_yg",
+    "conversationId": "conv_eBDSuDrJ2V6vMAmsykyHJg",
+    "generation": 1,
+    "issuedAtMs": 1789000000000,
+    "expectedRevision": null,
+    "runnerId": "rnr_8_YKxGubwT9Py97i4qTakQ",
+    "model": "claude-opus-5",
+    "mode": "plan"
+  }
+}

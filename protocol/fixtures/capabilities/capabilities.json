@@ -1,14 +1,10 @@
 {
-  "comment": "Written by desktop/src-tauri/src/capabilities.rs and read by web/src/agent/transport/LocalRelayTransport.test.ts. Regenerate with RELAY_REGEN_FIXTURES=1 cargo test -p simple-issue-tracker-relay capabilities.",
+  "comment": "Written by app/src-tauri/src/capabilities.rs and read by packages/agent-client/src/transport/LocalRelayTransport.test.ts. Regenerate with RELAY_REGEN_FIXTURES=1 cargo test capabilities (in app/src-tauri).",
   "features": {
     "attachments": "direct",
     "filePick": "native",
     "folderPick": "native",
-    "git": "unsupported",
-    "gitGraph": "unsupported",
-    "jobs": "unsupported",
-    "projects": "direct",
-    "quickChat": "direct",
+    "instructions": "unsupported",
     "runnerAsk": "direct",
     "runnerDiscovery": "direct",
     "runnerSecrets": "native",
@@ -16,8 +12,6 @@
     "session": "direct",
     "sessionDelete": "direct",
     "settings": "direct",
-    "templates": "unsupported",
-    "triggers": "unsupported",
-    "widget": "unsupported"
+    "workspaces": "direct"
   }
 }

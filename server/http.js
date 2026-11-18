@@ -186,7 +186,7 @@ export async function createApp({ origin, slug, version, auth, db, webDir, log }
       if (pathname === manifestPath) {
         if (req.method !== "GET") return sendJson(res, 405, { error: "method" }, { Allow: "GET" });
         // The relay protocol is still version 1 until step P3 moves Rust and TS to 2 together.
-        return sendJson(res, 200, { protocolVersions: [1], mcp: true });
+        return sendJson(res, 200, { protocolVersions: [2], mcp: true });
       }
       if (pathname === "/api" || pathname.startsWith("/api/")) return await api(req, res, pathname);
       serveWeb(req, res, pathname);

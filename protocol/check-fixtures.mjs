@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// Fixture linter for the relay protocol v1 contract (RLY-0-4).
+// Fixture linter for the agent protocol v2 contract (protocol/README.md).
 //
 // Every file in ./fixtures is `{ outer, inner }`: the envelope metadata that travels in the
 // clear (and is bound as AEAD associated data) plus the plaintext inner message that would
@@ -42,57 +42,22 @@ const COMMAND_TYPES = [
   'conversation.resume',
   'conversation.set-model',
   'conversation.set-mode',
-  // IST-111 — the composer's 사고모드 picker.
   'conversation.set-effort',
-  // RLY-3-11 — the two rows of docs/relay-command-map.md that had no command at all.
   'conversation.remove',
-  // RLY-4-5 — the 원격 공유 toggle (design §7).
-  'conversation.share',
-  'workspace.cli-sessions',
   'permission.respond',
-  'job.dispatch',
-  'job.cancel',
-  'draft.take',
-  'trigger.list',
-  // IST-28 — a browser's hint to list the queue now.
-  'trigger.poll-now',
   'workspace.list',
   'workspace.set-defaults',
   'workspace.register-root',
-  // IST-6 — the quick chat's 폴더 선택: a dialog on the target computer, a `fld_` id back.
-  'workspace.pick-folder',
   'workspace.remove',
-  'workspace.git-status',
-  'workspace.git-diff',
-  'workspace.git-stages',
-  'workspace.git-changes',
-  'workspace.git-file-diff',
-  'workspace.git-commit-files',
-  // IST-33 — the commit graph and worktree list behind the Git graph popup.
-  'workspace.git-log',
+  'workspace.cli-sessions',
   'attachment.put',
   'attachment.list',
   'attachment.preview',
   'attachment.remove',
   'attachment.pick',
-  // RLY-4-6 — a remote browser's upload, which went to the object store rather than into an
-  // envelope. The command carries only its shape; the bytes and the name are sealed in S3.
-  'attachment.put-remote',
   'capabilities.get',
-  // RLY-5-6 — the 진단 read. A control command with no arguments whose answer is nothing but
-  // counters (design §9).
   'metrics.get',
   'runners.list',
-  'templates.get',
-  'templates.put',
-  // RLY-3-4 — the 작업 group.
-  'workspace.run-task',
-  'workspace.create-branch',
-  'workspace.propose-file-change',
-  'job.list',
-  'job.get',
-  'job.log',
-  // RLY-3-1 — the 러너·설정·템플릿 group.
   'runners.probe',
   'runners.add',
   'runners.update',
@@ -103,41 +68,22 @@ const COMMAND_TYPES = [
   'settings.get',
   'settings.put',
   'settings.pick-default-cwd',
-  'templates.list',
-  // RLY-3-6 — the 빠른대화 group.
-  'quick.approve',
-  'quick.start-issue-work',
-  // RLY-4-4 — the browser hands over the key its record keys are wrapped to (§3.2, 기록 키 수신자 등록).
-  'browser.register-agreement',
 ]
 
 const EVENT_TYPES = [
   'conversation.snapshot',
   'conversation.delta',
-  // RLY-5-66 — a tool call with the arguments it was made with, and what it answered. The result
-  // is the one event `share::record_event` leaves off the relayed road.
   'conversation.tool-call',
   'conversation.tool-result',
   'turn.started',
   'turn.ended',
-  // RLY-5-3 — the 중단·확인 불가 mark a restart leaves on a turn it cannot account for.
   'turn.unverified',
   'permission.requested',
   'permission.decided',
-  'job.progress',
   'command.accepted',
   'command.rejected',
   'command.completed',
   'runtime.error',
-  // RLY-3-6 — the 빠른대화 group.
-  'quick.proposal',
-  'quick.navigate',
-  'quick.tool-result',
-  // RLY-5-2 — the decision itself, so the tab that did not press the button hears it too.
-  'quick.decided',
-  // RLY-4-6 — an attachment of a shared conversation is on the server, sealed. Three fields and no
-  // name: the name is inside chunk 0, which is ciphertext (design §7.1).
-  'attachment.shared',
 ]
 
 // Field name -> required id prefix. Plural keys hold arrays of the same id kind.
@@ -158,24 +104,33 @@ const ID_PREFIXES = {
   attachmentId: 'att_',
   attachmentIds: 'att_',
   runnerId: 'rnr_',
-  templateId: 'tpl_',
-  draftId: 'dft_',
-  // RLY-3-6. `browserTabId`/`targetTabId` are deliberately absent: a tab names itself, the value
-  // authorises nothing, and holding it to this shape would be pretending it is an app-issued id.
-  proposalId: 'prp_',
-  toolCallId: 'tcl_',
 }
 
-// prefix + 22 base64url characters (128 bits of randomness).
+// prefix + 22 base64url characters (128 bits of randomness). This is the issuer's rule; a receiver
+// accepts 1-64 of the same characters after the prefix (README §1).
 const ID_BODY = /^[A-Za-z0-9_-]{22}$/
 
 // Envelopes that are not bound to a conversation carry this reserved value instead.
 const CONTROL_CONVERSATION = '-'
 
-// RLY-3-11 — the feature table `src/capabilities.rs` writes, linted here because both sides read it
-// (`LocalRelayTransport.test.ts` asserts the relay device double against it — defect D-2). It lives
-// in a subdirectory for the reason `fixtures/devauth/` does: everything directly under ./fixtures is
-// a `{ outer, inner }` envelope example, and this is a capability table.
+// The origin of a screen bundled with the app (README §2.1). Not an http(s) origin, so it is named.
+const BUNDLED_ORIGIN = 'app://bundled'
+
+// README §3.2 — the fields of conversation.start and the shapes they must have.
+const CONTEXT_KEYS = ['kind', 'id', 'title', 'meta']
+const CONTEXT_KIND = /^[A-Za-z0-9_.:-]{1,64}$/
+const CONTROL_CHAR = /[\u0000-\u001f\u007f]/
+const META_MAX_BYTES = 8 * 1024
+const INSTRUCTIONS_MAX_BYTES = 32 * 1024
+const WORKSPACE_KEY = /^[A-Za-z0-9][A-Za-z0-9._:/-]{0,127}$/
+// Fields v1 had and v2 removed. No inner message may carry one, at any depth.
+const REMOVED_FIELDS = ['browserTabId', 'projectPrefix', 'issueCode', 'issueCodes']
+const START_REMOVED = ['kind', 'orgId', 'projectId', 'issueCode']
+
+// The feature table `app/src-tauri/src/capabilities.rs` writes, linted here because both sides read
+// it (`LocalRelayTransport.test.ts` asserts the device double against it). It lives in a subdirectory
+// because everything directly under ./fixtures is a `{ outer, inner }` envelope example, and this is a
+// capability table.
 const CAPABILITIES = join(FIXTURES, 'capabilities', 'capabilities.json')
 
 const SUPPORT_VALUES = ['direct', 'native', 'unsupported']
@@ -194,6 +149,7 @@ const isNonNegativeInt = (v) => Number.isSafeInteger(v) && v >= 0
 
 function checkOrigin(file, value) {
   if (typeof value !== 'string') return fail(file, 'deploymentId must be a string')
+  if (value === BUNDLED_ORIGIN) return
   let url
   try {
     url = new URL(value)
@@ -262,7 +218,7 @@ function checkOuter(file, outer) {
     if (!allowed.has(key)) fail(file, `outer has unknown field "${key}"`)
   }
 
-  if (outer.protocolVersion !== 1) fail(file, `outer.protocolVersion must be 1, got ${outer.protocolVersion}`)
+  if (outer.protocolVersion !== 2) fail(file, `outer.protocolVersion must be 2, got ${outer.protocolVersion}`)
   checkOrigin(file, outer.deploymentId)
   if (!isNonNegativeInt(outer.keyGeneration)) fail(file, 'outer.keyGeneration must be a non-negative integer')
   if (!isNonNegativeInt(outer.seq)) fail(file, 'outer.seq must be a non-negative integer')
@@ -363,7 +319,70 @@ function checkInner(file, outer, inner, variant = false) {
     })
   }
 
+  if (type === 'conversation.start') checkStart(file, inner)
+  if (type === 'conversation.snapshot') {
+    for (const key of START_REMOVED) if (key in inner) fail(file, `conversation.snapshot must not carry "${key}" (v1)`)
+    if ('context' in inner) checkContext(file, inner.context)
+  }
+  if (type === 'workspace.register-root') {
+    const keys = Object.keys(inner).filter((k) => !COMMON_COMMAND_KEYS.includes(k))
+    if (keys.join(',') !== 'key') fail(file, `workspace.register-root carries { key } only, got ${keys.join(', ')}`)
+    if (typeof inner.key !== 'string' || !WORKSPACE_KEY.test(inner.key)) {
+      fail(file, `workspace.register-root.key must match ${WORKSPACE_KEY}: ${inner.key}`)
+    }
+  }
+  walkRemoved(file, 'inner', inner)
   walkIds(file, 'inner', inner)
+}
+
+const COMMON_COMMAND_KEYS = [
+  'type', 'commandId', 'clientRequestId', 'conversationId', 'generation', 'issuedAtMs', 'expectedRevision',
+]
+
+function walkRemoved(file, where, node) {
+  if (Array.isArray(node)) return node.forEach((item, i) => walkRemoved(file, `${where}[${i}]`, item))
+  if (!isPlainObject(node)) return
+  for (const [key, value] of Object.entries(node)) {
+    if (REMOVED_FIELDS.includes(key)) fail(file, `${where}.${key} was removed in v2`)
+    walkRemoved(file, `${where}.${key}`, value)
+  }
+}
+
+function checkStart(file, inner) {
+  for (const key of START_REMOVED) if (key in inner) fail(file, `conversation.start must not carry "${key}" (v1)`)
+  for (const key of ['runnerId', 'model', 'mode']) {
+    if (typeof inner[key] !== 'string') fail(file, `conversation.start.${key} must be a string`)
+  }
+  if ('workspaceId' in inner && (typeof inner.workspaceId !== 'string' || inner.workspaceId === '')) {
+    fail(file, 'conversation.start.workspaceId is absent or a wks_ id, never empty')
+  }
+  if ('context' in inner) checkContext(file, inner.context)
+  if ('instructions' in inner) {
+    if (typeof inner.instructions !== 'string') fail(file, 'conversation.start.instructions must be a string')
+    else if (Buffer.byteLength(inner.instructions, 'utf8') > INSTRUCTIONS_MAX_BYTES) {
+      fail(file, 'conversation.start.instructions is longer than 32 KiB')
+    }
+  }
+}
+
+function checkContext(file, context) {
+  if (!isPlainObject(context)) return fail(file, 'context must be an object')
+  for (const key of Object.keys(context)) {
+    if (!CONTEXT_KEYS.includes(key)) fail(file, `context has unknown key "${key}"`)
+  }
+  if (typeof context.kind !== 'string' || !CONTEXT_KIND.test(context.kind)) {
+    fail(file, `context.kind must match ${CONTEXT_KIND}: ${context.kind}`)
+  }
+  if (typeof context.id !== 'string' || context.id.length < 1 || [...context.id].length > 256 || CONTROL_CHAR.test(context.id)) {
+    fail(file, 'context.id must be 1-256 characters with no control character')
+  }
+  if ('title' in context && (typeof context.title !== 'string' || [...context.title].length > 512 || CONTROL_CHAR.test(context.title))) {
+    fail(file, 'context.title must be at most 512 characters with no control character')
+  }
+  if ('meta' in context) {
+    if (!isPlainObject(context.meta)) fail(file, 'context.meta must be a JSON object')
+    else if (Buffer.byteLength(JSON.stringify(context.meta), 'utf8') > META_MAX_BYTES) fail(file, 'context.meta is larger than 8 KiB')
+  }
 }
 
 const files = readdirSync(FIXTURES).filter((f) => f.endsWith('.json')).sort()
@@ -410,7 +429,7 @@ try {
 } catch (e) {
   errors.push(`capabilities/capabilities.json: ${e.message}`)
 }
-for (const type of ['conversation.snapshot', 'conversation.delta', 'permission.requested', 'command.rejected']) {
+for (const type of EVENT_TYPES) {
   if (!seenTypes.has(type)) errors.push(`fixtures/: no fixture for event type "${type}"`)
 }
 

@@ -1,6 +1,6 @@
 {
   "outer": {
-    "protocolVersion": 1,
+    "protocolVersion": 2,
     "deploymentId": "https://issue.example-a.test",
     "keyGeneration": 0,
     "senderId": "dev_5BsJZSPshSbKBs11uZRzuQ",
@@ -19,15 +19,23 @@
     "emittedAtMs": 1789000130000,
     "revision": 7,
     "state": "running",
-    "kind": "issue",
-    "orgId": "org_9f3c21",
-    "projectId": "proj_dev",
-    "issueCode": "DEV-1284",
     "workspaceId": "wks_Dv9-WBNZPiULBKiZyhDXkQ",
     "runnerId": "rnr_8_YKxGubwT9Py97i4qTakQ",
     "model": "claude-opus-5",
     "mode": "plan",
-    "title": "DEV-1284 로그인 만료 처리",
+    "title": "로그인 만료 처리",
+    "context": {
+      "kind": "issue",
+      "id": "DEV-1284",
+      "title": "로그인 만료 처리",
+      "meta": {
+        "priority": "high",
+        "labels": [
+          "auth",
+          "session"
+        ]
+      }
+    },
     "turns": [
       {
         "turnId": "turn_mdsi2P_sA4ZrpT79sGWunw",
