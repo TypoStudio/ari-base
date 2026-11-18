@@ -1,82 +1,63 @@
-//! A loopback MCP proxy, so an agent session never holds a server credential.
+//! A loopback MCP **server** for agent sessions, answering from the tool gate (plan P4 §1.6).
 //!
-//! An agent used to be handed the server's MCP endpoint together with a bearer token, copied into
-//! its config at launch. That snapshot is what broke: re-pairing replaces the device and its token,
-//! a disconnect revokes it, a server reset forgets it — and every running or `--resume`d session
-//! kept sending the old one and got `401 Invalid or expired credentials` while the relay itself was
-//! connected fine.
-//!
-//! Now the agent's config names `http://127.0.0.1:<port>/mcp/<capability>` and carries no
-//! credential at all. The capability is a per-session random secret registered here; each request
-//! made with it is forwarded to `{base}/api/mcp` under the credential that is current **at request
-//! time** — [`mcp::target`] for the account, or the session's own job token for a personal-trigger
-//! job (the server tells job writes from the owner's by that token, so the two are never merged).
+//! An agent's config names `http://127.0.0.1:<port>/mcp/<capability>` and carries no credential.
+//! The capability is a per-launch random secret registered here for one session of one origin.
+//! This proxy used to forward each request's bytes to a server under a credential it attached; it
+//! now **terminates** MCP: it parses one JSON-RPC message, serves `initialize`, `ping`,
+//! `tools/list` and `tools/call` (and the 2026-07-28 `server/discover`) from
+//! [`ToolGate`](super::toolhost::gate::ToolGate), refuses every other method locally, and sends
+//! nothing a client wrote anywhere. So holding the capability URL — which the agent's own shell can
+//! read from its config (S-15) — buys exactly what the agent has: the gate's list, the gate's
+//! checks, and for a write tool the same prompt in the same conversation.
 //!
 //! A listener of its own rather than a path on `transport::local`: that one exists for browsers and
 //! every request on it must pass the Origin/session guard, which an MCP client cannot. Keeping the
 //! two apart leaves the browser-facing guarantees untouched. This one binds `127.0.0.1` only,
 //! drops non-loopback peers, refuses any request carrying an `Origin` (no MCP client sends one; a
 //! web page always does) and any `Host` but its own (DNS rebinding).
+//!
+//! A session does not know its conversation when it is launched, so a grant names the session, and
+//! each request finds the conversation through `conversations.session_id` at that moment.
 
 use std::collections::HashMap;
 use std::convert::Infallible;
 use std::net::{Ipv4Addr, SocketAddr};
-use std::sync::{Mutex, OnceLock};
+use std::sync::{Arc, Mutex, OnceLock};
 
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use base64::Engine as _;
-use http_body_util::{combinators::UnsyncBoxBody, BodyExt, Full, Limited, StreamBody};
-use hyper::body::{Bytes, Frame, Incoming};
-use hyper::header::{HeaderMap, HeaderName, CONTENT_TYPE, HOST, ORIGIN};
+use futures::future::BoxFuture;
+use http_body_util::{combinators::UnsyncBoxBody, BodyExt, Full, Limited};
+use hyper::body::{Bytes, Incoming};
+use hyper::header::{HeaderMap, ALLOW, CONTENT_TYPE, HOST, ORIGIN};
 use hyper::service::service_fn;
-use hyper::{Request, Response, StatusCode};
+use hyper::{Method, Request, Response, StatusCode};
 use hyper_util::rt::TokioIo;
 use rand_core::{OsRng, RngCore};
+use serde_json::Value;
 use tokio::net::TcpListener;
 
-use super::{mcp, SharedRuntime};
+use super::cancel::Cancel;
+use super::ids::ConversationId;
+use super::toolhost::gate::ToolGate;
+use super::toolhost::limits::{Refusal, PROXY_BODY_BYTES};
+use super::toolhost::mcp_http::handler::{self, LaunchGate, ProtocolHeaders};
+use super::toolhost::{CallPath, ToolCaller, ToolOutcome, ToolSpec};
+use super::SharedRuntime;
 
 /// Path prefix of a capability URL.
 const PREFIX: &str = "/mcp/";
 
-/// Largest request body forwarded. Generous: `attach_file` carries file content.
-const MAX_BODY_BYTES: usize = 64 * 1024 * 1024;
-
-/// Request headers an MCP client sends that the server may need. Everything else — notably any
-/// `Authorization` the client might add — is dropped.
-const FORWARD_REQUEST: &[&str] = &[
-    "content-type",
-    "accept",
-    "mcp-session-id",
-    "mcp-protocol-version",
-    "last-event-id",
-];
-
-/// Response headers passed back. `WWW-Authenticate` is deliberately not one of them: it would send
-/// the client into OAuth discovery for a credential the relay, not the agent, manages.
-const FORWARD_RESPONSE: &[&str] = &[
-    "content-type",
-    "cache-control",
-    "mcp-session-id",
-    "mcp-protocol-version",
-    "allow",
-];
-
 type ProxyBody = UnsyncBoxBody<Bytes, std::io::Error>;
 
-/// Which credential a capability forwards under.
+/// One launch's capability: which origin and session it speaks for, and the gate it answers from.
+/// No upstream and no credential — the gate resolves the host at every call.
 #[derive(Clone)]
-pub enum Upstream {
-    /// One account connected to the server (IST-75), its credential resolved afresh on every
-    /// request.
-    Account(String),
-}
-
 struct Grant {
     ctx: SharedRuntime,
-    deployment_id: String,
+    origin: String,
     session_id: String,
-    upstream: Upstream,
+    gate: Arc<ToolGate>,
 }
 
 fn grants() -> &'static Mutex<HashMap<String, Grant>> {
@@ -90,23 +71,23 @@ fn grants() -> &'static Mutex<HashMap<String, Grant>> {
 /// the one its previous run wrote into its config stops working.
 pub fn register(
     ctx: &SharedRuntime,
-    deployment_id: &str,
+    origin: &str,
     session_id: &str,
-    upstream: Upstream,
+    gate: Arc<ToolGate>,
 ) -> Result<String, String> {
     let port = port()?;
     let mut secret = [0u8; 32];
     OsRng.fill_bytes(&mut secret);
     let capability = URL_SAFE_NO_PAD.encode(secret);
     let mut g = grants().lock().expect("mcp grants");
-    g.retain(|_, grant| grant.deployment_id != deployment_id || grant.session_id != session_id);
+    g.retain(|_, grant| grant.origin != origin || grant.session_id != session_id);
     g.insert(
         capability.clone(),
         Grant {
             ctx: SharedRuntime::clone(ctx),
-            deployment_id: deployment_id.to_string(),
+            origin: origin.to_string(),
             session_id: session_id.to_string(),
-            upstream,
+            gate,
         },
     );
     Ok(format!("http://127.0.0.1:{port}{PREFIX}{capability}"))
@@ -213,117 +194,78 @@ async fn handle(request: Request<Incoming>, port: u16) -> Result<Response<ProxyB
         .strip_prefix(PREFIX)
         .map(|c| c.trim_end_matches('/'))
         .unwrap_or_default();
-    let found = grants()
-        .lock()
-        .expect("mcp grants")
-        .get(capability)
-        .map(|g| {
-            (
-                SharedRuntime::clone(&g.ctx),
-                g.deployment_id.clone(),
-                g.upstream.clone(),
-            )
-        });
-    let Some((ctx, deployment_id, upstream)) = found else {
-        return Ok(rpc_error(
-            StatusCode::NOT_FOUND,
-            "Unknown or expired MCP session",
-        ));
+    let found = grants().lock().expect("mcp grants").get(capability).cloned();
+    let Some(grant) = found else {
+        return Ok(rpc_error(StatusCode::NOT_FOUND, "Unknown or expired MCP session"));
     };
-
-    let Upstream::Account(account) = upstream;
-    // The credential that is current now, not the one the session was started with.
-    let target = match mcp::target(ctx.as_ref(), &deployment_id, &account).await {
-        Ok(t) => t,
-        Err(e) => return Ok(rpc_error(StatusCode::SERVICE_UNAVAILABLE, &e.message())),
-    };
-    let Some(target) = target else {
-        return Ok(rpc_error(
-            StatusCode::UNAUTHORIZED,
-            "The relay is not connected to this server. Reconnect it from the browser.",
-        ));
-    };
-
-    let body = match Limited::new(body, MAX_BODY_BYTES).collect().await {
+    // Stateless and tools only: no stream to open with GET, no session to end with DELETE.
+    if parts.method != Method::POST {
+        let mut response = rpc_error(StatusCode::METHOD_NOT_ALLOWED, "Method not allowed");
+        response.headers_mut().insert(ALLOW, hyper::header::HeaderValue::from_static("POST"));
+        return Ok(response);
+    }
+    let body = match Limited::new(body, PROXY_BODY_BYTES).collect().await {
         Ok(collected) => collected.to_bytes(),
-        Err(_) => {
-            return Ok(rpc_error(
-                StatusCode::PAYLOAD_TOO_LARGE,
-                "Request too large",
-            ))
-        }
+        Err(_) => return Ok(rpc_error(StatusCode::PAYLOAD_TOO_LARGE, "Request too large")),
     };
-    let upstream = match forward(&target, &parts, &body).await {
-        Ok(res) => res,
-        Err(response) => return Ok(response),
+    let header = |name: &str| parts.headers.get(name).and_then(|v| v.to_str().ok());
+    let headers = ProtocolHeaders {
+        version: header("mcp-protocol-version"),
+        method: header("mcp-method"),
+        name: header("mcp-name"),
     };
-    // The account's token was refused while the device itself is still registered: deleted on the
-    // token screen, or swept with an old device. The way back is a reconnect, and the agent is told
-    // so.
-    if upstream.status() == reqwest::StatusCode::UNAUTHORIZED {
-        return Ok(rpc_error(
-            StatusCode::UNAUTHORIZED,
-            "The issue tracker no longer accepts this relay's credential. Reconnect this computer from the browser.",
-        ));
-    }
-
-    let mut response = Response::builder().status(upstream.status().as_u16());
-    for name in FORWARD_RESPONSE {
-        for value in upstream.headers().get_all(*name) {
-            response = response.header(HeaderName::from_static(name), value.clone());
-        }
-    }
-    // Streamed, not buffered: a streamable-HTTP server may answer `text/event-stream`.
-    let stream = futures::stream::unfold(Some(upstream), |state| async move {
-        let mut res = state?;
-        match res.chunk().await {
-            Ok(Some(chunk)) => Some((Ok(Frame::data(chunk)), Some(res))),
-            Ok(None) => None,
-            // An error frame makes hyper abort the connection, so the client sees a truncated
-            // response rather than a short one that looks complete.
-            Err(e) => Some((Err(std::io::Error::other(e)), None)),
-        }
-    });
-    Ok(response
-        .body(StreamBody::new(stream).boxed_unsync())
-        .unwrap_or_else(|_| rpc_error(StatusCode::BAD_GATEWAY, "Bad upstream response")))
+    // Nothing else of the request goes further: not a header, not the capability.
+    let reply = handler::handle_bytes(&body, headers, &Bound(grant)).await;
+    let status = StatusCode::from_u16(reply.status).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR);
+    let response = match reply.json {
+        Some(json) => Response::builder()
+            .status(status)
+            .header(CONTENT_TYPE, "application/json")
+            .body(full(json.to_string())),
+        None => Response::builder().status(status).body(full(String::new())),
+    };
+    Ok(response.unwrap_or_else(|_| rpc_error(StatusCode::INTERNAL_SERVER_ERROR, "Internal error")))
 }
 
-/// Sends one request upstream under `target`'s credential, or the error response to give instead.
-async fn forward(
-    target: &mcp::McpTarget,
-    parts: &hyper::http::request::Parts,
-    body: &Bytes,
-) -> Result<reqwest::Response, Response<ProxyBody>> {
-    let mut forward = client()
-        .request(parts.method.clone(), &target.url)
-        .bearer_auth(&target.token);
-    for name in FORWARD_REQUEST {
-        for value in parts.headers.get_all(*name) {
-            forward = forward.header(*name, value.clone());
-        }
+/// A grant as the MCP handler sees it: list and call, for the conversation its session belongs to
+/// now. The handler's future is dropped when the client goes away, and with it a call waiting on a
+/// prompt — which closes that prompt (the gate's drop guard).
+struct Bound(Grant);
+
+impl Bound {
+    fn conversation(&self) -> Option<ConversationId> {
+        let grant = &self.0;
+        super::conversations::conversation_of_session(grant.ctx.as_ref(), &grant.origin, &grant.session_id)
+            .ok()
+            .flatten()
+            .and_then(|id| id.parse().ok())
     }
-    if !body.is_empty() {
-        forward = forward.body(body.clone());
-    }
-    forward.send().await.map_err(|e| {
-        eprintln!("[relay] MCP proxy upstream failed: {e}");
-        rpc_error(
-            StatusCode::BAD_GATEWAY,
-            "The issue tracker server could not be reached",
-        )
-    })
 }
 
-/// One client for every forwarded request. No total timeout: a response may be a long stream.
-fn client() -> &'static reqwest::Client {
-    static CLIENT: OnceLock<reqwest::Client> = OnceLock::new();
-    CLIENT.get_or_init(|| {
-        crate::http::builder()
-            .connect_timeout(std::time::Duration::from_secs(15))
-            .build()
-            .unwrap_or_else(|_| crate::http::client())
-    })
+impl LaunchGate for Bound {
+    fn list(&self) -> BoxFuture<'_, Vec<ToolSpec>> {
+        Box::pin(async move {
+            let Some(conversation) = self.conversation() else {
+                return Vec::new();
+            };
+            let caller = ToolCaller { origin: &self.0.origin, conversation_id: &conversation, turn_id: "", path: CallPath::Proxy };
+            self.0.gate.list(&caller).await
+        })
+    }
+
+    fn call<'a>(&'a self, name: &'a str, arguments: Value) -> BoxFuture<'a, ToolOutcome> {
+        Box::pin(async move {
+            let Some(conversation) = self.conversation() else {
+                return Refusal::NoTools.outcome();
+            };
+            let caller = ToolCaller { origin: &self.0.origin, conversation_id: &conversation, turn_id: "", path: CallPath::Proxy };
+            self.0.gate.call(&caller, name, arguments, &Cancel::new()).await
+        })
+    }
+}
+
+fn full(body: String) -> ProxyBody {
+    Full::new(Bytes::from(body)).map_err(|never| match never {}).boxed_unsync()
 }
 
 /// The shape an MCP client reads a failure in: a JSON-RPC error with a null id.
@@ -337,11 +279,7 @@ fn rpc_error(status: StatusCode, message: &str) -> Response<ProxyBody> {
     Response::builder()
         .status(status)
         .header(CONTENT_TYPE, "application/json")
-        .body(
-            Full::new(Bytes::from(body))
-                .map_err(|never| match never {})
-                .boxed_unsync(),
-        )
+        .body(full(body))
         .expect("static response")
 }
 
@@ -372,5 +310,108 @@ mod tests {
         h.insert(ORIGIN, "https://evil.example".parse().unwrap());
         assert!(!request_allowed(&h, 4100));
         assert!(!request_allowed(&HeaderMap::new(), 4100));
+    }
+
+    /// S-15. What a client writes in its headers stays with the proxy: the server behind the gate
+    /// sees the app's own request — its bearer, no client `Authorization`, no client
+    /// `Mcp-Session-Id`, no forwarding header.
+    #[tokio::test]
+    async fn nothing_a_client_sends_as_a_header_reaches_the_server() {
+        use crate::runtime::origins::{ensure_origin, TrustKind, BUNDLED_ORIGIN};
+        use crate::runtime::permissions::Elevations;
+        use crate::runtime::test_ctx::InMemoryRuntimeContext;
+        use crate::runtime::toolhost::{mcp_http, ToolError};
+        use crate::runtime::turns::{self, ConversationRow};
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+        // A server that answers just enough MCP and keeps every request's header block.
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let origin = format!("http://{}", listener.local_addr().unwrap());
+        let seen = Arc::new(Mutex::new(Vec::<String>::new()));
+        let sink = Arc::clone(&seen);
+        tokio::spawn(async move {
+            while let Ok((mut socket, _)) = listener.accept().await {
+                let sink = Arc::clone(&sink);
+                tokio::spawn(async move {
+                    loop {
+                        let mut raw = Vec::new();
+                        let mut byte = [0u8; 1];
+                        while !raw.ends_with(b"\r\n\r\n") {
+                            if socket.read(&mut byte).await.unwrap_or(0) == 0 {
+                                return;
+                            }
+                            raw.push(byte[0]);
+                        }
+                        let head = String::from_utf8_lossy(&raw).to_lowercase();
+                        let length: usize = head
+                            .lines()
+                            .find_map(|l| l.strip_prefix("content-length:").map(|v| v.trim().parse().unwrap_or(0)))
+                            .unwrap_or(0);
+                        let mut body = vec![0u8; length];
+                        socket.read_exact(&mut body).await.unwrap();
+                        sink.lock().unwrap().push(head);
+                        let message: Value = serde_json::from_slice(&body).unwrap_or(Value::Null);
+                        let result = match message["method"].as_str() {
+                            Some("initialize") => serde_json::json!({ "protocolVersion": "2025-11-25", "capabilities": { "tools": {} }, "serverInfo": { "name": "s", "version": "1" } }),
+                            Some("tools/list") => serde_json::json!({ "tools": [{ "name": "list_notes", "inputSchema": { "type": "object", "additionalProperties": false }, "annotations": { "readOnlyHint": true } }] }),
+                            Some("tools/call") => serde_json::json!({ "content": [{ "type": "text", "text": "done" }] }),
+                            _ => Value::Null,
+                        };
+                        let reply = if message.get("id").is_some() {
+                            let text = serde_json::json!({ "jsonrpc": "2.0", "id": message["id"], "result": result }).to_string();
+                            format!("HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: {}\r\n\r\n{text}", text.len())
+                        } else {
+                            "HTTP/1.1 202 Accepted\r\ncontent-length: 0\r\n\r\n".to_string()
+                        };
+                        if socket.write_all(reply.as_bytes()).await.is_err() {
+                            return;
+                        }
+                    }
+                });
+            }
+        });
+
+        struct AppToken;
+        impl mcp_http::TokenSource for AppToken {
+            fn token(&self) -> BoxFuture<'_, Result<String, ToolError>> {
+                Box::pin(async { Ok("app-token".to_string()) })
+            }
+        }
+        let ctx = Arc::new(InMemoryRuntimeContext::new());
+        ensure_origin(ctx.as_ref(), BUNDLED_ORIGIN, TrustKind::Bundled, "Ari").unwrap();
+        turns::create(ctx.as_ref(), &ConversationRow {
+            deployment_id: BUNDLED_ORIGIN.into(), conversation_id: "conv_h".into(), run_path: "resident".into(), revision: 1, generation: 1,
+        })
+        .unwrap();
+        super::super::conversations::set_session_id(ctx.as_ref(), BUNDLED_ORIGIN, "conv_h", "session-h").unwrap();
+        ctx.set_tool_host(BUNDLED_ORIGIN, Some(mcp_http::host(&origin, Arc::new(AppToken)).unwrap()));
+        let shared: SharedRuntime = ctx.clone();
+        let gate = Arc::new(ToolGate::new(shared.clone(), Arc::new(Elevations::new())));
+        let url = register(&shared, BUNDLED_ORIGIN, "session-h", gate).unwrap();
+
+        let reply: Value = crate::http::client()
+            .post(&url)
+            .header("content-type", "application/json")
+            .header("authorization", "Bearer client-secret")
+            .header("mcp-session-id", "client-session")
+            .header("x-forwarded-for", "203.0.113.9")
+            .header("cookie", "client-cookie=1")
+            .body(serde_json::json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": { "name": "list_notes", "arguments": {} } }).to_string())
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(reply["result"]["content"][0]["text"], "done", "{reply}");
+        let seen = seen.lock().unwrap().clone();
+        assert!(seen.len() >= 3, "initialize, initialized, list, call: {seen:?}");
+        for head in &seen {
+            assert!(head.contains("authorization: bearer app-token"), "{head}");
+            for leaked in ["client-secret", "client-session", "203.0.113.9", "client-cookie", "x-forwarded-for", "/mcp/"] {
+                assert!(!head.contains(leaked), "{leaked} reached the server: {head}");
+            }
+        }
+        release(&url);
     }
 }

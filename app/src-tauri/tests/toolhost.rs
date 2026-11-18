@@ -1,0 +1,407 @@
+//! The tool gate through the real command core (plan P4 §8.2, rule 1 and S-15).
+//!
+//! A write tool's prompt is an ordinary `permission.requested`, and `permission.respond` decides it
+//! in the one place every prompt is decided: a page that holds no elevation in the conversation
+//! (here an origin of trust kind `standalone`, T2) cannot approve it alone — this computer is asked,
+//! and a no runs nothing. Checked twice, once for each path that reaches the gate: a raw
+//! `tools/call` on the session's MCP capability (what the agent, or anything that read its
+//! `mcp.json`, can send), and the gate called the way the HTTP tool loop calls it.
+//!
+//! Everything goes through the loopback with the real [`RuntimeBackend`]; the agent is
+//! `tests/fixtures/fake-runner.sh` and the tool host a scripted [`FakeToolHost`].
+#![cfg(unix)]
+
+use std::os::unix::fs::PermissionsExt;
+use std::path::Path;
+use std::sync::Arc;
+use std::time::Duration;
+
+use simple_issue_tracker_relay_lib::crypto::frame::Frame;
+use simple_issue_tracker_relay_lib::crypto::session::SessionKeys;
+use simple_issue_tracker_relay_lib::runtime::cancel::Cancel;
+use simple_issue_tracker_relay_lib::runtime::commands::{
+    CommandBackend, CommandCore, RegistryScope, RuntimeBackend, ScopeCheck,
+};
+use simple_issue_tracker_relay_lib::runtime::context::RuntimeContext;
+use simple_issue_tracker_relay_lib::runtime::ids::ConversationId;
+use simple_issue_tracker_relay_lib::runtime::native::{NativeConfirmKind, NativeDecision};
+use simple_issue_tracker_relay_lib::runtime::runners::{self, CliRunner, Runner};
+use simple_issue_tracker_relay_lib::runtime::test_ctx::InMemoryRuntimeContext;
+use simple_issue_tracker_relay_lib::runtime::toolhost::gate::ToolGate;
+use simple_issue_tracker_relay_lib::runtime::toolhost::{CallPath, FakeToolHost, ToolCaller, ToolHost};
+use simple_issue_tracker_relay_lib::runtime::{config, conversations};
+use simple_issue_tracker_relay_lib::transport::{
+    ApprovedBrowsers, InMemoryHost, LocalTransportConfig, LocalTransportHandle, TransportHost,
+};
+
+mod common;
+use common::{json_headers, open_sealed, send, FrameSpec, Reply, TestBrowser};
+
+const DEPLOYMENT_A: &str = "https://issue.example-a.test";
+const DEPLOYMENT_B: &str = "https://issue.example-b.test";
+const BROWSER_KEY_ID: &str = "brw_19CAqY3_VUp3r-nz-R9mxA";
+const PAIRING_ID: &str = "pair_eBDSuDrJ2V6vMAmsykyHJg";
+const DEVICE_ID: &str = "dev_5BsJZSPshSbKBs11uZRzuQ";
+const CLIENT_REQUEST_ID: &str = "req_8Tdjvus_SJ8G80rLWleiEA";
+const CONTROL: &str = "-";
+const CONVERSATION: &str = "conv_eBDSuDrJ2V6vMAmsykyHJg";
+const SETTLE: Duration = Duration::from_secs(20);
+
+struct Harness {
+    handle: LocalTransportHandle,
+    ctx: Arc<InMemoryRuntimeContext>,
+    gate: Arc<ToolGate>,
+    browser: TestBrowser,
+    session_id: String,
+    keys: SessionKeys,
+    outbound_seq: std::cell::Cell<u64>,
+    next_command: std::cell::Cell<u32>,
+}
+
+impl Harness {
+    fn port(&self) -> u16 {
+        self.handle.port()
+    }
+
+    fn headers(&self) -> Vec<(&str, &str)> {
+        json_headers(DEPLOYMENT_A, Some(self.session_id.as_str()))
+    }
+
+    async fn get(&self, path: &str) -> serde_json::Value {
+        let reply = send(self.port(), "GET", path, &self.headers(), None).await;
+        open_sealed(&self.keys, &reply)
+    }
+
+    fn next_seq(&self) -> u64 {
+        let seq = self.outbound_seq.get() + 1;
+        self.outbound_seq.set(seq);
+        seq
+    }
+
+    fn command_id(&self) -> String {
+        let n = self.next_command.get() + 1;
+        self.next_command.set(n);
+        format!("cmd_{n:0>22}")
+    }
+
+    /// One control command (conversation `"-"`, generation 0, no revision).
+    async fn control(&self, inner: serde_json::Value) -> serde_json::Value {
+        self.post(CONTROL, 0, serde_json::Value::Null, inner).await
+    }
+
+    /// One conversation command, carrying the generation and revision the browser holds (§3.3).
+    async fn conversation(
+        &self,
+        generation: u32,
+        expected_revision: serde_json::Value,
+        inner: serde_json::Value,
+    ) -> serde_json::Value {
+        self.post(CONVERSATION, generation, expected_revision, inner)
+            .await
+    }
+
+    async fn post(
+        &self,
+        conversation_id: &str,
+        generation: u32,
+        expected_revision: serde_json::Value,
+        inner: serde_json::Value,
+    ) -> serde_json::Value {
+        let reply = self.post_reply(conversation_id, generation, expected_revision, inner).await;
+        open_sealed(&self.keys, &reply)
+    }
+
+    /// [`Self::post`] without opening the answer, for the refusals that are an HTTP status.
+    async fn post_reply(
+        &self,
+        conversation_id: &str,
+        generation: u32,
+        expected_revision: serde_json::Value,
+        mut inner: serde_json::Value,
+    ) -> Reply {
+        let command_id = self.command_id();
+        let object = inner.as_object_mut().expect("an inner object");
+        object.insert("commandId".into(), serde_json::json!(command_id));
+        object.insert("clientRequestId".into(), serde_json::json!(CLIENT_REQUEST_ID));
+        object.insert("conversationId".into(), serde_json::json!(conversation_id));
+        object.insert("generation".into(), serde_json::json!(generation));
+        object.insert("issuedAtMs".into(), serde_json::json!(1));
+        object.insert("expectedRevision".into(), expected_revision);
+
+        let frame = self.frame(conversation_id, &command_id, generation, &inner);
+        send(
+            self.port(),
+            "POST",
+            &format!("/v1/conversations/{conversation_id}/commands"),
+            &self.headers(),
+            Some(serde_json::to_vec(&frame).unwrap().as_slice()),
+        )
+        .await
+    }
+
+    fn frame(
+        &self,
+        conversation_id: &str,
+        command_id: &str,
+        generation: u32,
+        inner: &serde_json::Value,
+    ) -> Frame {
+        let mut spec = FrameSpec::new(
+            DEPLOYMENT_A,
+            BROWSER_KEY_ID,
+            DEVICE_ID,
+            conversation_id,
+            command_id,
+            CLIENT_REQUEST_ID,
+            self.next_seq(),
+            self.handle.transport().host.now_ms(),
+        );
+        spec.generation = generation;
+        common::seal(&spec, &self.keys, &self.browser.identity, inner)
+    }
+}
+
+async fn boot() -> Harness {
+    let ctx = Arc::new(InMemoryRuntimeContext::new());
+    ctx.register_deployment(DEPLOYMENT_A);
+    ctx.register_deployment(DEPLOYMENT_B);
+
+    let backend = Arc::new(RuntimeBackend::new(ctx.clone() as Arc<dyn RuntimeContext>));
+    let browser = TestBrowser::new();
+    let browsers = Arc::new(ApprovedBrowsers::new());
+    common::approve_windows(
+        &browsers,
+        &[
+            ("main", browser.approval(DEPLOYMENT_A, BROWSER_KEY_ID, PAIRING_ID, DEVICE_ID)),
+            ("server-1", browser.approval(DEPLOYMENT_B, BROWSER_KEY_ID, PAIRING_ID, DEVICE_ID)),
+        ],
+    );
+    let scope = Arc::new(RegistryScope::new(
+        ctx.clone() as Arc<dyn RuntimeContext>,
+        Arc::clone(&browsers),
+    ));
+    let core = Arc::new(CommandCore::new(
+        ctx.clone() as Arc<dyn RuntimeContext>,
+        scope as Arc<dyn ScopeCheck>,
+        backend.clone() as Arc<dyn CommandBackend>,
+    ));
+    let host: Arc<InMemoryHost> = Arc::new(InMemoryHost::new());
+
+    let handle = simple_issue_tracker_relay_lib::transport::start(
+        LocalTransportConfig {
+            port: 0,
+            bind_v6: false,
+            long_poll_ms: 400,
+            ..LocalTransportConfig::default()
+        },
+        host as Arc<dyn TransportHost>,
+        browsers,
+    )
+    .expect("start the loopback transport");
+    common::install_device_identity(&handle);
+    // As `lib.rs` does: the proxy and the loop reach the core's own gate through the session store.
+    backend.sessions().set_tool_gate(Arc::clone(core.tool_gate()));
+    let gate = Arc::clone(core.tool_gate());
+    assert!(handle.attach_core(core));
+
+    let (session_id, keys) =
+        common::open_session(handle.port(), &browser, DEPLOYMENT_A, BROWSER_KEY_ID, PAIRING_ID)
+            .await;
+    Harness {
+        handle,
+        ctx,
+        gate,
+        browser,
+        session_id,
+        keys,
+        outbound_seq: std::cell::Cell::new(0),
+        next_command: std::cell::Cell::new(0),
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Helpers
+// ---------------------------------------------------------------------------
+
+fn result_of(event: &serde_json::Value) -> &serde_json::Value {
+    assert_eq!(event["type"], "command.completed", "{event}");
+    &event["result"]
+}
+
+fn rejection_of(event: &serde_json::Value) -> (&str, &str) {
+    assert_eq!(event["type"], "command.rejected", "{event}");
+    (
+        event["code"].as_str().expect("a code"),
+        event["message"].as_str().unwrap_or_default(),
+    )
+}
+
+/// The revision the app now holds, off whichever of the three answers came back.
+///
+/// A rejection carries `currentRevision` rather than `revision`, and it is **not** the revision the
+/// command was sent with: §3.3 bumps on acceptance, so a command that was accepted and then refused
+/// by the runtime has still moved the conversation on. A test that kept its own count would send the
+/// stale one next and read `revision_conflict` for a reason that has nothing to do with what it is
+/// testing.
+fn revision_of(event: &serde_json::Value) -> u32 {
+    event["revision"]
+        .as_u64()
+        .or_else(|| event["currentRevision"].as_u64())
+        .unwrap_or(0) as u32
+}
+
+/// The fake CLI as a `claude` runner, the scripted host on the deployment, MCP on, and one
+/// conversation started on it.
+async fn conversation_with_tools(harness: &Harness) -> (Arc<FakeToolHost>, u32) {
+    let schema = serde_json::json!({ "type": "object", "properties": { "title": { "type": "string" } }, "required": ["title"], "additionalProperties": false });
+    let host = FakeToolHost::new(vec![FakeToolHost::tool("add_note", true, schema)]);
+    harness.ctx.set_tool_host(DEPLOYMENT_A, Some(host.clone() as Arc<dyn ToolHost>));
+
+    let fixture = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/fake-runner.sh");
+    assert!(std::fs::metadata(&fixture).expect("fixture").permissions().mode() & 0o111 != 0);
+    harness.ctx.ui_script().push_decision(NativeDecision::Approved); // the runner's command line
+    let runner = runners::add_runner(
+        &(harness.ctx.clone() as Arc<dyn RuntimeContext>),
+        DEPLOYMENT_A,
+        Runner::Cli(CliRunner {
+            id: String::new(),
+            r#type: "claude".into(),
+            name: "fake runner".into(),
+            binary: fixture.to_string_lossy().into_owned(),
+            args_template: Vec::new(),
+            stdin_mode: "stdin".into(),
+            models: vec!["fake-model".into()],
+            cwd_required: false,
+            env: Default::default(),
+            native_session: None,
+            default_mode: None,
+            default_effort: None,
+            account: None,
+            account_dir: None,
+        }),
+    )
+    .await
+    .expect("runner");
+    let runner_id = runner.id().to_string();
+    let event = harness
+        .control(serde_json::json!({
+            "type": "settings.put",
+            "session": { "idleTimeoutMin": 0, "connectMcp": true, "defaultRunnerId": runner_id },
+        }))
+        .await;
+    assert_eq!(result_of(&event)["session"]["connectMcp"], true);
+    let event = harness
+        .conversation(1, serde_json::Value::Null, serde_json::json!({
+            "type": "conversation.start", "runnerId": runner_id, "model": "fake-model", "mode": "", "title": "tools",
+        }))
+        .await;
+    assert_eq!(event["type"], "command.completed", "start: {event}");
+    (host, revision_of(&event))
+}
+
+/// The prompt the gate raised, from the conversation's snapshot.
+async fn prompt_of(harness: &Harness) -> serde_json::Value {
+    tokio::time::timeout(SETTLE, async {
+        loop {
+            let body = harness.get(&format!("/v1/conversations/{CONVERSATION}")).await;
+            if let Some(record) = body["snapshot"]["pendingPermissions"].as_array().and_then(|r| r.first().cloned()) {
+                return record;
+            }
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+    })
+    .await
+    .expect("the gate's prompt reached the conversation")
+}
+
+fn respond(record: &serde_json::Value, decision: &str) -> serde_json::Value {
+    serde_json::json!({
+        "type": "permission.respond",
+        "permissionId": record["permissionId"],
+        "turnId": record["turnId"],
+        "requestHash": record["requestHash"],
+        "decision": decision,
+        "optionId": decision,
+    })
+}
+
+/// The two halves of the property, whichever path raised the prompt: the page's yes asks this
+/// computer, a no from this computer runs nothing, and the page may still refuse.
+async fn the_page_alone_cannot_approve(harness: &Harness, host: &FakeToolHost, revision: u32) -> u32 {
+    let record = prompt_of(harness).await;
+    assert_eq!(record["toolName"], "add_note", "{record}");
+    assert_ne!(record["native"], true, "the page gets a button; pressing it is what is checked");
+
+    harness.ctx.ui_script().push_decision(NativeDecision::Denied);
+    let asked = harness.ctx.ui_script().requests().len();
+    let event = harness.conversation(1, serde_json::json!(revision), respond(&record, "allow")).await;
+    assert_eq!(rejection_of(&event).0, "native_denied", "{event}");
+    assert_eq!(harness.ctx.ui_script().requests().len(), asked + 1, "this computer was asked");
+    assert_eq!(
+        harness.ctx.ui_script().requests().last().map(|r| r.kind.clone()),
+        Some(NativeConfirmKind::Elevation { bypass: false })
+    );
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    assert!(host.calls().is_empty(), "nothing ran");
+
+    let revision = revision_of(&event);
+    let event = harness.conversation(1, serde_json::json!(revision), respond(&record, "deny")).await;
+    assert_eq!(result_of(&event)["decision"], "deny", "{event}");
+    assert!(host.calls().is_empty());
+    revision_of(&event)
+}
+
+/// Rule 1, S-15, through the proxy: a raw `tools/call` on the session's capability.
+#[tokio::test]
+async fn a_page_without_elevation_cannot_approve_a_write_tool_through_the_proxy() {
+    let harness = boot().await;
+    let (host, revision) = conversation_with_tools(&harness).await;
+    let session = conversations::session_id(harness.ctx.as_ref(), DEPLOYMENT_A, CONVERSATION)
+        .expect("read")
+        .expect("the conversation's session");
+    let dir = config::session_dir(harness.ctx.as_ref(), DEPLOYMENT_A, &session).expect("session dir");
+    let config: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(dir.join("mcp.json")).expect("mcp.json")).expect("json");
+    let url = config["mcpServers"]
+        .as_object()
+        .and_then(|servers| servers.values().next())
+        .and_then(|server| server["url"].as_str())
+        .expect("the capability URL")
+        .to_string();
+
+    let call = tokio::spawn(async move {
+        reqwest::Client::new()
+            .post(&url)
+            .header("content-type", "application/json")
+            .body(serde_json::json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/call",
+                "params": { "name": "add_note", "arguments": { "title": "from the shell" } } }).to_string())
+            .send()
+            .await
+            .expect("proxy")
+            .json::<serde_json::Value>()
+            .await
+            .expect("json")
+    });
+    the_page_alone_cannot_approve(&harness, &host, revision).await;
+    let answer = tokio::time::timeout(SETTLE, call).await.expect("answered").unwrap();
+    assert_eq!(answer["result"]["isError"], true, "{answer}");
+    assert_eq!(answer["result"]["content"][0]["text"], "The user did not allow this call.");
+    assert!(host.calls().is_empty());
+}
+
+/// Rule 1, through the gate as the HTTP tool loop calls it (the loop itself is lane L's).
+#[tokio::test]
+async fn a_page_without_elevation_cannot_approve_a_write_tool_from_the_loop() {
+    let harness = boot().await;
+    let (host, revision) = conversation_with_tools(&harness).await;
+    let gate = Arc::clone(&harness.gate);
+    let call = tokio::spawn(async move {
+        let conversation: ConversationId = CONVERSATION.parse().expect("id");
+        let caller = ToolCaller { origin: DEPLOYMENT_A, conversation_id: &conversation, turn_id: "", path: CallPath::Loop };
+        gate.call(&caller, "add_note", serde_json::json!({ "title": "from the model" }), &Cancel::new()).await
+    });
+    the_page_alone_cannot_approve(&harness, &host, revision).await;
+    let outcome = tokio::time::timeout(SETTLE, call).await.expect("answered").unwrap();
+    assert_eq!(outcome.text, "The user did not allow this call.");
+    assert!(host.calls().is_empty());
+}

@@ -318,7 +318,7 @@ impl ToolGate {
             conversation_id: conversation.to_string(),
         });
         let raised = RaisedPermission {
-            turn_id: caller.turn_id.to_string(),
+            turn_id: self.turn_for_prompt(caller, conversation),
             tool_name: spec.name.as_str().to_string(),
             summary: summary_of(args),
             options: vec![
@@ -362,6 +362,35 @@ impl ToolGate {
             return Err(Refusal::ConversationEnded);
         }
         Ok(())
+    }
+
+    /// The turn a prompt is filed under. `permission.respond` must name a valid turn id, so a prompt
+    /// with none could never be answered: the caller's turn, else the turn open in the
+    /// conversation now (a CLI's, as the bridge recorded it — the proxy cannot know it), else a new
+    /// id of the same shape.
+    fn turn_for_prompt(&self, caller: &ToolCaller<'_>, conversation: &str) -> String {
+        if !caller.turn_id.is_empty() {
+            return caller.turn_id.to_string();
+        }
+        let log = crate::runtime::outbox::EventLog::new(Arc::clone(&self.ctx));
+        let mut open: Option<String> = None;
+        if let Ok((recent, _)) = log.history_page(caller.origin, conversation, None, 200) {
+            for event in recent {
+                let turn = event.payload.get("turnId").and_then(Value::as_str).map(str::to_string);
+                match event.kind.as_str() {
+                    "turn.started" => open = turn,
+                    "turn.ended" if open == turn => open = None,
+                    _ => {}
+                }
+            }
+        }
+        open.unwrap_or_else(|| {
+            use base64::Engine as _;
+            use rand_core::RngCore as _;
+            let mut raw = [0u8; 16];
+            rand_core::OsRng.fill_bytes(&mut raw);
+            format!("turn_{}", base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(raw))
+        })
     }
 
     /// Step 2: a place for one more call of this conversation now, or `None`.
@@ -923,5 +952,28 @@ mod tests {
         let other = ToolCaller { origin: "https://elsewhere.test", ..caller };
         assert!(gate.list(&other).await.is_empty());
         assert_eq!(host.calls().len(), 1);
+    }
+
+    /// `permission.respond` names a valid turn id, so every prompt of the gate carries one: the
+    /// conversation's open turn when the caller cannot say (the proxy), else a new one.
+    #[tokio::test]
+    async fn a_prompt_is_filed_under_an_answerable_turn() {
+        let f = fixture(BUNDLED_ORIGIN, "default");
+        let call = f.call(BUNDLED_ORIGIN, "add_note", json!({ "title": "x" }), Cancel::new());
+        let minted = f.prompt(BUNDLED_ORIGIN).await.turn_id;
+        assert!(minted.parse::<crate::runtime::ids::TurnId>().is_ok(), "{minted}");
+        call.abort();
+        let _ = call.await;
+
+        let open = "turn_AAAAAAAAAAAAAAAAAAAAAA";
+        let log = crate::runtime::outbox::EventLog::new(f.ctx.clone());
+        log.record(BUNDLED_ORIGIN, CONV, crate::runtime::protocol::InnerEvent::TurnStarted(crate::runtime::protocol::TurnStarted {
+            conversation_id: CONV.into(), generation: 0, seq: 0, emitted_at_ms: 0, turn_id: open.into(),
+            command_id: String::new(), role: "assistant".into(), revision: 1,
+        }))
+        .unwrap();
+        let call = f.call(BUNDLED_ORIGIN, "add_note", json!({ "title": "y" }), Cancel::new());
+        assert_eq!(f.prompt(BUNDLED_ORIGIN).await.turn_id, open, "the CLI's open turn");
+        call.abort();
     }
 }

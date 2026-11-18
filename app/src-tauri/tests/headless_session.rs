@@ -26,7 +26,9 @@ use simple_issue_tracker_relay_lib::runtime::events::{EventFilter, EventSink, Ru
 use simple_issue_tracker_relay_lib::runtime::native::{
     NativeConfirm, NativeConfirmKind, NativeDecision, NativeUi,
 };
+use simple_issue_tracker_relay_lib::runtime::permissions::Elevations;
 use simple_issue_tracker_relay_lib::runtime::protocol::Decision;
+use simple_issue_tracker_relay_lib::runtime::toolhost::gate::ToolGate;
 use simple_issue_tracker_relay_lib::runtime::runners::{self, CliRunner, Runner};
 use simple_issue_tracker_relay_lib::runtime::sessions::{
     self, SessionStore, StartInput, EVENT_SESSION_EVENT, EVENT_SESSION_PERMISSION,
@@ -724,8 +726,9 @@ async fn a_quick_chat_turn_reattaches_the_thread_of_a_dead_session() {
 
 /// IST-62, two things a session gets right about its MCP capability:
 ///
-///  - started while this computer is not connected to the server, it still gets one, so the
-///    connection made later reaches it (it used to get no MCP at all, for its whole life);
+///  - started while its origin has no tool host, it still gets one, so a host that appears later
+///    (a standalone that starts) reaches it: the proxy answers from the tool gate at every request
+///    (plan P4 §1.6). It used to get no MCP at all, for its whole life;
 ///  - two resumes arriving together start one child, not two. The second used to retire the first
 ///    child's capability, which then got `404` on its first MCP call.
 #[tokio::test]
@@ -740,6 +743,8 @@ async fn a_disconnected_session_gets_mcp_and_a_double_resume_starts_one_child() 
     let mut rx = ctx.events().subscribe(EventFilter::All);
     let shared: SharedRuntime = ctx.clone();
     let store = SessionStore::new();
+    // As `lib.rs` wires it: the proxy answers from the core's gate.
+    store.set_tool_gate(Arc::new(ToolGate::new(shared.clone(), Arc::new(Elevations::new()))));
     let argv_log = ctx.path().join("argv.log");
     let registered = runners::add_runner(
         &shared,
@@ -810,11 +815,12 @@ async fn a_disconnected_session_gets_mcp_and_a_double_resume_starts_one_child() 
         .expect("an --mcp-config path even while disconnected");
     let config = std::fs::read_to_string(config_path).expect("mcp.json");
     let url = serde_json::from_str::<serde_json::Value>(&config).expect("json")["mcpServers"]
-        ["issue-tracker"]["url"]
-        .as_str()
+        .as_object()
+        .and_then(|servers| servers.values().next())
+        .and_then(|server| server["url"].as_str())
         .expect("a url")
         .to_string();
-    // Live, and saying "reconnect" until there is a connection to forward under.
+    // Live, and listing nothing until there is a host for this origin.
     let res = reqwest::Client::new()
         .post(&url)
         .header("content-type", "application/json")
@@ -822,7 +828,8 @@ async fn a_disconnected_session_gets_mcp_and_a_double_resume_starts_one_child() 
         .send()
         .await
         .expect("reach the proxy");
-    assert_eq!(res.status(), 401);
+    assert_eq!(res.status(), 200);
+    assert_eq!(res.json::<serde_json::Value>().await.expect("json")["result"]["tools"], serde_json::json!([]));
 
     // A turn, so the CLI reports the native id a resume needs; then let it exit.
     sessions::send_prompt(ctx.as_ref(), &store, DEPLOYMENT, &sid, "hello")

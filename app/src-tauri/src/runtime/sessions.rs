@@ -1006,25 +1006,13 @@ async fn launch(
     let connect_mcp = meta.connect_mcp.unwrap_or(settings.connect_mcp);
     // Against the session's own server.
     let server = key.deployment_id.as_str();
-    let upstream = match connect_mcp {
-        // Any server an agent can reach gets a capability, connected or not: the proxy resolves
-        // the credential on every request, so a session started while disconnected (or before a
-        // re-pairing) picks the connection up once it is back instead of running without tools
-        // for its whole life. Until then each call answers "reconnect" rather than nothing.
-        // `?`: a credential store that refused is still reported, not quietly turned into a
-        // session with no tools (design §7.2).
-        // The one account of T1/T2 (plan P3 §2.6); T3 puts an account on the origin's trust record.
-        true if mcp::reachable_base(server).is_some() => {
-            mcp::target(ctx.as_ref(), server, super::origins::LOCAL_ACCOUNT).await?;
-            Some(mcp_proxy::Upstream::Account(super::origins::LOCAL_ACCOUNT.to_string()))
-        }
+    // The agent is handed a loopback capability URL, never a credential (plan P4 §1.6). Registered
+    // per launch whenever the session connects MCP — what it serves is decided by the tool gate at
+    // every request, so a standalone that starts later gives this session its tools — and released
+    // when the child exits. No gate (a harness that never wired one) means no capability.
+    let mcp = match (connect_mcp, store.tool_gate()) {
+        (true, Some(gate)) => Some(mcp_proxy::register(ctx, server, &key.session_id, gate)?),
         _ => None,
-    };
-    // The agent is handed a loopback capability URL, never a credential. Registered per launch, so
-    // a resumed session's rewritten config names a live capability; released when the child exits.
-    let mcp = match upstream {
-        Some(upstream) => Some(mcp_proxy::register(ctx, server, &key.session_id, upstream)?),
-        None => None,
     };
     // Everything that can still fail before the spawn, in one block so a failure also takes the
     // capability registered above with it.
