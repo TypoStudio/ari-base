@@ -95,9 +95,18 @@ describe('window stack', () => {
     expect(moved.windows[1]!.rect).toEqual(drawn.b)
     expect(stackReducer(s, { type: 'close', id: 'a' }).tile).toBeNull()
   })
-  test('a window larger than a shrunken viewport is drawn inside it and returns to its place when it grows', () => {
+  test('a window pushed outside a shrunken viewport is drawn inside it and returns to its place when it grows', () => {
     const s = stackReducer(open(emptyStack, 'a'), { type: 'setRect', id: 'a', rect: { x: 700, y: 500, w: 400, h: 300 } })
     expect(placeWindows(s, { w: 800, h: 600 })[0]!.rect).toEqual({ x: 400, y: 300, w: 400, h: 300 })
     expect(placeWindows(s, { w: 1400, h: 900 })[0]!.rect).toEqual({ x: 700, y: 500, w: 400, h: 300 })
+  })
+  test('a window larger than the viewport keeps its top-left corner on screen and its stored size', () => {
+    const s = stackReducer(open(emptyStack, 'a'), { type: 'setRect', id: 'a', rect: { x: 100, y: 80, w: 1000, h: 700 } })
+    const r = placeWindows(s, { w: 800, h: 600 })[0]!.rect
+    expect(r.x).toBeGreaterThanOrEqual(0)
+    expect(r.y).toBeGreaterThanOrEqual(0)
+    expect(r.w).toBeGreaterThan(0)
+    expect(r.h).toBeGreaterThan(0)
+    expect(placeWindows(s, { w: 1400, h: 900 })[0]!.rect).toEqual({ x: 100, y: 80, w: 1000, h: 700 })
   })
 })

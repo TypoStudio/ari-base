@@ -95,6 +95,8 @@ describe('useAsk', () => {
     let value: unknown
     await act(async () => {
       const job = api!.askJson<{ n: number }>({ prompt: 'n', schema: { type: 'object', additionalProperties: false, properties: { n: { type: 'integer' } } } })
+      await Promise.resolve()
+      expect(screen.getByTestId('pending').textContent).toBe('1')
       value = await job
     })
     expect(value).toEqual({ n: 1 })
