@@ -190,9 +190,34 @@ id_type!(
     }
 );
 
+id_type!(
+    /// A model name a page hands to a runner — `runners.ask.model` (plan P4 §4.1) —
+    /// `^[A-Za-z0-9][A-Za-z0-9._:/@-]{0,127}$`. It becomes the value of a CLI option or a field
+    /// of a vendor's request, so it never starts with `-` (security review S-12) and carries no
+    /// space, quote or control character. The protocol keeps `model` a string; the ask parses it.
+    ModelName, "model", |v| {
+        let bytes = v.as_bytes();
+        (1..=128).contains(&bytes.len())
+            && bytes[0].is_ascii_alphanumeric()
+            && bytes
+                .iter()
+                .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b':' | b'/' | b'@' | b'-'))
+    }
+);
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_model_name_is_the_documented_pattern() {
+        for good in ["sonnet", "claude-opus-5-5", "gpt-oss:20b", "qwen3/8b@q4", "llama3.1_8b", "a", &"a".repeat(128)] {
+            assert!(ModelName::parse(good).is_ok(), "{good}");
+        }
+        for bad in ["", "-m", "--yolo", ".x", "a b", "a\nb", "a\"b", "a;b", "가", &"a".repeat(129)] {
+            assert!(ModelName::parse(bad).is_err(), "{bad:?}");
+        }
+    }
 
     /// The ids the fixtures use pass; every malformed shape §1 lists is refused.
     fn refuses_the_malformed(parse: fn(&str) -> bool, prefix: &str) {

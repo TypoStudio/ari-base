@@ -12,19 +12,42 @@
 //!   came with. It is removed when the ask ends — answered, failed, or dropped mid-run.
 //! - **Never the page's mode.** The launch names its own mode; the runner's stored mode, effort and
 //!   argument template are not read.
+//! - **A validated model** ([`model_for`]): one the runner lists, or a [`ModelName`] when it lists
+//!   none.
+//! - **Size and time.** A prompt over 48 KiB is refused; an answer over 1 MiB is cut and says so;
+//!   240 s.
+//! - **The app chooses the runner** when the page names none ([`runner_for`]): the `work` role,
+//!   then `chat`, then `defaultRunnerId`.
+//! - **Spend** (owner decision Q6): two asks at once and thirty a minute per origin ([`AskLimits`]),
+//!   and every ask that reached a runner is a row of the usage ledger.
 
+use std::collections::{HashMap, VecDeque};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::Arc;
-use std::time::Duration;
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
 
+use super::commands::{coded_rejection, retryable_rejection};
 use super::context::OriginFile;
+use super::ids::{ModelName, RunnerId};
+use super::protocol::{reject, AskAnswer, TurnUsage};
 use super::runners::{CliRunner, HttpRunner, Runner};
+use super::usage::{UsageKind, UsageRow};
 use super::RuntimeContext;
 
 /// Long enough for a model to read a few screenshots and write a page; a draft that takes longer
 /// than this is a runner that is stuck.
 pub const ASK_TIMEOUT: Duration = Duration::from_secs(240);
+
+/// The largest prompt an ask takes (plan §4.1). Refused, not cut: a cut question is another question.
+pub const MAX_PROMPT_BYTES: usize = 48 * 1024;
+/// The largest answer an ask returns; past it the text is cut and `truncated` is set.
+pub const MAX_ANSWER_BYTES: usize = 1024 * 1024;
+/// Asks of one origin running at once (owner decision Q6).
+pub const MAX_IN_FLIGHT: usize = 2;
+/// Asks of one origin admitted in any [`RATE_WINDOW`] (owner decision Q6).
+pub const MAX_PER_WINDOW: usize = 30;
+pub const RATE_WINDOW: Duration = Duration::from_secs(60);
 
 /// The mode a claude ask is launched in: the CLI's asking mode, which claude 2.1.325 calls `manual`
 /// (`default` is no longer among `--permission-mode`'s choices, plan §1.9). With
@@ -52,6 +75,121 @@ pub fn eligible(runner: &Runner) -> Option<AskRunner<'_>> {
         Runner::Cli(cli) if cli.r#type == "claude" => Some(AskRunner::Claude(cli)),
         Runner::Cli(_) => None,
     }
+}
+
+/// `ask_too_large` for a prompt over [`MAX_PROMPT_BYTES`].
+pub fn prompt_fits(prompt: &str) -> Result<(), String> {
+    if prompt.len() > MAX_PROMPT_BYTES {
+        return Err(coded_rejection(reject::ASK_TOO_LARGE, "질문이 너무 깁니다(48 KiB 까지)."));
+    }
+    Ok(())
+}
+
+/// The runner an ask uses, and the model its role names: the page's `runnerId`; else the `work`
+/// role, then `chat`, then `settings.session.defaultRunnerId` (plan §4.1, §5.1); none is
+/// `runner_required`. The page never chooses the default — the settings on this computer do.
+pub async fn runner_for(
+    ctx: &dyn RuntimeContext,
+    named: Option<&RunnerId>,
+) -> Result<(RunnerId, Option<String>), String> {
+    if let Some(id) = named {
+        return Ok((id.clone(), None));
+    }
+    let settings = super::sessions::get_session_settings(ctx).await?;
+    let roles = settings.roles.unwrap_or_default();
+    if let Some(choice) = roles.work.or(roles.chat) {
+        return Ok((choice.runner_id, choice.model));
+    }
+    settings
+        .default_runner_id
+        .as_deref()
+        .and_then(|id| RunnerId::parse(id).ok())
+        .map(|id| (id, None))
+        .ok_or_else(|| coded_rejection(reject::RUNNER_REQUIRED, "물어볼 러너를 고르세요."))
+}
+
+/// The model an ask names, checked (plan §4.1): a member of the runner's `models` when that list
+/// is non-empty, else a [`ModelName`]. None named is the runner's own default (`""`).
+pub fn model_for(runner: AskRunner<'_>, asked: Option<&str>) -> Result<String, String> {
+    let Some(asked) = asked.filter(|m| !m.is_empty()) else {
+        return Ok(String::new());
+    };
+    let refused = || coded_rejection(reject::MODEL_NOT_ALLOWED, "이 러너가 쓸 수 없는 모델입니다.");
+    let name = ModelName::parse(asked).map_err(|_| refused())?;
+    let listed = match runner {
+        AskRunner::Claude(cli) => &cli.models,
+        AskRunner::Http(http) => &http.models,
+    };
+    if !listed.is_empty() && !listed.iter().any(|m| m == name.as_str()) {
+        return Err(refused());
+    }
+    Ok(name.as_str().to_string())
+}
+
+/// The per-origin spend limit of owner decision Q6, held by the command backend. A refused ask is
+/// not counted.
+#[derive(Default)]
+pub struct AskLimits {
+    by_origin: Mutex<HashMap<String, OriginAsks>>,
+}
+
+#[derive(Default)]
+struct OriginAsks {
+    in_flight: usize,
+    admitted: VecDeque<Instant>,
+}
+
+/// One admitted ask. Dropping it — answered, failed, or the command future dropped — frees its
+/// slot; the minute's count keeps it.
+pub struct AskPermit<'a> {
+    limits: &'a AskLimits,
+    origin: String,
+}
+
+impl AskLimits {
+    /// `ask_busy` (retryable) when this origin already has [`MAX_IN_FLIGHT`] asks running or was
+    /// admitted [`MAX_PER_WINDOW`] times in the last [`RATE_WINDOW`].
+    pub fn admit(&self, origin: &str) -> Result<AskPermit<'_>, String> {
+        self.admit_at(origin, Instant::now()).ok_or_else(|| {
+            retryable_rejection(reject::ASK_BUSY, "질문이 너무 잦습니다. 잠시 뒤 다시 물어보세요.")
+        })
+    }
+
+    fn admit_at(&self, origin: &str, now: Instant) -> Option<AskPermit<'_>> {
+        let mut map = self.by_origin.lock().expect("ask limits");
+        let entry = map.entry(origin.to_string()).or_default();
+        while entry.admitted.front().is_some_and(|t| now.saturating_duration_since(*t) >= RATE_WINDOW) {
+            entry.admitted.pop_front();
+        }
+        if entry.in_flight >= MAX_IN_FLIGHT || entry.admitted.len() >= MAX_PER_WINDOW {
+            return None;
+        }
+        entry.in_flight += 1;
+        entry.admitted.push_back(now);
+        Some(AskPermit { limits: self, origin: origin.to_string() })
+    }
+}
+
+impl Drop for AskPermit<'_> {
+    fn drop(&mut self) {
+        let mut map = self.limits.by_origin.lock().expect("ask limits");
+        if let Some(entry) = map.get_mut(&self.origin) {
+            entry.in_flight = entry.in_flight.saturating_sub(1);
+        }
+    }
+}
+
+/// `text` cut to at most [`MAX_ANSWER_BYTES`] on a character boundary, and whether it was.
+fn cut_answer(mut text: String) -> (String, bool) {
+    if text.len() <= MAX_ANSWER_BYTES {
+        return (text, false);
+    }
+    let mut at = MAX_ANSWER_BYTES;
+    while !text.is_char_boundary(at) {
+        at -= 1;
+    }
+    text.truncate(at);
+    (text, true)
 }
 
 /// claude's whole argv for one question, from claude 2.1.325's `--help`. `--restricted` removes the
@@ -151,6 +289,9 @@ fn sweep(root: &Path) {
     }
 }
 
+/// Asks once and records the ask in the usage ledger, answered or not — the runner was reached, so
+/// the account may have been spent. The checks above ([`prompt_fits`], [`eligible`], [`model_for`],
+/// [`AskLimits::admit`]) are the caller's, before this.
 pub async fn ask(
     ctx: &dyn RuntimeContext,
     deployment_id: &str,
@@ -159,13 +300,47 @@ pub async fn ask(
     effort: Option<&str>,
     prompt: &str,
     attachments: &[PathBuf],
-) -> Result<String, String> {
+) -> Result<AskAnswer, String> {
     let scratch = Scratch::make(ctx, deployment_id)?;
-    let runner = match runner {
-        AskRunner::Claude(cli) => Runner::Cli(claude_for_one_question(cli, effort, !attachments.is_empty())),
-        AskRunner::Http(http) => Runner::Http(http.clone()),
+    let (runner_id, launched) = match runner {
+        AskRunner::Claude(cli) => {
+            (cli.id.as_str(), Runner::Cli(claude_for_one_question(cli, effort, !attachments.is_empty())))
+        }
+        AskRunner::Http(http) => (http.id.as_str(), Runner::Http(http.clone())),
     };
-    ask_in(scratch.path(), &runner, model, prompt, attachments, ASK_TIMEOUT).await
+    let answer = ask_in(scratch.path(), &launched, model, prompt, attachments, ASK_TIMEOUT).await;
+    drop(scratch);
+    // A CLI ask reports no token counts here; the row still records that an ask was made.
+    record(ctx, deployment_id, runner_id, model, None);
+    let (text, truncated) = cut_answer(answer?);
+    Ok(AskAnswer { text, truncated, usage: None })
+}
+
+/// One ledger row for one ask. A ledger that cannot be written does not take back an answer that
+/// was already paid for; it is logged.
+fn record(ctx: &dyn RuntimeContext, origin: &str, runner_id: &str, model: &str, usage: Option<&TurnUsage>) {
+    let n = |v: Option<u64>| v.unwrap_or(0);
+    let at_ms = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| u64::try_from(d.as_millis()).unwrap_or(u64::MAX))
+        .unwrap_or(0);
+    let row = UsageRow {
+        origin,
+        conversation_id: None,
+        turn_id: None,
+        runner_id,
+        model,
+        kind: UsageKind::Ask,
+        input: n(usage.and_then(|u| u.input_tokens)),
+        output: n(usage.and_then(|u| u.output_tokens)),
+        cache_read: n(usage.and_then(|u| u.cache_read_tokens)),
+        cache_write: n(usage.and_then(|u| u.cache_write_tokens)),
+        cost_reported_micros: None,
+        at_ms,
+    };
+    if let Err(e) = super::usage::record(ctx, &row) {
+        eprintln!("[relay] runners.ask: usage not recorded: {e}");
+    }
 }
 
 /// Kills the child's process group if the ask is dropped while it runs — the command future going
@@ -401,7 +576,7 @@ mod tests {
         // Answered.
         let cli = claude(&format!("{record}; echo answer"));
         let answer = ask(&ctx, origin, AskRunner::Claude(&cli), "", None, "q", &[]).await.expect("answer");
-        assert_eq!(answer.trim(), "answer");
+        assert_eq!(answer.text.trim(), "answer");
         let (dir, mode, _) = read_seen();
         assert!(dir.starts_with(std::fs::canonicalize(&root).unwrap()), "{dir:?} is not under {root:?}");
         assert_eq!(mode, "700", "owner-only");
@@ -439,6 +614,51 @@ mod tests {
             tokio::time::sleep(Duration::from_millis(20)).await;
         }
         assert!(!alive, "the child of a dropped ask is still running");
+    }
+
+    /// Q6: two at once and thirty a minute, per origin. A slot comes back when a permit is dropped;
+    /// the minute's count does not until the minute has passed. Another origin is not affected.
+    #[test]
+    fn two_at_once_and_thirty_a_minute_per_origin() {
+        let limits = AskLimits::default();
+        let t0 = Instant::now();
+        let a = limits.admit_at("o", t0).expect("first");
+        let b = limits.admit_at("o", t0).expect("second");
+        assert!(limits.admit_at("o", t0).is_none(), "a third at once");
+        assert!(limits.admit_at("p", t0).is_some(), "another origin has its own");
+        drop(a);
+        drop(limits.admit_at("o", t0).expect("a freed slot is reused"));
+        drop(b);
+        for n in 3..MAX_PER_WINDOW {
+            drop(limits.admit_at("o", t0 + Duration::from_secs(1)).unwrap_or_else(|| panic!("ask {n}")));
+        }
+        assert!(limits.admit_at("o", t0 + Duration::from_secs(59)).is_none(), "the thirty-first in the minute");
+        assert!(limits.admit_at("o", t0 + RATE_WINDOW).is_some(), "the first three have left the window");
+    }
+
+    #[test]
+    fn an_answer_is_cut_on_a_character_boundary() {
+        assert_eq!(cut_answer("short".into()), ("short".into(), false));
+        let exact = "a".repeat(MAX_ANSWER_BYTES);
+        assert_eq!(cut_answer(exact.clone()), (exact, false));
+        let long = format!("{}가", "a".repeat(MAX_ANSWER_BYTES - 1));
+        let (text, truncated) = cut_answer(long);
+        assert!(truncated);
+        assert_eq!(text.len(), MAX_ANSWER_BYTES - 1, "the three-byte character is not split");
+    }
+
+    #[test]
+    fn a_model_is_the_runners_own_or_a_model_name() {
+        let listed = CliRunner { r#type: "claude".into(), models: vec!["sonnet".into()], ..Default::default() };
+        let open = CliRunner { r#type: "claude".into(), ..Default::default() };
+        assert_eq!(model_for(AskRunner::Claude(&listed), Some("sonnet")).unwrap(), "sonnet");
+        assert!(model_for(AskRunner::Claude(&listed), Some("opus")).is_err());
+        assert_eq!(model_for(AskRunner::Claude(&open), Some("opus")).unwrap(), "opus");
+        assert_eq!(model_for(AskRunner::Claude(&open), None).unwrap(), "", "the runner's own default");
+        for bad in ["-m", "a b", &"m".repeat(129)] {
+            let refusal = model_for(AskRunner::Claude(&open), Some(bad)).unwrap_err();
+            assert!(refusal.contains(reject::MODEL_NOT_ALLOWED), "{bad:?}: {refusal}");
+        }
     }
 
     /// A folder a crashed app left behind is swept by the next ask; a fresh one is not.

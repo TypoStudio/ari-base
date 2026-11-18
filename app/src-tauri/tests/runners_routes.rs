@@ -139,6 +139,11 @@ impl Harness {
 /// No `runners.*` command starts a child process except `runners.test`, and that one is only
 /// reached here with a binary that does not exist, so this exercises the code that ships.
 async fn boot() -> Harness {
+    boot_with_body_cap(None).await
+}
+
+/// [`boot`] with the transport's body cap raised, for a command larger than a frame normally is.
+async fn boot_with_body_cap(max_body_bytes: Option<usize>) -> Harness {
     let ctx = Arc::new(InMemoryRuntimeContext::new());
     ctx.register_deployment(DEPLOYMENT_A);
 
@@ -165,6 +170,7 @@ async fn boot() -> Harness {
             port: 0,
             bind_v6: false,
             long_poll_ms: 400,
+            max_body_bytes: max_body_bytes.unwrap_or(LocalTransportConfig::default().max_body_bytes),
             ..LocalTransportConfig::default()
         },
         host as Arc<dyn TransportHost>,
@@ -849,4 +855,182 @@ async fn an_ask_launches_claude_with_no_tools_no_servers_and_its_own_mode() {
     for absent in ["--dangerously-skip-permissions", "bypassPermissions", "max", "hi"] {
         assert!(!args.iter().any(|a| a == absent), "{absent} reached the argv: {args:?}");
     }
+}
+
+/// Rule 6. A model the runner lists is the only one it takes; with no list, a model name is the
+/// documented pattern — a 200-character one is not, and a dash-led one never reaches the runner.
+#[cfg(unix)]
+#[tokio::test]
+async fn a_model_the_runner_does_not_list_is_refused() {
+    let harness = boot().await;
+    let scratch = tempfile::tempdir().unwrap();
+    let ran = scratch.path().join("ran");
+    let body = format!("touch '{}'\necho answer", ran.display());
+    seed_cli(&harness, scratch.path(), "rnr_listed", "claude", &body, |r| {
+        r.models = vec!["sonnet".into(), "opus".into()];
+    })
+    .await;
+    seed_cli(&harness, scratch.path(), "rnr_open", "claude", &body, |_| {}).await;
+
+    let ask = |runner: &str, model: &str| {
+        serde_json::json!({ "type": "runners.ask", "runnerId": runner, "model": model, "prompt": "hi" })
+    };
+    rejection_of(&harness.run(ask("rnr_listed", "haiku")).await, "model_not_allowed");
+    rejection_of(&harness.run(ask("rnr_open", &"m".repeat(200))).await, "model_not_allowed");
+    rejection_of(&harness.run(ask("rnr_open", "a b")).await, "model_not_allowed");
+    let dash = harness.run(ask("rnr_open", "-m")).await;
+    assert_eq!(dash["type"], "command.rejected", "{dash}");
+    assert!(!ran.exists(), "a refused model reached the runner");
+
+    result_of(&harness.run(ask("rnr_listed", "sonnet")).await);
+    assert!(ran.exists(), "a listed model is asked");
+}
+
+/// Rule 6. A prompt over 48 KiB is refused before anything runs; an answer over 1 MiB comes back
+/// cut, and says so.
+#[cfg(unix)]
+#[tokio::test]
+async fn an_oversize_prompt_is_refused_and_an_oversize_answer_is_cut() {
+    // The loopback's 64 KiB body cap would refuse such a frame first; raised here so the ask's own
+    // limit is what is tested.
+    let harness = boot_with_body_cap(Some(1024 * 1024)).await;
+    let scratch = tempfile::tempdir().unwrap();
+    let ran = scratch.path().join("ran");
+    let body = format!("touch '{}'\nhead -c 1100000 /dev/zero | tr '\\0' 'a'", ran.display());
+    seed_cli(&harness, scratch.path(), "rnr_claude", "claude", &body, |_| {}).await;
+
+    let ask = |prompt: String| serde_json::json!({ "type": "runners.ask", "runnerId": "rnr_claude", "prompt": prompt });
+    rejection_of(&harness.run(ask("a".repeat(48 * 1024 + 1))).await, "ask_too_large");
+    assert!(!ran.exists(), "an oversize prompt reached the runner");
+
+    let event = harness.run(ask("a".repeat(48 * 1024))).await;
+    let answer = result_of(&event);
+    assert_eq!(answer["text"].as_str().unwrap().len(), 1024 * 1024, "cut at 1 MiB");
+    assert_eq!(answer["truncated"], true);
+}
+
+/// Q6. At most two asks of one origin run at once; the third is `ask_busy`, retryable, and runs
+/// nothing. Once one ends, the next is admitted.
+#[cfg(unix)]
+#[tokio::test]
+async fn the_third_ask_at_once_is_refused() {
+    let harness = boot().await;
+    let scratch = tempfile::tempdir().unwrap();
+    let started = scratch.path().join("started");
+    let release = scratch.path().join("release");
+    std::fs::create_dir_all(&started).unwrap();
+    let body = format!(
+        "touch '{}'/$$\nwhile [ ! -f '{}' ]; do sleep 0.05; done\necho answer",
+        started.display(),
+        release.display()
+    );
+    seed_cli(&harness, scratch.path(), "rnr_claude", "claude", &body, |_| {}).await;
+    let ask = || serde_json::json!({ "type": "runners.ask", "runnerId": "rnr_claude", "prompt": "hi" });
+    let count = || std::fs::read_dir(&started).unwrap().count();
+
+    let third = async {
+        while count() < 2 {
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        }
+        // Without the limit the third would wait for the release with the other two; bounded, so
+        // the test fails rather than hangs.
+        let event = tokio::time::timeout(std::time::Duration::from_secs(5), harness.run(ask())).await;
+        std::fs::write(&release, b"").unwrap();
+        event
+    };
+    let (first, second, third) = tokio::join!(harness.run(ask()), harness.run(ask()), third);
+    result_of(&first);
+    result_of(&second);
+    let third = third.expect("the third ask was admitted and waited with the other two");
+    let refused = rejection_of(&third, "ask_busy");
+    assert_eq!(refused["retryable"], true, "{refused}");
+    assert_eq!(count(), 2, "the third ask spawned a runner");
+
+    result_of(&harness.run(ask()).await);
+}
+
+/// Q6, plan §5.6. Thirty asks a minute per origin, and every one of them is a row of the ledger; the
+/// thirty-first is refused and recorded nowhere.
+#[cfg(unix)]
+#[tokio::test]
+async fn the_thirty_first_ask_in_a_minute_is_refused_and_every_ask_is_in_the_ledger() {
+    let harness = boot().await;
+    let scratch = tempfile::tempdir().unwrap();
+    seed_cli(&harness, scratch.path(), "rnr_claude", "claude", "echo answer", |_| {}).await;
+    let ask = || serde_json::json!({ "type": "runners.ask", "runnerId": "rnr_claude", "prompt": "hi" });
+    for n in 0..30 {
+        let event = harness.run(ask()).await;
+        assert_eq!(event["type"], "command.completed", "ask {n}: {event}");
+    }
+    rejection_of(&harness.run(ask()).await, "ask_busy");
+
+    let storage = harness.ctx.storage().expect("storage");
+    let rows: Vec<(String, String, Option<String>)> = storage
+        .conn()
+        .prepare("SELECT origin, runner_id, conversation_id FROM usage WHERE kind = 'ask'")
+        .unwrap()
+        .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))
+        .unwrap()
+        .collect::<Result<_, _>>()
+        .unwrap();
+    assert_eq!(rows.len(), 30, "{rows:?}");
+    assert!(rows.iter().all(|r| r == &(DEPLOYMENT_A.to_string(), "rnr_claude".to_string(), None)), "{rows:?}");
+}
+
+/// Plan §4.1, §5.1. With no `runnerId` the app chooses: the `work` role, else `chat`, else
+/// `defaultRunnerId`; none is `runner_required`. A role's model is used when the ask names none.
+#[cfg(unix)]
+#[tokio::test]
+async fn an_ask_without_a_runner_takes_the_work_role_then_chat_then_the_default() {
+    use simple_issue_tracker_relay_lib::runtime::protocol::{RoleChoice, RoleDefaults};
+    use simple_issue_tracker_relay_lib::runtime::sessions;
+    let harness = boot().await;
+    let scratch = tempfile::tempdir().unwrap();
+    for id in ["rnr_work", "rnr_chat", "rnr_default"] {
+        let body = format!("echo \"{id} $*\"");
+        seed_cli(&harness, scratch.path(), id, "claude", &body, |_| {}).await;
+    }
+    let choice = |id: &str, model: Option<&str>| RoleChoice {
+        runner_id: id.parse().unwrap(),
+        model: model.map(str::to_string),
+    };
+    let ask = || serde_json::json!({ "type": "runners.ask", "prompt": "hi" });
+    let set = |roles: Option<RoleDefaults>, default: Option<&str>| {
+        let ctx = harness.ctx.clone();
+        let default = default.map(str::to_string);
+        async move {
+            let mut settings = sessions::get_session_settings(ctx.as_ref()).await.unwrap();
+            settings.roles = roles;
+            settings.default_runner_id = default;
+            sessions::set_session_settings(ctx.as_ref(), settings).await.unwrap();
+        }
+    };
+    let text = |event: &serde_json::Value| result_of(event)["text"].as_str().unwrap().trim().to_string();
+
+    rejection_of(&harness.run(ask()).await, "runner_required");
+
+    set(
+        Some(RoleDefaults {
+            work: Some(choice("rnr_work", Some("opus"))),
+            chat: Some(choice("rnr_chat", None)),
+            screen: None,
+        }),
+        Some("rnr_default"),
+    )
+    .await;
+    let answer = text(&harness.run(ask()).await);
+    assert!(answer.starts_with("rnr_work "), "{answer}");
+    assert!(answer.contains("--model opus"), "the role's model: {answer}");
+
+    set(Some(RoleDefaults { work: None, chat: Some(choice("rnr_chat", None)), screen: None }), Some("rnr_default")).await;
+    assert!(text(&harness.run(ask()).await).starts_with("rnr_chat "));
+
+    set(None, Some("rnr_default")).await;
+    assert!(text(&harness.run(ask()).await).starts_with("rnr_default "));
+
+    // A runner the page names wins over every role.
+    let named = harness
+        .run(serde_json::json!({ "type": "runners.ask", "runnerId": "rnr_chat", "prompt": "hi" }))
+        .await;
+    assert!(text(&named).starts_with("rnr_chat "));
 }
