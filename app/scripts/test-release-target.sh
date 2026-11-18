@@ -1,9 +1,12 @@
 #!/usr/bin/env bash
-# Tests that the release scripts publish to brand.json's `updateRepo` and nowhere else (S-04).
+# Tests that the release scripts take everything product-specific from brand.json: they publish to
+# its `updateRepo` and nowhere else (S-04), name the bundles and assets after its `productName` and
+# `slug`, and refuse bundles built under another brand.json.
 #
-# Every case runs a copy of the script in a throwaway tree with its own brand.json, and with `curl`,
-# `gh`, `git` and `lipo` replaced by stubs that only record their arguments, so nothing here touches
-# the network, the real tree or a release.
+# Every case runs a copy of the script in a throwaway tree with its own brand.json (a product called
+# "Acme Notes"), and with `curl`, `gh`, `git`, `lipo`, `yarn` and the Tauri CLI replaced by stubs that
+# only record their arguments, so nothing here touches the network, the real tree, a signing key or a
+# release — not even the `--publish` cases.
 #
 #   bash app/scripts/test-release-target.sh
 set -uo pipefail
@@ -17,20 +20,45 @@ ok() { PASS=$((PASS + 1)); echo "  ok   — $1"; }
 no() { FAIL=$((FAIL + 1)); echo "  FAIL — $1"; }
 check() { if [ "$2" = "$3" ]; then ok "$1"; else no "$1 (expected '$3', got '$2')"; fi; }
 contains() { case "$2" in *"$3"*) ok "$1" ;; *) no "$1 (no '$3' in: $2)" ;; esac; }
+lacks() { case "$2" in *"$3"*) no "$1 ('$3' in: $2)" ;; *) ok "$1" ;; esac; }
 
-OTHER="https://github.com/TypoStudio/issue-tracker-desktop/releases/download/ui"
+OTHER="https://github.com/Other/other-desktop/releases/download/ui"
+PRODUCT="Acme Notes"
+IDENT="com.example.acme-notes"
 
-# <root>/brand.json and <root>/app/scripts/<the two scripts>, plus a stub bin directory whose
-# commands append their arguments to <root>/calls.
-make_tree() {
-  local dir="$(mktemp -d)" repo="$1" stub
+# <root>/brand.json and <root>/app/scripts/<the two scripts>, plus a stub bin directory whose commands
+# append their arguments to <root>/calls. By default every network stub fails (exit 22); a tree made
+# with STUB=ok answers like a working GitHub with nothing published yet.
+make_tree() { # <updateRepo as JSON> [<more brand.json fields as JSON object>]
+  local dir repo="$1" extra="${2:-}" stub
+  [ -n "$extra" ] || extra='{}'
+  dir="$(mktemp -d)"
   mkdir -p "$dir/app/scripts" "$dir/app/node_modules/.bin" "$dir/bin"
   cp "$HERE/build-ui-bundle.sh" "$HERE/publish-github.sh" "$dir/app/scripts/"
-  printf '{ "slug": "x", "updateRepo": %s }\n' "$repo" > "$dir/brand.json"
+  jq -n --argjson repo "$repo" --argjson extra "$extra" --arg p "$PRODUCT" --arg i "$IDENT" \
+    '{ productName: $p, slug: "acme-notes", identifier: $i, updateRepo: $repo } + $extra' > "$dir/brand.json"
   printf '{ "api": 1, "build": 1 }\n' > "$dir/app/ui-version.json"
   : > "$dir/calls"
-  for stub in curl gh tauri; do
-    printf '#!/bin/sh\necho "%s $*" >> "%s/calls"\nexit 22\n' "$stub" "$dir" > "$dir/bin/$stub"
+  for stub in curl gh tauri yarn; do
+    cat > "$dir/bin/$stub" <<EOF
+#!/bin/sh
+echo "$stub \$*" >> "$dir/calls"
+[ "\${STUB:-}" = ok ] || exit 22
+case "$stub \$1 \$2" in
+  "curl "*) # -o <file> … -w '%{http_code}' <url>: nothing published yet
+    echo 404; exit 0 ;;
+  "yarn -s vite:build")
+    echo "ASTRYX_CHECK=\${ASTRYX_CHECK:-}" >> "$dir/calls"
+    mkdir -p dist && echo '<!doctype html>' > dist/index.html; exit 0 ;;
+  "tauri signer sign")
+    echo "stub-signature" > "\$3.sig"; exit 0 ;;
+  "gh api "*)
+    echo "\${STUB_LATEST:-v0.3.3}"; exit 0 ;;
+  "gh release download"|"gh release view")
+    exit 1 ;;
+esac
+exit 0
+EOF
   done
   printf '#!/bin/sh\necho "git $*" >> "%s/calls"\ncase "$1" in -C) shift 2 ;; esac\n[ "$1" = rev-parse ] && echo 0000000\nexit 0\n' "$dir" > "$dir/bin/git"
   printf '#!/bin/sh\necho "x86_64 arm64"\n' > "$dir/bin/lipo"
@@ -41,7 +69,7 @@ make_tree() {
 
 ui_bundle() { # <tree> [env assignments...]
   local dir="$1"; shift
-  env -u UI_PUBLISH_BASE -u UI_FIRST_PUBLISH PATH="$dir/bin:$PATH" \
+  env -u UI_PUBLISH_BASE -u UI_FIRST_PUBLISH -u STUB PATH="$dir/bin:$PATH" \
     TAURI_SIGNING_PRIVATE_KEY=dummy TAURI_SIGNING_PRIVATE_KEY_PASSWORD=dummy "$@" \
     bash "$dir/app/scripts/build-ui-bundle.sh" 2>&1
 }
@@ -84,41 +112,156 @@ for bad in 'null' '""' '"acme-desktop"' '"Acme/acme desktop"' '"Acme/../x/y"' '"
   rm -rf "$DIR"
 done
 
+# A whole build against the stubs: nothing published yet, so it needs UI_FIRST_PUBLISH=1.
+DIR="$(make_tree '"Acme/acme-desktop"')"
+OUTPUT="$(ui_bundle "$DIR" STUB=ok)"
+check "with nothing published and no UI_FIRST_PUBLISH, the build refuses" "$?" "1"
+contains "  and says why" "$OUTPUT" "set UI_FIRST_PUBLISH=1"
+lacks "  before building or signing anything" "$(cat "$DIR/calls")" "tauri signer"
+OUTPUT="$(ui_bundle "$DIR" STUB=ok UI_FIRST_PUBLISH=1 ASTRYX_CHECK=1)"
+check "a first build against the stubs succeeds" "$?" "0"
+check "  and writes the bundle for build 2" "$(ls "$DIR/app/dist-ui" | tr '\n' ' ')" "ui-2.tar.xz ui-2.tar.xz.sig ui-latest.json "
+check "  whose manifest carries the stub signature" \
+  "$(jq -r '"\(.api) \(.build) \(.file) \(.signature)"' "$DIR/app/dist-ui/ui-latest.json")" "1 2 ui-2.tar.xz stub-signature"
+check "  and whose archive holds ui.json and the screens" \
+  "$(xz -dc "$DIR/app/dist-ui/ui-2.tar.xz" | tar -tf - | sort | tr '\n' ' ')" "dist/ dist/index.html ui.json "
+check "  and raises build in ui-version.json" "$(jq -c . "$DIR/app/ui-version.json")" '{"api":1,"build":2}'
+check "  the screens are built with ASTRYX_CHECK cleared, though the caller set it (S-26)" \
+  "$(grep -c '^ASTRYX_CHECK=$' "$DIR/calls")" "1"
+contains "  and signed with the checkout's own Tauri CLI" "$(cat "$DIR/calls")" "tauri signer sign $DIR/app/dist-ui/ui-2.tar.xz"
+rm -rf "$DIR"
+
 echo "publish-github.sh"
 
-# A dry run on stand-in artifacts: the commands it prints are the ones --publish would run.
-stage() { # <tree> → prints the dry run's output
-  local dir="$1" in="$1/in" app="Simple Issue Tracker.app/Contents/MacOS"
-  mkdir -p "$in/$app"
-  echo binary > "$in/$app/issue-tracker-desktop"
-  tar -czf "$in/x_0.3.3_universal.app.tar.gz" -C "$in" "Simple Issue Tracker.app"
-  for f in x_0.3.3_universal.dmg x_0.3.3_x64-setup.exe notes.md; do echo x > "$in/$f"; done
-  echo sig > "$in/x_0.3.3_universal.app.tar.gz.sig"
-  echo sig > "$in/x_0.3.3_x64-setup.exe.sig"
+# Stand-in artifacts named the way tauri names them under brand.json's productName. The executable
+# inside the bundle is named by its Info.plist, deliberately unlike anything in brand.json.
+artifacts() { # <dir> [productName] [identifier] [plist version] [dmg version]
+  local in="$1" product="${2:-$PRODUCT}" ident="${3:-$IDENT}" pver="${4:-0.3.3}" dver="${5:-0.3.3}"
+  local app="$product.app"
+  mkdir -p "$in/$app/Contents/MacOS"
+  echo binary > "$in/$app/Contents/MacOS/some-cargo-package"
+  python3 -c '
+import plistlib, sys
+plistlib.dump({"CFBundleExecutable": "some-cargo-package", "CFBundleIdentifier": sys.argv[2],
+               "CFBundleShortVersionString": sys.argv[3]}, open(sys.argv[1], "wb"))
+' "$in/$app/Contents/Info.plist" "$ident" "$pver"
+  tar -czf "$in/$app.tar.gz" -C "$in" "$app"
+  echo sig > "$in/$app.tar.gz.sig"
+  echo x > "$in/${product}_${dver}_universal.dmg"
+  echo x > "$in/${product}_0.3.3_x64-setup.exe"
+  echo sig > "$in/${product}_0.3.3_x64-setup.exe.sig"
+  echo x > "$in/notes.md"
+}
+
+publish() { # <tree> <artifact dir> [productName for the file names] [extra args...]
+  local dir="$1" in="$2" product="$3"; shift 3
   PATH="$dir/bin:$PATH" bash "$dir/app/scripts/publish-github.sh" \
-    --dmg "$in/x_0.3.3_universal.dmg" --mac-tar "$in/x_0.3.3_universal.app.tar.gz" \
-    --exe "$in/x_0.3.3_x64-setup.exe" --notes "$in/notes.md" --out "$dir/out" 2>&1
+    --dmg "$in/${product}_0.3.3_universal.dmg" --mac-tar "$in/$product.app.tar.gz" \
+    --notes "$in/notes.md" --out "$dir/out" "$@" 2>&1
 }
 
 DIR="$(make_tree '"Acme/acme-desktop"')"
-OUTPUT="$(stage "$DIR")"
-check "a dry run succeeds" "$?" "0"
+artifacts "$DIR/in"
+OUTPUT="$(publish "$DIR" "$DIR/in" "$PRODUCT")"
+check "a macOS-only dry run succeeds" "$?" "0"
 contains "it would create the release in brand.json's repository, on github.com" "$OUTPUT" "+ gh release create v0.3.3 --repo github.com/Acme/acme-desktop "
-contains "and the manifests point there" "$(cat "$DIR/out/v0.3.3/latest.json")" "https://github.com/Acme/acme-desktop/releases/latest/download/"
-check "and no repository is named but that one" "$(grep -c -- '--repo ' <<<"$OUTPUT")" "$(grep -c -- '--repo github.com/Acme/acme-desktop ' <<<"$OUTPUT")"
-check "and a dry run calls nothing" "$(cat "$DIR/calls")" ""
+contains "  titled with brand.json's productName" "$OUTPUT" "--title Acme Notes 0.3.3"
+check "  staging assets named after brand.json's slug" "$(ls "$DIR/out/v0.3.3" | tr '\n' ' ')" \
+  "acme-notes_0.3.3_macOS_universal.app.tar.gz acme-notes_0.3.3_macOS_universal.dmg latest-darwin.json latest.json "
+contains "  and the manifests point there" "$(cat "$DIR/out/v0.3.3/latest.json")" "https://github.com/Acme/acme-desktop/releases/latest/download/acme-notes_0.3.3_macOS_universal.app.tar.gz"
+check "  for both Mac targets and nothing else" "$(jq -r '.platforms | keys | join(" ")' "$DIR/out/v0.3.3/latest.json")" "darwin-aarch64 darwin-x86_64"
+check "  and no repository is named but that one" "$(grep -c -- '--repo ' <<<"$OUTPUT")" "$(grep -c -- '--repo github.com/Acme/acme-desktop ' <<<"$OUTPUT")"
+check "  and a dry run calls nothing" "$(cat "$DIR/calls")" ""
+rm -rf "$DIR"
+
+DIR="$(make_tree '"Acme/acme-desktop"')"
+artifacts "$DIR/in"
+OUTPUT="$(publish "$DIR" "$DIR/in" "$PRODUCT" --exe "$DIR/in/${PRODUCT}_0.3.3_x64-setup.exe")"
+check "with --exe (Windows, unverified) the dry run also stages the setup" "$?" "0"
+check "  and a Windows manifest" "$(jq -r '.platforms | keys | join(" ")' "$DIR/out/v0.3.3/latest.json")" "darwin-aarch64 darwin-x86_64 windows-x86_64"
+contains "  under the slug's name" "$(ls "$DIR/out/v0.3.3")" "acme-notes_0.3.3_Windows_x64-setup.exe"
+rm -rf "$DIR"
+
+DIR="$(make_tree '"Acme/acme-desktop"')"
+artifacts "$DIR/in" "Other Product"
+OUTPUT="$(publish "$DIR" "$DIR/in" "Other Product")"
+check "installers named for another productName refuse" "$?" "1"
+contains "  and say why" "$OUTPUT" "built under another brand.json?"
+check "  and stage nothing" "$(ls "$DIR/out" 2>/dev/null)" ""
+rm -rf "$DIR"
+
+DIR="$(make_tree '"Acme/acme-desktop"')"
+artifacts "$DIR/in" "$PRODUCT" "com.example.someone-else"
+OUTPUT="$(publish "$DIR" "$DIR/in" "$PRODUCT")"
+check "a macOS bundle with another bundle identifier refuses" "$?" "1"
+contains "  and says why" "$OUTPUT" "not brand.json's identifier $IDENT"
+check "  and stages nothing" "$(ls "$DIR/out" 2>/dev/null)" ""
+rm -rf "$DIR"
+
+DIR="$(make_tree '"Acme/acme-desktop"')"
+artifacts "$DIR/in" "$PRODUCT" "$IDENT" "0.3.2"
+OUTPUT="$(publish "$DIR" "$DIR/in" "$PRODUCT")"
+check "a macOS bundle of another version than the installers refuses" "$?" "1"
+contains "  and says why" "$OUTPUT" "is version 0.3.2 but the installers are 0.3.3"
+rm -rf "$DIR"
+
+DIR="$(make_tree '"Acme/acme-desktop"')"
+artifacts "$DIR/in"
+mv "$DIR/in/${PRODUCT}_0.3.3_x64-setup.exe" "$DIR/in/${PRODUCT}_0.3.4_x64-setup.exe"
+mv "$DIR/in/${PRODUCT}_0.3.3_x64-setup.exe.sig" "$DIR/in/${PRODUCT}_0.3.4_x64-setup.exe.sig"
+OUTPUT="$(publish "$DIR" "$DIR/in" "$PRODUCT" --exe "$DIR/in/${PRODUCT}_0.3.4_x64-setup.exe")"
+check "a setup of another version refuses" "$?" "1"
 rm -rf "$DIR"
 
 DIR="$(make_tree 'null')"
-OUTPUT="$(stage "$DIR")"
+artifacts "$DIR/in"
+OUTPUT="$(publish "$DIR" "$DIR/in" "$PRODUCT")"
 check "no valid updateRepo refuses" "$?" "1"
-contains "and says why" "$OUTPUT" "no valid \"updateRepo\""
+contains "  and says why" "$OUTPUT" "no valid \"updateRepo\""
+rm -rf "$DIR"
+
+DIR="$(make_tree '"Acme/acme-desktop"' '{"slug": "Acme Notes"}')"
+artifacts "$DIR/in"
+OUTPUT="$(publish "$DIR" "$DIR/in" "$PRODUCT")"
+check "a slug that is not a plain name refuses" "$?" "1"
+contains "  and says why" "$OUTPUT" "no valid \"slug\""
+rm -rf "$DIR"
+
+# --publish against the stubs: what would go out, and where. The stub GitHub has no ui release yet.
+DIR="$(make_tree '"Acme/acme-desktop"')"
+artifacts "$DIR/in"
+mkdir -p "$DIR/ui"
+echo bundle > "$DIR/ui/ui-2.tar.xz"
+printf '{ "api": 1, "build": 2, "file": "ui-2.tar.xz", "size": 7, "signature": "s" }\n' > "$DIR/ui/ui-latest.json"
+OUTPUT="$(STUB=ok publish "$DIR" "$DIR/in" "$PRODUCT" --ui-dir "$DIR/ui" --publish)"
+check "--publish of a first screen bundle without UI_FIRST_PUBLISH refuses" "$?" "1"
+lacks "  before creating any release" "$(cat "$DIR/calls")" "gh release create"
+: > "$DIR/calls"
+OUTPUT="$(STUB=ok UI_FIRST_PUBLISH=1 publish "$DIR" "$DIR/in" "$PRODUCT" --ui-dir "$DIR/ui" --publish)"
+check "--publish against the stubs succeeds" "$?" "0"
+CALLS="$(cat "$DIR/calls")"
+contains "  it creates the app release as Latest" "$CALLS" "gh release create v0.3.3 --repo github.com/Acme/acme-desktop --latest --title Acme Notes 0.3.3"
+contains "  the ui release as not Latest" "$CALLS" "gh release create ui --repo github.com/Acme/acme-desktop --latest=false --title Acme Notes UI bundles"
+contains "  uploads the bundle" "$CALLS" "gh release upload ui $DIR/out/ui/ui-2.tar.xz --repo github.com/Acme/acme-desktop --clobber"
+check "  before its manifest" "$(grep '^gh release upload' <<<"$CALLS" | awk '{ print $5 }' | xargs -n1 basename | tr '\n' ' ')" "ui-2.tar.xz ui-latest.json "
+contains "  and checks Latest on github.com" "$CALLS" "gh api --hostname github.com repos/Acme/acme-desktop/releases/latest --jq .tag_name"
+check "  every gh call names brand.json's repository and nothing else" \
+  "$(grep -c '^gh ' <<<"$CALLS")" "$(grep -cE '^gh .*(--repo github\.com/Acme/acme-desktop( |$)|--hostname github\.com repos/Acme/acme-desktop/)' <<<"$CALLS")"
+: > "$DIR/calls"
+OUTPUT="$(STUB=ok STUB_LATEST=ui UI_FIRST_PUBLISH=1 publish "$DIR" "$DIR/in" "$PRODUCT" --ui-dir "$DIR/ui" --publish)"
+check "--publish fails loudly when Latest is not the new app release" "$?" "1"
+contains "  and says so" "$OUTPUT" "Latest release is ui, not v0.3.3"
 rm -rf "$DIR"
 
 # ── the real tree ───────────────────────────────────────────────────────────────────────────────
 # Read-only: no script left here names a release repository of its own.
 check "no release script in app/scripts carries a repository constant" \
-  "$(grep -lE 'github\.com/[A-Za-z0-9._-]+/|REPO="[A-Za-z0-9._-]+/' "$HERE"/*.sh | grep -v "/test-release-target.sh$")" ""
+  "$(grep -lE 'github\.com/[A-Za-z0-9._-]+/|REPO="[A-Za-z0-9._-]+/' "$HERE"/*.sh | grep -vE '/(test-release-target|check-brand-swap)\.sh$')" ""
+# And nothing of this template's identity: the brand-swap check over this directory alone.
+OUTPUT="$(bash "$HERE/check-brand-swap.sh" app/scripts 2>&1)"
+RC=$?
+check "app/scripts carries nothing of the template's identity under another brand.json" "$RC" "0"
+[ "$RC" = 0 ] || echo "$OUTPUT" | sed -n '/^──/,$p'
 
 echo
 echo "$PASS passed, $FAIL failed"

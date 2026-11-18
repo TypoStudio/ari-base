@@ -1,32 +1,47 @@
 #!/usr/bin/env bash
-# Publish the app to its public GitHub repository, brand.json's `updateRepo` (IST-86): the app
-# release, and the fixed `ui` release that carries screen bundles.
+# Publish the app to its public GitHub repository, brand.json's `updateRepo`: the app release, and
+# the fixed `ui` release that carries screen bundles.
 #
-#   desktop/scripts/publish-github.sh \
-#     --dmg <universal .dmg> --mac-tar <.app.tar.gz> --exe <setup.exe> \
+#   app/scripts/publish-github.sh \
+#     --dmg <universal .dmg> --mac-tar <.app.tar.gz> [--exe <setup.exe>] \
 #     --notes <release notes .md> --out <staging dir> [--ui-dir <dist-ui>] [--publish]
+#
+# macOS is the supported platform. --exe (the Windows NSIS setup and its .sig) is the source product's
+# Windows path, kept but unverified: this code has never been compiled for Windows since it was carved
+# out. Without --exe the release carries macOS only and latest.json lists only the two darwin targets.
 #
 # Without --publish this only stages: it writes the renamed installers and the update manifests to
 # <out>/v<version>/, copies the screen bundle to <out>/ui/, and prints the commands it would run.
 # The repository must already exist with at least one commit, because a tag needs one. The first
 # --publish of a screen bundle needs UI_FIRST_PUBLISH=1, as build-ui-bundle.sh does.
 #
-# Asset names have no spaces because GitHub rewrites them, and a manifest URL would then miss.
+# Everything product-specific comes from brand.json: the repository (`updateRepo`), the bundle names
+# tauri derived from `productName`, the asset names (`slug`) and the bundle identifier the macOS
+# bundle must carry (`identifier`). The executable inside the bundle is whatever its Info.plist names,
+# so a fork that renames its Cargo package needs nothing here. Bundles built under another
+# brand.json are refused before anything is staged.
+#
+# Asset names are `<slug>_<version>_…`, with no spaces, because GitHub rewrites spaces and a manifest
+# URL would then miss.
 set -euo pipefail
 
 die() { echo "error: $*" >&2; exit 1; }
 
-# The repository comes from brand.json and nowhere else. These scripts started as another product's,
-# which shares this one's signing key and version numbers, so a stale constant here would publish
-# into that product's update channel. Every `gh` call names github.com itself, so GH_HOST cannot move it.
+# The repository comes from brand.json and nowhere else: a constant left here by the product a fork
+# started from would publish into that product's update channel. Every `gh` call names github.com
+# itself, so GH_HOST cannot move it.
 BRAND="$(cd "$(dirname "$0")/../.." && pwd)/brand.json"
 REPO="$(jq -er '.updateRepo | select(type == "string" and test("^[A-Za-z0-9._-]+/[A-Za-z0-9._-]+$") and (split("/") | all(. != "." and . != "..")))' "$BRAND")" \
   || die "$BRAND has no valid \"updateRepo\""
+# What tauri names the bundles after (`<productName>.app`, `<productName>_<version>_…`).
+PRODUCT="$(jq -er '.productName | select(type == "string" and length > 0 and (test("[/\\\\]|^\\.") | not))' "$BRAND")" \
+  || die "$BRAND has no valid \"productName\""
+ASSET="$(jq -er '.slug | select(type == "string" and test("^[a-z0-9]+(-[a-z0-9]+)*$"))' "$BRAND")" \
+  || die "$BRAND has no valid \"slug\""
+IDENTIFIER="$(jq -er '.identifier | select(type == "string" and length > 0)' "$BRAND")" \
+  || die "$BRAND has no valid \"identifier\""
 # The same address as `updater::UPDATE_BASE`, which is what installed apps read.
 BASE="https://github.com/$REPO/releases/latest/download"
-PRODUCT="Simple Issue Tracker"
-BINARY="issue-tracker-desktop"
-ASSET="Simple-Issue-Tracker"
 UI_TAG="ui"
 
 DMG=""; MAC_TAR=""; EXE=""; NOTES=""; OUT=""; UI_DIR=""; PUBLISH=0
@@ -43,18 +58,27 @@ while [ $# -gt 0 ]; do
     *) die "unknown argument: $1" ;;
   esac
 done
-[ -n "$DMG" ] && [ -n "$MAC_TAR" ] && [ -n "$EXE" ] && [ -n "$NOTES" ] && [ -n "$OUT" ] \
-  || die "usage: $0 --dmg <dmg> --mac-tar <app.tar.gz> --exe <setup.exe> --notes <md> --out <dir> [--ui-dir <dir>] [--publish]"
-for f in "$DMG" "$MAC_TAR" "$MAC_TAR.sig" "$EXE" "$EXE.sig" "$NOTES"; do
+[ -n "$DMG" ] && [ -n "$MAC_TAR" ] && [ -n "$NOTES" ] && [ -n "$OUT" ] \
+  || die "usage: $0 --dmg <dmg> --mac-tar <app.tar.gz> [--exe <setup.exe>] --notes <md> --out <dir> [--ui-dir <dir>] [--publish]"
+INPUTS=("$DMG" "$MAC_TAR" "$MAC_TAR.sig" "$NOTES")
+[ -z "$EXE" ] || INPUTS+=("$EXE" "$EXE.sig")
+for f in "${INPUTS[@]}"; do
   [ -s "$f" ] || die "missing or empty: $f"
 done
 
-# The version comes out of the file names tauri produced, so it cannot disagree with the bundles, and
-# the tag can only ever be v<semver>, never the `ui` tag.
-version_of() { basename "$1" | sed -nE 's/^[^_]+_([0-9]+\.[0-9]+\.[0-9]+)_.*/\1/p'; }
+# The version comes out of the file names tauri produced, `<productName>_<version>_…`, so it cannot
+# disagree with the bundles, and the tag can only ever be v<semver>, never the `ui` tag. A name that
+# does not start with this brand's productName is a bundle of another product.
+version_of() {
+  local name; name="$(basename "$1")"
+  case "$name" in "${PRODUCT}_"*) ;; *) return 0 ;; esac
+  name="${name#"${PRODUCT}_"}"
+  [[ "$name" =~ ^([0-9]+\.[0-9]+\.[0-9]+)_ ]] && echo "${BASH_REMATCH[1]}"
+  return 0
+}
 VERSION="$(version_of "$DMG")"
-[ -n "$VERSION" ] || die "cannot read a version out of $(basename "$DMG")"
-[ "$(version_of "$EXE")" = "$VERSION" ] || die "macOS is $VERSION but the setup is $(version_of "$EXE"): latest.json carries one version"
+[ -n "$VERSION" ] || die "$(basename "$DMG") is not named ${PRODUCT}_<version>_…: built under another brand.json?"
+[ -z "$EXE" ] || [ "$(version_of "$EXE")" = "$VERSION" ] || die "$(basename "$EXE") is not ${PRODUCT}_${VERSION}_…: latest.json carries one version of one product"
 TAG="v$VERSION"
 
 # A signature left over from an earlier build verifies against the wrong bundle and breaks every update.
@@ -62,9 +86,22 @@ TAG="v$VERSION"
 
 WORK="$(mktemp -d)"
 trap '/bin/rm -rf "$WORK"' EXIT
-tar -xzf "$MAC_TAR" -C "$WORK" "$PRODUCT.app/Contents/MacOS/$BINARY" || die "$(basename "$MAC_TAR") does not contain $PRODUCT.app"
-lipo -archs "$WORK/$PRODUCT.app/Contents/MacOS/$BINARY" | grep -q x86_64 || die "the macOS bundle is not universal"
-lipo -archs "$WORK/$PRODUCT.app/Contents/MacOS/$BINARY" | grep -q arm64 || die "the macOS bundle is not universal"
+APP="$PRODUCT.app"
+tar -xzf "$MAC_TAR" -C "$WORK" "$APP/Contents/Info.plist" 2>/dev/null || die "$(basename "$MAC_TAR") does not contain $APP"
+# The executable is named by the bundle, not by this script: it follows the Cargo package (or tauri's
+# mainBinaryName), which brand.json does not hold. The identifier and version have to be this brand's
+# and this release's, which is what the updater and the data folder go by.
+IFS=$'\t' read -r EXECUTABLE BUNDLE_ID BUNDLE_VERSION < <(python3 -c '
+import plistlib, sys
+p = plistlib.load(open(sys.argv[1], "rb"))
+print("\t".join(str(p.get(k, "-")) for k in ("CFBundleExecutable", "CFBundleIdentifier", "CFBundleShortVersionString")))
+' "$WORK/$APP/Contents/Info.plist") || die "cannot read $APP/Contents/Info.plist"
+[[ "$EXECUTABLE" =~ ^[A-Za-z0-9._-]+$ && "$EXECUTABLE" != .* ]] || die "$APP names no plain executable: $EXECUTABLE"
+[ "$BUNDLE_ID" = "$IDENTIFIER" ] || die "$APP is $BUNDLE_ID, not brand.json's identifier $IDENTIFIER"
+[ "$BUNDLE_VERSION" = "$VERSION" ] || die "$APP is version $BUNDLE_VERSION but the installers are $VERSION"
+tar -xzf "$MAC_TAR" -C "$WORK" "$APP/Contents/MacOS/$EXECUTABLE" 2>/dev/null || die "$(basename "$MAC_TAR") has no $APP/Contents/MacOS/$EXECUTABLE"
+lipo -archs "$WORK/$APP/Contents/MacOS/$EXECUTABLE" | grep -q x86_64 || die "the macOS bundle is not universal"
+lipo -archs "$WORK/$APP/Contents/MacOS/$EXECUTABLE" | grep -q arm64 || die "the macOS bundle is not universal"
 
 DMG_NAME="${ASSET}_${VERSION}_macOS_universal.dmg"
 TAR_NAME="${ASSET}_${VERSION}_macOS_universal.app.tar.gz"
@@ -74,17 +111,24 @@ STAGE="$OUT/$TAG"
 mkdir -p "$STAGE"
 /bin/cp -f "$DMG" "$STAGE/$DMG_NAME"
 /bin/cp -f "$MAC_TAR" "$STAGE/$TAR_NAME"
-/bin/cp -f "$EXE" "$STAGE/$EXE_NAME"
+ASSETS=("$STAGE/$DMG_NAME" "$STAGE/$TAR_NAME")
+WIN_URL=""; WIN_SIG=""
+if [ -n "$EXE" ]; then # Windows: unverified (see the top of this file)
+  /bin/cp -f "$EXE" "$STAGE/$EXE_NAME"
+  ASSETS+=("$STAGE/$EXE_NAME")
+  WIN_URL="$BASE/$EXE_NAME"; WIN_SIG="$(cat "$EXE.sig")"
+fi
+MANIFESTS=("$STAGE/latest-darwin.json" "$STAGE/latest.json")
+[ -z "$EXE" ] || MANIFESTS+=("$STAGE/latest-windows.json")
 
 STAGE="$STAGE" VERSION="$VERSION" \
 MAC_URL="$BASE/$TAR_NAME" MAC_SIG="$(cat "$MAC_TAR.sig")" \
-WIN_URL="$BASE/$EXE_NAME" WIN_SIG="$(cat "$EXE.sig")" python3 <<'PY'
+WIN_URL="$WIN_URL" WIN_SIG="$WIN_SIG" python3 <<'PY'
 import datetime, json, os
 
 env = os.environ
 now = datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
 mac = {"signature": env["MAC_SIG"], "url": env["MAC_URL"]}
-win = {"signature": env["WIN_SIG"], "url": env["WIN_URL"]}
 
 def save(name, platforms):
     manifest = {"version": env["VERSION"], "notes": "", "pub_date": now, "platforms": platforms}
@@ -94,10 +138,13 @@ def save(name, platforms):
 
 # One universal bundle serves both Macs, so both keys point at the same file.
 darwin = {"darwin-aarch64": mac, "darwin-x86_64": mac}
-windows = {"windows-x86_64": win}
 save("latest-darwin.json", darwin)
-save("latest-windows.json", windows)
-save("latest.json", {**darwin, **windows})
+platforms = dict(darwin)
+if env["WIN_URL"]:
+    windows = {"windows-x86_64": {"signature": env["WIN_SIG"], "url": env["WIN_URL"]}}
+    save("latest-windows.json", windows)
+    platforms.update(windows)
+save("latest.json", platforms)
 PY
 
 UI_TAR=""
@@ -129,8 +176,7 @@ fi
 # publishes it, so no one sees a manifest whose installer is not there yet.
 run gh release create "$TAG" --repo "github.com/$REPO" --latest \
   --title "$PRODUCT $VERSION" --notes-file "$NOTES" \
-  "$OUT/$TAG/$DMG_NAME" "$OUT/$TAG/$TAR_NAME" "$OUT/$TAG/$EXE_NAME" \
-  "$OUT/$TAG/latest-darwin.json" "$OUT/$TAG/latest-windows.json" "$OUT/$TAG/latest.json"
+  "${ASSETS[@]}" "${MANIFESTS[@]}"
 
 if [ -n "$UI_TAR" ]; then
   # Never without --latest=false: if `ui` became Latest, releases/latest/download would lose the app

@@ -1,12 +1,12 @@
 #!/usr/bin/env bash
-# Tests for scripts/bump-version.sh.
+# Tests for app/scripts/bump-version.sh.
 #
 # A shell test rather than a `cargo test`, because what is under test is a shell script that rewrites
 # three files — running it from Rust would only test that Rust can call `bash`. It works on a throwaway
 # copy of the three files, so the real tree is never touched, and it is the only way to exercise the
 # failure paths (a mismatched tree, a bad version string) without leaving the repo in that state.
 #
-#   bash desktop/scripts/test-bump.sh
+#   bash app/scripts/test-bump.sh
 set -uo pipefail
 
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -19,7 +19,7 @@ ok() { PASS=$((PASS + 1)); echo "  ok   — $1"; }
 no() { FAIL=$((FAIL + 1)); echo "  FAIL — $1"; }
 check() { if [ "$2" = "$3" ]; then ok "$1"; else no "$1 (expected '$3', got '$2')"; fi; }
 
-# A throwaway relay tree holding only the three files the script reads, in the shapes it expects.
+# A throwaway app tree holding only the three files the script reads, in the shapes it expects.
 # The decoy lines matter: `Cargo.toml` has a dependency version above nothing and below `[package]`,
 # and both JSON files carry another `"version":` at a different indent, which is exactly what the
 # anchored patterns exist to survive.
@@ -31,7 +31,7 @@ make_tree() {
   pkg="${1:-0.1.1}"; cargo="${2:-$pkg}"; conf="${3:-$pkg}"
   cat > "$dir/package.json" <<EOF
 {
-  "name": "issue-tracker-desktop",
+  "name": "probe-app",
   "version": "$pkg",
   "dependencies": {
       "version": "not-this-one"
@@ -40,7 +40,7 @@ make_tree() {
 EOF
   cat > "$dir/src-tauri/Cargo.toml" <<EOF
 [package]
-name = "issue-tracker-desktop"
+name = "probe-app-desktop"
 version = "$cargo"
 edition = "2021"
 
@@ -49,7 +49,7 @@ tauri = { version = "2" }
 EOF
   cat > "$dir/src-tauri/tauri.conf.json" <<EOF
 {
-  "productName": "Issue Tracker Desktop",
+  "productName": "Probe App",
   "version": "$conf",
   "bundle": {
       "version": "not-this-one"
@@ -133,7 +133,7 @@ rm -rf "$DIR"
 # The one assertion that looks at the repo. It is read-only (`--check`), and it is what would have
 # caught a release where only two of the three files were bumped.
 bash "$SCRIPT" --check >/dev/null 2>&1
-check "the checked-in relay tree has all three versions in agreement" "$?" "0"
+check "the checked-in app tree has all three versions in agreement" "$?" "0"
 
 echo
 echo "$PASS passed, $FAIL failed"

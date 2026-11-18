@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# Builds a signed screen bundle: the Vite output of `desktop/src`, which installed apps pick up at
-# their next launch without being reinstalled (IST-86-7, `src-tauri/src/ui_update.rs`).
+# Builds a signed screen bundle: the Vite output of `app/src`, which installed apps pick up at their
+# next launch without being reinstalled (`src-tauri/src/ui_update.rs`).
 #
 #   TAURI_SIGNING_PRIVATE_KEY=<private key> TAURI_SIGNING_PRIVATE_KEY_PASSWORD=<its password> \
 #     app/scripts/build-ui-bundle.sh
@@ -29,9 +29,9 @@ TAURI="$ROOT/node_modules/.bin/tauri"
 
 die() { echo "error: $*" >&2; exit 1; }
 
-# The release comes from brand.json and nowhere else. This script started as another product's,
-# which shares this one's signing key and `ui-version.json`, so a bundle compared against (and
-# published to) a stale address would go to every installed copy of that product.
+# The release comes from brand.json and nowhere else. A fork starts with the `ui-version.json` of the
+# product it forked, so a bundle compared against (and published to) an address left over from that
+# product would be measured against, or go to, that product's installed copies.
 BRAND="$ROOT/../brand.json"
 UPDATE_REPO="$(jq -er '.updateRepo | select(type == "string" and test("^[A-Za-z0-9._-]+/[A-Za-z0-9._-]+$") and (split("/") | all(. != "." and . != "..")))' "$BRAND")" \
   || die "$BRAND has no valid \"updateRepo\""
@@ -49,7 +49,7 @@ first_publish() {
 # An unsigned bundle is refused by every app, so there is no point in producing one.
 [ -n "${TAURI_SIGNING_PRIVATE_KEY:-}" ] || die "TAURI_SIGNING_PRIVATE_KEY is not set"
 [ -n "${TAURI_SIGNING_PRIVATE_KEY_PASSWORD:-}" ] || die "TAURI_SIGNING_PRIVATE_KEY_PASSWORD is not set"
-[ -x "$TAURI" ] || die "$TAURI is missing: run yarn install in desktop/"
+[ -x "$TAURI" ] || die "$TAURI is missing: run yarn install at the repository root"
 for tool in node tar xz yarn git curl; do command -v "$tool" >/dev/null || die "missing tool: $tool"; done
 [ -z "$(git -C "$ROOT" status --porcelain)" ] || die "the working tree is not clean: commit first"
 COMMIT=$(git -C "$ROOT" rev-parse HEAD)

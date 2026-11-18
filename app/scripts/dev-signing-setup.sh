@@ -23,7 +23,7 @@
 #
 # The certificate is a *development* identity. macOS does not trust it, and it is not meant to be:
 # it exists to give the dev binary one stable name, not to vouch for it. Release builds are signed
-# by the real key in `desktop/README-release.md` and never come near this.
+# by the product's own key (`app/README-release.md`) and never come near this.
 #
 # Idempotent — running it again when everything is in place does nothing. `--reset` throws the
 # keychain away and starts over (the app will ask for the keychain three more times, once).

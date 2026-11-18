@@ -1,7 +1,7 @@
 // Tests `src/boot.ts` against the real Vue in production mode, which is the build that swallows
 // setup and render errors. No DOM is needed: `mount` runs through a renderer that draws nothing.
 //
-//   node desktop/scripts/test-boot.mjs
+//   node app/scripts/test-boot.mjs
 //
 // Needs a Node that runs TypeScript directly (22.18 or later).
 import assert from 'node:assert/strict'

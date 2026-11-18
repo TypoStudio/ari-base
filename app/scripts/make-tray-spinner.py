@@ -1,4 +1,4 @@
-"""Derive the tray's "working" frames: the list glyph with a spinning arc where the check was (IST-14).
+"""Derive the tray's "working" frames: the list glyph with a spinning arc where the check was.
 
 Two sets, one per platform, because the idle icons differ:
   icons/tray-busy/template-NN.png  44x44, black + alpha — the macOS template glyph, from
@@ -7,7 +7,7 @@ Two sets, one per platform, because the idle icons differ:
                                    from icons/icon.png
 
 Each frame is the previous one's arc turned by 360/FRAMES degrees; tray.rs cycles through them.
-Usage: python3 make-tray-spinner.py <desktop/src-tauri/icons>
+Usage: python3 make-tray-spinner.py <app/src-tauri/icons>
 """
 import math, os, sys
 from PIL import Image, ImageChops, ImageDraw

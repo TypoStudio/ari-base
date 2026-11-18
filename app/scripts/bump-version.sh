@@ -1,28 +1,27 @@
 #!/usr/bin/env bash
 # The app's version lives in three files and they have to agree:
 #
-#   desktop/package.json               the release version (and what `tauri` reads for the npm side)
-#   desktop/src-tauri/Cargo.toml       the crate version — what `env!("CARGO_PKG_VERSION")` reports,
-#                                    which is the number the settings window and the updater compare
-#   desktop/src-tauri/tauri.conf.json  the bundle version — what the installer and `latest-*.json`
-#                                    carry
+#   app/package.json               the release version (and what `tauri` reads for the npm side)
+#   app/src-tauri/Cargo.toml       the crate version — what `env!("CARGO_PKG_VERSION")` reports,
+#                                  which is the number the settings window and the updater compare
+#   app/src-tauri/tauri.conf.json  the bundle version — what the installer and `latest-*.json` carry
 #
 # When they disagree, the app reports one number, the installer another and the update manifest a
 # third, and there is no way to tell which build is running. So: one script bumps all three.
 #
-#   scripts/bump-version.sh            patch +1 on all three (the per-build rule)
-#   scripts/bump-version.sh 0.2.0      set an explicit version
-#   scripts/bump-version.sh --check    print the three and fail if they differ (no writes)
+#   app/scripts/bump-version.sh            patch +1 on all three (the per-build rule)
+#   app/scripts/bump-version.sh 0.2.0      set an explicit version
+#   app/scripts/bump-version.sh --check    print the three and fail if they differ (no writes)
 #
 # Run it from anywhere; paths are resolved from the script's own location.
 set -euo pipefail
 
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-RELAY="$(cd "$HERE/.." && pwd)"
+APP="$(cd "$HERE/.." && pwd)"
 
-PKG="$RELAY/package.json"
-CARGO="$RELAY/src-tauri/Cargo.toml"
-CONF="$RELAY/src-tauri/tauri.conf.json"
+PKG="$APP/package.json"
+CARGO="$APP/src-tauri/Cargo.toml"
+CONF="$APP/src-tauri/tauri.conf.json"
 
 die() { echo "error: $*" >&2; exit 1; }
 
@@ -79,9 +78,9 @@ if [ "$NEXT" = "$PKG_VER" ]; then
   die "already at $NEXT"
 fi
 
-# Written in place with the same anchored patterns used to read them. `sed -i ''` is the BSD spelling;
-# builds happen on macOS (the universal bundle) and in CI on Windows, never on GNU sed.
-sedi() { sed -i '' "$@"; }
+# Written with the same anchored patterns used to read them, through a temporary file rather than
+# `sed -i`, whose spelling differs between BSD sed (macOS) and GNU sed (Linux, Git Bash on Windows).
+sedi() { local expr="$1" file="$2"; sed "$expr" "$file" > "$file.tmp" && mv "$file.tmp" "$file"; }
 sedi "1,/^  \"version\": \"$PKG_VER\",$/s/^  \"version\": \"$PKG_VER\",$/  \"version\": \"$NEXT\",/" "$PKG"
 sedi "1,/^version = \"$CARGO_VER\"$/s/^version = \"$CARGO_VER\"$/version = \"$NEXT\"/" "$CARGO"
 sedi "1,/^  \"version\": \"$CONF_VER\",$/s/^  \"version\": \"$CONF_VER\",$/  \"version\": \"$NEXT\",/" "$CONF"
@@ -92,4 +91,4 @@ report "$(read_pkg)" "$(read_cargo)" "$(read_conf)"
 echo "ok: $PKG_VER -> $NEXT"
 echo
 echo "next: cargo build (so Cargo.lock follows), then commit as"
-echo "  chore(release): standalone $NEXT"
+echo "  chore(release): $NEXT"
