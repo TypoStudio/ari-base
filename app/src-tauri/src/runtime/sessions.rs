@@ -572,6 +572,9 @@ pub struct SessionStore {
     /// The cancel of each one-shot turn in flight, per `(deployment, conversation)` (plan P4 §2.7),
     /// so that [`stop_deployment`] — 전체 작업 중단, a logout — ends those turns as it ends children.
     oneshot_turns: Arc<std::sync::Mutex<HashMap<(String, String), super::cancel::Cancel>>>,
+    /// How many times [`stop_deployment`] ran per deployment, so a one-shot turn accepted before a
+    /// stop and not yet registered when it ran still sees it.
+    stop_epochs: Arc<std::sync::Mutex<HashMap<String, u64>>>,
 }
 
 /// A one-shot turn's place in [`SessionStore`]; the turn leaves it when this is dropped.
@@ -587,6 +590,11 @@ impl Drop for TurnRegistration {
 }
 
 impl SessionStore {
+    /// See `stop_epochs`.
+    pub fn stop_epoch(&self, deployment_id: &str) -> u64 {
+        self.stop_epochs.lock().expect("stop epochs").get(deployment_id).copied().unwrap_or(0)
+    }
+
     /// Lists a one-shot turn's cancel until the returned registration is dropped.
     pub fn register_turn(&self, deployment_id: &str, conversation_id: &str, cancel: &super::cancel::Cancel) -> TurnRegistration {
         let key = (deployment_id.to_string(), conversation_id.to_string());
@@ -2756,6 +2764,7 @@ pub async fn stop(store: &SessionStore, deployment_id: &str, id: &str) -> Result
 /// conversation, and a conversation is found from its session id (`conversations::conversation_of_session`).
 pub async fn stop_deployment(store: &SessionStore, deployment_id: &str) -> Vec<String> {
     // The one-shot turns of this server first: they have no child to stop, only a cancel to set.
+    *store.stop_epochs.lock().expect("stop epochs").entry(deployment_id.to_string()).or_default() += 1;
     for ((deployment, _), cancel) in store.oneshot_turns.lock().expect("oneshot turns").iter() {
         if deployment == deployment_id {
             cancel.cancel();

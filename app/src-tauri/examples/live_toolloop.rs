@@ -91,7 +91,7 @@ async fn main() {
         .with_tool_access(Arc::new(UncheckedGate::new(Arc::clone(&shared))));
     let oneshot = Arc::new(Oneshot::new(Arc::clone(&shared), Arc::new(runner) as Arc<dyn ModelRunner>));
     oneshot
-        .prompt(ORIGIN, CONV, PromptInput { command_id: "cmd_live".into(), text: PROMPT.into(), unrestricted_allowed: false })
+        .prompt(ORIGIN, CONV, PromptInput { command_id: "cmd_live".into(), text: PROMPT.into(), unrestricted_allowed: false, stop_epoch: 0 })
         .expect("accepted");
     if !oneshot.wait_for_idle(ORIGIN, CONV, Duration::from_secs(600)).await {
         eprintln!("FAIL: the turn did not end in 10 minutes");

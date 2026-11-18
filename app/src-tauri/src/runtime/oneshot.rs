@@ -104,6 +104,8 @@ pub struct ModelTurn {
     pub effort: Option<String>,
     /// [`PromptInput::unrestricted_allowed`].
     pub unrestricted_allowed: bool,
+    /// [`PromptInput::stop_epoch`].
+    pub stop_epoch: u64,
 }
 
 /// One tool call as a turn reports it — the app's own id, the host's tool name, the arguments as
@@ -125,6 +127,9 @@ pub trait TurnOutput: Send + Sync {
     fn tool_call(&self, call: &ToolCallShown);
     /// What it answered.
     fn tool_result(&self, tool_use_id: &str, ok: bool, text: &str, truncated: bool);
+    /// The runner is working though it has nothing to show yet (a CLI writing output that is shown
+    /// only whole, at the end).
+    fn alive(&self) {}
 }
 
 /// A turn that ended without failing.
@@ -187,6 +192,9 @@ pub struct PromptInput {
     /// Whether this computer's bypass grant held for the conversation when the prompt was accepted
     /// — what lets a one-shot CLI in its unrestricted form be spawned (plan §3.3).
     pub unrestricted_allowed: bool,
+    /// The origin's stop epoch (`SessionStore::stop_epoch`) when the prompt was accepted. A
+    /// 전체 작업 중단 after that and before the turn runs is seen as a changed epoch: nothing is sent.
+    pub stop_epoch: u64,
 }
 
 impl Oneshot {
@@ -434,6 +442,7 @@ impl Oneshot {
                         cwd: Some(cwd),
                         effort: start.effort.clone(),
                         unrestricted_allowed: input.unrestricted_allowed,
+                        stop_epoch: input.stop_epoch,
                     },
                     &out,
                     cancel,
@@ -539,6 +548,10 @@ struct Recorder<'a> {
 }
 
 impl TurnOutput for Recorder<'_> {
+    fn alive(&self) {
+        self.activity.touch();
+    }
+
     fn delta(&self, text: &str) {
         self.activity.touch();
         if text.is_empty() || self.cancel.is_cancelled() {
@@ -687,7 +700,11 @@ impl RuntimeModelRunner {
         let (origin, conversation) = (turn.deployment_id.as_str(), turn.conversation_id.as_str());
         let conversation_id = super::ids::ConversationId::parse(conversation)
             .map_err(|_| TurnFailure::new(reject::MODEL_ERROR, "대화 id 가 올바르지 않습니다."))?;
-        let support = toolloop::tool_support(runner, &turn.model).await;
+        // Raced with the cancel: an interrupt does not wait out a slow probe.
+        let support = tokio::select! {
+            support = toolloop::tool_support(runner, &turn.model) => support,
+            () = cancel.cancelled() => toolloop::ToolSupport::None,
+        };
         let gate = self.tool_access();
         let history = toolloop::history::load(self.ctx.as_ref(), origin, conversation);
         // Plan §4.4: the workspace's `extraPrompt` and the conversation's `instructions`, after the
@@ -775,6 +792,7 @@ impl RuntimeModelRunner {
         &self,
         turn: &ModelTurn,
         runner: &super::runners::Runner,
+        out: &dyn TurnOutput,
         cancel: &Cancel,
     ) -> Result<String, String> {
         let k = key(&turn.deployment_id, &turn.conversation_id);
@@ -816,6 +834,9 @@ impl RuntimeModelRunner {
             .join(uuid::Uuid::new_v4().simple().to_string());
         std::fs::create_dir_all(&log_dir)
             .map_err(|e| format!("로그 폴더를 만들 수 없습니다: {e}"))?;
+        // Removed when this turn's future ends in any way — finished, failed, or dropped by a timeout
+        // or a shutdown (P3 verification F1): the child's output is not left in clear.
+        let _log_dir_guard = RemoveOnDrop(log_dir.clone());
         // Plan §4.4: the app's frame of the conversation's instructions, ahead of the first prompt
         // of a CLI that keeps its own session, and of every replay of one that does not. Only a
         // runner whose prompt goes by stdin or file gets here with instructions —
@@ -829,9 +850,14 @@ impl RuntimeModelRunner {
             _ => turn.prompt.clone(),
         };
         let flag = CancelFlag::of(cancel);
+        // The last look before the spawn: a cancel already set (interrupt, stop, 전체 작업 중단) spawns
+        // nothing.
+        if cancel.is_cancelled() {
+            return Err("취소됨".to_string());
+        }
         let answer: Result<String, String> = async {
-            let (progress, _rx) = tokio::sync::mpsc::unbounded_channel();
-            let result = super::transports::run(
+            let (progress, mut seen) = tokio::sync::mpsc::unbounded_channel();
+            let run = super::transports::run(
                 runner,
                 &turn.model,
                 &prompt,
@@ -844,8 +870,16 @@ impl RuntimeModelRunner {
                     stderr: log_dir.join("stderr.log"),
                 },
                 progress,
-            )
-            .await?;
+            );
+            // The CLI's output, as it is written, is the turn's sign of life: a long run that is
+            // working is not timed out as silent.
+            tokio::pin!(run);
+            let result = loop {
+                tokio::select! {
+                    result = &mut run => break result?,
+                    Some(_) = seen.recv() => out.alive(),
+                }
+            };
 
             if let Some(id) = result.session_id.as_deref().filter(|id| !id.is_empty()) {
                 self.oneshot_ids
@@ -878,9 +912,39 @@ impl RuntimeModelRunner {
         }
         .await;
         drop(flag);
-        let _ = std::fs::remove_dir_all(&log_dir);
         answer
     }
+}
+
+/// Removes a turn's own scratch folder when dropped.
+struct RemoveOnDrop(std::path::PathBuf);
+
+impl Drop for RemoveOnDrop {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+/// Removes what one-shot turns and asks left under each origin's `scratch/` — a crash or a power
+/// loss runs no drop guard (P3 verification F1). For the app's start-up, before any turn runs;
+/// answers how many folders went.
+pub fn sweep_scratch(ctx: &dyn RuntimeContext) -> usize {
+    let Ok(origins) = super::origins::list(ctx) else { return 0 };
+    let mut removed = 0;
+    for origin in origins {
+        let scratch = ctx.origin_file(&origin.origin, super::context::OriginFile::Scratch);
+        for entry in std::fs::read_dir(&scratch).into_iter().flatten().flatten() {
+            let path = entry.path();
+            // Only what is inside the folder, and not through a link out of it.
+            let gone = match entry.file_type() {
+                Ok(t) if t.is_dir() => std::fs::remove_dir_all(&path).is_ok(),
+                Ok(_) => std::fs::remove_file(&path).is_ok(),
+                Err(_) => false,
+            };
+            removed += usize::from(gone);
+        }
+    }
+    removed
 }
 
 /// The loop's events onto the turn's output, and its history into `model_messages`.
@@ -964,11 +1028,17 @@ impl ModelRunner for RuntimeModelRunner {
         cancel: &'a Cancel,
     ) -> OneshotFuture<'a, Result<TurnDone, TurnFailure>> {
         Box::pin(async move {
+            // 전체 작업 중단 reaches a turn through the session store, which is what it stops —
+            // registered first, and a stop between the prompt's acceptance and here is seen by its
+            // epoch (the grant it ended may be the one this turn was accepted under).
+            let _registered = self.sessions.register_turn(&turn.deployment_id, &turn.conversation_id, cancel);
+            if self.sessions.stop_epoch(&turn.deployment_id) != turn.stop_epoch {
+                cancel.cancel();
+                return Err(TurnFailure::new(reject::PREEMPTED, "이 서버의 작업이 중단되어 실행하지 않았습니다."));
+            }
             let runner = super::runners::find(self.ctx.as_ref(), &turn.runner_id)
                 .await
                 .map_err(|e| e.message())?;
-            // 전체 작업 중단 reaches a turn through the session store, which is what it stops.
-            let _registered = self.sessions.register_turn(&turn.deployment_id, &turn.conversation_id, cancel);
             match super::sessions::run_path_of(&runner) {
                 super::sessions::RunPath::OneShot(super::sessions::OneShotKind::Http(_)) => {
                     let super::runners::Runner::Http(http) = &runner else { unreachable!("an HTTP run path") };
@@ -977,7 +1047,7 @@ impl ModelRunner for RuntimeModelRunner {
                 // A CLI with no resident-session protocol runs one process per turn (RLY-5-102).
                 super::sessions::RunPath::OneShot(super::sessions::OneShotKind::Cli) => {
                     let runner = launch_form(&runner, turn.unrestricted_allowed)?;
-                    let text = self.ask_once(&turn, &runner, cancel).await?;
+                    let text = self.ask_once(&turn, &runner, out, cancel).await?;
                     out.delta(&text);
                     Ok(TurnDone::default())
                 }
@@ -1049,6 +1119,191 @@ mod tests {
         let refused = launch_form(&runner, false).expect_err("no grant, no child");
         assert_eq!(refused.code, reject::NATIVE_CONFIRM_REQUIRED);
         assert!(launch_form(&runner, true).is_ok());
+    }
+
+    /// A slow fake CLI that prints `canary` at once, records its pid, then sleeps; the context, its
+    /// default folder and the runner, as a one-shot conversation would have them.
+    #[cfg(unix)]
+    async fn slow_cli(canary: &str) -> (super::super::SharedRuntime, std::path::PathBuf, tempfile::TempDir) {
+        use std::os::unix::fs::PermissionsExt;
+        const SERVER: &str = "https://issue.example-a.test";
+        let mem = crate::runtime::test_ctx::InMemoryRuntimeContext::new();
+        crate::runtime::origins::ensure_origin(&mem, SERVER, crate::runtime::origins::TrustKind::Standalone, "test").expect("origin");
+        let work = tempfile::tempdir().unwrap();
+        let pid_file = work.path().join("pid");
+        let script = work.path().join("slow-cli.sh");
+        std::fs::write(&script, format!("#!/bin/sh\necho $$ > '{}'\necho {canary}\nsleep 30\n", pid_file.display())).expect("write");
+        std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).expect("chmod");
+        let ctx: super::super::SharedRuntime = Arc::new(mem);
+        let mut settings = super::super::sessions::load_settings(ctx.as_ref()).await.unwrap();
+        settings.default_cwd = Some(work.path().display().to_string());
+        super::super::sessions::save_settings(ctx.as_ref(), settings).await.unwrap();
+        super::super::runners::save(
+            ctx.as_ref(),
+            &[super::super::runners::Runner::Cli(super::super::runners::CliRunner {
+                id: "rnr_slow".into(),
+                r#type: "custom".into(),
+                name: "slow".into(),
+                binary: script.display().to_string(),
+                args_template: vec!["{{prompt}}".into()],
+                stdin_mode: "arg".into(),
+                cwd_required: true,
+                ..Default::default()
+            })],
+        )
+        .await
+        .expect("seed the runner");
+        (ctx, pid_file, work)
+    }
+
+    /// Files under the origin's scratch folder holding `canary`.
+    fn scratch_holding(ctx: &super::super::SharedRuntime, canary: &str) -> Vec<std::path::PathBuf> {
+        let mut stack = vec![ctx.origin_file("https://issue.example-a.test", super::super::context::OriginFile::Scratch)];
+        let mut found = Vec::new();
+        while let Some(d) = stack.pop() {
+            for e in std::fs::read_dir(&d).into_iter().flatten().flatten() {
+                let p = e.path();
+                if p.is_dir() {
+                    stack.push(p);
+                } else if std::fs::read_to_string(&p).unwrap_or_default().contains(canary) {
+                    found.push(p);
+                }
+            }
+        }
+        found
+    }
+
+    /// Whether the process whose pid the fake CLI wrote is still alive, waiting up to a second for
+    /// a kill to land.
+    #[cfg(unix)]
+    async fn still_alive(pid_file: &std::path::Path) -> bool {
+        let pid: i32 = std::fs::read_to_string(pid_file).expect("the CLI ran").trim().parse().expect("pid");
+        for _ in 0..100 {
+            // SAFETY: signal 0 only checks that the process exists.
+            if unsafe { libc::kill(pid, 0) } != 0 {
+                return false;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+        true
+    }
+
+    /// Verifier finding F1 (P3 verification). A one-shot turn whose future is dropped — the model
+    /// timeout, the app quitting — must stop its child (by process group) and remove its scratch
+    /// folder: before, the CLI ran on unsupervised and its answer stayed in clear in
+    /// `scratch/<uuid>/stdout.log`, which nothing ever swept.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_dropped_one_shot_turn_kills_its_child_and_leaves_no_plaintext_log() {
+        const CANARY: &str = "ONESHOT-ANSWER-CANARY-77aa";
+        let (ctx, pid_file, _work) = slow_cli(CANARY).await;
+        let model = RuntimeModelRunner::new(ctx.clone(), super::super::sessions::SessionStore::new());
+        let turn = ModelTurn {
+            deployment_id: "https://issue.example-a.test".into(),
+            conversation_id: "conv_p3vSlowTurnAAAAAAAAA".into(),
+            turn_id: "turn_t".into(),
+            runner_id: "rnr_slow".into(),
+            model: String::new(),
+            mode: String::new(),
+            prompt: "질문".into(),
+            workspace_id: None,
+            cwd: None,
+            effort: None,
+            unrestricted_allowed: true,
+            stop_epoch: 0,
+        };
+        let out = Collect::default();
+        let cancel = Cancel::new();
+        // What `within_model_timeout` does when the limit passes: the turn's future is dropped.
+        let dropped = tokio::time::timeout(std::time::Duration::from_millis(6000), model.send(turn, &out, &cancel)).await;
+        assert!(dropped.is_err(), "the fake CLI answered before the drop");
+        assert!(!still_alive(&pid_file).await, "the dropped turn's CLI is still running");
+        assert!(scratch_holding(&ctx, CANARY).is_empty(), "a dropped one-shot turn left its answer in clear in scratch/");
+    }
+
+    /// The same through the coordinator: a turn that goes silent past the model timeout fails, and
+    /// leaves neither a process nor a file behind.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_timed_out_one_shot_turn_kills_its_child_and_leaves_no_plaintext_log() {
+        const CANARY: &str = "ONESHOT-TIMEOUT-CANARY-31bc";
+        const SERVER: &str = "https://issue.example-a.test";
+        const CONV: &str = "conv_p3vTimeoutTurnAAAAAA";
+        let (ctx, pid_file, _work) = slow_cli(CANARY).await;
+        crate::runtime::turns::create(
+            ctx.as_ref(),
+            &crate::runtime::turns::ConversationRow { deployment_id: SERVER.into(), conversation_id: CONV.into(), run_path: "oneshot".into(), revision: 1, generation: 1 },
+        )
+        .expect("row");
+        super::super::conversations::save_start(
+            ctx.as_ref(),
+            SERVER,
+            CONV,
+            &super::super::conversations::StartMeta { runner_id: "rnr_slow".into(), ..Default::default() },
+        )
+        .expect("start");
+        let oneshot = Arc::new(Oneshot::with_config(
+            ctx.clone(),
+            Arc::new(RuntimeModelRunner::new(ctx.clone(), super::super::sessions::SessionStore::new())),
+            OneshotConfig { model_timeout: std::time::Duration::from_millis(6000) },
+        ));
+        oneshot.prompt(SERVER, CONV, PromptInput { command_id: "cmd_t".into(), text: "질문".into(), unrestricted_allowed: true, stop_epoch: 0 }).expect("accepted");
+        assert!(oneshot.wait_for_idle(SERVER, CONV, std::time::Duration::from_secs(20)).await);
+        assert!(!still_alive(&pid_file).await, "the timed-out turn's CLI is still running");
+        assert!(scratch_holding(&ctx, CANARY).is_empty(), "a timed-out turn left its answer in clear in scratch/");
+    }
+
+    /// Review finding (lane L): 전체 작업 중단 between a prompt's acceptance and its turn running —
+    /// before the turn could be registered for it — still stops the turn: nothing is spawned.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_stop_between_acceptance_and_the_turn_spawns_nothing() {
+        const CANARY: &str = "ONESHOT-EPOCH-CANARY-0e1f";
+        let (ctx, pid_file, _work) = slow_cli(CANARY).await;
+        let store = super::super::sessions::SessionStore::new();
+        let accepted = store.stop_epoch("https://issue.example-a.test");
+        super::super::sessions::stop_deployment(&store, "https://issue.example-a.test").await;
+        let model = RuntimeModelRunner::new(ctx.clone(), store);
+        let failure = model
+            .send(
+                ModelTurn {
+                    deployment_id: "https://issue.example-a.test".into(),
+                    conversation_id: "conv_p3vEpochAAAAAAAAAAAA".into(),
+                    turn_id: "turn_t".into(),
+                    runner_id: "rnr_slow".into(),
+                    model: String::new(),
+                    mode: String::new(),
+                    prompt: "질문".into(),
+                    workspace_id: None,
+                    cwd: None,
+                    effort: None,
+                    unrestricted_allowed: true,
+                    stop_epoch: accepted,
+                },
+                &Collect::default(),
+                &Cancel::new(),
+            )
+            .await
+            .expect_err("stopped before it ran");
+        assert_eq!(failure.code, reject::PREEMPTED);
+        assert!(!pid_file.exists(), "a child was spawned after the stop");
+    }
+
+    /// A crash runs no drop guard: what is left under each origin's `scratch/` goes at start-up.
+    #[test]
+    fn the_start_up_sweep_empties_every_origins_scratch() {
+        let mem = crate::runtime::test_ctx::InMemoryRuntimeContext::new();
+        for origin in ["https://one.example-a.test", "https://two.example-b.test"] {
+            crate::runtime::origins::ensure_origin(&mem, origin, crate::runtime::origins::TrustKind::Standalone, "test").expect("origin");
+            let left = mem.origin_file(origin, super::super::context::OriginFile::Scratch).join("0123abcd");
+            std::fs::create_dir_all(&left).unwrap();
+            std::fs::write(left.join("stdout.log"), "an answer in clear").unwrap();
+        }
+        assert_eq!(sweep_scratch(&mem), 2);
+        for origin in ["https://one.example-a.test", "https://two.example-b.test"] {
+            let scratch = mem.origin_file(origin, super::super::context::OriginFile::Scratch);
+            assert_eq!(std::fs::read_dir(&scratch).map(|d| d.count()).unwrap_or(0), 0, "{origin}");
+        }
     }
 
     impl RuntimeModelRunner {
@@ -1151,6 +1406,7 @@ mod tests {
             effort: None,
             // Granted, as the core's mode gate would have: the test is about the spawn, not the ask.
             unrestricted_allowed: true,
+            stop_epoch: 0,
         };
 
         let first = model
@@ -1264,6 +1520,7 @@ mod tests {
                 cwd: None,
                 effort: None,
                 unrestricted_allowed: true,
+                stop_epoch: 0,
             })
             .await
             .expect_err("an empty answer is not an answer");
@@ -1337,6 +1594,7 @@ mod tests {
                 cwd: None,
                 effort: None,
                 unrestricted_allowed: true,
+                stop_epoch: 0,
             })
             .await
             .expect("the turn answers");

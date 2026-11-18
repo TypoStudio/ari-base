@@ -253,7 +253,7 @@ async fn a_one_shot_cli_gets_the_frame_on_stdin_and_never_in_argv() {
     ));
     for (n, text) in ["첫", "둘"].into_iter().enumerate() {
         oneshot
-            .prompt(ORIGIN, CONV, PromptInput { command_id: format!("cmd_{n}"), text: text.into(), unrestricted_allowed: true })
+            .prompt(ORIGIN, CONV, PromptInput { command_id: format!("cmd_{n}"), text: text.into(), unrestricted_allowed: true, stop_epoch: 0 })
             .expect("accepted");
         assert!(oneshot.wait_for_idle(ORIGIN, CONV, Duration::from_secs(10)).await);
     }

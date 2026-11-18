@@ -154,6 +154,7 @@ impl Harness {
                     command_id: command_id.into(),
                     text: text.into(),
                     unrestricted_allowed: false,
+                    stop_epoch: 0,
                 },
             )
             .expect("the prompt is accepted");
@@ -247,7 +248,7 @@ async fn a_second_prompt_during_a_turn_is_refused() {
     harness.prompt("cmd_1", "첫 질문");
     let refused = harness
         .oneshot
-        .prompt(&harness.deployment, CONV, PromptInput { command_id: "cmd_2".into(), text: "둘째".into(), unrestricted_allowed: false })
+        .prompt(&harness.deployment, CONV, PromptInput { command_id: "cmd_2".into(), text: "둘째".into(), unrestricted_allowed: false, stop_epoch: 0 })
         .expect_err("a turn is in flight");
     assert!(refused.contains("preempted"), "{refused}");
     release.send(true).expect("release");
@@ -488,7 +489,7 @@ mod http {
 
         pub fn prompt(&self, command_id: &str, text: &str) {
             self.oneshot
-                .prompt(ORIGIN, CONV, PromptInput { command_id: command_id.into(), text: text.into(), unrestricted_allowed: false })
+                .prompt(ORIGIN, CONV, PromptInput { command_id: command_id.into(), text: text.into(), unrestricted_allowed: false, stop_epoch: 0 })
                 .expect("accepted");
         }
 
