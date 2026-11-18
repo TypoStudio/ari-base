@@ -242,6 +242,8 @@ fn open_storage(app: &AppHandle) -> bool {
             let managed = app.state::<SharedStorage>();
             let mut slot = managed.0.lock().expect("storage lock");
             *slot = Some(storage);
+            // Runner keys and login tokens are sealed rows of this database (plan P4 §5.5).
+            storage::secrets::attach_sealed_storage(std::sync::Arc::clone(&managed.0));
             true
         }
         // A key entry that exists but is unusable lands here too: from the user's side it is the
