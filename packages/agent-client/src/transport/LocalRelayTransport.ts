@@ -39,7 +39,6 @@
 // there is the two-tabs bug that rule exists to prevent.
 
 import {
-  RelayClient,
   RelayError,
   COMMAND_TTL_MS,
   type ConversationRead,
@@ -1641,12 +1640,7 @@ export class LocalRelayTransport implements AgentTransport, QuickChatTransport {
     for (const [conversationId, poller] of pollers) {
       this.cursors.set(conversationId, poller.position)
     }
-    const stopped = Promise.all(pollers.map(([, poller]) => poller.stop()))
-    // The event socket is this transport's alone to keep open: left open, its heartbeat keeps the
-    // app's session alive for a tab that stopped listening. Closed after `stop` has flagged the
-    // loops, so the pulls it cuts short are discarded rather than asked again over HTTP.
-    if (this.client instanceof RelayClient) this.client.closeSocket()
-    await stopped
+    await Promise.all(pollers.map(([, poller]) => poller.stop()))
   }
 
   /**

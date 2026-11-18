@@ -23,8 +23,7 @@
     "types": [],
     "noUncheckedIndexedAccess": true,
     "paths": {
-      "@/agent/*": ["./src/*"],
-      "@/utils/agentPermission": ["./src/utils/agentPermission.ts"]
+      "@/agent/*": ["./src/*"]
     }
   }
 }

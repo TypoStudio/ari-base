@@ -4,10 +4,8 @@ import { describe, expect, it } from 'vitest'
 
 import { RelayClient, RelayError } from './client'
 import { DeviceDouble } from './deviceDouble'
-import type { ConversationPromptCommand, InnerCommand, OuterEnvelope } from './protocol'
-import { agreementClaimPayload } from './crypto/records'
-import { importVerifyKey, unb64 } from './crypto/keys'
-import { bs } from './crypto/wire'
+import type { ConversationPromptCommand, OuterEnvelope } from './protocol'
+import { unb64 } from './crypto/keys'
 import { open as openAead } from './crypto/envelope'
 import { keyForDirection, type SessionKeys } from './crypto/session'
 
@@ -260,82 +258,6 @@ describe('RelayClient', () => {
     expect(offered[0]).not.toBe(offered[1])
     // And it never became long-term state: the identity carries no agreement key to reuse.
     expect(Object.keys(device.identity)).not.toContain('agreeKeys')
-  })
-
-  // RLY-4-4. The app will not wrap a record key to a public key it has not verified, so the key has
-  // to reach it — and it reaches it here, on the loopback, rather than through the relay (design
-  // §7.2: 서버가 보내 준 공개 키만으로 새 상대를 자동 신뢰하지 않는다).
-  it('publishes this browser record agreement key once the session is open', async () => {
-    const device = await DeviceDouble.create()
-    const client = new RelayClient(device.pairing, device.clientDeps())
-
-    await client.ensureSession()
-
-    const sent = device.received.filter((r) => r.inner.type === 'browser.register-agreement')
-    expect(sent).toHaveLength(1)
-    const inner = sent[0]!.inner as InnerCommand & { agreePublicJwk: { x: string }; claim: string }
-    // The control conversation: this is about the browser, not about one conversation (§2.3).
-    expect(inner.conversationId).toBe('-')
-    expect(inner.agreePublicJwk).toEqual(device.identity.publicRecordAgreeJwk)
-    // Not the session agreement key, which is fresh per handshake and never leaves as a claim.
-    expect(inner.agreePublicJwk.x).not.toBe(device.identity.publicSignJwk.x)
-    expect(unb64(inner.claim)).toHaveLength(64)
-    // `browserKeyId` is the transport's to know, not the payload's to assert — one approved browser
-    // must not be able to register a record-key recipient for another.
-    expect(Object.keys(inner)).not.toContain('browserKeyId')
-
-    // The claim verifies against this browser's identity key over the RECAGREE payload.
-    const verifyKey = await importVerifyKey(device.identity.publicSignJwk)
-    const payload = agreementClaimPayload(
-      device.pairing.deploymentId,
-      device.identity.browserKeyId,
-      inner.agreePublicJwk as never,
-    )
-    expect(
-      await crypto.subtle.verify(
-        { name: 'ECDSA', hash: 'SHA-256' },
-        verifyKey,
-        bs(unb64(inner.claim)),
-        bs(payload),
-      ),
-    ).toBe(true)
-  })
-
-  it('publishes it once per session, not once per call', async () => {
-    // Idempotent for the app either way, but a command per `ensureSession` would put a write on
-    // every read path for no gain.
-    const device = await DeviceDouble.create()
-    const client = new RelayClient(device.pairing, device.clientDeps())
-
-    await client.ensureSession()
-    await client.ensureSession()
-    expect(device.received.filter((r) => r.inner.type === 'browser.register-agreement')).toHaveLength(1)
-
-    // A re-negotiation is a new session — the approval may have been revoked and re-granted — so it
-    // is published again.
-    await client.reopen()
-    await client.ensureSession()
-    expect(device.received.filter((r) => r.inner.type === 'browser.register-agreement')).toHaveLength(2)
-  })
-
-  it('keeps the session usable when the app refuses the agreement key', async () => {
-    // Without it this browser simply gets no key envelopes and remote history stays unreadable. That
-    // is a degraded state the UI renders; failing the session would take the *direct* connection
-    // away too, and that one works.
-    const device = await DeviceDouble.create()
-    const deps = device.clientDeps()
-    const client = new RelayClient(device.pairing, {
-      ...deps,
-      fetch: async (input, init) => {
-        const url = new URL(String(input))
-        if (url.pathname.includes('/commands')) return new Response('{}', { status: 403 })
-        return deps.fetch(input, init)
-      },
-    })
-
-    await client.ensureSession()
-    // The session opened, and the failure did not propagate.
-    expect(await client.publishAgreementKey()).toBe(false)
   })
 
   it('refuses an envelope minted for another deployment', async () => {

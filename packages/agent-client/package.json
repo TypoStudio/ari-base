@@ -2,6 +2,7 @@
   "name": "@ari/agent-client",
   "private": true,
   "version": "0.0.0",
+  "license": "MIT",
   "type": "module",
   "scripts": {
     "test:relay": "vitest run",

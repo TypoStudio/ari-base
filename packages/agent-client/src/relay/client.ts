@@ -46,18 +46,9 @@ import {
   type PublicJwk,
 } from './crypto/keys'
 import { deriveSessionKeys, keyForDirection, type SessionKeys } from './crypto/session'
-import { claimAgreementKey } from './crypto/records'
 import { Writer, bs } from './crypto/wire'
 import { getOrCreateIdentity, type BrowserIdentity } from './crypto/identityStore'
 import { takeKeyGeneration, type PairedDevice } from './pairing'
-import {
-  RelaySocket,
-  SOCKET_PATH,
-  SocketRefusal,
-  type SocketFactory,
-  type SocketLike,
-  type SocketPage,
-} from './socket'
 import {
   CONTROL_CONVERSATION_ID,
   ProtocolError,
@@ -212,8 +203,7 @@ export interface EventPage {
   generation: number
   /**
    * An empty page the source held for its full wait before answering. Asking again at once is then
-   * not a busy loop, so the poller skips its backoff — which matters on the event socket, where a
-   * backoff is time with no pull open and an event arriving in it waits for the next ask.
+   * not a busy loop, so the poller skips its backoff. The loopback HTTP route does not set it.
    */
   held?: boolean
 }
@@ -231,12 +221,6 @@ export interface RelayClientDeps {
   agreementKeys: () => Promise<CryptoKeyPair>
   /** 16 random bytes, the body of every generated id. */
   randomBytes: (length: number) => Uint8Array
-  /**
-   * Opens the event socket (`GET /v1/ws`), or `null` to follow conversations over HTTP only. The
-   * default is the browser's `WebSocket` in a page and `null` elsewhere, so a test that injects
-   * `fetch` never dials a real socket.
-   */
-  webSocket: SocketFactory | null
 }
 
 function defaultDeps(): RelayClientDeps {
@@ -246,10 +230,6 @@ function defaultDeps(): RelayClientDeps {
     identity: (deploymentId) => getOrCreateIdentity(deploymentId, { remember: true }),
     agreementKeys: () => generateAgreementKey(),
     randomBytes: (length) => crypto.getRandomValues(new Uint8Array(length)),
-    webSocket:
-      typeof document !== 'undefined' && typeof WebSocket === 'function'
-        ? (url, protocols) => new WebSocket(url, protocols) as unknown as SocketLike
-        : null,
   }
 }
 
@@ -329,36 +309,14 @@ export class RelayClient {
   private session: OpenSession | null = null
   /** In flight `session()` call, so ten parallel commands open one session and not ten. */
   private opening: Promise<OpenSession> | null = null
-  /**
-   * The session id this browser's record agreement key was last published on (RLY-4-4). Keyed by
-   * session rather than by a boolean: a re-negotiation is a new session, and the app's approval may
-   * have been revoked and re-granted in between.
-   */
-  private agreementPublishedFor: string | null = null
   /** Set once the app has refused a re-opened session. The store shows `다시 인증 필요`. */
   private reauthRequired = false
-  /** The event socket, when the deps can open one. `getEvents` falls back to HTTP without it. */
-  private readonly socket: RelaySocket | null
 
   constructor(
     readonly pairing: PairedDevice,
     deps: Partial<RelayClientDeps> = {},
   ) {
     this.deps = { ...defaultDeps(), ...deps }
-    const create = this.deps.webSocket
-    this.socket = create
-      ? new RelaySocket({
-          url: `ws://127.0.0.1:${this.pairing.loopbackPort}${SOCKET_PATH}`,
-          create,
-          sessionId: async () => (await this.currentSession()).id,
-          now: () => this.deps.now(),
-        })
-      : null
-  }
-
-  /** Closes the event socket. The next `getEvents` opens a new one. */
-  closeSocket(): void {
-    this.socket?.close()
   }
 
   get deploymentId(): string {
@@ -391,18 +349,9 @@ export class RelayClient {
   // The session
   // -------------------------------------------------------------------------
 
-  /**
-   * The current session, opening one if there is none.
-   *
-   * Also publishes this browser's record agreement key (RLY-4-4). Here rather than inside
-   * `negotiate` on purpose: `negotiate` must stay the handshake and nothing else — it is called from
-   * `withSession`'s retry path, and a command sent from inside it would recurse through
-   * `currentSession`. `ensureSession` is the call a caller makes when it is *about to use* the
-   * connection, which is exactly when the app should know where to send record keys.
-   */
+  /** The current session, opening one if there is none. */
   async ensureSession(): Promise<void> {
     await this.currentSession()
-    await this.publishAgreementKey()
   }
 
   private async currentSession(): Promise<OpenSession> {
@@ -739,61 +688,6 @@ export class RelayClient {
     }
   }
 
-  /**
-   * Tells the app which long-term key to wrap this browser's **record keys** to (RLY-4-4).
-   *
-   * Sent once per session, right after one opens, because that is the moment three things are
-   * simultaneously true: the app has agreed to talk to this browser key, the loopback is reachable,
-   * and the identity key that has to sign the claim is loaded. A browser that never opens a session
-   * never needs record keys either — it cannot read anything.
-   *
-   * **Idempotent and best-effort.** Re-registering the same key is a no-op for the app (it rewrites
-   * the same two columns), and a failure is swallowed: without it this browser simply receives no
-   * key envelopes and 원격 기록 stays unreadable, which is a degraded state the UI already renders.
-   * Failing the session over it would take away the direct connection too, which works fine.
-   *
-   * Returns whether the app accepted it, so a caller that wants to report the degraded state can.
-   */
-  async publishAgreementKey(): Promise<boolean> {
-    const session = await this.currentSession()
-    if (this.agreementPublishedFor === session.id) return true
-
-    try {
-      const identity = await this.deps.identity(this.deploymentId)
-      const claim = await claimAgreementKey(
-        identity.signKeys.privateKey,
-        this.deploymentId,
-        identity.browserKeyId,
-        identity.publicRecordAgreeJwk,
-      )
-      const commandId = this.newId('cmd_')
-      const inner: InnerCommand = {
-        type: 'browser.register-agreement',
-        commandId,
-        clientRequestId: this.newId('req_'),
-        // The control conversation (§2.3): this is about the browser, not about one conversation.
-        conversationId: CONTROL_CONVERSATION_ID,
-        generation: 0,
-        issuedAtMs: this.deps.now(),
-        expectedRevision: null,
-        agreePublicJwk: claim.agreementPublicKey,
-        claim: claim.signature,
-      }
-      // `browserKeyId` is deliberately absent from the payload — the app takes the subject from the
-      // key that signed this frame. See README §3.2 기록 키 수신자 등록.
-      await this.sendCommand(inner, {
-        commandId,
-        clientRequestId: inner.clientRequestId,
-        targetDeviceId: session.deviceId,
-        generation: 0,
-      })
-      this.agreementPublishedFor = session.id
-      return true
-    } catch {
-      return false
-    }
-  }
-
   /** A sealed GET, opened into whatever the route put inside. */
   async getSealed(path: string): Promise<unknown> {
     const envelope = await this.withSession<OuterEnvelope>((session) =>
@@ -811,32 +705,12 @@ export class RelayClient {
    * omitted) reads from the start.
    *
    * `wait` shortens the hold, `0` being "answer now" (RLY-5-125); absent is the app's full hold.
-   *
-   * Asked over the event socket when one can be had, where every pull is held — a held pull there
-   * costs no connection, so `wait` is ignored. Over HTTP otherwise, including when the socket
-   * closed while this was waiting on it.
    */
   async getEvents(
     conversationId: string,
     afterSeq: number,
     options: { wait?: number } = {},
   ): Promise<EventPage> {
-    if (this.socket) {
-      let answer: SocketPage | null
-      try {
-        answer = await this.socket.pull(conversationId, afterSeq)
-      } catch (e) {
-        const status = e instanceof SocketRefusal ? e.status : 0
-        throw new RelayError('REFUSED', `the app answered ${status}`, status)
-      }
-      // Closed on purpose (the transport was disposed): the loop asking has stopped, and a page
-      // from a generation below any real one is read by it as nothing new.
-      if (answer?.envelope === null) return { events: [], cursor: afterSeq, generation: -1 }
-      if (answer) {
-        const page = await this.pageFrom(answer.envelope as OuterEnvelope, conversationId)
-        return page.events.length === 0 && answer.held ? { ...page, held: true } : page
-      }
-    }
     const wait = options.wait === undefined ? '' : `&wait=${options.wait}`
     const path = `/v1/conversations/${encodeURIComponent(conversationId)}/events?after=${afterSeq}${wait}`
     const envelope = await this.withSession<OuterEnvelope>((session) =>
