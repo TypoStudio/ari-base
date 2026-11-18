@@ -1913,3 +1913,103 @@ async fn cli_sessions_of_a_folder_sharing_the_directory_name_are_not_listed() {
     let ids: Vec<&str> = sessions.iter().filter_map(|s| s["sessionId"].as_str()).collect();
     assert_eq!(ids, ["sess-own-folder"], "{sessions:?}");
 }
+
+/// Every file under the data directory holding `canary` in clear.
+fn files_holding(dir: &Path, canary: &str) -> Vec<PathBuf> {
+    let mut found = Vec::new();
+    let mut stack = vec![dir.to_path_buf()];
+    while let Some(d) = stack.pop() {
+        for entry in std::fs::read_dir(&d).into_iter().flatten().flatten() {
+            let path = entry.path();
+            if path.is_dir() {
+                stack.push(path);
+            } else if std::fs::read(&path)
+                .unwrap_or_default()
+                .windows(canary.len())
+                .any(|w| w == canary.as_bytes())
+            {
+                found.push(path);
+            }
+        }
+    }
+    found
+}
+
+/// What the P3 verification said `headless_session` (c) could not see: that test starts a session
+/// directly and looks for a prompt and an answer only. This one goes through `conversation.start`
+/// on the wire, with a title, a context, instructions, a prompt and an attachment, and reads every
+/// file under the data directory — the database and its journal included — while the conversation
+/// lives and after it is removed.
+///
+/// While it lives, only the two plaintext copies the design keeps are allowed: the claude CLI's
+/// instructions file (S-36: a file rather than argv) and the attachment's bytes (S-18's remainder:
+/// the runner opens them by path). After `conversation.remove`, nothing.
+#[tokio::test]
+async fn a_conversation_s_words_are_sealed_while_it_lives_and_gone_when_it_is_removed() {
+    use base64::engine::general_purpose::URL_SAFE_NO_PAD;
+    use base64::Engine;
+    use sha2::Digest;
+    if !Path::new("/bin/sh").exists() {
+        return;
+    }
+    const TITLE: &str = "CANARY-TITLE-0b7e";
+    const CONTEXT: &str = "CANARY-CONTEXT-91c2";
+    const INSTRUCTIONS: &str = "CANARY-INSTRUCTIONS-4d18";
+    const PROMPT: &str = "CANARY-PROMPT-e3a5";
+    const ATTACHMENT: &str = "CANARY-ATTACHMENT-77f0";
+    let harness = boot().await;
+    let runner_id = fake_runner(&harness).await;
+    no_mcp(&harness, &runner_id).await;
+    let started = harness
+        .conversation(1, serde_json::Value::Null, serde_json::json!({
+            "type": "conversation.start",
+            "runnerId": runner_id,
+            "model": "fake-model",
+            "mode": "",
+            "title": TITLE,
+            "context": { "kind": "issue", "id": "DEV-1", "title": CONTEXT, "meta": { "note": CONTEXT } },
+            "instructions": INSTRUCTIONS,
+        }))
+        .await;
+    assert_eq!(started["type"], "command.completed", "start: {started}");
+    let revision = revision_of(&started);
+    let put = harness
+        .conversation(1, serde_json::json!(revision), serde_json::json!({
+            "type": "attachment.put",
+            "attachmentId": "att_p3vSealedWordsAttachAA",
+            "filename": "note.txt",
+            "mimeType": "text/plain",
+            "byteLength": ATTACHMENT.len(),
+            "sha256": URL_SAFE_NO_PAD.encode(sha2::Sha256::digest(ATTACHMENT.as_bytes())),
+            "chunkIndex": 0,
+            "chunkCount": 1,
+            "data": URL_SAFE_NO_PAD.encode(ATTACHMENT),
+        }))
+        .await;
+    assert_eq!(put["type"], "command.completed", "{put}");
+    let prompted = harness
+        .conversation(1, serde_json::json!(revision_of(&put).max(revision)), serde_json::json!({
+            "type": "conversation.prompt", "text": PROMPT,
+        }))
+        .await;
+    assert_eq!(prompted["type"], "command.completed", "{prompted}");
+    tokio::time::sleep(Duration::from_millis(500)).await;
+
+    let data = harness.ctx.dir().to_path_buf();
+    for canary in [TITLE, CONTEXT, PROMPT] {
+        assert_eq!(files_holding(&data, canary), Vec::<PathBuf>::new(), "{canary} in clear");
+    }
+    for path in files_holding(&data, INSTRUCTIONS) {
+        assert_eq!(path.file_name().and_then(|n| n.to_str()), Some("instructions.md"), "{path:?}");
+    }
+    assert_eq!(files_holding(&data, ATTACHMENT).len(), 1, "the attachment's own bytes");
+
+    let removed = harness
+        .conversation(1, serde_json::Value::Null, serde_json::json!({ "type": "conversation.remove" }))
+        .await;
+    assert_eq!(result_of(&removed)["removed"], true, "{removed}");
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    for canary in [TITLE, CONTEXT, INSTRUCTIONS, PROMPT, ATTACHMENT] {
+        assert_eq!(files_holding(&data, canary), Vec::<PathBuf>::new(), "{canary} outlived the conversation");
+    }
+}
