@@ -21,7 +21,7 @@
 //! told `permission_already_decided`. Checking and then writing would leave a window where both
 //! tabs read "undecided".
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -122,7 +122,7 @@ impl From<RuntimeError> for PermissionError {
 /// approve button" rule are unchanged.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Gate {
-    /// The page may approve or refuse: read-only tools and questions put to the user.
+    /// The page may approve or refuse: questions put to the user and the agent's to-do list.
     Page = 0,
     /// Only this computer's own dialog answers (RLY-4-7). The page may not even refuse.
     NativeOnly = 1,
@@ -145,7 +145,7 @@ impl Gate {
 /// What a page may do in one conversation beyond the read-only floor (S-01). Ordered.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Elevation {
-    /// Refuse anything, approve read-only prompts, set the safe modes.
+    /// Refuse anything, approve [`Gate::Page`] prompts, set the safe modes.
     None,
     /// Also approve [`Gate::Elevated`] prompts and set the edit-tier modes.
     Approve,
@@ -176,13 +176,17 @@ pub fn mode_needs(mode: &str) -> Elevation {
     }
 }
 
-/// How long a refused elevation is not asked again (S-01). A page that asks again at once gets the
-/// refusal without a window, so a hostile page cannot keep the confirm window up.
+/// How long a refused elevation is not asked again (S-01). A page that asks again at once — in this
+/// conversation or any other of its origin — gets the refusal without a window, so a hostile page
+/// cannot keep the confirm window up.
 pub const REFUSAL_COOLDOWN: Duration = Duration::from_secs(60);
 
 /// The elevations this computer granted, per `(deployment, conversation)` (S-01, owner decision
 /// Q1). In memory only: never written and never read from storage, so every grant ends with the
 /// process — and earlier with [`end`](Elevations::end) or [`end_all`](Elevations::end_all).
+///
+/// Refusals and the question in flight are per deployment: a page cannot get a fresh window by
+/// opening a fresh conversation.
 #[derive(Default)]
 pub struct Elevations {
     state: Mutex<ElevationState>,
@@ -191,8 +195,25 @@ pub struct Elevations {
 #[derive(Default)]
 struct ElevationState {
     granted: HashMap<(String, String), Elevation>,
-    /// The last refusal per conversation: the level that was refused and when.
-    refused: HashMap<(String, String), (Elevation, Instant)>,
+    /// The last refusal per deployment: the level that was refused and when.
+    refused: HashMap<String, (Elevation, Instant)>,
+    /// Deployments with an elevation question on screen ([`Elevations::begin_ask`]).
+    asking: HashSet<String>,
+}
+
+/// One deployment's elevation question in flight. Dropping it — on every exit, a panic included —
+/// lets the deployment ask again.
+pub struct Asking {
+    table: Arc<Elevations>,
+    deployment_id: String,
+}
+
+impl Drop for Asking {
+    fn drop(&mut self) {
+        if let Ok(mut s) = self.table.state.lock() {
+            s.asking.remove(&self.deployment_id);
+        }
+    }
 }
 
 impl Elevations {
@@ -212,50 +233,57 @@ impl Elevations {
     /// Records a yes. A grant never lowers what the conversation already holds.
     pub fn grant(&self, deployment_id: &str, conversation_id: &str, level: Elevation) {
         if let Ok(mut s) = self.state.lock() {
-            let k = key(deployment_id, conversation_id);
-            s.refused.remove(&k);
-            let held = s.granted.entry(k).or_insert(Elevation::None);
+            let held = s
+                .granted
+                .entry(key(deployment_id, conversation_id))
+                .or_insert(Elevation::None);
             *held = (*held).max(level);
         }
     }
 
-    /// Records a no to `level` at `now`.
-    pub fn refuse(&self, deployment_id: &str, conversation_id: &str, level: Elevation, now: Instant) {
+    /// Records a no to `level` at `now`, for every conversation of the deployment.
+    pub fn refuse(&self, deployment_id: &str, level: Elevation, now: Instant) {
         if let Ok(mut s) = self.state.lock() {
-            s.refused.insert(key(deployment_id, conversation_id), (level, now));
+            s.refused.insert(deployment_id.to_string(), (level, now));
         }
     }
 
-    /// Whether asking for `level` now would repeat a refusal inside [`REFUSAL_COOLDOWN`]. A
-    /// refusal of a lower level covers a higher one too; a refused `Bypass` does not stop an ask
-    /// for `Approve`. A table that cannot be read answers yes, so nothing is asked (fail closed).
-    pub fn recently_refused(
-        &self,
-        deployment_id: &str,
-        conversation_id: &str,
-        level: Elevation,
-        now: Instant,
-    ) -> bool {
+    /// Whether asking `deployment_id` for `level` now would repeat a refusal inside
+    /// [`REFUSAL_COOLDOWN`], in any of its conversations. A refusal of a lower level covers a higher
+    /// one too; a refused `Bypass` does not stop an ask for `Approve`. A table that cannot be read
+    /// answers yes, so nothing is asked (fail closed).
+    pub fn recently_refused(&self, deployment_id: &str, level: Elevation, now: Instant) -> bool {
         let Ok(s) = self.state.lock() else {
             return true;
         };
-        s.refused
-            .get(&key(deployment_id, conversation_id))
-            .is_some_and(|(refused, at)| {
-                *refused <= level && now.saturating_duration_since(*at) < REFUSAL_COOLDOWN
-            })
+        s.refused.get(deployment_id).is_some_and(|(refused, at)| {
+            *refused <= level && now.saturating_duration_since(*at) < REFUSAL_COOLDOWN
+        })
     }
 
-    /// Ends one conversation's elevation: `conversation.stop` and `conversation.remove`.
+    /// Marks an elevation question of `deployment_id` as on screen. `None` while another one is,
+    /// or when the table cannot be read (fail closed): the caller refuses without a window.
+    pub fn begin_ask(self: &Arc<Self>, deployment_id: &str) -> Option<Asking> {
+        let mut s = self.state.lock().ok()?;
+        if !s.asking.insert(deployment_id.to_string()) {
+            return None;
+        }
+        Some(Asking {
+            table: Arc::clone(self),
+            deployment_id: deployment_id.to_string(),
+        })
+    }
+
+    /// Ends one conversation's elevation: `conversation.stop` and `conversation.remove`. The
+    /// deployment's refusal stays: a stop is the page's to send.
     pub fn end(&self, deployment_id: &str, conversation_id: &str) {
         if let Ok(mut s) = self.state.lock() {
-            let k = key(deployment_id, conversation_id);
-            s.granted.remove(&k);
-            s.refused.remove(&k);
+            s.granted.remove(&key(deployment_id, conversation_id));
         }
     }
 
-    /// Ends every elevation: the tray's 전체 작업 중단 (`Lifecycle::abort_all_work`).
+    /// Ends every elevation and refusal: the tray's 전체 작업 중단 (`Lifecycle::abort_all_work`).
+    /// A question still on screen keeps its marker until it is answered.
     pub fn end_all(&self) {
         if let Ok(mut s) = self.state.lock() {
             s.granted.clear();
@@ -268,20 +296,20 @@ fn key(deployment_id: &str, conversation_id: &str) -> (String, String) {
     (deployment_id.to_string(), conversation_id.to_string())
 }
 
-/// The tool names (stream-json, `toolCall.kind == "other"`) a page may approve by itself: they
-/// read, or they only touch the agent's own to-do list. An allow-list — anything not here is
-/// [`Gate::Elevated`].
-const READ_ONLY_TOOLS: &[&str] = &["Read", "Glob", "Grep", "LS", "NotebookRead", "TodoWrite"];
-
-/// ACP `toolCall.kind`s that only read or think.
-const READ_ONLY_KINDS: &[&str] = &["read", "search", "think"];
+/// The tool names (stream-json, `toolCall.kind == "other"`) a page may approve by itself: only the
+/// agent's own to-do list. Claude asks about `Read`/`Glob`/`Grep`/`LS`/`NotebookRead` only when the
+/// path is outside the working folders, so those are [`Gate::Elevated`] like everything not here.
+/// No ACP kind is the page's: `read` has the same reach, `search` includes web search (data going
+/// out) and `think` may write the agent's memory.
+const READ_ONLY_TOOLS: &[&str] = &["TodoWrite"];
 
 /// The gate of a prompt, from the params the runtime raised it with (S-01).
 ///
 /// `NativeOnly` exactly when the runtime says so (see [`needs_native_confirm`]); `Page` for a
-/// question put to the user and for the read-only allow-list; `Elevated` for everything else —
-/// `Bash`, `Write`, `Edit`, `WebFetch`, `WebSearch`, `ExitPlanMode`, every `mcp__*` tool, codex's
-/// approval methods and its MCP elicitation, and any name or kind this build does not know.
+/// question put to the user and for the to-do list; `Elevated` for everything else — reads outside
+/// the working folders, `Bash`, `Write`, `Edit`, `WebFetch`, `WebSearch`, `ExitPlanMode`, every
+/// `mcp__*` tool, every ACP kind, codex's approval methods and its MCP elicitation, and any name or
+/// kind this build does not know.
 pub fn gate_for(params: &serde_json::Value) -> Gate {
     if needs_native_confirm(params) {
         return Gate::NativeOnly;
@@ -296,7 +324,7 @@ pub fn gate_for(params: &serde_json::Value) -> Gate {
     if tool == "AskUserQuestion" && params.get("questions").is_some_and(|q| q.is_array()) {
         return Gate::Page;
     }
-    if READ_ONLY_KINDS.contains(&kind) || (kind == "other" && READ_ONLY_TOOLS.contains(&tool)) {
+    if kind == "other" && READ_ONLY_TOOLS.contains(&tool) {
         Gate::Page
     } else {
         Gate::Elevated
@@ -1273,31 +1301,29 @@ mod tests {
             serde_json::json!({ "toolName": tool, "input": {}, "toolCall": { "title": tool, "kind": "other" },
                 "options": [{ "optionId": "allow", "kind": "allow_once" }, { "optionId": "deny", "kind": "reject_once" }] })
         };
-        for tool in ["Read", "Glob", "Grep", "LS", "NotebookRead", "TodoWrite"] {
-            assert_eq!(gate_for(&claude(tool)), Gate::Page, "{tool}");
-        }
+        assert_eq!(gate_for(&claude("TodoWrite")), Gate::Page);
+        // Claude asks for a read only when the path is outside the working folders, so a read the
+        // page approved alone would be exactly a read of the keys and secrets elsewhere.
         for tool in [
-            "Bash", "Write", "Edit", "MultiEdit", "NotebookEdit", "WebFetch", "WebSearch", "ExitPlanMode",
+            "Read", "Glob", "Grep", "LS", "NotebookRead", "Bash", "Write", "Edit", "MultiEdit", "NotebookEdit", "WebFetch", "WebSearch", "ExitPlanMode",
             "Task", "KillShell", "mcp__tracker__search_issues", "mcp__fs__read_file", "read", "Unknown", "",
         ] {
             assert_eq!(gate_for(&claude(tool)), Gate::Elevated, "{tool}");
         }
 
-        // ACP: the kind decides, whatever the tool is called.
+        // ACP: no kind is the page's alone — `read` reaches outside the working folder, `search`
+        // includes web search (data going out) and `think` may write the agent's memory.
         let acp = |kind: &str| serde_json::json!({ "toolCall": { "title": "x", "kind": kind },
             "options": [{ "optionId": "allow_once", "kind": "allow_once" }] });
-        for kind in ["read", "search", "think"] {
-            assert_eq!(gate_for(&acp(kind)), Gate::Page, "{kind}");
-        }
-        for kind in ["edit", "delete", "move", "execute", "fetch", "switch_mode", "other", "Read", ""] {
+        for kind in ["read", "search", "think", "edit", "delete", "move", "execute", "fetch", "switch_mode", "other", "Read", ""] {
             assert_eq!(gate_for(&acp(kind)), Gate::Elevated, "{kind}");
         }
-        // A read-only name means nothing outside stream-json's `other`.
+        // The page's tool name means nothing outside stream-json's `other`.
         assert_eq!(
-            gate_for(&serde_json::json!({ "toolName": "Read", "toolCall": { "kind": "execute" } })),
+            gate_for(&serde_json::json!({ "toolName": "TodoWrite", "toolCall": { "kind": "execute" } })),
             Gate::Elevated
         );
-        assert_eq!(gate_for(&serde_json::json!({ "toolName": "Read" })), Gate::Elevated);
+        assert_eq!(gate_for(&serde_json::json!({ "toolName": "TodoWrite" })), Gate::Elevated);
 
         // Codex: both approval methods and MCP elicitation.
         for method in [
@@ -1374,29 +1400,53 @@ mod tests {
         assert_eq!(baseline(TrustKind::Server), Elevation::None);
     }
 
+    /// A refusal quiets the whole origin for [`REFUSAL_COOLDOWN`], not just the conversation it was
+    /// asked in: a page that opens conversation after conversation must not get a window each time.
     #[test]
     fn a_refused_elevation_is_not_asked_again_at_once() {
         let table = Elevations::new();
         let t0 = Instant::now();
-        table.refuse(A, CONV, Elevation::Approve, t0);
+        table.refuse(A, Elevation::Approve, t0);
 
         let soon = t0 + Duration::from_secs(1);
-        assert!(table.recently_refused(A, CONV, Elevation::Approve, soon));
-        assert!(table.recently_refused(A, CONV, Elevation::Bypass, soon), "a larger ask too");
-        assert!(!table.recently_refused(A, "conv_other", Elevation::Approve, soon));
-        assert!(!table.recently_refused(B, CONV, Elevation::Approve, soon));
-        assert!(!table.recently_refused(A, CONV, Elevation::Approve, t0 + REFUSAL_COOLDOWN));
+        assert!(table.recently_refused(A, Elevation::Approve, soon));
+        assert!(table.recently_refused(A, Elevation::Bypass, soon), "a larger ask too");
+        assert!(!table.recently_refused(B, Elevation::Approve, soon), "another origin");
+        assert!(!table.recently_refused(A, Elevation::Approve, t0 + REFUSAL_COOLDOWN));
 
         // A refused bypass does not stop the smaller question.
-        table.refuse(A, "conv_bypass", Elevation::Bypass, t0);
-        assert!(!table.recently_refused(A, "conv_bypass", Elevation::Approve, soon));
-        assert!(table.recently_refused(A, "conv_bypass", Elevation::Bypass, soon));
+        table.refuse(B, Elevation::Bypass, t0);
+        assert!(!table.recently_refused(B, Elevation::Approve, soon));
+        assert!(table.recently_refused(B, Elevation::Bypass, soon));
 
-        // A yes (asked another way, after the cooldown) clears the refusal, and so does an end.
-        table.grant(A, CONV, Elevation::Approve);
-        assert!(!table.recently_refused(A, CONV, Elevation::Approve, soon));
-        table.end(A, "conv_bypass");
-        assert!(!table.recently_refused(A, "conv_bypass", Elevation::Bypass, soon));
+        // Neither a yes in one conversation nor a stop lifts it: a page cannot stop a conversation,
+        // start a new one and be asked again. 전체 작업 중단 at this computer does.
+        table.grant(B, CONV, Elevation::Approve);
+        table.end(B, CONV);
+        assert!(table.recently_refused(B, Elevation::Bypass, soon));
+        table.end_all();
+        assert!(!table.recently_refused(B, Elevation::Bypass, soon));
+        assert!(!table.recently_refused(A, Elevation::Approve, soon));
+    }
+
+    /// One question in flight per origin. The marker goes when the asker lets go of it, a panic
+    /// included.
+    #[test]
+    fn one_elevation_question_at_a_time_per_origin() {
+        let table = Arc::new(Elevations::new());
+        let first = table.begin_ask(A).expect("nothing is being asked yet");
+        assert!(table.begin_ask(A).is_none(), "a second question from the same origin");
+        assert!(table.begin_ask(B).is_some(), "another origin asks on its own");
+        drop(first);
+        assert!(table.begin_ask(A).is_some(), "released");
+
+        let held = Arc::clone(&table);
+        let unwound = std::panic::catch_unwind(std::panic::AssertUnwindSafe(move || {
+            let _asking = held.begin_ask(A).expect("free");
+            panic!("the asker failed");
+        }));
+        assert!(unwound.is_err());
+        assert!(table.begin_ask(A).is_some(), "released by the panic");
     }
 
     #[test]

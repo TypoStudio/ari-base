@@ -1879,8 +1879,9 @@ fn incoming_tool_request(
         .filter(|d| !d.trim().is_empty())
         .or_else(|| req.get("display_name").and_then(|v| v.as_str()))
         .unwrap_or(tool);
-    // Rules the CLI is willing to remember, in its own shape. Echoed back verbatim on an
-    // "always" answer — composing one here would mean guessing at a grammar the CLI validates.
+    // Rules the CLI is willing to remember, in its own shape. Echoed back on an "always" answer,
+    // kept to this session (`answer_tool_request`) — composing one here would mean guessing at a
+    // grammar the CLI validates.
     let suggestions = req
         .get("permission_suggestions")
         .filter(|v| v.as_array().is_some_and(|a| !a.is_empty()))
@@ -2563,11 +2564,34 @@ fn answer_tool_request(
             obj.insert("answers".to_string(), a);
         }
         let mut allow = serde_json::json!({ "behavior": "allow", "updatedInput": updated });
-        // "항상 허용": the CLI's own suggested rules, handed straight back. It records them for the
-        // session and stops asking for calls they cover; a plain 허용 answers this call only.
+        // "항상 허용": the CLI's own suggested rules, handed back for this CLI session only (S-01,
+        // owner decision Q5). The CLI's `destination` may name a settings file, which would outlive
+        // the elevation and reach other conversations, so every entry is set to `session`. Only
+        // rule and directory entries go back: `setMode` is the mode gate's, and a type this build
+        // does not know is dropped. A plain 허용 answers this call only.
         if option_id == "allow_always" {
-            if let (Some(obj), Some(rules)) = (allow.as_object_mut(), suggestions) {
-                obj.insert("updatedPermissions".to_string(), rules);
+            let kept: Vec<serde_json::Value> = suggestions
+                .as_ref()
+                .and_then(|s| s.as_array())
+                .into_iter()
+                .flatten()
+                .filter(|entry| {
+                    entry.get("type").and_then(|t| t.as_str()).is_some_and(|t| {
+                        matches!(
+                            t,
+                            "addRules" | "replaceRules" | "removeRules" | "addDirectories"
+                                | "removeDirectories"
+                        )
+                    })
+                })
+                .map(|entry| {
+                    let mut entry = entry.clone();
+                    entry["destination"] = serde_json::json!("session");
+                    entry
+                })
+                .collect();
+            if let (Some(obj), false) = (allow.as_object_mut(), kept.is_empty()) {
+                obj.insert("updatedPermissions".to_string(), serde_json::Value::Array(kept));
             }
         }
         allow
@@ -3032,6 +3056,49 @@ mod tests {
             once["response"]["response"]["updatedPermissions"].is_null(),
             "허용 is this call only: {once}"
         );
+    }
+
+    /// S-01, owner decision Q5: "항상 허용" lasts for this CLI session only. A rule the CLI offered
+    /// to write to a settings file is sent back as a session rule, a mode change is not the
+    /// page's to make here (the mode gate decides those), and a type this build does not know is
+    /// dropped. Nothing left means no `updatedPermissions` at all.
+    #[test]
+    fn always_allow_is_kept_to_this_session() {
+        let rules = serde_json::json!([
+            { "type": "addRules", "rules": [{ "toolName": "Bash", "ruleContent": "git status" }],
+              "behavior": "allow", "destination": "localSettings" },
+            { "type": "addDirectories", "directories": ["/w/other"], "destination": "userSettings" },
+            { "type": "setMode", "mode": "bypassPermissions", "destination": "projectSettings" },
+            { "type": "somethingNew", "destination": "session" },
+            "not an object",
+        ]);
+        let reply = answer_tool_request(
+            &serde_json::json!("r1"),
+            "allow_always",
+            serde_json::json!({}),
+            None,
+            Some(rules),
+        );
+        assert_eq!(
+            reply["response"]["response"]["updatedPermissions"],
+            serde_json::json!([
+                { "type": "addRules", "rules": [{ "toolName": "Bash", "ruleContent": "git status" }],
+                  "behavior": "allow", "destination": "session" },
+                { "type": "addDirectories", "directories": ["/w/other"], "destination": "session" },
+            ]),
+            "{reply}"
+        );
+
+        let only_mode = answer_tool_request(
+            &serde_json::json!("r1"),
+            "allow_always",
+            serde_json::json!({}),
+            None,
+            Some(serde_json::json!([{ "type": "setMode", "mode": "acceptEdits", "destination": "session" }])),
+        );
+        let allow = &only_mode["response"]["response"];
+        assert_eq!(allow["behavior"], "allow", "{only_mode}");
+        assert!(allow.get("updatedPermissions").is_none(), "nothing left to send: {only_mode}");
     }
 
     /// The prompt says what the call does. `display_name` is the tool's own name with the

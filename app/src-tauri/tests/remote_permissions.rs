@@ -600,43 +600,28 @@ async fn a_write_tool_cannot_be_approved_by_the_page_until_this_computer_agrees(
     assert_eq!(event["type"], "command.completed", "{event}");
     assert_eq!(asked().len(), 1);
 
-    // ---- no: refused, the prompt still waits, and asking again at once opens no window.
-    let (second, second_hash) = h.raise(A, CONV, Gate::Elevated);
-    h.ctx.ui_script().push_decision(NativeDecision::Denied);
-    let event = h
-        .relay(&h.respond_frame("cmd_thisComputerSaysNo", 3, CONV, &second, &second_hash, "turn_1", "allow"))
-        .await;
-    assert_eq!(event["code"], "native_denied", "{event}");
-    assert_eq!(asked().len(), 2);
-    let event = h
-        .relay(&h.respond_frame("cmd_askingAgainAtOnceA", 4, CONV, &second, &second_hash, "turn_1", "allow"))
-        .await;
-    assert_eq!(event["code"], "native_denied", "{event}");
-    assert_eq!(asked().len(), 2, "a refused elevation is not asked again at once");
-    assert!(h.core.permissions().pending(A, CONV).unwrap().contains(&second));
-
     // ---- yes, in another conversation: approved, and held for that conversation only.
     let (third, third_hash) = h.raise(A, OTHER_CONV, Gate::Elevated);
     h.ctx.ui_script().push_decision(NativeDecision::Approved);
     let event = h
-        .relay(&h.respond_frame("cmd_thisComputerSaysOk", 5, OTHER_CONV, &third, &third_hash, "turn_1", "allow"))
+        .relay(&h.respond_frame("cmd_thisComputerSaysOk", 3, OTHER_CONV, &third, &third_hash, "turn_1", "allow"))
         .await;
     assert_eq!(event["type"], "command.completed", "{event}");
-    assert_eq!(asked().len(), 3);
+    assert_eq!(asked().len(), 2);
     assert_eq!(decided_count(&h, A, OTHER_CONV), 1);
 
     let (fourth, fourth_hash) = h.raise(A, OTHER_CONV, Gate::Elevated);
     let event = h
-        .relay(&h.respond_frame("cmd_heldForTheConvAAAA", 6, OTHER_CONV, &fourth, &fourth_hash, "turn_1", "allow"))
+        .relay(&h.respond_frame("cmd_heldForTheConvAAAA", 4, OTHER_CONV, &fourth, &fourth_hash, "turn_1", "allow"))
         .await;
     assert_eq!(event["type"], "command.completed", "{event}");
-    assert_eq!(asked().len(), 3, "the elevation is held: no second window");
+    assert_eq!(asked().len(), 2, "the elevation is held: no second window");
 
     // ---- the elevation ends with the conversation's stop.
     let event = h
         .relay(&h.command_frame(
             "cmd_stopEndsElevationA",
-            7,
+            5,
             OTHER_CONV,
             serde_json::json!({ "type": "conversation.stop", "reason": "user" }),
         ))
@@ -644,10 +629,134 @@ async fn a_write_tool_cannot_be_approved_by_the_page_until_this_computer_agrees(
     assert_eq!(event["type"], "command.completed", "{event}");
     let (fifth, fifth_hash) = h.raise(A, OTHER_CONV, Gate::Elevated);
     let event = h
-        .relay(&h.respond_frame("cmd_afterTheStopAAAAAA", 8, OTHER_CONV, &fifth, &fifth_hash, "turn_1", "allow"))
+        .relay(&h.respond_frame("cmd_afterTheStopAAAAAA", 6, OTHER_CONV, &fifth, &fifth_hash, "turn_1", "allow"))
         .await;
     assert_eq!(event["code"], "native_confirm_required", "{event}");
-    assert_eq!(asked().len(), 4, "asked again after the stop");
+    assert_eq!(asked().len(), 3, "asked again after the stop");
+
+    // ---- no: refused, the prompt still waits, and asking again at once opens no window.
+    let (second, second_hash) = h.raise(A, CONV, Gate::Elevated);
+    h.ctx.ui_script().push_decision(NativeDecision::Denied);
+    let event = h
+        .relay(&h.respond_frame("cmd_thisComputerSaysNo", 7, CONV, &second, &second_hash, "turn_1", "allow"))
+        .await;
+    assert_eq!(event["code"], "native_denied", "{event}");
+    assert_eq!(asked().len(), 4);
+    let event = h
+        .relay(&h.respond_frame("cmd_askingAgainAtOnceA", 8, CONV, &second, &second_hash, "turn_1", "allow"))
+        .await;
+    assert_eq!(event["code"], "native_denied", "{event}");
+    assert_eq!(asked().len(), 4, "a refused elevation is not asked again at once");
+    assert!(h.core.permissions().pending(A, CONV).unwrap().contains(&second));
+}
+
+/// S-01 review. A no quiets the whole origin for the cooldown: a page that answers it by opening
+/// a fresh conversation — with a bypass mode or with another approval — gets the refusal without a
+/// window, under the same code.
+#[tokio::test]
+async fn a_refusal_quiets_every_conversation_of_the_origin_for_a_while() {
+    let h = Harness::new();
+    h.conversation(A, CONV);
+    h.conversation(A, OTHER_CONV);
+    let asked = || h.ctx.ui_script().requests().len();
+
+    let (first, first_hash) = h.raise(A, CONV, Gate::Elevated);
+    h.ctx.ui_script().push_decision(NativeDecision::Denied);
+    let event = h
+        .relay(&h.respond_frame("cmd_refusedOnConvAAAAA", 1, CONV, &first, &first_hash, "turn_1", "allow"))
+        .await;
+    assert_eq!(event["code"], "native_denied", "{event}");
+    assert_eq!(asked(), 1);
+
+    // Another conversation's approval: no window.
+    let (other, other_hash) = h.raise(A, OTHER_CONV, Gate::Elevated);
+    h.ctx.ui_script().push_decision(NativeDecision::Approved);
+    let event = h
+        .relay(&h.respond_frame("cmd_otherConvInCooldwn", 2, OTHER_CONV, &other, &other_hash, "turn_1", "allow"))
+        .await;
+    assert_eq!(event["code"], "native_denied", "{event}");
+    assert_eq!(asked(), 1, "no window for another conversation of the same origin");
+
+    // Fresh conversations asking for a bypass mode: no window either.
+    for (seq, (command_id, conversation_id)) in [
+        ("cmd_freshStartBypassAA", "conv_fresh_one______w"),
+        ("cmd_freshStartBypassBB", "conv_fresh_two______w"),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let start = h.command_frame(
+            command_id,
+            3 + seq as u64,
+            conversation_id,
+            serde_json::json!({
+                "type": "conversation.start", "kind": "issue", "orgId": "", "workspaceId": "",
+                "runnerId": "", "model": "", "mode": "bypassPermissions",
+            }),
+        );
+        let event = h.relay(&start).await;
+        assert_eq!(event["code"], "native_denied", "{event}");
+    }
+    assert_eq!(asked(), 1, "a fresh conversation is not a fresh question");
+}
+
+/// S-01 review. One elevation question in flight per origin: while one is on screen, a second ask
+/// from the same origin — another conversation here — is refused without a window.
+#[tokio::test]
+async fn one_elevation_question_at_a_time_per_origin() {
+    let h = Harness::new();
+    h.conversation(A, CONV);
+    h.conversation(A, OTHER_CONV);
+    let (first, first_hash) = h.raise(A, CONV, Gate::Elevated);
+    let (other, other_hash) = h.raise(A, OTHER_CONV, Gate::Elevated);
+    let first_frame = h.respond_frame("cmd_firstQuestionUpAA", 1, CONV, &first, &first_hash, "turn_1", "allow");
+    let other_frame =
+        h.respond_frame("cmd_secondWhileUpAAAA", 2, OTHER_CONV, &other, &other_hash, "turn_1", "allow");
+
+    h.ctx.ui_script().push_decision(NativeDecision::Approved);
+    h.ctx.ui_script().push_decision(NativeDecision::Approved);
+    h.ctx.ui_script().hold();
+    let (first_event, other_event) = tokio::join!(h.relay(&first_frame), async {
+        // Sent only once the first question is on screen; it is let go after this one returns.
+        while h.ctx.ui_script().requests().is_empty() {
+            tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+        }
+        // A second window would wait on the held script forever, so it is cut off and let go.
+        let event = tokio::time::timeout(std::time::Duration::from_secs(5), h.relay(&other_frame)).await;
+        h.ctx.ui_script().release();
+        event.unwrap_or_else(|_| serde_json::json!({ "code": "a second question was put on screen" }))
+    });
+    assert_eq!(first_event["type"], "command.completed", "{first_event}");
+    assert_eq!(other_event["code"], "native_denied", "{other_event}");
+    assert_eq!(h.ctx.ui_script().requests().len(), 1, "one window");
+
+    // Once the first is answered, the next question may be asked.
+    let again = h.respond_frame("cmd_secondAfterTheFrst", 3, OTHER_CONV, &other, &other_hash, "turn_1", "allow");
+    let event = h.relay(&again).await;
+    assert_eq!(event["type"], "command.completed", "{event}");
+    assert_eq!(h.ctx.ui_script().requests().len(), 2);
+}
+
+/// S-01 review. The question names what set it off — the prompt's tool and its summary — and the
+/// origin whose screens a yes empowers, in this conversation, until the app quits.
+#[tokio::test]
+async fn the_elevation_question_names_the_tool_and_the_origin() {
+    let h = Harness::new();
+    h.conversation(A, CONV);
+    let (first, first_hash) = h.raise(A, CONV, Gate::Elevated);
+    let event = h
+        .relay(&h.respond_frame("cmd_whatSetItOffAAAAAA", 1, CONV, &first, &first_hash, "turn_1", "allow"))
+        .await;
+    assert_eq!(event["code"], "native_confirm_required", "{event}");
+    let asked = h.ctx.ui_script().requests();
+    let detail = &asked[0].detail;
+    assert!(detail.contains("Bash"), "{detail}");
+    assert!(detail.contains("git status"), "{detail}");
+    let meaning = detail.lines().last().unwrap_or_default();
+    assert!(meaning.contains(A), "the sentence names the origin: {meaning}");
+    assert!(meaning.contains("모든 화면"), "every screen of the origin, not one page: {meaning}");
+    assert!(meaning.contains("이 대화"), "{meaning}");
+    assert!(meaning.contains("앱을 끝낼 때까지"), "{meaning}");
 }
 
 /// Owner decision Q2: the app's own bundled page (T1) approves tools with the buttons in its chat.

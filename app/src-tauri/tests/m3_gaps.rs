@@ -643,29 +643,13 @@ async fn a_bypass_mode_from_the_page_starts_nothing_until_this_computer_agrees()
     let listed = harness.get("/v1/conversations").await;
     assert_eq!(listed["conversations"].as_array().map(Vec::len), Some(0), "nothing started: {listed}");
 
-    // ---- the runner's default is what is measured, and a no is a no.
-    harness.ctx.ui_script().push_decision(NativeDecision::Denied);
-    let event = harness
-        .conversation(1, serde_json::Value::Null, start_body(&bypass_by_default, ""))
-        .await;
-    assert_eq!(rejection_of(&event).0, "native_denied", "{event}");
-    assert_eq!(asked(), before + 2);
-    // Asked again at once: refused without a window.
-    let event = harness
-        .conversation(1, serde_json::Value::Null, start_body(&bypass_by_default, ""))
-        .await;
-    assert_eq!(rejection_of(&event).0, "native_denied", "{event}");
-    assert_eq!(asked(), before + 2, "a refused elevation is not asked again at once");
-    let listed = harness.get("/v1/conversations").await;
-    assert_eq!(listed["conversations"].as_array().map(Vec::len), Some(0), "nothing started: {listed}");
-
     // ---- set-mode, on a conversation started in a safe mode.
     let event = harness
         .post(SECOND, 1, serde_json::Value::Null, start_body(&runner_id, "plan"))
         .await;
     let mut revision = revision_of(&event);
     assert_eq!(event["type"], "command.completed", "a safe mode needs nothing: {event}");
-    assert_eq!(asked(), before + 2);
+    assert_eq!(asked(), before + 1);
     for mode in ["bypassPermissions", "dontAsk", "auto", "a-mode-this-build-does-not-know", "acceptEdits"] {
         let event = harness
             .post(SECOND, 1, serde_json::json!(revision), serde_json::json!({ "type": "conversation.set-mode", "mode": mode }))
@@ -681,6 +665,30 @@ async fn a_bypass_mode_from_the_page_starts_nothing_until_this_computer_agrees()
         .post(SECOND, 1, serde_json::json!(revision), serde_json::json!({ "type": "conversation.set-mode", "mode": "bypassPermissions" }))
         .await;
     assert_eq!(result_of(&event)["mode"], "bypassPermissions", "{event}");
+
+    assert_eq!(asked(), before + 7, "the start, five set-modes and the yes");
+
+    // ---- the runner's default is what is measured, and a no is a no. Last, because a refusal
+    // quiets every conversation of the origin for a while (S-01 review).
+    harness.ctx.ui_script().push_decision(NativeDecision::Denied);
+    let event = harness
+        .conversation(1, serde_json::Value::Null, start_body(&bypass_by_default, ""))
+        .await;
+    assert_eq!(rejection_of(&event).0, "native_denied", "{event}");
+    assert_eq!(asked(), before + 8);
+    // Asked again at once: refused without a window.
+    let event = harness
+        .conversation(1, serde_json::Value::Null, start_body(&bypass_by_default, ""))
+        .await;
+    assert_eq!(rejection_of(&event).0, "native_denied", "{event}");
+    assert_eq!(asked(), before + 8, "a refused elevation is not asked again at once");
+    let listed = harness.get("/v1/conversations").await;
+    let started = listed["conversations"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .any(|row| row["conversationId"] == CONVERSATION);
+    assert!(!started, "nothing started: {listed}");
 }
 
 /// Waits until `conversation`'s listed state is `state`.

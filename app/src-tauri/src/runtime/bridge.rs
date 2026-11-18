@@ -1752,7 +1752,8 @@ mod tests {
     }
 
     /// S-01. A write or exec tool the CLI asks about is classified at raise, so the page cannot
-    /// approve it on its own; a read-only one it can, and any prompt it can refuse.
+    /// approve it on its own — nor a read, which Claude asks about only outside the working
+    /// folders; the to-do list it can, and any prompt it can refuse.
     #[test]
     fn a_write_tool_raised_by_the_cli_cannot_be_approved_by_the_page_alone() {
         let (ctx, bridge) = bridge();
@@ -1790,10 +1791,22 @@ mod tests {
             .decide(A, CONV, &bash, &bash_hash, "", "deny", Decision::Deny, Elevation::None)
             .expect("a refusal is always the page's to give");
 
+        // Claude asks about a read only outside the working folders, so the page cannot approve
+        // one alone either; an elevated page (the app's own, T1) still can.
         let (read, read_hash) = raise(2, "Read");
+        assert_eq!(
+            table.decide(A, CONV, &read, &read_hash, "", "allow", Decision::Allow, Elevation::None),
+            Err(PermissionError::NeedsElevation),
+            "a page approved a read outside the working folders without this computer"
+        );
         table
-            .decide(A, CONV, &read, &read_hash, "", "allow", Decision::Allow, Elevation::None)
-            .expect("a read-only tool is the page's to approve");
+            .decide(A, CONV, &read, &read_hash, "", "allow", Decision::Allow, Elevation::Approve)
+            .expect("an elevated page approves it");
+
+        let (todo, todo_hash) = raise(3, "TodoWrite");
+        table
+            .decide(A, CONV, &todo, &todo_hash, "", "allow", Decision::Allow, Elevation::None)
+            .expect("the agent's own to-do list is the page's to approve");
     }
 
     #[test]

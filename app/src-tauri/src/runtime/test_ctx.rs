@@ -11,7 +11,7 @@
 use std::collections::VecDeque;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicI64, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Condvar, Mutex};
 
 use tempfile::TempDir;
 use tokio::sync::mpsc::UnboundedReceiver;
@@ -210,6 +210,9 @@ pub struct ScriptedNativeUi {
     folders: Mutex<VecDeque<Option<PathBuf>>>,
     files: Mutex<VecDeque<Vec<PathBuf>>>,
     requests: Mutex<Vec<NativeConfirm>>,
+    /// While true, a confirmation waits after it is recorded — a question left up on screen.
+    held: Mutex<bool>,
+    released: Condvar,
 }
 
 impl ScriptedNativeUi {
@@ -228,6 +231,17 @@ impl ScriptedNativeUi {
         self.files.lock().expect("script lock").push_back(files);
     }
 
+    /// Keeps every later question on screen until [`release`](ScriptedNativeUi::release).
+    pub fn hold(&self) {
+        *self.held.lock().expect("script lock") = true;
+    }
+
+    /// Lets the held questions take their answers.
+    pub fn release(&self) {
+        *self.held.lock().expect("script lock") = false;
+        self.released.notify_all();
+    }
+
     /// Every confirmation that was asked for, in order.
     pub fn requests(&self) -> Vec<NativeConfirm> {
         self.requests.lock().expect("script lock").clone()
@@ -237,6 +251,11 @@ impl ScriptedNativeUi {
 impl NativeUi for ScriptedNativeUi {
     fn confirm(&self, req: NativeConfirm) -> NativeDecision {
         self.requests.lock().expect("script lock").push(req);
+        let mut held = self.held.lock().expect("script lock");
+        while *held {
+            held = self.released.wait(held).expect("script lock");
+        }
+        drop(held);
         self.decisions
             .lock()
             .expect("script lock")
