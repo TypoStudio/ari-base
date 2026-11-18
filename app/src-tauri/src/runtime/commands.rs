@@ -2258,6 +2258,7 @@ impl CommandBackend for RuntimeBackend {
                         )
                     })?;
                     let model = runner_ask::model_for(target, ask.model.as_deref().or(role_model.as_deref()))?;
+                    runner_ask::attachments_fit(target, ask.attachment_ids.as_ref().map_or(0, Vec::len))?;
                     let paths = match ask.attachment_ids.as_deref() {
                         None | Some([]) => Vec::new(),
                         Some(ids) => super::attachments::paths_for(self.ctx.as_ref(), &deployment, &conversation, ids)

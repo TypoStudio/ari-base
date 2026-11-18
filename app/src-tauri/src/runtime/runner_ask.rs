@@ -27,10 +27,14 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
+use futures::future::BoxFuture;
+
+use super::cancel::Cancel;
 use super::commands::{coded_rejection, retryable_rejection};
 use super::context::OriginFile;
 use super::ids::{ModelName, RunnerId};
 use super::protocol::{reject, AskAnswer, TurnUsage};
+use super::providers::{Message, ModelError, ModelReply, ModelRequest, ToolChoice};
 use super::runners::{CliRunner, HttpRunner, Runner};
 use super::usage::{UsageKind, UsageRow};
 use super::RuntimeContext;
@@ -111,10 +115,19 @@ pub async fn runner_for(
 /// The model an ask names, checked (plan §4.1): a member of the runner's `models` when that list
 /// is non-empty, else a [`ModelName`]. None named is the runner's own default (`""`).
 pub fn model_for(runner: AskRunner<'_>, asked: Option<&str>) -> Result<String, String> {
-    let Some(asked) = asked.filter(|m| !m.is_empty()) else {
-        return Ok(String::new());
-    };
     let refused = || coded_rejection(reject::MODEL_NOT_ALLOWED, "이 러너가 쓸 수 없는 모델입니다.");
+    let Some(asked) = asked.filter(|m| !m.is_empty()) else {
+        return match runner {
+            AskRunner::Claude(_) => Ok(String::new()),
+            // A request names its model; with none named, the first the runner lists.
+            AskRunner::Http(http) => http
+                .models
+                .first()
+                .filter(|m| ModelName::parse(m).is_ok())
+                .cloned()
+                .ok_or_else(|| coded_rejection(reject::MODEL_NOT_ALLOWED, "물어볼 모델을 고르세요.")),
+        };
+    };
     let name = ModelName::parse(asked).map_err(|_| refused())?;
     let listed = match runner {
         AskRunner::Claude(cli) => &cli.models,
@@ -124,6 +137,19 @@ pub fn model_for(runner: AskRunner<'_>, asked: Option<&str>) -> Result<String, S
         return Err(refused());
     }
     Ok(name.as_str().to_string())
+}
+
+/// Files reach a claude ask as copies in its folder, read with its one tool. An HTTP ask has no
+/// folder and no tool, so it takes none (`attachment_unsupported`) rather than silently dropping
+/// them.
+pub fn attachments_fit(runner: AskRunner<'_>, count: usize) -> Result<(), String> {
+    match runner {
+        AskRunner::Http(_) if count > 0 => Err(coded_rejection(
+            reject::ATTACHMENT_UNSUPPORTED,
+            "이 러너에게는 파일을 붙여 물어볼 수 없습니다.",
+        )),
+        _ => Ok(()),
+    }
 }
 
 /// The per-origin spend limit of owner decision Q6, held by the command backend. A refused ask is
@@ -291,7 +317,7 @@ fn sweep(root: &Path) {
 
 /// Asks once and records the ask in the usage ledger, answered or not — the runner was reached, so
 /// the account may have been spent. The checks above ([`prompt_fits`], [`eligible`], [`model_for`],
-/// [`AskLimits::admit`]) are the caller's, before this.
+/// [`attachments_fit`], [`AskLimits::admit`]) are the caller's, before this.
 pub async fn ask(
     ctx: &dyn RuntimeContext,
     deployment_id: &str,
@@ -301,19 +327,107 @@ pub async fn ask(
     prompt: &str,
     attachments: &[PathBuf],
 ) -> Result<AskAnswer, String> {
-    let scratch = Scratch::make(ctx, deployment_id)?;
-    let (runner_id, launched) = match runner {
-        AskRunner::Claude(cli) => {
-            (cli.id.as_str(), Runner::Cli(claude_for_one_question(cli, effort, !attachments.is_empty())))
+    match runner {
+        AskRunner::Claude(cli) => ask_claude(ctx, deployment_id, cli, model, effort, prompt, attachments).await,
+        AskRunner::Http(http) => {
+            ask_http_with(ctx, deployment_id, http, model, prompt, ASK_TIMEOUT, &over_http).await
         }
-        AskRunner::Http(http) => (http.id.as_str(), Runner::Http(http.clone())),
-    };
+    }
+}
+
+async fn ask_claude(
+    ctx: &dyn RuntimeContext,
+    deployment_id: &str,
+    cli: &CliRunner,
+    model: &str,
+    effort: Option<&str>,
+    prompt: &str,
+    attachments: &[PathBuf],
+) -> Result<AskAnswer, String> {
+    let scratch = Scratch::make(ctx, deployment_id)?;
+    let launched = Runner::Cli(claude_for_one_question(cli, effort, !attachments.is_empty()));
     let answer = ask_in(scratch.path(), &launched, model, prompt, attachments, ASK_TIMEOUT).await;
     drop(scratch);
     // A CLI ask reports no token counts here; the row still records that an ask was made.
-    record(ctx, deployment_id, runner_id, model, None);
+    record(ctx, deployment_id, &cli.id, model, None);
     let (text, truncated) = cut_answer(answer?);
     Ok(AskAnswer { text, truncated, usage: None })
+}
+
+/// How an HTTP ask reaches its runner: `providers::complete` in the app, a stub in the tests.
+type Complete = dyn for<'a> Fn(&'a HttpRunner, &'a ModelRequest, &'a Cancel) -> BoxFuture<'a, Result<ModelReply, ModelError>>
+    + Sync;
+
+fn over_http<'a>(
+    runner: &'a HttpRunner,
+    req: &'a ModelRequest,
+    cancel: &'a Cancel,
+) -> BoxFuture<'a, Result<ModelReply, ModelError>> {
+    Box::pin(super::providers::complete(runner, req, cancel))
+}
+
+/// The one request of an HTTP ask (plan §4.1): the prompt as the only user message, no system
+/// text, and **no tools** — `tools` is empty and nothing below can fill it, so no dialect writes a
+/// `tools` field. The account's output cap, the 240 s cap raced with the request.
+async fn ask_http_with(
+    ctx: &dyn RuntimeContext,
+    deployment_id: &str,
+    http: &HttpRunner,
+    model: &str,
+    prompt: &str,
+    timeout: Duration,
+    complete: &Complete,
+) -> Result<AskAnswer, String> {
+    let req = ModelRequest {
+        model: model.to_string(),
+        system: None,
+        messages: vec![Message::User(prompt.to_string())],
+        tools: Vec::new(),
+        choice: ToolChoice::None,
+        max_output_tokens: http
+            .account
+            .as_ref()
+            .and_then(|a| a.max_output_tokens)
+            .unwrap_or(super::toolhost::limits::DEFAULT_MAX_OUTPUT_TOKENS),
+    };
+    let cancel = Cancel::new();
+    let reply = tokio::time::timeout(timeout, complete(http, &req, &cancel)).await;
+    if reply.is_err() {
+        // The request future is gone, which closes the connection; the flag is for anything the
+        // dialect handed it to.
+        cancel.cancel();
+    }
+    let usage = match &reply {
+        Ok(Ok(r)) => Some(TurnUsage {
+            input_tokens: Some(r.usage.input),
+            output_tokens: Some(r.usage.output),
+            cache_read_tokens: Some(r.usage.cache_read),
+            cache_write_tokens: Some(r.usage.cache_write),
+            ..TurnUsage::default()
+        }),
+        _ => None,
+    };
+    record(ctx, deployment_id, &http.id, model, usage.as_ref());
+    let reply = match reply {
+        Err(_) => return Err("러너가 제한 시간 안에 답하지 않았습니다.".to_string()),
+        Ok(Err(e)) => return Err(model_error_text(&e)),
+        Ok(Ok(reply)) => reply,
+    };
+    let text = if reply.text.trim().is_empty() { reply.refusal.unwrap_or_default() } else { reply.text };
+    if text.trim().is_empty() {
+        return Err("러너가 아무 답도 하지 않았습니다.".to_string());
+    }
+    let (text, truncated) = cut_answer(text);
+    Ok(AskAnswer { text, truncated, usage })
+}
+
+fn model_error_text(error: &ModelError) -> String {
+    match error {
+        // Already cut to 400 characters by the dialect.
+        ModelError::Vendor(message) => format!("러너가 답하지 못했습니다: {message}"),
+        ModelError::Framing(_) => "러너의 답을 읽을 수 없습니다.".to_string(),
+        ModelError::Incomplete => "러너의 답이 중간에 끊겼습니다.".to_string(),
+    }
 }
 
 /// One ledger row for one ask. A ledger that cannot be written does not take back an answer that
@@ -659,6 +773,143 @@ mod tests {
             let refusal = model_for(AskRunner::Claude(&open), Some(bad)).unwrap_err();
             assert!(refusal.contains(reject::MODEL_NOT_ALLOWED), "{bad:?}: {refusal}");
         }
+    }
+
+    fn http(models: &[&str]) -> HttpRunner {
+        HttpRunner {
+            id: "rnr_http".into(),
+            r#type: "ollama".into(),
+            base_url: "http://127.0.0.1:9".into(),
+            models: models.iter().map(|m| m.to_string()).collect(),
+            ..Default::default()
+        }
+    }
+
+    /// Gives a test closure the stub's higher-ranked signature.
+    fn as_complete<F>(f: F) -> F
+    where
+        F: for<'a> Fn(&'a HttpRunner, &'a ModelRequest, &'a Cancel) -> BoxFuture<'a, Result<ModelReply, ModelError>> + Sync,
+    {
+        f
+    }
+
+    fn reply(text: &str) -> ModelReply {
+        ModelReply {
+            text: text.into(),
+            calls: vec![],
+            stop: crate::runtime::providers::Stop::Done,
+            refusal: None,
+            usage: crate::runtime::providers::Usage { input: 11, output: 7, cache_read: 2, cache_write: 1 },
+        }
+    }
+
+    /// Rule 6 for HTTP runners (plan §8.2 `an_http_ask_declares_no_tools`, against a stub of
+    /// `providers::complete` until lane L's lands). The request carries no tool and no system text,
+    /// so no dialect writes `tools` or `tool_choice`; the answer carries the usage, and the ledger
+    /// has the same numbers.
+    #[tokio::test]
+    async fn an_http_ask_declares_no_tools() {
+        use crate::runtime::providers::Dialect;
+        use crate::runtime::test_ctx::InMemoryRuntimeContext;
+        let ctx = InMemoryRuntimeContext::new();
+        ctx.register_deployment("app://bundled");
+        let seen: Arc<Mutex<Vec<ModelRequest>>> = Arc::default();
+        let stub = {
+            let seen = Arc::clone(&seen);
+            as_complete(move |_: &HttpRunner, req: &ModelRequest, _: &Cancel| {
+                seen.lock().unwrap().push(req.clone());
+                Box::pin(async { Ok(reply("answer")) })
+            })
+        };
+        let mut runner = http(&["qwen3"]);
+        runner.account = Some(crate::runtime::accounts::model::AccountOptions { max_output_tokens: Some(512), ..Default::default() });
+
+        let answer = ask_http_with(&ctx, "app://bundled", &runner, "qwen3", "hello", ASK_TIMEOUT, &stub).await.expect("answer");
+
+        assert_eq!(answer.text, "answer");
+        assert_eq!(answer.usage.as_ref().and_then(|u| u.input_tokens), Some(11));
+        let req = seen.lock().unwrap().pop().expect("one request");
+        assert!(req.tools.is_empty(), "{req:?}");
+        assert_eq!(req.choice, ToolChoice::None);
+        assert_eq!(req.system, None);
+        assert_eq!(req.messages, vec![Message::User("hello".into())]);
+        assert_eq!(req.max_output_tokens, 512, "the account's cap");
+        for dialect in [Dialect::Anthropic, Dialect::OpenAiChat { include_usage: true }, Dialect::Ollama] {
+            let body = dialect.body(&req);
+            assert!(body.get("tools").is_none() && body.get("tool_choice").is_none(), "{dialect:?}: {body}");
+        }
+        let storage = ctx.storage().unwrap();
+        let row: (String, String, String, i64, i64) = storage
+            .conn()
+            .query_row("SELECT kind, runner_id, model, input, output FROM usage", [], |r| {
+                Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?))
+            })
+            .unwrap();
+        assert_eq!(row, ("ask".into(), "rnr_http".into(), "qwen3".into(), 11, 7));
+    }
+
+    /// The time cap holds for an HTTP ask too: a runner that never answers is given up on and its
+    /// request cancelled; the ask is still in the ledger.
+    #[tokio::test]
+    async fn an_http_ask_that_does_not_answer_in_time_is_given_up() {
+        use crate::runtime::test_ctx::InMemoryRuntimeContext;
+        let ctx = InMemoryRuntimeContext::new();
+        ctx.register_deployment("app://bundled");
+        let hang = as_complete(|_: &HttpRunner, _: &ModelRequest, _: &Cancel| {
+            Box::pin(std::future::pending())
+        });
+        let started = Instant::now();
+        let err = ask_http_with(&ctx, "app://bundled", &http(&["m"]), "m", "q", Duration::from_millis(200), &hang)
+            .await
+            .expect_err("timed out");
+        assert!(err.contains("제한 시간"), "{err}");
+        assert!(started.elapsed() < Duration::from_secs(5));
+        let rows: i64 = ctx.storage().unwrap().conn().query_row("SELECT COUNT(*) FROM usage", [], |r| r.get(0)).unwrap();
+        assert_eq!(rows, 1);
+    }
+
+    /// The vendor's own words come back (already bounded by the dialect); an over-long answer is
+    /// cut like a CLI's; an empty one is an error, not an empty answer.
+    #[tokio::test]
+    async fn an_http_ask_answers_errors_and_cuts_like_a_cli_ask() {
+        use crate::runtime::test_ctx::InMemoryRuntimeContext;
+        let ctx = InMemoryRuntimeContext::new();
+        ctx.register_deployment("app://bundled");
+        let vendor = as_complete(|_: &HttpRunner, _: &ModelRequest, _: &Cancel| {
+            Box::pin(async { Err(ModelError::Vendor("model not found".into())) })
+        });
+        let err = ask_http_with(&ctx, "app://bundled", &http(&["m"]), "m", "q", ASK_TIMEOUT, &vendor).await.unwrap_err();
+        assert!(err.contains("model not found"), "{err}");
+
+        let long = as_complete(|_: &HttpRunner, _: &ModelRequest, _: &Cancel| {
+            Box::pin(async { Ok(reply(&"a".repeat(MAX_ANSWER_BYTES + 10))) })
+        });
+        let answer = ask_http_with(&ctx, "app://bundled", &http(&["m"]), "m", "q", ASK_TIMEOUT, &long).await.unwrap();
+        assert!(answer.truncated);
+        assert_eq!(answer.text.len(), MAX_ANSWER_BYTES);
+
+        let empty = as_complete(|_: &HttpRunner, _: &ModelRequest, _: &Cancel| {
+            Box::pin(async { Ok(reply("  ")) })
+        });
+        assert!(ask_http_with(&ctx, "app://bundled", &http(&["m"]), "m", "q", ASK_TIMEOUT, &empty).await.is_err());
+    }
+
+    /// An HTTP ask names a model — the first listed when the page names none, refused when there is
+    /// none to name — and takes no files.
+    #[test]
+    fn an_http_ask_names_a_model_and_takes_no_files() {
+        let listed = http(&["qwen3", "llama"]);
+        assert_eq!(model_for(AskRunner::Http(&listed), None).unwrap(), "qwen3");
+        assert_eq!(model_for(AskRunner::Http(&listed), Some("llama")).unwrap(), "llama");
+        assert!(model_for(AskRunner::Http(&listed), Some("other")).is_err());
+        let refusal = model_for(AskRunner::Http(&http(&[])), None).unwrap_err();
+        assert!(refusal.contains(reject::MODEL_NOT_ALLOWED), "{refusal}");
+
+        let refusal = attachments_fit(AskRunner::Http(&listed), 1).unwrap_err();
+        assert!(refusal.contains(reject::ATTACHMENT_UNSUPPORTED), "{refusal}");
+        assert!(attachments_fit(AskRunner::Http(&listed), 0).is_ok());
+        let claude = CliRunner { r#type: "claude".into(), ..Default::default() };
+        assert!(attachments_fit(AskRunner::Claude(&claude), 3).is_ok());
     }
 
     /// A folder a crashed app left behind is swept by the next ask; a fresh one is not.
