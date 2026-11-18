@@ -85,7 +85,9 @@ impl Workspace {
         self.to_json_for(false)
     }
 
-    /// The same entry, with the checkout included when the asker is on this computer (RLY-5-55).
+    /// The same entry, with the checkout and the stored `extraPrompt` included when the asker is on
+    /// this computer (RLY-5-55) — the settings window shows what the user chose and wrote, and can
+    /// clear the prompt only if it can see it.
     ///
     /// §5's words are 원격 절대 경로 — a *remote* absolute path. A page served to this machine's own
     /// browser is not remote: it is the screen the user chose the folder on, and showing them what
@@ -104,6 +106,9 @@ impl Workspace {
         if local {
             if let (Some(object), Some(root)) = (row.as_object_mut(), self.root()) {
                 object.insert("root".into(), serde_json::json!(root.display().to_string()));
+            }
+            if let (Some(object), Some(prompt)) = (row.as_object_mut(), self.extra_prompt.as_deref()) {
+                object.insert("extraPrompt".into(), serde_json::json!(prompt));
             }
         }
         row
@@ -715,6 +720,24 @@ mod tests {
         assert_eq!(after.default_runner_id.as_deref(), Some("rnr_claude"));
         assert_eq!(after.default_model.as_deref(), Some("sonnet"));
         assert_eq!(after.extra_prompt.as_deref(), Some("한국어로 답할 것"));
+    }
+
+    /// This computer's screens read a folder's stored `extraPrompt` beside its `root`, so the settings
+    /// window can show and clear it; a relayed answer carries neither.
+    #[tokio::test]
+    async fn the_extra_prompt_is_listed_for_this_computer_only() {
+        let ctx = ctx();
+        let (_guard, path) = repo("dev");
+        mapped(&ctx, A, "DEV", &path).await;
+        let id = load_all(&ctx, A).expect("load")[0].workspace_id.clone();
+        let workspace = resolve(&ctx, A, &id).expect("resolve");
+        assert!(workspace.to_json_for(true).get("extraPrompt").is_none(), "none stored, none listed");
+        let defaults = Defaults { extra_prompt: Some("한국어로 답할 것".into()), ..Defaults::default() };
+        set_defaults(&ctx, A, &id, &defaults).await.expect("set");
+        let workspace = resolve(&ctx, A, &id).expect("resolve");
+        assert_eq!(workspace.to_json_for(true)["extraPrompt"], "한국어로 답할 것");
+        assert!(workspace.to_json_for(false).get("extraPrompt").is_none());
+        assert!(workspace.to_json().get("extraPrompt").is_none());
     }
 
     /// A workspace with no folder yet, finished at the machine. Nothing about the path came from

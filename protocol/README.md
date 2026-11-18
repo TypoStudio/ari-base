@@ -284,7 +284,8 @@ AG-UI 대응표: [`docs/protocol-ag-ui-mapping.md`](../docs/protocol-ag-ui-mappi
   허용 밖을 가리키면 실행하지 않는다.
 - `workspace.list` 응답은 `{ workspaces: [ { workspaceId, key, defaultRunnerId, defaultModel, defaultEffort, hasRoot,
   registeredAt } ] }` 이다(§8). 이 컴퓨터의 화면에는 고른 폴더 `root` 를 더한다 — 그 폴더를 고른 사용자에게 보여
-  주는 것은 유출이 아니다. `extraPrompt` 는 목록에 싣지 않는다.
+  주는 것은 유출이 아니다. 저장된 `extraPrompt` 도 이 컴퓨터의 화면에만 더한다(설정 창이 보이고 지울 수 있게).
+  중계된 응답과 `GET /v1/workspaces` 에는 둘 다 없다.
 - `workspace.cli-sessions` 는 CLI 가 디스크에 이미 가진 대화를 **워크스페이스 단위로** 답한다 —
   `{ sessions: [ { sessionId, title, modifiedAt } ] }`. 디렉터리는 위의 실행 디렉터리 규칙으로 정하고, 경로는 요청에도
   응답에도 없다. `limit` 은 앱이 100건에서 자른다.

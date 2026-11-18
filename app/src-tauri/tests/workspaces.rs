@@ -269,13 +269,16 @@ async fn the_list_is_masked_and_carries_no_path() {
     assert_eq!(list[0]["defaultModel"], "sonnet");
     assert_eq!(list[0]["hasRoot"], false, "no folder chosen yet");
     assert!(list[0]["registeredAt"].is_string());
-    // The prompt body is a setting, not a list field.
-    assert!(list[0].get("extraPrompt").is_none(), "{event}");
+    // The stored prompt body goes to this computer's screen, like `root`, so the settings window can
+    // show and clear it (README §3.2).
+    assert_eq!(list[0]["extraPrompt"], "커밋 메시지는 한국어로", "{event}");
     no_path_leaked(&event, &[&path]);
 
-    // The read route answers the same thing, sealed the same way (README §8).
+    // The read route answers the same list without what is for this computer only (README §8).
     let body = harness.opened(&harness.get("/v1/workspaces").await);
-    assert_eq!(body["workspaces"], result_of(&event)["workspaces"]);
+    let mut local_only = result_of(&event)["workspaces"].clone();
+    local_only[0].as_object_mut().unwrap().remove("extraPrompt");
+    assert_eq!(body["workspaces"], local_only);
     no_path_leaked(&body, &[&path]);
 }
 
