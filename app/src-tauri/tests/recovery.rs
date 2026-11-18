@@ -14,9 +14,9 @@
 //!     afterwards and the reserved command row is still reserved. Both are asserted rather than
 //!     implemented, because a later "cleanup" that dropped either is exactly the regression that
 //!     would make a crash re-run a command.
-//!  3. **Waking up re-checks leases and polls, and a wobble does not.** A five-minute wall jump with
-//!     no monotonic time is a suspend; ten seconds is scheduling. The fake `LeaseApi` counts
-//!     heartbeats, so "re-checked" is a number rather than a claim.
+//!  3. **A lid closing needs no resume hook.** A loopback session past its idle limit on the wall
+//!     clock is expired on the next request. (The lease re-check after a suspend went with the
+//!     lease in P2.)
 
 mod common;
 
@@ -30,11 +30,6 @@ use p256::ecdsa::{Signature, SigningKey};
 use p256::SecretKey;
 use rand_core::OsRng;
 
-use simple_issue_tracker_relay_lib::auth::lease::{
-    HeartbeatRequest, HeartbeatResponse, LeaseApi, LeaseApiError, LeaseDeployment, LeaseManager,
-    SessionInterrupter,
-};
-use simple_issue_tracker_relay_lib::crypto::device_identity::DeviceIdentity;
 use simple_issue_tracker_relay_lib::runtime::commands::{
     BackendFuture, BackendRequest, CommandBackend,
 };
@@ -43,13 +38,11 @@ use simple_issue_tracker_relay_lib::runtime::dedupe::{Begin, Dedupe, Duplicate};
 use simple_issue_tracker_relay_lib::runtime::outbox::{EventLog, Outbox, CURSOR_START};
 use simple_issue_tracker_relay_lib::runtime::protocol::{reject, InnerEvent, TurnStarted};
 use simple_issue_tracker_relay_lib::runtime::recovery::{
-    self, BoxFuture, LeaseRecheck, Recovery, RecoveryProbe, SessionFacts, SleepDetector,
-    REASON_APP_RESTART,
+    BoxFuture, Recovery, RecoveryProbe, SessionFacts, SessionStoreProbe, REASON_APP_RESTART,
 };
 use simple_issue_tracker_relay_lib::runtime::test_ctx::InMemoryRuntimeContext;
 use simple_issue_tracker_relay_lib::runtime::turns::{self, ConversationRow};
 use simple_issue_tracker_relay_lib::runtime::{conversations, sessions};
-use simple_issue_tracker_relay_lib::storage::secrets::InMemorySecretStore;
 use simple_issue_tracker_relay_lib::crypto::keys::jwk_to_public;
 use simple_issue_tracker_relay_lib::transport::session::{
     connect_payload, ChallengeRequest, ConnectRole, OpenRequest, ResolveError, SessionRegistry,
@@ -137,60 +130,6 @@ impl RecoveryProbe for FakeProbe {
     fn native_session_found<'a>(&'a self, _facts: &'a SessionFacts) -> BoxFuture<'a, bool> {
         self.native_asked.fetch_add(1, Ordering::SeqCst);
         Box::pin(async move { *self.native_found.lock().expect("probe lock") })
-    }
-}
-
-/// A `LeaseApi` that counts heartbeats and always grants. The count is what "the lease was
-/// re-checked" means in a test.
-#[derive(Default)]
-struct CountingLeaseApi {
-    beats: Mutex<Vec<String>>,
-}
-
-impl CountingLeaseApi {
-    fn beats(&self) -> Vec<String> {
-        self.beats.lock().expect("api lock").clone()
-    }
-}
-
-impl LeaseApi for CountingLeaseApi {
-    fn heartbeat<'a>(
-        &'a self,
-        request: HeartbeatRequest,
-    ) -> std::pin::Pin<
-        Box<dyn std::future::Future<Output = Result<HeartbeatResponse, LeaseApiError>> + Send + 'a>,
-    > {
-        Box::pin(async move {
-            self.beats
-                .lock()
-                .expect("api lock")
-                .push(request.deployment_id.clone());
-            let now = chrono::Utc::now().timestamp_millis();
-            Ok(HeartbeatResponse {
-                lease_until: now + 60_000,
-                server_now_ms: now,
-                renew_every_ms: 15_000,
-                revoked: false,
-                org_ids: vec!["org_9f3c21".into()],
-            })
-        })
-    }
-}
-
-/// Interrupts nothing. A lease re-check that *grants* must not touch a session, and the counter
-/// makes that observable.
-#[derive(Default)]
-struct CountingInterrupter {
-    calls: AtomicUsize,
-}
-
-impl SessionInterrupter for CountingInterrupter {
-    fn interrupt_deployment<'a>(
-        &'a self,
-        _deployment_id: &'a str,
-    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = usize> + Send + 'a>> {
-        self.calls.fetch_add(1, Ordering::SeqCst);
-        Box::pin(async move { 0 })
     }
 }
 
@@ -438,7 +377,7 @@ async fn the_restored_session_index_is_what_the_probe_reads() {
     assert_eq!(restored.pid, None, "the child of a dead process is dead");
     assert_eq!(restored.native_session_id.as_deref(), Some("native-1"));
 
-    let probe = Arc::new(recovery::SessionStoreProbe::new(store));
+    let probe = Arc::new(SessionStoreProbe::new(store));
     let report = Recovery::new(ctx.clone() as Arc<dyn RuntimeContext>, probe)
         .reconcile_deployment(A)
         .await;
@@ -477,87 +416,8 @@ async fn unacked_outbox_envelopes_stay_queued_across_the_pass() {
 }
 
 // ---------------------------------------------------------------------------
-// 3. Sleep and resume
+// 3. Sleep
 // ---------------------------------------------------------------------------
-
-fn lease_manager(
-    ctx: &Arc<InMemoryRuntimeContext>,
-    api: Arc<CountingLeaseApi>,
-    sessions: Arc<CountingInterrupter>,
-) -> Arc<LeaseManager> {
-    let secrets = InMemorySecretStore::new();
-    let identity = Arc::new(DeviceIdentity::load_or_create(&secrets).expect("identity"));
-    let manager = LeaseManager::new(
-        Arc::clone(ctx) as Arc<dyn RuntimeContext>,
-        api,
-        identity,
-        sessions,
-    );
-    for deployment_id in [A, B] {
-        manager.register(LeaseDeployment {
-            deployment_id: deployment_id.into(),
-            device_id: DEVICE_ID.into(),
-            org_id: "org_9f3c21".into(),
-            protocol_versions: vec![1],
-            account_user_id: "u_alice".into(),
-        });
-    }
-    manager
-}
-
-/// A five-minute wall jump with no monotonic time is a suspend: every registered server's lease is
-/// re-checked at once.
-#[tokio::test]
-async fn waking_from_sleep_rechecks_every_lease() {
-    let ctx = ctx();
-    let api = Arc::new(CountingLeaseApi::default());
-    let interrupter = Arc::new(CountingInterrupter::default());
-    let leases = lease_manager(&ctx, api.clone(), interrupter.clone());
-
-    let mut detector = SleepDetector::new(ctx.as_ref());
-    ctx.advance_ms(5 * 60_000);
-    let drift = detector
-        .check(ctx.as_ref())
-        .expect("a five-minute wall jump with ~0 monotonic time is a sleep");
-    assert!(drift >= 5 * 60_000 - 1_000, "drift was {drift}ms");
-
-    recovery::on_resume(Arc::clone(&leases) as Arc<dyn LeaseRecheck>).await;
-
-    let mut beats = api.beats();
-    beats.sort();
-    assert_eq!(
-        beats,
-        vec![A.to_string(), B.to_string()],
-        "every registered server is re-checked — a lease is per server (D8)"
-    );
-    assert_eq!(
-        interrupter.calls.load(Ordering::SeqCst),
-        0,
-        "a granted lease must not interrupt anything — waking up is not a revocation"
-    );
-}
-
-/// Ten seconds is scheduling, not sleep. Nothing fires, because a lease that short-lived is caught by
-/// the ordinary 15-second renewal anyway and a burst of heartbeats per hiccup is its own problem.
-#[tokio::test]
-async fn a_ten_second_drift_fires_nothing() {
-    let ctx = ctx();
-    let api = Arc::new(CountingLeaseApi::default());
-    let leases = lease_manager(&ctx, api.clone(), Arc::new(CountingInterrupter::default()));
-
-    let mut detector = SleepDetector::new(ctx.as_ref());
-    ctx.advance_ms(10_000);
-    assert_eq!(detector.check(ctx.as_ref()), None);
-
-    // The watcher would have gone straight back to sleep; nothing is called.
-    assert!(api.beats().is_empty());
-
-    // And once a real jump happens, the same detector reports it — the small drift did not consume it.
-    ctx.advance_ms(10 * 60_000);
-    assert!(detector.check(ctx.as_ref()).is_some());
-    recovery::on_resume(Arc::clone(&leases) as Arc<dyn LeaseRecheck>).await;
-    assert_eq!(api.beats().len(), 2);
-}
 
 /// The loopback session registry needs no resume handling, and this is why: the idle limit is
 /// compared on the wall clock, so a machine that slept past it finds its sessions expired on the next

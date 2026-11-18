@@ -20,9 +20,9 @@
 //!
 //! ## Why a process-global registry
 //!
-//! The hooks are one line each in five files that have no shared owner — the two transports, the
-//! outbox, the lease manager and the command core. Threading a handle from `lib::run` through all of
-//! them would mean changing five constructors and every test that builds one, to carry a thing that
+//! The hooks are one line each in four files that have no shared owner — the two transports, the
+//! outbox and the command core. Threading a handle from `lib::run` through all of
+//! them would mean changing four constructors and every test that builds one, to carry a thing that
 //! is the same object in every case. A `OnceLock` costs one atomic load at each hook and lets a hook
 //! be added by adding a line.
 //!
@@ -121,8 +121,6 @@ pub struct DeploymentMetrics {
     /// for a connection that came back every single time after three tries.
     reconnect_attempts: AtomicU64,
     reconnect_successes: AtomicU64,
-    lease_renew_ok: AtomicU64,
-    lease_renew_fail: AtomicU64,
     commands_relayed_total: AtomicU64,
     events_uploaded_total: AtomicU64,
 }
@@ -186,14 +184,6 @@ impl DeploymentMetrics {
 
     // ---- work -------------------------------------------------------------------------------
 
-    pub fn record_lease_renew(&self, ok: bool) {
-        if ok {
-            self.lease_renew_ok.fetch_add(1, Ordering::Relaxed);
-        } else {
-            self.lease_renew_fail.fetch_add(1, Ordering::Relaxed);
-        }
-    }
-
     pub fn record_command_relayed(&self) {
         self.commands_relayed_total.fetch_add(1, Ordering::Relaxed);
     }
@@ -222,8 +212,6 @@ impl DeploymentMetrics {
             acks_pending: self.acks_pending.load(Ordering::Relaxed),
             reconnect_attempts: self.reconnect_attempts.load(Ordering::Relaxed),
             reconnect_successes: self.reconnect_successes.load(Ordering::Relaxed),
-            lease_renew_ok: self.lease_renew_ok.load(Ordering::Relaxed),
-            lease_renew_fail: self.lease_renew_fail.load(Ordering::Relaxed),
             commands_relayed_total: self.commands_relayed_total.load(Ordering::Relaxed),
             events_uploaded_total: self.events_uploaded_total.load(Ordering::Relaxed),
         }
@@ -257,8 +245,6 @@ pub struct Snapshot {
     pub acks_pending: u64,
     pub reconnect_attempts: u64,
     pub reconnect_successes: u64,
-    pub lease_renew_ok: u64,
-    pub lease_renew_fail: u64,
     pub commands_relayed_total: u64,
     pub events_uploaded_total: u64,
 }
@@ -268,7 +254,7 @@ impl Snapshot {
     pub fn log_line(&self) -> String {
         format!(
             "p50={} p95={} n={} polls={} polls/min={} wait_ms={} outbox={}B/{} acks={} \
-             reconnect={}/{} lease={}/{} cmds={} events={}",
+             reconnect={}/{} cmds={} events={}",
             self.command_to_first_event_p50_ms
                 .map(|v| v.to_string())
                 .unwrap_or_else(|| "-".into()),
@@ -284,8 +270,6 @@ impl Snapshot {
             self.acks_pending,
             self.reconnect_successes,
             self.reconnect_attempts,
-            self.lease_renew_ok,
-            self.lease_renew_fail,
             self.commands_relayed_total,
             self.events_uploaded_total,
         )

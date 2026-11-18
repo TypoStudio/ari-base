@@ -30,15 +30,6 @@ pub enum NativeConfirmKind {
     /// A runner definition carries environment variables, which can carry secrets into a child
     /// process. Approved separately from the command line because the risk is different.
     RunnerEnvVars,
-    /// A deployment server address the app has never connected to. Adding a server is what grants
-    /// it everything else, so it cannot be self-service from a page that server itself served.
-    NewServerAddress,
-    /// A browser is asking to be paired with this app. `confirm_code` is shown in both places and
-    /// the user compares them, which is what stops a page the user never opened from pairing.
-    BrowserPairing { confirm_code: String },
-    /// A window of this app is about to register this computer with a server for the account signed
-    /// in there, for the first time (IST-86-4). The page that asked cannot answer it.
-    WindowEnrollment,
     /// A page asks to approve tools in one conversation (S-01). `bypass` is the larger ask: setting
     /// a mode that runs without asking. After a yes the page holds it in that conversation until
     /// the app quits, the conversation stops, or 전체 작업 중단.

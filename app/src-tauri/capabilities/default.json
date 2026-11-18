@@ -43,12 +43,9 @@
     "allow-settings-check-updates",
     "allow-settings-install-app-update",
     "allow-settings-restart-for-ui-update",
-    "allow-deployments-add",
     "allow-deployments-remove",
     "allow-deployments-set-label",
-    "allow-deployments-set-auto-connect",
     "allow-deployments-pause",
-    "allow-deployments-logout",
     "allow-runners-authenticate"
   ]
 }

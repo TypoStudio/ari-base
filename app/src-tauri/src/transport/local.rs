@@ -95,13 +95,12 @@ pub struct LocalTransport {
     pub browsers: Arc<ApprovedBrowsers>,
     pub sessions: SessionRegistry,
     pub guard: Guard,
-    /// This machine's long-term identity public key, which is what `/v1/pairings/complete` hands
-    /// back so the browser can compare it with the key the *server* listed for the device it
-    /// picked (design §2: 로컬 연결 등록으로 확인한 공개 키가 선택한 기기의 키와 일치해야).
+    /// This machine's long-term identity public key, which an app window's attach answer hands
+    /// back (`shell::agent_window::WindowPairing.devicePublicJwk`).
     ///
     /// Set after `start`, not taken as an argument: the key comes from the OS credential store,
     /// which the transport has no business opening, and a machine whose protected store refused
-    /// has no identity to publish. `None` makes the route answer 503 rather than a wrong key.
+    /// has no identity to publish.
     device_public_jwk: Mutex<Option<PublicJwk>>,
     /// The shared command core (RLY-2-6) — §5 steps 5 and 7–9, and execution.
     ///
@@ -413,7 +412,6 @@ where
         Route::Socket => Err(rejection(426, "upgrade-required", &allowed.origin)),
         Route::ConnectionsChallenge => challenge(&transport, &allowed, &body_bytes),
         Route::ConnectionsOpen => open(&transport, &allowed, &body_bytes),
-        Route::PairingsComplete => pairings_complete(&transport, &allowed, &body_bytes),
         // RLY-5-1. Reads the `commands` table and nothing else; the ack-loss rule that uses it
         // lives in the browser (`agent/relay/transportShared.ts`).
         Route::CommandStatus { command_id } => {
@@ -476,15 +474,6 @@ where
 
 pub(crate) type Handled = Result<Response<Full<Bytes>>, Rejection>;
 
-/// What `POST /v1/pairings/complete` takes. No key material and no token: the browser is naming a
-/// registration it believes exists, not presenting a credential.
-#[derive(serde::Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-struct CompletePairingRequest {
-    pairing_id: String,
-    browser_key_id: String,
-}
-
 fn challenge(transport: &LocalTransport, allowed: &Allowed, body: &Bytes) -> Handled {
     let request: ChallengeRequest = parse_json(body, allowed)?;
     match transport.sessions.challenge(
@@ -538,57 +527,6 @@ fn open(transport: &LocalTransport, allowed: &Allowed, body: &Bytes) -> Handled 
             origin: (e.status() == 409).then(|| allowed.origin.clone()),
         }),
     }
-}
-
-/// `POST /v1/pairings/complete` — the browser confirms, out of band, which machine it just paired
-/// with (RLY-2-4, design §6 step 4).
-///
-/// The browser already knows what the *server* says about the device it picked: `GET /devices`
-/// listed a `devicePublicKey`. What it cannot learn from the server is whether the app on *this*
-/// machine holds the matching private key — a server that swapped the key would have the browser
-/// open a session with a device of the server's choosing. So it asks the loopback, and refuses to
-/// go on if the two keys differ. Design §2: "서버에서 같은 계정의 기기가 보인다는 이유만으로 '이
-/// 컴퓨터'라고 판단하지 않는다."
-///
-/// No session yet — this runs *before* the handshake, and is the one route that answers a paired
-/// browser without one. What stands in for a session is the pairing itself: the id has to name an
-/// approval this app recorded, for this browser key, on the server the request came from.
-fn pairings_complete(transport: &LocalTransport, allowed: &Allowed, body: &Bytes) -> Handled {
-    let request: CompletePairingRequest = parse_json(body, allowed)?;
-
-    // An unknown pairing is 404 with no distinction between "never seen" and "seen for another
-    // browser key": both mean the caller cannot prove it owns a registration here.
-    let approved = transport
-        .browsers
-        .find_by_pairing(&request.pairing_id, &request.browser_key_id)
-        .ok_or_else(|| rejection(404, "unknown-pairing", &allowed.origin))?;
-
-    // D8. The guard has already established that the origin is *a* server this app pairs with;
-    // this establishes it is *the* one this pairing belongs to. Without it, a page on server B
-    // could read back the device id server A issued.
-    if approved.deployment_id != allowed.origin {
-        return Err(Rejection {
-            status: 403,
-            reason: "pairing-not-this-deployment",
-            origin: None,
-        });
-    }
-
-    let device_public_jwk = transport
-        .device_public_jwk()
-        // The protected store refused, so this app has no identity to claim. Answering with
-        // nothing is what design §7.2 asks for: no fallback, and the feature stops.
-        .ok_or_else(|| rejection(503, "device-identity-unavailable", &allowed.origin))?;
-
-    Ok(json_response(
-        StatusCode::OK,
-        &allowed.origin,
-        &serde_json::json!({
-            "deviceId": approved.device_id,
-            "devicePublicJwk": device_public_jwk,
-            "protocolVersions": PROTOCOL_VERSIONS,
-        }),
-    ))
 }
 
 /// `POST /v1/conversations/:conversationId/commands` — the frame intake.

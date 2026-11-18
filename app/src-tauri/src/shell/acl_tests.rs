@@ -104,9 +104,7 @@ fn a_connected_servers_page_cannot_touch_settings_pairing_or_credentials() {
         for command in [
             "settings_get",
             "settings_set_autostart",
-            "deployments_add",
             "deployments_remove",
-            "deployments_logout",
             "runners_authenticate",
             "confirm_answer",
             "logs_recent",

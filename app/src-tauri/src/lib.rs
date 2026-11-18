@@ -46,7 +46,7 @@ const DEEP_LINK_SCHEME: &str = "sitk://";
 
 /// The first path segment of a `sitk://` link, lowercased.
 ///
-/// Custom schemes have no authority, so `sitk://pair?code=1` parses with "pair" as the host
+/// Custom schemes have no authority, so `sitk://open?url=1` parses with "open" as the host
 /// in some stacks and as the first path segment in others. Both spellings mean the same thing
 /// here, so the string is taken apart directly rather than through a URL parser.
 fn deep_link_action(url: &str) -> Option<String> {
@@ -79,133 +79,16 @@ fn redacted_argv(argv: &[String]) -> Vec<String> {
         .collect()
 }
 
-/// Handles one incoming deep link. Two actions: `pair` (RLY-2-4) and `open` (IST-86-3).
+/// Handles one incoming deep link. One action: `open` (IST-86-3).
 fn handle_deep_link(app: &AppHandle, url: &str) {
     let action = deep_link_action(url);
     // Scheme and action only: a link's query can carry a credential (an OAuth code did), and this
     // line goes into the log the settings window shows.
     eprintln!("[relay] deep link: {DEEP_LINK_SCHEME}{}", action.as_deref().unwrap_or_default());
     match action.as_deref() {
-        Some(auth::pairing::PAIR_ACTION) => handle_pair_deep_link(app, url),
         Some(shell::OPEN_ACTION) => shell::route_open_link(app, url),
         other => eprintln!("[relay] deep link action {other:?} is not handled"),
     }
-}
-
-/// The `pair` half.
-///
-/// The work happens on its own thread. `auth::pairing` blocks twice over — on the native
-/// confirmation windows, and on the two HTTP calls to the deployment server — and both would
-/// deadlock if run here: this is called from the Tauri setup hook and from the deep-link
-/// callback, which are the main thread, and `tauri-plugin-dialog`'s blocking calls need the main
-/// thread free to pump the dialog.
-fn handle_pair_deep_link(app: &AppHandle, url: &str) {
-    let app = app.clone();
-    let url = url.to_string();
-    std::thread::spawn(move || {
-        let Some(runtime) = app
-            .try_state::<runtime::SharedRuntime>()
-            .map(|state| state.inner().clone())
-        else {
-            eprintln!("[relay] pairing refused: 런타임이 아직 준비되지 않았습니다");
-            return;
-        };
-        // Without the loopback listener there is no port to register and nothing for the browser
-        // to connect to, so the flow refuses rather than putting a device on the server's list
-        // that nobody can reach.
-        let (browsers, port) = match app.try_state::<transport::LocalTransportHandle>() {
-            Some(handle) => (
-                std::sync::Arc::clone(&handle.transport().browsers),
-                Some(handle.port()),
-            ),
-            None => (std::sync::Arc::new(transport::ApprovedBrowsers::new()), None),
-        };
-
-        match auth::handle_pair_link(
-            runtime.as_ref(),
-            &auth::HttpPairingApi,
-            &auth::RuntimeRegistrar,
-            &browsers,
-            port,
-            &url,
-        ) {
-            // RLY-4-10/RLY-4-11: the pairing is also the sign-in, so there is no `NeedsLogin`
-            // branch and nothing for the user to go and do in the settings window first — the
-            // authority comes from the browser session that started the enrolment, and this app
-            // collects what that session approved. `mcp_configured` says whether the deployment
-            // handed over an agent credential — a server older than RLY-4-10 sends none, and the
-            // pairing still stands, with no issue tools.
-            Ok(paired) => {
-                eprintln!(
-                    "[relay] paired with {} as {} (account {}, mcp {})",
-                    paired.deployment_id,
-                    paired.device_id,
-                    paired.account_user_id,
-                    if paired.mcp_configured { "configured" } else { "none" }
-                );
-                start_lease_for(
-                    &app,
-                    runtime.as_ref(),
-                    &paired.deployment_id,
-                    &paired.account_user_id,
-                );
-            }
-            Err(e) => eprintln!("[relay] pairing refused: {e}"),
-        }
-    });
-}
-
-/// Starts the permission lease for an account that has just paired with a server (RLY-5-22).
-///
-/// The renewal loops are otherwise started once, at boot, from the `enrollments` table — which is
-/// right for a server that was already there and wrong for one added since. A pairing done while
-/// the app is running left the deployment with no lease at all, and the first command the browser
-/// sent came back `lease_inactive: 이 서버의 권한 임대가 유효하지 않아 새 작업을 받지 않습니다`.
-/// The registration was fine; nothing had asked for the lease.
-///
-/// Per account (IST-75): only the account that just paired gets (re)started loops. The server's
-/// other accounts are separate devices with their own leases, and restarting them
-/// would only drop their state.
-///
-/// Reads the row back rather than taking the values from `Paired`, so the lease is started from the
-/// same record boot would start it from — including the org id, which the pairing result does not
-/// carry.
-pub(crate) fn start_lease_for(
-    app: &AppHandle,
-    runtime: &dyn runtime::RuntimeContext,
-    deployment_id: &str,
-    account_user_id: &str,
-) {
-    let Some(leases) = app.try_state::<std::sync::Arc<auth::LeaseManager>>() else {
-        eprintln!("[relay] 임대 관리자가 없어 {deployment_id} 의 임대를 시작하지 않습니다");
-        return;
-    };
-    let row = runtime
-        .storage()
-        .map_err(|e| e.to_string())
-        .and_then(|s| auth::load_enrollments(s.conn()).map_err(|e| e.to_string()));
-    let rows = match row {
-        Ok(rows) => rows,
-        Err(e) => {
-            eprintln!("[relay] {deployment_id} 의 등록을 읽지 못했습니다: {e}");
-            return;
-        }
-    };
-    let Some(lease) = auth::lease_for_deployment(
-        rows,
-        deployment_id,
-        account_user_id,
-        runtime::deployments::SUPPORTED_PROTOCOL_VERSIONS.to_vec(),
-    ) else {
-        eprintln!("[relay] {deployment_id} 의 등록이 없거나 조직이 없어 임대를 시작하지 않습니다");
-        return;
-    };
-    // A tokio context: the loop is a spawned task.
-    let leases = std::sync::Arc::clone(leases.inner());
-    tauri::async_runtime::block_on(async move {
-        leases.start_for(lease);
-    });
-    eprintln!("[relay] {deployment_id} 의 {account_user_id} 계정 권한 임대를 시작했습니다");
 }
 
 /// Opens the settings window, or focuses it if it is already there. Built at runtime rather than
@@ -419,11 +302,11 @@ pub fn run() {
     // for the settings window's 활동 로그 (RLY-5-16). Started from Finder this process has no
     // terminal, so without it the account of what happened is lost.
     logbuf::install();
-    // Once, at the top of the log: a bare binary cannot receive a deep link, which makes pairing
-    // impossible in a way that looks like the browser's fault (RLY-5-89).
+    // Once, at the top of the log: a bare binary cannot receive a deep link, which makes a
+    // `sitk://open` link fail in a way that looks like the browser's fault (RLY-5-89).
     if !running_from_bundle() {
         eprintln!(
-            "[relay] 번들이 아닌 바이너리로 실행 중입니다 — sitk:// 링크가 이 프로세스에 도달하지 않아 브라우저의 ‘이 컴퓨터 연결’ 이 끝나지 않습니다. 페어링을 테스트하려면 번들(.app)로 빌드해 실행하세요."
+            "[relay] 번들이 아닌 바이너리로 실행 중입니다 — sitk:// 링크가 이 프로세스에 도달하지 않습니다. 링크를 테스트하려면 번들(.app)로 빌드해 실행하세요."
         );
     }
     let mut context = tauri_context();
@@ -545,17 +428,10 @@ pub fn run() {
             commands_settings::settings_check_updates,
             commands_settings::settings_install_app_update,
             commands_settings::settings_restart_for_ui_update,
-            commands_settings::deployments_add,
             commands_settings::deployments_remove,
             commands_settings::deployments_set_label,
-            // IST-86-4 (U3). Whether the app's windows may register this computer by themselves.
-            commands_settings::deployments_set_auto_connect,
             // RLY-5-4: 연결 일시 중지, from the settings window.
             commands_settings::deployments_pause,
-            // RLY-4-10. Disconnecting this computer from a server is the computer's own action, so
-            // it is IPC and not a relay command — a page elsewhere cannot end a connection here.
-            // There is no sign-in command: pairing is the sign-in (see `auth::disconnect`).
-            commands_settings::deployments_logout,
             commands_settings::runners_authenticate,
             // IST-86-3. The window commands. Who may call which is `command_names.rs`.
             shell::commands::app_version,
@@ -640,23 +516,9 @@ pub fn run() {
             // built with a port to show. `block_on` is only entered to get a tokio runtime context
             // — `start` binds synchronously and spawns its accept loops, so nothing is awaited here
             // and the chosen port is known by the time this line returns.
-            // The browsers pairing approved, read back from `approved_browsers` (RLY-2-4). Empty
-            // means every `/v1/*` origin is refused, which is the right answer on a machine that
-            // has not paired — and, unlike before, a machine that *has* paired comes back up still
-            // paired.
+            // The app windows' approvals (IST-86-4). Empty at start: an approval belongs to one
+            // document of one window and none outlives the run.
             let browsers = std::sync::Arc::new(transport::ApprovedBrowsers::new());
-            match runtime_ref
-                .storage()
-                .map_err(|e| e.to_string())
-                .and_then(|storage| {
-                    auth::load_approved_browsers(storage.conn()).map_err(|e| e.to_string())
-                }) {
-                Ok(entries) => {
-                    eprintln!("[relay] {} approved browser(s) restored", entries.len());
-                    browsers.replace_all(entries);
-                }
-                Err(e) => eprintln!("[relay] 승인된 브라우저 목록을 읽지 못했습니다: {e}"),
-            }
             // The command core's §5 step 9 check (RLY-2-6), reading the **same** registry the
             // handshake does (RLY-2-7). It used to be a second list filled from the same query,
             // which is how the two come to disagree: a key revoked at runtime left one of them
@@ -666,10 +528,10 @@ pub fn run() {
                 std::sync::Arc::clone(&browsers),
             ));
 
-            // The one long-lived key this machine has (RLY-2-1). Read once and shared: the
-            // loopback route hands out its public half, and the lease loop signs every heartbeat
-            // with its private half. A credential store that refused leaves both without it, and
-            // both say so rather than working around it (design §7.2).
+            // The one long-lived key this machine has (RLY-2-1). Read once: the loopback route
+            // hands out its public half and signs the challenge transcript with its private half.
+            // A credential store that refused leaves it unset, and the routes say so rather than
+            // working around it (design §7.2).
             let identity = match crypto::device_identity::DeviceIdentity::load_or_create(
                 runtime_ref.secrets(),
             ) {
@@ -681,8 +543,8 @@ pub fn run() {
             };
 
             // The runtime backend, built here rather than inside the loopback branch because the
-            // lease manager needs the *same* `SessionStore` — interrupting a different one when a
-            // lease runs out would leave the real agents running (RLY-2-11).
+            // lifecycle coordinator needs the *same* `SessionStore` — stopping a different one
+            // would leave the real agents running.
             let backend = std::sync::Arc::new(runtime::commands::RuntimeBackend::new(
                 runtime_ref.clone(),
             ));
@@ -690,9 +552,8 @@ pub fn run() {
             // it needs the *same* session store the conversations are running in.
             app.manage(std::sync::Arc::clone(&backend));
 
-            // How a connection ends (RLY-5-4). Built before the leases because the lease manager
-            // interrupts *through* it: design §8 wants one place that knows what stopping work
-            // means, and the manager keeps only the decision of when.
+            // 연결 일시 중지 and 전체 작업 중단 (RLY-5-4): design §8 wants one place that knows what
+            // stopping work means.
             //
             // The pause table it owns is shared with the loopback guard and the command core below,
             // so a paused server answers 503 and `command.rejected{paused}` from one fact.
@@ -703,13 +564,6 @@ pub fn run() {
                     std::sync::Arc::new(transport::PausedDeployments::new()),
                     std::sync::Arc::new(backend.sessions().clone())
                         as std::sync::Arc<dyn auth::SessionControl>,
-                    // RLY-4-10: 이 서버 연결 해제 — a signed `DELETE /api/agent/devices/:id`,
-                    // which revokes the device and the agent token pairing minted with it. There is
-                    // no account sign-out any more because there is no separate account sign-in.
-                    std::sync::Arc::new(auth::DeviceLogout::new(
-                        runtime_ref.clone(),
-                        std::sync::Arc::new(auth::HttpDisconnectApi),
-                    )) as std::sync::Arc<dyn auth::AccountLogout>,
                     std::sync::Arc::new(move || {
                         runtime::deployments::list_deployments(ids.as_ref())
                             .map(|records| {
@@ -722,7 +576,7 @@ pub fn run() {
             let pauses = std::sync::Arc::clone(lifecycle.pauses());
             {
                 // The settings window reads `AppState`; the coordinator writes it here rather than
-                // each caller remembering to. `force_status` because a logout has to move a server
+                // each caller remembering to. `force_status` because a resume has to move a server
                 // that is *currently paused* — see `state::AppState`.
                 let handle = app.handle().clone();
                 lifecycle.set_status_sink(std::sync::Arc::new(
@@ -732,23 +586,6 @@ pub fn run() {
                         guard.force_status(deployment_id, status);
                     },
                 ));
-            }
-
-            // The permission lease (RLY-2-11). One renewal loop per registered server (D8); the
-            // loops themselves are started further down, once the server list has been read.
-            let leases = identity.as_ref().map(|identity| {
-                auth::LeaseManager::new(
-                    runtime_ref.clone(),
-                    std::sync::Arc::new(auth::lease::HttpLeaseApi),
-                    std::sync::Arc::clone(identity),
-                    // RLY-5-4: the interrupt an expired lease causes now lives in the coordinator,
-                    // so a lease running out and a logout end work the same way.
-                    std::sync::Arc::clone(&lifecycle) as std::sync::Arc<dyn auth::SessionInterrupter>,
-                )
-            });
-            if let Some(leases) = leases.as_ref() {
-                lifecycle
-                    .set_leases(std::sync::Arc::clone(leases) as std::sync::Arc<dyn auth::LeaseControl>);
             }
 
             // The quick-chat coordinator (RLY-3-6). The same session store and job store again:
@@ -779,10 +616,8 @@ pub fn run() {
             }) {
                 Ok(handle) => {
                     eprintln!("[relay] loopback port {}", handle.port());
-                    // What `/v1/pairings/complete` answers with, so a browser can check that the
-                    // key the server listed for this device is the key this machine holds
-                    // (design §2). A credential store that refused leaves it unset and the route
-                    // answers 503 rather than a key it cannot stand behind.
+                    // What an app window's attach answer carries as `devicePublicJwk`. A
+                    // credential store that refused leaves it unset.
                     if let Some(identity) = identity.as_ref() {
                         handle.transport().set_device_public_jwk(identity.public_jwk());
                         // And the private half, which signs the challenge transcript so a browser
@@ -795,16 +630,12 @@ pub fn run() {
 
                     // The shared command core (RLY-2-6). Attached after `start` because it needs
                     // the runtime context.
+                    // No lease gate: the core's default `AlwaysActive` is the T3 seam (plan §1.6).
                     let mut core = runtime::commands::CommandCore::new(
                         runtime_ref.clone(),
                         core_scope.clone() as std::sync::Arc<dyn runtime::commands::ScopeCheck>,
                         backend.clone() as std::sync::Arc<dyn runtime::commands::CommandBackend>,
                     );
-                    if let Some(leases) = leases.as_ref() {
-                        core = core.with_lease_gate(
-                            std::sync::Arc::clone(leases) as std::sync::Arc<dyn auth::LeaseGate>
-                        );
-                    }
                     // RLY-5-4: the same table the guard answers 503 from, so a paused server refuses
                     // a new turn with `command.rejected{paused}` instead of accepting one the
                     // browser could never see the result of.
@@ -813,14 +644,6 @@ pub fn run() {
                     // S-01: 전체 작업 중단 ends every elevation the core holds.
                     lifecycle.set_elevations(std::sync::Arc::clone(core.elevations()));
                     handle.attach_core(core);
-                    // A logout closes this server's browser sessions (RLY-5-4); the registry lives
-                    // on the transport, so the coordinator is given the transport.
-                    lifecycle.set_loopback(std::sync::Arc::clone(handle.transport())
-                        as std::sync::Arc<dyn auth::LoopbackSessions>);
-                    // RLY-4-10: ending a registration drops the browser approvals that hung off it,
-                    // and the in-memory registry has to be rebuilt for that to take effect before
-                    // the next restart.
-                    lifecycle.set_browsers(std::sync::Arc::clone(&handle.transport().browsers));
                     // IST-86-4: an app window's agent connection ends with the document that made
                     // it — a commit, the window closing, or the page signing out.
                     {
@@ -837,7 +660,7 @@ pub fn run() {
                     // in the runtime's own event vocabulary.
                     runtime::bridge::spawn(runtime_ref.clone());
                 }
-                // Not fatal: the tray, the settings window and the lease loop (RLY-2-11) do
+                // Not fatal: the tray and the settings window do
                 // not depend on the loopback listener, and a machine that cannot bind loopback at
                 // all is better served by an app that says so than by one that exits.
                 Err(e) => eprintln!("[relay] loopback transport unavailable: {e}"),
@@ -911,106 +734,8 @@ pub fn run() {
                 });
             }
 
-            // The lease loops, after the server list so the tray already has a row to update
-            // (RLY-2-11). One per server this app still holds a `deviceId` on; a server that was
-            // added but never paired has nothing to renew and no lease to show.
-            if let Some(leases) = leases.as_ref() {
-                let handle = app.handle().clone();
-                let revocations = std::sync::Arc::clone(&lifecycle);
-                // Weak: the manager holds this observer, and a strong handle back would be a cycle.
-                let status_leases = std::sync::Arc::downgrade(leases);
-                leases.set_observer(std::sync::Arc::new(move |deployment_id: &str, account_user_id: &str, state| {
-                    // The server's status is the best of its accounts' (IST-75): one account's lease
-                    // lapsing does not make a server another account is connected to look down.
-                    let server_state = status_leases
-                        .upgrade()
-                        .and_then(|leases| leases.state(deployment_id))
-                        .unwrap_or(state);
-                    {
-                        let managed = handle.state::<SharedState>();
-                        let mut guard = managed.0.lock().expect("state lock");
-                        guard.set_status(deployment_id, server_state.connection_status());
-                    }
-                    // RLY-5-4: 기기 회수 and 조직 접근 상실 are not just a label change. The lease
-                    // loop has already interrupted the running turns (through the coordinator); this
-                    // is the rest of design §8's sentence — the connection and the derived
-                    // credentials go too, because they are finished on that server whatever this app
-                    // does. Spawned rather than awaited: the observer is synchronous and runs on the
-                    // renewal task, which `logout` stops.
-                    // Per account (IST-75): the revoked account's connection ends, and the server's
-                    // other accounts stay unless it was the last one.
-                    let deployment_id = deployment_id.to_string();
-                    let account_user_id = account_user_id.to_string();
-                    let revocations = std::sync::Arc::clone(&revocations);
-                    match state {
-                        auth::LeaseState::Revoked => {
-                            tauri::async_runtime::spawn(async move {
-                                revocations
-                                    .account_device_revoked(&deployment_id, &account_user_id)
-                                    .await;
-                            });
-                        }
-                        auth::LeaseState::OrgAccessLost => {
-                            tauri::async_runtime::spawn(async move {
-                                revocations
-                                    .account_org_access_lost(&deployment_id, &account_user_id)
-                                    .await;
-                            });
-                        }
-                        _ => {}
-                    }
-                }));
-
-                let enrolled = runtime_ref
-                    .storage()
-                    .map_err(|e| e.to_string())
-                    .and_then(|s| auth::load_enrollments(s.conn()).map_err(|e| e.to_string()));
-                match enrolled {
-                    Ok(rows) => {
-                        // A tokio context, for the same reason `transport::start` needs one: the
-                        // loops are spawned tasks and `tokio::spawn` panics without a runtime.
-                        // One loop per live registration — per account per server (IST-75).
-                        tauri::async_runtime::block_on(async {
-                            for row in rows {
-                                let (deployment_id, device_id) =
-                                    (row.deployment_id.clone(), row.device_id.clone());
-                                let Some(lease) = auth::lease_for_enrollment(
-                                    row,
-                                    runtime::deployments::SUPPORTED_PROTOCOL_VERSIONS.to_vec(),
-                                ) else {
-                                    eprintln!(
-                                        "[relay] {deployment_id} 의 등록에 조직이 없어 임대를 시작하지 않습니다"
-                                    );
-                                    continue;
-                                };
-                                // Logged, like the pairing-time start: a lease that never starts is
-                                // otherwise invisible until a command comes back `lease_inactive`.
-                                eprintln!(
-                                    "[relay] {deployment_id} 의 권한 임대를 시작합니다 (기기 {device_id}, 계정 {})",
-                                    lease.account_user_id
-                                );
-                                leases.start_for(lease);
-                            }
-                        });
-                    }
-                    Err(e) => eprintln!("[relay] 기기 등록 목록을 읽지 못했습니다: {e}"),
-                }
-                // RLY-5-3's sleep detector, after the renewal loops so it has something to re-check.
-                // A suspended machine comes back with every server-granted deadline older than the
-                // monotonic timers noticed — `tokio::time::sleep` stops with the machine and
-                // `SystemTime` does not — so the gap between the two clocks is measured and a jump
-                // past a minute re-checks the leases at once instead of waiting out the rest of the
-                // interval.
-                let watcher_ctx = runtime_ref.clone();
-                let watcher_leases =
-                    std::sync::Arc::clone(leases) as std::sync::Arc<dyn runtime::recovery::LeaseRecheck>;
-                tauri::async_runtime::spawn(async move {
-                    runtime::recovery::watch_for_sleep(watcher_ctx, watcher_leases).await;
-                });
-                app.manage(std::sync::Arc::clone(leases));
-            }
-            // The tray's 전체 작업 중단 and the settings window's pause and 연결 해제 all reach the
-            // coordinator through managed state (RLY-5-4).
+            // The tray's 전체 작업 중단 and the settings window's pause reach the coordinator through
+            // managed state (RLY-5-4).
             app.manage(std::sync::Arc::clone(&lifecycle));
 
             {
@@ -1149,17 +874,17 @@ mod tests {
 
     #[test]
     fn deep_link_action_reads_the_first_segment() {
-        assert_eq!(deep_link_action("sitk://pair"), Some("pair".into()));
+        assert_eq!(deep_link_action("sitk://open"), Some("open".into()));
         assert_eq!(
-            deep_link_action("sitk://pair?code=abc"),
-            Some("pair".into())
+            deep_link_action("sitk://open?url=abc"),
+            Some("open".into())
         );
         assert_eq!(
-            deep_link_action("sitk:///pair/extra"),
-            Some("pair".into())
+            deep_link_action("sitk:///open/extra"),
+            Some("open".into())
         );
-        assert_eq!(deep_link_action("sitk://PAIR"), Some("pair".into()));
+        assert_eq!(deep_link_action("sitk://OPEN"), Some("open".into()));
         assert_eq!(deep_link_action("sitk://"), None);
-        assert_eq!(deep_link_action("sitk-relay://pair"), None);
+        assert_eq!(deep_link_action("sitk-relay://open"), None);
     }
 }

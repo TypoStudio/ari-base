@@ -12,9 +12,6 @@ import { invoke } from '@tauri-apps/api/core'
 export interface IpcError {
   code: string
   message: string
-  /** `ORIGIN_MISMATCH` only — the address the user typed and the one the server declared. */
-  typed?: string
-  declared?: string
 }
 
 export type ConnectionStatus =
@@ -31,21 +28,8 @@ export interface DeploymentView {
   deploymentId: string
   label: string
   addedAt: string
-  remoteEnabled: boolean
-  /** IST-86-4: whether this app's windows may connect this computer to the server by themselves. */
-  autoConnect: boolean
   status: ConnectionStatus
   statusLabel: string
-  /** IST-75: every account connected to this server from this computer. */
-  accounts: AccountView[]
-}
-
-/** One account connected to a server (IST-75). Each one is its own device registration there. */
-export interface AccountView {
-  userId: string
-  label: string
-  email: string
-  deviceId: string
 }
 
 export interface SettingsView {
@@ -131,8 +115,6 @@ export interface MetricsSnapshot {
   acksPending: number
   reconnectAttempts: number
   reconnectSuccesses: number
-  leaseRenewOk: number
-  leaseRenewFail: number
   commandsRelayedTotal: number
   eventsUploadedTotal: number
 }
@@ -168,10 +150,6 @@ export interface ConfirmView {
   deploymentId: string
   summary: string
   detail: string
-  code: string | null
-  isPairing: boolean
-  /** IST-86-4: an app window's first registration; the summary is the question. */
-  isWindowEnrollment: boolean
   /** S-01: a page asks to approve tools in one conversation; the summary is the question. */
   isElevation: boolean
 }
@@ -232,9 +210,6 @@ export const settingsSetKeepWindowLogins = (enabled: boolean): Promise<boolean> 
 export const settingsSetStartInTray = (enabled: boolean): Promise<boolean> =>
   invoke('settings_set_start_in_tray', { enabled })
 
-export const deploymentsAdd = (url: string, label: string): Promise<DeploymentView> =>
-  invoke('deployments_add', { url, label })
-
 export const deploymentsRemove = (deploymentId: string): Promise<void> =>
   invoke('deployments_remove', { deploymentId })
 
@@ -252,40 +227,6 @@ export const deploymentsPause = (
   deploymentId: string,
   paused: boolean,
 ): Promise<DeploymentView> => invoke('deployments_pause', { deploymentId, paused })
-
-export const deploymentsSetAutoConnect = (
-  deploymentId: string,
-  enabled: boolean,
-): Promise<DeploymentView> => invoke('deployments_set_auto_connect', { deploymentId, enabled })
-
-// ---------- disconnecting from a server (RLY-4-10) ----------
-
-/**
- * What ending a connection managed to do.
- *
- * There is no counterpart for *starting* one, and that is the ticket: connecting is done from the
- * browser (`sitk://pair` → a native confirmation window here), and the approval is what hands
- * this app its credential. The three commands that used to live here —
- * `deployments_login_state`, `deployments_login_begin`, `deployments_login_wait` — were a second,
- * separate device-code sign-in the app needed *in order to be allowed to pair*, which was circular.
- */
-export interface LogoutOutcome {
-  cleared: boolean
-  /**
-   * The server confirmed it, which also destroyed the agent token pairing minted. `false` means the
-   * device is still listed on the deployment and the screen points the user at it.
-   */
-  revoked: boolean
-}
-
-/**
- * Ends this computer's registration on one server — the window's 연결 해제.
- *
- * With `userId`, only that account's registration ends and the server's other accounts stay
- * connected (IST-75). Without it, every account on the server is disconnected.
- */
-export const deploymentsLogout = (deploymentId: string, userId?: string): Promise<LogoutOutcome> =>
-  invoke('deployments_logout', { deploymentId, userId: userId ?? null })
 
 /**
  * Finishes the sign-in an ACP runner asked for, here on this computer (RLY-3-8).

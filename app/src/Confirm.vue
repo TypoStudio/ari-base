@@ -4,23 +4,12 @@
 
     <template v-else>
       <header>
-        <h1>{{ view.isPairing ? '이 브라우저를 연결할까요?' : view.isWindowEnrollment || view.isElevation ? view.summary : '확인 필요' }}</h1>
+        <h1>{{ view.isElevation ? view.summary : '확인 필요' }}</h1>
         <p class="ver">{{ view.deploymentId }}</p>
       </header>
 
-      <!-- The comparison is the question. In the OS alert this number sat inside a paragraph at
-           body size, which is what made it unreadable; here it is the largest thing on screen. -->
-      <section v-if="view.code" class="code-card">
-        <span class="code-label">확인 코드</span>
-        <strong class="code">{{ spaced(view.code) }}</strong>
-        <p class="code-help">
-          브라우저 화면에 같은 번호가 떠 있습니다. <strong>두 번호가 같을 때만</strong> 허용하세요.
-          다르면 거부하세요 — 서버가 다른 브라우저의 키를 넣으려 한 것입니다.
-        </p>
-      </section>
-
-      <!-- Only when there is a table to draw. A question like "새 주소를 허용할까요?" is prose with
-           no label/value rows, and an empty card read as a blank input box. -->
+      <!-- Only when there is a table to draw. A question that is prose with no label/value rows
+           would otherwise show an empty card that reads as a blank input box. -->
       <section v-if="rows.length" class="facts-card">
         <dl class="facts">
           <template v-for="row in rows" :key="row.label">
@@ -36,8 +25,8 @@
     </template>
 
     <footer class="actions">
-      <button type="button" @click="answer(false)">{{ view?.isWindowEnrollment ? '취소' : '거부' }}</button>
-      <button type="submit" :disabled="!view" @click="answer(true)">{{ view?.isWindowEnrollment ? '연결' : '허용' }}</button>
+      <button type="button" @click="answer(false)">거부</button>
+      <button type="submit" :disabled="!view" @click="answer(true)">허용</button>
     </footer>
   </main>
 </template>
@@ -71,15 +60,7 @@ const SLACK = 12
 const view = ref<ConfirmView | null>(null)
 const error = ref('')
 
-/** `544854` → `544 854`. Six digits read back reliably only when they are grouped. */
-function spaced(code: string): string {
-  return code.length === 6 ? `${code.slice(0, 3)} ${code.slice(3)}` : code
-}
-
-/**
- * The `label\tvalue` lines Rust puts in `detail`, minus the code — which has its own card above, and
- * showing it twice invites comparing the wrong one.
- */
+/** The `label\tvalue` lines Rust puts in `detail`. */
 const rows = computed(() => {
   if (!view.value) return []
   return view.value.detail
@@ -87,7 +68,7 @@ const rows = computed(() => {
     .map((line) => line.trim())
     .filter(Boolean)
     .map((line) => line.split(/\s{2,}|\t/).map((part) => part.trim()))
-    .filter((parts): parts is [string, string] => parts.length === 2 && parts[0] !== '확인 코드')
+    .filter((parts): parts is [string, string] => parts.length === 2)
     .map(([label, value]) => ({
       label,
       value,
@@ -123,8 +104,8 @@ async function answer(approved: boolean) {
 /**
  * Shrinks the window to what is actually on screen.
  *
- * These questions differ a lot in length — the pairing one has a code card and six rows, "새 주소를
- * 허용할까요?" is two sentences — and a size fixed in Rust has to guess the tallest. It guessed, and
+ * These questions differ a lot in length — an elevation question has four rows and a paragraph, a
+ * runner command line is two sentences — and a size fixed in Rust has to guess the tallest. It guessed, and
  * the short question came up with two thirds of the window empty below the buttons.
  */
 async function fitToContent() {
@@ -145,12 +126,10 @@ async function fitToContent() {
     // exactly its height — the last thing on screen is the button row, so that is what gets cut.
     const [outer, inner, scale] = await Promise.all([win.outerSize(), win.innerSize(), win.scaleFactor()])
     const chrome = Math.max(0, (outer.height - inner.height) / (scale || 1))
-    // Clamped to the real screen: the "새 브라우저 승인" question is several paragraphs, and a window
-    // sized to all of it would run past the bottom. Past the cap the body scrolls and the actions
-    // stay put — see the sticky footer below.
-    // 0.9 rather than 0.85 (RLY-5-50): the cap only bites on the longest question — the 새 브라우저
-    // 승인 one, which is a code card, three rows and a paragraph — and that is exactly the question
-    // worth showing whole instead of making the reader scroll to reach the buttons.
+    // Clamped to the real screen: a long question sized whole would run past the bottom. Past the
+    // cap the body scrolls and the actions stay put — see the sticky footer below.
+    // 0.9 rather than 0.85 (RLY-5-50): the cap only bites on the longest question, and that is
+    // exactly the question worth showing whole instead of making the reader scroll to the buttons.
     const room = Math.floor((window.screen?.availHeight ?? 900) * 0.9)
     await win.setSize(new LogicalSize(WIDTH, Math.min(content + chrome + SLACK, room)))
     await win.center()
@@ -191,26 +170,6 @@ onMounted(async () => {
   border-top: 1px solid var(--neutral-100);
 }
 
-.code-card {
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  gap: var(--space-2);
-  padding: var(--space-5);
-  background: var(--primary-50);
-  border: 1px solid var(--primary-200);
-  border-radius: var(--radius-lg);
-  box-shadow: none;
-}
-.code-label { font-size: var(--text-xs); font-weight: 600; color: var(--primary-700); }
-.code {
-  font-family: var(--font-mono);
-  font-size: var(--text-4xl);
-  font-weight: 700;
-  letter-spacing: 0.08em;
-  color: var(--neutral-950);
-}
-.code-help { margin: 0; font-size: var(--text-sm); line-height: 1.6; color: var(--neutral-700); text-align: center; }
 .facts-card { padding: var(--space-4); }
 .facts { margin: 0; }
 </style>

@@ -17,19 +17,13 @@ use std::sync::Arc;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use base64::Engine;
 use p256::ecdsa::{Signature, SigningKey};
-use p256::SecretKey;
-use rand_core::OsRng;
 
 use common::{json_headers, open_sealed, send, FrameSpec, Reply, TestBrowser};
 
-use simple_issue_tracker_relay_lib::auth::enrollment::{self, Enrollment};
 use simple_issue_tracker_relay_lib::crypto::envelope::EnvelopeHeader;
 use simple_issue_tracker_relay_lib::crypto::frame::Frame;
-use simple_issue_tracker_relay_lib::crypto::keys::{jwk_to_public, public_to_jwk, PublicJwk};
+use simple_issue_tracker_relay_lib::crypto::keys::{jwk_to_public, PublicJwk};
 use simple_issue_tracker_relay_lib::crypto::session::SessionKeys;
-use simple_issue_tracker_relay_lib::crypto::PROTOCOL_VERSION;
-use simple_issue_tracker_relay_lib::storage::secrets::InMemorySecretStore;
-use simple_issue_tracker_relay_lib::storage::Storage;
 use simple_issue_tracker_relay_lib::transport::session::{connect_payload, ConnectRole};
 use simple_issue_tracker_relay_lib::transport::{
     ApprovedBrowsers, InMemoryHost, LocalTransportConfig, LocalTransportHandle, TransportHost,
@@ -80,19 +74,6 @@ fn boot(deployments: &[&str], host: Arc<InMemoryHost>) -> Harness {
         })
         .collect();
     common::approve_windows(&browsers, &windows);
-    serve(browser, browsers, host)
-}
-
-/// [`boot`] with pairing-era approvals, for the `/v1/pairings/complete` cases only: that route
-/// answers from paired approvals and never from a window's. They go with pairing.
-fn boot_paired(deployments: &[&str], host: Arc<InMemoryHost>) -> Harness {
-    let browser = TestBrowser::new();
-    let browsers = Arc::new(ApprovedBrowsers::with_entries(
-        deployments
-            .iter()
-            .map(|deployment| browser.approval(deployment, BROWSER_KEY_ID, PAIRING_ID, DEVICE_ID))
-            .collect(),
-    ));
     serve(browser, browsers, host)
 }
 
@@ -343,13 +324,6 @@ async fn a_preflight_is_answered_with_headers_and_no_data() {
     assert!(reply.header("access-control-allow-origin").is_none());
 }
 
-/// The one exemption (RLY-5-39): the preflight of `/v1/pairings/complete`.
-///
-/// At the last step of a first pairing the browser calls it while this app is still recording the
-/// approval, so the deployment is not known yet. Refusing the *preflight* does not refuse the call
-/// — it makes the answer unreadable, because a rejected preflight reaches the page as an opaque
-/// network error indistinguishable from "the app is not running", and the browser's retry (which
-/// reads the status) never fires. The call itself is still refused, and readably.
 /// RLY-5-52. `/v1/health` says whether this app still holds a registration for the asking origin.
 ///
 /// The browser needs it to tell two states apart that are otherwise identical from outside: an app
@@ -386,44 +360,6 @@ async fn health_says_whether_this_app_knows_the_asking_origin() {
 }
 
 #[tokio::test]
-async fn the_complete_preflight_is_answered_even_for_an_unknown_deployment() {
-    let harness = boot_paired(&[DEPLOYMENT_A], ready());
-    let port = harness.port();
-
-    let preflight = send(
-        port,
-        "OPTIONS",
-        "/v1/pairings/complete",
-        &[("Origin", DEPLOYMENT_B), ("Access-Control-Request-Method", "POST")],
-        None,
-    )
-    .await;
-    assert_eq!(preflight.status, 204, "the question about the call is answerable");
-
-    // The call itself is not exempt: it is refused, with a status the page can read and retry on.
-    let post = send(
-        port,
-        "POST",
-        "/v1/pairings/complete",
-        &[("Origin", DEPLOYMENT_B), ("Content-Type", "application/json")],
-        Some(b"{}"),
-    )
-    .await;
-    assert_eq!(post.status, 403, "the call is still judged by rule 5");
-
-    // And the exemption is that narrow — another route's preflight from the same origin is refused.
-    let other = send(
-        port,
-        "OPTIONS",
-        "/v1/conversations",
-        &[("Origin", DEPLOYMENT_B), ("Access-Control-Request-Method", "GET")],
-        None,
-    )
-    .await;
-    assert_eq!(other.status, 403);
-}
-
-#[tokio::test]
 async fn an_unknown_route_is_a_404_with_no_body() {
     let harness = boot(&[DEPLOYMENT_A], ready());
 
@@ -440,6 +376,25 @@ async fn an_unknown_route_is_a_404_with_no_body() {
         let reply = send(harness.port(), "GET", path, &[("Origin", DEPLOYMENT_A)], None).await;
         assert_eq!(reply.status, 404, "{path}");
         assert!(reply.body.is_empty(), "{path}");
+    }
+
+    // P2: pairing completion went with pairing. Its path is no route at all now, for the call
+    // and for its preflight alike.
+    for method in ["POST", "OPTIONS"] {
+        let reply = send(
+            harness.port(),
+            method,
+            "/v1/pairings/complete",
+            &[
+                ("Origin", DEPLOYMENT_A),
+                ("Content-Type", "application/json"),
+                ("Access-Control-Request-Method", "POST"),
+            ],
+            Some(b"{}"),
+        )
+        .await;
+        assert_eq!(reply.status, 404, "{method} /v1/pairings/complete");
+        assert!(reply.body.is_empty(), "{method} /v1/pairings/complete");
     }
 }
 
@@ -461,7 +416,6 @@ async fn a_get_never_reaches_a_mutating_route_even_with_a_body() {
     for path in [
         "/v1/connections/challenge",
         "/v1/connections/open",
-        "/v1/pairings/complete",
     ] {
         let reply = send(
             harness.port(),
@@ -996,154 +950,6 @@ async fn an_expired_frame_is_refused() {
     assert_eq!(host.seen_count(), 0, "an expired frame never reaches the dedupe store");
 }
 
-// ---------------------------------------------------------------------------
-// Pairing completion and storage (RLY-2-4)
-// ---------------------------------------------------------------------------
-
-/// The body `POST /v1/pairings/complete` takes: a registration the browser believes exists here.
-fn complete_body(pairing_id: &str, browser_key_id: &str) -> Vec<u8> {
-    serde_json::to_vec(&serde_json::json!({
-        "pairingId": pairing_id,
-        "browserKeyId": browser_key_id,
-    }))
-    .expect("serialise")
-}
-
-/// This machine's identity public key, as pairing would have published it.
-fn device_identity_jwk() -> (SigningKey, PublicJwk) {
-    let key = SigningKey::from(&SecretKey::random(&mut OsRng));
-    let jwk = public_to_jwk(&p256::PublicKey::from(key.verifying_key()));
-    (key, jwk)
-}
-
-#[tokio::test]
-async fn pairing_completion_hands_back_the_key_of_the_machine_the_browser_is_sitting_at() {
-    // Design §2: the browser must not conclude "this is my computer" from the server's device
-    // list. It asks the loopback what key the app here actually holds, and compares.
-    let harness = boot_paired(&[DEPLOYMENT_A], ready());
-    let (_identity, jwk) = device_identity_jwk();
-    harness.handle.transport().set_device_public_jwk(jwk.clone());
-
-    let reply = send(
-        harness.port(),
-        "POST",
-        "/v1/pairings/complete",
-        &json_headers(DEPLOYMENT_A, None),
-        Some(&complete_body(PAIRING_ID, BROWSER_KEY_ID)),
-    )
-    .await;
-    assert_eq!(reply.status, 200, "{}", reply.body);
-
-    let body = reply.json();
-    assert_eq!(body["deviceId"], DEVICE_ID);
-    assert_eq!(
-        serde_json::from_value::<PublicJwk>(body["devicePublicJwk"].clone()).expect("jwk"),
-        jwk
-    );
-    assert_eq!(body["protocolVersions"][0], PROTOCOL_VERSION);
-    // No session was needed: this is the step *before* the handshake.
-    assert_eq!(reply.header("access-control-allow-origin"), Some(DEPLOYMENT_A));
-}
-
-#[tokio::test]
-async fn pairing_completion_refuses_a_pairing_that_is_not_this_origin_s() {
-    // Both servers have paired with this app, and (D8) their ids live in separate namespaces. A
-    // page on B asking about A's pairing must not learn the device id A issued.
-    let harness = boot_paired(&[DEPLOYMENT_A, DEPLOYMENT_B], ready());
-    let (_identity, jwk) = device_identity_jwk();
-    harness.handle.transport().set_device_public_jwk(jwk);
-
-    let reply = send(
-        harness.port(),
-        "POST",
-        "/v1/pairings/complete",
-        &json_headers(DEPLOYMENT_B, None),
-        Some(&complete_body(PAIRING_ID, BROWSER_KEY_ID)),
-    )
-    .await;
-    assert_eq!(reply.status, 403);
-    assert!(reply.body.is_empty());
-    // Not acknowledged at all: the origin is registered, but not for this pairing.
-    assert_eq!(reply.header("access-control-allow-origin"), None);
-
-    // And an origin nobody paired with never reaches the handler in the first place.
-    let stranger = send(
-        harness.port(),
-        "POST",
-        "/v1/pairings/complete",
-        &json_headers("https://evil.test", None),
-        Some(&complete_body(PAIRING_ID, BROWSER_KEY_ID)),
-    )
-    .await;
-    assert_eq!(stranger.status, 403);
-}
-
-#[tokio::test]
-async fn pairing_completion_is_a_404_for_a_registration_this_app_never_made() {
-    let harness = boot_paired(&[DEPLOYMENT_A], ready());
-    let (_identity, jwk) = device_identity_jwk();
-    harness.handle.transport().set_device_public_jwk(jwk);
-
-    let unknown = send(
-        harness.port(),
-        "POST",
-        "/v1/pairings/complete",
-        &json_headers(DEPLOYMENT_A, None),
-        Some(&complete_body("pair_8Tdjvus_SJ8G80rLWleiEA", BROWSER_KEY_ID)),
-    )
-    .await;
-    assert_eq!(unknown.status, 404);
-
-    // The right pairing with somebody else's browser key is the same answer: the caller cannot
-    // show it owns a registration here.
-    let wrong_key = send(
-        harness.port(),
-        "POST",
-        "/v1/pairings/complete",
-        &json_headers(DEPLOYMENT_A, None),
-        Some(&complete_body(PAIRING_ID, "brw_8Tdjvus_SJ8G80rLWleiEA")),
-    )
-    .await;
-    assert_eq!(wrong_key.status, 404);
-}
-
-#[tokio::test]
-async fn an_approval_read_back_from_storage_opens_a_session() {
-    // The end of the pairing flow, through the durable path: nothing is injected into the registry
-    // here. The rows `auth::pairing` writes are loaded and installed, and the browser those rows
-    // describe opens a session — which is what makes a restart keep a paired browser paired.
-    let harness = boot(&[], ready());
-    let dir = tempfile::tempdir().expect("temp dir");
-    let storage =
-        Storage::open_in(dir.path(), &InMemorySecretStore::new()).expect("open the store");
-
-    let at = "2026-09-12T00:00:00.000Z";
-    enrollment::ensure_deployment(storage.conn(), DEPLOYMENT_A, at).expect("register the server");
-    enrollment::record(
-        storage.conn(),
-        &Enrollment {
-            deployment_id: DEPLOYMENT_A.to_string(),
-            device_id: DEVICE_ID.to_string(),
-            account_user_id: "u_alice".to_string(),
-            org_ids: vec!["org_a".to_string()],
-            browser_key_id: BROWSER_KEY_ID.to_string(),
-            browser_public_jwk: public_to_jwk(&p256::PublicKey::from(
-                harness.browser.identity.verifying_key(),
-            )),
-            pairing_id: PAIRING_ID.to_string(),
-            at: at.to_string(),
-        },
-    )
-    .expect("record the approval");
-
-    harness.browsers.replace_all(
-        enrollment::load_approved_browsers(storage.conn()).expect("load the approvals"),
-    );
-
-    let (session_id, _keys) = open_session(&harness, DEPLOYMENT_A).await;
-    assert!(session_id.starts_with("ses_"));
-}
-
 #[tokio::test]
 async fn without_the_protected_store_only_health_answers() {
     let harness = boot(&[DEPLOYMENT_A], Arc::new(InMemoryHost::unavailable()));
@@ -1162,7 +968,6 @@ async fn without_the_protected_store_only_health_answers() {
     for (method, path) in [
         ("POST", "/v1/connections/challenge"),
         ("POST", "/v1/connections/open"),
-        ("POST", "/v1/pairings/complete"),
     ] {
         let reply = send(
             harness.port(),

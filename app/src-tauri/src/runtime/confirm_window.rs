@@ -1,8 +1,7 @@
 //! The confirmation window: the app's own screen for the questions it must ask on this computer.
 //!
 //! These used to be `tauri-plugin-dialog` message boxes. An OS alert cannot lay anything out — the
-//! six-digit code the user is asked to compare sat in a paragraph of grey text, the same size as
-//! the sentence around it, which is the one thing on screen that has to be unmissable.
+//! thing being approved sat in a paragraph of grey text, the same size as the sentence around it.
 //!
 //! So the question is handed to a real window running the same Vue app (and therefore the same
 //! design tokens) as the settings screen, and the answer comes back through here. The OS dialog
@@ -29,13 +28,13 @@ use super::native::{NativeConfirm, NativeDecision};
 /// The window's label. One at a time, so one label.
 pub const LABEL: &str = "confirm";
 
-/// How long the window may stay unanswered. Longer than anyone needs to compare six digits, short
-/// enough that a forgotten window does not hold a pairing thread for the life of the app. A
+/// How long the window may stay unanswered. Longer than anyone needs to read the question, short
+/// enough that a forgotten window does not hold the asking thread for the life of the app. A
 /// timeout is a refusal, not an approval.
 const ANSWER_TIMEOUT: Duration = Duration::from_secs(600);
 
 /// What the window renders. Mirrors [`NativeConfirm`] plus the pieces the screen lays out on their
-/// own — the code above all, which is the whole reason this is not an alert.
+/// own.
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ConfirmView {
@@ -45,14 +44,6 @@ pub struct ConfirmView {
     pub deployment_id: String,
     pub summary: String,
     pub detail: String,
-    /// The six-digit comparison code, lifted out of `detail` so the window can give it its own
-    /// line. `None` for questions that have no code (a new server address, a revocation).
-    pub code: Option<String>,
-    /// Whether this is the pairing question, which is the one with a code to compare.
-    pub is_pairing: bool,
-    /// An app window's first registration for a `(server, account)` (IST-86-4): the question is the
-    /// summary, and the buttons read 연결 / 취소.
-    pub is_window_enrollment: bool,
     /// A page asks to approve tools in a conversation (S-01): the summary is the question.
     pub is_elevation: bool,
 }
@@ -61,28 +52,8 @@ struct Pending {
     /// Which question this is. The window is reused across questions, so a close event has to name
     /// the one it belonged to — see [`deny_if_current`] (RLY-5-80).
     id: u64,
-    /// The server the question is about, so a newer pairing can replace an older one for the same
-    /// one. See [`supersedes`].
-    deployment_id: String,
-    /// Whether this is a pairing question. Two of those for one server cannot both be live.
-    is_pairing: bool,
     view: ConfirmView,
     answer: Sender<NativeDecision>,
-}
-
-/// Whether a new question replaces the one on screen (RLY-5-80).
-///
-/// **Only a pairing replacing a pairing for the same server.** A pairing ticket is one-use and
-/// five minutes long, so when a second one arrives for the same server the first is already dead:
-/// the browser that opened it has moved on (a reload, a second press of 이 컴퓨터 연결) and is
-/// waiting on the new ticket. Leaving the stale question up held the single window, so the live
-/// question fell back to the OS dialog — the user saw "새 디자인" once, then "구 디자인" on the
-/// retry, and approving either one did not finish the pairing the browser was waiting for.
-///
-/// Every other question stands: a runner command line, a new server address and a trigger approval
-/// are each about something the user started and none of them is invalidated by the next one.
-fn supersedes(new_is_pairing: bool, new_deployment: &str, current: &Pending) -> bool {
-    new_is_pairing && current.is_pairing && current.deployment_id == new_deployment
 }
 
 /// Numbers the questions. Only ever compared, never shown.
@@ -141,11 +112,10 @@ pub fn answer(id: u64, decision: NativeDecision) {
 
 /// Denies **one particular** question, and only if it is still the one pending (RLY-5-80).
 ///
-/// The close handler's path. The window is a singleton that outlives one question: when a pairing
+/// The close handler's path. The window is a singleton that outlives one question: when a question
 /// is answered, `ask` closes the window, the close event fires — and by then a second question can
 /// already have taken the slot. Answering “whatever is pending” there refused the next person's
-/// question on their behalf, which is how one of two concurrent pairings came back
-/// `사용자가 연결을 거부했습니다` without anybody pressing 거부.
+/// question on their behalf without anybody pressing 거부.
 fn deny_if_current(id: u64) {
     answer(id, NativeDecision::Denied);
 }
@@ -188,14 +158,6 @@ pub fn ask(app: &AppHandle, req: &NativeConfirm) -> Option<NativeDecision> {
         loop {
             match slot.as_ref() {
                 None => break,
-                // A newer pairing for the same server replaces the stale one rather than queueing
-                // behind it (RLY-5-80): the ticket behind the old question is already dead.
-                Some(current) if supersedes(view.is_pairing, &req.deployment_id, current) => {
-                    if let Some(stale) = slot.take() {
-                        let _ = stale.answer.send(NativeDecision::Denied);
-                    }
-                    break;
-                }
                 // Somebody is being asked something else. Wait for the window instead of opening a
                 // different-looking box beside it (RLY-5-83).
                 Some(_) => {
@@ -211,8 +173,6 @@ pub fn ask(app: &AppHandle, req: &NativeConfirm) -> Option<NativeDecision> {
         }
         *slot = Some(Pending {
             id,
-            deployment_id: req.deployment_id.clone(),
-            is_pairing: view.is_pairing,
             view,
             answer: tx,
         });
@@ -275,8 +235,8 @@ fn build(app: &AppHandle, id: u64) -> tauri::Result<()> {
     let window = WebviewWindowBuilder::new(app, LABEL, WebviewUrl::App("index.html#confirm".into()))
         .title(concat!(env!("BRAND_PRODUCT_NAME"), " — 확인 필요"))
         // A starting size only: the page measures its own content and resizes (`fitToContent` in
-        // `Confirm.vue`), because "새 주소를 허용할까요?" is two sentences while the pairing question
-        // is a code card plus six rows. One fixed size has to guess the tallest, and then the short
+        // `Confirm.vue`), because a runner command line is two sentences while an elevation question
+        // is a summary plus four rows. One fixed size has to guess the tallest, and then the short
         // question opens two thirds empty. The width is fixed on both sides — see `WIDTH` there.
         .inner_size(480.0, 420.0)
         .min_inner_size(400.0, 240.0)
@@ -285,7 +245,7 @@ fn build(app: &AppHandle, id: u64) -> tauri::Result<()> {
         .always_on_top(true)
         .center()
         .build()?;
-    // Closing the window is an answer: `Denied`. Without this the pairing thread would sit on the
+    // Closing the window is an answer: `Denied`. Without this the asking thread would sit on the
     // channel until the timeout with nothing on screen to explain why.
     //
     // For **this** question only (RLY-5-80). `ask` closes the window once it has its answer, and
@@ -298,27 +258,14 @@ fn build(app: &AppHandle, id: u64) -> tauri::Result<()> {
     Ok(())
 }
 
-/// Pulls the comparison code out of the question so the window can show it by itself.
-///
-/// The code lives in `detail` as `확인 코드\t123456`, put there by `auth::confirm`. Parsed rather
-/// than passed separately because `NativeConfirm` is what every caller builds and the OS-dialog
-/// fallback has to keep rendering the same text.
+/// What the window draws for `req`.
 fn view_of(id: u64, req: &NativeConfirm) -> ConfirmView {
-    let code = req
-        .detail
-        .lines()
-        .find_map(|line| line.strip_prefix("확인 코드"))
-        .map(|rest| rest.trim().to_string())
-        .filter(|code| !code.is_empty());
     ConfirmView {
         id,
         deployment_id: req.deployment_id.clone(),
         summary: req.summary.clone(),
         detail: req.detail.clone(),
-        is_pairing: code.is_some(),
-        is_window_enrollment: req.kind == crate::runtime::NativeConfirmKind::WindowEnrollment,
         is_elevation: matches!(req.kind, crate::runtime::NativeConfirmKind::Elevation { .. }),
-        code,
     }
 }
 
@@ -338,8 +285,6 @@ mod tests {
         let id = next_id();
         *pending().lock().unwrap() = Some(Pending {
             id,
-            deployment_id: deployment.into(),
-            is_pairing: false,
             view: view_of(id, &req(&format!("주소\t{deployment}"))),
             answer: tx,
         });
@@ -348,30 +293,11 @@ mod tests {
 
     fn req(detail: &str) -> NativeConfirm {
         NativeConfirm {
-            kind: NativeConfirmKind::NewServerAddress,
+            kind: NativeConfirmKind::RunnerExecCommand,
             deployment_id: "http://localhost:5173".into(),
             summary: "요약".into(),
             detail: detail.into(),
         }
-    }
-
-    #[test]
-    fn the_code_is_lifted_out_so_the_window_can_show_it_alone() {
-        // Exactly the shape `auth::confirm::browser_pairing` writes.
-        let view = view_of(0, &req("확인 코드\t544854\n서버\thttp://localhost:5173"));
-
-        assert_eq!(view.code.as_deref(), Some("544854"));
-        assert!(view.is_pairing, "a question with a code is the pairing one");
-        // And the full text survives, because the window shows both.
-        assert!(view.detail.contains("서버"));
-    }
-
-    #[test]
-    fn a_question_without_a_code_is_not_treated_as_a_pairing() {
-        let view = view_of(0, &req("주소\thttp://localhost:5173"));
-
-        assert_eq!(view.code, None);
-        assert!(!view.is_pairing);
     }
 
     #[test]
@@ -392,8 +318,6 @@ mod tests {
         let first_id = next_id();
         *pending().lock().unwrap() = Some(Pending {
             id: first_id,
-            deployment_id: "http://a.test".into(),
-            is_pairing: false,
             view: view_of(0, &req("주소\thttp://a.test")),
             answer: first_tx,
         });
@@ -420,36 +344,8 @@ mod tests {
         assert!(pending().lock().unwrap().is_none());
     }
 
-    /// RLY-5-80. A second pairing for the same server is the live one — the ticket behind the first
-    /// is one-use and the browser that opened it has moved on.
-    #[test]
-    fn a_newer_pairing_question_replaces_a_stale_one_but_nothing_else_does() {
-        let pairing = |deployment: &str| Pending {
-            id: next_id(),
-            deployment_id: deployment.into(),
-            is_pairing: true,
-            view: view_of(0, &req("확인 코드\t123456")),
-            answer: std::sync::mpsc::channel().0,
-        };
-
-        assert!(supersedes(true, "http://a.test", &pairing("http://a.test")));
-        // Another server's pairing is another person's question.
-        assert!(!supersedes(true, "http://b.test", &pairing("http://a.test")));
-        // And a runner or a new-address question is not invalidated by a pairing arriving.
-        let other = Pending {
-            id: next_id(),
-            deployment_id: "http://a.test".into(),
-            is_pairing: false,
-            view: view_of(0, &req("주소\thttp://a.test")),
-            answer: std::sync::mpsc::channel().0,
-        };
-        assert!(!supersedes(true, "http://a.test", &other));
-        assert!(!supersedes(false, "http://a.test", &pairing("http://a.test")));
-    }
-
-    /// RLY-5-80. Two pairings at once: the first takes the window, the second falls back to the OS
-    /// dialog — and then closing the first window denied the second question, which reached the log
-    /// as `pairing refused: 사용자가 연결을 거부했습니다` with nobody having pressed 거부.
+    /// RLY-5-80. Two questions at once: closing the first window denied the second question, with
+    /// nobody having pressed 거부.
     #[test]
     fn closing_one_window_does_not_answer_the_next_question() {
         let _serial = serial();
@@ -457,8 +353,6 @@ mod tests {
         let first_id = next_id();
         *pending().lock().unwrap() = Some(Pending {
             id: first_id,
-            deployment_id: "http://a.test".into(),
-            is_pairing: false,
             view: view_of(0, &req("주소\thttp://a.test")),
             answer: first_tx,
         });
@@ -472,8 +366,6 @@ mod tests {
         let second_id = next_id();
         *pending().lock().unwrap() = Some(Pending {
             id: second_id,
-            deployment_id: "http://b.test".into(),
-            is_pairing: false,
             view: view_of(0, &req("주소\thttp://b.test")),
             answer: second_tx,
         });

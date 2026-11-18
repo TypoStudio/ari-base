@@ -8,12 +8,9 @@
 import { computed, nextTick, onMounted, onUnmounted, ref, watch } from 'vue'
 import {
   asIpcError,
-  deploymentsAdd,
-  deploymentsLogout,
   deploymentsPause,
   deploymentsRemove,
   deploymentsSetLabel,
-  deploymentsSetAutoConnect,
   settingsCapabilities,
   settingsCheckUpdates,
   settingsGet,
@@ -29,7 +26,6 @@ import {
   FEATURE_LABEL,
   SUPPORT_LABEL,
   type Capabilities,
-  type AccountView,
   type DeploymentView,
   type Feature,
   type IpcError,
@@ -144,57 +140,7 @@ const loadError = ref<IpcError | null>(null)
 const deviceName = ref('')
 const deviceSaved = ref(false)
 
-const newUrl = ref('')
-const newLabel = ref('')
-const addError = ref<IpcError | null>(null)
-const adding = ref(false)
-
 const rowError = ref<IpcError | null>(null)
-
-// ---------- disconnecting from a server (RLY-4-10) ----------
-//
-// There is no sign-in here any more. Connecting is done from the browser — "이 컴퓨터 연결" opens a
-// `sitk://pair` link, this app asks for the confirmation in a native window, and the approval
-// hands back the credential. What was here before was a second, separate device-code login the app
-// needed *in order to be allowed to pair*, which was circular; see `auth::disconnect` in the Rust
-// side for the argument.
-//
-// So the only thing this screen does with a connection is end it.
-
-/** Set after a disconnection the server would not confirm — the user has to finish it there. */
-const revokeNotice = ref('')
-const rowNotice = ref<IpcError | null>(null)
-
-async function disconnect(row: DeploymentView, account: AccountView) {
-  rowNotice.value = null
-  revokeNotice.value = ''
-  // RLY-5-4 / RLY-4-10: this ends the whole registration, not just a stored password — the running
-  // work stops, the browser connections close, and the browser approvals go with the device
-  // (design §8). Said in full, because re-connecting means answering the native window again.
-  const confirmed = await askConfirm(
-    '계정 연결을 해제할까요?',
-    `${row.label} 에서 ${account.label} 계정의 연결을 해제합니다.\n` +
-      '이 계정의 실행 중 작업·작업 대기열이 중단되고 이 계정으로 승인한 브라우저 연결이 끊어집니다.\n' +
-      '이 계정의 기기 등록과 브라우저 연결 승인도 함께 해제되므로, 다시 쓰려면 브라우저에서 ' +
-      '“이 컴퓨터 연결”을 한 번 더 해야 합니다.\n' +
-      '같은 서버의 다른 계정 연결과 프로젝트 폴더 설정·러너 설정은 그대로 남습니다.',
-    '연결 해제',
-  )
-  if (!confirmed) return
-  try {
-    const out = await deploymentsLogout(row.deploymentId, account.userId)
-    if (!out.revoked) {
-      revokeNotice.value =
-        // Names the screen (RLY-5-93). “해당 서버의 연결 화면” was true and unusable: there is no
-        // screen by that name, and the user is left looking for one.
-        '이 컴퓨터의 자격 증명과 등록은 지웠습니다. 서버에 남은 기기 등록은 브라우저에서 지우세요 — ' +
-        '에이전트 설정 → 연결된 컴퓨터 에서 그 컴퓨터의 “연결 해제”입니다.'
-    }
-    await load()
-  } catch (e) {
-    rowNotice.value = asIpcError(e)
-  }
-}
 
 // Refresh is a 5 s poll. The poll skips ticks while the window is hidden, so a backgrounded
 // settings window is not asking every five seconds.
@@ -552,21 +498,6 @@ async function saveDeviceName() {
   }
 }
 
-async function addDeployment() {
-  addError.value = null
-  adding.value = true
-  try {
-    await deploymentsAdd(newUrl.value, newLabel.value)
-    newUrl.value = ''
-    newLabel.value = ''
-    await load()
-  } catch (e) {
-    addError.value = asIpcError(e)
-  } finally {
-    adding.value = false
-  }
-}
-
 async function removeDeployment(row: DeploymentView) {
   // The one destructive action on this screen, and it takes that server's conversations, job logs
   // and credentials with it (D8), so it asks first.
@@ -610,12 +541,12 @@ async function togglePause(row: DeploymentView, event: Event) {
   }
 }
 
-// ---------- the three per-server switches and their hints ----------
+// ---------- the per-server switch and its hint ----------
 //
-// Each switch shows only its name; what it does is behind a "?" beside it, shown on hover, on
-// keyboard focus, and pinned by a click. The handlers are the same three as before.
+// The switch shows only its name; what it does is behind a "?" beside it, shown on hover, on
+// keyboard focus, and pinned by a click.
 
-type ServerOption = 'pause' | 'auto'
+type ServerOption = 'pause'
 
 const SERVER_OPTIONS: readonly { key: ServerOption; name: string; hint: string }[] = [
   {
@@ -623,23 +554,14 @@ const SERVER_OPTIONS: readonly { key: ServerOption; name: string; hint: string }
     name: '일시 중지',
     hint: '새 요청만 막고 실행 중인 작업은 계속합니다. 모두 멈추려면 메뉴바의 ‘전체 작업 중단’을 쓰십시오.',
   },
-  {
-    key: 'auto',
-    name: '앱 창 자동 연결',
-    hint:
-      '이 앱의 서버 창에 로그인한 계정으로 이 컴퓨터를 페어링 없이 연결합니다. 연결을 해제하거나 ' +
-      '서버가 이 컴퓨터를 회수하면 저절로 꺼지므로, 다시 쓰려면 여기서 켜십시오.',
-  },
 ]
 
-function optionChecked(row: DeploymentView, key: ServerOption): boolean {
-  if (key === 'pause') return row.status === 'paused'
-  return row.autoConnect
+function optionChecked(row: DeploymentView, _key: ServerOption): boolean {
+  return row.status === 'paused'
 }
 
-function toggleOption(row: DeploymentView, key: ServerOption, event: Event) {
-  if (key === 'pause') void togglePause(row, event)
-  else void toggleAutoConnect(row, event)
+function toggleOption(row: DeploymentView, _key: ServerOption, event: Event) {
+  void togglePause(row, event)
 }
 
 function hintId(row: DeploymentView, key: ServerOption): string {
@@ -754,18 +676,6 @@ function statusTone(row: DeploymentView): 'ok' | 'warn' | 'bad' | 'idle' {
   }
 }
 
-async function toggleAutoConnect(row: DeploymentView, event: Event) {
-  const enabled = (event.target as HTMLInputElement).checked
-  rowError.value = null
-  try {
-    await deploymentsSetAutoConnect(row.deploymentId, enabled)
-    await load()
-  } catch (e) {
-    rowError.value = asIpcError(e)
-    await load()
-  }
-}
-
 </script>
 
 <template>
@@ -872,13 +782,11 @@ async function toggleAutoConnect(row: DeploymentView, event: Event) {
     <section v-show="section === 'servers'">
       <h2 class="card-title"><svg class="ico" viewBox="0 0 24 24" aria-hidden="true" v-html="SECTION_ICONS.servers"></svg>서버 목록</h2>
       <p class="note srv-lead">
-        연결은 <strong>브라우저에서</strong> 시작합니다. 서버 화면의 “이 컴퓨터 연결”을 누르고, 이 앱에
-        뜨는 확인 창에서 두 화면의 코드가 같은지 확인하면 됩니다. 계정을 여럿 연결할 수 있고, 계정마다
-        따로 해제합니다.
+        이 앱의 창과 단독버전 서버가 여기에 나옵니다. 따로 등록하거나 연결할 것은 없습니다.
       </p>
 
       <p v-if="deployments.length === 0" class="srv-empty">
-        등록된 서버가 없습니다. 아래 <strong>서버 추가</strong>에 주소를 입력하십시오.
+        등록된 서버가 없습니다.
       </p>
       <ul v-else class="srv-list">
         <li v-for="row in deployments" :key="row.deploymentId" class="srv">
@@ -928,22 +836,6 @@ async function toggleAutoConnect(row: DeploymentView, event: Event) {
             </button>
           </div>
 
-          <div class="srv-block">
-            <span class="srv-block-title">연결된 계정</span>
-            <p v-if="row.accounts.length === 0" class="srv-none">
-              없음 — 서버 화면의 “이 컴퓨터 연결”로 연결합니다.
-            </p>
-            <ul v-else class="srv-accounts">
-              <li v-for="account in row.accounts" :key="account.userId">
-                <span class="srv-account">
-                  <span class="srv-account-name">{{ account.label || account.userId }}</span>
-                  <span v-if="account.email && account.email !== account.label" class="srv-account-mail">{{ account.email }}</span>
-                </span>
-                <button type="button" class="srv-small" @click="disconnect(row, account)">연결 해제</button>
-              </li>
-            </ul>
-          </div>
-
           <div class="srv-block srv-options">
             <span class="srv-block-title">설정</span>
             <div class="srv-opts">
@@ -979,51 +871,6 @@ async function toggleAutoConnect(row: DeploymentView, event: Event) {
       </ul>
 
       <p v-if="rowError" class="banner danger srv-banner">{{ rowError.message }}</p>
-      <p v-if="rowNotice" class="banner danger srv-banner">{{ rowNotice.message }}</p>
-      <p v-if="revokeNotice" class="banner danger srv-banner">{{ revokeNotice }}</p>
-
-      <form class="srv-add" @submit.prevent="addDeployment">
-        <h3>서버 추가</h3>
-        <div class="srv-add-row">
-          <label class="srv-add-field srv-add-url">
-            <span>서버 주소</span>
-            <input v-model="newUrl" type="text" inputmode="url" spellcheck="false" placeholder="https://issue.example.com" />
-          </label>
-          <label class="srv-add-field srv-add-label">
-            <span>라벨 <em class="dim">(선택)</em></span>
-            <input v-model="newLabel" type="text" placeholder="예: 회사 서버" />
-          </label>
-          <button type="submit" :disabled="adding">{{ adding ? '확인 중…' : '서버 추가' }}</button>
-        </div>
-        <p v-if="addError" class="banner danger srv-banner">
-          <template v-if="addError.code === 'ORIGIN_MISMATCH'">
-            입력한 주소 {{ addError.typed }} 와 서버가 선언한 주소 {{ addError.declared }} 가 다릅니다.
-            서버가 알려준 주소로 다시 시도하세요.
-          </template>
-          <template v-else>{{ addError.message }}</template>
-        </p>
-        <p class="srv-hint">서버가 알려 주는 정식 주소로 저장됩니다.</p>
-      </form>
-
-      <details class="srv-more">
-        <summary>자세히</summary>
-        <p class="note">
-          앱은 비밀번호를 보지 않고, 승인할 때 서버가 발급한 <strong>이슈 읽기·쓰기·댓글 쓰기</strong> 권한만
-          가진 자격 증명을 받아 둡니다. 에이전트에게 주는 MCP 자격 증명도 이것이며, 그보다 넓은 권한은 어느
-          경로로도 넘기지 않습니다. 연결을 해제하면 그 자격 증명은 서버에서도 폐기됩니다.
-        </p>
-        <p class="note">
-          일시 중지 중에도 권한 임대는 계속 갱신되므로, 일시 중지를 풀면 재인증 없이 바로 이어집니다.
-        </p>
-        <p class="note">
-          서버 주소는 서버가 알려 주는 주소(<code>relay.deploymentOrigin</code>)로 확정됩니다. 삭제한 서버를
-          다시 추가하면 앱 창 자동 연결도 다시 켜집니다.
-        </p>
-        <p class="note">
-          여기의 계정은 서버 계정입니다. 러너(에이전트) 자체의 로그인은 러너가 요구할 때 해당 대화 화면에서
-          이 컴퓨터의 앱이 처리합니다.
-        </p>
-      </details>
     </section>
 
     <!-- The 단독버전 page itself, without its back link and title (IST-86-5). Mounted while the entry
@@ -1065,7 +912,6 @@ async function toggleAutoConnect(row: DeploymentView, event: Event) {
             <th>전송 대기</th>
             <th>결과 대기</th>
             <th>재연결</th>
-            <th>임대 갱신</th>
           </tr>
         </thead>
         <tbody>
@@ -1076,7 +922,6 @@ async function toggleAutoConnect(row: DeploymentView, event: Event) {
             <td>{{ metricsOf(row)?.outboxPendingItems ?? 0 }}건 · {{ metricsOf(row)?.outboxPendingBytes ?? 0 }}B</td>
             <td>{{ metricsOf(row)?.acksPending ?? 0 }}건</td>
             <td>{{ reconnectLabel(row) }}</td>
-            <td>{{ metricsOf(row)?.leaseRenewOk ?? 0 }} / 실패 {{ metricsOf(row)?.leaseRenewFail ?? 0 }}</td>
           </tr>
         </tbody>
       </table>

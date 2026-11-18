@@ -158,34 +158,26 @@ pub struct ApprovedBrowser {
 /// The approvals the transport checks `/v1/connections/open` against, and the list of deployment
 /// origins the guard will answer a pre-session request from.
 ///
-/// In memory, but no longer *only* in memory: RLY-2-4 made the `approved_browsers` table the
-/// durable copy and this a cache of it. `auth::enrollment::load_approved_browsers` builds the list
-/// and [`replace_all`](ApprovedBrowsers::replace_all) installs it — at startup and after every
-/// approval, so "just paired" and "restarted" produce the same registry. `with_entries` stays for
-/// tests, which have no database to build one from.
-///
-/// The app's own windows add a second kind of approval (IST-86-4): one per server window, for the
-/// key the document committed in it made, held in memory only and kept apart from `entries` so that
-/// rebuilding the table copy ([`replace_all`](ApprovedBrowsers::replace_all)) can never drop or
-/// resurrect one. Every lookup reads both.
+/// Window approvals only (IST-86-4, P2): one per app window, for the key the document committed in
+/// it made, held in memory only. The pairing-era half (approvals read back from the
+/// `approved_browsers` table) went with pairing.
 #[derive(Default)]
 pub struct ApprovedBrowsers {
-    entries: Mutex<Vec<ApprovedBrowser>>,
     windows: Mutex<HashMap<String, WindowApproval>>,
 }
 
 /// Why [`ApprovedBrowsers::approve_window`] would not install an approval.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum WindowApprovalRefused {
-    /// Another browser or window of that server already holds this key id.
+    /// Another window of that server already holds this key id.
     KeyInUse,
     /// The window holds the approval of a later document.
     Superseded,
 }
 
 /// An app window's approval (IST-86-4): the public key one committed document made, bound to the
-/// window label and to the document's epoch (`shell::window_login`). Never written to the
-/// `approved_browsers` table and never a record key recipient.
+/// window label and to the document's epoch (`shell::window_login`). Never written to storage and
+/// never a record key recipient.
 #[derive(Debug, Clone)]
 pub struct WindowApproval {
     pub label: String,
@@ -198,105 +190,35 @@ impl ApprovedBrowsers {
         ApprovedBrowsers::default()
     }
 
-    /// Builds a registry from a list, for construction-time injection.
-    pub fn with_entries(entries: Vec<ApprovedBrowser>) -> ApprovedBrowsers {
-        ApprovedBrowsers {
-            entries: Mutex::new(entries),
-            windows: Mutex::default(),
-        }
-    }
-
-    /// Installs the approvals read back from storage, dropping whatever was held before.
-    ///
-    /// Wholesale rather than merged: the table is the truth, so an entry that is no longer in it
-    /// — revoked, or belonging to a server that was removed — has to disappear here too. The guard
-    /// re-reads this registry on every request, which is what makes a revocation take effect on
-    /// the next one (design §7.2).
-    pub fn replace_all(&self, entries: Vec<ApprovedBrowser>) {
-        *self.entries.lock().expect("approvals lock") = entries;
-    }
-
-    /// Records an approval, replacing any earlier one for the same `(deployment, browser key)`.
-    pub fn approve(&self, entry: ApprovedBrowser) {
-        let mut entries = self.entries.lock().expect("approvals lock");
-        entries.retain(|e| {
-            e.deployment_id != entry.deployment_id || e.browser_key_id != entry.browser_key_id
-        });
-        entries.push(entry);
-    }
-
-    /// Drops an approval. Design §7.2: "브라우저·기기 연결 해제 시 해당 키의 새 연결과 명령을
-    /// 거부한다".
-    pub fn revoke(&self, deployment_id: &str, browser_key_id: &str) {
-        let mut entries = self.entries.lock().expect("approvals lock");
-        entries.retain(|e| e.deployment_id != deployment_id || e.browser_key_id != browser_key_id);
-    }
-
     pub fn find(&self, deployment_id: &str, browser_key_id: &str) -> Option<ApprovedBrowser> {
-        let stored = self
-            .entries
+        self.windows
             .lock()
-            .expect("approvals lock")
-            .iter()
-            .find(|e| e.deployment_id == deployment_id && e.browser_key_id == browser_key_id)
-            .cloned();
-        stored.or_else(|| {
-            self.windows
-                .lock()
-                .expect("window approvals lock")
-                .values()
-                .find(|w| {
-                    w.entry.deployment_id == deployment_id && w.entry.browser_key_id == browser_key_id
-                })
-                .map(|w| w.entry.clone())
-        })
-    }
-
-    /// The approval a pairing produced, for `POST /v1/pairings/complete`.
-    ///
-    /// Keyed by the pairing as well as the browser key, because the question the browser is asking
-    /// is "did *my* registration reach this app?" — an answer keyed by the browser key alone would
-    /// also be produced for a different, older pairing of the same key.
-    pub fn find_by_pairing(&self, pairing_id: &str, browser_key_id: &str) -> Option<ApprovedBrowser> {
-        self.entries
-            .lock()
-            .expect("approvals lock")
-            .iter()
-            .find(|e| e.pairing_id == pairing_id && e.browser_key_id == browser_key_id)
-            .cloned()
+            .expect("window approvals lock")
+            .values()
+            .find(|w| {
+                w.entry.deployment_id == deployment_id && w.entry.browser_key_id == browser_key_id
+            })
+            .map(|w| w.entry.clone())
     }
 
     /// Whether any browser is approved for this deployment. The guard's pre-session allow-list:
-    /// an origin nobody has paired with never reaches a handler.
+    /// an origin no window has attached for never reaches a handler.
     pub fn knows_deployment(&self, deployment_id: &str) -> bool {
-        self.entries
+        self.windows
             .lock()
-            .expect("approvals lock")
-            .iter()
-            .any(|e| e.deployment_id == deployment_id)
-            || self
-                .windows
-                .lock()
-                .expect("window approvals lock")
-                .values()
-                .any(|w| w.entry.deployment_id == deployment_id)
+            .expect("window approvals lock")
+            .values()
+            .any(|w| w.entry.deployment_id == deployment_id)
     }
 
     pub fn deployments(&self) -> Vec<String> {
         let mut out: Vec<String> = self
-            .entries
+            .windows
             .lock()
-            .expect("approvals lock")
-            .iter()
-            .map(|e| e.deployment_id.clone())
+            .expect("window approvals lock")
+            .values()
+            .map(|w| w.entry.deployment_id.clone())
             .collect();
-        out.extend(
-            self.windows
-                .lock()
-                .expect("window approvals lock")
-                .values()
-                .map(|w| w.entry.deployment_id.clone()),
-        );
         out.sort_unstable();
         out.dedup();
         out
@@ -328,8 +250,7 @@ impl ApprovedBrowsers {
         };
         let taken = windows
             .values()
-            .any(|w| w.label != approval.label && same_key(&w.entry))
-            || self.entries.lock().expect("approvals lock").iter().any(same_key);
+            .any(|w| w.label != approval.label && same_key(&w.entry));
         if taken {
             return Err(WindowApprovalRefused::KeyInUse);
         }
@@ -372,28 +293,6 @@ impl ApprovedBrowsers {
                 dropped.push(w.entry.clone());
             }
             !hit
-        });
-        dropped
-    }
-
-    /// Keeps the window approvals in step with the live registrations: one whose `(server,
-    /// account)` has no live device any more, or a different device than it was approved under, is
-    /// dropped. The page sees `browser-key-revoked` on its next request and attaches again, which
-    /// is how it learns the new `deviceId` — the id is the `senderId` of every sealed answer, so it
-    /// cannot be swapped under a session that already exists.
-    pub fn refresh_windows(&self, live: &[crate::auth::EnrolledDevice]) -> Vec<ApprovedBrowser> {
-        let mut windows = self.windows.lock().expect("window approvals lock");
-        let mut dropped = Vec::new();
-        windows.retain(|_, w| {
-            let current = live.iter().any(|d| {
-                d.deployment_id == w.entry.deployment_id
-                    && d.account_user_id == w.entry.account_user_id
-                    && d.device_id == w.entry.device_id
-            });
-            if !current {
-                dropped.push(w.entry.clone());
-            }
-            current
         });
         dropped
     }
@@ -1175,15 +1074,24 @@ mod tests {
         (registry, verifying)
     }
 
+    /// The browser's key, approved for the app window `main` (the only kind of approval since P2).
     fn approvals(deployment_id: &str, browser: &Browser) -> ApprovedBrowsers {
-        ApprovedBrowsers::with_entries(vec![ApprovedBrowser {
-            deployment_id: deployment_id.into(),
-            browser_key_id: "brw_19CAqY3_VUp3r-nz-R9mxA".into(),
-            identity_public: *browser.identity.verifying_key(),
-            pairing_id: "pair_eBDSuDrJ2V6vMAmsykyHJg".into(),
-            device_id: "dev_5BsJZSPshSbKBs11uZRzuQ".into(),
-            account_user_id: "u_alice".into(),
-        }])
+        let browsers = ApprovedBrowsers::new();
+        browsers
+            .approve_window(WindowApproval {
+                label: "main".into(),
+                epoch: 1,
+                entry: ApprovedBrowser {
+                    deployment_id: deployment_id.into(),
+                    browser_key_id: "brw_19CAqY3_VUp3r-nz-R9mxA".into(),
+                    identity_public: *browser.identity.verifying_key(),
+                    pairing_id: "pair_eBDSuDrJ2V6vMAmsykyHJg".into(),
+                    device_id: "dev_5BsJZSPshSbKBs11uZRzuQ".into(),
+                    account_user_id: "u_alice".into(),
+                },
+            })
+            .expect("approve the window");
+        browsers
     }
 
     fn challenge_request(deployment_id: &str, browser: &Browser) -> ChallengeRequest {
@@ -1611,7 +1519,7 @@ mod tests {
         assert!(!browsers.knows_deployment(DEPLOYMENT_B));
         assert_eq!(browsers.deployments(), vec![DEPLOYMENT_A.to_string()]);
 
-        browsers.revoke(DEPLOYMENT_A, "brw_19CAqY3_VUp3r-nz-R9mxA");
+        assert!(browsers.revoke_window("main").is_some());
         assert!(!browsers.knows_deployment(DEPLOYMENT_A));
     }
 
@@ -1650,7 +1558,6 @@ mod tests {
 #[cfg(test)]
 mod window_approval_tests {
     use super::*;
-    use crate::auth::EnrolledDevice;
 
     const A: &str = "https://a.example.com";
 
@@ -1672,26 +1579,6 @@ mod window_approval_tests {
             epoch: 1,
             entry: entry(key, device, account),
         }
-    }
-
-    fn live(device: &str, account: &str) -> EnrolledDevice {
-        EnrolledDevice {
-            deployment_id: A.into(),
-            device_id: device.into(),
-            org_ids: vec!["org_1".into()],
-            account_user_id: account.into(),
-        }
-    }
-
-    #[test]
-    fn rebuilding_the_table_copy_leaves_window_approvals_alone() {
-        let browsers = ApprovedBrowsers::new();
-        browsers.approve_window(window("main", "brw_w", "dev_1", "alice")).unwrap();
-        browsers.replace_all(vec![entry("brw_paired", "dev_1", "alice")]);
-        assert!(browsers.find(A, "brw_w").is_some());
-        assert!(browsers.find(A, "brw_paired").is_some());
-        browsers.replace_all(Vec::new());
-        assert!(browsers.find(A, "brw_w").is_some(), "replace_all must not drop a window approval");
     }
 
     #[test]
@@ -1716,36 +1603,22 @@ mod window_approval_tests {
         assert_eq!(browsers.window_count(), 1);
     }
 
-    #[test]
-    fn refreshing_drops_windows_whose_registration_moved_or_ended() {
-        let browsers = ApprovedBrowsers::new();
-        browsers.approve_window(window("main", "brw_a", "dev_1", "alice")).unwrap();
-        browsers.approve_window(window("server-1", "brw_b", "dev_2", "bob")).unwrap();
-        browsers.approve_window(window("server-2", "brw_c", "dev_3", "carol")).unwrap();
-        // Alice's device is unchanged, Bob re-paired from a browser (new device), Carol is gone.
-        let dropped = browsers.refresh_windows(&[live("dev_1", "alice"), live("dev_9", "bob")]);
-        let mut keys: Vec<String> = dropped.into_iter().map(|e| e.browser_key_id).collect();
-        keys.sort();
-        assert_eq!(keys, vec!["brw_b".to_string(), "brw_c".to_string()]);
-        assert!(browsers.find(A, "brw_a").is_some());
-        assert_eq!(browsers.window_count(), 1);
-    }
-
-    /// A page picks its own key id. It must not pick a paired browser's or another window's: that
-    /// approval would answer for their key, and ending this window would close their sessions.
+    /// A page picks its own key id. It must not pick another window's: that approval would answer
+    /// for their key, and ending this window would close their sessions.
     #[test]
     fn a_window_cannot_take_a_key_id_someone_else_holds() {
-        let browsers = ApprovedBrowsers::with_entries(vec![entry("brw_paired", "dev_1", "alice")]);
+        let browsers = ApprovedBrowsers::new();
+        browsers.approve_window(window("server-2", "brw_other", "dev_1", "alice")).unwrap();
         browsers.approve_window(window("main", "brw_w", "dev_1", "alice")).unwrap();
 
-        for taken in ["brw_paired", "brw_w"] {
+        for taken in ["brw_other", "brw_w"] {
             assert_eq!(
                 browsers.approve_window(window("server-1", taken, "dev_1", "alice")).map(|_| ()),
                 Err(WindowApprovalRefused::KeyInUse),
                 "{taken}"
             );
         }
-        assert_eq!(browsers.window_count(), 1);
+        assert_eq!(browsers.window_count(), 2);
         // Its own key again is how a window re-attaches.
         assert!(browsers.approve_window(window("main", "brw_w", "dev_1", "alice")).is_ok());
     }

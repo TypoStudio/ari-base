@@ -533,7 +533,6 @@ async fn a_forged_origin_is_refused_on_every_route_and_writes_nothing() {
     let writes = [
         "/v1/connections/challenge".to_string(),
         "/v1/connections/open".to_string(),
-        "/v1/pairings/complete".to_string(),
         format!("/v1/conversations/{CONV_A}/commands"),
         format!("/v1/conversations/{CONV_A}/permissions/perm_aaaaaaaaaaaaaaaaaaaa/respond"),
     ];
@@ -1253,64 +1252,6 @@ async fn another_deployments_conversation_is_invisible_and_out_of_scope() {
     );
 }
 
-/// IST-75: a second account on the same server lives beside the first — its own registration, its
-/// own device, its own org — rather than replacing it. A browser profile acts as one account at a
-/// time, so re-pairing the same browser key as the second account moves that approval to it, and its
-/// sessions then carry the second account's device id. Cross-org separation inside one server is
-/// still the server's to enforce (and the lease's, RLY-2-11); what this pins is that the app never
-/// mixes the two accounts' registrations or orgs.
-#[tokio::test]
-async fn two_accounts_on_one_deployment_keep_their_own_registrations_and_orgs() {
-    use simple_issue_tracker_relay_lib::auth::enrollment::{self, Enrollment};
-
-    let app = App::boot().await;
-    let storage = app.ctx.storage().expect("storage");
-
-    let record = |account: &str, org: &str, device: &str| Enrollment {
-        deployment_id: DEPLOYMENT_A.to_string(),
-        device_id: device.to_string(),
-        account_user_id: account.to_string(),
-        org_ids: vec![org.to_string()],
-        browser_key_id: BROWSER_KEY_A.to_string(),
-        browser_public_jwk: app.browser.identity_jwk(),
-        pairing_id: PAIRING_A.to_string(),
-        at: "2026-09-12T00:00:00.000Z".to_string(),
-    };
-    enrollment::record(storage.conn(), &record("u_alice", ORG_A, DEVICE_A)).expect("first account");
-    enrollment::record(storage.conn(), &record("u_bob", ORG_B, "dev_bob")).expect("second account");
-
-    let rows: Vec<(String, String, String)> = storage
-        .conn()
-        .prepare(
-            "SELECT account_user_id, org_ids_json, device_id FROM enrollments
-              WHERE deployment_id = ?1 ORDER BY account_user_id",
-        )
-        .expect("prepare")
-        .query_map(rusqlite::params![DEPLOYMENT_A], |row| {
-            Ok((row.get(0)?, row.get(1)?, row.get(2)?))
-        })
-        .expect("query")
-        .collect::<Result<_, _>>()
-        .expect("rows");
-    assert_eq!(rows.len(), 2, "one row per (server, account)");
-    assert_eq!(rows[0].0, "u_alice");
-    assert!(rows[0].1.contains(ORG_A) && !rows[0].1.contains(ORG_B));
-    assert_eq!(rows[0].2, DEVICE_A);
-    assert_eq!(rows[1].0, "u_bob");
-    assert!(rows[1].1.contains(ORG_B) && !rows[1].1.contains(ORG_A));
-    assert_eq!(rows[1].2, "dev_bob");
-
-    // The one browser profile now acts as the account it last paired as.
-    let approvals: Vec<_> = enrollment::load_approved_browsers(storage.conn())
-        .expect("approvals")
-        .into_iter()
-        .filter(|b| b.deployment_id == DEPLOYMENT_A)
-        .collect();
-    assert_eq!(approvals.len(), 1);
-    assert_eq!(approvals[0].account_user_id, "u_bob");
-    assert_eq!(approvals[0].device_id, "dev_bob");
-}
-
 // ---------------------------------------------------------------------------
 // 7. 앱 재시작 후 재전송
 // ---------------------------------------------------------------------------
@@ -1659,7 +1600,6 @@ async fn a_connection_without_key_material_is_refused_and_no_plaintext_route_exi
         ("/v1/health", false),
         ("/v1/connections/challenge", false),
         ("/v1/connections/open", false),
-        ("/v1/pairings/complete", false),
         ("/v1/capabilities", true),
         ("/v1/conversations", true),
         ("/v1/conversations/conv_1", true),
@@ -1677,6 +1617,8 @@ async fn a_connection_without_key_material_is_refused_and_no_plaintext_route_exi
         "/v1/conversations/conv_1/prompt",
         "/v1/connections/open/plain",
         "/v1/debug",
+        // P2: pairing completion went with pairing.
+        "/v1/pairings/complete",
     ] {
         assert!(
             resolve_route(path).is_none(),
@@ -1727,7 +1669,6 @@ async fn a_get_changes_nothing_even_with_a_body() {
     for path in [
         "/v1/connections/challenge".to_string(),
         "/v1/connections/open".to_string(),
-        "/v1/pairings/complete".to_string(),
         format!("/v1/conversations/{CONV_A}/commands"),
         format!("/v1/conversations/{CONV_A}/permissions/perm_aaaaaaaaaaaaaaaaaaaa/respond"),
     ] {

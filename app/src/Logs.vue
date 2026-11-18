@@ -19,7 +19,7 @@
 
     <label class="inline logs-filter">
       <span>찾기</span>
-      <input v-model="filter" type="text" placeholder="예: pairing, 거부, deep link" />
+      <input v-model="filter" type="text" placeholder="예: 거부, deep link" />
       <span v-if="filter" class="dim">{{ shown.length }} / {{ lines.length }}줄</span>
     </label>
 

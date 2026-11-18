@@ -1,36 +1,27 @@
-//! How a connection ends, over a real socket (RLY-5-4).
+//! Pausing and stopping, over a real socket (RLY-5-4).
 //!
 //! The unit tests next to `auth::lifecycle` cover the table of what each operation stops and keeps.
-//! This file is about the two halves that only exist once there is a listener and a browser:
+//! This file is about what only exists once there is a listener and a browser:
 //!
-//!  1. **A pause is visible to the browser and invisible to the agent.** A session-bound request of
+//!  - **A pause is visible to the browser and invisible to the agent.** A session-bound request of
 //!     a paused server is an empty `503`, a new turn comes back `command.rejected{paused}`, and the
 //!     fake session that was running before the pause is *still running* afterwards — design §8's
 //!     "신규 요청을 차단하되 실행 중 작업을 임의로 끊지 않는다". `GET /v1/health` keeps answering,
 //!     which is how a page tells a paused app from an app that is gone.
-//!  2. **A logout of A leaves B working.** A's sessions stop, A's loopback session 401s, A's secrets
-//!     are gone from the store, A's pairing rows are still there — and every one of those is checked
-//!     against B in the same test, because "it stopped everything" and "it stopped the right server"
-//!     are the two outcomes that look identical from one server's side (D8).
+//!  - **전체 작업 중단 stops work and leaves the connections up.**
 //!
 //! The app under test is assembled the way `lib::run` assembles it: one `PausedDeployments` shared
-//! between the transport host and the command core, the coordinator holding the transport for its
-//! session registry. A test that paused the guard and the core separately would pass while shipping
+//! between the transport host and the command core. A test that paused the guard and the core separately would pass while shipping
 //! a pause that only half applies.
 
 mod common;
 
-use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
 use common::{open_sealed, send, FrameSpec, Reply, TestBrowser};
 
-use simple_issue_tracker_relay_lib::auth::lifecycle::{
-    AccountLogout, LeaseControl, Lifecycle, SessionControl,
-};
-use simple_issue_tracker_relay_lib::auth::{self, Enrollment};
+use simple_issue_tracker_relay_lib::auth::lifecycle::{Lifecycle, SessionControl};
 use simple_issue_tracker_relay_lib::crypto::frame::Frame;
-use simple_issue_tracker_relay_lib::crypto::keys::public_to_jwk;
 use simple_issue_tracker_relay_lib::crypto::session::SessionKeys;
 use simple_issue_tracker_relay_lib::runtime::commands::{
     BackendFuture, BackendRequest, CommandBackend, CommandCore, CommandMeta, RegistryScope,
@@ -40,9 +31,8 @@ use simple_issue_tracker_relay_lib::runtime::protocol::{reject, ConversationProm
 use simple_issue_tracker_relay_lib::runtime::context::RuntimeContext;
 use simple_issue_tracker_relay_lib::runtime::test_ctx::InMemoryRuntimeContext;
 use simple_issue_tracker_relay_lib::runtime::turns::{self, ConversationRow};
-use simple_issue_tracker_relay_lib::runtime::{conversations, vault};
+use simple_issue_tracker_relay_lib::runtime::conversations;
 use simple_issue_tracker_relay_lib::state::ConnectionStatus;
-use simple_issue_tracker_relay_lib::storage::secrets::{SecretScope, SecretStore, NAME_LOGIN_TOKEN};
 use simple_issue_tracker_relay_lib::transport::{
     ApprovedBrowsers, InMemoryHost, LocalTransportConfig, LocalTransportHandle, PausedDeployments,
     TransportHost,
@@ -56,7 +46,6 @@ const DEVICE_ID: &str = "dev_5BsJZSPshSbKBs11uZRzuQ";
 const CONVERSATION_A: &str = "conv_aaaaaaaaaaaaaaaaaaaaaa";
 const CONVERSATION_B: &str = "conv_bbbbbbbbbbbbbbbbbbbbbb";
 const CLIENT_REQUEST_ID: &str = "req_8Tdjvus_SJ8G80rLWleiEA";
-const ACCOUNT: &str = "u_alice";
 const LONG_POLL_MS: u64 = 300;
 
 // ---------------------------------------------------------------------------
@@ -85,11 +74,10 @@ impl CommandBackend for FakeBackend {
 }
 
 /// Sessions this app is "running", so that "still running afterwards" is an assertion rather than an
-/// absence of evidence. `stop_deployment` removes them; `interrupt_deployment` leaves them.
+/// absence of evidence. `stop_deployment` removes them.
 #[derive(Default)]
 struct FakeSessions {
     live: Mutex<Vec<(String, String)>>,
-    interrupted: Mutex<Vec<String>>,
 }
 
 impl FakeSessions {
@@ -112,19 +100,6 @@ impl FakeSessions {
 }
 
 impl SessionControl for FakeSessions {
-    fn interrupt_deployment<'a>(
-        &'a self,
-        deployment_id: &'a str,
-    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = usize> + Send + 'a>> {
-        Box::pin(async move {
-            self.interrupted
-                .lock()
-                .unwrap()
-                .push(deployment_id.to_string());
-            self.running(deployment_id).len()
-        })
-    }
-
     fn stop_deployment<'a>(
         &'a self,
         deployment_id: &'a str,
@@ -133,88 +108,6 @@ impl SessionControl for FakeSessions {
             let mine = self.running(deployment_id);
             self.live.lock().unwrap().retain(|(d, _)| d != deployment_id);
             mine
-        })
-    }
-
-    fn session_ids<'a>(
-        &'a self,
-        deployment_id: &'a str,
-    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Vec<String>> + Send + 'a>> {
-        Box::pin(async move { self.running(deployment_id) })
-    }
-
-    fn interrupt_sessions<'a>(
-        &'a self,
-        deployment_id: &'a str,
-        ids: &'a [String],
-    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = usize> + Send + 'a>> {
-        Box::pin(async move {
-            let running = self.running(deployment_id);
-            ids.iter().filter(|id| running.contains(id)).count()
-        })
-    }
-
-    fn stop_sessions<'a>(
-        &'a self,
-        deployment_id: &'a str,
-        ids: &'a [String],
-    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Vec<String>> + Send + 'a>> {
-        Box::pin(async move {
-            let running = self.running(deployment_id);
-            let mine: Vec<String> = ids.iter().filter(|id| running.contains(id)).cloned().collect();
-            self.live
-                .lock()
-                .unwrap()
-                .retain(|(d, s)| !(d == deployment_id && mine.contains(s)));
-            mine
-        })
-    }
-}
-
-#[derive(Default)]
-struct FakeLeases {
-    stopped: Mutex<Vec<String>>,
-}
-
-impl LeaseControl for FakeLeases {
-    fn stop_renewing(&self, deployment_id: &str) {
-        self.stopped.lock().unwrap().push(deployment_id.to_string());
-    }
-
-    fn stop_renewing_account(&self, deployment_id: &str, account_user_id: &str) {
-        self.stopped
-            .lock()
-            .unwrap()
-            .push(format!("{deployment_id}#{account_user_id}"));
-    }
-
-    fn connection_status(&self, _deployment_id: &str) -> Option<ConnectionStatus> {
-        Some(ConnectionStatus::Connected)
-    }
-}
-
-/// The real clearing path minus the network: `login::logout` is what a logout runs, and it is the
-/// thing that has to take the stored credential with it. Here it is replaced by the two writes it
-/// ends in, so the test can assert against `InMemorySecretStore` without a server to revoke at.
-struct StoreClearingLogout {
-    ctx: Arc<dyn RuntimeContext>,
-    calls: AtomicUsize,
-}
-
-impl AccountLogout for StoreClearingLogout {
-    fn logout_account<'a>(
-        &'a self,
-        deployment_id: &'a str,
-        user_id: &'a str,
-    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = bool> + Send + 'a>> {
-        Box::pin(async move {
-            self.calls.fetch_add(1, Ordering::SeqCst);
-            let _ = vault::delete(
-                self.ctx.as_ref(),
-                SecretScope::Deployment(deployment_id),
-                &format!("{NAME_LOGIN_TOKEN}/{user_id}"),
-            );
-            false
         })
     }
 }
@@ -233,7 +126,6 @@ struct App {
     lifecycle: Arc<Lifecycle>,
     pauses: Arc<PausedDeployments>,
     sessions: Arc<FakeSessions>,
-    leases: Arc<FakeLeases>,
     backend: Arc<FakeBackend>,
     browser: TestBrowser,
     statuses: Arc<Mutex<Vec<(String, ConnectionStatus)>>>,
@@ -251,30 +143,7 @@ async fn boot() -> App {
     ctx.register_deployment(B);
 
     let browser = TestBrowser::new();
-    // The pairing rows a logout must **not** touch. Written through the real `enrollment::record`,
-    // so what the test reads back afterwards is what the app would read at the next start.
-    for deployment_id in [A, B] {
-        let storage = ctx.storage().expect("storage");
-        auth::enrollment::record(
-            storage.conn(),
-            &Enrollment {
-                deployment_id: deployment_id.to_string(),
-                device_id: DEVICE_ID.to_string(),
-                account_user_id: ACCOUNT.to_string(),
-                org_ids: vec!["org_a".to_string()],
-                browser_key_id: BROWSER_KEY_ID.to_string(),
-                browser_public_jwk: public_to_jwk(&p256::PublicKey::from(
-                    browser.identity.verifying_key(),
-                )),
-                pairing_id: PAIRING_ID.to_string(),
-                at: "2026-09-12T00:00:00Z".to_string(),
-            },
-        )
-        .expect("record the enrolment");
-    }
-
-    // The page's key, approved for one window per server. Not `main` / `server-1`: those are the
-    // windows `logging_out_ends_the_app_windows_of_that_server_only` attaches on its own.
+    // The page's key, approved for one window per server.
     let browsers = Arc::new(ApprovedBrowsers::new());
     common::approve_windows(
         &browsers,
@@ -290,20 +159,14 @@ async fn boot() -> App {
     ));
 
     let sessions = Arc::new(FakeSessions::default());
-    let leases = Arc::new(FakeLeases::default());
     let statuses = Arc::new(Mutex::new(Vec::new()));
 
     let lifecycle = Lifecycle::new(
         ctx.clone() as Arc<dyn RuntimeContext>,
         Arc::new(PausedDeployments::new()),
         Arc::clone(&sessions) as Arc<dyn SessionControl>,
-        Arc::new(StoreClearingLogout {
-            ctx: ctx.clone() as Arc<dyn RuntimeContext>,
-            calls: AtomicUsize::new(0),
-        }) as Arc<dyn AccountLogout>,
         Arc::new(|| vec![A.to_string(), B.to_string()]),
     );
-    lifecycle.set_leases(Arc::clone(&leases) as Arc<dyn LeaseControl>);
     {
         let recorder = Arc::clone(&statuses);
         lifecycle.set_status_sink(Arc::new(move |id: &str, status| {
@@ -339,10 +202,6 @@ async fn boot() -> App {
     // (RLY-4-1 결함 4). `common::open_session` verifies the challenge signature against it.
     common::install_device_identity(&handle);
     assert!(handle.attach_core(Arc::clone(&core)));
-    lifecycle.set_loopback(
-        Arc::clone(handle.transport())
-            as Arc<dyn simple_issue_tracker_relay_lib::auth::lifecycle::LoopbackSessions>,
-    );
 
     let (session_a, keys_a) =
         common::open_session(handle.port(), &browser, A, BROWSER_KEY_ID, PAIRING_ID).await;
@@ -356,7 +215,6 @@ async fn boot() -> App {
         lifecycle,
         pauses,
         sessions,
-        leases,
         backend,
         browser,
         statuses,
@@ -535,42 +393,6 @@ impl App {
             )
             .await
     }
-
-    fn secret(&self, deployment_id: &str, name: &str) -> Option<String> {
-        self.ctx
-            .secret_store()
-            .get(SecretScope::Deployment(deployment_id), name)
-            .expect("read the secret store")
-    }
-
-    fn pairings(&self) -> Vec<String> {
-        let storage = self.ctx.storage().expect("storage");
-        auth::load_approved_browsers(storage.conn())
-            .expect("read approved browsers")
-            .into_iter()
-            .map(|entry| entry.deployment_id)
-            .collect()
-    }
-
-    /// Files a credential for one server the way a finished login does.
-    async fn sign_in(&self, deployment_id: &str) {
-        vault::put(
-            self.ctx.as_ref(),
-            SecretScope::Deployment(deployment_id),
-            &format!("{NAME_LOGIN_TOKEN}/{ACCOUNT}"),
-            "itk_tok_secret",
-        )
-        .expect("store the login");
-        // The MCP credential a login mints. Its name is the one `Lifecycle` sweeps.
-        self.ctx
-            .secret_store()
-            .put(
-                SecretScope::Deployment(deployment_id),
-                &format!("mcp-token/{ACCOUNT}"),
-                "itk_mcp_secret",
-            )
-            .expect("store the mcp token");
-    }
 }
 
 /// A turn that got through. The core answers `command.completed` when the backend is quick enough to
@@ -647,10 +469,6 @@ async fn a_paused_server_refuses_new_requests_and_lets_running_work_carry_on() {
 
     // 4. The session that was already running is untouched.
     assert_eq!(app.sessions.running(A), vec!["s_running".to_string()]);
-    assert!(
-        app.sessions.interrupted.lock().unwrap().is_empty(),
-        "pausing interrupts nothing (design §8)"
-    );
 
     // 5. The probe keeps answering, so a page can tell a paused app from a missing one.
     let health = app.health(A).await;
@@ -716,7 +534,6 @@ async fn aborting_all_work_stops_sessions_and_leaves_the_connections_up() {
     assert_eq!(app.get(A, "/v1/conversations").await.status, 200);
     assert_ran(&app.prompt(A, CONVERSATION_A, "cmd_aaaaaaaaaaaaaaaaaaaaaa").await);
     assert!(!app.pauses.is_paused(A) && !app.pauses.is_paused(B));
-    assert!(app.leases.stopped.lock().unwrap().is_empty());
     assert!(
         app.statuses.lock().unwrap().is_empty(),
         "no status changed: 전체 작업 중단 is not a disconnection"
@@ -729,266 +546,4 @@ async fn aborting_all_work_stops_sessions_and_leaves_the_connections_up() {
         .filter(|e| e.name == "runtime.error" && e.payload["code"] == "aborted_by_user")
         .collect();
     assert!(!aborted.is_empty(), "somebody has to be told: {events:?}");
-}
-
-// ---------------------------------------------------------------------------
-// 로그아웃
-// ---------------------------------------------------------------------------
-
-/// Disconnecting from A: A's work, connections, credentials **and registration** end; B's
-/// everything does not.
-#[tokio::test]
-async fn logging_out_of_one_server_ends_it_and_leaves_the_other_fully_working() {
-    let app = boot().await;
-    app.sign_in(A).await;
-    app.sign_in(B).await;
-    app.sessions.start(A, "s_a");
-    app.sessions.start(B, "s_b");
-
-    let report = app.lifecycle.logout(A).await;
-
-    // A's work is over, and A's alone.
-    assert_eq!(report.sessions_stopped, 1);
-    assert!(app.sessions.running(A).is_empty());
-    assert_eq!(app.sessions.running(B), vec!["s_b".to_string()]);
-
-    // A's loops are stopped.
-    assert_eq!(app.leases.stopped.lock().unwrap().as_slice(), [A.to_string()]);
-
-    // A's browser session is gone: the next request is a 401 and the page has to re-handshake.
-    let refused = app.get(A, "/v1/conversations").await;
-    assert_eq!(refused.status, 401, "the keys were agreed under a login that ended");
-    assert_eq!(report.loopback_sessions_closed, 1);
-
-    // A's credentials are gone from the store — the login token, its per-account entry, and the MCP
-    // credential minted from it.
-    assert_eq!(report.accounts, vec![ACCOUNT.to_string()]);
-    assert_eq!(app.secret(A, NAME_LOGIN_TOKEN), None);
-    assert_eq!(app.secret(A, &format!("{NAME_LOGIN_TOKEN}/{ACCOUNT}")), None);
-    assert_eq!(app.secret(A, &format!("mcp-token/{ACCOUNT}")), None);
-
-    // RLY-4-10: the pairing goes too, and this is the one row in design §8's table that the ticket
-    // turned over. It used to survive, on the reasoning that a pairing is a fact about this computer
-    // and that browser rather than about whoever was signed in — which was right while the app's
-    // credential was a *separate* device-code login. The credential **is** the pairing now, minted
-    // by `approve` and destroyed by `DELETE /api/agent/devices/:id`, so a sign-out that left the
-    // pairing standing would be leaving the credential standing. The approvals hang off a live
-    // enrolment (`enrollment::load_approved_browsers` joins it), so revoking the registration is
-    // what takes them.
-    assert_eq!(app.pairings().iter().filter(|d| *d == A).count(), 0);
-
-    // The tray says 다시 연결 필요.
-    assert_eq!(
-        app.statuses.lock().unwrap().last().cloned(),
-        Some((A.to_string(), ConnectionStatus::ReauthRequired))
-    );
-
-    // B is untouched in every one of those respects, including its credentials and its session.
-    assert_eq!(
-        app.secret(B, &format!("{NAME_LOGIN_TOKEN}/{ACCOUNT}")).as_deref(),
-        Some("itk_tok_secret")
-    );
-    assert_eq!(
-        app.secret(B, &format!("mcp-token/{ACCOUNT}")).as_deref(),
-        Some("itk_mcp_secret")
-    );
-    assert_eq!(app.pairings().iter().filter(|d| *d == B).count(), 1);
-    assert_eq!(app.get(B, "/v1/conversations").await.status, 200);
-    assert_ran(&app.prompt(B, CONVERSATION_B, "cmd_aaaaaaaaaaaaaaaaaaaaaa").await);
-}
-
-/// IST-75: two accounts paired to one server. Disconnecting one ends that account's connection —
-/// its sessions, loops, credentials and registration — and leaves the other one connected, its
-/// browser still talking, its credentials and registration intact.
-#[tokio::test]
-async fn disconnecting_one_of_two_accounts_leaves_the_other_connected() {
-    let app = boot().await;
-    app.sign_in(A).await; // Alice, the account `boot` registered.
-
-    // Bob pairs the same server from another browser profile: his own device and registration.
-    {
-        let storage = app.ctx.storage().expect("storage");
-        auth::enrollment::record(
-            storage.conn(),
-            &Enrollment {
-                deployment_id: A.to_string(),
-                device_id: "dev_bob".to_string(),
-                account_user_id: "u_bob".to_string(),
-                org_ids: vec!["org_b".to_string()],
-                browser_key_id: "brw_bob".to_string(),
-                browser_public_jwk: public_to_jwk(&p256::PublicKey::from(
-                    TestBrowser::new().identity.verifying_key(),
-                )),
-                pairing_id: "pair_bob".to_string(),
-                at: "2026-09-12T00:00:01Z".to_string(),
-            },
-        )
-        .expect("record Bob's enrolment");
-    }
-    vault::put(
-        app.ctx.as_ref(),
-        SecretScope::Deployment(A),
-        &format!("{NAME_LOGIN_TOKEN}/u_bob"),
-        "itk_bob_secret",
-    )
-    .expect("store Bob's login");
-    app.ctx
-        .secret_store()
-        .put(SecretScope::Deployment(A), "mcp-token/u_bob", "itk_bob_mcp")
-        .expect("store Bob's mcp token");
-
-    // One conversation each, each joined to a running session.
-    for (conversation, session, account) in [
-        (CONVERSATION_A, "s_alice", ACCOUNT),
-        ("conv_bob_bbbbbbbbbbbbbbbbb", "s_bob", "u_bob"),
-    ] {
-        app.conversation(A, conversation);
-        conversations::set_account(app.ctx.as_ref(), A, conversation, account).expect("account");
-        conversations::set_session_id(app.ctx.as_ref(), A, conversation, session).expect("join");
-        app.sessions.start(A, session);
-    }
-
-    let report = app.lifecycle.logout_account(A, "u_bob").await;
-
-    // Bob's work and loops only.
-    assert_eq!(report.accounts, vec!["u_bob".to_string()]);
-    assert_eq!(report.sessions_stopped, 1);
-    assert_eq!(app.sessions.running(A), vec!["s_alice".to_string()]);
-    assert_eq!(app.leases.stopped.lock().unwrap().as_slice(), [format!("{A}#u_bob")]);
-
-    // Bob's credentials are gone; Alice's are where they were.
-    assert_eq!(app.secret(A, &format!("{NAME_LOGIN_TOKEN}/u_bob")), None);
-    assert_eq!(app.secret(A, "mcp-token/u_bob"), None);
-    assert_eq!(
-        app.secret(A, &format!("{NAME_LOGIN_TOKEN}/{ACCOUNT}")).as_deref(),
-        Some("itk_tok_secret")
-    );
-    assert_eq!(
-        app.secret(A, &format!("mcp-token/{ACCOUNT}")).as_deref(),
-        Some("itk_mcp_secret")
-    );
-
-    // Bob's registration is revoked, Alice's and her browser approval stand.
-    let storage = app.ctx.storage().expect("storage");
-    let live: Vec<String> = auth::load_enrollments(storage.conn())
-        .expect("enrolments")
-        .into_iter()
-        .filter(|row| row.deployment_id == A)
-        .map(|row| row.account_user_id)
-        .collect();
-    drop(storage);
-    assert_eq!(live, vec![ACCOUNT.to_string()]);
-    assert_eq!(app.pairings().iter().filter(|d| *d == A).count(), 1);
-
-    // Alice's browser is still connected, and the server is not "다시 인증 필요".
-    assert_eq!(app.get(A, "/v1/conversations").await.status, 200);
-    assert_eq!(
-        app.statuses.lock().unwrap().last().cloned(),
-        Some((A.to_string(), ConnectionStatus::Connected))
-    );
-
-    // Disconnecting the last account is the whole-server logout.
-    let report = app.lifecycle.logout_account(A, ACCOUNT).await;
-    assert_eq!(report.accounts, vec![ACCOUNT.to_string()]);
-    assert_eq!(app.pairings().iter().filter(|d| *d == A).count(), 0);
-    assert_eq!(
-        app.statuses.lock().unwrap().last().cloned(),
-        Some((A.to_string(), ConnectionStatus::ReauthRequired))
-    );
-}
-
-// ---------------------------------------------------------------------------
-// 기기 회수 · 임대 만료
-// ---------------------------------------------------------------------------
-
-/// A revoked device stops A's work at once and ends its connection, and B never notices.
-#[tokio::test]
-async fn a_revoked_device_stops_that_servers_work_immediately() {
-    let app = boot().await;
-    app.sign_in(A).await;
-    app.sessions.start(A, "s_a");
-    app.sessions.start(B, "s_b");
-
-    app.lifecycle.device_revoked(A).await;
-
-    assert!(app.sessions.running(A).is_empty());
-    assert_eq!(app.sessions.running(B), vec!["s_b".to_string()]);
-    assert_eq!(app.leases.stopped.lock().unwrap().as_slice(), [A.to_string()]);
-    assert_eq!(app.secret(A, &format!("{NAME_LOGIN_TOKEN}/{ACCOUNT}")), None);
-    assert_eq!(
-        app.statuses.lock().unwrap().last().cloned(),
-        Some((A.to_string(), ConnectionStatus::ReauthRequired))
-    );
-    assert_eq!(app.get(A, "/v1/conversations").await.status, 401);
-    assert_eq!(app.get(B, "/v1/conversations").await.status, 200);
-}
-
-/// A lease running out interrupts that server's turns — and only that server's. Nothing is stopped,
-/// signed out or paused: the next heartbeat may well restore it.
-#[tokio::test]
-async fn an_expired_lease_interrupts_one_server_only() {
-    let app = boot().await;
-    app.sessions.start(A, "s_a");
-    app.sessions.start(B, "s_b");
-
-    let interrupted = app.lifecycle.lease_expired(A).await;
-    assert_eq!(interrupted, 1);
-    assert_eq!(app.sessions.interrupted.lock().unwrap().as_slice(), [A.to_string()]);
-    // An interrupt ends the turn, not the session: both are still in the store.
-    assert_eq!(app.sessions.running(A), vec!["s_a".to_string()]);
-    assert_eq!(app.sessions.running(B), vec!["s_b".to_string()]);
-    assert!(app.leases.stopped.lock().unwrap().is_empty());
-    assert!(app.statuses.lock().unwrap().is_empty(), "the lease loop owns the label");
-    // The connection is still open — the browser can still look and still stop.
-    assert_eq!(app.get(A, "/v1/conversations").await.status, 200);
-}
-
-/// IST-86-4. An app window's approval hangs off the account's registration like a paired browser's
-/// does: logging out of the server takes it, and the other server's window keeps its own.
-#[tokio::test]
-async fn logging_out_ends_the_app_windows_of_that_server_only() {
-    use simple_issue_tracker_relay_lib::transport::WindowApproval;
-    let app = boot().await;
-    let browsers = Arc::clone(&app.handle.transport().browsers);
-    app.lifecycle.set_browsers(Arc::clone(&browsers));
-    let window = TestBrowser::new();
-    for (label, deployment) in [("main", A), ("server-1", B)] {
-        let mut entry = window.approval(deployment, "brw_window0000000000000A", "win_x", DEVICE_ID);
-        entry.account_user_id = ACCOUNT.to_string();
-        browsers.approve_window(WindowApproval {
-            label: label.to_string(),
-            epoch: 1,
-            entry,
-        })
-        .expect("approved");
-    }
-
-    app.lifecycle.logout(A).await;
-
-    assert!(browsers.window_approval("main").is_none(), "A's window lost its agent");
-    assert!(browsers.window_approval("server-1").is_some(), "B's window kept its own");
-}
-
-/// IST-86-4 (U3). Every deliberate ending stops the app's windows registering this computer again;
-/// a lease that lapsed is not one, and the next heartbeat may restore it.
-#[tokio::test]
-async fn a_disconnect_or_a_revocation_stops_auto_connect_and_a_lapse_does_not() {
-    use simple_issue_tracker_relay_lib::runtime::deployments::auto_connect;
-
-    let app = boot().await;
-    assert!(auto_connect(app.ctx.as_ref(), A).unwrap());
-    app.lifecycle.lease_expired(A).await;
-    assert!(auto_connect(app.ctx.as_ref(), A).unwrap(), "a lapse is not an ending");
-
-    app.lifecycle.logout(A).await;
-    assert!(!auto_connect(app.ctx.as_ref(), A).unwrap());
-    assert!(auto_connect(app.ctx.as_ref(), B).unwrap(), "the other server is untouched");
-
-    let app = boot().await;
-    app.lifecycle.device_revoked(B).await;
-    assert!(!auto_connect(app.ctx.as_ref(), B).unwrap(), "revoked on the server");
-
-    let app = boot().await;
-    app.lifecycle.org_access_lost(A).await;
-    assert!(!auto_connect(app.ctx.as_ref(), A).unwrap());
 }

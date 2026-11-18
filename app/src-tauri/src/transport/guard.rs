@@ -98,7 +98,6 @@ pub enum Route {
     Capabilities,
     ConnectionsChallenge,
     ConnectionsOpen,
-    PairingsComplete,
     /// `GET /v1/workspaces` — this server's project mappings, by `wks_` id (RLY-3-2).
     Workspaces,
     /// `GET /v1/conversations` — this server's conversations (RLY-2-7).
@@ -166,10 +165,6 @@ pub fn resolve_route(path: &str) -> Option<(Route, RouteSpec)> {
         )),
         "/v1/connections/open" => Some((
             Route::ConnectionsOpen,
-            spec(Method::POST, false, true, true),
-        )),
-        "/v1/pairings/complete" => Some((
-            Route::PairingsComplete,
             spec(Method::POST, false, true, true),
         )),
         "/v1/workspaces" => Some((Route::Workspaces, spec(Method::GET, true, true, false))),
@@ -548,22 +543,11 @@ impl Guard {
             return reject(429, "rate-limited", Some(origin));
         }
 
-        // 5. Pre-session origins must be a deployment somebody paired with. `/v1/health` is the
-        //    documented exception — see `origin_is_wellformed`.
-        //
-        //    One more, and only for the preflight of `/v1/pairings/complete` (RLY-5-39): that is the
-        //    call a browser makes at the last step of a *first* pairing, when this app may still be
-        //    recording the approval and so does not know the deployment yet. Refusing its preflight
-        //    does not refuse the call — it makes the answer unreadable, because `fetch` reports a
-        //    rejected preflight as an opaque network error with no status, which is also what "the
-        //    app is not running" looks like. The POST itself is still judged here and still answers
-        //    `403 origin-rejected`; all this exempts is the question *about* the POST. Every other
-        //    route keeps the original posture, including this one for any other method.
-        let preflight_of_complete =
-            *method == Method::OPTIONS && route == Route::PairingsComplete;
+        // 5. Pre-session origins must be a deployment an app window attached for. `/v1/health` is
+        //    the documented exception — see `origin_is_wellformed`. (The preflight exemption for
+        //    `/v1/pairings/complete` went with the route in P2.)
         if session.is_none()
             && route != Route::Health
-            && !preflight_of_complete
             && !browsers.knows_deployment(&origin)
         {
             return reject(403, "origin-rejected", None);
@@ -887,6 +871,8 @@ mod tests {
             "/v1/conversations/conv_1/permissions/perm_1",
             "/v1/conversations/conv_1/permissions//respond",
             "/v1/conversations/conv_1/permissions/a/b/respond",
+            // P2: pairing completion went with pairing.
+            "/v1/pairings/complete",
         ] {
             assert!(resolve_route(unknown).is_none(), "{unknown} must be a 404");
         }
@@ -897,7 +883,6 @@ mod tests {
         for path in [
             "/v1/connections/challenge",
             "/v1/connections/open",
-            "/v1/pairings/complete",
             "/v1/conversations/conv_1/commands",
             "/v1/conversations/conv_1/permissions/perm_1/respond",
         ] {

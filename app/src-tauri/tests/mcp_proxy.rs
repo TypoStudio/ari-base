@@ -304,55 +304,10 @@ async fn an_event_stream_is_passed_through_as_it_arrives() {
     mcp_proxy::release(&url);
 }
 
-/// Enrols the context on `base` the way a finished pairing leaves it.
-fn enrol(ctx: &SharedRuntime, base: &str) {
-    use simple_issue_tracker_relay_lib::auth::enrollment::{self, Enrollment};
-    use simple_issue_tracker_relay_lib::crypto::device_identity::DeviceIdentity;
-    let jwk = DeviceIdentity::load_or_create(ctx.secrets())
-        .expect("identity")
-        .public_jwk();
-    let storage = ctx.storage().expect("storage");
-    enrollment::ensure_deployment(storage.conn(), base, "2026-11-03T00:00:00Z").expect("deployment");
-    enrollment::record(
-        storage.conn(),
-        &Enrollment {
-            deployment_id: base.to_string(),
-            device_id: "dev_test".to_string(),
-            account_user_id: "u1".to_string(),
-            org_ids: vec!["org_a".to_string()],
-            browser_key_id: "brw_test".to_string(),
-            browser_public_jwk: jwk,
-            pairing_id: "pair_test".to_string(),
-            at: "2026-11-03T00:00:00Z".to_string(),
-        },
-    )
-    .expect("enrol");
-}
-
-/// IST-62: the agent token was deleted on the server while the device stayed registered. The app no
-/// longer re-mints one with the device key (P1 removed `agent_token`), so the agent is told to
-/// reconnect and nothing else is sent.
-#[tokio::test]
-async fn a_refused_account_token_says_reconnect_and_asks_nothing_more() {
-    let server = FakeDeployment::start(Mode::Refuses("itk_deleted_secret")).await;
-    let ctx: SharedRuntime = Arc::new(InMemoryRuntimeContext::new());
-    pair(&ctx, &server.base, "itk_deleted_secret").await;
-    enrol(&ctx, &server.base);
-    let url =
-        mcp_proxy::register(&ctx, &server.base, "session-x", Upstream::Account("u1".into())).expect("register");
-
-    let res = post(&url).await;
-    assert_eq!(res.status(), 401);
-    let body: serde_json::Value = res.json().await.expect("json");
-    assert!(body["error"]["message"].as_str().unwrap_or_default().contains("Reconnect"), "{body}");
-    let seen = server.seen();
-    assert_eq!(seen.len(), 1, "{seen:?}");
-    assert_eq!(seen[0].authorization, "Bearer itk_deleted_secret");
-    mcp_proxy::release(&url);
-}
-
-/// Without a registration the answer is the same: the agent is told to reconnect, in place of the
-/// server's bare "Invalid or expired credentials".
+/// IST-62: a token the server refuses. The app does not re-mint one (P1 removed `agent_token`), so
+/// the agent is told to reconnect, in place of the server's bare "Invalid or expired credentials",
+/// and nothing else is sent. The credential is seeded in the store directly: no registration row
+/// exists since P2.
 #[tokio::test]
 async fn a_refused_token_without_a_registration_says_reconnect() {
     let server = FakeDeployment::start(Mode::Refuses("itk_orphan_secret")).await;

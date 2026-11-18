@@ -1,22 +1,17 @@
-//! What a crash, a restart and a suspended machine leave behind (RLY-5-3).
+//! What a crash and a restart leave behind (RLY-5-3).
 //!
 //! Design §8, the paragraph this file exists for: "앱이 CLI 동작 시작과 완료 기록 사이에 비정상
 //! 종료되면 외부 변경이 정확히 한 번만 수행됐다고 보장할 수 없다. 해당 턴을 중단·확인 불가로
 //! 표시하고 프로세스·네이티브 세션을 대조한다. **프롬프트 자동 재실행이나 다른 기기 재할당은 하지
 //! 않는다.**"
 //!
-//! Two halves, and they are two because the failures are two:
-//!
-//! 1. [`Recovery::reconcile_on_startup`] — the app was not here when something it had started
+//! [`Recovery::reconcile_on_startup`] — the app was not here when something it had started
 //!    finished. Everything it can still read is a *record*: a conversation row with an open turn, a
 //!    `commands` row in `accepted` with no result, a job whose pid is written down. So the pass is a
 //!    comparison — what the store says was running against what this machine actually has — and its
 //!    only output is a mark saying "this could not be established".
-//! 2. [`SleepDetector`] / [`watch_for_sleep`] — the app *was* here, and the clock moved without it.
-//!    A suspended laptop comes back with every server-granted deadline further into the past than
-//!    the local timers noticed, because `tokio::time::sleep` is monotonic and a monotonic clock
-//!    stops while the machine is asleep. Nothing is broken; the leases are simply older than the
-//!    loops believe, so they are re-checked at once rather than at the next 15-second tick.
+//!
+//! The sleep watcher that re-checked the permission leases after a suspend went with the lease (P2).
 //!
 //! ## What recovery is *not* allowed to do
 //!
@@ -63,7 +58,6 @@
 use std::future::Future;
 use std::pin::Pin;
 use std::sync::Arc;
-use std::time::{Duration, Instant};
 
 use rusqlite::OptionalExtension;
 
@@ -80,18 +74,6 @@ pub type BoxFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
 
 /// The only `reason` this app puts on a `turn.unverified` or a restart-failed job.
 pub const REASON_APP_RESTART: &str = "app_restart";
-
-/// Wall-clock time that may pass unaccounted for before it is read as a suspend rather than as
-/// scheduling noise.
-///
-/// A minute, because the shortest thing that depends on the wall clock is the permission lease — 60
-/// seconds (`auth::lease`) — so a drift below this cannot have expired anything that the next
-/// ordinary tick will not catch anyway. Above it, at least one lease is older than the loop thinks.
-pub const SLEEP_DRIFT_MS: u64 = 60_000;
-
-/// How often the drift is measured. Well under [`SLEEP_DRIFT_MS`], so one suspend produces one
-/// detection rather than a series of partial ones.
-pub const SLEEP_CHECK_EVERY: Duration = Duration::from_secs(10);
 
 /// Most CLI-side sessions scanned when looking for one native session id.
 const MAX_CLI_SCAN: usize = 100;
@@ -184,7 +166,7 @@ impl StartupReport {
 // The reconciliation
 // ---------------------------------------------------------------------------
 
-/// The startup pass and the sleep detector's lease re-check, assembled once at boot.
+/// The startup pass, assembled once at boot.
 pub struct Recovery {
     ctx: Arc<dyn RuntimeContext>,
     probe: Arc<dyn RecoveryProbe>,
@@ -559,115 +541,6 @@ pub fn process_alive(_pid: u32) -> bool {
     false
 }
 
-// ---------------------------------------------------------------------------
-// Sleep and resume
-// ---------------------------------------------------------------------------
-
-/// The lease loop, as the sleep watcher needs it.
-///
-/// Two methods because the watcher has to know *which* servers to re-check and cannot be handed a
-/// list at boot: a server added while the app runs has a lease loop but was not in any list the
-/// watcher was built with.
-pub trait LeaseRecheck: Send + Sync {
-    /// Every server with a renewal loop.
-    fn deployments(&self) -> Vec<String>;
-
-    /// One heartbeat now, out of turn. The ordinary loop keeps its own schedule.
-    fn renew_now<'a>(&'a self, deployment_id: &'a str) -> BoxFuture<'a, ()>;
-}
-
-impl LeaseRecheck for crate::auth::lease::LeaseManager {
-    fn deployments(&self) -> Vec<String> {
-        // One entry per server even with several accounts connected (IST-75): `renew_now` renews
-        // every account of the server it is given.
-        let mut ids: Vec<String> = self.snapshot().into_iter().map(|s| s.deployment_id).collect();
-        ids.dedup();
-        ids
-    }
-
-    fn renew_now<'a>(&'a self, deployment_id: &'a str) -> BoxFuture<'a, ()> {
-        Box::pin(async move { self.renew_once(deployment_id).await })
-    }
-}
-
-/// Measures wall-clock time against monotonic time.
-///
-/// The two clocks answer different questions and that is the whole mechanism: `Instant` stops while
-/// the machine is suspended and `SystemTime` does not, so the gap between them *is* the time the app
-/// was not running. Nothing here reads a platform suspend notification — there is no portable one,
-/// and a clock comparison also catches the cases a notification misses (a VM paused, a laptop that
-/// resumed without firing the event, an NTP step of minutes).
-pub struct SleepDetector {
-    last_wall_ms: u64,
-    last_mono: Instant,
-    threshold_ms: u64,
-}
-
-impl SleepDetector {
-    pub fn new(ctx: &dyn RuntimeContext) -> SleepDetector {
-        SleepDetector::with_threshold(ctx, SLEEP_DRIFT_MS)
-    }
-
-    pub fn with_threshold(ctx: &dyn RuntimeContext, threshold_ms: u64) -> SleepDetector {
-        SleepDetector {
-            last_wall_ms: ctx.now_ms(),
-            last_mono: ctx.monotonic(),
-            threshold_ms,
-        }
-    }
-
-    /// The unaccounted-for milliseconds since the last call, when there are more than the threshold.
-    ///
-    /// Always re-anchors both clocks, whether or not it fires. Leaving them where they were would
-    /// make every later check see the same drift again and re-check the leases for ever.
-    pub fn check(&mut self, ctx: &dyn RuntimeContext) -> Option<u64> {
-        let wall = ctx.now_ms();
-        let mono = ctx.monotonic();
-        let wall_elapsed = wall.saturating_sub(self.last_wall_ms);
-        let mono_elapsed = mono.saturating_duration_since(self.last_mono).as_millis() as u64;
-        self.last_wall_ms = wall;
-        self.last_mono = mono;
-        // Only forwards. A wall clock corrected *backwards* leaves deadlines further away rather
-        // than nearer, which no re-check makes safer.
-        let drift = wall_elapsed.saturating_sub(mono_elapsed);
-        (drift > self.threshold_ms).then_some(drift)
-    }
-}
-
-/// The task `lib.rs` starts after the lease manager: measure, and on a jump re-check everything that
-/// hangs off a server-granted deadline.
-///
-/// Deliberately not a re-run of the startup reconciliation. Waking up is not a crash — the app was
-/// here the whole time and every turn it started is still in the state it left it in. What changed
-/// is only how old the leases are.
-pub async fn watch_for_sleep(
-    ctx: Arc<dyn RuntimeContext>,
-    leases: Arc<dyn LeaseRecheck>,
-) {
-    let mut detector = SleepDetector::new(ctx.as_ref());
-    loop {
-        // Monotonic by construction (`tokio::time::sleep`), which is what makes the comparison
-        // above meaningful: the interval itself must not move with the wall clock.
-        tokio::time::sleep(SLEEP_CHECK_EVERY).await;
-        let Some(drift_ms) = detector.check(ctx.as_ref()) else {
-            continue;
-        };
-        eprintln!("[relay] 절전 복귀 감지 ({drift_ms}ms) — 임대를 다시 확인합니다");
-        on_resume(Arc::clone(&leases)).await;
-    }
-}
-
-/// What a detected resume does, without the loop around it. Separated so a test can drive it.
-///
-/// Loopback sessions are absent on purpose: their idle limit is compared on the wall clock
-/// (`transport::session::expired`), so a machine that slept past it finds them expired on the next
-/// `resolve` with nothing to trigger. Asserted in `tests/recovery.rs`.
-pub async fn on_resume(leases: Arc<dyn LeaseRecheck>) {
-    for deployment_id in leases.deployments() {
-        leases.renew_now(&deployment_id).await;
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -856,23 +729,5 @@ mod tests {
 
         // Still reserved afterwards, which is what makes the resend answer 확인 불가 rather than run.
         assert_eq!(accepted_without_result(ctx.as_ref(), A).unwrap(), 1);
-    }
-
-    #[test]
-    fn a_wall_clock_jump_with_no_monotonic_time_is_a_sleep_and_a_small_one_is_not() {
-        let ctx = InMemoryRuntimeContext::new();
-        let mut detector = SleepDetector::new(&ctx);
-
-        // Ten seconds of wall clock, no monotonic time to speak of: scheduling noise.
-        ctx.advance_ms(10_000);
-        assert_eq!(detector.check(&ctx), None);
-
-        // Five minutes, same monotonic clock: the lid was shut.
-        ctx.advance_ms(5 * 60_000);
-        let drift = detector.check(&ctx).expect("a five-minute jump is a sleep");
-        assert!(drift >= 5 * 60_000 - 1_000, "drift was {drift}ms");
-
-        // Re-anchored, so the same jump is not reported twice.
-        assert_eq!(detector.check(&ctx), None, "one suspend, one detection");
     }
 }

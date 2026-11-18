@@ -238,10 +238,9 @@ pub fn set_account(
 /// The account a conversation runs as (IST-75) — whose credential its tracker calls, uploads and
 /// agent sessions use.
 ///
-/// A row with no account (written by a path that predates the column, or not found at all) falls
-/// back to the server's only live connection when there is exactly one, which is what every
-/// conversation meant before several accounts could be connected. With several and no record, the
-/// answer is `""`, which names no credential: refusing is safer than guessing an account.
+/// A row with no account (written by a path that predates the column, or not found at all)
+/// answers `""`, which names no credential: refusing is safer than guessing an account. (The
+/// fallback to the server's only registration went with the `enrollments` table in P2.)
 pub fn account_of(ctx: &dyn RuntimeContext, deployment_id: &str, conversation_id: &str) -> String {
     let Ok(storage) = ctx.storage() else {
         return String::new();
@@ -257,13 +256,7 @@ pub fn account_of(ctx: &dyn RuntimeContext, deployment_id: &str, conversation_id
         .optional()
         .ok()
         .flatten();
-    if let Some(account) = recorded.filter(|a| !a.is_empty()) {
-        return account;
-    }
-    match crate::auth::enrollment::enrollments_of(storage.conn(), deployment_id) {
-        Ok(rows) if rows.len() == 1 => rows.into_iter().next().map(|r| r.account_user_id).unwrap_or_default(),
-        _ => String::new(),
-    }
+    recorded.unwrap_or_default()
 }
 
 /// Whether a browser connected as `account_user_id` may see and drive this conversation (IST-75).

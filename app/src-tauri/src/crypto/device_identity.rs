@@ -315,11 +315,9 @@ pub fn device_key_id(public: &p256::PublicKey) -> String {
 /// (`relayDeviceService.pairingPollPayload`) rather than from a second reading of the spec.
 ///
 /// No body hash: the route is a GET and carries none, and a field that is always `sha256("")` says
-/// nothing. Everything else is here for the reason it is in [`devauth_payload`] — the origin keeps
-/// a credential signed for one deployment from working on another, the timestamp keeps it from
-/// working for long, the method and path keep it from being replayed as something else.
-///
-/// [`devauth_payload`]: crate::auth::lease::devauth_payload
+/// nothing. Everything else is here for the reason it was in the lease's `devauth_payload` — the
+/// origin keeps a credential signed for one deployment from working on another, the timestamp keeps
+/// it from working for long, the method and path keep it from being replayed as something else.
 pub fn pairpoll_payload(
     deployment_origin: &str,
     pairing_id: &str,

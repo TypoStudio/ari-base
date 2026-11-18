@@ -6,18 +6,18 @@
 //! bridge here — one command per thing the settings screen does. Three of them
 //! (`triggers_*`, RLY-3-7) are here rather than on the protocol on purpose: granting a personal
 //! trigger permission to run on this computer is a native decision and design §8 forbids reaching
-//! it from a browser, local or relayed. The same goes for `deployments_logout` and
-//! `runners_authenticate`: disconnecting this computer from a server, and signing a runner in on
-//! it, are the target computer's own actions. There is deliberately **no relay protocol command**
-//! for either — a page elsewhere cannot disconnect this computer. `settings_set_autostart`
+//! it from a browser, local or relayed. The same goes for `runners_authenticate`: signing a runner
+//! in on this computer is the target computer's own action. There is deliberately **no relay
+//! protocol command** for it. `settings_set_autostart`
 //! (RLY-5-5) is in the same family: launch-at-login is a property of this computer, not of any
 //! server on it.
 //!
 //! RLY-4-10 removed three commands that used to live here — `deployments_login_state`,
 //! `deployments_login_begin` and `deployments_login_wait`. The app has no sign-in of its own any
-//! more: pairing is the sign-in (see `auth::disconnect`'s header for the whole argument), so there
-//! is no device code to start, nothing to wait for, and no account list separate from the server
-//! list the window already shows.
+//! more, so there is no device code to start, nothing to wait for, and no account list separate
+//! from the server list the window already shows. P2 removed `deployments_add`,
+//! `deployments_set_auto_connect` and `deployments_logout` with pairing: at T1/T2 there is no
+//! registration to add, opt out of or end.
 //!
 //! Every command answers `Result<T, IpcError>`, and [`IpcError`] is a `code` plus a Korean
 //! `message`. The screen branches on the code and shows the message; it never parses the message.
@@ -31,7 +31,6 @@ use serde::Serialize;
 use tauri::{AppHandle, Manager, State};
 use tauri_plugin_autostart::ManagerExt;
 
-use crate::auth::disconnect::LogoutOutcome;
 use crate::capabilities::{capabilities, Capabilities};
 use crate::runtime::context::AppFile;
 use crate::runtime::deployments::{self, DeploymentError, DeploymentRecord};
@@ -45,12 +44,6 @@ use crate::transport::LocalTransportHandle;
 pub struct IpcError {
     pub code: String,
     pub message: String,
-    /// The two halves of a `ORIGIN_MISMATCH`, so the screen can lay them out itself rather than
-    /// pulling them back out of the sentence. `None` for every other code.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub typed: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub declared: Option<String>,
 }
 
 impl IpcError {
@@ -58,20 +51,13 @@ impl IpcError {
         IpcError {
             code: code.to_string(),
             message,
-            typed: None,
-            declared: None,
         }
     }
 }
 
 impl From<DeploymentError> for IpcError {
     fn from(e: DeploymentError) -> Self {
-        let mut out = IpcError::new(e.code(), e.to_string());
-        if let DeploymentError::OriginMismatch { typed, declared } = e {
-            out.typed = Some(typed);
-            out.declared = Some(declared);
-        }
-        out
+        IpcError::new(e.code(), e.to_string())
     }
 }
 
@@ -82,28 +68,9 @@ pub struct DeploymentView {
     pub deployment_id: String,
     pub label: String,
     pub added_at: String,
-    pub remote_enabled: bool,
-    /// Whether this app's own windows may register this computer with the server on their own
-    /// (IST-86-4, U3). 연결 해제 turns it off.
-    pub auto_connect: bool,
     pub status: ConnectionStatus,
     /// The Korean wording the tray uses for the same value, so the two surfaces cannot drift.
     pub status_label: String,
-    /// The accounts connected to this server (IST-75), oldest first — one per live registration.
-    pub accounts: Vec<AccountView>,
-}
-
-/// One account connected to a server, as the 서버 목록 row lists it.
-#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
-#[serde(rename_all = "camelCase")]
-pub struct AccountView {
-    pub user_id: String,
-    /// What the row shows. The user id since P1 removed the remembered-login file that held the
-    /// account's name and email.
-    pub label: String,
-    pub email: String,
-    /// The device this account's pairing registered on the server.
-    pub device_id: String,
 }
 
 /// Everything the settings window shows about this machine.
@@ -187,7 +154,7 @@ pub fn settings_get(
         deployments: records
             .iter()
             .zip(statuses)
-            .map(|(record, status)| view(ctx, record, status))
+            .map(|(record, status)| view(record, status))
             .collect(),
     })
 }
@@ -389,43 +356,19 @@ pub fn settings_set_device_name(
 }
 
 #[tauri::command]
-pub async fn deployments_add(
-    app: AppHandle,
-    runtime: State<'_, SharedRuntime>,
-    url: String,
-    label: String,
-) -> Result<DeploymentView, IpcError> {
-    let ctx = runtime.inner().clone();
-    let record = deployments::add_deployment(ctx.as_ref(), &url, &label).await?;
-    refresh(&app, ctx.as_ref())?;
-    Ok(view(ctx.as_ref(), &record, ConnectionStatus::Disconnected))
-}
-
-#[tauri::command]
 pub async fn deployments_remove(
     app: AppHandle,
     runtime: State<'_, SharedRuntime>,
     deployment_id: String,
 ) -> Result<(), IpcError> {
     let ctx = runtime.inner().clone();
-    // First, so a window of this server cannot register the computer again while it is going
-    // (IST-86-4). It outlives the row; adding the server back is what clears it.
-    deployments::set_auto_connect(ctx.as_ref(), &deployment_id, false)?;
     deployments::remove_deployment(ctx.as_ref(), &deployment_id).await?;
-    // The row's cascade took the registrations and stored approvals. What is in memory goes now,
-    // not at the next start: an attached window or an open browser session would keep working.
+    // The row's cascade took the stored rows. What is in memory goes now, not at the next start:
+    // an attached window or an open browser session would keep working.
     if let Some(handle) = app.try_state::<LocalTransportHandle>() {
         let transport = handle.transport();
         crate::shell::agent_window::end_origin_on(transport, &deployment_id);
         transport.sessions.revoke_deployment(&deployment_id);
-        match ctx.storage() {
-            Ok(storage) => {
-                if let Err(e) = crate::auth::enrollment::rebuild_registry(storage.conn(), &transport.browsers) {
-                    eprintln!("[relay] 브라우저 승인 목록을 다시 읽지 못했습니다: {e}");
-                }
-            }
-            Err(e) => eprintln!("[relay] 브라우저 승인 목록을 다시 읽지 못했습니다: {e}"),
-        }
     }
     refresh(&app, ctx.as_ref())?;
     Ok(())
@@ -456,22 +399,7 @@ pub fn deployments_set_label(
     let ctx = runtime.inner().as_ref();
     let record = deployments::set_label(ctx, &deployment_id, &label)?;
     refresh(&app, ctx)?;
-    Ok(view(ctx, &record, current_status(&app, &deployment_id)))
-}
-
-/// Lets this app's windows register this computer with the server on their own again, or stops
-/// them (IST-86-4, U3). 연결 해제 turns it off; this is the way back.
-#[tauri::command]
-pub fn deployments_set_auto_connect(
-    app: AppHandle,
-    runtime: State<'_, SharedRuntime>,
-    deployment_id: String,
-    enabled: bool,
-) -> Result<DeploymentView, IpcError> {
-    let ctx = runtime.inner().as_ref();
-    deployments::set_auto_connect(ctx, &deployment_id, enabled)?;
-    let record = deployments::get_deployment(ctx, &deployment_id)?;
-    Ok(view(ctx, &record, current_status(&app, &deployment_id)))
+    Ok(view(&record, current_status(&app, &deployment_id)))
 }
 
 // ---------- 연결 일시 중지, per server (RLY-5-4) ----------
@@ -507,45 +435,7 @@ pub async fn deployments_pause(
     } else {
         lifecycle.resume(&deployment_id);
     }
-    Ok(view(ctx.as_ref(), &record, current_status(&app, &deployment_id)))
-}
-
-/// Disconnects one account from a server, or the whole server — the window's 연결 해제.
-///
-/// `user_id: Some(account)` ends that account's connection only (IST-75): its work, loops,
-/// credentials and registration go, and the server's other accounts stay connected. When it is the
-/// server's last account this is the same as the whole-server disconnect. `None` ends every account
-/// of the server. Since RLY-4-10 the credential *is* the registration,
-/// so "sign this account out" and "end this account's connection of this computer" are the same act.
-///
-/// RLY-5-4 routes it through the lifecycle coordinator. Design §8: 해당 계정의 작업·연결·파생 자격 증명을 종료·회수하고 캐시를 비운다 — the
-/// running sessions and jobs end, the loopback sessions close, the lease and trigger loops stop, the
-/// credentials go, and the device registration is revoked on the server and here.
-///
-/// `revoked` is the honest half: the server may not be reachable, and the window then points at the
-/// deployment's own 기기 목록 rather than reporting a clean disconnection.
-#[tauri::command]
-pub async fn deployments_logout(
-    app: AppHandle,
-    deployment_id: String,
-    user_id: Option<String>,
-) -> Result<LogoutOutcome, IpcError> {
-    let lifecycle = app
-        .try_state::<std::sync::Arc<crate::auth::Lifecycle>>()
-        .map(|state| std::sync::Arc::clone(state.inner()));
-    let Some(lifecycle) = lifecycle else {
-        // No coordinator: a build whose credential store refused has no registration, no sessions
-        // and no loops, so there is nothing to end and nothing to report.
-        return Ok(LogoutOutcome { cleared: true, revoked: false });
-    };
-    let report = match user_id.as_deref() {
-        Some(account) => lifecycle.logout_account(&deployment_id, account).await,
-        None => lifecycle.logout(&deployment_id).await,
-    };
-    Ok(LogoutOutcome {
-        cleared: true,
-        revoked: report.revoked > 0,
-    })
+    Ok(view(&record, current_status(&app, &deployment_id)))
 }
 
 // ---------- runner login (RLY-3-8) ----------
@@ -586,34 +476,14 @@ pub async fn runners_authenticate(
 
 // ---------- helpers ----------
 
-fn view(ctx: &dyn RuntimeContext, record: &DeploymentRecord, status: ConnectionStatus) -> DeploymentView {
+fn view(record: &DeploymentRecord, status: ConnectionStatus) -> DeploymentView {
     DeploymentView {
         deployment_id: record.deployment_id.clone(),
         label: record.label.clone(),
         added_at: record.added_at.clone(),
-        remote_enabled: record.remote_enabled,
-        auto_connect: deployments::auto_connect(ctx, &record.deployment_id).unwrap_or(false),
         status,
         status_label: status.label().to_string(),
-        accounts: accounts_of(ctx, &record.deployment_id),
     }
-}
-
-/// The accounts connected to one server: its live registrations (IST-75), under their user ids.
-fn accounts_of(ctx: &dyn RuntimeContext, deployment_id: &str) -> Vec<AccountView> {
-    let rows = match ctx.storage() {
-        Ok(storage) => crate::auth::enrollment::enrollments_of(storage.conn(), deployment_id)
-            .unwrap_or_default(),
-        Err(_) => return Vec::new(),
-    };
-    rows.into_iter()
-        .map(|row| AccountView {
-            label: row.account_user_id.clone(),
-            email: String::new(),
-            user_id: row.account_user_id,
-            device_id: row.device_id,
-        })
-        .collect()
 }
 
 fn current_status(app: &AppHandle, deployment_id: &str) -> ConnectionStatus {
@@ -663,17 +533,6 @@ pub(crate) fn read_device_name(ctx: &dyn RuntimeContext) -> String {
                 .map(str::to_string)
         })
         .unwrap_or_default()
-}
-
-/// Test-only door onto [`write_device_name`], so the pairing tests can set the name the way the
-/// settings window does rather than writing the settings file by hand.
-#[cfg(test)]
-pub(crate) mod tests_support {
-    use super::*;
-
-    pub(crate) fn write_device_name(ctx: &dyn RuntimeContext, name: &str) {
-        super::write_device_name(ctx, name).expect("write device name");
-    }
 }
 
 fn write_device_name(ctx: &dyn RuntimeContext, name: &str) -> Result<(), IpcError> {
@@ -770,27 +629,5 @@ mod tests {
         assert_eq!(read_device_name(&ctx), "");
         write_device_name(&ctx, "맥미니").expect("write");
         assert_eq!(read_device_name(&ctx), "맥미니");
-    }
-
-    #[test]
-    fn an_origin_mismatch_reaches_the_window_as_both_addresses() {
-        let err: IpcError = DeploymentError::OriginMismatch {
-            typed: "https://issue.example.com".into(),
-            declared: "https://tracker.example.com".into(),
-        }
-        .into();
-
-        assert_eq!(err.code, "ORIGIN_MISMATCH");
-        assert_eq!(err.typed.as_deref(), Some("https://issue.example.com"));
-        assert_eq!(err.declared.as_deref(), Some("https://tracker.example.com"));
-        assert!(err.message.contains("https://tracker.example.com"));
-
-        // Every other code carries the message alone.
-        let other: IpcError = DeploymentError::RelayDisabled {
-            origin: "https://a.test".into(),
-        }
-        .into();
-        assert_eq!(other.code, "RELAY_DISABLED");
-        assert!(other.typed.is_none() && other.declared.is_none());
     }
 }
