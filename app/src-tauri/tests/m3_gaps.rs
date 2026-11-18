@@ -1789,3 +1789,97 @@ async fn a_start_in_a_foreign_or_rootless_workspace_is_refused_not_defaulted() {
         .await;
     assert_eq!(rejection_of(&event).0, "native_confirm_required", "{event}");
 }
+
+// ---------------------------------------------------------------------------
+// P3 verification F2: what conversation.remove leaves in the store
+// ---------------------------------------------------------------------------
+
+/// S-18: a removed conversation takes its content with it — including the de-duplication records
+/// of its commands, whose `result_blob` holds each command's full `result` (an `attachment.preview`
+/// answer is file text). The remove's own record stays: a resend of it is answered from the record.
+#[tokio::test]
+async fn a_removed_conversation_takes_its_command_records_with_it() {
+    use base64::engine::general_purpose::URL_SAFE_NO_PAD;
+    use base64::Engine;
+    use sha2::Digest;
+    if !Path::new("/bin/sh").exists() {
+        return;
+    }
+    const CANARY: &[u8] = b"SECRET-ATTACHMENT-CANARY-5d1e";
+    let harness = boot().await;
+    let runner_id = fake_runner(&harness).await;
+    no_mcp(&harness, &runner_id).await;
+    let revision = start_conversation(&harness, &runner_id).await;
+
+    let put = harness
+        .conversation(1, serde_json::json!(revision), serde_json::json!({
+            "type": "attachment.put",
+            "attachmentId": "att_p3vCanaryAttachmentAA",
+            "filename": "secret.txt",
+            "mimeType": "text/plain",
+            "byteLength": CANARY.len(),
+            "sha256": URL_SAFE_NO_PAD.encode(sha2::Sha256::digest(CANARY)),
+            "chunkIndex": 0,
+            "chunkCount": 1,
+            "data": URL_SAFE_NO_PAD.encode(CANARY),
+        }))
+        .await;
+    assert_eq!(put["type"], "command.completed", "{put}");
+    let preview = harness
+        .conversation(1, serde_json::Value::Null, serde_json::json!({
+            "type": "attachment.preview", "attachmentId": "att_p3vCanaryAttachmentAA",
+        }))
+        .await;
+    assert_eq!(preview["type"], "command.completed", "{preview}");
+    let preview_command = harness.next_command.get();
+    let removed = harness
+        .conversation(1, serde_json::Value::Null, serde_json::json!({ "type": "conversation.remove" }))
+        .await;
+    assert_eq!(result_of(&removed)["removed"], true, "{removed}");
+    let remove_command = harness.next_command.get();
+    assert!(!conversations::exists(harness.ctx.as_ref(), DEPLOYMENT_A, CONVERSATION).unwrap());
+
+    // What is still in the store for the removed conversation.
+    let mut leaked = Vec::new();
+    let mut kept = Vec::new();
+    {
+        let storage = harness.ctx.storage().unwrap();
+        let rows: Vec<(String, Option<Vec<u8>>)> = storage
+            .conn()
+            .prepare("SELECT command_id, result_blob FROM commands WHERE origin = ?1 AND conversation_id = ?2")
+            .unwrap()
+            .query_map([DEPLOYMENT_A, CONVERSATION], |r| Ok((r.get(0)?, r.get(1)?)))
+            .unwrap()
+            .collect::<Result<_, _>>()
+            .unwrap();
+        for (command_id, blob) in &rows {
+            kept.push(command_id.clone());
+            if let Some(blob) = blob {
+                let plain = storage
+                    .decrypt_blob("commands", "result_blob", &[DEPLOYMENT_A, command_id], blob)
+                    .unwrap();
+                if plain.windows(CANARY.len()).any(|w| w == CANARY) {
+                    leaked.push(command_id.clone());
+                }
+            }
+        }
+    }
+    assert!(leaked.is_empty(), "after conversation.remove, {leaked:?} still hold the attachment text");
+    assert_eq!(kept, vec![format!("cmd_{remove_command:0>22}")], "only the remove's own record is kept");
+
+    // A resend of the remove is answered from its record, not refused as a second removal.
+    harness.next_command.set(remove_command - 1);
+    let again = harness
+        .conversation(1, serde_json::Value::Null, serde_json::json!({ "type": "conversation.remove" }))
+        .await;
+    assert_eq!(result_of(&again)["removed"], true, "{again}");
+    // A resend of the preview replays nothing.
+    harness.next_command.set(preview_command - 1);
+    let again = harness
+        .conversation(1, serde_json::Value::Null, serde_json::json!({
+            "type": "attachment.preview", "attachmentId": "att_p3vCanaryAttachmentAA",
+        }))
+        .await;
+    assert_ne!(again["type"], "command.completed", "{again}");
+    assert!(!again.to_string().contains("SECRET-ATTACHMENT-CANARY"), "{again}");
+}

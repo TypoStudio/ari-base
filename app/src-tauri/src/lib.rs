@@ -622,6 +622,15 @@ pub fn run() {
             if swept > 0 {
                 eprintln!("[relay] 남은 단발 실행 폴더 {swept}개를 지웠습니다");
             }
+            // Records de-duplication no longer needs (P3 verification F2): a day-old control result,
+            // or one whose conversation is gone, would otherwise be kept and replayable forever.
+            match runtime::dedupe::prune_stale_records(runtime_ref.as_ref()) {
+                Ok((0, 0)) => {}
+                Ok((commands, events)) => {
+                    eprintln!("[relay] 지난 명령 기록 {commands}개와 제어 이벤트 {events}개를 지웠습니다")
+                }
+                Err(e) => eprintln!("[relay] 지난 명령 기록 정리 실패: {e}"),
+            }
 
             match tauri::async_runtime::block_on(async {
                 let host: std::sync::Arc<dyn transport::TransportHost> = std::sync::Arc::new(

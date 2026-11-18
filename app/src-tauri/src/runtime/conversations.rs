@@ -419,11 +419,13 @@ pub fn exists(
 /// another server's, which is the same answer for the reason D8 gives everywhere else: telling the
 /// two apart is a probe.
 ///
-/// Three deletes rather than one, because none of the three tables has a foreign key to
-/// `conversations` (they hang off `deployments`), so nothing cascades on its own. The `commands`
-/// de-duplication rows are **kept**: §3.4 says a resend is answered from the record, and dropping
-/// them would turn a retried `conversation.remove` into a second removal that reports "not found"
-/// rather than the recorded success.
+/// One delete per table, because none of them has a foreign key to `conversations` (they hang off
+/// `origins`), so nothing cascades on its own. The `commands` de-duplication rows of its finished
+/// commands go too (P3 verification F2): each holds its command's whole `result` — an
+/// `attachment.preview` is file text — and a resend of one would replay it. The remove's own row is
+/// still `accepted` here and is kept: §3.5 says a resend is answered from the record, and dropping it
+/// would turn a retried `conversation.remove` into a second removal that reports "not found" rather
+/// than the recorded success. [`super::dedupe::prune_stale_records`] takes it a day later.
 ///
 /// The session and its transcript on disk are `sessions::remove`'s half of the job and are done by
 /// the caller — this function owns the store and not the filesystem.
@@ -440,6 +442,7 @@ pub fn remove(
     for sql in [
         "DELETE FROM events WHERE origin = ?1 AND conversation_id = ?2",
         "DELETE FROM permissions WHERE origin = ?1 AND conversation_id = ?2",
+        "DELETE FROM commands WHERE origin = ?1 AND conversation_id = ?2 AND state = 'done'",
         // The tool loop's history (plan P4 §2.6). The usage ledger is kept: it is about money spent.
         "DELETE FROM model_messages WHERE origin = ?1 AND conversation_id = ?2",
         "DELETE FROM conversations WHERE origin = ?1 AND conversation_id = ?2",

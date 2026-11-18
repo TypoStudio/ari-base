@@ -40,6 +40,7 @@ use rusqlite::OptionalExtension;
 use serde::{Deserialize, Serialize};
 
 use super::context::{RuntimeContext, RuntimeError};
+use super::protocol::CONTROL_CONVERSATION_ID;
 
 /// The `commands.state` value for a command that was accepted but has no result yet.
 const STATE_ACCEPTED: &str = "accepted";
@@ -457,6 +458,53 @@ impl Dedupe {
     }
 }
 
+/// How long a record outlives its conversation, or the control conversation's moment (P3
+/// verification F2): long enough for a page that lost an answer to resend and be answered from the
+/// record (§3.5), short enough that a result is not kept indefinitely.
+pub const STALE_RECORD_HOURS: u32 = 24;
+
+/// Drops what de-duplication no longer needs once [`STALE_RECORD_HOURS`] have passed: finished
+/// `commands` rows of the control conversation `"-"` or of a conversation that no longer exists,
+/// and the control conversation's recorded events. Run at start-up.
+///
+/// Each of those holds a command's whole `result` — `runners.ask` answers, `workspace.cli-sessions`
+/// titles, a control attachment's preview — and nothing else ever removed them. The newest control
+/// event of each origin is kept so the next one still gets the next `seq` (§4.3 numbers from
+/// `MAX(seq) + 1`), which keeps a page's cursor meaningful. `accepted` rows stay: one with no token
+/// is the 확인 불가 answer, and it carries no result.
+pub fn prune_stale_records(ctx: &dyn RuntimeContext) -> Result<(usize, usize), RuntimeError> {
+    let storage = ctx.storage()?;
+    let conn = storage.conn();
+    let cutoff = format!("-{STALE_RECORD_HOURS} hours");
+    let commands = conn
+        .execute(
+            "DELETE FROM commands
+             WHERE state = ?1
+               AND received_at < strftime('%Y-%m-%dT%H:%M:%fZ', 'now', ?2)
+               AND (conversation_id = ?3 OR NOT EXISTS (
+                     SELECT 1 FROM conversations c
+                     WHERE c.origin = commands.origin AND c.conversation_id = commands.conversation_id))",
+            rusqlite::params![STATE_DONE, cutoff, CONTROL_CONVERSATION_ID],
+        )
+        .map_err(|source| sqlite("prune command records", source))?;
+    let events = conn
+        .execute(
+            "DELETE FROM events
+             WHERE conversation_id = ?1
+               AND created_at < strftime('%Y-%m-%dT%H:%M:%fZ', 'now', ?2)
+               AND seq < (SELECT MAX(e.seq) FROM events e
+                          WHERE e.origin = events.origin AND e.conversation_id = ?1
+                            AND e.generation = events.generation)",
+            rusqlite::params![CONTROL_CONVERSATION_ID, cutoff],
+        )
+        .map_err(|source| sqlite("prune control events", source))?;
+    Ok((commands, events))
+}
+
+fn sqlite(context: &str, source: rusqlite::Error) -> RuntimeError {
+    RuntimeError::Storage(crate::storage::StorageError::Sqlite { context: context.to_string(), source })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -501,6 +549,78 @@ mod tests {
             seq: 9,
             emitted_at_ms: 1_789_000_153_000,
         }
+    }
+
+    /// P3 verification F2: a finished record of the control conversation or of a conversation that
+    /// is gone, and the control conversation's events, are dropped once a day old — and nothing else.
+    #[test]
+    fn stale_control_and_orphaned_records_are_pruned_and_live_ones_kept() {
+        let ctx = fixture(&[A]);
+        let d = dedupe(&ctx);
+        crate::runtime::turns::create(
+            ctx.as_ref(),
+            &crate::runtime::turns::ConversationRow {
+                deployment_id: A.into(),
+                conversation_id: "conv_live".into(),
+                run_path: "resident".into(),
+                revision: 1,
+                generation: 1,
+            },
+        )
+        .expect("a live conversation");
+        for (command, conversation) in [
+            ("cmd_control_old", "-"),
+            ("cmd_gone_old", "conv_gone"),
+            ("cmd_live_old", "conv_live"),
+            ("cmd_control_new", "-"),
+        ] {
+            let Begin::Fresh(token) = d.begin(A, command, conversation, "req_1").expect("begin") else {
+                panic!("fresh");
+            };
+            d.finish(token, &completed(serde_json::json!({ "text": "answer" }))).expect("finish");
+        }
+        let Begin::Fresh(_unfinished) = d.begin(A, "cmd_control_unfinished", "-", "req_1").expect("begin") else {
+            panic!("fresh");
+        };
+        let newest = {
+            let storage = ctx.storage().expect("storage");
+            let mut newest = 0;
+            for _ in 0..3 {
+                newest = storage.append_event(A, "-", "command.completed", b"{}").expect("event");
+            }
+            let conn = storage.conn();
+            conn.execute(
+                "UPDATE commands SET received_at = '2000-01-01T00:00:00.000Z' WHERE command_id <> 'cmd_control_new'",
+                [],
+            )
+            .expect("age the records");
+            conn.execute("UPDATE events SET created_at = '2000-01-01T00:00:00.000Z'", []).expect("age the events");
+            newest
+        };
+
+        assert_eq!(prune_stale_records(ctx.as_ref()).expect("prune"), (2, 2));
+
+        let storage = ctx.storage().expect("storage");
+        let mut left: Vec<String> = storage
+            .conn()
+            .prepare("SELECT command_id FROM commands ORDER BY command_id")
+            .unwrap()
+            .query_map([], |r| r.get(0))
+            .unwrap()
+            .collect::<Result<_, _>>()
+            .unwrap();
+        left.sort();
+        assert_eq!(left, ["cmd_control_new", "cmd_control_unfinished", "cmd_live_old"]);
+        let seqs: Vec<i64> = storage
+            .conn()
+            .prepare("SELECT seq FROM events WHERE conversation_id = '-'")
+            .unwrap()
+            .query_map([], |r| r.get(0))
+            .unwrap()
+            .collect::<Result<_, _>>()
+            .unwrap();
+        assert_eq!(seqs, [newest], "the newest control event is kept so numbering continues");
+        assert_eq!(storage.append_event(A, "-", "command.completed", b"{}").expect("next"), newest + 1);
     }
 
     #[test]

@@ -293,7 +293,8 @@ AG-UI 대응표: [`docs/protocol-ag-ui-mapping.md`](../docs/protocol-ag-ui-mappi
 `conversation.remove` 는 **필드가 없다.** 지울 대화는 봉투의 `conversationId` 이므로 다른 `conversation.*` 명령과
 똑같은 소유권 검사를 지난다. 응답은 `{ removed: true }` 이고, 앱은 대화 레코드(행·이벤트·대기 중 권한)·세션(자식
 프로세스·대화기록 디렉터리)·그 대화의 첨부 파일을 함께 지운다. 없는 대화는 `command.rejected { code:
-"no_conversation" }`. 중복 제거 레코드(§3.5)는 **남긴다** — 재전송이 기록된 성공으로 답해야 한다.
+"no_conversation" }`. 그 대화의 끝난 명령 기록(§3.5)도 함께 지우지만, `conversation.remove` 자신의 중복 제거
+레코드는 **남긴다** — 재전송이 기록된 성공으로 답해야 한다.
 
 #### 러너
 
@@ -404,6 +405,8 @@ model? }` 이다 — `chat` 은 대화 선택기가 먼저 고르는 러너, `wo
 - 재전송은 **반드시 같은 `commandId`** 를 쓴다. 세션이 재협상돼 `keyGeneration`·`outer.seq` 가 달라져도 `commandId`
   가 같으면 한 번만 실행된다.
 - 탭 구분은 `clientRequestId` 가 한다 — 결과를 요청한 탭으로 되돌리는 용도이고, **중복 제거에 쓰지 않는다.**
+- 명령 기록 보존 기간: 대화의 명령 기록은 그 대화가 있는 동안, 제어 봉투(`"-"`)의 명령 기록과 이벤트, 지워진
+  대화에 남은 기록은 **24시간**이다(앱이 시작할 때 지운다). 그 뒤 같은 `commandId` 는 새 명령으로 받는다.
 
 ---
 
