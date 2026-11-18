@@ -439,6 +439,13 @@ pub fn run() {
             // RLY-5-4: 연결 일시 중지, from the settings window.
             commands_settings::deployments_pause,
             commands_settings::runners_authenticate,
+            commands_settings::accounts_add,
+            commands_settings::accounts_sign_in,
+            commands_settings::accounts_cancel_sign_in,
+            commands_settings::accounts_status,
+            commands_settings::accounts_remove,
+            commands_settings::accounts_set_tools,
+            commands_settings::accounts_set_prices,
             // IST-86-3. The window commands. Who may call which is `command_names.rs`.
             shell::commands::app_version,
             shell::commands::list_servers,

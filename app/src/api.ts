@@ -234,6 +234,33 @@ export const runnersAuthenticate = (
   methodId: string,
 ): Promise<void> => invoke('runners_authenticate', { deploymentId, sessionId, methodId })
 
+/**
+ * The account model's writers (plan P4 §5.3): this computer's settings window only, never a relay
+ * command. Each answers the account's runner row as `runners.list` projects it (billing derived,
+ * no secret). Sign-in ships switched off (`brand.json` `accounts.managedLogin` is empty), and its
+ * lines arrive on this window as `accounts-sign-in` events `{ accountId, state, text }`.
+ */
+export interface AddAccountInput {
+  provider: string
+  name: string
+  endpoint?: string
+  credential?: string
+}
+export type AccountRow = Record<string, unknown>
+export const accountsAdd = (input: AddAccountInput): Promise<AccountRow> =>
+  invoke('accounts_add', { input })
+export const accountsSignIn = (id: string): Promise<boolean> => invoke('accounts_sign_in', { id })
+export const accountsCancelSignIn = (id: string): Promise<boolean> =>
+  invoke('accounts_cancel_sign_in', { id })
+export const accountsStatus = (id: string): Promise<AccountRow> => invoke('accounts_status', { id })
+export const accountsRemove = (id: string): Promise<void> => invoke('accounts_remove', { id })
+export const accountsSetTools = (id: string, tools: 'on' | 'off'): Promise<AccountRow> =>
+  invoke('accounts_set_tools', { id, tools })
+export const accountsSetPrices = (
+  id: string,
+  prices: Record<string, { inPerMTok: number; outPerMTok: number }>,
+): Promise<AccountRow> => invoke('accounts_set_prices', { id, prices })
+
 /** The Korean labels for the 지원 기능 table. `처리` column of `docs/relay-command-map.md`. */
 export const SUPPORT_LABEL: Record<Support, string> = {
   direct: '직접',

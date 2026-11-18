@@ -9,6 +9,7 @@
 
 pub mod environment;
 pub mod identity;
+pub mod manage;
 pub mod model;
 #[cfg(unix)]
 mod private_fs;
@@ -24,6 +25,9 @@ mod data_tests;
 
 #[cfg(all(test, unix))]
 mod launch_tests;
+
+#[cfg(all(test, unix))]
+mod manage_tests;
 
 use std::collections::HashMap;
 use std::ffi::OsString;

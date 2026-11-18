@@ -377,6 +377,87 @@ async fn an_approved_exec_command_is_stored_and_the_answer_names_none_of_it() {
     only_the_env_crossed(&listed);
 }
 
+/// Plan P4 §5.3, review rule 7: a page cannot change or remove a managed account — the settings
+/// window's commands are its only writers. The record and the account's directory are untouched.
+#[cfg(unix)]
+#[tokio::test]
+async fn a_page_cannot_change_or_remove_a_managed_account() {
+    use simple_issue_tracker_relay_lib::runtime::accounts::model::AccountOptions;
+    use simple_issue_tracker_relay_lib::runtime::context::AppFile;
+    let harness = boot().await;
+    let account = runners::Runner::Cli(runners::CliRunner {
+        id: "acct-managed-1".into(),
+        r#type: "claude".into(),
+        name: "Work".into(),
+        binary: "/bin/true".into(),
+        account: Some(AccountOptions { managed: true, ..Default::default() }),
+        ..Default::default()
+    });
+    runners::save(harness.ctx.as_ref(), &[account]).await.expect("save");
+    let Ok(runners::Runner::Cli(loaded)) = runners::find(harness.ctx.as_ref(), "acct-managed-1").await else {
+        panic!("stored")
+    };
+    // Its directory exists, as after any launch.
+    simple_issue_tracker_relay_lib::runtime::accounts::spawn_env(&loaded).expect("prepared");
+    let dir = loaded.account_dir.clone().expect("a managed account has a directory");
+    assert!(dir.join("settings.json").exists());
+    let before = std::fs::read(harness.ctx.app_file(AppFile::Runners)).unwrap();
+
+    let update = harness
+        .run(serde_json::json!({
+            "type": "runners.update",
+            "runnerId": "acct-managed-1",
+            "runner": { "type": "custom", "name": "x", "execCommand": ["/bin/sh", "-c", "{{prompt}}"] },
+        }))
+        .await;
+    rejection_of(&update, "account_native_only");
+    let remove = harness
+        .run(serde_json::json!({ "type": "runners.remove", "runnerId": "acct-managed-1" }))
+        .await;
+    rejection_of(&remove, "account_native_only");
+
+    assert_eq!(std::fs::read(harness.ctx.app_file(AppFile::Runners)).unwrap(), before);
+    assert!(dir.join("settings.json").exists(), "the directory is untouched");
+    assert!(harness.ctx.ui_script().requests().is_empty(), "nothing was even asked");
+}
+
+/// Review rule 7, S-16: a page cannot store a variable that moves a CLI's configuration root,
+/// through `runners.add` or `runners.update`; `GEMINI_API_KEY` is still a credential.
+#[tokio::test]
+async fn config_root_variables_are_refused_from_runners_add_and_update() {
+    let harness = boot().await;
+    for key in ["CLAUDE_CONFIG_DIR", "CODEX_HOME", "HOME", "XDG_CONFIG_HOME", "GEMINI_CLI_HOME"] {
+        let add = harness
+            .run(serde_json::json!({
+                "type": "runners.add",
+                "runner": { "type": "custom", "name": "x", "execCommand": ["/bin/true"], "env": { key: "/tmp/elsewhere" } },
+            }))
+            .await;
+        rejection_of(&add, "runtime_error");
+        assert!(add["message"].as_str().unwrap_or_default().contains(key), "{add}");
+    }
+    assert!(runners::load(harness.ctx.as_ref()).await.expect("load").is_empty());
+    assert!(harness.ctx.ui_script().requests().is_empty(), "refused, not asked about");
+
+    harness.ctx.ui_script().push_decision(NativeDecision::Approved);
+    let added = harness
+        .run(serde_json::json!({
+            "type": "runners.add",
+            "runner": { "type": "custom", "name": "g", "execCommand": ["/bin/true"], "env": { "GEMINI_API_KEY": CANARY_KEY } },
+        }))
+        .await;
+    let id = result_of(&added)["runnerId"].as_str().expect("id").to_string();
+    let update = harness
+        .run(serde_json::json!({
+            "type": "runners.update",
+            "runnerId": id,
+            "runner": { "type": "custom", "name": "g", "execCommand": ["/bin/true"], "env": { "GEMINI_API_KEY": "", "CODEX_HOME": "/tmp/x" } },
+        }))
+        .await;
+    rejection_of(&update, "runtime_error");
+    nothing_leaked(&update);
+}
+
 /// Nobody could be asked — a locked screen, a remote request, no desk to stand at. Design §3: not
 /// a silent failure. Design §8: not something the browser may satisfy instead.
 #[tokio::test]
