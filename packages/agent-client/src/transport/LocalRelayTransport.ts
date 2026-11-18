@@ -93,6 +93,7 @@ import type {
   Runner,
   AskAnswer,
   RunnerAskArgs,
+  TurnPage,
   SessionRunner,
   SessionSettings,
   SessionStatus,
@@ -603,6 +604,21 @@ export class LocalRelayTransport implements AgentTransport {
     const page = await this.guard(() => this.client.readHistory!(sessionId, before))
     this.historyCursors.set(sessionId, page.before)
     return { text: transcriptOf(page.turns), more: page.before !== null }
+  }
+
+  /**
+   * `GET /v1/conversations/:id`, or one `…/history` page, as turns (P4 plan §4.3). Unlike
+   * `readSessionTranscript` it starts no poll loop and moves no cursor the timeline pages from.
+   * A road that cannot page answers no older turns and says the start is cut.
+   */
+  async readTurns(sessionId: string, before?: HistoryCursor): Promise<TurnPage> {
+    if (!before) {
+      const { snapshot } = await this.snapshot(sessionId)
+      return { turns: snapshot.turns, before: snapshot.historyBefore ?? null, cut: snapshot.truncatedBeforeSeq !== null }
+    }
+    if (!this.client.readHistory) return { turns: [], before: null, cut: true }
+    const page = await this.guard(() => this.client.readHistory!(sessionId, before))
+    return { turns: page.turns, before: page.before }
   }
 
   /**

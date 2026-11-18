@@ -77,7 +77,19 @@ describe('the ask store', () => {
     expect(transport.asks.map((a) => a.runnerId)).toEqual(['rnr_first', 'rnr_first'])
   })
 
-  it('leaves transcript as a marked seam', async () => {
-    await expect(new AskStore(new FakeTarget(transport)).transcript('conv_1')).rejects.toThrow()
+  it('reads a transcript through the transport’s turn reads, without counting it as a job', async () => {
+    transport.turnPages = [
+      { turns: [{ turnId: 'turn_2', role: 'assistant', startedAtMs: 2, endedAtMs: 3, text: '답' }], before: { generation: 0, seq: 9 } },
+      { turns: [{ turnId: 'turn_1', role: 'user', startedAtMs: 1, endedAtMs: 1, text: '질문' }], before: null },
+    ]
+    const s = new AskStore(new FakeTarget(transport))
+    const seen: number[] = []
+    s.subscribe(() => seen.push(s.getSnapshot().pending))
+
+    const result = await s.transcript('conv_1', { maxTurns: 1 })
+
+    expect(result).toEqual({ turns: [{ turnId: 'turn_2', role: 'assistant', startedAtMs: 2, endedAtMs: 3, text: '답', toolCalls: [] }], truncated: true })
+    expect(transport.turnReads).toEqual([{ sessionId: 'conv_1' }, { sessionId: 'conv_1', before: { generation: 0, seq: 9 } }])
+    expect(seen).toEqual([])
   })
 })

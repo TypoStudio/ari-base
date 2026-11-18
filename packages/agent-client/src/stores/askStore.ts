@@ -10,12 +10,13 @@
 //   ask       one question on `runners.ask`: `{ text, truncated?, usage? }`; the app picks the
 //             runner when none is named
 //   askJson   ask + strict JSON + schema check + one retry (`../ask/askJson.ts`)
-//   transcript  — a seam, see below
+//   transcript  a conversation's turns over the read routes (`../ask/transcript.ts`)
 //
 // State is only what a screen shows while a job runs: how many are in flight and the last failure.
 
 import { askJson, type AskJsonResult } from '../ask/askJson'
 import type { JsonSchema } from '../ask/schema'
+import { transcript as readTranscript, type Transcript } from '../ask/transcript'
 import { AgentFeatureUnsupportedError } from '../relay/transportShared'
 import type { AskAnswer, RunnerAskArgs } from '../transport/AgentTransport'
 import { AgentTransportUnavailableError } from '../transport/index'
@@ -57,15 +58,13 @@ export class AskStore extends Store<AskState> {
   }
 
   /**
-   * `agent.transcript(conversationId)` — SEAM, not built here.
-   *
-   * TODO(P4 C4): `reduceTranscript` + `transcript(conversationId, { maxTurns })` over the read routes
-   * the transport already pages (`readSessionTranscript` / `readOlderTranscript`), answering turns
-   * rather than NDJSON (P4 plan §4.3). Left to P4 because that step also adds `source` to tool events
-   * and decides what a turn carries; writing the shape now would be guessing at it.
+   * `agent.transcript(conversationId)`: the conversation's turns, newest `maxTurns` (500), over the
+   * read routes (`../ask/transcript.ts`). A read, not a job: it is not counted in `pending`.
    */
-  transcript(_conversationId: string): Promise<never> {
-    return Promise.reject(new AgentFeatureUnsupportedError('runnerAsk', 'unsupported'))
+  async transcript(conversationId: string, options?: { maxTurns?: number }): Promise<Transcript> {
+    const transport = this.target.transport()
+    if (!transport) throw new AgentTransportUnavailableError()
+    return readTranscript((before) => transport.readTurns(conversationId, before), options)
   }
 
   private async askOnce(args: AskArgs): Promise<AskAnswer> {

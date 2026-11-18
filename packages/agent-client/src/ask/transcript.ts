@@ -1,0 +1,118 @@
+// `agent.transcript` — a conversation's turns, for a page that grades or summarises it (design §5.4,
+// P4 plan §4.3). No command of its own: it reads `GET /v1/conversations/:id` and pages
+// `GET /v1/conversations/:id/history` backwards, the routes the timeline already reads, so it can
+// read only what those routes give this page's origin.
+//
+// What it does not return, because the read routes do not carry it: a tool call's result text
+// (a recorded call keeps whether it succeeded, `ok`, and nothing of its output), thinking, and the
+// conversation's `instructions`.
+
+import type { ConversationTurn, HistoryCursor, TurnOutcome, TurnRole } from '../relay/protocol'
+
+/** One tool call of a turn, as it was recorded. */
+export interface TranscriptToolCall {
+  name: string
+  input: unknown
+  /** The app trimmed the arguments. */
+  inputTruncated?: boolean
+  /** Whether the call's result reported success; absent while no result is recorded. */
+  ok?: boolean
+  /** `host` for the app's own tools. Absent until the read routes carry it (P4-C report). */
+  source?: 'host'
+}
+
+export interface TranscriptTurn {
+  turnId: string
+  role: TurnRole
+  startedAtMs: number
+  /** Absent while the turn is still running. */
+  endedAtMs?: number
+  /** Every text piece of the turn, joined in order. */
+  text: string
+  toolCalls: TranscriptToolCall[]
+  /** How the turn ended. Absent until the read routes carry it (P4-C report). */
+  outcome?: TurnOutcome
+}
+
+export interface Transcript {
+  /** Oldest first, at most `maxTurns` — the newest ones. */
+  turns: TranscriptTurn[]
+  /** Older turns exist that are not here: past `maxTurns`, or cut by the app's retention. */
+  truncated: boolean
+}
+
+/** One read of the routes: the snapshot's turns (no `before`), or a history page's. */
+export interface TurnPage {
+  turns: ConversationTurn[]
+  /** Where the page before this one ends; null at the start. */
+  before: HistoryCursor | null
+  /** The app's retention removed the conversation's first events (`truncatedBeforeSeq`). */
+  cut?: boolean
+}
+
+export const DEFAULT_MAX_TURNS = 500
+
+/**
+ * Route turns, oldest first, as transcript turns. A turn a page boundary split arrives twice with
+ * one `turnId`, the older half first; the halves become one turn.
+ */
+export function reduceTranscript(turns: readonly ConversationTurn[]): TranscriptTurn[] {
+  const out: TranscriptTurn[] = []
+  for (const turn of turns) {
+    const next = turnOf(turn)
+    const last = out.at(-1)
+    if (last?.turnId !== next.turnId) {
+      out.push(next)
+      continue
+    }
+    last.text += next.text
+    last.toolCalls.push(...next.toolCalls)
+    if (next.endedAtMs === undefined) delete last.endedAtMs
+    else last.endedAtMs = next.endedAtMs
+  }
+  return out
+}
+
+/**
+ * Reads pages with `read` until `maxTurns` turns are in hand or the start is reached, and answers
+ * the newest `maxTurns`. Whatever `read` throws is passed through.
+ */
+export async function transcript(
+  read: (before?: HistoryCursor) => Promise<TurnPage>,
+  options: { maxTurns?: number } = {},
+): Promise<Transcript> {
+  const max = Math.max(1, Math.floor(options.maxTurns ?? DEFAULT_MAX_TURNS))
+  const first = await read()
+  let raw = first.turns
+  let turns = reduceTranscript(raw)
+  let before = first.before
+  // One turn more than asked for: the oldest one in hand may be the newer half of a split turn.
+  while (before && turns.length <= max) {
+    const page = await read(before)
+    raw = [...page.turns, ...raw]
+    turns = reduceTranscript(raw)
+    before = page.before
+  }
+  return { turns: turns.slice(-max), truncated: turns.length > max || first.cut === true }
+}
+
+function turnOf(turn: ConversationTurn): TranscriptTurn {
+  const toolCalls: TranscriptToolCall[] = []
+  for (const part of turn.parts ?? []) {
+    if (part.kind !== 'toolCall') continue
+    toolCalls.push({
+      name: part.name,
+      input: part.input,
+      ...(part.inputTruncated ? { inputTruncated: true } : {}),
+      ...(typeof part.ok === 'boolean' ? { ok: part.ok } : {}),
+    })
+  }
+  return {
+    turnId: turn.turnId,
+    role: turn.role,
+    startedAtMs: turn.startedAtMs,
+    ...(typeof turn.endedAtMs === 'number' ? { endedAtMs: turn.endedAtMs } : {}),
+    text: turn.text,
+    toolCalls,
+  }
+}

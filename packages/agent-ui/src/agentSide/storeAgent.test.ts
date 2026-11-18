@@ -135,6 +135,16 @@ describe('createStoreAgent', () => {
     expect(transport.asks).toEqual([{ prompt: 'p' }])
   })
 
+  it('reads a transcript over the transport’s turn reads', async () => {
+    const { agent, transport } = agentOver()
+    transport.turnPages = [{ turns: [{ turnId: 'turn_1', role: 'user', startedAtMs: 1, endedAtMs: 1, text: '질문' }], before: null }]
+    await expect(agent.transcript('conv_1')).resolves.toEqual({
+      turns: [{ turnId: 'turn_1', role: 'user', startedAtMs: 1, endedAtMs: 1, text: '질문', toolCalls: [] }],
+      truncated: false,
+    })
+    expect(transport.turnReads).toEqual([{ sessionId: 'conv_1' }])
+  })
+
   it('runs askJson to a value, and refuses openSettings without a command for it', async () => {
     const { agent, transport } = agentOver()
     transport.askAnswer = '{"summary":"s","tags":["a"]}'

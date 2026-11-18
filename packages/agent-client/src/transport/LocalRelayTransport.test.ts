@@ -240,6 +240,38 @@ describe('LocalRelayTransport', () => {
     // Nothing else is refused this way: every other member is a command or a read route.
   })
 
+  // P4 plan §4.3 — `agent.transcript`'s reads: the fixture snapshot's turns, then the history pages
+  // from its `historyBefore`. A read only: no poll loop starts and the timeline's paging cursor
+  // does not move.
+  it('reads the routes as turns for a transcript, following nothing', async () => {
+    const device = await DeviceDouble.create()
+    const transport = await transportOver(device)
+    const { inner } = JSON.parse(
+      readFileSync(new URL('../../../../protocol/fixtures/conversation.snapshot.json', import.meta.url), 'utf8'),
+    ) as { inner: Record<string, unknown> }
+    const conversationId = inner['conversationId'] as string
+    device.stub(`GET /v1/conversations/${conversationId}`, async () => ({
+      body: await device.sealSnapshot(conversationId, inner, inner['seq'] as number),
+    }))
+    device.stub(`GET /v1/conversations/${conversationId}/history`, async (request) => ({
+      body: await device.seal(conversationId, {
+        turns: [{ turnId: 'turn_older1', role: 'user', startedAtMs: 1, endedAtMs: 2, text: `before ${request.query.get('seq')}` }],
+        before: null,
+      }),
+    }))
+
+    const first = await transport.readTurns(conversationId)
+    expect(first.turns).toEqual(inner['turns'])
+    expect(first.before).toEqual(inner['historyBefore'])
+    expect(first.cut).toBe(inner['truncatedBeforeSeq'] !== null)
+    const older = await transport.readTurns(conversationId, first.before!)
+    expect(older).toEqual({ turns: [expect.objectContaining({ text: `before ${(inner['historyBefore'] as { seq: number }).seq}` })], before: null })
+
+    expect(device.eventPolls).toEqual([])
+    // The timeline's own older-page cursor was never set by these reads.
+    expect(await transport.readOlderTranscript(conversationId)).toEqual({ text: '', more: false })
+  })
+
   it('opens a snapshot from the protocol fixture and maps it to the store shape', async () => {
     const device = await DeviceDouble.create()
     const transport = await transportOver(device)

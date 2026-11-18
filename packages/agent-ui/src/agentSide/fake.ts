@@ -4,6 +4,7 @@
 // host's real functions through `tools` — a real runner would call the same service through /api/mcp.
 // Moved here from web/src/agent/fake.ts in P5, so the app's own screens can use it too.
 import type { ChatSessionView, PermissionRequestView, SentAttachmentView, SessionSummary, TimelineItem, WorkspaceFolderView } from '../types'
+import type { TranscriptTurn } from '@ari/agent-client'
 import type { AgentSide, ConversationView, JsonSchema, ReadableStore, RunnerStatus, StartConversation, TargetView, ToolDone } from './agentSide'
 
 export interface FakeAgentOptions {
@@ -257,6 +258,25 @@ export function createFakeAgent(opts: FakeAgentOptions = {}): AgentSide {
       await pause(6)
       const about = (prompt.split(/^---$/m).pop() ?? prompt).replace(/\s+/g, ' ').trim()
       return { text: (ko ? '가짜 답: ' : 'Pretend answer: ') + about.slice(0, 120) }
+    },
+    // The timeline read back as turns, the way the app's read routes give them: no result text.
+    async transcript(id, options) {
+      known(id)
+      const turns: TranscriptTurn[] = []
+      let answer: TranscriptTurn | null = null
+      for (const item of viewOf(id).getSnapshot()?.items ?? []) {
+        if (item.kind === 'user') {
+          turns.push({ turnId: item.key, role: 'user', startedAtMs: 0, endedAtMs: 0, text: item.text, toolCalls: [] })
+          answer = null
+        } else if (item.kind === 'turnEnd') answer = null
+        else if (item.kind === 'assistant' || item.kind === 'tool') {
+          if (!answer) turns.push((answer = { turnId: item.key, role: 'assistant', startedAtMs: 0, text: '', toolCalls: [] }))
+          if (item.kind === 'assistant') answer.text += item.text
+          else answer.toolCalls.push({ name: item.name, input: item.input, ...(item.resultOk !== undefined ? { ok: item.resultOk } : {}) })
+        }
+      }
+      const max = options?.maxTurns ?? 500
+      return { turns: turns.slice(-max), truncated: turns.length > max }
     },
     async askJson<T>({ prompt, schema }: { prompt: string; schema: JsonSchema }) {
       await pause(6)

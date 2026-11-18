@@ -9,9 +9,10 @@
 //      would put arbitrary local execution one network hop away from the page.
 //   2. Every argument and return value is a named type exported from here.
 
-import type { TurnUsage } from '../relay/protocol'
+import type { HistoryCursor, TurnUsage } from '../relay/protocol'
+import type { TurnPage } from '../ask/transcript'
 
-export type { TurnUsage }
+export type { HistoryCursor, TurnPage, TurnUsage }
 
 // ── Group 1: capabilities ────────────────────────────────────────────────────
 
@@ -552,6 +553,11 @@ export interface AgentTransport {
    * `readSessionTranscript` returned.
    */
   readOlderTranscript?(sessionId: string): Promise<{ text: string; more: boolean }>
+  /**
+   * The read routes as turns, for `agent.transcript` (P4 plan §4.3): the snapshot's without
+   * `before`, else the history page that ends at `before`. A read only — it follows nothing.
+   */
+  readTurns(sessionId: string, before?: HistoryCursor): Promise<TurnPage>
   /** `workspace.cli-sessions` — the conversations the CLI already has on disk for one workspace. */
   listCliSessions(workspaceId: string, limit: number): Promise<CliSession[]>
   listPendingPermissions(sessionId: string): Promise<PermissionRequest[]>

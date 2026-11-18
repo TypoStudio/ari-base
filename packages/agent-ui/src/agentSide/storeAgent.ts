@@ -224,6 +224,7 @@ export function createStoreAgent(deps: StoreAgentDeps): AgentSide {
       }
     },
     ask: (args) => ask.ask(args),
+    transcript: (id, options) => ask.transcript(id, options),
     askJson: <T>(args: { prompt: string; schema: Record<string, unknown> }) => ask.askJson<T>(args).then((r) => r.value),
     onToolDone(name, handler: (event: ToolDone) => void) {
       return sessions.onToolFinished((event) => {

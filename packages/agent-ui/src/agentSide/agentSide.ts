@@ -8,11 +8,11 @@
 // A snapshot is replaced, never mutated; `subscribe` and `getSnapshot` are called unbound. The same
 // store object is returned for the same id, also for an id not known yet: its snapshot is null and
 // fills in when the session appears (a page reloaded on /sessions/:id before the list arrives).
-import type { AskAnswer, AskArgs, ReadableStore } from '@ari/agent-client'
+import type { AskAnswer, AskArgs, ReadableStore, Transcript } from '@ari/agent-client'
 import type { ConversationView, TargetView } from '../adapter/viewModels'
 import type { ConversationContext, RunnerOption, SentAttachmentView, SessionSummary, WorkspaceFolderView } from '../types'
 
-export type { AskAnswer, AskArgs, ReadableStore, ConversationView, TargetView }
+export type { AskAnswer, AskArgs, ReadableStore, Transcript, ConversationView, TargetView }
 
 /** A registered runner and what probing this computer found (`runners.probe`). */
 export interface RunnerStatus extends RunnerOption {
@@ -98,6 +98,11 @@ export interface AgentSide {
    * picks its role default and refuses with `runner_required` when it has none.
    */
   ask(args: AskArgs): Promise<AskAnswer>
+  /**
+   * A conversation's turns, oldest first, the newest `maxTurns` (500) of them (`agent.transcript`,
+   * design §5.4): text and tool calls with whether each succeeded, never a tool's result text.
+   */
+  transcript(conversationId: string, options?: { maxTurns?: number }): Promise<Transcript>
   /** One-off job with a structured answer (`agent.askJson`, design §5.4): resolves to JSON valid against `schema`. */
   askJson<T>(args: { prompt: string; schema: JsonSchema }): Promise<T>
   /** Calls `handler` whenever a tool named `name` finishes in any conversation. Returns the unsubscribe. */

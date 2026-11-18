@@ -23,6 +23,7 @@ import type {
   AskAnswer,
   Candidate,
   CliSession,
+  HistoryCursor,
   PermissionAnswer,
   PermissionRequest,
   Runner,
@@ -31,6 +32,7 @@ import type {
   SessionSettings,
   StartSessionArgs,
   TestResult,
+  TurnPage,
   Unsubscribe,
   WorkspaceDefaults,
   WorkspaceFolder,
@@ -198,6 +200,18 @@ export class FakeAgentTransport implements AgentTransport {
   }
   async readSessionTranscript(): Promise<string> {
     return this.transcript
+  }
+  /**
+   * What `readTurns` answers: the snapshot's page first, then each older page — the page after the
+   * one whose `before` was asked for. Every read is logged in `turnReads`.
+   */
+  turnPages: TurnPage[] = []
+  readonly turnReads: { sessionId: string; before?: HistoryCursor }[] = []
+  async readTurns(sessionId: string, before?: HistoryCursor): Promise<TurnPage> {
+    this.turnReads.push({ sessionId, ...(before ? { before } : {}) })
+    if (!before) return this.turnPages[0] ?? { turns: [], before: null }
+    const at = this.turnPages.findIndex((p) => p.before?.generation === before.generation && p.before.seq === before.seq)
+    return (at >= 0 && this.turnPages[at + 1]) || { turns: [], before: null }
   }
   /**
    * Settable, so a test can distinguish the two answers RLY-3-11 separated (D-3): a target that has
