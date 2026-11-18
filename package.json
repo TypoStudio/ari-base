@@ -3,9 +3,12 @@
   "private": true,
   "workspaces": [
     "app",
+    "web",
     "packages/*"
   ],
   "scripts": {
+    "build:web": "yarn workspace @ari/web build",
+    "test:web": "yarn workspace @ari/web test",
     "test:relay": "yarn workspace @ari/agent-client test:relay",
     "check-fixtures": "node protocol/check-fixtures.mjs",
     "gen:tauri-conf": "node scripts/gen-tauri-conf.mjs"
