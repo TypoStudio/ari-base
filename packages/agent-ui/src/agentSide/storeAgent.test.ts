@@ -128,6 +128,13 @@ describe('createStoreAgent', () => {
     expect(agent.runners.getSnapshot()[0]).toMatchObject({ state: 'error', detail: 'probe failed' })
   })
 
+  it('asks with no runner of its own choosing, and answers the whole answer', async () => {
+    const { agent, transport } = agentOver()
+    transport.askAnswer = { text: '답', usage: { outputTokens: 3 } }
+    await expect(agent.ask({ prompt: 'p' })).resolves.toEqual({ text: '답', usage: { outputTokens: 3 } })
+    expect(transport.asks).toEqual([{ prompt: 'p' }])
+  })
+
   it('runs askJson to a value, and refuses openSettings without a command for it', async () => {
     const { agent, transport } = agentOver()
     transport.askAnswer = '{"summary":"s","tags":["a"]}'

@@ -68,10 +68,12 @@ import {
   type InnerEvent,
   type MetricsSnapshot,
   type PermissionOption as RelayPermissionOption,
+  type RelayAskAnswer,
   type RelayMaskedRunner,
   type RelayPendingPermission,
   type RelayRunnerCandidate,
   type RelayRunnerSpec,
+  type TurnUsage,
 } from '../relay/protocol'
 import type {
   AgentCapabilities,
@@ -89,6 +91,7 @@ import type {
   PermissionAnswer,
   PermissionRequest,
   Runner,
+  AskAnswer,
   RunnerAskArgs,
   SessionRunner,
   SessionSettings,
@@ -428,16 +431,24 @@ export class LocalRelayTransport implements AgentTransport {
     return readList<string>(result, 'models').filter((m) => typeof m === 'string')
   }
 
-  /** `runners.ask` (RLY-5-106). Absent fields stay absent: the app reads a missing model as "default". */
-  async askRunner(args: RunnerAskArgs): Promise<string> {
+  /**
+   * `runners.ask` (RLY-5-106, P4 plan §4.1). Absent fields stay absent: the app reads a missing
+   * runner as its role default and a missing model as the runner's own.
+   */
+  async ask(args: RunnerAskArgs): Promise<AskAnswer> {
     const result = (await this.control('runners.ask', {
-      runnerId: args.runnerId,
+      runnerId: args.runnerId || undefined,
       model: args.model || undefined,
       prompt: args.prompt,
       attachmentIds: args.attachmentIds?.length ? args.attachmentIds : undefined,
       effort: args.effort || undefined,
-    })) as Record<string, unknown> | undefined
-    return typeof result?.['text'] === 'string' ? (result['text'] as string) : ''
+    })) as Partial<RelayAskAnswer> | undefined
+    const usage = usageOf(result?.usage)
+    return {
+      text: typeof result?.text === 'string' ? result.text : '',
+      ...(result?.truncated === true ? { truncated: true } : {}),
+      ...(usage ? { usage } : {}),
+    }
   }
 
   /**
@@ -1597,6 +1608,30 @@ function runnerOf(row: RelayMaskedRunner): Runner {
     defaultMode: row.defaultMode || undefined,
     protocol: row.protocol ?? null,
   }
+}
+
+const USAGE_KEYS = [
+  'contextTokens',
+  'contextWindow',
+  'inputTokens',
+  'outputTokens',
+  'cacheReadTokens',
+  'cacheWriteTokens',
+  'costUsd',
+] as const satisfies readonly (keyof TurnUsage)[]
+
+/**
+ * A `usage` object as the contract documents it (README §4.2): the seven keys, each a finite
+ * number or absent. Anything else is dropped; `undefined` when nothing is left.
+ */
+function usageOf(value: unknown): TurnUsage | undefined {
+  if (!value || typeof value !== 'object') return undefined
+  const usage: TurnUsage = {}
+  for (const key of USAGE_KEYS) {
+    const n = (value as Record<string, unknown>)[key]
+    if (typeof n === 'number' && Number.isFinite(n)) usage[key] = n
+  }
+  return Object.keys(usage).length ? usage : undefined
 }
 
 /** One `runners.probe` row as the `Candidate` the settings screen adopts. */

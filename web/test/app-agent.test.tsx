@@ -174,7 +174,7 @@ test('"talk" on a note starts a conversation with its context and instructions, 
   })
 })
 
-test('"summarise" asks over runners.ask, checks the JSON, and saves it on the note (F6)', async () => {
+test('"summarise" asks over runners.ask with the app’s own runner, checks the JSON, and saves it on the note (F6)', async () => {
   await addNote({ title: '장보기', body: '우유, 계란' })
   // The first answer is not valid against the schema; askJson asks once more.
   const answers = ['{"summary": 3}', '{"summary":"우유와 계란","tags":["장보기"]}']
@@ -196,7 +196,8 @@ test('"summarise" asks over runners.ask, checks the JSON, and saves it on the no
   await waitFor(() => expect(within(row('장보기')).getByText('우유와 계란')).toBeTruthy(), SLOW)
   const asks = device.received.filter((r) => r.inner.type === 'runners.ask').map((r) => r.inner as unknown as Record<string, unknown>)
   expect(asks).toHaveLength(2)
-  expect(asks[0]!['runnerId']).toBe('rnr_claude')
+  // The page names no runner: the app picks its role default (README §3.2 러너), the page does not guess one.
+  expect(asks.map((a) => 'runnerId' in a)).toEqual([false, false])
   expect(String(asks[1]!['prompt'])).toContain('answer.tags is required')
   const saved = (await listNotes()).find((n) => n.title === '장보기')!
   expect(saved.summary).toBe('우유와 계란')

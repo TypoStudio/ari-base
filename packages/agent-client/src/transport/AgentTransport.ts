@@ -9,6 +9,10 @@
 //      would put arbitrary local execution one network hop away from the page.
 //   2. Every argument and return value is a named type exported from here.
 
+import type { TurnUsage } from '../relay/protocol'
+
+export type { TurnUsage }
+
 // ── Group 1: capabilities ────────────────────────────────────────────────────
 
 /**
@@ -421,9 +425,13 @@ export interface AgentEventMap {
   'session/permission-resolved': SessionPermissionResolvedEvent
 }
 
-/** `runners.ask` (RLY-5-106). */
+/** `runners.ask` (RLY-5-106, P4 plan §4.1) — `agent.ask` on the wire. */
 export interface RunnerAskArgs {
-  runnerId: string
+  /**
+   * Absent: the app picks — role `work`, else `chat`, else the session default — and refuses with
+   * `runner_required` when it has none. The page does not guess a runner for it.
+   */
+  runnerId?: string
   /** Empty or absent: the runner's own default. */
   model?: string
   prompt: string
@@ -431,6 +439,15 @@ export interface RunnerAskArgs {
   attachmentIds?: string[]
   /** How hard to think (RLY-5-112). Absent: the runner's own default. */
   effort?: 'low' | 'medium' | 'high'
+}
+
+/** What `runners.ask` answers (README §3.2 러너). */
+export interface AskAnswer {
+  text: string
+  /** The app cut the answer at 1 MiB. */
+  truncated?: boolean
+  /** What the runner reported for this one request. */
+  usage?: TurnUsage
 }
 
 export type AgentEventChannel = keyof AgentEventMap
@@ -493,8 +510,8 @@ export interface AgentTransport {
    * `AgentFeatureUnsupportedError`, which is a different thing again and the caller may ignore.
    */
   listRunnerModels(id: string): Promise<string[]>
-  /** One question to a runner, its answer as text (RLY-5-106). See `RunnerAskArgs`. */
-  askRunner(args: RunnerAskArgs): Promise<string>
+  /** `agent.ask`: one question, no tools, no conversation (`runners.ask`). See `RunnerAskArgs`. */
+  ask(args: RunnerAskArgs): Promise<AskAnswer>
   listSessionRunners(): Promise<SessionRunner[]>
   /** `workspace.list` — this origin's workspaces (README §3.2). */
   listWorkspaces(): Promise<WorkspaceFolder[]>

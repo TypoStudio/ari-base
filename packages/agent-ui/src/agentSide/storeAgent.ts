@@ -223,6 +223,7 @@ export function createStoreAgent(deps: StoreAgentDeps): AgentSide {
         throw e
       }
     },
+    ask: (args) => ask.ask(args),
     askJson: <T>(args: { prompt: string; schema: Record<string, unknown> }) => ask.askJson<T>(args).then((r) => r.value),
     onToolDone(name, handler: (event: ToolDone) => void) {
       return sessions.onToolFinished((event) => {

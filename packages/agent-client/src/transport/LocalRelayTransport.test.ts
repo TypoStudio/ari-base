@@ -1662,6 +1662,35 @@ describe('LocalRelayTransport runners and settings', () => {
     })
   }
 
+  // P4 plan §4.1 — the fixture `variants/runners.ask.default-runner.json`: no runnerId means the app
+  // picks; the answer is `{ text, truncated?, usage? }` (`RelayAskAnswer`).
+  it('asks without a runner of its own choosing and reads the whole answer', async () => {
+    const device = await DeviceDouble.create()
+    const transport = await transportOver(device)
+    const sent = stubControl(device, () => ({
+      text: '요약입니다.',
+      truncated: true,
+      usage: { inputTokens: 120, outputTokens: 30, costUsd: 0.001, bogus: 1, contextTokens: 'many' },
+    }))
+
+    const answer = await transport.ask({ prompt: '이 메모를 한 문장으로 요약하세요.', model: '', attachmentIds: [] })
+    await transport.ask({ prompt: 'p', runnerId: 'rnr_kU3pQ1ZaH7bNmX0lTvE9Aw', model: 'sonnet', effort: 'low' })
+
+    expect(answer).toEqual({ text: '요약입니다.', truncated: true, usage: { inputTokens: 120, outputTokens: 30, costUsd: 0.001 } })
+    const fields = (inner: Record<string, unknown>) =>
+      Object.keys(inner).filter((k) => !['type', 'commandId', 'clientRequestId', 'conversationId', 'generation', 'issuedAtMs', 'expectedRevision'].includes(k))
+    expect(sent[0]!['type']).toBe('runners.ask')
+    expect(fields(sent[0]!)).toEqual(['prompt'])
+    expect(sent[1]).toMatchObject({ runnerId: 'rnr_kU3pQ1ZaH7bNmX0lTvE9Aw', model: 'sonnet', effort: 'low' })
+  })
+
+  it('reads an answer with only text, as a P3 app sends it', async () => {
+    const device = await DeviceDouble.create()
+    const transport = await transportOver(device)
+    stubControl(device, () => ({ text: '답' }))
+    expect(await transport.ask({ prompt: 'p' })).toEqual({ text: '답' })
+  })
+
   it('maps each runner and settings method onto its inner command', async () => {
     const device = await DeviceDouble.create()
     const transport = await transportOver(device)

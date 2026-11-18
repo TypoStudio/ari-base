@@ -253,6 +253,11 @@ export function createFakeAgent(opts: FakeAgentOptions = {}): AgentSide {
       await pause(4)
       runners.set(RUNNERS)
     },
+    async ask({ prompt }) {
+      await pause(6)
+      const about = (prompt.split(/^---$/m).pop() ?? prompt).replace(/\s+/g, ' ').trim()
+      return { text: (ko ? '가짜 답: ' : 'Pretend answer: ') + about.slice(0, 120) }
+    },
     async askJson<T>({ prompt, schema }: { prompt: string; schema: JsonSchema }) {
       await pause(6)
       // The text after the last `---` line is what the answer is about.

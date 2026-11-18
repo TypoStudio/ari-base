@@ -20,6 +20,7 @@ import type {
   AgentFeatureSupport,
   AgentSession,
   AgentTransport,
+  AskAnswer,
   Candidate,
   CliSession,
   PermissionAnswer,
@@ -131,13 +132,13 @@ export class FakeAgentTransport implements AgentTransport {
   async listRunnerModels(id: string): Promise<string[]> {
     return this.runnerModels[id] ?? []
   }
-  /** Every `runners.ask` a screen sent, and what the runner answers. */
+  /** Every `runners.ask` a screen sent, and what the runner answers (a string is `{ text }`). */
   readonly asks: RunnerAskArgs[] = []
-  askAnswer: string | Error = ''
-  async askRunner(args: RunnerAskArgs): Promise<string> {
+  askAnswer: string | AskAnswer | Error = ''
+  async ask(args: RunnerAskArgs): Promise<AskAnswer> {
     this.asks.push(args)
     if (this.askAnswer instanceof Error) throw this.askAnswer
-    return this.askAnswer
+    return typeof this.askAnswer === 'string' ? { text: this.askAnswer } : this.askAnswer
   }
   /** Settable so a screen test can have a runner that speaks a session protocol. */
   sessionRunners: SessionRunner[] = []

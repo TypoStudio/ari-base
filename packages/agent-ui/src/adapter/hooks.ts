@@ -7,7 +7,7 @@
 //   const { askJson, pending } = useAsk(askStore)
 //   const toasts = useToasts(notifyStore)                   → <Toasts toasts={toasts} … />
 import { useCallback, useMemo, useSyncExternalStore } from 'react'
-import type { AskArgs, AskStore, JsonSchema, NotifyStore, ReadableStore, SessionStore, TargetStore } from '@ari/agent-client'
+import type { AskAnswer, AskArgs, AskStore, JsonSchema, NotifyStore, ReadableStore, SessionStore, TargetStore } from '@ari/agent-client'
 import { useT } from '../i18n/I18n'
 import type { RunnerOption, SessionSummary, ToastView } from '../types'
 import { conversationView } from './derive'
@@ -43,7 +43,7 @@ export function useTarget(store: TargetStore): TargetView & { offline: boolean; 
 export function useAsk(store: AskStore): {
   pending: number
   error: string | null
-  ask: (args: AskArgs) => Promise<string>
+  ask: (args: AskArgs) => Promise<AskAnswer>
   askJson: <T>(args: AskArgs & { schema: JsonSchema }) => Promise<T>
 } {
   const state = useStoreSnapshot(store)
