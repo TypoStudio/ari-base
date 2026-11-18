@@ -253,6 +253,8 @@ export interface RelayWorkspace {
   defaultEffort?: string | null
   hasRoot: boolean
   root?: string
+  /** The stored extra instructions; like `root`, only for a screen on this computer. Absent: none, or not told. */
+  extraPrompt?: string
   registeredAt: string
 }
 
@@ -1578,6 +1580,7 @@ function workspaceOf(row: RelayWorkspace): WorkspaceFolder {
     ...(row.defaultRunnerId ? { defaultRunnerId: row.defaultRunnerId } : {}),
     ...(row.defaultModel ? { defaultModel: row.defaultModel } : {}),
     ...(row.defaultEffort ? { defaultEffort: row.defaultEffort } : {}),
+    ...(typeof row.extraPrompt === 'string' && row.extraPrompt ? { extraPrompt: row.extraPrompt } : {}),
     ...(row.registeredAt ? { registeredAt: row.registeredAt } : {}),
   }
 }

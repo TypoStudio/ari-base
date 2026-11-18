@@ -171,6 +171,7 @@ function folderOf(w: WorkspaceFolder): WorkspaceFolderView {
     ...(w.defaultRunnerId ? { defaultAccountId: w.defaultRunnerId } : {}),
     ...(w.defaultModel ? { defaultModel: w.defaultModel } : {}),
     ...(w.defaultEffort ? { defaultEffort: w.defaultEffort } : {}),
+    ...(w.extraPrompt ? { extraPrompt: w.extraPrompt } : {}),
   }
 }
 

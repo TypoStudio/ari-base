@@ -1127,6 +1127,7 @@ describe('LocalRelayTransport', () => {
           hasRoot: true,
           registeredAt: '2026-11-18T00:00:00Z',
           root: '/Users/me/work/notes',
+          extraPrompt: '항상 테스트를 먼저 돌린다',
         },
         {
           workspaceId: 'wks_Dv9-WBNZPiULBKiZyhDXkQ',
@@ -1148,10 +1149,13 @@ describe('LocalRelayTransport', () => {
       root: '/Users/me/work/notes',
       defaultRunnerId: 'rnr_1',
       defaultEffort: 'high',
+      extraPrompt: '항상 테스트를 먼저 돌린다',
       registeredAt: '2026-11-18T00:00:00Z',
     })
     expect(unnamed).toMatchObject({ key: 'acme/DEV', hasRoot: false })
     expect(unnamed).not.toHaveProperty('root')
+    // Like `root`, the instructions come only to a screen on this computer; absent is "not told".
+    expect(unnamed).not.toHaveProperty('extraPrompt')
   })
 
   // RLY-5-56, in v2's terms: an absent field is left as stored and `''` clears it (README §3.2), so

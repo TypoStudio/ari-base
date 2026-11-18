@@ -215,6 +215,8 @@ export interface WorkspaceFolder {
   defaultRunnerId?: string
   defaultModel?: string
   defaultEffort?: string
+  /** The stored extra instructions. Like `root`, only for a screen on this computer: absent is "none, or not told". */
+  extraPrompt?: string
   registeredAt?: string
 }
 

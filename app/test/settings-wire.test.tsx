@@ -29,7 +29,7 @@ type Prices = Record<string, { inPerMTok: number; outPerMTok: number }>
  * `runners::masked` for an HTTP runner with a key. `withPrices` is the row once it carries the
  * account's stored `prices` (always present, `{}` when none); without it, the row as it is today.
  */
-function harness({ withPrices }: { withPrices: boolean }) {
+function harness({ withPrices, extraPrompt }: { withPrices: boolean; extraPrompt?: string }) {
   const stored: Prices = { m1: { inPerMTok: 1, outPerMTok: 2 } }
   const row = () => ({
     runnerId: 'rnr_a', kind: 'http', type: 'openai-compat', name: 'Paid API', models: ['m1', 'm2'], protocol: null,
@@ -56,7 +56,12 @@ function harness({ withPrices }: { withPrices: boolean }) {
     'settings.get': { session: { idleTimeoutMin: 30, connectMcp: true }, mcp: { configured: false } },
     // Workspace.to_json_for: no extraPrompt.
     'workspace.list': {
-      workspaces: [{ workspaceId: 'wks_a', key: 'alpha', hasRoot: true, defaultRunnerId: 'rnr_a', defaultModel: 'm1' }],
+      workspaces: [
+        {
+          workspaceId: 'wks_a', key: 'alpha', hasRoot: true, defaultRunnerId: 'rnr_a', defaultModel: 'm1',
+          ...(extraPrompt ? { extraPrompt } : {}),
+        },
+      ],
     },
     'workspace.set-defaults': { workspaceId: 'wks_a', key: 'alpha', hasRoot: true },
     // runners.test answers { ok, message }; the transport maps message → detail.
@@ -142,7 +147,20 @@ describe('work folder defaults over the real adapters', () => {
     expect(await editFolder('Default account')).toEqual(expect.objectContaining({ defaultRunnerId: '', defaultModel: '' }))
   })
 
-  it('does not wipe the folder’s instructions, which this window is not shown', async () => {
+  // On this computer the app sends the stored instructions with the list: shown, and clearable.
+  it('shows the folder’s stored instructions and clears them when the box is emptied', async () => {
+    const { transport } = harness({ withPrices: true, extraPrompt: '항상 테스트를 먼저 돌린다' })
+    await openAccounts()
+    fireEvent.click(await screen.findByRole('button', { name: 'Edit' }))
+    const dialog = await screen.findByRole('dialog')
+    const box = within(dialog).getByDisplayValue('항상 테스트를 먼저 돌린다')
+    fireEvent.change(box, { target: { value: '' } })
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Save' }))
+    await waitFor(() => expect(transport.sent.some(([t]) => t === 'workspace.set-defaults')).toBe(true))
+    expect(transport.sent.find(([t]) => t === 'workspace.set-defaults')![1]).toEqual(expect.objectContaining({ extraPrompt: '' }))
+  })
+
+  it('does not wipe the folder’s instructions when the app did not send them', async () => {
     // What goes on the wire (an `undefined` field is not sent).
     expect(JSON.parse(JSON.stringify(await editFolder('Other API')))).not.toHaveProperty('extraPrompt')
   })
