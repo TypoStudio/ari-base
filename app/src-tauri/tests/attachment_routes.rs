@@ -20,6 +20,7 @@ use base64::Engine;
 use common::{open_sealed, send, FrameSpec, Reply, TestBrowser};
 use sha2::{Digest, Sha256};
 
+use simple_issue_tracker_relay_lib::transport::session::SESSION_HEADER;
 use simple_issue_tracker_relay_lib::crypto::frame::Frame;
 use simple_issue_tracker_relay_lib::crypto::session::SessionKeys;
 use simple_issue_tracker_relay_lib::runtime::attachments::{self, MAX_FILES};
@@ -65,7 +66,7 @@ impl Harness {
     fn headers(&self) -> Vec<(&str, &str)> {
         vec![
             ("Origin", DEPLOYMENT_A),
-            ("X-Relay-Session", self.session_id.as_str()),
+            (SESSION_HEADER, self.session_id.as_str()),
             ("Content-Type", "application/json"),
         ]
     }

@@ -577,7 +577,7 @@ mod tests {
     #[test]
     fn a_sealed_response_round_trips_and_carries_no_signature() {
         let f = fixture();
-        let value = serde_json::json!({ "protocolVersions": [1] });
+        let value = serde_json::json!({ "protocolVersions": [PROTOCOL_VERSION] });
         let envelope = seal_json(&f.session, 0, CONTROL_CONVERSATION_ID, NOW, &value).expect("seal");
 
         assert_eq!(envelope.direction, Direction::DeviceToBrowser);

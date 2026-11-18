@@ -8,7 +8,7 @@
 //! (`desktop/spike/loopback/server/src/main.rs`), tests included: that code is the only place the
 //! semantics were checked against real browsers, so rewriting them here would throw the evidence
 //! away. What this file adds is the part the spike had no notion of — the **session binding**. An
-//! origin being on the allow-list is not enough; once a request carries `X-Relay-Session`, the
+//! origin being on the allow-list is not enough; once a request carries `X-Agent-Session`, the
 //! origin must equal *that session's* `deploymentId`, so a page on server B cannot borrow a
 //! session the browser opened for server A (D8).
 //!
@@ -117,9 +117,6 @@ pub enum Route {
         conversation_id: String,
         permission_id: String,
     },
-    /// `GET /v1/ws` — the event socket's path. Its server side was removed in P1; the route stays so
-    /// the path keeps answering `426` until protocol v2 drops it.
-    Socket,
     /// `GET /v1/commands/:commandId` — what happened to one command (RLY-5-1).
     ///
     /// Not under `/v1/conversations/:id/` although the relay's twin is: the question is asked when
@@ -169,7 +166,6 @@ pub fn resolve_route(path: &str) -> Option<(Route, RouteSpec)> {
         )),
         "/v1/workspaces" => Some((Route::Workspaces, spec(Method::GET, true, true, false))),
         "/v1/conversations" => Some((Route::Conversations, spec(Method::GET, true, true, false))),
-        "/v1/ws" => Some((Route::Socket, spec(Method::GET, true, true, false))),
         _ => command_status_route(path)
             .map(|route| (route, spec(Method::GET, true, true, false)))
             .or_else(|| {
@@ -576,7 +572,7 @@ impl Guard {
             return Decision::Preflight(Preflight {
                 origin,
                 allow_headers: header(headers, "access-control-request-headers")
-                    .unwrap_or("content-type, x-relay-session")
+                    .unwrap_or("content-type, x-agent-session")
                     .to_string(),
                 private_network: header(headers, "access-control-request-private-network")
                     == Some("true"),
@@ -723,7 +719,7 @@ mod tests {
         let mut headers = HeaderMap::new();
         headers.insert("origin", "https://issue.example-a.test".parse().unwrap());
         headers.insert("host", "127.0.0.1:47600".parse().unwrap());
-        headers.insert("x-relay-session", session.parse().unwrap());
+        headers.insert(super::super::session::SESSION_HEADER, session.parse().unwrap());
         headers.insert("authorization", format!("Bearer {session}").parse().unwrap());
         headers.insert("sec-websocket-protocol", session.parse().unwrap());
         let rejection = Rejection { status: 401, reason: "unknown-session", origin: None };

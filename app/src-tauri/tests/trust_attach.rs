@@ -21,6 +21,7 @@ use std::time::Duration;
 
 use common::{open_sealed, FrameSpec, Reply, TestBrowser};
 
+use simple_issue_tracker_relay_lib::transport::session::SESSION_HEADER;
 use simple_issue_tracker_relay_lib::crypto::keys::public_to_jwk;
 use simple_issue_tracker_relay_lib::crypto::session::SessionKeys;
 use simple_issue_tracker_relay_lib::runtime::commands::{
@@ -192,7 +193,7 @@ impl App {
             method,
             path,
             &[
-                ("X-Relay-Session".to_string(), session.to_string()),
+                (SESSION_HEADER.to_string(), session.to_string()),
                 ("Content-Type".to_string(), "application/json".to_string()),
             ],
             body,
@@ -401,7 +402,7 @@ async fn a_bundled_window_that_navigates_to_a_server_loses_its_approval() {
         BUNDLED_ORIGIN,
         "GET",
         "/v1/capabilities",
-        &[("X-Relay-Session".to_string(), session.clone())],
+        &[(SESSION_HEADER.to_string(), session.clone())],
         None,
     )
     .await

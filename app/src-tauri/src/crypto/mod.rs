@@ -19,6 +19,6 @@ pub mod vectors;
 pub mod wire;
 
 /// Bumped whenever any byte layout in `wire.rs` changes. Peers refuse to talk across versions.
-pub const PROTOCOL_VERSION: u8 = 1;
+pub const PROTOCOL_VERSION: u8 = 2;
 
 pub const SUITE: &str = "P-256-ECDH_HKDF-SHA256_AES-256-GCM_ECDSA-P-256-SHA-256";

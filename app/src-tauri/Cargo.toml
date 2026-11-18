@@ -3,6 +3,7 @@ name = "ari-base-desktop"
 version = "0.3.3"
 description = "Simple Issue Tracker — server windows and a tray-resident agent execution host"
 authors = ["TypoStudio"]
+license = "MIT"
 edition = "2021"
 rust-version = "1.90"
 

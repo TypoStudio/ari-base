@@ -2298,14 +2298,13 @@ impl ModelRunner for RuntimeModelRunner {
     }
 }
 
-/// [`JobDispatcher`] for a build without a job runner: every `quick.start-issue-work` is refused
-/// with `not_routed_yet`, the same code a removed command answers.
+/// [`JobDispatcher`] for a build without a job runner: every `quick.start-issue-work` is refused.
 pub struct NoJobDispatcher;
 
 impl JobDispatcher for NoJobDispatcher {
     fn dispatch<'a>(&'a self, _spec: IssueWorkSpec) -> QuickFuture<'a, Result<String, String>> {
         Box::pin(async move {
-            Err(coded_rejection(reject::NOT_ROUTED_YET, "이 앱은 작업 실행을 지원하지 않습니다."))
+            Err(coded_rejection(reject::RUNTIME, "이 앱은 작업 실행을 지원하지 않습니다."))
         })
     }
 }

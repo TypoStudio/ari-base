@@ -7,6 +7,7 @@ use std::sync::Arc;
 
 use common::{challenge_body, open_session, TestBrowser};
 
+use simple_issue_tracker_relay_lib::transport::session::SESSION_HEADER;
 use simple_issue_tracker_relay_lib::transport::local::relay_from_window;
 use simple_issue_tracker_relay_lib::transport::{
     ApprovedBrowsers, InMemoryHost, LocalTransportConfig, LocalTransportHandle, TransportHost,
@@ -45,7 +46,7 @@ fn approve(browsers: &ApprovedBrowsers, browser: &TestBrowser, label: &str) {
 }
 
 fn session_header(session: &str) -> Vec<(String, String)> {
-    vec![("X-Relay-Session".to_string(), session.to_string())]
+    vec![(SESSION_HEADER.to_string(), session.to_string())]
 }
 
 #[tokio::test]
@@ -145,12 +146,16 @@ async fn the_relay_refuses_what_is_not_a_v1_request() {
         ("DELETE", "/v1/capabilities"),
         ("GET", "/api/auth/me"),
         ("GET", "http://evil.test/v1/capabilities"),
-        ("GET", "/v1/ws"),
     ] {
         let refused =
             relay_from_window(Arc::clone(&transport), DEPLOYMENT_A, method, path, &[], None).await;
         assert!(refused.is_err(), "{method} {path}");
     }
+    // Protocol v2 has no event socket: its old path is no route at all, not a refused upgrade.
+    let socket = relay_from_window(Arc::clone(&transport), DEPLOYMENT_A, "GET", "/v1/ws", &[], None)
+        .await
+        .expect("a /v1 path reaches the guard");
+    assert_eq!(socket.status, 404);
 }
 
 /// 삭제 in the settings window takes an attached window's agent at once, by the same teardown.

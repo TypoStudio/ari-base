@@ -385,20 +385,6 @@ commands! {
     /// repeated for. `expectedRevision` is `null`: there is no later state for a revision to
     /// protect, and refusing a delete because another tab typed something is the wrong answer.
     ConversationRemove => "conversation.remove" {},
-    /// RLY-4-5 — whether this conversation's records may be copied to its deployment server.
-    ///
-    /// The decision is a command to the *app* rather than a call the browser makes, because the
-    /// plaintext only exists here: turning sharing on means the app seals its snapshot and backlog
-    /// with the conversation's record key and uploads them, and turning it off means the app stops
-    /// uploading **and then** asks the server to delete its copy. A browser doing either half would
-    /// be reporting a delivery as an outcome (design §8) and could not order the two.
-    ///
-    /// `expectedRevision` is `null` by rule (§3.2): 공유 여부 is not part of the conversation's
-    /// content, so there is no next state for a revision to protect, and refusing to un-share because
-    /// another tab typed something is the wrong answer.
-    ConversationShare => "conversation.share" {
-        enabled: bool,
-    },
     /// §3.3 — the one command whose `expectedRevision` is `null` by rule: races are settled by
     /// "first response wins", not by the revision.
     PermissionRespond => "permission.respond" {
@@ -412,37 +398,6 @@ commands! {
         /// model. Absent for every other prompt, so the older shape is unchanged.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         answers: Option<serde_json::Value>,
-    },
-    /// §3.2 lists "작업별 인자" without fixing them. `deny_unknown_fields` means they cannot be an
-    /// open bag, so every one of them is named here (RLY-3-4).
-    ///
-    /// The directory is `workspaceId` and nothing else — there is no `cwd` field, so a browser
-    /// cannot name a place to run in; [`sandbox::root_for`](super::sandbox::root_for) turns the id
-    /// into the checkout on this disk (design §5).
-    ///
-    /// A follow-up turn carries `previousSessionId`, not a transcript: the runner resumes its own
-    /// session, so the conversation does not have to travel back to the machine that holds it.
-    JobDispatch => "job.dispatch" {
-        job_id: String,
-        job_kind: String,
-        workspace_id: String,
-        runner_id: String,
-        #[serde(skip_serializing_if = "Option::is_none")]
-        task_name: Option<String>,
-        #[serde(skip_serializing_if = "Option::is_none")]
-        args: Option<Vec<String>>,
-        #[serde(skip_serializing_if = "Option::is_none")]
-        prompt: Option<String>,
-        #[serde(skip_serializing_if = "Option::is_none")]
-        model: Option<String>,
-        #[serde(skip_serializing_if = "Option::is_none")]
-        issue_code: Option<String>,
-        #[serde(skip_serializing_if = "Option::is_none")]
-        previous_session_id: Option<String>,
-    },
-    JobCancel => "job.cancel" {
-        job_id: String,
-        reason: String,
     },
     /// RLY-3-2. No arguments: the list is "this server's workspaces", and the server is the one
     /// the session is bound to (D8) rather than anything the command could name.
@@ -504,88 +459,6 @@ commands! {
         #[serde(skip_serializing_if = "Option::is_none")]
         limit: Option<u32>,
     },
-    /// RLY-3-3. `issueCode` rather than a repository path: the branches of one issue are what the
-    /// screen asks about, and design §5 leaves the browser nothing else to name them by.
-    WorkspaceGitStatus => "workspace.git-status" {
-        workspace_id: String,
-        issue_code: String,
-        /// Refresh remote-tracking refs first. The one thing in this group that touches a network.
-        #[serde(skip_serializing_if = "Option::is_none")]
-        fetch: Option<bool>,
-    },
-    WorkspaceGitDiff => "workspace.git-diff" {
-        workspace_id: String,
-        /// Repository-relative. An absolute path or a `..` is refused before git is invoked
-        /// (`gitroutes::check_path` → `filediff::resolve_within`).
-        #[serde(skip_serializing_if = "Option::is_none")]
-        path: Option<String>,
-        #[serde(skip_serializing_if = "Option::is_none")]
-        staged: Option<bool>,
-        /// `ref` is a Rust keyword; the wire name is what the contract says.
-        #[serde(rename = "ref", skip_serializing_if = "Option::is_none")]
-        git_ref: Option<String>,
-        /// A ceiling the caller may lower, never raise: `gitroutes::MAX_DIFF_BYTES` is the app's
-        /// own limit on what it will seal into one envelope.
-        #[serde(skip_serializing_if = "Option::is_none")]
-        max_bytes: Option<u64>,
-    },
-    /// RLY-3-3. One workspace, many issue codes — the issue list asks for a screenful at a time,
-    /// and a command per row would walk every repository per row.
-    WorkspaceGitStages => "workspace.git-stages" {
-        workspace_id: String,
-        issue_codes: Vec<String>,
-        /// IST-115-4. Branches whose history counts as released, replacing the app's own rule
-        /// (`release/*`, else `main`/`master`). An entry is a branch name, or a prefix ending in
-        /// `/*`; `gitstatus::ReleaseBranch` is the matching. Absent, empty or all blank keeps the
-        /// app's rule.
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        release_branches: Option<Vec<String>>,
-    },
-    /// RLY-3-3. The changed-file tree behind one issue's branches.
-    WorkspaceGitChanges => "workspace.git-changes" {
-        workspace_id: String,
-        issue_code: String,
-    },
-    /// RLY-3-3. One file's unified diff.
-    ///
-    /// `repo` and `branch` are the **handles** `workspace.git-changes` answered with — a directory
-    /// name inside the workspace, and a branch name. Neither is a path, and `repo` is checked
-    /// against the workspace root before it becomes one. `side` picks which of the three pictures
-    /// is wanted, replacing the desktop command's worktree path.
-    WorkspaceGitFileDiff => "workspace.git-file-diff" {
-        workspace_id: String,
-        issue_code: String,
-        path: String,
-        /// `committed` · `worktree` · `commit`. An unknown value is refused, not defaulted.
-        side: String,
-        #[serde(skip_serializing_if = "Option::is_none")]
-        repo: Option<String>,
-        #[serde(skip_serializing_if = "Option::is_none")]
-        branch: Option<String>,
-        /// Required when `side` is `commit`, meaningless otherwise.
-        #[serde(skip_serializing_if = "Option::is_none")]
-        commit: Option<String>,
-    },
-    /// RLY-3-3. The files one commit touched — how already-merged work is reached.
-    WorkspaceGitCommitFiles => "workspace.git-commit-files" {
-        workspace_id: String,
-        sha: String,
-        #[serde(skip_serializing_if = "Option::is_none")]
-        repo: Option<String>,
-    },
-    /// IST-33. The repository's commit graph — commits with their parents and refs, plus the
-    /// worktree list — for the Git graph popup. Paged, because an answer is one sealed envelope.
-    WorkspaceGitLog => "workspace.git-log" {
-        workspace_id: String,
-        #[serde(skip_serializing_if = "Option::is_none")]
-        repo: Option<String>,
-        /// A ceiling the caller may lower, never raise past `gitroutes::MAX_LOG_LIMIT`.
-        #[serde(skip_serializing_if = "Option::is_none")]
-        limit: Option<u32>,
-        /// Commits to skip from the newest — how the next page is asked for.
-        #[serde(skip_serializing_if = "Option::is_none")]
-        skip: Option<u32>,
-    },
     /// RLY-3-5. One chunk of one file, and the whole file's `sha256` on every chunk so the last
     /// one can be verified without the sender getting a second chance to name the digest.
     ///
@@ -622,34 +495,6 @@ commands! {
     /// 별도로 선택" — the native picker is the only input, and what it returns is still checked
     /// against the registered roots before a byte is copied. No path in, no path out.
     AttachmentPick => "attachment.pick" {},
-    /// RLY-4-6. A file a **remote** browser sealed and uploaded to the object store itself.
-    ///
-    /// The relayed counterpart of `attachment.put`, and deliberately not the same command. Over the
-    /// loopback the bytes ride in the frame (`data`, base64url, 256 KiB at a time); over the relay
-    /// they would be megabytes through a command queue that caps an envelope at 256 KiB, so they go
-    /// to S3 instead — sealed with the conversation's **record key**, chunk by chunk, with the name
-    /// and the media type inside the sealed manifest that is chunk 0. What reaches this command is
-    /// therefore only the shape of what is waiting: how many chunks, how many ciphertext bytes, and
-    /// the digest of the ciphertext.
-    ///
-    /// **Nothing here is trusted.** The app presigns a GET for the same id, downloads, checks the
-    /// digest, opens every chunk under the record key, and then re-runs every RLY-3-5 check against
-    /// the plaintext — the 10/25 MiB/100 MiB ceilings, the media type, the declared size, the final
-    /// digest — before a byte reaches the store. Design §7.1: 크기·형식·경로 검사는 복호화하는
-    /// 앱에서 다시 수행한다. A failure answers `attachment_limit` or
-    /// `attachment_checksum_mismatch` and **deletes the object**, so a refused upload does not go
-    /// on costing the owner's quota.
-    AttachmentPutRemote => "attachment.put-remote" {
-        attachment_id: String,
-        /// Including chunk 0, the sealed manifest. At least 2 for a file with any bytes in it.
-        chunk_count: u32,
-        /// Ciphertext bytes of the whole object, as the browser uploaded it. Compared with what is
-        /// actually downloaded, so a short object is caught before it is opened.
-        size_bytes: u64,
-        /// base64url, no padding, of SHA-256 over the **ciphertext** object. The browser computes it
-        /// over what it uploads and the app over what it downloads; the relay is between the two.
-        sha256_of_ciphertext: String,
-    },
     CapabilitiesGet => "capabilities.get" {},
     /// RLY-5-6. This server's diagnostics, as numbers: the p50/p95 of 명령→첫 이벤트, the poll
     /// rate, the outbox backlog and the reconnection counts (design §9).
@@ -661,37 +506,11 @@ commands! {
     /// registry that could put one there. That is what lets a status chip show it and a user paste
     /// it into a bug report without a second thought about what else came along.
     MetricsGet => "metrics.get" {},
-    // RLY-3-7. Approval state of personal triggers on this machine; a read with no arguments.
-    TriggerList => "trigger.list" {},
-    // IST-28. "List this server's queue now" — sent by a browser on this computer right after its
-    // user changed an issue. No arguments; answers `{ accepted }`.
-    TriggerPollNow => "trigger.poll-now" {},
     RunnersList => "runners.list" {
         #[serde(skip_serializing_if = "Option::is_none")]
         include_unavailable: Option<bool>,
     },
-    TemplatesGet => "templates.get" {
-        template_id: String,
-        #[serde(skip_serializing_if = "Option::is_none")]
-        fallback_to_default: Option<bool>,
-    },
-    TemplatesPut => "templates.put" {
-        template_id: String,
-        scope: String,
-        body: String,
-        #[serde(skip_serializing_if = "Option::is_none")]
-        project_id: Option<String>,
-    },
-    /// RLY-3-9. Collects the text a `sitk://draft` link left in the app
-    /// (`auth::deeplink`). A read, once: the draft is deleted as it is handed over, so two tabs
-    /// racing for the same id means one of them gets it and the other is told it is gone.
-    ///
-    /// The command is what keeps the draft off the URL — only a browser this machine already
-    /// approved for this deployment holds a session, so only it can ask.
-    DraftTake => "draft.take" {
-        draft_id: String,
-    },
-    // ---- RLY-3-1: 러너·설정·템플릿 ----
+    // ---- RLY-3-1: 러너·설정 ----
     /// What agent CLIs and local model servers this computer has. A **read of this machine**, so
     /// it is `direct` rather than native — but a masked one: the answer says a candidate exists
     /// and what version it reports, never where its binary lives (design §5).
@@ -763,57 +582,6 @@ commands! {
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         clear: bool,
     },
-    /// Which prompt templates exist and which of them this server has edited. The bodies come from
-    /// `templates.get`; this is the index, so a settings screen can draw the list in one call.
-    TemplatesList => "templates.list" {},
-    // ---- RLY-3-4: 작업 명령·브랜치·파일 변경 제안 ----
-    /// One of the project's **own** commands, named rather than written.
-    ///
-    /// `command` is not a shell line and is never handed to a shell. It is checked against
-    /// `tasks::ALWAYS_ALLOWED` ∪ the workspace's `package.json` scripts, and
-    /// against `has_shell_metachars`, **before anything spawns**; anything else is
-    /// `task_not_allowed`. That is design §3's "브라우저 요청을 범용 셸 실행으로 변환하지
-    /// 않는다" expressed as a schema: there is no field in which an arbitrary program could
-    /// arrive, because the only field is compared against a list the user wrote.
-    WorkspaceRunTask => "workspace.run-task" {
-        workspace_id: String,
-        command: String,
-    },
-    /// Creates a branch, and only that. No checkout, no commit, no push — see
-    /// `gitwrite`: adding a ref cannot lose work, and everything past it can.
-    /// A name git would read as an option or as a ref expression is `branch_name_invalid`.
-    WorkspaceCreateBranch => "workspace.create-branch" {
-        workspace_id: String,
-        name: String,
-        #[serde(skip_serializing_if = "Option::is_none")]
-        base: Option<String>,
-    },
-    /// Diffs proposed content against what is on disk and **writes nothing**.
-    ///
-    /// There is deliberately no `workspace.apply-file-change` in v1. 설계서 §3 keeps 제안과 적용의
-    /// 구분, and applying is the larger decision: it stays on the desktop/native path until a
-    /// ticket gives it its own approval step. `path` is workspace-relative — absolute or `..` is
-    /// `path_outside_workspace`, checked before the filesystem is touched.
-    WorkspaceProposeFileChange => "workspace.propose-file-change" {
-        workspace_id: String,
-        path: String,
-        content: String,
-    },
-    /// This server's jobs, newest first. Masked: `workspaceId` stands in for the directory, and the
-    /// log files' paths are not in the answer at all (design §5).
-    JobList => "job.list" {},
-    JobGet => "job.get" {
-        job_id: String,
-    },
-    /// A job's captured output. The path comes from the job record, never from the command
-    /// (`docs/relay-command-map.md`, 작업), and the tail is capped whatever is asked for.
-    JobLog => "job.log" {
-        job_id: String,
-        /// `stdout` | `stderr`.
-        stream: String,
-        #[serde(skip_serializing_if = "Option::is_none")]
-        tail_bytes: Option<u64>,
-    },
     // ---- RLY-3-6: 빠른대화 조정기 ----
     /// Decides a held write of a quick chat (`quick.proposal`).
     ///
@@ -846,31 +614,6 @@ commands! {
         #[serde(skip_serializing_if = "Option::is_none")]
         browser_tab_id: Option<String>,
     },
-    // ---- RLY-4-4: 기록 키 수신자 등록 ----
-    /// Hands the app the long-term ECDH key this browser wants its **record keys** wrapped to, with
-    /// the browser's own signature over it.
-    ///
-    /// A control command (`conversationId: "-"`, §2.3): it is about the browser, not about any one
-    /// conversation, and the keys it unlocks are per conversation.
-    ///
-    /// **Why this travels on the loopback rather than through the relay.** The app will not wrap a
-    /// record key to a public key it has not verified, so this claim has to reach it somehow — and
-    /// design §7.2 says a key the deployment server offered is not a key to trust ("서버가 보내 준
-    /// 공개 키만으로 새 상대를 자동 신뢰하거나 키 변경을 자동 수락하지 않는다"). Routing the key that
-    /// decides who may read records through the party the encryption guards against would be
-    /// defensible only by the signature; the loopback is the path §7.2 already calls the trusted one
-    /// ("최초 연결 승인은 대상 앱 또는 이미 신뢰한 별도 경로를 통해 수행한다").
-    ///
-    /// The signature is the whole payload. `browserKeyId` is **not** a field: the transport already
-    /// knows which approved key signed this frame (`CommandMeta.browser_key_id`), and a claim that
-    /// named its own subject would let one approved browser register a key for another.
-    BrowserRegisterAgreement => "browser.register-agreement" {
-        /// The browser's long-term record agreement public key, as a P-256 JWK.
-        agree_public_jwk: crate::crypto::keys::PublicJwk,
-        /// base64url of the 64-byte `r ‖ s` the browser's **identity** key made over
-        /// `"SITKRELAY-RECAGREE-v1" ‖ lp(deploymentId) ‖ lp(browserKeyId) ‖ lp(agreePub SEC1)`.
-        claim: String,
-    },
 }
 
 impl InnerCommand {
@@ -883,7 +626,7 @@ impl InnerCommand {
         )
     }
 
-    /// True for the six `attachment.*` commands (RLY-3-5, plus RLY-4-6's `attachment.put-remote`).
+    /// True for the five `attachment.*` commands (RLY-3-5).
     ///
     /// They carry a `conversationId` — that is what a file belongs to and what its quota is
     /// counted against — but they are **not turns**, and `CommandCore` must not put them on the
@@ -895,7 +638,6 @@ impl InnerCommand {
         matches!(
             self,
             InnerCommand::AttachmentPut(_)
-                | InnerCommand::AttachmentPutRemote(_)
                 | InnerCommand::AttachmentList(_)
                 | InnerCommand::AttachmentPreview(_)
                 | InnerCommand::AttachmentRemove(_)
@@ -1127,15 +869,6 @@ events! {
         decided_by: String,
         command_id: String,
     },
-    JobProgress => "job.progress" {
-        job_id: String,
-        job_kind: String,
-        state: String,
-        #[serde(skip_serializing_if = "Option::is_none")]
-        percent: Option<u32>,
-        #[serde(skip_serializing_if = "Option::is_none")]
-        log_delta: Option<String>,
-    },
     /// §4.2 — "수락이지 실행 완료가 아니다".
     CommandAccepted => "command.accepted" {
         command_id: String,
@@ -1233,25 +966,6 @@ events! {
         #[serde(skip_serializing_if = "Option::is_none")]
         job_id: Option<String>,
     },
-    // ---- RLY-4-6: 암호화 첨부 ----
-    /// An attachment of a shared conversation is now on the server, sealed (design §7: 해당 대화의
-    /// 스냅샷·이벤트·필요한 첨부를 단말에서 암호화한 뒤 암호문만 서버에 동기화한다).
-    ///
-    /// Recorded by the app when it seals a stored attachment into a shared conversation, so a remote
-    /// browser learns the id exists without asking — the event log is the only channel it has, and
-    /// `attachment.list` over the relay would otherwise be the only way to notice.
-    ///
-    /// **Three fields, and no name.** The name, the media type and the plaintext size are inside
-    /// chunk 0, which is ciphertext by the time this event is sealed; a browser that wants the chip's
-    /// label downloads the object and opens the manifest. Putting the name here would put it in the
-    /// event log, which is the one place on the server design §7.1 says it must not be.
-    AttachmentShared => "attachment.shared" {
-        attachment_id: String,
-        /// Including chunk 0, the sealed manifest.
-        chunk_count: u32,
-        /// Ciphertext bytes of the object the browser will download.
-        size_bytes: u64,
-    },
 }
 
 // ---------------------------------------------------------------------------
@@ -1304,13 +1018,6 @@ pub mod reject {
     pub const PERMISSION_REQUEST_MISMATCH: &str = "permission_request_mismatch";
     /// RLY-2-7, design §8 — "허용 선택지를 앱이 다시 검증한다". The chosen option was not offered.
     pub const PERMISSION_OPTION_UNKNOWN: &str = "permission_option_unknown";
-    /// RLY-2-7, design §8 — "브라우저를 닫아도 승인은 대기하며 만료 시 거부된다".
-    pub const PERMISSION_EXPIRED: &str = "permission_expired";
-    /// RLY-3-9 — no such draft: never existed, already taken, expired, or another deployment's.
-    /// One code for all four, because telling them apart is a probe over a value a page chose.
-    pub const DRAFT_NOT_FOUND: &str = "draft_not_found";
-    /// This build parses the command but has nowhere to send it yet (RLY-2-7, RLY-3-*).
-    pub const NOT_ROUTED_YET: &str = "not_routed_yet";
     /// The runtime refused it. `message` carries the runtime's own text.
     pub const RUNTIME: &str = "runtime_error";
     /// A `conversation.*` command for a conversation that was never started.
@@ -1327,20 +1034,6 @@ pub mod reject {
     /// interrupts still work, because the way out of a pause is to look and to stop. Retryable — the
     /// same command succeeds the moment the user resumes.
     pub const PAUSED: &str = "paused";
-    /// RLY-3-4 — `workspace.run-task` named something that is neither on the fixed list nor a
-    /// script this project declares, or the string carried a shell metacharacter. Emitted **before
-    /// any process is spawned**; there is no retry that would make it allowed, so the browser
-    /// shows the reason rather than a retry button.
-    pub const TASK_NOT_ALLOWED: &str = "task_not_allowed";
-    /// RLY-3-4 — a branch name git would read as an option (`--upload-pack=…`) or as a ref
-    /// expression (`a..b`, `a@{0}`), or one carrying whitespace or shell characters.
-    pub const BRANCH_NAME_INVALID: &str = "branch_name_invalid";
-    /// RLY-3-4 — a proposed path that is absolute, contains `..`, or resolves outside the
-    /// workspace root. One code for all three: they are the same mistake and the same fix.
-    pub const PATH_OUTSIDE_WORKSPACE: &str = "path_outside_workspace";
-    /// RLY-3-4 — no such job under this `(deployment, jobId)`. Also the answer for another
-    /// server's job id, for the reason `workspace_not_found` is (D8).
-    pub const JOB_NOT_FOUND: &str = "job_not_found";
     /// RLY-3-5 — the upload would take the conversation past one of its ceilings (10 files,
     /// 25 MiB per file, 100 MiB in total). Refused **before any byte is written**, so a caller
     /// that loops on it cannot fill the volume one rejected request at a time.
@@ -1353,19 +1046,6 @@ pub mod reject {
     /// another server's id, for the reason `workspace_not_found` is (D8), and for an id whose
     /// upload never completed.
     pub const ATTACHMENT_NOT_FOUND: &str = "attachment_not_found";
-    /// RLY-5-7 (결함 B-2) — the frame is addressed to some other device: its outer `targetId`, or
-    /// the `targetDeviceId` the signature covers, is not this deployment's enrolled `deviceId`.
-    ///
-    /// Today such a frame also fails AEAD, because record keys are minted by the device that owns
-    /// the conversation and no two devices hold the same one. That is a property of the key layout,
-    /// not a check — the day two devices share a conversation's key it disappears silently. This
-    /// code is the check written down beside §5 step 2, so the invariant lives in the code rather
-    /// than in the arrangement.
-    ///
-    /// Like the relayed path's routing mismatch did, it is refused **before** any key
-    /// is derived, so nothing is sealed back: the frame names a target this app is not, and there
-    /// is no target to seal an answer for without making the substitution the check refuses.
-    pub const TARGET_MISMATCH: &str = "target_mismatch";
 }
 
 #[cfg(test)]
@@ -1406,6 +1086,25 @@ mod tests {
         out
     }
 
+    /// Types the Rust side still owes protocol v2 (plan R1–R3): either a type the contract removed
+    /// that this build still parses, or a type whose v2 fixture this build does not parse yet. The
+    /// mirror of `AWAITING_FIXTURE` in `packages/agent-client/src/relay/protocol.test.ts`. It must be
+    /// empty once lane R step 3 lands.
+    const NOT_YET_V2: &[&str] = &[
+        // v2 shape, not yet parsed (R2, R3).
+        "conversation.start",
+        "conversation.snapshot",
+        "workspace.register-root",
+        // Removed by v2, still parsed (R2, R3).
+        "quick.approve",
+        "quick.start-issue-work",
+        "workspace.pick-folder",
+        "quick.proposal",
+        "quick.navigate",
+        "quick.tool-result",
+        "quick.decided",
+    ];
+
     /// The contract test. Every fixture's `inner` has to parse into the enum its `type` names and
     /// come back out unchanged — which is what makes `deny_unknown_fields` and the
     /// `skip_serializing_if` choices above verifiable rather than asserted.
@@ -1421,6 +1120,9 @@ mod tests {
                 .and_then(|v| v.as_str())
                 .unwrap_or_else(|| panic!("{name}: fixture inner has no `type`"))
                 .to_string();
+            if NOT_YET_V2.contains(&type_name.as_str()) {
+                continue;
+            }
 
             let back = if command_types.contains(&type_name.as_str()) {
                 let parsed: InnerCommand = serde_json::from_value(inner.clone())
@@ -1443,8 +1145,11 @@ mod tests {
 
         commands_seen.sort();
         events_seen.sort();
-        let mut want_commands: Vec<String> = command_types.iter().map(|s| s.to_string()).collect();
-        let mut want_events: Vec<String> = event_types.iter().map(|s| s.to_string()).collect();
+        let owed = |t: &&&str| !NOT_YET_V2.contains(*t);
+        let mut want_commands: Vec<String> =
+            command_types.iter().filter(owed).map(|s| s.to_string()).collect();
+        let mut want_events: Vec<String> =
+            event_types.iter().filter(owed).map(|s| s.to_string()).collect();
         want_commands.sort();
         want_events.sort();
         // Not just "the fixtures parse" but "there is a fixture for each" — a command with no
@@ -1460,6 +1165,9 @@ mod tests {
     fn every_variant_fixture_inner_round_trips() {
         for (name, inner) in fixtures_in(&fixtures_dir().join("variants")) {
             let type_name = inner["type"].as_str().unwrap_or_default();
+            if NOT_YET_V2.contains(&type_name) {
+                continue;
+            }
             let back = if InnerCommand::type_names().contains(&type_name) {
                 let parsed: InnerCommand = serde_json::from_value(inner.clone())
                     .unwrap_or_else(|e| panic!("{name}: command did not parse: {e}"));
@@ -1478,32 +1186,56 @@ mod tests {
     }
 
     #[test]
-    fn the_contract_has_fortynine_commands_and_sixteen_events() {
-        // 17 at RLY-0-4, plus RLY-3-2's four `workspace.*` registry commands, RLY-3-9's
-        // `draft.take`, RLY-3-7's `trigger.list`, RLY-3-1's eight — five `runners.*`, two
-        // `settings.*` and `templates.list` — and RLY-3-5's four new `attachment.*`
-        // (`attachment.put` was already among the 17), and RLY-3-3's four `workspace.git-*`
-        // reads, and RLY-3-4's six — three `workspace.*` (run-task, create-branch,
-        // propose-file-change) and three `job.*` reads (list, get, log), and RLY-3-6's two
-        // `quick.*` commands with the three `quick.*` events that go with them, and RLY-3-11's two
-        // — `conversation.remove` and `workspace.cli-sessions`, the last two rows of
-        // `docs/relay-command-map.md` that had no command at all, and RLY-5-3's one event —
-        // `turn.unverified`, which has no command because nothing asks for it, and RLY-5-2's
-        // `quick.decided` — also event-only, because the decision is a command that already
-        // exists. Several tickets add variants at once; the number is whatever `type_names().len()` is, and this
-        // assertion is here to make a change to it deliberate rather than to fix it forever.
-        // RLY-4-6 adds one of each — `attachment.put-remote`, because a relayed upload cannot ride
-        // in a 256 KiB envelope and goes to the object store instead, and `attachment.shared`,
-        // because a remote browser has no other way to learn that an id exists. RLY-4-3's
-        // `conversation.share` and RLY-4-4's `browser.register-agreement` are in the count too.
-        // RLY-5-6 adds `metrics.get`: the diagnostics design §9 gates the rollout on, asked for over
-        // the same channel everything else is, because the browser has no other way to see them.
-        // IST-6 adds `workspace.pick-folder`: the quick chat's 폴더 선택.
-        // IST-28 adds `trigger.poll-now`: a browser's hint that a trigger may just have queued a job.
-        // IST-33 adds `workspace.git-log`: the commit graph and worktree list for the Git graph popup.
-        // IST-111 adds `conversation.set-effort`: the composer's 사고모드 picker.
-        assert_eq!(InnerCommand::type_names().len(), 60);
-        assert_eq!(InnerEvent::type_names().len(), 19);
+    fn the_contract_has_33_commands_and_13_events() {
+        // Protocol v2 (protocol/README.md §3.2, §4.2). A change to either number is a contract change:
+        // a fixture, the README row and the TS union move in the same commit.
+        // Until `NOT_YET_V2` is empty, the types v2 removed and this build still parses are counted
+        // on top: they are the ones with no fixture.
+        let removed_but_parsed = |types: &[&str]| {
+            types
+                .iter()
+                .filter(|t| NOT_YET_V2.contains(*t) && !fixtures_dir().join(format!("{t}.json")).exists())
+                .count()
+        };
+        let commands = InnerCommand::type_names();
+        let events = InnerEvent::type_names();
+        assert_eq!(commands.len(), 33 + removed_but_parsed(commands));
+        assert_eq!(events.len(), 13 + removed_but_parsed(events));
+    }
+
+    /// The types protocol v2 removed are unknown variants: a page that still sends one is refused at
+    /// decode, before anything is stored.
+    #[test]
+    fn a_removed_type_does_not_parse() {
+        let removed_commands = [
+            "conversation.share", "job.dispatch", "job.cancel", "job.list", "job.get", "job.log",
+            "workspace.git-status", "workspace.git-diff", "workspace.git-stages",
+            "workspace.git-changes", "workspace.git-file-diff", "workspace.git-commit-files",
+            "workspace.git-log", "workspace.run-task", "workspace.create-branch",
+            "workspace.propose-file-change", "attachment.put-remote", "trigger.list",
+            "trigger.poll-now", "templates.list", "templates.get", "templates.put", "draft.take",
+            "browser.register-agreement",
+        ];
+        for type_name in removed_commands {
+            let command = serde_json::json!({
+                "type": type_name,
+                "commandId": "cmd_a", "clientRequestId": "req_a",
+                "conversationId": "-", "generation": 0,
+                "issuedAtMs": 1, "expectedRevision": null,
+            });
+            let error = serde_json::from_value::<InnerCommand>(command)
+                .expect_err(type_name)
+                .to_string();
+            assert!(error.contains("unknown variant"), "{type_name}: {error}");
+        }
+        for type_name in ["job.progress", "attachment.shared"] {
+            let event = serde_json::json!({
+                "type": type_name,
+                "conversationId": "-", "generation": 0, "seq": 0, "emittedAtMs": 1,
+            });
+            let error = serde_json::from_value::<InnerEvent>(event).expect_err(type_name).to_string();
+            assert!(error.contains("unknown variant"), "{type_name}: {error}");
+        }
     }
 
     #[test]

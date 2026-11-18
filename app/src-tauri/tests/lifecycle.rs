@@ -20,6 +20,7 @@ use std::sync::{Arc, Mutex};
 
 use common::{open_sealed, send, FrameSpec, Reply, TestBrowser};
 
+use simple_issue_tracker_relay_lib::transport::session::SESSION_HEADER;
 use simple_issue_tracker_relay_lib::auth::lifecycle::{Lifecycle, SessionControl};
 use simple_issue_tracker_relay_lib::crypto::frame::Frame;
 use simple_issue_tracker_relay_lib::crypto::session::SessionKeys;
@@ -265,7 +266,7 @@ impl App {
     fn headers<'a>(&'a self, deployment_id: &'a str) -> Vec<(&'a str, &'a str)> {
         vec![
             ("Origin", deployment_id),
-            ("X-Relay-Session", self.session_of(deployment_id)),
+            (SESSION_HEADER, self.session_of(deployment_id)),
             ("Content-Type", "application/json"),
         ]
     }

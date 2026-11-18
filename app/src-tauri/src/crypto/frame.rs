@@ -414,7 +414,7 @@ mod tests {
         assert!(json["binding"]["clientRequestId"].is_string());
         assert!(json["binding"]["targetDeviceId"].is_string());
         assert_eq!(json["envelope"]["direction"], "browser-to-device");
-        assert_eq!(json["envelope"]["protocolVersion"], 1);
+        assert_eq!(json["envelope"]["protocolVersion"], PROTOCOL_VERSION);
         assert!(json["envelope"]["expiresAtMs"].is_u64());
         assert!(json["envelope"]["signature"].is_string());
     }

@@ -9,7 +9,7 @@
 //! - [`guard`] — everything checked before a handler runs: `Host`, `Origin`, the session binding,
 //!   CORS preflight, method/route, content type, body size, rate.
 //! - [`session`] — the authenticated key exchange (`/v1/connections/challenge` → `/open`) and the
-//!   session table the guard resolves `X-Relay-Session` against.
+//!   session table the guard resolves `X-Agent-Session` against.
 //! - [`envelope`] — `Frame` in, sealed [`OuterEnvelope`](crate::crypto::frame::OuterEnvelope) out.
 //! - [`local`] — the listener, the routes, and the handle the app keeps in managed state.
 //!

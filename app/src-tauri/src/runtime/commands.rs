@@ -898,9 +898,6 @@ impl CommandCore {
             Executed::Failed(message) => {
                 CommandResult::rejected(reject::RUNTIME, message).with_revision(revision)
             }
-            Executed::NotRouted(message) => {
-                CommandResult::rejected(reject::NOT_ROUTED_YET, message).with_revision(revision)
-            }
             Executed::Rejected { code, message, retryable } => {
                 CommandResult::rejected(&code, message)
                     .with_revision(revision)
@@ -1140,10 +1137,6 @@ impl CommandCore {
             .await
         {
             Ok(value) => Executed::Ok(value),
-            Err(message) if message == reject::NOT_ROUTED_YET => Executed::NotRouted(format!(
-                "`{}` 은 아직 이 경로로 연결되지 않았습니다.",
-                inner.type_name()
-            )),
             Err(message) => {
                 let (retryable, message) = match message.strip_prefix(RETRYABLE_REJECTION) {
                     Some(rest) => (true, rest.to_string()),
@@ -1314,7 +1307,6 @@ impl CommandCore {
 enum Executed {
     Ok(serde_json::Value),
     Failed(String),
-    NotRouted(String),
     /// The backend refused and named the `command.rejected.code` itself — see [`coded_rejection`].
     Rejected { code: String, message: String, retryable: bool },
     Preempted,
@@ -2659,34 +2651,6 @@ impl CommandBackend for RuntimeBackend {
                             start.browser_tab_id.as_deref(),
                         )
                         .await
-                }
-                // Commands of features this app does not carry (design §4.3). Their wire types stay
-                // until protocol v2 (P3); the core answers `command.rejected{not_routed_yet}`.
-                InnerCommand::JobDispatch(_)
-                | InnerCommand::JobCancel(_)
-                | InnerCommand::JobList(_)
-                | InnerCommand::JobGet(_)
-                | InnerCommand::JobLog(_)
-                | InnerCommand::TriggerList(_)
-                | InnerCommand::TriggerPollNow(_)
-                | InnerCommand::ConversationShare(_)
-                | InnerCommand::AttachmentPutRemote(_)
-                | InnerCommand::BrowserRegisterAgreement(_)
-                | InnerCommand::WorkspaceGitStatus(_)
-                | InnerCommand::WorkspaceGitDiff(_)
-                | InnerCommand::WorkspaceGitStages(_)
-                | InnerCommand::WorkspaceGitChanges(_)
-                | InnerCommand::WorkspaceGitFileDiff(_)
-                | InnerCommand::WorkspaceGitCommitFiles(_)
-                | InnerCommand::WorkspaceGitLog(_)
-                | InnerCommand::TemplatesList(_)
-                | InnerCommand::TemplatesGet(_)
-                | InnerCommand::TemplatesPut(_)
-                | InnerCommand::DraftTake(_)
-                | InnerCommand::WorkspaceProposeFileChange(_)
-                | InnerCommand::WorkspaceCreateBranch(_)
-                | InnerCommand::WorkspaceRunTask(_) => {
-                    Err(reject::NOT_ROUTED_YET.to_string())
                 }
             }
         })

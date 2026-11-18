@@ -405,8 +405,6 @@ where
             }),
         )),
         Route::Capabilities => routes::capabilities::get(&transport, &allowed),
-        // The event socket is not served (P1 removed it); the path answers 426 to every request.
-        Route::Socket => Err(rejection(426, "upgrade-required", &allowed.origin)),
         Route::ConnectionsChallenge => challenge(&transport, &allowed, &body_bytes),
         Route::ConnectionsOpen => open(&transport, &allowed, &body_bytes),
         // RLY-5-1. Reads the `commands` table and nothing else; the ack-loss rule that uses it
@@ -672,9 +670,6 @@ pub async fn relay_from_window(
     // A path and a query on this listener, nothing that names another one.
     if !path.starts_with("/v1/") || path.contains("://") || path.contains('#') {
         return Err("잘못된 경로입니다".to_string());
-    }
-    if path.split('?').next() == Some("/v1/ws") {
-        return Err("이벤트 소켓은 중계하지 않습니다".to_string());
     }
     let port = transport.guard.config().port;
     let body = Bytes::from(body.unwrap_or_default());

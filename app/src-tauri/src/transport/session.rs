@@ -1,5 +1,5 @@
 //! Connection sessions: the authenticated key exchange and the table the guard resolves
-//! `X-Relay-Session` against (RLY-2-5, design §6 steps 4–5).
+//! `X-Agent-Session` against (RLY-2-5, design §6 steps 4–5).
 //!
 //! Two requests make a session:
 //!
@@ -48,7 +48,7 @@ pub const SESSION_ID_PREFIX: &str = "ses_";
 pub const CHALLENGE_ID_PREFIX: &str = "chl_";
 
 /// The header every post-handshake request carries.
-pub const SESSION_HEADER: &str = "x-relay-session";
+pub const SESSION_HEADER: &str = "x-agent-session";
 
 /// How long a session survives without a request. Design §6 step 5 asks for a "짧은 연결 세션";
 /// 15 minutes is long enough that a browser tab reading a conversation does not re-handshake
@@ -433,7 +433,7 @@ impl From<KeyError> for SessionError {
     }
 }
 
-/// Why `X-Relay-Session` did not resolve. Both are 401: an unknown id and a timed-out id are the
+/// Why `X-Agent-Session` did not resolve. Both are 401: an unknown id and a timed-out id are the
 /// same instruction to the browser — handshake again.
 #[derive(Debug, PartialEq, Eq)]
 pub enum ResolveError {
@@ -785,7 +785,7 @@ impl SessionRegistry {
         Ok(response)
     }
 
-    /// Resolves `X-Relay-Session` and restarts the idle timer.
+    /// Resolves `X-Agent-Session` and restarts the idle timer.
     pub fn resolve(&self, session_id: &str, now_ms: u64) -> Result<Session, ResolveError> {
         let mut inner = self.inner.lock().expect("session registry lock");
 
@@ -886,7 +886,7 @@ impl SessionRegistry {
 
     /// The open session of one approved browser key on one server, if it has one (RLY-4-3).
     ///
-    /// The relayed path has no `X-Relay-Session` header to resolve — a command arriving from the
+    /// The relayed path has no `X-Agent-Session` header to resolve — a command arriving from the
     /// deployment server names its sender by `envelope.senderId`, which is the browser key. Until
     /// RLY-4-4 gives the relayed path record keys of its own, this is how it finds key material:
     /// the session that browser already opened over loopback. Sharing it is not a shortcut, it is

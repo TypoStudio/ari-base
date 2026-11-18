@@ -39,6 +39,7 @@ use rand_core::OsRng;
 
 use common::{json_headers, open_sealed, open_session, send, FrameSpec, Reply, TestBrowser};
 
+use simple_issue_tracker_relay_lib::transport::session::SESSION_HEADER;
 use simple_issue_tracker_relay_lib::auth::LeaseGate;
 use simple_issue_tracker_relay_lib::crypto::envelope::EnvelopeHeader;
 use simple_issue_tracker_relay_lib::crypto::frame::{seal_command, verify_and_open, Frame, FrameError};
@@ -363,7 +364,7 @@ impl App {
             path,
             &[
                 ("Origin", DEPLOYMENT_A),
-                ("X-Relay-Session", conn.session_id.as_str()),
+                (SESSION_HEADER, conn.session_id.as_str()),
             ],
             None,
         )
@@ -539,7 +540,7 @@ async fn a_forged_origin_is_refused_on_every_route_and_writes_nothing() {
 
     for origin in forged {
         for path in &reads {
-            let mut headers = vec![("X-Relay-Session", conn.session_id.as_str())];
+            let mut headers = vec![(SESSION_HEADER, conn.session_id.as_str())];
             if let Some(origin) = origin {
                 headers.push(("Origin", origin));
             }
@@ -555,7 +556,7 @@ async fn a_forged_origin_is_refused_on_every_route_and_writes_nothing() {
         for path in &writes {
             let mut headers = vec![
                 ("Content-Type", "application/json"),
-                ("X-Relay-Session", conn.session_id.as_str()),
+                (SESSION_HEADER, conn.session_id.as_str()),
             ];
             if let Some(origin) = origin {
                 headers.push(("Origin", origin));
@@ -596,7 +597,7 @@ async fn a_session_of_one_deployment_is_refused_from_the_other_deployments_origi
             &path,
             &[
                 ("Origin", DEPLOYMENT_B),
-                ("X-Relay-Session", conn.session_id.as_str()),
+                (SESSION_HEADER, conn.session_id.as_str()),
             ],
             None,
         )
@@ -689,7 +690,7 @@ async fn a_forged_host_is_refused_including_an_absolute_form_target() {
                     ("Host", host.as_str()),
                     ("Origin", DEPLOYMENT_A),
                     ("Content-Type", "application/json"),
-                    ("X-Relay-Session", conn.session_id.as_str()),
+                    (SESSION_HEADER, conn.session_id.as_str()),
                 ],
                 Some(b"{}"),
             )
@@ -715,7 +716,7 @@ async fn a_forged_host_is_refused_including_an_absolute_form_target() {
             &[
                 ("Host", &format!("127.0.0.1:{port}")),
                 ("Origin", DEPLOYMENT_A),
-                ("X-Relay-Session", conn.session_id.as_str()),
+                (SESSION_HEADER, conn.session_id.as_str()),
             ],
             None,
         )
@@ -1426,7 +1427,7 @@ async fn a_plaintext_body_is_never_accepted_in_place_of_a_frame() {
         &[
             ("Origin", DEPLOYMENT_A),
             ("Content-Type", "text/plain"),
-            ("X-Relay-Session", conn.session_id.as_str()),
+            (SESSION_HEADER, conn.session_id.as_str()),
         ],
         Some(&plaintext),
     )
@@ -1476,7 +1477,8 @@ async fn a_frame_of_another_protocol_version_is_refused_before_its_signature_is_
     let before = app.counts();
     let path = format!("/v1/conversations/{CONV_A}/commands");
 
-    for version in [0u8, 2u8] {
+    // 1 is the downgrade the contract forbids (README §7); 0 and 3 are versions nobody speaks.
+    for version in [0u8, 1u8, 3u8] {
         let command_id = "cmd_wrongversion______";
         let seq = conn.next_seq();
         let spec = FrameSpec {
@@ -1508,7 +1510,7 @@ async fn a_frame_of_another_protocol_version_is_refused_before_its_signature_is_
     // it is observable: a frame that is both an unsupported version and unsigned stops at step 1.
     let command_id = "cmd_versionbeforesig__";
     let spec = FrameSpec {
-        protocol_version: 2,
+        protocol_version: PROTOCOL_VERSION + 1,
         ..FrameSpec::new(
             DEPLOYMENT_A,
             BROWSER_KEY_A,
@@ -1537,7 +1539,7 @@ async fn a_frame_of_another_protocol_version_is_refused_before_its_signature_is_
         &mut |_, _| panic!("de-duplication must not be reached"),
     )
     .expect_err("an unsupported version never opens");
-    assert_eq!(error, FrameError::UnsupportedProtocolVersion { got: 2 });
+    assert_eq!(error, FrameError::UnsupportedProtocolVersion { got: PROTOCOL_VERSION + 1 });
 }
 
 /// There is no route, and no flag, that would give a session without key material.

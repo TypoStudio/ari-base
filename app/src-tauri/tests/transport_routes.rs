@@ -15,6 +15,7 @@ use std::sync::Arc;
 
 use common::{open_sealed, send, FrameSpec, Reply, TestBrowser};
 
+use simple_issue_tracker_relay_lib::transport::session::SESSION_HEADER;
 use simple_issue_tracker_relay_lib::capabilities;
 use simple_issue_tracker_relay_lib::crypto::frame::Frame;
 use simple_issue_tracker_relay_lib::crypto::session::SessionKeys;
@@ -156,7 +157,7 @@ impl Harness {
     fn headers(&self) -> Vec<(&str, &str)> {
         vec![
             ("Origin", DEPLOYMENT_A),
-            ("X-Relay-Session", self.session_id.as_str()),
+            (SESSION_HEADER, self.session_id.as_str()),
             ("Content-Type", "application/json"),
         ]
     }
@@ -337,14 +338,14 @@ async fn capabilities_answers_the_whole_feature_table_and_this_sessions_identity
     assert_eq!(body["features"], expected["features"]);
     assert_eq!(body["protocolVersions"], expected["protocolVersions"]);
     assert_eq!(body["appVersion"], expected["appVersion"]);
-    // 18 since IST-33 added `gitGraph` to RLY-5-106's seventeen. The number is
+    // 12 in protocol v2 (protocol/fixtures/capabilities/capabilities.json). The number is
     // `Feature::ALL.len()`; it is spelled out so that adding a group is a deliberate change to what
-    // the browser is told rather than a silent one.
+    // the page is told rather than a silent one.
     assert_eq!(
         body["features"].as_object().unwrap().len(),
         capabilities::Feature::ALL.len()
     );
-    assert_eq!(capabilities::Feature::ALL.len(), 18);
+    assert_eq!(capabilities::Feature::ALL.len(), 12);
 
     // And the two fields only a session knows (D8).
     assert_eq!(body["deploymentId"], DEPLOYMENT_A);

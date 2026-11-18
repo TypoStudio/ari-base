@@ -20,6 +20,7 @@ use p256::ecdsa::{Signature, SigningKey};
 
 use common::{json_headers, open_sealed, send, FrameSpec, Reply, TestBrowser};
 
+use simple_issue_tracker_relay_lib::transport::session::SESSION_HEADER;
 use simple_issue_tracker_relay_lib::crypto::envelope::EnvelopeHeader;
 use simple_issue_tracker_relay_lib::crypto::frame::Frame;
 use simple_issue_tracker_relay_lib::crypto::keys::{jwk_to_public, PublicJwk};
@@ -510,7 +511,7 @@ async fn a_challenge_and_a_signed_open_yield_a_working_session() {
         harness.port(),
         "GET",
         "/v1/capabilities",
-        &[("Origin", DEPLOYMENT_A), ("X-Relay-Session", session_id.as_str())],
+        &[("Origin", DEPLOYMENT_A), (SESSION_HEADER, session_id.as_str())],
         None,
     )
     .await;
@@ -536,7 +537,10 @@ async fn a_challenge_and_a_signed_open_yield_a_working_session() {
     )
     .expect("the browser opens the response");
     let body: serde_json::Value = serde_json::from_slice(&plaintext).unwrap();
-    assert_eq!(body["protocolVersions"], serde_json::json!([1]));
+    assert_eq!(
+        body["protocolVersions"],
+        serde_json::json!([simple_issue_tracker_relay_lib::crypto::PROTOCOL_VERSION])
+    );
 }
 
 #[tokio::test]
@@ -758,7 +762,7 @@ async fn a_session_for_one_deployment_is_refused_from_another_origin() {
         harness.port(),
         "GET",
         "/v1/capabilities",
-        &[("Origin", DEPLOYMENT_B), ("X-Relay-Session", session_id.as_str())],
+        &[("Origin", DEPLOYMENT_B), (SESSION_HEADER, session_id.as_str())],
         None,
     )
     .await;
@@ -772,7 +776,7 @@ async fn a_session_for_one_deployment_is_refused_from_another_origin() {
         harness.port(),
         "GET",
         "/v1/capabilities",
-        &[("Origin", DEPLOYMENT_A), ("X-Relay-Session", session_id.as_str())],
+        &[("Origin", DEPLOYMENT_A), (SESSION_HEADER, session_id.as_str())],
         None,
     )
     .await;
@@ -791,7 +795,7 @@ async fn an_idle_session_stops_being_accepted() {
         harness.port(),
         "GET",
         "/v1/capabilities",
-        &[("Origin", DEPLOYMENT_A), ("X-Relay-Session", session_id.as_str())],
+        &[("Origin", DEPLOYMENT_A), (SESSION_HEADER, session_id.as_str())],
         None,
     )
     .await;
@@ -803,7 +807,7 @@ async fn an_idle_session_stops_being_accepted() {
         harness.port(),
         "GET",
         "/v1/capabilities",
-        &[("Origin", DEPLOYMENT_A), ("X-Relay-Session", session_id.as_str())],
+        &[("Origin", DEPLOYMENT_A), (SESSION_HEADER, session_id.as_str())],
         None,
     )
     .await;
@@ -828,7 +832,7 @@ async fn revoking_a_browser_key_ends_its_open_session_immediately() {
     let harness = boot(&[DEPLOYMENT_A, DEPLOYMENT_B], ready());
     let (session_id, _) = open_session(&harness, DEPLOYMENT_A).await;
 
-    let headers = [("Origin", DEPLOYMENT_A), ("X-Relay-Session", session_id.as_str())];
+    let headers = [("Origin", DEPLOYMENT_A), (SESSION_HEADER, session_id.as_str())];
     let reply = send(harness.port(), "GET", "/v1/capabilities", &headers, None).await;
     assert_eq!(reply.status, 200);
 

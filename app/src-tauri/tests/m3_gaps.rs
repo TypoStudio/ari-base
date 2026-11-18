@@ -19,6 +19,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 
+use simple_issue_tracker_relay_lib::transport::session::SESSION_HEADER;
 use simple_issue_tracker_relay_lib::crypto::frame::Frame;
 use simple_issue_tracker_relay_lib::crypto::session::SessionKeys;
 use simple_issue_tracker_relay_lib::runtime::commands::{
@@ -40,7 +41,7 @@ use simple_issue_tracker_relay_lib::transport::{
 };
 
 mod common;
-use common::{json_headers, open_sealed, send, FrameSpec, TestBrowser};
+use common::{json_headers, open_sealed, send, FrameSpec, Reply, TestBrowser};
 
 const DEPLOYMENT_A: &str = "https://issue.example-a.test";
 const DEPLOYMENT_B: &str = "https://issue.example-b.test";
@@ -166,8 +167,20 @@ impl Harness {
         conversation_id: &str,
         generation: u32,
         expected_revision: serde_json::Value,
-        mut inner: serde_json::Value,
+        inner: serde_json::Value,
     ) -> serde_json::Value {
+        let reply = self.post_reply(conversation_id, generation, expected_revision, inner).await;
+        open_sealed(&self.keys, &reply)
+    }
+
+    /// [`Self::post`] without opening the answer, for the refusals that are an HTTP status.
+    async fn post_reply(
+        &self,
+        conversation_id: &str,
+        generation: u32,
+        expected_revision: serde_json::Value,
+        mut inner: serde_json::Value,
+    ) -> Reply {
         let command_id = self.command_id();
         let object = inner.as_object_mut().expect("an inner object");
         object.insert("commandId".into(), serde_json::json!(command_id));
@@ -178,15 +191,14 @@ impl Harness {
         object.insert("expectedRevision".into(), expected_revision);
 
         let frame = self.frame(conversation_id, &command_id, generation, &inner);
-        let reply = send(
+        send(
             self.port(),
             "POST",
             &format!("/v1/conversations/{conversation_id}/commands"),
             &self.headers(),
             Some(serde_json::to_vec(&frame).unwrap().as_slice()),
         )
-        .await;
-        open_sealed(&self.keys, &reply)
+        .await
     }
 
     fn frame(
@@ -1535,7 +1547,7 @@ async fn the_command_status_route_is_session_bound_and_unforgiving_about_the_id(
         harness.port(),
         "GET",
         "/v1/commands/cmd_a/cmd_b",
-        &[("Origin", DEPLOYMENT_A), ("X-Relay-Session", harness.session_id.as_str())],
+        &[("Origin", DEPLOYMENT_A), (SESSION_HEADER, harness.session_id.as_str())],
         None,
     )
     .await;
@@ -1546,12 +1558,13 @@ async fn the_command_status_route_is_session_bound_and_unforgiving_about_the_id(
 // Removed features (design §4.3)
 // ---------------------------------------------------------------------------
 
-/// A command whose feature this app no longer carries is refused as `not_routed_yet`, the code a
-/// client already treats as "not on this path", and never answered with an empty result that would
-/// read as "nothing there". The wire types stay until protocol v2, so each is sent exactly as its
-/// protocol fixture spells it.
+/// A command type protocol v2 removed is an unknown variant: the frame is refused at decode with
+/// the uniform 403, and the de-duplication row reserved for it is released, so the command status
+/// route still answers `unknown` — nothing about it was stored. (Replaces P1's
+/// `a_removed_feature_is_refused_as_not_routed_yet`: v1 kept the wire types and answered
+/// `not_routed_yet`; v2 has no such type to answer for.)
 #[tokio::test]
-async fn a_removed_feature_is_refused_as_not_routed_yet() {
+async fn a_type_v2_removed_is_refused_at_decode_and_leaves_no_row() {
     let harness = boot().await;
 
     for name in [
@@ -1577,47 +1590,17 @@ async fn a_removed_feature_is_refused_as_not_routed_yet() {
         "templates.get",
         "templates.put",
         "draft.take",
+        "conversation.share",
+        "attachment.put-remote",
     ] {
-        let event = harness.control(fixture_inner(name)).await;
-        assert_eq!(rejection_of(&event).0, "not_routed_yet", "{name}: {event}");
-    }
-
-    // The conversation-scoped ones need a conversation this server owns, or the scope check would
-    // answer first.
-    turns::create(
-        harness.ctx.as_ref(),
-        &ConversationRow {
-            deployment_id: DEPLOYMENT_A.into(),
-            conversation_id: CONVERSATION.into(),
-            kind: "issue".into(),
-            project_id: Some("proj_dev".into()),
-            issue_id: Some("DEV-1284".into()),
-            revision: 3,
-            generation: 1,
-        },
-    )
-    .expect("create the conversation");
-    let mut revision = 3;
-    for name in ["conversation.share", "attachment.put-remote"] {
-        let event = harness
-            .conversation(1, serde_json::json!(revision), fixture_inner(name))
+        let command_id = format!("cmd_{:0>22}", harness.next_command.get() + 1);
+        let reply = harness
+            .post_reply(CONTROL, 0, serde_json::Value::Null, serde_json::json!({ "type": name }))
             .await;
-        assert_eq!(rejection_of(&event).0, "not_routed_yet", "{name}: {event}");
-        revision = revision_of(&event);
+        assert_eq!(reply.status, 403, "{name}: {}", reply.body);
+        let status = harness.get(&format!("/v1/commands/{command_id}")).await;
+        assert_eq!(status["state"], "unknown", "{name}: {status}");
     }
-}
-
-/// The inner command of `protocol/fixtures/<name>.json`, without the fields `post` sets itself.
-fn fixture_inner(name: &str) -> serde_json::Value {
-    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join(format!("../../protocol/fixtures/{name}.json"));
-    let text = std::fs::read_to_string(&path).unwrap_or_else(|e| panic!("{}: {e}", path.display()));
-    let mut fixture: serde_json::Value = serde_json::from_str(&text).expect("fixture json");
-    let mut inner = fixture["inner"].take();
-    let object = inner.as_object_mut().expect("an inner object");
-    for key in ["commandId", "clientRequestId", "conversationId", "generation", "issuedAtMs", "expectedRevision"] {
-        object.remove(key);
-    }
-    inner
 }
 
 // ---------------------------------------------------------------------------
