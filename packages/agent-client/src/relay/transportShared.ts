@@ -110,6 +110,11 @@ export interface PathScope<Conversation, Permission, Subscription> {
   readonly permissions: Map<string, Permission>
   /** `conversationId` → where the poll loop had read to. The one number a switch must not lose. */
   readonly cursors: Map<string, EventCursor>
+  /**
+   * `conversationId` → where the next older page of its restored transcript starts (`null` once the
+   * start is on screen). A rebuilt transport for the same machine still pages from there.
+   */
+  readonly historyCursors: Map<string, HistoryCursor | null>
   /** `channel` → the store handlers listening. The new transport inherits them. */
   readonly subscriptions: Map<string, Set<Subscription>>
 }
@@ -135,6 +140,7 @@ export function pathScope<Conversation, Permission, Subscription>(
       conversations: new Map(),
       permissions: new Map(),
       cursors: new Map(),
+      historyCursors: new Map(),
       subscriptions: new Map(),
     }
     PATH_SCOPES.set(key, scope)

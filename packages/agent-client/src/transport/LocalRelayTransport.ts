@@ -275,9 +275,10 @@ export class LocalRelayTransport implements AgentTransport {
   protected readonly pollers = new Map<string, EventPoller>()
   /**
    * Where the next older page of each restored transcript starts (IST-26); `null` once the start
-   * is on screen. Set by `readSessionTranscript`, moved back by `readOlderTranscript`.
+   * is on screen. Set by `readSessionTranscript`, moved back by `readOlderTranscript`. In the path
+   * scope like `cursors`: a reattach builds a new transport, and the timeline it pages is the same.
    */
-  private readonly historyCursors = new Map<string, HistoryCursor | null>()
+  private readonly historyCursors: Map<string, HistoryCursor | null>
   /** Conversations whose poll is being held right now (RLY-5-125); see `holdFor`. */
   private readonly heldPolls = new Set<string>()
   /** When this browser last sent each conversation a command (RLY-5-125). */
@@ -307,6 +308,7 @@ export class LocalRelayTransport implements AgentTransport {
     this.conversations = scope.conversations
     this.permissions = scope.permissions
     this.cursors = scope.cursors
+    this.historyCursors = scope.historyCursors
     this.subscriptions = scope.subscriptions as Map<AgentEventChannel, Set<Subscription>>
   }
 
@@ -1335,6 +1337,7 @@ export class LocalRelayTransport implements AgentTransport {
   protected async forgetConversation(conversationId: string): Promise<void> {
     this.conversations.delete(conversationId)
     this.cursors.delete(conversationId)
+    this.historyCursors.delete(conversationId)
     const poller = this.pollers.get(conversationId)
     if (!poller) return
     this.pollers.delete(conversationId)

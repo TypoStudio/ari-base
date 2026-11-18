@@ -11,8 +11,9 @@ import { SessionStore, type ToolFinished } from './sessionStore'
 const tick = (ms = 1) => new Promise((r) => setTimeout(r, ms))
 
 let transport: LocalRelayTransport | null = null
+const others: LocalRelayTransport[] = []
 afterEach(async () => {
-  await transport?.dispose()
+  await Promise.all([transport, ...others.splice(0)].map((t) => t?.dispose()))
   transport = null
 })
 
@@ -199,5 +200,77 @@ const CONV = 'conv_old'
     expect.soft(finished).toEqual([])
     // The ended conversation was meant to be replayed on open, not filled from the live path at boot.
     expect.soft(store.timelineOf(CONV).map((i) => i.text)).toEqual([])
+  })
+})
+
+describe('a transport rebuilt by a reattach', () => {
+  it('can still page older turns after a reattach rebuilt the transport', async () => {
+    const historyReads: unknown[] = []
+    const channel = {
+      deploymentId: `dep_store_${Math.random()}`,
+      deviceId: 'dev_store',
+      needsReauth: false,
+      newId: (p: string) => `${p}${'A'.repeat(22)}`,
+      sendCommand: async () => {
+        throw new Error('not used')
+      },
+      sendAttachment: async () => {
+        throw new Error('not used')
+      },
+      respondPermission: async () => {
+        throw new Error('not used')
+      },
+      commandStatus: async () => null,
+      capabilities: async () => ({}) as never,
+      listConversations: async () => [],
+      readConversation: async (id: string) => ({
+        snapshot: {
+          type: 'conversation.snapshot',
+          conversationId: id,
+          generation: 0,
+          seq: 9,
+          emittedAtMs: 1,
+          runnerId: 'rnr_1',
+          model: '',
+          state: 'idle',
+          revision: 1,
+          mode: 'default',
+          effort: '',
+          turns: [{ turnId: 'turn_new', role: 'assistant', startedAtMs: 1, text: 'newest' }],
+          historyBefore: { generation: 0, seq: 5 },
+          truncatedBeforeSeq: null,
+          pendingPermissions: [],
+        },
+        cursor: 9,
+      }),
+      getEvents: async () => {
+        await tick(50)
+        return { events: [], cursor: 9, generation: 0 }
+      },
+      readHistory: async (_id: string, before: unknown) => {
+        historyReads.push(before)
+        return { turns: [{ turnId: 'turn_old', role: 'assistant', startedAtMs: 0, text: 'older' }], before: null }
+      },
+    }
+    const first = new LocalRelayTransport(channel as never)
+    others.push(first)
+    const target = new FakeTarget(first, capabilitiesWith({ runners: 'unsupported' }))
+    const store = new SessionStore(target)
+    await store.restoreTimeline('conv_A')
+    expect(store.olderOf('conv_A')).toBe(true)
+
+    // What TargetStore.reattach does: drop the transport, build a new one for the same app.
+    await first.dispose()
+    const second = new LocalRelayTransport(channel as never)
+    others.push(second)
+    target.change({ transport: second })
+
+    const read = await store.loadOlder('conv_A')
+
+    expect.soft(read).toBe(true)
+    // The paging cursor belongs to the conversation, like the poll cursor: the new transport asks.
+    expect.soft(historyReads).toHaveLength(1)
+    expect.soft(store.timelineOf('conv_A').map((i) => i.text)).toEqual(['older', 'newest'])
+    expect.soft(store.olderOf('conv_A')).toBe(false)
   })
 })
