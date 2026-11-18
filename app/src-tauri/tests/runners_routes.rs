@@ -644,6 +644,10 @@ async fn the_default_working_folder_is_picked_on_this_computer_and_cleared_witho
 /// the folder's name used to be the page's `commandId`, so an absolute path (or `..`) named a
 /// folder anywhere this user can write, and the answer deleted it. The app names the folder now,
 /// and whatever the page sent as its id, the folder it pointed at is untouched.
+///
+/// Protocol v2 adds a second wall in front of the first: such an id is refused when the frame is
+/// decoded (README §1, §5 step 0), so the command never reaches a runner at all. The frame here is
+/// therefore forged by hand — the client side will not seal one.
 #[cfg(unix)]
 #[tokio::test]
 async fn runners_ask_never_runs_in_or_removes_a_folder_the_command_id_names() {
@@ -673,16 +677,28 @@ async fn runners_ask_never_runs_in_or_removes_a_folder_the_command_id_names() {
     std::fs::create_dir_all(&victim).unwrap();
     std::fs::write(victim.join("keep.txt"), b"mine").unwrap();
     let victim_id = victim.display().to_string();
-    let event = harness
-        .run_as(
-            &victim_id,
-            serde_json::json!({ "type": "runners.ask", "runnerId": "rnr_fake", "prompt": "hi" }),
-        )
-        .await;
+    let mut inner = serde_json::json!({ "type": "runners.ask", "runnerId": "rnr_fake", "prompt": "hi" });
+    let object = inner.as_object_mut().expect("an inner object");
+    object.insert("commandId".into(), serde_json::json!("cmd_forged"));
+    object.insert("clientRequestId".into(), serde_json::json!(CLIENT_REQUEST_ID));
+    object.insert("conversationId".into(), serde_json::json!(CONTROL));
+    object.insert("generation".into(), serde_json::json!(0));
+    object.insert("issuedAtMs".into(), serde_json::json!(1));
+    object.insert("expectedRevision".into(), serde_json::Value::Null);
+    let mut frame = serde_json::to_value(harness.frame("cmd_forged", &inner)).unwrap();
+    frame["binding"]["commandId"] = serde_json::json!(victim_id);
+    let reply = send(
+        harness.port(),
+        "POST",
+        "/v1/conversations/-/commands",
+        &harness.headers(),
+        Some(serde_json::to_vec(&frame).unwrap().as_slice()),
+    )
+    .await;
 
-    assert!(victim.join("keep.txt").exists(), "the folder the commandId named was removed: {event}");
-    let text = serde_json::to_string(&event).unwrap();
-    assert!(!text.contains(&format!("ran in {victim_id}")), "the runner ran in it: {text}");
+    assert_eq!(reply.status, 400, "refused at decode: {}", reply.body);
+    assert!(victim.join("keep.txt").exists(), "the folder the commandId named was removed");
+    assert!(!reply.body.contains(&format!("ran in {victim_id}")), "the runner ran in it");
 }
 
 /// Security review S-12. A model or mode is the value of a CLI option, and one that starts with

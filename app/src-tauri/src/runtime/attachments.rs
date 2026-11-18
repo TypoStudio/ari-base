@@ -313,11 +313,11 @@ pub fn paths_for(
     ctx: &dyn RuntimeContext,
     deployment_id: &str,
     conversation_id: &str,
-    ids: &[String],
+    ids: &[impl AsRef<str>],
 ) -> Result<Vec<PathBuf>, AttachmentError> {
     let mut out = Vec::with_capacity(ids.len());
     for id in ids {
-        let row = get(ctx, deployment_id, id)?;
+        let row = get(ctx, deployment_id, id.as_ref())?;
         if row.conversation_id != conversation_id || !row.complete() {
             return Err(AttachmentError::NotFound);
         }

@@ -83,7 +83,13 @@ impl Harness {
     }
 
     /// Sends one control command and returns the terminal event the browser reads.
-    async fn run(&self, mut inner: serde_json::Value) -> serde_json::Value {
+    async fn run(&self, inner: serde_json::Value) -> serde_json::Value {
+        let reply = self.run_reply(inner).await;
+        self.opened(&reply)
+    }
+
+    /// [`Self::run`] without opening the answer, for the refusals that are an HTTP status.
+    async fn run_reply(&self, mut inner: serde_json::Value) -> Reply {
         let command_id = self.command_id();
         let object = inner.as_object_mut().expect("an inner object");
         object.insert("commandId".into(), serde_json::json!(command_id));
@@ -94,15 +100,14 @@ impl Harness {
         object.insert("expectedRevision".into(), serde_json::Value::Null);
 
         let frame = self.frame(&command_id, &inner);
-        let reply = send(
+        send(
             self.port(),
             "POST",
             "/v1/conversations/-/commands",
             &self.headers(),
             Some(serde_json::to_vec(&frame).unwrap().as_slice()),
         )
-        .await;
-        self.opened(&reply)
+        .await
     }
 
     /// A signed, sealed control frame. `generation: 0` is §3.0's value for a command that belongs
@@ -237,7 +242,7 @@ fn result_of(event: &serde_json::Value) -> &serde_json::Value {
 async fn the_list_is_masked_and_carries_no_path() {
     let harness = boot().await;
     let (_guard, path) = repo("relay-canary-tree");
-    let workspace = workspaces::ensure(harness.ctx.as_ref(), DEPLOYMENT_A, Some("org_9f3c21"), "DEV")
+    let workspace = workspaces::ensure(harness.ctx.as_ref(), DEPLOYMENT_A, None, "DEV")
         .await
         .expect("ensure");
     workspaces::set_defaults(
@@ -258,8 +263,8 @@ async fn the_list_is_masked_and_carries_no_path() {
     let list = result_of(&event)["workspaces"].as_array().expect("a list");
     assert_eq!(list.len(), 1);
     assert_eq!(list[0]["workspaceId"], workspace.workspace_id);
-    assert_eq!(list[0]["orgId"], "org_9f3c21");
-    assert_eq!(list[0]["projectPrefix"], "DEV");
+    assert_eq!(list[0]["key"], "DEV");
+    assert!(list[0].get("orgId").is_none() && list[0].get("projectPrefix").is_none(), "{event}");
     assert_eq!(list[0]["defaultRunnerId"], "rnr_claude");
     assert_eq!(list[0]["defaultModel"], "sonnet");
     assert_eq!(list[0]["hasRoot"], false, "no folder chosen yet");
@@ -285,7 +290,7 @@ async fn the_list_is_masked_and_carries_no_path() {
 async fn register_root_takes_the_folder_from_the_picker_and_the_list_then_says_so() {
     let harness = boot().await;
     let (_guard, path) = repo("relay-canary-tree");
-    let workspace = workspaces::ensure(harness.ctx.as_ref(), DEPLOYMENT_A, Some("org_9f3c21"), "DEV")
+    let workspace = workspaces::ensure(harness.ctx.as_ref(), DEPLOYMENT_A, None, "DEV")
         .await
         .expect("ensure");
     harness.ctx.ui_script().push_folder(Some(path.clone()));
@@ -293,7 +298,7 @@ async fn register_root_takes_the_folder_from_the_picker_and_the_list_then_says_s
     let event = harness
         .run(serde_json::json!({
             "type": "workspace.register-root",
-            "workspaceId": workspace.workspace_id,
+            "key": "DEV",
         }))
         .await;
     assert_eq!(result_of(&event)["hasRoot"], true, "{event}");
@@ -320,14 +325,14 @@ async fn register_root_takes_the_folder_from_the_picker_and_the_list_then_says_s
 async fn a_relayed_list_is_told_no_path() {
     let harness = boot().await;
     let (_guard, path) = repo("relay-canary-remote");
-    let workspace = workspaces::ensure(harness.ctx.as_ref(), DEPLOYMENT_A, Some("org_9f3c21"), "DEV")
+    let workspace = workspaces::ensure(harness.ctx.as_ref(), DEPLOYMENT_A, None, "DEV")
         .await
         .expect("ensure");
     harness.ctx.ui_script().push_folder(Some(path.clone()));
     harness
         .run(serde_json::json!({
             "type": "workspace.register-root",
-            "workspaceId": workspace.workspace_id,
+            "key": "DEV",
         }))
         .await;
 
@@ -341,43 +346,49 @@ async fn a_relayed_list_is_told_no_path() {
     no_path_leaked(&row, &[&path]);
 }
 
-/// RLY-5-53. A mapping that has no workspace yet is addressed by prefix, and the registry row is
-/// created on the way to the same dialog.
-///
-/// Without this a browser could not create a project mapping at all: `workspace.register-root` only
-/// took a `workspaceId`, a new mapping has none, and the screen that would have made one — the
-/// app's own settings window — has no project section. The path is still the picker's alone; naming
-/// a prefix grants nothing, since `workspace.list` already hands the browser every prefix.
+/// RLY-5-53, protocol v2. A workspace the page has never registered is named by its own key, and
+/// the registry row is created on the way to the same dialog. The path is still the picker's alone;
+/// naming a key grants nothing.
 #[tokio::test]
-async fn register_root_by_prefix_creates_the_workspace_and_still_takes_the_folder_from_the_picker() {
+async fn register_root_by_key_creates_the_workspace_and_still_takes_the_folder_from_the_picker() {
     let harness = boot().await;
     let (_guard, path) = repo("relay-canary-first");
     harness.ctx.ui_script().push_folder(Some(path.clone()));
 
-    let event = harness
-        .run(serde_json::json!({
-            "type": "workspace.register-root",
-            "projectPrefix": "OPS",
-            "orgId": "org_9f3c21",
-        }))
-        .await;
+    let sent = serde_json::json!({ "type": "workspace.register-root", "key": "org_9f3c21/OPS" });
+    let event = harness.run(sent.clone()).await;
 
     assert_eq!(result_of(&event)["hasRoot"], true, "{event}");
-    assert_eq!(result_of(&event)["projectPrefix"], "OPS", "{event}");
+    assert_eq!(result_of(&event)["key"], "org_9f3c21/OPS", "{event}");
     // The folder still came from the dialog and from nowhere else — what the *command* carried is
-    // the property this test is about, and it named a prefix, not a path.
-    let sent = serde_json::json!({ "type": "workspace.register-root", "projectPrefix": "OPS" });
+    // the property this test is about, and it named a key, not a path.
     no_path_leaked(&sent, &[&path]);
-    // The answer does name it, because the asker is this computer's own browser (RLY-5-55).
+    // The answer does name it, because the asker is this computer's own page (RLY-5-55).
     let canonical = std::fs::canonicalize(&path).expect("canonical").display().to_string();
     assert_eq!(result_of(&event)["root"], canonical, "{event}");
 
-    // The row exists now, and the list is how the browser learns its id.
+    // The row exists now, and the list is how the page learns its id.
     let listed = harness.run(serde_json::json!({ "type": "workspace.list" })).await;
     let rows = listed["result"]["workspaces"].as_array().expect("rows").clone();
     assert_eq!(rows.len(), 1, "{listed}");
-    assert_eq!(rows[0]["projectPrefix"], "OPS");
+    assert_eq!(rows[0]["key"], "org_9f3c21/OPS");
     assert_eq!(rows[0]["hasRoot"], true);
+    assert_eq!(rows[0]["workspaceId"], result_of(&event)["workspaceId"]);
+}
+
+/// A key that is not the documented pattern is refused at decode, before any dialog or row.
+#[tokio::test]
+async fn a_malformed_key_is_refused_before_any_dialog() {
+    let harness = boot().await;
+    for key in ["../etc", "/abs", "", "a b"] {
+        let reply = harness
+            .run_reply(serde_json::json!({ "type": "workspace.register-root", "key": key }))
+            .await;
+        assert_eq!(reply.status, 403, "{key:?}");
+    }
+    assert!(harness.ctx.ui_script().requests().is_empty(), "no dialog was put up");
+    let listed = harness.run(serde_json::json!({ "type": "workspace.list" })).await;
+    assert!(result_of(&listed)["workspaces"].as_array().expect("a list").is_empty());
 }
 
 /// RLY-5-56. Three states per field: absent keeps, a value replaces, empty clears.
@@ -388,7 +399,7 @@ async fn register_root_by_prefix_creates_the_workspace_and_still_takes_the_folde
 #[tokio::test]
 async fn a_default_can_be_cleared_and_an_absent_field_still_keeps_what_is_stored() {
     let harness = boot().await;
-    let workspace = workspaces::ensure(harness.ctx.as_ref(), DEPLOYMENT_A, Some("org_9f3c21"), "DEV")
+    let workspace = workspaces::ensure(harness.ctx.as_ref(), DEPLOYMENT_A, None, "DEV")
         .await
         .expect("ensure");
 
@@ -435,7 +446,7 @@ async fn a_default_can_be_cleared_and_an_absent_field_still_keeps_what_is_stored
 #[tokio::test]
 async fn an_unavailable_picker_is_native_confirm_required_and_stores_nothing() {
     let harness = boot().await;
-    let workspace = workspaces::ensure(harness.ctx.as_ref(), DEPLOYMENT_A, Some("org_9f3c21"), "DEV")
+    let workspace = workspaces::ensure(harness.ctx.as_ref(), DEPLOYMENT_A, None, "DEV")
         .await
         .expect("ensure");
 
@@ -443,7 +454,7 @@ async fn an_unavailable_picker_is_native_confirm_required_and_stores_nothing() {
     let event = harness
         .run(serde_json::json!({
             "type": "workspace.register-root",
-            "workspaceId": workspace.workspace_id,
+            "key": "DEV",
         }))
         .await;
     assert_eq!(event["type"], "command.rejected", "{event}");
@@ -464,38 +475,49 @@ async fn an_unavailable_picker_is_native_confirm_required_and_stores_nothing() {
     no_path_leaked(&event, &[]);
 }
 
-/// D8. Another server's workspace id is "no such workspace" — not "that is server B's", which
-/// would confirm the id names something.
+/// D8. Another origin's workspace id is "no such workspace" — not "that is origin B's", which
+/// would confirm the id names something. And the same key under this origin is this origin's own
+/// workspace, never B's (plan P3 §3.2).
 #[tokio::test]
 async fn another_servers_workspace_is_not_found_rather_than_refused() {
     let harness = boot().await;
-    let theirs = workspaces::ensure(harness.ctx.as_ref(), DEPLOYMENT_B, Some("org_9f3c21"), "DEV")
+    let theirs = workspaces::ensure(harness.ctx.as_ref(), DEPLOYMENT_B, None, "DEV")
         .await
         .expect("ensure on B");
 
     for command in [
-        serde_json::json!({ "type": "workspace.register-root", "workspaceId": theirs.workspace_id }),
         serde_json::json!({ "type": "workspace.remove", "workspaceId": theirs.workspace_id }),
         serde_json::json!({
             "type": "workspace.set-defaults",
             "workspaceId": theirs.workspace_id,
             "defaultModel": "opus",
         }),
+        serde_json::json!({ "type": "workspace.cli-sessions", "workspaceId": theirs.workspace_id }),
     ] {
         let event = harness.run(command.clone()).await;
         assert_eq!(event["type"], "command.rejected", "{command}: {event}");
         assert_eq!(event["code"], "workspace_not_found", "{command}: {event}");
     }
 
-    // And the session's own server still sees an empty list rather than B's row.
+    // And the session's own origin still sees an empty list rather than B's row.
     let listed = harness.run(serde_json::json!({ "type": "workspace.list" })).await;
     assert!(result_of(&listed)["workspaces"]
         .as_array()
         .expect("a list")
         .is_empty());
 
+    // B's key, registered from A, is A's own workspace.
+    let (_guard, path) = repo("relay-canary-same-key");
+    harness.ctx.ui_script().push_folder(Some(path.clone()));
+    let mine = harness
+        .run(serde_json::json!({ "type": "workspace.register-root", "key": "DEV" }))
+        .await;
+    assert_eq!(result_of(&mine)["hasRoot"], true, "{mine}");
+    assert_ne!(result_of(&mine)["workspaceId"], theirs.workspace_id.as_str());
+
     // B's workspace is untouched by all of that.
-    assert!(workspaces::resolve(harness.ctx.as_ref(), DEPLOYMENT_B, &theirs.workspace_id).is_ok());
+    let still = workspaces::resolve(harness.ctx.as_ref(), DEPLOYMENT_B, &theirs.workspace_id).expect("B's");
+    assert!(!still.has_root(), "A's pick did not give B's workspace a folder");
 }
 
 /// The defaults survive the round trip and the store, and a command that names one field leaves
@@ -503,7 +525,7 @@ async fn another_servers_workspace_is_not_found_rather_than_refused() {
 #[tokio::test]
 async fn set_defaults_persists_and_leaves_unnamed_fields_alone() {
     let harness = boot().await;
-    let workspace = workspaces::ensure(harness.ctx.as_ref(), DEPLOYMENT_A, Some("org_9f3c21"), "DEV")
+    let workspace = workspaces::ensure(harness.ctx.as_ref(), DEPLOYMENT_A, None, "DEV")
         .await
         .expect("ensure");
 
@@ -544,14 +566,14 @@ async fn set_defaults_persists_and_leaves_unnamed_fields_alone() {
 async fn remove_takes_the_workspace_out_of_the_list() {
     let harness = boot().await;
     let (_guard, path) = repo("relay-canary-tree");
-    let workspace = workspaces::ensure(harness.ctx.as_ref(), DEPLOYMENT_A, Some("org_9f3c21"), "DEV")
+    let workspace = workspaces::ensure(harness.ctx.as_ref(), DEPLOYMENT_A, None, "DEV")
         .await
         .expect("ensure");
     harness.ctx.ui_script().push_folder(Some(path.clone()));
     harness
         .run(serde_json::json!({
             "type": "workspace.register-root",
-            "workspaceId": workspace.workspace_id,
+            "key": "DEV",
         }))
         .await;
 
@@ -578,7 +600,7 @@ async fn remove_takes_the_workspace_out_of_the_list() {
 #[tokio::test]
 async fn a_read_on_a_rootless_workspace_asks_for_the_target_computer() {
     let harness = boot().await;
-    let workspace = workspaces::ensure(harness.ctx.as_ref(), DEPLOYMENT_A, Some("org_9f3c21"), "DEV")
+    let workspace = workspaces::ensure(harness.ctx.as_ref(), DEPLOYMENT_A, None, "DEV")
         .await
         .expect("ensure");
 

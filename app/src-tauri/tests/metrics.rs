@@ -68,9 +68,9 @@ fn meta() -> CommandMeta {
 /// revision and no turn, so the test is about the measurement rather than about `conversation.start`.
 fn metrics_command(command_id: &str) -> InnerCommand {
     InnerCommand::MetricsGet(MetricsGet {
-        command_id: command_id.into(),
-        client_request_id: format!("req_{command_id}"),
-        conversation_id: "-".into(),
+        command_id: command_id.parse().unwrap(),
+        client_request_id: format!("req_{command_id}").parse().unwrap(),
+        conversation_id: "-".parse().unwrap(),
         generation: 0,
         issued_at_ms: 1,
         expected_revision: None,
@@ -79,9 +79,9 @@ fn metrics_command(command_id: &str) -> InnerCommand {
 
 fn capabilities_command(command_id: &str) -> InnerCommand {
     InnerCommand::CapabilitiesGet(CapabilitiesGet {
-        command_id: command_id.into(),
-        client_request_id: format!("req_{command_id}"),
-        conversation_id: "-".into(),
+        command_id: command_id.parse().unwrap(),
+        client_request_id: format!("req_{command_id}").parse().unwrap(),
+        conversation_id: "-".parse().unwrap(),
         generation: 0,
         issued_at_ms: 1,
         expected_revision: None,

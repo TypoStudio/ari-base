@@ -646,15 +646,7 @@ impl CommandCore {
         let mode_asked = match &inner {
             InnerCommand::ConversationStart(start) => Some((
                 super::sessions::initial_mode(self.ctx.as_ref(), &start.runner_id, &start.mode).await,
-                Some(super::conversations::StartMeta {
-                    org_id: start.org_id.clone(),
-                    workspace_id: start.workspace_id.clone(),
-                    runner_id: start.runner_id.clone(),
-                    model: start.model.clone(),
-                    mode: start.mode.clone(),
-                    effort: None,
-                    title: start.title.clone(),
-                }),
+                Some(super::conversations::StartMeta::of(start)),
             )),
             InnerCommand::ConversationSetMode(set) => Some((set.mode.clone(), None)),
             _ => None,
@@ -704,8 +696,8 @@ impl CommandCore {
                     // Plan P3 §1.7 — the run path, chosen once from the runner (written into the `kind`
                     // column until the schema restart names it `run_path`).
                     kind: super::oneshot::run_path(self.ctx.as_ref(), &start.runner_id).await.into(),
-                    project_id: start.project_id.clone(),
-                    issue_id: start.issue_code.clone(),
+                    project_id: None,
+                    issue_id: None,
                     revision: 0,
                     generation: start.generation.max(1),
                 },
@@ -778,7 +770,7 @@ impl CommandCore {
                             .and_then(|records| {
                                 records
                                     .into_iter()
-                                    .find(|r| r.permission_id == respond.permission_id)
+                                    .find(|r| respond.permission_id == r.permission_id)
                             })
                             .map(|r| (r.tool_name, r.summary));
                         match self
@@ -952,19 +944,14 @@ impl CommandCore {
     }
 
     /// The working folder of `workspace_id` as the elevation question shows it, and as a grant is
-    /// bound to: a registered workspace's checkout, a folder picked for a quick chat, or the default.
+    /// bound to: a registered workspace's checkout, or the default.
     async fn folder_shown(&self, deployment_id: &str, workspace_id: &str) -> String {
         if workspace_id.trim().is_empty() {
             return "기본 작업 폴더".to_string();
         }
-        let root = if super::quick_folders::is_folder_id(workspace_id) {
-            super::quick_folders::root(deployment_id, workspace_id).ok_or(())
-        } else {
-            super::sandbox::root_for(self.ctx.as_ref(), deployment_id, workspace_id)
-                .await
-                .map_err(|_| ())
-        };
-        root.map(|p| p.display().to_string())
+        super::sandbox::root_for(self.ctx.as_ref(), deployment_id, workspace_id)
+            .await
+            .map(|p| p.display().to_string())
             .unwrap_or_else(|_| "알 수 없음".to_string())
     }
 
@@ -1117,7 +1104,9 @@ impl CommandCore {
     ) -> Executed {
         // A start launches in the folder it names; every other command in the start record's.
         let workspace = match inner {
-            InnerCommand::ConversationStart(start) => Some(start.workspace_id.as_str()),
+            InnerCommand::ConversationStart(start) => {
+                Some(start.workspace_id.as_ref().map(|w| w.as_str()).unwrap_or_default())
+            }
             _ => None,
         };
         let elevation = self
@@ -1890,12 +1879,13 @@ impl CommandBackend for RuntimeBackend {
                     // an HTTP runner has no session at all, and spawning one for it at `start`
                     // would fail the whole command for a process it never needed.
                     let oneshot = self.is_oneshot(&deployment, &conversation);
-                    let start_cwd = self.start_cwd(&deployment, &start.workspace_id).await;
+                    let recorded = super::conversations::StartMeta::of(&start);
+                    let start_cwd = self.start_cwd(&deployment, &recorded.workspace_id).await;
                     // IST-111 — the project's default effort, else the runner's.
                     let project_effort = super::workspaces::resolve(
                         self.ctx.as_ref(),
                         &deployment,
-                        &start.workspace_id,
+                        &recorded.workspace_id,
                     )
                     .ok()
                     .and_then(|w| w.default_effort);
@@ -1920,11 +1910,11 @@ impl CommandBackend for RuntimeBackend {
                             &self.ctx,
                             &self.sessions,
                             super::sessions::StartInput {
-                                issue_code: start.issue_code.clone().unwrap_or_default(),
-                                issue_title: start.title.clone(),
+                                issue_code: String::new(),
+                                issue_title: recorded.shown_title(),
                                 deployment_id: deployment.clone(),
-                                title: start.title.clone(),
-                                runner_id: start.runner_id.clone(),
+                                title: recorded.shown_title(),
+                                runner_id: start.runner_id.to_string(),
                                 model: start.model.clone(),
                                 // No absolute path crosses the protocol (design §5) — the browser
                                 // names a `workspaceId` and **this side** turns it into a
@@ -1958,13 +1948,9 @@ impl CommandBackend for RuntimeBackend {
                         &deployment,
                         &conversation,
                         &super::conversations::StartMeta {
-                            org_id: start.org_id.clone(),
-                            workspace_id: start.workspace_id.clone(),
-                            runner_id: start.runner_id.clone(),
-                            model: start.model.clone(),
                             mode: mode.clone(),
                             effort: effort.clone(),
-                            title: start.title.clone(),
+                            ..recorded
                         },
                     ) {
                         eprintln!("[relay] conversation start arguments not stored: {e}");
@@ -2306,7 +2292,7 @@ impl CommandBackend for RuntimeBackend {
                     let stored = super::runners::update_runner(
                         &self.ctx,
                         &deployment,
-                        update.runner_id.clone(),
+                        update.runner_id.to_string(),
                         runner,
                     )
                     .await
@@ -2348,7 +2334,7 @@ impl CommandBackend for RuntimeBackend {
                 // Direct, with no dialog: the desktop original has none either, and a delete
                 // cannot turn into "run this program". The secrets go with the record.
                 InnerCommand::RunnersRemove(remove) => {
-                    super::runners::remove_runner(self.ctx.as_ref(), remove.runner_id.clone())
+                    super::runners::remove_runner(self.ctx.as_ref(), remove.runner_id.to_string())
                         .await
                         .map_err(runner_rejection)?;
                     Ok(serde_json::json!({ "removed": true }))
@@ -2493,22 +2479,19 @@ impl CommandBackend for RuntimeBackend {
                 // cancelled or impossible dialog comes back as `native_confirm_required`, which the
                 // browser shows as 대상 컴퓨터에서 폴더 선택 필요 and offers no way around.
                 InnerCommand::WorkspaceRegisterRoot(register) => {
-                    // By id when there is one, otherwise by prefix — which is how a mapping that
-                    // does not exist yet gets its first root (RLY-5-53). `ensure` only creates the
-                    // registry row; the folder still comes from the dialog below, so nothing here
-                    // grants a path.
-                    let workspace_id = match register.workspace_id.clone() {
-                        Some(id) => id,
-                        None => super::workspaces::ensure(
-                            self.ctx.as_ref(),
-                            &deployment,
-                            register.org_id.as_deref(),
-                            register.project_prefix.as_deref().unwrap_or_default(),
-                        )
-                        .await
-                        .map_err(workspace_rejection)?
-                        .workspace_id,
-                    };
+                    // v2: by the page's own key (README §3.2). `ensure` only creates the registry
+                    // row; the folder still comes from the dialog below, so nothing here grants a
+                    // path. (The key rides in the old `project_prefix` column until the schema
+                    // restart.)
+                    let workspace_id = super::workspaces::ensure(
+                        self.ctx.as_ref(),
+                        &deployment,
+                        None,
+                        register.key.as_str(),
+                    )
+                    .await
+                    .map_err(workspace_rejection)?
+                    .workspace_id;
                     let updated = super::workspaces::register_root(
                         self.ctx.as_ref(),
                         &deployment,
@@ -2516,21 +2499,10 @@ impl CommandBackend for RuntimeBackend {
                     )
                     .await
                     .map_err(workspace_rejection)?;
-                    // The same road rule as `workspace.list`: this computer's own browser is told
+                    // The same road rule as `workspace.list`: this computer's own page is told
                     // where the folder is, so the screen can show what was just chosen without a
                     // second round trip (RLY-5-55).
                     Ok(updated.to_json_for(request.local))
-                }
-                // IST-6 — the quick chat's 폴더 선택. Same dialog rule as above; the answer is a
-                // `fld_` id, and the folder's name only for this computer's own browser.
-                InnerCommand::WorkspacePickFolder(_) => {
-                    let folder = super::quick_folders::pick(self.ctx.as_ref(), &deployment)
-                        .map_err(workspace_rejection)?;
-                    let mut answer = serde_json::json!({ "folderId": folder.folder_id });
-                    if request.local {
-                        answer["name"] = serde_json::json!(folder.name);
-                    }
-                    Ok(answer)
                 }
                 InnerCommand::WorkspaceRemove(remove) => {
                     super::workspaces::remove(self.ctx.as_ref(), &deployment, &remove.workspace_id)
@@ -2859,13 +2831,14 @@ mod tests {
             A,
             "conv_1",
             &super::super::conversations::StartMeta {
-                org_id: "org_1".into(),
                 workspace_id: String::new(),
                 runner_id: String::new(),
                 model: String::new(),
                 mode: String::new(),
                 effort: None,
                 title: None,
+                context: None,
+                instructions: None,
             },
         )
         .expect("start meta");
@@ -2903,13 +2876,14 @@ mod tests {
                 A,
                 conversation,
                 &super::super::conversations::StartMeta {
-                    org_id: "org_1".into(),
                     workspace_id: String::new(),
                     runner_id: runner.into(),
                     model: "opus".into(),
                     mode: "bypassPermissions".into(),
                     effort: None,
                     title: None,
+                    context: None,
+                    instructions: None,
                 },
             )
             .expect("start meta");
@@ -3025,9 +2999,9 @@ mod tests {
 
     fn prompt(command_id: &str, expected_revision: Option<u32>) -> InnerCommand {
         InnerCommand::ConversationPrompt(ConversationPrompt {
-            command_id: command_id.into(),
-            client_request_id: "req_1".into(),
-            conversation_id: "conv_1".into(),
+            command_id: command_id.parse().unwrap(),
+            client_request_id: "req_1".parse().unwrap(),
+            conversation_id: "conv_1".parse().unwrap(),
             generation: 1,
             issued_at_ms: 1,
             expected_revision,
@@ -3095,9 +3069,9 @@ mod tests {
         conversation(&ctx, &scope);
 
         let stop = InnerCommand::ConversationStop(ConversationStop {
-            command_id: "cmd_stop".into(),
-            client_request_id: "req_stop".into(),
-            conversation_id: "conv_1".into(),
+            command_id: "cmd_stop".parse().unwrap(),
+            client_request_id: "req_stop".parse().unwrap(),
+            conversation_id: "conv_1".parse().unwrap(),
             generation: 1,
             issued_at_ms: 1,
             expected_revision: None,
@@ -3160,13 +3134,13 @@ mod tests {
         assert!(e.retryable, "a renewal seconds later may well restore it");
 
         let resume = InnerCommand::ConversationResume(ConversationResume {
-            command_id: "cmd_resume".into(),
-            client_request_id: "req_resume".into(),
-            conversation_id: "conv_1".into(),
+            command_id: "cmd_resume".parse().unwrap(),
+            client_request_id: "req_resume".parse().unwrap(),
+            conversation_id: "conv_1".parse().unwrap(),
             generation: 1,
             issued_at_ms: 1,
             expected_revision: None,
-            runner_id: "claude".into(),
+            runner_id: "claude".parse().unwrap(),
             resume_from_event_seq: 0,
         });
         assert_eq!(
@@ -3176,9 +3150,9 @@ mod tests {
         );
 
         let stop = InnerCommand::ConversationStop(ConversationStop {
-            command_id: "cmd_stop".into(),
-            client_request_id: "req_stop".into(),
-            conversation_id: "conv_1".into(),
+            command_id: "cmd_stop".parse().unwrap(),
+            client_request_id: "req_stop".parse().unwrap(),
+            conversation_id: "conv_1".parse().unwrap(),
             generation: 1,
             issued_at_ms: 1,
             expected_revision: None,

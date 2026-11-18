@@ -1076,13 +1076,14 @@ mod tests {
             A,
             CONV,
             &conversations::StartMeta {
-                org_id: "org_1".into(),
                 workspace_id: "wks_1".into(),
                 runner_id: "rnr_1".into(),
                 model: "m".into(),
                 mode: String::new(),
                 effort: None,
                 title: None,
+                context: None,
+                instructions: None,
             },
         )
         .expect("start record");

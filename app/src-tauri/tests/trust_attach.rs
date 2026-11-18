@@ -242,13 +242,10 @@ fn start_frame(app: &App, pairing: &WindowPairing, browser: &TestBrowser, keys: 
         "generation": 1,
         "issuedAtMs": 1,
         "expectedRevision": null,
-        "orgId": "org_9f3c21",
         "workspaceId": "wks_1",
         "runnerId": "rnr_claude",
         "model": "sonnet",
         "mode": "default",
-        "projectId": "proj_dev",
-        "issueCode": "DEV-1284",
         "title": "토큰 만료 재로그인",
     });
     serde_json::to_string(&common::seal(&spec, keys, &browser.identity, &inner)).unwrap()

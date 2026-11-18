@@ -105,8 +105,9 @@ impl Workspace {
     pub fn to_json_for(&self, local: bool) -> serde_json::Value {
         let mut row = serde_json::json!({
             "workspaceId": self.workspace_id,
-            "orgId": self.org_id,
-            "projectPrefix": self.project_prefix,
+            // v2 (README §8): the page's own key. It rides in `project_prefix` until the schema
+            // restart gives it a column.
+            "key": self.project_prefix,
             "defaultRunnerId": self.default_runner_id,
             "defaultModel": self.default_model,
             "defaultEffort": self.default_effort,

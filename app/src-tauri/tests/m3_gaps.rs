@@ -456,12 +456,10 @@ async fn a_conversation_naming_a_mapped_workspace_starts() {
             serde_json::Value::Null,
             serde_json::json!({
                 "type": "conversation.start",
-                "orgId": "org_9f3c21",
                 "workspaceId": workspace.workspace_id,
                 "runnerId": runner_id,
                 "model": "fake-model",
                 "mode": "",
-                "issueCode": "DEV-1284",
                 "title": "DEV-1284",
             }),
         )
@@ -481,12 +479,9 @@ async fn start_conversation(harness: &Harness, runner_id: &str) -> u32 {
             serde_json::Value::Null,
             serde_json::json!({
                 "type": "conversation.start",
-                "orgId": "org_9f3c21",
-                "workspaceId": "",
                 "runnerId": runner_id,
                 "model": "fake-model",
                 "mode": "",
-                "issueCode": "DEV-1284",
                 "title": "DEV-1284 로그인 만료 처리",
             }),
         )
@@ -611,12 +606,9 @@ const SECOND: &str = "conv_ModeGateSecondConvAAAA";
 fn start_body(runner_id: &str, mode: &str) -> serde_json::Value {
     serde_json::json!({
         "type": "conversation.start",
-        "orgId": "org_9f3c21",
-        "workspaceId": "",
         "runnerId": runner_id,
         "model": "fake-model",
         "mode": mode,
-        "issueCode": "DEV-1284",
         "title": "DEV-1284",
     })
 }
@@ -925,9 +917,9 @@ async fn cwd_runner(harness: &Harness, argv_log: &Path, cwd_log: &Path) -> Strin
 
 fn start_in(runner_id: &str, workspace_id: &str, mode: &str) -> serde_json::Value {
     serde_json::json!({
-        "type": "conversation.start", "orgId": "org_9f3c21",
+        "type": "conversation.start",
         "workspaceId": workspace_id, "runnerId": runner_id, "model": "fake-model",
-        "mode": mode, "issueCode": "DOC-1", "title": "fix a typo",
+        "mode": mode, "title": "fix a typo",
     })
 }
 
@@ -1375,13 +1367,14 @@ async fn a_snapshot_carries_the_waiting_prompts_whole_and_not_only_their_ids() {
         DEPLOYMENT_A,
         CONVERSATION,
         &conversations::StartMeta {
-            org_id: "org_9f3c21".into(),
             workspace_id: "wks_1".into(),
             runner_id: "rnr_claude".into(),
             model: "fake-model".into(),
             mode: "plan".into(),
             effort: None,
             title: Some("DEV-1284 로그인 만료 처리".into()),
+            context: None,
+            instructions: None,
         },
     )
     .expect("save the start");
@@ -1661,4 +1654,56 @@ async fn cli_sessions_are_scoped_by_workspace_and_never_by_a_path_the_caller_nam
         serde_json::json!([]),
         "a checkout with no CLI history answers an empty list, which is the honest one"
     );
+}
+
+// ---------------------------------------------------------------------------
+// conversation.start's context and instructions (protocol v2, README §3.2)
+// ---------------------------------------------------------------------------
+
+/// `context` and `instructions` are bounded at decode: an unknown context key, an oversize `meta`,
+/// a control character in the id or 33 KiB of instructions is refused with the uniform 403 before
+/// anything is stored — no conversation row, no command row.
+#[tokio::test]
+async fn an_oversize_or_unknown_context_or_instructions_is_refused_and_stores_nothing() {
+    let harness = boot().await;
+    let runner_id = fake_runner_with(&harness, None, None).await;
+    let start = |extra: serde_json::Value| {
+        let mut body = serde_json::json!({
+            "type": "conversation.start",
+            "runnerId": runner_id,
+            "model": "fake-model",
+            "mode": "",
+        });
+        for (k, v) in extra.as_object().unwrap() {
+            body[k] = v.clone();
+        }
+        body
+    };
+    let big_meta: serde_json::Map<String, serde_json::Value> =
+        (0..200).map(|i| (format!("k{i:03}"), serde_json::json!("x".repeat(40)))).collect();
+    for (what, extra) in [
+        ("unknown key", serde_json::json!({ "context": { "kind": "issue", "id": "A-1", "url": "https://x" } })),
+        ("oversize meta", serde_json::json!({ "context": { "kind": "issue", "id": "A-1", "meta": big_meta } })),
+        ("control character", serde_json::json!({ "context": { "kind": "issue", "id": "A\n1" } })),
+        ("bad kind", serde_json::json!({ "context": { "kind": "a b", "id": "A-1" } })),
+        ("33 KiB instructions", serde_json::json!({ "instructions": "가".repeat(11 * 1024) })),
+    ] {
+        let command_id = format!("cmd_{:0>22}", harness.next_command.get() + 1);
+        let reply = harness.post_reply(CONVERSATION, 1, serde_json::Value::Null, start(extra)).await;
+        assert_eq!(reply.status, 403, "{what}: {}", reply.body);
+        let status = harness.get(&format!("/v1/commands/{command_id}")).await;
+        assert_eq!(status["state"], "unknown", "{what}: {status}");
+    }
+    assert!(
+        !conversations::exists(harness.ctx.as_ref(), DEPLOYMENT_A, CONVERSATION).expect("read"),
+        "no conversation row was created"
+    );
+
+    // At the limits, the same start is accepted.
+    let at_limit = start(serde_json::json!({
+        "context": { "kind": "issue", "id": "A-1", "title": "제목", "meta": { "priority": "high" } },
+        "instructions": "x".repeat(32 * 1024),
+    }));
+    let event = harness.conversation(1, serde_json::Value::Null, at_limit).await;
+    assert_eq!(event["type"], "command.completed", "{event}");
 }

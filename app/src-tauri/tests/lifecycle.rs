@@ -307,13 +307,14 @@ impl App {
             deployment_id,
             conversation_id,
             &conversations::StartMeta {
-                org_id: "org_a".into(),
                 workspace_id: "wks_1".into(),
                 runner_id: "rnr_claude".into(),
                 model: "sonnet".into(),
                 mode: "default".into(),
                 effort: None,
                 title: Some("이슈 작업".into()),
+                context: None,
+                instructions: None,
             },
         )
         .expect("save start");
@@ -375,9 +376,9 @@ impl App {
             .handle(
                 deployment_id,
                 InnerCommand::ConversationPrompt(ConversationPrompt {
-                    command_id: command_id.into(),
-                    client_request_id: format!("req_{command_id}"),
-                    conversation_id: conversation_id.into(),
+                    command_id: command_id.parse().unwrap(),
+                    client_request_id: format!("req_{command_id}").parse().unwrap(),
+                    conversation_id: conversation_id.parse().unwrap(),
                     generation: 1,
                     issued_at_ms: 1_789_000_000_000,
                     expected_revision: None,

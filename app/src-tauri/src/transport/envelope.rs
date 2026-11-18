@@ -24,6 +24,7 @@ use crate::crypto::session::Direction;
 use crate::crypto::PROTOCOL_VERSION;
 use crate::runtime::commands::{CommandCore, CommandMeta};
 use crate::runtime::dedupe::Begin;
+use crate::runtime::ids::ConversationId;
 use crate::runtime::protocol::InnerCommand;
 
 use super::session::Session;
@@ -196,7 +197,9 @@ pub fn seal_for_session(
         key_generation: header.key_generation,
         sender_id: header.sender_id,
         target_id: header.target_id,
-        conversation_id: header.conversation_id,
+        // The app seals only for ids it has already checked; one that is not is a bug here, and
+        // nothing is sent rather than a frame the page would refuse.
+        conversation_id: ConversationId::parse(&header.conversation_id).map_err(|_| EnvelopeError::Seal)?,
         seq: header.seq,
         expires_at_ms: header.expires_at_ms,
         direction: header.direction,

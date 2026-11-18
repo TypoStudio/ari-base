@@ -32,7 +32,6 @@ pub mod transports;
 pub mod mcp;
 pub mod mcp_proxy;
 pub mod picked;
-pub mod quick_folders;
 pub mod projects;
 pub mod sandbox;
 pub mod vault;
@@ -41,6 +40,8 @@ pub mod vault;
 pub mod commands;
 pub mod dedupe;
 pub mod outbox;
+/// Ids that validate themselves at decode (plan P3 §1.8).
+pub mod ids;
 pub mod protocol;
 pub mod turns;
 

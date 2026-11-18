@@ -16,6 +16,7 @@ use serde::{Deserialize, Serialize};
 use crate::crypto::envelope::{open, seal, EnvelopeHeader};
 use crate::crypto::identity::{sign_command, verify_command, CommandBinding, SIGNATURE_LEN};
 use crate::crypto::session::{Direction, SessionKeys};
+use crate::runtime::ids::{CommandId, ConversationId, RequestId};
 use crate::crypto::PROTOCOL_VERSION;
 
 /// How far past `expiresAtMs` a frame is still accepted, covering the clock difference between the
@@ -35,7 +36,10 @@ pub struct OuterEnvelope {
     pub key_generation: u32,
     pub sender_id: String,
     pub target_id: String,
-    pub conversation_id: String,
+    /// Checked at decode (protocol/README.md §1): de-duplication uses it as a storage key before
+    /// the inner message is opened (plan P3 §1.8, decode site 2). `EnvelopeHeader` keeps a plain
+    /// string — it is the AAD input, and the vector cases put arbitrary strings there.
+    pub conversation_id: ConversationId,
     pub seq: u64,
     pub expires_at_ms: u64,
     pub direction: Direction,
@@ -56,7 +60,7 @@ impl OuterEnvelope {
             key_generation: self.key_generation,
             sender_id: self.sender_id.clone(),
             target_id: self.target_id.clone(),
-            conversation_id: self.conversation_id.clone(),
+            conversation_id: self.conversation_id.to_string(),
             seq: self.seq,
             expires_at_ms: self.expires_at_ms,
             direction: self.direction,
@@ -69,8 +73,9 @@ impl OuterEnvelope {
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct FrameBinding {
-    pub command_id: String,
-    pub client_request_id: String,
+    /// Both checked at decode, for the reason [`OuterEnvelope::conversation_id`] is.
+    pub command_id: CommandId,
+    pub client_request_id: RequestId,
     pub target_device_id: String,
     pub generation: u32,
 }
@@ -87,9 +92,9 @@ impl Frame {
     pub fn command_binding(&self) -> CommandBinding {
         CommandBinding {
             deployment_id: self.envelope.deployment_id.clone(),
-            command_id: self.binding.command_id.clone(),
-            client_request_id: self.binding.client_request_id.clone(),
-            conversation_id: self.envelope.conversation_id.clone(),
+            command_id: self.binding.command_id.to_string(),
+            client_request_id: self.binding.client_request_id.to_string(),
+            conversation_id: self.envelope.conversation_id.to_string(),
             target_device_id: self.binding.target_device_id.clone(),
             generation: self.binding.generation,
             seq: self.envelope.seq,
@@ -127,7 +132,8 @@ pub enum FrameError {
     Decrypt,
     /// A length-prefixed field was longer than the u16 prefix can describe.
     FieldTooLong,
-    /// `seal_command` only: the binding disagrees with the envelope it would be sent with.
+    /// `seal_command` only: the binding disagrees with the envelope it would be sent with, or names
+    /// an id the receiver would refuse at decode (protocol/README.md §1).
     BindingMismatch { field: &'static str },
 }
 
@@ -278,14 +284,21 @@ pub fn seal_command(
         });
     }
 
+    let mismatch = |field| move |_| FrameError::BindingMismatch { field };
+    let command_id = CommandId::parse(&binding.command_id).map_err(mismatch("commandId"))?;
+    let client_request_id =
+        RequestId::parse(&binding.client_request_id).map_err(mismatch("clientRequestId"))?;
+    let conversation_id =
+        ConversationId::parse(&header.conversation_id).map_err(mismatch("conversationId"))?;
+
     let ciphertext = seal(session_key, header, plaintext).map_err(|_| FrameError::Decrypt)?;
     let signature: [u8; SIGNATURE_LEN] =
         sign_command(signing_key, binding, &ciphertext).map_err(|_| FrameError::FieldTooLong)?;
 
     Ok(Frame {
         binding: FrameBinding {
-            command_id: binding.command_id.clone(),
-            client_request_id: binding.client_request_id.clone(),
+            command_id,
+            client_request_id,
             target_device_id: binding.target_device_id.clone(),
             generation: binding.generation,
         },
@@ -295,7 +308,7 @@ pub fn seal_command(
             key_generation: header.key_generation,
             sender_id: header.sender_id.clone(),
             target_id: header.target_id.clone(),
-            conversation_id: header.conversation_id.clone(),
+            conversation_id,
             seq: header.seq,
             expires_at_ms: header.expires_at_ms,
             direction: header.direction,

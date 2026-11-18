@@ -5,8 +5,8 @@
 //! need and nothing the gate does:
 //!
 //! - [`StartMeta`] — the `conversation.start` arguments, sealed into `conversations.start_blob`.
-//!   §4.2 makes `orgId`, `workspaceId`, `runnerId`, `model`, `mode` and `title` required fields of
-//!   `conversation.snapshot`, and **no recorded event carries them**: the transcript holds
+//!   §4.2 makes `runnerId`, `model`, `mode` and `title` fields of `conversation.snapshot` (with
+//!   `workspaceId` and `context` when given), and **no recorded event carries them**: the transcript holds
 //!   `command.accepted`/`command.completed`, not the command's arguments. Without this column a
 //!   snapshot read after a restart could only guess, so the start writes them down once.
 //! - the **join** between a protocol `conv_…` and the session id `sessions::start` minted. It was
@@ -45,10 +45,11 @@ pub const SNAPSHOT_EVENTS: usize = 200;
 /// Serialised into one sealed column rather than into columns of its own: none of these is queried
 /// on, and every one of them is business data (design §7.1). A column per field would be six more
 /// plaintext values in the file for no lookup.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct StartMeta {
-    pub org_id: String,
+    /// The `wks_` id the conversation was started in; empty is the app's default folder.
+    #[serde(default)]
     pub workspace_id: String,
     pub runner_id: String,
     pub model: String,
@@ -59,15 +60,51 @@ pub struct StartMeta {
     pub effort: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub title: Option<String>,
+    /// `conversation.start.context`, kept sealed with the rest (plan P3; a column of its own from
+    /// the schema restart).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub context: Option<super::protocol::ConversationContext>,
+    /// `conversation.start.instructions`. Stored, not yet applied (P4).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub instructions: Option<super::protocol::Instructions>,
+}
+
+impl StartMeta {
+    /// What `conversation.start` said, before the runner's defaults are applied.
+    pub fn of(start: &super::protocol::ConversationStart) -> StartMeta {
+        StartMeta {
+            workspace_id: start
+                .workspace_id
+                .as_ref()
+                .map(|w| w.to_string())
+                .unwrap_or_default(),
+            runner_id: start.runner_id.to_string(),
+            model: start.model.clone(),
+            mode: start.mode.clone(),
+            effort: None,
+            title: start.title.clone(),
+            context: start.context.clone(),
+            instructions: start.instructions.clone(),
+        }
+    }
+
+    /// The title a list or a snapshot shows: the start's own, else the context's.
+    pub fn shown_title(&self) -> Option<String> {
+        self.title
+            .clone()
+            .or_else(|| self.context.as_ref().and_then(|c| c.title.clone()))
+    }
+
+    /// `None` for the default folder, as the wire says it.
+    pub fn workspace(&self) -> Option<String> {
+        Some(self.workspace_id.clone()).filter(|w| !w.is_empty())
+    }
 }
 
 /// One conversation as `GET /v1/conversations` lists it.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct ConversationRecord {
     pub conversation_id: String,
-    pub kind: String,
-    pub project_id: Option<String>,
-    pub issue_code: Option<String>,
     pub revision: u32,
     pub generation: u32,
     pub updated_at: String,
@@ -90,24 +127,32 @@ impl ConversationRecord {
     /// identifier for (§1), and handing it out would give a page a second name for a conversation
     /// that no ownership check is written against.
     pub fn to_json(&self) -> serde_json::Value {
-        serde_json::json!({
+        // README §8: `workspaceId`, `effort` and `context` only when there is one; `lastSeq`
+        // always (RLY-5-120), `title` as the snapshot gives it.
+        let mut row = serde_json::json!({
             "conversationId": self.conversation_id,
-            "kind": self.kind,
-            "projectId": self.project_id,
-            "issueCode": self.issue_code,
             "revision": self.revision,
             "generation": self.generation,
             "updatedAt": self.updated_at,
             "lastSeq": self.last_seq,
-            "orgId": self.start.org_id,
-            "workspaceId": self.start.workspace_id,
             "runnerId": self.start.runner_id,
             "model": self.start.model,
             "mode": self.start.mode,
-            "effort": self.start.effort,
-            "title": self.start.title,
+            "title": self.start.shown_title(),
             "state": self.state.clone().unwrap_or_else(|| "unknown".to_string()),
-        })
+        });
+        if let Some(object) = row.as_object_mut() {
+            if let Some(workspace) = self.start.workspace() {
+                object.insert("workspaceId".into(), serde_json::json!(workspace));
+            }
+            if let Some(effort) = &self.start.effort {
+                object.insert("effort".into(), serde_json::json!(effort));
+            }
+            if let Some(context) = &self.start.context {
+                object.insert("context".into(), serde_json::json!(context));
+            }
+        }
+        row
     }
 }
 
@@ -455,7 +500,7 @@ pub fn list(
         let mut stmt = storage
             .conn()
             .prepare(
-                "SELECT c.conversation_id, c.kind, c.project_id, c.issue_id, c.revision, c.generation, c.updated_at,
+                "SELECT c.conversation_id, c.revision, c.generation, c.updated_at,
                         COALESCE((SELECT MAX(e.seq) FROM events e
                                    WHERE e.deployment_id = c.deployment_id
                                      AND e.conversation_id = c.conversation_id
@@ -469,13 +514,10 @@ pub fn list(
             .query_map(rusqlite::params![deployment_id], |row| {
                 Ok(ConversationRecord {
                     conversation_id: row.get(0)?,
-                    kind: row.get(1)?,
-                    project_id: row.get(2)?,
-                    issue_code: row.get(3)?,
-                    revision: row.get::<_, i64>(4)? as u32,
-                    generation: row.get::<_, i64>(5)? as u32,
-                    updated_at: row.get(6)?,
-                    last_seq: row.get(7)?,
+                    revision: row.get::<_, i64>(1)? as u32,
+                    generation: row.get::<_, i64>(2)? as u32,
+                    updated_at: row.get(3)?,
+                    last_seq: row.get(4)?,
                     start: StartMeta::default(),
                     state: None,
                 })
@@ -679,16 +721,13 @@ pub fn snapshot(
             .find(|e| e.kind != "conversation.snapshot")
             .map(|e| state_of(&e.kind))
             .unwrap_or_else(|| "new".to_string()),
-        kind: snapshot.kind,
-        org_id: start.org_id,
-        project_id: snapshot.project_id,
-        issue_code: snapshot.issue_id,
-        workspace_id: start.workspace_id,
+        workspace_id: start.workspace(),
+        title: start.shown_title(),
         runner_id: start.runner_id,
         model: start.model,
         mode: start.mode,
         effort: start.effort,
-        title: start.title,
+        context: start.context,
         // Assembled from the events that are actually in the log (RLY-5-60).
         //
         // This was `Vec::new()` with a note saying nothing records `turn.started`/`turn.ended`
@@ -832,13 +871,68 @@ mod tests {
 
     fn start() -> StartMeta {
         StartMeta {
-            org_id: "org_9f3c21".into(),
             workspace_id: "wks_1".into(),
             runner_id: "rnr_claude".into(),
             model: "sonnet".into(),
             mode: "default".into(),
             effort: None,
             title: Some("토큰 만료".into()),
+            context: None,
+            instructions: None,
+        }
+    }
+
+    /// Plan P3 §1.4/§2.2. `context` and `instructions` are stored sealed and come back on the
+    /// snapshot and the list; neither appears in clear anywhere in the store's files.
+    #[test]
+    fn context_and_instructions_are_sealed_and_returned_by_snapshot_and_list() {
+        const CONTEXT_CANARY: &str = "CONTEXT-CANARY-71f3";
+        const INSTRUCTIONS_CANARY: &str = "INSTRUCTIONS-CANARY-9c2e";
+        let ctx = ctx();
+        conversation(&ctx, A, "conv_1");
+        let context: crate::runtime::protocol::ConversationContext = serde_json::from_value(serde_json::json!({
+            "kind": "issue",
+            "id": CONTEXT_CANARY,
+            "title": "문맥 제목",
+            "meta": { "note": CONTEXT_CANARY },
+        }))
+        .expect("a valid context");
+        let start = StartMeta {
+            title: None,
+            context: Some(context.clone()),
+            instructions: Some(INSTRUCTIONS_CANARY.to_string().try_into().expect("short")),
+            ..start()
+        };
+        save_start(ctx.as_ref(), A, "conv_1", &start).expect("save");
+        let shared: Arc<dyn RuntimeContext> = ctx.clone();
+
+        let (event, _) = snapshot(&shared, A, "conv_1").expect("snapshot").expect("some");
+        let InnerEvent::ConversationSnapshot(s) = &event else {
+            panic!("a snapshot event");
+        };
+        assert_eq!(s.context.as_ref(), Some(&context));
+        assert_eq!(s.title.as_deref(), Some("문맥 제목"), "the context's title stands in for none");
+        let listed = list(ctx.as_ref(), A).expect("list");
+        assert_eq!(listed[0].to_json()["context"]["id"], CONTEXT_CANARY);
+        assert_eq!(load_start(ctx.as_ref(), A, "conv_1").expect("load").instructions, start.instructions);
+
+        // Not in clear in any file the store wrote — the database, its journal, anything beside it.
+        let mut stack = vec![ctx.dir().to_path_buf()];
+        while let Some(dir) = stack.pop() {
+            for entry in std::fs::read_dir(&dir).expect("read dir").flatten() {
+                let path = entry.path();
+                if path.is_dir() {
+                    stack.push(path);
+                    continue;
+                }
+                let bytes = std::fs::read(&path).unwrap_or_default();
+                for canary in [CONTEXT_CANARY, INSTRUCTIONS_CANARY] {
+                    assert!(
+                        !bytes.windows(canary.len()).any(|w| w == canary.as_bytes()),
+                        "{canary} is in clear in {path:?}"
+                    );
+                }
+            }
         }
     }
 
@@ -1094,8 +1188,7 @@ mod tests {
         let InnerEvent::ConversationSnapshot(s) = &event else {
             panic!("a snapshot event");
         };
-        assert_eq!(s.org_id, "org_9f3c21");
-        assert_eq!(s.workspace_id, "wks_1");
+        assert_eq!(s.workspace_id.as_deref(), Some("wks_1"));
         assert_eq!(s.revision, 1);
         assert_eq!(s.seq, 0);
         assert_eq!(s.state, "new");

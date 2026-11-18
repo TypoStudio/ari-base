@@ -29,6 +29,11 @@
 
 use serde::{Deserialize, Serialize};
 
+pub use super::ids::{
+    AttachmentId, CommandId, ConversationId, PermissionId, RequestId, RunnerId, TurnId, WorkspaceId,
+    WorkspaceKey,
+};
+
 /// §2.3 — the reserved `conversationId` for envelopes that belong to no conversation.
 ///
 /// Re-stated here rather than imported from `transport::envelope` so that the protocol types do
@@ -64,6 +69,102 @@ pub struct EventCommon<'a> {
 pub enum Decision {
     Allow,
     Deny,
+}
+
+/// `conversation.start.context` — what the conversation is about, in the fork's own terms
+/// (README §3.2). The app does not interpret it: it is stored sealed and handed back on the snapshot
+/// and the list, and never becomes a path, a storage key, a log line or an argument.
+///
+/// Bounded at decode: exactly the four keys; `kind` 1–64 of `[A-Za-z0-9_.:-]`; `id` 1–256
+/// characters and `title` at most 512, neither with a control character; `meta` a JSON object of
+/// at most 8 KiB serialised.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(try_from = "RawContext")]
+pub struct ConversationContext {
+    pub kind: String,
+    pub id: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub title: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub meta: Option<serde_json::Map<String, serde_json::Value>>,
+}
+
+/// The unchecked shape, for `try_from` only.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RawContext {
+    kind: String,
+    id: String,
+    #[serde(default)]
+    title: Option<String>,
+    #[serde(default)]
+    meta: Option<serde_json::Map<String, serde_json::Value>>,
+}
+
+/// README §3.2's ceilings for `context` and `instructions`.
+pub const CONTEXT_META_MAX_BYTES: usize = 8 * 1024;
+pub const INSTRUCTIONS_MAX_BYTES: usize = 32 * 1024;
+
+impl TryFrom<RawContext> for ConversationContext {
+    type Error = String;
+    fn try_from(raw: RawContext) -> Result<ConversationContext, String> {
+        let plain = |text: &str| !text.chars().any(char::is_control);
+        let kind_ok = (1..=64).contains(&raw.kind.len())
+            && raw
+                .kind
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'.' | b':' | b'-'));
+        if !kind_ok {
+            return Err("`context.kind` is not a valid kind".into());
+        }
+        if !(1..=256).contains(&raw.id.chars().count()) || !plain(&raw.id) {
+            return Err("`context.id` must be 1-256 characters with no control character".into());
+        }
+        if let Some(title) = &raw.title {
+            if title.chars().count() > 512 || !plain(title) {
+                return Err("`context.title` must be at most 512 characters with no control character".into());
+            }
+        }
+        if let Some(meta) = &raw.meta {
+            let size = serde_json::to_vec(meta).map(|v| v.len()).unwrap_or(usize::MAX);
+            if size > CONTEXT_META_MAX_BYTES {
+                return Err("`context.meta` is larger than 8 KiB".into());
+            }
+        }
+        Ok(ConversationContext {
+            kind: raw.kind,
+            id: raw.id,
+            title: raw.title,
+            meta: raw.meta,
+        })
+    }
+}
+
+/// `conversation.start.instructions` — at most 32 KiB of UTF-8 (README §3.2).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(try_from = "String", into = "String")]
+pub struct Instructions(String);
+
+impl Instructions {
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+impl TryFrom<String> for Instructions {
+    type Error = String;
+    fn try_from(text: String) -> Result<Instructions, String> {
+        if text.len() > INSTRUCTIONS_MAX_BYTES {
+            return Err("`instructions` is longer than 32 KiB".into());
+        }
+        Ok(Instructions(text))
+    }
+}
+
+impl From<Instructions> for String {
+    fn from(instructions: Instructions) -> String {
+        instructions.0
+    }
 }
 
 /// One choice offered by `permission.requested`.
@@ -267,9 +368,9 @@ macro_rules! commands {
             #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
             #[serde(rename_all = "camelCase", deny_unknown_fields)]
             pub struct $variant {
-                pub command_id: String,
-                pub client_request_id: String,
-                pub conversation_id: String,
+                pub command_id: CommandId,
+                pub client_request_id: RequestId,
+                pub conversation_id: ConversationId,
                 pub generation: u32,
                 pub issued_at_ms: u64,
                 /// §3.3. Never skipped on the way out: `null` means "run unconditionally" and is a
@@ -317,33 +418,38 @@ macro_rules! commands {
 
 commands! {
     /// `null` `expectedRevision` is fixed by §3.2 — a new conversation has no revision to compare.
+    ///
+    /// v2 (README §3.2): `workspaceId` absent is the app's default folder; `context` is the fork's
+    /// own description of what the conversation is about, stored sealed and handed back untouched;
+    /// `instructions` is stored sealed and applied from P4 (the capability row says so). Both are
+    /// bounded at decode, so an oversize one is refused before anything is stored.
     ConversationStart => "conversation.start" {
-        org_id: String,
-        workspace_id: String,
-        runner_id: String,
+        runner_id: RunnerId,
         model: String,
         mode: String,
-        #[serde(skip_serializing_if = "Option::is_none")]
-        project_id: Option<String>,
-        #[serde(skip_serializing_if = "Option::is_none")]
-        issue_code: Option<String>,
-        #[serde(skip_serializing_if = "Option::is_none")]
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        workspace_id: Option<WorkspaceId>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
         title: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        context: Option<ConversationContext>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        instructions: Option<Instructions>,
     },
     ConversationPrompt => "conversation.prompt" {
         text: String,
-        #[serde(skip_serializing_if = "Option::is_none")]
-        attachment_ids: Option<Vec<String>>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        attachment_ids: Option<Vec<AttachmentId>>,
     },
     ConversationInterrupt => "conversation.interrupt" {
-        turn_id: String,
+        turn_id: TurnId,
         reason: String,
     },
     ConversationStop => "conversation.stop" {
         reason: String,
     },
     ConversationResume => "conversation.resume" {
-        runner_id: String,
+        runner_id: RunnerId,
         resume_from_event_seq: u64,
     },
     ConversationSetModel => "conversation.set-model" {
@@ -370,8 +476,8 @@ commands! {
     /// §3.3 — the one command whose `expectedRevision` is `null` by rule: races are settled by
     /// "first response wins", not by the revision.
     PermissionRespond => "permission.respond" {
-        permission_id: String,
-        turn_id: String,
+        permission_id: PermissionId,
+        turn_id: TurnId,
         request_hash: String,
         decision: Decision,
         option_id: String,
@@ -387,7 +493,7 @@ commands! {
     /// A field left out is left **unchanged**, not cleared — a browser that sends two of the three
     /// must not silently wipe the third.
     WorkspaceSetDefaults => "workspace.set-defaults" {
-        workspace_id: String,
+        workspace_id: WorkspaceId,
         #[serde(skip_serializing_if = "Option::is_none")]
         default_runner_id: Option<String>,
         #[serde(skip_serializing_if = "Option::is_none")]
@@ -399,33 +505,18 @@ commands! {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         default_effort: Option<String>,
     },
-    /// Deliberately **has no path field.** The directory comes from the folder dialog on the
-    /// target computer and from nowhere else (design §8, trust model "접근할 경로"); a command that
-    /// could carry one would be a remote way to satisfy a native confirmation.
-    /// RLY-5-53 — addressed by id, or by prefix for a mapping that has no workspace yet.
+    /// Deliberately **has no path field.** The directory comes from the folder dialog on this
+    /// computer and from nowhere else (design §8); a command that could carry one would be a remote
+    /// way to satisfy a native confirmation.
     ///
-    /// Still no path argument: the folder dialog on the target computer remains the only input, so
-    /// naming a prefix grants nothing a browser did not already have (it can list and name prefixes
-    /// through `workspace.list`). What it adds is the first registration — a new mapping had no
-    /// `workspaceId` to send, so the only screen that could create one was on the target computer,
-    /// and that screen was never built.
+    /// v2 names the workspace by the page's own `key` (README §3.2): the same key under the same
+    /// origin is the same workspace, a new one creates the row. The key is a storage key and part of
+    /// the dialog's title — never a path component.
     WorkspaceRegisterRoot => "workspace.register-root" {
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        workspace_id: Option<String>,
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        project_prefix: Option<String>,
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        org_id: Option<String>,
+        key: WorkspaceKey,
     },
-    /// IST-6 — a working folder for a quick chat that is not a registered project's checkout.
-    ///
-    /// No arguments, and no path in the answer either: the folder dialog on the target computer is
-    /// the only input, and what comes back is a `fld_` id to name in `conversation.start`'s
-    /// `workspaceId` (plus the folder's name for this computer's own browser). The id lives in the
-    /// app's memory, so a restart asks for the folder again.
-    WorkspacePickFolder => "workspace.pick-folder" {},
     WorkspaceRemove => "workspace.remove" {
-        workspace_id: String,
+        workspace_id: WorkspaceId,
     },
     /// RLY-3-11 — the conversations the CLI itself already has on disk for one workspace, so a
     /// session can be resumed into one instead of started from nothing.
@@ -436,7 +527,7 @@ commands! {
     /// "승인된 작업 범위의 CLI 기록만", so the argument here is a `wks_` id and the directory comes
     /// from [`sandbox::root_for`](super::sandbox::root_for) — the check the original did not have.
     WorkspaceCliSessions => "workspace.cli-sessions" {
-        workspace_id: String,
+        workspace_id: WorkspaceId,
         /// How many of the most recent to answer with. The app caps it whatever is asked for.
         #[serde(skip_serializing_if = "Option::is_none")]
         limit: Option<u32>,
@@ -450,7 +541,7 @@ commands! {
     /// README's row did not spell out: §3.2 fixes the metadata, and bytes have to ride *somewhere*
     /// for a transport whose only route is a sealed JSON frame.
     AttachmentPut => "attachment.put" {
-        attachment_id: String,
+        attachment_id: AttachmentId,
         filename: String,
         mime_type: String,
         byte_length: u64,
@@ -466,12 +557,12 @@ commands! {
     /// to keep that honest; here the id itself is the whitelist, since only an upload or a native
     /// pick can mint one.
     AttachmentPreview => "attachment.preview" {
-        attachment_id: String,
+        attachment_id: AttachmentId,
         #[serde(skip_serializing_if = "Option::is_none")]
         max_bytes: Option<u64>,
     },
     AttachmentRemove => "attachment.remove" {
-        attachment_id: String,
+        attachment_id: AttachmentId,
     },
     /// A file that is already **on the agent computer**. Design §3: "허용된 프로젝트 안에서
     /// 별도로 선택" — the native picker is the only input, and what it returns is still checked
@@ -507,18 +598,18 @@ commands! {
     /// The same question as `runners.add`: an approved runner can be edited into any other command
     /// line, so the vetting and the dialog are not skipped because the id already exists.
     RunnersUpdate => "runners.update" {
-        runner_id: String,
+        runner_id: RunnerId,
         runner: RunnerSpec,
     },
     /// Direct, with no confirmation — the desktop original has no delete dialog either
     /// (`docs/relay-command-map.md`, 러너). The runner's secrets go with it.
     RunnersRemove => "runners.remove" {
-        runner_id: String,
+        runner_id: RunnerId,
     },
     /// Runs the runner's own liveness check. `{ ok, message }`, masked: no path, no key, no
     /// environment value ever reaches the message.
     RunnersTest => "runners.test" {
-        runner_id: String,
+        runner_id: RunnerId,
     },
     /// What models this runner can be asked for (RLY-5-74).
     ///
@@ -528,7 +619,7 @@ commands! {
     /// runner's own binary, asks it, and answers `{ models: […] }`; a runner with nothing to ask
     /// answers an empty list rather than an error, because "this one cannot say" is not a failure.
     RunnersModels => "runners.models" {
-        runner_id: String,
+        runner_id: RunnerId,
     },
     /// One question to a runner, one answer back (RLY-5-106).
     ///
@@ -538,12 +629,12 @@ commands! {
     /// conversation's bucket; the runner reads them from its own working directory. Answers
     /// `{ text }`, or a rejection carrying the runner's own last words when it answered nothing.
     RunnersAsk => "runners.ask" {
-        runner_id: String,
+        runner_id: RunnerId,
         #[serde(skip_serializing_if = "Option::is_none")]
         model: Option<String>,
         prompt: String,
-        #[serde(skip_serializing_if = "Option::is_none")]
-        attachment_ids: Option<Vec<String>>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        attachment_ids: Option<Vec<AttachmentId>>,
         /// `low` | `medium` | `high` (RLY-5-112). How hard the runner should think; anything else is
         /// ignored and the runner keeps its own default.
         #[serde(skip_serializing_if = "Option::is_none")]
@@ -683,21 +774,21 @@ events! {
     ConversationSnapshot => "conversation.snapshot" {
         revision: u32,
         state: String,
-        kind: String,
-        org_id: String,
-        #[serde(skip_serializing_if = "Option::is_none")]
-        project_id: Option<String>,
-        #[serde(skip_serializing_if = "Option::is_none")]
-        issue_code: Option<String>,
-        workspace_id: String,
+        /// The workspace the conversation was started in; absent is the app's default folder.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        workspace_id: Option<String>,
         runner_id: String,
         model: String,
         mode: String,
         /// IST-111 — the effort picked with `conversation.set-effort`. Absent until one is picked.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         effort: Option<String>,
+        /// `conversation.start.title`, else `context.title`.
         #[serde(skip_serializing_if = "Option::is_none")]
         title: Option<String>,
+        /// The `context` `conversation.start` carried, as it was given (README §4.2).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        context: Option<ConversationContext>,
         turns: Vec<TurnSummary>,
         pending_permission_ids: Vec<String>,
         /// The same prompts as `pendingPermissionIds`, with everything needed to draw one and to
@@ -972,19 +1063,6 @@ mod tests {
         out
     }
 
-    /// Types the Rust side still owes protocol v2 (plan R1–R3): either a type the contract removed
-    /// that this build still parses, or a type whose v2 fixture this build does not parse yet. The
-    /// mirror of `AWAITING_FIXTURE` in `packages/agent-client/src/relay/protocol.test.ts`. It must be
-    /// empty once lane R step 3 lands.
-    const NOT_YET_V2: &[&str] = &[
-        // v2 shape, not yet parsed (R2, R3).
-        "conversation.start",
-        "conversation.snapshot",
-        "workspace.register-root",
-        // Removed by v2, still parsed (R3).
-        "workspace.pick-folder",
-    ];
-
     /// The contract test. Every fixture's `inner` has to parse into the enum its `type` names and
     /// come back out unchanged — which is what makes `deny_unknown_fields` and the
     /// `skip_serializing_if` choices above verifiable rather than asserted.
@@ -1000,9 +1078,6 @@ mod tests {
                 .and_then(|v| v.as_str())
                 .unwrap_or_else(|| panic!("{name}: fixture inner has no `type`"))
                 .to_string();
-            if NOT_YET_V2.contains(&type_name.as_str()) {
-                continue;
-            }
 
             let back = if command_types.contains(&type_name.as_str()) {
                 let parsed: InnerCommand = serde_json::from_value(inner.clone())
@@ -1025,11 +1100,8 @@ mod tests {
 
         commands_seen.sort();
         events_seen.sort();
-        let owed = |t: &&&str| !NOT_YET_V2.contains(*t);
-        let mut want_commands: Vec<String> =
-            command_types.iter().filter(owed).map(|s| s.to_string()).collect();
-        let mut want_events: Vec<String> =
-            event_types.iter().filter(owed).map(|s| s.to_string()).collect();
+        let mut want_commands: Vec<String> = command_types.iter().map(|s| s.to_string()).collect();
+        let mut want_events: Vec<String> = event_types.iter().map(|s| s.to_string()).collect();
         want_commands.sort();
         want_events.sort();
         // Not just "the fixtures parse" but "there is a fixture for each" — a command with no
@@ -1045,9 +1117,6 @@ mod tests {
     fn every_variant_fixture_inner_round_trips() {
         for (name, inner) in fixtures_in(&fixtures_dir().join("variants")) {
             let type_name = inner["type"].as_str().unwrap_or_default();
-            if NOT_YET_V2.contains(&type_name) {
-                continue;
-            }
             let back = if InnerCommand::type_names().contains(&type_name) {
                 let parsed: InnerCommand = serde_json::from_value(inner.clone())
                     .unwrap_or_else(|e| panic!("{name}: command did not parse: {e}"));
@@ -1069,18 +1138,8 @@ mod tests {
     fn the_contract_has_33_commands_and_13_events() {
         // Protocol v2 (protocol/README.md §3.2, §4.2). A change to either number is a contract change:
         // a fixture, the README row and the TS union move in the same commit.
-        // Until `NOT_YET_V2` is empty, the types v2 removed and this build still parses are counted
-        // on top: they are the ones with no fixture.
-        let removed_but_parsed = |types: &[&str]| {
-            types
-                .iter()
-                .filter(|t| NOT_YET_V2.contains(*t) && !fixtures_dir().join(format!("{t}.json")).exists())
-                .count()
-        };
-        let commands = InnerCommand::type_names();
-        let events = InnerEvent::type_names();
-        assert_eq!(commands.len(), 33 + removed_but_parsed(commands));
-        assert_eq!(events.len(), 13 + removed_but_parsed(events));
+        assert_eq!(InnerCommand::type_names().len(), 33);
+        assert_eq!(InnerEvent::type_names().len(), 13);
     }
 
     /// The types protocol v2 removed are unknown variants: a page that still sends one is refused at
@@ -1095,6 +1154,7 @@ mod tests {
             "workspace.propose-file-change", "attachment.put-remote", "trigger.list",
             "trigger.poll-now", "templates.list", "templates.get", "templates.put", "draft.take",
             "browser.register-agreement", "quick.approve", "quick.start-issue-work",
+            "workspace.pick-folder",
         ];
         for type_name in removed_commands {
             let command = serde_json::json!({
@@ -1149,20 +1209,43 @@ mod tests {
         serde_json::from_value::<InnerEvent>(event).expect("§7: events tolerate new fields");
     }
 
+    /// README §1 (v2): a typed id is checked inside `serde`, so the decode of the inner message is
+    /// where a wrong prefix, an empty body or a path-shaped value is refused — for every id field of
+    /// every command, not only the ones a handler remembers to check.
     #[test]
-    fn the_prefix_of_a_typed_id_is_not_checked_but_the_value_type_is() {
-        // §1 asks for prefix checking at parse time. It is *not* done here: the fields are typed as
-        // strings, and the one place a wrong prefix could matter — a `jobId` where a
-        // `conversationId` belongs — is caught by `check_inner_binding` comparing the plaintext
-        // against the signed frame. What the types do rule out is a wrong *shape*.
-        let bad = serde_json::json!({
-            "type": "conversation.resume",
+    fn a_typed_id_is_checked_at_decode() {
+        let resume = |runner_id: serde_json::Value, conversation_id: &str| {
+            serde_json::json!({
+                "type": "conversation.resume",
+                "commandId": "cmd_a", "clientRequestId": "req_a",
+                "conversationId": conversation_id, "generation": 2,
+                "issuedAtMs": 1, "expectedRevision": 5,
+                "runnerId": runner_id, "resumeFromEventSeq": 118,
+            })
+        };
+        serde_json::from_value::<InnerCommand>(resume(serde_json::json!("rnr_a"), "conv_a")).expect("baseline");
+        for (what, bad) in [
+            ("another prefix", resume(serde_json::json!("rnr_a"), "job_a")),
+            ("a path", resume(serde_json::json!("rnr_a"), "/tmp/victim")),
+            ("a runner id with a slash", resume(serde_json::json!("../rnr"), "conv_a")),
+            ("not a string", resume(serde_json::json!(7), "conv_a")),
+        ] {
+            assert!(serde_json::from_value::<InnerCommand>(bad).is_err(), "{what}");
+        }
+        let attach = serde_json::json!({
+            "type": "attachment.remove",
             "commandId": "cmd_a", "clientRequestId": "req_a",
-            "conversationId": "conv_a", "generation": 2,
-            "issuedAtMs": 1, "expectedRevision": 5,
-            "runnerId": "rnr_a", "resumeFromEventSeq": "118",
+            "conversationId": "-", "generation": 0, "issuedAtMs": 1, "expectedRevision": null,
+            "attachmentId": "wks_a",
         });
-        assert!(serde_json::from_value::<InnerCommand>(bad).is_err(), "a string is not a u64");
+        assert!(serde_json::from_value::<InnerCommand>(attach).is_err(), "an attachment id is att_");
+        let prompt = serde_json::json!({
+            "type": "conversation.prompt",
+            "commandId": "cmd_a", "clientRequestId": "req_a",
+            "conversationId": "conv_a", "generation": 1, "issuedAtMs": 1, "expectedRevision": 1,
+            "text": "hi", "attachmentIds": ["att_a", "att_.."],
+        });
+        assert!(serde_json::from_value::<InnerCommand>(prompt).is_err(), "every element of a list");
     }
 
     #[test]

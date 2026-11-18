@@ -227,13 +227,14 @@ impl Harness {
             deployment,
             conversation_id,
             &conversations::StartMeta {
-                org_id: "org_9f3c21".into(),
                 workspace_id: "wks_1".into(),
                 runner_id: "rnr_claude".into(),
                 model: "sonnet".into(),
                 mode: "default".into(),
                 effort: None,
                 title: Some("토큰 만료 재로그인".into()),
+                context: None,
+                instructions: None,
             },
         )
         .expect("save start");
@@ -369,7 +370,11 @@ async fn the_list_is_this_servers_conversations_only() {
     assert_eq!(list[0]["revision"], 3);
     assert_eq!(list[0]["runnerId"], "rnr_claude");
     assert_eq!(list[0]["model"], "sonnet");
-    assert_eq!(list[0]["issueCode"], "DEV-1284");
+    // v2 (README §8): no tracker fields; the list says what the snapshot says.
+    for gone in ["kind", "orgId", "projectId", "issueCode"] {
+        assert!(list[0].get(gone).is_none(), "{gone}: {body}");
+    }
+    assert!(list[0]["lastSeq"].is_i64(), "{body}");
 }
 
 /// RLY-5-120. The row says up to which event its `state` is current, so a browser replaying the
@@ -437,7 +442,9 @@ async fn a_snapshot_comes_with_the_cursor_it_was_read_with() {
     let snapshot = &body["snapshot"];
     assert_eq!(snapshot["type"], "conversation.snapshot");
     assert_eq!(snapshot["revision"], 2);
-    assert_eq!(snapshot["orgId"], "org_9f3c21");
+    for gone in ["kind", "orgId", "projectId", "issueCode"] {
+        assert!(snapshot.get(gone).is_none(), "{gone}: {snapshot}");
+    }
     assert_eq!(snapshot["workspaceId"], "wks_1");
     assert_eq!(snapshot["mode"], "default");
     // §4.2 — the snapshot's own `seq` is the last event it reflects, and that is the cursor.
@@ -462,13 +469,10 @@ async fn a_start_with_a_fresh_id_creates_the_row_and_answers_with_the_recorded_e
             "generation": 1,
             "issuedAtMs": 1,
             "expectedRevision": null,
-            "orgId": "org_9f3c21",
             "workspaceId": "wks_1",
             "runnerId": "rnr_claude",
             "model": "sonnet",
             "mode": "default",
-            "projectId": "proj_dev",
-            "issueCode": "DEV-1284",
             "title": "토큰 만료 재로그인",
         }),
     );
@@ -1122,4 +1126,108 @@ fn seqs(body: &serde_json::Value) -> Vec<u64> {
         .iter()
         .map(|e| e["seq"].as_u64().expect("seq"))
         .collect()
+}
+
+// ---------------------------------------------------------------------------
+// Ids are checked where they are decoded (plan P3 §1.8, README §1 and §5 step 0)
+// ---------------------------------------------------------------------------
+
+/// A malformed id is refused at each of the three places a request carries one — the route, the
+/// frame's binding and envelope, the inner message — and none of the three leaves a `commands` row.
+/// The first two are refused before the frame is opened, so the inbound `seq` they carried is not
+/// used up: the same `seq` still opens a genuine frame afterwards.
+#[tokio::test]
+async fn a_malformed_id_is_refused_where_it_is_decoded_and_stores_nothing() {
+    let harness = boot().await;
+    harness.conversation(DEPLOYMENT_A, CONVERSATION_ID, 1);
+    let commands_path = format!("/v1/conversations/{CONVERSATION_ID}/commands");
+    let prompt = |command_id: &str, extra: serde_json::Value| {
+        let mut inner = serde_json::json!({
+            "type": "conversation.prompt",
+            "commandId": command_id,
+            "clientRequestId": CLIENT_REQUEST_ID,
+            "conversationId": CONVERSATION_ID,
+            "generation": 1,
+            "issuedAtMs": 1,
+            "expectedRevision": null,
+            "text": "hello",
+        });
+        for (k, v) in extra.as_object().unwrap() {
+            inner[k] = v.clone();
+        }
+        inner
+    };
+    let state_of = |reply: &Reply| harness.opened(reply)["state"].clone();
+
+    // 1. The route parser: the same 404 as a route that does not exist.
+    for path in [
+        "/v1/conversations/conv_a.b".to_string(),
+        "/v1/conversations/conv_%2e%2e/events".to_string(),
+        "/v1/conversations/job_aaaa/history".to_string(),
+        "/v1/commands/cmd_..".to_string(),
+        "/v1/commands/job_aaaa".to_string(),
+    ] {
+        assert_eq!(harness.get(&path).await.status, 404, "{path}");
+    }
+    let respond = format!("/v1/conversations/{CONVERSATION_ID}/permissions/perm_a.b/respond");
+    let reply = send(harness.port(), "POST", &respond, &harness.headers(), Some(b"{}".as_slice())).await;
+    assert_eq!(reply.status, 404, "{}", reply.body);
+
+    // 2. The frame: a binding or envelope id that is not one fails the body's own decode.
+    let refused_seq = harness.outbound_seq.get() + 1;
+    let frame = harness.frame("cmd_bindingprobe", prompt("cmd_bindingprobe", serde_json::json!({})));
+    for (pointer, bad) in [
+        ("/binding/commandId", "cmd_a/b"),
+        ("/binding/clientRequestId", "req_"),
+        ("/envelope/conversationId", "conv_a b"),
+    ] {
+        let mut forged = serde_json::to_value(&frame).unwrap();
+        *forged.pointer_mut(pointer).unwrap() = serde_json::json!(bad);
+        let reply = send(
+            harness.port(),
+            "POST",
+            &commands_path,
+            &harness.headers(),
+            Some(serde_json::to_vec(&forged).unwrap().as_slice()),
+        )
+        .await;
+        assert_eq!(reply.status, 400, "{pointer}: {}", reply.body);
+    }
+    assert_eq!(state_of(&harness.get("/v1/commands/cmd_bindingprobe").await), "unknown");
+    // The seq those frames carried is still unused: a genuine frame with it is opened.
+    let genuine = common::seal(
+        &FrameSpec {
+            generation: 1,
+            ..FrameSpec::new(
+                DEPLOYMENT_A,
+                BROWSER_KEY_ID,
+                DEVICE_ID,
+                CONVERSATION_ID,
+                "cmd_genuineprompt",
+                CLIENT_REQUEST_ID,
+                refused_seq,
+                harness.handle.transport().host.now_ms(),
+            )
+        },
+        &harness.keys,
+        &harness.browser.identity,
+        &prompt("cmd_genuineprompt", serde_json::json!({ "expectedRevision": 1 })),
+    );
+    let reply = harness.post_frame(&commands_path, &genuine).await;
+    assert_eq!(reply.status, 200, "the refused frames did not consume seq {refused_seq}: {}", reply.body);
+
+    // 3. The inner message: an id field of the command itself. The frame is genuine, so this one is
+    // refused after it is opened — with the uniform 403, and still no row.
+    let frame = harness.frame(
+        "cmd_innerprobe",
+        prompt("cmd_innerprobe", serde_json::json!({ "attachmentIds": ["att_../x"] })),
+    );
+    let reply = harness.post_frame(&commands_path, &frame).await;
+    assert_eq!(reply.status, 403, "{}", reply.body);
+    assert_eq!(state_of(&harness.get("/v1/commands/cmd_innerprobe").await), "unknown");
+    assert_eq!(
+        harness.backend.seen.lock().unwrap().iter().filter(|t| *t == "conversation.prompt").count(),
+        1,
+        "only the genuine prompt ran"
+    );
 }

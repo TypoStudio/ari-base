@@ -268,9 +268,9 @@ fn prompt(
     expected_revision: Option<u32>,
 ) -> InnerCommand {
     InnerCommand::ConversationPrompt(ConversationPrompt {
-        command_id: command_id.into(),
-        client_request_id: format!("req_{command_id}"),
-        conversation_id: conversation.into(),
+        command_id: command_id.parse().unwrap(),
+        client_request_id: format!("req_{command_id}").parse().unwrap(),
+        conversation_id: conversation.parse().unwrap(),
         generation,
         issued_at_ms: 1_789_000_000_000,
         expected_revision,
@@ -302,7 +302,7 @@ async fn the_same_command_twice_runs_once_and_replays_the_recorded_result() {
     // not part of the de-duplication key.
     let mut resent = prompt("cmd_1", CONV, 1, Some(3));
     if let InnerCommand::ConversationPrompt(p) = &mut resent {
-        p.client_request_id = "req_from_another_tab".into();
+        p.client_request_id = "req_from_another_tab".parse().unwrap();
     }
     let second = h.core.handle(A, resent, meta()).await;
 
@@ -522,13 +522,13 @@ async fn an_interrupt_jumps_the_queue_and_the_prompt_waiting_behind_it_never_run
 
     // The interrupt does not wait for either.
     let interrupt = InnerCommand::ConversationInterrupt(ConversationInterrupt {
-        command_id: "cmd_interrupt".into(),
-        client_request_id: "req_interrupt".into(),
-        conversation_id: CONV.into(),
+        command_id: "cmd_interrupt".parse().unwrap(),
+        client_request_id: "req_interrupt".parse().unwrap(),
+        conversation_id: CONV.parse().unwrap(),
         generation: 1,
         issued_at_ms: 1_789_000_009_000,
         expected_revision: None,
-        turn_id: "turn_mdsi2P_sA4ZrpT79sGWunw".into(),
+        turn_id: "turn_mdsi2P_sA4ZrpT79sGWunw".parse().unwrap(),
         reason: "user_requested".into(),
     });
     let stopped = tokio::time::timeout(Duration::from_millis(500), h.core.handle(A, interrupt, meta()))
@@ -597,9 +597,9 @@ async fn every_outcome_is_recorded_with_a_gapless_sequence_and_the_cursor_leaves
     h.core.handle(A, prompt("cmd_1", CONV, 1, Some(0)), meta()).await;
     h.core.handle(A, prompt("cmd_2", CONV, 1, Some(99)), meta()).await; // revision conflict
     let set_model = InnerCommand::ConversationSetModel(ConversationSetModel {
-        command_id: "cmd_3".into(),
-        client_request_id: "req_3".into(),
-        conversation_id: CONV.into(),
+        command_id: "cmd_3".parse().unwrap(),
+        client_request_id: "req_3".parse().unwrap(),
+        conversation_id: CONV.parse().unwrap(),
         generation: 1,
         issued_at_ms: 1,
         expected_revision: Some(1),
@@ -663,20 +663,19 @@ async fn starting_a_conversation_registers_it_and_numbers_its_events_from_zero()
     let h = harness();
 
     let start = InnerCommand::ConversationStart(ConversationStart {
-        command_id: "cmd_start".into(),
-        client_request_id: "req_start".into(),
-        conversation_id: CONV.into(),
+        command_id: "cmd_start".parse().unwrap(),
+        client_request_id: "req_start".parse().unwrap(),
+        conversation_id: CONV.parse().unwrap(),
         generation: 1,
         issued_at_ms: 1_789_000_000_000,
         expected_revision: None,
-        org_id: "org_9f3c21".into(),
-        workspace_id: "wks_Dv9-WBNZPiULBKiZyhDXkQ".into(),
-        runner_id: "rnr_8_YKxGubwT9Py97i4qTakQ".into(),
+        workspace_id: Some("wks_Dv9-WBNZPiULBKiZyhDXkQ".parse().unwrap()),
+        runner_id: "rnr_8_YKxGubwT9Py97i4qTakQ".parse().unwrap(),
         model: "claude-opus-5".into(),
         mode: "plan".into(),
-        project_id: Some("proj_dev".into()),
-        issue_code: Some("DEV-1284".into()),
         title: Some("DEV-1284 로그인 만료 처리".into()),
+        context: None,
+        instructions: None,
     });
     let outcome = h.core.handle(A, start, meta()).await;
     assert!(outcome.rejected_code().is_none(), "{:?}", outcome.response);
@@ -686,7 +685,8 @@ async fn starting_a_conversation_registers_it_and_numbers_its_events_from_zero()
     // Plan P3 §1.7: the run path is chosen from the runner; one this app does not know takes the
     // resident path, whose start then refuses it.
     assert_eq!(snapshot.kind, "resident");
-    assert_eq!(snapshot.project_id.as_deref(), Some("proj_dev"));
+    // v2: `conversation.start` names no project, so the row carries none.
+    assert_eq!(snapshot.project_id, None);
     assert_eq!(snapshot.generation, 1);
 
     let follow_up = h
