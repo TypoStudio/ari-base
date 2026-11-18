@@ -1476,6 +1476,8 @@ pub struct RuntimeBackend {
     /// from this backend's session store. `None` in a build that never attached one, and then a
     /// one-shot conversation's prompt is refused rather than silently doing nothing.
     oneshot: Mutex<Option<Arc<super::oneshot::Oneshot>>>,
+    /// `runners.ask`'s per-origin spend limit (plan P4 §4.1, owner decision Q6).
+    asks: super::runner_ask::AskLimits,
 }
 
 /// `workspace.cli-sessions` with no `limit`. The desktop caller's own default.
@@ -1494,6 +1496,7 @@ impl RuntimeBackend {
             sessions: super::sessions::SessionStore::new(),
             session_ids: Mutex::new(HashMap::new()),
             oneshot: Mutex::new(None),
+            asks: super::runner_ask::AskLimits::default(),
         }
     }
 
@@ -2238,30 +2241,41 @@ impl CommandBackend for RuntimeBackend {
                 // RLY-5-106. The files are this server's uploads to the control conversation, checked
                 // the way a prompt's are; a missing or half-uploaded one refuses the whole question.
                 InnerCommand::RunnersAsk(ask) => {
-                    // P4 seam (lane K): a missing `runnerId` resolves to the role default
-                    // (plan §4.1). Until that lands, there is nothing to fall back on.
-                    let runner_id = ask.runner_id.as_ref().ok_or_else(|| {
-                        coded_rejection(reject::RUNNER_REQUIRED, "물어볼 러너를 고르세요.")
-                    })?;
-                    let runner = super::runners::find(self.ctx.as_ref(), runner_id)
+                    // Plan §4.1, review §4.4 rule 6 — every limit before anything is read or
+                    // spawned: size, the app's choice of runner, eligibility, the model, the
+                    // attachments, then the per-origin rate (a refused ask is not counted).
+                    use super::runner_ask;
+                    runner_ask::prompt_fits(&ask.prompt)?;
+                    let (runner_id, role_model) =
+                        runner_ask::runner_for(self.ctx.as_ref(), ask.runner_id.as_ref()).await?;
+                    let runner = super::runners::find(self.ctx.as_ref(), &runner_id)
                         .await
                         .map_err(runner_rejection)?;
+                    let target = runner_ask::eligible(&runner).ok_or_else(|| {
+                        coded_rejection(
+                            reject::ASK_RUNNER_UNSUPPORTED,
+                            "이 러너는 도구 없이 실행할 수 없어 질문에 쓸 수 없습니다.",
+                        )
+                    })?;
+                    let model = runner_ask::model_for(target, ask.model.as_deref().or(role_model.as_deref()))?;
+                    runner_ask::attachments_fit(target, ask.attachment_ids.as_ref().map_or(0, Vec::len))?;
                     let paths = match ask.attachment_ids.as_deref() {
                         None | Some([]) => Vec::new(),
                         Some(ids) => super::attachments::paths_for(self.ctx.as_ref(), &deployment, &conversation, ids)
                             .map_err(attachment_rejection)?,
                     };
-                    let text = super::runner_ask::ask(
+                    let _permit = self.asks.admit(&deployment)?;
+                    let answer = runner_ask::ask(
                         self.ctx.as_ref(),
                         &deployment,
-                        &runner,
-                        ask.model.as_deref().unwrap_or(""),
+                        target,
+                        &model,
                         ask.effort.as_deref(),
                         &ask.prompt,
                         &paths,
                     )
                     .await?;
-                    Ok(serde_json::json!({ "text": text }))
+                    Ok(serde_json::to_value(answer).expect("an answer serialises"))
                 }
                 // Direct, with no dialog: the desktop original has none either, and a delete
                 // cannot turn into "run this program". The secrets go with the record.
