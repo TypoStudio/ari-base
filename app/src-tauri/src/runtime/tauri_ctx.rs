@@ -6,6 +6,7 @@
 //! this one.
 
 use std::path::PathBuf;
+use std::sync::Arc;
 
 use tauri::{AppHandle, Manager};
 use tauri_plugin_dialog::{DialogExt, MessageDialogButtons, MessageDialogKind};
@@ -18,6 +19,7 @@ use super::context::{
 };
 use super::events::EventSink;
 use super::native::{NativeConfirm, NativeDecision, NativeUi};
+use super::toolhost::ToolHost;
 
 pub struct TauriRuntimeContext {
     /// `storage::data_dir` (the `agent` folder under the bundle data dir), resolved once. It cannot change while the process runs, and
@@ -27,6 +29,9 @@ pub struct TauriRuntimeContext {
     storage: SharedStorageSlot,
     events: EventSink,
     ui: TauriNativeUi,
+    /// How the context reaches the standalone's supervisor for [`RuntimeContext::tool_host`].
+    /// `runtime/` names no standalone type: the accessor hands back the trait object.
+    app: AppHandle,
 }
 
 impl TauriRuntimeContext {
@@ -37,6 +42,7 @@ impl TauriRuntimeContext {
             storage,
             events: EventSink::new(),
             ui: TauriNativeUi { app: app.clone() },
+            app: app.clone(),
         }
     }
 
@@ -68,6 +74,30 @@ impl RuntimeContext for TauriRuntimeContext {
 
     fn ui(&self) -> &dyn NativeUi {
         &self.ui
+    }
+
+    /// Plan P4 §1.4: the live standalone's host, for the bundled screen and for that standalone's
+    /// own origin; none for anything else. Asked at every use.
+    fn tool_host(&self, deployment_id: &str) -> Option<Arc<dyn ToolHost>> {
+        let live = crate::standalone::live_origin(&self.app);
+        host_for(deployment_id, live.as_deref(), |origin| crate::standalone::tool_host_for(&self.app, origin))
+    }
+}
+
+/// Which host a conversation of `origin` gets, given the origin of the standalone running now
+/// (`live`, `None` while it is stopped, starting or stopping): the standalone's own for the bundled
+/// screen (T1, design §5.3) and for the standalone's pages (T2); none for any other origin — a
+/// stopped standalone's included — in v1. `host_of` makes or reuses the host for the live origin.
+fn host_for(
+    origin: &str,
+    live: Option<&str>,
+    host_of: impl FnOnce(&str) -> Option<Arc<dyn ToolHost>>,
+) -> Option<Arc<dyn ToolHost>> {
+    let live = live?;
+    if origin == super::origins::BUNDLED_ORIGIN || origin == live {
+        host_of(live)
+    } else {
+        None
     }
 }
 
@@ -149,5 +179,43 @@ impl NativeUi for TauriNativeUi {
 /// what lets the tray keep saying 보호 저장소 사용 불가 instead of the app having no context at all.
 pub fn build(app: &AppHandle, data_dir: PathBuf) -> super::SharedRuntime {
     let storage = app.state::<crate::state::SharedStorage>().slot();
-    std::sync::Arc::new(TauriRuntimeContext::new(app, data_dir, storage))
+    Arc::new(TauriRuntimeContext::new(app, data_dir, storage))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::runtime::origins::BUNDLED_ORIGIN;
+    use crate::runtime::toolhost::FakeToolHost;
+
+    const LIVE: &str = "http://127.0.0.1:23456";
+
+    fn resolve(origin: &str, live: Option<&str>) -> Option<String> {
+        let mut asked = None;
+        let host = host_for(origin, live, |for_origin| {
+            asked = Some(for_origin.to_string());
+            Some(FakeToolHost::new(Vec::new()) as Arc<dyn ToolHost>)
+        });
+        host.and(asked)
+    }
+
+    /// Rule 4, design §5.3. The bundled screen borrows the standalone's tools while it runs, and
+    /// gets none on the very next call once it is stopping or stopped (`live` is `None` then:
+    /// `standalone::live_origin` answers only a running server).
+    #[test]
+    fn the_bundled_screen_borrows_the_standalones_tools_only_while_it_runs() {
+        assert_eq!(resolve(BUNDLED_ORIGIN, Some(LIVE)).as_deref(), Some(LIVE), "the live server's host");
+        assert_eq!(resolve(LIVE, Some(LIVE)).as_deref(), Some(LIVE), "and its own pages get the same");
+        assert_eq!(resolve(BUNDLED_ORIGIN, None), None, "stopped or stopping");
+        assert_eq!(resolve(LIVE, None), None);
+    }
+
+    /// Rule 4. Any other origin — a server (T3), another standalone origin, a stopped run's old
+    /// origin while a new one is live — gets no host in v1.
+    #[test]
+    fn another_origin_gets_no_host() {
+        for origin in ["https://issue.example.com", "http://127.0.0.1:23457", "http://localhost:23456", "app://other", ""] {
+            assert_eq!(resolve(origin, Some(LIVE)), None, "{origin}");
+        }
+    }
 }

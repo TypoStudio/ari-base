@@ -24,8 +24,6 @@
 //! Unlike the plan's server-dispatch sketch, modern ping is refused (removed in
 //! 2026-07-28), discovery rejects unsupported revisions, required metadata errors
 //! use HTTP 400, and modern clientInfo remains optional. Legacy ping is supported.
-// Remove this allowance when P4 wires the module in.
-#![allow(dead_code)]
 
 pub(crate) mod client;
 pub(crate) mod handler;
