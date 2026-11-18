@@ -1,5 +1,5 @@
 // The JSON Schema subset that route bodies and tool arguments are written in: type, properties,
-// required, additionalProperties (must be false on objects), enum, minLength, maxLength, minimum,
+// (one name or a list, "null" among them), required, additionalProperties (must be false on objects), enum, minLength, maxLength, minimum,
 // maximum, items, maxItems, plus description/title. A schema using anything else is refused when
 // it is registered, so a check is never silently skipped.
 const KEYWORDS = new Set(["type", "properties", "required", "additionalProperties", "enum", "minLength", "maxLength",
@@ -7,6 +7,7 @@ const KEYWORDS = new Set(["type", "properties", "required", "additionalPropertie
 
 export function checkSchema(schema, where) {
   for (const key of Object.keys(schema)) if (!KEYWORDS.has(key)) throw new Error(`${where}: unsupported schema keyword ${key}`);
+  for (const type of [schema.type ?? []].flat()) if (!Object.hasOwn(TYPES, type)) throw new Error(`${where}: unknown type ${type}`);
   if (schema.type === "object") {
     if (schema.additionalProperties !== false) throw new Error(`${where}: objects must set additionalProperties: false`);
     for (const [name, sub] of Object.entries(schema.properties || {})) checkSchema(sub, `${where}.${name}`);
@@ -21,11 +22,15 @@ const TYPES = {
   integer: Number.isSafeInteger,
   number: Number.isFinite,
   boolean: (v) => typeof v === "boolean",
+  null: (v) => v === null,
 };
+
+const typeName = (type) => (type === "integer" ? "an integer" : type === "null" ? "null" : `a ${type}`);
 
 // The first thing wrong with `value`, as a sentence a model can act on, or null.
 export function validate(schema, value, at = "arguments") {
-  if (schema.type && !TYPES[schema.type](value)) return `${at} must be ${schema.type === "integer" ? "an integer" : `a ${schema.type}`}`;
+  const types = schema.type === undefined ? [] : [schema.type].flat();
+  if (types.length && !types.some((type) => TYPES[type](value))) return `${at} must be ${types.map(typeName).join(" or ")}`;
   if (schema.enum && !schema.enum.includes(value)) return `${at} must be one of ${schema.enum.map((e) => JSON.stringify(e)).join(", ")}`;
   if (typeof value === "string") {
     const length = [...value].length;

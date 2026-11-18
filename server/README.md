@@ -19,7 +19,7 @@ Node 프로세스 하나, 저장은 내장 `node:sqlite`, 실행 의존성은 �
 | `mcp.js` | MCP 서버(Streamable HTTP, 상태 없음, 도구만) |
 | `auth.js` · `config.js` · `schema.js` · `db.js` | 인증 방식, 환경변수와 시작 거부, 스키마 검사, DB 와 마이그레이션 |
 
-`routes/` 와 `tools/` 의 파일은 시작할 때 이름순으로 모두 읽는다. 스키마는 `schema.js` 의 부분집합(type·properties·required·enum·길이·범위·items)만 쓰고,
+`routes/` 와 `tools/` 의 파일은 시작할 때 이름순으로 모두 읽는다. 스키마는 `schema.js` 의 부분집합(type(이름 하나나 목록, `"null"` 포함)·properties·required·enum·길이·범위·items)만 쓰고,
 객체는 `additionalProperties: false` 를 적어야 한다. 그 밖의 키워드를 쓰면 시작하지 않는다 — 검사가 소리 없이 빠지지 않게 하려는 것이다.
 도구 인자는 서버가 검사하고, 틀리면 도구 오류(`isError`)로 돌려줘 모델이 다시 부르게 한다.
 
@@ -61,7 +61,7 @@ Node 프로세스 하나, 저장은 내장 `node:sqlite`, 실행 의존성은 �
 |---|---|---|
 | `GET /.well-known/<slug>-agent.json` | 없음 | `{ protocolVersions: [1], mcp: true }`. 봉투 프로토콜은 P3 에서 2 로 올린다 |
 | `GET /api/health` | 있음 | `{ ok, version }` |
-| `/api/notes`, `/api/notes/:id` | 있음 | 예제 메모 CRUD(GET·POST·PATCH·DELETE) |
+| `/api/notes`, `/api/notes/:id` | 있음 | 예제 메모 CRUD(GET·POST·PATCH·DELETE). 메모는 `{id, title, body, summary, tags, createdAt, updatedAt}` — `summary` 는 문자열이나 `null`(기본), `tags` 는 문자열 배열(기본 `[]`). PATCH 는 준 필드만 바꾸고 `summary: null` 은 요약을 지운다 |
 | `POST /api/mcp` | 있음 | MCP. 아래 |
 | 그 밖의 경로 | 없음 | 웹 빌드. 파일이 없고 확장자도 없는 경로는 `index.html`(SPA) |
 

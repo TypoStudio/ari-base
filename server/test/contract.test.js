@@ -20,7 +20,7 @@ test("first start, second instance, stop, restart, crash and EOF", async (t) => 
   assert.equal(ready.origin, `http://127.0.0.1:${ready.port}`);
   assert.ok(ready.port >= 20000 && ready.port < 40000, `${ready.port}`);
   assert.equal(ready.firstRun, true);
-  assert.equal(ready.migrationsApplied, 1);
+  assert.equal(ready.migrationsApplied, 2);
   assert.deepEqual(ready.admin, { sub: "local" });
   assert.equal(ready.pid, s.child.pid);
   assert.equal(ready.dataDir, s.dataDir);

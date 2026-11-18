@@ -35,20 +35,26 @@ describe("/api/mcp", () => {
         assert.equal(tools.find((t) => t.name === "list_notes").annotations.readOnlyHint, true);
 
         const title = `from the agent, ${era}`;
-        const added = await client.callTool({ name: "add_note", arguments: { title, body: "본문" } });
+        const added = await client.callTool({ name: "add_note", arguments: { title, body: "본문", tags: ["agent"] } });
         assert.equal(added.isError, undefined);
         assert.equal(added.structuredContent.note.title, title);
+        assert.deepEqual(added.structuredContent.note.tags, ["agent"]);
+        assert.equal(added.structuredContent.note.summary, null);
         // The page sees what the agent wrote (F5): the same service behind REST.
         assert.ok((await api(port, "GET", "/api/notes")).json.data.some((n) => n.title === title));
 
         const listed = await client.callTool({ name: "list_notes", arguments: { limit: 1 } });
         assert.equal(JSON.parse(listed.content[0].text).notes.length, 1);
+        assert.deepEqual(Object.keys(JSON.parse(listed.content[0].text).notes[0]),
+          ["id", "title", "body", "summary", "tags", "createdAt", "updatedAt"]);
 
         for (const [args, expected] of [
           [{}, /arguments\.title is required/],
           [{ title: 42 }, /arguments\.title must be a string/],
           [{ title: "" }, /at least 1 characters/],
           [{ title: "x", path: "/etc/passwd" }, /arguments\.path is not a known field/],
+          [{ title: "x", tags: "a" }, /arguments\.tags must be a array/],
+          [{ title: "x", tags: [1] }, /arguments\.tags\[0\] must be a string/],
         ]) {
           const r = await client.callTool({ name: "add_note", arguments: args });
           assert.equal(r.isError, true, JSON.stringify(args));
@@ -150,6 +156,7 @@ describe("the tool registry in-process", () => {
     const t = (over) => ({ name: "t", description: "", inputSchema: empty, handler: () => null, ...over });
     assert.throws(() => createMcp([t({ inputSchema: { type: "object", properties: {} } })], {}, quiet), /additionalProperties/);
     assert.throws(() => createMcp([t({ inputSchema: { type: "object", additionalProperties: false, pattern: "x" } })], {}, quiet), /unsupported/);
+    assert.throws(() => createMcp([t({ inputSchema: { type: "object", additionalProperties: false, properties: { a: { type: "nil" } } } })], {}, quiet), /unknown type nil/);
     assert.throws(() => createMcp([t(), t()], {}, quiet), /taken/);
     assert.throws(() => createMcp([t({ name: "Bad Name" })], {}, quiet), /invalid/);
   });
