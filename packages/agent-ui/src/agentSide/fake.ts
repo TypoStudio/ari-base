@@ -275,7 +275,8 @@ export function createFakeAgent(opts: FakeAgentOptions = {}): AgentSide {
           else answer.toolCalls.push({ name: item.name, input: item.input, ...(item.resultOk !== undefined ? { ok: item.resultOk } : {}) })
         }
       }
-      const max = options?.maxTurns ?? 500
+      const asked = options?.maxTurns
+      const max = typeof asked === 'number' && Number.isFinite(asked) ? Math.max(1, Math.floor(asked)) : 500
       return { turns: turns.slice(-max), truncated: turns.length > max }
     },
     async askJson<T>({ prompt, schema }: { prompt: string; schema: JsonSchema }) {

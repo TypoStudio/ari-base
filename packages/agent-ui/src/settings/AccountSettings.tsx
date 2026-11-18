@@ -119,7 +119,7 @@ export function AccountSettings(props: AccountSettingsProps) {
                   isLabelHidden
                   value={v.accountId ?? ''}
                   placeholder={t('settings.pickAccount')}
-                  options={props.accounts.map((a) => ({ value: a.id, label: a.label, description: t(`billing.${a.billing}` as MessageKey) }))}
+                  options={props.accounts.map((a) => ({ value: a.id, label: a.label, ...(a.billing ? { description: t(`billing.${a.billing}` as MessageKey) } : {}) }))}
                   onChange={(id) => props.onRoleDefaultChange?.(role, { accountId: id, model: undefined })}
                   isDisabled={!props.onRoleDefaultChange || !props.accounts.length}
                   width="100%"
@@ -296,7 +296,7 @@ function AccountRow({ a, editable: can, onTestAccount, onEditModels, onEditEnv, 
     ...(onEditModels ? [{ label: t('settings.models'), onClick: () => onEditModels(a.id), isDisabled: !can }] : []),
     ...(onEditEnv && a.kind === 'cli' ? [{ label: t('settings.env'), onClick: () => onEditEnv(a.id), isDisabled: !can }] : []),
     ...(onSignIn && a.billing === 'subscription' ? [{ label: t('settings.signIn'), onClick: () => onSignIn(a.id), isDisabled: !can }] : []),
-    ...(onEditPrices && a.billing !== 'subscription' ? [{ label: t('settings.prices'), onClick: () => onEditPrices(a.id), isDisabled: !can }] : []),
+    ...(onEditPrices && (a.billing === 'metered' || a.billing === 'local') ? [{ label: t('settings.prices'), onClick: () => onEditPrices(a.id), isDisabled: !can }] : []),
     ...(onRemoveAccount ? [{ label: t('common.remove'), onClick: onAskRemove, isDisabled: !can }] : []),
   ]
   return (

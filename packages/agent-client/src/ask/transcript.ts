@@ -54,7 +54,9 @@ export const DEFAULT_MAX_TURNS = 500
 
 /**
  * Route turns, oldest first, as transcript turns. A turn a page boundary split arrives twice with
- * one `turnId`, the older half first; the halves become one turn.
+ * one `turnId`, the older half first; the halves become one turn. The app folds each history page
+ * on its own, so a call whose result landed on the newer page, or a turn whose end did, comes back
+ * without `ok` or `endedAtMs` — this fold cannot recover them (P4-C report, contract gaps).
  */
 export function reduceTranscript(turns: readonly ConversationTurn[]): TranscriptTurn[] {
   const out: TranscriptTurn[] = []
@@ -81,19 +83,28 @@ export async function transcript(
   read: (before?: HistoryCursor) => Promise<TurnPage>,
   options: { maxTurns?: number } = {},
 ): Promise<Transcript> {
-  const max = Math.max(1, Math.floor(options.maxTurns ?? DEFAULT_MAX_TURNS))
+  const asked = options.maxTurns
+  const max = typeof asked === 'number' && Number.isFinite(asked) ? Math.max(1, Math.floor(asked)) : DEFAULT_MAX_TURNS
   const first = await read()
   let raw = first.turns
   let turns = reduceTranscript(raw)
   let before = first.before
+  let cut = first.cut === true
   // One turn more than asked for: the oldest one in hand may be the newer half of a split turn.
   while (before && turns.length <= max) {
     const page = await read(before)
     raw = [...page.turns, ...raw]
     turns = reduceTranscript(raw)
+    cut ||= page.cut === true
+    // A cursor that does not move back would page forever: stop, and say the start was not reached.
+    const moved = !page.before || page.before.generation < before.generation || (page.before.generation === before.generation && page.before.seq < before.seq)
+    if (!moved) {
+      cut = true
+      break
+    }
     before = page.before
   }
-  return { turns: turns.slice(-max), truncated: turns.length > max || first.cut === true }
+  return { turns: turns.slice(-max), truncated: turns.length > max || cut }
 }
 
 function turnOf(turn: ConversationTurn): TranscriptTurn {

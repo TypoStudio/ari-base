@@ -128,6 +128,21 @@ describe('transcript', () => {
     expect(result).toMatchObject({ truncated: true, turns: [expect.objectContaining({ turnId: 'turn_7' })] })
   })
 
+  it('says truncated when a later page could not be read, and stops on a cursor that does not move back', async () => {
+    const unpageable = await transcript(reader([{ turns: [turn(5)], before: at(40) }, { turns: [], before: null, cut: true }]))
+    expect(unpageable.truncated).toBe(true)
+
+    const stuck = vi.fn(async (before?: HistoryCursor): Promise<TurnPage> => (before ? { turns: [], before: at(40) } : { turns: [turn(5)], before: at(40) }))
+    await expect(transcript(stuck)).resolves.toMatchObject({ truncated: true })
+    expect(stuck).toHaveBeenCalledTimes(2)
+  })
+
+  it('takes a maxTurns that is not a positive whole number as the default or as 1', async () => {
+    const pages = () => reader([{ turns: [turn(1), turn(2)], before: null }])
+    expect((await transcript(pages(), { maxTurns: Number.NaN })).turns).toHaveLength(2)
+    expect((await transcript(pages(), { maxTurns: 0 })).turns.map((t) => t.turnId)).toEqual(['turn_2'])
+  })
+
   it('answers an empty conversation as no turns', async () => {
     await expect(transcript(reader([{ turns: [], before: null }]))).resolves.toEqual({ turns: [], truncated: false })
   })

@@ -22,5 +22,6 @@ describe('AccountSettings', () => {
     expect(screen.getByText(/도구 없음/)).toBeTruthy()
     expect(screen.getByText('묻지 않고 실행')).toBeTruthy()
     expect(screen.queryByText('로컬')).toBeNull()
+    expect(document.body.textContent).not.toContain('billing.undefined')
   })
 })
