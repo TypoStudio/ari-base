@@ -2147,6 +2147,13 @@ describe('a permission request’s change', () => {
     expect(binary).toContainEqual({ type: 'diff', path: '/w/c.bin', omitted: 'binary' })
   })
 
+  it('reads the app’s own fixture of an edit approval into a diff block', () => {
+    const { inner } = JSON.parse(
+      readFileSync(new URL('../../../../protocol/fixtures/variants/permission.requested.change.json', import.meta.url), 'utf8'),
+    ) as { inner: Record<string, unknown> & { change: { path: string; oldText: string; newText: string } } }
+    expect(blocks(inner)).toContainEqual({ type: 'diff', path: inner.change.path, oldText: inner.change.oldText, newText: inner.change.newText })
+  })
+
   it('is left out when absent or unreadable, and the request is as before', () => {
     const before = permissionRequestOf('conv_1', record as never)
     for (const change of [undefined, null, 'x', { tool: 'edit' }, { tool: 'move', path: '/w', newText: '' }, { tool: 'edit', path: '/w', newText: 1 }]) {
