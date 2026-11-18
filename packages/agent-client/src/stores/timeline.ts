@@ -1,6 +1,6 @@
 // A conversation's events as timeline rows (ported from `agentSessionStore.normalizeEvent`).
 //
-// The issue tracker's store read four event shapes: Claude Code's stream-json frames, Codex's
+// The source app's store read four event shapes: Claude Code's stream-json frames, Codex's
 // app-server notifications and ACP updates — all three from the old desktop shell (protocol v0,
 // gone with `TauriAgentTransport`) — and the relay app's `relay` lines. The transport here only
 // ever produces the last kind plus `raw`, `result` and `elided` (`LocalRelayTransport.apply` and

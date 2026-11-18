@@ -166,7 +166,7 @@ async function main() {
   const pkg = JSON.parse(fs.readFileSync(path.join(HERE, "package.json"), "utf8"));
   const brandFile = path.join(HERE, "..", "brand.json");
   if (!fs.existsSync(brandFile)) throw new StartError("BOOT_FAILED", `no brand.json at ${brandFile}`);
-  const { slug } = JSON.parse(fs.readFileSync(brandFile, "utf8"));
+  const { slug, productName } = JSON.parse(fs.readFileSync(brandFile, "utf8"));
 
   process.umask(0o077);
   fs.mkdirSync(config.dataDir, { recursive: true, mode: 0o700 });
@@ -189,7 +189,7 @@ async function main() {
 
   const auth = createAuth(config);
   if (auth.mode === "none") log("WARN", "[server] AUTH_MODE=none: every local program can use the API");
-  const onRequest = await createApp({ origin, slug, version: pkg.version, auth, db, webDir: config.webDir, log });
+  const onRequest = await createApp({ origin, slug, productName, version: pkg.version, auth, db, webDir: config.webDir, log });
 
   let stopping = false;
   let server = null;

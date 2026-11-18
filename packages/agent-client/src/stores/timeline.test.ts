@@ -1,4 +1,4 @@
-// Ported from the issue tracker's `relay-tool-rows.test.ts` (RLY-5-64) and the `normalizeEvent`
+// Ported from the source app's `relay-tool-rows.test.ts` (RLY-5-64) and the `normalizeEvent`
 // half of `relay-tool-detail.test.ts` (RLY-5-66). Only the Pinia scaffolding is gone.
 
 import { describe, expect, it } from 'vitest'

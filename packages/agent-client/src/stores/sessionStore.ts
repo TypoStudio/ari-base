@@ -1,5 +1,5 @@
 // The conversations this page can see, their timelines, and what they are waiting on
-// (design §6.1 `sessionStore`, ported from the issue tracker's `agentSessionStore`).
+// (design §6.1 `sessionStore`, ported from the source app's `agentSessionStore`).
 //
 // Kept as they were: the list and its live updates; timelines rebuilt from the transcript once per
 // session and paged backwards (IST-26); the optimistic user bubble taken back when the prompt does
@@ -15,7 +15,7 @@
 //
 // Added: a conversation the app no longer has — its history read answers 404, or a command is
 // refused with `scope` / `no_conversation` — is marked `lost`, ended, and never revived by a prompt,
-// so the screen says so instead of offering a composer that cannot work. The issue tracker's
+// so the screen says so instead of offering a composer that cannot work. The source app's
 // answer (start a new conversation and resend, RLY-5-100) belonged to the quick chat, which is gone.
 
 import { RelayError } from '../relay/client'

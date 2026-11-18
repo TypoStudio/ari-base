@@ -1402,7 +1402,7 @@ describe('LocalRelayTransport', () => {
   /**
    * `workspace.cli-sessions` (D-3).
    *
-   * The issue tracker's desktop command took a `cwd` and checked nothing; this one takes a `wks_` id
+   * The source app's desktop command took a `cwd` and checked nothing; this one takes a `wks_` id
    * and the app resolves it. A workspace with no folder is a coded refusal rather than an empty list —
    * an empty list reads as "there is nothing to continue".
    */

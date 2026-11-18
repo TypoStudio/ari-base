@@ -206,6 +206,8 @@ describe("without a web build, and with AUTH_MODE=none on loopback", () => {
     const r = await request(port, { path: "/anything" });
     assert.equal(r.status, 200);
     assert.match(r.text, /web\/dist/);
+    const { productName } = JSON.parse(fs.readFileSync(path.join(import.meta.dirname, "..", "..", "brand.json"), "utf8"));
+    assert.ok(r.text.includes(`<title>${productName}</title>`), "the title is the product's");
     assert.equal(r.headers["content-security-policy"], CSP);
   });
 

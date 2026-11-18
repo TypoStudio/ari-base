@@ -1,4 +1,4 @@
-// Ported from the issue tracker's `relay-agent-notify-issue-dedupe.test.ts` (IST-82): one card per
+// Ported from the source app's `relay-agent-notify-issue-dedupe.test.ts` (IST-82): one card per
 // subject. The issue code is `about` here — a conversation or context id — and nothing else changed.
 
 import { describe, expect, it } from 'vitest'

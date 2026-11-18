@@ -26,7 +26,10 @@ const TYPES = {
   ".ico": "image/x-icon", ".woff": "font/woff", ".woff2": "font/woff2", ".ttf": "font/ttf", ".txt": "text/plain; charset=utf-8",
   ".wasm": "application/wasm",
 };
-const PLACEHOLDER = `<!doctype html><html lang="ko"><meta charset="utf-8"><title>Ari Base</title>
+// The page served when there is no web build. Its title is the product's, from brand.json (design §8).
+const placeholder = (productName) => `<!doctype html><html lang="ko"><meta charset="utf-8"><title>${
+  String(productName).replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`)
+}</title>
 <h1>웹 화면이 아직 없습니다</h1><p>서버는 동작합니다. 웹 빌드(<code>web/dist</code>)가 없어 이 안내만 보입니다.</p>
 <p>The server is running. There is no web build (<code>web/dist</code>) to serve yet.</p></html>\n`;
 
@@ -74,7 +77,7 @@ function statFile(file) {
 
 const mediaType = (value = "") => value.split(";")[0].trim().toLowerCase();
 
-export async function createApp({ origin, slug, version, auth, db, webDir, log }) {
+export async function createApp({ origin, slug, productName, version, auth, db, webDir, log }) {
   const routes = (await loadAll("routes")).map((r) => {
     if (r.body) checkSchema(r.body, `${r.method} ${r.path}`);
     return { ...r, pattern: new RegExp(`^${r.path.replace(/:(\w+)/g, "(?<$1>\\d+)")}$`) };
@@ -141,7 +144,7 @@ export async function createApp({ origin, slug, version, auth, db, webDir, log }
 
   function serveWeb(req, res, pathname) {
     if (req.method !== "GET" && req.method !== "HEAD") return send(res, 405, null, { Allow: "GET, HEAD" });
-    if (!webRoot) return send(res, 200, PLACEHOLDER, { "Content-Type": "text/html; charset=utf-8", "Cache-Control": "no-cache" });
+    if (!webRoot) return send(res, 200, placeholder(productName), { "Content-Type": "text/html; charset=utf-8", "Cache-Control": "no-cache" });
     let decoded;
     try {
       decoded = decodeURIComponent(pathname);

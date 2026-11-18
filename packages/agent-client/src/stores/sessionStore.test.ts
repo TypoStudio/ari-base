@@ -1,4 +1,4 @@
-// The session store's behaviour, ported from the issue tracker's store tests with only the Pinia
+// The session store's behaviour, ported from the source app's store tests with only the Pinia
 // scaffolding removed: `vi.mock` of `getAgentTransport` / `agentCan` became a `FakeTarget` over a
 // `FakeAgentTransport`, and writes into `timelines` from a mocked call became events on the
 // transport — the road live output really takes.
