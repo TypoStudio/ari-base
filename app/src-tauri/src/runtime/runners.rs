@@ -585,9 +585,22 @@ pub async fn load(ctx: &dyn RuntimeContext) -> Result<Vec<Runner>, String> {
         );
     }
     let mut runners = file.runners;
+    // Canonical, because the account directory is opened component by component without
+    // following links (`accounts::templates`).
+    let app_data = super::picked::app_data_dir(ctx);
     for r in runners.iter_mut() {
         drop_refused_env(r);
         load_secrets(ctx, r).await;
+        // A managed account's directory (plan P4 §5.2), derived from the id so that no spawn site
+        // needs a context. A non-managed runner has none.
+        if let Runner::Cli(c) = r {
+            c.account_dir = c
+                .account
+                .as_ref()
+                .filter(|a| a.managed)
+                .and(app_data.as_deref())
+                .and_then(|data| super::accounts::directory_for(data, &c.id));
+        }
     }
     Ok(runners)
 }

@@ -6,8 +6,6 @@
 //! fills in rule 7's launch pins without editing lane H's or lane L's files; each has the trivial
 //! body that changes nothing about a launch today.
 #![doc = include_str!("README.md")]
-// Remove this allowance when P4 wires the module into the runtime (lane A).
-#![allow(dead_code)]
 
 pub mod environment;
 pub mod identity;
@@ -24,67 +22,211 @@ mod tests;
 #[cfg(test)]
 mod data_tests;
 
-use std::path::PathBuf;
+#[cfg(all(test, unix))]
+mod launch_tests;
+
+use std::collections::HashMap;
+use std::ffi::OsString;
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex, OnceLock};
 
 use super::runners::CliRunner;
+use model::BillingKind;
+
+/// The CLI whose configuration a managed account of this runner type keeps, or `None` for a type
+/// that has no managed accounts in P4 (plan §5.2: claude, codex, gemini).
+#[cfg(unix)]
+pub fn provider_of(runner_type: &str) -> Option<templates::Provider> {
+    match runner_type {
+        "claude" => Some(templates::Provider::Claude),
+        "codex" => Some(templates::Provider::Codex),
+        "gemini" => Some(templates::Provider::Gemini),
+        _ => None,
+    }
+}
+
+/// `<data>/accounts/<first 32 hex of SHA-256(id)>` for a managed runner (plan §5.2), or `None`
+/// when the id is not one a path may be derived from. `app_data` is the canonical data directory.
+pub fn directory_for(app_data: &Path, runner_id: &str) -> Option<PathBuf> {
+    identity::AccountId::parse(runner_id).ok().map(|id| id.directory(app_data))
+}
+
+fn is_managed(runner: &CliRunner) -> bool {
+    runner.account.as_ref().is_some_and(|a| a.managed)
+}
+
+/// The variable that names a CLI's configuration root, and its value for one spawn.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Pin {
+    key: String,
+    value: String,
+    /// Codex's per-session home (`mcp::write_codex_home`), when the spawn site set one, wins over
+    /// the account's login home: that home links back to this account's `auth.json`.
+    keep_if_set: bool,
+}
 
 /// What the account model does to a child's environment (plan §5.2). Applied **after** the
-/// runner's own `env` at every spawn site, so the app's values win.
+/// runner's own `env` at every spawn site, so the app's values win. It does not clear the
+/// environment: a spawn site sets things this model must keep (`PATH`, a session's `CODEX_HOME`).
+/// It removes what must not reach the child — from the app's own environment and from anything set
+/// before it — and then sets the account's configuration root.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct SpawnEnv {
-    /// Start from an empty environment: `set` is then the whole of it.
-    clear: bool,
-    remove: Vec<String>,
-    set: Vec<(String, String)>,
+    managed: bool,
+    subscription: bool,
+    /// The runner's own variable names (upper case): a managed account keeps its own credential.
+    own: Vec<String>,
+    pin: Option<Pin>,
 }
 
 impl SpawnEnv {
+    /// Whether `key` is taken out of the child's environment.
+    fn removes(&self, key: &str) -> bool {
+        let upper = key.trim().to_ascii_uppercase();
+        if self.pin.as_ref().is_some_and(|p| p.key == upper) {
+            return false;
+        }
+        // A subscription login is not overridden by a stray key: in `-p` mode Claude Code uses a
+        // key that is present, and the wrong account would be billed.
+        if self.subscription && environment::SUBSCRIPTION_KEYS.contains(&upper.as_str()) {
+            return true;
+        }
+        if !self.managed {
+            return false;
+        }
+        // A managed account's credentials are its own: none inherited from the app.
+        if environment::credential_key(&upper) {
+            return !self.own.contains(&upper);
+        }
+        // The app user's home stays (a CLI needs one); every other root, endpoint, proxy and
+        // certificate variable goes, so the login is neither relocated nor sent elsewhere.
+        if matches!(upper.as_str(), "HOME" | "USERPROFILE" | "APPDATA" | "LOCALAPPDATA") {
+            return false;
+        }
+        environment::refused_key(key, true)
+    }
+
     pub fn apply(&self, cmd: &mut tokio::process::Command) {
-        if self.clear {
-            cmd.env_clear();
+        let explicit: HashMap<OsString, bool> = cmd
+            .as_std()
+            .get_envs()
+            .map(|(k, v)| (k.to_os_string(), v.is_some()))
+            .collect();
+        let mut names: Vec<OsString> = std::env::vars_os().map(|(k, _)| k).collect();
+        names.extend(explicit.iter().filter(|(_, set)| **set).map(|(k, _)| k.clone()));
+        names.sort();
+        names.dedup();
+        for name in names {
+            let remove = match name.to_str() {
+                Some(key) => self.removes(key),
+                // A name that is not text cannot be judged; a managed account does without it.
+                None => self.managed,
+            };
+            if remove {
+                cmd.env_remove(&name);
+            }
         }
-        for key in &self.remove {
-            cmd.env_remove(key);
-        }
-        for (key, value) in &self.set {
-            cmd.env(key, value);
+        if let Some(pin) = &self.pin {
+            let already = explicit.get(&OsString::from(&pin.key)).copied().unwrap_or(false);
+            if !(pin.keep_if_set && already) {
+                cmd.env(&pin.key, &pin.value);
+            }
         }
     }
 }
 
-/// The environment the account model sets for a spawn of `runner`: its configuration root for a
-/// managed account, the removals of plan §5.2. Called at all five spawn sites — `sessions`
-/// (resident sessions), `transports::cli` (one-shot runs and asks), the two model readers in
-/// `runners` and `probe::test_runner` — immediately before the spawn. An `Err` is a coded rejection
-/// (`account_dir_unavailable`) and nothing is spawned.
-///
-/// The account's directory comes from the runner as `runners::load` returned it, so no caller has
-/// to hand over a context. **Seam (lane S):** nothing yet; lane A fills it.
-pub fn spawn_env(runner: &CliRunner) -> Result<SpawnEnv, String> {
-    let _ = runner;
-    Ok(SpawnEnv::default())
+/// The coded rejection a spawn of a managed account answers when its directory cannot be made or
+/// checked: nothing is spawned.
+fn dir_unavailable(why: &str) -> String {
+    super::commands::coded_rejection(
+        super::protocol::reject::ACCOUNT_DIR_UNAVAILABLE,
+        format!("이 계정의 설정 폴더를 준비하지 못해 실행하지 않았습니다: {why}"),
+    )
 }
 
-/// Flags a launch of `runner` must carry, appended after the session's own (`--strict-mcp-config`
-/// for a managed Claude account). Called by `sessions` for resident sessions and by
-/// `transports::cli` for one-shot runs. **Seam (lane S):** none yet; lane A fills it.
+/// One preparation of an account directory at a time (two launches of one account would otherwise
+/// remove each other's template files mid-write).
+fn prepare_lock(dir: &Path) -> Arc<Mutex<()>> {
+    static LOCKS: OnceLock<Mutex<HashMap<PathBuf, Arc<Mutex<()>>>>> = OnceLock::new();
+    let mut locks = LOCKS.get_or_init(Default::default).lock().expect("account locks");
+    Arc::clone(locks.entry(dir.to_path_buf()).or_default())
+}
+
+/// Recreates a managed account's directory from its template (plan §5.2): made by the app under
+/// app data, owner-only, every app-owned file rewritten — whatever a session left there — and the
+/// variable that points the CLI at it. Called immediately before every spawn.
+#[cfg(unix)]
+fn prepare_managed(runner: &CliRunner) -> Result<Pin, String> {
+    let provider = provider_of(&runner.r#type)
+        .ok_or_else(|| dir_unavailable("이 종류의 러너는 앱이 관리하는 계정을 지원하지 않습니다"))?;
+    let dir = runner.account_dir.as_deref().ok_or_else(|| dir_unavailable("폴더 경로가 없습니다"))?;
+    let id = identity::AccountId::parse(&runner.id).map_err(|_| dir_unavailable("러너 id"))?;
+    let app_data = dir
+        .parent()
+        .and_then(Path::parent)
+        .filter(|data| id.directory(data) == dir)
+        .ok_or_else(|| dir_unavailable("폴더 경로가 id 와 맞지 않습니다"))?;
+    let lock = prepare_lock(dir);
+    let _held = lock.lock().expect("account lock");
+    let prepared = templates::prepare(app_data, &id, provider, &[]).map_err(|e| {
+        eprintln!("[relay] 계정 폴더 준비 실패 ({}): {e}", runner.id);
+        dir_unavailable("폴더를 만들거나 확인할 수 없습니다")
+    })?;
+    let (key, value) = prepared
+        .environment()
+        .into_iter()
+        .next()
+        .ok_or_else(|| dir_unavailable("설정 변수"))?;
+    Ok(Pin { key, value, keep_if_set: prepared.requires_session_home() })
+}
+
+#[cfg(not(unix))]
+fn prepare_managed(_runner: &CliRunner) -> Result<Pin, String> {
+    Err(dir_unavailable("이 플랫폼에서는 아직 지원하지 않습니다"))
+}
+
+/// The environment the account model sets for a spawn of `runner` (plan §5.2). Called at all five
+/// spawn sites — `sessions` (resident sessions), `transports::cli` (one-shot runs and asks), the
+/// two model readers in `runners` and `probe::test_runner` — immediately before the spawn, and by
+/// the sign-in commands. An `Err` is a coded `account_dir_unavailable` rejection and nothing is
+/// spawned. Context-free: the directory comes from the runner as `runners::load` derived it.
+pub fn spawn_env(runner: &CliRunner) -> Result<SpawnEnv, String> {
+    let keys: Vec<&str> = runner.env.keys().map(String::as_str).collect();
+    let billing = model::billing_kind(model::BillingInput::Cli { env_keys: &keys })
+        .unwrap_or(BillingKind::Subscription);
+    let managed = is_managed(runner);
+    Ok(SpawnEnv {
+        managed,
+        subscription: billing == BillingKind::Subscription,
+        own: runner.env.keys().map(|k| k.trim().to_ascii_uppercase()).collect(),
+        pin: if managed { Some(prepare_managed(runner)?) } else { None },
+    })
+}
+
+/// Flags a launch of `runner` must carry, appended after the session's own: `--strict-mcp-config`
+/// for a managed Claude account, so the MCP servers in the CLI-owned `.claude.json` of its
+/// directory are never loaded (plan §5.2). Called by `sessions` and `transports::cli`.
 pub fn launch_flags(runner: &CliRunner) -> Vec<String> {
-    let _ = runner;
-    Vec::new()
+    if is_managed(runner) && runner.r#type == "claude" {
+        vec!["--strict-mcp-config".to_string()]
+    } else {
+        Vec::new()
+    }
 }
 
 /// Whether a codex session of `runner` runs in a per-session `CODEX_HOME` even when it is not
-/// `isolated` — every managed account does (plan §5.2). **Seam (lane S):** `false`; lane A fills it.
+/// `isolated` — every managed account does (plan §5.2), so the account's own home keeps only its
+/// login and nothing a session wrote reaches the next one.
 pub fn needs_session_home(runner: &CliRunner) -> bool {
-    let _ = runner;
-    false
+    is_managed(runner) && runner.r#type == "codex"
 }
 
 /// The codex home whose `auth.json` a per-session home links to (`mcp::write_codex_home`): the
-/// account's for a managed account, else the user's own — `CODEX_HOME`, or `~/.codex`.
-/// **Seam (lane S):** today's answer, moved here from `mcp.rs`; lane A adds the managed case.
+/// account's directory for a managed account, else the user's own — `CODEX_HOME`, or `~/.codex`.
 pub fn codex_home(runner: &CliRunner) -> Option<PathBuf> {
-    let _ = runner;
+    if is_managed(runner) {
+        return runner.account_dir.clone();
+    }
     if let Ok(v) = std::env::var("CODEX_HOME") {
         if !v.trim().is_empty() {
             return Some(PathBuf::from(v));
@@ -119,7 +261,7 @@ pub fn signed_in(runner_id: &str) -> Option<bool> {
     statuses().get(runner_id).and_then(|s| s.signed_in)
 }
 
-pub(crate) fn set_signed_in(runner_id: &str, signed_in: Option<bool>) {
+pub fn set_signed_in(runner_id: &str, signed_in: Option<bool>) {
     statuses().entry(runner_id.to_string()).or_default().signed_in = signed_in;
 }
 
