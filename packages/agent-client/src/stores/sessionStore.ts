@@ -34,7 +34,7 @@ import { AgentTransportUnavailableError } from '../transport/index'
 import { AgentFeatureUnsupportedError } from '../relay/transportShared'
 import type { AgentTarget } from './targetStore'
 import { Store, withEntry, withMember } from './store'
-import { fold, itemsOf, MAX_ITEMS, normalizeEvent, trimMiddle, type SentAttachment, type SessionItem } from './timeline'
+import { fold, HEAD_ITEMS, itemsOf, MAX_ITEMS, normalizeEvent, trimMiddle, type SentAttachment, type SessionItem } from './timeline'
 
 export { normalizeEvent, itemsOf, type SessionItem, type SentAttachment } from './timeline'
 
@@ -94,6 +94,8 @@ export interface SessionState {
 export class SessionStore extends Store<SessionState> {
   /** Sessions whose transcript has already been replayed into the timeline. */
   private readonly restored = new Set<string>()
+  /** Rows `loadOlder` put in front of each timeline: the cap leaves them alone (see `push`). */
+  private readonly olderRows = new Map<string, number>()
   private keySeq = 0
   private windowSeq = 0
   private attachedTo: AgentTransport | null = null
@@ -280,10 +282,12 @@ export class SessionStore extends Store<SessionState> {
     await this.command(sessionId, (t) => t.removeSession(sessionId))
     const state = this.getSnapshot()
     this.restored.delete(sessionId)
+    this.olderRows.delete(sessionId)
     this.set({
       sessions: withEntry(state.sessions, sessionId, undefined),
       list: state.list.filter((s) => s.id !== sessionId),
       timelines: withEntry(state.timelines, sessionId, undefined),
+      olderState: withEntry(state.olderState, sessionId, undefined),
       turnStartedAt: withEntry(state.turnStartedAt, sessionId, undefined),
       permissions: withEntry(state.permissions, sessionId, undefined),
       awaitingReply: withMember(state.awaitingReply, sessionId, false),
@@ -343,6 +347,8 @@ export class SessionStore extends Store<SessionState> {
       if (!this.noteLost(sessionId, e)) this.restored.delete(sessionId)
       throw e
     }
+    // Removed while the read was out: its timeline is not brought back.
+    if (!this.restored.has(sessionId)) return
     if (transport.readOlderTranscript) this.setOlderState(sessionId, 'more')
     if (!text) return
     const live = this.timelineOf(sessionId).filter((i) => !before.has(i.key))
@@ -362,13 +368,19 @@ export class SessionStore extends Store<SessionState> {
     try {
       const page = await transport.readOlderTranscript(sessionId)
       more = page.more
+      if (!this.restored.has(sessionId)) return false // removed meanwhile
       const older = itemsOf(page.text)
-      if (older.length) this.setTimeline(sessionId, fold([], [...older, ...this.timelineOf(sessionId)], this.nextKey))
+      if (older.length) {
+        const current = this.timelineOf(sessionId)
+        const next = fold([], [...older, ...current], this.nextKey)
+        this.olderRows.set(sessionId, (this.olderRows.get(sessionId) ?? 0) + Math.max(0, next.length - current.length))
+        this.setTimeline(sessionId, next)
+      }
       return true
     } catch {
       return false
     } finally {
-      this.setOlderState(sessionId, more ? 'more' : 'done')
+      if (this.restored.has(sessionId)) this.setOlderState(sessionId, more ? 'more' : 'done')
     }
   }
 
@@ -580,7 +592,10 @@ export class SessionStore extends Store<SessionState> {
   private push(sessionId: string, items: SessionItem[]): void {
     if (!items.length) return
     const next = fold(this.timelineOf(sessionId), items, this.nextKey)
-    this.setTimeline(sessionId, next.length > MAX_ITEMS ? trimMiddle(next, this.nextKey) : next)
+    // Pages read by `loadOlder` sit in front of the head and are not trimmed: the history cursor has
+    // moved past them, so a cut row could not be read again.
+    const older = this.olderRows.get(sessionId) ?? 0
+    this.setTimeline(sessionId, next.length > MAX_ITEMS + older ? trimMiddle(next, this.nextKey, HEAD_ITEMS + older) : next)
   }
 
   private setTimeline(sessionId: string, items: readonly SessionItem[]): void {

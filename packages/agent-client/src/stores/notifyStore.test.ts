@@ -68,4 +68,12 @@ describe('where a completion goes', () => {
     for (const i of [1, 2, 3, 4, 5]) n.agentFinished({ source: 'session', title: `${i}`, visible: false })
     expect(titles(n)).toEqual(['2', '3', '4', '5'])
   })
+
+  // The agent waits on it; a card that is gone cannot be answered, and `dismissByKey` finds nothing.
+  it('keeps a pending question on screen however many notices follow it', () => {
+    const n = store()
+    n.agentAsks({ source: 'session', title: 'Approve the edit?', key: 'perm_1', about: 'conv_1', visible: false })
+    for (const i of [1, 2, 3, 4, 5]) n.notice({ source: 'notice', title: `tip ${i}` })
+    expect(titles(n)).toEqual(['Approve the edit?', 'tip 3', 'tip 4', 'tip 5'])
+  })
 })

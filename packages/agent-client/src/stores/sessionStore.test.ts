@@ -149,6 +149,27 @@ describe('older turns', () => {
     Object.assign(transport, { readOlderTranscript })
   })
 
+  // The cap trims the middle; a page the person scrolled up for is not middle, and the transport's
+  // history cursor has already moved past it, so a cut row could not be read again.
+  it('keep a page just loaded into a full timeline when the next live token arrives', async () => {
+    const s = store()
+    transport.transcript = line('turn_z', 'assistant', 'newest restored')
+    await s.restoreTimeline(SESSION)
+    await s.init()
+    for (let i = 0; i < MAX_ITEMS; i++) emit({ type: 'relay', channel: 'assistant', text: `live ${i}`, streamId: `s${i}` })
+    expect(timeline(s)).toHaveLength(MAX_ITEMS)
+    readOlderTranscript.mockResolvedValue({
+      text: Array.from({ length: 40 }, (_, i) => line(`turn_${i}`, 'user', `old ${i}`)).join('\n'),
+      more: true,
+    })
+    expect(await s.loadOlder(SESSION)).toBe(true)
+    emit({ type: 'relay', channel: 'assistant', text: 'one more token', streamId: 'next' })
+    emit({ type: 'relay', channel: 'assistant', text: 'and another', streamId: 'next2' })
+
+    expect(timeline(s).filter((i) => i.text.startsWith('old '))).toHaveLength(40)
+    expect(timeline(s).at(-1)?.text).toBe('and another')
+  })
+
   async function restored() {
     const s = store()
     transport.transcript = [line('turn_a', 'assistant', '뒷부분'), line('turn_q2', 'user', '두 번째 질문')].join('\n')
@@ -489,6 +510,21 @@ describe('snapshots', () => {
 })
 
 // ── found in review ─────────────────────────────────────────────────────────────────────────
+
+describe('a conversation removed while its transcript is read', () => {
+  it('does not get its timeline back', async () => {
+    const s = store()
+    await s.init()
+    let release!: (text: string) => void
+    vi.spyOn(transport, 'readSessionTranscript').mockReturnValue(new Promise((r) => (release = r)))
+    const restoring = s.restoreTimeline(SESSION)
+    await s.remove(SESSION)
+    release(line('turn_a', 'assistant', 'old answer'))
+    await restoring
+    expect(s.getSnapshot().timelines.has(SESSION)).toBe(false)
+    expect(s.getSnapshot().olderState.has(SESSION)).toBe(false)
+  })
+})
 
 describe('a timeline read that fails', () => {
   it('can be read again, unless the app said the conversation is gone', async () => {

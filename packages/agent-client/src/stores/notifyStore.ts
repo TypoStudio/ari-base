@@ -115,8 +115,11 @@ export class NotifyStore extends Store<NotifyState> {
     // Same subject, newer news: drop the older card. A pending question survives — two sessions on
     // one subject can run at once, and a finish in one must not hide the other's unanswered ask.
     const kept = t.about ? toasts.filter((x) => x.about !== t.about || x.asks) : toasts
-    // Oldest first out. Nothing expires: a timer would decide on the user's behalf that they had seen it.
-    this.set({ toasts: [...kept, { ...t, id, at: Date.now() }].slice(-TOAST_MAX) })
+    // Oldest first out, but never a pending question: the agent waits on it, and it goes when
+    // answered. Nothing expires: a timer would decide on the user's behalf that they had seen it.
+    const all = [...kept, { ...t, id, at: Date.now() }]
+    let over = all.length - TOAST_MAX
+    this.set({ toasts: all.filter((x) => x.asks || over-- <= 0) })
   }
 }
 

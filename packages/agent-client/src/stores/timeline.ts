@@ -272,11 +272,11 @@ export function fold(base: readonly SessionItem[], items: readonly SessionItem[]
 }
 
 /** Drops from the middle, so the opening prompt survives alongside the newest activity. */
-export function trimMiddle(items: readonly SessionItem[], key: () => string): SessionItem[] {
-  // Exactly `MAX_ITEMS` rows. The marker of an earlier trim is kept as it was, so its row is not
-  // remounted on every push once the cap is reached.
-  const marker = items[HEAD_ITEMS]?.kind === 'elided' ? items[HEAD_ITEMS]! : { kind: 'elided' as const, text: '', key: key() }
-  return [...items.slice(0, HEAD_ITEMS), marker, ...items.slice(items.length - (MAX_ITEMS - HEAD_ITEMS - 1))]
+export function trimMiddle(items: readonly SessionItem[], key: () => string, head = HEAD_ITEMS): SessionItem[] {
+  // Exactly `MAX_ITEMS` rows past the head. The marker of an earlier trim is kept as it was, so its
+  // row is not remounted on every push once the cap is reached.
+  const marker = items[head]?.kind === 'elided' ? items[head]! : { kind: 'elided' as const, text: '', key: key() }
+  return [...items.slice(0, head), marker, ...items.slice(items.length - (MAX_ITEMS - HEAD_ITEMS - 1))]
 }
 
 function isRecord(v: unknown): v is Record<string, unknown> {
