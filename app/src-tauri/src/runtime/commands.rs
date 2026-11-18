@@ -51,7 +51,7 @@ use crate::transport::PausedDeployments;
 
 use super::context::RuntimeContext;
 use super::dedupe::{Begin, CommandResult, CommandToken, Dedupe, DedupeError, Duplicate, RecordedResult};
-use super::outbox::{EventLog, Outbox, Recorded};
+use super::outbox::{EventLog, Recorded};
 use super::native::{NativeConfirm, NativeConfirmKind, NativeDecision};
 use super::permissions::{mode_needs, Elevation, Elevations, PermissionError, PermissionTable};
 use super::protocol::{
@@ -72,9 +72,6 @@ pub struct CommandMeta {
     pub browser_key_id: String,
     /// The device id the frame was addressed to, for the record.
     pub device_id: String,
-    /// The account the signing browser acts as on this server (IST-75), from its approval — not a
-    /// claim from the payload. A conversation it starts runs as this account.
-    pub account_user_id: String,
     /// Whether this came in over the loopback, i.e. from a browser on **this** computer
     /// (RLY-5-55). What design §5 withholds is a *remote* absolute path, so the answer to "where is
     /// this checkout" depends on which road asked.
@@ -220,8 +217,6 @@ pub struct BackendRequest {
     /// the payload. For an arm whose *subject* is the sender rather than a conversation: a claim
     /// that named its own subject would let one approved browser act for another.
     pub browser_key_id: String,
-    /// The account that browser acts as (IST-75) — see [`CommandMeta::account_user_id`].
-    pub account_user_id: String,
     /// Whether a browser on **this** computer asked (RLY-5-55). Only the arms whose answer is a
     /// local path read it — design §5 withholds a *remote* absolute path, which is a question about
     /// the road, not about the command.
@@ -293,7 +288,6 @@ pub struct CommandCore {
     ctx: Arc<dyn RuntimeContext>,
     dedupe: Dedupe,
     events: EventLog,
-    outbox: Outbox,
     lanes: ConversationLanes,
     scope: Arc<dyn ScopeCheck>,
     backend: Arc<dyn CommandBackend>,
@@ -323,7 +317,6 @@ impl CommandCore {
         CommandCore {
             dedupe: Dedupe::new(Arc::clone(&ctx)),
             events: EventLog::new(Arc::clone(&ctx)),
-            outbox: Outbox::new(Arc::clone(&ctx)),
             lanes: ConversationLanes::new(),
             permissions: PermissionTable::new(Arc::clone(&ctx)),
             elevations: Arc::new(Elevations::new()),
@@ -333,12 +326,6 @@ impl CommandCore {
             lease_gate: Arc::new(AlwaysActive),
             pauses: Arc::new(PausedDeployments::new()),
         }
-    }
-
-    /// Replaces the outbox, for a caller that wants a different size cap.
-    pub fn with_outbox(mut self, outbox: Outbox) -> CommandCore {
-        self.outbox = outbox;
-        self
     }
 
     /// Attaches a gate on new work (RLY-2-11). The T3 seam: nothing in the app calls it at T1/T2,
@@ -381,10 +368,6 @@ impl CommandCore {
 
     pub fn events(&self) -> &EventLog {
         &self.events
-    }
-
-    pub fn outbox(&self) -> &Outbox {
-        &self.outbox
     }
 
     pub fn scope(&self) -> &Arc<dyn ScopeCheck> {
@@ -488,13 +471,7 @@ impl CommandCore {
             || (is_start && self.scope.owns_conversation(deployment_id, &conversation_id))
             || (!control
                 && !is_start
-                && (!self.scope.owns_conversation(deployment_id, &conversation_id)
-                    || !super::conversations::visible_to(
-                        self.ctx.as_ref(),
-                        deployment_id,
-                        &conversation_id,
-                        &meta.account_user_id,
-                    )))
+                && !self.scope.owns_conversation(deployment_id, &conversation_id))
         {
             return self
                 .finish(
@@ -536,7 +513,7 @@ impl CommandCore {
 
         // ---- RLY-2-11: the gate on new work, kept as the T3 seam (`AlwaysActive` at T1/T2).
         // Design §8 — "서버에 연결할 수 없으면 새 작업·자동 재개를 거부한다". Gated on the same
-        // predicate as the outbox check below, so `conversation.resume` — auto-resume — is covered
+        // predicate as the pause check above, so `conversation.resume` — auto-resume — is covered
         // without naming it twice. Reads, stops and interrupts stay open: the way out of a refusal
         // is to look and to stop.
         if starts_a_turn(&inner) && !self.lease_gate.is_active(deployment_id) {
@@ -548,27 +525,6 @@ impl CommandCore {
                     CommandResult::rejected(
                         reject::LEASE_INACTIVE,
                         "이 서버의 권한 임대가 유효하지 않아 새 작업을 받지 않습니다.",
-                    )
-                    .retryable(true),
-                    &command_id,
-                    &client_request_id,
-                    0,
-                    true,
-                )
-                .await;
-        }
-
-        // ---- design §8: "출력 저장 공간이 부족하면 중단 후 알린다". Only turns are stopped; a read
-        // and a stop still work, because the way out of a full outbox is to look and to stop.
-        if starts_a_turn(&inner) && !self.outbox.admits_new_turns(deployment_id) {
-            return self
-                .finish(
-                    token,
-                    deployment_id,
-                    &conversation_id,
-                    CommandResult::rejected(
-                        reject::STORAGE_FULL,
-                        "출력 저장 공간이 부족해 새 작업을 받지 않습니다.",
                     )
                     .retryable(true),
                     &command_id,
@@ -693,11 +649,8 @@ impl CommandCore {
                 &ConversationRow {
                     deployment_id: deployment_id.to_string(),
                     conversation_id: conversation_id.clone(),
-                    // Plan P3 §1.7 — the run path, chosen once from the runner (written into the `kind`
-                    // column until the schema restart names it `run_path`).
-                    kind: super::oneshot::run_path(self.ctx.as_ref(), &start.runner_id).await.into(),
-                    project_id: None,
-                    issue_id: None,
+                    // Plan P3 §1.7 — the run path, chosen once from the runner.
+                    run_path: super::oneshot::run_path(self.ctx.as_ref(), &start.runner_id).await.into(),
                     revision: 0,
                     generation: start.generation.max(1),
                 },
@@ -716,16 +669,6 @@ impl CommandCore {
                         false,
                     )
                     .await;
-            }
-            // The account it runs as (IST-75): the starting browser's. Every later credential lookup
-            // for this conversation — its agent session, uploads — reads it here.
-            if let Err(e) = super::conversations::set_account(
-                self.ctx.as_ref(),
-                deployment_id,
-                &conversation_id,
-                &meta.account_user_id,
-            ) {
-                eprintln!("[relay] conversation account not stored: {e}");
             }
             self.scope
                 .remember_conversation(deployment_id, &conversation_id);
@@ -875,7 +818,6 @@ impl CommandCore {
                 deployment_id,
                 &inner,
                 &meta.browser_key_id,
-                &meta.account_user_id,
                 meta.local,
             )
             .await;
@@ -927,7 +869,7 @@ impl CommandCore {
         conversation_id: &str,
         workspace_id: Option<&str>,
     ) -> Elevation {
-        let baseline = super::deployments::trust_kind_of(self.ctx.as_ref(), deployment_id)
+        let baseline = super::origins::trust_kind_of(self.ctx.as_ref(), deployment_id)
             .map(super::permissions::baseline)
             .unwrap_or(Elevation::None);
         if !self.elevations.holds(deployment_id, conversation_id) {
@@ -1040,7 +982,6 @@ impl CommandCore {
         deployment_id: &str,
         inner: &InnerCommand,
         browser_key_id: &str,
-        account_user_id: &str,
         // Whether the asker is a browser on this computer — see `CommandMeta::local`.
         local: bool,
     ) -> Executed {
@@ -1057,7 +998,7 @@ impl CommandCore {
             self.lanes
                 .lane(&LaneKey::new(deployment_id, &conversation_id))
                 .preempt();
-            return self.call_backend(deployment_id, inner, browser_key_id, account_user_id, local).await;
+            return self.call_backend(deployment_id, inner, browser_key_id, local).await;
         }
 
         // A `conversation.resume` moves the generation forward before it runs, so that events of
@@ -1079,13 +1020,13 @@ impl CommandCore {
             // against and what its ownership check is — but it is still not a turn, so it takes
             // the same lane-free path. Otherwise uploading a screenshot while the agent is
             // answering would block until the answer finished (RLY-3-5).
-            return self.call_backend(deployment_id, inner, browser_key_id, account_user_id, local).await;
+            return self.call_backend(deployment_id, inner, browser_key_id, local).await;
         }
 
         let lane = self.lanes.lane(&LaneKey::new(deployment_id, &conversation_id));
         match lane
             .run(&command_id, || {
-                self.call_backend(deployment_id, inner, browser_key_id, account_user_id, local)
+                self.call_backend(deployment_id, inner, browser_key_id, local)
             })
             .await
         {
@@ -1099,7 +1040,6 @@ impl CommandCore {
         deployment_id: &str,
         inner: &InnerCommand,
         browser_key_id: &str,
-        account_user_id: &str,
         local: bool,
     ) -> Executed {
         // A start launches in the folder it names; every other command in the start record's.
@@ -1118,7 +1058,6 @@ impl CommandCore {
                 deployment_id: deployment_id.to_string(),
                 command: inner.clone(),
                 browser_key_id: browser_key_id.to_string(),
-                account_user_id: account_user_id.to_string(),
                 local,
                 elevation,
             })
@@ -1429,7 +1368,7 @@ fn changes_state(inner: &InnerCommand) -> bool {
     )
 }
 
-/// Which commands start work the outbox has to have room for (design §8).
+/// Which commands start new work — the ones a pause or an inactive lease refuses (design §8).
 fn starts_a_turn(inner: &InnerCommand) -> bool {
     matches!(
         inner,
@@ -1558,7 +1497,7 @@ impl RuntimeBackend {
         turns::read(self.ctx.as_ref(), deployment_id, conversation_id)
             .ok()
             .flatten()
-            .is_some_and(|row| row.kind == super::oneshot::RUN_PATH_ONESHOT)
+            .is_some_and(|row| row.run_path == super::oneshot::RUN_PATH_ONESHOT)
     }
 
     /// The coordinator for a one-shot conversation, or `None` when this one holds a session.
@@ -1706,12 +1645,6 @@ impl RuntimeBackend {
                 effort: start.effort.clone(),
                 isolated: false,
                 connect_mcp: None,
-                // The replacement runs as the conversation's own account (IST-75).
-                account_user_id: super::conversations::account_of(
-                    self.ctx.as_ref(),
-                    deployment_id,
-                    conversation_id,
-                ),
                 allow_skip_permissions: elevation >= Elevation::Bypass,
             },
         )
@@ -1930,9 +1863,6 @@ impl CommandBackend for RuntimeBackend {
                                 effort: effort.clone(),
                                 isolated: false,
                                 connect_mcp: None,
-                                // The starting browser's account (IST-75), which the core has
-                                // already recorded on the conversation row.
-                                account_user_id: request.account_user_id.clone(),
                                 allow_skip_permissions: elevation >= Elevation::Bypass,
                             },
                         )
@@ -1950,10 +1880,17 @@ impl CommandBackend for RuntimeBackend {
                         &super::conversations::StartMeta {
                             mode: mode.clone(),
                             effort: effort.clone(),
-                            ..recorded
+                            ..recorded.clone()
                         },
                     ) {
                         eprintln!("[relay] conversation start arguments not stored: {e}");
+                    }
+                    // The page's `context` and `instructions`, sealed in a column of their own and
+                    // written once (plan P3 §2.2).
+                    if let Err(e) =
+                        super::conversations::save_context(self.ctx.as_ref(), &deployment, &conversation, &recorded)
+                    {
+                        eprintln!("[relay] conversation context not stored: {e}");
                     }
                     Ok(serde_json::json!({ "state": if oneshot { "idle" } else { "running" } }))
                 }
@@ -2369,7 +2306,7 @@ impl CommandBackend for RuntimeBackend {
                     // comes from a login that finishes in this computer's own browser.
                     Ok(session_settings_json(
                         &settings,
-                        super::mcp::configured(self.ctx.as_ref(), &deployment, &request.account_user_id),
+                        super::mcp::configured(self.ctx.as_ref(), &deployment, super::origins::LOCAL_ACCOUNT),
                         request.local,
                     ))
                 }
@@ -2387,7 +2324,7 @@ impl CommandBackend for RuntimeBackend {
                         .await?;
                     Ok(session_settings_json(
                         &settings,
-                        super::mcp::configured(self.ctx.as_ref(), &deployment, &request.account_user_id),
+                        super::mcp::configured(self.ctx.as_ref(), &deployment, super::origins::LOCAL_ACCOUNT),
                         request.local,
                     ))
                 }
@@ -2419,7 +2356,7 @@ impl CommandBackend for RuntimeBackend {
                         .await?;
                     Ok(session_settings_json(
                         &settings,
-                        super::mcp::configured(self.ctx.as_ref(), &deployment, &request.account_user_id),
+                        super::mcp::configured(self.ctx.as_ref(), &deployment, super::origins::LOCAL_ACCOUNT),
                         request.local,
                     ))
                 }
@@ -2486,7 +2423,6 @@ impl CommandBackend for RuntimeBackend {
                     let workspace_id = super::workspaces::ensure(
                         self.ctx.as_ref(),
                         &deployment,
-                        None,
                         register.key.as_str(),
                     )
                     .await
@@ -2815,9 +2751,7 @@ mod tests {
             &super::super::turns::ConversationRow {
                 deployment_id: A.into(),
                 conversation_id: "conv_1".into(),
-                kind: "issue".into(),
-                project_id: None,
-                issue_id: None,
+                run_path: "resident".into(),
                 revision: 0,
                 generation: 1,
             },
@@ -2863,9 +2797,7 @@ mod tests {
                 &super::super::turns::ConversationRow {
                     deployment_id: A.into(),
                     conversation_id: conversation.into(),
-                    kind: "issue".into(),
-                    project_id: None,
-                    issue_id: None,
+                    run_path: "resident".into(),
                     revision: 0,
                     generation: 1,
                 },
@@ -2900,7 +2832,6 @@ mod tests {
                 deployment_id: A.into(),
                 command: serde_json::from_value(command).expect("command"),
                 browser_key_id: "bk_1".into(),
-                account_user_id: "u_alice".into(),
                 local: true,
                 // `acceptEdits` below is an edit-tier mode (S-01).
                 elevation: Elevation::Approve,
@@ -2944,7 +2875,7 @@ mod tests {
         let guard = tempfile::tempdir().expect("temp dir");
         let root = guard.path().join("checkout");
         std::fs::create_dir_all(root.join("src")).expect("checkout");
-        let workspace = super::super::workspaces::ensure(ctx.as_ref(), A, Some("org_1"), "DEV")
+        let workspace = super::super::workspaces::ensure(ctx.as_ref(), A, "DEV")
             .await
             .expect("ensure");
         ctx.ui_script().push_folder(Some(root.clone()));
@@ -2971,7 +2902,7 @@ mod tests {
         // An id that names nothing.
         assert_eq!(backend.start_cwd(A, "wks_nothing").await, None);
         // Registered, but no folder chosen on this computer yet.
-        let workspace = super::super::workspaces::ensure(ctx.as_ref(), A, Some("org_1"), "OPS")
+        let workspace = super::super::workspaces::ensure(ctx.as_ref(), A, "OPS")
             .await
             .expect("ensure");
         assert_eq!(backend.start_cwd(A, &workspace.workspace_id).await, None);
@@ -2992,7 +2923,6 @@ mod tests {
         CommandMeta {
             browser_key_id: BROWSER.into(),
             device_id: "dev_5BsJZSPshSbKBs11uZRzuQ".into(),
-            account_user_id: "u_alice".into(),
         local: false,
     }
     }
@@ -3016,9 +2946,7 @@ mod tests {
             &ConversationRow {
                 deployment_id: A.into(),
                 conversation_id: "conv_1".into(),
-                kind: "issue".into(),
-                project_id: None,
-                issue_id: None,
+                run_path: "resident".into(),
                 revision: 3,
                 generation: 1,
             },
@@ -3091,7 +3019,6 @@ mod tests {
         let other = CommandMeta {
             browser_key_id: "brw_someoneelse______".into(),
             device_id: "dev_x".into(),
-            account_user_id: "u_alice".into(),
         local: false,
     };
         let outcome = core.handle(A, prompt("cmd_1", Some(3)), other).await;

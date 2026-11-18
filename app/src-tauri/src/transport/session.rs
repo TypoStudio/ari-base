@@ -150,9 +150,6 @@ pub struct ApprovedBrowser {
     /// This install's own device id (`shell::agent_window::local_device_id`). The `senderId` of
     /// every sealed response.
     pub device_id: String,
-    /// The account commands arriving on its sessions run as: `deployments::LOCAL_ACCOUNT` at
-    /// T1/T2.
-    pub account_user_id: String,
 }
 
 /// The approvals the transport checks `/v1/connections/open` against, and the list of deployment
@@ -277,17 +274,12 @@ impl ApprovedBrowsers {
             .map(|w| w.entry)
     }
 
-    /// Drops every window approval on one server, or only those acting as one account on it.
-    pub fn revoke_windows_for(
-        &self,
-        deployment_id: &str,
-        account_user_id: Option<&str>,
-    ) -> Vec<ApprovedBrowser> {
+    /// Drops every window approval on one origin.
+    pub fn revoke_windows_for(&self, deployment_id: &str) -> Vec<ApprovedBrowser> {
         let mut windows = self.windows.lock().expect("window approvals lock");
         let mut dropped = Vec::new();
         windows.retain(|_, w| {
-            let hit = w.entry.deployment_id == deployment_id
-                && account_user_id.is_none_or(|a| w.entry.account_user_id == a);
+            let hit = w.entry.deployment_id == deployment_id;
             if hit {
                 dropped.push(w.entry.clone());
             }
@@ -462,8 +454,6 @@ pub struct Session {
     pub deployment_id: String,
     pub browser_key_id: String,
     pub device_id: String,
-    /// The account the approving browser acts as (IST-75), from its [`ApprovedBrowser`].
-    pub account_user_id: String,
     pub key_generation: u32,
     pub keys: SessionKeys,
     /// The identity key every inbound command frame is verified against.
@@ -748,7 +738,6 @@ impl SessionRegistry {
             deployment_id: challenge.deployment_id.clone(),
             browser_key_id: challenge.browser_key_id.clone(),
             device_id: approved.device_id.clone(),
-            account_user_id: approved.account_user_id.clone(),
             key_generation: challenge.key_generation,
             keys,
             browser_identity: approved.identity_public,
@@ -960,22 +949,6 @@ impl SessionRegistry {
         before - inner.sessions.len()
     }
 
-    /// Closes the sessions of the browsers that act as one account on one server (IST-75), and
-    /// answers how many went. The server's other accounts keep their tabs.
-    ///
-    /// A half-finished challenge needs no sweep here: `/open` looks the browser up in
-    /// [`ApprovedBrowsers`] again. No caller since P2 removed the account logout; at T1/T2 every
-    /// approval acts as `deployments::LOCAL_ACCOUNT`.
-    pub fn revoke_account(&self, deployment_id: &str, account_user_id: &str) -> usize {
-        let mut inner = self.inner.lock().expect("session registry lock");
-        let before = inner.sessions.len();
-        inner.sessions.retain(|_, record| {
-            record.session.deployment_id != deployment_id
-                || record.session.account_user_id != account_user_id
-        });
-        before - inner.sessions.len()
-    }
-
     pub fn session_count(&self) -> usize {
         self.inner
             .lock()
@@ -1087,7 +1060,6 @@ mod tests {
                     identity_public: *browser.identity.verifying_key(),
                     pairing_id: "pair_eBDSuDrJ2V6vMAmsykyHJg".into(),
                     device_id: "dev_5BsJZSPshSbKBs11uZRzuQ".into(),
-                    account_user_id: "u_alice".into(),
                 },
             })
             .expect("approve the window");
@@ -1561,7 +1533,7 @@ mod window_approval_tests {
 
     const A: &str = "https://a.example.com";
 
-    fn entry(key: &str, device: &str, account: &str) -> ApprovedBrowser {
+    fn entry(key: &str, device: &str) -> ApprovedBrowser {
         let signing = SigningKey::from(&SecretKey::random(&mut OsRng));
         ApprovedBrowser {
             deployment_id: A.into(),
@@ -1569,15 +1541,14 @@ mod window_approval_tests {
             identity_public: *signing.verifying_key(),
             pairing_id: "win_x".into(),
             device_id: device.into(),
-            account_user_id: account.into(),
         }
     }
 
-    fn window(label: &str, key: &str, device: &str, account: &str) -> WindowApproval {
+    fn window(label: &str, key: &str, device: &str) -> WindowApproval {
         WindowApproval {
             label: label.into(),
             epoch: 1,
-            entry: entry(key, device, account),
+            entry: entry(key, device),
         }
     }
 
@@ -1585,7 +1556,7 @@ mod window_approval_tests {
     fn a_window_approval_alone_makes_the_deployment_known_until_it_is_revoked() {
         let browsers = ApprovedBrowsers::new();
         assert!(!browsers.knows_deployment(A));
-        browsers.approve_window(window("server-1", "brw_w", "dev_1", "alice")).unwrap();
+        browsers.approve_window(window("server-1", "brw_w", "dev_1")).unwrap();
         assert!(browsers.knows_deployment(A));
         assert_eq!(browsers.deployments(), vec![A.to_string()]);
         assert_eq!(browsers.revoke_window("server-1").map(|e| e.browser_key_id).as_deref(), Some("brw_w"));
@@ -1596,8 +1567,8 @@ mod window_approval_tests {
     #[test]
     fn a_new_document_replaces_its_windows_approval() {
         let browsers = ApprovedBrowsers::new();
-        browsers.approve_window(window("main", "brw_old", "dev_1", "alice")).unwrap();
-        let replaced = browsers.approve_window(window("main", "brw_new", "dev_1", "alice")).unwrap();
+        browsers.approve_window(window("main", "brw_old", "dev_1")).unwrap();
+        let replaced = browsers.approve_window(window("main", "brw_new", "dev_1")).unwrap();
         assert_eq!(replaced.map(|e| e.browser_key_id).as_deref(), Some("brw_old"));
         assert!(browsers.find(A, "brw_old").is_none());
         assert_eq!(browsers.window_count(), 1);
@@ -1608,25 +1579,25 @@ mod window_approval_tests {
     #[test]
     fn a_window_cannot_take_a_key_id_someone_else_holds() {
         let browsers = ApprovedBrowsers::new();
-        browsers.approve_window(window("server-2", "brw_other", "dev_1", "alice")).unwrap();
-        browsers.approve_window(window("main", "brw_w", "dev_1", "alice")).unwrap();
+        browsers.approve_window(window("server-2", "brw_other", "dev_1")).unwrap();
+        browsers.approve_window(window("main", "brw_w", "dev_1")).unwrap();
 
         for taken in ["brw_other", "brw_w"] {
             assert_eq!(
-                browsers.approve_window(window("server-1", taken, "dev_1", "alice")).map(|_| ()),
+                browsers.approve_window(window("server-1", taken, "dev_1")).map(|_| ()),
                 Err(WindowApprovalRefused::KeyInUse),
                 "{taken}"
             );
         }
         assert_eq!(browsers.window_count(), 2);
         // Its own key again is how a window re-attaches.
-        assert!(browsers.approve_window(window("main", "brw_w", "dev_1", "alice")).is_ok());
+        assert!(browsers.approve_window(window("main", "brw_w", "dev_1")).is_ok());
     }
 
     #[test]
     fn an_older_document_cannot_replace_or_remove_a_newer_ones_approval() {
         let browsers = ApprovedBrowsers::new();
-        let at = |epoch, key: &str| WindowApproval { epoch, ..window("main", key, "dev_1", "alice") };
+        let at = |epoch, key: &str| WindowApproval { epoch, ..window("main", key, "dev_1") };
         browsers.approve_window(at(5, "brw_new")).unwrap();
 
         assert_eq!(
@@ -1636,16 +1607,5 @@ mod window_approval_tests {
         assert!(browsers.revoke_window_if("main", 4).is_none());
         assert!(browsers.find(A, "brw_new").is_some());
         assert!(browsers.revoke_window_if("main", 5).is_some());
-    }
-
-    #[test]
-    fn revoking_by_account_leaves_the_servers_other_accounts() {
-        let browsers = ApprovedBrowsers::new();
-        browsers.approve_window(window("main", "brw_a", "dev_1", "alice")).unwrap();
-        browsers.approve_window(window("server-1", "brw_b", "dev_2", "bob")).unwrap();
-        assert_eq!(browsers.revoke_windows_for(A, Some("alice")).len(), 1);
-        assert!(browsers.find(A, "brw_b").is_some());
-        assert_eq!(browsers.revoke_windows_for(A, None).len(), 1);
-        assert_eq!(browsers.window_count(), 0);
     }
 }

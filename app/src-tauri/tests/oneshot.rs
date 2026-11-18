@@ -111,9 +111,7 @@ impl Harness {
             &ConversationRow {
                 deployment_id: deployment.to_string(),
                 conversation_id: CONV.to_string(),
-                kind: "oneshot".into(),
-                project_id: None,
-                issue_id: None,
+                run_path: "oneshot".into(),
                 revision: 1,
                 generation: 1,
             },
@@ -370,7 +368,6 @@ async fn a_registered_workspace_is_the_runners_folder_and_no_event_carries_its_p
     let workspace = simple_issue_tracker_relay_lib::runtime::workspaces::ensure(
         harness.ctx.as_ref(),
         &harness.deployment,
-        None,
         "notes",
     )
     .await

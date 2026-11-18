@@ -20,7 +20,7 @@ use crate::storage::secrets::{InMemorySecretStore, RefusingSecretStore, SecretSt
 use crate::storage::Storage;
 
 use super::context::{
-    app_file_path, deployment_file_path, lock_storage, AppFile, DeploymentFile, RuntimeContext,
+    app_file_path, origin_file_path, lock_storage, AppFile, OriginFile, RuntimeContext,
     RuntimeError, SharedStorageSlot, StorageRef,
 };
 use super::events::{EventFilter, EventSink, RuntimeEvent};
@@ -139,7 +139,7 @@ impl InMemoryRuntimeContext {
         .expect("write settings");
     }
 
-    /// Inserts the `deployments` row that every server-scoped table hangs off. Events carry a
+    /// Inserts the `origins` row (trust kind `server`) that every origin-scoped table hangs off. Events carry a
     /// foreign key to it, so a test that emits has to register the server first — exactly as the
     /// app does when a server is added.
     pub fn register_deployment(&self, deployment_id: &str) {
@@ -147,8 +147,8 @@ impl InMemoryRuntimeContext {
         storage
             .conn()
             .execute(
-                "INSERT INTO deployments (deployment_id, label, added_at)
-                 VALUES (?1, ?1, '2026-09-11T00:00:00.000Z')",
+                "INSERT INTO origins (origin, label, trust_kind, added_at)
+                 VALUES (?1, ?1, 'server', '2026-09-11T00:00:00.000Z')",
                 rusqlite::params![deployment_id],
             )
             .expect("register deployment");
@@ -170,8 +170,8 @@ impl RuntimeContext for InMemoryRuntimeContext {
         app_file_path(self.dir.path(), &f)
     }
 
-    fn deployment_file(&self, deployment_id: &str, f: DeploymentFile) -> PathBuf {
-        deployment_file_path(self.dir.path(), deployment_id, &f)
+    fn origin_file(&self, deployment_id: &str, f: OriginFile) -> PathBuf {
+        origin_file_path(self.dir.path(), deployment_id, &f)
     }
 
     fn secrets(&self) -> &dyn SecretStore {

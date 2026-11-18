@@ -647,7 +647,7 @@ async fn persist(
     } else {
         Vec::new()
     };
-    let path = ctx.deployment_file(deployment_id, super::DeploymentFile::SessionsIndex);
+    let path = ctx.origin_file(deployment_id, super::OriginFile::SessionsIndex);
     if let Some(dir) = path.parent() {
         config::ensure_dir(dir)?;
     }
@@ -689,7 +689,7 @@ pub async fn restore(
     store: &SessionStore,
     deployment_id: &str,
 ) -> Result<usize, String> {
-    let path = ctx.deployment_file(deployment_id, super::DeploymentFile::SessionsIndex);
+    let path = ctx.origin_file(deployment_id, super::OriginFile::SessionsIndex);
     if !path.exists() {
         return Ok(0);
     }
@@ -786,9 +786,6 @@ pub struct StartInput {
     /// adds a second route that none of those apply to — the model was reaching for
     /// `search_issues` over MCP, which no run would ever have recorded.
     pub connect_mcp: Option<bool>,
-    /// The account connected to this server that the session acts as (IST-75) — whose credential
-    /// the MCP proxy forwards the agent's calls under. The conversation's account.
-    pub account_user_id: String,
     /// Launch a claude child with `--allow-dangerously-skip-permissions` (S-01). Only a caller whose
     /// page holds [`Elevation::Bypass`](super::permissions::Elevation) in the conversation sets it.
     pub allow_skip_permissions: bool,
@@ -883,14 +880,7 @@ pub async fn start(
         error: None,
         log: None,
     };
-    launch(
-        ctx,
-        store,
-        &cli,
-        meta,
-        input.account_user_id,
-    )
-    .await
+    launch(ctx, store, &cli, meta).await
 }
 
 /// Restarts a session that has exited, reattaching the CLI's own history through
@@ -963,15 +953,7 @@ async fn relaunch(
     meta.error = None;
     meta.pid = None;
     meta.last_activity_at = now_ms();
-    // No job credential or lease on a resume: a trigger job's lease is long gone by the time
-    // anyone reopens its session by hand, and the session continues as the person's own — the
-    // account of the conversation it is joined to (IST-75).
-    let conversation = super::conversations::conversation_of_session(ctx.as_ref(), deployment_id, &meta.id)
-        .ok()
-        .flatten()
-        .unwrap_or_default();
-    let account = super::conversations::account_of(ctx.as_ref(), deployment_id, &conversation);
-    launch(ctx, store, &cli, meta, account).await
+    launch(ctx, store, &cli, meta).await
 }
 
 /// Spawns the child for `meta` and wires up the reader/writer/watchdog tasks.
@@ -981,7 +963,6 @@ async fn launch(
     store: &SessionStore,
     cli: &CliRunner,
     mut meta: AgentSession,
-    account_user_id: String,
 ) -> Result<AgentSession, String> {
     // Checked before spawning: a session outlives the project mapping that created it, so
     // by the time it is resumed the directory may have been moved or deleted. Without this
@@ -1009,9 +990,10 @@ async fn launch(
         // for its whole life. Until then each call answers "reconnect" rather than nothing.
         // `?`: a credential store that refused is still reported, not quietly turned into a
         // session with no tools (design §7.2).
+        // The one account of T1/T2 (plan P3 §2.6); T3 puts an account on the origin's trust record.
         true if mcp::reachable_base(server).is_some() => {
-            mcp::target(ctx.as_ref(), server, &account_user_id).await?;
-            Some(mcp_proxy::Upstream::Account(account_user_id.clone()))
+            mcp::target(ctx.as_ref(), server, super::origins::LOCAL_ACCOUNT).await?;
+            Some(mcp_proxy::Upstream::Account(super::origins::LOCAL_ACCOUNT.to_string()))
         }
         _ => None,
     };
@@ -3431,8 +3413,8 @@ mod tests {
         persist(&ctx, &store, A).await.unwrap();
         persist(&ctx, &store, B).await.unwrap();
 
-        let path_a = ctx.deployment_file(A, crate::runtime::DeploymentFile::SessionsIndex);
-        let path_b = ctx.deployment_file(B, crate::runtime::DeploymentFile::SessionsIndex);
+        let path_a = ctx.origin_file(A, crate::runtime::OriginFile::SessionsIndex);
+        let path_b = ctx.origin_file(B, crate::runtime::OriginFile::SessionsIndex);
         assert_ne!(path_a, path_b);
 
         let text_a = std::fs::read_to_string(&path_a).unwrap();
@@ -3451,7 +3433,7 @@ mod tests {
     #[tokio::test]
     async fn a_restored_record_belongs_to_the_directory_it_was_read_from() {
         let ctx = InMemoryRuntimeContext::new();
-        let path = ctx.deployment_file(A, crate::runtime::DeploymentFile::SessionsIndex);
+        let path = ctx.origin_file(A, crate::runtime::OriginFile::SessionsIndex);
         std::fs::create_dir_all(path.parent().unwrap()).unwrap();
         let file = SessionIndexFile {
             schema_version: 1,

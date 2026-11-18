@@ -319,7 +319,7 @@ fn checkout(name: &str) -> (tempfile::TempDir, PathBuf) {
 
 /// A workspace of `DEPLOYMENT_A` with a root registered through the native picker.
 async fn workspace_with_root(harness: &Harness, prefix: &str, root: &Path) -> String {
-    let workspace = workspaces::ensure(harness.ctx.as_ref(), DEPLOYMENT_A, Some("org_9f3c21"), prefix)
+    let workspace = workspaces::ensure(harness.ctx.as_ref(), DEPLOYMENT_A, prefix)
         .await
         .expect("ensure the workspace");
     harness.ctx.ui_script().push_folder(Some(root.to_path_buf()));
@@ -426,7 +426,6 @@ async fn a_conversation_naming_a_mapped_workspace_starts() {
     let workspace = simple_issue_tracker_relay_lib::runtime::workspaces::ensure(
         harness.ctx.as_ref(),
         DEPLOYMENT_A,
-        Some("org_9f3c21"),
         "DEV",
     )
     .await
@@ -1186,7 +1185,7 @@ async fn a_tool_call_the_cli_raises_cannot_be_approved_by_the_page_alone() {
         .expect("storage")
         .conn()
         .query_row(
-            "SELECT native FROM permissions WHERE deployment_id = ?1 AND conversation_id = ?2",
+            "SELECT native FROM permissions WHERE origin = ?1 AND conversation_id = ?2",
             [DEPLOYMENT_A, CONVERSATION],
             |row| row.get(0),
         )
@@ -1354,9 +1353,7 @@ async fn a_snapshot_carries_the_waiting_prompts_whole_and_not_only_their_ids() {
         &ConversationRow {
             deployment_id: DEPLOYMENT_A.into(),
             conversation_id: CONVERSATION.into(),
-            kind: "issue".into(),
-            project_id: Some("proj_dev".into()),
-            issue_id: Some("DEV-1284".into()),
+            run_path: "resident".into(),
             revision: 3,
             generation: 1,
         },
@@ -1619,7 +1616,7 @@ async fn cli_sessions_are_scoped_by_workspace_and_never_by_a_path_the_caller_nam
 
     // 2. A workspace nobody has chosen a folder for. Not an empty list — an empty list reads as
     //    "there is nothing to continue", and the truth is that nobody can look yet.
-    let rootless = workspaces::ensure(harness.ctx.as_ref(), DEPLOYMENT_A, Some("org_9f3c21"), "OPS")
+    let rootless = workspaces::ensure(harness.ctx.as_ref(), DEPLOYMENT_A, "OPS")
         .await
         .expect("ensure");
     let event = ask(rootless.workspace_id.clone(), serde_json::Value::Null).await;

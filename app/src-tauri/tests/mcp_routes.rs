@@ -17,7 +17,7 @@
 
 use std::sync::{Arc, Mutex};
 
-use simple_issue_tracker_relay_lib::runtime::context::{DeploymentFile, RuntimeContext};
+use simple_issue_tracker_relay_lib::runtime::context::{OriginFile, RuntimeContext};
 use simple_issue_tracker_relay_lib::runtime::mcp;
 use simple_issue_tracker_relay_lib::runtime::test_ctx::InMemoryRuntimeContext;
 use simple_issue_tracker_relay_lib::storage::secrets::{SecretScope, NAME_LOGIN_TOKEN};
@@ -267,7 +267,7 @@ async fn a_lost_token_cache_is_rebuilt_from_the_stored_credential_without_mintin
 
     // No `adopt` call at all — this is the state a deleted cache file leaves behind.
     assert!(!ctx
-        .deployment_file(&server.base, DeploymentFile::McpToken)
+        .origin_file(&server.base, OriginFile::McpToken)
         .exists());
 
     let target = mcp::target(&ctx, &server.base, "u1").await.expect("ok").expect("target");
@@ -353,7 +353,7 @@ async fn a_refusing_credential_store_refuses_by_name_and_writes_no_config() {
 
     // Nothing half-written.
     assert!(!ctx
-        .deployment_file(&server.base, DeploymentFile::McpToken)
+        .origin_file(&server.base, OriginFile::McpToken)
         .exists());
     let dir = ctx.dir().join("session-refused");
     tokio::fs::create_dir_all(&dir).await.expect("session dir");
@@ -392,11 +392,11 @@ async fn a_second_server_never_sees_the_first_ones_token() {
     assert!(mcp::target(&ctx, &b.base, "u1").await.expect("ok").is_none());
     assert!(!mcp::configured(&ctx, &b.base, "u1"));
     assert!(b.requests().is_empty(), "the other server was never called");
-    assert!(!ctx.deployment_file(&b.base, DeploymentFile::McpToken).exists());
+    assert!(!ctx.origin_file(&b.base, OriginFile::McpToken).exists());
     // And the two files are not the same file.
     assert_ne!(
-        ctx.deployment_file(&a.base, DeploymentFile::McpToken),
-        ctx.deployment_file(&b.base, DeploymentFile::McpToken)
+        ctx.origin_file(&a.base, OriginFile::McpToken),
+        ctx.origin_file(&b.base, OriginFile::McpToken)
     );
 }
 
@@ -415,7 +415,7 @@ async fn signing_out_revokes_the_minted_token_on_the_server() {
     // The token **id**, not the secret, is what a revoke call names.
     assert_eq!(requests[1].0, "/api/auth/me/tokens/mintedid");
     assert!(!ctx
-        .deployment_file(&server.base, DeploymentFile::McpToken)
+        .origin_file(&server.base, OriginFile::McpToken)
         .exists());
 }
 

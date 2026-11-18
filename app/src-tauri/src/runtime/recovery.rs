@@ -64,7 +64,7 @@ use rusqlite::OptionalExtension;
 use crate::storage::EVENTS_TABLE;
 
 use super::context::{RuntimeContext, RuntimeError};
-use super::outbox::{EventLog, Outbox, CURSOR_START};
+use super::outbox::EventLog;
 use super::protocol::{InnerEvent, TurnUnverified};
 use super::turns;
 
@@ -146,8 +146,6 @@ pub struct DeploymentReport {
     pub live_turns: Vec<String>,
     /// `commands` rows in `accepted` with no result. Not modified — see the module note.
     pub unverified_commands: usize,
-    /// Un-acknowledged outbox envelopes. Not modified either.
-    pub outbox_pending: usize,
 }
 
 /// Every server's report.
@@ -183,8 +181,8 @@ impl Recovery {
     /// asked earlier it would find no session facts at all and mark a turn unverified whose record
     /// was simply not read yet.
     pub async fn reconcile_on_startup(&self) -> StartupReport {
-        let ids = match super::deployments::list_deployments(self.ctx.as_ref()) {
-            Ok(records) => records.into_iter().map(|r| r.deployment_id).collect(),
+        let ids = match super::origins::list(self.ctx.as_ref()) {
+            Ok(records) => records.into_iter().map(|r| r.origin).collect(),
             Err(e) => {
                 eprintln!("[relay] 재시작 정리를 위한 서버 목록을 읽지 못했습니다: {e}");
                 Vec::new()
@@ -242,13 +240,6 @@ impl Recovery {
                 eprintln!("[relay] 확인 불가 명령을 세지 못했습니다 ({deployment_id}): {e}");
                 0
             });
-
-        // Nothing to do — an un-acked row stays un-acked. Read so the report can state it, which is
-        // how a "the queue was silently dropped" regression shows up.
-        report.outbox_pending = Outbox::new(Arc::clone(&self.ctx))
-            .pending(deployment_id, CURSOR_START)
-            .map(|pending| pending.len())
-            .unwrap_or(0);
 
         report
     }
@@ -333,13 +324,13 @@ pub fn open_turns(
                 "SELECT c.conversation_id, c.generation, c.session_id, started.seq
                    FROM conversations c
                    JOIN (SELECT conversation_id, generation, MAX(seq) AS seq FROM events
-                          WHERE deployment_id = ?1 AND kind = 'turn.started'
+                          WHERE origin = ?1 AND kind = 'turn.started'
                           GROUP BY conversation_id, generation) started
                      ON started.conversation_id = c.conversation_id
                     AND started.generation = c.generation
-                  WHERE c.deployment_id = ?1
+                  WHERE c.origin = ?1
                     AND started.seq > COALESCE((SELECT MAX(e.seq) FROM events e
-                                                 WHERE e.deployment_id = ?1
+                                                 WHERE e.origin = ?1
                                                    AND e.conversation_id = c.conversation_id
                                                    AND e.generation = c.generation
                                                    AND e.kind IN ('turn.ended', 'turn.unverified')), -1)
@@ -386,7 +377,7 @@ fn turn_id_at(
         .conn()
         .query_row(
             "SELECT payload_blob FROM events
-              WHERE deployment_id = ?1 AND conversation_id = ?2 AND generation = ?3 AND seq = ?4",
+              WHERE origin = ?1 AND conversation_id = ?2 AND generation = ?3 AND seq = ?4",
             rusqlite::params![deployment_id, conversation_id, generation, seq],
             |row| row.get(0),
         )
@@ -396,7 +387,7 @@ fn turn_id_at(
         return Ok(None);
     };
     let bytes = storage.decrypt_blob(
-        EVENTS_TABLE,
+        EVENTS_TABLE, "payload_blob",
         &[
             deployment_id,
             conversation_id,
@@ -426,7 +417,7 @@ pub fn accepted_without_result(
         .conn()
         .query_row(
             "SELECT COUNT(*) FROM commands
-              WHERE deployment_id = ?1 AND state = 'accepted' AND result_blob IS NULL",
+              WHERE origin = ?1 AND state = 'accepted' AND result_blob IS NULL",
             rusqlite::params![deployment_id],
             |row| row.get(0),
         )
@@ -591,9 +582,7 @@ mod tests {
             &turns::ConversationRow {
                 deployment_id: A.into(),
                 conversation_id: conversation_id.into(),
-                kind: "issue".into(),
-                project_id: Some("proj_dev".into()),
-                issue_id: Some("DEV-1284".into()),
+                run_path: "resident".into(),
                 revision: 3,
                 generation: 1,
             },

@@ -962,8 +962,6 @@ pub mod reject {
     /// Design §8 — the app died between accepting a command and recording its result, so whether
     /// the outside world changed cannot be established. Never retried automatically.
     pub const UNVERIFIED_AFTER_RESTART: &str = "unverified_after_restart";
-    /// Design §8 — "출력 저장 공간이 부족하면 중단 후 알린다".
-    pub const STORAGE_FULL: &str = "storage_full";
     /// §3.3 — a second answer to a permission request that is already decided.
     pub const PERMISSION_ALREADY_DECIDED: &str = "permission_already_decided";
     /// RLY-3-2 — no such workspace under this `(deployment, workspaceId)`. One code for "never

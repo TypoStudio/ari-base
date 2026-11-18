@@ -32,16 +32,12 @@ use rusqlite::OptionalExtension;
 use sha2::{Digest, Sha256};
 
 use super::context::{RuntimeContext, RuntimeError};
-use super::deployments::TrustKind;
+use super::origins::TrustKind;
 use super::outbox::EventLog;
 use super::protocol::{reject, Decision, InnerEvent, PermissionDecided, PermissionOption, PermissionRequested};
 
 /// The table name, as used for the blob AAD. Must match the schema.
 const PERMISSIONS_TABLE: &str = "permissions";
-
-/// Appended to the row's key for `questions_blob`, so it seals under different associated data than
-/// `internal_ref_blob` in the same row and neither blob can be read back as the other.
-const QUESTIONS_AAD_PART: &str = "questions";
 
 /// `permissionId`'s prefix (§1).
 const PERMISSION_ID_PREFIX: &str = "perm_";
@@ -504,15 +500,19 @@ impl PermissionTable {
 
         {
             let storage = self.ctx.storage()?;
-            let blob = storage.encrypt_blob(
-                PERMISSIONS_TABLE,
-                &[deployment_id, &permission_id],
-                &internal,
-            )?;
+            // Three sealed columns of one row: the column is part of each blob's associated data,
+            // so none of them can be read back as another (plan P3 §2.3).
+            let key = [deployment_id, permission_id.as_str()];
+            let blob = storage.encrypt_blob(PERMISSIONS_TABLE, "internal_ref_blob", &key, &internal)?;
+            // S-18: the summary is the CLI's description of what it wants to do — a command line,
+            // a file path — and is sealed like the rest of the conversation.
+            let summary_blob =
+                storage.encrypt_blob(PERMISSIONS_TABLE, "summary_blob", &key, raised.summary.as_bytes())?;
             let questions_blob = match &questions {
                 Some(q) => Some(storage.encrypt_blob(
                     PERMISSIONS_TABLE,
-                    &[deployment_id, &permission_id, QUESTIONS_AAD_PART],
+                    "questions_blob",
+                    &key,
                     &serde_json::to_vec(q).unwrap_or_else(|_| b"null".to_vec()),
                 )?),
                 None => None,
@@ -521,10 +521,10 @@ impl PermissionTable {
                 .conn()
                 .execute(
                     "INSERT INTO permissions
-                         (deployment_id, conversation_id, permission_id, request_hash, options_json,
-                          decision, expires_at, turn_id, internal_ref_blob, option_id,
-                          expires_at_ms, decided_at, tool_name, summary, native, questions_blob)
-                     VALUES (?1, ?2, ?3, ?4, ?5, NULL, NULL, ?6, ?7, NULL, ?8, NULL, ?9, ?10, ?11, ?12)",
+                         (origin, conversation_id, permission_id, request_hash, options_json,
+                          decision, turn_id, internal_ref_blob, option_id,
+                          expires_at_ms, decided_at, tool_name, summary_blob, native, questions_blob)
+                     VALUES (?1, ?2, ?3, ?4, ?5, NULL, ?6, ?7, NULL, ?8, NULL, ?9, ?10, ?11, ?12)",
                     rusqlite::params![
                         deployment_id,
                         conversation_id,
@@ -535,7 +535,7 @@ impl PermissionTable {
                         blob,
                         expires_at_ms as i64,
                         raised.tool_name,
-                        raised.summary,
+                        summary_blob,
                         raised.gate as i64,
                         questions_blob,
                     ],
@@ -571,7 +571,7 @@ impl PermissionTable {
             .conn()
             .prepare(
                 "SELECT permission_id FROM permissions
-                  WHERE deployment_id = ?1 AND conversation_id = ?2 AND decision IS NULL
+                  WHERE origin = ?1 AND conversation_id = ?2 AND decision IS NULL
                   ORDER BY rowid",
             )
             .map_err(|e| sql("prepare pending permissions", e))?;
@@ -605,10 +605,10 @@ impl PermissionTable {
         let mut stmt = storage
             .conn()
             .prepare(
-                "SELECT permission_id, turn_id, request_hash, tool_name, summary, options_json,
+                "SELECT permission_id, turn_id, request_hash, tool_name, summary_blob, options_json,
                         native, questions_blob
                    FROM permissions
-                  WHERE deployment_id = ?1 AND conversation_id = ?2 AND decision IS NULL
+                  WHERE origin = ?1 AND conversation_id = ?2 AND decision IS NULL
                   ORDER BY rowid",
             )
             .map_err(|e| sql("prepare pending permission records", e))?;
@@ -622,7 +622,7 @@ impl PermissionTable {
                         turn_id: row.get(1)?,
                         request_hash: row.get(2)?,
                         tool_name: row.get(3)?,
-                        summary: row.get(4)?,
+                        summary: String::new(),
                         // A row whose `options_json` cannot be read answers with no choices rather
                         // than failing the whole snapshot: the prompt is still worth showing, and
                         // the answer would be refused by `decide` anyway.
@@ -633,7 +633,7 @@ impl PermissionTable {
                         // `1` only: an `Elevated` prompt (`2`) has an approve button.
                         native: row.get::<_, i64>(6)? == Gate::NativeOnly as i64,
                         questions: None,
-                    }, row.get::<_, Option<Vec<u8>>>(7)?))
+                    }, row.get::<_, Option<Vec<u8>>>(4)?, row.get::<_, Option<Vec<u8>>>(7)?))
                 },
             )
             .map_err(|e| sql("read pending permission records", e))?
@@ -643,17 +643,16 @@ impl PermissionTable {
         // be opened leaves the prompt as an allow/deny rather than failing the whole snapshot.
         Ok(rows
             .into_iter()
-            .map(|(mut record, blob)| {
-                record.questions = blob.and_then(|blob| {
-                    storage
-                        .decrypt_blob(
-                            PERMISSIONS_TABLE,
-                            &[deployment_id, &record.permission_id, QUESTIONS_AAD_PART],
-                            &blob,
-                        )
-                        .ok()
-                        .and_then(|bytes| serde_json::from_slice(&bytes).ok())
-                });
+            .map(|(mut record, summary, questions)| {
+                let key = [deployment_id, record.permission_id.as_str()];
+                let open = |column: &str, blob: Option<Vec<u8>>| {
+                    blob.and_then(|blob| storage.decrypt_blob(PERMISSIONS_TABLE, column, &key, &blob).ok())
+                };
+                record.summary = open("summary_blob", summary)
+                    .and_then(|bytes| String::from_utf8(bytes).ok())
+                    .unwrap_or_default();
+                record.questions =
+                    open("questions_blob", questions).and_then(|bytes| serde_json::from_slice(&bytes).ok());
                 record
             })
             .collect())
@@ -686,7 +685,7 @@ impl PermissionTable {
             .query_row(
                 "SELECT turn_id, request_hash, options_json, decision, native
                    FROM permissions
-                  WHERE deployment_id = ?1 AND conversation_id = ?2 AND permission_id = ?3",
+                  WHERE origin = ?1 AND conversation_id = ?2 AND permission_id = ?3",
                 rusqlite::params![deployment_id, conversation_id, permission_id],
                 |row| {
                     Ok((
@@ -739,7 +738,7 @@ impl PermissionTable {
                 "UPDATE permissions
                     SET decision = ?4, option_id = ?5,
                         decided_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now')
-                  WHERE deployment_id = ?1 AND conversation_id = ?2 AND permission_id = ?3
+                  WHERE origin = ?1 AND conversation_id = ?2 AND permission_id = ?3
                     AND decision IS NULL",
                 rusqlite::params![
                     deployment_id,
@@ -774,7 +773,7 @@ impl PermissionTable {
             .conn()
             .query_row(
                 "SELECT internal_ref_blob FROM permissions
-                  WHERE deployment_id = ?1 AND conversation_id = ?2 AND permission_id = ?3",
+                  WHERE origin = ?1 AND conversation_id = ?2 AND permission_id = ?3",
                 rusqlite::params![deployment_id, conversation_id, permission_id],
                 |row| row.get(0),
             )
@@ -785,6 +784,7 @@ impl PermissionTable {
         };
         let bytes = storage.decrypt_blob(
             PERMISSIONS_TABLE,
+            "internal_ref_blob",
             &[deployment_id, permission_id],
             &blob,
         )?;
@@ -819,7 +819,7 @@ impl PermissionTable {
                     .conn()
                     .query_row(
                         "SELECT turn_id, options_json FROM permissions
-                          WHERE deployment_id = ?1 AND conversation_id = ?2 AND permission_id = ?3",
+                          WHERE origin = ?1 AND conversation_id = ?2 AND permission_id = ?3",
                         rusqlite::params![deployment_id, conversation_id, permission_id],
                         |row| Ok((row.get(0)?, row.get(1)?)),
                     )
@@ -844,7 +844,7 @@ impl PermissionTable {
                     "UPDATE permissions
                         SET decision = 'allow', option_id = ?4,
                             decided_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now')
-                      WHERE deployment_id = ?1 AND conversation_id = ?2 AND permission_id = ?3
+                      WHERE origin = ?1 AND conversation_id = ?2 AND permission_id = ?3
                         AND decision IS NULL",
                     rusqlite::params![deployment_id, conversation_id, permission_id, option_id],
                 )
@@ -883,7 +883,7 @@ impl PermissionTable {
                 .conn()
                 .prepare(
                     "SELECT permission_id, turn_id FROM permissions
-                      WHERE deployment_id = ?1 AND conversation_id = ?2 AND decision IS NULL
+                      WHERE origin = ?1 AND conversation_id = ?2 AND decision IS NULL
                       ORDER BY rowid",
                 )
                 .map_err(|e| sql("prepare open permissions", e))?;
@@ -905,7 +905,7 @@ impl PermissionTable {
                     "UPDATE permissions
                         SET decision = 'deny', option_id = '',
                             decided_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now')
-                      WHERE deployment_id = ?1 AND conversation_id = ?2 AND permission_id = ?3
+                      WHERE origin = ?1 AND conversation_id = ?2 AND permission_id = ?3
                         AND decision IS NULL",
                     rusqlite::params![deployment_id, conversation_id, permission_id],
                 )
@@ -931,7 +931,7 @@ impl PermissionTable {
         let mut stmt = storage
             .conn()
             .prepare(
-                "SELECT DISTINCT deployment_id, conversation_id FROM permissions
+                "SELECT DISTINCT origin, conversation_id FROM permissions
                   WHERE decision IS NULL",
             )
             .map_err(|e| sql("prepare open prompt conversations", e))?;
@@ -1038,9 +1038,7 @@ mod tests {
                 &ConversationRow {
                     deployment_id: deployment.into(),
                     conversation_id: CONV.into(),
-                    kind: "issue".into(),
-                    project_id: None,
-                    issue_id: None,
+                    run_path: "resident".into(),
                     revision: 1,
                     generation: 1,
                 },

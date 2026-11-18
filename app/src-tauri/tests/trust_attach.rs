@@ -28,7 +28,7 @@ use simple_issue_tracker_relay_lib::runtime::commands::{
     BackendFuture, BackendRequest, CommandBackend, CommandCore, RegistryScope, ScopeCheck,
 };
 use simple_issue_tracker_relay_lib::runtime::context::RuntimeContext;
-use simple_issue_tracker_relay_lib::runtime::deployments::{self, BUNDLED_ORIGIN, LOCAL_ACCOUNT};
+use simple_issue_tracker_relay_lib::runtime::origins::{self, BUNDLED_ORIGIN};
 use simple_issue_tracker_relay_lib::runtime::test_ctx::InMemoryRuntimeContext;
 use simple_issue_tracker_relay_lib::shell::agent_window::{
     self, attach_window, decide, frame_allowed, Refusal, Trust, WindowPairing,
@@ -53,12 +53,13 @@ const CLIENT_REQUEST_ID: &str = "req_8Tdjvus_SJ8G80rLWleiEA";
 /// A backend that runs nothing and remembers who asked for what.
 #[derive(Default)]
 struct RecordingBackend {
-    ran: Mutex<Vec<(String, String, String)>>,
+    ran: Mutex<Vec<(String, String)>>,
 }
 
 impl RecordingBackend {
-    /// `(deployment, command type, account)` per command that reached it.
-    fn ran(&self) -> Vec<(String, String, String)> {
+    /// `(origin, command type)` per command that reached it. (v1 recorded the account too; protocol
+    /// v2 has one account, `LOCAL_ACCOUNT`, and no per-request field for it — plan P3 §2.6.)
+    fn ran(&self) -> Vec<(String, String)> {
         self.ran.lock().unwrap().clone()
     }
 }
@@ -69,7 +70,6 @@ impl CommandBackend for RecordingBackend {
             self.ran.lock().unwrap().push((
                 request.deployment_id.clone(),
                 request.command.type_name().to_string(),
-                request.account_user_id.clone(),
             ));
             Ok(serde_json::json!({ "ran": request.command.type_name() }))
         })
@@ -211,8 +211,8 @@ impl App {
             .status
     }
 
-    fn deployment_row(&self, origin: &str) -> Option<deployments::DeploymentRecord> {
-        deployments::get_deployment(self.ctx.as_ref(), origin).ok()
+    fn deployment_row(&self, origin: &str) -> Option<origins::OriginRecord> {
+        origins::get(self.ctx.as_ref(), origin).ok()
     }
 }
 
@@ -292,7 +292,7 @@ async fn live_standalone(dir: &std::path::Path, port: u16) -> (Arc<Supervisor>, 
 
 /// T1: the app's own page in a server window attaches with no server, no registration and no
 /// question, opens a session through the window relay, and a sealed `conversation.start` reaches
-/// the backend under the pseudo-origin and the local account.
+/// the backend under the pseudo-origin.
 #[tokio::test]
 async fn a_bundled_page_attaches_at_t1_and_opens_a_session_through_the_window_relay() {
     let app = App::boot();
@@ -329,7 +329,7 @@ async fn a_bundled_page_attaches_at_t1_and_opens_a_session_through_the_window_re
     assert_eq!(event["type"], "command.completed", "{event}");
     assert_eq!(
         app.backend.ran(),
-        vec![(BUNDLED_ORIGIN.to_string(), "conversation.start".to_string(), LOCAL_ACCOUNT.to_string())]
+        vec![(BUNDLED_ORIGIN.to_string(), "conversation.start".to_string())]
     );
 }
 
@@ -363,7 +363,7 @@ async fn a_window_on_the_live_standalone_origin_attaches_at_t2_and_opens_a_sessi
     assert_eq!(open_sealed(&keys, &reply)["type"], "command.completed");
     assert_eq!(
         app.backend.ran(),
-        vec![(origin.clone(), "conversation.start".to_string(), LOCAL_ACCOUNT.to_string())]
+        vec![(origin.clone(), "conversation.start".to_string())]
     );
     supervisor.stop().await;
 }

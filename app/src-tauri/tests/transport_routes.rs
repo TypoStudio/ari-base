@@ -214,9 +214,7 @@ impl Harness {
             &ConversationRow {
                 deployment_id: deployment.into(),
                 conversation_id: conversation_id.into(),
-                kind: "issue".into(),
-                project_id: Some("proj_dev".into()),
-                issue_id: Some("DEV-1284".into()),
+                run_path: "resident".into(),
                 revision,
                 generation: 1,
             },

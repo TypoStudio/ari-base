@@ -580,18 +580,11 @@ impl RuntimeModelRunner {
                 permission_mode: (!turn.mode.is_empty()).then(|| turn.mode.clone()),
                 effort: turn.effort.clone(),
                 isolated: true,
-                // The tools of this loop arrive in the prompt and execute through the server's
-                // intent endpoint, where the run record, the dry-run rule, the tool-call ceiling
-                // and the approval gate all live. A second route past all four is not offered.
+                // A one-shot conversation has no tools until P4's ToolHost, so no MCP door either.
                 connect_mcp: Some(false),
-                account_user_id: super::conversations::account_of(
-                    self.ctx.as_ref(),
-                    &turn.deployment_id,
-                    &turn.conversation_id,
-                ),
-                // Never for the quick-chat loop's child (S-01): the loop does not know the page's
-                // elevation. Its mode is the start record's, passed as `--permission-mode`, and
-                // the prompt arm clamps that record to what the page holds before the loop runs.
+                // Never for this child (S-01): the coordinator does not know the page's elevation.
+                // Its mode is the start record's, passed as `--permission-mode`, and the prompt arm
+                // clamps that record to what the page holds before the turn runs.
                 allow_skip_permissions: false,
             },
         )
@@ -731,9 +724,9 @@ impl RuntimeModelRunner {
         // no plaintext copy of the turn stays on disk).
         let log_dir = self
             .ctx
-            .deployment_file(
+            .origin_file(
                 &turn.deployment_id,
-                super::context::DeploymentFile::QuickLogs,
+                super::context::OriginFile::Scratch,
             )
             .join(uuid::Uuid::new_v4().simple().to_string());
         std::fs::create_dir_all(&log_dir)
@@ -1206,7 +1199,7 @@ mod tests {
             "the logs landed where the page pointed: {written:?}"
         );
         // S-18: the turn's own log directory is gone once the turn is over.
-        let logs = ctx.deployment_file(SERVER, super::super::context::DeploymentFile::QuickLogs);
+        let logs = ctx.origin_file(SERVER, super::super::context::OriginFile::Scratch);
         let left: Vec<_> = std::fs::read_dir(&logs)
             .map(|d| d.flatten().map(|e| e.path()).collect())
             .unwrap_or_default();

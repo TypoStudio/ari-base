@@ -27,7 +27,7 @@
 //    it performed is subsumed: `tauri://localhost` fails [`reachable_base`]'s scheme allow-list
 //    before the picker test would ever have run. The allow-list is unchanged.
 //  - **The server is now the `deploymentId`** (D8), not a free-form origin the caller supplies, and
-//    the minted token is filed under `DeploymentFile::McpToken` + `SecretScope::Deployment`, so one
+//    the minted token is filed under `OriginFile::McpToken` + `SecretScope::Deployment`, so one
 //    server's sign-out cannot touch another's.
 //  - **`vault::put` failing no longer writes the token into the file** (RLY-1-2 / design §7.2).
 //    That was one of the six plaintext-fallback branches the inventory listed; it is a refusal now,
@@ -37,7 +37,7 @@ use serde_json::{json, Value};
 
 use crate::storage::secrets::SecretScope;
 
-use super::context::{DeploymentFile, RuntimeContext};
+use super::context::{OriginFile, RuntimeContext};
 use super::vault::{self, VaultError};
 
 /// Name the agent sees for this server. Also the prefix of its tool names.
@@ -137,7 +137,7 @@ impl StoredToken {
     }
 }
 
-/// Minted API tokens, one per account. The file is already per server (`DeploymentFile::McpToken`),
+/// Minted API tokens, one per account. The file is already per server (`OriginFile::McpToken`),
 /// but the key keeps the `{base}|{account}` shape so the older file layouts still read.
 type StoredTokens = std::collections::HashMap<String, StoredToken>;
 
@@ -379,7 +379,7 @@ async fn write_stored_tokens(
     deployment_id: &str,
     tokens: &StoredTokens,
 ) {
-    let path = ctx.deployment_file(deployment_id, DeploymentFile::McpToken);
+    let path = ctx.origin_file(deployment_id, OriginFile::McpToken);
     if let Some(parent) = path.parent() {
         if tokio::fs::create_dir_all(parent).await.is_err() {
             return;
@@ -395,7 +395,7 @@ async fn write_stored_tokens(
 
 /// The per-account map for one server, reading the two shapes this file has had before.
 async fn read_stored_tokens(ctx: &dyn RuntimeContext, deployment_id: &str) -> StoredTokens {
-    let path = ctx.deployment_file(deployment_id, DeploymentFile::McpToken);
+    let path = ctx.origin_file(deployment_id, OriginFile::McpToken);
     let Ok(text) = tokio::fs::read_to_string(&path).await else {
         return StoredTokens::new();
     };
@@ -619,7 +619,7 @@ pub async fn forget(ctx: &dyn RuntimeContext, deployment_id: &str, account: &str
         eprintln!("[relay] {e}");
     }
 
-    let path = ctx.deployment_file(deployment_id, DeploymentFile::McpToken);
+    let path = ctx.origin_file(deployment_id, OriginFile::McpToken);
     if tokens.is_empty() {
         let _ = tokio::fs::remove_file(&path).await;
         return;
@@ -784,8 +784,8 @@ mod tests {
         );
         // And the non-secret half sits in that server's own directory.
         assert_ne!(
-            ctx.deployment_file(a, DeploymentFile::McpToken),
-            ctx.deployment_file(b, DeploymentFile::McpToken)
+            ctx.origin_file(a, OriginFile::McpToken),
+            ctx.origin_file(b, OriginFile::McpToken)
         );
     }
 

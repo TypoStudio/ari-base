@@ -112,9 +112,7 @@ pub struct DeploymentMetrics {
     /// The sum of the `wait` this app asked the server to hold requests open for. Together with
     /// `poll_requests_total` it is how much of the polling was long-poll rather than chatter.
     poll_wait_total_ms: AtomicU64,
-    /// Gauges. Set rather than added: the truth is whatever the last read of the outbox said.
-    outbox_pending_bytes: AtomicU64,
-    outbox_pending_items: AtomicU64,
+    /// Gauge. Set rather than added.
     acks_pending: AtomicU64,
     /// A *disconnect episode*, not a retry: one attempt per fall from healthy into backoff, one
     /// success per recovery out of it. Counting retries instead would report a 30 % success rate
@@ -149,12 +147,6 @@ impl DeploymentMetrics {
     }
 
     // ---- gauges -----------------------------------------------------------------------------
-
-    /// What the outbox is holding for this server. Bytes and rows, from one read of it.
-    pub fn set_outbox_pending(&self, items: u64, bytes: u64) {
-        self.outbox_pending_items.store(items, Ordering::Relaxed);
-        self.outbox_pending_bytes.store(bytes, Ordering::Relaxed);
-    }
 
     /// Results waiting for an ack the server will accept.
     pub fn set_acks_pending(&self, count: u64) {
@@ -207,8 +199,6 @@ impl DeploymentMetrics {
             poll_requests_total: self.poll_requests_total.load(Ordering::Relaxed),
             poll_requests_per_minute: polls_per_minute,
             poll_wait_total_ms: self.poll_wait_total_ms.load(Ordering::Relaxed),
-            outbox_pending_bytes: self.outbox_pending_bytes.load(Ordering::Relaxed),
-            outbox_pending_items: self.outbox_pending_items.load(Ordering::Relaxed),
             acks_pending: self.acks_pending.load(Ordering::Relaxed),
             reconnect_attempts: self.reconnect_attempts.load(Ordering::Relaxed),
             reconnect_successes: self.reconnect_successes.load(Ordering::Relaxed),
@@ -240,8 +230,6 @@ pub struct Snapshot {
     pub poll_requests_total: u64,
     pub poll_requests_per_minute: u64,
     pub poll_wait_total_ms: u64,
-    pub outbox_pending_bytes: u64,
-    pub outbox_pending_items: u64,
     pub acks_pending: u64,
     pub reconnect_attempts: u64,
     pub reconnect_successes: u64,
@@ -253,7 +241,7 @@ impl Snapshot {
     /// The one line this deployment contributes to the app log. Counts only, no ids.
     pub fn log_line(&self) -> String {
         format!(
-            "p50={} p95={} n={} polls={} polls/min={} wait_ms={} outbox={}B/{} acks={} \
+            "p50={} p95={} n={} polls={} polls/min={} wait_ms={} acks={} \
              reconnect={}/{} cmds={} events={}",
             self.command_to_first_event_p50_ms
                 .map(|v| v.to_string())
@@ -265,8 +253,6 @@ impl Snapshot {
             self.poll_requests_total,
             self.poll_requests_per_minute,
             self.poll_wait_total_ms,
-            self.outbox_pending_bytes,
-            self.outbox_pending_items,
             self.acks_pending,
             self.reconnect_successes,
             self.reconnect_attempts,
@@ -431,7 +417,6 @@ mod tests {
         a.record_poll(25);
         a.record_poll(0);
         a.record_command_relayed();
-        a.set_outbox_pending(3, 4096);
         b.record_first_event_ms(4_000);
         b.record_reconnect_attempt();
 
@@ -446,8 +431,6 @@ mod tests {
         assert_eq!(a_snap.poll_requests_total, 2);
         assert_eq!(a_snap.poll_wait_total_ms, 25_000);
         assert_eq!(a_snap.commands_relayed_total, 1);
-        assert_eq!(a_snap.outbox_pending_items, 3);
-        assert_eq!(a_snap.outbox_pending_bytes, 4096);
         assert_eq!(a_snap.reconnect_attempts, 0, "B's episode is not A's");
 
         let b_snap = &view.deployments[1].metrics;

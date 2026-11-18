@@ -242,7 +242,7 @@ fn result_of(event: &serde_json::Value) -> &serde_json::Value {
 async fn the_list_is_masked_and_carries_no_path() {
     let harness = boot().await;
     let (_guard, path) = repo("relay-canary-tree");
-    let workspace = workspaces::ensure(harness.ctx.as_ref(), DEPLOYMENT_A, None, "DEV")
+    let workspace = workspaces::ensure(harness.ctx.as_ref(), DEPLOYMENT_A, "DEV")
         .await
         .expect("ensure");
     workspaces::set_defaults(
@@ -290,7 +290,7 @@ async fn the_list_is_masked_and_carries_no_path() {
 async fn register_root_takes_the_folder_from_the_picker_and_the_list_then_says_so() {
     let harness = boot().await;
     let (_guard, path) = repo("relay-canary-tree");
-    let workspace = workspaces::ensure(harness.ctx.as_ref(), DEPLOYMENT_A, None, "DEV")
+    let workspace = workspaces::ensure(harness.ctx.as_ref(), DEPLOYMENT_A, "DEV")
         .await
         .expect("ensure");
     harness.ctx.ui_script().push_folder(Some(path.clone()));
@@ -325,7 +325,7 @@ async fn register_root_takes_the_folder_from_the_picker_and_the_list_then_says_s
 async fn a_relayed_list_is_told_no_path() {
     let harness = boot().await;
     let (_guard, path) = repo("relay-canary-remote");
-    let workspace = workspaces::ensure(harness.ctx.as_ref(), DEPLOYMENT_A, None, "DEV")
+    let workspace = workspaces::ensure(harness.ctx.as_ref(), DEPLOYMENT_A, "DEV")
         .await
         .expect("ensure");
     harness.ctx.ui_script().push_folder(Some(path.clone()));
@@ -399,7 +399,7 @@ async fn a_malformed_key_is_refused_before_any_dialog() {
 #[tokio::test]
 async fn a_default_can_be_cleared_and_an_absent_field_still_keeps_what_is_stored() {
     let harness = boot().await;
-    let workspace = workspaces::ensure(harness.ctx.as_ref(), DEPLOYMENT_A, None, "DEV")
+    let workspace = workspaces::ensure(harness.ctx.as_ref(), DEPLOYMENT_A, "DEV")
         .await
         .expect("ensure");
 
@@ -446,7 +446,7 @@ async fn a_default_can_be_cleared_and_an_absent_field_still_keeps_what_is_stored
 #[tokio::test]
 async fn an_unavailable_picker_is_native_confirm_required_and_stores_nothing() {
     let harness = boot().await;
-    let workspace = workspaces::ensure(harness.ctx.as_ref(), DEPLOYMENT_A, None, "DEV")
+    let workspace = workspaces::ensure(harness.ctx.as_ref(), DEPLOYMENT_A, "DEV")
         .await
         .expect("ensure");
 
@@ -481,7 +481,7 @@ async fn an_unavailable_picker_is_native_confirm_required_and_stores_nothing() {
 #[tokio::test]
 async fn another_servers_workspace_is_not_found_rather_than_refused() {
     let harness = boot().await;
-    let theirs = workspaces::ensure(harness.ctx.as_ref(), DEPLOYMENT_B, None, "DEV")
+    let theirs = workspaces::ensure(harness.ctx.as_ref(), DEPLOYMENT_B, "DEV")
         .await
         .expect("ensure on B");
 
@@ -525,7 +525,7 @@ async fn another_servers_workspace_is_not_found_rather_than_refused() {
 #[tokio::test]
 async fn set_defaults_persists_and_leaves_unnamed_fields_alone() {
     let harness = boot().await;
-    let workspace = workspaces::ensure(harness.ctx.as_ref(), DEPLOYMENT_A, None, "DEV")
+    let workspace = workspaces::ensure(harness.ctx.as_ref(), DEPLOYMENT_A, "DEV")
         .await
         .expect("ensure");
 
@@ -566,7 +566,7 @@ async fn set_defaults_persists_and_leaves_unnamed_fields_alone() {
 async fn remove_takes_the_workspace_out_of_the_list() {
     let harness = boot().await;
     let (_guard, path) = repo("relay-canary-tree");
-    let workspace = workspaces::ensure(harness.ctx.as_ref(), DEPLOYMENT_A, None, "DEV")
+    let workspace = workspaces::ensure(harness.ctx.as_ref(), DEPLOYMENT_A, "DEV")
         .await
         .expect("ensure");
     harness.ctx.ui_script().push_folder(Some(path.clone()));
@@ -600,7 +600,7 @@ async fn remove_takes_the_workspace_out_of_the_list() {
 #[tokio::test]
 async fn a_read_on_a_rootless_workspace_asks_for_the_target_computer() {
     let harness = boot().await;
-    let workspace = workspaces::ensure(harness.ctx.as_ref(), DEPLOYMENT_A, None, "DEV")
+    let workspace = workspaces::ensure(harness.ctx.as_ref(), DEPLOYMENT_A, "DEV")
         .await
         .expect("ensure");
 

@@ -294,9 +294,7 @@ impl App {
             &ConversationRow {
                 deployment_id: deployment_id.into(),
                 conversation_id: conversation_id.into(),
-                kind: "issue".into(),
-                project_id: Some("proj_dev".into()),
-                issue_id: Some("DEV-1".into()),
+                run_path: "resident".into(),
                 revision: 1,
                 generation: 1,
             },
@@ -388,7 +386,6 @@ impl App {
                 CommandMeta {
                     browser_key_id: BROWSER_KEY_ID.into(),
                     device_id: DEVICE_ID.into(),
-                    account_user_id: "u_alice".into(),
                 local: false,
             },
             )

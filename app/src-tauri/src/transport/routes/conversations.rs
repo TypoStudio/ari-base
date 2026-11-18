@@ -53,29 +53,12 @@ pub const LONG_POLL: Duration = Duration::from_secs(25);
 /// from the cursor it got back, so a long backlog is paged rather than truncated.
 pub const MAX_EVENTS_PER_PAGE: usize = 500;
 
-/// Whether this session's account may see the conversation (IST-75). Another account's
-/// conversation on the same server answers as if it did not exist.
-fn mine(
-    core: &crate::runtime::commands::CommandCore,
-    session: &crate::transport::Session,
-    conversation_id: &str,
-) -> bool {
-    store::visible_to(
-        core.ctx().as_ref(),
-        &session.deployment_id,
-        conversation_id,
-        &session.account_user_id,
-    )
-}
-
 /// `GET /v1/conversations`
 pub async fn list(transport: &LocalTransport, allowed: &Allowed) -> Handled {
     let (session, core) = context(transport, allowed)?;
 
     let mut records = store::list(core.ctx().as_ref(), &session.deployment_id)
         .map_err(|e| store_error(allowed, e))?;
-    // IST-75: only this browser's account's conversations.
-    records.retain(|r| mine(core, session, &r.conversation_id));
     // The live half. A conversation whose child is running says so from the session store; one
     // whose child is gone keeps what the transcript implies.
     for record in &mut records {
@@ -111,10 +94,6 @@ pub async fn snapshot(
     conversation_id: &str,
 ) -> Handled {
     let (session, core) = context(transport, allowed)?;
-    if !mine(core, session, conversation_id) {
-        return Err(not_found(allowed));
-    }
-
     let (mut event, cursor) = store::snapshot(core.ctx(), &session.deployment_id, conversation_id)
         .map_err(|e| store_error(allowed, e))?
         .ok_or_else(|| not_found(allowed))?;
@@ -152,10 +131,6 @@ pub async fn events(
 ) -> Handled {
     let (session, core) = context(transport, allowed)?;
     let deployment_id = session.deployment_id.clone();
-    if !mine(core, session, conversation_id) {
-        return Err(not_found(allowed));
-    }
-
     // Ownership first, so a conversation of another server is 404 before anything is read and
     // before a subscription is taken out on a partition that is not this session's.
     let row = crate::runtime::turns::read(core.ctx().as_ref(), &deployment_id, conversation_id)
@@ -222,9 +197,6 @@ pub fn history(
     query: Option<&str>,
 ) -> Handled {
     let (session, core) = context(transport, allowed)?;
-    if !mine(core, session, conversation_id) {
-        return Err(not_found(allowed));
-    }
     let (turns, before) = store::history(
         core.ctx(),
         &session.deployment_id,

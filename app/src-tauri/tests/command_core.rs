@@ -23,12 +23,12 @@ use simple_issue_tracker_relay_lib::runtime::commands::{
     ScopeCheck,
 };
 use simple_issue_tracker_relay_lib::runtime::context::{
-    app_file_path, deployment_file_path, lock_storage, AppFile, DeploymentFile, RuntimeContext,
+    app_file_path, origin_file_path, lock_storage, AppFile, OriginFile, RuntimeContext,
     RuntimeError, SharedStorageSlot, StorageRef,
 };
 use simple_issue_tracker_relay_lib::runtime::events::EventSink;
 use simple_issue_tracker_relay_lib::runtime::native::{NativeConfirm, NativeDecision, NativeUi};
-use simple_issue_tracker_relay_lib::runtime::outbox::{Outbox, CURSOR_START};
+use simple_issue_tracker_relay_lib::runtime::outbox::CURSOR_START;
 use simple_issue_tracker_relay_lib::runtime::protocol::{
     reject, ConversationInterrupt, ConversationPrompt, ConversationSetModel, ConversationStart,
     InnerCommand, InnerEvent,
@@ -72,8 +72,8 @@ impl TestContext {
         storage
             .conn()
             .execute(
-                "INSERT OR IGNORE INTO deployments (deployment_id, label, added_at)
-                 VALUES (?1, ?1, '2026-09-12T00:00:00.000Z')",
+                "INSERT OR IGNORE INTO origins (origin, label, trust_kind, added_at)
+                 VALUES (?1, ?1, 'server', '2026-09-12T00:00:00.000Z')",
                 rusqlite::params![deployment_id],
             )
             .expect("register deployment");
@@ -89,8 +89,8 @@ impl RuntimeContext for TestContext {
         app_file_path(&self.dir, &f)
     }
 
-    fn deployment_file(&self, deployment_id: &str, f: DeploymentFile) -> PathBuf {
-        deployment_file_path(&self.dir, deployment_id, &f)
+    fn origin_file(&self, deployment_id: &str, f: OriginFile) -> PathBuf {
+        origin_file_path(&self.dir, deployment_id, &f)
     }
 
     fn secrets(&self) -> &dyn SecretStore {
@@ -192,15 +192,6 @@ struct Harness {
 }
 
 fn harness() -> Harness {
-    build(None)
-}
-
-/// A harness whose outbox has a small ceiling, for the storage-full case.
-fn harness_with_outbox_cap(max_bytes: u64) -> Harness {
-    build(Some(max_bytes))
-}
-
-fn build(outbox_cap: Option<u64>) -> Harness {
     let dir = tempfile::tempdir().expect("temp dir");
     let ctx = TestContext::open(dir.path(), Arc::new(InMemorySecretStore::new()));
     ctx.register(A);
@@ -211,17 +202,11 @@ fn build(outbox_cap: Option<u64>) -> Harness {
     scope.approve_browser(B, BROWSER);
 
     let backend = Arc::new(FakeBackend::default());
-    let mut core = CommandCore::new(
+    let core = CommandCore::new(
         ctx.clone() as Arc<dyn RuntimeContext>,
         scope.clone() as Arc<dyn ScopeCheck>,
         backend.clone() as Arc<dyn CommandBackend>,
     );
-    if let Some(max_bytes) = outbox_cap {
-        core = core.with_outbox(Outbox::with_cap(
-            ctx.clone() as Arc<dyn RuntimeContext>,
-            max_bytes,
-        ));
-    }
 
     Harness {
         _dir: dir,
@@ -240,9 +225,7 @@ impl Harness {
             &ConversationRow {
                 deployment_id: deployment.into(),
                 conversation_id: conversation.into(),
-                kind: "issue".into(),
-                project_id: Some("proj_dev".into()),
-                issue_id: Some("DEV-1284".into()),
+                run_path: "resident".into(),
                 revision,
                 generation,
             },
@@ -256,7 +239,6 @@ fn meta() -> CommandMeta {
     CommandMeta {
         browser_key_id: BROWSER.into(),
         device_id: DEVICE.into(),
-        account_user_id: "u_alice".into(),
         local: false,
     }
 }
@@ -368,9 +350,7 @@ async fn a_command_accepted_before_a_crash_is_never_re_run_after_the_restart() {
         &ConversationRow {
             deployment_id: A.into(),
             conversation_id: CONV.into(),
-            kind: "issue".into(),
-            project_id: None,
-            issue_id: None,
+            run_path: "resident".into(),
             revision: 3,
             generation: 1,
         },
@@ -475,7 +455,6 @@ async fn a_browser_key_this_server_never_approved_gets_the_same_refusal() {
     let stranger = CommandMeta {
         browser_key_id: "brw_neverApproved_______".into(),
         device_id: DEVICE.into(),
-        account_user_id: "u_alice".into(),
         local: false,
     };
     let outcome = h.core.handle(A, prompt("cmd_1", CONV, 1, Some(3)), stranger).await;
@@ -684,9 +663,7 @@ async fn starting_a_conversation_registers_it_and_numbers_its_events_from_zero()
     let (snapshot, _) = h.core.events().snapshot(A, CONV, 50).expect("snapshot");
     // Plan P3 §1.7: the run path is chosen from the runner; one this app does not know takes the
     // resident path, whose start then refuses it.
-    assert_eq!(snapshot.kind, "resident");
-    // v2: `conversation.start` names no project, so the row carries none.
-    assert_eq!(snapshot.project_id, None);
+    assert_eq!(snapshot.run_path, "resident");
     assert_eq!(snapshot.generation, 1);
 
     let follow_up = h
@@ -695,64 +672,6 @@ async fn starting_a_conversation_registers_it_and_numbers_its_events_from_zero()
         .await;
     assert!(follow_up.rejected_code().is_none(), "{:?}", follow_up.response);
     assert_eq!(h.backend.ran(), vec!["cmd_start", "cmd_1"]);
-}
-
-// ---------------------------------------------------------------------------
-// Design §8 — "출력 저장 공간이 부족하면 중단 후 알린다"
-// ---------------------------------------------------------------------------
-
-#[tokio::test]
-async fn a_full_outbox_stops_new_turns_on_that_server_only_and_an_ack_lets_them_start_again() {
-    // The ceiling is sized so one envelope fits and two do not; the sealed form adds a 12-byte
-    // nonce and a 16-byte tag to each.
-    let h = harness_with_outbox_cap(200);
-    h.conversation(A, CONV, 0, 1);
-    h.conversation(B, CONV, 0, 1);
-
-    h.core.outbox().enqueue(A, &[1u8; 128]).expect("first fits");
-    assert!(h.core.outbox().enqueue(A, &[2u8; 128]).is_err(), "the ceiling holds");
-    assert!(!h.core.outbox().admits_new_turns(A));
-
-    let refused = h.core.handle(A, prompt("cmd_1", CONV, 1, Some(0)), meta()).await;
-    assert_eq!(rejected(&refused), reject::STORAGE_FULL);
-    assert_eq!(h.backend.calls(), 0, "no new turn is started");
-
-    // D8 — the other server is unaffected.
-    let other = h.core.handle(B, prompt("cmd_2", CONV, 1, Some(0)), meta()).await;
-    assert!(other.rejected_code().is_none(), "{:?}", other.response);
-
-    // The server confirms what it has; the backlog is trimmed and A takes work again.
-    let left = h.core.outbox().ack(A, 0).expect("ack");
-    assert_eq!(left, 0);
-    assert_eq!(h.core.outbox().pending_bytes(A).unwrap(), 0);
-    assert!(h.core.outbox().admits_new_turns(A));
-
-    let resumed = h.core.handle(A, prompt("cmd_3", CONV, 1, None), meta()).await;
-    assert!(resumed.rejected_code().is_none(), "{:?}", resumed.response);
-    assert_eq!(h.backend.ran(), vec!["cmd_2", "cmd_3"]);
-}
-
-#[tokio::test]
-async fn an_ack_trims_the_queue_without_restarting_its_counter() {
-    let h = harness();
-
-    for i in 0u8..4 {
-        assert_eq!(h.core.outbox().enqueue(A, &[i; 64]).unwrap(), i as i64);
-    }
-    assert_eq!(h.core.outbox().ack(A, 1).unwrap(), 2);
-
-    let left = h.core.outbox().pending(A, CURSOR_START).unwrap();
-    assert_eq!(left.iter().map(|e| e.seq).collect::<Vec<_>>(), vec![2, 3]);
-    assert_eq!(left[0].bytes, vec![2u8; 64], "the sealed bytes come back intact");
-
-    // A server that has already seen 2 asks for what is after it.
-    let tail = h.core.outbox().pending(A, 2).unwrap();
-    assert_eq!(tail.iter().map(|e| e.seq).collect::<Vec<_>>(), vec![3]);
-
-    // The counter keeps going even once everything is acknowledged, so a server's stored cursor
-    // never points past an envelope it has not seen.
-    h.core.outbox().ack(A, 3).unwrap();
-    assert_eq!(h.core.outbox().enqueue(A, &[9u8; 8]).unwrap(), 4);
 }
 
 // ---------------------------------------------------------------------------
@@ -800,7 +719,6 @@ async fn a_sealed_frame_runs_through_the_core_and_a_resend_replays_the_record() 
         deployment_id: A.into(),
         browser_key_id: BROWSER.into(),
         device_id: DEVICE.into(),
-        account_user_id: "u_alice".into(),
         key_generation: 0,
         browser_identity: *signing.verifying_key(),
         keys,

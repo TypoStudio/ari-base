@@ -33,7 +33,7 @@ use tauri_plugin_autostart::ManagerExt;
 
 use crate::capabilities::{capabilities, Capabilities};
 use crate::runtime::context::AppFile;
-use crate::runtime::deployments::{self, DeploymentError, DeploymentRecord};
+use crate::runtime::origins::{self, OriginError, OriginRecord};
 use crate::runtime::{RuntimeContext, SharedRuntime};
 use crate::state::{ConnectionStatus, SharedState};
 use crate::transport::LocalTransportHandle;
@@ -55,8 +55,8 @@ impl IpcError {
     }
 }
 
-impl From<DeploymentError> for IpcError {
-    fn from(e: DeploymentError) -> Self {
+impl From<OriginError> for IpcError {
+    fn from(e: OriginError) -> Self {
         IpcError::new(e.code(), e.to_string())
     }
 }
@@ -125,7 +125,7 @@ pub fn settings_get(
     let records = if protected_store_unavailable {
         Vec::new()
     } else {
-        deployments::list_deployments(ctx)?
+        origins::list(ctx)?
     };
     let statuses = {
         let guard = state.0.lock().expect("state lock");
@@ -133,7 +133,7 @@ pub fn settings_get(
             .iter()
             .map(|record| {
                 guard
-                    .find(&record.deployment_id)
+                    .find(&record.origin)
                     .map(|d| d.status)
                     .unwrap_or(ConnectionStatus::Disconnected)
             })
@@ -362,7 +362,7 @@ pub async fn deployments_remove(
     deployment_id: String,
 ) -> Result<(), IpcError> {
     let ctx = runtime.inner().clone();
-    deployments::remove_deployment(ctx.as_ref(), &deployment_id).await?;
+    origins::remove(ctx.as_ref(), &deployment_id).await?;
     // The row's cascade took the stored rows. What is in memory goes now, not at the next start:
     // an attached window or an open browser session would keep working.
     if let Some(handle) = app.try_state::<LocalTransportHandle>() {
@@ -378,7 +378,7 @@ pub async fn deployments_remove(
 /// is the user's; this is the app noticing the Standalone server's address has gone (IST-86-5). A
 /// server that never was in the list is nothing to report.
 pub(crate) async fn forget_deployment(app: &AppHandle, ctx: &SharedRuntime, deployment_id: &str) {
-    if deployments::remove_deployment(ctx.as_ref(), deployment_id).await.is_ok() {
+    if origins::remove(ctx.as_ref(), deployment_id).await.is_ok() {
         if let Some(handle) = app.try_state::<LocalTransportHandle>() {
             crate::shell::agent_window::end_origin_on(handle.transport(), deployment_id);
             handle.transport().sessions.revoke_deployment(deployment_id);
@@ -397,7 +397,7 @@ pub fn deployments_set_label(
     label: String,
 ) -> Result<DeploymentView, IpcError> {
     let ctx = runtime.inner().as_ref();
-    let record = deployments::set_label(ctx, &deployment_id, &label)?;
+    let record = origins::set_label(ctx, &deployment_id, &label)?;
     refresh(&app, ctx)?;
     Ok(view(&record, current_status(&app, &deployment_id)))
 }
@@ -420,7 +420,7 @@ pub async fn deployments_pause(
 ) -> Result<DeploymentView, IpcError> {
     let ctx = runtime.inner().clone();
     // Only a registered server (D8): the list is the one place a server gets to be on.
-    let record = deployments::get_deployment(ctx.as_ref(), &deployment_id)?;
+    let record = origins::get(ctx.as_ref(), &deployment_id)?;
     let lifecycle = app
         .try_state::<std::sync::Arc<crate::auth::Lifecycle>>()
         .map(|state| std::sync::Arc::clone(state.inner()))
@@ -476,9 +476,9 @@ pub async fn runners_authenticate(
 
 // ---------- helpers ----------
 
-fn view(record: &DeploymentRecord, status: ConnectionStatus) -> DeploymentView {
+fn view(record: &OriginRecord, status: ConnectionStatus) -> DeploymentView {
     DeploymentView {
-        deployment_id: record.deployment_id.clone(),
+        deployment_id: record.origin.clone(),
         label: record.label.clone(),
         added_at: record.added_at.clone(),
         status,
@@ -500,7 +500,7 @@ fn current_status(app: &AppHandle, deployment_id: &str) -> ConnectionStatus {
 /// Called after every write that changes the list, so the statuses the settings window reads cover
 /// a server added since startup.
 pub(crate) fn refresh(app: &AppHandle, ctx: &dyn RuntimeContext) -> Result<(), IpcError> {
-    let records = deployments::list_deployments(ctx)?;
+    let records = origins::list(ctx)?;
     let state = app.state::<SharedState>();
     let mut guard = state.0.lock().expect("state lock");
     guard.set_deployments(&records);

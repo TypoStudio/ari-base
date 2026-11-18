@@ -8,7 +8,7 @@
 
 use std::path::PathBuf;
 
-use super::context::{AppFile, DeploymentFile, EventScope, RuntimeContext, RuntimeError};
+use super::context::{AppFile, OriginFile, EventScope, RuntimeContext, RuntimeError};
 use super::events::EventFilter;
 use super::native::{NativeConfirm, NativeConfirmKind, NativeDecision};
 use super::test_ctx::InMemoryRuntimeContext;
@@ -32,7 +32,7 @@ fn recorded(ctx: &InMemoryRuntimeContext, deployment: &str, conversation: &str) 
         .conn()
         .prepare(
             "SELECT seq, kind, payload_blob FROM events
-             WHERE deployment_id = ?1 AND conversation_id = ?2
+             WHERE origin = ?1 AND conversation_id = ?2
              ORDER BY seq",
         )
         .expect("prepare");
@@ -81,7 +81,7 @@ fn a_conversation_event_is_stored_encrypted_in_sequence_and_delivered_live() {
         );
         let plain = storage
             .decrypt_blob(
-                EVENTS_TABLE,
+                EVENTS_TABLE, "payload_blob",
                 &[A, "c1", "0", &seq.to_string()],
                 blob,
             )
@@ -92,7 +92,7 @@ fn a_conversation_event_is_stored_encrypted_in_sequence_and_delivered_live() {
         );
         // A blob moved to the neighbouring sequence number does not open.
         assert!(storage
-            .decrypt_blob(EVENTS_TABLE, &[A, "c1", "0", &(seq + 1).to_string()], blob)
+            .decrypt_blob(EVENTS_TABLE, "payload_blob", &[A, "c1", "0", &(seq + 1).to_string()], blob)
             .is_err());
     }
     drop(storage);
@@ -220,7 +220,7 @@ fn without_an_open_store_the_context_still_works_and_storage_refuses() {
 }
 
 #[test]
-fn deployment_files_land_under_their_own_server_and_app_files_do_not() {
+fn origin_files_land_under_their_own_origin_and_app_files_do_not() {
     let ctx = InMemoryRuntimeContext::new();
     let root = ctx.dir();
 
@@ -228,16 +228,14 @@ fn deployment_files_land_under_their_own_server_and_app_files_do_not() {
     assert_eq!(ctx.app_file(AppFile::Settings), root.join("settings.json"));
     assert_eq!(ctx.app_file(AppFile::Log), root.join("relay.log"));
 
-    let a_projects = ctx.deployment_file(A, DeploymentFile::Projects);
-    let b_projects = ctx.deployment_file(B, DeploymentFile::Projects);
+    let a_projects = ctx.origin_file(A, OriginFile::Projects);
+    let b_projects = ctx.origin_file(B, OriginFile::Projects);
     assert_ne!(a_projects, b_projects);
-    assert!(a_projects.starts_with(root.join("deployments")));
-    assert!(!ctx.app_file(AppFile::Runners).starts_with(root.join("deployments")));
+    assert!(a_projects.starts_with(root.join("origins")));
+    assert!(!ctx.app_file(AppFile::Runners).starts_with(root.join("origins")));
     assert_eq!(
-        ctx.deployment_file(A, DeploymentFile::Templates("issue".into()))
-            .parent()
-            .unwrap(),
-        a_projects.parent().unwrap().join("templates")
+        ctx.origin_file(A, OriginFile::Scratch).parent().unwrap(),
+        a_projects.parent().unwrap()
     );
 }
 

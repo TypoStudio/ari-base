@@ -144,7 +144,7 @@ impl Bridge {
         // (RLY-5-25). Translating its text and its status as well would put the same answer on
         // screen a second time, on a turn the page had never been told about (RLY-5-43).
         let quick = matches!(
-            conversations::kind(self.ctx.as_ref(), deployment_id, &conversation),
+            conversations::run_path(self.ctx.as_ref(), deployment_id, &conversation),
             Ok(Some(ref kind)) if kind == super::oneshot::RUN_PATH_ONESHOT
         );
 
@@ -1038,9 +1038,7 @@ mod tests {
             &ConversationRow {
                 deployment_id: A.into(),
                 conversation_id: CONV.into(),
-                kind: kind.into(),
-                project_id: None,
-                issue_id: None,
+                run_path: kind.into(),
                 revision: 4,
                 generation: 1,
             },

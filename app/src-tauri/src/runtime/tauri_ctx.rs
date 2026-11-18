@@ -13,7 +13,7 @@ use tauri_plugin_dialog::{DialogExt, MessageDialogButtons, MessageDialogKind};
 use crate::storage::secrets::{KeyringSecretStore, SecretStore};
 
 use super::context::{
-    app_file_path, deployment_file_path, lock_storage, AppFile, DeploymentFile, RuntimeContext,
+    app_file_path, origin_file_path, lock_storage, AppFile, OriginFile, RuntimeContext,
     RuntimeError, SharedStorageSlot, StorageRef,
 };
 use super::events::EventSink;
@@ -54,8 +54,8 @@ impl RuntimeContext for TauriRuntimeContext {
         app_file_path(&self.data_dir, &f)
     }
 
-    fn deployment_file(&self, deployment_id: &str, f: DeploymentFile) -> PathBuf {
-        deployment_file_path(&self.data_dir, deployment_id, &f)
+    fn origin_file(&self, deployment_id: &str, f: OriginFile) -> PathBuf {
+        origin_file_path(&self.data_dir, deployment_id, &f)
     }
 
     fn secrets(&self) -> &dyn SecretStore {

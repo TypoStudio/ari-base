@@ -303,7 +303,6 @@ pub async fn run_command(
     let meta = CommandMeta {
         browser_key_id: session.browser_key_id.clone(),
         device_id: session.device_id.clone(),
-        account_user_id: session.account_user_id.clone(),
         local: path.local,
     };
 
@@ -440,7 +439,6 @@ mod tests {
                 deployment_id: DEPLOYMENT_A.into(),
                 browser_key_id: "brw_19CAqY3_VUp3r-nz-R9mxA".into(),
                 device_id: "dev_5BsJZSPshSbKBs11uZRzuQ".into(),
-                account_user_id: "u_alice".into(),
                 key_generation: 0,
                 browser_identity: *signing.verifying_key(),
                 keys,

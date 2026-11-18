@@ -20,7 +20,7 @@ pub mod tauri_ctx;
 pub mod acp;
 pub mod codex;
 pub mod config;
-pub mod deployments;
+pub mod origins;
 pub mod probe;
 pub mod runner_ask;
 pub mod runners;
@@ -80,8 +80,8 @@ mod tests;
 use std::sync::Arc;
 
 pub use context::{
-    AppFile, DeploymentFile, EventScope, RuntimeContext, RuntimeError, SharedStorageSlot,
-    StorageRef, DEPLOYMENTS_DIR,
+    AppFile, OriginFile, EventScope, RuntimeContext, RuntimeError, SharedStorageSlot,
+    StorageRef, ORIGINS_DIR,
 };
 pub use events::{EventFilter, EventSink, RuntimeEvent};
 pub use native::{NativeConfirm, NativeConfirmKind, NativeDecision, NativeUi};

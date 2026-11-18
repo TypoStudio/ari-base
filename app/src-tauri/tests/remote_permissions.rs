@@ -38,7 +38,7 @@ use simple_issue_tracker_relay_lib::runtime::commands::{
     BackendFuture, BackendRequest, CommandBackend, CommandCore, InMemoryScope, ScopeCheck,
 };
 use simple_issue_tracker_relay_lib::runtime::context::RuntimeContext;
-use simple_issue_tracker_relay_lib::runtime::deployments::{ensure_origin, TrustKind, BUNDLED_ORIGIN};
+use simple_issue_tracker_relay_lib::runtime::origins::{ensure_origin, TrustKind, BUNDLED_ORIGIN};
 use simple_issue_tracker_relay_lib::runtime::native::{NativeConfirmKind, NativeDecision};
 use simple_issue_tracker_relay_lib::runtime::outbox::CURSOR_START;
 use simple_issue_tracker_relay_lib::runtime::permissions::{Gate, RaisedPermission};
@@ -140,7 +140,6 @@ impl Harness {
             deployment_id: deployment.into(),
             browser_key_id: BROWSER.into(),
             device_id: DEVICE.into(),
-            account_user_id: "u_alice".into(),
             key_generation: 0,
             keys: keys.clone(),
             browser_identity: *identity.verifying_key(),
@@ -164,9 +163,7 @@ impl Harness {
             &ConversationRow {
                 deployment_id: deployment_id.to_string(),
                 conversation_id: conversation_id.to_string(),
-                kind: "issue".into(),
-                project_id: None,
-                issue_id: None,
+                run_path: "resident".into(),
                 revision: 0,
                 generation: GENERATION,
             },

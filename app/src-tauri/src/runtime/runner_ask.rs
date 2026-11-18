@@ -9,7 +9,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 
-use super::context::DeploymentFile;
+use super::context::OriginFile;
 use super::runners::Runner;
 use super::RuntimeContext;
 
@@ -29,7 +29,7 @@ pub async fn ask(
     // Named here, never after the page's `commandId`: the folder is removed below, and a caller's
     // id that was an absolute path or `..` named a folder anywhere (security review S-02).
     let dir = ctx
-        .deployment_file(deployment_id, DeploymentFile::QuickLogs)
+        .origin_file(deployment_id, OriginFile::Scratch)
         .join("ask")
         .join(uuid::Uuid::new_v4().simple().to_string());
     std::fs::create_dir_all(&dir).map_err(|e| format!("작업 폴더를 만들 수 없습니다: {e}"))?;

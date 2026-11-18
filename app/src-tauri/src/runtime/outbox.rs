@@ -1,19 +1,21 @@
-//! The event record, the delivery queue, and the snapshot/cursor pair (RLY-2-6).
+//! The event record and the snapshot/cursor pair (RLY-2-6).
 //!
 //! Design §8, second paragraph, is this whole file: "이벤트는 앱에서 **순번과 함께 저장**하고 서버
 //! 수신 확인까지 **전송 대기 기록**을 유지한다. **스냅샷과 커서를 함께 읽어** 초기 로딩과 구독
 //! 사이의 유실을 방지한다. 저장소·페이로드·첨부 크기를 제한하고, 출력 저장 공간이 부족하면 **중단 후
 //! 알린다**."
 //!
-//! Three pieces, in that order:
+//! Two pieces:
 //!
 //! 1. [`EventLog`] — writes a conversation event into `storage.events` and hands the same event to
 //!    the in-process subscribers, with the sequence number the row was given already inside the
 //!    payload.
-//! 2. [`Outbox`] — sealed envelopes waiting for a server to confirm receipt, with a per-deployment
-//!    size cap. Over the cap, that server stops accepting new turns and a `runtime.error` says so.
-//! 3. [`EventLog::snapshot`] — the conversation's state and the last N events *read under one
+//! 2. [`EventLog::snapshot`] — the conversation's state and the last N events *read under one
 //!    storage lock*, with the cursor to continue from.
+//!
+//! The delivery queue that used to sit beside them (`Outbox`, sealed envelopes waiting for a relay
+//! server's receipt) was never written in production and went with the schema restart (plan P3
+//! §2.2): on the loopback the event table *is* the record a reconnecting page replays.
 //!
 //! ## Why the event is written here rather than through `RuntimeContext::emit`
 //!
@@ -33,8 +35,7 @@
 //! primary key `(deployment, conversation, generation, seq)` turns the collision into an error
 //! rather than a silent overwrite.
 
-use std::collections::HashSet;
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 
 use rusqlite::OptionalExtension;
 
@@ -42,17 +43,6 @@ use super::context::{EventScope, RuntimeContext, RuntimeError};
 use super::events::RuntimeEvent;
 use super::protocol::{HistoryCursor, InnerEvent};
 use crate::storage::{StorageError, EVENTS_TABLE};
-
-/// The default per-deployment ceiling on un-acknowledged outbox bytes.
-///
-/// 64 MiB is a delivery backlog, not a transcript archive: the events themselves live in
-/// `storage.events` and are replayed from there, so what sits here is only what one server has not
-/// confirmed yet. A server that is unreachable for long enough to fill this is a server whose work
-/// should stop rather than one whose backlog should keep growing (design §8).
-pub const DEFAULT_MAX_OUTBOX_BYTES: u64 = 64 * 1024 * 1024;
-
-/// The `outbox` table name, as used for the blob AAD. Must match the schema.
-const OUTBOX_TABLE: &str = "outbox";
 
 /// The cursor value meaning "before the first event". §4.3's `?after=` is a `u64` starting at 0, so
 /// "nothing yet" needs a value below it.
@@ -85,9 +75,8 @@ pub struct StoredEvent {
 pub struct ConversationSnapshot {
     pub deployment_id: String,
     pub conversation_id: String,
-    pub kind: String,
-    pub project_id: Option<String>,
-    pub issue_id: Option<String>,
+    /// `resident` or `oneshot` (plan P3 §1.7); `unknown` when there is no row.
+    pub run_path: String,
     pub revision: u32,
     pub generation: u32,
     /// The tail of the transcript, oldest first.
@@ -102,12 +91,6 @@ pub enum OutboxError {
     Runtime(RuntimeError),
     Storage(StorageError),
     Sqlite(rusqlite::Error),
-    /// The un-acknowledged backlog for this deployment is at its ceiling. Design §8.
-    StorageFull {
-        deployment_id: String,
-        pending_bytes: u64,
-        max_bytes: u64,
-    },
 }
 
 impl std::fmt::Display for OutboxError {
@@ -116,11 +99,6 @@ impl std::fmt::Display for OutboxError {
             OutboxError::Runtime(e) => write!(f, "{e}"),
             OutboxError::Storage(e) => write!(f, "{e}"),
             OutboxError::Sqlite(e) => write!(f, "{e}"),
-            OutboxError::StorageFull {
-                pending_bytes,
-                max_bytes,
-                ..
-            } => write!(f, "출력 저장 공간 부족: {pending_bytes}/{max_bytes} bytes"),
         }
     }
 }
@@ -184,7 +162,7 @@ impl EventLog {
             let generation: i64 = conn
                 .query_row(
                     "SELECT generation FROM conversations
-                     WHERE deployment_id = ?1 AND conversation_id = ?2",
+                     WHERE origin = ?1 AND conversation_id = ?2",
                     rusqlite::params![deployment_id, conversation_id],
                     |row| row.get(0),
                 )
@@ -194,7 +172,7 @@ impl EventLog {
             // §4.3 — from 0, no gaps. See the module note on the difference from `append_event`.
             let seq: i64 = conn.query_row(
                 "SELECT COALESCE(MAX(seq) + 1, 0) FROM events
-                 WHERE deployment_id = ?1 AND conversation_id = ?2 AND generation = ?3",
+                 WHERE origin = ?1 AND conversation_id = ?2 AND generation = ?3",
                 rusqlite::params![deployment_id, conversation_id, generation],
                 |row| row.get(0),
             )?;
@@ -204,7 +182,7 @@ impl EventLog {
             let bytes = serde_json::to_vec(&payload).unwrap_or_else(|_| b"null".to_vec());
 
             let blob = storage.encrypt_blob(
-                EVENTS_TABLE,
+                EVENTS_TABLE, "payload_blob",
                 &[
                     deployment_id,
                     conversation_id,
@@ -216,7 +194,7 @@ impl EventLog {
 
             conn.execute(
                 "INSERT INTO events
-                     (deployment_id, conversation_id, generation, seq, kind, payload_blob, created_at)
+                     (origin, conversation_id, generation, seq, kind, payload_blob, created_at)
                  VALUES (?1, ?2, ?3, ?4, ?5, ?6, strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))",
                 rusqlite::params![deployment_id, conversation_id, generation, seq, kind, blob],
             )?;
@@ -258,7 +236,7 @@ impl EventLog {
         let storage = self.ctx.storage()?;
         let mut stmt = storage.conn().prepare(
             "SELECT seq, kind, payload_blob FROM events
-             WHERE deployment_id = ?1 AND conversation_id = ?2 AND generation = ?3 AND seq > ?4
+             WHERE origin = ?1 AND conversation_id = ?2 AND generation = ?3 AND seq > ?4
              ORDER BY seq",
         )?;
         let rows = stmt
@@ -271,7 +249,7 @@ impl EventLog {
         let mut out = Vec::with_capacity(rows.len());
         for (seq, kind, blob) in rows {
             let bytes = storage.decrypt_blob(
-                EVENTS_TABLE,
+                EVENTS_TABLE, "payload_blob",
                 &[
                     deployment_id,
                     conversation_id,
@@ -313,7 +291,7 @@ impl EventLog {
         let storage = self.ctx.storage()?;
         let mut stmt = storage.conn().prepare(
             "SELECT generation, seq, kind, payload_blob FROM events
-             WHERE deployment_id = ?1 AND conversation_id = ?2
+             WHERE origin = ?1 AND conversation_id = ?2
                AND (?3 IS NULL OR generation < ?3 OR (generation = ?3 AND seq < ?4))
              ORDER BY generation DESC, seq DESC LIMIT ?5",
         )?;
@@ -343,7 +321,7 @@ impl EventLog {
         let mut out = Vec::with_capacity(rows.len());
         for (generation, seq, kind, blob) in rows {
             let bytes = storage.decrypt_blob(
-                EVENTS_TABLE,
+                EVENTS_TABLE, "payload_blob",
                 &[
                     deployment_id,
                     conversation_id,
@@ -385,22 +363,22 @@ impl EventLog {
         let storage = self.ctx.storage()?;
         let conn = storage.conn();
 
-        let conversation: Option<(String, Option<String>, Option<String>, i64, i64)> = conn
+        let conversation: Option<(String, i64, i64)> = conn
             .query_row(
-                "SELECT kind, project_id, issue_id, revision, generation FROM conversations
-                 WHERE deployment_id = ?1 AND conversation_id = ?2",
+                "SELECT run_path, revision, generation FROM conversations
+                 WHERE origin = ?1 AND conversation_id = ?2",
                 rusqlite::params![deployment_id, conversation_id],
-                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?, row.get(4)?)),
+                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
             )
             .optional()?;
-        let (kind, project_id, issue_id, revision, generation) =
-            conversation.unwrap_or_else(|| ("unknown".to_string(), None, None, 0, 0));
+        let (run_path, revision, generation) =
+            conversation.unwrap_or_else(|| ("unknown".to_string(), 0, 0));
 
         // Newest `last_n` first, then reversed: `ORDER BY seq DESC LIMIT n` is the only way to take
         // a tail without reading the whole transcript.
         let mut stmt = conn.prepare(
             "SELECT seq, kind, payload_blob FROM events
-             WHERE deployment_id = ?1 AND conversation_id = ?2 AND generation = ?3
+             WHERE origin = ?1 AND conversation_id = ?2 AND generation = ?3
              ORDER BY seq DESC LIMIT ?4",
         )?;
         let mut rows = stmt
@@ -414,7 +392,7 @@ impl EventLog {
         let mut recent = Vec::with_capacity(rows.len());
         for (seq, event_kind, blob) in rows {
             let bytes = storage.decrypt_blob(
-                EVENTS_TABLE,
+                EVENTS_TABLE, "payload_blob",
                 &[
                     deployment_id,
                     conversation_id,
@@ -440,9 +418,7 @@ impl EventLog {
             ConversationSnapshot {
                 deployment_id: deployment_id.to_string(),
                 conversation_id: conversation_id.to_string(),
-                kind,
-                project_id,
-                issue_id,
+                run_path,
                 revision: revision as u32,
                 generation: generation as u32,
                 recent,
@@ -450,249 +426,6 @@ impl EventLog {
             },
             cursor,
         ))
-    }
-}
-
-// ---------------------------------------------------------------------------
-// The delivery queue
-// ---------------------------------------------------------------------------
-
-/// One envelope waiting for its server.
-#[derive(Debug, Clone, PartialEq)]
-pub struct PendingEnvelope {
-    pub seq: i64,
-    /// The sealed envelope bytes, exactly as they were handed to [`Outbox::enqueue`].
-    pub bytes: Vec<u8>,
-}
-
-/// Sealed envelopes waiting for a server to acknowledge them, per deployment.
-///
-/// D8: each server has its own queue, its own sequence counter and its own ceiling. One server
-/// being unreachable must not stop another's work, which is why the "full" mark below is a set of
-/// deployment ids rather than a single flag.
-#[derive(Clone)]
-pub struct Outbox {
-    ctx: Arc<dyn RuntimeContext>,
-    max_bytes: u64,
-    /// Deployments whose backlog hit the ceiling. Kept in memory as well as derivable from the
-    /// table so that the "stop accepting turns" answer costs no query on the hot path.
-    full: Arc<Mutex<HashSet<String>>>,
-}
-
-impl Outbox {
-    pub fn new(ctx: Arc<dyn RuntimeContext>) -> Outbox {
-        Outbox::with_cap(ctx, DEFAULT_MAX_OUTBOX_BYTES)
-    }
-
-    pub fn with_cap(ctx: Arc<dyn RuntimeContext>, max_bytes: u64) -> Outbox {
-        Outbox {
-            ctx,
-            max_bytes,
-            full: Arc::new(Mutex::new(HashSet::new())),
-        }
-    }
-
-    pub fn max_bytes(&self) -> u64 {
-        self.max_bytes
-    }
-
-    /// Queues one sealed envelope. Returns the per-deployment sequence number it was given.
-    ///
-    /// Over the ceiling this refuses, marks the deployment, and emits `runtime.error { code:
-    /// "storage_full" }` — design §8's "출력 저장 공간이 부족하면 중단 후 알린다". The event goes out
-    /// on the [`Deployment`](EventScope::Deployment) scope, which is *not* recorded: writing more
-    /// rows to report that there is no room for rows is the one thing this must not do.
-    pub fn enqueue(&self, deployment_id: &str, sealed: &[u8]) -> Result<i64, OutboxError> {
-        let seq = {
-            let storage = self.ctx.storage()?;
-            let conn = storage.conn();
-
-            let pending_bytes: i64 = conn.query_row(
-                "SELECT COALESCE(SUM(LENGTH(envelope_blob)), 0) FROM outbox
-                 WHERE deployment_id = ?1 AND acked_at IS NULL",
-                rusqlite::params![deployment_id],
-                |row| row.get(0),
-            )?;
-            let projected = pending_bytes as u64 + sealed.len() as u64;
-            if projected > self.max_bytes {
-                drop(storage);
-                let first_time = self
-                    .full
-                    .lock()
-                    .expect("outbox lock")
-                    .insert(deployment_id.to_string());
-                if first_time {
-                    self.ctx.emit(
-                        EventScope::Deployment(deployment_id.to_string()),
-                        "runtime.error",
-                        serde_json::json!({
-                            "type": "runtime.error",
-                            "code": super::protocol::reject::STORAGE_FULL,
-                            "message": "출력 저장 공간이 부족해 새 작업을 받지 않습니다.",
-                            "fatal": true,
-                        }),
-                    );
-                }
-                return Err(OutboxError::StorageFull {
-                    deployment_id: deployment_id.to_string(),
-                    pending_bytes: pending_bytes as u64,
-                    max_bytes: self.max_bytes,
-                });
-            }
-
-            // MAX over every row, acked or not: acknowledged rows below the high-water mark are
-            // trimmed by `ack`, which keeps the mark itself. See `ack`.
-            let seq: i64 = conn.query_row(
-                "SELECT COALESCE(MAX(seq) + 1, 0) FROM outbox WHERE deployment_id = ?1",
-                rusqlite::params![deployment_id],
-                |row| row.get(0),
-            )?;
-
-            let blob = storage.encrypt_blob(
-                OUTBOX_TABLE,
-                &[deployment_id, &seq.to_string()],
-                sealed,
-            )?;
-            conn.execute(
-                "INSERT INTO outbox (deployment_id, seq, envelope_blob) VALUES (?1, ?2, ?3)",
-                rusqlite::params![deployment_id, seq, blob],
-            )?;
-            seq
-        };
-        Ok(seq)
-    }
-
-    /// Un-acknowledged envelopes after `after_seq`, oldest first. [`CURSOR_START`] for all of them.
-    pub fn pending(
-        &self,
-        deployment_id: &str,
-        after_seq: i64,
-    ) -> Result<Vec<PendingEnvelope>, OutboxError> {
-        let storage = self.ctx.storage()?;
-        let mut stmt = storage.conn().prepare(
-            "SELECT seq, envelope_blob FROM outbox
-             WHERE deployment_id = ?1 AND acked_at IS NULL AND seq > ?2
-             ORDER BY seq",
-        )?;
-        let rows = stmt
-            .query_map(rusqlite::params![deployment_id, after_seq], |row| {
-                Ok((row.get::<_, i64>(0)?, row.get::<_, Vec<u8>>(1)?))
-            })?
-            .collect::<Result<Vec<_>, _>>()?;
-
-        let mut out = Vec::with_capacity(rows.len());
-        for (seq, blob) in rows {
-            let bytes =
-                storage.decrypt_blob(OUTBOX_TABLE, &[deployment_id, &seq.to_string()], &blob)?;
-            out.push(PendingEnvelope { seq, bytes });
-        }
-        // RLY-5-6 — 전송 적체, from the read the drain already does. Counting it in `enqueue`
-        // instead would miss every row that a server stopped accepting: the backlog grows because
-        // nothing is *leaving*, and this is the place that finds out.
-        crate::metrics::of(deployment_id).set_outbox_pending(
-            out.len() as u64,
-            out.iter().map(|row| row.bytes.len() as u64).sum(),
-        );
-        Ok(out)
-    }
-
-    /// The server confirmed everything up to and including `up_to_seq`.
-    ///
-    /// Marks them acknowledged and then deletes the ones strictly below `up_to_seq`. The row *at*
-    /// the mark stays: it is what `MAX(seq)` reads to keep the counter monotonic, and a counter that
-    /// restarted after a full acknowledgement would make a server's stored cursor point past events
-    /// it has not seen.
-    ///
-    /// Returns how many rows are left pending for this deployment.
-    pub fn ack(&self, deployment_id: &str, up_to_seq: i64) -> Result<usize, OutboxError> {
-        let left = {
-            let storage = self.ctx.storage()?;
-            let conn = storage.conn();
-            conn.execute(
-                "UPDATE outbox SET acked_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now')
-                 WHERE deployment_id = ?1 AND seq <= ?2 AND acked_at IS NULL",
-                rusqlite::params![deployment_id, up_to_seq],
-            )?;
-            conn.execute(
-                "DELETE FROM outbox
-                 WHERE deployment_id = ?1 AND acked_at IS NOT NULL AND seq < ?2",
-                rusqlite::params![deployment_id, up_to_seq],
-            )?;
-            conn.query_row(
-                "SELECT COUNT(*) FROM outbox WHERE deployment_id = ?1 AND acked_at IS NULL",
-                rusqlite::params![deployment_id],
-                |row| row.get::<_, i64>(0),
-            )? as usize
-        };
-
-        // Room again. Clearing the mark here rather than on the next enqueue is what lets the tray
-        // and the core see the deployment recover without a command having to fail first.
-        if self.pending_bytes(deployment_id)? <= self.max_bytes {
-            self.full.lock().expect("outbox lock").remove(deployment_id);
-        }
-        Ok(left)
-    }
-
-    /// Takes named records out of the queue without sending them (RLY-5-69).
-    ///
-    /// Only `share::disable` calls this, and only for the conversation being un-shared. Marking
-    /// rather than deleting outright follows [`ack`]'s rule for the same reason: `enqueue` counts
-    /// from `MAX(seq)`, so removing the highest row would let the counter walk backwards over
-    /// numbers a server has already stored. Marked rows are invisible to `pending`, which is what
-    /// the drain reads — they will never be uploaded.
-    ///
-    /// Answers how many were taken out.
-    pub fn discard(&self, deployment_id: &str, seqs: &[i64]) -> Result<usize, OutboxError> {
-        if seqs.is_empty() {
-            return Ok(0);
-        }
-        let dropped = {
-            let storage = self.ctx.storage()?;
-            let conn = storage.conn();
-            let mut dropped = 0usize;
-            for seq in seqs {
-                dropped += conn.execute(
-                    "UPDATE outbox SET acked_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now')
-                     WHERE deployment_id = ?1 AND seq = ?2 AND acked_at IS NULL",
-                    rusqlite::params![deployment_id, seq],
-                )?;
-            }
-            conn.execute(
-                "DELETE FROM outbox
-                  WHERE deployment_id = ?1 AND acked_at IS NOT NULL
-                    AND seq < (SELECT MAX(seq) FROM outbox WHERE deployment_id = ?1)",
-                rusqlite::params![deployment_id],
-            )?;
-            dropped
-        };
-        // The backlog just shrank, so a deployment held over the ceiling by these rows can accept
-        // turns again — the same recovery `ack` performs.
-        if self.pending_bytes(deployment_id)? <= self.max_bytes {
-            self.full.lock().expect("outbox lock").remove(deployment_id);
-        }
-        Ok(dropped)
-    }
-
-    /// Bytes waiting for this deployment's server.
-    pub fn pending_bytes(&self, deployment_id: &str) -> Result<u64, OutboxError> {
-        let storage = self.ctx.storage()?;
-        let bytes: i64 = storage.conn().query_row(
-            "SELECT COALESCE(SUM(LENGTH(envelope_blob)), 0) FROM outbox
-             WHERE deployment_id = ?1 AND acked_at IS NULL",
-            rusqlite::params![deployment_id],
-            |row| row.get(0),
-        )?;
-        Ok(bytes as u64)
-    }
-
-    /// Whether this deployment may still start new turns. Design §8 — over the ceiling the answer
-    /// is no, and only for that server (D8).
-    pub fn admits_new_turns(&self, deployment_id: &str) -> bool {
-        !self
-            .full
-            .lock()
-            .expect("outbox lock")
-            .contains(deployment_id)
     }
 }
 
@@ -733,9 +466,7 @@ mod tests {
             &turns::ConversationRow {
                 deployment_id: deployment.into(),
                 conversation_id: "conv_1".into(),
-                kind: "issue".into(),
-                project_id: None,
-                issue_id: None,
+                run_path: "resident".into(),
                 revision: 0,
                 generation,
             },
@@ -929,99 +660,5 @@ mod tests {
         assert_eq!(events[0].payload["generation"], 2, "the store's generation wins");
         assert_eq!(events[0].payload["commandId"], "cmd_1");
         assert_eq!(events[0].payload["revision"], 3);
-    }
-
-    // ---------- the outbox ----------
-
-    #[test]
-    fn envelopes_come_back_in_order_and_an_ack_trims_them() {
-        let ctx = fixture(&[A]);
-        let outbox = Outbox::new(ctx.clone() as Arc<dyn RuntimeContext>);
-
-        for i in 0u8..5 {
-            assert_eq!(outbox.enqueue(A, &[i; 32]).unwrap(), i as i64);
-        }
-        let pending = outbox.pending(A, CURSOR_START).unwrap();
-        assert_eq!(pending.len(), 5);
-        assert_eq!(pending[0].bytes, vec![0u8; 32], "the sealed bytes round-trip");
-        assert_eq!(outbox.pending_bytes(A).unwrap(), 5 * (32 + 12 + 16));
-
-        assert_eq!(outbox.ack(A, 2).unwrap(), 2, "3 and 4 are still waiting");
-        let left = outbox.pending(A, CURSOR_START).unwrap();
-        assert_eq!(left.iter().map(|e| e.seq).collect::<Vec<_>>(), vec![3, 4]);
-
-        // The counter does not restart: the acknowledged high-water mark is kept.
-        assert_eq!(outbox.enqueue(A, &[9u8; 8]).unwrap(), 5);
-        outbox.ack(A, 5).unwrap();
-        assert_eq!(outbox.enqueue(A, &[9u8; 8]).unwrap(), 6);
-    }
-
-    #[test]
-    fn each_server_has_its_own_queue_and_its_own_counter() {
-        let ctx = fixture(&[A, B]);
-        let outbox = Outbox::new(ctx.clone() as Arc<dyn RuntimeContext>);
-
-        assert_eq!(outbox.enqueue(A, b"a0").unwrap(), 0);
-        assert_eq!(outbox.enqueue(B, b"b0").unwrap(), 0, "D8 — separate counters");
-        assert_eq!(outbox.enqueue(A, b"a1").unwrap(), 1);
-
-        assert_eq!(outbox.pending(A, CURSOR_START).unwrap().len(), 2);
-        assert_eq!(outbox.pending(B, CURSOR_START).unwrap().len(), 1);
-        outbox.ack(A, 1).unwrap();
-        assert_eq!(outbox.pending(B, CURSOR_START).unwrap().len(), 1, "B untouched");
-    }
-
-    #[test]
-    fn a_full_outbox_stops_that_servers_turns_and_says_so_once() {
-        let ctx = fixture(&[A, B]);
-        // A ceiling small enough to hit in two writes. The sealed form adds a 12-byte nonce and a
-        // 16-byte tag, which is why the payloads are sized against that rather than the raw length.
-        let outbox = Outbox::with_cap(ctx.clone() as Arc<dyn RuntimeContext>, 200);
-
-        outbox.enqueue(A, &[1u8; 128]).unwrap();
-        assert!(outbox.admits_new_turns(A));
-
-        let err = outbox.enqueue(A, &[2u8; 128]).expect_err("over the ceiling");
-        assert!(matches!(err, OutboxError::StorageFull { .. }));
-        assert!(!outbox.admits_new_turns(A), "design §8 — 중단 후 알린다");
-        // D8 — one server's full disk is not another's.
-        assert!(outbox.admits_new_turns(B));
-        outbox.enqueue(B, &[3u8; 128]).expect("B is unaffected");
-
-        let errors: Vec<_> = ctx
-            .drain_emitted()
-            .into_iter()
-            .filter(|e| e.name == "runtime.error")
-            .collect();
-        assert_eq!(errors.len(), 1, "the alarm is raised once, not per attempt");
-        assert_eq!(errors[0].payload["code"], "storage_full");
-        assert_eq!(errors[0].scope, EventScope::Deployment(A.to_string()));
-        assert_eq!(errors[0].seq, None, "not recorded — there is no room to record");
-
-        // A repeat attempt does not repeat the alarm.
-        assert!(outbox.enqueue(A, &[4u8; 128]).is_err());
-        assert_eq!(
-            ctx.drain_emitted()
-                .into_iter()
-                .filter(|e| e.name == "runtime.error")
-                .count(),
-            0
-        );
-
-        // Acknowledging makes room, and the server takes work again.
-        outbox.ack(A, 0).unwrap();
-        assert!(outbox.admits_new_turns(A));
-        outbox.enqueue(A, &[5u8; 128]).expect("room again");
-    }
-
-    #[test]
-    fn a_pending_cursor_skips_what_the_server_already_has() {
-        let ctx = fixture(&[A]);
-        let outbox = Outbox::new(ctx.clone() as Arc<dyn RuntimeContext>);
-        for i in 0u8..4 {
-            outbox.enqueue(A, &[i; 16]).unwrap();
-        }
-        let from_one = outbox.pending(A, 1).unwrap();
-        assert_eq!(from_one.iter().map(|e| e.seq).collect::<Vec<_>>(), vec![2, 3]);
     }
 }

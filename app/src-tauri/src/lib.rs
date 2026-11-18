@@ -245,9 +245,13 @@ fn open_storage(app: &AppHandle) -> bool {
             true
         }
         // A key entry that exists but is unusable lands here too: from the user's side it is the
-        // same fact — the protected store cannot produce the key — and the same answer.
+        // same fact — the protected store cannot produce the key — and the same answer. So does a
+        // database whose key is gone (S-35): the log names the reason, and storage stays shut
+        // rather than starting empty beside rows nobody can read.
         Err(
-            e @ (StorageError::ProtectedStoreUnavailable(_) | StorageError::MalformedStorageKey),
+            e @ (StorageError::ProtectedStoreUnavailable(_)
+            | StorageError::MalformedStorageKey
+            | StorageError::StorageKeyLost { .. }),
         ) => {
             // The one failure the app stays up for. There is no window to explain it in, so the
             // tray carries the message and every command is refused until a restart finds the
@@ -562,9 +566,9 @@ pub fn run() {
                     std::sync::Arc::new(backend.sessions().clone())
                         as std::sync::Arc<dyn auth::SessionControl>,
                     std::sync::Arc::new(move || {
-                        runtime::deployments::list_deployments(ids.as_ref())
+                        runtime::origins::list(ids.as_ref())
                             .map(|records| {
-                                records.into_iter().map(|r| r.deployment_id).collect()
+                                records.into_iter().map(|r| r.origin).collect()
                             })
                             .unwrap_or_default()
                     }),
@@ -671,7 +675,7 @@ pub fn run() {
             // the ordinary first-run state and the menu says 등록된 서버 없음; a store that could
             // not be opened has already set `protected_store_unavailable`, and the menu leads with
             // that instead.
-            let deployments = match runtime::deployments::list_deployments(runtime_ref.as_ref()) {
+            let deployments = match runtime::origins::list(runtime_ref.as_ref()) {
                 Ok(records) => {
                     let managed = app.state::<SharedState>();
                     let mut state = managed.0.lock().expect("state lock");
@@ -703,7 +707,7 @@ pub fn run() {
             for record in &deployments {
                 let backend = std::sync::Arc::clone(&backend);
                 let recovery = std::sync::Arc::clone(&recovery);
-                let deployment_id = record.deployment_id.clone();
+                let deployment_id = record.origin.clone();
                 tauri::async_runtime::spawn(async move {
                     match backend.restore(&deployment_id).await {
                         Ok(0) => {}
@@ -715,10 +719,9 @@ pub fn run() {
                     let report = recovery.reconcile_deployment(&deployment_id).await;
                     if !report.unverified_turns.is_empty() || report.unverified_commands > 0 {
                         eprintln!(
-                            "[relay] 재시작 정리 {deployment_id}: 확인 불가 턴 {}건 · 확인 불가 명령 {}건 · 전송 대기 {}건",
+                            "[relay] 재시작 정리 {deployment_id}: 확인 불가 턴 {}건 · 확인 불가 명령 {}건",
                             report.unverified_turns.len(),
                             report.unverified_commands,
-                            report.outbox_pending,
                         );
                     }
                 });

@@ -251,7 +251,6 @@ impl TestBrowser {
             identity_public: *self.identity.verifying_key(),
             pairing_id: pairing_id.to_string(),
             device_id: device_id.to_string(),
-            account_user_id: "u_alice".into(),
         }
     }
 

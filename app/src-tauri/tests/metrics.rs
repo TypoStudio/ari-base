@@ -59,7 +59,6 @@ fn meta() -> CommandMeta {
     CommandMeta {
         browser_key_id: BROWSER.into(),
         device_id: DEVICE.into(),
-        account_user_id: "u_alice".into(),
         local: false,
     }
 }
