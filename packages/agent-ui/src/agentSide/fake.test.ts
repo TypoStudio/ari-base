@@ -29,4 +29,18 @@ describe('createFakeAgent', () => {
     const agent = createFakeAgent({ stepMs: 0, lang: 'en' })
     await expect(agent.ask({ prompt: 'Summarise\n---\nmilk, eggs' })).resolves.toEqual({ text: 'Pretend answer: milk, eggs' })
   })
+
+  it('refuses a respond() for a request id that is not pending, and leaves the prompt pending', async () => {
+    let called = 0
+    const agent = createFakeAgent({ stepMs: 0, tools: { add_note: async () => ((called += 1), { id: 1 }) } })
+    const id = await agent.start({ prompt: '메모 남겨 줘' })
+    await settle(() => (agent.conversation(id).getSnapshot()?.permissions.length ?? 0) > 0)
+    const request = agent.conversation(id).getSnapshot()!.permissions[0]!
+    await expect(agent.respond(id, 'perm-of-another-prompt', 'allow_once')).rejects.toMatchObject({ rejectionCode: 'permission_not_found' })
+    expect(agent.conversation(id).getSnapshot()!.permissions).toHaveLength(1)
+    expect(called).toBe(0)
+    await agent.respond(id, request.id, 'allow_once')
+    await settle(() => called === 1)
+    expect(called).toBe(1)
+  })
 })

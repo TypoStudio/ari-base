@@ -39,6 +39,7 @@ interface Live {
   lastActivityAt: number
   stopped: boolean
   decide?: (optionId: string) => void
+  pendingId?: string
 }
 
 const RUNNERS: RunnerStatus[] = [
@@ -133,9 +134,11 @@ export function createFakeAgent(opts: FakeAgentOptions = {}): AgentSide {
     const l = live.get(id)!
     const choice = await new Promise<string>((resolve) => {
       l.decide = resolve
+      l.pendingId = request.id
       update(id, (v) => ({ permissions: [...v.permissions, request] }))
     })
     l.decide = undefined
+    l.pendingId = undefined
     update(id, (v) => ({ permissions: v.permissions.filter((p) => p.id !== request.id) }))
     const started = Date.now()
     let event: ToolDone
@@ -221,8 +224,11 @@ export function createFakeAgent(opts: FakeAgentOptions = {}): AgentSide {
       l.decide?.('reject_once')
       update(id, () => ({ session: { status: 'exited', turnStartedAt: null, awaitingReply: false } }))
     },
-    async respond(id, _requestId, optionId) {
-      live.get(id)?.decide?.(optionId)
+    async respond(id, requestId, optionId) {
+      const l = live.get(id)
+      // The same refusal the store-backed agent gives for a prompt that is not pending.
+      if (l?.pendingId !== requestId) throw Object.assign(new Error('permission_not_found'), { rejectionCode: 'permission_not_found' })
+      l.decide?.(optionId)
     },
     async resume(id, permissionMode) {
       known(id)
