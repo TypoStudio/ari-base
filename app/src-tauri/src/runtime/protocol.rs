@@ -190,6 +190,52 @@ fn is_false(flag: &bool) -> bool {
     !*flag
 }
 
+/// What a write or edit would do, carried on a prompt for it so a person sees the change before
+/// approving it (README §4, `permission.requested.change`). Absent for every other tool.
+///
+/// Bounded: each text at most [`MAX_CHANGE_TEXT_BYTES`], cut at a character boundary with
+/// `truncated: true`; a text over [`MAX_CHANGE_RAW_BYTES`] or one holding a NUL is not carried at
+/// all — `omitted` says which.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct PermissionChange {
+    pub tool: ChangeTool,
+    pub path: String,
+    /// `edit` only: the text being replaced.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub old_text: Option<String>,
+    /// `edit`: the replacement; `write`: the whole new file. Absent only with `omitted`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub new_text: Option<String>,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub truncated: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub omitted: Option<ChangeOmitted>,
+}
+
+/// `edit` replaces `oldText` with `newText` inside the file; `write` makes `newText` the whole file.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum ChangeTool {
+    Edit,
+    Write,
+}
+
+/// Why a change's texts are not carried.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ChangeOmitted {
+    /// A text holds a NUL: not text, so nothing of it is shown.
+    Binary,
+    /// A text is over [`MAX_CHANGE_RAW_BYTES`].
+    TooLarge,
+}
+
+/// The most of one text a [`PermissionChange`] carries, in UTF-8 bytes.
+pub const MAX_CHANGE_TEXT_BYTES: usize = 64 * 1024;
+/// A text longer than this is not carried at all (`omitted: "too_large"`).
+pub const MAX_CHANGE_RAW_BYTES: usize = 1024 * 1024;
+
 /// One entry of `conversation.snapshot.pendingPermissions[]` (RLY-3-11, D-8).
 ///
 /// The same fields `permission.requested` carries, and for the reason that defect exists: a tab
@@ -219,6 +265,9 @@ pub struct PendingPermission {
     /// the same choices.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub questions: Option<serde_json::Value>,
+    /// Same as `permission.requested`'s.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub change: Option<PermissionChange>,
 }
 
 /// One entry of `conversation.snapshot.turns[]`.
@@ -1003,6 +1052,10 @@ events! {
         /// prompt, so a browser built against the older shape reads it exactly as before.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         questions: Option<serde_json::Value>,
+        /// What a write or edit would change ([`PermissionChange`]). Absent for every other tool and
+        /// from an older app, and then the prompt is read exactly as before.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        change: Option<PermissionChange>,
     },
     PermissionDecided => "permission.decided" {
         permission_id: String,

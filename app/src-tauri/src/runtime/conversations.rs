@@ -727,6 +727,7 @@ pub fn snapshot(
                 expires_at_ms: record.expires_at_ms,
                 native: record.native,
                 questions: record.questions,
+                change: record.change,
             })
             .collect(),
         truncated_before_seq: snapshot.truncated_before_seq,

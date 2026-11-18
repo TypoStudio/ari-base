@@ -11,7 +11,8 @@
 #   2. assistant text deltas  — forwarded verbatim as `agent://session/event`
 #   3. result                 — closes the turn and returns the session to Idle
 # A prompt containing `ask-permission` inserts a `can_use_tool` control request before the
-# deltas and blocks until the client's `control_response` line arrives.
+# deltas and blocks until the client's `control_response` line arrives; `ask-edit` does the same
+# for an `Edit` call whose old and new strings are fixed canaries.
 # stdin EOF ends the loop, which is how `stop` (kill flag → SIGKILL on the group) or a closed
 # pipe shuts this down cleanly.
 
@@ -48,6 +49,15 @@ while IFS= read -r line; do
   emit "{\"type\":\"system\",\"subtype\":\"init\",\"session_id\":\"$SESSION_ID\",\"model\":\"$MODEL\",\"tools\":[],\"permissionMode\":\"default\"}"
 
   case "$line" in
+    *ask-edit*)
+      emit "{\"type\":\"control_request\",\"request_id\":\"perm-$turn\",\"request\":{\"subtype\":\"can_use_tool\",\"tool_name\":\"Edit\",\"display_name\":\"Edit\",\"input\":{\"file_path\":\"notes.md\",\"old_string\":\"EDIT-OLD-CANARY-2b9c\",\"new_string\":\"EDIT-NEW-CANARY-7d41\"}}}"
+      while IFS= read -r answer; do
+        case "$answer" in
+          *'"type":"control_response"'*) break ;;
+        esac
+      done
+      assistant "permission answered"
+      ;;
     *ask-permission*)
       emit "{\"type\":\"control_request\",\"request_id\":\"perm-$turn\",\"request\":{\"subtype\":\"can_use_tool\",\"tool_name\":\"Bash\",\"display_name\":\"Bash\",\"input\":{\"command\":\"echo hi\"}}}"
       # Blocked until answered — the agent may not act before the user decides.

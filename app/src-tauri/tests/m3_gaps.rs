@@ -1944,6 +1944,9 @@ fn files_holding(dir: &Path, canary: &str) -> Vec<PathBuf> {
 /// While it lives, only the two plaintext copies the design keeps are allowed: the claude CLI's
 /// instructions file (S-36: a file rather than argv) and the attachment's bytes (S-18's remainder:
 /// the runner opens them by path). After `conversation.remove`, nothing.
+///
+/// The prompt also makes the CLI ask to `Edit` a file: the change it would make travels on the
+/// permission request (`permission.requested.change`) and is sealed like the rest of the row.
 #[tokio::test]
 async fn a_conversation_s_words_are_sealed_while_it_lives_and_gone_when_it_is_removed() {
     use base64::engine::general_purpose::URL_SAFE_NO_PAD;
@@ -1957,7 +1960,11 @@ async fn a_conversation_s_words_are_sealed_while_it_lives_and_gone_when_it_is_re
     const INSTRUCTIONS: &str = "CANARY-INSTRUCTIONS-4d18";
     const PROMPT: &str = "CANARY-PROMPT-e3a5";
     const ATTACHMENT: &str = "CANARY-ATTACHMENT-77f0";
+    // What `tests/fixtures/fake-runner.sh` asks to change on an `ask-edit` prompt.
+    const EDIT_OLD: &str = "EDIT-OLD-CANARY-2b9c";
+    const EDIT_NEW: &str = "EDIT-NEW-CANARY-7d41";
     let harness = boot().await;
+    tokio::spawn(Arc::new(ari_base_lib::runtime::bridge::Bridge::new(harness.ctx.clone() as Arc<dyn RuntimeContext>)).run());
     let runner_id = fake_runner(&harness).await;
     no_mcp(&harness, &runner_id).await;
     let started = harness
@@ -1989,14 +1996,30 @@ async fn a_conversation_s_words_are_sealed_while_it_lives_and_gone_when_it_is_re
     assert_eq!(put["type"], "command.completed", "{put}");
     let prompted = harness
         .conversation(1, serde_json::json!(revision_of(&put).max(revision)), serde_json::json!({
-            "type": "conversation.prompt", "text": PROMPT,
+            "type": "conversation.prompt", "text": format!("{PROMPT} ask-edit"),
         }))
         .await;
     assert_eq!(prompted["type"], "command.completed", "{prompted}");
-    tokio::time::sleep(Duration::from_millis(500)).await;
+    let record = tokio::time::timeout(SETTLE, async {
+        loop {
+            let body = harness.get(&format!("/v1/conversations/{CONVERSATION}")).await;
+            if let Some(record) = body["snapshot"]["pendingPermissions"].as_array().and_then(|r| r.first().cloned()) {
+                return record;
+            }
+            tokio::time::sleep(Duration::from_millis(150)).await;
+        }
+    })
+    .await
+    .expect("the CLI's edit request reached the conversation");
+    assert_eq!(
+        record["change"],
+        serde_json::json!({ "tool": "edit", "path": "notes.md", "oldText": EDIT_OLD, "newText": EDIT_NEW }),
+        "{record}"
+    );
+    tokio::time::sleep(Duration::from_millis(300)).await;
 
     let data = harness.ctx.dir().to_path_buf();
-    for canary in [TITLE, CONTEXT, PROMPT] {
+    for canary in [TITLE, CONTEXT, PROMPT, EDIT_OLD, EDIT_NEW] {
         assert_eq!(files_holding(&data, canary), Vec::<PathBuf>::new(), "{canary} in clear");
     }
     for path in files_holding(&data, INSTRUCTIONS) {
@@ -2009,7 +2032,7 @@ async fn a_conversation_s_words_are_sealed_while_it_lives_and_gone_when_it_is_re
         .await;
     assert_eq!(result_of(&removed)["removed"], true, "{removed}");
     tokio::time::sleep(Duration::from_millis(500)).await;
-    for canary in [TITLE, CONTEXT, INSTRUCTIONS, PROMPT, ATTACHMENT] {
+    for canary in [TITLE, CONTEXT, INSTRUCTIONS, PROMPT, ATTACHMENT, EDIT_OLD, EDIT_NEW] {
         assert_eq!(files_holding(&data, canary), Vec::<PathBuf>::new(), "{canary} outlived the conversation");
     }
 }

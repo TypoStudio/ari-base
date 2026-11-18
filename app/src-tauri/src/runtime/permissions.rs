@@ -34,7 +34,10 @@ use sha2::{Digest, Sha256};
 use super::context::{RuntimeContext, RuntimeError};
 use super::origins::TrustKind;
 use super::outbox::EventLog;
-use super::protocol::{reject, Decision, InnerEvent, PermissionDecided, PermissionOption, PermissionRequested};
+use super::protocol::{
+    reject, ChangeOmitted, ChangeTool, Decision, InnerEvent, PermissionChange, PermissionDecided, PermissionOption,
+    PermissionRequested, MAX_CHANGE_RAW_BYTES, MAX_CHANGE_TEXT_BYTES,
+};
 
 /// The table name, as used for the blob AAD. Must match the schema.
 const PERMISSIONS_TABLE: &str = "permissions";
@@ -502,6 +505,8 @@ pub struct PendingRecord {
     pub native: bool,
     /// `AskUserQuestion`'s choices, when the prompt is one.
     pub questions: Option<serde_json::Value>,
+    /// What a write or edit would change, when the prompt is for one.
+    pub change: Option<PermissionChange>,
 }
 
 /// A claimed decision, on its way to the CLI.
@@ -553,6 +558,7 @@ impl PermissionTable {
             .get("questions")
             .filter(|q| q.is_array())
             .cloned();
+        let change = change_of(&raised.tool_name, raised.request.get("input"));
 
         {
             let storage = self.ctx.storage()?;
@@ -564,12 +570,20 @@ impl PermissionTable {
             // a file path — and is sealed like the rest of the conversation.
             let summary_blob =
                 storage.encrypt_blob(PERMISSIONS_TABLE, "summary_blob", &key, raised.summary.as_bytes())?;
-            let questions_blob = match &questions {
-                Some(q) => Some(storage.encrypt_blob(
+            // The prompt's own content beside its summary, sealed in the same column (no schema
+            // change): `questions` alone stays the bare array it always was; with a `change` the
+            // blob is `{ questions?, change }`. See [`prompt_content`].
+            let content = match (&questions, &change) {
+                (Some(q), None) => Some(q.clone()),
+                (q, Some(c)) => Some(serde_json::json!({ "questions": q, "change": c })),
+                (None, None) => None,
+            };
+            let questions_blob = match &content {
+                Some(content) => Some(storage.encrypt_blob(
                     PERMISSIONS_TABLE,
                     "questions_blob",
                     &key,
-                    &serde_json::to_vec(q).unwrap_or_else(|_| b"null".to_vec()),
+                    &serde_json::to_vec(content).unwrap_or_else(|_| b"null".to_vec()),
                 )?),
                 None => None,
             };
@@ -613,6 +627,7 @@ impl PermissionTable {
             expires_at_ms,
             native: raised.gate == Gate::NativeOnly,
             questions,
+            change,
         }))
     }
 
@@ -689,6 +704,7 @@ impl PermissionTable {
                         // `1` only: an `Elevated` prompt (`2`) has an approve button.
                         native: row.get::<_, i64>(6)? == Gate::NativeOnly as i64,
                         questions: None,
+                        change: None,
                     }, row.get::<_, Option<Vec<u8>>>(4)?, row.get::<_, Option<Vec<u8>>>(7)?))
                 },
             )
@@ -707,8 +723,9 @@ impl PermissionTable {
                 record.summary = open("summary_blob", summary)
                     .and_then(|bytes| String::from_utf8(bytes).ok())
                     .unwrap_or_default();
-                record.questions =
-                    open("questions_blob", questions).and_then(|bytes| serde_json::from_slice(&bytes).ok());
+                let content = open("questions_blob", questions)
+                    .and_then(|bytes| serde_json::from_slice::<serde_json::Value>(&bytes).ok());
+                (record.questions, record.change) = prompt_content(content);
                 record
             })
             .collect())
@@ -1120,6 +1137,69 @@ pub fn hash_request(request: &serde_json::Value) -> String {
     URL_SAFE_NO_PAD.encode(Sha256::digest(bytes))
 }
 
+/// The `questions_blob` column read back: a bare array is `questions` (every row before `change`),
+/// an object is `{ questions?, change? }`. A part that does not parse is left out, so the prompt is
+/// drawn as before rather than failing the snapshot.
+fn prompt_content(content: Option<serde_json::Value>) -> (Option<serde_json::Value>, Option<PermissionChange>) {
+    match content {
+        Some(questions @ serde_json::Value::Array(_)) => (Some(questions), None),
+        Some(serde_json::Value::Object(mut parts)) => (
+            parts.remove("questions").filter(|q| q.is_array()),
+            parts.remove("change").and_then(|c| serde_json::from_value(c).ok()),
+        ),
+        _ => (None, None),
+    }
+}
+
+/// What a Claude Code `Write` or `Edit` call would change, from the tool's input
+/// (`file_path` + `content`, or `file_path` + `old_string` + `new_string`). `None` for every other
+/// tool, for an edit with `replace_all` (one occurrence would understate it), and for input of
+/// another shape. Bounded as [`PermissionChange`] says.
+pub fn change_of(tool_name: &str, input: Option<&serde_json::Value>) -> Option<PermissionChange> {
+    let input = input?;
+    let text = |key: &str| input.get(key).and_then(|v| v.as_str());
+    let path = text("file_path").filter(|p| !p.is_empty())?.to_string();
+    let (tool, old, new) = match tool_name {
+        "Write" => (ChangeTool::Write, None, text("content")?),
+        "Edit" if input.get("replace_all").and_then(|v| v.as_bool()) != Some(true) => {
+            (ChangeTool::Edit, Some(text("old_string")?), text("new_string")?)
+        }
+        _ => return None,
+    };
+    let texts = || old.into_iter().chain(Some(new));
+    let omitted = if texts().any(|t| t.len() > MAX_CHANGE_RAW_BYTES) {
+        Some(ChangeOmitted::TooLarge)
+    } else if texts().any(|t| t.contains('\0')) {
+        Some(ChangeOmitted::Binary)
+    } else {
+        None
+    };
+    if omitted.is_some() {
+        return Some(PermissionChange { tool, path, old_text: None, new_text: None, truncated: false, omitted });
+    }
+    let mut truncated = false;
+    let mut bound = |t: &str| {
+        let (kept, cut) = cut_at_char_boundary(t, MAX_CHANGE_TEXT_BYTES);
+        truncated |= cut;
+        kept.to_string()
+    };
+    let old_text = old.map(&mut bound);
+    let new_text = Some(bound(new));
+    Some(PermissionChange { tool, path, old_text, new_text, truncated, omitted: None })
+}
+
+/// The longest prefix of `text` that is at most `max` bytes and ends on a character boundary.
+fn cut_at_char_boundary(text: &str, max: usize) -> (&str, bool) {
+    if text.len() <= max {
+        return (text, false);
+    }
+    let mut end = max;
+    while !text.is_char_boundary(end) {
+        end -= 1;
+    }
+    (&text[..end], true)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1174,6 +1254,79 @@ mod tests {
             request: serde_json::json!({ "toolName": "Bash", "input": { "command": "git status" } }),
             gate: Gate::Page,
         }
+    }
+
+    fn asked(tool: &str, input: serde_json::Value) -> RaisedPermission {
+        RaisedPermission {
+            tool_name: tool.into(),
+            summary: "notes.md".into(),
+            request: serde_json::json!({ "toolName": tool, "input": input }),
+            ..raised()
+        }
+    }
+
+    /// A write or edit prompt carries what it would change, on the event and in the snapshot's
+    /// record (sealed in the row with the rest of the prompt); every other prompt carries nothing.
+    #[test]
+    fn an_edit_or_write_prompt_carries_its_change_on_the_event_and_in_the_snapshot() {
+        let (_ctx, table) = table();
+        let edit = asked("Edit", serde_json::json!({ "file_path": "/w/notes.md", "old_string": "a", "new_string": "b" }));
+        let InnerEvent::PermissionRequested(event) = table.raise(A, CONV, edit).expect("raise") else { panic!() };
+        let change = event.change.clone().expect("a change");
+        assert_eq!(
+            serde_json::to_value(&change).unwrap(),
+            serde_json::json!({ "tool": "edit", "path": "/w/notes.md", "oldText": "a", "newText": "b" })
+        );
+        let write = asked("Write", serde_json::json!({ "file_path": "/w/new.md", "content": "whole file" }));
+        let InnerEvent::PermissionRequested(written) = table.raise(A, CONV, write).expect("raise") else { panic!() };
+        assert_eq!(
+            serde_json::to_value(written.change.as_ref().unwrap()).unwrap(),
+            serde_json::json!({ "tool": "write", "path": "/w/new.md", "newText": "whole file" }),
+            "a write carries the new file only"
+        );
+        let InnerEvent::PermissionRequested(bash) = table.raise(A, CONV, raised()).expect("raise") else { panic!() };
+        assert!(bash.change.is_none());
+
+        let records = table.pending_records(A, CONV).expect("records");
+        assert_eq!(records[0].change, Some(change));
+        assert_eq!(records[1].change, written.change);
+        assert!(records[2].change.is_none() && records[2].questions.is_none());
+    }
+
+    /// The bounds: a char-boundary cut at 64 KiB marked `truncated`; over 1 MiB or a NUL carries no
+    /// text; `replace_all`, other tools and other shapes carry nothing.
+    #[test]
+    fn a_change_is_bounded_marked_and_left_out_where_it_would_mislead() {
+        let edit = |old: &str, new: &str| serde_json::json!({ "file_path": "/w/f", "old_string": old, "new_string": new });
+        // 3-byte characters, so 64 KiB does not fall on a boundary.
+        let long = "가".repeat(MAX_CHANGE_TEXT_BYTES / 3 + 10);
+        let c = change_of("Edit", Some(&edit("x", &long))).unwrap();
+        let kept = c.new_text.as_deref().unwrap();
+        assert!(c.truncated && kept.len() <= MAX_CHANGE_TEXT_BYTES && long.starts_with(kept), "{}", kept.len());
+        assert_eq!(kept.len(), MAX_CHANGE_TEXT_BYTES / 3 * 3);
+        assert_eq!(c.old_text.as_deref(), Some("x"));
+
+        let huge = "a".repeat(MAX_CHANGE_RAW_BYTES + 1);
+        let c = change_of("Write", Some(&serde_json::json!({ "file_path": "/w/f", "content": huge }))).unwrap();
+        assert_eq!((c.omitted, c.old_text, c.new_text, c.truncated), (Some(ChangeOmitted::TooLarge), None, None, false));
+        let c = change_of("Edit", Some(&edit("ok", "bin\0ary"))).unwrap();
+        assert_eq!((c.omitted, c.old_text, c.new_text), (Some(ChangeOmitted::Binary), None, None));
+
+        assert!(change_of("Edit", Some(&serde_json::json!({ "file_path": "/w/f", "old_string": "a", "new_string": "b", "replace_all": true }))).is_none());
+        for tool in ["MultiEdit", "NotebookEdit", "Bash", "mcp__x__add_note"] {
+            assert!(change_of(tool, Some(&edit("a", "b"))).is_none(), "{tool}");
+        }
+        assert!(change_of("Write", Some(&serde_json::json!({ "file_path": "", "content": "x" }))).is_none());
+        assert!(change_of("Edit", Some(&serde_json::json!({ "file_path": "/w/f", "new_string": "b" }))).is_none());
+        assert!(change_of("Write", None).is_none());
+    }
+
+    /// A row written before `change` (a bare `questions` array) reads back as it did.
+    #[test]
+    fn a_stored_question_array_still_reads_as_questions() {
+        let q = serde_json::json!([{ "question": "?" }]);
+        assert_eq!(prompt_content(Some(q.clone())), (Some(q), None));
+        assert_eq!(prompt_content(Some(serde_json::json!({ "change": { "tool": "nope" } }))), (None, None));
     }
 
     /// An `AskUserQuestion` prompt carries its choices on the event and again in the snapshot's

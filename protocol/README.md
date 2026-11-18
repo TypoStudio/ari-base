@@ -429,7 +429,7 @@ model? }` 이다 — `chat` 은 대화 선택기가 먼저 고르는 러너, `wo
 | `turn.started` | `turnId`, `commandId`, `role`, `revision` | 어느 명령이 이 턴을 만들었는지 |
 | `turn.ended` | `turnId`, `commandId`, `outcome`, `revision` · 선택 `usage` | `outcome`: `completed`\|`interrupted`\|`failed`\|`unknown`. `usage` 의 키는 모두 선택이다 — `contextTokens`·`contextWindow`(상주 세션의 맥락 크기), `inputTokens`·`outputTokens`·`cacheReadTokens`·`cacheWriteTokens`(이 턴의 토큰, 도구 루프는 단계의 합), `costUsd`(러너가 알려 준 비용). 다른 키는 없다 |
 | `turn.unverified` | `turnId`, `reason` · 선택 `nativeSessionFound` | 앱이 CLI 시작과 완료 기록 사이에 죽어 **중단·확인 불가**인 턴. `reason` 은 현재 `app_restart` 뿐. 프롬프트 자동 재실행은 하지 않는다. `nativeSessionFound: true` 면 페이지는 **수동** 이어하기를 제안할 수 있다 |
-| `permission.requested` | `permissionId`, `turnId`, `requestHash`, `toolName`, `summary`, `options[]`, `expiresAtMs` · 선택 `native`, `questions` | CLI 원본 요청 ID 는 앱 내부에만 둔다. `questions` 는 질문·보기 배열이고 페이지는 `permission.respond.answers`(질문 → 고른 보기)로 답한다. `native: true` 는 **이 컴퓨터에서만 답할 수 있는 요청**이다 — 페이지는 승인 버튼을 그리지 않고, 앱은 `permission.respond` 를 `native_confirm_required` 로 거부한다. 거짓일 때는 필드를 싣지 않는다 |
+| `permission.requested` | `permissionId`, `turnId`, `requestHash`, `toolName`, `summary`, `options[]`, `expiresAtMs` · 선택 `native`, `questions`, `change` | CLI 원본 요청 ID 는 앱 내부에만 둔다. `change` 는 쓰기·편집 도구가 바꿀 내용이다(아래). `questions` 는 질문·보기 배열이고 페이지는 `permission.respond.answers`(질문 → 고른 보기)로 답한다. `native: true` 는 **이 컴퓨터에서만 답할 수 있는 요청**이다 — 페이지는 승인 버튼을 그리지 않고, 앱은 `permission.respond` 를 `native_confirm_required` 로 거부한다. 거짓일 때는 필드를 싣지 않는다 |
 | `permission.decided` | `permissionId`, `turnId`, `decision`, `optionId`, `decidedBy`, `commandId` | 다른 탭에 결정 상태 전파 |
 | `command.accepted` | `commandId`, `clientRequestId`, `revision`, `duplicate` | **수락이지 실행 완료가 아니다** |
 | `command.rejected` | `commandId`, `clientRequestId`, `code`, `message`, `currentRevision`, `retryable` | |
@@ -446,8 +446,17 @@ v1 에서 지운 이벤트(`job.progress`, `attachment.shared`, `quick.proposal`
 
 - 이벤트 `seq` 는 `(origin, conversationId, generation)` 마다 **공백 없이** 증가한다. 런타임이 발급하고 저장한 뒤
   전송한다.
+- `permission.requested.change` — 사람이 승인하기 전에 무엇이 쓰이는지 보도록 쓰기·편집 요청에 싣는다:
+  `{ tool: "edit" | "write", path, oldText?, newText?, truncated?: true, omitted?: "binary" | "too_large" }`.
+  `edit` 는 파일 안의 `oldText` 를 `newText` 로 바꾸고, `write` 는 `newText` 가 파일 전체가 된다(`oldText` 없음).
+  글마다 UTF-8 **64 KiB** 까지 문자 경계에서 자르고 `truncated: true` 를 단다 — 말없이 자르지 않는다. 글 하나라도
+  **1 MiB** 를 넘으면 `omitted: "too_large"`, NUL 이 들어 있으면 `omitted: "binary"` 이고 두 경우 글은 싣지 않는다.
+  지금은 claude 의 `Write`·`Edit` 만 만든다 — `replace_all` 편집, `MultiEdit`·`NotebookEdit`, 다른 도구, 내용이
+  요청에 없는 러너(codex 의 파일 변경 승인)에는 없다. 없으면 이전처럼 `toolName` 과 `summary` 로 그린다.
+  앱은 이것을 권한 행과 함께 봉인해 두고 스냅샷의 `pendingPermissions[]` 에도 같은 값을 싣는다. 이 컴퓨터의
+  확인 창은 이것을 보이지 않는다.
 - `pendingPermissions[]` 는 `pendingPermissionIds[]` 와 **같은 목록을 레코드로** 담는다 — `permission.requested` 와
-  같은 필드(선택 `native`·`questions` 포함). 권한이 올라간 뒤에 연 탭도 대기 중 권한을 그릴 수 있어야 한다.
+  같은 필드(선택 `native`·`questions`·`change` 포함). 권한이 올라간 뒤에 연 탭도 대기 중 권한을 그릴 수 있어야 한다.
 - 초기 로딩은 **스냅샷과 커서를 함께** 읽는다. `conversation.snapshot` 의 `seq` 가 곧 커서이고, 구독은
   `GET /…/events?after=<seq>` 로 그 다음부터 받는다.
 - 받은 `seq` 에 공백이 생기면 유실이다. 재구독이 아니라 **스냅샷부터 다시 읽는다.**
