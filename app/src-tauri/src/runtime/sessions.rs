@@ -328,7 +328,15 @@ pub struct AgentSession {
     pub issue_code: String,
     pub runner_id: String,
     pub model: String,
-    #[serde(default)]
+    /// The `wks_` workspace the session works in; `None` is the app's default folder. What is
+    /// persisted — the directory itself is not (S-29).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub workspace_id: Option<String>,
+    /// The directory the child was started in, derived by [`launch`] through `sandbox::cwd_for` at
+    /// every spawn (and again on restore, for the readers that look at a stopped session). Never
+    /// written to `index.json`: a stored path would be trusted by the next spawn after it had stopped
+    /// being checked (S-29).
+    #[serde(skip)]
     pub cwd: Option<String>,
     pub status: SessionStatus,
     pub created_at: i64,
@@ -712,6 +720,12 @@ pub async fn restore(
         }
         meta.pid = None;
         meta.status = SessionStatus::Exited;
+        // Derived, never read back from the file (S-29). A workspace that is gone or no longer
+        // allowed leaves it unset; the next spawn derives it again and refuses then.
+        meta.cwd = super::sandbox::cwd_for(ctx, deployment_id, meta.workspace_id.as_deref())
+            .await
+            .ok()
+            .map(|p| p.display().to_string());
         let last = meta.last_activity_at.max(meta.created_at);
         g.insert(key, Entry::new(meta, Arc::new(AtomicI64::new(last))));
         n += 1;
@@ -760,7 +774,9 @@ pub struct StartInput {
     pub title: Option<String>,
     pub runner_id: String,
     pub model: String,
-    pub cwd: Option<String>,
+    /// The `wks_` workspace to work in; `None` is the app's default folder. The directory is derived
+    /// from it at launch, not handed over (S-29).
+    pub workspace_id: Option<String>,
     /// Native session id from a previous run — reattaches the CLI's own history.
     pub resume_session_id: Option<String>,
     /// Passed through to `--permission-mode`. None (or empty) is `default`, never the CLI's own.
@@ -794,10 +810,8 @@ pub struct StartInput {
 /// Resolves a runner id to a CLI runner that speaks the streaming protocol.
 async fn resolve_cli(
     ctx: &dyn super::RuntimeContext,
-    deployment_id: &str,
     runner_id: &str,
-    cwd: Option<&str>,
-) -> Result<(CliRunner, Protocol, Option<String>), String> {
+) -> Result<(CliRunner, Protocol), String> {
     let all = super::runners::load(ctx).await?;
     let runner = all
         .into_iter()
@@ -808,16 +822,7 @@ async fn resolve_cli(
     let Runner::Cli(cli) = runner else {
         return Err("대화형 세션은 CLI 러너만 지원합니다".to_string());
     };
-    // No error when the caller has no directory to give. A runner that needs one gets the default
-    // (see `default_cwd`), because refusing to start is a worse answer than starting somewhere
-    // harmless — the palette conversation has no project to borrow a path from and does not need
-    // one, and the message it used to fail with named a setting the user had never seen.
-    let cwd = match cwd {
-        Some(c) => Some(c.to_string()),
-        None if cli.cwd_required => Some(default_cwd(ctx, deployment_id)?),
-        None => None,
-    };
-    Ok((cli, protocol, cwd))
+    Ok((cli, protocol))
 }
 
 /// The directory a session falls back to. The configured one if the user set it, otherwise a
@@ -845,13 +850,7 @@ pub async fn start(
     store: &SessionStore,
     input: StartInput,
 ) -> Result<AgentSession, String> {
-    let (cli, protocol, cwd) = resolve_cli(
-        ctx.as_ref(),
-        &input.deployment_id,
-        &input.runner_id,
-        input.cwd.as_deref(),
-    )
-    .await?;
+    let (cli, protocol) = resolve_cli(ctx.as_ref(), &input.runner_id).await?;
     let now = now_ms();
     let meta = AgentSession {
         protocol,
@@ -861,7 +860,8 @@ pub async fn start(
         issue_code: input.issue_code,
         runner_id: cli.id.clone(),
         model: input.model,
-        cwd,
+        workspace_id: input.workspace_id,
+        cwd: None,
         status: SessionStatus::Starting,
         created_at: now,
         last_activity_at: now,
@@ -918,7 +918,7 @@ pub async fn resume(
         (entry.meta.clone(), previous)
     };
     let launched =
-        relaunch(ctx, store, deployment_id, meta, permission_mode, allow_skip_permissions).await;
+        relaunch(ctx, store, meta, permission_mode, allow_skip_permissions).await;
     if launched.is_err() {
         // Give the claim back, so the session can be resumed again once the cause is fixed.
         store.update(&key, |s| s.status = previous).await;
@@ -929,20 +929,12 @@ pub async fn resume(
 async fn relaunch(
     ctx: &SharedRuntime,
     store: &SessionStore,
-    deployment_id: &str,
     mut meta: AgentSession,
     permission_mode: Option<String>,
     allow_skip_permissions: bool,
 ) -> Result<AgentSession, String> {
     // The runner may have been re-typed since; the session follows whatever it speaks now.
-    let (cli, protocol, cwd) = resolve_cli(
-        ctx.as_ref(),
-        deployment_id,
-        &meta.runner_id,
-        meta.cwd.as_deref(),
-    )
-    .await?;
-    meta.cwd = cwd;
+    let (cli, protocol) = resolve_cli(ctx.as_ref(), &meta.runner_id).await?;
     meta.protocol = protocol;
     if permission_mode.is_some() {
         meta.permission_mode = permission_mode;
@@ -964,14 +956,15 @@ async fn launch(
     cli: &CliRunner,
     mut meta: AgentSession,
 ) -> Result<AgentSession, String> {
-    // Checked before spawning: a session outlives the project mapping that created it, so
-    // by the time it is resumed the directory may have been moved or deleted. Without this
-    // the failure surfaces as a raw "No such file or directory" from the spawn call.
-    if let Some(c) = meta.cwd.as_deref() {
-        if !std::path::Path::new(c).is_dir() {
-            return Err(format!("작업 폴더를 찾을 수 없습니다: {c}"));
-        }
-    }
+    // S-29: the directory is derived here, at every spawn — start, resume, relaunch, the
+    // replacement session — from the workspace the session names, canonicalised and checked
+    // against this origin's allowed set now. A workspace removed, moved, or swapped for a symlink
+    // since the session was made is refused before anything is spawned. The same canonical path is
+    // what codex and ACP are told.
+    let cwd = super::sandbox::cwd_for(ctx.as_ref(), &meta.deployment_id, meta.workspace_id.as_deref())
+        .await
+        .map_err(|e| e.message())?;
+    meta.cwd = Some(cwd.display().to_string());
 
     let key = SessionKey::of(&meta);
     let dir = config::session_dir(ctx.as_ref(), &key.deployment_id, &key.session_id)?;
@@ -3172,6 +3165,7 @@ mod tests {
             issue_code: "X-1".into(),
             runner_id: "r".into(),
             model: "m".into(),
+            workspace_id: None,
             cwd: Some("/tmp".into()),
             status: SessionStatus::Idle,
             created_at: 1,

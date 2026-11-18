@@ -368,10 +368,10 @@ fn sqlite(context: &'static str) -> impl Fn(rusqlite::Error) -> OriginError {
     }
 }
 
-/// `<data>/deployments/<encoded id>/`, derived from a file the runtime trait does name. The trait
+/// `<data>/origins/<encoded origin>/`, derived from a file the runtime trait does name. The trait
 /// hands out files rather than directories on purpose (see `runtime::config`).
 fn deployment_dir_of(ctx: &dyn RuntimeContext, deployment_id: &str) -> std::path::PathBuf {
-    ctx.origin_file(deployment_id, OriginFile::Projects)
+    ctx.origin_file(deployment_id, OriginFile::McpToken)
         .parent()
         .map(std::path::Path::to_path_buf)
         .unwrap_or_else(|| std::path::PathBuf::from("."))
@@ -488,10 +488,10 @@ mod tests {
 
         // Again: one row, the label kept, the kind set.
         ctx.register_deployment("https://a.test");
-        assert_eq!(kind_of("https://a.test"), "server", "a row from before has the default");
-        let again = ensure_origin(&ctx, "https://a.test", TrustKind::Standalone, "other").unwrap();
+        assert_eq!(kind_of("https://a.test"), "standalone", "a row made before, with its own kind");
+        let again = ensure_origin(&ctx, "https://a.test", TrustKind::Server, "other").unwrap();
         assert_eq!(again.label, "https://a.test");
-        assert_eq!(kind_of("https://a.test"), "standalone");
+        assert_eq!(kind_of("https://a.test"), "server");
         ensure_origin(&ctx, BUNDLED_ORIGIN, TrustKind::Bundled, "renamed").unwrap();
         assert_eq!(get(&ctx, BUNDLED_ORIGIN).unwrap().label, "Ari");
         assert_eq!(list(&ctx).unwrap().len(), 3);

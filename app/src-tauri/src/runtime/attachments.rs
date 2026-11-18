@@ -706,7 +706,7 @@ fn is_text(mime: &str) -> bool {
 ///
 ///  - the **dialog** is the only input, so a page cannot name a file (design §8);
 ///  - `picked::remember_file` + the **sandbox** together mean the user's choice still has to land
-///    inside a registered project root — design §3's "허용된 프로젝트 안에서 별도로 선택". A user
+///    inside one of the asking origin's own folders — design §3's "허용된 프로젝트 안에서 별도로 선택". A user
 ///    talked into picking `~/.ssh/id_rsa` in a persuasive dialog is refused anyway;
 ///  - the **copy** is what keeps the attachment id from being a live handle on a file the agent
 ///    may rewrite between the pick and the prompt.
@@ -715,7 +715,13 @@ pub async fn pick(
     deployment_id: &str,
     conversation_id: &str,
 ) -> Result<Vec<Attachment>, AttachmentError> {
-    let chosen = ctx.ui().pick_files("대화에 첨부할 파일 선택");
+    let chosen = {
+        // One dialog at a time (S-14); a second request while one is up is not stacked over it.
+        let Some(_slot) = picked::open_dialog(ctx) else {
+            return Err(AttachmentError::NeedsTargetComputer);
+        };
+        ctx.ui().pick_files("대화에 첨부할 파일 선택")
+    };
     // Empty covers "the user cancelled" and "no dialog could be put up", reported the same way on
     // purpose: a remote caller must not be able to tell a refusal from an absent user.
     if chosen.is_empty() {
@@ -727,13 +733,13 @@ pub async fn pick(
     for path in chosen {
         let raw = path.to_string_lossy().into_owned();
         // Same standing as a drop this app staged itself: the user physically selected it.
-        picked::remember_file(&raw);
-        if !picked::was_picked_file(&raw) {
+        picked::remember_file(deployment_id, &raw);
+        if !picked::was_picked_file(deployment_id, &raw) {
             refused += 1;
             continue;
         }
-        // The one allow-list in this app for "a path this machine may touch". A file under a
-        // registered project source passes; anything else is refused and **not copied**.
+        // The one allow-list in this app for "a path this machine may touch": the asking origin's
+        // own folders (S-28). A file under one passes; anything else is refused and **not copied**.
         let Ok(resolved) = sandbox::ensure_allowed_cwd(ctx, deployment_id, &raw).await else {
             refused += 1;
             continue;

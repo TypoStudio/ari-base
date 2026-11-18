@@ -139,16 +139,20 @@ impl InMemoryRuntimeContext {
         .expect("write settings");
     }
 
-    /// Inserts the `origins` row (trust kind `server`) that every origin-scoped table hangs off. Events carry a
-    /// foreign key to it, so a test that emits has to register the server first — exactly as the
-    /// app does when a server is added.
+    /// Inserts the `origins` row every origin-scoped table hangs off. Events carry a foreign key to
+    /// it, so a test that emits has to register the origin first, as the app does when a window
+    /// attaches.
+    ///
+    /// Trust kind `standalone`: what the app attaches today (T1/T2) are its own screens — no
+    /// `server` origin exists before T3 — and the default folder is theirs (Q2). A test about a
+    /// `server` origin makes its row with `origins::ensure_origin`.
     pub fn register_deployment(&self, deployment_id: &str) {
         let storage = self.storage().expect("storage");
         storage
             .conn()
             .execute(
                 "INSERT INTO origins (origin, label, trust_kind, added_at)
-                 VALUES (?1, ?1, 'server', '2026-09-11T00:00:00.000Z')",
+                 VALUES (?1, ?1, 'standalone', '2026-09-11T00:00:00.000Z')",
                 rusqlite::params![deployment_id],
             )
             .expect("register deployment");
@@ -210,6 +214,8 @@ pub struct ScriptedNativeUi {
     folders: Mutex<VecDeque<Option<PathBuf>>>,
     files: Mutex<VecDeque<Vec<PathBuf>>>,
     requests: Mutex<Vec<NativeConfirm>>,
+    /// The title of every folder or file dialog put up, in order.
+    picker_titles: Mutex<Vec<String>>,
     /// While true, a confirmation waits after it is recorded — a question left up on screen.
     held: Mutex<bool>,
     released: Condvar,
@@ -246,6 +252,11 @@ impl ScriptedNativeUi {
     pub fn requests(&self) -> Vec<NativeConfirm> {
         self.requests.lock().expect("script lock").clone()
     }
+
+    /// The title of every folder or file dialog that was put up, in order.
+    pub fn picker_titles(&self) -> Vec<String> {
+        self.picker_titles.lock().expect("script lock").clone()
+    }
 }
 
 impl NativeUi for ScriptedNativeUi {
@@ -263,7 +274,8 @@ impl NativeUi for ScriptedNativeUi {
             .unwrap_or(NativeDecision::Unavailable)
     }
 
-    fn pick_folder(&self, _title: &str) -> Option<PathBuf> {
+    fn pick_folder(&self, title: &str) -> Option<PathBuf> {
+        self.picker_titles.lock().expect("script lock").push(title.to_string());
         self.folders
             .lock()
             .expect("script lock")
@@ -271,7 +283,8 @@ impl NativeUi for ScriptedNativeUi {
             .flatten()
     }
 
-    fn pick_files(&self, _title: &str) -> Vec<PathBuf> {
+    fn pick_files(&self, title: &str) -> Vec<PathBuf> {
+        self.picker_titles.lock().expect("script lock").push(title.to_string());
         self.files
             .lock()
             .expect("script lock")

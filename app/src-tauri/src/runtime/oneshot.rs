@@ -80,8 +80,11 @@ pub struct ModelTurn {
     pub model: String,
     pub mode: String,
     pub prompt: String,
-    /// The directory the runner works in, already resolved on this side. `None` is the app's
-    /// default.
+    /// The `wks_` workspace the conversation was started in; `None` is the app's default folder.
+    /// A runner that spawns derives its directory from this at the spawn (S-29).
+    pub workspace_id: Option<String>,
+    /// The directory [`Oneshot`] derived for this turn just before the call, for a runner that does
+    /// not spawn (an HTTP endpoint, a test double) and for the record.
     pub cwd: Option<String>,
     /// The conversation's thinking effort, from its start record. `None` is the runner's own
     /// default.
@@ -324,16 +327,14 @@ impl Oneshot {
         let start =
             super::conversations::load_start(self.ctx.as_ref(), deployment_id, conversation_id)
                 .unwrap_or_default();
-        let cwd = match self.working_dir(deployment_id, &start.workspace_id).await {
-            Ok(cwd) => cwd,
-            Err((code, message)) => {
-                self.fail(
-                    deployment_id,
-                    conversation_id,
-                    &input.command_id,
-                    code,
-                    &message,
-                );
+        let workspace_id = start.workspace();
+        // Derived now (S-29): a workspace that is unknown, rootless, foreign or no longer allowed —
+        // or no workspace, for an origin the default folder is not for — fails the turn before the
+        // model is asked anything.
+        let cwd = match super::sandbox::cwd_for(self.ctx.as_ref(), deployment_id, workspace_id.as_deref()).await {
+            Ok(cwd) => cwd.display().to_string(),
+            Err(e) => {
+                self.fail(deployment_id, conversation_id, &input.command_id, e.code(), &e.message());
                 return "failed";
             }
         };
@@ -351,7 +352,8 @@ impl Oneshot {
                     model: start.model.clone(),
                     mode: start.mode.clone(),
                     prompt: input.text.clone(),
-                    cwd,
+                    workspace_id,
+                    cwd: Some(cwd),
                     effort: start.effort.clone(),
                 }),
             )
@@ -444,22 +446,6 @@ impl Oneshot {
             .flatten()
             .map(|row| row.revision)
             .unwrap_or(0)
-    }
-
-    /// The directory a conversation's `workspaceId` names. Empty is the app's default folder; any
-    /// other value is a registered workspace, checked by `sandbox::root_for`.
-    async fn working_dir(
-        &self,
-        deployment_id: &str,
-        workspace_id: &str,
-    ) -> Result<Option<String>, (&'static str, String)> {
-        if workspace_id.trim().is_empty() {
-            return Ok(None);
-        }
-        super::sandbox::root_for(self.ctx.as_ref(), deployment_id, workspace_id)
-            .await
-            .map(|p| Some(p.display().to_string()))
-            .map_err(|e| (e.code(), e.message()))
     }
 }
 
@@ -573,9 +559,9 @@ impl RuntimeModelRunner {
                 title: Some(first_line(&turn.prompt)),
                 runner_id: turn.runner_id.clone(),
                 model: turn.model.clone(),
-                // No absolute path crosses the protocol (design §5): this is the workspace or picked
-                // folder resolved on this side, or `None` for the configured default (IST-6).
-                cwd: turn.cwd.clone(),
+                // No absolute path crosses the protocol (design §5): `launch` derives the folder
+                // from the workspace at this spawn (S-29).
+                workspace_id: turn.workspace_id.clone(),
                 resume_session_id: resume,
                 permission_mode: (!turn.mode.is_empty()).then(|| turn.mode.clone()),
                 effort: turn.effort.clone(),
@@ -713,10 +699,12 @@ impl RuntimeModelRunner {
                 .cloned()
                 .unwrap_or_default()
         };
-        let cwd = match &turn.cwd {
-            Some(cwd) => cwd.clone(),
-            None => super::sessions::default_cwd(self.ctx.as_ref(), &turn.deployment_id)?,
-        };
+        // Derived at this spawn (S-29), not taken from the turn.
+        let cwd = super::sandbox::cwd_for(self.ctx.as_ref(), &turn.deployment_id, turn.workspace_id.as_deref())
+            .await
+            .map_err(|e| e.message())?
+            .display()
+            .to_string();
         // The child's stdout and stderr go to files (`transports::cli`), in a directory of this
         // turn's own under the app's data, named by a fresh UUID — never by the page's conversation
         // id, which as a path component pointed these files anywhere (security review S-02) — and
@@ -949,6 +937,9 @@ mod tests {
         const SERVER: &str = "https://issue.example-a.test";
 
         let mem = crate::runtime::test_ctx::InMemoryRuntimeContext::new();
+        // The default folder is for the app's own screens (Q2); this conversation is one.
+        crate::runtime::origins::ensure_origin(&mem, SERVER, crate::runtime::origins::TrustKind::Standalone, "test")
+            .expect("origin");
         for _ in 0..2 {
             mem.ui_script()
                 .push_decision(crate::runtime::NativeDecision::Approved);
@@ -971,7 +962,9 @@ mod tests {
         let mut settings = super::super::sessions::load_settings(ctx.as_ref())
             .await
             .unwrap();
-        settings.default_cwd = Some(dir.display().to_string());
+        // A folder of its own: the context's data directory is never a working folder (S-14).
+        let work = tempfile::tempdir().unwrap();
+        settings.default_cwd = Some(work.path().display().to_string());
         super::super::sessions::save_settings(ctx.as_ref(), settings)
             .await
             .unwrap();
@@ -1014,6 +1007,7 @@ mod tests {
             model: String::new(),
             mode: String::new(),
             prompt: prompt.into(),
+            workspace_id: None,
             cwd: None,
             effort: None,
         };
@@ -1063,6 +1057,9 @@ mod tests {
         const SERVER: &str = "https://issue.example-a.test";
 
         let mem = crate::runtime::test_ctx::InMemoryRuntimeContext::new();
+        // The default folder is for the app's own screens (Q2); this conversation is one.
+        crate::runtime::origins::ensure_origin(&mem, SERVER, crate::runtime::origins::TrustKind::Standalone, "test")
+            .expect("origin");
         mem.ui_script()
             .push_decision(crate::runtime::NativeDecision::Approved);
         let dir = mem.dir().to_path_buf();
@@ -1077,7 +1074,9 @@ mod tests {
         let mut settings = super::super::sessions::load_settings(ctx.as_ref())
             .await
             .unwrap();
-        settings.default_cwd = Some(dir.display().to_string());
+        // A folder of its own: the context's data directory is never a working folder (S-14).
+        let work = tempfile::tempdir().unwrap();
+        settings.default_cwd = Some(work.path().display().to_string());
         super::super::sessions::save_settings(ctx.as_ref(), settings)
             .await
             .unwrap();
@@ -1117,6 +1116,7 @@ mod tests {
                 model: String::new(),
                 mode: String::new(),
                 prompt: "질문".into(),
+                workspace_id: None,
                 cwd: None,
                 effort: None,
             })
@@ -1141,6 +1141,9 @@ mod tests {
         const SERVER: &str = "https://issue.example-a.test";
 
         let mem = crate::runtime::test_ctx::InMemoryRuntimeContext::new();
+        // The default folder is for the app's own screens (Q2); this conversation is one.
+        crate::runtime::origins::ensure_origin(&mem, SERVER, crate::runtime::origins::TrustKind::Standalone, "test")
+            .expect("origin");
         let dir = mem.dir().to_path_buf();
         let script = dir.join("fake-cli.sh");
         std::fs::write(&script, "#!/bin/sh\necho answer\n").expect("write the fake CLI");
@@ -1149,7 +1152,9 @@ mod tests {
         let mut settings = super::super::sessions::load_settings(ctx.as_ref())
             .await
             .unwrap();
-        settings.default_cwd = Some(dir.display().to_string());
+        // A folder of its own: the context's data directory is never a working folder (S-14).
+        let work = tempfile::tempdir().unwrap();
+        settings.default_cwd = Some(work.path().display().to_string());
         super::super::sessions::save_settings(ctx.as_ref(), settings)
             .await
             .unwrap();
@@ -1182,6 +1187,7 @@ mod tests {
                 model: String::new(),
                 mode: String::new(),
                 prompt: "질문".into(),
+                workspace_id: None,
                 cwd: None,
                 effort: None,
             })

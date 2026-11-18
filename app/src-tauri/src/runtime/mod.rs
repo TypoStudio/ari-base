@@ -32,7 +32,6 @@ pub mod transports;
 pub mod mcp;
 pub mod mcp_proxy;
 pub mod picked;
-pub mod projects;
 pub mod sandbox;
 pub mod vault;
 

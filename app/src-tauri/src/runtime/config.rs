@@ -26,15 +26,13 @@ pub fn ensure_dir(dir: &Path) -> Result<(), String> {
     Ok(())
 }
 
-/// The directory every file of one deployment server lives under.
+/// The directory every file of one origin lives under.
 ///
 /// Derived from a file the trait does name rather than added to the trait: `RuntimeContext` hands
-/// out *files*, on purpose — the enum is what lets RLY-1-2's SQLite take these over without the
-/// call sites moving (`origin_file` becomes `WHERE deployment_id = ?`). A directory accessor
-/// would be one more thing to keep in step. `OriginFile::Projects` sits directly in the
-/// server's directory, so its parent is that directory.
+/// out *files*, on purpose. `OriginFile::McpToken` sits directly in the origin's directory, so its
+/// parent is that directory.
 fn origin_dir(ctx: &dyn RuntimeContext, deployment_id: &str) -> PathBuf {
-    ctx.origin_file(deployment_id, OriginFile::Projects)
+    ctx.origin_file(deployment_id, OriginFile::McpToken)
         .parent()
         .map(Path::to_path_buf)
         // Unreachable: `origin_file_path` always joins a file name onto a directory.
@@ -43,7 +41,7 @@ fn origin_dir(ctx: &dyn RuntimeContext, deployment_id: &str) -> PathBuf {
 
 /// Directory holding the raw NDJSON transcript of one resident session.
 ///
-/// `<data>/deployments/<server>/sessions/<sessionId>/`. Under the server, not beside it: the
+/// `<data>/origins/<origin>/sessions/<sessionId>/`. Under the server, not beside it: the
 /// transcript is a conversation record, which D8 lists as per-server, and mixing them would make
 /// "log out of this server" either delete another server's history or leave this one's behind.
 pub fn session_dir(

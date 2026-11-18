@@ -49,6 +49,9 @@ const WAIT: Duration = Duration::from_secs(30);
 /// one is `#[cfg(test)]` and so invisible to an integration test (see the report in RLY-1-7).
 struct HeadlessContext {
     dir: tempfile::TempDir,
+    /// The default folder the sessions work in — its own directory, outside the data directory
+    /// (which is never a working folder, S-14).
+    work: tempfile::TempDir,
     secrets: Arc<InMemorySecretStore>,
     storage: SharedStorageSlot,
     events: EventSink,
@@ -62,6 +65,7 @@ impl HeadlessContext {
         let storage = Storage::open_in(dir.path(), secrets.as_ref()).expect("open storage");
         Arc::new(HeadlessContext {
             dir,
+            work: tempfile::tempdir().expect("work dir"),
             secrets,
             storage: Arc::new(Mutex::new(Some(storage))),
             events: EventSink::new(),
@@ -73,17 +77,28 @@ impl HeadlessContext {
         self.dir.path()
     }
 
-    /// Events hang off a deployment row, exactly as they do when a server is added.
+    /// The folder the sessions here work in: the app's default folder.
+    fn work(&self) -> PathBuf {
+        self.work.path().canonicalize().expect("canonical work folder")
+    }
+
+    /// Events hang off an origin row, and the sessions here run in the default folder — which is
+    /// for the app's own screens (Q2), so the origin is registered as one: `standalone`.
     fn register(&self, deployment_id: &str) {
         let storage = self.storage().expect("storage");
         storage
             .conn()
             .execute(
                 "INSERT INTO origins (origin, label, trust_kind, added_at)
-                 VALUES (?1, ?1, 'server', '2026-09-12T00:00:00.000Z')",
+                 VALUES (?1, ?1, 'standalone', '2026-09-12T00:00:00.000Z')",
                 rusqlite::params![deployment_id],
             )
             .expect("register deployment");
+        std::fs::write(
+            self.app_file(AppFile::Settings),
+            serde_json::json!({ "session": { "defaultCwd": self.work().to_string_lossy() } }).to_string(),
+        )
+        .expect("write settings");
     }
 }
 
@@ -329,7 +344,7 @@ async fn a_whole_session_runs_with_no_window_and_no_browser() {
             title: None,
             runner_id: registered.id().to_string(),
             model: "fake-model".into(),
-            cwd: Some(ctx.path().to_string_lossy().into_owned()),
+            workspace_id: None,
             resume_session_id: None,
             permission_mode: None,
             effort: None,
@@ -500,7 +515,7 @@ async fn only_an_elevated_launch_carries_the_skip_flag() {
                 title: None,
                 runner_id: registered.id().to_string(),
                 model: "fake-model".into(),
-                cwd: Some(ctx.path().to_string_lossy().into_owned()),
+                workspace_id: None,
                 resume_session_id: None,
                 permission_mode: Some("default".into()),
                 effort: None,
@@ -667,7 +682,8 @@ async fn a_quick_chat_turn_reattaches_the_thread_of_a_dead_session() {
             model: "fake-model".into(),
             mode: String::new(),
             prompt: "이어서 해줘".into(),
-            cwd: Some(ctx.path().to_string_lossy().into_owned()),
+            workspace_id: None,
+            cwd: Some(ctx.work().to_string_lossy().into_owned()),
             effort: None,
         })
         .await
@@ -750,7 +766,7 @@ async fn a_disconnected_session_gets_mcp_and_a_double_resume_starts_one_child() 
             title: None,
             runner_id: registered.id().to_string(),
             model: "fake-model".into(),
-            cwd: Some(ctx.path().to_string_lossy().into_owned()),
+            workspace_id: None,
             resume_session_id: None,
             permission_mode: None,
             effort: None,

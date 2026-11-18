@@ -8,25 +8,15 @@
 //!
 //! ## Where a workspace comes from
 //!
-//! From [`super::projects`], which is the desktop port's `projects.json` — the user's own list of
-//! "these trees may be touched", keyed `(deployment, org, prefix)` since D8. On the first
-//! [`load_all`] every mapping that has no `wks_` id yet is given one, idempotently, and from then
-//! on the table is what answers. Mappings made later (the settings window, [`ensure`]) are picked
-//! up by the same pass.
-//!
-//! **`projects.json` stays** rather than being folded into the table, and the reason is the size of
-//! the change rather than a preference: [`super::sandbox::ensure_allowed_cwd`] reads
-//! `projects::load_all` to build the *union of every server's roots*, and
-//! `projects::register_source_folder` is the ported native-picker path. Those two, their ten tests
-//! and the settings surface RLY-3-1 is writing all speak the file. Making the table authoritative
-//! would mean rewriting the trust root of the sandbox; keeping it means a write-through of one
-//! field. So the table owns the **identity** (`wks_` ↔ `(org, prefix)`), and every write here also
-//! writes the file, which keeps the sandbox's union honest about roots registered through the
-//! protocol.
+//! From `workspace.register-root { key }` and nowhere else (plan P3 §3.2): the page names a key of
+//! its own, this app puts up the folder dialog, and the folder the user chose becomes that
+//! workspace's root, sealed in `workspaces.root_blob`. A workspace belongs to the origin that
+//! registered it — the same key under another origin is another workspace — and the table is the
+//! only registry: the desktop port's `projects.json` and its mirror are gone.
 //!
 //! ## What is refused, and how
 //!
-//! [`resolve`] answers [`WorkspaceError::NotFound`] for an id that belongs to another deployment,
+//! [`resolve`] answers [`WorkspaceError::NotFound`] for an id that belongs to another origin,
 //! exactly as it does for an id that never existed. D8: "다른 서버의 개체 ID 를 넣으면 존재하지
 //! 않는 것으로 답한다" — an error that said "that is server B's" would confirm the id names
 //! something, which is the probe the rule exists to prevent.
@@ -44,7 +34,7 @@ use rusqlite::OptionalExtension;
 use serde::{Deserialize, Serialize};
 
 use super::context::{RuntimeContext, RuntimeError};
-use super::projects::{self, ProjectMapping, ProjectsError};
+use super::picked;
 
 /// The table name, as used for the blob AAD. Must match the schema (storage v4).
 const WORKSPACES_TABLE: &str = "workspaces";
@@ -179,15 +169,6 @@ impl From<crate::storage::StorageError> for WorkspaceError {
     }
 }
 
-impl From<ProjectsError> for WorkspaceError {
-    fn from(e: ProjectsError) -> Self {
-        match e {
-            ProjectsError::NeedsTargetComputer => WorkspaceError::NeedsTargetComputer,
-            ProjectsError::Rejected(m) => WorkspaceError::Rejected(m),
-        }
-    }
-}
-
 /// The three settings a workspace carries for the conversations started in it.
 ///
 /// `None` means "leave it alone" rather than "clear it": `workspace.set-defaults` names only the
@@ -211,15 +192,8 @@ pub struct Defaults {
 // Reading
 // ---------------------------------------------------------------------------
 
-/// Every workspace of one server, after taking in any project mapping that has no id yet.
-///
-/// Idempotent: a mapping already in the table keeps the id it was given, so the list a browser
-/// holds stays valid across restarts and across calls.
-pub async fn load_all(
-    ctx: &dyn RuntimeContext,
-    deployment_id: &str,
-) -> Result<Vec<Workspace>, WorkspaceError> {
-    import_mappings(ctx, deployment_id).await?;
+/// Every workspace of one origin, ordered by key.
+pub fn load_all(ctx: &dyn RuntimeContext, deployment_id: &str) -> Result<Vec<Workspace>, WorkspaceError> {
     rows(ctx, deployment_id)
 }
 
@@ -267,7 +241,6 @@ pub async fn ensure(
     if key.trim().is_empty() {
         return Err(WorkspaceError::Rejected("key는 필수입니다".to_string()));
     }
-    import_mappings(ctx, deployment_id).await?;
     if let Some(existing) = find(ctx, deployment_id, key)? {
         return Ok(existing);
     }
@@ -302,7 +275,6 @@ pub async fn set_defaults(
         default_effort: merge_field(&defaults.default_effort, &current.default_effort),
     };
     write_meta(ctx, deployment_id, workspace_id, &merged)?;
-    mirror_to_projects(ctx, &current, current.root(), &merged).await?;
     resolve(ctx, deployment_id, workspace_id)
 }
 
@@ -317,143 +289,73 @@ fn merge_field(incoming: &Option<String>, current: &Option<String>) -> Option<St
 
 /// Registers (or moves) the checkout a workspace points at, through the native picker.
 ///
-/// There is no path argument, and that is the whole point: the trust model's "접근할 경로" says a
-/// project source is only ever a directory the folder dialog **on this machine** returned. The
-/// browser can ask for the dialog; it can never answer it.
+/// There is no path argument, and that is the whole point: a working folder is only ever a
+/// directory the folder dialog **on this machine** returned. The page can ask for the dialog; it can
+/// never answer it.
+///
+/// S-14: the dialog's title is the app's — the origin's label (which the app chose when it made the
+/// row) and the key, which has passed its pattern at decode — so a page cannot put words of its own
+/// in front of the user. One dialog at a time: a second request while one is up is
+/// `native_confirm_required`.
 pub async fn register_root(
     ctx: &dyn RuntimeContext,
     deployment_id: &str,
     workspace_id: &str,
 ) -> Result<Workspace, WorkspaceError> {
     let workspace = resolve(ctx, deployment_id, workspace_id)?;
+    let label = super::origins::get(ctx, deployment_id)
+        .map(|o| o.label)
+        .unwrap_or_default();
+    let title = dialog_title(&label, &workspace.key);
 
-    // `register_source_folder` is the ported path: it puts the dialog up through `ctx.ui()`,
-    // remembers what came back in `picked`, runs it through `picked::accept_root` (which refuses a
-    // root too broad to be a project even though the user selected it), and writes the mapping.
-    // Calling it rather than repeating it keeps one implementation of the rule.
-    let stored = projects::register_source_folder(
-        ctx,
-        ProjectMapping {
-            deployment_id: deployment_id.to_string(),
-            prefix: workspace.key.clone(),
-            org_id: None,
-            org_name: None,
-            source_path: String::new(),
-            default_runner_id: workspace.default_runner_id.clone(),
-            default_model: workspace.default_model.clone(),
-            extra_prompt: workspace.extra_prompt.clone(),
-            default_effort: workspace.default_effort.clone(),
-        },
+    let chosen = {
+        let Some(_slot) = picked::open_dialog(ctx) else {
+            return Err(WorkspaceError::NeedsTargetComputer);
+        };
+        // `None` covers both "the user cancelled" and "no dialog could be put up". They are reported
+        // the same way on purpose: a caller must not be able to tell a refusal from an absent user,
+        // and either way the answer is that the choice has to be made at the machine.
+        ctx.ui().pick_folder(&title).ok_or(WorkspaceError::NeedsTargetComputer)?
+    };
+    let chosen = chosen.to_string_lossy().into_owned();
+    picked::remember(deployment_id, &chosen);
+    // Still subject to every rule in `picked`: a too-broad root is refused even though the user
+    // selected it.
+    let previous = workspace.root().map(|p| p.display().to_string());
+    let resolved = picked::accept_root(
+        deployment_id,
+        &chosen,
+        previous.as_deref(),
+        picked::app_data_dir(ctx).as_deref(),
     )
-    .await?;
+    .map_err(WorkspaceError::Rejected)?;
 
-    write_root(ctx, deployment_id, workspace_id, Some(&stored.source_path))?;
+    write_root(ctx, deployment_id, workspace_id, Some(&resolved.display().to_string()))?;
     resolve(ctx, deployment_id, workspace_id)
 }
 
-/// Forgets a workspace: the registry row and the file mapping both go.
-///
-/// The checkout on disk is untouched. Removing a mapping is the user saying "this app no longer
-/// works here", which also takes the directory out of the sandbox's union of roots.
+/// `"<origin label> — 작업 폴더 선택 (<key>)"`. Both parts are the app's: the label is what it
+/// named the origin, and the key matched `^[A-Za-z0-9][A-Za-z0-9._:/-]{0,127}$` at decode.
+pub fn dialog_title(label: &str, key: &str) -> String {
+    format!("{label} — 작업 폴더 선택 ({key})")
+}
+
+/// Forgets a workspace. The checkout on disk is untouched; the folder simply stops being one this
+/// origin may run in.
 pub async fn remove(
     ctx: &dyn RuntimeContext,
     deployment_id: &str,
     workspace_id: &str,
 ) -> Result<(), WorkspaceError> {
-    let workspace = resolve(ctx, deployment_id, workspace_id)?;
-    {
-        let storage = ctx.storage()?;
-        storage
-            .conn()
-            .execute(
-                "DELETE FROM workspaces WHERE origin = ?1 AND workspace_id = ?2",
-                rusqlite::params![deployment_id, workspace_id],
-            )
-            .map_err(|e| sql("delete workspace", e))?;
-    }
-    // A workspace with no root has no mapping to remove, and one whose mapping is already gone is
-    // still a workspace to forget — neither is an error.
-    let _ = projects::remove(
-        ctx,
-        deployment_id,
-        &workspace.key,
-        None,
-    )
-    .await;
-    Ok(())
-}
-
-// ---------------------------------------------------------------------------
-// The file ↔ table join
-// ---------------------------------------------------------------------------
-
-/// Gives every project mapping of one server a `wks_` id, and refreshes the row from the file.
-///
-/// Idempotent by the unique index on `(deployment_id, org_id, project_prefix)`: a mapping that
-/// already has a row keeps its id. The root and the defaults are copied over on every pass, so a
-/// mapping edited in the settings window shows up here without a second write path.
-async fn import_mappings(
-    ctx: &dyn RuntimeContext,
-    deployment_id: &str,
-) -> Result<(), WorkspaceError> {
-    for mapping in projects::load(ctx, deployment_id)
-        .await
-        .map_err(WorkspaceError::Rejected)?
-    {
-        let defaults = Defaults {
-            default_runner_id: mapping.default_runner_id.clone(),
-            default_model: mapping.default_model.clone(),
-            extra_prompt: mapping.extra_prompt.clone(),
-            default_effort: mapping.default_effort.clone(),
-        };
-        let root = Some(mapping.source_path.as_str()).filter(|p| !p.trim().is_empty());
-
-        match find(ctx, deployment_id, &mapping.prefix)? {
-            Some(existing) => {
-                write_root(ctx, deployment_id, &existing.workspace_id, root)?;
-                write_meta(ctx, deployment_id, &existing.workspace_id, &defaults)?;
-            }
-            None => insert(
-                ctx,
-                deployment_id,
-                &mapping.prefix,
-                root,
-                &defaults,
-            )?,
-        }
-    }
-    Ok(())
-}
-
-/// Writes the file half of a change, so the sandbox's union of roots sees it.
-///
-/// Only a workspace that has a root has a mapping: `projects::upsert` requires a `source_path`,
-/// and a rootless workspace is exactly the row the file cannot hold.
-async fn mirror_to_projects(
-    ctx: &dyn RuntimeContext,
-    workspace: &Workspace,
-    root: Option<&Path>,
-    defaults: &Defaults,
-) -> Result<(), WorkspaceError> {
-    let Some(root) = root else {
-        return Ok(());
-    };
-    projects::upsert(
-        ctx,
-        ProjectMapping {
-            deployment_id: workspace.deployment_id.clone(),
-            prefix: workspace.key.clone(),
-            org_id: None,
-            org_name: None,
-            source_path: root.display().to_string(),
-            default_runner_id: defaults.default_runner_id.clone(),
-            default_model: defaults.default_model.clone(),
-            extra_prompt: defaults.extra_prompt.clone(),
-            default_effort: defaults.default_effort.clone(),
-        },
-    )
-    .await
-    .map_err(WorkspaceError::Rejected)?;
+    resolve(ctx, deployment_id, workspace_id)?;
+    let storage = ctx.storage()?;
+    storage
+        .conn()
+        .execute(
+            "DELETE FROM workspaces WHERE origin = ?1 AND workspace_id = ?2",
+            rusqlite::params![deployment_id, workspace_id],
+        )
+        .map_err(|e| sql("delete workspace", e))?;
     Ok(())
 }
 
@@ -569,8 +471,7 @@ fn write_meta(
     defaults: &Defaults,
 ) -> Result<(), WorkspaceError> {
     let storage = ctx.storage()?;
-    // Sealed (plan P3 §2.2): `extraPrompt` is a prompt body, and its plain twin in `projects.json`
-    // goes with the schema restart's next step.
+    // Sealed (plan P3 §2.2): `extraPrompt` is a prompt body.
     let blob = storage.encrypt_blob(
         WORKSPACES_TABLE,
         "meta_blob",
@@ -686,23 +587,11 @@ mod tests {
         (dir, repo)
     }
 
-    async fn mapped(ctx: &InMemoryRuntimeContext, deployment: &str, key: &str, path: &Path) {
-        projects::upsert(
-            ctx,
-            ProjectMapping {
-                deployment_id: deployment.into(),
-                prefix: key.into(),
-                org_id: None,
-                org_name: None,
-                source_path: path.display().to_string(),
-                default_runner_id: None,
-                default_model: None,
-                extra_prompt: None,
-                default_effort: None,
-            },
-        )
-        .await
-        .expect("mapping");
+    /// A workspace registered for `origin` at `path`, through the picker as the app does it.
+    async fn mapped(ctx: &InMemoryRuntimeContext, origin: &str, key: &str, path: &Path) {
+        let workspace = ensure(ctx, origin, key).await.expect("ensure");
+        ctx.ui_script().push_folder(Some(path.to_path_buf()));
+        register_root(ctx, origin, &workspace.workspace_id).await.expect("register");
     }
 
     /// The id is minted once and then kept: a browser that holds a `wks_` from an earlier call
@@ -713,21 +602,21 @@ mod tests {
         let (_guard, path) = repo("dev");
         mapped(&ctx, A, "DEV", &path).await;
 
-        let first = load_all(&ctx, A).await.expect("load");
+        let first = load_all(&ctx, A).expect("load");
         assert_eq!(first.len(), 1);
         let id = first[0].workspace_id.clone();
         assert!(id.starts_with("wks_"), "{id}");
         assert_eq!(id.len(), "wks_".len() + 22, "§1: 22 base64url characters");
         assert!(first[0].has_root());
 
-        let second = load_all(&ctx, A).await.expect("load again");
+        let second = load_all(&ctx, A).expect("load again");
         assert_eq!(second.len(), 1, "the second pass must not mint a second row");
         assert_eq!(second[0].workspace_id, id);
 
         // And a store reopened from disk still answers with it.
         ctx.reopen_storage();
         assert_eq!(
-            load_all(&ctx, A).await.expect("after restart")[0].workspace_id,
+            load_all(&ctx, A).expect("after restart")[0].workspace_id,
             id
         );
     }
@@ -742,13 +631,13 @@ mod tests {
         mapped(&ctx, A, "DEV", &a_path).await;
         mapped(&ctx, B, "DEV", &b_path).await;
 
-        let a = load_all(&ctx, A).await.expect("A");
-        let b = load_all(&ctx, B).await.expect("B");
+        let a = load_all(&ctx, A).expect("A");
+        let b = load_all(&ctx, B).expect("B");
         assert_eq!(a.len(), 1);
         assert_eq!(b.len(), 1);
         assert_ne!(a[0].workspace_id, b[0].workspace_id);
-        assert_eq!(a[0].root(), Some(a_path.as_path()));
-        assert_eq!(b[0].root(), Some(b_path.as_path()));
+        assert_eq!(a[0].root(), Some(a_path.canonicalize().unwrap().as_path()));
+        assert_eq!(b[0].root(), Some(b_path.canonicalize().unwrap().as_path()));
 
         // Resolving across servers is "no such workspace", not "that one is B's".
         let err = resolve(&ctx, A, &b[0].workspace_id).expect_err("not A's");
@@ -774,8 +663,8 @@ mod tests {
         std::fs::create_dir_all(&canary).expect("canary dir");
         mapped(&ctx, A, "DEV", &canary).await;
 
-        let list = load_all(&ctx, A).await.expect("load");
-        assert_eq!(list[0].root(), Some(canary.as_path()), "the app still knows it");
+        let list = load_all(&ctx, A).expect("load");
+        assert_eq!(list[0].root(), Some(canary.canonicalize().unwrap().as_path()), "the app still knows it");
 
         let json = serde_json::to_string(&list[0].to_json()).expect("serialise");
         assert!(!json.contains("canary-9f3c21-source-tree"), "{json}");
@@ -794,7 +683,7 @@ mod tests {
         let ctx = ctx();
         let (_guard, path) = repo("dev");
         mapped(&ctx, A, "DEV", &path).await;
-        let id = load_all(&ctx, A).await.expect("load")[0].workspace_id.clone();
+        let id = load_all(&ctx, A).expect("load")[0].workspace_id.clone();
 
         set_defaults(
             &ctx,
@@ -826,10 +715,6 @@ mod tests {
         assert_eq!(after.default_runner_id.as_deref(), Some("rnr_claude"));
         assert_eq!(after.default_model.as_deref(), Some("sonnet"));
         assert_eq!(after.extra_prompt.as_deref(), Some("한국어로 답할 것"));
-
-        // The file half moved too, so the settings window and the sandbox see the same thing.
-        let mapping = projects::load(&ctx, A).await.expect("mappings");
-        assert_eq!(mapping[0].default_runner_id.as_deref(), Some("rnr_claude"));
     }
 
     /// A workspace with no folder yet, finished at the machine. Nothing about the path came from
@@ -839,7 +724,6 @@ mod tests {
         let ctx = ctx();
         let workspace = ensure(&ctx, A, "DEV").await.expect("ensure");
         assert!(!workspace.has_root());
-        assert!(projects::load(&ctx, A).await.expect("mappings").is_empty());
 
         let (_guard, path) = repo("dev");
         ctx.ui_script().push_folder(Some(path.clone()));
@@ -853,7 +737,7 @@ mod tests {
             "what is stored is the canonical path the picker returned"
         );
 
-        // The file half is what keeps the sandbox's union of roots honest about it.
+        // And the folder is one this origin may run in now.
         let inside = path.join("src").display().to_string();
         assert!(super::super::sandbox::ensure_allowed_cwd(&ctx, A, &inside)
             .await
@@ -878,7 +762,6 @@ mod tests {
         assert!(!resolve(&ctx, A, &workspace.workspace_id)
             .expect("still there")
             .has_root());
-        assert!(projects::load(&ctx, A).await.expect("mappings").is_empty());
     }
 
     /// `sandbox::root_for` is the only way RLY-3-3/3-4 reach a directory, so the three answers it
@@ -890,7 +773,7 @@ mod tests {
         let ctx = ctx();
         let (_guard, path) = repo("dev");
         mapped(&ctx, A, "DEV", &path).await;
-        let a = load_all(&ctx, A).await.expect("load")[0].workspace_id.clone();
+        let a = load_all(&ctx, A).expect("load")[0].workspace_id.clone();
 
         assert_eq!(
             root_for(&ctx, A, &a).await.expect("resolve"),
@@ -909,18 +792,17 @@ mod tests {
         ));
     }
 
-    /// Removing takes the mapping with it, so the directory leaves the sandbox's roots too.
+    /// Removing a workspace takes its folder out of the places this origin may run.
     #[tokio::test]
-    async fn removing_a_workspace_takes_its_mapping() {
+    async fn removing_a_workspace_takes_its_folder_out_of_the_allowed_set() {
         let ctx = ctx();
         let (_guard, path) = repo("dev");
         mapped(&ctx, A, "DEV", &path).await;
-        let id = load_all(&ctx, A).await.expect("load")[0].workspace_id.clone();
+        let id = load_all(&ctx, A).expect("load")[0].workspace_id.clone();
 
         remove(&ctx, A, &id).await.expect("remove");
         assert!(matches!(resolve(&ctx, A, &id), Err(WorkspaceError::NotFound)));
-        assert!(projects::load(&ctx, A).await.expect("mappings").is_empty());
-        assert!(load_all(&ctx, A).await.expect("load").is_empty());
+        assert!(load_all(&ctx, A).expect("load").is_empty());
 
         // And the directory is no longer a place this app may run.
         assert!(super::super::sandbox::ensure_allowed_cwd(
@@ -930,5 +812,37 @@ mod tests {
         )
         .await
         .is_err());
+    }
+
+    /// S-14. The folder dialog's title is the app's: the origin's own label and the workspace key,
+    /// which passed its pattern at decode — nothing the page could word. And while a dialog is up, a
+    /// second request is refused instead of stacking another one over it.
+    #[tokio::test]
+    async fn the_folder_dialog_title_is_the_apps_and_only_one_is_up_at_a_time() {
+        let ctx = InMemoryRuntimeContext::new();
+        super::super::origins::ensure_origin(
+            &ctx,
+            "http://127.0.0.1:23456",
+            super::super::origins::TrustKind::Standalone,
+            "내 컴퓨터",
+        )
+        .expect("origin");
+        let origin = "http://127.0.0.1:23456";
+        let workspace = ensure(&ctx, origin, "org_9f3c21/DEV").await.expect("ensure");
+        let (_guard, path) = repo("dev");
+        ctx.ui_script().push_folder(Some(path.clone()));
+
+        // A dialog already up: the second request does not reach the picker.
+        let slot = picked::open_dialog(&ctx).expect("free");
+        let err = register_root(&ctx, origin, &workspace.workspace_id).await.expect_err("busy");
+        assert!(matches!(err, WorkspaceError::NeedsTargetComputer), "{err:?}");
+        assert!(ctx.ui_script().picker_titles().is_empty(), "no second dialog was put up");
+        drop(slot);
+
+        register_root(&ctx, origin, &workspace.workspace_id).await.expect("register");
+        assert_eq!(
+            ctx.ui_script().picker_titles(),
+            vec!["내 컴퓨터 — 작업 폴더 선택 (org_9f3c21/DEV)".to_string()]
+        );
     }
 }
