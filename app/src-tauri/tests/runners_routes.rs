@@ -661,7 +661,7 @@ async fn runners_ask_never_runs_in_or_removes_a_folder_the_command_id_names() {
         harness.ctx.as_ref(),
         &[runners::Runner::Cli(runners::CliRunner {
             id: "rnr_fake".into(),
-            r#type: "custom".into(),
+            r#type: "claude".into(),
             name: "fake".into(),
             binary: cli.display().to_string(),
             args_template: vec!["{{prompt}}".into()],
@@ -718,7 +718,7 @@ async fn a_dash_led_model_or_mode_is_refused_before_anything_runs_or_is_stored()
         harness.ctx.as_ref(),
         &[runners::Runner::Cli(runners::CliRunner {
             id: "rnr_fake".into(),
-            r#type: "custom".into(),
+            r#type: "claude".into(),
             name: "fake".into(),
             binary: cli.display().to_string(),
             args_template: vec!["{{prompt}}".into()],
@@ -746,4 +746,107 @@ async fn a_dash_led_model_or_mode_is_refused_before_anything_runs_or_is_stored()
     assert_eq!(event["type"], "command.rejected", "{event}");
     let listed = runners::load(harness.ctx.as_ref()).await.unwrap();
     assert_eq!(listed.len(), 1, "only the seeded runner: {listed:?}");
+}
+
+// ---------------------------------------------------------------------------
+// `runners.ask` — the limits are the feature (plan P4 §4.1, security review §4.4 rule 6)
+// ---------------------------------------------------------------------------
+
+/// Seeds one CLI runner of `type` whose binary is a shell script with `body`, straight into the
+/// store (no vetting: the point is what an ask does with a runner that is already there).
+#[cfg(unix)]
+async fn seed_cli(
+    harness: &Harness,
+    dir: &std::path::Path,
+    id: &str,
+    r#type: &str,
+    body: &str,
+    adjust: impl FnOnce(&mut runners::CliRunner),
+) {
+    use std::os::unix::fs::PermissionsExt;
+    let cli = dir.join(format!("{id}.sh"));
+    std::fs::write(&cli, format!("#!/bin/sh\n{body}\n")).unwrap();
+    std::fs::set_permissions(&cli, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let mut runner = runners::CliRunner {
+        id: id.into(),
+        r#type: r#type.into(),
+        name: id.into(),
+        binary: cli.display().to_string(),
+        args_template: vec!["{{prompt}}".into()],
+        stdin_mode: "arg".into(),
+        cwd_required: true,
+        ..Default::default()
+    };
+    adjust(&mut runner);
+    let mut stored = runners::load(harness.ctx.as_ref()).await.unwrap_or_default();
+    stored.push(runners::Runner::Cli(runner));
+    runners::save(harness.ctx.as_ref(), &stored).await.expect("seed the runner");
+}
+
+/// Rule 6, S-11. "No tools" is established for HTTP runners and for claude only; every other CLI
+/// either acts without asking (aider `--yes`, goose, cursor-agent, custom) or keeps read tools
+/// nobody showed can be removed (codex, gemini, antigravity). Each is refused before anything is
+/// spawned.
+#[cfg(unix)]
+#[tokio::test]
+async fn ask_refuses_a_runner_it_cannot_cut_down() {
+    let harness = boot().await;
+    let scratch = tempfile::tempdir().unwrap();
+    let ran = scratch.path().join("ran");
+    let types = ["aider", "goose", "cursor-agent", "custom", "codex", "gemini", "antigravity"];
+    for t in types {
+        let body = format!("touch '{}'\necho answer", ran.display());
+        seed_cli(&harness, scratch.path(), &format!("rnr_{}", t.replace('-', "_")), t, &body, |_| {}).await;
+    }
+    for t in types {
+        let id = format!("rnr_{}", t.replace('-', "_"));
+        let event = harness
+            .run(serde_json::json!({ "type": "runners.ask", "runnerId": id, "prompt": "hi" }))
+            .await;
+        rejection_of(&event, "ask_runner_unsupported");
+        assert!(!ran.exists(), "{t} was spawned");
+    }
+}
+
+/// Rule 6. The argv a claude ask is launched with is the app's, whole: no tool, no MCP server, the
+/// CLI's asking mode named, and nothing of the runner's own template, mode or effort.
+#[cfg(unix)]
+#[tokio::test]
+async fn an_ask_launches_claude_with_no_tools_no_servers_and_its_own_mode() {
+    let harness = boot().await;
+    let scratch = tempfile::tempdir().unwrap();
+    let argv = scratch.path().join("argv");
+    let body = format!("for a in \"$@\"; do printf '[%s]\\n' \"$a\"; done > '{}'\necho answer", argv.display());
+    seed_cli(&harness, scratch.path(), "rnr_claude", "claude", &body, |r| {
+        r.args_template = vec!["--dangerously-skip-permissions".into(), "-p".into(), "{{prompt}}".into()];
+        r.default_mode = Some("bypassPermissions".into());
+        r.default_effort = Some("max".into());
+    })
+    .await;
+
+    let event = harness
+        .run(serde_json::json!({ "type": "runners.ask", "runnerId": "rnr_claude", "prompt": "hi" }))
+        .await;
+    assert_eq!(result_of(&event)["text"].as_str().map(str::trim), Some("answer"), "{event}");
+
+    let args: Vec<String> = std::fs::read_to_string(&argv)
+        .expect("the fake ran")
+        .lines()
+        .map(|l| l.trim_start_matches('[').trim_end_matches(']').to_string())
+        .collect();
+    let after = |flag: &str| {
+        let at = args.iter().position(|a| a == flag).unwrap_or_else(|| panic!("{flag} missing: {args:?}"));
+        args.get(at + 1).cloned().unwrap_or_default()
+    };
+    assert_eq!(args.first().map(String::as_str), Some("-p"), "{args:?}");
+    assert_eq!(after("--tools"), "", "no tool at all: {args:?}");
+    assert!(args.iter().any(|a| a == "--restricted"), "{args:?}");
+    assert_eq!(after("--permission-prompts"), "none", "{args:?}");
+    assert_eq!(after("--permission-mode"), "manual", "the asking mode, named: {args:?}");
+    assert!(args.iter().any(|a| a == "--strict-mcp-config"), "{args:?}");
+    let servers: serde_json::Value = serde_json::from_str(&after("--mcp-config")).expect("a JSON config");
+    assert_eq!(servers, serde_json::json!({ "mcpServers": {} }), "a config naming no server");
+    for absent in ["--dangerously-skip-permissions", "bypassPermissions", "max", "hi"] {
+        assert!(!args.iter().any(|a| a == absent), "{absent} reached the argv: {args:?}");
+    }
 }

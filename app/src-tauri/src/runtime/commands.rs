@@ -2246,6 +2246,13 @@ impl CommandBackend for RuntimeBackend {
                     let runner = super::runners::find(self.ctx.as_ref(), runner_id)
                         .await
                         .map_err(runner_rejection)?;
+                    // Plan §4.1, review §4.4 rule 6: refused before anything is read or spawned.
+                    let target = super::runner_ask::eligible(&runner).ok_or_else(|| {
+                        coded_rejection(
+                            reject::ASK_RUNNER_UNSUPPORTED,
+                            "이 러너는 도구 없이 실행할 수 없어 질문에 쓸 수 없습니다.",
+                        )
+                    })?;
                     let paths = match ask.attachment_ids.as_deref() {
                         None | Some([]) => Vec::new(),
                         Some(ids) => super::attachments::paths_for(self.ctx.as_ref(), &deployment, &conversation, ids)
@@ -2254,7 +2261,7 @@ impl CommandBackend for RuntimeBackend {
                     let text = super::runner_ask::ask(
                         self.ctx.as_ref(),
                         &deployment,
-                        &runner,
+                        target,
                         ask.model.as_deref().unwrap_or(""),
                         ask.effort.as_deref(),
                         &ask.prompt,
