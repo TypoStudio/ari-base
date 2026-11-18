@@ -144,7 +144,7 @@ pub struct RouteSpec {
 /// Written as a match rather than a router crate: ten routes, and an unmatched path has to be
 /// indistinguishable from a matched one the caller is not allowed to use.
 ///
-/// The paths are the ones `desktop/protocol/README.md` and the dev plan write, spelled out
+/// The paths are the ones `protocol/README.md` and the dev plan write, spelled out
 /// character for character, because the browser's `LocalRelayTransport` is written against that
 /// document rather than against this file.
 pub fn resolve_route(path: &str) -> Option<(Route, RouteSpec)> {

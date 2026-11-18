@@ -1,8 +1,9 @@
-//! The inner messages of `desktop/protocol/README.md` §3 and §4, as Rust types (RLY-2-6).
+//! The inner messages of `protocol/README.md` §3 and §4 — protocol v2 — as Rust types (RLY-2-6).
 //!
 //! The envelope (`crypto::envelope`, `crypto::frame`) is the outside of a message and is already
 //! typed. This file is the **inside** — the plaintext the AEAD protects — and it is the one place
-//! where the protocol's 17 commands and 11 events become something the runtime can match on.
+//! where the protocol's 33 commands and 13 events become something the runtime can match on. Every
+//! id a page names is one of `runtime::ids`' types, so a malformed one fails here, at decode.
 //!
 //! Three rules, all taken straight from the contract:
 //!
@@ -25,7 +26,7 @@
 //! field as `None`. On the way out, a field the contract prints as an explicit `null`
 //! (`expectedRevision`, `endedAtMs`, `truncatedBeforeSeq`) is serialised even when absent, and
 //! everything else carries `skip_serializing_if`. That asymmetry is what makes every
-//! `desktop/protocol/fixtures/*.json` round-trip byte-for-byte, which is the test at the bottom.
+//! `protocol/fixtures/*.json` round-trip byte-for-byte, which is the test at the bottom.
 
 use serde::{Deserialize, Serialize};
 

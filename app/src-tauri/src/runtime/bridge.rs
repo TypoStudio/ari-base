@@ -2,7 +2,7 @@
 //!
 //! Two event vocabularies meet here, and until this file existed nothing joined them:
 //!
-//! | | `runtime::sessions` | `desktop/protocol` §4 |
+//! | | `runtime::sessions` | `protocol/README.md` §4 |
 //! |---|---|---|
 //! | names | `agent://session/{update,event,permission,permission-resolved}` | `turn.started`, `conversation.delta`, `turn.ended`, `permission.requested`, … |
 //! | partition | `(deploymentId, **sessionId**)` | `(deploymentId, **conversationId**, generation)` |
