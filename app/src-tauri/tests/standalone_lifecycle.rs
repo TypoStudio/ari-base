@@ -4,6 +4,10 @@
 //!
 //! Needs Node 22.13 or later on `PATH` (the server's `node:sqlite`); the test fails, rather than
 //! skips, without it.
+//!
+//! The last test installs a package built by `server/scripts/build-package.sh` and runs only when
+//! `STANDALONE_TEST_PKG` names that script's output folder (`--out`); without it, it says so and
+//! passes. It signs the archive with a throwaway key made here: no real key is involved.
 #![cfg(unix)]
 
 use std::path::{Path, PathBuf};
@@ -11,7 +15,10 @@ use std::process::Command;
 use std::sync::Arc;
 use std::time::Duration;
 
-use simple_issue_tracker_relay_lib::standalone::package;
+use base64::engine::general_purpose::STANDARD;
+use base64::Engine;
+use simple_issue_tracker_relay_lib::standalone::package::{self, Layout, Manifest, SignatureCheck};
+use simple_issue_tracker_relay_lib::standalone::release;
 use simple_issue_tracker_relay_lib::standalone::server::{Audience, ServerSpec, Status, Supervisor};
 
 /// The `node` the server runs under, as a package's own would be: an absolute path.
@@ -189,4 +196,69 @@ async fn data_from_a_newer_server_is_refused() {
     let error = sup.start(spec(&data)).await.unwrap_err();
     assert_eq!(error.code, "DATA_TOO_NEW", "{error}");
     assert!(!data.join("server.lock").exists(), "the refused start let go of the folder");
+}
+
+/// A throwaway key as `tauri.conf.json` holds one, and what `tauri signer sign` writes for `data`.
+fn throwaway_signature(data: &[u8]) -> (String, String) {
+    let pair = minisign::KeyPair::generate_unencrypted_keypair().unwrap();
+    let public = STANDARD.encode(pair.pk.to_box().unwrap().to_string());
+    let signature = minisign::sign(Some(&pair.pk), &pair.sk, std::io::Cursor::new(data), None, None).unwrap();
+    (public, STANDARD.encode(signature.to_string()))
+}
+
+/// The built package goes through what a release install does — size, sha256, a signature from the
+/// updater key, the manifest inside agreeing with the one beside it — lands without a quarantine
+/// attribute, and runs: the server it starts accepts this app's token.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_built_package_verifies_installs_and_runs() {
+    let Some(out) = std::env::var_os("STANDALONE_TEST_PKG").filter(|v| !v.is_empty()).map(PathBuf::from) else {
+        eprintln!("skipped: STANDALONE_TEST_PKG does not name a build-package.sh output folder");
+        return;
+    };
+    let app = env!("CARGO_PKG_VERSION");
+    let text = std::fs::read_to_string(out.join(release::manifest_name())).expect("the fixed-name manifest");
+    let mut manifest: Manifest = serde_json::from_str(&text).unwrap();
+    let archive = out.join(&manifest.archive.as_ref().expect("archive entry").file);
+    let bytes = std::fs::read(&archive).unwrap();
+    let (public_key, signature) = throwaway_signature(&bytes);
+    let required = SignatureCheck::Required { public_key: &public_key };
+
+    let refused = package::verify_archive(&archive, &manifest, app, required, &|_| {}).unwrap_err();
+    assert_eq!(refused.code(), "SIGNATURE_MISSING", "as built: unsigned");
+    let (_, other) = throwaway_signature(&bytes);
+    manifest.signature = Some(other);
+    let required = SignatureCheck::Required { public_key: &public_key };
+    let refused = package::verify_archive(&archive, &manifest, app, required, &|_| {}).unwrap_err();
+    assert_eq!(refused.code(), "SIGNATURE_INVALID", "another key's signature");
+    manifest.signature = Some(signature);
+    let required = SignatureCheck::Required { public_key: &public_key };
+    package::verify_archive(&archive, &manifest, app, required, &|_| {}).expect("signed with the key the app holds");
+
+    let tmp = tempfile::tempdir_in("/tmp").unwrap();
+    let layout = Layout::new(tmp.path().join("standalone"));
+    let (archive2, manifest2, layout2) = (archive.clone(), manifest.clone(), layout.clone());
+    let installed = tokio::task::spawn_blocking(move || package::replace_package(&archive2, &manifest2, &layout2, &|_| {}))
+        .await
+        .unwrap()
+        .expect("install");
+    assert_eq!(installed.version, manifest.version);
+    assert!(layout.is_installed());
+    assert!(!layout.data().exists(), "installing starts nothing");
+    if cfg!(target_os = "macos") {
+        let xattr = Command::new("xattr").arg("-r").arg(layout.package()).output().unwrap();
+        assert!(!String::from_utf8_lossy(&xattr.stdout).contains("com.apple.quarantine"), "nothing quarantined");
+    }
+
+    let spec = ServerSpec {
+        node: package::entry_path(&layout.package(), &installed.entry.node).unwrap(),
+        script: package::entry_path(&layout.package(), &installed.entry.script).unwrap(),
+        data_dir: layout.data(),
+        port: None,
+    };
+    let sup = Arc::new(Supervisor::new());
+    let ready = sup.start(spec).await.expect("start from the install");
+    assert_eq!(ready.version, manifest.version);
+    assert_eq!(call(&ready.origin, "/api/health", &sup.sign_token(Audience::Web).unwrap()).await, 200);
+    sup.stop().await;
+    assert_eq!(sup.status(), Status::Stopped);
 }

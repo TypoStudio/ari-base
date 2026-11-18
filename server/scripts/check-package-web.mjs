@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// Fails the package build if its web/ would load anything from outside this computer (IST-86-5).
+// Fails the package build if its web/ would load anything from outside this computer.
 //
 //   node check-package-web.mjs <stage web dir>
 //
@@ -17,17 +17,11 @@ const ALLOWED_JS_HOSTS = new Map([
   ["localhost", "this computer"],
   ["127.0.0.1", "this computer"],
   ["www.w3.org", "XML namespace names, never fetched"],
-  ["github.com", "links in text and placeholder examples"],
-  ["vuejs.org", "a link in a framework error message"],
-  ["prosemirror.net", "a link in an editor error message"],
-  ["nagerholidays.com", "a plain link beside the holiday import"],
-  ["date.nager.at", "a plain link beside the holiday import; the import itself is the server's, on request"],
-  ["hooks.slack.com", "a placeholder in the webhook form"],
-  ["api.anthropic.com", "an AI agent's provider, exempt"],
-  ["accounts.google.com", "Google sign-in, on the login screen the Standalone router never shows"],
-  ["view.officeapps.live.com", "the Office preview, turned off on the Standalone server (ImageLightbox)"],
+  ["react.dev", "links in React's error messages"],
+  ["local", "a base for parsing a path with new URL(), never fetched"],
 ]);
-const isPlaceholder = (host) => /^\.+$/.test(host) || host === "example.com" || host.endsWith(".example.com");
+// `.invalid` never resolves (RFC 2606); libraries use it as a base for parsing.
+const isPlaceholder = (host) => /^\.+$/.test(host) || host === "example.com" || host.endsWith(".example.com") || host === "invalid" || host.endsWith(".invalid");
 
 const problems = [];
 const walk = (dir) => fs.readdirSync(dir, { withFileTypes: true }).flatMap((e) => {

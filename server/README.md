@@ -80,6 +80,17 @@ GET·DELETE 는 405, 알림은 202, `Accept` 에 `application/json` 이 없으�
 도구 호출은 호출자마다 분당 120번, 결과는 256KB 까지이고 호출마다 로그에 이름·호출자·결과·시간을 남긴다(인자는 남기지 않는다).
 `write: true` 도구는 `annotations.readOnlyHint: false` 로 보인다 — 승인은 서버가 아니라 앱의 권한 상자가 한다.
 
+## 패키지
+
+`scripts/build-package.sh [--arch arm64|x64|all] [--platform darwin|windows] [--out DIR] [--no-web]` (macOS 에서) 가 고정 Node 바이너리
+(체크섬 고정) + 이 폴더의 서버 파일 + `brand.json` + 있으면 `web/dist` 를 `tar.xz` 하나로 묶고, 앱의 `package.rs` 가 읽는 manifest 를
+두 이름(`<slug>-standalone-<버전>-<플랫폼>-<arch>.json`, 고정 이름 `standalone-<플랫폼>-<arch>.json`)으로 쓴다.
+웹은 여기서 빌드하지 않는다 — `web/dist` 가 없으면 서버의 안내 페이지가 뜨고, 있으면 밖의 자원을 부르지 않는지 `scripts/check-package-web.mjs` 가 본다.
+서명은 `TAURI_SIGNING_PRIVATE_KEY` 가 있을 때만, 저장소의 Tauri CLI 를 경로로 불러 한다. 없으면 `signature: null` 이고 디버그 빌드의 파일 설치로만 깔린다.
+
+`node scripts/run-package.mjs --pkg <out>/stage/<플랫폼>-<arch>` 가 앱 쪽 실행 계약을 패키지에 그대로 돌려 본다(`--pkg` 없이 돌리면 이 폴더를).
+앱 쪽 설치·서명 확인은 `STANDALONE_TEST_PKG=<out> cargo test --test standalone_lifecycle` 이 버리는 키로 본다.
+
 ## 앱 쪽에서 남은 것
 
 `mcp_proxy`: `Upstream::Standalone`(앱이 서명한 `aud: "mcp"` 토큰 — `Supervisor::sign_token(Audience::Mcp)`, 업스트림 `{ready.origin}/api/mcp`)을 더하고,
