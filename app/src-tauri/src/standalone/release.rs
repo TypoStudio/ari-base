@@ -327,10 +327,19 @@ where
 {
     let manifest = release.manifest().await?;
     package::check_compatible(&manifest, &job.app_version)?;
-    if let Ok(installed) = package::installed_manifest(&job.layout) {
-        if package::is_older(&manifest.version, &installed.version) {
+    // Not below what is installed, nor below anything a release ever installed here, even if the
+    // package has since been deleted (security review S-33).
+    let floor = [
+        package::installed_manifest(&job.layout).ok().map(|m| m.version),
+        job.layout.highest_installed(),
+    ]
+    .into_iter()
+    .flatten()
+    .reduce(|a, b| if package::is_newer(&b, &a) { b } else { a });
+    if let Some(floor) = floor {
+        if package::is_older(&manifest.version, &floor) {
             return Err(PackageError::Downgrade {
-                installed: installed.version,
+                installed: floor,
                 offered: manifest.version,
             });
         }
@@ -361,9 +370,13 @@ where
     before_swap.await;
     let (temp, manifest, layout, progress) =
         (temp.to_path_buf(), manifest.clone(), job.layout.clone(), job.progress.clone());
-    tokio::task::spawn_blocking(move || package::replace_package(&temp, &manifest, &layout, &*progress))
+    let installed = tokio::task::spawn_blocking(move || package::replace_package(&temp, &manifest, &layout, &*progress))
         .await
-        .map_err(|e| PackageError::Io(e.to_string()))?
+        .map_err(|e| PackageError::Io(e.to_string()))??;
+    if let Err(e) = job.layout.record_installed(&installed.version) {
+        eprintln!("[standalone] 설치한 버전을 기록하지 못했습니다: {e}");
+    }
+    Ok(installed)
 }
 
 #[cfg(not(test))]
@@ -843,6 +856,13 @@ mod tests {
         let (base, _) = serve(routes(&asset(old_dir.path(), "0.1.0", &key))).await;
         assert_eq!(install(&base, &run.job).await.unwrap_err().code(), "DOWNGRADE");
         assert_eq!(package::installed_manifest(&run.job.layout).unwrap().version, "0.2.0");
+
+        // Security review S-33: deleting the package does not make the older one installable.
+        package::delete_package(&run.job.layout).unwrap();
+        assert_eq!(install(&base, &run.job).await.unwrap_err().code(), "DOWNGRADE");
+        assert!(!run.job.layout.is_installed());
+        let (base, _) = serve(routes(&asset(new_dir.path(), "0.2.0", &key))).await;
+        install(&base, &run.job).await.expect("the same version again is fine");
     }
 
     #[tokio::test]

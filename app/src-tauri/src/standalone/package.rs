@@ -72,6 +72,26 @@ impl Layout {
         self.package().join("manifest.json")
     }
 
+    /// The highest version a release install has put here (security review S-33). Beside the package
+    /// rather than in it, so deleting the package — or the data — does not reopen older signed ones.
+    fn highest(&self) -> PathBuf {
+        self.root.join("highest-version")
+    }
+
+    pub fn highest_installed(&self) -> Option<String> {
+        let text = fs::read_to_string(self.highest()).ok()?;
+        let version = text.trim();
+        semver::Version::parse(version).is_ok().then(|| version.to_string())
+    }
+
+    /// Raises the mark to `version`; never lowers it.
+    pub fn record_installed(&self, version: &str) -> io::Result<()> {
+        if self.highest_installed().is_some_and(|highest| !is_newer(version, &highest)) {
+            return Ok(());
+        }
+        fs::write(self.highest(), version)
+    }
+
     /// Whether a package is unpacked here. Install swaps directories, so this is never half true.
     pub fn is_installed(&self) -> bool {
         self.manifest().is_file()
@@ -788,6 +808,24 @@ pub(crate) mod tests {
         install(&archive, &manifest_path, &layout, APP, &|_| {}).unwrap();
         assert!(layout.is_installed());
         assert_eq!(fs::read(layout.data().join("app.db")).unwrap(), b"mine", "and the reinstall finds it");
+    }
+
+    #[test]
+    fn the_highest_version_only_rises_and_outlives_both_deletions() {
+        let dir = tempfile::tempdir().unwrap();
+        let layout = layout(dir.path());
+        assert_eq!(layout.highest_installed(), None);
+        fs::create_dir_all(layout.root()).unwrap();
+        layout.record_installed("0.2.0").unwrap();
+        layout.record_installed("0.1.5").unwrap();
+        assert_eq!(layout.highest_installed().as_deref(), Some("0.2.0"), "never lowered");
+        layout.record_installed("0.10.0").unwrap();
+        assert_eq!(layout.highest_installed().as_deref(), Some("0.10.0"), "compared as versions, not text");
+        delete_package(&layout).unwrap();
+        delete_data(&layout).unwrap();
+        assert_eq!(layout.highest_installed().as_deref(), Some("0.10.0"));
+        fs::write(layout.root().join("highest-version"), "not a version").unwrap();
+        assert_eq!(layout.highest_installed(), None, "a damaged mark is no mark");
     }
 
     #[test]
