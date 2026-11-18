@@ -249,11 +249,6 @@ export const deploymentsPause = (
   paused: boolean,
 ): Promise<DeploymentView> => invoke('deployments_pause', { deploymentId, paused })
 
-export const deploymentsSetRemote = (
-  deploymentId: string,
-  enabled: boolean,
-): Promise<DeploymentView> => invoke('deployments_set_remote', { deploymentId, enabled })
-
 export const deploymentsSetAutoConnect = (
   deploymentId: string,
   enabled: boolean,
@@ -300,57 +295,6 @@ export const runnersAuthenticate = (
   sessionId: string,
   methodId: string,
 ): Promise<void> => invoke('runners_authenticate', { deploymentId, sessionId, methodId })
-
-// ---------- approved browsers (RLY-4-4) ----------
-
-/** One row of `approved_browsers`. Mirrors `auth::browser_approval::BrowserApproval`. */
-export interface BrowserApproval {
-  deploymentId: string
-  browserKeyId: string
-  pairingId: string
-  approvedAt: string
-  /** Set means revoked. The row stays in the list — see `browsersList`. */
-  revokedAt: string | null
-  /**
-   * Whether this browser has published a record agreement key the app verified. `false` means it
-   * receives no key envelopes, so it can drive this computer but cannot read the conversation
-   * records the server holds.
-   */
-  canReadRecords: boolean
-}
-
-/** What one revocation did. Mirrors `auth::browser_approval::Revoked`. */
-export interface RevokedBrowser {
-  deploymentId: string
-  browserKeyId: string
-  revokedAt: string
-  sessionsClosed: number
-  rotatedConversations: string[]
-  envelopesPublished: number
-}
-
-/**
- * Every browser this server has approved, revoked ones included.
- *
- * The revoked rows are deliberate: a user who revoked one by mistake has to be able to see that it
- * happened, and a row that vanishes reads exactly like a browser that was never there.
- */
-export const browsersList = (deploymentId: string): Promise<BrowserApproval[]> =>
-  invoke('browsers_list', { deploymentId })
-
-/**
- * Revokes one browser key. **Asks natively first**.
- *
- * The two are not the same shape of decision. Withdrawing a trigger's permission fails towards
- * "less runs"; revoking a browser rotates every shared conversation's record key generation, and
- * design §7.2 is explicit that the part the user most needs to understand cannot be undone — what
- * the browser already downloaded stays downloaded. So the app puts that sentence on screen before
- * doing it, and a refusal comes back as `BROWSER_REVOKE_DENIED`.
- */
-export const browsersRevoke = (
-  deploymentId: string,
-  browserKeyId: string,
-): Promise<RevokedBrowser> => invoke('browsers_revoke', { deploymentId, browserKeyId })
 
 /** The Korean labels for the 지원 기능 table. `처리` column of `docs/relay-command-map.md`. */
 export const SUPPORT_LABEL: Record<Support, string> = {

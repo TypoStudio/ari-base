@@ -43,13 +43,10 @@ pub const ALL: &[&str] = &[
     "deployments_add",
     "deployments_remove",
     "deployments_set_label",
-    "deployments_set_remote",
     "deployments_set_auto_connect",
     "deployments_pause",
     "deployments_logout",
     "runners_authenticate",
-    "browsers_list",
-    "browsers_revoke",
     "app_version",
     "list_servers",
     "remove_server",
@@ -116,13 +113,10 @@ pub const APP_WINDOWS: &[&str] = &[
     "deployments_add",
     "deployments_remove",
     "deployments_set_label",
-    "deployments_set_remote",
     "deployments_set_auto_connect",
     "deployments_pause",
     "deployments_logout",
     "runners_authenticate",
-    "browsers_list",
-    "browsers_revoke",
 ];
 
 /// The 단독버전 page, and nothing else. These install and run a program on this computer, so they

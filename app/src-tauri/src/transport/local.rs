@@ -293,11 +293,8 @@ async fn accept_loop(
                 let transport = Arc::clone(&transport);
                 tokio::spawn(async move {
                     let service = service_fn(move |req| handle(req, Arc::clone(&transport)));
-                    // `with_upgrades`: the event socket (`GET /v1/ws`) hands this connection over to
-                    // the WebSocket framing once the 101 is written.
                     let _ = hyper::server::conn::http1::Builder::new()
                         .serve_connection(TokioIo::new(stream), service)
-                        .with_upgrades()
                         .await;
                 });
             }
@@ -313,11 +310,6 @@ async fn handle(
     request: Request<Incoming>,
     transport: Arc<LocalTransport>,
 ) -> Result<Response<Full<Bytes>>, Infallible> {
-    // The event socket keeps the whole request: the upgrade is taken off it, which `into_parts`
-    // below would make impossible.
-    if request.uri().path() == super::socket::PATH && super::socket::is_upgrade(request.headers()) {
-        return Ok(super::socket::upgrade(request, transport));
-    }
     Ok(serve(request, transport).await)
 }
 
@@ -417,7 +409,7 @@ where
             }),
         )),
         Route::Capabilities => routes::capabilities::get(&transport, &allowed),
-        // Reached only without the upgrade headers — a plain GET of the socket path.
+        // The event socket is not served (P1 removed it); the path answers 426 to every request.
         Route::Socket => Err(rejection(426, "upgrade-required", &allowed.origin)),
         Route::ConnectionsChallenge => challenge(&transport, &allowed, &body_bytes),
         Route::ConnectionsOpen => open(&transport, &allowed, &body_bytes),
@@ -746,7 +738,7 @@ pub async fn relay_from_window(
     if !path.starts_with("/v1/") || path.contains("://") || path.contains('#') {
         return Err("잘못된 경로입니다".to_string());
     }
-    if path.split('?').next() == Some(super::socket::PATH) {
+    if path.split('?').next() == Some("/v1/ws") {
         return Err("이벤트 소켓은 중계하지 않습니다".to_string());
     }
     let port = transport.guard.config().port;

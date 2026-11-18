@@ -1362,7 +1362,7 @@ pub mod reject {
     /// code is the check written down beside §5 step 2, so the invariant lives in the code rather
     /// than in the arrangement.
     ///
-    /// Like [`crate::transport::remote::REJECT_ROUTING_MISMATCH`] it is refused **before** any key
+    /// Like the relayed path's routing mismatch did, it is refused **before** any key
     /// is derived, so nothing is sealed back: the frame names a target this app is not, and there
     /// is no target to seal an answer for without making the substitution the check refuses.
     pub const TARGET_MISMATCH: &str = "target_mismatch";

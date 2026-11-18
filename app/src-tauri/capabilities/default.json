@@ -46,12 +46,9 @@
     "allow-deployments-add",
     "allow-deployments-remove",
     "allow-deployments-set-label",
-    "allow-deployments-set-remote",
     "allow-deployments-set-auto-connect",
     "allow-deployments-pause",
     "allow-deployments-logout",
-    "allow-runners-authenticate",
-    "allow-browsers-list",
-    "allow-browsers-revoke"
+    "allow-runners-authenticate"
   ]
 }

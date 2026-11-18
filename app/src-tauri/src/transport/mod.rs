@@ -28,11 +28,7 @@ pub mod local;
 /// The `/v1` routes that answer from the store (RLY-2-7): capabilities, conversations, events,
 /// permission answers.
 pub mod routes;
-/// The server-relayed path. RLY-2-11 brings only the permission heartbeat across; the command
-/// polling and outbox drain are RLY-4-3.
-pub mod remote;
 pub mod session;
-pub mod socket;
 
 use std::collections::HashSet;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};

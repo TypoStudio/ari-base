@@ -19,7 +19,6 @@
 pub mod db;
 pub mod device;
 pub mod lock;
-pub mod records;
 pub mod secrets;
 
 use std::path::{Path, PathBuf};

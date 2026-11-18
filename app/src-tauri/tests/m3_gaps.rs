@@ -828,6 +828,64 @@ async fn a_snapshot_carries_the_waiting_prompts_whole_and_not_only_their_ids() {
 }
 
 // ---------------------------------------------------------------------------
+// GET /v1/commands/:commandId  (moved from `tests/path_switch.rs` when P1 removed the relayed path)
+// ---------------------------------------------------------------------------
+
+/// `GET /v1/commands/:commandId` — what the browser asks before it resends. A probe answers
+/// `unknown` and reserves nothing; after the command ran it answers `done` with the recorded event.
+#[tokio::test]
+async fn the_command_status_route_answers_unknown_done_and_never_reserves() {
+    let harness = boot().await;
+    // The id `control` will mint for the next command.
+    let command_id = format!("cmd_{:0>22}", harness.next_command.get() + 1);
+
+    let before = harness.get(&format!("/v1/commands/{command_id}")).await;
+    assert_eq!(before["state"], "unknown", "{before}");
+    assert!(before["event"].is_null());
+
+    // The probe must not have created a row: if it had, the real delivery below would be answered
+    // `unverified_after_restart` by a reservation this read left behind.
+    let direct = harness.control(serde_json::json!({ "type": "capabilities.get" })).await;
+    assert_eq!(direct["type"], "command.completed", "{direct}");
+
+    let after = harness.get(&format!("/v1/commands/{command_id}")).await;
+    assert_eq!(after["state"], "done", "{after}");
+    assert_eq!(after["event"]["type"], "command.completed");
+    // The same record the resend would get, numbers and all.
+    let stamp = |event: &serde_json::Value| {
+        (event["generation"].clone(), event["seq"].clone(), event["emittedAtMs"].clone())
+    };
+    assert_eq!(stamp(&after["event"]), stamp(&direct));
+}
+
+/// A command id that is not this deployment's is simply absent (D8), and one with a `/` in it is a
+/// 404 rather than a match on a truncated key.
+#[tokio::test]
+async fn the_command_status_route_is_session_bound_and_unforgiving_about_the_id() {
+    let harness = boot().await;
+
+    let no_session = send(
+        harness.port(),
+        "GET",
+        "/v1/commands/cmd_anything________",
+        &[("Origin", DEPLOYMENT_A)],
+        None,
+    )
+    .await;
+    assert_eq!(no_session.status, 401, "{}", no_session.body);
+
+    let sliced = send(
+        harness.port(),
+        "GET",
+        "/v1/commands/cmd_a/cmd_b",
+        &[("Origin", DEPLOYMENT_A), ("X-Relay-Session", harness.session_id.as_str())],
+        None,
+    )
+    .await;
+    assert_eq!(sliced.status, 404, "{}", sliced.body);
+}
+
+// ---------------------------------------------------------------------------
 // Removed features (design §4.3)
 // ---------------------------------------------------------------------------
 
@@ -847,9 +905,34 @@ async fn a_removed_feature_is_refused_as_not_routed_yet() {
         "job.log",
         "trigger.list",
         "trigger.poll-now",
+        "browser.register-agreement",
     ] {
         let event = harness.control(fixture_inner(name)).await;
         assert_eq!(rejection_of(&event).0, "not_routed_yet", "{name}: {event}");
+    }
+
+    // The conversation-scoped ones need a conversation this server owns, or the scope check would
+    // answer first.
+    turns::create(
+        harness.ctx.as_ref(),
+        &ConversationRow {
+            deployment_id: DEPLOYMENT_A.into(),
+            conversation_id: CONVERSATION.into(),
+            kind: "issue".into(),
+            project_id: Some("proj_dev".into()),
+            issue_id: Some("DEV-1284".into()),
+            revision: 3,
+            generation: 1,
+        },
+    )
+    .expect("create the conversation");
+    let mut revision = 3;
+    for name in ["conversation.share", "attachment.put-remote"] {
+        let event = harness
+            .conversation(1, serde_json::json!(revision), fixture_inner(name))
+            .await;
+        assert_eq!(rejection_of(&event).0, "not_routed_yet", "{name}: {event}");
+        revision = revision_of(&event);
     }
 }
 

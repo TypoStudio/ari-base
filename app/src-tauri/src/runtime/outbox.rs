@@ -153,30 +153,11 @@ impl From<rusqlite::Error> for OutboxError {
 #[derive(Clone)]
 pub struct EventLog {
     ctx: Arc<dyn RuntimeContext>,
-    /// Where a **shared** conversation's events are queued for its server (RLY-4-3b).
-    ///
-    /// Here rather than at the call sites because there are a dozen of them and design §7's rule is
-    /// about every event, not about the ones somebody remembered: "이때부터 공유 중인 대화는 직접 연결
-    /// 중에도 동기화한다". One place that records an event is one place that syncs it.
-    ///
-    /// `None` — the default — syncs nothing, which is the right behaviour for a build with no relay
-    /// and for every test about something else. An unshared conversation is skipped whether this is
-    /// set or not: `share::record_event` reads the flag.
-    share: Option<Outbox>,
 }
 
 impl EventLog {
     pub fn new(ctx: Arc<dyn RuntimeContext>) -> EventLog {
-        EventLog { ctx, share: None }
-    }
-
-    /// Attaches the outbox a shared conversation's events are queued on (RLY-4-3b).
-    ///
-    /// The **core's** outbox, so a shared conversation's traffic counts against the same ceiling the
-    /// core refuses new turns on (design §8) rather than against a second one nobody reads.
-    pub fn with_share(mut self, outbox: Outbox) -> EventLog {
-        self.share = Some(outbox);
-        self
+        EventLog { ctx }
     }
 
     /// Records one event and hands it to every subscriber.
@@ -242,29 +223,6 @@ impl EventLog {
 
             (seq as u64, generation as u32, payload)
         };
-
-        // RLY-4-3b — if this conversation is shared, the event is sealed with its record key and
-        // queued for its server. Outside the storage lock, because the sharing check and the seal
-        // take the lock themselves; after the row exists, because the `seq` that goes into the record
-        // has to be the one the row got.
-        //
-        // A failure here does not fail the event. The event is recorded — that is the fact the app's
-        // own history rests on — and a record that could not be queued is a delivery problem the
-        // outbox and the drain already report (`storage_full`, `relay_delivery_failed`). Losing the
-        // local event to protect the upload would be the wrong way round.
-        if let Some(outbox) = self.share.as_ref() {
-            if let Err(e) = super::share::record_event(
-                self.ctx.as_ref(),
-                outbox,
-                deployment_id,
-                conversation_id,
-                generation,
-                seq,
-                &event,
-            ) {
-                eprintln!("[relay] 공유 중인 대화의 이벤트를 전송 대기열에 넣지 못했습니다: {e}");
-            }
-        }
 
         // Outside the storage lock: a subscriber's channel must never be able to block a database
         // guard. Same shape `RuntimeContext::emit` publishes, so a subscriber cannot tell which

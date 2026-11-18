@@ -35,7 +35,6 @@ use crate::auth::disconnect::LogoutOutcome;
 use crate::capabilities::{capabilities, Capabilities};
 use crate::runtime::context::AppFile;
 use crate::runtime::deployments::{self, DeploymentError, DeploymentRecord};
-use crate::auth::browser_approval::{self, BrowserApproval, Revoked};
 use crate::runtime::{RuntimeContext, SharedRuntime};
 use crate::state::{ConnectionStatus, SharedState};
 use crate::transport::LocalTransportHandle;
@@ -452,30 +451,6 @@ pub fn deployments_set_label(
     Ok(view(ctx, &record, current_status(&app, &deployment_id)))
 }
 
-/// Records whether this server may relay commands from other computers. Stored only — RLY-4 is
-/// what makes it do anything.
-///
-/// Refused while more than one account is connected to the server (IST-75): the relayed loop runs
-/// as one device per server, and with several accounts there is no single one to run it as.
-#[tauri::command]
-pub fn deployments_set_remote(
-    app: AppHandle,
-    runtime: State<'_, SharedRuntime>,
-    deployment_id: String,
-    enabled: bool,
-) -> Result<DeploymentView, IpcError> {
-    let ctx = runtime.inner().as_ref();
-    if enabled && accounts_of(ctx, &deployment_id).len() > 1 {
-        return Err(IpcError::new(
-            "REMOTE_MULTI_ACCOUNT",
-            "이 서버에 계정이 둘 이상 연결되어 있어 원격 접근을 켤 수 없습니다. 계정을 하나만 남긴 뒤 다시 시도하세요."
-                .to_string(),
-        ));
-    }
-    let record = deployments::set_remote_enabled(ctx, &deployment_id, enabled)?;
-    Ok(view(ctx, &record, current_status(&app, &deployment_id)))
-}
-
 /// Lets this app's windows register this computer with the server on their own again, or stops
 /// them (IST-86-4, U3). 연결 해제 turns it off; this is the way back.
 #[tauri::command]
@@ -599,94 +574,6 @@ pub async fn runners_authenticate(
     )
     .await
     .map_err(|e| IpcError::new("RUNNER_AUTH_FAILED", e))
-}
-
-// ---------- approved browsers (RLY-4-4) ----------
-
-/// The browsers one server has approved, revoked ones included.
-///
-/// Revoked rows are in the list on purpose: a user who revoked a browser by mistake needs to see
-/// that it happened, and a row that simply vanishes reads the same as a browser that was never
-/// there. `canReadRecords` is the other half of the honesty — a browser that has not published a
-/// record agreement key receives no key envelopes, and the screen says so instead of implying that
-/// approval alone opens the history.
-#[tauri::command]
-pub fn browsers_list(
-    runtime: State<'_, SharedRuntime>,
-    deployment_id: String,
-) -> Result<Vec<BrowserApproval>, IpcError> {
-    let storage = runtime
-        .storage()
-        .map_err(|e| IpcError::new("STORAGE_UNAVAILABLE", e.to_string()))?;
-    browser_approval::list(storage.conn(), &deployment_id)
-        .map_err(|e| IpcError::new("BROWSER_LIST_FAILED", e.to_string()))
-}
-
-/// Revokes one browser key: the native window, then the write, the session close and the rotation.
-///
-/// **No native window** (RLY-5-82). Design §8 keeps a decision about this computer on this
-/// computer, and this command has exactly one caller: the app's own settings window, which *is*
-/// this computer. No page can reach it — it is a Tauri IPC command, not a `/v1/*` route. A second
-/// window carrying 허용/거부 on top of the button the user just pressed is indistinguishable from
-/// the pairing approval, which is how it read: “회수 눌렀는데 왜 허용하라고 뜨지?”
-///
-/// What that window was for — telling the user that the loss cannot be undone (§7.2, "이미
-/// 내려받은 평문·과거 키는 원격으로 회수할 수 없다") — is still owed, and the settings window
-/// now says it in place: the button asks once more before it calls this.
-///
-/// Runs on a worker: `revoke` talks to the deployment server.
-#[tauri::command]
-pub async fn browsers_revoke(
-    app: AppHandle,
-    deployment_id: String,
-    browser_key_id: String,
-) -> Result<Revoked, IpcError> {
-    let handle = app.clone();
-    tauri::async_runtime::spawn_blocking(move || {
-        let runtime = handle
-            .try_state::<SharedRuntime>()
-            .map(|state| state.inner().clone())
-            .ok_or_else(|| IpcError::new("STORAGE_UNAVAILABLE", "런타임이 준비되지 않았습니다".into()))?;
-        // What the revocation costs is reported by `Revoked` once it is done — which conversations
-        // rotated, how many envelopes went out — so nothing has to be counted up front.
-        let remote: Option<std::sync::Arc<crate::transport::remote::RemoteLoop>>;
-        // Both registries the revocation has to reach live in the transport, and the transport
-        // outlives this call, so one `Arc` clone carries both.
-        let transport = match handle.try_state::<LocalTransportHandle>() {
-            Some(h) => std::sync::Arc::clone(h.transport()),
-            None => {
-                return Err(IpcError::new(
-                    "BROWSER_REVOKE_FAILED",
-                    "루프백 서버가 열려 있지 않습니다".into(),
-                ))
-            }
-        };
-
-        // The relay loop is what publishes wrapped record keys (RLY-4-4b): it holds the device
-        // credential, the backoff and the one-request-per-server rule. When remote access has never
-        // been switched on for this server there is no loop, and `NoRelayLoop` is the honest stand-in
-        // — there is nowhere for an envelope to go, and the revocation is not made less true by that.
-        let queue: &dyn browser_approval::KeyEnvelopeApi =
-            match handle.try_state::<std::sync::Arc<crate::transport::remote::RemoteLoop>>() {
-                Some(loop_state) => {
-                    remote = Some(std::sync::Arc::clone(loop_state.inner()));
-                    remote.as_deref().expect("just set")
-                }
-                None => &browser_approval::NoRelayLoop,
-            };
-
-        browser_approval::revoke(
-            runtime.as_ref(),
-            &transport.browsers,
-            &transport.sessions,
-            queue,
-            &deployment_id,
-            &browser_key_id,
-        )
-        .map_err(|e| IpcError::new("BROWSER_REVOKE_FAILED", e.to_string()))
-    })
-    .await
-    .map_err(|e| IpcError::new("BROWSER_REVOKE_FAILED", e.to_string()))?
 }
 
 // ---------- helpers ----------

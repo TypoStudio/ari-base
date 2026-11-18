@@ -13,7 +13,6 @@ import {
   deploymentsPause,
   deploymentsRemove,
   deploymentsSetLabel,
-  deploymentsSetRemote,
   deploymentsSetAutoConnect,
   settingsCapabilities,
   settingsCheckUpdates,
@@ -27,11 +26,8 @@ import {
   settingsSetUpdateAddress,
   settingsSetDeviceName,
   settingsUpdateStatus,
-  browsersList,
-  browsersRevoke,
   FEATURE_LABEL,
   SUPPORT_LABEL,
-  type BrowserApproval,
   type Capabilities,
   type AccountView,
   type DeploymentView,
@@ -54,7 +50,6 @@ import { standaloneStatus, type StandaloneView } from './standaloneApi'
 const SECTIONS = [
   { id: 'device', label: '기기' },
   { id: 'servers', label: '서버 목록' },
-  { id: 'browsers', label: '연결된 브라우저' },
   { id: 'features', label: '지원 기능' },
   { id: 'diagnostics', label: '진단' },
   { id: 'update', label: '업데이트' },
@@ -156,68 +151,6 @@ const adding = ref(false)
 
 const rowError = ref<IpcError | null>(null)
 
-// ---------- approved browsers, per server (RLY-4-4) ----------
-//
-// The list the design asks the app to be able to show ("이미 승인된 브라우저"): which browsers may
-// drive this computer, and which of them can read the conversation records the server holds. The two
-// are not the same permission, which is why `canReadRecords` is its own column rather than implied
-// by the row existing.
-
-const browsers = ref<Record<string, BrowserApproval[]>>({})
-const revoking = ref('')
-const browserError = ref<IpcError | null>(null)
-/** What the last revocation did, so the screen can say it rather than just going quiet. */
-const revokeResult = ref('')
-
-async function loadBrowsers() {
-  const next: Record<string, BrowserApproval[]> = {}
-  for (const row of deployments.value) {
-    try {
-      next[row.deploymentId] = await browsersList(row.deploymentId)
-    } catch {
-      // A server whose list cannot be read shows as empty rather than hiding every other server.
-    }
-  }
-  browsers.value = next
-}
-
-function browsersOf(row: DeploymentView): BrowserApproval[] {
-  return browsers.value[row.deploymentId] ?? []
-}
-
-/// The browser a revocation is being confirmed for (RLY-5-84), or `null`.
-///
-/// Revoking cannot be undone for what that browser already downloaded, so it is confirmed — in a
-/// dialog **inside this window**, which is where the button is. It used to open a second app window
-/// carrying 허용/거부: the same window a pairing request uses, so pressing 회수 and being asked to
-/// “허용” something read as a different question altogether. A button that changed into 정말 회수
-/// was the first attempt at fixing that, and it said too little for something this final.
-const revokeTarget = ref<BrowserApproval | null>(null)
-
-function askRevokeBrowser(item: BrowserApproval) {
-  browserError.value = null
-  revokeResult.value = ''
-  revokeTarget.value = item
-}
-
-async function revokeBrowser(item: BrowserApproval) {
-  browserError.value = null
-  revokeResult.value = ''
-  revokeTarget.value = null
-  revoking.value = item.browserKeyId
-  try {
-    const done = await browsersRevoke(item.deploymentId, item.browserKeyId)
-    revokeResult.value =
-      `세션 ${done.sessionsClosed}개를 닫고, 대화 ${done.rotatedConversations.length}개의 기록 키 세대를 ` +
-      `교체했습니다. 남은 브라우저에 키 봉투 ${done.envelopesPublished}건을 전달했습니다.`
-    await loadBrowsers()
-  } catch (e) {
-    browserError.value = asIpcError(e)
-  } finally {
-    revoking.value = ''
-  }
-}
-
 // ---------- disconnecting from a server (RLY-4-10) ----------
 //
 // There is no sign-in here any more. Connecting is done from the browser — "이 컴퓨터 연결" opens a
@@ -291,7 +224,6 @@ async function refreshLive() {
     // Leave what is on screen. A failed refresh is not news; the next tick is five seconds away.
     return
   }
-  await loadBrowsers()
 }
 
 /**
@@ -319,7 +251,6 @@ async function refreshNow() {
     loadError.value = asIpcError(e)
   }
   try {
-    await loadBrowsers()
     await loadMetrics()
     await loadStandalone()
   } finally {
@@ -421,7 +352,6 @@ async function load() {
   } catch {
     // The 지원 기능 table is informational; failing to read it must not hide the server list.
   }
-  await loadBrowsers()
   await loadMetrics()
 }
 
@@ -685,18 +615,13 @@ async function togglePause(row: DeploymentView, event: Event) {
 // Each switch shows only its name; what it does is behind a "?" beside it, shown on hover, on
 // keyboard focus, and pinned by a click. The handlers are the same three as before.
 
-type ServerOption = 'pause' | 'remote' | 'auto'
+type ServerOption = 'pause' | 'auto'
 
 const SERVER_OPTIONS: readonly { key: ServerOption; name: string; hint: string }[] = [
   {
     key: 'pause',
     name: '일시 중지',
     hint: '새 요청만 막고 실행 중인 작업은 계속합니다. 모두 멈추려면 메뉴바의 ‘전체 작업 중단’을 쓰십시오.',
-  },
-  {
-    key: 'remote',
-    name: '원격 접근',
-    hint: '다른 컴퓨터의 브라우저가 이 서버를 거쳐 이 컴퓨터를 쓰게 합니다. 연결된 계정이 하나일 때만 켤 수 있습니다.',
   },
   {
     key: 'auto',
@@ -709,13 +634,11 @@ const SERVER_OPTIONS: readonly { key: ServerOption; name: string; hint: string }
 
 function optionChecked(row: DeploymentView, key: ServerOption): boolean {
   if (key === 'pause') return row.status === 'paused'
-  if (key === 'remote') return row.remoteEnabled
   return row.autoConnect
 }
 
 function toggleOption(row: DeploymentView, key: ServerOption, event: Event) {
   if (key === 'pause') void togglePause(row, event)
-  else if (key === 'remote') void toggleRemote(row, event)
   else void toggleAutoConnect(row, event)
 }
 
@@ -843,17 +766,6 @@ async function toggleAutoConnect(row: DeploymentView, event: Event) {
   }
 }
 
-async function toggleRemote(row: DeploymentView, event: Event) {
-  const enabled = (event.target as HTMLInputElement).checked
-  rowError.value = null
-  try {
-    await deploymentsSetRemote(row.deploymentId, enabled)
-    await load()
-  } catch (e) {
-    rowError.value = asIpcError(e)
-    await load()
-  }
-}
 </script>
 
 <template>
@@ -1118,63 +1030,6 @@ async function toggleRemote(row: DeploymentView, event: Event) {
          is there rather than while it is selected, so a half-filled first-run form survives too. -->
     <Standalone v-if="standaloneEntry" v-show="section === 'standalone'" embedded @view="noteStandalone" />
 
-    <!-- RLY-4-4. Which browsers may drive this computer, and which of them can read the records the
-         server holds. Two permissions, two columns: approving a browser lets it send commands, and
-         it reads records only once it has published a key the app verified. -->
-    <section v-show="section === 'browsers'">
-      <h2 class="card-title"><svg class="ico" viewBox="0 0 24 24" aria-hidden="true" v-html="SECTION_ICONS.browsers"></svg>연결된 브라우저</h2>
-      <p class="note">
-        새 브라우저 승인은 브라우저에서 시작하고 이 컴퓨터의 확인 창에서 코드를 대조합니다. 여기서는
-        이미 승인된 목록을 보고 회수할 수 있습니다.
-      </p>
-
-      <p v-if="browserError" class="error">{{ browserError.message }}</p>
-      <p v-if="revokeResult" class="note">{{ revokeResult }}</p>
-
-      <div v-for="row in deployments" :key="row.deploymentId" class="trigger-server">
-        <h3>{{ row.label || row.deploymentId }} <span class="mono dim">{{ row.deploymentId }}</span></h3>
-
-        <p v-if="browsersOf(row).length === 0" class="empty">승인된 브라우저 없음</p>
-        <table v-else class="triggers">
-          <thead>
-            <tr>
-              <th>브라우저 키</th>
-              <th>승인 시각</th>
-              <th>기록 열람</th>
-              <th>상태</th>
-              <th></th>
-            </tr>
-          </thead>
-          <tbody>
-            <tr v-for="item in browsersOf(row)" :key="item.browserKeyId">
-              <td class="mono">{{ item.browserKeyId }}</td>
-              <td>{{ item.approvedAt }}</td>
-              <td>{{ item.canReadRecords ? '가능' : '키 없음' }}</td>
-              <td>{{ item.revokedAt ? '회수됨' : '승인됨' }}</td>
-              <td>
-                <button
-                  v-if="!item.revokedAt"
-                  type="button"
-                  :disabled="revoking !== ''"
-                  @click="askRevokeBrowser(item)"
-                >{{ revoking === item.browserKeyId ? '회수 중…' : '회수' }}</button>
-              </td>
-            </tr>
-          </tbody>
-        </table>
-      </div>
-
-      <p class="note">
-        회수하면 그 브라우저의 세션이 즉시 끊기고, 공유 중인 대화의 기록 키 세대가 교체되어 이후 내용은
-        열리지 않습니다. <strong>이미 내려받은 내용과 이전 키는 회수할 수 없습니다.</strong>
-        회수 전에 이 컴퓨터의 확인 창이 한 번 더 묻습니다.
-      </p>
-      <p class="note">
-        기록 열람이 <strong>키 없음</strong>인 브라우저는 이 컴퓨터에 명령을 보낼 수는 있지만 서버에 보관된
-        대화 기록은 읽지 못합니다. 앱이 검증하지 않은 키로는 기록 키를 감싸지 않기 때문입니다.
-      </p>
-    </section>
-
     <section v-show="section === 'features'">
       <h2 class="card-title"><svg class="ico" viewBox="0 0 24 24" aria-hidden="true" v-html="SECTION_ICONS.features"></svg>지원 기능</h2>
       <p class="note">
@@ -1314,30 +1169,6 @@ async function toggleRemote(row: DeploymentView, event: Event) {
         <div class="actions">
           <button ref="confirmCancel" type="button" @click="answerConfirm(false)">취소</button>
           <button type="submit" @click="answerConfirm(true)">{{ confirmation.confirmLabel }}</button>
-        </div>
-      </div>
-    </div>
-
-    <!-- The revocation dialog (RLY-5-84). In this window rather than in a second one: the button
-         that opens it is here, and a separate app window is what made a revocation look like a
-         pairing approval. -->
-    <div v-if="revokeTarget" class="dlg-overlay" @click.self="revokeTarget = null">
-      <div class="dlg" role="dialog" aria-modal="true" aria-labelledby="revoke-title">
-        <h2 id="revoke-title">이 브라우저의 연결을 회수할까요?</h2>
-        <dl class="facts">
-          <dt>서버</dt>
-          <dd class="mono">{{ revokeTarget.deploymentId }}</dd>
-          <dt>브라우저 키</dt>
-          <dd class="mono">{{ revokeTarget.browserKeyId }}</dd>
-        </dl>
-        <p class="note">
-          회수하면 이 브라우저의 세션이 즉시 끊기고 새 연결·명령이 거부됩니다. 공유 중인 대화의
-          기록 키 세대를 교체하므로, 이후 올라가는 내용은 이 브라우저에서 열리지 않습니다.
-        </p>
-        <p class="banner danger">이미 내려받은 내용과 이전 키는 회수할 수 없습니다.</p>
-        <div class="actions">
-          <button type="button" @click="revokeTarget = null">취소</button>
-          <button type="submit" @click="revokeBrowser(revokeTarget)">회수</button>
         </div>
       </div>
     </div>

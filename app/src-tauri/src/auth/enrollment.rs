@@ -302,6 +302,23 @@ pub fn enrollments_of(
         .collect())
 }
 
+/// The browser key ids still approved for one server, for `confirm::new_browser`'s "이미 승인된
+/// 브라우저" line. (Moved from `browser_approval` when P1 removed it.)
+///
+/// Key ids rather than the friendly names the server's device list carries: the app has the ids
+/// locally and would have to ask the server for the names, and a name supplied by the party being
+/// guarded against is not a name to put in a security window.
+pub fn live_browser_ids(conn: &Connection, deployment_id: &str) -> Result<Vec<String>, EnrollmentError> {
+    let mut stmt = conn.prepare(
+        "SELECT browser_key_id
+           FROM approved_browsers
+          WHERE deployment_id = ?1 AND revoked_at IS NULL
+          ORDER BY approved_at, browser_key_id",
+    )?;
+    let rows = stmt.query_map(rusqlite::params![deployment_id], |row| row.get::<_, String>(0))?;
+    Ok(rows.collect::<Result<Vec<_>, _>>()?)
+}
+
 /// Every live approval, in the shape [`ApprovedBrowsers`](crate::transport::ApprovedBrowsers)
 /// holds them.
 ///

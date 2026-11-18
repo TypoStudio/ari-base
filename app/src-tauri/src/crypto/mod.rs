@@ -14,7 +14,6 @@ pub mod envelope;
 pub mod frame;
 pub mod identity;
 pub mod keys;
-pub mod records;
 pub mod session;
 pub mod vectors;
 pub mod wire;

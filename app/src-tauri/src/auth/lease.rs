@@ -154,7 +154,7 @@ pub fn heartbeat_path(device_id: &str) -> String {
 }
 
 /// The heartbeat's JSON body, built once and used twice: the signature covers these bytes and
-/// [`HttpLeaseApi`](crate::transport::remote::HttpLeaseApi) puts these same bytes on the wire.
+/// [`HttpLeaseApi`] puts these same bytes on the wire.
 ///
 /// One function rather than a `json!` literal at each end, because "the two must be byte-identical"
 /// is not something two literals can promise (결함 5).
@@ -352,12 +352,95 @@ impl std::fmt::Display for LeaseApiError {
 }
 
 /// The heartbeat call. A trait so the manager can be driven by a fake with no network and no
-/// clock of its own; [`HttpLeaseApi`](crate::transport::remote::HttpLeaseApi) is the real one.
+/// clock of its own; [`HttpLeaseApi`] is the real one.
 pub trait LeaseApi: Send + Sync {
     fn heartbeat<'a>(
         &'a self,
         request: HeartbeatRequest,
     ) -> Pin<Box<dyn Future<Output = Result<HeartbeatResponse, LeaseApiError>> + Send + 'a>>;
+}
+
+/// How long a heartbeat may take before it counts as silence.
+///
+/// Shorter than the lease and shorter than the renewal interval: a call that has not answered in
+/// ten seconds has already lost most of the margin the next renewal would have had, and hanging on
+/// would mean the *next* three renewals never went out either.
+const TIMEOUT: std::time::Duration = std::time::Duration::from_secs(10);
+
+/// [`LeaseApi`] over HTTP against the deployment server.
+///
+/// Moved here from the deleted remote transport: the heartbeat is the one call of it this app keeps.
+pub struct HttpLeaseApi;
+
+impl LeaseApi for HttpLeaseApi {
+    fn heartbeat<'a>(
+        &'a self,
+        request: HeartbeatRequest,
+    ) -> Pin<Box<dyn Future<Output = Result<HeartbeatResponse, LeaseApiError>> + Send + 'a>> {
+        Box::pin(async move {
+            // The same rule the pairing calls follow: `http` only to loopback, so a credential is
+            // never put on the wire in the clear to a machine on the network. Reused rather than
+            // restated — one spelling of "where may this app talk" is the point of it.
+            let base = crate::auth::pairing::HttpPairingApi::base(&request.deployment_id)
+                .map_err(|e| LeaseApiError::Unreachable(e.to_string()))?;
+            let url = format!("{base}{}", heartbeat_path(&request.device_id));
+
+            let client = crate::http::builder()
+                .timeout(TIMEOUT)
+                .build()
+                .map_err(|e| LeaseApiError::Unreachable(e.to_string()))?;
+
+            let response = client
+                .post(url)
+                .header("Authorization", &request.authorization)
+                .header("X-Org-Id", &request.org_id)
+                // `.body` rather than `.json`: the signature in `authorization` covers `sha256` of
+                // exactly these bytes (결함 5), and a second serialisation of the same two fields is
+                // a different request from the one that was signed. `lease::heartbeat_body` built
+                // them.
+                .header("content-type", "application/json")
+                .body(request.body.clone())
+                .send()
+                .await
+                .map_err(|e| LeaseApiError::Unreachable(e.to_string()))?;
+
+            let status = response.status().as_u16();
+            if status != 200 {
+                return Err(classify(status));
+            }
+
+            let body: serde_json::Value = response
+                .json()
+                .await
+                .map_err(|e| LeaseApiError::Unreachable(e.to_string()))?;
+            let data = body.get("data").cloned().unwrap_or(serde_json::Value::Null);
+            serde_json::from_value(data)
+                .map_err(|e| LeaseApiError::Unreachable(format!("응답을 해석할 수 없습니다: {e}")))
+        })
+    }
+}
+
+/// A refusal status turned into one of the things the app does about it.
+///
+/// `404` joins `410` under [`LeaseApiError::Revoked`]: a device this server has never heard of and
+/// one it has cut off are the same situation from here, and a 404 is also what the whole feature
+/// being switched off looks like (`requireRelayEnabled`, `docs/relay-rollout.md`).
+///
+/// **`401` does not** (RLY-5-44). The server answers a revoked device with `410 DEVICE_REVOKED`
+/// and has no need of a second way to say it; its 401s are `DEVICE_AUTH_SKEW` and
+/// `DEVICE_AUTH_INVALID` — a clock, a signature, a stripped header. Ending the registration over
+/// one throws away every browser approval for a device the server still considers live, and the
+/// only way back is to pair again. See [`LeaseApiError::Unauthenticated`].
+///
+/// Every other status is silence, because a 500 or a 502 says nothing about entitlement and must
+/// not look like a revocation.
+fn classify(status: u16) -> LeaseApiError {
+    match status {
+        404 | 410 => LeaseApiError::Revoked,
+        401 => LeaseApiError::Unauthenticated,
+        403 => LeaseApiError::OrgAccessLost,
+        other => LeaseApiError::Unreachable(format!("HTTP {other}")),
+    }
 }
 
 /// Ending the turns of one server, without the manager having to know what a session is.
@@ -1176,5 +1259,39 @@ mod tests {
             assert!((13_500..=16_500).contains(&value), "{value}");
         }
         assert_eq!(jitter(1), 1, "too small to spread");
+    }
+
+    #[test]
+    fn only_a_definite_refusal_ends_the_registration() {
+        assert_eq!(classify(410), LeaseApiError::Revoked);
+        assert_eq!(classify(404), LeaseApiError::Revoked);
+        assert_eq!(classify(403), LeaseApiError::OrgAccessLost);
+        // RLY-5-44. The server says `410` when a device is revoked. Its 401s are a clock outside
+        // the 60-second window, a signature it would not take, a header something stripped — and
+        // ending the registration over one leaves a paired computer unable to be connected to.
+        assert_eq!(classify(401), LeaseApiError::Unauthenticated);
+        for quiet in [500, 502, 503, 429, 418] {
+            assert!(
+                matches!(classify(quiet), LeaseApiError::Unreachable(_)),
+                "HTTP {quiet} says nothing about entitlement"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn a_plaintext_host_on_the_network_is_refused_before_anything_is_sent() {
+        let request = HeartbeatRequest {
+            deployment_id: "http://issue.example-a.test".into(),
+            device_id: "dev_5BsJZSPshSbKBs11uZRzuQ".into(),
+            org_id: "org_a".into(),
+            authorization: "Relay-Device dev_5BsJZSPshSbKBs11uZRzuQ.1.sig".into(),
+            protocol_versions: vec![1],
+            running_conversations: 0,
+            body: heartbeat_body(&[1], 0, None),
+        };
+        assert!(matches!(
+            HttpLeaseApi.heartbeat(request).await,
+            Err(LeaseApiError::Unreachable(_))
+        ));
     }
 }

@@ -68,7 +68,6 @@ use crate::runtime::deployments::{canonical_origin, same_deployment};
 use crate::runtime::{logins, mcp, NativeDecision, RuntimeContext, RuntimeError};
 use crate::transport::ApprovedBrowsers;
 
-use super::browser_approval::{self, RecordScope};
 use super::confirm;
 use super::enrollment::{self, Enrollment, EnrollmentError};
 
@@ -357,12 +356,6 @@ pub struct Paired {
     /// Whether this server already trusted a browser, i.e. whether the user answered the 새 브라우저
     /// 승인 window rather than the first-pairing one (design §7.2 second paragraph).
     pub additional_browser: bool,
-    /// How far back this browser may read records — [`RecordScope::CurrentGeneration`] unless the
-    /// user said 과거 기록 포함. The caller hands it to
-    /// [`browser_approval::grant_records`](super::browser_approval::grant_records); it is not acted
-    /// on here, because a server that cannot be reached must cost the browser its record keys and
-    /// not its approval.
-    pub record_scope: RecordScope,
     /// The account this computer now acts as on that server, from the pairing (RLY-4-10). Empty
     /// when the server named none, which makes it that server's single anonymous entry.
     pub account_user_id: String,
@@ -529,7 +522,7 @@ pub fn handle_pair_link(
     // the storage mutex must not be held while an OS dialog is on screen.
     let existing = {
         let storage = ctx.storage()?;
-        browser_approval::live_browser_ids(storage.conn(), &deployment_id)
+        enrollment::live_browser_ids(storage.conn(), &deployment_id)
             .map_err(|e| PairingError::Storage(e.to_string()))?
     };
     // **Another** browser, not merely "some browser is approved" (RLY-5-79).
@@ -619,35 +612,6 @@ pub fn handle_pair_link(
         NativeDecision::Unavailable => return Err(PairingError::ConfirmUnavailable),
     }
 
-    // The scope question, and only for a browser joining a machine that already has records. A first
-    // browser has no history to be granted, so asking would be a window with one honest answer.
-    let record_scope = if additional_browser {
-        let shared = {
-            let storage = ctx.storage()?;
-            crate::storage::records::shared_conversations(storage.conn(), &deployment_id)
-                .map_err(|e| PairingError::Storage(e.to_string()))?
-                .len()
-        };
-        if shared == 0 {
-            RecordScope::CurrentGeneration
-        } else {
-            match ctx.ui().confirm(confirm::past_records(
-                &deployment_id,
-                &view.browser_key_id,
-                shared,
-            )) {
-                NativeDecision::Approved => RecordScope::AllGenerations,
-                // Denied and Unavailable both grant less. A window nobody could answer must not be
-                // the way to get the whole history.
-                NativeDecision::Denied | NativeDecision::Unavailable => {
-                    RecordScope::CurrentGeneration
-                }
-            }
-        }
-    } else {
-        RecordScope::CurrentGeneration
-    };
-
     // The browser is looking at the same code and is about to be told this was approved here
     // (RLY-5-23), so it can finalise instead of asking for the same comparison twice. Best effort:
     // a server without the route, or a request that fails, costs one extra click in the browser and
@@ -732,7 +696,6 @@ pub fn handle_pair_link(
         device_id,
         browser_key_id: view.browser_key_id,
         additional_browser,
-        record_scope,
         account_user_id,
         mcp_configured,
     })
@@ -1183,7 +1146,7 @@ fn iso_now(now_ms: u64) -> String {
 pub struct HttpPairingApi;
 
 impl HttpPairingApi {
-    /// `pub(crate)` for `transport::remote` (RLY-2-11), which sends a signed heartbeat to the same
+    /// `pub(crate)` for `auth::lease` (RLY-2-11), which sends a signed heartbeat to the same
     /// servers and must follow the same rule about where this app may talk. One spelling of it.
     pub(crate) fn base(deployment_id: &str) -> Result<String, PairingError> {
         let trimmed = deployment_id.trim().trim_end_matches('/');
@@ -1949,7 +1912,6 @@ mod tests {
             handle_pair_link(&ctx, &api, &registrar, &browsers, Some(PORT), &link(DEPLOYMENT_A))
                 .expect("pair");
         assert!(!paired.additional_browser);
-        assert_eq!(paired.record_scope, RecordScope::CurrentGeneration);
 
         let asked = ctx.ui_script().requests();
         assert_eq!(asked.len(), 1, "a first browser is one question, not two");
@@ -1982,8 +1944,6 @@ mod tests {
                 .expect("second");
         assert!(paired.additional_browser);
         assert_eq!(paired.browser_key_id, SECOND_KEY);
-        // No records are shared yet, so the scope question is not asked and the narrow scope stands.
-        assert_eq!(paired.record_scope, RecordScope::CurrentGeneration);
 
         let asked = ctx.ui_script().requests();
         assert_eq!(asked.len(), 2);
@@ -2072,60 +2032,6 @@ mod tests {
             "and this one is not: {}",
             last.detail
         );
-    }
-
-    #[test]
-    fn the_scope_question_only_grants_history_on_an_explicit_yes() {
-        for (answer, expected) in [
-            (NativeDecision::Approved, RecordScope::AllGenerations),
-            (NativeDecision::Denied, RecordScope::CurrentGeneration),
-            // Nobody could be asked: the narrow scope, never the broad one.
-            (NativeDecision::Unavailable, RecordScope::CurrentGeneration),
-        ] {
-            let ctx = InMemoryRuntimeContext::new();
-            ctx.register_deployment(DEPLOYMENT_A);
-            let browsers = ApprovedBrowsers::new();
-            let registrar = FakeRegistrar::default();
-
-            let first = FakeApi::new(view(ctx.now_ms()));
-            ctx.ui_script().push_decision(NativeDecision::Approved);
-            handle_pair_link(&ctx, &first, &registrar, &browsers, Some(PORT), &link(DEPLOYMENT_A))
-                .expect("first");
-
-            // One shared conversation, so the scope question has something to be about.
-            {
-                let storage = ctx.storage().expect("storage");
-                crate::storage::records::current_key(
-                    &storage,
-                    DEPLOYMENT_A,
-                    "conv_1",
-                    "2026-09-12T00:00:00.000Z",
-                )
-                .expect("record key");
-            }
-
-            const SECOND_KEY: &str = "brw_secondbrowser____a";
-            let mut second_view = view(ctx.now_ms());
-            second_view.browser_key_id = SECOND_KEY.into();
-            second_view.browser_public_key = browser_jwk();
-            let second = FakeApi::substituting(second_view, Some(SECOND_KEY), None);
-            ctx.ui_script().push_decision(NativeDecision::Approved);
-            ctx.ui_script().push_decision(answer);
-
-            let paired = handle_pair_link(
-                &ctx,
-                &second,
-                &registrar,
-                &browsers,
-                Some(PORT),
-                &link(DEPLOYMENT_A),
-            )
-            .expect("second");
-            assert_eq!(paired.record_scope, expected, "answer {answer:?}");
-            let asked = ctx.ui_script().requests();
-            assert_eq!(asked.len(), 3, "the scope is a window of its own");
-            assert!(asked[2].detail.contains("공유 중인 대화  1개"));
-        }
     }
 
     // ── The SAS and key substitution (RLY-4-4, C3) ─────────────────────────────────────────────

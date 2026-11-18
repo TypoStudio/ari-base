@@ -95,7 +95,6 @@ futures = "0.3"
 # Only ever pulled in by the `test-support` feature below — `runtime::test_ctx` puts its store in
 # a throwaway directory. Optional so a release build does not carry it.
 tempfile = { version = "3", optional = true }
-tokio-tungstenite = { version = "0.26", default-features = false, features = ["handshake"] }
 # ---- IST-86-5 Standalone. `tar` is already in the tree through the updater. `xz2` with `static`
 # builds its own liblzma: without it, it links whatever pkg-config finds on the build machine, and
 # Homebrew's dylib is not on a user's machine. `hmac` is the version `hkdf` already uses; `semver`

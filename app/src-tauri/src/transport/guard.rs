@@ -118,9 +118,8 @@ pub enum Route {
         conversation_id: String,
         permission_id: String,
     },
-    /// `GET /v1/ws` — the event socket (see `transport::socket`). The same session as every other
-    /// route, carried in `Sec-WebSocket-Protocol` because a browser cannot set a header on a
-    /// WebSocket; the upgrade handler moves it into `X-Relay-Session` before this guard runs.
+    /// `GET /v1/ws` — the event socket's path. Its server side was removed in P1; the route stays so
+    /// the path keeps answering `426` until protocol v2 drops it.
     Socket,
     /// `GET /v1/commands/:commandId` — what happened to one command (RLY-5-1).
     ///
@@ -700,7 +699,12 @@ fn is_json(headers: &HeaderMap) -> bool {
 
 /// One stderr line per refusal. Method, path, origin and host — nothing else ever goes in here.
 pub fn log_rejection(method: &Method, path: &str, headers: &HeaderMap, rejection: &Rejection) {
-    eprintln!(
+    eprintln!("{}", rejection_line(method, path, headers, rejection));
+}
+
+/// The line [`log_rejection`] writes, apart so a test can read it.
+fn rejection_line(method: &Method, path: &str, headers: &HeaderMap, rejection: &Rejection) -> String {
+    format!(
         "[relay] {} {} | Origin={} | Host={} -> {} {}",
         method,
         path,
@@ -708,7 +712,7 @@ pub fn log_rejection(method: &Method, path: &str, headers: &HeaderMap, rejection
         header(headers, "host").unwrap_or("-"),
         rejection.status,
         rejection.reason
-    );
+    )
 }
 
 #[cfg(test)]
@@ -717,6 +721,34 @@ mod tests {
 
     fn list(entries: &[&str]) -> Vec<String> {
         entries.iter().map(|e| normalize_allow_entry(e)).collect()
+    }
+
+    /// Design §7.1 — no key and no envelope bytes in a log line. A refusal is the line the loopback
+    /// path writes about a request, so it is built from the request's method, path, origin and host
+    /// only, whatever else the request carried. (Replaces the remote loop's log test, which went with
+    /// the remote transport in P1.)
+    #[test]
+    fn a_refusal_line_carries_no_session_key_or_body() {
+        let session = "c2Vzc2lvbi1rZXktdGhhdC1tdXN0LW5ldmVyLWJlLWxvZ2dlZC1hbnl3aGVyZQ";
+        let mut headers = HeaderMap::new();
+        headers.insert("origin", "https://issue.example-a.test".parse().unwrap());
+        headers.insert("host", "127.0.0.1:47600".parse().unwrap());
+        headers.insert("x-relay-session", session.parse().unwrap());
+        headers.insert("authorization", format!("Bearer {session}").parse().unwrap());
+        headers.insert("sec-websocket-protocol", session.parse().unwrap());
+        let rejection = Rejection { status: 401, reason: "unknown-session", origin: None };
+
+        let line = rejection_line(&Method::POST, "/v1/conversations/conv_x/commands", &headers, &rejection);
+
+        assert!(line.contains("https://issue.example-a.test") && line.contains("127.0.0.1:47600"), "{line}");
+        assert!(!line.contains(session), "a log line carried the session: {line}");
+        // A base64url run that long is either ciphertext or a key; neither belongs in a log.
+        let longest = line
+            .split(|c: char| !(c.is_ascii_alphanumeric() || c == '-' || c == '_'))
+            .map(str::len)
+            .max()
+            .unwrap_or(0);
+        assert!(longest <= 48, "a log line carried a {longest}-character opaque run: {line}");
     }
 
     // ---- the five origin tests carried over from the RLY-0-3 spike ----

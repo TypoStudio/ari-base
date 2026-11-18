@@ -59,10 +59,6 @@ pub mod conversations;
 /// The permission table — opaque ids out, the CLI's own request id in.
 pub mod permissions;
 
-// ---- RLY-4-3b: 대화 공유 ----
-/// Whether a conversation's records may be copied to its server, and the upload that follows.
-pub mod share;
-
 // ---- RLY-3-6: 빠른대화 조정기 ----
 /// The model↔tool loop of a `kind: "quick"` conversation, run in the app rather than in a tab.
 pub mod quickchat;
@@ -78,10 +74,6 @@ pub mod workspaces;
 // ---- RLY-3-5: 첨부 업로드·미리보기 ----
 /// The `att_` store: uploaded bytes and picked files, referred to by id and never by path.
 pub mod attachments;
-
-// ---- RLY-4-6: 암호화 첨부 ----
-/// The same `att_` store, over the relay: sealed chunks in the object store, ids on the wire.
-pub mod remote_attachments;
 
 // ---- IST-53: 러너가 만든 이슈에 대화 첨부 등록 ----
 /// A conversation's files onto the issue a runner created through MCP.

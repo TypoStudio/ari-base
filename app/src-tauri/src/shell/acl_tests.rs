@@ -107,8 +107,6 @@ fn a_connected_servers_page_cannot_touch_settings_pairing_or_credentials() {
             "deployments_remove",
             "deployments_logout",
             "runners_authenticate",
-            "browsers_list",
-            "browsers_revoke",
             "confirm_answer",
             "logs_recent",
             // And the one that would let it grant another origin.

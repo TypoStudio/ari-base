@@ -314,13 +314,10 @@ impl CommandCore {
         scope: Arc<dyn ScopeCheck>,
         backend: Arc<dyn CommandBackend>,
     ) -> CommandCore {
-        // One outbox, shared by the ceiling check below and by the event log's sharing hook
-        // (RLY-4-3b): a shared conversation's uploads and a turn's room are the same budget.
-        let outbox = Outbox::new(Arc::clone(&ctx));
         CommandCore {
             dedupe: Dedupe::new(Arc::clone(&ctx)),
-            events: EventLog::new(Arc::clone(&ctx)).with_share(outbox.clone()),
-            outbox,
+            events: EventLog::new(Arc::clone(&ctx)),
+            outbox: Outbox::new(Arc::clone(&ctx)),
             lanes: ConversationLanes::new(),
             permissions: PermissionTable::new(Arc::clone(&ctx)),
             ctx,
@@ -332,11 +329,7 @@ impl CommandCore {
     }
 
     /// Replaces the outbox, for a caller that wants a different size cap.
-    ///
-    /// The event log's sharing hook is re-pointed at the same one, or the cap a caller asked for would
-    /// apply to turns and not to a shared conversation's uploads.
     pub fn with_outbox(mut self, outbox: Outbox) -> CommandCore {
-        self.events = EventLog::new(Arc::clone(&self.ctx)).with_share(outbox.clone());
         self.outbox = outbox;
         self
     }
@@ -1211,32 +1204,11 @@ pub struct RuntimeBackend {
     sessions: super::sessions::SessionStore,
     /// `(deploymentId, conversationId) -> session id`. D8: keyed on the pair.
     session_ids: Mutex<HashMap<(String, String), String>>,
-    /// The quick-chat coordinator (RLY-3-6), attached after construction for the same reason the
-    /// trigger worker is: it is built from this backend's session store and job locks. `None` in a
+    /// The quick-chat coordinator (RLY-3-6), attached after construction because it is built from
+    /// this backend's session store. `None` in a
     /// build that never started one, and then a `quick.*` command is refused rather than silently
     /// doing nothing.
     quickchat: Mutex<Option<Arc<super::quickchat::QuickChat>>>,
-    /// What `conversation.share` needs (RLY-4-3b): the **core's** outbox, so a backfill counts against
-    /// the same ceiling the core refuses new turns on, and the one call that deletes a server copy.
-    ///
-    /// Attached after construction, like the two above, because the outbox belongs to the
-    /// `CommandCore` that is built *from* this backend. Unset, `conversation.share` is refused with
-    /// `not_routed_yet` rather than answered — a build that cannot upload must not report that it
-    /// shared something.
-    share: Mutex<Option<(super::outbox::Outbox, Arc<dyn super::share::ShareApi>)>>,
-    /// What `attachment.put-remote` needs (RLY-4-6): the presign route and the object store, both
-    /// behind traits so a test drives them without a socket.
-    ///
-    /// Attached after construction like the three above, and for the same reason: the presign is
-    /// signed with this device's key, which is not known until a server has been paired. Unset, the
-    /// command is refused — an app that cannot fetch the object cannot re-run the checks, and design
-    /// §7.1 puts the checks on this side.
-    remote_attachments: Mutex<
-        Option<(
-            Arc<dyn super::remote_attachments::PresignApi>,
-            Arc<dyn super::remote_attachments::ObjectStore>,
-        )>,
-    >,
 }
 
 /// `workspace.cli-sessions` with no `limit`. The desktop caller's own default.
@@ -1245,7 +1217,7 @@ const DEFAULT_CLI_SESSIONS: u32 = 30;
 /// The most `workspace.cli-sessions` will answer with, whatever is asked for.
 ///
 /// A ceiling rather than a preference: every entry costs a file open to read its first user message,
-/// and the number is chosen by a remote page. Same reasoning as `job.log`'s tail cap.
+/// and the number is chosen by a remote page.
 const MAX_CLI_SESSIONS: usize = 100;
 
 impl RuntimeBackend {
@@ -1255,27 +1227,7 @@ impl RuntimeBackend {
             sessions: super::sessions::SessionStore::new(),
             session_ids: Mutex::new(HashMap::new()),
             quickchat: Mutex::new(None),
-            share: Mutex::new(None),
-            remote_attachments: Mutex::new(None),
         }
-    }
-
-    /// Hands the backend what `attachment.put-remote` needs (RLY-4-6). Replaces any previous pair.
-    pub fn set_remote_attachments(
-        &self,
-        presign: Arc<dyn super::remote_attachments::PresignApi>,
-        objects: Arc<dyn super::remote_attachments::ObjectStore>,
-    ) {
-        *self.remote_attachments.lock().expect("remote attachment lock") = Some((presign, objects));
-    }
-
-    /// Hands the backend what `conversation.share` needs (RLY-4-3b). Replaces any previous pair.
-    pub fn set_share(
-        &self,
-        outbox: super::outbox::Outbox,
-        api: Arc<dyn super::share::ShareApi>,
-    ) {
-        *self.share.lock().expect("share lock") = Some((outbox, api));
     }
 
     /// Hands the backend the quick-chat coordinator (RLY-3-6). Replaces any previous one.
@@ -1852,38 +1804,6 @@ impl CommandBackend for RuntimeBackend {
                     }
                     Ok(serde_json::json!({ "effort": effort }))
                 }
-                // RLY-4-5 — 원격 공유. The whole of it is `runtime::share`; what belongs here is only
-                // the refusal for a build that cannot upload. Answering "shared" from a build with no
-                // outbox would be reporting a decision whose consequence never happens.
-                InnerCommand::ConversationShare(share) => {
-                    let Some((outbox, api)) = self.share.lock().expect("share lock").clone() else {
-                        return Err(coded_rejection(
-                            reject::NOT_ROUTED_YET,
-                            "이 앱은 대화를 서버에 공유할 수 없습니다.",
-                        ));
-                    };
-                    let events = super::outbox::EventLog::new(self.ctx.clone());
-                    let result = if share.enabled {
-                        super::share::enable(
-                            &self.ctx,
-                            &events,
-                            &outbox,
-                            &deployment,
-                            &conversation,
-                        )
-                    } else {
-                        super::share::disable(
-                            self.ctx.as_ref(),
-                            api.as_ref(),
-                            &outbox,
-                            &deployment,
-                            &conversation,
-                        )
-                        .await
-                    };
-                    let result = result.map_err(|e| e.to_string())?;
-                    Ok(serde_json::to_value(result).unwrap_or(serde_json::Value::Null))
-                }
                 // RLY-3-11 — the delete the 에이전트 관리 screen had greyed out. Two halves that have
                 // to happen together: the session (its child, its supervision and its transcript
                 // directory) and the conversation record (its row, its events, its open prompts).
@@ -2040,48 +1960,6 @@ impl CommandBackend for RuntimeBackend {
                         "removedLines": proposal.removed_lines,
                         "isNew": proposal.is_new,
                     }))
-                }
-                // RLY-4-4. The browser hands over the long-term ECDH key it wants its record keys
-                // wrapped to. Everything load-bearing about this arm is a refusal:
-                //
-                //  - the **subject** is `request.browser_key_id`, the approved key the transport
-                //    saw sign this frame, never a field of the payload. Otherwise one approved
-                //    browser could register a key for another and read its records;
-                //  - the **claim** is verified against the identity key this app approved under a
-                //    compared SAS (`records::verify_agreement_claim`, inside `register_agreement_key`).
-                //    A key that arrives without a signature the approved browser would make is not
-                //    stored — design §7.2's "서버가 보내 준 공개 키만으로 새 상대를 자동 신뢰하거나
-                //    키 변경을 자동 수락하지 않는다", which applies to this path too even though it
-                //    is the loopback: the browser's page is served by that same server (§7.4).
-                //
-                // The answer says nothing the caller did not send. It is an acknowledgement, not a
-                // grant: whether envelopes follow depends on what the *user* approved, and saying
-                // so here would be the app asserting a scope it does not decide.
-                InnerCommand::BrowserRegisterAgreement(register) => {
-                    let claim = crate::auth::browser_approval::AgreementKeyClaim {
-                        browser_key_id: request.browser_key_id.clone(),
-                        agreement_public_key: register.agree_public_jwk.clone(),
-                        signature: register.claim.clone(),
-                    };
-                    let storage = self.ctx.storage().map_err(|e| e.to_string())?;
-                    crate::auth::browser_approval::register_agreement_key(
-                        storage.conn(),
-                        &deployment,
-                        &claim,
-                        &chrono::DateTime::from_timestamp_millis(self.ctx.now_ms() as i64)
-                            .unwrap_or_else(chrono::Utc::now)
-                            .to_rfc3339_opts(chrono::SecondsFormat::Millis, true),
-                    )
-                    .map_err(|e| match e {
-                        // Two different next steps for the browser, so two codes rather than one
-                        // sentence: re-sign, or pair again.
-                        crate::auth::browser_approval::ApprovalError::Record(_) => coded_rejection(
-                            reject::SCOPE,
-                            "합의 키 서명이 이 브라우저의 신원 키와 맞지 않습니다.".to_string(),
-                        ),
-                        other => other.to_string(),
-                    })?;
-                    Ok(serde_json::json!({ "registered": true }))
                 }
                 InnerCommand::RunnersList(_) => {
                     // §3.2 — the API key never leaves; a machine's binary paths and base URLs are
@@ -2502,34 +2380,6 @@ impl CommandBackend for RuntimeBackend {
                     .map_err(attachment_rejection)?;
                     Ok(outcome.to_json())
                 }
-                // RLY-4-6. The relayed upload: the bytes are already in the object store, sealed
-                // with this conversation's record key. Nothing in the command is believed — the app
-                // downloads the object itself and re-runs every RLY-3-5 check against the plaintext
-                // before it is stored (design §7.1), deleting the object if any of them refuses.
-                InnerCommand::AttachmentPutRemote(put) => {
-                    let Some((presign, objects)) = self
-                        .remote_attachments
-                        .lock()
-                        .expect("remote attachment lock")
-                        .clone()
-                    else {
-                        return Err(coded_rejection(
-                            reject::NOT_ROUTED_YET,
-                            "이 앱은 아직 원격 첨부를 받을 준비가 되지 않았습니다.",
-                        ));
-                    };
-                    let stored = super::remote_attachments::accept_remote_upload(
-                        self.ctx.as_ref(),
-                        presign.as_ref(),
-                        objects.as_ref(),
-                        &deployment,
-                        &conversation,
-                        &put,
-                    )
-                    .await
-                    .map_err(|e| coded_rejection(e.code(), &e.message()))?;
-                    Ok(stored.to_json())
-                }
                 InnerCommand::AttachmentList(_) => {
                     let list =
                         super::attachments::list(self.ctx.as_ref(), &deployment, &conversation)
@@ -2621,7 +2471,10 @@ impl CommandBackend for RuntimeBackend {
                 | InnerCommand::JobGet(_)
                 | InnerCommand::JobLog(_)
                 | InnerCommand::TriggerList(_)
-                | InnerCommand::TriggerPollNow(_) => {
+                | InnerCommand::TriggerPollNow(_)
+                | InnerCommand::ConversationShare(_)
+                | InnerCommand::AttachmentPutRemote(_)
+                | InnerCommand::BrowserRegisterAgreement(_) => {
                     Err(reject::NOT_ROUTED_YET.to_string())
                 }
             }

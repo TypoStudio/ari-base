@@ -170,7 +170,7 @@ fn handle_pair_deep_link(app: &AppHandle, url: &str) {
 /// The registration was fine; nothing had asked for the lease.
 ///
 /// Per account (IST-75): only the account that just paired gets (re)started loops. The server's
-/// other accounts are separate devices with their own leases and trigger loops, and restarting them
+/// other accounts are separate devices with their own leases, and restarting them
 /// would only drop their state.
 ///
 /// Reads the row back rather than taking the values from `Paired`, so the lease is started from the
@@ -197,10 +197,6 @@ pub(crate) fn start_lease_for(
             return;
         }
     };
-    let live_on_server = rows
-        .iter()
-        .filter(|row| row.deployment_id == deployment_id)
-        .count();
     let Some(lease) = auth::lease_for_deployment(
         rows,
         deployment_id,
@@ -210,36 +206,9 @@ pub(crate) fn start_lease_for(
         eprintln!("[relay] {deployment_id} 의 등록이 없거나 조직이 없어 임대를 시작하지 않습니다");
         return;
     };
-    // The relayed-conversation loop signs with the device id too, and it was only ever started at
-    // boot. A re-pairing replaces this computer's device on the server and revokes the old one, so
-    // a loop left on the old id was answered `410 DEVICE_REVOKED` on every poll.
-    // Only a loop that is already running: 원격 접근 is switched on separately (design §7), and a
-    // pairing must not start it.
-    let remote = app
-        .try_state::<std::sync::Arc<transport::remote::RemoteLoop>>()
-        .map(|state| std::sync::Arc::clone(state.inner()))
-        .filter(|remote| remote.is_registered(deployment_id));
-    // A tokio context: the loops are spawned tasks.
+    // A tokio context: the loop is a spawned task.
     let leases = std::sync::Arc::clone(leases.inner());
     tauri::async_runtime::block_on(async move {
-        if let Some(remote) = remote {
-            // 원격 접근 runs one loop per server on one device (IST-75). With a second account now
-            // connected there is no single device left to sign it with, so it stops rather than
-            // carrying on as whichever account happened to start it.
-            if live_on_server > 1 {
-                remote.stop_for(&lease.deployment_id);
-                eprintln!(
-                    "[relay] {} 에 계정이 둘 이상 연결되어 원격 접근을 멈췄습니다",
-                    lease.deployment_id
-                );
-            } else {
-                remote.start_for(transport::remote::RemoteDeployment {
-                    deployment_id: lease.deployment_id.clone(),
-                    device_id: lease.device_id.clone(),
-                    org_id: lease.org_id.clone(),
-                });
-            }
-        }
         leases.start_for(lease);
     });
     eprintln!("[relay] {deployment_id} 의 {account_user_id} 계정 권한 임대를 시작했습니다");
@@ -614,7 +583,6 @@ pub fn run() {
             commands_settings::deployments_add,
             commands_settings::deployments_remove,
             commands_settings::deployments_set_label,
-            commands_settings::deployments_set_remote,
             // IST-86-4 (U3). Whether the app's windows may register this computer by themselves.
             commands_settings::deployments_set_auto_connect,
             // RLY-5-4: 연결 일시 중지, from the settings window.
@@ -624,11 +592,6 @@ pub fn run() {
             // There is no sign-in command: pairing is the sign-in (see `auth::disconnect`).
             commands_settings::deployments_logout,
             commands_settings::runners_authenticate,
-            // RLY-4-4. Approving a browser happens through the deep link and a native window;
-            // listing and revoking one is the settings screen's, and revoking is the production
-            // writer for `approved_browsers.revoked_at` that RLY-4-1's review recorded as missing.
-            commands_settings::browsers_list,
-            commands_settings::browsers_revoke,
             // IST-86-3. The window commands. Who may call which is `command_names.rs`.
             shell::commands::app_version,
             shell::commands::list_servers,
@@ -819,7 +782,7 @@ pub fn run() {
             let leases = identity.as_ref().map(|identity| {
                 auth::LeaseManager::new(
                     runtime_ref.clone(),
-                    std::sync::Arc::new(transport::remote::HttpLeaseApi),
+                    std::sync::Arc::new(auth::lease::HttpLeaseApi),
                     std::sync::Arc::clone(identity),
                     // RLY-5-4: the interrupt an expired lease causes now lives in the coordinator,
                     // so a lease running out and a logout end work the same way.
@@ -844,16 +807,6 @@ pub fn run() {
                 )),
                 std::sync::Arc::new(runtime::quickchat::NoJobDispatcher),
             )));
-
-            // What the relayed path (RLY-4-3) needs from the loopback block below: the *same* command
-            // core, so there is one de-duplication store and one event log across both connection
-            // paths (design §8), and the session registry, which is where a relayed command's
-            // `senderId` is resolved to key material. Both stay `None` when loopback would not bind
-            // — with no session registry there are no keys and a relayed command could only be
-            // refused, so there is nothing for a loop to do.
-            let mut relay_core: Option<std::sync::Arc<runtime::commands::CommandCore>> = None;
-            let mut relay_sessions: Option<std::sync::Arc<dyn transport::remote::RemoteSessions>> =
-                None;
 
             match tauri::async_runtime::block_on(async {
                 let host: std::sync::Arc<dyn transport::TransportHost> = std::sync::Arc::new(
@@ -884,9 +837,7 @@ pub fn run() {
                     }
 
                     // The shared command core (RLY-2-6). Attached after `start` because it needs
-                    // the runtime context, and the same instance will be handed to the remote
-                    // transport (RLY-4-3): design §8 wants one de-duplication store and one event
-                    // log across both connection paths, not one per path.
+                    // the runtime context.
                     let mut core = runtime::commands::CommandCore::new(
                         runtime_ref.clone(),
                         core_scope.clone() as std::sync::Arc<dyn runtime::commands::ScopeCheck>,
@@ -902,17 +853,6 @@ pub fn run() {
                     // browser could never see the result of.
                     core = core.with_pause_gate(std::sync::Arc::clone(&pauses));
                     let core = std::sync::Arc::new(core);
-                    // RLY-4-3b: `conversation.share` needs the core's own outbox — so a shared
-                    // conversation's uploads count against the same ceiling a turn does — and the one
-                    // call that asks a server to delete its copy.
-                    backend.set_share(
-                        core.outbox().clone(),
-                        std::sync::Arc::new(runtime::share::HttpShareApi)
-                            as std::sync::Arc<dyn runtime::share::ShareApi>,
-                    );
-                    relay_core = Some(std::sync::Arc::clone(&core));
-                    relay_sessions = Some(std::sync::Arc::clone(handle.transport())
-                        as std::sync::Arc<dyn transport::remote::RemoteSessions>);
                     handle.attach_core(core);
                     // A logout closes this server's browser sessions (RLY-5-4); the registry lives
                     // on the transport, so the coordinator is given the transport.
@@ -938,7 +878,7 @@ pub fn run() {
                     // in the runtime's own event vocabulary.
                     runtime::bridge::spawn(runtime_ref.clone());
                 }
-                // Not fatal: the tray, the settings window and the remote transport (RLY-2-11) do
+                // Not fatal: the tray, the settings window and the lease loop (RLY-2-11) do
                 // not depend on the loopback listener, and a machine that cannot bind loopback at
                 // all is better served by an app that says so than by one that exits.
                 Err(e) => eprintln!("[relay] loopback transport unavailable: {e}"),
@@ -1114,96 +1054,6 @@ pub fn run() {
             // coordinator through managed state (RLY-5-4).
             app.manage(std::sync::Arc::clone(&lifecycle));
 
-            // The server-relayed conversation path (RLY-4-3). One independent loop, outbox and
-            // backoff state per server (D8), started only for a server that has `remote_enabled` set
-            // *and* an enrolment to sign with. Four things have to exist for it to be worth starting:
-            // the command core and the session registry (both from the loopback block), the device
-            // identity key, and the leases that gate it — without any one of them a relayed command
-            // could only be refused.
-            if let (Some(core), Some(sessions), Some(identity), Some(leases)) =
-                (relay_core, relay_sessions, identity.as_ref(), leases.as_ref())
-            {
-                let remote = transport::remote::RemoteLoop::new(
-                    runtime_ref.clone(),
-                    std::sync::Arc::new(transport::remote::HttpRemoteApi),
-                    core,
-                    sessions,
-                    std::sync::Arc::clone(identity),
-                    // The same gate the trigger worker uses: a lease that is not Active and a server
-                    // the user paused both read as "do not poll" (RLY-2-11, RLY-5-4).
-                    std::sync::Arc::new(auth::PausableLeaseGate::new(
-                        std::sync::Arc::clone(leases) as std::sync::Arc<dyn auth::LeaseGate>,
-                        std::sync::Arc::clone(&pauses),
-                    )) as std::sync::Arc<dyn auth::LeaseGate>,
-                );
-
-                let handle = app.handle().clone();
-                let status_leases = std::sync::Arc::clone(leases);
-                remote.set_observer(std::sync::Arc::new(move |deployment_id: &str, active: bool| {
-                    // 원격 연결 while a browser on another computer is driving this one. When it
-                    // stops, the status goes back to whatever the *lease* says rather than to a
-                    // status of its own — "no remote browser" is the ordinary state of a connected
-                    // server, not a different kind of connection.
-                    let status = if active {
-                        state::ConnectionStatus::RemoteConnected
-                    } else {
-                        status_leases
-                            .state(deployment_id)
-                            .map(|lease| lease.connection_status())
-                            .unwrap_or(state::ConnectionStatus::Disconnected)
-                    };
-                    {
-                        let managed = handle.state::<SharedState>();
-                        let mut guard = managed.0.lock().expect("state lock");
-                        guard.set_status(deployment_id, status);
-                    }
-                }));
-
-                let enrolled = runtime_ref
-                    .storage()
-                    .map_err(|e| e.to_string())
-                    .and_then(|s| auth::load_enrollments(s.conn()).map_err(|e| e.to_string()));
-                match enrolled {
-                    Ok(rows) => {
-                        let enabled: std::collections::HashSet<&str> = deployments
-                            .iter()
-                            .filter(|record| record.remote_enabled)
-                            .map(|record| record.deployment_id.as_str())
-                            .collect();
-                        // 원격 접근 is one loop per server on one device (IST-75): a server with more
-                        // than one account connected has no single device to run it as.
-                        let mut per_server: std::collections::HashMap<String, usize> =
-                            std::collections::HashMap::new();
-                        for row in &rows {
-                            *per_server.entry(row.deployment_id.clone()).or_default() += 1;
-                        }
-                        tauri::async_runtime::block_on(async {
-                            for row in rows {
-                                if !enabled.contains(row.deployment_id.as_str()) {
-                                    continue; // 원격 접근은 별도 활성화 (design §7)
-                                }
-                                if per_server.get(&row.deployment_id).copied().unwrap_or(0) > 1 {
-                                    eprintln!(
-                                        "[relay] {} 에 계정이 둘 이상 연결되어 원격 접근을 시작하지 않습니다",
-                                        row.deployment_id
-                                    );
-                                    continue;
-                                }
-                                let Some(org_id) = row.org_ids.first().cloned() else {
-                                    continue; // already reported by the lease loop above
-                                };
-                                remote.start_for(transport::remote::RemoteDeployment {
-                                    deployment_id: row.deployment_id,
-                                    device_id: row.device_id,
-                                    org_id,
-                                });
-                            }
-                        });
-                    }
-                    Err(e) => eprintln!("[relay] 원격 전송을 시작하지 못했습니다: {e}"),
-                }
-                app.manage(remote);
-            }
             {
                 // The name the user gave this machine, so `AppState` is not stale from the first
                 // frame. `settings_get` reads the file directly; this is for whoever shows it
