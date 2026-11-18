@@ -1,0 +1,34 @@
+{
+  "outer": {
+    "protocolVersion": 2,
+    "deploymentId": "https://issue.example-a.test",
+    "keyGeneration": 0,
+    "senderId": "dev_5BsJZSPshSbKBs11uZRzuQ",
+    "targetId": "brw_19CAqY3_VUp3r-nz-R9mxA",
+    "conversationId": "conv_eBDSuDrJ2V6vMAmsykyHJg",
+    "seq": 3,
+    "expiresAtMs": 1789000060000,
+    "direction": "device-to-browser",
+    "ciphertext": "gvLW6jQiGPun-gs91q3LZGodVJXM2RT1W_-kPOsGOC7sqabpgfENQ4CIeBlTU9w8_7zWV6HtO0KJt07sB2L1mVz8pIh8iDbo-SQRX_886j82ai1Ra2oDTg"
+  },
+  "inner": {
+    "type": "turn.ended",
+    "conversationId": "conv_eBDSuDrJ2V6vMAmsykyHJg",
+    "generation": 1,
+    "seq": 131,
+    "emittedAtMs": 1789000142000,
+    "turnId": "turn_qfZyml9VRL9QpLdoQ0P5cQ",
+    "commandId": "cmd_zGXqvyeSkOnjFVYyQRmpxw",
+    "outcome": "completed",
+    "revision": 9,
+    "usage": {
+      "contextTokens": 48200,
+      "contextWindow": 200000,
+      "inputTokens": 8241,
+      "outputTokens": 612,
+      "cacheReadTokens": 7168,
+      "cacheWriteTokens": 1024,
+      "costUsd": 0.0187
+    }
+  }
+}

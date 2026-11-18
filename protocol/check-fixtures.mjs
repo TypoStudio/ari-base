@@ -319,6 +319,22 @@ function checkInner(file, outer, inner, variant = false) {
     })
   }
 
+  // P4 (plan §6) — a host tool's call says so; nothing else is a source.
+  if (type === 'conversation.tool-call' && 'source' in inner && inner.source !== 'host') {
+    fail(file, `conversation.tool-call.source is "host" when present, got ${inner.source}`)
+  }
+  // P4 (plan §6) — turn.ended.usage carries only the documented keys, every one optional.
+  if (type === 'turn.ended' && 'usage' in inner) {
+    if (!isPlainObject(inner.usage)) fail(file, 'turn.ended.usage must be an object when present')
+    else {
+      for (const [key, value] of Object.entries(inner.usage)) {
+        if (!USAGE_KEYS.includes(key)) fail(file, `turn.ended.usage has unknown key "${key}"`)
+        else if (key === 'costUsd' ? !(typeof value === 'number' && value >= 0) : !isNonNegativeInt(value)) {
+          fail(file, `turn.ended.usage.${key} must be a non-negative number`)
+        }
+      }
+    }
+  }
   if (type === 'conversation.start') checkStart(file, inner)
   if (type === 'conversation.snapshot') {
     for (const key of START_REMOVED) if (key in inner) fail(file, `conversation.snapshot must not carry "${key}" (v1)`)
@@ -334,6 +350,10 @@ function checkInner(file, outer, inner, variant = false) {
   walkRemoved(file, 'inner', inner)
   walkIds(file, 'inner', inner)
 }
+
+const USAGE_KEYS = [
+  'contextTokens', 'contextWindow', 'inputTokens', 'outputTokens', 'cacheReadTokens', 'cacheWriteTokens', 'costUsd',
+]
 
 const COMMON_COMMAND_KEYS = [
   'type', 'commandId', 'clientRequestId', 'conversationId', 'generation', 'issuedAtMs', 'expectedRevision',

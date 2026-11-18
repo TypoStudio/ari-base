@@ -161,8 +161,10 @@ describe('LocalRelayTransport', () => {
     expect(capabilities.features.folderPick).toBe('native')
     expect(capabilities.features.workspaces).toBe('direct')
     expect(capabilities.features.sessionDelete).toBe('direct')
-    // P3 stores `instructions` and P4 applies them; the row says which (README §3.2).
-    expect(capabilities.features.instructions).toBe('unsupported')
+    // P4 applies `instructions` and adds the tool host and accounts rows (README §3.2, §8).
+    expect(capabilities.features.instructions).toBe('direct')
+    expect(capabilities.features.tools).toBe('direct')
+    expect(capabilities.features.accounts).toBe('native')
   })
 
   it('takes a row the app did not answer for as unsupported, and ignores a row it does not know', async () => {

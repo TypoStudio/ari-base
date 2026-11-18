@@ -38,10 +38,14 @@ export type AgentFeature =
   | 'attachments'
   | 'filePick'
   /**
-   * Whether `StartSessionArgs.instructions` is applied to the runner. `unsupported` until P4: the app
-   * stores them sealed and does not yet hand them on (README §3.2).
+   * Whether `StartSessionArgs.instructions` is applied to the runner. `direct` from P4; a P3 app
+   * stores them sealed and answers `unsupported` (README §3.2).
    */
   | 'instructions'
+  /** P4 — conversations get the app's tool host through its gate (README §3.2, §8). */
+  | 'tools'
+  /** P4 — account management. `native`: only the app's own settings window signs in or removes one. */
+  | 'accounts'
 
 export type AgentFeatureSupport = 'direct' | 'native' | 'unsupported'
 

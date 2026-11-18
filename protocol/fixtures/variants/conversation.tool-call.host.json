@@ -1,0 +1,29 @@
+{
+  "outer": {
+    "protocolVersion": 2,
+    "deploymentId": "https://issue.example-a.test",
+    "keyGeneration": 0,
+    "senderId": "dev_5BsJZSPshSbKBs11uZRzuQ",
+    "targetId": "brw_19CAqY3_VUp3r-nz-R9mxA",
+    "conversationId": "conv_eBDSuDrJ2V6vMAmsykyHJg",
+    "seq": 1,
+    "expiresAtMs": 1789000060000,
+    "direction": "device-to-browser",
+    "ciphertext": "C4bHGfJIJsPFr_7u3jW97xoAjkQDwed_IDR8DxikO5V2uRlhNzt0OEIRKWS_cxqi6dTf43-o1hmCXV07GQf1GYRzhSugL28zklKZuJTVvIvMqwY_BbmwKKqC9I5xERmX"
+  },
+  "inner": {
+    "type": "conversation.tool-call",
+    "conversationId": "conv_eBDSuDrJ2V6vMAmsykyHJg",
+    "generation": 1,
+    "seq": 120,
+    "emittedAtMs": 1789000130500,
+    "turnId": "turn_qfZyml9VRL9QpLdoQ0P5cQ",
+    "toolUseId": "tool_Hd2kQ1ZaH7bNmX0lTvE9Aw",
+    "name": "add_note",
+    "input": {
+      "title": "회의 메모",
+      "body": "다음 주 화요일까지 초안을 보낸다."
+    },
+    "source": "host"
+  }
+}

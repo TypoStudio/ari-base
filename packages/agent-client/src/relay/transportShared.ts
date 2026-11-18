@@ -243,6 +243,8 @@ export const ALL_FEATURES: readonly AgentFeature[] = [
   'attachments',
   'filePick',
   'instructions',
+  'tools',
+  'accounts',
 ]
 
 export const SUPPORT_VALUES: readonly AgentFeatureSupport[] = ['direct', 'native', 'unsupported']

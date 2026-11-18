@@ -327,7 +327,88 @@ pub struct RunnerSpec {
     /// IST-111 — the permission mode a new conversation starts in when the browser names none.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub default_mode: Option<String>,
+    /// P4 — tools for an OpenAI-compatible server whose support cannot be detected (plan §2.2).
+    /// Absent keeps what is stored. Ignored by runner types whose tool support is fixed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tools: Option<ToolsSwitch>,
+    /// P4 — the output ceiling sent with each model request (plan §2.5). Absent keeps what is
+    /// stored; the app's default is 8192.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_output_tokens: Option<u32>,
 }
+
+/// `RunnerSpec.tools` — the account switch of plan §5.1. `managed` and `prices` are deliberately
+/// not settable from a page, so they have no field here.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum ToolsSwitch {
+    On,
+    Off,
+}
+
+/// One role default of `settings.session.roles` (plan §5.1): which runner, and optionally which
+/// model, a role pre-selects. `runnerId` is checked at decode like every other runner id.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct RoleChoice {
+    pub runner_id: RunnerId,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model: Option<String>,
+}
+
+/// `settings.session.roles` (plan §5.1). `chat` is what a conversation picker pre-selects, `work`
+/// is what `runners.ask` uses when it names no runner (then `chat`, then `defaultRunnerId`), and
+/// `screen` is a fork's own screen's choice. Absent roles fall back as just said.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct RoleDefaults {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub chat: Option<RoleChoice>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub work: Option<RoleChoice>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub screen: Option<RoleChoice>,
+}
+
+/// `turn.ended.usage` and the `usage` of a `runners.ask` answer (README §4.2, plan §2.8, §6).
+///
+/// Every key optional: a runner reports what it knows. `contextTokens`/`contextWindow` are how full
+/// a resident session's context is; the token counts are this turn's (summed over the steps of a
+/// tool loop); `costUsd` is the runner's own figure, never a price list of the app's.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TurnUsage {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub context_tokens: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub context_window: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub input_tokens: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub output_tokens: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cache_read_tokens: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cache_write_tokens: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cost_usd: Option<f64>,
+}
+
+/// The `result` of a completed `runners.ask` (README §3.2, plan §4.1): the answer, whether it was
+/// cut at the app's ceiling, and what it cost when the runner says.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AskAnswer {
+    pub text: String,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub truncated: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub usage: Option<TurnUsage>,
+}
+
+/// `conversation.tool-call.source` for a call the app's tool host answered — on the proxy path and
+/// on the tool loop alike (plan §1.7). A runner's own tool carries no `source`.
+pub const TOOL_SOURCE_HOST: &str = "host";
 
 /// `settings.put`'s payload and `settings.get`'s answer (RLY-3-1, D8 — app-wide, not per server).
 ///
@@ -346,6 +427,9 @@ pub struct SessionSettingsSpec {
     /// Which registered runner the agent entry points reach for first.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub default_runner_id: Option<String>,
+    /// P4 — the role defaults (plan §5.1). Absent on a `put` keeps what is stored.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub roles: Option<RoleDefaults>,
 }
 
 // ---------------------------------------------------------------------------
@@ -629,8 +713,12 @@ commands! {
     /// 에이전트 관리 for it. `attachmentIds` name files already uploaded to the control
     /// conversation's bucket; the runner reads them from its own working directory. Answers
     /// `{ text }`, or a rejection carrying the runner's own last words when it answered nothing.
+    ///
+    /// P4 (plan §4.1): `runnerId` absent is the role default — `work`, else `chat`, else
+    /// `settings.session.defaultRunnerId`; none is `runner_required`. The answer is [`AskAnswer`].
     RunnersAsk => "runners.ask" {
-        runner_id: RunnerId,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        runner_id: Option<RunnerId>,
         #[serde(skip_serializing_if = "Option::is_none")]
         model: Option<String>,
         prompt: String,
@@ -828,6 +916,10 @@ events! {
         input: serde_json::Value,
         #[serde(default, skip_serializing_if = "is_false")]
         input_truncated: bool,
+        /// [`TOOL_SOURCE_HOST`] when the app's tool host answered the call (plan §1.7), with `name`
+        /// the host's own tool name on every runner. Absent for a runner's own tool.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        source: Option<String>,
     },
     /// What that call answered (RLY-5-66).
     ///
@@ -857,7 +949,7 @@ events! {
         outcome: String,
         revision: u32,
         #[serde(skip_serializing_if = "Option::is_none")]
-        usage: Option<serde_json::Value>,
+        usage: Option<TurnUsage>,
     },
     /// RLY-5-3, design §8 — the app died between starting the CLI and recording the turn's end, so
     /// whether the outside world changed cannot be established.
@@ -1022,6 +1114,30 @@ pub mod reject {
     /// another server's id, for the reason `workspace_not_found` is (D8), and for an id whose
     /// upload never completed.
     pub const ATTACHMENT_NOT_FOUND: &str = "attachment_not_found";
+
+    // ---- P4 (plan §6) ----
+    /// `runners.ask` on a runner for which "no tools" is not established (plan §4.1).
+    pub const ASK_RUNNER_UNSUPPORTED: &str = "ask_runner_unsupported";
+    /// `runners.ask` over the per-origin limit: 2 in flight, 30 a minute. Retryable.
+    pub const ASK_BUSY: &str = "ask_busy";
+    /// `runners.ask` with a prompt over 48 KiB.
+    pub const ASK_TOO_LARGE: &str = "ask_too_large";
+    /// `runners.ask` with no `runnerId` and no role default to fall back on.
+    pub const RUNNER_REQUIRED: &str = "runner_required";
+    /// A model the runner does not list, or one that is not a model name.
+    pub const MODEL_NOT_ALLOWED: &str = "model_not_allowed";
+    /// The runner was edited so that a conversation's stored run path no longer fits it (§3.1).
+    pub const RUNNER_CHANGED: &str = "runner_changed";
+    /// A server refused the tools of an account whose `tools` switch is on (§2.2).
+    pub const TOOLS_UNSUPPORTED: &str = "tools_unsupported";
+    /// An attachment type this runner cannot take (§3.2).
+    pub const ATTACHMENT_UNSUPPORTED: &str = "attachment_unsupported";
+    /// A managed account's configuration directory could not be made or checked (§5.2).
+    pub const ACCOUNT_DIR_UNAVAILABLE: &str = "account_dir_unavailable";
+    /// `instructions` on a runner that could take them only as an argument (§4.4).
+    pub const INSTRUCTIONS_UNSUPPORTED: &str = "instructions_unsupported";
+    /// A managed account changed or removed from a page; only the settings window may (§5.3).
+    pub const ACCOUNT_NATIVE_ONLY: &str = "account_native_only";
 }
 
 #[cfg(test)]
@@ -1245,6 +1361,60 @@ mod tests {
             "text": "hi", "attachmentIds": ["att_a", "att_.."],
         });
         assert!(serde_json::from_value::<InnerCommand>(prompt).is_err(), "every element of a list");
+    }
+
+    /// Review rule 4, plan §1.4: no protocol message names a tool target. A page that tries is
+    /// refused at decode, before anything is stored.
+    #[test]
+    fn conversation_start_has_no_field_for_a_tool_server() {
+        let start = |extra: Option<(&str, serde_json::Value)>| {
+            let mut v = serde_json::json!({
+                "type": "conversation.start",
+                "commandId": "cmd_a", "clientRequestId": "req_a",
+                "conversationId": "conv_a", "generation": 0,
+                "issuedAtMs": 1, "expectedRevision": null,
+                "runnerId": "rnr_a", "model": "", "mode": "default",
+            });
+            if let Some((key, value)) = extra {
+                v[key] = value;
+            }
+            v
+        };
+        serde_json::from_value::<InnerCommand>(start(None)).expect("baseline");
+        for (key, value) in [
+            ("toolHost", serde_json::json!("http://127.0.0.1:9/api/mcp")),
+            ("mcpUrl", serde_json::json!("http://127.0.0.1:9/api/mcp")),
+            ("mcpServers", serde_json::json!({ "x": { "url": "http://127.0.0.1:9" } })),
+        ] {
+            assert!(
+                serde_json::from_value::<InnerCommand>(start(Some((key, value)))).is_err(),
+                "{key} must not decode"
+            );
+        }
+    }
+
+    /// Plan §6: the P4 fields are optional and additive. A `runners.ask` without `runnerId` decodes;
+    /// `turn.ended.usage` keeps every documented key and nothing it was not given.
+    #[test]
+    fn the_p4_fields_are_optional() {
+        let ask = serde_json::json!({
+            "type": "runners.ask",
+            "commandId": "cmd_a", "clientRequestId": "req_a",
+            "conversationId": "-", "generation": 0, "issuedAtMs": 1, "expectedRevision": null,
+            "prompt": "hi",
+        });
+        match serde_json::from_value::<InnerCommand>(ask).expect("no runnerId") {
+            InnerCommand::RunnersAsk(ask) => assert!(ask.runner_id.is_none()),
+            other => panic!("{other:?}"),
+        }
+        let usage = TurnUsage { context_tokens: Some(3), ..TurnUsage::default() };
+        assert_eq!(serde_json::to_value(&usage).unwrap(), serde_json::json!({ "contextTokens": 3 }));
+        let answer = AskAnswer { text: "a".into(), truncated: false, usage: None };
+        assert_eq!(serde_json::to_value(&answer).unwrap(), serde_json::json!({ "text": "a" }));
+        let spec = serde_json::json!({ "type": "ollama", "name": "o", "tools": "maybe" });
+        assert!(serde_json::from_value::<RunnerSpec>(spec).is_err(), "tools is on | off");
+        let spec = serde_json::json!({ "type": "ollama", "name": "o", "managed": true });
+        assert!(serde_json::from_value::<RunnerSpec>(spec).is_err(), "managed is not a page's to set");
     }
 
     #[test]

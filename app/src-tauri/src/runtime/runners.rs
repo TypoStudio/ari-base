@@ -1972,6 +1972,8 @@ mod tests {
             api_key: None,
             default_mode: None,
             default_effort: None,
+            tools: None,
+            max_output_tokens: None,
         };
         let Runner::Http(http) = from_spec(&spec, Some("rid")) else {
             panic!("an endpoint is an http runner")

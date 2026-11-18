@@ -337,14 +337,14 @@ async fn capabilities_answers_the_whole_feature_table_and_this_sessions_identity
     assert_eq!(body["features"], expected["features"]);
     assert_eq!(body["protocolVersions"], expected["protocolVersions"]);
     assert_eq!(body["appVersion"], expected["appVersion"]);
-    // 12 in protocol v2 (protocol/fixtures/capabilities/capabilities.json). The number is
+    // 14 in protocol v2 after P4 (protocol/fixtures/capabilities/capabilities.json). The number is
     // `Feature::ALL.len()`; it is spelled out so that adding a group is a deliberate change to what
     // the page is told rather than a silent one.
     assert_eq!(
         body["features"].as_object().unwrap().len(),
         capabilities::Feature::ALL.len()
     );
-    assert_eq!(capabilities::Feature::ALL.len(), 12);
+    assert_eq!(capabilities::Feature::ALL.len(), 14);
 
     // And the two fields only a session knows (D8).
     assert_eq!(body["deploymentId"], DEPLOYMENT_A);

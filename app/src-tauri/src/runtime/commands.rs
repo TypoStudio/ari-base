@@ -2225,7 +2225,12 @@ impl CommandBackend for RuntimeBackend {
                 // RLY-5-106. The files are this server's uploads to the control conversation, checked
                 // the way a prompt's are; a missing or half-uploaded one refuses the whole question.
                 InnerCommand::RunnersAsk(ask) => {
-                    let runner = super::runners::find(self.ctx.as_ref(), &ask.runner_id)
+                    // P4 seam (lane K): a missing `runnerId` resolves to the role default
+                    // (plan §4.1). Until that lands, there is nothing to fall back on.
+                    let runner_id = ask.runner_id.as_ref().ok_or_else(|| {
+                        coded_rejection(reject::RUNNER_REQUIRED, "물어볼 러너를 고르세요.")
+                    })?;
+                    let runner = super::runners::find(self.ctx.as_ref(), runner_id)
                         .await
                         .map_err(runner_rejection)?;
                     let paths = match ask.attachment_ids.as_deref() {
