@@ -15,6 +15,7 @@ AG-UI 대응표: [`docs/protocol-ag-ui-mapping.md`](../docs/protocol-ag-ui-mappi
 | `protocol/fixtures/variants/*.json` | 같은 유형의 두 번째 예시(선택 필드를 비우거나 채운 모양) |
 | `protocol/fixtures/capabilities/capabilities.json` | 기능표. Rust 가 쓰고 TS 가 읽는다 |
 | `protocol/check-fixtures.mjs` | fixture 가 이 문서를 벗어나지 않았는지 검사(`yarn check-fixtures`) |
+| `protocol/schema-cases.json` | 도구 인자 스키마 부분집합의 공용 사례. `server/schema.js`·Rust `toolhost::schema`·`agent-client` 의 `ask/schema.ts` 가 함께 돌린다 |
 | `app/spike/crypto/vectors.json` · `vectors-v2.json` | 봉투 바이트 벡터. v1 파일은 그대로 두고 v2 봉투 사례를 옆에 둔다(§7) |
 | `app/src-tauri/src/runtime/protocol.rs` | serde 구조체 |
 | `packages/agent-client/src/relay/protocol.ts` | TS 타입 |
@@ -26,6 +27,11 @@ AG-UI 대응표: [`docs/protocol-ag-ui-mapping.md`](../docs/protocol-ag-ui-mappi
 를 잃고 `context?`·`instructions?` 를 얻었으며 `workspaceId` 가 선택이 되었다. `workspace.register-root` 는
 `{ key }` 하나만 받는다. 세션 헤더는 `X-Agent-Session`, 이벤트 소켓(`/v1/ws`)과 서버 중계 경로는 없다. 기록 키·공유·
 트리거·빠른대화·템플릿·git·작업(job)·초안 명령은 지웠다 — 돌아오는 모듈은 자기 명령과 기능표 행을 더한다.
+
+**P4 에서 더한 것(버전은 2 그대로, §7).** 선택 필드와 기능표 행만 더했다 — `runners.ask` 의 `runnerId` 가 선택이
+되고 응답에 `truncated?`·`usage?`, `conversation.tool-call.source?`, `turn.ended.usage` 의 키 목록, 러너 투영의 계정
+필드, `runner` 의 `tools?`·`maxOutputTokens?`, `settings.session.roles?`, 기능표의 `tools`·`accounts` 행과
+`instructions` 의 `direct`, 거부 코드 11개. 페이지는 기능표 행과 `commands` 목록으로 이전 앱을 알아본다.
 
 ---
 
@@ -216,7 +222,7 @@ AG-UI 대응표: [`docs/protocol-ag-ui-mapping.md`](../docs/protocol-ag-ui-mappi
 | `runners.remove` | `runnerId` | `null` | 직접 |
 | `runners.test` | `runnerId` | `null` (읽기) | 직접 |
 | `runners.models` | `runnerId` | `null` (읽기) | 직접 |
-| `runners.ask` | `runnerId`, `prompt` · 선택 `model`·`attachmentIds[]`·`effort` | `null` | 직접 |
+| `runners.ask` | `prompt` · 선택 `runnerId`·`model`·`attachmentIds[]`·`effort` | `null` | 직접 |
 | `settings.get` | 없음 | `null` (읽기) | 직접 |
 | `settings.put` | `session` | `null` | 직접 |
 | `settings.pick-default-cwd` | 선택 `clear` | `null` | 실행 중 네이티브(폴더 선택 창) |
@@ -248,8 +254,10 @@ AG-UI 대응표: [`docs/protocol-ag-ui-mapping.md`](../docs/protocol-ag-ui-mappi
   `title` 은 512자 이하, `id`·`title` 에는 제어 문자가 없다. `meta` 는 직렬화해서 8 KiB 이하인 JSON 객체다.
   앱은 이 객체를 **해석하지 않는다** — 봉인해 저장하고 스냅샷과 목록에 그대로 돌려줄 뿐, 경로·저장소 키·로그 줄·
   실행 인자 어디에도 넣지 않는다. 앱 위의 제품(포크)이 "이 대화가 무엇에 관한 것인가"를 적는 자리다(예: 이슈).
-- `instructions?` — 32 KiB 이하의 문자열. 그 대화에만 붙는 역할 지침이다. 앱은 봉인해 저장한다. **러너에 적용하는
-  것은 P4 이며**, 그 전까지 기능표의 `instructions` 행은 `unsupported` 다 — 페이지는 이 행으로 적용 여부를 안다.
+- `instructions?` — 32 KiB 이하의 문자열. 그 대화에만 붙는 역할 지침이다. 앱은 봉인해 저장하고 러너마다 정해진
+  방법으로 적용한다(시스템 문장·파일·첫 프롬프트 앞의 고정 틀). 실행 인자로만 넘길 수 있는 러너에는 적용하지 않고
+  `instructions_unsupported` 로 거부한다 — 지침 없이 조용히 시작하지 않는다. 기능표의 `instructions` 행은 `direct`
+  이고, P3 앱은 `unsupported` 로 답한다.
 - `title?` — 목록과 스냅샷의 제목. 없으면 `context.title` 을 쓴다.
 - `runnerId` 가 상주 세션 프로토콜(`stream-json`·`acp`·`app-server`)을 말하는 러너면 상주 세션으로, 아니면 프롬프트마다
   모델을 한 번 부르는 단발 경로로 돈다. 앱이 `conversation.start` 때 러너로 한 번 정한다 — 페이지가 고르지 않는다.
@@ -289,8 +297,19 @@ AG-UI 대응표: [`docs/protocol-ag-ui-mapping.md`](../docs/protocol-ag-ui-mappi
 #### 러너
 
 **모든 `runners.*` 응답은 같은 마스킹 투영을 지난다** — `{ runnerId, kind, type, name, models, protocol, hasApiKey,
-envCount, env? }`. 실행 파일 경로·인자·base URL 은 어느 응답에도 없다. `apiKey` 는 들어오기만 하고 나가지 않는다 —
-OS 자격 증명 저장소로 가고 응답은 `hasApiKey: bool` 뿐이다. CLI 러너의 환경변수(`env`)는 저장된 그대로 돌아온다.
+envCount, env?, billing, managed, tools, ask, signedIn?, limited?, oneshot? }`. 실행 파일 경로·인자·base URL 은 어느
+응답에도 없다. `apiKey` 는 들어오기만 하고 나가지 않는다 — OS 자격 증명 저장소로 가고 응답은 `hasApiKey: bool`
+뿐이다. CLI 러너의 환경변수(`env`)는 이름이 돌아오고, **자격 증명 모양인 키의 값은 빈 문자열**이다(빈 값은 `update`
+에서 "저장된 값 유지"다).
+
+- 계정 필드(러너 하나가 계정 하나다). `billing` 은 `subscription`·`metered`·`local` 중 하나로 **앱이 도출**한다 —
+  키 없는 루프백 HTTP 러너는 `local`, 키가 있는 HTTP 러너나 자격 증명 모양의 환경변수를 가진 CLI 러너는 `metered`,
+  그 밖의 CLI 러너는 `subscription`(CLI 자신의 로그인). `managed` 는 앱이 만든 설정 폴더를 쓰는 계정인지,
+  `signedIn?` 은 그 로그인이 확인됐는지, `limited?` 는 CLI 가 한도에 닿았다고 알린 뒤 아직 성공한 턴이 없는지다.
+  `tools` 는 이 러너의 대화가 앱의 도구를 쓰는지 — `always`·`per-model`(모델마다 앱이 확인)·`opt-in`(계정의
+  `tools: "on"` 일 때만)·`none`. `oneshot?` 은 상주 세션이 없는 CLI 러너가 도는 형태로, `restricted` 는 쓰기·실행
+  도구가 없는 고정 인자, `unrestricted` 는 묻지 않고 실행하는 형태라 대화마다 이 컴퓨터의 확인 창을 거친다.
+  `ask` 는 `runners.ask` 에 쓸 수 있는 러너인지다.
 
 - `protocol` 은 그 러너가 상주 세션에서 말하는 프로토콜(`stream-json`·`acp`·`app-server`)이고, 단발 실행만 되는
   러너는 `null` 이다. `runners.list` 는 그 부분집합을 `sessionRunners: [{ runnerId, protocol }]` 로도 답한다. 값은
@@ -298,21 +317,30 @@ OS 자격 증명 저장소로 가고 응답은 `hasApiKey: bool` 뿐이다. CLI 
 - `runners.probe` 는 이 컴퓨터에 설치된 에이전트 CLI·로컬 모델 서버를 찾는다. 응답은 `{ candidates: [{ kind, type,
   name, available, version?, baseUrl?, models? }] }` 로 실행 파일 경로가 없다. `version` 이 경로처럼 보이면 버린다.
 - `runners.add`·`runners.update` 의 `runner` 는 **페이지가 말할 수 있는 것**이다 — `{ type, name, model?, baseUrl?,
-  binary?, execCommand?, env?, apiKey?, defaultEffort?, defaultMode? }`. 프리셋 밖(`execCommand`·낯선 `baseUrl`·자격
+  binary?, execCommand?, env?, apiKey?, defaultEffort?, defaultMode?, tools?, maxOutputTokens? }`. `tools` 는 `on`·`off`
+  (생략은 유지), `maxOutputTokens` 는 모델 요청 하나의 출력 상한(앱 기본 8192)이다. `managed`·가격은 페이지가 정하지
+  않는다 — 설정 창(이 컴퓨터)만 쓴다. `managed` 계정의 `runners.update`·`runners.remove` 는 `account_native_only`. 프리셋 밖(`execCommand`·낯선 `baseUrl`·자격
   증명 모양이 아닌 환경변수)이면 **이 컴퓨터의 확인 창**을 지나야 저장된다. 창을 띄울 수 없으면
   `native_confirm_required`, 거부하면 `native_denied`, 자격 증명 저장소가 비밀 값을 받지 않으면
   `secret_store_unavailable` 이고 **셋 다 아무것도 쓰지 않는다**. `update` 에서 `apiKey` 를 생략하거나 `env` 값을
   빈 문자열로 보내면 저장된 값을 유지한다. 없는 `runnerId` 는 `runner_not_found`.
 - `runners.test` 의 응답은 `{ ok, message }` 이고 `message` 는 **앱이 쓴 문장**이다.
 - `runners.models` 의 응답은 `{ models }`.
-- `runners.ask` 는 대화 없이 한 번 묻고 답을 받는다 — 전용 임시 폴더에서 한 번 실행하고, 240초 제한, 끝나면 폴더를
-  지운다. 응답은 `{ text }`. `attachmentIds[]` 는 그 origin 의 첨부여야 한다.
+- `runners.ask` 는 대화 없이 한 번 묻고 답을 받는다 — 도구 없이, 전용 임시 폴더에서 한 번 실행하고, 240초 제한,
+  끝나면 폴더를 지운다. 응답은 `{ text, truncated?, usage? }` — 답은 1 MiB 에서 자르고 `truncated: true` 를 단다.
+  `runnerId` 를 생략하면 역할 기본값(`roles.work`, 없으면 `roles.chat`, 없으면 `defaultRunnerId`)을 쓰고, 셋 다
+  없으면 `runner_required`. "도구 없음"을 보장할 수 없는 러너는 `ask_runner_unsupported`, 러너가 나열하지 않은
+  모델이나 모델 이름이 아닌 값은 `model_not_allowed`, 48 KiB 를 넘는 `prompt` 는 `ask_too_large`, origin 마다 동시
+  2개·분당 30개를 넘으면 `ask_busy`(재시도 가능). `attachmentIds[]` 는 그 origin 의 첨부여야 한다.
 
 #### 설정
 
 `settings.get`·`settings.put` 은 **앱 공용**이다 — 이 설정은 화면이 아니라 이 컴퓨터의 에이전트에 대한 것이다.
-모양은 `{ session: { idleTimeoutMin, connectMcp, defaultRunnerId? }, hasDefaultCwd }` 이고 `put` 은 읽고-고치고-쓰면서
-모르는 값을 보존한다. `settings.pick-default-cwd` 가 기본 작업 폴더를 정하는 창이다. 인자는 `clear?` 하나뿐이고,
+모양은 `{ session: { idleTimeoutMin, connectMcp, defaultRunnerId?, roles? }, hasDefaultCwd, mcp: { configured } }` 이고
+`put` 은 읽고-고치고-쓰면서 모르는 값을 보존한다. `roles` 는 `{ chat?, work?, screen? }` 이고 각 값은 `{ runnerId,
+model? }` 이다 — `chat` 은 대화 선택기가 먼저 고르는 러너, `work` 는 러너를 지목하지 않은 `runners.ask` 의 러너,
+`screen` 은 포크의 화면이 쓰는 러너다. `put` 에서 `roles` 를 생략하면 저장된 값을 유지한다. `mcp.configured` 는
+"지금 이 origin 에 도구 호스트가 있다"이다(`connectMcp` 는 사용자의 선택이고, 이것은 앱이 실제로 줄 수 있는지다). `settings.pick-default-cwd` 가 기본 작업 폴더를 정하는 창이다. 인자는 `clear?` 하나뿐이고,
 `clear: true` 는 창 없이 앱의 기본 폴더로 되돌린다. 응답은 `settings.get` 과 같은 모양이고, 이 컴퓨터의 화면에는
 `defaultCwd` 경로를 함께 준다.
 
@@ -389,10 +417,10 @@ OS 자격 증명 저장소로 가고 응답은 `hasApiKey: bool` 뿐이다. CLI 
 |---|---|---|
 | `conversation.snapshot` | `revision`, `state`, `runnerId`, `model`, `mode`, `title`, `turns[]`, `pendingPermissionIds[]`, `pendingPermissions[]`, `truncatedBeforeSeq` · 선택 `workspaceId`·`context`·`historyBefore`·`effort` | 커서 시작점. `seq` 는 이 스냅샷이 반영한 마지막 이벤트 번호. `workspaceId` 는 시작할 때 고른 것(없으면 기본 폴더), `context` 는 `conversation.start` 에 실려 온 객체 그대로다. `title` 은 `start.title`, 없으면 `context.title`. `turns[]` 는 `turnId`, `role`, `startedAtMs`, `endedAtMs`, `text` · 선택 `parts[]` — 턴을 만들어진 순서대로 `{ kind: "text", text }` 와 `{ kind: "toolCall", toolUseId, name, input, inputTruncated?, ok? }` 로 나눈 것. `ok` 는 결과가 기록된 호출에만 있고 결과 본문은 싣지 않는다 |
 | `conversation.delta` | `turnId`, `channel`, `textDelta` | 출력 증분. 묶어서 보낼 수 있다 |
-| `conversation.tool-call` | `turnId`, `toolUseId`, `name`, `input` · 선택 `inputTruncated` | 도구 호출과 그 인자 |
+| `conversation.tool-call` | `turnId`, `toolUseId`, `name`, `input` · 선택 `inputTruncated`·`source` | 도구 호출과 그 인자. `source: "host"` 는 앱의 도구 호스트가 답한 호출이고 `name` 은 어느 러너에서나 호스트의 도구 이름이다. 러너 자신의 도구에는 `source` 가 없다 |
 | `conversation.tool-result` | `turnId`, `toolUseId`, `ok`, `text` · 선택 `truncated` | 그 호출의 결과. `toolUseId` 로 짝을 짓는다 |
 | `turn.started` | `turnId`, `commandId`, `role`, `revision` | 어느 명령이 이 턴을 만들었는지 |
-| `turn.ended` | `turnId`, `commandId`, `outcome`, `revision` · 선택 `usage` | `outcome`: `completed`\|`interrupted`\|`failed`\|`unknown` |
+| `turn.ended` | `turnId`, `commandId`, `outcome`, `revision` · 선택 `usage` | `outcome`: `completed`\|`interrupted`\|`failed`\|`unknown`. `usage` 의 키는 모두 선택이다 — `contextTokens`·`contextWindow`(상주 세션의 맥락 크기), `inputTokens`·`outputTokens`·`cacheReadTokens`·`cacheWriteTokens`(이 턴의 토큰, 도구 루프는 단계의 합), `costUsd`(러너가 알려 준 비용). 다른 키는 없다 |
 | `turn.unverified` | `turnId`, `reason` · 선택 `nativeSessionFound` | 앱이 CLI 시작과 완료 기록 사이에 죽어 **중단·확인 불가**인 턴. `reason` 은 현재 `app_restart` 뿐. 프롬프트 자동 재실행은 하지 않는다. `nativeSessionFound: true` 면 페이지는 **수동** 이어하기를 제안할 수 있다 |
 | `permission.requested` | `permissionId`, `turnId`, `requestHash`, `toolName`, `summary`, `options[]`, `expiresAtMs` · 선택 `native`, `questions` | CLI 원본 요청 ID 는 앱 내부에만 둔다. `questions` 는 질문·보기 배열이고 페이지는 `permission.respond.answers`(질문 → 고른 보기)로 답한다. `native: true` 는 **이 컴퓨터에서만 답할 수 있는 요청**이다 — 페이지는 승인 버튼을 그리지 않고, 앱은 `permission.respond` 를 `native_confirm_required` 로 거부한다. 거짓일 때는 필드를 싣지 않는다 |
 | `permission.decided` | `permissionId`, `turnId`, `decision`, `optionId`, `decidedBy`, `commandId` | 다른 탭에 결정 상태 전파 |
@@ -503,7 +531,7 @@ v1 의 §6 "서버 중계 경계"는 지웠다. v2 에는 서버를 거치는 �
 
 | 경로 | 평문 |
 |---|---|
-| `GET /v1/capabilities` | `{ protocolVersions: [2], appVersion, features: { <feature>: "direct" \| "native" \| "unsupported" }, deploymentId, deviceId }` — `features` 는 `fixtures/capabilities/capabilities.json` 의 12행 |
+| `GET /v1/capabilities` | `{ protocolVersions: [2], appVersion, features: { <feature>: "direct" \| "native" \| "unsupported" }, deploymentId, deviceId }` — `features` 는 `fixtures/capabilities/capabilities.json` 의 14행 — P4 가 `tools`(`direct`)·`accounts`(`native`)를 더했다 |
 | `GET /v1/workspaces` | `{ workspaces: [ { workspaceId, key, defaultRunnerId, defaultModel, defaultEffort, hasRoot, registeredAt, root? } ] }` — `workspace.list` 과 같은 본문. 그 origin 의 워크스페이스만. `root` 는 이 컴퓨터의 화면에만 |
 | `GET /v1/conversations` | `{ conversations: [ { conversationId, revision, generation, updatedAt, lastSeq, runnerId, model, mode, title, state, workspaceId?, effort?, context? } ] }` — 그 origin 의 대화만. `lastSeq` 는 `state` 가 반영한 현재 세대의 마지막 이벤트 번호(없으면 `-1`)로, 기록을 다시 읽는 페이지가 이미 반영된 이벤트를 가른다. `effort` 는 `conversation.set-effort` 로 고른 값이 있을 때만, `title` 은 스냅샷과 같다(없으면 `null`) |
 | `GET /v1/conversations/:id` | `{ snapshot: <conversation.snapshot 이벤트>, cursor }` — `cursor: -1` 은 기록 없음 |
@@ -534,11 +562,16 @@ v1 의 §6 "서버 중계 경계"는 지웠다. v2 에는 서버를 거치는 �
 `storage_unavailable` · `no_conversation` · `preempted` · `lease_inactive` · `paused` ·
 `permission_already_decided` · `permission_not_found` · `permission_request_mismatch` · `permission_option_unknown` ·
 `workspace_not_found` · `native_confirm_required` · `native_denied` · `secret_store_unavailable` · `runner_not_found` ·
-`attachment_limit` · `attachment_checksum_mismatch` · `attachment_not_found` · `model_error` · `runtime_error`.
+`attachment_limit` · `attachment_checksum_mismatch` · `attachment_not_found` · `model_error` · `runtime_error` ·
+(P4) `ask_runner_unsupported` · `ask_busy` · `ask_too_large` · `runner_required` · `model_not_allowed` ·
+`runner_changed` · `tools_unsupported` · `attachment_unsupported` · `account_dir_unavailable` ·
+`instructions_unsupported` · `account_native_only`.
 
 - `secret_store_unavailable` 은 보호 저장소가 비밀 값을 받지 않아 **아무것도 쓰지 않았다**는 뜻이다(평문 대체 없음).
 - `lease_inactive` 는 지금 내는 곳이 없다 — 임대 검사 이음매를 지키는 테스트가 쓰고, 원격 서버 연결(T3)이 다시 쓴다.
 - `model_error` 는 단발 경로의 모델 호출이 실패했다는 뜻이다(v1 의 `quick_model_error`).
+- `runner_changed` 는 대화를 시작한 뒤 러너가 고쳐져 저장된 실행 경로(상주·단발)와 맞지 않게 된 것이다 — 앱은 경로를
+  조용히 바꾸지 않는다. `tools_unsupported` 는 `tools: "on"` 인 계정의 서버가 도구 선언을 거절했다는 뜻이다.
 - `storage_full` 은 지웠다 — 내던 곳이 중계 서버로 보낼 봉투의 대기열(outbox)이었고 v2 에는 그 대기열이 없다.
 - v1 의 `not_routed_yet`·`permission_expired`·`draft_not_found`·`task_not_allowed`·`branch_name_invalid`·
   `path_outside_workspace`·`job_not_found`·`target_mismatch` 와 `quick_*` 코드는 더 이상 나오지 않는다.

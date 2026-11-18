@@ -98,6 +98,29 @@ fn guard_prompt(mut args: Vec<String>, cli_type: &str, at: Option<usize>, prompt
     Ok(args)
 }
 
+/// Writes `prompt` to `prompt.txt` beside this run's logs, owner-only, and answers its path. The
+/// folder is the run's own, made per run and removed with it.
+fn write_prompt_file(log_paths: &LogPaths, prompt: &str) -> Result<String, String> {
+    use std::io::Write;
+    let dir = log_paths
+        .stdout
+        .parent()
+        .ok_or_else(|| "프롬프트 파일을 둘 폴더가 없습니다".to_string())?;
+    let path = dir.join("prompt.txt");
+    let mut options = std::fs::OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(0o600);
+    }
+    let mut file = options.open(&path).map_err(|e| format!("create prompt file: {e}"))?;
+    file.write_all(prompt.as_bytes()).map_err(|e| format!("write prompt file: {e}"))?;
+    path.into_os_string()
+        .into_string()
+        .map_err(|_| "프롬프트 파일 경로가 UTF-8 이 아닙니다".to_string())
+}
+
 /// What a person is told when the runner exits with an error (RLY-5-117).
 ///
 /// The runner's own sentence, not the transport's: the message used to be
@@ -214,13 +237,22 @@ pub async fn run(
         s
     };
 
-    // token substitution ({{prompt}}, {{cwd}}, {{model}})
+    // S-36 (plan P4 §3.4): a CLI that reads its prompt from a file gets an owner-only file in this
+    // run's own folder, so the prompt is not an argument another local user could read with `ps`.
+    let prompt_file = if raw_args.iter().any(|t| t == "{{prompt_file}}") {
+        Some(write_prompt_file(&log_paths, &composed)?)
+    } else {
+        None
+    };
+
+    // token substitution ({{prompt}}, {{prompt_file}}, {{cwd}}, {{model}})
     let prompt_at = raw_args.iter().position(|t| t == "{{prompt}}");
     let spells_model = raw_args.iter().any(|t| t.contains("{{model}}"));
     let args: Vec<String> = raw_args
         .into_iter()
         .map(|t| {
-            t.replace("{{prompt}}", &composed)
+            t.replace("{{prompt_file}}", prompt_file.as_deref().unwrap_or(""))
+                .replace("{{prompt}}", &composed)
                 .replace("{{cwd}}", cwd.unwrap_or(""))
                 .replace("{{model}}", model)
         })
@@ -240,6 +272,8 @@ pub async fn run(
             args = with_model_flag(args, &composed, flag, model);
         }
     }
+    // The account's launch pins (plan P4 §5.2, `accounts`).
+    args.extend(crate::runtime::accounts::launch_flags(r));
     let args = with_workspace_dir(args, &r.r#type, cwd);
     // RLY-5-116 — agy reports its progress only as an event stream.
     let agy = r.r#type == "antigravity";
@@ -274,6 +308,8 @@ pub async fn run(
     for (k, v) in &r.env {
         cmd.env(k, v);
     }
+    // After the runner's own: the account model's values win (plan P4 §5.2).
+    crate::runtime::accounts::spawn_env(r)?.apply(&mut cmd);
 
     let mut child = cmd
         .spawn()
@@ -598,5 +634,19 @@ mod model_flag_tests {
             with_model_flag(v(&["-p", "--output-format", "json"]), "질문", "--model", "opus"),
             v(&["-p", "--output-format", "json", "--model", "opus"]),
         );
+    }
+    /// S-36: the prompt file is the run's own, owner-only, and holds the prompt whole.
+    #[test]
+    fn a_prompt_file_is_owner_only_and_holds_the_prompt() {
+        let dir = tempfile::tempdir().expect("dir");
+        let paths = super::LogPaths { stdout: dir.path().join("stdout.log"), stderr: dir.path().join("stderr.log") };
+        let path = super::write_prompt_file(&paths, "-x 질문").expect("written");
+        assert_eq!(std::fs::read_to_string(&path).expect("read"), "-x 질문");
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            assert_eq!(std::fs::metadata(&path).expect("meta").permissions().mode() & 0o777, 0o600);
+        }
+        assert!(super::write_prompt_file(&paths, "again").is_err(), "never written over");
     }
 }

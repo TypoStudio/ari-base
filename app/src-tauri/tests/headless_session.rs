@@ -2,7 +2,7 @@
 //!
 //! Everything a real conversation touches is real here — `runners::add_runner` with its native
 //! approval, `sessions::start` spawning a child, the stdout reader, the permission round trip, the
-//! transcript on disk and the encrypted `events` rows. The only fake is the agent itself
+//! encrypted `events` rows (and no transcript on disk). The only fake is the agent itself
 //! (`tests/fixtures/fake-runner.sh`), because what is being proved is that the runtime reaches one
 //! and records what comes back, not what a language model says.
 //!
@@ -49,6 +49,9 @@ const WAIT: Duration = Duration::from_secs(30);
 /// one is `#[cfg(test)]` and so invisible to an integration test (see the report in RLY-1-7).
 struct HeadlessContext {
     dir: tempfile::TempDir,
+    /// The default folder the sessions work in — its own directory, outside the data directory
+    /// (which is never a working folder, S-14).
+    work: tempfile::TempDir,
     secrets: Arc<InMemorySecretStore>,
     storage: SharedStorageSlot,
     events: EventSink,
@@ -62,6 +65,7 @@ impl HeadlessContext {
         let storage = Storage::open_in(dir.path(), secrets.as_ref()).expect("open storage");
         Arc::new(HeadlessContext {
             dir,
+            work: tempfile::tempdir().expect("work dir"),
             secrets,
             storage: Arc::new(Mutex::new(Some(storage))),
             events: EventSink::new(),
@@ -73,17 +77,28 @@ impl HeadlessContext {
         self.dir.path()
     }
 
-    /// Events hang off a deployment row, exactly as they do when a server is added.
+    /// The folder the sessions here work in: the app's default folder.
+    fn work(&self) -> PathBuf {
+        self.work.path().canonicalize().expect("canonical work folder")
+    }
+
+    /// Events hang off an origin row, and the sessions here run in the default folder — which is
+    /// for the app's own screens (Q2), so the origin is registered as one: `standalone`.
     fn register(&self, deployment_id: &str) {
         let storage = self.storage().expect("storage");
         storage
             .conn()
             .execute(
                 "INSERT INTO origins (origin, label, trust_kind, added_at)
-                 VALUES (?1, ?1, 'server', '2026-09-12T00:00:00.000Z')",
+                 VALUES (?1, ?1, 'standalone', '2026-09-12T00:00:00.000Z')",
                 rusqlite::params![deployment_id],
             )
             .expect("register deployment");
+        std::fs::write(
+            self.app_file(AppFile::Settings),
+            serde_json::json!({ "session": { "defaultCwd": self.work().to_string_lossy() } }).to_string(),
+        )
+        .expect("write settings");
     }
 }
 
@@ -305,6 +320,8 @@ async fn a_whole_session_runs_with_no_window_and_no_browser() {
             native_session: None,
             default_mode: None,
             default_effort: None,
+            account: None,
+            account_dir: None,
         }),
     )
     .await
@@ -323,13 +340,10 @@ async fn a_whole_session_runs_with_no_window_and_no_browser() {
         &shared,
         &store,
         StartInput {
-            issue_code: "SMOKE-1".into(),
-            issue_title: Some("headless smoke".into()),
             deployment_id: DEPLOYMENT.into(),
-            title: None,
             runner_id: registered.id().to_string(),
             model: "fake-model".into(),
-            cwd: Some(ctx.path().to_string_lossy().into_owned()),
+            workspace_id: None,
             resume_session_id: None,
             permission_mode: None,
             effort: None,
@@ -342,7 +356,6 @@ async fn a_whole_session_runs_with_no_window_and_no_browser() {
     .await
     .expect("start the session");
     let sid = session.id.clone();
-    let transcript = PathBuf::from(session.log.clone().expect("transcript path"));
 
     // ---- turn 1 ----
     sessions::send_prompt(ctx.as_ref(), &store, DEPLOYMENT, &sid, "hello")
@@ -427,14 +440,28 @@ async fn a_whole_session_runs_with_no_window_and_no_browser() {
     assert_eq!(finished.native_session_id.as_deref(), Some("sess-fake-runner-1"));
     assert_eq!(finished.context_window, Some(200_000));
 
-    // ---- (c) the transcript ----
-    let text = std::fs::read_to_string(&transcript).expect("read transcript");
-    assert!(transcript.starts_with(ctx.path()), "transcript outside the app dir");
-    assert!(
-        text.contains("\"text\":\"hello\"") && text.contains("\"text\":\"ask-permission\""),
-        "both user turns belong in the transcript"
-    );
-    assert!(text.contains("turn 2 complete"), "the agent's side is missing");
+    // ---- (c) no plaintext copy (S-18, Q5) ----
+    // v1 appended the raw CLI stream and every prompt to `sessions/<id>/stream.jsonl`. Nothing reads
+    // it; the parsed stream is the sealed `events` table. So neither a prompt nor the agent's text
+    // is anywhere in clear under the data directory, `index.json` included.
+    let mut stack = vec![ctx.path().to_path_buf()];
+    while let Some(dir) = stack.pop() {
+        for entry in std::fs::read_dir(&dir).expect("read dir").flatten() {
+            let path = entry.path();
+            if path.is_dir() {
+                stack.push(path);
+                continue;
+            }
+            assert_ne!(path.file_name().and_then(|n| n.to_str()), Some("stream.jsonl"), "{path:?}");
+            let bytes = std::fs::read(&path).unwrap_or_default();
+            for canary in ["ask-permission", "turn 2 complete"] {
+                assert!(
+                    !bytes.windows(canary.len()).any(|w| w == canary.as_bytes()),
+                    "{canary:?} is in clear in {path:?}"
+                );
+            }
+        }
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -483,6 +510,8 @@ async fn only_an_elevated_launch_carries_the_skip_flag() {
             native_session: None,
             default_mode: None,
             default_effort: None,
+            account: None,
+            account_dir: None,
         }),
     )
     .await
@@ -494,13 +523,10 @@ async fn only_an_elevated_launch_carries_the_skip_flag() {
             &shared,
             &store,
             StartInput {
-                issue_code: "SMOKE-2".into(),
-                issue_title: None,
                 deployment_id: DEPLOYMENT.into(),
-                title: None,
                 runner_id: registered.id().to_string(),
                 model: "fake-model".into(),
-                cwd: Some(ctx.path().to_string_lossy().into_owned()),
+                workspace_id: None,
                 resume_session_id: None,
                 permission_mode: Some("default".into()),
                 effort: None,
@@ -600,6 +626,8 @@ async fn a_quick_chat_turn_reattaches_the_thread_of_a_dead_session() {
             native_session: None,
             default_mode: None,
             default_effort: None,
+            account: None,
+            account_dir: None,
         }),
     )
     .await
@@ -667,7 +695,8 @@ async fn a_quick_chat_turn_reattaches_the_thread_of_a_dead_session() {
             model: "fake-model".into(),
             mode: String::new(),
             prompt: "이어서 해줘".into(),
-            cwd: Some(ctx.path().to_string_lossy().into_owned()),
+            workspace_id: None,
+            cwd: Some(ctx.work().to_string_lossy().into_owned()),
             effort: None,
         })
         .await
@@ -733,6 +762,8 @@ async fn a_disconnected_session_gets_mcp_and_a_double_resume_starts_one_child() 
             native_session: None,
             default_mode: None,
             default_effort: None,
+            account: None,
+            account_dir: None,
         }),
     )
     .await
@@ -744,13 +775,10 @@ async fn a_disconnected_session_gets_mcp_and_a_double_resume_starts_one_child() 
         &shared,
         &store,
         StartInput {
-            issue_code: "SMOKE-2".into(),
-            issue_title: None,
             deployment_id: DEPLOYMENT.into(),
-            title: None,
             runner_id: registered.id().to_string(),
             model: "fake-model".into(),
-            cwd: Some(ctx.path().to_string_lossy().into_owned()),
+            workspace_id: None,
             resume_session_id: None,
             permission_mode: None,
             effort: None,

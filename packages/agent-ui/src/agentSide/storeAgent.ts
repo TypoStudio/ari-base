@@ -223,10 +223,12 @@ export function createStoreAgent(deps: StoreAgentDeps): AgentSide {
         throw e
       }
     },
+    ask: (args) => ask.ask(args),
+    transcript: (id, options) => ask.transcript(id, options),
     askJson: <T>(args: { prompt: string; schema: Record<string, unknown> }) => ask.askJson<T>(args).then((r) => r.value),
     onToolDone(name, handler: (event: ToolDone) => void) {
       return sessions.onToolFinished((event) => {
-        if (toolNamed(event.name, name)) handler(event)
+        if (event.source === 'host' && event.name === name) handler(event)
       })
     },
     openSettings: deps.openSettings ?? (() => Promise.reject(Object.assign(new Error('settings_unavailable'), { code: 'settings_unavailable' }))),
@@ -237,15 +239,6 @@ export function createStoreAgent(deps: StoreAgentDeps): AgentSide {
       target.dispose?.()
     },
   }
-}
-
-/**
- * Whether a call's name is the tool asked for. A CLI names a tool from an MCP server
- * `mcp__<server>__<tool>`. TODO(P4): drop the suffix rule once tool events carry the host's own
- * name on every runner (P4 plan §11, `source: "host"`).
- */
-export function toolNamed(called: string, name: string): boolean {
-  return called === name || (called.startsWith('mcp__') && called.endsWith(`__${name}`))
 }
 
 /** Registered runners against what probing this computer found. */

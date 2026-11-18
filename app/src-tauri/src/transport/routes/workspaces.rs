@@ -21,7 +21,6 @@ pub async fn list(transport: &LocalTransport, allowed: &Allowed) -> Handled {
     let (session, core) = context(transport, allowed)?;
 
     let found = workspaces::load_all(core.ctx().as_ref(), &session.deployment_id)
-        .await
         .map_err(|e| {
             eprintln!("[relay] workspace list failed: {e}");
             super::super::local::rejection(503, "storage-unavailable", &allowed.origin)

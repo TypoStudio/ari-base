@@ -30,3 +30,11 @@ export { NotifyStore, createNotifyStore, type AgentNotifySource, type AgentToast
 // One-off jobs with a structured answer (design §5.4).
 export { askJson, parseAnswer, AskJsonError, type AskJsonResult } from './ask/askJson'
 export { schemaProblem, validate, type JsonSchema } from './ask/schema'
+export {
+  reduceTranscript,
+  transcript,
+  DEFAULT_MAX_TURNS,
+  type Transcript,
+  type TranscriptToolCall,
+  type TranscriptTurn,
+} from './ask/transcript'

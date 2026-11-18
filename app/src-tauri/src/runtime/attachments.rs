@@ -27,10 +27,18 @@
 //!
 //! ## Ceilings
 //!
-//! Per conversation: [`MAX_FILES`], [`MAX_FILE_BYTES`], [`MAX_CONVERSATION_BYTES`]. They are
-//! checked **before the file is created**, so a caller that loops on a refusal writes nothing at
-//! all — the desktop original checked the directory size after decoding the body, which let a
-//! rejected call still cost the decode.
+//! Per conversation: [`MAX_FILES`], [`MAX_FILE_BYTES`], [`MAX_CONVERSATION_BYTES`]. Per origin:
+//! [`MAX_ORIGIN_FILES`], [`MAX_ORIGIN_BYTES`] — the page names the conversation, so a per-
+//! conversation limit alone is one a page can multiply (S-31). All are checked **before the file is
+//! created**, so a caller that loops on a refusal writes nothing at all.
+//!
+//! ## Where the files are
+//!
+//! `<data>/origins/<origin>/attachments/<sha256(conversationId)>/<sha256(attachmentId)>`, in
+//! lower-case hex (S-31). No id the page chose is a path component, and two ids that differ only
+//! in case — two rows — are two files even on a case-insensitive volume. The directories are
+//! owner-only. The bytes themselves stay plaintext: a runner opens them by path. They go with
+//! their conversation (`conversation.remove`) and, for the composer's bucket, after [`TTL_MS`].
 
 use std::path::{Path, PathBuf};
 
@@ -49,6 +57,10 @@ pub const MAX_FILES: usize = 10;
 pub const MAX_FILE_BYTES: u64 = 25 * 1024 * 1024;
 /// Most one conversation's attachments may be, together.
 pub const MAX_CONVERSATION_BYTES: u64 = 100 * 1024 * 1024;
+/// Most files one origin may hold across all its conversations (S-31).
+pub const MAX_ORIGIN_FILES: usize = 200;
+/// Most one origin's attachments may be, together (S-31).
+pub const MAX_ORIGIN_BYTES: u64 = 500 * 1024 * 1024;
 /// Most one `attachment.put` chunk may carry, after base64url decoding. The browser sends 256 KiB
 /// chunks; the loopback body cap for the command route (1 MiB) is the outer bound, and this is the
 /// inner one — checked **after** the frame is opened, because a cap on the ciphertext is not a cap
@@ -202,23 +214,79 @@ impl PutOutcome {
 // Paths
 // ---------------------------------------------------------------------------
 
-/// `<data>/deployments/<encoded deploymentId>/attachments/<encoded conversationId>/`.
-fn conversation_dir(ctx: &dyn RuntimeContext, deployment_id: &str, conversation_id: &str) -> PathBuf {
-    ctx.origin_file(deployment_id, OriginFile::Attachments)
-        .join(super::context::encode_path_segment(conversation_id))
+/// Lower-case hex SHA-256 of an id: the path component that stands for it (S-31).
+fn digest_name(id: &str) -> String {
+    Sha256::digest(id.as_bytes()).iter().map(|b| format!("{b:02x}")).collect()
 }
 
-/// The file for one attachment. Both segments go through `encode_path_segment`, so an id or a
-/// conversation id carrying `/` or `..` becomes one literal component rather than a traversal —
-/// the ids are minted here, but the encoding is what makes that not matter.
+/// `<data>/origins/<encoded origin>/attachments/<sha256(conversationId)>/`.
+fn conversation_dir(ctx: &dyn RuntimeContext, deployment_id: &str, conversation_id: &str) -> PathBuf {
+    ctx.origin_file(deployment_id, OriginFile::Attachments)
+        .join(digest_name(conversation_id))
+}
+
+/// The file for one attachment: `…/<sha256(conversationId)>/<sha256(attachmentId)>`. No id the page
+/// chose is a path component, whatever characters or case it carries.
 fn file_path(
     ctx: &dyn RuntimeContext,
     deployment_id: &str,
     conversation_id: &str,
     attachment_id: &str,
 ) -> PathBuf {
-    conversation_dir(ctx, deployment_id, conversation_id)
-        .join(super::context::encode_path_segment(attachment_id))
+    conversation_dir(ctx, deployment_id, conversation_id).join(digest_name(attachment_id))
+}
+
+/// Creates the directory for `path` owner-only (S-20, S-31).
+async fn create_parent(path: &Path) -> Result<(), AttachmentError> {
+    let Some(parent) = path.parent() else { return Ok(()) };
+    crate::storage::create_private_dir(parent)
+        .map_err(|e| AttachmentError::Rejected(format!("첨부 폴더를 만들지 못했습니다: {e}")))
+}
+
+/// The ceilings an upload of `size` bytes into `conversation_id` must fit under, per conversation
+/// and per origin — checked before a byte is written.
+fn check_ceilings(
+    ctx: &dyn RuntimeContext,
+    deployment_id: &str,
+    conversation_id: &str,
+    size: u64,
+) -> Result<(), AttachmentError> {
+    if size > MAX_FILE_BYTES {
+        return Err(AttachmentError::Limit(format!(
+            "첨부 파일이 너무 큽니다 (최대 {} MiB).",
+            MAX_FILE_BYTES / (1024 * 1024)
+        )));
+    }
+    let siblings = list(ctx, deployment_id, conversation_id)?;
+    if siblings.len() >= MAX_FILES {
+        return Err(AttachmentError::Limit(format!(
+            "한 대화에는 첨부를 {MAX_FILES}개까지 넣을 수 있습니다."
+        )));
+    }
+    let used: u64 = siblings.iter().map(|a| a.size).sum();
+    if used + size > MAX_CONVERSATION_BYTES {
+        return Err(AttachmentError::Limit(format!(
+            "이 대화의 첨부 용량이 가득 찼습니다 (최대 {} MiB).",
+            MAX_CONVERSATION_BYTES / (1024 * 1024)
+        )));
+    }
+    let (files, bytes): (i64, i64) = {
+        let storage = ctx.storage()?;
+        storage
+            .conn()
+            .query_row(
+                "SELECT COUNT(*), COALESCE(SUM(size), 0) FROM attachments WHERE origin = ?1",
+                rusqlite::params![deployment_id],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .map_err(|e| sql("count origin attachments", e))?
+    };
+    if files.max(0) as usize >= MAX_ORIGIN_FILES || bytes.max(0) as u64 + size > MAX_ORIGIN_BYTES {
+        return Err(AttachmentError::Limit(
+            "이 화면의 첨부 용량이 가득 찼습니다. 쓰지 않는 대화를 지우세요.".to_string(),
+        ));
+    }
+    Ok(())
 }
 
 /// A fresh `att_` id: the prefix plus 128 bits, base64url — the shape `check-fixtures.mjs`
@@ -492,38 +560,15 @@ async fn create(
     conversation_id: &str,
     chunk: &PutChunk<'_>,
 ) -> Result<Attachment, AttachmentError> {
-    if chunk.byte_length > MAX_FILE_BYTES {
-        return Err(AttachmentError::Limit(format!(
-            "첨부 파일이 너무 큽니다 (최대 {} MiB).",
-            MAX_FILE_BYTES / (1024 * 1024)
-        )));
-    }
     if chunk.sha256.trim().is_empty() {
         return Err(AttachmentError::Rejected(
             "첨부 파일의 체크섬이 없습니다.".to_string(),
         ));
     }
-
-    let siblings = list(ctx, deployment_id, conversation_id)?;
-    if siblings.len() >= MAX_FILES {
-        return Err(AttachmentError::Limit(format!(
-            "한 대화에는 첨부를 {MAX_FILES}개까지 넣을 수 있습니다."
-        )));
-    }
-    let used: u64 = siblings.iter().map(|a| a.size).sum();
-    if used + chunk.byte_length > MAX_CONVERSATION_BYTES {
-        return Err(AttachmentError::Limit(format!(
-            "이 대화의 첨부 용량이 가득 찼습니다 (최대 {} MiB).",
-            MAX_CONVERSATION_BYTES / (1024 * 1024)
-        )));
-    }
+    check_ceilings(ctx, deployment_id, conversation_id, chunk.byte_length)?;
 
     let path = file_path(ctx, deployment_id, conversation_id, chunk.attachment_id);
-    if let Some(parent) = path.parent() {
-        tokio::fs::create_dir_all(parent).await.map_err(|e| {
-            AttachmentError::Rejected(format!("첨부 폴더를 만들지 못했습니다: {e}"))
-        })?;
-    }
+    create_parent(&path).await?;
     tokio::fs::write(&path, b"")
         .await
         .map_err(|e| AttachmentError::Rejected(format!("첨부 파일을 만들지 못했습니다: {e}")))?;
@@ -706,7 +751,7 @@ fn is_text(mime: &str) -> bool {
 ///
 ///  - the **dialog** is the only input, so a page cannot name a file (design §8);
 ///  - `picked::remember_file` + the **sandbox** together mean the user's choice still has to land
-///    inside a registered project root — design §3's "허용된 프로젝트 안에서 별도로 선택". A user
+///    inside one of the asking origin's own folders — design §3's "허용된 프로젝트 안에서 별도로 선택". A user
 ///    talked into picking `~/.ssh/id_rsa` in a persuasive dialog is refused anyway;
 ///  - the **copy** is what keeps the attachment id from being a live handle on a file the agent
 ///    may rewrite between the pick and the prompt.
@@ -715,7 +760,13 @@ pub async fn pick(
     deployment_id: &str,
     conversation_id: &str,
 ) -> Result<Vec<Attachment>, AttachmentError> {
-    let chosen = ctx.ui().pick_files("대화에 첨부할 파일 선택");
+    let chosen = {
+        // One dialog at a time (S-14); a second request while one is up is not stacked over it.
+        let Some(_slot) = picked::open_dialog(ctx) else {
+            return Err(AttachmentError::NeedsTargetComputer);
+        };
+        ctx.ui().pick_files("대화에 첨부할 파일 선택")
+    };
     // Empty covers "the user cancelled" and "no dialog could be put up", reported the same way on
     // purpose: a remote caller must not be able to tell a refusal from an absent user.
     if chosen.is_empty() {
@@ -727,13 +778,13 @@ pub async fn pick(
     for path in chosen {
         let raw = path.to_string_lossy().into_owned();
         // Same standing as a drop this app staged itself: the user physically selected it.
-        picked::remember_file(&raw);
-        if !picked::was_picked_file(&raw) {
+        picked::remember_file(deployment_id, &raw);
+        if !picked::was_picked_file(deployment_id, &raw) {
             refused += 1;
             continue;
         }
-        // The one allow-list in this app for "a path this machine may touch". A file under a
-        // registered project source passes; anything else is refused and **not copied**.
+        // The one allow-list in this app for "a path this machine may touch": the asking origin's
+        // own folders (S-28). A file under one passes; anything else is refused and **not copied**.
         let Ok(resolved) = sandbox::ensure_allowed_cwd(ctx, deployment_id, &raw).await else {
             refused += 1;
             continue;
@@ -765,25 +816,7 @@ async fn adopt(
     source: &Path,
 ) -> Result<Attachment, AttachmentError> {
     let size = file_len(source).await;
-    if size > MAX_FILE_BYTES {
-        return Err(AttachmentError::Limit(format!(
-            "첨부 파일이 너무 큽니다 (최대 {} MiB).",
-            MAX_FILE_BYTES / (1024 * 1024)
-        )));
-    }
-    let siblings = list(ctx, deployment_id, conversation_id)?;
-    if siblings.len() >= MAX_FILES {
-        return Err(AttachmentError::Limit(format!(
-            "한 대화에는 첨부를 {MAX_FILES}개까지 넣을 수 있습니다."
-        )));
-    }
-    let used: u64 = siblings.iter().map(|a| a.size).sum();
-    if used + size > MAX_CONVERSATION_BYTES {
-        return Err(AttachmentError::Limit(format!(
-            "이 대화의 첨부 용량이 가득 찼습니다 (최대 {} MiB).",
-            MAX_CONVERSATION_BYTES / (1024 * 1024)
-        )));
-    }
+    check_ceilings(ctx, deployment_id, conversation_id, size)?;
 
     let name = source
         .file_name()
@@ -791,11 +824,7 @@ async fn adopt(
         .unwrap_or_else(|| "file".into());
     let id = new_id();
     let path = file_path(ctx, deployment_id, conversation_id, &id);
-    if let Some(parent) = path.parent() {
-        tokio::fs::create_dir_all(parent).await.map_err(|e| {
-            AttachmentError::Rejected(format!("첨부 폴더를 만들지 못했습니다: {e}"))
-        })?;
-    }
+    create_parent(&path).await?;
     tokio::fs::copy(source, &path)
         .await
         .map_err(|e| AttachmentError::Rejected(format!("첨부 파일을 복사하지 못했습니다: {e}")))?;
@@ -823,6 +852,31 @@ async fn adopt(
 // ---------------------------------------------------------------------------
 // Cleanup
 // ---------------------------------------------------------------------------
+
+/// Removes every attachment of one conversation — rows and files — as `conversation.remove` does
+/// (S-18): the files of a conversation that is gone are not left to the next start-up sweep.
+pub fn remove_conversation(
+    ctx: &dyn RuntimeContext,
+    deployment_id: &str,
+    conversation_id: &str,
+) -> Result<(), AttachmentError> {
+    {
+        let storage = ctx.storage()?;
+        storage
+            .conn()
+            .execute(
+                "DELETE FROM attachments WHERE origin = ?1 AND conversation_id = ?2",
+                rusqlite::params![deployment_id, conversation_id],
+            )
+            .map_err(|e| sql("remove conversation attachments", e))?;
+    }
+    let dir = conversation_dir(ctx, deployment_id, conversation_id);
+    if dir.exists() {
+        std::fs::remove_dir_all(&dir)
+            .map_err(|e| AttachmentError::Rejected(format!("첨부 폴더를 지우지 못했습니다: {e}")))?;
+    }
+    Ok(())
+}
 
 /// Deletes attachments whose conversation is gone, and anything past [`TTL_MS`].
 ///
@@ -1341,5 +1395,116 @@ mod tests {
         assert_eq!(safe_name("a\\b\\"), "file");
         assert_eq!(safe_mime("IMAGE/PNG"), "image/png");
         assert_eq!(safe_mime("image/png; charset=<script>"), "application/octet-stream");
+    }
+
+    /// Upload one small file under a given id, in one chunk.
+    async fn upload_as(ctx: &InMemoryRuntimeContext, conversation: &str, id: &str, body: &[u8]) -> Result<(), AttachmentError> {
+        put(
+            ctx,
+            A,
+            conversation,
+            PutChunk {
+                attachment_id: id,
+                filename: "a.txt",
+                mime_type: "text/plain",
+                byte_length: body.len() as u64,
+                sha256: &sha(body),
+                chunk_index: 0,
+                chunk_count: 1,
+                data: &URL_SAFE_NO_PAD.encode(body),
+            },
+        )
+        .await
+        .map(|_| ())
+    }
+
+    /// S-31. Files are named by the digest of their ids: two ids that differ only in case are two
+    /// rows and two files even where the volume folds case, and no id is a path component.
+    #[tokio::test]
+    async fn ids_differing_only_in_case_are_two_files_named_by_digest() {
+        let ctx = ctx();
+        upload_as(&ctx, CONV, "att_SameNameAAAAAAAAAAAAA", b"upper").await.expect("first");
+        upload_as(&ctx, CONV, "att_samenameaaaaaaaaaaaaa", b"lower").await.expect("second");
+
+        let first = get(&ctx, A, "att_SameNameAAAAAAAAAAAAA").expect("first row");
+        let second = get(&ctx, A, "att_samenameaaaaaaaaaaaaa").expect("second row");
+        assert_ne!(first.path(), second.path());
+        assert_eq!(std::fs::read(first.path()).unwrap(), b"upper");
+        assert_eq!(std::fs::read(second.path()).unwrap(), b"lower");
+        for row in [&first, &second] {
+            let path = row.path().to_string_lossy().into_owned();
+            assert!(!path.contains("att_") && !path.contains(CONV), "an id in the path: {path}");
+            let name = row.path().file_name().unwrap().to_string_lossy().into_owned();
+            assert_eq!(name.len(), 64, "hex SHA-256");
+            assert!(name.bytes().all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase()), "{name}");
+        }
+    }
+
+    /// S-31. A per-conversation limit is one a page can multiply by naming more conversations, so
+    /// the origin has a ceiling of its own — refused before anything is written.
+    #[tokio::test]
+    async fn the_origin_ceiling_refuses_before_anything_is_written() {
+        let ctx = ctx();
+        // At the ceiling already: 200 rows spread over 20 conversations (10 each, the per-
+        // conversation maximum), written directly so the test does not upload 200 files.
+        {
+            let storage = ctx.storage().unwrap();
+            for i in 0..MAX_ORIGIN_FILES {
+                let id = format!("att_fill{i:018}");
+                let blob = storage
+                    .encrypt_blob("attachments", "name_blob", &[A, id.as_str()], b"x")
+                    .unwrap();
+                storage
+                    .conn()
+                    .execute(
+                        "INSERT INTO attachments (origin, attachment_id, conversation_id, name_blob, mime,
+                             size, sha256, received_chunks, chunk_count, path, created_at)
+                         VALUES (?1, ?2, ?3, ?4, 'text/plain', 1, 'x', 1, 1, '/nonexistent', '2026-11-18T00:00:00.000Z')",
+                        rusqlite::params![A, id, format!("conv_fill{:02}", i / 10), blob],
+                    )
+                    .unwrap();
+            }
+        }
+        let fresh = "conv_freshconversationAAA";
+        let err = upload_as(&ctx, fresh, "att_overTheOriginCeilingA", b"one more").await.expect_err("over");
+        assert!(matches!(err, AttachmentError::Limit(_)), "{err:?}");
+        assert!(matches!(get(&ctx, A, "att_overTheOriginCeilingA"), Err(AttachmentError::NotFound)));
+        assert!(!conversation_dir(&ctx, A, fresh).exists(), "not even the directory");
+    }
+
+    /// S-18. Removing a conversation takes its attachments — rows and files — at once.
+    #[tokio::test]
+    async fn removing_a_conversation_removes_its_files() {
+        let ctx = ctx();
+        crate::runtime::turns::create(
+            &ctx,
+            &crate::runtime::turns::ConversationRow {
+                deployment_id: A.into(),
+                conversation_id: CONV.into(),
+                run_path: "resident".into(),
+                revision: 1,
+                generation: 1,
+            },
+        )
+        .unwrap();
+        let id = upload(&ctx, CONV, "notes.txt", "text/plain", b"keep me private", 1).await.expect("upload");
+        let path = get(&ctx, A, &id).unwrap().path().to_path_buf();
+        assert!(path.exists());
+
+        assert!(crate::runtime::conversations::remove(&ctx, A, CONV).expect("remove"));
+        assert!(!path.exists(), "the file went with the conversation");
+        assert!(!conversation_dir(&ctx, A, CONV).exists());
+        assert!(matches!(get(&ctx, A, &id), Err(AttachmentError::NotFound)));
+    }
+
+    /// The store's directories are owner-only (S-20), like the rest of the data directory.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn the_attachment_directories_are_owner_only() {
+        use std::os::unix::fs::PermissionsExt;
+        let ctx = ctx();
+        let id = upload(&ctx, CONV, "notes.txt", "text/plain", b"x", 1).await.expect("upload");
+        let dir = get(&ctx, A, &id).unwrap().path().parent().unwrap().to_path_buf();
+        assert_eq!(std::fs::metadata(&dir).unwrap().permissions().mode() & 0o777, 0o700);
     }
 }

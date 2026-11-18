@@ -20,8 +20,10 @@ import type {
   AgentFeatureSupport,
   AgentSession,
   AgentTransport,
+  AskAnswer,
   Candidate,
   CliSession,
+  HistoryCursor,
   PermissionAnswer,
   PermissionRequest,
   Runner,
@@ -30,6 +32,7 @@ import type {
   SessionSettings,
   StartSessionArgs,
   TestResult,
+  TurnPage,
   Unsubscribe,
   WorkspaceDefaults,
   WorkspaceFolder,
@@ -131,13 +134,13 @@ export class FakeAgentTransport implements AgentTransport {
   async listRunnerModels(id: string): Promise<string[]> {
     return this.runnerModels[id] ?? []
   }
-  /** Every `runners.ask` a screen sent, and what the runner answers. */
+  /** Every `runners.ask` a screen sent, and what the runner answers (a string is `{ text }`). */
   readonly asks: RunnerAskArgs[] = []
-  askAnswer: string | Error = ''
-  async askRunner(args: RunnerAskArgs): Promise<string> {
+  askAnswer: string | AskAnswer | Error = ''
+  async ask(args: RunnerAskArgs): Promise<AskAnswer> {
     this.asks.push(args)
     if (this.askAnswer instanceof Error) throw this.askAnswer
-    return this.askAnswer
+    return typeof this.askAnswer === 'string' ? { text: this.askAnswer } : this.askAnswer
   }
   /** Settable so a screen test can have a runner that speaks a session protocol. */
   sessionRunners: SessionRunner[] = []
@@ -197,6 +200,18 @@ export class FakeAgentTransport implements AgentTransport {
   }
   async readSessionTranscript(): Promise<string> {
     return this.transcript
+  }
+  /**
+   * What `readTurns` answers: the snapshot's page first, then each older page — the page after the
+   * one whose `before` was asked for. Every read is logged in `turnReads`.
+   */
+  turnPages: TurnPage[] = []
+  readonly turnReads: { sessionId: string; before?: HistoryCursor }[] = []
+  async readTurns(sessionId: string, before?: HistoryCursor): Promise<TurnPage> {
+    this.turnReads.push({ sessionId, ...(before ? { before } : {}) })
+    if (!before) return this.turnPages[0] ?? { turns: [], before: null }
+    const at = this.turnPages.findIndex((p) => p.before?.generation === before.generation && p.before.seq === before.seq)
+    return (at >= 0 && this.turnPages[at + 1]) || { turns: [], before: null }
   }
   /**
    * Settable, so a test can distinguish the two answers RLY-3-11 separated (D-3): a target that has

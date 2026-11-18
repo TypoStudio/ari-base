@@ -62,7 +62,8 @@ cat > "$COPY/brand.json" <<'JSON'
   "standaloneRepo": "probe-owner/probe-zeta-standalone",
   "msiUpgradeCode": "6f1d2c7e-0000-4000-8000-000000000001",
   "updaterPubkey": "cHJvYmUtemV0YS1ub3QtYS1rZXk=",
-  "standaloneLabel": { "ko": "내 컴퓨터", "en": "My Computer" }
+  "standaloneLabel": { "ko": "내 컴퓨터", "en": "My Computer" },
+  "accounts": { "managedLogin": [] }
 }
 JSON
 node "$COPY/scripts/gen-tauri-conf.mjs" >/dev/null || fail "scripts/gen-tauri-conf.mjs failed on the probe brand.json"

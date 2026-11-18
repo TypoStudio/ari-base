@@ -306,6 +306,11 @@ pub struct CommandCore {
     /// S-01. What this computer granted per conversation. One table per core, which is one per
     /// process; the tray's 전체 작업 중단 reaches it through `Lifecycle::set_elevations`.
     elevations: Arc<Elevations>,
+    /// Plan P4 §1.5. The one gate between conversations and their tool host, built over this
+    /// core's own `elevations`. The `permission.respond` arm wakes its waiting calls; the session
+    /// store carries the same instance to the MCP proxy and the one-shot runner
+    /// (`SessionStore::set_tool_gate`, wired in `lib.rs`).
+    tool_gate: Arc<super::toolhost::gate::ToolGate>,
 }
 
 impl CommandCore {
@@ -314,12 +319,14 @@ impl CommandCore {
         scope: Arc<dyn ScopeCheck>,
         backend: Arc<dyn CommandBackend>,
     ) -> CommandCore {
+        let elevations = Arc::new(Elevations::new());
         CommandCore {
             dedupe: Dedupe::new(Arc::clone(&ctx)),
             events: EventLog::new(Arc::clone(&ctx)),
             lanes: ConversationLanes::new(),
             permissions: PermissionTable::new(Arc::clone(&ctx)),
-            elevations: Arc::new(Elevations::new()),
+            tool_gate: Arc::new(super::toolhost::gate::ToolGate::new(Arc::clone(&ctx), Arc::clone(&elevations))),
+            elevations,
             ctx,
             scope,
             backend,
@@ -356,6 +363,12 @@ impl CommandCore {
 
     pub fn elevations(&self) -> &Arc<Elevations> {
         &self.elevations
+    }
+
+    /// The tool gate (plan P4 §1.5). Hand it to the session store so the proxy and the one-shot
+    /// runner use this instance.
+    pub fn tool_gate(&self) -> &Arc<super::toolhost::gate::ToolGate> {
+        &self.tool_gate
     }
 
     pub fn backend(&self) -> &Arc<dyn CommandBackend> {
@@ -1575,16 +1588,6 @@ impl RuntimeBackend {
     /// server's, `native_confirm_required` for a workspace nobody has chosen a folder for yet.
     /// `sandbox::root_for` runs the registry's answer through `ensure_allowed_cwd`, so a mapping
     /// that was removed after registration is refused here rather than read from.
-    /// The directory a conversation should open in, for the workspace it names (RLY-5-62).
-    ///
-    /// Through [`workspace_root`](RuntimeBackend::workspace_root), which is `sandbox::root_for` —
-    /// the same resolution the 작업 commands use, so a conversation opens in a directory that has
-    /// passed the same check rather than one this arm looked up for itself.
-    ///
-    /// `None` when the conversation names no workspace, when the id names nothing, or when the
-    /// mapping has no folder chosen yet. All three mean the same thing to `sessions::start`: the
-    /// app decides, which is its configured default. Not an error — a conversation legitimately
-    /// carries no workspace at all.
     /// The session a prompt should go to, starting a new one when the old one is gone (RLY-5-63).
     ///
     /// A CLI child does not outlive much — the app restarting, an idle timeout, its own crash. The
@@ -1631,13 +1634,12 @@ impl RuntimeBackend {
             &self.ctx,
             &self.sessions,
             super::sessions::StartInput {
-                issue_code: String::new(),
-                issue_title: start.title.clone(),
                 deployment_id: deployment_id.to_string(),
-                title: start.title.clone(),
                 runner_id: start.runner_id.clone(),
                 model: start.model.clone(),
-                cwd: self.start_cwd(deployment_id, &start.workspace_id).await,
+                // The folder is derived again at launch (S-29); a workspace removed or moved since
+                // the start refuses the replacement rather than starting it somewhere else.
+                workspace_id: start.workspace(),
                 resume_session_id: native,
                 // S-01: no dialog at prompt time. A stored mode the page no longer holds (after a
                 // restart, a stop, 전체 작업 중단) is launched as the default, and the record says so.
@@ -1746,16 +1748,6 @@ impl RuntimeBackend {
         within
     }
 
-    async fn start_cwd(&self, deployment_id: &str, workspace_id: &str) -> Option<String> {
-        if workspace_id.trim().is_empty() {
-            return None;
-        }
-        self.workspace_root(deployment_id, workspace_id)
-            .await
-            .ok()
-            .map(|path| path.display().to_string())
-    }
-
     async fn workspace_root(
         &self,
         deployment_id: &str,
@@ -1813,7 +1805,13 @@ impl CommandBackend for RuntimeBackend {
                     // would fail the whole command for a process it never needed.
                     let oneshot = self.is_oneshot(&deployment, &conversation);
                     let recorded = super::conversations::StartMeta::of(&start);
-                    let start_cwd = self.start_cwd(&deployment, &recorded.workspace_id).await;
+                    // S-29 / plan §3.4: an unknown, foreign or rootless `workspaceId` — or no
+                    // workspace for an origin the default folder is not for — is refused here with
+                    // its own code, instead of starting quietly in the default folder. The folder is
+                    // derived again at every spawn; this is the answer the page gets.
+                    super::sandbox::cwd_for(self.ctx.as_ref(), &deployment, recorded.workspace().as_deref())
+                        .await
+                        .map_err(workspace_rejection)?;
                     // IST-111 — the project's default effort, else the runner's.
                     let project_effort = super::workspaces::resolve(
                         self.ctx.as_ref(),
@@ -1843,21 +1841,13 @@ impl CommandBackend for RuntimeBackend {
                             &self.ctx,
                             &self.sessions,
                             super::sessions::StartInput {
-                                issue_code: String::new(),
-                                issue_title: recorded.shown_title(),
                                 deployment_id: deployment.clone(),
-                                title: recorded.shown_title(),
                                 runner_id: start.runner_id.to_string(),
                                 model: start.model.clone(),
-                                // No absolute path crosses the protocol (design §5) — the browser
-                                // names a `workspaceId` and **this side** turns it into a
-                                // directory, which is the whole point of the registry. That
-                                // resolution was never written: this field said `None` with a note
-                                // that it would arrive "until then", RLY-3-2 landed, and the note
-                                // outlived it. Every conversation ran in the app's default folder,
-                                // so a project whose source had been registered still opened
-                                // somewhere else and the agent reported a directory nobody chose.
-                                cwd: start_cwd.clone(),
+                                // No absolute path crosses the protocol (design §5): the page names
+                                // a `workspaceId` and `launch` turns it into a directory, at this
+                                // spawn and every later one (S-29).
+                                workspace_id: recorded.workspace(),
                                 resume_session_id: None,
                                 permission_mode: Some(mode.clone()),
                                 effort: effort.clone(),
@@ -2248,7 +2238,12 @@ impl CommandBackend for RuntimeBackend {
                 // RLY-5-106. The files are this server's uploads to the control conversation, checked
                 // the way a prompt's are; a missing or half-uploaded one refuses the whole question.
                 InnerCommand::RunnersAsk(ask) => {
-                    let runner = super::runners::find(self.ctx.as_ref(), &ask.runner_id)
+                    // P4 seam (lane K): a missing `runnerId` resolves to the role default
+                    // (plan §4.1). Until that lands, there is nothing to fall back on.
+                    let runner_id = ask.runner_id.as_ref().ok_or_else(|| {
+                        coded_rejection(reject::RUNNER_REQUIRED, "물어볼 러너를 고르세요.")
+                    })?;
+                    let runner = super::runners::find(self.ctx.as_ref(), runner_id)
                         .await
                         .map_err(runner_rejection)?;
                     let paths = match ask.attachment_ids.as_deref() {
@@ -2302,11 +2297,11 @@ impl CommandBackend for RuntimeBackend {
                 InnerCommand::SettingsGet(_) => {
                     let settings = super::sessions::get_session_settings(self.ctx.as_ref()).await?;
                     // RLY-3-8: `connectMcp` is what the user asked for; this is whether the target
-                    // computer can actually deliver it. A page cannot change it — the credential
-                    // comes from a login that finishes in this computer's own browser.
+                    // computer can actually deliver it — a tool host for this origin right now
+                    // (plan P4 §1.6). A page cannot change it.
                     Ok(session_settings_json(
                         &settings,
-                        super::mcp::configured(self.ctx.as_ref(), &deployment, super::origins::LOCAL_ACCOUNT),
+                        super::toolhost::resolve(self.ctx.as_ref(), &deployment).is_some(),
                         request.local,
                     ))
                 }
@@ -2324,7 +2319,7 @@ impl CommandBackend for RuntimeBackend {
                         .await?;
                     Ok(session_settings_json(
                         &settings,
-                        super::mcp::configured(self.ctx.as_ref(), &deployment, super::origins::LOCAL_ACCOUNT),
+                        super::toolhost::resolve(self.ctx.as_ref(), &deployment).is_some(),
                         request.local,
                     ))
                 }
@@ -2338,25 +2333,30 @@ impl CommandBackend for RuntimeBackend {
                     settings.default_cwd = if pick.clear {
                         None
                     } else {
-                        let chosen = self
-                            .ctx
-                            .ui()
-                            .pick_folder("기본 작업 폴더 선택")
-                            .ok_or_else(|| {
-                                workspace_rejection(super::workspaces::WorkspaceError::NeedsTargetComputer)
-                            })?;
+                        let busy = || {
+                            workspace_rejection(super::workspaces::WorkspaceError::NeedsTargetComputer)
+                        };
+                        let chosen = {
+                            // One dialog at a time (S-14).
+                            let _slot = super::picked::open_dialog(self.ctx.as_ref()).ok_or_else(busy)?;
+                            self.ctx.ui().pick_folder("기본 작업 폴더 선택").ok_or_else(busy)?
+                        };
                         let chosen = chosen.to_string_lossy().into_owned();
-                        super::picked::remember(&chosen);
-                        let root = super::picked::accept_root(&chosen, None).map_err(|e| {
-                            workspace_rejection(super::workspaces::WorkspaceError::Rejected(e))
-                        })?;
+                        super::picked::remember(&deployment, &chosen);
+                        let root = super::picked::accept_root(
+                            &deployment,
+                            &chosen,
+                            None,
+                            super::picked::app_data_dir(self.ctx.as_ref()).as_deref(),
+                        )
+                        .map_err(|e| workspace_rejection(super::workspaces::WorkspaceError::Rejected(e)))?;
                         Some(root.display().to_string())
                     };
                     super::sessions::set_session_settings(self.ctx.as_ref(), settings.clone())
                         .await?;
                     Ok(session_settings_json(
                         &settings,
-                        super::mcp::configured(self.ctx.as_ref(), &deployment, super::origins::LOCAL_ACCOUNT),
+                        super::toolhost::resolve(self.ctx.as_ref(), &deployment).is_some(),
                         request.local,
                     ))
                 }
@@ -2387,7 +2387,6 @@ impl CommandBackend for RuntimeBackend {
                 // browser is told `hasRoot`, and the directory stays here.
                 InnerCommand::WorkspaceList(_) => {
                     let list = super::workspaces::load_all(self.ctx.as_ref(), &deployment)
-                        .await
                         .map_err(workspace_rejection)?;
                     Ok(serde_json::json!({
                         "workspaces": list
@@ -2694,6 +2693,7 @@ mod tests {
             connect_mcp: true,
             default_cwd: Some("/Users/canary/work".into()),
             default_runner_id: None,
+            roles: None,
         };
 
         let local = session_settings_json(&settings, false, true);
@@ -2883,29 +2883,39 @@ mod tests {
             .await
             .expect("register");
 
-        let canonical = std::fs::canonicalize(&root).expect("canonical").display().to_string();
+        let _ = backend;
         assert_eq!(
-            backend.start_cwd(A, &workspace.workspace_id).await,
-            Some(canonical)
+            super::super::sandbox::cwd_for(ctx.as_ref(), A, Some(&workspace.workspace_id))
+                .await
+                .expect("the workspace's folder"),
+            std::fs::canonicalize(&root).expect("canonical")
         );
     }
 
-    /// The three ways there is no folder to name, all of which mean "the app decides".
+    /// Plan P3 §3.4: the three ways a named workspace has no folder are refused with their own
+    /// code — v1 quietly started such a conversation in the default folder instead. With no
+    /// workspace named, an origin the default folder is not for (`server`) is refused too.
     #[tokio::test]
-    async fn a_conversation_with_nothing_mapped_lets_the_app_decide() {
+    async fn a_conversation_with_no_usable_folder_is_refused_not_defaulted() {
+        use super::super::sandbox::cwd_for;
+        use super::super::workspaces::WorkspaceError;
         let ctx = Arc::new(InMemoryRuntimeContext::new());
         ctx.register_deployment(A);
-        let backend = RuntimeBackend::new(ctx.clone() as Arc<dyn super::super::RuntimeContext>);
 
-        // No workspace at all — a quick chat.
-        assert_eq!(backend.start_cwd(A, "").await, None);
-        // An id that names nothing.
-        assert_eq!(backend.start_cwd(A, "wks_nothing").await, None);
-        // Registered, but no folder chosen on this computer yet.
+        // An id that names nothing — or another origin's — is "not found".
+        assert!(matches!(cwd_for(ctx.as_ref(), A, Some("wks_nothing")).await, Err(WorkspaceError::NotFound)));
+        // Registered, but no folder chosen on this computer yet: go to the computer.
         let workspace = super::super::workspaces::ensure(ctx.as_ref(), A, "OPS")
             .await
             .expect("ensure");
-        assert_eq!(backend.start_cwd(A, &workspace.workspace_id).await, None);
+        assert!(matches!(
+            cwd_for(ctx.as_ref(), A, Some(&workspace.workspace_id)).await,
+            Err(WorkspaceError::NeedsTargetComputer)
+        ));
+        // No workspace at all, from a `server` origin (Q2).
+        super::super::origins::ensure_origin(ctx.as_ref(), A, super::super::origins::TrustKind::Server, "A")
+            .expect("a server origin");
+        assert!(matches!(cwd_for(ctx.as_ref(), A, None).await, Err(WorkspaceError::Rejected(_))));
     }
 
     fn core(ctx: &Arc<InMemoryRuntimeContext>) -> (CommandCore, Arc<InMemoryScope>) {

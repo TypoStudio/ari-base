@@ -13,9 +13,10 @@
 //! `{ outer, inner }` message, and this is not one. Regenerate with
 //! `RELAY_REGEN_FIXTURES=1 cargo test capabilities`.
 //!
-//! Protocol v2 has twelve rows. A module that is absent from a build has **no row** — a row comes
+//! Protocol v2 has fourteen rows. A module that is absent from a build has **no row** — a row comes
 //! back with its module (`jobs`, `git`, design §12.2). Rows that are present but not offered are
-//! `unsupported`: `instructions` is one in P3 (stored, not yet applied — P4 flips it).
+//! `unsupported`. P4 added `tools` and `accounts` and flipped `instructions` to `direct`; the rows
+//! were written with the contract (P4 lane S) and the behaviour behind them by the lanes after it.
 //!
 //! What this is **not**: a permission check. Answering `Direct` says the app implements the
 //! capability, not that the asking page may use it. Authorisation is the transport's business.
@@ -61,15 +62,21 @@ pub enum Feature {
     Attachments,
     /// Choosing a file. Same reason as [`Feature::FolderPick`].
     FilePick,
-    /// Applying `conversation.start.instructions` to the runner. P3 stores the value sealed and
-    /// answers `unsupported`; P4 applies it and flips this row.
+    /// Applying `conversation.start.instructions` to the runner (P4, plan §4.4).
     Instructions,
+    /// The app's tool host: a conversation calls the tools of the origin's host through the app's
+    /// gate, on the MCP proxy and on the tool loop alike (P4, plan §1). Which conversation gets a
+    /// host is the app's decision; no page names one.
+    Tools,
+    /// Account management — managed config directories, sign-in, usage (P4, plan §5). `native`:
+    /// only the app's own settings window adds, signs in or removes a managed account.
+    Accounts,
 }
 
 impl Feature {
     /// Every variant, in declaration order. The one place the list exists — [`capabilities`] and
     /// the test both read it, so a new variant cannot be forgotten by only one of them.
-    pub const ALL: [Feature; 12] = [
+    pub const ALL: [Feature; 14] = [
         Feature::Session,
         Feature::SessionDelete,
         Feature::Runners,
@@ -82,6 +89,8 @@ impl Feature {
         Feature::Attachments,
         Feature::FilePick,
         Feature::Instructions,
+        Feature::Tools,
+        Feature::Accounts,
     ];
 }
 
@@ -127,12 +136,15 @@ pub fn capabilities() -> Capabilities {
             | Feature::RunnerAsk
             | Feature::Workspaces
             | Feature::Settings
-            | Feature::Attachments => Support::Direct,
-            // The three that end at this machine: a secret that must not travel, and two pickers
-            // only the OS can put up.
-            Feature::RunnerSecrets | Feature::FolderPick | Feature::FilePick => Support::Native,
-            // Stored and sealed at `conversation.start`, not yet applied to a runner (P4).
-            Feature::Instructions => Support::Unsupported,
+            | Feature::Attachments
+            | Feature::Instructions
+            | Feature::Tools => Support::Direct,
+            // The four that end at this machine: a secret that must not travel, two pickers only
+            // the OS can put up, and accounts, whose sign-in is the settings window's.
+            Feature::RunnerSecrets
+            | Feature::FolderPick
+            | Feature::FilePick
+            | Feature::Accounts => Support::Native,
         };
         features.insert(feature, support);
     }
@@ -176,6 +188,8 @@ mod tests {
             "attachments",
             "filePick",
             "instructions",
+            "tools",
+            "accounts",
         ];
         let value = serde_json::to_value(&caps).expect("serialise");
         let keys: Vec<String> = value["features"]
@@ -214,6 +228,8 @@ mod tests {
             Feature::Workspaces,
             Feature::Settings,
             Feature::Attachments,
+            Feature::Instructions,
+            Feature::Tools,
         ] {
             assert_eq!(level(direct), Support::Direct, "{direct:?}");
         }
@@ -221,11 +237,10 @@ mod tests {
             Feature::RunnerSecrets,
             Feature::FolderPick,
             Feature::FilePick,
+            Feature::Accounts,
         ] {
             assert_eq!(level(native), Support::Native, "{native:?}");
         }
-        // Stored, not applied, until P4.
-        assert_eq!(level(Feature::Instructions), Support::Unsupported);
     }
 
     /// The one copy of the feature table the page's tests can read.

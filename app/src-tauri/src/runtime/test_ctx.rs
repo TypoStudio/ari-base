@@ -46,6 +46,9 @@ pub struct InMemoryRuntimeContext {
     /// locks *while the app runs*: a test can store a runner, refuse, and check that the refusal
     /// left the earlier one alone. Design §7.2 has no plaintext fallback for either moment.
     refuse_secrets: std::sync::atomic::AtomicBool,
+    /// What [`tool_host`](RuntimeContext::tool_host) answers, per origin (plan P4 §1.4). Empty: no
+    /// origin has a host, as in the app with no standalone running.
+    tool_hosts: Mutex<std::collections::HashMap<String, Arc<dyn crate::runtime::toolhost::ToolHost>>>,
 }
 
 impl InMemoryRuntimeContext {
@@ -80,7 +83,18 @@ impl InMemoryRuntimeContext {
             recorder,
             clock_offset_ms: AtomicI64::new(0),
             refuse_secrets: std::sync::atomic::AtomicBool::new(false),
+            tool_hosts: Mutex::new(std::collections::HashMap::new()),
         }
+    }
+
+    /// Scripts [`tool_host`](RuntimeContext::tool_host) for one origin; `None` takes its host
+    /// away, as a standalone that stopped would.
+    pub fn set_tool_host(&self, deployment_id: &str, host: Option<Arc<dyn crate::runtime::toolhost::ToolHost>>) {
+        let mut hosts = self.tool_hosts.lock().expect("tool hosts");
+        match host {
+            Some(host) => hosts.insert(deployment_id.to_string(), host),
+            None => hosts.remove(deployment_id),
+        };
     }
 
     /// From here on, the credential store refuses every read, write and delete.
@@ -139,16 +153,20 @@ impl InMemoryRuntimeContext {
         .expect("write settings");
     }
 
-    /// Inserts the `origins` row (trust kind `server`) that every origin-scoped table hangs off. Events carry a
-    /// foreign key to it, so a test that emits has to register the server first — exactly as the
-    /// app does when a server is added.
+    /// Inserts the `origins` row every origin-scoped table hangs off. Events carry a foreign key to
+    /// it, so a test that emits has to register the origin first, as the app does when a window
+    /// attaches.
+    ///
+    /// Trust kind `standalone`: what the app attaches today (T1/T2) are its own screens — no
+    /// `server` origin exists before T3 — and the default folder is theirs (Q2). A test about a
+    /// `server` origin makes its row with `origins::ensure_origin`.
     pub fn register_deployment(&self, deployment_id: &str) {
         let storage = self.storage().expect("storage");
         storage
             .conn()
             .execute(
                 "INSERT INTO origins (origin, label, trust_kind, added_at)
-                 VALUES (?1, ?1, 'server', '2026-09-11T00:00:00.000Z')",
+                 VALUES (?1, ?1, 'standalone', '2026-09-11T00:00:00.000Z')",
                 rusqlite::params![deployment_id],
             )
             .expect("register deployment");
@@ -189,6 +207,10 @@ impl RuntimeContext for InMemoryRuntimeContext {
         &self.ui
     }
 
+    fn tool_host(&self, deployment_id: &str) -> Option<Arc<dyn crate::runtime::toolhost::ToolHost>> {
+        self.tool_hosts.lock().expect("tool hosts").get(deployment_id).cloned()
+    }
+
     fn now_ms(&self) -> u64 {
         let real = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
@@ -210,6 +232,8 @@ pub struct ScriptedNativeUi {
     folders: Mutex<VecDeque<Option<PathBuf>>>,
     files: Mutex<VecDeque<Vec<PathBuf>>>,
     requests: Mutex<Vec<NativeConfirm>>,
+    /// The title of every folder or file dialog put up, in order.
+    picker_titles: Mutex<Vec<String>>,
     /// While true, a confirmation waits after it is recorded — a question left up on screen.
     held: Mutex<bool>,
     released: Condvar,
@@ -246,6 +270,11 @@ impl ScriptedNativeUi {
     pub fn requests(&self) -> Vec<NativeConfirm> {
         self.requests.lock().expect("script lock").clone()
     }
+
+    /// The title of every folder or file dialog that was put up, in order.
+    pub fn picker_titles(&self) -> Vec<String> {
+        self.picker_titles.lock().expect("script lock").clone()
+    }
 }
 
 impl NativeUi for ScriptedNativeUi {
@@ -263,7 +292,8 @@ impl NativeUi for ScriptedNativeUi {
             .unwrap_or(NativeDecision::Unavailable)
     }
 
-    fn pick_folder(&self, _title: &str) -> Option<PathBuf> {
+    fn pick_folder(&self, title: &str) -> Option<PathBuf> {
+        self.picker_titles.lock().expect("script lock").push(title.to_string());
         self.folders
             .lock()
             .expect("script lock")
@@ -271,7 +301,8 @@ impl NativeUi for ScriptedNativeUi {
             .flatten()
     }
 
-    fn pick_files(&self, _title: &str) -> Vec<PathBuf> {
+    fn pick_files(&self, title: &str) -> Vec<PathBuf> {
+        self.picker_titles.lock().expect("script lock").push(title.to_string());
         self.files
             .lock()
             .expect("script lock")

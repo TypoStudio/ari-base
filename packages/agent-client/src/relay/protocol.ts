@@ -352,7 +352,23 @@ export interface RelayRunnerSpec {
   /** IST-111 — permission mode a new conversation starts in when none is picked. */
   defaultMode?: string
   apiKey?: string
+  /** P4 — tools for an OpenAI-compatible server the app cannot probe. Absent keeps what is stored. */
+  tools?: 'on' | 'off'
+  /** P4 — output ceiling of one model request. Absent keeps what is stored; the app's default is 8192. */
+  maxOutputTokens?: number
 }
+
+/** P4 — who pays for a runner's turns. Derived by the app from the runner; a page cannot set it. */
+export type RunnerBilling = 'subscription' | 'metered' | 'local'
+
+/** P4 — whether a runner's conversations get the app's tools (README §3.2, 러너). */
+export type RunnerToolSupport = 'always' | 'per-model' | 'opt-in' | 'none'
+
+/**
+ * P4 — how a CLI runner without a resident session is launched. `unrestricted` runs without asking,
+ * so each such conversation needs this computer's own confirmation.
+ */
+export type RunnerOneshotForm = 'restricted' | 'unrestricted'
 
 /** What every `runners.*` answer carries, and all it carries (README §3.2, design §5). */
 export interface RelayMaskedRunner {
@@ -373,8 +389,23 @@ export interface RelayMaskedRunner {
   /** A credential is configured. Never the credential. */
   hasApiKey: boolean
   envCount: number
-  /** A CLI runner's environment as stored, so the settings page can show and round-trip it. */
+  /**
+   * A CLI runner's environment, so the settings page can show and round-trip it. From P4 the value
+   * of a credential-shaped key is empty — which `runners.update` reads as "keep what is stored".
+   */
   env?: Record<string, string>
+  // ── P4 account fields (README §3.2, 러너). Optional: a P3 app does not send them. ──
+  billing?: RunnerBilling
+  /** The app made and owns this account's configuration directory. */
+  managed?: boolean
+  /** The account's sign-in was checked. Absent when it was not or cannot be. */
+  signedIn?: boolean
+  /** The CLI reported a usage limit and no turn has succeeded since. */
+  limited?: boolean
+  tools?: RunnerToolSupport
+  oneshot?: RunnerOneshotForm
+  /** Usable for `runners.ask`. */
+  ask?: boolean
 }
 
 /** Wire protocol of a resident session, spelled as `runners.list` spells it. */
@@ -411,6 +442,24 @@ export interface RelaySessionSettings {
   idleTimeoutMin: number
   connectMcp: boolean
   defaultRunnerId?: string | null
+  /** P4 — role defaults. Absent on a `put` keeps what is stored. */
+  roles?: RelayRoleDefaults
+}
+
+/** P4 — one role's runner, and optionally its model (README §3.2, 설정). */
+export interface RelayRoleChoice {
+  runnerId: string
+  model?: string
+}
+
+/**
+ * P4 — `chat` is what a conversation picker pre-selects; `work` is the runner of a `runners.ask`
+ * that names none (then `chat`, then `defaultRunnerId`); `screen` is a fork's own screen's.
+ */
+export interface RelayRoleDefaults {
+  chat?: RelayRoleChoice
+  work?: RelayRoleChoice
+  screen?: RelayRoleChoice
 }
 
 /**
@@ -464,12 +513,20 @@ export interface RunnersModelsCommand extends CommandBase {
  */
 export interface RunnersAskCommand extends CommandBase {
   type: 'runners.ask'
-  runnerId: string
+  /** P4 — absent: the role default (`work`, else `chat`, else `defaultRunnerId`); none is `runner_required`. */
+  runnerId?: string
   model?: string
   prompt: string
   attachmentIds?: string[]
   /** RLY-5-112. Absent: the runner's own default. */
   effort?: 'low' | 'medium' | 'high'
+}
+
+/** `runners.ask`'s `command.completed.result` (P4): cut at 1 MiB with `truncated: true`. */
+export interface RelayAskAnswer {
+  text: string
+  truncated?: boolean
+  usage?: TurnUsage
 }
 
 /** App-wide (D8): every server's page reads and writes the same file on that computer. */
@@ -632,6 +689,11 @@ export interface ConversationToolCallEvent extends EventBase {
   input: unknown
   /** The app trims long arguments; absent means they arrived whole. */
   inputTruncated?: boolean
+  /**
+   * P4 — `host` when the app's tool host answered the call; `name` is then the host's own tool name
+   * on every runner. Absent for a runner's own tool.
+   */
+  source?: 'host'
 }
 
 /** What that call answered (RLY-5-66). `toolUseId` pairs it with its `conversation.tool-call`. */
@@ -654,9 +716,19 @@ export interface TurnStartedEvent extends EventBase {
 
 export type TurnOutcome = 'completed' | 'interrupted' | 'failed' | 'unknown'
 
+/**
+ * `turn.ended.usage` and a `runners.ask` answer's `usage` (README §4.2). Every key optional: a runner
+ * reports what it knows. `contextTokens`/`contextWindow` describe a resident session's context; the
+ * token counts are this turn's; `costUsd` is the runner's own figure.
+ */
 export interface TurnUsage {
-  inputTokens: number
-  outputTokens: number
+  contextTokens?: number
+  contextWindow?: number
+  inputTokens?: number
+  outputTokens?: number
+  cacheReadTokens?: number
+  cacheWriteTokens?: number
+  costUsd?: number
 }
 
 export interface TurnEndedEvent extends EventBase {

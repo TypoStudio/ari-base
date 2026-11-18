@@ -8,11 +8,11 @@
 // A snapshot is replaced, never mutated; `subscribe` and `getSnapshot` are called unbound. The same
 // store object is returned for the same id, also for an id not known yet: its snapshot is null and
 // fills in when the session appears (a page reloaded on /sessions/:id before the list arrives).
-import type { ReadableStore } from '@ari/agent-client'
+import type { AskAnswer, AskArgs, ReadableStore, Transcript } from '@ari/agent-client'
 import type { ConversationView, TargetView } from '../adapter/viewModels'
 import type { ConversationContext, RunnerOption, SentAttachmentView, SessionSummary, WorkspaceFolderView } from '../types'
 
-export type { ReadableStore, ConversationView, TargetView }
+export type { AskAnswer, AskArgs, ReadableStore, Transcript, ConversationView, TargetView }
 
 /** A registered runner and what probing this computer found (`runners.probe`). */
 export interface RunnerStatus extends RunnerOption {
@@ -48,10 +48,13 @@ export interface SendAttachments {
 /** A JSON Schema, the subset server/schema.js accepts. */
 export type JsonSchema = Record<string, unknown>
 
-/** A tool call the agent finished during a conversation (F5: agent → app). */
+/** A call of one of the app's own tools that finished during a conversation (F5: agent → app). */
 export interface ToolDone {
   sessionId: string
+  /** The host's own tool name, on every runner. */
   name: string
+  /** The app's tool host answered the call. */
+  source?: 'host'
   ok: boolean
   /** The result text, as far as the tool event carries it. */
   result?: string
@@ -93,9 +96,22 @@ export interface AgentSide {
   listWorkspaces(): Promise<WorkspaceFolderView[]>
 
   probeRunners(): Promise<void>
+  /**
+   * One question, no tools, no conversation (`agent.ask`, design §5.4). Without `runnerId` the app
+   * picks its role default and refuses with `runner_required` when it has none.
+   */
+  ask(args: AskArgs): Promise<AskAnswer>
+  /**
+   * A conversation's turns, oldest first, the newest `maxTurns` (500) of them (`agent.transcript`,
+   * design §5.4): text and tool calls with whether each succeeded, never a tool's result text.
+   */
+  transcript(conversationId: string, options?: { maxTurns?: number }): Promise<Transcript>
   /** One-off job with a structured answer (`agent.askJson`, design §5.4): resolves to JSON valid against `schema`. */
   askJson<T>(args: { prompt: string; schema: JsonSchema }): Promise<T>
-  /** Calls `handler` whenever a tool named `name` finishes in any conversation. Returns the unsubscribe. */
+  /**
+   * Calls `handler` whenever the app's tool `name` finishes in any conversation — a call the tool
+   * host answered (`source: "host"`), never a runner's own tool of the same name. Returns the unsubscribe.
+   */
   onToolDone(name: string, handler: (event: ToolDone) => void): () => void
   /** Opens the app's settings window (accounts and runners live there, design §6.2). */
   openSettings(): Promise<void>

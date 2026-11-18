@@ -379,6 +379,8 @@ async fn fake_runner_with(
             native_session: None,
             default_mode: default_mode.map(str::to_string),
             default_effort: None,
+            account: None,
+            account_dir: None,
         }),
     )
     .await
@@ -906,6 +908,8 @@ async fn cwd_runner(harness: &Harness, argv_log: &Path, cwd_log: &Path) -> Strin
             native_session: None,
             default_mode: None,
             default_effort: None,
+            account: None,
+            account_dir: None,
         }),
     )
     .await
@@ -1703,4 +1707,85 @@ async fn an_oversize_or_unknown_context_or_instructions_is_refused_and_stores_no
     }));
     let event = harness.conversation(1, serde_json::Value::Null, at_limit).await;
     assert_eq!(event["type"], "command.completed", "{event}");
+}
+
+// ---------------------------------------------------------------------------
+// The working folder is derived at every spawn (plan P3 §3.4, S-29)
+// ---------------------------------------------------------------------------
+
+/// S-29. A workspace root swapped for a symlink to another folder after the conversation started:
+/// the next spawn — the replacement session a prompt starts, and an explicit resume — derives the
+/// folder again, finds it is no longer the registered one, and starts nothing.
+#[cfg(unix)]
+#[tokio::test]
+async fn a_root_swapped_for_a_symlink_after_start_is_refused_at_the_next_spawn() {
+    if !Path::new("/bin/sh").exists() {
+        return;
+    }
+    let harness = boot().await;
+    let logs = tempfile::tempdir().expect("temp dir");
+    let argv_log = logs.path().join("argv.log");
+    let cwd_log = logs.path().join("cwd.log");
+    let runner_id = cwd_runner(&harness, &argv_log, &cwd_log).await;
+    no_mcp(&harness, &runner_id).await;
+    let (_ga, root) = checkout("registered");
+    let (_gb, elsewhere) = checkout("not-registered");
+    let workspace = workspace_with_root(&harness, "DOC", &root).await;
+
+    let event = harness.conversation(1, serde_json::Value::Null, start_in(&runner_id, &workspace, "")).await;
+    assert_eq!(event["type"], "command.completed", "{event}");
+    let mut revision = revision_of(&event);
+    assert!(cwd_of(&cwd_log).await.contains("registered"));
+    let event = harness
+        .conversation(1, serde_json::json!(revision), serde_json::json!({ "type": "conversation.prompt", "text": "hello" }))
+        .await;
+    revision = revision_of(&event);
+    wait_for_state(&harness, CONVERSATION, "idle").await;
+    let event = harness
+        .conversation(1, serde_json::json!(revision), serde_json::json!({ "type": "conversation.stop", "reason": "user" }))
+        .await;
+    revision = revision_of(&event);
+    wait_until_ended(&harness, CONVERSATION).await;
+
+    // The registered folder becomes a link to one that never was.
+    std::fs::remove_dir_all(&root).expect("remove the registered folder");
+    std::os::unix::fs::symlink(&elsewhere, &root).expect("swap in a symlink");
+    std::fs::remove_file(&argv_log).ok();
+    std::fs::remove_file(&cwd_log).ok();
+
+    let event = harness
+        .conversation(1, serde_json::json!(revision), serde_json::json!({ "type": "conversation.prompt", "text": "again" }))
+        .await;
+    assert_eq!(event["type"], "command.rejected", "the replacement session is refused: {event}");
+    revision = revision_of(&event);
+    let event = harness
+        .conversation(
+            1,
+            serde_json::json!(revision),
+            serde_json::json!({ "type": "conversation.resume", "runnerId": runner_id, "resumeFromEventSeq": 0 }),
+        )
+        .await;
+    assert_eq!(event["type"], "command.rejected", "the resume is refused: {event}");
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    assert!(!argv_log.exists() && !cwd_log.exists(), "nothing was spawned");
+}
+
+/// Plan P3 §3.2/§3.4. `conversation.start` naming a workspace that is another origin's is refused
+/// as `workspace_not_found` — v1 quietly started it in the default folder — and one with no folder
+/// yet as `native_confirm_required`.
+#[tokio::test]
+async fn a_start_in_a_foreign_or_rootless_workspace_is_refused_not_defaulted() {
+    let harness = boot().await;
+    let runner_id = fake_runner(&harness).await;
+    let theirs = workspaces::ensure(harness.ctx.as_ref(), DEPLOYMENT_B, "DOC").await.expect("B's");
+    let event = harness
+        .conversation(1, serde_json::Value::Null, start_in(&runner_id, &theirs.workspace_id, ""))
+        .await;
+    assert_eq!(rejection_of(&event).0, "workspace_not_found", "{event}");
+
+    let rootless = workspaces::ensure(harness.ctx.as_ref(), DEPLOYMENT_A, "OPS").await.expect("A's");
+    let event = harness
+        .post(SECOND, 1, serde_json::Value::Null, start_in(&runner_id, &rootless.workspace_id, ""))
+        .await;
+    assert_eq!(rejection_of(&event).0, "native_confirm_required", "{event}");
 }

@@ -3,6 +3,7 @@
 
 import { describe, expect, it, vi } from 'vitest'
 
+import type { AskAnswer } from '../transport/AgentTransport'
 import { AskJsonError, askJson, parseAnswer } from './askJson'
 
 const schema = {
@@ -12,12 +13,12 @@ const schema = {
   properties: { summary: { type: 'string' }, tags: { type: 'array', items: { type: 'string' } } },
 }
 
-function asker(...answers: Array<string | Error>) {
-  return vi.fn(async (_prompt: string) => {
+function asker(...answers: Array<string | AskAnswer | Error>) {
+  return vi.fn(async (_prompt: string): Promise<AskAnswer> => {
     const next = answers.shift()
     if (next === undefined) throw new Error('asked once too often')
     if (next instanceof Error) throw next
-    return next
+    return typeof next === 'string' ? { text: next } : next
   })
 }
 
@@ -48,6 +49,21 @@ describe('askJson', () => {
     expect(retry).toContain('요약해')
     expect(retry).toContain('{"summary":"s"}')
     expect(retry).toContain('answer.tags is required')
+  })
+
+  it('adds up what both attempts spent, and leaves usage out when no attempt reported any', async () => {
+    const ask = asker(
+      { text: '{"summary":"s"}', usage: { inputTokens: 100, outputTokens: 10, costUsd: 0.5, contextTokens: 900 } },
+      { text: '{"summary":"s","tags":[]}', usage: { inputTokens: 150, outputTokens: 20, cacheReadTokens: 7 } },
+    )
+    await expect(askJson(ask, { prompt: 'p', schema })).resolves.toEqual({
+      value: { summary: 's', tags: [] },
+      attempts: 2,
+      usage: { inputTokens: 250, outputTokens: 30, costUsd: 0.5, cacheReadTokens: 7 },
+    })
+
+    const quiet = await askJson(asker('{"summary":"s","tags":[]}'), { prompt: 'p', schema })
+    expect(quiet).not.toHaveProperty('usage')
   })
 
   it('rejects after two invalid answers, with both errors and the last answer', async () => {

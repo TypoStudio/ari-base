@@ -1,71 +1,63 @@
-// Ported from desktop/src-tauri/src/picked.rs @ 1b877a8
+// Ported from desktop/src-tauri/src/picked.rs @ 1b877a8, reworked in protocol v2 (plan P3 §3.5).
 //
-// Verbatim (inventory §1: "프로세스 내 전역 허용목록이라 그대로 복사"). The only change is what
-// fills it: `commands::pick_folder`/`pick_files` called `remember`/`remember_file` after the
-// `rfd` dialog, and in this app `projects::register_source_folder` does it after
-// `ctx.ui().pick_folder`. The allow-list itself, `too_broad`, `accept_root` and every test are
-// unchanged, because they are the trust root the trust model names ("접근할 경로").
+// Which directories the user actually chose in a native dialog, and which ones no dialog answer can
+// make a working folder.
 //
-// The one edit below the port line is in the tests: the fixtures built their directories at fixed
-// names under `std::env::temp_dir()` (`sitk-picked-test-*`), which two test binaries running at
-// once share. `a_symlink_to_a_picked_root_is_stored_as_the_real_path` then races on
-// `remove_file` + `symlink` against the same path and one of the two gets `AlreadyExists` — and
-// `desktop/`'s copy uses the same names, so running both suites together collides as well. They
-// use `tempfile::tempdir()` now, like the rest of this crate's tests. What each test asserts is
-// untouched.
-// Which directories the user actually chose in a native dialog.
+// `sandbox.rs` decides whether a working directory is allowed by checking it against the asking
+// origin's registered workspace roots and, for the app's own screens, the configured `default_cwd`.
+// A root therefore has to come from somewhere the page cannot reach: the native folder picker,
+// whose answer this module remembers — per asking origin, since a folder chosen for one origin is
+// not one chosen for another.
 //
-// `sandbox.rs` decides whether a working directory is allowed by checking it against the project
-// sources in `projects.json` and the configured `default_cwd`. That check is sound, but both of
-// its inputs used to be plain strings a remote page could write: a page could save a mapping
-// rooted at `/`, and then every path on the machine passed the check. The trust root was
-// settable by the thing being constrained.
+// Deliberately in memory only: persisting it would make it another file a page could aim at, and a
+// root already stored is grandfathered by `accept_root`'s `previous`. What needs proof is a *new*
+// root, and a new root means the user just used the picker.
 //
-// So a root has to come from somewhere the page cannot reach. The native folder picker is that
-// place — the user physically selects the directory, in a dialog the page does not draw. This
-// module remembers what the picker returned, and the commands that write a root require a match.
-//
-// Deliberately in memory only, and deliberately not keyed by a handle:
-//   - In memory, because persisting it would make it another file a page could aim at, and
-//     because a root already written to `projects.json` is grandfathered anyway (see
-//     `matches_or_unchanged`). What needs proof is a *new* root, and a new root means the user
-//     just used the picker.
-//   - Not by handle, because the webview already sends back exactly the string the picker
-//     returned. Comparing canonical paths needs no new wire type and no change to the settings UI.
+// What the picker can still reach and must not grant — the home directory, its credential folders,
+// the app's own data — is refused by [`refusal`], by file identity rather than by path text (S-14).
 
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, OnceLock};
 
-fn picked() -> &'static Mutex<HashSet<PathBuf>> {
-    static PICKED: OnceLock<Mutex<HashSet<PathBuf>>> = OnceLock::new();
+use super::context::{AppFile, RuntimeContext};
+
+/// What the picker returned, per asking origin (plan P3 §3.2): a folder chosen for one origin is
+/// not a choice made for another.
+type Picks = Mutex<HashSet<(String, PathBuf)>>;
+
+fn picked() -> &'static Picks {
+    static PICKED: OnceLock<Picks> = OnceLock::new();
     PICKED.get_or_init(Default::default)
 }
 
 /// Files the user chose, kept apart from the directories.
 ///
-/// Same rule, different question: `read_attachment_preview` returns the bytes of any image path
-/// it is handed, which for a remote page is an arbitrary-file read — `~/Desktop/*.png` is where
-/// screenshots of credentials live. Every legitimate path into it comes from `pick_files` or
-/// `stage_dropped_file`, so those are the only ones it accepts.
-fn picked_files() -> &'static Mutex<HashSet<PathBuf>> {
-    static FILES: OnceLock<Mutex<HashSet<PathBuf>>> = OnceLock::new();
+/// Same rule, different question: a preview returns the bytes of any image path it is handed, which
+/// for a remote page is an arbitrary-file read — `~/Desktop/*.png` is where screenshots of
+/// credentials live. Every legitimate path into it comes from the file picker, so those are the
+/// only ones it accepts.
+fn picked_files() -> &'static Picks {
+    static FILES: OnceLock<Picks> = OnceLock::new();
     FILES.get_or_init(Default::default)
 }
 
-/// Remember a file the native picker returned, or one this app wrote for a drop.
-pub fn remember_file(path: &str) {
+/// Remember a file the native picker returned for `origin`.
+pub fn remember_file(origin: &str, path: &str) {
     if let Some(c) = canonical(path) {
         if let Ok(mut set) = picked_files().lock() {
-            set.insert(c);
+            set.insert((origin.to_string(), c));
         }
     }
 }
 
-/// Whether this file is one the user chose this run.
-pub fn was_picked_file(path: &str) -> bool {
+/// Whether this file is one the user chose for `origin` this run.
+pub fn was_picked_file(origin: &str, path: &str) -> bool {
     let Some(c) = canonical(path) else { return false };
-    picked_files().lock().map(|s| s.contains(&c)).unwrap_or(false)
+    picked_files()
+        .lock()
+        .map(|s| s.contains(&(origin.to_string(), c)))
+        .unwrap_or(false)
 }
 
 /// Canonical form, following symlinks. A root that cannot be resolved is not a root.
@@ -73,71 +65,185 @@ fn canonical(p: &str) -> Option<PathBuf> {
     Path::new(p.trim()).canonicalize().ok()
 }
 
-/// Remember a directory the native picker just returned.
-pub fn remember(path: &str) {
+/// Remember a directory the native picker just returned for `origin`.
+pub fn remember(origin: &str, path: &str) {
     if let Some(c) = canonical(path) {
         if let Ok(mut set) = picked().lock() {
-            set.insert(c);
+            set.insert((origin.to_string(), c));
         }
     }
 }
 
-/// Whether this path is one the user chose in the picker during this run.
-pub fn was_picked(path: &str) -> bool {
+/// Whether this path is one the user chose in the picker for `origin` during this run.
+pub fn was_picked(origin: &str, path: &str) -> bool {
     let Some(c) = canonical(path) else { return false };
-    picked().lock().map(|s| s.contains(&c)).unwrap_or(false)
+    picked()
+        .lock()
+        .map(|s| s.contains(&(origin.to_string(), c)))
+        .unwrap_or(false)
 }
 
-/// Roots so broad that allowing one is the same as allowing everything.
-///
-/// The picker can reach these, so a page that opens it with a persuasive title could still talk
-/// a user into selecting one. Refusing them costs nothing real — a project source is a repository,
-/// not a whole volume — and it removes the only outcome of that dialog worth attacking.
-fn too_broad(path: &Path) -> bool {
-    if path.parent().is_none() {
-        return true; // filesystem root
+// ---------------------------------------------------------------------------
+// One dialog at a time (S-14)
+// ---------------------------------------------------------------------------
+
+/// Which app instances have a dialog up, by data directory. One per process in the app; one per
+/// test context in the test binaries, which run many apps side by side.
+fn dialogs_open() -> &'static Mutex<HashSet<PathBuf>> {
+    static OPEN: OnceLock<Mutex<HashSet<PathBuf>>> = OnceLock::new();
+    OPEN.get_or_init(Default::default)
+}
+
+/// Held while a folder or file dialog is on screen. A second request while one is open is refused
+/// (`native_confirm_required`) rather than stacked: a page must not be able to put a second dialog
+/// over the one the user is reading.
+pub struct DialogSlot(PathBuf);
+
+impl Drop for DialogSlot {
+    fn drop(&mut self) {
+        if let Ok(mut open) = dialogs_open().lock() {
+            open.remove(&self.0);
+        }
     }
-    // A mounted volume's root — `/Volumes/Data` has a parent, so the check above misses it.
-    if path.parent() == Some(Path::new("/Volumes")) {
-        return true;
+}
+
+/// The slot, or `None` when a dialog is already up.
+pub fn open_dialog(ctx: &dyn RuntimeContext) -> Option<DialogSlot> {
+    let key = ctx.app_file(AppFile::Settings);
+    let mut open = dialogs_open().lock().ok()?;
+    open.insert(key.clone()).then(|| DialogSlot(key))
+}
+
+// ---------------------------------------------------------------------------
+// Too broad to be a working folder (S-14)
+// ---------------------------------------------------------------------------
+
+/// Why a folder cannot be a working folder however it was chosen.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Refusal {
+    /// The filesystem root, a volume's root, or anything under `/Volumes` at its top.
+    VolumeRoot,
+    /// The home directory, by file identity — another spelling of it is still it.
+    Home,
+    /// A directory the home directory sits under (`/Users`, `/`).
+    AboveHome,
+    /// One of the standard user folders (`Desktop`, `Documents`, …), the folder itself.
+    UserFolder,
+    /// At or under a dot-directory directly in home (`.ssh`, `.aws`, `.config`, a CLI's own) or
+    /// under `~/Library`: credentials and other programs' state.
+    HomePrivate,
+    /// At or under this app's own data directory.
+    AppData,
+    /// A system directory itself (`/System`, `/usr`, `/etc`, …).
+    System,
+}
+
+/// Standard folders a repository lives *under*, never at.
+const USER_FOLDERS: [&str; 7] = ["Desktop", "Documents", "Downloads", "Library", "Pictures", "Movies", "Music"];
+
+/// System directories refused as a whole. Exactly these: a temporary directory under `/private`
+/// is a legitimate place to work.
+const SYSTEM_DIRS: [&str; 10] = [
+    "/System", "/Library", "/usr", "/etc", "/var", "/private", "/bin", "/sbin", "/opt", "/Applications",
+];
+
+/// The `(device, inode)` of a directory, which is what "the same directory" means whatever path
+/// names it. `None` off Unix or when it cannot be read, and then the comparisons fall back to the
+/// canonical path.
+#[cfg(unix)]
+fn identity(path: &Path) -> Option<(u64, u64)> {
+    use std::os::unix::fs::MetadataExt;
+    std::fs::metadata(path).ok().map(|m| (m.dev(), m.ino()))
+}
+
+#[cfg(not(unix))]
+fn identity(_path: &Path) -> Option<(u64, u64)> {
+    None
+}
+
+fn same(a: &Path, b: &Path) -> bool {
+    match (identity(a), identity(b)) {
+        (Some(x), Some(y)) => x == y,
+        _ => a == b,
     }
+}
+
+/// This app's own data directory, where the store, the keychain-backed metadata and the per-origin
+/// folders live.
+pub fn app_data_dir(ctx: &dyn RuntimeContext) -> Option<PathBuf> {
+    ctx.app_file(AppFile::Settings).parent().and_then(|p| p.canonicalize().ok())
+}
+
+/// Why `path` (canonical) cannot be a working folder, or `None` when it can.
+pub fn refusal(path: &Path, app_data: Option<&Path>) -> Option<Refusal> {
     #[allow(deprecated)]
-    if let Some(home) = std::env::home_dir().and_then(|h| h.canonicalize().ok()) {
-        if path == home {
-            return true;
+    let home = std::env::home_dir().and_then(|h| h.canonicalize().ok());
+    refusal_with(path, home.as_deref(), app_data)
+}
+
+/// [`refusal`] with the home directory given, so it can be tested without the real one.
+fn refusal_with(path: &Path, home: Option<&Path>, app_data: Option<&Path>) -> Option<Refusal> {
+    if path.parent().is_none() || same(path, Path::new("/")) {
+        return Some(Refusal::VolumeRoot);
+    }
+    if path.parent() == Some(Path::new("/Volumes")) {
+        return Some(Refusal::VolumeRoot);
+    }
+    if SYSTEM_DIRS.iter().any(|d| path == Path::new(d)) {
+        return Some(Refusal::System);
+    }
+    if let Some(home) = home {
+        if same(path, home) {
+            return Some(Refusal::Home);
         }
-        // `/Users`, `/home`, `C:\Users` — the parent of every account's home.
-        if let Some(above_home) = home.parent() {
-            if path == above_home {
-                return true;
-            }
+        if home.ancestors().skip(1).any(|above| same(path, above)) {
+            return Some(Refusal::AboveHome);
         }
-        // The standard user folders. A repository lives *under* one of these, never at one:
-        // naming the folder itself grants every unrelated thing in it.
-        for name in ["Desktop", "Documents", "Downloads", "Library", "Pictures", "Movies", "Music"] {
-            if path == home.join(name) {
-                return true;
+        if USER_FOLDERS.iter().any(|name| same(path, &home.join(name))) {
+            return Some(Refusal::UserFolder);
+        }
+        // Under home, whichever spelling: find the ancestor that *is* home and look at the first
+        // component below it.
+        let mut below: Option<&std::ffi::OsStr> = None;
+        for ancestor in path.ancestors() {
+            if same(ancestor, home) {
+                if let Some(first) = below {
+                    let first = first.to_string_lossy();
+                    if first.starts_with('.') || first == "Library" {
+                        return Some(Refusal::HomePrivate);
+                    }
+                }
+                break;
             }
+            below = ancestor.file_name();
         }
     }
-    false
+    if let Some(data) = app_data {
+        if path.ancestors().any(|ancestor| same(ancestor, data)) {
+            return Some(Refusal::AppData);
+        }
+    }
+    None
 }
 
-/// Too broad to be a project source, whatever it resolves to.
-///
-/// Public because `sandbox` applies it at use time as well. Checking only on write leaves any
-/// over-broad row an earlier build already stored — and an install that stored one is exactly
-/// the install this check exists for.
-pub fn root_is_too_broad(path: &Path) -> bool {
-    too_broad(path)
+/// The refusal as the user reads it. Every one says the same thing: pick the repository itself.
+fn refusal_message(path: &Path) -> String {
+    format!(
+        "너무 넓거나 보호된 경로는 작업 폴더로 등록할 수 없습니다: {}\n프로젝트 저장소 디렉터리를 선택하세요.",
+        path.display()
+    )
 }
 
-/// Accept a root a caller wants to store, returning the canonical form to store.
+/// Accept a root a caller wants to store for `origin`, returning the canonical form to store.
 ///
-/// `previous` is what that setting already held; an unchanged value passes without a fresh pick,
-/// so editing a mapping's runner or model does not make the user re-select the folder. Any change
-/// has to name a directory the picker returned this run.
-pub fn accept_root(path: &str, previous: Option<&str>) -> Result<PathBuf, String> {
+/// `previous` is what that setting already held; an unchanged value passes without a fresh pick.
+/// Any change has to name a directory the picker returned for this origin this run.
+pub fn accept_root(
+    origin: &str,
+    path: &str,
+    previous: Option<&str>,
+    app_data: Option<&Path>,
+) -> Result<PathBuf, String> {
     let trimmed = path.trim();
     if trimmed.is_empty() {
         return Err("경로가 비어 있습니다".to_string());
@@ -146,11 +252,8 @@ pub fn accept_root(path: &str, previous: Option<&str>) -> Result<PathBuf, String
     if !resolved.is_dir() {
         return Err(format!("디렉터리가 아닙니다: {trimmed}"));
     }
-    if too_broad(&resolved) {
-        return Err(format!(
-            "너무 넓은 경로는 프로젝트 소스로 등록할 수 없습니다: {}\n프로젝트 저장소 디렉터리를 선택하세요.",
-            resolved.display()
-        ));
+    if refusal(&resolved, app_data).is_some() {
+        return Err(refusal_message(&resolved));
     }
     // Unchanged from what is already stored — the user approved this one before.
     if let Some(prev) = previous {
@@ -158,11 +261,11 @@ pub fn accept_root(path: &str, previous: Option<&str>) -> Result<PathBuf, String
             return Ok(resolved);
         }
     }
-    if was_picked(trimmed) {
+    if was_picked(origin, trimmed) {
         return Ok(resolved);
     }
     Err(format!(
-        "이 경로는 폴더 선택 창으로 고른 것이 아닙니다: {}\n설정에서 [찾아보기]로 폴더를 선택하세요.",
+        "이 경로는 폴더 선택 창으로 고른 것이 아닙니다: {}\n폴더 선택 창으로 다시 고르세요.",
         resolved.display()
     ))
 }
@@ -170,6 +273,9 @@ pub fn accept_root(path: &str, previous: Option<&str>) -> Result<PathBuf, String
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    const A: &str = "https://a.test";
+    const B: &str = "https://b.test";
 
     /// A directory nobody else can be holding. Returned alongside its `TempDir` guard, which has
     /// to stay alive for the length of the test — dropping it deletes the directory.
@@ -184,18 +290,20 @@ mod tests {
     fn an_unpicked_path_is_refused() {
         let (_guard, dir) = scratch();
         let p = dir.to_string_lossy().into_owned();
-        assert!(accept_root(&p, None).is_err());
+        assert!(accept_root(A, &p, None, None).is_err());
     }
 
     #[test]
-    fn a_picked_path_is_accepted() {
+    fn a_picked_path_is_accepted_for_its_origin_only() {
         let (_guard, dir) = scratch();
         let p = dir.to_string_lossy().into_owned();
-        remember(&p);
+        remember(A, &p);
         // The canonical form comes back, and that is what the caller must store: keeping the
         // string as typed lets a symlink under it be repointed later, which moves the root.
-        let stored = accept_root(&p, None).unwrap();
+        let stored = accept_root(A, &p, None, None).unwrap();
         assert_eq!(stored, std::fs::canonicalize(&dir).unwrap());
+        // Plan P3 §3.2: a pick made for one origin is not one made for another.
+        assert!(accept_root(B, &p, None, None).is_err(), "picked for A, not for B");
     }
 
     /// An agent working inside an allowed root can create a symlink there. Storing the path as
@@ -208,8 +316,8 @@ mod tests {
         // Inside the same private directory, so nothing outside this test can see either end.
         let link = guard.path().join("link");
         std::os::unix::fs::symlink(&dir, &link).expect("symlink");
-        remember(&dir.to_string_lossy());
-        let stored = accept_root(&link.to_string_lossy(), None).unwrap();
+        remember(A, &dir.to_string_lossy());
+        let stored = accept_root(A, &link.to_string_lossy(), None, None).unwrap();
         assert_eq!(stored, std::fs::canonicalize(&dir).unwrap());
     }
 
@@ -217,20 +325,20 @@ mod tests {
     fn the_stored_value_passes_unchanged() {
         let (guard, dir) = scratch();
         let p = dir.to_string_lossy().into_owned();
-        // Never picked, but it is what the mapping already held.
-        assert!(accept_root(&p, Some(&p)).is_ok());
+        // Never picked, but it is what the setting already held.
+        assert!(accept_root(A, &p, Some(&p), None).is_ok());
         // A different path is not covered by that.
         let other = guard.path().join("other");
         std::fs::create_dir_all(&other).expect("other dir");
-        assert!(accept_root(&other.to_string_lossy(), Some(&p)).is_err());
+        assert!(accept_root(A, &other.to_string_lossy(), Some(&p), None).is_err());
     }
 
     #[test]
     fn the_filesystem_root_is_refused_even_when_picked() {
-        // The attack in the review: sourcePath "/" turns the cwd check into a no-op.
-        remember("/");
-        let err = accept_root("/", None).unwrap_err();
-        assert!(err.contains("너무 넓은"), "{err}");
+        // The attack in the review: a root of "/" turns the cwd check into a no-op.
+        remember(A, "/");
+        let err = accept_root(A, "/", None, None).unwrap_err();
+        assert!(err.contains("너무 넓"), "{err}");
     }
 
     #[test]
@@ -238,9 +346,9 @@ mod tests {
         #[allow(deprecated)]
         let Some(home) = std::env::home_dir() else { return };
         let p = home.to_string_lossy().into_owned();
-        remember(&p);
-        let err = accept_root(&p, None).unwrap_err();
-        assert!(err.contains("너무 넓은"), "{err}");
+        remember(A, &p);
+        let err = accept_root(A, &p, None, None).unwrap_err();
+        assert!(err.contains("너무 넓"), "{err}");
     }
 
     #[test]
@@ -252,12 +360,56 @@ mod tests {
             if !p.is_dir() {
                 continue;
             }
-            remember(&p.to_string_lossy());
-            let err = accept_root(&p.to_string_lossy(), None).unwrap_err();
-            assert!(err.contains("너무 넓은"), "{name}: {err}");
+            remember(A, &p.to_string_lossy());
+            let err = accept_root(A, &p.to_string_lossy(), None, None).unwrap_err();
+            assert!(err.contains("너무 넓"), "{name}: {err}");
         }
         // A repository under one of them is fine — it is the folder itself that is too broad.
-        assert!(!too_broad(&home.join("Documents").join("my-repo")));
+        assert_eq!(refusal_with(&home.join("Documents").join("my-repo"), Some(&home), None), None);
+    }
+
+    /// Security review S-14, with a home directory of the test's own so nothing real is touched.
+    /// Refused: home's credential folders and what is under them, `~/Library`, the app's data
+    /// directory, and an ancestor two levels above home. A repository under home is fine.
+    #[test]
+    fn credentials_app_data_and_ancestors_of_home_are_refused() {
+        let root = tempfile::tempdir().expect("temp dir");
+        let home = root.path().canonicalize().unwrap().join("u").join("me");
+        let data = home.join("Library/Application Support/app/agent");
+        for dir in [".ssh", ".aws/sso/cache", ".config/gh", "work/repo", "Library/Caches"] {
+            std::fs::create_dir_all(home.join(dir)).unwrap();
+        }
+        std::fs::create_dir_all(&data).unwrap();
+        let refused = |p: &Path| refusal_with(p, Some(&home), Some(&data));
+
+        assert_eq!(refused(&home), Some(Refusal::Home));
+        assert_eq!(refused(&home.join(".ssh")), Some(Refusal::HomePrivate));
+        assert_eq!(refused(&home.join(".aws/sso/cache")), Some(Refusal::HomePrivate));
+        assert_eq!(refused(&home.join(".config/gh")), Some(Refusal::HomePrivate));
+        assert_eq!(refused(&home.join("Library/Caches")), Some(Refusal::HomePrivate));
+        assert!(refused(&data).is_some(), "the app's own data directory");
+        assert_eq!(refused(home.parent().unwrap().parent().unwrap()), Some(Refusal::AboveHome));
+        assert_eq!(refused(&home.join("work/repo")), None, "a repository under home is a working folder");
+        assert_eq!(refused(Path::new("/usr")), Some(Refusal::System));
+    }
+
+    /// S-14: the home directory is refused by **identity**, not by string. On macOS the data volume
+    /// is also reachable as `/System/Volumes/Data/…` — another spelling `canonicalize` keeps — and
+    /// the old string comparison let it through.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn another_spelling_of_home_is_still_home() {
+        let root = tempfile::tempdir().expect("temp dir");
+        let home = root.path().canonicalize().unwrap();
+        std::fs::create_dir_all(home.join(".ssh")).unwrap();
+        let alias = Path::new("/System/Volumes/Data").join(home.strip_prefix("/").unwrap());
+        if !alias.is_dir() || alias.canonicalize().ok().as_deref() == Some(home.as_path()) {
+            // Not a system with a separate data-volume spelling; nothing to show here.
+            return;
+        }
+        assert_ne!(alias, home, "two spellings");
+        assert_eq!(refusal_with(&alias, Some(&home), None), Some(Refusal::Home));
+        assert_eq!(refusal_with(&alias.join(".ssh"), Some(&home), None), Some(Refusal::HomePrivate));
     }
 
     #[test]
@@ -267,20 +419,32 @@ mod tests {
         std::fs::write(&file, b"x").unwrap();
 
         // Choosing the directory does not make its contents readable.
-        remember(&dir.to_string_lossy());
-        assert!(!was_picked_file(&file.to_string_lossy()));
+        remember(A, &dir.to_string_lossy());
+        assert!(!was_picked_file(A, &file.to_string_lossy()));
 
-        remember_file(&file.to_string_lossy());
-        assert!(was_picked_file(&file.to_string_lossy()));
+        remember_file(A, &file.to_string_lossy());
+        assert!(was_picked_file(A, &file.to_string_lossy()));
+        assert!(!was_picked_file(B, &file.to_string_lossy()), "picked for A, not for B");
         // And a file nobody chose stays out.
-        assert!(!was_picked_file(&dir.join("other.png").to_string_lossy()));
+        assert!(!was_picked_file(A, &dir.join("other.png").to_string_lossy()));
     }
 
     #[test]
     fn a_missing_path_is_refused() {
         let (guard, _dir) = scratch();
         let missing = guard.path().join("does-not-exist");
-        assert!(accept_root(&missing.to_string_lossy(), None).is_err());
-        assert!(accept_root("", None).is_err());
+        assert!(accept_root(A, &missing.to_string_lossy(), None, None).is_err());
+        assert!(accept_root(A, "", None, None).is_err());
+    }
+
+    #[test]
+    fn only_one_dialog_is_open_at_a_time() {
+        let ctx = crate::runtime::test_ctx::InMemoryRuntimeContext::new();
+        let other = crate::runtime::test_ctx::InMemoryRuntimeContext::new();
+        let first = open_dialog(&ctx).expect("the slot is free");
+        assert!(open_dialog(&ctx).is_none(), "a second dialog while one is up");
+        assert!(open_dialog(&other).is_some(), "another app instance has its own");
+        drop(first);
+        assert!(open_dialog(&ctx).is_some(), "free again once the first closed");
     }
 }

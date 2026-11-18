@@ -6,7 +6,7 @@ import { FakeAgentTransport } from '@ari/agent-client/testing'
 import { translator } from '../i18n/I18n'
 import { en, ko } from '../i18n/messages'
 import { TestTarget } from './testTarget'
-import { rejectionText, toConversationView, toPermissionView, toSessionSummaries, toTimelineItems, toToastViews } from './viewModels'
+import { rejectionText, toAccountView, toConversationView, toPermissionView, toRoleDefaults, toSessionSummaries, toTimelineItems, toToastViews } from './viewModels'
 
 const t = translator('ko')
 
@@ -174,4 +174,27 @@ describe('toasts', () => {
 
 it('normalizeEvent is the one the adapter reads (sanity)', () => {
   expect(normalizeEvent({ type: 'relay', channel: 'assistant', text: 'x' })[0]!.kind).toBe('assistant')
+})
+
+describe('accounts', () => {
+  it('maps a masked runner with every P4 account field', () => {
+    expect(
+      toAccountView({
+        kind: 'cli', id: 'rnr_a', type: 'claude', name: '업무용', binary: '', argsTemplate: [], stdinMode: 'stdin', models: ['opus'], cwdRequired: true,
+        hasApiKey: false, envCount: 2, protocol: 'stream-json', billing: 'subscription', managed: true, signedIn: true, limited: false, tools: 'always', oneshot: 'restricted', ask: true,
+      }),
+    ).toEqual({
+      id: 'rnr_a', provider: 'claude', kind: 'cli', label: '업무용', models: ['opus'], hasCredential: false, envCount: 2, protocol: 'stream-json',
+      billing: 'subscription', managed: true, signedIn: true, limited: false, tools: 'always', oneshot: 'restricted', ask: true,
+    })
+  })
+
+  it('leaves out what a P3 app does not send', () => {
+    expect(toAccountView({ kind: 'http', id: 'rnr_b', type: 'ollama', name: 'O', baseUrl: '', models: [] })).toEqual({ id: 'rnr_b', provider: 'ollama', kind: 'http', label: 'O', models: [] })
+  })
+
+  it('maps role defaults to account ids', () => {
+    expect(toRoleDefaults({ chat: { runnerId: 'rnr_a', model: 'opus' }, work: { runnerId: 'rnr_b' } })).toEqual({ chat: { accountId: 'rnr_a', model: 'opus' }, work: { accountId: 'rnr_b' } })
+    expect(toRoleDefaults(undefined)).toEqual({})
+  })
 })

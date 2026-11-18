@@ -9,6 +9,19 @@
 //      would put arbitrary local execution one network hop away from the page.
 //   2. Every argument and return value is a named type exported from here.
 
+import type {
+  HistoryCursor,
+  RelayRoleChoice as RoleChoice,
+  RelayRoleDefaults as RoleDefaults,
+  RunnerBilling,
+  RunnerOneshotForm,
+  RunnerToolSupport,
+  TurnUsage,
+} from '../relay/protocol'
+import type { TurnPage } from '../ask/transcript'
+
+export type { HistoryCursor, RoleChoice, RoleDefaults, RunnerBilling, RunnerOneshotForm, RunnerToolSupport, TurnPage, TurnUsage }
+
 // ── Group 1: capabilities ────────────────────────────────────────────────────
 
 /**
@@ -38,10 +51,14 @@ export type AgentFeature =
   | 'attachments'
   | 'filePick'
   /**
-   * Whether `StartSessionArgs.instructions` is applied to the runner. `unsupported` until P4: the app
-   * stores them sealed and does not yet hand them on (README §3.2).
+   * Whether `StartSessionArgs.instructions` is applied to the runner. `direct` from P4; a P3 app
+   * stores them sealed and answers `unsupported` (README §3.2).
    */
   | 'instructions'
+  /** P4 — conversations get the app's tool host through its gate (README §3.2, §8). */
+  | 'tools'
+  /** P4 — account management. `native`: only the app's own settings window signs in or removes one. */
+  | 'accounts'
 
 export type AgentFeatureSupport = 'direct' | 'native' | 'unsupported'
 
@@ -89,7 +106,7 @@ export interface NativeSessionSpec {
   resultJsonPath?: string
 }
 
-export interface CliRunner {
+export interface CliRunner extends RunnerAccount {
   kind: 'cli'
   id: string
   type: CliType
@@ -120,7 +137,28 @@ export interface CliRunner {
   protocol?: SessionProtocol | null
 }
 
-export interface HttpRunner {
+/**
+ * P4 — what the app says about a runner as an account (README §3.2 러너). Read-only: the app
+ * derives every field, and a P3 app sends none of them.
+ */
+export interface RunnerAccount {
+  /** Who pays for its turns. */
+  billing?: RunnerBilling
+  /** The app made and owns its configuration directory; only this computer's settings window changes it. */
+  managed?: boolean
+  /** Its sign-in was checked. Absent when it was not or cannot be. */
+  signedIn?: boolean
+  /** It reported a usage limit and no turn has succeeded since. */
+  limited?: boolean
+  /** Whether its conversations get the app's tools. */
+  tools?: RunnerToolSupport
+  /** How a CLI runner without a resident session is launched. */
+  oneshot?: RunnerOneshotForm
+  /** Usable for `agent.ask`. */
+  ask?: boolean
+}
+
+export interface HttpRunner extends RunnerAccount {
   kind: 'http'
   id: string
   type: HttpType
@@ -130,6 +168,13 @@ export interface HttpRunner {
   models: string[]
   /** A credential is configured on the target computer — never which one. See `CliRunner`. */
   hasApiKey?: boolean
+  /**
+   * P4, sent by `addRunner`/`updateRunner` only: tools for an OpenAI-compatible server the app
+   * cannot probe. Absent keeps what is stored; the answer says the result as `tools`.
+   */
+  toolsSwitch?: 'on' | 'off'
+  /** P4, sent only: the output ceiling of one model request. Absent keeps what is stored. */
+  maxOutputTokens?: number
 }
 
 export type Runner = CliRunner | HttpRunner
@@ -208,6 +253,11 @@ export interface SessionSettings {
    * has no such field.
    */
   readonly mcpConfigured?: boolean
+  /**
+   * P4 — which runner each role uses: `chat` is what a picker pre-selects, `work` answers an
+   * `agent.ask` that names none. Absent on a `setSessionSettings` keeps what is stored.
+   */
+  roles?: RoleDefaults
 }
 
 /** Runners that can hold a resident session, with the wire protocol each speaks. */
@@ -417,9 +467,13 @@ export interface AgentEventMap {
   'session/permission-resolved': SessionPermissionResolvedEvent
 }
 
-/** `runners.ask` (RLY-5-106). */
+/** `runners.ask` (RLY-5-106, P4 plan §4.1) — `agent.ask` on the wire. */
 export interface RunnerAskArgs {
-  runnerId: string
+  /**
+   * Absent: the app picks — role `work`, else `chat`, else the session default — and refuses with
+   * `runner_required` when it has none. The page does not guess a runner for it.
+   */
+  runnerId?: string
   /** Empty or absent: the runner's own default. */
   model?: string
   prompt: string
@@ -427,6 +481,15 @@ export interface RunnerAskArgs {
   attachmentIds?: string[]
   /** How hard to think (RLY-5-112). Absent: the runner's own default. */
   effort?: 'low' | 'medium' | 'high'
+}
+
+/** What `runners.ask` answers (README §3.2 러너). */
+export interface AskAnswer {
+  text: string
+  /** The app cut the answer at 1 MiB. */
+  truncated?: boolean
+  /** What the runner reported for this one request. */
+  usage?: TurnUsage
 }
 
 export type AgentEventChannel = keyof AgentEventMap
@@ -489,8 +552,8 @@ export interface AgentTransport {
    * `AgentFeatureUnsupportedError`, which is a different thing again and the caller may ignore.
    */
   listRunnerModels(id: string): Promise<string[]>
-  /** One question to a runner, its answer as text (RLY-5-106). See `RunnerAskArgs`. */
-  askRunner(args: RunnerAskArgs): Promise<string>
+  /** `agent.ask`: one question, no tools, no conversation (`runners.ask`). See `RunnerAskArgs`. */
+  ask(args: RunnerAskArgs): Promise<AskAnswer>
   listSessionRunners(): Promise<SessionRunner[]>
   /** `workspace.list` — this origin's workspaces (README §3.2). */
   listWorkspaces(): Promise<WorkspaceFolder[]>
@@ -531,6 +594,11 @@ export interface AgentTransport {
    * `readSessionTranscript` returned.
    */
   readOlderTranscript?(sessionId: string): Promise<{ text: string; more: boolean }>
+  /**
+   * The read routes as turns, for `agent.transcript` (P4 plan §4.3): the snapshot's without
+   * `before`, else the history page that ends at `before`. A read only — it follows nothing.
+   */
+  readTurns(sessionId: string, before?: HistoryCursor): Promise<TurnPage>
   /** `workspace.cli-sessions` — the conversations the CLI already has on disk for one workspace. */
   listCliSessions(workspaceId: string, limit: number): Promise<CliSession[]>
   listPendingPermissions(sessionId: string): Promise<PermissionRequest[]>

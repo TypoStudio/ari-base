@@ -2,7 +2,7 @@
 //!
 //! Two event vocabularies meet here, and until this file existed nothing joined them:
 //!
-//! | | `runtime::sessions` | `desktop/protocol` §4 |
+//! | | `runtime::sessions` | `protocol/README.md` §4 |
 //! |---|---|---|
 //! | names | `agent://session/{update,event,permission,permission-resolved}` | `turn.started`, `conversation.delta`, `turn.ended`, `permission.requested`, … |
 //! | partition | `(deploymentId, **sessionId**)` | `(deploymentId, **conversationId**, generation)` |
@@ -539,12 +539,13 @@ fn turn_id() -> String {
 }
 
 /// `turn.ended.usage`, when the session reported one.
-fn usage_of(payload: &serde_json::Value) -> Option<serde_json::Value> {
+fn usage_of(payload: &serde_json::Value) -> Option<super::protocol::TurnUsage> {
     let tokens = payload.get("contextTokens")?.as_u64()?;
-    Some(serde_json::json!({
-        "contextTokens": tokens,
-        "contextWindow": payload.get("contextWindow").and_then(|v| v.as_u64()),
-    }))
+    Some(super::protocol::TurnUsage {
+        context_tokens: Some(tokens),
+        context_window: payload.get("contextWindow").and_then(|v| v.as_u64()),
+        ..Default::default()
+    })
 }
 
 /// The options a permission prompt offered, as §4.2 spells them.
@@ -776,6 +777,7 @@ fn tool_events_of(event: &serde_json::Value, turn_id: &str) -> Vec<InnerEvent> {
                             .to_string(),
                         input,
                         input_truncated,
+                        source: None,
                     },
                 ));
             }
@@ -862,6 +864,7 @@ fn codex_tool_events(event: &serde_json::Value, turn_id: &str) -> Vec<InnerEvent
                 name: name.to_string(),
                 input,
                 input_truncated,
+                source: None,
             },
         )]
     };

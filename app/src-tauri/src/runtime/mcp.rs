@@ -541,6 +541,7 @@ pub async fn write_claude_config(
 pub async fn write_codex_home(
     dir: &std::path::Path,
     url: Option<&str>,
+    cli: &super::runners::CliRunner,
 ) -> Result<std::path::PathBuf, String> {
     let home = dir.join("codex-home");
     tokio::fs::create_dir_all(&home)
@@ -559,7 +560,8 @@ pub async fn write_codex_home(
         .map_err(|e| format!("write {config_path:?}: {e}"))?;
     vault::restrict(&config_path).await;
 
-    if let Some(real) = real_codex_home() {
+    // The account model decides whose login this is (plan P4 §5.2, lane A).
+    if let Some(real) = super::accounts::codex_home(cli) {
         let auth = home.join("auth.json");
         // Recreated each launch: the user may have logged in again since.
         let _ = tokio::fs::remove_file(&auth).await;
@@ -634,17 +636,6 @@ fn token_id_of(token: &str) -> Option<&str> {
         .split('_')
         .next()
         .filter(|s| !s.is_empty())
-}
-
-fn real_codex_home() -> Option<std::path::PathBuf> {
-    if let Ok(v) = std::env::var("CODEX_HOME") {
-        if !v.trim().is_empty() {
-            return Some(std::path::PathBuf::from(v));
-        }
-    }
-    std::env::var("HOME")
-        .ok()
-        .map(|h| std::path::PathBuf::from(h).join(".codex"))
 }
 
 #[cfg(unix)]

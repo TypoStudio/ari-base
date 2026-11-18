@@ -328,10 +328,15 @@ describe('the timeline a tool call and its result produce', () => {
     await s.restoreTimeline('conv_old')
     await s.init()
 
-    emit({ ...call, toolName: 'add_note', toolUseId: 'toolu_9' })
+    emit({ ...call, toolName: 'add_note', toolUseId: 'toolu_9', source: 'host' })
     emit({ ...result, toolUseId: 'toolu_9', text: '{"id":1}' })
+    emit({ ...call, toolName: 'Bash', toolUseId: 'toolu_10' })
+    emit({ ...result, toolUseId: 'toolu_10', text: 'ok' })
 
-    expect(finished).toEqual([{ sessionId: SESSION, name: 'add_note', ok: true, result: 'id: 1' }])
+    expect(finished).toEqual([
+      { sessionId: SESSION, name: 'add_note', source: 'host', ok: true, result: 'id: 1' },
+      { sessionId: SESSION, name: 'Bash', ok: true, result: 'ok' },
+    ])
   })
 
   it('keeps a row’s key while it grows and when its result folds in', async () => {

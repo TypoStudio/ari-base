@@ -1,6 +1,6 @@
 // The wire frame and the receiver's verification order (RLY-2-1).
 //
-// `desktop/protocol/README.md` §2 fixes the JSON shape: a command travels as `{ binding, envelope }`
+// `protocol/README.md` §2 fixes the JSON shape: a command travels as `{ binding, envelope }`
 // because the signature has to be checked before decryption and four of the eight signed values
 // are not outer envelope fields. §5 fixes the order the checks run in, and that order is itself a
 // security property, so it is written out here step by step rather than left to a caller.

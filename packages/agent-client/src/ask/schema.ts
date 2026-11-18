@@ -1,15 +1,14 @@
 // The JSON Schema subset tool arguments and route bodies are written in — the TypeScript twin of
-// `server/schema.js` (P4 plan §1.5, §4.2): type (one name or a list, "null" among them), properties,
-// required, additionalProperties (must be false on objects), enum, minLength, maxLength, minimum,
-// maximum, items, maxItems, description, title. A schema using anything else is refused, so a check
-// is never silently skipped.
+// `server/schema.js` and of the Rust `toolhost::schema` (P4 plan §1.5, §4.2): type (one name or a
+// list, "null" among them), properties, required, additionalProperties (must be false on objects),
+// enum, minLength, maxLength, minimum, maximum, items, maxItems, description, title. A schema using
+// anything else is refused, so a check is never silently skipped.
+//
+// All three run `protocol/schema-cases.json` (`schema.test.ts` here): the same schemas load, and
+// a value gets the same first error, word for word.
 //
 // Interpreted, not compiled: the pages this runs in have `script-src 'self'`, which rules out
 // validators that build functions from a schema.
-//
-// TODO(P4 C2): run against `protocol/schema-cases.json` once lane S has written it, so this, the
-// server's and the Rust `toolhost::schema` provably agree. Until then `schema.test.ts` pins the
-// same messages `server/schema.js` gives.
 
 export type JsonSchema = Record<string, unknown>
 
@@ -39,20 +38,43 @@ const TYPES: Record<string, (v: unknown) => boolean> = {
   null: (v) => v === null,
 }
 
-/** The first thing outside the subset, as a sentence, or null when the schema is inside it. */
-export function schemaProblem(schema: JsonSchema, where = 'schema'): string | null {
-  for (const key of Object.keys(schema)) if (!KEYWORDS.has(key)) return `${where}: unsupported schema keyword ${key}`
-  for (const type of [schema.type ?? []].flat()) {
-    if (typeof type !== 'string' || !Object.hasOwn(TYPES, type)) return `${where}: unknown type ${String(type)}`
+const isPlainObject = (v: unknown): v is Record<string, unknown> => typeof v === 'object' && v !== null && !Array.isArray(v)
+
+/**
+ * The first thing outside the subset, as a sentence, or null when the schema is inside it. Every
+ * part is checked whatever `type` says, and every keyword's value has its one shape, so a keyword
+ * outside the subset cannot hide where the check does not look (the cases marked `gap`).
+ */
+export function schemaProblem(schema: unknown, where = 'schema'): string | null {
+  if (!isPlainObject(schema)) return `${where}: a schema must be an object`
+  const has = (key: string) => Object.hasOwn(schema, key)
+  const problem = (what: string) => `${where}: ${what}`
+  for (const key of Object.keys(schema)) if (!KEYWORDS.has(key)) return problem(`unsupported schema keyword ${key}`)
+  for (const type of has('type') ? [schema.type].flat() : []) {
+    if (typeof type !== 'string' || !Object.hasOwn(TYPES, type)) return problem(`unknown type ${String(type)}`)
   }
-  if (schema.type === 'object') {
-    if (schema.additionalProperties !== false) return `${where}: objects must set additionalProperties: false`
-    for (const [name, sub] of Object.entries((schema.properties ?? {}) as Record<string, JsonSchema>)) {
-      const problem = schemaProblem(sub, `${where}.${name}`)
-      if (problem) return problem
+  if (schema.type === 'object' && !has('additionalProperties')) return problem('objects must set additionalProperties: false')
+  if (has('additionalProperties') && schema.additionalProperties !== false) return problem('objects must set additionalProperties: false')
+  for (const word of ['description', 'title']) if (has(word) && typeof schema[word] !== 'string') return problem(`${word} must be a string`)
+  for (const word of ['minLength', 'maxLength', 'maxItems']) {
+    const n = schema[word]
+    if (has(word) && !(Number.isInteger(n) && (n as number) >= 0)) return problem(`${word} must be a non-negative integer`)
+  }
+  for (const word of ['minimum', 'maximum']) if (has(word) && !Number.isFinite(schema[word])) return problem(`${word} must be a number`)
+  if (has('required') && !(Array.isArray(schema.required) && schema.required.every((n) => typeof n === 'string'))) {
+    return problem('required must be a list of names')
+  }
+  if (has('enum') && !(Array.isArray(schema.enum) && schema.enum.every((v) => v === null || typeof v !== 'object'))) {
+    return problem('enum must be a list of strings, numbers, booleans or null')
+  }
+  if (has('properties')) {
+    if (!isPlainObject(schema.properties)) return problem('properties must be an object')
+    for (const [name, sub] of Object.entries(schema.properties)) {
+      const inner = schemaProblem(sub, `${where}.${name}`)
+      if (inner) return inner
     }
   }
-  if (schema.items) return schemaProblem(schema.items as JsonSchema, `${where}[]`)
+  if (has('items')) return schemaProblem(schema.items, `${where}[]`)
   return null
 }
 

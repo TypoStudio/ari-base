@@ -15,6 +15,8 @@ let server: TestServer
 let device: DeviceDouble
 /** Per conversation, the events the app has recorded, in order (seq = index). */
 const logs = new Map<string, Record<string, unknown>[]>()
+/** Which conversations' snapshots the page has read, in order. */
+const snapshotReads: string[] = []
 const LIVE = 'conv_LiveConversation00000A'
 const RUNNER = { runnerId: 'rnr_claude', kind: 'cli', type: 'claude', name: 'Claude Code', models: ['opus'], protocol: 'stream-json', hasApiKey: false, envCount: 0 }
 let askAnswer = ''
@@ -86,6 +88,7 @@ beforeAll(async () => {
   // A conversation's snapshot and its events pages.
   device.stub('GET /v1/conversations/conv_', async (request) => {
     const id = decodeURIComponent(request.path.split('/')[3]!)
+    if (!request.path.endsWith('/events')) snapshotReads.push(id)
     if (!request.path.endsWith('/events')) return { body: await device.sealSnapshot(id, snapshotOf(id), (logs.get(id)?.length ?? 0) - 1) }
     const after = Number(request.query.get('after') ?? -1)
     const events = (logs.get(id) ?? []).filter((e) => (e['seq'] as number) > after)
@@ -131,14 +134,20 @@ test('the dashboard counts the app’s conversations and lists its runner', asyn
 })
 
 test('the agent finishing add_note in a live conversation refreshes the notes (F5)', async () => {
+  const reads = snapshotReads.length
   renderApp(createAppAgent({ lang: 'ko' }))
   await screen.findByRole('link', { name: '실행 중 1' }, SLOW)
   await screen.findByPlaceholderText('새 메모 제목')
 
+  // Live means after this page read the conversation's snapshot: the double's snapshot covers every
+  // event recorded before it is read, and a call the snapshot already holds is history, which never
+  // calls onToolDone. Recording earlier made this test fail whenever the read came late.
+  await waitFor(() => expect(snapshotReads.slice(reads)).toContain(LIVE), SLOW)
   // What the tool does on the server, and then the events the app records for the call.
   await addNote({ title: '에이전트가 남긴 메모' })
   expect(screen.queryByText('에이전트가 남긴 메모')).toBeNull()
-  record(LIVE, { type: 'conversation.tool-call', turnId: 'turn_a', toolUseId: 'toolu_1', name: 'add_note', input: { title: '에이전트가 남긴 메모' } })
+  // `source: "host"` — the app's tool host answered (fixture variants/conversation.tool-call.host).
+  record(LIVE, { type: 'conversation.tool-call', turnId: 'turn_a', toolUseId: 'toolu_1', name: 'add_note', input: { title: '에이전트가 남긴 메모' }, source: 'host' })
   record(LIVE, { type: 'conversation.tool-result', turnId: 'turn_a', toolUseId: 'toolu_1', ok: true, text: '{"id":1}' })
 
   expect(await screen.findByText('에이전트가 남긴 메모', {}, SLOW)).toBeTruthy()
@@ -174,7 +183,7 @@ test('"talk" on a note starts a conversation with its context and instructions, 
   })
 })
 
-test('"summarise" asks over runners.ask, checks the JSON, and saves it on the note (F6)', async () => {
+test('"summarise" asks over runners.ask with the app’s own runner, checks the JSON, and saves it on the note (F6)', async () => {
   await addNote({ title: '장보기', body: '우유, 계란' })
   // The first answer is not valid against the schema; askJson asks once more.
   const answers = ['{"summary": 3}', '{"summary":"우유와 계란","tags":["장보기"]}']
@@ -196,7 +205,8 @@ test('"summarise" asks over runners.ask, checks the JSON, and saves it on the no
   await waitFor(() => expect(within(row('장보기')).getByText('우유와 계란')).toBeTruthy(), SLOW)
   const asks = device.received.filter((r) => r.inner.type === 'runners.ask').map((r) => r.inner as unknown as Record<string, unknown>)
   expect(asks).toHaveLength(2)
-  expect(asks[0]!['runnerId']).toBe('rnr_claude')
+  // The page names no runner: the app picks its role default (README §3.2 러너), the page does not guess one.
+  expect(asks.map((a) => 'runnerId' in a)).toEqual([false, false])
   expect(String(asks[1]!['prompt'])).toContain('answer.tags is required')
   const saved = (await listNotes()).find((n) => n.title === '장보기')!
   expect(saved.summary).toBe('우유와 계란')

@@ -68,10 +68,15 @@ import {
   type InnerEvent,
   type MetricsSnapshot,
   type PermissionOption as RelayPermissionOption,
+  type RelayAskAnswer,
   type RelayMaskedRunner,
   type RelayPendingPermission,
   type RelayRunnerCandidate,
   type RelayRunnerSpec,
+  type RunnerBilling,
+  type RunnerOneshotForm,
+  type RunnerToolSupport,
+  type TurnUsage,
 } from '../relay/protocol'
 import type {
   AgentCapabilities,
@@ -89,7 +94,11 @@ import type {
   PermissionAnswer,
   PermissionRequest,
   Runner,
+  AskAnswer,
+  RoleDefaults,
+  RunnerAccount,
   RunnerAskArgs,
+  TurnPage,
   SessionRunner,
   SessionSettings,
   SessionStatus,
@@ -428,16 +437,24 @@ export class LocalRelayTransport implements AgentTransport {
     return readList<string>(result, 'models').filter((m) => typeof m === 'string')
   }
 
-  /** `runners.ask` (RLY-5-106). Absent fields stay absent: the app reads a missing model as "default". */
-  async askRunner(args: RunnerAskArgs): Promise<string> {
+  /**
+   * `runners.ask` (RLY-5-106, P4 plan §4.1). Absent fields stay absent: the app reads a missing
+   * runner as its role default and a missing model as the runner's own.
+   */
+  async ask(args: RunnerAskArgs): Promise<AskAnswer> {
     const result = (await this.control('runners.ask', {
-      runnerId: args.runnerId,
+      runnerId: args.runnerId || undefined,
       model: args.model || undefined,
       prompt: args.prompt,
       attachmentIds: args.attachmentIds?.length ? args.attachmentIds : undefined,
       effort: args.effort || undefined,
-    })) as Record<string, unknown> | undefined
-    return typeof result?.['text'] === 'string' ? (result['text'] as string) : ''
+    })) as Partial<RelayAskAnswer> | undefined
+    const usage = usageOf(result?.usage)
+    return {
+      text: typeof result?.text === 'string' ? result.text : '',
+      ...(result?.truncated === true ? { truncated: true } : {}),
+      ...(usage ? { usage } : {}),
+    }
   }
 
   /**
@@ -535,6 +552,7 @@ export class LocalRelayTransport implements AgentTransport {
         idleTimeoutMin: settings.idleTimeoutMin,
         connectMcp: settings.connectMcp,
         defaultRunnerId: settings.defaultRunnerId,
+        roles: settings.roles,
       },
     })
     return sessionSettingsOf(result)
@@ -592,6 +610,21 @@ export class LocalRelayTransport implements AgentTransport {
     const page = await this.guard(() => this.client.readHistory!(sessionId, before))
     this.historyCursors.set(sessionId, page.before)
     return { text: transcriptOf(page.turns), more: page.before !== null }
+  }
+
+  /**
+   * `GET /v1/conversations/:id`, or one `…/history` page, as turns (P4 plan §4.3). Unlike
+   * `readSessionTranscript` it starts no poll loop and moves no cursor the timeline pages from.
+   * A road that cannot page answers no older turns and says the start is cut.
+   */
+  async readTurns(sessionId: string, before?: HistoryCursor): Promise<TurnPage> {
+    if (!before) {
+      const { snapshot } = await this.snapshot(sessionId)
+      return { turns: snapshot.turns, before: snapshot.historyBefore ?? null, cut: snapshot.truncatedBeforeSeq !== null }
+    }
+    if (!this.client.readHistory) return { turns: [], before: null, cut: true }
+    const page = await this.guard(() => this.client.readHistory!(sessionId, before))
+    return { turns: page.turns, before: page.before }
   }
 
   /**
@@ -1339,6 +1372,8 @@ export class LocalRelayTransport implements AgentTransport {
             toolName: event.name,
             input: event.input,
             truncated: !!event.inputTruncated,
+            // P4 — the app's tool host answered it, and `name` is the host's own on every runner.
+            ...(event.source === 'host' ? { source: 'host' } : {}),
           },
           server: this.client.deploymentId,
         })
@@ -1374,7 +1409,12 @@ export class LocalRelayTransport implements AgentTransport {
         if (!alreadyReflected(state, event)) {
           state.session.status = event.outcome === 'failed' ? 'failed' : 'idle'
         }
-        if (event.usage) state.session.contextTokens = event.usage.inputTokens
+        {
+          // The context occupancy the bridge reports (README §4.2) — not this turn's input tokens.
+          const usage = usageOf(event.usage)
+          if (usage?.contextTokens !== undefined) state.session.contextTokens = usage.contextTokens
+          if (usage?.contextWindow !== undefined) state.session.contextWindow = usage.contextWindow
+        }
         // The turn boundary the timeline draws its divider on, and the one place a failed turn
         // says so in the conversation rather than only in the status chip.
         this.emit('session/event', conversationId, {
@@ -1569,6 +1609,7 @@ function readList<T>(result: unknown, key: string): T[] {
  */
 function runnerOf(row: RelayMaskedRunner): Runner {
   const models = Array.isArray(row.models) ? row.models : []
+  const account = accountOf(row)
   if (row.kind === 'http') {
     return {
       kind: 'http',
@@ -1578,6 +1619,7 @@ function runnerOf(row: RelayMaskedRunner): Runner {
       baseUrl: '',
       models,
       hasApiKey: row.hasApiKey === true,
+      ...account,
     }
   }
   return {
@@ -1596,7 +1638,48 @@ function runnerOf(row: RelayMaskedRunner): Runner {
     defaultEffort: row.defaultEffort || undefined,
     defaultMode: row.defaultMode || undefined,
     protocol: row.protocol ?? null,
+    ...account,
   }
+}
+
+const BILLINGS: readonly RunnerBilling[] = ['subscription', 'metered', 'local']
+const TOOL_SUPPORT: readonly RunnerToolSupport[] = ['always', 'per-model', 'opt-in', 'none']
+const ONESHOT_FORMS: readonly RunnerOneshotForm[] = ['restricted', 'unrestricted']
+
+/** P4's account fields of a projection row, each only when it holds a value the contract names. */
+function accountOf(row: RelayMaskedRunner): RunnerAccount {
+  const account: RunnerAccount = {}
+  if (BILLINGS.includes(row.billing!)) account.billing = row.billing
+  if (TOOL_SUPPORT.includes(row.tools!)) account.tools = row.tools
+  if (ONESHOT_FORMS.includes(row.oneshot!)) account.oneshot = row.oneshot
+  for (const key of ['managed', 'signedIn', 'limited', 'ask'] as const) {
+    if (typeof row[key] === 'boolean') account[key] = row[key]
+  }
+  return account
+}
+
+const USAGE_KEYS = [
+  'contextTokens',
+  'contextWindow',
+  'inputTokens',
+  'outputTokens',
+  'cacheReadTokens',
+  'cacheWriteTokens',
+  'costUsd',
+] as const satisfies readonly (keyof TurnUsage)[]
+
+/**
+ * A `usage` object as the contract documents it (README §4.2): the seven keys, each a finite
+ * number or absent. Anything else is dropped; `undefined` when nothing is left.
+ */
+function usageOf(value: unknown): TurnUsage | undefined {
+  if (!value || typeof value !== 'object') return undefined
+  const usage: TurnUsage = {}
+  for (const key of USAGE_KEYS) {
+    const n = (value as Record<string, unknown>)[key]
+    if (typeof n === 'number' && Number.isFinite(n)) usage[key] = n
+  }
+  return Object.keys(usage).length ? usage : undefined
 }
 
 /** One `runners.probe` row as the `Candidate` the settings screen adopts. */
@@ -1641,6 +1724,8 @@ function specOf(runner: Runner): RelayRunnerSpec {
   if (runner.kind === 'http') {
     if (runner.baseUrl) spec.baseUrl = runner.baseUrl
     if (runner.apiKey && !SECRET_PLACEHOLDER.test(runner.apiKey)) spec.apiKey = runner.apiKey
+    if (runner.toolsSwitch) spec.tools = runner.toolsSwitch
+    if (runner.maxOutputTokens !== undefined) spec.maxOutputTokens = runner.maxOutputTokens
     return spec
   }
   // A runner update replaces the stored runner, so the effort rides along whenever one is set.
@@ -1686,7 +1771,20 @@ function sessionSettingsOf(result: unknown): SessionSettings {
     defaultCwd: readString(result, 'defaultCwd'),
     defaultRunnerId: typeof runnerId === 'string' ? runnerId : undefined,
     mcpConfigured: mcp?.['configured'] === true,
+    ...rolesOf(session?.['roles']),
   }
+}
+
+/** `session.roles` (P4), each role only when it names a runner. Nothing at all from a P3 app. */
+function rolesOf(value: unknown): { roles?: RoleDefaults } {
+  if (!value || typeof value !== 'object') return {}
+  const roles: RoleDefaults = {}
+  for (const role of ['chat', 'work', 'screen'] as const) {
+    const choice = (value as Record<string, unknown>)[role] as Record<string, unknown> | null | undefined
+    if (typeof choice?.['runnerId'] !== 'string' || !choice['runnerId']) continue
+    roles[role] = { runnerId: choice['runnerId'], ...(typeof choice['model'] === 'string' && choice['model'] ? { model: choice['model'] } : {}) }
+  }
+  return { roles }
 }
 
 function readBoolean(result: unknown, key: string): boolean {

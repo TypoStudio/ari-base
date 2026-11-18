@@ -206,7 +206,7 @@ pub struct CliRunner {
     pub name: String,
     pub binary: String,
     #[serde(default)]
-    pub args_template: Vec<String>, // tokens: {{prompt}}, {{cwd}}, {{model}}
+    pub args_template: Vec<String>, // tokens: {{prompt}}, {{prompt_file}}, {{cwd}}, {{model}}
     #[serde(default = "default_stdin_mode")]
     pub stdin_mode: String, // "arg" | "stdin"
     #[serde(default)]
@@ -227,6 +227,15 @@ pub struct CliRunner {
     /// (IST-111). None is the CLI's default.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub default_mode: Option<String>,
+    /// The account fields of plan P4 §5.1 — managed, tools, output ceiling, prices. Absent is an
+    /// unmanaged runner, which is what every runner stored before P4 is. Lane A reads and writes it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub account: Option<super::accounts::model::AccountOptions>,
+    /// A managed account's configuration directory, derived by `runners::load` from the id (plan
+    /// §5.2) so that `accounts::spawn_env` needs no context at the spawn sites. Never stored. Lane A
+    /// fills it; `None` until then.
+    #[serde(skip)]
+    pub account_dir: Option<std::path::PathBuf>,
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug, Default)]
@@ -242,6 +251,9 @@ pub struct HttpRunner {
     pub api_key: Option<String>,
     #[serde(default)]
     pub models: Vec<String>,
+    /// The account fields of plan P4 §5.1, as on [`CliRunner::account`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub account: Option<super::accounts::model::AccountOptions>,
 }
 
 fn default_stdin_mode() -> String {
@@ -308,8 +320,10 @@ pub const CLI_PRESETS: &[CliPreset] = &[
         r#type: "codex",
         display_name: "OpenAI Codex CLI",
         binary: "codex",
-        stdin_mode: "arg",
-        args_template: &["exec", "--cd", "{{cwd}}", "{{prompt}}"],
+        // S-36 (plan P4 §3.4): `codex exec` reads the prompt from stdin when no PROMPT is given
+        // (`--help`, 0.160.0), so it never stands in argv where another local user's `ps` reads it.
+        stdin_mode: "stdin",
+        args_template: &["exec", "--cd", "{{cwd}}"],
         cwd_required: true,
         native_session: None,
     },
@@ -365,7 +379,9 @@ pub const CLI_PRESETS: &[CliPreset] = &[
         display_name: "Aider",
         binary: "aider",
         stdin_mode: "arg",
-        args_template: &["--message", "{{prompt}}", "--yes"],
+        // S-36 (plan P4 §3.4): the prompt by file — `{{prompt_file}}` is an owner-only file in the
+        // turn's own folder (`transports::cli`), never the prompt itself in argv.
+        args_template: &["--message-file", "{{prompt_file}}", "--yes"],
         cwd_required: true,
         native_session: None,
     },
@@ -424,6 +440,54 @@ pub const CLI_PRESETS: &[CliPreset] = &[
         native_session: None,
     },
 ];
+
+/// How a CLI runner with no resident session is launched (plan P4 §3.3, S-11, review rule 5).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum OneshotPolicy {
+    /// An argv fixed by the app that leaves the CLI no tool that writes or executes. Starts at any
+    /// elevation.
+    Restricted { args: &'static [&'static str] },
+    /// The preset's own argv, which acts without asking. A conversation on it needs this computer's
+    /// `Elevation::Bypass`, checked before **every** spawn, and it is never used for `runners.ask`.
+    Unrestricted,
+}
+
+/// Every CLI preset without a session protocol, and its form (plan §3.3). An allow-list: a
+/// restricted form is listed only once its flags were run against that CLI, and a type that is not
+/// here — `custom`, anything unknown — is [`OneshotPolicy::Unrestricted`]. A preset with no row
+/// fails `every_cli_preset_without_a_session_has_a_policy`.
+pub const ONESHOT_POLICIES: &[(&str, OneshotPolicy)] = &[
+    // `--mode plan` is listed by `agy --help` 1.5.10; what it forbids was not checked.
+    ("antigravity", OneshotPolicy::Unrestricted),
+    // Cursor's docs: print mode "writes to files in your workspace even without `--force`".
+    ("cursor-agent", OneshotPolicy::Unrestricted),
+    // Restricted once [`AIDER_RESTRICTED`] has been run (lane L); until then its `--yes` form.
+    ("aider", OneshotPolicy::Unrestricted),
+    ("q", OneshotPolicy::Unrestricted),
+    // `GOOSE_MODE=chat` was seen in a search excerpt only.
+    ("goose", OneshotPolicy::Unrestricted),
+    ("plandex", OneshotPolicy::Unrestricted),
+    ("openhands", OneshotPolicy::Unrestricted),
+    ("gptme", OneshotPolicy::Unrestricted),
+    ("continue", OneshotPolicy::Unrestricted),
+];
+
+/// aider's candidate restricted form (plan §3.3): ask mode never edits, nothing is committed, run,
+/// linted or tested, and the prompt comes by file. From aider's docs and `--help` 0.86.2; not yet
+/// run, so not yet in [`ONESHOT_POLICIES`].
+pub const AIDER_RESTRICTED: &[&str] = &[
+    "--chat-mode", "ask", "--dry-run", "--no-auto-commits", "--no-suggest-shell-commands",
+    "--no-auto-lint", "--no-auto-test", "--message-file", "{{prompt_file}}",
+];
+
+/// The form a one-shot CLI runner of this type is launched in. Read again before every spawn.
+pub fn oneshot_policy(runner_type: &str) -> OneshotPolicy {
+    ONESHOT_POLICIES
+        .iter()
+        .find(|(t, _)| *t == runner_type)
+        .map(|(_, policy)| *policy)
+        .unwrap_or(OneshotPolicy::Unrestricted)
+}
 
 #[derive(Clone, Debug)]
 pub struct HttpPreset {
@@ -1335,6 +1399,7 @@ pub fn from_spec(spec: &super::protocol::RunnerSpec, id: Option<&str>) -> Runner
             // is the same path an unedited secret takes from the app's own settings window.
             api_key: Some(spec.api_key.clone().unwrap_or_else(|| REDACTED.to_string())),
             models,
+            account: None,
         });
     }
 
@@ -1389,6 +1454,8 @@ pub fn from_spec(spec: &super::protocol::RunnerSpec, id: Option<&str>) -> Runner
             .map(str::trim)
             .filter(|e| !e.is_empty())
             .map(str::to_string),
+            account: None,
+            account_dir: None,
     })
 }
 
@@ -1455,6 +1522,11 @@ async fn ask_codex_models(cli: &CliRunner) -> Vec<String> {
     for (k, v) in &cli.env {
         cmd.env(k, v);
     }
+    // After the runner's own: the account model's values win (plan P4 §5.2).
+    let Ok(account) = super::accounts::spawn_env(cli) else {
+        return Vec::new();
+    };
+    account.apply(&mut cmd);
     let Ok(mut child) = cmd.spawn() else {
         return Vec::new();
     };
@@ -1523,6 +1595,11 @@ pub(crate) async fn ask_agy_models(cli: &CliRunner) -> Vec<String> {
     for (k, v) in &cli.env {
         cmd.env(k, v);
     }
+    // After the runner's own: the account model's values win (plan P4 §5.2).
+    let Ok(account) = super::accounts::spawn_env(cli) else {
+        return Vec::new();
+    };
+    account.apply(&mut cmd);
     let Ok(out) = cmd.output().await else {
         return Vec::new();
     };
@@ -1566,6 +1643,8 @@ mod tests {
             native_session: None,
             default_mode: None,
             default_effort: None,
+            account: None,
+            account_dir: None,
         })
     }
 
@@ -1624,6 +1703,7 @@ mod tests {
             base_url: base.into(),
             api_key: None,
             models: vec![],
+            account: None,
         })
     }
 
@@ -1972,6 +2052,8 @@ mod tests {
             api_key: None,
             default_mode: None,
             default_effort: None,
+            tools: None,
+            max_output_tokens: None,
         };
         let Runner::Http(http) = from_spec(&spec, Some("rid")) else {
             panic!("an endpoint is an http runner")
@@ -2023,6 +2105,7 @@ mod tests {
             base_url: "https://api.anthropic.com".into(),
             api_key: Some(secret.into()),
             models: vec![],
+            account: None,
         })
     }
 
@@ -2204,5 +2287,46 @@ mod tests {
         ] {
             assert!(http_preset(t).is_some(), "missing HTTP preset: {t}");
         }
+    }
+    /// S-11, plan §3.3: every preset that cannot hold a session has a row, a row names a preset,
+    /// and no restricted form carries the preset's acting flags.
+    #[test]
+    fn every_cli_preset_without_a_session_has_a_policy() {
+        for preset in CLI_PRESETS {
+            let runner = cli(preset.r#type, preset.binary, preset.args_template);
+            if super::super::sessions::session_protocol(&runner).is_some() {
+                assert!(
+                    !ONESHOT_POLICIES.iter().any(|(t, _)| *t == preset.r#type),
+                    "{} holds a session and needs no one-shot row",
+                    preset.r#type
+                );
+                continue;
+            }
+            assert!(
+                ONESHOT_POLICIES.iter().any(|(t, _)| *t == preset.r#type),
+                "{} has no one-shot policy",
+                preset.r#type
+            );
+        }
+        for (t, policy) in ONESHOT_POLICIES {
+            assert!(CLI_PRESETS.iter().any(|p| p.r#type == *t), "{t} is not a preset");
+            if let OneshotPolicy::Restricted { args } = policy {
+                assert!(!args.contains(&"--yes") && !args.contains(&"{{prompt}}"), "{t}");
+            }
+        }
+        assert!(!AIDER_RESTRICTED.contains(&"--yes") && !AIDER_RESTRICTED.contains(&"{{prompt}}"));
+        assert_eq!(oneshot_policy("custom"), OneshotPolicy::Unrestricted);
+        assert_eq!(oneshot_policy("no-such-cli"), OneshotPolicy::Unrestricted);
+    }
+
+    /// S-36, plan §3.4: no preset that can take its prompt another way has it in argv.
+    #[test]
+    fn codex_and_aider_presets_never_put_the_prompt_in_argv() {
+        for t in ["codex", "aider"] {
+            let preset = CLI_PRESETS.iter().find(|p| p.r#type == t).expect(t);
+            assert!(!preset.args_template.contains(&"{{prompt}}"), "{t}");
+        }
+        let codex = CLI_PRESETS.iter().find(|p| p.r#type == "codex").unwrap();
+        assert_eq!(codex.stdin_mode, "stdin");
     }
 }

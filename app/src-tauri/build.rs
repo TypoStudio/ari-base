@@ -114,6 +114,21 @@ fn brand() {
         _ => panic!("brand.json: \"deepLinkScheme\" is missing or malformed (a scheme without `://`, or null)"),
     };
 
+    // Plan P4 §5.7: the CLI types for which the settings window offers "add account → sign in".
+    // Empty in the template — a provider is listed only after whoever answers for the product has
+    // read that vendor's terms. Each entry is a runner type; the runtime ignores one it has no
+    // managed-account support for.
+    let managed_login: Vec<String> = match brand.pointer("/accounts/managedLogin") {
+        Some(serde_json::Value::Array(items)) => items
+            .iter()
+            .map(|item| match item.as_str() {
+                Some(v) if slug_like(v) => v.to_string(),
+                _ => panic!("brand.json: \"accounts.managedLogin\" holds runner types such as \"claude\""),
+            })
+            .collect(),
+        _ => panic!("brand.json: \"accounts.managedLogin\" is missing or not a list"),
+    };
+
     // The fields `scripts/gen-tauri-conf.mjs` writes, compared with what it would write.
     let conf_path = dir.join("tauri.conf.json");
     let conf: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(&conf_path).expect("read tauri.conf.json"))
@@ -144,6 +159,8 @@ fn brand() {
         ("BRAND_TABBING_ID", tabbing_id),
         ("BRAND_UPDATE_REPO", update_repo),
         ("BRAND_STANDALONE_REPO", standalone_repo),
+        // Comma-separated, empty when no provider is offered.
+        ("BRAND_MANAGED_LOGIN", managed_login.join(",")),
     ] {
         println!("cargo:rustc-env={name}={value}");
     }

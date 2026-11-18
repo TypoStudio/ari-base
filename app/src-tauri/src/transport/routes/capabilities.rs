@@ -3,11 +3,11 @@
 //! Sealed, because the runner and protocol surface of this machine is not something an onlooker on
 //! the loopback interface gets for free.
 //!
-//! The body is `capabilities::capabilities()` — the twelve-entry feature table §3's command map
-//! defines and `web/src/agent/transport/AgentTransport.ts` reads — plus the two facts only a
-//! session knows: which server this connection speaks for and which `deviceId` that server issued
-//! this machine. Both are taken from the session rather than from the request, so a page cannot
-//! ask "what is my device id on server B" over a session opened for server A (D8).
+//! The body is `capabilities::capabilities()` — the twelve-row feature table of protocol v2
+//! (`protocol/fixtures/capabilities/capabilities.json`) that `packages/agent-client` reads — plus
+//! the two facts only a session knows: which origin this connection speaks for and which
+//! `deviceId` it was given. Both are taken from the session rather than from the request, so a
+//! page cannot ask "what is my device id on origin B" over a session opened for origin A.
 //!
 //! `capabilities.get` (§3.2) answers with the same table through the command path, minus those two
 //! fields; the two are built from one function so they cannot disagree.

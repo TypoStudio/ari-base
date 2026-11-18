@@ -1,5 +1,5 @@
-// The ask store over `runners.ask`: the runner it picks while the wire still needs one, what it
-// tracks while a job runs, and `askJson` wired to the same runner for both attempts.
+// The ask store over `runners.ask`: what goes on the wire (no runner of its own choosing), what it
+// tracks while a job runs, and `askJson` on top.
 
 import { beforeEach, describe, expect, it } from 'vitest'
 
@@ -18,22 +18,25 @@ beforeEach(() => {
 })
 
 describe('the ask store', () => {
-  it('asks the session default runner, else the first one', async () => {
+  it('leaves the runner to the app when none is named, and answers the whole answer', async () => {
     const s = new AskStore(new FakeTarget(transport))
-    transport.askAnswer = '답'
-
-    await expect(s.ask({ prompt: '질문' })).resolves.toBe('답')
-    expect(transport.asks[0]).toEqual({ runnerId: 'rnr_first', prompt: '질문' })
-
     transport.sessionSettings = { idleTimeoutMin: 0, connectMcp: false, defaultRunnerId: 'rnr_second' }
-    await s.ask({ prompt: '또' })
-    expect(transport.asks[1]!.runnerId).toBe('rnr_second')
+    transport.askAnswer = { text: '답', truncated: true, usage: { inputTokens: 10, outputTokens: 2 } }
+
+    await expect(s.ask({ prompt: '질문' })).resolves.toEqual({ text: '답', truncated: true, usage: { inputTokens: 10, outputTokens: 2 } })
+    // No runnerId: not the session default, not the first listed — the app resolves the role.
+    expect(transport.asks[0]).toEqual({ prompt: '질문' })
+
+    await s.ask({ prompt: '또', runnerId: 'rnr_first', model: 'm', effort: 'low', attachmentIds: [] })
+    expect(transport.asks[1]).toEqual({ prompt: '또', runnerId: 'rnr_first', model: 'm', effort: 'low' })
   })
 
-  it('says runner_required when there is none', async () => {
+  it('passes the app’s runner_required through', async () => {
     transport.runners = []
+    transport.askAnswer = Object.assign(new Error('runner_required'), { rejectionCode: 'runner_required' })
     const s = new AskStore(new FakeTarget(transport))
     await expect(s.ask({ prompt: '질문' })).rejects.toThrow('runner_required')
+    expect(s.getSnapshot().error).toBe('runner_required')
   })
 
   it('refuses when the app cannot ask', async () => {
@@ -56,16 +59,17 @@ describe('the ask store', () => {
     await next
   })
 
-  it('runs askJson on one runner for both attempts', async () => {
+  it('runs askJson with the same arguments for both attempts', async () => {
     const s = new AskStore(new FakeTarget(transport))
     const answers = ['{"n":"x"}', '{"n":1}']
-    transport.askRunner = async (args) => {
+    transport.ask = async (args) => {
       transport.asks.push(args)
-      return answers.shift()!
+      return { text: answers.shift()! }
     }
 
     const result = await s.askJson<{ n: number }>({
       prompt: '숫자',
+      runnerId: 'rnr_first',
       schema: { type: 'object', additionalProperties: false, required: ['n'], properties: { n: { type: 'integer' } } },
     })
 
@@ -73,7 +77,19 @@ describe('the ask store', () => {
     expect(transport.asks.map((a) => a.runnerId)).toEqual(['rnr_first', 'rnr_first'])
   })
 
-  it('leaves transcript as a marked seam', async () => {
-    await expect(new AskStore(new FakeTarget(transport)).transcript('conv_1')).rejects.toThrow()
+  it('reads a transcript through the transport’s turn reads, without counting it as a job', async () => {
+    transport.turnPages = [
+      { turns: [{ turnId: 'turn_2', role: 'assistant', startedAtMs: 2, endedAtMs: 3, text: '답' }], before: { generation: 0, seq: 9 } },
+      { turns: [{ turnId: 'turn_1', role: 'user', startedAtMs: 1, endedAtMs: 1, text: '질문' }], before: null },
+    ]
+    const s = new AskStore(new FakeTarget(transport))
+    const seen: number[] = []
+    s.subscribe(() => seen.push(s.getSnapshot().pending))
+
+    const result = await s.transcript('conv_1', { maxTurns: 1 })
+
+    expect(result).toEqual({ turns: [{ turnId: 'turn_2', role: 'assistant', startedAtMs: 2, endedAtMs: 3, text: '답', toolCalls: [] }], truncated: true })
+    expect(transport.turnReads).toEqual([{ sessionId: 'conv_1' }, { sessionId: 'conv_1', before: { generation: 0, seq: 9 } }])
+    expect(seen).toEqual([])
   })
 })

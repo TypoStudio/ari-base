@@ -7,16 +7,18 @@
 // design keeps of "ask" is the one-shot `runners.ask` — the same road `askRelay` would have taken
 // to a runner — and that is what this store drives:
 //
-//   ask       text in, text out, on `runners.ask`
+//   ask       one question on `runners.ask`: `{ text, truncated?, usage? }`; the app picks the
+//             runner when none is named
 //   askJson   ask + strict JSON + schema check + one retry (`../ask/askJson.ts`)
-//   transcript  — a seam, see below
+//   transcript  a conversation's turns over the read routes (`../ask/transcript.ts`)
 //
 // State is only what a screen shows while a job runs: how many are in flight and the last failure.
 
 import { askJson, type AskJsonResult } from '../ask/askJson'
 import type { JsonSchema } from '../ask/schema'
+import { transcript as readTranscript, type Transcript } from '../ask/transcript'
 import { AgentFeatureUnsupportedError } from '../relay/transportShared'
-import type { RunnerAskArgs } from '../transport/AgentTransport'
+import type { AskAnswer, RunnerAskArgs } from '../transport/AgentTransport'
 import { AgentTransportUnavailableError } from '../transport/index'
 import type { AgentTarget } from './targetStore'
 import { Store } from './store'
@@ -30,7 +32,7 @@ export interface AskState {
 
 export interface AskArgs {
   prompt: string
-  /** Absent: the default runner (see `resolveRunner`). */
+  /** Absent: the app's role default (`work`, else `chat`, else the session default). */
   runnerId?: string
   model?: string
   attachmentIds?: string[]
@@ -42,58 +44,40 @@ export class AskStore extends Store<AskState> {
     super({ pending: 0, error: null })
   }
 
-  /** `agent.ask`: one question, its answer as text. */
-  ask(args: AskArgs): Promise<string> {
-    return this.track(async () => this.askOnce(args))
-  }
-
-  /** `agent.askJson`: an answer that is JSON valid against `schema`, after at most one retry. */
-  askJson<T>(args: AskArgs & { schema: JsonSchema }): Promise<AskJsonResult<T>> {
-    return this.track(async () => {
-      // Resolved once, so a retry asks the same runner the first answer came from.
-      const runnerId = args.runnerId ?? (await this.resolveRunner())
-      return askJson<T>((prompt) => this.askOnce({ ...args, runnerId, prompt }), args)
-    })
+  /** `agent.ask`: one question, its answer. */
+  ask(args: AskArgs): Promise<AskAnswer> {
+    return this.track(() => this.askOnce(args))
   }
 
   /**
-   * `agent.transcript(conversationId)` — SEAM, not built here.
-   *
-   * TODO(P4 C4): `reduceTranscript` + `transcript(conversationId, { maxTurns })` over the read routes
-   * the transport already pages (`readSessionTranscript` / `readOlderTranscript`), answering turns
-   * rather than NDJSON (P4 plan §4.3). Left to P4 because that step also adds `source` to tool events
-   * and decides what a turn carries; writing the shape now would be guessing at it.
+   * `agent.askJson`: an answer that is JSON valid against `schema`, after at most one retry. With no
+   * `runnerId` each attempt goes to the app's role default — name one to pin both to one runner.
    */
-  transcript(_conversationId: string): Promise<never> {
-    return Promise.reject(new AgentFeatureUnsupportedError('runnerAsk', 'unsupported'))
+  askJson<T>(args: AskArgs & { schema: JsonSchema }): Promise<AskJsonResult<T>> {
+    return this.track(() => askJson<T>((prompt) => this.askOnce({ ...args, prompt }), args))
   }
 
-  private async askOnce(args: AskArgs): Promise<string> {
+  /**
+   * `agent.transcript(conversationId)`: the conversation's turns, newest `maxTurns` (500), over the
+   * read routes (`../ask/transcript.ts`). A read, not a job: it is not counted in `pending`.
+   */
+  async transcript(conversationId: string, options?: { maxTurns?: number }): Promise<Transcript> {
+    const transport = this.target.transport()
+    if (!transport) throw new AgentTransportUnavailableError()
+    return readTranscript((before) => transport.readTurns(conversationId, before), options)
+  }
+
+  private async askOnce(args: AskArgs): Promise<AskAnswer> {
     const transport = this.target.transport()
     if (this.target.supports('runnerAsk') === 'unsupported') throw new AgentFeatureUnsupportedError('runnerAsk', 'unsupported')
     if (!transport) throw new AgentTransportUnavailableError()
-    return transport.askRunner({
-      runnerId: args.runnerId ?? (await this.resolveRunner()),
+    return transport.ask({
       prompt: args.prompt,
+      ...(args.runnerId ? { runnerId: args.runnerId } : {}),
       ...(args.model ? { model: args.model } : {}),
       ...(args.attachmentIds?.length ? { attachmentIds: args.attachmentIds } : {}),
       ...(args.effort ? { effort: args.effort } : {}),
     })
-  }
-
-  /**
-   * SEAM — today `runners.ask` needs a runner id. The session default, else the first registered
-   * runner. TODO(P4 C1): drop this; the app picks (role `work`, else `chat`, else the default) and
-   * answers `runner_required` when it cannot (P4 plan §4.1).
-   */
-  private async resolveRunner(): Promise<string> {
-    const transport = this.target.transport()
-    if (!transport) throw new AgentTransportUnavailableError()
-    const settings = await transport.getSessionSettings().catch(() => null)
-    if (settings?.defaultRunnerId) return settings.defaultRunnerId
-    const first = (await transport.listRunners())[0]
-    if (!first) throw Object.assign(new Error('runner_required'), { rejectionCode: 'runner_required' })
-    return first.id
   }
 
   private async track<T>(run: () => Promise<T>): Promise<T> {
