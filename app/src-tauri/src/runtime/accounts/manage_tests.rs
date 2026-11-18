@@ -174,8 +174,10 @@ async fn a_sign_in_can_be_cancelled_and_only_one_runs_at_a_time() {
     assert!(matches!(busy, Err(AccountError::SignInBusy)));
     assert!(!cancel_sign_in(second.id()), "only the running one is cancelled");
 
+    // Removing the account being signed in stops the sign-in and removes nothing yet.
     let started = std::time::Instant::now();
-    assert!(cancel_sign_in(first.id()));
+    assert!(matches!(remove(f.ctx.as_ref(), first.id()).await, Err(AccountError::SignInBusy)));
+    assert!(runners::find(f.ctx.as_ref(), first.id()).await.is_ok());
     let (answer, events) = tokio::time::timeout(std::time::Duration::from_secs(10), running).await.unwrap().unwrap();
     assert!(!answer.unwrap());
     assert!(started.elapsed() < std::time::Duration::from_secs(10));

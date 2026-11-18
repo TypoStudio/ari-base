@@ -456,6 +456,11 @@ pub async fn status(ctx: &dyn RuntimeContext, id: &str) -> Result<Option<bool>, 
 /// account under `<data>/accounts/`, in which case the record stays — then its record and its
 /// sealed values go, as `runners.remove` does for any runner.
 pub async fn remove(ctx: &dyn RuntimeContext, id: &str) -> Result<(), AccountError> {
+    // A sign-in still writing into the directory would leave a login no record names: stop it and
+    // let the window ask again once it has ended.
+    if cancel_sign_in(id) {
+        return Err(AccountError::SignInBusy);
+    }
     let _write = runners::write_lock().await;
     let runner = find(ctx, id).await?;
     if let Runner::Cli(cli) = &runner {
