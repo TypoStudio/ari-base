@@ -72,6 +72,15 @@ describe('a tool call arriving over the relay', () => {
     expect(item!.input).toContain('변경 확인')
   })
 
+  it('keeps the arguments as they came, so an Edit can be drawn as its change', () => {
+    const input = { file_path: '/w/a.ts', old_string: 'a', new_string: 'b' }
+    const [item] = normalizeEvent({ type: 'relay', channel: 'tool-call', toolName: 'Edit', toolUseId: 'u1', input })
+    expect(item!.rawInput).toEqual(input)
+    // A trimmed call is not the call: only its readable lines are kept.
+    const [trimmed] = normalizeEvent({ type: 'relay', channel: 'tool-call', toolName: 'Edit', toolUseId: 'u2', input, truncated: true })
+    expect(trimmed!.rawInput).toBeUndefined()
+  })
+
   it('becomes a result row that knows which call it answers', () => {
     const [item] = normalizeEvent(result)
 

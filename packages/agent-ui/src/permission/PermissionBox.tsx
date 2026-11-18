@@ -184,6 +184,9 @@ function Approval({ slot, now, answering, onPick }: { slot: Slot; now: number; a
         {blocked ? <Badge variant={blocked === 'expired' ? 'neutral' : 'info'} label={blocked === 'expired' ? t('perm.expired') : t('perm.nativeBadge')} /> : null}
       </HStack>
       {change ? <ChangeView change={change} empty={<Text type="supporting">{t('perm.noChange')}</Text>} /> : null}
+      {change?.kind === 'diff' && change.wholeFile ? <Text type="supporting">{t('perm.wholeFile')}</Text> : null}
+      {change?.kind === 'diff' && change.truncated ? <Text type="supporting">{t('perm.changeTruncated')}</Text> : null}
+      {!change && req.changeOmitted ? <Text type="supporting">{t(req.changeOmitted === 'binary' ? 'perm.changeOmittedBinary' : 'perm.changeOmittedLarge')}</Text> : null}
       {summary ? <pre className="aui-pre aui-pre-short">{summary}</pre> : null}
       {blocked ? (
         <Text type="supporting">{blocked === 'expired' ? t('perm.expiredHint') : t('perm.nativeOnly')}</Text>

@@ -72,6 +72,7 @@ import {
   type RelayAskAnswer,
   type RelayMaskedRunner,
   type RelayPendingPermission,
+  type RelayPermissionChange,
   type RelayRunnerCandidate,
   type RelayRunnerSpec,
   type RunnerBilling,
@@ -1578,6 +1579,33 @@ function workspaceOf(row: RelayWorkspace): WorkspaceFolder {
   }
 }
 
+function toolCallOf(record: RelayPendingPermission) {
+  const text = record.summary && record.summary !== record.toolName ? record.summary : ''
+  const change = changeBlockOf(record.change)
+  const content = [
+    ...(text ? [{ type: 'content', content: { type: 'text', text } }] : []),
+    ...(change ? [change] : []),
+  ]
+  return { title: text ? record.toolName : record.summary || record.toolName, ...(content.length ? { content } : {}) }
+}
+
+/** `change` as an ACP diff block, or `undefined` when it is absent or not the documented shape. */
+function changeBlockOf(change: unknown): Record<string, unknown> | undefined {
+  if (!change || typeof change !== 'object') return undefined
+  const c = change as Partial<Record<keyof RelayPermissionChange, unknown>>
+  if ((c.tool !== 'edit' && c.tool !== 'write') || typeof c.path !== 'string' || !c.path) return undefined
+  if (c.omitted === 'binary' || c.omitted === 'too_large') return { type: 'diff', path: c.path, omitted: c.omitted }
+  if (typeof c.newText !== 'string' || (c.oldText !== undefined && typeof c.oldText !== 'string')) return undefined
+  return {
+    type: 'diff',
+    path: c.path,
+    ...(c.tool === 'edit' && typeof c.oldText === 'string' ? { oldText: c.oldText } : {}),
+    newText: c.newText,
+    ...(c.tool === 'write' ? { wholeFile: true } : {}),
+    ...(c.truncated === true ? { truncated: true } : {}),
+  }
+}
+
 /** A snapshot's pending permission record as the dialog's `PermissionRequest` (RLY-3-11). */
 function permissionRequestOf(
   conversationId: string,
@@ -1595,10 +1623,8 @@ function permissionRequestOf(
       })),
       // The tool as the heading and what it would do as the body (IST-7) — `Bash` over the
       // command, rather than one line that is either the name alone or a command squeezed into it.
-      toolCall:
-        record.summary && record.summary !== record.toolName
-          ? { title: record.toolName, content: [{ type: 'content', content: { type: 'text', text: record.summary } }] }
-          : { title: record.summary || record.toolName },
+      // A write or edit adds its change as an ACP diff block, which the box draws as a diff.
+      toolCall: toolCallOf(record),
       // RLY-4-7. Carried through rather than interpreted here: what the app says about a prompt is
       // what the box has to draw, and the two consumers (the live dialog and the palette) both read
       // it from the request.

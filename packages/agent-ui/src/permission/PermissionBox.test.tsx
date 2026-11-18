@@ -74,6 +74,33 @@ describe('PermissionBox', () => {
     expect(diff.querySelector('.aui-diff-add .aui-diff-code')?.textContent).toBe('c')
   })
 
+  // What the relay carries for a write or edit (`change`), through the view model.
+  test('a write the app described shows its content, says it replaces the file, and says when it was cut', () => {
+    renderUi(
+      <PermissionBox
+        requests={[approval({ toolName: 'Write', title: 'Write', input: undefined, text: '/w/b.ts', change: { kind: 'diff', path: '/w/b.ts', newText: 'one\ntwo', wholeFile: true, truncated: true } })]}
+        onRespond={() => {}}
+      />,
+    )
+    const added = [...screen.getByTestId('diff-view').querySelectorAll('.aui-diff-add .aui-diff-code')].map((e) => e.textContent)
+    expect(added).toEqual(['one', 'two'])
+    expect(screen.getByText('파일 전체를 이 내용으로 바꿉니다. 지금 내용은 보이지 않습니다.')).toBeTruthy()
+    expect(screen.getByText('내용이 길어 앞부분만 보입니다.')).toBeTruthy()
+  })
+
+  test('a change the app left out says why, and shows no diff', () => {
+    renderUi(<PermissionBox requests={[approval({ toolName: 'Edit', title: 'Edit', input: undefined, text: '/w/c.bin', changeOmitted: 'binary' })]} onRespond={() => {}} />)
+    expect(screen.queryByTestId('diff-view')).toBeNull()
+    expect(screen.getByText('바이너리 내용이라 변경을 보여 줄 수 없습니다.')).toBeTruthy()
+    expect(screen.getByText('/w/c.bin')).toBeTruthy()
+  })
+
+  test('without a change, a write is drawn as before: the tool over its summary', () => {
+    renderUi(<PermissionBox requests={[approval({ toolName: 'Write', title: 'Write', input: undefined, text: '/w/b.ts' })]} onRespond={() => {}} />)
+    expect(screen.queryByTestId('diff-view')).toBeNull()
+    expect(screen.getByText('/w/b.ts')).toBeTruthy()
+  })
+
   test('a failed answer is shown and the buttons come back', async () => {
     const onRespond = vi.fn().mockRejectedValue(new Error('permission_expired'))
     renderUi(<PermissionBox requests={[approval()]} onRespond={onRespond} />)

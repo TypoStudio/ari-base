@@ -31,6 +31,8 @@ export interface SessionItem {
   toolUseId?: string
   /** tool only — full input as readable lines, shown when the row is expanded. */
   input?: string
+  /** tool only — the arguments object as the app sent it; absent when it trimmed them. */
+  rawInput?: Record<string, unknown>
   /** toolResult only — false when the tool reported an error */
   ok?: boolean
   /** tool only — result text, merged in once the matching result arrives. */
@@ -180,6 +182,9 @@ export function normalizeEvent(ev: Record<string, unknown>): SessionItem[] {
           text: toolHint(ev.input),
           // The app trims before sending; `…` is what a trim looks like everywhere else here.
           input: ev.truncated === true && detail ? `${detail}…` : detail,
+          // The arguments as they came, for a screen that draws a call by them (an Edit as its
+          // change). Not for a trimmed call: half an argument is not the call.
+          ...(ev.truncated !== true && isRecord(ev.input) ? { rawInput: ev.input } : {}),
         },
       ]
     }
@@ -272,4 +277,8 @@ export function trimMiddle(items: readonly SessionItem[], key: () => string): Se
   // remounted on every push once the cap is reached.
   const marker = items[HEAD_ITEMS]?.kind === 'elided' ? items[HEAD_ITEMS]! : { kind: 'elided' as const, text: '', key: key() }
   return [...items.slice(0, HEAD_ITEMS), marker, ...items.slice(items.length - (MAX_ITEMS - HEAD_ITEMS - 1))]
+}
+
+function isRecord(v: unknown): v is Record<string, unknown> {
+  return !!v && typeof v === 'object' && !Array.isArray(v)
 }

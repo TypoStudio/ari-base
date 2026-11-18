@@ -75,8 +75,9 @@ export function toTimelineItems(items: readonly SessionItem[], t: Translate, run
           kind: 'tool',
           key,
           name: it.toolName ?? 'tool',
-          // The store's readable lines; the hint is its first line's value, so nothing is lost.
-          input: it.input || it.text || undefined,
+          // The arguments as they came (an Edit is drawn as its change), else the store's readable
+          // lines; the hint is its first line's value, so nothing is lost.
+          input: it.rawInput ?? (it.input || it.text || undefined),
           ...(it.result !== undefined ? { result: it.result } : {}),
           ...(it.resultOk !== undefined ? { resultOk: it.resultOk } : {}),
         }
@@ -113,13 +114,18 @@ export function toPermissionView(req: PermissionRequest, sendState: 'sent' | 'pe
   const content = p.toolCall?.content ?? []
   const texts: string[] = []
   let change: PermissionChange | undefined
+  let changeOmitted: PermissionRequestView['changeOmitted']
   for (const block of content) {
-    if (block.type === 'diff') {
+    if (block.type === 'diff' && (block.omitted === 'binary' || block.omitted === 'too_large')) {
+      changeOmitted = block.omitted
+    } else if (block.type === 'diff') {
       change = {
         kind: 'diff',
         ...(typeof block.path === 'string' ? { path: block.path } : {}),
         ...(typeof block.oldText === 'string' ? { oldText: block.oldText } : {}),
         ...(typeof block.newText === 'string' ? { newText: block.newText } : {}),
+        ...(block.wholeFile === true ? { wholeFile: true } : {}),
+        ...(block.truncated === true ? { truncated: true } : {}),
       }
     }
     const inner = block.content as { text?: unknown } | undefined
@@ -133,6 +139,7 @@ export function toPermissionView(req: PermissionRequest, sendState: 'sent' | 'pe
     ...(p.toolCall?.title ? { title: p.toolCall.title } : {}),
     ...(texts.length ? { text: texts.join('\n') } : {}),
     ...(change ? { change } : {}),
+    ...(changeOmitted && !change ? { changeOmitted } : {}),
     ...(p.input ? { input: p.input } : {}),
     ...(paths.length ? { paths } : {}),
     options: (p.options ?? []).map((o) => ({ id: o.optionId, label: o.name, ...(o.kind ? { kind: o.kind } : {}) })),

@@ -166,7 +166,16 @@ export interface QuestionView {
 
 /** What the agent wants to change, when the request carries it. */
 export type PermissionChange =
-  | { kind: 'diff'; path?: string; oldText?: string; newText?: string }
+  | {
+      kind: 'diff'
+      path?: string
+      oldText?: string
+      newText?: string
+      /** `newText` becomes the whole file; the current content is not known here. */
+      wholeFile?: boolean
+      /** A text was cut by the app; only its start is here. */
+      truncated?: boolean
+    }
   | { kind: 'unified'; path?: string; diff: string }
 
 export interface PermissionRequestView {
@@ -178,6 +187,8 @@ export interface PermissionRequestView {
   /** Free text the request carries instead of arguments (relay `summary`, ACP text content). */
   text?: string
   change?: PermissionChange
+  /** The app knows the call changes a file but left the content out: why. */
+  changeOmitted?: 'binary' | 'too_large'
   /** Raw tool arguments (desktop path). Summarised when there is no `change`. */
   input?: Record<string, unknown>
   /** Paths the call touches (ACP `locations`). */

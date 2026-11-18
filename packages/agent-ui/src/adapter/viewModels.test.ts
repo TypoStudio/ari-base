@@ -117,6 +117,28 @@ describe('permission prompts', () => {
     expect(toPermissionView({ sessionId: 's', requestId: '7', params: {} }).id).not.toBe(view.id)
     expect(view.change).toEqual({ kind: 'diff', path: 'a.ts', oldText: 'a', newText: 'b' })
   })
+
+  // The blocks the relay transport makes of a request's `change` (permissionRequestOf).
+  it('carries a whole-file write, a cut text, and a change left out', () => {
+    const of = (block: Record<string, unknown>) =>
+      toPermissionView({ sessionId: 's', requestId: 'p', params: { toolCall: { title: 'Write', content: [{ type: 'content', content: { type: 'text', text: 'b.ts' } }, block] } } })
+    expect(of({ type: 'diff', path: 'b.ts', newText: 'x', wholeFile: true, truncated: true }).change).toEqual({ kind: 'diff', path: 'b.ts', newText: 'x', wholeFile: true, truncated: true })
+    const binary = of({ type: 'diff', path: 'c.bin', omitted: 'binary' })
+    expect(binary.change).toBeUndefined()
+    expect(binary.changeOmitted).toBe('binary')
+    expect(binary.text).toBe('b.ts')
+  })
+})
+
+describe('a tool row from the store', () => {
+  it('passes the call’s arguments on as they came, so an Edit is drawn as its change', () => {
+    const input = { file_path: '/w/a.ts', old_string: 'a', new_string: 'b' }
+    const items = normalizeEvent({ type: 'relay', channel: 'tool-call', toolName: 'Edit', toolUseId: 'u1', input })
+    expect(toTimelineItems(items, translator('ko'))[0]).toMatchObject({ kind: 'tool', name: 'Edit', input })
+    // Trimmed by the app: only its readable lines, as before.
+    const trimmed = normalizeEvent({ type: 'relay', channel: 'tool-call', toolName: 'Edit', toolUseId: 'u2', input, truncated: true })
+    expect(typeof (toTimelineItems(trimmed, translator('ko'))[0] as { input?: unknown }).input).toBe('string')
+  })
 })
 
 describe('sessions and conversations from the store', () => {

@@ -12,6 +12,7 @@ import {
   AgentFeatureUnsupportedError,
   ATTACHMENT_CHUNK_BYTES,
   LocalRelayTransport,
+  permissionRequestOf,
   RelayCommandRejectedError,
 } from './LocalRelayTransport'
 import type { AgentSession, SessionStreamEvent } from './AgentTransport'
@@ -2126,3 +2127,31 @@ describe('LocalRelayTransport runners and settings', () => {
 // The `agentTargetStore` cases that waited here for P5: "answers supports() …" and "reports 연결 안 됨 …"
 // are revived in `stores/targetStore.test.ts`; "offers the pairing of this page and never another
 // deployment" went with browser pairing (Q9) — an app window's approval comes from the app, per document.
+
+// A write or edit approval carries a bounded description of the change (`change`, additive). With
+// it the box draws the change; without it, the request is what it was: the tool over its summary.
+describe('a permission request’s change', () => {
+  const record = {
+    permissionId: 'perm_1', turnId: 'turn_1', requestHash: 'h', toolName: 'Edit', summary: '/w/a.ts',
+    options: [{ optionId: 'allow', label: '허용' }], expiresAtMs: 0,
+  }
+  const blocks = (r: object) => permissionRequestOf('conv_1', r as never).params.toolCall?.content ?? []
+
+  it('becomes a diff block beside the summary, with what was cut or left out', () => {
+    const edit = blocks({ ...record, change: { tool: 'edit', path: '/w/a.ts', oldText: 'a\n', newText: 'b\n', truncated: true } })
+    expect(edit).toContainEqual({ type: 'diff', path: '/w/a.ts', oldText: 'a\n', newText: 'b\n', truncated: true })
+    expect(edit).toContainEqual({ type: 'content', content: { type: 'text', text: '/w/a.ts' } })
+    const write = blocks({ ...record, toolName: 'Write', change: { tool: 'write', path: '/w/b.ts', newText: 'x' } })
+    expect(write).toContainEqual({ type: 'diff', path: '/w/b.ts', newText: 'x', wholeFile: true })
+    const binary = blocks({ ...record, change: { tool: 'edit', path: '/w/c.bin', omitted: 'binary' } })
+    expect(binary).toContainEqual({ type: 'diff', path: '/w/c.bin', omitted: 'binary' })
+  })
+
+  it('is left out when absent or unreadable, and the request is as before', () => {
+    const before = permissionRequestOf('conv_1', record as never)
+    for (const change of [undefined, null, 'x', { tool: 'edit' }, { tool: 'move', path: '/w', newText: '' }, { tool: 'edit', path: '/w', newText: 1 }]) {
+      expect(permissionRequestOf('conv_1', { ...record, change } as never)).toEqual(before)
+    }
+    expect(before.params.toolCall).toEqual({ title: 'Edit', content: [{ type: 'content', content: { type: 'text', text: '/w/a.ts' } }] })
+  })
+})

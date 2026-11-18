@@ -797,6 +797,27 @@ export interface RelayPendingPermission {
   native?: boolean
   /** `AskUserQuestion`'s choices — see the event. */
   questions?: RelayAskQuestion[]
+  /** The change a write or edit would make — see the event. */
+  change?: RelayPermissionChange
+}
+
+/**
+ * What a file write or edit would change, bounded, so an approval is a decision on content rather
+ * than on a path. Proposed, additive: absent for every other tool and from an app that does not
+ * send it, and then the request is drawn as before (the tool over its `summary`).
+ */
+export interface RelayPermissionChange {
+  /** `edit`: replaces `oldText` by `newText` in the file. `write`: `newText` becomes the whole file. */
+  tool: 'edit' | 'write'
+  /** The file as the tool names it. */
+  path: string
+  /** `edit` only. */
+  oldText?: string
+  newText?: string
+  /** A text was cut at the app's bound; what is shown is its start. */
+  truncated?: boolean
+  /** The texts were left out: one holds a NUL byte (`binary`) or is past the app's limit (`too_large`). */
+  omitted?: 'binary' | 'too_large'
 }
 
 /** One question of an `AskUserQuestion` prompt, as the CLI sent it. */
@@ -832,6 +853,8 @@ export interface PermissionRequestedEvent extends EventBase {
    * whole point is its choices. Absent for every other prompt.
    */
   questions?: RelayAskQuestion[]
+  /** What a write or edit would change (`RelayPermissionChange`). Absent for every other tool. */
+  change?: RelayPermissionChange
 }
 
 export interface PermissionDecidedEvent extends EventBase {
