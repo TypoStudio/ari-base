@@ -57,6 +57,8 @@ export type OlderState = 'more' | 'loading' | 'done'
 export interface ToolFinished {
   sessionId: string
   name: string
+  /** `host`: the app's tool host answered, and `name` is the host's own (P4). Absent for a runner's own tool. */
+  source?: 'host'
   ok: boolean
   /** The result text, as far as the tool event carries it. */
   result?: string
@@ -534,7 +536,13 @@ export class SessionStore extends Store<SessionState> {
     if (!this.toolListeners.size) return
     const call = [...this.timelineOf(sessionId)].reverse().find((i) => i.kind === 'tool' && i.toolUseId === result.toolUseId)
     if (!call) return
-    const event: ToolFinished = { sessionId, name: call.toolName ?? 'tool', ok: result.ok !== false, result: result.text }
+    const event: ToolFinished = {
+      sessionId,
+      name: call.toolName ?? 'tool',
+      ...(call.source ? { source: call.source } : {}),
+      ok: result.ok !== false,
+      result: result.text,
+    }
     for (const listener of [...this.toolListeners]) {
       try {
         listener(event)

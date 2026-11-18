@@ -455,6 +455,40 @@ describe('LocalRelayTransport', () => {
     expect(updates.at(-1)).toMatchObject({ status: 'idle' })
   })
 
+  // P4 — the variant fixtures `conversation.tool-call.host` and `turn.ended.usage`, after the
+  // snapshot they follow: `source` reaches the session store, and the context readout is the
+  // bridge's `contextTokens`, not this turn's input tokens.
+  it('carries source: host on a tool call and reads the context size from turn.ended.usage', async () => {
+    const device = await DeviceDouble.create()
+    const transport = await transportOver(device)
+    const fixture = (name: string) =>
+      (JSON.parse(readFileSync(new URL(`../../../../protocol/fixtures/${name}`, import.meta.url), 'utf8')) as { inner: Record<string, unknown> }).inner
+    const snapshot = fixture('conversation.snapshot.json')
+    const call = fixture('variants/conversation.tool-call.host.json')
+    const ended = fixture('variants/turn.ended.usage.json')
+    const conversationId = snapshot['conversationId'] as string
+    let served = false
+    device.stub(`GET /v1/conversations/${conversationId}/events`, async () => {
+      if (served) return { body: await device.sealEventPage(conversationId, [], ended['seq'] as number, 1) }
+      served = true
+      return { body: await device.sealEventPage(conversationId, [snapshot, call, ended], ended['seq'] as number, 1) }
+    })
+    const events: SessionStreamEvent[] = []
+    const updates: AgentSession[] = []
+    const stopEvents = await transport.subscribe('session/event', conversationId, (e) => e && events.push(e))
+    const stopUpdates = await transport.subscribe('session/update', conversationId, (u) => u && updates.push(u))
+    for (let tick = 0; tick < 300 && !events.some((e) => e.event.type === 'result'); tick++) {
+      await new Promise((resolve) => setTimeout(resolve, 1))
+    }
+    stopEvents()
+    stopUpdates()
+    await transport.dispose()
+
+    expect(events.find((e) => e.event.channel === 'tool-call')!.event).toMatchObject({ toolName: 'add_note', source: 'host' })
+    const usage = ended['usage'] as Record<string, number>
+    expect(updates.at(-1)).toMatchObject({ contextTokens: usage['contextTokens'], contextWindow: usage['contextWindow'] })
+  })
+
   it('throws a rejection with its code, and does not also put it in the transcript', async () => {
     const device = await DeviceDouble.create()
     const transport = await transportOver(device)
@@ -710,8 +744,9 @@ describe('LocalRelayTransport', () => {
       truncated: false,
     })
     // No `streamId`: a call is a whole row, and sharing a merge key glued every command of a turn
-    // into one paragraph once already.
+    // into one paragraph once already. No `source`: it is the runner's own tool.
     expect(seen[0]!.event.streamId).toBeUndefined()
+    expect(seen[0]!.event).not.toHaveProperty('source')
     expect(seen[1]!.event).toMatchObject({
       channel: 'tool-result',
       toolUseId: 'toolu_1',
@@ -1721,6 +1756,57 @@ describe('LocalRelayTransport runners and settings', () => {
     const transport = await transportOver(device)
     stubControl(device, () => ({ text: '답' }))
     expect(await transport.ask({ prompt: 'p' })).toEqual({ text: '답' })
+  })
+
+  // P4 — README §3.2 러너·설정: the projection's account fields, `roles`, and the spec's `tools` /
+  // `maxOutputTokens`. No fixture carries an answer body, so the stub follows the README's shape.
+  it('reads the account fields and roles, and sends the tools switch and output ceiling', async () => {
+    const device = await DeviceDouble.create()
+    const transport = await transportOver(device)
+    const sent = stubControl(device, (inner) => {
+      switch (inner['type']) {
+        case 'runners.list':
+          return {
+            runners: [
+              { runnerId: 'rnr_a', kind: 'cli', type: 'claude', name: 'C', models: [], hasApiKey: false, envCount: 0,
+                billing: 'subscription', managed: true, signedIn: false, limited: true, tools: 'always', oneshot: 'restricted', ask: true },
+              // A value the contract does not name is dropped rather than passed on.
+              { runnerId: 'rnr_b', kind: 'http', type: 'ollama', name: 'O', models: [], hasApiKey: false, envCount: 0,
+                billing: 'free', tools: 'sometimes', ask: 'yes' },
+              // A P3 app: none of them.
+              { runnerId: 'rnr_c', kind: 'http', type: 'ollama', name: 'P3', models: [], hasApiKey: false, envCount: 0 },
+            ],
+          }
+        case 'settings.get':
+        case 'settings.put':
+          return {
+            session: {
+              idleTimeoutMin: 30,
+              connectMcp: false,
+              roles: { chat: { runnerId: 'rnr_a', model: 'opus' }, work: { runnerId: 'rnr_b' }, screen: { model: 'x' } },
+            },
+          }
+        default:
+          return { runnerId: 'rnr_b', kind: 'http', type: 'openai-compat', name: 'O', models: [], hasApiKey: false, envCount: 0, tools: 'opt-in' }
+      }
+    })
+
+    const [a, b, c] = await transport.listRunners()
+    expect(a).toMatchObject({ billing: 'subscription', managed: true, signedIn: false, limited: true, tools: 'always', oneshot: 'restricted', ask: true })
+    for (const key of ['billing', 'tools', 'ask', 'managed', 'signedIn', 'limited', 'oneshot']) {
+      expect(b).not.toHaveProperty(key)
+      expect(c).not.toHaveProperty(key)
+    }
+    const settings = await transport.getSessionSettings()
+    expect(settings.roles).toEqual({ chat: { runnerId: 'rnr_a', model: 'opus' }, work: { runnerId: 'rnr_b' } })
+    await transport.setSessionSettings({ ...settings, roles: { work: { runnerId: 'rnr_a' } } })
+    const updated = await transport.updateRunner('rnr_b', {
+      kind: 'http', id: 'rnr_b', type: 'openai-compat', name: 'O', baseUrl: 'http://127.0.0.1:8080/v1', models: [], toolsSwitch: 'on', maxOutputTokens: 4096,
+    })
+
+    expect(sent[2]!['session']).toEqual({ idleTimeoutMin: 30, connectMcp: false, roles: { work: { runnerId: 'rnr_a' } } })
+    expect(sent[3]!['runner']).toMatchObject({ tools: 'on', maxOutputTokens: 4096 })
+    expect(updated.tools).toBe('opt-in')
   })
 
   it('maps each runner and settings method onto its inner command', async () => {

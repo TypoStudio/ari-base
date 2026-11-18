@@ -35,6 +35,8 @@ export {
   toConversationView,
   toTargetView,
   toToastViews,
+  toAccountView,
+  toRoleDefaults,
   rejectionText,
   type ConversationView,
   type TargetView,

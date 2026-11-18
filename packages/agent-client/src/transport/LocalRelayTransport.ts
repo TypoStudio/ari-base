@@ -73,6 +73,9 @@ import {
   type RelayPendingPermission,
   type RelayRunnerCandidate,
   type RelayRunnerSpec,
+  type RunnerBilling,
+  type RunnerOneshotForm,
+  type RunnerToolSupport,
   type TurnUsage,
 } from '../relay/protocol'
 import type {
@@ -92,6 +95,8 @@ import type {
   PermissionRequest,
   Runner,
   AskAnswer,
+  RoleDefaults,
+  RunnerAccount,
   RunnerAskArgs,
   TurnPage,
   SessionRunner,
@@ -547,6 +552,7 @@ export class LocalRelayTransport implements AgentTransport {
         idleTimeoutMin: settings.idleTimeoutMin,
         connectMcp: settings.connectMcp,
         defaultRunnerId: settings.defaultRunnerId,
+        roles: settings.roles,
       },
     })
     return sessionSettingsOf(result)
@@ -1366,6 +1372,8 @@ export class LocalRelayTransport implements AgentTransport {
             toolName: event.name,
             input: event.input,
             truncated: !!event.inputTruncated,
+            // P4 — the app's tool host answered it, and `name` is the host's own on every runner.
+            ...(event.source === 'host' ? { source: 'host' } : {}),
           },
           server: this.client.deploymentId,
         })
@@ -1401,7 +1409,12 @@ export class LocalRelayTransport implements AgentTransport {
         if (!alreadyReflected(state, event)) {
           state.session.status = event.outcome === 'failed' ? 'failed' : 'idle'
         }
-        if (event.usage) state.session.contextTokens = event.usage.inputTokens
+        {
+          // The context occupancy the bridge reports (README §4.2) — not this turn's input tokens.
+          const usage = usageOf(event.usage)
+          if (usage?.contextTokens !== undefined) state.session.contextTokens = usage.contextTokens
+          if (usage?.contextWindow !== undefined) state.session.contextWindow = usage.contextWindow
+        }
         // The turn boundary the timeline draws its divider on, and the one place a failed turn
         // says so in the conversation rather than only in the status chip.
         this.emit('session/event', conversationId, {
@@ -1596,6 +1609,7 @@ function readList<T>(result: unknown, key: string): T[] {
  */
 function runnerOf(row: RelayMaskedRunner): Runner {
   const models = Array.isArray(row.models) ? row.models : []
+  const account = accountOf(row)
   if (row.kind === 'http') {
     return {
       kind: 'http',
@@ -1605,6 +1619,7 @@ function runnerOf(row: RelayMaskedRunner): Runner {
       baseUrl: '',
       models,
       hasApiKey: row.hasApiKey === true,
+      ...account,
     }
   }
   return {
@@ -1623,7 +1638,24 @@ function runnerOf(row: RelayMaskedRunner): Runner {
     defaultEffort: row.defaultEffort || undefined,
     defaultMode: row.defaultMode || undefined,
     protocol: row.protocol ?? null,
+    ...account,
   }
+}
+
+const BILLINGS: readonly RunnerBilling[] = ['subscription', 'metered', 'local']
+const TOOL_SUPPORT: readonly RunnerToolSupport[] = ['always', 'per-model', 'opt-in', 'none']
+const ONESHOT_FORMS: readonly RunnerOneshotForm[] = ['restricted', 'unrestricted']
+
+/** P4's account fields of a projection row, each only when it holds a value the contract names. */
+function accountOf(row: RelayMaskedRunner): RunnerAccount {
+  const account: RunnerAccount = {}
+  if (BILLINGS.includes(row.billing!)) account.billing = row.billing
+  if (TOOL_SUPPORT.includes(row.tools!)) account.tools = row.tools
+  if (ONESHOT_FORMS.includes(row.oneshot!)) account.oneshot = row.oneshot
+  for (const key of ['managed', 'signedIn', 'limited', 'ask'] as const) {
+    if (typeof row[key] === 'boolean') account[key] = row[key]
+  }
+  return account
 }
 
 const USAGE_KEYS = [
@@ -1692,6 +1724,8 @@ function specOf(runner: Runner): RelayRunnerSpec {
   if (runner.kind === 'http') {
     if (runner.baseUrl) spec.baseUrl = runner.baseUrl
     if (runner.apiKey && !SECRET_PLACEHOLDER.test(runner.apiKey)) spec.apiKey = runner.apiKey
+    if (runner.toolsSwitch) spec.tools = runner.toolsSwitch
+    if (runner.maxOutputTokens !== undefined) spec.maxOutputTokens = runner.maxOutputTokens
     return spec
   }
   // A runner update replaces the stored runner, so the effort rides along whenever one is set.
@@ -1737,7 +1771,20 @@ function sessionSettingsOf(result: unknown): SessionSettings {
     defaultCwd: readString(result, 'defaultCwd'),
     defaultRunnerId: typeof runnerId === 'string' ? runnerId : undefined,
     mcpConfigured: mcp?.['configured'] === true,
+    ...rolesOf(session?.['roles']),
   }
+}
+
+/** `session.roles` (P4), each role only when it names a runner. Nothing at all from a P3 app. */
+function rolesOf(value: unknown): { roles?: RoleDefaults } {
+  if (!value || typeof value !== 'object') return {}
+  const roles: RoleDefaults = {}
+  for (const role of ['chat', 'work', 'screen'] as const) {
+    const choice = (value as Record<string, unknown>)[role] as Record<string, unknown> | null | undefined
+    if (typeof choice?.['runnerId'] !== 'string' || !choice['runnerId']) continue
+    roles[role] = { runnerId: choice['runnerId'], ...(typeof choice['model'] === 'string' && choice['model'] ? { model: choice['model'] } : {}) }
+  }
+  return { roles }
 }
 
 function readBoolean(result: unknown, key: string): boolean {

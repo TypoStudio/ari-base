@@ -8,6 +8,7 @@ import type {
   AgentToast,
   NotifyState,
   PermissionRequest,
+  RoleDefaults,
   Runner,
   SessionItem,
   SessionState,
@@ -15,9 +16,12 @@ import type {
 } from '@ari/agent-client'
 import { isMessageKey, type Translate } from '../i18n/I18n'
 import type {
+  AccountView,
+  AgentRole,
   ChatSessionView,
   PermissionChange,
   PermissionRequestView,
+  RoleDefault,
   RunnerOption,
   SessionSummary,
   TargetMetricsView,
@@ -153,6 +157,46 @@ export function toRunnerOptions(state: SessionState): RunnerOption[] {
     models: [...r.models],
     protocol: r.kind === 'cli' ? (r.protocol ?? state.sessionRunners.find((s) => s.runnerId === r.id)?.protocol ?? null) : null,
   }))
+}
+
+// ── accounts (P4 plan §11) ─────────────────────────────────────────────────────────────────
+
+/**
+ * A registered runner as the account row draws it. The masked projection carries no binary path
+ * or base URL, so `endpoint` comes only from a runner a host built itself.
+ */
+export function toAccountView(r: Runner): AccountView {
+  const endpoint = r.kind === 'cli' ? r.binary : r.baseUrl
+  return {
+    id: r.id,
+    provider: r.type,
+    kind: r.kind,
+    label: r.name,
+    models: [...r.models],
+    ...(endpoint ? { endpoint } : {}),
+    ...(r.hasApiKey !== undefined ? { hasCredential: r.hasApiKey } : {}),
+    ...(r.kind === 'cli' && r.envCount !== undefined ? { envCount: r.envCount } : {}),
+    ...(r.kind === 'cli' && r.protocol !== undefined ? { protocol: r.protocol } : {}),
+    ...(r.kind === 'cli' && r.defaultEffort ? { defaultEffort: r.defaultEffort } : {}),
+    ...(r.kind === 'cli' && r.defaultMode ? { defaultMode: r.defaultMode } : {}),
+    ...(r.billing ? { billing: r.billing } : {}),
+    ...(r.managed !== undefined ? { managed: r.managed } : {}),
+    ...(r.signedIn !== undefined ? { signedIn: r.signedIn } : {}),
+    ...(r.limited !== undefined ? { limited: r.limited } : {}),
+    ...(r.tools ? { tools: r.tools } : {}),
+    ...(r.oneshot ? { oneshot: r.oneshot } : {}),
+    ...(r.ask !== undefined ? { ask: r.ask } : {}),
+  }
+}
+
+/** `settings.roles` as the role pickers take them: a runner id is an account id. */
+export function toRoleDefaults(roles: RoleDefaults | undefined): Partial<Record<AgentRole, RoleDefault>> {
+  const out: Partial<Record<AgentRole, RoleDefault>> = {}
+  for (const role of ['chat', 'work', 'screen'] as const) {
+    const choice = roles?.[role]
+    if (choice) out[role] = { accountId: choice.runnerId, ...(choice.model ? { model: choice.model } : {}) }
+  }
+  return out
 }
 
 function runnerName(runners: readonly Runner[], id: string): string | undefined {

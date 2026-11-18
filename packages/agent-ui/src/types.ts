@@ -219,6 +219,8 @@ export interface ToastView {
 // ── settings (account model, design §6.5) ───────────────────────────────────────────────────
 
 export type BillingKind = 'subscription' | 'metered' | 'local'
+/** `always`; `per-model` (the app checks each model); `opt-in` (only once switched on); `none`. */
+export type AccountToolSupport = 'always' | 'per-model' | 'opt-in' | 'none'
 export type RunnerKind = 'cli' | 'http'
 
 export interface AccountView {
@@ -229,7 +231,8 @@ export interface AccountView {
   kind: RunnerKind
   /** 이름표 — what the user calls this account. */
   label: string
-  billing: BillingKind
+  /** Who pays, as the app derives it. Absent from an app before P4. */
+  billing?: BillingKind
   /** CLI command name, or the HTTP base URL. Never a credential. */
   endpoint?: string
   models: string[]
@@ -245,6 +248,12 @@ export interface AccountView {
   signedIn?: boolean
   /** The provider said a limit was reached, until a turn succeeds again (P4 plan §5.6). */
   limited?: boolean
+  /** Whether its conversations get the app's tools. */
+  tools?: AccountToolSupport
+  /** A CLI without a resident session: `unrestricted` runs without asking, so each conversation needs this computer's confirmation. */
+  oneshot?: 'restricted' | 'unrestricted'
+  /** Usable for `agent.ask`. */
+  ask?: boolean
   /** Usage over the range the host shows (`accounts_usage`, P4 plan §5.6). Absent = not counted. */
   usage?: AccountUsageView
   /** Prices the user entered, per model, for working out cost (P4 plan §5.1 `account.prices`). */

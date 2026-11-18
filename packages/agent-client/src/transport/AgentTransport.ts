@@ -9,10 +9,18 @@
 //      would put arbitrary local execution one network hop away from the page.
 //   2. Every argument and return value is a named type exported from here.
 
-import type { HistoryCursor, TurnUsage } from '../relay/protocol'
+import type {
+  HistoryCursor,
+  RelayRoleChoice as RoleChoice,
+  RelayRoleDefaults as RoleDefaults,
+  RunnerBilling,
+  RunnerOneshotForm,
+  RunnerToolSupport,
+  TurnUsage,
+} from '../relay/protocol'
 import type { TurnPage } from '../ask/transcript'
 
-export type { HistoryCursor, TurnPage, TurnUsage }
+export type { HistoryCursor, RoleChoice, RoleDefaults, RunnerBilling, RunnerOneshotForm, RunnerToolSupport, TurnPage, TurnUsage }
 
 // ── Group 1: capabilities ────────────────────────────────────────────────────
 
@@ -98,7 +106,7 @@ export interface NativeSessionSpec {
   resultJsonPath?: string
 }
 
-export interface CliRunner {
+export interface CliRunner extends RunnerAccount {
   kind: 'cli'
   id: string
   type: CliType
@@ -129,7 +137,28 @@ export interface CliRunner {
   protocol?: SessionProtocol | null
 }
 
-export interface HttpRunner {
+/**
+ * P4 — what the app says about a runner as an account (README §3.2 러너). Read-only: the app
+ * derives every field, and a P3 app sends none of them.
+ */
+export interface RunnerAccount {
+  /** Who pays for its turns. */
+  billing?: RunnerBilling
+  /** The app made and owns its configuration directory; only this computer's settings window changes it. */
+  managed?: boolean
+  /** Its sign-in was checked. Absent when it was not or cannot be. */
+  signedIn?: boolean
+  /** It reported a usage limit and no turn has succeeded since. */
+  limited?: boolean
+  /** Whether its conversations get the app's tools. */
+  tools?: RunnerToolSupport
+  /** How a CLI runner without a resident session is launched. */
+  oneshot?: RunnerOneshotForm
+  /** Usable for `agent.ask`. */
+  ask?: boolean
+}
+
+export interface HttpRunner extends RunnerAccount {
   kind: 'http'
   id: string
   type: HttpType
@@ -139,6 +168,13 @@ export interface HttpRunner {
   models: string[]
   /** A credential is configured on the target computer — never which one. See `CliRunner`. */
   hasApiKey?: boolean
+  /**
+   * P4, sent by `addRunner`/`updateRunner` only: tools for an OpenAI-compatible server the app
+   * cannot probe. Absent keeps what is stored; the answer says the result as `tools`.
+   */
+  toolsSwitch?: 'on' | 'off'
+  /** P4, sent only: the output ceiling of one model request. Absent keeps what is stored. */
+  maxOutputTokens?: number
 }
 
 export type Runner = CliRunner | HttpRunner
@@ -217,6 +253,11 @@ export interface SessionSettings {
    * has no such field.
    */
   readonly mcpConfigured?: boolean
+  /**
+   * P4 — which runner each role uses: `chat` is what a picker pre-selects, `work` answers an
+   * `agent.ask` that names none. Absent on a `setSessionSettings` keeps what is stored.
+   */
+  roles?: RoleDefaults
 }
 
 /** Runners that can hold a resident session, with the wire protocol each speaks. */

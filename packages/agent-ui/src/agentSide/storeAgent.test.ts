@@ -4,7 +4,7 @@ import { describe, expect, it, vi } from 'vitest'
 import { AskStore, SessionStore } from '@ari/agent-client'
 import { FakeAgentTransport } from '@ari/agent-client/testing'
 import { TestTarget } from '../adapter/testTarget'
-import { createStoreAgent, runnerStatuses, toolNamed } from './storeAgent'
+import { createStoreAgent, runnerStatuses } from './storeAgent'
 
 function agentOver(transport = new FakeAgentTransport()) {
   transport.runners = [
@@ -91,22 +91,25 @@ describe('createStoreAgent', () => {
     expect(resume).toHaveBeenCalledWith(id, 'plan')
   })
 
-  it('calls onToolDone for the named tool when it finishes live, including an MCP-prefixed name', async () => {
+  it('calls onToolDone for the host’s tool by its own name — not a runner’s tool, not a prefixed name', async () => {
     const { agent, transport, sessions } = agentOver()
     await sessions.init()
     const done: unknown[] = []
     const off = agent.onToolDone('add_note', (e) => done.push(e))
     const emit = (event: Record<string, unknown>) => transport.emit('session/event', 'c', { sessionId: 'c', event })
+    const call = (id: string, toolName: string, source?: 'host') => {
+      emit({ type: 'relay', channel: 'tool-call', toolUseId: id, toolName, input: {}, ...(source ? { source } : {}) })
+      emit({ type: 'relay', channel: 'tool-result', toolUseId: id, ok: true, text: '{"id":3}' })
+    }
 
-    emit({ type: 'relay', channel: 'tool-call', toolUseId: 't1', toolName: 'mcp__ari__add_note', input: {} })
-    emit({ type: 'relay', channel: 'tool-result', toolUseId: 't1', ok: true, text: '{"id":3}' })
-    emit({ type: 'relay', channel: 'tool-call', toolUseId: 't2', toolName: 'list_notes', input: {} })
-    emit({ type: 'relay', channel: 'tool-result', toolUseId: 't2', ok: true, text: '[]' })
+    call('t1', 'add_note', 'host')
+    call('t2', 'add_note') // a runner's own tool that happens to share the name
+    call('t3', 'mcp__ari__add_note') // the suffix rule is gone: names are the host's own
+    call('t4', 'list_notes', 'host')
     off()
-    emit({ type: 'relay', channel: 'tool-call', toolUseId: 't3', toolName: 'add_note', input: {} })
-    emit({ type: 'relay', channel: 'tool-result', toolUseId: 't3', ok: true, text: '{}' })
+    call('t5', 'add_note', 'host')
 
-    expect(done).toEqual([{ sessionId: 'c', name: 'mcp__ari__add_note', ok: true, result: 'id: 3' }])
+    expect(done).toEqual([{ sessionId: 'c', name: 'add_note', source: 'host', ok: true, result: 'id: 3' }])
   })
 
   it('probes runners: ready with the version, missing, then an error', async () => {
@@ -210,13 +213,6 @@ describe('found in review', () => {
 })
 
 describe('helpers', () => {
-  it('matches a tool by its own name or the MCP form only', () => {
-    expect(toolNamed('add_note', 'add_note')).toBe(true)
-    expect(toolNamed('mcp__ari-base__add_note', 'add_note')).toBe(true)
-    expect(toolNamed('readd_note', 'add_note')).toBe(false)
-    expect(toolNamed('x__add_note', 'add_note')).toBe(false)
-  })
-
   it('says every runner is probing while a probe runs', () => {
     expect(runnerStatuses([], [], { state: 'probing' })).toEqual([])
   })

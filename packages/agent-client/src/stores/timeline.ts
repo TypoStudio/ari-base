@@ -25,6 +25,8 @@ export interface SessionItem {
   text: string
   /** tool only */
   toolName?: string
+  /** tool only — `host` when the app's tool host answered the call (P4); absent for a runner's own tool. */
+  source?: 'host'
   /** Correlates a tool call with its result. */
   toolUseId?: string
   /** tool only — full input as readable lines, shown when the row is expanded. */
@@ -174,6 +176,7 @@ export function normalizeEvent(ev: Record<string, unknown>): SessionItem[] {
           kind: 'tool',
           toolName: typeof ev.toolName === 'string' ? ev.toolName : 'tool',
           toolUseId: typeof ev.toolUseId === 'string' ? ev.toolUseId : undefined,
+          ...(ev.source === 'host' ? { source: 'host' as const } : {}),
           text: toolHint(ev.input),
           // The app trims before sending; `…` is what a trim looks like everywhere else here.
           input: ev.truncated === true && detail ? `${detail}…` : detail,

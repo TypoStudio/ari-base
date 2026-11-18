@@ -282,6 +282,7 @@ function AccountRow({ a, editable: can, onTestAccount, onEditModels, onEditEnv, 
     a.models.length ? t('settings.modelsCount', { n: a.models.length }) : t('settings.noModels'),
     a.kind === 'cli' && a.envCount ? t('settings.envCount', { n: a.envCount }) : null,
     a.hasCredential ? t('settings.credentialSet') : null,
+    a.tools ? t(`settings.tools.${a.tools}` as MessageKey) : null,
     priced ? t('settings.pricesCount', { n: priced }) : null,
   ].filter(Boolean)
   const usage = a.usage
@@ -304,10 +305,11 @@ function AccountRow({ a, editable: can, onTestAccount, onEditModels, onEditEnv, 
         <HStack gap={2} vAlign="center" wrap="wrap">
           <Text weight="semibold">{a.label}</Text>
           <Badge variant="neutral" label={a.provider} />
-          <Badge variant={BILLING_VARIANT[a.billing]} label={t(`billing.${a.billing}` as MessageKey)} />
+          {a.billing ? <Badge variant={BILLING_VARIANT[a.billing]} label={t(`billing.${a.billing}` as MessageKey)} /> : null}
           {a.managed ? <Badge variant="neutral" label={t('settings.managed')} /> : null}
           {a.signedIn !== undefined ? <Badge variant={a.signedIn ? 'green' : 'orange'} label={t(a.signedIn ? 'settings.signedIn' : 'settings.signedOut')} /> : null}
           {a.limited ? <Badge variant="red" label={t('settings.limited')} /> : null}
+          {a.oneshot === 'unrestricted' ? <Badge variant="orange" label={t('settings.unrestricted')} /> : null}
         </HStack>
       }
       description={

@@ -139,12 +139,12 @@ export function createFakeAgent(opts: FakeAgentOptions = {}): AgentSide {
     update(id, (v) => ({ permissions: v.permissions.filter((p) => p.id !== request.id) }))
     const started = Date.now()
     let event: ToolDone
-    if (choice !== 'allow_once') event = { sessionId: id, name: 'add_note', ok: false, result: 'The user rejected this call.' }
+    if (choice !== 'allow_once') event = { sessionId: id, name: 'add_note', source: 'host', ok: false, result: 'The user rejected this call.' }
     else {
       try {
-        event = { sessionId: id, name: 'add_note', ok: true, result: JSON.stringify(await tools.add_note!(args)) }
+        event = { sessionId: id, name: 'add_note', source: 'host', ok: true, result: JSON.stringify(await tools.add_note!(args)) }
       } catch (e) {
-        event = { sessionId: id, name: 'add_note', ok: false, result: String(e) }
+        event = { sessionId: id, name: 'add_note', source: 'host', ok: false, result: String(e) }
       }
     }
     replace(id, key, { kind: 'tool', key, name: 'add_note', input: args, result: event.result, resultOk: event.ok, durationMs: Date.now() - started })
