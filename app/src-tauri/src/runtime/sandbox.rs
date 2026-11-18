@@ -85,8 +85,9 @@ fn is_within(candidate: &Path, root: &Path) -> bool {
 /// drop a file in it, or point a terminal at it. Its own empty folder rather than the home directory
 /// itself — an agent started in `~` can read whatever its own tools reach. App-wide.
 pub fn scratch_workspace_dir() -> Option<PathBuf> {
+    // Canonical home, so the folder's own path is canonical unless it was replaced by a link (F5).
     #[allow(deprecated)]
-    let base = std::env::home_dir()?;
+    let base = std::env::home_dir()?.canonicalize().ok()?;
     let dir = base.join(env!("BRAND_SCRATCH_DIR"));
     if !dir.exists() && std::fs::create_dir_all(&dir).is_err() {
         return None;
@@ -115,8 +116,15 @@ pub async fn allowed_roots(ctx: &dyn RuntimeContext, origin: &str) -> Vec<PathBu
         .filter_map(|w| w.root().map(Path::to_path_buf))
         .filter(|stored| resolve(stored).ok().as_deref() == Some(stored.as_path()))
         .collect();
+    // The default folders by the same rule (P3 verification F5): the configured default was stored
+    // canonical (`picked::accept_root`) and the scratch folder is built from the canonical home, so
+    // either one swapped for a symlink grants nothing.
     if default_folder_allowed(ctx, origin) {
-        roots.extend(default_roots(ctx, origin).iter().filter_map(|c| resolve(c).ok()));
+        roots.extend(
+            default_roots(ctx, origin)
+                .into_iter()
+                .filter(|stored| resolve(stored).ok().as_deref() == Some(stored.as_path())),
+        );
     }
     roots.retain(|root| usable_root(ctx, root));
     roots
@@ -295,7 +303,8 @@ mod tests {
     #[tokio::test]
     async fn the_default_folder_is_for_bundled_and_standalone_origins_only() {
         let dir = tempfile::tempdir().expect("temp dir");
-        let work = dir.path().join("work-trees");
+        // Canonical, as `picked::accept_root` stores it (P3 verification F5).
+        let work = dir.path().canonicalize().expect("canonical").join("work-trees");
         std::fs::create_dir_all(work.join("scratch")).expect("work dir");
 
         let ctx = InMemoryRuntimeContext::new();

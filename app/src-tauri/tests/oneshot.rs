@@ -815,7 +815,7 @@ mod unrestricted {
         std::fs::write(&script, format!("#!/bin/sh\nprintf '%s\\n' \"$*\" >> '{}'\necho answered\n", argv.display())).expect("script");
         std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).expect("chmod");
         let mut settings = sessions::load_settings(ctx.as_ref()).await.expect("settings");
-        settings.default_cwd = Some(work.path().display().to_string());
+        settings.default_cwd = Some(work.path().canonicalize().expect("canonical").display().to_string());
         sessions::save_settings(ctx.as_ref(), settings).await.expect("save settings");
         runners::save(
             ctx.as_ref(),

@@ -1140,7 +1140,7 @@ mod tests {
         std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).expect("chmod");
         let ctx: super::super::SharedRuntime = Arc::new(mem);
         let mut settings = super::super::sessions::load_settings(ctx.as_ref()).await.unwrap();
-        settings.default_cwd = Some(work.path().display().to_string());
+        settings.default_cwd = Some(work.path().canonicalize().unwrap().display().to_string());
         super::super::sessions::save_settings(ctx.as_ref(), settings).await.unwrap();
         super::super::runners::save(
             ctx.as_ref(),
@@ -1369,7 +1369,7 @@ mod tests {
             .unwrap();
         // A folder of its own: the context's data directory is never a working folder (S-14).
         let work = tempfile::tempdir().unwrap();
-        settings.default_cwd = Some(work.path().display().to_string());
+        settings.default_cwd = Some(work.path().canonicalize().unwrap().display().to_string());
         super::super::sessions::save_settings(ctx.as_ref(), settings)
             .await
             .unwrap();
@@ -1487,7 +1487,7 @@ mod tests {
             .unwrap();
         // A folder of its own: the context's data directory is never a working folder (S-14).
         let work = tempfile::tempdir().unwrap();
-        settings.default_cwd = Some(work.path().display().to_string());
+        settings.default_cwd = Some(work.path().canonicalize().unwrap().display().to_string());
         super::super::sessions::save_settings(ctx.as_ref(), settings)
             .await
             .unwrap();
@@ -1570,7 +1570,7 @@ mod tests {
             .unwrap();
         // A folder of its own: the context's data directory is never a working folder (S-14).
         let work = tempfile::tempdir().unwrap();
-        settings.default_cwd = Some(work.path().display().to_string());
+        settings.default_cwd = Some(work.path().canonicalize().unwrap().display().to_string());
         super::super::sessions::save_settings(ctx.as_ref(), settings)
             .await
             .unwrap();

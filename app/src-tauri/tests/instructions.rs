@@ -36,7 +36,7 @@ async fn rig() -> Rig {
     origins::ensure_origin(ctx.as_ref(), ORIGIN, TrustKind::Standalone, "test").expect("origin");
     let dir = tempfile::tempdir().expect("dir");
     let mut settings = sessions::load_settings(ctx.as_ref()).await.expect("settings");
-    settings.default_cwd = Some(dir.path().display().to_string());
+    settings.default_cwd = Some(dir.path().canonicalize().expect("canonical").display().to_string());
     sessions::save_settings(ctx.as_ref(), settings).await.expect("save");
     turns::create(
         ctx.as_ref(),

@@ -80,3 +80,31 @@ fn a_case_variant_of_library_is_refused() {
         }
     }
 }
+
+// ---------------------------------------------------------------------------
+// F5 — S-29 for the default folder
+// ---------------------------------------------------------------------------
+
+/// A registered root grants nothing once it no longer resolves to itself (S-29). The configured
+/// default folder follows the same rule: swapped for a symlink, the next default-folder spawn of
+/// the app's own screen is refused rather than run in the link's target.
+#[tokio::test]
+async fn a_default_folder_swapped_for_a_symlink_is_refused_at_spawn() {
+    use simple_issue_tracker_relay_lib::runtime::origins::{self, TrustKind, BUNDLED_ORIGIN};
+    let ctx = InMemoryRuntimeContext::new();
+    origins::ensure_origin(&ctx, BUNDLED_ORIGIN, TrustKind::Bundled, "Ari").unwrap();
+    let tmp = tempfile::tempdir().unwrap();
+    let base = tmp.path().canonicalize().unwrap();
+    let chosen = base.join("default-folder");
+    let elsewhere = base.join("some-other-private-project");
+    std::fs::create_dir_all(&chosen).unwrap();
+    std::fs::create_dir_all(&elsewhere).unwrap();
+    ctx.write_default_cwd(&chosen.display().to_string());
+    let before = sandbox::cwd_for(&ctx, BUNDLED_ORIGIN, None).await.unwrap();
+    assert_eq!(before, chosen);
+
+    std::fs::remove_dir(&chosen).unwrap();
+    std::os::unix::fs::symlink(&elsewhere, &chosen).unwrap();
+    let after = sandbox::cwd_for(&ctx, BUNDLED_ORIGIN, None).await;
+    assert!(after.is_err(), "default folder swapped for a symlink still spawns in {after:?}");
+}
