@@ -18,6 +18,7 @@ pub mod tauri_ctx;
 
 // ---- RLY-1-4: 세션·러너 ----
 pub mod acp;
+pub mod accounts_pre;
 pub mod codex;
 pub mod config;
 pub mod origins;
