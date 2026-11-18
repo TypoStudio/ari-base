@@ -760,7 +760,7 @@ mod tests {
 
     #[test]
     fn the_archive_is_named_by_a_plain_file_name_only() {
-        assert!(is_plain_file_name("issue-tracker-standalone-0.1.0-darwin-arm64.tar.xz"));
+        assert!(is_plain_file_name("probe-standalone-0.1.0-darwin-arm64.tar.xz"));
         for bad in ["", "../evil", "a/b", "a\\b", ".hidden", "https://evil.example/x", "a?b"] {
             assert!(!is_plain_file_name(bad), "{bad}");
         }

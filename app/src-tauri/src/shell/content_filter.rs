@@ -51,7 +51,8 @@ use tokio::sync::watch;
 #[cfg(any(target_os = "macos", test))]
 const RULES: &str = r#"[{"trigger":{"url-filter":"^https?://([^/]*[.@])?xn--","resource-type":["document"]},"action":{"type":"block"}}]"#;
 #[cfg(target_os = "macos")]
-const RULE_LIST_IDENTIFIER: &str = "issue-tracker-desktop-block-xn-hosts-v1";
+// The product's own name for the list in WebKit's store, from `brand.json` (design §8).
+const RULE_LIST_IDENTIFIER: &str = concat!(env!("BRAND_SLUG"), "-desktop-block-xn-hosts-v1");
 /// A completion handler that never fires must not leave the app waiting for ever.
 #[cfg(target_os = "macos")]
 const COMPILE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(20);

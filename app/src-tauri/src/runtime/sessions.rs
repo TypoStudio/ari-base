@@ -920,7 +920,7 @@ pub struct StartInput {
     /// Cut the runner off from the MCP servers registered in its own config.
     ///
     /// The agent-conversation loop reaches this product through the server the session belongs
-    /// to. A runner that also has an issue-tracker MCP of its own will reach for that instead —
+    /// to. A runner that also has a tracker MCP of its own will reach for that instead —
     /// and that one points wherever its config says, which is how a session attached to localhost
     /// answered out of production. Read-only that is confusing; a write would land in the wrong
     /// place entirely.

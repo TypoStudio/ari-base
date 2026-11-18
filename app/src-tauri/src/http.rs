@@ -10,12 +10,12 @@
 // The app cannot know which deployment sits behind such a rule, so every client identifies itself.
 // The guard test below keeps a new call site from going back to a bare `reqwest::Client`.
 
-/// `ari-base-desktop/<version>`.
+/// `<slug>-desktop/<version>`, the slug from `brand.json`.
 ///
-/// The crate name and version, which is what a server operator has to work with in an access log
+/// The product and version, which is what a server operator has to work with in an access log
 /// when one build behaves differently from another.
 pub fn user_agent() -> String {
-    format!("{}/{}", env!("CARGO_PKG_NAME"), env!("CARGO_PKG_VERSION"))
+    concat!(env!("BRAND_SLUG"), "-desktop/", env!("CARGO_PKG_VERSION")).to_string()
 }
 
 /// A client builder that already carries the agent. Callers add their own timeout.
@@ -83,7 +83,7 @@ mod tests {
         let head = capture(client()).await;
 
         assert!(
-            head.contains("user-agent: ari-base-desktop/"),
+            head.contains(concat!("user-agent: ", env!("BRAND_SLUG"), "-desktop/")),
             "no user-agent in the request head: {head}"
         );
     }

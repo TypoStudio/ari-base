@@ -1,8 +1,7 @@
 //! The OS credential store, and the only place a secret of this app is allowed to rest.
 //!
-//! The keychain service name is `issue-tracker-desktop` (IST-86 §2). It is deliberately neither the
-//! old desktop shell's `Simple Issue Tracker Desktop` — this app shares that app's bundle identifier
-//! but must not read its credentials — nor the relay app's `simple-issue-tracker-relay` (`relay/`).
+//! The keychain service name is `brand.json` `keychainService` ([`KEYCHAIN_SERVICE`]), the product's
+//! own: a fork that kept another product's would read that product's credentials.
 //!
 //! Decision D8 splits the account name, because one app talks to several deployment servers at
 //! once. `app/<name>` is the machine's own business (the storage key, the device identity key, the

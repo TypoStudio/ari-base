@@ -6,7 +6,7 @@
 // asdf is missing. That is invisible for the agent binary itself, which is launched by an
 // absolute path, but it breaks every stdio MCP server the agent then tries to start:
 //
-//   issue-tracker: node …/mcp-issue-tracker.js
+//   tracker: node …/mcp-tracker.js
 //     ✘ ENOENT: Executable not found in $PATH: "node"
 //
 // So the agent runs in the right directory and reads the right config, yet comes up with no

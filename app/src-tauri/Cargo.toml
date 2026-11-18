@@ -1,7 +1,7 @@
 [package]
 name = "ari-base-desktop"
 version = "0.3.3"
-description = "Simple Issue Tracker — server windows and a tray-resident agent execution host"
+description = "Desktop app template: app windows and a tray-resident host for local AI agents"
 authors = ["TypoStudio"]
 license = "MIT"
 edition = "2021"

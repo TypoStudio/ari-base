@@ -2201,10 +2201,10 @@ pub fn install_tab_actions(window: &tauri::WebviewWindow) {
                 objc2::sel!(newWindowForTab:),
                 new_window_for_tab as extern "C-unwind" fn(*mut AnyObject, Sel, *mut AnyObject),
             ),
-            (objc2::sel!(sitkDuplicateTab:), duplicate_tab),
-            (objc2::sel!(sitkDuplicateTabInWindow:), duplicate_tab_in_window),
-            (objc2::sel!(sitkGoBack:), go_back),
-            (objc2::sel!(sitkReload:), reload),
+            (objc2::sel!(shellDuplicateTab:), duplicate_tab),
+            (objc2::sel!(shellDuplicateTabInWindow:), duplicate_tab_in_window),
+            (objc2::sel!(shellGoBack:), go_back),
+            (objc2::sel!(shellReload:), reload),
         ] {
             let imp: Imp = std::mem::transmute(function);
             objc2::ffi::class_addMethod(class.cast_mut(), selector, imp, c"v@:@".as_ptr());
@@ -2643,12 +2643,12 @@ fn duplicate_commands(labels: &TabMenuLabels) -> [(&'static str, objc2::runtime:
     [
         (
             labels.duplicate,
-            objc2::sel!(sitkDuplicateTab:),
+            objc2::sel!(shellDuplicateTab:),
             "plus.square.on.square",
         ),
         (
             labels.duplicate_in_window,
-            objc2::sel!(sitkDuplicateTabInWindow:),
+            objc2::sel!(shellDuplicateTabInWindow:),
             "macwindow.badge.plus",
         ),
     ]
@@ -2772,8 +2772,8 @@ pub fn install_titlebar_buttons(window: &tauri::WebviewWindow) {
         // The tab bar's "+" only exists once a window has tabs, so on a window with one tab there
         // is no way to open another without the menu. This one is always here.
         let buttons = [
-            ("chevron.backward", objc2::sel!(sitkGoBack:), &back_label),
-            ("arrow.clockwise", objc2::sel!(sitkReload:), &reload_label),
+            ("chevron.backward", objc2::sel!(shellGoBack:), &back_label),
+            ("arrow.clockwise", objc2::sel!(shellReload:), &reload_label),
             ("plus", objc2::sel!(newWindowForTab:), &new_tab_label),
         ];
         let width = TITLEBAR_BUTTON_SIZE * buttons.len() as f64;

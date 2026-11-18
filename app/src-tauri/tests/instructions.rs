@@ -170,9 +170,9 @@ fn instructions_reach_codex_as_a_parameter() {
     assert_eq!(resume["params"]["developerInstructions"], SECRET);
     assert!(codex::thread_start("/w", "m", "", None)["params"].get("developerInstructions").is_none());
     let hello = codex::initialize();
-    let name = hello["params"]["clientInfo"]["name"].as_str().expect("name");
-    assert!(!name.contains("issue-tracker"), "{name}");
-    assert!(!hello["params"]["clientInfo"]["title"].as_str().unwrap().contains("Issue Tracker"));
+    let brand: serde_json::Value = serde_json::from_str(include_str!("../../../brand.json")).expect("brand.json");
+    assert_eq!(hello["params"]["clientInfo"]["name"], format!("{}-desktop", brand["slug"].as_str().unwrap()));
+    assert_eq!(hello["params"]["clientInfo"]["title"], brand["productName"]);
 }
 
 /// ACP has no parameter for them: the app's frame goes ahead of a new session's first prompt, and

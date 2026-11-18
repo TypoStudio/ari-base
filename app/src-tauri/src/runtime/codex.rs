@@ -212,7 +212,7 @@ const ELICIT_PREFIX: &str = "elicit:";
 
 /// Reshapes an MCP elicitation into the permission payload the approval methods produce.
 ///
-/// Codex puts the whole question in `message` ("Allow the issue-tracker MCP server to run tool
+/// Codex puts the whole question in `message` ("Allow the tracker MCP server to run tool
 /// \"search_issues\"?"), which reads better than anything reassembled from `_meta`, so that is
 /// the title whenever it is there.
 fn elicitation_params(params: &Value) -> Value {
@@ -592,8 +592,8 @@ mod tests {
             "id": 0,
             "method": "mcpServer/elicitation/request",
             "params": {
-                "serverName": "issue-tracker",
-                "message": "Allow the issue-tracker MCP server to run tool \"search_issues\"?"
+                "serverName": "tracker",
+                "message": "Allow the tracker MCP server to run tool \"search_issues\"?"
             }
         });
         match classify(&v) {

@@ -1328,13 +1328,13 @@ mod tests {
                 "type": "codex",
                 "method": "item/started",
                 "params": { "item": { "id": "item_3", "type": "mcpToolCall",
-                    "server": "issue-tracker", "tool": "get_issue",
+                    "server": "tracker", "tool": "get_issue",
                     "arguments": { "code": "FON-2" } }}
             }),
             "turn_1",
         );
         let InnerEvent::ConversationToolCall(call) = &mcp[0] else { panic!("a tool call") };
-        assert_eq!(call.name, "issue-tracker/get_issue");
+        assert_eq!(call.name, "tracker/get_issue");
         assert_eq!(call.input["code"], "FON-2");
 
         // Negative controls: text items are not tool rows, an unpaired item is not a row at all,

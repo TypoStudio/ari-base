@@ -4,11 +4,9 @@
 //! Three rules shape this module, all from decision D4 and design §7.2:
 //!
 //! 1. **Its own directory.** Everything lives in [`DATA_SUBDIR`] under `app.path().app_data_dir()`.
-//!    The bundle identifier (`kr.typostudio.issue-tracker`) is the old desktop shell's (IST-86 D2),
-//!    so the bundle folder already holds that app's files — some with the same names this app uses
-//!    (`runners.json`, `settings.json`). The subfolder keeps the two from reading or overwriting
-//!    each other; the desktop's window files (`servers.json`, `session.json`, `zoom.json`) stay
-//!    where they are for the window features to pick up.
+//!    The bundle folder also holds the window files (`servers.json`, `session.json`, `zoom.json`),
+//!    some beside names this module uses too (`settings.json`); the subfolder keeps the store apart
+//!    from them.
 //! 2. **Encrypted at rest, keyed from the OS.** Work data lives in `*_blob` columns sealed with a
 //!    32-byte key held in the OS credential store.
 //! 3. **No plaintext fallback.** If the credential store cannot hand over or create that key, the
