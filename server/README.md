@@ -69,7 +69,7 @@ Node 프로세스 하나, 저장은 내장 `node:sqlite`, 실행 의존성은 �
   `aud` 도 필수다 — REST 는 `web`, `/api/mcp` 는 `mcp`. 단독버전에서는 앱이 시작할 때마다 새 비밀(`STANDALONE_JWT_SECRET`)을 만들어 넘기고,
   수명이 15분인 토큰을 서명한다. 화면은 401 을 받으면 앱에 새 토큰을 받아(`standalone_renew_login`) 한 번 다시 보낸다.
 - 읽기(GET·HEAD)가 아닌 `/api/*` 요청은 `Content-Type: application/json` 이어야 한다(415). 본문은 1MB 까지(413).
-- 모든 응답에 CSP(`default-src 'self'; img-src 'self' blob: data:; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'`)와 `X-Content-Type-Options: nosniff` 를 붙인다.
+- 모든 응답에 CSP(`default-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' blob: data:; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'`)와 `X-Content-Type-Options: nosniff` 를 붙인다.
 - 정적 경로는 디코드한 뒤 조각마다 판단한다 — `.` 으로 시작하는 조각, 역슬래시, NUL, `:` 은 404. 심볼릭 링크를 따라간 실제 경로도 웹 폴더 안이어야 한다.
 
 ### `/api/mcp`

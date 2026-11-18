@@ -133,7 +133,7 @@
 - **CSRF**: 인증은 `Authorization: Bearer` 헤더로만 하고 쿠키를 쓰지 않는다. 상태를 바꾸는 라우트와 `/api/mcp` 는 `Content-Type: application/json` 을 요구한다.
 - **토큰**: `alg` 를 HS256 으로 고정하고 `exp` 를 검사한다. 화면용(`web`)과 프록시용(`mcp`) `aud` 를 나눈다. 수명은 분 단위. 비밀은 읽은 직후 `process.env` 에서 지운다.
 - **`/api/mcp`**: 자격 증명은 `mcp_proxy` 나 코어 도구 루프만 넣는다. 인자는 서버에서 `inputSchema` 로 검증한다. `write:true` 는 클라이언트가 보낸 플래그가 아니라 앱의 권한 상자가 강제한다. 크기·빈도 한도와 호출 로그를 둔다. 임의 URL 을 가져오거나 데이터 폴더 밖 경로를 만지는 도구를 두지 않는다.
-- **정적 파일**: `web/dist` 에 CSP(`default-src 'self'; img-src 'self' blob: data:; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'`)와 `X-Content-Type-Options: nosniff` 를 붙인다. 업로드는 서버가 정한 content-type 과 `attachment` 로만 내려준다.
+- **정적 파일**: `web/dist` 에 CSP(`default-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' blob: data:; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'`)와 `X-Content-Type-Options: nosniff` 를 붙인다. 인라인 스타일만 허용한다 — Astryx 가 실행 중에 `<style>` 요소(테마 층·겹침 화면 동작·스크롤 고정·코드 색)를 넣기 때문이고, 앱 자체 화면의 CSP 도 같다. 스타일은 코드를 실행하지 못하고 그것이 부르는 자원은 나머지 지시어(`img-src`·`connect-src`·`default-src`)에 그대로 묶인다. 스크립트는 `'self'` 만이다 — 인라인 스크립트를 열면 끼어든 마크업 한 조각이 그대로 코드가 된다. 업로드는 서버가 정한 content-type 과 `attachment` 로만 내려준다.
 - **경로**: 허용·거부 판단 전에 정규화하고 가둔다.
 - **빌드**: 서명 도구는 경로로 직접 부른다(`npx` 금지). Node 바이너리 체크섬 고정과 `--ignore-scripts` 를 유지한다.
 

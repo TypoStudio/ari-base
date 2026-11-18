@@ -15,7 +15,10 @@ export class HttpError extends Error {
 }
 
 const MAX_BODY_BYTES = 1024 * 1024;
-const CSP = "default-src 'self'; img-src 'self' blob: data:; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'";
+// Inline styles but not inline scripts: Astryx adds <style> elements at run time (theme layers,
+// overlay motion, scroll anchoring, code colours), and a style cannot run code or reach anywhere
+// the rest of the policy does not allow. Scripts stay 'self' (security review §4.5).
+const CSP = "default-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' blob: data:; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'";
 const TYPES = {
   ".html": "text/html; charset=utf-8", ".js": "text/javascript; charset=utf-8", ".mjs": "text/javascript; charset=utf-8",
   ".css": "text/css; charset=utf-8", ".json": "application/json", ".map": "application/json", ".svg": "image/svg+xml",
