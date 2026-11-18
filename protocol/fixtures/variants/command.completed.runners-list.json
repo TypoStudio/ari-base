@@ -1,0 +1,116 @@
+{
+  "outer": {
+    "protocolVersion": 2,
+    "deploymentId": "https://issue.example-a.test",
+    "keyGeneration": 0,
+    "senderId": "dev_5BsJZSPshSbKBs11uZRzuQ",
+    "targetId": "brw_19CAqY3_VUp3r-nz-R9mxA",
+    "conversationId": "-",
+    "seq": 0,
+    "expiresAtMs": 1789000200000,
+    "direction": "device-to-browser",
+    "ciphertext": "Am-1x7ghRSvlj4Bpoy7-berqiIiOrr5HZFEj6ziVxt7xjG6-dj8S28Ucu9W1uU7br9uI_xW9u40pkbOlNmDbiYDazU27_JzOQ8HftUZRgfvDot78riQ2thEuEOoY7DkJW-ceJ8VULizVMtv-XyT-Gh8d6_T-z6OQlavTPfKeTgB1XpwSMGOd_05Cs8tPw2iPKZm0GxLnAyP8LZv9vRlHmrI0YJHCJHFEwepnsBtXRyevqtMLi-HfVsYdmIllfLSDbw7hZGIkQp9P_cWvSIMSHo2nvSO9908r3-HpeUK8mbLO6dkNSBwyouC4OWZMX8LRCIyRVdOG_8ESLNMZWGyOJh4r12GL_5qiU4eYzGPma4AQIrbqRxBuOUXD0hyO-H8EXq0lM3ch4nhbahFLyarlrHXXWBTMKxbuolcDO9ftCA7fGlI7qNEt1LWccckarNkRAee0ovBkPRl--EoJmIAQYlQf03cQCSybhUNd5RrcL6NDeNnNnVvxs4kgPhEOsJF9kuGQfR91tkyP50Wf1QF8Mal7Q9PcbVNxyAsNYgCvNlDx32qtsdpLlA0C2LUsVMgy5iYsaFY7skWvbZxhxQsnfbdfkSqcWV98i2EBrpwJ5U9OVgR3eJ4H8SnjGdbZYo-3OXO0iSGhV7hwNF09gpvR78ER1ounE1p6cDPyA53ThJHorbfkxW6sxRmPHqLIRxAmzrOD4pUyz7dD9BMCVq0idNXcDDH_dq8PwNt4d0kDZ1Cb67s9WqP5CDFt-rVGqThp2n3FrstaAMok0i_TaFIHs4F227ohYB2hvFjSrA5oeLNTGg3uF_Wkqntgjfr9pxaeQ0M8YXWhNt-huJxssbskVbb005BgxgQ3X8bCWT8g9NU4-tERfx-l8u-MnfdxjmESf-hlgBfAw5zXWpOiOxxWHr6Wpa28-QS0aYQzaFf-qrit-u0Y6J5q_FKRIgRnJ4uXT0UY75_cb0oKtEgux41IFOw2MUkT0nUaQ7CPKzefA2plMsBaPlVy6r4xP6e7k1dmNXGu6VsLFkk0MXjmG1wzYgsWmEgx1a3KocAAC7es4RTKxO_mJmdQkPt7mTcnh6ILxBacGai95IXucgGyYPu3wPidYOoHlbRPjFJM4g1Rpxs-5jo9OLbct4c2-OEk2onqPy5mjDNj8uflrjxAUZooor_8UoCElnE0NAa_o3MqequRBw_moffTGLd-aHdaTramUCdh61SuUv46RQdMwSCUTIjkk9vFK0FrCKRowJuUSM1N72BIvTHiTWA9qYvV61pdOaxeQGs8QQ4sULJuTAOjQ1c6zRWM3ppZwdHugxRY3ZuMB-aFv_GOMOOIapvFCLZwDvx9nVaYWWobkbv2Mni3Fzcaa6WYhdlXP1MN1AKeEmS8HeS7XCBkS5fn5pYQ0yfEzZHbPtVyk-_mEauZDbjqfS84Tzzkn1YzrLbyBT9ecF5a7TbDbQet2-p9mETd4AVHe1kWnVT2YOiYQoDP5wU7E22uvrDM8YSxw2-82hFcTUAf9xFWsGOcTjOsxKcF3S0gDoUH-KTMdO75DEfLsiS1VdlltdWWTSXuJQIPYdBy2-aI7SIe092xNgHVxbnruWI7CRI2c-VMyxNl-xYYwXpM-H-7gTML4GON9OshvdwMKL9ZiKP5vPTg3AGkABrzyLfwoUU6Xs1tjHzAzNuUwL9sE3kIR1mSyqOaBjxjwIC71xWmICLnUdGlon178FabpFj6oWj1ykp3di04lELNUwIayAUrOftOeQPedcTHQYf9ALuRf6_kF9yfna2Y-kQc64Np57WI0v38pWsZdFEAt982XM0M5MGQm7SeN4Uu5LFz9PFXoKXAoFaYhKb5BbqaHlW2yu6l4vh3pMlRJGImCriU3lMiEqalYwqcTozUf603BvAnQIZIzwgcARVp5cQ4efTnEFtNFC1VLAhrrFdpOf1S9ea-l0j2qL695OuBVr982ikP-bs_HLqu2lUO4zZXXYH1My72B4AVZ5HJAS6-412le-qyuswwOMVDVvlamxTeOqniAyieKIWlhWCw7V0WN5iqvgTc0o2FK8i97d5i0x8E3qWW3O2K1--GgtkgbH2-F6AZiVYsFsqLslBFHUzQdpyMFnpq-pXZn5glJLaGAvECw7gZWJn7429-ZE5DMz5zc9WhhhnvX8hFOA"
+  },
+  "inner": {
+    "type": "command.completed",
+    "conversationId": "-",
+    "generation": 0,
+    "seq": 0,
+    "emittedAtMs": 1789000140000,
+    "commandId": "cmd_Rl4sT7uV0wX3yZ6aB9cD2e",
+    "clientRequestId": "req_Rl4sT7uV0wX3yZ6aB9cD2e",
+    "outcome": "ok",
+    "revision": 0,
+    "result": {
+      "runners": [
+        {
+          "ask": true,
+          "billing": "metered",
+          "defaultEffort": "high",
+          "defaultMode": "plan",
+          "env": {
+            "ANTHROPIC_API_KEY": "",
+            "ANTHROPIC_BASE_URL": "https://proxy.example.test"
+          },
+          "envCount": 2,
+          "hasApiKey": true,
+          "kind": "cli",
+          "managed": false,
+          "models": [
+            "claude-opus-5"
+          ],
+          "name": "Claude Code (API)",
+          "protocol": "stream-json",
+          "runnerId": "rnr_8_YKxGubwT9Py97i4qTakQ",
+          "tools": "always",
+          "type": "claude"
+        },
+        {
+          "ask": true,
+          "billing": "subscription",
+          "defaultEffort": null,
+          "defaultMode": null,
+          "env": {},
+          "envCount": 0,
+          "hasApiKey": false,
+          "kind": "cli",
+          "limited": true,
+          "managed": true,
+          "models": [
+            "claude-opus-5"
+          ],
+          "name": "Claude Code (회사)",
+          "protocol": "stream-json",
+          "runnerId": "rnr_Fx3vJq7KLm2Np9Rs4Tu6Ww",
+          "signedIn": true,
+          "tools": "always",
+          "type": "claude"
+        },
+        {
+          "ask": false,
+          "billing": "subscription",
+          "defaultEffort": null,
+          "defaultMode": null,
+          "env": {},
+          "envCount": 0,
+          "hasApiKey": false,
+          "kind": "cli",
+          "managed": false,
+          "models": [],
+          "name": "Aider",
+          "oneshot": "unrestricted",
+          "protocol": null,
+          "runnerId": "rnr_Ad3rQ9wE2rT5yU8iO1pA4s",
+          "tools": "none",
+          "type": "aider"
+        },
+        {
+          "ask": true,
+          "billing": "local",
+          "envCount": 0,
+          "hasApiKey": false,
+          "kind": "http",
+          "managed": false,
+          "models": [
+            "qwen3-coder"
+          ],
+          "name": "LAN vLLM",
+          "protocol": null,
+          "runnerId": "rnr_Ln7kP2mQ5sV8xZ1cB4nM6q",
+          "tools": "none",
+          "type": "openai-compat"
+        }
+      ],
+      "sessionRunners": [
+        {
+          "protocol": "stream-json",
+          "runnerId": "rnr_8_YKxGubwT9Py97i4qTakQ"
+        },
+        {
+          "protocol": "stream-json",
+          "runnerId": "rnr_Fx3vJq7KLm2Np9Rs4Tu6Ww"
+        }
+      ]
+    }
+  }
+}

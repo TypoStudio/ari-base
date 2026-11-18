@@ -1,0 +1,35 @@
+{
+  "outer": {
+    "protocolVersion": 2,
+    "deploymentId": "https://issue.example-a.test",
+    "keyGeneration": 0,
+    "senderId": "dev_5BsJZSPshSbKBs11uZRzuQ",
+    "targetId": "brw_19CAqY3_VUp3r-nz-R9mxA",
+    "conversationId": "-",
+    "seq": 0,
+    "expiresAtMs": 1789000200000,
+    "direction": "device-to-browser",
+    "ciphertext": "g_nxTc2RemK7spuORB2qEy5cH7sXPbGN4JyywfgOQJgv457AmdGGRV8m10H-WVd_QhQkp8iwOfXsZCqSwaQptWOokxpX5N3R4OaHh6EhnVXa8zjrSeQgol6krqN5CGQV2de95pXBzgkNtI_j6zi6minzUdpVFi70Yo_WGO2UebquJdNUWfbL5OWbxFV7S7iVkd9kmp67GXwQBQlCJFyUh1Wu0YxDbC-wE0TxUxrZtaks5BepbJFtpgdPJIvlSWwnV_OGGS3W17grVO8gxyqBrBuHtglxi6Fh7BM6QjmLDqEiQm3V14yDuuY5sefvVBtxPo8HbngqUnosHO2U1gKG6XxVTgG2_SN4BkzEXwW6aDYZ-QC2Xz5FHkIYcuze2R2ty9GF3zDAQeWt-N4-AYE1SkvxmX3Esiwoa5yh1tCeHle_CZzau6D3C9zchatqD0Z-p_xJZWw3I0ubBSfE7BuDsElMWxSmcmU8T0rTmP_LE0SPPt9Od93-bsCFUM5GOWcph2vixJ5KrXn4LHIqVHEIBi6qjpojOWM_cXIMjcVwxySczFJ53v84YByx0Bhw8D4yp2N_Kdy96nIRtTeer7PvbeoHwAs_Molxt2GFz3YlHs0"
+  },
+  "inner": {
+    "type": "command.completed",
+    "conversationId": "-",
+    "generation": 0,
+    "seq": 0,
+    "emittedAtMs": 1789000140000,
+    "commandId": "cmd_V7n2Q1ZaH7bNmX0lTvE9Aw",
+    "clientRequestId": "req_V7n2Q1ZaH7bNmX0lTvE9Aw",
+    "outcome": "ok",
+    "revision": 0,
+    "result": {
+      "text": "만료된 토큰은 재로그인 화면으로 보내고, 갱신 토큰이 있으면 조용히 갱신한다.",
+      "truncated": true,
+      "usage": {
+        "inputTokens": 1830,
+        "outputTokens": 42,
+        "cacheReadTokens": 1024,
+        "costUsd": 0.0071
+      }
+    }
+  }
+}

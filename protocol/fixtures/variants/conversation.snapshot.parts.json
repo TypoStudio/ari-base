@@ -1,0 +1,97 @@
+{
+  "outer": {
+    "protocolVersion": 2,
+    "deploymentId": "https://issue.example-a.test",
+    "keyGeneration": 0,
+    "senderId": "dev_5BsJZSPshSbKBs11uZRzuQ",
+    "targetId": "brw_19CAqY3_VUp3r-nz-R9mxA",
+    "conversationId": "conv_eBDSuDrJ2V6vMAmsykyHJg",
+    "seq": 0,
+    "expiresAtMs": 1789000060000,
+    "direction": "device-to-browser",
+    "ciphertext": "9NGUpNxRnbQAYRVKmtEu8l9yJD25iBUuK6ta6LxQENH0rqkqs9DGLFzhjwOmWI3NgyAdBb2zuKZJjEnnRtxFXa47QhiG0PmefH_zboZMHU84zdTuOCaamFBsWPlfbKZSzKfXfOWq88uguXbF1BS5j8A1dVa5nItFEwnqFpvtH1wkZNRDdPQQttbR2JRyKraEPdy6AYdxWxuq-nzDgZtUwsEwQZhw6KNfxeaL1G-rEph0Vm9VksaOnEvs-1Rt-KwqqhnpiJey3MJalAWoLUoituWbRYREc3uxFOk4OH_9SZleOgQ5uZjWzmSW8wfM1OhTwUgAqLcSpKLKovNfMKv-WLEynBXGsjqloTlxN3AcG_qb3Ena47TZ1WvyLsbPfvw2hpYS7IqiZkXNx2_0zrzNQ9mWwFlZrXiaObTufk3UM2uFVMiiM7UWTwaKIXdcld8euL8xF1tGWCyL-9bi06uasMLNvAZEr4EyeE33SlSzamqgw4ejlGyt0VWSLO1xXagIUdgHuTAMtKgOSoYCAAClXdNFMLhLziXQukpUh5pTVViC1YUnz8iQDfTxdEWLV2HWIyAVDjOaGdO8ncqx6rgDr8fJt5LynRALwdm7r6E_qOcwra61TFlknC7ELEAd-Dz_ugakBXkju3f4XILRMSmYovgRJQz71MbmL3nS5ANwEqwZAhSsoDgQ1aOyeQrUfvkiOW1SdbtoE1dxHBWH_hbSBCo6d5gjfaQBYVpYFxRdrIIA9Omh7Rokz4Mi_uIznW-1g84w7sM88PrDs2Hn5Oib6sQBo0fy_0nkBDBMLsBO0uBOvF-uaYgsaNx9niIsT310AH-d9XIqyb5QcSp6v_7fzO17r31KR3FLKM3_gkoJejOd94FbVFSfsMxK3DAzXY3AHP5gRfePYUwnXxKlXgzalENc2dugUmOjaurOD3cF0Snwt8nGl3-7Kzxrn7IyV4SFS4kRdz6AETZXwVmqsEhcMs8lXE0ZfOrhxqRzsS1JhICSnI9IvB8fHTtReOnd7HLKr6awnfx_tfevacIm7Cfqpd_UFw9d2nOB1rHEaYoYNS3NNhp4oVr-25wwaZ_dJaGoNt0MaQ0od2aJs0Y6cRbq3KrUKi80zHKZZ5k0efBtdB_0GXD_x6WwAbMV1wsimNl8lSdPR4-0rVh4rDGVFvIKeTYhp60iJbnzn2DAvA2Oi_n-mRahOpBQW-L3B7w7iogYKw7-epqJ5gxVtLpbmeyNri5Yz3_frtg11zi1GutKdGn6PWSQ04PIkaageJIhRYwYwwoopYFB5BNxAucFfHSW44l4GZc1CR0F5sH3sHFqJGcOcBoSzucbRcsosI7PtHm6uUD-pLFVzbaN-MYLfSsb5hxlv7zQWtqvUexNm4DzW72eRPsG_voBWKV3KEClenCIAWcs5axZlNyMBaufNDM-7qsQ7wF6eweHcR8-JnG3-trrsb7D-I7KfcAVYsSoRoKz-Q1kB2iB-dETyytL3ZJPm5x9X96OEkyuibOay3BTmJqWnBUkwIf2vh42UvlcLnEfvuMU4SsDHMbF7Cb4HfaQyA4eXZaWt7gsnMQAUu4oXlTH_qS4gJgtn0TVG1ggSsiCnq-v9kB8Tnpa1bpDFoW8v78eTGeqs37wTZ6yEvjOqCMPyPeQgnbLjSVGNdEsTSELNRCFdxedHlFLmBzqnE532y5jzrCgXZvGFeusaurpgxaY8HZdgi6wji6-tNnVvtUYy3nxS-UT0dUlkc7-IQAMSAzoAV-s-VfSoPLsUIY48NjnMPlywNq-u-BBGbHzpgsyIrbnQYON7ZBnsBguNW0CbrdEf6qYeIL8B8BHDiK2B1i_xqCf5_SY4d-4aBo8IXsZfQpMGS1BpSeK_O4CYtmMB9uwCrnBjPIcrzwONicB6Fm73g"
+  },
+  "inner": {
+    "type": "conversation.snapshot",
+    "conversationId": "conv_eBDSuDrJ2V6vMAmsykyHJg",
+    "generation": 1,
+    "seq": 64,
+    "emittedAtMs": 1789000090000,
+    "revision": 5,
+    "state": "running",
+    "workspaceId": "wks_Dv9-WBNZPiULBKiZyhDXkQ",
+    "runnerId": "rnr_8_YKxGubwT9Py97i4qTakQ",
+    "model": "claude-opus-5",
+    "mode": "default",
+    "title": "장보기 메모",
+    "turns": [
+      {
+        "turnId": "turn_Uq1wE4rT7yU0iO3pA6sD9f",
+        "role": "user",
+        "startedAtMs": 1789000001000,
+        "endedAtMs": 1789000001000,
+        "text": "장보기 메모를 하나 남겨줘."
+      },
+      {
+        "turnId": "turn_Aa2sD5fG8hJ1kL4zX7cV0b",
+        "role": "assistant",
+        "startedAtMs": 1789000001200,
+        "endedAtMs": 1789000009000,
+        "text": "메모를 남겼습니다.",
+        "parts": [
+          {
+            "kind": "toolCall",
+            "toolUseId": "toolu_01NoteAddA",
+            "name": "add_note",
+            "input": {
+              "title": "장보기"
+            },
+            "ok": true,
+            "source": "host"
+          },
+          {
+            "kind": "text",
+            "text": "메모를 남겼습니다."
+          }
+        ],
+        "outcome": "completed"
+      },
+      {
+        "turnId": "turn_Uq2nM5bV8cX1zL4kJ7hG0f",
+        "role": "user",
+        "startedAtMs": 1789000060000,
+        "endedAtMs": 1789000060000,
+        "text": "하나 더 남기고 README 도 읽어줘."
+      },
+      {
+        "turnId": "turn_Aa3qW6eR9tY2uI5oP8aS1d",
+        "role": "assistant",
+        "startedAtMs": 1789000060200,
+        "endedAtMs": null,
+        "text": "",
+        "parts": [
+          {
+            "kind": "toolCall",
+            "toolUseId": "toolu_01NoteAddB",
+            "name": "add_note",
+            "input": {
+              "title": "우유"
+            },
+            "source": "host"
+          },
+          {
+            "kind": "toolCall",
+            "toolUseId": "toolu_01ReadmeC",
+            "name": "Read",
+            "input": {
+              "file_path": "README.md"
+            }
+          }
+        ]
+      }
+    ],
+    "pendingPermissionIds": [],
+    "pendingPermissions": [],
+    "truncatedBeforeSeq": null
+  }
+}

@@ -1,6 +1,8 @@
 // `transcript` and its fold (P4 plan §4.3, §8.2): paging backwards, a turn split by a page boundary
 // joined, `truncated`, and what a turn carries — never a tool result's text.
 
+import { readFileSync } from 'node:fs'
+
 import { describe, expect, it, vi } from 'vitest'
 
 import type { ConversationTurn, HistoryCursor } from '../relay/protocol'
@@ -73,6 +75,36 @@ describe('reduceTranscript', () => {
         ],
       },
     ])
+  })
+
+  // The fixture `variants/conversation.snapshot.parts.json`: a host tool's call says so, and an
+  // ended turn says how it ended; a running one says neither.
+  it('carries a call’s source and a turn’s outcome from the snapshot', () => {
+    const { inner } = JSON.parse(
+      readFileSync(new URL('../../../../protocol/fixtures/variants/conversation.snapshot.parts.json', import.meta.url), 'utf8'),
+    ) as { inner: { turns: ConversationTurn[] } }
+    const [, ended, , running] = reduceTranscript(inner.turns)
+
+    expect(ended).toMatchObject({ outcome: 'completed', toolCalls: [{ name: 'add_note', ok: true, source: 'host' }] })
+    expect(running).not.toHaveProperty('outcome')
+    expect(running!.toolCalls).toEqual([
+      { name: 'add_note', input: { title: '우유' }, source: 'host' },
+      { name: 'Read', input: { file_path: 'README.md' } },
+    ])
+  })
+
+  it('leaves out a source or an outcome the contract does not name, and takes the end’s outcome when a turn was split', () => {
+    const odd = turn(2, {
+      outcome: 'exploded' as never,
+      parts: [{ kind: 'toolCall', toolUseId: 'a', name: 'x', input: 1, source: 'runner' as never }],
+    })
+    const [t] = reduceTranscript([odd])
+    expect(t).not.toHaveProperty('outcome')
+    expect(t!.toolCalls[0]).not.toHaveProperty('source')
+
+    const older = turn(4, { endedAtMs: null, text: '앞' })
+    const newer = turn(4, { text: '뒤', outcome: 'interrupted' })
+    expect(reduceTranscript([older, newer])[0]).toMatchObject({ endedAtMs: 45, outcome: 'interrupted' })
   })
 })
 

@@ -2748,6 +2748,42 @@ mod tests {
         assert!(rows[0].get("signedIn").is_none(), "not known is left out");
     }
 
+    /// The fixture `variants/command.completed.runners-list.json` is what `masked_list` writes for
+    /// the runners it describes: a keyed CLI (its credential shown as `""`), a managed account that
+    /// is signed in and limited, a CLI with no resident session, and a keyless HTTP runner off the
+    /// loopback — `local` all the same.
+    #[test]
+    fn the_runner_projection_fixture_is_what_masked_list_writes() {
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../protocol/fixtures/variants/command.completed.runners-list.json");
+        let fixture: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(path).expect("read fixture")).expect("json");
+        let named = |mut runner: Runner, id: &str, name: &str, models: &[&str]| {
+            let models = models.iter().map(|m| m.to_string()).collect();
+            match &mut runner {
+                Runner::Cli(c) => (c.id, c.name, c.models) = (id.into(), name.into(), models),
+                Runner::Http(h) => (h.id, h.name, h.models) = (id.into(), name.into(), models),
+            }
+            runner
+        };
+        let mut keyed = with_env(cli("claude", "/opt/test/claude", &[]), "ANTHROPIC_API_KEY", "sk-ant-fixture");
+        keyed = with_env(keyed, "ANTHROPIC_BASE_URL", "https://proxy.example.test");
+        if let Runner::Cli(c) = &mut keyed {
+            (c.default_effort, c.default_mode) = (Some("high".into()), Some("plan".into()));
+        }
+        let keyed = named(keyed, "rnr_8_YKxGubwT9Py97i4qTakQ", "Claude Code (API)", &["claude-opus-5"]);
+        let account = named(managed(cli("claude", "/opt/test/claude", &[])), "rnr_Fx3vJq7KLm2Np9Rs4Tu6Ww", "Claude Code (회사)", &["claude-opus-5"]);
+        // Process-wide state, keyed by an id no other test uses.
+        crate::runtime::accounts::set_signed_in("rnr_Fx3vJq7KLm2Np9Rs4Tu6Ww", Some(true));
+        crate::runtime::accounts::note_limit("rnr_Fx3vJq7KLm2Np9Rs4Tu6Ww", 1789000100000);
+        let oneshot = named(cli("aider", "/opt/test/aider", &[]), "rnr_Ad3rQ9wE2rT5yU8iO1pA4s", "Aider", &[]);
+        let lan = named(http("openai-compat", "http://192.168.1.20:8000/v1"), "rnr_Ln7kP2mQ5sV8xZ1cB4nM6q", "LAN vLLM", &["qwen3-coder"]);
+
+        let body = masked_list(&[keyed, account, oneshot, lan]);
+        assert!(!body.to_string().contains("sk-ant-fixture"));
+        assert_eq!(body, fixture["inner"]["result"], "{body:#}");
+    }
+
     /// The account fields a page may not set survive its update; the ones it may set are taken.
     #[test]
     fn a_page_update_keeps_the_stored_managed_flag_and_prices() {

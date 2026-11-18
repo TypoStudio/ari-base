@@ -29,9 +29,10 @@ AG-UI 대응표: [`docs/protocol-ag-ui-mapping.md`](../docs/protocol-ag-ui-mappi
 트리거·빠른대화·템플릿·git·작업(job)·초안 명령은 지웠다 — 돌아오는 모듈은 자기 명령과 기능표 행을 더한다.
 
 **P4 에서 더한 것(버전은 2 그대로, §7).** 선택 필드와 기능표 행만 더했다 — `runners.ask` 의 `runnerId` 가 선택이
-되고 응답에 `truncated?`·`usage?`, `conversation.tool-call.source?`, `turn.ended.usage` 의 키 목록, 러너 투영의 계정
-필드, `runner` 의 `tools?`·`maxOutputTokens?`, `settings.session.roles?`, 기능표의 `tools`·`accounts` 행과
-`instructions` 의 `direct`, 거부 코드 11개. 페이지는 기능표 행과 `commands` 목록으로 이전 앱을 알아본다.
+되고 응답에 `truncated?`·`usage?`, `conversation.tool-call.source?`, 스냅샷 턴의 `outcome?` 과 그 호출의 `source?`,
+`turn.ended.usage` 의 키 목록, 러너 투영의 계정 필드, `runner` 의 `tools?`·`maxOutputTokens?`, `settings.session.roles?`,
+기능표의 `tools`·`accounts` 행과 `instructions` 의 `direct`, 거부 코드 11개. 페이지는 기능표 행과 `commands` 목록으로
+이전 앱을 알아본다.
 
 ---
 
@@ -303,7 +304,7 @@ envCount, env?, billing, managed, tools, ask, signedIn?, limited?, oneshot? }`. 
 에서 "저장된 값 유지"다).
 
 - 계정 필드(러너 하나가 계정 하나다). `billing` 은 `subscription`·`metered`·`local` 중 하나로 **앱이 도출**한다 —
-  키 없는 루프백 HTTP 러너는 `local`, 키가 있는 HTTP 러너나 자격 증명 모양의 환경변수를 가진 CLI 러너는 `metered`,
+  키 없는 HTTP 러너는 주소가 루프백이든 아니든 `local`, 키가 있는 HTTP 러너나 자격 증명 모양의 환경변수를 가진 CLI 러너는 `metered`,
   그 밖의 CLI 러너는 `subscription`(CLI 자신의 로그인). `managed` 는 앱이 만든 설정 폴더를 쓰는 계정인지,
   `signedIn?` 은 그 로그인이 확인됐는지, `limited?` 는 CLI 가 한도에 닿았다고 알린 뒤 아직 성공한 턴이 없는지다.
   `tools` 는 이 러너의 대화가 앱의 도구를 쓰는지 — `always`·`per-model`(모델마다 앱이 확인)·`opt-in`(계정의
@@ -339,7 +340,8 @@ envCount, env?, billing, managed, tools, ask, signedIn?, limited?, oneshot? }`. 
 모양은 `{ session: { idleTimeoutMin, connectMcp, defaultRunnerId?, roles? }, hasDefaultCwd, mcp: { configured } }` 이고
 `put` 은 읽고-고치고-쓰면서 모르는 값을 보존한다. `roles` 는 `{ chat?, work?, screen? }` 이고 각 값은 `{ runnerId,
 model? }` 이다 — `chat` 은 대화 선택기가 먼저 고르는 러너, `work` 는 러너를 지목하지 않은 `runners.ask` 의 러너,
-`screen` 은 포크의 화면이 쓰는 러너다. `put` 에서 `roles` 를 생략하면 저장된 값을 유지한다. `mcp.configured` 는
+`screen` 은 포크의 화면이 쓰는 러너다. `put` 에서 `roles` 를 생략하면 저장된 값을 유지한다. `get` 의 응답은 `session.roles` 를
+정해졌을 때만 싣는다 — 고른 역할이 없으면 키가 없다. `mcp.configured` 는
 "지금 이 origin 에 도구 호스트가 있다"이다(`connectMcp` 는 사용자의 선택이고, 이것은 앱이 실제로 줄 수 있는지다). `settings.pick-default-cwd` 가 기본 작업 폴더를 정하는 창이다. 인자는 `clear?` 하나뿐이고,
 `clear: true` 는 창 없이 앱의 기본 폴더로 되돌린다. 응답은 `settings.get` 과 같은 모양이고, 이 컴퓨터의 화면에는
 `defaultCwd` 경로를 함께 준다.
@@ -415,7 +417,7 @@ model? }` 이다 — `chat` 은 대화 선택기가 먼저 고르는 러너, `wo
 
 | `type` | 주요 필드 | 비고 |
 |---|---|---|
-| `conversation.snapshot` | `revision`, `state`, `runnerId`, `model`, `mode`, `title`, `turns[]`, `pendingPermissionIds[]`, `pendingPermissions[]`, `truncatedBeforeSeq` · 선택 `workspaceId`·`context`·`historyBefore`·`effort` | 커서 시작점. `seq` 는 이 스냅샷이 반영한 마지막 이벤트 번호. `workspaceId` 는 시작할 때 고른 것(없으면 기본 폴더), `context` 는 `conversation.start` 에 실려 온 객체 그대로다. `title` 은 `start.title`, 없으면 `context.title`. `turns[]` 는 `turnId`, `role`, `startedAtMs`, `endedAtMs`, `text` · 선택 `parts[]` — 턴을 만들어진 순서대로 `{ kind: "text", text }` 와 `{ kind: "toolCall", toolUseId, name, input, inputTruncated?, ok? }` 로 나눈 것. `ok` 는 결과가 기록된 호출에만 있고 결과 본문은 싣지 않는다 |
+| `conversation.snapshot` | `revision`, `state`, `runnerId`, `model`, `mode`, `title`, `turns[]`, `pendingPermissionIds[]`, `pendingPermissions[]`, `truncatedBeforeSeq` · 선택 `workspaceId`·`context`·`historyBefore`·`effort` | 커서 시작점. `seq` 는 이 스냅샷이 반영한 마지막 이벤트 번호. `workspaceId` 는 시작할 때 고른 것(없으면 기본 폴더), `context` 는 `conversation.start` 에 실려 온 객체 그대로다. `title` 은 `start.title`, 없으면 `context.title`. `turns[]` 는 `turnId`, `role`, `startedAtMs`, `endedAtMs`, `text` · 선택 `parts[]`·`outcome` — `parts[]` 는 턴을 만들어진 순서대로 `{ kind: "text", text }` 와 `{ kind: "toolCall", toolUseId, name, input, inputTruncated?, ok?, source? }` 로 나눈 것. `ok` 는 결과가 기록된 호출에만 있고 결과 본문은 싣지 않는다. `source` 는 기록된 `conversation.tool-call.source` 그대로다(앱의 도구 호스트가 답한 호출만 `host`). `outcome` 은 그 턴의 `turn.ended.outcome` 이고 턴이 도는 동안에는 없다 |
 | `conversation.delta` | `turnId`, `channel`, `textDelta` | 출력 증분. 묶어서 보낼 수 있다 |
 | `conversation.tool-call` | `turnId`, `toolUseId`, `name`, `input` · 선택 `inputTruncated`·`source` | 도구 호출과 그 인자. `source: "host"` 는 앱의 도구 호스트가 답한 호출이고 `name` 은 어느 러너에서나 호스트의 도구 이름이다. 러너 자신의 도구에는 `source` 가 없다 |
 | `conversation.tool-result` | `turnId`, `toolUseId`, `ok`, `text` · 선택 `truncated` | 그 호출의 결과. `toolUseId` 로 짝을 짓는다 |

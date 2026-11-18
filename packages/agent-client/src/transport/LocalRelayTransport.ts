@@ -1869,6 +1869,9 @@ function transcriptOf(turns: ConversationTurn[]): string {
           toolName: part.name,
           input: part.input,
           truncated: !!part.inputTruncated,
+          // P4 — as a live call carries it, so a host tool's result that arrives after a reload
+          // still reaches `onToolFinished` as the host's.
+          ...(part.source === 'host' ? { source: 'host' } : {}),
         }
         // The output is not in the snapshot, but whether there was one is: without it a finished
         // conversation would show every call as still running.

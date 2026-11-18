@@ -300,6 +300,11 @@ function checkInner(file, outer, inner, variant = false) {
   // IST-37 — a turn's pieces in order: text, or a tool call that never carries its result's text.
   if (type === 'conversation.snapshot') {
     ;(inner.turns || []).forEach((turn, i) => {
+      // P4 — the turn's `turn.ended.outcome`, absent while it runs.
+      if ('outcome' in turn) {
+        if (!TURN_OUTCOMES.includes(turn.outcome)) fail(file, `inner.turns[${i}].outcome must be one of ${TURN_OUTCOMES.join(', ')}`)
+        if (turn.endedAtMs === null) fail(file, `inner.turns[${i}] carries an outcome while it runs`)
+      }
       if (!('parts' in turn)) return
       if (!Array.isArray(turn.parts)) return fail(file, `inner.turns[${i}].parts must be an array when present`)
       turn.parts.forEach((part, j) => {
@@ -312,6 +317,7 @@ function checkInner(file, outer, inner, variant = false) {
           }
           if ('ok' in part && typeof part.ok !== 'boolean') fail(file, `${where}.ok must be a boolean when present`)
           if ('text' in part || 'result' in part) fail(file, `${where} must not carry the result's text`)
+          if ('source' in part && part.source !== 'host') fail(file, `${where}.source is "host" when present, got ${part.source}`)
         } else {
           fail(file, `${where}.kind must be "text" or "toolCall"`)
         }
@@ -350,6 +356,8 @@ function checkInner(file, outer, inner, variant = false) {
   walkRemoved(file, 'inner', inner)
   walkIds(file, 'inner', inner)
 }
+
+const TURN_OUTCOMES = ['completed', 'interrupted', 'failed', 'unknown']
 
 const USAGE_KEYS = [
   'contextTokens', 'contextWindow', 'inputTokens', 'outputTokens', 'cacheReadTokens', 'cacheWriteTokens', 'costUsd',

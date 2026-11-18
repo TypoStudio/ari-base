@@ -2988,6 +2988,36 @@ mod tests {
         assert_eq!(answer["hasDefaultCwd"], false);
     }
 
+    /// The fixture `variants/command.completed.settings-get.json` is what `session_settings_json`
+    /// answers a relayed `settings.get` with once roles are set: `session.roles` present, the
+    /// folder's path not.
+    #[test]
+    fn the_settings_answer_fixture_is_what_settings_get_writes() {
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../protocol/fixtures/variants/command.completed.settings-get.json");
+        let fixture: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(path).expect("read fixture")).expect("json");
+        let settings = crate::runtime::sessions::SessionSettings {
+            idle_timeout_min: 30,
+            connect_mcp: true,
+            default_cwd: Some("/srv/work".into()),
+            default_runner_id: Some("rnr_8_YKxGubwT9Py97i4qTakQ".into()),
+            roles: Some(
+                serde_json::from_value(serde_json::json!({
+                    "chat": { "runnerId": "rnr_8_YKxGubwT9Py97i4qTakQ", "model": "claude-opus-5" },
+                    "work": { "runnerId": "rnr_Ln7kP2mQ5sV8xZ1cB4nM6q" },
+                }))
+                .expect("roles"),
+            ),
+        };
+
+        let answer = session_settings_json(&settings, true, false);
+        assert_eq!(answer, fixture["inner"]["result"], "{answer:#}");
+        // Unset, the key is left out rather than sent empty.
+        let unset = session_settings_json(&crate::runtime::sessions::SessionSettings { roles: None, ..settings }, true, false);
+        assert!(unset["session"].get("roles").is_none(), "{unset}");
+    }
+
     /// A backend that records what it was asked and answers from a script.
     #[derive(Default)]
     struct FakeBackend {

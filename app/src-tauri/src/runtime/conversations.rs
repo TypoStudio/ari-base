@@ -540,6 +540,7 @@ fn turns_of(recent: &[super::outbox::StoredEvent]) -> Vec<TurnSummary> {
                 ended_at_ms: None,
                 text: String::new(),
                 parts: Vec::new(),
+                outcome: None,
             }),
             "conversation.delta" => {
                 let channel = field("channel");
@@ -567,6 +568,7 @@ fn turns_of(recent: &[super::outbox::StoredEvent]) -> Vec<TurnSummary> {
                             ended_at_ms: None,
                             text: String::new(),
                             parts: Vec::new(),
+                            outcome: None,
                         });
                         turns.last_mut().expect("just pushed")
                     }
@@ -589,6 +591,7 @@ fn turns_of(recent: &[super::outbox::StoredEvent]) -> Vec<TurnSummary> {
                         .and_then(|v| v.as_bool())
                         .unwrap_or(false),
                     ok: None,
+                    source: payload.get("source").and_then(|v| v.as_str()).map(str::to_string),
                 };
                 match turns.last_mut().filter(|t| t.turn_id == turn_id) {
                     Some(slot) => slot.parts.push(part),
@@ -601,6 +604,7 @@ fn turns_of(recent: &[super::outbox::StoredEvent]) -> Vec<TurnSummary> {
                         ended_at_ms: None,
                         text: String::new(),
                         parts: vec![part],
+                        outcome: None,
                     }),
                 }
             }
@@ -623,6 +627,7 @@ fn turns_of(recent: &[super::outbox::StoredEvent]) -> Vec<TurnSummary> {
                 if let Some(slot) = turns.iter_mut().rev().find(|t| t.turn_id == turn_id) {
                     slot.ended_at_ms =
                         Some(payload.get("emittedAtMs").and_then(|v| v.as_u64()).unwrap_or(0));
+                    slot.outcome = payload.get("outcome").and_then(|v| v.as_str()).map(str::to_string);
                 }
             }
             _ => {}
@@ -1013,6 +1018,7 @@ mod tests {
                     input: serde_json::json!({ "file_path": "/a.vue" }),
                     input_truncated: false,
                     ok: Some(false),
+                    source: None,
                 },
                 TurnPart::ToolCall {
                     tool_use_id: "tu_2".into(),
@@ -1020,6 +1026,7 @@ mod tests {
                     input: serde_json::json!({ "command": "ls" }),
                     input_truncated: true,
                     ok: None,
+                    source: None,
                 },
                 TurnPart::Text { text: "Now the script:".into() },
             ]
@@ -1044,6 +1051,38 @@ mod tests {
 
         assert_eq!(turns.len(), 1);
         assert_eq!(turns[0].parts.len(), 1);
+    }
+
+    /// A host tool's call keeps its `source`, and an ended turn carries its `outcome` — so a reload
+    /// can tell the app's own tool from the runner's and a finished turn's end from a running one.
+    #[test]
+    fn a_tool_call_keeps_its_source_and_an_ended_turn_its_outcome() {
+        let events = vec![
+            stored(0, "turn.started", serde_json::json!({ "turnId": "turn_1", "role": "assistant" })),
+            stored(1, "conversation.tool-call", serde_json::json!({ "turnId": "turn_1", "toolUseId": "tu_1", "name": "add_note", "input": {}, "source": "host" })),
+            stored(2, "conversation.tool-call", serde_json::json!({ "turnId": "turn_1", "toolUseId": "tu_2", "name": "Read", "input": {} })),
+            stored(3, "turn.ended", serde_json::json!({ "turnId": "turn_1", "outcome": "interrupted", "emittedAtMs": 9 })),
+            stored(4, "turn.started", serde_json::json!({ "turnId": "turn_2", "role": "assistant" })),
+            stored(5, "conversation.delta", serde_json::json!({ "turnId": "turn_2", "channel": "assistant", "textDelta": "still going" })),
+        ];
+
+        let turns = turns_of(&events);
+
+        let sources: Vec<Option<&str>> = turns[0]
+            .parts
+            .iter()
+            .map(|p| match p {
+                TurnPart::ToolCall { source, .. } => source.as_deref(),
+                TurnPart::Text { .. } => panic!("no text in this turn"),
+            })
+            .collect();
+        assert_eq!(sources, vec![Some("host"), None]);
+        assert_eq!(turns[0].outcome.as_deref(), Some("interrupted"));
+        assert_eq!(turns[1].outcome, None, "absent while the turn runs");
+        let wire = serde_json::to_value(&turns[1]).unwrap();
+        assert!(wire.get("outcome").is_none(), "not written while absent: {wire}");
+        let wire = serde_json::to_value(&turns[0].parts[1]).unwrap();
+        assert!(wire.get("source").is_none(), "a runner's own tool has none: {wire}");
     }
 
     /// A turn that said nothing is not a bubble, and `command.*` are not turns at all.

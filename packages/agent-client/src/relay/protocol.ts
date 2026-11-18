@@ -611,6 +611,8 @@ export interface ConversationTurn {
    * (IST-37). Absent from an older app.
    */
   parts?: TurnPart[]
+  /** P4 — the turn's `turn.ended.outcome`. Absent while it runs, and from an older app. */
+  outcome?: TurnOutcome
 }
 
 /** One entry of `ConversationTurn.parts`. A call carries whether it succeeded, never its output. */
@@ -623,6 +625,8 @@ export type TurnPart =
       input: unknown
       inputTruncated?: boolean
       ok?: boolean
+      /** P4 — the call's `conversation.tool-call.source`: `host` for the app's own tool. */
+      source?: 'host'
     }
 
 export interface ConversationSnapshotEvent extends EventBase {

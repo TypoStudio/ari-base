@@ -17,7 +17,7 @@ export interface TranscriptToolCall {
   inputTruncated?: boolean
   /** Whether the call's result reported success; absent while no result is recorded. */
   ok?: boolean
-  /** `host` for the app's own tools. Absent until the read routes carry it (P4-C report). */
+  /** `host` for the app's own tools. */
   source?: 'host'
 }
 
@@ -30,7 +30,7 @@ export interface TranscriptTurn {
   /** Every text piece of the turn, joined in order. */
   text: string
   toolCalls: TranscriptToolCall[]
-  /** How the turn ended. Absent until the read routes carry it (P4-C report). */
+  /** How the turn ended. Absent while it runs, and from an app older than the field. */
   outcome?: TurnOutcome
 }
 
@@ -52,6 +52,9 @@ export interface TurnPage {
 
 export const DEFAULT_MAX_TURNS = 500
 
+/** `turn.ended.outcome`'s values; another one is left out, as the timeline leaves it out live. */
+const OUTCOMES: ReadonlySet<string> = new Set<TurnOutcome>(['completed', 'interrupted', 'failed', 'unknown'])
+
 /**
  * Route turns, oldest first, as transcript turns. A turn a page boundary split arrives twice with
  * one `turnId`, the older half first; the halves become one turn. The app folds each history page
@@ -71,6 +74,8 @@ export function reduceTranscript(turns: readonly ConversationTurn[]): Transcript
     last.toolCalls.push(...next.toolCalls)
     if (next.endedAtMs === undefined) delete last.endedAtMs
     else last.endedAtMs = next.endedAtMs
+    if (next.outcome === undefined) delete last.outcome
+    else last.outcome = next.outcome
   }
   return out
 }
@@ -116,6 +121,7 @@ function turnOf(turn: ConversationTurn): TranscriptTurn {
       input: part.input,
       ...(part.inputTruncated ? { inputTruncated: true } : {}),
       ...(typeof part.ok === 'boolean' ? { ok: part.ok } : {}),
+      ...(part.source === 'host' ? { source: 'host' as const } : {}),
     })
   }
   return {
@@ -125,5 +131,6 @@ function turnOf(turn: ConversationTurn): TranscriptTurn {
     ...(typeof turn.endedAtMs === 'number' ? { endedAtMs: turn.endedAtMs } : {}),
     text: turn.text,
     toolCalls,
+    ...(turn.outcome !== undefined && OUTCOMES.has(turn.outcome) ? { outcome: turn.outcome } : {}),
   }
 }

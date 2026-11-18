@@ -237,6 +237,10 @@ pub struct TurnSummary {
     /// conversation looked nothing like the live one. Absent from an older app.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub parts: Vec<TurnPart>,
+    /// The `outcome` of the turn's `turn.ended` — `completed` | `interrupted` | `failed` |
+    /// `unknown` (§4.2). Absent while the turn runs, and when no end was recorded.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub outcome: Option<String>,
 }
 
 /// One entry of [`TurnSummary::parts`].
@@ -257,6 +261,11 @@ pub enum TurnPart {
         /// relayed — and a snapshot is.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         ok: Option<bool>,
+        /// The recorded call's `source`: [`TOOL_SOURCE_HOST`] when the app's tool host answered it,
+        /// absent for a runner's own tool. Without it a call drawn from a snapshot cannot be told
+        /// from one of the runner's own.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        source: Option<String>,
     },
 }
 
@@ -1247,6 +1256,29 @@ mod tests {
             );
             assert_eq!(back, inner, "{name}: round trip changed the message");
         }
+    }
+
+    /// The fixture `variants/command.completed.runners-ask.json` answers the `runners.ask` of
+    /// `variants/runners.ask.default-runner.json`; its `result` is an [`AskAnswer`] as written.
+    #[test]
+    fn the_ask_answer_fixture_is_an_ask_answer() {
+        let (_, inner) = fixtures_in(&fixtures_dir().join("variants"))
+            .into_iter()
+            .find(|(name, _)| name == "command.completed.runners-ask")
+            .expect("fixture");
+        let answer = AskAnswer {
+            text: "만료된 토큰은 재로그인 화면으로 보내고, 갱신 토큰이 있으면 조용히 갱신한다.".into(),
+            truncated: true,
+            usage: Some(TurnUsage {
+                input_tokens: Some(1830),
+                output_tokens: Some(42),
+                cache_read_tokens: Some(1024),
+                cost_usd: Some(0.0071),
+                ..Default::default()
+            }),
+        };
+        assert_eq!(serde_json::to_value(&answer).unwrap(), inner["result"]);
+        assert_eq!(serde_json::from_value::<AskAnswer>(inner["result"].clone()).unwrap(), answer);
     }
 
     #[test]

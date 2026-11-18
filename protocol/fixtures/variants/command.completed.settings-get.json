@@ -1,0 +1,45 @@
+{
+  "outer": {
+    "protocolVersion": 2,
+    "deploymentId": "https://issue.example-a.test",
+    "keyGeneration": 0,
+    "senderId": "dev_5BsJZSPshSbKBs11uZRzuQ",
+    "targetId": "brw_19CAqY3_VUp3r-nz-R9mxA",
+    "conversationId": "-",
+    "seq": 0,
+    "expiresAtMs": 1789000200000,
+    "direction": "device-to-browser",
+    "ciphertext": "mOtu-ow2JHkOf8Kkj8p46P9B8I1tdac-UOU5ROEL__MTeFpqUZJudhNEQ75-iWF_YdON6ibfFXKofWwDdIr3aLtdkJR6Jmn0J8YrtA-uH_YRun-IZm0q0s5936bNruw7Svoy_VcY4a_oNr7_-v9He9K_iAfNtZM4Io-ASezpETQ39-WHYEi1oCgMkVaSL9jyaGUiUKOWTPR-fcZrC-vUdJmbfh20xI1_jZT_pE6gHpK9K0IslEfieqspAz7jXkJnyshqrmpjTBoFaEVZeUagM2I6FCFROD1ISHdjCXXdzWjB5nzk6h6_DjND2R8mvBhkok3TPjMPst7Dzx78Yij7i9_D3zAlTiEabNuxZHQ2XezL2IeDD_u2RaPdONIhC4oPpGcfigJHZ_JrBHT3ym3HTUHdZeiOoVtC-VM8Wo2dsXLuJd65YGcPgTAWDgssApMLg6YCT31jUyt_8jrhY-ej0neNTeAt2OyccBza6rnYxkGzxEtfRbzfZXPNQcx25P6cithwrcCZyegeEgM1uDLTc_gLzR6QTQfJaA6G7u-7dg3Q8hxH-F4I-D1hMgs85h9M0rEiUv6H5ok1cK4hPTgfpIy9MDwiOYd0_qsVcC4wWscCES-nUHNOf_deJ6pZcCmKKaVt_10hCIU5Xl6sRw9MEnObi6it2X8WAfHnfwYZvdd2o6Z4_NXr"
+  },
+  "inner": {
+    "type": "command.completed",
+    "conversationId": "-",
+    "generation": 0,
+    "seq": 0,
+    "emittedAtMs": 1789000140000,
+    "commandId": "cmd_St8gE1tQ4wR7yU0iO3pA6s",
+    "clientRequestId": "req_St8gE1tQ4wR7yU0iO3pA6s",
+    "outcome": "ok",
+    "revision": 0,
+    "result": {
+      "session": {
+        "idleTimeoutMin": 30,
+        "connectMcp": true,
+        "defaultRunnerId": "rnr_8_YKxGubwT9Py97i4qTakQ",
+        "roles": {
+          "chat": {
+            "runnerId": "rnr_8_YKxGubwT9Py97i4qTakQ",
+            "model": "claude-opus-5"
+          },
+          "work": {
+            "runnerId": "rnr_Ln7kP2mQ5sV8xZ1cB4nM6q"
+          }
+        }
+      },
+      "hasDefaultCwd": true,
+      "mcp": {
+        "configured": true
+      }
+    }
+  }
+}

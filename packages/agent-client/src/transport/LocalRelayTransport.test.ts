@@ -15,6 +15,8 @@ import {
   RelayCommandRejectedError,
 } from './LocalRelayTransport'
 import type { AgentSession, SessionStreamEvent } from './AgentTransport'
+import { FakeTarget } from '../stores/fakeTarget'
+import { SessionStore, type ToolFinished } from '../stores/sessionStore'
 
 async function transportOver(device: DeviceDouble): Promise<LocalRelayTransport> {
   return new LocalRelayTransport(new RelayClient(device.pairing, device.clientDeps()))
@@ -1759,7 +1761,8 @@ describe('LocalRelayTransport runners and settings', () => {
   })
 
   // P4 — README §3.2 러너·설정: the projection's account fields, `roles`, and the spec's `tools` /
-  // `maxOutputTokens`. No fixture carries an answer body, so the stub follows the README's shape.
+  // `maxOutputTokens`. The stub adds the values the contract does not name; the answers as the app
+  // writes them are the fixtures of the next test.
   it('reads the account fields and roles, and sends the tools switch and output ceiling', async () => {
     const device = await DeviceDouble.create()
     const transport = await transportOver(device)
@@ -1807,6 +1810,91 @@ describe('LocalRelayTransport runners and settings', () => {
     expect(sent[2]!['session']).toEqual({ idleTimeoutMin: 30, connectMcp: false, roles: { work: { runnerId: 'rnr_a' } } })
     expect(sent[3]!['runner']).toMatchObject({ tools: 'on', maxOutputTokens: 4096 })
     expect(updated.tools).toBe('opt-in')
+  })
+
+  // The answers as the app writes them: `variants/command.completed.runners-list.json` (the
+  // projection `runners::masked` writes), `…settings-get.json` (roles set) and `…runners-ask.json`
+  // (an answer with usage). Each test in Rust builds the same body with the app's own code.
+  it('reads the runner projection, the settings with roles and an ask answer as the app writes them', async () => {
+    const result = (name: string) =>
+      (JSON.parse(readFileSync(new URL(`../../../../protocol/fixtures/variants/command.completed.${name}.json`, import.meta.url), 'utf8')) as { inner: { result: Record<string, unknown> } }).inner.result
+    const device = await DeviceDouble.create()
+    const transport = await transportOver(device)
+    stubControl(device, (inner) =>
+      result({ 'runners.list': 'runners-list', 'settings.get': 'settings-get', 'runners.ask': 'runners-ask' }[inner['type'] as string]!),
+    )
+
+    const [keyed, account, oneshot, lan] = await transport.listRunners()
+    const settings = await transport.getSessionSettings()
+    const answer = await transport.ask({ prompt: '이 메모를 한 문장으로 요약하세요.' })
+
+    expect(keyed).toMatchObject({
+      kind: 'cli', id: 'rnr_8_YKxGubwT9Py97i4qTakQ', hasApiKey: true, envCount: 2,
+      // A credential-shaped key's value comes back empty; any other value as stored.
+      env: { ANTHROPIC_API_KEY: '', ANTHROPIC_BASE_URL: 'https://proxy.example.test' },
+      defaultEffort: 'high', defaultMode: 'plan', protocol: 'stream-json',
+      billing: 'metered', managed: false, tools: 'always', ask: true,
+    })
+    expect(account).toMatchObject({ billing: 'subscription', managed: true, signedIn: true, limited: true })
+    expect(oneshot).toMatchObject({ protocol: null, oneshot: 'unrestricted', ask: false, tools: 'none' })
+    // Keyless and off the loopback: `local` all the same.
+    expect(lan).toMatchObject({ kind: 'http', billing: 'local', ask: true })
+    expect(keyed).not.toHaveProperty('signedIn')
+    expect(settings).toMatchObject({
+      idleTimeoutMin: 30,
+      connectMcp: true,
+      defaultRunnerId: 'rnr_8_YKxGubwT9Py97i4qTakQ',
+      mcpConfigured: true,
+      roles: { chat: { runnerId: 'rnr_8_YKxGubwT9Py97i4qTakQ', model: 'claude-opus-5' }, work: { runnerId: 'rnr_Ln7kP2mQ5sV8xZ1cB4nM6q' } },
+    })
+    expect(answer).toEqual(result('runners-ask'))
+  })
+
+  // P4 — a host tool still running when the page reloads. Its row is rebuilt from the snapshot's
+  // `parts` (`variants/conversation.snapshot.parts.json`), and its result arrives live afterwards:
+  // the row has to remember `source` for the result to count as the host's (`onToolDone`).
+  it('reports a host call rebuilt from the snapshot as the host’s when its result arrives after a reload', async () => {
+    const device = await DeviceDouble.create()
+    const transport = await transportOver(device)
+    const { inner: snapshot } = JSON.parse(
+      readFileSync(new URL('../../../../protocol/fixtures/variants/conversation.snapshot.parts.json', import.meta.url), 'utf8'),
+    ) as { inner: Record<string, unknown> }
+    const conversationId = snapshot['conversationId'] as string
+    const cursor = snapshot['seq'] as number
+    const generation = snapshot['generation'] as number
+    device.stub(`GET /v1/conversations/${conversationId}`, async () => ({
+      body: await device.sealSnapshot(conversationId, snapshot, cursor),
+    }))
+    device.stub(`GET /v1/conversations/${conversationId}/events`, async () => ({
+      body: await device.sealEventPage(conversationId, [], cursor, generation),
+    }))
+    const sessions = new SessionStore(new FakeTarget(transport))
+    const finished: ToolFinished[] = []
+    sessions.onToolFinished((event) => finished.push(event))
+
+    await sessions.restoreTimeline(conversationId)
+    await sessions.init()
+    const result = (seq: number, toolUseId: string, text: string) => ({
+      type: 'conversation.tool-result',
+      conversationId,
+      generation,
+      seq,
+      emittedAtMs: 1789000095000,
+      turnId: 'turn_Aa3qW6eR9tY2uI5oP8aS1d',
+      toolUseId,
+      ok: true,
+      text,
+    })
+    transport.apply(conversationId, result(cursor + 1, 'toolu_01NoteAddB', '{"id":4}') as never)
+    transport.apply(conversationId, result(cursor + 2, 'toolu_01ReadmeC', 'readme') as never)
+    sessions.dispose()
+    await transport.dispose()
+
+    expect(sessions.timelineOf(conversationId).filter((i) => i.kind === 'tool').map((i) => i.source)).toEqual(['host', 'host', undefined])
+    expect(finished).toEqual([
+      { sessionId: conversationId, name: 'add_note', source: 'host', ok: true, result: 'id: 4' },
+      { sessionId: conversationId, name: 'Read', ok: true, result: 'readme' },
+    ])
   })
 
   it('maps each runner and settings method onto its inner command', async () => {
