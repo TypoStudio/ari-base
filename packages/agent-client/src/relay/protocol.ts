@@ -320,7 +320,7 @@ export interface RunnersListCommand extends CommandBase {
 /**
  * What a page may say about a runner it wants registered (RLY-3-1).
  *
- * Deliberately **not** the stored `Runner` of `@/agent/transport`. That one carries the resolved
+ * Deliberately **not** the stored `Runner` of `transport/AgentTransport.ts`. That one carries the resolved
  * binary, the argument template and the stdin mode — what the app will actually spawn — and a page
  * composing one is the arbitrary local execution `runners::vet` exists to stop. Here a page says
  * *which* agent, and, if it insists on one the app does not ship, the exact command line it wants;

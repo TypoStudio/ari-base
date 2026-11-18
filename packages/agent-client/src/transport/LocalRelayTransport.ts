@@ -43,8 +43,8 @@ import {
   COMMAND_TTL_MS,
   type ConversationRead,
   type ConversationSummary,
-} from '@/agent/relay/client'
-import { EventPoller } from '@/agent/relay/poll'
+} from '../relay/client'
+import { EventPoller } from '../relay/poll'
 // The shared pieces — command builders, the two error classes callers `instanceof` against, the
 // feature table and the path-switch state — live in `transportShared.ts` and are re-exported below.
 import {
@@ -59,7 +59,7 @@ import {
   pathScope,
   sendWithAckRecovery,
   type RelayChannel,
-} from '@/agent/relay/transportShared'
+} from '../relay/transportShared'
 import {
   CONTROL_CONVERSATION_ID,
   type CommandBindingFrame,
@@ -74,7 +74,7 @@ import {
   type RelayPendingPermission,
   type RelayRunnerCandidate,
   type RelayRunnerSpec,
-} from '@/agent/relay/protocol'
+} from '../relay/protocol'
 import type {
   AgentCapabilities,
   AgentEventChannel,
@@ -1776,8 +1776,8 @@ export {
   AgentFeatureUnsupportedError,
   RelayCommandRejectedError,
   bindingOf,
-} from '@/agent/relay/transportShared'
-export type { RelayChannel } from '@/agent/relay/transportShared'
+} from '../relay/transportShared'
+export type { RelayChannel } from '../relay/transportShared'
 
 /** Helpers the store adapter reuses: one `AgentSession.status` mapping, not two. */
 export { statusOf, isDenial, millis, readList, workspaceOf, permissionRequestOf }

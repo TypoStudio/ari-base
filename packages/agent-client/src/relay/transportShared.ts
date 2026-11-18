@@ -22,7 +22,7 @@ import type {
 import { RelayError, RelayNoAnswerError } from './client'
 import type { EventCursor } from './poll'
 import type { CommandBindingFrame, HistoryCursor, InnerCommand, InnerEvent } from './protocol'
-import type { AgentFeature, AgentFeatureSupport } from '@/agent/transport/AgentTransport'
+import type { AgentFeature, AgentFeatureSupport } from '../transport/AgentTransport'
 
 /**
  * Everything a transport asks of its client, and nothing more. `RelayClient` satisfies it

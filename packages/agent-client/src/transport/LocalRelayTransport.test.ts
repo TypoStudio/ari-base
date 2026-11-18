@@ -2,14 +2,13 @@
 
 import { readFileSync } from 'node:fs'
 
-import { createPinia, setActivePinia } from 'pinia'
 import { beforeEach, describe, expect, it } from 'vitest'
 
-import { RelayClient } from '@/agent/relay/client'
-import { DeviceDouble, RELAY_LOCAL_CAPABILITIES } from '@/agent/relay/deviceDouble'
-import { CONTROL_CONVERSATION_ID } from '@/agent/relay/protocol'
-import type { PairedDevice } from '@/agent/relay/pairing'
-import { clearPathScopes } from '@/agent/relay/transportShared'
+import { RelayClient } from '../relay/client'
+import { DeviceDouble, RELAY_LOCAL_CAPABILITIES } from '../relay/deviceDouble'
+import { CONTROL_CONVERSATION_ID } from '../relay/protocol'
+import type { PairedDevice } from '../relay/pairing'
+import { clearPathScopes } from '../relay/transportShared'
 import {
   AgentFeatureUnsupportedError,
   ATTACHMENT_CHUNK_BYTES,
@@ -1892,10 +1891,6 @@ describe('LocalRelayTransport runners and settings', () => {
 
 // Skipped until P5 (design §6.1): every case needs agentTargetStore, which moves into this package then.
 describe.skip('agentTargetStore', () => {
-  beforeEach(() => {
-    setActivePinia(createPinia())
-  })
-
   it('offers the pairing of this page and never another deployment', async () => {
     stubBrowser('https://issue.example-a.test')
     const mine = await DeviceDouble.create({ deploymentId: 'https://issue.example-a.test' })
