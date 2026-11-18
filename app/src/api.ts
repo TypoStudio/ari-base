@@ -163,6 +163,8 @@ export const logsClear = (): Promise<void> => invoke('logs_clear')
 
 /** The question the confirmation window draws (RLY-5-18). */
 export interface ConfirmView {
+  /** Which question this is (S-30). Sent back with the answer so it decides this question only. */
+  id: number
   deploymentId: string
   summary: string
   detail: string
@@ -170,14 +172,16 @@ export interface ConfirmView {
   isPairing: boolean
   /** IST-86-4: an app window's first registration; the summary is the question. */
   isWindowEnrollment: boolean
+  /** S-01: a page asks to approve tools in one conversation; the summary is the question. */
+  isElevation: boolean
 }
 
 /** What is being asked right now, or `null` once it has been answered. */
 export const confirmPending = (): Promise<ConfirmView | null> => invoke('confirm_pending')
 
-/** Sends the answer back to the thread that opened the window. */
-export const confirmAnswer = (approved: boolean): Promise<void> =>
-  invoke('confirm_answer', { approved })
+/** Sends the answer to question `id` back to the thread that opened the window. */
+export const confirmAnswer = (id: number, approved: boolean): Promise<void> =>
+  invoke('confirm_answer', { id, approved })
 
 /** Whether the tray's 활동 로그 item was chosen. Clears the request, so it acts once. */
 export const logsFocusRequested = (): Promise<boolean> => invoke('logs_focus_requested')

@@ -129,6 +129,16 @@ pub fn permission_response(request_id: &Value, option_id: &str) -> Value {
     })
 }
 
+/// The answer to `session/request_permission` that picks nothing: the prompt was refused and no
+/// reject option was offered to name.
+pub fn permission_cancelled(request_id: &Value) -> Value {
+    json!({
+        "jsonrpc": "2.0",
+        "id": request_id,
+        "result": { "outcome": { "outcome": "cancelled" } }
+    })
+}
+
 /// Refusal for agent→client calls this client does not implement (fs/*, terminal/*).
 /// Declaring the capabilities false should prevent these, but a stray call must still be
 /// answered or the agent waits forever.

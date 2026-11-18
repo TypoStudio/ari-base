@@ -55,7 +55,7 @@ use simple_issue_tracker_relay_lib::runtime::conversations;
 use simple_issue_tracker_relay_lib::runtime::dedupe::{Begin, Dedupe};
 use simple_issue_tracker_relay_lib::runtime::outbox::EventLog;
 use simple_issue_tracker_relay_lib::runtime::permissions::{
-    PermissionTable, RaisedPermission,
+    Gate, PermissionTable, RaisedPermission,
 };
 use simple_issue_tracker_relay_lib::runtime::protocol::{
     reject, InnerEvent, PermissionOption,
@@ -2027,7 +2027,7 @@ fn raise(app: &App) -> (String, String) {
                 ],
                 internal_ref: serde_json::json!({ "cliRequestId": 42 }),
                 request: serde_json::json!({ "toolName": "Bash", "command": "git status" }),
-                native: false,
+                gate: Gate::Page,
             },
         )
         .expect("raise the prompt");

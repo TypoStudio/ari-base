@@ -138,6 +138,23 @@ impl TrustKind {
     }
 }
 
+/// The stored trust kind of `deployment_id`, or `None` when there is no row, the store cannot be
+/// read, or the value is not one this build writes. Callers treat `None` as the least trust.
+pub fn trust_kind_of(ctx: &dyn RuntimeContext, deployment_id: &str) -> Option<TrustKind> {
+    let storage = ctx.storage().ok()?;
+    let kind: String = storage
+        .conn()
+        .query_row(
+            "SELECT trust_kind FROM deployments WHERE deployment_id = ?1",
+            [deployment_id],
+            |row| row.get(0),
+        )
+        .ok()?;
+    [TrustKind::Bundled, TrustKind::Standalone, TrustKind::Server]
+        .into_iter()
+        .find(|k| k.as_str() == kind)
+}
+
 /// The row an attached window's conversations and commands hang off, made without asking anyone:
 /// at T1 and T2 the app made both ends itself, so there is no manifest to read and no registration.
 /// An existing row keeps its label and gets `kind`.

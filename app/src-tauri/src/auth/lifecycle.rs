@@ -373,6 +373,8 @@ pub struct Lifecycle {
     /// The in-memory browser registry, so ending a registration can drop the approvals that hung
     /// off it without waiting for a restart (RLY-4-10). Absent on a build with no loopback listener.
     browsers: Mutex<Option<Arc<ApprovedBrowsers>>>,
+    /// The command core's elevation table (S-01), so 전체 작업 중단 ends every page's elevation too.
+    elevations: Mutex<Option<Arc<crate::runtime::permissions::Elevations>>>,
 }
 
 impl Lifecycle {
@@ -393,6 +395,7 @@ impl Lifecycle {
             leases: Mutex::new(None),
             loopback: Mutex::new(None),
             browsers: Mutex::new(None),
+            elevations: Mutex::new(None),
         })
     }
 
@@ -410,6 +413,10 @@ impl Lifecycle {
 
     pub fn set_browsers(&self, browsers: Arc<ApprovedBrowsers>) {
         *self.browsers.lock().expect("lifecycle lock") = Some(browsers);
+    }
+
+    pub fn set_elevations(&self, elevations: Arc<crate::runtime::permissions::Elevations>) {
+        *self.elevations.lock().expect("lifecycle lock") = Some(elevations);
     }
 
     /// The pause table, for the guard and the command core to be built from.
@@ -468,6 +475,10 @@ impl Lifecycle {
     /// who wants the connection closed as well pauses it, and the two being one button is exactly
     /// the confusion the design separates.
     pub async fn abort_all_work(&self) -> AbortReport {
+        // S-01: what this computer granted to pages ends before the work does.
+        if let Some(elevations) = self.elevations.lock().expect("lifecycle lock").as_ref() {
+            elevations.end_all();
+        }
         let mut report = AbortReport::default();
         for id in self.deployments() {
             let one = self.end_work(&id, EndReason::UserAbort).await;
@@ -1163,6 +1174,21 @@ mod tests {
         h.lifecycle.pause_all(false);
         assert!(!h.pauses.is_paused(A), "no server is left paused by a flag nobody can see");
         assert!(!h.pauses.is_paused(B));
+    }
+
+    /// S-01: 전체 작업 중단 also ends every elevation this computer granted to a page.
+    #[tokio::test]
+    async fn aborting_all_work_ends_every_elevation() {
+        use crate::runtime::permissions::{Elevation, Elevations};
+        let h = harness(FakeSessions::with_session(A, "s1"));
+        let elevations = Arc::new(Elevations::new());
+        elevations.grant(A, "conv_a", Elevation::Bypass);
+        elevations.grant(B, "conv_b", Elevation::Approve);
+        h.lifecycle.set_elevations(Arc::clone(&elevations));
+
+        h.lifecycle.abort_all_work().await;
+        assert_eq!(elevations.level(A, "conv_a"), Elevation::None);
+        assert_eq!(elevations.level(B, "conv_b"), Elevation::None);
     }
 
     /// 전체 작업 중단 stops work everywhere and changes no connection status — it is the separate

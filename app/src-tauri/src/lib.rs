@@ -810,6 +810,8 @@ pub fn run() {
                     // browser could never see the result of.
                     core = core.with_pause_gate(std::sync::Arc::clone(&pauses));
                     let core = std::sync::Arc::new(core);
+                    // S-01: 전체 작업 중단 ends every elevation the core holds.
+                    lifecycle.set_elevations(std::sync::Arc::clone(core.elevations()));
                     handle.attach_core(core);
                     // A logout closes this server's browser sessions (RLY-5-4); the registry lives
                     // on the transport, so the coordinator is given the transport.

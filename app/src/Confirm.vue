@@ -4,7 +4,7 @@
 
     <template v-else>
       <header>
-        <h1>{{ view.isPairing ? '이 브라우저를 연결할까요?' : view.isWindowEnrollment ? view.summary : '확인 필요' }}</h1>
+        <h1>{{ view.isPairing ? '이 브라우저를 연결할까요?' : view.isWindowEnrollment || view.isElevation ? view.summary : '확인 필요' }}</h1>
         <p class="ver">{{ view.deploymentId }}</p>
       </header>
 
@@ -108,8 +108,10 @@ const tail = computed(() => {
 })
 
 async function answer(approved: boolean) {
+  // Nothing on screen: there is no question this click could be about (S-30).
+  if (!view.value) return
   try {
-    await confirmAnswer(approved)
+    await confirmAnswer(view.value.id, approved)
     // Rust closes the window once it has the answer; clearing this first means a slow close does
     // not leave a live-looking question on screen.
     view.value = null

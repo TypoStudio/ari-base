@@ -26,6 +26,7 @@ use simple_issue_tracker_relay_lib::runtime::events::{EventFilter, EventSink, Ru
 use simple_issue_tracker_relay_lib::runtime::native::{
     NativeConfirm, NativeConfirmKind, NativeDecision, NativeUi,
 };
+use simple_issue_tracker_relay_lib::runtime::protocol::Decision;
 use simple_issue_tracker_relay_lib::runtime::runners::{self, CliRunner, Runner};
 use simple_issue_tracker_relay_lib::runtime::sessions::{
     self, SessionStore, StartInput, EVENT_SESSION_EVENT, EVENT_SESSION_PERMISSION,
@@ -336,6 +337,7 @@ async fn a_whole_session_runs_with_no_window_and_no_browser() {
             // No tracker to reach and no token to mint: the fake agent has no MCP either way.
             connect_mcp: Some(false),
             account_user_id: "u_alice".into(),
+            allow_skip_permissions: false,
         },
     )
     .await
@@ -366,6 +368,7 @@ async fn a_whole_session_runs_with_no_window_and_no_browser() {
         &sid,
         request_id.clone(),
         "allow",
+        Decision::Allow,
         None,
     )
     .await
@@ -439,15 +442,15 @@ async fn a_whole_session_runs_with_no_window_and_no_browser() {
 // Permission modes: every one reachable without a restart
 // ---------------------------------------------------------------------------
 
-/// A Claude session is launched so that any permission mode can be set on it later, in place.
+/// S-01, security review §4.1: only an elevated launch carries the skip flag.
 ///
 /// The CLI takes `bypassPermissions` out of band only from a child launched with
-/// `--allow-dangerously-skip-permissions`. Without that the only way to grant it was to stop the
-/// child and relaunch it, which ended the turn that was running — changing a permission in the
-/// issue-work dialog interrupted the work. The flag must not *start* the session in that mode:
+/// `--allow-dangerously-skip-permissions`, so that flag is what would let a page move a running
+/// child to "ask nothing". A launch whose caller does not hold the bypass elevation goes without
+/// it; one that does gets it. Either way the flag must not *start* the session in that mode:
 /// `--permission-mode` still decides where it begins.
 #[tokio::test]
-async fn a_claude_session_is_launched_so_any_mode_can_be_set_in_place() {
+async fn only_an_elevated_launch_carries_the_skip_flag() {
     if !Path::new("/bin/sh").exists() {
         println!("no /bin/sh on this machine — launch flags skipped");
         return;
@@ -486,56 +489,63 @@ async fn a_claude_session_is_launched_so_any_mode_can_be_set_in_place() {
     .await
     .expect("register the fixture runner");
 
-    sessions::start(
-        &shared,
-        &store,
-        StartInput {
-            issue_code: "SMOKE-2".into(),
-            issue_title: None,
-            deployment_id: DEPLOYMENT.into(),
-            title: None,
-            runner_id: registered.id().to_string(),
-            model: "fake-model".into(),
-            cwd: Some(ctx.path().to_string_lossy().into_owned()),
-            resume_session_id: None,
-            permission_mode: Some("default".into()),
-            effort: None,
-            isolated: false,
-            connect_mcp: Some(false),
-            account_user_id: "u_alice".into(),
-        },
-    )
-    .await
-    .expect("start the session");
+    for elevated in [false, true] {
+        let _ = std::fs::remove_file(&argv_log);
+        sessions::start(
+            &shared,
+            &store,
+            StartInput {
+                issue_code: "SMOKE-2".into(),
+                issue_title: None,
+                deployment_id: DEPLOYMENT.into(),
+                title: None,
+                runner_id: registered.id().to_string(),
+                model: "fake-model".into(),
+                cwd: Some(ctx.path().to_string_lossy().into_owned()),
+                resume_session_id: None,
+                permission_mode: Some("default".into()),
+                effort: None,
+                isolated: false,
+                connect_mcp: Some(false),
+                account_user_id: "u_alice".into(),
+                allow_skip_permissions: elevated,
+            },
+        )
+        .await
+        .expect("start the session");
 
-    // The child writes its argv before reading stdin; wait for the file rather than sleep blind.
-    let deadline = tokio::time::Instant::now() + WAIT;
-    let args = loop {
-        if let Ok(text) = std::fs::read_to_string(&argv_log) {
-            if !text.is_empty() {
+        // The child writes its argv before reading stdin, one line at a time; wait for the file
+        // and read it until two reads apart agree, so a half-written list is never judged.
+        let deadline = tokio::time::Instant::now() + WAIT;
+        let mut last = String::new();
+        let args = loop {
+            let text = std::fs::read_to_string(&argv_log).unwrap_or_default();
+            if !text.is_empty() && text == last {
                 break text.lines().map(str::to_string).collect::<Vec<_>>();
             }
-        }
-        assert!(tokio::time::Instant::now() < deadline, "the child never recorded its argv");
-        tokio::time::sleep(Duration::from_millis(20)).await;
-    };
+            last = text;
+            assert!(tokio::time::Instant::now() < deadline, "the child never recorded its argv");
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        };
 
-    assert!(
-        args.iter().any(|a| a == "--allow-dangerously-skip-permissions"),
-        "bypassPermissions would have to be granted by restarting the child: {args:?}"
-    );
-    assert!(
-        !args.iter().any(|a| a == "--dangerously-skip-permissions"),
-        "the session must not start with every check off: {args:?}"
-    );
-    let mode = args
-        .iter()
-        .position(|a| a == "--permission-mode")
-        .and_then(|i| args.get(i + 1))
-        .map(String::as_str);
-    assert_eq!(mode, Some("default"), "the starting mode is still the one asked for: {args:?}");
+        assert_eq!(
+            args.iter().any(|a| a == "--allow-dangerously-skip-permissions"),
+            elevated,
+            "the skip flag goes with the elevation and only with it: {args:?}"
+        );
+        assert!(
+            !args.iter().any(|a| a == "--dangerously-skip-permissions"),
+            "the session must not start with every check off: {args:?}"
+        );
+        let mode = args
+            .iter()
+            .position(|a| a == "--permission-mode")
+            .and_then(|i| args.get(i + 1))
+            .map(String::as_str);
+        assert_eq!(mode, Some("default"), "the starting mode is still the one asked for: {args:?}");
 
-    sessions::stop_deployment(&store, DEPLOYMENT).await;
+        sessions::stop_deployment(&store, DEPLOYMENT).await;
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -752,6 +762,7 @@ async fn a_disconnected_session_gets_mcp_and_a_double_resume_starts_one_child() 
             isolated: false,
             connect_mcp: Some(true),
             account_user_id: "u_alice".into(),
+            allow_skip_permissions: false,
         },
     )
     .await
@@ -803,8 +814,8 @@ async fn a_disconnected_session_gets_mcp_and_a_double_resume_starts_one_child() 
     .await;
 
     let (a, b) = tokio::join!(
-        sessions::resume(&shared, &store, DEPLOYMENT, &sid, None),
-        sessions::resume(&shared, &store, DEPLOYMENT, &sid, None),
+        sessions::resume(&shared, &store, DEPLOYMENT, &sid, None, false),
+        sessions::resume(&shared, &store, DEPLOYMENT, &sid, None, false),
     );
     assert_eq!(
         [a.is_ok(), b.is_ok()].iter().filter(|ok| **ok).count(),

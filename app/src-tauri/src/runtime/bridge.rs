@@ -43,7 +43,7 @@ use super::context::{EventScope, RuntimeContext};
 use super::conversations;
 use super::events::{EventFilter, RuntimeEvent};
 use super::outbox::EventLog;
-use super::permissions::{PermissionTable, RaisedPermission, DECIDED_BY_CLOSED};
+use super::permissions::{gate_for, PermissionTable, RaisedPermission, DECIDED_BY_CLOSED};
 use super::protocol::{
     ConversationDelta, Decision, InnerEvent, PermissionOption, TurnEnded, TurnStarted,
 };
@@ -409,7 +409,7 @@ impl Bridge {
             turn_id,
             summary: permission_summary(&tool_name, title, params.get("input")),
             tool_name,
-            native: needs_native_confirm(&params),
+            gate: gate_for(&params),
             options: offered_options(&params),
             internal_ref,
             request: params,
@@ -554,31 +554,6 @@ fn usage_of(payload: &serde_json::Value) -> Option<serde_json::Value> {
 /// `AskUserQuestion` carries `questions` instead and has no option list, and the same two choices
 /// are what answering it means. A prompt with neither would otherwise be un-answerable, because
 /// [`PermissionTable::decide`] refuses an option that was never offered.
-/// Whether this prompt has to be answered at this computer (RLY-4-7).
-///
-/// Two spellings, because two things raise prompts. A runtime that already knows the answer says so
-/// with `"native": true` on the params; one that describes the *option* instead — an ACP option whose
-/// `kind` names a native confirmation — is read the same way, since a prompt is native-only exactly
-/// when one of the things it offers needs the machine's own dialog (design §8's last line).
-///
-/// Nothing infers it from the tool name. "Which tools are dangerous" is a different question from
-/// "which decisions cannot be delegated", and guessing would either lock out ordinary prompts or
-/// silently let a native one through.
-fn needs_native_confirm(params: &serde_json::Value) -> bool {
-    if params.get("native").and_then(|v| v.as_bool()) == Some(true) {
-        return true;
-    }
-    params
-        .get("options")
-        .and_then(|v| v.as_array())
-        .is_some_and(|options| {
-            options.iter().any(|option| {
-                option.get("native").and_then(|v| v.as_bool()) == Some(true)
-                    || option.get("kind").and_then(|v| v.as_str()) == Some("native")
-            })
-        })
-}
-
 fn offered_options(params: &serde_json::Value) -> Vec<PermissionOption> {
     let listed: Vec<PermissionOption> = params
         .get("options")
@@ -1044,6 +1019,7 @@ pub fn decision_of(option_id: &str) -> Decision {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::runtime::permissions::{Elevation, PermissionError};
     use crate::runtime::test_ctx::InMemoryRuntimeContext;
     use crate::runtime::turns::{self, ConversationRow};
 
@@ -1773,6 +1749,51 @@ mod tests {
             !serde_json::to_string(&produced[0]).unwrap().contains(":42"),
             "the CLI request id must not be in the event"
         );
+    }
+
+    /// S-01. A write or exec tool the CLI asks about is classified at raise, so the page cannot
+    /// approve it on its own; a read-only one it can, and any prompt it can refuse.
+    #[test]
+    fn a_write_tool_raised_by_the_cli_cannot_be_approved_by_the_page_alone() {
+        let (ctx, bridge) = bridge();
+        let raise = |request_id: u64, tool: &str| {
+            let produced = bridge.absorb(&session_event(
+                sessions::EVENT_SESSION_PERMISSION,
+                serde_json::json!({
+                    "sessionId": SESSION, "server": A, "requestId": request_id,
+                    "params": {
+                        "toolName": tool,
+                        "input": {},
+                        "toolCall": { "title": tool, "kind": "other" },
+                        "options": [
+                            { "optionId": "allow", "name": "허용", "kind": "allow_once" },
+                            { "optionId": "deny", "name": "거부", "kind": "reject_once" },
+                        ],
+                    },
+                }),
+            ));
+            let InnerEvent::PermissionRequested(requested) = &produced[0] else {
+                panic!("permission.requested");
+            };
+            assert!(!requested.native, "the wire flag still means native-only: {tool}");
+            (requested.permission_id.clone(), requested.request_hash.clone())
+        };
+        let table = PermissionTable::new(ctx.clone() as Arc<dyn RuntimeContext>);
+
+        let (bash, bash_hash) = raise(1, "Bash");
+        assert_eq!(
+            table.decide(A, CONV, &bash, &bash_hash, "", "allow", Decision::Allow, Elevation::None),
+            Err(PermissionError::NeedsElevation),
+            "a page approved Bash without this computer"
+        );
+        table
+            .decide(A, CONV, &bash, &bash_hash, "", "deny", Decision::Deny, Elevation::None)
+            .expect("a refusal is always the page's to give");
+
+        let (read, read_hash) = raise(2, "Read");
+        table
+            .decide(A, CONV, &read, &read_hash, "", "allow", Decision::Allow, Elevation::None)
+            .expect("a read-only tool is the page's to approve");
     }
 
     #[test]

@@ -339,22 +339,29 @@ pub fn logs_recent(limit: Option<usize>) -> Vec<crate::logbuf::LogLine> {
 }
 
 /// The question the confirmation window should draw, or `None` once it has been answered
-/// (RLY-5-18). Polled by the window on mount.
+/// (RLY-5-18). Polled by the window on mount. Refused from any window but `confirm` (S-30).
 #[tauri::command]
-pub fn confirm_pending() -> Option<crate::runtime::confirm_window::ConfirmView> {
-    crate::runtime::confirm_window::current()
+pub fn confirm_pending(
+    window: tauri::WebviewWindow,
+) -> Result<Option<crate::runtime::confirm_window::ConfirmView>, String> {
+    crate::runtime::confirm_window::current_for(window.label())
 }
 
 /// The user's answer to that question. `approved` is the only thing a window may say — refusing by
 /// closing it is handled by the window event, and neither path can produce `Unavailable`, which
-/// means "nobody could be asked".
+/// means "nobody could be asked". `id` names the question the window drew, and only that question
+/// is answered; any window but `confirm` is refused (S-30).
 #[tauri::command]
-pub fn confirm_answer(approved: bool) {
-    crate::runtime::confirm_window::answer(if approved {
-        crate::runtime::native::NativeDecision::Approved
-    } else {
-        crate::runtime::native::NativeDecision::Denied
-    });
+pub fn confirm_answer(window: tauri::WebviewWindow, id: u64, approved: bool) -> Result<(), String> {
+    crate::runtime::confirm_window::answer_from(
+        window.label(),
+        id,
+        if approved {
+            crate::runtime::native::NativeDecision::Approved
+        } else {
+            crate::runtime::native::NativeDecision::Denied
+        },
+    )
 }
 
 /// Empties the log, so a user can clear it and reproduce a problem into a clean buffer.

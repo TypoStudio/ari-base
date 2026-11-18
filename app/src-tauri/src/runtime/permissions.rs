@@ -21,7 +21,9 @@
 //! told `permission_already_decided`. Checking and then writing would leave a window where both
 //! tabs read "undecided".
 
-use std::sync::Arc;
+use std::collections::HashMap;
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
 
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use base64::Engine;
@@ -30,6 +32,7 @@ use rusqlite::OptionalExtension;
 use sha2::{Digest, Sha256};
 
 use super::context::{RuntimeContext, RuntimeError};
+use super::deployments::TrustKind;
 use super::outbox::EventLog;
 use super::protocol::{reject, Decision, InnerEvent, PermissionDecided, PermissionOption, PermissionRequested};
 
@@ -62,6 +65,10 @@ pub enum PermissionError {
     /// answer it — not a relayed one, and not a loopback one either: the point of the question is
     /// that the person at this machine agreed.
     NativeOnly,
+    /// S-01. An approval of a write or exec tool ([`Gate::Elevated`]) from a page whose conversation
+    /// holds no [`Elevation::Approve`]. The command core asks this computer for the elevation and
+    /// decides again; the page cannot satisfy it by itself.
+    NeedsElevation,
     Storage(String),
 }
 
@@ -72,7 +79,9 @@ impl PermissionError {
             PermissionError::AlreadyDecided => reject::PERMISSION_ALREADY_DECIDED,
             PermissionError::Mismatch => reject::PERMISSION_REQUEST_MISMATCH,
             PermissionError::OptionUnknown => reject::PERMISSION_OPTION_UNKNOWN,
-            PermissionError::NativeOnly => reject::NATIVE_CONFIRM_REQUIRED,
+            PermissionError::NativeOnly | PermissionError::NeedsElevation => {
+                reject::NATIVE_CONFIRM_REQUIRED
+            }
             PermissionError::Storage(_) => reject::STORAGE_UNAVAILABLE,
         }
     }
@@ -87,6 +96,9 @@ impl PermissionError {
             PermissionError::OptionUnknown => "제시되지 않은 선택지입니다.".into(),
             PermissionError::NativeOnly => {
                 "대상 컴퓨터에서 확인해야 하는 요청입니다. 원격으로 승인할 수 없습니다.".into()
+            }
+            PermissionError::NeedsElevation => {
+                "이 도구를 승인하려면 이 컴퓨터에서 먼저 허용해야 합니다.".into()
             }
             PermissionError::Storage(e) => e.clone(),
         }
@@ -105,6 +117,213 @@ impl From<RuntimeError> for PermissionError {
     }
 }
 
+/// Who may answer a prompt (S-01). Stored in the `permissions.native` column as its number; the
+/// wire flag `native` is `true` for [`Gate::NativeOnly`] only, so fixtures and the page's "no
+/// approve button" rule are unchanged.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Gate {
+    /// The page may approve or refuse: read-only tools and questions put to the user.
+    Page = 0,
+    /// Only this computer's own dialog answers (RLY-4-7). The page may not even refuse.
+    NativeOnly = 1,
+    /// A write or exec tool. The page may refuse; approving needs [`Elevation::Approve`].
+    Elevated = 2,
+}
+
+impl Gate {
+    /// The column's value read back. Anything this build did not write is `NativeOnly`, the gate
+    /// no page passes (fail closed).
+    fn from_column(value: i64) -> Gate {
+        match value {
+            0 => Gate::Page,
+            2 => Gate::Elevated,
+            _ => Gate::NativeOnly,
+        }
+    }
+}
+
+/// What a page may do in one conversation beyond the read-only floor (S-01). Ordered.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Elevation {
+    /// Refuse anything, approve read-only prompts, set the safe modes.
+    None,
+    /// Also approve [`Gate::Elevated`] prompts and set the edit-tier modes.
+    Approve,
+    /// Also set every other mode; only a launch at this level carries the CLI's skip flag.
+    Bypass,
+}
+
+/// What a page holds before this computer has granted it anything (S-01, owner decision Q2).
+///
+/// The app's own bundled page (T1) approves tools with the buttons in its chat, so it starts at
+/// `Approve`; every other origin starts at `None`. Bypass-type modes are asked natively at every
+/// level. An origin with no readable kind is the caller's `None` (fail closed).
+pub fn baseline(kind: TrustKind) -> Elevation {
+    match kind {
+        TrustKind::Bundled => Elevation::Approve,
+        TrustKind::Standalone | TrustKind::Server => Elevation::None,
+    }
+}
+
+/// What setting `mode` needs (S-01). An allow-list: the safe modes need nothing, the edit-tier modes
+/// need [`Elevation::Approve`], and every other name — `bypassPermissions`, `dontAsk`, `auto`, and
+/// any name this build does not know — needs [`Elevation::Bypass`].
+pub fn mode_needs(mode: &str) -> Elevation {
+    match mode {
+        "" | "default" | "plan" => Elevation::None,
+        "acceptEdits" | "autoEdit" => Elevation::Approve,
+        _ => Elevation::Bypass,
+    }
+}
+
+/// How long a refused elevation is not asked again (S-01). A page that asks again at once gets the
+/// refusal without a window, so a hostile page cannot keep the confirm window up.
+pub const REFUSAL_COOLDOWN: Duration = Duration::from_secs(60);
+
+/// The elevations this computer granted, per `(deployment, conversation)` (S-01, owner decision
+/// Q1). In memory only: never written and never read from storage, so every grant ends with the
+/// process — and earlier with [`end`](Elevations::end) or [`end_all`](Elevations::end_all).
+#[derive(Default)]
+pub struct Elevations {
+    state: Mutex<ElevationState>,
+}
+
+#[derive(Default)]
+struct ElevationState {
+    granted: HashMap<(String, String), Elevation>,
+    /// The last refusal per conversation: the level that was refused and when.
+    refused: HashMap<(String, String), (Elevation, Instant)>,
+}
+
+impl Elevations {
+    pub fn new() -> Elevations {
+        Elevations::default()
+    }
+
+    /// What this computer granted in one conversation. `None` when nothing was.
+    pub fn level(&self, deployment_id: &str, conversation_id: &str) -> Elevation {
+        self.state
+            .lock()
+            .ok()
+            .and_then(|s| s.granted.get(&key(deployment_id, conversation_id)).copied())
+            .unwrap_or(Elevation::None)
+    }
+
+    /// Records a yes. A grant never lowers what the conversation already holds.
+    pub fn grant(&self, deployment_id: &str, conversation_id: &str, level: Elevation) {
+        if let Ok(mut s) = self.state.lock() {
+            let k = key(deployment_id, conversation_id);
+            s.refused.remove(&k);
+            let held = s.granted.entry(k).or_insert(Elevation::None);
+            *held = (*held).max(level);
+        }
+    }
+
+    /// Records a no to `level` at `now`.
+    pub fn refuse(&self, deployment_id: &str, conversation_id: &str, level: Elevation, now: Instant) {
+        if let Ok(mut s) = self.state.lock() {
+            s.refused.insert(key(deployment_id, conversation_id), (level, now));
+        }
+    }
+
+    /// Whether asking for `level` now would repeat a refusal inside [`REFUSAL_COOLDOWN`]. A
+    /// refusal of a lower level covers a higher one too; a refused `Bypass` does not stop an ask
+    /// for `Approve`. A table that cannot be read answers yes, so nothing is asked (fail closed).
+    pub fn recently_refused(
+        &self,
+        deployment_id: &str,
+        conversation_id: &str,
+        level: Elevation,
+        now: Instant,
+    ) -> bool {
+        let Ok(s) = self.state.lock() else {
+            return true;
+        };
+        s.refused
+            .get(&key(deployment_id, conversation_id))
+            .is_some_and(|(refused, at)| {
+                *refused <= level && now.saturating_duration_since(*at) < REFUSAL_COOLDOWN
+            })
+    }
+
+    /// Ends one conversation's elevation: `conversation.stop` and `conversation.remove`.
+    pub fn end(&self, deployment_id: &str, conversation_id: &str) {
+        if let Ok(mut s) = self.state.lock() {
+            let k = key(deployment_id, conversation_id);
+            s.granted.remove(&k);
+            s.refused.remove(&k);
+        }
+    }
+
+    /// Ends every elevation: the tray's 전체 작업 중단 (`Lifecycle::abort_all_work`).
+    pub fn end_all(&self) {
+        if let Ok(mut s) = self.state.lock() {
+            s.granted.clear();
+            s.refused.clear();
+        }
+    }
+}
+
+fn key(deployment_id: &str, conversation_id: &str) -> (String, String) {
+    (deployment_id.to_string(), conversation_id.to_string())
+}
+
+/// The tool names (stream-json, `toolCall.kind == "other"`) a page may approve by itself: they
+/// read, or they only touch the agent's own to-do list. An allow-list — anything not here is
+/// [`Gate::Elevated`].
+const READ_ONLY_TOOLS: &[&str] = &["Read", "Glob", "Grep", "LS", "NotebookRead", "TodoWrite"];
+
+/// ACP `toolCall.kind`s that only read or think.
+const READ_ONLY_KINDS: &[&str] = &["read", "search", "think"];
+
+/// The gate of a prompt, from the params the runtime raised it with (S-01).
+///
+/// `NativeOnly` exactly when the runtime says so (see [`needs_native_confirm`]); `Page` for a
+/// question put to the user and for the read-only allow-list; `Elevated` for everything else —
+/// `Bash`, `Write`, `Edit`, `WebFetch`, `WebSearch`, `ExitPlanMode`, every `mcp__*` tool, codex's
+/// approval methods and its MCP elicitation, and any name or kind this build does not know.
+pub fn gate_for(params: &serde_json::Value) -> Gate {
+    if needs_native_confirm(params) {
+        return Gate::NativeOnly;
+    }
+    let kind = params
+        .get("toolCall")
+        .and_then(|c| c.get("kind"))
+        .and_then(|v| v.as_str())
+        .unwrap_or("");
+    let tool = params.get("toolName").and_then(|v| v.as_str()).unwrap_or("");
+    // The question tool only: `questions` alone is a key of the tool's input, which the model writes.
+    if tool == "AskUserQuestion" && params.get("questions").is_some_and(|q| q.is_array()) {
+        return Gate::Page;
+    }
+    if READ_ONLY_KINDS.contains(&kind) || (kind == "other" && READ_ONLY_TOOLS.contains(&tool)) {
+        Gate::Page
+    } else {
+        Gate::Elevated
+    }
+}
+
+/// Whether this prompt has to be answered at this computer (RLY-4-7).
+///
+/// Two spellings, because two things raise prompts. A runtime that already knows the answer says so
+/// with `"native": true` on the params; one that describes the *option* instead — an ACP option whose
+/// `kind` names a native confirmation — is read the same way, since a prompt is native-only exactly
+/// when one of the things it offers needs the machine's own dialog (design §8's last line).
+fn needs_native_confirm(params: &serde_json::Value) -> bool {
+    if params.get("native").and_then(|v| v.as_bool()) == Some(true) {
+        return true;
+    }
+    params
+        .get("options")
+        .and_then(|v| v.as_array())
+        .is_some_and(|options| {
+            options.iter().any(|option| {
+                option.get("native").and_then(|v| v.as_bool()) == Some(true)
+                    || option.get("kind").and_then(|v| v.as_str()) == Some("native")
+            })
+        })
+}
+
 /// One prompt the CLI raised, on its way into the table.
 #[derive(Debug, Clone)]
 pub struct RaisedPermission {
@@ -119,19 +338,20 @@ pub struct RaisedPermission {
     pub internal_ref: serde_json::Value,
     /// What `requestHash` is taken over — the original request as the runtime received it.
     pub request: serde_json::Value,
-    /// This prompt can only be answered at this computer (RLY-4-7).
+    /// Who may answer this prompt — see [`Gate`]. Classified at raise by [`gate_for`].
     ///
-    /// Design §8's last line — "대상 컴퓨터의 네이티브 확인이 필요한 동작은 원격 승인으로 우회하지
-    /// 않는다" — is a statement about the *question*, not about the transport, so it is recorded with
-    /// the question rather than decided by whoever reads it later. A browser is told (the flag rides
-    /// on `permission.requested` and on the snapshot record) and draws no approve button; the answer
-    /// comes from this machine's own dialog, which arrives through `claim_by_internal_ref`.
+    /// [`Gate::NativeOnly`] is RLY-4-7: design §8's last line — "대상 컴퓨터의 네이티브 확인이
+    /// 필요한 동작은 원격 승인으로 우회하지 않는다" — is a statement about the *question*, not about
+    /// the transport, so it is recorded with the question rather than decided by whoever reads it
+    /// later. A browser is told (the `native` flag rides on `permission.requested` and on the
+    /// snapshot record) and draws no approve button; the answer comes from this machine's own
+    /// dialog, which arrives through `claim_by_internal_ref`.
     ///
     /// Hiding the button is not the enforcement — [`decide`](PermissionTable::decide) refuses every
     /// `permission.respond` for such a prompt with `native_confirm_required`, because a UI rule can
     /// be skipped by sending the frame directly. The app's own answer is unaffected: it arrives
     /// through [`claim_by_internal_ref`](PermissionTable::claim_by_internal_ref), not as a command.
-    pub native: bool,
+    pub gate: Gate,
 }
 
 /// One waiting prompt as [`pending_records`](PermissionTable::pending_records) reads it back.
@@ -240,7 +460,7 @@ impl PermissionTable {
                         expires_at_ms as i64,
                         raised.tool_name,
                         raised.summary,
-                        raised.native as i64,
+                        raised.gate as i64,
                         questions_blob,
                     ],
                 )
@@ -259,7 +479,7 @@ impl PermissionTable {
             summary: raised.summary,
             options: raised.options,
             expires_at_ms,
-            native: raised.native,
+            native: raised.gate == Gate::NativeOnly,
             questions,
         }))
     }
@@ -334,7 +554,8 @@ impl PermissionTable {
                         // Rows written before IST-22 still hold an expiry; it no longer means
                         // anything, and a stale number would draw the prompt as closed.
                         expires_at_ms: 0,
-                        native: row.get::<_, i64>(6)? != 0,
+                        // `1` only: an `Elevated` prompt (`2`) has an approve button.
+                        native: row.get::<_, i64>(6)? == Gate::NativeOnly as i64,
                         questions: None,
                     }, row.get::<_, Option<Vec<u8>>>(7)?))
                 },
@@ -366,6 +587,11 @@ impl PermissionTable {
     ///
     /// Every check design §8 lists except the generation, which the command core has already
     /// gated (`GenerationRule::Exact`) before this is reached.
+    ///
+    /// `elevation` is what the answering page holds in this conversation (S-01): its baseline
+    /// plus whatever this computer granted. It decides whether an approval of an
+    /// [`Gate::Elevated`] prompt is the page's to give.
+    #[allow(clippy::too_many_arguments)]
     pub fn decide(
         &self,
         deployment_id: &str,
@@ -375,6 +601,7 @@ impl PermissionTable {
         turn_id: &str,
         option_id: &str,
         decision: Decision,
+        elevation: Elevation,
     ) -> Result<Claimed, PermissionError> {
         let storage = self.ctx.storage()?;
         let conn = storage.conn();
@@ -398,7 +625,7 @@ impl PermissionTable {
             .optional()
             .map_err(|e| PermissionError::Storage(sql("read permission", e).to_string()))?;
 
-        let Some((stored_turn, stored_hash, options_json, stored_decision, native)) = row else {
+        let Some((stored_turn, stored_hash, options_json, stored_decision, gate)) = row else {
             return Err(PermissionError::NotFound);
         };
         if stored_decision.is_some() {
@@ -419,8 +646,15 @@ impl PermissionTable {
         // RLY-4-7, design §8's last line. Last of the checks and not first: an altered answer
         // is refused for what is actually wrong with it, and a native prompt is only reached by an answer that was otherwise correct. The refusal is the same for loopback and relay —
         // "원격으로 우회하지 않는다" is about the question, and no browser is the machine's own dialog.
-        if native != 0 {
-            return Err(PermissionError::NativeOnly);
+        //
+        // S-01, the same gate widened: a refusal passes everywhere but `NativeOnly`; an approval of
+        // an `Elevated` prompt needs the conversation's elevation.
+        match Gate::from_column(gate) {
+            Gate::NativeOnly => return Err(PermissionError::NativeOnly),
+            Gate::Elevated if decision == Decision::Allow && elevation < Elevation::Approve => {
+                return Err(PermissionError::NeedsElevation)
+            }
+            Gate::Elevated | Gate::Page => {}
         }
 
         // The claim. One statement, so two tabs cannot both read "undecided" and both write.
@@ -762,7 +996,7 @@ mod tests {
             options: options(),
             internal_ref: serde_json::json!("req-42"),
             request: serde_json::json!({ "toolName": "Bash", "input": { "command": "git status" } }),
-            native: false,
+            gate: Gate::Page,
         }
     }
 
@@ -845,11 +1079,11 @@ mod tests {
         let (permission_id, hash) = raise(&table, A);
 
         let claimed = table
-            .decide(A, CONV, &permission_id, &hash, "turn_1", "allow", Decision::Allow)
+            .decide(A, CONV, &permission_id, &hash, "turn_1", "allow", Decision::Allow, Elevation::None)
             .expect("first answer");
         assert_eq!(claimed.option_id, "allow");
 
-        let again = table.decide(A, CONV, &permission_id, &hash, "turn_1", "deny", Decision::Deny);
+        let again = table.decide(A, CONV, &permission_id, &hash, "turn_1", "deny", Decision::Deny, Elevation::None);
         assert_eq!(again, Err(PermissionError::AlreadyDecided));
         assert_eq!(
             again.unwrap_err().code(),
@@ -862,7 +1096,7 @@ mod tests {
         let (_ctx, table) = table();
         let (permission_id, hash) = raise(&table, A);
         assert_eq!(
-            table.decide(A, CONV, &permission_id, &hash, "turn_1", "allow_always", Decision::Allow),
+            table.decide(A, CONV, &permission_id, &hash, "turn_1", "allow_always", Decision::Allow, Elevation::None),
             Err(PermissionError::OptionUnknown)
         );
         // And the prompt is still open afterwards — a refused answer is not an answer.
@@ -874,11 +1108,11 @@ mod tests {
         let (_ctx, table) = table();
         let (permission_id, hash) = raise(&table, A);
         assert_eq!(
-            table.decide(A, CONV, &permission_id, "not-the-hash", "turn_1", "allow", Decision::Allow),
+            table.decide(A, CONV, &permission_id, "not-the-hash", "turn_1", "allow", Decision::Allow, Elevation::None),
             Err(PermissionError::Mismatch)
         );
         assert_eq!(
-            table.decide(A, CONV, &permission_id, &hash, "turn_9", "allow", Decision::Allow),
+            table.decide(A, CONV, &permission_id, &hash, "turn_9", "allow", Decision::Allow, Elevation::None),
             Err(PermissionError::Mismatch)
         );
     }
@@ -897,7 +1131,7 @@ mod tests {
         assert_eq!(table.pending(A, CONV).expect("pending"), vec![event.permission_id.clone()]);
         assert_eq!(table.pending_records(A, CONV).expect("records")[0].expires_at_ms, 0);
         table
-            .decide(A, CONV, &event.permission_id, &event.request_hash, "turn_1", "allow", Decision::Allow)
+            .decide(A, CONV, &event.permission_id, &event.request_hash, "turn_1", "allow", Decision::Allow, Elevation::None)
             .expect("a late answer is still an answer");
     }
 
@@ -910,7 +1144,7 @@ mod tests {
         let (answered_a, answered_hash) = raise(&table, A);
         let (open_b, _) = raise(&table, B);
         table
-            .decide(A, CONV, &answered_a, &answered_hash, "turn_1", "allow", Decision::Allow)
+            .decide(A, CONV, &answered_a, &answered_hash, "turn_1", "allow", Decision::Allow, Elevation::None)
             .expect("answer");
 
         let closed = table.close_pending(A, CONV).expect("close");
@@ -922,7 +1156,7 @@ mod tests {
 
         // A closed prompt is decided: an answer racing the close is told so.
         assert_eq!(
-            table.decide(A, CONV, &open_a, &hash_a, "turn_1", "allow", Decision::Allow),
+            table.decide(A, CONV, &open_a, &hash_a, "turn_1", "allow", Decision::Allow, Elevation::None),
             Err(PermissionError::AlreadyDecided)
         );
         assert!(table.close_pending(A, CONV).expect("close").is_empty());
@@ -937,7 +1171,7 @@ mod tests {
         let (_ctx, table) = table();
         let (permission_id, hash) = raise(&table, A);
         assert_eq!(
-            table.decide(B, CONV, &permission_id, &hash, "turn_1", "allow", Decision::Allow),
+            table.decide(B, CONV, &permission_id, &hash, "turn_1", "allow", Decision::Allow, Elevation::None),
             Err(PermissionError::NotFound)
         );
         // A's prompt is untouched by B's attempt.
@@ -949,7 +1183,7 @@ mod tests {
         let (_ctx, table) = table();
         let (permission_id, hash) = raise(&table, A);
         table
-            .decide(A, CONV, &permission_id, &hash, "turn_1", "deny", Decision::Deny)
+            .decide(A, CONV, &permission_id, &hash, "turn_1", "deny", Decision::Deny, Elevation::None)
             .expect("answer");
         assert!(table.pending(A, CONV).expect("pending").is_empty());
     }
@@ -964,5 +1198,220 @@ mod tests {
         assert_eq!(one, same);
         assert_ne!(one, other);
         assert_eq!(one.len(), 43, "base64url of 32 bytes, no padding");
+    }
+
+    fn raise_gated(table: &PermissionTable, gate: Gate) -> (String, String) {
+        let mut asked = raised();
+        asked.gate = gate;
+        let InnerEvent::PermissionRequested(e) = table.raise(A, CONV, asked).expect("raise") else {
+            panic!("permission.requested");
+        };
+        (e.permission_id, e.request_hash)
+    }
+
+    /// S-01, security review §4.1: the page may refuse any prompt it may see an answer button for,
+    /// and approve only the read-only ones.
+    #[test]
+    fn the_page_may_refuse_any_prompt_and_approve_only_a_read_only_one() {
+        let (_ctx, table) = table();
+        let answer = |gate: Gate, option: &str, decision: Decision| {
+            let (id, hash) = raise_gated(&table, gate);
+            table.decide(A, CONV, &id, &hash, "turn_1", option, decision, Elevation::None)
+        };
+
+        assert!(answer(Gate::Page, "allow", Decision::Allow).is_ok());
+        assert!(answer(Gate::Page, "deny", Decision::Deny).is_ok());
+        assert!(answer(Gate::Elevated, "deny", Decision::Deny).is_ok(), "a refusal needs nothing");
+        assert_eq!(
+            answer(Gate::Elevated, "allow", Decision::Allow),
+            Err(PermissionError::NeedsElevation)
+        );
+        // The decision is what counts, not which option it names: an allow naming the deny option
+        // is still an allow.
+        assert_eq!(
+            answer(Gate::Elevated, "deny", Decision::Allow),
+            Err(PermissionError::NeedsElevation)
+        );
+        assert_eq!(answer(Gate::NativeOnly, "deny", Decision::Deny), Err(PermissionError::NativeOnly));
+
+        // A refused approval is not an answer: the prompt is still open.
+        let (id, hash) = raise_gated(&table, Gate::Elevated);
+        let _ = table.decide(A, CONV, &id, &hash, "turn_1", "allow", Decision::Allow, Elevation::None);
+        assert!(table.pending(A, CONV).expect("pending").contains(&id));
+        // And the wire flag stays "native-only": an elevated prompt has an approve button.
+        let records = table.pending_records(A, CONV).expect("records");
+        let record = records.iter().find(|r| r.permission_id == id).expect("listed");
+        assert!(!record.native, "{record:?}");
+    }
+
+    #[test]
+    fn an_elevated_conversation_lets_the_page_approve_a_write_tool() {
+        let (_ctx, table) = table();
+        for elevation in [Elevation::Approve, Elevation::Bypass] {
+            let (id, hash) = raise_gated(&table, Gate::Elevated);
+            let claimed = table
+                .decide(A, CONV, &id, &hash, "turn_1", "allow", Decision::Allow, elevation)
+                .expect("an elevated page approves");
+            assert_eq!(claimed.decision, Decision::Allow);
+        }
+        // No elevation reaches past this computer's own dialog.
+        let (id, hash) = raise_gated(&table, Gate::NativeOnly);
+        assert_eq!(
+            table.decide(A, CONV, &id, &hash, "turn_1", "allow", Decision::Allow, Elevation::Bypass),
+            Err(PermissionError::NativeOnly)
+        );
+        // A value this build never writes is read as the strictest gate.
+        assert_eq!(Gate::from_column(7), Gate::NativeOnly);
+        assert_eq!(Gate::from_column(-1), Gate::NativeOnly);
+    }
+
+    /// The allow-list, by table: claude (stream-json) tool names, ACP kinds, codex methods, MCP
+    /// tools and questions.
+    #[test]
+    fn which_requests_the_page_may_approve() {
+        let claude = |tool: &str| {
+            serde_json::json!({ "toolName": tool, "input": {}, "toolCall": { "title": tool, "kind": "other" },
+                "options": [{ "optionId": "allow", "kind": "allow_once" }, { "optionId": "deny", "kind": "reject_once" }] })
+        };
+        for tool in ["Read", "Glob", "Grep", "LS", "NotebookRead", "TodoWrite"] {
+            assert_eq!(gate_for(&claude(tool)), Gate::Page, "{tool}");
+        }
+        for tool in [
+            "Bash", "Write", "Edit", "MultiEdit", "NotebookEdit", "WebFetch", "WebSearch", "ExitPlanMode",
+            "Task", "KillShell", "mcp__tracker__search_issues", "mcp__fs__read_file", "read", "Unknown", "",
+        ] {
+            assert_eq!(gate_for(&claude(tool)), Gate::Elevated, "{tool}");
+        }
+
+        // ACP: the kind decides, whatever the tool is called.
+        let acp = |kind: &str| serde_json::json!({ "toolCall": { "title": "x", "kind": kind },
+            "options": [{ "optionId": "allow_once", "kind": "allow_once" }] });
+        for kind in ["read", "search", "think"] {
+            assert_eq!(gate_for(&acp(kind)), Gate::Page, "{kind}");
+        }
+        for kind in ["edit", "delete", "move", "execute", "fetch", "switch_mode", "other", "Read", ""] {
+            assert_eq!(gate_for(&acp(kind)), Gate::Elevated, "{kind}");
+        }
+        // A read-only name means nothing outside stream-json's `other`.
+        assert_eq!(
+            gate_for(&serde_json::json!({ "toolName": "Read", "toolCall": { "kind": "execute" } })),
+            Gate::Elevated
+        );
+        assert_eq!(gate_for(&serde_json::json!({ "toolName": "Read" })), Gate::Elevated);
+
+        // Codex: both approval methods and MCP elicitation.
+        for method in [
+            "item/commandExecution/requestApproval",
+            "item/fileChange/requestApproval",
+            "mcpServer/elicitation/request",
+        ] {
+            assert_eq!(gate_for(&acp(method)), Gate::Elevated, "{method}");
+        }
+
+        // A question put to the user is the page's to answer.
+        assert_eq!(
+            gate_for(&serde_json::json!({ "toolName": "AskUserQuestion", "questions": [{ "question": "?" }],
+                "toolCall": { "kind": "other" } })),
+            Gate::Page
+        );
+        // `questions` copied from some other tool's input is not a question: the model writes tool
+        // input, so a write or exec tool must not become the page's by carrying that key.
+        for tool in ["Bash", "Write", "mcp__any__run"] {
+            assert_eq!(
+                gate_for(&serde_json::json!({ "toolName": tool, "questions": [{ "question": "?" }],
+                    "toolCall": { "kind": "other" } })),
+                Gate::Elevated,
+                "{tool}"
+            );
+        }
+        // `questions` that is not a list is not a question.
+        assert_eq!(
+            gate_for(&serde_json::json!({ "toolName": "AskUserQuestion", "questions": "x", "toolCall": { "kind": "other" } })),
+            Gate::Elevated
+        );
+
+        // Native-only wins over every other reading, as before.
+        let mut native = claude("Read");
+        native["native"] = serde_json::json!(true);
+        assert_eq!(gate_for(&native), Gate::NativeOnly);
+        assert_eq!(
+            gate_for(&serde_json::json!({ "toolCall": { "kind": "read" },
+                "options": [{ "optionId": "x", "kind": "native" }] })),
+            Gate::NativeOnly
+        );
+    }
+
+    /// S-01, owner decision Q1: an elevation is held per `(deployment, conversation)` and nowhere
+    /// else, and ends with a stop or remove (`end`) and with 전체 작업 중단 (`end_all`).
+    #[test]
+    fn an_elevation_belongs_to_one_conversation_and_ends_with_it() {
+        let table = Elevations::new();
+        assert_eq!(table.level(A, CONV), Elevation::None);
+
+        table.grant(A, CONV, Elevation::Approve);
+        assert_eq!(table.level(A, CONV), Elevation::Approve);
+        assert_eq!(table.level(A, "conv_other"), Elevation::None, "another conversation");
+        assert_eq!(table.level(B, CONV), Elevation::None, "the same id on another origin");
+
+        // A grant never lowers what is held.
+        table.grant(A, CONV, Elevation::Bypass);
+        table.grant(A, CONV, Elevation::Approve);
+        assert_eq!(table.level(A, CONV), Elevation::Bypass);
+
+        table.grant(A, "conv_other", Elevation::Approve);
+        table.end(A, CONV);
+        assert_eq!(table.level(A, CONV), Elevation::None);
+        assert_eq!(table.level(A, "conv_other"), Elevation::Approve, "ending one ends one");
+
+        table.grant(B, CONV, Elevation::Approve);
+        table.end_all();
+        assert_eq!(table.level(A, "conv_other"), Elevation::None);
+        assert_eq!(table.level(B, CONV), Elevation::None);
+
+        // The baseline is one match on the trust kind (owner decision Q2).
+        assert_eq!(baseline(TrustKind::Bundled), Elevation::Approve);
+        assert_eq!(baseline(TrustKind::Standalone), Elevation::None);
+        assert_eq!(baseline(TrustKind::Server), Elevation::None);
+    }
+
+    #[test]
+    fn a_refused_elevation_is_not_asked_again_at_once() {
+        let table = Elevations::new();
+        let t0 = Instant::now();
+        table.refuse(A, CONV, Elevation::Approve, t0);
+
+        let soon = t0 + Duration::from_secs(1);
+        assert!(table.recently_refused(A, CONV, Elevation::Approve, soon));
+        assert!(table.recently_refused(A, CONV, Elevation::Bypass, soon), "a larger ask too");
+        assert!(!table.recently_refused(A, "conv_other", Elevation::Approve, soon));
+        assert!(!table.recently_refused(B, CONV, Elevation::Approve, soon));
+        assert!(!table.recently_refused(A, CONV, Elevation::Approve, t0 + REFUSAL_COOLDOWN));
+
+        // A refused bypass does not stop the smaller question.
+        table.refuse(A, "conv_bypass", Elevation::Bypass, t0);
+        assert!(!table.recently_refused(A, "conv_bypass", Elevation::Approve, soon));
+        assert!(table.recently_refused(A, "conv_bypass", Elevation::Bypass, soon));
+
+        // A yes (asked another way, after the cooldown) clears the refusal, and so does an end.
+        table.grant(A, CONV, Elevation::Approve);
+        assert!(!table.recently_refused(A, CONV, Elevation::Approve, soon));
+        table.end(A, "conv_bypass");
+        assert!(!table.recently_refused(A, "conv_bypass", Elevation::Bypass, soon));
+    }
+
+    #[test]
+    fn only_the_safe_modes_need_nothing() {
+        for mode in ["", "default", "plan"] {
+            assert_eq!(mode_needs(mode), Elevation::None, "{mode:?}");
+        }
+        for mode in ["acceptEdits", "autoEdit"] {
+            assert_eq!(mode_needs(mode), Elevation::Approve, "{mode:?}");
+        }
+        for mode in [
+            "bypassPermissions", "dontAsk", "auto", "yolo", "Default", " default", "plan ", "PLAN",
+            "acceptedits", "anything-else",
+        ] {
+            assert_eq!(mode_needs(mode), Elevation::Bypass, "{mode:?}");
+        }
     }
 }

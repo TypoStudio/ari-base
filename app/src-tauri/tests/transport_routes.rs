@@ -27,7 +27,7 @@ use simple_issue_tracker_relay_lib::runtime::context::{EventScope, RuntimeContex
 use simple_issue_tracker_relay_lib::runtime::conversations;
 use simple_issue_tracker_relay_lib::runtime::events::RuntimeEvent;
 use simple_issue_tracker_relay_lib::runtime::permissions::{
-    PermissionTable, RaisedPermission,
+    Gate, PermissionTable, RaisedPermission,
 };
 use simple_issue_tracker_relay_lib::runtime::protocol::{InnerEvent, PermissionOption};
 use simple_issue_tracker_relay_lib::runtime::sessions;
@@ -725,7 +725,7 @@ fn raise(harness: &Harness) -> (String, String) {
                 ],
                 internal_ref: serde_json::json!({ "cliRequestId": 42 }),
                 request: serde_json::json!({ "toolName": "Bash", "command": "git status" }),
-                native: false,
+                gate: Gate::Page,
             },
         )
         .expect("raise");

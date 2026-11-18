@@ -52,7 +52,8 @@ use crate::transport::PausedDeployments;
 use super::context::RuntimeContext;
 use super::dedupe::{Begin, CommandResult, CommandToken, Dedupe, DedupeError, Duplicate, RecordedResult};
 use super::outbox::{EventLog, Outbox, Recorded};
-use super::permissions::PermissionTable;
+use super::native::{NativeConfirm, NativeConfirmKind, NativeDecision};
+use super::permissions::{mode_needs, Elevation, Elevations, PermissionError, PermissionTable};
 use super::protocol::{
     reject, CommandAccepted, CommandCompleted, CommandRejected, InnerCommand, InnerEvent,
     CONTROL_CONVERSATION_ID,
@@ -226,6 +227,10 @@ pub struct BackendRequest {
     /// local path read it — design §5 withholds a *remote* absolute path, which is a question about
     /// the road, not about the command.
     pub local: bool,
+    /// What the sending page holds in this conversation (S-01) when the command runs: its
+    /// baseline or what this computer granted. Every launch takes its mode and the CLI's skip flag
+    /// from this, so a stored mode above it is launched as the default.
+    pub elevation: Elevation,
 }
 
 /// Where a gated, de-duplicated command actually runs.
@@ -305,6 +310,9 @@ pub struct CommandCore {
     /// delivery: design §8's "첫 응답만 적용" is a race between two commands, and settling it
     /// anywhere but in front of the execution would let both of them run.
     permissions: PermissionTable,
+    /// S-01. What this computer granted per conversation. One table per core, which is one per
+    /// process; the tray's 전체 작업 중단 reaches it through `Lifecycle::set_elevations`.
+    elevations: Arc<Elevations>,
 }
 
 impl CommandCore {
@@ -319,6 +327,7 @@ impl CommandCore {
             outbox: Outbox::new(Arc::clone(&ctx)),
             lanes: ConversationLanes::new(),
             permissions: PermissionTable::new(Arc::clone(&ctx)),
+            elevations: Arc::new(Elevations::new()),
             ctx,
             scope,
             backend,
@@ -357,6 +366,10 @@ impl CommandCore {
 
     pub fn permissions(&self) -> &PermissionTable {
         &self.permissions
+    }
+
+    pub fn elevations(&self) -> &Arc<Elevations> {
+        &self.elevations
     }
 
     pub fn backend(&self) -> &Arc<dyn CommandBackend> {
@@ -621,6 +634,47 @@ impl CommandCore {
                 .await;
         }
 
+        // ---- S-01: a mode the page may not set by itself asks this computer first. The start is
+        // measured by the mode it would really run in — the runner's default when none is named —
+        // and refused before its row exists, so a refused start starts nothing.
+        let mode_asked = match &inner {
+            InnerCommand::ConversationStart(start) => Some((
+                super::sessions::initial_mode(self.ctx.as_ref(), &start.runner_id, &start.mode).await,
+                Some(super::conversations::StartMeta {
+                    org_id: start.org_id.clone(),
+                    workspace_id: start.workspace_id.clone(),
+                    runner_id: start.runner_id.clone(),
+                    model: start.model.clone(),
+                    mode: start.mode.clone(),
+                    effort: None,
+                    title: start.title.clone(),
+                }),
+            )),
+            InnerCommand::ConversationSetMode(set) => Some((set.mode.clone(), None)),
+            _ => None,
+        };
+        if let Some((mode, start)) = mode_asked {
+            let needs = mode_needs(&mode);
+            if needs > self.elevation_of(deployment_id, &conversation_id) {
+                if let Err((code, message)) =
+                    self.ask_elevation(deployment_id, &conversation_id, needs, start).await
+                {
+                    return self
+                        .finish(
+                            token,
+                            deployment_id,
+                            &conversation_id,
+                            CommandResult::rejected(code, message).with_revision(current_revision),
+                            &command_id,
+                            &client_request_id,
+                            current_revision,
+                            true,
+                        )
+                        .await;
+                }
+            }
+        }
+
         // ---- RLY-2-7: `conversation.start` creates its row *here*, before its own acceptance is
         // recorded, rather than during execution.
         //
@@ -693,23 +747,43 @@ impl CommandCore {
         // again by the command that follows it.
         let claimed = match &inner {
             InnerCommand::PermissionRespond(respond) => {
-                match self.permissions.decide(
-                    deployment_id,
-                    &conversation_id,
-                    &respond.permission_id,
-                    &respond.request_hash,
-                    &respond.turn_id,
-                    &respond.option_id,
-                    respond.decision,
-                ) {
+                let decide = |elevation| {
+                    self.permissions.decide(
+                        deployment_id,
+                        &conversation_id,
+                        &respond.permission_id,
+                        &respond.request_hash,
+                        &respond.turn_id,
+                        &respond.option_id,
+                        respond.decision,
+                        elevation,
+                    )
+                };
+                // S-01: an approval of a write or exec tool from a page that holds no elevation
+                // asks this computer once for the conversation, then is decided again from the top
+                // — the prompt may have been answered by another tab meanwhile.
+                let decided = match decide(self.elevation_of(deployment_id, &conversation_id)) {
+                    Err(PermissionError::NeedsElevation) => {
+                        match self
+                            .ask_elevation(deployment_id, &conversation_id, Elevation::Approve, None)
+                            .await
+                        {
+                            Ok(()) => decide(self.elevation_of(deployment_id, &conversation_id))
+                                .map_err(|e| (e.code(), e.message())),
+                            Err(refused) => Err(refused),
+                        }
+                    }
+                    other => other.map_err(|e| (e.code(), e.message())),
+                };
+                match decided {
                     Ok(claimed) => Some(claimed),
-                    Err(e) => {
+                    Err((code, message)) => {
                         return self
                             .finish(
                                 token,
                                 deployment_id,
                                 &conversation_id,
-                                CommandResult::rejected(e.code(), e.message())
+                                CommandResult::rejected(code, message)
                                     .with_revision(current_revision),
                                 &command_id,
                                 &client_request_id,
@@ -772,6 +846,14 @@ impl CommandCore {
             );
         }
 
+        // S-01: a stopped or removed conversation's elevation ends with it.
+        if matches!(
+            inner,
+            InnerCommand::ConversationStop(_) | InnerCommand::ConversationRemove(_)
+        ) {
+            self.elevations.end(deployment_id, &conversation_id);
+        }
+
         // ---- execution.
         let outcome = self
             .execute(
@@ -795,8 +877,10 @@ impl CommandCore {
             Executed::NotRouted(message) => {
                 CommandResult::rejected(reject::NOT_ROUTED_YET, message).with_revision(revision)
             }
-            Executed::Rejected { code, message } => {
-                CommandResult::rejected(&code, message).with_revision(revision)
+            Executed::Rejected { code, message, retryable } => {
+                CommandResult::rejected(&code, message)
+                    .with_revision(revision)
+                    .retryable(retryable)
             }
             Executed::Preempted => CommandResult::rejected(
                 reject::PREEMPTED,
@@ -816,6 +900,77 @@ impl CommandCore {
             true,
         )
         .await
+    }
+
+    /// What a page of `deployment_id` holds in `conversation_id` (S-01): the origin's baseline or
+    /// what this computer granted, whichever is higher. An origin whose trust kind cannot be read
+    /// has no baseline (fail closed).
+    fn elevation_of(&self, deployment_id: &str, conversation_id: &str) -> Elevation {
+        let baseline = super::deployments::trust_kind_of(self.ctx.as_ref(), deployment_id)
+            .map(super::permissions::baseline)
+            .unwrap_or(Elevation::None);
+        baseline.max(self.elevations.level(deployment_id, conversation_id))
+    }
+
+    /// Asks this computer to raise `conversation_id` to `level` (S-01), and records the answer.
+    ///
+    /// The question goes to the native confirm window on a blocking worker; nothing here holds a
+    /// lane lock, so a stop or an interrupt of the same conversation still passes while it is up.
+    /// A refusal is remembered for [`REFUSAL_COOLDOWN`](super::permissions::REFUSAL_COOLDOWN) and
+    /// the same ask inside it is refused without a window. `start` describes the conversation when
+    /// it has no start record yet (`conversation.start`).
+    async fn ask_elevation(
+        &self,
+        deployment_id: &str,
+        conversation_id: &str,
+        level: Elevation,
+        start: Option<super::conversations::StartMeta>,
+    ) -> Result<(), (&'static str, String)> {
+        let denied = || {
+            (
+                reject::NATIVE_DENIED,
+                "이 컴퓨터에서 허용하지 않았습니다.".to_string(),
+            )
+        };
+        if self
+            .elevations
+            .recently_refused(deployment_id, conversation_id, level, self.ctx.monotonic())
+        {
+            return Err(denied());
+        }
+        let start = match start {
+            Some(start) => start,
+            None => super::conversations::load_start(self.ctx.as_ref(), deployment_id, conversation_id)
+                .unwrap_or_default(),
+        };
+        let folder = if start.workspace_id.trim().is_empty() {
+            "기본 작업 폴더".to_string()
+        } else {
+            super::sandbox::root_for(self.ctx.as_ref(), deployment_id, &start.workspace_id)
+                .await
+                .map(|p| p.display().to_string())
+                .unwrap_or_else(|_| "알 수 없음".to_string())
+        };
+        let request = elevation_question(deployment_id, level, &start, &folder);
+        let ctx = Arc::clone(&self.ctx);
+        let decision = tokio::task::spawn_blocking(move || ctx.ui().confirm(request))
+            .await
+            .unwrap_or(NativeDecision::Unavailable);
+        match decision {
+            NativeDecision::Approved => {
+                self.elevations.grant(deployment_id, conversation_id, level);
+                Ok(())
+            }
+            NativeDecision::Denied => {
+                self.elevations
+                    .refuse(deployment_id, conversation_id, level, self.ctx.monotonic());
+                Err(denied())
+            }
+            NativeDecision::Unavailable => Err((
+                reject::NATIVE_CONFIRM_REQUIRED,
+                "이 컴퓨터에서 확인해야 합니다. 확인할 수 있는 사람이 없습니다.".to_string(),
+            )),
+        }
     }
 
     /// Runs the command, on its lane when it has one.
@@ -894,6 +1049,7 @@ impl CommandCore {
                 browser_key_id: browser_key_id.to_string(),
                 account_user_id: account_user_id.to_string(),
                 local,
+                elevation: self.elevation_of(deployment_id, inner.common().conversation_id),
             })
             .await
         {
@@ -902,13 +1058,20 @@ impl CommandCore {
                 "`{}` 은 아직 이 경로로 연결되지 않았습니다.",
                 inner.type_name()
             )),
-            Err(message) => match split_coded(&message) {
-                Some((code, text)) => Executed::Rejected {
-                    code: code.to_string(),
-                    message: text.to_string(),
-                },
-                None => Executed::Failed(message),
-            },
+            Err(message) => {
+                let (retryable, message) = match message.strip_prefix(RETRYABLE_REJECTION) {
+                    Some(rest) => (true, rest.to_string()),
+                    None => (false, message),
+                };
+                match split_coded(&message) {
+                    Some((code, text)) => Executed::Rejected {
+                        code: code.to_string(),
+                        message: text.to_string(),
+                        retryable,
+                    },
+                    None => Executed::Failed(message),
+                }
+            }
         }
     }
 
@@ -1067,7 +1230,7 @@ enum Executed {
     Failed(String),
     NotRouted(String),
     /// The backend refused and named the `command.rejected.code` itself — see [`coded_rejection`].
-    Rejected { code: String, message: String },
+    Rejected { code: String, message: String, retryable: bool },
     Preempted,
 }
 
@@ -1083,8 +1246,81 @@ enum Executed {
 const CODED_REJECTION: char = '\u{1}';
 
 /// A backend error that names the `command.rejected.code` it should become.
+/// `mode` when `elevation` covers it, else the default mode (S-01).
+fn mode_within(mode: &str, elevation: Elevation) -> String {
+    if mode_needs(mode) <= elevation {
+        mode.to_string()
+    } else {
+        String::new()
+    }
+}
+
+/// The S-01 question. Rows are `label\tvalue` so the confirm window lays them out; the last line is
+/// the plain sentence about what a yes means, shown by the window and by the OS fallback alike.
+fn elevation_question(
+    deployment_id: &str,
+    level: Elevation,
+    start: &super::conversations::StartMeta,
+    folder: &str,
+) -> NativeConfirm {
+    let bypass = level >= Elevation::Bypass;
+    let title = one_line(start.title.as_deref().unwrap_or(""), 120);
+    let runner = one_line(&start.runner_id, 120);
+    let (summary, meaning) = if bypass {
+        (
+            "이 대화를 확인 없이 실행하도록 할까요?",
+            "허용하면 앱을 끝낼 때까지 이 페이지가 이 대화를 묻지 않고 실행하는 모드로 바꿀 수 있고, \
+             이 대화의 도구 사용(파일 쓰기·명령 실행)도 승인할 수 있습니다.",
+        )
+    } else {
+        (
+            "이 대화의 도구 승인을 페이지에 맡길까요?",
+            "허용하면 앱을 끝낼 때까지 이 페이지가 이 대화의 도구 사용(파일 쓰기·명령 실행)을 \
+             승인할 수 있습니다.",
+        )
+    };
+    NativeConfirm {
+        kind: NativeConfirmKind::Elevation { bypass },
+        deployment_id: deployment_id.to_string(),
+        summary: summary.to_string(),
+        detail: format!(
+            "요청한 곳\t{}\n대화\t{}\n러너\t{}\n작업 폴더\t{}\n{meaning}",
+            one_line(deployment_id, 120),
+            if title.is_empty() { "(제목 없음)".to_string() } else { title },
+            if runner.is_empty() { "(기본)".to_string() } else { runner },
+            one_line(folder, 240),
+        ),
+    }
+}
+
+/// `text` on one line for the question: control characters dropped, runs of whitespace made one
+/// space (the window splits rows on a tab or two spaces), and at most `max` characters.
+fn one_line(text: &str, max: usize) -> String {
+    let cleaned: String = text
+        .chars()
+        .map(|c| if c.is_control() || c.is_whitespace() { ' ' } else { c })
+        .collect();
+    cleaned
+        .split(' ')
+        .filter(|w| !w.is_empty())
+        .collect::<Vec<_>>()
+        .join(" ")
+        .chars()
+        .take(max)
+        .collect()
+}
+
 pub fn coded_rejection(code: &str, message: impl Into<String>) -> String {
     format!("{CODED_REJECTION}{code}{CODED_REJECTION}{}", message.into())
+}
+
+/// Marks a [`coded_rejection`] as one the page may retry (`command.rejected.retryable`). U+0002 for
+/// the same reason as [`CODED_REJECTION`].
+const RETRYABLE_REJECTION: char = '\u{2}';
+
+/// A [`coded_rejection`] the page may send again once the moment has passed.
+pub fn retryable_rejection(code: &str, message: impl Into<String>) -> String {
+    format!("{RETRYABLE_REJECTION}{}", coded_rejection(code, message))
 }
 
 /// Splits [`coded_rejection`] back into `(code, message)`.
@@ -1351,6 +1587,7 @@ impl RuntimeBackend {
         &self,
         deployment_id: &str,
         conversation_id: &str,
+        elevation: Elevation,
     ) -> Result<String, String> {
         if let Some(id) = self.live_session_id(deployment_id, conversation_id).await {
             return Ok(id);
@@ -1384,7 +1621,9 @@ impl RuntimeBackend {
                 model: start.model.clone(),
                 cwd: self.start_cwd(deployment_id, &start.workspace_id).await,
                 resume_session_id: native,
-                permission_mode: Some(start.mode.clone()),
+                // S-01: no dialog at prompt time. A stored mode the page no longer holds (after a
+                // restart, a stop, 전체 작업 중단) is launched as the default, and the record says so.
+                permission_mode: Some(self.clamp_stored_mode(deployment_id, conversation_id, &start.mode, elevation)),
                 effort: start.effort.clone(),
                 isolated: false,
                 connect_mcp: None,
@@ -1394,6 +1633,7 @@ impl RuntimeBackend {
                     deployment_id,
                     conversation_id,
                 ),
+                allow_skip_permissions: elevation >= Elevation::Bypass,
             },
         )
         .await?;
@@ -1474,6 +1714,26 @@ impl RuntimeBackend {
         Ok(true)
     }
 
+    /// `mode` when `elevation` covers it, else the default — written into the start record so every
+    /// tab shows the mode the conversation really runs in (S-01).
+    fn clamp_stored_mode(
+        &self,
+        deployment_id: &str,
+        conversation_id: &str,
+        mode: &str,
+        elevation: Elevation,
+    ) -> String {
+        let within = mode_within(mode, elevation);
+        if within != mode {
+            if let Err(e) =
+                self.update_start(deployment_id, conversation_id, |s| s.mode = within.clone())
+            {
+                eprintln!("[relay] conversation mode not stored: {e}");
+            }
+        }
+        within
+    }
+
     async fn start_cwd(&self, deployment_id: &str, workspace_id: &str) -> Option<String> {
         if workspace_id.trim().is_empty() {
             return None;
@@ -1531,6 +1791,7 @@ impl CommandBackend for RuntimeBackend {
             // fields: `quick.start-issue-work` dispatches once per `commandId`, so the id has to
             // reach the coordinator.
             let command_id = request.command.common().command_id.to_string();
+            let elevation = request.elevation;
             option_values_ok(&request.command)?;
 
             match request.command {
@@ -1558,9 +1819,13 @@ impl CommandBackend for RuntimeBackend {
                     )
                     .await;
                     // IST-111 — no mode asked for: the runner's default.
-                    let mode =
-                        super::sessions::initial_mode(self.ctx.as_ref(), &start.runner_id, &start.mode)
-                            .await;
+                    // S-01: the core has asked for what this mode needs; a mode the page still does
+                    // not hold (the runner's default changed in between) is launched as the default.
+                    let mode = mode_within(
+                        &super::sessions::initial_mode(self.ctx.as_ref(), &start.runner_id, &start.mode)
+                            .await,
+                        elevation,
+                    );
                     let session = if quick {
                         None
                     } else {
@@ -1591,6 +1856,7 @@ impl CommandBackend for RuntimeBackend {
                                 // The starting browser's account (IST-75), which the core has
                                 // already recorded on the conversation row.
                                 account_user_id: request.account_user_id.clone(),
+                                allow_skip_permissions: elevation >= Elevation::Bypass,
                             },
                         )
                         .await?)
@@ -1668,6 +1934,12 @@ impl CommandBackend for RuntimeBackend {
                     // handed to a CLI — so it is routed before the session lookup, which a quick
                     // conversation on an HTTP runner does not have an answer for.
                     if let Some(quick) = self.quickchat_for(&deployment, &conversation) {
+                        // S-01: the loop launches its CLI from the start record's mode.
+                        if let Ok(start) =
+                            super::conversations::load_start(self.ctx.as_ref(), &deployment, &conversation)
+                        {
+                            self.clamp_stored_mode(&deployment, &conversation, &start.mode, elevation);
+                        }
                         return quick.prompt(
                             &deployment,
                             &conversation,
@@ -1681,7 +1953,7 @@ impl CommandBackend for RuntimeBackend {
                     // Held until the prompt is in, so the trigger worker cannot swap the child
                     // in between (IST-48).
                     let _held = self.sessions.lock_conversation(&deployment, &conversation).await;
-                    let id = self.session_for_prompt(&deployment, &conversation).await?;
+                    let id = self.session_for_prompt(&deployment, &conversation, elevation).await?;
                     super::sessions::send_prompt(
                         self.ctx.as_ref(),
                         &self.sessions,
@@ -1718,12 +1990,29 @@ impl CommandBackend for RuntimeBackend {
                 }
                 InnerCommand::ConversationResume(resume) => {
                     let id = self.session_id(&deployment, &conversation)?;
+                    // S-01: the session relaunches in the mode it ran in, unless the page no longer
+                    // holds it — then in the default, and the start record follows.
+                    let ran_in = self
+                        .sessions
+                        .get(&deployment, &id)
+                        .await
+                        .and_then(|session| session.permission_mode)
+                        .unwrap_or_default();
+                    let mode = mode_within(&ran_in, elevation);
+                    if mode != ran_in {
+                        if let Ok(start) =
+                            super::conversations::load_start(self.ctx.as_ref(), &deployment, &conversation)
+                        {
+                            self.clamp_stored_mode(&deployment, &conversation, &start.mode, elevation);
+                        }
+                    }
                     let session = super::sessions::resume(
                         &self.ctx,
                         &self.sessions,
                         &deployment,
                         &id,
-                        None,
+                        (mode != ran_in).then_some(mode),
+                        elevation >= Elevation::Bypass,
                     )
                     .await?;
                     let _ = resume;
@@ -1762,14 +2051,39 @@ impl CommandBackend for RuntimeBackend {
                         // The bridge writes a live session's mode to the start record once the
                         // session reports it (`bridge::on_mode`).
                         Some(id) => {
-                            super::sessions::set_mode(
-                                self.ctx.as_ref(),
-                                &self.sessions,
-                                &deployment,
-                                &id,
-                                &set.mode,
-                            )
-                            .await?;
+                            let session = self.sessions.get(&deployment, &id).await;
+                            match session {
+                                // S-01, owner decision Q3: a child launched without the skip flag
+                                // cannot take a bypass-type mode in place. Idle, it is stopped and
+                                // the start record names the mode, so the next prompt relaunches
+                                // it (with `--resume`) under that mode and the flag; while a turn
+                                // runs the change is refused and the page retries.
+                                Some(session)
+                                    if super::sessions::needs_relaunch_for_mode(&session, &set.mode) =>
+                                {
+                                    if session.status != super::sessions::SessionStatus::Idle {
+                                        return Err(retryable_rejection(
+                                            reject::RUNTIME,
+                                            "작업이 진행 중이라 지금은 이 모드로 바꿀 수 없습니다. 작업이 끝난 뒤 다시 시도해 주세요.",
+                                        ));
+                                    }
+                                    let mode = set.mode.clone();
+                                    if !self.update_start(&deployment, &conversation, |s| s.mode = mode)? {
+                                        return Err("이 대화는 다시 시작할 수 없어 이 모드로 바꿀 수 없습니다".to_string());
+                                    }
+                                    super::sessions::stop(&self.sessions, &deployment, &id).await?;
+                                }
+                                _ => {
+                                    super::sessions::set_mode(
+                                        self.ctx.as_ref(),
+                                        &self.sessions,
+                                        &deployment,
+                                        &id,
+                                        &set.mode,
+                                    )
+                                    .await?;
+                                }
+                            }
                         }
                         None => {
                             let mode = set.mode.clone();
@@ -1856,6 +2170,8 @@ impl CommandBackend for RuntimeBackend {
                         &id,
                         internal_ref,
                         &respond.option_id,
+                        // The claimed decision, so a refusal reaches the agent as one (S-01).
+                        respond.decision,
                         respond.answers.clone(),
                     )
                     .await?;
@@ -2519,7 +2835,7 @@ mod tests {
         )
         .expect("start meta");
 
-        let refused = backend.session_for_prompt(A, "conv_1").await;
+        let refused = backend.session_for_prompt(A, "conv_1", Elevation::None).await;
         assert_eq!(refused, Err("세션이 종료되었습니다".to_string()));
     }
 
@@ -2577,6 +2893,8 @@ mod tests {
                 browser_key_id: "bk_1".into(),
                 account_user_id: "u_alice".into(),
                 local: true,
+                // `acceptEdits` below is an edit-tier mode (S-01).
+                elevation: Elevation::Approve,
             })
         };
 

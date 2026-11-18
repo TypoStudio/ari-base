@@ -1994,6 +1994,10 @@ impl RuntimeModelRunner {
                     &turn.deployment_id,
                     &turn.conversation_id,
                 ),
+                // Never for the quick-chat loop's child (S-01): the loop does not know the page's
+                // elevation. Its mode is the start record's, passed as `--permission-mode`, and
+                // the prompt arm clamps that record to what the page holds before the loop runs.
+                allow_skip_permissions: false,
             },
         )
         .await?;

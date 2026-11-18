@@ -49,6 +49,7 @@ use tokio::sync::{mpsc, Mutex};
 use uuid::Uuid;
 
 use super::acp;
+use super::protocol::Decision;
 use super::codex;
 use super::config;
 use super::context::{AppFile, EventScope};
@@ -389,6 +390,10 @@ pub struct AgentSession {
     /// See [`StartInput::connect_mcp`].
     #[serde(default)]
     pub connect_mcp: Option<bool>,
+    /// Whether this child was launched with `--allow-dangerously-skip-permissions` (S-01). Never
+    /// written to disk or the wire, so a session read back from storage is always `false`.
+    #[serde(skip)]
+    pub allow_skip_permissions: bool,
     #[serde(default)]
     pub error: Option<String>,
     /// Absolute path of the raw NDJSON transcript.
@@ -784,6 +789,9 @@ pub struct StartInput {
     /// The account connected to this server that the session acts as (IST-75) — whose credential
     /// the MCP proxy forwards the agent's calls under. The conversation's account.
     pub account_user_id: String,
+    /// Launch a claude child with `--allow-dangerously-skip-permissions` (S-01). Only a caller whose
+    /// page holds [`Elevation::Bypass`](super::permissions::Elevation) in the conversation sets it.
+    pub allow_skip_permissions: bool,
 }
 
 /// Resolves a runner id to a CLI runner that speaks the streaming protocol.
@@ -871,6 +879,7 @@ pub async fn start(
         effort: input.effort.filter(|e| !e.trim().is_empty()),
         isolated: input.isolated,
         connect_mcp: input.connect_mcp,
+        allow_skip_permissions: input.allow_skip_permissions,
         error: None,
         log: None,
     };
@@ -896,6 +905,7 @@ pub async fn resume(
     deployment_id: &str,
     id: &str,
     permission_mode: Option<String>,
+    allow_skip_permissions: bool,
 ) -> Result<AgentSession, String> {
     let key = SessionKey::new(deployment_id, id);
     // Checked and claimed under one lock. Two resumes arriving together (a reload, a double click)
@@ -917,7 +927,8 @@ pub async fn resume(
         entry.meta.status = SessionStatus::Starting;
         (entry.meta.clone(), previous)
     };
-    let launched = relaunch(ctx, store, deployment_id, meta, permission_mode).await;
+    let launched =
+        relaunch(ctx, store, deployment_id, meta, permission_mode, allow_skip_permissions).await;
     if launched.is_err() {
         // Give the claim back, so the session can be resumed again once the cause is fixed.
         store.update(&key, |s| s.status = previous).await;
@@ -931,6 +942,7 @@ async fn relaunch(
     deployment_id: &str,
     mut meta: AgentSession,
     permission_mode: Option<String>,
+    allow_skip_permissions: bool,
 ) -> Result<AgentSession, String> {
     // The runner may have been re-typed since; the session follows whatever it speaks now.
     let (cli, protocol, cwd) = resolve_cli(
@@ -945,6 +957,8 @@ async fn relaunch(
     if permission_mode.is_some() {
         meta.permission_mode = permission_mode;
     }
+    // The relaunch's caller decides, never what the previous child had (S-01).
+    meta.allow_skip_permissions = allow_skip_permissions;
     meta.status = SessionStatus::Starting;
     meta.error = None;
     meta.pid = None;
@@ -1052,6 +1066,7 @@ async fn launch(
         mcp_config_path.as_deref(),
         meta.isolated,
         codex_home.as_deref(),
+        meta.allow_skip_permissions,
     );
     let mut child = match spawned {
         Err(e) => {
@@ -1129,19 +1144,19 @@ async fn launch(
     Ok(meta)
 }
 
+/// The child's argument list, apart from the binary. Split out of [`spawn_child`] so what a launch
+/// carries can be checked without starting a process.
 #[allow(clippy::too_many_arguments)]
-fn spawn_child(
-    cli: &CliRunner,
+fn launch_args(
     protocol: Protocol,
     model: &str,
-    cwd: Option<&str>,
     resume_session_id: Option<&str>,
     permission_mode: Option<&str>,
     effort: Option<&str>,
     mcp_config_path: Option<&std::path::Path>,
     isolated: bool,
-    codex_home: Option<&std::path::Path>,
-) -> Result<tokio::process::Child, String> {
+    allow_skip_permissions: bool,
+) -> Vec<String> {
     let mut args: Vec<String> = match protocol {
         Protocol::StreamJson => vec![
             "-p".into(),
@@ -1186,12 +1201,16 @@ fn spawn_child(
             args.push("--effort".into());
             args.push(effort.to_string());
         }
-        // Makes `bypassPermissions` reachable out of band without starting in it. Without this the
+        // Makes `bypassPermissions` reachable out of band without starting in it: without it the
         // CLI refuses `set_permission_mode` to that one mode ("the session was not launched with
-        // --dangerously-skip-permissions"), and the only way to grant it was to stop the child —
-        // which ended whatever turn was running. The mode still starts as `--permission-mode` says;
-        // this only lets `set_mode` move it there later.
-        args.push("--allow-dangerously-skip-permissions".into());
+        // --dangerously-skip-permissions"). The mode still starts as `--permission-mode` says.
+        //
+        // Only for a launch whose caller holds the bypass elevation (S-01, security review §4.1):
+        // anything else could let a page move the child to "ask nothing" later. A child launched
+        // without it is relaunched when a bypass mode is granted — see `needs_relaunch_for_mode`.
+        if allow_skip_permissions {
+            args.push("--allow-dangerously-skip-permissions".into());
+        }
         if let Some(sid) = resume_session_id.filter(|s| !s.is_empty()) {
             args.push("--resume".into());
             args.push(sid.to_string());
@@ -1207,6 +1226,33 @@ fn spawn_child(
         }
     }
 
+    args
+}
+
+#[allow(clippy::too_many_arguments)]
+fn spawn_child(
+    cli: &CliRunner,
+    protocol: Protocol,
+    model: &str,
+    cwd: Option<&str>,
+    resume_session_id: Option<&str>,
+    permission_mode: Option<&str>,
+    effort: Option<&str>,
+    mcp_config_path: Option<&std::path::Path>,
+    isolated: bool,
+    codex_home: Option<&std::path::Path>,
+    allow_skip_permissions: bool,
+) -> Result<tokio::process::Child, String> {
+    let args = launch_args(
+        protocol,
+        model,
+        resume_session_id,
+        permission_mode,
+        effort,
+        mcp_config_path,
+        isolated,
+        allow_skip_permissions,
+    );
     let mut cmd = Command::new(&cli.binary);
     cmd.args(&args)
         .stdin(Stdio::piped())
@@ -1452,6 +1498,16 @@ async fn send_control(
     Ok(())
 }
 
+/// Whether moving `session` to `mode` needs a new child (S-01, owner decision Q3): a claude child
+/// launched without `--allow-dangerously-skip-permissions` cannot take a bypass-type mode in place.
+/// The caller stops an idle child and lets the next prompt relaunch it, with `--resume`, under the
+/// new mode and the flag; while a turn runs it refuses and the page retries.
+pub fn needs_relaunch_for_mode(session: &AgentSession, mode: &str) -> bool {
+    session.protocol == Protocol::StreamJson
+        && !session.allow_skip_permissions
+        && super::permissions::mode_needs(mode) == super::permissions::Elevation::Bypass
+}
+
 /// Switches the permission mode mid-conversation.
 ///
 /// All three transports do this in place, by different means, and none disturbs a turn already in
@@ -1473,11 +1529,15 @@ pub async fn set_mode(
     // `--permission-mode` is a launch argument, but the CLI also accepts it out of band, so the
     // child does not have to be restarted to change what the agent may do.
     if meta.protocol == Protocol::StreamJson {
-        // Every mode, `bypassPermissions` included: `spawn_child` launches with
-        // `--allow-dangerously-skip-permissions`, which is what the CLI wants before it will take
-        // that one out of band. Checked against Claude Code 2.1.275 — without the flag the reply
-        // is "Cannot set permission mode to bypassPermissions because the session was not
-        // launched with --dangerously-skip-permissions", with it `{"mode":"bypassPermissions"}`.
+        // `bypassPermissions` only from a child launched with `--allow-dangerously-skip-permissions`,
+        // which is what the CLI wants before it will take that one out of band. Checked against
+        // Claude Code 2.1.275 — without the flag the reply is "Cannot set permission mode to
+        // bypassPermissions because the session was not launched with
+        // --dangerously-skip-permissions", with it `{"mode":"bypassPermissions"}`. A child
+        // launched without it is relaunched instead (S-01) — see [`needs_relaunch_for_mode`].
+        if needs_relaunch_for_mode(&meta, mode_id) {
+            return Err("이 세션은 다시 시작해야 이 모드로 바꿀 수 있습니다".to_string());
+        }
         //
         // The CLI names the unset mode `default` and rejects an empty string outright
         // ("must be one of acceptEdits, auto, bypassPermissions, default, dontAsk, plan").
@@ -2388,6 +2448,7 @@ pub async fn respond_permission(
     id: &str,
     request_id: serde_json::Value,
     option_id: &str,
+    decision: Decision,
     answers: Option<serde_json::Value>,
 ) -> Result<(), String> {
     let key = SessionKey::new(deployment_id, id);
@@ -2404,23 +2465,7 @@ pub async fn respond_permission(
         e.open_permissions.retain(|p| p.request_id != request_id);
         (e.meta.protocol, pending)
     };
-    // Each transport answers the agent's own request id; only the result shape differs —
-    // ACP picks one of the options it offered, codex returns a fixed decision value, and the
-    // CLI takes a `control_response` naming a behaviour.
-    let reply = match protocol {
-        Protocol::AppServer => codex::approval_response(&request_id, option_id),
-        Protocol::StreamJson => {
-            let input = pending
-                .as_ref()
-                .and_then(|p| p.get("input").cloned())
-                .unwrap_or_else(|| serde_json::json!({}));
-            let rules = pending
-                .as_ref()
-                .and_then(|p| p.get("permissionSuggestions").cloned());
-            answer_tool_request(&request_id, option_id, input, answers, rules)
-        }
-        Protocol::Acp => acp::permission_response(&request_id, option_id),
-    };
+    let reply = permission_reply(protocol, &request_id, pending.as_ref(), option_id, decision, answers);
     store.send_line(&key, reply.to_string()).await;
     ctx.emit(
         key.scope(),
@@ -2439,6 +2484,60 @@ pub async fn respond_permission(
         emit_and_persist(ctx, store, &s).await;
     }
     Ok(())
+}
+
+/// The line that answers the agent's own request `request_id`.
+///
+/// Each transport answers the agent's own request id; only the result shape differs — ACP picks one
+/// of the options it offered, codex returns a fixed decision value, and the CLI takes a
+/// `control_response` naming a behaviour.
+///
+/// A claimed [`Decision::Deny`] is sent as each protocol's refusal **whatever `option_id` says**
+/// (S-01): the page announces the decision to every tab, so the option it names must not be able
+/// to turn that refusal into an approval. stream-json gets `deny`; codex and ACP the first offered
+/// `reject_*` option, else a cancel.
+fn permission_reply(
+    protocol: Protocol,
+    request_id: &serde_json::Value,
+    pending: Option<&serde_json::Value>,
+    option_id: &str,
+    decision: Decision,
+    answers: Option<serde_json::Value>,
+) -> serde_json::Value {
+    let refusal = || {
+        pending
+            .and_then(|p| p.get("options"))
+            .and_then(|o| o.as_array())
+            .and_then(|options| {
+                options.iter().find(|o| {
+                    o.get("kind").and_then(|k| k.as_str()).is_some_and(|k| k.starts_with("reject"))
+                })
+            })
+            .and_then(|o| o.get("optionId").and_then(|v| v.as_str()))
+            .map(str::to_string)
+    };
+    match (protocol, decision) {
+        (Protocol::StreamJson, Decision::Deny) => {
+            answer_tool_request(request_id, "deny", serde_json::json!({}), None, None)
+        }
+        (Protocol::AppServer, Decision::Deny) => match refusal() {
+            Some(reject) => codex::approval_response(request_id, &reject),
+            None => codex::approval_response(request_id, "cancel"),
+        },
+        (Protocol::Acp, Decision::Deny) => match refusal() {
+            Some(reject) => acp::permission_response(request_id, &reject),
+            None => acp::permission_cancelled(request_id),
+        },
+        (Protocol::AppServer, Decision::Allow) => codex::approval_response(request_id, option_id),
+        (Protocol::StreamJson, Decision::Allow) => {
+            let input = pending
+                .and_then(|p| p.get("input").cloned())
+                .unwrap_or_else(|| serde_json::json!({}));
+            let rules = pending.and_then(|p| p.get("permissionSuggestions").cloned());
+            answer_tool_request(request_id, option_id, input, answers, rules)
+        }
+        (Protocol::Acp, Decision::Allow) => acp::permission_response(request_id, option_id),
+    }
 }
 
 /// The `control_response` that closes a `can_use_tool` request.
@@ -2786,7 +2885,7 @@ mod tests {
         std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
         let cli = CliRunner { r#type: "gemini".into(), binary: script.display().to_string(), ..Default::default() };
 
-        let mut child = spawn_child(&cli, Protocol::Acp, "gemini-3-pro", None, None, None, None, None, false, None)
+        let mut child = spawn_child(&cli, Protocol::Acp, "gemini-3-pro", None, None, None, None, None, false, None, false)
             .expect("spawn");
         child.wait().await.unwrap();
 
@@ -3013,6 +3112,7 @@ mod tests {
             effort: None,
             isolated: false,
             connect_mcp: None,
+            allow_skip_permissions: false,
             error: None,
             log: None,
         }
@@ -3349,5 +3449,92 @@ mod tests {
     fn a_title_is_the_first_line_that_is_not_a_heading() {
         assert_eq!(derive_title("# h\n\n  real line\nmore"), Some("real line".into()));
         assert_eq!(derive_title("   \n"), None);
+    }
+
+    /// S-01, security review §4.1: `--allow-dangerously-skip-permissions` only for a launch whose
+    /// caller holds the bypass elevation, and never on the protocols that have no such flag.
+    #[test]
+    fn the_skip_permissions_flag_goes_only_to_an_elevated_launch() {
+        let skip = |protocol, mode: Option<&str>, elevated| {
+            launch_args(protocol, "m", Some("sess-1"), mode, None, None, false, elevated)
+                .iter()
+                .any(|a| a.contains("skip-permissions"))
+        };
+        for mode in [None, Some("default"), Some("plan"), Some("acceptEdits"), Some("bypassPermissions")] {
+            assert!(!skip(Protocol::StreamJson, mode, false), "{mode:?}");
+            assert!(skip(Protocol::StreamJson, mode, true), "{mode:?}");
+        }
+        for protocol in [Protocol::Acp, Protocol::AppServer] {
+            assert!(!skip(protocol, Some("bypassPermissions"), true), "{protocol:?}");
+        }
+        // The flag never starts the session with every check off: the mode is still the one asked.
+        let args = launch_args(Protocol::StreamJson, "m", None, Some("default"), None, None, false, true);
+        assert!(!args.iter().any(|a| a == "--dangerously-skip-permissions"), "{args:?}");
+        let mode = args.iter().position(|a| a == "--permission-mode").map(|i| args[i + 1].as_str());
+        assert_eq!(mode, Some("default"));
+
+        // And a child launched without it is relaunched for a bypass mode, not switched in place.
+        let mut session = session_on(A, "s");
+        for (mode, relaunch) in [("bypassPermissions", true), ("dontAsk", true), ("unknown", true), ("acceptEdits", false), ("plan", false), ("", false)] {
+            assert_eq!(needs_relaunch_for_mode(&session, mode), relaunch, "{mode}");
+        }
+        session.allow_skip_permissions = true;
+        assert!(!needs_relaunch_for_mode(&session, "bypassPermissions"));
+        session.allow_skip_permissions = false;
+        session.protocol = Protocol::AppServer;
+        assert!(!needs_relaunch_for_mode(&session, "bypassPermissions"), "codex takes it per turn");
+    }
+
+    /// S-01. The page announces its decision to every tab; the option it names must not turn a
+    /// claimed refusal into an approval on the wire. All three protocols.
+    #[test]
+    fn a_deny_is_never_sent_to_the_cli_as_an_allow() {
+        let id = serde_json::json!("req-7");
+
+        // stream-json: `behavior: deny`, whatever the option says.
+        let pending = serde_json::json!({ "input": { "command": "rm -rf ~" },
+            "options": [{ "optionId": "allow", "kind": "allow_once" }, { "optionId": "deny", "kind": "reject_once" }] });
+        for option in ["allow", "allow_always", "deny", "anything"] {
+            let reply = permission_reply(Protocol::StreamJson, &id, Some(&pending), option, Decision::Deny, None);
+            assert_eq!(reply["response"]["response"]["behavior"], "deny", "{option}: {reply}");
+            assert!(reply["response"]["response"].get("updatedInput").is_none(), "{reply}");
+        }
+        // The control: an allow is still an allow.
+        let reply = permission_reply(Protocol::StreamJson, &id, Some(&pending), "allow", Decision::Allow, None);
+        assert_eq!(reply["response"]["response"]["behavior"], "allow");
+
+        // codex: the offered refusal, else `cancel`; an elicitation its own `decline`.
+        let codex = serde_json::json!({ "options": [
+            { "optionId": "accept", "kind": "allow_once" },
+            { "optionId": "acceptForSession", "kind": "allow_always" },
+            { "optionId": "decline", "kind": "reject_once" },
+        ] });
+        let reply = permission_reply(Protocol::AppServer, &id, Some(&codex), "accept", Decision::Deny, None);
+        assert_eq!(reply["result"]["decision"], "decline", "{reply}");
+        let reply = permission_reply(Protocol::AppServer, &id, None, "accept", Decision::Deny, None);
+        assert_eq!(reply["result"]["decision"], "cancel", "{reply}");
+        let elicit = serde_json::json!({ "options": [
+            { "optionId": "elicit:accept", "kind": "allow_once" },
+            { "optionId": "elicit:decline", "kind": "reject_once" },
+        ] });
+        let reply = permission_reply(Protocol::AppServer, &id, Some(&elicit), "elicit:accept", Decision::Deny, None);
+        assert_eq!(reply["result"]["action"], "decline", "{reply}");
+        let reply = permission_reply(Protocol::AppServer, &id, Some(&codex), "accept", Decision::Allow, None);
+        assert_eq!(reply["result"]["decision"], "accept");
+
+        // ACP: the offered `reject_*` option, else a cancelled outcome.
+        let acp_options = serde_json::json!({ "options": [
+            { "optionId": "proceed_always", "kind": "allow_always" },
+            { "optionId": "proceed_once", "kind": "allow_once" },
+            { "optionId": "cancel", "kind": "reject_once" },
+        ] });
+        let reply = permission_reply(Protocol::Acp, &id, Some(&acp_options), "proceed_always", Decision::Deny, None);
+        assert_eq!(reply["result"]["outcome"]["optionId"], "cancel", "{reply}");
+        let allow_only = serde_json::json!({ "options": [{ "optionId": "proceed_once", "kind": "allow_once" }] });
+        let reply = permission_reply(Protocol::Acp, &id, Some(&allow_only), "proceed_once", Decision::Deny, None);
+        assert_eq!(reply["result"]["outcome"]["outcome"], "cancelled", "{reply}");
+        assert!(reply["result"]["outcome"].get("optionId").is_none(), "{reply}");
+        let reply = permission_reply(Protocol::Acp, &id, Some(&acp_options), "proceed_once", Decision::Allow, None);
+        assert_eq!(reply["result"]["outcome"]["optionId"], "proceed_once");
     }
 }

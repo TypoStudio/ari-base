@@ -39,6 +39,10 @@ pub enum NativeConfirmKind {
     /// A window of this app is about to register this computer with a server for the account signed
     /// in there, for the first time (IST-86-4). The page that asked cannot answer it.
     WindowEnrollment,
+    /// A page asks to approve tools in one conversation (S-01). `bypass` is the larger ask: setting
+    /// a mode that runs without asking. After a yes the page holds it in that conversation until
+    /// the app quits, the conversation stops, or 전체 작업 중단.
+    Elevation { bypass: bool },
 }
 
 /// One confirmation to put in front of the user.

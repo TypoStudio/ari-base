@@ -38,8 +38,10 @@ use simple_issue_tracker_relay_lib::runtime::commands::{
     BackendFuture, BackendRequest, CommandBackend, CommandCore, InMemoryScope, ScopeCheck,
 };
 use simple_issue_tracker_relay_lib::runtime::context::RuntimeContext;
+use simple_issue_tracker_relay_lib::runtime::deployments::{ensure_origin, TrustKind, BUNDLED_ORIGIN};
+use simple_issue_tracker_relay_lib::runtime::native::{NativeConfirmKind, NativeDecision};
 use simple_issue_tracker_relay_lib::runtime::outbox::CURSOR_START;
-use simple_issue_tracker_relay_lib::runtime::permissions::RaisedPermission;
+use simple_issue_tracker_relay_lib::runtime::permissions::{Gate, RaisedPermission};
 use simple_issue_tracker_relay_lib::runtime::protocol::{InnerEvent, PermissionOption};
 use simple_issue_tracker_relay_lib::runtime::test_ctx::InMemoryRuntimeContext;
 use simple_issue_tracker_relay_lib::runtime::turns::{self, ConversationRow};
@@ -76,6 +78,8 @@ impl CommandBackend for OkBackend {
 }
 
 struct Harness {
+    /// The deployment the session speaks for.
+    deployment: String,
     ctx: Arc<InMemoryRuntimeContext>,
     core: CommandCore,
     scope: Arc<InMemoryScope>,
@@ -90,10 +94,21 @@ impl Harness {
         let ctx = Arc::new(InMemoryRuntimeContext::new());
         ctx.register_deployment(A);
         ctx.register_deployment(B);
+        Harness::with(ctx, A)
+    }
 
+    /// A session for the app's own bundled page (T1), filed under `app://bundled`.
+    fn bundled() -> Harness {
+        let ctx = Arc::new(InMemoryRuntimeContext::new());
+        ensure_origin(ctx.as_ref(), BUNDLED_ORIGIN, TrustKind::Bundled, "Ari").expect("bundled row");
+        Harness::with(ctx, BUNDLED_ORIGIN)
+    }
+
+    fn with(ctx: Arc<InMemoryRuntimeContext>, deployment: &str) -> Harness {
         let scope = Arc::new(InMemoryScope::new());
         scope.approve_browser(A, BROWSER);
         scope.approve_browser(B, BROWSER);
+        scope.approve_browser(deployment, BROWSER);
 
         let core = CommandCore::new(
             ctx.clone() as Arc<dyn RuntimeContext>,
@@ -110,7 +125,7 @@ impl Harness {
             &browser_agree,
             &device_agree.public_key(),
             &HandshakeContext {
-                deployment_id: A,
+                deployment_id: deployment,
                 device_public: &device_agree.public_key(),
                 browser_public: &browser_agree.public_key(),
                 pairing_id: "pair_remote",
@@ -122,7 +137,7 @@ impl Harness {
 
         let session = Session {
             id: "ses_remote_permissions".into(),
-            deployment_id: A.into(),
+            deployment_id: deployment.into(),
             browser_key_id: BROWSER.into(),
             device_id: DEVICE.into(),
             account_user_id: "u_alice".into(),
@@ -132,6 +147,7 @@ impl Harness {
         };
 
         Harness {
+            deployment: deployment.to_string(),
             ctx,
             core,
             scope,
@@ -161,7 +177,7 @@ impl Harness {
     }
 
     /// Raises a prompt the way `bridge.rs` does, and answers `(permissionId, requestHash)`.
-    fn raise(&self, deployment_id: &str, conversation_id: &str, native: bool) -> (String, String) {
+    fn raise(&self, deployment_id: &str, conversation_id: &str, gate: Gate) -> (String, String) {
         let event = self
             .core
             .permissions()
@@ -184,7 +200,7 @@ impl Harness {
                     ],
                     internal_ref: serde_json::json!({ "cliRequestId": 42 }),
                     request: serde_json::json!({ "toolName": "Bash", "command": "git status" }),
-                    native,
+                    gate,
                 },
             )
             .expect("raise");
@@ -213,24 +229,44 @@ impl Harness {
         turn_id: &str,
         option_id: &str,
     ) -> Frame {
-        let inner = serde_json::json!({
-            "type": "permission.respond",
+        self.command_frame(
+            command_id,
+            seq,
+            conversation_id,
+            serde_json::json!({
+                "type": "permission.respond",
+                "permissionId": permission_id,
+                "turnId": turn_id,
+                "requestHash": request_hash,
+                "decision": if option_id == "deny" { "deny" } else { "allow" },
+                "optionId": option_id,
+            }),
+        )
+    }
+
+    /// Any command, sealed as a relayed frame: `body` plus the fields every command carries.
+    fn command_frame(
+        &self,
+        command_id: &str,
+        seq: u64,
+        conversation_id: &str,
+        body: serde_json::Value,
+    ) -> Frame {
+        let mut inner = serde_json::json!({
             "commandId": command_id,
             "clientRequestId": format!("req_{command_id}"),
             "conversationId": conversation_id,
             "generation": GENERATION,
             "issuedAtMs": self.ctx.now_ms(),
             "expectedRevision": serde_json::Value::Null,
-            "permissionId": permission_id,
-            "turnId": turn_id,
-            "requestHash": request_hash,
-            "decision": if option_id == "deny" { "deny" } else { "allow" },
-            "optionId": option_id,
         });
+        for (key, value) in body.as_object().expect("an object") {
+            inner[key] = value.clone();
+        }
         let now_ms = self.ctx.now_ms();
         let header = EnvelopeHeader {
             protocol_version: PROTOCOL_VERSION,
-            deployment_id: A.to_string(),
+            deployment_id: self.deployment.clone(),
             key_generation: 0,
             sender_id: BROWSER.to_string(),
             target_id: DEVICE.to_string(),
@@ -240,7 +276,7 @@ impl Harness {
             direction: Direction::BrowserToDevice,
         };
         let binding = CommandBinding {
-            deployment_id: A.to_string(),
+            deployment_id: self.deployment.clone(),
             command_id: command_id.to_string(),
             client_request_id: format!("req_{command_id}"),
             conversation_id: conversation_id.to_string(),
@@ -293,7 +329,7 @@ impl Harness {
 async fn a_relayed_permission_respond_decides_the_prompt_and_announces_it() {
     let h = Harness::new();
     h.conversation(A, CONV);
-    let (permission_id, hash) = h.raise(A, CONV, false);
+    let (permission_id, hash) = h.raise(A, CONV, Gate::Page);
 
     let frame = h.respond_frame(
         "cmd_zGXqvyeSkOnjFVYyQRmpxw",
@@ -340,7 +376,7 @@ async fn a_relayed_permission_respond_decides_the_prompt_and_announces_it() {
 async fn a_second_relayed_answer_is_told_the_prompt_was_already_decided() {
     let h = Harness::new();
     h.conversation(A, CONV);
-    let (permission_id, hash) = h.raise(A, CONV, false);
+    let (permission_id, hash) = h.raise(A, CONV, Gate::Page);
 
     let first = h.respond_frame(
         "cmd_zGXqvyeSkOnjFVYyQRmpxw",
@@ -388,7 +424,7 @@ async fn a_relayed_answer_for_another_conversation_or_server_is_not_found() {
 
     // Raised on `OTHER_CONV`, answered on `CONV` — the browser holds a real id that this
     // conversation has no claim to.
-    let (other_conv_permission, hash) = h.raise(A, OTHER_CONV, false);
+    let (other_conv_permission, hash) = h.raise(A, OTHER_CONV, Gate::Page);
     let frame = h.respond_frame(
         "cmd_wrongConversation_A",
         1,
@@ -407,7 +443,7 @@ async fn a_relayed_answer_for_another_conversation_or_server_is_not_found() {
 
     // Raised on server B, answered through server A's session. Same id, same conversation id — the
     // only difference is which deployment the session speaks for.
-    let (server_b_permission, b_hash) = h.raise(B, CONV, false);
+    let (server_b_permission, b_hash) = h.raise(B, CONV, Gate::Page);
     let frame = h.respond_frame(
         "cmd_wrongServer_AAAAAAA",
         2,
@@ -432,7 +468,7 @@ async fn a_relayed_answer_for_another_conversation_or_server_is_not_found() {
 async fn a_native_only_prompt_cannot_be_answered_over_the_relay() {
     let h = Harness::new();
     h.conversation(A, CONV);
-    let (permission_id, hash) = h.raise(A, CONV, true);
+    let (permission_id, hash) = h.raise(A, CONV, Gate::NativeOnly);
 
     // It is drawn: the browser has to be able to say *why* there is no approve button, so the flag
     // travels with the prompt rather than the prompt being hidden.
@@ -470,7 +506,7 @@ async fn a_native_only_prompt_cannot_be_answered_over_the_relay() {
 async fn a_relayed_answer_long_after_the_prompt_still_decides_it() {
     let h = Harness::new();
     h.conversation(A, CONV);
-    let (permission_id, hash) = h.raise(A, CONV, false);
+    let (permission_id, hash) = h.raise(A, CONV, Gate::Page);
 
     h.ctx.advance_ms(24 * 60 * 60 * 1000);
 
@@ -494,7 +530,7 @@ async fn a_relayed_answer_long_after_the_prompt_still_decides_it() {
 async fn a_relayed_answer_that_echoes_the_wrong_request_is_refused() {
     let h = Harness::new();
     h.conversation(A, CONV);
-    let (permission_id, _hash) = h.raise(A, CONV, false);
+    let (permission_id, _hash) = h.raise(A, CONV, Gate::Page);
 
     let frame = h.respond_frame(
         "cmd_forgedHashAAAAAAAAA",
@@ -510,7 +546,7 @@ async fn a_relayed_answer_that_echoes_the_wrong_request_is_refused() {
     assert_eq!(event["code"], "permission_request_mismatch");
 
     // And an option nobody offered, with the honest hash.
-    let (second_id, hash) = h.raise(A, CONV, false);
+    let (second_id, hash) = h.raise(A, CONV, Gate::Page);
     let frame = h.respond_frame(
         "cmd_unknownOptionAAAAAA",
         2,
@@ -522,4 +558,162 @@ async fn a_relayed_answer_that_echoes_the_wrong_request_is_refused() {
     );
     let event = h.relay(&frame).await;
     assert_eq!(event["code"], "permission_option_unknown", "{event}");
+}
+
+// ---------------------------------------------------------------------------
+// S-01: the permission box
+// ---------------------------------------------------------------------------
+
+fn decided_count(h: &Harness, deployment_id: &str, conversation_id: &str) -> usize {
+    h.events(deployment_id, conversation_id)
+        .iter()
+        .filter(|(kind, _)| kind == "permission.decided")
+        .count()
+}
+
+/// S-01, security review §4.1. A page of a server origin cannot approve a write or exec tool by
+/// itself: the approval asks this computer once for the conversation. Nobody to ask, a no, and a
+/// yes are three different outcomes; a refusal needs no window at all.
+#[tokio::test]
+async fn a_write_tool_cannot_be_approved_by_the_page_until_this_computer_agrees() {
+    let h = Harness::new();
+    h.conversation(A, CONV);
+    h.conversation(A, OTHER_CONV);
+    let asked = || h.ctx.ui_script().requests();
+
+    // ---- nobody to ask: refused, and the prompt is still waiting.
+    let (first, first_hash) = h.raise(A, CONV, Gate::Elevated);
+    let event = h
+        .relay(&h.respond_frame("cmd_nobodyToAskAAAAAAAA", 1, CONV, &first, &first_hash, "turn_1", "allow"))
+        .await;
+    assert_eq!(event["type"], "command.rejected", "{event}");
+    assert_eq!(event["code"], "native_confirm_required");
+    assert_eq!(asked().len(), 1, "this computer was asked");
+    assert_eq!(asked()[0].kind, NativeConfirmKind::Elevation { bypass: false });
+    assert_eq!(h.core.permissions().pending(A, CONV).unwrap(), vec![first.clone()]);
+    assert_eq!(decided_count(&h, A, CONV), 0);
+
+    // ---- a refusal is the page's to give, and asks nothing.
+    let event = h
+        .relay(&h.respond_frame("cmd_refusalNeedsNothing", 2, CONV, &first, &first_hash, "turn_1", "deny"))
+        .await;
+    assert_eq!(event["type"], "command.completed", "{event}");
+    assert_eq!(asked().len(), 1);
+
+    // ---- no: refused, the prompt still waits, and asking again at once opens no window.
+    let (second, second_hash) = h.raise(A, CONV, Gate::Elevated);
+    h.ctx.ui_script().push_decision(NativeDecision::Denied);
+    let event = h
+        .relay(&h.respond_frame("cmd_thisComputerSaysNo", 3, CONV, &second, &second_hash, "turn_1", "allow"))
+        .await;
+    assert_eq!(event["code"], "native_denied", "{event}");
+    assert_eq!(asked().len(), 2);
+    let event = h
+        .relay(&h.respond_frame("cmd_askingAgainAtOnceA", 4, CONV, &second, &second_hash, "turn_1", "allow"))
+        .await;
+    assert_eq!(event["code"], "native_denied", "{event}");
+    assert_eq!(asked().len(), 2, "a refused elevation is not asked again at once");
+    assert!(h.core.permissions().pending(A, CONV).unwrap().contains(&second));
+
+    // ---- yes, in another conversation: approved, and held for that conversation only.
+    let (third, third_hash) = h.raise(A, OTHER_CONV, Gate::Elevated);
+    h.ctx.ui_script().push_decision(NativeDecision::Approved);
+    let event = h
+        .relay(&h.respond_frame("cmd_thisComputerSaysOk", 5, OTHER_CONV, &third, &third_hash, "turn_1", "allow"))
+        .await;
+    assert_eq!(event["type"], "command.completed", "{event}");
+    assert_eq!(asked().len(), 3);
+    assert_eq!(decided_count(&h, A, OTHER_CONV), 1);
+
+    let (fourth, fourth_hash) = h.raise(A, OTHER_CONV, Gate::Elevated);
+    let event = h
+        .relay(&h.respond_frame("cmd_heldForTheConvAAAA", 6, OTHER_CONV, &fourth, &fourth_hash, "turn_1", "allow"))
+        .await;
+    assert_eq!(event["type"], "command.completed", "{event}");
+    assert_eq!(asked().len(), 3, "the elevation is held: no second window");
+
+    // ---- the elevation ends with the conversation's stop.
+    let event = h
+        .relay(&h.command_frame(
+            "cmd_stopEndsElevationA",
+            7,
+            OTHER_CONV,
+            serde_json::json!({ "type": "conversation.stop", "reason": "user" }),
+        ))
+        .await;
+    assert_eq!(event["type"], "command.completed", "{event}");
+    let (fifth, fifth_hash) = h.raise(A, OTHER_CONV, Gate::Elevated);
+    let event = h
+        .relay(&h.respond_frame("cmd_afterTheStopAAAAAA", 8, OTHER_CONV, &fifth, &fifth_hash, "turn_1", "allow"))
+        .await;
+    assert_eq!(event["code"], "native_confirm_required", "{event}");
+    assert_eq!(asked().len(), 4, "asked again after the stop");
+}
+
+/// Owner decision Q2: the app's own bundled page (T1) approves tools with the buttons in its chat.
+/// No second window.
+#[tokio::test]
+async fn the_apps_own_page_approves_a_write_tool_without_a_second_window() {
+    let h = Harness::bundled();
+    h.conversation(BUNDLED_ORIGIN, CONV);
+    let (permission_id, hash) = h.raise(BUNDLED_ORIGIN, CONV, Gate::Elevated);
+
+    let event = h
+        .relay(&h.respond_frame("cmd_bundledApprovesAAA", 1, CONV, &permission_id, &hash, "turn_1", "allow"))
+        .await;
+    assert_eq!(event["type"], "command.completed", "{event}");
+    assert!(h.ctx.ui_script().requests().is_empty(), "no native window");
+    assert_eq!(decided_count(&h, BUNDLED_ORIGIN, CONV), 1);
+
+    // Native-only stays native-only, whoever asks.
+    let (native, native_hash) = h.raise(BUNDLED_ORIGIN, CONV, Gate::NativeOnly);
+    let event = h
+        .relay(&h.respond_frame("cmd_bundledNativeOnlyA", 2, CONV, &native, &native_hash, "turn_1", "allow"))
+        .await;
+    assert_eq!(event["code"], "native_confirm_required", "{event}");
+}
+
+/// Owner decision Q2: even the app's own page asks this computer before a mode that runs without
+/// asking — on `conversation.set-mode` and on `conversation.start`. An edit-tier mode it holds.
+#[tokio::test]
+async fn a_bypass_mode_asks_this_computer_even_on_the_apps_own_page() {
+    let h = Harness::bundled();
+    h.conversation(BUNDLED_ORIGIN, CONV);
+    let set_mode = |command_id: &'static str, seq: u64, mode: &'static str| {
+        h.command_frame(
+            command_id,
+            seq,
+            CONV,
+            serde_json::json!({ "type": "conversation.set-mode", "mode": mode }),
+        )
+    };
+
+    let event = h.relay(&set_mode("cmd_bundledAcceptEdits", 1, "acceptEdits")).await;
+    assert_eq!(event["type"], "command.completed", "{event}");
+    assert!(h.ctx.ui_script().requests().is_empty(), "an edit-tier mode is within the baseline");
+
+    let event = h.relay(&set_mode("cmd_bundledBypassNobody", 2, "bypassPermissions")).await;
+    assert_eq!(event["code"], "native_confirm_required", "{event}");
+    let asked = h.ctx.ui_script().requests();
+    assert_eq!(asked.len(), 1);
+    assert_eq!(asked[0].kind, NativeConfirmKind::Elevation { bypass: true });
+    assert_eq!(asked[0].deployment_id, BUNDLED_ORIGIN);
+
+    h.ctx.ui_script().push_decision(NativeDecision::Approved);
+    let event = h.relay(&set_mode("cmd_bundledBypassYesAA", 3, "bypassPermissions")).await;
+    assert_eq!(event["type"], "command.completed", "{event}");
+
+    // A start names its mode too, in a conversation of its own.
+    let start = h.command_frame(
+        "cmd_bundledStartBypass",
+        4,
+        OTHER_CONV,
+        serde_json::json!({
+            "type": "conversation.start", "kind": "issue", "orgId": "", "workspaceId": "",
+            "runnerId": "", "model": "", "mode": "dontAsk",
+        }),
+    );
+    let event = h.relay(&start).await;
+    assert_eq!(event["code"], "native_confirm_required", "{event}");
+    assert_eq!(h.ctx.ui_script().requests().len(), 3, "asked for the start as well");
 }

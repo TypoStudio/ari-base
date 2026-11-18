@@ -39,6 +39,9 @@ const ANSWER_TIMEOUT: Duration = Duration::from_secs(600);
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ConfirmView {
+    /// Which question this is (S-30). The window sends it back with the answer, so a click meant for
+    /// an earlier question can never decide the one that replaced it.
+    pub id: u64,
     pub deployment_id: String,
     pub summary: String,
     pub detail: String,
@@ -50,6 +53,8 @@ pub struct ConfirmView {
     /// An app window's first registration for a `(server, account)` (IST-86-4): the question is the
     /// summary, and the buttons read 연결 / 취소.
     pub is_window_enrollment: bool,
+    /// A page asks to approve tools in a conversation (S-01): the summary is the question.
+    pub is_elevation: bool,
 }
 
 struct Pending {
@@ -117,12 +122,17 @@ pub fn current() -> Option<ConfirmView> {
         .and_then(|slot| slot.as_ref().map(|p| p.view.clone()))
 }
 
-/// Delivers the user's answer. Ignored when nothing is pending, which is what a stray click on a
-/// window that has already been answered amounts to.
-///
-/// This is the button's path: whatever is on screen is what the person just answered.
-pub fn answer(decision: NativeDecision) {
-    let taken = pending().lock().ok().and_then(|mut slot| slot.take());
+/// Delivers the user's answer to question `id`, and only if it is still the one pending (S-30).
+/// Ignored otherwise: a stray click on a window that has already been answered, or a late click
+/// meant for the question before this one, decides nothing.
+pub fn answer(id: u64, decision: NativeDecision) {
+    let taken = pending()
+        .lock()
+        .ok()
+        .and_then(|mut slot| match slot.as_ref() {
+            Some(p) if p.id == id => slot.take(),
+            _ => None,
+        });
     if let Some(p) = taken {
         let _ = p.answer.send(decision);
     }
@@ -137,17 +147,30 @@ pub fn answer(decision: NativeDecision) {
 /// question on their behalf, which is how one of two concurrent pairings came back
 /// `사용자가 연결을 거부했습니다` without anybody pressing 거부.
 fn deny_if_current(id: u64) {
-    let taken = pending()
-        .lock()
-        .ok()
-        .and_then(|mut slot| match slot.as_ref() {
-            Some(p) if p.id == id => slot.take(),
-            _ => None,
-        });
-    if let Some(p) = taken {
-        let _ = p.answer.send(NativeDecision::Denied);
+    answer(id, NativeDecision::Denied);
+}
+
+/// The question for the window labelled `label` to draw. Only the confirmation window may read it
+/// (S-30): the settings and log windows hold the same capability, and the question is not theirs.
+pub fn current_for(label: &str) -> Result<Option<ConfirmView>, String> {
+    only_the_confirm_window(label)?;
+    Ok(current())
+}
+
+/// The answer from the window labelled `label` to question `id`. Refused from any window but the
+/// confirmation window itself (S-30).
+pub fn answer_from(label: &str, id: u64, decision: NativeDecision) -> Result<(), String> {
+    only_the_confirm_window(label)?;
+    answer(id, decision);
+    Ok(())
+}
+
+fn only_the_confirm_window(label: &str) -> Result<(), String> {
+    if label == LABEL {
+        Ok(())
+    } else {
+        Err("확인 창에서만 답할 수 있습니다".to_string())
     }
-    slot_freed();
 }
 
 /// Shows `req` in a window and waits for the answer.
@@ -157,7 +180,7 @@ fn deny_if_current(id: u64) {
 pub fn ask(app: &AppHandle, req: &NativeConfirm) -> Option<NativeDecision> {
     let (tx, rx) = std::sync::mpsc::channel();
     let id = next_id();
-    let view = view_of(req);
+    let view = view_of(id, req);
     {
         let (lock, free) = slot();
         let mut slot = lock.lock().ok()?;
@@ -280,7 +303,7 @@ fn build(app: &AppHandle, id: u64) -> tauri::Result<()> {
 /// The code lives in `detail` as `확인 코드\t123456`, put there by `auth::confirm`. Parsed rather
 /// than passed separately because `NativeConfirm` is what every caller builds and the OS-dialog
 /// fallback has to keep rendering the same text.
-fn view_of(req: &NativeConfirm) -> ConfirmView {
+fn view_of(id: u64, req: &NativeConfirm) -> ConfirmView {
     let code = req
         .detail
         .lines()
@@ -288,11 +311,13 @@ fn view_of(req: &NativeConfirm) -> ConfirmView {
         .map(|rest| rest.trim().to_string())
         .filter(|code| !code.is_empty());
     ConfirmView {
+        id,
         deployment_id: req.deployment_id.clone(),
         summary: req.summary.clone(),
         detail: req.detail.clone(),
         is_pairing: code.is_some(),
         is_window_enrollment: req.kind == crate::runtime::NativeConfirmKind::WindowEnrollment,
+        is_elevation: matches!(req.kind, crate::runtime::NativeConfirmKind::Elevation { .. }),
         code,
     }
 }
@@ -301,6 +326,25 @@ fn view_of(req: &NativeConfirm) -> ConfirmView {
 mod tests {
     use super::*;
     use crate::runtime::native::NativeConfirmKind;
+
+    /// The tests that touch the one global slot take turns, so one cannot answer another's question.
+    fn serial() -> std::sync::MutexGuard<'static, ()> {
+        static SERIAL: Mutex<()> = Mutex::new(());
+        SERIAL.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    fn pending_question(deployment: &str) -> (u64, Receiver<NativeDecision>) {
+        let (tx, rx) = std::sync::mpsc::channel();
+        let id = next_id();
+        *pending().lock().unwrap() = Some(Pending {
+            id,
+            deployment_id: deployment.into(),
+            is_pairing: false,
+            view: view_of(id, &req(&format!("주소\t{deployment}"))),
+            answer: tx,
+        });
+        (id, rx)
+    }
 
     fn req(detail: &str) -> NativeConfirm {
         NativeConfirm {
@@ -314,7 +358,7 @@ mod tests {
     #[test]
     fn the_code_is_lifted_out_so_the_window_can_show_it_alone() {
         // Exactly the shape `auth::confirm::browser_pairing` writes.
-        let view = view_of(&req("확인 코드\t544854\n서버\thttp://localhost:5173"));
+        let view = view_of(0, &req("확인 코드\t544854\n서버\thttp://localhost:5173"));
 
         assert_eq!(view.code.as_deref(), Some("544854"));
         assert!(view.is_pairing, "a question with a code is the pairing one");
@@ -324,7 +368,7 @@ mod tests {
 
     #[test]
     fn a_question_without_a_code_is_not_treated_as_a_pairing() {
-        let view = view_of(&req("주소\thttp://localhost:5173"));
+        let view = view_of(0, &req("주소\thttp://localhost:5173"));
 
         assert_eq!(view.code, None);
         assert!(!view.is_pairing);
@@ -332,21 +376,25 @@ mod tests {
 
     #[test]
     fn an_answer_with_nothing_pending_is_ignored_rather_than_panicking() {
+        let _serial = serial();
         // A second click on a window that has already been answered.
-        answer(NativeDecision::Approved);
-        answer(NativeDecision::Denied);
+        let id = next_id();
+        answer(id, NativeDecision::Approved);
+        answer(id, NativeDecision::Denied);
     }
 
     /// RLY-5-83. A second question waits for the window; it does not become an OS alert. The wait
     /// ends the moment the first is answered, which is what `slot_freed` signals.
     #[test]
     fn a_second_question_waits_for_the_window_and_wakes_when_it_frees() {
+        let _serial = serial();
         let (first_tx, _first_rx) = std::sync::mpsc::channel();
+        let first_id = next_id();
         *pending().lock().unwrap() = Some(Pending {
-            id: next_id(),
+            id: first_id,
             deployment_id: "http://a.test".into(),
             is_pairing: false,
-            view: view_of(&req("주소\thttp://a.test")),
+            view: view_of(0, &req("주소\thttp://a.test")),
             answer: first_tx,
         });
 
@@ -366,7 +414,7 @@ mod tests {
         });
 
         std::thread::sleep(Duration::from_millis(20));
-        answer(NativeDecision::Approved);
+        answer(first_id, NativeDecision::Approved);
 
         assert!(waiting.join().unwrap(), "the waiter was woken when the window freed");
         assert!(pending().lock().unwrap().is_none());
@@ -380,7 +428,7 @@ mod tests {
             id: next_id(),
             deployment_id: deployment.into(),
             is_pairing: true,
-            view: view_of(&req("확인 코드\t123456")),
+            view: view_of(0, &req("확인 코드\t123456")),
             answer: std::sync::mpsc::channel().0,
         };
 
@@ -392,7 +440,7 @@ mod tests {
             id: next_id(),
             deployment_id: "http://a.test".into(),
             is_pairing: false,
-            view: view_of(&req("주소\thttp://a.test")),
+            view: view_of(0, &req("주소\thttp://a.test")),
             answer: std::sync::mpsc::channel().0,
         };
         assert!(!supersedes(true, "http://a.test", &other));
@@ -404,18 +452,19 @@ mod tests {
     /// as `pairing refused: 사용자가 연결을 거부했습니다` with nobody having pressed 거부.
     #[test]
     fn closing_one_window_does_not_answer_the_next_question() {
+        let _serial = serial();
         let (first_tx, first_rx) = std::sync::mpsc::channel();
         let first_id = next_id();
         *pending().lock().unwrap() = Some(Pending {
             id: first_id,
             deployment_id: "http://a.test".into(),
             is_pairing: false,
-            view: view_of(&req("주소\thttp://a.test")),
+            view: view_of(0, &req("주소\thttp://a.test")),
             answer: first_tx,
         });
 
         // The first question is answered the ordinary way, which empties the slot.
-        answer(NativeDecision::Approved);
+        answer(first_id, NativeDecision::Approved);
         assert_eq!(first_rx.recv().unwrap(), NativeDecision::Approved);
 
         // The second question arrives before the close event of the first window is delivered.
@@ -425,7 +474,7 @@ mod tests {
             id: second_id,
             deployment_id: "http://b.test".into(),
             is_pairing: false,
-            view: view_of(&req("주소\thttp://b.test")),
+            view: view_of(0, &req("주소\thttp://b.test")),
             answer: second_tx,
         });
 
@@ -440,5 +489,43 @@ mod tests {
         // Its own close still denies it.
         deny_if_current(second_id);
         assert_eq!(second_rx.recv().unwrap(), NativeDecision::Denied);
+    }
+
+    /// S-30. The window is reused across questions: a click that left for the first question after
+    /// the second one took the slot must not decide the second.
+    #[test]
+    fn a_late_answer_to_an_earlier_question_does_not_decide_the_next_one() {
+        let _serial = serial();
+        let (first_id, first_rx) = pending_question("http://a.test");
+        answer(first_id, NativeDecision::Denied);
+        assert_eq!(first_rx.recv().unwrap(), NativeDecision::Denied);
+
+        let (second_id, second_rx) = pending_question("http://b.test");
+        assert_eq!(current().map(|v| v.id), Some(second_id), "the window draws the second question's id");
+
+        // The late click on the first question's 허용.
+        answer(first_id, NativeDecision::Approved);
+        assert!(second_rx.try_recv().is_err(), "the second question was not decided by it");
+        assert_eq!(current().map(|v| v.id), Some(second_id), "and is still on screen");
+
+        answer(second_id, NativeDecision::Denied);
+        assert_eq!(second_rx.recv().unwrap(), NativeDecision::Denied);
+    }
+
+    /// S-30. The settings and log windows hold the same two commands; only the confirmation window
+    /// may read the question or answer it.
+    #[test]
+    fn only_the_confirm_window_may_read_or_answer_the_question() {
+        let _serial = serial();
+        let (id, rx) = pending_question("http://a.test");
+        for label in ["main", "settings", "logs", "server-1", "ext-1", ""] {
+            assert!(current_for(label).is_err(), "{label} read the question");
+            assert!(answer_from(label, id, NativeDecision::Approved).is_err(), "{label} answered");
+        }
+        assert!(rx.try_recv().is_err(), "nothing was decided");
+        assert_eq!(current_for(LABEL).unwrap().map(|v| v.id), Some(id));
+
+        answer_from(LABEL, id, NativeDecision::Approved).unwrap();
+        assert_eq!(rx.recv().unwrap(), NativeDecision::Approved);
     }
 }
