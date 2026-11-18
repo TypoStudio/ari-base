@@ -22,9 +22,12 @@ turn=0
 # The launch arguments, when a test sets RELAY_TEST_ARGV_LOG (one per line). `--resume <id>` is
 # the whole of what reattaching a thread looks like from here — it changes none of the wire shapes
 # below — so argv is the only place a test can see whether it was passed.
+# Written beside the log and renamed onto it, so a reader sees no list or the whole list — never
+# the first few arguments of one (a loaded machine can pause this shell between two appends).
 if [ -n "$RELAY_TEST_ARGV_LOG" ]; then
-  : > "$RELAY_TEST_ARGV_LOG"
-  for arg in "$@"; do printf '%s\n' "$arg" >> "$RELAY_TEST_ARGV_LOG"; done
+  : > "$RELAY_TEST_ARGV_LOG.$$"
+  for arg in "$@"; do printf '%s\n' "$arg" >> "$RELAY_TEST_ARGV_LOG.$$"; done
+  mv -f "$RELAY_TEST_ARGV_LOG.$$" "$RELAY_TEST_ARGV_LOG"
 fi
 
 emit() { printf '%s\n' "$1"; }
