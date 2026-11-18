@@ -525,6 +525,48 @@ async fn turn_ended(harness: &Harness) -> serde_json::Value {
     .expect("the turn ended")
 }
 
+/// Rule 1 through lane L's loop and lane H's gate together: the model's write call is held as an
+/// ordinary prompt filed under the running turn; the page's yes asks this computer (T2); only then
+/// does the host run it, once, with what was approved — and the answer to the prompt is taken while
+/// the turn waits, so the wait is off the conversation's lane.
+#[tokio::test]
+async fn an_http_conversation_holds_a_write_tool_for_approval_through_the_real_gate() {
+    let harness = boot().await;
+    let server = FakeModelServer::start().await;
+    server.push(script::calls(Dialect::Ollama, "", &[("", "add_note", r#"{"title":"장보기"}"#)]));
+    server.push(script::text(Dialect::Ollama, &["메모를 남겼습니다."]));
+    let host = note_host();
+    let revision = http_conversation(&harness, &server, host.clone() as Arc<dyn ToolHost>).await;
+
+    let event = harness.conversation(1, serde_json::json!(revision), serde_json::json!({ "type": "conversation.prompt", "text": "장보기 메모" })).await;
+    assert_eq!(event["type"], "command.completed", "{event}");
+    let record = prompt_of(&harness).await;
+    assert_eq!(record["toolName"], "add_note", "{record}");
+    let started = events_of(&harness, "turn.started");
+    assert_eq!(record["turnId"], started[0]["turnId"], "the prompt is filed under the loop's own turn");
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    assert!(host.calls().is_empty(), "nothing runs while the prompt is open");
+
+    harness.ctx.ui_script().push_decision(NativeDecision::Approved);
+    let answered = tokio::time::timeout(
+        Duration::from_secs(5),
+        harness.conversation(1, serde_json::json!(revision_of(&event)), respond(&record, "allow")),
+    )
+    .await
+    .expect("the answer is taken while the turn waits");
+    assert_eq!(result_of(&answered)["decision"], "allow", "{answered}");
+    let ended = turn_ended(&harness).await;
+    assert_eq!(ended["outcome"], "completed", "{ended}");
+    assert_eq!(host.calls().len(), 1);
+    assert_eq!(host.calls()[0].args, serde_json::json!({ "title": "장보기" }));
+    assert_eq!(host.calls()[0].turn_id, started[0]["turnId"].as_str().unwrap());
+    let call = &events_of(&harness, "conversation.tool-call")[0];
+    assert_eq!(call["source"], "host");
+    assert_eq!(events_of(&harness, "conversation.tool-result")[0]["ok"], true);
+    let text: String = events_of(&harness, "conversation.delta").iter().map(|d| d["textDelta"].as_str().unwrap_or("").to_string()).collect();
+    assert!(text.contains("메모를 남겼습니다."), "{text}");
+}
+
 /// The loop half of the late-yes property: interrupt, stop and remove each end a call waiting on
 /// its prompt at once, close the prompt, and a yes arriving afterwards runs nothing.
 async fn loop_prompt_is_cancelled(action: &str) {

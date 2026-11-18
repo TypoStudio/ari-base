@@ -624,6 +624,24 @@ mod tests {
         }
     }
 
+    /// Lane A's projection says `ask` from the same function the ask path admits by: a page is never
+    /// told a runner can be asked that the ask refuses, or the reverse.
+    #[test]
+    fn the_projection_says_ask_exactly_when_an_ask_admits_the_runner() {
+        use crate::runtime::runners::{masked, CLI_PRESETS, HTTP_PRESETS};
+        let cli = |t: &str| Runner::Cli(CliRunner { r#type: t.into(), ..Default::default() });
+        let http = |t: &str| Runner::Http(HttpRunner { r#type: t.into(), ..Default::default() });
+        let runners: Vec<Runner> = CLI_PRESETS
+            .iter()
+            .map(|p| cli(p.r#type))
+            .chain(["custom", "something-new"].map(cli))
+            .chain(HTTP_PRESETS.iter().map(|p| http(p.r#type)))
+            .collect();
+        for runner in &runners {
+            assert_eq!(masked(runner)["ask"], serde_json::json!(eligible(runner).is_some()), "{}", masked(runner)["type"]);
+        }
+    }
+
     /// Rule 6: no tool at all, no MCP server, the asking mode named — and `Read` alone only when
     /// files came with the question. An effort nobody defined is dropped.
     #[test]

@@ -29,10 +29,10 @@ pub fn ensure_dir(dir: &Path) -> Result<(), String> {
 /// The directory every file of one origin lives under.
 ///
 /// Derived from a file the trait does name rather than added to the trait: `RuntimeContext` hands
-/// out *files*, on purpose. `OriginFile::McpToken` sits directly in the origin's directory, so its
+/// out *files*, on purpose. `OriginFile::Scratch` sits directly in the origin's directory, so its
 /// parent is that directory.
 fn origin_dir(ctx: &dyn RuntimeContext, deployment_id: &str) -> PathBuf {
-    ctx.origin_file(deployment_id, OriginFile::McpToken)
+    ctx.origin_file(deployment_id, OriginFile::Scratch)
         .parent()
         .map(Path::to_path_buf)
         // Unreachable: `origin_file_path` always joins a file name onto a directory.

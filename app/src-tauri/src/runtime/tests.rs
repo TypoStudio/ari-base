@@ -228,14 +228,15 @@ fn origin_files_land_under_their_own_origin_and_app_files_do_not() {
     assert_eq!(ctx.app_file(AppFile::Settings), root.join("settings.json"));
     assert_eq!(ctx.app_file(AppFile::Log), root.join("relay.log"));
 
-    let a_projects = ctx.origin_file(A, OriginFile::McpToken);
-    let b_projects = ctx.origin_file(B, OriginFile::McpToken);
-    assert_ne!(a_projects, b_projects);
-    assert!(a_projects.starts_with(root.join("origins")));
+    let a_scratch = ctx.origin_file(A, OriginFile::Scratch);
+    let b_scratch = ctx.origin_file(B, OriginFile::Scratch);
+    assert_ne!(a_scratch, b_scratch);
+    assert!(a_scratch.starts_with(root.join("origins")));
     assert!(!ctx.app_file(AppFile::Runners).starts_with(root.join("origins")));
+    // `scratch/` sits directly in the origin's directory: what `config::origin_dir` relies on.
     assert_eq!(
-        ctx.origin_file(A, OriginFile::Scratch).parent().unwrap(),
-        a_projects.parent().unwrap()
+        ctx.origin_file(A, OriginFile::SessionsIndex).parent().and_then(|p| p.parent()).unwrap(),
+        a_scratch.parent().unwrap()
     );
 }
 

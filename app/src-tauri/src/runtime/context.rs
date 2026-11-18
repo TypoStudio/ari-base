@@ -83,8 +83,6 @@ pub enum AppFile {
 /// changes this file only — an `OriginFile` is a `WHERE origin = ?` waiting to happen.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum OriginFile {
-    /// The non-secret half of a minted MCP token (`mcp.rs`).
-    McpToken,
     /// `sessions/index.json`.
     SessionsIndex,
     /// `scratch/` — the directories a single run makes and removes when it is over: a one-shot
@@ -310,7 +308,6 @@ pub fn origin_dir(data_dir: &Path, deployment_id: &str) -> PathBuf {
 pub fn origin_file_path(data_dir: &Path, deployment_id: &str, f: &OriginFile) -> PathBuf {
     let dir = origin_dir(data_dir, deployment_id);
     match f {
-        OriginFile::McpToken => dir.join("mcp-token.json"),
         OriginFile::SessionsIndex => dir.join("sessions").join("index.json"),
         OriginFile::Scratch => dir.join("scratch"),
         OriginFile::Attachments => dir.join("attachments"),
@@ -420,10 +417,6 @@ mod tests {
         let id = "https://issue.example-a.test";
         let root = PathBuf::from("/data/origins/https%3A%2F%2Fissue.example-a.test");
         assert_eq!(
-            origin_file_path(&data, id, &OriginFile::McpToken),
-            root.join("mcp-token.json")
-        );
-        assert_eq!(
             origin_file_path(&data, id, &OriginFile::SessionsIndex),
             root.join("sessions/index.json")
         );
@@ -433,10 +426,10 @@ mod tests {
         );
 
         // No app-scoped file may land inside a server's directory, and no two servers may share one.
-        let other = origin_file_path(&data, "http://localhost:5173", &OriginFile::McpToken);
+        let other = origin_file_path(&data, "http://localhost:5173", &OriginFile::Scratch);
         assert_ne!(
             other,
-            origin_file_path(&data, id, &OriginFile::McpToken)
+            origin_file_path(&data, id, &OriginFile::Scratch)
         );
         assert!(!app_file_path(&data, &AppFile::Runners).starts_with(root));
     }

@@ -1068,6 +1068,54 @@ mod unrestricted {
         }
     }
 
+    /// Plan §5.6, lane A's request to L: a run whose stderr carries a limit line marks the runner's
+    /// account `limited` in the projection, and the next turn that succeeds on it clears it.
+    #[tokio::test]
+    async fn a_limit_line_marks_the_account_limited_until_a_turn_succeeds() {
+        use std::os::unix::fs::PermissionsExt;
+        let h = core("https://one.example-limited.test", TrustKind::Standalone).await;
+        let once = h._work.path().join("limited-once");
+        let script = h._work.path().join("limited-cli.sh");
+        std::fs::write(
+            &script,
+            format!(
+                "#!/bin/sh\nif [ ! -e '{0}' ]; then : > '{0}'; echo 'error: Rate limit reached. Resets in 2h.' >&2; exit 1; fi\necho answered\n",
+                once.display()
+            ),
+        )
+        .expect("script");
+        std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).expect("chmod");
+        // An id of its own: the account status is process-wide and other tests use `rnr_cli`.
+        runners::save(
+            h.ctx.as_ref(),
+            &[Runner::Cli(CliRunner {
+                id: "rnr_limited".into(),
+                r#type: "custom".into(),
+                name: "limited".into(),
+                binary: script.display().to_string(),
+                args_template: vec!["{{prompt}}".into()],
+                stdin_mode: "arg".into(),
+                cwd_required: true,
+                ..Default::default()
+            })],
+        )
+        .await
+        .expect("runner");
+        let limited = || async {
+            let runner = runners::find(h.ctx.as_ref(), "rnr_limited").await.expect("runner");
+            runners::masked(&runner)["limited"] == serde_json::json!(true)
+        };
+        h.ctx.ui_script().push_decision(NativeDecision::Approved);
+        h.send("conversation.start", serde_json::json!({ "runnerId": "rnr_limited", "model": "", "mode": "" })).await.expect("start");
+        assert!(!limited().await);
+
+        h.prompt("하나").await.expect("accepted");
+        assert!(limited().await, "the limit line marked the account");
+
+        h.prompt("둘").await.expect("accepted");
+        assert!(!limited().await, "a turn that succeeded cleared it");
+    }
+
     /// Plan §4.4 through the core: `conversation.start` with `instructions` on a runner that takes
     /// its prompt only as an argument is `instructions_unsupported`, and nothing is spawned.
     #[tokio::test]

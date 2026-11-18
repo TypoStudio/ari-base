@@ -459,7 +459,11 @@ impl Oneshot {
             return ("interrupted", usage);
         }
         match reply {
-            Some(Ok(done)) => ("completed", done.usage),
+            Some(Ok(done)) => {
+                // Whatever limit the account reported is over (plan §5.6).
+                super::accounts::note_turn_succeeded(&start.runner_id);
+                ("completed", done.usage)
+            }
             Some(Err(failure)) => {
                 self.fail(deployment_id, conversation_id, &input.command_id, &failure.code, &failure.message);
                 ("failed", None)
@@ -1287,6 +1291,16 @@ mod tests {
             .expect_err("stopped before it ran");
         assert_eq!(failure.code, reject::PREEMPTED);
         assert!(!pid_file.exists(), "a child was spawned after the stop");
+    }
+
+    /// The app's start-up runs the sweep, and before the loopback transport starts — so it cannot
+    /// remove the folder of a turn or an ask that is already running.
+    #[test]
+    fn the_app_sweeps_scratch_before_the_transport_admits_anything() {
+        let setup = include_str!("../lib.rs");
+        let swept = setup.find("runtime::oneshot::sweep_scratch(").expect("lib.rs calls the sweep");
+        let started = setup.find("transport::start(").expect("lib.rs starts the transport");
+        assert!(swept < started, "the sweep runs after the transport started");
     }
 
     /// A crash runs no drop guard: what is left under each origin's `scratch/` goes at start-up.

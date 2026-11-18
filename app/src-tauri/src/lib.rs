@@ -616,6 +616,13 @@ pub fn run() {
                 )),
             )));
 
+            // What one-shot turns and asks left in each origin's `scratch/` when the app last ended
+            // without its drop guards (P3 verification F1): before the transport admits any turn or ask.
+            let swept = runtime::oneshot::sweep_scratch(runtime_ref.as_ref());
+            if swept > 0 {
+                eprintln!("[relay] 남은 단발 실행 폴더 {swept}개를 지웠습니다");
+            }
+
             match tauri::async_runtime::block_on(async {
                 let host: std::sync::Arc<dyn transport::TransportHost> = std::sync::Arc::new(
                     transport::StorageHost::new(app.state::<SharedStorage>().slot())

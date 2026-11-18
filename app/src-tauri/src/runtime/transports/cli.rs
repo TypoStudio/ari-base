@@ -175,10 +175,7 @@ fn failure_message(runner_name: &str, stderr: &str) -> String {
         .chars()
         .take(400)
         .collect::<String>();
-    let limited = lines.iter().any(|l| {
-        let l = l.to_ascii_lowercase();
-        l.contains("resource_exhausted") || l.contains("quota") || l.contains("rate limit") || l.contains("\"error_code\":429")
-    });
+    let limited = limit_reached(stderr);
     let name = if runner_name.trim().is_empty() { "러너" } else { runner_name.trim() };
     match (limited, reason.is_empty()) {
         (true, false) => format!("{name} 사용 한도에 도달했습니다. {reason}"),
@@ -186,6 +183,15 @@ fn failure_message(runner_name: &str, stderr: &str) -> String {
         (false, false) => format!("{name} 실행이 오류로 끝났습니다: {reason}"),
         (false, true) => format!("{name} 실행이 오류로 끝났습니다."),
     }
+}
+
+/// Whether the runner's stderr says a usage limit was reached (the one failure whose answer is
+/// "wait").
+fn limit_reached(stderr: &str) -> bool {
+    stderr.lines().map(crate::logbuf::strip_ansi).any(|l| {
+        let l = l.trim().to_ascii_lowercase();
+        l.contains("resource_exhausted") || l.contains("quota") || l.contains("rate limit") || l.contains("\"error_code\":429")
+    })
 }
 
 /// Tells agy which directory it is working in (RLY-5-115).
@@ -478,6 +484,14 @@ pub async fn run(
 
     let stderr_text = std::fs::read_to_string(&log_paths.stderr).unwrap_or_default();
     if !status.success() {
+        // The account behind the runner is marked limited until a turn on it succeeds (plan §5.6).
+        if limit_reached(&stderr_text) {
+            let now_ms = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_millis() as u64)
+                .unwrap_or(0);
+            crate::runtime::accounts::note_limit(&r.id, now_ms);
+        }
         return Err(failure_message(&r.name, &stderr_text));
     }
     let stdout = std::fs::read_to_string(&log_paths.stdout)

@@ -274,8 +274,9 @@ pub fn limited(runner_id: &str) -> bool {
     statuses().get(runner_id).is_some_and(|s| s.limited_at_ms.is_some())
 }
 
-/// A CLI said the account reached a limit. Which line each CLI emits is not verified (plan §5.6),
-/// so no reader calls this yet; a turn path that recognises one does.
+/// A CLI said the account reached a limit: `transports::cli` calls this when a failed run's stderr
+/// carries a limit line. Which line each CLI really emits is not verified against a real limit
+/// (plan §5.6); the recognition is the one the failure message already used.
 pub fn note_limit(runner_id: &str, at_ms: u64) {
     statuses().entry(runner_id.to_string()).or_default().limited_at_ms = Some(at_ms);
 }

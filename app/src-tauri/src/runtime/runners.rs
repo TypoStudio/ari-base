@@ -1534,10 +1534,7 @@ pub fn tools_of(runner: &Runner) -> &'static str {
 /// every HTTP runner, and Claude Code. Lane K's `runner_ask` decides the same set; this is the
 /// projection's copy of that answer.
 pub fn ask_eligible(runner: &Runner) -> bool {
-    match runner {
-        Runner::Http(_) => true,
-        Runner::Cli(c) => c.r#type == "claude",
-    }
+    super::runner_ask::eligible(runner).is_some()
 }
 
 /// How a CLI runner with no resident session runs (plan P4 §3.3), or `None` for one that has a

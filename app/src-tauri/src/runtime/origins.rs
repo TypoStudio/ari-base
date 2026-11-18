@@ -371,7 +371,7 @@ fn sqlite(context: &'static str) -> impl Fn(rusqlite::Error) -> OriginError {
 /// `<data>/origins/<encoded origin>/`, derived from a file the runtime trait does name. The trait
 /// hands out files rather than directories on purpose (see `runtime::config`).
 fn deployment_dir_of(ctx: &dyn RuntimeContext, deployment_id: &str) -> std::path::PathBuf {
-    ctx.origin_file(deployment_id, OriginFile::McpToken)
+    ctx.origin_file(deployment_id, OriginFile::Scratch)
         .parent()
         .map(std::path::Path::to_path_buf)
         .unwrap_or_else(|| std::path::PathBuf::from("."))
