@@ -50,7 +50,7 @@ pub const MAIN_LABEL: &str = "main";
 /// Label prefix for the windows opened after the first one.
 pub const EXTRA_WINDOW_PREFIX: &str = "server-";
 /// Label prefix for windows showing an external link. Deliberately outside the window patterns of
-/// the server capabilities, so a third-party page is granted nothing beyond the widget bridge.
+/// the server capabilities, so a third-party page is granted nothing.
 pub const EXTERNAL_WINDOW_PREFIX: &str = "ext-";
 /// Shared by every shell window so macOS tabs them together.
 pub const TABBING_IDENTIFIER: &str = env!("BRAND_TABBING_ID");
@@ -916,7 +916,6 @@ pub fn forget_window(label: &str) {
     }
     clear_page_title(label);
     window_login::forget_window(label);
-    super::widget::forget_window(label);
 }
 
 /// A window that shows servers: the first one or one opened after it. Not the settings, confirmation
@@ -925,8 +924,8 @@ pub fn is_server_window(label: &str) -> bool {
     label == MAIN_LABEL || label.starts_with(EXTRA_WINDOW_PREFIX)
 }
 
-/// Whether this window is showing an external link rather than a server. Such windows have no IPC
-/// beyond the widget bridge, are not part of the saved session, and the menus that act on a server
+/// Whether this window is showing an external link rather than a server. Such windows have no IPC,
+/// are not part of the saved session, and the menus that act on a server
 /// skip them.
 pub fn is_external_window(label: &str) -> bool {
     label.starts_with(EXTERNAL_WINDOW_PREFIX)
@@ -1142,21 +1141,16 @@ fn origin_pattern(url: &Url) -> String {
 /// permission in it: `core:default` would hand a remote page the tray and the app menu, reading
 /// image files by path, and `event:emit` into the app's own windows.
 ///
-/// - `core:event:allow-listen`/`unlisten`: what `agent://widget/pending` arrives over. Not private:
-///   a listener with the `Any` target hears every event the app emits, whichever window it was
-///   addressed to, and Tauri keeps a webview's listeners when it navigates — so the windows of other
-///   servers, and a page that loads later in the same webview, hear it too. Nothing sent over it may
-///   therefore carry content. The widget's notice is empty and its content is fetched with
-///   `widget_take_pending`, which answers only the addressed window's committed document (IST-87).
-///   The runtime's events do not travel over Tauri's event system at all (`runtime/events.rs`).
+/// - No `core:event:*`: a listener with the `Any` target hears every event the app emits, whichever
+///   window it was addressed to, and nothing this app emits is meant for a remote page — the
+///   runtime's events do not travel over Tauri's event system at all (`runtime/events.rs`). The
+///   site widget's notice was the one that did, and it went in P1 (security review S-27).
 /// - `opener:allow-open-url`: the system browser, for http(s) and mail links. No paths.
 /// - The app commands in `command_names::CONNECTED_SERVER`, all about the caller's own window.
 pub fn server_capability(url: &Url) -> serde_json::Value {
     let origin = url.origin().ascii_serialization();
     let pattern = origin_pattern(url);
     let mut permissions: Vec<serde_json::Value> = vec![
-        "core:event:allow-listen".into(),
-        "core:event:allow-unlisten".into(),
         serde_json::json!({
             "identifier": "opener:allow-open-url",
             "allow": [

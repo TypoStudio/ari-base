@@ -79,17 +79,12 @@ fn redacted_argv(argv: &[String]) -> Vec<String> {
         .collect()
 }
 
-/// Handles one incoming deep link. Three actions: `pair` (RLY-2-4), `open` (IST-86-3) and `oauth`,
-/// an app window's system-browser sign-in coming back (IST-86-4).
+/// Handles one incoming deep link. Two actions: `pair` (RLY-2-4) and `open` (IST-86-3).
 fn handle_deep_link(app: &AppHandle, url: &str) {
     let action = deep_link_action(url);
-    if action.as_deref() == Some(shell::oauth::OAUTH_ACTION) {
-        // The query is an authorization code: it does not go into the log the settings window shows.
-        eprintln!("[relay] deep link: sitk://oauth");
-        shell::oauth::deliver(url);
-        return;
-    }
-    eprintln!("[relay] deep link: {url}");
+    // Scheme and action only: a link's query can carry a credential (an OAuth code did), and this
+    // line goes into the log the settings window shows.
+    eprintln!("[relay] deep link: {DEEP_LINK_SCHEME}{}", action.as_deref().unwrap_or_default());
     match action.as_deref() {
         Some(auth::pairing::PAIR_ACTION) => handle_pair_deep_link(app, url),
         Some(shell::OPEN_ACTION) => shell::route_open_link(app, url),
@@ -522,8 +517,8 @@ pub fn run() {
         .manage(SharedState::new(AppState::default()))
         .manage(SharedStorage::empty())
         .manage(updater::UpdateStatusStore::default())
-        // The ACL decides who may call what. The guard adds, for the token commands and the widget
-        // hand-off alone, that the caller has to be the document the window actually committed
+        // The ACL decides who may call what. The guard adds, for the token commands alone, that the
+        // caller has to be the document the window actually committed
         // (`shell::window_login`).
         .invoke_handler(shell::window_login::guard_token_commands(tauri::generate_handler![
             commands_settings::settings_get,
@@ -578,18 +573,12 @@ pub fn run() {
             shell::window_login::save_auth_token,
             shell::window_login::resolve_window_login,
             shell::window_login::clear_auth_token,
-            shell::widget::widget_open_agent,
-            shell::widget::widget_take_pending,
             // IST-86-4. A server window's agent connection; see `shell::agent_window`.
             shell::agent_window::agent_window_status,
             shell::agent_window::agent_window_enroll,
             shell::agent_window::agent_window_attach,
             shell::agent_window::agent_loopback_frame,
             shell::agent_window::agent_window_retry,
-            // IST-86-4. Google/Slack sign-in in the system browser, for the calling document.
-            shell::oauth::start_google_oauth,
-            shell::oauth::start_slack_oauth,
-            shell::oauth::cancel_oauth,
             // IST-86-5. The Standalone server; the last one is a server window's, not the tray's.
             standalone::commands::standalone_status,
             standalone::commands::standalone_install,

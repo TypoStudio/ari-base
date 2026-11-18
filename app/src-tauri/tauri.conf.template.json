@@ -18,8 +18,7 @@
         "default",
         "shell-picker",
         "standalone",
-        "ui-boot",
-        "widget-bridge"
+        "ui-boot"
       ]
     }
   },

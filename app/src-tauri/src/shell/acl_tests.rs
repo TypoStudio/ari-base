@@ -88,8 +88,9 @@ fn a_connected_servers_page_reaches_the_window_commands_and_nothing_else() {
             for command in REMOTE_NEVER {
                 assert!(!allowed(authority, command, window, &page), "{command} in {window}");
             }
-            assert!(allowed(authority, "plugin:event|listen", window, &page));
-            assert!(allowed(authority, "plugin:event|unlisten", window, &page));
+            // Security review S-27: nothing this app emits is meant for a remote page.
+            assert!(!allowed(authority, "plugin:event|listen", window, &page));
+            assert!(!allowed(authority, "plugin:event|unlisten", window, &page));
             assert!(allowed(authority, "plugin:opener|open_url", window, &page));
         }
     });
@@ -156,81 +157,22 @@ fn nothing_is_open_to_a_remote_page_before_a_connect() {
     });
 }
 
-/// A third-party page in an external window has the widget's one command. A server's grant does not
-/// follow its pages there: the window list is what separates the two.
+/// A third-party page in an external window is granted nothing (the site widget's one command went
+/// in P1). A server's grant does not follow its pages there either: the window list is what separates
+/// the two.
 #[test]
-fn an_external_page_has_only_the_widget_bridge() {
+fn an_external_page_has_no_ipc() {
     with_authority(&[SERVER], |authority| {
-        for url in ["https://admin.customer.example/orders", SERVER] {
+        for url in ["https://admin.customer.example/orders", SERVER, "http://localhost:8080/orders"] {
             let page = remote(url);
-            assert!(allowed(authority, "widget_open_agent", "ext-1", &page), "{url}");
             for command in names::ALL {
-                if !names::EXTERNAL_PAGE.contains(command) {
-                    assert!(!allowed(authority, command, "ext-1", &page), "{command} from {url}");
-                }
+                assert!(!allowed(authority, command, "ext-1", &page), "{command} from {url}");
             }
             for command in REMOTE_NEVER {
                 assert!(!allowed(authority, command, "ext-1", &page), "{command} from {url}");
             }
             assert!(!allowed(authority, "plugin:event|listen", "ext-1", &page), "{url}");
         }
-        // And it does not reach a server window's page.
-        let page = remote("https://admin.customer.example/orders");
-        assert!(!allowed(authority, "widget_open_agent", "main", &page));
-    });
-}
-
-/// IST-87. A host on a non-default port is an ordinary admin page (an intranet tool, a dev server):
-/// the bridge's patterns have to cover it. Nothing but http(s), and nothing outside `ext-*`.
-#[test]
-fn the_widget_bridge_reaches_pages_on_any_port_and_nothing_else() {
-    with_authority(&[], |authority| {
-        for url in [
-            "http://localhost:8080/orders",
-            "http://10.0.0.5:3000/",
-            "https://admin.customer.example:8443/x?y=1",
-            "http://[::1]:5173/",
-            "https://admin.customer.example/orders",
-            "http://admin.customer.example/",
-        ] {
-            let page = remote(url);
-            assert!(allowed(authority, "widget_open_agent", "ext-1", &page), "{url}");
-            assert!(!allowed(authority, "widget_open_agent", "main", &page), "{url} in main");
-            assert!(!allowed(authority, "widget_open_agent", "settings", &page), "{url} in settings");
-        }
-        for url in ["tauri://localhost/", "file:///etc/passwd", "data:text/html,x"] {
-            assert!(!allowed(authority, "widget_open_agent", "ext-1", &remote(url)), "{url}");
-        }
-        assert!(!allowed(authority, "widget_open_agent", "ext-1", &Origin::Local));
-    });
-}
-
-/// IST-87 (M1). Who can fetch a widget request filed for a server window. A third-party page — in an
-/// external window, or loaded later in the server window itself — is not granted the command at
-/// all, and another connected server's page that is granted it in the same window (framed, or the
-/// document before a navigation) is turned away by the committed-origin gate.
-#[test]
-fn only_the_server_windows_own_document_can_fetch_a_widget_request() {
-    use super::window_login::caller_is_on_committed_origin as passes;
-    const OTHER: &str = "https://other.example.com";
-    const TAKE: &str = super::widget::TAKE_COMMAND;
-    assert!(super::window_login::GATED_COMMANDS.contains(&TAKE));
-    with_authority(&[SERVER, OTHER], |authority| {
-        let third_party = remote("https://admin.customer.example/orders");
-        for window in ["main", "server-1", "ext-1"] {
-            assert!(!allowed(authority, TAKE, window, &third_party), "third party in {window}");
-        }
-        assert!(!allowed(authority, TAKE, "ext-1", &remote("https://issue.example.com/")));
-
-        let on_server = Url::parse("https://issue.example.com/acme").unwrap();
-        let from_other = authority
-            .resolve_access(TAKE, "main", "main", &remote("https://other.example.com/"))
-            .expect("the other server is granted it in its own right");
-        assert!(!passes(&from_other, Some(&on_server)));
-        let from_server = authority
-            .resolve_access(TAKE, "main", "main", &remote("https://issue.example.com/acme"))
-            .unwrap();
-        assert!(passes(&from_server, Some(&on_server)));
     });
 }
 
@@ -238,19 +180,15 @@ fn only_the_server_windows_own_document_can_fetch_a_widget_request() {
 /// committed document only, and never an external window — not even one showing that server.
 #[test]
 fn the_agent_connection_is_a_server_windows_and_nothing_elses() {
-    const AGENT: [&str; 8] = [
+    const AGENT: [&str; 5] = [
         "agent_window_retry",
         "agent_window_status",
         "agent_window_enroll",
         "agent_window_attach",
         "agent_loopback_frame",
-        "start_google_oauth",
-        "start_slack_oauth",
-        "cancel_oauth",
     ];
     for command in AGENT {
         assert!(names::CONNECTED_SERVER.contains(&command), "{command}");
-        assert!(!names::EXTERNAL_PAGE.contains(&command), "{command}");
         assert!(!names::PICKER.contains(&command), "{command}");
         assert!(!names::APP_WINDOWS.contains(&command), "{command}");
         assert!(super::window_login::GATED_COMMANDS.contains(&command), "{command}");
@@ -388,14 +326,12 @@ fn the_capability_files_say_what_the_groups_say() {
 
     let default = include_str!("../../capabilities/default.json");
     let picker = include_str!("../../capabilities/shell-picker.json");
-    let widget = include_str!("../../capabilities/widget-bridge.json");
     let standalone = include_str!("../../capabilities/standalone.json");
     let ui_boot = include_str!("../../capabilities/ui-boot.json");
     assert_eq!(app_permissions(ui_boot), expected(names::UI_BOOT));
     assert_eq!(app_permissions(default), expected(names::APP_WINDOWS));
     assert_eq!(app_permissions(standalone), expected(names::STANDALONE_PAGE));
     assert_eq!(app_permissions(picker), expected(names::PICKER));
-    assert_eq!(app_permissions(widget), expected(names::EXTERNAL_PAGE));
 
     let runtime = server_capability(&Url::parse(SERVER).unwrap());
     let granted: Vec<String> = runtime["permissions"]
@@ -413,7 +349,6 @@ fn the_capability_files_say_what_the_groups_say() {
     for (file, windows) in [
         (default, vec!["settings", "confirm", "logs"]),
         (picker, vec!["main", "server-*"]),
-        (widget, vec!["ext-*"]),
         (standalone, vec!["main", "server-*", "settings"]),
         (ui_boot, vec!["settings", "confirm", "logs", "main", "server-*"]),
     ] {
@@ -432,9 +367,7 @@ fn the_capability_files_say_what_the_groups_say() {
         let value: serde_json::Value = serde_json::from_str(file).unwrap();
         assert!(value.get("remote").is_none());
     }
-    // And the remote ones stay remote.
-    let value: serde_json::Value = serde_json::from_str(widget).unwrap();
-    assert_eq!(value["local"], false);
+    // And the remote one stays remote.
     assert_eq!(runtime["local"], false);
     // And no group permission crept into what a remote page gets.
     for permission in runtime["permissions"].as_array().unwrap() {
@@ -493,7 +426,7 @@ fn the_settings_screens_call_exactly_what_they_are_granted() {
 fn only_the_apps_own_pages_may_report_boot() {
     const COMMAND: &str = "ui_booted";
     assert_eq!(names::UI_BOOT, [COMMAND]);
-    for group in [names::APP_WINDOWS, names::PICKER, names::STANDALONE_PAGE, names::CONNECTED_SERVER, names::EXTERNAL_PAGE] {
+    for group in [names::APP_WINDOWS, names::PICKER, names::STANDALONE_PAGE, names::CONNECTED_SERVER] {
         assert!(!group.contains(&COMMAND));
     }
     with_authority(&[SERVER], |authority| {
@@ -556,7 +489,7 @@ fn no_screen_relies_on_the_browser_dialogs() {
 fn only_the_settings_window_may_set_the_update_address() {
     const COMMAND: &str = "settings_set_update_address";
     assert!(names::APP_WINDOWS.contains(&COMMAND));
-    for group in [names::STANDALONE_PAGE, names::PICKER, names::CONNECTED_SERVER, names::EXTERNAL_PAGE] {
+    for group in [names::STANDALONE_PAGE, names::PICKER, names::CONNECTED_SERVER] {
         assert!(!group.contains(&COMMAND));
     }
     with_authority(&[SERVER], |authority| {
@@ -577,11 +510,11 @@ fn only_the_settings_window_may_set_the_update_address() {
 #[test]
 fn only_the_standalone_page_holds_the_standalone_commands() {
     assert!(names::PICKER.contains(&"open_standalone_page"));
-    for group in [names::APP_WINDOWS, names::CONNECTED_SERVER, names::EXTERNAL_PAGE, names::STANDALONE_PAGE] {
+    for group in [names::APP_WINDOWS, names::CONNECTED_SERVER, names::STANDALONE_PAGE] {
         assert!(!group.contains(&"open_standalone_page"));
     }
     for command in names::STANDALONE_PAGE {
-        for group in [names::APP_WINDOWS, names::PICKER, names::CONNECTED_SERVER, names::EXTERNAL_PAGE] {
+        for group in [names::APP_WINDOWS, names::PICKER, names::CONNECTED_SERVER] {
             assert!(!group.contains(command), "{command}");
         }
     }
@@ -731,19 +664,17 @@ fn the_groups_cover_every_command() {
             || names::PICKER.contains(c)
             || names::UI_BOOT.contains(c)
             || names::CONNECTED_SERVER.contains(c)
-            || names::EXTERNAL_PAGE.contains(c)
     };
     for command in names::ALL {
         assert!(in_a_group(command), "{command} is registered but belongs to nobody");
     }
-    for group in [names::APP_WINDOWS, names::STANDALONE_PAGE, names::PICKER, names::UI_BOOT, names::CONNECTED_SERVER, names::EXTERNAL_PAGE] {
+    for group in [names::APP_WINDOWS, names::STANDALONE_PAGE, names::PICKER, names::UI_BOOT, names::CONNECTED_SERVER] {
         for command in group {
             assert!(names::ALL.contains(command), "{command} is listed but not registered");
         }
     }
     for command in names::APP_WINDOWS {
         assert!(!names::CONNECTED_SERVER.contains(command), "{command}");
-        assert!(!names::EXTERNAL_PAGE.contains(command), "{command}");
         assert!(!names::PICKER.contains(command), "{command}");
     }
     // The address book never goes remote: `connect_server` is what hands out IPC.

@@ -12,7 +12,8 @@
 //   UI_BOOT           capabilities/ui-boot.json        all of the app's pages    local pages
 //   PICKER            capabilities/shell-picker.json   main, server-*            local pages
 //   CONNECTED_SERVER  servers::server_capability       main, server-*            one remote origin
-//   EXTERNAL_PAGE     capabilities/widget-bridge.json  ext-*                     any remote origin
+//
+// An external window (`ext-*`) shows a third-party page and is granted nothing.
 //
 // `build.rs` reads the `generate_handler!` list out of lib.rs and compares it with ALL below, so
 // adding a command without listing it here stops the build. A listed command nobody is granted is
@@ -62,16 +63,11 @@ pub const ALL: &[&str] = &[
     "save_auth_token",
     "resolve_window_login",
     "clear_auth_token",
-    "widget_open_agent",
-    "widget_take_pending",
     "agent_window_status",
     "agent_window_enroll",
     "agent_window_attach",
     "agent_loopback_frame",
     "agent_window_retry",
-    "start_google_oauth",
-    "start_slack_oauth",
-    "cancel_oauth",
     "standalone_status",
     "standalone_install",
     "standalone_delete_data",
@@ -163,9 +159,7 @@ pub const UI_BOOT: &[&str] = &["ui_booted"];
 /// What a page of a server the user connected to may call. Each acts on the calling window alone.
 /// The four `agent_*` commands (IST-86-4) are the app window's agent connection: they hand out
 /// public values only and are answered to the window's committed document alone
-/// (`window_login::GATED_COMMANDS`) — see `shell::agent_window`. The three OAuth commands open the
-/// system browser for that document's own server and hand the code back to it alone
-/// (`shell::oauth`).
+/// (`window_login::GATED_COMMANDS`) — see `shell::agent_window`.
 pub const CONNECTED_SERVER: &[&str] = &[
     "set_window_title",
     "disconnect_server",
@@ -174,20 +168,13 @@ pub const CONNECTED_SERVER: &[&str] = &[
     "save_auth_token",
     "resolve_window_login",
     "clear_auth_token",
-    "widget_take_pending",
     "agent_window_status",
     "agent_window_enroll",
     "agent_window_attach",
     "agent_loopback_frame",
     "agent_window_retry",
-    "start_google_oauth",
-    "start_slack_oauth",
-    "cancel_oauth",
     "standalone_renew_login",
 ];
-
-/// What a third-party page in an external window may call.
-pub const EXTERNAL_PAGE: &[&str] = &["widget_open_agent"];
 
 /// The permission Tauri generates for a command (`set_window_title` → `allow-set-window-title`).
 pub fn permission_of(command: &str) -> String {

@@ -16,13 +16,11 @@ pub mod commands;
 pub mod content_filter;
 pub mod login_vault;
 pub mod menu;
-pub mod oauth;
 #[cfg(test)]
 mod picker_tests;
 pub mod placement;
 pub mod servers;
 pub mod tab_icon;
-pub mod widget;
 pub mod window_login;
 pub mod zoom;
 

@@ -41,35 +41,27 @@ use tauri::utils::acl::ExecutionContext;
 use tauri::{Manager, Runtime, Url};
 
 /// The commands answered only to the committed document: the three that hand out or accept a
-/// window's token, the one that hands a server window a widget request meant for it
-/// (`widget::TAKE_COMMAND`, IST-87), and the app window's agent connection and system-browser
-/// sign-in (IST-86-4, `shell::agent_window`, `shell::oauth`).
-pub const GATED_COMMANDS: [&str; 13] = [
+/// window's token, and the app window's agent connection (IST-86-4, `shell::agent_window`).
+pub const GATED_COMMANDS: [&str; 9] = [
     "save_auth_token",
     "resolve_window_login",
     "clear_auth_token",
-    "widget_take_pending",
     "agent_window_status",
     "agent_window_enroll",
     "agent_window_attach",
     "agent_loopback_frame",
     "agent_window_retry",
-    "start_google_oauth",
-    "start_slack_oauth",
-    "cancel_oauth",
     "standalone_renew_login",
 ];
 
 /// The gated commands that run on a tokio task: everything after the gate is later than the gate, so
 /// the document it let through is captured there and handed to the body as [`CommittedDocument`]
 /// rather than read again once a commit may have happened. Each of these takes that argument.
-pub const DOCUMENT_BOUND_COMMANDS: [&str; 7] = [
+pub const DOCUMENT_BOUND_COMMANDS: [&str; 5] = [
     "agent_window_status",
     "agent_window_enroll",
     "agent_window_attach",
     "agent_loopback_frame",
-    "start_google_oauth",
-    "start_slack_oauth",
     "standalone_renew_login",
 ];
 
@@ -584,7 +576,6 @@ mod tests {
     fn every_document_bound_command_is_behind_the_gate_and_takes_the_document() {
         let sources = concat!(
             include_str!("agent_window.rs"),
-            include_str!("oauth.rs"),
             include_str!("../standalone/commands.rs")
         );
         for command in DOCUMENT_BOUND_COMMANDS {
