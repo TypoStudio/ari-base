@@ -1,0 +1,130 @@
+// Native IPC projections. Field names mirror the Rust serde camelCase DTOs.
+
+export type ConnectionStatus = 'connected' | 'disconnected' | 'paused'
+
+export interface DeploymentView {
+  deploymentId: string
+  label: string
+  addedAt: string
+  status: ConnectionStatus
+  statusLabel: string
+}
+
+export interface SettingsView {
+  appVersion: string
+  /** Which build of that version (RLY-5-82). The menu bar shows a short form of it. */
+  buildId: string | null
+  deviceName: string
+  installId: string | null
+  loopbackPort: number | null
+  protectedStoreUnavailable: boolean
+  /**
+   * Whether this app is in the OS login items (RLY-5-5). Opt-in, default off. `false` also means
+   * "the platform would not say", so the checkbox shows unchecked and ticking it reports the real
+   * error rather than appearing to work.
+   */
+  autostart: boolean
+  /** IST-86-4: whether the app's windows keep their logins across a restart. */
+  keepWindowLogins: boolean
+  /** Whether a launch starts in the tray with no window, running only the agent. */
+  startInTray: boolean
+  /** Where the app's own updates come from. Empty is the public GitHub release. */
+  updateAddress: string
+  deployments: DeploymentView[]
+}
+
+export interface LogLine {
+  at: number
+  text: string
+}
+
+export interface ConfirmView {
+  /** Which question this is (S-30). Sent back with the answer so it decides this question only. */
+  id: number
+  deploymentId: string
+  summary: string
+  detail: string
+  /** S-01: a page asks to approve tools in one conversation; the summary is the question. */
+  isElevation: boolean
+}
+
+export type AppUpdateState =
+  | { state: 'notChecked' | 'latest' | 'notPublished' | 'installing' }
+  | { state: 'available'; version: string; notes: string | null; source: string }
+  | { state: 'failed'; error: string }
+
+export type UiUpdateState =
+  | { state: 'notChecked' | 'notPublished' | 'latest' | 'downloading' }
+  /** Verified and stored; it applies at the next launch. */
+  | { state: 'ready'; build: number }
+  /** Downloaded but it did not start, so the embedded screens are in use until a newer one. */
+  | { state: 'skipped'; build: number }
+  | { state: 'failed'; error: string }
+
+export interface UpdateStatusView {
+  appVersion: string
+  uiBuild: number
+  /** Whether the screens on show came from a downloaded bundle rather than the executable. */
+  uiDownloaded: boolean
+  checking: boolean
+  checkedAt: string | null
+  app: AppUpdateState
+  ui: UiUpdateState
+}
+
+export type StandaloneStatus =
+  | { state: 'stopped' }
+  /** `stage` is the server's latest step. Absent until the first, and always with package 0.1.0. */
+  | { state: 'starting'; stage?: string }
+  | { state: 'running'; origin: string; version: string }
+  | { state: 'stopping' }
+  | { state: 'failed'; code: string; message: string }
+  | { state: 'crashed'; message: string }
+
+export interface StandaloneProgress {
+  phase: 'downloading' | 'verifying' | 'unpacking'
+  done: number
+  total: number
+}
+
+export interface StandaloneView {
+  installed: boolean
+  version: string | null
+  status: StandaloneStatus
+  /** The install in flight, if any. It answers once finished; this is what the bar reads. */
+  installing: boolean
+  progress: StandaloneProgress | null
+  packageDir: string
+  dataDir: string
+  dataExists: boolean
+  /** A debug build: a local package file may be installed. A release build has no such path. */
+  localInstall: boolean
+  /** What the release location last said. */
+  release: StandaloneRelease
+  /** A deletion is under way. Held by the app, so it is true on a page opened again during one. */
+  deleting: boolean
+  /** Why the last install or deletion failed, until the next one. */
+  lastFailure: StandaloneFailure | null
+}
+
+export interface StandaloneFailure {
+  code: string
+  detail: string
+}
+
+export interface StandaloneNote {
+  version: string
+  ko: string
+  en: string
+}
+
+export interface StandaloneRelease {
+  state: 'notChecked' | 'latest' | 'update' | 'available' | 'noRelease' | 'unknown'
+  latestVersion: string | null
+  /** The archive's size in bytes. */
+  downloadSize: number | null
+  /** False when this app cannot run the published package. */
+  compatible: boolean
+  /** Newest first: what changed since the installed version, or the latest version's entry. */
+  notes: StandaloneNote[]
+}

@@ -1,0 +1,858 @@
+import { useCallback, useEffect, useState } from 'react'
+import { AccountSettings, useLang } from '@ari/agent-ui'
+import { AlertDialog } from '@astryxdesign/core/AlertDialog'
+import { Banner } from '@astryxdesign/core/Banner'
+import { Button } from '@astryxdesign/core/Button'
+import { Card } from '@astryxdesign/core/Card'
+import { Collapsible } from '@astryxdesign/core/Collapsible'
+import { Dialog, DialogHeader } from '@astryxdesign/core/Dialog'
+import { Heading } from '@astryxdesign/core/Heading'
+import { Selector } from '@astryxdesign/core/Selector'
+import { Switch } from '@astryxdesign/core/Switch'
+import { Text } from '@astryxdesign/core/Text'
+import { TextInput } from '@astryxdesign/core/TextInput'
+import type { Account, AddAccount, AppApi, DeploymentView, SettingsView } from '../platform/api'
+import { ErrorNotice, Loading, PageHead, useAction, useResource, useWords } from '../ui'
+
+type Section = 'general' | 'accounts' | 'updates' | 'storage'
+export function Settings({ api }: { api: AppApi }) {
+  const w = useWords()
+  const [section, select] = useState<Section>(window.__APP_SHOW_UPDATES__ ? 'updates' : 'general')
+  useEffect(() => {
+    const showUpdates = () => select('updates')
+    window.addEventListener('app-show-updates', showUpdates)
+    return () => window.removeEventListener('app-show-updates', showUpdates)
+  }, [])
+  const sections: [Section, string][] = [
+    ['general', w('일반', 'General')],
+    ['accounts', w('계정과 러너', 'Accounts and runners')],
+    ['updates', w('업데이트', 'Updates')],
+    ['storage', w('저장소 복구', 'Storage recovery')],
+  ]
+  return (
+    <main className="page settings-page">
+      <PageHead
+        title={w('설정', 'Settings')}
+        description={w(
+          '이 컴퓨터의 모든 대화에 적용됩니다.',
+          'These settings apply to conversations on this computer.',
+        )}
+      />
+      <nav className="settings-tabs" aria-label={w('설정 항목', 'Settings sections')}>
+        {sections.map(([id, label]) => (
+          <Button key={id} label={label} variant={id === section ? 'primary' : 'ghost'} onClick={() => select(id)} />
+        ))}
+      </nav>
+      {/* Keep drafts mounted when switching sections. No URL-driven state on bundled screens. */}
+      <div hidden={section !== 'general'}>
+        <General api={api} />
+      </div>
+      <div hidden={section !== 'accounts'}>
+        <Accounts api={api} />
+      </div>
+      <div hidden={section !== 'updates'}>
+        <Updates api={api} />
+      </div>
+      <div hidden={section !== 'storage'}>
+        <Storage api={api} />
+      </div>
+    </main>
+  )
+}
+function General({ api }: { api: AppApi }) {
+  const resource = useResource(api.getSettings)
+  const w = useWords()
+  return (
+    <div className="stack">
+      <ErrorNotice error={resource.error} retry={() => void resource.refresh()} />
+      {resource.loading ? <Loading /> : resource.value ? <GeneralForm api={api} initial={resource.value} /> : null}
+      <Text type="supporting">
+        {w(
+          api.storageResetAvailable ? '저장소를 열 수 없으면 저장소 복구 항목에서 초기화할 수 있습니다.' : '이 빌드에서는 저장소를 초기화할 수 없습니다.',
+          api.storageResetAvailable ? 'If storage cannot open, use Storage recovery to reset it.' : 'Storage reset is not available in this build.',
+        )}
+      </Text>
+    </div>
+  )
+}
+function GeneralForm({ api, initial }: { api: AppApi; initial: SettingsView }) {
+  const w = useWords()
+  const [value, setValue] = useState(initial)
+  const [name, setName] = useState(initial.deviceName)
+  const [saved, setSaved] = useState(false)
+  const action = useAction()
+  return (
+    <div className="stack">
+      <ErrorNotice error={action.error} />
+      {value.protectedStoreUnavailable && (
+        <Banner
+          status="warning"
+          title={w('보호된 저장소를 사용할 수 없습니다', 'Protected storage is unavailable')}
+          description={w(
+            '키체인을 확인하십시오. 키를 잃었다면 저장소 복구에서 초기화하십시오.',
+            'Check the keychain. If the key is lost, reset storage in Storage recovery.',
+          )}
+        />
+      )}
+      <Card>
+        <div className="stack">
+          <Heading level={2}>{w('이 컴퓨터', 'This computer')}</Heading>
+          <TextInput
+            label={w('기기 이름', 'Device name')}
+            value={name}
+            onChange={(v) => {
+              setName(v)
+              setSaved(false)
+            }}
+            width="100%"
+          />
+          <div className="actions">
+            <Button
+              label={w('이름 저장', 'Save name')}
+              isDisabled={action.busy || !name.trim()}
+              onClick={() =>
+                void action.run(async () => {
+                  setName(await api.setDeviceName(name))
+                  setSaved(true)
+                })
+              }
+            />
+            {saved && <Text role="status">{w('저장했습니다.', 'Saved.')}</Text>}
+          </div>
+          <Text type="supporting">
+            {__BRAND__.productName} {value.appVersion}
+            {value.buildId ? ` · ${value.buildId}` : ''}
+          </Text>
+        </div>
+      </Card>
+      <Card>
+        <div className="stack">
+          <Heading level={2}>{w('시작과 로그인', 'Startup and sign-in')}</Heading>
+          <Switch
+            label={w('로그인 시 자동 시작', 'Start at login')}
+            value={value.autostart}
+            isDisabled={action.busy}
+            onChange={(v) => void action.run(async () => setValue({ ...value, autostart: await api.setAutostart(v) }))}
+          />
+          <Switch
+            label={w('창을 열지 않고 트레이에서 시작', 'Start in the tray')}
+            value={value.startInTray}
+            isDisabled={action.busy}
+            onChange={(v) =>
+              void action.run(async () => setValue({ ...value, startInTray: await api.setStartInTray(v) }))
+            }
+          />
+          <Switch
+            label={w('창의 로그인 유지', 'Keep window sign-ins')}
+            value={value.keepWindowLogins}
+            isDisabled={action.busy}
+            onChange={(v) =>
+              void action.run(async () => setValue({ ...value, keepWindowLogins: await api.setKeepLogins(v) }))
+            }
+          />
+        </div>
+      </Card>
+      <Origins api={api} />
+      <Diagnostics api={api} />
+    </div>
+  )
+}
+function Accounts({ api }: { api: AppApi }) {
+  const w = useWords()
+  const load = useCallback(async () => {
+    const settings = await api.getAgentSettings()
+    const to = Date.now()
+    // Status and usage are extra detail (P4, provisional): when either fails, the account list
+    // still loads and the missing part stays unknown rather than zero.
+    const usage = await api.accountUsage({ from: to - 30 * 86400000, to }).catch(() => [])
+    settings.accounts = await Promise.all(
+      settings.accounts.map(async (account) => {
+        const status = await api.accountStatus(account.id).catch(() => account)
+        const rows = usage.filter((row) => row.accountId === account.id)
+        // A missing usage row means unknown, not zero. A missing price means unknown cost.
+        const costs = rows.map((row) => {
+          const price = status.prices?.[row.model]
+          return row.costUsd !== undefined
+            ? row.costUsd * 1_000_000
+            : price
+              ? row.input * price.inPerMTok + row.output * price.outPerMTok
+              : undefined
+        })
+        return {
+          ...account,
+          ...status,
+          ...(rows.length
+            ? {
+                usage: {
+                  inputTokens: rows.reduce((sum, row) => sum + row.input, 0),
+                  outputTokens: rows.reduce((sum, row) => sum + row.output, 0),
+                  ...(costs.every((cost) => cost !== undefined)
+                    ? { costMicros: costs.reduce<number>((sum, cost) => sum + (cost ?? 0), 0) }
+                    : {}),
+                  range: w('최근 30일', 'Last 30 days'),
+                },
+              }
+            : {}),
+        }
+      }),
+    )
+    return settings
+  }, [api, w])
+  const resource = useResource(load)
+  const action = useAction()
+  const cancelLogin = useAction()
+  const [adding, setAdding] = useState(false)
+  const [pricing, setPricing] = useState<Account | null>(null)
+  const [folder, setFolder] = useState(false)
+  const [key, setKey] = useState('')
+  const [login, setLogin] = useState<{ id: string; text: string; running: boolean } | null>(null)
+  const [probe, setProbe] = useState<'idle' | 'probing' | 'done' | 'failed'>('idle')
+  const [eventError, setEventError] = useState<unknown>(null)
+  const [eventsReady, setEventsReady] = useState(false)
+  useEffect(() => {
+    let live = true
+    let off: (() => void) | undefined
+    api
+      .onSignIn((event) => {
+        if (live) {
+          setLogin((old) => ({
+            id: event.accountId,
+            text: old?.id === event.accountId ? `${old.text}\n${event.text}` : event.text,
+            running: event.state === 'running',
+          }))
+          if (event.state !== 'running') void resource.refresh()
+        }
+      })
+      .then((f) => {
+        if (live) {
+          off = f
+          setEventsReady(true)
+        } else f()
+      })
+      .catch((e) => {
+        if (live) setEventError(e)
+      })
+    return () => {
+      live = false
+      off?.()
+    }
+  }, [api, resource.refresh])
+  const change = (fn: () => Promise<unknown>) =>
+    action.run(async () => {
+      await fn()
+      await resource.refresh()
+    })
+  const value = resource.value
+  if (resource.error && !value) return <ErrorNotice error={resource.error} retry={() => void resource.refresh()} />
+  return (
+    <div className="stack">
+      <ErrorNotice
+        error={resource.error || action.error || cancelLogin.error || eventError}
+        retry={() => void resource.refresh()}
+      />
+      <AccountSettings
+        accounts={value?.accounts ?? []}
+        isLoading={resource.loading}
+        roleDefaults={value?.roles ?? {}}
+        detected={value?.detected ?? []}
+        probe={{ state: probe }}
+        session={value?.session}
+        folders={value?.folders}
+        can={{
+          editAccounts: !action.busy,
+          editSession: !action.busy,
+          editFolders: !action.busy,
+          pickFolder: !action.busy,
+        }}
+        onAddAccount={() => setAdding(true)}
+        onEditPrices={(id) => setPricing(value?.accounts.find((a) => a.id === id) ?? null)}
+        onTestAccount={(id) => void change(() => api.testAccount(id))}
+        onRemoveAccount={(id) => void change(() => api.removeAccount(id))}
+        onSignIn={
+          eventsReady && __BRAND__.managedLogin.length
+            ? (id) => {
+                const a = value?.accounts.find((a) => a.id === id)
+                if (a && __BRAND__.managedLogin.includes(a.provider)) void change(() => api.signIn(id))
+              }
+            : undefined
+        }
+        onRoleDefaultChange={(role, v) => void change(() => api.setRole(role, v))}
+        onSessionChange={(patch) => void change(() => api.setSession(patch))}
+        onProbe={() =>
+          void action.run(async () => {
+            setProbe('probing')
+            try {
+              await api.detectRunners()
+              setProbe('done')
+              await resource.refresh()
+            } catch (e) {
+              setProbe('failed')
+              throw e
+            }
+          })
+        }
+        onAdopt={(id) => void change(() => api.adoptRunner(id))}
+        onPickDefaultFolder={() => void change(api.pickDefaultFolder)}
+        onClearDefaultFolder={() => void change(api.clearDefaultFolder)}
+        onAddFolder={() => setFolder(true)}
+        onRepickFolder={(id) =>
+          void change(async () => {
+            const f = value?.folders.find((f) => f.id === id)
+            if (f) await api.registerFolder(f.key)
+          })
+        }
+        onFolderChange={(id, patch) => void change(() => api.updateFolder(id, patch))}
+        onRemoveFolder={(id) => void change(() => api.removeFolder(id))}
+      />
+      {login && (
+        <Card>
+          <div className="stack">
+            <Heading level={3}>{w('계정 로그인', 'Account sign-in')}</Heading>
+            <pre className="exact-text" role="log">
+              {login.text}
+            </pre>
+            {login.running && (
+              <Button
+                label={w('로그인 취소', 'Cancel sign-in')}
+                isLoading={cancelLogin.busy}
+                onClick={() =>
+                  void cancelLogin.run(async () => {
+                    await api.cancelSignIn(login.id)
+                    setLogin({ ...login, running: false })
+                  })
+                }
+              />
+            )}
+          </div>
+        </Card>
+      )}
+      {pricing && (
+        <PricesDialog
+          account={pricing}
+          api={api}
+          onClose={() => setPricing(null)}
+          onSaved={() => void resource.refresh()}
+        />
+      )}
+      {adding && (
+        <AddAccountDialog api={api} onClose={() => setAdding(false)} onAdded={() => void resource.refresh()} />
+      )}
+      <Dialog isOpen={folder} onOpenChange={setFolder} width={460} aria-label={w('작업 폴더 추가', 'Add work folder')}>
+        <DialogHeader title={w('작업 폴더 추가', 'Add work folder')} onOpenChange={setFolder} />
+        <div className="stack">
+          <TextInput
+            label={w('폴더 이름표', 'Folder label')}
+            value={key}
+            onChange={setKey}
+            description={w(
+              '다음 단계에서 이 컴퓨터의 폴더를 선택합니다.',
+              'Next, choose a folder in the native dialog.',
+            )}
+            width="100%"
+          />
+          <ErrorNotice error={action.error} />
+          <div className="actions">
+            <Button label={w('취소', 'Cancel')} onClick={() => setFolder(false)} />
+            <Button
+              label={w('폴더 선택', 'Choose folder')}
+              variant="primary"
+              isDisabled={!key.trim() || action.busy}
+              onClick={() =>
+                void action.run(async () => {
+                  const f = await api.registerFolder(key.trim())
+                  if (f) {
+                    setFolder(false)
+                    setKey('')
+                    await resource.refresh()
+                  }
+                })
+              }
+            />
+          </div>
+        </div>
+      </Dialog>
+    </div>
+  )
+}
+function PricesDialog({
+  account,
+  api,
+  onClose,
+  onSaved,
+}: {
+  account: Account
+  api: AppApi
+  onClose: () => void
+  onSaved: () => void
+}) {
+  const w = useWords()
+  const action = useAction()
+  const initial = Object.keys(account.prices ?? {})[0] ?? account.models[0] ?? ''
+  const [model, setModel] = useState(initial)
+  const [input, setInput] = useState(String(account.prices?.[initial]?.inPerMTok ?? ''))
+  const [output, setOutput] = useState(String(account.prices?.[initial]?.outPerMTok ?? ''))
+  const valid =
+    !!model.trim() &&
+    [input, output].every((v) => v.trim() !== '' && Number.isFinite(Number(v)) && Number(v) >= 0)
+  return (
+    <Dialog
+      isOpen
+      width={480}
+      aria-label={w('모델 가격', 'Model prices')}
+      onOpenChange={(open) => !open && !action.busy && onClose()}
+    >
+      <DialogHeader
+        title={w('모델 가격', 'Model prices')}
+        subtitle={account.label}
+        onOpenChange={(open) => !open && !action.busy && onClose()}
+      />
+      <div className="stack">
+        <Text>
+          {w(
+            '백만 토큰당 USD 가격입니다. 기존 모델의 가격은 유지됩니다.',
+            'USD per million tokens. Other model prices are kept.',
+          )}
+        </Text>
+        <TextInput
+          label={w('모델 이름', 'Model name')}
+          value={model}
+          width="100%"
+          onChange={(v) => {
+            setModel(v)
+            setInput(String(account.prices?.[v]?.inPerMTok ?? ''))
+            setOutput(String(account.prices?.[v]?.outPerMTok ?? ''))
+          }}
+        />
+        <TextInput label={w('입력 가격', 'Input price')} value={input} onChange={setInput} width="100%" />
+        <TextInput label={w('출력 가격', 'Output price')} value={output} onChange={setOutput} width="100%" />
+        <ErrorNotice error={action.error} />
+        <div className="actions">
+          <Button label={w('취소', 'Cancel')} isDisabled={action.busy} onClick={onClose} />
+          <Button
+            label={w('가격 저장', 'Save prices')}
+            variant="primary"
+            isDisabled={!valid || action.busy}
+            isLoading={action.busy}
+            onClick={() =>
+              void action.run(async () => {
+                await api.setAccountPrices(account.id, {
+                  ...account.prices,
+                  [model.trim()]: { inPerMTok: Number(input), outPerMTok: Number(output) },
+                })
+                onSaved()
+                onClose()
+              })
+            }
+          />
+        </div>
+      </div>
+    </Dialog>
+  )
+}
+function AddAccountDialog({ api, onClose, onAdded }: { api: AppApi; onClose: () => void; onAdded: () => void }) {
+  const w = useWords()
+  const action = useAction()
+  const [provider, setProvider] = useState<AddAccount['provider']>('ollama')
+  const [name, setName] = useState('')
+  const [endpoint, setEndpoint] = useState('http://localhost:11434/v1')
+  const [credential, setCredential] = useState('')
+  const cli = ['claude', 'codex', 'gemini'].includes(provider)
+  const options: { value: AddAccount['provider']; label: string; endpoint?: string }[] = [
+    { value: 'ollama', label: 'Ollama', endpoint: 'http://localhost:11434/v1' },
+    { value: 'lmstudio', label: 'LM Studio', endpoint: 'http://localhost:1234/v1' },
+    { value: 'anthropic', label: 'Anthropic API', endpoint: 'https://api.anthropic.com' },
+    { value: 'openai-compat', label: w('OpenAI 호환 API', 'OpenAI-compatible API'), endpoint: '' },
+    ...(['claude', 'codex', 'gemini'] as const)
+      .filter((p) => __BRAND__.managedLogin.includes(p))
+      .map((p) => ({ value: p, label: { claude: 'Claude Code', codex: 'Codex', gemini: 'Gemini CLI' }[p] })),
+  ]
+  return (
+    <Dialog
+      isOpen
+      onOpenChange={(o) => !o && !action.busy && onClose()}
+      width={500}
+      aria-label={w('계정 추가', 'Add account')}
+    >
+      <DialogHeader
+        title={w('계정 추가', 'Add account')}
+        subtitle={w(
+          '같은 제공자의 계정을 여러 개 추가할 수 있습니다.',
+          'You can add more than one account from the same provider.',
+        )}
+        onOpenChange={(o) => !o && !action.busy && onClose()}
+      />
+      <div className="stack">
+        <Selector
+          label={w('제공자', 'Provider')}
+          value={provider}
+          options={options}
+          onChange={(p) => {
+            setProvider(p as AddAccount['provider'])
+            setEndpoint(options.find((o) => o.value === p)?.endpoint ?? '')
+            setCredential('')
+          }}
+          width="100%"
+        />
+        <TextInput label={w('계정 이름', 'Account name')} value={name} onChange={setName} width="100%" />
+        {!cli && (
+          <>
+            <TextInput label={w('주소', 'Endpoint')} value={endpoint} onChange={setEndpoint} type="url" width="100%" />
+            <TextInput
+              label={w('API 키', 'API key')}
+              type="password"
+              value={credential}
+              onChange={setCredential}
+              autoComplete="off"
+              description={w(
+                '인증이 없는 로컬 서버는 비워 두십시오.',
+                'Leave empty for a local server without authentication.',
+              )}
+              width="100%"
+            />
+          </>
+        )}
+        {cli && (
+          <Text>
+            {w(
+              '추가한 뒤 계정 메뉴에서 공식 CLI에 로그인하십시오.',
+              'After adding, sign in through the official CLI from the account menu.',
+            )}
+          </Text>
+        )}
+        <ErrorNotice error={action.error} />
+        <div className="actions">
+          <Button label={w('취소', 'Cancel')} isDisabled={action.busy} onClick={onClose} />
+          <Button
+            label={w('계정 저장', 'Save account')}
+            variant="primary"
+            isLoading={action.busy}
+            isDisabled={!name.trim() || (!cli && !endpoint.trim())}
+            onClick={() =>
+              void action.run(async () => {
+                await api.addAccount({
+                  provider,
+                  name: name.trim(),
+                  endpoint: endpoint || undefined,
+                  credential: credential || undefined,
+                })
+                setCredential('')
+                onAdded()
+                onClose()
+              })
+            }
+          />
+        </div>
+      </div>
+    </Dialog>
+  )
+}
+function Updates({ api }: { api: AppApi }) {
+  const w = useWords()
+  const lang = useLang()
+  const resource = useResource(api.getUpdates, 5000)
+  const settings = useResource(api.getSettings)
+  const action = useAction()
+  const [address, setAddress] = useState<string | null>(null)
+  const [ask, setAsk] = useState<'app' | 'ui' | null>(null)
+  const v = resource.value
+  const status = (state: string) =>
+    ({
+      notChecked: w('아직 확인하지 않았습니다', 'Not checked yet'),
+      latest: w('최신 버전입니다', 'Up to date'),
+      notPublished: w('배포된 버전이 없습니다', 'No release published'),
+      installing: w('설치 중입니다', 'Installing'),
+      downloading: w('내려받는 중입니다', 'Downloading'),
+      ready: w('다시 시작하면 적용됩니다', 'Ready after restart'),
+      skipped: w('번들 화면을 사용 중입니다', 'Using bundled screens'),
+      available: w('업데이트가 있습니다', 'Update available'),
+      failed: w('업데이트에 실패했습니다', 'Update failed'),
+    })[state] ?? state
+  return (
+    <div className="stack">
+      <ErrorNotice error={action.error || resource.error} />
+      {resource.loading ? (
+        <Loading />
+      ) : v ? (
+        <Card>
+          <div className="stack">
+            <Heading level={2}>{w('앱과 화면', 'App and screens')}</Heading>
+            <Text>
+              {w('앱', 'App')} {v.appVersion} · {status(v.app.state)}
+              {'version' in v.app ? ` · ${v.app.version}` : ''}
+            </Text>
+            <Text>
+              {w('화면', 'Screens')} {v.uiBuild} · {status(v.ui.state)}
+            </Text>
+            {v.checkedAt && <Text type="supporting">{new Date(v.checkedAt).toLocaleString(lang)}</Text>}
+            <ErrorNotice error={v.app.state === 'failed' ? v.app.error : v.ui.state === 'failed' ? v.ui.error : null} />
+            <div className="actions">
+              <Button
+                label={w('업데이트 확인', 'Check for updates')}
+                isLoading={action.busy || v.checking}
+                onClick={() =>
+                  void action.run(async () => {
+                    await api.checkUpdates()
+                    await resource.refresh()
+                  })
+                }
+              />
+              {v.app.state === 'available' && (
+                <Button label={w('앱 업데이트 설치', 'Install app update')} onClick={() => setAsk('app')} />
+              )}
+              {v.ui.state === 'ready' && (
+                <Button label={w('화면 업데이트 적용', 'Apply screen update')} onClick={() => setAsk('ui')} />
+              )}
+            </div>
+            {'notes' in v.app && v.app.notes && <pre className="exact-text">{v.app.notes}</pre>}
+          </div>
+        </Card>
+      ) : null}
+      <Card>
+        <div className="stack">
+          <TextInput
+            label={w('업데이트 주소', 'Update address')}
+            value={address ?? settings.value?.updateAddress ?? ''}
+            onChange={setAddress}
+            description={w(
+              '기본 배포 주소를 사용하려면 비워 두십시오.',
+              'Leave empty to use the default release source.',
+            )}
+            width="100%"
+          />
+          <Button
+            label={w('주소 저장', 'Save address')}
+            isDisabled={action.busy || address === null}
+            onClick={() => void action.run(async () => setAddress(await api.setUpdateAddress(address ?? '')))}
+          />
+        </div>
+      </Card>
+      <AlertDialog
+        isOpen={ask !== null}
+        onOpenChange={(o) => !o && setAsk(null)}
+        title={w('업데이트를 적용하시겠습니까?', 'Apply the update?')}
+        description={w(
+          '열린 창이 닫히거나 앱이 다시 시작될 수 있습니다.',
+          'Open windows may close and the app may restart.',
+        )}
+        actionLabel={w('적용', 'Apply')}
+        cancelLabel={w('취소', 'Cancel')}
+        onAction={() => {
+          const fn = ask === 'app' ? api.installAppUpdate : api.restartUi
+          setAsk(null)
+          void action.run(fn)
+        }}
+      />
+    </div>
+  )
+}
+function Storage({ api }: { api: AppApi }) {
+  const w = useWords()
+  const action = useAction()
+  const [open, setOpen] = useState(false)
+  const [phrase, setPhrase] = useState('')
+  const [done, setDone] = useState(false)
+  const expected = w('초기화', 'RESET')
+  if (!api.storageResetAvailable) return (
+    <Banner status="warning" title={w('저장소 복구를 사용할 수 없습니다', 'Storage recovery is unavailable')}
+      description={w('이 빌드에서는 저장소를 초기화할 수 없습니다.', 'Storage reset is not available in this build.')} />
+  )
+  return (
+    <div className="stack">
+      <Card>
+        <div className="stack">
+          <Heading level={2}>{w('저장소 키를 잃은 경우', 'Lost storage key')}</Heading>
+          <Text>
+            {w(
+              '키체인에 저장소 키가 없으면 기존 대화 저장소를 열 수 없습니다. 초기화하면 암호화된 대화, 권한 기록과 저장된 비밀 값을 잃습니다. 작업 폴더의 파일은 삭제하지 않습니다.',
+              'If the keychain storage key is missing, existing conversation storage cannot open. Resetting loses encrypted conversations, permission history, and stored secrets. It does not delete files in work folders.',
+            )}
+          </Text>
+          <TextInput
+            label={w('계속하려면 “초기화”를 입력하십시오', 'Type RESET to continue')}
+            value={phrase}
+            onChange={setPhrase}
+            width="100%"
+          />
+          <div className="actions">
+            <Button
+              label={w('에이전트 저장소 초기화', 'Reset agent storage')}
+              isDisabled={phrase !== expected || action.busy || done}
+              onClick={() => setOpen(true)}
+            />
+          </div>
+          <ErrorNotice error={action.error} />
+          {done && (
+            <Text role="status">
+              {w('저장소를 초기화했습니다. 앱을 다시 시작하십시오.', 'Storage was reset. Restart the app.')}
+            </Text>
+          )}
+        </div>
+      </Card>
+      <AlertDialog
+        isOpen={open}
+        onOpenChange={setOpen}
+        title={w('에이전트 저장소를 지우시겠습니까?', 'Delete agent storage?')}
+        description={w(
+          '이 작업은 되돌릴 수 없습니다. 앱이 마지막으로 네이티브 확인을 요청합니다.',
+          'This cannot be undone. The app will ask for final native confirmation.',
+        )}
+        actionLabel={w('초기화 요청', 'Request reset')}
+        cancelLabel={w('취소', 'Cancel')}
+        onAction={() => {
+          setOpen(false)
+          void action.run(async () => {
+            await api.resetStorage()
+            setDone(true)
+          })
+        }}
+      />
+    </div>
+  )
+}
+
+function Origins({ api }: { api: AppApi }) {
+  const w = useWords()
+  const resource = useResource(api.getSettings, 5000)
+  const action = useAction()
+  const [removing, setRemoving] = useState<DeploymentView | null>(null)
+  return (
+    <section className="stack">
+      <Heading level={2}>{w('연결된 화면', 'Connected screens')}</Heading>
+      <Text type="supporting">
+        {w(
+          '일시 정지는 새 요청을 막습니다. 실행 중인 작업은 계속됩니다.',
+          'Pausing blocks new requests. Work already running continues.',
+        )}
+      </Text>
+      <ErrorNotice error={resource.error || action.error} />
+      {resource.value?.deployments.map((row) => (
+        <OriginRow
+          key={row.deploymentId}
+          api={api}
+          row={row}
+          refresh={resource.refresh}
+          onRemove={() => setRemoving(row)}
+        />
+      ))}
+      {!resource.loading && !resource.value?.deployments.length && (
+        <Text>{w('아직 연결된 화면이 없습니다.', 'No screens have connected yet.')}</Text>
+      )}
+      <AlertDialog
+        isOpen={!!removing}
+        onOpenChange={(o) => !o && setRemoving(null)}
+        title={w('이 화면의 연결 정보를 지우시겠습니까?', 'Remove this screen’s connection?')}
+        description={removing?.deploymentId ?? ''}
+        actionLabel={w('제거', 'Remove')}
+        cancelLabel={w('취소', 'Cancel')}
+        onAction={() => {
+          const row = removing
+          setRemoving(null)
+          if (row)
+            void action.run(async () => {
+              await api.removeOrigin(row.deploymentId)
+              await resource.refresh()
+            })
+        }}
+      />
+    </section>
+  )
+}
+function OriginRow({
+  api,
+  row,
+  refresh,
+  onRemove,
+}: {
+  api: AppApi
+  row: DeploymentView
+  refresh: () => Promise<void>
+  onRemove: () => void
+}) {
+  const w = useWords()
+  const action = useAction()
+  const [label, setLabel] = useState<string | null>(null)
+  return (
+    <Card>
+      <div className="stack">
+        <TextInput label={w('화면 이름', 'Screen label')} value={label ?? row.label} onChange={setLabel} width="100%" />
+        <pre className="exact-text">{row.deploymentId}</pre>
+        <div className="actions">
+          <Button
+            label={w('이름표 저장', 'Save label')}
+            isDisabled={label === null || action.busy}
+            onClick={() =>
+              void action.run(async () => {
+                await api.setOriginLabel(row.deploymentId, label ?? row.label)
+                setLabel(null)
+                await refresh()
+              })
+            }
+          />
+          <Button
+            label={row.status === 'paused' ? w('다시 연결', 'Resume') : w('일시 정지', 'Pause')}
+            isDisabled={action.busy}
+            onClick={() =>
+              void action.run(async () => {
+                await api.pauseOrigin(row.deploymentId, row.status !== 'paused')
+                await refresh()
+              })
+            }
+          />
+          <Button label={w('연결 정보 제거', 'Remove connection')} variant="ghost" onClick={onRemove} />
+        </div>
+        <ErrorNotice error={action.error} />
+      </div>
+    </Card>
+  )
+}
+function Diagnostics({ api }: { api: AppApi }) {
+  const w = useWords()
+  const caps = useResource(api.getCapabilities)
+  const metrics = useResource(api.getMetrics)
+  return (
+    <Collapsible defaultIsOpen={false} trigger={w('지원 기능과 진단', 'Capabilities and diagnostics')}>
+      <div className="stack">
+        <ErrorNotice error={caps.error || metrics.error} />
+        <Button
+          label={w('진단 새로 고침', 'Refresh diagnostics')}
+          onClick={() => {
+            void caps.refresh()
+            void metrics.refresh()
+          }}
+        />
+        <Text>
+          {w('프로토콜 버전', 'Protocol versions')}: {caps.value?.protocolVersions.join(', ') ?? '—'}
+        </Text>
+        <dl className="diagnostic-list">
+          {Object.entries(caps.value?.features ?? {}).map(([key, value]) => (
+            <div key={key}>
+              <dt>{key}</dt>
+              <dd>
+                {value === 'direct'
+                  ? w('지원', 'Supported')
+                  : value === 'native'
+                    ? w('이 컴퓨터에서 확인', 'On this computer')
+                    : w('미지원', 'Not supported')}
+              </dd>
+            </div>
+          ))}
+        </dl>
+        {metrics.value?.deployments.map((row) => (
+          <section key={row.deploymentId}>
+            <Text>{row.deploymentId}</Text>
+            <dl className="diagnostic-list">
+              {Object.entries(row)
+                .filter(([, v]) => typeof v === 'number' || v === null)
+                .map(([key, value]) => (
+                  <div key={key}>
+                    <dt>{key}</dt>
+                    <dd>{value ?? '—'}</dd>
+                  </div>
+                ))}
+            </dl>
+          </section>
+        ))}
+      </div>
+    </Collapsible>
+  )
+}

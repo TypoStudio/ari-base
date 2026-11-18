@@ -62,7 +62,7 @@ const BOOT_FAILED: &str = "boot-failed";
 const META_FILE: &str = "ui.json";
 const DIST_PREFIX: &str = "dist/";
 /// The entry points in `vite.config.ts`. A bundle without one of them is not a whole set of screens.
-const PAGES: [&str; 3] = ["/index.html", "/picker.html", "/standalone.html"];
+pub(crate) const PAGES: [&str; 6] = ["/home.html", "/agent.html", "/settings.html", "/logs.html", "/standalone.html", "/confirm.html"];
 
 const MAX_MANIFEST_BYTES: u64 = 64 * 1024;
 /// Far above a real bundle (about 60 KB), so a hostile manifest cannot fill the disk.
@@ -136,6 +136,9 @@ fn open_bundle(archive: &[u8], signature: &str, public_key: &str) -> Result<Bund
     let version = version.ok_or_else(|| format!("{META_FILE} 이 없습니다"))?;
     if let Some(page) = PAGES.iter().find(|page| !files.contains_key(**page)) {
         return Err(format!("{page} 이 없습니다"));
+    }
+    if let Some(page) = files.keys().find(|path| path.ends_with(".html") && !PAGES.contains(&path.as_str())) {
+        return Err(format!("unexpected bundled page: {page}"));
     }
     Ok(Bundle { version, files })
 }
@@ -683,7 +686,7 @@ mod tests {
     }
 
     fn archive(version: UiVersion) -> Vec<u8> {
-        archive_with(version, &["index.html", "picker.html", "standalone.html"])
+        archive_with(version, &PAGES.map(|page| &page[1..]))
     }
 
     fn place(dir: &Path, key: &Key, version: UiVersion) {
@@ -696,7 +699,7 @@ mod tests {
 
     impl Assets<MockRuntime> for TestEmbedded {
         fn get(&self, key: &AssetKey) -> Option<Cow<'_, [u8]>> {
-            (key.as_ref() == "/picker.html").then_some(Cow::Borrowed(EMBEDDED_PICKER))
+            (key.as_ref() == "/home.html").then_some(Cow::Borrowed(EMBEDDED_PICKER))
         }
         fn iter(&self) -> Box<AssetsIter<'_>> {
             Box::new(std::iter::empty())
@@ -723,7 +726,7 @@ mod tests {
     }
 
     fn served_picker(app: &tauri::App<MockRuntime>) -> Vec<u8> {
-        app.asset_resolver().get("picker.html".to_string()).unwrap().bytes
+        app.asset_resolver().get("home.html".to_string()).unwrap().bytes
     }
 
     fn assert_embedded(dir: &Path, public_key: &str) {
@@ -744,7 +747,7 @@ mod tests {
         place(dir.path(), &key, UiVersion { api: 3, build: 11 });
         let (app, build) = app_over(dir.path(), &key.public);
         assert_eq!(build, 11);
-        assert_eq!(served_picker(&app), b"<html><body>overlay picker.html</body></html>");
+        assert_eq!(served_picker(&app), b"<html><body>overlay home.html</body></html>");
         assert_eq!(app.asset_resolver().get("assets/a.js".to_string()).unwrap().bytes, b"console.log(1)");
     }
 
@@ -753,14 +756,14 @@ mod tests {
         let (dir, key) = (tempfile::tempdir().unwrap(), key());
         place(dir.path(), &key, UiVersion { api: 3, build: 11 });
         let (app, _) = app_over(dir.path(), &key.public);
-        let asset = app.asset_resolver().get("picker.html".to_string()).unwrap();
-        assert_eq!(asset.bytes, b"<html><body>overlay picker.html</body></html>");
-        let header = asset.csp_header().expect("a CSP header");
-        for directive in ["default-src 'self'", "script-src 'self'", "object-src 'none'", "frame-ancestors 'none'"] {
-            assert!(header.contains(directive), "{header}");
+        for page in PAGES {
+            let asset = app.asset_resolver().get(page[1..].to_string()).unwrap();
+            assert_eq!(asset.bytes, format!("<html><body>overlay {}</body></html>", &page[1..]).as_bytes());
+            let header = asset.csp_header().expect("a CSP header");
+            for directive in ["default-src 'self'", "script-src 'self'", "object-src 'none'", "frame-ancestors 'none'"] {
+                assert!(header.contains(directive), "{page}: {header}");
+            }
         }
-        let standalone = app.asset_resolver().get("standalone.html".to_string()).unwrap();
-        assert!(standalone.csp_header().expect("a CSP header").contains("frame-ancestors 'none'"), "the page that matters most");
     }
 
     #[test]
@@ -799,6 +802,15 @@ mod tests {
     }
 
     #[test]
+    fn the_legacy_ui_api_cannot_replace_the_react_pages() {
+        let current = embedded_version();
+        assert!(current.api >= 4, "the six-page contract must not accept API 3 bundles");
+        let (dir, key) = (tempfile::tempdir().unwrap(), key());
+        place(dir.path(), &key, UiVersion { api: 3, build: current.build + 1 });
+        assert!(load(dir.path(), &key.public, current).is_none());
+    }
+
+    #[test]
     fn a_lower_or_equal_build_falls_back() {
         for build in [EMBEDDED.build - 1, EMBEDDED.build] {
             let (dir, key) = (tempfile::tempdir().unwrap(), key());
@@ -818,10 +830,25 @@ mod tests {
 
     #[test]
     fn a_bundle_without_all_its_pages_falls_back() {
-        let (dir, key) = (tempfile::tempdir().unwrap(), key());
-        let bytes = archive_with(UiVersion { api: 3, build: 11 }, &["index.html", "picker.html"]);
-        store(dir.path(), 11, &bytes, &sign(&key, &bytes)).unwrap();
-        assert_embedded(dir.path(), &key.public);
+        for missing in PAGES {
+            let (dir, key) = (tempfile::tempdir().unwrap(), key());
+            let pages: Vec<_> = PAGES.iter().filter(|page| **page != missing).map(|p| &p[1..]).collect();
+            let bytes = archive_with(UiVersion { api: 3, build: 11 }, &pages);
+            store(dir.path(), 11, &bytes, &sign(&key, &bytes)).unwrap();
+            assert_embedded(dir.path(), &key.public);
+        }
+    }
+
+    #[test]
+    fn a_signed_gallery_or_legacy_page_is_not_a_screen_bundle() {
+        for extra in ["gallery/index.html", "index.html", "picker.html", "astryx-check.html"] {
+            let (dir, key) = (tempfile::tempdir().unwrap(), key());
+            let mut pages: Vec<_> = PAGES.iter().map(|p| &p[1..]).collect();
+            pages.push(extra);
+            let bytes = archive_with(UiVersion { api: 3, build: 11 }, &pages);
+            store(dir.path(), 11, &bytes, &sign(&key, &bytes)).unwrap();
+            assert_embedded(dir.path(), &key.public);
+        }
     }
 
     #[test]

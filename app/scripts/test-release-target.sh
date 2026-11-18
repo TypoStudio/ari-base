@@ -48,8 +48,10 @@ case "$stub \$1 \$2" in
   "curl "*) # -o <file> … -w '%{http_code}' <url>: nothing published yet
     echo 404; exit 0 ;;
   "yarn -s vite:build")
-    echo "ASTRYX_CHECK=\${ASTRYX_CHECK:-}" >> "$dir/calls"
-    mkdir -p dist && echo '<!doctype html>' > dist/index.html; exit 0 ;;
+    mkdir -p dist
+    for page in home agent settings logs standalone confirm; do echo '<!doctype html>' > dist/\$page.html; done
+    [ "\${STUB_EXTRA_PAGE:-}" != 1 ] || echo '<!doctype html>' > dist/gallery.html
+    exit 0 ;;
   "tauri signer sign")
     echo "stub-signature" > "\$3.sig"; exit 0 ;;
   "gh api "*)
@@ -118,16 +120,17 @@ OUTPUT="$(ui_bundle "$DIR" STUB=ok)"
 check "with nothing published and no UI_FIRST_PUBLISH, the build refuses" "$?" "1"
 contains "  and says why" "$OUTPUT" "set UI_FIRST_PUBLISH=1"
 lacks "  before building or signing anything" "$(cat "$DIR/calls")" "tauri signer"
-OUTPUT="$(ui_bundle "$DIR" STUB=ok UI_FIRST_PUBLISH=1 ASTRYX_CHECK=1)"
+OUTPUT="$(ui_bundle "$DIR" STUB=ok UI_FIRST_PUBLISH=1)"
 check "a first build against the stubs succeeds" "$?" "0"
 check "  and writes the bundle for build 2" "$(ls "$DIR/app/dist-ui" | tr '\n' ' ')" "ui-2.tar.xz ui-2.tar.xz.sig ui-latest.json "
 check "  whose manifest carries the stub signature" \
   "$(jq -r '"\(.api) \(.build) \(.file) \(.signature)"' "$DIR/app/dist-ui/ui-latest.json")" "1 2 ui-2.tar.xz stub-signature"
 check "  and whose archive holds ui.json and the screens" \
-  "$(xz -dc "$DIR/app/dist-ui/ui-2.tar.xz" | tar -tf - | sort | tr '\n' ' ')" "dist/ dist/index.html ui.json "
+  "$(xz -dc "$DIR/app/dist-ui/ui-2.tar.xz" | tar -tf - | sort | tr '\n' ' ')" "dist/ dist/agent.html dist/confirm.html dist/home.html dist/logs.html dist/settings.html dist/standalone.html ui.json "
 check "  and raises build in ui-version.json" "$(jq -c . "$DIR/app/ui-version.json")" '{"api":1,"build":2}'
-check "  the screens are built with ASTRYX_CHECK cleared, though the caller set it (S-26)" \
-  "$(grep -c '^ASTRYX_CHECK=$' "$DIR/calls")" "1"
+OUTPUT="$(ui_bundle "$DIR" STUB=ok UI_FIRST_PUBLISH=1 STUB_EXTRA_PAGE=1)"
+check "  a gallery or unknown page refuses packaging" "$?" "1"
+contains "  and names the page-set error" "$OUTPUT" "Unexpected UI page set"
 contains "  and signed with the checkout's own Tauri CLI" "$(cat "$DIR/calls")" "tauri signer sign $DIR/app/dist-ui/ui-2.tar.xz"
 rm -rf "$DIR"
 

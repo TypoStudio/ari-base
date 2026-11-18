@@ -3,7 +3,7 @@
 // Server address book and shell windows — the web app origins this app may load, and the windows
 // that show them.
 //
-// The app bundles no web app: a window starts on a local picker (`picker.html`) and is pointed at
+// The app bundles no web app: a window starts on a local picker (`home.html`) and is pointed at
 // whichever server the user chooses. Addresses live in `<bundle dir>/servers.json` rather than in
 // webview storage, so signing out — which drops that origin's storage — never loses the list.
 //
@@ -57,7 +57,7 @@ pub const TABBING_IDENTIFIER: &str = env!("BRAND_TABBING_ID");
 /// Title for a window that is not connected to anything.
 pub const DEFAULT_TITLE: &str = env!("BRAND_PRODUCT_NAME");
 /// The server picker, a second page of the bundle that also serves the settings window.
-pub const PICKER_PAGE: &str = "picker.html";
+pub const PICKER_PAGE: &str = "home.html";
 /// The 단독버전 page, another of the app's own pages that shares the picker's windows.
 pub const STANDALONE_PAGE: &str = "standalone.html";
 /// `devUrl` in tauri.conf.json, the Vite dev server `yarn dev` starts.
@@ -149,8 +149,14 @@ pub fn is_picker_url(url: &Url) -> bool {
 /// Whether a URL is served from this app's bundle: what the 단독버전 commands answer to. Narrower than
 /// `is_picker_url`, which takes every scheme that is not http(s), `blob:` and `about:blank` included.
 pub fn is_bundled_page(url: &Url) -> bool {
+    if !crate::ui_update::PAGES.contains(&url.path())
+        || !url.username().is_empty() || url.password().is_some()
+        || url.query().is_some() || url.fragment().is_some()
+    {
+        return false;
+    }
     match url.scheme() {
-        "tauri" => url.host_str() == Some("localhost"),
+        "tauri" => url.host_str() == Some("localhost") && url.port().is_none(),
         "http" => is_dev_server_page(url) || is_webview2_bundle(url),
         _ => false,
     }
@@ -181,7 +187,7 @@ fn is_dev_server_page(_: &Url) -> bool {
 
 /// Whether a URL is the app's own 단독버전 page.
 pub fn is_standalone_page(url: &Url) -> bool {
-    is_bundled_page(url) && url.path().ends_with(STANDALONE_PAGE)
+    is_bundled_page(url) && url.path() == format!("/{STANDALONE_PAGE}")
 }
 
 /// Whether a followed link may take over the main window. The picker has nothing worth keeping; the
@@ -3577,7 +3583,7 @@ mod tests {
         assert!(standalone("tauri://localhost/standalone.html"));
         // WebView2's bundle origin, and a network host anywhere else (P2 verify T-1).
         assert_eq!(standalone("http://tauri.localhost/standalone.html"), cfg!(windows));
-        assert!(!standalone("tauri://localhost/picker.html"));
+        assert!(!standalone("tauri://localhost/home.html"));
         assert!(!standalone("https://issue.example.com/standalone.html"), "a server's page of that name");
         // A link leaves the page alone, and takes the picker or a window with nothing loaded.
         assert!(!link_may_replace(Some(&Url::parse("tauri://localhost/standalone.html").unwrap())));
@@ -3585,20 +3591,20 @@ mod tests {
             link_may_replace(Some(&Url::parse("http://tauri.localhost/standalone.html").unwrap())),
             !cfg!(windows)
         );
-        assert!(link_may_replace(Some(&Url::parse("tauri://localhost/picker.html").unwrap())));
+        assert!(link_may_replace(Some(&Url::parse("tauri://localhost/home.html").unwrap())));
         assert!(link_may_replace(None));
         assert!(!link_may_replace(Some(&Url::parse("https://issue.example.com/").unwrap())), "a server stays");
         // Not restored into anything: a saved 단독버전 page has no origin to go back to.
         let saved = |url: &str| SessionEntry { url: url.to_string(), tabbed: false, active: false, login_ref: None };
         assert_eq!(entry_origin(&saved("tauri://localhost/standalone.html")), None);
         assert_eq!(entry_origin(&saved("http://tauri.localhost/standalone.html")), None);
-        assert!(picker("tauri://localhost/picker.html"));
-        assert!(picker("http://tauri.localhost/picker.html"));
+        assert!(picker("tauri://localhost/home.html"));
+        assert!(picker("http://tauri.localhost/home.html"));
         assert!(picker("about:blank"));
         assert!(!picker("https://issue.example.com/"));
         assert!(!picker("http://localhost:5173/"));
         #[cfg(debug_assertions)]
-        assert!(picker("http://localhost:1420/picker.html"));
+        assert!(picker("http://localhost:1420/home.html"));
     }
 
     /// `DEV_SERVER_PORT` restates what the other two say; a drift would save the picker as a server.
@@ -3778,7 +3784,7 @@ mod tests {
                 // The same host on another scheme or port is another origin.
                 entry("http://issue.example.com/acme"),
                 entry("https://issue.example.com:8443/acme"),
-                entry("tauri://localhost/picker.html"),
+                entry("tauri://localhost/home.html"),
                 entry("not a url"),
                 entry("http://localhost:5173/acme/docs"),
             ],
@@ -4009,7 +4015,7 @@ mod tests {
     #[test]
     fn the_hold_keeps_only_pages_a_window_could_go_back_to() {
         let session = vec![
-            session_entry("tauri://localhost/picker.html", false, false),
+            session_entry("tauri://localhost/home.html", false, false),
             session_entry("not a url", false, false),
             session_entry("https://elsewhere.example.org/x", false, false),
         ];
@@ -4033,7 +4039,7 @@ mod tests {
     #[test]
     fn the_pickers_address_is_one_the_app_recognises() {
         let url = Url::parse("tauri://localhost").unwrap().join(PICKER_PAGE).unwrap();
-        assert_eq!(url.as_str(), "tauri://localhost/picker.html");
+        assert_eq!(url.as_str(), "tauri://localhost/home.html");
         assert!(is_picker_url(&url));
     }
 

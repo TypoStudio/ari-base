@@ -78,8 +78,17 @@ case "$STATUS" in
 esac
 [ "$BUILD" -gt "$PUBLISHED" ] || die "build $BUILD is not above the published build $PUBLISHED: bring ui-version.json up to date"
 
-# ASTRYX_CHECK=1 left in the shell would put the Astryx test bench into a signed bundle (S-26).
-(cd "$ROOT" && ASTRYX_CHECK= yarn -s vite:build)
+# Only shipping pages enter the signed bundle; the gallery has a separate build.
+(cd "$ROOT" && yarn -s vite:build)
+node --input-type=module - "$ROOT/dist" <<'NODE'
+import { readdirSync } from 'node:fs';
+const pages = ['home.html', 'agent.html', 'settings.html', 'logs.html', 'standalone.html', 'confirm.html'].sort();
+const actual = readdirSync(process.argv[2], { recursive: true }).filter(p => p.endsWith('.html')).sort();
+if (JSON.stringify(actual) !== JSON.stringify(pages)) {
+  console.error('Unexpected UI page set:', actual);
+  process.exit(1);
+}
+NODE
 
 STAGE="$(mktemp -d)"
 trap '/bin/rm -rf "$STAGE" "$PUBLISHED_JSON"' EXIT

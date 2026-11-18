@@ -1,24 +1,49 @@
-import { defineConfig } from 'vite'
-import vue from '@vitejs/plugin-vue'
+import { readFileSync } from 'node:fs'
+import { fileURLToPath } from 'node:url'
+import { defineConfig } from 'vitest/config'
 import react from '@vitejs/plugin-react'
 
-// The Tauri CLI starts this dev server and points `devUrl` at it, so the port is fixed and a
-// clash has to fail loudly rather than silently move to another one.
-export default defineConfig({
-  // React only for the Astryx check page (P0, design §6.2); the Vue pages are untouched.
-  plugins: [vue(), react({ include: /src\/astryx-check\/.*\.tsx?$/ })],
-  clearScreen: false,
+const root = fileURLToPath(new URL('.', import.meta.url))
+const raw = JSON.parse(readFileSync(new URL('../brand.json', import.meta.url), 'utf8'))
+const brand = {
+  productName: raw.productName,
+  slug: raw.slug,
+  standaloneLabel: raw.standaloneLabel,
+  managedLogin: raw.accounts?.managedLogin ?? [],
+}
+const escapeHtml = (s: string) =>
+  s.replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]!)
+export default defineConfig(({ mode }) => ({
+  root,
+  plugins: [
+    react(),
+    {
+      name: 'brand-title',
+      transformIndexHtml: (html) => html.replaceAll('%PRODUCT_NAME%', escapeHtml(brand.productName)),
+    },
+  ],
+  define: { __BRAND__: JSON.stringify(brand) },
   server: { port: 1420, strictPort: true },
+  preview: { port: 5187, strictPort: true },
   build: {
-    outDir: 'dist',
+    outDir: mode === 'gallery' ? 'gallery-dist' : 'dist',
     emptyOutDir: true,
-    // Three pages, one bundle: the settings windows, the server picker every window starts on, and
-    // the 단독버전 page, which is separate so that its IPC is its own capability.
-    // astryx-check.html is the P0 Astryx test bench: the dev server serves it to `yarn astryx-check`
-    // without it being an input here, and ASTRYX_CHECK=1 builds it for a one-off check under the
-    // app's CSP. Never in a default build, so it cannot ship in a release or a screen bundle.
+    assetsInlineLimit: 0,
     rollupOptions: {
-      input: ['index.html', 'picker.html', 'standalone.html', ...(process.env.ASTRYX_CHECK === '1' ? ['astryx-check.html'] : [])],
+      input:
+        mode === 'gallery'
+          ? `${root}gallery/index.html`
+          : Object.fromEntries(
+              ['home', 'agent', 'settings', 'logs', 'standalone', 'confirm'].map((p) => [p, `${root}${p}.html`]),
+            ),
     },
   },
-})
+  test: {
+    include: ['test/**/*.test.{ts,tsx}'],
+    environment: 'happy-dom',
+    setupFiles: ['./test/setup.ts'],
+    server: { deps: { inline: [/@astryxdesign\//] } },
+    css: false,
+    testTimeout: 20000,
+  },
+}))

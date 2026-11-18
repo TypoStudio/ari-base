@@ -99,26 +99,27 @@
 > P1 에서 이슈트래커 고유 기능(작업·트리거, 원격 중계·공유, git·작업 도구, 트래커 도우미, 사이트 위젯·OAuth 창)을 지웠다.
 > P2 에서 신뢰 모델을 T1(번들 화면)·T2(자기 단독버전)로 바꾸고 페어링·기기 등록·임대·연결 해제를 지웠으며, 권한 상자(보안성 검토 S-01)를 CLI 러너 대화에 넣었다.
 > P3 에서 프로토콜을 v2 로 올리고(명령 33·이벤트 13, `context`·`instructions`, `workspace.register-root{key}`, 헤더 `x-agent-session`), 저장소를 새 파일 `agent.sqlite3` 으로 다시 시작했고, 작업 폴더를 `(origin, key)` 로 나눴다.
+> P6 화면 전환: 앱은 React + Astryx 여섯 페이지를 사용합니다. 계정·폴더 설정과 저장소 초기화는 P4 연결 전까지 사용할 수 없다고 표시하고 IPC 를 보내지 않습니다. 실제 앱의 첫 실행은 사람이 확인해야 합니다(§3.4).
 > P7 의 서버 쪽이 먼저 들어왔다 — `server/` 를 다시 썼고(Postgres 없음, 메모 예제, `/api/mcp`), 앱의 단독버전 쪽을 거기에 맞췄고, 패키지를 이 저장소에서 빌드한다. `mcp_proxy` 연결(P4 와 함께)과 사람 확인은 남았다(§3.5). 테스트는 초록이다.
 
 ### 3.1 지금 되는 것 / 안 되는 것
 
 | 항목 | 지금 | 언제 |
 |---|---|---|
-| 프로토콜 fixture 검사 `yarn check-fixtures` | **된다** — `OK 46 fixtures, 46 message types, 3 variants`(프로토콜 **v2**, 명령 33·이벤트 13). 계약은 `protocol/README.md`, AG-UI 대응표는 `docs/protocol-ag-ui-mapping.md` | P3 |
+| 프로토콜 fixture 검사 `yarn check-fixtures` | **된다** — `OK 46 fixtures, 46 message types, 6 variants`(프로토콜 **v2**, 명령 33·이벤트 13). 계약은 `protocol/README.md`, AG-UI 대응표는 `docs/protocol-ag-ui-mapping.md` | P3 |
 | 봉투 벡터 | **된다** — `app/spike/crypto/vectors.json`(v1, 바이트 그대로)과 v2 봉투 사례 8개 `vectors-v2.json`. `node app/spike/crypto/gen-v2-envelope-cases.mjs --check` 가 v1 을 재현한 뒤 v2 파일을 대조한다. Rust·TS 테스트가 두 파일을 다 재현한다 | P3 |
-| agent-client 테스트 `yarn test:relay` | **된다** — 18 파일, 382 통과·건너뜀 0. P3 가 남긴 건너뜀 7개 중 6개는 P5 에서 되살렸고(거절 코드 4개의 전송 쪽, 대상 스토어 2개), 하나는 브라우저 페어링과 함께 지웠다. 대상은 `src/{relay,transport,stores,ask}/**/*.test.ts`. 컴퓨터가 바쁘면 시간에 기대는 테스트가 가끔 하나 실패한다 — 다시 돌리면 지나간다 | P5 |
+| agent-client 테스트 `yarn test:relay` | **된다** — 19 파일, 404 통과·건너뜀 0. P3 가 남긴 건너뜀 7개 중 6개는 P5 에서 되살렸고(거절 코드 4개의 전송 쪽, 대상 스토어 2개), 하나는 브라우저 페어링과 함께 지웠다. 대상은 `src/{relay,transport,stores,ask}/**/*.test.ts`. 컴퓨터가 바쁘면 시간에 기대는 테스트가 가끔 하나 실패한다 — 다시 돌리면 지나간다 | P5 |
 | agent-client 타입 검사 `yarn workspace @ari/agent-client type-check` | **된다** — `tsc` 오류 0. 패키지 진입점은 `@ari/agent-client`(`src/index.ts`)와 시험용 `@ari/agent-client/testing`(`DeviceDouble`·`FakeAgentTransport`·`FakeTarget`) | P5 |
-| Rust 테스트 `cargo test --no-fail-fast` (`app/src-tauri`) | **된다** — 931 통과·0 실패·0 무시, 컴파일 경고 0(`cargo check --all-targets` 도 0, `cargo doc --no-deps` 경고 36). P3 뒤 돌린 결과다. P0 때는 1,356, P1 뒤 1,063, P2 뒤 974, P7 통합 뒤 956 이었고, 줄어든 것은 지운 기능의 테스트다(P3 은 빠른대화 도구 루프·outbox·이주 사슬·`projects.rs` 의 테스트를 지우고 id·저장소·작업 폴더·첨부의 보안 테스트를 더했다). `tests/standalone_lifecycle.rs` 는 이 저장소의 `server/` 를 `PATH` 의 `node`(22.13 이상)로 띄워 실행 계약을 본다 — node 가 없으면 실패한다 | P7 |
+| Rust 테스트 `cargo test --no-fail-fast` (`app/src-tauri`) | **통과했습니다** — P6 전환 뒤 1,089 통과·0 실패·0 무시이며 컴파일 경고는 0 입니다. `cargo check --all-targets` 도 경고 0 입니다. 앱을 실행하지 않고 macOS 에서 검사했습니다 | P6 |
 | Windows 빌드 | 확인하지 못했다 — P1·P2·P7 을 한 컴퓨터에 Windows 대상이 없었다. P1·P2 는 `#[cfg(windows)]` 블록을 건드리지 않았다. P7 통합은 Windows 전용 코드를 지웠다 — `standalone/vc_runtime_win.rs`(파일째), `standalone/vc_runtime.rs` 의 Windows 블록, `standalone/commands.rs` 의 `#[cfg(windows)]`/`#[cfg(not(windows))]` `runtime_step` 둘, `Cargo.toml` 의 `windows` 크레이트 기능 목록(지금은 기능 없이 `windows = "0.62"`, `shell/content_filter.rs` 가 `windows::core::PWSTR` 만 쓴다). `standalone/server.rs` 의 `creation_flags` 블록은 그대로다 | 다음 Windows 빌드 때 — 기능 목록부터 본다 |
-| 스크립트 테스트 | **된다** — `bash app/scripts/test-bump.sh` 17 통과, `bash app/scripts/test-release-target.sh` 38 통과 | P0 |
-| Astryx 확인 페이지 | 있다 — `app/astryx-check.html`, `app/src/astryx-check/`, `app/tauri.astryx-check.conf.json`, 스크립트 `yarn astryx-check`. 창에서 직접 보는 확인은 아직이다(§3.4). 앱 빌드 입력에는 `ASTRYX_CHECK=1` 일 때만 들어간다 | P0 |
-| `brand.json` | **읽는다** — Rust 상수(`build.rs` → `BRAND_*` → `env!`), `tauri.conf.json`(`yarn gen:tauri-conf` 로 생성), 릴리스 스크립트(`jq` 로 `updateRepo`), `server/start.js`(manifest 경로의 `slug`), `server/scripts/build-package.sh`(패키지·archive 이름). 화면은 아직 읽지 않는다. 포크 검사도 여기서 한다(§6.1) | 화면 P6, 전체 확인 P8 |
+| 스크립트 테스트 | **통과했습니다** — 버전 스크립트 17, 릴리스 대상·화면 페이지 집합 검사 78, 프로덕션 React 부팅 사례 6 입니다 | P6 |
+| Astryx 확인 페이지 | 별도 P0 시험대를 삭제하고 실제 React 화면과 `yarn --cwd app gallery` 로 대체했습니다. 갤러리는 프로덕션 빌드에 들어가지 않습니다 | P6 |
+| `brand.json` | **읽는다** — Rust 상수(`build.rs` → `BRAND_*` → `env!`), `tauri.conf.json`(`yarn gen:tauri-conf` 로 생성), 릴리스 스크립트(`jq` 로 `updateRepo`), `server/start.js`(manifest 경로의 `slug`), `server/scripts/build-package.sh`(패키지·archive 이름). 화면도 Vite define 과 HTML 변환으로 읽습니다. 포크 검사도 여기서 한다(§6.1) | 화면 P6, 전체 확인 P8 |
 | 앱 실행 | **된다** — 맨 위 두 조건을 지킨다 | |
-| 앱 번들 화면 | 이슈트래커의 Vue 화면(서버 선택·설정·로그·확인 창·단독버전). 제목에 아직 `Simple Issue Tracker` 가 나온다. React 로 다시 짜는 것은 P6 | P6 |
-| 단독버전 서버 `server/` | **된다** — Node 하나, `node:sqlite`, 실행 의존성 없음. `server/` 에서 `npm test` 30 통과. 앱과의 실행 계약: 첫 실행 폼·계정이 없고(`ready` 는 origin 과 실행 정보만), 설치된 패키지는 앱과 함께 뜬다. 토큰은 앱이 서버를 띄울 때마다 새로 만든 비밀로 서명하고 15분 가며 `aud` 가 창 `web`·프록시 `mcp` 로 나뉜다. 창은 401 을 받으면 `standalone_renew_login` 으로 새 토큰을 받는다. 정적 파일 CSP 는 `style-src 'self' 'unsafe-inline'` 을 더했다(Astryx 의 `<style>`, 스크립트는 `'self'` 만). 패키지: `server/scripts/build-package.sh`(macOS, 서명은 키가 있을 때만), `node server/scripts/run-package.mjs --pkg …` 로 실행 계약 확인 — darwin-arm64 는 압축 26.9 MB, 풀면 140.8 MB(대부분 Node), `web/dist` 를 넣으면 27.2 MB | 공개 릴리스는 P8 |
+| 앱 번들 화면 | `app/src/` 의 React 19 + Astryx 입니다. `home`·`agent`·`settings`·`logs`·`standalone`·`confirm` 여섯 HTML 을 빌드하며 이름은 `brand.json` 에서 읽습니다. UI API 는 4 입니다. 확인 창은 확인 명령 둘과 boot 만 받습니다 | P6 |
+| 단독버전 서버 `server/` | **된다** — Node 하나, `node:sqlite`, 실행 의존성 없음. `server/` 에서 `npm test` 32 통과. 앱과의 실행 계약: 첫 실행 폼·계정이 없고(`ready` 는 origin 과 실행 정보만), 설치된 패키지는 앱과 함께 뜬다. 토큰은 앱이 서버를 띄울 때마다 새로 만든 비밀로 서명하고 15분 가며 `aud` 가 창 `web`·프록시 `mcp` 로 나뉜다. 창은 401 을 받으면 `standalone_renew_login` 으로 새 토큰을 받는다. 정적 파일 CSP 는 `style-src 'self' 'unsafe-inline'` 을 더했다(Astryx 의 `<style>`, 스크립트는 `'self'` 만). 패키지: `server/scripts/build-package.sh`(macOS, 서명은 키가 있을 때만), `node server/scripts/run-package.mjs --pkg …` 로 실행 계약 확인 — darwin-arm64 는 압축 26.9 MB, 풀면 140.8 MB(대부분 Node), `web/dist` 를 넣으면 27.2 MB | 공개 릴리스는 P8 |
 | 상태 스토어 `packages/agent-client/src/stores` | **있다** — 프레임워크 무관 TS(`subscribe`/`getSnapshot`). 대상(앱 창 연결·다시 붙기·기능표·진단 수치), 세션(목록·실시간 갱신·기록 복원과 이전 기록 넘기기·보낸 말풍선 되돌리기·권한 상자 sent/pending·앱에 없는 대화 표시), 묻기(`runners.ask` 위의 `ask`·`askJson` — 스키마 검사와 1회 재요청), 알림. `agent.transcript` 와 기본 러너 고르기는 P4 이음매로만 있다 | `transcript`·기본 러너는 P4 |
-| 대화 UI 패키지 `packages/agent-ui` | **있다** — 컴포넌트에 더해 스토어를 읽는 훅(`useSessions`·`useConversation`·`useTarget`·`useAsk`·`useToasts`)과 뷰 모델 변환, 화면이 쓰는 에이전트 쪽 인터페이스 `AgentSide` 와 그 구현 `createStoreAgent`(스토어 위)·`@ari/agent-ui/fake`(메모리). `yarn workspace @ari/agent-ui test` 147 통과, `tsc` 0 | |
+| 대화 UI 패키지 `packages/agent-ui` | **있다** — 컴포넌트에 더해 스토어를 읽는 훅(`useSessions`·`useConversation`·`useTarget`·`useAsk`·`useToasts`)과 뷰 모델 변환, 화면이 쓰는 에이전트 쪽 인터페이스 `AgentSide` 와 그 구현 `createStoreAgent`(스토어 위)·`@ari/agent-ui/fake`(메모리). `yarn workspace @ari/agent-ui test` 154 통과, `tsc` 0 | |
 | 웹 `web/` | **된다** — 앱 창에서는 대시보드 타일·러너 상태·세션 목록·대화 화면·메모에서 대화 시작(`context`·`instructions`)·도구 호출 뒤 메모 목록 갱신·요약(`askJson`)이 실제 스토어로 돈다. 일반 브라우저에서는 "앱에서 여십시오" 안내. `yarn test:web` 33 통과(실제 어댑터를 창 IPC 와 `DeviceDouble` 로 끝까지 도는 테스트 5개 포함), `tsc` 0. 설정 창 열기는 서버 화면이 부를 명령이 아직 없어 거절된다 | 사람 확인은 P7 |
 | 신뢰 모델 T1·T2 | **있다** — 판정은 `shell/agent_window.rs` `decide` 하나. T1: 번들 화면(창 `main`·`server-*`·`settings`)은 가상 origin `app://bundled` 로 붙는다. T2: 서버 창의 origin 이 실행 중인 단독버전 자식의 origin 과 정확히 같을 때만. 그 밖(원격 서버 포함)은 `not_trusted` — 원격 서버는 서버 목록에 넣고 탭으로 열 수는 있지만 에이전트는 쓸 수 없다. 서버 계정·기기 등록·임대·매니페스트 확인은 없다. 자동 테스트 `tests/trust_attach.rs` 가 T1·T2 각각 창 중계로 세션을 열고 `conversation.start` 까지 보낸다 | T3(원격 서버)는 이음매만 — I1 |
 | 권한 상자(보안성 검토 S-01) | **있다**(CLI 러너 대화) — 페이지 혼자 승인하는 것은 질문(`AskUserQuestion`)과 `TodoWrite` 뿐이다. 다른 도구 승인과 편집 단계 모드는 대화마다 한 번 이 컴퓨터의 확인 창에서 허락받아야 하고(앱 자체 화면 T1 은 처음부터 허락된 것으로 본다), `bypassPermissions`·`dontAsk`·`auto` 같은 모드는 어느 화면이든 확인 창이 묻는다. 허락은 앱을 끝낼 때까지 그 대화에만 있다. 실행 중인 claude 대화를 bypass 계열로 바꾸면 다음 메시지에서 프로세스를 다시 띄운다. 거절한 뒤 60초는 같은 화면이 다시 묻지 못한다 | MCP `write:true`·HTTP 도구 루프·일회성 러너는 P4 |
@@ -134,6 +135,11 @@
 | 설정 창 | 개인 트리거 카드·동시 실행 수, 연결된 브라우저 카드, 서버의 원격 접근 옵션, 서버 추가·연결 해제·앱 창 자동 연결, 임대 진단 칸이 없다. 서버 목록에 앱 자체 화면(`app://bundled`, 제품 이름으로 표시)과 단독버전 origin 이 처음 붙을 때 줄로 생긴다. 연결 상태는 연결됨·연결 끊김·일시 정지 셋 | 화면 재작성 P6 |
 | 외부 링크 창(`ext-*`) | IPC 가 전혀 없다(사이트 위젯 명령을 지웠다). 서버 창의 원격 페이지는 Tauri 이벤트를 들을 수 없다(보안성 검토 S-27) | |
 
+P6 화면 검증: `yarn --cwd app test` 49 통과, `tsc --noEmit`·프로덕션/갤러리 빌드가 통과했습니다.
+빌드는 기존 공유 UI 청크의 크기 안내만 출력합니다. WebKit 19개 화면 사례에서 콘솔 오류·외부 요청·가로 넘침은 없었습니다.
+전체 브랜드 검사는 기존 이름 때문에 실패하지만, 이 변경으로 화면 관련 8개 줄이 없어지고 새 항목은 생기지 않았습니다.
+화면만의 브랜드 검사와 다른 제품명으로 여섯 페이지를 실제 빌드하는 검사는 통과했습니다.
+
 ### 3.2 단계표
 
 각 단계가 끝나면 무엇을 쓸 수 있게 되는지. 단계 내용과 검증 방법의 정본은 설계서 §11·§12.6.
@@ -146,7 +152,7 @@
 | P3 | 프로토콜 v2 — `context`, `workspace.register-root{key}`, 헤더 `x-agent-session`. AG-UI 이벤트 대응표(문서만) | **끝남** — Rust `src/` 61,594 → 58,221 줄, `tests/` 15,992 → 15,114 줄, `protocol/README.md` 894 → 544 줄. 저장소 재시작(`agent.sqlite3`), 작업 폴더 `(origin, key)`, 보안성 검토 S-14·S-28·S-29·S-31·S-35 조치, S-18 일부 |
 | P4 | one-shot 러너 통합(ollama·anthropic 등도 같은 대화), `ToolHost`·도구 루프, `instructions`, `agent.ask`/`askJson`/`transcript`, 계정 모델 | 예정 |
 | P5 | `packages/agent-client`(상태 스토어 포함) 정리, `packages/agent-ui`(React + Astryx), `web/` 대시보드·세션 화면 | **TS 쪽 끝남** — 스토어 넷, 훅과 `AgentSide`, 웹의 실제 어댑터. `transcript`·기본 러너 고르기는 P4 가 채운다 |
-| P6 | 앱 번들 화면(React) — 홈·에이전트 탭·설정(계정·러너)·로그·단독버전. 서버 없이 앱 자체 화면에서 대화 | 예정 |
+| P6 | 앱 번들 화면(React) — 홈·에이전트 탭·설정(계정·러너)·로그·단독버전. 서버 없이 앱 자체 화면에서 대화 | **화면 전환 완료, 통합 대기** — 계정 DTO·역할·폴더 설정과 초기화는 명시적으로 사용할 수 없습니다. 실제 앱 실행은 사람이 확인해야 합니다 |
 | P7 | `server/` 재작성(Postgres 없음) — 서비스·라우트·도구 등록부 `/api/mcp`, 메모 예제, 단독버전 패키지 | **서버 쪽 먼저 끝남** — 서버 재작성, 앱 쪽 통합(첫 실행 폼·VC++ 런타임 삭제, 토큰 S-17, 되돌리기 막기 S-33), 패키지 빌드·실행. 남은 것: `mcp_proxy` 연결(P4), 단독버전 창에서 한 턴 대화하는 사람 확인 |
 | P8 | 릴리스 스크립트가 `brand.json` 을 읽음. 다른 `brand.json` 으로 빌드했을 때 옛 식별자 0 건 | 예정 |
 | I1~I6 | 이슈트래커를 아리베이스 위로 — T3 서버 계약(I1), 이슈트래커 웹의 v2 경로(I2), 원격 MCP(I3), 선택 모듈 `jobs`·`git`(I4), 이슈트래커 `brand.json` 으로 배포(I5), 옛 코드 삭제(I6) | P8 뒤 |
@@ -171,7 +177,7 @@
 
 | 어디 | 무엇 | 언제 없어지나 |
 |---|---|---|
-| `app/index.html`, `app/picker.html`, `app/src/App.vue` | 화면 제목 `Simple Issue Tracker` | P6(화면 재작성) |
+| React 여섯 페이지 제목·제품 문구 | `brand.json` 에서 빌드 때 주입합니다. Vue 제목은 삭제했으며 화면 브랜드 검사에서 잔여 이름이 없습니다 | P6 완료 |
 | `lib.rs` `DEEP_LINK_SCHEME = "sitk://"` | 명령줄 인자를 읽는 코드의 상수. OS 등록은 없다. 남은 동작은 `open` 하나다(`pair` 는 P2 에서 지웠다) | P8 |
 | `app/package.json` `name`·`description`, `app/src-tauri/Cargo.toml` `description`, `runtime/codex.rs` `clientInfo`, `shell/content_filter.rs` `RULE_LIST_IDENTIFIER` | 패키지 설명·codex 에 알리는 이름·내부 규칙 목록 이름 | P8 |
 | `app/scripts/publish-github.sh` `PRODUCT`·`BINARY` | 이 이름 때문에 아리베이스 빌드로는 스크립트가 중간에 멈춘다(닫힌 쪽 실패) | P8 |
@@ -180,17 +186,18 @@
 `cargo test` 는 키체인·앱 데이터 폴더에 닿지 않는다 — 테스트 바이너리는 메모리 안의 비밀 저장소와 임시 폴더를 쓴다
 (`app/src-tauri/Cargo.toml` 의 `test-support` 주석, `app/src-tauri/scripts/dev-sign-run.sh`).
 
-### 3.4 P0 에 남은 것 — 실제 창에서 사람이 확인
+### 3.4 실제 창에서 사람이 확인할 것
 
-자동 테스트로는 볼 수 없는 것들이다. 결과는 이 절에 적는다(아직 없음).
+P6 작업에서는 데스크톱 앱을 실행하지 않았습니다. Playwright WebKit 으로 빌드된 여섯 페이지와 별도 갤러리를 실제 CSP 응답 헤더 아래 확인했습니다.
+이는 Tauri 의 네이티브 창·권한·키체인 검증을 대신하지 않습니다. 첫 실행은 macOS 에서 사람이 담당합니다.
 
-| 무엇 | 어떻게 | 볼 것 |
-|---|---|---|
-| macOS WKWebView | `app/` 에서 `yarn astryx-check` — Vite 개발 서버를 띄우고 확인 페이지 창 하나로 앱을 연다 | 한글 입력(조합 중 Enter·백스페이스), 대화 화면 렌더, 긴 답의 스트리밍 표시, 오버레이 |
-| Windows WebView2 | Windows 에서 같은 명령 | 위와 같음 |
-| 빌드된 화면(CSP 적용, 보안성 검토 S-25) | `app/` 에서 `ASTRYX_CHECK=1 yarn tauri build --debug -c tauri.astryx-check.conf.json` 다음 `app/src-tauri/target/debug/` 의 실행 파일을 띄운다. 이 명령은 아직 돌려 보지 않았다. 개발 서버 없이 묶인 화면을 쓰므로 `tauri.conf.json` 의 CSP(`script-src 'self'` 등)가 적용된다. 이 경로는 cargo runner 의 서명을 거치지 않아 macOS 가 키체인 접근을 물을 수 있다 | 개발 모드와 같은 것이 CSP 아래에서도 되는지, 웹 콘솔에 CSP 위반이 없는지 |
+1. 홈·에이전트·설정·로그·단독버전·확인 창의 제목과 렌더링을 확인하십시오.
+2. 서버 없이 에이전트 연결, 한글 조합 입력, 대화 전송·중단·첨부와 긴 답의 스크롤을 확인하십시오.
+3. 확인 질문의 원문·초기 거부 포커스·허용·거부·닫기를 확인한 뒤 연속된 두 질문이 섞이지 않는지 확인하십시오.
+4. 계정·폴더 설정과 저장소 초기화가 사용할 수 없다고 표시되는지 확인하십시오. P4 연결 뒤에는 계정 추가·감지·테스트·로그인 취소를 따로 확인하십시오.
+5. 네이티브 메뉴의 업데이트 항목, 단독버전 설치·시작·중지·열기, 다운로드한 UI 의 boot 실패 시 내장 화면 복귀를 확인하십시오.
 
-확인할 때도 맨 위 두 조건을 지킨다. 끝나면 셸에 `ASTRYX_CHECK=1` 을 남기지 않는다 — 남은 채로 `tauri build` 하면 확인 페이지가 앱에 들어간다.
+P0 시험대와 환경 변수 스위치는 삭제했습니다. Windows 는 이번 검증 대상이 아닙니다.
 
 ### 3.5 다음 — P4
 
@@ -224,7 +231,7 @@ P7 의 서버 쪽이 남긴 것:
 | `scripts/` | `gen-tauri-conf.mjs` — `brand.json` 과 `app/src-tauri/tauri.conf.template.json` 으로 `tauri.conf.json` 을 쓴다(`yarn gen:tauri-conf`) | 신규 | 유지 |
 | `app/` | Tauri v2 앱. `package.json`·Vite 설정·번들 화면 HTML | 이슈트래커 `desktop/` | 유지 |
 | `app/src-tauri/` | Rust 크레이트 — 런타임(러너·세션·명령 코어), 전송·암호, 저장소, 창 관리(`shell/`), 단독버전 관리(`standalone/`), 업데이터. `tests/` 에 통합 테스트 | 이슈트래커 `desktop/src-tauri/` | P1~P4 에서 ~89k 줄 → ~40k 줄. 모듈별 처리는 설계서 §4, 원문 `docs/research/rust-core-classification.md` |
-| `app/src/` | 앱 번들 화면(지금 Vue: 서버 선택·설정·로그·확인 창·단독버전) | 이슈트래커 `desktop/src/` | P6 에서 React + Astryx 로 다시 짠다. `app/src/astryx-check/` 는 P0 확인용 |
+| `app/src/` | React + Astryx 앱 번들 화면, 네이티브 어댑터·공유 대화 스토어 연결 | P6 | 갤러리는 `app/gallery/`, 테스트는 `app/test/`, 통합 설명은 `app/src/README.md` 입니다 |
 | `app/scripts/` | 버전 올리기(`bump-version.sh`)와 그 테스트(`test-bump.sh`), 화면 번들(`build-ui-bundle.sh`), 릴리스(`publish-github.sh`)와 대상 저장소 테스트(`test-release-target.sh`), 트레이 아이콘 생성, 부팅 테스트(`test-boot.mjs`), 개발 서명 준비(`dev-signing-setup.sh`) | 이슈트래커 `desktop/scripts/` | 릴리스 대상은 이미 `brand.json` `updateRepo` 에서 읽는다. 남은 이름은 P8. `publish-release.sh`·`dev-bundle.sh` 는 지웠다(설계서 §9) |
 | `app/spike/` | 암호 테스트 벡터(`crypto/vectors.json`)와 그것을 만든 실험 코드, 루프백 실험 | 이슈트래커 `desktop/spike/` | `vectors.json` 은 Rust·TS 테스트가 읽는다. P3 에서 봉투 포맷이 바뀌면 다시 만든다 |
 | `packages/agent-client/` | 작업공간 패키지 `@ari/agent-client` — 프로토콜 클라이언트(`src/relay/`)·전송(`src/transport/`) TS 와 그 테스트(vitest) | 이슈트래커 `web/src/agent/` (`src/utils/agentPermission.ts` 는 `web/src/utils/`) | P5 — 프레임워크 무관 TS 패키지 + 상태 스토어. 원격·페어링·초안 파일은 삭제(설계서 §6.1) |
@@ -274,7 +281,7 @@ yarn --mutex network install --frozen-lockfile   # 루트. 작업공간 app, pac
 | agent-client 테스트 | `yarn test:relay` (= `packages/agent-client` 에서 `vitest run`) | 대상은 `src/relay/**`·`src/transport/**` 의 `*.test.ts`. fixture 는 루트 `protocol/fixtures` 를 읽는다 |
 | agent-client 타입 검사 | `yarn workspace @ari/agent-client type-check` (= `tsc --noEmit`) | |
 | Rust 단위·통합 테스트 | `cd app/src-tauri && cargo test` | P1 부터는 `cargo test --no-fail-fast` 로 전부 돌리고 **컴파일 경고 0**(§7). 테스트는 `../../protocol/fixtures` 와 `../spike/crypto/vectors.json` 을 읽는다 |
-| 번들 화면 부팅 테스트 | `node app/scripts/test-boot.mjs` | `app/src/boot.ts` 를 운영 모드 Vue 로 확인. `boot report: ok` 가 나오면 통과. 화면을 React 로 바꾸는 P6 에서 함께 바뀐다 |
+| 번들 화면 부팅 테스트 | `node app/scripts/test-boot.mjs` | 프로덕션 React 로 정상 렌더·렌더 실패·자식 실패·effect 실패·layout effect 실패·경계가 잡은 실패를 검사합니다 |
 | 버전 일치 확인 | `bash app/scripts/bump-version.sh --check` | `app/package.json`·`Cargo.toml`·`tauri.conf.json` 세 버전이 같은지만 본다(쓰기 없음) |
 | 버전 스크립트 자체 테스트 | `bash app/scripts/test-bump.sh` | 임시 폴더에서 돈다 |
 | 릴리스 대상 테스트 | `bash app/scripts/test-release-target.sh` | 두 릴리스 스크립트가 `brand.json` 의 `updateRepo` 에만 올리고 다른 대상은 거부하는지. 임시 폴더와 `gh`·`curl`·`git` 가짜 명령으로 돌아 아무 데도 올리지 않는다 |
@@ -288,9 +295,9 @@ yarn --mutex network install --frozen-lockfile   # 루트. 작업공간 app, pac
 |---|---|
 | `yarn gen:tauri-conf` (루트) | `brand.json` 을 고친 뒤 `app/src-tauri/tauri.conf.json` 을 다시 쓴다. `build.rs` 는 둘이 다르면 다시 만들라는 메시지와 함께 빌드를 멈춘다. `version` 은 기존 파일 값을 그대로 둔다 |
 | `yarn dev` (`app/` 에서, = `tauri dev`) | Vite 개발 서버(포트 1420 고정)를 띄우고 앱을 디버그 빌드로 실행. macOS 에서는 cargo runner 가 실행 전에 바이너리를 서명한다(`src-tauri/.cargo/config.toml`, `scripts/dev-sign-run.sh`) |
-| `yarn astryx-check` (`app/` 에서) | `tauri.astryx-check.conf.json` 을 겹쳐 Astryx 확인 페이지 창으로 `tauri dev`(§3.4). 개발 모드라 CSP 가 적용되지 않는다 |
+| `yarn gallery` (`app/` 에서) | 별도 갤러리 빌드와 브라우저 미리보기입니다. 앱은 띄우지 않습니다 |
 | `yarn build` / `yarn build:prod` (`app/` 에서) | 앱 빌드. `build:prod` 는 `-c src-tauri/tauri.prod.conf.json` 을 겹쳐 설치 파일과 업데이터 산출물까지 만든다 |
-| `yarn vite:build` (`app/` 에서) | 번들 화면만 `app/dist` 로 빌드(`index`·`picker`·`standalone` 세 페이지). `ASTRYX_CHECK=1` 이면 `astryx-check.html` 도 넣는다 — 확인용으로만 쓴다 |
+| `yarn vite:build` (`app/` 에서) | 여섯 React 페이지를 `app/dist` 로 빌드합니다. 갤러리와 가짜 어댑터는 포함하지 않습니다 |
 | `bash app/scripts/bump-version.sh [버전]` | 세 파일의 버전을 함께 올린다 |
 | `app/scripts/build-ui-bundle.sh`, `app/scripts/publish-github.sh` | 화면 번들·릴리스. 대상 저장소는 `brand.json` 의 `updateRepo` 이고 다른 대상은 거부한다. 서명 키와 그 비밀번호는 호출하는 쪽 환경 변수로만 받는다. `publish-github.sh` 는 제품·실행 파일 이름이 아직 이슈트래커 것이라 아리베이스 빌드로는 중간에 멈춘다(P8). `app/README-release.md` 는 이슈트래커 기준 문서다. 첫 릴리스 전에 정할 것은 보안성 검토 S-05 |
 

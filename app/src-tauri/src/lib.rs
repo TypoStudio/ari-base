@@ -102,15 +102,15 @@ pub fn open_update_settings(app: &AppHandle) {
     open_settings(app, Some("update"));
 }
 
-/// `section` is the page's own hash, which it listens for (`App.vue`).
+/// Settings navigation stays inside the trusted page; no URL-derived state.
 fn open_settings(app: &AppHandle, section: Option<&str>) {
     // A tab of the window the user is in. With none on screen it opens on its own.
     #[cfg(target_os = "macos")]
     let group = shell::servers::tab_group_for_app_window(app);
 
     if let Some(window) = app.get_webview_window(SETTINGS_LABEL) {
-        if let Some(section) = section {
-            let _ = window.eval(format!("window.location.hash = '#{section}'"));
+        if section == Some("update") {
+            let _ = window.eval("window.dispatchEvent(new Event('app-show-updates'))");
         }
         let _ = window.unminimize();
         let _ = window.show();
@@ -122,11 +122,11 @@ fn open_settings(app: &AppHandle, section: Option<&str>) {
         return;
     }
 
-    let url = match section {
-        Some(section) => WebviewUrl::App(format!("index.html#{section}").into()),
-        None => WebviewUrl::default(),
-    };
+    let url = WebviewUrl::App("settings.html".into());
     let builder = WebviewWindowBuilder::new(app, SETTINGS_LABEL, url)
+        .initialization_script(if section == Some("update") {
+            "window.__APP_SHOW_UPDATES__ = true;"
+        } else { "" })
         .title(SETTINGS_TITLE)
         // Wide enough for the side menu next to the server table's eight columns.
         .inner_size(1100.0, 700.0)
@@ -185,7 +185,7 @@ pub fn open_logs_window(app: &AppHandle) {
     }
 
     let builder =
-        WebviewWindowBuilder::new(app, LOGS_LABEL, WebviewUrl::App("index.html#logs".into()))
+        WebviewWindowBuilder::new(app, LOGS_LABEL, WebviewUrl::App("logs.html".into()))
             .title(LOGS_TITLE)
             .inner_size(980.0, 560.0)
             .min_inner_size(560.0, 320.0)
@@ -855,16 +855,13 @@ mod tests {
     /// That is how `설정` came to be the only listed window while two more were being opened.
     #[test]
     fn every_window_label_is_covered_by_the_capability_file() {
-        let capabilities = include_str!("../capabilities/default.json");
-        for label in [
-            super::SETTINGS_LABEL,
-            super::LOGS_LABEL,
-            crate::runtime::confirm_window::LABEL,
+        for (label, file) in [
+            (super::SETTINGS_LABEL, include_str!("../capabilities/default.json")),
+            (super::LOGS_LABEL, include_str!("../capabilities/logs.json")),
+            (crate::runtime::confirm_window::LABEL, include_str!("../capabilities/confirm.json")),
         ] {
-            assert!(
-                capabilities.contains(&format!("\"{label}\"")),
-                "window `{label}` is opened but not in capabilities/default.json"
-            );
+            let capability: serde_json::Value = serde_json::from_str(file).unwrap();
+            assert_eq!(capability["windows"], serde_json::json!([label]));
         }
     }
 

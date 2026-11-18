@@ -7,8 +7,10 @@
 // permission, local pages included. So each command here belongs to the group of pages it exists
 // for, and each group is the permission list of exactly one capability — a test holds them equal:
 //
-//   APP_WINDOWS       capabilities/default.json        settings, confirm, logs   local pages
-//   STANDALONE_PAGE   capabilities/standalone.json     main, server-*, settings  local pages
+//   APP_WINDOWS       capabilities/default.json        settings                  local pages
+//   STANDALONE_PAGE   capabilities/standalone.json     main, server-*            local pages
+//   CONFIRM          capabilities/confirm.json        confirm                   local pages
+//   LOGS             capabilities/logs.json           logs                      local pages
 //   UI_BOOT           capabilities/ui-boot.json        all of the app's pages    local pages
 //   PICKER            capabilities/shell-picker.json   main, server-*            local pages
 //   CONNECTED_SERVER  servers::server_capability       main, server-*            one remote origin
@@ -89,10 +91,6 @@ pub const APP_WINDOWS: &[&str] = &[
     "settings_get",
     "settings_capabilities",
     "settings_metrics",
-    "logs_recent",
-    "logs_clear",
-    "confirm_pending",
-    "confirm_answer",
     "settings_set_device_name",
     "settings_set_autostart",
     "settings_set_keep_window_logins",
@@ -105,13 +103,12 @@ pub const APP_WINDOWS: &[&str] = &[
     "deployments_remove",
     "deployments_set_label",
     "deployments_pause",
-    "runners_authenticate",
 ];
 
 /// The 단독버전 page, and nothing else. These install and run a program on this computer, so they
 /// are a capability of their own: not the settings screens', and never a remote page's, though the
-/// page shares its windows with servers (`window_login::local_page_may_run`). The settings window
-/// holds them too, for the same page shown as its 단독버전 card; the confirmation and log windows do not.
+/// page shares its windows with servers (`window_login::local_page_may_run`). Settings, confirmation
+/// and log windows have no standalone-management grant.
 pub const STANDALONE_PAGE: &[&str] = &[
     "standalone_status",
     "standalone_install",
@@ -127,20 +124,15 @@ pub const STANDALONE_PAGE: &[&str] = &[
 ];
 
 /// The server picker, a page of this app's own that runs in a server window before it goes anywhere.
-/// The address book and connecting belong here and nowhere else: `connect_server` is what grants an
-/// origin IPC, so a remote page that could call it could grant another.
+/// The address book and opening another server window belong here and nowhere else. Home keeps
+/// its own page; it no longer uses the legacy current-window connect or prefill commands.
 pub const PICKER: &[&str] = &[
-    "app_version",
     "list_servers",
     "remove_server",
-    "connect_server",
     "probe_server",
     "open_server_window",
     "content_filter_error",
-    "server_to_prefill",
-    "set_window_title",
     "open_standalone_page",
-    "standalone_card_state",
 ];
 
 /// Said once by every page of this app's own when it has started (`ui_update`).
@@ -178,3 +170,12 @@ pub const AGENT_LOCAL: &[&str] = &[
 pub fn permission_of(command: &str) -> String {
     format!("allow-{}", command.replace('_', "-"))
 }
+
+/// Only the native confirmation window may read or answer a question.
+pub const CONFIRM: &[&str] = &["confirm_pending", "confirm_answer"];
+
+/// Only the activity log window reads or clears captured logs.
+pub const LOGS: &[&str] = &["logs_recent", "logs_clear"];
+
+/// Legacy handlers retained for the native shell; no page is granted these commands.
+pub const UNEXPOSED: &[&str] = &["app_version", "connect_server", "server_to_prefill", "standalone_card_state", "runners_authenticate"];
