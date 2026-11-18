@@ -301,7 +301,7 @@ yarn --mutex network install --frozen-lockfile   # 루트. 작업공간 app, pac
 루트 `.yarnrc` 에 `ignore-scripts true` 가 있어 의존성의 설치 스크립트(`postinstall` 등)는 돌지 않는다 — 필요한 의존성이 없다(보안성 검토 S-39).
 `yarn <스크립트>` 실행에는 영향이 없다. `--frozen-lockfile` 은 `yarn.lock` 과 다르면 설치를 멈춘다. 의존성을 바꿀 때만 이 플래그 없이 설치해 `yarn.lock` 을 함께 고친다.
 
-`server/` 는 작업공간에 없다. 지금 `server/` 의 의존성(`embedded-postgres`)은 P7 에서 빠지므로 설치하지 않는다.
+`server/` 는 작업공간에 없다. 런타임 의존성은 없고, 테스트가 쓰는 MCP 클라이언트 하나만 따로 설치한다 — `server/` 에서 `npm ci --ignore-scripts`. Rust 의 MCP 상호 운용 테스트도 이것을 쓴다.
 
 ### 5.3 테스트
 
@@ -329,7 +329,7 @@ yarn --mutex network install --frozen-lockfile   # 루트. 작업공간 app, pac
 | `yarn build` / `yarn build:prod` (`app/` 에서) | 앱 빌드. `build:prod` 는 `-c src-tauri/tauri.prod.conf.json` 을 겹쳐 설치 파일과 업데이터 산출물까지 만든다 |
 | `yarn vite:build` (`app/` 에서) | 여섯 React 페이지를 `app/dist` 로 빌드합니다. 갤러리와 가짜 어댑터는 포함하지 않습니다 |
 | `bash app/scripts/bump-version.sh [버전]` | 세 파일의 버전을 함께 올린다 |
-| `app/scripts/build-ui-bundle.sh`, `app/scripts/publish-github.sh` | 화면 번들·릴리스. 대상 저장소는 `brand.json` 의 `updateRepo` 이고 다른 대상은 거부한다. 서명 키와 그 비밀번호는 호출하는 쪽 환경 변수로만 받는다. `publish-github.sh` 는 제품·실행 파일 이름이 아직 이슈트래커 것이라 아리베이스 빌드로는 중간에 멈춘다(P8). `app/README-release.md` 는 이슈트래커 기준 문서다. 첫 릴리스 전에 정할 것은 보안성 검토 S-05 |
+| `app/scripts/build-ui-bundle.sh`, `app/scripts/publish-github.sh` | 화면 번들·릴리스. 제품 이름·자산 이름·번들 ID·대상 저장소를 모두 `brand.json` 에서 받고, 다른 브랜드로 만든 번들이나 다른 대상은 거부한다. 서명 키와 그 비밀번호는 호출하는 쪽 환경 변수로만 받는다. 절차는 `app/README-release.md`. 실제 릴리스는 아직 하지 않았다 |
 
 ---
 
