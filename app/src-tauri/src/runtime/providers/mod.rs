@@ -3,7 +3,8 @@
 //! [`Delta`]s and a [`ModelReply`], and writes tool results in the vendor's own result form.
 //! Sending the request, racing it with the turn's cancel and timing the silence is the caller's.
 //!
-//! The plan puts these in `runtime/providers/`; they live here until P4 wires them in.
+//! Built under `toolhost/` ahead of P4 and moved here, where the plan puts them, by P4 lane S.
+//! [`ChatDialect`] and [`complete`] are lane S's seams; lane L implements them.
 //!
 //! What each dialect reads, and from which page it was checked (all read 2026-11-18):
 //! - [`anthropic`] — `platform.claude.com/docs/en/build-with-claude/streaming`,
@@ -29,16 +30,21 @@
 //! - a stream line over 1 MiB or a reply over 8 MiB fails the turn; a vendor error mid-stream
 //!   fails it with the vendor's message cut to 400 characters; an unknown event is skipped.
 
+// Removed when P4 wires this module in (lane L).
+#![allow(dead_code)]
+
 pub(crate) mod anthropic;
 mod framing;
 mod harmony;
 pub(crate) mod ollama;
 pub(crate) mod openai_chat;
 
+use futures::future::BoxFuture;
 use serde_json::{Map, Value};
 
-use super::limits;
-use super::types::ToolSpec;
+use super::cancel::Cancel;
+use super::toolhost::limits;
+use super::toolhost::ToolSpec;
 
 /// The fixed first line of every system text that offers tools (plan §2.6).
 pub(crate) const RESULTS_ARE_DATA: &str =
@@ -217,7 +223,7 @@ pub(crate) trait StreamDecoder {
 
 /// The three dialects of plan §2.2.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum Dialect {
+pub enum Dialect {
     Anthropic,
     /// `include_usage`: send `stream_options: { include_usage: true }` — only to a server type
     /// known to accept it.
@@ -251,6 +257,42 @@ impl Dialect {
             Dialect::Ollama => Box::new(ollama::Decoder::default()),
         }
     }
+}
+
+/// Where a turn's text goes as it streams in — `conversation.delta` for a conversation, nothing for
+/// an ask.
+pub(crate) trait DeltaSink: Send {
+    fn text(&mut self, delta: &str);
+}
+
+/// One model request of a turn, streamed (plan §2.2): send `req`, push each [`Delta`] into `sink`
+/// as it arrives, answer the whole [`ModelReply`]. Races `cancel` at the send and at every chunk;
+/// dropping the response is how a local server is told to stop.
+///
+/// **A seam (P4 lane S).** Lane L implements it over HTTP for the three [`Dialect`]s and drives it
+/// from the tool loop.
+pub(crate) trait ChatDialect: Send + Sync {
+    fn turn<'a>(
+        &'a self,
+        req: &'a ModelRequest,
+        sink: &'a mut dyn DeltaSink,
+        cancel: &'a Cancel,
+    ) -> BoxFuture<'a, Result<ModelReply, ModelError>>;
+}
+
+/// One request to an HTTP runner with no tools and no conversation — `runners.ask` (plan §4.1).
+/// `req.tools` is whatever the caller put there; an ask puts nothing, and there is no other path
+/// by which a tool could be attached.
+///
+/// **A seam (P4 lane S).** Lane L implements it (the runner's dialect, its key, its endpoint);
+/// lane K calls it. Until L lands it answers that the build cannot.
+pub(crate) async fn complete(
+    runner: &super::runners::HttpRunner,
+    req: &ModelRequest,
+    cancel: &Cancel,
+) -> Result<ModelReply, ModelError> {
+    let _ = (runner, req, cancel);
+    Err(ModelError::Vendor("이 빌드는 아직 HTTP 러너에 직접 묻지 않습니다.".into()))
 }
 
 /// Plan §2.4: a server's call id is echoed back to it only if it is `^[A-Za-z0-9_.:-]{1,128}$`.

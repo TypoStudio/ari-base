@@ -6,14 +6,39 @@ const KEYWORDS = new Set(["type", "properties", "required", "additionalPropertie
   "minimum", "maximum", "items", "maxItems", "description", "title"]);
 
 export function checkSchema(schema, where) {
-  for (const key of Object.keys(schema)) if (!KEYWORDS.has(key)) throw new Error(`${where}: unsupported schema keyword ${key}`);
-  for (const type of [schema.type ?? []].flat()) if (!Object.hasOwn(TYPES, type)) throw new Error(`${where}: unknown type ${type}`);
-  if (schema.type === "object") {
-    if (schema.additionalProperties !== false) throw new Error(`${where}: objects must set additionalProperties: false`);
-    for (const [name, sub] of Object.entries(schema.properties || {})) checkSchema(sub, `${where}.${name}`);
+  // Every part is checked whatever `type` says, and every keyword's value has its one shape, so a
+  // keyword outside the subset cannot hide where the check does not look (protocol/schema-cases.json,
+  // the cases marked `gap`; the Rust twin is app/src-tauri/src/runtime/toolhost/schema.rs).
+  const has = (key) => Object.hasOwn(schema, key);
+  const refuse = (what) => {
+    throw new Error(`${where}: ${what}`);
+  };
+  if (!isPlainObject(schema)) refuse("a schema must be an object");
+  for (const key of Object.keys(schema)) if (!KEYWORDS.has(key)) refuse(`unsupported schema keyword ${key}`);
+  for (const type of has("type") ? [schema.type].flat() : []) {
+    if (typeof type !== "string" || !Object.hasOwn(TYPES, type)) refuse(`unknown type ${type}`);
   }
-  if (schema.items) checkSchema(schema.items, `${where}[]`);
+  if (schema.type === "object" && !has("additionalProperties")) refuse("objects must set additionalProperties: false");
+  if (has("additionalProperties") && schema.additionalProperties !== false) refuse("objects must set additionalProperties: false");
+  for (const word of ["description", "title"]) if (has(word) && typeof schema[word] !== "string") refuse(`${word} must be a string`);
+  for (const word of ["minLength", "maxLength", "maxItems"]) {
+    if (has(word) && !(Number.isInteger(schema[word]) && schema[word] >= 0)) refuse(`${word} must be a non-negative integer`);
+  }
+  for (const word of ["minimum", "maximum"]) if (has(word) && !Number.isFinite(schema[word])) refuse(`${word} must be a number`);
+  if (has("required") && !(Array.isArray(schema.required) && schema.required.every((n) => typeof n === "string"))) {
+    refuse("required must be a list of names");
+  }
+  if (has("enum") && !(Array.isArray(schema.enum) && schema.enum.every((v) => v === null || typeof v !== "object"))) {
+    refuse("enum must be a list of strings, numbers, booleans or null");
+  }
+  if (has("properties")) {
+    if (!isPlainObject(schema.properties)) refuse("properties must be an object");
+    for (const [name, sub] of Object.entries(schema.properties)) checkSchema(sub, `${where}.${name}`);
+  }
+  if (has("items")) checkSchema(schema.items, `${where}[]`);
 }
+
+const isPlainObject = (v) => typeof v === "object" && v !== null && !Array.isArray(v);
 
 const TYPES = {
   object: (v) => typeof v === "object" && v !== null && !Array.isArray(v),

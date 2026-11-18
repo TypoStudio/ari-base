@@ -33,7 +33,7 @@ use serde_json::{Map, Value};
 
 /// A schema that is inside the subset. Built only by [`Schema::load`].
 #[derive(Clone, Debug, PartialEq)]
-pub(crate) struct Schema {
+pub struct Schema {
     node: Node,
     /// The schema as given — inside the subset, so it is what a model is shown.
     raw: Value,
@@ -67,7 +67,7 @@ enum Kind {
 /// Why a schema was refused: the first thing outside the subset, with where it is
 /// (`schema`, `schema.title`, `schema.tags[]`) — the TypeScript twin's wording.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) struct SchemaError(pub String);
+pub struct SchemaError(pub String);
 
 impl std::fmt::Display for SchemaError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -96,18 +96,18 @@ const MAX_SAFE: f64 = 9_007_199_254_740_991.0;
 
 impl Schema {
     /// Accept `raw` only if every part of it is inside the subset.
-    pub(crate) fn load(raw: &Value) -> Result<Schema, SchemaError> {
+    pub fn load(raw: &Value) -> Result<Schema, SchemaError> {
         Ok(Schema { node: node(raw, "schema")?, raw: raw.clone() })
     }
 
     /// The schema as it was given, to declare a tool to a model or to a client.
-    pub(crate) fn raw(&self) -> &Value {
+    pub fn raw(&self) -> &Value {
         &self.raw
     }
 
     /// The first thing wrong with `value`, as a sentence a model can act on, or `None`.
     /// `at` names the root (`"arguments"` for a tool call, as the server says).
-    pub(crate) fn validate(&self, value: &Value, at: &str) -> Option<String> {
+    pub fn validate(&self, value: &Value, at: &str) -> Option<String> {
         check(&self.node, value, at)
     }
 }

@@ -306,6 +306,11 @@ pub struct CommandCore {
     /// S-01. What this computer granted per conversation. One table per core, which is one per
     /// process; the tray's 전체 작업 중단 reaches it through `Lifecycle::set_elevations`.
     elevations: Arc<Elevations>,
+    /// Plan P4 §1.5. The one gate between conversations and their tool host, built over this
+    /// core's own `elevations`. The `permission.respond` arm wakes its waiting calls; the session
+    /// store carries the same instance to the MCP proxy and the one-shot runner
+    /// (`SessionStore::set_tool_gate`, wired in `lib.rs`).
+    tool_gate: Arc<super::toolhost::gate::ToolGate>,
 }
 
 impl CommandCore {
@@ -314,12 +319,14 @@ impl CommandCore {
         scope: Arc<dyn ScopeCheck>,
         backend: Arc<dyn CommandBackend>,
     ) -> CommandCore {
+        let elevations = Arc::new(Elevations::new());
         CommandCore {
             dedupe: Dedupe::new(Arc::clone(&ctx)),
             events: EventLog::new(Arc::clone(&ctx)),
             lanes: ConversationLanes::new(),
             permissions: PermissionTable::new(Arc::clone(&ctx)),
-            elevations: Arc::new(Elevations::new()),
+            tool_gate: Arc::new(super::toolhost::gate::ToolGate::new(Arc::clone(&ctx), Arc::clone(&elevations))),
+            elevations,
             ctx,
             scope,
             backend,
@@ -356,6 +363,12 @@ impl CommandCore {
 
     pub fn elevations(&self) -> &Arc<Elevations> {
         &self.elevations
+    }
+
+    /// The tool gate (plan P4 §1.5). Hand it to the session store so the proxy and the one-shot
+    /// runner use this instance.
+    pub fn tool_gate(&self) -> &Arc<super::toolhost::gate::ToolGate> {
+        &self.tool_gate
     }
 
     pub fn backend(&self) -> &Arc<dyn CommandBackend> {
@@ -2284,11 +2297,11 @@ impl CommandBackend for RuntimeBackend {
                 InnerCommand::SettingsGet(_) => {
                     let settings = super::sessions::get_session_settings(self.ctx.as_ref()).await?;
                     // RLY-3-8: `connectMcp` is what the user asked for; this is whether the target
-                    // computer can actually deliver it. A page cannot change it — the credential
-                    // comes from a login that finishes in this computer's own browser.
+                    // computer can actually deliver it — a tool host for this origin right now
+                    // (plan P4 §1.6). A page cannot change it.
                     Ok(session_settings_json(
                         &settings,
-                        super::mcp::configured(self.ctx.as_ref(), &deployment, super::origins::LOCAL_ACCOUNT),
+                        super::toolhost::resolve(self.ctx.as_ref(), &deployment).is_some(),
                         request.local,
                     ))
                 }
@@ -2306,7 +2319,7 @@ impl CommandBackend for RuntimeBackend {
                         .await?;
                     Ok(session_settings_json(
                         &settings,
-                        super::mcp::configured(self.ctx.as_ref(), &deployment, super::origins::LOCAL_ACCOUNT),
+                        super::toolhost::resolve(self.ctx.as_ref(), &deployment).is_some(),
                         request.local,
                     ))
                 }
@@ -2343,7 +2356,7 @@ impl CommandBackend for RuntimeBackend {
                         .await?;
                     Ok(session_settings_json(
                         &settings,
-                        super::mcp::configured(self.ctx.as_ref(), &deployment, super::origins::LOCAL_ACCOUNT),
+                        super::toolhost::resolve(self.ctx.as_ref(), &deployment).is_some(),
                         request.local,
                     ))
                 }
@@ -2680,6 +2693,7 @@ mod tests {
             connect_mcp: true,
             default_cwd: Some("/Users/canary/work".into()),
             default_runner_id: None,
+            roles: None,
         };
 
         let local = session_settings_json(&settings, false, true);

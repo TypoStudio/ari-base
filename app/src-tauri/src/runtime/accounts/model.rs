@@ -16,12 +16,8 @@ pub struct AccountOptions {
     pub prices: BTreeMap<String, Price>,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "lowercase")]
-pub enum Tools {
-    On,
-    Off,
-}
+/// The account's tools switch: the same type a page sends in `RunnerSpec.tools` (one vocabulary).
+pub use crate::runtime::protocol::ToolsSwitch as Tools;
 
 /// USD per million tokens, entered by the user. No built-in prices.
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]

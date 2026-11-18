@@ -131,6 +131,11 @@ pub struct SessionSettings {
     /// listed first", which is what they did before — an order nobody chose.
     #[serde(default)]
     pub default_runner_id: Option<String>,
+    /// Plan P4 §5.1 — which runner (and model) each role pre-selects: `chat`, `work` (the runner of
+    /// a `runners.ask` that names none), `screen`. Lane A writes it from `settings.put`; lane K reads
+    /// `work`, then `chat`, then `default_runner_id`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub roles: Option<super::protocol::RoleDefaults>,
 }
 
 /// On by default: every session should reach this product through the server it was started
@@ -147,6 +152,7 @@ impl Default for SessionSettings {
             connect_mcp: default_connect_mcp(),
             default_cwd: None,
             default_runner_id: None,
+            roles: None,
         }
     }
 }
@@ -242,6 +248,42 @@ pub fn session_protocol(runner: &Runner) -> Option<Protocol> {
         },
         Runner::Http(_) => None,
     }
+}
+
+/// How a conversation on a runner runs (plan P4 §3.1): a resident session in a protocol, or one
+/// model call per prompt — over HTTP in one of the three dialects, or one CLI child per prompt.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RunPath {
+    Resident(Protocol),
+    OneShot(OneShotKind),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum OneShotKind {
+    Http(super::providers::Dialect),
+    Cli,
+}
+
+/// The run path of `runner`, beside [`session_protocol`] and decided by it. Chosen once at
+/// `conversation.start` and stored; a runner edited since is `runner_changed`, never a silent
+/// switch.
+///
+/// The HTTP dialect is the runner type's: `anthropic` speaks Anthropic's, `ollama` its native API,
+/// every other type the OpenAI-style one. `include_usage` is off until a type is known to accept
+/// `stream_options` (lane L decides per type).
+pub fn run_path_of(runner: &Runner) -> RunPath {
+    use super::providers::Dialect;
+    if let Some(protocol) = session_protocol(runner) {
+        return RunPath::Resident(protocol);
+    }
+    RunPath::OneShot(match runner {
+        Runner::Http(http) => OneShotKind::Http(match http.r#type.as_str() {
+            "anthropic" => Dialect::Anthropic,
+            "ollama" => Dialect::Ollama,
+            _ => Dialect::OpenAiChat { include_usage: false },
+        }),
+        Runner::Cli(_) => OneShotKind::Cli,
+    })
 }
 
 /// Thinking effort levels each protocol takes (IST-111) — the same lists as the web's
@@ -464,11 +506,24 @@ pub struct SessionStore {
     /// worker's relaunch of the same conversation both re-point which child the conversation runs
     /// in; without this, one could send into a child the other is stopping.
     conversation_locks: Arc<std::sync::Mutex<HashMap<(String, String), Arc<Mutex<()>>>>>,
+    /// The command core's tool gate (plan P4 §1.5), so that a launch's MCP capability (lane H) and
+    /// the one-shot runner (lane L) reach the instance `permission.respond` answers. `None` until
+    /// `lib.rs` hands it over — and in a test that never does, which then has no tools.
+    tool_gate: Arc<std::sync::Mutex<Option<Arc<super::toolhost::gate::ToolGate>>>>,
 }
 
 impl SessionStore {
     pub fn new() -> Self {
         Self::default()
+    }
+
+    /// Hands the store the core's tool gate. Replaces any previous one.
+    pub fn set_tool_gate(&self, gate: Arc<super::toolhost::gate::ToolGate>) {
+        *self.tool_gate.lock().expect("tool gate") = Some(gate);
+    }
+
+    pub fn tool_gate(&self) -> Option<Arc<super::toolhost::gate::ToolGate>> {
+        self.tool_gate.lock().expect("tool gate").clone()
     }
 
     /// Holds one conversation's session against being swapped under the caller (IST-48).
@@ -987,8 +1042,11 @@ async fn launch(
         };
         // codex ignores `-c mcp_servers={}` (it merges), so isolation there means giving it a home
         // of its own. See mcp::write_codex_home.
-        let codex_home = if meta.isolated && meta.protocol == Protocol::AppServer {
-            Some(mcp::write_codex_home(&dir, mcp.as_deref()).await?)
+        // A managed account runs in a home of its own too (plan P4 §5.2, `accounts`).
+        let codex_home = if (meta.isolated || super::accounts::needs_session_home(cli))
+            && meta.protocol == Protocol::AppServer
+        {
+            Some(mcp::write_codex_home(&dir, mcp.as_deref(), cli).await?)
         } else {
             None
         };
@@ -1193,7 +1251,7 @@ fn spawn_child(
     codex_home: Option<&std::path::Path>,
     allow_skip_permissions: bool,
 ) -> Result<tokio::process::Child, String> {
-    let args = launch_args(
+    let mut args = launch_args(
         protocol,
         model,
         resume_session_id,
@@ -1203,6 +1261,8 @@ fn spawn_child(
         isolated,
         allow_skip_permissions,
     );
+    // The account's launch pins (plan P4 §5.2, `accounts`), after the session's own flags.
+    args.extend(super::accounts::launch_flags(cli));
     let mut cmd = Command::new(&cli.binary);
     cmd.args(&args)
         .stdin(Stdio::piped())
@@ -1233,6 +1293,8 @@ fn spawn_child(
     for (k, v) in &cli.env {
         cmd.env(k, v);
     }
+    // After the runner's own: the account model's values win (plan P4 §5.2).
+    super::accounts::spawn_env(cli)?.apply(&mut cmd);
     cmd.spawn()
         .map_err(|e| format!("spawn {} 실패: {e}", cli.binary))
 }
@@ -2789,6 +2851,8 @@ mod tests {
                 native_session: None,
                 default_mode: Some("plan".into()),
                 default_effort: None,
+                account: None,
+                account_dir: None,
             })
         };
         let claude = super::super::runners::add_runner(&ctx, A, cli("claude")).await.expect("claude");
@@ -2824,6 +2888,8 @@ mod tests {
                 native_session: None,
                 default_mode: None,
                 default_effort: effort.map(str::to_string),
+                account: None,
+                account_dir: None,
             })
         };
         let claude = super::super::runners::add_runner(&ctx, A, cli("claude", Some("high")))
@@ -3327,6 +3393,7 @@ mod tests {
                 connect_mcp: false,
                 default_cwd: Some("/w".into()),
                 default_runner_id: Some("r1".into()),
+                roles: None,
             },
         )
         .await

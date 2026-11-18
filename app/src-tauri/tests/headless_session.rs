@@ -320,6 +320,8 @@ async fn a_whole_session_runs_with_no_window_and_no_browser() {
             native_session: None,
             default_mode: None,
             default_effort: None,
+            account: None,
+            account_dir: None,
         }),
     )
     .await
@@ -508,6 +510,8 @@ async fn only_an_elevated_launch_carries_the_skip_flag() {
             native_session: None,
             default_mode: None,
             default_effort: None,
+            account: None,
+            account_dir: None,
         }),
     )
     .await
@@ -622,6 +626,8 @@ async fn a_quick_chat_turn_reattaches_the_thread_of_a_dead_session() {
             native_session: None,
             default_mode: None,
             default_effort: None,
+            account: None,
+            account_dir: None,
         }),
     )
     .await
@@ -756,6 +762,8 @@ async fn a_disconnected_session_gets_mcp_and_a_double_resume_starts_one_child() 
             native_session: None,
             default_mode: None,
             default_effort: None,
+            account: None,
+            account_dir: None,
         }),
     )
     .await

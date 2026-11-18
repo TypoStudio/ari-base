@@ -182,7 +182,7 @@ pub(crate) async fn handle(
                 .map(|tool| {
                     json!({
                         "name":tool.name.as_str(), "description":tool.description,
-                        "inputSchema":tool.input_schema, "annotations":{"readOnlyHint":!tool.write}
+                        "inputSchema":tool.input_schema.raw(), "annotations":{"readOnlyHint":!tool.write}
                     })
                 })
                 .collect();

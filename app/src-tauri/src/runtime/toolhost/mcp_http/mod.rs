@@ -1,4 +1,8 @@
-//! Pre-P4 MCP transport and termination, independent of runtime conversations.
+//! The tool host's first implementation (plan P4 §1.3) and the MCP termination the proxy serves
+//! from the gate (§1.6): `client::McpHttpHost`, fixed on `{origin}/api/mcp`, and `handler`, a pure
+//! request handler bound to one launch's gate. Built ahead of P4 (`toolhost_mcp`), moved here by
+//! lane S with one vocabulary (`toolhost::types`); a listing is a [`ListedTool`] until
+//! [`ListedTool::admit`] makes it a `ToolSpec`. Lane H wires both in.
 //!
 //! Checked against the official MCP specifications on 2026-11-18:
 //! - <https://modelcontextprotocol.io/specification/2025-11-25/basic/transports>
@@ -28,7 +32,8 @@ pub(crate) mod handler;
 mod types;
 mod wire;
 
-pub(crate) use types::{ToolError, ToolName, ToolOutcome, ToolSpec};
+pub(crate) use super::types::{ToolError, ToolName, ToolOutcome, ToolSpec};
+pub(crate) use types::ListedTool;
 
 #[cfg(test)]
 mod client_tests;

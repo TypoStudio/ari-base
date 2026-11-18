@@ -21,7 +21,7 @@ impl LaunchGate for Gate {
     fn list(&self) -> BoxFuture<'_, Vec<ToolSpec>> {
         Box::pin(async {
             self.lists.fetch_add(1, Ordering::SeqCst);
-            vec![project_tool(&tool()).unwrap()]
+            vec![project_tool(&tool()).unwrap().admit().unwrap()]
         })
     }
     fn call<'a>(&'a self, name: &'a str, args: Value) -> BoxFuture<'a, ToolOutcome> {

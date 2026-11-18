@@ -15,6 +15,7 @@ AG-UI 대응표: [`docs/protocol-ag-ui-mapping.md`](../docs/protocol-ag-ui-mappi
 | `protocol/fixtures/variants/*.json` | 같은 유형의 두 번째 예시(선택 필드를 비우거나 채운 모양) |
 | `protocol/fixtures/capabilities/capabilities.json` | 기능표. Rust 가 쓰고 TS 가 읽는다 |
 | `protocol/check-fixtures.mjs` | fixture 가 이 문서를 벗어나지 않았는지 검사(`yarn check-fixtures`) |
+| `protocol/schema-cases.json` | 도구 인자 스키마 부분집합의 공용 사례. `server/schema.js`·Rust `toolhost::schema`·`agent-client` 의 `ask/schema.ts` 가 함께 돌린다 |
 | `app/spike/crypto/vectors.json` · `vectors-v2.json` | 봉투 바이트 벡터. v1 파일은 그대로 두고 v2 봉투 사례를 옆에 둔다(§7) |
 | `app/src-tauri/src/runtime/protocol.rs` | serde 구조체 |
 | `packages/agent-client/src/relay/protocol.ts` | TS 타입 |

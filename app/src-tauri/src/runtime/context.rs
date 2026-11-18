@@ -234,6 +234,17 @@ pub trait RuntimeContext: Send + Sync {
         read_default_cwd(&self.app_file(AppFile::Settings))
     }
 
+    /// The tool host this origin's conversations get right now (plan P4 §1.4), or none.
+    ///
+    /// The app's decision alone: no protocol message names a tool target. `None` by default; the app
+    /// answers the live standalone's host for the bundled screen and for that standalone's own
+    /// origin (lane H), the test context answers what a test scripted, and a fork's context answers
+    /// its own host — Ari Deck's entry point. Asked at every use, never stored on a conversation.
+    fn tool_host(&self, deployment_id: &str) -> Option<std::sync::Arc<dyn super::toolhost::ToolHost>> {
+        let _ = deployment_id;
+        None
+    }
+
     /// The tracker credential of one account connected to that server (IST-75).
     ///
     /// Server- and account-scoped: the credential store entry is

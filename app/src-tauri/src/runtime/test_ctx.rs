@@ -46,6 +46,9 @@ pub struct InMemoryRuntimeContext {
     /// locks *while the app runs*: a test can store a runner, refuse, and check that the refusal
     /// left the earlier one alone. Design §7.2 has no plaintext fallback for either moment.
     refuse_secrets: std::sync::atomic::AtomicBool,
+    /// What [`tool_host`](RuntimeContext::tool_host) answers, per origin (plan P4 §1.4). Empty: no
+    /// origin has a host, as in the app with no standalone running.
+    tool_hosts: Mutex<std::collections::HashMap<String, Arc<dyn crate::runtime::toolhost::ToolHost>>>,
 }
 
 impl InMemoryRuntimeContext {
@@ -80,7 +83,18 @@ impl InMemoryRuntimeContext {
             recorder,
             clock_offset_ms: AtomicI64::new(0),
             refuse_secrets: std::sync::atomic::AtomicBool::new(false),
+            tool_hosts: Mutex::new(std::collections::HashMap::new()),
         }
+    }
+
+    /// Scripts [`tool_host`](RuntimeContext::tool_host) for one origin; `None` takes its host
+    /// away, as a standalone that stopped would.
+    pub fn set_tool_host(&self, deployment_id: &str, host: Option<Arc<dyn crate::runtime::toolhost::ToolHost>>) {
+        let mut hosts = self.tool_hosts.lock().expect("tool hosts");
+        match host {
+            Some(host) => hosts.insert(deployment_id.to_string(), host),
+            None => hosts.remove(deployment_id),
+        };
     }
 
     /// From here on, the credential store refuses every read, write and delete.
@@ -191,6 +205,10 @@ impl RuntimeContext for InMemoryRuntimeContext {
 
     fn ui(&self) -> &dyn NativeUi {
         &self.ui
+    }
+
+    fn tool_host(&self, deployment_id: &str) -> Option<Arc<dyn crate::runtime::toolhost::ToolHost>> {
+        self.tool_hosts.lock().expect("tool hosts").get(deployment_id).cloned()
     }
 
     fn now_ms(&self) -> u64 {

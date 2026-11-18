@@ -244,7 +244,7 @@ async fn official_sdk_uses_the_pure_handler_in_both_protocol_eras() {
     impl LaunchGate for Gate {
         fn list(&self) -> BoxFuture<'_, Vec<ToolSpec>> {
             Box::pin(async {
-                vec![project_tool(&json!({"name":"add_note","description":"Test note","inputSchema":{"type":"object","properties":{"title":{"type":"string"}},"required":["title"],"additionalProperties":false},"annotations":{"readOnlyHint":false}})).unwrap()]
+                vec![project_tool(&json!({"name":"add_note","description":"Test note","inputSchema":{"type":"object","properties":{"title":{"type":"string"}},"required":["title"],"additionalProperties":false},"annotations":{"readOnlyHint":false}})).unwrap().admit().unwrap()]
             })
         }
         fn call<'a>(&'a self, name: &'a str, args: Value) -> BoxFuture<'a, ToolOutcome> {
@@ -306,7 +306,7 @@ async fn official_sdk_uses_the_pure_handler_in_both_protocol_eras() {
     let child = Command::new("node")
         .arg(
             PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-                .join("src/runtime/toolhost_mcp/sdk_client.mjs"),
+                .join("src/runtime/toolhost/mcp_http/sdk_client.mjs"),
         )
         .env("MCP_TEST_PACKAGE", server_dir().join("package.json"))
         .env("MCP_TEST_URL", origin)

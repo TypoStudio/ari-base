@@ -1,7 +1,7 @@
 use super::{
     types::{bounded_text, protocol},
     wire::{self, Sse, LEGACY, MAX_BODY},
-    ToolError, ToolName, ToolOutcome, ToolSpec,
+    ListedTool, ToolError, ToolName, ToolOutcome,
 };
 use futures::future::BoxFuture;
 use reqwest::{header, redirect::Policy, Client};
@@ -69,7 +69,7 @@ impl McpHttpHost {
         })
     }
 
-    pub(super) async fn list(&self) -> Result<Vec<ToolSpec>, ToolError> {
+    pub(super) async fn list(&self) -> Result<Vec<ListedTool>, ToolError> {
         tokio::time::timeout(Duration::from_secs(60), async {
             let mut tools = Vec::new();
             let mut cursor = None;
@@ -335,10 +335,10 @@ fn rpc_result(reply: Value) -> Result<Value, ToolError> {
     Ok(reply["result"].clone())
 }
 
-pub(super) fn project_tool(entry: &Value) -> Option<ToolSpec> {
+pub(super) fn project_tool(entry: &Value) -> Option<ListedTool> {
     let name = ToolName::parse(entry["name"].as_str()?)?;
     let schema = entry.get("inputSchema")?.as_object()?;
-    Some(ToolSpec {
+    Some(ListedTool {
         name,
         description: bounded_text(entry["description"].as_str().unwrap_or(""), 2048),
         input_schema: Value::Object(schema.clone()),

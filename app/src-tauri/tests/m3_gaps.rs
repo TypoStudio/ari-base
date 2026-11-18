@@ -379,6 +379,8 @@ async fn fake_runner_with(
             native_session: None,
             default_mode: default_mode.map(str::to_string),
             default_effort: None,
+            account: None,
+            account_dir: None,
         }),
     )
     .await
@@ -906,6 +908,8 @@ async fn cwd_runner(harness: &Harness, argv_log: &Path, cwd_log: &Path) -> Strin
             native_session: None,
             default_mode: None,
             default_effort: None,
+            account: None,
+            account_dir: None,
         }),
     )
     .await

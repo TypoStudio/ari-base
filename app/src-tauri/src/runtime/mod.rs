@@ -18,7 +18,8 @@ pub mod tauri_ctx;
 
 // ---- RLY-1-4: 세션·러너 ----
 pub mod acp;
-pub mod accounts_pre;
+/// The account model: managed config directories, templates, environment (plan P4 §5).
+pub mod accounts;
 pub mod codex;
 pub mod config;
 pub mod origins;
@@ -32,7 +33,6 @@ pub mod transports;
 // ---- RLY-1-5: 프로젝트·Git·작업·첨부·MCP ----
 pub mod mcp;
 pub mod mcp_proxy;
-pub(crate) mod toolhost_mcp;
 pub mod picked;
 pub mod sandbox;
 pub mod vault;
@@ -68,7 +68,18 @@ pub mod attachments;
 // ---- RLY-5-3: 비정상 종료·재시작·절전 ----
 /// What a crash leaves behind, and what waking from sleep invalidates.
 pub mod recovery;
-pub(crate) mod toolhost;
+
+// ---- P4: 도구 호스트·도구 루프·계정 ----
+/// The tool host, its gate, and the MCP client and termination (plan P4 §1).
+pub mod toolhost;
+/// The tool-calling dialects of the HTTP runners (plan P4 §2.2).
+pub mod providers;
+/// One turn's cancellation, raced by the dialects, the gate and the loop (plan P4 §2.7).
+pub mod cancel;
+/// A conversation's `instructions`, as each path applies them (plan P4 §4.4).
+pub mod instructions;
+/// The usage ledger (plan P4 §5.6).
+pub mod usage;
 
 // The in-memory `RuntimeContext`. `test-support` is a dev-only feature the self dev-dependency in
 // `Cargo.toml` turns on, so integration tests get the same fixture the unit tests use instead of

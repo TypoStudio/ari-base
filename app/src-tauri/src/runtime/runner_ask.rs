@@ -224,6 +224,8 @@ mod tests {
             native_session: None,
             default_mode: None,
             default_effort: None,
+            account: None,
+            account_dir: None,
         })
     }
 
@@ -260,6 +262,8 @@ mod tests {
             native_session: None,
             default_mode: None,
             default_effort: None,
+            account: None,
+            account_dir: None,
         })
     }
 

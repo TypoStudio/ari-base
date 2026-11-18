@@ -51,7 +51,9 @@ pub const RUN_PATH_ONESHOT: &str = "oneshot";
 /// first prompt fails.
 pub async fn run_path(ctx: &dyn RuntimeContext, runner_id: &str) -> &'static str {
     match super::runners::find(ctx, runner_id).await {
-        Ok(runner) if super::sessions::session_protocol(&runner).is_none() => RUN_PATH_ONESHOT,
+        Ok(runner) if matches!(super::sessions::run_path_of(&runner), super::sessions::RunPath::OneShot(_)) => {
+            RUN_PATH_ONESHOT
+        }
         _ => RUN_PATH_RESIDENT,
     }
 }
@@ -969,6 +971,8 @@ mod tests {
                     .map(super::super::runners::NativeSessionSpec::from),
                 default_mode: None,
                 default_effort: None,
+                account: None,
+                account_dir: None,
             }),
         )
         .await
@@ -1081,6 +1085,8 @@ mod tests {
                     .map(super::super::runners::NativeSessionSpec::from),
                 default_mode: None,
                 default_effort: None,
+                account: None,
+                account_dir: None,
             }),
         )
         .await

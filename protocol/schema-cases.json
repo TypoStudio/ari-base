@@ -5,7 +5,8 @@
     "schemas: 'ok' says whether the schema is inside the subset. A refusal may be a returned problem or a thrown error; its wording is not compared.",
     "values: every schema here is inside the subset. Validate 'value' with root path 'root'; 'error' is the exact first error, or null for a valid value.",
     "Each value has at most one thing wrong and its object keys are in code-point order with no integer-like names: JavaScript visits object keys in insertion order (integer-like first), serde_json in sorted order, so with two errors the implementations may name different ones first.",
-    "Cases whose 'gap' is true are schemas the subset rule refuses ('a check is never silently skipped') but that the JavaScript twins accepted when this file was written, because they look into 'properties' only when 'type' is exactly \"object\", take a non-object as a sub-schema, or read a keyword's value loosely. They are refused here on purpose."
+    "Cases whose 'gap' is true are schemas the subset rule refuses ('a check is never silently skipped') but that the JavaScript twins accepted when this file was written, because they look into 'properties' only when 'type' is exactly \"object\", take a non-object as a sub-schema, or read a keyword's value loosely. They are refused here on purpose.",
+    "server/schema.js refuses every 'gap' case since P4 lane S (server/test/schema-cases.test.js runs this file). packages/agent-client/src/ask/schema.ts still accepts them until P4 lane C runs this file against it (step C2)."
   ],
   "root": "arguments",
   "schemas": [

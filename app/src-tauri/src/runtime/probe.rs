@@ -332,6 +332,11 @@ pub async fn test_runner(runner: &Runner) -> TestResult {
             for (k, v) in &r.env {
                 c.env(k, v);
             }
+            // After the runner's own: the account model's values win (plan P4 §5.2).
+            match super::accounts::spawn_env(r) {
+                Ok(account) => account.apply(&mut c),
+                Err(detail) => return TestResult { ok: false, detail },
+            }
             let cmd = timeout(TEST_TIMEOUT, c.output()).await;
             match cmd {
                 Ok(Ok(out)) => {

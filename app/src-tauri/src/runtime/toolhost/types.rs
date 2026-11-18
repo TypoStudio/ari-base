@@ -1,9 +1,9 @@
 //! The tool vocabulary of P4 plan §1.2: [`ToolName`], [`ToolSpec`], [`ToolOutcome`], [`ToolError`].
 //!
-//! `toolhost_mcp::types` (the MCP client's slice) defines the same four names. `ToolName`,
-//! `ToolOutcome` and `ToolError` here are field-for-field the same; `ToolSpec` differs in one
-//! field — `input_schema` is a [`Schema`] that has passed the subset, where the client's is the
-//! raw JSON of the listing. [`ToolSpec::admit`] is the step between the two.
+//! One vocabulary for every host (P4 lane S unified the MCP client's copy into this one): the MCP
+//! client's `ListedTool` is the raw projection of a listing, and [`ToolSpec::admit`] is the step
+//! from it to a tool that may be offered. `pub`, because a fork's own host (Ari Deck's entry point,
+//! `RuntimeContext::tool_host`) builds these.
 
 use std::time::Duration;
 
@@ -15,10 +15,10 @@ use super::schema::Schema;
 /// `^[A-Za-z][A-Za-z0-9_-]{0,63}$` — inside Anthropic's `^[a-zA-Z0-9_-]{1,128}$` and the
 /// OpenAI-style 64-character `[a-zA-Z0-9_-]` rule, so a name is never rewritten for a vendor.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
-pub(crate) struct ToolName(String);
+pub struct ToolName(String);
 
 impl ToolName {
-    pub(crate) fn parse(name: &str) -> Option<Self> {
+    pub fn parse(name: &str) -> Option<Self> {
         let bytes = name.as_bytes();
         (bytes.len() <= 64
             && bytes.first().is_some_and(u8::is_ascii_alphabetic)
@@ -26,14 +26,14 @@ impl ToolName {
         .then(|| Self(name.to_owned()))
     }
 
-    pub(crate) fn as_str(&self) -> &str {
+    pub fn as_str(&self) -> &str {
         &self.0
     }
 }
 
 /// A tool as it is offered to a model: listed by the host, and admitted by [`ToolSpec::admit`].
 #[derive(Clone, Debug, PartialEq)]
-pub(crate) struct ToolSpec {
+pub struct ToolSpec {
     pub name: ToolName,
     /// At most [`limits::DESCRIPTION_BYTES`], control characters stripped.
     pub description: String,
@@ -46,7 +46,7 @@ pub(crate) struct ToolSpec {
 
 /// Why a listed tool is not offered. Logged once by the gate; the model never sees it.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) enum ListRefusal {
+pub enum ListRefusal {
     BadName,
     Duplicate,
     SchemaTooLarge,
@@ -61,7 +61,7 @@ impl ToolSpec {
     /// One entry of a host's list, checked against plan §2.5: the name rule, a description cut to
     /// 2 KiB without control characters, a schema of at most 16 KiB inside the subset whose root
     /// is an object. The timeout is the default; a host that declares more sets it afterwards.
-    pub(crate) fn admit(name: &str, description: &str, input_schema: &Value, write: bool) -> Result<ToolSpec, ListRefusal> {
+    pub fn admit(name: &str, description: &str, input_schema: &Value, write: bool) -> Result<ToolSpec, ListRefusal> {
         let name = ToolName::parse(name).ok_or(ListRefusal::BadName)?;
         if input_schema.to_string().len() > limits::SCHEMA_BYTES {
             return Err(ListRefusal::SchemaTooLarge);
@@ -82,7 +82,7 @@ impl ToolSpec {
     /// A whole list: each entry admitted or refused, and nothing after the 64th offered tool. A
     /// name listed twice is refused both times — which schema or which `write` the host would
     /// apply is not knowable from here.
-    pub(crate) fn admit_all<'a>(
+    pub fn admit_all<'a>(
         listed: impl IntoIterator<Item = (&'a str, &'a str, &'a Value, bool)>,
     ) -> (Vec<ToolSpec>, Vec<(String, ListRefusal)>) {
         let listed: Vec<_> = listed.into_iter().collect();
@@ -111,7 +111,7 @@ impl ToolSpec {
 
 /// What the model reads back from a call — every refusal of the gate is one of these too.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) struct ToolOutcome {
+pub struct ToolOutcome {
     pub ok: bool,
     pub text: String,
     pub truncated: bool,
@@ -119,7 +119,7 @@ pub(crate) struct ToolOutcome {
 
 /// A host that could not answer. The gate turns each into a [`ToolOutcome`].
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) enum ToolError {
+pub enum ToolError {
     Unavailable,
     Timeout,
     TooLarge,

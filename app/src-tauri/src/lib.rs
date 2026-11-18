@@ -648,6 +648,8 @@ pub fn run() {
                     let core = std::sync::Arc::new(core);
                     // S-01: 전체 작업 중단 ends every elevation the core holds.
                     lifecycle.set_elevations(std::sync::Arc::clone(core.elevations()));
+                    // Plan P4 §1.5: the core's tool gate, for the MCP proxy and the one-shot runner.
+                    backend.sessions().set_tool_gate(std::sync::Arc::clone(core.tool_gate()));
                     handle.attach_core(core);
                     // IST-86-4: an app window's agent connection ends with the document that made
                     // it — a commit, the window closing, or the page signing out.
