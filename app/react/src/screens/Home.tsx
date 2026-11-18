@@ -58,41 +58,43 @@ export function Home({ api, onAgent }: { api: AppApi; onAgent: () => void }) {
           {list.loading ? (
             <Loading />
           ) : list.value?.length ? (
-            <List hasDividers>
-              {list.value
-                .filter((s) => !s.standalone)
-                .map((s) => (
-                  <ListItem
-                    key={s.url}
-                    label={s.label || s.url}
-                    description={s.url}
-                    endContent={
-                      <div className="actions">
-                        <Button
-                          label={w('열기', 'Open')}
-                          size="sm"
-                          isDisabled={action.busy}
-                          onClick={() => void open(s.url)}
-                        />
-                        <Button
-                          label={w('새 창', 'New window')}
-                          variant="ghost"
-                          size="sm"
-                          isDisabled={action.busy}
-                          onClick={() => void open(s.url, false)}
-                        />
-                        <Button
-                          label={w('목록에서 제거', 'Forget')}
-                          variant="ghost"
-                          size="sm"
-                          isDisabled={action.busy}
-                          onClick={() => void action.run(async () => list.setValue(await api.removeServer(s.url)))}
-                        />
-                      </div>
-                    }
-                  />
-                ))}
-            </List>
+            <div className="server-list">
+              <List hasDividers>
+                {list.value
+                  .filter((s) => !s.standalone)
+                  .map((s) => (
+                    <ListItem
+                      key={s.url}
+                      label={s.label || s.url}
+                      description={s.url}
+                      endContent={
+                        <div className="actions">
+                          <Button
+                            label={w('열기', 'Open')}
+                            size="sm"
+                            isDisabled={action.busy}
+                            onClick={() => void open(s.url)}
+                          />
+                          <Button
+                            label={w('새 창', 'New window')}
+                            variant="ghost"
+                            size="sm"
+                            isDisabled={action.busy}
+                            onClick={() => void open(s.url, false)}
+                          />
+                          <Button
+                            label={w('목록에서 제거', 'Forget')}
+                            variant="ghost"
+                            size="sm"
+                            isDisabled={action.busy}
+                            onClick={() => void action.run(async () => list.setValue(await api.removeServer(s.url)))}
+                          />
+                        </div>
+                      }
+                    />
+                  ))}
+              </List>
+            </div>
           ) : !list.error ? (
             <EmptyState
               title={w('저장된 서버가 없습니다', 'No saved servers')}

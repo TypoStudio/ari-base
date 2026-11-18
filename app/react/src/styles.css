@@ -86,6 +86,14 @@ h3 {
 .actions button {
   white-space: nowrap;
 }
+/* The row's actions never shrink, so on a narrow screen they move under the name instead of hiding it. */
+.server-list .astryx-list-item {
+  flex-wrap: wrap;
+  row-gap: var(--spacing-2);
+}
+.server-list .astryx-list-item > :first-child {
+  min-width: 12rem;
+}
 .loading {
   display: flex;
   align-items: center;
