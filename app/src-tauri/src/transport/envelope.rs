@@ -311,7 +311,7 @@ pub async fn run_command(
             let inner: InnerCommand = match serde_json::from_value(value) {
                 Ok(inner) => inner,
                 Err(e) => {
-                    eprintln!("[relay] inner command rejected by schema: {e}");
+                    eprintln!("{}", schema_rejection_line(&e));
                     if let Some(Begin::Fresh(token)) = begun.take() {
                         // A schema failure is deterministic, so releasing costs nothing and keeps
                         // the `commands` table free of rows for messages that were never commands.
@@ -399,6 +399,13 @@ pub fn open_sealed(
     serde_json::from_slice(&plaintext).map_err(|_| EnvelopeError::InnerNotJson)
 }
 
+/// The log line for an inner message that failed its schema. serde's text repeats a field name the
+/// page chose, so it is escaped: a line break in it cannot start a forged line in the 활동 로그
+/// (P3 verification F7(c)).
+fn schema_rejection_line(e: &serde_json::Error) -> String {
+    format!("[relay] inner command rejected by schema: {}", e.to_string().escape_debug())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -411,6 +418,27 @@ mod tests {
     use rand_chacha::ChaCha20Rng;
 
     const DEPLOYMENT_A: &str = "https://issue.example-a.test";
+
+    /// P3 verification F7(c): the log line for an inner message that fails its schema names the
+    /// page's field escaped, so a field name with a line break cannot forge a second log line.
+    #[test]
+    fn a_schema_failure_is_logged_on_one_line() {
+        let error = serde_json::from_value::<InnerCommand>(serde_json::json!({
+            "type": "conversation.remove",
+            "commandId": "cmd_Rl4sT7uV0wX3yZ6aB9cD2e",
+            "clientRequestId": "req_Rl4sT7uV0wX3yZ6aB9cD2e",
+            "conversationId": "conv_eBDSuDrJ2V6vMAmsykyHJg",
+            "generation": 1,
+            "issuedAtMs": 1,
+            "expectedRevision": null,
+            "x\n[relay] forged line": 1,
+        }))
+        .expect_err("an unknown field");
+        assert!(error.to_string().contains('\n'), "the case needs a raw line break: {error}");
+        let line = schema_rejection_line(&error);
+        assert!(!line.contains('\n') && !line.contains('\r'), "{line}");
+        assert!(line.contains("forged line"), "still says which field: {line}");
+    }
     const NOW: u64 = 1_789_000_000_000;
     const EXPIRES_AT: u64 = 1_789_000_030_000;
 

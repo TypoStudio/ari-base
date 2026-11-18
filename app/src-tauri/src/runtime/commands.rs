@@ -1455,10 +1455,12 @@ fn elevation_question(
 }
 
 /// `text` on one line for the question: control characters dropped, runs of whitespace made one
-/// space (the window splits rows on a tab or two spaces), and at most `max` characters.
+/// space (the window splits rows on a tab or two spaces), invisible format characters (bidi
+/// controls, zero-width, BOM, tags) removed outright, and at most `max` characters.
 fn one_line(text: &str, max: usize) -> String {
     let cleaned: String = text
         .chars()
+        .filter(|c| !is_format_char(*c))
         .map(|c| if c.is_control() || c.is_whitespace() { ' ' } else { c })
         .collect();
     cleaned
@@ -1469,6 +1471,17 @@ fn one_line(text: &str, max: usize) -> String {
         .chars()
         .take(max)
         .collect()
+}
+
+/// Unicode general category Cf (format): characters that change how text around them is shown
+/// without being shown themselves — so in a question a person approves, they could make the text
+/// read as something it is not (P3 verification F7(b)). The list is the Cf set of Unicode 16.
+fn is_format_char(c: char) -> bool {
+    matches!(c as u32,
+        0x00AD | 0x0600..=0x0605 | 0x061C | 0x06DD | 0x070F | 0x0890..=0x0891 | 0x08E2 | 0x180E
+        | 0x200B..=0x200F | 0x202A..=0x202E | 0x2060..=0x2064 | 0x2066..=0x206F | 0xFEFF
+        | 0xFFF9..=0xFFFB | 0x110BD | 0x110CD | 0x13430..=0x1343F | 0x1BCA0..=0x1BCA3
+        | 0x1D173..=0x1D17A | 0xE0001 | 0xE0020..=0xE007F)
 }
 
 pub fn coded_rejection(code: &str, message: impl Into<String>) -> String {
@@ -2960,6 +2973,15 @@ mod tests {
 
     const A: &str = "https://issue.example-a.test";
     const BROWSER: &str = "brw_19CAqY3_VUp3r-nz-R9mxA";
+
+    /// P3 verification F7(b): nothing invisible reaches the confirm window's text — bidi overrides,
+    /// zero-width characters, the BOM and tag characters are dropped, not turned into spaces.
+    #[test]
+    fn one_line_drops_invisible_format_characters() {
+        assert_eq!(one_line("a\u{202E}b\u{200B}c\u{FEFF}d\u{2066}e\u{E0041}f\u{00AD}g", 120), "abcdefg");
+        assert_eq!(one_line("safe\u{202E}txt.exe", 120), "safetxt.exe");
+        assert_eq!(one_line("두  칸\t탭\n줄", 120), "두 칸 탭 줄", "whitespace and controls as before");
+    }
 
     /// RLY-5-122 — the default working folder's path goes to a browser on this computer and to
     /// nobody else. A relayed answer says only that one is set (design §5).

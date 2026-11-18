@@ -259,7 +259,8 @@ AG-UI 대응표: [`docs/protocol-ag-ui-mapping.md`](../docs/protocol-ag-ui-mappi
   방법으로 적용한다(시스템 문장·파일·첫 프롬프트 앞의 고정 틀). 실행 인자로만 넘길 수 있는 러너에는 적용하지 않고
   `instructions_unsupported` 로 거부한다 — 지침 없이 조용히 시작하지 않는다. 기능표의 `instructions` 행은 `direct`
   이고, P3 앱은 `unsupported` 로 답한다.
-- `title?` — 목록과 스냅샷의 제목. 없으면 `context.title` 을 쓴다.
+- `title?` — 목록과 스냅샷의 제목. 없으면 `context.title` 을 쓴다. `context.title` 과 같이 512자(코드 포인트) 이하,
+  제어 문자 없음. 이 컴퓨터의 확인 창에 옮길 때는 보이지 않는 서식 문자(양방향 제어·폭 없는 문자 등)도 지운다.
 - `runnerId` 가 상주 세션 프로토콜(`stream-json`·`acp`·`app-server`)을 말하는 러너면 상주 세션으로, 아니면 프롬프트마다
   모델을 한 번 부르는 단발 경로로 돈다. 앱이 `conversation.start` 때 러너로 한 번 정한다 — 페이지가 고르지 않는다.
 
@@ -356,7 +357,8 @@ model? }` 이다 — `chat` 은 대화 선택기가 먼저 고르는 러너, `wo
 대화 레인에 줄 서지 않는다.
 
 - `attachment.put` 은 청크 업로드다. `data` 는 그 청크의 바이트(base64url), `sha256` 은 **파일 전체**의 것이라 매
-  청크에 같은 값이 실린다. 청크는 순서대로 와야 하며(`chunkIndex` = 지금까지 받은 개수), 마지막 청크에서 해시가 맞으면
+  청크에 같은 값이 실린다 — 32바이트 SHA-256 의 패딩 없는 base64url, 정확히 43자(`^[A-Za-z0-9_-]{42}[AEIMQUYcgkosw048]$`)이고
+  디코드에서 검사한다. 청크는 순서대로 와야 하며(`chunkIndex` = 지금까지 받은 개수), 마지막 청크에서 해시가 맞으면
   `{ attachmentId, complete: true }`, 아니면 `command.rejected { code: "attachment_checksum_mismatch" }` 와 함께
   부분 파일을 지운다. 중간 청크의 응답은 `{ attachmentId, complete: false, receivedChunks }` 다.
 - 한도는 대화당 **파일 10개 · 파일당 25 MiB · 합계 100 MiB**, origin 당 **파일 200개 · 합계 500 MiB**, 청크당

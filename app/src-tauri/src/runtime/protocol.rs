@@ -141,6 +141,30 @@ impl TryFrom<RawContext> for ConversationContext {
     }
 }
 
+/// `conversation.start.title`'s ceiling, the same as `context.title`'s (README §3.2).
+pub const START_TITLE_MAX_CHARS: usize = 512;
+
+fn bounded_title<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<String>, D::Error> {
+    let title = Option::<String>::deserialize(d)?;
+    if let Some(t) = &title {
+        if t.chars().count() > START_TITLE_MAX_CHARS || t.chars().any(char::is_control) {
+            return Err(serde::de::Error::custom("`title` must be at most 512 characters with no control character"));
+        }
+    }
+    Ok(title)
+}
+
+/// `attachment.put.sha256`: 32 bytes as canonical base64url without padding.
+fn digest_b64<'de, D: serde::Deserializer<'de>>(d: D) -> Result<String, D::Error> {
+    use base64::Engine as _;
+    let text = String::deserialize(d)?;
+    let decoded = (text.len() == 43).then(|| base64::engine::general_purpose::URL_SAFE_NO_PAD.decode(&text).ok()).flatten();
+    if decoded.map(|bytes| bytes.len()) != Some(32) {
+        return Err(serde::de::Error::custom("`sha256` must be the base64url SHA-256 of the file (43 characters)"));
+    }
+    Ok(text)
+}
+
 /// `conversation.start.instructions` — at most 32 KiB of UTF-8 (README §3.2).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(try_from = "String", into = "String")]
@@ -572,7 +596,8 @@ commands! {
         mode: String,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         workspace_id: Option<WorkspaceId>,
-        #[serde(default, skip_serializing_if = "Option::is_none")]
+        /// At most [`START_TITLE_MAX_CHARS`] characters, no control character (README §3.2).
+        #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "bounded_title")]
         title: Option<String>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         context: Option<ConversationContext>,
@@ -688,6 +713,9 @@ commands! {
         filename: String,
         mime_type: String,
         byte_length: u64,
+        /// The file's SHA-256, base64url without padding (43 characters) — what the app's own digest
+        /// is compared with. Checked at decode.
+        #[serde(deserialize_with = "digest_b64")]
         sha256: String,
         chunk_index: u32,
         chunk_count: u32,
@@ -1238,6 +1266,44 @@ mod tests {
         out.sort_by(|a, b| a.0.cmp(&b.0));
         assert!(!out.is_empty(), "no fixtures found at {dir:?}");
         out
+    }
+
+    /// The fixture of `name` with `field` replaced, decoded as a command.
+    fn decode_with(name: &str, field: &str, value: serde_json::Value) -> Result<InnerCommand, String> {
+        let mut inner = fixtures().into_iter().find(|(stem, _)| stem == name).expect("fixture").1;
+        inner[field] = value;
+        serde_json::from_value::<InnerCommand>(inner).map_err(|e| e.to_string())
+    }
+
+    /// P3 verification F7(b): `conversation.start.title` is bounded at decode like `context.title`
+    /// — at most 512 characters, no control character.
+    #[test]
+    fn a_start_title_is_bounded_at_decode() {
+        assert!(decode_with("conversation.start", "title", serde_json::json!("가".repeat(512))).is_ok());
+        assert!(decode_with("conversation.start", "title", serde_json::json!("")).is_ok());
+        for bad in ["가".repeat(513), "line\nbreak".to_string(), "bell\u{7}".to_string(), "c1\u{85}".to_string()] {
+            let e = decode_with("conversation.start", "title", serde_json::json!(bad)).unwrap_err();
+            assert!(e.contains("`title`"), "{e}");
+        }
+    }
+
+    /// P3 verification F7(a): `attachment.put.sha256` is the base64url SHA-256 of the file — 43
+    /// characters, canonical — at decode, not an unbounded string the store keeps.
+    #[test]
+    fn an_attachment_digest_is_checked_at_decode() {
+        assert!(decode_with("attachment.put", "sha256", serde_json::json!("Ui6Ft2xRsSn_3MjGZ2UaOVClVEscL2aEwuODB9iW3Vk")).is_ok());
+        for bad in [
+            "".to_string(),
+            "AAAA".to_string(),
+            "x".repeat(10_000),
+            "Ui6Ft2xRsSn_3MjGZ2UaOVClVEscL2aEwuODB9iW3Vk=".to_string(),
+            "Ui6Ft2xRsSn+3MjGZ2UaOVClVEscL2aEwuODB9iW3Vk".to_string(),
+            "Ui6Ft2xRsSn_3MjGZ2UaOVClVEscL2aEwuODB9iW3Vl".to_string(), // spare bits set
+            "52ae8577b7b16f69a3f9da1660d7ac7e5c3e2e3d74da9ffd1aa4d4ac83b88f04".to_string(), // hex
+        ] {
+            let e = decode_with("attachment.put", "sha256", serde_json::json!(bad)).unwrap_err();
+            assert!(e.contains("`sha256`"), "{bad}: {e}");
+        }
     }
 
     /// The contract test. Every fixture's `inner` has to parse into the enum its `type` names and
