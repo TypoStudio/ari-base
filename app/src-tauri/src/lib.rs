@@ -79,8 +79,8 @@ fn redacted_argv(argv: &[String]) -> Vec<String> {
         .collect()
 }
 
-/// Handles one incoming deep link. Four actions: `pair` (RLY-2-4), `draft` (RLY-3-9), `open`
-/// (IST-86-3) and `oauth`, an app window's system-browser sign-in coming back (IST-86-4).
+/// Handles one incoming deep link. Three actions: `pair` (RLY-2-4), `open` (IST-86-3) and `oauth`,
+/// an app window's system-browser sign-in coming back (IST-86-4).
 fn handle_deep_link(app: &AppHandle, url: &str) {
     let action = deep_link_action(url);
     if action.as_deref() == Some(shell::oauth::OAUTH_ACTION) {
@@ -92,7 +92,6 @@ fn handle_deep_link(app: &AppHandle, url: &str) {
     eprintln!("[relay] deep link: {url}");
     match action.as_deref() {
         Some(auth::pairing::PAIR_ACTION) => handle_pair_deep_link(app, url),
-        Some(auth::deeplink::DRAFT_ACTION) => handle_draft_deep_link(app, url),
         Some(shell::OPEN_ACTION) => shell::route_open_link(app, url),
         other => eprintln!("[relay] deep link action {other:?} is not handled"),
     }
@@ -212,35 +211,6 @@ pub(crate) fn start_lease_for(
         leases.start_for(lease);
     });
     eprintln!("[relay] {deployment_id} 의 {account_user_id} 계정 권한 임대를 시작했습니다");
-}
-
-/// The `draft` half (RLY-3-9): a third-party page filling a composer, and nothing else.
-///
-/// Its own thread for the same reason as `pair` — `opener` and the SQLite read both block — but
-/// with none of its powers: no native window, no server call, no registration. A link naming a
-/// server this app does not know is logged and dropped, because a page on somebody else's site
-/// must not be able to raise a window here.
-fn handle_draft_deep_link(app: &AppHandle, url: &str) {
-    let app = app.clone();
-    let url = url.to_string();
-    std::thread::spawn(move || {
-        let Some(runtime) = app
-            .try_state::<runtime::SharedRuntime>()
-            .map(|state| state.inner().clone())
-        else {
-            eprintln!("[relay] 초안 링크 거부: 런타임이 아직 준비되지 않았습니다");
-            return;
-        };
-        match auth::handle_draft_link(
-            runtime.as_ref(),
-            auth::drafts().as_ref(),
-            &auth::SystemBrowser(app.clone()),
-            &url,
-        ) {
-            Ok(opened) => eprintln!("[relay] draft opened at {opened}"),
-            Err(e) => eprintln!("[relay] 초안 링크 거부: {e}"),
-        }
-    });
 }
 
 /// Opens the settings window, or focuses it if it is already there. Built at runtime rather than

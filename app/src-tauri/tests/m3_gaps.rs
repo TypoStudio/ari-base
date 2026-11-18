@@ -916,6 +916,10 @@ async fn a_removed_feature_is_refused_as_not_routed_yet() {
         "workspace.git-file-diff",
         "workspace.git-commit-files",
         "workspace.git-log",
+        "templates.list",
+        "templates.get",
+        "templates.put",
+        "draft.take",
     ] {
         let event = harness.control(fixture_inner(name)).await;
         assert_eq!(rejection_of(&event).0, "not_routed_yet", "{name}: {event}");

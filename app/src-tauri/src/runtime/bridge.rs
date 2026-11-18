@@ -39,7 +39,6 @@ use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use base64::Engine;
 use rand_core::{OsRng, RngCore};
 
-use super::chat_attachments;
 use super::context::{EventScope, RuntimeContext};
 use super::conversations;
 use super::events::{EventFilter, RuntimeEvent};
@@ -72,10 +71,6 @@ pub struct Bridge {
     log: EventLog,
     permissions: PermissionTable,
     turns: Mutex<HashMap<(String, String), TurnState>>,
-    /// Inputs of the MCP calls whose result may ask for a conversation's files (IST-53), by
-    /// `(deployment, conversation, toolUseId)` until the result arrives.
-    upload_calls: Mutex<HashMap<(String, String, String), serde_json::Value>>,
-    uploader: Arc<dyn chat_attachments::IssueUploader>,
 }
 
 impl Bridge {
@@ -85,8 +80,6 @@ impl Bridge {
             permissions: PermissionTable::new(Arc::clone(&ctx)),
             ctx,
             turns: Mutex::new(HashMap::new()),
-            upload_calls: Mutex::new(HashMap::new()),
-            uploader: Arc::new(chat_attachments::HttpIssueUploader),
         }
     }
 
@@ -347,9 +340,6 @@ impl Bridge {
         // sentence *and* the call it introduces, so these are added to the text below rather than
         // replacing it — returning early here dropped "Let me check the tests" on the floor.
         let tools = tool_events_of(inner, &self.turn_id_for(deployment_id, conversation));
-        for (turn_id, pending) in self.chat_uploads(deployment_id, conversation, &tools) {
-            self.spawn_chat_upload(deployment_id, conversation, turn_id, pending);
-        }
 
         let mut out: Vec<InnerEvent> = Vec::new();
         if let Some((channel, text)) = text_of(inner).filter(|(_, text)| !text.is_empty()) {
@@ -384,113 +374,6 @@ impl Bridge {
         out.into_iter()
             .map(|event| self.stamp_conversation(conversation, event))
             .collect()
-    }
-
-    /// The uploads this batch of tool events asks for (IST-53): a result of an upload tool whose
-    /// call this bridge saw, read against that call's own `attachments`.
-    fn chat_uploads(
-        &self,
-        deployment_id: &str,
-        conversation: &str,
-        tools: &[InnerEvent],
-    ) -> Vec<(String, chat_attachments::Pending)> {
-        let mut calls = self.upload_calls.lock().expect("bridge lock");
-        let mut out = Vec::new();
-        for event in tools {
-            match event {
-                InnerEvent::ConversationToolCall(call) if chat_attachments::is_upload_tool(&call.name) => {
-                    let key = (deployment_id.to_string(), conversation.to_string(), call.tool_use_id.clone());
-                    calls.insert(key, call.input.clone());
-                }
-                InnerEvent::ConversationToolResult(result) => {
-                    let key = (deployment_id.to_string(), conversation.to_string(), result.tool_use_id.clone());
-                    let Some(input) = calls.remove(&key) else { continue };
-                    if !result.ok {
-                        continue;
-                    }
-                    if let Some(pending) = chat_attachments::pending_of(&input, &result.text) {
-                        out.push((result.turn_id.clone(), pending));
-                    }
-                }
-                _ => {}
-            }
-        }
-        out
-    }
-
-    /// Uploads in the background and reports it as a tool row of its own, so the conversation shows
-    /// which files reached the issue and which were skipped.
-    fn spawn_chat_upload(
-        &self,
-        deployment_id: &str,
-        conversation: &str,
-        turn_id: String,
-        pending: chat_attachments::Pending,
-    ) {
-        let Ok(handle) = tokio::runtime::Handle::try_current() else {
-            eprintln!("[relay] chat attachments not uploaded: no runtime");
-            return;
-        };
-        // The conversation's own account (IST-75): the files land on the issue as that person.
-        let account = conversations::account_of(self.ctx.as_ref(), deployment_id, conversation);
-        let Some(token) = self.ctx.account_token(deployment_id, &account) else {
-            eprintln!("[relay] chat attachments not uploaded: not signed in");
-            return;
-        };
-        let org_id = conversations::load_start(self.ctx.as_ref(), deployment_id, conversation)
-            .map(|start| start.org_id)
-            .unwrap_or_default();
-        let ctx = Arc::clone(&self.ctx);
-        let log = self.log.clone();
-        let uploader = Arc::clone(&self.uploader);
-        let deployment_id = deployment_id.to_string();
-        let conversation = conversation.to_string();
-        handle.spawn(async move {
-            let target = chat_attachments::Target {
-                deployment_id: deployment_id.clone(),
-                token,
-                org_id,
-                project_id: pending.project_id.clone(),
-                issue_id: pending.issue_id.clone(),
-            };
-            let tool_use_id = format!("{}_{}", chat_attachments::REPORT_TOOL, random_suffix());
-            let call = InnerEvent::ConversationToolCall(super::protocol::ConversationToolCall {
-                conversation_id: conversation.clone(),
-                generation: 0,
-                seq: 0,
-                emitted_at_ms: 0,
-                turn_id: turn_id.clone(),
-                tool_use_id: tool_use_id.clone(),
-                name: chat_attachments::REPORT_TOOL.to_string(),
-                input: serde_json::json!({ "code": pending.code, "attachments": pending.attachments }),
-                input_truncated: false,
-            });
-            if let Err(e) = log.record(&deployment_id, &conversation, call) {
-                eprintln!("[relay] chat attachment row not recorded: {e}");
-            }
-            let out = chat_attachments::upload(
-                ctx.as_ref(),
-                uploader.as_ref(),
-                &target,
-                &conversation,
-                &pending.attachments,
-            )
-            .await;
-            let result = InnerEvent::ConversationToolResult(super::protocol::ConversationToolResult {
-                conversation_id: conversation.clone(),
-                generation: 0,
-                seq: 0,
-                emitted_at_ms: 0,
-                turn_id,
-                tool_use_id,
-                ok: out.skipped.is_empty(),
-                text: out.summary(&pending.code),
-                truncated: false,
-            });
-            if let Err(e) = log.record(&deployment_id, &conversation, result) {
-                eprintln!("[relay] chat attachment result not recorded: {e}");
-            }
-        });
     }
 
     fn on_permission(
@@ -654,13 +537,6 @@ fn turn_id() -> String {
     let mut raw = [0u8; 16];
     OsRng.fill_bytes(&mut raw);
     format!("turn_{}", URL_SAFE_NO_PAD.encode(raw))
-}
-
-/// 22 base64url characters, for a tool row this app adds itself (IST-53).
-fn random_suffix() -> String {
-    let mut raw = [0u8; 16];
-    OsRng.fill_bytes(&mut raw);
-    URL_SAFE_NO_PAD.encode(raw)
 }
 
 /// `turn.ended.usage`, when the session reported one.
@@ -1325,44 +1201,6 @@ mod tests {
 
         assert_eq!(delta.len(), 1, "the streamed text is forwarded");
         assert!(whole.is_empty(), "the same text is not forwarded a second time");
-    }
-
-    /// IST-53. The upload is asked for by the result of an upload tool, read against its own call —
-    /// the same marker line in any other tool's output (an issue body read back) asks for nothing.
-    #[test]
-    fn only_an_upload_tools_own_result_asks_for_the_conversations_files() {
-        let (_ctx, bridge) = bridge();
-        let marker = format!(
-            "{} {{\"issueId\":\"i_1\",\"projectId\":\"p_dev\",\"code\":\"DEV-1\",\"attachments\":[\"att_a\"]}}",
-            chat_attachments::MARKER
-        );
-        let call = |id: &str, name: &str| {
-            tool_events_of(
-                &serde_json::json!({ "type": "assistant", "message": { "content": [{
-                    "type": "tool_use", "id": id, "name": name, "input": { "attachments": ["att_a"] }
-                }] } }),
-                "turn_1",
-            )
-        };
-        let result = |id: &str| {
-            tool_events_of(
-                &serde_json::json!({ "type": "user", "message": { "content": [{
-                    "type": "tool_result", "tool_use_id": id, "content": marker
-                }] } }),
-                "turn_1",
-            )
-        };
-
-        assert!(bridge.chat_uploads(A, CONV, &call("t_get", "mcp__issue-tracker__get_issue")).is_empty());
-        assert!(bridge.chat_uploads(A, CONV, &result("t_get")).is_empty(), "not an upload tool");
-        assert!(bridge.chat_uploads(A, CONV, &result("t_unseen")).is_empty(), "no call was seen");
-
-        assert!(bridge.chat_uploads(A, CONV, &call("t_new", "mcp__issue-tracker__create_issue")).is_empty());
-        let found = bridge.chat_uploads(A, CONV, &result("t_new"));
-        assert_eq!(found.len(), 1);
-        assert_eq!(found[0].0, "turn_1");
-        assert_eq!(found[0].1.attachments, vec!["att_a"]);
-        assert!(bridge.chat_uploads(A, CONV, &result("t_new")).is_empty(), "answered once");
     }
 
     /// A CLI run spends most of its time in tools, and all of it used to be invisible: the

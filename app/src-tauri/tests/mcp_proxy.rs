@@ -11,7 +11,8 @@ use std::sync::{Arc, Mutex};
 use simple_issue_tracker_relay_lib::runtime::mcp;
 use simple_issue_tracker_relay_lib::runtime::mcp_proxy::{self, Upstream};
 use simple_issue_tracker_relay_lib::runtime::test_ctx::InMemoryRuntimeContext;
-use simple_issue_tracker_relay_lib::runtime::{logins, SharedRuntime};
+use simple_issue_tracker_relay_lib::runtime::{vault, SharedRuntime};
+use simple_issue_tracker_relay_lib::storage::secrets::{SecretScope, NAME_LOGIN_TOKEN};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::sync::Notify;
 
@@ -31,13 +32,9 @@ enum Mode {
     Json,
     /// `200 text/event-stream`: one event, then a second only after the test says so.
     Sse,
-    /// Like `Json`, but `401` for this one bearer token — a token deleted on the token screen —
-    /// and a fresh agent token for a device-signed reissue (IST-62).
+    /// Like `Json`, but `401` for this one bearer token — a token deleted on the token screen.
     Refuses(&'static str),
 }
-
-/// What the fake deployment hands out on a reissue.
-const FRESH: &str = "itk_fresh_secret";
 
 struct FakeDeployment {
     base: String,
@@ -66,16 +63,6 @@ impl FakeDeployment {
                     };
                     sink.lock().expect("seen").push(req.clone());
                     match mode {
-                        Mode::Refuses(_) if req.path.ends_with("/agent-token") => {
-                            let payload = format!(
-                                r#"{{"success":true,"data":{{"deviceId":"dev_test","agentToken":"{FRESH}"}}}}"#
-                            );
-                            let response = format!(
-                                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{payload}",
-                                payload.len()
-                            );
-                            let _ = socket.write_all(response.as_bytes()).await;
-                        }
                         Mode::Refuses(dead) if req.authorization == format!("Bearer {dead}") => {
                             let payload = r#"{"jsonrpc":"2.0","id":null,"error":{"code":-32001,"message":"Invalid or expired credentials"}}"#;
                             let response = format!(
@@ -159,18 +146,10 @@ async fn read_request(socket: &mut tokio::net::TcpStream) -> Option<Seen> {
     })
 }
 
-/// Pairs the context with `base` the way `auth::pairing` does: remember the login, adopt it.
+/// Pairs the context with `base` the way `auth::pairing` does: file the login token, adopt it.
 async fn pair(ctx: &SharedRuntime, base: &str, token: &str) {
-    logins::remember_as(
-        ctx.as_ref(),
-        base,
-        token,
-        "u1".into(),
-        "Al".into(),
-        "al@x.test".into(),
-    )
-    .await
-    .expect("remember");
+    vault::put(ctx.as_ref(), SecretScope::Deployment(base), &format!("{NAME_LOGIN_TOKEN}/u1"), token)
+        .expect("file the login token");
     let scopes: Vec<String> = mcp::TOKEN_SCOPES.iter().map(|s| s.to_string()).collect();
     assert!(mcp::adopt(ctx.as_ref(), base, "u1", token, &scopes, None)
         .await
@@ -225,7 +204,8 @@ async fn an_account_capability_forwards_with_the_credential_current_at_request_t
 
     // Disconnected, as `auth::disconnect` leaves it: a clear 401 and nothing sent upstream.
     mcp::forget(ctx.as_ref(), &server.base, "u1", "itk_second_secret").await;
-    logins::forget(ctx.as_ref(), &server.base, "u1").await;
+    vault::delete(ctx.as_ref(), SecretScope::Deployment(&server.base), &format!("{NAME_LOGIN_TOKEN}/u1"))
+        .expect("forget the login token");
     let res = post(&url).await;
     assert_eq!(res.status(), 401);
     let body: serde_json::Value = res.json().await.expect("json");
@@ -369,11 +349,11 @@ fn enrol(ctx: &SharedRuntime, base: &str) {
     .expect("enrol");
 }
 
-/// IST-62: the agent token was deleted on the server while the device stayed registered. The proxy
-/// gets a new one with the device key and retries, so the agent's call succeeds and the next one
-/// goes out under the new token without asking again.
+/// IST-62: the agent token was deleted on the server while the device stayed registered. The app no
+/// longer re-mints one with the device key (P1 removed `agent_token`), so the agent is told to
+/// reconnect and nothing else is sent.
 #[tokio::test]
-async fn a_refused_account_token_is_reissued_and_the_call_retried() {
+async fn a_refused_account_token_says_reconnect_and_asks_nothing_more() {
     let server = FakeDeployment::start(Mode::Refuses("itk_deleted_secret")).await;
     let ctx: SharedRuntime = Arc::new(InMemoryRuntimeContext::new());
     pair(&ctx, &server.base, "itk_deleted_secret").await;
@@ -382,25 +362,17 @@ async fn a_refused_account_token_is_reissued_and_the_call_retried() {
         mcp_proxy::register(&ctx, &server.base, "session-x", Upstream::Account("u1".into())).expect("register");
 
     let res = post(&url).await;
-    assert_eq!(res.status(), 200);
+    assert_eq!(res.status(), 401);
+    let body: serde_json::Value = res.json().await.expect("json");
+    assert!(body["error"]["message"].as_str().unwrap_or_default().contains("Reconnect"), "{body}");
     let seen = server.seen();
-    assert_eq!(seen.len(), 3, "{seen:?}");
+    assert_eq!(seen.len(), 1, "{seen:?}");
     assert_eq!(seen[0].authorization, "Bearer itk_deleted_secret");
-    assert_eq!(seen[1].path, "/api/agent/devices/dev_test/agent-token");
-    assert!(seen[1].authorization.starts_with("Relay-Device dev_test."), "{}", seen[1].authorization);
-    assert_eq!(seen[2].authorization, format!("Bearer {FRESH}"));
-    assert!(seen[2].body.contains("tools/list"), "the retry carries the same body");
-
-    // Filed where the old one was: the login slot and the MCP credential both.
-    assert_eq!(ctx.account_token(&server.base, "u1").as_deref(), Some(FRESH));
-    assert_eq!(post(&url).await.status(), 200);
-    assert_eq!(server.seen().len(), 4);
-    assert_eq!(server.seen()[3].authorization, format!("Bearer {FRESH}"));
     mcp_proxy::release(&url);
 }
 
-/// Without a registration to sign with there is nothing to reissue: the agent is told to reconnect,
-/// in place of the server's bare "Invalid or expired credentials".
+/// Without a registration the answer is the same: the agent is told to reconnect, in place of the
+/// server's bare "Invalid or expired credentials".
 #[tokio::test]
 async fn a_refused_token_without_a_registration_says_reconnect() {
     let server = FakeDeployment::start(Mode::Refuses("itk_orphan_secret")).await;

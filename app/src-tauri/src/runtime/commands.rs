@@ -1109,7 +1109,6 @@ fn changes_state(inner: &InnerCommand) -> bool {
             | InnerCommand::ConversationSetModel(_)
             | InnerCommand::ConversationSetMode(_)
             | InnerCommand::ConversationSetEffort(_)
-            | InnerCommand::TemplatesPut(_)
     )
 }
 
@@ -2033,20 +2032,6 @@ impl CommandBackend for RuntimeBackend {
                         request.local,
                     ))
                 }
-                // The index `templates.get` reads from. `hasCustom` is what a settings screen
-                // needs in order to offer "revert to the shipped text" only when there is
-                // something to revert.
-                InnerCommand::TemplatesList(_) => {
-                    let templates =
-                        super::templates::list(self.ctx.as_ref(), &deployment).map(|entry| {
-                            serde_json::json!({
-                                "templateId": format!("tpl_{}", entry.kind),
-                                "kind": entry.kind,
-                                "hasCustom": entry.has_custom,
-                            })
-                        });
-                    Ok(serde_json::json!({ "templates": templates.collect::<Vec<_>>() }))
-                }
                 // RLY-1-6's answer, which is `capabilities::capabilities()` — the feature table the
                 // browser gates its UI on, plus the protocol versions §7 has both sides advertise.
                 // The same body `GET /v1/capabilities` seals, minus the two fields only a session
@@ -2069,31 +2054,6 @@ impl CommandBackend for RuntimeBackend {
                 InnerCommand::MetricsGet(_) => {
                     serde_json::to_value(crate::metrics::of(&deployment).snapshot())
                         .map_err(|e| e.to_string())
-                }
-                // §3.2's `templateId` is a `tpl_` identifier; `templates::read`/`write` are keyed
-                // by a *kind* (`execute`). The map is the prefix: `tpl_execute` is the `execute`
-                // template. Deliberately the whole mapping and not a table — there is one kind, and
-                // a lookup table for one row is a thing to keep in step for nothing. RLY-3-1 owns
-                // the settings surface and may refine this into named template ids; until then an
-                // unknown kind is refused by `templates::read` itself, before any path is built.
-                InnerCommand::TemplatesGet(get) => {
-                    let kind = template_kind(&get.template_id);
-                    // `fallbackToDefault` is not "use the default if there is no file" — `read`
-                    // already does that. It is **"give me the shipped text"**, which is the one
-                    // question an edited template makes unanswerable any other way, and it is what
-                    // a settings screen's 기본값 불러오기 needs (RLY-3-1).
-                    let body = if get.fallback_to_default.unwrap_or(false) {
-                        super::templates::default_text(&kind)?.to_string()
-                    } else {
-                        super::templates::read(self.ctx.as_ref(), &deployment, &kind).await?
-                    };
-                    Ok(serde_json::json!({ "templateId": get.template_id, "body": body }))
-                }
-                InnerCommand::TemplatesPut(put) => {
-                    let kind = template_kind(&put.template_id);
-                    super::templates::write(self.ctx.as_ref(), &deployment, &kind, &put.body)
-                        .await?;
-                    Ok(serde_json::json!({ "templateId": put.template_id, "saved": true }))
                 }
                 // RLY-3-2 — the registry. `workspace.list` carries no path (design §5): the
                 // browser is told `hasRoot`, and the directory stays here.
@@ -2249,26 +2209,6 @@ impl CommandBackend for RuntimeBackend {
                         "attachments": picked.iter().map(|a| a.to_json()).collect::<Vec<_>>(),
                     }))
                 }
-                // RLY-3-9. The draft a `sitk://draft` link left behind, handed over once and
-                // only to a browser approved for the deployment that link named. `sourceOrigin` is
-                // what the page claimed it was; it travels so the composer can say so, and decides
-                // nothing here.
-                InnerCommand::DraftTake(take) => {
-                    let draft = crate::auth::deeplink::drafts()
-                        .take(&deployment, &take.draft_id)
-                        .ok_or_else(|| {
-                            coded_rejection(
-                                reject::DRAFT_NOT_FOUND,
-                                "초안이 없습니다. 이미 가져갔거나 10분이 지났습니다.",
-                            )
-                        })?;
-                    Ok(serde_json::json!({
-                        "issueCode": draft.issue_code,
-                        "text": draft.text,
-                        "sourceOrigin": draft.source_origin,
-                        "createdAtMs": draft.created_at_ms,
-                    }))
-                }
                 // RLY-3-6. The decision is the browser's; the credential is this app's. The
                 // coordinator checks that the proposal is this conversation's and undecided before
                 // anything reaches the server.
@@ -2317,6 +2257,10 @@ impl CommandBackend for RuntimeBackend {
                 | InnerCommand::WorkspaceGitFileDiff(_)
                 | InnerCommand::WorkspaceGitCommitFiles(_)
                 | InnerCommand::WorkspaceGitLog(_)
+                | InnerCommand::TemplatesList(_)
+                | InnerCommand::TemplatesGet(_)
+                | InnerCommand::TemplatesPut(_)
+                | InnerCommand::DraftTake(_)
                 | InnerCommand::WorkspaceProposeFileChange(_)
                 | InnerCommand::WorkspaceCreateBranch(_)
                 | InnerCommand::WorkspaceRunTask(_) => {
@@ -2452,14 +2396,6 @@ fn session_settings_json(
         answer["defaultCwd"] = serde_json::json!(cwd);
     }
     answer
-}
-
-/// The template *kind* a protocol `templateId` names — the id with its `tpl_` prefix taken off.
-fn template_kind(template_id: &str) -> String {
-    template_id
-        .strip_prefix("tpl_")
-        .unwrap_or(template_id)
-        .to_string()
 }
 
 /// A [`RunnerError`](super::runners::RunnerError) as the backend error string that carries its own

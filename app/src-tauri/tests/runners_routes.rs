@@ -24,7 +24,7 @@ use simple_issue_tracker_relay_lib::runtime::commands::{
 use simple_issue_tracker_relay_lib::runtime::context::RuntimeContext;
 use simple_issue_tracker_relay_lib::runtime::native::NativeDecision;
 use simple_issue_tracker_relay_lib::runtime::test_ctx::InMemoryRuntimeContext;
-use simple_issue_tracker_relay_lib::runtime::{runners, templates};
+use simple_issue_tracker_relay_lib::runtime::runners;
 use simple_issue_tracker_relay_lib::transport::{
     ApprovedBrowsers, InMemoryHost, LocalTransportConfig, LocalTransportHandle, TransportHost,
 };
@@ -639,55 +639,6 @@ async fn the_default_working_folder_is_picked_on_this_computer_and_cleared_witho
         .run(serde_json::json!({ "type": "settings.pick-default-cwd" }))
         .await;
     rejection_of(&cancelled, "native_confirm_required");
-}
-
-/// `templates.list` is an index: which kinds exist, and which of them this server has edited.
-#[tokio::test]
-async fn templates_list_reports_a_custom_copy_once_one_is_written() {
-    let harness = boot().await;
-
-    let before = harness.run(serde_json::json!({ "type": "templates.list" })).await;
-    let rows = result_of(&before)["templates"].as_array().expect("a list");
-    assert_eq!(rows.len(), 1);
-    assert_eq!(rows[0]["kind"], templates::KIND_EXECUTE);
-    assert_eq!(rows[0]["templateId"], format!("tpl_{}", templates::KIND_EXECUTE));
-    assert_eq!(rows[0]["hasCustom"], false);
-    nothing_leaked(&before);
-
-    let saved = harness
-        .run(serde_json::json!({
-            "type": "templates.put",
-            "templateId": format!("tpl_{}", templates::KIND_EXECUTE),
-            "scope": "user",
-            "body": "이 서버의 템플릿",
-        }))
-        .await;
-    assert_eq!(result_of(&saved)["saved"], true, "{saved}");
-
-    let after = harness.run(serde_json::json!({ "type": "templates.list" })).await;
-    assert_eq!(result_of(&after)["templates"][0]["hasCustom"], true, "{after}");
-
-    // `templates.get` answers the edit, and `fallbackToDefault` answers the shipped text — which
-    // is the one thing an edited template makes unreachable any other way.
-    let edited = harness
-        .run(serde_json::json!({
-            "type": "templates.get",
-            "templateId": format!("tpl_{}", templates::KIND_EXECUTE),
-        }))
-        .await;
-    assert_eq!(result_of(&edited)["body"], "이 서버의 템플릿");
-
-    let shipped = harness
-        .run(serde_json::json!({
-            "type": "templates.get",
-            "templateId": format!("tpl_{}", templates::KIND_EXECUTE),
-            "fallbackToDefault": true,
-        }))
-        .await;
-    assert_eq!(
-        result_of(&shipped)["body"],
-        templates::default_text(templates::KIND_EXECUTE).expect("default")
-    );
 }
 
 /// Security review S-02. `runners.ask` runs the runner in a scratch folder and removes it after;

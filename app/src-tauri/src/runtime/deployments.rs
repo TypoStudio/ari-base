@@ -72,7 +72,6 @@ use serde::{Deserialize, Serialize};
 use crate::storage::secrets::{SecretScope, NAME_LOGIN_TOKEN};
 
 use super::context::{DeploymentFile, RuntimeContext, RuntimeError};
-use super::logins;
 
 /// Path the relay half of the manifest is served at, appended to a deployment's origin.
 ///
@@ -639,10 +638,8 @@ pub fn set_auto_connect(
 ///    wrote; still swept), `login-token/<userId>` per account (what `RuntimeContext::account_token`
 ///    reads),
 ///    and `mcp-token/<account>` per account a token was minted for. The accounts are enumerable
-///    from the logins file, which is why that is read before anything is deleted. An account
-///    whose `login-token/<id>` entry is already gone is not listed by `logins::for_deployment`, so
-///    a stale `mcp-token/<id>` beside it would survive — harmless (the token is server-side
-///    revocable and no longer reachable from this app) and not worth a second enumeration path.
+///    from this server's `enrollments` rows, revoked ones included, which is why they are read
+///    before the `DELETE` cascades them away.
 /// 3. **The server's directory** under `<data>/deployments/<encoded id>/`: project mappings,
 ///    login and MCP metadata, session transcripts, job logs, templates. Removed wholesale.
 ///
@@ -653,13 +650,21 @@ pub async fn remove_deployment(
     ctx: &dyn RuntimeContext,
     deployment_id: &str,
 ) -> Result<(), DeploymentError> {
-    // Read the account list first: it is read out of this server's own directory, which step 3
-    // deletes.
-    let accounts: Vec<String> = logins::for_deployment(ctx, deployment_id)
-        .await
-        .into_iter()
-        .map(|login| login.user_id)
-        .collect();
+    // Read the account list first: the `DELETE` below cascades to the `enrollments` rows it is
+    // read from.
+    let accounts: Vec<String> = {
+        let storage = ctx.storage()?;
+        let mut stmt = storage
+            .conn()
+            .prepare("SELECT DISTINCT account_user_id FROM enrollments WHERE deployment_id = ?1")
+            .map_err(sqlite("read accounts"))?;
+        let rows = stmt
+            .query_map(rusqlite::params![deployment_id], |row| row.get::<_, String>(0))
+            .map_err(sqlite("read accounts"))?
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(sqlite("read accounts"))?;
+        rows
+    };
 
     let changed = {
         let storage = ctx.storage()?;
@@ -1257,23 +1262,30 @@ mod tests {
             .expect("count");
         assert_eq!(events_before, 1);
 
-        // A remembered login, which puts both `login-token` and `login-token/<id>` in the store
-        // and writes this server's logins file.
-        logins::remember(&ctx, "https://a.test", "header.payload.sig")
-            .await
-            .expect("remember");
+        // A connected account — the `enrollments` row the removal reads its accounts from — and the
+        // credentials filed under it, the old `login-token` mirror included.
+        ctx.storage()
+            .expect("storage")
+            .conn()
+            .execute(
+                "INSERT INTO enrollments
+                     (deployment_id, device_id, account_user_id, org_ids_json, enrolled_at)
+                 VALUES ('https://a.test', 'dev_a', 'u_a', '[]', '2026-09-12T00:00:00Z')",
+                [],
+            )
+            .expect("enrol");
         let scope = SecretScope::Deployment("https://a.test");
-        let accounts: Vec<String> = logins::for_deployment(&ctx, "https://a.test")
-            .await
-            .into_iter()
-            .map(|l| l.user_id)
-            .collect();
-        assert_eq!(accounts.len(), 1);
-        ctx.secret_store()
-            .put(scope, &format!("mcp-token/{}", accounts[0]), "itk_x")
-            .expect("mint");
+        let accounts = vec!["u_a".to_string()];
+        for name in [
+            NAME_LOGIN_TOKEN.to_string(),
+            format!("{NAME_LOGIN_TOKEN}/u_a"),
+            "mcp-token/u_a".to_string(),
+        ] {
+            ctx.secret_store().put(scope, &name, "itk_x").expect("file");
+        }
         let dir = super::deployment_dir_of(&ctx, "https://a.test");
-        assert!(dir.exists(), "the logins file created the server directory");
+        std::fs::create_dir_all(&dir).expect("server dir");
+        std::fs::write(dir.join("mcp.json"), "{}").expect("a file in it");
 
         remove_deployment(&ctx, "https://a.test").await.expect("remove");
 
@@ -1325,16 +1337,26 @@ mod tests {
         };
         add(&ctx, &fetcher, "https://a.test", "a").await.expect("a");
         add(&ctx, &fetcher, "https://b.test", "b").await.expect("b");
+        // The same anonymous account on both servers, credential and registration.
         for origin in ["https://a.test", "https://b.test"] {
-            logins::remember(&ctx, origin, "header.payload.sig")
-                .await
-                .expect("remember");
+            ctx.storage()
+                .expect("storage")
+                .conn()
+                .execute(
+                    "INSERT INTO enrollments
+                         (deployment_id, device_id, account_user_id, org_ids_json, enrolled_at)
+                     VALUES (?1, 'dev_x', '', '[]', '2026-09-12T00:00:00Z')",
+                    rusqlite::params![origin],
+                )
+                .expect("enrol");
+            ctx.secret_store()
+                .put(SecretScope::Deployment(origin), &format!("{NAME_LOGIN_TOKEN}/"), "header.payload.sig")
+                .expect("file");
         }
 
         remove_deployment(&ctx, "https://a.test").await.expect("remove a");
 
         assert_eq!(
-            // A claimless token is filed as the server's anonymous account, `login-token/`.
             ctx.secret_store()
                 .get(SecretScope::Deployment("https://b.test"), &format!("{NAME_LOGIN_TOKEN}/"))
                 .expect("get"),

@@ -39,7 +39,8 @@ use serde::Serialize;
 
 use crate::crypto::device_identity::DeviceIdentity;
 use crate::runtime::context::RuntimeContext;
-use crate::runtime::{logins, mcp};
+use crate::runtime::{mcp, vault};
+use crate::storage::secrets::{SecretScope, NAME_LOGIN_TOKEN};
 
 use super::enrollment;
 use super::lease::device_auth_header;
@@ -176,13 +177,15 @@ impl AccountLogout for DeviceLogout {
         user_id: &'a str,
     ) -> BoxFuture<'a, bool> {
         Box::pin(async move {
-            let token = logins::token_of(self.ctx.as_ref(), deployment_id, user_id)
+            let scope = SecretScope::Deployment(deployment_id);
+            let name = format!("{NAME_LOGIN_TOKEN}/{user_id}");
+            let token = vault::get(self.ctx.as_ref(), scope, &name)
                 .ok()
                 .flatten()
                 .unwrap_or_default();
 
             // The derived credential first, because `mcp::forget` needs a working token to revoke
-            // with and `logins::forget` is what takes that token away.
+            // with and deleting the login token is what takes that token away.
             if !token.is_empty() {
                 mcp::forget(self.ctx.as_ref(), deployment_id, user_id, &token).await;
             }
@@ -192,7 +195,9 @@ impl AccountLogout for DeviceLogout {
             // needed it had to have run already.
             let revoked = self.revoke_on_server(deployment_id, user_id).await;
 
-            logins::forget(self.ctx.as_ref(), deployment_id, user_id).await;
+            if let Err(e) = vault::delete(self.ctx.as_ref(), scope, &name) {
+                eprintln!("[relay] {e}");
+            }
             revoked
         })
     }
@@ -297,16 +302,9 @@ mod tests {
     }
 
     async fn with_token(ctx: &InMemoryRuntimeContext) {
-        logins::remember_as(
-            ctx,
-            A,
-            "itk_abc_secret",
-            "u_alice".into(),
-            "Al".into(),
-            "al@x.test".into(),
-        )
-        .await
-        .expect("remember");
+        ctx.secrets()
+            .put(SecretScope::Deployment(A), &format!("{NAME_LOGIN_TOKEN}/u_alice"), "itk_abc_secret")
+            .expect("file");
     }
 
     #[tokio::test]
@@ -400,9 +398,9 @@ mod tests {
             .expect("bob");
         }
         with_token(ctx.as_ref()).await;
-        logins::remember_as(ctx.as_ref(), A, "itk_bob_secret", "u_bob".into(), "Bo".into(), "bo@x.test".into())
-            .await
-            .expect("remember bob");
+        ctx.secrets()
+            .put(SecretScope::Deployment(A), &format!("{NAME_LOGIN_TOKEN}/u_bob"), "itk_bob_secret")
+            .expect("file bob");
 
         let api = FakeApi::new(Ok(true));
         assert!(DeviceLogout::new(ctx.clone(), api.clone()).logout_account(A, "u_bob").await);

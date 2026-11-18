@@ -40,7 +40,7 @@ use simple_issue_tracker_relay_lib::runtime::protocol::{reject, ConversationProm
 use simple_issue_tracker_relay_lib::runtime::context::RuntimeContext;
 use simple_issue_tracker_relay_lib::runtime::test_ctx::InMemoryRuntimeContext;
 use simple_issue_tracker_relay_lib::runtime::turns::{self, ConversationRow};
-use simple_issue_tracker_relay_lib::runtime::{conversations, logins};
+use simple_issue_tracker_relay_lib::runtime::{conversations, vault};
 use simple_issue_tracker_relay_lib::state::ConnectionStatus;
 use simple_issue_tracker_relay_lib::storage::secrets::{SecretScope, SecretStore, NAME_LOGIN_TOKEN};
 use simple_issue_tracker_relay_lib::transport::{
@@ -209,7 +209,11 @@ impl AccountLogout for StoreClearingLogout {
     ) -> std::pin::Pin<Box<dyn std::future::Future<Output = bool> + Send + 'a>> {
         Box::pin(async move {
             self.calls.fetch_add(1, Ordering::SeqCst);
-            logins::forget(self.ctx.as_ref(), deployment_id, user_id).await;
+            let _ = vault::delete(
+                self.ctx.as_ref(),
+                SecretScope::Deployment(deployment_id),
+                &format!("{NAME_LOGIN_TOKEN}/{user_id}"),
+            );
             false
         })
     }
@@ -544,15 +548,12 @@ impl App {
 
     /// Files a credential for one server the way a finished login does.
     async fn sign_in(&self, deployment_id: &str) {
-        logins::remember_as(
+        vault::put(
             self.ctx.as_ref(),
-            deployment_id,
+            SecretScope::Deployment(deployment_id),
+            &format!("{NAME_LOGIN_TOKEN}/{ACCOUNT}"),
             "itk_tok_secret",
-            ACCOUNT.to_string(),
-            "앨리스".to_string(),
-            "alice@example.test".to_string(),
         )
-        .await
         .expect("store the login");
         // The MCP credential a login mints. Its name is the one `Lifecycle` sweeps.
         self.ctx
@@ -759,7 +760,6 @@ async fn logging_out_of_one_server_ends_it_and_leaves_the_other_fully_working() 
     assert_eq!(app.secret(A, NAME_LOGIN_TOKEN), None);
     assert_eq!(app.secret(A, &format!("{NAME_LOGIN_TOKEN}/{ACCOUNT}")), None);
     assert_eq!(app.secret(A, &format!("mcp-token/{ACCOUNT}")), None);
-    assert!(logins::for_deployment(app.ctx.as_ref(), A).await.is_empty());
 
     // RLY-4-10: the pairing goes too, and this is the one row in design §8's table that the ticket
     // turned over. It used to survive, on the reasoning that a pairing is a fact about this computer
@@ -819,15 +819,12 @@ async fn disconnecting_one_of_two_accounts_leaves_the_other_connected() {
         )
         .expect("record Bob's enrolment");
     }
-    logins::remember_as(
+    vault::put(
         app.ctx.as_ref(),
-        A,
+        SecretScope::Deployment(A),
+        &format!("{NAME_LOGIN_TOKEN}/u_bob"),
         "itk_bob_secret",
-        "u_bob".to_string(),
-        "밥".to_string(),
-        "bob@example.test".to_string(),
     )
-    .await
     .expect("store Bob's login");
     app.ctx
         .secret_store()
@@ -864,12 +861,6 @@ async fn disconnecting_one_of_two_accounts_leaves_the_other_connected() {
         app.secret(A, &format!("mcp-token/{ACCOUNT}")).as_deref(),
         Some("itk_mcp_secret")
     );
-    let left: Vec<String> = logins::for_deployment(app.ctx.as_ref(), A)
-        .await
-        .into_iter()
-        .map(|l| l.user_id)
-        .collect();
-    assert_eq!(left, vec![ACCOUNT.to_string()]);
 
     // Bob's registration is revoked, Alice's and her browser approval stand.
     let storage = app.ctx.storage().expect("storage");

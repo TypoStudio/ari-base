@@ -32,8 +32,8 @@
 //!   - `GET …/pairings/:id/result` collects what a human approved, authenticated by a fresh
 //!     `Relay-Pairing` signature from the key this app proposed, so nobody else can collect it.
 //!
-//! The token lands where the device-code grant's used to — [`logins::remember_as`], under the
-//! account the result names, which `ctx.account_token`, `runtime::mcp` and `runtime::quickchat` read
+//! The token lands where the device-code grant's used to — `login-token/<account>` in the
+//! credential store, under the account the result names, which `ctx.account_token`, `runtime::mcp` and `runtime::quickchat` read
 //! (IST-75). A different account pairing a server that already has one adds a connection next to
 //! it; the same account pairing again replaces its own.
 //!
@@ -65,7 +65,8 @@ use serde::{Deserialize, Serialize};
 use crate::crypto::device_identity::{key_fingerprint, CryptoError, DeviceIdentity};
 use crate::crypto::keys::{jwk_to_public, PublicJwk};
 use crate::runtime::deployments::{canonical_origin, same_deployment};
-use crate::runtime::{logins, mcp, NativeDecision, RuntimeContext, RuntimeError};
+use crate::runtime::{mcp, vault, NativeDecision, RuntimeContext, RuntimeError};
+use crate::storage::secrets::{SecretScope, NAME_LOGIN_TOKEN};
 use crate::transport::ApprovedBrowsers;
 
 use super::confirm;
@@ -972,8 +973,8 @@ fn wait_for_result(
 
 /// Files the token the result carried as this app's credential for that server (RLY-4-11).
 ///
-/// It goes exactly where the device-code grant used to go — [`logins::remember_as`], which writes
-/// the account's own entry, the one `ctx.account_token` reads (IST-75) — so nothing downstream had
+/// It goes exactly where the device-code grant used to go — the account's own
+/// `login-token/<account>` entry, the one `ctx.account_token` reads (IST-75) — so nothing downstream had
 /// to learn about pairing: `runtime::mcp` and `runtime::quickchat` resolve that account's slot.
 ///
 /// It is then offered to [`mcp::adopt`], which files it as the MCP credential **only if** it
@@ -996,18 +997,19 @@ fn store_agent_token(
     let Some(token) = approved.agent_token.as_deref().filter(|t| !t.trim().is_empty()) else {
         return Ok(false);
     };
-    // `remember_as` rather than `remember`: an `itk_` token carries no claims at all, so there is
-    // nothing to read an account out of and every login would be that server's anonymous entry —
-    // sharing one minted MCP credential between two people. The result is what names the account,
-    // and since RLY-4-11 it is the only place the real address arrives (D3).
+    // An `itk_` token carries no claims at all, so there is nothing to read an account out of:
+    // the result is what names the account, and since RLY-4-11 it is the only place the real
+    // address arrives (D3).
     let account = approved.user_id.clone().unwrap_or_default();
-    let name = approved.user_name.clone().unwrap_or_default();
-    let email = approved.user_email.clone().unwrap_or_default();
     let scopes: Vec<String> = mcp::TOKEN_SCOPES.iter().map(|s| s.to_string()).collect();
+    vault::put(
+        ctx,
+        SecretScope::Deployment(deployment_id),
+        &format!("{NAME_LOGIN_TOKEN}/{account}"),
+        token,
+    )
+    .map_err(|e| PairingError::SecretStore(e.message()))?;
     tauri::async_runtime::block_on(async move {
-        logins::remember_as(ctx, deployment_id, token, account.clone(), name, email)
-            .await
-            .map_err(|e| PairingError::SecretStore(e.message()))?;
         mcp::adopt(ctx, deployment_id, &account, token, &scopes, None)
             .await
             .map_err(|e| PairingError::SecretStore(e.message()))
@@ -2287,11 +2289,8 @@ mod tests {
         // `runtime::quickchat` resolve it without knowing that pairing produced it (IST-75).
         assert_eq!(ctx.account_token(DEPLOYMENT_A, "u_alice").as_deref(), Some(AGENT_TOKEN));
         // And under the account the pairing named, not as that server's anonymous entry — an `itk_`
-        // token carries no claims, so `remember` alone would have lost the account.
-        assert_eq!(
-            crate::runtime::logins::token_of(&ctx, DEPLOYMENT_A, "u_alice").expect("token"),
-            Some(AGENT_TOKEN.to_string())
-        );
+        // token carries no claims to read an account out of.
+        assert_eq!(ctx.account_token(DEPLOYMENT_A, ""), None);
         // Another server sees none of it (D8).
         assert_eq!(ctx.account_token(DEPLOYMENT_B, "u_alice"), None);
     }

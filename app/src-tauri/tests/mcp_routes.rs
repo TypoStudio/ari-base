@@ -111,7 +111,7 @@ impl FakeDeployment {
     }
 }
 
-/// Signs account `u1` in to `base` with a login token, where `logins::remember` files it.
+/// Signs account `u1` in to `base` with a login token, where pairing files it.
 fn sign_in(ctx: &InMemoryRuntimeContext, base: &str, token: &str) {
     simple_issue_tracker_relay_lib::runtime::vault::put(
         ctx,
@@ -203,18 +203,15 @@ async fn an_adopted_grant_is_used_without_asking_the_server_for_another() {
     let server = FakeDeployment::start().await;
     let ctx = InMemoryRuntimeContext::new();
     let granted = "itk_grantid_grantsecret";
-    // As `auth::pairing::store_agent_token` leaves it: the row names the account (the token carries
+    // As `auth::pairing::store_agent_token` leaves it: filed under the account (the token carries
     // no claims to read one out of), and the account's own entry is what `target` reads.
-    simple_issue_tracker_relay_lib::runtime::logins::remember_as(
+    simple_issue_tracker_relay_lib::runtime::vault::put(
         &ctx,
-        &server.base,
+        SecretScope::Deployment(&server.base),
+        &format!("{NAME_LOGIN_TOKEN}/u1"),
         granted,
-        "u1".into(),
-        "Al".into(),
-        "al@x.test".into(),
     )
-    .await
-    .expect("remember");
+    .expect("store the login token");
 
     let adopted = mcp::adopt(
         &ctx,
@@ -260,16 +257,13 @@ async fn a_lost_token_cache_is_rebuilt_from_the_stored_credential_without_mintin
     let server = FakeDeployment::start().await;
     let ctx = InMemoryRuntimeContext::new();
     let granted = "itk_grantid_grantsecret";
-    simple_issue_tracker_relay_lib::runtime::logins::remember_as(
+    simple_issue_tracker_relay_lib::runtime::vault::put(
         &ctx,
-        &server.base,
+        SecretScope::Deployment(&server.base),
+        &format!("{NAME_LOGIN_TOKEN}/u1"),
         granted,
-        "u1".into(),
-        "Al".into(),
-        "al@x.test".into(),
     )
-    .await
-    .expect("remember");
+    .expect("store the login token");
 
     // No `adopt` call at all — this is the state a deleted cache file leaves behind.
     assert!(!ctx
@@ -291,16 +285,13 @@ async fn each_account_on_one_server_is_handed_its_own_credential() {
     let ctx = InMemoryRuntimeContext::new();
     let scopes: Vec<String> = mcp::TOKEN_SCOPES.iter().map(|s| s.to_string()).collect();
     for (account, token) in [("alice", "itk_alice_secret"), ("bob", "itk_bob_secret")] {
-        simple_issue_tracker_relay_lib::runtime::logins::remember_as(
+        simple_issue_tracker_relay_lib::runtime::vault::put(
             &ctx,
-            &server.base,
+            SecretScope::Deployment(&server.base),
+            &format!("{NAME_LOGIN_TOKEN}/{account}"),
             token,
-            account.into(),
-            String::new(),
-            String::new(),
         )
-        .await
-        .expect("remember");
+        .expect("store the login token");
         assert!(mcp::adopt(&ctx, &server.base, account, token, &scopes, None)
             .await
             .expect("adopt"));

@@ -11,22 +11,14 @@
 //!   credential, the per-server renewal loop, and the gate new work has to pass.
 //! - [`lifecycle`] — how a connection *ends* (RLY-5-4): 연결 일시 중지, 전체 작업 중단, 로그아웃,
 //!   기기 회수 and an expired lease, with one table of what each of them stops and what it keeps.
-//! - [`deeplink`] — the *other* deep link, `sitk://draft` (RLY-3-9): what a third-party page
-//!   gets in place of the desktop widget bridge. It opens a browser tab and nothing else.
 
-pub mod agent_token;
 pub mod confirm;
-pub mod deeplink;
 pub mod disconnect;
 pub mod enrollment;
 pub mod lease;
 pub mod lifecycle;
 pub mod pairing;
 
-pub use deeplink::{
-    drafts, handle_draft_link, parse_draft_link, Draft, DraftError, DraftLink, DraftStore, OpenUrl,
-    SystemBrowser,
-};
 pub use enrollment::{
     load_approved_browsers, load_enrollments, EnrolledDevice, Enrollment, EnrollmentError,
 };

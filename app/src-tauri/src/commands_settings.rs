@@ -98,7 +98,8 @@ pub struct DeploymentView {
 #[serde(rename_all = "camelCase")]
 pub struct AccountView {
     pub user_id: String,
-    /// Name, else email, else the user id — `logins::StoredLogin::label`'s fallback.
+    /// What the row shows. The user id since P1 removed the remembered-login file that held the
+    /// account's name and email.
     pub label: String,
     pub email: String,
     /// The device this account's pairing registered on the server.
@@ -591,26 +592,19 @@ fn view(ctx: &dyn RuntimeContext, record: &DeploymentRecord, status: ConnectionS
     }
 }
 
-/// The accounts connected to one server: its live registrations, labelled from the remembered
-/// logins (IST-75). A registration with no remembered login (a server that sent no credential) is
-/// still listed, under its user id.
+/// The accounts connected to one server: its live registrations (IST-75), under their user ids.
 fn accounts_of(ctx: &dyn RuntimeContext, deployment_id: &str) -> Vec<AccountView> {
     let rows = match ctx.storage() {
         Ok(storage) => crate::auth::enrollment::enrollments_of(storage.conn(), deployment_id)
             .unwrap_or_default(),
         Err(_) => return Vec::new(),
     };
-    let remembered = crate::runtime::logins::remembered(ctx, deployment_id);
     rows.into_iter()
-        .map(|row| {
-            let login = remembered.iter().find(|l| l.user_id == row.account_user_id);
-            let label = login.map(|l| l.label()).unwrap_or_default();
-            AccountView {
-                label: if label.is_empty() { row.account_user_id.clone() } else { label },
-                email: login.map(|l| l.email.clone()).unwrap_or_default(),
-                user_id: row.account_user_id,
-                device_id: row.device_id,
-            }
+        .map(|row| AccountView {
+            label: row.account_user_id.clone(),
+            email: String::new(),
+            user_id: row.account_user_id,
+            device_id: row.device_id,
         })
         .collect()
 }

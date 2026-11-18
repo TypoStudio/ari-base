@@ -79,7 +79,7 @@ use std::sync::{Arc, Mutex};
 use serde_json::json;
 
 use crate::runtime::context::{DeploymentFile, EventScope};
-use crate::runtime::{conversations, logins, sessions, RuntimeContext};
+use crate::runtime::{conversations, sessions, RuntimeContext};
 use crate::state::ConnectionStatus;
 use crate::storage::secrets::SecretScope;
 use crate::transport::{ApprovedBrowsers, PausedDeployments};
@@ -852,20 +852,9 @@ impl Lifecycle {
             .any(|account| account != account_user_id)
     }
 
-    /// Every account a whole-server ending has to reach: the remembered logins and the live
-    /// registrations, without repeats.
+    /// Every account a whole-server ending has to reach: the live registrations.
     async fn accounts_of(&self, deployment_id: &str) -> Vec<String> {
-        let mut accounts: Vec<String> = logins::for_deployment(self.ctx.as_ref(), deployment_id)
-            .await
-            .into_iter()
-            .map(|login| login.user_id)
-            .collect();
-        for account in self.live_accounts(deployment_id) {
-            if !accounts.contains(&account) {
-                accounts.push(account);
-            }
-        }
-        accounts
+        self.live_accounts(deployment_id)
     }
 
     /// The sessions of the server that run as this account: those joined to one of its

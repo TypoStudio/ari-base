@@ -261,30 +261,18 @@ async fn handle(request: Request<Incoming>, port: u16) -> Result<Response<ProxyB
             ))
         }
     };
-    let mut upstream = match forward(&target, &parts, &body).await {
+    let upstream = match forward(&target, &parts, &body).await {
         Ok(res) => res,
         Err(response) => return Ok(response),
     };
     // The account's token was refused while the device itself is still registered: deleted on the
-    // token screen, or swept with an old device. Get a new one with the device key and try once
-    // more, so the agent never learns there was a gap. A job token is the server's to end.
-    if let Some(account) = account.filter(|_| upstream.status() == reqwest::StatusCode::UNAUTHORIZED) {
-        let retried = match recover(ctx.as_ref(), &deployment_id, &account).await {
-            true => mcp::target(ctx.as_ref(), &deployment_id, &account).await.ok().flatten(),
-            false => None,
-        };
-        if let Some(target) = retried {
-            upstream = match forward(&target, &parts, &body).await {
-                Ok(res) => res,
-                Err(response) => return Ok(response),
-            };
-        }
-        if upstream.status() == reqwest::StatusCode::UNAUTHORIZED {
-            return Ok(rpc_error(
-                StatusCode::UNAUTHORIZED,
-                "The issue tracker no longer accepts this relay's credential. Reconnect this computer from the browser.",
-            ));
-        }
+    // token screen, or swept with an old device. The way back is a reconnect, and the agent is told
+    // so. A job token is the server's to end.
+    if account.is_some() && upstream.status() == reqwest::StatusCode::UNAUTHORIZED {
+        return Ok(rpc_error(
+            StatusCode::UNAUTHORIZED,
+            "The issue tracker no longer accepts this relay's credential. Reconnect this computer from the browser.",
+        ));
     }
 
     let mut response = Response::builder().status(upstream.status().as_u16());
@@ -333,46 +321,6 @@ async fn forward(
             "The issue tracker server could not be reached",
         )
     })
-}
-
-/// How long one reissue answers for every request that hits the same `401`. A session opens with
-/// several calls at once, and they must not each ask the server for a token.
-const RECOVER_WINDOW: std::time::Duration = std::time::Duration::from_secs(30);
-
-/// Gets this server a new agent token, once per [`RECOVER_WINDOW`]. `true` when there is one worth
-/// retrying with.
-async fn recover(
-    ctx: &dyn super::context::RuntimeContext,
-    deployment_id: &str,
-    account: &str,
-) -> bool {
-    // Per `(server, account)`: each account's device holds its own agent token (IST-75).
-    static LAST: OnceLock<tokio::sync::Mutex<HashMap<(String, String), (std::time::Instant, bool)>>> =
-        OnceLock::new();
-    // Held across the request on purpose: the callers that arrive meanwhile wait for its answer
-    // instead of sending their own.
-    let mut last = LAST
-        .get_or_init(|| tokio::sync::Mutex::new(HashMap::new()))
-        .lock()
-        .await;
-    let key = (deployment_id.to_string(), account.to_string());
-    if let Some((at, ok)) = last.get(&key) {
-        if at.elapsed() < RECOVER_WINDOW {
-            return *ok;
-        }
-    }
-    let ok = match crate::auth::agent_token::reissue(ctx, deployment_id, account).await {
-        Ok(()) => {
-            eprintln!("[relay] agent token reissued for {deployment_id}");
-            true
-        }
-        Err(e) => {
-            eprintln!("[relay] agent token could not be reissued for {deployment_id}: {e}");
-            false
-        }
-    };
-    last.insert(key, (std::time::Instant::now(), ok));
-    ok
 }
 
 /// One client for every forwarded request. No total timeout: a response may be a long stream.

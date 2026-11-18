@@ -29,14 +29,12 @@ pub mod shellenv;
 pub mod transports;
 
 // ---- RLY-1-5: 프로젝트·Git·작업·첨부·MCP ----
-pub mod logins;
 pub mod mcp;
 pub mod mcp_proxy;
 pub mod picked;
 pub mod quick_folders;
 pub mod projects;
 pub mod sandbox;
-pub mod templates;
 pub mod vault;
 
 // ---- RLY-2-6: 명령·이벤트 코어 ----
@@ -65,10 +63,6 @@ pub mod workspaces;
 // ---- RLY-3-5: 첨부 업로드·미리보기 ----
 /// The `att_` store: uploaded bytes and picked files, referred to by id and never by path.
 pub mod attachments;
-
-// ---- IST-53: 러너가 만든 이슈에 대화 첨부 등록 ----
-/// A conversation's files onto the issue a runner created through MCP.
-pub mod chat_attachments;
 
 // ---- RLY-5-3: 비정상 종료·재시작·절전 ----
 /// What a crash leaves behind, and what waking from sleep invalidates.
