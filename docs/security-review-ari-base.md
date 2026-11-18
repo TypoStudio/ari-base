@@ -7,14 +7,14 @@
 > 이 문서의 "상태" 칸은 조치할 때마다 고친다.
 >
 > **재검증·조치(2026-11-18)**: 독립 검토자가 S-01~S-09·S-19 를 다시 확인했다. 그 결과로 S-04~S-08 을 상에서 중으로, S-19 를 중에서 하로 내렸고(이유는 각 행에),
-> 같은 날 "지금" 항목을 고쳤고, P1 이 S-03·S-27 을 닫았다. 39건 중 **조치됨 12, 일부 조치 4, 열림 23**이다 — 상 3건(조치됨 2·열림 1), 중 18건(조치됨 4·일부 2·열림 12), 하 18건(조치됨 6·일부 2·열림 10).
+> 같은 날 "지금" 항목을 고쳤고, P1 이 S-03·S-27 을, P2 가 S-10·S-30 을 닫고 S-01 을 일부 조치했다. 39건 중 **조치됨 14, 일부 조치 5, 열림 20**이다 — 상 3건(조치됨 2·일부 1), 중 18건(조치됨 5·일부 2·열림 11), 하 18건(조치됨 7·일부 2·열림 9).
 > "열림"에는 규칙만 기록했거나 해당 단계를 기다리는 항목이 들어 있다.
 
 ## 1. 결론
 
 - **개발자 컴퓨터에서 앱을 띄워도 되나 — 된다.** 브랜드 전환으로 식별자·키체인·데이터 폴더·업데이트 주소가 이슈트래커와 분리됐고, 업데이터 공개키도 아리베이스 전용이 됐다. 조건은 둘이다: 앱 자체 화면과 자기 단독버전만 연결하고(다른 원격 서버를 서버 목록에 넣지 않는다), 작업 폴더로는 믿는 저장소만 등록한다.
 - **지금 가장 심각한 것은 상으로 남은 두 건이다.** 둘 다 연결된 페이지(공격자 (a))가 출발점이다.
-  - **권한 상자(S-01)** — 연결된 페이지가 자기 도구 요청을 스스로 승인하고 승인 자체를 끌 수 있다. 설계서 §5.1 은 권한 상자를 위험 완화책으로 적었지만, 연결된 페이지가 악성이거나 XSS 를 당하면 권한 상자는 경계가 아니다. T3(원격 서버)를 붙이기 전에 반드시 고친다.
+  - **권한 상자(S-01)** — 연결된 페이지가 자기 도구 요청을 스스로 승인하고 승인 자체를 끌 수 있었다. P2 가 CLI 러너의 대화에 규칙(§4.1)을 넣었다. 남은 것(MCP 도구의 `write:true`, HTTP 도구 루프, 일회성 러너)은 P4 이고, T3(원격 서버)를 붙이기 전에 끝낸다.
   - **git 옵션 주입(S-03)** — 사용자 소유 파일을 덮어쓰거나 비운다. 덮는 내용을 에이전트가 일부 정할 수 있어 셸 설정 파일을 덮으면 코드 실행에 가깝다. P1 이 git 모듈을 지우면 사라진다.
   - 지금은 번들 화면과 자기 단독버전 화면만 연결할 수 있으므로, 둘 중 하나가 XSS 를 당해야 닿는다. 위 두 조건이 이 때문이다.
 - 세 번째 상이던 **`runners.ask` 의 임의 폴더 삭제(S-02)는 고쳤다.**
@@ -42,7 +42,7 @@
 
 | ID | 내용 | 위치 | 공격자 → 결과 | 출처 | 근거 | 조치 시점 | 상태 |
 |---|---|---|---|---|---|---|---|
-| S-01 | 페이지가 자기 도구 요청을 승인하고, `conversation.start.mode`·`conversation.set-mode` 로 `bypassPermissions` 를 켤 수 있다. claude 자식은 항상 `--allow-dangerously-skip-permissions` 로 뜬다. 이미 있는 `native` 게이트(`decide` 가 `native` 인 요청을 `NativeOnly` 로 거절)는 CLI 가 요청 자체에 `native` 를 실을 때만 걸리고 앱은 이 표시를 붙이지 않아, 보통의 도구 요청(Bash·Write…)은 전부 페이지가 답할 수 있다. codex 는 bypass 에서도 sandbox `workspace-write` 를 유지해 작업 폴더 안의 무확인 실행이고, 제한 없이 열리는 것은 claude 다 | `transport/routes/permissions.rs:34`, `runtime/permissions.rs:369-453`(게이트 `:420-424`), `bridge.rs:529,691-705`, `commands.rs:1459,1835-1855`, `sessions.rs:1232,1499-1535`, `codex.rs:46,60-64` | (a) → 화면에 아무것도 뜨지 않은 채 사용자 권한으로 셸 실행 | 물려받음 | 코드 | **T3 전 필수**(P2~P4). 규칙은 §4.1 — 기존 `native` 게이트를 넓혀 쓴다 | 미조치 |
+| S-01 | 페이지가 자기 도구 요청을 승인하고, `conversation.start.mode`·`conversation.set-mode` 로 `bypassPermissions` 를 켤 수 있다. claude 자식은 항상 `--allow-dangerously-skip-permissions` 로 뜬다. 이미 있는 `native` 게이트(`decide` 가 `native` 인 요청을 `NativeOnly` 로 거절)는 CLI 가 요청 자체에 `native` 를 실을 때만 걸리고 앱은 이 표시를 붙이지 않아, 보통의 도구 요청(Bash·Write…)은 전부 페이지가 답할 수 있다. codex 는 bypass 에서도 sandbox `workspace-write` 를 유지해 작업 폴더 안의 무확인 실행이고, 제한 없이 열리는 것은 claude 다 | `transport/routes/permissions.rs:34`, `runtime/permissions.rs:369-453`(게이트 `:420-424`), `bridge.rs:529,691-705`, `commands.rs:1459,1835-1855`, `sessions.rs:1232,1499-1535`, `codex.rs:46,60-64` | (a) → 화면에 아무것도 뜨지 않은 채 사용자 권한으로 셸 실행 | 물려받음 | 코드 | **T3 전 필수**(P2~P4). 규칙은 §4.1 — 기존 `native` 게이트를 넓혀 쓴다 | **일부 조치**(P2) — CLI 러너 대화에 §4.1 을 넣었다(어디인지는 §4.1). 덮는 테스트: `permissions::tests::{the_page_may_refuse_any_prompt_and_approve_only_a_read_only_one, which_requests_the_page_may_approve, an_elevation_belongs_to_one_conversation_and_ends_with_it, a_refused_elevation_is_not_asked_again_at_once, one_elevation_question_at_a_time_per_origin, only_the_safe_modes_need_nothing}`, `sessions::tests::{the_skip_permissions_flag_goes_only_to_an_elevated_launch, a_deny_is_never_sent_to_the_cli_as_an_allow, always_allow_is_kept_to_this_session}`, `tests/remote_permissions.rs`·`tests/m3_gaps.rs` 의 승격·bypass 테스트, `headless_session::only_an_elevated_launch_carries_the_skip_flag`. 남은 것(P4): MCP 도구를 `write:true` 로 가르기(지금은 `mcp__*` 전부 승격 필요), HTTP 러너 도구 루프·`quick.approve`, 일회성 러너(S-11), 프록시 쪽 강제(S-15) |
 | S-02 | `runners.ask` 가 페이지가 준 `commandId` 를 경로로 써서 그 폴더에서 러너를 돌린 뒤 `remove_dir_all` 한다. `commandId` 형식 검사가 없고 절대 경로면 기준 폴더를 대체한다. 러너 자체도 작업 폴더 루트 검사 없이 그 폴더에서 돈다. 같은 패턴인 `quickchat.rs:2113-2117` 의 `conversation_id` 는 지우지 않고, 그 폴더를 만들어 `stdout.log`·`stderr.log` 를 덮어쓴다(이것만이면 중) | `commands.rs:2259-2262`, `runner_ask.rs:30-37` | (a) → 모델·승인 없이 임의 폴더 삭제 | 물려받음 | 실행(고치기 전 테스트로 재현) | 2026-11-18 | **조치됨** — 임시 폴더는 앱이 지은 UUID, 대화 로그 폴더는 대화 ID 의 SHA-256. `runners_ask_never_runs_in_or_removes_a_folder_the_command_id_names`(`tests/runners_routes.rs`), `quickchat::tests::a_one_shot_turn_never_writes_its_logs_where_the_conversation_id_points`. 첨부 ID 도 `is_safe_component` 로 거른다 — `attachments::tests::an_attachment_id_that_is_not_one_path_component_is_refused` |
 | S-03 | git 옵션 주입 — `workspace.git-diff` 의 `ref`, `git-file-diff` 의 `commit` 이 검사 없이 `--` 앞 인자로 간다(`--output=<경로>`). 덮는 내용은 diff 텍스트라 에이전트가 일부를 정할 수 있다 | `gitdiff.rs:265-270,303-309`, `gitroutes.rs:325-350,538` | (a) → 사용자 소유 임의 파일 덮어쓰기·0 바이트로 비우기. 셸 설정 파일이면 코드 실행에 가깝다 | 물려받음 | 실행(임시 저장소에서 git 으로 재현) | P1 에서 git 모듈을 지우면 사라진다. 남기면 그때 수정 | **조치됨**(P1) — git 모듈 여섯 파일(`gitdiff.rs`·`gitroutes.rs` 포함)을 지웠고 `workspace.git-*` 는 `not_routed_yet` 로 거절한다(`m3_gaps::a_removed_feature_is_refused_as_not_routed_yet`) |
 
@@ -56,11 +56,11 @@
 | S-07 | Astryx `Markdown` 은 원격 이미지를 클릭 없이 불러오고, `file://`·`vscode://`·`tauri://` 링크를 그대로 건다(새 창이 아니라 같은 창 이동). 원시 HTML·`javascript:`·`data:` 는 막힌다. 원인은 차단 목록 방식이다. **중으로 내림**: 모델이 고른 URL 로 내용이 새는 것이지 실행·파괴가 아니고, 지금 `Markdown` 은 P0 확인 화면(`app/src/astryx-check/`)에서만 쓰여 P5 전에는 살아 있지 않다 | `@astryxdesign/core` `Markdown.tsx:1117-1189`(링크)·`1211`(이미지)·`2214`, `src/utils/safeUrl.ts:25-36`, `src/Markdown/url.ts:24-27` | 설계(UI 결정) | 실행(파서 탐침) | P5(`agent-ui`)·P7(서버 CSP). 번들 화면(T1)은 CSP `img-src 'self' data:` 가 막는다. 서버가 내려주는 화면(T2·T3)은 CSP 가 없어 그대로 뚫린다 | 규칙 기록(§4.3) |
 | S-08 | 앱의 HTTPS 클라이언트가 신뢰 해제된 중간 인증서를 믿었다 — `webpki-roots 1.0.9`(RUSTSEC-2026-0381), `rustls-webpki 0.103.15`(RUSTSEC-2026-0382), 처음 목록에서 빠진 `webpki-root-certs 1.0.9`(RUSTSEC-2026-0383)와 `rustls 0.23.44` 의 권고 5건. **중으로 내림**: 경로상의 공격자가 앱 통신(토큰 포함)을 보고 바꿀 수 있지만 코드 실행은 아니다(업데이트 본문은 서명 검사가 따로 있다) | `Cargo.lock`, `src/http.rs` | 물려받음 | 실행(cargo-audit) | 2026-11-18 | **조치됨** — rustls 0.23.46, rustls-webpki 0.103.17, webpki-roots·webpki-root-certs 1.0.12. 덮는 것은 전체 `cargo test` |
 | S-09 | T2 를 origin 으로만 믿으면 그 origin 의 모든 문서가 신뢰된다. 지금 `local-s3.js` 는 서명 없는 GET 에 `response-content-type` 을 받아 주고, 공개 읽기 검사가 경로 정규화 **전**에 돌아 `..%2F` 로 임의 객체를 `text/html` 로 내려준다 | `server/local-s3.js:143-144,205` | 물려받음 | 실행(모듈 하네스, 재검증에서도 재현) | P7 이 `local-s3.js` 를 지운다. **이슈트래커 단독버전 0.1.2 에는 지금 살아 있다 — 그쪽 저장소에서 따로 고칠 것** | P7 대기 |
-| S-10 | 설계의 "T1 은 Tauri ACL 이 보장"만으로는 부족하다. 번들 화면과 원격 페이지가 같은 창을 쓰고, Tauri 는 호출한 프레임의 URL 로 Local 을 판정한다. P2 가 에이전트 명령을 로컬 capability 에 넣기만 하면 문서 커밋 게이트·epoch 바인딩을 건너뛴다 | `shell/window_login.rs:237,254`, `agent_window.rs:136,894` | 설계 | 코드 | P2. 규칙은 §4.2 | 규칙 기록 |
+| S-10 | 설계의 "T1 은 Tauri ACL 이 보장"만으로는 부족하다. 번들 화면과 원격 페이지가 같은 창을 쓰고, Tauri 는 호출한 프레임의 URL 로 Local 을 판정한다. P2 가 에이전트 명령을 로컬 capability 에 넣기만 하면 문서 커밋 게이트·epoch 바인딩을 건너뛴다 | `shell/window_login.rs:237,254`, `agent_window.rs:136,894` | 설계 | 코드 | P2. 규칙은 §4.2 | **조치됨**(P2) — 에이전트 명령 셋만 로컬 capability(`agent-local`)에 넣되 문서 커밋 게이트를 거친다: 로컬 호출자이면서 창의 커밋된 문서가 번들 화면일 때만 통과하고 epoch 에 묶인다. 덮는 테스트: `acl_tests::a_bundled_page_reaches_the_agent_commands_only_as_the_committed_local_document`, `agent_window::tests::the_decision_is_bundled_standalone_or_a_refusal`, `window_login::tests::a_bundled_page_has_a_document_of_its_own_and_loses_it_on_the_next_commit`, `tests/trust_attach.rs` 8건 |
 | S-11 | 일회성 CLI 러너와 `runners.ask` 에 승인 경로가 없다. claude 만 `--tools Read` 로 제한되고 나머지는 등록된 그대로 돈다(aider 는 `--yes`) | `quickchat.rs:2098-2152`, `runner_ask.rs:66-75`, `runners.rs:368` | 물려받음·설계(P4) | 코드(CLI 동작은 추정) | P4. 규칙은 §4.4 | 규칙 기록 |
 | S-12 | 모델·effort·mode 문자열이 검사 없이 argv 로 갔다(`model: "--yolo"`). `-` 로 시작하는 프롬프트도 플래그로 읽힐 수 있었다 | `sessions.rs:1201-1206`, `transports/cli.rs` | 물려받음 | 코드(CLI 파서 동작은 추정) | 2026-11-18 | **조치됨** — 명령 입구에서 `-` 로 시작하거나 제어 문자가 있는 값을 거부하고, gemini 모델과 aider 프롬프트는 한 낱말(`--model=`·`--message=`), codex 프롬프트 앞에 `--`, 파서를 모르는 러너는 `-` 로 시작하는 프롬프트를 거부한다. `a_dash_led_model_or_mode_is_refused_before_anything_runs_or_is_stored`(`tests/runners_routes.rs`), `cli::model_flag_tests::*` 2건, `sessions::tests::a_gemini_session_gets_its_model_as_one_word`. 이미 저장된 값은 실행 때 다시 검사하지 않는다 |
 | S-13 | 도구 루프가 모델 출력을 그대로 믿는다 — 응답 어디에서든 첫 `{"tool":…}` 를 집고, 도구 이름을 목록과 대조하지 않고, 사용자 글·도구 결과로 `[tool_result]` 줄을 위조할 수 있다 | `quickchat.rs:1052,1157,1620-1692` | 물려받음·설계(§4.4 가 이 루프를 살린다) | 코드 | P4 — 파서를 그대로 옮기지 않는다. 규칙은 §4.4 | 규칙 기록 |
-| S-14 | 폴더 선택 창을 페이지가 띄우고 제목도 페이지가 정한다. `too_broad` 는 정확히 같은 경로만 막아 `/System/Volumes/Data/Users/<나>`(홈과 같은 폴더)·`~/.ssh`·`~/.aws` 를 놓친다 | `projects.rs:270`, `picked.rs:96-124` | 물려받음 | 코드 | P2(작업 폴더 재설계와 함께) | 미조치 |
+| S-14 | 폴더 선택 창을 페이지가 띄우고 제목도 페이지가 정한다. `too_broad` 는 정확히 같은 경로만 막아 `/System/Volumes/Data/Users/<나>`(홈과 같은 폴더)·`~/.ssh`·`~/.aws` 를 놓친다 | `projects.rs:270`, `picked.rs:96-124` | 물려받음 | 코드 | P3(작업 폴더 재설계와 함께 — 페이지가 정하는 제목 부분이 P3 에서 키로 바뀐다). T3 전 필수 | 미조치 |
 | S-15 | MCP 프록시의 capability URL 은 소지자 토큰이다. Bash 가 허용된 에이전트는 설정 파일에서 URL 을 읽어 CLI 의 도구별 승인을 건너뛰고 직접 부를 수 있다 | `mcp_proxy.rs:196-226` | 물려받음·설계(P4) | 추정 | P4 — `write:true` 승인을 CLI 가 아니라 `ToolHost`·프록시에서 강제 | 규칙 기록 |
 | S-16 | 계정별 설정 폴더(§6.5)에는 실행되는 내용이 있다(훅·`apiKeyHelper`·MCP 서버 명령). `CLAUDE_CONFIG_DIR`·`CODEX_HOME`·`HOME` 이 거부 환경변수 목록에 없어 페이지가 `runners.update` 로 바꿀 수 있다(네이티브 확인 창은 뜬다) | `runners.rs:762-791` | 설계(P4) | 코드 | P4. 규칙은 §4.4 | 규칙 기록 |
 | S-17 | 단독버전 관리자 토큰이 30일 유효하고 서명 비밀이 바뀌지 않는다. 서버가 멈춘 뒤 다른 프로세스가 그 포트를 잡으면 열린 창이 토큰을 계속 보낸다 | `standalone/server.rs:26`, `standalone/mod.rs:393-410`, `server/start.js:207-213,375` | 물려받음 | 코드(창이 계속 보낸다는 부분은 추정) | P7 — 시작할 때마다 새 비밀, 수명은 분 단위 | 미조치 |
@@ -74,14 +74,14 @@
 | ID | 내용 | 위치 | 조치 시점 | 상태 |
 |---|---|---|---|---|
 | S-19 | TS 클라이언트가 AES-GCM nonce 를 재사용할 수 있었다. 송신 카운터가 세션 키가 아니라 클라이언트에 붙어 있어, `sealCommand` 가 기다리는 사이 재협상(401 재시도·`reopen()`)이 끼면 옛 키로 seq 0 을 다시 쓴다. **하로 내림**: 루프백 클라이언트에만 있고, 명령 봉인은 `sendTurn` 으로 직렬화돼 재협상이 끼는 좁은 경우뿐이며, 프레임은 ECDSA 서명도 받아 위조가 앱을 통과하지 못한다 | `packages/agent-client/src/relay/client.ts:498,521-525,933-944` | 2026-11-18 | **조치됨** — 카운터를 세션 객체로 옮겼다. `client.test.ts` › `never repeats a seq under one key when a re-negotiation lands mid-seal`. 남은 정합성 버그: `postCommand` 가 봉인 뒤 세션 헤더를 다시 읽어, 재협상이 끼면 명령이 실패하고 화면에는 `BLOCKED_ORIGIN` 으로 보인다(nonce 재사용은 아니다). 지금이나 P3 에서 |
-| S-23 | 단독버전 자식이 죽어도 창 승인이 남았다(`end_origin` 을 부르지 않았다). 죽은 뒤 약 2초간 `is_origin` 도 참이었다 | `standalone/server.rs:423`, `standalone/mod.rs:242` | 2026-11-18 | **조치됨** — `server::tests::a_server_that_died_is_not_the_origin_while_its_pipe_drains`, `standalone::tests::the_origin_a_run_leaves_is_the_one_whose_windows_end`. `end_origin` 을 부르는 감시 배선 자체는 테스트가 없다 |
+| S-23 | 단독버전 자식이 죽어도 창 승인이 남았다(`end_origin` 을 부르지 않았다). 죽은 뒤 약 2초간 `is_origin` 도 참이었다 | `standalone/server.rs:423`, `standalone/mod.rs:242` | 2026-11-18 | **조치됨** — `server::tests::a_server_that_died_is_not_the_origin_while_its_pipe_drains`, `standalone::tests::the_origin_a_run_leaves_is_the_one_whose_windows_end`. 감시 배선 자체는 테스트가 없지만, P2 부터 중계 프레임마다 실행 중인 자식의 origin 인지 다시 본다(`agent_window::frame_allowed`, `trust_attach::when_the_standalone_child_is_gone_its_window_cannot_attach_or_relay`) |
 | S-24 | `ready.origin` 을 자식 stdout 에서 받은 그대로 믿었다. 나중에 온 `ready` 줄이 origin 을 바꾸고, `http://127.0.0.1:<port>` 인지 검사하지 않았다 | `standalone/server.rs:360-396` | 2026-11-18 | **조치됨** — `server::tests::a_ready_line_whose_origin_is_not_the_loopback_at_its_port_is_a_boot_failure`, `server::tests::a_second_ready_line_does_not_replace_the_origin` |
 | S-25 | `yarn astryx-check` 는 개발 모드라 CSP 가 적용되지 않는다. Astryx 가 `script-src 'self'` 아래에서 도는지는 빌드된 화면으로 따로 봐야 한다 | `tauri-2.12.5/src/protocol/tauri.rs:183` | P0 수동 확인(설명서 §3) | 미조치 |
 | S-26 | Astryx 확인 페이지가 릴리스 빌드 입력에 들어 있었다(IPC 권한은 없다) | `app/vite.config.ts:18-21` | 2026-11-18 | **조치됨** — `ASTRYX_CHECK=1` 일 때만 입력에 넣는다. 덮는 자동 테스트는 없고 `yarn vite:build` 출력(세 페이지)으로 확인했다. `ASTRYX_CHECK=1` 을 둔 채 `tauri build` 하면 들어간다(`build-ui-bundle.sh` 는 이 변수를 비운다) |
 | S-27 | macOS 에서 연결된 서버 페이지가 모든 딥 링크를 듣는다. `deepLinkScheme` 이 null 인 지금은 영향이 없다. **이슈트래커에는 살아 있다**(`sitk://oauth?code=` 를 연결된 페이지가 받는다) | `lib.rs:544`, `servers.rs:1158` | P1(위젯 삭제 뒤 `core:event:allow-listen` 제거) | **조치됨**(P1) — 위젯을 지운 뒤 앱이 원격 페이지로 보내는 Tauri 이벤트가 없어 서버 capability 에서 `core:event:allow-listen`·`unlisten` 을 뺐다(`acl_tests::a_connected_servers_page_reaches_the_window_commands_and_nothing_else` 가 거부를 확인) |
-| S-28 | 작업 폴더 루트가 origin 사이에 공유된다(`ensure_allowed_cwd` 가 전체 합집합) | `sandbox.rs:122,141`, `context.rs:237` | P2 — `(origin, workspace_key)` 재설계가 origin 별로 나눠야 한다 | P2 대기 |
-| S-29 | cwd 를 쓰는 시점에 다시 검사하지 않는다(심볼릭 링크 바꿔치기) | `sessions.rs:988` | P2 | 미조치 |
-| S-30 | `confirm_answer` 에 질문 ID 가 없어 늦은 클릭이 다음 질문을 승인할 수 있다. `settings`·`logs` 창도 이 명령을 가진다 | `confirm_window.rs:124-130,207-211` | P2 | 미조치 |
+| S-28 | 작업 폴더 루트가 origin 사이에 공유된다(`ensure_allowed_cwd` 가 전체 합집합) | `sandbox.rs:122,141`, `context.rs:237` | P3 — `(origin, workspace_key)` 재설계가 origin 별로 나눠야 한다(스키마 재시작과 함께). T3 전 필수 | P3 대기 |
+| S-29 | cwd 를 쓰는 시점에 다시 검사하지 않는다(심볼릭 링크 바꿔치기) | `sessions.rs:988` | P3 — 실행 시점 재검사가 P3 이 다시 키를 거는 sandbox 함수를 불러야 한다 | 미조치 |
+| S-30 | `confirm_answer` 에 질문 ID 가 없어 늦은 클릭이 다음 질문을 승인할 수 있다. `settings`·`logs` 창도 이 명령을 가진다 | `confirm_window.rs:124-130,207-211` | P2 | **조치됨**(P2) — 질문마다 ID, `confirm_answer(id, approved)` 는 그 질문에만 답하고 두 확인 명령은 `confirm` 창 말고는 거절한다. `confirm_window::tests::{a_late_answer_to_an_earlier_question_does_not_decide_the_next_one, only_the_confirm_window_may_read_or_answer_the_question}` |
 | S-31 | 첨부 — 한도가 대화 ID 별인데 ID 를 페이지가 정한다. 대소문자만 다른 ID 가 APFS 에서 충돌한다 | `attachments.rs` | P3(ID 형식 검사와 함께) | 미조치 |
 | S-32 | 브라우저 쪽이 수신 `seq` 를 검사하지 않는다(앱은 한다). T3 가 생기면 중 | `client.ts:594-647` | T3 전 | 미조치 |
 | S-33 | 단독버전 패키지 되돌리기 — 설치된 것과만 비교해서, 지운 뒤나 첫 설치 때 옛 서명본이 깔린다 | `standalone/release.rs:330-337` | P7 | 미조치 |
@@ -102,6 +102,7 @@
 - 이미 있는 `native` 게이트(`runtime/permissions.rs` `decide`)를 넓혀 쓴다. 두 번째 게이트를 따로 만들지 않는다.
 - `--allow-dangerously-skip-permissions` 는 그 승격이 있었던 세션에만 붙인다.
 - 설계서 §5.1 의 "공통 완화: 권한 상자"는 이 규칙이 들어간 뒤에야 성립한다.
+- **P2 구현**(CLI 러너 대화): 요청을 올릴 때 `permissions::gate_for` 가 세 갈래(`Page`·`NativeOnly`·`Elevated`, 기존 `permissions.native` 열)로 가른다. 페이지 혼자 승인하는 것은 질문(`AskUserQuestion`)과 `TodoWrite` 뿐이다 — claude 는 작업 폴더 밖을 읽을 때만 묻기 때문에 읽기 도구도 승격이 필요하다. 강제는 `PermissionTable::decide` 한 곳(거절은 `NativeOnly` 말고 어디서나 통과). 승격은 대화마다 한 번 네이티브 확인 창에서(`CommandCore::ask_elevation`), 메모리에만, origin 마다 질문 하나·거절 뒤 60초 쉼. 번들 화면(T1)은 기본이 승인 단계이고 bypass 계열 모드는 어느 단계든 묻는다(`permissions::{baseline, mode_needs}` — 모르는 모드는 bypass). 시작·모드 변경·재실행·이어 하기·빠른대화가 모두 호출자 단계로 모드를 자른다. `--allow-dangerously-skip-permissions` 는 `sessions::launch_args` 가 bypass 승격일 때만 붙인다. 페이지의 거절은 `option_id` 와 상관없이 거절로 간다(`sessions::permission_reply`). "항상 허용"은 CLI 세션 범위로만 돌려준다. 남은 것은 S-01 의 상태 칸.
 
 ### 4.2 신뢰 판정 (S-10, S-09) — P2
 - T1 판정은 `on_bundled_page(label)` 로만 한다. `is_picker_url` 이나 `committed_origin().is_none()` 은 `about:blank`·`blob:` 문서에도 참이라 쓰지 않는다.
@@ -109,6 +110,7 @@
 - 번들 에이전트 화면은 URL 쿼리·해시, `postMessage`, `window.name` 을 입력으로 쓰지 않는다.
 - T2 origin 은 앱의 정적 번들과 API 만 내려준다. 사용자 콘텐츠는 다른 origin 으로 보내거나 `Content-Disposition: attachment` + `CSP: sandbox` 로 내려준다.
 - 프로토콜 ID(`commandId`·`conversationId`·`clientRequestId`·첨부 ID)는 디코드 시점에 `config::is_safe_component` 로 검사한다(P3).
+- **P2 구현**: 판정은 `shell/agent_window.rs` `decide` 하나다. T1 은 가상 origin `app://bundled`(`deployments::BUNDLED_ORIGIN`)로, `window_login::on_bundled_page` 가 참이고 창이 서버 창이나 설정 창일 때만. T2 는 서버 창의 커밋된 origin 이 실행 중인 단독버전 자식의 origin 과 정확히 같을 때만(`standalone::is_live_origin` — 멈추는 중·끝난 자식은 아니다). 나머지는 `not_trusted` 로 거절하고, 원격 서버 창도 T3 전까지는 그렇다. 창 게이트(`window_login::passes_gate`)는 에이전트 명령 셋에만 "로컬 호출자 + 번들 화면" 갈래를 더했고, 문서 도장은 `agent_document` 다. 승인은 `install_if_current` 가 epoch 에 묶고, 중계 프레임마다 `frame_allowed` 가 문서·신뢰·epoch 를 다시 본다. 세 번째 줄(번들 에이전트 화면의 입력)은 화면이 생기는 P6 의 규칙이다 — 원격 페이지가 서버 창을 번들 화면으로 이동시킬 수 있으므로 그 화면이 URL·`postMessage`·`window.name` 을 입력으로 쓰면 안 된다. 네 번째 줄은 P7.
 
 ### 4.3 대화 화면 (S-07) — P5·P7
 - `AgentChatWindow` 는 원격 이미지를 "눌러서 불러오기" 자리표시로 그린다. 같은 origin·`blob:`·첨부 URL 만 바로 그린다.
@@ -164,7 +166,9 @@ P1(삭제)·P2(신뢰 모델 교체)가 건드리는 영역에 있는 것들이�
 | 문서 커밋 게이트 | `window_login.rs:237,301-339` | `acl_tests` 의 `only_the_committed_documents_origin_passes_the_token_gate` 외 3 |
 | 커밋마다 새 epoch, 창이 닫히면 문서 종료 | `window_login.rs:113,163` | `every_commit_and_the_window_closing_end_the_document`, `tests/app_window.rs` |
 | 번들 화면의 양성 판정 | `window_login.rs:254`, `servers.rs:151` | `only_a_committed_bundled_page_opens_the_standalone_commands` |
-| 승인 설치·사용(epoch 로 대체) | `agent_window.rs:155,891`, `transport/session.rs:314` | `the_relay_speaks_for_the_committed_origin_only` |
+| 승인 설치·사용(epoch 로 대체) | `agent_window.rs:111,267`(`install_if_current`·`frame_allowed`), `transport/session.rs` `approve_window` | `the_relay_speaks_for_the_committed_origin_only`, `tests/trust_attach.rs` |
+| 신뢰 판정 T1·T2(그 밖은 거절) | `agent_window.rs:163`(`decide`), `window_login.rs:320`(`passes_gate`) | `the_decision_is_bundled_standalone_or_a_refusal`, `a_bundled_page_reaches_the_agent_commands_only_as_the_committed_local_document`, `tests/trust_attach.rs` |
+| 권한 상자(S-01) — 게이트 세 갈래·승격·모드 게이트·skip 플래그·거절 존중 | `permissions.rs:161-313,681`, `commands.rs:940`, `sessions.rs:1150,2500` | S-01 의 상태 칸에 적은 테스트 |
 | 창 중계 한도(`/v1/` 와 GET·POST 만, Origin 은 커밋된 origin) | `transport/local.rs:740-758` | `the_relay_refuses_what_is_not_a_v1_request` |
 | `seq` 예약·재전송 거부 | `transport/session.rs:912-954` | `security_local.rs:929,959,1435,1463,1601` |
 | 원격 페이지 capability(고정 목록, `local:false`) | `servers.rs:1154`, `build.rs` `verify_command_list` | `a_connected_servers_page_reaches_the_window_commands_and_nothing_else` 외 |
@@ -172,7 +176,7 @@ P1(삭제)·P2(신뢰 모델 교체)가 건드리는 영역에 있는 것들이�
 | 단독버전 origin 정확 일치 | `standalone/server.rs:216,423` | `ready_stop_and_token` |
 | 자식 프로세스는 비운 환경으로, 비밀은 env 로(argv 금지) | `standalone/server.rs:35-37,259-271` | `the_child_gets_a_cleared_environment_…` |
 | MCP 프록시 — 실행마다 무작위 capability, Origin 거부, 자격 증명은 대화의 origin 으로만 | `mcp_proxy.rs:93-126,189-200`, `sessions.rs:1006-1032` | `tests/mcp_proxy.rs:195,269,291` |
-| 권한 조회 범위(배포·대화·ID), 해시·턴 재검사, 첫 답만 인정 | `permissions.rs:382-445` | `permissions.rs:842-935`, `tests/remote_permissions.rs` |
+| 권한 조회 범위(배포·대화·ID), 해시·턴 재검사, 첫 답만 인정 | `permissions.rs:623-700` | `permissions.rs` 의 단위 테스트, `tests/remote_permissions.rs` |
 | 작업 폴더 루트는 네이티브 선택 창에서만, 정규화 뒤 포함 검사 | `picked.rs:96-168`, `sandbox.rs:72-196` | `picked::tests::*`, `tests/workspaces.rs` |
 | 러너 검증(프리셋 argv, 바이너리 위치, 외부 실행·env 는 네이티브 확인) | `runners.rs:762-841,871-916,1016-1047` | `tests/runners_routes.rs:318-421` |
 | 비밀의 평문 대체 저장 없음 | `secrets.rs:79-106`, `storage/mod.rs:139-161` | `without_a_protected_store_the_app_gets_no_storage_at_all` |
@@ -181,9 +185,9 @@ P1(삭제)·P2(신뢰 모델 교체)가 건드리는 영역에 있는 것들이�
 | 단독버전 패키지 — 쓰기 전에 서명 검사, 이름·플랫폼·계약·버전 범위 | `package.rs:308-331,398-409` | `a_signature_from_another_key_is_no_install_…` 외 |
 | `tauri.conf.json` 이 `brand.json` 과 다르거나, 포크가 템플릿 값을 그대로 두면 빌드 실패 | `build.rs` `brand()`·`fork_guard()` | 빌드 자체 |
 
-주의: `tests/security_local.rs` 는 세션을 페어링 시절 승인으로 만들고 `auth::lease::LeaseGate` 를 import 한다(42행). 페어링·임대를 지우면 깨진다 — 파일을 지우지 말고 `tests/app_window.rs` 의 창 승인 도우미로 옮긴다.
+P2 에서 `tests/security_local.rs` 를 비롯한 통합 테스트는 세션을 창 승인(`tests/common` 의 `approve_windows`)으로 만들도록 옮겼고 단언은 그대로다. 임대 이음매는 `auth::LeaseGate` 로 남아 `security_local::a_refused_lease_stops_a_new_turn_and_leaves_the_running_one_alone` 이 덮는다.
 
-테스트가 없는 것: `bypassPermissions` 요청 거부, `-` 로 시작하는 git 리비전, `confirm_answer` 의 질문 묶음, 도구 이름 허용 목록, TS 쪽 버전·방향 검사(`client.ts:599,610`), 공개키가 없을 때의 동작.
+테스트가 없는 것: TS 쪽 버전·방향 검사(`client.ts:599,610`), 공개키가 없을 때의 동작. (`bypassPermissions` 거부·`confirm_answer` 의 질문 묶음·도구 이름 허용 목록은 P2 가 테스트를 더했고, git 리비전은 P1 이 모듈째 지웠다.)
 
 ## 7. 보지 않은 것
 
