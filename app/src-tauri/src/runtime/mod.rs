@@ -80,6 +80,8 @@ pub mod cancel;
 pub mod instructions;
 /// The usage ledger (plan P4 §5.6).
 pub mod usage;
+/// The tool loop of the HTTP runners and its sealed history (plan P4 §2.3–2.8).
+pub mod toolloop;
 
 // The in-memory `RuntimeContext`. `test-support` is a dev-only feature the self dev-dependency in
 // `Cargo.toml` turns on, so integration tests get the same fixture the unit tests use instead of

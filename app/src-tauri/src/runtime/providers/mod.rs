@@ -30,12 +30,13 @@
 //! - a stream line over 1 MiB or a reply over 8 MiB fails the turn; a vendor error mid-stream
 //!   fails it with the vendor's message cut to 400 characters; an unknown event is skipped.
 
-// Removed when P4 wires this module in (lane L).
-#![allow(dead_code)]
-
 pub(crate) mod anthropic;
+pub(crate) mod capability;
+#[cfg(any(test, feature = "test-support"))]
+pub mod fake_server;
 mod framing;
 mod harmony;
+pub(crate) mod http;
 pub(crate) mod ollama;
 pub(crate) mod openai_chat;
 
@@ -211,10 +212,35 @@ pub(crate) enum ModelError {
     Framing(String),
     /// The stream ended before the vendor's end marker.
     Incomplete,
+    /// The server answered with a status other than 2xx (a redirect included — none is followed):
+    /// the status and the vendor's own sentence, cut to 400 characters.
+    Status { status: u16, message: String },
+    /// The request could not be made or the connection broke. What kind, never the URL.
+    Transport(String),
+    /// The model sent nothing for [`limits::MODEL_SILENCE`].
+    Silent,
+    /// The turn's [`Cancel`] was set.
+    Cancelled,
+}
+
+impl ModelError {
+    /// What the person reads when a turn fails on this.
+    pub(crate) fn message(&self) -> String {
+        match self {
+            ModelError::Vendor(m) => format!("모델이 오류를 보냈습니다: {m}"),
+            ModelError::Framing(m) => format!("모델의 응답을 읽을 수 없습니다: {m}"),
+            ModelError::Incomplete => "모델의 응답이 중간에 끊겼습니다.".into(),
+            ModelError::Status { status, message } if message.is_empty() => format!("모델 서버가 요청을 거절했습니다 (HTTP {status})."),
+            ModelError::Status { status, message } => format!("모델 서버가 요청을 거절했습니다 (HTTP {status}): {message}"),
+            ModelError::Transport(kind) => format!("모델 서버에 연결하지 못했습니다 ({kind})."),
+            ModelError::Silent => "모델이 제한 시간 안에 응답하지 않았습니다.".into(),
+            ModelError::Cancelled => "취소됨".into(),
+        }
+    }
 }
 
 /// A dialect's incremental reader: bytes in as they arrive, [`Delta`]s out, the reply at the end.
-pub(crate) trait StreamDecoder {
+pub(crate) trait StreamDecoder: Send {
     fn push(&mut self, bytes: &[u8]) -> Result<Vec<Delta>, ModelError>;
     /// The stream ended. What was still held back is pushed to `out`; `Err(Incomplete)` when the
     /// vendor's end marker never came.
@@ -284,15 +310,18 @@ pub(crate) trait ChatDialect: Send + Sync {
 /// `req.tools` is whatever the caller put there; an ask puts nothing, and there is no other path
 /// by which a tool could be attached.
 ///
-/// **A seam (P4 lane S).** Lane L implements it (the runner's dialect, its key, its endpoint);
-/// lane K calls it. Until L lands it answers that the build cannot.
+/// The runner's dialect, its key, its endpoint; streamed like a turn, with nowhere for the text to
+/// go but the reply. Lane K calls it.
 pub(crate) async fn complete(
     runner: &super::runners::HttpRunner,
     req: &ModelRequest,
     cancel: &Cancel,
 ) -> Result<ModelReply, ModelError> {
-    let _ = (runner, req, cancel);
-    Err(ModelError::Vendor("이 빌드는 아직 HTTP 러너에 직접 묻지 않습니다.".into()))
+    struct Nowhere;
+    impl DeltaSink for Nowhere {
+        fn text(&mut self, _delta: &str) {}
+    }
+    http::HttpDialect::of_runner(runner).turn(req, &mut Nowhere, cancel).await
 }
 
 /// Plan §2.4: a server's call id is echoed back to it only if it is `^[A-Za-z0-9_.:-]{1,128}$`.

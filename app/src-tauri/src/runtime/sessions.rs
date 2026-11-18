@@ -286,6 +286,60 @@ pub fn run_path_of(runner: &Runner) -> RunPath {
     })
 }
 
+/// Whether a conversation on `runner` runs a CLI that cannot ask before acting (plan §3.3, S-11):
+/// a one-shot CLI whose `runners::oneshot_policy` is the unrestricted form. Such a conversation
+/// starts, and each of its prompts spawns, only while this computer's bypass grant holds.
+pub fn unrestricted_oneshot(runner: &Runner) -> bool {
+    matches!(run_path_of(runner), RunPath::OneShot(OneShotKind::Cli))
+        && matches!(runner, Runner::Cli(cli) if super::runners::oneshot_policy(&cli.r#type) == super::runners::OneshotPolicy::Unrestricted)
+}
+
+/// What [`start_conversation`] started.
+#[derive(Debug)]
+pub enum Started {
+    /// A resident CLI session, launched.
+    Resident(AgentSession),
+    /// Nothing: a one-shot conversation has no child; each prompt is one turn (`oneshot`).
+    OneShot(OneShotKind),
+}
+
+/// Starts a conversation on its runner's run path (plan §3.1) — the one entry `conversation.start`
+/// calls. `Resident` launches the session as [`start`] does; `OneShot` launches nothing.
+///
+/// `instructions` is the conversation's text (`instructions::Parts::text`). A one-shot CLI that can
+/// take its prompt only as an argument is refused when there is any (plan §4.4): the text would be
+/// in argv (S-36), and starting without it would drop what the page asked for.
+pub async fn start_conversation(
+    ctx: &SharedRuntime,
+    store: &SessionStore,
+    input: StartInput,
+    instructions: Option<String>,
+) -> Result<Started, String> {
+    let runner = super::runners::find(ctx.as_ref(), &input.runner_id)
+        .await
+        .map_err(|_| format!("runner not found: {}", input.runner_id))?;
+    match run_path_of(&runner) {
+        RunPath::Resident(_) => start_with(ctx, store, input, instructions).await.map(Started::Resident),
+        RunPath::OneShot(OneShotKind::Cli) if instructions.is_some() && prompt_only_in_argv(&runner) => {
+            Err(super::commands::coded_rejection(
+                super::protocol::reject::INSTRUCTIONS_UNSUPPORTED,
+                "이 러너는 질문을 실행 인자로만 받아 대화 지시를 안전하게 전할 수 없습니다.",
+            ))
+        }
+        RunPath::OneShot(kind) => Ok(Started::OneShot(kind)),
+    }
+}
+
+/// Whether a one-shot CLI's prompt — and with it a frame of instructions — can only be an argument
+/// (plan §3.4, §4.4): its launch form, first turn or resume, spells `{{prompt}}`.
+pub fn prompt_only_in_argv(runner: &Runner) -> bool {
+    let Runner::Cli(_) = runner else { return false };
+    let Ok(Runner::Cli(cli)) = super::oneshot::launch_form(runner, true) else { return false };
+    let spells = |args: &[String]| args.iter().any(|a| a.contains("{{prompt}}"));
+    spells(&cli.args_template)
+        || cli.native_session.as_ref().is_some_and(|n| spells(&n.init_args) || spells(&n.resume_args))
+}
+
 /// Thinking effort levels each protocol takes (IST-111) — the same lists as the web's
 /// `effortLevelsFor`. Empty for a protocol with no way to set one.
 pub fn effort_levels(protocol: Option<Protocol>) -> &'static [&'static str] {
@@ -480,6 +534,10 @@ struct Entry {
     /// mirrored to a plain file on disk — the capability dies with the process. ACP needs it long
     /// after launch: it negotiates MCP inside `session/new`.
     mcp_url: Option<String>,
+    /// The conversation's instructions (plan P4 §4.4), still to be applied: codex takes them in
+    /// `thread/start` / `thread/resume`, ACP in front of a new session's first prompt. Taken when
+    /// used; in memory only, like `mcp_url`.
+    instructions: Option<String>,
 }
 
 impl Entry {
@@ -495,6 +553,7 @@ impl Entry {
             open_permissions: Vec::new(),
             turn_id: None,
             mcp_url: None,
+            instructions: None,
         }
     }
 }
@@ -510,9 +569,31 @@ pub struct SessionStore {
     /// the one-shot runner (lane L) reach the instance `permission.respond` answers. `None` until
     /// `lib.rs` hands it over — and in a test that never does, which then has no tools.
     tool_gate: Arc<std::sync::Mutex<Option<Arc<super::toolhost::gate::ToolGate>>>>,
+    /// The cancel of each one-shot turn in flight, per `(deployment, conversation)` (plan P4 §2.7),
+    /// so that [`stop_deployment`] — 전체 작업 중단, a logout — ends those turns as it ends children.
+    oneshot_turns: Arc<std::sync::Mutex<HashMap<(String, String), super::cancel::Cancel>>>,
+}
+
+/// A one-shot turn's place in [`SessionStore`]; the turn leaves it when this is dropped.
+pub struct TurnRegistration {
+    turns: Arc<std::sync::Mutex<HashMap<(String, String), super::cancel::Cancel>>>,
+    key: (String, String),
+}
+
+impl Drop for TurnRegistration {
+    fn drop(&mut self) {
+        self.turns.lock().expect("oneshot turns").remove(&self.key);
+    }
 }
 
 impl SessionStore {
+    /// Lists a one-shot turn's cancel until the returned registration is dropped.
+    pub fn register_turn(&self, deployment_id: &str, conversation_id: &str, cancel: &super::cancel::Cancel) -> TurnRegistration {
+        let key = (deployment_id.to_string(), conversation_id.to_string());
+        self.oneshot_turns.lock().expect("oneshot turns").insert(key.clone(), cancel.clone());
+        TurnRegistration { turns: Arc::clone(&self.oneshot_turns), key }
+    }
+
     pub fn new() -> Self {
         Self::default()
     }
@@ -884,6 +965,17 @@ pub async fn start(
     store: &SessionStore,
     input: StartInput,
 ) -> Result<AgentSession, String> {
+    start_with(ctx, store, input, None).await
+}
+
+/// [`start`] with the conversation's instructions (plan §4.4), applied at this launch and at every
+/// relaunch of the session.
+pub async fn start_with(
+    ctx: &SharedRuntime,
+    store: &SessionStore,
+    input: StartInput,
+    instructions: Option<String>,
+) -> Result<AgentSession, String> {
     let (cli, protocol) = resolve_cli(ctx.as_ref(), &input.runner_id).await?;
     let now = now_ms();
     let meta = AgentSession {
@@ -910,7 +1002,7 @@ pub async fn start(
         allow_skip_permissions: input.allow_skip_permissions,
         error: None,
     };
-    launch(ctx, store, &cli, meta).await
+    launch(ctx, store, &cli, meta, instructions).await
 }
 
 /// Restarts a session that has exited, reattaching the CLI's own history through
@@ -975,7 +1067,12 @@ async fn relaunch(
     meta.error = None;
     meta.pid = None;
     meta.last_activity_at = now_ms();
-    launch(ctx, store, &cli, meta).await
+    // The conversation's instructions again (plan §4.4: every launch, resume included).
+    let instructions = super::conversations::conversation_of_session(ctx.as_ref(), &meta.deployment_id, &meta.id)
+        .ok()
+        .flatten()
+        .and_then(|conversation| super::instructions::text_for(ctx.as_ref(), &meta.deployment_id, &conversation).ok().flatten());
+    launch(ctx, store, &cli, meta, instructions).await
 }
 
 /// Spawns the child for `meta` and wires up the reader/writer/watchdog tasks.
@@ -985,6 +1082,7 @@ async fn launch(
     store: &SessionStore,
     cli: &CliRunner,
     mut meta: AgentSession,
+    instructions: Option<String>,
 ) -> Result<AgentSession, String> {
     // S-29: the directory is derived here, at every spawn — start, resume, relaunch, the
     // replacement session — from the workspace the session names, canonicalised and checked
@@ -1063,6 +1161,20 @@ async fn launch(
         }
     };
 
+    // Plan §4.4: claude reads the conversation's instructions from an owner-only file in the
+    // session's own directory, rewritten at every launch — by path, never inline (S-36).
+    let instructions_file = match (meta.protocol, instructions.as_deref()) {
+        (Protocol::StreamJson, text) => match write_instructions_file(&dir, text) {
+            Ok(path) => path,
+            Err(e) => {
+                if let Some(url) = &mcp {
+                    mcp_proxy::release(url);
+                }
+                return Err(e);
+            }
+        },
+        _ => None,
+    };
     let spawned = spawn_child(
         cli,
         meta.protocol,
@@ -1075,6 +1187,7 @@ async fn launch(
         meta.isolated,
         codex_home.as_deref(),
         meta.allow_skip_permissions,
+        instructions_file.as_deref(),
     );
     let mut child = match spawned {
         Err(e) => {
@@ -1109,6 +1222,13 @@ async fn launch(
         let mut g = store.inner.lock().await;
         let mut entry = Entry::new(meta.clone(), last_activity.clone());
         entry.mcp_url = mcp.clone();
+        // codex at every thread start or resume; ACP only for a new session — a loaded one already
+        // holds what its first prompt carried.
+        entry.instructions = match meta.protocol {
+            Protocol::AppServer => instructions.clone(),
+            Protocol::Acp if meta.native_session_id.is_none() => instructions.clone(),
+            _ => None,
+        };
         entry.stdin_tx = Some(stdin_tx.clone());
         entry.kill = Some(kill.clone());
         g.insert(key.clone(), entry);
@@ -1163,6 +1283,7 @@ fn launch_args(
     mcp_config_path: Option<&std::path::Path>,
     isolated: bool,
     allow_skip_permissions: bool,
+    instructions_file: Option<&std::path::Path>,
 ) -> Vec<String> {
     let mut args: Vec<String> = match protocol {
         Protocol::StreamJson => vec![
@@ -1232,9 +1353,34 @@ fn launch_args(
         if isolated {
             args.push("--strict-mcp-config".into());
         }
+        // The conversation's instructions (plan §4.4), by path: the inline flag would put them in
+        // argv (S-36).
+        if let Some(p) = instructions_file {
+            args.push("--append-system-prompt-file".into());
+            args.push(p.to_string_lossy().into_owned());
+        }
     }
 
     args
+}
+
+/// Writes `text` to `instructions.md` in the session's directory, owner-only, replacing what an
+/// earlier launch wrote; with no text, removes the file. Answers the path when there is one.
+fn write_instructions_file(dir: &std::path::Path, text: Option<&str>) -> Result<Option<std::path::PathBuf>, String> {
+    use std::io::Write;
+    let path = dir.join("instructions.md");
+    let _ = std::fs::remove_file(&path);
+    let Some(text) = text else { return Ok(None) };
+    let mut options = std::fs::OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(0o600);
+    }
+    let mut file = options.open(&path).map_err(|e| format!("대화 지시 파일을 만들 수 없습니다: {e}"))?;
+    file.write_all(text.as_bytes()).map_err(|e| format!("대화 지시 파일을 쓸 수 없습니다: {e}"))?;
+    Ok(Some(path))
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1250,6 +1396,7 @@ fn spawn_child(
     isolated: bool,
     codex_home: Option<&std::path::Path>,
     allow_skip_permissions: bool,
+    instructions_file: Option<&std::path::Path>,
 ) -> Result<tokio::process::Child, String> {
     let mut args = launch_args(
         protocol,
@@ -1260,6 +1407,7 @@ fn spawn_child(
         mcp_config_path,
         isolated,
         allow_skip_permissions,
+        instructions_file,
     );
     // The account's launch pins (plan P4 §5.2, `accounts`), after the session's own flags.
     args.extend(super::accounts::launch_flags(cli));
@@ -1767,9 +1915,15 @@ async fn handle_app_server(
                 .and_then(|s| s.native_session_id)
                 .filter(|s| !s.is_empty());
             store.send_line(key, codex::initialized().to_string()).await;
+            // Plan §4.4: the conversation's instructions as `developerInstructions`, on a new
+            // thread and on a resumed one.
+            let instructions = {
+                let mut g = store.inner.lock().await;
+                g.get_mut(key).and_then(|e| e.instructions.take())
+            };
             let msg = match prior {
-                Some(tid) => codex::thread_resume(&tid, &cwd, &model, &mode),
-                None => codex::thread_start(&cwd, &model, &mode),
+                Some(tid) => codex::thread_resume(&tid, &cwd, &model, &mode, instructions.as_deref()),
+                None => codex::thread_start(&cwd, &model, &mode, instructions.as_deref()),
             };
             store.send_line(key, msg.to_string()).await;
         }
@@ -1962,11 +2116,17 @@ async fn send_acp_prompt(
             let sid = e.meta.native_session_id.clone()?;
             let req = e.next_request_id;
             e.next_request_id += 1;
-            Some((sid, req, e.stdin_tx.clone()))
+            // Plan §4.4: ACP has no parameter for them; the app's frame goes in front of a new
+            // session's first prompt, once.
+            let text = match e.instructions.take() {
+                Some(instructions) => super::instructions::frame(&instructions, text),
+                None => text.to_string(),
+            };
+            Some((sid, req, e.stdin_tx.clone(), text))
         })
     };
-    let Some((sid, req, Some(tx))) = prepared else { return };
-    let _ = tx.send(acp::session_prompt(req, &sid, text).to_string());
+    let Some((sid, req, Some(tx), text)) = prepared else { return };
+    let _ = tx.send(acp::session_prompt(req, &sid, &text).to_string());
     if let Some(s) = store.update(key, |s| s.status = SessionStatus::Running).await {
         emit_and_persist(ctx, store, &s).await;
     }
@@ -2595,6 +2755,12 @@ pub async fn stop(store: &SessionStore, deployment_id: &str, id: &str) -> Result
 /// The ids come back because the caller has to tell somebody: `runtime.error` is reported per
 /// conversation, and a conversation is found from its session id (`conversations::conversation_of_session`).
 pub async fn stop_deployment(store: &SessionStore, deployment_id: &str) -> Vec<String> {
+    // The one-shot turns of this server first: they have no child to stop, only a cancel to set.
+    for ((deployment, _), cancel) in store.oneshot_turns.lock().expect("oneshot turns").iter() {
+        if deployment == deployment_id {
+            cancel.cancel();
+        }
+    }
     let mut stopped = Vec::new();
     for session in store.list(deployment_id).await {
         if stop(store, deployment_id, &session.id).await.is_ok() {
@@ -2816,7 +2982,7 @@ mod tests {
         std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
         let cli = CliRunner { r#type: "gemini".into(), binary: script.display().to_string(), ..Default::default() };
 
-        let mut child = spawn_child(&cli, Protocol::Acp, "gemini-3-pro", None, None, None, None, None, false, None, false)
+        let mut child = spawn_child(&cli, Protocol::Acp, "gemini-3-pro", None, None, None, None, None, false, None, false, None)
             .expect("spawn");
         child.wait().await.unwrap();
 
@@ -3421,7 +3587,7 @@ mod tests {
     #[test]
     fn the_skip_permissions_flag_goes_only_to_an_elevated_launch() {
         let skip = |protocol, mode: Option<&str>, elevated| {
-            launch_args(protocol, "m", Some("sess-1"), mode, None, None, false, elevated)
+            launch_args(protocol, "m", Some("sess-1"), mode, None, None, false, elevated, None)
                 .iter()
                 .any(|a| a.contains("skip-permissions"))
         };
@@ -3433,7 +3599,7 @@ mod tests {
             assert!(!skip(protocol, Some("bypassPermissions"), true), "{protocol:?}");
         }
         // The flag never starts the session with every check off: the mode is still the one asked.
-        let args = launch_args(Protocol::StreamJson, "m", None, Some("default"), None, None, false, true);
+        let args = launch_args(Protocol::StreamJson, "m", None, Some("default"), None, None, false, true, None);
         assert!(!args.iter().any(|a| a == "--dangerously-skip-permissions"), "{args:?}");
         let mode = args.iter().position(|a| a == "--permission-mode").map(|i| args[i + 1].as_str());
         assert_eq!(mode, Some("default"));
@@ -3511,14 +3677,14 @@ mod tests {
     #[test]
     fn a_launch_with_no_mode_names_the_safe_mode() {
         for mode in [None, Some("")] {
-            let args = launch_args(Protocol::StreamJson, "m", None, mode, None, None, false, false);
+            let args = launch_args(Protocol::StreamJson, "m", None, mode, None, None, false, false, None);
             let named = args.iter().position(|a| a == "--permission-mode").map(|i| args[i + 1].as_str());
             assert_eq!(named, Some("default"), "{mode:?}: {args:?}");
         }
-        let args = launch_args(Protocol::StreamJson, "m", None, Some("plan"), None, None, false, false);
+        let args = launch_args(Protocol::StreamJson, "m", None, Some("plan"), None, None, false, false, None);
         let named = args.iter().position(|a| a == "--permission-mode").map(|i| args[i + 1].as_str());
         assert_eq!(named, Some("plan"), "a mode the page holds is passed as it is");
-        assert_eq!(codex::thread_start("/w", "m", "")["params"]["approvalPolicy"], "on-request");
+        assert_eq!(codex::thread_start("/w", "m", "", None)["params"]["approvalPolicy"], "on-request");
         assert_eq!(codex::turn_start(5, "t", "x", "", None)["params"]["approvalPolicy"], "on-request");
     }
 

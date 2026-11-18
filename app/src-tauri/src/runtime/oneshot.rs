@@ -1,25 +1,25 @@
-//! One-shot conversations — one model call per prompt (plan P3 §1.7).
+//! One-shot conversations — no resident child; each prompt is one turn (plan P3 §1.7, P4 §2–3).
 //!
 //! A conversation's run path is chosen once, at `conversation.start`, from its runner
-//! ([`run_path`]): a runner that speaks a resident-session protocol (`sessions::session_protocol`)
-//! holds a CLI session for the conversation, and every other runner — an HTTP endpoint, a CLI with
-//! no session protocol — answers each prompt with one call. This module is the second path.
+//! (`sessions::run_path_of`): a runner that speaks a resident-session protocol holds a CLI session
+//! for the conversation, and every other runner answers each prompt here — an HTTP runner through
+//! its dialect and the tool loop (`toolloop`), a CLI with no session protocol as one child process.
 //!
 //! The coordinator spawns the turn and answers the command at once (§4.2: accepted is not
-//! completed); what the page then sees are the turn's events — `turn.started`, the answer as one
-//! `conversation.delta`, `turn.ended`, or a `runtime.error { code: "model_error" }` when the model
-//! could not answer. Closing the tab cancels nothing; only `conversation.interrupt` does.
+//! completed); what the page then sees are the turn's events — `turn.started`, the answer as
+//! `conversation.delta`s as it streams, `conversation.tool-call` / `tool-result` for each tool the
+//! loop ran, `turn.ended` with the turn's usage, or a `runtime.error` when it could not answer.
+//! Closing the tab cancels nothing; `conversation.interrupt`, `stop`, `remove` and 전체 작업 중단 do,
+//! through the turn's one [`Cancel`].
 //!
-//! **No tools.** The quick chat this file grew out of ran a model↔tool loop against a tracker
-//! server's intent endpoint, with a tool call read out of the model's prose. That loop, its
-//! proposals, its navigation and its parser are gone: the parser is not to be ported (security
-//! review S-13), and P4's `ToolHost` is where tools come back, through `conversation.tool-call` and
-//! `conversation.tool-result`.
+//! The tracker loop this file grew out of read a tool call out of the model's prose. That parser is
+//! not ported (security review S-13): the loop that replaced it reads only the vendor's native
+//! tool-call field.
 
 use std::collections::HashMap;
 use std::future::Future;
 use std::pin::Pin;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::AtomicBool;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -27,11 +27,13 @@ use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use base64::Engine;
 use rand_core::{OsRng, RngCore};
 
+use super::cancel::Cancel;
 use super::commands::coded_rejection;
 use super::context::RuntimeContext;
 use super::outbox::EventLog;
 use super::protocol::{
-    reject, ConversationDelta, InnerEvent, RuntimeErrorEvent, TurnEnded, TurnStarted,
+    reject, ConversationDelta, ConversationToolCall, ConversationToolResult, InnerEvent, RuntimeErrorEvent, TurnEnded,
+    TurnStarted, TurnUsage, TOOL_SOURCE_HOST,
 };
 use super::turns;
 
@@ -41,7 +43,7 @@ pub type OneshotFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
 
 /// The stored run path of a conversation that holds a resident CLI session.
 pub const RUN_PATH_RESIDENT: &str = "resident";
-/// The stored run path of a conversation answered one model call per prompt.
+/// The stored run path of a conversation answered one turn per prompt, with no resident child.
 pub const RUN_PATH_ONESHOT: &str = "oneshot";
 
 /// Which path a conversation on this runner takes. Decided once, at `conversation.start`.
@@ -51,17 +53,24 @@ pub const RUN_PATH_ONESHOT: &str = "oneshot";
 /// first prompt fails.
 pub async fn run_path(ctx: &dyn RuntimeContext, runner_id: &str) -> &'static str {
     match super::runners::find(ctx, runner_id).await {
-        Ok(runner) if matches!(super::sessions::run_path_of(&runner), super::sessions::RunPath::OneShot(_)) => {
-            RUN_PATH_ONESHOT
-        }
+        Ok(runner) => run_path_name(&runner),
         _ => RUN_PATH_RESIDENT,
+    }
+}
+
+/// The stored name of `runner`'s run path.
+pub fn run_path_name(runner: &super::runners::Runner) -> &'static str {
+    match super::sessions::run_path_of(runner) {
+        super::sessions::RunPath::OneShot(_) => RUN_PATH_ONESHOT,
+        super::sessions::RunPath::Resident(_) => RUN_PATH_RESIDENT,
     }
 }
 
 /// The ceilings one turn runs under.
 #[derive(Debug, Clone, Copy)]
 pub struct OneshotConfig {
-    /// How long one model call may take before the turn is abandoned.
+    /// How long a turn may go without producing anything — no text, no tool call, no result — while
+    /// no permission prompt of its conversation is open, before it is abandoned.
     pub model_timeout: Duration,
 }
 
@@ -78,6 +87,8 @@ impl Default for OneshotConfig {
 pub struct ModelTurn {
     pub deployment_id: String,
     pub conversation_id: String,
+    /// The turn's own id, as `turn.started` named it.
+    pub turn_id: String,
     pub runner_id: String,
     pub model: String,
     pub mode: String,
@@ -91,24 +102,71 @@ pub struct ModelTurn {
     /// The conversation's thinking effort, from its start record. `None` is the runner's own
     /// default.
     pub effort: Option<String>,
+    /// [`PromptInput::unrestricted_allowed`].
+    pub unrestricted_allowed: bool,
 }
 
-/// One prompt in, one assistant reply out.
+/// One tool call as a turn reports it — the app's own id, the host's tool name, the arguments as
+/// far as an event carries them.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ToolCallShown {
+    pub tool_use_id: String,
+    pub name: String,
+    pub input: serde_json::Value,
+    pub input_truncated: bool,
+}
+
+/// Where a turn's output goes while it runs: the conversation's events. Each call is also the
+/// turn's sign of life (see [`OneshotConfig::model_timeout`]).
+pub trait TurnOutput: Send + Sync {
+    /// Text of the answer, as it arrives.
+    fn delta(&self, text: &str);
+    /// A tool call the loop is about to put to the gate.
+    fn tool_call(&self, call: &ToolCallShown);
+    /// What it answered.
+    fn tool_result(&self, tool_use_id: &str, ok: bool, text: &str, truncated: bool);
+}
+
+/// A turn that ended without failing.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct TurnDone {
+    pub usage: Option<TurnUsage>,
+}
+
+/// A turn that failed: the `runtime.error` code and the sentence a person reads.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TurnFailure {
+    pub code: String,
+    pub message: String,
+}
+
+impl TurnFailure {
+    pub fn new(code: &str, message: impl Into<String>) -> TurnFailure {
+        TurnFailure { code: code.to_string(), message: message.into() }
+    }
+}
+
+impl From<String> for TurnFailure {
+    fn from(message: String) -> TurnFailure {
+        TurnFailure::new(reject::MODEL_ERROR, message)
+    }
+}
+
+/// One prompt in, a turn out: text through `out` as it comes, then done or failed. `cancel` is the
+/// turn's; a runner races everything it waits on with it.
 pub trait ModelRunner: Send + Sync {
-    fn send<'a>(&'a self, turn: ModelTurn) -> OneshotFuture<'a, Result<String, String>>;
-    /// Stops whatever the runner has in flight for this conversation. Best effort: the turn's own
-    /// cancellation flag is what guarantees the turn ends.
-    fn interrupt<'a>(
+    fn send<'a>(
         &'a self,
-        deployment_id: String,
-        conversation_id: String,
-    ) -> OneshotFuture<'a, ()>;
+        turn: ModelTurn,
+        out: &'a dyn TurnOutput,
+        cancel: &'a Cancel,
+    ) -> OneshotFuture<'a, Result<TurnDone, TurnFailure>>;
 }
 
 #[derive(Default)]
 struct ConversationState {
-    /// Set by `conversation.interrupt`, read on both sides of the model call.
-    cancel: Arc<AtomicBool>,
+    /// The turn in flight's, set by `conversation.interrupt` (and stop, remove).
+    cancel: Cancel,
     running: bool,
 }
 
@@ -126,6 +184,9 @@ pub struct Oneshot {
 pub struct PromptInput {
     pub command_id: String,
     pub text: String,
+    /// Whether this computer's bypass grant held for the conversation when the prompt was accepted
+    /// — what lets a one-shot CLI in its unrestricted form be spawned (plan §3.3).
+    pub unrestricted_allowed: bool,
 }
 
 impl Oneshot {
@@ -176,7 +237,8 @@ impl Oneshot {
     /// Starts a turn and answers at once (§4.2: accepted is not completed).
     ///
     /// Not awaited: a model call can take minutes, and the command that started it is answered over
-    /// one loopback request.
+    /// one loopback request. The turn runs off the conversation's lane, so a `permission.respond`
+    /// for a tool the turn is waiting on can still be executed (plan §1.5, "Lanes").
     pub fn prompt(
         self: &Arc<Self>,
         deployment_id: &str,
@@ -196,9 +258,9 @@ impl Oneshot {
                 ));
             }
             entry.running = true;
-            // A fresh flag per turn: an interrupt of the previous turn must not cancel this one.
-            entry.cancel = Arc::new(AtomicBool::new(false));
-            Arc::clone(&entry.cancel)
+            // A fresh one per turn: an interrupt of the previous turn must not cancel this one.
+            entry.cancel = Cancel::new();
+            entry.cancel.clone()
         };
 
         let me = Arc::clone(self);
@@ -221,36 +283,41 @@ impl Oneshot {
         Ok(serde_json::json!({ "accepted": true, "turnId": turn_id }))
     }
 
-    /// Awaits one model call under [`OneshotConfig::model_timeout`], not counting the time a
-    /// permission prompt of this conversation waits on the user (IST-22).
-    ///
-    /// A CLI that asked a question is blocked until it is answered, and a prompt no longer expires.
-    /// Timing out here would end the turn while the question is still on screen. So when the limit
-    /// passes with a prompt open, the clock starts again. `None` is the timeout.
+    /// Awaits a turn while it shows signs of life (IST-22): the turn is abandoned only when it has
+    /// produced nothing for [`OneshotConfig::model_timeout`] **and** no permission prompt of this
+    /// conversation is open. A prompt no longer expires and a model waiting on one is not stuck,
+    /// so with one open the clock starts again. `None` is the timeout.
     async fn within_model_timeout<T>(
         &self,
         deployment_id: &str,
         conversation_id: &str,
+        activity: &Activity,
         reply: impl Future<Output = T>,
     ) -> Option<T> {
         let permissions = super::permissions::PermissionTable::new(Arc::clone(&self.ctx));
         let mut reply = std::pin::pin!(reply);
         loop {
-            match tokio::time::timeout(self.config.model_timeout, &mut reply).await {
+            let deadline = activity.last() + self.config.model_timeout;
+            match tokio::time::timeout_at(deadline, &mut reply).await {
                 Ok(value) => return Some(value),
                 Err(_) => {
+                    if activity.last() + self.config.model_timeout > tokio::time::Instant::now() {
+                        continue;
+                    }
                     let waiting = permissions
                         .pending(deployment_id, conversation_id)
                         .is_ok_and(|open| !open.is_empty());
                     if !waiting {
                         return None;
                     }
+                    activity.touch();
                 }
             }
         }
     }
 
-    /// Ends the turn in flight: the runner is interrupted and the turn stops at its next check.
+    /// Ends the turn in flight: its cancel is set, which every wait of the turn races — the model
+    /// request, a stream read, an approval, a tool call, a CLI child.
     pub async fn interrupt(
         &self,
         deployment_id: &str,
@@ -261,14 +328,12 @@ impl Oneshot {
             .lock()
             .expect("oneshot lock")
             .get(&key(deployment_id, conversation_id))
-            .map(|s| Arc::clone(&s.cancel));
+            .filter(|s| s.running)
+            .map(|s| s.cancel.clone());
         let Some(cancel) = cancel else {
             return Ok(serde_json::json!({ "interrupted": false }));
         };
-        cancel.store(true, Ordering::SeqCst);
-        self.model
-            .interrupt(deployment_id.to_string(), conversation_id.to_string())
-            .await;
+        cancel.cancel();
         Ok(serde_json::json!({ "interrupted": true }))
     }
 
@@ -278,7 +343,7 @@ impl Oneshot {
         conversation_id: &str,
         input: PromptInput,
         turn_id: &str,
-        cancel: Arc<AtomicBool>,
+        cancel: Cancel,
     ) {
         let revision = self.revision(deployment_id, conversation_id);
         self.record(
@@ -296,7 +361,7 @@ impl Oneshot {
             }),
         );
 
-        let outcome = self
+        let (outcome, usage) = self
             .answer(deployment_id, conversation_id, &input, turn_id, &cancel)
             .await;
 
@@ -312,20 +377,20 @@ impl Oneshot {
                 command_id: input.command_id,
                 outcome: outcome.into(),
                 revision: self.revision(deployment_id, conversation_id),
-                usage: None,
+                usage,
             }),
         );
     }
 
-    /// One model call. Returns §4.2's `turn.ended.outcome`.
+    /// One turn. Returns §4.2's `turn.ended.outcome` and the turn's usage.
     async fn answer(
         &self,
         deployment_id: &str,
         conversation_id: &str,
         input: &PromptInput,
         turn_id: &str,
-        cancel: &AtomicBool,
-    ) -> &'static str {
+        cancel: &Cancel,
+    ) -> (&'static str, Option<TurnUsage>) {
         let start =
             super::conversations::load_start(self.ctx.as_ref(), deployment_id, conversation_id)
                 .unwrap_or_default();
@@ -337,50 +402,62 @@ impl Oneshot {
             Ok(cwd) => cwd.display().to_string(),
             Err(e) => {
                 self.fail(deployment_id, conversation_id, &input.command_id, e.code(), &e.message());
-                return "failed";
+                return ("failed", None);
             }
         };
-        if cancel.load(Ordering::SeqCst) {
-            return "interrupted";
+        if cancel.is_cancelled() {
+            return ("interrupted", None);
         }
+        let out = Recorder {
+            oneshot: self,
+            deployment_id,
+            conversation_id,
+            turn_id,
+            activity: Activity::new(),
+            cancel,
+        };
         let reply = self
             .within_model_timeout(
                 deployment_id,
                 conversation_id,
-                self.model.send(ModelTurn {
-                    deployment_id: deployment_id.to_string(),
-                    conversation_id: conversation_id.to_string(),
-                    runner_id: start.runner_id.clone(),
-                    model: start.model.clone(),
-                    mode: start.mode.clone(),
-                    prompt: input.text.clone(),
-                    workspace_id,
-                    cwd: Some(cwd),
-                    effort: start.effort.clone(),
-                }),
+                &out.activity,
+                self.model.send(
+                    ModelTurn {
+                        deployment_id: deployment_id.to_string(),
+                        conversation_id: conversation_id.to_string(),
+                        turn_id: turn_id.to_string(),
+                        runner_id: start.runner_id.clone(),
+                        model: start.model.clone(),
+                        mode: start.mode.clone(),
+                        prompt: input.text.clone(),
+                        workspace_id,
+                        cwd: Some(cwd),
+                        effort: start.effort.clone(),
+                        unrestricted_allowed: input.unrestricted_allowed,
+                    },
+                    &out,
+                    cancel,
+                ),
             )
             .await;
         // Checked after the wait too: a cancel that lands mid-reply is honoured before the reply is
-        // recorded.
-        if cancel.load(Ordering::SeqCst) {
-            return "interrupted";
+        // recorded as completed.
+        if cancel.is_cancelled() {
+            let usage = match reply {
+                Some(Ok(done)) => done.usage,
+                _ => None,
+            };
+            return ("interrupted", usage);
         }
         match reply {
-            Some(Ok(reply)) => {
-                self.delta(deployment_id, conversation_id, turn_id, &reply);
-                "completed"
-            }
-            Some(Err(e)) => {
-                self.fail(
-                    deployment_id,
-                    conversation_id,
-                    &input.command_id,
-                    reject::MODEL_ERROR,
-                    &e,
-                );
-                "failed"
+            Some(Ok(done)) => ("completed", done.usage),
+            Some(Err(failure)) => {
+                self.fail(deployment_id, conversation_id, &input.command_id, &failure.code, &failure.message);
+                ("failed", None)
             }
             None => {
+                // The runner's future is gone; whatever it started is told to stop as well.
+                cancel.cancel();
                 self.fail(
                     deployment_id,
                     conversation_id,
@@ -388,28 +465,9 @@ impl Oneshot {
                     reject::MODEL_ERROR,
                     "모델이 제한 시간 안에 응답하지 않았습니다.",
                 );
-                "failed"
+                ("failed", None)
             }
         }
-    }
-
-    fn delta(&self, deployment_id: &str, conversation_id: &str, turn_id: &str, text: &str) {
-        if text.is_empty() {
-            return;
-        }
-        self.record(
-            deployment_id,
-            conversation_id,
-            InnerEvent::ConversationDelta(ConversationDelta {
-                conversation_id: conversation_id.to_string(),
-                generation: 0,
-                seq: 0,
-                emitted_at_ms: 0,
-                turn_id: turn_id.to_string(),
-                channel: "assistant".into(),
-                text_delta: text.to_string(),
-            }),
-        );
     }
 
     fn fail(
@@ -451,6 +509,96 @@ impl Oneshot {
     }
 }
 
+/// When a turn last showed a sign of life.
+struct Activity(Mutex<tokio::time::Instant>);
+
+impl Activity {
+    fn new() -> Activity {
+        Activity(Mutex::new(tokio::time::Instant::now()))
+    }
+
+    fn touch(&self) {
+        *self.0.lock().expect("activity") = tokio::time::Instant::now();
+    }
+
+    fn last(&self) -> tokio::time::Instant {
+        *self.0.lock().expect("activity")
+    }
+}
+
+/// [`TurnOutput`] onto the conversation's events.
+struct Recorder<'a> {
+    oneshot: &'a Oneshot,
+    deployment_id: &'a str,
+    conversation_id: &'a str,
+    turn_id: &'a str,
+    activity: Activity,
+    /// Text that arrives after the turn was cancelled is not recorded: the turn ends `interrupted`
+    /// with what had been shown.
+    cancel: &'a Cancel,
+}
+
+impl TurnOutput for Recorder<'_> {
+    fn delta(&self, text: &str) {
+        self.activity.touch();
+        if text.is_empty() || self.cancel.is_cancelled() {
+            return;
+        }
+        self.oneshot.record(
+            self.deployment_id,
+            self.conversation_id,
+            InnerEvent::ConversationDelta(ConversationDelta {
+                conversation_id: self.conversation_id.to_string(),
+                generation: 0,
+                seq: 0,
+                emitted_at_ms: 0,
+                turn_id: self.turn_id.to_string(),
+                channel: "assistant".into(),
+                text_delta: text.to_string(),
+            }),
+        );
+    }
+
+    fn tool_call(&self, call: &ToolCallShown) {
+        self.activity.touch();
+        self.oneshot.record(
+            self.deployment_id,
+            self.conversation_id,
+            InnerEvent::ConversationToolCall(ConversationToolCall {
+                conversation_id: self.conversation_id.to_string(),
+                generation: 0,
+                seq: 0,
+                emitted_at_ms: 0,
+                turn_id: self.turn_id.to_string(),
+                tool_use_id: call.tool_use_id.clone(),
+                name: call.name.clone(),
+                input: call.input.clone(),
+                input_truncated: call.input_truncated,
+                source: Some(TOOL_SOURCE_HOST.to_string()),
+            }),
+        );
+    }
+
+    fn tool_result(&self, tool_use_id: &str, ok: bool, text: &str, truncated: bool) {
+        self.activity.touch();
+        self.oneshot.record(
+            self.deployment_id,
+            self.conversation_id,
+            InnerEvent::ConversationToolResult(ConversationToolResult {
+                conversation_id: self.conversation_id.to_string(),
+                generation: 0,
+                seq: 0,
+                emitted_at_ms: 0,
+                turn_id: self.turn_id.to_string(),
+                tool_use_id: tool_use_id.to_string(),
+                ok,
+                text: text.to_string(),
+                truncated,
+            }),
+        );
+    }
+}
+
 fn key(a: &str, b: &str) -> (String, String) {
     (a.to_string(), b.to_string())
 }
@@ -461,28 +609,48 @@ fn new_turn_id() -> String {
     format!("turn_{}", URL_SAFE_NO_PAD.encode(bytes))
 }
 
-/// [`ModelRunner`] over the ported runtime: a resident CLI session, or a one-shot HTTP call.
-///
-/// Which one is decided by the runner, exactly as `agentAskStore` decided it — a CLI that can hold
-/// a session holds one, so its own prefix is paid once per conversation rather than once per turn;
-/// an HTTP endpoint carries the thread in `messages` because there is no process to hold it.
+/// The turn's [`Cancel`] as the flag `transports::run` takes, for as long as the guard lives.
+struct CancelFlag {
+    flag: Arc<AtomicBool>,
+    watcher: tokio::task::JoinHandle<()>,
+}
+
+impl CancelFlag {
+    fn of(cancel: &Cancel) -> CancelFlag {
+        let flag = Arc::new(AtomicBool::new(cancel.is_cancelled()));
+        let watcher = {
+            let (cancel, flag) = (cancel.clone(), Arc::clone(&flag));
+            tokio::spawn(async move {
+                cancel.cancelled().await;
+                flag.store(true, std::sync::atomic::Ordering::SeqCst);
+            })
+        };
+        CancelFlag { flag, watcher }
+    }
+}
+
+impl Drop for CancelFlag {
+    fn drop(&mut self) {
+        self.watcher.abort();
+    }
+}
+
+/// [`ModelRunner`] over the runtime: an HTTP runner through its dialect, with the model history
+/// sealed in `model_messages`; a CLI with no session protocol as one child per turn.
 pub struct RuntimeModelRunner {
     ctx: super::SharedRuntime,
     sessions: super::sessions::SessionStore,
-    /// `(deployment, conversation) -> session id`, for the CLI path.
-    session_ids: Mutex<HashMap<(String, String), String>>,
-    /// `(deployment, conversation) -> transcript`, for the HTTP path and for a one-shot CLI with
-    /// no native session of its own (RLY-5-102).
+    /// `(deployment, conversation) -> transcript`, for a one-shot CLI with no native session of its
+    /// own (RLY-5-102).
     history: Mutex<HashMap<(String, String), Vec<super::transports::ChatMessage>>>,
     /// `(deployment, conversation) -> the CLI's own conversation id`, for a one-shot CLI that can
     /// continue a thread by id (`agy --conversation <id>`) rather than by replaying it.
     oneshot_ids: Mutex<HashMap<(String, String), String>>,
+    /// The model silence an HTTP turn allows; `limits::MODEL_SILENCE` but in tests.
+    silence: Duration,
+    /// A test's gate, in place of the core's.
+    tools: Mutex<Option<Arc<dyn super::toolhost::gate::ToolAccess>>>,
 }
-
-/// How long a runner may go completely quiet before the turn is treated as stuck. The browser
-/// loop's `IDLE_LIMIT_MS`, unchanged: inactivity rather than wall clock, because a run of tool
-/// calls on a large repo passes three minutes without being stuck.
-const IDLE_LIMIT: Duration = Duration::from_secs(180);
 
 impl RuntimeModelRunner {
     pub fn new(
@@ -492,181 +660,122 @@ impl RuntimeModelRunner {
         RuntimeModelRunner {
             ctx,
             sessions,
-            session_ids: Mutex::new(HashMap::new()),
             history: Mutex::new(HashMap::new()),
             oneshot_ids: Mutex::new(HashMap::new()),
+            silence: super::toolhost::limits::MODEL_SILENCE,
+            tools: Mutex::new(None),
         }
     }
 
-    fn session_of(&self, deployment_id: &str, conversation_id: &str) -> Option<String> {
-        if let Some(id) = self
-            .session_ids
-            .lock()
-            .expect("oneshot lock")
-            .get(&key(deployment_id, conversation_id))
-        {
-            return Some(id.clone());
-        }
-        super::conversations::session_id(self.ctx.as_ref(), deployment_id, conversation_id)
-            .ok()
-            .flatten()
+    /// A shorter model silence for an HTTP turn, for tests.
+    pub fn with_model_silence(mut self, silence: Duration) -> RuntimeModelRunner {
+        self.silence = silence;
+        self
     }
 
-    async fn ensure_session(&self, turn: &ModelTurn) -> Result<String, String> {
-        // The dead child's own thread id, so its replacement continues the conversation instead of
-        // opening a blank one.
-        //
-        // Nothing in a quick-chat prompt carries the thread: `opening_prompt` sends the preamble,
-        // the tool catalogue and the one current question, because the whole transcript lives
-        // inside the resident CLI. So when the child goes (the app restarted, the session exited)
-        // and this started a fresh one, the next turn reached the model with no history at all —
-        // while the browser went on showing the conversation, since the row here survives. That is
-        // what "이전 이력을 전혀 못 찾는다" was: not a lookup that failed, a thread that was
-        // dropped without saying so.
-        //
-        // `commands.rs` already does this for issue work, and `AgentSession::native_session_id`
-        // exists for it ("pass to `resume_session_id` to reattach after a restart").
-        let mut resume = None;
-        if let Some(id) = self.session_of(&turn.deployment_id, &turn.conversation_id) {
-            let live = self.sessions.get(&turn.deployment_id, &id).await;
-            let dead = live.as_ref().is_none_or(|s| {
-                matches!(
-                    s.status,
-                    super::sessions::SessionStatus::Exited | super::sessions::SessionStatus::Failed
-                )
-            });
-            if !dead {
-                return Ok(id);
-            }
-            resume = live.and_then(|s| s.native_session_id);
+    /// One HTTP turn: the stored history, the prompt, and the tool loop (plan §2.3–2.8) — the gate's
+    /// tools where this runner and model may have them, none otherwise.
+    async fn http_turn(
+        &self,
+        turn: &ModelTurn,
+        runner: &super::runners::HttpRunner,
+        out: &dyn TurnOutput,
+        cancel: &Cancel,
+    ) -> Result<TurnDone, TurnFailure> {
+        use super::providers::{http::HttpDialect, system_text, ModelError};
+        use super::toolloop::{self, LoopEnd, LoopTurn};
+        let (origin, conversation) = (turn.deployment_id.as_str(), turn.conversation_id.as_str());
+        let conversation_id = super::ids::ConversationId::parse(conversation)
+            .map_err(|_| TurnFailure::new(reject::MODEL_ERROR, "대화 id 가 올바르지 않습니다."))?;
+        let support = toolloop::tool_support(runner, &turn.model).await;
+        let gate = self.tool_access();
+        let history = toolloop::history::load(self.ctx.as_ref(), origin, conversation);
+        // Plan §4.4: the workspace's `extraPrompt` and the conversation's `instructions`, after the
+        // app's own line, in every request.
+        let parts = super::instructions::parts_for(self.ctx.as_ref(), origin, conversation).unwrap_or_default();
+        let loop_turn = LoopTurn {
+            origin,
+            conversation_id: &conversation_id,
+            turn_id: &turn.turn_id,
+            model: &turn.model,
+            system: system_text(parts.extra_prompt.as_deref(), parts.instructions.as_deref()),
+            max_output_tokens: toolloop::max_output_tokens(runner),
+            offer_tools: support.offers(),
+        };
+        let dialect = HttpDialect::of_runner(runner).with_silence(self.silence);
+        let mut events = LoopOut { out, ctx: self.ctx.as_ref(), origin, conversation };
+        let outcome = toolloop::run(&dialect, gate.as_ref(), &loop_turn, history, &turn.prompt, &mut events, cancel).await;
+        if let Err(e) = toolloop::history::trim(self.ctx.as_ref(), origin, conversation) {
+            eprintln!("[relay] model history not trimmed: {e}");
         }
-        let session = super::sessions::start(
-            &self.ctx,
-            &self.sessions,
-            super::sessions::StartInput {
-                deployment_id: turn.deployment_id.clone(),
-                runner_id: turn.runner_id.clone(),
-                model: turn.model.clone(),
-                // No absolute path crosses the protocol (design §5): `launch` derives the folder
-                // from the workspace at this spawn (S-29).
-                workspace_id: turn.workspace_id.clone(),
-                resume_session_id: resume,
-                permission_mode: (!turn.mode.is_empty()).then(|| turn.mode.clone()),
-                effort: turn.effort.clone(),
-                isolated: true,
-                // A one-shot conversation has no tools until P4's ToolHost, so no MCP door either.
-                connect_mcp: Some(false),
-                // Never for this child (S-01): the coordinator does not know the page's elevation.
-                // Its mode is the start record's, passed as `--permission-mode`, and the prompt arm
-                // clamps that record to what the page holds before the turn runs.
-                allow_skip_permissions: false,
+        if let Err(e) = super::usage::record(
+            self.ctx.as_ref(),
+            &super::usage::UsageRow {
+                origin,
+                conversation_id: Some(conversation),
+                turn_id: Some(&turn.turn_id),
+                runner_id: &runner.id,
+                model: &turn.model,
+                kind: super::usage::UsageKind::Turn,
+                input: outcome.usage.input,
+                output: outcome.usage.output,
+                cache_read: outcome.usage.cache_read,
+                cache_write: outcome.usage.cache_write,
+                cost_reported_micros: None,
+                at_ms: super::sessions::now_ms().max(0) as u64,
             },
-        )
-        .await?;
-        self.session_ids.lock().expect("oneshot lock").insert(
-            key(&turn.deployment_id, &turn.conversation_id),
-            session.id.clone(),
-        );
-        if let Err(e) = super::conversations::set_session_id(
-            self.ctx.as_ref(),
-            &turn.deployment_id,
-            &turn.conversation_id,
-            &session.id,
         ) {
-            eprintln!("[relay] quick chat session join not stored: {e}");
+            eprintln!("[relay] turn usage not recorded: {e}");
         }
-        Ok(session.id)
+        let usage = Some(turn_usage(outcome.usage));
+        match outcome.end {
+            LoopEnd::Completed | LoopEnd::Interrupted => Ok(TurnDone { usage }),
+            LoopEnd::OutOfTime => Err(TurnFailure::new(reject::MODEL_ERROR, "이 턴이 30분을 넘어 멈췄습니다.")),
+            // A server that refuses the first request that offered tools, on an account whose tools
+            // were only switched on (§2.2), has none.
+            LoopEnd::Failed { error: ModelError::Status { status: 400, message }, step: 1, tools_offered: true }
+                if support == toolloop::ToolSupport::OptIn =>
+            {
+                Err(TurnFailure::new(
+                    reject::TOOLS_UNSUPPORTED,
+                    format!("이 서버나 모델은 도구를 받지 않습니다. 계정의 도구 설정을 끄세요. ({message})"),
+                ))
+            }
+            LoopEnd::Failed { error, .. } => Err(TurnFailure::new(reject::MODEL_ERROR, error.message())),
+        }
     }
 
-    /// Sends one prompt into a resident session and reads back the assistant's reply.
-    ///
-    /// The two conditions the browser's `sendAndAwait` had, for the same reasons: the turn has to
-    /// be seen **starting** before its end means anything (otherwise the first poll finds the
-    /// session already idle and resolves with a previous turn's text), and only output that
-    /// arrives after the prompt counts.
-    async fn ask_session(&self, turn: &ModelTurn, session_id: &str) -> Result<String, String> {
-        let mut rx = self
-            .ctx
-            .events()
-            .subscribe(super::events::EventFilter::Conversation {
-                deployment_id: turn.deployment_id.clone(),
-                conversation_id: session_id.to_string(),
-            });
-        super::sessions::send_prompt(
-            self.ctx.as_ref(),
-            &self.sessions,
-            &turn.deployment_id,
-            session_id,
-            &turn.prompt,
-        )
-        .await?;
+    /// The gate this runner's turns call: a test's, else the core's (through the session store), else
+    /// one that offers nothing.
+    fn tool_access(&self) -> Arc<dyn super::toolhost::gate::ToolAccess> {
+        if let Some(access) = self.tools.lock().expect("tool access").clone() {
+            return access;
+        }
+        match self.sessions.tool_gate() {
+            Some(gate) => gate as Arc<dyn super::toolhost::gate::ToolAccess>,
+            None => Arc::new(super::toolloop::NoTools),
+        }
+    }
 
-        let mut text = String::new();
-        let mut started = false;
-        let mut streamed = false;
-        // The CLI's own account of a turn that went wrong (RLY-5-103). Codex's app-server says
-        // "Your workspace is out of credits" on a `method: "error"` line and closes the turn as
-        // `failed`; this loop used to read only the text, see none, and hand back "" — which
-        // `drive` closed as a completed, empty answer. The screen showed nothing at all.
-        let mut failure: Option<String> = None;
-        // Prompts the CLI raised that nobody has answered yet. The CLI is silent while it waits, and
-        // that silence is the user's, not a stuck runner's — so it does not count against
-        // `IDLE_LIMIT` (IST-22).
-        let mut asking = 0usize;
-        loop {
-            let event = match tokio::time::timeout(IDLE_LIMIT, rx.recv()).await {
-                Ok(Some(event)) => event,
-                Ok(None) => break,
-                Err(_) if asking > 0 => continue,
-                Err(_) => {
-                    return Err(
-                        "로컬 러너가 3분 넘게 아무 응답이 없습니다. 에이전트 관리에서 세션을 확인하세요."
-                            .to_string(),
-                    )
-                }
-            };
-            match event.name.as_str() {
-                super::sessions::EVENT_SESSION_UPDATE => {
-                    match event.payload.get("status").and_then(|v| v.as_str()) {
-                        Some("running") => started = true,
-                        Some("idle") if started => break,
-                        Some("exited" | "failed") => break,
-                        _ => {}
-                    }
-                }
-                super::sessions::EVENT_SESSION_PERMISSION => asking += 1,
-                super::sessions::EVENT_SESSION_PERMISSION_DONE => asking = asking.saturating_sub(1),
-                super::sessions::EVENT_SESSION_EVENT => {
-                    if let Some(inner) = event.payload.get("event") {
-                        if let Some(reason) = error_of(inner) {
-                            failure = Some(reason);
-                        }
-                        read_reply(inner, &mut streamed, &mut text);
-                    }
-                }
-                _ => {}
-            }
-        }
-        if let Some(reason) = failure {
-            return Err(reason);
-        }
-        if text.trim().is_empty() {
-            return Err("러너가 답 없이 끝났습니다.".to_string());
-        }
-        Ok(text)
+    /// Calls the gate through `access` instead of the core's — for tests, with
+    /// `toolhost::gate::UncheckedGate` and a scripted host.
+    pub fn with_tool_access(self, access: Arc<dyn super::toolhost::gate::ToolAccess>) -> RuntimeModelRunner {
+        *self.tools.lock().expect("tool access") = Some(access);
+        self
     }
 
     /// One process per turn, for a CLI that has no resident session (RLY-5-102).
     ///
     /// Continuity comes from whichever of the two the runner has: its native session — the id its
     /// first answer carried, handed back as `previous_session_id` so the preset's `resume_args`
-    /// apply — or, without one, the transcript this app keeps, the way `ask_http` does. The
-    /// directory is the one a resident session would start in: the conversation's workspace or
-    /// picked folder, else the default (IST-6).
+    /// apply — or, without one, the transcript this app keeps. The directory is the one a resident
+    /// session would start in: the conversation's workspace or picked folder, else the default
+    /// (IST-6).
     async fn ask_once(
         &self,
         turn: &ModelTurn,
         runner: &super::runners::Runner,
+        cancel: &Cancel,
     ) -> Result<String, String> {
         let k = key(&turn.deployment_id, &turn.conversation_id);
         let previous = self
@@ -707,14 +816,27 @@ impl RuntimeModelRunner {
             .join(uuid::Uuid::new_v4().simple().to_string());
         std::fs::create_dir_all(&log_dir)
             .map_err(|e| format!("로그 폴더를 만들 수 없습니다: {e}"))?;
+        // Plan §4.4: the app's frame of the conversation's instructions, ahead of the first prompt
+        // of a CLI that keeps its own session, and of every replay of one that does not. Only a
+        // runner whose prompt goes by stdin or file gets here with instructions —
+        // `sessions::start_conversation` refuses the others.
+        let instructions = super::instructions::text_for(self.ctx.as_ref(), &turn.deployment_id, &turn.conversation_id)
+            .ok()
+            .flatten()
+            .filter(|_| !super::sessions::prompt_only_in_argv(runner));
+        let prompt = match instructions {
+            Some(text) if !native || previous.is_none() => super::instructions::frame(&text, &turn.prompt),
+            _ => turn.prompt.clone(),
+        };
+        let flag = CancelFlag::of(cancel);
         let answer: Result<String, String> = async {
             let (progress, _rx) = tokio::sync::mpsc::unbounded_channel();
             let result = super::transports::run(
                 runner,
                 &turn.model,
-                &turn.prompt,
+                &prompt,
                 Some(&cwd),
-                Arc::new(AtomicBool::new(false)),
+                Arc::clone(&flag.flag),
                 &messages,
                 previous.as_deref(),
                 super::transports::LogPaths {
@@ -755,150 +877,117 @@ impl RuntimeModelRunner {
             Ok(result.text)
         }
         .await;
+        drop(flag);
         let _ = std::fs::remove_dir_all(&log_dir);
         answer
     }
+}
 
-    async fn ask_http(
-        &self,
-        turn: &ModelTurn,
-        runner: &super::runners::Runner,
-    ) -> Result<String, String> {
-        let messages = self
-            .history
-            .lock()
-            .expect("oneshot lock")
-            .get(&key(&turn.deployment_id, &turn.conversation_id))
-            .cloned()
-            .unwrap_or_default();
-        let (progress, _rx) = tokio::sync::mpsc::unbounded_channel();
-        let result = super::transports::run(
-            runner,
-            &turn.model,
-            &turn.prompt,
-            None,
-            Arc::new(AtomicBool::new(false)),
-            &messages,
-            None,
-            super::transports::LogPaths {
-                // An HTTP transport has no child process and writes neither file; the paths exist
-                // because `transports::run` is one entry point for both kinds.
-                stdout: std::path::PathBuf::new(),
-                stderr: std::path::PathBuf::new(),
-            },
-            progress,
-        )
-        .await?;
+/// The loop's events onto the turn's output, and its history into `model_messages`.
+struct LoopOut<'a> {
+    out: &'a dyn TurnOutput,
+    ctx: &'a dyn RuntimeContext,
+    origin: &'a str,
+    conversation: &'a str,
+}
 
-        let mut history = self.history.lock().expect("oneshot lock");
-        let thread = history
-            .entry(key(&turn.deployment_id, &turn.conversation_id))
-            .or_default();
-        thread.push(super::transports::ChatMessage {
-            role: "user".into(),
-            content: turn.prompt.clone(),
-        });
-        thread.push(super::transports::ChatMessage {
-            role: "assistant".into(),
-            content: result.text.clone(),
-        });
-        Ok(result.text)
+impl super::toolloop::LoopEvents for LoopOut<'_> {
+    fn delta(&mut self, text: &str) {
+        self.out.delta(text);
+    }
+
+    fn tool_call(&mut self, call: &ToolCallShown) {
+        self.out.tool_call(call);
+    }
+
+    fn tool_result(&mut self, tool_use_id: &str, outcome: &super::toolhost::ToolOutcome) {
+        self.out.tool_result(tool_use_id, outcome.ok, &outcome.text, outcome.truncated);
+    }
+
+    fn keep(&mut self, messages: &[super::providers::Message]) {
+        if let Err(e) = super::toolloop::history::append(self.ctx, self.origin, self.conversation, messages) {
+            eprintln!("[relay] model history not stored: {e}");
+        }
     }
 }
 
-/// A resident session's own report that the turn failed, in the CLI's words (RLY-5-103).
-///
-/// Codex (`app-server`): a `method: "error"` notification carries `params.error.message`, and the
-/// `turn/completed` that follows repeats it under `turn.error` with `turn.status: "failed"`. Claude
-/// (`stream-json`): a `result` with `is_error` carries the message in `result`. Anything else is
-/// not a failure this reader can name, and answers `None` — an unknown shape is not an error.
-fn error_of(inner: &serde_json::Value) -> Option<String> {
-    let kind = inner.get("type").and_then(|v| v.as_str()).unwrap_or("");
-    let text = |v: Option<&serde_json::Value>| {
-        v.and_then(|m| m.as_str())
-            .map(|m| m.trim().to_string())
-            .filter(|m| !m.is_empty())
+/// The runner a one-shot CLI turn spawns (plan §3.3), decided again at this spawn from the runner
+/// as it is now: the restricted form's fixed argv in place of the preset's, or the preset's own
+/// argv only while this computer's bypass grant holds. Without it nothing is spawned.
+pub fn launch_form(runner: &super::runners::Runner, unrestricted_allowed: bool) -> Result<super::runners::Runner, TurnFailure> {
+    let super::runners::Runner::Cli(cli) = runner else {
+        return Ok(runner.clone());
     };
-    match kind {
-        "codex" => {
-            let method = inner.get("method").and_then(|v| v.as_str()).unwrap_or("");
-            let params = inner.get("params")?;
-            match method {
-                "error" => text(params.get("error").and_then(|e| e.get("message"))),
-                "turn/completed" => {
-                    let turn = params.get("turn")?;
-                    if turn.get("status").and_then(|v| v.as_str()) != Some("failed") {
-                        return None;
-                    }
-                    text(turn.get("error").and_then(|e| e.get("message")))
-                        .or_else(|| Some("러너가 이 턴을 실패로 끝냈습니다.".to_string()))
-                }
-                _ => None,
-            }
+    form_for(runner, super::runners::oneshot_policy(&cli.r#type), unrestricted_allowed)
+}
+
+fn form_for(
+    runner: &super::runners::Runner,
+    policy: super::runners::OneshotPolicy,
+    unrestricted_allowed: bool,
+) -> Result<super::runners::Runner, TurnFailure> {
+    let super::runners::Runner::Cli(cli) = runner else {
+        return Ok(runner.clone());
+    };
+    match policy {
+        super::runners::OneshotPolicy::Restricted { args } => {
+            let mut restricted = cli.clone();
+            restricted.args_template = args.iter().map(|a| a.to_string()).collect();
+            // The fixed form is all of it: no resume flags the preset would add.
+            restricted.native_session = None;
+            Ok(super::runners::Runner::Cli(restricted))
         }
-        "result" if inner.get("is_error").and_then(|v| v.as_bool()) == Some(true) => {
-            text(inner.get("result"))
-                .or_else(|| Some("러너가 이 턴을 실패로 끝냈습니다.".to_string()))
-        }
-        _ => None,
+        super::runners::OneshotPolicy::Unrestricted if unrestricted_allowed => Ok(runner.clone()),
+        super::runners::OneshotPolicy::Unrestricted => Err(TurnFailure::new(
+            reject::NATIVE_CONFIRM_REQUIRED,
+            "이 러너는 묻지 않고 파일을 바꾸고 명령을 실행합니다. 이 컴퓨터에서 허용해야 실행합니다.",
+        )),
     }
 }
 
-/// Folds one raw session event into the reply being read back from a resident session.
-///
-/// The same rule `Bridge::on_output` applies to the browser-bound stream (RLY-5-25): a CLI that
-/// streams sends its answer as `stream_event` deltas and then again whole, and this reader used to
-/// take both — so every quick-chat answer from Claude Code came out twice, joined end to end, while
-/// the session screen (which reads the bridge) showed it once (RLY-5-41).
-fn read_reply(inner: &serde_json::Value, streamed: &mut bool, text: &mut String) {
-    if super::bridge::repeats_streamed(inner, streamed) {
-        return;
-    }
-    if let Some((channel, chunk)) = super::bridge::text_of(inner) {
-        if channel == "assistant" {
-            text.push_str(&chunk);
-        }
+/// A turn's token counts as `turn.ended.usage` carries them.
+fn turn_usage(usage: super::providers::Usage) -> TurnUsage {
+    TurnUsage {
+        input_tokens: Some(usage.input),
+        output_tokens: Some(usage.output),
+        cache_read_tokens: Some(usage.cache_read),
+        cache_write_tokens: Some(usage.cache_write),
+        ..TurnUsage::default()
     }
 }
 
 impl ModelRunner for RuntimeModelRunner {
-    fn send<'a>(&'a self, turn: ModelTurn) -> OneshotFuture<'a, Result<String, String>> {
+    fn send<'a>(
+        &'a self,
+        turn: ModelTurn,
+        out: &'a dyn TurnOutput,
+        cancel: &'a Cancel,
+    ) -> OneshotFuture<'a, Result<TurnDone, TurnFailure>> {
         Box::pin(async move {
             let runner = super::runners::find(self.ctx.as_ref(), &turn.runner_id)
                 .await
                 .map_err(|e| e.message())?;
-            match runner {
-                super::runners::Runner::Http(_) => self.ask_http(&turn, &runner).await,
+            // 전체 작업 중단 reaches a turn through the session store, which is what it stops.
+            let _registered = self.sessions.register_turn(&turn.deployment_id, &turn.conversation_id, cancel);
+            match super::sessions::run_path_of(&runner) {
+                super::sessions::RunPath::OneShot(super::sessions::OneShotKind::Http(_)) => {
+                    let super::runners::Runner::Http(http) = &runner else { unreachable!("an HTTP run path") };
+                    self.http_turn(&turn, http, out, cancel).await
+                }
                 // A CLI with no resident-session protocol runs one process per turn (RLY-5-102).
-                // That is the contract the palette states for such runners, and the desktop shell
-                // keeps it; over the relay every CLI went through `sessions::start`, so picking
-                // Antigravity (or aider, or any preset outside the allowlist) failed every turn in
-                // fifty milliseconds with "이 러너는 대화형 세션을 지원하지 않습니다".
-                super::runners::Runner::Cli(_)
-                    if super::sessions::session_protocol(&runner).is_none() =>
-                {
-                    self.ask_once(&turn, &runner).await
+                super::sessions::RunPath::OneShot(super::sessions::OneShotKind::Cli) => {
+                    let runner = launch_form(&runner, turn.unrestricted_allowed)?;
+                    let text = self.ask_once(&turn, &runner, cancel).await?;
+                    out.delta(&text);
+                    Ok(TurnDone::default())
                 }
-                super::runners::Runner::Cli(_) => {
-                    let session_id = self.ensure_session(&turn).await?;
-                    self.ask_session(&turn, &session_id).await
-                }
+                // The runner was edited into one that holds a session since this conversation
+                // started; its stored path is the one-shot one, and it is not switched silently.
+                super::sessions::RunPath::Resident(_) => Err(TurnFailure::new(
+                    reject::RUNNER_CHANGED,
+                    "이 대화를 시작한 뒤 러너가 바뀌었습니다. 새 대화를 시작하세요.",
+                )),
             }
-        })
-    }
-
-    fn interrupt<'a>(
-        &'a self,
-        deployment_id: String,
-        conversation_id: String,
-    ) -> OneshotFuture<'a, ()> {
-        Box::pin(async move {
-            let Some(session_id) = self.session_of(&deployment_id, &conversation_id) else {
-                return;
-            };
-            // Best effort: an HTTP turn has no process to interrupt, and the loop's own flag is
-            // what ends the turn either way.
-            let _ = super::sessions::interrupt(&self.sessions, &deployment_id, &session_id).await;
         })
     }
 }
@@ -906,6 +995,71 @@ impl ModelRunner for RuntimeModelRunner {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A turn's output, collected: the text, and nothing else is expected of a CLI turn.
+    #[derive(Default)]
+    struct Collect(Mutex<String>);
+    impl TurnOutput for Collect {
+        fn delta(&self, text: &str) {
+            self.0.lock().unwrap().push_str(text);
+        }
+        fn tool_call(&self, call: &ToolCallShown) {
+            panic!("a CLI turn called a host tool: {call:?}");
+        }
+        fn tool_result(&self, _: &str, _: bool, _: &str, _: bool) {
+            panic!("a CLI turn reported a host tool result");
+        }
+    }
+
+    /// S-11, plan §3.3. The restricted form is the app's fixed argv, whole: none of the preset's
+    /// acting flags (`aider --yes`) and no resume flags survive into it.
+    #[test]
+    fn a_restricted_launch_never_carries_the_presets_acting_flags() {
+        let preset = super::super::runners::cli_preset("aider").expect("aider preset");
+        assert!(preset.args_template.contains(&"--yes"), "the preset acts without asking: {:?}", preset.args_template);
+        let runner = super::super::runners::Runner::Cli(super::super::runners::CliRunner {
+            id: "rnr_aider".into(),
+            r#type: "aider".into(),
+            args_template: preset.args_template.iter().map(|s| s.to_string()).collect(),
+            ..Default::default()
+        });
+        let restricted = form_for(
+            &runner,
+            super::super::runners::OneshotPolicy::Restricted { args: super::super::runners::AIDER_RESTRICTED },
+            false,
+        )
+        .expect("a restricted form needs no grant");
+        let super::super::runners::Runner::Cli(cli) = restricted else { unreachable!() };
+        assert!(!cli.args_template.iter().any(|a| a == "--yes"), "{:?}", cli.args_template);
+        assert!(cli.args_template.windows(2).any(|w| w == ["--chat-mode", "ask"]), "{:?}", cli.args_template);
+        assert!(cli.args_template.iter().any(|a| a == "{{prompt_file}}"), "the prompt by file, not argv (S-36)");
+        assert!(cli.native_session.is_none());
+    }
+
+    /// S-11. The unrestricted form without this computer's grant is no runner at all: the spawn
+    /// site refuses, whatever the caller said before.
+    #[test]
+    fn an_unrestricted_form_without_the_grant_is_refused_at_the_spawn() {
+        let runner = super::super::runners::Runner::Cli(super::super::runners::CliRunner {
+            id: "rnr_custom".into(),
+            r#type: "custom".into(),
+            args_template: vec!["{{prompt}}".into()],
+            ..Default::default()
+        });
+        let refused = launch_form(&runner, false).expect_err("no grant, no child");
+        assert_eq!(refused.code, reject::NATIVE_CONFIRM_REQUIRED);
+        assert!(launch_form(&runner, true).is_ok());
+    }
+
+    impl RuntimeModelRunner {
+        /// The test's view of a turn: its text, or why it failed.
+        async fn answer(&self, turn: ModelTurn) -> Result<String, String> {
+            let out = Collect::default();
+            self.send(turn, &out, &Cancel::new()).await.map_err(|f| f.message)?;
+            let text = out.0.lock().unwrap().clone();
+            Ok(text)
+        }
+    }
 
     /// RLY-5-102. A CLI outside the resident-session allowlist (Antigravity here) answers a quick
     /// chat one process per turn, and continues its own thread by the id its first answer carried.
@@ -987,6 +1141,7 @@ mod tests {
         let turn = |prompt: &str| ModelTurn {
             deployment_id: SERVER.into(),
             conversation_id: "conv_q".into(),
+            turn_id: "turn_t".into(),
             runner_id: runner.id().to_string(),
             model: String::new(),
             mode: String::new(),
@@ -994,14 +1149,16 @@ mod tests {
             workspace_id: None,
             cwd: None,
             effort: None,
+            // Granted, as the core's mode gate would have: the test is about the spawn, not the ask.
+            unrestricted_allowed: true,
         };
 
         let first = model
-            .send(turn("첫 질문"))
+            .answer(turn("첫 질문"))
             .await
             .expect("first turn answers");
         let second = model
-            .send(turn("둘째 질문"))
+            .answer(turn("둘째 질문"))
             .await
             .expect("second turn answers");
         assert!(first.starts_with("reply "), "{first}");
@@ -1095,9 +1252,10 @@ mod tests {
         let model =
             RuntimeModelRunner::new(ctx.clone(), super::super::sessions::SessionStore::new());
         let err = model
-            .send(ModelTurn {
+            .answer(ModelTurn {
                 deployment_id: SERVER.into(),
                 conversation_id: "conv_q".into(),
+                turn_id: "turn_t".into(),
                 runner_id: runner.id().to_string(),
                 model: String::new(),
                 mode: String::new(),
@@ -1105,6 +1263,7 @@ mod tests {
                 workspace_id: None,
                 cwd: None,
                 effort: None,
+                unrestricted_allowed: true,
             })
             .await
             .expect_err("an empty answer is not an answer");
@@ -1166,9 +1325,10 @@ mod tests {
         let model =
             RuntimeModelRunner::new(ctx.clone(), super::super::sessions::SessionStore::new());
         let answer = model
-            .send(ModelTurn {
+            .answer(ModelTurn {
                 deployment_id: SERVER.into(),
                 conversation_id: victim.path().display().to_string(),
+                turn_id: "turn_t".into(),
                 runner_id: "rnr_fake".into(),
                 model: String::new(),
                 mode: String::new(),
@@ -1176,6 +1336,7 @@ mod tests {
                 workspace_id: None,
                 cwd: None,
                 effort: None,
+                unrestricted_allowed: true,
             })
             .await
             .expect("the turn answers");
@@ -1199,83 +1360,5 @@ mod tests {
             left.is_empty(),
             "a one-shot turn left its output on disk: {left:?}"
         );
-    }
-
-    /// RLY-5-103. The exact lines a codex `app-server` wrote into a quick chat's `stream.jsonl`
-    /// when the workspace had no credits: the app read no text, saw no error, and closed an empty
-    /// answer. These are that session's own words.
-    #[test]
-    fn a_codex_error_line_names_the_failure_and_a_failed_turn_repeats_it() {
-        let error_line = serde_json::json!({
-            "type": "codex", "method": "error",
-            "params": { "error": { "message": "Your workspace is out of credits. Add credits to continue.", "codexErrorInfo": "usageLimitExceeded" }, "willRetry": false }
-        });
-        assert_eq!(
-            error_of(&error_line).as_deref(),
-            Some("Your workspace is out of credits. Add credits to continue.")
-        );
-
-        let failed_turn = serde_json::json!({
-            "type": "codex", "method": "turn/completed",
-            "params": { "turn": { "id": "t1", "status": "failed", "error": { "message": "Your workspace is out of credits. Add credits to continue." } } }
-        });
-        assert!(error_of(&failed_turn).is_some());
-
-        // A turn that completed is not a failure, whatever else it carries.
-        let done = serde_json::json!({
-            "type": "codex", "method": "turn/completed",
-            "params": { "turn": { "id": "t1", "status": "completed", "items": [] } }
-        });
-        assert_eq!(error_of(&done), None);
-    }
-
-    /// Claude's `result` line says `is_error`; an ordinary result and an assistant message do not.
-    #[test]
-    fn a_claude_error_result_is_a_failure_and_ordinary_lines_are_not() {
-        let failed = serde_json::json!({ "type": "result", "is_error": true, "result": "Credit balance is too low" });
-        assert_eq!(
-            error_of(&failed).as_deref(),
-            Some("Credit balance is too low")
-        );
-        let fine = serde_json::json!({ "type": "result", "is_error": false, "result": "done" });
-        assert_eq!(error_of(&fine), None);
-        // The negative control: the reply reader's own input is never an error.
-        let reply = serde_json::json!({ "type": "assistant", "message": { "content": [{ "type": "text", "text": "찾았습니다." }] } });
-        assert_eq!(error_of(&reply), None);
-    }
-
-    /// RLY-5-41. The reply reader sees the raw CLI lines, not the bridge's output, so the
-    /// streamed-then-whole shape of Claude Code has to be folded here too.
-    #[test]
-    fn a_streamed_reply_is_read_once_when_the_whole_message_follows() {
-        let mut streamed = false;
-        let mut text = String::new();
-        for line in [
-            serde_json::json!({ "type": "stream_event", "event": { "delta": { "text": "여기" } } }),
-            serde_json::json!({ "type": "stream_event", "event": { "delta": { "text": "입니다." } } }),
-            serde_json::json!({
-                "type": "assistant",
-                "message": { "content": [{ "type": "text", "text": "여기입니다." }] }
-            }),
-        ] {
-            read_reply(&line, &mut streamed, &mut text);
-        }
-        assert_eq!(text, "여기입니다.");
-    }
-
-    /// A CLI that does not stream sends the whole message only, and that is the reply.
-    #[test]
-    fn an_unstreamed_reply_is_still_read() {
-        let mut streamed = false;
-        let mut text = String::new();
-        read_reply(
-            &serde_json::json!({
-                "type": "assistant",
-                "message": { "content": [{ "type": "text", "text": "찾았습니다." }] }
-            }),
-            &mut streamed,
-            &mut text,
-        );
-        assert_eq!(text, "찾았습니다.");
     }
 }
