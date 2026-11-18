@@ -3667,14 +3667,14 @@ mod tests {
         assert!(!asks_about_own_tool(shared.as_ref(), &store, &key, &asks("mcp__ari-1a2b3c4d__add_note")).await);
     }
 
-    /// The alias is the fork's brand slug and eight hex digits, new at every launch, and it is what
+    /// The alias is the fork's brand slug and sixteen hex digits, new at every launch, and it is what
     /// the configs name the server — no fixed product name.
     #[test]
     fn the_server_alias_is_the_brands_and_new_each_launch() {
         let (a, b) = (mcp::server_alias(), mcp::server_alias());
         assert_ne!(a, b);
         let hex = a.strip_prefix(concat!(env!("BRAND_SLUG"), "-")).expect("brand slug first");
-        assert!(hex.len() == 8 && hex.chars().all(|c| c.is_ascii_hexdigit()), "{a}");
+        assert!(hex.len() == 16 && hex.chars().all(|c| c.is_ascii_hexdigit()), "{a}");
         let server = mcp::ServerEntry { alias: a.clone(), url: "http://127.0.0.1:1/mcp/c".into() };
         assert_eq!(mcp::claude_config(&server)["mcpServers"][&a]["url"], "http://127.0.0.1:1/mcp/c");
         assert_eq!(mcp::acp_entry(&server)["name"], a.as_str());

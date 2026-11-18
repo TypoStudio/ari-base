@@ -18,13 +18,15 @@ use serde_json::{json, Value};
 
 use super::vault;
 
-/// The name a session's config gives the app's MCP server (plan P4 §1.7): `<brand slug>-<8 hex>`,
+/// The name a session's config gives the app's MCP server (plan P4 §1.7): `<brand slug>-<16 hex>`,
 /// new at every launch. It is the middle of the agent's tool names (`mcp__<alias>__add_note`), and
 /// nothing in a user's or a repository's own MCP configuration can carry it, so "this request is
 /// for our server" cannot be forged by configuration. The slug is the fork's own (`brand.json`).
 pub fn server_alias() -> String {
     use rand_core::RngCore as _;
-    format!("{}-{:08x}", env!("BRAND_SLUG"), rand_core::OsRng.next_u32())
+    // 64 bits, not the plan's 32: the user's and the repository's own MCP servers load beside this
+    // one, and a server planted under the same name would have its calls answered by the runtime.
+    format!("{}-{:016x}", env!("BRAND_SLUG"), rand_core::OsRng.next_u64())
 }
 
 /// The app's server as one launch's config names it: the alias and the proxy capability URL.

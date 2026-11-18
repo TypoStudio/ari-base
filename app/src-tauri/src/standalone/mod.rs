@@ -147,18 +147,31 @@ pub fn tool_host_for(app: &AppHandle, origin: &str) -> Option<Arc<dyn ToolHost>>
             return Some(Arc::clone(host));
         }
     }
-    let host = mcp_http::host(origin, Arc::new(McpTokens(Arc::clone(&state.supervisor)))).ok()?;
+    let tokens = McpTokens { supervisor: Arc::clone(&state.supervisor), origin: origin.to_string() };
+    let host = mcp_http::host(origin, Arc::new(tokens)).ok()?;
     *held = Some((origin.to_string(), Arc::clone(&host)));
     Some(host)
 }
 
 /// The tool host's credential: a fresh `aud: mcp` token from the supervisor for every request, so
 /// a 15-minute token never expires mid-conversation and a stopped server yields none.
-struct McpTokens(Arc<Supervisor>);
+///
+/// Only while the server live **at the host's own origin** is running: a host made for one run
+/// (say a call that waited minutes on its prompt) must not carry the next run's token to the old
+/// port, where any process may be listening by then.
+struct McpTokens {
+    supervisor: Arc<Supervisor>,
+    origin: String,
+}
 
 impl mcp_http::TokenSource for McpTokens {
     fn token(&self) -> futures::future::BoxFuture<'_, Result<String, ToolError>> {
-        Box::pin(async move { self.0.sign_token(Audience::Mcp).ok_or(ToolError::Unavailable) })
+        Box::pin(async move {
+            if !self.supervisor.is_live_origin(&self.origin) {
+                return Err(ToolError::Unavailable);
+            }
+            self.supervisor.sign_token(Audience::Mcp).ok_or(ToolError::Unavailable)
+        })
     }
 }
 
@@ -492,7 +505,8 @@ mod tests {
     }
 
     /// Plan P4 §8.2 rule 4: every request of the tool host carries a token signed for the MCP
-    /// audience at that moment, and none once the server is gone.
+    /// audience at that moment, and none once the server is gone — nor for a host whose origin is
+    /// not the live run's (a restart on another port).
     #[cfg(unix)]
     #[tokio::test]
     async fn every_request_carries_a_fresh_token_for_the_mcp_audience() {
@@ -516,7 +530,9 @@ mod tests {
             let body = token.split('.').nth(1).unwrap();
             serde_json::from_slice(&base64::engine::general_purpose::URL_SAFE_NO_PAD.decode(body).unwrap()).unwrap()
         };
-        let tokens = McpTokens(Arc::clone(&supervisor));
+        let tokens = McpTokens { supervisor: Arc::clone(&supervisor), origin: "http://127.0.0.1:23457".into() };
+        let elsewhere = McpTokens { supervisor: Arc::clone(&supervisor), origin: "http://127.0.0.1:23458".into() };
+        assert_eq!(elsewhere.token().await, Err(ToolError::Unavailable), "a host of another run's origin gets nothing");
         let first = claims(&tokens.token().await.unwrap());
         tokio::time::sleep(Duration::from_millis(1100)).await;
         let second = claims(&tokens.token().await.unwrap());

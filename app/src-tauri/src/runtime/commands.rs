@@ -2161,7 +2161,7 @@ impl CommandBackend for RuntimeBackend {
                         let woke = self
                             .sessions
                             .tool_gate()
-                            .is_some_and(|gate| gate.answered(&internal_ref, respond.decision));
+                            .is_some_and(|gate| gate.answered(&deployment, &conversation, &internal_ref, respond.decision));
                         if !woke {
                             return Err(coded_rejection(
                                 reject::PERMISSION_NOT_FOUND,

@@ -128,7 +128,7 @@ async fn a_capability_holder_gets_the_agents_prompt_and_nothing_more() {
         .decide(BUNDLED_ORIGIN, CONV, &record.permission_id, &record.request_hash, &record.turn_id, "allow", Decision::Allow, Elevation::Approve)
         .expect("decided");
     let internal = f.table.internal_ref(BUNDLED_ORIGIN, CONV, &record.permission_id).unwrap().unwrap();
-    assert!(f.gate.answered(&internal, Decision::Allow));
+    assert!(f.gate.answered(BUNDLED_ORIGIN, CONV, &internal, Decision::Allow));
     let done = json_of(write.await.unwrap()).await;
     assert_eq!(done["result"]["isError"], false, "{done}");
     assert_eq!(f.host.calls().len(), 2);
