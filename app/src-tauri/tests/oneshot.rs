@@ -602,6 +602,56 @@ mod http {
         assert!(server.wait_for_disconnects(1).await);
     }
 
+    /// The loop end to end through the coordinator: the model's native call goes to the gate, the
+    /// page sees `conversation.tool-call` (the host's tool, the app's id) and its result, then the
+    /// answer; `turn.ended.usage` sums both requests and the ledger has the turn under its runner.
+    #[tokio::test]
+    async fn an_http_turn_calls_a_host_tool_and_records_it() {
+        use simple_issue_tracker_relay_lib::runtime::toolhost::gate::UncheckedGate;
+        use simple_issue_tracker_relay_lib::runtime::toolhost::{FakeToolHost, ToolHost};
+        let server = FakeModelServer::start().await;
+        server.push(script::calls(Dialect::Ollama, "", &[("", "add_note", r#"{"title":"장보기"}"#)]));
+        server.push(script::text(Dialect::Ollama, &["메모를 남겼습니다."]));
+        let http = Http::new("ollama", &server).await;
+        let schema = serde_json::json!({ "type": "object", "additionalProperties": false, "required": ["title"], "properties": { "title": { "type": "string" } } });
+        let host = FakeToolHost::new(vec![FakeToolHost::tool("add_note", true, schema)]);
+        http.ctx.set_tool_host(ORIGIN, Some(host.clone() as Arc<dyn ToolHost>));
+        let shared: Arc<dyn RuntimeContext> = Arc::clone(&http.ctx) as Arc<dyn RuntimeContext>;
+        let runner = RuntimeModelRunner::new(Arc::clone(&shared), http.store.clone())
+            .with_tool_access(Arc::new(UncheckedGate::new(Arc::clone(&shared))));
+        let http = Http {
+            oneshot: Arc::new(Oneshot::new(shared, Arc::new(runner) as Arc<dyn ModelRunner>)),
+            ctx: Arc::clone(&http.ctx),
+            store: http.store.clone(),
+        };
+
+        http.ask("cmd_1", "장보기 메모 남겨줘").await;
+
+        assert_eq!(host.calls().len(), 1);
+        assert_eq!(host.calls()[0].args, serde_json::json!({ "title": "장보기" }));
+        let types: Vec<String> = http.events().into_iter().map(|(k, _)| k).collect();
+        assert_eq!(
+            types,
+            ["turn.started", "conversation.tool-call", "conversation.tool-result", "conversation.delta", "turn.ended"],
+        );
+        let call = &http.of("conversation.tool-call")[0];
+        assert_eq!(call["name"], "add_note");
+        assert_eq!(call["source"], "host");
+        assert_eq!(call["input"], serde_json::json!({ "title": "장보기" }));
+        let result = &http.of("conversation.tool-result")[0];
+        assert_eq!(result["toolUseId"], call["toolUseId"]);
+        assert_eq!(result["ok"], true);
+        let ended = &http.of("turn.ended")[0];
+        assert_eq!(ended["outcome"], "completed");
+        assert_eq!(ended["usage"]["outputTokens"], 2 * script::OUTPUT_TOKENS);
+        let storage = http.ctx.storage().expect("storage");
+        let ledger: (String, i64) = storage
+            .conn()
+            .query_row("SELECT runner_id, output FROM usage WHERE kind = 'turn'", [], |r| Ok((r.get(0)?, r.get(1)?)))
+            .expect("one ledger row");
+        assert_eq!(ledger, ("rnr_http".to_string(), 2 * script::OUTPUT_TOKENS as i64));
+    }
+
     /// A vendor error mid-stream fails the turn with the vendor's sentence; the turn's question is
     /// not kept for the next one as if it had been answered.
     #[tokio::test]

@@ -642,6 +642,8 @@ pub struct RuntimeModelRunner {
     oneshot_ids: Mutex<HashMap<(String, String), String>>,
     /// The model silence an HTTP turn allows; `limits::MODEL_SILENCE` but in tests.
     silence: Duration,
+    /// A test's gate, in place of the core's.
+    tools: Mutex<Option<Arc<dyn super::toolhost::gate::ToolAccess>>>,
 }
 
 impl RuntimeModelRunner {
@@ -655,6 +657,7 @@ impl RuntimeModelRunner {
             history: Mutex::new(HashMap::new()),
             oneshot_ids: Mutex::new(HashMap::new()),
             silence: super::toolhost::limits::MODEL_SILENCE,
+            tools: Mutex::new(None),
         }
     }
 
@@ -664,7 +667,8 @@ impl RuntimeModelRunner {
         self
     }
 
-    /// One HTTP turn: the stored history, the prompt, one streamed request (plan §2.6–2.7).
+    /// One HTTP turn: the stored history, the prompt, and the tool loop (plan §2.3–2.8) — the gate's
+    /// tools where this runner and model may have them, none otherwise.
     async fn http_turn(
         &self,
         turn: &ModelTurn,
@@ -672,61 +676,83 @@ impl RuntimeModelRunner {
         out: &dyn TurnOutput,
         cancel: &Cancel,
     ) -> Result<TurnDone, TurnFailure> {
-        use super::providers::{http::HttpDialect, system_text, ChatDialect, DeltaSink, Message, ModelError, ModelRequest, ToolChoice};
-        struct Shown<'a> {
-            out: &'a dyn TurnOutput,
-            text: String,
-        }
-        impl DeltaSink for Shown<'_> {
-            fn text(&mut self, delta: &str) {
-                self.text.push_str(delta);
-                self.out.delta(delta);
-            }
-        }
+        use super::providers::{http::HttpDialect, system_text, ModelError};
+        use super::toolloop::{self, LoopEnd, LoopTurn};
         let (origin, conversation) = (turn.deployment_id.as_str(), turn.conversation_id.as_str());
-        let mut messages = super::toolloop::history::load(self.ctx.as_ref(), origin, conversation);
-        let prompt = Message::User(turn.prompt.clone());
-        messages.push(prompt.clone());
-        let req = ModelRequest {
-            model: turn.model.clone(),
-            system: Some(system_text(None, None)),
-            messages,
-            tools: Vec::new(),
-            choice: ToolChoice::Auto,
-            max_output_tokens: super::toolloop::max_output_tokens(runner),
+        let conversation_id = super::ids::ConversationId::parse(conversation)
+            .map_err(|_| TurnFailure::new(reject::MODEL_ERROR, "대화 id 가 올바르지 않습니다."))?;
+        let support = toolloop::tool_support(runner);
+        let gate = self.tool_access();
+        let history = toolloop::history::load(self.ctx.as_ref(), origin, conversation);
+        let loop_turn = LoopTurn {
+            origin,
+            conversation_id: &conversation_id,
+            turn_id: &turn.turn_id,
+            model: &turn.model,
+            system: system_text(None, None),
+            max_output_tokens: toolloop::max_output_tokens(runner),
+            offer_tools: support.offers(),
         };
         let dialect = HttpDialect::of_runner(runner).with_silence(self.silence);
-        let mut shown = Shown { out, text: String::new() };
-        let reply = dialect.turn(&req, &mut shown, cancel).await;
-        let (kept, result) = match reply {
-            Ok(reply) => {
-                let text = match &reply.refusal {
-                    Some(refusal) if reply.text.trim().is_empty() => {
-                        out.delta(refusal);
-                        refusal.clone()
-                    }
-                    _ => reply.text.clone(),
-                };
-                let usage = reply.usage;
-                (
-                    vec![prompt, Message::Assistant { text, calls: Vec::new() }],
-                    Ok(TurnDone { usage: Some(turn_usage(usage)) }),
-                )
-            }
-            // An interrupted turn keeps the text it had shown.
-            Err(ModelError::Cancelled) if !shown.text.is_empty() => (
-                vec![prompt, Message::Assistant { text: shown.text.clone(), calls: Vec::new() }],
-                Ok(TurnDone::default()),
-            ),
-            Err(ModelError::Cancelled) => (Vec::new(), Ok(TurnDone::default())),
-            Err(e) => (Vec::new(), Err(TurnFailure::new(reject::MODEL_ERROR, e.message()))),
-        };
-        if let Err(e) = super::toolloop::history::append(self.ctx.as_ref(), origin, conversation, &kept)
-            .and_then(|()| super::toolloop::history::trim(self.ctx.as_ref(), origin, conversation))
-        {
-            eprintln!("[relay] model history not stored: {e}");
+        let mut events = LoopOut { out, ctx: self.ctx.as_ref(), origin, conversation };
+        let outcome = toolloop::run(&dialect, gate.as_ref(), &loop_turn, history, &turn.prompt, &mut events, cancel).await;
+        if let Err(e) = toolloop::history::trim(self.ctx.as_ref(), origin, conversation) {
+            eprintln!("[relay] model history not trimmed: {e}");
         }
-        result
+        if let Err(e) = super::usage::record(
+            self.ctx.as_ref(),
+            &super::usage::UsageRow {
+                origin,
+                conversation_id: Some(conversation),
+                turn_id: Some(&turn.turn_id),
+                runner_id: &runner.id,
+                model: &turn.model,
+                kind: super::usage::UsageKind::Turn,
+                input: outcome.usage.input,
+                output: outcome.usage.output,
+                cache_read: outcome.usage.cache_read,
+                cache_write: outcome.usage.cache_write,
+                cost_reported_micros: None,
+                at_ms: super::sessions::now_ms().max(0) as u64,
+            },
+        ) {
+            eprintln!("[relay] turn usage not recorded: {e}");
+        }
+        let usage = Some(turn_usage(outcome.usage));
+        match outcome.end {
+            LoopEnd::Completed | LoopEnd::Interrupted => Ok(TurnDone { usage }),
+            LoopEnd::OutOfTime => Err(TurnFailure::new(reject::MODEL_ERROR, "이 턴이 30분을 넘어 멈췄습니다.")),
+            // A server that refuses the first request that offered tools, on an account whose tools
+            // were only switched on (§2.2), has none.
+            LoopEnd::Failed { error: ModelError::Status { status: 400, message }, step: 1, tools_offered: true }
+                if support == toolloop::ToolSupport::OptIn =>
+            {
+                Err(TurnFailure::new(
+                    reject::TOOLS_UNSUPPORTED,
+                    format!("이 서버나 모델은 도구를 받지 않습니다. 계정의 도구 설정을 끄세요. ({message})"),
+                ))
+            }
+            LoopEnd::Failed { error, .. } => Err(TurnFailure::new(reject::MODEL_ERROR, error.message())),
+        }
+    }
+
+    /// The gate this runner's turns call: a test's, else the core's (through the session store), else
+    /// one that offers nothing.
+    fn tool_access(&self) -> Arc<dyn super::toolhost::gate::ToolAccess> {
+        if let Some(access) = self.tools.lock().expect("tool access").clone() {
+            return access;
+        }
+        match self.sessions.tool_gate() {
+            Some(gate) => gate as Arc<dyn super::toolhost::gate::ToolAccess>,
+            None => Arc::new(super::toolloop::NoTools),
+        }
+    }
+
+    /// Calls the gate through `access` instead of the core's — for tests, with
+    /// `toolhost::gate::UncheckedGate` and a scripted host.
+    pub fn with_tool_access(self, access: Arc<dyn super::toolhost::gate::ToolAccess>) -> RuntimeModelRunner {
+        *self.tools.lock().expect("tool access") = Some(access);
+        self
     }
 
     /// One process per turn, for a CLI that has no resident session (RLY-5-102).
@@ -833,6 +859,34 @@ impl RuntimeModelRunner {
         drop(flag);
         let _ = std::fs::remove_dir_all(&log_dir);
         answer
+    }
+}
+
+/// The loop's events onto the turn's output, and its history into `model_messages`.
+struct LoopOut<'a> {
+    out: &'a dyn TurnOutput,
+    ctx: &'a dyn RuntimeContext,
+    origin: &'a str,
+    conversation: &'a str,
+}
+
+impl super::toolloop::LoopEvents for LoopOut<'_> {
+    fn delta(&mut self, text: &str) {
+        self.out.delta(text);
+    }
+
+    fn tool_call(&mut self, call: &ToolCallShown) {
+        self.out.tool_call(call);
+    }
+
+    fn tool_result(&mut self, tool_use_id: &str, outcome: &super::toolhost::ToolOutcome) {
+        self.out.tool_result(tool_use_id, outcome.ok, &outcome.text, outcome.truncated);
+    }
+
+    fn keep(&mut self, messages: &[super::providers::Message]) {
+        if let Err(e) = super::toolloop::history::append(self.ctx, self.origin, self.conversation, messages) {
+            eprintln!("[relay] model history not stored: {e}");
+        }
     }
 }
 

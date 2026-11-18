@@ -30,9 +30,6 @@
 //! - a stream line over 1 MiB or a reply over 8 MiB fails the turn; a vendor error mid-stream
 //!   fails it with the vendor's message cut to 400 characters; an unknown event is skipped.
 
-// Removed when the tool loop (P4 lane L, step 3) uses the rest of the vocabulary.
-#![allow(dead_code)]
-
 pub(crate) mod anthropic;
 #[cfg(any(test, feature = "test-support"))]
 pub mod fake_server;

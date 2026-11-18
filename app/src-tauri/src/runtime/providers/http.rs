@@ -63,10 +63,6 @@ impl HttpDialect {
         self
     }
 
-    pub(crate) fn dialect(&self) -> Dialect {
-        self.dialect
-    }
-
     fn request(&self, client: &reqwest::Client, req: &ModelRequest) -> reqwest::RequestBuilder {
         let mut request = client
             .post(self.dialect.endpoint(&self.base_url))
