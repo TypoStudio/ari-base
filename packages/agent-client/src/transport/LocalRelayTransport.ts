@@ -67,6 +67,7 @@ import {
   type InnerCommand,
   type InnerEvent,
   type MetricsSnapshot,
+  type ModelPrice,
   type PermissionOption as RelayPermissionOption,
   type RelayAskAnswer,
   type RelayMaskedRunner,
@@ -1655,7 +1656,24 @@ function accountOf(row: RelayMaskedRunner): RunnerAccount {
   for (const key of ['managed', 'signedIn', 'limited', 'ask'] as const) {
     if (typeof row[key] === 'boolean') account[key] = row[key]
   }
+  const prices = pricesOf(row.prices)
+  if (prices) account.prices = prices
   return account
+}
+
+/**
+ * A row's `prices` map, or `undefined` when the row has none or any entry is not a price. Never a
+ * partial map: a page writes back the whole map, so a dropped entry would be a deleted price.
+ */
+function pricesOf(value: unknown): Record<string, ModelPrice> | undefined {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return undefined
+  const prices: Record<string, ModelPrice> = {}
+  for (const [model, price] of Object.entries(value)) {
+    const { inPerMTok, outPerMTok } = (price ?? {}) as Partial<ModelPrice>
+    if (![inPerMTok, outPerMTok].every((n) => typeof n === 'number' && Number.isFinite(n) && n >= 0)) return undefined
+    prices[model] = { inPerMTok: inPerMTok!, outPerMTok: outPerMTok! }
+  }
+  return prices
 }
 
 const USAGE_KEYS = [

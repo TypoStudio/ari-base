@@ -1772,10 +1772,12 @@ describe('LocalRelayTransport runners and settings', () => {
           return {
             runners: [
               { runnerId: 'rnr_a', kind: 'cli', type: 'claude', name: 'C', models: [], hasApiKey: false, envCount: 0,
-                billing: 'subscription', managed: true, signedIn: false, limited: true, tools: 'always', oneshot: 'restricted', ask: true },
-              // A value the contract does not name is dropped rather than passed on.
+                billing: 'subscription', managed: true, signedIn: false, limited: true, tools: 'always', oneshot: 'restricted', ask: true,
+                prices: { m1: { inPerMTok: 1, outPerMTok: 2.5 }, m2: { inPerMTok: 0, outPerMTok: 0 } } },
+              // A value the contract does not name is dropped rather than passed on. A price map with
+              // one unreadable entry is dropped whole: a page writes the whole map back.
               { runnerId: 'rnr_b', kind: 'http', type: 'ollama', name: 'O', models: [], hasApiKey: false, envCount: 0,
-                billing: 'free', tools: 'sometimes', ask: 'yes' },
+                billing: 'free', tools: 'sometimes', ask: 'yes', prices: { m1: { inPerMTok: 1, outPerMTok: 2 }, m2: { inPerMTok: -1 } } },
               // A P3 app: none of them.
               { runnerId: 'rnr_c', kind: 'http', type: 'ollama', name: 'P3', models: [], hasApiKey: false, envCount: 0 },
             ],
@@ -1796,7 +1798,8 @@ describe('LocalRelayTransport runners and settings', () => {
 
     const [a, b, c] = await transport.listRunners()
     expect(a).toMatchObject({ billing: 'subscription', managed: true, signedIn: false, limited: true, tools: 'always', oneshot: 'restricted', ask: true })
-    for (const key of ['billing', 'tools', 'ask', 'managed', 'signedIn', 'limited', 'oneshot']) {
+    expect(a!.prices).toEqual({ m1: { inPerMTok: 1, outPerMTok: 2.5 }, m2: { inPerMTok: 0, outPerMTok: 0 } })
+    for (const key of ['billing', 'tools', 'ask', 'managed', 'signedIn', 'limited', 'oneshot', 'prices']) {
       expect(b).not.toHaveProperty(key)
       expect(c).not.toHaveProperty(key)
     }

@@ -240,6 +240,7 @@ export function createFakeApi(options: { lang?: 'ko' | 'en'; state?: FakeState; 
         hasCredential: !!input.credential,
         managed: cli,
         signedIn: !cli,
+        prices: {},
       }
       agents.accounts.push(a)
       record('addAccount', { provider: input.provider, name: input.name })

@@ -406,6 +406,18 @@ export interface RelayMaskedRunner {
   oneshot?: RunnerOneshotForm
   /** Usable for `runners.ask`. */
   ask?: boolean
+  /**
+   * The prices the user stored for this account, USD per million tokens by model — the map
+   * `accounts_set_prices` replaces. Present (`{}` when none) once the app sends it; absent from an
+   * app that does not, so a page cannot tell "no prices" from "not told".
+   */
+  prices?: Record<string, ModelPrice>
+}
+
+/** USD per million tokens, as the user entered it (`accounts::Price`). */
+export interface ModelPrice {
+  inPerMTok: number
+  outPerMTok: number
 }
 
 /** Wire protocol of a resident session, spelled as `runners.list` spells it. */

@@ -391,7 +391,11 @@ function PricesDialog({
   const [model, setModel] = useState(initial)
   const [input, setInput] = useState(String(account.prices?.[initial]?.inPerMTok ?? ''))
   const [output, setOutput] = useState(String(account.prices?.[initial]?.outPerMTok ?? ''))
+  // `accounts_set_prices` replaces the whole map, so a save needs every stored price. An app that
+  // does not send them (the row has no `prices`) would have the other models' prices deleted.
+  const known = account.prices !== undefined
   const valid =
+    known &&
     !!model.trim() &&
     [input, output].every((v) => v.trim() !== '' && Number.isFinite(Number(v)) && Number(v) >= 0)
   return (
@@ -425,6 +429,14 @@ function PricesDialog({
         />
         <TextInput label={w('입력 가격', 'Input price')} value={input} onChange={setInput} width="100%" />
         <TextInput label={w('출력 가격', 'Output price')} value={output} onChange={setOutput} width="100%" />
+        {!known && (
+          <Text>
+            {w(
+              '앱이 저장된 가격을 알려 주지 않아 여기서는 저장할 수 없습니다. 저장하면 다른 모델의 가격이 지워집니다.',
+              'Prices cannot be saved here: the app does not report the stored prices, and saving would delete the other models’ prices.',
+            )}
+          </Text>
+        )}
         <ErrorNotice error={action.error} />
         <div className="actions">
           <Button label={w('취소', 'Cancel')} isDisabled={action.busy} onClick={onClose} />
@@ -435,6 +447,7 @@ function PricesDialog({
             isLoading={action.busy}
             onClick={() =>
               void action.run(async () => {
+                if (!known) return
                 await api.setAccountPrices(account.id, {
                   ...account.prices,
                   [model.trim()]: { inPerMTok: Number(input), outPerMTok: Number(output) },

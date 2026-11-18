@@ -21,5 +21,7 @@ export function accountView(row: RelayMaskedRunner): Account {
     tools: row.tools,
     oneshot: row.oneshot,
     ask: row.ask,
+    // Absent when the app does not send the stored prices: not the same as none, see PricesDialog.
+    ...(row.prices ? { prices: structuredClone(row.prices) } : {}),
   }
 }

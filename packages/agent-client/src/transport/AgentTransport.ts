@@ -11,6 +11,7 @@
 
 import type {
   HistoryCursor,
+  ModelPrice,
   RelayRoleChoice as RoleChoice,
   RelayRoleDefaults as RoleDefaults,
   RunnerBilling,
@@ -20,7 +21,7 @@ import type {
 } from '../relay/protocol'
 import type { TurnPage } from '../ask/transcript'
 
-export type { HistoryCursor, RoleChoice, RoleDefaults, RunnerBilling, RunnerOneshotForm, RunnerToolSupport, TurnPage, TurnUsage }
+export type { HistoryCursor, ModelPrice, RoleChoice, RoleDefaults, RunnerBilling, RunnerOneshotForm, RunnerToolSupport, TurnPage, TurnUsage }
 
 // ── Group 1: capabilities ────────────────────────────────────────────────────
 
@@ -156,6 +157,8 @@ export interface RunnerAccount {
   oneshot?: RunnerOneshotForm
   /** Usable for `agent.ask`. */
   ask?: boolean
+  /** The stored prices by model. Absent when the app did not say — not the same as none (`{}`). */
+  prices?: Record<string, ModelPrice>
 }
 
 export interface HttpRunner extends RunnerAccount {

@@ -139,6 +139,7 @@ function accountOf(r: Runner): Account {
     tools: r.tools,
     oneshot: r.oneshot,
     ask: r.ask,
+    ...(r.prices ? { prices: structuredClone(r.prices) } : {}),
   }
 }
 
