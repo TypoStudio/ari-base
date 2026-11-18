@@ -16,4 +16,6 @@
 // Removed when P4 wires this module in.
 #![allow(dead_code)]
 
+pub(crate) mod limits;
 pub(crate) mod schema;
+pub(crate) mod types;
