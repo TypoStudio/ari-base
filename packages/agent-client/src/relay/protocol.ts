@@ -97,6 +97,7 @@ export interface ConversationStartCommand extends CommandBase {
   mode: string
   /** Absent: the app's default folder. Never the empty string. */
   workspaceId?: string
+  /** At most 512 characters (code points), no control character; checked at decode, as `context.title`. */
   title?: string
   context?: ConversationContext
   /** Role instructions for this conversation only, ≤ 32 KiB (design §5.4). Applied from P4. */
@@ -246,6 +247,7 @@ export interface AttachmentPutCommand extends CommandBase {
   filename: string
   mimeType: string
   byteLength: number
+  /** Unpadded, canonical base64url of the 32-byte digest (43 characters); checked at decode. */
   sha256: string
   chunkIndex: number
   chunkCount: number

@@ -1221,6 +1221,8 @@ describe('LocalRelayTransport', () => {
       expect(chunk['route']).toBe(`/v1/conversations/${CONVERSATION_ID}/attachments`)
       expect(chunk['attachmentId']).toBe(handle)
       expect(chunk['sha256']).toBe(digest)
+      // The app's decode rule: canonical unpadded base64url of 32 bytes.
+      expect(chunk['sha256']).toMatch(/^[A-Za-z0-9_-]{42}[AEIMQUYcgkosw048]$/)
       expect(chunk['byteLength']).toBe(bytes.length)
       expect(chunk['chunkIndex']).toBe(index)
       expect(chunk['chunkCount']).toBe(3)
