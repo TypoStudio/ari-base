@@ -991,8 +991,10 @@ async fn the_runner_list_carries_no_secret_field_but_the_env() {
     assert_eq!(runners[0]["runnerId"], "rnr_claude");
     assert_eq!(runners[0]["kind"], "cli");
     assert_eq!(runners[0]["models"][1], "opus");
-    // The environment as stored, not the settings window's placeholder.
-    assert_eq!(runners[0]["env"]["ANTHROPIC_API_KEY"], "sk-ant-notreal");
+    // The environment's names, not the settings window's placeholder — and, ported for plan P4
+    // §5.3, an empty value for the stored credential rather than the credential itself.
+    assert_eq!(runners[0]["env"]["ANTHROPIC_API_KEY"], "");
+    assert!(!plaintext.contains("sk-ant-notreal"), "{plaintext}");
     assert_eq!(runners[1]["runnerId"], "rnr_ollama");
     assert_eq!(runners[1]["kind"], "http");
 }

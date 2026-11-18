@@ -99,6 +99,48 @@ pub fn managed_login_offered(runner_type: &str) -> bool {
     env!("BRAND_MANAGED_LOGIN").split(',').any(|t| !t.is_empty() && t == runner_type)
 }
 
+/// What the app last learned about an account's login and limits (plan P4 §5.3, §5.6). In memory
+/// only: a restart forgets it, and the projection then leaves `signedIn` out rather than guess.
+#[derive(Debug, Clone, Copy, Default)]
+struct Status {
+    signed_in: Option<bool>,
+    /// When a CLI said this account reached a limit; cleared by the next turn that succeeds.
+    limited_at_ms: Option<u64>,
+}
+
+fn statuses() -> std::sync::MutexGuard<'static, std::collections::HashMap<String, Status>> {
+    static STATUSES: std::sync::OnceLock<std::sync::Mutex<std::collections::HashMap<String, Status>>> =
+        std::sync::OnceLock::new();
+    STATUSES.get_or_init(Default::default).lock().expect("account status lock")
+}
+
+/// Whether the account's login was confirmed (`accounts_status`), or `None` when not known.
+pub fn signed_in(runner_id: &str) -> Option<bool> {
+    statuses().get(runner_id).and_then(|s| s.signed_in)
+}
+
+pub(crate) fn set_signed_in(runner_id: &str, signed_in: Option<bool>) {
+    statuses().entry(runner_id.to_string()).or_default().signed_in = signed_in;
+}
+
+/// Whether a CLI reported that this account reached a limit and no turn has succeeded since.
+pub fn limited(runner_id: &str) -> bool {
+    statuses().get(runner_id).is_some_and(|s| s.limited_at_ms.is_some())
+}
+
+/// A CLI said the account reached a limit. Which line each CLI emits is not verified (plan §5.6),
+/// so no reader calls this yet; a turn path that recognises one does.
+pub fn note_limit(runner_id: &str, at_ms: u64) {
+    statuses().entry(runner_id.to_string()).or_default().limited_at_ms = Some(at_ms);
+}
+
+/// A turn on the account succeeded: whatever limit was reported is over.
+pub fn note_turn_succeeded(runner_id: &str) {
+    if let Some(status) = statuses().get_mut(runner_id) {
+        status.limited_at_ms = None;
+    }
+}
+
 #[cfg(test)]
 mod seam_tests {
     use super::*;

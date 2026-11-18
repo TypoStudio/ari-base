@@ -1858,11 +1858,13 @@ async fn no_secret_no_absolute_path_and_no_session_key_reaches_any_answer() {
     let runners = open_sealed(&conn.keys, &runners_reply);
     assert_eq!(runners["type"], "command.completed", "{runners}");
     assert_eq!(runners["result"]["runners"].as_array().unwrap().len(), 2);
+    // Ported (plan P4 §5.3): the name of a stored credential comes back, its value does not.
     assert_eq!(
         runners["result"]["runners"][0]["env"]["ANTHROPIC_API_KEY"],
-        "sk-ant-notreal",
-        "the environment is the page's setting and comes back as stored: {runners}"
+        "",
+        "a stored credential is never sent to a page: {runners}"
     );
+    assert!(!runners.to_string().contains("sk-ant-notreal"), "{runners}");
 
     let capabilities_reply = app.get(&conn, "/v1/capabilities").await;
     let capabilities = open_sealed(&conn.keys, &capabilities_reply);

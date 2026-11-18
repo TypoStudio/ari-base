@@ -1,7 +1,7 @@
 use super::environment::credential_key;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
-use url::{Host, Url};
+use url::Url;
 
 /// This is the plan's optional Runner.account field, independent of either runner variant.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -53,21 +53,10 @@ pub fn billing_kind(input: BillingInput<'_>) -> Result<BillingKind, &'static str
             if !matches!(url.scheme(), "http" | "https") || url.host().is_none() {
                 return Err("invalid HTTP endpoint");
             }
-            if has_key {
-                return Ok(BillingKind::Metered);
-            }
-            let local = match url.host() {
-                Some(Host::Ipv4(ip)) => ip.is_loopback(),
-                Some(Host::Ipv6(ip)) => ip.is_loopback(),
-                Some(Host::Domain(name)) => name.eq_ignore_ascii_case("localhost"),
-                None => false,
-            };
-            // The plan does not classify a remote HTTP endpoint without a key. Fail closed.
-            if local {
-                Ok(BillingKind::Local)
-            } else {
-                Err("remote HTTP account needs a key")
-            }
+            // A key is pay-per-use wherever it is sent. Without one the server is the user's own,
+            // on this computer or on their network (a self-hosted model server is the realistic
+            // case), so it is `local` whatever its host (owner decision, 2026-11-18).
+            Ok(if has_key { BillingKind::Metered } else { BillingKind::Local })
         }
     }
 }

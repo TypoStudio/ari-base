@@ -9,8 +9,8 @@ keychain code. It starts no process and never reads a CLI credential's contents.
 `AccountId` mirrors P3's `RunnerId`: `[A-Za-z0-9_-]{1,128}`, case-sensitive, including
 serde validation. `AccountOptions` is exactly the optional `account` object in plan
 §5.1. `BillingInput` takes a transport, endpoint and credential presence/names from
-the registry; no credential value is needed. `Metered` means pay-per-use. A remote
-HTTP endpoint without a key has no billing rule in the plan and returns an error.
+the registry; no credential value is needed. `Metered` means pay-per-use. An HTTP
+endpoint without a key is `Local` whatever its host (owner decision, 2026-11-18).
 
 `prepare(data, id, provider, deny)` requires an existing app-owned absolute data
 directory. Its ancestors must not be symlinks. On macOS the caller should obtain

@@ -370,7 +370,10 @@ async fn an_approved_exec_command_is_stored_and_the_answer_names_none_of_it() {
     assert_eq!(rows.len(), 1);
     assert_eq!(rows[0]["hasApiKey"], true);
     assert_eq!(rows[0]["env"]["ACME_REGION"], CANARY_ENV_VALUE, "{listed}");
-    assert_eq!(rows[0]["env"]["ACME_API_KEY"], CANARY_KEY, "{listed}");
+    // Ported (plan P4 §5.3): a credential-shaped value no longer leaves the machine — its name
+    // does, with an empty value, which `runners.update` reads as "keep what is stored".
+    assert_eq!(rows[0]["env"]["ACME_API_KEY"], "", "{listed}");
+    assert!(!listed.to_string().contains(CANARY_KEY), "the stored key reached the page: {listed}");
     only_the_env_crossed(&listed);
 }
 
