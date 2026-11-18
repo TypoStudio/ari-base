@@ -119,7 +119,6 @@ export function createFakeApi(options: { lang?: 'ko' | 'en'; state?: FakeState; 
           { at: 1805500801000, text: ko ? '로컬 러너를 감지했습니다.' : 'Local runner detected.' },
         ]
   const signInListeners = new Set<(event: SignInEvent) => void>()
-  const closeListeners = new Set<() => void>()
   const calls: { name: string; args?: unknown }[] = []
   const record = (name: string, args?: unknown) => calls.push({ name, args })
   const check = () => {
@@ -359,12 +358,6 @@ export function createFakeApi(options: { lang?: 'ko' | 'en'; state?: FakeState; 
       record('confirmAnswer', { id, approved })
       question = null
     },
-    onCloseRequested: async (f) => {
-      closeListeners.add(f)
-      return () => {
-        closeListeners.delete(f)
-      }
-    },
     standaloneStatus: async () => copy(standalone),
     standaloneInstallLatest: async () => {
       check()
@@ -428,9 +421,6 @@ export function createFakeApi(options: { lang?: 'ko' | 'en'; state?: FakeState; 
     calls,
     replaceQuestion: (q: ConfirmView | null) => {
       question = copy(q)
-    },
-    close: () => {
-      for (const f of closeListeners) f()
     },
     appendLog: (text: string) => logs.push({ at: Date.now(), text }),
   }

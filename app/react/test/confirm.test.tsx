@@ -1,3 +1,5 @@
+import { readFileSync } from 'node:fs'
+import { resolve } from 'node:path'
 import { act, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { describe, expect, it, vi } from 'vitest'
 import { App } from '../src/App'
@@ -58,17 +60,13 @@ describe('native confirmation binding', () => {
     expect(pending).toHaveBeenCalledTimes(1)
     expect(f.calls).not.toContainEqual({ name: 'confirmAnswer', args: { id: 99, approved: true } })
   })
-  it('refuses on native close, and ignores another close after deciding', async () => {
-    const f = show()
-    render(<App api={f.api} lang="en" screen="confirm" />)
-    await screen.findByTestId('confirm-detail')
-    await act(async () => {
-      f.close()
-      f.close()
-    })
-    expect(f.calls.filter((c) => c.name === 'confirmAnswer')).toEqual([
-      { name: 'confirmAnswer', args: { id: 45, approved: false } },
-    ])
+  it('never listens for the close request, which would keep the native window from closing', () => {
+    // Tauri prevents the close whenever a page listens to it, and the confirm window may not
+    // destroy itself. Rust's deny_if_current refuses on close.
+    const sources = ['src/platform/tauri.ts', 'src/screens/Confirm.tsx', 'src/mount.tsx'].map((p) =>
+      readFileSync(resolve(import.meta.dirname, '..', p), 'utf8'),
+    )
+    for (const source of sources) expect(source).not.toMatch(/onCloseRequested|close-requested|CLOSE_REQUESTED/)
   })
   it('Escape refuses the displayed question', async () => {
     const f = show()

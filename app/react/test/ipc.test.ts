@@ -32,7 +32,6 @@ describe('IPC and bundle contract', () => {
     const ipc = vi.fn<Invoke>().mockResolvedValue(undefined)
     const api = createTauriApi(f.api.agent, f.api, ipc as Invoke, {
       signIn: async () => () => {},
-      close: async () => () => {},
     })
     await api.confirmAnswer(31, false)
     await api.openServer('https://example.com', true)

@@ -108,7 +108,6 @@ export interface AppApi {
   copyText(text: string): Promise<void>
   confirmPending(): Promise<ConfirmView | null>
   confirmAnswer(id: number, approved: boolean): Promise<void>
-  onCloseRequested(handler: () => void): Promise<Dispose>
   standaloneStatus(): Promise<StandaloneView>
   standaloneInstallLatest(): Promise<StandaloneView>
   standaloneInstallLocal(archivePath: string): Promise<StandaloneView>

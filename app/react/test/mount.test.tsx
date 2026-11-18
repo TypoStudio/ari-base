@@ -4,7 +4,7 @@ import { waitFor } from '@testing-library/react'
 const ipc = vi.hoisted(() => vi.fn(async (_command: string, _args?: unknown): Promise<unknown> => undefined))
 vi.mock('@tauri-apps/api/core', () => ({ isTauri: () => true, invoke: ipc }))
 vi.mock('@tauri-apps/api/window', () => ({
-  getCurrentWindow: () => ({ listen: async () => () => {}, onCloseRequested: async () => () => {} }),
+  getCurrentWindow: () => ({ listen: async () => () => {} }),
 }))
 const { mount } = await import('../src/mount')
 

@@ -40,13 +40,14 @@ export type AgentSettingsPort = Pick<
 export type Invoke = <T>(command: string, args?: Record<string, unknown>) => Promise<T>
 export interface NativeEvents {
   signIn(handler: (event: SignInEvent) => void): Promise<() => void>
-  close(handler: () => void): Promise<() => void>
 }
+// No page listens for the window's close request. Any JS listener on it makes Tauri prevent the
+// native close and leaves closing to the page, which needs core:window:allow-destroy; the confirm
+// window does not hold it, so it could never close. Rust's deny_if_current answers a close.
+
 const nativeEvents: NativeEvents = {
   // Arrives in P4: window-targeted, text-only login progress. Never listen application-wide.
   signIn: (handler) => getCurrentWindow().listen<SignInEvent>(ACCOUNT_SIGN_IN_EVENT, (event) => handler(event.payload)),
-  // Exists today: leave the close unprevented; Rust's deny_if_current is authoritative.
-  close: (handler) => getCurrentWindow().onCloseRequested(handler),
 }
 
 export function createTauriApi(
@@ -108,7 +109,6 @@ export function createTauriApi(
     copyText: (text) => navigator.clipboard.writeText(text), // Exists today: webview clipboard, explicit user action.
     confirmPending: () => ipc('confirm_pending'), // Exists today; deploymentId retained by P3.
     confirmAnswer: (id, approved) => ipc('confirm_answer', { id, approved }), // Exists today; exact displayed id only.
-    onCloseRequested: events.close, // Exists today: native window event; backend close refuses even if JS failed.
     standaloneStatus: () => ipc('standalone_status'), // Exists today after P7b; no setup/runtime fields.
     standaloneInstallLatest: () => ipc('standalone_install_latest'), // Exists today.
     standaloneInstallLocal: (archivePath) => ipc('standalone_install', { archivePath, manifestPath: null }), // Exists today; debug only.

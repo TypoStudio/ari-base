@@ -27,22 +27,8 @@ export function Confirm({ api }: { api: AppApi }) {
   const deny = useRef<HTMLButtonElement>(null)
   useEffect(() => {
     let live = true
-    let unlisten: (() => void) | undefined
-    api
-      .onCloseRequested(() => {
-        const q = current.current
-        if (!q || decided.current) return
-        decided.current = true
-        // Rust independently denies on close, including when this IPC cannot finish.
-        void api.confirmAnswer(q.id, false).catch(() => {})
-      })
-      .then((off) => {
-        if (live) unlisten = off
-        else off()
-      })
-      .catch((e) => {
-        if (live) setError(e)
-      })
+    // Closing the window refuses in Rust (deny_if_current). Deliberately no close listener here:
+    // registering one would stop the native close (see platform/tauri.ts).
     void api
       .confirmPending()
       .then((q) => {
@@ -59,7 +45,6 @@ export function Confirm({ api }: { api: AppApi }) {
       })
     return () => {
       live = false
-      unlisten?.()
       current.current = null
     }
   }, [api])
