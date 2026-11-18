@@ -1,0 +1,254 @@
+/*
+ * @ari/agent-ui — the few pieces Astryx has no component for: the chat frame that hosts our own
+ * scroller, session rows, the diff table, the floating window, a few text tones.
+ *
+ * Plain CSS, not StyleX: `stylex.create()` needs the StyleX compiler, which neither the app nor this
+ * package runs (P0 bench). Every colour, radius, shadow and spacing is a theme custom property, so
+ * these pieces follow the active Astryx theme, light and dark, like the components around them.
+ * Class names are prefixed `aui-` and nothing here styles an Astryx class.
+ */
+
+/* ── text tones ─────────────────────────────────────────────────────────── */
+.aui-text-error { color: var(--color-text-error); }
+.aui-text-success { color: var(--color-text-success); }
+.aui-mono { font-family: var(--font-family-code); font-size: var(--text-code-size); font-variant-numeric: tabular-nums; }
+.aui-pre-wrap { white-space: pre-wrap; overflow-wrap: anywhere; }
+.aui-pre {
+  margin: 0;
+  padding: var(--spacing-2) var(--spacing-3);
+  max-height: 240px;
+  overflow: auto;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  font-family: var(--font-family-code);
+  font-size: var(--text-code-size);
+  line-height: var(--text-code-leading);
+  background: var(--color-background-muted);
+  border-radius: var(--radius-element);
+  color: var(--color-text-primary);
+}
+.aui-pre-short { max-height: 180px; }
+.aui-chip-anchor { display: inline-flex; border-radius: var(--radius-full); }
+.aui-chip-anchor:focus-visible { outline: 2px solid var(--color-accent); outline-offset: 2px; }
+
+/* ── markdown safety (S-07) ─────────────────────────────────────────────── */
+.aui-md-link { color: var(--color-text-accent); text-decoration: underline; text-underline-offset: 2px; cursor: pointer; }
+.aui-md-unlinked { color: inherit; }
+.aui-md-h { margin: 1.2em 0 0.5em; font-family: var(--font-family-heading); color: var(--color-text-primary); }
+.aui-md-h:first-child { margin-block-start: 0; }
+.aui-md-h1 { font-size: var(--text-heading-1-size); line-height: var(--text-heading-1-leading); font-weight: var(--text-heading-1-weight); }
+.aui-md-h2 { font-size: var(--text-heading-2-size); line-height: var(--text-heading-2-leading); font-weight: var(--text-heading-2-weight); }
+.aui-md-h3 { font-size: var(--text-heading-3-size); line-height: var(--text-heading-3-leading); font-weight: var(--text-heading-3-weight); }
+.aui-md-h4 { font-size: var(--text-heading-4-size); line-height: var(--text-heading-4-leading); font-weight: var(--text-heading-4-weight); }
+.aui-md-h5 { font-size: var(--text-heading-5-size); line-height: var(--text-heading-5-leading); font-weight: var(--text-heading-5-weight); }
+.aui-md-h6 { font-size: var(--text-heading-6-size); line-height: var(--text-heading-6-leading); font-weight: var(--text-heading-6-weight); }
+.aui-md-img { max-width: 100%; height: auto; border-radius: var(--radius-element); }
+.aui-md-img-gate {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--spacing-2);
+  padding: var(--spacing-1) var(--spacing-1) var(--spacing-1) var(--spacing-3);
+  border: 1px dashed var(--color-border-emphasized);
+  border-radius: var(--radius-element);
+  color: var(--color-text-secondary);
+  font-size: var(--text-supporting-size);
+}
+.aui-md-img-gate-text { overflow-wrap: anywhere; }
+
+/* ── chat frame ─────────────────────────────────────────────────────────── */
+.aui-chat { display: flex; flex-direction: column; height: 100%; min-height: 0; background: var(--color-background-body); }
+.aui-strip {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: var(--spacing-2);
+  padding: var(--spacing-2) var(--spacing-3);
+  border-block-end: 1px solid var(--color-border);
+  min-height: 44px;
+  box-sizing: border-box;
+}
+.aui-strip-spacer { flex: 1 1 auto; }
+.aui-strip-title { flex: 1 1 auto; min-width: 4em; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: var(--font-weight-semibold); }
+.aui-strip { flex-wrap: nowrap; }
+.aui-strip > :not(.aui-strip-title):not(.aui-strip-spacer) { flex: none; }
+.aui-blockers { display: flex; flex-direction: column; gap: var(--spacing-2); padding-block: var(--spacing-2) var(--spacing-4); max-width: 100%; }
+.aui-ctx {
+  font-family: var(--font-family-code);
+  font-size: var(--text-supporting-size);
+  padding: 2px var(--spacing-2);
+  border-radius: var(--radius-full);
+  background: var(--color-background-muted);
+  color: var(--color-text-secondary);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+.aui-ctx[data-level='warn'] { background: var(--color-warning-muted); color: var(--color-on-warning-muted); }
+.aui-ctx[data-level='high'] { background: var(--color-error-muted); color: var(--color-on-error-muted); }
+/* ChatLayout's dock is position: fixed while it is given a scrollRef; `contain: paint` makes this
+   frame its containing block, so the dock sits at the bottom of the frame while our scroller scrolls. */
+.aui-chat-frame { position: relative; flex: 1 1 auto; min-height: 0; display: flex; contain: paint; }
+.aui-chat-scroller { flex: 1 1 auto; min-height: 0; overflow: auto; overscroll-behavior: contain; }
+.aui-chat-scroller > .astryx-chat-layout { min-height: 100%; }
+.aui-older { display: flex; justify-content: center; align-items: center; gap: var(--spacing-2); padding: var(--spacing-2); color: var(--color-text-secondary); font-size: var(--text-supporting-size); }
+.aui-jump { position: absolute; inset-inline: 0; bottom: 152px; display: flex; justify-content: center; pointer-events: none; z-index: 3; }
+.aui-jump > * { pointer-events: auto; }
+.aui-dock { display: flex; flex-direction: column; gap: var(--spacing-2); }
+.aui-dock-extras { display: flex; flex-direction: column; gap: var(--spacing-2); max-height: 45vh; overflow: auto; }
+.aui-workbar { display: inline-flex; align-items: center; gap: var(--spacing-2); color: var(--color-text-secondary); font-size: var(--text-supporting-size); min-width: 0; }
+.aui-workbar > span:not(.aui-mono) { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
+.aui-thinking { color: var(--color-text-secondary); font-style: italic; font-size: var(--text-supporting-size); white-space: pre-wrap; }
+.aui-thinking-label { font-style: normal; font-weight: var(--font-weight-semibold); }
+.aui-row-error, .aui-row-warning {
+  display: flex;
+  align-items: flex-start;
+  gap: var(--spacing-2);
+  padding: var(--spacing-2) var(--spacing-3);
+  border-radius: var(--radius-element);
+  font-size: var(--text-body-size);
+}
+.aui-row-error { background: var(--color-error-muted); color: var(--color-on-error-muted); }
+.aui-row-warning { background: var(--color-warning-muted); color: var(--color-on-warning-muted); align-items: center; }
+.aui-sent-files { display: flex; flex-wrap: wrap; gap: var(--spacing-1); margin-block-start: var(--spacing-2); }
+.aui-sent-thumb { max-width: 160px; max-height: 120px; border-radius: var(--radius-inner); object-fit: cover; }
+.aui-sent-file { font-size: var(--text-supporting-size); padding: 1px var(--spacing-2); border-radius: var(--radius-full); background: color-mix(in srgb, currentColor 14%, transparent); }
+.aui-tool-detail { display: flex; flex-direction: column; gap: var(--spacing-1); }
+.aui-tool-detail-label { font-size: var(--text-supporting-size); color: var(--color-text-secondary); font-weight: var(--font-weight-medium); margin-block-start: var(--spacing-1); }
+
+/* ── composer attachments ───────────────────────────────────────────────── */
+.aui-composer { border-radius: var(--radius-container); transition: box-shadow var(--duration-fast) ease; }
+.aui-composer[data-drag-over] { box-shadow: 0 0 0 2px var(--color-accent); }
+.aui-chips { display: flex; flex-wrap: wrap; gap: var(--spacing-1); }
+.aui-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--spacing-1);
+  max-width: 260px;
+  padding: 2px 2px 2px var(--spacing-2);
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-element);
+  background: var(--color-background-card);
+  font-size: var(--text-supporting-size);
+}
+.aui-chip[data-state='failed'] { border-color: var(--color-border-error); }
+.aui-chip[data-state='uploading'] { color: var(--color-text-secondary); }
+.aui-chip-thumb { width: 22px; height: 22px; border-radius: var(--radius-inner); object-fit: cover; }
+.aui-chip-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
+.aui-chip-meta { font-variant-numeric: tabular-nums; color: var(--color-text-secondary); }
+
+/* ── diff ───────────────────────────────────────────────────────────────── */
+.aui-diff { overflow: auto; border: 1px solid var(--color-border); border-radius: var(--radius-element); background: var(--color-syntax-background, var(--color-background-card)); }
+.aui-diff-path {
+  position: sticky; top: 0; z-index: 1;
+  padding: var(--spacing-1) var(--spacing-3);
+  font-family: var(--font-family-code); font-size: var(--text-supporting-size);
+  background: var(--color-background-muted); color: var(--color-text-secondary);
+  border-block-end: 1px solid var(--color-border);
+}
+.aui-diff-table { border-collapse: collapse; width: 100%; font-family: var(--font-family-code); font-size: var(--text-code-size); line-height: 1.5; }
+.aui-diff-table td { padding: 0; vertical-align: top; }
+.aui-diff-no { width: 3.2em; min-width: 3.2em; padding-inline: var(--spacing-1) !important; text-align: end; color: var(--color-text-secondary); user-select: none; opacity: 0.8; }
+.aui-diff-sign { width: 1.4em; text-align: center; user-select: none; color: var(--color-text-secondary); }
+.aui-diff-code { white-space: pre-wrap; overflow-wrap: anywhere; padding-inline-end: var(--spacing-3) !important; color: var(--color-text-primary); }
+.aui-diff-add { background: var(--color-success-muted); }
+.aui-diff-add .aui-diff-sign { color: var(--color-text-success); }
+.aui-diff-del { background: var(--color-error-muted); }
+.aui-diff-del .aui-diff-sign { color: var(--color-text-error); }
+.aui-diff-hunk, .aui-diff-meta { background: var(--color-background-muted); color: var(--color-text-secondary); }
+.aui-diff-hunk-text { padding: 2px var(--spacing-3) !important; }
+
+/* ── session list ───────────────────────────────────────────────────────── */
+.aui-sessions { display: flex; flex-direction: column; gap: var(--spacing-3); }
+.aui-sessions-center { display: flex; flex-direction: column; align-items: center; gap: var(--spacing-2); padding: var(--spacing-8) 0; }
+.aui-session-group-head { display: flex; align-items: center; justify-content: space-between; gap: var(--spacing-2); min-height: 32px; }
+.aui-group-toggle {
+  display: inline-flex; align-items: center; gap: var(--spacing-2);
+  padding: var(--spacing-1) var(--spacing-1); margin: 0; border: 0; background: none; color: inherit; font: inherit;
+  border-radius: var(--radius-element); cursor: pointer;
+}
+.aui-group-toggle:hover { background: var(--color-overlay-hover); }
+.aui-group-toggle:focus-visible { outline: 2px solid var(--color-accent); outline-offset: 1px; }
+.aui-group-toggle h3 { margin: 0; font-size: var(--text-label-size); }
+.aui-session-group[data-group='needsReply'] .aui-group-toggle h3 { color: var(--color-text-warning); }
+.aui-session-rows { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; }
+.aui-session-row { display: flex; align-items: center; gap: var(--spacing-2); border-radius: var(--radius-element); padding-inline-end: var(--spacing-2); }
+.aui-session-row + .aui-session-row { box-shadow: 0 -1px 0 var(--color-border); }
+.aui-session-row:hover, .aui-session-row[data-selected] { background: var(--color-overlay-hover); }
+.aui-session-row[data-selected] { box-shadow: inset 3px 0 0 var(--color-accent); }
+.aui-session-main {
+  flex: 1 1 auto; min-width: 0;
+  display: flex; flex-direction: column; gap: 2px;
+  padding: var(--spacing-2) var(--spacing-3);
+  margin: 0; border: 0; background: none; color: inherit; font: inherit; text-align: start; cursor: pointer;
+  border-radius: var(--radius-element);
+}
+.aui-session-main:focus-visible { outline: 2px solid var(--color-accent); outline-offset: -2px; }
+.aui-session-line1 { display: flex; align-items: center; gap: var(--spacing-2); min-width: 0; }
+.aui-session-time { flex: none; white-space: nowrap; }
+.aui-session-time * { white-space: nowrap; }
+.aui-session-title { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: var(--font-weight-medium); }
+.aui-session-line2 { display: flex; align-items: center; gap: var(--spacing-1); min-width: 0; padding-inline-start: calc(var(--spacing-2) + 10px); color: var(--color-text-secondary); font-size: var(--text-supporting-size); white-space: nowrap; overflow: hidden; }
+.aui-session-state { font-weight: var(--font-weight-medium); flex: none; }
+.aui-session-state[data-group='needsReply'] { color: var(--color-text-warning); }
+.aui-session-state[data-group='running'] { color: var(--color-text-accent); }
+.aui-session-meta { overflow: hidden; text-overflow: ellipsis; min-width: 0; }
+.aui-session-meta::before { content: '·'; margin-inline-end: var(--spacing-1); }
+.aui-session-actions { display: inline-flex; align-items: center; gap: var(--spacing-1); flex: none; }
+
+/* ── settings ───────────────────────────────────────────────────────────── */
+.aui-folder-chip {
+  display: inline-flex; align-items: center; gap: var(--spacing-1);
+  padding: var(--spacing-1) var(--spacing-2);
+  border: 1px solid var(--color-border); border-radius: var(--radius-element);
+  font-size: var(--text-supporting-size);
+}
+.aui-roles { display: grid; grid-template-columns: max-content minmax(180px, 1fr) minmax(140px, 0.8fr); gap: var(--spacing-2) var(--spacing-3); align-items: center; }
+.aui-roles-row { display: contents; }
+
+/* ── toasts ─────────────────────────────────────────────────────────────── */
+.aui-toasts {
+  position: fixed; inset-inline-start: var(--spacing-4); bottom: var(--spacing-4); z-index: 3000;
+  display: flex; flex-direction: column; gap: var(--spacing-2);
+  width: min(24rem, calc(100vw - 2 * var(--spacing-4)));
+}
+.aui-toast-body { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+.aui-toast-title { font-weight: var(--font-weight-semibold); }
+.aui-toast-text { opacity: 0.85; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
+
+/* ── floating window ────────────────────────────────────────────────────── */
+/* The outer box only positions; the frame inside clips to the rounded corners. The resize handles
+   straddle the frame's edge from the outer box, so a corner is a full square in every engine. */
+.aui-window { position: fixed; box-sizing: border-box; }
+.aui-window-frame {
+  position: absolute; inset: 0;
+  display: flex; flex-direction: column;
+  background: var(--color-background-surface, var(--color-background-card));
+  color: var(--color-text-primary);
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-container);
+  box-shadow: var(--shadow-med);
+  overflow: hidden;
+}
+.aui-window[data-top] .aui-window-frame { box-shadow: var(--shadow-high); border-color: var(--color-border-emphasized); }
+.aui-window[data-maximized] .aui-window-frame { border-radius: 0; }
+.aui-window-title {
+  display: flex; align-items: center; gap: var(--spacing-1);
+  height: 40px; flex: none; box-sizing: border-box;
+  padding-inline: var(--spacing-3) var(--spacing-1);
+  border-block-end: 1px solid var(--color-border);
+  background: var(--color-background-muted);
+  cursor: grab; user-select: none; touch-action: none;
+}
+.aui-window[data-maximized] .aui-window-title { cursor: default; }
+.aui-window-title:active { cursor: grabbing; }
+.aui-window-title-text { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: var(--font-weight-semibold); font-size: var(--text-label-size); }
+.aui-window-body { flex: 1 1 auto; min-height: 0; display: flex; flex-direction: column; }
+.aui-window-handle { position: absolute; z-index: 2; touch-action: none; }
+.aui-window-handle[data-edge='n'] { top: -4px; height: 8px; inset-inline: 12px; cursor: ns-resize; }
+.aui-window-handle[data-edge='s'] { bottom: -4px; height: 8px; inset-inline: 12px; cursor: ns-resize; }
+.aui-window-handle[data-edge='w'] { left: -4px; width: 8px; inset-block: 12px; cursor: ew-resize; }
+.aui-window-handle[data-edge='e'] { right: -4px; width: 8px; inset-block: 12px; cursor: ew-resize; }
+.aui-window-handle[data-edge='nw'] { top: -4px; left: -4px; width: 16px; height: 16px; cursor: nwse-resize; }
+.aui-window-handle[data-edge='se'] { bottom: -4px; right: -4px; width: 16px; height: 16px; cursor: nwse-resize; }
+.aui-window-handle[data-edge='ne'] { top: -4px; right: -4px; width: 16px; height: 16px; cursor: nesw-resize; }
+.aui-window-handle[data-edge='sw'] { bottom: -4px; left: -4px; width: 16px; height: 16px; cursor: nesw-resize; }

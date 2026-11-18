@@ -1,0 +1,166 @@
+// The session list: groups by state, two-line rows (status dot, title, time / meta), one primary
+// action per row and the rest in a ⋯ menu. Board lanes, git stages and deploy rules are not here.
+import { useId, useState } from 'react'
+import { AlertDialog } from '@astryxdesign/core/AlertDialog'
+import { Badge } from '@astryxdesign/core/Badge'
+import { Button } from '@astryxdesign/core/Button'
+import { EmptyState } from '@astryxdesign/core/EmptyState'
+import { Heading } from '@astryxdesign/core/Heading'
+import { Icon } from '@astryxdesign/core/Icon'
+import { MoreMenu } from '@astryxdesign/core/MoreMenu'
+import { Spinner } from '@astryxdesign/core/Spinner'
+import { StatusDot } from '@astryxdesign/core/StatusDot'
+import { Text } from '@astryxdesign/core/Text'
+import { Timestamp } from '@astryxdesign/core/Timestamp'
+import { useT, type MessageKey } from '../i18n/I18n'
+import type { SessionGroupKey, SessionSummary } from '../types'
+import { DEFAULT_COLLAPSED, groupSessions, isAliveSession, sessionTitle } from './groupSessions'
+
+export interface SessionListProps {
+  sessions: SessionSummary[]
+  selectedId?: string | null
+  /** Still loading the first page: a spinner instead of the empty state. */
+  isLoading?: boolean
+  /** Loading failed: shown above the list (and instead of the empty state). */
+  error?: string | null
+  onOpen: (id: string) => void
+  onResume?: (id: string) => void
+  onStop?: (id: string) => void
+  /** Present = sessions can be deleted on this target. Called after the user confirms. */
+  onDelete?: (id: string) => void
+  /** Clears the whole ended group. Called after the user confirms. */
+  onClearEnded?: (ids: string[]) => void
+  onRetry?: () => void
+}
+
+const GROUP_LABEL: Record<SessionGroupKey, MessageKey> = {
+  needsReply: 'sessions.group.needsReply',
+  running: 'sessions.group.running',
+  idle: 'sessions.group.idle',
+  ended: 'sessions.group.ended',
+}
+
+const DOT: Record<SessionGroupKey, 'warning' | 'accent' | 'success' | 'neutral'> = { needsReply: 'warning', running: 'accent', idle: 'success', ended: 'neutral' }
+
+export function SessionList(props: SessionListProps) {
+  const t = useT()
+  const idBase = useId()
+  const [collapsed, setCollapsed] = useState(DEFAULT_COLLAPSED)
+  const [confirm, setConfirm] = useState<{ ids: string[]; all: boolean } | null>(null)
+  const groups = groupSessions(props.sessions)
+  const askDelete = props.onDelete ? (id: string) => setConfirm({ ids: [id], all: false }) : undefined
+  if (props.isLoading && !props.sessions.length)
+    return (
+      <div className="aui-sessions-center" data-testid="session-list">
+        <Spinner size="md" />
+        <Text type="supporting">{t('sessions.loading')}</Text>
+      </div>
+    )
+  return (
+    <div className="aui-sessions" data-testid="session-list">
+      {props.error ? (
+        <div className="aui-row-error" role="alert">
+          <Icon icon="error" size="sm" color="error" />
+          <span>{props.error}</span>
+          {props.onRetry ? <Button label={t('common.retry')} size="sm" variant="ghost" onClick={props.onRetry} /> : null}
+        </div>
+      ) : null}
+      {!groups.length && !props.error ? <EmptyState title={t('sessions.emptyTitle')} description={t('sessions.emptyHint')} isCompact /> : null}
+      {groups.map((g) => {
+        const isCollapsed = collapsed[g.key]
+        return (
+          <section key={g.key} className="aui-session-group" data-group={g.key} aria-labelledby={`${idBase}-${g.key}`}>
+            <div className="aui-session-group-head">
+              <button
+                type="button"
+                className="aui-group-toggle"
+                aria-expanded={!isCollapsed}
+                onClick={() => setCollapsed((c) => ({ ...c, [g.key]: !c[g.key] }))}
+              >
+                <Icon icon={isCollapsed ? 'chevronRight' : 'chevronDown'} size="sm" />
+                <Heading level={3} id={`${idBase}-${g.key}`}>
+                  {t(GROUP_LABEL[g.key])}
+                </Heading>
+                <Badge variant={g.key === 'needsReply' ? 'warning' : 'neutral'} label={String(g.sessions.length)} />
+              </button>
+              {g.key === 'ended' && props.onClearEnded && !isCollapsed ? (
+                <Button label={t('sessions.clearEnded', { n: g.sessions.length })} size="sm" variant="ghost" onClick={() => setConfirm({ ids: g.sessions.map((s) => s.id), all: true })} />
+              ) : null}
+            </div>
+            {isCollapsed ? null : (
+              <ul className="aui-session-rows">
+                {g.sessions.map((s) => (
+                  <SessionRow key={s.id} s={s} group={g.key} selected={s.id === props.selectedId} {...props} onDelete={askDelete} />
+                ))}
+              </ul>
+            )}
+          </section>
+        )
+      })}
+      <AlertDialog
+        isOpen={!!confirm}
+        onOpenChange={(open) => !open && setConfirm(null)}
+        title={confirm?.all ? t('sessions.clearConfirmTitle', { n: confirm.ids.length }) : t('sessions.deleteConfirmTitle')}
+        description={t('sessions.deleteConfirmHint')}
+        actionLabel={confirm?.all ? t('sessions.clearEnded', { n: confirm.ids.length }) : t('sessions.delete')}
+        cancelLabel={t('common.cancel')}
+        onAction={() => {
+          if (confirm?.all) props.onClearEnded?.(confirm.ids)
+          else if (confirm) props.onDelete?.(confirm.ids[0]!)
+          setConfirm(null)
+        }}
+      />
+    </div>
+  )
+}
+
+function SessionRow({ s, group, selected, onOpen, onResume, onStop, onDelete }: SessionListProps & { s: SessionSummary; group: SessionGroupKey; selected: boolean }) {
+  const t = useT()
+  const title = sessionTitle(s) || t('sessions.untitled')
+  const at = s.lastActivityAt || s.createdAt
+  const stateLabel = group === 'needsReply' ? t('sessions.needsReply') : t(`status.${s.status}` as MessageKey)
+  const meta = [
+    s.runnerName,
+    s.model,
+    s.folderLabel,
+    s.permissionMode && s.permissionMode !== 'default' ? t(`mode.${s.permissionMode}` as MessageKey) : undefined,
+    s.originLabel,
+  ].filter((m): m is string => !!m)
+  const menu = [
+    ...(isAliveSession(s) && onStop ? [{ label: t('sessions.stop'), onClick: () => onStop(s.id) }] : []),
+    ...(onDelete ? [{ label: t('sessions.delete'), onClick: () => onDelete(s.id) }] : []),
+  ]
+  return (
+    <li className="aui-session-row" data-selected={selected || undefined} data-testid={`session-${s.id}`}>
+      <button type="button" className="aui-session-main" onClick={() => onOpen(s.id)} aria-current={selected || undefined}>
+        <span className="aui-session-line1">
+          <StatusDot variant={DOT[group]} label={stateLabel} isPulsing={group === 'running'} />
+          <span className="aui-session-title">{title}</span>
+          {Number.isFinite(at) && at > 0 ? (
+            <span className="aui-session-time">
+              <Timestamp value={new Date(at).toISOString()} format="relative_short" />
+            </span>
+          ) : null}
+        </span>
+        <span className="aui-session-line2">
+          <span className="aui-session-state" data-group={group}>
+            {stateLabel}
+          </span>
+          {meta.map((m, i) => (
+            <span key={i} className="aui-session-meta">
+              {m}
+            </span>
+          ))}
+        </span>
+      </button>
+      <span className="aui-session-actions">
+        {group === 'needsReply' ? (
+          <Button label={t('sessions.answer')} size="sm" variant="primary" onClick={() => onOpen(s.id)} />
+        ) : group === 'ended' && s.resumable && onResume ? (
+          <Button label={t('chat.resume')} size="sm" variant="secondary" onClick={() => onResume(s.id)} />
+        ) : null}
+        {menu.length ? <MoreMenu label={t('common.more')} size="sm" alignment="end" items={menu} /> : null}
+      </span>
+    </li>
+  )
+}

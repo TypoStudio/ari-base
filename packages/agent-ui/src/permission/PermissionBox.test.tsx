@@ -1,0 +1,147 @@
+import { describe, expect, test, vi } from 'vitest'
+import { fireEvent, screen, waitFor } from '@testing-library/react'
+import { renderUi } from '../../test/render'
+import type { PermissionRequestView } from '../types'
+import { PermissionBox } from './PermissionBox'
+import { blockedReason, changeOf, inputSummary, optionTone, slotsOf } from './permissionLogic'
+
+const approval = (over: Partial<PermissionRequestView> = {}): PermissionRequestView => ({
+  id: 'p1',
+  toolName: 'Bash',
+  title: '테스트 실행',
+  input: { command: 'yarn test', timeout: 1000 },
+  options: [
+    { id: 'allow', label: '허용', kind: 'allow_once' },
+    { id: 'always', label: '항상 허용', kind: 'allow_always' },
+    { id: 'deny', label: '거부', kind: 'reject_once' },
+  ],
+  ...over,
+})
+
+describe('permission rules', () => {
+  test('one slot per approval, one per question', () => {
+    const slots = slotsOf([approval(), { id: 'q', options: [], questions: [{ question: 'a' }, { question: 'b' }] }])
+    expect(slots.map((s) => s.key)).toEqual(['p1', 'q#0', 'q#1'])
+  })
+  test('expired wins over target-only; a request without expiry never expires', () => {
+    expect(blockedReason(approval({ expiresAtMs: 100, native: true }), 200)).toBe('expired')
+    expect(blockedReason(approval({ native: true }), 200)).toBe('native')
+    expect(blockedReason(approval({ expiresAtMs: 300 }), 200)).toBeNull()
+    expect(blockedReason(approval(), 1e15)).toBeNull()
+  })
+  test('option tones', () => {
+    expect(optionTone('reject_always')).toBe('reject')
+    expect(optionTone('allow_always')).toBe('allowAlways')
+    expect(optionTone(undefined)).toBe('allow')
+  })
+  test('an Edit call becomes a diff, and its arguments are not repeated in the summary', () => {
+    const req = approval({ toolName: 'Edit', input: { file_path: 'a.ts', old_string: 'x', new_string: 'y', replace_all: false } })
+    const change = changeOf(req)
+    expect(change).toEqual({ kind: 'diff', path: 'a.ts', oldText: 'x', newText: 'y' })
+    expect(inputSummary(req, change)).toBe('{\n  "replace_all": false\n}')
+  })
+  test('the telling argument comes first', () => {
+    expect(inputSummary(approval(), null)).toBe('yarn test\n\n{\n  "timeout": 1000\n}')
+  })
+})
+
+describe('PermissionBox', () => {
+  test('each option reaches the callback with the request id', async () => {
+    const onRespond = vi.fn()
+    renderUi(<PermissionBox requests={[approval()]} onRespond={onRespond} />)
+    fireEvent.click(screen.getByRole('button', { name: '항상 허용' }))
+    await waitFor(() => expect(onRespond).toHaveBeenCalledWith('p1', 'always'))
+    fireEvent.click(screen.getByRole('button', { name: '거부' }))
+    await waitFor(() => expect(onRespond).toHaveBeenLastCalledWith('p1', 'deny'))
+  })
+
+  test('expired and target-only requests show why and offer no buttons', () => {
+    renderUi(<PermissionBox requests={[approval({ expiresAtMs: 1 })]} onRespond={() => {}} now={10} />)
+    expect(screen.queryByRole('button', { name: '허용' })).toBeNull()
+    expect(screen.getByText(/만료되어 답할 수 없습니다/)).toBeTruthy()
+  })
+
+  test('a target-only request offers no buttons', () => {
+    renderUi(<PermissionBox requests={[approval({ native: true })]} onRespond={() => {}} now={10} />)
+    expect(screen.queryByRole('button', { name: '허용' })).toBeNull()
+    expect(screen.getByText(/대상 컴퓨터에서 확인해야 합니다/)).toBeTruthy()
+  })
+
+  test('an Edit request shows the change as numbered diff lines', () => {
+    renderUi(<PermissionBox requests={[approval({ toolName: 'Edit', input: { file_path: 'a.ts', old_string: 'a\nb', new_string: 'a\nc' } })]} onRespond={() => {}} />)
+    const diff = screen.getByTestId('diff-view')
+    expect(diff.querySelector('.aui-diff-del .aui-diff-code')?.textContent).toBe('b')
+    expect(diff.querySelector('.aui-diff-add .aui-diff-code')?.textContent).toBe('c')
+  })
+
+  test('a failed answer is shown and the buttons come back', async () => {
+    const onRespond = vi.fn().mockRejectedValue(new Error('permission_expired'))
+    renderUi(<PermissionBox requests={[approval()]} onRespond={onRespond} />)
+    fireEvent.click(screen.getByRole('button', { name: '허용' }))
+    expect(await screen.findByText('permission_expired')).toBeTruthy()
+    expect(screen.getByRole('button', { name: '허용' }).getAttribute('aria-disabled')).not.toBe('true')
+  })
+
+  test('questions: picks and typed text are sent together as answers', async () => {
+    const onRespond = vi.fn()
+    const req: PermissionRequestView = {
+      id: 'q1',
+      options: [],
+      questions: [
+        { header: '범위', question: '어디까지 고칠까요?', options: [{ label: '로그인만' }, { label: '전부' }] },
+        { header: '테스트', question: 'WebKit 시험도?', options: [{ label: '예' }, { label: '아니요' }] },
+      ],
+    }
+    renderUi(<PermissionBox requests={[req]} onRespond={onRespond} />)
+    const sendAll = () => screen.queryByRole('button', { name: '전체 답변 보내기' })
+    fireEvent.click(screen.getByRole('radio', { name: '로그인만' }))
+    // Picking in a batch moves to the next question.
+    expect(await screen.findByRole('radio', { name: '예' })).toBeTruthy()
+    fireEvent.change(screen.getByRole('textbox'), { target: { value: '나중에' } })
+    await waitFor(() => expect(sendAll()?.getAttribute('aria-disabled')).not.toBe('true'))
+    fireEvent.click(sendAll()!)
+    await waitFor(() => expect(onRespond).toHaveBeenCalledWith('q1', 'allow', { '어디까지 고칠까요?': '로그인만', 'WebKit 시험도?': '나중에' }))
+  })
+
+  test('an expired or target-only question takes no answer', () => {
+    const onRespond = vi.fn()
+    renderUi(
+      <PermissionBox
+        requests={[
+          { id: 'q', options: [], questions: [{ question: '이름?' }], expiresAtMs: 1 },
+          { id: 'n', options: [], questions: [{ question: '어디?' }], native: true },
+        ]}
+        onRespond={onRespond}
+        now={10}
+      />,
+    )
+    expect(screen.queryByRole('textbox')).toBeNull()
+    expect(screen.queryByRole('button', { name: /보내기/ })).toBeNull()
+    expect(screen.getByText(/만료되어 답할 수 없습니다/)).toBeTruthy()
+  })
+
+  test('a new request never replaces the one shown; when the shown one goes, the next one\'s buttons wait a moment', async () => {
+    const onRespond = vi.fn()
+    const a = approval({ id: 'a', title: '첫 요청' })
+    const b = approval({ id: 'b', title: '둘째 요청' })
+    const { rerender } = renderUi(<PermissionBox requests={[a]} onRespond={onRespond} />)
+    rerender(<PermissionBox requests={[b, a]} onRespond={onRespond} />)
+    expect(screen.getByText('첫 요청')).toBeTruthy()
+    rerender(<PermissionBox requests={[b]} onRespond={onRespond} />)
+    expect(screen.getByText('둘째 요청')).toBeTruthy()
+    expect(screen.getByRole('button', { name: '허용' }).getAttribute('aria-disabled')).toBe('true')
+    fireEvent.click(screen.getByRole('button', { name: '허용' }))
+    expect(onRespond).not.toHaveBeenCalled()
+    await waitFor(() => expect(screen.getByRole('button', { name: '허용' }).getAttribute('aria-disabled')).not.toBe('true'), { timeout: 1500 })
+  })
+
+  test('a single question is sent with its own button, only once answered', async () => {
+    const onRespond = vi.fn()
+    renderUi(<PermissionBox requests={[{ id: 'q', options: [], questions: [{ question: '이름?' }] }]} onRespond={onRespond} />)
+    const send = screen.getByRole('button', { name: '답변 보내기' })
+    expect(send.getAttribute('aria-disabled')).toBe('true')
+    fireEvent.change(screen.getByRole('textbox'), { target: { value: '아리' } })
+    fireEvent.click(screen.getByRole('button', { name: '답변 보내기' }))
+    await waitFor(() => expect(onRespond).toHaveBeenCalledWith('q', 'allow', { '이름?': '아리' }))
+  })
+})

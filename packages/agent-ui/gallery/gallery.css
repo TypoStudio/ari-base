@@ -1,0 +1,22 @@
+/* Gallery page layout only (plain CSS, theme tokens). */
+html, body, #root { margin: 0; min-height: 100%; }
+body { background: var(--color-background-body); color: var(--color-text-primary); font-family: var(--font-family-body); }
+.g-page { max-width: 1440px; margin: 0 auto; padding: var(--spacing-6) var(--spacing-6) 120px; display: flex; flex-direction: column; gap: var(--spacing-10); }
+.g-top { display: flex; justify-content: space-between; align-items: flex-end; gap: var(--spacing-4); flex-wrap: wrap; padding-block: var(--spacing-3); background: var(--color-background-body); border-block-end: 1px solid var(--color-border); }
+.g-top h1 { margin: 0; }
+.g-nav { display: flex; gap: var(--spacing-3); flex-wrap: wrap; font-size: var(--text-supporting-size); }
+.g-nav a { color: var(--color-text-accent); text-decoration: none; }
+.g-opened { position: fixed; top: 12px; left: 50%; transform: translateX(-50%); z-index: 4000; padding: var(--spacing-1) var(--spacing-3); border-radius: var(--radius-full); background: var(--color-background-popover); box-shadow: var(--shadow-high); font-size: var(--text-supporting-size); display: flex; gap: var(--spacing-2); align-items: center; }
+.g-section { display: flex; flex-direction: column; gap: var(--spacing-3); scroll-margin-top: 96px; }
+.g-section h2 { margin: 0; }
+.g-section-body { display: flex; flex-direction: column; gap: var(--spacing-4); }
+.g-grid-2 { display: grid; grid-template-columns: repeat(auto-fit, minmax(520px, 1fr)); gap: var(--spacing-5); align-items: start; }
+.g-grid-sessions { display: grid; grid-template-columns: minmax(420px, 1.3fr) minmax(320px, 1fr); gap: var(--spacing-5); align-items: start; }
+.g-grid-settings { display: grid; grid-template-columns: repeat(auto-fit, minmax(560px, 1fr)); gap: var(--spacing-5); align-items: start; }
+.g-stack { display: flex; flex-direction: column; gap: var(--spacing-3); min-width: 0; }
+.g-frame { margin: 0; display: flex; flex-direction: column; gap: var(--spacing-1); min-width: 0; }
+.g-frame figcaption { font-size: var(--text-supporting-size); color: var(--color-text-secondary); display: flex; align-items: center; justify-content: space-between; min-height: 28px; }
+.g-frame-box { position: relative; border: 1px solid var(--color-border); border-radius: var(--radius-container); overflow: hidden; background: var(--color-background-body); display: flex; flex-direction: column; }
+.g-pad { padding: var(--spacing-3); overflow: auto; height: 100%; box-sizing: border-box; }
+.g-chips { display: flex; flex-wrap: wrap; gap: var(--spacing-4); align-items: center; }
+.g-log { margin: 0; font-family: var(--font-family-code); font-size: var(--text-code-size); white-space: pre-wrap; }

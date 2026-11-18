@@ -1,0 +1,411 @@
+// Agent settings for this computer, shaped for the account model (design §6.5): accounts (provider ·
+// label · billing kind), what each role uses by default, runners found on the computer, session
+// defaults, the MCP connection, and the 작업 폴더 list. Presentational: every change is a callback; the
+// flows behind them (adding an account, signing a CLI in, picking a folder natively) are step P4.
+// Sections and behaviour from LocalAgentSettings.vue; deploy rules, next steps, templates and the
+// issue-project mapping are gone (project mappings became work folders).
+import { useState, type ReactNode } from 'react'
+import { AlertDialog } from '@astryxdesign/core/AlertDialog'
+import { Badge } from '@astryxdesign/core/Badge'
+import { Button } from '@astryxdesign/core/Button'
+import { Card } from '@astryxdesign/core/Card'
+import { Dialog, DialogHeader } from '@astryxdesign/core/Dialog'
+import { EmptyState } from '@astryxdesign/core/EmptyState'
+import { Heading } from '@astryxdesign/core/Heading'
+import { HStack } from '@astryxdesign/core/HStack'
+import { Icon } from '@astryxdesign/core/Icon'
+import { IconButton } from '@astryxdesign/core/IconButton'
+import { List, ListItem } from '@astryxdesign/core/List'
+import { MoreMenu } from '@astryxdesign/core/MoreMenu'
+import { NumberInput } from '@astryxdesign/core/NumberInput'
+import { Selector } from '@astryxdesign/core/Selector'
+import { Spinner } from '@astryxdesign/core/Spinner'
+import { Switch } from '@astryxdesign/core/Switch'
+import { Text } from '@astryxdesign/core/Text'
+import { TextArea } from '@astryxdesign/core/TextArea'
+import { VStack } from '@astryxdesign/core/VStack'
+import { useT, type MessageKey } from '../i18n/I18n'
+import { FolderIcon, PlusIcon, RefreshIcon } from '../icons'
+import { effortLevelsFor } from '../chat/chatLogic'
+import type { AccountView, AgentRole, BillingKind, DetectedRunnerView, RoleDefault, SessionDefaultsView, WorkspaceFolderView } from '../types'
+
+export interface AccountSettingsProps {
+  accounts: AccountView[]
+  /** Still loading the account list. */
+  isLoading?: boolean
+  /** A load or probe failure, shown at the top. */
+  error?: string | null
+  roleDefaults: Partial<Record<AgentRole, RoleDefault>>
+  /** Roles this product uses; the screen-generation role is Ari Deck's. */
+  roles?: AgentRole[]
+  detected?: DetectedRunnerView[]
+  probe?: { state: 'idle' | 'probing' | 'done' | 'failed' }
+  session?: SessionDefaultsView
+  folders?: WorkspaceFolderView[]
+  /** What this target lets the page change; unset = everything. */
+  can?: { editAccounts?: boolean; probe?: boolean; editSession?: boolean; pickFolder?: boolean; editFolders?: boolean }
+
+  onAddAccount?: () => void
+  onTestAccount?: (id: string) => void
+  onEditModels?: (id: string) => void
+  onEditEnv?: (id: string) => void
+  onSignIn?: (id: string) => void
+  onRemoveAccount?: (id: string) => void
+  onRoleDefaultChange?: (role: AgentRole, value: RoleDefault) => void
+  onProbe?: () => void
+  onAdopt?: (key: string) => void
+  onSessionChange?: (patch: Partial<Pick<SessionDefaultsView, 'idleTimeoutMin' | 'connectMcp'>>) => void
+  onPickDefaultFolder?: () => void
+  onClearDefaultFolder?: () => void
+  onAddFolder?: () => void
+  onRepickFolder?: (id: string) => void
+  onFolderChange?: (id: string, patch: Partial<Pick<WorkspaceFolderView, 'defaultAccountId' | 'defaultModel' | 'defaultEffort' | 'extraPrompt'>>) => void
+  onRemoveFolder?: (id: string) => void
+}
+
+const BILLING_VARIANT: Record<BillingKind, 'blue' | 'orange' | 'green'> = { subscription: 'blue', metered: 'orange', local: 'green' }
+
+export function AccountSettings(props: AccountSettingsProps) {
+  const t = useT()
+  const can = { editAccounts: true, probe: true, editSession: true, pickFolder: true, editFolders: true, ...props.can }
+  const [removing, setRemoving] = useState<{ kind: 'account' | 'folder'; id: string; name: string } | null>(null)
+  const [editingFolder, setEditingFolder] = useState<WorkspaceFolderView | null>(null)
+  const roles = props.roles ?? ['chat', 'work']
+
+  return (
+    <VStack gap={5} data-testid="account-settings">
+      {props.error ? (
+        <div className="aui-row-error" role="alert">
+          <Icon icon="error" size="sm" color="error" />
+          <span>{props.error}</span>
+        </div>
+      ) : null}
+
+      <SettingsSection
+        title={t('settings.accounts')}
+        description={t('settings.accountsHint')}
+        action={props.onAddAccount ? <Button label={t('settings.addAccount')} icon={<Icon icon={PlusIcon} />} size="sm" variant="primary" isDisabled={!can.editAccounts} onClick={props.onAddAccount} /> : null}
+      >
+        {props.isLoading ? (
+          <HStack gap={2} vAlign="center">
+            <Spinner size="sm" />
+            <Text type="supporting">{t('common.loading')}</Text>
+          </HStack>
+        ) : props.accounts.length ? (
+          <List hasDividers edge="bleed">
+            {props.accounts.map((a) => (
+              <AccountRow key={a.id} a={a} editable={can.editAccounts} {...props} onAskRemove={() => setRemoving({ kind: 'account', id: a.id, name: a.label })} />
+            ))}
+          </List>
+        ) : (
+          <EmptyState title={t('settings.noAccounts')} description={t('settings.noAccountsHint')} isCompact />
+        )}
+      </SettingsSection>
+
+      <SettingsSection title={t('settings.roles')} description={t('settings.rolesHint')}>
+        <div className="aui-roles">
+          {roles.map((role) => {
+            const v = props.roleDefaults[role] ?? {}
+            const account = props.accounts.find((a) => a.id === v.accountId)
+            const roleLabel = t(`settings.role.${role}` as MessageKey)
+            return (
+              <div key={role} className="aui-roles-row">
+                <Text weight="medium">{roleLabel}</Text>
+                <Selector
+                  label={`${roleLabel} · ${t('settings.account')}`}
+                  isLabelHidden
+                  value={v.accountId ?? ''}
+                  placeholder={t('settings.pickAccount')}
+                  options={props.accounts.map((a) => ({ value: a.id, label: a.label, description: t(`billing.${a.billing}` as MessageKey) }))}
+                  onChange={(id) => props.onRoleDefaultChange?.(role, { accountId: id, model: undefined })}
+                  isDisabled={!props.onRoleDefaultChange || !props.accounts.length}
+                  width="100%"
+                />
+                <Selector
+                  label={`${roleLabel} · ${t('settings.model')}`}
+                  isLabelHidden
+                  value={v.model ?? ''}
+                  options={[{ value: '', label: t('chat.modelDefault') }, ...(account?.models ?? []).map((m) => ({ value: m, label: m }))]}
+                  onChange={(model) => props.onRoleDefaultChange?.(role, { ...v, model: model || undefined })}
+                  isDisabled={!account || !props.onRoleDefaultChange}
+                  width="100%"
+                />
+              </div>
+            )
+          })}
+        </div>
+      </SettingsSection>
+
+      {can.probe && props.detected ? <DetectedSection {...props} /> : null}
+
+      {props.session ? (
+        <SettingsSection title={t('settings.session')} description={t('settings.sessionHint')}>
+          <VStack gap={4}>
+            <NumberInput
+              label={t('settings.idleTimeout')}
+              description={t('settings.idleTimeoutHint')}
+              value={props.session.idleTimeoutMin}
+              min={0}
+              max={1440}
+              step={5}
+              width={360}
+              isDisabled={!can.editSession}
+              onChange={(n) => props.onSessionChange?.({ idleTimeoutMin: Math.floor(n) })}
+            />
+            <VStack gap={1}>
+              <Text weight="semibold">{t('settings.defaultFolder')}</Text>
+              <Text type="supporting">{t('settings.defaultFolderHint')}</Text>
+              <HStack gap={2} vAlign="center">
+                <span className="aui-folder-chip">
+                  <Icon icon={FolderIcon} size="sm" />
+                  {props.session.defaultFolderLabel ?? t('settings.defaultFolderNone')}
+                </span>
+                <Button label={t('settings.choose')} size="sm" isDisabled={!can.pickFolder || !props.onPickDefaultFolder} onClick={props.onPickDefaultFolder} />
+                {props.session.defaultFolderLabel && props.onClearDefaultFolder ? <Button label={t('common.clear')} size="sm" variant="ghost" onClick={props.onClearDefaultFolder} /> : null}
+              </HStack>
+            </VStack>
+          </VStack>
+        </SettingsSection>
+      ) : null}
+
+      {props.session ? (
+        <SettingsSection title={t('settings.mcp')} description={t('settings.mcpHint')}>
+          <VStack gap={2}>
+            <Switch
+              label={t('settings.connectMcp')}
+              value={props.session.connectMcp}
+              isDisabled={!can.editSession}
+              onChange={(v) => props.onSessionChange?.({ connectMcp: v })}
+            />
+            <HStack gap={2} vAlign="center">
+              <Badge
+                variant={props.session.mcpConfigured == null ? 'neutral' : props.session.mcpConfigured ? 'success' : 'warning'}
+                label={props.session.mcpConfigured == null ? t('settings.mcpChecking') : props.session.mcpConfigured ? t('settings.mcpReady') : t('settings.mcpMissing')}
+              />
+            </HStack>
+          </VStack>
+        </SettingsSection>
+      ) : null}
+
+      {props.folders ? (
+        <SettingsSection
+          title={t('settings.folders')}
+          description={t('settings.foldersHint')}
+          action={props.onAddFolder ? <Button label={t('settings.addFolder')} icon={<Icon icon={PlusIcon} />} size="sm" isDisabled={!can.pickFolder || !can.editFolders} onClick={props.onAddFolder} /> : null}
+        >
+          {props.folders.length ? (
+            <List hasDividers edge="bleed">
+              {props.folders.map((f) => {
+                const acc = props.accounts.find((a) => a.id === f.defaultAccountId)
+                return (
+                  <ListItem
+                    key={f.id}
+                    label={f.label ?? f.key}
+                    startContent={<Icon icon={FolderIcon} />}
+                    description={[
+                      f.hasRoot ? t('settings.folderOnComputer') : t('settings.folderMissing'),
+                      acc ? `${acc.label}${f.defaultModel ? ` · ${f.defaultModel}` : ''}` : t('settings.folderDefaultAccount'),
+                      f.extraPrompt ? t('settings.hasInstructions') : null,
+                    ]
+                      .filter(Boolean)
+                      .join(' · ')}
+                    endContent={
+                      <HStack gap={1}>
+                        {props.onFolderChange ? <Button label={t('common.edit')} size="sm" variant="ghost" isDisabled={!can.editFolders} onClick={() => setEditingFolder(f)} /> : null}
+                        <MoreMenu
+                          size="sm"
+                          alignment="end"
+                          label={t('common.more')}
+                          items={[
+                            ...(props.onRepickFolder ? [{ label: t('settings.repickFolder'), onClick: () => props.onRepickFolder?.(f.id), isDisabled: !can.pickFolder }] : []),
+                            ...(props.onRemoveFolder ? [{ label: t('common.remove'), onClick: () => setRemoving({ kind: 'folder', id: f.id, name: f.label ?? f.key }) }] : []),
+                          ]}
+                        />
+                      </HStack>
+                    }
+                  />
+                )
+              })}
+            </List>
+          ) : (
+            <EmptyState title={t('settings.noFolders')} description={t('settings.noFoldersHint')} isCompact />
+          )}
+        </SettingsSection>
+      ) : null}
+
+      <AlertDialog
+        isOpen={!!removing}
+        onOpenChange={(o) => !o && setRemoving(null)}
+        title={t(removing?.kind === 'folder' ? 'settings.removeFolderTitle' : 'settings.removeAccountTitle', { name: removing?.name ?? '' })}
+        description={t(removing?.kind === 'folder' ? 'settings.removeFolderHint' : 'settings.removeAccountHint')}
+        actionLabel={t('common.remove')}
+        cancelLabel={t('common.cancel')}
+        onAction={() => {
+          if (removing?.kind === 'account') props.onRemoveAccount?.(removing.id)
+          if (removing?.kind === 'folder') props.onRemoveFolder?.(removing.id)
+          setRemoving(null)
+        }}
+      />
+      {editingFolder ? <FolderDialog folder={editingFolder} accounts={props.accounts} onClose={() => setEditingFolder(null)} onSave={(patch) => props.onFolderChange?.(editingFolder.id, patch)} /> : null}
+    </VStack>
+  )
+}
+
+function SettingsSection({ title, description, action, children }: { title: string; description?: string; action?: ReactNode; children: ReactNode }) {
+  return (
+    <Card>
+      <VStack gap={3}>
+        <HStack gap={3} vAlign="start" hAlign="between">
+          <VStack gap={1}>
+            <Heading level={3}>{title}</Heading>
+            {description ? <Text type="supporting">{description}</Text> : null}
+          </VStack>
+          {action}
+        </HStack>
+        {children}
+      </VStack>
+    </Card>
+  )
+}
+
+function AccountRow({ a, editable: can, onTestAccount, onEditModels, onEditEnv, onSignIn, onRemoveAccount, onAskRemove }: AccountSettingsProps & { a: AccountView; editable: boolean; onAskRemove: () => void }) {
+  const t = useT()
+  const meta = [
+    a.endpoint,
+    a.models.length ? t('settings.modelsCount', { n: a.models.length }) : t('settings.noModels'),
+    a.kind === 'cli' && a.envCount ? t('settings.envCount', { n: a.envCount }) : null,
+    a.hasCredential ? t('settings.credentialSet') : null,
+  ].filter(Boolean)
+  const menu = [
+    ...(onEditModels ? [{ label: t('settings.models'), onClick: () => onEditModels(a.id), isDisabled: !can }] : []),
+    ...(onEditEnv && a.kind === 'cli' ? [{ label: t('settings.env'), onClick: () => onEditEnv(a.id), isDisabled: !can }] : []),
+    ...(onSignIn && a.billing === 'subscription' ? [{ label: t('settings.signIn'), onClick: () => onSignIn(a.id), isDisabled: !can }] : []),
+    ...(onRemoveAccount ? [{ label: t('common.remove'), onClick: onAskRemove, isDisabled: !can }] : []),
+  ]
+  return (
+    <ListItem
+      label={
+        <HStack gap={2} vAlign="center" wrap="wrap">
+          <Text weight="semibold">{a.label}</Text>
+          <Badge variant="neutral" label={a.provider} />
+          <Badge variant={BILLING_VARIANT[a.billing]} label={t(`billing.${a.billing}` as MessageKey)} />
+        </HStack>
+      }
+      description={
+        <VStack gap={0.5}>
+          <Text type="supporting" maxLines={1}>
+            {meta.join(' · ')}
+          </Text>
+          {a.test?.state === 'done' ? (
+            <Text type="supporting" maxLines={2}>
+              <span className={a.test.ok ? 'aui-text-success' : 'aui-text-error'}>{a.test.detail}</span>
+            </Text>
+          ) : null}
+        </VStack>
+      }
+      endContent={
+        <HStack gap={1} vAlign="center">
+          {onTestAccount ? <Button label={t('settings.test')} size="sm" variant="secondary" isLoading={a.test?.state === 'testing'} isDisabled={!can} onClick={() => onTestAccount(a.id)} /> : null}
+          {menu.length ? <MoreMenu size="sm" alignment="end" label={t('common.more')} items={menu} /> : null}
+        </HStack>
+      }
+    />
+  )
+}
+
+function DetectedSection({ detected = [], probe, onProbe, onAdopt, can }: AccountSettingsProps) {
+  const t = useT()
+  const fresh = detected.filter((d) => !d.registered)
+  const probing = probe?.state === 'probing'
+  return (
+    <SettingsSection
+      title={t('settings.detected')}
+      description={t('settings.detectedHint')}
+      action={onProbe ? <IconButton label={t('settings.probe')} tooltip={t('settings.probe')} icon={<Icon icon={RefreshIcon} />} size="sm" variant="ghost" isLoading={probing} isDisabled={can?.probe === false} onClick={onProbe} /> : null}
+    >
+      {probing && !fresh.length ? (
+        <HStack gap={2} vAlign="center">
+          <Spinner size="sm" />
+          <Text type="supporting">{t('settings.probing')}</Text>
+        </HStack>
+      ) : fresh.length ? (
+        <List hasDividers edge="bleed">
+          {fresh.map((d) => (
+            <ListItem
+              key={d.key}
+              label={
+                <HStack gap={2} vAlign="center">
+                  <Text weight="semibold">{d.name}</Text>
+                  <Badge variant="neutral" label={d.kind === 'cli' ? 'CLI' : 'HTTP'} />
+                </HStack>
+              }
+              description={[d.version, d.baseUrl, d.models?.length ? t('settings.modelsCount', { n: d.models.length }) : null].filter(Boolean).join(' · ')}
+              endContent={onAdopt ? <Button label={t('settings.adopt')} size="sm" onClick={() => onAdopt(d.key)} /> : null}
+            />
+          ))}
+        </List>
+      ) : probe?.state === 'failed' ? null : detected.length ? (
+        <Text type="supporting">{t('settings.allRegistered')}</Text>
+      ) : (
+        <Text type="supporting">{t('settings.noneDetected')}</Text>
+      )}
+    </SettingsSection>
+  )
+}
+
+function FolderDialog({ folder, accounts, onClose, onSave }: { folder: WorkspaceFolderView; accounts: AccountView[]; onClose: () => void; onSave: (patch: Partial<WorkspaceFolderView>) => void }) {
+  const t = useT()
+  const [accountId, setAccountId] = useState(folder.defaultAccountId ?? '')
+  const [model, setModel] = useState(folder.defaultModel ?? '')
+  const [effort, setEffort] = useState(folder.defaultEffort ?? '')
+  const [prompt, setPrompt] = useState(folder.extraPrompt ?? '')
+  const account = accounts.find((a) => a.id === accountId)
+  const efforts = effortLevelsFor(account?.protocol)
+  return (
+    <Dialog isOpen onOpenChange={(o) => !o && onClose()} width={520} aria-label={folder.label ?? folder.key}>
+      <DialogHeader title={folder.label ?? folder.key} subtitle={t('settings.folderEditHint')} onOpenChange={(o) => !o && onClose()} />
+      <VStack gap={4}>
+        <Selector
+          label={t('settings.folderAccount')}
+          value={accountId}
+          options={[{ value: '', label: t('settings.folderDefaultAccount') }, ...accounts.map((a) => ({ value: a.id, label: a.label }))]}
+          onChange={(v) => {
+            setAccountId(v)
+            setModel('')
+            setEffort('')
+          }}
+          width="100%"
+        />
+        <Selector
+          label={t('settings.model')}
+          value={model}
+          options={[{ value: '', label: t('chat.modelDefault') }, ...(account?.models ?? []).map((m) => ({ value: m, label: m }))]}
+          onChange={setModel}
+          isDisabled={!account}
+          width="100%"
+        />
+        {efforts.length ? (
+          <Selector
+            label={t('chat.effort')}
+            value={effort}
+            options={[{ value: '', label: t('chat.effortDefault') }, ...efforts.map((e) => ({ value: e, label: t(`effort.${e}` as MessageKey) }))]}
+            onChange={setEffort}
+            width="100%"
+          />
+        ) : null}
+        <TextArea label={t('settings.instructions')} description={t('settings.instructionsHint')} value={prompt} onChange={setPrompt} rows={4} width="100%" />
+        <HStack gap={2} hAlign="end">
+          <Button label={t('common.cancel')} variant="secondary" onClick={onClose} />
+          <Button
+            label={t('common.save')}
+            variant="primary"
+            onClick={() => {
+              onSave({ defaultAccountId: accountId || undefined, defaultModel: model || undefined, defaultEffort: effort || undefined, extraPrompt: prompt.trim() || undefined })
+              onClose()
+            }}
+          />
+        </HStack>
+      </VStack>
+    </Dialog>
+  )
+}

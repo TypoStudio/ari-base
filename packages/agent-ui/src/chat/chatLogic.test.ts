@@ -1,0 +1,59 @@
+import { describe, expect, test } from 'vitest'
+import type { TimelineItem } from '../types'
+import { suggestedMode } from './AgentChatWindow'
+import { buildRows, compactTokens, contextLevel, effortLevelsFor, elapsed, formatToolInput, lastActivity, looksLikeMarkdown, toolSubject } from './chatLogic'
+
+const tool = (key: string, name: string, done = true, ok = true): TimelineItem => ({ kind: 'tool', key, name, input: {}, ...(done ? { result: 'r', resultOk: ok } : {}) })
+
+describe('buildRows', () => {
+  test('two or more finished calls in a row fold into one group keyed by the first call', () => {
+    const rows = buildRows([tool('a', 'Read'), tool('b', 'Edit'), tool('c', 'Bash', true, false), { kind: 'assistant', key: 't', text: 'x' }, tool('d', 'Read')])
+    expect(rows[0]).toMatchObject({ type: 'toolGroup', key: 'g:a', failed: 1, breakdown: [['edit', 1], ['run', 1], ['read', 1]] })
+    expect(rows.slice(1).map((r) => (r.type === 'item' ? r.item.key : r.key))).toEqual(['t', 'd'])
+  })
+  test('a running call breaks the run and shows on its own', () => {
+    const rows = buildRows([tool('a', 'Read'), tool('b', 'Bash', false), tool('c', 'Read')])
+    expect(rows.map((r) => r.type)).toEqual(['item', 'item', 'item'])
+  })
+})
+
+describe('tool text', () => {
+  test('the subject is the most telling argument, one line, clipped', () => {
+    expect(toolSubject({ description: 'd', command: 'yarn  test\n--watch' })).toBe('yarn test --watch')
+    expect(toolSubject({ file_path: 'a.ts', pattern: 'x' })).toBe('a.ts')
+    expect(toolSubject({ query: 'q'.repeat(200) })).toHaveLength(121)
+    expect(toolSubject(undefined)).toBe('')
+  })
+  test('arguments print as key: value lines, nested and multi-line values indented', () => {
+    expect(formatToolInput({ command: 'ls', opts: { all: true }, body: 'a\nb' })).toBe('command: ls\nopts:\n  all: true\nbody: |\n  a\n  b')
+    expect(formatToolInput('x'.repeat(30), 10)).toBe(`${'x'.repeat(10)}…`)
+  })
+})
+
+describe('status helpers', () => {
+  test('effort levels by protocol', () => {
+    expect(effortLevelsFor('stream-json')).toContain('max')
+    expect(effortLevelsFor('app-server')).not.toContain('max')
+    expect(effortLevelsFor('acp')).toEqual([])
+  })
+  test('token and time formats, context level thresholds', () => {
+    expect([950, 123_400, 1_250_000, 12_000_000].map(compactTokens)).toEqual(['950', '123k', '1.3M', '12M'])
+    expect([contextLevel(100, 200), contextLevel(150, 200), contextLevel(190, 200), contextLevel(190)]).toEqual(['low', 'warn', 'high', 'low'])
+    expect([elapsed(5_000), elapsed(65_000), elapsed(3_725_000)]).toEqual(['0:05', '1:05', '1:02:05'])
+  })
+  test('last activity: the newest unfinished tool, else thinking', () => {
+    expect(lastActivity([tool('a', 'Bash', false)])).toEqual({ kind: 'tool', name: 'Bash' })
+    expect(lastActivity([{ kind: 'thinking', key: 't', text: '' }])).toEqual({ kind: 'thinking' })
+    expect(lastActivity([tool('a', 'Bash')])).toBeNull()
+  })
+  test('markdown sniffing for user messages', () => {
+    expect(looksLikeMarkdown('그냥 문장입니다.')).toBe(false)
+    expect(looksLikeMarkdown('- 하나\n- 둘')).toBe(true)
+    expect(looksLikeMarkdown('see [doc](https://x.y)')).toBe(true)
+  })
+  test('suggested mode after denials', () => {
+    expect(suggestedMode(['Edit', 'Write'], '')).toBe('acceptEdits')
+    expect(suggestedMode(['Bash'], '')).toBe('auto')
+    expect(suggestedMode(['Bash'], 'auto')).toBe('bypassPermissions')
+  })
+})

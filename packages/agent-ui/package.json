@@ -1,0 +1,36 @@
+{
+  "name": "@ari/agent-ui",
+  "private": true,
+  "version": "0.0.0",
+  "type": "module",
+  "description": "Agent conversation UI (React + Astryx): presentational components driven by props and callbacks.",
+  "exports": {
+    ".": "./src/index.ts",
+    "./agent-ui.css": "./src/agent-ui.css"
+  },
+  "scripts": {
+    "test": "vitest run",
+    "type-check": "tsc --noEmit -p tsconfig.json",
+    "gallery": "vite --config gallery/vite.config.ts",
+    "gallery:build": "vite build --config gallery/vite.config.ts",
+    "gallery:preview": "vite build --config gallery/vite.config.ts && vite preview --config gallery/vite.config.ts"
+  },
+  "dependencies": {
+    "@astryxdesign/core": "0.7.16",
+    "@stylexjs/stylex": "^0.19.2",
+    "react": "^19.3.1",
+    "react-dom": "^19.3.1"
+  },
+  "devDependencies": {
+    "@astryxdesign/theme-neutral": "0.7.16",
+    "@testing-library/dom": "^10.4.0",
+    "@testing-library/react": "^16.3.0",
+    "@types/react": "^19.3.0",
+    "@types/react-dom": "^19.3.0",
+    "@vitejs/plugin-react": "^6.3.0",
+    "happy-dom": "^20.0.0",
+    "typescript": "~6.0.0",
+    "vite": "^8.0.3",
+    "vitest": "^5.0.0"
+  }
+}
