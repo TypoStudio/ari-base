@@ -2,7 +2,7 @@
 // Behaviour of AgentPermissionBox.vue: one tab per approval and per question; a new request never
 // steals the active tab; expired and target-only requests show why instead of buttons; questions take
 // one pick each (a listed option or typed text) and several are sent together.
-import { useEffect, useMemo, useRef, useState } from 'react'
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { Card } from '@astryxdesign/core/Card'
 import { Badge } from '@astryxdesign/core/Badge'
 import { Button } from '@astryxdesign/core/Button'
@@ -52,7 +52,8 @@ export function PermissionBox({ requests, onRespond, now: nowProp, formatError }
   const shownKey = slots.find((s) => s.key === activeKey)?.key ?? slots[0]?.key ?? null
   const [settling, setSettling] = useState(false)
   const lastShown = useRef<string | null>(null)
-  useEffect(() => {
+  // A layout effect, so the buttons are disabled before the new request is first painted.
+  useLayoutEffect(() => {
     if (shownKey !== activeKey) setActiveKey(shownKey)
     const changed = lastShown.current !== null && shownKey !== null && lastShown.current !== shownKey
     lastShown.current = shownKey
