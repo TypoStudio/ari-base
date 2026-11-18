@@ -1,5 +1,5 @@
 // In-memory implementation. Imported only by gallery/tests; all data is deliberately fictional.
-import { createFakeAgent } from '../../../../web/src/agent/fake'
+import { createFakeAgent } from '@ari/agent-ui/fake'
 import type {
   AppApi,
   Account,
@@ -44,7 +44,24 @@ export function createFakeApi(options: { lang?: 'ko' | 'en'; state?: FakeState; 
           ],
   }
   const agents: AgentSettingsView = {
-    accounts: [],
+    accounts:
+      state === 'empty'
+        ? []
+        : [
+            {
+              id: 'run_preview',
+              provider: 'openai-compat',
+              kind: 'http',
+              label: ko ? '개발용 계정' : 'Development account',
+              billing: 'metered',
+              models: ['example-model'],
+              endpoint: 'https://api.example/v1',
+              hasCredential: true,
+              signedIn: true,
+              limited: state === 'expired',
+              prices: { 'example-model': { inPerMTok: 1, outPerMTok: 2 } },
+            },
+          ],
     detected: [],
     roles: {},
     folders: [],
@@ -117,6 +134,7 @@ export function createFakeApi(options: { lang?: 'ko' | 'en'; state?: FakeState; 
     lang: options.lang,
     inApp: true,
     seed: state !== 'empty',
+    workspaces: [{ id: 'wks_example', key: 'example', label: 'example', hasRoot: true }],
     stepMs: options.stepMs ?? 35,
     tools: { add_note: async () => ({ ok: true }) },
   })
@@ -254,10 +272,17 @@ export function createFakeApi(options: { lang?: 'ko' | 'en'; state?: FakeState; 
       record('setAccountTools', { id, tools })
     },
     setAccountPrices: async (id, prices) => {
-      account(id)
+      account(id).prices = copy(prices)
       record('setAccountPrices', { id, prices })
     },
-    accountUsage: async () => [],
+    accountUsage: async () =>
+      agents.accounts.map((a) => ({
+        accountId: a.id,
+        model: a.models[0] ?? 'example-model',
+        day: '2026-11-18',
+        input: 12000,
+        output: 2400,
+      })),
     adoptRunner: async (key) => {
       const d = agents.detected.find((d) => d.key === key)
       if (!d) throw new Error('runner_not_found')

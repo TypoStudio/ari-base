@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react'
+import { useCallback, useEffect, useState } from 'react'
 import { AccountSettings, useLang } from '@ari/agent-ui'
 import { AlertDialog } from '@astryxdesign/core/AlertDialog'
 import { Banner } from '@astryxdesign/core/Banner'
@@ -11,7 +11,7 @@ import { Selector } from '@astryxdesign/core/Selector'
 import { Switch } from '@astryxdesign/core/Switch'
 import { Text } from '@astryxdesign/core/Text'
 import { TextInput } from '@astryxdesign/core/TextInput'
-import type { AddAccount, AppApi, DeploymentView, SettingsView } from '../platform/api'
+import type { Account, AddAccount, AppApi, DeploymentView, SettingsView } from '../platform/api'
 import { ErrorNotice, Loading, PageHead, useAction, useResource, useWords } from '../ui'
 
 type Section = 'general' | 'accounts' | 'updates' | 'storage'
@@ -154,10 +154,50 @@ function GeneralForm({ api, initial }: { api: AppApi; initial: SettingsView }) {
 }
 function Accounts({ api }: { api: AppApi }) {
   const w = useWords()
-  const resource = useResource(api.getAgentSettings)
+  const load = useCallback(async () => {
+    const settings = await api.getAgentSettings()
+    const to = Date.now()
+    // Status and usage are extra detail (P4, provisional): when either fails, the account list
+    // still loads and the missing part stays unknown rather than zero.
+    const usage = await api.accountUsage({ from: to - 30 * 86400000, to }).catch(() => [])
+    settings.accounts = await Promise.all(
+      settings.accounts.map(async (account) => {
+        const status = await api.accountStatus(account.id).catch(() => account)
+        const rows = usage.filter((row) => row.accountId === account.id)
+        // A missing usage row means unknown, not zero. A missing price means unknown cost.
+        const costs = rows.map((row) => {
+          const price = status.prices?.[row.model]
+          return row.costUsd !== undefined
+            ? row.costUsd * 1_000_000
+            : price
+              ? row.input * price.inPerMTok + row.output * price.outPerMTok
+              : undefined
+        })
+        return {
+          ...account,
+          ...status,
+          ...(rows.length
+            ? {
+                usage: {
+                  inputTokens: rows.reduce((sum, row) => sum + row.input, 0),
+                  outputTokens: rows.reduce((sum, row) => sum + row.output, 0),
+                  ...(costs.every((cost) => cost !== undefined)
+                    ? { costMicros: costs.reduce<number>((sum, cost) => sum + (cost ?? 0), 0) }
+                    : {}),
+                  range: w('최근 30일', 'Last 30 days'),
+                },
+              }
+            : {}),
+        }
+      }),
+    )
+    return settings
+  }, [api, w])
+  const resource = useResource(load)
   const action = useAction()
   const cancelLogin = useAction()
   const [adding, setAdding] = useState(false)
+  const [pricing, setPricing] = useState<Account | null>(null)
   const [folder, setFolder] = useState(false)
   const [key, setKey] = useState('')
   const [login, setLogin] = useState<{ id: string; text: string; running: boolean } | null>(null)
@@ -219,6 +259,7 @@ function Accounts({ api }: { api: AppApi }) {
           pickFolder: !action.busy,
         }}
         onAddAccount={() => setAdding(true)}
+        onEditPrices={(id) => setPricing(value?.accounts.find((a) => a.id === id) ?? null)}
         onTestAccount={(id) => void change(() => api.testAccount(id))}
         onRemoveAccount={(id) => void change(() => api.removeAccount(id))}
         onSignIn={
@@ -279,6 +320,14 @@ function Accounts({ api }: { api: AppApi }) {
           </div>
         </Card>
       )}
+      {pricing && (
+        <PricesDialog
+          account={pricing}
+          api={api}
+          onClose={() => setPricing(null)}
+          onSaved={() => void resource.refresh()}
+        />
+      )}
       {adding && (
         <AddAccountDialog api={api} onClose={() => setAdding(false)} onAdded={() => void resource.refresh()} />
       )}
@@ -317,6 +366,81 @@ function Accounts({ api }: { api: AppApi }) {
         </div>
       </Dialog>
     </div>
+  )
+}
+function PricesDialog({
+  account,
+  api,
+  onClose,
+  onSaved,
+}: {
+  account: Account
+  api: AppApi
+  onClose: () => void
+  onSaved: () => void
+}) {
+  const w = useWords()
+  const action = useAction()
+  const initial = Object.keys(account.prices ?? {})[0] ?? account.models[0] ?? ''
+  const [model, setModel] = useState(initial)
+  const [input, setInput] = useState(String(account.prices?.[initial]?.inPerMTok ?? ''))
+  const [output, setOutput] = useState(String(account.prices?.[initial]?.outPerMTok ?? ''))
+  const valid =
+    !!model.trim() &&
+    [input, output].every((v) => v.trim() !== '' && Number.isFinite(Number(v)) && Number(v) >= 0)
+  return (
+    <Dialog
+      isOpen
+      width={480}
+      aria-label={w('모델 가격', 'Model prices')}
+      onOpenChange={(open) => !open && !action.busy && onClose()}
+    >
+      <DialogHeader
+        title={w('모델 가격', 'Model prices')}
+        subtitle={account.label}
+        onOpenChange={(open) => !open && !action.busy && onClose()}
+      />
+      <div className="stack">
+        <Text>
+          {w(
+            '백만 토큰당 USD 가격입니다. 기존 모델의 가격은 유지됩니다.',
+            'USD per million tokens. Other model prices are kept.',
+          )}
+        </Text>
+        <TextInput
+          label={w('모델 이름', 'Model name')}
+          value={model}
+          width="100%"
+          onChange={(v) => {
+            setModel(v)
+            setInput(String(account.prices?.[v]?.inPerMTok ?? ''))
+            setOutput(String(account.prices?.[v]?.outPerMTok ?? ''))
+          }}
+        />
+        <TextInput label={w('입력 가격', 'Input price')} value={input} onChange={setInput} width="100%" />
+        <TextInput label={w('출력 가격', 'Output price')} value={output} onChange={setOutput} width="100%" />
+        <ErrorNotice error={action.error} />
+        <div className="actions">
+          <Button label={w('취소', 'Cancel')} isDisabled={action.busy} onClick={onClose} />
+          <Button
+            label={w('가격 저장', 'Save prices')}
+            variant="primary"
+            isDisabled={!valid || action.busy}
+            isLoading={action.busy}
+            onClick={() =>
+              void action.run(async () => {
+                await api.setAccountPrices(account.id, {
+                  ...account.prices,
+                  [model.trim()]: { inPerMTok: Number(input), outPerMTok: Number(output) },
+                })
+                onSaved()
+                onClose()
+              })
+            }
+          />
+        </div>
+      </div>
+    </Dialog>
   )
 }
 function AddAccountDialog({ api, onClose, onAdded }: { api: AppApi; onClose: () => void; onAdded: () => void }) {

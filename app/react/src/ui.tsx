@@ -7,7 +7,7 @@ import { Spinner } from '@astryxdesign/core/Spinner'
 import { Text } from '@astryxdesign/core/Text'
 export const useWords = () => {
   const lang = useLang()
-  return (ko: string, en: string) => (lang === 'ko' ? ko : en)
+  return useCallback((ko: string, en: string) => (lang === 'ko' ? ko : en), [lang])
 }
 export function errorText(error: unknown, ko: boolean) {
   const raw =

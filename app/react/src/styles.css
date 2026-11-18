@@ -261,9 +261,13 @@ details > summary {
     grid-template-columns: minmax(0, 1fr);
   }
   .session-rail {
-    max-height: 260px;
+    max-height: none;
     border-right: 0;
     border-bottom: 1px solid var(--screen-border);
+  }
+  .session-rail > .aui-sessions {
+    max-height: 260px;
+    overflow: auto;
   }
   .conversation {
     min-height: 560px;

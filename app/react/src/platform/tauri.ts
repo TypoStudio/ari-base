@@ -130,7 +130,8 @@ export function createTauriApi(
   }
 }
 
-// Explicit bootstrap seam while P5 stores are absent. Never send plaintext command bodies through
+// Account/settings seam pending the P4 account DTOs. P5 now supplies the conversation stores.
+// Never send plaintext command bodies through
 // agent_loopback_frame or invent settings_* commands for protocol operations.
 export const pendingAgentSettings: AgentSettingsPort = {
   adoptRunner: unavailable,

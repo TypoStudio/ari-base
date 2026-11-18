@@ -1,5 +1,5 @@
 import '../src/styles.css'
-import { useMemo, useState } from 'react'
+import { useEffect, useMemo, useState } from 'react'
 import { createRoot } from 'react-dom/client'
 import { Theme } from '@astryxdesign/core/theme'
 import { neutralTheme } from '@astryxdesign/theme-neutral/built'
@@ -16,6 +16,7 @@ function Gallery() {
   const [dark, setDark] = useState(false)
   const [revision, reset] = useState(0)
   const fake = useMemo(() => createFakeApi({ lang, state }), [lang, state, revision])
+  useEffect(() => () => fake.api.agent.dispose(), [fake])
   document.documentElement.dataset.theme = dark ? 'dark' : 'light'
   document.documentElement.lang = lang
   // Navigation is in memory and exists only in this gallery, never in a shipping entry.

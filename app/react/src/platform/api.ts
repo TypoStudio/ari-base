@@ -7,7 +7,7 @@ import type {
   SessionDefaultsView,
   WorkspaceFolderView,
 } from '@ari/agent-ui'
-import type { AgentSide } from '../../../../web/src/agent/agent'
+import type { AgentSide } from '@ari/agent-ui'
 import type { ConfirmView, DeploymentView, SettingsView, UpdateStatusView, LogLine } from '../../../src/api'
 import type { StandaloneView } from '../../../src/standaloneApi'
 export type { AgentSide, ConfirmView, DeploymentView, SettingsView, UpdateStatusView, LogLine, StandaloneView }
@@ -21,9 +21,6 @@ export interface ServerEntry {
   standalone?: boolean
 }
 export interface Account extends AccountView {
-  managed?: boolean
-  signedIn?: boolean
-  limited?: boolean
   tools?: 'always' | 'per-model' | 'opt-in' | 'none'
   ask?: boolean
 }
