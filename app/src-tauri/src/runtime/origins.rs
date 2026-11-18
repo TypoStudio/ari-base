@@ -447,7 +447,7 @@ mod tests {
             "issue.example.com",          // no scheme — never inferred
             "file:///etc/passwd",         // opaque origin, would serialise to "null"
             "data:text/html,<b>x</b>",    // same
-            "sitk://pair/abc",      // the app's own deep link is not a server
+            "probe://pair/abc",     // a deep link is not a server
             "not a url",
             // An authority with nothing in it. (`https:///x` is *not* here: the WHATWG parser
             // tolerates extra slashes for special schemes, so that one really does name

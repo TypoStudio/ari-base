@@ -1,13 +1,9 @@
-//! Simple Issue Tracker — tray-resident agent execution host.
-//!
-//! This crate (`standalone/`) is a fork of the relay app in `relay/` (IST-86-2). The relay keeps
-//! shipping on its own identifiers; this app takes the old desktop shell's.
+//! The desktop app — a tray-resident host for local AI agents, and the windows that talk to it.
 //!
 //! The process puts a tray icon up, runs the agent runtime (sessions, runners, transports, storage)
-//! behind it, and since IST-86-3 opens the old desktop shell's windows (`shell`) as well. Nothing
-//! under `desktop/` is touched. Since IST-86-2 the identifiers are the old desktop shell's — bundle
-//! `kr.typostudio.issue-tracker`, deep link `sitk://` — while the relay app in `relay/` keeps
-//! `…-relay` and `sitk-relay://`.
+//! behind it, and opens the app's windows (`shell`). Its identity — product name, bundle identifier,
+//! keychain service, deep-link scheme — comes from `brand.json` at the repo root (design §8), via
+//! `build.rs` and the generated `tauri.conf.json`.
 
 pub mod capabilities;
 pub mod command_names;
@@ -42,15 +38,27 @@ const SETTINGS_TITLE: &str = concat!(env!("BRAND_PRODUCT_NAME"), " 설정");
 /// sections down a settings page is one that gets scrolled away from the moment anything changes.
 pub(crate) const LOGS_LABEL: &str = "logs";
 const LOGS_TITLE: &str = concat!(env!("BRAND_PRODUCT_NAME"), " — 활동 로그");
-const DEEP_LINK_SCHEME: &str = "sitk://";
+/// `brand.json` `deepLinkScheme` as `<scheme>://`, or empty when it is null — and then nothing is a
+/// deep link: no scheme is registered (`tauri.conf.json` has no `deep-link` entry), no handler is
+/// attached, and no argument is read as one.
+const DEEP_LINK_SCHEME: &str = env!("BRAND_DEEP_LINK_PREFIX");
 
-/// The first path segment of a `sitk://` link, lowercased.
+/// The first path segment of a deep link, lowercased.
+fn deep_link_action(url: &str) -> Option<String> {
+    deep_link_action_in(DEEP_LINK_SCHEME, url)
+}
+
+/// [`deep_link_action`] for the scheme prefix `prefix` (`<scheme>://`); `None` for any url when the
+/// prefix is empty.
 ///
-/// Custom schemes have no authority, so `sitk://open?url=1` parses with "open" as the host
+/// Custom schemes have no authority, so `<scheme>://open?url=1` parses with "open" as the host
 /// in some stacks and as the first path segment in others. Both spellings mean the same thing
 /// here, so the string is taken apart directly rather than through a URL parser.
-fn deep_link_action(url: &str) -> Option<String> {
-    let rest = url.strip_prefix(DEEP_LINK_SCHEME)?;
+fn deep_link_action_in(prefix: &str, url: &str) -> Option<String> {
+    if prefix.is_empty() {
+        return None;
+    }
+    let rest = url.strip_prefix(prefix)?;
     let rest = rest
         .split(['?', '#'])
         .next()
@@ -65,18 +73,28 @@ fn deep_link_action(url: &str) -> Option<String> {
 }
 
 /// A second launch's arguments, for the log. A deep link in them is cut to its action: on Windows
-/// and Linux the link arrives here, and `sitk://oauth?code=…` is a credential the settings window's
-/// 활동 로그 must not show.
+/// and Linux the link arrives here, and `<scheme>://oauth?code=…` is a credential the settings
+/// window's 활동 로그 must not show.
 fn redacted_argv(argv: &[String]) -> Vec<String> {
+    redacted_argv_in(DEEP_LINK_SCHEME, argv)
+}
+
+/// [`redacted_argv`] for the scheme prefix `prefix`.
+fn redacted_argv_in(prefix: &str, argv: &[String]) -> Vec<String> {
     argv.iter()
         .map(|arg| {
-            if arg.starts_with(DEEP_LINK_SCHEME) {
-                format!("{DEEP_LINK_SCHEME}{}", deep_link_action(arg).unwrap_or_default())
+            if is_deep_link_in(prefix, arg) {
+                format!("{prefix}{}", deep_link_action_in(prefix, arg).unwrap_or_default())
             } else {
                 arg.clone()
             }
         })
         .collect()
+}
+
+/// Whether `arg` is a deep link of the scheme prefix `prefix` — never when there is no scheme.
+fn is_deep_link_in(prefix: &str, arg: &str) -> bool {
+    !prefix.is_empty() && arg.starts_with(prefix)
 }
 
 /// Handles one incoming deep link. One action: `open` (IST-86-3).
@@ -291,7 +309,7 @@ fn tauri_context() -> tauri::Context {
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 /// Whether this process is running from a `.app` bundle (RLY-5-89).
 ///
-/// On macOS the answer decides whether `sitk://` can reach it at all: a bare binary out of
+/// On macOS the answer decides whether a deep link can reach it at all: a bare binary out of
 /// `target/debug` has no `Info.plist`, so LaunchServices does not know it is this app and hands
 /// every link to a freshly launched bundle instead. Everywhere else there is no such thing, and the
 /// answer is `true` so nothing is warned about.
@@ -315,11 +333,12 @@ pub fn run() {
     // for the settings window's 활동 로그 (RLY-5-16). Started from Finder this process has no
     // terminal, so without it the account of what happened is lost.
     logbuf::install();
-    // Once, at the top of the log: a bare binary cannot receive a deep link, which makes a
-    // `sitk://open` link fail in a way that looks like the browser's fault (RLY-5-89).
-    if !running_from_bundle() {
+    // Once, at the top of the log: a bare binary cannot receive a deep link, which makes an
+    // `open` link fail in a way that looks like the browser's fault (RLY-5-89). Only for a brand
+    // that has deep links.
+    if !DEEP_LINK_SCHEME.is_empty() && !running_from_bundle() {
         eprintln!(
-            "[relay] 번들이 아닌 바이너리로 실행 중입니다 — sitk:// 링크가 이 프로세스에 도달하지 않습니다. 링크를 테스트하려면 번들(.app)로 빌드해 실행하세요."
+            "[relay] 번들이 아닌 바이너리로 실행 중입니다 — 딥 링크가 이 프로세스에 도달하지 않습니다. 링크를 테스트하려면 번들(.app)로 빌드해 실행하세요."
         );
     }
     let mut context = tauri_context();
@@ -332,7 +351,7 @@ pub fn run() {
         // not platform-gated: the instance that owns the tray has to stay the only one, so a second
         // launch always hands its arguments over and exits. The `deep-link` feature
         // makes the plugin pass argv to the deep-link plugin before this callback runs, which is
-        // what delivers the `sitk://` URL to `on_open_url` in the original instance.
+        // what delivers the brand's deep link to `on_open_url` in the original instance.
         .plugin(tauri_plugin_single_instance::init(|app, argv, _cwd| {
             eprintln!("[relay] second instance forwarded: {:?}", redacted_argv(&argv));
             // macOS never gets the URL through argv; there it arrives as an Apple event handled by
@@ -344,15 +363,15 @@ pub fn run() {
             // launches the bundle afresh, and the URL dies with it. Said out loud here because the
             // symptom otherwise is a browser waiting for ever on a window that never opens
             // (RLY-5-89).
-            if !running_from_bundle() {
+            if !DEEP_LINK_SCHEME.is_empty() && !running_from_bundle() {
                 eprintln!(
-                    "[relay] 이 프로세스는 번들이 아니라 sitk:// 링크를 받지 못합니다 — 방금 전달된 연결 요청은 버려졌습니다. 이 프로세스를 끝내고 번들(.app)로 빌드해 다시 실행하세요."
+                    "[relay] 이 프로세스는 번들이 아니라 딥 링크를 받지 못합니다 — 방금 전달된 연결 요청은 버려졌습니다. 이 프로세스를 끝내고 번들(.app)로 빌드해 다시 실행하세요."
                 );
             }
             // A second launch with no link in it is someone asking for the app (IST-86-3).
             let asked_for_a_window = !argv
                 .iter()
-                .any(|arg| arg == shell::BACKGROUND_ARG || arg.starts_with(DEEP_LINK_SCHEME));
+                .any(|arg| arg == shell::BACKGROUND_ARG || is_deep_link_in(DEEP_LINK_SCHEME, arg));
             // Not inline: on Windows this callback runs inside the WM_COPYDATA handler of the plugin's
             // message window, on the main thread but outside tao's event handler. A window built here
             // runs the plugins' `on_window_ready` inline with the plugin store locked; the placement
@@ -809,22 +828,24 @@ pub fn run() {
             shell::setup(app.handle(), background);
 
             // A link that launched the app is already waiting; `on_open_url` below only hears the
-            // ones that arrive afterwards.
-            if let Ok(Some(urls)) = app.deep_link().get_current() {
-                for url in urls {
-                    handle_deep_link(app.handle(), url.as_ref());
+            // ones that arrive afterwards. Nothing at all when the brand has no scheme.
+            if !DEEP_LINK_SCHEME.is_empty() {
+                if let Ok(Some(urls)) = app.deep_link().get_current() {
+                    for url in urls {
+                        handle_deep_link(app.handle(), url.as_ref());
+                    }
                 }
+                let handle = app.handle().clone();
+                app.deep_link().on_open_url(move |event| {
+                    for url in event.urls() {
+                        handle_deep_link(&handle, url.as_ref());
+                    }
+                });
+                // macOS registers the scheme through the app bundle; the others need it at runtime,
+                // which is also what makes `tauri dev` work there.
+                #[cfg(any(windows, target_os = "linux"))]
+                let _ = app.deep_link().register_all();
             }
-            let handle = app.handle().clone();
-            app.deep_link().on_open_url(move |event| {
-                for url in event.urls() {
-                    handle_deep_link(&handle, url.as_ref());
-                }
-            });
-            // macOS registers the scheme through the app bundle; the others need it at runtime,
-            // which is also what makes `tauri dev` work there.
-            #[cfg(any(windows, target_os = "linux"))]
-            let _ = app.deep_link().register_all();
 
             Ok(())
         })
@@ -851,36 +872,50 @@ pub fn run() {
 mod bundle_tests {
     use super::is_bundle_path;
 
-    /// RLY-5-89. A bare `target/debug` binary cannot receive `sitk://`, and the difference is
+    /// RLY-5-89. A bare `target/debug` binary cannot receive a deep link, and the difference is
     /// visible in one place only: where it was started from.
     #[test]
     fn only_a_bundle_path_counts_as_a_bundle() {
         assert!(is_bundle_path(
-            "/Users/x/target/debug/bundle/macos/Issue Tracker Desktop.app/Contents/MacOS/issue-tracker-desktop"
+            "/Users/x/target/debug/bundle/macos/Probe Desktop.app/Contents/MacOS/probe-desktop"
         ));
-        assert!(is_bundle_path("/Applications/Issue Tracker Desktop.app/Contents/MacOS/relay"));
+        assert!(is_bundle_path("/Applications/Probe Desktop.app/Contents/MacOS/relay"));
         // What `yarn dev` and the cargo runner start, which is the case this exists to catch.
-        assert!(!is_bundle_path("/Users/x/desktop/src-tauri/target/debug/issue-tracker-desktop"));
+        assert!(!is_bundle_path("/Users/x/desktop/src-tauri/target/debug/probe-desktop"));
         // A directory that merely has `.app` in its name is not one.
-        assert!(!is_bundle_path("/Users/x/my.app.backup/issue-tracker-desktop"));
+        assert!(!is_bundle_path("/Users/x/my.app.backup/probe-desktop"));
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{deep_link_action, redacted_argv};
+    use super::{deep_link_action_in, redacted_argv_in, DEEP_LINK_SCHEME};
+
+    /// A brand with a scheme, for the parsing tests: the template's own `brand.json` has none.
+    const PROBE: &str = "probe://";
 
     #[test]
     fn a_deep_link_in_the_second_instances_arguments_is_logged_without_its_query() {
         let argv = vec![
             "/Applications/App".to_string(),
-            "sitk://oauth?state=sitk_a&code=SECRET".to_string(),
+            "probe://oauth?state=probe_a&code=SECRET".to_string(),
             "--background".to_string(),
         ];
-        let logged = format!("{:?}", redacted_argv(&argv));
-        assert!(!logged.contains("SECRET"), "{logged}");
-        assert_eq!(redacted_argv(&argv)[1], "sitk://oauth");
-        assert_eq!(redacted_argv(&argv)[2], "--background");
+        let redacted = redacted_argv_in(PROBE, &argv);
+        assert!(!format!("{redacted:?}").contains("SECRET"), "{redacted:?}");
+        assert_eq!(redacted[1], "probe://oauth");
+        assert_eq!(redacted[2], "--background");
+    }
+
+    /// The scheme is `brand.json`'s; with none (null), nothing is a deep link and nothing is cut.
+    #[test]
+    fn the_scheme_is_the_brands_and_without_one_nothing_is_a_link() {
+        let brand: serde_json::Value = serde_json::from_str(include_str!("../../../brand.json")).unwrap();
+        let expected = brand["deepLinkScheme"].as_str().map(|s| format!("{s}://")).unwrap_or_default();
+        assert_eq!(DEEP_LINK_SCHEME, expected);
+        assert_eq!(deep_link_action_in("", "probe://open?url=x"), None);
+        let argv = vec!["probe://oauth?code=SECRET".to_string()];
+        assert_eq!(redacted_argv_in("", &argv), argv);
     }
 
     /// Every window this app opens has to be listed in the capability file, or its webview is
@@ -901,26 +936,26 @@ mod tests {
     #[test]
     fn deep_link_action_reads_the_open_link() {
         assert_eq!(
-            deep_link_action("sitk://open?url=https%3A%2F%2Fa.example.com"),
+            deep_link_action_in(PROBE, "probe://open?url=https%3A%2F%2Fa.example.com"),
             Some(crate::shell::OPEN_ACTION.into())
         );
         // The old desktop's OAuth hand-off is told apart from it and handled by nothing.
-        assert_eq!(deep_link_action("sitk://oauth?code=abc"), Some("oauth".into()));
+        assert_eq!(deep_link_action_in(PROBE, "probe://oauth?code=abc"), Some("oauth".into()));
     }
 
     #[test]
     fn deep_link_action_reads_the_first_segment() {
-        assert_eq!(deep_link_action("sitk://open"), Some("open".into()));
+        assert_eq!(deep_link_action_in(PROBE, "probe://open"), Some("open".into()));
         assert_eq!(
-            deep_link_action("sitk://open?url=abc"),
+            deep_link_action_in(PROBE, "probe://open?url=abc"),
             Some("open".into())
         );
         assert_eq!(
-            deep_link_action("sitk:///open/extra"),
+            deep_link_action_in(PROBE, "probe:///open/extra"),
             Some("open".into())
         );
-        assert_eq!(deep_link_action("sitk://OPEN"), Some("open".into()));
-        assert_eq!(deep_link_action("sitk://"), None);
-        assert_eq!(deep_link_action("sitk-relay://open"), None);
+        assert_eq!(deep_link_action_in(PROBE, "probe://OPEN"), Some("open".into()));
+        assert_eq!(deep_link_action_in(PROBE, "probe://"), None);
+        assert_eq!(deep_link_action_in(PROBE, "probe-other://open"), None);
     }
 }

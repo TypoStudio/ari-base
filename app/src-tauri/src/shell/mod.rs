@@ -84,7 +84,7 @@ pub fn take_reopen_mark(data_dir: &Path) -> bool {
     std::fs::remove_file(data_dir.join(REOPEN_MARK)).is_ok()
 }
 
-/// The `sitk://open?url=…` deep link.
+/// The `<scheme>://open?url=…` deep link (`brand.json` `deepLinkScheme`).
 pub const OPEN_ACTION: &str = "open";
 
 /// The window files the old desktop wrote at the root of the bundle folder, read and kept up as they
@@ -146,7 +146,7 @@ impl Default for WindowStateLastSave {
     }
 }
 
-/// Flipped once the saved windows are back. A `sitk://` link that starts the app arrives before
+/// Flipped once the saved windows are back. A deep link that starts the app arrives before
 /// that, and acting on it first would leave the restore to open a second window on the same server.
 pub struct SessionRestored(tokio::sync::watch::Sender<bool>);
 
@@ -278,7 +278,7 @@ pub async fn ensure_session_restored(app: &AppHandle) {
     let _ = tokio::time::timeout(Duration::from_secs(15), restored.wait_for(|done| *done)).await;
 }
 
-/// One `sitk://open?url=…` link.
+/// One `<scheme>://open?url=…` link.
 pub fn route_open_link(app: &AppHandle, link: &str) {
     let Some(target) = servers::deep_link_target(link) else {
         eprintln!("[shell] 링크에 열 주소가 없습니다");

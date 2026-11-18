@@ -133,7 +133,7 @@ fn brand() {
     let conf_path = dir.join("tauri.conf.json");
     let conf: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(&conf_path).expect("read tauri.conf.json"))
         .expect("tauri.conf.json is not JSON");
-    let deep_link = scheme.map(|s| serde_json::json!({ "desktop": { "schemes": [s] } }));
+    let deep_link = scheme.as_ref().map(|s| serde_json::json!({ "desktop": { "schemes": [s] } }));
     let generated = [
         ("productName", conf.get("productName").cloned(), Some(product_name.clone().into())),
         ("identifier", conf.get("identifier").cloned(), Some(identifier.into())),
@@ -161,6 +161,8 @@ fn brand() {
         ("BRAND_STANDALONE_REPO", standalone_repo),
         // Comma-separated, empty when no provider is offered.
         ("BRAND_MANAGED_LOGIN", managed_login.join(",")),
+        // `<scheme>://`, empty when `deepLinkScheme` is null: then the app has no deep links.
+        ("BRAND_DEEP_LINK_PREFIX", scheme.map(|s| format!("{s}://")).unwrap_or_default()),
     ] {
         println!("cargo:rustc-env={name}={value}");
     }

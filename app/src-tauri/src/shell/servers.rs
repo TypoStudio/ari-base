@@ -1679,7 +1679,7 @@ pub async fn link_target(
     Ok((normalized, origin))
 }
 
-/// The target of a `sitk://open?url=…` link.
+/// The target of a `<scheme>://open?url=…` link.
 ///
 /// A link in another app can only reach the shell through this scheme: real universal links would
 /// need an Apple team ID and an MSIX package, and this build has neither.
@@ -1691,7 +1691,7 @@ pub fn deep_link_target(link: &str) -> Option<String> {
         .map(|(_, value)| value.into_owned())
 }
 
-/// Show `target` in the shell, in answer to a `sitk://open` link.
+/// Show `target` in the shell, in answer to an `open` deep link.
 ///
 /// Only confirmed servers are followed. That is what the user has connected to themselves, and an
 /// origin taken from a link is chosen by whoever wrote the link — honouring one would hand it the
@@ -3803,7 +3803,7 @@ mod tests {
 
     /// The one way out of the freeze is a restore that has secured the session, and until there has
     /// been one a window asked for is told to bring the session back first. That second part is the
-    /// `sitk://open` from a launch with only the tray up, and Cmd+T from the settings window.
+    /// `open` deep link from a launch with only the tray up, and Cmd+T from the settings window.
     #[test]
     fn only_a_secured_restore_lets_saves_start() {
         freeze_session();
@@ -3938,7 +3938,7 @@ mod tests {
         assert!(held_for_origin(&left, "https://issue.example.com").is_empty());
     }
 
-    /// `sitk://open` with only the tray up. The path goes through a restore first, so the tabs of the
+    /// An `open` deep link with only the tray up. The path goes through a restore first, so the tabs of the
     /// confirmed server come back, the others go into the hold, and when the link's own window then
     /// overwrites the session nothing has been lost.
     #[tokio::test]
@@ -4154,11 +4154,11 @@ mod tests {
     #[test]
     fn open_links_carry_their_target() {
         assert_eq!(
-            deep_link_target("sitk://open?url=https%3A%2F%2Ft.example.com%2Fu%2Fissue%2FFON-774")
+            deep_link_target("probe://open?url=https%3A%2F%2Ft.example.com%2Fu%2Fissue%2FFON-774")
                 .as_deref(),
             Some("https://t.example.com/u/issue/FON-774")
         );
-        assert_eq!(deep_link_target("sitk://open"), None);
+        assert_eq!(deep_link_target("probe://open"), None);
     }
 
     #[test]
