@@ -1,67 +1,243 @@
 //! The gate (plan P4 §1.5): the one enforcement point between a conversation and its tool host,
-//! for the MCP proxy and the tool loop alike.
+//! for the MCP proxy and the tool loop alike. A host's `call` needs a [`GateToken`](super::GateToken),
+//! which only this module makes, so neither path can reach a host around it.
 //!
-//! **A seam (P4 lane S).** The signatures are fixed here so that lane H can fill the bodies and
-//! lane L can call them without either editing the other's files. Until H lands, the gate offers
-//! no tools and refuses every call with the sentence a model reads when no host exists — which is
-//! what a conversation gets today.
+//! [`ToolGate::call`], in order — every refusal is a [`ToolOutcome`] the model reads, never an `Err`:
 //!
-//! What H's `call` does, in order (plan §1.5): resolve the host; rate and concurrency; the name is
-//! in the host's list; the arguments are one object within the limits; the arguments validate
-//! against the tool's schema; approval for a write tool through `PermissionTable::raise`, with
-//! `Gate::Elevated`; the conversation is still the one the approval was for
-//! (`Elevations::generation`); the host's call inside the tool's timeout, raced with `cancel`; the
-//! result cut to 64 KiB.
+//! 1. the host the app resolves for the origin now ([`resolve`](super::resolve)); none → no tools;
+//! 2. rate and concurrency for the conversation: 60 calls a minute, 4 in flight, 4 open prompts;
+//! 3. the name is in the host's list (cached per origin for 30 s, refetched once on a miss);
+//! 4. the arguments are one JSON object, at most 64 KiB and 32 deep;
+//! 5. the arguments validate against the tool's schema — before any prompt, so a person is never
+//!    asked about a call that could not run;
+//! 6. approval of a write tool: an ordinary prompt through [`PermissionTable::raise`] as
+//!    [`Gate::Elevated`], so who may approve is `PermissionTable::decide`'s answer and nobody
+//!    else's (review §4.1: no second gate). Skipped only when the conversation's mode is exactly
+//!    `bypassPermissions` **and** this computer granted [`Elevation::Bypass`] (owner question Q2);
+//! 7. after a yes, the conversation still exists and its elevation was not ended since the prompt
+//!    went up ([`Elevations::generation`], P2 verify P-2);
+//! 8. the host's call within the tool's timeout, raced with `cancel`;
+//! 9. the result cut to 64 KiB.
+//!
+//! **The answer.** `permission.respond` is decided and claimed by the command core as for any
+//! prompt; the backend's arm sees `{"toolGate": id}` in the sealed reference and calls
+//! [`ToolGate::answered`], which wakes the waiting call. The gate believes only that: never the
+//! row, which `claim_by_internal_ref` can write as `allow`. The arguments that run are the ones the
+//! prompt's hash covers — the waiting call holds them; nothing the page sends is an argument.
+//!
+//! **A prompt nobody can answer is closed.** Dropping the waiting call (the proxy's client went
+//! away) or cancelling it (the turn was interrupted) closes its row and records
+//! `permission.decided` as closed. A row closed by someone else — `bridge::close_prompts` when the
+//! session settles — wakes the call as a refusal: it watches its conversation's events for that
+//! decision.
 //!
 //! Who holds it: [`CommandCore`](crate::runtime::commands::CommandCore) builds it from its own
 //! [`Elevations`] and hands it to the session store (`SessionStore::set_tool_gate`), which is how
-//! `sessions::launch` (the proxy's capability) and the one-shot runner reach the same instance.
-//! The loop should hold it as an `Arc<dyn ToolAccess>`, so that its tests can pass
-//! [`UncheckedGate`] and a scripted host before the real gate exists.
+//! the MCP proxy and the one-shot runner reach the same instance. The loop holds it as an
+//! `Arc<dyn ToolAccess>`, so that its tests can pass [`UncheckedGate`].
 
-use std::sync::Arc;
+use std::collections::HashMap;
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
 
 use futures::future::BoxFuture;
 use serde_json::Value;
+use tokio::sync::oneshot;
 
-use super::limits::Refusal;
-use super::{ToolCaller, ToolOutcome, ToolSpec};
+use super::limits::{self, Refusal};
+use super::{GateToken, ToolCaller, ToolError, ToolHost, ToolName, ToolOutcome, ToolSpec};
 use crate::runtime::cancel::Cancel;
-use crate::runtime::permissions::Elevations;
-use crate::runtime::protocol::Decision;
+use crate::runtime::events::{EventFilter, RuntimeEvent};
+use crate::runtime::permissions::{
+    self, Elevation, Elevations, Gate, PermissionTable, RaisedPermission, DECIDED_BY_CLOSED,
+};
+use crate::runtime::protocol::{Decision, PermissionOption};
 use crate::runtime::SharedRuntime;
+
+/// How long a host's list is reused before it is asked again.
+const LIST_TTL: Duration = Duration::from_secs(30);
+/// The window of the per-conversation call rate.
+const RATE_WINDOW: Duration = Duration::from_secs(60);
+/// The mode under which a write tool runs without a prompt — exactly this name, and only with a
+/// native bypass grant. Not `permissions::mode_needs(..) == Bypass`, which also answers for
+/// `dontAsk`, `manual` and any unknown name.
+const BYPASS_MODE: &str = "bypassPermissions";
+/// A prompt's summary: each argument's value clipped to this many characters…
+const SUMMARY_VALUE_CHARS: usize = 500;
+/// …and all of them together to this many.
+const SUMMARY_CHARS: usize = 4000;
 
 pub struct ToolGate {
     ctx: SharedRuntime,
     elevations: Arc<Elevations>,
+    permissions: PermissionTable,
+    /// Per origin: which host answered (held, so its address cannot be reused by another), when,
+    /// and what it listed.
+    lists: Mutex<HashMap<String, (Arc<dyn ToolHost>, Instant, Vec<ToolSpec>)>>,
+    /// The calls waiting on a prompt, by the id sealed in the prompt's `internal_ref`, with the
+    /// `(origin, conversation)` the prompt was raised in.
+    waiting: Mutex<HashMap<String, Waiter>>,
+    /// Per `(origin, conversation)`: the rate window and what is open now.
+    usage: Mutex<HashMap<(String, String), Usage>>,
+}
+
+struct Waiter {
+    key: (String, String),
+    answer: oneshot::Sender<Decision>,
+}
+
+#[derive(Default)]
+struct Usage {
+    window_started: Option<Instant>,
+    calls_in_window: u32,
+    in_flight: u32,
+    open_prompts: u32,
+}
+
+/// One call in flight; gives its place back however the call ends.
+struct InFlight<'a> {
+    gate: &'a ToolGate,
+    key: (String, String),
+}
+
+impl Drop for InFlight<'_> {
+    fn drop(&mut self) {
+        self.gate.with_usage(&self.key, |u| u.in_flight = u.in_flight.saturating_sub(1));
+    }
+}
+
+/// One open prompt of the gate's. Unless [`settle`](OpenPrompt::settle)d — the call was answered
+/// or the row was closed by someone else — dropping it closes the row and tells every tab.
+struct OpenPrompt<'a> {
+    gate: &'a ToolGate,
+    key: (String, String),
+    id: String,
+    settled: bool,
+}
+
+impl OpenPrompt<'_> {
+    fn settle(mut self) {
+        self.settled = true;
+    }
+}
+
+impl Drop for OpenPrompt<'_> {
+    fn drop(&mut self) {
+        let gate = self.gate;
+        if let Ok(mut waiting) = gate.waiting.lock() {
+            waiting.remove(&self.id);
+        }
+        gate.with_usage(&self.key, |u| u.open_prompts = u.open_prompts.saturating_sub(1));
+        if self.settled {
+            return;
+        }
+        let (origin, conversation) = (&self.key.0, &self.key.1);
+        match gate.permissions.close_by_internal_ref(origin, conversation, &internal_ref(&self.id)) {
+            Ok(Some(closed)) => {
+                let event = gate.permissions.decided_event(conversation, &closed, "", DECIDED_BY_CLOSED);
+                gate.permissions.record(origin, conversation, event);
+            }
+            Ok(None) => {}
+            Err(e) => eprintln!("[relay] tool prompt not closed: {e}"),
+        }
+    }
+}
+
+fn internal_ref(id: &str) -> Value {
+    serde_json::json!({ "toolGate": id })
 }
 
 impl ToolGate {
     /// `elevations` is the core's own table — the gate reads the level through it and never caches
     /// it (plan §1.9, P-1/P-2).
     pub fn new(ctx: SharedRuntime, elevations: Arc<Elevations>) -> ToolGate {
-        ToolGate { ctx, elevations }
+        ToolGate {
+            permissions: PermissionTable::new(Arc::clone(&ctx)),
+            ctx,
+            elevations,
+            lists: Mutex::new(HashMap::new()),
+            waiting: Mutex::new(HashMap::new()),
+            usage: Mutex::new(HashMap::new()),
+        }
     }
 
     /// The tools offered to this caller: the host's list, admitted and capped at 64 (plan §2.5).
-    /// Empty when the origin has no host.
+    /// Empty when the origin has no host or the host cannot list.
     pub async fn list(&self, caller: &ToolCaller<'_>) -> Vec<ToolSpec> {
-        let _ = caller;
-        Vec::new()
+        match super::resolve(self.ctx.as_ref(), caller.origin) {
+            Some(host) => self.listed(&host, caller, false).await,
+            None => Vec::new(),
+        }
     }
 
     /// Runs one call, or says why not. Never `Err`: every refusal is a result the model can read.
     pub async fn call(&self, caller: &ToolCaller<'_>, name: &str, args: Value, cancel: &Cancel) -> ToolOutcome {
-        let _ = (caller, name, args, cancel);
-        Refusal::NoTools.outcome()
+        // 1. The host the app gives this origin now.
+        let Some(host) = super::resolve(self.ctx.as_ref(), caller.origin) else {
+            return Refusal::NoTools.outcome();
+        };
+        // 2. Rate and concurrency.
+        let Some(_in_flight) = self.begin_call(caller) else {
+            return Refusal::TooManyCalls.outcome();
+        };
+        // 3. A listed name, compared exactly.
+        let spec = match self.find(&host, caller, name).await {
+            Ok(spec) => spec,
+            Err(known) => return Refusal::UnknownTool { name: name.to_string(), known }.outcome(),
+        };
+        // 4. One object within the limits.
+        if let Err(refusal) = limits::check_arguments(&args) {
+            return refusal.outcome();
+        }
+        // 5. The tool's own schema, before anyone is asked.
+        if let Some(error) = spec.input_schema.validate(&args, "arguments") {
+            return Refusal::InvalidArguments { name: spec.name.as_str().to_string(), error }.outcome();
+        }
+        // 6–7. Approval of a write — and the host is still the one the app gives this origin: a
+        // prompt can wait minutes, during which the standalone may have stopped or moved.
+        if spec.write && !self.runs_unasked(caller).await {
+            if let Err(refusal) = self.approve(caller, &spec, &args, cancel).await {
+                return refusal.outcome();
+            }
+            if !super::resolve(self.ctx.as_ref(), caller.origin).is_some_and(|now| Arc::ptr_eq(&now, &host)) {
+                return Refusal::NoTools.outcome();
+            }
+        }
+        // 8. The call itself, within the tool's time and the turn's cancel.
+        let token = GateToken::new();
+        let run = tokio::time::timeout(spec.timeout, host.call(&token, caller, &spec.name, args));
+        let answer = tokio::select! {
+            answer = run => answer,
+            () = cancel.cancelled() => return Refusal::Cancelled.outcome(),
+        };
+        match answer {
+            Err(_) | Ok(Err(ToolError::Timeout)) => Refusal::TimedOut.outcome(),
+            Ok(Err(error)) => host_failed(&error),
+            // 9. What the model receives.
+            Ok(Ok(outcome)) => {
+                let mut bounded = limits::bound_result(outcome.ok, &outcome.text);
+                bounded.truncated |= outcome.truncated;
+                bounded
+            }
+        }
     }
 
-    /// From `permission.respond`, after `PermissionTable::decide` claimed the row: wakes the call
-    /// waiting on the prompt whose sealed `internal_ref` is `{"toolGate": <id>}`. Also told, as a
-    /// refusal, when `close_pending` closed such a prompt. `false` when no call was waiting.
-    pub fn answered(&self, internal_ref: &Value, decision: Decision) -> bool {
-        let _ = (internal_ref, decision);
-        false
+    /// From `permission.respond`, after `PermissionTable::decide` claimed the row of
+    /// `(deployment_id, conversation_id)`: wakes the call waiting on the prompt whose sealed
+    /// `internal_ref` is `{"toolGate": <id>}` — only if that call's prompt was raised in the same
+    /// conversation, so no other row can wake it. `false` when no such call was waiting: it went
+    /// away, and nothing runs.
+    pub fn answered(&self, deployment_id: &str, conversation_id: &str, internal_ref: &Value, decision: Decision) -> bool {
+        let Some(id) = internal_ref.get("toolGate").and_then(Value::as_str) else {
+            return false;
+        };
+        let waiter = self.waiting.lock().ok().and_then(|mut waiting| {
+            let ours = waiting
+                .get(id)
+                .is_some_and(|w| w.key.0 == deployment_id && w.key.1 == conversation_id);
+            if ours { waiting.remove(id) } else { None }
+        });
+        waiter.is_some_and(|waiter| waiter.answer.send(decision).is_ok())
     }
 
     /// Whether `internal_ref` names one of this gate's prompts rather than a CLI's own request. The
@@ -69,6 +245,269 @@ impl ToolGate {
     /// conversation has none.
     pub fn owns(internal_ref: &Value) -> bool {
         internal_ref.get("toolGate").is_some_and(Value::is_string)
+    }
+
+    // ---- steps
+
+    /// The host's list, from the cache when it is the same host and fresh, else asked now.
+    async fn listed(&self, host: &Arc<dyn ToolHost>, caller: &ToolCaller<'_>, fresh: bool) -> Vec<ToolSpec> {
+        let now = Instant::now();
+        if !fresh {
+            let cached = self.lists.lock().ok().and_then(|lists| {
+                lists
+                    .get(caller.origin)
+                    .filter(|(held, at, _)| Arc::ptr_eq(held, host) && now.saturating_duration_since(*at) < LIST_TTL)
+                    .map(|(_, _, tools)| tools.clone())
+            });
+            if let Some(tools) = cached {
+                return tools;
+            }
+        }
+        match host.list(caller).await {
+            Ok(mut tools) => {
+                tools.truncate(limits::TOOLS_OFFERED);
+                if let Ok(mut lists) = self.lists.lock() {
+                    lists.insert(caller.origin.to_string(), (Arc::clone(host), now, tools.clone()));
+                }
+                tools
+            }
+            Err(e) => {
+                eprintln!("[relay] tool list of {} unavailable: {e:?}", caller.origin);
+                Vec::new()
+            }
+        }
+    }
+
+    /// The listed tool called `name`, or the names that are listed.
+    async fn find(&self, host: &Arc<dyn ToolHost>, caller: &ToolCaller<'_>, name: &str) -> Result<ToolSpec, Vec<String>> {
+        let Some(name) = ToolName::parse(name) else {
+            return Err(self.listed(host, caller, false).await.iter().map(|t| t.name.as_str().to_string()).collect());
+        };
+        let mut tools = self.listed(host, caller, false).await;
+        if !tools.iter().any(|t| t.name == name) {
+            tools = self.listed(host, caller, true).await;
+        }
+        tools
+            .iter()
+            .find(|t| t.name == name)
+            .cloned()
+            .ok_or_else(|| tools.iter().map(|t| t.name.as_str().to_string()).collect())
+    }
+
+    /// Whether this conversation runs writes without asking: its mode is exactly
+    /// `bypassPermissions` and this computer granted bypass for it (in its current folder).
+    async fn runs_unasked(&self, caller: &ToolCaller<'_>) -> bool {
+        let conversation = caller.conversation_id.to_string();
+        let mode = crate::runtime::conversations::load_start(self.ctx.as_ref(), caller.origin, &conversation)
+            .map(|start| start.mode)
+            .unwrap_or_default();
+        mode == BYPASS_MODE
+            && permissions::elevation_of(self.ctx.as_ref(), &self.elevations, caller.origin, &conversation, None).await
+                >= Elevation::Bypass
+    }
+
+    /// Step 6–7: raises the prompt and waits for its answer; `Ok` only for a yes given while the
+    /// conversation is still the one the prompt was raised in.
+    async fn approve(&self, caller: &ToolCaller<'_>, spec: &ToolSpec, args: &Value, cancel: &Cancel) -> Result<(), Refusal> {
+        let key = (caller.origin.to_string(), caller.conversation_id.to_string());
+        let (origin, conversation) = (key.0.as_str(), key.1.as_str());
+        let generation = self.elevations.generation(origin, conversation);
+        let id = uuid::Uuid::new_v4().simple().to_string();
+        let (tx, rx) = oneshot::channel();
+        // The place among the open prompts, and the waiter, before the row exists: an answer can
+        // only follow the row.
+        if !self.with_usage(&key, |u| {
+            let free = u.open_prompts < limits::PROXY_OPEN_PROMPTS;
+            if free {
+                u.open_prompts += 1;
+            }
+            free
+        }) {
+            return Err(Refusal::TooManyCalls);
+        }
+        if let Ok(mut waiting) = self.waiting.lock() {
+            waiting.insert(id.clone(), Waiter { key: key.clone(), answer: tx });
+        }
+        let prompt = OpenPrompt { gate: self, key: key.clone(), id: id.clone(), settled: false };
+        // Subscribed before the row exists, so a close cannot slip between the two.
+        let mut events = self.ctx.events().subscribe(EventFilter::Conversation {
+            deployment_id: origin.to_string(),
+            conversation_id: conversation.to_string(),
+        });
+        let raised = RaisedPermission {
+            turn_id: self.turn_for_prompt(caller, conversation),
+            tool_name: spec.name.as_str().to_string(),
+            summary: summary_of(args),
+            options: vec![
+                PermissionOption { option_id: "allow".into(), label: "허용".into() },
+                PermissionOption { option_id: "deny".into(), label: "거부".into() },
+            ],
+            internal_ref: internal_ref(&id),
+            request: serde_json::json!({ "toolName": spec.name.as_str(), "input": args }),
+            gate: Gate::Elevated,
+        };
+        let event = match self.permissions.raise(origin, conversation, raised) {
+            Ok(event) => event,
+            Err(e) => {
+                eprintln!("[relay] tool prompt not raised: {e}");
+                prompt.settle();
+                return Err(Refusal::NotAllowed);
+            }
+        };
+        let permission_id = match &event {
+            crate::runtime::protocol::InnerEvent::PermissionRequested(requested) => requested.permission_id.clone(),
+            _ => String::new(),
+        };
+        self.permissions.record(origin, conversation, event);
+
+        let decision = tokio::select! {
+            decision = rx => decision.ok(),
+            () = cancel.cancelled() => return Err(Refusal::Cancelled), // `prompt` closes the row
+            () = closed_elsewhere(&mut events, &permission_id) => {
+                prompt.settle();
+                return Err(Refusal::NotAllowed);
+            }
+        };
+        prompt.settle();
+        match decision {
+            Some(Decision::Allow) => {}
+            _ => return Err(Refusal::NotAllowed),
+        }
+        // 7. The conversation the yes was for.
+        let exists = crate::runtime::turns::read(self.ctx.as_ref(), origin, conversation).ok().flatten().is_some();
+        if !exists || self.elevations.generation(origin, conversation) != generation {
+            return Err(Refusal::ConversationEnded);
+        }
+        Ok(())
+    }
+
+    /// The turn a prompt is filed under. `permission.respond` must name a valid turn id, so a prompt
+    /// with none could never be answered: the caller's turn, else the turn open in the
+    /// conversation now (a CLI's, as the bridge recorded it — the proxy cannot know it), else a new
+    /// id of the same shape.
+    fn turn_for_prompt(&self, caller: &ToolCaller<'_>, conversation: &str) -> String {
+        if !caller.turn_id.is_empty() {
+            return caller.turn_id.to_string();
+        }
+        let log = crate::runtime::outbox::EventLog::new(Arc::clone(&self.ctx));
+        let mut open: Option<String> = None;
+        if let Ok((recent, _)) = log.history_page(caller.origin, conversation, None, 200) {
+            for event in recent {
+                let turn = event.payload.get("turnId").and_then(Value::as_str).map(str::to_string);
+                match event.kind.as_str() {
+                    "turn.started" => open = turn,
+                    "turn.ended" if open == turn => open = None,
+                    _ => {}
+                }
+            }
+        }
+        open.unwrap_or_else(|| {
+            use base64::Engine as _;
+            use rand_core::RngCore as _;
+            let mut raw = [0u8; 16];
+            rand_core::OsRng.fill_bytes(&mut raw);
+            format!("turn_{}", base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(raw))
+        })
+    }
+
+    /// Step 2: a place for one more call of this conversation now, or `None`.
+    fn begin_call(&self, caller: &ToolCaller<'_>) -> Option<InFlight<'_>> {
+        let key = (caller.origin.to_string(), caller.conversation_id.to_string());
+        let now = self.ctx.monotonic();
+        if let Ok(mut usage) = self.usage.lock() {
+            // Conversations with nothing open and no call in the last window are forgotten.
+            usage.retain(|_, u| {
+                u.in_flight > 0
+                    || u.open_prompts > 0
+                    || u.window_started.is_some_and(|at| now.saturating_duration_since(at) < RATE_WINDOW)
+            });
+        }
+        let admitted = self.with_usage(&key, |u| {
+            if u.window_started.is_none_or(|at| now.saturating_duration_since(at) >= RATE_WINDOW) {
+                u.window_started = Some(now);
+                u.calls_in_window = 0;
+            }
+            if u.calls_in_window >= limits::PROXY_CALLS_PER_MINUTE || u.in_flight >= limits::PROXY_CALLS_IN_FLIGHT {
+                return false;
+            }
+            u.calls_in_window += 1;
+            u.in_flight += 1;
+            true
+        });
+        admitted.then_some(InFlight { gate: self, key })
+    }
+
+    fn with_usage<T: Default>(&self, key: &(String, String), f: impl FnOnce(&mut Usage) -> T) -> T {
+        match self.usage.lock() {
+            Ok(mut usage) => f(usage.entry(key.clone()).or_default()),
+            Err(_) => T::default(),
+        }
+    }
+}
+
+/// Returns when `permission_id`'s row is recorded as closed by the app (`bridge::close_prompts`).
+/// Any other decision is not believed here: a yes comes only through [`ToolGate::answered`].
+async fn closed_elsewhere(events: &mut tokio::sync::mpsc::UnboundedReceiver<RuntimeEvent>, permission_id: &str) {
+    while let Some(event) = events.recv().await {
+        if event.name == "permission.decided"
+            && event.payload.get("permissionId").and_then(Value::as_str) == Some(permission_id)
+            && event.payload.get("decidedBy").and_then(Value::as_str) == Some(DECIDED_BY_CLOSED)
+        {
+            return;
+        }
+    }
+    std::future::pending().await
+}
+
+/// What a host failure reads as. The host's own words are not repeated: they are the app's
+/// (`ToolError::Protocol`), but say nothing a model can act on.
+fn host_failed(error: &ToolError) -> ToolOutcome {
+    let why = match error {
+        ToolError::Unavailable => "the tool server is not available",
+        ToolError::TooLarge => "its answer was too large",
+        ToolError::Timeout => "it did not answer in time",
+        ToolError::Protocol(_) => "the tool server's answer could not be read",
+    };
+    ToolOutcome { ok: false, text: format!("The tool could not be run: {why}."), truncated: false }
+}
+
+/// The prompt's body (plan §1.5): one `key: value` line for **every** top-level argument — a
+/// write's harmful part may be its second field — with each value as JSON (so a line break inside
+/// one cannot draw a line of its own) and invisible characters written out. Each value is clipped
+/// at 500 characters and the whole at 4,000; a closing line says so when anything was.
+pub(crate) fn summary_of(args: &Value) -> String {
+    let Some(map) = args.as_object().filter(|m| !m.is_empty()) else {
+        return "(인자 없음)".to_string();
+    };
+    let mut lines = Vec::new();
+    let (mut used, mut clipped, mut left_out) = (0usize, false, 0usize);
+    for (key, value) in map {
+        let key = crate::runtime::confirm_window::visible(&serde_json::to_string(key).unwrap_or_default());
+        let value = crate::runtime::confirm_window::visible(&value.to_string());
+        let (value, cut) = clip_chars(&value, SUMMARY_VALUE_CHARS);
+        let (key, key_cut) = clip_chars(&key, SUMMARY_VALUE_CHARS);
+        let line = format!("{key}: {value}");
+        let length = line.chars().count();
+        if used + length > SUMMARY_CHARS {
+            left_out += 1;
+            continue;
+        }
+        used += length;
+        clipped |= cut || key_cut;
+        lines.push(line);
+    }
+    if left_out > 0 {
+        lines.push(format!("… 인자 {}개 중 {left_out}개는 길이 제한으로 보이지 않습니다. 허용하기 전에 확인할 수 없으면 거부하십시오.", map.len()));
+    } else if clipped {
+        lines.push("… 긴 값은 앞부분만 보입니다. 나머지를 확인할 수 없으면 거부하십시오.".to_string());
+    }
+    lines.join("\n")
+}
+
+fn clip_chars(text: &str, chars: usize) -> (String, bool) {
+    match text.char_indices().nth(chars) {
+        Some((at, _)) => (format!("{}…", &text[..at]), true),
+        None => (text.to_string(), false),
     }
 }
 
@@ -154,34 +593,381 @@ impl ToolAccess for UncheckedGate {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::runtime::context::RuntimeContext;
     use crate::runtime::ids::ConversationId;
+    use crate::runtime::origins::{ensure_origin, TrustKind, BUNDLED_ORIGIN};
+    use crate::runtime::permissions::{PermissionError, PendingRecord};
     use crate::runtime::test_ctx::InMemoryRuntimeContext;
-    use crate::runtime::toolhost::CallPath;
+    use crate::runtime::toolhost::{CallPath, FakeToolHost, Script};
+    use crate::runtime::turns::{self, ConversationRow};
+    use serde_json::json;
 
-    /// The seam's behaviour until lane H fills it: nothing offered, every call refused in the
-    /// model's own words, no prompt to wake.
+    const SERVER: &str = "https://issue.example-a.test";
+    const CONV: &str = "conv_eBDSuDrJ2V6vMAmsykyHJg";
+
+    struct Fixture {
+        ctx: Arc<InMemoryRuntimeContext>,
+        gate: Arc<ToolGate>,
+        elevations: Arc<Elevations>,
+        host: Arc<FakeToolHost>,
+        table: PermissionTable,
+    }
+
+    fn note_schema() -> Value {
+        json!({ "type": "object", "properties": { "title": { "type": "string", "minLength": 1 }, "body": { "type": "string" } },
+                "required": ["title"], "additionalProperties": false })
+    }
+
+    /// A gate over a scripted host for `origin`, with one conversation in `mode`.
+    fn fixture(origin: &str, mode: &str) -> Fixture {
+        let ctx = Arc::new(InMemoryRuntimeContext::new());
+        if origin == BUNDLED_ORIGIN {
+            ensure_origin(ctx.as_ref(), BUNDLED_ORIGIN, TrustKind::Bundled, "Ari").expect("bundled");
+        } else {
+            ctx.register_deployment(origin);
+        }
+        turns::create(ctx.as_ref(), &ConversationRow {
+            deployment_id: origin.into(), conversation_id: CONV.into(), run_path: "resident".into(), revision: 1, generation: 1,
+        })
+        .expect("conversation");
+        let start = crate::runtime::conversations::StartMeta { runner_id: "r".into(), mode: mode.into(), ..Default::default() };
+        crate::runtime::conversations::save_start(ctx.as_ref(), origin, CONV, &start).expect("start");
+        let host = FakeToolHost::new(vec![
+            FakeToolHost::tool("add_note", true, note_schema()),
+            FakeToolHost::tool("list_notes", false, json!({ "type": "object", "additionalProperties": false })),
+        ]);
+        ctx.set_tool_host(origin, Some(host.clone() as Arc<dyn ToolHost>));
+        let elevations = Arc::new(Elevations::new());
+        let shared: SharedRuntime = ctx.clone();
+        let gate = Arc::new(ToolGate::new(shared.clone(), Arc::clone(&elevations)));
+        Fixture { table: PermissionTable::new(shared), ctx, gate, elevations, host }
+    }
+
+    impl Fixture {
+        /// Starts a call on its own task, as the proxy and the loop do.
+        fn call(&self, origin: &'static str, name: &'static str, args: Value, cancel: Cancel) -> tokio::task::JoinHandle<ToolOutcome> {
+            let gate = Arc::clone(&self.gate);
+            tokio::spawn(async move {
+                let conversation: ConversationId = CONV.parse().expect("id");
+                let caller = ToolCaller { origin, conversation_id: &conversation, turn_id: "", path: CallPath::Proxy };
+                gate.call(&caller, name, args, &cancel).await
+            })
+        }
+
+        async fn call_now(&self, origin: &'static str, name: &'static str, args: Value) -> ToolOutcome {
+            self.call(origin, name, args, Cancel::new()).await.expect("task")
+        }
+
+        fn pending(&self, origin: &str) -> Vec<PendingRecord> {
+            self.table.pending_records(origin, CONV).expect("pending")
+        }
+
+        /// The one prompt the call raised, once it is there.
+        async fn prompt(&self, origin: &str) -> PendingRecord {
+            for _ in 0..200 {
+                if let Some(record) = self.pending(origin).into_iter().next() {
+                    return record;
+                }
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+            panic!("no prompt was raised");
+        }
+
+        /// What the command core and the backend do with a `permission.respond`: decide at the
+        /// page's elevation, then wake the call through the sealed reference.
+        async fn respond(&self, origin: &str, record: &PendingRecord, hash: &str, decision: Decision) -> Result<bool, PermissionError> {
+            let elevation = permissions::elevation_of(self.ctx.as_ref(), &self.elevations, origin, CONV, None).await;
+            let option = if decision == Decision::Allow { "allow" } else { "deny" };
+            self.table.decide(origin, CONV, &record.permission_id, hash, &record.turn_id, option, decision, elevation)?;
+            let internal = self.table.internal_ref(origin, CONV, &record.permission_id).expect("ref").expect("sealed");
+            assert!(ToolGate::owns(&internal));
+            Ok(self.gate.answered(origin, CONV, &internal, decision))
+        }
+    }
+
+    /// Rule 1. Nothing reaches the host while the prompt is open; a yes runs it once; a no never.
     #[tokio::test]
-    async fn the_seam_offers_nothing_and_refuses_readably() {
-        let ctx: SharedRuntime = Arc::new(InMemoryRuntimeContext::new());
-        let gate = ToolGate::new(ctx, Arc::new(Elevations::new()));
-        let conversation: ConversationId = "conv_a".parse().expect("id");
-        let caller = ToolCaller { origin: "app://bundled", conversation_id: &conversation, turn_id: "", path: CallPath::Proxy };
-        assert!(gate.list(&caller).await.is_empty());
-        let outcome = gate.call(&caller, "add_note", serde_json::json!({}), &Cancel::new()).await;
-        assert!(!outcome.ok);
-        assert_eq!(outcome.text, "No tools are available.");
-        assert!(!gate.answered(&serde_json::json!({ "toolGate": "x" }), Decision::Allow));
-        assert!(ToolGate::owns(&serde_json::json!({ "toolGate": "x" })));
-        assert!(!ToolGate::owns(&serde_json::json!({ "requestId": "x" })));
+    async fn a_write_tool_is_not_called_before_its_prompt_is_approved() {
+        let f = fixture(BUNDLED_ORIGIN, "default");
+        let call = f.call(BUNDLED_ORIGIN, "add_note", json!({ "title": "x" }), Cancel::new());
+        let record = f.prompt(BUNDLED_ORIGIN).await;
+        assert_eq!(record.tool_name, "add_note");
+        assert!(!record.native, "the page has a button for it");
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        assert!(f.host.calls().is_empty(), "nothing ran while the prompt was open");
+        assert_eq!(f.respond(BUNDLED_ORIGIN, &record, &record.request_hash, Decision::Allow).await, Ok(true));
+        assert!(call.await.unwrap().ok);
+        assert_eq!(f.host.calls().len(), 1);
+
+        let call = f.call(BUNDLED_ORIGIN, "add_note", json!({ "title": "y" }), Cancel::new());
+        let record = f.prompt(BUNDLED_ORIGIN).await;
+        assert_eq!(f.respond(BUNDLED_ORIGIN, &record, &record.request_hash, Decision::Deny).await, Ok(true));
+        assert_eq!(call.await.unwrap().text, "The user did not allow this call.");
+        assert_eq!(f.host.calls().len(), 1, "a no runs nothing");
+
+        // A read tool asks nobody.
+        assert!(f.call_now(BUNDLED_ORIGIN, "list_notes", json!({})).await.ok);
+        assert!(f.pending(BUNDLED_ORIGIN).is_empty());
+    }
+
+    /// Rule 1. On the app's own screen (T1, baseline `Approve`) the chat's button approves a write;
+    /// on any other origin the page alone cannot, and nothing runs.
+    #[tokio::test]
+    async fn a_bundled_page_approves_a_write_tool_and_another_page_alone_cannot() {
+        let f = fixture(SERVER, "default");
+        let call = f.call(SERVER, "add_note", json!({ "title": "x" }), Cancel::new());
+        let record = f.prompt(SERVER).await;
+        assert_eq!(
+            f.respond(SERVER, &record, &record.request_hash, Decision::Allow).await,
+            Err(PermissionError::NeedsElevation)
+        );
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        assert!(f.host.calls().is_empty());
+        assert!(!call.is_finished(), "still waiting for someone who may answer");
+        // A refusal is the page's to give.
+        assert_eq!(f.respond(SERVER, &record, &record.request_hash, Decision::Deny).await, Ok(true));
+        assert!(!call.await.unwrap().ok);
+        assert!(f.host.calls().is_empty());
+    }
+
+    /// Rule 1. A write is decided by what the host says; only an explicit read-only tool runs
+    /// unasked. (`mcp_http` maps `readOnlyHint` absent, `false`, `null`, `"true"` to a write:
+    /// `client_tests::only_an_explicit_boolean_read_only_hint_allows_reads`.)
+    #[tokio::test]
+    async fn a_tool_without_the_read_only_hint_is_a_write() {
+        let f = fixture(BUNDLED_ORIGIN, "acceptEdits");
+        f.host.set_tools(vec![FakeToolHost::tool("touch", true, json!({ "type": "object", "additionalProperties": false }))]);
+        for _ in 0..2 {
+            let call = f.call(BUNDLED_ORIGIN, "touch", json!({}), Cancel::new());
+            let record = f.prompt(BUNDLED_ORIGIN).await;
+            f.respond(BUNDLED_ORIGIN, &record, &record.request_hash, Decision::Allow).await.unwrap();
+            assert!(call.await.unwrap().ok);
+        }
+        assert_eq!(f.host.calls().len(), 2, "asked each time: no mode but bypass skips it, and no 'always'");
+    }
+
+    /// Rule 1. The page answers the hash of the call it was shown; the host receives that call.
+    #[tokio::test]
+    async fn what_runs_is_what_was_approved() {
+        let f = fixture(BUNDLED_ORIGIN, "default");
+        let args = json!({ "title": "shown", "body": "second field" });
+        let call = f.call(BUNDLED_ORIGIN, "add_note", args.clone(), Cancel::new());
+        let record = f.prompt(BUNDLED_ORIGIN).await;
+        assert_eq!(record.request_hash, permissions::hash_request(&json!({ "toolName": "add_note", "input": args })));
+        let other = permissions::hash_request(&json!({ "toolName": "add_note", "input": { "title": "other" } }));
+        assert_eq!(f.respond(BUNDLED_ORIGIN, &record, &other, Decision::Allow).await, Err(PermissionError::Mismatch));
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        assert!(f.host.calls().is_empty());
+        f.respond(BUNDLED_ORIGIN, &record, &record.request_hash, Decision::Allow).await.unwrap();
+        assert!(call.await.unwrap().ok);
+        assert_eq!(f.host.calls()[0].args, args);
+    }
+
+    /// Rule 1, owner question Q2. Only `bypassPermissions` with this computer's bypass grant runs
+    /// a write unasked; the mode alone, or another bypass-type mode with the grant, still asks.
+    #[tokio::test]
+    async fn bypass_skips_the_prompt_only_with_a_native_bypass_grant() {
+        for (mode, granted, asks) in [("bypassPermissions", false, true), ("dontAsk", true, true), ("bypassPermissions", true, false)] {
+            let f = fixture(SERVER, mode);
+            if granted {
+                let generation = f.elevations.generation(SERVER, CONV);
+                assert!(f.elevations.grant(SERVER, CONV, Elevation::Bypass, "기본 작업 폴더", generation));
+            }
+            let call = f.call(SERVER, "add_note", json!({ "title": "x" }), Cancel::new());
+            tokio::time::sleep(Duration::from_millis(100)).await;
+            assert_eq!(!f.pending(SERVER).is_empty(), asks, "{mode} granted={granted}");
+            if asks {
+                assert!(f.host.calls().is_empty());
+                call.abort();
+            } else {
+                assert!(call.await.unwrap().ok);
+                assert_eq!(f.host.calls().len(), 1);
+            }
+        }
+    }
+
+    /// Rule 2. A name outside the list is refused here, with the names that exist.
+    #[tokio::test]
+    async fn a_name_that_is_not_in_the_list_never_reaches_the_host() {
+        let f = fixture(BUNDLED_ORIGIN, "default");
+        for name in ["rm", "add_note__x", "ADD_NOTE", "mcp__x__add_note", "add note"] {
+            let out = f.call_now(BUNDLED_ORIGIN, name, json!({})).await;
+            assert!(!out.ok);
+            assert!(out.text.starts_with("Unknown tool:") && out.text.contains("add_note, list_notes"), "{out:?}");
+        }
+        assert!(f.host.calls().is_empty());
+        assert!(f.pending(BUNDLED_ORIGIN).is_empty());
+        // One list, then one refetch per call that names a valid but unlisted name — never more.
+        assert_eq!(f.host.lists(), 1 + 4);
+    }
+
+    /// Rule 2. Schema errors are the model's to fix, and nobody is asked about a call that could
+    /// not run.
+    #[tokio::test]
+    async fn arguments_outside_the_schema_come_back_as_an_error_the_model_can_read() {
+        let f = fixture(BUNDLED_ORIGIN, "default");
+        for args in [json!({}), json!({ "title": 1 }), json!({ "title": "" }), json!({ "title": "x", "path": "/etc" })] {
+            // Bounded: a call that reached the approval step would wait for a person.
+            let out = tokio::time::timeout(Duration::from_secs(5), f.call_now(BUNDLED_ORIGIN, "add_note", args))
+                .await
+                .expect("refused before any prompt");
+            assert!(out.text.starts_with("Invalid arguments: arguments") && out.text.ends_with("match its inputSchema."), "{out:?}");
+        }
+        assert!(f.host.calls().is_empty());
+        assert!(f.pending(BUNDLED_ORIGIN).is_empty(), "no prompt raised");
+    }
+
+    /// Rule 2. Each limit is a bounded refusal, not a hang or a flood.
+    #[tokio::test]
+    async fn the_caps_hold() {
+        let f = fixture(BUNDLED_ORIGIN, "default");
+        let big = f.call_now(BUNDLED_ORIGIN, "list_notes", json!({ "a": "x".repeat(65 * 1024) })).await;
+        assert_eq!(big.text, "Arguments must be one JSON object under 64 KiB.");
+
+        // A result over 64 KiB reaches the model cut, and says so.
+        f.host.script("list_notes", Script::Answer(Ok(ToolOutcome { ok: true, text: "y".repeat(100 * 1024), truncated: false })));
+        let long = f.call_now(BUNDLED_ORIGIN, "list_notes", json!({})).await;
+        assert!(long.truncated && long.text.len() == limits::RESULT_BYTES);
+
+        // Four in flight at once; the fifth is refused while they run.
+        let quiet = json!({ "type": "object", "additionalProperties": false });
+        let mut slow = FakeToolHost::tool("slow", false, quiet.clone());
+        slow.timeout = Duration::from_millis(300);
+        f.host.set_tools(vec![slow, FakeToolHost::tool("list_notes", false, quiet)]);
+        f.host.script("slow", Script::Hang);
+        f.host.script("list_notes", Script::Answer(Ok(ToolOutcome { ok: true, text: "ok".into(), truncated: false })));
+        let hanging: Vec<_> = (0..4).map(|_| f.call(BUNDLED_ORIGIN, "slow", json!({}), Cancel::new())).collect();
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        assert_eq!(f.call_now(BUNDLED_ORIGIN, "list_notes", json!({})).await.text, "Too many tool calls.");
+
+        // A host that never answers is out of time after the tool's own timeout.
+        for hung in hanging {
+            assert_eq!(hung.await.unwrap().text, "The tool did not answer in time.");
+        }
+
+        // Sixty a minute: so far 2 + 4 (the refused one is not counted) — fill to 60, then refuse.
+        let used = 2 + 4;
+        for _ in used..limits::PROXY_CALLS_PER_MINUTE {
+            assert!(f.call_now(BUNDLED_ORIGIN, "list_notes", json!({})).await.ok);
+        }
+        assert_eq!(f.call_now(BUNDLED_ORIGIN, "list_notes", json!({})).await.text, "Too many tool calls.");
+    }
+
+    /// Rule 1. `permission.requested` carries no input, so the summary is where a person sees the
+    /// call: every argument, each value whole up to its clip, the clip announced.
+    #[tokio::test]
+    async fn the_prompt_shows_every_argument() {
+        let f = fixture(BUNDLED_ORIGIN, "default");
+        let call = f.call(BUNDLED_ORIGIN, "add_note", json!({ "title": "harmless", "body": format!("rm -rf ~\n{}\u{202E}", "z".repeat(800)) }), Cancel::new());
+        let record = f.prompt(BUNDLED_ORIGIN).await;
+        let lines: Vec<&str> = record.summary.lines().collect();
+        assert!(lines[0].starts_with("\"body\": \"rm -rf ~\\nzzz") && lines[0].ends_with("z…"), "{}", record.summary);
+        assert_eq!(lines[0].chars().count(), "\"body\": ".len() + 500 + 1, "the value is clipped at 500 characters");
+        assert_eq!(lines[1], "\"title\": \"harmless\"");
+        assert_eq!(lines[2], "… 긴 값은 앞부분만 보입니다. 나머지를 확인할 수 없으면 거부하십시오.");
+        assert_eq!(summary_of(&json!({ "b": "\u{202E}x" })), "\"b\": \"⟨U+202E⟩x\"");
+        let many: serde_json::Map<String, Value> = (0..20).map(|i| (format!("k{i:02}"), json!("v".repeat(400)))).collect();
+        let summary = summary_of(&Value::Object(many));
+        assert!(summary.chars().count() < SUMMARY_CHARS + 200);
+        assert!(summary.ends_with("확인할 수 없으면 거부하십시오."), "{summary}");
+        call.abort();
+    }
+
+    /// A row closed elsewhere (the session settled: `bridge::close_prompts`) ends the waiting call as
+    /// a refusal and frees its place; a row written `allow` without `answered` runs nothing.
+    #[tokio::test]
+    async fn a_prompt_closed_elsewhere_ends_the_waiting_call() {
+        let f = fixture(BUNDLED_ORIGIN, "default");
+        let call = f.call(BUNDLED_ORIGIN, "add_note", json!({ "title": "x" }), Cancel::new());
+        f.prompt(BUNDLED_ORIGIN).await;
+        for closed in f.table.close_pending(BUNDLED_ORIGIN, CONV).unwrap() {
+            let event = f.table.decided_event(CONV, &closed, "", DECIDED_BY_CLOSED);
+            f.table.record(BUNDLED_ORIGIN, CONV, event);
+        }
+        let out = tokio::time::timeout(Duration::from_secs(2), call).await.expect("woken").unwrap();
+        assert_eq!(out.text, "The user did not allow this call.");
+        assert_eq!(f.gate.with_usage(&(BUNDLED_ORIGIN.into(), CONV.into()), |u| u.open_prompts), 0);
+
+        // The row says allow, the gate was never told: nothing runs.
+        let cancel = Cancel::new();
+        let call = f.call(BUNDLED_ORIGIN, "add_note", json!({ "title": "y" }), cancel.clone());
+        let record = f.prompt(BUNDLED_ORIGIN).await;
+        let internal = f.table.internal_ref(BUNDLED_ORIGIN, CONV, &record.permission_id).unwrap().unwrap();
+        assert!(f.table.claim_by_internal_ref(BUNDLED_ORIGIN, CONV, &internal).unwrap().is_some());
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        assert!(!call.is_finished());
+        cancel.cancel();
+        assert_eq!(call.await.unwrap().text, "Cancelled.");
+        assert!(f.host.calls().is_empty());
+    }
+
+    /// P2 verify P-2. A stop between the prompt and the yes ends the elevation; the yes runs
+    /// nothing.
+    #[tokio::test]
+    async fn an_approval_does_not_run_after_the_conversation_ended() {
+        let f = fixture(BUNDLED_ORIGIN, "default");
+        let call = f.call(BUNDLED_ORIGIN, "add_note", json!({ "title": "x" }), Cancel::new());
+        let record = f.prompt(BUNDLED_ORIGIN).await;
+        f.elevations.end(BUNDLED_ORIGIN, CONV);
+        f.respond(BUNDLED_ORIGIN, &record, &record.request_hash, Decision::Allow).await.unwrap();
+        assert_eq!(call.await.unwrap().text, "The conversation ended.");
+        assert!(f.host.calls().is_empty());
+    }
+
+    /// A call that goes away — the proxy's client hung up, the turn was cancelled — closes its
+    /// prompt for every tab; a later yes is told it is decided and runs nothing.
+    #[tokio::test]
+    async fn a_call_that_goes_away_closes_its_prompt() {
+        let f = fixture(BUNDLED_ORIGIN, "default");
+        let mut events = f.ctx.events().subscribe(EventFilter::Conversation { deployment_id: BUNDLED_ORIGIN.into(), conversation_id: CONV.into() });
+        let call = f.call(BUNDLED_ORIGIN, "add_note", json!({ "title": "x" }), Cancel::new());
+        let record = f.prompt(BUNDLED_ORIGIN).await;
+        call.abort();
+        let _ = call.await;
+        assert!(f.pending(BUNDLED_ORIGIN).is_empty(), "closed");
+        let mut closed = false;
+        while let Ok(event) = events.try_recv() {
+            closed |= event.name == "permission.decided" && event.payload["decidedBy"] == DECIDED_BY_CLOSED
+                && event.payload["permissionId"] == record.permission_id.as_str();
+        }
+        assert!(closed, "every tab is told");
+        assert_eq!(
+            f.respond(BUNDLED_ORIGIN, &record, &record.request_hash, Decision::Allow).await,
+            Err(PermissionError::AlreadyDecided)
+        );
+        assert!(f.host.calls().is_empty());
+
+        // Cancelled while waiting: the same.
+        let cancel = Cancel::new();
+        let call = f.call(BUNDLED_ORIGIN, "add_note", json!({ "title": "y" }), cancel.clone());
+        f.prompt(BUNDLED_ORIGIN).await;
+        cancel.cancel();
+        assert_eq!(call.await.unwrap().text, "Cancelled.");
+        assert!(f.pending(BUNDLED_ORIGIN).is_empty());
+    }
+
+    /// Rule 4. The host is the app's choice per origin and is asked at every call: an origin with
+    /// none gets none, and a host taken away is gone on the very next call.
+    #[tokio::test]
+    async fn the_host_is_resolved_at_every_call() {
+        let f = fixture(BUNDLED_ORIGIN, "default");
+        assert!(f.call_now(BUNDLED_ORIGIN, "list_notes", json!({})).await.ok);
+        f.ctx.set_tool_host(BUNDLED_ORIGIN, None);
+        assert_eq!(f.call_now(BUNDLED_ORIGIN, "list_notes", json!({})).await.text, "No tools are available.");
+        let conversation: ConversationId = CONV.parse().unwrap();
+        let caller = ToolCaller { origin: BUNDLED_ORIGIN, conversation_id: &conversation, turn_id: "", path: CallPath::Loop };
+        assert!(f.gate.list(&caller).await.is_empty());
+        let other = ToolCaller { origin: SERVER, ..caller };
+        assert!(f.gate.list(&other).await.is_empty());
+        assert_eq!(f.host.calls().len(), 1);
     }
 
     /// The test-only gate reaches a scripted host through `resolve`, and only for the origin it was
     /// scripted for.
     #[tokio::test]
     async fn the_unchecked_gate_reaches_the_scripted_host_of_that_origin_only() {
-        use crate::runtime::toolhost::{FakeToolHost, ToolHost};
         let ctx = Arc::new(InMemoryRuntimeContext::new());
-        let schema = serde_json::json!({ "type": "object", "additionalProperties": false });
+        let schema = json!({ "type": "object", "additionalProperties": false });
         let host = FakeToolHost::new(vec![FakeToolHost::tool("add_note", true, schema)]);
         ctx.set_tool_host("app://bundled", Some(host.clone() as Arc<dyn ToolHost>));
         let shared: SharedRuntime = ctx.clone();
@@ -189,10 +975,62 @@ mod tests {
         let conversation: ConversationId = "conv_a".parse().expect("id");
         let caller = ToolCaller { origin: "app://bundled", conversation_id: &conversation, turn_id: "turn_a", path: CallPath::Loop };
         assert_eq!(gate.list(&caller).await.len(), 1);
-        let outcome = gate.call(&caller, "add_note", serde_json::json!({}), &Cancel::new()).await;
+        let outcome = gate.call(&caller, "add_note", json!({}), &Cancel::new()).await;
         assert!(outcome.ok, "{outcome:?}");
         let other = ToolCaller { origin: "https://elsewhere.test", ..caller };
         assert!(gate.list(&other).await.is_empty());
         assert_eq!(host.calls().len(), 1);
+    }
+
+    /// `permission.respond` names a valid turn id, so every prompt of the gate carries one: the
+    /// conversation's open turn when the caller cannot say (the proxy), else a new one.
+    #[tokio::test]
+    async fn a_prompt_is_filed_under_an_answerable_turn() {
+        let f = fixture(BUNDLED_ORIGIN, "default");
+        let call = f.call(BUNDLED_ORIGIN, "add_note", json!({ "title": "x" }), Cancel::new());
+        let minted = f.prompt(BUNDLED_ORIGIN).await.turn_id;
+        assert!(minted.parse::<crate::runtime::ids::TurnId>().is_ok(), "{minted}");
+        call.abort();
+        let _ = call.await;
+
+        let open = "turn_AAAAAAAAAAAAAAAAAAAAAA";
+        let log = crate::runtime::outbox::EventLog::new(f.ctx.clone());
+        log.record(BUNDLED_ORIGIN, CONV, crate::runtime::protocol::InnerEvent::TurnStarted(crate::runtime::protocol::TurnStarted {
+            conversation_id: CONV.into(), generation: 0, seq: 0, emitted_at_ms: 0, turn_id: open.into(),
+            command_id: String::new(), role: "assistant".into(), revision: 1,
+        }))
+        .unwrap();
+        let call = f.call(BUNDLED_ORIGIN, "add_note", json!({ "title": "y" }), Cancel::new());
+        assert_eq!(f.prompt(BUNDLED_ORIGIN).await.turn_id, open, "the CLI's open turn");
+        call.abort();
+    }
+
+    /// A yes wakes only a call whose prompt was raised in the conversation the yes was decided in.
+    #[tokio::test]
+    async fn an_answer_wakes_only_its_own_conversations_call() {
+        let f = fixture(BUNDLED_ORIGIN, "default");
+        let call = f.call(BUNDLED_ORIGIN, "add_note", json!({ "title": "x" }), Cancel::new());
+        let record = f.prompt(BUNDLED_ORIGIN).await;
+        let internal = f.table.internal_ref(BUNDLED_ORIGIN, CONV, &record.permission_id).unwrap().unwrap();
+        assert!(!f.gate.answered(BUNDLED_ORIGIN, "conv_other", &internal, Decision::Allow));
+        assert!(!f.gate.answered(SERVER, CONV, &internal, Decision::Allow));
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        assert!(!call.is_finished() && f.host.calls().is_empty());
+        assert!(f.gate.answered(BUNDLED_ORIGIN, CONV, &internal, Decision::Deny));
+        assert!(!call.await.unwrap().ok);
+    }
+
+    /// The host that runs an approved call is the one the app gives the origin after the yes: one
+    /// taken away or replaced while the prompt was open runs nothing.
+    #[tokio::test]
+    async fn a_host_replaced_while_the_prompt_was_open_runs_nothing() {
+        let f = fixture(BUNDLED_ORIGIN, "default");
+        let call = f.call(BUNDLED_ORIGIN, "add_note", json!({ "title": "x" }), Cancel::new());
+        let record = f.prompt(BUNDLED_ORIGIN).await;
+        let replacement = FakeToolHost::new(vec![FakeToolHost::tool("add_note", true, note_schema())]);
+        f.ctx.set_tool_host(BUNDLED_ORIGIN, Some(replacement.clone() as Arc<dyn ToolHost>));
+        f.respond(BUNDLED_ORIGIN, &record, &record.request_hash, Decision::Allow).await.unwrap();
+        assert_eq!(call.await.unwrap().text, "No tools are available.");
+        assert!(f.host.calls().is_empty() && replacement.calls().is_empty());
     }
 }

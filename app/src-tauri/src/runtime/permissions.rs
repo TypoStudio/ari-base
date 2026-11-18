@@ -336,6 +336,49 @@ impl Elevations {
     }
 }
 
+/// What a page of `deployment_id` holds in `conversation_id` (S-01): the origin's baseline or what
+/// this computer granted, whichever is higher. An origin whose trust kind cannot be read has no
+/// baseline (fail closed). Read afresh at every use and never cached, by the command core and the
+/// tool gate alike (plan P4 §1.9: whichever P-1 fix holds for one holds for the other).
+///
+/// A grant counts only while the conversation still works in the folder its question named (P2
+/// verify P-1): the folder of `workspace_id` when given (a `conversation.start`, whose record does
+/// not exist yet), else of the start record's workspace, resolved now.
+pub async fn elevation_of(
+    ctx: &dyn RuntimeContext,
+    elevations: &Elevations,
+    deployment_id: &str,
+    conversation_id: &str,
+    workspace_id: Option<&str>,
+) -> Elevation {
+    let baseline = super::origins::trust_kind_of(ctx, deployment_id)
+        .map(baseline)
+        .unwrap_or(Elevation::None);
+    if !elevations.holds(deployment_id, conversation_id) {
+        return baseline;
+    }
+    let workspace = match workspace_id {
+        Some(workspace) => workspace.to_string(),
+        None => super::conversations::load_start(ctx, deployment_id, conversation_id)
+            .unwrap_or_default()
+            .workspace_id,
+    };
+    let folder = folder_shown(ctx, deployment_id, &workspace).await;
+    baseline.max(elevations.level(deployment_id, conversation_id, &folder))
+}
+
+/// The working folder of `workspace_id` as the elevation question shows it, and as a grant is
+/// bound to: a registered workspace's checkout, or the default.
+pub async fn folder_shown(ctx: &dyn RuntimeContext, deployment_id: &str, workspace_id: &str) -> String {
+    if workspace_id.trim().is_empty() {
+        return "기본 작업 폴더".to_string();
+    }
+    super::sandbox::root_for(ctx, deployment_id, workspace_id)
+        .await
+        .map(|p| p.display().to_string())
+        .unwrap_or_else(|_| "알 수 없음".to_string())
+}
+
 fn key(deployment_id: &str, conversation_id: &str) -> (String, String) {
     (deployment_id.to_string(), conversation_id.to_string())
 }
@@ -857,6 +900,52 @@ impl PermissionTable {
                 turn_id,
                 option_id,
                 decision: Decision::Allow,
+            }));
+        }
+        Ok(None)
+    }
+
+    /// Closes the one open prompt whose sealed reference is `internal_ref`, as refused, and returns
+    /// it — or `None` when it was already decided. For a prompt whose asker went away (the tool
+    /// gate's waiting call was dropped or cancelled, plan P4 §1.5): the same conditional `UPDATE`
+    /// as [`decide`](Self::decide), so an answer racing the close either wins or is told
+    /// `permission_already_decided`.
+    pub fn close_by_internal_ref(
+        &self,
+        deployment_id: &str,
+        conversation_id: &str,
+        internal_ref: &serde_json::Value,
+    ) -> Result<Option<Claimed>, RuntimeError> {
+        for permission_id in self.pending(deployment_id, conversation_id)? {
+            if self.internal_ref(deployment_id, conversation_id, &permission_id)?.as_ref() != Some(internal_ref) {
+                continue;
+            }
+            let storage = self.ctx.storage()?;
+            let turn_id: String = storage
+                .conn()
+                .query_row(
+                    "SELECT turn_id FROM permissions
+                      WHERE origin = ?1 AND conversation_id = ?2 AND permission_id = ?3",
+                    rusqlite::params![deployment_id, conversation_id, permission_id],
+                    |row| row.get(0),
+                )
+                .map_err(|e| sql("read permission", e))?;
+            let changed = storage
+                .conn()
+                .execute(
+                    "UPDATE permissions
+                        SET decision = 'deny', option_id = '',
+                            decided_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now')
+                      WHERE origin = ?1 AND conversation_id = ?2 AND permission_id = ?3
+                        AND decision IS NULL",
+                    rusqlite::params![deployment_id, conversation_id, permission_id],
+                )
+                .map_err(|e| sql("close permission", e))?;
+            return Ok((changed == 1).then(|| Claimed {
+                permission_id,
+                turn_id,
+                option_id: String::new(),
+                decision: Decision::Deny,
             }));
         }
         Ok(None)

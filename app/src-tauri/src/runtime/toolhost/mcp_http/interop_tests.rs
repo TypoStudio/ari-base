@@ -337,3 +337,27 @@ async fn official_sdk_uses_the_pure_handler_in_both_protocol_eras() {
         6
     );
 }
+
+/// H1: the trait the gate calls, on the real server. The listing arrives admitted — schemas loaded
+/// into the subset, the write flag from `readOnlyHint` — and a call reaches the fixed endpoint.
+#[tokio::test]
+async fn the_tool_host_trait_admits_the_real_list_and_calls_the_fixed_endpoint() {
+    use crate::runtime::ids::ConversationId;
+    use crate::runtime::toolhost::{CallPath, GateToken, ToolCaller, ToolHost};
+    let mut server = RealServer::start().await;
+    let host: Arc<dyn ToolHost> = super::host(&server.origin, server.tokens.clone()).unwrap();
+    let conversation: ConversationId = "conv_a".parse().unwrap();
+    let caller = ToolCaller { origin: "app://bundled", conversation_id: &conversation, turn_id: "", path: CallPath::Loop };
+    let tools = host.list(&caller).await.unwrap();
+    let flags: Vec<(&str, bool)> = tools.iter().map(|t| (t.name.as_str(), t.write)).collect();
+    assert_eq!(flags, [("list_notes", false), ("add_note", true)]);
+    assert!(tools[1].input_schema.validate(&json!({}), "arguments").is_some(), "the schema was loaded, not passed through");
+
+    let token = GateToken::new();
+    let added = host.call(&token, &caller, &tools[1].name, json!({"title":"through the trait"})).await.unwrap();
+    assert!(added.ok, "{added:?}");
+    let read = host.call(&token, &caller, &tools[0].name, json!({"limit":1})).await.unwrap();
+    assert!(read.text.contains("through the trait"), "{read:?}");
+    server.stop().await;
+    assert_eq!(host.list(&caller).await, Err(ToolError::Unavailable), "no server, no list");
+}

@@ -1,325 +1,260 @@
-//! The loopback MCP proxy, end to end (`runtime::mcp_proxy`).
+//! The loopback MCP proxy, end to end (`runtime::mcp_proxy`, plan P4 §1.6, S-15).
 //!
-//! An agent session is handed `http://127.0.0.1:<port>/mcp/<capability>` and no credential. These
-//! tests stand a fake deployment up on loopback (the one plain-http origin `mcp::reachable_base`
-//! allows) and check what reaches it through the proxy: the credential that is current at request
-//! time, not the one at registration; a job's own token for a job session; nothing at all for an
-//! unknown capability or a browser.
+//! An agent session is handed `http://127.0.0.1:<port>/mcp/<capability>` and no credential. The
+//! proxy no longer forwards bytes to a server: it answers MCP itself from the tool gate. These tests
+//! hold a capability the way the agent's own shell could (it can read its `mcp.json`) and check that
+//! it buys exactly what the agent has — the gate's list, the gate's checks, and for a write tool the
+//! same prompt in the same conversation — and nothing more.
 
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
+use std::time::Duration;
 
-use simple_issue_tracker_relay_lib::runtime::mcp;
-use simple_issue_tracker_relay_lib::runtime::mcp_proxy::{self, Upstream};
+use serde_json::json;
+use simple_issue_tracker_relay_lib::runtime::context::RuntimeContext;
+use simple_issue_tracker_relay_lib::runtime::conversations;
+use simple_issue_tracker_relay_lib::runtime::events::EventFilter;
+use simple_issue_tracker_relay_lib::runtime::mcp_proxy;
+use simple_issue_tracker_relay_lib::runtime::origins::{ensure_origin, TrustKind, BUNDLED_ORIGIN};
+use simple_issue_tracker_relay_lib::runtime::permissions::{
+    Elevation, Elevations, PermissionError, PermissionTable, DECIDED_BY_CLOSED,
+};
+use simple_issue_tracker_relay_lib::runtime::protocol::Decision;
 use simple_issue_tracker_relay_lib::runtime::test_ctx::InMemoryRuntimeContext;
-use simple_issue_tracker_relay_lib::runtime::{vault, SharedRuntime};
-use simple_issue_tracker_relay_lib::storage::secrets::{SecretScope, NAME_LOGIN_TOKEN};
-use tokio::io::{AsyncReadExt, AsyncWriteExt};
-use tokio::sync::Notify;
+use simple_issue_tracker_relay_lib::runtime::toolhost::gate::ToolGate;
+use simple_issue_tracker_relay_lib::runtime::toolhost::{FakeToolHost, ToolHost};
+use simple_issue_tracker_relay_lib::runtime::turns::{self, ConversationRow};
+use simple_issue_tracker_relay_lib::runtime::SharedRuntime;
 
-/// One request as the deployment saw it.
-#[derive(Clone, Debug)]
-struct Seen {
-    method: String,
-    path: String,
-    authorization: String,
-    protocol_version: String,
-    body: String,
+const CONV: &str = "conv_eBDSuDrJ2V6vMAmsykyHJg";
+
+struct Fixture {
+    ctx: Arc<InMemoryRuntimeContext>,
+    gate: Arc<ToolGate>,
+    host: Arc<FakeToolHost>,
+    table: PermissionTable,
+    url: String,
 }
 
-#[derive(Clone, Copy)]
-enum Mode {
-    /// `200 application/json`, echoing an `Mcp-Session-Id`.
-    Json,
-    /// `200 text/event-stream`: one event, then a second only after the test says so.
-    Sse,
-    /// Like `Json`, but `401` for this one bearer token — a token deleted on the token screen.
-    Refuses(&'static str),
+/// A bundled-screen conversation whose CLI session is `session`, a scripted host, and the session's
+/// capability.
+fn fixture(session: &str) -> Fixture {
+    let ctx = Arc::new(InMemoryRuntimeContext::new());
+    ensure_origin(ctx.as_ref(), BUNDLED_ORIGIN, TrustKind::Bundled, "Ari").expect("bundled");
+    turns::create(
+        ctx.as_ref(),
+        &ConversationRow {
+            deployment_id: BUNDLED_ORIGIN.into(),
+            conversation_id: CONV.into(),
+            run_path: "resident".into(),
+            revision: 1,
+            generation: 1,
+        },
+    )
+    .expect("conversation");
+    conversations::set_session_id(ctx.as_ref(), BUNDLED_ORIGIN, CONV, session).expect("session");
+    let schema = json!({ "type": "object", "properties": { "title": { "type": "string" } }, "required": ["title"], "additionalProperties": false });
+    let host = FakeToolHost::new(vec![
+        FakeToolHost::tool("add_note", true, schema),
+        FakeToolHost::tool("list_notes", false, json!({ "type": "object", "additionalProperties": false })),
+    ]);
+    ctx.set_tool_host(BUNDLED_ORIGIN, Some(host.clone() as Arc<dyn ToolHost>));
+    let shared: SharedRuntime = ctx.clone();
+    let gate = Arc::new(ToolGate::new(shared.clone(), Arc::new(Elevations::new())));
+    let url = mcp_proxy::register(&shared, BUNDLED_ORIGIN, session, "ari-00000001", Arc::clone(&gate)).expect("register");
+    Fixture { table: PermissionTable::new(shared), ctx, gate, host, url }
 }
 
-struct FakeDeployment {
-    base: String,
-    seen: Arc<Mutex<Vec<Seen>>>,
-    release_second_event: Arc<Notify>,
+fn rpc(method: &str, params: serde_json::Value) -> String {
+    json!({ "jsonrpc": "2.0", "id": 7, "method": method, "params": params }).to_string()
 }
 
-impl FakeDeployment {
-    async fn start(mode: Mode) -> Self {
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
-            .await
-            .expect("bind loopback");
-        let port = listener.local_addr().expect("addr").port();
-        let seen = Arc::new(Mutex::new(Vec::new()));
-        let release = Arc::new(Notify::new());
-        let (sink, gate) = (Arc::clone(&seen), Arc::clone(&release));
-        tokio::spawn(async move {
-            loop {
-                let Ok((mut socket, _)) = listener.accept().await else {
-                    return;
-                };
-                let (sink, gate) = (Arc::clone(&sink), Arc::clone(&gate));
-                tokio::spawn(async move {
-                    let Some(req) = read_request(&mut socket).await else {
-                        return;
-                    };
-                    sink.lock().expect("seen").push(req.clone());
-                    match mode {
-                        Mode::Refuses(dead) if req.authorization == format!("Bearer {dead}") => {
-                            let payload = r#"{"jsonrpc":"2.0","id":null,"error":{"code":-32001,"message":"Invalid or expired credentials"}}"#;
-                            let response = format!(
-                                "HTTP/1.1 401 Unauthorized\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{payload}",
-                                payload.len()
-                            );
-                            let _ = socket.write_all(response.as_bytes()).await;
-                        }
-                        Mode::Json | Mode::Refuses(_) => {
-                            let payload = format!(
-                                r#"{{"jsonrpc":"2.0","id":1,"result":{{"echo":{}}}}}"#,
-                                req.body
-                            );
-                            let response = format!(
-                                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nMcp-Session-Id: sess-1\r\nWWW-Authenticate: Bearer realm=\"x\"\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{payload}",
-                                payload.len()
-                            );
-                            let _ = socket.write_all(response.as_bytes()).await;
-                        }
-                        Mode::Sse => {
-                            let head = "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\n";
-                            let _ = socket.write_all(head.as_bytes()).await;
-                            let _ = socket.write_all(b"data: one\n\n").await;
-                            let _ = socket.flush().await;
-                            gate.notified().await;
-                            let _ = socket.write_all(b"data: two\n\n").await;
-                        }
-                    }
-                    let _ = socket.flush().await;
-                });
-            }
-        });
-        FakeDeployment {
-            base: format!("http://127.0.0.1:{port}"),
-            seen,
-            release_second_event: release,
-        }
-    }
-
-    fn seen(&self) -> Vec<Seen> {
-        self.seen.lock().expect("seen").clone()
-    }
-}
-
-/// Reads a head and a `Content-Length` body.
-async fn read_request(socket: &mut tokio::net::TcpStream) -> Option<Seen> {
-    let mut raw = Vec::new();
-    let mut buf = [0u8; 4096];
-    let head_end = loop {
-        let n = socket.read(&mut buf).await.ok()?;
-        if n == 0 {
-            return None;
-        }
-        raw.extend_from_slice(&buf[..n]);
-        if let Some(i) = raw.windows(4).position(|w| w == b"\r\n\r\n") {
-            break i;
-        }
-    };
-    let head = String::from_utf8_lossy(&raw[..head_end]).to_string();
-    let header = |name: &str| {
-        head.lines()
-            .find(|l| l.to_ascii_lowercase().starts_with(&format!("{name}:")))
-            .map(|l| l[l.find(':').unwrap() + 1..].trim().to_string())
-            .unwrap_or_default()
-    };
-    let length: usize = header("content-length").parse().unwrap_or(0);
-    while raw.len() < head_end + 4 + length {
-        let n = socket.read(&mut buf).await.ok()?;
-        if n == 0 {
-            break;
-        }
-        raw.extend_from_slice(&buf[..n]);
-    }
-    let mut first = head.lines().next()?.split_whitespace();
-    Some(Seen {
-        method: first.next()?.to_string(),
-        path: first.next()?.to_string(),
-        authorization: header("authorization"),
-        protocol_version: header("mcp-protocol-version"),
-        body: String::from_utf8_lossy(&raw[head_end + 4..]).to_string(),
-    })
-}
-
-/// Pairs the context with `base` the way `auth::pairing` does: file the login token, adopt it.
-async fn pair(ctx: &SharedRuntime, base: &str, token: &str) {
-    vault::put(ctx.as_ref(), SecretScope::Deployment(base), &format!("{NAME_LOGIN_TOKEN}/u1"), token)
-        .expect("file the login token");
-    let scopes: Vec<String> = mcp::TOKEN_SCOPES.iter().map(|s| s.to_string()).collect();
-    assert!(mcp::adopt(ctx.as_ref(), base, "u1", token, &scopes, None)
-        .await
-        .expect("adopt"));
-}
-
-async fn post(url: &str) -> reqwest::Response {
+async fn post(url: &str, body: String) -> reqwest::Response {
     reqwest::Client::new()
         .post(url)
         .header("content-type", "application/json")
         .header("accept", "application/json, text/event-stream")
         .header("mcp-protocol-version", "2025-06-18")
-        .body(r#"{"jsonrpc":"2.0","id":1,"method":"tools/list"}"#)
+        .body(body)
         .send()
         .await
         .expect("reach the proxy")
 }
 
-/// The whole point: a session registered under one credential keeps working after the pairing is
-/// replaced, stops cleanly while disconnected, and leaves nothing in the agent's hands.
+async fn json_of(response: reqwest::Response) -> serde_json::Value {
+    response.json().await.expect("json")
+}
+
+impl Fixture {
+    async fn wait_for_prompt(&self) -> simple_issue_tracker_relay_lib::runtime::permissions::PendingRecord {
+        for _ in 0..300 {
+            if let Some(record) = self.table.pending_records(BUNDLED_ORIGIN, CONV).expect("pending").into_iter().next() {
+                return record;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        panic!("no prompt");
+    }
+}
+
+/// S-15. A raw `tools/call` on a write tool, made with nothing but the capability URL, raises the
+/// prompt in that conversation — the tool's name and arguments in it — and the HTTP call returns only
+/// after the answer. A read tool runs, as it does for the agent.
 #[tokio::test]
-async fn an_account_capability_forwards_with_the_credential_current_at_request_time() {
-    let server = FakeDeployment::start(Mode::Json).await;
-    let ctx: SharedRuntime = Arc::new(InMemoryRuntimeContext::new());
-    pair(&ctx, &server.base, "itk_first_secret").await;
+async fn a_capability_holder_gets_the_agents_prompt_and_nothing_more() {
+    let f = fixture("session-holder");
+    let tools = json_of(post(&f.url, rpc("tools/list", json!({}))).await).await;
+    let listed: Vec<(&str, bool)> = tools["result"]["tools"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|t| (t["name"].as_str().unwrap(), t["annotations"]["readOnlyHint"].as_bool().unwrap()))
+        .collect();
+    assert_eq!(listed, [("add_note", false), ("list_notes", true)]);
 
-    let url =
-        mcp_proxy::register(&ctx, &server.base, "session-a", Upstream::Account("u1".into())).expect("register");
-    assert!(url.starts_with("http://127.0.0.1:"), "{url}");
-    assert!(!url.contains("itk_"), "{url}");
+    let read = json_of(post(&f.url, rpc("tools/call", json!({ "name": "list_notes", "arguments": {} }))).await).await;
+    assert_eq!(read["result"]["isError"], false, "{read}");
 
-    let res = post(&url).await;
-    assert_eq!(res.status(), 200);
-    assert_eq!(res.headers()["mcp-session-id"], "sess-1");
-    // Would send the client into OAuth discovery for a credential it does not manage.
-    assert!(res.headers().get("www-authenticate").is_none());
-    let body: serde_json::Value = res.json().await.expect("json");
-    assert_eq!(body["result"]["echo"]["method"], "tools/list");
+    let url = f.url.clone();
+    let write = tokio::spawn(async move { post(&url, rpc("tools/call", json!({ "name": "add_note", "arguments": { "title": "from a shell" } }))).await });
+    let record = f.wait_for_prompt().await;
+    assert_eq!(record.tool_name, "add_note");
+    assert!(record.summary.contains("\"title\": \"from a shell\""), "{}", record.summary);
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    assert!(!write.is_finished(), "the call waits for the person");
+    assert_eq!(f.host.calls().len(), 1, "only the read ran");
 
-    let seen = server.seen();
-    assert_eq!(seen.len(), 1);
-    assert_eq!(seen[0].method, "POST");
-    assert_eq!(seen[0].path, "/api/mcp");
-    assert_eq!(seen[0].authorization, "Bearer itk_first_secret");
-    assert_eq!(seen[0].protocol_version, "2025-06-18");
-    assert!(seen[0].body.contains("tools/list"));
+    // The page of the bundled screen approves, as it would for the agent.
+    f.table
+        .decide(BUNDLED_ORIGIN, CONV, &record.permission_id, &record.request_hash, &record.turn_id, "allow", Decision::Allow, Elevation::Approve)
+        .expect("decided");
+    let internal = f.table.internal_ref(BUNDLED_ORIGIN, CONV, &record.permission_id).unwrap().unwrap();
+    assert!(f.gate.answered(BUNDLED_ORIGIN, CONV, &internal, Decision::Allow));
+    let done = json_of(write.await.unwrap()).await;
+    assert_eq!(done["result"]["isError"], false, "{done}");
+    assert_eq!(f.host.calls().len(), 2);
+    assert_eq!(f.host.calls()[1].args, json!({ "title": "from a shell" }));
 
-    // Re-paired: the device and its token are replaced. Same capability, new credential.
-    pair(&ctx, &server.base, "itk_second_secret").await;
-    assert_eq!(post(&url).await.status(), 200);
-    assert_eq!(server.seen()[1].authorization, "Bearer itk_second_secret");
+    // Outside the list or the schema: refused before anyone is asked.
+    let unknown = json_of(post(&f.url, rpc("tools/call", json!({ "name": "rm", "arguments": {} }))).await).await;
+    assert!(unknown["result"]["content"][0]["text"].as_str().unwrap().starts_with("Unknown tool"), "{unknown}");
+    let invalid = json_of(post(&f.url, rpc("tools/call", json!({ "name": "add_note", "arguments": { "title": 1 } }))).await).await;
+    assert!(invalid["result"]["content"][0]["text"].as_str().unwrap().starts_with("Invalid arguments"), "{invalid}");
+    assert_eq!(f.host.calls().len(), 2);
+    mcp_proxy::release(&f.url);
+}
 
-    // Disconnected, as `auth::disconnect` leaves it: a clear 401 and nothing sent upstream.
-    mcp::forget(ctx.as_ref(), &server.base, "u1", "itk_second_secret").await;
-    vault::delete(ctx.as_ref(), SecretScope::Deployment(&server.base), &format!("{NAME_LOGIN_TOKEN}/u1"))
-        .expect("forget the login token");
-    let res = post(&url).await;
-    assert_eq!(res.status(), 401);
-    let body: serde_json::Value = res.json().await.expect("json");
-    assert_eq!(body["jsonrpc"], "2.0");
-    assert!(body["error"]["message"].is_string());
-    assert_eq!(server.seen().len(), 2);
+/// S-15. Only the tool methods are served; everything else is refused here, and the host sees
+/// nothing of it.
+#[tokio::test]
+async fn only_the_tool_methods_are_served() {
+    let f = fixture("session-methods");
+    for method in ["resources/list", "resources/read", "prompts/list", "sampling/createMessage", "completion/complete", "logging/setLevel"] {
+        let reply = json_of(post(&f.url, rpc(method, json!({}))).await).await;
+        assert_eq!(reply["error"]["code"], -32601, "{method}: {reply}");
+    }
+    let batch = post(&f.url, format!("[{}]", rpc("tools/list", json!({})))).await;
+    assert_eq!(batch.status(), 400);
+    assert_eq!(json_of(batch).await["error"]["code"], -32600);
+    for method in [reqwest::Method::GET, reqwest::Method::DELETE] {
+        let reply = reqwest::Client::new().request(method.clone(), &f.url).send().await.unwrap();
+        assert_eq!(reply.status(), 405, "{method}");
+    }
+    let huge = post(&f.url, format!("{{\"pad\":\"{}\"}}", "x".repeat(1024 * 1024 + 1))).await;
+    assert_eq!(huge.status(), 413);
+    // A notification named tools/call executes nothing.
+    let notice = post(&f.url, json!({ "jsonrpc": "2.0", "method": "tools/call", "params": { "name": "list_notes" } }).to_string()).await;
+    assert_eq!(notice.status(), 202);
 
-    // Paired again: the running session recovers without being restarted.
-    pair(&ctx, &server.base, "itk_third_secret").await;
-    assert_eq!(post(&url).await.status(), 200);
-    assert_eq!(server.seen()[2].authorization, "Bearer itk_third_secret");
+    let init = json_of(post(&f.url, rpc("initialize", json!({ "protocolVersion": "2025-06-18", "capabilities": {}, "clientInfo": { "name": "t", "version": "1" } }))).await).await;
+    assert_eq!(init["result"]["capabilities"], json!({ "tools": {} }), "{init}");
+    assert_eq!(f.host.calls().len(), 0);
+    assert_eq!(f.host.lists(), 0, "nothing above asked the host even for its list");
+    mcp_proxy::release(&f.url);
+}
 
-    // The session ended: its capability is gone.
-    mcp_proxy::release(&url);
-    assert_eq!(post(&url).await.status(), 404);
-    assert_eq!(server.seen().len(), 3);
+/// S-15. A request that goes away while its prompt is open closes the prompt for every tab; a later
+/// yes is refused as already decided, and nothing runs.
+#[tokio::test]
+async fn a_request_that_goes_away_closes_its_prompt() {
+    let f = fixture("session-gone");
+    let mut events = f.ctx.events().subscribe(EventFilter::Conversation { deployment_id: BUNDLED_ORIGIN.into(), conversation_id: CONV.into() });
+    let url = f.url.clone();
+    let write = tokio::spawn(async move { post(&url, rpc("tools/call", json!({ "name": "add_note", "arguments": { "title": "x" } }))).await });
+    let record = f.wait_for_prompt().await;
+    write.abort(); // the client hangs up
+    let mut closed = false;
+    for _ in 0..300 {
+        while let Ok(event) = events.try_recv() {
+            closed |= event.name == "permission.decided"
+                && event.payload["decidedBy"] == DECIDED_BY_CLOSED
+                && event.payload["permissionId"] == record.permission_id.as_str();
+        }
+        if closed {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    assert!(closed, "permission.decided (closed) was recorded");
+    assert_eq!(
+        f.table.decide(BUNDLED_ORIGIN, CONV, &record.permission_id, &record.request_hash, &record.turn_id, "allow", Decision::Allow, Elevation::Approve),
+        Err(PermissionError::AlreadyDecided)
+    );
+    assert!(f.host.calls().is_empty());
+    mcp_proxy::release(&f.url);
+}
+
+/// A capability whose session is no conversation's (yet, or any more) lists nothing and runs nothing.
+#[tokio::test]
+async fn a_session_without_a_conversation_gets_no_tools() {
+    let f = fixture("session-joined");
+    let ctx: SharedRuntime = f.ctx.clone();
+    let stray = mcp_proxy::register(&ctx, BUNDLED_ORIGIN, "session-of-nobody", "ari-00000002", Arc::clone(&f.gate)).expect("register");
+    let tools = json_of(post(&stray, rpc("tools/list", json!({}))).await).await;
+    assert_eq!(tools["result"]["tools"], json!([]), "{tools}");
+    let call = json_of(post(&stray, rpc("tools/call", json!({ "name": "list_notes", "arguments": {} }))).await).await;
+    assert_eq!(call["result"]["content"][0]["text"], "No tools are available.");
+    assert!(f.host.calls().is_empty());
+    mcp_proxy::release(&stray);
+    mcp_proxy::release(&f.url);
 }
 
 /// Re-registering a session (a resume) retires the capability its previous run was given.
 #[tokio::test]
 async fn a_resumed_session_gets_a_fresh_capability_and_the_old_one_dies() {
-    let server = FakeDeployment::start(Mode::Json).await;
-    let ctx: SharedRuntime = Arc::new(InMemoryRuntimeContext::new());
-    pair(&ctx, &server.base, "itk_account_secret").await;
-
-    let first =
-        mcp_proxy::register(&ctx, &server.base, "session-r", Upstream::Account("u1".into())).expect("register");
-    let second =
-        mcp_proxy::register(&ctx, &server.base, "session-r", Upstream::Account("u1".into())).expect("register");
+    let f = fixture("session-r");
+    let ctx: SharedRuntime = f.ctx.clone();
+    let first = f.url.clone();
+    let second = mcp_proxy::register(&ctx, BUNDLED_ORIGIN, "session-r", "ari-00000003", Arc::clone(&f.gate)).expect("register");
     assert_ne!(first, second);
-    assert_eq!(post(&first).await.status(), 404);
-    assert_eq!(post(&second).await.status(), 200);
+    let list = || rpc("tools/list", json!({}));
+    assert_eq!(post(&first, list()).await.status(), 404);
+    assert_eq!(post(&second, list()).await.status(), 200);
     // The previous child exiting afterwards releases its own capability, not the new one — this is
     // the 404 a session resumed twice right after a restart used to get (IST-62).
     mcp_proxy::release(&first);
-    assert_eq!(post(&second).await.status(), 200);
+    assert_eq!(post(&second, list()).await.status(), 200);
     mcp_proxy::release(&second);
-    assert_eq!(post(&second).await.status(), 404);
+    assert_eq!(post(&second, list()).await.status(), 404);
 }
 
-/// An unknown capability and a browser are refused before anything is sent upstream.
+/// An unknown capability and a browser are refused before the gate is asked anything.
 #[tokio::test]
-async fn unknown_capabilities_and_browsers_never_reach_the_server() {
-    let server = FakeDeployment::start(Mode::Json).await;
-    let ctx: SharedRuntime = Arc::new(InMemoryRuntimeContext::new());
-    pair(&ctx, &server.base, "itk_account_secret").await;
-    let url =
-        mcp_proxy::register(&ctx, &server.base, "session-b", Upstream::Account("u1".into())).expect("register");
+async fn unknown_capabilities_and_browsers_never_reach_the_gate() {
+    let f = fixture("session-b");
     let port = mcp_proxy::port().expect("port");
-
-    let res = post(&format!("http://127.0.0.1:{port}/mcp/not-a-capability")).await;
-    assert_eq!(res.status(), 404);
-    let res = post(&format!("http://127.0.0.1:{port}/")).await;
-    assert_eq!(res.status(), 404);
+    let list = || rpc("tools/list", json!({}));
+    assert_eq!(post(&format!("http://127.0.0.1:{port}/mcp/not-a-capability"), list()).await.status(), 404);
+    assert_eq!(post(&format!("http://127.0.0.1:{port}/"), list()).await.status(), 404);
 
     // A page cannot use a capability it somehow learned: browsers always send `Origin`.
     let res = reqwest::Client::new()
-        .post(&url)
+        .post(&f.url)
         .header("origin", "https://evil.example")
-        .body("{}")
+        .body(list())
         .send()
         .await
         .expect("reach the proxy");
     assert_eq!(res.status(), 403);
-
-    assert!(server.seen().is_empty(), "{:?}", server.seen());
-    mcp_proxy::release(&url);
-}
-
-/// A `text/event-stream` answer is streamed through, not buffered until the server closes.
-#[tokio::test]
-async fn an_event_stream_is_passed_through_as_it_arrives() {
-    let server = FakeDeployment::start(Mode::Sse).await;
-    let ctx: SharedRuntime = Arc::new(InMemoryRuntimeContext::new());
-    pair(&ctx, &server.base, "itk_account_secret").await;
-    let url =
-        mcp_proxy::register(&ctx, &server.base, "session-s", Upstream::Account("u1".into())).expect("register");
-
-    let mut res = post(&url).await;
-    assert_eq!(res.status(), 200);
-    assert_eq!(res.headers()["content-type"], "text/event-stream");
-    // The first event arrives while the server is still holding the second.
-    let first = tokio::time::timeout(std::time::Duration::from_secs(5), res.chunk())
-        .await
-        .expect("the first event was not held back")
-        .expect("chunk")
-        .expect("some bytes");
-    assert_eq!(&first[..], b"data: one\n\n");
-
-    server.release_second_event.notify_one();
-    let mut rest = Vec::new();
-    while let Some(chunk) = res.chunk().await.expect("chunk") {
-        rest.extend_from_slice(&chunk);
-    }
-    assert_eq!(rest, b"data: two\n\n");
-    mcp_proxy::release(&url);
-}
-
-/// IST-62: a token the server refuses. The app does not re-mint one (P1 removed `agent_token`), so
-/// the agent is told to reconnect, in place of the server's bare "Invalid or expired credentials",
-/// and nothing else is sent. The credential is seeded in the store directly: no registration row
-/// exists since P2.
-#[tokio::test]
-async fn a_refused_token_without_a_registration_says_reconnect() {
-    let server = FakeDeployment::start(Mode::Refuses("itk_orphan_secret")).await;
-    let ctx: SharedRuntime = Arc::new(InMemoryRuntimeContext::new());
-    pair(&ctx, &server.base, "itk_orphan_secret").await;
-    let url =
-        mcp_proxy::register(&ctx, &server.base, "session-y", Upstream::Account("u1".into())).expect("register");
-
-    let res = post(&url).await;
-    assert_eq!(res.status(), 401);
-    let body: serde_json::Value = res.json().await.expect("json");
-    assert!(body["error"]["message"].as_str().unwrap_or_default().contains("Reconnect"), "{body}");
-    assert_eq!(server.seen().len(), 1, "no reissue was attempted");
-    mcp_proxy::release(&url);
+    assert_eq!(f.host.lists(), 0);
+    mcp_proxy::release(&f.url);
 }

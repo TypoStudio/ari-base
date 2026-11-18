@@ -909,32 +909,20 @@ impl CommandCore {
         conversation_id: &str,
         workspace_id: Option<&str>,
     ) -> Elevation {
-        let baseline = super::origins::trust_kind_of(self.ctx.as_ref(), deployment_id)
-            .map(super::permissions::baseline)
-            .unwrap_or(Elevation::None);
-        if !self.elevations.holds(deployment_id, conversation_id) {
-            return baseline;
-        }
-        let workspace = match workspace_id {
-            Some(workspace) => workspace.to_string(),
-            None => super::conversations::load_start(self.ctx.as_ref(), deployment_id, conversation_id)
-                .unwrap_or_default()
-                .workspace_id,
-        };
-        let folder = self.folder_shown(deployment_id, &workspace).await;
-        baseline.max(self.elevations.level(deployment_id, conversation_id, &folder))
+        super::permissions::elevation_of(
+            self.ctx.as_ref(),
+            &self.elevations,
+            deployment_id,
+            conversation_id,
+            workspace_id,
+        )
+        .await
     }
 
     /// The working folder of `workspace_id` as the elevation question shows it, and as a grant is
-    /// bound to: a registered workspace's checkout, or the default.
+    /// bound to — [`permissions::folder_shown`](super::permissions::folder_shown).
     async fn folder_shown(&self, deployment_id: &str, workspace_id: &str) -> String {
-        if workspace_id.trim().is_empty() {
-            return "기본 작업 폴더".to_string();
-        }
-        super::sandbox::root_for(self.ctx.as_ref(), deployment_id, workspace_id)
-            .await
-            .map(|p| p.display().to_string())
-            .unwrap_or_else(|_| "알 수 없음".to_string())
+        super::permissions::folder_shown(self.ctx.as_ref(), deployment_id, workspace_id).await
     }
 
     /// Asks this computer to raise `conversation_id` to `level` (S-01), and records the answer.
@@ -2213,7 +2201,6 @@ impl CommandBackend for RuntimeBackend {
                     Ok(serde_json::json!({ "removed": true }))
                 }
                 InnerCommand::PermissionRespond(respond) => {
-                    let id = self.session_id(&deployment, &conversation)?;
                     // The opaque `permissionId` is what the browser holds; the CLI's own request
                     // id stays inside the runtime (§4.2). This is the one place the table maps the
                     // two, and it is reached only after `CommandCore` has verified the prompt and
@@ -2223,6 +2210,22 @@ impl CommandBackend for RuntimeBackend {
                         .internal_ref(&deployment, &conversation, &respond.permission_id)
                         .map_err(|e| e.to_string())?
                         .ok_or_else(|| "이 권한 요청의 원본을 찾을 수 없습니다".to_string())?;
+                    // A prompt of the tool gate (plan P4 §1.5) wakes the call waiting on it —
+                    // before any session is looked for: a one-shot conversation has none.
+                    if super::toolhost::gate::ToolGate::owns(&internal_ref) {
+                        let woke = self
+                            .sessions
+                            .tool_gate()
+                            .is_some_and(|gate| gate.answered(&deployment, &conversation, &internal_ref, respond.decision));
+                        if !woke {
+                            return Err(coded_rejection(
+                                reject::PERMISSION_NOT_FOUND,
+                                "이 요청을 기다리던 도구 호출이 이미 끝나 아무것도 실행하지 않았습니다.",
+                            ));
+                        }
+                        return Ok(serde_json::json!({ "decision": respond.decision }));
+                    }
+                    let id = self.session_id(&deployment, &conversation)?;
                     super::sessions::respond_permission(
                         self.ctx.as_ref(),
                         &self.sessions,
