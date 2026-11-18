@@ -1391,6 +1391,16 @@ export class LocalRelayTransport implements AgentTransport {
         this.emit('session/update', conversationId, { ...state.session })
         return
 
+      // The app restarted mid-turn and cannot say what the turn did (설계서 §8). The timeline says
+      // so; resuming is a button the person presses, never something that happens.
+      case 'turn.unverified':
+        this.emit('session/event', conversationId, {
+          sessionId: conversationId,
+          event: { type: 'unverified', turnId: event.turnId, nativeSessionFound: event.nativeSessionFound === true },
+          server: this.client.deploymentId,
+        })
+        return
+
       case 'permission.requested': {
         // Same fields as a snapshot's pending record, so the same reading of them.
         const request = permissionRequestOf(conversationId, event)

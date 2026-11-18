@@ -16,6 +16,7 @@ import {
   generateAgreementKey,
   generateIdentity,
   importPeerAgreementKey,
+  importVerifyKey,
   publicJwkToSec1,
   unb64,
   type PublicJwk,
@@ -157,6 +158,49 @@ export class DeviceDouble {
     }
   }
 
+  /**
+   * What `agent_window_attach` does in the app (`shell/agent_window.rs`): approves the key the
+   * calling document made, for as long as it lives, and answers what the page connects with.
+   */
+  async approveWindowKey(browserKeyId: string, publicSignJwk: PublicJwk): Promise<PairedDevice> {
+    this.identity = {
+      ...this.identity,
+      browserKeyId,
+      publicSignJwk,
+      signKeys: { publicKey: await importVerifyKey(publicSignJwk), privateKey: this.identity.signKeys.privateKey },
+    }
+    this.pairing = { ...this.pairing, browserKeyId }
+    return this.pairing
+  }
+
+  /**
+   * The app's IPC as a window of it sees it: `agent_window_status`, `agent_window_attach` and
+   * `agent_loopback_frame`, the last served by this double's own routes. `status` is what the first
+   * answers; `calls` records every command name, in order.
+   */
+  appInvoke(status: { state: 'ready' | 'unavailable'; reason?: string } = { state: 'ready' }) {
+    const calls: string[] = []
+    const invoke = async <T>(cmd: string, args: Record<string, unknown> = {}): Promise<T> => {
+      calls.push(cmd)
+      if (cmd === 'agent_window_status') return status as T
+      if (cmd === 'agent_window_attach') {
+        if (status.state !== 'ready') throw new Error(status.reason ?? 'unavailable')
+        return (await this.approveWindowKey(String(args.browserKeyId), args.browserPublicKey as PublicJwk)) as T
+      }
+      if (cmd === 'agent_loopback_frame') {
+        const headers = Object.fromEntries(args.headers as Array<[string, string]>)
+        const response = await this.fetch(`http://127.0.0.1:${this.loopbackPort}${String(args.path)}`, {
+          method: String(args.method),
+          headers,
+          ...(typeof args.body === 'string' ? { body: args.body } : {}),
+        })
+        return { status: response.status, contentType: response.headers.get('content-type'), body: await response.text() } as T
+      }
+      throw new Error(`no such command: ${cmd}`)
+    }
+    return { invoke, calls }
+  }
+
   /** Registers a route, newest first. `match` is `"GET /v1/conversations"` and friends. */
   stub(match: string, run: StubRoute['run']): void {
     this.stubs.unshift({ match, run })
@@ -180,7 +224,10 @@ export class DeviceDouble {
 
     // Everything below is session-bound.
     if (this.refuseSession || init?.headers === undefined) return json(401, {})
-    const session = (init.headers as Record<string, string>)['X-Agent-Session']
+    // Header names are case-insensitive on the wire; the IPC road hands them over lowercased.
+    const session = Object.entries(init.headers as Record<string, string>).find(
+      ([name]) => name.toLowerCase() === 'x-agent-session',
+    )?.[1]
     if (!session || session !== this.sessionId) return json(401, {})
 
     if (key === 'GET /v1/capabilities') {

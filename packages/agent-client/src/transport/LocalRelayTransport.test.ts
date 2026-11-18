@@ -7,7 +7,6 @@ import { beforeEach, describe, expect, it } from 'vitest'
 import { RelayClient } from '../relay/client'
 import { DeviceDouble, RELAY_LOCAL_CAPABILITIES } from '../relay/deviceDouble'
 import { CONTROL_CONVERSATION_ID } from '../relay/protocol'
-import type { PairedDevice } from '../relay/pairing'
 import { clearPathScopes } from '../relay/transportShared'
 import {
   AgentFeatureUnsupportedError,
@@ -16,27 +15,6 @@ import {
   RelayCommandRejectedError,
 } from './LocalRelayTransport'
 import type { AgentSession, SessionStreamEvent } from './AgentTransport'
-
-/** A `localStorage` and a `location`, the two browser globals the target store reads. */
-function stubBrowser(origin: string): void {
-  const store = new Map<string, string>()
-  ;(globalThis as Record<string, unknown>)['localStorage'] = {
-    getItem: (key: string) => store.get(key) ?? null,
-    setItem: (key: string, value: string) => void store.set(key, value),
-    removeItem: (key: string) => void store.delete(key),
-  }
-  ;(globalThis as Record<string, unknown>)['window'] = { location: { origin } }
-}
-
-/**
- * Where the issue tracker's pairing flow remembered a registration. The flow is gone (design Q9); the
- * skipped `agentTargetStore` cases below still read it until the target store moves in (P5).
- */
-const PAIRING_STORAGE_PREFIX = 'relay-pairing:'
-
-function savePairing(paired: PairedDevice): void {
-  localStorage.setItem(PAIRING_STORAGE_PREFIX + paired.deploymentId, JSON.stringify(paired))
-}
 
 async function transportOver(device: DeviceDouble): Promise<LocalRelayTransport> {
   return new LocalRelayTransport(new RelayClient(device.pairing, device.clientDeps()))
@@ -1851,8 +1829,10 @@ describe('LocalRelayTransport runners and settings', () => {
     expect(runners[1]).toMatchObject({ binary: '' })
   })
 
-  // Skipped until P5 (design §6.1): needs the web app's locale dictionaries (@/i18n/locales/{ko,en}.json).
-  it.skip.each([
+  // The transport half: the refusal reaches the caller with its own code. The other half — that each
+  // code has its own sentence rather than the generic one — moved with the dictionaries to
+  // @ari/agent-ui (`src/adapter/viewModels.test.ts`), which is where the words now live (P5).
+  it.each([
     ['native_confirm_required'],
     ['native_denied'],
     ['secret_store_unavailable'],
@@ -1880,77 +1860,9 @@ describe('LocalRelayTransport runners and settings', () => {
 
     expect(error).toBeInstanceOf(RelayCommandRejectedError)
     expect((error as RelayCommandRejectedError).rejectionCode).toBe(code)
-    // `agentErrorMessage` looks the code up under this key; a missing one falls back to `generic`,
-    // which is the one-sentence-for-everything this split exists to avoid.
-    const { default: ko } = await import('@/i18n/locales/ko.json')
-    const { default: en } = await import('@/i18n/locales/en.json')
-    expect(ko.agent.relay.rejected).toHaveProperty(code)
-    expect(en.agent.relay.rejected).toHaveProperty(code)
   })
 })
 
-// Skipped until P5 (design §6.1): every case needs agentTargetStore, which moves into this package then.
-describe.skip('agentTargetStore', () => {
-  it('offers the pairing of this page and never another deployment', async () => {
-    stubBrowser('https://issue.example-a.test')
-    const mine = await DeviceDouble.create({ deploymentId: 'https://issue.example-a.test' })
-    const theirs = await DeviceDouble.create({
-      deploymentId: 'https://issue.example-b.test',
-      deviceId: 'dev_OtherMachine22charsXX',
-    })
-    savePairing(mine.pairing)
-    savePairing(theirs.pairing)
-
-    const { useAgentTargetStore } = await import('@/stores/agentTargetStore')
-    const store = useAgentTargetStore()
-    store.clientFactory = (paired) => new RelayClient(paired, mine.clientDeps())
-    await store.refresh()
-
-    const relay = store.targets.filter((target) => target.kind === 'relay-local')
-    expect(relay).toHaveLength(1)
-    // D8: the other server's registration is a session this page could never hold.
-    expect(relay[0]!.deploymentId).toBe('https://issue.example-a.test')
-    expect(relay[0]!.deviceId).toBe(mine.deviceId)
-    expect(store.targets.map((t) => t.id)).not.toContain('relay-local:https://issue.example-b.test')
-  })
-
-  it('answers supports() from the target capabilities and shows the status', async () => {
-    stubBrowser('https://issue.example-a.test')
-    const device = await DeviceDouble.create({ deploymentId: 'https://issue.example-a.test' })
-    savePairing(device.pairing)
-
-    const { useAgentTargetStore } = await import('@/stores/agentTargetStore')
-    const store = useAgentTargetStore()
-    store.clientFactory = (paired) => new RelayClient(paired, device.clientDeps())
-    await store.refresh()
-    await store.select(`relay-local:${device.deploymentId}`)
-
-    expect(store.selected?.kind).toBe('relay-local')
-    expect(store.supports('session')).toBe('direct')
-    expect(store.supports('folderPick')).toBe('native')
-    expect(store.supports('git')).toBe('direct')
-    // RLY-3-11 — `direct`, and the double reads the app's own table now, so this assertion cannot
-    // pass while the app disagrees (D-2).
-    expect(store.supports('projects')).toBe('direct')
-    expect(store.status).toBe('direct')
-  })
-
-  it('reports 연결 안 됨 when the app does not answer, and does not switch targets', async () => {
-    stubBrowser('https://issue.example-a.test')
-    const device = await DeviceDouble.create({ deploymentId: 'https://issue.example-a.test' })
-    savePairing(device.pairing)
-
-    const { useAgentTargetStore } = await import('@/stores/agentTargetStore')
-    const store = useAgentTargetStore()
-    store.clientFactory = (paired) => new RelayClient(paired, device.clientDeps())
-    await store.refresh()
-    await store.select(`relay-local:${device.deploymentId}`)
-    // The app shuts down.
-    device.refuseSession = true
-    await store.refresh()
-
-    expect(store.selected?.kind).toBe('relay-local')
-    expect(store.status).toBe('needsReauth')
-    expect(store.supports('session')).toBe('unsupported')
-  })
-})
+// The `agentTargetStore` cases that waited here for P5: "answers supports() …" and "reports 연결 안 됨 …"
+// are revived in `stores/targetStore.test.ts`; "offers the pairing of this page and never another
+// deployment" went with browser pairing (Q9) — an app window's approval comes from the app, per document.
