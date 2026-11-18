@@ -106,7 +106,7 @@ export function createFakeApi(options: { lang?: 'ko' | 'en'; state?: FakeState; 
   const calls: { name: string; args?: unknown }[] = []
   const record = (name: string, args?: unknown) => calls.push({ name, args })
   const check = () => {
-    if (state === 'error') throw new Error('preview_offline')
+    if (state === 'error') throw new Error('connection_unavailable')
   }
   const account = (id: string) => {
     const a = agents.accounts.find((a) => a.id === id)

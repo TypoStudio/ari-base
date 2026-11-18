@@ -22,7 +22,7 @@ export function errorText(error: unknown, ko: boolean) {
       '에이전트 연결이 준비되지 않았습니다. 앱 통합 후 다시 시도하십시오.',
       'The agent connection is not ready. Try again after app integration.',
     ],
-    preview_offline: ['연결할 수 없습니다. 다시 시도하십시오.', 'Could not connect. Try again.'],
+    connection_unavailable: ['연결할 수 없습니다. 다시 시도하십시오.', 'Could not connect. Try again.'],
     SIGNATURE_INVALID: ['패키지 서명을 확인할 수 없습니다.', 'The package signature could not be verified.'],
     SIGNATURE_MISSING: ['서명이 없어 설치하지 않았습니다.', 'The package is unsigned and was not installed.'],
     DOWNGRADE: [

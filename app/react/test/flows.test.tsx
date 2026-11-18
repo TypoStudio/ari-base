@@ -1,0 +1,218 @@
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
+import { describe, expect, it } from 'vitest'
+import { App, type ScreenName } from '../src/App'
+import { createFakeApi, type FakeState } from '../src/platform/fake'
+function show(page: ScreenName, state: FakeState = 'empty') {
+  const fake = createFakeApi({ lang: 'en', state, stepMs: 0 })
+  render(<App api={fake.api} lang="en" screen={page} />)
+  return fake
+}
+const click = async (name: string) => fireEvent.click(await screen.findByRole('button', { name }))
+const fill = (name: string, value: string) =>
+  fireEvent.change(screen.getByRole('textbox', { name }), { target: { value } })
+
+describe('bundled screen flows', () => {
+  it('opens a probed server in a tab, forgets it, and reaches standalone', async () => {
+    const f = show('home')
+    await screen.findByText('No saved servers')
+    fill('Server address', 'https://new.example/path')
+    await click('Add and open server')
+    await waitFor(() =>
+      expect(f.calls).toContainEqual({ name: 'openServer', args: { url: 'https://new.example', tabbed: true } }),
+    )
+    await click('Forget')
+    await screen.findByText('No saved servers')
+    await click('Manage standalone')
+    expect(f.calls.some((c) => c.name === 'openStandalone')).toBe(true)
+  })
+  it('keeps a bad server address and shows an error without opening anything', async () => {
+    const f = show('home')
+    fill('Server address', 'javascript:alert(1)')
+    await click('Add and open server')
+    await screen.findByRole('alert')
+    expect(f.calls.some((c) => c.name === 'openServer')).toBe(false)
+    expect((screen.getByRole('textbox', { name: 'Server address' }) as HTMLInputElement).value).toBe(
+      'javascript:alert(1)',
+    )
+  })
+  it('starts and sends a server-free conversation using AgentSide', async () => {
+    const f = show('agent')
+    await click('New conversation')
+    const composer = await screen.findByRole('textbox')
+    composer.textContent = 'Help me plan a task'
+    fireEvent.input(composer)
+    await click('Send')
+    await waitFor(() => expect(f.api.agent.sessions.getSnapshot()).toHaveLength(1))
+    const id = f.api.agent.sessions.getSnapshot()[0]!.id
+    await waitFor(() =>
+      expect(
+        f.api.agent
+          .conversation(id)
+          .getSnapshot()
+          ?.items.some((i) => i.kind === 'assistant'),
+      ).toBe(true),
+    )
+    expect(f.calls.some((c) => c.name === 'openServer')).toBe(false)
+  })
+  it('saves general settings and preserves an unsaved name across tabs', async () => {
+    const f = show('settings')
+    await screen.findByRole('textbox', { name: 'Device name' })
+    fill('Device name', 'My desktop')
+    await click('Updates')
+    await click('General')
+    expect((screen.getByRole('textbox', { name: 'Device name' }) as HTMLInputElement).value).toBe('My desktop')
+    await click('Save name')
+    await screen.findByText('Saved.')
+    expect((await f.api.getSettings()).deviceName).toBe('My desktop')
+    fireEvent.click(screen.getByRole('switch', { name: 'Start at login' }))
+    await waitFor(async () => expect((await f.api.getSettings()).autostart).toBe(true))
+  })
+  it('adds two accounts of one provider, detects and tests a runner', async () => {
+    const f = show('settings')
+    await click('Accounts and runners')
+    for (const name of ['Local one', 'Local two']) {
+      await click('Add account')
+      fill('Account name', name)
+      await click('Save account')
+      await screen.findAllByText(name)
+    }
+    expect((await f.api.getAgentSettings()).accounts).toHaveLength(2)
+    // This is the shared AccountSettings detection control, not a parallel settings UI.
+    await click('Look again')
+    await waitFor(() => expect(f.calls.some((c) => c.name === 'detectRunners')).toBe(true))
+    const tests = await screen.findAllByRole('button', { name: 'Test' })
+    fireEvent.click(tests[0]!)
+    await screen.findByText('Connection verified.')
+    expect(f.calls.some((c) => c.name === 'testAccount')).toBe(true)
+  })
+  it('registers work folders using keys on the bundled origin', async () => {
+    const f = show('settings')
+    await click('Accounts and runners')
+    await click('Add folder')
+    fill('Folder label', 'notes')
+    await click('Choose folder')
+    await waitFor(() =>
+      expect(f.calls).toContainEqual({ name: 'registerFolder', args: { origin: 'app://bundled', key: 'notes' } }),
+    )
+    expect((await f.api.getAgentSettings()).folders[0]?.key).toBe('notes')
+  })
+  it('checks updates and requires confirmation before restart', async () => {
+    const f = show('settings')
+    await click('Updates')
+    await click('Check for updates')
+    await click('Apply screen update')
+    expect(f.calls.some((c) => c.name === 'restartUi')).toBe(false)
+    await click('Cancel')
+    expect(f.calls.some((c) => c.name === 'restartUi')).toBe(false)
+    await click('Apply screen update')
+    await click('Apply')
+    await waitFor(() => expect(f.calls.some((c) => c.name === 'restartUi')).toBe(true))
+  })
+  it('offers recovery even when settings cannot open and guards reset twice', async () => {
+    const f = show('settings', 'error')
+    await click('Storage recovery')
+    expect(screen.getByRole('button', { name: 'Reset agent storage' }).getAttribute('aria-disabled')).toBe('true')
+    fill('Type RESET to continue', 'RESET')
+    await click('Reset agent storage')
+    expect(f.calls.some((c) => c.name === 'resetStorage')).toBe(false)
+    await click('Request reset')
+    await waitFor(() => expect(f.calls.some((c) => c.name === 'resetStorage')).toBe(true))
+    await screen.findByText('Storage was reset. Restart the app.')
+  })
+  it('filters, copies only visible logs and clears them', async () => {
+    const f = show('logs', 'ready')
+    await screen.findByText('Bundled page connected.')
+    fireEvent.change(screen.getByRole('searchbox', { name: 'Search logs' }), { target: { value: 'runner' } })
+    await click('Copy visible lines')
+    const copied = f.calls.find((c) => c.name === 'copyText')?.args
+    expect(copied).toContain('Local runner detected.')
+    expect(copied).not.toContain('Bundled page')
+    await click('Clear')
+    fireEvent.change(screen.getByRole('searchbox', { name: 'Search logs' }), { target: { value: '' } })
+    await screen.findByText('No logs yet')
+  })
+  it('installs, starts, opens, stops and updates standalone', async () => {
+    const f = show('standalone')
+    await click('Install')
+    await click('Start')
+    await screen.findByText('Running')
+    await click('Open')
+    await click('Stop')
+    await screen.findByText('Stopped')
+    await click('Check for updates')
+    expect(
+      f.calls.filter((c) => ['standaloneStart', 'standaloneOpen', 'standaloneStop'].includes(c.name)),
+    ).toHaveLength(3)
+  })
+  it('cancels an install and guards standalone data deletion', async () => {
+    const f = show('standalone', 'installing')
+    await click('Cancel install')
+    await screen.findByText('Not installed')
+    await click('Reset data')
+    await click('Cancel')
+    expect(f.calls.some((c) => c.name === 'standaloneDeleteData')).toBe(false)
+    await click('Reset data')
+    const dialog = await screen.findByRole('alertdialog')
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Continue' }))
+    await waitFor(() => expect(f.calls.some((c) => c.name === 'standaloneDeleteData')).toBe(true))
+  })
+  it('renders Korean screens with the build-time product name', async () => {
+    const f = createFakeApi({ lang: 'ko', state: 'empty' })
+    render(<App api={f.api} lang="ko" screen="home" />)
+    await screen.findByText('저장된 서버가 없습니다')
+    expect(screen.getByRole('heading', { name: __BRAND__.productName })).toBeTruthy()
+    await act(async () => {})
+  })
+})
+
+it('routes a fake tool question through the shared permission box', async () => {
+  const f = show('agent')
+  await click('New conversation')
+  const composer = await screen.findByRole('textbox')
+  composer.textContent = 'Add a note'
+  fireEvent.input(composer)
+  await click('Send')
+  await click('Allow once')
+  const id = f.api.agent.sessions.getSnapshot()[0]!.id
+  await waitFor(() => expect(f.api.agent.conversation(id).getSnapshot()?.permissions).toHaveLength(0))
+  await waitFor(() =>
+    expect(
+      f.api.agent
+        .conversation(id)
+        .getSnapshot()
+        ?.items.some((i) => i.kind === 'tool' && i.resultOk),
+    ).toBe(true),
+  )
+})
+it('chooses and clears the native default folder', async () => {
+  const f = show('settings')
+  await click('Accounts and runners')
+  await click('Choose…')
+  await waitFor(async () => expect((await f.api.getAgentSettings()).session.defaultFolderLabel).toBe('example'))
+  await click('Clear')
+  await waitFor(async () => expect((await f.api.getAgentSettings()).session.defaultFolderLabel).toBeUndefined())
+})
+
+it('can cancel an installation while its original request is still pending', async () => {
+  const f = createFakeApi({ lang: 'en', state: 'empty' })
+  let finish!: () => void
+  const api = {
+    ...f.api,
+    standaloneInstallLatest: async () => {
+      await new Promise<void>((resolve) => {
+        finish = resolve
+      })
+      return f.api.standaloneStatus()
+    },
+    standaloneStatus: async () => ({ ...(await f.api.standaloneStatus()), installing: !!finish }),
+    standaloneCancelInstall: async () => {
+      f.calls.push({ name: 'cancelPendingInstall' })
+      finish()
+    },
+  }
+  render(<App api={api} lang="en" screen="standalone" />)
+  await click('Install')
+  await waitFor(() => screen.getByRole('button', { name: 'Cancel install' }), { timeout: 2500 })
+  await click('Cancel install')
+  await waitFor(() => expect(f.calls.some((c) => c.name === 'cancelPendingInstall')).toBe(true))
+})
