@@ -53,7 +53,7 @@ export class AskStore extends Store<AskState> {
    * `runnerId` each attempt goes to the app's role default — name one to pin both to one runner.
    */
   askJson<T>(args: AskArgs & { schema: JsonSchema }): Promise<AskJsonResult<T>> {
-    return this.track(() => askJson<T>((prompt) => this.askOnce({ ...args, prompt }).then((a) => a.text), args))
+    return this.track(() => askJson<T>((prompt) => this.askOnce({ ...args, prompt }), args))
   }
 
   /**

@@ -1,5 +1,5 @@
 // `agent.askJson` — a one-off question whose answer must be JSON valid against a schema
-// (design §5.4, P4 plan §4.2). Client-side only: the wire is `runners.ask`, which answers text.
+// (design §5.4, P4 plan §4.2). Client-side only: it is `agent.ask` (`runners.ask`) twice at most.
 //
 //   1. the schema must be inside the subset (`schema.ts`), or nothing is sent;
 //   2. the prompt goes out with a fixed instruction block and the schema;
@@ -10,6 +10,8 @@
 //      a second failure rejects with `AskJsonError('invalid')`;
 //   5. a transport error is not retried — it is not the model's mistake to correct.
 
+import type { TurnUsage } from '../relay/protocol'
+import type { AskAnswer } from '../transport/AgentTransport'
 import { schemaProblem, validate, type JsonSchema } from './schema'
 
 export class AskJsonError extends Error {
@@ -30,6 +32,8 @@ export interface AskJsonResult<T> {
   value: T
   /** 1, or 2 when the first answer was rejected. */
   attempts: 1 | 2
+  /** Both attempts' token counts and cost added up; absent when neither reported any. */
+  usage?: TurnUsage
 }
 
 const RAW_QUOTE_BYTES = 4096
@@ -77,29 +81,41 @@ export function parseAnswer(answer: string): { ok: true; value: unknown } | { ok
 }
 
 /**
- * Asks with `ask` (text in, text out) until the answer is valid JSON for `schema`, at most twice.
- * Throws `AskJsonError` for a schema outside the subset or two invalid answers; whatever `ask`
- * throws is passed through untouched.
+ * Asks with `ask` until the answer is valid JSON for `schema`, at most twice. Throws `AskJsonError`
+ * for a schema outside the subset or two invalid answers; whatever `ask` throws is passed through
+ * untouched.
  */
 export async function askJson<T>(
-  ask: (prompt: string) => Promise<string>,
+  ask: (prompt: string) => Promise<AskAnswer>,
   args: { prompt: string; schema: JsonSchema },
 ): Promise<AskJsonResult<T>> {
   const problem = schemaProblem(args.schema)
   if (problem) throw new AskJsonError('schema', [problem])
 
   const errors: string[] = []
+  let usage: TurnUsage | undefined
   let prompt = args.prompt + jsonInstruction(args.schema)
   for (const attempt of [1, 2] as const) {
     const answer = await ask(prompt)
-    const parsed = parseAnswer(answer)
+    usage = addUsage(usage, answer.usage)
+    const parsed = parseAnswer(answer.text)
     const error = parsed.ok ? validate(args.schema, parsed.value) : parsed.error
-    if (parsed.ok && !error) return { value: parsed.value as T, attempts: attempt }
+    if (parsed.ok && !error) return { value: parsed.value as T, attempts: attempt, ...(usage ? { usage } : {}) }
     errors.push(error!)
-    if (attempt === 2) throw new AskJsonError('invalid', errors, answer)
-    prompt = retryPrompt(args.prompt, args.schema, answer, error!)
+    if (attempt === 2) throw new AskJsonError('invalid', errors, answer.text)
+    prompt = retryPrompt(args.prompt, args.schema, answer.text, error!)
   }
   throw new Error('unreachable')
+}
+
+/** What one job spent: the per-request counts added up. Context size is not a per-request count. */
+const SPENT = ['inputTokens', 'outputTokens', 'cacheReadTokens', 'cacheWriteTokens', 'costUsd'] as const
+
+function addUsage(total: TurnUsage | undefined, more: TurnUsage | undefined): TurnUsage | undefined {
+  if (!more) return total
+  const sum: TurnUsage = { ...total }
+  for (const key of SPENT) if (more[key] !== undefined) sum[key] = (sum[key] ?? 0) + more[key]
+  return Object.keys(sum).length ? sum : total
 }
 
 function cutBytes(text: string, max: number): string {
