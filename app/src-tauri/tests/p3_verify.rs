@@ -108,3 +108,72 @@ async fn a_default_folder_swapped_for_a_symlink_is_refused_at_spawn() {
     let after = sandbox::cwd_for(&ctx, BUNDLED_ORIGIN, None).await;
     assert!(after.is_err(), "default folder swapped for a symlink still spawns in {after:?}");
 }
+
+// ---------------------------------------------------------------------------
+// F6 — S-31: the per-origin ceiling under concurrency
+// ---------------------------------------------------------------------------
+
+/// `attachment.*` commands run lane-free, so the transport can have many in flight. 300 concurrent
+/// first chunks (30 conversations x 10) each declaring 25 MiB must leave at most the origin's
+/// ceiling of rows and declared bytes.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn concurrent_first_chunks_stay_under_the_origin_ceiling() {
+    use base64::engine::general_purpose::URL_SAFE_NO_PAD;
+    use base64::Engine;
+    use simple_issue_tracker_relay_lib::runtime::attachments::{self, AttachmentError, PutChunk};
+    use simple_issue_tracker_relay_lib::runtime::context::RuntimeContext;
+
+    let ctx = std::sync::Arc::new(InMemoryRuntimeContext::new());
+    ctx.register_deployment(A);
+    let declared: u64 = 25 * 1024 * 1024;
+    let mut tasks = Vec::new();
+    for i in 0..300usize {
+        let ctx = ctx.clone();
+        tasks.push(tokio::spawn(async move {
+            let conv = format!("conv_race{:02}", i / 10);
+            let id = format!("att_race{i:05}");
+            let data = URL_SAFE_NO_PAD.encode(b"x");
+            attachments::put(
+                ctx.as_ref(),
+                A,
+                &conv,
+                PutChunk {
+                    attachment_id: &id,
+                    filename: "a.bin",
+                    mime_type: "application/octet-stream",
+                    byte_length: declared,
+                    sha256: "AAAA",
+                    chunk_index: 0,
+                    chunk_count: 200,
+                    data: &data,
+                },
+            )
+            .await
+        }));
+    }
+    let (mut accepted, mut limited) = (0usize, 0usize);
+    for t in tasks {
+        match t.await.unwrap() {
+            Ok(_) => accepted += 1,
+            Err(AttachmentError::Limit(_)) => limited += 1,
+            Err(e) => panic!("{e:?}"),
+        }
+    }
+    let (rows, bytes): (i64, i64) = ctx
+        .storage()
+        .unwrap()
+        .conn()
+        .query_row(
+            "SELECT COUNT(*), COALESCE(SUM(size),0) FROM attachments WHERE origin = ?1",
+            [A],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .unwrap();
+    assert!(
+        rows as usize <= attachments::MAX_ORIGIN_FILES && bytes as u64 <= attachments::MAX_ORIGIN_BYTES,
+        "origin ceiling exceeded under concurrency: accepted={accepted} limited={limited} rows={rows} declared={} MiB",
+        bytes / (1024 * 1024)
+    );
+    assert_eq!(accepted as i64, rows, "every accepted first chunk is a row");
+    assert!(accepted > 0 && limited > 0, "accepted={accepted} limited={limited}");
+}

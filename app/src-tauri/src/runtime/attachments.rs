@@ -576,6 +576,11 @@ async fn create(
             "첨부 파일의 체크섬이 없습니다.".to_string(),
         ));
     }
+    // Count and insert as one step (P3 verification F6): `attachment.*` commands run lane-free, so
+    // without this, concurrent first chunks all count the rows before any of them is inserted and
+    // together pass the ceilings. Held across the file's creation too, so the order below holds.
+    static CREATING: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+    let _creating = CREATING.lock().await;
     check_ceilings(ctx, deployment_id, conversation_id, chunk.byte_length)?;
 
     let path = file_path(ctx, deployment_id, conversation_id, chunk.attachment_id);
