@@ -37,6 +37,19 @@ function prompt(device: DeviceDouble, text: string): ConversationPromptCommand {
   }
 }
 
+function runtimeError(device: DeviceDouble) {
+  return {
+    type: 'runtime.error',
+    conversationId: CONVERSATION,
+    generation: 0,
+    seq: 0,
+    emittedAtMs: device.nowMs,
+    code: 'x',
+    message: 'x',
+    fatal: false,
+  }
+}
+
 describe('RelayClient', () => {
   it('seals a conversation.prompt whose outer fields are the AAD set and whose signature verifies', async () => {
     const device = await DeviceDouble.create()
@@ -176,6 +189,88 @@ describe('RelayClient', () => {
     expect([first.envelope.seq, second.envelope.seq]).toEqual([0, 1])
     // The new session still starts its own counter at 0 (README §3.1).
     expect(third.envelope.seq).toBe(0)
+  })
+
+  // S-19's remainder (review §3.3, plan §4.3). `postCommand` sealed under one session and then read
+  // the session again for the header, so a re-negotiation landing mid-seal sent a frame sealed under
+  // the old keys with the new session's id — which the app cannot open. The header must name the
+  // session whose key sealed the frame.
+  it('names in the header the session whose key sealed the frame, when a re-negotiation lands mid-seal', async () => {
+    const device = await DeviceDouble.create()
+    const deps = device.clientDeps()
+    let hold: { reached: () => void; release: Promise<void> } | null = null
+    const posted: { session: string; keyGeneration: number }[] = []
+    const client = new RelayClient(device.pairing, {
+      ...deps,
+      identity: async (deploymentId) => {
+        const gate = hold
+        hold = null
+        if (gate) {
+          gate.reached()
+          await gate.release
+        }
+        return deps.identity(deploymentId)
+      },
+      fetch: async (input, init) => {
+        if (String(input).includes('/commands')) {
+          const headers = init?.headers as Record<string, string>
+          const frame = JSON.parse(String(init?.body)) as { envelope: OuterEnvelope }
+          posted.push({ session: headers['X-Agent-Session']!, keyGeneration: frame.envelope.keyGeneration })
+        }
+        return deps.fetch(input, init)
+      },
+    })
+    await client.ensureSession()
+    const firstSession = (client as unknown as { session: { id: string } }).session.id
+
+    let release!: () => void
+    const reached = new Promise<void>((reachedResolve) => {
+      hold = { reached: reachedResolve, release: new Promise((r) => (release = r)) }
+    })
+    const inner = prompt(device, 'mid-seal')
+    const sending = client.sendCommand(inner, {
+      commandId: inner.commandId,
+      clientRequestId: inner.clientRequestId,
+      targetDeviceId: device.deviceId,
+      generation: inner.generation,
+    })
+    await reached // sealing under the first session, waiting for the identity
+    await client.reopen()
+    release()
+
+    // The app opened the command: no BLOCKED_ORIGIN, no AEAD failure on its side.
+    await expect(sending).resolves.toMatchObject({ type: 'command.accepted' })
+    // The first POST named the session it was sealed under. That session is gone, so the app answered
+    // 401 and the command was resealed under the new one — same `commandId` (§3.4).
+    expect(posted[0]!.session).toBe(firstSession)
+    expect(posted.at(-1)!.session).not.toBe(firstSession)
+    expect(device.received.map((r) => r.inner.commandId)).toEqual([inner.commandId])
+  })
+
+  // Review §6: the version and direction checks of `openInner` had no test. Both are refused before
+  // the AEAD, so the message says which check it was.
+  it.each([1, 3])('refuses an envelope of protocolVersion %i', async (version) => {
+    const device = await DeviceDouble.create()
+    const client = new RelayClient(device.pairing, device.clientDeps())
+    await client.ensureSession()
+    const envelope = await device.sealEvent(CONVERSATION, runtimeError(device))
+
+    await expect(client.openEvent({ ...envelope, protocolVersion: version })).rejects.toThrow(
+      /unsupported protocolVersion/,
+    )
+    // The untouched envelope opens, so the refusal is about the version.
+    await expect(client.openEvent(envelope)).resolves.toMatchObject({ type: 'runtime.error' })
+  })
+
+  it('refuses an envelope that claims the browser-to-device direction', async () => {
+    const device = await DeviceDouble.create()
+    const client = new RelayClient(device.pairing, device.clientDeps())
+    await client.ensureSession()
+    const envelope = await device.sealEvent(CONVERSATION, runtimeError(device))
+
+    await expect(
+      client.openEvent({ ...envelope, direction: 'browser-to-device' }),
+    ).rejects.toThrow(/not device-to-browser/)
   })
 
   it('re-opens the session once on 401 and then surfaces NEEDS_REAUTH', async () => {

@@ -478,6 +478,18 @@ export class RelayClient {
    * re-negotiation has to keep the same `commandId` — §3.4 — even though the ciphertext changes.
    */
   async sealCommand(inner: InnerCommand, binding: CommandBindingFrame): Promise<CommandFrame> {
+    return (await this.sealUnder(inner, binding)).frame
+  }
+
+  /**
+   * `sealCommand`, and the session it sealed under. The POST has to name that session: reading it
+   * again after the await names whichever session is current by then, and a re-negotiation in between
+   * sends a frame sealed under the old keys with the new session's id (S-19's remainder).
+   */
+  private async sealUnder(
+    inner: InnerCommand,
+    binding: CommandBindingFrame,
+  ): Promise<{ frame: CommandFrame; session: OpenSession }> {
     const session = await this.currentSession()
     const identity = await this.deps.identity(this.deploymentId)
 
@@ -514,7 +526,7 @@ export class RelayClient {
     }
     const signature = await signCommand(identity.signKeys.privateKey, signed, ciphertext)
 
-    return {
+    const frame: CommandFrame = {
       binding,
       envelope: {
         protocolVersion: header.protocolVersion,
@@ -530,6 +542,7 @@ export class RelayClient {
         signature: b64(signature),
       },
     }
+    return { frame, session }
   }
 
 
@@ -815,12 +828,13 @@ export class RelayClient {
       // were failing that way (IST-86-8). Only the sealing waits; the requests still overlap.
       let sent!: Promise<Response>
       const turn = this.sendTurn.then(async () => {
-        const frame = await this.sealCommand(inner, binding)
+        const { frame, session } = await this.sealUnder(inner, binding)
         sent = this.deps.fetch(this.url(path), {
           method: 'POST',
           headers: {
             'content-type': 'application/json',
-            ...sessionHeaders(await this.currentSession()),
+            // The session the frame was sealed under, not the current one (S-19).
+            ...sessionHeaders(session),
           },
           body: JSON.stringify(frame),
         })
