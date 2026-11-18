@@ -568,12 +568,11 @@ async fn a_ten_second_drift_fires_nothing() {
 #[test]
 fn a_loopback_session_older_than_its_idle_limit_expires_on_the_next_request() {
     let browser = TestBrowser::new();
-    let browsers = ApprovedBrowsers::with_entries(vec![browser.approval(
-        A,
-        BROWSER_KEY_ID,
-        PAIRING_ID,
-        DEVICE_ID,
-    )]);
+    let browsers = ApprovedBrowsers::new();
+    common::approve_windows(
+        &browsers,
+        &[("main", browser.approval(A, BROWSER_KEY_ID, PAIRING_ID, DEVICE_ID))],
+    );
     let registry = SessionRegistry::with_idle_timeout(60_000);
     registry.set_device_identity(SigningKey::from(&SecretKey::random(&mut OsRng)));
 

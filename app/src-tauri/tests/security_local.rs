@@ -230,13 +230,13 @@ struct Counts {
 }
 
 impl App {
-    /// One deployment paired, one browser approved for it.
+    /// One deployment's window attached, one page key approved for it.
     async fn boot() -> App {
         App::build(&[DEPLOYMENT_A]).await
     }
 
-    /// Both deployments paired, the same browser approved for both — the arrangement an allow-list
-    /// alone would let through, and the one D8's session binding has to stop.
+    /// Both deployments' windows attached, the same page key approved for both — the arrangement an
+    /// allow-list alone would let through, and the one D8's session binding has to stop.
     async fn boot_multi() -> App {
         App::build(&[DEPLOYMENT_A, DEPLOYMENT_B]).await
     }
@@ -247,19 +247,20 @@ impl App {
         ctx.register_deployment(DEPLOYMENT_B);
 
         let browser = TestBrowser::new();
-        let browsers = Arc::new(ApprovedBrowsers::with_entries(
-            deployments
-                .iter()
-                .map(|deployment| {
-                    let (key, pairing, device) = if *deployment == DEPLOYMENT_A {
-                        (BROWSER_KEY_A, PAIRING_A, DEVICE_A)
-                    } else {
-                        (BROWSER_KEY_A, PAIRING_B, DEVICE_B)
-                    };
-                    browser.approval(deployment, key, pairing, device)
-                })
-                .collect(),
-        ));
+        // One window per server: A's page in `main`, B's in `server-1`.
+        let browsers = Arc::new(ApprovedBrowsers::new());
+        let windows: Vec<_> = deployments
+            .iter()
+            .map(|deployment| {
+                let (label, key, pairing, device) = if *deployment == DEPLOYMENT_A {
+                    ("main", BROWSER_KEY_A, PAIRING_A, DEVICE_A)
+                } else {
+                    ("server-1", BROWSER_KEY_A, PAIRING_B, DEVICE_B)
+                };
+                (label, browser.approval(deployment, key, pairing, device))
+            })
+            .collect();
+        common::approve_windows(&browsers, &windows);
 
         let (handle, host, backend, lease) = App::serve(&ctx, &browsers);
         App {
@@ -736,11 +737,13 @@ async fn a_forged_host_is_refused_including_an_absolute_form_target() {
 #[tokio::test]
 async fn a_browser_key_approved_for_another_deployment_opens_no_session_here() {
     let app = App::boot_multi().await;
-    // A second browser, approved only on B. Its key id is therefore a real id — on the wrong
-    // server.
+    // A second page, in another window, approved only on B. Its key id is therefore a real id —
+    // on the wrong server.
     let other = TestBrowser::new();
-    app.browsers
-        .approve(other.approval(DEPLOYMENT_B, BROWSER_KEY_B, PAIRING_B, DEVICE_B));
+    common::approve_windows(
+        &app.browsers,
+        &[("server-2", other.approval(DEPLOYMENT_B, BROWSER_KEY_B, PAIRING_B, DEVICE_B))],
+    );
     let before = app.counts();
 
     let reply = send(

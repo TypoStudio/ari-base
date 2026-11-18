@@ -7,11 +7,13 @@
 //!    the point of it: the properties under test are `Host`, `Origin`, the method, the request
 //!    target's form and the body size, and no HTTP client library will let a caller send a `GET`
 //!    with a body, a forged `Host` or an absolute-form target to a loopback server.
-//!  - [`TestBrowser`] — the device double: a long-term ECDSA identity key the app approved during
-//!    pairing, plus a fresh ECDH agreement key per connection.
-//!  - [`open_session`] and [`seal`] — the handshake and the frame builder, run the way the browser
-//!    runs them, so a test that opens a session is exercising the shipped path rather than
-//!    injecting a `Session` into the registry.
+//!  - [`TestBrowser`] and [`approve_windows`] — the page double: a long-term ECDSA identity key the
+//!    app approved for an app window (the approval `shell::agent_window` installs on attach), plus a
+//!    fresh ECDH agreement key per connection.
+//!  - [`open_session`], [`open_session_over_relay`] and [`seal`] — the handshake (over the port, or
+//!    through the window relay) and the frame builder, run the way the page runs them, so a test
+//!    that opens a session is exercising the shipped path rather than injecting a `Session` into the
+//!    registry.
 //!
 //! `#![allow(dead_code)]`: each `tests/*.rs` file is its own crate, so anything only one of them
 //! uses is dead code in the others.
@@ -19,8 +21,9 @@
 #![allow(dead_code)]
 
 use std::collections::HashMap;
+use std::future::Future;
 use std::sync::atomic::{AtomicU32, Ordering};
-use std::sync::{Mutex, OnceLock};
+use std::sync::{Arc, Mutex, OnceLock};
 
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use base64::Engine;
@@ -39,7 +42,10 @@ use simple_issue_tracker_relay_lib::crypto::session::{
 };
 use simple_issue_tracker_relay_lib::crypto::PROTOCOL_VERSION;
 use simple_issue_tracker_relay_lib::transport::session::{connect_payload, ConnectRole};
-use simple_issue_tracker_relay_lib::transport::{ApprovedBrowser, LocalTransportHandle};
+use simple_issue_tracker_relay_lib::transport::local::relay_from_window;
+use simple_issue_tracker_relay_lib::transport::{
+    ApprovedBrowser, ApprovedBrowsers, LocalTransportHandle, WindowApproval,
+};
 
 // ---------------------------------------------------------------------------
 // A raw HTTP/1.1 client
@@ -175,7 +181,7 @@ fn device_keys() -> &'static Mutex<HashMap<u16, VerifyingKey>> {
 }
 
 /// Gives a freshly started transport an identity: the private half signs the challenge transcript,
-/// the public half is what `/v1/pairings/complete` publishes. Call it right after
+/// the public half is what the app hands an attached window (`devicePublicJwk`). Call it right after
 /// `transport::start`; returns the public key for a test that wants to assert on it.
 pub fn install_device_identity(handle: &LocalTransportHandle) -> VerifyingKey {
     let signing = SigningKey::from(&SecretKey::random(&mut OsRng));
@@ -214,8 +220,8 @@ pub fn json_headers<'a>(origin: &'a str, session: Option<&'a str>) -> Vec<(&'a s
 // The browser side
 // ---------------------------------------------------------------------------
 
-/// What a paired browser holds: a long-term identity key the app approved, and a fresh agreement
-/// key per connection.
+/// What an attached page holds: a long-term identity key the app approved for its window, and a
+/// fresh agreement key per connection.
 pub struct TestBrowser {
     pub identity: SigningKey,
     pub agree: SecretKey,
@@ -229,7 +235,8 @@ impl TestBrowser {
         }
     }
 
-    /// The approval pairing would have written for this browser on `deployment_id`.
+    /// The approval the app installs for this page's key on `deployment_id`; hand it to
+    /// [`approve_windows`] with the window's label.
     pub fn approval(
         &self,
         deployment_id: &str,
@@ -259,6 +266,21 @@ impl TestBrowser {
 impl Default for TestBrowser {
     fn default() -> Self {
         TestBrowser::new()
+    }
+}
+
+/// Installs one window approval per `(label, approval)`, at epoch 1 — what `shell::agent_window`
+/// installs when the document in that window attaches. A label holds one approval, and a key id is
+/// one window's on a given server, as in the app.
+pub fn approve_windows(browsers: &ApprovedBrowsers, windows: &[(&str, ApprovedBrowser)]) {
+    for (label, entry) in windows {
+        browsers
+            .approve_window(WindowApproval {
+                label: label.to_string(),
+                epoch: 1,
+                entry: entry.clone(),
+            })
+            .unwrap_or_else(|refused| panic!("approve window {label}: {refused:?}"));
     }
 }
 
@@ -298,22 +320,70 @@ pub async fn open_session(
     browser_key_id: &str,
     pairing_id: &str,
 ) -> (String, SessionKeys) {
+    handshake(port, browser, deployment_id, browser_key_id, pairing_id, |path, body| async move {
+        let reply = send(port, "POST", path, &json_headers(deployment_id, None), Some(&body)).await;
+        (reply.status, reply.body)
+    })
+    .await
+}
+
+/// The same handshake, sent the way an app window sends it: each step handed to
+/// `transport::local::relay_from_window` with `deployment_id` as the window's committed origin,
+/// instead of written to the port.
+pub async fn open_session_over_relay(
+    handle: &LocalTransportHandle,
+    browser: &TestBrowser,
+    deployment_id: &str,
+    browser_key_id: &str,
+    pairing_id: &str,
+) -> (String, SessionKeys) {
+    handshake(handle.port(), browser, deployment_id, browser_key_id, pairing_id, |path, body| {
+        let transport = Arc::clone(handle.transport());
+        async move {
+            let reply = relay_from_window(
+                transport,
+                deployment_id,
+                "POST",
+                path,
+                &[("Content-Type".to_string(), "application/json".to_string())],
+                Some(String::from_utf8(body).expect("the body is JSON")),
+            )
+            .await
+            .expect("relayed");
+            (reply.status, reply.body)
+        }
+    })
+    .await
+}
+
+/// Challenge, check the device's signature, sign, open — with `post` carrying each step to the app
+/// and answering its status and body. `port` names the transport whose identity key
+/// [`install_device_identity`] recorded.
+async fn handshake<F, Fut>(
+    port: u16,
+    browser: &TestBrowser,
+    deployment_id: &str,
+    browser_key_id: &str,
+    pairing_id: &str,
+    post: F,
+) -> (String, SessionKeys)
+where
+    F: Fn(&'static str, Vec<u8>) -> Fut,
+    Fut: Future<Output = (u16, String)>,
+{
     let key_generation = next_key_generation();
-    let challenge = send(
-        port,
-        "POST",
+    let (status, body) = post(
         "/v1/connections/challenge",
-        &json_headers(deployment_id, None),
-        Some(&challenge_body_at(
+        challenge_body_at(
             deployment_id,
             browser_key_id,
             &browser.agree_jwk(),
             key_generation,
-        )),
+        ),
     )
     .await;
-    assert_eq!(challenge.status, 200, "challenge: {}", challenge.body);
-    let challenge = challenge.json();
+    assert_eq!(status, 200, "challenge: {body}");
+    let challenge: serde_json::Value = serde_json::from_str(&body).expect("challenge json");
 
     let challenge_id = challenge["challengeId"].as_str().expect("challengeId");
     let nonce = URL_SAFE_NO_PAD
@@ -360,27 +430,22 @@ pub async fn open_session(
         &transcript(ConnectRole::Device),
         &device_signature,
     )
-    .expect("the challenge is signed by the device this browser paired with");
+    .expect("the challenge is signed by the device the app identified itself as");
 
     let signature: Signature =
         ecdsa::signature::Signer::sign(&browser.identity, &transcript(ConnectRole::Browser));
 
-    let opened = send(
-        port,
-        "POST",
+    let (status, opened) = post(
         "/v1/connections/open",
-        &json_headers(deployment_id, None),
-        Some(
-            serde_json::to_vec(&serde_json::json!({
-                "challengeId": challenge_id,
-                "browserSignature": URL_SAFE_NO_PAD.encode(signature.to_bytes()),
-            }))
-            .unwrap()
-            .as_slice(),
-        ),
+        serde_json::to_vec(&serde_json::json!({
+            "challengeId": challenge_id,
+            "browserSignature": URL_SAFE_NO_PAD.encode(signature.to_bytes()),
+        }))
+        .unwrap(),
     )
     .await;
-    assert_eq!(opened.status, 200, "open: {}", opened.body);
+    assert_eq!(status, 200, "open: {opened}");
+    let opened: serde_json::Value = serde_json::from_str(&opened).expect("open json");
 
     let keys = derive_session_keys(
         &browser.agree,
@@ -396,7 +461,7 @@ pub async fn open_session(
     .expect("derive the session keys");
 
     (
-        opened.json()["sessionId"]
+        opened["sessionId"]
             .as_str()
             .expect("sessionId")
             .to_string(),

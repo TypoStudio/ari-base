@@ -61,9 +61,31 @@ impl Harness {
     }
 }
 
-/// One listener on an OS-assigned port, with `browser` approved for every deployment in
-/// `deployments`.
+/// One listener on an OS-assigned port, with `browser`'s key approved for one window per
+/// deployment in `deployments`: the first in `main`, the next in `server-1`, and so on.
 fn boot(deployments: &[&str], host: Arc<InMemoryHost>) -> Harness {
+    let browser = TestBrowser::new();
+    let browsers = Arc::new(ApprovedBrowsers::new());
+    let labels: Vec<String> = (0..deployments.len())
+        .map(|i| if i == 0 { "main".to_string() } else { format!("server-{i}") })
+        .collect();
+    let windows: Vec<_> = deployments
+        .iter()
+        .zip(&labels)
+        .map(|(deployment, label)| {
+            (
+                label.as_str(),
+                browser.approval(deployment, BROWSER_KEY_ID, PAIRING_ID, DEVICE_ID),
+            )
+        })
+        .collect();
+    common::approve_windows(&browsers, &windows);
+    serve(browser, browsers, host)
+}
+
+/// [`boot`] with pairing-era approvals, for the `/v1/pairings/complete` cases only: that route
+/// answers from paired approvals and never from a window's. They go with pairing.
+fn boot_paired(deployments: &[&str], host: Arc<InMemoryHost>) -> Harness {
     let browser = TestBrowser::new();
     let browsers = Arc::new(ApprovedBrowsers::with_entries(
         deployments
@@ -71,7 +93,10 @@ fn boot(deployments: &[&str], host: Arc<InMemoryHost>) -> Harness {
             .map(|deployment| browser.approval(deployment, BROWSER_KEY_ID, PAIRING_ID, DEVICE_ID))
             .collect(),
     ));
+    serve(browser, browsers, host)
+}
 
+fn serve(browser: TestBrowser, browsers: Arc<ApprovedBrowsers>, host: Arc<InMemoryHost>) -> Harness {
     let handle = simple_issue_tracker_relay_lib::transport::start(
         LocalTransportConfig {
             port: 0,
@@ -99,7 +124,7 @@ fn ready() -> Arc<InMemoryHost> {
 }
 
 /// The handshake, run against this harness's listener. The steps themselves are in
-/// `tests/common`; this only supplies the ids this file pairs with.
+/// `tests/common`; this only supplies the ids this file approves.
 async fn open_session(harness: &Harness, deployment_id: &str) -> (String, SessionKeys) {
     common::open_session(
         harness.port(),
@@ -362,7 +387,7 @@ async fn health_says_whether_this_app_knows_the_asking_origin() {
 
 #[tokio::test]
 async fn the_complete_preflight_is_answered_even_for_an_unknown_deployment() {
-    let harness = boot(&[DEPLOYMENT_A], ready());
+    let harness = boot_paired(&[DEPLOYMENT_A], ready());
     let port = harness.port();
 
     let preflight = send(
@@ -605,7 +630,7 @@ async fn a_browser_key_that_was_never_approved_gets_no_session() {
     )
     .await;
     assert_eq!(challenge.status, 200);
-    harness.browsers.revoke(DEPLOYMENT_A, BROWSER_KEY_ID);
+    assert!(harness.browsers.revoke_window("main").is_some());
 
     let challenge = challenge.json();
     let nonce = URL_SAFE_NO_PAD
@@ -854,7 +879,7 @@ async fn revoking_a_browser_key_ends_its_open_session_immediately() {
     assert_eq!(reply.status, 200);
 
     // Design §7.2 — the next request is refused, not the one after the idle timeout.
-    harness.browsers.revoke(DEPLOYMENT_A, BROWSER_KEY_ID);
+    assert!(harness.browsers.revoke_window("main").is_some());
     let reply = send(harness.port(), "GET", "/v1/capabilities", &headers, None).await;
     assert_eq!(reply.status, 403);
     assert!(reply.body.is_empty());
@@ -995,7 +1020,7 @@ fn device_identity_jwk() -> (SigningKey, PublicJwk) {
 async fn pairing_completion_hands_back_the_key_of_the_machine_the_browser_is_sitting_at() {
     // Design §2: the browser must not conclude "this is my computer" from the server's device
     // list. It asks the loopback what key the app here actually holds, and compares.
-    let harness = boot(&[DEPLOYMENT_A], ready());
+    let harness = boot_paired(&[DEPLOYMENT_A], ready());
     let (_identity, jwk) = device_identity_jwk();
     harness.handle.transport().set_device_public_jwk(jwk.clone());
 
@@ -1024,7 +1049,7 @@ async fn pairing_completion_hands_back_the_key_of_the_machine_the_browser_is_sit
 async fn pairing_completion_refuses_a_pairing_that_is_not_this_origin_s() {
     // Both servers have paired with this app, and (D8) their ids live in separate namespaces. A
     // page on B asking about A's pairing must not learn the device id A issued.
-    let harness = boot(&[DEPLOYMENT_A, DEPLOYMENT_B], ready());
+    let harness = boot_paired(&[DEPLOYMENT_A, DEPLOYMENT_B], ready());
     let (_identity, jwk) = device_identity_jwk();
     harness.handle.transport().set_device_public_jwk(jwk);
 
@@ -1055,7 +1080,7 @@ async fn pairing_completion_refuses_a_pairing_that_is_not_this_origin_s() {
 
 #[tokio::test]
 async fn pairing_completion_is_a_404_for_a_registration_this_app_never_made() {
-    let harness = boot(&[DEPLOYMENT_A], ready());
+    let harness = boot_paired(&[DEPLOYMENT_A], ready());
     let (_identity, jwk) = device_identity_jwk();
     harness.handle.transport().set_device_public_jwk(jwk);
 

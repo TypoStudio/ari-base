@@ -202,10 +202,14 @@ async fn boot() -> Harness {
     ctx.register_deployment(DEPLOYMENT_B);
 
     let browser = TestBrowser::new();
-    let browsers = Arc::new(ApprovedBrowsers::with_entries(vec![
-        browser.approval(DEPLOYMENT_A, BROWSER_KEY_ID, PAIRING_ID, DEVICE_ID),
-        browser.approval(DEPLOYMENT_B, BROWSER_KEY_ID, PAIRING_ID, DEVICE_ID),
-    ]));
+    let browsers = Arc::new(ApprovedBrowsers::new());
+    common::approve_windows(
+        &browsers,
+        &[
+            ("main", browser.approval(DEPLOYMENT_A, BROWSER_KEY_ID, PAIRING_ID, DEVICE_ID)),
+            ("server-1", browser.approval(DEPLOYMENT_B, BROWSER_KEY_ID, PAIRING_ID, DEVICE_ID)),
+        ],
+    );
     let scope = Arc::new(RegistryScope::new(
         ctx.clone() as Arc<dyn RuntimeContext>,
         Arc::clone(&browsers),

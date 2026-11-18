@@ -257,10 +257,14 @@ async fn boot() -> Harness {
 
     let backend = Arc::new(FakeBackend::new(ctx.clone() as Arc<dyn RuntimeContext>));
     let browser = TestBrowser::new();
-    let browsers = Arc::new(ApprovedBrowsers::with_entries(vec![
-        browser.approval(DEPLOYMENT_A, BROWSER_KEY_ID, PAIRING_ID, DEVICE_ID),
-        browser.approval(DEPLOYMENT_B, BROWSER_KEY_ID, PAIRING_ID, DEVICE_ID),
-    ]));
+    let browsers = Arc::new(ApprovedBrowsers::new());
+    common::approve_windows(
+        &browsers,
+        &[
+            ("main", browser.approval(DEPLOYMENT_A, BROWSER_KEY_ID, PAIRING_ID, DEVICE_ID)),
+            ("server-1", browser.approval(DEPLOYMENT_B, BROWSER_KEY_ID, PAIRING_ID, DEVICE_ID)),
+        ],
+    );
     // The scope the app runs (RLY-2-7): one registry for the browser keys, the `conversations`
     // table for ownership. A test that approved a second, independent list would not be testing
     // what ships.
@@ -304,7 +308,7 @@ async fn boot() -> Harness {
 }
 
 /// The handshake, run against this file's listener. The steps are in `tests/common`; this only
-/// supplies the ids `boot` paired with.
+/// supplies the ids `boot` approved.
 async fn open_session(
     handle: &LocalTransportHandle,
     browser: &TestBrowser,

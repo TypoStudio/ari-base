@@ -273,10 +273,16 @@ async fn boot() -> App {
         .expect("record the enrolment");
     }
 
-    let browsers = Arc::new(ApprovedBrowsers::with_entries(vec![
-        browser.approval(A, BROWSER_KEY_ID, PAIRING_ID, DEVICE_ID),
-        browser.approval(B, BROWSER_KEY_ID, PAIRING_ID, DEVICE_ID),
-    ]));
+    // The page's key, approved for one window per server. Not `main` / `server-1`: those are the
+    // windows `logging_out_ends_the_app_windows_of_that_server_only` attaches on its own.
+    let browsers = Arc::new(ApprovedBrowsers::new());
+    common::approve_windows(
+        &browsers,
+        &[
+            ("server-2", browser.approval(A, BROWSER_KEY_ID, PAIRING_ID, DEVICE_ID)),
+            ("server-3", browser.approval(B, BROWSER_KEY_ID, PAIRING_ID, DEVICE_ID)),
+        ],
+    );
     let backend = Arc::new(FakeBackend::default());
     let scope = Arc::new(RegistryScope::new(
         ctx.clone() as Arc<dyn RuntimeContext>,
