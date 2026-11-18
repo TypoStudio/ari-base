@@ -1,7 +1,7 @@
 // The contract the agent connection is reached through.
 //
 // One implementation today, `LocalRelayTransport` (the app on this computer, over the loopback or an
-// app window's IPC), and `FakeAgentTransport` for screen tests. The issue tracker's other two — the
+// app window's IPC), and `FakeAgentTransport` for screen tests. The source app's other two — the
 // desktop shell's Tauri IPC (protocol v0) and the server relay — are gone (design §6.1, Q9).
 //
 // Two rules hold the shape of this file:

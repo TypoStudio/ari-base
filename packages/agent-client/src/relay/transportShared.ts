@@ -9,7 +9,7 @@
 //   - RLY-5-1's two halves of a path switch — [`pathScope`], the per-conversation state that outlives
 //     one transport instance, and [`sendWithAckRecovery`], the one rule for a receipt that never came.
 //
-// The issue tracker's server relay was the second transport these were shared with; it is gone
+// The source app's server relay was the second transport these were shared with; it is gone
 // (design Q9), and the pieces stay here because the store work (P5) builds on them.
 
 import type {

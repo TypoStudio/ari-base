@@ -4,7 +4,7 @@
   "license": "MIT",
   "version": "0.0.0",
   "type": "module",
-  "description": "Ari Base web: dashboard and conversations, served by server/. The example every fork starts from.",
+  "description": "Web app: dashboard and conversations, served by server/. The example every fork starts from.",
   "scripts": {
     "build": "vite build",
     "build:fake": "vite build --mode fake",

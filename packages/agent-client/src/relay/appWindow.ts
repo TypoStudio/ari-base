@@ -1,4 +1,4 @@
-// An Issue Tracker Desktop window uses this computer's agent without pairing (IST-86-4).
+// A window of the app uses this computer's agent without pairing (IST-86-4).
 //
 // A browser pairs: a deep link, two codes a person compares, an approval the app stores. A window of
 // the desktop app does not, because the threat that ceremony answers — the server swapping the two

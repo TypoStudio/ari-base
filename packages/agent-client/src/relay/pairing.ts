@@ -2,9 +2,9 @@
 // `keyGeneration` counter the handshake proposes.
 //
 // The pairing flow itself — enrolment, the deep link, the SAS comparison, the server's device list —
-// was the issue tracker's way of connecting an ordinary browser to the app on this computer. Ari Base
+// was the source app's way of connecting an ordinary browser to the app on this computer. This app
 // does not connect ordinary browsers (design Q9): a page reaches the agent from an app window, which
-// gets its `PairedDevice` from the app over IPC (`appWindow.ts`). The flow is in the issue tracker's
+// gets its `PairedDevice` from the app over IPC (`appWindow.ts`). The flow is in the source app's
 // git history.
 
 import type { PublicJwk } from './crypto/keys'

@@ -1,9 +1,9 @@
 // Whether this page has the agent, and what the agent can do (design §6.1 `targetStore`).
 //
-// Ported from the issue tracker's `agentTargetStore`. That store chose between five targets — the
+// Ported from the source app's `agentTargetStore`. That store chose between five targets — the
 // old desktop shell, a browser pairing on this computer, another computer through the server, this
 // computer through the server, and the server's own model — and kept a device list for the last
-// three. Ari Base has exactly one: **this computer's app, reached from one of its own windows**
+// three. This app has exactly one: **this computer's app, reached from one of its own windows**
 // (T1 the bundled screen, T2 the running standalone's pages, design §5.1). Pairing, remote access
 // and the server model are gone (Q9), so what is left is the app-window half of the original:
 //

@@ -1,5 +1,5 @@
 {
-  "name": "ari-base",
+  "name": "@ari/workspace",
   "private": true,
   "license": "MIT",
   "workspaces": [

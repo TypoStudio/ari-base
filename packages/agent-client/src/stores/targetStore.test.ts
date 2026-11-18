@@ -1,4 +1,4 @@
-// The target store in a window of the app (design §5.1 T1/T2). Ported from the issue tracker's
+// The target store in a window of the app (design §5.1 T1/T2). Ported from the source app's
 // `relay-app-window.test.ts` (IST-86-4, IST-86-8) and `relay-metrics.test.ts` (RLY-5-6), plus the two
 // `agentTargetStore` cases P3 left skipped in `LocalRelayTransport.test.ts` until this store existed.
 //

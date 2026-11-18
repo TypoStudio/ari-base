@@ -1,6 +1,6 @@
 // One-off jobs for the agent (design §5.4, §6.1 `askStore`).
 //
-// The issue tracker's `agentAskStore` was the command palette's quick chat, with three roads: the
+// The source app's `agentAskStore` was the command palette's quick chat, with three roads: the
 // server's own model (`/agent/ask`), a loop in the page against the server's run API, and a quick
 // chat the relay app ran (`askRelay`, over `quick.*`). The first two went with the server they
 // talked to; the third's wire went with protocol v2, which removed `quick.*` (§5.2). What the

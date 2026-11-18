@@ -1,7 +1,7 @@
 // Security verification B — the browser's half, on the loopback (RLY-4-8, ported in P3).
 //
-// The issue tracker ran these against a server relay: a compromised server that rewrites, reorders,
-// drops or replays what it carries. Ari Base has no relay (design Q9), so the cases that needed one —
+// The source app ran these against a server relay: a compromised server that rewrites, reorders,
+// drops or replays what it carries. This app has no relay (design Q9), so the cases that needed one —
 // the record-key envelopes, the relayed records, the persisted relay counter — went with it. What is
 // left is the same attacker standing where a loopback answer or an event page passes:
 //

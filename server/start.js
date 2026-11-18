@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// Ari Base server. The desktop app starts it as a child process (the standalone) and the same file
+// The server. The desktop app starts it as a child process (the standalone) and the same file
 // runs a remote deployment. This file is the run contract — environment, stdout events, stdin
 // commands, exit codes, the data folder — described in README.md; the app's side of it is
 // app/src-tauri/src/standalone/server.rs. Keep the three in step.

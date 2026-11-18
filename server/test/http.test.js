@@ -149,7 +149,8 @@ describe("with a web build", () => {
   test("health and the agent manifest", async () => {
     const health = await api(port, "GET", "/api/health");
     assert.deepEqual(health.json, { ok: true, version: "0.2.0" });
-    const manifest = await request(port, { path: "/.well-known/ari-base-agent.json" });
+    const { slug } = JSON.parse(fs.readFileSync(path.join(import.meta.dirname, "..", "..", "brand.json"), "utf8"));
+    const manifest = await request(port, { path: `/.well-known/${slug}-agent.json` });
     assert.equal(manifest.status, 200);
     assert.deepEqual(manifest.json, { protocolVersions: [2], mcp: true });
   });

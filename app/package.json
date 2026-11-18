@@ -1,10 +1,10 @@
 {
-  "name": "issue-tracker-desktop",
+  "name": "@ari/app",
   "license": "MIT",
   "private": true,
   "version": "0.3.3",
   "type": "module",
-  "description": "Simple Issue Tracker (Tauri v2). Server windows and tabs, with a tray-resident agent execution host behind them.",
+  "description": "The desktop app (Tauri v2): app windows and a tray-resident host for local AI agents.",
   "scripts": {
     "tauri": "tauri",
     "dev": "tauri dev",
