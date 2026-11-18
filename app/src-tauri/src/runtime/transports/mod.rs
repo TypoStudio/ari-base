@@ -1,18 +1,15 @@
 // Ported from desktop/src-tauri/src/transports/mod.rs @ 1b877a8
 // Transport module — adapter dispatch per runner type.
 //
-// Provider adapters (see OpenCode / Crush / Aider patterns):
 //   - CLI: spawn binary, re-send transcript
-//   - OpenAI-compatible HTTP: ollama / lmstudio / llamacpp / openai-compat etc. — single adapter
-//   - Anthropic native HTTP: prompt caching via cache_control markers
+//   - HTTP: one request through the runner's dialect (`runtime::providers`, plan P4 §2.2), with no
+//     tools. The two text-only HTTP transports this file used to hold were replaced by the dialects.
 //
 // RunProgress events are pushed by the CLI transport immediately after spawn and on soft timeout expiry.
 // HTTP transports have no child process and do not use progress (no-op).
 
-mod anthropic;
 mod cli;
 mod agy_stream;
-mod openai_compat;
 pub mod tail;
 pub mod util;
 
@@ -103,13 +100,55 @@ pub async fn run(
             )
             .await
         }
-        Runner::Http(r) if r.r#type == "anthropic" => {
-            let text = anthropic::run(r, model, prompt, cancel, messages).await?;
-            Ok(RunResult { text, session_id: None })
-        }
         Runner::Http(r) => {
-            let text = openai_compat::run(r, model, prompt, cancel, messages).await?;
+            let text = http_once(r, model, prompt, cancel, messages).await?;
             Ok(RunResult { text, session_id: None })
         }
     }
+}
+
+/// One request to an HTTP runner with no tools: `messages` as the history (`system` entries become
+/// the system text), then `prompt`. Streamed through the runner's dialect and read whole.
+async fn http_once(
+    runner: &crate::runtime::runners::HttpRunner,
+    model: &str,
+    prompt: &str,
+    cancel: Arc<AtomicBool>,
+    messages: &[ChatMessage],
+) -> Result<String, String> {
+    use crate::runtime::providers::{complete, Message, ModelRequest, ToolChoice};
+    let mut system = Vec::new();
+    let mut history = Vec::new();
+    for m in messages {
+        match m.role.as_str() {
+            "system" => system.push(m.content.clone()),
+            "assistant" => history.push(Message::Assistant { text: m.content.clone(), calls: Vec::new() }),
+            _ => history.push(Message::User(m.content.clone())),
+        }
+    }
+    history.push(Message::User(prompt.to_string()));
+    let req = ModelRequest {
+        model: model.to_string(),
+        system: (!system.is_empty()).then(|| system.join("\n\n")),
+        messages: history,
+        tools: Vec::new(),
+        choice: ToolChoice::Auto,
+        max_output_tokens: crate::runtime::toolloop::max_output_tokens(runner),
+    };
+    // The flag this entry point is handed, as the turn's `Cancel`.
+    let turn_cancel = crate::runtime::cancel::Cancel::new();
+    let watcher = {
+        let turn_cancel = turn_cancel.clone();
+        tokio::spawn(async move {
+            util::cancel_waiter(cancel).await;
+            turn_cancel.cancel();
+        })
+    };
+    let reply = complete(runner, &req, &turn_cancel).await;
+    watcher.abort();
+    let reply = reply.map_err(|e| e.message())?;
+    Ok(match reply.refusal {
+        Some(refusal) if reply.text.trim().is_empty() => refusal,
+        _ => reply.text,
+    })
 }
