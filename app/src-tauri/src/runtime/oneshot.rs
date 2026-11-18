@@ -713,7 +713,10 @@ impl RuntimeModelRunner {
         let history = toolloop::history::load(self.ctx.as_ref(), origin, conversation);
         // Plan §4.4: the workspace's `extraPrompt` and the conversation's `instructions`, after the
         // app's own line, in every request.
-        let parts = super::instructions::parts_for(self.ctx.as_ref(), origin, conversation).unwrap_or_default();
+        // Unreadable fails the turn before any request: the model is not asked without the role.
+        let parts = super::instructions::parts_for(self.ctx.as_ref(), origin, conversation).map_err(|e| {
+            TurnFailure::new(reject::STORAGE_UNAVAILABLE, format!("대화 지시를 읽지 못해 묻지 않았습니다: {e}"))
+        })?;
         let loop_turn = LoopTurn {
             origin,
             conversation_id: &conversation_id,
@@ -845,9 +848,9 @@ impl RuntimeModelRunner {
         // of a CLI that keeps its own session, and of every replay of one that does not. Only a
         // runner whose prompt goes by stdin or file gets here with instructions —
         // `sessions::start_conversation` refuses the others.
+        // Unreadable fails the turn before the spawn: the CLI is not asked without the role.
         let instructions = super::instructions::text_for(self.ctx.as_ref(), &turn.deployment_id, &turn.conversation_id)
-            .ok()
-            .flatten()
+            .map_err(|e| format!("대화 지시를 읽지 못해 실행하지 않았습니다: {e}"))?
             .filter(|_| !super::sessions::prompt_only_in_argv(runner));
         let prompt = match instructions {
             Some(text) if !native || previous.is_none() => super::instructions::frame(&text, &turn.prompt),

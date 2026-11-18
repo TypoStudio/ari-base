@@ -51,10 +51,23 @@ pub fn parts_of(ctx: &dyn RuntimeContext, deployment_id: &str, start: &StartMeta
     }
 }
 
-/// The parts for a stored conversation.
+/// The parts for a stored conversation, for a path about to apply them: what cannot be read is an
+/// error, never "no instructions" — the caller refuses rather than carry on without them. A work
+/// folder that no longer exists has no `extraPrompt`; one that cannot be read is an error.
 pub fn parts_for(ctx: &dyn RuntimeContext, deployment_id: &str, conversation_id: &str) -> Result<Parts, RuntimeError> {
-    let start = super::conversations::load_start(ctx, deployment_id, conversation_id)?;
-    Ok(parts_of(ctx, deployment_id, &start))
+    let start = super::conversations::load_start_strict(ctx, deployment_id, conversation_id)?;
+    let extra_prompt = match start.workspace() {
+        Some(workspace) => match super::workspaces::resolve(ctx, deployment_id, &workspace) {
+            Ok(w) => w.extra_prompt.filter(|s| !s.trim().is_empty()),
+            Err(super::workspaces::WorkspaceError::Storage(e)) => return Err(e),
+            Err(_) => None,
+        },
+        None => None,
+    };
+    Ok(Parts {
+        extra_prompt,
+        instructions: start.instructions.as_ref().map(|i| i.as_str().to_string()).filter(|s| !s.trim().is_empty()),
+    })
 }
 
 /// The text to apply to this conversation, or `None` when there is nothing to apply.

@@ -756,6 +756,33 @@ mod http {
         }
     }
 
+    /// The HTTP path: a turn whose instructions cannot be read fails the turn and makes no request —
+    /// the model is not asked without the role the conversation was started with.
+    #[tokio::test]
+    async fn an_http_turn_whose_instructions_cannot_be_read_asks_nothing() {
+        use ari_base_lib::runtime::protocol::Instructions;
+        let server = FakeModelServer::start().await;
+        server.push(script::text(Dialect::OpenAiChat { include_usage: false }, &["arr"]));
+        let http = Http::new("openai-compat", &server).await;
+        let start = StartMeta {
+            runner_id: "rnr_http".into(),
+            model: "m".into(),
+            instructions: Some(Instructions::try_from("Answer as a pirate.".to_string()).expect("instructions")),
+            ..Default::default()
+        };
+        ari_base_lib::runtime::conversations::save_context(http.ctx.as_ref(), ORIGIN, CONV, &start).expect("context");
+        http.ctx
+            .storage()
+            .expect("storage")
+            .conn()
+            .execute("UPDATE conversations SET context_blob = x'00' WHERE origin = ?1 AND conversation_id = ?2", [ORIGIN, CONV])
+            .expect("break the blob");
+        http.ask("cmd_1", "hello").await;
+        assert!(server.seen_at("/chat/completions").is_empty(), "the model was asked without its instructions");
+        let ended = http.of("turn.ended");
+        assert_eq!(ended.last().map(|e| e["outcome"].clone()), Some(serde_json::json!("failed")), "{:?}", http.events());
+    }
+
     /// A vendor error mid-stream fails the turn with the vendor's sentence; the turn's question is
     /// not kept for the next one as if it had been answered.
     #[tokio::test]

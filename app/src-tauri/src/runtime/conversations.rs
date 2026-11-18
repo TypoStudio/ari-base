@@ -254,6 +254,27 @@ pub fn load_start(
     deployment_id: &str,
     conversation_id: &str,
 ) -> Result<StartMeta, RuntimeError> {
+    read_start(ctx, deployment_id, conversation_id, false)
+}
+
+/// [`load_start`] for the paths that apply the conversation's instructions: a sealed blob that is
+/// there but cannot be opened or read is an error, not an empty field — a relaunch or a turn must
+/// not carry on without the role the conversation was started with. A conversation with no blob
+/// (nothing stored) is not an error.
+pub fn load_start_strict(
+    ctx: &dyn RuntimeContext,
+    deployment_id: &str,
+    conversation_id: &str,
+) -> Result<StartMeta, RuntimeError> {
+    read_start(ctx, deployment_id, conversation_id, true)
+}
+
+fn read_start(
+    ctx: &dyn RuntimeContext,
+    deployment_id: &str,
+    conversation_id: &str,
+    strict: bool,
+) -> Result<StartMeta, RuntimeError> {
     let storage = ctx.storage()?;
     let blobs: Option<(Option<Vec<u8>>, Option<Vec<u8>>)> = storage
         .conn()
@@ -268,24 +289,30 @@ pub fn load_start(
     let Some((start_blob, context_blob)) = blobs else {
         return Ok(StartMeta::default());
     };
-    let open = |column: &str, blob: Option<Vec<u8>>| -> Option<Vec<u8>> {
-        let blob = blob?;
+    let unreadable = |column: &str| RuntimeError::Storage(crate::storage::StorageError::Schema(format!("conversation {column} not readable")));
+    let open = |column: &str, blob: Option<Vec<u8>>| -> Result<Option<Vec<u8>>, RuntimeError> {
+        let Some(blob) = blob else { return Ok(None) };
         match storage.decrypt_blob(CONVERSATIONS_TABLE, column, &[deployment_id, conversation_id], &blob) {
-            Ok(bytes) => Some(bytes),
+            Ok(bytes) => Ok(Some(bytes)),
+            Err(e) if strict => Err(RuntimeError::Storage(e)),
             Err(e) => {
                 eprintln!("[relay] conversation {column} not readable: {e}");
-                None
+                Ok(None)
             }
         }
     };
-    let mut start: StartMeta = open("start_blob", start_blob)
-        .and_then(|bytes| serde_json::from_slice(&bytes).ok())
-        .unwrap_or_default();
-    if let Some(blob) = open("context_blob", context_blob)
-        .and_then(|bytes| serde_json::from_slice::<ContextBlob>(&bytes).ok())
-    {
-        start.context = blob.context;
-        start.instructions = blob.instructions;
+    let mut start: StartMeta = match open("start_blob", start_blob)?.map(|bytes| serde_json::from_slice(&bytes)) {
+        Some(Ok(start)) => start,
+        Some(Err(_)) if strict => return Err(unreadable("start_blob")),
+        _ => StartMeta::default(),
+    };
+    match open("context_blob", context_blob)?.map(|bytes| serde_json::from_slice::<ContextBlob>(&bytes)) {
+        Some(Ok(blob)) => {
+            start.context = blob.context;
+            start.instructions = blob.instructions;
+        }
+        Some(Err(_)) if strict => return Err(unreadable("context_blob")),
+        _ => {}
     }
     Ok(start)
 }

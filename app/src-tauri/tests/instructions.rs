@@ -16,6 +16,7 @@ use ari_base_lib::runtime::origins::{self, TrustKind};
 use ari_base_lib::runtime::protocol::Instructions;
 use ari_base_lib::runtime::runners::{self, CliRunner, Runner};
 use ari_base_lib::runtime::sessions::{self, SessionStatus, SessionStore, StartInput, Started};
+use ari_base_lib::runtime::context::RuntimeContext as _;
 use ari_base_lib::runtime::test_ctx::InMemoryRuntimeContext;
 use ari_base_lib::runtime::turns::{self, ConversationRow};
 use ari_base_lib::runtime::SharedRuntime;
@@ -287,4 +288,85 @@ async fn instructions_on_an_argv_only_runner_are_refused_not_dropped() {
     assert!(refused.contains("instructions_unsupported"), "{refused}");
     let plain = sessions::start_conversation(&rig.shared, &rig.store, rig.input("rnr_argv"), None).await;
     assert!(matches!(plain, Ok(Started::OneShot(_))), "{plain:?}");
+}
+
+/// The conversation's sealed instructions made unreadable, as a store that errors on that read.
+fn break_instructions(ctx: &InMemoryRuntimeContext) {
+    let storage = ctx.storage().expect("storage");
+    let n = storage
+        .conn()
+        .execute("UPDATE conversations SET context_blob = x'00' WHERE origin = ?1 AND conversation_id = ?2", [ORIGIN, CONV])
+        .expect("break the blob");
+    assert_eq!(n, 1);
+}
+
+/// A resume of a conversation whose instructions cannot be read is refused, with an error the page
+/// sees, and spawns nothing — it does not carry on without the role it was started with.
+#[tokio::test]
+async fn a_resume_whose_instructions_cannot_be_read_is_refused_and_spawns_nothing() {
+    let rig = rig().await;
+    let fixture = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/fake-runner.sh");
+    let argv_log = rig.dir.path().join("argv.log");
+    rig.runner(CliRunner {
+        id: "rnr_claude".into(),
+        r#type: "claude".into(),
+        name: "fake claude".into(),
+        binary: fixture.display().to_string(),
+        stdin_mode: "stdin".into(),
+        env: [("RELAY_TEST_ARGV_LOG".to_string(), argv_log.display().to_string())].into_iter().collect(),
+        ..Default::default()
+    })
+    .await;
+    rig.start_record("rnr_claude");
+    let Started::Resident(session) =
+        sessions::start_conversation(&rig.shared, &rig.store, rig.input("rnr_claude"), Some(SECRET.to_string())).await.expect("start")
+    else {
+        panic!("claude holds a session");
+    };
+    conversations::set_session_id(rig.ctx.as_ref(), ORIGIN, CONV, &session.id).expect("join");
+    wait_for(&argv_log, |a| a.contains("--append-system-prompt-file")).await;
+    sessions::send_prompt(rig.ctx.as_ref(), &rig.store, ORIGIN, &session.id, "hello").await.expect("prompt");
+    rig.wait_status(&session.id, SessionStatus::Idle).await;
+    sessions::stop(&rig.store, ORIGIN, &session.id).await.expect("stop");
+    rig.wait_status(&session.id, SessionStatus::Exited).await;
+    std::fs::remove_file(&argv_log).expect("clear the argv log");
+
+    break_instructions(rig.ctx.as_ref());
+    let refused = sessions::resume(&rig.shared, &rig.store, ORIGIN, &session.id, None, false).await;
+    let error = refused.expect_err("refused");
+    assert!(error.contains("지시"), "{error}");
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert!(!argv_log.exists(), "nothing was spawned");
+}
+
+/// The one-shot CLI path: a turn whose instructions cannot be read fails before anything is spawned.
+#[tokio::test]
+async fn a_one_shot_turn_whose_instructions_cannot_be_read_spawns_nothing() {
+    let rig = rig().await;
+    let argv = rig.dir.path().join("argv.log");
+    let script = rig.script("fake-cli.sh", &format!("#!/bin/sh\nprintf '%s\\n' \"$*\" >> '{}'\ncat > /dev/null\necho answered\n", argv.display()));
+    rig.runner(CliRunner {
+        id: "rnr_stdin".into(),
+        r#type: "custom".into(),
+        name: "stdin cli".into(),
+        binary: script.display().to_string(),
+        args_template: vec!["--print".into()],
+        stdin_mode: "stdin".into(),
+        cwd_required: true,
+        ..Default::default()
+    })
+    .await;
+    rig.start_record("rnr_stdin");
+    let started = sessions::start_conversation(&rig.shared, &rig.store, rig.input("rnr_stdin"), Some(SECRET.to_string())).await;
+    assert!(matches!(started, Ok(Started::OneShot(_))), "{started:?}");
+    break_instructions(rig.ctx.as_ref());
+    let oneshot = Arc::new(Oneshot::new(
+        rig.shared.clone(),
+        Arc::new(RuntimeModelRunner::new(rig.shared.clone(), rig.store.clone())) as Arc<dyn ModelRunner>,
+    ));
+    oneshot
+        .prompt(ORIGIN, CONV, PromptInput { command_id: "cmd_0".into(), text: "첫".into(), unrestricted_allowed: true, stop_epoch: 0 })
+        .expect("accepted");
+    assert!(oneshot.wait_for_idle(ORIGIN, CONV, Duration::from_secs(10)).await);
+    assert!(!argv.exists(), "the CLI was spawned without its instructions");
 }

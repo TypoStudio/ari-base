@@ -1086,11 +1086,15 @@ async fn relaunch(
     meta.error = None;
     meta.pid = None;
     meta.last_activity_at = now_ms();
-    // The conversation's instructions again (plan §4.4: every launch, resume included).
-    let instructions = super::conversations::conversation_of_session(ctx.as_ref(), &meta.deployment_id, &meta.id)
-        .ok()
-        .flatten()
-        .and_then(|conversation| super::instructions::text_for(ctx.as_ref(), &meta.deployment_id, &conversation).ok().flatten());
+    // The conversation's instructions again (plan §4.4: every launch, resume included). Unreadable
+    // is a refusal, before anything is spawned: the child must not come back without its role.
+    let unreadable = |e: super::RuntimeError| format!("대화 지시를 읽지 못해 다시 띄우지 않았습니다: {e}");
+    let instructions = match super::conversations::conversation_of_session(ctx.as_ref(), &meta.deployment_id, &meta.id)
+        .map_err(unreadable)?
+    {
+        Some(conversation) => super::instructions::text_for(ctx.as_ref(), &meta.deployment_id, &conversation).map_err(unreadable)?,
+        None => None,
+    };
     launch(ctx, store, &cli, meta, instructions).await
 }
 
