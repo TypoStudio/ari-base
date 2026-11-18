@@ -53,7 +53,8 @@ function Shell() {
   let page: ReactNode
   if (pathname === '/') page = <Dashboard />
   else if (pathname === '/sessions') page = <Sessions filter={parseFilter(query.get('state'))} />
-  else if (conversation) page = <Session id={conversation} />
+  // Keyed: a page's state (a failure banner) belongs to its conversation.
+  else if (conversation) page = <Session key={conversation} id={conversation} />
   else page = <EmptyState title={t('notFound.title')} actions={<Button label={t('notFound.home')} href="/" />} />
 
   const nav = (

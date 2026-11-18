@@ -1,6 +1,7 @@
 // The three routes, the side navigation, tiles → filtered list, and unknown paths.
 import { beforeEach, describe, expect, test, vi } from 'vitest'
 import { act, fireEvent, screen, waitFor, within } from '@testing-library/react'
+import { navigate } from '../src/router'
 import type { ConversationView } from '../src/agent/agent'
 import { createFakeAgent } from '../src/agent/fake'
 import { renderApp } from './helpers'
@@ -121,5 +122,24 @@ describe('addresses', () => {
     const id = await agent.start({})
     expect(agent.conversation(id)).toBe(agent.conversation(id))
     expect(agent.conversation('later')).toBe(agent.conversation('later'))
+  })
+})
+
+describe('a conversation page', () => {
+  // The page is one component instance per route; a failure belongs to the conversation it was on.
+  test('a failure on conversation A is not shown on conversation B', async () => {
+    const agent = createFakeAgent({ stepMs: 0, lang: 'en' })
+    const a = await agent.start({ context: { kind: 'note', id: '1', title: 'A' } })
+    const b = await agent.start({ context: { kind: 'note', id: '2', title: 'B' } })
+    vi.spyOn(agent, 'end').mockRejectedValue(new Error('agent_not_connected'))
+    renderApp(agent, `/sessions/${a}`, 'en')
+    const strip = await screen.findByTestId('chat-strip')
+    const buttons = within(strip).getAllByRole('button')
+    fireEvent.click(buttons[buttons.length - 1]!)
+    fireEvent.click(await screen.findByRole('menuitem', { name: 'End session' }))
+    const failed = await screen.findByText(/did not finish/i)
+    act(() => navigate(`/sessions/${b}`))
+    await waitFor(() => expect(location.pathname).toBe(`/sessions/${b}`))
+    expect(screen.queryByText(failed.textContent!)).toBeNull()
   })
 })
