@@ -1998,6 +1998,7 @@ impl CommandBackend for RuntimeBackend {
                                 command_id: command_id.clone(),
                                 text,
                                 unrestricted_allowed,
+                                stop_epoch: self.sessions.stop_epoch(&deployment),
                             },
                         );
                     }

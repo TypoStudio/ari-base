@@ -491,7 +491,21 @@ pub(crate) mod history {
             return Ok(());
         }
         let storage = ctx.storage()?;
-        let conn = storage.conn();
+        // One transaction: an assistant message with calls is never stored without the results that
+        // were kept with it, which every later request of the conversation would be refused for.
+        let conn = storage.conn().unchecked_transaction().map_err(|e| sql("append model history", e))?;
+        // A conversation removed while its turn was finishing gets no rows back (they would wait for
+        // a reused id).
+        let exists: bool = conn
+            .query_row(
+                "SELECT EXISTS(SELECT 1 FROM conversations WHERE origin = ?1 AND conversation_id = ?2)",
+                rusqlite::params![origin, conversation_id],
+                |row| row.get(0),
+            )
+            .map_err(|e| sql("append model history", e))?;
+        if !exists {
+            return Ok(());
+        }
         let last: Option<i64> = conn
             .query_row(
                 "SELECT MAX(idx) FROM model_messages WHERE origin = ?1 AND conversation_id = ?2",
@@ -513,7 +527,7 @@ pub(crate) mod history {
             .map_err(|e| sql("append model history", e))?;
             idx += 1;
         }
-        Ok(())
+        conn.commit().map_err(|e| sql("append model history", e))
     }
 
     /// Keeps the history within 400 messages and 2 MiB (plan §2.5) by dropping the oldest whole

@@ -331,6 +331,11 @@ pub async fn run(
     if let Some(pid) = child.id() {
         let _ = progress.send(RunProgress::Started { pid });
     }
+    // P3 verification F1: if this future is dropped before the child is waited for — the caller's
+    // timeout, the turn abandoned, the app shutting its runtime down — the child and the MCP
+    // servers it started are killed by process group, and the log tailer stops. `kill_on_drop` stays
+    // false because the detach below waits in this same future; dropping it is giving up on the run.
+    let mut abandoned = Abandoned { pid: child.id(), tail_stop: None };
 
     // Stream stdout to the UI while the child runs. stdout goes to a file (not a pipe),
     // so progress is observed by re-reading that file from the last offset.
@@ -360,6 +365,7 @@ pub async fn run(
         (progress.clone(), None)
     };
     let tail_task = super::tail::spawn(log_paths.stdout.clone(), tail_tx, tail_stop.clone());
+    abandoned.tail_stop = Some(tail_stop.clone());
 
     // Offload stdin write to a separate task.
     // Reason: macOS pipe buffer default is 16KB. If the composed transcript exceeds that,
@@ -459,6 +465,8 @@ pub async fn run(
         }
     };
 
+    // The child has exited or been killed: nothing left to stop if this future goes now.
+    abandoned.pid = None;
     // Stop tailing and let the poller drain what the child wrote just before exiting.
     tail_stop.store(true, std::sync::atomic::Ordering::SeqCst);
     let _ = tail_task.await;
@@ -503,6 +511,24 @@ pub async fn run(
     }
 
     Ok(RunResult { text: stdout, session_id: None })
+}
+
+/// What a dropped run leaves to stop: the child's process group while it may still be alive, and
+/// the log tailer.
+struct Abandoned {
+    pid: Option<u32>,
+    tail_stop: Option<Arc<AtomicBool>>,
+}
+
+impl Drop for Abandoned {
+    fn drop(&mut self) {
+        if let Some(pid) = self.pid.take() {
+            kill_process_group(pid);
+        }
+        if let Some(stop) = &self.tail_stop {
+            stop.store(true, std::sync::atomic::Ordering::SeqCst);
+        }
+    }
 }
 
 /// Resolves once the job's output has grown past `MAX_OUTPUT_BYTES` on any stream.

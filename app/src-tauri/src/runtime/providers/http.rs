@@ -115,7 +115,12 @@ impl HttpDialect {
         let status = response.status();
         if !status.is_success() {
             let body = self.read_bounded(&mut response, cancel).await?;
-            return Err(ModelError::Status { status: status.as_u16(), message: error_message(&body) });
+            let mut message = error_message(&body);
+            // A server or proxy that echoes the request's key does not get it onto the page.
+            if let Some(key) = self.api_key.as_deref().filter(|k| k.len() >= 4) {
+                message = message.replace(key, "***");
+            }
+            return Err(ModelError::Status { status: status.as_u16(), message });
         }
         let mut decoder = self.dialect.decoder();
         loop {
@@ -340,6 +345,14 @@ mod tests {
             err,
             ModelError::Status { status: 400, message: "registry.ollama.ai/library/gemma3 does not support tools".into() }
         );
+
+        // A body that echoes the key does not carry it into the message.
+        server.push(Reply::status(401, r#"{"error":{"message":"invalid x-api-key: sk-test-SECRET-123"}}"#));
+        let err = HttpDialect::new(Dialect::Anthropic, &server.base_url(), Some("sk-test-SECRET-123"))
+            .turn(&request(), &mut Collect::default(), &Cancel::new())
+            .await
+            .expect_err("401");
+        assert_eq!(err, ModelError::Status { status: 401, message: "invalid x-api-key: ***".into() });
 
         let elsewhere = FakeModelServer::start().await;
         server.push(Reply::redirect(&format!("{}/v1/messages", elsewhere.base_url())));
