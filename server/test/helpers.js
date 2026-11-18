@@ -14,8 +14,8 @@ export const SECRET = crypto.randomBytes(32).toString("hex");
 
 export const tempDir = () => fs.mkdtempSync(path.join(os.tmpdir(), "ari-server-test-"));
 
-export function startServer({ dataDir = path.join(tempDir(), "data"), env = {}, control = true } = {}) {
-  const child = spawn(process.execPath, [START], {
+export function startServer({ dataDir = path.join(tempDir(), "data"), env = {}, control = true, start = START } = {}) {
+  const child = spawn(process.execPath, [start], {
     env: {
       PATH: process.env.PATH,
       HOME: process.env.HOME,

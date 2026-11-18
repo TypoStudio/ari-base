@@ -111,8 +111,11 @@ function isOurServer(pid) {
   } catch (e) {
     if (e.code === "ESRCH") return false;
   }
-  // A pid left by a crash may since belong to another program; check what it runs.
-  return commandLineOf(pid).includes(path.join(HERE, "start.js"));
+  // A pid left by a crash may since belong to another program; check what it runs. Both spellings
+  // of this file: the command line shows the path it was started with, which can go through a
+  // symlink (macOS /tmp), while HERE is resolved.
+  const commandLine = commandLineOf(pid);
+  return [path.join(HERE, "start.js"), path.resolve(process.argv[1])].some((own) => commandLine.includes(own));
 }
 
 function acquireLock(dataDir) {

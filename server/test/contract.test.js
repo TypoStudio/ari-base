@@ -6,7 +6,7 @@ import path from "node:path";
 import { test } from "node:test";
 import { DatabaseSync } from "node:sqlite";
 import { verifyHs256 } from "../auth.js";
-import { SECRET, api, startServer, tempDir } from "./helpers.js";
+import { SECRET, START, api, startServer, tempDir } from "./helpers.js";
 
 test("first start, second instance, stop, restart, crash and EOF", async (t) => {
   // First start on an empty data folder.
@@ -148,4 +148,21 @@ test("a large log is rotated at start", async () => {
   await s.stop();
   assert.equal(fs.statSync(path.join(dataDir, "logs", "server.log.1")).size, 6 * 1024 * 1024);
   assert.ok(fs.statSync(path.join(dataDir, "logs", "server.log")).size < 1024 * 1024);
+});
+
+// The lock names a live server even when it was started through a symlink, as a package under
+// macOS's /tmp is (/tmp -> /private/tmp): `ps` shows the path as given, not the resolved one.
+test("a server started through a symlinked path still holds its lock", { skip: process.platform === "win32" }, async () => {
+  const link = path.join(tempDir(), "server-link");
+  fs.symlinkSync(path.dirname(START), link);
+  const first = startServer({ start: path.join(link, "start.js") });
+  assert.equal((await first.settled).event, "ready");
+  const second = startServer({ dataDir: first.dataDir, start: path.join(link, "start.js") });
+  try {
+    const refused = await second.settled;
+    assert.equal(refused.code, "LOCKED", JSON.stringify(refused));
+    assert.equal((await second.exited).code, 3);
+  } finally {
+    await Promise.all([first.stop(), second.stop()]);
+  }
 });
