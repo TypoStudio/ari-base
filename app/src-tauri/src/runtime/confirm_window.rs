@@ -53,7 +53,9 @@ struct Pending {
     /// the one it belonged to — see [`deny_if_current`] (RLY-5-80).
     id: u64,
     view: ConfirmView,
-    answer: Sender<NativeDecision>,
+    /// Taken by the first answer. The question keeps the slot until `ask` has taken its window
+    /// down ([`finish`]), so the next question never lands in a window that is going away.
+    answer: Option<Sender<NativeDecision>>,
 }
 
 /// Numbers the questions. Only ever compared, never shown.
@@ -87,27 +89,70 @@ const QUEUE_TIMEOUT: Duration = Duration::from_secs(120);
 
 /// The question currently on screen, for the window to draw. `None` once it has been answered.
 pub fn current() -> Option<ConfirmView> {
-    pending()
-        .lock()
-        .ok()
-        .and_then(|slot| slot.as_ref().map(|p| p.view.clone()))
+    pending().lock().ok().and_then(|slot| {
+        slot.as_ref()
+            .filter(|p| p.answer.is_some())
+            .map(|p| p.view.clone())
+    })
 }
 
-/// Delivers the user's answer to question `id`, and only if it is still the one pending (S-30).
-/// Ignored otherwise: a stray click on a window that has already been answered, or a late click
-/// meant for the question before this one, decides nothing.
+/// Delivers the user's answer to question `id`, and only if it is still the one pending and
+/// unanswered (S-30). Ignored otherwise: a stray click on a window that has already been answered,
+/// or a late click meant for the question before this one, decides nothing.
 pub fn answer(id: u64, decision: NativeDecision) {
     let taken = pending()
         .lock()
         .ok()
-        .and_then(|mut slot| match slot.as_ref() {
-            Some(p) if p.id == id => slot.take(),
+        .and_then(|mut slot| match slot.as_mut() {
+            Some(p) if p.id == id => p.answer.take(),
             _ => None,
         });
-    if let Some(p) = taken {
-        let _ = p.answer.send(decision);
+    if let Some(answer) = taken {
+        let _ = answer.send(decision);
+    }
+}
+
+/// Question `id` is over and its window is gone: the slot is the next question's. Called by `ask`
+/// on every way out, after the window has been taken down.
+fn finish(id: u64) {
+    hide(id);
+    if let Ok(mut slot) = pending().lock() {
+        if slot.as_ref().is_some_and(|p| p.id == id) {
+            *slot = None;
+        }
     }
     slot_freed();
+}
+
+/// Which question the window is drawing now. Set each time the window is built **or reused** for a
+/// question, so the close button refuses the question a person is looking at — not whichever
+/// question the window was first built for.
+fn shown() -> &'static Mutex<Option<u64>> {
+    static SHOWN: Mutex<Option<u64>> = Mutex::new(None);
+    &SHOWN
+}
+
+fn show(id: u64) {
+    if let Ok(mut shown) = shown().lock() {
+        *shown = Some(id);
+    }
+}
+
+/// Question `id` is no longer on screen. Only its own: a later question's mark stays.
+fn hide(id: u64) {
+    if let Ok(mut shown) = shown().lock() {
+        if *shown == Some(id) {
+            *shown = None;
+        }
+    }
+}
+
+/// The window's close button: a refusal of the question it shows now, and of nothing else.
+fn close_requested() {
+    let shown = shown().lock().ok().and_then(|shown| *shown);
+    if let Some(id) = shown {
+        deny_if_current(id);
+    }
 }
 
 /// Denies **one particular** question, and only if it is still the one pending (RLY-5-80).
@@ -174,25 +219,40 @@ pub fn ask(app: &AppHandle, req: &NativeConfirm) -> Option<NativeDecision> {
         *slot = Some(Pending {
             id,
             view,
-            answer: tx,
+            answer: Some(tx),
         });
     }
 
     if let Err(e) = open(app, id) {
         eprintln!("[relay] 확인 창을 열지 못했습니다: {e}");
-        let _ = pending().lock().map(|mut slot| slot.take());
-        slot_freed();
+        finish(id);
         return None;
     }
 
     let decision = wait(&rx);
-    // Whether answered, closed or timed out, the question is over.
-    let _ = pending().lock().map(|mut slot| slot.take());
-    slot_freed();
-    if let Some(window) = app.get_webview_window(LABEL) {
-        let _ = window.close();
-    }
+    // Whether answered, closed or timed out, the question is over. The window goes first and the
+    // slot after, so the next question builds a window of its own.
+    hide(id);
+    take_down(app);
+    finish(id);
     Some(decision)
+}
+
+/// Removes the window, on the main thread, and waits until that has run. `destroy`, not `close`:
+/// the app's own removal is not a person pressing the close button, and emits no close event that
+/// could reach the next question (RLY-5-80).
+fn take_down(app: &AppHandle) {
+    let (tx, rx) = std::sync::mpsc::channel();
+    let handle = app.clone();
+    let dispatched = app.run_on_main_thread(move || {
+        if let Some(window) = handle.get_webview_window(LABEL) {
+            let _ = window.destroy();
+        }
+        let _ = tx.send(());
+    });
+    if dispatched.is_ok() {
+        let _ = rx.recv_timeout(Duration::from_secs(10));
+    }
 }
 
 /// Waits for an answer, treating a closed window and a timeout alike.
@@ -226,6 +286,7 @@ fn open(app: &AppHandle, id: u64) -> Result<(), String> {
 }
 
 fn build(app: &AppHandle, id: u64) -> tauri::Result<()> {
+    show(id);
     if let Some(window) = app.get_webview_window(LABEL) {
         let _ = window.unminimize();
         let _ = window.show();
@@ -248,25 +309,59 @@ fn build(app: &AppHandle, id: u64) -> tauri::Result<()> {
     // Closing the window is an answer: `Denied`. Without this the asking thread would sit on the
     // channel until the timeout with nothing on screen to explain why.
     //
-    // For **this** question only (RLY-5-80). `ask` closes the window once it has its answer, and
-    // this event arrives after that — by which time the next question may already be pending.
-    window.on_window_event(move |event| {
+    // For the question the window shows **when it is closed** — not the one it was built for: a
+    // window still open when the next question arrives is reused, and its close button must refuse
+    // that question rather than leave it to time out. Never a question that is not on screen
+    // (RLY-5-80): `ask` takes its window down with `destroy`, which sends no close event.
+    window.on_window_event(|event| {
         if matches!(event, tauri::WindowEvent::CloseRequested { .. }) {
-            deny_if_current(id);
+            close_requested();
         }
     });
     Ok(())
 }
 
-/// What the window draws for `req`.
+/// What the window draws for `req`. Every text through [`visible`]: what a person approves here is
+/// read in the order it is drawn.
 fn view_of(id: u64, req: &NativeConfirm) -> ConfirmView {
     ConfirmView {
         id,
-        deployment_id: req.deployment_id.clone(),
-        summary: req.summary.clone(),
-        detail: req.detail.clone(),
+        deployment_id: visible(&req.deployment_id),
+        summary: visible(&req.summary),
+        detail: visible(&req.detail),
         is_elevation: matches!(req.kind, crate::runtime::NativeConfirmKind::Elevation { .. }),
     }
+}
+
+/// `text` with every character a person cannot see written out as `⟨U+XXXX⟩`: the bidirectional
+/// controls (which reorder what follows them, so `rm -rf ~/x` can be drawn as something else), the
+/// other format characters (zero-width spaces and joiners, the byte-order mark, invisible operators,
+/// tag characters), the line and paragraph separators, and control characters other than a line
+/// break and a tab. Everything else, Korean included, is kept as it is.
+pub(crate) fn visible(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    for c in text.chars() {
+        if is_invisible(c) {
+            out.push_str(&format!("⟨U+{:04X}⟩", c as u32));
+        } else {
+            out.push(c);
+        }
+    }
+    out
+}
+
+/// Unicode's format characters (general category Cf, 16.0), the two separators (Zl, Zp), and the
+/// control characters (Cc) but `\n` and `\t`. Written out because no Unicode-tables crate is a
+/// dependency of this app.
+fn is_invisible(c: char) -> bool {
+    if c.is_control() {
+        return c != '\n' && c != '\t';
+    }
+    matches!(c as u32,
+        0x00AD | 0x0600..=0x0605 | 0x061C | 0x06DD | 0x070F | 0x0890..=0x0891 | 0x08E2 | 0x180E
+        | 0x200B..=0x200F | 0x2028..=0x202E | 0x2060..=0x2064 | 0x2066..=0x206F | 0xFEFF
+        | 0xFFF9..=0xFFFB | 0x110BD | 0x110CD | 0x13430..=0x1343F | 0x1BCA0..=0x1BCA3
+        | 0x1D173..=0x1D17A | 0xE0001 | 0xE0020..=0xE007F)
 }
 
 #[cfg(test)]
@@ -286,7 +381,7 @@ mod tests {
         *pending().lock().unwrap() = Some(Pending {
             id,
             view: view_of(id, &req(&format!("주소\t{deployment}"))),
-            answer: tx,
+            answer: Some(tx),
         });
         (id, rx)
     }
@@ -310,7 +405,9 @@ mod tests {
     }
 
     /// RLY-5-83. A second question waits for the window; it does not become an OS alert. The wait
-    /// ends the moment the first is answered, which is what `slot_freed` signals.
+    /// ends once the first question is over and its window is down — `finish`, which `ask` calls
+    /// after the answer, and which is what `slot_freed` signals. An answer alone does not free the
+    /// slot: the window it was given in is still going away.
     #[test]
     fn a_second_question_waits_for_the_window_and_wakes_when_it_frees() {
         let _serial = serial();
@@ -319,7 +416,7 @@ mod tests {
         *pending().lock().unwrap() = Some(Pending {
             id: first_id,
             view: view_of(0, &req("주소\thttp://a.test")),
-            answer: first_tx,
+            answer: Some(first_tx),
         });
 
         // The waiter, in its own thread: it must not get the slot until the first is answered.
@@ -339,6 +436,9 @@ mod tests {
 
         std::thread::sleep(Duration::from_millis(20));
         answer(first_id, NativeDecision::Approved);
+        std::thread::sleep(Duration::from_millis(20));
+        assert!(!waiting.is_finished(), "answered, but its window is not down yet");
+        finish(first_id);
 
         assert!(waiting.join().unwrap(), "the waiter was woken when the window freed");
         assert!(pending().lock().unwrap().is_none());
@@ -354,7 +454,7 @@ mod tests {
         *pending().lock().unwrap() = Some(Pending {
             id: first_id,
             view: view_of(0, &req("주소\thttp://a.test")),
-            answer: first_tx,
+            answer: Some(first_tx),
         });
 
         // The first question is answered the ordinary way, which empties the slot.
@@ -367,7 +467,7 @@ mod tests {
         *pending().lock().unwrap() = Some(Pending {
             id: second_id,
             view: view_of(0, &req("주소\thttp://b.test")),
-            answer: second_tx,
+            answer: Some(second_tx),
         });
 
         deny_if_current(first_id);
@@ -419,5 +519,71 @@ mod tests {
 
         answer_from(LABEL, id, NativeDecision::Approved).unwrap();
         assert_eq!(rx.recv().unwrap(), NativeDecision::Approved);
+    }
+
+    /// A window still open when the next question arrives is reused for it. Its close button then
+    /// refuses the question it shows — it used to stay bound to the question the window was built
+    /// for, so closing it answered nothing and the new question only timed out.
+    #[test]
+    fn closing_a_reused_window_refuses_the_question_it_shows_now() {
+        let _serial = serial();
+        let (first_id, first_rx) = pending_question("http://a.test");
+        show(first_id);
+        answer(first_id, NativeDecision::Approved);
+        assert_eq!(first_rx.recv().unwrap(), NativeDecision::Approved);
+        finish(first_id);
+
+        // `build` found the window still there and showed the second question in it.
+        let (second_id, second_rx) = pending_question("http://b.test");
+        show(second_id);
+        close_requested();
+        assert_eq!(second_rx.recv_timeout(Duration::from_secs(1)).unwrap(), NativeDecision::Denied);
+        finish(second_id);
+    }
+
+    /// RLY-5-80 still holds: the app taking down an answered question's window refuses nothing, and a
+    /// close event that arrives after it — with the next question queued but not yet on screen —
+    /// refuses nothing either.
+    #[test]
+    fn the_apps_own_take_down_refuses_no_other_question() {
+        let _serial = serial();
+        let (first_id, first_rx) = pending_question("http://a.test");
+        show(first_id);
+        answer(first_id, NativeDecision::Approved);
+        assert_eq!(first_rx.recv().unwrap(), NativeDecision::Approved);
+        // `ask`: hide, take the window down, free the slot.
+        hide(first_id);
+        finish(first_id);
+
+        let (second_id, second_rx) = pending_question("http://b.test");
+        close_requested(); // a late event from the first window
+        assert!(second_rx.try_recv().is_err(), "the next question was not refused for it");
+        show(second_id);
+        answer(second_id, NativeDecision::Denied);
+        assert_eq!(second_rx.recv().unwrap(), NativeDecision::Denied);
+        finish(second_id);
+    }
+
+    /// Bidirectional controls and other invisible characters in a command line, a folder or an
+    /// address are drawn as `⟨U+…⟩`, so the order a person reads is the order of the bytes.
+    #[test]
+    fn invisible_and_reordering_characters_are_drawn_visibly() {
+        let tricky = "rm -rf ~/\u{202E}fdp.txt\u{202C} \u{2066}x\u{2069}\u{200B}\u{FEFF}\u{061C}\u{E0041}\u{7}\r\u{2028}";
+        let view = view_of(1, &NativeConfirm {
+            kind: NativeConfirmKind::RunnerExecCommand,
+            deployment_id: "http://a.test\u{202E}".into(),
+            summary: "요약\u{200F}".into(),
+            detail: format!("명령\t{tricky}\n폴더\t/Users/x/작업"),
+        });
+        for text in [&view.deployment_id, &view.summary, &view.detail] {
+            assert!(!text.chars().any(is_invisible), "{text:?}");
+        }
+        assert!(view.detail.contains("~/⟨U+202E⟩fdp.txt⟨U+202C⟩"), "{}", view.detail);
+        for code in ["2066", "2069", "200B", "FEFF", "061C", "E0041", "0007", "000D", "2028"] {
+            assert!(view.detail.contains(&format!("⟨U+{code}⟩")), "{code}: {}", view.detail);
+        }
+        assert!(view.detail.contains("명령\t") && view.detail.contains("\n폴더\t/Users/x/작업"), "line breaks and tabs stay");
+        assert_eq!(view.summary, "요약⟨U+200F⟩");
+        assert_eq!(visible("평범한 글 abc"), "평범한 글 abc");
     }
 }

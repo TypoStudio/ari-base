@@ -96,7 +96,12 @@ impl NativeUi for TauriNativeUi {
 
         // The server is named in the body, not just the title: a user with three servers connected
         // is being asked a different question by each of them (D8).
-        let body = format!("{}\n\n{}\n\n서버: {}", req.summary, req.detail, req.deployment_id);
+        // Through the same `visible` as the window: an invisible character must not reorder what
+        // the alert shows either.
+        let body = super::confirm_window::visible(&format!(
+            "{}\n\n{}\n\n서버: {}",
+            req.summary, req.detail, req.deployment_id
+        ));
         let approved = self
             .app
             .dialog()
