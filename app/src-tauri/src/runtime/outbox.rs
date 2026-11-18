@@ -268,6 +268,49 @@ impl EventLog {
         Ok(out)
     }
 
+    /// The results and turn ends recorded after `after` — every later generation included — oldest
+    /// first, handed to `visit` one at a time until it answers `false`. Chosen by the `kind` column,
+    /// so only these rows are decrypted. For a history page whose calls and turns end on a newer
+    /// page ([`crate::runtime::conversations::history`]).
+    pub fn completions_after(
+        &self,
+        deployment_id: &str,
+        conversation_id: &str,
+        after: HistoryCursor,
+        mut visit: impl FnMut(StoredEvent) -> bool,
+    ) -> Result<(), OutboxError> {
+        let storage = self.ctx.storage()?;
+        let mut stmt = storage.conn().prepare(
+            "SELECT generation, seq, kind, payload_blob FROM events
+             WHERE origin = ?1 AND conversation_id = ?2
+               AND (generation > ?3 OR (generation = ?3 AND seq > ?4))
+               AND kind IN ('conversation.tool-result', 'turn.ended')
+             ORDER BY generation ASC, seq ASC",
+        )?;
+        let rows = stmt.query_map(
+            rusqlite::params![deployment_id, conversation_id, after.generation as i64, after.seq as i64],
+            |row| Ok((row.get::<_, i64>(0)?, row.get::<_, i64>(1)?, row.get::<_, String>(2)?, row.get::<_, Vec<u8>>(3)?)),
+        )?;
+        for row in rows {
+            let (generation, seq, kind, blob) = row?;
+            let bytes = storage.decrypt_blob(
+                EVENTS_TABLE, "payload_blob",
+                &[deployment_id, conversation_id, &generation.to_string(), &seq.to_string()],
+                &blob,
+            )?;
+            let event = StoredEvent {
+                seq: seq as u64,
+                generation: generation as u32,
+                kind,
+                payload: serde_json::from_slice(&bytes).unwrap_or(serde_json::Value::Null),
+            };
+            if !visit(event) {
+                break;
+            }
+        }
+        Ok(())
+    }
+
     /// The newest `last_n` events of a conversation **across every generation** that come before
     /// `before` (or the newest overall when `None`), oldest first — plus the cursor of the first
     /// returned event when there are older ones still.

@@ -739,7 +739,9 @@ pub fn snapshot(
 ///
 /// A turn can straddle a page boundary: its `turn.started` and first deltas on the older page, the
 /// rest on the newer one. Each half comes out as a turn with the same `turnId`, and the browser
-/// joins them, the same way it joins the deltas of a live turn.
+/// joins them, the same way it joins the deltas of a live turn. What ends a call or a turn of this
+/// page is never left on the newer one: a result or a turn end recorded later is folded into this
+/// page too, so its half still says the call's `ok` and the turn's `endedAtMs` and `outcome`.
 pub fn history(
     ctx: &Arc<dyn RuntimeContext>,
     deployment_id: &str,
@@ -749,10 +751,61 @@ pub fn history(
     if !exists(ctx.as_ref(), deployment_id, conversation_id)? {
         return Ok(None);
     }
-    let (events, next) = EventLog::new(Arc::clone(ctx))
+    let log = EventLog::new(Arc::clone(ctx));
+    let (events, next) = log
         .history_page(deployment_id, conversation_id, before, SNAPSHOT_EVENTS)
         .map_err(outbox_error)?;
-    Ok(Some((turns_of(&events), next)))
+    Ok(Some((turns_of_page(&log, deployment_id, conversation_id, events)?, next)))
+}
+
+/// [`turns_of`] over one history page, with the later results and turn ends that complete its
+/// calls and turns (read until every open one is found). A user's turn never ends and is not
+/// looked for; an agent turn that never ended (the app stopped mid-turn) is looked for to the end.
+fn turns_of_page(
+    log: &EventLog,
+    deployment_id: &str,
+    conversation_id: &str,
+    mut events: Vec<super::outbox::StoredEvent>,
+) -> Result<Vec<TurnSummary>, RuntimeError> {
+    let folded = turns_of(&events);
+    let mut open_turns: std::collections::HashSet<String> = folded
+        .iter()
+        .filter(|t| t.ended_at_ms.is_none() && t.role != "user")
+        .map(|t| t.turn_id.clone())
+        .collect();
+    let mut open_calls: std::collections::HashSet<(String, String)> = folded
+        .iter()
+        .flat_map(|t| {
+            t.parts.iter().filter_map(move |p| match p {
+                TurnPart::ToolCall { tool_use_id, ok: None, .. } => Some((t.turn_id.clone(), tool_use_id.clone())),
+                _ => None,
+            })
+        })
+        .collect();
+    let Some(last) = events.last().map(|e| HistoryCursor { generation: e.generation, seq: e.seq }) else {
+        return Ok(folded);
+    };
+    if open_turns.is_empty() && open_calls.is_empty() {
+        return Ok(folded);
+    }
+    let mut found = Vec::new();
+    log.completions_after(deployment_id, conversation_id, last, |event| {
+        let field = |name: &str| event.payload.get(name).and_then(|v| v.as_str()).unwrap_or("").to_string();
+        let wanted = match event.kind.as_str() {
+            "turn.ended" => open_turns.remove(&field("turnId")),
+            _ => open_calls.remove(&(field("turnId"), field("toolUseId"))),
+        };
+        if wanted {
+            found.push(event);
+        }
+        !(open_turns.is_empty() && open_calls.is_empty())
+    })
+    .map_err(outbox_error)?;
+    if found.is_empty() {
+        return Ok(folded);
+    }
+    events.extend(found);
+    Ok(turns_of(&events))
 }
 
 /// The `kind` of the newest event of a conversation's current generation.
@@ -1318,6 +1371,66 @@ mod tests {
         assert_eq!(answer, expected, "the halves join into the whole turn, nothing twice");
         assert!(history(&shared, B, "conv_1", None).expect("history").is_none(), "D8");
     }
+    /// A page boundary never splits a call from its result or a turn from its end in what a page
+    /// receives: the older page's half of a turn whose result and end were recorded on the newer
+    /// page still says the call's `ok`, the turn's `endedAtMs` and its `outcome`.
+    #[test]
+    fn paging_never_splits_a_call_from_its_result_or_a_turn_from_its_end() {
+        use crate::runtime::protocol::{ConversationDelta, ConversationToolCall, ConversationToolResult, TurnEnded, TurnStarted};
+        let ctx = ctx();
+        conversation(&ctx, A, "conv_1");
+        save_start(ctx.as_ref(), A, "conv_1", &start()).expect("save");
+        let shared: Arc<dyn RuntimeContext> = ctx.clone();
+        let log = EventLog::new(Arc::clone(&shared));
+        let record = |event: InnerEvent| {
+            log.record(A, "conv_1", event).expect("record");
+        };
+        let delta = |turn: &str, channel: &str, text: String| {
+            InnerEvent::ConversationDelta(ConversationDelta {
+                conversation_id: "conv_1".into(), generation: 0, seq: 0, emitted_at_ms: 0,
+                turn_id: turn.into(), channel: channel.into(), text_delta: text,
+            })
+        };
+        record(delta("cmd_q", "user", "메모 남겨줘".into()));
+        record(InnerEvent::TurnStarted(TurnStarted {
+            conversation_id: "conv_1".into(), generation: 0, seq: 0, emitted_at_ms: 0,
+            turn_id: "turn_a".into(), command_id: "cmd_q".into(), role: "assistant".into(), revision: 1,
+        }));
+        record(InnerEvent::ConversationToolCall(ConversationToolCall {
+            conversation_id: "conv_1".into(), generation: 0, seq: 0, emitted_at_ms: 0,
+            turn_id: "turn_a".into(), tool_use_id: "tu_1".into(), name: "add_note".into(),
+            input: serde_json::json!({ "title": "x" }), input_truncated: false, source: Some("host".into()),
+        }));
+        // Enough of the answer that the call is on the older page and its result on the newer one.
+        for i in 0..SNAPSHOT_EVENTS {
+            record(delta("turn_a", "assistant", format!("{i},")));
+        }
+        record(InnerEvent::ConversationToolResult(ConversationToolResult {
+            conversation_id: "conv_1".into(), generation: 0, seq: 0, emitted_at_ms: 0,
+            turn_id: "turn_a".into(), tool_use_id: "tu_1".into(), ok: true, text: "added".into(), truncated: false,
+        }));
+        record(InnerEvent::TurnEnded(TurnEnded {
+            conversation_id: "conv_1".into(), generation: 0, seq: 0, emitted_at_ms: 0,
+            turn_id: "turn_a".into(), command_id: "cmd_q".into(), outcome: "completed".into(), revision: 2, usage: None,
+        }));
+
+        let (event, _) = snapshot(&shared, A, "conv_1").expect("snapshot").expect("some");
+        let InnerEvent::ConversationSnapshot(s) = &event else { panic!("a snapshot event") };
+        let (older, _) = history(&shared, A, "conv_1", s.history_before).expect("history").expect("some");
+        let half = older.iter().find(|t| t.turn_id == "turn_a").expect("the older half of the turn");
+        let call = half.parts.iter().find_map(|p| match p {
+            TurnPart::ToolCall { tool_use_id, ok, .. } if tool_use_id == "tu_1" => Some(*ok),
+            _ => None,
+        });
+        assert_eq!(call, Some(Some(true)), "the call on the older page has its result");
+        assert!(half.ended_at_ms.is_some(), "the older half knows its turn ended");
+        assert_eq!(half.outcome.as_deref(), Some("completed"));
+        // The newer half is unchanged: it ended there and has no call of its own.
+        let newer = s.turns.iter().find(|t| t.turn_id == "turn_a").expect("the newer half");
+        assert!(newer.ended_at_ms.is_some());
+        assert!(newer.parts.iter().all(|p| matches!(p, TurnPart::Text { .. })));
+    }
+
     /// Plan P4 §2.6: the tool loop's history goes with its conversation, and with nothing else's.
     #[test]
     fn removing_a_conversation_removes_its_model_history_only() {
