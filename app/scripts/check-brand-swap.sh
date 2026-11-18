@@ -14,8 +14,8 @@
 # paths (relative to the repository root) are searched. The real tree is never written to.
 #
 # Not searched, because they describe this template rather than build it — a fork rewrites them:
-# docs/, the root README.md and CLAUDE.md. Also skipped: brand.json (the probe's), this script, and
-# binary files.
+# docs/, the root README.md and CLAUDE.md, and references elsewhere to a file under docs/. Also
+# skipped: brand.json (the probe's), this script, and binary files.
 #
 # Exit 0 when nothing is found, 1 when something is, 2 when the check itself could not run.
 set -euo pipefail
@@ -81,7 +81,11 @@ fi
     --exclude-dir=.git --exclude-dir=node_modules --exclude-dir=target --exclude-dir=dist \
     -- "${TARGETS[@]}" 2>/dev/null || true) \
   | sed 's#^\./##' \
-  | grep -vE "^(docs/|README\.md:|CLAUDE\.md:|brand\.json:|${SELF//./\\.}:)" > "$WORK/hits" || true
+  | grep -vE "^(docs/|README\.md:|CLAUDE\.md:|brand\.json:|${SELF//./\\.}:)" > "$WORK/raw" || true
+# A reference to one of the template's documents (`docs/manual-ari-base.md`) names a file a fork keeps
+# under that name, not the product: a line whose only hits are such paths is not counted.
+sed -E 's#docs/[A-Za-z0-9_./-]*\.md##g' "$WORK/raw" | grep -niF -f "$WORK/patterns.final" | cut -d: -f1 > "$WORK/keep" || true
+awk 'NR == FNR { keep[$1] = 1; next } FNR in keep' "$WORK/keep" "$WORK/raw" > "$WORK/hits"
 
 echo "patterns ($(wc -l < "$WORK/patterns.final" | tr -d ' ')):"
 sed 's/^/  /' "$WORK/patterns.final"
