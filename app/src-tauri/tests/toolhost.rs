@@ -621,3 +621,140 @@ async fn stop_cancels_a_loop_approval_before_a_late_yes() {
 async fn remove_cancels_a_loop_approval_before_a_late_yes() {
     loop_prompt_is_cancelled("conversation.remove").await;
 }
+/// Rule 1 through the real loop: a T2 page's yes is not enough when this computer says no.
+#[tokio::test]
+async fn a_page_without_elevation_cannot_approve_a_write_tool_through_the_real_loop() {
+    let harness = boot().await;
+    let server = FakeModelServer::start().await;
+    server.push(script::calls(Dialect::Ollama, "", &[("", "add_note", r#"{"title":"x"}"#)]));
+    server.push(script::text(Dialect::Ollama, &["그만둡니다."]));
+    let host = note_host();
+    let revision = http_conversation(&harness, &server, host.clone() as Arc<dyn ToolHost>).await;
+    let event = harness.conversation(1, serde_json::json!(revision), serde_json::json!({ "type": "conversation.prompt", "text": "메모" })).await;
+    assert_eq!(event["type"], "command.completed", "{event}");
+    the_page_alone_cannot_approve(&harness, &host, revision_of(&event)).await;
+    let ended = turn_ended(&harness).await;
+    assert_eq!(ended["outcome"], "completed", "{ended}");
+    assert!(host.calls().is_empty());
+    assert_eq!(events_of(&harness, "conversation.tool-result")[0]["ok"], false);
+}
+
+
+/// Plan §8.3, first row: lane L's loop, lane H's gate and host, and this repository's `server/`
+/// under `node`. The model asks for `add_note`; the prompt is approved (T2: the page's yes and
+/// this computer's); the note is then in the server's own database, and the model is given the
+/// result and answers.
+#[tokio::test]
+async fn an_http_conversation_calls_add_note_on_the_real_server() {
+    use simple_issue_tracker_relay_lib::standalone::{self, server::{ServerSpec, Supervisor}};
+    let node = std::env::var_os("PATH")
+        .and_then(|paths| std::env::split_paths(&paths).map(|dir| dir.join("node")).find(|p| p.is_file()))
+        .expect("node on PATH (server/ needs Node 22.13 or later)");
+    let data = tempfile::tempdir().expect("data");
+    let supervisor = Arc::new(Supervisor::new());
+    let ready = supervisor
+        .start(ServerSpec {
+            node,
+            script: Path::new(env!("CARGO_MANIFEST_DIR")).join("../../server/start.js").canonicalize().expect("server/start.js"),
+            data_dir: data.path().to_path_buf(),
+            port: None,
+        })
+        .await
+        .expect("the server starts");
+    let real = standalone::tool_host_of(&supervisor, &ready.origin).expect("the live server's host");
+    let notes = || -> Vec<String> {
+        let conn = rusqlite::Connection::open(data.path().join("app.db")).expect("app.db");
+        let mut statement = conn.prepare("SELECT title FROM notes ORDER BY id").expect("notes");
+        statement.query_map([], |r| r.get(0)).expect("rows").map(Result::unwrap).collect()
+    };
+
+    let harness = boot().await;
+    let server = FakeModelServer::start().await;
+    server.push(script::calls(Dialect::Ollama, "", &[("", "add_note", r#"{"title":"장보기"}"#)]));
+    server.push(script::text(Dialect::Ollama, &["메모를 남겼습니다."]));
+    let revision = http_conversation(&harness, &server, real).await;
+    let event = harness.conversation(1, serde_json::json!(revision), serde_json::json!({ "type": "conversation.prompt", "text": "장보기 메모 남겨줘" })).await;
+    assert_eq!(event["type"], "command.completed", "{event}");
+
+    let record = prompt_of(&harness).await;
+    assert_eq!(record["toolName"], "add_note", "{record}");
+    assert!(notes().is_empty(), "nothing written while the prompt is open");
+    harness.ctx.ui_script().push_decision(NativeDecision::Approved);
+    let answered = harness.conversation(1, serde_json::json!(revision_of(&event)), respond(&record, "allow")).await;
+    assert_eq!(result_of(&answered)["decision"], "allow", "{answered}");
+    let ended = turn_ended(&harness).await;
+    assert_eq!(ended["outcome"], "completed", "{ended}");
+    assert_eq!(notes(), ["장보기"], "the note is in the server's database");
+    let result = &events_of(&harness, "conversation.tool-result")[0];
+    assert_eq!(result["ok"], true, "{result}");
+    let text: String = events_of(&harness, "conversation.delta").iter().map(|d| d["textDelta"].as_str().unwrap_or("").to_string()).collect();
+    assert!(text.contains("메모를 남겼습니다."), "{text}");
+    // What the model was given for the call is the server's own answer.
+    let second = &server.seen_at("/api/chat")[1].body;
+    assert!(second.to_string().contains("장보기"), "{second}");
+    supervisor.stop().await;
+}
+
+/// The cases both paths must refuse before a host is reached, and nothing about them is asked.
+const REFUSED_CALLS: &[(&str, &str)] = &[
+    ("rm", r#"{}"#),
+    ("add_note", r#"{}"#),
+    ("add_note", r#"{"title":5}"#),
+    ("add_note", r#"{"title":"x","extra":1}"#),
+];
+
+/// Plan §8.3: the proxy path (a raw `tools/call` on a session's capability) and the loop path (a
+/// model's call in an HTTP conversation) refuse the same calls with the same words — the loop's
+/// own early checks (L) and the gate's (H) agree — and neither raises a prompt or reaches the host.
+#[tokio::test]
+async fn the_proxy_and_the_loop_refuse_the_same_calls_for_the_same_reasons() {
+    // Through the proxy.
+    let harness = boot().await;
+    let (host, _) = conversation_with_tools(&harness).await;
+    let session = conversations::session_id(harness.ctx.as_ref(), DEPLOYMENT_A, CONVERSATION).unwrap().unwrap();
+    let dir = config::session_dir(harness.ctx.as_ref(), DEPLOYMENT_A, &session).unwrap();
+    let config: serde_json::Value = serde_json::from_slice(&std::fs::read(dir.join("mcp.json")).unwrap()).unwrap();
+    let url = config["mcpServers"].as_object().unwrap().values().next().unwrap()["url"].as_str().unwrap().to_string();
+    let mut proxied = Vec::new();
+    for (name, args) in REFUSED_CALLS {
+        let arguments: serde_json::Value = serde_json::from_str(args).unwrap();
+        let reply: serde_json::Value = reqwest::Client::new()
+            .post(&url)
+            .json(&serde_json::json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": { "name": name, "arguments": arguments } }))
+            .send().await.unwrap().json().await.unwrap();
+        assert_eq!(reply["result"]["isError"], true, "{name} {args}: {reply}");
+        proxied.push(reply["result"]["content"][0]["text"].as_str().unwrap().to_string());
+    }
+    assert!(host.calls().is_empty());
+    assert!(PermissionTable::new(harness.ctx.clone()).pending_records(DEPLOYMENT_A, CONVERSATION).unwrap().is_empty());
+
+    // Through the loop, one turn per call (three invalid calls in a row would end a turn).
+    let harness = boot().await;
+    let server = FakeModelServer::start().await;
+    let host = note_host();
+    let mut revision = http_conversation(&harness, &server, host.clone() as Arc<dyn ToolHost>).await;
+    for (i, (name, args)) in REFUSED_CALLS.iter().enumerate() {
+        server.push(script::calls(Dialect::Ollama, "", &[("", name, args)]));
+        server.push(script::text(Dialect::Ollama, &["알겠습니다."]));
+        let event = harness.conversation(1, serde_json::json!(revision), serde_json::json!({ "type": "conversation.prompt", "text": "해 줘" })).await;
+        assert_eq!(event["type"], "command.completed", "{event}");
+        revision = revision_of(&event);
+        tokio::time::timeout(SETTLE, async {
+            while events_of(&harness, "turn.ended").len() <= i {
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+        })
+        .await
+        .expect("the turn ended");
+    }
+    let looped: Vec<String> = events_of(&harness, "conversation.tool-result")
+        .iter()
+        .map(|r| {
+            assert_eq!(r["ok"], false, "{r}");
+            r["text"].as_str().unwrap().to_string()
+        })
+        .collect();
+    assert!(host.calls().is_empty());
+    assert!(harness.ctx.ui_script().requests().is_empty(), "nothing was asked");
+    assert_eq!(looped, proxied, "the two paths gave different reasons");
+}

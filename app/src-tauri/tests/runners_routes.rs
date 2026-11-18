@@ -1171,3 +1171,101 @@ async fn an_ask_without_a_runner_takes_the_work_role_then_chat_then_the_default(
         .await;
     assert!(text(&named).starts_with("rnr_chat "));
 }
+
+/// Plan §8.2 rule 6 (lane K's request, re-run at J against lane L's real dialects): a
+/// `runners.ask` to an HTTP runner goes through `providers::complete` with no tools — the request
+/// the model server receives has no `tools` and no `tool_choice` — and the answer carries the text
+/// and the usage, which is also one ledger row.
+#[tokio::test]
+async fn an_http_ask_declares_no_tools() {
+    use simple_issue_tracker_relay_lib::runtime::providers::fake_server::{script, FakeModelServer, Reply};
+    use simple_issue_tracker_relay_lib::runtime::providers::Dialect;
+    use simple_issue_tracker_relay_lib::runtime::runners::{self, HttpRunner, Runner};
+    for (r#type, dialect, path) in [("ollama", Dialect::Ollama, "/api/chat"), ("anthropic", Dialect::Anthropic, "/v1/messages")] {
+        let harness = boot().await;
+        let server = FakeModelServer::start().await;
+        server.route("/api/show", Reply::status(200, r#"{"capabilities":["completion","tools"]}"#));
+        server.push(script::text(dialect, &["네, ", "답입니다."]));
+        runners::save(
+            harness.ctx.as_ref(),
+            &[Runner::Http(HttpRunner {
+                id: "rnr_http".into(),
+                r#type: r#type.into(),
+                name: "fake model".into(),
+                base_url: server.base_url(),
+                api_key: Some("k-test".into()),
+                models: vec!["m".into()],
+                account: None,
+            })],
+        )
+        .await
+        .expect("runner");
+
+        let event = harness.run(serde_json::json!({ "type": "runners.ask", "runnerId": "rnr_http", "prompt": "한 줄로 답해" })).await;
+        let answer = result_of(&event);
+        assert_eq!(answer["text"], "네, 답입니다.", "{type}: {event}");
+        assert_eq!(answer["usage"]["outputTokens"], script::OUTPUT_TOKENS, "{type}: {answer}");
+
+        let asked = server.seen_at(path);
+        assert_eq!(asked.len(), 1, "{type}: one request");
+        let body = asked[0].body.as_object().expect("a JSON body");
+        assert!(!body.contains_key("tools") && !body.contains_key("tool_choice"), "{type}: {body:?}");
+        assert!(asked[0].body.to_string().contains("한 줄로 답해"));
+
+        let storage = harness.ctx.storage().expect("storage");
+        let output: i64 = storage
+            .conn()
+            .query_row("SELECT output FROM usage WHERE kind = 'ask' AND runner_id = 'rnr_http'", [], |r| r.get(0))
+            .expect("one ledger row");
+        assert_eq!(output, script::OUTPUT_TOKENS as i64, "{type}");
+    }
+}
+
+/// Plan §8.3, third row (the HTTP half; the two managed CLI directories are lane A's
+/// `two_accounts_of_one_cli_are_two_runners_with_two_directories`): two Anthropic accounts with two
+/// keys against one server, asked in turn — each request carries its own account's key and no
+/// other, and the ledger keeps two sums.
+#[tokio::test]
+async fn two_accounts_of_one_provider_alternate() {
+    use simple_issue_tracker_relay_lib::runtime::providers::fake_server::{script, FakeModelServer};
+    use simple_issue_tracker_relay_lib::runtime::providers::Dialect;
+    use simple_issue_tracker_relay_lib::runtime::runners::{self, HttpRunner, Runner};
+    let harness = boot().await;
+    let server = FakeModelServer::start().await;
+    let account = |id: &str, key: &str| {
+        Runner::Http(HttpRunner {
+            id: id.into(),
+            r#type: "anthropic".into(),
+            name: id.into(),
+            base_url: server.base_url(),
+            api_key: Some(key.into()),
+            models: vec!["m".into()],
+            account: None,
+        })
+    };
+    runners::save(harness.ctx.as_ref(), &[account("rnr_one", "k-one-7f3a"), account("rnr_two", "k-two-91b2")]).await.expect("runners");
+    let order = ["rnr_one", "rnr_two", "rnr_one"];
+    for runner in order {
+        server.push(script::text(Dialect::Anthropic, &["네."]));
+        let event = harness.run(serde_json::json!({ "type": "runners.ask", "runnerId": runner, "prompt": "hi" })).await;
+        assert_eq!(event["type"], "command.completed", "{runner}: {event}");
+    }
+    let keys: Vec<String> = server
+        .seen_at("/v1/messages")
+        .iter()
+        .map(|seen| {
+            let mut keys = seen.headers.iter().filter(|(k, _)| k.eq_ignore_ascii_case("x-api-key")).map(|(_, v)| v.clone());
+            let key = keys.next().expect("a key");
+            assert!(keys.next().is_none(), "one key per request");
+            assert!(!seen.headers.iter().any(|(_, v)| v.contains(if key == "k-one-7f3a" { "k-two-91b2" } else { "k-one-7f3a" })));
+            key
+        })
+        .collect();
+    assert_eq!(keys, ["k-one-7f3a", "k-two-91b2", "k-one-7f3a"]);
+
+    let storage = harness.ctx.storage().expect("storage");
+    let sum = |id: &str| -> i64 {
+        storage.conn().query_row("SELECT SUM(output) FROM usage WHERE runner_id = ?1", [id], |r| r.get(0)).expect("sum")
+    };
+    assert_eq!((sum("rnr_one"), sum("rnr_two")), (2 * script::OUTPUT_TOKENS as i64, script::OUTPUT_TOKENS as i64));
+}

@@ -147,10 +147,16 @@ pub fn tool_host_for(app: &AppHandle, origin: &str) -> Option<Arc<dyn ToolHost>>
             return Some(Arc::clone(host));
         }
     }
-    let tokens = McpTokens { supervisor: Arc::clone(&state.supervisor), origin: origin.to_string() };
-    let host = mcp_http::host(origin, Arc::new(tokens)).ok()?;
+    let host = tool_host_of(&state.supervisor, origin)?;
     *held = Some((origin.to_string(), Arc::clone(&host)));
     Some(host)
+}
+
+/// The same live, origin-bound host for headless callers that own a supervisor.
+pub fn tool_host_of(supervisor: &Arc<Supervisor>, origin: &str) -> Option<Arc<dyn ToolHost>> {
+    if !supervisor.is_live_origin(origin) { return None; }
+    let tokens = McpTokens { supervisor: Arc::clone(supervisor), origin: origin.to_string() };
+    mcp_http::host(origin, Arc::new(tokens)).ok()
 }
 
 /// The tool host's credential: a fresh `aud: mcp` token from the supervisor for every request, so
