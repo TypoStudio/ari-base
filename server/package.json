@@ -1,6 +1,7 @@
 {
   "name": "ari-base-server",
   "private": true,
+  "license": "MIT",
   "version": "0.2.0",
   "description": "Ari Base server: the standalone server the desktop app runs, and the remote deployment target. One Node process, node:sqlite, no runtime dependencies.",
   "type": "module",

@@ -69,6 +69,7 @@ mb() { du -sk "$1" | awk '{printf "%.1f MB", $1/1024}'; }
 
 [ "$(uname -s)" = Darwin ] || { echo "macOS only (lipo, codesign, stat -f)" >&2; exit 1; }
 for t in lipo codesign shasum xz unzip curl node git; do command -v "$t" >/dev/null || { echo "missing tool: $t" >&2; exit 1; }; done
+[ -f "$ROOT/LICENSE" ] || { echo "no LICENSE at the repository root: the package carries it" >&2; exit 1; }
 
 WEB_DIST=""
 if [ "$WITH_WEB" = 1 ] && [ -f "$ROOT/web/dist/index.html" ]; then
@@ -127,7 +128,8 @@ for ARCH in "${ARCHES[@]}"; do
   cp "$HERE"/*.js "$HERE/package.json" "$STAGE/server/"
   for d in services routes tools migrations; do cp -R "$HERE/$d" "$STAGE/server/$d"; done
   cp "$ROOT/brand.json" "$STAGE/brand.json"
-  [ ! -f "$ROOT/LICENSE" ] || cp "$ROOT/LICENSE" "$STAGE/LICENSE"
+  # The repository's licence travels with the package; node/LICENSE (above) covers Node and what it bundles.
+  cp "$ROOT/LICENSE" "$STAGE/LICENSE"
 
   # ── web ───────────────────────────────────────────────────────────────────
   if [ -n "$WEB_DIST" ]; then

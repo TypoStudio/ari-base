@@ -1,6 +1,7 @@
 {
   "name": "ari-base",
   "private": true,
+  "license": "MIT",
   "workspaces": [
     "app",
     "web",

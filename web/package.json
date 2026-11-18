@@ -1,6 +1,7 @@
 {
   "name": "@ari/web",
   "private": true,
+  "license": "MIT",
   "version": "0.0.0",
   "type": "module",
   "description": "Ari Base web: dashboard and conversations, served by server/. The example every fork starts from.",
