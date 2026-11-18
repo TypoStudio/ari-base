@@ -633,7 +633,11 @@ impl CommandCore {
             }
             _ => None,
         };
+        // S-12: a mode the execution refuses anyway raises no question and leaves no grant.
+        let mode_asked = mode_asked.filter(|_| option_values_ok(&inner).is_ok());
         if let Some((mode, start, unrestricted)) = mode_asked {
+            // The grant an unrestricted runner needs is its own, never a mode's (S-11).
+            let key = if unrestricted { super::permissions::UNRESTRICTED_RUNNER_GRANT.to_string() } else { mode.clone() };
             let needs = if unrestricted { Elevation::Bypass } else { mode_needs(&mode) };
             let trigger = unrestricted.then(|| {
                 (
@@ -647,14 +651,14 @@ impl CommandCore {
             let folder = self.folder_shown(deployment_id, workspace).await;
             let baseline = super::origins::trust_kind_of(self.ctx.as_ref(), deployment_id)
                 .map(super::permissions::baseline).unwrap_or(Elevation::None);
-            let held = self.elevations.level(deployment_id, &conversation_id, &folder, &mode);
+            let held = self.elevations.level(deployment_id, &conversation_id, &folder, &key);
             // A mode change ends the previous grant, even when the new mode needs no question.
             if matches!(inner, InnerCommand::ConversationSetMode(_)) && held == Elevation::None {
                 self.elevations.end(deployment_id, &conversation_id);
             }
             if needs > baseline.max(held) {
                 if let Err((code, message)) =
-                    self.ask_elevation(deployment_id, &conversation_id, needs, start, Some(mode), trigger).await
+                    self.ask_elevation(deployment_id, &conversation_id, needs, start, Some(mode), Some(key), trigger).await
                 {
                     return self
                         .finish(
@@ -763,6 +767,7 @@ impl CommandCore {
                                 deployment_id,
                                 &conversation_id,
                                 Elevation::Approve,
+                                None,
                                 None,
                                 None,
                                 trigger,
@@ -954,6 +959,7 @@ impl CommandCore {
         level: Elevation,
         start: Option<super::conversations::StartMeta>,
         mode: Option<String>,
+        grant_key: Option<String>,
         trigger: Option<(String, String)>,
     ) -> Result<(), (&'static str, String)> {
         let denied = || {
@@ -986,6 +992,7 @@ impl CommandCore {
             None => super::sessions::initial_mode(self.ctx.as_ref(), &start.runner_id, &start.mode).await,
         };
         let request = elevation_question(deployment_id, level, &start, &folder, &mode, trigger.as_ref());
+        let key = grant_key.unwrap_or(mode);
         let ctx = Arc::clone(&self.ctx);
         // The in-flight marker travels with the question, so it is held as long as the window is
         // up even if this command is dropped, and comes back to be released after the answer is
@@ -1000,7 +1007,7 @@ impl CommandCore {
             NativeDecision::Approved => {
                 if self
                     .elevations
-                    .grant(deployment_id, conversation_id, level, &folder, &mode, generation)
+                    .grant(deployment_id, conversation_id, level, &folder, &key, generation)
                 {
                     Ok(())
                 } else {
@@ -1096,8 +1103,22 @@ impl CommandCore {
             _ => None,
         };
         let mode = match inner {
+            InnerCommand::ConversationStart(start) if self.unrestricted_runner(&start.runner_id).await => {
+                Some(super::permissions::UNRESTRICTED_RUNNER_GRANT.to_string())
+            }
             InnerCommand::ConversationStart(start) => Some(super::sessions::initial_mode(self.ctx.as_ref(), &start.runner_id, &start.mode).await),
             InnerCommand::ConversationSetMode(set) => Some(set.mode.clone()),
+            // What a one-shot turn of an unrestricted runner may spawn with is that runner's grant.
+            InnerCommand::ConversationPrompt(_) => {
+                let conversation = inner.common().conversation_id;
+                let oneshot = turns::read(self.ctx.as_ref(), deployment_id, conversation)
+                    .ok()
+                    .flatten()
+                    .is_some_and(|r| r.run_path == super::oneshot::RUN_PATH_ONESHOT);
+                let start = super::conversations::load_start(self.ctx.as_ref(), deployment_id, conversation).unwrap_or_default();
+                (oneshot && self.unrestricted_runner(&start.runner_id).await)
+                    .then(|| super::permissions::UNRESTRICTED_RUNNER_GRANT.to_string())
+            }
             _ => None,
         };
         let elevation = self
@@ -1353,7 +1374,7 @@ fn elevation_question(
             if title.is_empty() { "(제목 없음)".to_string() } else { title },
             if runner.is_empty() { "(기본)".to_string() } else { runner },
             one_line(folder, 240),
-            super::confirm_window::visible(mode),
+            if mode.is_empty() { "(기본)".to_string() } else { super::confirm_window::visible(mode) },
             match trigger {
                 Some((tool, summary)) => format!(
                     "도구\t{}\n요청 내용\t{}\n",

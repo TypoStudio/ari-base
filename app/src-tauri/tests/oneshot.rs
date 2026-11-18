@@ -1014,6 +1014,60 @@ mod unrestricted {
         let _ = &h.backend;
     }
 
+    /// S-11 with S-01's mode-bound grant: a bypass grant for a mode is not the grant an
+    /// unrestricted runner needs. An HTTP conversation started in `bypassPermissions` (asked and
+    /// agreed) whose runner is then edited into `custom` spawns nothing until this computer agrees
+    /// to the runner itself; that question names the runner and the conversation's mode.
+    #[tokio::test]
+    async fn a_bypass_mode_grant_never_lets_an_unrestricted_runner_run() {
+        let h = core("https://one.example-mode-not-runner.test", TrustKind::Standalone).await;
+        let cli = runners::find(h.ctx.as_ref(), "rnr_cli").await.expect("runner");
+        runners::save(
+            h.ctx.as_ref(),
+            &[Runner::Http(HttpRunner {
+                id: "rnr_cli".into(),
+                r#type: "openai-compat".into(),
+                name: "fake".into(),
+                base_url: "http://127.0.0.1:9".into(),
+                api_key: None,
+                models: vec![],
+                account: None,
+            })],
+        )
+        .await
+        .expect("as HTTP");
+        h.ctx.ui_script().push_decision(NativeDecision::Approved);
+        h.send("conversation.start", serde_json::json!({ "runnerId": "rnr_cli", "model": "", "mode": "bypassPermissions" }))
+            .await
+            .expect("an HTTP start in a bypass mode, agreed");
+        assert_eq!(h.bypass_questions(), 1);
+        runners::save(h.ctx.as_ref(), &[cli]).await.expect("edited into custom");
+
+        h.ctx.ui_script().push_decision(NativeDecision::Denied);
+        assert_eq!(h.prompt("하나").await.unwrap_err(), "native_denied", "the mode's grant did not stand for the runner");
+        assert_eq!(h.spawns(), 0);
+        assert_eq!(h.bypass_questions(), 2);
+        let question = h.ctx.ui_script().requests().last().cloned().expect("question");
+        assert!(question.detail.contains("단발 실행 러너"), "{}", question.detail);
+        assert!(question.detail.contains("모드\tbypassPermissions"), "names the mode: {}", question.detail);
+    }
+
+    /// S-01 and S-12: a mode the execution refuses (dash-led, a control character) raises no
+    /// native question and leaves no grant behind — even the unrestricted runner's key cannot be
+    /// named by a page.
+    #[tokio::test]
+    async fn a_mode_the_execution_refuses_raises_no_question() {
+        let h = core("https://one.example-mode-refused.test", TrustKind::Standalone).await;
+        h.ctx.ui_script().push_decision(NativeDecision::Approved);
+        h.start().await.expect("start");
+        let asked = h.ctx.ui_script().requests().len();
+        for mode in ["--yolo", "\u{0}unrestricted-oneshot", "bypass\u{7}"] {
+            h.ctx.ui_script().push_decision(NativeDecision::Approved);
+            assert!(h.send("conversation.set-mode", serde_json::json!({ "mode": mode })).await.is_err(), "{mode:?}");
+            assert_eq!(h.ctx.ui_script().requests().len(), asked, "{mode:?} raised a question");
+        }
+    }
+
     /// Plan §4.4 through the core: `conversation.start` with `instructions` on a runner that takes
     /// its prompt only as an argument is `instructions_unsupported`, and nothing is spawned.
     #[tokio::test]

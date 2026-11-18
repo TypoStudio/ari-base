@@ -25,7 +25,12 @@ use simple_issue_tracker_relay_lib::runtime::commands::{
 use simple_issue_tracker_relay_lib::runtime::context::RuntimeContext;
 use simple_issue_tracker_relay_lib::runtime::ids::ConversationId;
 use simple_issue_tracker_relay_lib::runtime::native::{NativeConfirmKind, NativeDecision};
-use simple_issue_tracker_relay_lib::runtime::runners::{self, CliRunner, Runner};
+use simple_issue_tracker_relay_lib::runtime::oneshot::{ModelRunner, Oneshot, RuntimeModelRunner};
+use simple_issue_tracker_relay_lib::runtime::outbox::{EventLog, CURSOR_START};
+use simple_issue_tracker_relay_lib::runtime::permissions::PermissionTable;
+use simple_issue_tracker_relay_lib::runtime::providers::fake_server::{script, FakeModelServer, Reply as ModelReply};
+use simple_issue_tracker_relay_lib::runtime::providers::Dialect;
+use simple_issue_tracker_relay_lib::runtime::runners::{self, CliRunner, HttpRunner, Runner};
 use simple_issue_tracker_relay_lib::runtime::test_ctx::InMemoryRuntimeContext;
 use simple_issue_tracker_relay_lib::runtime::toolhost::gate::ToolGate;
 use simple_issue_tracker_relay_lib::runtime::toolhost::{CallPath, FakeToolHost, ToolCaller, ToolHost};
@@ -51,6 +56,7 @@ struct Harness {
     handle: LocalTransportHandle,
     ctx: Arc<InMemoryRuntimeContext>,
     gate: Arc<ToolGate>,
+    oneshot: Arc<Oneshot>,
     browser: TestBrowser,
     session_id: String,
     keys: SessionKeys,
@@ -167,6 +173,13 @@ async fn boot() -> Harness {
     ctx.register_deployment(DEPLOYMENT_B);
 
     let backend = Arc::new(RuntimeBackend::new(ctx.clone() as Arc<dyn RuntimeContext>));
+    // As `lib.rs` does: one-shot conversations (the HTTP tool loop) run on the real coordinator.
+    let oneshot = Arc::new(Oneshot::new(
+        ctx.clone() as Arc<dyn RuntimeContext>,
+        Arc::new(RuntimeModelRunner::new(ctx.clone() as Arc<dyn RuntimeContext>, backend.sessions().clone()))
+            as Arc<dyn ModelRunner>,
+    ));
+    backend.set_oneshot(Arc::clone(&oneshot));
     let browser = TestBrowser::new();
     let browsers = Arc::new(ApprovedBrowsers::new());
     common::approve_windows(
@@ -211,6 +224,7 @@ async fn boot() -> Harness {
         handle,
         ctx,
         gate,
+        oneshot,
         browser,
         session_id,
         keys,
@@ -433,7 +447,7 @@ async fn proxy_prompt_is_cancelled(action: &str) {
     harness.ctx.ui_script().push_decision(NativeDecision::Approved);
     let _late = harness.conversation(1, serde_json::json!(revision_of(&ended)), respond(&pending, "allow")).await;
     assert!(host.calls().is_empty(), "a late yes ran the write after {action}");
-    let permissions = simple_issue_tracker_relay_lib::runtime::permissions::PermissionTable::new(harness.ctx.clone());
+    let permissions = PermissionTable::new(harness.ctx.clone());
     assert!(permissions.pending_records(DEPLOYMENT_A, CONVERSATION).unwrap().is_empty(), "the prompt remains open after {action}");
 }
 
@@ -448,4 +462,120 @@ async fn stop_cancels_a_proxy_approval_before_a_late_yes() {
 #[tokio::test]
 async fn remove_cancels_a_proxy_approval_before_a_late_yes() {
     proxy_prompt_is_cancelled("conversation.remove").await;
+}
+
+// ---------------------------------------------------------------------------
+// The HTTP tool loop through the real core and gate (plan §8.3; lane H's request to L, joined here)
+// ---------------------------------------------------------------------------
+
+/// An Ollama-dialect runner on `server` (which says its model takes tools), `host` on the
+/// deployment, and one conversation started on it through the core — so its run path is one-shot
+/// and its turns are the tool loop calling the core's own gate.
+async fn http_conversation(harness: &Harness, server: &FakeModelServer, host: Arc<dyn ToolHost>) -> u32 {
+    server.route("/api/show", ModelReply::status(200, r#"{"capabilities":["completion","tools"]}"#));
+    harness.ctx.set_tool_host(DEPLOYMENT_A, Some(host));
+    runners::save(
+        harness.ctx.as_ref(),
+        &[Runner::Http(HttpRunner {
+            id: "rnr_http".into(),
+            r#type: "ollama".into(),
+            name: "fake model".into(),
+            base_url: server.base_url(),
+            api_key: None,
+            models: vec!["m".into()],
+            account: None,
+        })],
+    )
+    .await
+    .expect("runner");
+    let event = harness
+        .conversation(1, serde_json::Value::Null, serde_json::json!({
+            "type": "conversation.start", "runnerId": "rnr_http", "model": "m", "mode": "", "title": "loop",
+        }))
+        .await;
+    assert_eq!(event["type"], "command.completed", "start: {event}");
+    revision_of(&event)
+}
+
+fn note_host() -> Arc<FakeToolHost> {
+    let schema = serde_json::json!({ "type": "object", "properties": { "title": { "type": "string" } }, "required": ["title"], "additionalProperties": false });
+    FakeToolHost::new(vec![FakeToolHost::tool("add_note", true, schema)])
+}
+
+fn events_of(harness: &Harness, kind: &str) -> Vec<serde_json::Value> {
+    EventLog::new(harness.ctx.clone() as Arc<dyn RuntimeContext>)
+        .events_after(DEPLOYMENT_A, CONVERSATION, 1, CURSOR_START)
+        .expect("events")
+        .into_iter()
+        .filter(|e| e.kind == kind)
+        .map(|e| e.payload)
+        .collect()
+}
+
+async fn turn_ended(harness: &Harness) -> serde_json::Value {
+    tokio::time::timeout(SETTLE, async {
+        loop {
+            if let Some(ended) = events_of(harness, "turn.ended").pop() {
+                return ended;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    })
+    .await
+    .expect("the turn ended")
+}
+
+/// The loop half of the late-yes property: interrupt, stop and remove each end a call waiting on
+/// its prompt at once, close the prompt, and a yes arriving afterwards runs nothing.
+async fn loop_prompt_is_cancelled(action: &str) {
+    let harness = boot().await;
+    let server = FakeModelServer::start().await;
+    server.push(script::calls(Dialect::Ollama, "", &[("", "add_note", r#"{"title":"must not run"}"#)]));
+    server.push(script::text(Dialect::Ollama, &["(never asked)"]));
+    let host = note_host();
+    let revision = http_conversation(&harness, &server, host.clone() as Arc<dyn ToolHost>).await;
+    let event = harness.conversation(1, serde_json::json!(revision), serde_json::json!({ "type": "conversation.prompt", "text": "메모" })).await;
+    assert_eq!(event["type"], "command.completed", "{event}");
+    let pending = prompt_of(&harness).await;
+    let body = match action {
+        "conversation.interrupt" => serde_json::json!({"type": action, "turnId": pending["turnId"], "reason": "user"}),
+        "conversation.stop" => serde_json::json!({"type": action, "reason": "user"}),
+        _ => serde_json::json!({"type": action}),
+    };
+    let ended = harness.conversation(1, serde_json::json!(revision_of(&event)), body).await;
+    assert_eq!(ended["type"], "command.completed", "{ended}");
+    assert!(
+        harness.oneshot.wait_for_idle(DEPLOYMENT_A, CONVERSATION, Duration::from_secs(2)).await,
+        "{action}: the turn waiting on its prompt did not end"
+    );
+    if action != "conversation.remove" {
+        let turn = turn_ended(&harness).await;
+        assert_eq!(turn["outcome"], "interrupted", "{action}: {turn}");
+    }
+    let permissions = PermissionTable::new(harness.ctx.clone());
+    tokio::time::timeout(Duration::from_secs(2), async {
+        while !permissions.pending_records(DEPLOYMENT_A, CONVERSATION).map(|r| r.is_empty()).unwrap_or(true) {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .unwrap_or_else(|_| panic!("the prompt remains open after {action}"));
+    harness.ctx.ui_script().push_decision(NativeDecision::Approved);
+    let _late = harness.conversation(1, serde_json::json!(revision_of(&ended)), respond(&pending, "allow")).await;
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert!(host.calls().is_empty(), "a late yes ran the write after {action}");
+    assert_eq!(server.seen_at("/api/chat").len(), 1, "{action}: no further model request");
+}
+
+#[tokio::test]
+async fn interrupt_cancels_a_loop_approval_before_a_late_yes() {
+    loop_prompt_is_cancelled("conversation.interrupt").await;
+}
+#[tokio::test]
+async fn stop_cancels_a_loop_approval_before_a_late_yes() {
+    loop_prompt_is_cancelled("conversation.stop").await;
+}
+#[tokio::test]
+async fn remove_cancels_a_loop_approval_before_a_late_yes() {
+    loop_prompt_is_cancelled("conversation.remove").await;
 }

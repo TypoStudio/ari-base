@@ -769,15 +769,22 @@ mod tests {
     /// a write unasked; the mode alone, or another bypass-type mode with the grant, still asks.
     #[tokio::test]
     async fn bypass_skips_the_prompt_only_with_a_native_bypass_grant() {
-        for (mode, granted, asks) in [("bypassPermissions", false, true), ("dontAsk", true, true), ("bypassPermissions", true, false)] {
+        // The grant is for the mode the native question named: one for `dontAsk` does not let a
+        // conversation now in `bypassPermissions` run unasked.
+        for (mode, granted, asks) in [
+            ("bypassPermissions", None, true),
+            ("dontAsk", Some("dontAsk"), true),
+            ("bypassPermissions", Some("dontAsk"), true),
+            ("bypassPermissions", Some("bypassPermissions"), false),
+        ] {
             let f = fixture(SERVER, mode);
-            if granted {
+            if let Some(granted_for) = granted {
                 let generation = f.elevations.generation(SERVER, CONV);
-                assert!(f.elevations.grant(SERVER, CONV, Elevation::Bypass, "기본 작업 폴더", mode, generation));
+                assert!(f.elevations.grant(SERVER, CONV, Elevation::Bypass, "기본 작업 폴더", granted_for, generation));
             }
             let call = f.call(SERVER, "add_note", json!({ "title": "x" }), Cancel::new());
             tokio::time::sleep(Duration::from_millis(100)).await;
-            assert_eq!(!f.pending(SERVER).is_empty(), asks, "{mode} granted={granted}");
+            assert_eq!(!f.pending(SERVER).is_empty(), asks, "{mode} granted={granted:?}");
             if asks {
                 assert!(f.host.calls().is_empty());
                 call.abort();

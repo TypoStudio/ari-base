@@ -161,6 +161,12 @@ pub fn baseline(kind: TrustKind) -> Elevation {
     }
 }
 
+/// The key a grant for an unrestricted one-shot runner is held under (plan §3.3, S-11), in place
+/// of a mode. A bypass grant for a mode never lets such a runner spawn, and this grant never stands
+/// for a mode: the key carries a control character, and a mode with one is refused before any
+/// question is asked (S-12), so no mode a page sets can name it.
+pub const UNRESTRICTED_RUNNER_GRANT: &str = "\u{0}unrestricted-oneshot";
+
 /// What setting `mode` needs (S-01). An allow-list: the safe modes need nothing, the edit-tier modes
 /// need [`Elevation::Approve`], and every other name — `bypassPermissions`, `dontAsk`, `auto`, and
 /// any name this build does not know — needs [`Elevation::Bypass`].
