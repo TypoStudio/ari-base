@@ -21,7 +21,7 @@ document.documentElement.lang = lang
 const agent: Promise<AgentSide> =
   import.meta.env.MODE === 'fake'
     ? import('./agent/fake').then((m) => m.createFakeAgent({ lang, seed: true, tools: { add_note: (args) => addNote(args as { title: string; body?: string }) } }))
-    : Promise.resolve(createAppAgent())
+    : Promise.resolve(createAppAgent({ lang }))
 
 void agent.then((a) =>
   createRoot(document.getElementById('root')!).render(
