@@ -31,6 +31,7 @@ pub mod transports;
 // ---- RLY-1-5: 프로젝트·Git·작업·첨부·MCP ----
 pub mod mcp;
 pub mod mcp_proxy;
+pub(crate) mod toolhost_mcp;
 pub mod picked;
 pub mod sandbox;
 pub mod vault;
