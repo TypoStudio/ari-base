@@ -1,0 +1,106 @@
+// In-memory implementation. Imported only by gallery/tests; all data is deliberately fictional.
+import { createFakeAgent } from '../../../../web/src/agent/fake'
+import type { AppApi, Account, AgentSettingsView, ConfirmView, SettingsView, SignInEvent, StandaloneView, UpdateStatusView } from './api'
+import { BUNDLED_ORIGIN } from './api'
+export type FakeState = 'ready' | 'empty' | 'error' | 'storage-lost' | 'installing' | 'running' | 'expired'
+export function createFakeApi(options: { lang?: 'ko' | 'en'; state?: FakeState; stepMs?: number } = {}) {
+  const ko = options.lang !== 'en'
+  const state = options.state ?? 'ready'
+  const copy = <T>(v: T): T => structuredClone(v)
+  let serial = 0
+  let servers = state === 'empty' ? [] : [{ url: 'https://demo.example', confirmed: true, lastUsedAt: 1, label: 'Demo' }]
+  let settings: SettingsView = { appVersion: '0.0.0', buildId: 'preview', deviceName: 'Desktop', installId: null,
+    loopbackPort: null, protectedStoreUnavailable: state === 'storage-lost', autostart: false,
+    keepWindowLogins: true, startInTray: false, updateAddress: '', deployments: state === 'empty' ? [] : [{ deploymentId: BUNDLED_ORIGIN, label: __BRAND__.productName, addedAt: '2026-11-18', status: 'connected', statusLabel: '' }] }
+  const agents: AgentSettingsView = { accounts: [], detected: [], roles: {}, folders: [],
+    session: { idleTimeoutMin: 30, connectMcp: true, mcpConfigured: false } }
+  let updates: UpdateStatusView = { appVersion: '0.0.0', uiBuild: 0, uiDownloaded: false, checking: false,
+    checkedAt: null, app: { state: 'notChecked' }, ui: { state: 'notChecked' } }
+  let standalone: StandaloneView = { installed: ['ready', 'running', 'error'].includes(state), version: '0.0.0',
+    status: state === 'running' ? { state: 'running', origin: 'http://127.0.0.1:23456', version: '0.0.0' } :
+      state === 'error' ? { state: 'failed', code: 'OFFLINE', message: ko ? '서버를 시작하지 못했습니다.' : 'The server could not start.' } : { state: 'stopped' },
+    installing: state === 'installing', progress: state === 'installing' ? { phase: 'downloading', done: 40, total: 100 } : null,
+    packageDir: 'standalone/package', dataDir: 'standalone/data', dataExists: true, localInstall: true,
+    deleting: false, lastFailure: null,
+    release: { state: 'available', latestVersion: '0.0.1', downloadSize: null, compatible: true, notes: [] } }
+  let question: ConfirmView | null = state === 'expired' || state === 'empty' ? null : { id: 7, deploymentId: BUNDLED_ORIGIN,
+    summary: ko ? '이 대화의 권한을 높이시겠습니까?' : 'Allow more access for this conversation?', isElevation: true,
+    detail: ko ? '대화\tconv_demo\n작업 폴더\twork/example\n모드\tbypassPermissions\n\n이 허용은 표시된 대화와 작업 폴더에만 적용됩니다.' :
+      'Conversation\tconv_demo\nWork folder\twork/example\nMode\tbypassPermissions\n\nThis permission applies only to the conversation and folder shown here.' }
+  let logs = state === 'empty' ? [] : [{ at: 1805500800000, text: ko ? '앱 자체 화면이 연결되었습니다.' : 'Bundled page connected.' },
+    { at: 1805500801000, text: ko ? '로컬 러너를 감지했습니다.' : 'Local runner detected.' }]
+  const signInListeners = new Set<(event: SignInEvent) => void>()
+  const closeListeners = new Set<() => void>()
+  const calls: { name: string; args?: unknown }[] = []
+  const record = (name: string, args?: unknown) => calls.push({ name, args })
+  const check = () => { if (state === 'error') throw new Error('preview_offline') }
+  const account = (id: string) => { const a = agents.accounts.find((a) => a.id === id); if (!a) throw new Error('account_not_found'); return a }
+  const agent = createFakeAgent({ lang: options.lang, inApp: true, seed: state !== 'empty', stepMs: options.stepMs ?? 35 })
+  const api: AppApi = {
+    origin: BUNDLED_ORIGIN, agent,
+    boot: async () => { record('boot') },
+    listServers: async () => { check(); return copy(servers) },
+    probeServer: async (value) => { check(); const u = new URL(value); if (!['https:', 'http:'].includes(u.protocol) || u.username || u.password) throw new Error('invalid_url'); return u.origin },
+    openServer: async (url, tabbed) => { check(); record('openServer', { url, tabbed }); if (!servers.some((s) => s.url === url)) servers.push({ url, confirmed: true, lastUsedAt: Date.now(), label: '' }) },
+    removeServer: async (url) => { servers = servers.filter((s) => s.url !== url); return copy(servers) },
+    pickerError: async () => null,
+    openStandalone: async () => { record('openStandalone') },
+    getCapabilities: async () => ({ protocolVersions: [2], features: { session: 'direct', accounts: 'native', tools: 'direct' } }),
+    getMetrics: async () => ({ takenAtMs: Date.now(), deployments: [{ deploymentId: BUNDLED_ORIGIN, commandsRelayedTotal: 0 }] }),
+    getSettings: async () => { check(); return copy(settings) },
+    setDeviceName: async (name) => (settings.deviceName = name.trim()),
+    setAutostart: async (v) => (settings.autostart = v),
+    setKeepLogins: async (v) => (settings.keepWindowLogins = v),
+    setStartInTray: async (v) => (settings.startInTray = v),
+    setUpdateAddress: async (v) => { if (v && new URL(v).protocol !== 'https:') throw new Error('invalid_url'); return (settings.updateAddress = v) },
+    pauseOrigin: async (origin, paused) => { const row = settings.deployments.find((d) => d.deploymentId === origin); if (!row) throw new Error('origin_not_found'); row.status = paused ? 'paused' : 'connected'; return copy(row) },
+    removeOrigin: async (origin) => { settings.deployments = settings.deployments.filter((d) => d.deploymentId !== origin) },
+    setOriginLabel: async (origin, label) => { const row = settings.deployments.find((d) => d.deploymentId === origin); if (!row) throw new Error('origin_not_found'); row.label = label; return copy(row) },
+    getUpdates: async () => copy(updates),
+    checkUpdates: async () => { check(); updates = { ...updates, checkedAt: new Date().toISOString(), app: { state: 'available', version: '0.0.1', notes: null, source: 'Preview' }, ui: { state: 'ready', build: 1 } } },
+    installAppUpdate: async () => { record('installAppUpdate') }, restartUi: async () => { record('restartUi') },
+    resetStorage: async () => { record('resetStorage'); settings.protectedStoreUnavailable = false },
+    getAgentSettings: async () => { check(); return copy(agents) },
+    addAccount: async (input) => {
+      check()
+      const cli = ['claude', 'codex', 'gemini'].includes(input.provider)
+      const a: Account = { id: `run_${++serial}`, label: input.name, provider: input.provider, kind: cli ? 'cli' : 'http',
+        billing: cli ? 'subscription' : input.credential ? 'metered' : 'local', models: [],
+        endpoint: input.endpoint, hasCredential: !!input.credential, managed: cli, signedIn: !cli }
+      agents.accounts.push(a); record('addAccount', { provider: input.provider, name: input.name }); return copy(a)
+    },
+    signIn: async (id) => { check(); const a = account(id); for (const f of signInListeners) f({ accountId: id, state: 'running', text: ko ? '브라우저에서 로그인하십시오.' : 'Sign in in your browser.' }); a.signedIn = true; for (const f of signInListeners) f({ accountId: id, state: 'done', text: ko ? '로그인이 끝났습니다.' : 'Signed in.' }) },
+    cancelSignIn: async (id) => { record('cancelSignIn', id) },
+    onSignIn: async (f) => { signInListeners.add(f); return () => { signInListeners.delete(f) } },
+    accountStatus: async (id) => copy(account(id)),
+    removeAccount: async (id) => { agents.accounts = agents.accounts.filter((a) => a.id !== id) },
+    setAccountTools: async (id, tools) => { account(id); record('setAccountTools', { id, tools }) },
+    setAccountPrices: async (id, prices) => { account(id); record('setAccountPrices', { id, prices }) },
+    accountUsage: async () => [],
+    detectRunners: async () => { check(); agents.detected = [{ key: 'ollama', name: 'Ollama', provider: 'ollama', kind: 'http', baseUrl: 'http://localhost:11434/v1', models: ['demo-model'] }]; record('detectRunners'); return copy(agents.detected) },
+    testAccount: async (id) => { const a = account(id); a.models = ['demo-model']; a.test = { state: 'done', ok: true, detail: ko ? '연결을 확인했습니다.' : 'Connection verified.' }; record('testAccount', id); return copy(a.test) },
+    setRole: async (role, value) => { agents.roles[role] = copy(value) },
+    setSession: async (patch) => { agents.session = { ...agents.session, ...patch } },
+    registerFolder: async (key) => { const old = agents.folders.find((f) => f.key === key); if (old) return copy(old); const f = { id: `wks_${++serial}`, key, label: key, hasRoot: true }; agents.folders.push(f); record('registerFolder', { origin: BUNDLED_ORIGIN, key }); return copy(f) },
+    updateFolder: async (id, patch) => { agents.folders = agents.folders.map((f) => f.id === id ? { ...f, ...patch } : f) },
+    removeFolder: async (id) => { agents.folders = agents.folders.filter((f) => f.id !== id) },
+    logsRecent: async () => { check(); return copy(logs) }, logsClear: async () => { logs = []; record('logsClear') },
+    copyText: async (text) => { record('copyText', text) },
+    confirmPending: async () => { check(); return copy(question) },
+    confirmAnswer: async (id, approved) => { check(); if (question?.id !== id) return; record('confirmAnswer', { id, approved }); question = null },
+    onCloseRequested: async (f) => { closeListeners.add(f); return () => { closeListeners.delete(f) } },
+    standaloneStatus: async () => copy(standalone),
+    standaloneInstallLatest: async () => { check(); standalone = { ...standalone, installed: true, installing: false, version: '0.0.1', progress: null, release: { ...standalone.release, state: 'latest' } }; return copy(standalone) },
+    standaloneInstallLocal: async (archivePath) => { record('standaloneInstallLocal', archivePath); return api.standaloneInstallLatest() },
+    standaloneCheckUpdate: async () => { check(); return copy(standalone) },
+    standaloneCancelInstall: async () => { standalone.installing = false; standalone.progress = null },
+    standaloneStart: async () => { check(); if (!standalone.installed) throw new Error('not_installed'); standalone.status = { state: 'running', origin: 'http://127.0.0.1:23456', version: standalone.version! }; record('standaloneStart'); return copy(standalone) },
+    standaloneStop: async () => { standalone.status = { state: 'stopped' }; record('standaloneStop'); return copy(standalone) },
+    standaloneOpen: async () => { record('standaloneOpen') }, standaloneReveal: async () => { record('standaloneReveal') },
+    standaloneDeleteData: async () => { standalone.dataExists = false; record('standaloneDeleteData'); return copy(standalone) },
+    standaloneDeletePackage: async () => { standalone.installed = false; standalone.status = { state: 'stopped' }; record('standaloneDeletePackage'); return copy(standalone) },
+    openLink: async (url) => { record('openLink', url) },
+  }
+  return { api, calls, replaceQuestion: (q: ConfirmView | null) => { question = copy(q) },
+    close: () => { for (const f of closeListeners) f() }, appendLog: (text: string) => logs.push({ at: Date.now(), text }) }
+}
