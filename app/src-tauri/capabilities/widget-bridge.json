@@ -1,0 +1,18 @@
+{
+  "$schema": "../gen/schemas/desktop-schema.json",
+  "identifier": "widget-bridge",
+  "description": "The site widget's one command, in external-link windows only, for a page on any http(s) host and port (a pattern without a port matches only the default one). Those windows show a page this app does not control, so they are granted no IPC at all otherwise (servers::EXTERNAL_WINDOW_PREFIX). widget_open_agent cannot reach a server the user does not already have a window on — see src/shell/widget.rs.",
+  "windows": [
+    "ext-*"
+  ],
+  "local": false,
+  "remote": {
+    "urls": [
+      "https://*:*",
+      "http://*:*"
+    ]
+  },
+  "permissions": [
+    "allow-widget-open-agent"
+  ]
+}

@@ -1,0 +1,26 @@
+{
+  "outer": {
+    "protocolVersion": 1,
+    "deploymentId": "https://issue.example-a.test",
+    "keyGeneration": 0,
+    "senderId": "brw_19CAqY3_VUp3r-nz-R9mxA",
+    "targetId": "dev_5BsJZSPshSbKBs11uZRzuQ",
+    "conversationId": "conv_eBDSuDrJ2V6vMAmsykyHJg",
+    "seq": 9,
+    "expiresAtMs": 1789000090000,
+    "direction": "browser-to-device",
+    "ciphertext": "Qm9yaW5nX3BsYWNlaG9sZGVyX2NpcGhlcnRleHRfZm9yX3F1aWNrX2FwcHJvdmVfZml4dHVyZV8x",
+    "signature": "1xFehXpKztfwzNei6v_L4HVYfdFvdoV-CiaMr_ISdimHYq_4Onl51Osip3TPdfmYls9q_N0Scqw6yFOL2Y7dWA"
+  },
+  "inner": {
+    "type": "quick.approve",
+    "commandId": "cmd_AkQ8mKk4TZGx0yq1oBoR5g",
+    "clientRequestId": "req_8Tdjvus_SJ8G80rLWleiEA",
+    "conversationId": "conv_eBDSuDrJ2V6vMAmsykyHJg",
+    "generation": 1,
+    "issuedAtMs": 1789000088000,
+    "expectedRevision": null,
+    "proposalId": "prp_7HkJ2mFQ0aXbNcVzRtLuQw",
+    "decision": "allow"
+  }
+}

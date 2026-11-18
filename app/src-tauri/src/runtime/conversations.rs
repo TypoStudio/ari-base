@@ -1,0 +1,1265 @@
+//! The conversation record: its start arguments, its CLI-session join, and its snapshot (RLY-2-7).
+//!
+//! `turns.rs` owns the three columns the command core gates on — `revision`, `generation`, and the
+//! row's existence. This file owns the rest of the same row, which is everything the *read* routes
+//! need and nothing the gate does:
+//!
+//! - [`StartMeta`] — the `conversation.start` arguments, sealed into `conversations.start_blob`.
+//!   §4.2 makes `orgId`, `workspaceId`, `runnerId`, `model`, `mode` and `title` required fields of
+//!   `conversation.snapshot`, and **no recorded event carries them**: the transcript holds
+//!   `command.accepted`/`command.completed`, not the command's arguments. Without this column a
+//!   snapshot read after a restart could only guess, so the start writes them down once.
+//! - the **join** between a protocol `conv_…` and the session id `sessions::start` minted. It was
+//!   a `HashMap` in `RuntimeBackend` until now (the `TODO(RLY-2-7)` there), which meant a restart
+//!   lost the link between a stored conversation and the CLI session `sessions::restore` brings
+//!   back — every follow-up prompt answered "이 대화의 실행 세션을 찾을 수 없습니다".
+//! - [`snapshot`] — `EventLog::snapshot` plus the two things it cannot know (the start arguments
+//!   and the open permission prompts), assembled into the §4.2 event and its cursor.
+//!
+//! D8 runs through every function: the key is `(deploymentId, conversationId)`, never the
+//! conversation id alone.
+
+use std::sync::Arc;
+
+use rusqlite::OptionalExtension;
+use serde::{Deserialize, Serialize};
+
+use super::context::{RuntimeContext, RuntimeError};
+use super::outbox::EventLog;
+use super::permissions::PermissionTable;
+use super::protocol::{
+    ConversationSnapshot, HistoryCursor, InnerEvent, PendingPermission, TurnPart, TurnSummary,
+};
+
+/// The table name, as used for the blob AAD. Must match the schema.
+const CONVERSATIONS_TABLE: &str = "conversations";
+
+/// How many trailing events a snapshot's `turns` are built from, and how many each older page of
+/// [`history`] reads. Enough for a browser to render the tail of a conversation without replaying a
+/// whole transcript; anything older is paged in from `historyBefore` as the dialog scrolls up
+/// (IST-26).
+pub const SNAPSHOT_EVENTS: usize = 200;
+
+/// What `conversation.start` said, kept so a snapshot can state it afterwards.
+///
+/// Serialised into one sealed column rather than into columns of its own: none of these is queried
+/// on, and every one of them is business data (design §7.1). A column per field would be six more
+/// plaintext values in the file for no lookup.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct StartMeta {
+    pub org_id: String,
+    pub workspace_id: String,
+    pub runner_id: String,
+    pub model: String,
+    pub mode: String,
+    /// Thinking effort picked in the composer (IST-111). `None` leaves the runner's own default.
+    /// Not a `conversation.start` argument — it is set afterwards with `conversation.set-effort`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub effort: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub title: Option<String>,
+}
+
+/// One conversation as `GET /v1/conversations` lists it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ConversationRecord {
+    pub conversation_id: String,
+    pub kind: String,
+    pub project_id: Option<String>,
+    pub issue_code: Option<String>,
+    pub revision: u32,
+    pub generation: u32,
+    pub updated_at: String,
+    /// The last event recorded in the current generation, `-1` for none (RLY-5-120). The row's
+    /// `state` describes the conversation as of this event, so a browser replaying the history
+    /// knows which events are already reflected in it — otherwise an old `turn.ended` turned an
+    /// exited session back into 대기.
+    pub last_seq: i64,
+    pub start: StartMeta,
+    /// The live CLI session's status, when the backend could supply one. `None` means "this app is
+    /// not running a child for it right now", which is a different fact from any status value.
+    pub state: Option<String>,
+}
+
+impl ConversationRecord {
+    /// The masked record the browser reads. Field names are §4.2's, so one decoder handles both
+    /// this and a `conversation.snapshot`.
+    ///
+    /// No absolute path and no session id: the CLI session id is a local handle the protocol has no
+    /// identifier for (§1), and handing it out would give a page a second name for a conversation
+    /// that no ownership check is written against.
+    pub fn to_json(&self) -> serde_json::Value {
+        serde_json::json!({
+            "conversationId": self.conversation_id,
+            "kind": self.kind,
+            "projectId": self.project_id,
+            "issueCode": self.issue_code,
+            "revision": self.revision,
+            "generation": self.generation,
+            "updatedAt": self.updated_at,
+            "lastSeq": self.last_seq,
+            "orgId": self.start.org_id,
+            "workspaceId": self.start.workspace_id,
+            "runnerId": self.start.runner_id,
+            "model": self.start.model,
+            "mode": self.start.mode,
+            "effort": self.start.effort,
+            "title": self.start.title,
+            "state": self.state.clone().unwrap_or_else(|| "unknown".to_string()),
+        })
+    }
+}
+
+/// `OutboxError` as a `RuntimeError`. The one case with no counterpart — a full outbox — is a
+/// storage condition from a reader's side, and a read is what this module does.
+fn outbox_error(e: super::outbox::OutboxError) -> RuntimeError {
+    use super::outbox::OutboxError;
+    match e {
+        OutboxError::Runtime(e) => e,
+        OutboxError::Storage(e) => RuntimeError::Storage(e),
+        OutboxError::Sqlite(e) => storage_error("read events", e),
+        OutboxError::StorageFull { .. } => RuntimeError::StorageUnavailable,
+    }
+}
+
+fn storage_error(context: &str, e: rusqlite::Error) -> RuntimeError {
+    RuntimeError::Storage(crate::storage::StorageError::Sqlite {
+        context: context.to_string(),
+        source: e,
+    })
+}
+
+/// Records the start arguments of a conversation that has just been created.
+pub fn save_start(
+    ctx: &dyn RuntimeContext,
+    deployment_id: &str,
+    conversation_id: &str,
+    start: &StartMeta,
+) -> Result<(), RuntimeError> {
+    let storage = ctx.storage()?;
+    let bytes = serde_json::to_vec(start).unwrap_or_else(|_| b"{}".to_vec());
+    let blob = storage.encrypt_blob(
+        CONVERSATIONS_TABLE,
+        &[deployment_id, conversation_id],
+        &bytes,
+    )?;
+    storage
+        .conn()
+        .execute(
+            "UPDATE conversations SET start_blob = ?3
+              WHERE deployment_id = ?1 AND conversation_id = ?2",
+            rusqlite::params![deployment_id, conversation_id, blob],
+        )
+        .map_err(|e| storage_error("save conversation start", e))?;
+    Ok(())
+}
+
+/// The start arguments, or the empty ones for a conversation started before this column existed.
+///
+/// A missing or unreadable blob is `StartMeta::default()` rather than an error: §4.2 needs the
+/// fields to be *present*, and a snapshot that fails outright would make one unreadable row hide a
+/// whole conversation's transcript.
+pub fn load_start(
+    ctx: &dyn RuntimeContext,
+    deployment_id: &str,
+    conversation_id: &str,
+) -> Result<StartMeta, RuntimeError> {
+    let storage = ctx.storage()?;
+    let blob: Option<Vec<u8>> = storage
+        .conn()
+        .query_row(
+            "SELECT start_blob FROM conversations
+              WHERE deployment_id = ?1 AND conversation_id = ?2",
+            rusqlite::params![deployment_id, conversation_id],
+            |row| row.get(0),
+        )
+        .optional()
+        .map_err(|e| storage_error("read conversation start", e))?
+        .flatten();
+
+    let Some(blob) = blob else {
+        return Ok(StartMeta::default());
+    };
+    let bytes = match storage.decrypt_blob(
+        CONVERSATIONS_TABLE,
+        &[deployment_id, conversation_id],
+        &blob,
+    ) {
+        Ok(bytes) => bytes,
+        Err(e) => {
+            eprintln!("[relay] conversation start not readable: {e}");
+            return Ok(StartMeta::default());
+        }
+    };
+    Ok(serde_json::from_slice(&bytes).unwrap_or_default())
+}
+
+/// Records which CLI session is running this conversation.
+pub fn set_session_id(
+    ctx: &dyn RuntimeContext,
+    deployment_id: &str,
+    conversation_id: &str,
+    session_id: &str,
+) -> Result<(), RuntimeError> {
+    let storage = ctx.storage()?;
+    storage
+        .conn()
+        .execute(
+            "UPDATE conversations SET session_id = ?3, updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now')
+              WHERE deployment_id = ?1 AND conversation_id = ?2",
+            rusqlite::params![deployment_id, conversation_id, session_id],
+        )
+        .map_err(|e| storage_error("set conversation session", e))?;
+    Ok(())
+}
+
+/// Records the account a conversation runs as (IST-75). Written right after the row is created —
+/// by `conversation.start` from the asking browser's account, and by a trigger job from its
+/// connection's account.
+pub fn set_account(
+    ctx: &dyn RuntimeContext,
+    deployment_id: &str,
+    conversation_id: &str,
+    account_user_id: &str,
+) -> Result<(), RuntimeError> {
+    let storage = ctx.storage()?;
+    storage
+        .conn()
+        .execute(
+            "UPDATE conversations SET account_user_id = ?3
+              WHERE deployment_id = ?1 AND conversation_id = ?2",
+            rusqlite::params![deployment_id, conversation_id, account_user_id],
+        )
+        .map_err(|e| storage_error("set conversation account", e))?;
+    Ok(())
+}
+
+/// The account a conversation runs as (IST-75) — whose credential its tracker calls, uploads and
+/// agent sessions use.
+///
+/// A row with no account (written by a path that predates the column, or not found at all) falls
+/// back to the server's only live connection when there is exactly one, which is what every
+/// conversation meant before several accounts could be connected. With several and no record, the
+/// answer is `""`, which names no credential: refusing is safer than guessing an account.
+pub fn account_of(ctx: &dyn RuntimeContext, deployment_id: &str, conversation_id: &str) -> String {
+    let Ok(storage) = ctx.storage() else {
+        return String::new();
+    };
+    let recorded: Option<String> = storage
+        .conn()
+        .query_row(
+            "SELECT account_user_id FROM conversations
+              WHERE deployment_id = ?1 AND conversation_id = ?2",
+            rusqlite::params![deployment_id, conversation_id],
+            |row| row.get(0),
+        )
+        .optional()
+        .ok()
+        .flatten();
+    if let Some(account) = recorded.filter(|a| !a.is_empty()) {
+        return account;
+    }
+    match crate::auth::enrollment::enrollments_of(storage.conn(), deployment_id) {
+        Ok(rows) if rows.len() == 1 => rows.into_iter().next().map(|r| r.account_user_id).unwrap_or_default(),
+        _ => String::new(),
+    }
+}
+
+/// Whether a browser connected as `account_user_id` may see and drive this conversation (IST-75).
+///
+/// Two accounts on one server share the `conversations` partition, and a conversation runs with its
+/// own account's credential — so letting another account's browser read or prompt it would hand
+/// that browser the other account's access. An empty side (a pre-v14 row nothing could attribute,
+/// or a caller with no account) is not a mismatch.
+pub fn visible_to(
+    ctx: &dyn RuntimeContext,
+    deployment_id: &str,
+    conversation_id: &str,
+    account_user_id: &str,
+) -> bool {
+    if account_user_id.is_empty() {
+        return true;
+    }
+    let owner = account_of(ctx, deployment_id, conversation_id);
+    owner.is_empty() || owner == account_user_id
+}
+
+/// The conversations of one server that run as one account, with their CLI session (IST-75).
+/// What an account-scoped disconnect stops.
+pub fn of_account(
+    ctx: &dyn RuntimeContext,
+    deployment_id: &str,
+    account_user_id: &str,
+) -> Result<Vec<(String, Option<String>)>, RuntimeError> {
+    let storage = ctx.storage()?;
+    let mut stmt = storage
+        .conn()
+        .prepare(
+            "SELECT conversation_id, session_id FROM conversations
+              WHERE deployment_id = ?1 AND account_user_id = ?2",
+        )
+        .map_err(|e| storage_error("list account conversations", e))?;
+    let rows = stmt
+        .query_map(rusqlite::params![deployment_id, account_user_id], |row| {
+            Ok((row.get::<_, String>(0)?, row.get::<_, Option<String>>(1)?))
+        })
+        .map_err(|e| storage_error("list account conversations", e))?
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(|e| storage_error("list account conversations", e))?;
+    Ok(rows)
+}
+
+/// The CLI session of one conversation.
+pub fn session_id(
+    ctx: &dyn RuntimeContext,
+    deployment_id: &str,
+    conversation_id: &str,
+) -> Result<Option<String>, RuntimeError> {
+    let storage = ctx.storage()?;
+    let id: Option<Option<String>> = storage
+        .conn()
+        .query_row(
+            "SELECT session_id FROM conversations
+              WHERE deployment_id = ?1 AND conversation_id = ?2",
+            rusqlite::params![deployment_id, conversation_id],
+            |row| row.get(0),
+        )
+        .optional()
+        .map_err(|e| storage_error("read conversation session", e))?;
+    Ok(id.flatten().filter(|s| !s.is_empty()))
+}
+
+/// The `kind` of one conversation (`issue` / `quick` / …), or `None` when there is no such row.
+pub fn kind(
+    ctx: &dyn RuntimeContext,
+    deployment_id: &str,
+    conversation_id: &str,
+) -> Result<Option<String>, RuntimeError> {
+    let storage = ctx.storage()?;
+    let kind: Option<String> = storage
+        .conn()
+        .query_row(
+            "SELECT kind FROM conversations
+              WHERE deployment_id = ?1 AND conversation_id = ?2",
+            rusqlite::params![deployment_id, conversation_id],
+            |row| row.get(0),
+        )
+        .optional()
+        .map_err(|e| storage_error("read conversation kind", e))?;
+    Ok(kind)
+}
+
+/// The conversation a CLI session belongs to — the direction the permission bridge reads.
+pub fn conversation_of_session(
+    ctx: &dyn RuntimeContext,
+    deployment_id: &str,
+    session_id: &str,
+) -> Result<Option<String>, RuntimeError> {
+    let storage = ctx.storage()?;
+    let id: Option<String> = storage
+        .conn()
+        .query_row(
+            "SELECT conversation_id FROM conversations
+              WHERE deployment_id = ?1 AND session_id = ?2",
+            rusqlite::params![deployment_id, session_id],
+            |row| row.get(0),
+        )
+        .optional()
+        .map_err(|e| storage_error("read session conversation", e))?;
+    Ok(id)
+}
+
+/// Every `(conversationId, sessionId)` pair of one server. What a restart reloads the in-memory
+/// map from.
+pub fn session_joins(
+    ctx: &dyn RuntimeContext,
+    deployment_id: &str,
+) -> Result<Vec<(String, String)>, RuntimeError> {
+    let storage = ctx.storage()?;
+    let mut stmt = storage
+        .conn()
+        .prepare(
+            "SELECT conversation_id, session_id FROM conversations
+              WHERE deployment_id = ?1 AND session_id IS NOT NULL AND session_id <> ''",
+        )
+        .map_err(|e| storage_error("prepare session joins", e))?;
+    let rows = stmt
+        .query_map(rusqlite::params![deployment_id], |row| {
+            Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+        })
+        .map_err(|e| storage_error("read session joins", e))?
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(|e| storage_error("read session joins", e))?;
+    Ok(rows)
+}
+
+/// The issue conversations of one issue under one server, most recently updated first (IST-48).
+/// A quick chat is not one of them even when it names the issue — its turns are the app's own loop.
+pub fn of_issue(
+    ctx: &dyn RuntimeContext,
+    deployment_id: &str,
+    issue_code: &str,
+) -> Result<Vec<String>, RuntimeError> {
+    let storage = ctx.storage()?;
+    let mut stmt = storage
+        .conn()
+        .prepare(
+            "SELECT conversation_id FROM conversations
+              WHERE deployment_id = ?1 AND issue_id = ?2 AND kind = 'issue'
+              ORDER BY updated_at DESC, conversation_id",
+        )
+        .map_err(|e| storage_error("prepare issue conversations", e))?;
+    let rows = stmt
+        .query_map(rusqlite::params![deployment_id, issue_code], |row| row.get::<_, String>(0))
+        .map_err(|e| storage_error("read issue conversations", e))?
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(|e| storage_error("read issue conversations", e))?;
+    Ok(rows)
+}
+
+/// Whether this server owns this conversation. The durable half of
+/// [`ScopeCheck::owns_conversation`](super::commands::ScopeCheck::owns_conversation).
+pub fn exists(
+    ctx: &dyn RuntimeContext,
+    deployment_id: &str,
+    conversation_id: &str,
+) -> Result<bool, RuntimeError> {
+    let storage = ctx.storage()?;
+    let found: Option<i64> = storage
+        .conn()
+        .query_row(
+            "SELECT 1 FROM conversations WHERE deployment_id = ?1 AND conversation_id = ?2",
+            rusqlite::params![deployment_id, conversation_id],
+            |row| row.get(0),
+        )
+        .optional()
+        .map_err(|e| storage_error("conversation exists", e))?;
+    Ok(found.is_some())
+}
+
+/// Forgets one conversation: its row, its recorded events and its permission prompts (RLY-3-11).
+///
+/// `Ok(false)` when there is no such conversation under this server — including when the id is
+/// another server's, which is the same answer for the reason D8 gives everywhere else: telling the
+/// two apart is a probe.
+///
+/// Three deletes rather than one, because none of the three tables has a foreign key to
+/// `conversations` (they hang off `deployments`), so nothing cascades on its own. The `commands`
+/// de-duplication rows are **kept**: §3.4 says a resend is answered from the record, and dropping
+/// them would turn a retried `conversation.remove` into a second removal that reports "not found"
+/// rather than the recorded success.
+///
+/// The session and its transcript on disk are `sessions::remove`'s half of the job and are done by
+/// the caller — this function owns the store and not the filesystem.
+pub fn remove(
+    ctx: &dyn RuntimeContext,
+    deployment_id: &str,
+    conversation_id: &str,
+) -> Result<bool, RuntimeError> {
+    if !exists(ctx, deployment_id, conversation_id)? {
+        return Ok(false);
+    }
+    let storage = ctx.storage()?;
+    let conn = storage.conn();
+    for sql in [
+        "DELETE FROM events WHERE deployment_id = ?1 AND conversation_id = ?2",
+        "DELETE FROM permissions WHERE deployment_id = ?1 AND conversation_id = ?2",
+        "DELETE FROM conversations WHERE deployment_id = ?1 AND conversation_id = ?2",
+    ] {
+        conn.execute(sql, rusqlite::params![deployment_id, conversation_id])
+            .map_err(|e| storage_error("remove conversation", e))?;
+    }
+    Ok(true)
+}
+
+/// Every conversation of one server, most recently updated first.
+///
+/// Scoped by `deployment_id` in the query rather than filtered afterwards: D8's rule is that a
+/// server's rows are never *read* by another, and a filter is something a later edit can drop.
+pub fn list(
+    ctx: &dyn RuntimeContext,
+    deployment_id: &str,
+) -> Result<Vec<ConversationRecord>, RuntimeError> {
+    let rows: Vec<ConversationRecord> = {
+        let storage = ctx.storage()?;
+        let mut stmt = storage
+            .conn()
+            .prepare(
+                "SELECT c.conversation_id, c.kind, c.project_id, c.issue_id, c.revision, c.generation, c.updated_at,
+                        COALESCE((SELECT MAX(e.seq) FROM events e
+                                   WHERE e.deployment_id = c.deployment_id
+                                     AND e.conversation_id = c.conversation_id
+                                     AND e.generation = c.generation), -1)
+                   FROM conversations c
+                  WHERE c.deployment_id = ?1
+                  ORDER BY c.updated_at DESC, c.conversation_id",
+            )
+            .map_err(|e| storage_error("prepare conversation list", e))?;
+        let rows = stmt
+            .query_map(rusqlite::params![deployment_id], |row| {
+                Ok(ConversationRecord {
+                    conversation_id: row.get(0)?,
+                    kind: row.get(1)?,
+                    project_id: row.get(2)?,
+                    issue_code: row.get(3)?,
+                    revision: row.get::<_, i64>(4)? as u32,
+                    generation: row.get::<_, i64>(5)? as u32,
+                    updated_at: row.get(6)?,
+                    last_seq: row.get(7)?,
+                    start: StartMeta::default(),
+                    state: None,
+                })
+            })
+            .map_err(|e| storage_error("read conversation list", e))?
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(|e| storage_error("read conversation list", e))?;
+        rows
+    };
+
+    // The guard is taken again per row rather than held across the loop: `load_start` needs it,
+    // and holding one `MutexGuard` while asking for another is the deadlock this store is one
+    // process away from.
+    let mut out = Vec::with_capacity(rows.len());
+    for mut record in rows {
+        record.start = load_start(ctx, deployment_id, &record.conversation_id)?;
+        record.state = last_event_kind(ctx, deployment_id, &record.conversation_id)?
+            .map(|kind| state_of(&kind));
+        out.push(record);
+    }
+    Ok(out)
+}
+
+/// Folds the recorded events of one conversation back into turns.
+///
+/// What the log holds per turn is `turn.started`, some `conversation.delta`, then `turn.ended`. A
+/// turn's text is its assistant deltas joined in order; `tool` and `thought` channels are the
+/// working-out and are left out of a transcript, as is `system`.
+///
+/// `parts` keeps the same text split where a `conversation.tool-call` came between, with the call
+/// in its place and its result's `ok` folded into it (IST-37) — the shape the live view drew.
+///
+/// The user's own prompts are here too, as `user` deltas under the prompt command's id — one turn
+/// each, recorded by the `conversation.prompt` arm (RLY-5-61). They are **not** streamed live: the
+/// tab that asked already drew its own bubble, so forwarding them would show the question twice.
+///
+/// A conversation from before that landed has no `user` deltas and restores as the agent's half.
+/// Nothing can be done about those: only what was recorded can come back.
+fn turns_of(recent: &[super::outbox::StoredEvent]) -> Vec<TurnSummary> {
+    let mut turns: Vec<TurnSummary> = Vec::new();
+    for event in recent {
+        let payload = &event.payload;
+        let field = |name: &str| payload.get(name).and_then(|v| v.as_str()).unwrap_or("");
+        match event.kind.as_str() {
+            "turn.started" => turns.push(TurnSummary {
+                turn_id: field("turnId").to_string(),
+                role: {
+                    let role = field("role");
+                    if role.is_empty() { "assistant".to_string() } else { role.to_string() }
+                },
+                started_at_ms: payload.get("emittedAtMs").and_then(|v| v.as_u64()).unwrap_or(0),
+                ended_at_ms: None,
+                text: String::new(),
+                parts: Vec::new(),
+            }),
+            "conversation.delta" => {
+                let channel = field("channel");
+                // The question and the answer. `tool` and `thought` are the working-out and do not
+                // belong in a transcript, and `system` is diagnostics.
+                if channel != "assistant" && channel != "user" {
+                    continue;
+                }
+                let turn_id = field("turnId").to_string();
+                // Deltas can outlive their `turn.started` when the snapshot window cut it off, so a
+                // turn is opened for one that names a turn we have not seen. Only the turn directly
+                // before joins: a reply recorded under a turn left open before the question that
+                // started it would otherwise move above that question (IST-86-11). The browser's
+                // live merge is adjacent-only too, so this keeps a reload in arrival order.
+                let slot = match turns.last_mut().filter(|t| t.turn_id == turn_id) {
+                    Some(found) => found,
+                    None => {
+                        turns.push(TurnSummary {
+                            turn_id,
+                            role: if channel == "user" { "user" } else { "assistant" }.to_string(),
+                            started_at_ms: payload
+                                .get("emittedAtMs")
+                                .and_then(|v| v.as_u64())
+                                .unwrap_or(0),
+                            ended_at_ms: None,
+                            text: String::new(),
+                            parts: Vec::new(),
+                        });
+                        turns.last_mut().expect("just pushed")
+                    }
+                };
+                let delta = field("textDelta");
+                slot.text.push_str(delta);
+                match slot.parts.last_mut() {
+                    Some(TurnPart::Text { text }) => text.push_str(delta),
+                    _ => slot.parts.push(TurnPart::Text { text: delta.to_string() }),
+                }
+            }
+            "conversation.tool-call" => {
+                let turn_id = field("turnId").to_string();
+                let part = TurnPart::ToolCall {
+                    tool_use_id: field("toolUseId").to_string(),
+                    name: field("name").to_string(),
+                    input: payload.get("input").cloned().unwrap_or(serde_json::Value::Null),
+                    input_truncated: payload
+                        .get("inputTruncated")
+                        .and_then(|v| v.as_bool())
+                        .unwrap_or(false),
+                    ok: None,
+                };
+                match turns.last_mut().filter(|t| t.turn_id == turn_id) {
+                    Some(slot) => slot.parts.push(part),
+                    // Same as a delta whose `turn.started` the window cut off, or one that follows
+                    // a question (see the delta arm above).
+                    None => turns.push(TurnSummary {
+                        turn_id,
+                        role: "assistant".to_string(),
+                        started_at_ms: payload.get("emittedAtMs").and_then(|v| v.as_u64()).unwrap_or(0),
+                        ended_at_ms: None,
+                        text: String::new(),
+                        parts: vec![part],
+                    }),
+                }
+            }
+            "conversation.tool-result" => {
+                let (turn_id, id) = (field("turnId"), field("toolUseId"));
+                let ok = payload.get("ok").and_then(|v| v.as_bool()).unwrap_or(true);
+                // A result whose call fell outside the window has no row to mark, and is dropped.
+                let call = turns
+                    .iter_mut()
+                    .rev()
+                    .filter(|t| t.turn_id == turn_id)
+                    .flat_map(|t| t.parts.iter_mut())
+                    .find(|p| matches!(p, TurnPart::ToolCall { tool_use_id, .. } if tool_use_id == id));
+                if let Some(TurnPart::ToolCall { ok: slot, .. }) = call {
+                    *slot = Some(ok);
+                }
+            }
+            "turn.ended" => {
+                let turn_id = field("turnId");
+                if let Some(slot) = turns.iter_mut().rev().find(|t| t.turn_id == turn_id) {
+                    slot.ended_at_ms =
+                        Some(payload.get("emittedAtMs").and_then(|v| v.as_u64()).unwrap_or(0));
+                }
+            }
+            _ => {}
+        }
+    }
+    // A turn that produced no text and called nothing is not worth a bubble.
+    turns.retain(|turn| {
+        !turn.text.trim().is_empty()
+            || turn.parts.iter().any(|p| matches!(p, TurnPart::ToolCall { .. }))
+    });
+    turns
+}
+
+/// §4.3's snapshot and cursor, as the `conversation.snapshot` event plus the number to subscribe
+/// from.
+///
+/// `None` when this server has no such conversation — the caller turns that into a 404 rather than
+/// an empty snapshot, because an empty snapshot is a statement about a conversation that exists.
+///
+/// The returned event is **not recorded**. It is a read of the log, not an entry in it; recording
+/// it would give every reload a new `seq` and push the transcript forward for nobody.
+pub fn snapshot(
+    ctx: &Arc<dyn RuntimeContext>,
+    deployment_id: &str,
+    conversation_id: &str,
+) -> Result<Option<(InnerEvent, i64)>, RuntimeError> {
+    if !exists(ctx.as_ref(), deployment_id, conversation_id)? {
+        return Ok(None);
+    }
+
+    let events = EventLog::new(Arc::clone(ctx));
+    let (snapshot, cursor) = events
+        .snapshot(deployment_id, conversation_id, SNAPSHOT_EVENTS)
+        .map_err(outbox_error)?;
+    let (history, history_before) = events
+        .history_page(deployment_id, conversation_id, None, SNAPSHOT_EVENTS)
+        .map_err(outbox_error)?;
+    let start = load_start(ctx.as_ref(), deployment_id, conversation_id)?;
+    // RLY-3-11 / D-8 — both shapes of the same list, from one read. The ids are §4.2's original
+    // field; the records are what a tab that was not listening when the prompt was raised needs in
+    // order to draw it and answer it, and there is nowhere else for it to get them.
+    let permissions = PermissionTable::new(Arc::clone(ctx));
+    let pending_records = permissions.pending_records(deployment_id, conversation_id)?;
+    let pending: Vec<String> = pending_records
+        .iter()
+        .map(|record| record.permission_id.clone())
+        .collect();
+
+    let event = InnerEvent::ConversationSnapshot(ConversationSnapshot {
+        conversation_id: conversation_id.to_string(),
+        generation: snapshot.generation,
+        // §4.2 — "`seq` 는 이 스냅샷이 반영한 마지막 이벤트 번호". A conversation with no events
+        // yet has no such number; 0 with `truncatedBeforeSeq: null` says "nothing before the
+        // first", and `?after=` starts from `CURSOR_START` in that case rather than from this.
+        seq: cursor.max(0) as u64,
+        emitted_at_ms: ctx.now_ms(),
+        revision: snapshot.revision,
+        state: snapshot
+            .recent
+            .iter()
+            .rev()
+            // A recorded snapshot — the bridge pushes one when the mode changes — says nothing
+            // about where the turn is; a mode switch mid-turn would otherwise read as idle.
+            .find(|e| e.kind != "conversation.snapshot")
+            .map(|e| state_of(&e.kind))
+            .unwrap_or_else(|| "new".to_string()),
+        kind: snapshot.kind,
+        org_id: start.org_id,
+        project_id: snapshot.project_id,
+        issue_code: snapshot.issue_id,
+        workspace_id: start.workspace_id,
+        runner_id: start.runner_id,
+        model: start.model,
+        mode: start.mode,
+        effort: start.effort,
+        title: start.title,
+        // Assembled from the events that are actually in the log (RLY-5-60).
+        //
+        // This was `Vec::new()` with a note saying nothing records `turn.started`/`turn.ended`
+        // yet. Something does — the bridge has recorded both, and the deltas between them, since
+        // RLY-2-7 — and the note outlived its truth. The cost was a reload: the browser builds a
+        // restored transcript out of `turns` and nothing else, so every refresh came back to an
+        // empty conversation while the whole exchange sat in the table underneath.
+        // Every generation, not only the current one: after a resume or a restart cleanup the
+        // current generation starts empty, and the dialog came back blank.
+        turns: turns_of(&history),
+        pending_permission_ids: pending,
+        pending_permissions: pending_records
+            .into_iter()
+            .map(|record| PendingPermission {
+                permission_id: record.permission_id,
+                turn_id: record.turn_id,
+                request_hash: record.request_hash,
+                tool_name: record.tool_name,
+                summary: record.summary,
+                options: record.options,
+                expires_at_ms: record.expires_at_ms,
+                native: record.native,
+                questions: record.questions,
+            })
+            .collect(),
+        truncated_before_seq: snapshot.truncated_before_seq,
+        history_before,
+    });
+    Ok(Some((event, cursor)))
+}
+
+/// The turns recorded before `before`, one page of [`SNAPSHOT_EVENTS`] events, and the cursor of
+/// the page before that — `None` once the page reaches the start (IST-26).
+///
+/// `None` overall when this server has no such conversation, as [`snapshot`] does.
+///
+/// A turn can straddle a page boundary: its `turn.started` and first deltas on the older page, the
+/// rest on the newer one. Each half comes out as a turn with the same `turnId`, and the browser
+/// joins them, the same way it joins the deltas of a live turn.
+pub fn history(
+    ctx: &Arc<dyn RuntimeContext>,
+    deployment_id: &str,
+    conversation_id: &str,
+    before: Option<HistoryCursor>,
+) -> Result<Option<(Vec<TurnSummary>, Option<HistoryCursor>)>, RuntimeError> {
+    if !exists(ctx.as_ref(), deployment_id, conversation_id)? {
+        return Ok(None);
+    }
+    let (events, next) = EventLog::new(Arc::clone(ctx))
+        .history_page(deployment_id, conversation_id, before, SNAPSHOT_EVENTS)
+        .map_err(outbox_error)?;
+    Ok(Some((turns_of(&events), next)))
+}
+
+/// The `kind` of the newest event of a conversation's current generation.
+///
+/// `kind` is a plain column, so this costs one indexed row read and no decryption — which is why
+/// the list can afford it per conversation and why it does not go through `EventLog::snapshot`.
+fn last_event_kind(
+    ctx: &dyn RuntimeContext,
+    deployment_id: &str,
+    conversation_id: &str,
+) -> Result<Option<String>, RuntimeError> {
+    let storage = ctx.storage()?;
+    let kind: Option<String> = storage
+        .conn()
+        .query_row(
+            "SELECT kind FROM events
+              WHERE deployment_id = ?1 AND conversation_id = ?2
+                AND generation = (SELECT generation FROM conversations
+                                   WHERE deployment_id = ?1 AND conversation_id = ?2)
+              ORDER BY seq DESC LIMIT 1",
+            rusqlite::params![deployment_id, conversation_id],
+            |row| row.get(0),
+        )
+        .optional()
+        .map_err(|e| storage_error("read last event kind", e))?;
+    Ok(kind)
+}
+
+/// A coarse conversation state, read off the end of the transcript.
+///
+/// Deliberately derived rather than stored: the authoritative "is a child running" answer belongs
+/// to the session store and reaches the list through
+/// [`CommandBackend::conversation_state`](super::commands::CommandBackend::conversation_state),
+/// which overrides this. What is here is the answer for a conversation whose child is gone —
+/// after a restart, say — where the only thing left to say is how the transcript ended.
+fn state_of(last_kind: &str) -> String {
+    match last_kind {
+        "" => "new".into(),
+        "command.accepted" | "turn.started" | "conversation.delta" => "running".into(),
+        "permission.requested" => "awaiting_permission".into(),
+        "runtime.error" => "failed".into(),
+        _ => "idle".into(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::runtime::test_ctx::InMemoryRuntimeContext;
+    use crate::runtime::turns::{self, ConversationRow};
+
+    const A: &str = "https://issue.example-a.test";
+    const B: &str = "http://localhost:5173";
+
+    fn ctx() -> Arc<InMemoryRuntimeContext> {
+        let ctx = Arc::new(InMemoryRuntimeContext::new());
+        ctx.register_deployment(A);
+        ctx.register_deployment(B);
+        ctx
+    }
+
+    fn conversation(ctx: &InMemoryRuntimeContext, deployment: &str, id: &str) {
+        turns::create(
+            ctx,
+            &ConversationRow {
+                deployment_id: deployment.into(),
+                conversation_id: id.into(),
+                kind: "issue".into(),
+                project_id: Some("proj_dev".into()),
+                issue_id: Some("DEV-1284".into()),
+                revision: 1,
+                generation: 1,
+            },
+        )
+        .expect("create");
+    }
+
+    #[test]
+    fn another_accounts_conversation_is_not_visible() {
+        // IST-75: two accounts share one server's partition; each sees only its own.
+        let ctx = ctx();
+        conversation(&ctx, A, "conv_alice");
+        set_account(ctx.as_ref(), A, "conv_alice", "alice").expect("set");
+        assert!(visible_to(ctx.as_ref(), A, "conv_alice", "alice"));
+        assert!(!visible_to(ctx.as_ref(), A, "conv_alice", "bob"));
+        // A caller with no account (a test, a pre-v14 path) is not refused.
+        assert!(visible_to(ctx.as_ref(), A, "conv_alice", ""));
+    }
+
+    fn start() -> StartMeta {
+        StartMeta {
+            org_id: "org_9f3c21".into(),
+            workspace_id: "wks_1".into(),
+            runner_id: "rnr_claude".into(),
+            model: "sonnet".into(),
+            mode: "default".into(),
+            effort: None,
+            title: Some("토큰 만료".into()),
+        }
+    }
+
+    /// RLY-5-60. A reload rebuilds the transcript out of `snapshot.turns` and nothing else, so an
+    /// empty list there is an empty conversation on screen — while the whole exchange sits in the
+    /// event table underneath.
+    fn stored(seq: u64, kind: &str, payload: serde_json::Value) -> super::super::outbox::StoredEvent {
+        super::super::outbox::StoredEvent {
+            seq,
+            generation: 1,
+            kind: kind.to_string(),
+            payload,
+        }
+    }
+
+    #[test]
+    fn a_reload_gets_the_agent_s_replies_back_out_of_the_log() {
+        let events = vec![
+            stored(3, "turn.started", serde_json::json!({ "turnId": "turn_1", "role": "assistant", "emittedAtMs": 10 })),
+            stored(4, "conversation.delta", serde_json::json!({ "turnId": "turn_1", "channel": "assistant", "textDelta": "현재 폴더는 " })),
+            // The working-out is not the transcript.
+            stored(5, "conversation.delta", serde_json::json!({ "turnId": "turn_1", "channel": "tool", "textDelta": "Read · /x" })),
+            stored(6, "conversation.delta", serde_json::json!({ "turnId": "turn_1", "channel": "assistant", "textDelta": "/Users/me/work 입니다." })),
+            stored(7, "turn.ended", serde_json::json!({ "turnId": "turn_1", "emittedAtMs": 99 })),
+        ];
+
+        let turns = turns_of(&events);
+
+        assert_eq!(turns.len(), 1);
+        assert_eq!(turns[0].turn_id, "turn_1");
+        assert_eq!(turns[0].role, "assistant");
+        assert_eq!(turns[0].text, "현재 폴더는 /Users/me/work 입니다.");
+        assert_eq!(turns[0].ended_at_ms, Some(99));
+    }
+
+    /// IST-86-11. A prompt that arrives while an earlier turn is still open (the CLI started that
+    /// turn on its own and never closed it) gets its reply recorded under the open turn's id. The
+    /// reply stays below the question: an event joins only the turn directly before it.
+    #[test]
+    fn a_reply_under_a_still_open_turn_stays_below_the_question_that_started_it() {
+        let events = vec![
+            stored(1, "turn.started", serde_json::json!({ "turnId": "turn_1", "role": "assistant" })),
+            stored(2, "conversation.delta", serde_json::json!({ "turnId": "turn_1", "channel": "assistant", "textDelta": "a" })),
+            stored(3, "conversation.delta", serde_json::json!({ "turnId": "cmd_2", "channel": "user", "textDelta": "계속해" })),
+            stored(4, "conversation.delta", serde_json::json!({ "turnId": "turn_1", "channel": "assistant", "textDelta": "b" })),
+            stored(5, "conversation.tool-call", serde_json::json!({ "turnId": "turn_1", "toolUseId": "tu_1", "name": "Bash" })),
+            stored(6, "conversation.tool-result", serde_json::json!({ "turnId": "turn_1", "toolUseId": "tu_1", "ok": true })),
+            stored(7, "turn.ended", serde_json::json!({ "turnId": "turn_1", "emittedAtMs": 9 })),
+        ];
+
+        let turns = turns_of(&events);
+
+        let shape: Vec<(&str, &str)> = turns.iter().map(|t| (t.role.as_str(), t.text.as_str())).collect();
+        assert_eq!(shape, vec![("assistant", "a"), ("user", "계속해"), ("assistant", "b")]);
+        assert!(matches!(turns[2].parts.last(), Some(TurnPart::ToolCall { ok: Some(true), .. })));
+        assert_eq!(turns[2].ended_at_ms, Some(9));
+    }
+
+    /// RLY-5-61. The question, above the answer it started. Recorded as a `user` delta under the
+    /// prompt's own command id, so it is its own turn rather than part of the reply's.
+    #[test]
+    fn the_question_comes_back_above_the_answer() {
+        let events = vec![
+            stored(0, "command.accepted", serde_json::json!({ "commandId": "cmd_1" })),
+            stored(1, "conversation.delta", serde_json::json!({ "turnId": "cmd_1", "channel": "user", "textDelta": "현재 폴더가 뭐야?", "emittedAtMs": 5 })),
+            stored(2, "turn.started", serde_json::json!({ "turnId": "turn_1", "role": "assistant", "emittedAtMs": 10 })),
+            stored(3, "conversation.delta", serde_json::json!({ "turnId": "turn_1", "channel": "assistant", "textDelta": "/Users/me 입니다." })),
+            stored(4, "turn.ended", serde_json::json!({ "turnId": "turn_1", "emittedAtMs": 99 })),
+        ];
+
+        let turns = turns_of(&events);
+
+        assert_eq!(turns.len(), 2);
+        assert_eq!(turns[0].role, "user");
+        assert_eq!(turns[0].text, "현재 폴더가 뭐야?");
+        assert_eq!(turns[1].role, "assistant");
+        assert_eq!(turns[1].text, "/Users/me 입니다.");
+    }
+
+    /// The snapshot keeps a tail, so the `turn.started` that opened the oldest turn may have been
+    /// cut off. Its deltas still belong to a turn.
+    #[test]
+    fn deltas_whose_turn_start_fell_outside_the_window_still_make_a_turn() {
+        let events = vec![stored(
+            0,
+            "conversation.delta",
+            serde_json::json!({ "turnId": "turn_old", "channel": "assistant", "textDelta": "잘렸지만 남은 말" }),
+        )];
+
+        let turns = turns_of(&events);
+
+        assert_eq!(turns.len(), 1);
+        assert_eq!(turns[0].text, "잘렸지만 남은 말");
+        assert_eq!(turns[0].ended_at_ms, None, "still running as far as this window knows");
+    }
+
+    /// IST-37. The text around a tool call stays in two pieces with the call between them, and the
+    /// call carries whether its result succeeded — but not the result's text.
+    #[test]
+    fn tool_calls_split_the_text_and_keep_their_place() {
+        let events = vec![
+            stored(0, "turn.started", serde_json::json!({ "turnId": "turn_1", "role": "assistant" })),
+            stored(1, "conversation.delta", serde_json::json!({ "turnId": "turn_1", "channel": "assistant", "textDelta": "Template " })),
+            stored(2, "conversation.delta", serde_json::json!({ "turnId": "turn_1", "channel": "assistant", "textDelta": "first:" })),
+            stored(3, "conversation.tool-call", serde_json::json!({ "turnId": "turn_1", "toolUseId": "tu_1", "name": "Edit", "input": { "file_path": "/a.vue" } })),
+            stored(4, "conversation.tool-result", serde_json::json!({ "turnId": "turn_1", "toolUseId": "tu_1", "ok": false, "text": "no match" })),
+            stored(5, "conversation.tool-call", serde_json::json!({ "turnId": "turn_1", "toolUseId": "tu_2", "name": "Bash", "input": { "command": "ls" }, "inputTruncated": true })),
+            stored(6, "conversation.delta", serde_json::json!({ "turnId": "turn_1", "channel": "assistant", "textDelta": "Now the script:" })),
+            stored(7, "turn.ended", serde_json::json!({ "turnId": "turn_1" })),
+        ];
+
+        let turns = turns_of(&events);
+
+        assert_eq!(turns.len(), 1);
+        assert_eq!(turns[0].text, "Template first:Now the script:", "the old field is unchanged");
+        assert_eq!(
+            turns[0].parts,
+            vec![
+                TurnPart::Text { text: "Template first:".into() },
+                TurnPart::ToolCall {
+                    tool_use_id: "tu_1".into(),
+                    name: "Edit".into(),
+                    input: serde_json::json!({ "file_path": "/a.vue" }),
+                    input_truncated: false,
+                    ok: Some(false),
+                },
+                TurnPart::ToolCall {
+                    tool_use_id: "tu_2".into(),
+                    name: "Bash".into(),
+                    input: serde_json::json!({ "command": "ls" }),
+                    input_truncated: true,
+                    ok: None,
+                },
+                TurnPart::Text { text: "Now the script:".into() },
+            ]
+        );
+        let wire = serde_json::to_value(&turns[0].parts[1]).unwrap();
+        assert_eq!(
+            wire,
+            serde_json::json!({ "kind": "toolCall", "toolUseId": "tu_1", "name": "Edit", "input": { "file_path": "/a.vue" }, "ok": false }),
+            "no result text on the wire"
+        );
+    }
+
+    /// A turn that only called tools is still a turn — live, it drew rows.
+    #[test]
+    fn a_turn_with_only_tool_calls_is_kept() {
+        let events = vec![
+            stored(0, "turn.started", serde_json::json!({ "turnId": "turn_1", "role": "assistant" })),
+            stored(1, "conversation.tool-call", serde_json::json!({ "turnId": "turn_1", "toolUseId": "tu_1", "name": "Read", "input": {} })),
+        ];
+
+        let turns = turns_of(&events);
+
+        assert_eq!(turns.len(), 1);
+        assert_eq!(turns[0].parts.len(), 1);
+    }
+
+    /// A turn that said nothing is not a bubble, and `command.*` are not turns at all.
+    #[test]
+    fn turns_with_no_text_and_plain_command_events_are_left_out() {
+        let events = vec![
+            stored(0, "command.accepted", serde_json::json!({ "commandId": "cmd_1" })),
+            stored(1, "turn.started", serde_json::json!({ "turnId": "turn_quiet", "role": "assistant" })),
+            stored(2, "turn.ended", serde_json::json!({ "turnId": "turn_quiet" })),
+        ];
+
+        assert!(turns_of(&events).is_empty());
+    }
+
+    #[test]
+    fn the_start_arguments_round_trip_through_the_sealed_column() {
+        let ctx = ctx();
+        conversation(&ctx, A, "conv_1");
+        save_start(ctx.as_ref(), A, "conv_1", &start()).expect("save");
+        assert_eq!(load_start(ctx.as_ref(), A, "conv_1").expect("load"), start());
+    }
+
+    #[test]
+    fn a_conversation_without_a_start_row_reads_as_empty_rather_than_failing() {
+        let ctx = ctx();
+        conversation(&ctx, A, "conv_1");
+        assert_eq!(
+            load_start(ctx.as_ref(), A, "conv_1").expect("load"),
+            StartMeta::default()
+        );
+    }
+
+    #[test]
+    fn the_session_join_works_in_both_directions_and_is_per_server() {
+        let ctx = ctx();
+        conversation(&ctx, A, "conv_1");
+        conversation(&ctx, B, "conv_1");
+        set_session_id(ctx.as_ref(), A, "conv_1", "sess-a").expect("set");
+
+        assert_eq!(
+            session_id(ctx.as_ref(), A, "conv_1").expect("read"),
+            Some("sess-a".into())
+        );
+        assert_eq!(
+            conversation_of_session(ctx.as_ref(), A, "sess-a").expect("read"),
+            Some("conv_1".into())
+        );
+        // D8: the same conversation id on another server is another conversation, and its join is
+        // empty even though A's is set.
+        assert_eq!(session_id(ctx.as_ref(), B, "conv_1").expect("read"), None);
+        assert_eq!(
+            conversation_of_session(ctx.as_ref(), B, "sess-a").expect("read"),
+            None
+        );
+        assert_eq!(
+            session_joins(ctx.as_ref(), A).expect("joins"),
+            vec![("conv_1".to_string(), "sess-a".to_string())]
+        );
+        assert!(session_joins(ctx.as_ref(), B).expect("joins").is_empty());
+    }
+
+    #[test]
+    fn the_list_is_one_servers_conversations_with_their_start_arguments() {
+        let ctx = ctx();
+        conversation(&ctx, A, "conv_1");
+        conversation(&ctx, B, "conv_other");
+        save_start(ctx.as_ref(), A, "conv_1", &start()).expect("save");
+
+        let list = list(ctx.as_ref(), A).expect("list");
+        assert_eq!(list.len(), 1, "B's conversation is not A's to list");
+        assert_eq!(list[0].conversation_id, "conv_1");
+        assert_eq!(list[0].start.runner_id, "rnr_claude");
+        assert_eq!(list[0].to_json()["model"], "sonnet");
+        assert!(
+            list[0].to_json().get("sessionId").is_none(),
+            "the CLI session id stays app-internal"
+        );
+    }
+
+    #[test]
+    fn a_snapshot_of_a_conversation_this_server_does_not_have_is_none() {
+        let ctx = ctx();
+        conversation(&ctx, B, "conv_1");
+        let ctx: Arc<dyn RuntimeContext> = ctx;
+        assert!(snapshot(&ctx, A, "conv_1").expect("snapshot").is_none());
+    }
+
+    #[test]
+    fn a_snapshot_states_the_start_arguments_and_the_cursor() {
+        let ctx = ctx();
+        conversation(&ctx, A, "conv_1");
+        save_start(ctx.as_ref(), A, "conv_1", &start()).expect("save");
+        let shared: Arc<dyn RuntimeContext> = ctx.clone();
+
+        let (event, cursor) = snapshot(&shared, A, "conv_1").expect("snapshot").expect("some");
+        assert_eq!(cursor, crate::runtime::outbox::CURSOR_START, "no events yet");
+        let InnerEvent::ConversationSnapshot(s) = &event else {
+            panic!("a snapshot event");
+        };
+        assert_eq!(s.org_id, "org_9f3c21");
+        assert_eq!(s.workspace_id, "wks_1");
+        assert_eq!(s.revision, 1);
+        assert_eq!(s.seq, 0);
+        assert_eq!(s.state, "new");
+        assert!(s.truncated_before_seq.is_none());
+        assert!(s.history_before.is_none(), "nothing older to page in");
+    }
+
+    /// A restart cleanup (or a resume) moves the conversation to a new generation, and the new
+    /// generation starts with no events. The transcript read only the current one, so the dialog
+    /// reopened blank while the whole exchange sat in generation 1.
+    #[test]
+    fn the_transcript_survives_a_generation_bump() {
+        use crate::runtime::protocol::{ConversationDelta, TurnEnded, TurnStarted};
+        let ctx = ctx();
+        conversation(&ctx, A, "conv_1");
+        save_start(ctx.as_ref(), A, "conv_1", &start()).expect("save");
+        let shared: Arc<dyn RuntimeContext> = ctx.clone();
+        let log = EventLog::new(Arc::clone(&shared));
+        let record = |event| {
+            log.record(A, "conv_1", event).expect("record");
+        };
+        record(InnerEvent::TurnStarted(TurnStarted {
+            conversation_id: "conv_1".into(),
+            generation: 0,
+            seq: 0,
+            emitted_at_ms: 0,
+            turn_id: "turn_1".into(),
+            command_id: "cmd_1".into(),
+            role: "assistant".into(),
+            revision: 1,
+        }));
+        record(InnerEvent::ConversationDelta(ConversationDelta {
+            conversation_id: "conv_1".into(),
+            generation: 0,
+            seq: 0,
+            emitted_at_ms: 0,
+            turn_id: "turn_1".into(),
+            channel: "assistant".into(),
+            text_delta: "이전 답변".into(),
+        }));
+        record(InnerEvent::TurnEnded(TurnEnded {
+            conversation_id: "conv_1".into(),
+            generation: 0,
+            seq: 0,
+            emitted_at_ms: 0,
+            turn_id: "turn_1".into(),
+            command_id: "cmd_1".into(),
+            outcome: "completed".into(),
+            revision: 1,
+            usage: None,
+        }));
+        turns::set_generation(ctx.as_ref(), A, "conv_1", 2).expect("bump");
+
+        let (event, cursor) = snapshot(&shared, A, "conv_1").expect("snapshot").expect("some");
+        let InnerEvent::ConversationSnapshot(s) = &event else {
+            panic!("a snapshot event");
+        };
+        assert_eq!(s.generation, 2);
+        // The cursor is still the new generation's — nothing there yet …
+        assert_eq!(cursor, crate::runtime::outbox::CURSOR_START);
+        // … but the conversation's transcript is not.
+        assert_eq!(s.turns.len(), 1, "{:?}", s.turns);
+        assert_eq!(s.turns[0].text, "이전 답변");
+    }
+
+    /// IST-26 — a conversation longer than the snapshot window can be read back to its first
+    /// message by following `historyBefore`, and a turn cut by a page boundary comes back as two
+    /// halves under one `turnId` that join into the whole text.
+    #[test]
+    fn a_long_transcript_pages_back_to_its_first_message() {
+        use crate::runtime::protocol::{ConversationDelta, TurnStarted};
+        let ctx = ctx();
+        conversation(&ctx, A, "conv_1");
+        save_start(ctx.as_ref(), A, "conv_1", &start()).expect("save");
+        let shared: Arc<dyn RuntimeContext> = ctx.clone();
+        let log = EventLog::new(Arc::clone(&shared));
+        let delta = |turn: &str, channel: &str, text: String| {
+            InnerEvent::ConversationDelta(ConversationDelta {
+                conversation_id: "conv_1".into(),
+                generation: 0,
+                seq: 0,
+                emitted_at_ms: 0,
+                turn_id: turn.into(),
+                channel: channel.into(),
+                text_delta: text,
+            })
+        };
+        log.record(A, "conv_1", delta("turn_q", "user", "첫 질문".into()))
+            .expect("record");
+        log.record(
+            A,
+            "conv_1",
+            InnerEvent::TurnStarted(TurnStarted {
+                conversation_id: "conv_1".into(),
+                generation: 0,
+                seq: 0,
+                emitted_at_ms: 0,
+                turn_id: "turn_a".into(),
+                command_id: "cmd_1".into(),
+                role: "assistant".into(),
+                revision: 1,
+            }),
+        )
+        .expect("record");
+        let total = SNAPSHOT_EVENTS + 50;
+        for i in 0..total {
+            log.record(A, "conv_1", delta("turn_a", "assistant", format!("{i},")))
+                .expect("record");
+        }
+
+        let (event, _) = snapshot(&shared, A, "conv_1").expect("snapshot").expect("some");
+        let InnerEvent::ConversationSnapshot(s) = &event else {
+            panic!("a snapshot event");
+        };
+        let mut before = s.history_before;
+        assert!(before.is_some(), "the window was cut, so there is more to read");
+        let mut turns = s.turns.clone();
+        while let Some(cursor) = before {
+            let (older, next) = history(&shared, A, "conv_1", Some(cursor))
+                .expect("history")
+                .expect("some");
+            turns.splice(0..0, older);
+            before = next;
+        }
+
+        assert_eq!(turns.first().map(|t| t.text.as_str()), Some("첫 질문"));
+        let answer: String = turns
+            .iter()
+            .filter(|t| t.turn_id == "turn_a")
+            .map(|t| t.text.as_str())
+            .collect();
+        let expected: String = (0..total).map(|i| format!("{i},")).collect();
+        assert_eq!(answer, expected, "the halves join into the whole turn, nothing twice");
+        assert!(history(&shared, B, "conv_1", None).expect("history").is_none(), "D8");
+    }
+}

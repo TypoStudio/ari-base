@@ -1,0 +1,24 @@
+[package]
+name = "relay-crypto-spike"
+version = "0.1.0"
+edition = "2021"
+publish = false
+description = "RLY-0-2 crypto spike; moved; canonical copy at desktop/src-tauri/src/crypto/. Kept only for the gen-vectors binary that regenerates ../vectors.json."
+
+[dependencies]
+p256 = { version = "0.13", features = ["ecdh", "ecdsa", "arithmetic"] }
+elliptic-curve = { version = "0.13", features = ["sec1"] }
+ecdsa = { version = "0.16", features = ["signing", "verifying"] }
+hkdf = "0.12"
+sha2 = "0.10"
+aes-gcm = "0.10"
+rand_chacha = "0.3"
+rand_core = { version = "0.6", features = ["std"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+base64 = "0.22"
+subtle = "2"
+
+[[bin]]
+name = "gen-vectors"
+path = "src/bin/gen_vectors.rs"

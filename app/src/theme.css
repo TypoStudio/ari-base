@@ -1,0 +1,195 @@
+/*
+ * Issue Tracker — Damchae (담채) Theme
+ *
+ * 한국 전통색 팔레트 기반:
+ *   벽청색 #4F90CC (primary) · 취람색 #68C7C1 (success) · 행황색 #F1A862 (warning)
+ *   청현색 #566A8E (info) · 벽자색 #8C9ED9 (purple) · 설백색 #E2E7E4 (neutral)
+ *   춘유록색 #DCEAA2 (brand/캔버스 포인트)
+ *
+ * 외부 CSS 플러그인 형식. 모든 토큰은 :root 또는 [data-theme="dark"] 에 정의.
+ */
+
+:root {
+  /* ── Brand (벽청색 #4F90CC) ── */
+  --primary-50:  #eef4fa;
+  --primary-100: #d8e7f4;
+  --primary-200: #bcd6ec;
+  --primary-300: #94bce0;
+  --primary-400: #6ba4d8;
+  --primary-500: #4f90cc;
+  --primary-600: #3f78b3;
+  --primary-700: #356293;
+  --primary-800: #2f5278;
+  --primary-900: #2b4561;
+  --primary-950: #1c2c3f;
+  --primary-rgb: 79, 144, 204;
+  /* 벽청 → 취람 으로 흐르고 춘유록 포인트가 도는 그라디언트 */
+  --brand-gradient: linear-gradient(135deg, var(--primary-400), #68c7c1);
+  --on-primary: #fff; /* text/icons on a primary-filled surface */
+
+  /* ── Neutrals (설백색 #E2E7E4 · green-grey) ── */
+  --neutral-0:   #ffffff;
+  --neutral-25:  #f7f9f7;
+  --neutral-50:  #eef2ef;
+  --neutral-100: #e2e7e4;
+  --neutral-200: #c7cfc9;
+  --neutral-300: #a7b1ab;
+  --neutral-400: #84908a;
+  --neutral-500: #6a746e;
+  --neutral-600: #555d58;
+  --neutral-700: #464c48;
+  --neutral-800: #3b403d;
+  --neutral-900: #2a2e2c;
+  --neutral-950: #1a1d1b;
+
+  /* ── Semantic ── */
+  --success-light: #e3f5f3;  /* 취람색 */
+  --success-base:  #3bb0a8;
+  --success-dark:  #227a74;
+  --warning-light: #fdf0e1;  /* 행황색 */
+  --warning-base:  #f1a862;
+  --warning-dark:  #9b602b;
+  --danger-light:  #fae9e8;  /* 팔레트 외 — 톤 맞춘 코랄레드 */
+  --danger-base:   #d9605a;
+  --danger-dark:   #a83f3a;
+  --info-light:    #ebeef3;  /* 청현색 */
+  --info-base:     #566a8e;
+  --info-dark:     #3f4f6b;
+  --purple-light:  #eef1fa;  /* 벽자색 */
+  --purple-base:   #8c9ed9;
+  --purple-dark:   #586ba8;
+
+  /* ── Spacing ── */
+  --space-1: 4px;
+  --space-2: 8px;
+  --space-3: 12px;
+  --space-4: 16px;
+  --space-5: 20px;
+  --space-6: 24px;
+  --space-8: 32px;
+  --space-10: 40px;
+  --space-12: 48px;
+  --space-16: 64px;
+
+  /* ── Radius ── */
+  --radius-sm: 3px;
+  --radius-md: 6px;
+  --radius-lg: 8px;
+  --radius-xl: 12px;
+  --radius-2xl: 16px;
+  --radius-full: 9999px;
+
+  /* ── Shadow ── */
+  --shadow-xs: 0 1px 2px rgba(26, 29, 27, 0.05);
+  --shadow-sm: 0 1px 3px rgba(26, 29, 27, 0.08), 0 1px 2px rgba(26, 29, 27, 0.04);
+  --shadow-md: 0 4px 6px -1px rgba(26, 29, 27, 0.08), 0 2px 4px -2px rgba(26, 29, 27, 0.04);
+  --shadow-xl: 0 20px 25px -5px rgba(26, 29, 27, 0.1), 0 8px 10px -6px rgba(26, 29, 27, 0.04);
+
+  /* ── Motion ── */
+  --ease-default: cubic-bezier(0.2, 0, 0, 1);
+  --duration-fast: 120ms;
+  --duration-normal: 200ms;
+
+  /* ── Type ── */
+  --font-display: 'Outfit', 'Pretendard', -apple-system, sans-serif;
+  --font-body: 'Pretendard', -apple-system, BlinkMacSystemFont, sans-serif;
+  --font-mono: 'JetBrains Mono', 'Menlo', monospace;
+  --text-xxxs: 0.5rem;
+  --text-xxs: 0.625rem;
+  --text-xs: 0.75rem;
+  --text-sm: 0.8125rem;
+  --text-base: 0.875rem;
+  --text-md: 1rem;
+  --text-lg: 1.125rem;
+  --text-xl: 1.25rem;
+  --text-2xl: 1.5rem;
+  --text-3xl: 1.75rem;
+  --text-4xl: 2.25rem;
+  --text-5xl: 3.5rem;
+
+  /* ── Layout ── */
+  --sidebar-w: 260px;
+  --header-h: 88px;
+
+  /* ── Surfaces ── */
+  --bg-canvas:
+    radial-gradient(circle at top left, rgba(var(--primary-rgb), 0.12), transparent 24%),
+    radial-gradient(circle at 80% 0%, rgba(220, 234, 162, 0.22), transparent 28%),
+    linear-gradient(180deg, #f7f9f7 0%, #eaf0ee 100%);
+  --bg-sidebar:
+    radial-gradient(circle at top, rgba(var(--primary-rgb), 0.26), transparent 30%),
+    linear-gradient(180deg, #1b2230 0%, #243044 100%);
+
+  /* ── Sidebar (dark in both modes by default) ── */
+  --sidebar-text-primary: #ffffff;
+  --sidebar-text-body: rgba(255, 255, 255, 0.78);
+  --sidebar-text-muted: rgba(255, 255, 255, 0.5);
+  --sidebar-hover-bg: rgba(255, 255, 255, 0.08);
+  --sidebar-border: rgba(255, 255, 255, 0.06);
+  --sidebar-border-strong: rgba(255, 255, 255, 0.08);
+  --sidebar-search-bg: rgba(255, 255, 255, 0.04);
+  --sidebar-search-bg-focus: rgba(255, 255, 255, 0.08);
+
+  /* ── Overlays ── */
+  --overlay-modal: rgba(0, 0, 0, 0.4);
+  --overlay-strong: rgba(0, 0, 0, 0.55);
+  --overlay-image: rgba(0, 0, 0, 0.85);
+
+  /* ── Focus / Progress ── */
+  --focus-ring: 0 0 0 3px var(--primary-50);
+  --progress-bar-track: rgba(var(--primary-rgb), 0.12);
+  --progress-bar-glow: 0 1px 4px rgba(var(--primary-rgb), 0.25);
+  --progress-bar-fill: linear-gradient(
+    90deg,
+    transparent 0%,
+    var(--primary-500) 40%,
+    var(--primary-600) 60%,
+    transparent 100%
+  );
+}
+
+/* ── Dark Theme ── */
+[data-theme="dark"] {
+  --primary-rgb: 83, 137, 185;
+  --primary-50:  rgba(var(--primary-rgb), 0.12);
+  --primary-100: rgba(var(--primary-rgb), 0.18);
+  --primary-200: rgba(var(--primary-rgb), 0.24);
+  --primary-300: #92b4d3;
+  --primary-400: #75a1c7;
+  --primary-500: #5389b9;
+  --primary-600: #41739f;
+  --primary-700: #355e82;
+  --bar-primary: var(--primary-600);
+
+  --neutral-0:   #1a1d1b;
+  --neutral-25:  #1e2220;
+  --neutral-50:  #232827;
+  --neutral-100: #2d3331;
+  --neutral-200: #3a413e;
+  --neutral-300: #4a524e;
+  --neutral-400: #6a746e;
+  --neutral-500: #84908a;
+  --neutral-600: #a7b1ab;
+  --neutral-700: #c7cfc9;
+  --neutral-800: #e2e7e4;
+  --neutral-900: #eef2ef;
+  --neutral-950: #ffffff;
+
+  --success-light: rgba(59, 176, 168, 0.15);
+  --success-dark:  #7fd9d1;
+  --warning-light: rgba(241, 168, 98, 0.15);
+  --warning-dark:  #f5c089;
+  --danger-light:  rgba(217, 96, 90, 0.15);
+  --danger-dark:   #f0908b;
+  --info-light:    rgba(86, 106, 142, 0.18);
+  --info-dark:     #9fb1d4;
+  --purple-light:  rgba(140, 158, 217, 0.15);
+  --purple-dark:   #b3c0ec;
+
+  --shadow-xs: 0 1px 2px rgba(0, 0, 0, 0.2);
+  --shadow-sm: 0 1px 3px rgba(0, 0, 0, 0.3), 0 1px 2px rgba(0, 0, 0, 0.2);
+  --shadow-md: 0 4px 6px -1px rgba(0, 0, 0, 0.3), 0 2px 4px -2px rgba(0, 0, 0, 0.2);
+  --shadow-xl: 0 20px 25px -5px rgba(0, 0, 0, 0.4), 0 8px 10px -6px rgba(0, 0, 0, 0.2);
+
+  --bg-canvas: linear-gradient(180deg, #12151a 0%, #181d26 100%);
+}

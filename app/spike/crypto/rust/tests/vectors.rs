@@ -1,0 +1,113 @@
+// Every case in vectors.json must reproduce byte for byte. The browser suite reads the same file.
+
+use p256::ecdsa::VerifyingKey;
+use relay_crypto_spike::envelope::{open, seal};
+use relay_crypto_spike::identity::{verify_command, CommandBinding};
+use relay_crypto_spike::keys::{b64, jwk_to_public, jwk_to_secret, unb64, PublicJwk};
+use relay_crypto_spike::session::{derive_session_keys, shared_secret, HandshakeContext};
+use relay_crypto_spike::vectors::VectorFile;
+use relay_crypto_spike::{PROTOCOL_VERSION, SUITE};
+
+fn load() -> VectorFile {
+    let text = std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/../vectors.json"))
+        .expect("vectors.json next to the rust crate");
+    serde_json::from_str(&text).expect("vectors.json parses")
+}
+
+#[test]
+fn file_header_matches_crate() {
+    let v = load();
+    assert_eq!(v.protocol_version, PROTOCOL_VERSION);
+    assert_eq!(v.suite, SUITE);
+    assert!(v.case_count() >= 20, "RLY-0-2 requires at least 20 cases, got {}", v.case_count());
+}
+
+#[test]
+fn session_cases_reproduce() {
+    for case in load().session_cases {
+        let device = jwk_to_secret(&case.device_private).expect(&case.name);
+        let browser = jwk_to_secret(&case.browser_private).expect(&case.name);
+        let context = HandshakeContext {
+            deployment_id: &case.deployment_id,
+            device_public: &device.public_key(),
+            browser_public: &browser.public_key(),
+            pairing_id: &case.pairing_id,
+            key_generation: case.key_generation,
+        };
+        assert_eq!(b64(&context.transcript()), case.expected.transcript, "{} transcript", case.name);
+        assert_eq!(b64(&context.salt()), case.expected.salt, "{} salt", case.name);
+        assert_eq!(
+            b64(&shared_secret(&device, &browser.public_key())),
+            case.expected.shared_secret,
+            "{} shared secret (device side)",
+            case.name
+        );
+        assert_eq!(
+            b64(&shared_secret(&browser, &device.public_key())),
+            case.expected.shared_secret,
+            "{} shared secret (browser side)",
+            case.name
+        );
+        let keys = derive_session_keys(&device, &browser.public_key(), &context).unwrap();
+        assert_eq!(b64(&keys.device_to_browser), case.expected.device_to_browser_key, "{}", case.name);
+        assert_eq!(b64(&keys.browser_to_device), case.expected.browser_to_device_key, "{}", case.name);
+    }
+}
+
+#[test]
+fn envelope_cases_reproduce_and_open() {
+    for case in load().envelope_cases {
+        let key: [u8; 32] = unb64(&case.key).unwrap().try_into().unwrap();
+        let plaintext = unb64(&case.plaintext).unwrap();
+        assert_eq!(b64(&case.header.aad().unwrap()), case.expected.aad, "{} aad", case.name);
+        assert_eq!(b64(&case.header.nonce()), case.expected.nonce, "{} nonce", case.name);
+        let ciphertext = seal(&key, &case.header, &plaintext).unwrap();
+        assert_eq!(b64(&ciphertext), case.expected.ciphertext, "{} ciphertext", case.name);
+        let opened = open(&key, &case.header, &ciphertext).unwrap();
+        assert_eq!(opened, plaintext, "{} round trip", case.name);
+    }
+}
+
+#[test]
+fn signature_cases_verify_as_expected() {
+    for case in load().signature_cases {
+        let pk = jwk_to_public(&case.signer_public).expect(&case.name);
+        let vk = VerifyingKey::from(&pk);
+        let binding: CommandBinding = (&case.binding).into();
+        let ciphertext = unb64(&case.ciphertext).unwrap();
+        let signature = unb64(&case.signature).unwrap();
+        assert_eq!(
+            b64(&binding.signing_payload(&ciphertext).unwrap()),
+            case.expected_payload,
+            "{} payload",
+            case.name
+        );
+        let ok = verify_command(&vk, &binding, &ciphertext, &signature).is_ok();
+        assert_eq!(ok, case.valid, "{} expected valid={}", case.name, case.valid);
+    }
+}
+
+#[test]
+fn nonce_cases_reproduce() {
+    for case in load().nonce_cases {
+        let header = relay_crypto_spike::envelope::EnvelopeHeader {
+            protocol_version: PROTOCOL_VERSION,
+            deployment_id: "x".into(),
+            key_generation: 0,
+            sender_id: "s".into(),
+            target_id: "t".into(),
+            conversation_id: "c".into(),
+            seq: case.seq,
+            expires_at_ms: 0,
+            direction: case.direction,
+        };
+        assert_eq!(b64(&header.nonce()), case.expected_nonce, "{}", case.name);
+    }
+}
+
+#[test]
+fn jwk_public_rejects_wrong_curve_label() {
+    let mut jwk: PublicJwk = load().signature_cases[0].signer_public.clone();
+    jwk.crv = "P-384".into();
+    assert!(jwk_to_public(&jwk).is_err());
+}

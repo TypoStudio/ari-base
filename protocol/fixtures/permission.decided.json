@@ -1,0 +1,27 @@
+{
+  "outer": {
+    "protocolVersion": 1,
+    "deploymentId": "https://issue.example-a.test",
+    "keyGeneration": 0,
+    "senderId": "dev_5BsJZSPshSbKBs11uZRzuQ",
+    "targetId": "brw_19CAqY3_VUp3r-nz-R9mxA",
+    "conversationId": "conv_eBDSuDrJ2V6vMAmsykyHJg",
+    "seq": 5,
+    "expiresAtMs": 1789000060000,
+    "direction": "device-to-browser",
+    "ciphertext": "IL25a6T-jDY0PhPCeSNLh0KWofkmgIJmbumpTwFAI1c5Toc5f5C8EON7zSG1TP9_X2X_m_qlEea8x-EcUqTw1SKyvTIRn-yEyx8se79Qan_6jhJJacCs7EepWBx9I7mI"
+  },
+  "inner": {
+    "type": "permission.decided",
+    "conversationId": "conv_eBDSuDrJ2V6vMAmsykyHJg",
+    "generation": 1,
+    "seq": 133,
+    "emittedAtMs": 1789000150000,
+    "permissionId": "perm_Rb_W3ph7AOl5nbYwDWh1XA",
+    "turnId": "turn_qfZyml9VRL9QpLdoQ0P5cQ",
+    "decision": "allow",
+    "optionId": "allow-once",
+    "decidedBy": "browser",
+    "commandId": "cmd_ZF9fX8YcnN70QiDv-JUPxQ"
+  }
+}

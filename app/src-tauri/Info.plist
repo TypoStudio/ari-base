@@ -1,0 +1,16 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!-- Ported from desktop/src-tauri/Info.plist @ 2e25a5d9 -->
+<plist version="1.0">
+<dict>
+  <!-- Merged into the generated Info.plist by the bundler.
+       Without this the bundle claims English only, so AppKit's own menu items — the tab commands
+       it inserts into the Window menu (탭 막대 보기, 모든 탭 보기, 모든 창 통합) — stay English
+       even on a Korean system. Declaring ko lets AppKit pick its Korean strings. -->
+  <key>CFBundleLocalizations</key>
+  <array>
+    <string>en</string>
+    <string>ko</string>
+  </array>
+</dict>
+</plist>

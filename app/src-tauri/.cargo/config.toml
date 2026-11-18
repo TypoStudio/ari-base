@@ -1,0 +1,11 @@
+# The dev binary is signed before it runs so macOS stops asking for the keychain on every rebuild.
+# See `scripts/dev-sign-run.sh` for why, and `../scripts/dev-signing-setup.sh` for the one-time
+# setup. Without that setup the runner signs nothing and simply runs the binary, so a fresh
+# checkout and CI are unaffected.
+#
+# `tauri dev` builds through `cargo run`, which is what makes a runner the hook for this.
+[target.aarch64-apple-darwin]
+runner = "scripts/dev-sign-run.sh"
+
+[target.x86_64-apple-darwin]
+runner = "scripts/dev-sign-run.sh"

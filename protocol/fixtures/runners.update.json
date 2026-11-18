@@ -1,0 +1,34 @@
+{
+  "outer": {
+    "protocolVersion": 1,
+    "deploymentId": "https://issue.example-a.test",
+    "keyGeneration": 0,
+    "senderId": "brw_19CAqY3_VUp3r-nz-R9mxA",
+    "targetId": "dev_5BsJZSPshSbKBs11uZRzuQ",
+    "conversationId": "-",
+    "seq": 22,
+    "expiresAtMs": 1789000010000,
+    "direction": "browser-to-device",
+    "ciphertext": "mEniefZ6wNxHvrR_h-_LggMjAwIo9RSM-KmBZ4A_T17l47p7NemV8jobOkJCrtUZTfyK650IflY",
+    "signature": "_AVJPmGLjhprjIgz7FDUgm4MJBSS4JodydwRgAuhpRlpEPF7jXf_0usztLe1p23SM543tEF55NZQanJUgyS80g"
+  },
+  "inner": {
+    "type": "runners.update",
+    "commandId": "cmd_uPd8Q1ZaH7bNmX0lTvE9Aw",
+    "clientRequestId": "req_uPd8Q1ZaH7bNmX0lTvE9Aw",
+    "conversationId": "-",
+    "generation": 0,
+    "issuedAtMs": 1789000132000,
+    "expectedRevision": null,
+    "runnerId": "rnr_kU3pQ1ZaH7bNmX0lTvE9Aw",
+    "runner": {
+      "type": "ollama",
+      "name": "로컬 Ollama",
+      "models": [
+        "qwen3:8b",
+        "llama3.2:latest"
+      ],
+      "baseUrl": "http://localhost:11434/v1"
+    }
+  }
+}

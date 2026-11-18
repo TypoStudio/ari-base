@@ -1,0 +1,30 @@
+{
+  // Options of IT web/tsconfig.app.json and the @vue/tsconfig/tsconfig.dom.json it extends, inlined
+  // without the Vue JSX settings. Tests are typed by the Vitest run, as in IT.
+  "include": ["src/**/*.ts"],
+  "exclude": ["src/**/__tests__/*", "src/**/*.test.ts"],
+  "compilerOptions": {
+    "noEmit": true,
+    "module": "ESNext",
+    "moduleResolution": "bundler",
+    "resolveJsonModule": true,
+    "allowImportingTsExtensions": true,
+    "moduleDetection": "force",
+    "noImplicitThis": true,
+    "strict": true,
+    "verbatimModuleSyntax": true,
+    "target": "ESNext",
+    "useDefineForClassFields": true,
+    "esModuleInterop": true,
+    "forceConsistentCasingInFileNames": true,
+    "libReplacement": false,
+    "skipLibCheck": true,
+    "lib": ["ES2022", "DOM", "DOM.Iterable"],
+    "types": [],
+    "noUncheckedIndexedAccess": true,
+    "paths": {
+      "@/agent/*": ["./src/*"],
+      "@/utils/agentPermission": ["./src/utils/agentPermission.ts"]
+    }
+  }
+}

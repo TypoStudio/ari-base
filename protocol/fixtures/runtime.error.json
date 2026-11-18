@@ -1,0 +1,25 @@
+{
+  "outer": {
+    "protocolVersion": 1,
+    "deploymentId": "https://issue.example-a.test",
+    "keyGeneration": 0,
+    "senderId": "dev_5BsJZSPshSbKBs11uZRzuQ",
+    "targetId": "brw_19CAqY3_VUp3r-nz-R9mxA",
+    "conversationId": "conv_PGEkVCVXA1oHAU3OEULtmA",
+    "seq": 10,
+    "expiresAtMs": 1789000060000,
+    "direction": "device-to-browser",
+    "ciphertext": "euuk-AF5fQ_475FnXHZF7phw3I2aoT2-IRmttnvERdenc1fVj-u6Ffi0BmUBtZul6WJP1UHo60PUXEeLaEG5pvKu5CfnImV-Xih9kHrfiwE"
+  },
+  "inner": {
+    "type": "runtime.error",
+    "conversationId": "conv_PGEkVCVXA1oHAU3OEULtmA",
+    "generation": 1,
+    "seq": 58,
+    "emittedAtMs": 1789000160000,
+    "code": "native_confirm_required",
+    "message": "러너 로그인은 대상 컴퓨터의 앱에서 확인해야 합니다.",
+    "commandId": "cmd_LcVdKa70yEy4WMX5pvYv9g",
+    "fatal": false
+  }
+}

@@ -1,0 +1,227 @@
+// Only `ALL` is read here; the groups are for the crate.
+#[allow(dead_code)]
+mod command_names {
+    include!("src/command_names.rs");
+}
+
+/// Fails the build when `generate_handler!` and `command_names.rs` disagree.
+///
+/// The whole point of the shared list is that it cannot drift from the implementation. Nothing
+/// enforces that by itself — `generate_handler!` takes paths, this file takes strings — so the
+/// check is done by reading the macro's contents and comparing. A mismatch here is exactly the
+/// bug that would otherwise reach runtime as "Command X not allowed by ACL".
+fn verify_command_list() {
+    let lib = std::fs::read_to_string("src/lib.rs").expect("read src/lib.rs");
+    let start = lib.find("generate_handler!").expect("generate_handler! not found");
+    let open = lib[start..].find('[').expect("generate_handler! bracket") + start;
+    let close = lib[open..].find(']').expect("generate_handler! bracket") + open;
+
+    let mut registered: Vec<String> = Vec::new();
+    for line in lib[open + 1..close].lines() {
+        // Strip line comments before splitting; the macro body is commented in places.
+        let line = line.split("//").next().unwrap_or("");
+        for token in line.split(',') {
+            let name = token.trim().rsplit("::").next().unwrap_or("").trim();
+            if !name.is_empty() {
+                registered.push(name.to_string());
+            }
+        }
+    }
+
+    let listed: Vec<String> = command_names::ALL.iter().map(|s| s.to_string()).collect();
+    let missing: Vec<&String> = registered.iter().filter(|c| !listed.contains(c)).collect();
+    let extra: Vec<&String> = listed.iter().filter(|c| !registered.contains(c)).collect();
+
+    if !missing.is_empty() || !extra.is_empty() {
+        panic!(
+            "src/command_names.rs is out of sync with generate_handler! in src/lib.rs\n  \
+             registered but not listed (would be denied by the ACL at runtime): {missing:?}\n  \
+             listed but not registered (stale): {extra:?}"
+        );
+    }
+}
+
+// The windows load remote pages, and Tauri v2 ACL-checks app commands whenever the origin is not
+// local. Declaring the commands here autogenerates an `allow-<command>` permission for each, and
+// also makes the ACL apply to local pages: the settings windows and the picker get theirs from the
+// static capability files, and a connected server from `servers::server_capability` at runtime.
+fn main() {
+    stamp_build();
+    brand();
+    verify_command_list();
+    println!("cargo:rerun-if-changed=src/lib.rs");
+    println!("cargo:rerun-if-changed=src/command_names.rs");
+    tauri_build::try_build(
+        tauri_build::Attributes::new()
+            .app_manifest(tauri_build::AppManifest::new().commands(command_names::ALL)),
+    )
+    .expect("failed to run tauri-build");
+}
+
+const REGENERATE: &str = "yarn gen:tauri-conf (node scripts/gen-tauri-conf.mjs) at the repo root";
+
+/// The product's identity, from `brand.json` at the repo root (design §8).
+///
+/// Every value the Rust code needs goes out as a `BRAND_*` env var that the constants take through
+/// `env!`. `tauri.conf.json` is generated from the same file and checked in, so it is checked here
+/// too: a stale one would give the app one identity and its keychain, feeds and folders another.
+fn brand() {
+    let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+    let path = dir.join("../../brand.json");
+    println!("cargo:rerun-if-changed={}", path.display());
+    println!("cargo:rerun-if-changed=tauri.conf.json");
+    let text = std::fs::read_to_string(&path).unwrap_or_else(|e| panic!("{}: {e}", path.display()));
+    let brand: serde_json::Value =
+        serde_json::from_str(&text).unwrap_or_else(|e| panic!("{}: {e}", path.display()));
+
+    let get = |key: &str, ok: fn(&str) -> bool| -> String {
+        match brand.get(key).and_then(|v| v.as_str()) {
+            Some(v) if !v.is_empty() && !v.chars().any(char::is_control) && ok(v) => v.to_string(),
+            _ => panic!("brand.json: \"{key}\" is missing or malformed"),
+        }
+    };
+    let any = |_: &str| true;
+    let slug_like = |v: &str| v.split('-').all(|p| !p.is_empty() && p.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit()));
+    let repo = |v: &str| {
+        let parts: Vec<&str> = v.split('/').collect();
+        parts.len() == 2
+            && parts.iter().all(|p| !p.is_empty() && p.chars().all(|c| c.is_ascii_alphanumeric() || "._-".contains(c)))
+    };
+
+    let product_name = get("productName", |v| !v.contains('/'));
+    let slug = get("slug", slug_like);
+    let identifier = get("identifier", |v| {
+        v.split('.').count() >= 2 && v.split('.').all(|p| !p.is_empty() && p.chars().all(|c| c.is_ascii_alphanumeric() || c == '-'))
+    });
+    let keychain_service = get("keychainService", any);
+    let tabbing_id = get("tabbingId", any);
+    let update_repo = get("updateRepo", repo);
+    let standalone_repo = get("standaloneRepo", repo);
+    let upgrade_code = get("msiUpgradeCode", |v| {
+        let lens: Vec<usize> = v.split('-').map(str::len).collect();
+        lens == [8, 4, 4, 4, 12] && v.chars().all(|c| c == '-' || c.is_ascii_hexdigit())
+    });
+    let pubkey = get("updaterPubkey", any);
+    fork_guard(&brand, &identifier);
+    let scheme = match brand.get("deepLinkScheme") {
+        Some(serde_json::Value::Null) => None,
+        Some(serde_json::Value::String(s))
+            if s.starts_with(|c: char| c.is_ascii_lowercase())
+                && s.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || "+.-".contains(c)) =>
+        {
+            Some(s.clone())
+        }
+        _ => panic!("brand.json: \"deepLinkScheme\" is missing or malformed (a scheme without `://`, or null)"),
+    };
+
+    // The fields `scripts/gen-tauri-conf.mjs` writes, compared with what it would write.
+    let conf_path = dir.join("tauri.conf.json");
+    let conf: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(&conf_path).expect("read tauri.conf.json"))
+        .expect("tauri.conf.json is not JSON");
+    let deep_link = scheme.map(|s| serde_json::json!({ "desktop": { "schemes": [s] } }));
+    let generated = [
+        ("productName", conf.get("productName").cloned(), Some(product_name.clone().into())),
+        ("identifier", conf.get("identifier").cloned(), Some(identifier.into())),
+        ("bundle.windows.wix.upgradeCode", conf.pointer("/bundle/windows/wix/upgradeCode").cloned(), Some(upgrade_code.into())),
+        ("plugins.updater.pubkey", conf.pointer("/plugins/updater/pubkey").cloned(), Some(pubkey.into())),
+        ("plugins.deep-link", conf.pointer("/plugins/deep-link").cloned(), deep_link),
+    ];
+    for (field, has, want) in generated {
+        if has != want {
+            panic!(
+                "app/src-tauri/tauri.conf.json is out of date with brand.json ({field}: has {has:?}, brand.json gives {want:?}).\n  \
+                 Regenerate it: {REGENERATE}"
+            );
+        }
+    }
+
+    for (name, value) in [
+        // The product name as one word, for the scratch folder in the home directory.
+        ("BRAND_SCRATCH_DIR", product_name.replace(' ', "")),
+        ("BRAND_PRODUCT_NAME", product_name),
+        ("BRAND_SLUG", slug),
+        ("BRAND_KEYCHAIN_SERVICE", keychain_service),
+        ("BRAND_TABBING_ID", tabbing_id),
+        ("BRAND_UPDATE_REPO", update_repo),
+        ("BRAND_STANDALONE_REPO", standalone_repo),
+    ] {
+        println!("cargo:rustc-env={name}={value}");
+    }
+}
+
+/// The template's own identity. Its key and repositories, not anyone else's: a fork that keeps them
+/// is the template to every machine it is installed on. Kept in step with `brand.json` by hand when
+/// the template's own values change.
+const TEMPLATE_IDENTIFIER: &str = "kr.typostudio.ari-base";
+const TEMPLATE_VALUES: [(&str, &str); 5] = [
+    ("keychainService", "ari-base"),
+    ("updateRepo", "TypoStudio/ari-base-desktop"),
+    ("standaloneRepo", "TypoStudio/ari-base-standalone"),
+    (
+        "updaterPubkey",
+        "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IEQ1RTJCRkQzNjk4MjQxNzkKUldSNVFZSnAwNy9pMVNzSTR5eDc2MzdaSnhFMWNRTG04Wi85OTJWQlRHUTBKSFB5WFhkeUdxMDcK",
+    ),
+    ("msiUpgradeCode", "2aeff3e4-5199-40f8-91a5-a622b74b4893"),
+];
+
+/// Fails a fork's build that still carries any of the template's values (security review S-06).
+///
+/// A product with its own `identifier` but the template's `keychainService` reads and overwrites the
+/// template's vault on the same machine — every secret is one keychain item; the template's feeds
+/// and key would offer it the template's updates; the template's upgrade code would let one MSI
+/// replace the other. The template itself, under its own identifier, builds as it is.
+fn fork_guard(brand: &serde_json::Value, identifier: &str) {
+    if identifier == TEMPLATE_IDENTIFIER {
+        return;
+    }
+    let kept: Vec<&str> = TEMPLATE_VALUES
+        .iter()
+        .filter(|(key, value)| brand.get(*key).and_then(|v| v.as_str()) == Some(*value))
+        .map(|(key, _)| *key)
+        .collect();
+    if !kept.is_empty() {
+        panic!(
+            "brand.json: \"identifier\" is {identifier:?}, not the template's, but these keys still hold the \
+             template's values: {}.\n  A product built from this template needs its own for each of them \
+             (its own keychain service, release repositories, updater key pair and MSI upgrade code), then {REGENERATE}.",
+            kept.join(", ")
+        );
+    }
+}
+
+/// Bakes in which build this is (RLY-5-81).
+///
+/// The version in `Cargo.toml` changes once per release; a development day is dozens of bundles, and
+/// "is the app I am looking at the one I just built" has been an open question all through this
+/// work — twice a fix looked broken because the old bundle was still running.
+///
+/// The value comes from `RELAY_BUILD_ID` when a build script sets one (`dev-bundle.sh`,
+/// `publish-release.sh`, CI), because only the caller knows *when* the build was started. Without
+/// it, git says what it can: the short commit and whether the tree had uncommitted changes. With
+/// neither, `unknown` — a guess dressed as a stamp would be worse than admitting it.
+fn stamp_build() {
+    // A changed value is a changed binary, so cargo has to look at it every time.
+    println!("cargo:rerun-if-env-changed=RELAY_BUILD_ID");
+    let id = std::env::var("RELAY_BUILD_ID")
+        .ok()
+        .map(|id| id.trim().to_string())
+        .filter(|id| !id.is_empty())
+        .or_else(git_stamp)
+        .unwrap_or_else(|| "unknown".to_string());
+    println!("cargo:rustc-env=RELAY_BUILD_ID={id}");
+}
+
+/// `<short sha>` or `<short sha>-dirty`, or `None` outside a checkout.
+fn git_stamp() -> Option<String> {
+    let sha = run(&["rev-parse", "--short", "HEAD"])?;
+    let dirty = run(&["status", "--porcelain"]).is_some_and(|out| !out.is_empty());
+    Some(if dirty { format!("{sha}-dirty") } else { sha })
+}
+
+fn run(args: &[&str]) -> Option<String> {
+    let out = std::process::Command::new("git").args(args).output().ok()?;
+    if !out.status.success() {
+        return None;
+    }
+    Some(String::from_utf8_lossy(&out.stdout).trim().to_string())
+}

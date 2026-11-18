@@ -1,0 +1,3 @@
+/* Ported from desktop/src-tauri/en.lproj/InfoPlist.strings @ 2e25a5d9 */
+/* Localized bundle strings. Present so the bundle carries a real en.lproj, which is what
+   NSBundle matches against the system language. */

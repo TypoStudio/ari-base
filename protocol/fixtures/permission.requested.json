@@ -1,0 +1,41 @@
+{
+  "outer": {
+    "protocolVersion": 1,
+    "deploymentId": "https://issue.example-a.test",
+    "keyGeneration": 0,
+    "senderId": "dev_5BsJZSPshSbKBs11uZRzuQ",
+    "targetId": "brw_19CAqY3_VUp3r-nz-R9mxA",
+    "conversationId": "conv_eBDSuDrJ2V6vMAmsykyHJg",
+    "seq": 4,
+    "expiresAtMs": 1789000060000,
+    "direction": "device-to-browser",
+    "ciphertext": "jxVtX5M06DDg41XU2bSWJOrn5Wo9hUQ_EYFf6s5kUjCpUrPf9ardE8oq_bDvN19g7WKekFIV45YSkZX70w6F7Q_8j7kUww1rvSx-a8UaVbnrNQ--hbu1xuUaNd4wMZ2Cj8EwHjRd146LHHiVExt7LrmtM5tOqh2jcLsr4Q3B4WldSqgdKmTKICXiclErXwWNL6z-TQ4fbbRSqmDQLmvd7u3y2H5nWGAdVALTXqQGkUw"
+  },
+  "inner": {
+    "type": "permission.requested",
+    "conversationId": "conv_eBDSuDrJ2V6vMAmsykyHJg",
+    "generation": 1,
+    "seq": 132,
+    "emittedAtMs": 1789000143000,
+    "permissionId": "perm_Rb_W3ph7AOl5nbYwDWh1XA",
+    "turnId": "turn_qfZyml9VRL9QpLdoQ0P5cQ",
+    "requestHash": "qQlfSXfHPS3hIXn0aVms9bHQAbbdDPYpY13VEINSQbE",
+    "toolName": "Bash",
+    "summary": "yarn build 를 실행합니다",
+    "options": [
+      {
+        "optionId": "allow-once",
+        "label": "이번만 허용"
+      },
+      {
+        "optionId": "allow-session",
+        "label": "이 대화에서 항상 허용"
+      },
+      {
+        "optionId": "deny",
+        "label": "거부"
+      }
+    ],
+    "expiresAtMs": 1789000203000
+  }
+}

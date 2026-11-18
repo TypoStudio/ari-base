@@ -1,0 +1,16 @@
+{
+  "name": "relay-crypto-spike-web",
+  "version": "0.1.0",
+  "private": true,
+  "description": "RLY-0-2 browser-side crypto spike. MOVED at RLY-2-2 -- web/src/agent/relay/crypto/ is now canonical; this copy stays only so the Rust gen-vectors bin keeps a local counterpart next to vectors.json.",
+  "type": "module",
+  "scripts": {
+    "test": "vitest run",
+    "typecheck": "tsc --noEmit"
+  },
+  "devDependencies": {
+    "@types/node": "^22.0.0",
+    "typescript": "^5.6.0",
+    "vitest": "^3.0.0"
+  }
+}

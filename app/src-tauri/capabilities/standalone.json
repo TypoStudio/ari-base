@@ -1,0 +1,26 @@
+{
+  "$schema": "../gen/schemas/desktop-schema.json",
+  "identifier": "standalone",
+  "description": "The 단독버전 page, a local page of this app's own that installs and runs the Standalone server, shown in the same windows as the picker, and in the settings window as its 단독버전 card once the package is installed. No `remote` key, because those windows also show servers and a remote page must never reach these: the moment such a window is on a server this does not apply to it. window_login adds that the committed document has to be one of the app's bundled pages too, in the settings window as well (shell::notes_commits); the settings window never loads anything else. No core or plugin permission, because the page calls nothing but these commands. Listed in src/command_names.rs (STANDALONE_PAGE); a test holds the two equal.",
+  "windows": [
+    "main",
+    "server-*",
+    "settings"
+  ],
+  "permissions": [
+    "allow-standalone-status",
+    "allow-standalone-install",
+    "allow-standalone-delete-data",
+    "allow-standalone-delete-package",
+    "allow-standalone-start",
+    "allow-standalone-stop",
+    "allow-standalone-install-latest",
+    "allow-standalone-check-update",
+    "allow-standalone-cancel-install",
+    "allow-standalone-open-server",
+    "allow-standalone-reveal-data",
+    "allow-standalone-check-runtime",
+    "allow-standalone-install-runtime",
+    "allow-standalone-open-runtime-link"
+  ]
+}

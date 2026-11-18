@@ -1,0 +1,26 @@
+{
+  "outer": {
+    "protocolVersion": 1,
+    "deploymentId": "https://issue.example-a.test",
+    "keyGeneration": 0,
+    "senderId": "brw_19CAqY3_VUp3r-nz-R9mxA",
+    "targetId": "dev_5BsJZSPshSbKBs11uZRzuQ",
+    "conversationId": "conv_eBDSuDrJ2V6vMAmsykyHJg",
+    "seq": 4,
+    "expiresAtMs": 1789000030000,
+    "direction": "browser-to-device",
+    "ciphertext": "ryKrtxL70GI7dOdrV3UpU5w0B8D2qCjeiqKIb8AfaejGlRL8blb14FTzejzlzvlX4JGLtrqajqssV_KTmDcF4a0AqnwJ64k1",
+    "signature": "qT4qH8SVO7Mt57ogwlNrhGH7NGXYgffYN1pTvEVcs9M4KXauLWVI46OzOsj_PuHxFdAVPks8x32lJulRkjf58g"
+  },
+  "inner": {
+    "type": "conversation.resume",
+    "commandId": "cmd_LcVdKa70yEy4WMX5pvYv9g",
+    "clientRequestId": "req_BeYyww2QG7T4gz2KQlszcQ",
+    "conversationId": "conv_eBDSuDrJ2V6vMAmsykyHJg",
+    "generation": 2,
+    "issuedAtMs": 1789000060000,
+    "expectedRevision": 5,
+    "runnerId": "rnr_8_YKxGubwT9Py97i4qTakQ",
+    "resumeFromEventSeq": 118
+  }
+}

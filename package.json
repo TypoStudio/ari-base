@@ -1,0 +1,13 @@
+{
+  "name": "ari-base",
+  "private": true,
+  "workspaces": [
+    "app",
+    "packages/*"
+  ],
+  "scripts": {
+    "test:relay": "yarn workspace @ari/agent-client test:relay",
+    "check-fixtures": "node protocol/check-fixtures.mjs",
+    "gen:tauri-conf": "node scripts/gen-tauri-conf.mjs"
+  }
+}

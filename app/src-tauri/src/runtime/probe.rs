@@ -1,0 +1,432 @@
+// Ported from desktop/src-tauri/src/probe.rs @ 1b877a8
+// Runner environment detection + testing.
+//
+// probe: CLI uses `which` + `--version`, HTTP uses `GET {base}/v1/models`.
+// test:  CLI makes a lightweight `--version` call, HTTP checks `/v1/models` (or a mini chat completion).
+//
+// HTTP probes fail fast with a 1-second timeout, CLI `--version` gets 10 seconds, tests 3 seconds.
+
+use futures::future::join_all;
+use serde::{Deserialize, Serialize};
+use std::time::Duration;
+use tokio::time::timeout;
+
+use super::runners::{Runner, CLI_PRESETS, HTTP_PRESETS};
+use super::shellenv;
+
+const PROBE_TIMEOUT: Duration = Duration::from_secs(1);
+/// `--version` of a CLI candidate. Node-based shims (pnpm/npm `.cmd` → cmd.exe → node) take ~2s on
+/// slow PCs and VMs; this only runs when the settings window opens or detection is re-run.
+const CLI_VERSION_TIMEOUT: Duration = Duration::from_secs(10);
+const TEST_TIMEOUT: Duration = Duration::from_secs(3);
+
+#[derive(Serialize, Deserialize, Clone, Debug)]
+#[serde(tag = "kind", rename_all = "lowercase")]
+pub enum Candidate {
+    Cli(CliCandidate),
+    Http(HttpCandidate),
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug)]
+#[serde(rename_all = "camelCase")]
+pub struct CliCandidate {
+    pub r#type: String,
+    pub display_name: String,
+    pub binary_path: String,
+    pub version_output: Option<String>,
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug)]
+#[serde(rename_all = "camelCase")]
+pub struct HttpCandidate {
+    pub r#type: String,
+    pub display_name: String,
+    pub base_url: String,
+    pub models: Vec<String>,
+}
+
+pub async fn probe_all() -> Vec<Candidate> {
+    let cli_futures = CLI_PRESETS.iter().map(|p| async move { probe_cli(p).await });
+    let http_futures = HTTP_PRESETS.iter().map(|p| async move { probe_http(p).await });
+
+    let (cli_results, http_results) = futures::join!(
+        join_all(cli_futures),
+        join_all(http_futures),
+    );
+
+    cli_results
+        .into_iter()
+        .flatten()
+        .map(Candidate::Cli)
+        .chain(http_results.into_iter().flatten().map(Candidate::Http))
+        .collect()
+}
+
+/// Resolves a binary name the way the user's shell would.
+///
+/// `which::which` searches this process's own PATH, and a macOS GUI app inherits a minimal
+/// one from launchd — Homebrew, npm-global, ~/.local/bin and friends are all absent. Every
+/// agent CLI lives in one of those, so detection found nothing at all when the app was
+/// opened from Finder while working fine when it was started from a terminal. The spawn
+/// paths already correct for this (`shellenv::apply`); detection has to as well.
+pub(crate) fn locate(binary: &str) -> Vec<String> {
+    let cwd = std::env::current_dir().ok();
+    let on_path = match (shellenv::login_path(), cwd) {
+        (Some(path), Some(cwd)) => which::which_in(binary, Some(path), cwd).ok(),
+        _ => which::which(binary).ok(),
+    };
+
+    // Every candidate is returned rather than just the first: a name on PATH is not proof of the
+    // right program. Claude Desktop puts its own `claude` there, so a hit has to be rejectable
+    // without giving up on the installs further down the list.
+    let mut found: Vec<String> = Vec::new();
+    if let Some(path) = on_path {
+        found.push(path.to_string_lossy().into_owned());
+    }
+    // Places installers use but do not always export.
+    if let Some(path) = fallback_path(binary) {
+        let path = path.to_string_lossy().into_owned();
+        if !found.contains(&path) {
+            found.push(path);
+        }
+    }
+    found
+}
+
+/// Installations that PATH may not cover.
+///
+/// Two cases show up in practice: Claude Desktop manages its own copy of the Claude Code binary
+/// under the app's data directory, and package managers drop global CLIs into their own bin
+/// directory, which is on PATH only after the shell (or the machine) has been restarted.
+fn fallback_path(binary: &str) -> Option<std::path::PathBuf> {
+    if binary == "claude" {
+        if let Some(found) = claude_desktop_path() {
+            return Some(found);
+        }
+    }
+    package_manager_path(binary)
+}
+
+/// Global bin directories of the common package managers, plus the native installer's.
+fn package_manager_path(binary: &str) -> Option<std::path::PathBuf> {
+    let home = std::env::var_os("HOME").or_else(|| std::env::var_os("USERPROFILE"))?;
+    let home = std::path::Path::new(&home);
+    let mut dirs: Vec<std::path::PathBuf> = vec![home.join(".local").join("bin")];
+
+    #[cfg(target_os = "windows")]
+    {
+        if let Some(local) = std::env::var_os("LOCALAPPDATA") {
+            dirs.push(std::path::Path::new(&local).join("pnpm"));
+        }
+        if let Some(roaming) = std::env::var_os("APPDATA") {
+            dirs.push(std::path::Path::new(&roaming).join("npm"));
+        }
+        dirs.push(home.join("AppData").join("Local").join("Yarn").join("bin"));
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        dirs.push(std::path::PathBuf::from("/usr/local/bin"));
+        dirs.push(std::path::PathBuf::from("/opt/homebrew/bin"));
+        dirs.push(home.join(".bun").join("bin"));
+    }
+
+    // On Windows the runnable file is usually the `.cmd` shim rather than a bare executable.
+    let names: Vec<String> = if cfg!(target_os = "windows") {
+        vec![format!("{binary}.cmd"), format!("{binary}.exe"), format!("{binary}.bat")]
+    } else {
+        vec![binary.to_string()]
+    };
+
+    dirs.into_iter()
+        .flat_map(|dir| names.iter().map(move |n| dir.join(n)))
+        .find(|p| p.is_file())
+}
+
+/// The copy of Claude Code that Claude Desktop downloads and manages for itself, under the app's
+/// data directory (`…/Claude/claude-code/<version>/…`). It is never added to PATH.
+fn claude_desktop_path() -> Option<std::path::PathBuf> {
+    let mut roots: Vec<std::path::PathBuf> = Vec::new();
+
+    // Claude Desktop's user-data directory, per platform.
+    #[cfg(target_os = "macos")]
+    if let Some(home) = std::env::var_os("HOME") {
+        roots.push(
+            std::path::Path::new(&home)
+                .join("Library/Application Support/Claude/claude-code"),
+        );
+    }
+    #[cfg(target_os = "windows")]
+    if let Some(appdata) = std::env::var_os("APPDATA") {
+        roots.push(std::path::Path::new(&appdata).join("Claude").join("claude-code"));
+    }
+    #[cfg(target_os = "linux")]
+    if let Some(home) = std::env::var_os("HOME") {
+        roots.push(std::path::Path::new(&home).join(".config/Claude/claude-code"));
+    }
+
+    roots.into_iter().find_map(|root| newest_bundled_claude(&root))
+}
+
+/// The executable inside the newest version directory under `root`.
+///
+/// Versions sit side by side (`2.1.227/`, `2.1.235/`, …) and the old ones are kept, so the
+/// directory names are compared to pick the current one.
+fn newest_bundled_claude(root: &std::path::Path) -> Option<std::path::PathBuf> {
+    let mut versions: Vec<std::path::PathBuf> = std::fs::read_dir(root)
+        .ok()?
+        .flatten()
+        .map(|e| e.path())
+        .filter(|p| p.is_dir())
+        .collect();
+    // Compared segment by segment as numbers: sorting the names as text would put 2.1.9 after
+    // 2.1.10 and hand back a stale build.
+    versions.sort_by_key(|p| {
+        p.file_name()
+            .and_then(|n| n.to_str())
+            .map(|n| {
+                n.split('.')
+                    .map(|part| part.parse::<u64>().unwrap_or(0))
+                    .collect::<Vec<_>>()
+            })
+            .unwrap_or_default()
+    });
+
+    for dir in versions.into_iter().rev() {
+        // macOS wraps it in an app bundle; the other platforms lay the binary out directly, and
+        // the exact depth has changed between releases — so a few known shapes are tried.
+        let candidates = [
+            dir.join("claude.app/Contents/MacOS/claude"),
+            dir.join(exe_name("claude")),
+            dir.join("bin").join(exe_name("claude")),
+            dir.join("claude").join(exe_name("claude")),
+        ];
+        if let Some(hit) = candidates.into_iter().find(|p| p.is_file()) {
+            return Some(hit);
+        }
+    }
+    None
+}
+
+fn exe_name(stem: &str) -> String {
+    if cfg!(target_os = "windows") {
+        format!("{stem}.exe")
+    } else {
+        stem.to_string()
+    }
+}
+
+/// Output of one `--version` run: `None` when it timed out or could not be started, otherwise the
+/// exit status and trimmed stdout.
+struct VersionRun {
+    success: bool,
+    stdout: String,
+}
+
+async fn run_version(binary_path: &str) -> Option<VersionRun> {
+    let mut cmd = shellenv::command_for(std::path::Path::new(binary_path));
+    cmd.arg("--version");
+    #[cfg(target_os = "windows")]
+    cmd.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
+    match timeout(CLI_VERSION_TIMEOUT, cmd.output()).await {
+        Ok(Ok(out)) => Some(VersionRun {
+            success: out.status.success(),
+            stdout: String::from_utf8_lossy(&out.stdout).trim().to_string(),
+        }),
+        _ => None,
+    }
+}
+
+/// Whether a `claude` candidate is known NOT to be the Claude Code CLI. Claude Desktop ships an
+/// executable with the same name that instantly answers `--version` with its bare app version
+/// (`1.32885.1`); the CLI tags its output (`2.1.227 (Claude Code)`). Only an actual answer without
+/// that tag disqualifies — a timeout or launch failure says nothing about identity (slow pnpm/npm
+/// `.cmd` shims on VMs can take seconds), so such candidates are kept.
+fn is_not_claude_code(run: Option<&VersionRun>) -> bool {
+    matches!(run, Some(r) if !r.stdout.is_empty() && !r.stdout.contains("Claude Code"))
+}
+
+async fn probe_cli(p: &super::runners::CliPreset) -> Option<CliCandidate> {
+    // Names cannot tell Claude Code from Claude Desktop's `claude`, so each candidate is asked to
+    // identify itself and the impostor is skipped over. The same `--version` run supplies the
+    // displayed version, so each candidate is executed once.
+    for binary_path in locate(p.binary) {
+        let run = run_version(&binary_path).await;
+        if p.binary == "claude" && is_not_claude_code(run.as_ref()) {
+            continue;
+        }
+        // A failed or timed-out --version still counts as a candidate — passing `which` is enough.
+        let version_output = run.filter(|r| r.success).map(|r| r.stdout);
+        return Some(CliCandidate {
+            r#type: p.r#type.to_string(),
+            display_name: p.display_name.to_string(),
+            binary_path,
+            version_output,
+        });
+    }
+    None
+}
+
+async fn probe_http(p: &super::runners::HttpPreset) -> Option<HttpCandidate> {
+    let url = format!("{}/models", p.base_url.trim_end_matches('/'));
+    let client = crate::http::builder()
+        .timeout(PROBE_TIMEOUT)
+        .build()
+        .ok()?;
+    let res = client.get(&url).send().await.ok()?;
+    if !res.status().is_success() {
+        return None;
+    }
+    let body: serde_json::Value = res.json().await.ok()?;
+    let models = parse_models(&body);
+    Some(HttpCandidate {
+        r#type: p.r#type.to_string(),
+        display_name: p.display_name.to_string(),
+        base_url: p.base_url.to_string(),
+        models,
+    })
+}
+
+fn parse_models(v: &serde_json::Value) -> Vec<String> {
+    // OpenAI standard: { data: [ { id }, ... ] }
+    if let Some(arr) = v.get("data").and_then(|d| d.as_array()) {
+        return arr
+            .iter()
+            .filter_map(|item| item.get("id").and_then(|s| s.as_str()).map(String::from))
+            .collect();
+    }
+    // Ollama /api/tags fallback
+    if let Some(arr) = v.get("models").and_then(|d| d.as_array()) {
+        return arr
+            .iter()
+            .filter_map(|item| {
+                item.get("name")
+                    .or_else(|| item.get("id"))
+                    .and_then(|s| s.as_str())
+                    .map(String::from)
+            })
+            .collect();
+    }
+    vec![]
+}
+
+// ---------- Tests ----------
+
+#[derive(Serialize, Deserialize, Debug)]
+#[serde(rename_all = "camelCase")]
+pub struct TestResult {
+    pub ok: bool,
+    pub detail: String,
+}
+
+pub async fn test_runner(runner: &Runner) -> TestResult {
+    match runner {
+        Runner::Cli(r) => {
+            let mut c = shellenv::command_for(std::path::Path::new(&r.binary));
+            c.arg("--version");
+            #[cfg(target_os = "windows")]
+            c.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
+            // Same PATH correction the real spawn applies, in the same order — a runner
+            // registered by bare name is unreachable otherwise, and the test would report
+            // a broken runner that in fact runs fine.
+            shellenv::apply(&mut c, &r.env);
+            for (k, v) in &r.env {
+                c.env(k, v);
+            }
+            let cmd = timeout(TEST_TIMEOUT, c.output()).await;
+            match cmd {
+                Ok(Ok(out)) => {
+                    if out.status.success() {
+                        TestResult {
+                            ok: true,
+                            detail: String::from_utf8_lossy(&out.stdout).trim().to_string(),
+                        }
+                    } else {
+                        TestResult {
+                            ok: false,
+                            detail: format!(
+                                "exit {:?}: {}",
+                                out.status.code(),
+                                String::from_utf8_lossy(&out.stderr).trim()
+                            ),
+                        }
+                    }
+                }
+                Ok(Err(e)) => TestResult {
+                    ok: false,
+                    detail: format!("spawn 실패 ({}): {e}", r.binary),
+                },
+                Err(_) => TestResult {
+                    ok: false,
+                    detail: format!("타임아웃 ({}s) — binary 경로 또는 PATH 확인", TEST_TIMEOUT.as_secs()),
+                },
+            }
+        }
+        Runner::Http(r) => {
+            let url = format!("{}/models", r.base_url.trim_end_matches('/'));
+            let builder = crate::http::builder().timeout(TEST_TIMEOUT);
+            let client = match builder.build() {
+                Ok(c) => c,
+                Err(e) => return TestResult { ok: false, detail: format!("client build: {e}") },
+            };
+            let mut req = client.get(&url);
+            if let Some(key) = &r.api_key {
+                req = req.bearer_auth(key);
+            }
+            match req.send().await {
+                Ok(res) => {
+                    let status = res.status();
+                    if status.is_success() {
+                        let body: serde_json::Value = res.json().await.unwrap_or_default();
+                        let models = parse_models(&body);
+                        // A proxy in front of several vendors answers with dozens of names, and
+                        // the whole list belongs in the model editor, not in a one-line result.
+                        // The count is the part that says the endpoint works.
+                        const SHOWN: usize = 5;
+                        let sample = models.iter().take(SHOWN).cloned().collect::<Vec<_>>().join(", ");
+                        let detail = if models.len() > SHOWN {
+                            format!(
+                                "모델 {}개 확인: {} 외 {}개",
+                                models.len(),
+                                sample,
+                                models.len() - SHOWN
+                            )
+                        } else {
+                            format!("모델 {}개 확인: {}", models.len(), sample)
+                        };
+                        TestResult { ok: true, detail }
+                    } else {
+                        TestResult { ok: false, detail: format!("HTTP {status}") }
+                    }
+                }
+                Err(e) => TestResult {
+                    ok: false,
+                    detail: format!("연결 실패: {e}"),
+                },
+            }
+        }
+    }
+}
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn run(stdout: &str) -> VersionRun {
+        VersionRun { success: true, stdout: stdout.to_string() }
+    }
+
+    #[test]
+    fn desktop_answer_is_rejected() {
+        assert!(is_not_claude_code(Some(&run("1.32885.1"))));
+    }
+
+    #[test]
+    fn claude_code_answer_is_kept() {
+        assert!(!is_not_claude_code(Some(&run("2.1.118 (Claude Code)"))));
+    }
+
+    #[test]
+    fn timeout_or_launch_failure_is_kept() {
+        assert!(!is_not_claude_code(None));
+        assert!(!is_not_claude_code(Some(&run(""))));
+    }
+}

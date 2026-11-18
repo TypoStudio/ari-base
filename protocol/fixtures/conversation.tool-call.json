@@ -1,0 +1,28 @@
+{
+  "outer": {
+    "protocolVersion": 1,
+    "deploymentId": "https://issue.example-a.test",
+    "keyGeneration": 0,
+    "senderId": "dev_5BsJZSPshSbKBs11uZRzuQ",
+    "targetId": "brw_19CAqY3_VUp3r-nz-R9mxA",
+    "conversationId": "conv_eBDSuDrJ2V6vMAmsykyHJg",
+    "seq": 1,
+    "expiresAtMs": 1789000060000,
+    "direction": "device-to-browser",
+    "ciphertext": "C4bHGfJIJsPFr_7u3jW97xoAjkQDwed_IDR8DxikO5V2uRlhNzt0OEIRKWS_cxqi6dTf43-o1hmCXV07GQf1GYRzhSugL28zklKZuJTVvIvMqwY_BbmwKKqC9I5xERmX"
+  },
+  "inner": {
+    "type": "conversation.tool-call",
+    "conversationId": "conv_eBDSuDrJ2V6vMAmsykyHJg",
+    "generation": 1,
+    "seq": 120,
+    "emittedAtMs": 1789000130500,
+    "turnId": "turn_qfZyml9VRL9QpLdoQ0P5cQ",
+    "toolUseId": "toolu_01A2b3C4d5E6f7G8h9I0jK",
+    "name": "Bash",
+    "input": {
+      "command": "git status --short",
+      "description": "커밋되지 않은 파일 확인"
+    }
+  }
+}

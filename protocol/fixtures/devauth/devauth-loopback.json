@@ -1,0 +1,24 @@
+{
+  "authorization": "Relay-Device dev_zGXqvyeSkOnjFVYyQRmpxw.1789000045000.zH-frja8mpuKSDpZtg0cD83N0Oxd2rg868k0CQNzU1MB7_h3hXyOHkzpJ0gLSBgjSjsr6l_oneuVd245yc1tZw",
+  "body": "{\"protocolVersions\":[1],\"runningConversations\":3}",
+  "deploymentOrigin": "http://localhost:5173",
+  "deviceId": "dev_zGXqvyeSkOnjFVYyQRmpxw",
+  "label": "heartbeat against the local docker stack (http on loopback)",
+  "method": "POST",
+  "path": "/api/agent/devices/dev_zGXqvyeSkOnjFVYyQRmpxw/heartbeat",
+  "payloadHex": "5349544b52454c41592d444556415554482d76320015687474703a2f2f6c6f63616c686f73743a35313733001a6465765f7a475871767965536b4f6e6a4656597951526d707877000d313738393030303034353030300004504f535400372f6170692f6167656e742f646576696365732f6465765f7a475871767965536b4f6e6a4656597951526d7078772f6865617274626561740020f7c810441639d3c306fed9c00445ade4a63da8a907b3ef87c1160f2b056f393b",
+  "privateJwk": {
+    "crv": "P-256",
+    "d": "Lx4NfGtaSTgnFgX049LBsJ-OfWxbSjkoFwb15NPCsaA",
+    "kty": "EC",
+    "x": "Iv7LMldGqGHHxOoRAZODPkXOAWK0hzk-HqA8MtZJe_Q",
+    "y": "vSGGFTU-e5jE-oyK1WrklJzgm1sWXdM5TFCt1FST7Dk"
+  },
+  "publicJwk": {
+    "crv": "P-256",
+    "kty": "EC",
+    "x": "Iv7LMldGqGHHxOoRAZODPkXOAWK0hzk-HqA8MtZJe_Q",
+    "y": "vSGGFTU-e5jE-oyK1WrklJzgm1sWXdM5TFCt1FST7Dk"
+  },
+  "tsMs": 1789000045000
+}

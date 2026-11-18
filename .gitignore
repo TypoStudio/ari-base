@@ -1,0 +1,33 @@
+node_modules/
+dist/
+target/
+*.tsbuildinfo
+
+.env
+.env.*
+!.env.example
+app/scripts/publish.*.env
+
+*.log
+.DS_Store
+.idea/
+.vscode/
+.claude/
+.omc/
+coverage/
+*.tgz
+
+# 서명 키·인증서 — 절대 커밋하지 않는다
+*.key
+*.p8
+*.p12
+*.pem
+app/scripts/publish.env
+
+# 로컬 DB·서버 실행 파일
+*.db
+*.sqlite*
+*-wal
+*-shm
+server.json
+server.lock

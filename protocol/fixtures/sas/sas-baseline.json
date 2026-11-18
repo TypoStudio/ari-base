@@ -1,0 +1,34 @@
+{
+  "browserFingerprint": "b8ZqkEhh",
+  "browserPrivateJwk": {
+    "crv": "P-256",
+    "d": "IiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiI",
+    "kty": "EC",
+    "x": "1lqTl3yqPRsIGFL_V6eeRl8WYFdzBLrq1QXdOkhYnPM",
+    "y": "UBheiVNy32Ih6joTdVfkc_3bZ1XwW9UHw8Uz_OnJEoU"
+  },
+  "browserPublicJwk": {
+    "crv": "P-256",
+    "kty": "EC",
+    "x": "1lqTl3yqPRsIGFL_V6eeRl8WYFdzBLrq1QXdOkhYnPM",
+    "y": "UBheiVNy32Ih6joTdVfkc_3bZ1XwW9UHw8Uz_OnJEoU"
+  },
+  "confirmCode": "644871",
+  "deploymentId": "https://issue.example-a.test",
+  "deviceFingerprint": "K60P1hDZ",
+  "devicePrivateJwk": {
+    "crv": "P-256",
+    "d": "ERERERERERERERERERERERERERERERERERERERERERE",
+    "kty": "EC",
+    "x": "AhfmF_C2RDkoJ4-WmZ5pojpPLBUr321s32bluAKC1O0",
+    "y": "GUp968uXcS0t2jyoWqh2Wlb0X8dYWZZS8ol8ZTBuV5Q"
+  },
+  "devicePublicJwk": {
+    "crv": "P-256",
+    "kty": "EC",
+    "x": "AhfmF_C2RDkoJ4-WmZ5pojpPLBUr321s32bluAKC1O0",
+    "y": "GUp968uXcS0t2jyoWqh2Wlb0X8dYWZZS8ol8ZTBuV5Q"
+  },
+  "label": "SAS for https://issue.example-a.test / pair_eBDSuDrJ2V6vMAmsykyHJg",
+  "pairingId": "pair_eBDSuDrJ2V6vMAmsykyHJg"
+}

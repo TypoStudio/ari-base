@@ -1,0 +1,33 @@
+{
+  "outer": {
+    "protocolVersion": 1,
+    "deploymentId": "http://localhost:5173",
+    "keyGeneration": 0,
+    "senderId": "brw_TBMV29Rc0_IWkCf2Zu423Q",
+    "targetId": "dev_nZXsqIOnrF3mfayNANxCqQ",
+    "conversationId": "-",
+    "seq": 5,
+    "expiresAtMs": 1789000016000,
+    "direction": "browser-to-device",
+    "ciphertext": "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
+    "signature": "ydTS6oEQ8hyamehwn46o6p5qxhDoxFSRcVTTiM53p6NnxdUcOnpzgRP196DxxApcBS7XGBINxS2fcxXvh5X1Hg"
+  },
+  "inner": {
+    "type": "workspace.git-stages",
+    "commandId": "cmd_Rel3aseBr4nch5Wk2p4rTz",
+    "clientRequestId": "req_Rel3aseBr4nch5Wk2p4rTz",
+    "conversationId": "-",
+    "generation": 0,
+    "issuedAtMs": 1789000101000,
+    "expectedRevision": null,
+    "workspaceId": "wks_OLe8tU4HoS9xjMAJuz16yA",
+    "issueCodes": [
+      "DEV-412",
+      "DEV-413"
+    ],
+    "releaseBranches": [
+      "main",
+      "release/*"
+    ]
+  }
+}

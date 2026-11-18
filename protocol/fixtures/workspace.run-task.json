@@ -1,0 +1,26 @@
+{
+  "outer": {
+    "protocolVersion": 1,
+    "deploymentId": "https://issue.example-a.test",
+    "keyGeneration": 0,
+    "senderId": "brw_19CAqY3_VUp3r-nz-R9mxA",
+    "targetId": "dev_5BsJZSPshSbKBs11uZRzuQ",
+    "conversationId": "-",
+    "seq": 11,
+    "expiresAtMs": 1789000030000,
+    "direction": "browser-to-device",
+    "ciphertext": "XrYKgO32Kd_oDucVcb-b6bka5M1uKVt-DQnSO2NWfZaoXml-wn_PkZOIMxBu1wILuxkZWwgz2jCdTKzopRzaS2iFeTJp61ybi4sNk5g6ZcY9Ex6g21MMzuVkbcUVfyUI",
+    "signature": "jnyLHyVci33Dl2MkIBowDM4QGYNc2Ww2JtJoOkrdUQ8NhWIWt2znQDHStkDVZWkzZMJLUzBOXnPL8f7FMeZNsw"
+  },
+  "inner": {
+    "type": "workspace.run-task",
+    "commandId": "cmd_U8YGXUcDWx3vCtuP3v4r2w",
+    "clientRequestId": "req_VqoKjc_ZsweOgOem0PSr9w",
+    "conversationId": "-",
+    "generation": 0,
+    "issuedAtMs": 1789000110000,
+    "expectedRevision": null,
+    "workspaceId": "wks_Dv9-WBNZPiULBKiZyhDXkQ",
+    "command": "npm run lint"
+  }
+}

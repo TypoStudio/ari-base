@@ -1,0 +1,24 @@
+{
+  "authorization": "Relay-Device dev_zGXqvyeSkOnjFVYyQRmpxw.1789000090000.DC14GLJFif4yAYrFOKr3mPDfnhWCJn14X7NRpV06JmCWN6oZfLaeMxtYZph7qOS_-oivzvr3dx_v5xR9By5ijA",
+  "body": "",
+  "deploymentOrigin": "https://issue.example-a.test",
+  "deviceId": "dev_zGXqvyeSkOnjFVYyQRmpxw",
+  "label": "a second device on the first server — same origin, different id and key",
+  "method": "POST",
+  "path": "/api/agent/devices/dev_zGXqvyeSkOnjFVYyQRmpxw/heartbeat",
+  "payloadHex": "5349544b52454c41592d444556415554482d7632001c68747470733a2f2f69737375652e6578616d706c652d612e74657374001a6465765f7a475871767965536b4f6e6a4656597951526d707877000d313738393030303039303030300004504f535400372f6170692f6167656e742f646576696365732f6465765f7a475871767965536b4f6e6a4656597951526d7078772f6865617274626561740020e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+  "privateJwk": {
+    "crv": "P-256",
+    "d": "d2ZVRDMiEQD_7t3Mu6qZiHdmVUQzIhEA_-7dzLuqmYc",
+    "kty": "EC",
+    "x": "ScHZbQZYJLX6Mxs4s1FKOdVEy9EdjfLg356WnKHFF_E",
+    "y": "yfzgLkRhmYSBP2tqyvF7ILJKpxDR3hS1Lo1OUM5Eho0"
+  },
+  "publicJwk": {
+    "crv": "P-256",
+    "kty": "EC",
+    "x": "ScHZbQZYJLX6Mxs4s1FKOdVEy9EdjfLg356WnKHFF_E",
+    "y": "yfzgLkRhmYSBP2tqyvF7ILJKpxDR3hS1Lo1OUM5Eho0"
+  },
+  "tsMs": 1789000090000
+}

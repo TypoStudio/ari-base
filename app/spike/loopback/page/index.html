@@ -1,0 +1,208 @@
+<!doctype html>
+<html lang="ko">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>RLY-0-3 loopback compatibility spike</title>
+<style>
+  :root { color-scheme: light dark; }
+  body { font: 14px/1.5 -apple-system, "Segoe UI", system-ui, sans-serif; margin: 0; padding: 24px; max-width: 940px; }
+  h1 { font-size: 18px; margin: 0 0 4px; }
+  h2 { font-size: 14px; margin: 24px 0 8px; text-transform: uppercase; letter-spacing: .04em; opacity: .7; }
+  .warn { border: 1px solid #d08700; background: #fff8e1; color: #5c4400; padding: 12px 14px; border-radius: 6px; margin: 16px 0; }
+  .row { display: flex; gap: 12px; flex-wrap: wrap; align-items: flex-end; margin-bottom: 12px; }
+  label { display: flex; flex-direction: column; gap: 4px; font-size: 12px; }
+  input { font: inherit; padding: 6px 8px; border: 1px solid #bbb; border-radius: 4px; min-width: 220px; }
+  button { font: inherit; padding: 7px 12px; border: 1px solid #888; border-radius: 4px; background: #f4f4f4; cursor: pointer; }
+  button:hover { background: #e8e8e8; }
+  pre { background: #111; color: #d6ffd6; padding: 12px; border-radius: 6px; overflow: auto; max-height: 420px; white-space: pre-wrap; word-break: break-all; }
+  code { background: rgba(127,127,127,.18); padding: 1px 5px; border-radius: 3px; }
+  .meta { font-size: 12px; opacity: .8; }
+</style>
+</head>
+<body>
+
+<h1>RLY-0-3 · 브라우저 루프백 호환성 스파이크</h1>
+<p class="meta">
+  이 페이지는 <code>desktop/spike/loopback/server</code> 를 상대로 <code>http://127.0.0.1:&lt;port&gt;</code> 직접 호출이
+  브라우저별로 되는지 확인한다. 결과는 <code>docs/relay-browser-support.md</code> 표에 기록한다.
+</p>
+
+<div class="warn">
+  <b>반드시 HTTPS 배포 origin 에서 열 것.</b>
+  <code>file://</code> 로 열면 <code>Origin: null</code> 이 되고, 평문 <code>http://</code> 로 열면 혼합 콘텐츠 차단이
+  적용되지 않아 <b>측정값이 의미를 잃는다</b>. 이 스파이크가 답하려는 질문은 정확히 "HTTPS 페이지가 평문 루프백을 부를 수
+  있는가"이기 때문이다.
+  <br /><br />
+  방법 (둘 중 하나):
+  <ol style="margin:6px 0 0; padding-left:20px">
+    <li><b>스테이징 배포에 임시로 얹기</b> — 이 파일을 <code>web/public/relay-spike.html</code> 로 복사하고 스테이징을
+      배포한 뒤 <code>https://&lt;staging&gt;/relay-spike.html</code> 로 연다. 측정이 끝나면 파일을 지운다.
+      (<code>web/public/</code> 는 그대로 정적 배포되므로 빌드 수정이 필요 없다. 단 <code>web/src/</code> 는 건드리지 않는다.)</li>
+    <li><b>로컬 TLS 프록시</b> — <code>python3 -m http.server 8000 --directory desktop/spike/loopback/page</code> 를 띄우고
+      그 앞에 TLS 종단을 둔다(예: <code>caddy reverse-proxy --from https://localhost:8443 --to 127.0.0.1:8000</code>).
+      이때 페이지 origin 은 <code>https://localhost:8443</code> 이다.</li>
+  </ol>
+  어느 쪽이든 서버를 띄울 때 <b>이 페이지의 origin 을 그대로</b> <code>--origin</code> 으로 넘겨야 한다. 아래 "서버 실행
+  명령"을 복사해 쓰면 된다.
+</div>
+
+<h2>대상</h2>
+<div class="row">
+  <label>루프백 origin
+    <input id="host" value="http://127.0.0.1" />
+  </label>
+  <label>포트
+    <input id="port" value="27411" style="min-width:110px" />
+  </label>
+  <label>이 페이지 origin (서버에 넘길 값)
+    <input id="pageOrigin" readonly />
+  </label>
+</div>
+<p class="meta">서버 실행 명령: <code id="cmd"></code></p>
+
+<h2>측정</h2>
+<div class="row">
+  <button id="btnCaps">fetch capabilities</button>
+  <button id="btnEcho">POST echo</button>
+  <button id="btnSse">open SSE</button>
+  <button id="btnSseClose">close SSE</button>
+  <button id="btnPoll">poll 1s ×10</button>
+  <button id="btnClear">clear</button>
+</div>
+
+<h2>결과</h2>
+<pre id="out">준비됨. 브라우저·버전: <span id="ua"></span></pre>
+
+<script>
+// RLY-0-3 loopback spike page. No build step, no dependencies on purpose:
+// it has to be droppable into any static host on the HTTPS staging origin.
+(function () {
+  'use strict';
+
+  var out = document.getElementById('out');
+  var hostInput = document.getElementById('host');
+  var portInput = document.getElementById('port');
+  var pageOrigin = document.getElementById('pageOrigin');
+  var cmd = document.getElementById('cmd');
+  var source = null;
+
+  document.getElementById('ua').textContent = navigator.userAgent;
+  pageOrigin.value = location.origin;
+
+  function base() {
+    return hostInput.value.replace(/\/+$/, '') + ':' + portInput.value.trim();
+  }
+
+  function refreshCmd() {
+    cmd.textContent =
+      'cargo run -- --port ' + (portInput.value.trim() || '27411') + ' --origin ' + location.origin;
+  }
+  portInput.addEventListener('input', refreshCmd);
+  refreshCmd();
+
+  function log(line) {
+    var stamp = new Date().toISOString().slice(11, 23);
+    out.textContent += '\n[' + stamp + '] ' + line;
+    out.scrollTop = out.scrollHeight;
+  }
+
+  // A failed cross-origin fetch rejects with an opaque TypeError, so the message is
+  // recorded verbatim - it is the only signal distinguishing a CORS / private-network
+  // block from a plain connection refusal, and it differs per browser.
+  function describeError(err) {
+    return (err && err.name ? err.name : 'Error') + ': ' + (err && err.message ? err.message : String(err));
+  }
+
+  async function timed(label, run) {
+    var started = performance.now();
+    try {
+      var text = await run();
+      log(label + ' OK ' + Math.round(performance.now() - started) + 'ms · ' + text);
+    } catch (err) {
+      log(label + ' FAIL ' + Math.round(performance.now() - started) + 'ms · ' + describeError(err));
+    }
+  }
+
+  // 1) Plain cross-origin GET. This is the single question D2 hangs on.
+  document.getElementById('btnCaps').addEventListener('click', function () {
+    timed('GET /v1/capabilities', async function () {
+      var res = await fetch(base() + '/v1/capabilities', { method: 'GET', cache: 'no-store' });
+      var body = await res.text();
+      return 'HTTP ' + res.status + ' · ' + body;
+    });
+  });
+
+  // 2) POST with application/json forces a CORS preflight, which is also where
+  //    Chromium asks for Access-Control-Allow-Private-Network.
+  document.getElementById('btnEcho').addEventListener('click', function () {
+    timed('POST /v1/echo (preflighted)', async function () {
+      var payload = { spike: 'RLY-0-3', at: new Date().toISOString(), origin: location.origin };
+      var res = await fetch(base() + '/v1/echo', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload),
+        cache: 'no-store'
+      });
+      var body = await res.text();
+      return 'HTTP ' + res.status + ' · ' + body;
+    });
+  });
+
+  // 3) SSE. EventSource carries Origin and needs CORS just like fetch, but it is a
+  //    long-lived plaintext connection - the part most likely to be cut.
+  document.getElementById('btnSse').addEventListener('click', function () {
+    if (source) { log('SSE already open, closing first'); source.close(); source = null; }
+    var opened = performance.now();
+    var ticks = 0;
+    log('SSE opening ' + base() + '/v1/events');
+    source = new EventSource(base() + '/v1/events');
+    source.onopen = function () {
+      log('SSE open ' + Math.round(performance.now() - opened) + 'ms · readyState=' + source.readyState);
+    };
+    source.addEventListener('tick', function (event) {
+      ticks += 1;
+      log('SSE tick #' + ticks + ' · ' + event.data);
+    });
+    source.onerror = function () {
+      // EventSource hides the reason; readyState 0 means it is retrying, 2 means closed.
+      log('SSE error after ' + ticks + ' ticks · readyState=' + (source ? source.readyState : 'n/a'));
+    };
+  });
+
+  document.getElementById('btnSseClose').addEventListener('click', function () {
+    if (!source) { log('SSE not open'); return; }
+    source.close();
+    source = null;
+    log('SSE closed by page');
+  });
+
+  // 4) Short polling - the D2 fallback. Ten one-second GETs; the per-request latency
+  //    tells whether the browser re-runs a preflight or throttles background tabs.
+  document.getElementById('btnPoll').addEventListener('click', async function () {
+    log('poll start (10 × 1s)');
+    var ok = 0;
+    var failures = 0;
+    for (var i = 1; i <= 10; i += 1) {
+      var started = performance.now();
+      try {
+        var res = await fetch(base() + '/v1/capabilities', { cache: 'no-store' });
+        await res.text();
+        ok += 1;
+        log('poll ' + i + '/10 HTTP ' + res.status + ' · ' + Math.round(performance.now() - started) + 'ms');
+      } catch (err) {
+        failures += 1;
+        log('poll ' + i + '/10 FAIL · ' + describeError(err));
+      }
+      if (i < 10) { await new Promise(function (r) { setTimeout(r, 1000); }); }
+    }
+    log('poll done · ok=' + ok + ' fail=' + failures);
+  });
+
+  document.getElementById('btnClear').addEventListener('click', function () {
+    out.textContent = '지워짐. 브라우저·버전: ' + navigator.userAgent;
+  });
+})();
+</script>
+</body>
+</html>

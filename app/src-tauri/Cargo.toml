@@ -1,0 +1,172 @@
+[package]
+name = "ari-base-desktop"
+version = "0.3.3"
+description = "Simple Issue Tracker — server windows and a tray-resident agent execution host"
+authors = ["TypoStudio"]
+edition = "2021"
+rust-version = "1.90"
+
+[lib]
+name = "simple_issue_tracker_relay_lib"
+crate-type = ["staticlib", "cdylib", "rlib"]
+
+[build-dependencies]
+tauri-build = { version = "2.7.4", features = [] }
+# `build.rs` reads `brand.json` (design §8).
+serde_json = "1"
+
+[dependencies]
+# `tray-icon` is the whole point of this app; `image-png` lets the tray take the bundled PNG icon.
+tauri = { version = "2.12.5", features = ["tray-icon", "image-png"] }
+tauri-plugin-opener = "2"
+tauri-plugin-deep-link = "2"
+# Registered on every platform, unlike `desktop/`: a second launch must hand its `sitk://` link to
+# the instance that owns the tray icon, which may have no window open.
+tauri-plugin-single-instance = { version = "2.4", features = ["deep-link"] }
+# Native confirmations and folder/file pickers (RLY-1-3 `NativeUi`). A tray app has no page to
+# put a prompt on, and design §8 forbids satisfying these remotely, so the OS dialog is the only
+# place these questions can be asked.
+tauri-plugin-dialog = "2"
+# ---- RLY-5-5 packaging. Same major versions as `desktop/src-tauri/Cargo.toml` for the updater, so
+# the two apps verify signatures with the same code path — and, since IST-86-2, read the same
+# manifests (`latest-*.json`), so an old desktop install updates into this app.
+tauri-plugin-updater = "2"
+# Opt-in launch at login. Default off and only ever switched from the settings window: an app that
+# put itself in the login items without being asked is one the user finds by accident later.
+tauri-plugin-autostart = "2"
+# ---- IST-86-3 window features, same major versions as `desktop/src-tauri/Cargo.toml`.
+# Maximised/fullscreen state and the geometry file the placement plugin reads back.
+tauri-plugin-window-state = "2"
+# The menu bar's language: it exists before any server is picked, so the OS is all there is to ask.
+sys-locale = "0.3"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "sync", "time", "net", "io-util", "fs", "process"] }
+# Local store (RLY-1-2, decision D4). `bundled` compiles SQLite in, so the app does not depend on
+# whichever version the OS ships; SQLCipher is deliberately not used — the key stays in the OS
+# credential store and only the work columns are encrypted.
+rusqlite = { version = "0.41", features = ["bundled"] }
+# The same AEAD the transport uses (`docs/relay-crypto-decision.md`), reused for the at-rest blobs.
+aes-gcm = "0.10"
+# OS credential store. Same major version as `desktop/`, different service name (D4).
+keyring = "4"
+# Single-process lock on the app data directory. Chosen over `fd-lock` for the smaller tree: one
+# `libc` call on unix, which is already in the dependency graph.
+fs2 = "0.4"
+# Relay transport crypto (RLY-2-1, decision D1). The suite is fixed by
+# `docs/relay-crypto-decision.md`: every primitive below is also native in WebCrypto, which is what
+# lets the browser hold a non-extractable private key. No primitive is written here.
+p256 = { version = "0.13", features = ["ecdh", "ecdsa", "arithmetic"] }
+elliptic-curve = { version = "0.13", features = ["sec1"] }
+ecdsa = { version = "0.16", features = ["signing", "verifying"] }
+hkdf = "0.12"
+sha2 = "0.10"
+# `OsRng` for the long-term device identity key. Same major version as the one `p256` expects.
+rand_core = { version = "0.6", features = ["std"] }
+# base64url, no padding: the JWK coordinate and envelope field encoding shared with the browser.
+base64 = "0.22"
+# ---- RLY-1-5 (runtime port 2). Same major versions as `desktop/src-tauri/Cargo.toml`, because
+# these modules are ports rather than rewrites and a version skew would change their behaviour.
+# Job ids and, later, conversation ids.
+uuid = { version = "1", features = ["v4", "serde"] }
+# Epoch-millis timestamps and RFC 3339 lease/expiry parsing (`jobguard`, `mcp`, `logins`).
+chrono = { version = "0.4", features = ["serde"] }
+# Minting and revoking the MCP API token on the deployment server (`mcp`). `rustls-tls` rather
+# than the system stack, as in `desktop/`, so the build does not need OpenSSL headers.
+reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "json"] }
+# Scheme/host parsing for `mcp::reachable_base`. A hand-rolled check on a string that decides
+# where a bearer token may be sent is exactly the kind that gets a host wrong.
+url = "2"
+# ---- RLY-2-5 loopback API server (decision D2). The RLY-0-3 spike used `tiny_http` because it had
+# no runtime to fit into and a five-crate tree was the point; this one runs inside the app, where
+# tokio is already the runtime and `tauri`/`reqwest` already pull hyper in, so these three add an
+# HTTP/1.1 server and no new transitive tree. RLY-2-7 also needs a streaming response body, which a
+# thread-per-request server can only give by holding a thread per attached browser.
+hyper = { version = "1", features = ["http1", "server"] }
+hyper-util = { version = "0.1", features = ["tokio"] }
+http-body-util = "0.1"
+# ---- RLY-1-4 (runtime port 1 — sessions·runners). Same major versions as
+# `desktop/src-tauri/Cargo.toml`, for the same reason as the RLY-1-5 block above.
+# Resolving a runner binary the way the user's login shell would (`probe::locate`). Searching
+# `$PATH` by hand is what made detection find nothing when the app was opened from Finder.
+which = "6"
+# `join_all`/`join!` over the runner probes, so detection is one timeout rather than twenty.
+futures = "0.3"
+# Only ever pulled in by the `test-support` feature below — `runtime::test_ctx` puts its store in
+# a throwaway directory. Optional so a release build does not carry it.
+tempfile = { version = "3", optional = true }
+tokio-tungstenite = { version = "0.26", default-features = false, features = ["handshake"] }
+# ---- IST-86-5 Standalone. `tar` is already in the tree through the updater. `xz2` with `static`
+# builds its own liblzma: without it, it links whatever pkg-config finds on the build machine, and
+# Homebrew's dylib is not on a user's machine. `hmac` is the version `hkdf` already uses; `semver`
+# is already in the tree through tauri.
+tar = "0.4"
+xz2 = { version = "0.1", features = ["static"] }
+hmac = "0.12"
+semver = "1"
+# The package signature, with the updater's key. The version the updater plugin already uses.
+minisign-verify = "0.2"
+
+[target.'cfg(unix)'.dependencies]
+# Killing an agent's whole process group. Killing only the child leaves the MCP servers it
+# spawned running, and those accumulate across every session restart.
+libc = "0.2"
+
+[target.'cfg(target_os = "macos")'.dependencies]
+# IST-86-3. Native window tabs: AppKit's NSWindowTabGroup has no Tauri binding.
+objc2 = "0.6"
+# The key and right-click monitors: `addLocalMonitorForEventsMatchingMask:handler:` takes a block.
+block2 = "0.6"
+# NSRect and friends, for the titlebar buttons and measuring the content area the tab bar leaves.
+objc2-foundation = "0.3"
+# The content rule list every window is built with (`shell/content_filter.rs`). Same version as
+# tauri's own dependency, whose `with_webview_configuration` takes this crate's type.
+objc2-web-kit = { version = "0.3", default-features = false, features = ["std", "block2", "objc2-app-kit", "WKContentRuleList", "WKContentRuleListStore", "WKUserContentController", "WKWebViewConfiguration"] }
+
+[target.'cfg(windows)'.dependencies]
+# The navigation filter (`shell/content_filter.rs`). Same versions as wry's, whose
+# `PlatformWebview::controller` hands out these crates' types, so the lock gains no second copy.
+webview2-com = "0.39"
+windows = { version = "0.62", features = [
+  # The Microsoft runtime install (`standalone/vc_runtime_win.rs`): the signature check and the UAC launch.
+  "Win32_Foundation",
+  "Win32_Security",
+  "Win32_Security_Cryptography",
+  "Win32_Security_Cryptography_Catalog",
+  "Win32_Security_Cryptography_Sip",
+  "Win32_Security_WinTrust",
+  "Win32_System_Com",
+  "Win32_System_Registry",
+  "Win32_System_Threading",
+  "Win32_UI_Shell",
+  "Win32_UI_WindowsAndMessaging",
+] }
+
+[features]
+# `runtime::test_ctx` — the in-memory `RuntimeContext` (RLY-1-3). It was `#[cfg(test)]`, which
+# reaches the unit tests beside each module but not the integration tests in `tests/`, so those
+# were hand-copying a hundred-line context each (`tests/command_core.rs`). Behind a feature it is
+# one implementation again. Enabled for every test build by the self dev-dependency below and by
+# nothing else, so a release binary still carries neither it nor `tempfile`.
+test-support = ["dep:tempfile"]
+
+[dev-dependencies]
+# `tauri::test`: a mock app to serve assets through, for `ui_update`. Test builds only.
+tauri = { version = "2.12.5", features = ["test"] }
+# The crate depending on itself is how a feature is turned on for `cargo test` without asking
+# every caller to pass `--features`. Cargo resolves a dev-dependency cycle on the same package by
+# unifying the features onto the lib the tests link, which is exactly what is wanted here.
+ari-base-desktop = { path = ".", features = ["test-support"] }
+# Storage tests run against a throwaway directory, never the real app data dir.
+tempfile = "3"
+# Throwaway keys that sign the fake releases in `standalone::release`.
+minisign = "0.7"
+# Deterministic key material for the crypto rejection tests, so a failure is reproducible.
+rand_chacha = "0.3"
+
+[profile.release]
+codegen-units = 1
+lto = true
+opt-level = "s"
+panic = "abort"
+strip = "debuginfo"

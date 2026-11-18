@@ -1,0 +1,26 @@
+{
+  "outer": {
+    "protocolVersion": 1,
+    "deploymentId": "https://issue.example-a.test",
+    "keyGeneration": 0,
+    "senderId": "dev_5BsJZSPshSbKBs11uZRzuQ",
+    "targetId": "brw_19CAqY3_VUp3r-nz-R9mxA",
+    "conversationId": "conv_eBDSuDrJ2V6vMAmsykyHJg",
+    "seq": 12,
+    "expiresAtMs": 1789000125000,
+    "direction": "device-to-browser",
+    "ciphertext": "Qm9yaW5nX3BsYWNlaG9sZGVyX2NpcGhlcnRleHRfZm9yX3F1aWNrX25hdmlnYXRlX2ZpeHR1cmU"
+  },
+  "inner": {
+    "type": "quick.navigate",
+    "conversationId": "conv_eBDSuDrJ2V6vMAmsykyHJg",
+    "generation": 1,
+    "seq": 14,
+    "emittedAtMs": 1789000112000,
+    "targetTabId": "tab-7f2c1a",
+    "route": "docs",
+    "label": "문서관리",
+    "params": {},
+    "filters": { "q": "재로그인" }
+  }
+}

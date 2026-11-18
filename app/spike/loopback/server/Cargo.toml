@@ -1,0 +1,12 @@
+[package]
+name = "relay-loopback-spike"
+version = "0.1.0"
+edition = "2021"
+publish = false
+description = "RLY-0-3 loopback browser-compatibility spike. Throwaway: the real loopback API lands in desktop/src-tauri at RLY-2-8."
+
+[dependencies]
+# tiny_http is chosen over hyper 1.x + tokio on purpose: see README.md.
+# It pulls 4 direct crates and no async runtime, which keeps `cargo build` fast
+# enough that the spike can be rebuilt on the test machine without a lockfile audit.
+tiny_http = "0.12"

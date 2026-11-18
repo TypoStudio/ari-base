@@ -1,0 +1,60 @@
+{
+  "$schema": "https://schema.tauri.app/config/2",
+  "productName": "Ari Base",
+  "version": "0.3.3",
+  "identifier": "kr.typostudio.ari-base",
+  "build": {
+    "frontendDist": "../dist",
+    "devUrl": "http://localhost:1420",
+    "beforeDevCommand": "yarn vite:dev",
+    "beforeBuildCommand": "yarn vite:build"
+  },
+  "app": {
+    "withGlobalTauri": true,
+    "windows": [],
+    "security": {
+      "csp": "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self' ipc: http://ipc.localhost; object-src 'none'; frame-src 'none'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'",
+      "capabilities": [
+        "default",
+        "shell-picker",
+        "standalone",
+        "ui-boot",
+        "widget-bridge"
+      ]
+    }
+  },
+  "plugins": {
+    "updater": {
+      "endpoints": [],
+      "pubkey": "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IEQ1RTJCRkQzNjk4MjQxNzkKUldSNVFZSnAwNy9pMVNzSTR5eDc2MzdaSnhFMWNRTG04Wi85OTJWQlRHUTBKSFB5WFhkeUdxMDcK"
+    }
+  },
+  "bundle": {
+    "active": false,
+    "targets": [
+      "dmg",
+      "app"
+    ],
+    "resources": [
+      "en.lproj/InfoPlist.strings",
+      "ko.lproj/InfoPlist.strings"
+    ],
+    "icon": [
+      "icons/32x32.png",
+      "icons/128x128.png",
+      "icons/128x128@2x.png",
+      "icons/icon.icns",
+      "icons/icon.ico"
+    ],
+    "macOS": {
+      "minimumSystemVersion": "10.15",
+      "signingIdentity": "-"
+    },
+    "windows": {
+      "wix": {
+        "upgradeCode": "2aeff3e4-5199-40f8-91a5-a622b74b4893"
+      }
+    },
+    "createUpdaterArtifacts": false
+  }
+}

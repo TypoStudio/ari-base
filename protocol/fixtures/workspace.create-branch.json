@@ -1,0 +1,27 @@
+{
+  "outer": {
+    "protocolVersion": 1,
+    "deploymentId": "https://issue.example-a.test",
+    "keyGeneration": 0,
+    "senderId": "brw_19CAqY3_VUp3r-nz-R9mxA",
+    "targetId": "dev_5BsJZSPshSbKBs11uZRzuQ",
+    "conversationId": "-",
+    "seq": 12,
+    "expiresAtMs": 1789000030000,
+    "direction": "browser-to-device",
+    "ciphertext": "50_-fGjKgQGunndAAjYyNKpGmAPQ53zLaRPHpOD6kOMdKqt6NFDkO328HBc2eXF3RsYBBIfn-3fitE8avfUeSfFSSY6NVTa9nGQSr_lO_8Xk_xjEGmCBkOrLXvE_YN9T",
+    "signature": "_7m-zXCOgsjmDCHLIZBIyBBNIJ5dm7YUs8vauV-bL_QzVhGOyW0Sbz6MzjXQxmf2j3mHU10gpOJhVNAEBJKVIQ"
+  },
+  "inner": {
+    "type": "workspace.create-branch",
+    "commandId": "cmd_dFbqMwQPMPl8iP5IZ5FMrA",
+    "clientRequestId": "req_QkFgHwVHC9Pc10L1yGgTEw",
+    "conversationId": "-",
+    "generation": 0,
+    "issuedAtMs": 1789000120000,
+    "expectedRevision": null,
+    "workspaceId": "wks_Dv9-WBNZPiULBKiZyhDXkQ",
+    "name": "feat/DEV-1284-login",
+    "base": "main"
+  }
+}

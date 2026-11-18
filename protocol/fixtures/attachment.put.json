@@ -1,0 +1,32 @@
+{
+  "outer": {
+    "protocolVersion": 1,
+    "deploymentId": "https://issue.example-a.test",
+    "keyGeneration": 0,
+    "senderId": "brw_19CAqY3_VUp3r-nz-R9mxA",
+    "targetId": "dev_5BsJZSPshSbKBs11uZRzuQ",
+    "conversationId": "conv_eBDSuDrJ2V6vMAmsykyHJg",
+    "seq": 6,
+    "expiresAtMs": 1789000060000,
+    "direction": "browser-to-device",
+    "ciphertext": "jUNRn8HPFlWk25eBogkK8qsQJP5nMeeX7SY0Q59dZelnnmxL4um9Q7i_Iymt2ksrgJlw0I0kmQPLapx5oV3Fh9LQSZannSx4qpmv_G3R8piEWxT3ADy-xOkPnMHpo9pmhsAToaHX-GrOvzUkKLKg92FOVSTU_M0b5yaJ4SyQOVtfimSLN-eJtKiL5uEdbUrVP_z5nERX_l1-x71rhndjYQ",
+    "signature": "cUfVcJ9kHiEkLkbpO-gc4yjkuKFGNm7ix0w-ZdUSIkHr0MQoxfwMcht340pk_KvaB0iaAKBO_OOK7iF4PuvMMw"
+  },
+  "inner": {
+    "type": "attachment.put",
+    "commandId": "cmd_k5zNL-LDldnYC-g3DlzJRg",
+    "clientRequestId": "req_BfPCXsu-IGWQM-40l7y6XA",
+    "conversationId": "conv_eBDSuDrJ2V6vMAmsykyHJg",
+    "generation": 1,
+    "issuedAtMs": 1789000003000,
+    "expectedRevision": null,
+    "attachmentId": "att_oLu9IDck7nxUjxSfg4LWRQ",
+    "filename": "login-error.png",
+    "mimeType": "image/png",
+    "byteLength": 41,
+    "sha256": "Ui6Ft2xRsSn_3MjGZ2UaOVClVEscL2aEwuODB9iW3Vk",
+    "chunkIndex": 0,
+    "chunkCount": 1,
+    "data": "iVBORw0KGgp0aGUgZmlyc3QgMjU2IEtpQiBvZiBhIHNjcmVlbnNob3Q"
+  }
+}

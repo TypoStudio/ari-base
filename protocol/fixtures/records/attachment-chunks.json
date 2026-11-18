@@ -1,0 +1,35 @@
+{
+  "attachmentId": "att_oLu9IDck7nxUjxSfg4LWRQ",
+  "chunkCount": 2,
+  "chunks": [
+    {
+      "aadHex": "5349544b52454c41592d5245432d763101001c68747470733a2f2f69737375652e6578616d706c652d612e746573740006636f6e765f31000000030000000000000000000a6174746163686d656e74001a6174745f6f4c75394944636b376e78556a78536667344c57525100000000",
+      "chunkIndex": 0,
+      "ciphertext": "vnQaJrFVL3OAZtpJsuKq5Z1J0P3x_6aqAnA1aLmDvYYrsLHWJJAbCjC-2KcJkkdixyYKiJ3DvfRmFyx1wehH5VOLtB3LpQ2y5uFD6r59TqQF3zoaPv2Ba5ExVuWPJITN0gK2wVaeEf7VxE-zweCXRs6jYm2d1zhdrAsEoXuRvIOuP3qZ-Bhbc6KgAyFAEQ",
+      "nonceHex": "000000050000000000000000",
+      "plaintext": "{\"name\":\"login-error.png\",\"mime\":\"image/png\",\"size\":168,\"sha256\":\"WVy8AxmJzq-LrZIcZTv5WpsfaG6koiSgfOf6eXqCaQE\",\"chunkCount\":2}"
+    },
+    {
+      "aadHex": "5349544b52454c41592d5245432d763101001c68747470733a2f2f69737375652e6578616d706c652d612e746573740006636f6e765f31000000030000000000000001000a6174746163686d656e74001a6174745f6f4c75394944636b376e78556a78536667344c57525100000001",
+      "chunkIndex": 1,
+      "ciphertext": "hRapPgj1INaxiDtckldulWmK6Ko_Ow7PXLVkq2DxulqTX-auuAbWJafUvM_VLFMIUDHGwpbfBbHQxjoJWMhUItW3GfWVZXKATStkM1C5SWK1FsA5lpmVPvJzz-pWcgUDa-tKP0URV9NFUIT-EMnsCWf0MRDzCPpSI880dwGDLqoTBJHaVSvQLg0CAxvyolje_FuR3UKUoW3HDAYx8I_CLqyK9fU-EwgDNqg0DHbeqGphLZ_UnORW0w",
+      "nonceHex": "000000050000000000000001",
+      "plaintext": "the quick brown fox jumps over the lazy dog, twice over\nthe quick brown fox jumps over the lazy dog, twice over\nthe quick brown fox jumps over the lazy dog, twice over\n"
+    }
+  ],
+  "conversationId": "conv_1",
+  "deploymentId": "https://issue.example-a.test",
+  "keyGeneration": 3,
+  "label": "a manifest and one data chunk, sealed under one record key",
+  "manifest": {
+    "chunkCount": 2,
+    "mime": "image/png",
+    "name": "login-error.png",
+    "sha256": "WVy8AxmJzq-LrZIcZTv5WpsfaG6koiSgfOf6eXqCaQE",
+    "size": 168
+  },
+  "object": "AAAAjr50GiaxVS9zgGbaSbLiquWdSdD98f-mqgJwNWi5g72GK7Cx1iSQGwowvtinCZJHYscmCoidw730ZhcsdcHoR-VTi7Qdy6UNsubhQ-q-fU6kBd86Gj79gWuRMVbljySEzdICtsFWnhH-1cRPs8Hgl0bOo2Jtndc4XawLBKF7kbyDrj96mfgYW3OioAMhQBEAAAC4hRapPgj1INaxiDtckldulWmK6Ko_Ow7PXLVkq2DxulqTX-auuAbWJafUvM_VLFMIUDHGwpbfBbHQxjoJWMhUItW3GfWVZXKATStkM1C5SWK1FsA5lpmVPvJzz-pWcgUDa-tKP0URV9NFUIT-EMnsCWf0MRDzCPpSI880dwGDLqoTBJHaVSvQLg0CAxvyolje_FuR3UKUoW3HDAYx8I_CLqyK9fU-EwgDNqg0DHbeqGphLZ_UnORW0w",
+  "plaintext": "the quick brown fox jumps over the lazy dog, twice over\nthe quick brown fox jumps over the lazy dog, twice over\nthe quick brown fox jumps over the lazy dog, twice over\n",
+  "recordKey": "ZmZmZmZmZmZmZmZmZmZmZmZmZmZmZmZmZmZmZmZmZmY",
+  "sha256OfCiphertext": "BBhuSlbSM3dSLhr1ET7TA6tINBehC95d2gk5V-OlVgY"
+}

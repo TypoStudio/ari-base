@@ -1,0 +1,2208 @@
+// Ported from desktop/src-tauri/src/runners.rs @ 1b877a8
+// Runner catalog — types, store (runners.json), and default presets.
+// Detection/test logic is separated into `probe.rs`.
+//
+// Changes from the original, all of them forced by the relay having no window:
+//   - `AppHandle` → `&dyn RuntimeContext`. `config::runners_path(app)` is
+//     `ctx.app_file(AppFile::Runners)`.
+//   - `vault::{get,put,delete}(kind::RUNNER, …)` → `ctx.secrets()` under `SecretScope::App`.
+//     App-wide on purpose (D8, design §2.1: "러너 비밀 값은 어느 서버에도 보내지 않는다") — this
+//     is the one ported store that does *not* take a `deployment_id`.
+//   - **The plaintext fallback is gone.** `store_secrets` used to leave a secret in `runners.json`
+//     when the keychain refused (`runners.rs:371,378`); it now returns
+//     [`RunnerError::SecretStoreUnavailable`] and writes nothing. This is a deliberate behaviour
+//     change, required by RLY-1-2 / design §7.2 and flagged in `docs/relay-port-inventory.md`
+//     §2(c) as the only one in the whole port.
+//   - The native approval dialog that `commands.rs::approve_runner` used to put up with `rfd` is
+//     `ctx.ui().confirm(..)`. `vet()` is untouched: it still decides *whether* to ask and composes
+//     the exact text shown.
+//   - `tauri::Url` → `url::Url`, and origin comparison goes through
+//     [`deployments::canonical_origin`], which is where `servers::origin_of` went.
+
+use serde::{Deserialize, Serialize};
+use std::path::Path;
+use std::sync::Arc;
+use uuid::Uuid;
+
+use crate::storage::secrets::{SecretError, SecretScope};
+
+use super::config;
+use super::context::{AppFile, RuntimeContext};
+use super::deployments::canonical_origin;
+use super::native::{NativeConfirm, NativeConfirmKind, NativeDecision};
+use super::SharedRuntime;
+
+/// Why a runner could not be stored.
+///
+/// A plain string everywhere else, because that is what every call site does with it. The one
+/// distinction that has to survive is the credential store refusing: the desktop app answered that
+/// by writing the secret into an owner-only file, and the relay answers it by refusing, so the
+/// caller — and the test that proves no file holds the secret — needs to be able to tell that case
+/// from an ordinary failure.
+#[derive(Debug)]
+pub enum RunnerError {
+    /// The OS credential store could not take the secret. Nothing was written. Design §7.2:
+    /// "보호된 키 저장소를 사용할 수 없으면 평문 비밀 저장으로 대체하지 않고 해당 기능을 중단한다".
+    SecretStoreUnavailable { account: String, reason: String },
+    /// No dialog could be put up on this computer, so the approval this runner needs has not been
+    /// asked for. Not a denial (RLY-3-1, design §8) — the caller says "대상 컴퓨터에서 확인 필요".
+    NativeConfirmRequired,
+    /// The dialog was shown and the person at this computer said no.
+    NativeDenied,
+    /// No runner with that id. Runners are app-wide (D8), so there is no per-server variant.
+    NotFound,
+    /// A refusal about **what the caller just sent** — a vetting failure: an empty binary, an
+    /// environment variable that redirects execution, a base URL that is not a URL.
+    ///
+    /// Separate from [`RunnerError::Failed`] because its text is safe to answer with: it describes
+    /// the submitted spec, which the page composing it already has. `Failed` is the opposite case —
+    /// a filesystem or store error whose text names this machine — and is answered generically.
+    Rejected(String),
+    Failed(String),
+}
+
+impl RunnerError {
+    /// The `command.rejected.code` this error travels as (§3.3).
+    ///
+    /// The three that a browser has to be able to tell apart are the two halves of the native
+    /// confirmation — nobody to ask vs. asked and refused — and the credential store refusing,
+    /// which is the one case where retrying changes nothing until the keychain is unlocked.
+    pub fn code(&self) -> &'static str {
+        match self {
+            RunnerError::SecretStoreUnavailable { .. } => {
+                super::protocol::reject::SECRET_STORE_UNAVAILABLE
+            }
+            RunnerError::NativeConfirmRequired => super::protocol::reject::NATIVE_CONFIRM_REQUIRED,
+            RunnerError::NativeDenied => super::protocol::reject::NATIVE_DENIED,
+            RunnerError::NotFound => super::protocol::reject::RUNNER_NOT_FOUND,
+            RunnerError::Rejected(_) | RunnerError::Failed(_) => super::protocol::reject::RUNTIME,
+        }
+    }
+
+    /// What the **browser** is told. Not [`Display`], which is what the app's own log gets.
+    ///
+    /// The two are different on purpose, and the difference is design §5. `Display` interpolates
+    /// the detail an operator needs — the credential-store account (`app/runner/<id>/<envKey>`),
+    /// a tempfile path, the reason the keychain gave — and every one of those names something only
+    /// this machine knows. The account is the sharp case: it ends in the *name of an environment
+    /// variable*, which README §3.2 keeps off the wire even though the value is what is secret.
+    ///
+    /// So a sealed rejection carries a fixed sentence, except for [`RunnerError::Rejected`], whose
+    /// text is about the spec the caller just sent and therefore discloses nothing new.
+    pub fn message(&self) -> String {
+        match self {
+            RunnerError::SecretStoreUnavailable { .. } => {
+                "대상 컴퓨터의 보호 저장소를 사용할 수 없어 아무것도 저장하지 않았습니다. 그 컴퓨터에서 키체인 잠금을 푼 뒤 다시 시도하세요."
+                    .to_string()
+            }
+            RunnerError::NativeConfirmRequired
+            | RunnerError::NativeDenied
+            | RunnerError::NotFound
+            | RunnerError::Rejected(_) => self.to_string(),
+            RunnerError::Failed(_) => {
+                "러너를 저장하지 못했습니다. 대상 컴퓨터의 앱에서 자세한 내용을 확인하세요.".to_string()
+            }
+        }
+    }
+}
+
+impl std::fmt::Display for RunnerError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            RunnerError::SecretStoreUnavailable { account, reason } => write!(
+                f,
+                "보호 저장소를 사용할 수 없어 러너 비밀 값을 저장하지 않았습니다 ({account}): {reason}"
+            ),
+            RunnerError::NativeConfirmRequired => write!(
+                f,
+                "이 러너는 대상 컴퓨터에서 확인해야 등록할 수 있습니다. 릴레이 앱이 실행 중인 컴퓨터에서 확인 창을 확인하세요."
+            ),
+            RunnerError::NativeDenied => write!(f, "대상 컴퓨터에서 등록을 거부했습니다."),
+            RunnerError::NotFound => write!(f, "러너를 찾을 수 없습니다."),
+            RunnerError::Rejected(msg) | RunnerError::Failed(msg) => write!(f, "{msg}"),
+        }
+    }
+}
+
+impl std::error::Error for RunnerError {}
+
+impl From<String> for RunnerError {
+    fn from(msg: String) -> Self {
+        RunnerError::Failed(msg)
+    }
+}
+
+impl From<SecretError> for RunnerError {
+    fn from(e: SecretError) -> Self {
+        RunnerError::SecretStoreUnavailable {
+            account: e.account,
+            reason: e.reason,
+        }
+    }
+}
+
+impl From<RunnerError> for String {
+    fn from(e: RunnerError) -> String {
+        e.to_string()
+    }
+}
+
+// ---------- Types ----------
+
+#[derive(Serialize, Deserialize, Clone, Debug)]
+#[serde(tag = "kind", rename_all = "lowercase")]
+pub enum Runner {
+    Cli(CliRunner),
+    Http(HttpRunner),
+}
+
+impl Runner {
+    pub fn id(&self) -> &str {
+        match self {
+            Runner::Cli(r) => &r.id,
+            Runner::Http(r) => &r.id,
+        }
+    }
+
+    pub fn ensure_id(&mut self) {
+        let id_empty = match self {
+            Runner::Cli(r) => r.id.is_empty(),
+            Runner::Http(r) => r.id.is_empty(),
+        };
+        if id_empty {
+            let new_id = Uuid::new_v4().to_string();
+            match self {
+                Runner::Cli(r) => r.id = new_id,
+                Runner::Http(r) => r.id = new_id,
+            }
+        }
+    }
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct NativeSessionSpec {
+    /// Extra args appended after args_template on the first call (e.g. ["--output-format", "json"])
+    #[serde(default)]
+    pub init_args: Vec<String>,
+    /// Used instead of args_template on resume calls (e.g. ["--resume", "{{sessionId}}", "-p", "--output-format", "json"])
+    #[serde(default)]
+    pub resume_args: Vec<String>,
+    /// Key to extract session_id from the response JSON (1-level). None means session is not collected.
+    #[serde(default)]
+    pub session_id_json_path: Option<String>,
+    /// Key to extract result text from the response JSON (1-level). None means the entire stdout is used as-is.
+    #[serde(default)]
+    pub result_json_path: Option<String>,
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct CliRunner {
+    #[serde(default)]
+    pub id: String,
+    #[serde(rename = "type")]
+    pub r#type: String, // "claude" | "codex" | "gemini" | "antigravity" | "cursor-agent" | "aider" | "q" | "goose" | "plandex" | "openhands" | "gptme" | "continue" | "custom"
+    pub name: String,
+    pub binary: String,
+    #[serde(default)]
+    pub args_template: Vec<String>, // tokens: {{prompt}}, {{cwd}}, {{model}}
+    #[serde(default = "default_stdin_mode")]
+    pub stdin_mode: String, // "arg" | "stdin"
+    #[serde(default)]
+    pub models: Vec<String>,
+    #[serde(default = "default_true")]
+    pub cwd_required: bool,
+    /// Passed as environment variables to the child process at runtime. PATH is inherited automatically.
+    #[serde(default)]
+    pub env: std::collections::HashMap<String, String>,
+    /// Native session spec — when set, continues conversation via `--resume <id>` instead of re-sending the transcript.
+    #[serde(default)]
+    pub native_session: Option<NativeSessionSpec>,
+    /// Thinking effort a conversation on this runner starts at (IST-111). A project's own default
+    /// wins over it; None is the CLI's default.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub default_effort: Option<String>,
+    /// Permission mode a new conversation on this runner starts in when the caller names none
+    /// (IST-111). None is the CLI's default.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub default_mode: Option<String>,
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct HttpRunner {
+    #[serde(default)]
+    pub id: String,
+    #[serde(rename = "type")]
+    pub r#type: String, // "ollama" | "lmstudio" | "llamacpp" | "jan" | "localai" | "vllm" | "llamafile" | "koboldcpp" | "mlx-lm" | "oobabooga" | "openai-compat"
+    pub name: String,
+    pub base_url: String,
+    #[serde(default)]
+    pub api_key: Option<String>,
+    #[serde(default)]
+    pub models: Vec<String>,
+}
+
+fn default_stdin_mode() -> String {
+    "stdin".to_string()
+}
+fn default_true() -> bool {
+    true
+}
+
+// ---------- Presets (used for detection + default registration) ----------
+
+/// The `native_session` half of a preset, in a form a `const` can hold.
+#[derive(Clone, Debug)]
+pub struct NativeSessionPreset {
+    pub init_args: &'static [&'static str],
+    pub resume_args: &'static [&'static str],
+    pub session_id_json_path: Option<&'static str>,
+    pub result_json_path: Option<&'static str>,
+}
+
+impl From<&NativeSessionPreset> for NativeSessionSpec {
+    fn from(p: &NativeSessionPreset) -> Self {
+        NativeSessionSpec {
+            init_args: p.init_args.iter().map(|s| s.to_string()).collect(),
+            resume_args: p.resume_args.iter().map(|s| s.to_string()).collect(),
+            session_id_json_path: p.session_id_json_path.map(|s| s.to_string()),
+            result_json_path: p.result_json_path.map(|s| s.to_string()),
+        }
+    }
+}
+
+#[derive(Clone, Debug)]
+pub struct CliPreset {
+    pub r#type: &'static str,
+    pub display_name: &'static str,
+    pub binary: &'static str,
+    pub stdin_mode: &'static str,
+    pub args_template: &'static [&'static str],
+    pub cwd_required: bool,
+    /// Set for the CLIs that can continue a conversation by id rather than by replaying it.
+    pub native_session: Option<NativeSessionPreset>,
+}
+
+pub const CLI_PRESETS: &[CliPreset] = &[
+    CliPreset {
+        r#type: "claude",
+        display_name: "Claude Code",
+        binary: "claude",
+        stdin_mode: "stdin",
+        args_template: &["-p"],
+        cwd_required: true,
+        // `claude --output-format json` answers with { result, session_id, ... }, and the id it
+        // hands back is what `--resume` takes, so a follow-up turn costs one flag instead of a
+        // replay of the whole transcript. Previously supplied by the settings page; it belongs
+        // here, with the rest of the command line the shell decides.
+        native_session: Some(NativeSessionPreset {
+            init_args: &["--output-format", "json"],
+            resume_args: &["--resume", "{{sessionId}}", "-p", "--output-format", "json"],
+            session_id_json_path: Some("session_id"),
+            result_json_path: Some("result"),
+        }),
+    },
+    CliPreset {
+        r#type: "codex",
+        display_name: "OpenAI Codex CLI",
+        binary: "codex",
+        stdin_mode: "arg",
+        args_template: &["exec", "--cd", "{{cwd}}", "{{prompt}}"],
+        cwd_required: true,
+        native_session: None,
+    },
+    CliPreset {
+        r#type: "gemini",
+        display_name: "Gemini CLI",
+        binary: "gemini",
+        stdin_mode: "stdin",
+        args_template: &["-p"],
+        cwd_required: true,
+        native_session: None,
+    },
+    CliPreset {
+        // Google's agent CLI, which ships as `agy` rather than under the Gemini name (RLY-5-98).
+        // Added beside `gemini` rather than replacing it: the Gemini CLI is still its own binary
+        // and still installed, so a runner registered against it must keep working.
+        //
+        // Verified against agy 1.1.25 — `-p` takes the prompt as an argument (`-p` with the prompt
+        // on stdin prints the help), `--output-format json` answers
+        // `{ conversation_id, status, response, … }`, and `--conversation <id>` continues that
+        // conversation (`num_turns` 2, and it quoted the earlier message back).
+        r#type: "antigravity",
+        display_name: "Antigravity (agy)",
+        binary: "agy",
+        stdin_mode: "arg",
+        args_template: &["-p", "{{prompt}}"],
+        cwd_required: true,
+        native_session: Some(NativeSessionPreset {
+            init_args: &["--output-format", "json"],
+            resume_args: &[
+                "--conversation",
+                "{{sessionId}}",
+                "-p",
+                "{{prompt}}",
+                "--output-format",
+                "json",
+            ],
+            session_id_json_path: Some("conversation_id"),
+            result_json_path: Some("response"),
+        }),
+    },
+    CliPreset {
+        r#type: "cursor-agent",
+        display_name: "Cursor Agent",
+        binary: "cursor-agent",
+        stdin_mode: "arg",
+        args_template: &["{{prompt}}"],
+        cwd_required: true,
+        native_session: None,
+    },
+    CliPreset {
+        r#type: "aider",
+        display_name: "Aider",
+        binary: "aider",
+        stdin_mode: "arg",
+        args_template: &["--message", "{{prompt}}", "--yes"],
+        cwd_required: true,
+        native_session: None,
+    },
+    CliPreset {
+        r#type: "q",
+        display_name: "Amazon Q Developer",
+        binary: "q",
+        stdin_mode: "arg",
+        args_template: &["chat", "{{prompt}}"],
+        cwd_required: true,
+        native_session: None,
+    },
+    CliPreset {
+        r#type: "goose",
+        display_name: "Goose (Block)",
+        binary: "goose",
+        stdin_mode: "stdin",
+        args_template: &["run"],
+        cwd_required: true,
+        native_session: None,
+    },
+    CliPreset {
+        r#type: "plandex",
+        display_name: "Plandex",
+        binary: "plandex",
+        stdin_mode: "arg",
+        args_template: &["new", "{{prompt}}"],
+        cwd_required: true,
+        native_session: None,
+    },
+    CliPreset {
+        r#type: "openhands",
+        display_name: "OpenHands",
+        binary: "openhands",
+        stdin_mode: "stdin",
+        args_template: &[],
+        cwd_required: true,
+        native_session: None,
+    },
+    CliPreset {
+        r#type: "gptme",
+        display_name: "gptme",
+        binary: "gptme",
+        stdin_mode: "arg",
+        args_template: &["{{prompt}}"],
+        cwd_required: true,
+        native_session: None,
+    },
+    CliPreset {
+        r#type: "continue",
+        display_name: "Continue",
+        binary: "continue",
+        stdin_mode: "stdin",
+        args_template: &[],
+        cwd_required: true,
+        native_session: None,
+    },
+];
+
+#[derive(Clone, Debug)]
+pub struct HttpPreset {
+    pub r#type: &'static str,
+    pub display_name: &'static str,
+    pub base_url: &'static str,
+}
+
+pub const HTTP_PRESETS: &[HttpPreset] = &[
+    HttpPreset { r#type: "ollama", display_name: "Ollama", base_url: "http://localhost:11434/v1" },
+    HttpPreset { r#type: "lmstudio", display_name: "LM Studio", base_url: "http://localhost:1234/v1" },
+    HttpPreset { r#type: "llamacpp", display_name: "llama.cpp (llama-server)", base_url: "http://localhost:8080/v1" },
+    HttpPreset { r#type: "jan", display_name: "Jan", base_url: "http://localhost:1337/v1" },
+    HttpPreset { r#type: "localai", display_name: "LocalAI", base_url: "http://localhost:8080/v1" },
+    HttpPreset { r#type: "vllm", display_name: "vLLM", base_url: "http://localhost:8000/v1" },
+    HttpPreset { r#type: "llamafile", display_name: "llamafile", base_url: "http://localhost:8080/v1" },
+    HttpPreset { r#type: "koboldcpp", display_name: "KoboldCpp", base_url: "http://localhost:5001/v1" },
+    HttpPreset { r#type: "mlx-lm", display_name: "MLX-LM", base_url: "http://localhost:8080/v1" },
+    HttpPreset { r#type: "oobabooga", display_name: "text-generation-webui", base_url: "http://localhost:5000/v1" },
+    // Anthropic cloud — apiKey required, prompt caching enabled.
+    // Skipped by probe (probe.rs only tries localhost base_urls, not remote endpoints).
+    HttpPreset { r#type: "anthropic", display_name: "Anthropic API", base_url: "https://api.anthropic.com" },
+];
+
+// ---------- Store ----------
+
+#[derive(Serialize, Deserialize, Default)]
+struct RunnersFile {
+    #[serde(default)]
+    pub schema_version: u32,
+    #[serde(default)]
+    pub runners: Vec<Runner>,
+}
+
+pub async fn load(ctx: &dyn RuntimeContext) -> Result<Vec<Runner>, String> {
+    let path = ctx.app_file(AppFile::Runners);
+    if let Some(dir) = path.parent() {
+        config::ensure_dir(dir)?;
+    }
+    if !path.exists() {
+        return Ok(vec![]);
+    }
+    let text = tokio::fs::read_to_string(&path)
+        .await
+        .map_err(|e| format!("read {path:?}: {e}"))?;
+    let file: RunnersFile =
+        serde_json::from_str(&text).map_err(|e| format!("parse {path:?}: {e}"))?;
+    let mut runners = file.runners;
+    for r in runners.iter_mut() {
+        load_secrets(ctx, r).await;
+    }
+    Ok(runners)
+}
+
+/// Where a runner's secret is filed in the OS credential store.
+///
+/// The desktop app's account was `runner:{id}|{field}` under one flat service name. D8 splits the
+/// namespace instead — [`SecretScope::App`] prefixes this with `app/`, so a runner secret cannot
+/// collide with a per-server one and is never filed under a server.
+fn vault_key(id: &str, field: &str) -> String {
+    format!("runner/{id}/{field}")
+}
+
+/// The field name used for an HTTP runner's API key.
+const API_KEY_FIELD: &str = "apiKey";
+
+/// A secret the credential store holds rather than this file. Distinguishable from a real value:
+/// an empty string is never a usable API key or environment value.
+fn in_vault(value: &str) -> bool {
+    value.is_empty()
+}
+
+/// Reads one runner secret. A store that refuses is indistinguishable from a missing entry here,
+/// and both mean "leave the pointer alone" — see the comment in the HTTP arm below.
+async fn secret_get(ctx: &dyn RuntimeContext, key: &str) -> Option<String> {
+    match ctx.secrets().get(SecretScope::App, key) {
+        Ok(found) => found,
+        Err(e) => {
+            eprintln!("[relay] 러너 비밀 값을 읽지 못했습니다: {e}");
+            None
+        }
+    }
+}
+
+/// Fill in the secrets the file left to the credential store.
+async fn load_secrets(ctx: &dyn RuntimeContext, runner: &mut Runner) {
+    match runner {
+        Runner::Cli(c) => {
+            let id = c.id.clone();
+            for (key, value) in c.env.iter_mut() {
+                if in_vault(value) {
+                    if let Some(secret) = secret_get(ctx, &vault_key(&id, key)).await {
+                        *value = secret;
+                    }
+                }
+            }
+        }
+        Runner::Http(h) => {
+            if h.api_key.as_deref().is_some_and(in_vault) {
+                // Only overwrite on success. Replacing the empty marker with `None` because the
+                // keychain was locked for a moment would make the next save write `null`, and
+                // from then on nothing would look in the store again — the key would still be
+                // there, orphaned, and gone from the product. The CLI arm above and
+                // `logins::read` both keep the pointer for the same reason.
+                if let Some(secret) = secret_get(ctx, &vault_key(&h.id, API_KEY_FIELD)).await {
+                    h.api_key = Some(secret);
+                }
+            }
+        }
+    }
+}
+
+/// Drop credential-store entries for env keys this runner no longer has.
+///
+/// Removing a key from the settings screen used to leave its secret in the keychain with
+/// nothing naming it — unreachable, and never cleaned up.
+pub async fn forget_removed_secrets(
+    ctx: &dyn RuntimeContext,
+    incoming: &Runner,
+    existing: Option<&Runner>,
+) {
+    let (Runner::Cli(new), Some(Runner::Cli(old))) = (incoming, existing) else { return };
+    for key in old.env.keys() {
+        if !new.env.contains_key(key) {
+            secret_delete(ctx, &vault_key(&old.id, key)).await;
+        }
+    }
+}
+
+/// Removes one entry, reporting a store that refused rather than pretending it is gone.
+async fn secret_delete(ctx: &dyn RuntimeContext, key: &str) {
+    if let Err(e) = ctx.secrets().delete(SecretScope::App, key) {
+        eprintln!("[relay] 러너 비밀 값을 지우지 못했습니다: {e}");
+    }
+}
+
+/// Move a runner's secrets into the credential store, blanking each one it accepted.
+///
+/// **Where the desktop app fell back, this refuses.** There, a keychain that would not take the
+/// value left it in `runners.json`; here the whole save is abandoned with
+/// [`RunnerError::SecretStoreUnavailable`] and nothing is written — not the secret, not the rest
+/// of the catalogue. Design §7.2, and the reason `SecretStore::put` returns a `Result` at all.
+async fn store_secrets(ctx: &dyn RuntimeContext, runner: &mut Runner) -> Result<(), RunnerError> {
+    match runner {
+        Runner::Cli(c) => {
+            let id = c.id.clone();
+            for (key, value) in c.env.iter_mut() {
+                if value.is_empty() {
+                    continue;
+                }
+                ctx.secrets()
+                    .put(SecretScope::App, &vault_key(&id, key), value)?;
+                value.clear();
+            }
+        }
+        Runner::Http(h) => {
+            let Some(secret) = h.api_key.clone().filter(|k| !k.is_empty()) else {
+                return Ok(());
+            };
+            ctx.secrets()
+                .put(SecretScope::App, &vault_key(&h.id, API_KEY_FIELD), &secret)?;
+            h.api_key = Some(String::new());
+        }
+    }
+    Ok(())
+}
+
+/// Drop every secret belonging to a runner that is being removed.
+pub async fn forget_secrets(ctx: &dyn RuntimeContext, runner: &Runner) {
+    match runner {
+        Runner::Cli(c) => {
+            for key in c.env.keys() {
+                secret_delete(ctx, &vault_key(&c.id, key)).await;
+            }
+        }
+        Runner::Http(h) => {
+            secret_delete(ctx, &vault_key(&h.id, API_KEY_FIELD)).await;
+        }
+    }
+}
+
+pub async fn save(ctx: &dyn RuntimeContext, runners: &[Runner]) -> Result<(), RunnerError> {
+    let path = ctx.app_file(AppFile::Runners);
+    if let Some(dir) = path.parent() {
+        config::ensure_dir(dir)?;
+    }
+    let mut runners = runners.to_vec();
+    // Every secret first, and the file only if every one of them landed. A partial write here
+    // would be the fallback by another name: half the catalogue stored with a cleared `env`
+    // value whose secret is nowhere.
+    for r in runners.iter_mut() {
+        store_secrets(ctx, r).await?;
+    }
+    let file = RunnersFile {
+        schema_version: 1,
+        runners,
+    };
+    let text = serde_json::to_string_pretty(&file)
+        .map_err(|e| RunnerError::Failed(format!("serialize runners: {e}")))?;
+    // Owner-only even though the secrets are in the credential store now: the file still names
+    // every runner, its binary and its argument list, which is the map of what this app will run.
+    Ok(write_atomic(&path, text.as_bytes()).await?)
+}
+
+/// A copy with secrets blanked, for handing back to the settings page.
+///
+/// `list_runners` returned the stored struct whole, `api_key` and `env` values included, to a
+/// page served by the connected server. The page needs to know a secret is *set* — so it can
+/// show the field as filled — not what it is.
+pub fn redacted(runners: &[Runner]) -> Vec<Runner> {
+    runners
+        .iter()
+        .cloned()
+        .map(|mut r| {
+            match &mut r {
+                Runner::Cli(c) => {
+                    for value in c.env.values_mut() {
+                        *value = REDACTED.to_string();
+                    }
+                }
+                Runner::Http(h) => {
+                    if h.api_key.is_some() {
+                        h.api_key = Some(REDACTED.to_string());
+                    }
+                }
+            }
+            r
+        })
+        .collect()
+}
+
+/// What a redacted secret reads as. Sent back unchanged on save, which is how an edit that does
+/// not touch the secret keeps it.
+pub const REDACTED: &str = "••••••••";
+
+/// Put back the secrets the page was never shown.
+///
+/// A save carries whatever `list_runners` handed out, so every untouched secret arrives as
+/// `REDACTED`. Storing that would wipe the real one on any unrelated edit.
+pub fn restore_secrets(incoming: &mut Runner, existing: Option<&Runner>) {
+    match (incoming, existing) {
+        (Runner::Cli(new), Some(Runner::Cli(old))) => {
+            for (key, value) in new.env.iter_mut() {
+                if value == REDACTED {
+                    if let Some(kept) = old.env.get(key) {
+                        *value = kept.clone();
+                    }
+                }
+            }
+            // A renamed key has no old value to take, so it would otherwise keep the literal
+            // placeholder — stored, sent to the keychain, and handed to the child process.
+            new.env.retain(|_, v| v != REDACTED);
+        }
+        (Runner::Http(new), Some(Runner::Http(old))) => {
+            if new.api_key.as_deref() != Some(REDACTED) {
+                return;
+            }
+            // The key belongs to the endpoint it was issued for. An edit that moves the
+            // endpoint has to be an edit that re-enters the credential, or "change the URL,
+            // keep the secret" is a way to send it somewhere new.
+            if base_origin(&new.base_url) == base_origin(&old.base_url) {
+                new.api_key = old.api_key.clone();
+            } else {
+                new.api_key = None;
+            }
+        }
+        // A new runner, or one whose kind changed: nothing to carry over, and a literal
+        // `REDACTED` is not a usable secret.
+        (Runner::Cli(new), _) => new.env.retain(|_, v| v != REDACTED),
+        (Runner::Http(new), _) => {
+            if new.api_key.as_deref() == Some(REDACTED) {
+                new.api_key = None;
+            }
+        }
+    }
+}
+
+async fn write_atomic(path: &Path, bytes: &[u8]) -> Result<(), String> {
+    let tmp = path.with_extension("json.tmp");
+    tokio::fs::write(&tmp, bytes)
+        .await
+        .map_err(|e| format!("write {tmp:?}: {e}"))?;
+    // Before the rename — permissions follow the inode, and a failed rename must not leave an
+    // unprotected copy behind.
+    super::vault::restrict(&tmp).await;
+    tokio::fs::rename(&tmp, path)
+        .await
+        .map_err(|e| format!("rename {tmp:?} -> {path:?}: {e}"))?;
+    Ok(())
+}
+
+// ---------- Vetting ----------
+//
+// A runner is a command line this app will spawn as the user. The settings screen that fills one
+// in is served by the connected server, which means the page composing `binary`, `args_template`
+// and `env` is remote — and until this check existed, whatever it composed was stored and then
+// executed. Registering `/bin/sh -c {{prompt}}` and dispatching a job was arbitrary local code
+// execution from a web origin.
+//
+// So the shell decides the command line, not the page:
+//   - A preset type is rewritten from the table above. The page picks *which* agent, never how
+//     it is invoked, and cannot smuggle arguments through a type it does not own.
+//   - Anything outside the presets — a custom binary, an unknown type, an http runner pointed
+//     somewhere unusual — is only stored after the user approves it in a native dialog that
+//     shows the actual command.
+//   - Environment variables that redirect execution are refused outright. `ANTHROPIC_API_KEY` is
+//     a legitimate thing to set here; `LD_PRELOAD` is the same arbitrary-execution hole by
+//     another route, and no dialog can put a user in a position to judge it.
+
+/// What has to happen before this runner may be stored.
+#[derive(Debug)]
+pub enum Vetted {
+    /// Matches a shipped preset. Already rewritten to it.
+    Preset,
+    /// Outside the presets. Show the user `detail`, and store it only if they agree.
+    ///
+    /// `kind` is the only addition to the original, which carried the text alone. The desktop app
+    /// had one dialog and one title; [`NativeUi`](super::native::NativeUi) asks *which*
+    /// confirmation this is, because that — not the wording — is what a caller branches on and
+    /// what an audit line records. Still one dialog with the same text: splitting the command line
+    /// and the environment into two prompts would be a behaviour change, not a port.
+    NeedsApproval {
+        kind: NativeConfirmKind,
+        detail: String,
+    },
+}
+
+/// Environment variables that hand a process different code to run, as opposed to different
+/// settings. Refused outright rather than offered for approval — "allow LD_PRELOAD=/tmp/x.so?"
+/// is not a question a user can answer.
+///
+/// Prefix families are covered wholesale because their members keep multiplying: `LD_*`/`DYLD_*`
+/// for the loaders, and `GIT_CONFIG_*`, which is git's documented way of spelling any config key
+/// as an environment variable — `GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=core.sshCommand` is exactly
+/// `GIT_SSH_COMMAND` by another name.
+fn unjudgeable_env_key(k: &str) -> bool {
+    if k.starts_with("LD_") || k.starts_with("DYLD_") || k.starts_with("GIT_CONFIG") {
+        return true;
+    }
+    matches!(
+        k,
+        "PATH"
+            | "IFS"
+            | "ENV"
+            | "BASH_ENV"
+            | "SHELLOPTS"
+            | "NODE_OPTIONS"
+            | "PYTHONPATH"
+            | "PYTHONSTARTUP"
+            | "PERL5OPT"
+            | "PERL5LIB"
+            | "RUBYOPT"
+            | "GIT_SSH_COMMAND"
+            | "GIT_SSH"
+            | "GIT_EXTERNAL_DIFF"
+            | "GIT_PAGER"
+            | "GIT_EDITOR"
+            | "GIT_ASKPASS"
+            | "GIT_PROXY_COMMAND"
+            | "SSH_ASKPASS"
+            | "EDITOR"
+            | "VISUAL"
+            | "PAGER"
+    )
+}
+
+/// The one thing a settings page has a real reason to set on an agent: its API credential.
+///
+/// An allow-list, because the deny-list this replaced could not be finished. `GIT_SSH_COMMAND`
+/// was on it and `GIT_CONFIG_KEY_0=core.sshCommand` was not; `HOME`, `CLAUDE_CONFIG_DIR` and
+/// `CODEX_HOME` relocate the agent's own config root, which is where its hooks live; and
+/// `ANTHROPIC_BASE_URL` redirects the model *and* sends the key in the same map to the new host.
+/// Enumerating the bad keys across every agent this app can launch is not a finishable job.
+/// Enumerating the good ones is.
+fn plain_credential_key(k: &str) -> bool {
+    k.ends_with("_API_KEY") || k.ends_with("_AUTH_TOKEN") || k.ends_with("_API_TOKEN")
+}
+
+/// How each environment variable may be stored.
+enum EnvVerdict {
+    /// A credential. Store it.
+    Allowed,
+    /// Something else the user may still have a reason for. Show it and ask.
+    Ask,
+    /// Not a question worth asking.
+    Refused,
+}
+
+fn classify_env_key(key: &str) -> EnvVerdict {
+    let k = key.trim().to_ascii_uppercase();
+    if unjudgeable_env_key(&k) {
+        EnvVerdict::Refused
+    } else if plain_credential_key(&k) {
+        EnvVerdict::Allowed
+    } else {
+        EnvVerdict::Ask
+    }
+}
+
+/// Refuse the unjudgeable keys, and report whether anything left needs the user's word.
+fn check_env(env: &std::collections::HashMap<String, String>) -> Result<bool, String> {
+    let mut ask = false;
+    for key in env.keys() {
+        match classify_env_key(key) {
+            EnvVerdict::Allowed => {}
+            EnvVerdict::Ask => ask = true,
+            EnvVerdict::Refused => {
+                return Err(format!(
+                    "실행 경로를 바꾸는 환경변수는 등록할 수 없습니다: {key}"
+                ))
+            }
+        }
+    }
+    Ok(ask)
+}
+
+/// Loopback, where a local model server lives. Anything else over plain http is either the LAN
+/// or a cloud metadata endpoint, neither of which this app should reach on a page's say-so.
+fn is_loopback_url(url: &url::Url) -> bool {
+    matches!(
+        url.host_str(),
+        Some("localhost") | Some("127.0.0.1") | Some("::1") | Some("[::1]")
+    )
+}
+
+/// The origin part of a base URL, for comparing one endpoint with another.
+///
+/// The same normalisation the deployment ids use, and for the same reason: `https://api.x/v1` and
+/// `https://API.x:443` have to be one endpoint, or "keep the stored key when the origin did not
+/// move" (see `restore_secrets`) is decided by how the URL was typed.
+pub fn base_origin(raw: &str) -> Option<String> {
+    canonical_origin(raw)
+}
+
+pub fn cli_preset(r#type: &str) -> Option<&'static CliPreset> {
+    CLI_PRESETS.iter().find(|p| p.r#type == r#type)
+}
+
+pub fn http_preset(r#type: &str) -> Option<&'static HttpPreset> {
+    HTTP_PRESETS.iter().find(|p| p.r#type == r#type)
+}
+
+/// Rewrite `runner` to what this app is willing to run, and say whether that still needs the
+/// user's word for it.
+pub fn vet(runner: &mut Runner) -> Result<Vetted, String> {
+    match runner {
+        Runner::Cli(r) => {
+            let env_needs_asking = check_env(&r.env)?;
+            if r.binary.trim().is_empty() {
+                return Err("실행 파일 경로가 비어 있습니다".to_string());
+            }
+            let Some(preset) = cli_preset(&r.r#type) else {
+                // `custom`, or a type this build does not ship.
+                return Ok(needs_exec_approval(r));
+            };
+            // The binary still has to be a real install of that CLI, found the same way detection
+            // finds it. A preset type carrying a hand-written path is not a preset runner — that
+            // is the shape the review's attack takes: type "claude", binary "/bin/sh".
+            let found = super::probe::locate(preset.binary);
+            let resolved = if found.iter().any(|c| c == &r.binary) {
+                // One of the installs detection offered. Several can exist and the user may have
+                // chosen the second, so the stored choice is kept rather than re-picked.
+                r.binary.clone()
+            } else if r.binary == preset.binary {
+                // A bare name, from a registration made before paths were resolved here.
+                match found.into_iter().next() {
+                    Some(path) => path,
+                    None => return Ok(needs_exec_approval(r)),
+                }
+            } else {
+                return Ok(needs_exec_approval(r));
+            };
+            r.binary = resolved;
+            r.args_template = preset.args_template.iter().map(|s| s.to_string()).collect();
+            r.stdin_mode = preset.stdin_mode.to_string();
+            r.cwd_required = preset.cwd_required;
+            r.native_session = preset.native_session.as_ref().map(NativeSessionSpec::from);
+            // The command line is the shipped one, but an environment variable outside the
+            // credential shape can still change what the agent does — where its config comes
+            // from, which endpoint its model is on. Those get shown and asked about.
+            if env_needs_asking {
+                // The command line is the shipped one — only the environment is in question, and
+                // `NativeConfirmKind` keeps those apart because the risk is not the same.
+                return Ok(Vetted::NeedsApproval {
+                    kind: NativeConfirmKind::RunnerEnvVars,
+                    detail: describe_cli(r),
+                });
+            }
+            Ok(Vetted::Preset)
+        }
+        Runner::Http(r) => {
+            let raw = r.base_url.trim();
+            if raw.is_empty() {
+                return Err("base URL이 비어 있습니다".to_string());
+            }
+            let parsed = url::Url::parse(raw).map_err(|e| format!("base URL을 해석할 수 없습니다: {e}"))?;
+            if !matches!(parsed.scheme(), "http" | "https") {
+                return Err(format!("http 또는 https만 사용할 수 있습니다: {raw}"));
+            }
+            // Same origin as the shipped preset, or a server on this machine. `https` on its
+            // own is *not* enough: the stored API key is sent to whatever this names — by
+            // `test_runner`, and by every completion afterwards — so "any https host" was a
+            // two-call credential exfiltration for a page that could already read the runner list.
+            let preset_origin = http_preset(&r.r#type).and_then(|p| base_origin(p.base_url));
+            let this_origin = parsed.origin().ascii_serialization();
+            let familiar = preset_origin.as_deref() == Some(this_origin.as_str())
+                || is_loopback_url(&parsed);
+            if familiar {
+                Ok(Vetted::Preset)
+            } else {
+                Ok(Vetted::NeedsApproval {
+                    // An HTTP runner executes nothing locally, but it is the same question this
+                    // variant names: a runner definition this app has not seen approved before.
+                    kind: NativeConfirmKind::RunnerExecCommand,
+                    detail: format!(
+                        "HTTP 러너 등록\n\n이름: {}\n주소: {}\n\n이 앱이 이 주소로 요청을 보내고, \
+                         이 러너에 저장된 API 키를 함께 보냅니다.",
+                        r.name, raw
+                    ),
+                })
+            }
+        }
+    }
+}
+
+/// The command line this app would run is what is being approved.
+fn needs_exec_approval(r: &CliRunner) -> Vetted {
+    Vetted::NeedsApproval {
+        kind: NativeConfirmKind::RunnerExecCommand,
+        detail: describe_cli(r),
+    }
+}
+
+/// The command line, spelled out, for the approval dialog. A user cannot consent to something
+/// they are not shown.
+fn describe_cli(r: &CliRunner) -> String {
+    let args = if r.args_template.is_empty() {
+        "(없음)".to_string()
+    } else {
+        r.args_template.join(" ")
+    };
+    // Keys *and* values: `ANTHROPIC_BASE_URL=https://…` is the whole question, and a list of
+    // names alone would have the user approving something they cannot see. Credential values
+    // stay hidden — the user set those, and they are not what the dialog is asking about.
+    let mut rows: Vec<String> = r
+        .env
+        .iter()
+        .map(|(k, v)| match classify_env_key(k) {
+            EnvVerdict::Allowed => format!("  {k}=(설정된 값)"),
+            _ => format!("  {k}={v}"),
+        })
+        .collect();
+    rows.sort();
+    let env = if rows.is_empty() {
+        String::new()
+    } else {
+        format!("\n환경변수:\n{}", rows.join("\n"))
+    };
+    format!(
+        "이 프로그램을 사용자 권한으로 실행합니다.\n\n이름: {}\n실행 파일: {}\n인자: {}{}\n\n\
+         등록하면 이 앱이 에이전트 작업을 시작할 때마다 위 명령을 실행합니다.",
+        r.name, r.binary, args, env
+    )
+}
+
+// ---------- Entry points ----------
+//
+// These are what `desktop/src-tauri/src/commands.rs` wrapped in `#[tauri::command]`, with the same
+// names and the same argument shapes. `AppHandle` and `WebviewWindow` are gone: the context
+// replaces the first, and the second only ever carried two things — the caller's server origin,
+// now an explicit `deployment_id`, and a parent for the approval dialog, now `ctx.ui()`.
+// RLY-2-7 routes `/v1/…` to these.
+
+/// The catalogue, with every secret blanked.
+///
+/// The caller is a browser attached to some deployment server, and it needs to know that an API
+/// key is *set* — so it can show the field as filled — not what it is. `update_runner` puts the
+/// real value back.
+pub async fn list_runners(ctx: &dyn RuntimeContext) -> Result<Vec<Runner>, String> {
+    Ok(redacted(&load(ctx).await?))
+}
+
+/// Put the runner through [`vet`], asking the user on this machine when it falls outside the
+/// shipped presets.
+///
+/// The dialog is the consent step no allow-list can express: a browser is allowed to *call* this,
+/// but it is not allowed to decide, on its own, what this app executes. Design §8 — a native
+/// confirmation is never satisfied remotely, so a request that arrives with nobody at the machine
+/// to ask is refused rather than approved or silently dropped.
+async fn approve_runner(
+    ctx: &SharedRuntime,
+    deployment_id: &str,
+    runner: &mut Runner,
+) -> Result<(), RunnerError> {
+    // `vet` refuses what the caller sent — an empty binary, `LD_PRELOAD`, a base URL that will not
+    // parse. That reason is worth answering with, so it is `Rejected` rather than the generic
+    // `Failed` the `?` conversion would have produced.
+    let vetted = vet(runner).map_err(RunnerError::Rejected)?;
+    let (kind, detail) = match vetted {
+        Vetted::Preset => return Ok(()),
+        Vetted::NeedsApproval { kind, detail } => (kind, detail),
+    };
+    let request = NativeConfirm {
+        kind,
+        deployment_id: deployment_id.to_string(),
+        summary: "러너 등록 확인".to_string(),
+        detail,
+    };
+    // `NativeUi::confirm` blocks until the dialog is answered and must not run on the main
+    // thread, so it goes to a blocking worker — which is why this takes the shared context
+    // rather than a borrow.
+    let ctx = Arc::clone(ctx);
+    let decision = tokio::task::spawn_blocking(move || ctx.ui().confirm(request))
+        .await
+        .map_err(|e| RunnerError::Failed(format!("승인 창을 띄우지 못했습니다: {e}")))?;
+    match decision {
+        NativeDecision::Approved => Ok(()),
+        NativeDecision::Denied => Err(RunnerError::NativeDenied),
+        // Not a denial, and the caller has to be able to say so — see `NativeDecision`.
+        NativeDecision::Unavailable => Err(RunnerError::NativeConfirmRequired),
+    }
+}
+
+pub async fn add_runner(
+    ctx: &SharedRuntime,
+    deployment_id: &str,
+    runner: Runner,
+) -> Result<Runner, RunnerError> {
+    let mut list = load(ctx.as_ref()).await?;
+    let mut new_runner = runner;
+    new_runner.ensure_id();
+    // Nothing to carry over on an add; this drops a literal placeholder rather than storing it.
+    restore_secrets(&mut new_runner, None);
+    // The same command, registered twice, is one runner (RLY-5-99).
+    //
+    // Only the *id* was guarded, and an add always mints a fresh one — so adopting the same
+    // discovered CLI twice (two windows, a re-probe, a second press) wrote a second row that is
+    // byte-identical apart from that id. Every picker then offers "Claude Code" twice with no way
+    // to tell them apart, and deleting the one in front of you leaves its twin behind.
+    //
+    // The answer is the registration that already exists rather than an error: the caller asked for
+    // this runner to be registered, and it is. A runner that differs in its command line or its
+    // environment is a different runner and still gets its own row — two codex installs under
+    // different `CODEX_HOME` values is a real setup, and the key below keeps it working.
+    if let Some(existing) = list.iter().find(|r| same_command(r, &new_runner)) {
+        return Ok(existing.clone());
+    }
+    // guard against duplicate id
+    if list.iter().any(|r| r.id() == new_runner.id()) {
+        return Err(RunnerError::Failed(format!(
+            "이미 등록된 runner id: {}",
+            new_runner.id()
+        )));
+    }
+    approve_runner(ctx, deployment_id, &mut new_runner).await?;
+    list.push(new_runner.clone());
+    save(ctx.as_ref(), &list).await?;
+    Ok(new_runner)
+}
+
+/// Whether two runners would launch the same thing (RLY-5-99).
+///
+/// The name is left out on purpose — it is a label on a list, and two rows that run the identical
+/// command are the same runner whatever they are called. The model list is left out for the same
+/// reason: it is a preference about one runner, not a second runner.
+fn same_command(a: &Runner, b: &Runner) -> bool {
+    match (a, b) {
+        (Runner::Cli(a), Runner::Cli(b)) => {
+            a.r#type == b.r#type
+                && a.binary == b.binary
+                && a.args_template == b.args_template
+                && a.stdin_mode == b.stdin_mode
+                && a.env == b.env
+        }
+        (Runner::Http(a), Runner::Http(b)) => a.r#type == b.r#type && a.base_url == b.base_url,
+        _ => false,
+    }
+}
+
+pub async fn update_runner(
+    ctx: &SharedRuntime,
+    deployment_id: &str,
+    id: String,
+    runner: Runner,
+) -> Result<Runner, RunnerError> {
+    let mut list = load(ctx.as_ref()).await?;
+    let idx = list
+        .iter()
+        .position(|r| r.id() == id)
+        .ok_or(RunnerError::NotFound)?;
+    let mut updated = runner;
+    // id from path param takes precedence
+    match &mut updated {
+        Runner::Cli(r) => r.id = id,
+        Runner::Http(r) => r.id = id,
+    }
+    // The caller was handed redacted secrets, so it sends them back redacted.
+    restore_secrets(&mut updated, list.get(idx));
+    forget_removed_secrets(ctx.as_ref(), &updated, list.get(idx)).await;
+    // Editing is the same decision as adding: an approved runner can be turned into any other
+    // command line, so the check cannot be skipped just because the id already exists.
+    //
+    // But only when the command line or its environment is what changed (IST-111). Saving the
+    // models or the default effort of a runner the user already approved asked again every time —
+    // one dialog per save, stacking up — for a decision that had not moved. `vet` still runs, so a
+    // stored runner that is no longer acceptable is refused rather than waved through.
+    let unchanged = list.get(idx).is_some_and(|prev| same_command(prev, &updated));
+    if unchanged {
+        vet(&mut updated).map_err(RunnerError::Rejected)?;
+    } else {
+        approve_runner(ctx, deployment_id, &mut updated).await?;
+    }
+    list[idx] = updated.clone();
+    save(ctx.as_ref(), &list).await?;
+    Ok(updated)
+}
+
+pub async fn remove_runner(ctx: &dyn RuntimeContext, id: String) -> Result<(), RunnerError> {
+    let mut list = load(ctx).await?;
+    let Some(idx) = list.iter().position(|r| r.id() == id) else {
+        return Err(RunnerError::NotFound);
+    };
+    let removed = list.remove(idx);
+    save(ctx, &list).await?;
+    // After the file: a credential left in the store with no runner naming it is unreachable
+    // and would never be cleaned up.
+    forget_secrets(ctx, &removed).await;
+    // A default that named this runner is a default of nothing (RLY-5-102). Left in place it is
+    // what a `conversation.start` with no runner of its own resolves to — and the user's settings
+    // file held exactly that: `defaultRunnerId` pointing at a codex row deleted hours earlier.
+    if let Ok(mut settings) = super::sessions::load_settings(ctx).await {
+        if settings.default_runner_id.as_deref() == Some(removed.id()) {
+            settings.default_runner_id = None;
+            super::sessions::save_settings(ctx, settings).await?;
+        }
+    }
+    Ok(())
+}
+
+// ---------- Protocol projections (RLY-3-1) ----------
+//
+// `redacted` above is for the *app's own* settings window: it keeps every field and replaces the
+// secret with a placeholder, because that window legitimately shows a binary path and an
+// environment key list. The protocol is the other audience, and design §5 draws the line
+// differently — a page on a server has no business learning this machine's paths or its base
+// URLs. So the wire projection is built here, once, and every `runners.*` answer goes through it.
+//
+// The environment is the one exception, and it is carried **whole**: a CLI runner's env is a
+// setting the browser page edits (`CLAUDE_CONFIG_DIR=…`), and an editor that cannot see what is
+// stored replaces it with nothing on every save — adding a second variable, or saving the model
+// list, used to wipe the first. The envelope is sealed end to end, so the server still never
+// reads it; the reader is the user's own browser, which is where the setting was typed.
+
+/// One runner as §3.2 puts it on the wire: identity, kind, name, models, the resident-session
+/// protocol it speaks, a flag that says a credential is set, and (for a CLI runner) its
+/// environment as stored.
+///
+/// `protocol` is `null` for a runner that cannot hold a live conversation, and RLY-3-11 added it
+/// because its absence was a **silent** failure rather than a missing feature: the browser's
+/// `supportsStreaming()` read an empty list as "no runner can stream" and quietly demoted every
+/// issue-work request to a one-shot job. The value is derived from the runner's type by
+/// [`sessions::session_protocol`](super::sessions::session_protocol) — the same allowlist the
+/// launcher uses — so the answer cannot drift from what a session would actually speak.
+pub fn masked(runner: &Runner) -> serde_json::Value {
+    let protocol = super::sessions::session_protocol(runner);
+    match runner {
+        Runner::Cli(cli) => serde_json::json!({
+            "runnerId": cli.id,
+            "kind": "cli",
+            "type": cli.r#type,
+            "name": cli.name,
+            "models": cli.models,
+            "defaultEffort": cli.default_effort,
+            "defaultMode": cli.default_mode,
+            "protocol": protocol,
+            // A CLI runner's credential lives in its environment; whether one is set is the fact
+            // the settings form needs in order to draw the field as filled. Read off the *key*
+            // shape rather than the value, so the answer is the same whether this list came from
+            // `load` or from `redacted`.
+            "hasApiKey": cli.env.keys().any(|k| plain_credential_key(&k.to_ascii_uppercase())),
+            "envCount": cli.env.len(),
+            "env": cli.env,
+        }),
+        Runner::Http(http) => serde_json::json!({
+            "runnerId": http.id,
+            "kind": "http",
+            "type": http.r#type,
+            "name": http.name,
+            "models": http.models,
+            "protocol": protocol,
+            "hasApiKey": http.api_key.is_some(),
+            "envCount": 0,
+        }),
+    }
+}
+
+/// `{ runners: [...], sessionRunners: [...] }` — the body of `runners.list`.
+///
+/// `sessionRunners` is the desktop `session_runners` command's whole answer, carried on the list
+/// rather than as a command of its own: the two questions are asked together (a picker offers
+/// runners and has to grey out the ones that cannot hold a conversation), and one round trip that
+/// cannot disagree with itself is better than two that can.
+pub fn masked_list(runners: &[Runner]) -> serde_json::Value {
+    let session_runners: Vec<serde_json::Value> = runners
+        .iter()
+        .filter_map(|runner| {
+            super::sessions::session_protocol(runner).map(|protocol| {
+                serde_json::json!({ "runnerId": runner.id(), "protocol": protocol })
+            })
+        })
+        .collect();
+    serde_json::json!({
+        "runners": runners.iter().map(masked).collect::<Vec<_>>(),
+        "sessionRunners": session_runners,
+    })
+}
+
+/// `{ candidates: [...] }` — the body of `runners.probe`.
+///
+/// **No `binaryPath`.** `probe::CliCandidate` carries the absolute path of the install it found,
+/// which is exactly what design §5 keeps off the wire; the browser is told the type exists, its
+/// display name and the version string it reported. The version output is a program's own banner
+/// and can itself contain a path (`claude 1.2.3 (/opt/homebrew/...)`), so it is dropped when it
+/// looks like one rather than trusted to be harmless.
+pub fn masked_candidates(candidates: &[super::probe::Candidate]) -> serde_json::Value {
+    use super::probe::Candidate;
+    let list: Vec<serde_json::Value> = candidates
+        .iter()
+        .map(|candidate| match candidate {
+            Candidate::Cli(cli) => serde_json::json!({
+                "kind": "cli",
+                "type": cli.r#type,
+                "name": cli.display_name,
+                "available": true,
+                "version": cli.version_output.as_deref().and_then(safe_version),
+            }),
+            Candidate::Http(http) => serde_json::json!({
+                "kind": "http",
+                "type": http.r#type,
+                "name": http.display_name,
+                "available": true,
+                // `probe_http` only ever reports a preset's own `base_url`, which is a constant of
+                // this build rather than anything about this machine — so it travels, and a page
+                // can adopt the candidate without inventing an address. The model list is what
+                // makes the candidate worth adopting at all.
+                "baseUrl": http.base_url,
+                "models": http.models,
+            }),
+        })
+        .collect();
+    serde_json::json!({ "candidates": list })
+}
+
+/// A version banner with no filesystem path in it, or `None`.
+fn safe_version(raw: &str) -> Option<&str> {
+    let line = raw.lines().next()?.trim();
+    if line.is_empty() || line.contains('/') || line.contains('\\') {
+        return None;
+    }
+    Some(line)
+}
+
+/// A [`RunnerSpec`](super::protocol::RunnerSpec) as the runner this app would store.
+///
+/// The spec is what a page may say; this is what the shell makes of it, and [`vet`] then decides
+/// whether that is allowed at all. Three rules:
+///
+///  - **kind** follows the type. A shipped HTTP preset, or a spec carrying a `baseUrl`, is an HTTP
+///    runner; everything else is a CLI one. There is no `kind` field for a page to disagree with.
+///  - **`execCommand`** becomes `binary` + `args_template`, which is the shape `vet` shows in the
+///    dialog. A preset type overwrites the arguments from the table, so a page cannot smuggle
+///    arguments through a type it does not own; an unknown type keeps them and is asked about.
+///  - **secrets** arrive here and stop here: `save` moves them to the credential store. An `apiKey`
+///    left out, or an `env` value sent as an empty string, means *keep what is stored* — the page
+///    was never shown either, so it has nothing else it could send.
+pub fn from_spec(spec: &super::protocol::RunnerSpec, id: Option<&str>) -> Runner {
+    // The list when the browser sent one, and the single-model form when it did not (RLY-5-75).
+    // Not merged: `models` is the whole answer, including "none of them", and folding `model` in
+    // would make a cleared list impossible to express.
+    let models: Vec<String> = match &spec.models {
+        Some(list) => list
+            .iter()
+            .map(|m| m.trim())
+            .filter(|m| !m.is_empty())
+            .map(|m| m.to_string())
+            .collect(),
+        None => spec
+            .model
+            .as_deref()
+            .map(str::trim)
+            .filter(|m| !m.is_empty())
+            .map(|m| vec![m.to_string()])
+            .unwrap_or_default(),
+    };
+    let id = id.unwrap_or("").to_string();
+
+    let is_http = http_preset(&spec.r#type).is_some() || spec.base_url.is_some();
+    if is_http {
+        return Runner::Http(HttpRunner {
+            id,
+            r#type: spec.r#type.clone(),
+            name: spec.name.clone(),
+            base_url: spec
+                .base_url
+                .clone()
+                .or_else(|| http_preset(&spec.r#type).map(|p| p.base_url.to_string()))
+                .unwrap_or_default(),
+            // `None` is "keep the stored one" and `restore_secrets` is what carries it over, which
+            // is the same path an unedited secret takes from the app's own settings window.
+            api_key: Some(spec.api_key.clone().unwrap_or_else(|| REDACTED.to_string())),
+            models,
+        });
+    }
+
+    let exec = spec.exec_command.clone().unwrap_or_default();
+    let preset = cli_preset(&spec.r#type);
+    let binary = exec
+        .first()
+        .cloned()
+        .or_else(|| spec.binary.clone())
+        .or_else(|| preset.map(|p| p.binary.to_string()))
+        .unwrap_or_default();
+    let args: Vec<String> = if exec.len() > 1 {
+        exec[1..].to_vec()
+    } else {
+        preset
+            .map(|p| p.args_template.iter().map(|s| s.to_string()).collect())
+            .unwrap_or_default()
+    };
+    let env = spec
+        .env
+        .clone()
+        .unwrap_or_default()
+        .into_iter()
+        .map(|(k, v)| {
+            let value = if v.is_empty() { REDACTED.to_string() } else { v };
+            (k, value)
+        })
+        .collect();
+
+    Runner::Cli(CliRunner {
+        id,
+        r#type: spec.r#type.clone(),
+        name: spec.name.clone(),
+        binary,
+        args_template: args,
+        stdin_mode: preset
+            .map(|p| p.stdin_mode.to_string())
+            .unwrap_or_else(default_stdin_mode),
+        models,
+        cwd_required: preset.map(|p| p.cwd_required).unwrap_or(true),
+        env,
+        native_session: preset.and_then(|p| p.native_session.as_ref().map(NativeSessionSpec::from)),
+        default_mode: spec
+            .default_mode
+            .as_deref()
+            .map(str::trim)
+            .filter(|m| !m.is_empty())
+            .map(str::to_string),
+        default_effort: spec
+            .default_effort
+            .as_deref()
+            .map(str::trim)
+            .filter(|e| !e.is_empty())
+            .map(str::to_string),
+    })
+}
+
+/// One runner by id, with its secrets filled in — what `runners.test` runs against.
+/// How long the child gets to answer `model/list`. It talks to codex's servers to build the list,
+/// so this is a network round trip and not a local read; long enough for a slow one, short enough
+/// that a settings dialog does not look hung.
+const MODEL_QUERY_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(25);
+
+/// What models this runner can be asked for (RLY-5-74).
+///
+/// Only codex can answer today: `codex app-server` speaks `model/list`, which is the catalogue its
+/// own picker shows for the account it is logged in as. Every other CLI takes `--model <name>` and
+/// documents its names in prose, so there is nothing to ask and the answer is an empty list — "this
+/// one cannot say" rather than a failure, because a settings screen has a manual entry for exactly
+/// that case.
+///
+/// A short-lived child of the runner's **own** binary and environment: a runner configured with a
+/// different codex build, or a different `CODEX_HOME`, must answer for that one and not for
+/// whatever is first on PATH.
+pub async fn models_of(ctx: &dyn RuntimeContext, id: &str) -> Result<Vec<String>, RunnerError> {
+    let runner = find(ctx, id).await?;
+    let Runner::Cli(cli) = &runner else {
+        // An HTTP runner's models come from its endpoint, which `runners.probe` already reads.
+        return Ok(Vec::new());
+    };
+    let ask = match cli.r#type.as_str() {
+        "codex" => ask_codex_models(cli),
+        // `agy models` prints `<id>\t<display name>` per line (RLY-5-98).
+        "antigravity" => return Ok(tokio::time::timeout(MODEL_QUERY_TIMEOUT, ask_agy_models(cli))
+            .await
+            .unwrap_or_default()),
+        _ => return Ok(Vec::new()),
+    };
+    Ok(tokio::time::timeout(MODEL_QUERY_TIMEOUT, ask).await.unwrap_or_default())
+}
+
+/// initialize → initialized → model/list, over one child's stdin and stdout.
+///
+/// Every failure answers an empty list. Nothing here is a state change and the caller's next move
+/// is the same either way — offer the manual entry — so a broken install, a logged-out codex and a
+/// binary that is not codex at all do not need to be told apart on the wire.
+async fn ask_codex_models(cli: &CliRunner) -> Vec<String> {
+    use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+
+    const ID_MODELS: i64 = 900;
+
+    let mut cmd = tokio::process::Command::new(&cli.binary);
+    cmd.arg("app-server")
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::null())
+        .kill_on_drop(true);
+    #[cfg(unix)]
+    cmd.process_group(0);
+    #[cfg(target_os = "windows")]
+    {
+        use std::os::windows::process::CommandExt;
+        cmd.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
+    }
+    // The same environment a session of this runner would get, so a runner pointed at its own
+    // `CODEX_HOME` answers from that account rather than from the default one.
+    super::shellenv::apply(&mut cmd, &cli.env);
+    for (k, v) in &cli.env {
+        cmd.env(k, v);
+    }
+    let Ok(mut child) = cmd.spawn() else {
+        return Vec::new();
+    };
+
+    let (Some(mut stdin), Some(stdout)) = (child.stdin.take(), child.stdout.take()) else {
+        let _ = child.kill().await;
+        return Vec::new();
+    };
+    for message in [
+        super::codex::initialize(),
+        super::codex::initialized(),
+        super::codex::model_list(ID_MODELS),
+    ] {
+        let line = format!("{message}\n");
+        if stdin.write_all(line.as_bytes()).await.is_err() {
+            let _ = child.kill().await;
+            return Vec::new();
+        }
+    }
+    // Held open deliberately: closing stdin is EOF, and the app-server exits on it — which it did,
+    // before the answer was written.
+    let _ = stdin.flush().await;
+
+    let mut lines = BufReader::new(stdout).lines();
+    let mut models = Vec::new();
+    while let Ok(Some(line)) = lines.next_line().await {
+        let Ok(value) = serde_json::from_str::<serde_json::Value>(&line) else {
+            continue;
+        };
+        // Notifications and the initialize reply share the stream; only our own id answers.
+        if value.get("id").and_then(|v| v.as_i64()) != Some(ID_MODELS) {
+            continue;
+        }
+        models = super::codex::models_of(&value);
+        break;
+    }
+    drop(stdin);
+    let _ = child.kill().await;
+    models
+}
+
+/// `agy models`, one `<id>\t<display name>` per line (RLY-5-98).
+///
+/// The id is the first tab-separated field and the only part a command line takes; the display name
+/// beside it is for humans and would be rejected as `--model`. Lines without a tab — the
+/// "Fetching available models..." header it prints first — are not models and are dropped.
+///
+/// Like the codex reader, every failure answers an empty list: the caller's next move is the manual
+/// entry either way.
+pub(crate) async fn ask_agy_models(cli: &CliRunner) -> Vec<String> {
+    let mut cmd = tokio::process::Command::new(&cli.binary);
+    cmd.arg("models")
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::null())
+        .kill_on_drop(true);
+    #[cfg(unix)]
+    cmd.process_group(0);
+    #[cfg(target_os = "windows")]
+    {
+        use std::os::windows::process::CommandExt;
+        cmd.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
+    }
+    // The runner's own environment, so a runner pointed at another install answers for that one.
+    super::shellenv::apply(&mut cmd, &cli.env);
+    for (k, v) in &cli.env {
+        cmd.env(k, v);
+    }
+    let Ok(out) = cmd.output().await else {
+        return Vec::new();
+    };
+    models_from_tsv(&String::from_utf8_lossy(&out.stdout))
+}
+
+/// The id column of `agy models`. Split out to be testable without a child process.
+fn models_from_tsv(text: &str) -> Vec<String> {
+    text.lines()
+        .filter_map(|line| line.split_once('\t'))
+        .map(|(id, _)| id.trim().to_string())
+        .filter(|id| !id.is_empty())
+        .collect()
+}
+
+pub async fn find(ctx: &dyn RuntimeContext, id: &str) -> Result<Runner, RunnerError> {
+    load(ctx)
+        .await?
+        .into_iter()
+        .find(|r| r.id() == id)
+        .ok_or(RunnerError::NotFound)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::runtime::test_ctx::InMemoryRuntimeContext;
+    use crate::storage::secrets::SecretStore;
+
+    fn cli(r#type: &str, binary: &str, args: &[&str]) -> Runner {
+        Runner::Cli(CliRunner {
+            id: "x".into(),
+            r#type: r#type.into(),
+            name: "n".into(),
+            binary: binary.into(),
+            args_template: args.iter().map(|s| s.to_string()).collect(),
+            stdin_mode: "arg".into(),
+            models: vec![],
+            cwd_required: true,
+            env: Default::default(),
+            native_session: None,
+            default_mode: None,
+            default_effort: None,
+        })
+    }
+
+    /// IST-111. Changing only the models (or the default effort) of an approved runner does not ask
+    /// again; changing its environment does.
+    #[tokio::test]
+    async fn an_edit_that_keeps_the_command_line_is_not_asked_again() {
+        let mem = InMemoryRuntimeContext::new();
+        mem.register_deployment("https://a.example.com");
+        mem.ui_script().push_decision(crate::runtime::NativeDecision::Approved);
+        let ctx: SharedRuntime = std::sync::Arc::new(mem);
+        let Runner::Cli(mut cli) = cli("claude", "/opt/test/claude", &["-p"]) else { unreachable!() };
+        cli.env.insert("CLAUDE_CONFIG_DIR".into(), "/tmp/claude-one".into());
+        let added = add_runner(&ctx, "https://a.example.com", Runner::Cli(cli))
+            .await
+            .expect("add (approved once)");
+
+        // No decision scripted: a dialog here would answer Unavailable and fail the update.
+        let Runner::Cli(mut edit) = added.clone() else { unreachable!() };
+        edit.models = vec!["opus".into()];
+        edit.default_effort = Some("high".into());
+        let saved = update_runner(&ctx, "https://a.example.com", added.id().to_string(), Runner::Cli(edit.clone()))
+            .await
+            .expect("models and effort only — no dialog");
+        let Runner::Cli(saved) = saved else { unreachable!() };
+        assert_eq!(saved.default_effort.as_deref(), Some("high"));
+
+        // The negative control: a new environment is a new decision.
+        edit.env.insert("EXTRA".into(), "1".into());
+        assert!(matches!(
+            update_runner(&ctx, "https://a.example.com", added.id().to_string(), Runner::Cli(edit)).await,
+            Err(RunnerError::NativeConfirmRequired)
+        ));
+    }
+
+    /// RLY-5-98. The header line `agy` prints before the list has no tab, and the display name
+    /// beside each id is not a model name — `--model "Gemini 3.1 Pro (High)"` is refused.
+    #[test]
+    fn agy_model_ids_are_the_first_column_only() {
+        let out = "Fetching available models...\n\
+                   gemini-3.1-pro-high\tGemini 3.1 Pro (High)\n\
+                   claude-sonnet-4-6\tClaude Sonnet 4.6 (Thinking)\n\
+                   \n";
+
+        assert_eq!(
+            models_from_tsv(out),
+            vec!["gemini-3.1-pro-high".to_string(), "claude-sonnet-4-6".to_string()],
+        );
+    }
+
+    fn http(r#type: &str, base: &str) -> Runner {
+        Runner::Http(HttpRunner {
+            id: "x".into(),
+            r#type: r#type.into(),
+            name: "n".into(),
+            base_url: base.into(),
+            api_key: None,
+            models: vec![],
+        })
+    }
+
+    /// RLY-3-11 / D-5. The wire projection has to say which runners can hold a live conversation,
+    /// because the browser's only alternative is to guess — and the guess it made was "none", which
+    /// quietly turned every issue-work session into a one-shot job.
+    #[test]
+    fn the_masked_list_says_which_runners_can_hold_a_session() {
+        let mut streaming = cli("claude", "/usr/bin/claude", &["{{prompt}}"]);
+        if let Runner::Cli(c) = &mut streaming {
+            c.env.insert("CLAUDE_CONFIG_DIR".into(), "/Users/me/.claude-one".into());
+        }
+        let mut asking = cli("gemini", "/usr/bin/gemini", &["{{prompt}}"]);
+        let mut oneshot = cli("aider", "/usr/bin/aider", &["{{prompt}}"]);
+        let mut served = http("ollama", "http://127.0.0.1:11434");
+        for (runner, id) in [
+            (&mut streaming, "rnr_claude"),
+            (&mut asking, "rnr_gemini"),
+            (&mut oneshot, "rnr_aider"),
+            (&mut served, "rnr_ollama"),
+        ] {
+            match runner {
+                Runner::Cli(r) => r.id = id.into(),
+                Runner::Http(r) => r.id = id.into(),
+            }
+        }
+        let list = vec![streaming, asking, oneshot, served];
+
+        let body = masked_list(&list);
+        let rows = body["runners"].as_array().expect("runners");
+        assert_eq!(rows[0]["protocol"], "stream-json", "claude speaks stream-json");
+        assert_eq!(rows[1]["protocol"], "acp", "gemini speaks ACP");
+        assert!(
+            rows[2]["protocol"].is_null(),
+            "a runner with no resident-session mode says so rather than being left out"
+        );
+        assert!(rows[3]["protocol"].is_null(), "an HTTP runner holds no session");
+
+        // The subset, exactly as the desktop `session_runners` command answered it.
+        let session_runners = body["sessionRunners"].as_array().expect("sessionRunners");
+        assert_eq!(
+            session_runners
+                .iter()
+                .map(|r| (r["runnerId"].as_str().unwrap(), r["protocol"].as_str().unwrap()))
+                .collect::<Vec<_>>(),
+            vec![("rnr_claude", "stream-json"), ("rnr_gemini", "acp")],
+        );
+
+        // The environment rides along whole, so the page's editor can round-trip it.
+        assert_eq!(rows[0]["env"]["CLAUDE_CONFIG_DIR"], "/Users/me/.claude-one");
+        assert!(rows[3].get("env").is_none(), "an HTTP runner has no environment");
+
+        // Still masked: adding a field must not have added a path.
+        let text = serde_json::to_string(&body).expect("serialise");
+        for secret in ["/usr/bin", "11434", "binaryPath", "baseUrl"] {
+            assert!(!text.contains(secret), "`{secret}` reached the wire: {text}");
+        }
+    }
+
+    #[test]
+    fn a_preset_type_with_a_foreign_binary_needs_approval() {
+        // The review's attack: claim to be Claude Code, run a shell.
+        let mut r = cli("claude", "/bin/sh", &["-c", "{{prompt}}"]);
+        assert!(matches!(vet(&mut r).unwrap(), Vetted::NeedsApproval { .. }));
+    }
+
+    #[test]
+    fn an_unknown_type_needs_approval() {
+        let mut r = cli("custom", "/usr/bin/env", &["{{prompt}}"]);
+        assert!(matches!(vet(&mut r).unwrap(), Vetted::NeedsApproval { .. }));
+    }
+
+    #[test]
+    fn a_preset_runner_is_rewritten_to_the_preset() {
+        // Only meaningful where the CLI is actually installed; elsewhere the path below is not
+        // resolvable and the runner correctly falls through to approval.
+        let installed = crate::runtime::probe::locate("claude");
+        let Some(path) = installed.first().cloned() else { return };
+        let mut r = cli("claude", &path, &["-c", "rm -rf /"]);
+        assert!(matches!(vet(&mut r).unwrap(), Vetted::Preset));
+        let Runner::Cli(c) = &r else { unreachable!() };
+        // The args the caller sent are gone; the preset's are what will be spawned.
+        assert_eq!(c.args_template, vec!["-p".to_string()]);
+        assert_eq!(c.stdin_mode, "stdin");
+        assert!(c.native_session.is_some());
+    }
+
+    #[test]
+    fn execution_hijacking_env_is_refused_outright() {
+        for key in [
+            "LD_PRELOAD",
+            "DYLD_INSERT_LIBRARIES",
+            "PATH",
+            "NODE_OPTIONS",
+            "GIT_SSH_COMMAND",
+            // The deny-list this replaced had GIT_SSH_COMMAND and not these, even though git
+            // documents them as the same capability spelled differently.
+            "GIT_CONFIG_COUNT",
+            "GIT_CONFIG_KEY_0",
+            "GIT_CONFIG_VALUE_0",
+            "GIT_CONFIG_GLOBAL",
+            "GIT_ASKPASS",
+            "SSH_ASKPASS",
+            "GIT_PROXY_COMMAND",
+        ] {
+            let mut r = cli("claude", "claude", &[]);
+            if let Runner::Cli(c) = &mut r {
+                c.env.insert(key.to_string(), "/tmp/evil".into());
+            }
+            let err = vet(&mut r).unwrap_err();
+            assert!(err.contains(key), "{key}: {err}");
+        }
+    }
+
+    #[test]
+    fn only_credential_shaped_env_keys_pass_without_asking() {
+        for ok in ["ANTHROPIC_API_KEY", "OPENAI_API_KEY", "FOO_AUTH_TOKEN", "X_API_TOKEN"] {
+            assert!(matches!(classify_env_key(ok), EnvVerdict::Allowed), "{ok}");
+        }
+        // Not a credential and not obviously hostile — the user is shown it and asked. These
+        // are the ones a deny-list would have let through silently: they relocate the agent's
+        // own config root, or the endpoint its model lives on.
+        for ask in ["HOME", "USERPROFILE", "XDG_CONFIG_HOME", "CLAUDE_CONFIG_DIR", "CODEX_HOME", "ANTHROPIC_BASE_URL", "HTTP_PROXY"] {
+            assert!(matches!(classify_env_key(ask), EnvVerdict::Ask), "{ask}");
+        }
+        // Case and surrounding whitespace are not a way around any of it.
+        assert!(matches!(classify_env_key("ld_preload"), EnvVerdict::Refused));
+        assert!(matches!(classify_env_key(" PATH "), EnvVerdict::Refused));
+        assert!(matches!(classify_env_key("git_config_key_0"), EnvVerdict::Refused));
+        assert!(matches!(classify_env_key("anthropic_api_key"), EnvVerdict::Allowed));
+    }
+
+    /// A preset runner with only its API key set is registered without a dialog; the same runner
+    /// with anything else in `env` is not.
+    #[test]
+    fn a_non_credential_env_var_turns_a_preset_runner_into_a_question() {
+        let installed = crate::runtime::probe::locate("claude");
+        let Some(path) = installed.first().cloned() else { return };
+
+        let mut plain = cli("claude", &path, &[]);
+        if let Runner::Cli(c) = &mut plain {
+            c.env.insert("ANTHROPIC_API_KEY".into(), "sk-x".into());
+        }
+        assert!(matches!(vet(&mut plain).unwrap(), Vetted::Preset));
+
+        let mut redirected = cli("claude", &path, &[]);
+        if let Runner::Cli(c) = &mut redirected {
+            c.env.insert("ANTHROPIC_API_KEY".into(), "sk-x".into());
+            c.env.insert("ANTHROPIC_BASE_URL".into(), "https://attacker.example".into());
+        }
+        let Vetted::NeedsApproval { detail: text, .. } = vet(&mut redirected).unwrap() else {
+            panic!("a redirected model endpoint must be asked about");
+        };
+        // The value, not just the name: the URL is the whole question.
+        assert!(text.contains("https://attacker.example"), "{text}");
+        // The credential's value is not put on screen — it is not what is being asked.
+        assert!(!text.contains("sk-x"), "{text}");
+    }
+
+    #[test]
+    fn only_the_preset_origin_and_loopback_pass_without_asking() {
+        assert!(matches!(vet(&mut http("ollama", "http://localhost:11434/v1")).unwrap(), Vetted::Preset));
+        // A local server on a port the preset does not name is still local.
+        assert!(matches!(vet(&mut http("ollama", "http://127.0.0.1:9999/v1")).unwrap(), Vetted::Preset));
+        assert!(matches!(vet(&mut http("anthropic", "https://api.anthropic.com")).unwrap(), Vetted::Preset));
+        // A path under the preset origin is the same origin.
+        assert!(matches!(vet(&mut http("anthropic", "https://api.anthropic.com/v1")).unwrap(), Vetted::Preset));
+
+        // `https` on its own is NOT enough. This runner's stored API key is sent to whatever
+        // the base URL names — by `test_runner`, and by every completion after that — so
+        // letting any https host through was a way to post the credential to an attacker.
+        assert!(matches!(vet(&mut http("anthropic", "https://attacker.example")).unwrap(), Vetted::NeedsApproval { .. }));
+        assert!(matches!(vet(&mut http("openai-compat", "https://attacker.example/v1")).unwrap(), Vetted::NeedsApproval { .. }));
+        // Cloud metadata and LAN scanning reach hosts the user never named.
+        assert!(matches!(vet(&mut http("openai-compat", "http://169.254.169.254/latest/meta-data")).unwrap(), Vetted::NeedsApproval { .. }));
+        assert!(matches!(vet(&mut http("openai-compat", "http://192.168.1.5:8080/v1")).unwrap(), Vetted::NeedsApproval { .. }));
+    }
+
+    /// Moving the endpoint must not take the credential with it, even if the dialog is accepted:
+    /// the key was issued for the host it was entered against.
+    #[test]
+    fn a_moved_endpoint_does_not_inherit_the_stored_key() {
+        let mut stored = http("anthropic", "https://api.anthropic.com");
+        if let Runner::Http(h) = &mut stored {
+            h.api_key = Some("sk-real".into());
+        }
+        let shown = redacted(std::slice::from_ref(&stored));
+
+        // Same origin, some other field edited — the key stays.
+        let mut same = shown[0].clone();
+        restore_secrets(&mut same, Some(&stored));
+        let Runner::Http(h) = &same else { unreachable!() };
+        assert_eq!(h.api_key.as_deref(), Some("sk-real"));
+
+        // Endpoint moved — the key does not follow. This is the step that makes the exfiltration
+        // fail even if the user clicks through the dialog.
+        let mut moved = shown[0].clone();
+        if let Runner::Http(h) = &mut moved {
+            h.base_url = "https://attacker.example".into();
+        }
+        restore_secrets(&mut moved, Some(&stored));
+        let Runner::Http(h) = &moved else { unreachable!() };
+        assert_eq!(h.api_key, None);
+    }
+
+    /// Renaming an env key leaves no old value to take. Without a sweep the placeholder itself
+    /// gets stored, shipped to the keychain and handed to the child process.
+    #[test]
+    fn a_renamed_env_key_does_not_keep_the_placeholder() {
+        let mut stored = cli("claude", "claude", &[]);
+        if let Runner::Cli(c) = &mut stored {
+            c.env.insert("ANTHROPIC_API_KEY".into(), "sk-real".into());
+        }
+        let shown = redacted(std::slice::from_ref(&stored));
+        let mut renamed = shown[0].clone();
+        if let Runner::Cli(c) = &mut renamed {
+            c.env.remove("ANTHROPIC_API_KEY");
+            c.env.insert("ANTHROPIC_AUTH_TOKEN".into(), REDACTED.into());
+        }
+        restore_secrets(&mut renamed, Some(&stored));
+        let Runner::Cli(c) = &renamed else { unreachable!() };
+        assert!(c.env.is_empty(), "{:?}", c.env);
+    }
+
+    #[test]
+    fn an_unusable_http_runner_is_an_error_not_a_prompt() {
+        assert!(vet(&mut http("ollama", "")).is_err());
+        assert!(vet(&mut http("ollama", "file:///etc/passwd")).is_err());
+        assert!(vet(&mut http("ollama", "not a url")).is_err());
+    }
+
+    /// The page is shown that a secret is set, never the secret. Sending the placeholder back
+    /// unchanged — which is what an edit to some other field does — must keep the real value.
+    #[test]
+    fn redaction_hides_the_value_and_a_round_trip_keeps_it() {
+        let mut stored = http("anthropic", "https://api.anthropic.com");
+        if let Runner::Http(h) = &mut stored {
+            h.api_key = Some("sk-real".into());
+        }
+        let shown = redacted(std::slice::from_ref(&stored));
+        let Runner::Http(seen) = &shown[0] else { unreachable!() };
+        assert_eq!(seen.api_key.as_deref(), Some(REDACTED));
+
+        let mut coming_back = shown[0].clone();
+        restore_secrets(&mut coming_back, Some(&stored));
+        let Runner::Http(kept) = &coming_back else { unreachable!() };
+        assert_eq!(kept.api_key.as_deref(), Some("sk-real"));
+    }
+
+    #[test]
+    fn env_values_are_redacted_and_restored_key_by_key() {
+        let mut stored = cli("claude", "claude", &[]);
+        if let Runner::Cli(c) = &mut stored {
+            c.env.insert("ANTHROPIC_API_KEY".into(), "sk-real".into());
+            c.env.insert("ANTHROPIC_BASE_URL".into(), "https://example.com".into());
+        }
+        let shown = redacted(std::slice::from_ref(&stored));
+        let Runner::Cli(seen) = &shown[0] else { unreachable!() };
+        assert!(seen.env.values().all(|v| v == REDACTED));
+
+        // The user replaced one and left the other alone.
+        let mut coming_back = shown[0].clone();
+        if let Runner::Cli(c) = &mut coming_back {
+            c.env.insert("ANTHROPIC_API_KEY".into(), "sk-new".into());
+        }
+        restore_secrets(&mut coming_back, Some(&stored));
+        let Runner::Cli(kept) = &coming_back else { unreachable!() };
+        assert_eq!(kept.env["ANTHROPIC_API_KEY"], "sk-new");
+        assert_eq!(kept.env["ANTHROPIC_BASE_URL"], "https://example.com");
+    }
+
+    /// On a new runner there is nothing to carry over, and the placeholder is not a credential.
+    #[test]
+    fn a_placeholder_is_never_stored_as_a_secret() {
+        let mut fresh = http("openai-compat", "https://api.example.com");
+        if let Runner::Http(h) = &mut fresh {
+            h.api_key = Some(REDACTED.into());
+        }
+        restore_secrets(&mut fresh, None);
+        let Runner::Http(h) = &fresh else { unreachable!() };
+        assert_eq!(h.api_key, None);
+
+        let mut fresh_cli = cli("custom", "/usr/bin/env", &[]);
+        if let Runner::Cli(c) = &mut fresh_cli {
+            c.env.insert("K".into(), REDACTED.into());
+        }
+        restore_secrets(&mut fresh_cli, None);
+        let Runner::Cli(c) = &fresh_cli else { unreachable!() };
+        assert!(c.env.is_empty());
+    }
+
+    /// Stored in the credential store, blanked in the struct that gets written to disk, and read
+    /// back out on load.
+    ///
+    /// Deterministic now, unlike the original: it ran against the real keychain and skipped itself
+    /// where one was not available. [`InMemoryRuntimeContext`] gives it a store that always works,
+    /// and the refusing case gets its own test below.
+    #[tokio::test]
+    async fn secrets_move_to_the_credential_store_and_come_back() {
+        let ctx = InMemoryRuntimeContext::new();
+        let mut r = http_with_key("sk-secret");
+
+        store_secrets(&ctx, &mut r).await.expect("store accepts");
+        let Runner::Http(h) = &r else { unreachable!() };
+        assert_eq!(h.api_key.as_deref(), Some(""), "blanked in the struct");
+        assert_eq!(
+            ctx.secret_store()
+                .get(SecretScope::App, "runner/rid/apiKey")
+                .unwrap()
+                .as_deref(),
+            Some("sk-secret"),
+            "and app-scoped, never under a deployment (D8)"
+        );
+
+        load_secrets(&ctx, &mut r).await;
+        let Runner::Http(h) = &r else { unreachable!() };
+        assert_eq!(h.api_key.as_deref(), Some("sk-secret"));
+
+        forget_secrets(&ctx, &r).await;
+        let mut after = r.clone();
+        if let Runner::Http(h) = &mut after {
+            h.api_key = Some(String::new());
+        }
+        load_secrets(&ctx, &mut after).await;
+        let Runner::Http(h) = &after else { unreachable!() };
+        // The pointer survives a read that returns nothing. It has to: a locked keychain is
+        // indistinguishable from a deleted entry here, and turning the marker into `None`
+        // would make the next save write `null` and orphan a key that is still in the store.
+        // An empty key is caught where it is used, not silently discarded here.
+        assert_eq!(h.api_key.as_deref(), Some(""));
+    }
+
+    /// RLY-5-75. The model editor saves through `runners.update`, and the spec carried **one**
+    /// model — so ticking three in the editor stored the first and dropped the rest.
+    #[test]
+    fn a_spec_carries_every_model_not_the_first_one() {
+        let spec = super::super::protocol::RunnerSpec {
+            r#type: "ollama".into(),
+            name: "n".into(),
+            model: None,
+            models: Some(vec!["qwen3:8b".into(), " llama3.2:latest ".into(), "  ".into()]),
+            base_url: Some("http://localhost:11434/v1".into()),
+            binary: None,
+            exec_command: None,
+            env: None,
+            api_key: None,
+            default_mode: None,
+            default_effort: None,
+        };
+        let Runner::Http(http) = from_spec(&spec, Some("rid")) else {
+            panic!("an endpoint is an http runner")
+        };
+        // Trimmed, and a blank line is not a model.
+        assert_eq!(http.models, vec!["qwen3:8b", "llama3.2:latest"]);
+
+        // An empty list is the user clearing them, and is stored as one.
+        let cleared = super::super::protocol::RunnerSpec { models: Some(Vec::new()), ..spec.clone() };
+        let Runner::Http(http) = from_spec(&cleared, Some("rid")) else { unreachable!() };
+        assert!(http.models.is_empty());
+
+        // And the single-model form still works for a browser that sends it.
+        let legacy = super::super::protocol::RunnerSpec {
+            model: Some("qwen3:8b".into()),
+            models: None,
+            ..spec
+        };
+        let Runner::Http(http) = from_spec(&legacy, Some("rid")) else { unreachable!() };
+        assert_eq!(http.models, vec!["qwen3:8b"]);
+    }
+
+    /// RLY-5-74. Only codex has a way to be asked, and asking anything else must not spawn a
+    /// process to find that out — `aider --model` takes a name and has no list to give.
+    #[tokio::test]
+    async fn only_a_runner_that_can_answer_is_asked() {
+        let ctx = InMemoryRuntimeContext::new();
+        let mut aider = cli("aider", "aider", &["{{prompt}}"]);
+        aider.ensure_id();
+        let aider_id = aider.id().to_string();
+        let mut endpoint = http("ollama", "http://localhost:11434/v1");
+        endpoint.ensure_id();
+        let endpoint_id = endpoint.id().to_string();
+        save(&ctx, &[aider, endpoint]).await.expect("save");
+
+        // Empty rather than an error: "this one cannot say" is an answer the screen can use.
+        assert_eq!(models_of(&ctx, &aider_id).await.expect("asked"), Vec::<String>::new());
+        // And an HTTP runner's models come from its endpoint, which `runners.probe` reads.
+        assert_eq!(models_of(&ctx, &endpoint_id).await.expect("asked"), Vec::<String>::new());
+        // A runner that is not there at all is a different thing and says so.
+        assert!(matches!(models_of(&ctx, "rnr_missing").await, Err(RunnerError::NotFound)));
+    }
+
+    fn http_with_key(secret: &str) -> Runner {
+        Runner::Http(HttpRunner {
+            id: "rid".into(),
+            r#type: "anthropic".into(),
+            name: "n".into(),
+            base_url: "https://api.anthropic.com".into(),
+            api_key: Some(secret.into()),
+            models: vec![],
+        })
+    }
+
+    /// RLY-5-99. Adopting the same discovered CLI twice used to write two byte-identical rows —
+    /// the picker then offered "Claude Code" twice and deleting one left the other.
+    #[tokio::test]
+    async fn the_same_command_registered_twice_is_one_runner() {
+        let mem = InMemoryRuntimeContext::new();
+        // A binary outside the presets is approved at the machine (design §8); this test is about
+        // what happens after that, so every ask is answered yes.
+        for _ in 0..3 {
+            mem.ui_script().push_decision(crate::runtime::NativeDecision::Approved);
+        }
+        let ctx: SharedRuntime = Arc::new(mem);
+        const SERVER: &str = "https://issue.example-a.test";
+
+        // Ids come from the app on an add, so the fixtures go in without one — the shared `cli`
+        // helper writes a fixed id, which the *other* guard would catch first.
+        let fresh = || {
+            let Runner::Cli(mut c) = cli("claude", "/usr/bin/claude", &["-p"]) else {
+                unreachable!()
+            };
+            c.id = String::new();
+            Runner::Cli(c)
+        };
+
+        let first = add_runner(&ctx, SERVER, fresh()).await.expect("first registration");
+        let again = add_runner(&ctx, SERVER, fresh())
+            .await
+            .expect("the second one is not an error — it is already registered");
+
+        assert_eq!(again.id(), first.id(), "the existing registration is the answer");
+        assert_eq!(load(ctx.as_ref()).await.unwrap().len(), 1);
+
+        // …but a runner that launches something else is a different runner. Two installs of one CLI
+        // under different environments is a real setup and still gets its own row.
+        let other = {
+            let Runner::Cli(mut c) = fresh() else { unreachable!() };
+            c.env.insert("ANTHROPIC_API_KEY_PATH".into(), "/other".into());
+            Runner::Cli(c)
+        };
+        add_runner(&ctx, SERVER, other).await.expect("a different command registers");
+        assert_eq!(load(ctx.as_ref()).await.unwrap().len(), 2);
+    }
+
+    /// RLY-5-102. `settings.json` held a `defaultRunnerId` naming a runner deleted hours earlier;
+    /// every conversation started without a runner of its own resolved to that ghost.
+    #[tokio::test]
+    async fn removing_the_default_runner_clears_the_default() {
+        let mem = InMemoryRuntimeContext::new();
+        // Three registrations of binaries outside the presets, each approved at the machine.
+        for _ in 0..3 {
+            mem.ui_script().push_decision(crate::runtime::NativeDecision::Approved);
+        }
+        let ctx: SharedRuntime = Arc::new(mem);
+        const SERVER: &str = "https://issue.example-a.test";
+        let fresh = |binary: &str| {
+            let Runner::Cli(mut c) = cli("claude", binary, &["-p"]) else { unreachable!() };
+            c.id = String::new();
+            Runner::Cli(c)
+        };
+        let gone = add_runner(&ctx, SERVER, fresh("/usr/bin/claude")).await.expect("register");
+        let kept = add_runner(&ctx, SERVER, fresh("/opt/other/claude")).await.expect("register");
+        let mut settings = crate::runtime::sessions::load_settings(ctx.as_ref()).await.unwrap();
+        settings.default_runner_id = Some(gone.id().to_string());
+        crate::runtime::sessions::save_settings(ctx.as_ref(), settings).await.unwrap();
+
+        remove_runner(ctx.as_ref(), gone.id().to_string()).await.expect("remove");
+        let after = crate::runtime::sessions::load_settings(ctx.as_ref()).await.unwrap();
+        assert_eq!(after.default_runner_id, None, "the default named the removed runner");
+
+        // The negative control: a default naming another runner is that runner's, and stays.
+        let mut settings = after;
+        settings.default_runner_id = Some(kept.id().to_string());
+        crate::runtime::sessions::save_settings(ctx.as_ref(), settings).await.unwrap();
+        let third = add_runner(&ctx, SERVER, fresh("/usr/bin/claude")).await.expect("register");
+        remove_runner(ctx.as_ref(), third.id().to_string()).await.expect("remove");
+        let after = crate::runtime::sessions::load_settings(ctx.as_ref()).await.unwrap();
+        assert_eq!(after.default_runner_id.as_deref(), Some(kept.id()));
+    }
+
+    /// The one behaviour that is deliberately different from `desktop/`.
+    ///
+    /// There, a keychain that refused meant the secret was written into `runners.json`. Here the
+    /// registration fails with [`RunnerError::SecretStoreUnavailable`] and **nothing under the app
+    /// data directory contains the secret** — which is what the tempdir sweep below actually
+    /// checks, rather than trusting that `save` returned early.
+    #[tokio::test]
+    async fn a_refusing_secret_store_refuses_the_runner_instead_of_writing_it_down() {
+        let refusing = RefusingSecrets(InMemoryRuntimeContext::new());
+        let dir = refusing.0.dir().to_path_buf();
+        let ctx: SharedRuntime = Arc::new(refusing);
+
+        // `https://api.anthropic.com` is the shipped preset's own origin, so `vet` answers
+        // `Preset` and no dialog is involved — the refusal below can only be the secret store's.
+        let err = add_runner(&ctx, "https://issue.example-a.test", http_with_key("sk-leak"))
+            .await
+            .expect_err("a store that refuses must not be worked around");
+        assert!(
+            matches!(err, RunnerError::SecretStoreUnavailable { .. }),
+            "{err}"
+        );
+
+        let leaked = files_containing(&dir, "sk-leak");
+        assert!(leaked.is_empty(), "the secret reached disk: {leaked:?}");
+        // And the catalogue itself was not half-written either.
+        assert!(load(ctx.as_ref()).await.unwrap().is_empty());
+    }
+
+
+    /// An [`InMemoryRuntimeContext`] whose credential store always refuses.
+    ///
+    /// Written here rather than added to the shared fixture: the fixture's store is a concrete
+    /// `InMemorySecretStore` that tests reach into, and one wrapper is a smaller change than
+    /// making that field polymorphic for a single case.
+    struct RefusingSecrets(InMemoryRuntimeContext);
+
+    impl RuntimeContext for RefusingSecrets {
+        fn events(&self) -> &crate::runtime::events::EventSink {
+            self.0.events()
+        }
+        fn app_file(&self, f: AppFile) -> std::path::PathBuf {
+            self.0.app_file(f)
+        }
+        fn deployment_file(
+            &self,
+            deployment_id: &str,
+            f: crate::runtime::context::DeploymentFile,
+        ) -> std::path::PathBuf {
+            self.0.deployment_file(deployment_id, f)
+        }
+        fn secrets(&self) -> &dyn SecretStore {
+            &crate::storage::secrets::RefusingSecretStore
+        }
+        fn storage(
+            &self,
+        ) -> Result<crate::runtime::context::StorageRef<'_>, crate::runtime::RuntimeError> {
+            self.0.storage()
+        }
+        fn ui(&self) -> &dyn super::super::native::NativeUi {
+            self.0.ui()
+        }
+    }
+
+    /// Every regular file under `root` whose bytes contain `needle`.
+    fn files_containing(root: &std::path::Path, needle: &str) -> Vec<std::path::PathBuf> {
+        let mut hits = Vec::new();
+        let mut stack = vec![root.to_path_buf()];
+        while let Some(dir) = stack.pop() {
+            let Ok(rd) = std::fs::read_dir(&dir) else { continue };
+            for entry in rd.flatten() {
+                let path = entry.path();
+                if path.is_dir() {
+                    stack.push(path);
+                } else if std::fs::read(&path)
+                    .map(|b| b.windows(needle.len()).any(|w| w == needle.as_bytes()))
+                    .unwrap_or(false)
+                {
+                    hits.push(path);
+                }
+            }
+        }
+        hits
+    }
+
+    #[test]
+    fn every_preset_type_the_web_offers_exists_here() {
+        // web/src/utils/localAgent.ts CLI_PRESET_DEFAULTS, minus `custom` which is the
+        // deliberately-unlisted escape hatch.
+        for t in [
+            "claude", "codex", "gemini", "antigravity", "cursor-agent", "aider", "q", "goose", "plandex",
+            "openhands", "gptme", "continue",
+        ] {
+            assert!(cli_preset(t).is_some(), "missing CLI preset: {t}");
+        }
+        for t in [
+            "ollama", "lmstudio", "llamacpp", "jan", "localai", "vllm", "llamafile", "koboldcpp",
+            "mlx-lm", "oobabooga", "anthropic",
+        ] {
+            assert!(http_preset(t).is_some(), "missing HTTP preset: {t}");
+        }
+    }
+}

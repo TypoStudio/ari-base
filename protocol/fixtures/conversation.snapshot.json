@@ -1,0 +1,108 @@
+{
+  "outer": {
+    "protocolVersion": 1,
+    "deploymentId": "https://issue.example-a.test",
+    "keyGeneration": 0,
+    "senderId": "dev_5BsJZSPshSbKBs11uZRzuQ",
+    "targetId": "brw_19CAqY3_VUp3r-nz-R9mxA",
+    "conversationId": "conv_eBDSuDrJ2V6vMAmsykyHJg",
+    "seq": 0,
+    "expiresAtMs": 1789000060000,
+    "direction": "device-to-browser",
+    "ciphertext": "uHUfDLjZRdSfLwgniIKOkDHIvluwlYLGsNGcru_KUPBDkYWeSAvQGk_ILBckQbnPJJz9iYlr9dcmo5MkmjmCYS2sXsh5o0E_LM6YrTqR4G524HG0O6nc8fDq-9w8e7_OYEcvVis8oWvN3Q2GSA3YqeQH-mlvcbRH7p5VRpIMU3fH3GhqhZlidEqNU6s9bUVSmZiOgF0lhNn91RDsQCfswPS_F96DQZfjJh4CaPRsegFsBPtrSiFXvcqoFkH3chprnng7No4Jiux7eFuxrWOcUxjkI0cTLSqJi1W04yAf6GXvgm-wbTAlwaT-AiFnuKPHxnTrWXwoYjmwBhpdeHwGU8AOouXngjxR1HQ2nhwF6g9UwcEgbNXzjVSjwfwot3JMZF7UnxLP68x9vVrfCGTBNIBQtOCQFiBo0PKXr2sD5X3lwlmsTft2Tyc-8oVIM2LNjkUjoa7atRCQvRgOVxVuMJmA3o7CNi6nk353akXprCCz9AcrkqXysCAVWtArajhOnGnz-Hog2vdHAY6i2ntnqxSVRV1YocK6itIBhyVWwDmXiJCrvUtQ3TCB_8Ieoa602tc7FEI7whcXgC82NjX0aUqsu-QKPNvx415tCcMj7u3jzclQ4PZTaUGW6Hc98u6klGOFiqiTic3qvDxZTT60CFYwffHpalzEHdgyAMf8MgY"
+  },
+  "inner": {
+    "type": "conversation.snapshot",
+    "conversationId": "conv_eBDSuDrJ2V6vMAmsykyHJg",
+    "generation": 1,
+    "seq": 118,
+    "emittedAtMs": 1789000130000,
+    "revision": 7,
+    "state": "running",
+    "kind": "issue",
+    "orgId": "org_9f3c21",
+    "projectId": "proj_dev",
+    "issueCode": "DEV-1284",
+    "workspaceId": "wks_Dv9-WBNZPiULBKiZyhDXkQ",
+    "runnerId": "rnr_8_YKxGubwT9Py97i4qTakQ",
+    "model": "claude-opus-5",
+    "mode": "plan",
+    "title": "DEV-1284 로그인 만료 처리",
+    "turns": [
+      {
+        "turnId": "turn_mdsi2P_sA4ZrpT79sGWunw",
+        "role": "user",
+        "startedAtMs": 1789000004100,
+        "endedAtMs": 1789000004100,
+        "text": "토큰 만료 시 재로그인 흐름을 정리해줘."
+      },
+      {
+        "turnId": "turn_qfZyml9VRL9QpLdoQ0P5cQ",
+        "role": "assistant",
+        "startedAtMs": 1789000004300,
+        "endedAtMs": null,
+        "text": "먼저 authService 의 만료 판정을 확인합니다.빌드해 보겠습니다.",
+        "parts": [
+          {
+            "kind": "text",
+            "text": "먼저 authService 의 만료 판정을 확인합니다."
+          },
+          {
+            "kind": "toolCall",
+            "toolUseId": "toolu_01AuthReadX",
+            "name": "Read",
+            "input": {
+              "file_path": "api/src/services/authService.js"
+            },
+            "ok": true
+          },
+          {
+            "kind": "toolCall",
+            "toolUseId": "toolu_01BuildRunY",
+            "name": "Bash",
+            "input": {
+              "command": "yarn build"
+            },
+            "inputTruncated": true
+          },
+          {
+            "kind": "text",
+            "text": "빌드해 보겠습니다."
+          }
+        ]
+      }
+    ],
+    "pendingPermissionIds": [
+      "perm_Rb_W3ph7AOl5nbYwDWh1XA"
+    ],
+    "pendingPermissions": [
+      {
+        "permissionId": "perm_Rb_W3ph7AOl5nbYwDWh1XA",
+        "turnId": "turn_qfZyml9VRL9QpLdoQ0P5cQ",
+        "requestHash": "qQlfSXfHPS3hIXn0aVms9bHQAbbdDPYpY13VEINSQbE",
+        "toolName": "Bash",
+        "summary": "yarn build 를 실행합니다",
+        "options": [
+          {
+            "optionId": "allow-once",
+            "label": "이번만 허용"
+          },
+          {
+            "optionId": "allow-session",
+            "label": "이 대화에서 항상 허용"
+          },
+          {
+            "optionId": "deny",
+            "label": "거부"
+          }
+        ],
+        "expiresAtMs": 1789000203000
+      }
+    ],
+    "truncatedBeforeSeq": null,
+    "historyBefore": {
+      "generation": 0,
+      "seq": 412
+    }
+  }
+}

@@ -1,0 +1,10 @@
+{
+  // The Astryx check page is React; the app's root tsconfig is set up for Vue (jsx: preserve).
+  "extends": "../../tsconfig.json",
+  "compilerOptions": {
+    "jsx": "react-jsx",
+    "resolveJsonModule": true,
+    "noUnusedLocals": true
+  },
+  "include": ["./**/*.ts", "./**/*.tsx"]
+}

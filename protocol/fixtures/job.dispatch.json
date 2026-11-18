@@ -1,0 +1,30 @@
+{
+  "outer": {
+    "protocolVersion": 1,
+    "deploymentId": "https://issue.example-a.test",
+    "keyGeneration": 0,
+    "senderId": "brw_19CAqY3_VUp3r-nz-R9mxA",
+    "targetId": "dev_5BsJZSPshSbKBs11uZRzuQ",
+    "conversationId": "-",
+    "seq": 9,
+    "expiresAtMs": 1789000030000,
+    "direction": "browser-to-device",
+    "ciphertext": "Gvf8srKrNMGFeWSqDcWqsoOfJ13mp79uKp3737kUCwykUI1kltNjNXQYAejvdJYpwDnk9mtu6_N1tEjjFomBrFdyBi5BL6El1lMJ666oMrFhhUXANZCYM38bE5ensPnt",
+    "signature": "2KGb464KZtz8QlQ5MNyKM8BuVE15arublg0m94mGu1A1dw_FHR2vTkSRqmQChYgcXDGWw9pA4iA9NyRrcWXI4Q"
+  },
+  "inner": {
+    "type": "job.dispatch",
+    "commandId": "cmd_mImPchqYGHAfI95eEdLWfQ",
+    "clientRequestId": "req_HesC4vY16Fp9_8q4WoL4qw",
+    "conversationId": "-",
+    "generation": 0,
+    "issuedAtMs": 1789000080000,
+    "expectedRevision": null,
+    "jobId": "job_wpyG8EIYwv3b30o3jXC0nA",
+    "jobKind": "task",
+    "workspaceId": "wks_Dv9-WBNZPiULBKiZyhDXkQ",
+    "runnerId": "rnr_8_YKxGubwT9Py97i4qTakQ",
+    "taskName": "lint",
+    "args": []
+  }
+}

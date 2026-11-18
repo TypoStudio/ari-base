@@ -1,0 +1,24 @@
+{
+  "outer": {
+    "protocolVersion": 1,
+    "deploymentId": "http://localhost:5173",
+    "keyGeneration": 0,
+    "senderId": "brw_TBMV29Rc0_IWkCf2Zu423Q",
+    "targetId": "dev_nZXsqIOnrF3mfayNANxCqQ",
+    "conversationId": "-",
+    "seq": 2,
+    "expiresAtMs": 1789000013000,
+    "direction": "browser-to-device",
+    "ciphertext": "xlNHTwCGWYyud_DwobgRmVf-zSZ_hk7Z3lbZ3PAsPSEoCC4lAQY6Vz4_Wnkm3XAyLsO950DVaZdB2I6vphL2p22_Nd7L44xyd6g65FTMoHfASorMum2932gn293qF-f3iuOSSpXESUsxWenvHnJ0GJpIgV8E-a4di7zrgxLggez8yiupAoYmu3PCD2aqUfEnk2znbslXPLU4ca4CgcW8N8zdcA89I54R_kInFAgL2p7vhqbf5DnElGyW7c-EAm4Rp62-QivfSrrDSo5ZzG4461Dn8TxLLIHkSk1KhrfSBg",
+    "signature": "HOKzkGJ2ppf83HB0zjopGD9J3WZuYgSJKFM7ekyvf9sX_-bCQGlh6leQgnfdcwC0k4pNN1OtYlEvXnpwceIMOg"
+  },
+  "inner": {
+    "type": "workspace.pick-folder",
+    "commandId": "cmd_BAxgpQxIbWy40_p1F5LbOA",
+    "clientRequestId": "req_3oRYAd5LL3Y8aAD8c_HbHw",
+    "conversationId": "-",
+    "generation": 0,
+    "issuedAtMs": 1789000103000,
+    "expectedRevision": null
+  }
+}

@@ -1,0 +1,262 @@
+//! An in-memory [`RuntimeContext`] for tests (RLY-1-3).
+//!
+//! Everything real except the app around it: a `tempfile` directory instead of the app data
+//! directory, [`InMemorySecretStore`] instead of the keychain, a real `Storage` opened in that
+//! directory, the real [`EventSink`], and a scripted [`NativeUi`] that answers whatever the test
+//! queued. The trait's shared method bodies (`emit`, `default_cwd`, `account_token`) are the
+//! ones the app runs, so a test that passes here is testing the shipped behaviour.
+//!
+//! `#[cfg(test)]`: this is a unit-test fixture, and the ported modules' tests live beside them.
+
+use std::collections::VecDeque;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicI64, Ordering};
+use std::sync::{Arc, Mutex};
+
+use tempfile::TempDir;
+use tokio::sync::mpsc::UnboundedReceiver;
+
+use crate::storage::secrets::{InMemorySecretStore, RefusingSecretStore, SecretStore};
+use crate::storage::Storage;
+
+use super::context::{
+    app_file_path, deployment_file_path, lock_storage, AppFile, DeploymentFile, RuntimeContext,
+    RuntimeError, SharedStorageSlot, StorageRef,
+};
+use super::events::{EventFilter, EventSink, RuntimeEvent};
+use super::native::{NativeConfirm, NativeDecision, NativeUi};
+
+pub struct InMemoryRuntimeContext {
+    dir: TempDir,
+    secrets: InMemorySecretStore,
+    storage: SharedStorageSlot,
+    events: EventSink,
+    ui: ScriptedNativeUi,
+    /// An ordinary `EventFilter::All` subscription rather than a hook inside `emit`, so the
+    /// recording goes through the same fan-out the app uses.
+    recorder: Mutex<UnboundedReceiver<RuntimeEvent>>,
+    /// Milliseconds added to the wall clock by [`advance_ms`](InMemoryRuntimeContext::advance_ms).
+    ///
+    /// An offset rather than a fixed instant, so a test that does not touch the clock still sees
+    /// real timestamps and protocol `expiresAtMs` values a caller built by hand still line up.
+    clock_offset_ms: AtomicI64,
+    /// Whether [`secrets`](RuntimeContext::secrets) answers with [`RefusingSecretStore`].
+    ///
+    /// A switch rather than a second constructor because the case it stands for is a keychain that
+    /// locks *while the app runs*: a test can store a runner, refuse, and check that the refusal
+    /// left the earlier one alone. Design §7.2 has no plaintext fallback for either moment.
+    refuse_secrets: std::sync::atomic::AtomicBool,
+}
+
+impl InMemoryRuntimeContext {
+    /// A context with an open store.
+    pub fn new() -> Self {
+        Self::build(true)
+    }
+
+    /// A context whose `storage()` refuses, standing in for the run where the credential store
+    /// would not give up the key.
+    pub fn without_storage() -> Self {
+        Self::build(false)
+    }
+
+    fn build(with_storage: bool) -> Self {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let secrets = InMemorySecretStore::new();
+        let slot: SharedStorageSlot = if with_storage {
+            let storage = Storage::open_in(dir.path(), &secrets).expect("open storage");
+            Arc::new(Mutex::new(Some(storage)))
+        } else {
+            Arc::new(Mutex::new(None))
+        };
+        let events = EventSink::new();
+        let recorder = Mutex::new(events.subscribe(EventFilter::All));
+        InMemoryRuntimeContext {
+            dir,
+            secrets,
+            storage: slot,
+            events,
+            ui: ScriptedNativeUi::default(),
+            recorder,
+            clock_offset_ms: AtomicI64::new(0),
+            refuse_secrets: std::sync::atomic::AtomicBool::new(false),
+        }
+    }
+
+    /// From here on, the credential store refuses every read, write and delete.
+    pub fn refuse_secrets(&self) {
+        self.refuse_secrets.store(true, Ordering::SeqCst);
+    }
+
+    /// Closes and reopens the store over the same directory — what a restart does to it.
+    ///
+    /// The directory outlives the call (it belongs to this context), so everything that was
+    /// written is still there and everything that was only in memory is gone. That is the
+    /// difference a test about persistence is trying to observe.
+    pub fn reopen_storage(&self) {
+        let mut slot = self.storage.lock().expect("storage lock");
+        *slot = None;
+        *slot = Some(Storage::open_in(self.dir.path(), &self.secrets).expect("reopen storage"));
+    }
+
+    /// Moves this context's clock forward. What makes "the permission prompt expired" a statement
+    /// rather than a sleep.
+    pub fn advance_ms(&self, delta_ms: u64) {
+        self.clock_offset_ms
+            .fetch_add(delta_ms as i64, Ordering::SeqCst);
+    }
+
+    /// The stand-in for the app data directory.
+    pub fn dir(&self) -> &Path {
+        self.dir.path()
+    }
+
+    /// The events emitted since the last call, in order.
+    pub fn drain_emitted(&self) -> Vec<RuntimeEvent> {
+        let mut rx = self.recorder.lock().expect("recorder lock");
+        let mut out = Vec::new();
+        while let Ok(event) = rx.try_recv() {
+            out.push(event);
+        }
+        out
+    }
+
+    pub fn ui_script(&self) -> &ScriptedNativeUi {
+        &self.ui
+    }
+
+    pub fn secret_store(&self) -> &InMemorySecretStore {
+        &self.secrets
+    }
+
+    /// Writes a settings file with a `defaultCwd`, which is what `default_cwd` reads.
+    pub fn write_default_cwd(&self, cwd: &str) {
+        let path = self.app_file(AppFile::Settings);
+        std::fs::write(
+            path,
+            serde_json::json!({ "session": { "defaultCwd": cwd } }).to_string(),
+        )
+        .expect("write settings");
+    }
+
+    /// Inserts the `deployments` row that every server-scoped table hangs off. Events carry a
+    /// foreign key to it, so a test that emits has to register the server first — exactly as the
+    /// app does when a server is added.
+    pub fn register_deployment(&self, deployment_id: &str) {
+        let storage = self.storage().expect("storage");
+        storage
+            .conn()
+            .execute(
+                "INSERT INTO deployments (deployment_id, label, added_at)
+                 VALUES (?1, ?1, '2026-09-11T00:00:00.000Z')",
+                rusqlite::params![deployment_id],
+            )
+            .expect("register deployment");
+    }
+}
+
+impl Default for InMemoryRuntimeContext {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl RuntimeContext for InMemoryRuntimeContext {
+    fn events(&self) -> &EventSink {
+        &self.events
+    }
+
+    fn app_file(&self, f: AppFile) -> PathBuf {
+        app_file_path(self.dir.path(), &f)
+    }
+
+    fn deployment_file(&self, deployment_id: &str, f: DeploymentFile) -> PathBuf {
+        deployment_file_path(self.dir.path(), deployment_id, &f)
+    }
+
+    fn secrets(&self) -> &dyn SecretStore {
+        if self.refuse_secrets.load(Ordering::SeqCst) {
+            return &RefusingSecretStore;
+        }
+        &self.secrets
+    }
+
+    fn storage(&self) -> Result<StorageRef<'_>, RuntimeError> {
+        lock_storage(&self.storage)
+    }
+
+    fn ui(&self) -> &dyn NativeUi {
+        &self.ui
+    }
+
+    fn now_ms(&self) -> u64 {
+        let real = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_millis() as i64)
+            .unwrap_or(0);
+        real.saturating_add(self.clock_offset_ms.load(Ordering::SeqCst))
+            .max(0) as u64
+    }
+}
+
+/// A [`NativeUi`] that answers from a queue and keeps what it was asked.
+///
+/// Running out of answers gives [`NativeDecision::Unavailable`] rather than a default approval:
+/// that is the same answer the app gives when there is nobody at the machine to ask, and a test
+/// that forgot to queue a decision should see a refusal, never a silent yes.
+#[derive(Default)]
+pub struct ScriptedNativeUi {
+    decisions: Mutex<VecDeque<NativeDecision>>,
+    folders: Mutex<VecDeque<Option<PathBuf>>>,
+    files: Mutex<VecDeque<Vec<PathBuf>>>,
+    requests: Mutex<Vec<NativeConfirm>>,
+}
+
+impl ScriptedNativeUi {
+    pub fn push_decision(&self, decision: NativeDecision) {
+        self.decisions
+            .lock()
+            .expect("script lock")
+            .push_back(decision);
+    }
+
+    pub fn push_folder(&self, folder: Option<PathBuf>) {
+        self.folders.lock().expect("script lock").push_back(folder);
+    }
+
+    pub fn push_files(&self, files: Vec<PathBuf>) {
+        self.files.lock().expect("script lock").push_back(files);
+    }
+
+    /// Every confirmation that was asked for, in order.
+    pub fn requests(&self) -> Vec<NativeConfirm> {
+        self.requests.lock().expect("script lock").clone()
+    }
+}
+
+impl NativeUi for ScriptedNativeUi {
+    fn confirm(&self, req: NativeConfirm) -> NativeDecision {
+        self.requests.lock().expect("script lock").push(req);
+        self.decisions
+            .lock()
+            .expect("script lock")
+            .pop_front()
+            .unwrap_or(NativeDecision::Unavailable)
+    }
+
+    fn pick_folder(&self, _title: &str) -> Option<PathBuf> {
+        self.folders
+            .lock()
+            .expect("script lock")
+            .pop_front()
+            .flatten()
+    }
+
+    fn pick_files(&self, _title: &str) -> Vec<PathBuf> {
+        self.files
+            .lock()
+            .expect("script lock")
+            .pop_front()
+            .unwrap_or_default()
+    }
+}

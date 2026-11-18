@@ -1,0 +1,24 @@
+{
+  "outer": {
+    "protocolVersion": 1,
+    "deploymentId": "http://localhost:5173",
+    "keyGeneration": 0,
+    "senderId": "brw_TBMV29Rc0_IWkCf2Zu423Q",
+    "targetId": "dev_nZXsqIOnrF3mfayNANxCqQ",
+    "conversationId": "-",
+    "seq": 2,
+    "expiresAtMs": 1789000014000,
+    "direction": "browser-to-device",
+    "ciphertext": "KXcnYg9w3GPXDp_vWS_E72M7lKO1uRV1101VPRktTAtZB52I4A2PFEXs5Lvt6JPH",
+    "signature": "J5QoJ9LBhThSNA9n-bvoZ-V7P-0xnNGTtVdSp6Ee-VS2GpK-QQi6Slvb9mvoZ3Gusfq6YxRqdymSTY1dusazzg"
+  },
+  "inner": {
+    "type": "trigger.poll-now",
+    "commandId": "cmd_MR_Cr6peY6_dFE2kVM1eZw",
+    "clientRequestId": "req_hy_y8H3zvJIzRGmWpTRWeg",
+    "conversationId": "-",
+    "generation": 0,
+    "issuedAtMs": 1789000114000,
+    "expectedRevision": null
+  }
+}

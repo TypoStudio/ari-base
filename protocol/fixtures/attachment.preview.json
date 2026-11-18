@@ -1,0 +1,26 @@
+{
+  "outer": {
+    "protocolVersion": 1,
+    "deploymentId": "https://issue.example-a.test",
+    "keyGeneration": 0,
+    "senderId": "brw_19CAqY3_VUp3r-nz-R9mxA",
+    "targetId": "dev_5BsJZSPshSbKBs11uZRzuQ",
+    "conversationId": "-",
+    "seq": 8,
+    "expiresAtMs": 1789000060000,
+    "direction": "browser-to-device",
+    "ciphertext": "y4npCXN1_B2G3DI9OyrHnADjB2I3f86GOqWHQVjQfSizBmEWjloA8Vy2i2FUl9L3pEoii73Jckkho6IHJTGJviPgd9GZCKvX5IH2XPTgy-cSl7Fup_bhvxm-BsOLGjTN",
+    "signature": "9ZA8KYs8IbtlHO7vaICtlJ6ZnHC649Wt-V-F_1aP3AheV9_iIxcinf6Pbqjs5iBRvlfxzeJuGKwAKe4FYunnUA"
+  },
+  "inner": {
+    "type": "attachment.preview",
+    "commandId": "cmd_m5zNL-LDldnYC-g3DlzJRg",
+    "clientRequestId": "req_Dfp4Xsu-IGWQM-40l7y6XA",
+    "conversationId": "-",
+    "generation": 0,
+    "issuedAtMs": 1789000003000,
+    "expectedRevision": null,
+    "attachmentId": "att_oLu9IDck7nxUjxSfg4LWRQ",
+    "maxBytes": 65536
+  }
+}

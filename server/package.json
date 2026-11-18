@@ -1,0 +1,15 @@
+{
+  "name": "issue-tracker-standalone-server",
+  "private": true,
+  "version": "0.1.2",
+  "description": "Issue Tracker Standalone add-on: api + embedded Postgres + web in one Node process on 127.0.0.1",
+  "type": "commonjs",
+  "standalone": {
+    "runContract": 1,
+    "nodeVersion": "26.13.0",
+    "appVersionRange": ">=0.1.0 <1.0.0"
+  },
+  "dependencies": {
+    "embedded-postgres": "16.15.0-beta.19"
+  }
+}

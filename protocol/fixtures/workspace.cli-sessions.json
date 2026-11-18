@@ -1,0 +1,26 @@
+{
+  "outer": {
+    "protocolVersion": 1,
+    "deploymentId": "http://localhost:5173",
+    "keyGeneration": 0,
+    "senderId": "brw_TBMV29Rc0_IWkCf2Zu423Q",
+    "targetId": "dev_nZXsqIOnrF3mfayNANxCqQ",
+    "conversationId": "-",
+    "seq": 11,
+    "expiresAtMs": 1789000020000,
+    "direction": "browser-to-device",
+    "ciphertext": "Kd9vTsQ2mXpLbZrNyHgWoEjA7cUiFkRt3PnMaSdOvBlYqCxJuGh1IeZwDtRmVkSo",
+    "signature": "Ra4pYmKsQ2vXnLbZ7tHgWoEjA9cUiFkRt3PnMaSdOvBlYqCxJuGh1IeZwDtRmVkSoQ8fLbNs71eXdMaCpKwUo2"
+  },
+  "inner": {
+    "type": "workspace.cli-sessions",
+    "commandId": "cmd_Qa8ZvXmTpLbYnKgWoRdS1A",
+    "clientRequestId": "req_Lb7YnKgWoRdS1AQa8ZvXmT",
+    "conversationId": "-",
+    "generation": 0,
+    "issuedAtMs": 1789000151000,
+    "expectedRevision": null,
+    "workspaceId": "wks_OLe8tU4HoS9xjMAJuz16yA",
+    "limit": 30
+  }
+}

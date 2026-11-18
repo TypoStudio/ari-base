@@ -1,0 +1,27 @@
+{
+  "outer": {
+    "protocolVersion": 1,
+    "deploymentId": "https://issue.example-a.test",
+    "keyGeneration": 0,
+    "senderId": "dev_5BsJZSPshSbKBs11uZRzuQ",
+    "targetId": "brw_19CAqY3_VUp3r-nz-R9mxA",
+    "conversationId": "conv_PGEkVCVXA1oHAU3OEULtmA",
+    "seq": 9,
+    "expiresAtMs": 1789000060000,
+    "direction": "device-to-browser",
+    "ciphertext": "NDUMKbZsE16e8HDVo09-Qbrl1U4WD1dg23inwYwrLiTTRX0_Gg-obAY2hZTnqYFy4cuV0KKlcBDs8WGjPKGYfQnusY-KLgPXoLzj9SrBUHsdBPTjJOw2vw"
+  },
+  "inner": {
+    "type": "command.rejected",
+    "conversationId": "conv_PGEkVCVXA1oHAU3OEULtmA",
+    "generation": 1,
+    "seq": 57,
+    "emittedAtMs": 1789000153000,
+    "commandId": "cmd_SydfUIbXF-e5mFRG5-sjHw",
+    "clientRequestId": "req_FzPeDc8Skpl2n8dkTBB58Q",
+    "code": "revision_conflict",
+    "message": "대화가 이미 다른 탭에서 변경되었습니다.",
+    "currentRevision": 13,
+    "retryable": true
+  }
+}

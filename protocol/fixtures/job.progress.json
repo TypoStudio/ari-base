@@ -1,0 +1,26 @@
+{
+  "outer": {
+    "protocolVersion": 1,
+    "deploymentId": "http://localhost:5173",
+    "keyGeneration": 0,
+    "senderId": "dev_nZXsqIOnrF3mfayNANxCqQ",
+    "targetId": "brw_TBMV29Rc0_IWkCf2Zu423Q",
+    "conversationId": "-",
+    "seq": 4,
+    "expiresAtMs": 1789000060000,
+    "direction": "device-to-browser",
+    "ciphertext": "JYtds8r3Mhnd62V_ceAMiZBd0xu6bztWJgSCVRgbk3bba3M69zhwQF7VoSReDG_Et02O6l-6PMVx4GnXQOuPmqrjCEM1YprgOnBMAMKz5NYlTd6c9MxF_6fF9kzGPwxn1O1lZUecimRT0lKE5NNpUA"
+  },
+  "inner": {
+    "type": "job.progress",
+    "conversationId": "-",
+    "generation": 0,
+    "seq": 42,
+    "emittedAtMs": 1789000152000,
+    "jobId": "job_y-ZD4xlte4iNvo0t7DzI9Q",
+    "jobKind": "trigger",
+    "state": "running",
+    "percent": 40,
+    "logDelta": "running eslint on 38 files\n"
+  }
+}

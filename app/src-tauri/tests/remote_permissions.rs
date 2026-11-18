@@ -1,0 +1,525 @@
+//! Answering a permission prompt over the server relay (RLY-4-7).
+//!
+//! ## Why this file exists at all
+//!
+//! The loopback has a route of its own — `POST /v1/conversations/:id/permissions/:pid/respond` —
+//! and `transport_routes.rs` covers it. **The relay has no routes.** A relayed command arrives as
+//! one envelope on `GET /devices/:id/commands` and the app runs every one of them through
+//! `open_command` + `CommandCore::handle`, with `PathExpectation::default()`. So the question this
+//! file answers is the one that route hid: does a `permission.respond` that never touched a
+//! dedicated path still get design §8's re-verification — hash, turn, expiry, offered option,
+//! first-answer-wins, ownership — and does it still announce `permission.decided` to every tab?
+//!
+//! ## The seam
+//!
+//! [`run_command`] with `PathExpectation::default()`, which is *literally* the call
+//! `RemoteLoop::execute` makes after it has found the session keys and checked the server's routing
+//! copy of the `commandId`. Driving `RemoteLoop` itself would add a fake `RemoteApi` and a polling
+//! cadence to a test about permission decisions — `remote_transport.rs` owns that half — and would
+//! not exercise one line more of the path under test.
+//!
+//! Everything below the seam is real: real ECDH session keys, a real sealed and signed frame, the
+//! real `CommandCore`, the real `PermissionTable` on a real SQLite file.
+
+use std::sync::Arc;
+
+use p256::ecdsa::SigningKey;
+use p256::SecretKey;
+use rand_core::OsRng;
+
+use simple_issue_tracker_relay_lib::crypto::envelope::EnvelopeHeader;
+use simple_issue_tracker_relay_lib::crypto::frame::{seal_command, Frame};
+use simple_issue_tracker_relay_lib::crypto::identity::CommandBinding;
+use simple_issue_tracker_relay_lib::crypto::session::{
+    derive_session_keys, Direction, HandshakeContext, SessionKeys,
+};
+use simple_issue_tracker_relay_lib::crypto::PROTOCOL_VERSION;
+use simple_issue_tracker_relay_lib::runtime::commands::{
+    BackendFuture, BackendRequest, CommandBackend, CommandCore, InMemoryScope, ScopeCheck,
+};
+use simple_issue_tracker_relay_lib::runtime::context::RuntimeContext;
+use simple_issue_tracker_relay_lib::runtime::outbox::CURSOR_START;
+use simple_issue_tracker_relay_lib::runtime::permissions::RaisedPermission;
+use simple_issue_tracker_relay_lib::runtime::protocol::{InnerEvent, PermissionOption};
+use simple_issue_tracker_relay_lib::runtime::test_ctx::InMemoryRuntimeContext;
+use simple_issue_tracker_relay_lib::runtime::turns::{self, ConversationRow};
+use simple_issue_tracker_relay_lib::transport::envelope::{run_command, PathExpectation};
+use simple_issue_tracker_relay_lib::transport::session::Session;
+
+const A: &str = "https://issue.example-a.test";
+const B: &str = "https://issue.example-b.test";
+const DEVICE: &str = "dev_5BsJZSPshSbKBs11uZRzuQ";
+const BROWSER: &str = "brw_19CAqY3_VUp3r-nz-R9mxA";
+const CONV: &str = "conv_eBDSuDrJ2V6vMAmsykyHJg";
+const OTHER_CONV: &str = "conv_other___________w";
+const GENERATION: u32 = 1;
+
+// ---------------------------------------------------------------------------
+// Harness
+// ---------------------------------------------------------------------------
+
+/// A backend that answers `ok` to whatever reached execution.
+///
+/// The real one maps the opaque id back to the CLI's own request id, which `bridge.rs` covers. Here
+/// the subject is what happens *before* execution — every check in design §8 — so the backend only
+/// has to not be the reason something failed.
+#[derive(Default)]
+struct OkBackend;
+
+impl CommandBackend for OkBackend {
+    fn run<'a>(
+        &'a self,
+        _request: BackendRequest,
+    ) -> BackendFuture<'a, Result<serde_json::Value, String>> {
+        Box::pin(async move { Ok(serde_json::json!({ "ok": true })) })
+    }
+}
+
+struct Harness {
+    ctx: Arc<InMemoryRuntimeContext>,
+    core: CommandCore,
+    scope: Arc<InMemoryScope>,
+    session: Session,
+    /// The browser's own copy of the session keys — what the frames are sealed with.
+    keys: SessionKeys,
+    identity: SigningKey,
+}
+
+impl Harness {
+    fn new() -> Harness {
+        let ctx = Arc::new(InMemoryRuntimeContext::new());
+        ctx.register_deployment(A);
+        ctx.register_deployment(B);
+
+        let scope = Arc::new(InMemoryScope::new());
+        scope.approve_browser(A, BROWSER);
+        scope.approve_browser(B, BROWSER);
+
+        let core = CommandCore::new(
+            ctx.clone() as Arc<dyn RuntimeContext>,
+            scope.clone() as Arc<dyn ScopeCheck>,
+            Arc::new(OkBackend) as Arc<dyn CommandBackend>,
+        );
+
+        // Built by hand rather than through the handshake — `transport_local.rs` is where the
+        // handshake is the subject — but the keys are real ECDH output and the frames below really
+        // are sealed and signed with them.
+        let device_agree = SecretKey::random(&mut OsRng);
+        let browser_agree = SecretKey::random(&mut OsRng);
+        let keys = derive_session_keys(
+            &browser_agree,
+            &device_agree.public_key(),
+            &HandshakeContext {
+                deployment_id: A,
+                device_public: &device_agree.public_key(),
+                browser_public: &browser_agree.public_key(),
+                pairing_id: "pair_remote",
+                key_generation: 0,
+            },
+        )
+        .expect("derive session keys");
+        let identity = SigningKey::from(&SecretKey::random(&mut OsRng));
+
+        let session = Session {
+            id: "ses_remote_permissions".into(),
+            deployment_id: A.into(),
+            browser_key_id: BROWSER.into(),
+            device_id: DEVICE.into(),
+            account_user_id: "u_alice".into(),
+            key_generation: 0,
+            keys: keys.clone(),
+            browser_identity: *identity.verifying_key(),
+        };
+
+        Harness {
+            ctx,
+            core,
+            scope,
+            session,
+            keys,
+            identity,
+        }
+    }
+
+    /// A conversation with a row, owned by this browser — what `conversation.start` would have left.
+    fn conversation(&self, deployment_id: &str, conversation_id: &str) {
+        turns::create(
+            self.ctx.as_ref(),
+            &ConversationRow {
+                deployment_id: deployment_id.to_string(),
+                conversation_id: conversation_id.to_string(),
+                kind: "issue".into(),
+                project_id: None,
+                issue_id: None,
+                revision: 0,
+                generation: GENERATION,
+            },
+        )
+        .expect("create the conversation");
+        self.scope
+            .remember_conversation(deployment_id, conversation_id);
+    }
+
+    /// Raises a prompt the way `bridge.rs` does, and answers `(permissionId, requestHash)`.
+    fn raise(&self, deployment_id: &str, conversation_id: &str, native: bool) -> (String, String) {
+        let event = self
+            .core
+            .permissions()
+            .raise(
+                deployment_id,
+                conversation_id,
+                RaisedPermission {
+                    turn_id: "turn_1".into(),
+                    tool_name: "Bash".into(),
+                    summary: "git status".into(),
+                    options: vec![
+                        PermissionOption {
+                            option_id: "allow".into(),
+                            label: "허용".into(),
+                        },
+                        PermissionOption {
+                            option_id: "deny".into(),
+                            label: "거부".into(),
+                        },
+                    ],
+                    internal_ref: serde_json::json!({ "cliRequestId": 42 }),
+                    request: serde_json::json!({ "toolName": "Bash", "command": "git status" }),
+                    native,
+                },
+            )
+            .expect("raise");
+        let InnerEvent::PermissionRequested(requested) = &event else {
+            panic!("permission.requested");
+        };
+        // Recorded, because that is what a browser reads it from — and what gives the prompt a seq.
+        self.core
+            .permissions()
+            .record(deployment_id, conversation_id, event.clone());
+        (
+            requested.permission_id.clone(),
+            requested.request_hash.clone(),
+        )
+    }
+
+    /// One `permission.respond`, sealed as a relayed frame.
+    #[allow(clippy::too_many_arguments)]
+    fn respond_frame(
+        &self,
+        command_id: &str,
+        seq: u64,
+        conversation_id: &str,
+        permission_id: &str,
+        request_hash: &str,
+        turn_id: &str,
+        option_id: &str,
+    ) -> Frame {
+        let inner = serde_json::json!({
+            "type": "permission.respond",
+            "commandId": command_id,
+            "clientRequestId": format!("req_{command_id}"),
+            "conversationId": conversation_id,
+            "generation": GENERATION,
+            "issuedAtMs": self.ctx.now_ms(),
+            "expectedRevision": serde_json::Value::Null,
+            "permissionId": permission_id,
+            "turnId": turn_id,
+            "requestHash": request_hash,
+            "decision": if option_id == "deny" { "deny" } else { "allow" },
+            "optionId": option_id,
+        });
+        let now_ms = self.ctx.now_ms();
+        let header = EnvelopeHeader {
+            protocol_version: PROTOCOL_VERSION,
+            deployment_id: A.to_string(),
+            key_generation: 0,
+            sender_id: BROWSER.to_string(),
+            target_id: DEVICE.to_string(),
+            conversation_id: conversation_id.to_string(),
+            seq,
+            expires_at_ms: now_ms + 30_000,
+            direction: Direction::BrowserToDevice,
+        };
+        let binding = CommandBinding {
+            deployment_id: A.to_string(),
+            command_id: command_id.to_string(),
+            client_request_id: format!("req_{command_id}"),
+            conversation_id: conversation_id.to_string(),
+            target_device_id: DEVICE.to_string(),
+            generation: GENERATION,
+            seq,
+            expires_at_ms: header.expires_at_ms,
+        };
+        seal_command(
+            &header,
+            &binding,
+            &self.keys.browser_to_device,
+            &self.identity,
+            &serde_json::to_vec(&inner).expect("serialise the inner command"),
+        )
+        .expect("seal the command")
+    }
+
+    /// The relayed path: no route, `PathExpectation::default()` — `RemoteLoop::execute`'s own call.
+    async fn relay(&self, frame: &Frame) -> serde_json::Value {
+        run_command(
+            frame,
+            &self.session,
+            self.ctx.now_ms(),
+            &self.core,
+            PathExpectation::default(),
+        )
+        .await
+        .expect("the frame opens")
+    }
+
+    /// Every event recorded on one conversation, as `(type, payload)`.
+    fn events(&self, deployment_id: &str, conversation_id: &str) -> Vec<(String, serde_json::Value)> {
+        self.core
+            .events()
+            .events_after(deployment_id, conversation_id, GENERATION, CURSOR_START)
+            .expect("read events")
+            .into_iter()
+            .map(|e| (e.kind, e.payload))
+            .collect()
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Tests
+// ---------------------------------------------------------------------------
+
+/// The whole point: the relay has no `…/permissions/:id/respond`, and the answer still decides.
+#[tokio::test]
+async fn a_relayed_permission_respond_decides_the_prompt_and_announces_it() {
+    let h = Harness::new();
+    h.conversation(A, CONV);
+    let (permission_id, hash) = h.raise(A, CONV, false);
+
+    let frame = h.respond_frame(
+        "cmd_zGXqvyeSkOnjFVYyQRmpxw",
+        1,
+        CONV,
+        &permission_id,
+        &hash,
+        "turn_1",
+        "allow",
+    );
+    let event = h.relay(&frame).await;
+    assert_eq!(event["type"], "command.completed", "{event}");
+
+    // Design §3.3: the decision goes to *every* tab, not only to whoever sent the command. The ack
+    // is a single-consumer channel, so the event log is the part that makes the other tabs' boxes
+    // close — and it is what the browser is allowed to treat as the outcome (design §8's
+    // "브라우저의 전달 완료 표시는 실행 완료와 구분한다").
+    let decided: Vec<_> = h
+        .events(A, CONV)
+        .into_iter()
+        .filter(|(kind, _)| kind == "permission.decided")
+        .collect();
+    assert_eq!(decided.len(), 1, "exactly one decision: {decided:?}");
+    let payload = &decided[0].1;
+    assert_eq!(payload["permissionId"], permission_id.as_str());
+    assert_eq!(payload["decision"], "allow");
+    assert_eq!(payload["optionId"], "allow");
+    assert_eq!(payload["commandId"], "cmd_zGXqvyeSkOnjFVYyQRmpxw");
+    assert_eq!(payload["decidedBy"], BROWSER);
+
+    // And the prompt is no longer waiting — a tab that opens now draws no box for it.
+    assert!(
+        h.core
+            .permissions()
+            .pending(A, CONV)
+            .expect("pending")
+            .is_empty(),
+        "the prompt is consumed"
+    );
+}
+
+/// §3.3's "첫 응답만 적용", over the relay. The second tab is told, rather than silently ignored.
+#[tokio::test]
+async fn a_second_relayed_answer_is_told_the_prompt_was_already_decided() {
+    let h = Harness::new();
+    h.conversation(A, CONV);
+    let (permission_id, hash) = h.raise(A, CONV, false);
+
+    let first = h.respond_frame(
+        "cmd_zGXqvyeSkOnjFVYyQRmpxw",
+        1,
+        CONV,
+        &permission_id,
+        &hash,
+        "turn_1",
+        "allow",
+    );
+    assert_eq!(h.relay(&first).await["type"], "command.completed");
+
+    // A different command id, because the same one would be answered from the de-duplication record
+    // (§3.4) and would prove nothing about the claim.
+    let second = h.respond_frame(
+        "cmd_2ndTabAnswersTooAAAA",
+        2,
+        CONV,
+        &permission_id,
+        &hash,
+        "turn_1",
+        "deny",
+    );
+    let event = h.relay(&second).await;
+    assert_eq!(event["type"], "command.rejected", "{event}");
+    assert_eq!(event["code"], "permission_already_decided");
+
+    // One decision announced, not two: the loser must not move any tab's box to "거부됨".
+    let decided = h
+        .events(A, CONV)
+        .into_iter()
+        .filter(|(kind, _)| kind == "permission.decided")
+        .count();
+    assert_eq!(decided, 1);
+}
+
+/// D8, over the relay: another conversation's prompt and another server's prompt are both
+/// `permission_not_found`. Telling them apart would make the id a probe.
+#[tokio::test]
+async fn a_relayed_answer_for_another_conversation_or_server_is_not_found() {
+    let h = Harness::new();
+    h.conversation(A, CONV);
+    h.conversation(A, OTHER_CONV);
+    h.conversation(B, CONV);
+
+    // Raised on `OTHER_CONV`, answered on `CONV` — the browser holds a real id that this
+    // conversation has no claim to.
+    let (other_conv_permission, hash) = h.raise(A, OTHER_CONV, false);
+    let frame = h.respond_frame(
+        "cmd_wrongConversation_A",
+        1,
+        CONV,
+        &other_conv_permission,
+        &hash,
+        "turn_1",
+        "allow",
+    );
+    let event = h.relay(&frame).await;
+    assert_eq!(event["type"], "command.rejected", "{event}");
+    assert_eq!(
+        event["code"], "permission_not_found",
+        "another conversation's prompt"
+    );
+
+    // Raised on server B, answered through server A's session. Same id, same conversation id — the
+    // only difference is which deployment the session speaks for.
+    let (server_b_permission, b_hash) = h.raise(B, CONV, false);
+    let frame = h.respond_frame(
+        "cmd_wrongServer_AAAAAAA",
+        2,
+        CONV,
+        &server_b_permission,
+        &b_hash,
+        "turn_1",
+        "allow",
+    );
+    let event = h.relay(&frame).await;
+    assert_eq!(event["type"], "command.rejected", "{event}");
+    assert_eq!(event["code"], "permission_not_found", "another server's prompt");
+
+    // Neither prompt moved.
+    assert_eq!(h.core.permissions().pending(A, OTHER_CONV).unwrap().len(), 1);
+    assert_eq!(h.core.permissions().pending(B, CONV).unwrap().len(), 1);
+}
+
+/// Design §8's last line. A prompt that needs this computer's own dialog is not answerable from a
+/// browser — and hiding the button is not the enforcement, this is.
+#[tokio::test]
+async fn a_native_only_prompt_cannot_be_answered_over_the_relay() {
+    let h = Harness::new();
+    h.conversation(A, CONV);
+    let (permission_id, hash) = h.raise(A, CONV, true);
+
+    // It is drawn: the browser has to be able to say *why* there is no approve button, so the flag
+    // travels with the prompt rather than the prompt being hidden.
+    let requested = h
+        .events(A, CONV)
+        .into_iter()
+        .find(|(kind, _)| kind == "permission.requested")
+        .expect("the prompt was announced");
+    assert_eq!(requested.1["native"], true, "{}", requested.1);
+
+    let frame = h.respond_frame(
+        "cmd_nativeBypassAttempt",
+        1,
+        CONV,
+        &permission_id,
+        &hash,
+        "turn_1",
+        "allow",
+    );
+    let event = h.relay(&frame).await;
+    assert_eq!(event["type"], "command.rejected", "{event}");
+    assert_eq!(event["code"], "native_confirm_required");
+
+    // Still waiting for the machine's own dialog, and no decision was announced.
+    assert_eq!(h.core.permissions().pending(A, CONV).unwrap().len(), 1);
+    assert!(!h
+        .events(A, CONV)
+        .iter()
+        .any(|(kind, _)| kind == "permission.decided"));
+}
+
+/// IST-22: a prompt does not expire. An answer given long after the question — over the relay,
+/// where latency made a late answer ordinary — still decides it and reaches the agent.
+#[tokio::test]
+async fn a_relayed_answer_long_after_the_prompt_still_decides_it() {
+    let h = Harness::new();
+    h.conversation(A, CONV);
+    let (permission_id, hash) = h.raise(A, CONV, false);
+
+    h.ctx.advance_ms(24 * 60 * 60 * 1000);
+
+    let frame = h.respond_frame(
+        "cmd_tooLateToAnswerAAAA",
+        1,
+        CONV,
+        &permission_id,
+        &hash,
+        "turn_1",
+        "allow",
+    );
+    let event = h.relay(&frame).await;
+    assert_eq!(event["type"], "command.completed", "{event}");
+    assert!(h.core.permissions().pending(A, CONV).unwrap().is_empty());
+}
+
+/// The prompt's own fields are re-verified on the relayed path too — a frame that echoes a hash the
+/// prompt was not raised with is refused (design §8: "원본 요청·해시·턴·… 앱이 다시 검증한다").
+#[tokio::test]
+async fn a_relayed_answer_that_echoes_the_wrong_request_is_refused() {
+    let h = Harness::new();
+    h.conversation(A, CONV);
+    let (permission_id, _hash) = h.raise(A, CONV, false);
+
+    let frame = h.respond_frame(
+        "cmd_forgedHashAAAAAAAAA",
+        1,
+        CONV,
+        &permission_id,
+        "not-the-hash-it-was-raised-with",
+        "turn_1",
+        "allow",
+    );
+    let event = h.relay(&frame).await;
+    assert_eq!(event["type"], "command.rejected", "{event}");
+    assert_eq!(event["code"], "permission_request_mismatch");
+
+    // And an option nobody offered, with the honest hash.
+    let (second_id, hash) = h.raise(A, CONV, false);
+    let frame = h.respond_frame(
+        "cmd_unknownOptionAAAAAA",
+        2,
+        CONV,
+        &second_id,
+        &hash,
+        "turn_1",
+        "allow-always-and-forever",
+    );
+    let event = h.relay(&frame).await;
+    assert_eq!(event["code"], "permission_option_unknown", "{event}");
+}
