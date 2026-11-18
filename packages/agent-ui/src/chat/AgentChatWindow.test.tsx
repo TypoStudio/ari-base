@@ -88,4 +88,22 @@ describe('AgentChatWindow', () => {
     renderUi(<AgentChatWindow session={session()} items={[]} onSend={() => {}} />)
     expect(screen.getByText('아직 대화가 없습니다')).toBeTruthy()
   })
+
+  test('a near-top scroll asks for older history again after a load that changed nothing', () => {
+    const onLoadOlder = vi.fn()
+    renderUi(<AgentChatWindow session={session({ olderHistory: true })} items={items} onSend={() => {}} onLoadOlder={onLoadOlder} />)
+    const scroller = screen.getByTestId('chat-scroller')
+    fireEvent.scroll(scroller)
+    expect(onLoadOlder).toHaveBeenCalledTimes(1)
+    fireEvent.scroll(scroller)
+    expect(onLoadOlder).toHaveBeenCalledTimes(2)
+  })
+
+  test('a near-top scroll does not ask again while older history is loading', () => {
+    const onLoadOlder = vi.fn()
+    renderUi(<AgentChatWindow session={session({ olderHistory: 'loading' })} items={items} onSend={() => {}} onLoadOlder={onLoadOlder} />)
+    const scroller = screen.getByTestId('chat-scroller')
+    fireEvent.scroll(scroller)
+    expect(onLoadOlder).not.toHaveBeenCalled()
+  })
 })

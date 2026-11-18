@@ -96,7 +96,8 @@ export function AgentChatWindow(props: AgentChatWindowProps) {
   const restore = useRef<number | null>(null)
   const onScroll = () => {
     const el = scrollerRef.current
-    if (!el || session.olderHistory !== true || !props.onLoadOlder || restore.current !== null) return
+    if (!el || session.olderHistory !== true || !props.onLoadOlder) return
+    // Not guarded by `restore`: a load that settled without changing anything leaves it stale.
     if (el.scrollTop <= NEAR_TOP_PX) {
       restore.current = el.scrollHeight - el.scrollTop
       props.onLoadOlder()
