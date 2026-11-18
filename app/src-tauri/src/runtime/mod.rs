@@ -29,10 +29,6 @@ pub mod shellenv;
 pub mod transports;
 
 // ---- RLY-1-5: 프로젝트·Git·작업·첨부·MCP ----
-pub mod filediff;
-pub mod gitdiff;
-pub mod gitstatus;
-pub mod gitwrite;
 pub mod logins;
 pub mod mcp;
 pub mod mcp_proxy;
@@ -40,7 +36,6 @@ pub mod picked;
 pub mod quick_folders;
 pub mod projects;
 pub mod sandbox;
-pub mod tasks;
 pub mod templates;
 pub mod vault;
 
@@ -62,10 +57,6 @@ pub mod permissions;
 // ---- RLY-3-6: 빠른대화 조정기 ----
 /// The model↔tool loop of a `kind: "quick"` conversation, run in the app rather than in a tab.
 pub mod quickchat;
-
-// ---- RLY-3-3: Git 상태·diff ----
-/// The `workspace.git-*` routes: a `wks_` id in, a masked answer out.
-pub mod gitroutes;
 
 // ---- RLY-3-2: 워크스페이스 ----
 /// The `wks_` registry: the id a browser names instead of an absolute path.

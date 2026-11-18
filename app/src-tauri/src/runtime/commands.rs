@@ -1865,102 +1865,6 @@ impl CommandBackend for RuntimeBackend {
                     .await?;
                     Ok(serde_json::json!({ "decision": respond.decision }))
                 }
-                // RLY-3-4 — one of the project's own commands, checked before anything spawns.
-                InnerCommand::WorkspaceRunTask(task) => {
-                    let root = super::sandbox::root_for(
-                        self.ctx.as_ref(),
-                        &deployment,
-                        &task.workspace_id,
-                    )
-                    .await
-                    .map_err(workspace_rejection)?;
-                    // Ahead of `tasks::run_task` on purpose: the refusal has to carry a code, and
-                    // it has to be decided before a child could exist.
-                    super::tasks::ensure_allowed(&task.command, &root)
-                        .await
-                        .map_err(|message| {
-                            coded_rejection(reject::TASK_NOT_ALLOWED, message)
-                        })?;
-                    let result = super::tasks::run_task(
-                        self.ctx.as_ref(),
-                        &deployment,
-                        &task.command,
-                        &root.display().to_string(),
-                    )
-                    .await?;
-                    // `TaskResult` carries `command` and `cwd`; the second is a path, so the answer
-                    // is built field by field rather than serialised whole.
-                    Ok(serde_json::json!({
-                        "exitCode": result.exit_code,
-                        "stdout": result.stdout,
-                        "stderr": result.stderr,
-                        "truncated": result.truncated,
-                        "durationMs": result.duration_ms,
-                        "timedOut": result.timed_out,
-                    }))
-                }
-                InnerCommand::WorkspaceCreateBranch(branch) => {
-                    let root = super::sandbox::root_for(
-                        self.ctx.as_ref(),
-                        &deployment,
-                        &branch.workspace_id,
-                    )
-                    .await
-                    .map_err(workspace_rejection)?;
-                    for name in [Some(&branch.name), branch.base.as_ref()].into_iter().flatten() {
-                        super::gitwrite::ensure_valid_branch_name(name).map_err(|message| {
-                            coded_rejection(reject::BRANCH_NAME_INVALID, message)
-                        })?;
-                    }
-                    let created = super::gitwrite::create_branch(
-                        self.ctx.as_ref(),
-                        &deployment,
-                        &root.display().to_string(),
-                        &branch.name,
-                        branch.base.as_deref(),
-                    )
-                    .await?;
-                    // No `cwd`: `BranchResult` has one and the browser must not.
-                    Ok(serde_json::json!({
-                        "branch": created.branch,
-                        "base": created.base,
-                        "alreadyExisted": created.already_existed,
-                    }))
-                }
-                // 제안과 적용의 구분 (설계서 §3): this reads and diffs, and there is no
-                // `workspace.apply-file-change` in v1 — applying stays on the desktop/native path
-                // until a ticket gives it its own approval.
-                InnerCommand::WorkspaceProposeFileChange(propose) => {
-                    let root = super::sandbox::root_for(
-                        self.ctx.as_ref(),
-                        &deployment,
-                        &propose.workspace_id,
-                    )
-                    .await
-                    .map_err(workspace_rejection)?;
-                    super::filediff::ensure_within(&root, &propose.path).map_err(|message| {
-                        coded_rejection(reject::PATH_OUTSIDE_WORKSPACE, message)
-                    })?;
-                    let proposal = super::filediff::propose_file_change(
-                        self.ctx.as_ref(),
-                        &deployment,
-                        &root.display().to_string(),
-                        &propose.path,
-                        &propose.content,
-                    )
-                    .await?;
-                    // `applied: false` is stated rather than implied: a browser that assumed a
-                    // proposal had been written is the failure this whole split exists to prevent.
-                    // `resolvedPath` is left out — it is the absolute path of the target.
-                    Ok(serde_json::json!({
-                        "path": proposal.path,
-                        "diff": proposal.diff,
-                        "applied": false,
-                        "addedLines": proposal.added_lines,
-                        "removedLines": proposal.removed_lines,
-                        "isNew": proposal.is_new,
-                    }))
-                }
                 InnerCommand::RunnersList(_) => {
                     // §3.2 — the API key never leaves; a machine's binary paths and base URLs are
                     // not something a page on a server needs in order to pick a runner. So the
@@ -2288,75 +2192,6 @@ impl CommandBackend for RuntimeBackend {
                     .await;
                     Ok(serde_json::json!({ "sessions": sessions }))
                 }
-                // RLY-3-3 — the six git reads. Each one resolves its `wks_` id to a checkout
-                // through `sandbox::root_for` first, which is the only way a directory is reached
-                // here, and hands the root to `gitroutes`. The path never travels in either
-                // direction: it is not in the command, and `gitroutes` masks it out of the answer.
-                InnerCommand::WorkspaceGitStatus(status) => {
-                    let root = self.workspace_root(&deployment, &status.workspace_id).await?;
-                    super::gitroutes::status(
-                        &root,
-                        &status.issue_code,
-                        status.fetch.unwrap_or(false),
-                    )
-                    .await
-                }
-                InnerCommand::WorkspaceGitDiff(diff) => {
-                    let root = self.workspace_root(&deployment, &diff.workspace_id).await?;
-                    super::gitroutes::workspace_diff(
-                        &root,
-                        diff.git_ref.as_deref(),
-                        diff.path.as_deref(),
-                        diff.staged.unwrap_or(false),
-                        diff.max_bytes,
-                    )
-                    .await
-                }
-                InnerCommand::WorkspaceGitStages(stages) => {
-                    let root = self.workspace_root(&deployment, &stages.workspace_id).await?;
-                    // The one arm that needs more than the directory: a batch from a list screen
-                    // mixes projects, and a code this workspace is not for must be left out rather
-                    // than answered against the wrong checkout.
-                    let workspace = super::workspaces::resolve(
-                        self.ctx.as_ref(),
-                        &deployment,
-                        &stages.workspace_id,
-                    )
-                    .map_err(workspace_rejection)?;
-                    super::gitroutes::stages(
-                        &root,
-                        &workspace.project_prefix,
-                        stages.issue_codes.clone(),
-                        stages.release_branches.as_deref().unwrap_or_default(),
-                    )
-                    .await
-                }
-                InnerCommand::WorkspaceGitChanges(changes) => {
-                    let root = self.workspace_root(&deployment, &changes.workspace_id).await?;
-                    super::gitroutes::changes(&root, &changes.issue_code).await
-                }
-                InnerCommand::WorkspaceGitFileDiff(diff) => {
-                    let root = self.workspace_root(&deployment, &diff.workspace_id).await?;
-                    let side = super::gitroutes::DiffSide::parse(&diff.side)?;
-                    super::gitroutes::file_diff(
-                        &root,
-                        &diff.issue_code,
-                        diff.repo.as_deref(),
-                        diff.branch.as_deref(),
-                        &diff.path,
-                        side,
-                        diff.commit.as_deref(),
-                    )
-                    .await
-                }
-                InnerCommand::WorkspaceGitCommitFiles(files) => {
-                    let root = self.workspace_root(&deployment, &files.workspace_id).await?;
-                    super::gitroutes::commit_files(&root, files.repo.as_deref(), &files.sha).await
-                }
-                InnerCommand::WorkspaceGitLog(log) => {
-                    let root = self.workspace_root(&deployment, &log.workspace_id).await?;
-                    super::gitroutes::log(&root, log.repo.as_deref(), log.limit, log.skip).await
-                }
                 // RLY-3-5. The five attachment commands. Every one of them is keyed by the
                 // envelope's conversation and by this deployment (D8), and not one of them carries
                 // a path in either direction — design §5.
@@ -2474,7 +2309,17 @@ impl CommandBackend for RuntimeBackend {
                 | InnerCommand::TriggerPollNow(_)
                 | InnerCommand::ConversationShare(_)
                 | InnerCommand::AttachmentPutRemote(_)
-                | InnerCommand::BrowserRegisterAgreement(_) => {
+                | InnerCommand::BrowserRegisterAgreement(_)
+                | InnerCommand::WorkspaceGitStatus(_)
+                | InnerCommand::WorkspaceGitDiff(_)
+                | InnerCommand::WorkspaceGitStages(_)
+                | InnerCommand::WorkspaceGitChanges(_)
+                | InnerCommand::WorkspaceGitFileDiff(_)
+                | InnerCommand::WorkspaceGitCommitFiles(_)
+                | InnerCommand::WorkspaceGitLog(_)
+                | InnerCommand::WorkspaceProposeFileChange(_)
+                | InnerCommand::WorkspaceCreateBranch(_)
+                | InnerCommand::WorkspaceRunTask(_) => {
                     Err(reject::NOT_ROUTED_YET.to_string())
                 }
             }

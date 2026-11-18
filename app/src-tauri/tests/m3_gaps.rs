@@ -906,6 +906,16 @@ async fn a_removed_feature_is_refused_as_not_routed_yet() {
         "trigger.list",
         "trigger.poll-now",
         "browser.register-agreement",
+        "workspace.run-task",
+        "workspace.create-branch",
+        "workspace.propose-file-change",
+        "workspace.git-status",
+        "workspace.git-diff",
+        "workspace.git-stages",
+        "workspace.git-changes",
+        "workspace.git-file-diff",
+        "workspace.git-commit-files",
+        "workspace.git-log",
     ] {
         let event = harness.control(fixture_inner(name)).await;
         assert_eq!(rejection_of(&event).0, "not_routed_yet", "{name}: {event}");

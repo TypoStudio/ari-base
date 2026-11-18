@@ -477,11 +477,6 @@ async fn another_servers_workspace_is_not_found_rather_than_refused() {
             "workspaceId": theirs.workspace_id,
             "defaultModel": "opus",
         }),
-        serde_json::json!({
-            "type": "workspace.git-status",
-            "workspaceId": theirs.workspace_id,
-            "issueCode": "DEV-1",
-        }),
     ] {
         let event = harness.run(command.clone()).await;
         assert_eq!(event["type"], "command.rejected", "{command}: {event}");
@@ -573,11 +568,11 @@ async fn remove_takes_the_workspace_out_of_the_list() {
 }
 
 /// A workspace with no folder is told to go to the computer rather than being refused: the picker
-/// is what the request is actually waiting on. The git reads themselves are `tests/git_routes.rs`
-/// (RLY-3-3); what belongs here is that the registry answers the same way for them as for the
-/// registry commands above.
+/// is what the request is actually waiting on. What belongs here is that a read keyed by the
+/// workspace answers the same way as the registry commands above. (`workspace.cli-sessions` since
+/// P1 removed the git reads this used to ask.)
 #[tokio::test]
-async fn git_status_on_a_rootless_workspace_asks_for_the_target_computer() {
+async fn a_read_on_a_rootless_workspace_asks_for_the_target_computer() {
     let harness = boot().await;
     let workspace = workspaces::ensure(harness.ctx.as_ref(), DEPLOYMENT_A, Some("org_9f3c21"), "DEV")
         .await
@@ -585,9 +580,8 @@ async fn git_status_on_a_rootless_workspace_asks_for_the_target_computer() {
 
     let rootless = harness
         .run(serde_json::json!({
-            "type": "workspace.git-status",
+            "type": "workspace.cli-sessions",
             "workspaceId": workspace.workspace_id,
-            "issueCode": "DEV-1",
         }))
         .await;
     assert_eq!(rootless["code"], "native_confirm_required", "{rootless}");
