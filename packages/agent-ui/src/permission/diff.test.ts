@@ -85,3 +85,13 @@ describe('diffTexts', () => {
     expect(diffTexts(a.join('\n'), b.join('\n'), 1).filter((l) => l.kind === 'hunk')).toHaveLength(2)
   })
 })
+
+test('a long one-hunk change does not throw (a Write of a 200 000-line file)', () => {
+  const content = Array.from({ length: 200_000 }, (_, i) => `x${i}`).join('\n')
+  expect(() => diffTexts('', content)).not.toThrow()
+})
+
+test('a change of line endings only is a visible change', () => {
+  expect(diffTexts('a\r\nb\r\n', 'a\nb\n')).toEqual([{ kind: 'meta', text: 'Line endings changed' }])
+  expect(diffTexts('a\nb\n', 'a\nb\n')).toEqual([])
+})

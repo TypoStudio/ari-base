@@ -71,6 +71,8 @@ export function diffTexts(oldText: string, newText: string, context = 3): DiffLi
   const a = oldText === '' ? [] : oldText.replace(/\r\n/g, '\n').split('\n')
   const b = newText === '' ? [] : newText.replace(/\r\n/g, '\n').split('\n')
   const ops = lineOps(a, b)
+  // Normalising hides a line-ending-only change; say so rather than report "no change".
+  if (oldText !== newText && ops.every(([k]) => k === 'ctx')) return [{ kind: 'meta', text: 'Line endings changed' }]
   // Number every op, then keep changes plus `context` lines either side, with a header per hunk.
   type Op = { kind: 'add' | 'del' | 'ctx'; text: string; oldNo?: number; newNo?: number }
   let o = 1
@@ -96,7 +98,7 @@ export function diffTexts(oldText: string, newText: string, context = 3): DiffLi
     const oldLen = hunk.filter((h) => h.kind !== 'add').length
     const newLen = hunk.filter((h) => h.kind !== 'del').length
     out.push({ kind: 'hunk', text: `@@ -${oldStart},${oldLen} +${newStart},${newLen} @@` })
-    out.push(...hunk)
+    for (const h of hunk) out.push(h) // not push(...hunk): a long hunk overflows the argument limit
     i = end
   }
   return out
