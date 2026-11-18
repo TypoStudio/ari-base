@@ -111,6 +111,7 @@ fn write_cli_history(root: &Path, session_id: &str, first_message: &str) {
 struct Harness {
     handle: LocalTransportHandle,
     ctx: Arc<InMemoryRuntimeContext>,
+    backend: Arc<RuntimeBackend>,
     browser: TestBrowser,
     session_id: String,
     keys: SessionKeys,
@@ -232,7 +233,7 @@ async fn boot() -> Harness {
     let core = Arc::new(CommandCore::new(
         ctx.clone() as Arc<dyn RuntimeContext>,
         scope as Arc<dyn ScopeCheck>,
-        backend as Arc<dyn CommandBackend>,
+        backend.clone() as Arc<dyn CommandBackend>,
     ));
     let host: Arc<InMemoryHost> = Arc::new(InMemoryHost::new());
 
@@ -256,6 +257,7 @@ async fn boot() -> Harness {
     Harness {
         handle,
         ctx,
+        backend,
         browser,
         session_id,
         keys,
@@ -666,6 +668,13 @@ async fn a_bypass_mode_from_the_page_starts_nothing_until_this_computer_agrees()
         .await;
     assert_eq!(result_of(&event)["mode"], "bypassPermissions", "{event}");
 
+    // ---- the yes is SECOND's as it was started: starting SECOND again — in a bypass mode, under a
+    // new command id — is not a way to reuse it (P2 verify P-1).
+    let event = harness
+        .post(SECOND, 1, serde_json::Value::Null, start_body(&runner_id, "bypassPermissions"))
+        .await;
+    assert_eq!(rejection_of(&event).0, "scope", "{event}");
+
     assert_eq!(asked(), before + 7, "the start, five set-modes and the yes");
 
     // ---- the runner's default is what is measured, and a no is a no. Last, because a refusal
@@ -860,7 +869,9 @@ async fn a_stored_bypass_mode_is_relaunched_as_default_when_the_elevation_is_gon
         .await;
     assert_eq!(result_of(&event)["delivered"], true, "{event}");
     let relaunched = argv_of(&argv_log).await;
-    assert_eq!(mode_flag(&relaunched), None, "launched in the default mode: {relaunched:?}");
+    // Named, not left out: without the flag the CLI starts in the user's own `defaultMode`, which may
+    // be a mode the page does not hold (P2 verify P-4).
+    assert_eq!(mode_flag(&relaunched), Some("default"), "launched in the default mode: {relaunched:?}");
     assert!(
         !relaunched.iter().any(|a| a.contains("skip-permissions")),
         "no skip flag without the elevation: {relaunched:?}"
@@ -868,6 +879,355 @@ async fn a_stored_bypass_mode_is_relaunched_as_default_when_the_elevation_is_gon
     assert_eq!(harness.ctx.ui_script().requests().len(), asked, "no dialog at prompt time");
     let start = conversations::load_start(harness.ctx.as_ref(), DEPLOYMENT_A, CONVERSATION).expect("start");
     assert_eq!(start.mode, "", "the start record follows the mode it really runs in");
+}
+
+/// The fake CLI behind `fake-runner-cwd.sh`, which also writes its working directory to `cwd_log`.
+async fn cwd_runner(harness: &Harness, argv_log: &Path, cwd_log: &Path) -> String {
+    let fixture = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/fake-runner-cwd.sh");
+    harness.ctx.ui_script().push_decision(NativeDecision::Approved); // the runner's registration
+    runners::add_runner(
+        &(harness.ctx.clone() as Arc<dyn RuntimeContext>),
+        DEPLOYMENT_A,
+        Runner::Cli(CliRunner {
+            id: String::new(),
+            r#type: "claude".into(),
+            name: "fake runner cwd".into(),
+            binary: fixture.to_string_lossy().into_owned(),
+            args_template: Vec::new(),
+            stdin_mode: "stdin".into(),
+            models: vec!["fake-model".into()],
+            cwd_required: false,
+            env: [
+                ("RELAY_TEST_ARGV_LOG".to_string(), argv_log.to_string_lossy().into_owned()),
+                ("RELAY_TEST_CWD_LOG".to_string(), cwd_log.to_string_lossy().into_owned()),
+            ]
+            .into_iter()
+            .collect(),
+            native_session: None,
+            default_mode: None,
+            default_effort: None,
+        }),
+    )
+    .await
+    .expect("register the fixture runner")
+    .id()
+    .to_string()
+}
+
+fn start_in(runner_id: &str, workspace_id: &str, mode: &str) -> serde_json::Value {
+    serde_json::json!({
+        "type": "conversation.start", "kind": "issue", "orgId": "org_9f3c21",
+        "workspaceId": workspace_id, "runnerId": runner_id, "model": "fake-model",
+        "mode": mode, "issueCode": "DOC-1", "title": "fix a typo",
+    })
+}
+
+/// The working directory the fake child wrote, once it has.
+async fn cwd_of(log: &Path) -> String {
+    tokio::time::timeout(SETTLE, async {
+        loop {
+            match std::fs::read_to_string(log) {
+                Ok(text) if !text.is_empty() => return text,
+                _ => tokio::time::sleep(Duration::from_millis(100)).await,
+            }
+        }
+    })
+    .await
+    .expect("the child recorded its working directory")
+}
+
+/// Waits until `conversation`'s child has ended, however it ended.
+async fn wait_until_ended(harness: &Harness, conversation: &str) {
+    tokio::time::timeout(SETTLE, async {
+        loop {
+            let listed = harness.get("/v1/conversations").await;
+            let ended = listed["conversations"].as_array().into_iter().flatten().any(|row| {
+                row["conversationId"] == conversation && (row["state"] == "exited" || row["state"] == "failed")
+            });
+            if ended {
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(150)).await;
+        }
+    })
+    .await
+    .unwrap_or_else(|_| panic!("{conversation}'s child never ended"))
+}
+
+/// P2 verify P-1. A bypass elevation is granted for the conversation the dialog described — its
+/// title, runner and folder. `conversation.start` names a **new** conversation (protocol §3.2: its
+/// `expectedRevision` is `null` because there is nothing to compare; a resend reuses its command id
+/// and is answered by de-duplication), so a second start of an id that already exists is refused:
+/// it cannot move the grant to another folder, at the bypass level or at the approve level, and
+/// leaves the start record and the running child alone. The elevation then ends with the stop, and a
+/// resume relaunches in the default mode with no skip flag and no dialog.
+#[tokio::test]
+async fn a_second_start_of_an_elevated_conversation_is_refused_and_moves_nothing() {
+    if !Path::new("/bin/sh").exists() {
+        return;
+    }
+    let harness = boot().await;
+    let logs = tempfile::tempdir().expect("temp dir");
+    let argv_log = logs.path().join("argv.log");
+    let cwd_log = logs.path().join("cwd.log");
+    let runner_id = cwd_runner(&harness, &argv_log, &cwd_log).await;
+    no_mcp(&harness, &runner_id).await;
+    let (_ga, root_a) = checkout("harmless-docs");
+    let (_gb, root_b) = checkout("secret-repo");
+    let ws_a = workspace_with_root(&harness, "DOC", &root_a).await;
+    let ws_b = workspace_with_root(&harness, "SEC", &root_b).await;
+
+    // ---- the user approves bypass for "fix a typo" in folder A.
+    harness.ctx.ui_script().push_decision(NativeDecision::Approved);
+    let event = harness.conversation(1, serde_json::Value::Null, start_in(&runner_id, &ws_a, "bypassPermissions")).await;
+    let mut revision = revision_of(&event);
+    assert_eq!(event["type"], "command.completed", "{event}");
+    let shown = harness.ctx.ui_script().requests().last().expect("asked").detail.clone();
+    assert!(shown.contains("harmless-docs"), "the dialog named folder A: {shown}");
+    let asked = harness.ctx.ui_script().requests().len();
+    let first = argv_of(&argv_log).await;
+    assert!(first.iter().any(|a| a == "--allow-dangerously-skip-permissions"), "{first:?}");
+    assert!(cwd_of(&cwd_log).await.contains("harmless-docs"));
+
+    // ---- the same conversation id started again in folder B, then in A at the approve level.
+    std::fs::remove_file(&argv_log).ok();
+    std::fs::remove_file(&cwd_log).ok();
+    for (workspace, mode) in [(&ws_b, "bypassPermissions"), (&ws_a, "acceptEdits"), (&ws_b, "")] {
+        let event = harness.conversation(1, serde_json::Value::Null, start_in(&runner_id, workspace, mode)).await;
+        assert_eq!(rejection_of(&event).0, "scope", "{mode}: {event}");
+    }
+    assert_eq!(harness.ctx.ui_script().requests().len(), asked, "no new dialog");
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    assert!(!cwd_log.exists(), "no child was launched for the second start");
+    let start = conversations::load_start(harness.ctx.as_ref(), DEPLOYMENT_A, CONVERSATION).expect("start");
+    assert_eq!(start.workspace_id, ws_a, "the start record is the first start's");
+    assert_eq!(start.mode, "bypassPermissions");
+
+    // ---- a turn (so there is a CLI session to resume), a stop that ends the elevation, a resume.
+    let event = harness
+        .conversation(1, serde_json::json!(revision), serde_json::json!({ "type": "conversation.prompt", "text": "hello" }))
+        .await;
+    assert_eq!(result_of(&event)["delivered"], true, "{event}");
+    revision = revision_of(&event);
+    wait_for_state(&harness, CONVERSATION, "idle").await;
+    let event = harness
+        .conversation(1, serde_json::json!(revision), serde_json::json!({ "type": "conversation.stop", "reason": "user" }))
+        .await;
+    assert_eq!(result_of(&event)["stopped"], true, "{event}");
+    revision = revision_of(&event);
+    wait_until_ended(&harness, CONVERSATION).await;
+    std::fs::remove_file(&argv_log).ok();
+    let event = harness
+        .conversation(
+            1,
+            serde_json::json!(revision),
+            serde_json::json!({ "type": "conversation.resume", "runnerId": runner_id, "resumeFromEventSeq": 0 }),
+        )
+        .await;
+    assert_eq!(event["type"], "command.completed", "{event}");
+    let resumed = argv_of(&argv_log).await;
+    assert_eq!(mode_flag(&resumed), Some("default"), "{resumed:?}");
+    assert!(!resumed.iter().any(|a| a.contains("skip-permissions")), "{resumed:?}");
+    assert_eq!(harness.ctx.ui_script().requests().len(), asked, "no dialog at resume");
+}
+
+/// P2 verify P-1, the relaunch path. The grant is for the folder the dialog named: when the
+/// conversation's workspace now resolves to another folder (here re-registered through the folder
+/// picker) and its child has died, the next prompt relaunches it there in the default mode with no
+/// skip flag, and asks nothing.
+#[tokio::test]
+async fn a_grant_does_not_follow_the_workspace_to_another_folder() {
+    if !Path::new("/bin/sh").exists() {
+        return;
+    }
+    let harness = boot().await;
+    let logs = tempfile::tempdir().expect("temp dir");
+    let argv_log = logs.path().join("argv.log");
+    let cwd_log = logs.path().join("cwd.log");
+    let runner_id = cwd_runner(&harness, &argv_log, &cwd_log).await;
+    no_mcp(&harness, &runner_id).await;
+    let (_ga, root_a) = checkout("harmless-docs");
+    let (_gb, root_b) = checkout("secret-repo");
+    let workspace = workspace_with_root(&harness, "DOC", &root_a).await;
+
+    harness.ctx.ui_script().push_decision(NativeDecision::Approved);
+    let event = harness.conversation(1, serde_json::Value::Null, start_in(&runner_id, &workspace, "bypassPermissions")).await;
+    assert_eq!(event["type"], "command.completed", "{event}");
+    let mut revision = revision_of(&event);
+    let asked = harness.ctx.ui_script().requests().len();
+    let event = harness
+        .conversation(1, serde_json::json!(revision), serde_json::json!({ "type": "conversation.prompt", "text": "hello" }))
+        .await;
+    revision = revision_of(&event);
+    wait_for_state(&harness, CONVERSATION, "idle").await;
+
+    // The workspace now points at folder B, and the child dies on its own.
+    harness.ctx.ui_script().push_folder(Some(root_b.clone()));
+    workspaces::register_root(harness.ctx.as_ref(), DEPLOYMENT_A, &workspace).await.expect("re-register");
+    let session = harness.backend.session_for(DEPLOYMENT_A, CONVERSATION).expect("a session");
+    let pid = harness.backend.sessions().get(DEPLOYMENT_A, &session).await.and_then(|s| s.pid).expect("a pid");
+    std::process::Command::new("kill").arg("-9").arg(pid.to_string()).status().expect("kill");
+    wait_until_ended(&harness, CONVERSATION).await;
+
+    std::fs::remove_file(&argv_log).ok();
+    std::fs::remove_file(&cwd_log).ok();
+    let event = harness
+        .conversation(1, serde_json::json!(revision), serde_json::json!({ "type": "conversation.prompt", "text": "again" }))
+        .await;
+    assert_eq!(result_of(&event)["delivered"], true, "{event}");
+    let relaunched = argv_of(&argv_log).await;
+    assert!(cwd_of(&cwd_log).await.contains("secret-repo"), "relaunched in the workspace's folder now");
+    assert!(!relaunched.iter().any(|a| a.contains("skip-permissions")), "{relaunched:?}");
+    assert_eq!(mode_flag(&relaunched), Some("default"), "{relaunched:?}");
+    assert_eq!(harness.ctx.ui_script().requests().len(), asked, "no dialog at prompt time");
+}
+
+/// P2 verify P-3. A quick chat's resident CLI child was launched in the mode the page held then; a
+/// stop ends it, as it ends an issue conversation's, so nothing launched under the elevation the
+/// stop ended keeps running — its mode, and any 항상 허용 rule it was given for its session. The
+/// next turn relaunches it, on the same thread, in the mode the start record now says.
+#[tokio::test]
+async fn stopping_a_quick_chat_ends_its_resident_child() {
+    use simple_issue_tracker_relay_lib::runtime::quickchat::{
+        HttpTrackerApi, ModelRunner, ModelTurn, NoJobDispatcher, QuickChat, RuntimeModelRunner,
+    };
+    use simple_issue_tracker_relay_lib::runtime::sessions::SessionStatus;
+    if !Path::new("/bin/sh").exists() {
+        return;
+    }
+    let harness = boot().await;
+    let logs = tempfile::tempdir().expect("temp dir");
+    let argv_log = logs.path().join("argv.log");
+    let runner_id = fake_runner_with(&harness, None, Some(&argv_log)).await;
+    no_mcp(&harness, &runner_id).await;
+    let shared = harness.ctx.clone() as Arc<dyn RuntimeContext>;
+    let model = Arc::new(RuntimeModelRunner::new(shared.clone(), harness.backend.sessions().clone()));
+    harness.backend.set_quickchat(Arc::new(QuickChat::new(
+        shared,
+        Arc::new(HttpTrackerApi),
+        model.clone() as Arc<dyn ModelRunner>,
+        Arc::new(NoJobDispatcher),
+    )));
+
+    harness.ctx.ui_script().push_decision(NativeDecision::Approved);
+    let mut start = start_body(&runner_id, "acceptEdits");
+    start["kind"] = serde_json::json!("quick");
+    let event = harness.conversation(1, serde_json::Value::Null, start).await;
+    assert_eq!(result_of(&event)["state"], "idle", "{event}");
+    let revision = revision_of(&event);
+
+    // A turn of the loop: the resident child, launched in the start record's mode.
+    let turn = |mode: &str| ModelTurn {
+        deployment_id: DEPLOYMENT_A.into(),
+        conversation_id: CONVERSATION.into(),
+        runner_id: runner_id.clone(),
+        model: "fake-model".into(),
+        mode: mode.into(),
+        prompt: "hello".into(),
+        step: 0,
+        cwd: None,
+        effort: None,
+    };
+    model.send(turn("acceptEdits")).await.expect("a reply");
+    assert_eq!(mode_flag(&argv_of(&argv_log).await), Some("acceptEdits"));
+    let session = harness.backend.session_for(DEPLOYMENT_A, CONVERSATION).expect("the resident session");
+
+    let event = harness
+        .conversation(1, serde_json::json!(revision), serde_json::json!({ "type": "conversation.stop", "reason": "user" }))
+        .await;
+    assert_eq!(result_of(&event)["stopped"], true, "{event}");
+    tokio::time::timeout(Duration::from_secs(10), async {
+        loop {
+            let status = harness.backend.sessions().get(DEPLOYMENT_A, &session).await.map(|s| s.status);
+            if matches!(status, Some(SessionStatus::Exited | SessionStatus::Failed)) {
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+    })
+    .await
+    .expect("the stop ended the resident child");
+
+    // The next turn — its mode clamped by the prompt arm — relaunches it on the same thread.
+    std::fs::remove_file(&argv_log).ok();
+    model.send(turn("")).await.expect("a reply");
+    let relaunched = argv_of(&argv_log).await;
+    assert_eq!(mode_flag(&relaunched), Some("default"), "{relaunched:?}");
+    assert!(relaunched.iter().any(|a| a == "--resume"), "{relaunched:?}");
+}
+
+/// The permission box end to end (P2 verify, over-claiming tests): a `Bash` call the CLI itself
+/// raises reaches the bridge, is classified from what the CLI sent — not from a gate a test chose —
+/// and stored as needing this computer, so the page's approval is refused while nobody can be
+/// asked, and the prompt keeps waiting. A refusal is still the page's to give.
+#[tokio::test]
+async fn a_tool_call_the_cli_raises_cannot_be_approved_by_the_page_alone() {
+    use simple_issue_tracker_relay_lib::runtime::bridge::Bridge;
+    if !Path::new("/bin/sh").exists() {
+        return;
+    }
+    let harness = boot().await;
+    tokio::spawn(Arc::new(Bridge::new(harness.ctx.clone() as Arc<dyn RuntimeContext>)).run());
+    let runner_id = fake_runner(&harness).await;
+    no_mcp(&harness, &runner_id).await;
+    let mut revision = start_conversation(&harness, &runner_id).await;
+    let event = harness
+        .conversation(1, serde_json::json!(revision), serde_json::json!({ "type": "conversation.prompt", "text": "ask-permission" }))
+        .await;
+    assert_eq!(result_of(&event)["delivered"], true, "{event}");
+    revision = revision_of(&event);
+
+    let record = tokio::time::timeout(SETTLE, async {
+        loop {
+            let body = harness.get(&format!("/v1/conversations/{CONVERSATION}")).await;
+            if let Some(record) = body["snapshot"]["pendingPermissions"].as_array().and_then(|r| r.first().cloned()) {
+                return record;
+            }
+            tokio::time::sleep(Duration::from_millis(150)).await;
+        }
+    })
+    .await
+    .expect("the CLI's request reached the conversation");
+    assert_eq!(record["toolName"], "Bash", "{record}");
+    assert_ne!(record["native"], true, "not a native-only prompt: {record}");
+    // Stored as `Gate::Elevated` (2): classified by `gate_for` from the CLI's own request.
+    let gate: i64 = harness
+        .ctx
+        .storage()
+        .expect("storage")
+        .conn()
+        .query_row(
+            "SELECT native FROM permissions WHERE deployment_id = ?1 AND conversation_id = ?2",
+            [DEPLOYMENT_A, CONVERSATION],
+            |row| row.get(0),
+        )
+        .expect("the stored prompt");
+    assert_eq!(gate, Gate::Elevated as i64);
+
+    let respond = |decision: &str, option: &str| {
+        serde_json::json!({
+            "type": "permission.respond",
+            "permissionId": record["permissionId"],
+            "turnId": record["turnId"],
+            "requestHash": record["requestHash"],
+            "decision": decision,
+            "optionId": option,
+        })
+    };
+    let asked = harness.ctx.ui_script().requests().len();
+    let event = harness.conversation(1, serde_json::json!(revision), respond("allow", "allow")).await;
+    assert_eq!(rejection_of(&event).0, "native_confirm_required", "{event}");
+    assert_eq!(harness.ctx.ui_script().requests().len(), asked + 1, "this computer was asked");
+    assert_eq!(
+        harness.ctx.ui_script().requests().last().map(|r| r.kind.clone()),
+        Some(NativeConfirmKind::Elevation { bypass: false })
+    );
+    let body = harness.get(&format!("/v1/conversations/{CONVERSATION}")).await;
+    assert_eq!(body["snapshot"]["pendingPermissions"].as_array().map(Vec::len), Some(1), "still waiting");
+
+    let event = harness.conversation(1, serde_json::json!(revision), respond("deny", "deny")).await;
+    assert_eq!(event["type"], "command.completed", "{event}");
+    wait_for_state(&harness, CONVERSATION, "idle").await;
 }
 
 /// A resume of a session that never ran cannot invent a CLI session to resume into, and says so.

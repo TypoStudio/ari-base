@@ -556,16 +556,18 @@ fn only_a_committed_bundled_page_opens_the_standalone_commands() {
     };
     assert!(!on_bundled_page(label), "nothing committed yet");
 
-    for url in [
-        "tauri://localhost/standalone.html",
-        "tauri://localhost/picker.html",
-        "http://tauri.localhost/standalone.html",
-        "http://tauri.localhost/picker.html",
-    ] {
+    for url in ["tauri://localhost/standalone.html", "tauri://localhost/picker.html"] {
         commit("https://issue.example.com/");
         assert!(!on_bundled_page(label), "a server is the document");
         commit(url);
         assert!(on_bundled_page(label), "{url}");
+    }
+    // WebView2 serves the bundle from `http://tauri.localhost`; anywhere else that is a network host
+    // (P2 verify T-1).
+    for url in ["http://tauri.localhost/standalone.html", "http://tauri.localhost/picker.html"] {
+        commit("https://issue.example.com/");
+        commit(url);
+        assert_eq!(on_bundled_page(label), cfg!(windows), "{url}");
     }
 
     for url in [
@@ -621,12 +623,15 @@ fn the_settings_window_opens_the_standalone_commands_only_on_its_bundled_page() 
         let url = Url::parse(url).unwrap();
         note_commit(label, &url, is_picker_url(&url));
     };
-    for page in ["tauri://localhost/index.html", "tauri://localhost/index.html#standalone", "http://tauri.localhost/index.html"] {
+    for page in ["tauri://localhost/index.html", "tauri://localhost/index.html#standalone"] {
         commit("about:blank");
         assert!(!on_bundled_page(label), "{page}: nothing bundled yet");
         commit(page);
         assert!(on_bundled_page(label), "{page}");
     }
+    commit("about:blank");
+    commit("http://tauri.localhost/index.html");
+    assert_eq!(on_bundled_page(label), cfg!(windows), "WebView2's bundle origin, and only there");
     for url in ["https://issue.example.com/", "blob:http://tauri.localhost/1f6c0c5e-uuid", "about:blank", "http://tauri.localhost:8080/index.html"] {
         commit("tauri://localhost/index.html");
         commit(url);
@@ -746,6 +751,13 @@ fn a_bundled_page_reaches_the_agent_commands_only_as_the_committed_local_documen
         commit("tauri://localhost/index.html");
         for command in names::AGENT_LOCAL {
             assert!(passes_gate(command, label, &local), "{command}: the bundled page itself");
+            assert!(!passes_gate(command, label, &from_server), "{command}: a server's frame in it");
+            assert!(!passes_gate(command, label, &[]), "{command}: nothing resolved");
+        }
+        // The 단독버전 commands too: only a local caller on the bundled page (P2 verify T-1).
+        for command in names::STANDALONE_PAGE {
+            let standalone_local = resolve(command, "main", &Origin::Local);
+            assert!(passes_gate(command, label, &standalone_local), "{command}: the bundled page itself");
             assert!(!passes_gate(command, label, &from_server), "{command}: a server's frame in it");
             assert!(!passes_gate(command, label, &[]), "{command}: nothing resolved");
         }

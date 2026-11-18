@@ -478,9 +478,16 @@ impl CommandCore {
         let control = conversation_id == CONTROL_CONVERSATION_ID;
 
         // ---- step 9: ownership and scope. Ahead of step 8 — see the module note.
+        //
+        // `conversation.start` names a conversation that does not exist yet (§3.2; a resend reuses
+        // its command id and is answered by de-duplication). A start for an id this server already
+        // has is refused the same way: it would bypass the visibility check, and re-run the
+        // conversation in another folder under an elevation granted for the first (P2 verify P-1).
+        let is_start = matches!(inner, InnerCommand::ConversationStart(_));
         if !self.scope.browser_approved(deployment_id, &meta.browser_key_id)
+            || (is_start && self.scope.owns_conversation(deployment_id, &conversation_id))
             || (!control
-                && !matches!(inner, InnerCommand::ConversationStart(_))
+                && !is_start
                 && (!self.scope.owns_conversation(deployment_id, &conversation_id)
                     || !super::conversations::visible_to(
                         self.ctx.as_ref(),
@@ -654,7 +661,8 @@ impl CommandCore {
         };
         if let Some((mode, start)) = mode_asked {
             let needs = mode_needs(&mode);
-            if needs > self.elevation_of(deployment_id, &conversation_id) {
+            let workspace = start.as_ref().map(|s| s.workspace_id.as_str());
+            if needs > self.elevation_of(deployment_id, &conversation_id, workspace).await {
                 if let Err((code, message)) =
                     self.ask_elevation(deployment_id, &conversation_id, needs, start, None).await
                 {
@@ -761,7 +769,7 @@ impl CommandCore {
                 // S-01: an approval of a write or exec tool from a page that holds no elevation
                 // asks this computer once for the conversation, then is decided again from the top
                 // — the prompt may have been answered by another tab meanwhile.
-                let decided = match decide(self.elevation_of(deployment_id, &conversation_id)) {
+                let decided = match decide(self.elevation_of(deployment_id, &conversation_id, None).await) {
                     Err(PermissionError::NeedsElevation) => {
                         // The question names the prompt that set it off.
                         let trigger = self
@@ -784,7 +792,7 @@ impl CommandCore {
                             )
                             .await
                         {
-                            Ok(()) => decide(self.elevation_of(deployment_id, &conversation_id))
+                            Ok(()) => decide(self.elevation_of(deployment_id, &conversation_id, None).await)
                                 .map_err(|e| (e.code(), e.message())),
                             Err(refused) => Err(refused),
                         }
@@ -921,11 +929,47 @@ impl CommandCore {
     /// What a page of `deployment_id` holds in `conversation_id` (S-01): the origin's baseline or
     /// what this computer granted, whichever is higher. An origin whose trust kind cannot be read
     /// has no baseline (fail closed).
-    fn elevation_of(&self, deployment_id: &str, conversation_id: &str) -> Elevation {
+    ///
+    /// A grant counts only while the conversation still works in the folder its question named (P2
+    /// verify P-1): the folder of `workspace_id` when given (a `conversation.start`, whose record
+    /// does not exist yet), else of the start record's workspace, resolved now.
+    async fn elevation_of(
+        &self,
+        deployment_id: &str,
+        conversation_id: &str,
+        workspace_id: Option<&str>,
+    ) -> Elevation {
         let baseline = super::deployments::trust_kind_of(self.ctx.as_ref(), deployment_id)
             .map(super::permissions::baseline)
             .unwrap_or(Elevation::None);
-        baseline.max(self.elevations.level(deployment_id, conversation_id))
+        if !self.elevations.holds(deployment_id, conversation_id) {
+            return baseline;
+        }
+        let workspace = match workspace_id {
+            Some(workspace) => workspace.to_string(),
+            None => super::conversations::load_start(self.ctx.as_ref(), deployment_id, conversation_id)
+                .unwrap_or_default()
+                .workspace_id,
+        };
+        let folder = self.folder_shown(deployment_id, &workspace).await;
+        baseline.max(self.elevations.level(deployment_id, conversation_id, &folder))
+    }
+
+    /// The working folder of `workspace_id` as the elevation question shows it, and as a grant is
+    /// bound to: a registered workspace's checkout, a folder picked for a quick chat, or the default.
+    async fn folder_shown(&self, deployment_id: &str, workspace_id: &str) -> String {
+        if workspace_id.trim().is_empty() {
+            return "기본 작업 폴더".to_string();
+        }
+        let root = if super::quick_folders::is_folder_id(workspace_id) {
+            super::quick_folders::root(deployment_id, workspace_id).ok_or(())
+        } else {
+            super::sandbox::root_for(self.ctx.as_ref(), deployment_id, workspace_id)
+                .await
+                .map_err(|_| ())
+        };
+        root.map(|p| p.display().to_string())
+            .unwrap_or_else(|_| "알 수 없음".to_string())
     }
 
     /// Asks this computer to raise `conversation_id` to `level` (S-01), and records the answer.
@@ -951,6 +995,10 @@ impl CommandCore {
                 "이 컴퓨터에서 허용하지 않았습니다.".to_string(),
             )
         };
+        // Read before the question goes up: a stop or remove of this conversation (or 전체 작업 중단)
+        // while it is on screen ends the elevation, and a yes after that must not grant it again
+        // (P2 verify P-2).
+        let generation = self.elevations.generation(deployment_id, conversation_id);
         if self
             .elevations
             .recently_refused(deployment_id, level, self.ctx.monotonic())
@@ -965,14 +1013,7 @@ impl CommandCore {
             None => super::conversations::load_start(self.ctx.as_ref(), deployment_id, conversation_id)
                 .unwrap_or_default(),
         };
-        let folder = if start.workspace_id.trim().is_empty() {
-            "기본 작업 폴더".to_string()
-        } else {
-            super::sandbox::root_for(self.ctx.as_ref(), deployment_id, &start.workspace_id)
-                .await
-                .map(|p| p.display().to_string())
-                .unwrap_or_else(|_| "알 수 없음".to_string())
-        };
+        let folder = self.folder_shown(deployment_id, &start.workspace_id).await;
         let request = elevation_question(deployment_id, level, &start, &folder, trigger.as_ref());
         let ctx = Arc::clone(&self.ctx);
         // The in-flight marker travels with the question, so it is held as long as the window is
@@ -986,8 +1027,17 @@ impl CommandCore {
         };
         match decision {
             NativeDecision::Approved => {
-                self.elevations.grant(deployment_id, conversation_id, level);
-                Ok(())
+                if self
+                    .elevations
+                    .grant(deployment_id, conversation_id, level, &folder, generation)
+                {
+                    Ok(())
+                } else {
+                    Err((
+                        reject::NATIVE_CONFIRM_REQUIRED,
+                        "허용하기 전에 이 대화가 중지되어 허용을 적용하지 않았습니다.".to_string(),
+                    ))
+                }
             }
             NativeDecision::Denied => {
                 self.elevations
@@ -1069,6 +1119,14 @@ impl CommandCore {
         account_user_id: &str,
         local: bool,
     ) -> Executed {
+        // A start launches in the folder it names; every other command in the start record's.
+        let workspace = match inner {
+            InnerCommand::ConversationStart(start) => Some(start.workspace_id.as_str()),
+            _ => None,
+        };
+        let elevation = self
+            .elevation_of(deployment_id, inner.common().conversation_id, workspace)
+            .await;
         match self
             .backend
             .run(BackendRequest {
@@ -1077,7 +1135,7 @@ impl CommandCore {
                 browser_key_id: browser_key_id.to_string(),
                 account_user_id: account_user_id.to_string(),
                 local,
-                elevation: self.elevation_of(deployment_id, inner.common().conversation_id),
+                elevation,
             })
             .await
         {
@@ -2026,6 +2084,13 @@ impl CommandBackend for RuntimeBackend {
                     // "이 대화의 실행 세션을 찾을 수 없습니다" for a conversation that is working.
                     if let Some(quick) = self.quickchat_for(&deployment, &conversation) {
                         quick.interrupt(&deployment, &conversation).await?;
+                        // …and its resident CLI child, as an issue conversation's stop ends its own:
+                        // it was launched in the mode the page held then, and keeps any 항상 허용
+                        // rule it was given, so it must not outlive the elevation this stop ends
+                        // (P2 verify P-3). The next turn relaunches it, on the same thread.
+                        if let Some(id) = self.live_session_id(&deployment, &conversation).await {
+                            super::sessions::stop(&self.sessions, &deployment, &id).await?;
+                        }
                         return Ok(serde_json::json!({ "stopped": true }));
                     }
                     let id = self.session_id(&deployment, &conversation)?;

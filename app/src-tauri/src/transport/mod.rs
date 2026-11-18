@@ -149,6 +149,22 @@ pub trait TransportHost: Send + Sync {
     fn is_paused(&self, _deployment_id: &str) -> bool {
         false
     }
+
+    /// Whether this computer still answers `deployment_id`'s sessions at all (P2 verify T-2): asked
+    /// by the guard on every request, on the socket and through the window relay alike, so a session
+    /// of an origin that is no longer trusted is refused on its next request even before anything
+    /// revoked it. No default: every host says which rule it answers with.
+    fn deployment_live(&self, deployment_id: &str) -> bool;
+}
+
+/// Answers whether the Standalone server this app runs is live on an origin right now.
+pub type StandaloneLiveness = Arc<dyn Fn(&str) -> bool + Send + Sync>;
+
+/// The one rule [`TransportHost::deployment_live`] answers with: the app's own bundled page (T1) is
+/// always this app's, and any other origin only while it is the running Standalone server's (T2,
+/// `standalone::is_live_origin`). Every other origin has no session to serve until T3.
+pub fn deployment_live(deployment_id: &str, standalone_live: &dyn Fn(&str) -> bool) -> bool {
+    deployment_id == crate::runtime::deployments::BUNDLED_ORIGIN || standalone_live(deployment_id)
 }
 
 /// Wall clock helper, so the two hosts agree on what "now" means.
@@ -169,6 +185,7 @@ pub fn wall_clock_ms() -> u64 {
 pub struct StorageHost {
     slot: Arc<Mutex<Option<Storage>>>,
     pauses: Arc<PausedDeployments>,
+    standalone_live: StandaloneLiveness,
 }
 
 impl StorageHost {
@@ -176,7 +193,16 @@ impl StorageHost {
         StorageHost {
             slot,
             pauses: Arc::new(PausedDeployments::new()),
+            // Until `lib.rs` says how to ask, no origin is the Standalone server's: an unwired host
+            // serves the bundled page only (fail closed).
+            standalone_live: Arc::new(|_: &str| false),
         }
+    }
+
+    /// How to ask whether an origin is the running Standalone server's (`standalone::is_live_origin`).
+    pub fn with_standalone_liveness(mut self, standalone_live: StandaloneLiveness) -> StorageHost {
+        self.standalone_live = standalone_live;
+        self
     }
 
     /// Shares the app's pause table with the guard (RLY-5-4). A builder rather than a `new`
@@ -195,6 +221,10 @@ impl TransportHost for StorageHost {
 
     fn is_paused(&self, deployment_id: &str) -> bool {
         self.pauses.is_paused(deployment_id)
+    }
+
+    fn deployment_live(&self, deployment_id: &str) -> bool {
+        deployment_live(deployment_id, self.standalone_live.as_ref())
     }
 
     fn storage_ready(&self) -> bool {
@@ -261,6 +291,10 @@ pub struct InMemoryHost {
     ready: AtomicBool,
     seen: Mutex<HashSet<(String, String)>>,
     pauses: Arc<PausedDeployments>,
+    /// `None`: every deployment is live. The tests' origins are web servers this build never
+    /// attaches (the T3 seam) and their subject is something else; a test about liveness sets the
+    /// rule the app runs with [`with_standalone_liveness`](InMemoryHost::with_standalone_liveness).
+    standalone_live: Option<StandaloneLiveness>,
 }
 
 impl InMemoryHost {
@@ -272,7 +306,14 @@ impl InMemoryHost {
             ready: AtomicBool::new(true),
             seen: Mutex::new(HashSet::new()),
             pauses: Arc::new(PausedDeployments::new()),
+            standalone_live: None,
         }
+    }
+
+    /// Answers [`TransportHost::deployment_live`] with the app's rule, [`deployment_live`].
+    pub fn with_standalone_liveness(mut self, standalone_live: StandaloneLiveness) -> InMemoryHost {
+        self.standalone_live = Some(standalone_live);
+        self
     }
 
     /// A host that reports the protected store as unusable.
@@ -317,6 +358,12 @@ impl Default for InMemoryHost {
 impl TransportHost for InMemoryHost {
     fn now_ms(&self) -> u64 {
         self.now_ms.load(Ordering::SeqCst)
+    }
+
+    fn deployment_live(&self, deployment_id: &str) -> bool {
+        self.standalone_live
+            .as_ref()
+            .is_none_or(|live| deployment_live(deployment_id, live.as_ref()))
     }
 
     fn is_paused(&self, deployment_id: &str) -> bool {

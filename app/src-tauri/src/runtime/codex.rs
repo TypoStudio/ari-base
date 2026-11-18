@@ -252,7 +252,7 @@ fn decision_option(decision: &str) -> Option<Value> {
 /// present. A refusal is appended when the list has none: leaving the user unable to say no
 /// would strand the agent on a request it is blocked on. (`decline` is accepted even when
 /// unlisted; verified against codex-cli 0.147.0.)
-fn approval_options(params: &Value) -> Value {
+pub(super) fn approval_options(params: &Value) -> Value {
     let listed = params.get("availableDecisions").and_then(|d| d.as_array());
     let Some(listed) = listed else {
         return json!([

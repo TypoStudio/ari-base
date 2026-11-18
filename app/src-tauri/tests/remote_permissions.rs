@@ -826,3 +826,78 @@ async fn a_bypass_mode_asks_this_computer_even_on_the_apps_own_page() {
     assert_eq!(event["code"], "native_confirm_required", "{event}");
     assert_eq!(h.ctx.ui_script().requests().len(), 3, "asked for the start as well");
 }
+
+/// P2 verify P-2. The question runs outside the conversation's lane, so a stop can arrive while it
+/// is on screen. The stop ends the elevation; a yes given after it must not grant one anyway — the
+/// approval is refused, and the next approval in that conversation asks again.
+#[tokio::test]
+async fn a_stop_while_the_question_is_up_leaves_nothing_for_the_yes_to_grant() {
+    let h = Harness::new();
+    h.conversation(A, CONV);
+    let (first, first_hash) = h.raise(A, CONV, Gate::Elevated);
+    let respond = h.respond_frame("cmd_yesAfterTheStopAAA", 1, CONV, &first, &first_hash, "turn_1", "allow");
+    let stop = h.command_frame(
+        "cmd_stopDuringQuestion",
+        2,
+        CONV,
+        serde_json::json!({ "type": "conversation.stop", "reason": "user" }),
+    );
+
+    h.ctx.ui_script().push_decision(NativeDecision::Approved);
+    h.ctx.ui_script().hold();
+    let (answered, stopped) = tokio::join!(h.relay(&respond), async {
+        while h.ctx.ui_script().requests().is_empty() {
+            tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+        }
+        // The question is on screen; the stop goes through and only then is the yes given.
+        let stopped = h.relay(&stop).await;
+        h.ctx.ui_script().release();
+        stopped
+    });
+    assert_eq!(stopped["type"], "command.completed", "{stopped}");
+    assert_eq!(answered["code"], "native_confirm_required", "the yes came after the stop: {answered}");
+    assert_eq!(decided_count(&h, A, CONV), 0, "nothing was approved");
+    assert!(h.core.permissions().pending(A, CONV).unwrap().contains(&first));
+
+    // Nothing is held: the next approval asks again.
+    let event = h
+        .relay(&h.respond_frame("cmd_askedAgainAfterAAA", 3, CONV, &first, &first_hash, "turn_1", "allow"))
+        .await;
+    assert_eq!(event["code"], "native_confirm_required", "{event}");
+    assert_eq!(h.ctx.ui_script().requests().len(), 2, "asked again");
+}
+
+/// S-01 through the command core (P2 verify, over-claiming tests): a yes in one conversation is
+/// not held in another conversation of the same origin, which asks this computer for itself.
+#[tokio::test]
+async fn an_elevation_granted_in_one_conversation_is_not_held_in_another() {
+    let h = Harness::new();
+    h.conversation(A, CONV);
+    h.conversation(A, OTHER_CONV);
+    let asked = || h.ctx.ui_script().requests().len();
+
+    let (first, first_hash) = h.raise(A, CONV, Gate::Elevated);
+    h.ctx.ui_script().push_decision(NativeDecision::Approved);
+    let event = h
+        .relay(&h.respond_frame("cmd_grantedInConvAAAAA", 1, CONV, &first, &first_hash, "turn_1", "allow"))
+        .await;
+    assert_eq!(event["type"], "command.completed", "{event}");
+    assert_eq!(asked(), 1);
+
+    // Held in CONV: no window.
+    let (again, again_hash) = h.raise(A, CONV, Gate::Elevated);
+    let event = h
+        .relay(&h.respond_frame("cmd_heldInConvAAAAAAAA", 2, CONV, &again, &again_hash, "turn_1", "allow"))
+        .await;
+    assert_eq!(event["type"], "command.completed", "{event}");
+    assert_eq!(asked(), 1);
+
+    // Not in OTHER_CONV: asked, nobody answers, refused.
+    let (other, other_hash) = h.raise(A, OTHER_CONV, Gate::Elevated);
+    let event = h
+        .relay(&h.respond_frame("cmd_notHeldInOtherAAAA", 3, OTHER_CONV, &other, &other_hash, "turn_1", "allow"))
+        .await;
+    assert_eq!(event["code"], "native_confirm_required", "{event}");
+    assert_eq!(asked(), 2, "the other conversation asks for itself");
+    assert!(h.core.permissions().pending(A, OTHER_CONV).unwrap().contains(&other));
+}

@@ -603,7 +603,15 @@ pub fn run() {
                 let host: std::sync::Arc<dyn transport::TransportHost> = std::sync::Arc::new(
                     transport::StorageHost::new(app.state::<SharedStorage>().slot())
                         // RLY-5-4: what makes a session-bound request of a paused server a 503.
-                        .with_pauses(std::sync::Arc::clone(&pauses)),
+                        .with_pauses(std::sync::Arc::clone(&pauses))
+                        // T2 ends with the child: a Standalone origin's sessions are served only
+                        // while it is the running server's (P2 verify T-2).
+                        .with_standalone_liveness({
+                            let handle = app.handle().clone();
+                            std::sync::Arc::new(move |origin: &str| {
+                                standalone::is_live_origin(&handle, origin)
+                            })
+                        }),
                 );
                 transport::start(
                     transport::LocalTransportConfig::default(),

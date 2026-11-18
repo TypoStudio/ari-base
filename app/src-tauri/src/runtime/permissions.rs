@@ -185,6 +185,10 @@ pub const REFUSAL_COOLDOWN: Duration = Duration::from_secs(60);
 /// Q1). In memory only: never written and never read from storage, so every grant ends with the
 /// process — and earlier with [`end`](Elevations::end) or [`end_all`](Elevations::end_all).
 ///
+/// A grant is for the working folder the question named, and holds only while the conversation
+/// still resolves to it (P2 verify P-1). One whose conversation was ended while the question was
+/// on screen is not recorded (P2 verify P-2): see [`generation`](Elevations::generation).
+///
 /// Refusals and the question in flight are per deployment: a page cannot get a fresh window by
 /// opening a fresh conversation.
 #[derive(Default)]
@@ -194,7 +198,11 @@ pub struct Elevations {
 
 #[derive(Default)]
 struct ElevationState {
-    granted: HashMap<(String, String), Elevation>,
+    /// The level and the working folder the question named.
+    granted: HashMap<(String, String), (Elevation, String)>,
+    /// How many times each conversation's elevation was ended, and every one's at once.
+    ended: HashMap<(String, String), u64>,
+    ended_all: u64,
     /// The last refusal per deployment: the level that was refused and when.
     refused: HashMap<String, (Elevation, Instant)>,
     /// Deployments with an elevation question on screen ([`Elevations::begin_ask`]).
@@ -221,24 +229,61 @@ impl Elevations {
         Elevations::default()
     }
 
-    /// What this computer granted in one conversation. `None` when nothing was.
-    pub fn level(&self, deployment_id: &str, conversation_id: &str) -> Elevation {
+    /// What this computer granted in one conversation while it works in `folder`. `None` when
+    /// nothing was, or when the grant named another folder.
+    pub fn level(&self, deployment_id: &str, conversation_id: &str, folder: &str) -> Elevation {
         self.state
             .lock()
             .ok()
-            .and_then(|s| s.granted.get(&key(deployment_id, conversation_id)).copied())
+            .and_then(|s| {
+                s.granted
+                    .get(&key(deployment_id, conversation_id))
+                    .filter(|(_, granted_in)| granted_in == folder)
+                    .map(|(level, _)| *level)
+            })
             .unwrap_or(Elevation::None)
     }
 
-    /// Records a yes. A grant never lowers what the conversation already holds.
-    pub fn grant(&self, deployment_id: &str, conversation_id: &str, level: Elevation) {
-        if let Ok(mut s) = self.state.lock() {
-            let held = s
-                .granted
-                .entry(key(deployment_id, conversation_id))
-                .or_insert(Elevation::None);
-            *held = (*held).max(level);
+    /// Whether anything is granted in one conversation, in any folder.
+    pub fn holds(&self, deployment_id: &str, conversation_id: &str) -> bool {
+        self.state
+            .lock()
+            .is_ok_and(|s| s.granted.contains_key(&key(deployment_id, conversation_id)))
+    }
+
+    /// Changes whenever the conversation's elevation is ended ([`end`](Elevations::end),
+    /// [`end_all`](Elevations::end_all)). Read before the question goes up and handed back to
+    /// [`grant`](Elevations::grant).
+    pub fn generation(&self, deployment_id: &str, conversation_id: &str) -> u64 {
+        self.state.lock().map_or(u64::MAX, |s| {
+            s.ended_all + s.ended.get(&key(deployment_id, conversation_id)).copied().unwrap_or(0)
+        })
+    }
+
+    /// Records a yes for `folder`, unless the conversation's elevation was ended since `generation`
+    /// was read — then nothing, and `false`. A grant never lowers what the conversation already
+    /// holds in the same folder; one for another folder replaces it.
+    pub fn grant(
+        &self,
+        deployment_id: &str,
+        conversation_id: &str,
+        level: Elevation,
+        folder: &str,
+        generation: u64,
+    ) -> bool {
+        let Ok(mut s) = self.state.lock() else {
+            return false;
+        };
+        let key = key(deployment_id, conversation_id);
+        if s.ended_all + s.ended.get(&key).copied().unwrap_or(0) != generation {
+            return false;
         }
+        let held = match s.granted.get(&key) {
+            Some((held, granted_in)) if granted_in == folder => (*held).max(level),
+            _ => level,
+        };
+        s.granted.insert(key, (held, folder.to_string()));
+        true
     }
 
     /// Records a no to `level` at `now`, for every conversation of the deployment.
@@ -278,7 +323,9 @@ impl Elevations {
     /// deployment's refusal stays: a stop is the page's to send.
     pub fn end(&self, deployment_id: &str, conversation_id: &str) {
         if let Ok(mut s) = self.state.lock() {
-            s.granted.remove(&key(deployment_id, conversation_id));
+            let key = key(deployment_id, conversation_id);
+            s.granted.remove(&key);
+            *s.ended.entry(key).or_insert(0) += 1;
         }
     }
 
@@ -288,6 +335,7 @@ impl Elevations {
         if let Ok(mut s) = self.state.lock() {
             s.granted.clear();
             s.refused.clear();
+            s.ended_all += 1;
         }
     }
 }
@@ -1368,36 +1416,70 @@ mod tests {
     }
 
     /// S-01, owner decision Q1: an elevation is held per `(deployment, conversation)` and nowhere
-    /// else, and ends with a stop or remove (`end`) and with 전체 작업 중단 (`end_all`).
+    /// else, and ends with a stop or remove (`end`) and with 전체 작업 중단 (`end_all`). The core-level
+    /// half is `tests/remote_permissions.rs::an_elevation_granted_in_one_conversation_is_not_held_in_another`.
     #[test]
     fn an_elevation_belongs_to_one_conversation_and_ends_with_it() {
+        const DIR: &str = "/work/docs";
         let table = Elevations::new();
-        assert_eq!(table.level(A, CONV), Elevation::None);
+        let grant = |d, c, level| assert!(table.grant(d, c, level, DIR, table.generation(d, c)));
+        assert_eq!(table.level(A, CONV, DIR), Elevation::None);
 
-        table.grant(A, CONV, Elevation::Approve);
-        assert_eq!(table.level(A, CONV), Elevation::Approve);
-        assert_eq!(table.level(A, "conv_other"), Elevation::None, "another conversation");
-        assert_eq!(table.level(B, CONV), Elevation::None, "the same id on another origin");
+        grant(A, CONV, Elevation::Approve);
+        assert_eq!(table.level(A, CONV, DIR), Elevation::Approve);
+        assert_eq!(table.level(A, "conv_other", DIR), Elevation::None, "another conversation");
+        assert_eq!(table.level(B, CONV, DIR), Elevation::None, "the same id on another origin");
 
         // A grant never lowers what is held.
-        table.grant(A, CONV, Elevation::Bypass);
-        table.grant(A, CONV, Elevation::Approve);
-        assert_eq!(table.level(A, CONV), Elevation::Bypass);
+        grant(A, CONV, Elevation::Bypass);
+        grant(A, CONV, Elevation::Approve);
+        assert_eq!(table.level(A, CONV, DIR), Elevation::Bypass);
 
-        table.grant(A, "conv_other", Elevation::Approve);
+        grant(A, "conv_other", Elevation::Approve);
         table.end(A, CONV);
-        assert_eq!(table.level(A, CONV), Elevation::None);
-        assert_eq!(table.level(A, "conv_other"), Elevation::Approve, "ending one ends one");
+        assert_eq!(table.level(A, CONV, DIR), Elevation::None);
+        assert!(!table.holds(A, CONV));
+        assert_eq!(table.level(A, "conv_other", DIR), Elevation::Approve, "ending one ends one");
 
-        table.grant(B, CONV, Elevation::Approve);
+        grant(B, CONV, Elevation::Approve);
         table.end_all();
-        assert_eq!(table.level(A, "conv_other"), Elevation::None);
-        assert_eq!(table.level(B, CONV), Elevation::None);
+        assert_eq!(table.level(A, "conv_other", DIR), Elevation::None);
+        assert_eq!(table.level(B, CONV, DIR), Elevation::None);
 
         // The baseline is one match on the trust kind (owner decision Q2).
         assert_eq!(baseline(TrustKind::Bundled), Elevation::Approve);
         assert_eq!(baseline(TrustKind::Standalone), Elevation::None);
         assert_eq!(baseline(TrustKind::Server), Elevation::None);
+    }
+
+    /// P2 verify P-1, P-2. A grant is for the folder the question named and holds nowhere else; one
+    /// for another folder replaces it. A yes that comes after the conversation was ended — by its
+    /// stop or remove, or by 전체 작업 중단 — while the question was up grants nothing.
+    #[test]
+    fn a_grant_is_for_one_folder_and_not_after_its_conversation_ended() {
+        let table = Elevations::new();
+        assert!(table.grant(A, CONV, Elevation::Bypass, "/work/docs", table.generation(A, CONV)));
+        assert_eq!(table.level(A, CONV, "/work/docs"), Elevation::Bypass);
+        assert_eq!(table.level(A, CONV, "/work/secret"), Elevation::None, "another folder");
+        assert!(table.holds(A, CONV));
+        assert!(table.grant(A, CONV, Elevation::Approve, "/work/secret", table.generation(A, CONV)));
+        assert_eq!(table.level(A, CONV, "/work/secret"), Elevation::Approve, "replaced, not raised");
+        assert_eq!(table.level(A, CONV, "/work/docs"), Elevation::None);
+
+        for end in [
+            &(|t: &Elevations| t.end(A, CONV)) as &dyn Fn(&Elevations),
+            &|t: &Elevations| t.end_all(),
+        ] {
+            let asked_at = table.generation(A, CONV);
+            end(&table); // while the question is on screen
+            assert!(!table.grant(A, CONV, Elevation::Bypass, "/work/docs", asked_at));
+            assert!(!table.holds(A, CONV), "nothing granted");
+        }
+        // Another conversation's stop changes nothing for this one's question.
+        let asked_at = table.generation(A, CONV);
+        table.end(A, "conv_other");
+        table.end(B, CONV);
+        assert!(table.grant(A, CONV, Elevation::Approve, "/work/docs", asked_at));
     }
 
     /// A refusal quiets the whole origin for [`REFUSAL_COOLDOWN`], not just the conversation it was
@@ -1421,7 +1503,7 @@ mod tests {
 
         // Neither a yes in one conversation nor a stop lifts it: a page cannot stop a conversation,
         // start a new one and be asked again. 전체 작업 중단 at this computer does.
-        table.grant(B, CONV, Elevation::Approve);
+        assert!(table.grant(B, CONV, Elevation::Approve, "/w", table.generation(B, CONV)));
         table.end(B, CONV);
         assert!(table.recently_refused(B, Elevation::Bypass, soon));
         table.end_all();

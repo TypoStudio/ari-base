@@ -520,6 +520,13 @@ impl Guard {
                     {
                         return reject(403, "browser-key-revoked", Some(origin));
                     }
+                    // So is whether this app still answers that deployment at all — a Standalone
+                    // origin only while its child runs — so a stopped child's session ends on its
+                    // next request, here and through the window relay alike, whether or not
+                    // anything has revoked it yet (P2 verify T-2).
+                    if !host.deployment_live(&session.deployment_id) {
+                        return reject(403, "deployment-not-live", Some(origin));
+                    }
                     Some(session)
                 }
                 Err(e) => {
@@ -549,7 +556,7 @@ impl Guard {
         //    `/v1/pairings/complete` went with the route in P2.)
         if session.is_none()
             && route != Route::Health
-            && !browsers.knows_deployment(&origin)
+            && (!browsers.knows_deployment(&origin) || !host.deployment_live(&origin))
         {
             return reject(403, "origin-rejected", None);
         }

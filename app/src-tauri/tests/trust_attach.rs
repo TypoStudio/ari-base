@@ -105,6 +105,19 @@ impl App {
     /// An empty store (no server registered), the loopback listener with this install's identity,
     /// and the command core over the scope the app runs.
     fn boot() -> App {
+        App::boot_on(InMemoryHost::new())
+    }
+
+    /// [`boot`](App::boot) with the guard told what `lib.rs` tells it: a session is served while its
+    /// deployment is the bundled pseudo-origin or `supervisor`'s running origin.
+    fn boot_live(supervisor: &Arc<Supervisor>) -> App {
+        let supervisor = Arc::clone(supervisor);
+        App::boot_on(InMemoryHost::new().with_standalone_liveness(Arc::new(move |origin: &str| {
+            supervisor.is_live_origin(origin)
+        })))
+    }
+
+    fn boot_on(host: InMemoryHost) -> App {
         install_document_gone_hook();
         let ctx = Arc::new(InMemoryRuntimeContext::new());
         let browsers = Arc::new(ApprovedBrowsers::new());
@@ -125,7 +138,7 @@ impl App {
                 long_poll_ms: 300,
                 ..LocalTransportConfig::default()
             },
-            Arc::new(InMemoryHost::new()) as Arc<dyn TransportHost>,
+            Arc::new(host) as Arc<dyn TransportHost>,
             Arc::clone(&browsers),
         )
         .expect("start the loopback transport");
@@ -187,6 +200,14 @@ impl App {
         .await
         .expect("relayed");
         Ok(Reply { status: reply.status, headers: Vec::new(), body: reply.body })
+    }
+
+    /// `GET /v1/capabilities` on the loopback socket itself, as a page served from `origin` sends it.
+    async fn direct(&self, origin: &str, session: &str) -> u16 {
+        let port = self.handle.transport().guard.config().port;
+        common::send(port, "GET", "/v1/capabilities", &common::json_headers(origin, Some(session)), None)
+            .await
+            .status
     }
 
     fn deployment_row(&self, origin: &str) -> Option<deployments::DeploymentRecord> {
@@ -471,7 +492,7 @@ async fn an_origin_that_is_not_the_standalone_child_is_refused() {
 async fn when_the_standalone_child_is_gone_its_window_cannot_attach_or_relay() {
     let dir = tempfile::tempdir().unwrap();
     let (supervisor, origin) = live_standalone(dir.path(), 23474).await;
-    let app = App::boot();
+    let app = App::boot_live(&supervisor);
     let browser = TestBrowser::new();
     let label = "server-708";
     commit(label, &origin);
@@ -481,6 +502,7 @@ async fn when_the_standalone_child_is_gone_its_window_cannot_attach_or_relay() {
     let own = supervisor.is_live_origin(&origin);
     let reply = app.frame(label, &document, own, "GET", "/v1/capabilities", &session, None).await.unwrap();
     assert_eq!(reply.status, 200, "{}", reply.body);
+    assert_eq!(app.direct(&origin, &session).await, 200, "a T2 page may also use the socket itself");
 
     // The stop is under way: the child still holds its origin, and is already nobody's to attach to.
     let mut status = supervisor.subscribe();
@@ -500,6 +522,7 @@ async fn when_the_standalone_child_is_gone_its_window_cannot_attach_or_relay() {
         app.frame(label, &document, own, "GET", "/v1/capabilities", &session, None).await.err(),
         Some(Refusal::NotTrusted)
     );
+    assert_eq!(app.direct(&origin, &session).await, 403, "nor on the socket");
 
     stopping.await.unwrap();
     assert_eq!(supervisor.status(), Status::Stopped);
@@ -511,6 +534,47 @@ async fn when_the_standalone_child_is_gone_its_window_cannot_attach_or_relay() {
         Some(Refusal::NotTrusted),
         "the open session's next frame"
     );
+    assert_eq!(app.direct(&origin, &session).await, 403, "the open session's next request on the socket");
+}
+
+/// P2 verify T-2. A T2 page is an `http://127.0.0.1` page, so it can reach the loopback socket
+/// directly, not only through the window relay `frame_allowed` guards. The socket refuses the open
+/// session as soon as the child stops — the guard asks the same liveness `lib.rs` wires
+/// (`transport::deployment_live`), on every request — with no `end_origin` having run.
+#[tokio::test]
+async fn the_socket_refuses_a_standalone_session_once_the_child_stops_without_end_origin() {
+    let dir = tempfile::tempdir().unwrap();
+    let (supervisor, origin) = live_standalone(dir.path(), 23491).await;
+    let app = App::boot_live(&supervisor);
+    let browser = TestBrowser::new();
+    let label = "server-791";
+    commit(label, &origin);
+    let (document, pairing) = app.attach(label, supervisor.is_live_origin(&origin), &browser).expect("T2");
+    let (session, _keys) =
+        common::open_session_over_relay(&app.handle, &browser, &origin, BROWSER_KEY, &pairing.pairing_id).await;
+    assert_eq!(app.direct(&origin, &session).await, 200);
+    supervisor.stop().await;
+    let own = supervisor.is_live_origin(&origin);
+    assert!(!own);
+    assert_eq!(
+        app.frame(label, &document, own, "GET", "/v1/capabilities", &session, None).await.err(),
+        Some(Refusal::NotTrusted),
+        "the relay refuses"
+    );
+    assert!(app.browsers.window_approval(label).is_some(), "nothing called end_origin");
+    assert_eq!(app.direct(&origin, &session).await, 403, "the direct socket refuses too");
+    // The app's own page is not a Standalone origin and keeps its sessions.
+    assert!(simple_issue_tracker_relay_lib::transport::deployment_live(BUNDLED_ORIGIN, &|_: &str| false));
+}
+
+/// P2 verify T-1. `http://tauri.localhost` is where WebView2 (Windows) serves the bundle; on macOS
+/// and Linux the bundle is `tauri://localhost` and `http://tauri.localhost` is a network host.
+#[test]
+fn http_tauri_localhost_is_the_bundle_only_on_windows() {
+    let url = Url::parse("http://tauri.localhost/index.html").unwrap();
+    let bundled = simple_issue_tracker_relay_lib::shell::servers::is_bundled_page(&url);
+    assert_eq!(bundled, cfg!(windows));
+    assert!(simple_issue_tracker_relay_lib::shell::servers::is_bundled_page(&Url::parse(BUNDLED_PAGE).unwrap()));
 }
 
 /// T1 and T2 answer the page in the shape it keeps as `PairedDevice`, from the same device.

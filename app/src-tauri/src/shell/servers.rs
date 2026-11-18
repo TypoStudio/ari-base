@@ -151,9 +151,21 @@ pub fn is_picker_url(url: &Url) -> bool {
 pub fn is_bundled_page(url: &Url) -> bool {
     match url.scheme() {
         "tauri" => url.host_str() == Some("localhost"),
-        "http" => is_dev_server_page(url) || (url.host_str() == Some("tauri.localhost") && url.port().is_none()),
+        "http" => is_dev_server_page(url) || is_webview2_bundle(url),
         _ => false,
     }
+}
+
+/// WebView2 (Windows) serves the bundle from `http://tauri.localhost`. Anywhere else that name is a
+/// network host, so it is the bundle only on Windows (P2 verify T-1).
+#[cfg(windows)]
+fn is_webview2_bundle(url: &Url) -> bool {
+    url.host_str() == Some("tauri.localhost") && url.port().is_none()
+}
+
+#[cfg(not(windows))]
+fn is_webview2_bundle(_: &Url) -> bool {
+    false
 }
 
 /// `yarn dev` serves the app's pages from Vite, which a release build has no reason to trust.
@@ -3563,12 +3575,16 @@ mod tests {
         assert!(picker("tauri://localhost/standalone.html"), "an app page, not a server");
         assert!(picker("http://tauri.localhost/standalone.html"));
         assert!(standalone("tauri://localhost/standalone.html"));
-        assert!(standalone("http://tauri.localhost/standalone.html"));
+        // WebView2's bundle origin, and a network host anywhere else (P2 verify T-1).
+        assert_eq!(standalone("http://tauri.localhost/standalone.html"), cfg!(windows));
         assert!(!standalone("tauri://localhost/picker.html"));
         assert!(!standalone("https://issue.example.com/standalone.html"), "a server's page of that name");
         // A link leaves the page alone, and takes the picker or a window with nothing loaded.
         assert!(!link_may_replace(Some(&Url::parse("tauri://localhost/standalone.html").unwrap())));
-        assert!(!link_may_replace(Some(&Url::parse("http://tauri.localhost/standalone.html").unwrap())));
+        assert_eq!(
+            link_may_replace(Some(&Url::parse("http://tauri.localhost/standalone.html").unwrap())),
+            !cfg!(windows)
+        );
         assert!(link_may_replace(Some(&Url::parse("tauri://localhost/picker.html").unwrap())));
         assert!(link_may_replace(None));
         assert!(!link_may_replace(Some(&Url::parse("https://issue.example.com/").unwrap())), "a server stays");

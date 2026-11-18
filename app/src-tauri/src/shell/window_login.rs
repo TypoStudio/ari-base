@@ -321,7 +321,9 @@ fn allowed<R: Runtime>(invoke: &Invoke<R>) -> bool {
 /// while the window's committed document is a bundled page (T1).
 pub fn passes_gate(command: &str, label: &str, acl: &[ResolvedCommand]) -> bool {
     if crate::command_names::STANDALONE_PAGE.contains(&command) {
-        return on_bundled_page(label);
+        // The ACL already holds these to local callers; asked here too, so a bundled-page check
+        // alone never decides it (P2 verify T-1).
+        return caller_is_local(acl) && on_bundled_page(label);
     }
     if !GATED_COMMANDS.contains(&command) {
         return true;

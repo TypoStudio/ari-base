@@ -763,7 +763,7 @@ pub struct StartInput {
     pub cwd: Option<String>,
     /// Native session id from a previous run — reattaches the CLI's own history.
     pub resume_session_id: Option<String>,
-    /// Passed through to `--permission-mode`. None leaves the CLI default in place.
+    /// Passed through to `--permission-mode`. None (or empty) is `default`, never the CLI's own.
     pub permission_mode: Option<String>,
     /// See [`AgentSession::effort`].
     pub effort: Option<String>,
@@ -1193,10 +1193,11 @@ fn launch_args(
         // to all of them, including the shapes it does not recognise.
         args.push("--permission-prompt-tool".into());
         args.push("stdio".into());
-        if let Some(mode) = permission_mode.filter(|m| !m.is_empty()) {
-            args.push("--permission-mode".into());
-            args.push(mode.to_string());
-        }
+        // Always named: with no flag the CLI starts in the user's own `defaultMode`, which may be one
+        // the page does not hold. No mode (none asked, or one the core clamped to `""`) is the safe
+        // `default` that `permissions::mode_needs("")` takes it to be (P2 verify P-4).
+        args.push("--permission-mode".into());
+        args.push(permission_mode.filter(|m| !m.is_empty()).unwrap_or("default").to_string());
         if let Some(effort) = effort.filter(|e| !e.is_empty()) {
             args.push("--effort".into());
             args.push(effort.to_string());
@@ -2537,7 +2538,32 @@ fn permission_reply(
             let rules = pending.and_then(|p| p.get("permissionSuggestions").cloned());
             answer_tool_request(request_id, option_id, input, answers, rules)
         }
-        (Protocol::Acp, Decision::Allow) => acp::permission_response(request_id, option_id),
+        // An ACP `allow_always` is "remember the choice" in a scope the agent picks — its settings,
+        // possibly — which would outlive the conversation's elevation. It goes as the offered
+        // `allow_once`, else as a cancel (P2 verify P-5). codex's one always-option,
+        // `acceptForSession`, is its own session scope and goes as it is.
+        (Protocol::Acp, Decision::Allow) => {
+            let options = pending.and_then(|p| p.get("options")).and_then(|o| o.as_array());
+            let kind_of = |id: &str| {
+                options
+                    .into_iter()
+                    .flatten()
+                    .find(|o| o.get("optionId").and_then(|v| v.as_str()) == Some(id))
+                    .and_then(|o| o.get("kind").and_then(|k| k.as_str()))
+            };
+            if kind_of(option_id) != Some("allow_always") {
+                return acp::permission_response(request_id, option_id);
+            }
+            let once = options.into_iter().flatten().find_map(|o| {
+                (o.get("kind").and_then(|k| k.as_str()) == Some("allow_once"))
+                    .then(|| o.get("optionId").and_then(|v| v.as_str()))
+                    .flatten()
+            });
+            match once {
+                Some(once) => acp::permission_response(request_id, once),
+                None => acp::permission_cancelled(request_id),
+            }
+        }
     }
 }
 
@@ -3603,5 +3629,69 @@ mod tests {
         assert!(reply["result"]["outcome"].get("optionId").is_none(), "{reply}");
         let reply = permission_reply(Protocol::Acp, &id, Some(&acp_options), "proceed_once", Decision::Allow, None);
         assert_eq!(reply["result"]["outcome"]["optionId"], "proceed_once");
+    }
+
+    /// P2 verify P-4. A launch with no mode — none asked, or one the page no longer holds and the
+    /// core clamped to `""` — names claude's safe mode rather than leaving the flag out, which would
+    /// start the CLI in the user's own `defaultMode` (possibly `acceptEdits` or `bypassPermissions`).
+    /// codex already names its policy on every thread and turn; ACP agents name their own modes and
+    /// take none at launch.
+    #[test]
+    fn a_launch_with_no_mode_names_the_safe_mode() {
+        for mode in [None, Some("")] {
+            let args = launch_args(Protocol::StreamJson, "m", None, mode, None, None, false, false);
+            let named = args.iter().position(|a| a == "--permission-mode").map(|i| args[i + 1].as_str());
+            assert_eq!(named, Some("default"), "{mode:?}: {args:?}");
+        }
+        let args = launch_args(Protocol::StreamJson, "m", None, Some("plan"), None, None, false, false);
+        let named = args.iter().position(|a| a == "--permission-mode").map(|i| args[i + 1].as_str());
+        assert_eq!(named, Some("plan"), "a mode the page holds is passed as it is");
+        assert_eq!(codex::thread_start("/w", "m", "")["params"]["approvalPolicy"], "on-request");
+        assert_eq!(codex::turn_start(5, "t", "x", "", None)["params"]["approvalPolicy"], "on-request");
+    }
+
+    /// P2 verify P-5. An elevation is held per conversation and ends with it, so a "항상 허용" answer
+    /// may reach no further than this conversation's CLI session. claude's rules are kept to
+    /// `destination: session` (`always_allow_is_kept_to_this_session`); codex's only always-option is
+    /// `acceptForSession`, codex's own session scope; an ACP `allow_always` is the agent's to
+    /// interpret (it may write its settings), so it goes as the offered `allow_once` instead, and as
+    /// a cancel when no allow-once is offered.
+    #[test]
+    fn an_always_answer_reaches_no_further_than_this_session() {
+        let id = serde_json::json!("req-9");
+        let acp = serde_json::json!({ "options": [
+            { "optionId": "proceed_always_and_save", "kind": "allow_always" },
+            { "optionId": "proceed_once", "kind": "allow_once" },
+            { "optionId": "cancel", "kind": "reject_once" },
+        ] });
+        let reply = permission_reply(Protocol::Acp, &id, Some(&acp), "proceed_always_and_save", Decision::Allow, None);
+        assert_eq!(reply["result"]["outcome"]["optionId"], "proceed_once", "{reply}");
+        let reply = permission_reply(Protocol::Acp, &id, Some(&acp), "proceed_once", Decision::Allow, None);
+        assert_eq!(reply["result"]["outcome"]["optionId"], "proceed_once", "{reply}");
+        let always_only = serde_json::json!({ "options": [
+            { "optionId": "allow_always", "kind": "allow_always" },
+            { "optionId": "reject", "kind": "reject_once" },
+        ] });
+        let reply = permission_reply(Protocol::Acp, &id, Some(&always_only), "allow_always", Decision::Allow, None);
+        assert_eq!(reply["result"]["outcome"]["outcome"], "cancelled", "{reply}");
+        assert!(reply["result"]["outcome"].get("optionId").is_none(), "{reply}");
+
+        // codex: the always-option it offers is its session scope, and nothing broader is offered.
+        let offered = codex::approval_options(&serde_json::json!({}));
+        let always: Vec<&str> = offered
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter(|o| o["kind"] == "allow_always")
+            .filter_map(|o| o["optionId"].as_str())
+            .collect();
+        assert_eq!(always, vec!["acceptForSession"]);
+        let listed = codex::approval_options(&serde_json::json!({
+            "availableDecisions": ["accept", "acceptForSession", { "acceptWithExecpolicyAmendment": {} }, "decline"],
+        }));
+        assert!(!listed.to_string().contains("Execpolicy"), "a persistent amendment is never offered: {listed}");
+        let codex_pending = serde_json::json!({ "options": offered });
+        let reply = permission_reply(Protocol::AppServer, &id, Some(&codex_pending), "acceptForSession", Decision::Allow, None);
+        assert_eq!(reply["result"]["decision"], "acceptForSession");
     }
 }
