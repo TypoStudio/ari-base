@@ -147,3 +147,15 @@ describe('work folder defaults over the real adapters', () => {
     expect(JSON.parse(JSON.stringify(await editFolder('Other API')))).not.toHaveProperty('extraPrompt')
   })
 })
+
+describe('account test over the real adapters', () => {
+  // runners.list carries no test result: the window keeps the answer of runners.test itself.
+  it('shows the result of "Test" (here a failure)', async () => {
+    const { transport } = harness({ withPrices: true })
+    await openAccounts()
+    const item = screen.getAllByText('Paid API')[0]!.closest('li') as HTMLElement
+    fireEvent.click(within(item).getByRole('button', { name: 'Test' }))
+    await waitFor(() => expect(transport.sent.some(([t]) => t === 'runners.test')).toBe(true))
+    expect(await screen.findByText('The server refused the key (401).')).not.toBeNull()
+  })
+})

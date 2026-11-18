@@ -203,6 +203,8 @@ function Accounts({ api }: { api: AppApi }) {
   const cancelLogin = useAction()
   const [adding, setAdding] = useState(false)
   const [pricing, setPricing] = useState<Account | null>(null)
+  // `runners.list` carries no test result, so the last answer of `testAccount` is kept here.
+  const [tests, setTests] = useState<Record<string, NonNullable<Account['test']>>>({})
   const [folder, setFolder] = useState(false)
   const [key, setKey] = useState('')
   const [login, setLogin] = useState<{ id: string; text: string; running: boolean } | null>(null)
@@ -251,7 +253,7 @@ function Accounts({ api }: { api: AppApi }) {
         retry={() => void resource.refresh()}
       />
       <AccountSettings
-        accounts={value?.accounts ?? []}
+        accounts={(value?.accounts ?? []).map((a) => (tests[a.id] ? { ...a, test: tests[a.id] } : a))}
         isLoading={resource.loading}
         roleDefaults={value?.roles ?? {}}
         detected={value?.detected ?? []}
@@ -266,7 +268,18 @@ function Accounts({ api }: { api: AppApi }) {
         }}
         onAddAccount={() => setAdding(true)}
         onEditPrices={(id) => setPricing(value?.accounts.find((a) => a.id === id) ?? null)}
-        onTestAccount={(id) => void change(() => api.testAccount(id))}
+        onTestAccount={(id) =>
+          void change(async () => {
+            setTests((t) => ({ ...t, [id]: { state: 'testing' } }))
+            try {
+              const result = await api.testAccount(id)
+              setTests((t) => ({ ...t, [id]: result }))
+            } catch (e) {
+              setTests(({ [id]: _, ...rest }) => rest)
+              throw e
+            }
+          })
+        }
         onRemoveAccount={(id) => void change(() => api.removeAccount(id))}
         onSignIn={
           eventsReady && __BRAND__.managedLogin.length
