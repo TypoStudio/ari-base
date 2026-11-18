@@ -1,10 +1,40 @@
-// The TypeScript twin of `server/schema.js`. Each case's message is the one the server gives for the
-// same input, so a tool's arguments and an askJson answer are judged by one rule.
-// TODO(P4 C2): replace these with `protocol/schema-cases.json` when lane S writes it.
+// The TypeScript twin of `server/schema.js` and the Rust `toolhost::schema`. The shared cases decide
+// what loads and what each value's first error is; the rest pins what only askJson relies on.
 
+import { readFileSync } from 'node:fs'
 import { describe, expect, it } from 'vitest'
 
 import { schemaProblem, validate } from './schema'
+
+interface Cases {
+  root: string
+  schemas: { name: string; ok: boolean; gap?: boolean; schema: unknown }[]
+  values: { name: string; schema: Record<string, unknown>; value: unknown; error: string | null }[]
+}
+
+const cases = JSON.parse(readFileSync(new URL('../../../../protocol/schema-cases.json', import.meta.url), 'utf8')) as Cases
+
+describe('protocol/schema-cases.json', () => {
+  it('every schema case: inside the subset or refused', () => {
+    const wrong = cases.schemas.filter((c) => (schemaProblem(c.schema) === null) !== c.ok).map((c) => c.name)
+    expect(wrong).toEqual([])
+  })
+
+  it('refuses every case the loose twin used to accept', () => {
+    const gaps = cases.schemas.filter((c) => c.gap)
+    expect(gaps.length).toBeGreaterThan(0)
+    expect(gaps.filter((c) => schemaProblem(c.schema) === null).map((c) => c.name)).toEqual([])
+  })
+
+  it('every value case: the same first error, word for word', () => {
+    const wrong: string[] = []
+    for (const c of cases.values) {
+      if (schemaProblem(c.schema) !== null) wrong.push(`${c.name}: schema refused`)
+      else if (validate(c.schema, c.value, cases.root) !== c.error) wrong.push(c.name)
+    }
+    expect(wrong).toEqual([])
+  })
+})
 
 const SUMMARY = {
   type: 'object',
