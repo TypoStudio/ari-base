@@ -260,6 +260,19 @@ export const accountsSetPrices = (
   id: string,
   prices: Record<string, { inPerMTok: number; outPerMTok: number }>,
 ): Promise<AccountRow> => invoke('accounts_set_prices', { id, prices })
+export interface UsageSum {
+  accountId: string
+  model: string
+  day: string
+  records: number
+  input: number
+  output: number
+  cacheRead: number
+  cacheWrite: number
+  costUsd?: number
+}
+export const accountsUsage = (range: { from: number; to: number }): Promise<UsageSum[]> =>
+  invoke('accounts_usage', { range })
 
 /** The Korean labels for the 지원 기능 table. `처리` column of `docs/relay-command-map.md`. */
 export const SUPPORT_LABEL: Record<Support, string> = {

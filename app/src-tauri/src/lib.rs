@@ -239,6 +239,13 @@ fn open_storage(app: &AppHandle) -> bool {
     match Storage::open(app) {
         Ok(storage) => {
             eprintln!("[relay] storage open at {}", storage.dir().display());
+            // The usage ledger keeps 400 days (plan P4 §5.6).
+            let now_ms = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map_or(0, |d| d.as_millis() as u64);
+            if let Err(e) = runtime::usage::prune(&storage, now_ms) {
+                eprintln!("[relay] 오래된 사용량을 지우지 못했습니다: {e}");
+            }
             let managed = app.state::<SharedStorage>();
             let mut slot = managed.0.lock().expect("storage lock");
             *slot = Some(storage);
@@ -446,6 +453,7 @@ pub fn run() {
             commands_settings::accounts_remove,
             commands_settings::accounts_set_tools,
             commands_settings::accounts_set_prices,
+            commands_settings::accounts_usage,
             // IST-86-3. The window commands. Who may call which is `command_names.rs`.
             shell::commands::app_version,
             shell::commands::list_servers,

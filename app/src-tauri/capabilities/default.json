@@ -53,6 +53,7 @@
     "allow-accounts-status",
     "allow-accounts-remove",
     "allow-accounts-set-tools",
-    "allow-accounts-set-prices"
+    "allow-accounts-set-prices",
+    "allow-accounts-usage"
   ]
 }

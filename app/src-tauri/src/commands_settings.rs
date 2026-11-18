@@ -583,6 +583,19 @@ pub async fn accounts_set_prices(
     Ok(crate::runtime::accounts::manage::view(&runner))
 }
 
+/// `range: { from, to }` (milliseconds) → `[{ accountId, model, day, records, input, output,
+/// cacheRead, cacheWrite, costUsd? }]`, one row per account, model and UTC day (plan P4 §5.6).
+#[tauri::command]
+pub async fn accounts_usage(
+    app: AppHandle,
+    range: crate::runtime::usage::UsageRange,
+) -> Result<Vec<crate::runtime::usage::UsageSum>, IpcError> {
+    let runtime = runtime_of(&app)?;
+    crate::runtime::usage::sums(runtime.as_ref(), range)
+        .await
+        .map_err(|message| IpcError::new("USAGE_UNAVAILABLE", message))
+}
+
 // ---------- helpers ----------
 
 fn view(record: &OriginRecord, status: ConnectionStatus) -> DeploymentView {

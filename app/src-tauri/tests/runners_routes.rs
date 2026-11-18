@@ -458,6 +458,59 @@ async fn config_root_variables_are_refused_from_runners_add_and_update() {
     nothing_leaked(&update);
 }
 
+/// Plan P4 §5.1: the role defaults round-trip through `settings.put` / `settings.get`, absent
+/// keeps them, an unknown runner is refused, and removing a runner clears the roles that named it.
+#[tokio::test]
+async fn role_defaults_round_trip_and_follow_their_runner() {
+    let harness = boot().await;
+    for id in ["rnr-chat", "rnr-work"] {
+        let runner = runners::Runner::Http(runners::HttpRunner {
+            id: id.into(),
+            r#type: "ollama".into(),
+            name: id.into(),
+            base_url: "http://localhost:11434/v1".into(),
+            ..Default::default()
+        });
+        let mut list = runners::load(harness.ctx.as_ref()).await.expect("load");
+        list.push(runner);
+        runners::save(harness.ctx.as_ref(), &list).await.expect("save");
+    }
+    let session = |roles: serde_json::Value| {
+        serde_json::json!({
+            "type": "settings.put",
+            "session": { "idleTimeoutMin": 10, "connectMcp": true, "roles": roles },
+        })
+    };
+    let written = harness
+        .run(session(serde_json::json!({
+            "chat": { "runnerId": "rnr-chat", "model": "qwen3" },
+            "work": { "runnerId": "rnr-work" },
+        })))
+        .await;
+    assert_eq!(result_of(&written)["session"]["roles"]["chat"]["model"], "qwen3");
+    // Absent keeps what is stored.
+    let kept = harness
+        .run(serde_json::json!({ "type": "settings.put", "session": { "idleTimeoutMin": 5, "connectMcp": true } }))
+        .await;
+    assert_eq!(result_of(&kept)["session"]["roles"]["work"]["runnerId"], "rnr-work");
+    let read = harness.run(serde_json::json!({ "type": "settings.get" })).await;
+    assert_eq!(result_of(&read)["session"]["roles"]["chat"]["runnerId"], "rnr-chat");
+
+    for (roles, code) in [
+        (serde_json::json!({ "chat": { "runnerId": "rnr-nobody" } }), "runner_not_found"),
+        (serde_json::json!({ "chat": { "runnerId": "rnr-chat", "model": "--dangerously" } }), "model_not_allowed"),
+    ] {
+        rejection_of(&harness.run(session(roles)).await, code);
+    }
+
+    let removed = harness.run(serde_json::json!({ "type": "runners.remove", "runnerId": "rnr-work" })).await;
+    result_of(&removed);
+    let read = harness.run(serde_json::json!({ "type": "settings.get" })).await;
+    let roles = &result_of(&read)["session"]["roles"];
+    assert!(roles.get("work").is_none(), "{read}");
+    assert_eq!(roles["chat"]["runnerId"], "rnr-chat");
+}
+
 /// Nobody could be asked — a locked screen, a remote request, no desk to stand at. Design §3: not
 /// a silent failure. Design §8: not something the browser may satisfy instead.
 #[tokio::test]

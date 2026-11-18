@@ -9,7 +9,7 @@ use std::sync::Arc;
 use super::manage::*;
 use crate::runtime::runners::{self, Runner};
 use crate::runtime::test_ctx::InMemoryRuntimeContext;
-use crate::runtime::{RuntimeContext, SharedRuntime};
+use crate::runtime::SharedRuntime;
 
 /// The sign-in slot is one per process, as in the app; these tests take turns with it.
 async fn one_at_a_time() -> tokio::sync::MutexGuard<'static, ()> {

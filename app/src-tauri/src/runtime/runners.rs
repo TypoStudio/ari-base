@@ -1374,8 +1374,24 @@ pub(crate) async fn remove_runner_locked(ctx: &dyn RuntimeContext, id: &str) -> 
     // what a `conversation.start` with no runner of its own resolves to — and the user's settings
     // file held exactly that: `defaultRunnerId` pointing at a codex row deleted hours earlier.
     if let Ok(mut settings) = super::sessions::load_settings(ctx).await {
+        let mut changed = false;
         if settings.default_runner_id.as_deref() == Some(removed.id()) {
             settings.default_runner_id = None;
+            changed = true;
+        }
+        // The same for a role default (plan P4 §5.1).
+        if let Some(roles) = settings.roles.as_mut() {
+            for role in [&mut roles.chat, &mut roles.work, &mut roles.screen] {
+                if role.as_ref().is_some_and(|c| c.runner_id.as_str() == removed.id()) {
+                    *role = None;
+                    changed = true;
+                }
+            }
+            if *roles == Default::default() {
+                settings.roles = None;
+            }
+        }
+        if changed {
             super::sessions::save_settings(ctx, settings).await?;
         }
     }

@@ -56,6 +56,7 @@ pub const ALL: &[&str] = &[
     "accounts_remove",
     "accounts_set_tools",
     "accounts_set_prices",
+    "accounts_usage",
     "app_version",
     "list_servers",
     "remove_server",
@@ -121,6 +122,7 @@ pub const APP_WINDOWS: &[&str] = &[
     "accounts_remove",
     "accounts_set_tools",
     "accounts_set_prices",
+    "accounts_usage",
 ];
 
 /// The 단독버전 page, and nothing else. These install and run a program on this computer, so they
