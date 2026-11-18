@@ -3,8 +3,8 @@
 //! These used to be `tauri-plugin-dialog` message boxes. An OS alert cannot lay anything out — the
 //! thing being approved sat in a paragraph of grey text, the same size as the sentence around it.
 //!
-//! So the question is handed to a real window running the same Vue app (and therefore the same
-//! design tokens) as the settings screen, and the answer comes back through here. The OS dialog
+//! The question is handed to a dedicated bundled window and the answer comes back through here.
+//! The OS dialog
 //! stays as the fallback: a question that cannot be put on screen must not quietly become a yes —
 //! `NativeDecision::Unavailable` and the caller refuses (design §8).
 //!
@@ -49,7 +49,7 @@ pub struct ConfirmView {
 }
 
 struct Pending {
-    /// Which question this is. The window is reused across questions, so a close event has to name
+    /// Which question this is. Window labels are reused, so a close event has to name
     /// the one it belonged to — see [`deny_if_current`] (RLY-5-80).
     id: u64,
     view: ConfirmView,
@@ -112,7 +112,7 @@ pub fn answer(id: u64, decision: NativeDecision) {
 
 /// Denies **one particular** question, and only if it is still the one pending (RLY-5-80).
 ///
-/// The close handler's path. The window is a singleton that outlives one question: when a question
+/// The close handler's path. The window label is reused: when a question
 /// is answered, `ask` closes the window, the close event fires — and by then a second question can
 /// already have taken the slot. Answering “whatever is pending” there refused the next person's
 /// question on their behalf without anybody pressing 거부.
@@ -121,7 +121,7 @@ fn deny_if_current(id: u64) {
 }
 
 /// The question for the window labelled `label` to draw. Only the confirmation window may read it
-/// (S-30): the settings and log windows hold the same capability, and the question is not theirs.
+/// (S-30): the ACL is narrow too, and this native check remains defense in depth.
 pub fn current_for(label: &str) -> Result<Option<ConfirmView>, String> {
     only_the_confirm_window(label)?;
     Ok(current())
@@ -143,11 +143,36 @@ fn only_the_confirm_window(label: &str) -> Result<(), String> {
     }
 }
 
+// Keep the whole native-window lifecycle exclusive, including asynchronous destruction. The
+// answer frees the question slot before the old window disappears; no new question may reuse it.
+struct WindowTurn;
+fn window_turn() -> &'static (Mutex<bool>, Condvar) {
+    static TURN: OnceLock<(Mutex<bool>, Condvar)> = OnceLock::new();
+    TURN.get_or_init(|| (Mutex::new(false), Condvar::new()))
+}
+impl WindowTurn {
+    fn acquire(timeout: Duration) -> Option<Self> {
+        let (lock, free) = window_turn();
+        let held = lock.lock().ok()?;
+        let (mut held, _) = free.wait_timeout_while(held, timeout, |held| *held).ok()?;
+        if *held { return None; }
+        *held = true;
+        Some(Self)
+    }
+}
+impl Drop for WindowTurn {
+    fn drop(&mut self) {
+        if let Ok(mut held) = window_turn().0.lock() { *held = false; }
+        window_turn().1.notify_all();
+    }
+}
+
 /// Shows `req` in a window and waits for the answer.
 ///
 /// Returns `None` when the window could not be used at all — no answer, and the caller should fall
 /// back. A closed window or a timeout is a `Denied`, because neither is a yes.
 pub fn ask(app: &AppHandle, req: &NativeConfirm) -> Option<NativeDecision> {
+    let _turn = WindowTurn::acquire(QUEUE_TIMEOUT)?;
     let (tx, rx) = std::sync::mpsc::channel();
     let id = next_id();
     let view = view_of(id, req);
@@ -178,20 +203,23 @@ pub fn ask(app: &AppHandle, req: &NativeConfirm) -> Option<NativeDecision> {
         });
     }
 
-    if let Err(e) = open(app, id) {
-        eprintln!("[relay] 확인 창을 열지 못했습니다: {e}");
-        let _ = pending().lock().map(|mut slot| slot.take());
-        slot_freed();
-        return None;
-    }
+    let destroyed = match open(app, id) {
+        Ok(destroyed) => destroyed,
+        Err(e) => {
+            eprintln!("[relay] 확인 창을 열지 못했습니다: {e}");
+            deny_if_current(id);
+            return None;
+        }
+    };
 
     let decision = wait(&rx);
-    // Whether answered, closed or timed out, the question is over.
-    let _ = pending().lock().map(|mut slot| slot.take());
-    slot_freed();
+    // A timeout also clears only its own question. Keep the lifecycle turn until the old native
+    // window is gone, so the next page and close handler are both freshly bound to the next id.
+    deny_if_current(id);
     if let Some(window) = app.get_webview_window(LABEL) {
-        let _ = window.close();
+        let _ = window.destroy();
     }
+    let _ = destroyed.recv_timeout(Duration::from_secs(10));
     Some(decision)
 }
 
@@ -214,7 +242,7 @@ fn wait(rx: &Receiver<NativeDecision>) -> NativeDecision {
 /// window anywhere except the main thread — so the work is dispatched there and the outcome comes
 /// back on a channel. Without the round trip a failure to open would be invisible and the caller
 /// would wait out the timeout in front of an empty screen.
-fn open(app: &AppHandle, id: u64) -> Result<(), String> {
+fn open(app: &AppHandle, id: u64) -> Result<Receiver<()>, String> {
     let (tx, rx) = std::sync::mpsc::channel();
     let handle = app.clone();
     app.run_on_main_thread(move || {
@@ -225,19 +253,16 @@ fn open(app: &AppHandle, id: u64) -> Result<(), String> {
         .map_err(|_| "확인 창이 응답하지 않습니다".to_string())?
 }
 
-fn build(app: &AppHandle, id: u64) -> tauri::Result<()> {
-    if let Some(window) = app.get_webview_window(LABEL) {
-        let _ = window.unminimize();
-        let _ = window.show();
-        let _ = window.set_focus();
-        return Ok(());
+fn build(app: &AppHandle, id: u64) -> tauri::Result<Receiver<()>> {
+    // Never reuse a page or close callback belonging to another question. A delayed main-thread
+    // build (after open timed out) must not create an orphan question either.
+    if app.get_webview_window(LABEL).is_some() || current().is_none_or(|q| q.id != id) {
+        return Err(tauri::Error::WindowLabelAlreadyExists(LABEL.into()));
     }
+    let (closed_tx, closed_rx) = std::sync::mpsc::channel();
     let window = WebviewWindowBuilder::new(app, LABEL, WebviewUrl::App("index.html#confirm".into()))
         .title(concat!(env!("BRAND_PRODUCT_NAME"), " — 확인 필요"))
-        // A starting size only: the page measures its own content and resizes (`fitToContent` in
-        // `Confirm.vue`), because a runner command line is two sentences while an elevation question
-        // is a summary plus four rows. One fixed size has to guess the tallest, and then the short
-        // question opens two thirds empty. The width is fixed on both sides — see `WIDTH` there.
+        // Exact text wraps and scrolls inside the page; it needs no window-sizing capability.
         .inner_size(480.0, 420.0)
         .min_inner_size(400.0, 240.0)
         .resizable(true)
@@ -254,8 +279,12 @@ fn build(app: &AppHandle, id: u64) -> tauri::Result<()> {
         if matches!(event, tauri::WindowEvent::CloseRequested { .. }) {
             deny_if_current(id);
         }
+        if matches!(event, tauri::WindowEvent::Destroyed) {
+            deny_if_current(id);
+            let _ = closed_tx.send(());
+        }
     });
-    Ok(())
+    Ok(closed_rx)
 }
 
 /// What the window draws for `req`.
@@ -307,6 +336,19 @@ mod tests {
         let id = next_id();
         answer(id, NativeDecision::Approved);
         answer(id, NativeDecision::Denied);
+    }
+
+    #[test]
+    fn the_next_question_waits_for_native_window_teardown() {
+        let _serial = serial();
+        let first = WindowTurn::acquire(Duration::ZERO).unwrap();
+        let (id, answer_rx) = pending_question("app://bundled");
+        answer(id, NativeDecision::Denied);
+        assert_eq!(answer_rx.recv().unwrap(), NativeDecision::Denied);
+        assert!(current().is_none(), "an answer frees the question, not the native window turn");
+        assert!(WindowTurn::acquire(Duration::ZERO).is_none());
+        drop(first);
+        assert!(WindowTurn::acquire(Duration::ZERO).is_some());
     }
 
     /// RLY-5-83. A second question waits for the window; it does not become an OS alert. The wait
@@ -383,7 +425,7 @@ mod tests {
         assert_eq!(second_rx.recv().unwrap(), NativeDecision::Denied);
     }
 
-    /// S-30. The window is reused across questions: a click that left for the first question after
+    /// S-30. The window label is reused across questions: a click that left for the first question after
     /// the second one took the slot must not decide the second.
     #[test]
     fn a_late_answer_to_an_earlier_question_does_not_decide_the_next_one() {
@@ -404,8 +446,7 @@ mod tests {
         assert_eq!(second_rx.recv().unwrap(), NativeDecision::Denied);
     }
 
-    /// S-30. The settings and log windows hold the same two commands; only the confirmation window
-    /// may read the question or answer it.
+    /// S-30. Native validation independently refuses every window except the confirmation window.
     #[test]
     fn only_the_confirm_window_may_read_or_answer_the_question() {
         let _serial = serial();
