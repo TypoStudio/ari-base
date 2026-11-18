@@ -22,7 +22,10 @@ use super::{random_bytes, StorageError};
 /// Protocol v2 restarted the chain (plan P3 §2.1): one [`SCHEMA_V1`] in a new file, and the v1–v18
 /// migrations of the earlier `relay.sqlite3` are gone with it. A database made by an earlier build is
 /// a different file, left where it is and never read.
-pub const SCHEMA_VERSION: i64 = 1;
+///
+/// v2 (plan P4 §6): the tool loop's sealed history, the usage ledger and sealed secrets — one
+/// migration, written before the P4 lanes so that none of them edits this file.
+pub const SCHEMA_VERSION: i64 = 2;
 
 /// The SQLite file's name inside the app data directory.
 pub const DB_FILE_NAME: &str = "agent.sqlite3";
@@ -112,10 +115,14 @@ pub fn migrate(conn: &Connection) -> Result<(), StorageError> {
         )));
     }
 
-    if current < 1 {
-        // One transaction: a crash halfway must not leave half a schema behind a recorded v1.
+    for (version, sql) in [(1, SCHEMA_V1), (2, SCHEMA_V2)] {
+        if current >= version {
+            continue;
+        }
+        // One transaction per step: a crash halfway must not leave half a schema behind a recorded
+        // version.
         exec(conn, "BEGIN IMMEDIATE")?;
-        let applied = exec(conn, SCHEMA_V1).and_then(|()| record(conn, 1));
+        let applied = exec(conn, sql).and_then(|()| record(conn, version));
         match applied {
             Ok(()) => exec(conn, "COMMIT")?,
             Err(e) => {
@@ -256,6 +263,54 @@ CREATE TABLE attachments (
 CREATE INDEX attachments_by_conversation ON attachments (origin, conversation_id);
 ";
 
+/// v2 (plan P4 §6, §2.6, §5.5, §5.6).
+///
+/// - `model_messages` — an HTTP runner's conversation as the model saw it: each `Message` the tool
+///   loop sent or received, whole, in order (`idx` from 0). `events` cannot serve, because the
+///   tool-call and tool-result events are trimmed for display. Sealed; read at the start of a turn,
+///   appended as it proceeds, deleted with the conversation (`conversations::remove`).
+/// - `usage` — the ledger: numbers and ids only, so not sealed. `kind` is `turn` or `ask`; an ask
+///   has no conversation or turn. `cost_reported_micros` is the runner's own figure in millionths of
+///   a US dollar, NULL when it reported none. Kept 400 days; one writer, `usage::record`.
+/// - `secrets` — runner keys, CLI env credentials and window-login tokens, sealed under the storage
+///   key with `(scope, name)` as the primary key in the associated data. App-wide like the runners
+///   they belong to, so the one table that does not lead with `origin`. The keychain item keeps only
+///   what is needed to open this file.
+const SCHEMA_V2: &str = "
+CREATE TABLE model_messages (
+    origin          TEXT NOT NULL REFERENCES origins(origin) ON DELETE CASCADE,
+    conversation_id TEXT NOT NULL,
+    idx             INTEGER NOT NULL,
+    body_blob       BLOB NOT NULL,
+    PRIMARY KEY (origin, conversation_id, idx)
+);
+
+CREATE TABLE usage (
+    origin               TEXT NOT NULL REFERENCES origins(origin) ON DELETE CASCADE,
+    conversation_id      TEXT,
+    turn_id              TEXT,
+    runner_id            TEXT NOT NULL,
+    model                TEXT NOT NULL DEFAULT '',
+    kind                 TEXT NOT NULL CHECK (kind IN ('turn', 'ask')),
+    input                INTEGER NOT NULL DEFAULT 0,
+    output               INTEGER NOT NULL DEFAULT 0,
+    cache_read           INTEGER NOT NULL DEFAULT 0,
+    cache_write          INTEGER NOT NULL DEFAULT 0,
+    cost_reported_micros INTEGER,
+    at_ms                INTEGER NOT NULL
+);
+CREATE INDEX usage_by_runner ON usage (runner_id, at_ms);
+CREATE INDEX usage_by_time ON usage (at_ms);
+
+CREATE TABLE secrets (
+    scope      TEXT NOT NULL,
+    name       TEXT NOT NULL,
+    value_blob BLOB NOT NULL,
+    updated_at TEXT NOT NULL,
+    PRIMARY KEY (scope, name)
+);
+";
+
 /// Associated data for one blob: the label, the table, the column and the row's primary key, each
 /// length-prefixed so the pieces cannot run together.
 ///
@@ -382,18 +437,26 @@ mod tests {
             "commands",
             "conversations",
             "events",
+            "model_messages",
             "origins",
             "permissions",
             "schema_migrations",
+            "secrets",
+            "usage",
             "workspaces",
         ];
         expected.sort_unstable();
         assert_eq!(table_names(&conn), expected);
         // Plan P3 §2.2: every table leads with `origin`, and the plaintext columns the restart
-        // dropped or sealed are gone.
-        for table in ["attachments", "commands", "conversations", "events", "permissions", "workspaces"] {
+        // dropped or sealed are gone. `secrets` is app-wide, like the runners it holds keys for.
+        for table in [
+            "attachments", "commands", "conversations", "events", "model_messages", "permissions",
+            "usage", "workspaces",
+        ] {
             assert_eq!(columns(&conn, table)[0], "origin", "{table}");
         }
+        assert_eq!(columns(&conn, "secrets"), ["scope", "name", "value_blob", "updated_at"]);
+        assert_eq!(columns(&conn, "model_messages"), ["origin", "conversation_id", "idx", "body_blob"]);
         assert!(!columns(&conn, "conversations").iter().any(|c| matches!(
             c.as_str(),
             "kind" | "project_id" | "issue_id" | "shared" | "account_user_id"
@@ -420,6 +483,77 @@ mod tests {
             .expect("count");
         assert_eq!(applied, SCHEMA_VERSION);
         assert_eq!(table_names(&conn), expected);
+    }
+
+    /// A file made by the P3 build (schema v1) gains the three v2 tables on its next open, keeps its
+    /// rows, and records v2 once.
+    #[test]
+    fn a_v1_database_gains_the_v2_tables_and_keeps_its_rows() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let path = dir.path().join(DB_FILE_NAME);
+        {
+            let conn = Connection::open(&path).expect("raw open");
+            exec(&conn, "PRAGMA foreign_keys=ON").expect("fk");
+            exec(
+                &conn,
+                "CREATE TABLE schema_migrations (version INTEGER PRIMARY KEY NOT NULL, applied_at TEXT NOT NULL)",
+            )
+            .expect("migrations table");
+            exec(&conn, SCHEMA_V1).expect("v1");
+            record(&conn, 1).expect("record v1");
+            with_origins(&conn, &["https://a.test"]);
+        }
+        let conn = open(&path).expect("open migrates");
+        let versions: Vec<i64> = conn
+            .prepare("SELECT version FROM schema_migrations ORDER BY version")
+            .expect("prepare")
+            .query_map([], |r| r.get(0))
+            .expect("query")
+            .collect::<Result<_, _>>()
+            .expect("rows");
+        assert_eq!(versions, [1, 2]);
+        let origins: i64 = conn
+            .query_row("SELECT COUNT(*) FROM origins", [], |r| r.get(0))
+            .expect("count");
+        assert_eq!(origins, 1, "v1 rows survive");
+        for table in ["model_messages", "usage", "secrets"] {
+            assert!(table_names(&conn).contains(&table.to_string()), "{table}");
+        }
+    }
+
+    /// The ledger's `kind` is one of two words, and removing an origin takes its history and its
+    /// ledger rows with it, as it does every other row of that origin.
+    #[test]
+    fn the_v2_tables_hang_off_their_origin() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let conn = open(&dir.path().join(DB_FILE_NAME)).expect("open");
+        with_origins(&conn, &["https://a.test"]);
+        conn.execute(
+            "INSERT INTO model_messages (origin, conversation_id, idx, body_blob)
+             VALUES ('https://a.test', 'conv-1', 0, x'00')",
+            [],
+        )
+        .expect("insert message");
+        conn.execute(
+            "INSERT INTO usage (origin, runner_id, kind, input, output, at_ms)
+             VALUES ('https://a.test', 'rnr-1', 'ask', 3, 4, 1)",
+            [],
+        )
+        .expect("insert usage");
+        assert!(conn
+            .execute(
+                "INSERT INTO usage (origin, runner_id, kind, at_ms) VALUES ('https://a.test', 'rnr-1', 'chat', 1)",
+                [],
+            )
+            .is_err());
+        conn.execute("DELETE FROM origins WHERE origin = 'https://a.test'", [])
+            .expect("delete origin");
+        for table in ["model_messages", "usage"] {
+            let left: i64 = conn
+                .query_row(&format!("SELECT COUNT(*) FROM {table}"), [], |r| r.get(0))
+                .expect("count");
+            assert_eq!(left, 0, "{table}");
+        }
     }
 
     /// A file written by a later build is refused rather than opened as if it were this one's.

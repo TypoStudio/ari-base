@@ -440,6 +440,8 @@ pub fn remove(
     for sql in [
         "DELETE FROM events WHERE origin = ?1 AND conversation_id = ?2",
         "DELETE FROM permissions WHERE origin = ?1 AND conversation_id = ?2",
+        // The tool loop's history (plan P4 §2.6). The usage ledger is kept: it is about money spent.
+        "DELETE FROM model_messages WHERE origin = ?1 AND conversation_id = ?2",
         "DELETE FROM conversations WHERE origin = ?1 AND conversation_id = ?2",
     ] {
         conn.execute(sql, rusqlite::params![deployment_id, conversation_id])
@@ -1276,5 +1278,35 @@ mod tests {
         let expected: String = (0..total).map(|i| format!("{i},")).collect();
         assert_eq!(answer, expected, "the halves join into the whole turn, nothing twice");
         assert!(history(&shared, B, "conv_1", None).expect("history").is_none(), "D8");
+    }
+    /// Plan P4 §2.6: the tool loop's history goes with its conversation, and with nothing else's.
+    #[test]
+    fn removing_a_conversation_removes_its_model_history_only() {
+        let ctx = ctx();
+        conversation(&ctx, A, "conv_1");
+        conversation(&ctx, A, "conv_2");
+        {
+            let storage = ctx.storage().expect("storage");
+            for id in ["conv_1", "conv_2"] {
+                storage
+                    .conn()
+                    .execute(
+                        "INSERT INTO model_messages (origin, conversation_id, idx, body_blob) VALUES (?1, ?2, 0, x'00')",
+                        rusqlite::params![A, id],
+                    )
+                    .expect("insert");
+            }
+        }
+        assert!(remove(ctx.as_ref(), A, "conv_1").expect("remove"));
+        let storage = ctx.storage().expect("storage");
+        let left: Vec<String> = storage
+            .conn()
+            .prepare("SELECT conversation_id FROM model_messages")
+            .expect("prepare")
+            .query_map([], |r| r.get(0))
+            .expect("query")
+            .collect::<Result<_, _>>()
+            .expect("rows");
+        assert_eq!(left, ["conv_2"]);
     }
 }
