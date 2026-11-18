@@ -42,7 +42,7 @@ use simple_issue_tracker_relay_lib::transport::{
 };
 use tauri::Url;
 
-const BUNDLED_PAGE: &str = "tauri://localhost/index.html";
+const BUNDLED_PAGE: &str = "tauri://localhost/home.html";
 const BROWSER_KEY: &str = "brw_trust0000000000000000";
 const CLIENT_REQUEST_ID: &str = "req_8Tdjvus_SJ8G80rLWleiEA";
 
@@ -568,7 +568,7 @@ async fn the_socket_refuses_a_standalone_session_once_the_child_stops_without_en
 /// and Linux the bundle is `tauri://localhost` and `http://tauri.localhost` is a network host.
 #[test]
 fn http_tauri_localhost_is_the_bundle_only_on_windows() {
-    let url = Url::parse("http://tauri.localhost/index.html").unwrap();
+    let url = Url::parse("http://tauri.localhost/home.html").unwrap();
     let bundled = simple_issue_tracker_relay_lib::shell::servers::is_bundled_page(&url);
     assert_eq!(bundled, cfg!(windows));
     assert!(simple_issue_tracker_relay_lib::shell::servers::is_bundled_page(&Url::parse(BUNDLED_PAGE).unwrap()));

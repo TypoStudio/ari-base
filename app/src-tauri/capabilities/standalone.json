@@ -1,11 +1,10 @@
 {
   "$schema": "../gen/schemas/desktop-schema.json",
   "identifier": "standalone",
-  "description": "The 단독버전 page, a local page of this app's own that installs and runs the Standalone server, shown in the same windows as the picker, and in the settings window as its 단독버전 card once the package is installed. No `remote` key, because those windows also show servers and a remote page must never reach these: the moment such a window is on a server this does not apply to it. window_login adds that the committed document has to be one of the app's bundled pages too, in the settings window as well (shell::notes_commits); the settings window never loads anything else. No core or plugin permission, because the page calls nothing but these commands. Listed in src/command_names.rs (STANDALONE_PAGE); a test holds the two equal.",
+  "description": "Standalone management in the local home/server windows. The committed page must be bundled, and the caller local. Settings, confirm, logs and remote pages receive none of these commands. STANDALONE_PAGE is checked against this permission list.",
   "windows": [
     "main",
-    "server-*",
-    "settings"
+    "server-*"
   ],
   "permissions": [
     "allow-standalone-status",

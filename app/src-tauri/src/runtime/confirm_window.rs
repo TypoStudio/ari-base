@@ -260,7 +260,7 @@ fn build(app: &AppHandle, id: u64) -> tauri::Result<Receiver<()>> {
         return Err(tauri::Error::WindowLabelAlreadyExists(LABEL.into()));
     }
     let (closed_tx, closed_rx) = std::sync::mpsc::channel();
-    let window = WebviewWindowBuilder::new(app, LABEL, WebviewUrl::App("index.html#confirm".into()))
+    let window = WebviewWindowBuilder::new(app, LABEL, WebviewUrl::App("confirm.html".into()))
         .title(concat!(env!("BRAND_PRODUCT_NAME"), " — 확인 필요"))
         // Exact text wraps and scrolls inside the page; it needs no window-sizing capability.
         .inner_size(480.0, 420.0)

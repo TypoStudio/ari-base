@@ -548,7 +548,7 @@ mod tests {
     fn a_window_keeps_the_token_it_was_given_through_the_picker() {
         let label = "t-duplicate";
         set_window_token(label, TokenRecord { token: "tok".into(), origin: A.into() });
-        note_commit(label, &url("tauri://localhost/picker.html"), true);
+        note_commit(label, &url("tauri://localhost/home.html"), true);
         assert_eq!(committed_origin(label), None, "the picker speaks for no server");
         assert_eq!(resolve_login(label), None);
         commit(label, &format!("{A}/acme/issues"));
@@ -567,7 +567,7 @@ mod tests {
         commit(label, &format!("{A}/reloaded"));
         let (_, second) = current_document(label).unwrap();
         assert_ne!(first, second, "a reload is a new document");
-        note_commit(label, &url("tauri://localhost/picker.html"), true);
+        note_commit(label, &url("tauri://localhost/home.html"), true);
         assert_eq!(current_document(label), None, "the picker is no server's document");
         commit(label, A);
         forget_window(label);
@@ -583,12 +583,12 @@ mod tests {
         let app_page = |u: &str| note_commit(label, &url(u), super::super::servers::is_picker_url(&url(u)));
         assert_eq!(agent_document(label), None, "nothing committed yet");
 
-        app_page("tauri://localhost/index.html");
+        app_page("tauri://localhost/home.html");
         let (origin, first) = agent_document(label).unwrap();
         assert_eq!(origin, BUNDLED_ORIGIN);
         assert_eq!(current_document(label), None, "no server document");
 
-        app_page("tauri://localhost/index.html");
+        app_page("tauri://localhost/home.html");
         let (_, second) = agent_document(label).unwrap();
         assert_ne!(first, second, "a reload is a new document");
 
@@ -596,13 +596,13 @@ mod tests {
         assert_eq!(agent_document(label), current_document(label));
         assert_eq!(agent_document(label).unwrap().0, A, "a server's page is its own origin's");
 
-        for not_bundled in ["about:blank", "blob:http://tauri.localhost/1f6c0c5e-uuid", "data:text/html,x", "http://tauri.localhost:8080/index.html"] {
-            app_page("tauri://localhost/index.html");
+        for not_bundled in ["about:blank", "blob:http://tauri.localhost/1f6c0c5e-uuid", "data:text/html,x", "http://tauri.localhost:8080/home.html"] {
+            app_page("tauri://localhost/home.html");
             assert!(agent_document(label).is_some());
             app_page(not_bundled);
             assert_eq!(agent_document(label), None, "{not_bundled}");
         }
-        app_page("tauri://localhost/index.html");
+        app_page("tauri://localhost/home.html");
         forget_window(label);
         assert_eq!(agent_document(label), None, "labels are handed out again");
     }

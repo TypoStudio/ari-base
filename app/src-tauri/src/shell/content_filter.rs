@@ -417,7 +417,7 @@ mod tests {
             "https://plainxn--a.example.com/",
             "https://a-xn--b.example.com/",
             "http://user@issue.example.com/",
-            "http://tauri.localhost/picker.html",
+            "http://tauri.localhost/home.html",
             "http://tauri.localhost/standalone.html",
             "about:blank",
             "blob:http://xn--a.localhost/uuid",

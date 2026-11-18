@@ -1,0 +1,12 @@
+{
+  "$schema": "../gen/schemas/desktop-schema.json",
+  "identifier": "confirm",
+  "description": "confirm window only; local pages, no core or plugin permissions.",
+  "windows": [
+    "confirm"
+  ],
+  "permissions": [
+    "allow-confirm-pending",
+    "allow-confirm-answer"
+  ]
+}

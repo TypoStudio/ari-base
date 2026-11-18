@@ -1,0 +1,12 @@
+{
+  "$schema": "../gen/schemas/desktop-schema.json",
+  "identifier": "logs",
+  "description": "logs window only; local pages, no core or plugin permissions.",
+  "windows": [
+    "logs"
+  ],
+  "permissions": [
+    "allow-logs-recent",
+    "allow-logs-clear"
+  ]
+}
