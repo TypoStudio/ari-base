@@ -25,6 +25,17 @@ export function format(template: string, vars?: Record<string, string | number>)
   return template.replace(/\{(\w+)\}/g, (m, k: string) => (k in vars ? String(vars[k]) : m))
 }
 
+/** The same lookup outside React — for code that builds view models in a plain store (P5). */
+export function translator(lang: Lang, messages?: Partial<Record<MessageKey, string>>): Translate {
+  const dict = messages ? { ...DICTS[lang], ...stripUndefined(messages) } : DICTS[lang]
+  return (key, vars) => format(dict[key] ?? key, vars)
+}
+
+/** Whether `key` is one of this package's message keys (for keys built from data, such as refusal codes). */
+export function isMessageKey(key: string): key is MessageKey {
+  return Object.hasOwn(ko, key)
+}
+
 export function useT(): Translate {
   const { dict } = useContext(I18nContext)
   return useCallback((key, vars) => format(dict[key] ?? key, vars), [dict])

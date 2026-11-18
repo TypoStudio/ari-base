@@ -50,6 +50,8 @@ export interface AccountSettingsProps {
   onEditModels?: (id: string) => void
   onEditEnv?: (id: string) => void
   onSignIn?: (id: string) => void
+  /** Edit the per-model prices cost is worked out from (`AccountView.prices`). Shown only when given. */
+  onEditPrices?: (id: string) => void
   onRemoveAccount?: (id: string) => void
   onRoleDefaultChange?: (role: AgentRole, value: RoleDefault) => void
   onProbe?: () => void
@@ -103,6 +105,7 @@ export function AccountSettings(props: AccountSettingsProps) {
       </SettingsSection>
 
       <SettingsSection title={t('settings.roles')} description={t('settings.rolesHint')}>
+        <div className="aui-roles-wrap">
         <div className="aui-roles">
           {roles.map((role) => {
             const v = props.roleDefaults[role] ?? {}
@@ -134,6 +137,7 @@ export function AccountSettings(props: AccountSettingsProps) {
             )
           })}
         </div>
+        </div>
       </SettingsSection>
 
       {can.probe && props.detected ? <DetectedSection {...props} /> : null}
@@ -141,21 +145,23 @@ export function AccountSettings(props: AccountSettingsProps) {
       {props.session ? (
         <SettingsSection title={t('settings.session')} description={t('settings.sessionHint')}>
           <VStack gap={4}>
-            <NumberInput
-              label={t('settings.idleTimeout')}
-              description={t('settings.idleTimeoutHint')}
-              value={props.session.idleTimeoutMin}
-              min={0}
-              max={1440}
-              step={5}
-              width={360}
-              isDisabled={!can.editSession}
-              onChange={(n) => props.onSessionChange?.({ idleTimeoutMin: Math.floor(n) })}
-            />
+            <div className="aui-field-narrow">
+              <NumberInput
+                label={t('settings.idleTimeout')}
+                description={t('settings.idleTimeoutHint')}
+                value={props.session.idleTimeoutMin}
+                min={0}
+                max={1440}
+                step={5}
+                width="100%"
+                isDisabled={!can.editSession}
+                onChange={(n) => props.onSessionChange?.({ idleTimeoutMin: Math.floor(n) })}
+              />
+            </div>
             <VStack gap={1}>
               <Text weight="semibold">{t('settings.defaultFolder')}</Text>
               <Text type="supporting">{t('settings.defaultFolderHint')}</Text>
-              <HStack gap={2} vAlign="center">
+              <HStack gap={2} vAlign="center" wrap="wrap">
                 <span className="aui-folder-chip">
                   <Icon icon={FolderIcon} size="sm" />
                   {props.session.defaultFolderLabel ?? t('settings.defaultFolderNone')}
@@ -255,7 +261,7 @@ function SettingsSection({ title, description, action, children }: { title: stri
   return (
     <Card>
       <VStack gap={3}>
-        <HStack gap={3} vAlign="start" hAlign="between">
+        <HStack gap={3} vAlign="start" hAlign="between" wrap="wrap">
           <VStack gap={1}>
             <Heading level={3}>{title}</Heading>
             {description ? <Text type="supporting">{description}</Text> : null}
@@ -268,18 +274,28 @@ function SettingsSection({ title, description, action, children }: { title: stri
   )
 }
 
-function AccountRow({ a, editable: can, onTestAccount, onEditModels, onEditEnv, onSignIn, onRemoveAccount, onAskRemove }: AccountSettingsProps & { a: AccountView; editable: boolean; onAskRemove: () => void }) {
+function AccountRow({ a, editable: can, onTestAccount, onEditModels, onEditEnv, onSignIn, onEditPrices, onRemoveAccount, onAskRemove }: AccountSettingsProps & { a: AccountView; editable: boolean; onAskRemove: () => void }) {
   const t = useT()
+  const priced = a.prices ? Object.keys(a.prices).length : 0
   const meta = [
     a.endpoint,
     a.models.length ? t('settings.modelsCount', { n: a.models.length }) : t('settings.noModels'),
     a.kind === 'cli' && a.envCount ? t('settings.envCount', { n: a.envCount }) : null,
     a.hasCredential ? t('settings.credentialSet') : null,
+    priced ? t('settings.pricesCount', { n: priced }) : null,
   ].filter(Boolean)
+  const usage = a.usage
+    ? [
+        t('settings.usageTokens', { input: a.usage.inputTokens.toLocaleString(), output: a.usage.outputTokens.toLocaleString() }),
+        a.usage.costMicros !== undefined ? t('settings.usageCost', { cost: (a.usage.costMicros / 1_000_000).toFixed(2) }) : null,
+        a.usage.range ?? null,
+      ].filter(Boolean)
+    : []
   const menu = [
     ...(onEditModels ? [{ label: t('settings.models'), onClick: () => onEditModels(a.id), isDisabled: !can }] : []),
     ...(onEditEnv && a.kind === 'cli' ? [{ label: t('settings.env'), onClick: () => onEditEnv(a.id), isDisabled: !can }] : []),
     ...(onSignIn && a.billing === 'subscription' ? [{ label: t('settings.signIn'), onClick: () => onSignIn(a.id), isDisabled: !can }] : []),
+    ...(onEditPrices && a.billing !== 'subscription' ? [{ label: t('settings.prices'), onClick: () => onEditPrices(a.id), isDisabled: !can }] : []),
     ...(onRemoveAccount ? [{ label: t('common.remove'), onClick: onAskRemove, isDisabled: !can }] : []),
   ]
   return (
@@ -289,6 +305,9 @@ function AccountRow({ a, editable: can, onTestAccount, onEditModels, onEditEnv, 
           <Text weight="semibold">{a.label}</Text>
           <Badge variant="neutral" label={a.provider} />
           <Badge variant={BILLING_VARIANT[a.billing]} label={t(`billing.${a.billing}` as MessageKey)} />
+          {a.managed ? <Badge variant="neutral" label={t('settings.managed')} /> : null}
+          {a.signedIn !== undefined ? <Badge variant={a.signedIn ? 'green' : 'orange'} label={t(a.signedIn ? 'settings.signedIn' : 'settings.signedOut')} /> : null}
+          {a.limited ? <Badge variant="red" label={t('settings.limited')} /> : null}
         </HStack>
       }
       description={
@@ -296,6 +315,11 @@ function AccountRow({ a, editable: can, onTestAccount, onEditModels, onEditEnv, 
           <Text type="supporting" maxLines={1}>
             {meta.join(' · ')}
           </Text>
+          {usage.length ? (
+            <Text type="supporting" maxLines={1}>
+              {usage.join(' · ')}
+            </Text>
+          ) : null}
           {a.test?.state === 'done' ? (
             <Text type="supporting" maxLines={2}>
               <span className={a.test.ok ? 'aui-text-success' : 'aui-text-error'}>{a.test.detail}</span>

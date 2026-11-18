@@ -1,0 +1,177 @@
+// The mapping from store state to view models (P5). Built on the real session store over the fake
+// transport, so the states mapped are states the store really produces.
+import { describe, expect, it } from 'vitest'
+import { SessionStore, NotifyStore, normalizeEvent } from '@ari/agent-client'
+import { FakeAgentTransport } from '@ari/agent-client/testing'
+import { translator } from '../i18n/I18n'
+import { en, ko } from '../i18n/messages'
+import { TestTarget } from './testTarget'
+import { rejectionText, toConversationView, toPermissionView, toSessionSummaries, toTimelineItems, toToastViews } from './viewModels'
+
+const t = translator('ko')
+
+describe('timeline rows', () => {
+  it('maps every item kind, keeping keys', () => {
+    const items = [
+      { kind: 'user' as const, key: 'a', text: '질문', attachments: [{ name: 'x.png' }] },
+      { kind: 'tool' as const, key: 'b', text: 'ls', toolName: 'Bash', input: 'command: ls', result: 'ok', resultOk: true },
+      { kind: 'result' as const, key: 'c', text: '', outcome: 'interrupted' as const },
+      { kind: 'error' as const, key: 'd', text: 'moved', reason: 'rejected' as const, code: 'revision_conflict' },
+      { kind: 'unverified' as const, key: 'e', text: '', resumable: true },
+      { kind: 'elided' as const, key: 'f', text: '' },
+      { kind: 'raw' as const, key: 'g', text: 'native_confirm_required: …' },
+    ]
+    expect(toTimelineItems(items, t)).toEqual([
+      { kind: 'user', key: 'a', text: '질문', attachments: [{ name: 'x.png' }] },
+      { kind: 'tool', key: 'b', name: 'Bash', input: 'command: ls', result: 'ok', resultOk: true },
+      { kind: 'turnEnd', key: 'c', outcome: 'interrupted' },
+      { kind: 'error', key: 'd', text: ko['reject.revision_conflict'] },
+      { kind: 'unverified', key: 'e', resumable: true },
+      { kind: 'elided', key: 'f' },
+      { kind: 'notice', key: 'g', text: 'native_confirm_required: …' },
+    ])
+  })
+
+  it('marks the open turn’s last text row as streaming while the session runs, and nothing after a boundary', () => {
+    const items = [
+      { kind: 'assistant' as const, key: '1', text: 'a' },
+      { kind: 'result' as const, key: '2', text: '' },
+      { kind: 'assistant' as const, key: '3', text: 'b' },
+    ]
+    expect(toTimelineItems(items, t, true).map((i) => 'streaming' in i && i.streaming)).toEqual([false, false, true])
+    expect(toTimelineItems(items.slice(0, 2), t, true).some((i) => 'streaming' in i)).toBe(false)
+    expect(toTimelineItems(items, t, false).some((i) => 'streaming' in i)).toBe(false)
+  })
+
+  it('words a failed send with the refusal’s own sentence when it has a code', () => {
+    const [row] = toTimelineItems([{ kind: 'error', key: 'x', text: 'detail', reason: 'sendFailed', code: 'paused' }], t)
+    expect(row).toEqual({ kind: 'error', key: 'x', text: `보내지 못했습니다: ${ko['reject.paused']}` })
+    const [plain] = toTimelineItems([{ kind: 'error', key: 'y', text: 'unknown-session', reason: 'sendFailed' }], t)
+    expect(plain).toMatchObject({ text: '보내지 못했습니다: unknown-session' })
+  })
+})
+
+// Revived from agent-client's `LocalRelayTransport.test.ts` (skipped by P3 until the dictionaries
+// existed): each of these refusals has its own sentence, in both languages, rather than the generic one.
+describe.each([['native_confirm_required'], ['native_denied'], ['secret_store_unavailable'], ['paused']])(
+  'the refusal %s',
+  (code) => {
+    it('has its own message rather than one refusal for all', () => {
+      expect(ko).toHaveProperty(`reject.${code}`)
+      expect(en).toHaveProperty(`reject.${code}`)
+      expect(rejectionText(t, code)).not.toContain(code)
+      expect(rejectionText(translator('en'), code)).toBe(en[`reject.${code}` as keyof typeof en])
+    })
+  },
+)
+
+describe('rejectionText', () => {
+  it('falls back to the generic sentence with the code for one it does not know', () => {
+    expect(rejectionText(translator('en'), 'brand_new', 'why')).toBe('The app refused (brand_new): why')
+  })
+})
+
+describe('permission prompts', () => {
+  it('maps a relay prompt the way the box reads it', () => {
+    const view = toPermissionView(
+      {
+        sessionId: 's',
+        requestId: 'perm_1',
+        params: {
+          toolName: 'Bash',
+          options: [
+            { optionId: 'o1', name: 'Allow once' },
+            { optionId: 'o2', name: 'Deny', kind: 'reject_once' },
+          ],
+          toolCall: { title: 'Bash', content: [{ type: 'content', content: { type: 'text', text: 'rm -rf build' } }], locations: [{ path: '/w/build' }] },
+          native: true,
+          expiresAtMs: 5,
+        },
+      },
+      'sent',
+    )
+    expect(view).toEqual({
+      id: '"perm_1"',
+      toolName: 'Bash',
+      title: 'Bash',
+      text: 'rm -rf build',
+      paths: ['/w/build'],
+      options: [
+        { id: 'o1', label: 'Allow once' },
+        { id: 'o2', label: 'Deny', kind: 'reject_once' },
+      ],
+      native: true,
+      expiresAtMs: 5,
+      sendState: 'sent',
+    })
+  })
+
+  it('turns an ACP diff block into a change', () => {
+    const view = toPermissionView({
+      sessionId: 's',
+      requestId: 7,
+      params: { toolCall: { content: [{ type: 'diff', path: 'a.ts', oldText: 'a', newText: 'b' }] } },
+    })
+    expect(view.id).toBe('7')
+    // Keyed like the store, so a numeric id and the same digits as a string are two prompts.
+    expect(toPermissionView({ sessionId: 's', requestId: '7', params: {} }).id).not.toBe(view.id)
+    expect(view.change).toEqual({ kind: 'diff', path: 'a.ts', oldText: 'a', newText: 'b' })
+  })
+})
+
+describe('sessions and conversations from the store', () => {
+  async function loaded() {
+    const transport = new FakeAgentTransport()
+    transport.runners = [{ kind: 'cli', id: 'rnr_c', type: 'claude', name: 'Claude Code', binary: '', argsTemplate: [], stdinMode: 'stdin', models: ['opus'], cwdRequired: false }]
+    transport.sessions = [
+      { id: 'c1', runnerId: 'rnr_c', model: 'opus', status: 'running', createdAt: 2, lastActivityAt: 2, context: { kind: 'note', id: '3', title: '메모' } },
+      { id: 'c0', runnerId: 'rnr_c', model: '', status: 'exited', createdAt: 1, lastActivityAt: 1, nativeSessionId: 'n' },
+    ]
+    const store = new SessionStore(new TestTarget(transport))
+    await store.init()
+    transport.emit('session/permission', 'c1', { sessionId: 'c1', requestId: 'p1', params: { options: [] } })
+    return { store, transport }
+  }
+
+  it('lists rows newest first, with the runner’s name and the prompts waiting', async () => {
+    const { store } = await loaded()
+    expect(toSessionSummaries(store.getSnapshot())).toEqual([
+      { id: 'c1', context: { kind: 'note', id: '3', title: '메모' }, status: 'running', createdAt: 2, lastActivityAt: 2, pendingPermissions: 1, runnerName: 'Claude Code', model: 'opus' },
+      { id: 'c0', status: 'exited', createdAt: 1, lastActivityAt: 1, pendingPermissions: 0, runnerName: 'Claude Code', resumable: true },
+    ])
+  })
+
+  it('gives null for a conversation the store does not know, and says when the app lost one', async () => {
+    const { store, transport } = await loaded()
+    expect(toConversationView(store.getSnapshot(), 'nope', t)).toBeNull()
+
+    transport.failNext = Object.assign(new Error('gone'), { rejectionCode: 'no_conversation' })
+    await store.send('c0', 'hi').catch(() => {})
+    const view = toConversationView(store.getSnapshot(), 'c0', t)!
+    expect(view.session.status).toBe('exited')
+    expect(view.items.at(-1)).toEqual({ kind: 'notice', key: 'lost', text: ko['chat.lost'] })
+  })
+
+  it('carries the turn state the chat window shows', async () => {
+    const { store, transport } = await loaded()
+    await store.send('c1', 'go')
+    transport.emit('session/event', 'c1', { sessionId: 'c1', event: { type: 'relay', channel: 'assistant', text: '하는 중', streamId: 't:assistant' } })
+    const view = toConversationView(store.getSnapshot(), 'c1', t)!
+    expect(view.session).toMatchObject({ id: 'c1', status: 'running', awaitingReply: false, runnerId: 'rnr_c', olderHistory: false })
+    expect(view.items.map((i) => i.kind)).toEqual(['user', 'assistant'])
+    expect(view.items[1]).toMatchObject({ streaming: true })
+    expect(view.permissions.map((p) => p.id)).toEqual(['"p1"'])
+  })
+})
+
+describe('toasts', () => {
+  it('turns the action into a flag', () => {
+    const n = new NotifyStore({ hasFocus: () => true, systemNotify: () => {} })
+    n.agentAsks({ source: 'session', title: '승인 필요', visible: false, action: () => {} })
+    expect(toToastViews(n.getSnapshot())).toEqual([{ id: 't1', source: 'session', title: '승인 필요', asks: true, hasAction: true }])
+  })
+})
+
+it('normalizeEvent is the one the adapter reads (sanity)', () => {
+  expect(normalizeEvent({ type: 'relay', channel: 'assistant', text: 'x' })[0]!.kind).toBe('assistant')
+})
