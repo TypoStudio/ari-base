@@ -293,7 +293,7 @@ describe('RelayClient read routes (README §8)', () => {
     await client.ensureSession()
     device.stub('GET /v1/capabilities', async () => ({
       body: await device.seal('-', {
-        protocolVersions: [1],
+        protocolVersions: [2],
         appVersion: '0.3.1',
         features: { session: 'direct', folderPick: 'native' },
         deploymentId: device.deploymentId,
@@ -304,7 +304,7 @@ describe('RelayClient read routes (README §8)', () => {
     const capabilities = await client.capabilities()
 
     expect(capabilities).toEqual({
-      protocolVersions: [1],
+      protocolVersions: [2],
       appVersion: '0.3.1',
       features: { session: 'direct', folderPick: 'native' },
       deploymentId: device.deploymentId,

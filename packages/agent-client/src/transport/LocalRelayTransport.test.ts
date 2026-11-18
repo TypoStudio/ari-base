@@ -8,7 +8,7 @@ import { beforeEach, describe, expect, it } from 'vitest'
 import { RelayClient } from '@/agent/relay/client'
 import { DeviceDouble, RELAY_LOCAL_CAPABILITIES } from '@/agent/relay/deviceDouble'
 import { CONTROL_CONVERSATION_ID } from '@/agent/relay/protocol'
-import { PAIRING_STORAGE_PREFIX, type PairedDevice } from '@/agent/relay/pairing'
+import type { PairedDevice } from '@/agent/relay/pairing'
 import { clearPathScopes } from '@/agent/relay/transportShared'
 import {
   AgentFeatureUnsupportedError,
@@ -29,6 +29,12 @@ function stubBrowser(origin: string): void {
   ;(globalThis as Record<string, unknown>)['window'] = { location: { origin } }
 }
 
+/**
+ * Where the issue tracker's pairing flow remembered a registration. The flow is gone (design Q9); the
+ * skipped `agentTargetStore` cases below still read it until the target store moves in (P5).
+ */
+const PAIRING_STORAGE_PREFIX = 'relay-pairing:'
+
 function savePairing(paired: PairedDevice): void {
   localStorage.setItem(PAIRING_STORAGE_PREFIX + paired.deploymentId, JSON.stringify(paired))
 }
@@ -37,83 +43,8 @@ async function transportOver(device: DeviceDouble): Promise<LocalRelayTransport>
   return new LocalRelayTransport(new RelayClient(device.pairing, device.clientDeps()))
 }
 
-/** The one workspace the git stub knows about, and the prefix it is registered under. */
 const WORKSPACE_ID = 'wks_OLe8tU4HoS9xjMAJuz16yA'
 const CONVERSATION_ID = 'conv_eBDSuDrJ2V6vMAmsykyHJg'
-
-/**
- * A target computer that answers the six `workspace.git-*` reads (RLY-3-3).
- *
- * The answers are the masked shapes the app really produces — a repository is its handle (`api`),
- * a changed file is repository-relative — because the point of these tests is that nothing on
- * either side of the wire is an absolute path. Returns the list of inner commands it received.
- */
-function gitStub(
-  device: DeviceDouble,
-  workspaces: { projectPrefix: string; workspaceId: string }[] = [
-    { projectPrefix: 'DEV', workspaceId: WORKSPACE_ID },
-  ],
-): Record<string, unknown>[] {
-  const sent: Record<string, unknown>[] = []
-  const file = { path: 'src/a.js', status: 'M', additions: 1, deletions: 0, uncommitted: true }
-  device.stub('POST /v1/conversations/-/commands', async (request) => {
-    const inner = (await device.openCommand(request.body as never)) as unknown as Record<
-      string,
-      unknown
-    >
-    sent.push(inner)
-    const result = ((): unknown => {
-      switch (inner['type']) {
-        case 'workspace.list':
-          return { workspaces: workspaces.map((w) => ({ ...w, hasRoot: true })) }
-        case 'workspace.git-status':
-          return { repos: [{ name: 'api', branches: [], extraWorktrees: [] }] }
-        case 'workspace.git-stages':
-          return { stages: [{ code: 'DEV-412', stage: 'working', repos: [] }] }
-        case 'workspace.git-changes':
-          return {
-            repos: [
-              {
-                name: 'api',
-                path: 'api',
-                branches: [
-                  {
-                    branch: 'feature/DEV-412',
-                    base: 'develop',
-                    worktree: 'api',
-                    files: [file],
-                    commits: [],
-                    emptyReason: null,
-                  },
-                ],
-              },
-            ],
-          }
-        case 'workspace.git-file-diff':
-          return { diff: '--- a/src/a.js\n+++ b/src/a.js\n', truncated: false }
-        case 'workspace.git-commit-files':
-          return { files: [{ ...file, uncommitted: false }] }
-        default:
-          return {}
-      }
-    })()
-    return {
-      body: await device.sealEvent(CONTROL_CONVERSATION_ID, {
-        type: 'command.completed',
-        conversationId: CONTROL_CONVERSATION_ID,
-        generation: 0,
-        seq: 0,
-        emittedAtMs: 1789000130400,
-        commandId: inner['commandId'],
-        clientRequestId: inner['clientRequestId'],
-        outcome: 'ok',
-        revision: 0,
-        result,
-      }),
-    }
-  })
-  return sent
-}
 
 /**
  * A target computer that answers the 작업 group (RLY-3-4).
@@ -232,11 +163,6 @@ async function sha256Base64Url(bytes: Uint8Array): Promise<string> {
   return btoa(binary).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '')
 }
 
-/** The `workspace.list` answer every 작업 test starts from. */
-const ONE_WORKSPACE = {
-  workspaces: [{ projectPrefix: 'DEV', workspaceId: WORKSPACE_ID, hasRoot: true }],
-}
-
 describe('LocalRelayTransport', () => {
   // RLY-5-1. A conversation's revision, generation, pending permissions and event cursor now live in
   // a module-level scope keyed by `(deployment, device)` so that a path switch keeps them
@@ -253,16 +179,29 @@ describe('LocalRelayTransport', () => {
 
     const capabilities = await transport.capabilities()
 
-    expect(capabilities.protocolVersions).toEqual([1])
+    expect(capabilities.protocolVersions).toEqual([2])
     expect(capabilities.features.session).toBe('direct')
     expect(capabilities.features.folderPick).toBe('native')
-    // P1 removed the app's git reads; the row stays until protocol v2.
-    expect(capabilities.features.git).toBe('unsupported')
-    // RLY-3-11: `direct`, and now truthfully so — `listProjectMappings` reads `workspace.list`.
-    expect(capabilities.features.projects).toBe('direct')
+    expect(capabilities.features.workspaces).toBe('direct')
     expect(capabilities.features.sessionDelete).toBe('direct')
+    // P3 stores `instructions` and P4 applies them; the row says which (README §3.2).
+    expect(capabilities.features.instructions).toBe('unsupported')
+  })
+
+  it('takes a row the app did not answer for as unsupported, and ignores a row it does not know', async () => {
+    const device = await DeviceDouble.create()
+    device.features = { session: 'direct', git: 'direct' }
+    const transport = await transportOver(device)
+
+    const { features } = await transport.capabilities()
+
     // A feature the app did not answer for is not assumed to work.
-    expect(capabilities.features.widget).toBe('unsupported')
+    expect(features.workspaces).toBe('unsupported')
+    // A module this build does not have (design §12.2) is not a key of the table.
+    expect(Object.keys(features)).not.toContain('git')
+    expect(Object.keys(features).sort()).toEqual(
+      Object.keys(RELAY_LOCAL_CAPABILITIES).sort(),
+    )
   })
 
   /**
@@ -271,7 +210,7 @@ describe('LocalRelayTransport', () => {
    * RLY-3-10 found the device double answering a feature table that differed from the shipped app's
    * on six keys, so `expect(supports('projects')).toBe('unsupported')` passed while the real app
    * said `direct` and three transport methods threw. Both sides now read
-   * `desktop/protocol/fixtures/capabilities/capabilities.json`, which `src/capabilities.rs` writes, so
+   * `protocol/fixtures/capabilities/capabilities.json`, which `src/capabilities.rs` writes, so
    * a capability that is not true of the app cannot be asserted here.
    */
   it('answers the same feature table the app does, key for key', async () => {
@@ -303,10 +242,9 @@ describe('LocalRelayTransport', () => {
 
     const native: [() => Promise<unknown>, string][] = [
       [() => transport.pickFolder(), 'folderPick'],
-      // RLY-3-1 moved `probeRunners` and the four runner writes onto real commands, and RLY-3-5
-      // moved `pickFiles` — it is `attachment.pick` now, and its refusal is the app answering
+      // `pickFiles` is `attachment.pick`, and its refusal is the app answering
       // `native_confirm_required`, which the attachment tests below assert. `authenticateSession`
-      // is still one: a CLI login happens in that computer's own window and v1 has no command.
+      // is still one: a CLI login happens in that computer's own window and there is no command.
       [() => transport.authenticateSession('s', 'm'), 'runnerSecrets'],
     ]
     for (const [call, feature] of native) {
@@ -320,22 +258,7 @@ describe('LocalRelayTransport', () => {
       })
     }
 
-    // RLY-3-11 emptied the `unsupported` list for this transport: `listCliSessions` is
-    // `workspace.cli-sessions`, `listProjectMappings` is `workspace.list`, and `removeSession` is
-    // `conversation.remove`. What is left is the `native` pair above — the two the OS has to answer.
-    //
-    // The replacement for the old assertion is that a *mapping the target has not finished setting
-    // up* is still a typed refusal and not an empty answer: a prefix with no workspace on the other
-    // side cannot be created from here, because creating one means choosing a folder over there.
-    const unmapped = await transport
-      .setProjectMapping({ prefix: 'NOPE' })
-      .catch((e: unknown) => e)
-    expect(unmapped).toBeInstanceOf(AgentFeatureUnsupportedError)
-    expect(unmapped).toMatchObject({
-      feature: 'folderPick',
-      support: 'native',
-      message: 'agent.target.needsTargetComputer',
-    })
+    // Nothing else is refused this way: every other member is a command or a read route.
   })
 
   it('opens a snapshot from the protocol fixture and maps it to the store shape', async () => {
@@ -375,14 +298,18 @@ describe('LocalRelayTransport', () => {
 
     expect(updates[0]).toMatchObject({
       id: conversationId,
-      issueCode: 'DEV-1284',
       runnerId: 'rnr_8_YKxGubwT9Py97i4qTakQ',
       model: 'claude-opus-5',
+      workspaceId: 'wks_Dv9-WBNZPiULBKiZyhDXkQ',
       status: 'running',
-      title: 'DEV-1284 로그인 만료 처리',
+      title: '로그인 만료 처리',
+      // The domain object comes back exactly as `conversation.start` carried it (design §5.2).
+      context: inner['context'],
+      lastActivityAt: 1789000130000,
       permissionMode: 'plan',
       server: device.deploymentId,
     })
+    expect(Object.keys(updates[0]!)).not.toContain('issueCode')
     // The transcript the session store replays is built from the same snapshot.
     device.stub(`GET /v1/conversations/${conversationId}`, async () => ({
       body: await device.sealSnapshot(conversationId, inner, inner['seq'] as number),
@@ -559,34 +486,45 @@ describe('LocalRelayTransport', () => {
     const device = await DeviceDouble.create()
     const transport = await transportOver(device)
     // Exactly the row README §8 fixes — one timestamp (`updatedAt`), and no creation time.
+    const context = { kind: 'issue', id: 'DEV-1284', title: '로그인 만료 처리', meta: { priority: 'high' } }
     device.conversations = [
       {
         conversationId: 'conv_summary_1',
-        kind: 'issue',
-        projectId: 'prj_1',
-        issueCode: 'DEV-1284',
         revision: 4,
         generation: 1,
         updatedAt: 1789000130400,
-        orgId: 'org_1',
-        workspaceId: '/Users/me/src/tracker',
         runnerId: 'rnr_1',
         model: 'claude-opus-5',
         mode: 'plan',
-        title: 'DEV-1284 로그인 만료 처리',
+        title: '로그인 만료 처리',
         state: 'running',
+        workspaceId: WORKSPACE_ID,
+        context,
+      },
+      // The app's default folder and no domain object: both fields are simply absent.
+      {
+        conversationId: 'conv_summary_2',
+        revision: 0,
+        generation: 0,
+        updatedAt: 1789000130500,
+        runnerId: 'rnr_1',
+        model: 'claude-opus-5',
+        mode: '',
+        title: '메모 정리',
+        state: 'idle',
       },
     ]
 
     const sessions = await transport.listSessions()
 
-    expect(sessions).toHaveLength(1)
+    expect(sessions).toHaveLength(2)
     expect(sessions[0]).toMatchObject({
       id: 'conv_summary_1',
-      issueCode: 'DEV-1284',
       runnerId: 'rnr_1',
       model: 'claude-opus-5',
-      cwd: '/Users/me/src/tracker',
+      workspaceId: WORKSPACE_ID,
+      title: '로그인 만료 처리',
+      context,
       status: 'running',
       permissionMode: 'plan',
       // The row has no creation time, so the list must not invent one that reorders on refresh.
@@ -594,6 +532,55 @@ describe('LocalRelayTransport', () => {
       lastActivityAt: 1789000130400,
       server: device.deploymentId,
     })
+    expect(sessions[1]).toMatchObject({ id: 'conv_summary_2', title: '메모 정리', status: 'idle' })
+    expect(sessions[1]).not.toHaveProperty('workspaceId')
+    expect(sessions[1]).not.toHaveProperty('context')
+  })
+
+  // README §3.2: `conversation.start` carries `context?`, `instructions?` and an optional
+  // `workspaceId`, and none of v1's issue fields. The two fixtures are the two ends of it.
+  it('starts a conversation with the v2 fields, and leaves out what was not given', async () => {
+    const device = await DeviceDouble.create()
+    const transport = await transportOver(device)
+    const fixture = (name: string) =>
+      (JSON.parse(readFileSync(new URL(`../../../../protocol/fixtures/${name}`, import.meta.url), 'utf8')) as {
+        inner: Record<string, unknown>
+      }).inner
+    const full = fixture('conversation.start.json')
+    const bundled = fixture('variants/conversation.start.bundled.json')
+    const snapshot = fixture('variants/conversation.snapshot.no-context.json')
+    device.stub('GET /v1/conversations/conv_', async (request) => {
+      const id = decodeURIComponent(request.path.split('/')[3]!)
+      return { body: await device.sealSnapshot(id, { ...snapshot, conversationId: id }, 0) }
+    })
+
+    await transport.startSession({
+      runnerId: full['runnerId'] as string,
+      model: full['model'] as string,
+      permissionMode: full['mode'] as string,
+      workspaceId: full['workspaceId'] as string,
+      title: full['title'] as string,
+      context: full['context'] as never,
+      instructions: full['instructions'] as string,
+    })
+    // An empty workspace id is not sent: the app refuses `""` (README §3.2).
+    const session = await transport.startSession({
+      runnerId: bundled['runnerId'] as string,
+      model: bundled['model'] as string,
+      permissionMode: bundled['mode'] as string,
+      workspaceId: '',
+    })
+
+    const [first, second] = device.received.map((r) => r.inner as unknown as Record<string, unknown>)
+    expect(Object.keys(first!)).toEqual(Object.keys(full))
+    for (const key of ['runnerId', 'model', 'mode', 'workspaceId', 'title', 'context', 'instructions']) {
+      expect(first![key]).toEqual(full[key])
+    }
+    expect(Object.keys(second!)).toEqual(Object.keys(bundled))
+    expect(second!['expectedRevision']).toBeNull()
+    expect(session).toMatchObject({ title: '메모 정리', runnerId: 'rnr_8_YKxGubwT9Py97i4qTakQ' })
+    expect(session).not.toHaveProperty('context')
+    expect(session).not.toHaveProperty('workspaceId')
   })
 
   it('sends a prompt as conversation.prompt carrying the revision it last saw', async () => {
@@ -611,79 +598,6 @@ describe('LocalRelayTransport', () => {
       expectedRevision: 0,
     })
     expect(device.received[0]!.path).toBe(`/v1/conversations/${conversationId}/commands`)
-  })
-
-  it('asks trigger.list for what the target computer skipped and why', async () => {
-    const device = await DeviceDouble.create()
-    const transport = await transportOver(device)
-    const skipped = { jobId: 'job_1', triggerId: 'trg_1', reason: 'no_mapping', prefix: 'FON' }
-    const sent: Record<string, unknown>[] = []
-    device.stub('POST /v1/conversations/-/commands', async (request) => {
-      const inner = await device.openCommand(request.body as never)
-      sent.push(inner as unknown as Record<string, unknown>)
-      return {
-        body: await device.sealEvent(CONTROL_CONVERSATION_ID, {
-          type: 'command.completed',
-          conversationId: CONTROL_CONVERSATION_ID,
-          generation: 0,
-          seq: 0,
-          emittedAtMs: 1789000130400,
-          commandId: inner.commandId,
-          clientRequestId: inner.clientRequestId,
-          outcome: 'ok',
-          revision: 0,
-          result: { running: [], skipped: [skipped] },
-        }),
-      }
-    })
-
-    const state = await transport.listTriggerState()
-
-    // A control read: conversation `-`, generation 0, no revision, no arguments (README §3.2).
-    expect(sent).toHaveLength(1)
-    expect(sent[0]).toMatchObject({
-      type: 'trigger.list',
-      conversationId: CONTROL_CONVERSATION_ID,
-      generation: 0,
-      expectedRevision: null,
-    })
-    expect(state.skipped).toEqual([skipped])
-    expect(state.running).toEqual([])
-  })
-
-  // IST-28. A poke is a control command with nothing in it but its type.
-  it('sends trigger.poll-now as a bare control command', async () => {
-    const device = await DeviceDouble.create()
-    const transport = await transportOver(device)
-    const sent: Record<string, unknown>[] = []
-    device.stub('POST /v1/conversations/-/commands', async (request) => {
-      const inner = await device.openCommand(request.body as never)
-      sent.push(inner as unknown as Record<string, unknown>)
-      return {
-        body: await device.sealEvent(CONTROL_CONVERSATION_ID, {
-          type: 'command.completed',
-          conversationId: CONTROL_CONVERSATION_ID,
-          generation: 0,
-          seq: 0,
-          emittedAtMs: 1789000130400,
-          commandId: inner.commandId,
-          clientRequestId: inner.clientRequestId,
-          outcome: 'ok',
-          revision: 0,
-          result: { accepted: true },
-        }),
-      }
-    })
-
-    await transport.pollTriggersNow()
-
-    expect(sent).toHaveLength(1)
-    expect(sent[0]).toMatchObject({
-      type: 'trigger.poll-now',
-      conversationId: CONTROL_CONVERSATION_ID,
-      generation: 0,
-      expectedRevision: null,
-    })
   })
 
   // RLY-5-61. The question is recorded so a reload can show it, but it must not be *streamed* into
@@ -1056,7 +970,7 @@ describe('LocalRelayTransport', () => {
   it('sends every model of a runner, not the first one', async () => {
     const device = await DeviceDouble.create()
     const transport = await transportOver(device)
-    const sent = gitStub(device)
+    const sent = taskStub(device, () => ({}))
     const runner = {
       id: 'rnr_1',
       name: '로컬 Ollama',
@@ -1080,437 +994,114 @@ describe('LocalRelayTransport', () => {
     expect((cleared['runner'] as Record<string, unknown>)['models']).toEqual([])
   })
 
-  // RLY-5-56. Clearing a default has to be said out loud. `JSON.stringify` drops an `undefined`
-  // key, and the app reads an absent field as "leave what is stored" — so a mapping whose runner was
-  // just set back to 기본 runner… would have arrived saying nothing about the runner at all.
-  it('says a cleared default is empty rather than leaving it out', async () => {
+  // ── Workspaces (README §3.2) ─────────────────────────────────────────────
+
+  // The folder chooser a page *can* reach: it runs on this computer, the command carries no path in
+  // either direction, and the page names the workspace by a key of its own (README §3.2).
+  it('asks the app to open its folder chooser for a key, and never names a path', async () => {
     const device = await DeviceDouble.create()
     const transport = await transportOver(device)
-    const sent = gitStub(device)
+    const sent = taskStub(device, () => ({
+      workspaceId: WORKSPACE_ID,
+      key: 'notes',
+      hasRoot: true,
+      defaultRunnerId: null,
+      defaultModel: null,
+      registeredAt: '2026-11-18T00:00:00Z',
+    }))
 
-    await transport.setProjectMapping({ prefix: 'DEV' } as never)
-
-    const write = sent.find((c) => c['type'] === 'workspace.set-defaults')!
-    expect(write['defaultRunnerId']).toBe('')
-    expect(write['defaultModel']).toBe('')
-    expect(write['extraPrompt']).toBe('')
-    // And a value still travels as itself.
-    await transport.setProjectMapping({ prefix: 'DEV', defaultRunnerId: 'rnr_1' } as never)
-    const second = sent.filter((c) => c['type'] === 'workspace.set-defaults').at(-1)!
-    expect(second['defaultRunnerId']).toBe('rnr_1')
-  })
-
-  // RLY-5-53. The folder chooser a browser *can* reach: it runs on the target computer, the command
-  // carries no path in either direction, and the answer is `hasRoot` rather than a directory.
-  it('asks the target computer to open its folder chooser, and never names a path', async () => {
-    const device = await DeviceDouble.create()
-    const transport = await transportOver(device)
-    const sent: Record<string, unknown>[] = []
-    device.stub('POST /v1/conversations/-/commands', async (request) => {
-      const inner = (await device.openCommand(request.body as never)) as unknown as Record<
-        string,
-        unknown
-      >
-      sent.push(inner)
-      const result =
-        inner['type'] === 'workspace.list'
-          ? { workspaces: [] }
-          : { workspaceId: WORKSPACE_ID, projectPrefix: 'DEV', hasRoot: true }
-      return {
-        body: await device.sealEvent(CONTROL_CONVERSATION_ID, {
-          type: 'command.completed',
-          conversationId: CONTROL_CONVERSATION_ID,
-          generation: 0,
-          seq: 0,
-          emittedAtMs: 1789000130400,
-          commandId: inner['commandId'],
-          clientRequestId: inner['clientRequestId'],
-          outcome: 'ok',
-          revision: 0,
-          result,
-        } as never),
-      }
-    })
-
-    const mapping = await transport.registerProjectRoot({ prefix: 'DEV', orgId: 'org_1' })
+    const workspace = await transport.registerWorkspaceRoot('notes')
 
     const register = sent.find((c) => c['type'] === 'workspace.register-root')!
-    // Addressed by prefix, because this mapping has no workspace yet — that is the case a browser
-    // could not do anything about before.
-    expect(register['projectPrefix']).toBe('DEV')
-    expect(register['orgId']).toBe('org_1')
-    expect(register['workspaceId']).toBeUndefined()
-    // Not one field of it is a path, in either direction.
-    expect(JSON.stringify(register)).not.toContain('/')
-    expect(mapping.hasRoot).toBe(true)
-    // Nothing came back here because this double answered without a `root`; when the app does send
-    // one (the loopback road, RLY-5-55) it lands on the mapping — see below.
-    expect(mapping.sourcePath).toBeUndefined()
-  })
-
-  // RLY-5-55. On the loopback the app answers with the directory, and the screen shows it rather
-  // than a stand-in sentence. `hasRoot` stays the question about existence for the other road.
-  it('carries the root through when the app is willing to name it', async () => {
-    const device = await DeviceDouble.create()
-    const transport = await transportOver(device)
-    device.stub('POST /v1/conversations/-/commands', async (request) => {
-      const inner = (await device.openCommand(request.body as never)) as unknown as Record<
-        string,
-        unknown
-      >
-      const result =
-        inner['type'] === 'workspace.list'
-          ? {
-              workspaces: [
-                {
-                  workspaceId: WORKSPACE_ID,
-                  projectPrefix: 'DEV',
-                  hasRoot: true,
-                  root: '/Users/me/work/project',
-                },
-              ],
-            }
-          : {}
-      return {
-        body: await device.sealEvent(CONTROL_CONVERSATION_ID, {
-          type: 'command.completed',
-          conversationId: CONTROL_CONVERSATION_ID,
-          generation: 0,
-          seq: 0,
-          emittedAtMs: 1789000130400,
-          commandId: inner['commandId'],
-          clientRequestId: inner['clientRequestId'],
-          outcome: 'ok',
-          revision: 0,
-          result,
-        } as never),
-      }
-    })
-
-    const [mapping] = await transport.listProjectMappings()
-
-    expect(mapping!.sourcePath).toBe('/Users/me/work/project')
-    expect(mapping!.hasRoot).toBe(true)
-  })
-
-  // RLY-3-3. What matters about the git group is not that the calls succeed but that the browser
-  // never names a directory: every command goes out with a `wks_` id it got from `workspace.list`,
-  // and the repository it addresses afterwards is the handle the app itself minted.
-  it('addresses git reads by workspace id, resolved from the issue code prefix', async () => {
-    const device = await DeviceDouble.create()
-    const transport = await transportOver(device)
-    const sent = gitStub(device)
-
-    const status = await transport.scanIssueGitStatus('DEV-412', true)
-    const stages = await transport.scanIssueStages(['DEV-412', 'OPS-7', 'not-a-code-'])
-    const changes = await transport.scanIssueChanges('DEV-412')
-    const diff = await transport.readIssueFileDiff('DEV-412', {
-      repoPath: 'api',
-      branch: 'feature/DEV-412',
-      base: 'develop',
-      worktree: 'api',
-      file: { path: 'src/a.js', status: 'M', additions: 1, deletions: 0, uncommitted: true },
-    })
-    const files = await transport.readCommitFiles('DEV-412', 'api', 'abc123')
-
-    // The registry is asked once and reused: a screenful of rows must not cost a list per row.
-    expect(sent.filter((c) => c['type'] === 'workspace.list')).toHaveLength(1)
-    expect(sent.map((c) => c['type'])).toEqual([
-      'workspace.list',
-      'workspace.git-status',
-      'workspace.git-stages',
-      'workspace.git-changes',
-      'workspace.git-file-diff',
-      'workspace.git-commit-files',
-    ])
-    for (const command of sent.slice(1)) {
-      expect(command['workspaceId']).toBe(WORKSPACE_ID)
-      expect(command['conversationId']).toBe(CONTROL_CONVERSATION_ID)
-      expect(command['expectedRevision']).toBeNull()
-    }
-    expect(sent[1]).toMatchObject({ issueCode: 'DEV-412', fetch: true })
-    // A code whose prefix has no workspace is dropped, not sent and not failed over.
-    expect(sent[2]!['issueCodes']).toEqual(['DEV-412'])
-    expect(sent[3]).toMatchObject({ issueCode: 'DEV-412' })
-    expect(sent[4]).toMatchObject({
-      issueCode: 'DEV-412',
-      path: 'src/a.js',
-      // An uncommitted file is read from the checkout; `base` is the app's to resolve, not ours.
-      side: 'worktree',
-      repo: 'api',
-      branch: 'feature/DEV-412',
-    })
-    expect(sent[4]!['base']).toBeUndefined()
-    expect(sent[5]).toMatchObject({ sha: 'abc123', repo: 'api' })
-
-    // Nothing in any command is a path on the target computer. A branch name and a
-    // repository-relative file both contain a slash, so what is checked is that no string *starts*
-    // with one — which is what an absolute path looks like and what design §5 forbids sending.
-    expect(JSON.stringify(sent)).not.toMatch(/"\/[^"]*"/)
-
-    // And the answers arrive in the shapes the viewer renders, with no `root` invented for them.
-    expect(status.root).toBeUndefined()
-    expect(status.repos[0]).toMatchObject({ name: 'api' })
-    expect(stages).toEqual([{ code: 'DEV-412', stage: 'working', repos: [] }])
-    expect(changes.root).toBeUndefined()
-    expect(changes.repos[0]).toMatchObject({ name: 'api', path: 'api' })
-    expect(diff).toBe('--- a/src/a.js\n+++ b/src/a.js\n')
-    expect(files).toEqual([
-      { path: 'src/a.js', status: 'M', additions: 1, deletions: 0, uncommitted: false },
-    ])
-  })
-
-  // IST-115-4. An app older than `releaseBranches` refuses the whole command over an unknown field,
-  // so the field goes out only when the user named deploy branches.
-  it('sends release branches with a stage scan only when there are some', async () => {
-    const device = await DeviceDouble.create()
-    const transport = await transportOver(device)
-    const sent = gitStub(device)
-
-    await transport.scanIssueStages(['DEV-412'])
-    await transport.scanIssueStages(['DEV-412'], [])
-    await transport.scanIssueStages(['DEV-412'], ['main', 'release/*'])
-
-    const scans = sent.filter((c) => c['type'] === 'workspace.git-stages')
-    expect(scans).toHaveLength(3)
-    expect('releaseBranches' in scans[0]!).toBe(false)
-    expect('releaseBranches' in scans[1]!).toBe(false)
-    expect(scans[2]!['releaseBranches']).toEqual(['main', 'release/*'])
-  })
-
-  // A commit picked under a branch is read from the repository, not from the checkout — the
-  // object is in the shared store either way and the worktree may be on something else now.
-  it('picks the diff side from the target the viewer chose', async () => {
-    const device = await DeviceDouble.create()
-    const transport = await transportOver(device)
-    const sent = gitStub(device)
-    const file = { path: 'src/a.js', status: 'M', additions: 1, deletions: 0, uncommitted: false }
-
-    await transport.readIssueFileDiff('DEV-412', {
-      repoPath: 'api',
-      branch: 'feature/DEV-412',
-      commit: 'abc123',
-      worktree: 'api',
-      file,
-    })
-    await transport.readIssueFileDiff('DEV-412', {
-      repoPath: 'api',
-      branch: 'feature/DEV-412',
-      worktree: null,
-      file,
-    })
-
-    const diffs = sent.filter((c) => c['type'] === 'workspace.git-file-diff')
-    expect(diffs[0]).toMatchObject({ side: 'commit', commit: 'abc123' })
-    expect(diffs[1]!['side']).toBe('committed')
-    expect(diffs[1]!['commit']).toBeUndefined()
-  })
-
-  // RLY-3-4. The 작업 group: one of the project's own commands, a branch, and a proposal. What is
-  // under test is the same property as the git group's — the browser addresses a `wks_` id and
-  // never a directory — plus the one thing only this group has: a proposal is not a write.
-  it('runs a task, creates a branch and proposes a change, all by workspace id', async () => {
-    const device = await DeviceDouble.create()
-    const transport = await transportOver(device)
-    const sent = taskStub(device, (inner) => {
-      switch (inner['type']) {
-        case 'workspace.list':
-          return ONE_WORKSPACE
-        case 'workspace.run-task':
-          return {
-            exitCode: 0,
-            stdout: 'all good\n',
-            stderr: '',
-            truncated: false,
-            durationMs: 812,
-            timedOut: false,
-          }
-        case 'workspace.create-branch':
-          return { branch: 'feat/DEV-412-login', base: 'main', alreadyExisted: false }
-        case 'workspace.propose-file-change':
-          return {
-            path: 'src/a.ts',
-            diff: '--- a/src/a.ts\n+++ b/src/a.ts\n-old\n+new\n',
-            applied: false,
-            addedLines: 1,
-            removedLines: 1,
-            isNew: false,
-          }
-        default:
-          return {}
-      }
-    })
-
-    const task = await transport.runTask('npm run lint', WORKSPACE_ID)
-    const branch = await transport.createBranch(WORKSPACE_ID, 'feat/DEV-412-login', 'main')
-    const proposal = await transport.proposeFileChange(WORKSPACE_ID, 'src/a.ts', 'new\n')
-
-    expect(sent.map((c) => c['type'])).toEqual([
-      'workspace.run-task',
-      'workspace.create-branch',
-      'workspace.propose-file-change',
-    ])
-    for (const command of sent) {
-      expect(command['workspaceId']).toBe(WORKSPACE_ID)
-      expect(command['conversationId']).toBe(CONTROL_CONVERSATION_ID)
-      expect(command['expectedRevision']).toBeNull()
-    }
-    expect(sent[0]).toMatchObject({ command: 'npm run lint' })
-    expect(sent[1]).toMatchObject({ name: 'feat/DEV-412-login', base: 'main' })
-    expect(sent[2]).toMatchObject({ path: 'src/a.ts', content: 'new\n' })
-    // A `wks_` id resolves on its own, so the registry is not even consulted.
-    expect(sent.some((c) => c['type'] === 'workspace.list')).toBe(false)
-
-    expect(task).toMatchObject({
-      command: 'npm run lint',
-      cwd: WORKSPACE_ID,
-      exitCode: 0,
-      stdout: 'all good\n',
-      durationMs: 812,
-      truncated: false,
-      timedOut: false,
-    })
-    expect(branch).toEqual({
-      branch: 'feat/DEV-412-login',
-      base: 'main',
-      cwd: WORKSPACE_ID,
-      alreadyExisted: false,
-    })
-    // `resolvedPath` is the absolute path of the target file, so there is none to report here —
-    // the relative `path` is what a reviewer reads and the only one that crossed (design §5).
-    expect(proposal).toEqual({
-      path: 'src/a.ts',
-      resolvedPath: '',
-      exists: true,
-      diff: '--- a/src/a.ts\n+++ b/src/a.ts\n-old\n+new\n',
-      addedLines: 1,
-      removedLines: 1,
-      isNew: false,
-    })
-  })
-
-  /**
-   * The refusal the allow-list exists to produce reaches the caller as a code, not as an empty
-   * result. `task_not_allowed` is what a screen turns into "그 명령은 실행할 수 없습니다".
-   */
-  it('surfaces task_not_allowed and branch_name_invalid as coded rejections', async () => {
-    const device = await DeviceDouble.create()
-    const transport = await transportOver(device)
-    taskStub(device, (inner) =>
-      inner['type'] === 'workspace.run-task'
-        ? { reject: { code: 'task_not_allowed', message: '허용되지 않은 명령입니다' } }
-        : { reject: { code: 'branch_name_invalid', message: '브랜치 이름을 쓸 수 없습니다' } },
+    // `{ key }` and the common fields, nothing else — the app decodes with `deny_unknown_fields`.
+    expect(Object.keys(register).sort()).toEqual(
+      ['clientRequestId', 'commandId', 'conversationId', 'expectedRevision', 'generation', 'issuedAtMs', 'key', 'type'].sort(),
     )
-
-    const refusedTask = await transport
-      .runTask('rm -rf /', WORKSPACE_ID)
-      .catch((e: unknown) => e)
-    expect(refusedTask).toBeInstanceOf(RelayCommandRejectedError)
-    expect(refusedTask).toMatchObject({ code: 'REFUSED', rejectionCode: 'task_not_allowed' })
-
-    const refusedBranch = await transport
-      .createBranch(WORKSPACE_ID, '../x', null)
-      .catch((e: unknown) => e)
-    expect(refusedBranch).toMatchObject({ rejectionCode: 'branch_name_invalid' })
-  })
-
-  /** An absolute path is not a workspace id, and turning it into one would be sending a path. */
-  it('refuses to turn a directory into a workspace id', async () => {
-    const device = await DeviceDouble.create()
-    const transport = await transportOver(device)
-    const sent = taskStub(device, () => ONE_WORKSPACE)
-
-    const error = await transport.runTask('npm run lint', '/Users/me/src/tracker').catch((e) => e)
-
-    expect(error).toBeInstanceOf(AgentFeatureUnsupportedError)
-    expect(error).toMatchObject({ feature: 'jobs', support: 'native' })
-    expect(sent).toHaveLength(0)
-  })
-
-  // The job reads, which used to be answered out of the live event map alone — so a tab opened
-  // after a job started saw nothing at all.
-  it('reads jobs and logs over the contract and dispatches by workspace id', async () => {
-    const device = await DeviceDouble.create()
-    const transport = await transportOver(device)
-    const record = {
-      id: 'job_wpyG8EIYwv3b30o3jXC0nA',
-      issueCode: 'DEV-412',
-      mode: 'execute',
-      runnerId: 'rnr_1',
-      model: 'claude-opus-5',
-      status: 'running',
-      createdAt: 1789000130400,
-      server: device.deploymentId,
+    expect(register['key']).toBe('notes')
+    expect(register['conversationId']).toBe(CONTROL_CONVERSATION_ID)
+    expect(workspace).toEqual({
       workspaceId: WORKSPACE_ID,
-    }
-    const sent = taskStub(device, (inner) => {
-      switch (inner['type']) {
-        case 'workspace.list':
-          return ONE_WORKSPACE
-        case 'job.list':
-          return { jobs: [record] }
-        case 'job.get':
-          return inner['jobId'] === record.id
-            ? record
-            : { reject: { code: 'job_not_found', message: '작업을 찾을 수 없습니다' } }
-        case 'job.log':
-          return { text: 'tail of the log\n', truncated: true }
-        case 'job.dispatch':
-          // The app mints the real id; the one the browser proposed is only the command handle.
-          return { jobId: 'job_MintedByTheAppNotTheBrowser' }
-        default:
-          return {}
-      }
+      key: 'notes',
+      hasRoot: true,
+      registeredAt: '2026-11-18T00:00:00Z',
     })
-
-    expect(await transport.listJobs()).toEqual([record])
-    expect(await transport.getJob(record.id)).toMatchObject({ id: record.id })
-    // A job this target does not have is a "no", not a thrown failure: the caller asked whether
-    // it exists.
-    expect(await transport.getJob('job_00000000000000000000AA')).toBeNull()
-    expect(await transport.readJobLog(record.id, 'stdout', 1024)).toBe('tail of the log\n')
-
-    // No `cwd` anywhere, and the issue code's prefix is what named the workspace.
-    const job = await transport.dispatchJob({
-      issueCode: 'DEV-412',
-      mode: 'execute',
-      runnerId: 'rnr_1',
-      model: 'claude-opus-5',
-      prompt: '고쳐줘',
-    })
-    const dispatch = sent.find((c) => c['type'] === 'job.dispatch')!
-    expect(dispatch['workspaceId']).toBe(WORKSPACE_ID)
-    expect(dispatch['cwd']).toBeUndefined()
-    // The accumulated transcript is not a field of the contract; continuity is `previousSessionId`.
-    expect(dispatch['messages']).toBeUndefined()
-    expect(job).toMatchObject({ issueCode: 'DEV-412', status: 'queued', workspaceId: WORKSPACE_ID })
-    // D-10: the record is keyed by the id the app answered with, so later `job.*` events settle
-    // it — a record under the proposed id would be a phantom row stuck at `queued` forever.
-    expect(job.id).toBe('job_MintedByTheAppNotTheBrowser')
-    expect(job.id).not.toBe(dispatch['jobId'])
-    expect(sent.map((c) => c['type'])).toEqual([
-      'job.list',
-      'job.get',
-      'job.get',
-      'job.log',
-      'workspace.list',
-      'job.dispatch',
-    ])
+    // This double answered without a `root`, so none is invented.
+    expect(workspace).not.toHaveProperty('root')
   })
 
-  /** A workspace nobody has registered on the target computer is not a silent empty answer. */
-  it('sends the user to the target computer when the project has no workspace', async () => {
+  it('reports a cancelled folder dialog as the coded refusal it is', async () => {
     const device = await DeviceDouble.create()
     const transport = await transportOver(device)
-    gitStub(device, [])
+    taskStub(device, () => ({
+      reject: { code: 'native_confirm_required', message: '폴더를 고르지 않았습니다' },
+    }))
 
-    const error = await transport.scanIssueChanges('DEV-412').catch((e: unknown) => e)
-    expect(error).toBeInstanceOf(AgentFeatureUnsupportedError)
-    expect(error).toMatchObject({
-      feature: 'git',
-      support: 'native',
-      message: 'agent.target.needsTargetComputer',
+    const error = await transport.registerWorkspaceRoot('notes').catch((e: unknown) => e)
+
+    expect(error).toBeInstanceOf(RelayCommandRejectedError)
+    expect((error as RelayCommandRejectedError).rejectionCode).toBe('native_confirm_required')
+  })
+
+  // RLY-5-55. On this computer the app answers with the directory, and the screen shows it rather
+  // than a stand-in sentence. `hasRoot` stays the question about existence for any other asker.
+  it('reads the workspaces with the root only when the app names it', async () => {
+    const device = await DeviceDouble.create()
+    const transport = await transportOver(device)
+    taskStub(device, () => ({
+      workspaces: [
+        {
+          workspaceId: WORKSPACE_ID,
+          key: 'notes',
+          defaultRunnerId: 'rnr_1',
+          defaultModel: null,
+          defaultEffort: 'high',
+          hasRoot: true,
+          registeredAt: '2026-11-18T00:00:00Z',
+          root: '/Users/me/work/notes',
+        },
+        {
+          workspaceId: 'wks_Dv9-WBNZPiULBKiZyhDXkQ',
+          key: 'acme/DEV',
+          defaultRunnerId: null,
+          defaultModel: null,
+          hasRoot: false,
+          registeredAt: '2026-11-18T00:00:00Z',
+        },
+      ],
+    }))
+
+    const [named, unnamed] = await transport.listWorkspaces()
+
+    expect(named).toEqual({
+      workspaceId: WORKSPACE_ID,
+      key: 'notes',
+      hasRoot: true,
+      root: '/Users/me/work/notes',
+      defaultRunnerId: 'rnr_1',
+      defaultEffort: 'high',
+      registeredAt: '2026-11-18T00:00:00Z',
     })
+    expect(unnamed).toMatchObject({ key: 'acme/DEV', hasRoot: false })
+    expect(unnamed).not.toHaveProperty('root')
+  })
+
+  // RLY-5-56, in v2's terms: an absent field is left as stored and `''` clears it (README §3.2), so
+  // the transport sends exactly what it is given — a cleared default as `''`, an untouched one not at all.
+  it('says a cleared default is empty and leaves out what it was not given', async () => {
+    const device = await DeviceDouble.create()
+    const transport = await transportOver(device)
+    const sent = taskStub(device, () => ({ workspaceId: WORKSPACE_ID, key: 'notes', hasRoot: true }))
+
+    await transport.setWorkspaceDefaults(WORKSPACE_ID, { defaultRunnerId: '', defaultModel: 'claude-opus-5' })
+    await transport.removeWorkspace(WORKSPACE_ID)
+
+    const write = sent.find((c) => c['type'] === 'workspace.set-defaults')!
+    expect(write['workspaceId']).toBe(WORKSPACE_ID)
+    expect(write['defaultRunnerId']).toBe('')
+    expect(write['defaultModel']).toBe('claude-opus-5')
+    expect(write).not.toHaveProperty('extraPrompt')
+    expect(write).not.toHaveProperty('defaultEffort')
+    expect(sent.find((c) => c['type'] === 'workspace.remove')).toMatchObject({ workspaceId: WORKSPACE_ID })
   })
 
   // ── 첨부 (RLY-3-5) ─────────────────────────────────────────────────────────
@@ -1695,99 +1286,6 @@ describe('LocalRelayTransport', () => {
   // ── RLY-3-11: the rows that had no command ────────────────────────────────
 
   /**
-   * A mapping is a workspace (D-1, D-6).
-   *
-   * `capabilities.projects` answered `direct` while all three methods threw `unsupported`, so the
-   * browser drew the screen and broke on the first call. What they answer now is the registry —
-   * `workspace.list` for the read, `workspace.set-defaults` for the write, `workspace.remove` for the
-   * delete — and the row carries `workspaceId`/`hasRoot` **instead of** a path, because design §5 does
-   * not send one.
-   */
-  it('reads project mappings out of the workspace registry, with no path in them', async () => {
-    const device = await DeviceDouble.create()
-    const transport = await transportOver(device)
-    const sent = taskStub(device, (inner) => {
-      switch (inner['type']) {
-        case 'workspace.list':
-          return {
-            workspaces: [
-              {
-                workspaceId: WORKSPACE_ID,
-                orgId: 'org_9f3c21',
-                projectPrefix: 'DEV',
-                defaultRunnerId: 'rnr_claude',
-                defaultModel: 'sonnet',
-                hasRoot: true,
-                registeredAt: '2026-09-12T00:00:00.000Z',
-              },
-              {
-                workspaceId: 'wks_00000000000000000000AA',
-                orgId: null,
-                projectPrefix: 'OPS',
-                defaultRunnerId: null,
-                defaultModel: null,
-                hasRoot: false,
-                registeredAt: '2026-09-12T00:00:00.000Z',
-              },
-            ],
-          }
-        case 'workspace.set-defaults':
-          return {
-            workspaceId: WORKSPACE_ID,
-            orgId: 'org_9f3c21',
-            projectPrefix: 'DEV',
-            defaultRunnerId: 'rnr_gemini',
-            defaultModel: 'flash',
-            hasRoot: true,
-            registeredAt: '2026-09-12T00:00:00.000Z',
-          }
-        default:
-          return { removed: true }
-      }
-    })
-
-    const mappings = await transport.listProjectMappings()
-    expect(sent[0]?.['type']).toBe('workspace.list')
-    expect(mappings).toEqual([
-      {
-        prefix: 'DEV',
-        orgId: 'org_9f3c21',
-        workspaceId: WORKSPACE_ID,
-        hasRoot: true,
-        defaultRunnerId: 'rnr_claude',
-        defaultModel: 'sonnet',
-      },
-      {
-        prefix: 'OPS',
-        orgId: undefined,
-        workspaceId: 'wks_00000000000000000000AA',
-        hasRoot: false,
-        defaultRunnerId: undefined,
-        defaultModel: undefined,
-      },
-    ])
-    // `sourcePath` is absent, not empty: "this target does not say where" is a different statement
-    // from "no folder is registered", and `hasRoot` is the one that answers the second.
-    expect(mappings[0]).not.toHaveProperty('sourcePath')
-
-    // The write is `workspace.set-defaults`, addressed by the id the list handed back — the caller
-    // passes a prefix and never a path.
-    const saved = await transport.setProjectMapping({
-      prefix: 'DEV',
-      defaultRunnerId: 'rnr_gemini',
-      defaultModel: 'flash',
-    })
-    const put = sent.find((c) => c['type'] === 'workspace.set-defaults')
-    expect(put?.['workspaceId']).toBe(WORKSPACE_ID)
-    expect(put).not.toHaveProperty('sourcePath')
-    expect(saved.defaultRunnerId).toBe('rnr_gemini')
-    expect(saved.workspaceId).toBe(WORKSPACE_ID)
-
-    await transport.removeProjectMapping('DEV', 'org_9f3c21')
-    expect(sent.find((c) => c['type'] === 'workspace.remove')?.['workspaceId']).toBe(WORKSPACE_ID)
-  })
-
-  /**
    * `session_runners`, and with it `supportsStreaming()` (D-5).
    *
    * The heaviest defect of the RLY-3-10 verification, because it failed *looking like success*:
@@ -1835,36 +1333,30 @@ describe('LocalRelayTransport', () => {
   /**
    * `workspace.cli-sessions` (D-3).
    *
-   * The desktop command took a `cwd` and checked nothing; this one takes a `wks_` id and the target
-   * resolves it. The refusal for a workspace with no folder is a **typed** refusal rather than an
-   * empty list — an empty list reads as "there is nothing to continue".
+   * The issue tracker's desktop command took a `cwd` and checked nothing; this one takes a `wks_` id
+   * and the app resolves it. A workspace with no folder is a coded refusal rather than an empty list —
+   * an empty list reads as "there is nothing to continue".
    */
   it('asks for the CLI history by workspace, and refuses rather than answering an empty list', async () => {
     const device = await DeviceDouble.create()
     const transport = await transportOver(device)
     const sent = taskStub(device, (inner) => {
-      if (inner['type'] === 'workspace.list') {
-        return { workspaces: [{ projectPrefix: 'DEV', workspaceId: WORKSPACE_ID, hasRoot: true }] }
-      }
       if (inner['workspaceId'] !== WORKSPACE_ID) {
-        return { reject: { code: 'native_confirm_required', message: '대상 컴퓨터에서 폴더 선택 필요' } }
+        return { reject: { code: 'native_confirm_required', message: '이 컴퓨터에서 폴더 선택 필요' } }
       }
       return { sessions: [{ sessionId: 'sess-1', title: '재로그인 흐름', modifiedAt: 1789000000000 }] }
     })
 
-    // A project prefix, an issue code or a `wks_` id — never a path.
-    const found = await transport.listCliSessions('DEV-412', 10)
+    const found = await transport.listCliSessions(WORKSPACE_ID, 10)
     expect(found).toEqual([{ sessionId: 'sess-1', title: '재로그인 흐름', modifiedAt: 1789000000000 }])
     const asked = sent.find((c) => c['type'] === 'workspace.cli-sessions')
     expect(asked?.['workspaceId']).toBe(WORKSPACE_ID)
     expect(asked?.['limit']).toBe(10)
     expect(asked).not.toHaveProperty('cwd')
 
-    // A prefix the target has no workspace for cannot be resolved from here, and the refusal says
-    // where to go rather than answering nothing.
-    const refused = await transport.listCliSessions('OPS-1', 10).catch((e: unknown) => e)
-    expect(refused).toBeInstanceOf(AgentFeatureUnsupportedError)
-    expect(refused).toMatchObject({ support: 'native', message: 'agent.target.needsTargetComputer' })
+    const refused = await transport.listCliSessions('wks_NoRootYet', 10).catch((e: unknown) => e)
+    expect(refused).toBeInstanceOf(RelayCommandRejectedError)
+    expect((refused as RelayCommandRejectedError).rejectionCode).toBe('native_confirm_required')
   })
 
   /** `conversation.remove` — the delete the 에이전트 관리 screen had locked out. */
@@ -2108,57 +1600,10 @@ describe('LocalRelayTransport', () => {
     })
   })
 
-  /** `trigger.list` answers `workerActive`, which is what separates an empty queue from no answer. */
-  it('reports whether the target computer has a trigger worker at all', async () => {
-    const device = await DeviceDouble.create()
-    const transport = await transportOver(device)
-    taskStub(device, () => ({
-      running: [],
-      skipped: [],
-      workerActive: false,
-    }))
-
-    const state = await transport.listTriggerState()
-    expect(state).toEqual({ running: [], skipped: [], workerActive: false })
-  })
 })
 
-describe('sourceDiffStore over a relay target', () => {
-  beforeEach(() => {
-    setActivePinia(createPinia())
-  })
-
-  // Skipped until P5 (design §6.1): needs agentTargetStore and sourceDiffStore, which move into this package then.
-  it.skip('loads the tree and the first file through the transport, with no invoke anywhere', async () => {
-    stubBrowser('https://issue.example-a.test')
-    const device = await DeviceDouble.create({ deploymentId: 'https://issue.example-a.test' })
-    savePairing(device.pairing)
-    const sent = gitStub(device)
-
-    const { useAgentTargetStore } = await import('@/stores/agentTargetStore')
-    const target = useAgentTargetStore()
-    target.clientFactory = (paired) => new RelayClient(paired, device.clientDeps())
-    await target.refresh()
-    await target.select(`relay-local:${device.deploymentId}`)
-    expect(target.supports('git')).toBe('direct')
-
-    const { useSourceDiffStore } = await import('@/stores/sourceDiffStore')
-    const store = useSourceDiffStore()
-    store.open('DEV-412')
-    for (let tick = 0; tick < 200 && !store.diff; tick++) {
-      await new Promise((resolve) => setTimeout(resolve, 1))
-    }
-
-    expect(store.scanError).toBe('')
-    expect(store.changes?.repos[0]).toMatchObject({ name: 'api', path: 'api' })
-    // It lands on the first file that has something in it, and reads that file's diff.
-    expect(store.selected).toMatchObject({ repoPath: 'api', branch: 'feature/DEV-412' })
-    expect(store.diff).toContain('+++ b/src/a.js')
-    expect(sent.map((c) => c['type'])).toContain('workspace.git-changes')
-    expect(sent.map((c) => c['type'])).toContain('workspace.git-file-diff')
-  })
-
-  // ── RLY-3-1: 러너·설정·템플릿 ────────────────────────────────────────────────
+describe('LocalRelayTransport runners and settings', () => {
+  // ── RLY-3-1: 러너·설정 ─────────────────────────────────────────────────────
 
   /**
    * One stub for the whole group. Every assertion below is about the command that went out and the

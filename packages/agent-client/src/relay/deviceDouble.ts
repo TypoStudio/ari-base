@@ -1,7 +1,7 @@
 // A stand-in for the relay app, on the other side of `fetch` (RLY-2-9 tests).
 //
 // Not a mock of the client's own calls: it runs the *real* handshake and the *real* AEAD, with the
-// same modules the Rust side is checked against (desktop/spike/crypto/vectors.json). That is the
+// same modules the Rust side is checked against (app/spike/crypto/vectors*.json). That is the
 // point — a test that stubbed `seal` would pass while the browser sent something the app cannot
 // open, which is exactly the failure the protocol contract exists to catch.
 //
@@ -24,8 +24,8 @@ import { deriveSessionKeys, keyForDirection, type SessionKeys } from './crypto/s
 import { Writer, bs } from './crypto/wire'
 import type { BrowserIdentity } from './crypto/identityStore'
 import type { PairedDevice } from './pairing'
-import type { CommandFrame, InnerCommand, OuterEnvelope } from './protocol'
-// The app's own feature table, written by `desktop/src-tauri/src/capabilities.rs` (RLY-3-11).
+import { PROTOCOL_VERSION, type CommandFrame, type InnerCommand, type OuterEnvelope } from './protocol'
+// The app's own feature table, written by `app/src-tauri/src/capabilities.rs` (RLY-3-11).
 //
 // This used to be a hand-written object below, and RLY-3-10 found it disagreeing with the app on six
 // keys — `runnerDiscovery`, `settings` and `quickChat` were simply absent, and `attachments`,
@@ -180,7 +180,7 @@ export class DeviceDouble {
 
     // Everything below is session-bound.
     if (this.refuseSession || init?.headers === undefined) return json(401, {})
-    const session = (init.headers as Record<string, string>)['X-Relay-Session']
+    const session = (init.headers as Record<string, string>)['X-Agent-Session']
     if (!session || session !== this.sessionId) return json(401, {})
 
     if (key === 'GET /v1/capabilities') {
@@ -284,7 +284,7 @@ export class DeviceDouble {
 
   capabilitiesBody(): Record<string, unknown> {
     return {
-      protocolVersions: [1],
+      protocolVersions: [PROTOCOL_VERSION],
       appVersion: '0.0.0-test',
       deploymentId: this.deploymentId,
       deviceId: this.deviceId,
@@ -441,7 +441,7 @@ export class DeviceDouble {
     const seq = this.outboundSeq++
     const expiresAtMs = this.nowMs + 60_000
     const header: EnvelopeHeader = {
-      protocolVersion: 1,
+      protocolVersion: PROTOCOL_VERSION,
       deploymentId: this.deploymentId,
       keyGeneration: this.keyGeneration,
       senderId: this.deviceId,
@@ -457,7 +457,7 @@ export class DeviceDouble {
       new TextEncoder().encode(JSON.stringify(inner)),
     )
     return {
-      protocolVersion: 1,
+      protocolVersion: PROTOCOL_VERSION,
       deploymentId: this.deploymentId,
       keyGeneration: this.keyGeneration,
       senderId: this.deviceId,

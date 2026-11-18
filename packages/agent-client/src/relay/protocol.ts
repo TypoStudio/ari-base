@@ -1,9 +1,15 @@
-// Relay protocol v1 contract, TS side. Derived from desktop/protocol/README.md (RLY-0-4);
-// the Rust twin is desktop/src-tauri/src/runtime/protocol.rs. Byte layouts live in
-// docs/relay-crypto-decision.md, not here — this file only names the JSON fields.
+// Agent protocol v2 contract, TS side. Derived from protocol/README.md (the contract); the Rust
+// twin is app/src-tauri/src/runtime/protocol.rs. Byte layouts are README §2 — this file only names
+// the JSON fields.
 //
-// Field names are camelCase and `direction` is kebab-case, matching desktop/protocol/fixtures/*.json
-// and the EnvelopeHeader/CommandBinding of ./crypto.
+// Field names are camelCase and `direction` is kebab-case, matching protocol/fixtures/*.json and the
+// EnvelopeHeader/CommandBinding of ./crypto.
+
+/**
+ * The version this build speaks — the one definition (README §7). It is a byte of every envelope's
+ * AAD, so a frame of another version does not open, and a page that met a v1 app does not fall back.
+ */
+export const PROTOCOL_VERSION = 2
 
 export type Direction = 'device-to-browser' | 'browser-to-device'
 
@@ -17,7 +23,10 @@ export const CONTROL_CONVERSATION_ID = '-'
  */
 export interface OuterEnvelope {
   protocolVersion: number
-  /** Unique namespace of every other id in this contract (README §1, D8). */
+  /**
+   * The page's origin — `app://bundled` for a bundled screen — and the namespace of every other id
+   * (README §1, §2). The wire name is v1's and stays: the vectors spell it.
+   */
   deploymentId: string
   keyGeneration: number
   senderId: string
@@ -53,12 +62,6 @@ export interface CommandFrame {
 // --- inner commands (README §3) ------------------------------------------------------------
 
 /** README §3.0. Present on every command. */
-/**
- * A P-256 public key, as `crypto/keys.ts` spells it. **Type-only** import: this module is otherwise
- * pure types and must stay importable by anything that only wants the shapes.
- */
-import type { PublicJwk } from './crypto/keys'
-
 export interface CommandBase {
   commandId: string
   clientRequestId: string
@@ -71,33 +74,39 @@ export interface CommandBase {
   expectedRevision: number | null
 }
 
-export type ConversationKind = 'issue' | 'quick'
+/**
+ * What a conversation is about, in the terms of the product built on this app (README §3.2,
+ * design §5.2) — an issue, a document, an order. The runtime does not interpret it: it stores it
+ * sealed and hands it back on the snapshot and the list.
+ *
+ * Bounds the app enforces at decode: `kind` 1–64 of `[A-Za-z0-9_.:-]`; `id` 1–256 characters;
+ * `title` ≤ 512; no control character in `id` or `title`; `meta` a JSON object ≤ 8 KiB serialised.
+ * No other key.
+ */
+export interface ConversationContext {
+  kind: string
+  id: string
+  title?: string
+  meta?: Record<string, unknown>
+}
 
 export interface ConversationStartCommand extends CommandBase {
   type: 'conversation.start'
-  kind: ConversationKind
-  orgId: string
-  workspaceId: string
   runnerId: string
   model: string
   mode: string
-  projectId?: string
-  issueCode?: string
+  /** Absent: the app's default folder. Never the empty string. */
+  workspaceId?: string
   title?: string
+  context?: ConversationContext
+  /** Role instructions for this conversation only, ≤ 32 KiB (design §5.4). Applied from P4. */
+  instructions?: string
 }
 
 export interface ConversationPromptCommand extends CommandBase {
   type: 'conversation.prompt'
   text: string
   attachmentIds?: string[]
-  /**
-   * Which tab asked (RLY-3-6, README §3.2).
-   *
-   * A quick chat's `navigate_to` moves the screen that asked and no other, and the app cannot
-   * tell two tabs of one browser apart — they share a key, a session and a conversation. So the
-   * tab names itself and the app puts the name back on `quick.navigate`. It authorises nothing.
-   */
-  browserTabId?: string
 }
 
 export interface ConversationInterruptCommand extends CommandBase {
@@ -147,31 +156,6 @@ export interface ConversationRemoveCommand extends CommandBase {
   type: 'conversation.remove'
 }
 
-/**
- * Turns the server's copy of this conversation on or off (RLY-4-5, design §7).
- *
- * Sharing is **explicit and per conversation**: turning remote access on does not upload anything by
- * itself, and an unshared conversation has no row, no event and no key envelope on the server at all.
- * That is why this is a command rather than a browser-side setting — the plaintext lives on the
- * target computer, so only the app can encrypt it and only the app can decide to start.
- *
- * On `enabled: true` the app uploads the snapshot, the backlog and the attachments that conversation
- * needs, each sealed with the record key, and keeps syncing from then on — including while a browser
- * is connected over the loopback ("이때부터 공유 중인 대화는 직접 연결 중에도 동기화한다").
- *
- * On `enabled: false` it stops uploading **and then** deletes the server copy, in that order, because
- * the reverse races its own outbox. The `command.completed` result carries `backupRetentionDays` so
- * the screen can say how long a backup may still hold the ciphertext; a number the browser read from
- * its own `DELETE` response would be a delivery confirmation rather than an outcome (design §8).
- *
- * `expectedRevision` is `null`: sharing does not change what the conversation *is*, and refusing to
- * stop sharing because another tab typed a message would be the wrong answer.
- */
-export interface ConversationShareCommand extends CommandBase {
-  type: 'conversation.share'
-  enabled: boolean
-}
-
 export type PermissionDecision = 'allow' | 'deny'
 
 export interface PermissionRespondCommand extends CommandBase {
@@ -186,116 +170,9 @@ export interface PermissionRespondCommand extends CommandBase {
 }
 
 /**
- * Starts a background job on the target computer (RLY-3-4).
- *
- * **There is no `cwd`.** The directory is whatever the target resolves `workspaceId` to, and a
- * browser has no way to name one — design §5 in both directions. Every job-specific argument is
- * named here rather than left as an open bag, because the app parses this with
- * `deny_unknown_fields`: a field it cannot check is a field it must not accept.
- *
- * A follow-up turn carries `previousSessionId`, not a transcript — the runner resumes its own
- * session, so the conversation never has to travel back to the machine that holds it.
- */
-export interface JobDispatchCommand extends CommandBase {
-  type: 'job.dispatch'
-  jobId: string
-  jobKind: string
-  workspaceId: string
-  runnerId: string
-  taskName?: string
-  args?: string[]
-  prompt?: string
-  model?: string
-  issueCode?: string
-  previousSessionId?: string
-}
-
-export interface JobCancelCommand extends CommandBase {
-  type: 'job.cancel'
-  jobId: string
-  reason: string
-}
-
-/** This server's jobs, newest first. Masked — no log paths, no pid, `workspaceId` for the tree. */
-export interface JobListCommand extends CommandBase {
-  type: 'job.list'
-}
-
-export interface JobGetCommand extends CommandBase {
-  type: 'job.get'
-  jobId: string
-}
-
-/**
- * A job's captured output. The log file's path comes off the job record on the target; there is
- * no path argument and no way to make one. `tailBytes` is a request, not a grant — the app caps
- * the answer at 256 KiB and sets `truncated` when it cut something off.
- */
-export interface JobLogCommand extends CommandBase {
-  type: 'job.log'
-  jobId: string
-  stream: 'stdout' | 'stderr'
-  tailBytes?: number
-}
-
-/**
- * Runs one of the project's **own** commands (RLY-3-4).
- *
- * `command` is a name, not a shell line. The target checks it against a fixed read/build-only list
- * plus the workspace's own `package.json` scripts, and against shell metacharacters, *before
- * anything spawns*; anything else comes back as `task_not_allowed`. That is design §3's "브라우저
- * 요청을 범용 셸 실행으로 변환하지 않는다" — there is no field here in which an arbitrary program
- * could arrive, because the only field is compared against a list the user wrote.
- */
-export interface WorkspaceRunTaskCommand extends CommandBase {
-  type: 'workspace.run-task'
-  workspaceId: string
-  command: string
-}
-
-/**
- * Creates a branch — and only creates it. No checkout, no commit, no push: adding a ref cannot
- * lose work and everything past it can. A name git would read as an option or a ref expression is
- * `branch_name_invalid`, and `base` is checked by the same rule.
- */
-export interface WorkspaceCreateBranchCommand extends CommandBase {
-  type: 'workspace.create-branch'
-  workspaceId: string
-  name: string
-  base?: string
-}
-
-/**
- * Describes a file change **without making it**. The answer is a unified diff and `applied: false`.
- *
- * There is deliberately no `workspace.apply-file-change` in v1. 설계서 §3 keeps 제안과 적용의
- * 구분, and applying is the larger decision: it stays on the target computer's own screen until a
- * ticket gives it its own approval step. `path` is workspace-relative; absolute or `..` is
- * `path_outside_workspace`, decided before the file is opened.
- */
-export interface WorkspaceProposeFileChangeCommand extends CommandBase {
-  type: 'workspace.propose-file-change'
-  workspaceId: string
-  path: string
-  content: string
-}
-
-/**
- * The draft a site widget or a third-party page left behind (RLY-3-9). Taken, not read: the draft
- * is handed over once and the user still presses send — a page this app does not control fills an
- * input, never runs anything (설계서 §3, 사이트 위젯).
- */
-export interface DraftTakeCommand extends CommandBase {
-  type: 'draft.take'
-  draftId: string
-}
-
-/**
- * The workspaces the target computer has registered (RLY-3-2). A read with no arguments.
- *
- * The answer deliberately carries **no `root`** — design §5. A workspace is addressed by its id,
- * and the absolute path it stands for stays on the machine that holds it; `hasRoot` is all the
- * browser is told, because a path in a response is a path a remote approval could learn.
+ * The asking origin's workspaces (README §3.2, §8). A read with no arguments. A workspace is
+ * addressed by its id; the folder `root` is added only for a screen on this computer, and
+ * `hasRoot` is what every asker is told.
  */
 export interface WorkspaceListCommand extends CommandBase {
   type: 'workspace.list'
@@ -317,7 +194,7 @@ export interface WorkspaceSetDefaultsCommand extends CommandBase {
 }
 
 /**
- * Attaches a root folder to a workspace — and carries **no path**.
+ * Chooses a workspace's root folder — and carries **no path**.
  *
  * The folder is chosen in the target computer's own native dialog; the browser only asks for that
  * dialog to be shown. A path field here would be the browser naming a directory to read, which is
@@ -326,22 +203,12 @@ export interface WorkspaceSetDefaultsCommand extends CommandBase {
  */
 export interface WorkspaceRegisterRootCommand extends CommandBase {
   type: 'workspace.register-root'
-  /** The workspace to (re-)register. Absent for a mapping that has none yet (RLY-5-53). */
-  workspaceId?: string
-  /** Addresses the mapping by prefix instead, creating the registry row if it is the first time. */
-  projectPrefix?: string
-  orgId?: string
-}
-
-/**
- * IST-6 — a working folder for a quick chat, chosen in the target computer's own folder dialog.
- *
- * No arguments and no path either way: the answer is `{ folderId: 'fld_…', name? }` — `name` (the
- * folder's last component) only for this computer's own browser — and the id goes into the quick
- * chat's `conversation.start.workspaceId`. It lives in the app's memory, so a restart forgets it.
- */
-export interface WorkspacePickFolderCommand extends CommandBase {
-  type: 'workspace.pick-folder'
+  /**
+   * The workspace's key under this origin, `^[A-Za-z0-9][A-Za-z0-9._:/-]{0,127}$`. A storage key and
+   * part of the dialog's title, never a path component. An existing key re-registers that
+   * workspace's root; a new key creates the row. A fork puts its own identifier here.
+   */
+  key: string
 }
 
 export interface WorkspaceRemoveCommand extends CommandBase {
@@ -366,80 +233,6 @@ export interface WorkspaceCliSessionsCommand extends CommandBase {
 }
 
 /**
- * The git reads of RLY-3-3. Every one addresses a checkout by its `wks_` id — design §5 leaves the
- * browser no path to send and gives it none back. `repo` and `branch` are the **handles** an
- * earlier `workspace.git-changes` answered with (a directory name inside the workspace, a branch
- * name), which is why they are strings here and still not paths.
- */
-export interface WorkspaceGitStatusCommand extends CommandBase {
-  type: 'workspace.git-status'
-  workspaceId: string
-  issueCode: string
-  /** Refresh remote-tracking refs first — the one git read that touches a network. */
-  fetch?: boolean
-}
-
-export interface WorkspaceGitDiffCommand extends CommandBase {
-  type: 'workspace.git-diff'
-  workspaceId: string
-  /** Repository-relative path. Absolute paths are never sent (README §3.2). */
-  path?: string
-  staged?: boolean
-  ref?: string
-  /** A ceiling the caller may lower, never raise — the app caps a diff answer at 512 KiB. */
-  maxBytes?: number
-}
-
-export interface WorkspaceGitStagesCommand extends CommandBase {
-  type: 'workspace.git-stages'
-  workspaceId: string
-  issueCodes: string[]
-  /**
-   * IST-115-4. Branches whose history counts as released, replacing the app's own rule
-   * (`release/*`, else `main`/`master`). An entry is a branch name, or a prefix ending in `/*`.
-   * Omitted when the user set none — an app older than the field rejects it (deny_unknown_fields).
-   */
-  releaseBranches?: string[]
-}
-
-export interface WorkspaceGitChangesCommand extends CommandBase {
-  type: 'workspace.git-changes'
-  workspaceId: string
-  issueCode: string
-}
-
-/** `side` picks which picture is wanted; an unknown value is refused rather than defaulted. */
-export type WorkspaceGitDiffSide = 'committed' | 'worktree' | 'commit'
-
-export interface WorkspaceGitFileDiffCommand extends CommandBase {
-  type: 'workspace.git-file-diff'
-  workspaceId: string
-  issueCode: string
-  path: string
-  side: WorkspaceGitDiffSide
-  repo?: string
-  branch?: string
-  /** Required when `side` is `commit`. */
-  commit?: string
-}
-
-export interface WorkspaceGitCommitFilesCommand extends CommandBase {
-  type: 'workspace.git-commit-files'
-  workspaceId: string
-  sha: string
-  repo?: string
-}
-
-/** IST-33. The commit graph and worktree list of one repository, paged with `skip`. */
-export interface WorkspaceGitLogCommand extends CommandBase {
-  type: 'workspace.git-log'
-  workspaceId: string
-  repo?: string
-  limit?: number
-  skip?: number
-}
-
-/**
  * One chunk of one upload (README §3.2, RLY-3-5).
  *
  * `conversationId` — the common field, not an extra one — is what the file belongs to and what its
@@ -457,30 +250,6 @@ export interface AttachmentPutCommand extends CommandBase {
   chunkIndex: number
   chunkCount: number
   data: string
-}
-
-/**
- * A file a **remote** browser sealed and uploaded to the object store itself (RLY-4-6).
- *
- * The relayed counterpart of `attachment.put`, and deliberately not the same command. Over the
- * loopback the bytes ride in the frame; over the relay they would be megabytes through a queue whose
- * envelope cap is 256 KiB, so they go to S3 sealed with the conversation's **record key** — 1 MiB
- * chunks, with the name and the media type inside the sealed manifest that is chunk 0. What travels
- * here is only the shape of what is waiting.
- *
- * Nothing in it is trusted: the app presigns a GET for the same id, downloads, checks the digest,
- * opens every chunk under the record key, and re-runs every RLY-3-5 check against the plaintext
- * before a byte reaches its store (설계서 §7.1). A refusal deletes the object.
- */
-export interface AttachmentPutRemoteCommand extends CommandBase {
-  type: 'attachment.put-remote'
-  attachmentId: string
-  /** Including chunk 0, the sealed manifest. At least 2 for a file with any bytes in it. */
-  chunkCount: number
-  /** Ciphertext bytes of the whole object, as this browser uploaded it. */
-  sizeBytes: number
-  /** base64url of SHA-256 over the **ciphertext**. The app re-computes it over what it downloads. */
-  sha256OfCiphertext: string
 }
 
 /** What the envelope's conversation has, masked — no path, no digest, no bytes. */
@@ -524,66 +293,28 @@ export interface MetricsGetCommand extends CommandBase {
 }
 
 /**
- * The `metrics.get` result. Numbers only — `desktop/src-tauri/src/metrics.rs` has no field that could
- * hold anything else, which is what lets a status chip show it and a user paste it into a report.
+ * The `metrics.get` result. Integers only — `app/src-tauri/src/metrics.rs` has no field that could
+ * hold anything else. Every field is optional: the list is the app's, not a fixture's (README §3.2).
  *
  * The three `commandToFirstEvent*` values are `null` until a command has run on this deployment:
  * "not measured" is not "zero milliseconds".
  */
 export interface MetricsSnapshot {
-  commandToFirstEventP50Ms: number | null
-  commandToFirstEventP95Ms: number | null
-  commandToFirstEventSamples: number
-  pollRequestsTotal: number
-  pollRequestsPerMinute: number
-  pollWaitTotalMs: number
-  outboxPendingBytes: number
-  outboxPendingItems: number
-  acksPending: number
-  reconnectAttempts: number
-  reconnectSuccesses: number
-  leaseRenewOk: number
-  leaseRenewFail: number
-  commandsRelayedTotal: number
-  eventsUploadedTotal: number
+  commandToFirstEventP50Ms?: number | null
+  commandToFirstEventP95Ms?: number | null
+  commandToFirstEventSamples?: number
+  pollRequestsTotal?: number
+  pollRequestsPerMinute?: number
+  pollWaitTotalMs?: number
+  reconnectAttempts?: number
+  reconnectSuccesses?: number
+  /** Any other integer field `metrics.rs` emits. README §3.2: the list is not pinned by a fixture. */
+  [field: string]: number | null | undefined
 }
 
 export interface RunnersListCommand extends CommandBase {
   type: 'runners.list'
   includeUnavailable?: boolean
-}
-
-export interface TemplatesGetCommand extends CommandBase {
-  type: 'templates.get'
-  templateId: string
-  fallbackToDefault?: boolean
-}
-
-export interface TemplatesPutCommand extends CommandBase {
-  type: 'templates.put'
-  templateId: string
-  scope: string
-  body: string
-  projectId?: string
-}
-
-/**
- * The personal-trigger pre-approval state of the target computer (RLY-3-7). A read with no
- * arguments, like `runners.list`: the browser asks what has been approved over there and what is
- * still waiting for a native confirmation. Approving is not on this list — it happens in the
- * target computer's own window and is deliberately not reachable by command (설계서 §8).
- */
-export interface TriggerListCommand extends CommandBase {
-  type: 'trigger.list'
-}
-
-/**
- * "List this server's queue now" (IST-28). Sent right after the user changed an issue, which is
- * when a personal trigger may have queued a job; the app's poll would otherwise come up to a
- * minute later. A hint — the server still decides what may be claimed. Answers `{ accepted }`.
- */
-export interface TriggerPollNowCommand extends CommandBase {
-  type: 'trigger.poll-now'
 }
 
 /**
@@ -682,14 +413,6 @@ export interface RelaySessionSettings {
   defaultRunnerId?: string | null
 }
 
-/** One row of `templates.list`. The body comes from `templates.get`. */
-export interface RelayTemplateEntry {
-  templateId: string
-  kind: string
-  /** This server has saved its own copy, so "revert to the shipped text" has something to do. */
-  hasCustom: boolean
-}
-
 /**
  * What agent CLIs and local model servers the target computer has (RLY-3-1).
  *
@@ -771,65 +494,6 @@ export interface SettingsPickDefaultCwdCommand extends CommandBase {
   clear?: boolean
 }
 
-export interface TemplatesListCommand extends CommandBase {
-  type: 'templates.list'
-}
-
-// --- RLY-3-6: 빠른대화 -------------------------------------------------------------------------
-
-/**
- * Decides a held write of a quick chat. The app applies it with its own login, so this says what
- * to do and carries nothing that could change what is applied.
- *
- * `expectedRevision` is `null`: two tabs answering at once are settled by "first decision wins",
- * exactly as `permission.respond` is (README §3.3).
- */
-export interface QuickApproveCommand extends CommandBase {
-  type: 'quick.approve'
-  proposalId: string
-  decision: PermissionDecision
-  /**
-   * Which tab decided (RLY-5-2). Echoed on `quick.decided` so a sibling tab can tell somebody
-   * else's decision from its own answer landing. Optional, and authorises nothing.
-   */
-  browserTabId?: string
-}
-
-/**
- * Carries out an approved `start_issue_work` — the one approved change that finishes on the target
- * computer. Two tabs sending the same `commandId` dispatch one job (README §3.2, 빠른대화).
- */
-export interface QuickStartIssueWorkCommand extends CommandBase {
-  type: 'quick.start-issue-work'
-  proposalId: string
-  /** As on `quick.approve`: the launcher's own name, echoed on the `quick.decided` with the job. */
-  browserTabId?: string
-}
-
-/**
- * Hands the target app the long-term ECDH key this browser wants its **record keys** wrapped to,
- * with the browser's own signature over it (RLY-4-4, README §3.2 기록 키 수신자 등록).
- *
- * A control command (`conversationId: '-'`): it is about this browser, not about one conversation.
- *
- * There is deliberately **no `browserKeyId` field**. The subject is the approved key the transport
- * saw sign the frame; a claim that named its own subject would let one approved browser register a
- * record-key recipient for another. And it travels on the **loopback** rather than through the
- * relay because design §7.2 does not let the app trust a public key the deployment server offered —
- * the loopback is the path that paragraph already calls the trusted one.
- */
-export interface BrowserRegisterAgreementCommand extends CommandBase {
-  type: 'browser.register-agreement'
-  /** P-256 JWK. The public half of `BrowserIdentity.recordAgreeKeys`. */
-  agreePublicJwk: PublicJwk
-  /**
-   * base64url of the 64-byte `r ‖ s` this browser's **identity** key made over
-   * `"SITKRELAY-RECAGREE-v1" ‖ lp(deploymentId) ‖ lp(browserKeyId) ‖ lp(agreePub SEC1)`.
-   * Built by `crypto/records.ts::claimAgreementKey`.
-   */
-  claim: string
-}
-
 export type InnerCommand =
   | ConversationStartCommand
   | ConversationPromptCommand
@@ -840,34 +504,13 @@ export type InnerCommand =
   | ConversationSetModeCommand
   | ConversationSetEffortCommand
   | ConversationRemoveCommand
-  | ConversationShareCommand
   | PermissionRespondCommand
-  | JobDispatchCommand
-  | JobCancelCommand
-  | JobListCommand
-  | JobGetCommand
-  | JobLogCommand
-  | WorkspaceRunTaskCommand
-  | WorkspaceCreateBranchCommand
-  | WorkspaceProposeFileChangeCommand
-  | DraftTakeCommand
-  | TriggerListCommand
-  | TriggerPollNowCommand
   | WorkspaceListCommand
   | WorkspaceSetDefaultsCommand
   | WorkspaceRegisterRootCommand
-  | WorkspacePickFolderCommand
   | WorkspaceRemoveCommand
   | WorkspaceCliSessionsCommand
-  | WorkspaceGitStatusCommand
-  | WorkspaceGitDiffCommand
-  | WorkspaceGitStagesCommand
-  | WorkspaceGitChangesCommand
-  | WorkspaceGitFileDiffCommand
-  | WorkspaceGitCommitFilesCommand
-  | WorkspaceGitLogCommand
   | AttachmentPutCommand
-  | AttachmentPutRemoteCommand
   | AttachmentListCommand
   | AttachmentPreviewCommand
   | AttachmentRemoveCommand
@@ -875,9 +518,6 @@ export type InnerCommand =
   | CapabilitiesGetCommand
   | MetricsGetCommand
   | RunnersListCommand
-  | TemplatesGetCommand
-  | TemplatesPutCommand
-  | TemplatesListCommand
   | RunnersProbeCommand
   | RunnersAddCommand
   | RunnersUpdateCommand
@@ -888,9 +528,6 @@ export type InnerCommand =
   | SettingsGetCommand
   | SettingsPutCommand
   | SettingsPickDefaultCwdCommand
-  | QuickApproveCommand
-  | QuickStartIssueWorkCommand
-  | BrowserRegisterAgreementCommand
 
 // --- inner events (README §4) ---------------------------------------------------------------
 
@@ -935,16 +572,16 @@ export interface ConversationSnapshotEvent extends EventBase {
   type: 'conversation.snapshot'
   revision: number
   state: string
-  kind: ConversationKind
-  orgId: string
-  projectId: string | null
-  issueCode: string | null
-  workspaceId: string
+  /** The workspace chosen at start; absent means the app's default folder. */
+  workspaceId?: string
+  /** The object `conversation.start` carried, unchanged. */
+  context?: ConversationContext
   runnerId: string
   model: string
   mode: string
   /** IST-111 — absent until an effort is picked, and from an app that predates it. */
   effort?: string
+  /** `start.title`, else `context.title`. */
   title: string
   turns: ConversationTurn[]
   pendingPermissionIds: string[]
@@ -997,12 +634,7 @@ export interface ConversationToolCallEvent extends EventBase {
   inputTruncated?: boolean
 }
 
-/**
- * What that call answered (RLY-5-66).
- *
- * **Loopback only.** Tool output is file contents and command output, so `share::record_event`
- * leaves it off the relayed road: a browser on another computer sees the calls without them.
- */
+/** What that call answered (RLY-5-66). `toolUseId` pairs it with its `conversation.tool-call`. */
 export interface ConversationToolResultEvent extends EventBase {
   type: 'conversation.tool-result'
   turnId: string
@@ -1124,15 +756,6 @@ export interface PermissionDecidedEvent extends EventBase {
   commandId: string
 }
 
-export interface JobProgressEvent extends EventBase {
-  type: 'job.progress'
-  jobId: string
-  jobKind: string
-  state: string
-  percent: number
-  logDelta: string
-}
-
 /** Accepted means "stored", not "executed" (README §4.2). */
 export interface CommandAcceptedEvent extends EventBase {
   type: 'command.accepted'
@@ -1170,74 +793,6 @@ export interface RuntimeErrorEvent extends EventBase {
   commandId?: string
 }
 
-/** A write the model asked for, run as a preview by the server and held for a decision. */
-export interface QuickProposalEvent extends EventBase {
-  type: 'quick.proposal'
-  proposalId: string
-  /** The tool that would run — `create_issue`, `start_issue_work`, … */
-  kind: string
-  summary: string
-  /** The server's own preview of the change. Tracker data, never a path on that computer. */
-  payload: Record<string, unknown>
-}
-
-/** Where the screen that asked should go. A tab that does not recognise `targetTabId` ignores it. */
-export interface QuickNavigateEvent extends EventBase {
-  type: 'quick.navigate'
-  targetTabId: string
-  /** The route **name** `navigate_to` answered with, not a URL. */
-  route: string
-  label?: string
-  /** What that route needs. `issue-detail` without its code is not a screen. */
-  params?: Record<string, unknown>
-  filters?: Record<string, unknown>
-}
-
-/** One tool call of a quick chat, settled. A summary — the result body arrives as conversation text. */
-export interface QuickToolResultEvent extends EventBase {
-  type: 'quick.tool-result'
-  toolCallId: string
-  ok: boolean
-  summary: string
-}
-
-/**
- * A held write, settled — heard by **every** tab (RLY-5-2, README §4.2).
- *
- * `quick.approve` answers only the tab that sent it, so a sibling kept an approval box open for a
- * change already applied. This is what `permission.decided` is for a permission prompt: first
- * decision wins, and the decision itself is an event. One per settled thing — the decision, and
- * then the launch of an approved `start_issue_work`, which carries `jobId`.
- */
-export interface QuickDecidedEvent extends EventBase {
-  type: 'quick.decided'
-  proposalId: string
-  decision: PermissionDecision
-  /** The tab that decided, when the command named one. A recipient name, not a credential. */
-  decidedByTabId?: string
-  /** Present only on the launch of an approved `start_issue_work`. */
-  jobId?: string
-}
-
-/**
- * An attachment of a shared conversation is on the server, sealed (RLY-4-6, 설계서 §7).
- *
- * Recorded by the app when it seals a stored attachment into a shared conversation, so a remote
- * browser learns the id exists without asking — the event stream is the only channel it has.
- *
- * **Three fields, and no name.** The name, the media type and the plaintext size are inside chunk 0,
- * which is ciphertext by the time this event is sealed; a browser that wants the chip's label
- * downloads the object and opens the manifest.
- */
-export interface AttachmentSharedEvent extends EventBase {
-  type: 'attachment.shared'
-  attachmentId: string
-  /** Including chunk 0, the sealed manifest. */
-  chunkCount: number
-  /** Ciphertext bytes of the object this browser will download. */
-  sizeBytes: number
-}
-
 export type InnerEvent =
   | ConversationSnapshotEvent
   | ConversationDeltaEvent
@@ -1248,19 +803,14 @@ export type InnerEvent =
   | TurnUnverifiedEvent
   | PermissionRequestedEvent
   | PermissionDecidedEvent
-  | JobProgressEvent
   | CommandAcceptedEvent
   | CommandRejectedEvent
   | CommandCompletedEvent
   | RuntimeErrorEvent
-  | QuickProposalEvent
-  | QuickNavigateEvent
-  | QuickToolResultEvent
-  | QuickDecidedEvent
-  | AttachmentSharedEvent
 
 export type InnerMessage = InnerCommand | InnerEvent
 
+/** README §3.2 — the 33 commands, in the table's order. */
 export const COMMAND_TYPES = [
   'conversation.start',
   'conversation.prompt',
@@ -1269,45 +819,22 @@ export const COMMAND_TYPES = [
   'conversation.resume',
   'conversation.set-model',
   'conversation.set-mode',
-  // IST-111 — the composer's 사고모드 picker.
   'conversation.set-effort',
-  'permission.respond',
-  // RLY-3-11 — the two rows of docs/relay-command-map.md that had no command at all.
   'conversation.remove',
-  // RLY-4-5 — the 원격 공유 toggle.
-  'conversation.share',
-  'workspace.cli-sessions',
-  'job.dispatch',
-  'job.cancel',
-  'draft.take',
-  'trigger.list',
-  'trigger.poll-now',
+  'permission.respond',
   'workspace.list',
   'workspace.set-defaults',
   'workspace.register-root',
-  // IST-6 — the quick chat's 폴더 선택.
-  'workspace.pick-folder',
   'workspace.remove',
-  'workspace.git-status',
-  'workspace.git-diff',
-  'workspace.git-stages',
-  'workspace.git-changes',
-  'workspace.git-file-diff',
-  'workspace.git-commit-files',
-  'workspace.git-log',
+  'workspace.cli-sessions',
   'attachment.put',
   'attachment.list',
   'attachment.preview',
   'attachment.remove',
   'attachment.pick',
   'capabilities.get',
-  // RLY-5-6 — the 진단 read (design §9).
   'metrics.get',
   'runners.list',
-  'templates.get',
-  'templates.put',
-  // RLY-3-1 — the 러너·설정·템플릿 group.
-  'templates.list',
   'runners.probe',
   'runners.add',
   'runners.update',
@@ -1318,22 +845,9 @@ export const COMMAND_TYPES = [
   'settings.get',
   'settings.put',
   'settings.pick-default-cwd',
-  // RLY-3-4 — the 작업 group.
-  'job.list',
-  'job.get',
-  'job.log',
-  'workspace.run-task',
-  'workspace.create-branch',
-  'workspace.propose-file-change',
-  // RLY-3-6 — the 빠른대화 group.
-  'quick.approve',
-  'quick.start-issue-work',
-  // RLY-4-4 — the record-key recipient registration.
-  'browser.register-agreement',
-  // RLY-4-6 — a remote upload, which went to the object store rather than into an envelope.
-  'attachment.put-remote',
 ] as const satisfies readonly InnerCommand['type'][]
 
+/** README §4.2 — the 13 events. */
 export const EVENT_TYPES = [
   'conversation.snapshot',
   'conversation.delta',
@@ -1341,24 +855,13 @@ export const EVENT_TYPES = [
   'conversation.tool-result',
   'turn.started',
   'turn.ended',
-  // RLY-5-3 — the 중단·확인 불가 mark a restart leaves on a turn it cannot account for.
   'turn.unverified',
   'permission.requested',
   'permission.decided',
-  'job.progress',
   'command.accepted',
   'command.rejected',
   'command.completed',
   'runtime.error',
-  // RLY-3-6 — the 빠른대화 group.
-  'quick.proposal',
-  'quick.navigate',
-  'quick.tool-result',
-  // RLY-5-2 — the decision itself, so the tab that did not press the button hears it too.
-  'quick.decided',
-  // RLY-4-6 — an attachment of a shared conversation is on the server, sealed. No name: it is in
-  // chunk 0, which is ciphertext (설계서 §7.1).
-  'attachment.shared',
 ] as const satisfies readonly InnerEvent['type'][]
 
 const COMMAND_TYPE_SET: ReadonlySet<string> = new Set(COMMAND_TYPES)
@@ -1393,7 +896,7 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 }
 
 /**
- * Narrows a `{ outer, inner }` fixture (desktop/protocol/fixtures/*.json) to the typed contract.
+ * Narrows a `{ outer, inner }` fixture (protocol/fixtures/*.json) to the typed contract.
  * Throws on anything the contract does not name — an unknown `inner.type` above all, because a
  * message this build cannot interpret must not be handled as if it were understood (README §7:
  * no silent downgrade).

@@ -20,56 +20,27 @@ import type {
   AgentFeatureSupport,
   AgentSession,
   AgentTransport,
-  BranchResult,
   Candidate,
-  ChangedFile,
-  GitLog,
   CliSession,
-  DispatchArgs,
-  FileProposal,
-  IssueChanges,
-  IssueGitStatus,
-  IssueStage,
-  Job,
   PermissionAnswer,
   PermissionRequest,
-  ProjectMapping,
   Runner,
+  RunnerAskArgs,
   SessionRunner,
   SessionSettings,
   StartSessionArgs,
-  TaskResult,
-  TemplateKind,
   TestResult,
-  TriggerState,
   Unsubscribe,
-  QuickChatStartArgs,
-  QuickChatTransport,
+  WorkspaceDefaults,
+  WorkspaceFolder,
 } from './AgentTransport'
+import capabilityFixture from '../../../../protocol/fixtures/capabilities/capabilities.json'
+import { PROTOCOL_VERSION } from '../relay/protocol'
 
-/** The relay app's own answer as of RLY-2-9 — the table `GET /v1/capabilities` returns today. */
+/** The app's own answer — the feature table `GET /v1/capabilities` returns (the shared fixture). */
 export const RELAY_LOCAL_CAPABILITIES: AgentCapabilities = {
-  protocolVersions: [1],
-  features: {
-    session: 'direct',
-    sessionDelete: 'unsupported',
-    runners: 'direct',
-    runnerSecrets: 'native',
-    runnerDiscovery: 'direct',
-    runnerAsk: 'direct',
-    projects: 'unsupported',
-    settings: 'direct',
-    folderPick: 'native',
-    git: 'unsupported',
-    gitGraph: 'unsupported',
-    jobs: 'direct',
-    attachments: 'unsupported',
-    filePick: 'native',
-    templates: 'direct',
-    quickChat: 'direct',
-    triggers: 'direct',
-    widget: 'unsupported',
-  },
+  protocolVersions: [PROTOCOL_VERSION],
+  features: { ...capabilityFixture.features } as Record<AgentFeature, AgentFeatureSupport>,
 }
 
 export function capabilitiesWith(
@@ -83,7 +54,7 @@ export function capabilitiesWith(
 
 type Listener = { conversationId: string | null; handler: (event: unknown) => void }
 
-export class FakeAgentTransport implements AgentTransport, QuickChatTransport {
+export class FakeAgentTransport implements AgentTransport {
   private readonly listeners = new Map<AgentEventChannel, Set<Listener>>()
 
   /** Every prompt the component sent, in order — what "did the send actually happen" reads. */
@@ -101,24 +72,6 @@ export class FakeAgentTransport implements AgentTransport, QuickChatTransport {
   readonly effortChanges: { sessionId: string; effort: string }[] = []
   readonly resumed: string[] = []
   readonly removed: string[] = []
-
-  // RLY-3-6 — what a quick chat sent, so a test can read the four commands it produces.
-  readonly quickStarts: QuickChatStartArgs[] = []
-  readonly quickPrompts: { conversationId: string; text: string; browserTabId: string; attachmentIds?: string[] }[] = []
-  readonly quickDecisions: {
-    conversationId: string
-    proposalId: string
-    decision: string
-    /** RLY-5-2 — which tab decided, as the store passed it. */
-    browserTabId?: string
-  }[] = []
-  readonly quickLaunches: {
-    conversationId: string
-    proposalId: string
-    browserTabId?: string
-  }[] = []
-  /** The conversation `startQuickChat` hands back. */
-  quickConversationId = 'conv_quick'
 
   sessions: AgentSession[] = []
   pendingPermissions: PermissionRequest[] = []
@@ -179,9 +132,9 @@ export class FakeAgentTransport implements AgentTransport, QuickChatTransport {
     return this.runnerModels[id] ?? []
   }
   /** Every `runners.ask` a screen sent, and what the runner answers. */
-  readonly asks: import('./AgentTransport').RunnerAskArgs[] = []
+  readonly asks: RunnerAskArgs[] = []
   askAnswer: string | Error = ''
-  async askRunner(args: import('./AgentTransport').RunnerAskArgs): Promise<string> {
+  async askRunner(args: RunnerAskArgs): Promise<string> {
     this.asks.push(args)
     if (this.askAnswer instanceof Error) throw this.askAnswer
     return this.askAnswer
@@ -191,28 +144,32 @@ export class FakeAgentTransport implements AgentTransport, QuickChatTransport {
   async listSessionRunners(): Promise<SessionRunner[]> {
     return this.sessionRunners
   }
-  /** Settable so a screen test can have a mapping row to look at. */
-  projectMappings: ProjectMapping[] = []
-  async listProjectMappings(): Promise<ProjectMapping[]> {
-    return this.projectMappings
-  }
-  async setProjectMapping(mapping: ProjectMapping): Promise<ProjectMapping> {
-    return mapping
-  }
-  async removeProjectMapping(): Promise<void> {}
-  async pickFolder(): Promise<string | null> {
-    return null
+  /** Settable so a screen test can have a workspace row to look at. */
+  workspaces: WorkspaceFolder[] = []
+  async listWorkspaces(): Promise<WorkspaceFolder[]> {
+    return this.workspaces
   }
   /**
-   * The relay's road to a folder (RLY-5-53): the dialog runs on the target computer and the answer
-   * is `hasRoot`, never a path — so this double returns a mapping, not a directory.
+   * The app's road to a folder: the dialog runs on this computer and the answer is the workspace,
+   * so this double answers one with a root chosen and no path.
    */
-  async registerProjectRoot(mapping: {
-    prefix: string
-    orgId?: string
-    workspaceId?: string
-  }): Promise<ProjectMapping> {
-    return { prefix: mapping.prefix, orgId: mapping.orgId, workspaceId: 'wks_fake', hasRoot: true }
+  async registerWorkspaceRoot(key: string): Promise<WorkspaceFolder> {
+    this.take()
+    const found = this.workspaces.find((w) => w.key === key)
+    const workspace = { ...(found ?? { workspaceId: `wks_${this.workspaces.length + 1}`, key }), hasRoot: true }
+    this.workspaces = [...this.workspaces.filter((w) => w.key !== key), workspace]
+    return workspace
+  }
+  async setWorkspaceDefaults(workspaceId: string, defaults: WorkspaceDefaults): Promise<WorkspaceFolder> {
+    const found = this.workspaces.find((w) => w.workspaceId === workspaceId)
+    if (!found) throw new Error(`no workspace ${workspaceId}`)
+    return { ...found, ...defaults }
+  }
+  async removeWorkspace(workspaceId: string): Promise<void> {
+    this.workspaces = this.workspaces.filter((w) => w.workspaceId !== workspaceId)
+  }
+  async pickFolder(): Promise<string | null> {
+    return null
   }
   /** What `settings.get` answers. Settable so a test can fix `mcpConfigured` (RLY-3-8). */
   sessionSettings: SessionSettings = { idleTimeoutMin: 0, connectMcp: false }
@@ -234,15 +191,7 @@ export class FakeAgentTransport implements AgentTransport, QuickChatTransport {
     }
     return { ...this.sessionSettings, defaultCwd: this.pickedDefaultCwd }
   }
-  async readTemplate(_kind: TemplateKind): Promise<string> {
-    return ''
-  }
-  async readDefaultTemplate(_kind: TemplateKind): Promise<string> {
-    return ''
-  }
-  async writeTemplate(): Promise<void> {}
-
-  // 3. Conversation / job queries
+  // 3. Conversation queries
   async listSessions(): Promise<AgentSession[]> {
     return this.sessions
   }
@@ -261,28 +210,15 @@ export class FakeAgentTransport implements AgentTransport, QuickChatTransport {
   async listPendingPermissions(): Promise<PermissionRequest[]> {
     return this.pendingPermissions
   }
-  async listJobs(): Promise<Job[]> {
-    return []
-  }
-  async getJob(): Promise<Job | null> {
-    return null
-  }
-  async readJobLog(): Promise<string> {
-    return ''
-  }
-  /** Settable, so a test can put a definition this computer has not approved in front of a store. */
-  triggerState: TriggerState = { running: [], skipped: [], workerActive: true }
-  async listTriggerState(): Promise<TriggerState> {
-    return this.triggerState
-  }
-
   // 4. Message / control commands
   async startSession(args: StartSessionArgs): Promise<AgentSession> {
     this.take()
     const session: AgentSession = {
       id: `conv_${this.sessions.length + 1}`,
-      issueCode: args.issueCode,
       runnerId: args.runnerId,
+      ...(args.title || args.context?.title ? { title: args.title || args.context?.title } : {}),
+      ...(args.context ? { context: args.context } : {}),
+      ...(args.workspaceId ? { workspaceId: args.workspaceId } : {}),
       model: args.model ?? '',
       status: 'idle',
       createdAt: Date.now(),
@@ -329,70 +265,10 @@ export class FakeAgentTransport implements AgentTransport, QuickChatTransport {
   async authenticateSession(): Promise<void> {
     this.take()
   }
-  async dispatchJob(args: DispatchArgs): Promise<Job> {
-    this.take()
-    return {
-      id: `job_${Date.now()}`,
-      issueCode: args.issueCode,
-      mode: args.mode,
-      runnerId: args.runnerId,
-      model: args.model,
-      status: 'queued',
-      createdAt: Date.now(),
-    }
-  }
-  async cancelJob(): Promise<void> {}
-
   // 5. Permission responses
   async respondPermission(answer: PermissionAnswer): Promise<void> {
     this.take()
     this.answered.push(answer)
-  }
-
-  // 6. Git / file operations
-  async scanIssueGitStatus(): Promise<IssueGitStatus> {
-    return { root: '', repos: [] }
-  }
-  async scanIssueStages(): Promise<IssueStage[]> {
-    return []
-  }
-  async scanIssueChanges(): Promise<IssueChanges> {
-    return { repos: [] }
-  }
-  async readIssueFileDiff(): Promise<string> {
-    return ''
-  }
-  async readCommitFiles(): Promise<ChangedFile[]> {
-    return []
-  }
-  async readGitLog(): Promise<GitLog> {
-    return { name: '', repos: [], commits: [], worktrees: [], hasMore: false }
-  }
-  async runTask(): Promise<TaskResult> {
-    return {
-      command: '',
-      cwd: '',
-      exitCode: 0,
-      stdout: '',
-      stderr: '',
-      durationMs: 0,
-      truncated: false,
-      timedOut: false,
-    }
-  }
-  async proposeFileChange(): Promise<FileProposal> {
-    return {
-      path: '',
-      resolvedPath: '',
-      exists: false,
-      diff: '',
-      addedLines: 0,
-      removedLines: 0,
-      isNew: true,
-    }
-  }
-  async createBranch(): Promise<BranchResult> {
-    return { branch: '', base: '', cwd: '', alreadyExisted: false }
   }
 
   // 7. Attachments
@@ -407,46 +283,6 @@ export class FakeAgentTransport implements AgentTransport, QuickChatTransport {
   }
 
   // 8. Event subscription
-  // 4b. Quick chat (RLY-3-6)
-  async startQuickChat(args: QuickChatStartArgs): Promise<string> {
-    this.take()
-    this.quickStarts.push(args)
-    return this.quickConversationId
-  }
-
-  async sendQuickPrompt(
-    conversationId: string,
-    text: string,
-    browserTabId: string,
-    attachmentIds?: string[],
-  ): Promise<void> {
-    this.take()
-    this.quickPrompts.push({ conversationId, text, browserTabId, attachmentIds })
-  }
-
-  async interruptQuickChat(conversationId: string): Promise<void> {
-    this.interrupted.push(conversationId)
-  }
-
-  async approveQuickProposal(
-    conversationId: string,
-    proposalId: string,
-    decision: 'allow' | 'deny',
-    browserTabId?: string,
-  ): Promise<void> {
-    this.take()
-    this.quickDecisions.push({ conversationId, proposalId, decision, browserTabId })
-  }
-
-  async startQuickIssueWork(
-    conversationId: string,
-    proposalId: string,
-    browserTabId?: string,
-  ): Promise<void> {
-    this.take()
-    this.quickLaunches.push({ conversationId, proposalId, browserTabId })
-  }
-
   async subscribe<C extends AgentEventChannel>(
     channel: C,
     conversationId: string | null,

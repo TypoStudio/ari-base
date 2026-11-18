@@ -4,7 +4,7 @@
 // this is one class rather than a set of functions is that three pieces of state have to move
 // together or the protocol breaks:
 //
-//   - the **session** (`X-Relay-Session`), which is what the app resolves the AEAD keys from;
+//   - the **session** (`X-Agent-Session`), which is what the app resolves the AEAD keys from;
 //   - the **outbound `seq`**, one counter per session shared by every conversation. README §3.1 is
 //     explicit that splitting it per conversation repeats an AEAD nonce under one key;
 //   - the **`keyGeneration`**, which is what makes resetting that counter to 0 legal after a
@@ -20,7 +20,7 @@
 //
 // Routes used (the loopback surface of RLY-2-5/2-7). **Every answer is one envelope.** A `GET`
 // seals a *result object*, not an event; a `POST` seals the recorded `command.*` event itself.
-// The bodies are fixed by desktop/protocol/README.md §8 and are named here rather than at the call
+// The bodies are fixed by protocol/README.md §8 and are named here rather than at the call
 // sites, so a route that changes shape breaks in one place:
 //
 //   GET  /v1/health                             plaintext liveness, no session
@@ -51,10 +51,12 @@ import { getOrCreateIdentity, type BrowserIdentity } from './crypto/identityStor
 import { takeKeyGeneration, type PairedDevice } from './pairing'
 import {
   CONTROL_CONVERSATION_ID,
+  PROTOCOL_VERSION,
   ProtocolError,
   isEventType,
   type CommandBindingFrame,
   type CommandFrame,
+  type ConversationContext,
   type ConversationTurn,
   type HistoryCursor,
   type InnerCommand,
@@ -73,7 +75,7 @@ import {
 const CONNECT_LABEL_DEVICE = 'SITKRELAY-CONNECT-v1:device'
 const CONNECT_LABEL_BROWSER = 'SITKRELAY-CONNECT-v1:browser'
 
-export const PROTOCOL_VERSION = 1
+export { PROTOCOL_VERSION }
 
 /** README §1: "명령은 발급 후 짧게(제안 30초)". */
 export const COMMAND_TTL_MS = 30_000
@@ -155,25 +157,29 @@ export interface CapabilitiesBody {
   deviceId?: string
 }
 
-/** One row of `GET /v1/conversations` — a summary, not a snapshot. */
+/**
+ * One row of `GET /v1/conversations` — a summary, not a snapshot (README §8).
+ *
+ * `effort` and `lastSeq` are not in README §8's list; they are read when present and their absence
+ * is the ordinary case, as it was from an older app.
+ */
 export interface ConversationSummary {
   conversationId: string
-  kind?: string
-  projectId?: string | null
-  issueCode?: string | null
   revision?: number
   generation?: number
   /** Epoch ms, or an ISO string. Both are accepted; the app has sent both shapes. */
   updatedAt?: number | string
-  orgId?: string
-  workspaceId?: string
   runnerId?: string
   model?: string
   mode?: string
-  effort?: string | null
   title?: string
   state?: string
-  /** The last event `state` reflects (RLY-5-120); `-1` for none. Absent from an older app. */
+  /** Absent: the app's default folder. */
+  workspaceId?: string
+  /** What `conversation.start` carried. */
+  context?: ConversationContext
+  effort?: string | null
+  /** The last event `state` reflects (RLY-5-120); `-1` for none. */
   lastSeq?: number
 }
 
@@ -904,7 +910,7 @@ export class RelayClient {
 function sessionHeaders(session: OpenSession): Record<string, string> {
   // The one credential a loopback request carries. `Origin` is set by the browser and is
   // deliberately absent here (see the file header).
-  return { 'X-Relay-Session': session.id }
+  return { 'X-Agent-Session': session.id }
 }
 
 /** README §5 step 7: an inner message this build cannot name is not handled as if it were. */

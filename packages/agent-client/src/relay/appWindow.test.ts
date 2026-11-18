@@ -150,14 +150,14 @@ describe('appWindowFetch', () => {
     })
     const response = await appWindowFetch(invoke)('http://127.0.0.1:27411/v1/conversations/c/events?after=3', {
       method: 'GET',
-      headers: { 'X-Relay-Session': 'ses_1' },
+      headers: { 'X-Agent-Session': 'ses_1' },
     })
     expect(response.status).toBe(200)
     expect(await response.json()).toEqual({ ok: true })
     expect(calls[0]!.args).toEqual({
       path: '/v1/conversations/c/events?after=3',
       method: 'GET',
-      headers: [['x-relay-session', 'ses_1']],
+      headers: [['x-agent-session', 'ses_1']],
       body: null,
     })
   })
@@ -178,7 +178,7 @@ describe('appWindowFetch', () => {
     // The app side of the relay: what the shell hands the loopback handler, with the header names
     // in the spelling the handler matches case-insensitively.
     const canonical: Record<string, string> = {
-      'x-relay-session': 'X-Relay-Session',
+      'x-agent-session': 'X-Agent-Session',
       'content-type': 'Content-Type',
     }
     const { invoke, calls } = shell({
