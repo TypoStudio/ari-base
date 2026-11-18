@@ -1,8 +1,8 @@
-//! The Standalone add-on (IST-86-5): the whole tracker on this computer, as a child process.
+//! The Standalone add-on: the app's server (`server/`) on this computer, as a child process.
 //!
 //! `package` puts the server package on disk, `server` runs it and speaks the run contract, and this
-//! module ties them to the app: the secret in the credential store, the server list entry, the
-//! windows' login, and what the user is told when something goes wrong.
+//! module ties them to the app: the server list entry, the windows' login, and what the user is told
+//! when something goes wrong.
 //!
 //! **When it runs.** Installed means started with the app. Starting is also what the picker asks for
 //! if the user opens the entry while it is down (a crash, or 정지). There is no separate on/off
@@ -16,9 +16,6 @@ pub mod commands;
 pub mod package;
 pub mod release;
 pub mod server;
-pub mod vc_runtime;
-#[cfg(windows)]
-mod vc_runtime_win;
 
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
@@ -27,15 +24,12 @@ use std::time::{Duration, Instant};
 use tauri::{AppHandle, Manager};
 use tauri_plugin_dialog::{DialogExt, MessageDialogButtons, MessageDialogKind};
 
-use crate::runtime::{RuntimeContext, SharedRuntime};
+use crate::runtime::SharedRuntime;
 use crate::shell::{menu, servers, window_login};
-use crate::storage::secrets::SecretScope;
 
 use package::{Layout, PackageError, Progress};
-use server::{FirstRun, Ready, ServerSpec, StartError, Status, Supervisor};
+use server::{Audience, Ready, ServerSpec, StartError, Status, Supervisor};
 
-/// In the vault, app scope. Generated once; the server never writes it to disk.
-const JWT_SECRET_NAME: &str = "standalone-jwt-secret";
 /// How long the app waits for a server still shutting down (an update's restart) before giving up.
 const LOCKED_RETRIES: u32 = 5;
 const LOCKED_RETRY_DELAY: Duration = Duration::from_secs(2);
@@ -59,13 +53,8 @@ pub struct Standalone {
     cancel: Arc<AtomicBool>,
     checked: Mutex<release::Checked>,
     update_checked: Mutex<Option<Instant>>,
-    /// The Microsoft runtime install in flight, if any; `runtime_installing` keeps it to one.
-    runtime_installing: AtomicBool,
-    runtime_progress: Mutex<Option<vc_runtime::RuntimeProgress>>,
-    /// Why the runtime is still in the way. Replaced only by the next outcome.
-    runtime_problem: Mutex<Option<vc_runtime::RuntimeProblem>>,
     /// Why the last install or deletion failed, for a page opened again after it. Until the next one.
-    last_failure: Mutex<Option<vc_runtime::RuntimeProblem>>,
+    last_failure: Mutex<Option<commands::Failure>>,
 }
 
 impl Standalone {
@@ -80,9 +69,6 @@ impl Standalone {
             cancel: Arc::new(AtomicBool::new(false)),
             checked: Mutex::new(release::Checked::NotYet),
             update_checked: Mutex::new(None),
-            runtime_installing: AtomicBool::new(false),
-            runtime_progress: Mutex::new(None),
-            runtime_problem: Mutex::new(None),
             last_failure: Mutex::new(None),
         }
     }
@@ -127,13 +113,13 @@ pub fn is_live_origin(app: &AppHandle, origin: &str) -> bool {
     standalone(app).is_some_and(|s| s.supervisor.is_live_origin(origin))
 }
 
-/// A fresh admin token, when `origin` is the running server's.
+/// A fresh token for the server's pages, when `origin` is the running server's.
 pub fn token_for<R: tauri::Runtime>(
     manager: &impl Manager<R>,
     origin: &str,
 ) -> Option<String> {
     let state = manager.try_state::<SharedStandalone>()?;
-    state.supervisor.is_origin(origin).then(|| state.supervisor.sign_token())?
+    state.supervisor.is_origin(origin).then(|| state.supervisor.sign_token(Audience::Web))?
 }
 
 /// Installs the state, watches the server for the crash prompt and starts it if installed.
@@ -167,7 +153,7 @@ pub fn setup(app: &AppHandle) {
     }
     let handle = app.clone();
     tauri::async_runtime::spawn(async move {
-        if let Err(error) = ensure_started(&handle, None).await {
+        if let Err(error) = ensure_started(&handle).await {
             eprintln!("[standalone] 서버를 시작하지 못했습니다: {error}");
             alert(
                 &handle,
@@ -194,26 +180,9 @@ fn origin_left(running: &mut Option<String>, now: &Status) -> Option<String> {
     left
 }
 
-/// Whether launching the app brings the server up. Not a package whose first run has not happened:
-/// that start is the 단독버전 page's, because it needs the name and organization asked for there.
+/// Whether launching the app brings the server up: whenever a package is installed.
 fn starts_with_the_app(layout: &Layout) -> bool {
-    layout.is_installed() && layout.is_bootstrapped()
-}
-
-/// What a start passes to the server, or why it cannot happen. The answers only ever go to the
-/// first start; on a data folder that has had one they are dropped.
-fn first_run_for_start(bootstrapped: bool, first_run: Option<FirstRun>) -> Result<Option<FirstRun>, StartError> {
-    match (bootstrapped, first_run) {
-        (true, _) => Ok(None),
-        (false, Some(answers)) => Ok(Some(answers)),
-        (false, None) => Err(server_error("NEEDS_FIRST_RUN", "이름과 조직 이름이 필요합니다")),
-    }
-}
-
-/// Whether a package that just landed is started. Only one that already has its account, or that
-/// replaced a running server; a first install stops and waits for the 시작 button.
-fn starts_after_install(was_running: bool, bootstrapped: bool) -> bool {
-    was_running || bootstrapped
+    layout.is_installed()
 }
 
 /// What a boot failure means, in words a person can act on.
@@ -229,19 +198,10 @@ pub fn failure_text(code: &str, message: &str) -> String {
             "Another program is using the Standalone server's port. Quit it and try again.",
         )
         .to_string(),
-        "NEEDS_FIRST_RUN" => tr(
-            "처음 시작하기 전에 단독버전 페이지에서 이름과 조직 이름을 입력하세요.",
-            "Enter your name and organization on the Standalone page before the first start.",
-        )
-        .to_string(),
+        // The data folder has been through a migration this package does not have.
         "DATA_TOO_NEW" => tr(
-            "더 새 버전의 단독버전이 만든 데이터입니다. 단독버전을 업데이트한 뒤 시작하세요.",
+            "더 새 버전의 단독버전이 쓴 데이터입니다. 단독버전을 업데이트한 뒤 시작하세요.",
             "This data was written by a newer Standalone version. Update Standalone, then start it.",
-        )
-        .to_string(),
-        "PG_DLL_MISSING" => tr(
-            "데이터베이스를 시작하려면 Microsoft Visual C++ 재배포 가능 패키지(x64)가 필요합니다. 단독버전 페이지에서 Microsoft 런타임 설치를 누르세요.",
-            "The database needs the Microsoft Visual C++ Redistributable (x64). Press Install Microsoft runtime on the Standalone page.",
         )
         .to_string(),
         _ => message.to_string(),
@@ -281,7 +241,7 @@ fn offer_restart(app: &AppHandle) {
         if restart {
             let app = handle.clone();
             tauri::async_runtime::spawn(async move {
-                if let Err(error) = ensure_started(&app, None).await {
+                if let Err(error) = ensure_started(&app).await {
                     alert(&app, failure_text(&error.code, &error.message));
                 }
             });
@@ -291,9 +251,8 @@ fn offer_restart(app: &AppHandle) {
 
 /// Starts the server if it is not running and waits for it to be ready, with everything a start
 /// changes outside the process: the server list entry and, when the port moved, what pointed at the
-/// old one. `first_run` is what the settings window asked for, and a data folder that has not been
-/// through a first run does not start without it.
-pub async fn ensure_started(app: &AppHandle, first_run: Option<FirstRun>) -> Result<Ready, StartError> {
+/// old one.
+pub async fn ensure_started(app: &AppHandle) -> Result<Ready, StartError> {
     let state = standalone(app).ok_or_else(|| server_error("BOOT_FAILED", "단독버전을 사용할 수 없습니다"))?;
     let _one_at_a_time = state.start_lock.lock().await;
     if let Some(ready) = state.supervisor.ready() {
@@ -302,23 +261,17 @@ pub async fn ensure_started(app: &AppHandle, first_run: Option<FirstRun>) -> Res
     if let Some(error) = state.start_refused() {
         return Err(error);
     }
-    let first_run = first_run_for_start(state.layout.is_bootstrapped(), first_run)?;
-    let spec = build_spec(app, &state, first_run).await?;
+    let spec = build_spec(&state)?;
     let mut retries = 0;
     let ready = loop {
         match state.supervisor.start(spec.clone()).await {
             // A previous run of this app can still be shutting down: an update restarts it faster
-            // than Postgres stops.
+            // than the old server lets go of its lock.
             Err(error) if error.code == "LOCKED" && retries < LOCKED_RETRIES => {
                 retries += 1;
                 tokio::time::sleep(LOCKED_RETRY_DELAY).await;
             }
-            other => {
-                if let Err(error) = &other {
-                    commands::note_runtime_failure(&state, error);
-                }
-                break other?;
-            }
+            other => break other?,
         }
     };
     after_ready(app, &ready).await;
@@ -349,88 +302,18 @@ fn package_error(error: PackageError) -> StartError {
     server_error(error.code(), error.to_string())
 }
 
-async fn build_spec(
-    app: &AppHandle,
-    state: &SharedStandalone,
-    first_run: Option<FirstRun>,
-) -> Result<ServerSpec, StartError> {
+fn build_spec(state: &SharedStandalone) -> Result<ServerSpec, StartError> {
     let layout = state.layout.clone();
     let manifest = package::installed_manifest(&layout).map_err(package_error)?;
     package::check_compatible(&manifest, env!("CARGO_PKG_VERSION")).map_err(package_error)?;
     let node = package::entry_path(&layout.package(), &manifest.entry.node).map_err(package_error)?;
     let script = package::entry_path(&layout.package(), &manifest.entry.script).map_err(package_error)?;
-    // Off the runtime: the store can be a keychain that asks.
-    let ctx = app
-        .try_state::<SharedRuntime>()
-        .map(|s| s.inner().clone())
-        .ok_or_else(|| server_error("BOOT_FAILED", "앱 런타임을 사용할 수 없습니다"))?;
-    let jwt_secret = tauri::async_runtime::spawn_blocking(move || jwt_secret(ctx.as_ref()))
-        .await
-        .map_err(|e| server_error("BOOT_FAILED", e.to_string()))??;
     Ok(ServerSpec {
         node,
         script,
         data_dir: layout.data(),
-        jwt_secret,
-        first_run,
         port: None,
     })
-}
-
-/// The settings form as a first run, or what is wrong with it.
-pub fn first_run_from(name: &str, org_name: &str, email: Option<&str>) -> Result<FirstRun, String> {
-    const MAX_CHARS: usize = 100;
-    let usable = |text: &str| text.chars().count() <= MAX_CHARS && !text.chars().any(char::is_control);
-    let (name, org_name) = (name.trim(), org_name.trim());
-    if name.is_empty() || !usable(name) {
-        return Err(tr("이름을 입력하세요 (100자 이하).", "Enter your name (100 characters or fewer).").to_string());
-    }
-    if org_name.is_empty() || !usable(org_name) {
-        return Err(tr("조직 이름을 입력하세요 (100자 이하).", "Enter an organization name (100 characters or fewer).").to_string());
-    }
-    let email = email.map(str::trim).filter(|e| !e.is_empty());
-    if email.is_some_and(|e| !is_email(e)) {
-        return Err(tr("이메일 형식이 올바르지 않습니다.", "That email address is not valid.").to_string());
-    }
-    Ok(FirstRun {
-        name: name.to_string(),
-        org_name: org_name.to_string(),
-        email: email.map(str::to_string),
-        org_lang: Some(tr("ko", "en").to_string()),
-    })
-}
-
-/// The same rule as `EMAIL_FORMAT` in `start.js`.
-fn is_email(text: &str) -> bool {
-    let Some((local, domain)) = text.split_once('@') else {
-        return false;
-    };
-    let clean = |part: &str| !part.is_empty() && !part.contains('@') && !part.chars().any(char::is_whitespace);
-    clean(local)
-        && clean(domain)
-        && domain
-            .rsplit_once('.')
-            .is_some_and(|(host, tld)| !host.is_empty() && !tld.is_empty())
-}
-
-fn jwt_secret(ctx: &dyn RuntimeContext) -> Result<String, StartError> {
-    use rand_core::RngCore;
-    let unavailable = |e: crate::storage::secrets::SecretError| {
-        server_error(
-            "PROTECTED_STORE_UNAVAILABLE",
-            format!("보호 저장소를 쓸 수 없어 단독버전을 시작하지 않습니다: {e}"),
-        )
-    };
-    if let Some(secret) = ctx.secrets().get(SecretScope::App, JWT_SECRET_NAME).map_err(unavailable)? {
-        return Ok(secret);
-    }
-    let mut raw = [0u8; 32];
-    rand_core::OsRng.fill_bytes(&mut raw);
-    let secret: String = raw.iter().map(|b| format!("{b:02x}")).collect();
-    ctx.secrets()
-        .put(SecretScope::App, JWT_SECRET_NAME, &secret)
-        .map_err(unavailable)?;
-    Ok(secret)
 }
 
 async fn after_ready(app: &AppHandle, ready: &Ready) {
@@ -453,8 +336,8 @@ async fn after_ready(app: &AppHandle, ready: &Ready) {
         format!(
             "{}\n\n{}",
             tr(
-                "다른 프로그램이 쓰고 있어서 단독버전 서버의 포트가 바뀌었습니다. 이전 이슈에 넣어 둔 편집기 이미지 링크는 깨질 수 있습니다.",
-                "Another program was using the Standalone server's port, so it moved. Editor image links in older issues may be broken.",
+                "다른 프로그램이 쓰고 있어서 단독버전 서버의 포트가 바뀌었습니다. 이전 주소로 저장해 둔 링크는 열리지 않을 수 있습니다.",
+                "Another program was using the Standalone server's port, so it moved. Links saved with the old address may not open.",
             ),
             ready.origin
         ),
@@ -470,13 +353,10 @@ pub async fn ensure_for_url(app: &AppHandle, url: &str) -> Result<(), String> {
     if servers::standalone_origin(&list).as_deref() != Some(origin.as_str()) {
         return Ok(());
     }
-    ensure_started(app, None).await.map(|_| ()).map_err(|error| {
-        // The entry outlived its data. The page is where its first run is asked for.
-        if error.code == "NEEDS_FIRST_RUN" {
-            crate::open_standalone_window(app);
-        }
-        failure_text(&error.code, &error.message)
-    })
+    ensure_started(app)
+        .await
+        .map(|_| ())
+        .map_err(|error| failure_text(&error.code, &error.message))
 }
 
 /// Before a saved session comes back: its Standalone tabs need the server up, and a moved port has
@@ -491,7 +371,7 @@ pub async fn before_restore(app: &AppHandle, session_text: &str) {
             .ok()
             .and_then(|list| servers::standalone_origin(&list))
             .is_some_and(|origin| session_text.contains(&origin));
-    if wanted && tokio::time::timeout(RESTORE_WAIT, ensure_started(app, None)).await.is_err() {
+    if wanted && tokio::time::timeout(RESTORE_WAIT, ensure_started(app)).await.is_err() {
         eprintln!("[standalone] 서버를 기다리지 않고 세션을 복원합니다");
     }
 }
@@ -524,7 +404,6 @@ async fn detach(app: &AppHandle) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::runtime::test_ctx::InMemoryRuntimeContext;
 
     /// Security review S-23. Leaving `Running` — a crash, a stop, a start on another port — names
     /// the origin whose window approvals end; starting, and staying on one origin, name none.
@@ -554,79 +433,19 @@ mod tests {
         assert!(update_check_due(Some(now), now + Duration::from_secs(3600)));
     }
 
-    fn layout_with(dir: &std::path::Path, installed: bool, bootstrapped: bool) -> Layout {
-        let layout = Layout::new(dir.join("standalone"));
-        if installed {
-            std::fs::create_dir_all(layout.package()).unwrap();
-            std::fs::write(layout.package().join("manifest.json"), b"{}").unwrap();
-        }
-        if bootstrapped {
-            std::fs::create_dir_all(layout.data()).unwrap();
-            std::fs::write(layout.data().join("server.json"), br#"{"bootstrapped":"2026-11-09"}"#).unwrap();
-        }
-        layout
-    }
-
     #[test]
-    fn launching_the_app_starts_only_a_package_that_has_had_its_first_run() {
-        for (installed, bootstrapped, starts) in
-            [(true, true, true), (true, false, false), (false, true, false), (false, false, false)]
-        {
-            let dir = tempfile::tempdir().unwrap();
-            assert_eq!(starts_with_the_app(&layout_with(dir.path(), installed, bootstrapped)), starts);
-        }
-    }
-
-    fn answers() -> FirstRun {
-        first_run_from("이름", "조직", None).unwrap()
-    }
-
-    #[test]
-    fn a_first_start_needs_the_answers_and_no_other_start_uses_them() {
-        assert_eq!(first_run_for_start(false, None).unwrap_err().code, "NEEDS_FIRST_RUN");
-        assert_eq!(first_run_for_start(false, Some(answers())).unwrap(), Some(answers()));
-        assert_eq!(first_run_for_start(true, Some(answers())).unwrap(), None, "already set up");
-        assert_eq!(first_run_for_start(true, None).unwrap(), None);
-    }
-
-    #[test]
-    fn a_new_install_waits_and_an_update_comes_back_up() {
-        assert!(!starts_after_install(false, false), "a first install stops for the form");
-        assert!(starts_after_install(false, true), "kept data has nothing to ask");
-        assert!(starts_after_install(true, true), "an update puts the server back");
-    }
-
-    #[test]
-    fn the_jwt_secret_is_made_once_and_reused() {
-        let ctx = InMemoryRuntimeContext::new();
-        let first = jwt_secret(&ctx).unwrap();
-        assert_eq!(first.len(), 64, "32 random bytes, hex");
-        assert_eq!(jwt_secret(&ctx).unwrap(), first);
-    }
-
-    #[test]
-    fn the_first_run_form_needs_a_name_and_an_org_and_a_real_email_if_any() {
-        let ok = first_run_from(" 홍길동 ", " 우리 회사 ", Some(" hong@example.com ")).unwrap();
-        assert_eq!(ok.name, "홍길동");
-        assert_eq!(ok.org_name, "우리 회사");
-        assert_eq!(ok.email.as_deref(), Some("hong@example.com"));
-        assert!(matches!(ok.org_lang.as_deref(), Some("ko") | Some("en")));
-
-        for blank in [None, Some(""), Some("   ")] {
-            assert_eq!(first_run_from("a", "b", blank).unwrap().email, None, "{blank:?}");
-        }
-        assert!(first_run_from("  ", "b", None).is_err());
-        assert!(first_run_from("a", "  ", None).is_err());
-        assert!(first_run_from(&"가".repeat(101), "b", None).is_err());
-        assert!(first_run_from("a", "b\nc", None).is_err());
-        for bad in ["nope", "a@b", "@b.com", "a@.com", "a@b.", "a b@c.com", "a@b@c.com"] {
-            assert!(first_run_from("a", "b", Some(bad)).is_err(), "{bad}");
-        }
+    fn launching_the_app_starts_an_installed_package() {
+        let dir = tempfile::tempdir().unwrap();
+        let layout = Layout::new(dir.path().join("standalone"));
+        assert!(!starts_with_the_app(&layout));
+        std::fs::create_dir_all(layout.package()).unwrap();
+        std::fs::write(layout.package().join("manifest.json"), b"{}").unwrap();
+        assert!(starts_with_the_app(&layout), "no first run to wait for");
     }
 
     #[test]
     fn a_contract_failure_tells_the_user_what_to_do_and_anything_else_keeps_its_message() {
-        for code in ["LOCKED", "PORT_IN_USE", "DATA_TOO_NEW", "NEEDS_FIRST_RUN"] {
+        for code in ["LOCKED", "PORT_IN_USE", "DATA_TOO_NEW"] {
             assert_ne!(failure_text(code, "raw"), "raw", "{code}");
         }
         assert_eq!(failure_text("BOOT_FAILED", "disk on fire"), "disk on fire");

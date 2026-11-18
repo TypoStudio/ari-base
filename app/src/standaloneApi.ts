@@ -28,31 +28,17 @@ export interface StandaloneView {
   packageDir: string
   dataDir: string
   dataExists: boolean
-  /** A first run has finished on the data folder. Until then the section asks for the account. */
-  bootstrapped: boolean
   /** A debug build: a local package file may be installed. A release build has no such path. */
   localInstall: boolean
   /** What the release location last said. */
   release: StandaloneRelease
-  /** The Microsoft runtime install in flight, if any. */
-  runtimeInstall: StandaloneRuntimeProgress | null
-  /** Why the Microsoft runtime is still in the way. Stays until an outcome replaces it. */
-  runtimeProblem: StandaloneRuntimeProblem | null
-  /** This computer's database needs that runtime, so the page carries its notice. */
-  microsoftRuntime: boolean
   /** A deletion is under way. Held by the app, so it is true on a page opened again during one. */
   deleting: boolean
   /** Why the last install or deletion failed, until the next one. */
-  lastFailure: StandaloneRuntimeProblem | null
+  lastFailure: StandaloneFailure | null
 }
 
-export interface StandaloneRuntimeProgress {
-  phase: 'checking' | 'downloading' | 'verifying' | 'installing'
-  done: number
-  total: number
-}
-
-export interface StandaloneRuntimeProblem {
+export interface StandaloneFailure {
   code: string
   detail: string
 }
@@ -72,13 +58,6 @@ export interface StandaloneRelease {
   compatible: boolean
   /** Newest first: what changed since the installed version, or the latest version's entry. */
   notes: StandaloneNote[]
-}
-
-/** What the first start creates. Email is optional; the server has a local placeholder. */
-export interface StandaloneFirstRun {
-  name: string
-  orgName: string
-  email: string | null
 }
 
 export const standaloneStatus = (): Promise<StandaloneView> => invoke('standalone_status')
@@ -102,23 +81,12 @@ export const standaloneRevealData = (): Promise<void> => invoke('standalone_reve
 
 export const standaloneCancelInstall = (): Promise<void> => invoke('standalone_cancel_install')
 
-/** 다시 확인: whether the Microsoft runtime is what is missing. Always false outside Windows. */
-export const standaloneCheckRuntime = (): Promise<boolean> => invoke('standalone_check_runtime')
-
-/** The retry: asks the package, and if it is still missing fetches Microsoft's installer again. */
-export const standaloneInstallRuntime = (): Promise<StandaloneView> => invoke('standalone_install_runtime')
-
-/** Opens one of two fixed Microsoft pages in the browser. */
-export const standaloneOpenRuntimeLink = (link: 'license' | 'download'): Promise<void> =>
-  invoke('standalone_open_runtime_link', { link })
-
 /** 초기화: the data folder and everything that pointed at it. The package stays. */
 export const standaloneDeleteData = (): Promise<StandaloneView> => invoke('standalone_delete_data')
 
 /** The server program. The data stays and comes back with the next install. */
 export const standaloneDeletePackage = (): Promise<StandaloneView> => invoke('standalone_delete_package')
 
-export const standaloneStart = (firstRun: StandaloneFirstRun | null): Promise<StandaloneView> =>
-  invoke('standalone_start', { firstRun })
+export const standaloneStart = (): Promise<StandaloneView> => invoke('standalone_start')
 
 export const standaloneStop = (): Promise<StandaloneView> => invoke('standalone_stop')

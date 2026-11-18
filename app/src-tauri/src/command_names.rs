@@ -78,9 +78,6 @@ pub const ALL: &[&str] = &[
     "standalone_cancel_install",
     "standalone_open_server",
     "standalone_reveal_data",
-    "standalone_check_runtime",
-    "standalone_install_runtime",
-    "standalone_open_runtime_link",
     "standalone_renew_login",
     "open_standalone_page",
     "standalone_card_state",
@@ -127,9 +124,6 @@ pub const STANDALONE_PAGE: &[&str] = &[
     "standalone_cancel_install",
     "standalone_open_server",
     "standalone_reveal_data",
-    "standalone_check_runtime",
-    "standalone_install_runtime",
-    "standalone_open_runtime_link",
 ];
 
 /// The server picker, a page of this app's own that runs in a server window before it goes anywhere.

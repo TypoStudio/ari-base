@@ -71,11 +71,11 @@ describe("/api/mcp", () => {
   }
 
   const post = (body, headers = {}) =>
-    request(port, { method: "POST", path: "/api/mcp", body, headers: { Authorization: `Bearer ${token()}`, "Content-Type": "application/json", Accept: ACCEPT, ...headers } });
+    request(port, { method: "POST", path: "/api/mcp", body, headers: { Authorization: `Bearer ${token({ aud: "mcp" })}`, "Content-Type": "application/json", Accept: ACCEPT, ...headers } });
 
   test("the transport's refusals", async () => {
     for (const method of ["GET", "DELETE", "PUT"]) {
-      const r = await request(port, { method, path: "/api/mcp", headers: { Authorization: `Bearer ${token()}`, Accept: ACCEPT, "Content-Type": "application/json" }, body: method === "GET" ? undefined : "{}" });
+      const r = await request(port, { method, path: "/api/mcp", headers: { Authorization: `Bearer ${token({ aud: "mcp" })}`, Accept: ACCEPT, "Content-Type": "application/json" }, body: method === "GET" ? undefined : "{}" });
       assert.equal(r.status, 405, method);
       assert.equal(r.headers.allow, "POST");
     }

@@ -1,4 +1,4 @@
-//! Getting the Standalone package from its public release (IST-86-5, design §4.4).
+//! Getting the Standalone package from its public release (design §6.4).
 //!
 //! What to fetch is decided here and not by any server: the manifest has a fixed name per platform
 //! and the manifest names the archive by its file name alone. Every hop has to be https to GitHub, a
@@ -811,7 +811,7 @@ mod tests {
         install(&base, &run.job).await.unwrap();
         let data = run.job.layout.data();
         std::fs::create_dir_all(&data).unwrap();
-        std::fs::write(data.join("server.json"), br#"{"bootstrapped":"2026-11-09"}"#).unwrap();
+        std::fs::write(data.join("server.json"), br#"{"port":20000}"#).unwrap();
         std::fs::write(data.join("db"), b"mine").unwrap();
 
         let (base, _) = serve(routes(&asset(new_dir.path(), "0.2.0", &key))).await;
@@ -828,7 +828,7 @@ mod tests {
         assert_eq!(order.lock().unwrap().as_deref(), Some("0.1.0"));
         assert_eq!(package::installed_manifest(&run.job.layout).unwrap().version, "0.2.0");
         assert_eq!(std::fs::read(data.join("db")).unwrap(), b"mine");
-        assert!(run.job.layout.is_bootstrapped(), "the first-run form is not repeated");
+        assert_eq!(std::fs::read(data.join("server.json")).unwrap(), br#"{"port":20000}"#, "the port, and so the origin, is kept");
     }
 
     #[tokio::test]

@@ -1,14 +1,18 @@
-//! The Standalone server process (IST-86-5): the app's side of the run contract in
-//! `standalone/server/README.md`, with no Tauri in it so it can be driven by a test.
+//! The Standalone server process: the app's side of the run contract in `server/README.md`, with no
+//! Tauri in it so it can be driven by a test.
 //!
-//! The child gets a cleared environment and its secrets through it (never argv). stdout carries one
+//! The child gets a cleared environment and its secret through it (never argv). stdout carries one
 //! JSON event per line, stdin is the control channel, and losing the app closes stdin, which the
 //! server takes as an order to stop.
+//!
+//! **Tokens** (security review S-17). Every start makes a new signing secret, held only here and by
+//! that child, so nothing signed for one run is any use to the next or to whatever takes the port
+//! after it. A token lives minutes and names its audience: `web` for the server's own pages, `mcp`
+//! for its `/api/mcp`. Signing is local and cheap, so a page that gets a 401 asks for another.
 
-use std::collections::HashMap;
 use std::path::PathBuf;
 use std::process::Stdio;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -22,31 +26,19 @@ use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::process::{ChildStdin, Command};
 use tokio::sync::{mpsc, oneshot, watch};
 
-/// How long a window token lasts; the server's own session length (`JWT_EXPIRES_IN=30d`).
-const TOKEN_TTL_SECS: u64 = 30 * 24 * 3600;
+/// How long a token lasts. A page renews on a 401 (`standalone_renew_login`), so this only bounds
+/// how long a token that got out stays good.
+const TOKEN_TTL_SECS: u64 = 15 * 60;
 /// README: wait for the server to stop for this long, then it may be killed.
 const STOP_TIMEOUT: Duration = Duration::from_secs(30);
 /// Migrations on a large database are the slow case; a first run takes seconds.
 const START_TIMEOUT: Duration = Duration::from_secs(180);
-const COMMAND_TIMEOUT: Duration = Duration::from_secs(10);
 
-/// What the child needs from this process's environment. Everything else is left behind, so a
-/// shell-exported `DATABASE_URL` or `AWS_*` has no way into the api; `start.js` scrubs those too.
+/// What the child needs from this process's environment. Everything else is left behind, so no
+/// shell-exported variable reaches the server.
 pub(super) const INHERITED_ENV: [&str; 9] = [
     "PATH", "HOME", "TMPDIR", "LANG", "USER", "LOGNAME", "SystemRoot", "TEMP", "USERPROFILE",
 ];
-
-/// The account and org a first start creates. The server ignores these on a data folder that has
-/// already been through one, and the app does not pass them there.
-#[derive(Clone, Debug, PartialEq)]
-pub struct FirstRun {
-    pub name: String,
-    pub org_name: String,
-    /// Also the account id. The server's placeholder when absent.
-    pub email: Option<String>,
-    /// `ko` or `en`.
-    pub org_lang: Option<String>,
-}
 
 /// How to run one server.
 #[derive(Clone)]
@@ -54,9 +46,6 @@ pub struct ServerSpec {
     pub node: PathBuf,
     pub script: PathBuf,
     pub data_dir: PathBuf,
-    pub jwt_secret: String,
-    /// For a first start only; the server picks its defaults when absent.
-    pub first_run: Option<FirstRun>,
     /// Force a port (tests); normally the server keeps its own.
     pub port: Option<u16>,
 }
@@ -77,11 +66,6 @@ pub struct Ready {
     pub data_dir: String,
     #[serde(default)]
     pub log_file: Option<String>,
-    #[serde(default)]
-    pub first_run: bool,
-    pub admin: Value,
-    #[serde(default)]
-    pub org: Option<Value>,
 }
 
 /// What the settings window shows.
@@ -90,7 +74,7 @@ pub struct Ready {
 pub enum Status {
     Stopped,
     /// `stage` is the server's latest `progress` line, for the page to name what it is doing. None
-    /// until the first one, and for good with a package from before those lines (0.1.0).
+    /// until the first one.
     Starting {
         #[serde(skip_serializing_if = "Option::is_none")]
         stage: Option<String>,
@@ -118,16 +102,6 @@ impl std::fmt::Display for StartError {
 
 impl std::error::Error for StartError {}
 
-/// Package 0.1.0 predates `PG_DLL_MISSING` and passes on initdb's raw exit code, 0xC0000135. It runs
-/// fine once the runtime is there, so the page offers the same install for it.
-fn contract_code<'a>(code: &'a str, message: &str) -> &'a str {
-    if message.contains("(code: 3221225781,") {
-        "PG_DLL_MISSING"
-    } else {
-        code
-    }
-}
-
 fn start_error(code: &str, message: impl Into<String>) -> StartError {
     StartError {
         code: code.to_string(),
@@ -135,7 +109,25 @@ fn start_error(code: &str, message: impl Into<String>) -> StartError {
     }
 }
 
-/// An HS256 JWT of `claims` under `secret`: the shape `authService.signAccessToken` makes.
+/// Who a token is for. The server refuses a token at the other's routes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Audience {
+    /// The server's pages in an app window: its REST routes.
+    Web,
+    /// The app's MCP proxy: `/api/mcp`.
+    Mcp,
+}
+
+impl Audience {
+    fn claim(self) -> &'static str {
+        match self {
+            Audience::Web => "web",
+            Audience::Mcp => "mcp",
+        }
+    }
+}
+
+/// An HS256 JWT of `claims` under `secret`, as `server/auth.js` verifies it.
 fn sign_hs256(claims: &Value, secret: &str) -> String {
     let encode = |v: &Value| URL_SAFE_NO_PAD.encode(v.to_string());
     let body = format!("{}.{}", encode(&json!({ "alg": "HS256", "typ": "JWT" })), encode(claims));
@@ -144,12 +136,18 @@ fn sign_hs256(claims: &Value, secret: &str) -> String {
     format!("{body}.{}", URL_SAFE_NO_PAD.encode(mac.finalize().into_bytes()))
 }
 
-/// The admin token, from `ready.admin`'s claims plus its lifetime.
-pub fn sign_admin_token(admin: &Value, secret: &str, now_secs: u64) -> Option<String> {
-    let mut claims = admin.as_object()?.clone();
-    claims.insert("iat".into(), json!(now_secs));
-    claims.insert("exp".into(), json!(now_secs + TOKEN_TTL_SECS));
-    Some(sign_hs256(&Value::Object(claims), secret))
+/// The token for this computer's one user: `sub` is always `local`, the server has no accounts.
+fn sign_local_token(audience: Audience, secret: &str, now_secs: u64) -> String {
+    let claims = json!({ "sub": "local", "aud": audience.claim(), "iat": now_secs, "exp": now_secs + TOKEN_TTL_SECS });
+    sign_hs256(&claims, secret)
+}
+
+/// A new signing secret: 32 random bytes, hex.
+fn new_secret() -> String {
+    use rand_core::RngCore;
+    let mut raw = [0u8; 32];
+    rand_core::OsRng.fill_bytes(&mut raw);
+    raw.iter().map(|b| format!("{b:02x}")).collect()
 }
 
 fn now_secs() -> u64 {
@@ -162,8 +160,7 @@ fn now_secs() -> u64 {
 #[derive(Default)]
 struct Current {
     ready: Option<Ready>,
-    /// The latest `admin` claims. `tokenVersion` moves on, so it is not `ready`'s copy for long.
-    admin: Option<Value>,
+    /// This run's signing secret; gone with the run.
     secret: Option<String>,
     stdin: Option<ChildStdin>,
     /// Asks the task holding the child to kill it.
@@ -179,8 +176,6 @@ pub struct Supervisor {
     /// A `tokio` mutex because writing to the stdin pipe awaits.
     stdin_lock: tokio::sync::Mutex<()>,
     stopping: AtomicBool,
-    waiters: Mutex<HashMap<String, oneshot::Sender<Result<(String, Value), String>>>>,
-    next_id: AtomicU64,
 }
 
 impl Default for Supervisor {
@@ -196,8 +191,6 @@ impl Supervisor {
             current: Mutex::new(Current::default()),
             stdin_lock: tokio::sync::Mutex::new(()),
             stopping: AtomicBool::new(false),
-            waiters: Mutex::new(HashMap::new()),
-            next_id: AtomicU64::new(1),
         }
     }
 
@@ -229,13 +222,14 @@ impl Supervisor {
         running && self.is_origin(origin)
     }
 
-    /// A token for the local admin, signed here with the latest claims. No HTTP and no await.
-    pub fn sign_token(&self) -> Option<String> {
+    /// A fresh token for `audience`, signed with this run's secret, while the server is up (it has
+    /// said `ready` and not exited). No HTTP and no await.
+    pub fn sign_token(&self, audience: Audience) -> Option<String> {
         let current = self.current.lock().ok()?;
-        if current.exited {
+        if current.exited || current.ready.is_none() {
             return None;
         }
-        sign_admin_token(current.admin.as_ref()?, current.secret.as_deref()?, now_secs())
+        Some(sign_local_token(audience, current.secret.as_deref()?, now_secs()))
     }
 
     /// Spawns the server and waits for its `ready` line. The caller keeps this to one at a time.
@@ -271,30 +265,18 @@ impl Supervisor {
         spec: ServerSpec,
         settled: oneshot::Sender<Result<Ready, StartError>>,
     ) -> Result<(), StartError> {
+        let secret = new_secret();
         let mut command = Command::new(&spec.node);
         command
             .arg(&spec.script)
             .env_clear()
             .envs(INHERITED_ENV.iter().filter_map(|k| Some((*k, std::env::var_os(k)?))))
             .env("STANDALONE_DATA_DIR", &spec.data_dir)
-            .env("STANDALONE_JWT_SECRET", &spec.jwt_secret)
+            .env("STANDALONE_JWT_SECRET", &secret)
             .env("STANDALONE_CONTROL", "stdin")
-            // IST-86-4's review §7: the app window's agent connection needs the relay surface.
-            .env("RELAY_AGENT_ENABLED", "true")
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::null());
-        if let Some(first_run) = &spec.first_run {
-            command
-                .env("STANDALONE_ADMIN_NAME", &first_run.name)
-                .env("STANDALONE_ORG_NAME", &first_run.org_name);
-            if let Some(email) = &first_run.email {
-                command.env("STANDALONE_ADMIN_EMAIL", email);
-            }
-            if let Some(lang) = &first_run.org_lang {
-                command.env("STANDALONE_ORG_LANG", lang);
-            }
-        }
         if let Some(port) = spec.port {
             command.env("STANDALONE_PORT", port.to_string());
         }
@@ -311,8 +293,7 @@ impl Supervisor {
             let mut current = self.current.lock().expect("standalone lock");
             *current = Current {
                 ready: None,
-                admin: None,
-                secret: Some(spec.jwt_secret.clone()),
+                secret: Some(secret),
                 stdin: child.stdin.take(),
                 kill: Some(kill_tx),
                 exited: false,
@@ -393,7 +374,6 @@ impl Supervisor {
                 Ok(ready) => {
                     {
                         let mut current = self.current.lock().expect("standalone lock");
-                        current.admin = Some(ready.admin.clone());
                         current.ready = Some(ready.clone());
                     }
                     self.status.send_replace(Status::Running {
@@ -412,34 +392,9 @@ impl Supervisor {
             Some("error") => {
                 let code = event.get("code").and_then(Value::as_str).unwrap_or("BOOT_FAILED");
                 let message = event.get("message").and_then(Value::as_str).unwrap_or_default();
-                *failure = Some((contract_code(code, message).to_string(), message.to_string()));
-            }
-            Some("admin-token") => {
-                let id = event.get("id").and_then(Value::as_str).unwrap_or_default();
-                let reply = match (event.get("token").and_then(Value::as_str), event.get("admin")) {
-                    (Some(token), Some(admin)) => Ok((token.to_string(), admin.clone())),
-                    _ => Err("admin-token 응답을 읽지 못했습니다".to_string()),
-                };
-                if let Ok((_, admin)) = &reply {
-                    if let Ok(mut current) = self.current.lock() {
-                        current.admin = Some(admin.clone());
-                    }
-                }
-                self.answer(id, reply);
-            }
-            Some("command-error") => {
-                let id = event.get("id").and_then(Value::as_str).unwrap_or_default();
-                let message = event.get("message").and_then(Value::as_str).unwrap_or_default();
-                self.answer(id, Err(message.to_string()));
+                *failure = Some((code.to_string(), message.to_string()));
             }
             _ => {}
-        }
-    }
-
-    fn answer(&self, id: &str, reply: Result<(String, Value), String>) {
-        let waiter = self.waiters.lock().ok().and_then(|mut map| map.remove(id));
-        if let Some(tx) = waiter {
-            let _ = tx.send(reply);
         }
     }
 
@@ -455,9 +410,6 @@ impl Supervisor {
             *current = Current::default();
             was_running
         };
-        if let Ok(mut map) = self.waiters.lock() {
-            map.clear();
-        }
         if let Some(tx) = settled {
             // Never got as far as `ready`.
             let (code, message) = failure.unwrap_or_else(|| {
@@ -514,29 +466,6 @@ impl Supervisor {
         result.map_err(|e| e.to_string())
     }
 
-    /// A fresh token from the server itself. For a token the server has revoked: the app's copy of
-    /// `tokenVersion` is stale then, and only the server knows the new one.
-    pub async fn request_admin_token(&self) -> Result<String, String> {
-        let id = self.next_id.fetch_add(1, Ordering::SeqCst).to_string();
-        let (tx, rx) = oneshot::channel();
-        if let Ok(mut map) = self.waiters.lock() {
-            map.insert(id.clone(), tx);
-        }
-        if let Err(e) = self.send(json!({ "cmd": "admin-token", "id": id })).await {
-            self.answer(&id, Err(e));
-        }
-        match tokio::time::timeout(COMMAND_TIMEOUT, rx).await {
-            Ok(Ok(reply)) => reply.map(|(token, _)| token),
-            Ok(Err(_)) => Err("서버가 응답하지 않았습니다".to_string()),
-            Err(_) => {
-                if let Ok(mut map) = self.waiters.lock() {
-                    map.remove(&id);
-                }
-                Err("서버가 제한 시간 안에 응답하지 않았습니다".to_string())
-            }
-        }
-    }
-
     /// Asks the server to stop and waits, killing it past the contract's deadline. Answers once the
     /// process is gone. Nothing running is not an error.
     pub async fn stop(&self) {
@@ -576,13 +505,11 @@ mod tests {
             node: "/bin/sh".into(),
             script,
             data_dir: dir.join("data"),
-            jwt_secret: "app-secret-that-is-long-enough-for-tests".into(),
-            first_run: None,
             port: None,
         }
     }
 
-    const READY: &str = r#"{"event":"ready","contract":1,"version":"0.1.0","origin":"http://127.0.0.1:23456","port":23456,"portChanged":false,"pid":1,"dataDir":"/d","logFile":"/l","firstRun":true,"admin":{"sub":"me@standalone.local","name":"Me","email":"me@standalone.local","tokenVersion":3},"org":{"id":"o","slug":"local"}}"#;
+    const READY: &str = r#"{"event":"ready","contract":1,"version":"0.1.0","origin":"http://127.0.0.1:23456","port":23456,"portChanged":false,"pid":1,"dataDir":"/d","logFile":"/l"}"#;
 
     fn ready_then(rest: &str) -> String {
         format!("#!/bin/sh\necho '{READY}'\n{rest}\n")
@@ -593,22 +520,16 @@ mod tests {
 while read -r line; do
   case "$line" in
     *'"cmd":"stop"'*) echo '{"event":"stopped","reason":"stdin stop","stopMs":1}'; exit 0 ;;
-    *'admin-token'*) id=$(printf '%s' "$line" | sed 's/.*"id":"\([^"]*\)".*/\1/')
-      echo "{\"event\":\"admin-token\",\"id\":\"$id\",\"token\":\"tok-from-server\",\"admin\":{\"sub\":\"me@standalone.local\",\"tokenVersion\":4}}" ;;
   esac
 done
 "#;
 
-    #[tokio::test]
-    async fn a_missing_runtime_from_the_first_package_reads_as_the_contract_code() {
-        let dir = tempfile::tempdir().unwrap();
-        let sup = Arc::new(Supervisor::new());
-        let script = r#"#!/bin/sh
-echo '{"event":"error","code":"BOOT_FAILED","message":"Postgres init script failed (code: 3221225781, signal: null). ERROR OUTPUT: "}'
-exit 1
-"#;
-        let error = sup.start(fake(dir.path(), script)).await.unwrap_err();
-        assert_eq!(error.code, "PG_DLL_MISSING");
+    fn claims_of(token: &str) -> Value {
+        serde_json::from_slice(&URL_SAFE_NO_PAD.decode(token.split('.').nth(1).unwrap()).unwrap()).unwrap()
+    }
+
+    fn secret_of(sup: &Supervisor) -> String {
+        sup.current.lock().unwrap().secret.clone().unwrap()
     }
 
     #[tokio::test]
@@ -617,41 +538,65 @@ exit 1
         let sup = Arc::new(Supervisor::new());
         let ready = sup.start(fake(dir.path(), &ready_then(SERVES))).await.unwrap();
         assert_eq!(ready.origin, "http://127.0.0.1:23456");
-        assert_eq!(ready.admin["tokenVersion"], 3);
         assert!(matches!(sup.status(), Status::Running { .. }));
         assert!(sup.is_origin("http://127.0.0.1:23456"));
         assert!(!sup.is_origin("http://127.0.0.1:1"));
 
-        let token = sup.sign_token().unwrap();
-        let claims: Value = serde_json::from_slice(
-            &URL_SAFE_NO_PAD.decode(token.split('.').nth(1).unwrap()).unwrap(),
-        )
-        .unwrap();
-        assert_eq!(claims["sub"], "me@standalone.local");
-        assert_eq!(claims["tokenVersion"], 3);
-        assert_eq!(claims["exp"].as_u64().unwrap() - claims["iat"].as_u64().unwrap(), TOKEN_TTL_SECS);
+        // Security review S-17 / §4.5: one user, an audience each, minutes of life.
+        for (audience, aud) in [(Audience::Web, "web"), (Audience::Mcp, "mcp")] {
+            let token = sup.sign_token(audience).unwrap();
+            assert_eq!(token, sign_local_token(audience, &secret_of(&sup), claims_of(&token)["iat"].as_u64().unwrap()));
+            let claims = claims_of(&token);
+            assert_eq!(claims["sub"], "local");
+            assert_eq!(claims["aud"], aud);
+            assert_eq!(claims["exp"].as_u64().unwrap() - claims["iat"].as_u64().unwrap(), TOKEN_TTL_SECS);
+        }
+        assert!(TOKEN_TTL_SECS <= 60 * 60, "minutes, not days");
 
         sup.stop().await;
         assert_eq!(sup.status(), Status::Stopped);
         assert!(!sup.is_origin("http://127.0.0.1:23456"), "a stopped server is nobody's origin");
-        assert_eq!(sup.sign_token(), None, "and signs nothing");
+        assert_eq!(sup.sign_token(Audience::Web), None, "and signs nothing");
     }
 
+    /// Security review S-17. Every start has its own secret, so a token from one run means nothing
+    /// to the next — nor to a program that takes the port after it.
     #[tokio::test]
-    async fn a_revoked_token_is_renewed_through_stdin_and_later_signatures_follow() {
+    async fn every_start_signs_with_a_new_secret() {
         let dir = tempfile::tempdir().unwrap();
         let sup = Arc::new(Supervisor::new());
         sup.start(fake(dir.path(), &ready_then(SERVES))).await.unwrap();
-        assert_eq!(sup.request_admin_token().await.as_deref(), Ok("tok-from-server"));
-        let claims: Value = serde_json::from_slice(
-            &URL_SAFE_NO_PAD.decode(sup.sign_token().unwrap().split('.').nth(1).unwrap()).unwrap(),
-        )
-        .unwrap();
-        assert_eq!(claims["tokenVersion"], 4, "the server's new tokenVersion is kept");
+        let first = secret_of(&sup);
+        assert_eq!(first.len(), 64, "32 random bytes, hex");
+        let old_token = sup.sign_token(Audience::Web).unwrap();
+        sup.stop().await;
+
+        sup.start(fake(dir.path(), &ready_then(SERVES))).await.unwrap();
+        let second = secret_of(&sup);
+        assert_ne!(first, second);
+        let iat = claims_of(&old_token)["iat"].as_u64().unwrap();
+        assert_ne!(old_token, sign_local_token(Audience::Web, &second, iat), "the old run's token does not verify now");
         sup.stop().await;
     }
 
-    /// The published app knows no `progress` event, and a package must run under it unchanged.
+    #[tokio::test]
+    async fn no_token_before_ready() {
+        let dir = tempfile::tempdir().unwrap();
+        let sup = Arc::new(Supervisor::new());
+        let mut changed = sup.subscribe();
+        let spec = fake(dir.path(), &says_stages_then_waits(&[]));
+        let starting = Arc::clone(&sup);
+        let start = tokio::spawn(async move { starting.start(spec).await });
+        let is_starting = |s: &Status| matches!(s, Status::Starting { .. });
+        tokio::time::timeout(Duration::from_secs(5), changed.wait_for(is_starting)).await.unwrap().unwrap();
+        assert_eq!(sup.sign_token(Audience::Web), None, "a server that has not said ready gets no window");
+        sup.send(json!({ "cmd": "go on" })).await.unwrap();
+        start.await.unwrap().unwrap();
+        assert!(sup.sign_token(Audience::Web).is_some());
+        sup.stop().await;
+    }
+
+    /// An event this build does not know is skipped, so a newer package still starts.
     #[tokio::test]
     async fn a_progress_line_does_not_get_in_the_way_of_ready() {
         let dir = tempfile::tempdir().unwrap();
@@ -697,7 +642,7 @@ exit 1
         sup.stop().await;
     }
 
-    /// Package 0.1.0 says nothing until `ready`, so the page has only its general message to show.
+    /// A server that says nothing until `ready`: the page has only its general message to show.
     #[tokio::test]
     async fn a_package_without_stages_stays_starting_with_no_stage() {
         let dir = tempfile::tempdir().unwrap();
@@ -849,7 +794,7 @@ exit 1
         sup.start(fake(dir.path(), &ready_then("sleep 5 &\nsleep 0.2\nexit 9"))).await.unwrap();
         tokio::time::sleep(Duration::from_millis(800)).await;
         assert!(!sup.is_origin("http://127.0.0.1:23456"), "the dead server still counts as the origin");
-        assert_eq!(sup.sign_token(), None);
+        assert_eq!(sup.sign_token(Audience::Web), None);
     }
 
     #[tokio::test]
@@ -873,46 +818,26 @@ exit 1
             "#!/bin/sh\nenv > '{}'\necho '{READY}'\n{SERVES}\n",
             out.display()
         );
-        let mut spec = fake(dir.path(), &script);
-        spec.first_run = Some(FirstRun {
-            name: "홍길동".into(),
-            org_name: "우리 회사".into(),
-            email: Some("hong@example.com".into()),
-            org_lang: Some("en".into()),
-        });
         let sup = Arc::new(Supervisor::new());
-        sup.start(spec.clone()).await.unwrap();
+        sup.start(fake(dir.path(), &script)).await.unwrap();
+        let secret = secret_of(&sup);
         sup.stop().await;
         std::env::remove_var("DATABASE_URL");
 
         let env = std::fs::read_to_string(&out).unwrap();
         assert!(!env.contains("DATABASE_URL"));
-        assert!(env.contains(&format!("STANDALONE_JWT_SECRET={}", spec.jwt_secret)));
+        assert!(env.contains(&format!("STANDALONE_JWT_SECRET={secret}")));
         assert!(env.contains("STANDALONE_CONTROL=stdin"));
-        assert!(env.contains("RELAY_AGENT_ENABLED=true"), "api/src/config/relay.js wants exactly true");
-        assert!(env.contains("STANDALONE_ADMIN_NAME=홍길동"));
-        assert!(env.contains("STANDALONE_ORG_NAME=우리 회사"));
-        assert!(env.contains("STANDALONE_ADMIN_EMAIL=hong@example.com"));
-        assert!(env.contains("STANDALONE_ORG_LANG=en"));
-    }
-
-    #[tokio::test]
-    async fn a_start_that_is_not_a_first_run_passes_no_account_values() {
-        let dir = tempfile::tempdir().unwrap();
-        let out = dir.path().join("env");
-        let script = format!("#!/bin/sh\nenv > '{}'\necho '{READY}'\n{SERVES}\n", out.display());
-        let sup = Arc::new(Supervisor::new());
-        sup.start(fake(dir.path(), &script)).await.unwrap();
-        sup.stop().await;
-        let env = std::fs::read_to_string(&out).unwrap();
-        for name in ["STANDALONE_ADMIN_NAME", "STANDALONE_ORG_NAME", "STANDALONE_ADMIN_EMAIL", "STANDALONE_ORG_LANG"] {
+        assert!(env.contains(&format!("STANDALONE_DATA_DIR={}", dir.path().join("data").display())));
+        // What the old server read and this one does not.
+        for name in ["RELAY_AGENT_ENABLED", "STANDALONE_ADMIN_NAME", "STANDALONE_ORG_NAME", "STANDALONE_ADMIN_EMAIL", "STANDALONE_ORG_LANG"] {
             assert!(!env.contains(name), "{name}");
         }
     }
 
     #[test]
     fn the_signature_is_hmac_sha256_over_the_first_two_parts() {
-        let token = sign_admin_token(&json!({ "sub": "u" }), "k", 1000).unwrap();
+        let token = sign_local_token(Audience::Web, "k", 1000);
         let parts: Vec<&str> = token.split('.').collect();
         assert_eq!(parts.len(), 3);
         let mut mac = Hmac::<Sha256>::new_from_slice(b"k").unwrap();
@@ -922,10 +847,5 @@ exit 1
             URL_SAFE_NO_PAD.decode(parts[0]).unwrap(),
             br#"{"alg":"HS256","typ":"JWT"}"#.to_vec(),
         );
-    }
-
-    #[test]
-    fn claims_that_are_not_an_object_sign_nothing() {
-        assert_eq!(sign_admin_token(&Value::Null, "k", 1), None);
     }
 }

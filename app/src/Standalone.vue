@@ -12,12 +12,9 @@ import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
 import { asIpcError } from './api'
 import {
   standaloneCancelInstall,
-  standaloneCheckRuntime,
   standaloneCheckUpdate,
   standaloneInstall,
-  standaloneInstallRuntime,
   standaloneInstallLatest,
-  standaloneOpenRuntimeLink,
   standaloneOpenServer,
   standaloneRevealData,
   standaloneStart,
@@ -25,7 +22,6 @@ import {
   standaloneStop,
   standaloneDeleteData,
   standaloneDeletePackage,
-  type StandaloneFirstRun,
   type StandaloneNote,
   type StandaloneView,
 } from './standaloneApi'
@@ -69,17 +65,13 @@ const INSTALL_ERROR: Record<string, [string, string]> = {
   CANCELLED: ['내려받기를 취소했습니다.', 'The download was cancelled.'],
 }
 
-const RUNTIME_FAILED = 'PG_DLL_MISSING'
-const RUNTIME_RESTART = 'RUNTIME_RESTART_REQUIRED'
-
 const standaloneFailure = computed(() => {
   const status = standalone.value?.status
-  if (status?.state === 'failed' && status.code === RUNTIME_FAILED) return '' // the runtime card says it
   return status?.state === 'failed' || status?.state === 'crashed' ? status.message : ''
 })
 
 // One state at a time decides the page: the main card's state line and what it offers.
-type Phase = 'notInstalled' | 'installing' | 'deleting' | 'setup' | 'starting' | 'stopping' | 'running' | 'stopped' | 'error'
+type Phase = 'notInstalled' | 'installing' | 'deleting' | 'starting' | 'stopping' | 'running' | 'stopped' | 'error'
 
 const phase = computed<Phase | null>(() => {
   const view = standalone.value
@@ -89,7 +81,6 @@ const phase = computed<Phase | null>(() => {
   if (!view.installed) return 'notInstalled'
   if (view.status.state === 'starting') return 'starting'
   if (view.status.state === 'stopping') return 'stopping'
-  if (!view.bootstrapped) return 'setup'
   if (view.status.state === 'running') return 'running'
   if (view.status.state === 'failed' || view.status.state === 'crashed') return 'error'
   return 'stopped'
@@ -97,13 +88,8 @@ const phase = computed<Phase | null>(() => {
 
 // What the server says it is doing, in the order `standalone/server/start.js` runs them.
 const START_STAGE: Record<string, [string, string]> = {
-  'runtime-check': ['실행 환경 확인 중…', 'Checking what this computer needs…'],
-  'db-init': ['데이터베이스 준비 중…', 'Preparing the database…'],
-  'db-start': ['데이터베이스 실행 중…', 'Starting the database…'],
-  'data-init': ['데이터 초기화 중…', 'Setting up the data…'],
+  'data-init': ['데이터 준비 중…', 'Preparing data…'],
   'data-check': ['데이터 확인 중…', 'Checking the data…'],
-  'api-load': ['서버 불러오는 중…', 'Loading the server…'],
-  seed: ['초기 데이터 추가 중…', 'Adding the starting data…'],
   listen: ['서버 시작 중…', 'Starting the server…'],
 }
 
@@ -135,12 +121,6 @@ const head = computed<Head | null>(() => {
       return { title: installingText.value, tone: 'info', busy: true }
     case 'deleting':
       return { title: tr('삭제하는 중…', 'Deleting…'), tone: 'info', busy: true }
-    case 'setup':
-      return {
-        title: tr('처음 설정', 'First-time setup'),
-        detail: tr('이 컴퓨터에서 쓸 계정과 조직을 만듭니다. 나중에 바꿀 수 있습니다.', 'This creates the account and organization you use on this computer. You can change them later.'),
-        tone: 'warning',
-      }
     case 'starting':
       return { title: tr('시작하는 중…', 'Starting…'), detail: startingText.value, tone: 'info', busy: true }
     case 'stopping':
@@ -163,11 +143,6 @@ const head = computed<Head | null>(() => {
       return null
   }
 })
-
-// The notice is for what 시작 and 설치 will do, so it goes once neither is on offer.
-const licenceShown = computed(
-  () => !!standalone.value?.microsoftRuntime && ['notInstalled', 'setup', 'stopped', 'error'].includes(phase.value ?? ''),
-)
 
 const backToPicker = () => {
   // An install or a start carries on in the app, and this page shows it again when opened.
@@ -195,7 +170,6 @@ const actionsBlocked = computed(() => standaloneBusy.value || !!standalone.value
 
 function showStandaloneError(e: unknown) {
   const error = asIpcError(e)
-  if (error.code === RUNTIME_FAILED) return // the runtime card says it
   const known = INSTALL_ERROR[error.code]
   standaloneError.value = known ? tr(known[0], known[1]) : error.message
 }
@@ -213,111 +187,12 @@ async function runStandalone(action: () => Promise<StandaloneView>) {
   }
 }
 
-// Asked once, right before the first server start: what the account and the organisation are called.
-const firstRunName = ref('')
-const firstRunOrg = ref('')
-const firstRunEmail = ref('')
-const needsFirstRun = computed(() => standalone.value?.bootstrapped === false)
-const firstRunMissing = computed(
-  () => needsFirstRun.value && (!firstRunName.value.trim() || !firstRunOrg.value.trim()),
-)
-function firstRunAnswers(): StandaloneFirstRun | null {
-  if (!needsFirstRun.value) return null
-  return { name: firstRunName.value, orgName: firstRunOrg.value, email: firstRunEmail.value || null }
-}
-
-// ---------- Microsoft 런타임 ----------
-
-const RUNTIME_ERROR: Record<string, [string, string]> = {
-  OFFLINE: ['인터넷에 연결할 수 없습니다. 연결을 확인하고 다시 시도하세요.', 'Cannot reach the internet. Check your connection and try again.'],
-  RUNTIME_DOWNLOAD_FAILED: ['설치 파일을 내려받지 못했습니다. 다시 시도하세요.', 'The installer could not be downloaded. Try again.'],
-  REDIRECT_REFUSED: ['Microsoft 가 아닌 주소로 연결되어 내려받기를 멈췄습니다.', 'The download went to a non-Microsoft address, so it was stopped.'],
-  TOO_LARGE: ['설치 파일이 예상보다 커서 내려받기를 멈췄습니다.', 'The installer is larger than expected, so the download was stopped.'],
-  RUNTIME_NOT_VERIFIED: ['설치 파일의 Microsoft 서명을 확인할 수 없어 실행하지 않고 지웠습니다.', 'The installer’s Microsoft signature could not be verified, so it was deleted without running.'],
-  RUNTIME_DECLINED: ['관리자 권한 확인을 취소했습니다. 설치하려면 다시 누르고 확인 창에서 허용하세요.', 'The administrator prompt was declined. Press the button again and allow it to install.'],
-  RUNTIME_NOT_ADMIN: ['이 계정에는 설치 권한이 없습니다. 관리자에게 Microsoft Visual C++ 재배포 가능 패키지(x64) 설치를 요청하세요.', 'This account cannot install software. Ask an administrator to install the Microsoft Visual C++ Redistributable (x64).'],
-  RUNTIME_CANCELLED: ['설치를 취소했습니다.', 'The installation was cancelled.'],
-  RUNTIME_INSTALL_BUSY: ['다른 설치가 진행 중입니다. 끝난 뒤 다시 시도하세요.', 'Another installation is running. Try again when it finishes.'],
-  RUNTIME_STILL_MISSING: ['설치는 끝났지만 아직 실행할 수 없습니다. Windows 를 다시 시작한 뒤 다시 확인하세요.', 'The installation finished but the database still cannot run. Restart Windows, then check again.'],
-  [RUNTIME_RESTART]: ['설치를 마치려면 Windows 를 다시 시작해야 합니다. 다시 시작한 뒤 다시 확인을 누르세요.', 'Restart Windows to finish the installation, then press Check again.'],
-}
-
-const runtimeChecking = ref(false)
-/** Set when 다시 확인 found nothing new, so the press has a visible answer. */
-const runtimeStillAbsent = ref(false)
-const runtimeProblem = computed(() => standalone.value?.runtimeProblem ?? null)
-const runtimeProgress = computed(() => standalone.value?.runtimeInstall ?? null)
-const runtimePercent = computed(() => {
-  const progress = runtimeProgress.value
-  return progress && progress.total > 0 ? Math.min(100, Math.round((progress.done / progress.total) * 100)) : 0
-})
-// The app holds both of these, so what the card shows follows it and nothing on this page can reset it.
-const runtimeBusy = computed(() => !!runtimeProgress.value && runtimeProgress.value.phase !== 'checking')
-const runtimeShown = computed(
-  () => (runtimeBusy.value || !!runtimeProblem.value) && (phase.value === 'setup' || phase.value === 'error' || phase.value === 'stopped'),
-)
-/** 시작 asks first whether the runtime is there: a moment with nothing else to show for it. */
-const runtimeLooking = computed(() => runtimeProgress.value?.phase === 'checking')
-const runtimeReason = computed(() => {
-  const problem = runtimeProblem.value
-  if (!problem || problem.code === RUNTIME_FAILED) return ''
-  const known = RUNTIME_ERROR[problem.code]
-  if (known) return tr(known[0], known[1])
-  return problem.code === 'RUNTIME_INSTALL_FAILED'
-    ? tr(`설치 프로그램이 오류 코드 ${problem.detail} 로 끝났습니다.`, `The installer ended with error code ${problem.detail}.`)
-    : problem.detail
-})
-const runtimeStep = computed(() => {
-  switch (runtimeProgress.value?.phase) {
-    case 'checking':
-      return tr('Microsoft 런타임을 확인하는 중…', 'Checking for the Microsoft runtime…')
-    case 'downloading':
-      return tr('Microsoft 에서 설치 파일을 내려받는 중…', 'Downloading the installer from Microsoft…')
-    case 'verifying':
-      return tr('설치 파일의 서명을 확인하는 중…', 'Verifying the installer’s signature…')
-    case 'installing':
-      return tr('설치하는 중… Windows 가 관리자 권한을 물으면 허용하세요.', 'Installing… Allow it when Windows asks for administrator permission.')
-    default:
-      return tr('준비하는 중…', 'Getting ready…')
-  }
-})
-
-async function checkRuntime() {
-  runtimeChecking.value = true
-  try {
-    runtimeStillAbsent.value = await standaloneCheckRuntime()
-  } catch (e) {
-    standaloneError.value = asIpcError(e).message
-  } finally {
-    runtimeChecking.value = false
-    await pollStandalone()
-  }
-}
-
-async function installRuntime() {
-  runtimeStillAbsent.value = false
-  runtimeChecking.value = true
-  try {
-    standalone.value = await standaloneInstallRuntime()
-  } catch (e) {
-    standaloneError.value = asIpcError(e).message
-  } finally {
-    runtimeChecking.value = false
-  }
-}
-
-const openRuntimeLink = (link: 'license' | 'download') => {
-  standaloneOpenRuntimeLink(link).catch((e) => {
-    standaloneError.value = asIpcError(e).message
-  })
-}
-
 const installStandalone = () => runStandalone(() => standaloneInstall(packagePath.value))
 const installLatestStandalone = () => runStandalone(standaloneInstallLatest)
 const cancelStandaloneInstall = () => {
   void standaloneCancelInstall()
 }
-const startStandalone = () => runStandalone(() => standaloneStart(firstRunAnswers()))
+const startStandalone = () => runStandalone(standaloneStart)
 const stopStandalone = () => runStandalone(standaloneStop)
 
 function confirmDelete() {
@@ -327,7 +202,6 @@ function confirmDelete() {
 }
 
 const installPercent = computed(() => {
-  if (runtimeProgress.value) return runtimePercent.value
   const progress = standalone.value?.progress
   return progress && progress.total > 0 ? Math.min(100, Math.round((progress.done / progress.total) * 100)) : 0
 })
@@ -390,7 +264,6 @@ const installOffer = computed(() => {
 })
 
 const installingText = computed(() => {
-  if (runtimeProgress.value) return runtimeStep.value
   switch (standalone.value?.progress?.phase) {
     case 'unpacking':
       return tr('압축을 푸는 중…', 'Unpacking…')
@@ -447,7 +320,7 @@ onUnmounted(() => {
     <header v-if="!embedded">
       <div>
         <h1>{{ tr('단독버전', 'Standalone') }}</h1>
-        <p class="ver">{{ tr('이 컴퓨터에만 이슈트래커 데이터가 저장됩니다.', 'Your issue tracker data is stored only on this computer.') }}</p>
+        <p class="ver">{{ tr('데이터는 이 컴퓨터에만 저장됩니다.', 'Your data is stored only on this computer.') }}</p>
       </div>
     </header>
 
@@ -468,40 +341,6 @@ onUnmounted(() => {
           {{ tr('업데이트', 'Update') }}
         </button>
       </div>
-
-      <section v-if="runtimeShown" class="sa-runtime sa-stack">
-        <h2>{{ tr('Microsoft 런타임이 필요합니다', 'The Microsoft runtime is needed') }}</h2>
-        <template v-if="runtimeBusy">
-          <p class="sa-text">{{ runtimeStep }}</p>
-          <div v-if="runtimeProgress?.phase === 'downloading'" class="sa-progress">
-            <progress :value="runtimePercent" max="100"></progress>
-            <span class="sa-meta">{{ runtimePercent }}%</span>
-          </div>
-        </template>
-        <template v-else>
-          <p class="sa-text">
-            {{
-              tr(
-                '단독버전의 데이터베이스는 Microsoft Visual C++ 재배포 가능 패키지(x64)가 있어야 실행됩니다. 이 컴퓨터에는 아직 없습니다. 아래 버튼을 누르면 Microsoft 공식 설치 파일을 내려받아 서명을 확인한 뒤 실행합니다. Windows 가 관리자 권한을 한 번 묻습니다.',
-                'The Standalone database needs the Microsoft Visual C++ Redistributable (x64), which this computer does not have yet. The button below downloads Microsoft’s official installer, verifies its signature and runs it. Windows asks for administrator permission once.',
-              )
-            }}
-          </p>
-          <p v-if="runtimeReason" class="banner" :class="{ danger: runtimeProblem?.code !== RUNTIME_RESTART }">{{ runtimeReason }}</p>
-          <p v-else-if="runtimeStillAbsent" class="sa-meta">{{ tr('아직 설치되지 않았습니다.', 'It is not installed yet.') }}</p>
-          <p class="sa-actions">
-            <button type="submit" :disabled="runtimeChecking" @click="installRuntime">
-              {{ tr('Microsoft 런타임 설치', 'Install Microsoft runtime') }}
-            </button>
-            <button type="button" :disabled="runtimeChecking" @click="checkRuntime">
-              {{ runtimeChecking ? tr('확인하는 중…', 'Checking…') : tr('다시 확인', 'Check again') }}
-            </button>
-          </p>
-          <p v-if="runtimeReason && runtimeProblem?.code !== RUNTIME_RESTART" class="sa-meta sa-runtime-links">
-            <button type="button" class="sa-link" @click="openRuntimeLink('download')">{{ tr('직접 내려받기', 'Download it yourself') }}</button>
-          </p>
-        </template>
-      </section>
 
       <section class="sa-main sa-stack">
         <div v-if="head" class="sa-head">
@@ -529,55 +368,25 @@ onUnmounted(() => {
             <button type="button" :disabled="standaloneBusy" @click="stopStandalone">{{ tr('정지', 'Stop') }}</button>
           </p>
           <p v-else-if="phase === 'error'" class="sa-actions">
-            <button type="submit" :disabled="standaloneBusy || runtimeShown" @click="startStandalone">{{ tr('다시 시작', 'Restart') }}</button>
+            <button type="submit" :disabled="standaloneBusy" @click="startStandalone">{{ tr('다시 시작', 'Restart') }}</button>
           </p>
           <p v-else-if="phase === 'stopped'" class="sa-actions">
-            <button type="submit" :disabled="standaloneBusy || runtimeShown" @click="startStandalone">{{ tr('시작', 'Start') }}</button>
+            <button type="submit" :disabled="standaloneBusy" @click="startStandalone">{{ tr('시작', 'Start') }}</button>
           </p>
         </div>
 
-        <p v-if="phase === 'notInstalled' && standalone.bootstrapped" class="sa-text">
+        <p v-if="phase === 'notInstalled' && standalone.dataExists" class="sa-text">
           {{ tr('이전 데이터가 남아 있습니다. 설치하면 그대로 이어서 씁니다.', 'Your previous data is still here. Install to pick up where you left off.') }}
         </p>
 
-        <div v-if="phase === 'installing' && (!runtimeProgress || runtimeProgress.phase === 'downloading')" class="sa-progress">
+        <div v-if="phase === 'installing'" class="sa-progress">
           <progress :value="installPercent" max="100"></progress>
           <span class="sa-meta">{{ installPercent }}%</span>
         </div>
 
-        <p v-if="(phase === 'error' || phase === 'setup') && standaloneFailure" class="banner danger sa-address">{{ standaloneFailure }}</p>
-
-        <template v-if="phase === 'setup'">
-          <div class="sa-form">
-            <label class="field">
-              <span>{{ tr('이름', 'Name') }}</span>
-              <input v-model="firstRunName" type="text" maxlength="100" :disabled="standaloneBusy" />
-            </label>
-            <label class="field">
-              <span>{{ tr('조직 이름', 'Organization name') }}</span>
-              <input v-model="firstRunOrg" type="text" maxlength="100" :disabled="standaloneBusy" />
-            </label>
-            <label class="field sa-form-wide">
-              <span>{{ tr('이메일 (선택)', 'Email (optional)') }}</span>
-              <input v-model="firstRunEmail" type="text" autocomplete="off" :disabled="standaloneBusy" />
-              <small class="sa-hint">{{ tr('비워 두면 이 컴퓨터 전용 주소를 씁니다.', 'Leave empty to use an address just for this computer.') }}</small>
-            </label>
-          </div>
-          <p class="sa-actions sa-actions-end">
-            <button type="submit" :disabled="standaloneBusy || firstRunMissing || runtimeShown" @click="startStandalone">
-              {{ tr('시작', 'Start') }}
-            </button>
-          </p>
-        </template>
-
-        <p v-if="runtimeLooking && (phase === 'setup' || phase === 'stopped' || phase === 'error')" class="sa-meta">{{ runtimeStep }}</p>
+        <p v-if="phase === 'error' && standaloneFailure" class="banner danger sa-address">{{ standaloneFailure }}</p>
 
         <p v-if="standaloneError || lastFailureText" class="banner danger">{{ standaloneError || lastFailureText }}</p>
-
-        <p v-if="licenceShown" class="sa-notice">
-          {{ tr('이 컴퓨터에 없으면 Microsoft Visual C++ 런타임(x64)을 단독버전과 함께 설치합니다.', 'The Microsoft Visual C++ runtime (x64) is installed with Standalone if this computer does not have it.') }}
-          <button type="button" class="sa-link" @click="openRuntimeLink('license')">{{ tr('Microsoft 사용 조건', 'Microsoft license terms') }}</button>
-        </p>
       </section>
 
       <!-- With nothing installed and no release known, the main card has already said all of this. -->
@@ -655,7 +464,7 @@ onUnmounted(() => {
         <div class="sa-row">
           <div class="sa-row-text">
             <strong>{{ tr('데이터 삭제(초기화)', 'Delete data (reset)') }}</strong>
-            <span class="sa-meta">{{ tr('이슈·문서·첨부파일을 모두 지웁니다. 되돌릴 수 없습니다.', 'Erases all issues, documents and attachments. This cannot be undone.') }}</span>
+            <span class="sa-meta">{{ tr('저장된 데이터와 첨부파일을 모두 지웁니다. 되돌릴 수 없습니다.', 'Erases all stored data and attachments. This cannot be undone.') }}</span>
           </div>
           <button
             type="button"
@@ -690,16 +499,16 @@ onUnmounted(() => {
         <p class="note">
           {{
             tr(
-              '삭제되는 것: 이슈·문서·첨부파일·로그가 든 데이터 폴더 전체, 서버 목록의 “내 컴퓨터”, 저장된 탭, 이 컴퓨터의 에이전트 연결.',
-              'Deleted: the whole data folder with your issues, documents, attachments and logs, “My Computer” in the server list, its saved tabs, and this computer’s agent connection.',
+              '삭제되는 것: 데이터·첨부파일·로그가 든 데이터 폴더 전체, 서버 목록의 “내 컴퓨터”, 저장된 탭, 이 컴퓨터의 에이전트 연결.',
+              'Deleted: the whole data folder with your data, attachments and logs, “My Computer” in the server list, its saved tabs, and this computer’s agent connection.',
             )
           }}
         </p>
         <p class="note">
           {{
             tr(
-              '남는 것: 설치한 패키지. 삭제한 뒤에는 이름과 조직 이름을 다시 입력하고 시작합니다.',
-              'Kept: the installed package. Afterwards you enter a name and organization and start again.',
+              '남는 것: 설치한 패키지. 삭제한 뒤 다음 시작은 빈 데이터로 시작합니다.',
+              'Kept: the installed package. The next start begins with empty data.',
             )
           }}
         </p>
@@ -726,8 +535,8 @@ onUnmounted(() => {
         <p class="note">
           {{
             tr(
-              '남는 것: 이슈·문서·첨부파일이 든 데이터 폴더. 다시 설치하면 입력 없이 그대로 이어서 씁니다.',
-              'Kept: the data folder with your issues, documents and attachments. Reinstall to pick up where you left off, with nothing to enter.',
+              '남는 것: 데이터·첨부파일이 든 데이터 폴더. 다시 설치하면 그대로 이어서 씁니다.',
+              'Kept: the data folder with your data and attachments. Reinstall to pick up where you left off.',
             )
           }}
         </p>
@@ -772,10 +581,6 @@ section h2 { margin: 0 0 var(--space-3); padding: 0; border: 0; font-size: var(-
 @keyframes sa-spin { to { transform: rotate(360deg); } }
 @media (prefers-reduced-motion: reduce) { .sa-indicator-busy { animation: none; } }
 
-.sa-form { display: grid; grid-template-columns: 1fr 1fr; gap: var(--space-4); }
-.sa-form .field { margin: 0; min-width: 0; }
-.sa-form-wide { grid-column: 1 / -1; }
-
 .sa-update {
   display: flex;
   align-items: center;
@@ -790,20 +595,11 @@ section h2 { margin: 0 0 var(--space-3); padding: 0; border: 0; font-size: var(-
 
 .sa-update-note { margin-inline-start: var(--space-2); }
 
-.sa-runtime { border-color: var(--warning-base); }
-.sa-runtime-links { display: flex; flex-wrap: wrap; gap: var(--space-4); }
-.sa-stack > .sa-notice { padding-top: var(--space-3); border-top: 1px solid var(--neutral-100); color: var(--neutral-500); font-size: var(--text-xs); }
-.sa-notice .sa-link { margin-inline-start: var(--space-1); }
-button.sa-link { height: auto; padding: 0; border: 0; background: none; color: var(--primary-600); font-size: inherit; text-decoration: underline; cursor: pointer; }
-button.sa-link:hover:not(:disabled) { background: none; }
-
 .sa-text { color: var(--neutral-700); font-size: var(--text-sm); line-height: 1.6; }
 .sa-meta { color: var(--neutral-500); font-size: var(--text-sm); }
 .sa-mono { font-family: var(--font-mono); font-size: var(--text-xs); }
 .sa-address { overflow-wrap: anywhere; }
 .sa-actions { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2); margin: 0; }
-.sa-actions-end { justify-content: flex-end; }
-.sa-hint { color: var(--neutral-500); font-size: var(--text-xs); }
 .sa-progress { display: flex; align-items: center; gap: var(--space-3); }
 .sa-progress progress { flex: 1 1 auto; min-width: 0; height: 6px; appearance: none; border: 0; border-radius: var(--radius-full); overflow: hidden; background: var(--neutral-100); }
 /* Chromium draws a dark track behind a light accent colour, so WebView2 is styled by hand too. */
@@ -843,7 +639,6 @@ button.sa-danger:hover:not(:disabled) { background: var(--danger-light); border-
 @media (max-width: 560px) {
   .sa-head { flex-wrap: wrap; }
   .sa-head .sa-actions { flex: 1 0 100%; }
-  .sa-form { grid-template-columns: 1fr; }
   .sa-row { flex-direction: column; align-items: flex-start; gap: var(--space-2); }
   .sa-update { flex-direction: column; align-items: flex-start; }
 }

@@ -1,27 +1,24 @@
-//! The Standalone commands (IST-86-5). `standalone_*` belong to the 단독버전 page alone
+//! The Standalone commands. `standalone_*` belong to the 단독버전 page alone
 //! (`command_names::STANDALONE_PAGE`), which runs in the same windows as the picker: local documents
 //! only, by the capability and by `window_login`'s gate. `standalone_renew_login` is the one a server window may call, and
 //! only its own committed document, only on the app's own server.
 
-use std::future::Future;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::Instant;
 
-use serde::{Deserialize, Serialize};
+use serde::Serialize;
 use tauri::{AppHandle, Manager};
 use tauri_plugin_opener::OpenerExt;
 
 use crate::commands_settings::IpcError;
 use crate::shell::servers;
-use crate::shell::window_login::CommittedDocument;
+use crate::shell::window_login::{self, CommittedDocument, TokenRecord};
 
 use super::package::{self, PackageError, Progress};
 use super::release::{self, Job, Release, ReleaseInfo};
-use super::server::{FirstRun, Status};
-use super::server::StartError;
-use super::vc_runtime::{self, InstallerSteps, RuntimeError, RuntimeProblem, RuntimeProgress};
+use super::server::{Audience, Status};
 use super::{ensure_started, standalone, SharedStandalone, Standalone};
 
 /// One view of the 단독버전 page. Polled while it is open.
@@ -37,23 +34,22 @@ pub struct StandaloneView {
     pub package_dir: String,
     pub data_dir: String,
     pub data_exists: bool,
-    /// A first run has finished on the data folder. Until it has, the section asks for the account.
-    pub bootstrapped: bool,
     /// A debug build, where a local package file may be installed. Never with a release build: that
     /// path has no signature to check.
     pub local_install: bool,
     /// What the release location last said, against what is installed.
     pub release: ReleaseInfo,
-    /// The Microsoft runtime install in flight, if any.
-    pub runtime_install: Option<RuntimeProgress>,
-    /// Why the Microsoft runtime is still in the way, until an outcome says otherwise.
-    pub runtime_problem: Option<RuntimeProblem>,
     /// A deletion is under way, whichever page or window asked for it.
     pub deleting: bool,
     /// Why the last install or deletion failed, in the same shape, until the next one.
-    pub last_failure: Option<RuntimeProblem>,
-    /// This computer's database needs that runtime, so the page carries its notice.
-    pub microsoft_runtime: bool,
+    pub last_failure: Option<Failure>,
+}
+
+/// Why an install or deletion failed: its error code and message.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct Failure {
+    pub code: String,
+    pub detail: String,
 }
 
 /// Holds one of the two exclusion flags, and lets go of it on every way out of a command.
@@ -98,7 +94,7 @@ fn remember_failure<T>(state: &Standalone, result: Result<T, IpcError>) -> Resul
     if let Err(error) = &result {
         if !matches!(error.code.as_str(), "BUSY" | "CANCELLED") {
             *state.last_failure.lock().expect("standalone lock") =
-                Some(RuntimeProblem { code: error.code.clone(), detail: error.message.clone() });
+                Some(Failure { code: error.code.clone(), detail: error.message.clone() });
         }
     }
     result
@@ -106,24 +102,6 @@ fn remember_failure<T>(state: &Standalone, result: Result<T, IpcError>) -> Resul
 
 fn package_error(error: PackageError) -> IpcError {
     IpcError::new(error.code(), error.to_string())
-}
-
-/// The account and org the 단독버전 page asks for before a first start.
-#[derive(Debug, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct FirstRunForm {
-    name: String,
-    org_name: String,
-    #[serde(default)]
-    email: Option<String>,
-}
-
-fn validated(form: Option<FirstRunForm>) -> Result<Option<FirstRun>, IpcError> {
-    form.map(|f| {
-        super::first_run_from(&f.name, &f.org_name, f.email.as_deref())
-            .map_err(|message| IpcError::new("INVALID_FIRST_RUN", message))
-    })
-    .transpose()
 }
 
 fn state_of(app: &AppHandle) -> Result<SharedStandalone, IpcError> {
@@ -153,14 +131,10 @@ pub(super) fn view_of(state: &SharedStandalone) -> StandaloneView {
         package_dir: state.layout.package().display().to_string(),
         data_dir: state.layout.data().display().to_string(),
         data_exists: state.layout.data().exists(),
-        bootstrapped: state.layout.is_bootstrapped(),
         local_install: cfg!(debug_assertions),
         release,
-        runtime_install: *state.runtime_progress.lock().expect("standalone lock"),
-        runtime_problem: state.runtime_problem.lock().expect("standalone lock").clone(),
         deleting: state.deleting.load(Ordering::SeqCst),
         last_failure: state.last_failure.lock().expect("standalone lock").clone(),
-        microsoft_runtime: cfg!(windows),
     }
 }
 
@@ -170,14 +144,13 @@ pub fn standalone_status(app: AppHandle) -> Result<StandaloneView, IpcError> {
 }
 
 /// What the picker's 내 컴퓨터 card shows, in the page's order of precedence.
-fn card_state(installed: bool, bootstrapped: bool, installing: bool, deleting: bool, status: &Status) -> &'static str {
+fn card_state(installed: bool, installing: bool, deleting: bool, status: &Status) -> &'static str {
     match status {
         _ if deleting => "deleting",
         _ if installing => "installing",
         _ if !installed => "notInstalled",
         Status::Starting { .. } => "starting",
         Status::Stopping => "stopping",
-        _ if !bootstrapped => "setup",
         Status::Running { .. } => "running",
         Status::Failed { .. } | Status::Crashed { .. } => "error",
         Status::Stopped => "stopped",
@@ -190,7 +163,6 @@ pub fn standalone_card_state(app: AppHandle) -> Result<&'static str, String> {
     let state = standalone(&app).ok_or("단독버전을 사용할 수 없습니다")?;
     Ok(card_state(
         state.layout.is_installed(),
-        state.layout.is_bootstrapped(),
         state.installing.load(Ordering::SeqCst),
         state.deleting.load(Ordering::SeqCst),
         &state.supervisor.status(),
@@ -233,119 +205,6 @@ pub fn standalone_reveal_data(app: AppHandle) -> Result<(), IpcError> {
     app.opener()
         .reveal_item_in_dir(state_of(&app)?.layout.data())
         .map_err(|e| IpcError::new("REVEAL_FAILED", e.to_string()))
-}
-
-/// The installed package's programs, for asking them about the runtime.
-fn package_entry(state: &SharedStandalone) -> Option<(PathBuf, PathBuf)> {
-    let manifest = package::installed_manifest(&state.layout).ok()?;
-    let node = package::entry_path(&state.layout.package(), &manifest.entry.node).ok()?;
-    let script = package::entry_path(&state.layout.package(), &manifest.entry.script).ok()?;
-    Some((node, script))
-}
-
-/// What a 다시 확인 found. A missing answer leaves the reason on the card; a clear one takes it down.
-pub(super) fn note_runtime_check(state: &Standalone, missing: bool) {
-    if !missing {
-        *state.runtime_problem.lock().expect("standalone lock") = None;
-    }
-}
-
-/// A start that failed on the runtime after the step said it was there: the last line of defence.
-pub(super) fn note_runtime_failure(state: &Standalone, error: &StartError) {
-    if error.code == "PG_DLL_MISSING" {
-        *state.runtime_problem.lock().expect("standalone lock") =
-            Some(RuntimeProblem { code: error.code.clone(), detail: String::new() });
-    }
-}
-
-/// The page's 다시 확인: whether the Microsoft runtime is what stands between this computer and a
-/// start. Only Windows has the question.
-#[tauri::command]
-pub async fn standalone_check_runtime(app: AppHandle) -> Result<bool, IpcError> {
-    let state = state_of(&app)?;
-    if !cfg!(windows) {
-        return Ok(false);
-    }
-    let Some((node, script)) = package_entry(&state) else {
-        return Ok(false);
-    };
-    let missing = vc_runtime::package_says_missing(&node, &script, &super::server::INHERITED_ENV).await;
-    note_runtime_check(&state, missing);
-    Ok(missing)
-}
-
-/// The retry card's Microsoft 런타임 설치: the same step, asked again.
-#[tauri::command]
-pub async fn standalone_install_runtime(app: AppHandle) -> Result<StandaloneView, IpcError> {
-    let state = state_of(&app)?;
-    runtime_step(&state).await;
-    Ok(view_of(&state))
-}
-
-/// One run of the runtime step, its outcome left where the page's poll reads it. True when nothing
-/// stands in the way of a start. Another step already running has not settled anything: false.
-#[cfg_attr(not(windows), allow(dead_code))]
-pub(super) async fn settle_runtime<S>(state: &Standalone, steps: Result<S, RuntimeError>) -> bool
-where
-    S: InstallerSteps + Sync,
-{
-    if state.runtime_installing.swap(true, Ordering::SeqCst) {
-        return false;
-    }
-    let outcome = match steps {
-        Ok(steps) => {
-            let report = |p| *state.runtime_progress.lock().expect("standalone lock") = Some(p);
-            vc_runtime::ensure(&steps, &vc_runtime::download_dir(state.layout.root()), &report).await
-        }
-        Err(error) => Err(error),
-    };
-    let problem = vc_runtime::problem_of(&outcome);
-    let ready = problem.is_none();
-    // In this order, so no poll sees neither the step nor its outcome.
-    *state.runtime_problem.lock().expect("standalone lock") = problem;
-    *state.runtime_progress.lock().expect("standalone lock") = None;
-    state.runtime_installing.store(false, Ordering::SeqCst);
-    ready
-}
-
-#[cfg(not(windows))]
-async fn runtime_step(_: &SharedStandalone) -> bool {
-    true
-}
-
-#[cfg(windows)]
-async fn runtime_step(state: &SharedStandalone) -> bool {
-    let steps = package_entry(state)
-        .ok_or_else(|| RuntimeError::Other("package not installed".to_string()))
-        .and_then(|(node, script)| vc_runtime::WindowsSteps::new(node, script, &super::server::INHERITED_ENV));
-    settle_runtime(state, steps).await
-}
-
-/// One install as the page sees it: the package, then the runtime it needs, with `installing` held
-/// across both so the page stays on its progress. The second value is whether the runtime lets a
-/// start go ahead; a package that did not land has not asked it.
-pub(super) async fn package_then_runtime<T, E>(
-    state: &Standalone,
-    package: impl Future<Output = Result<T, E>>,
-    runtime: impl Future<Output = bool>,
-) -> (Result<T, E>, bool) {
-    let result = package.await;
-    *state.progress.lock().expect("standalone lock") = None;
-    let ready = if result.is_ok() { runtime.await } else { true };
-    state.installing.store(false, Ordering::SeqCst);
-    (result, ready)
-}
-
-/// Opens one of two fixed Microsoft pages in the browser. Takes a name rather than an address: the
-/// page can only ever ask for these.
-#[tauri::command]
-pub fn standalone_open_runtime_link(app: AppHandle, link: String) -> Result<(), IpcError> {
-    let url = match link.as_str() {
-        "license" => vc_runtime::LICENSE_URL,
-        "download" => vc_runtime::DOWNLOAD_URL,
-        other => return Err(IpcError::new("UNKNOWN_LINK", other.to_string())),
-    };
-    app.opener().open_url(url, None::<&str>).map_err(|e| IpcError::new("OPEN_FAILED", e.to_string()))
 }
 
 /// Asks the release what is newest. When the page opens that is at most hourly; `force` is its
@@ -395,18 +254,14 @@ async fn install_latest(app: &AppHandle, state: &SharedStandalone) -> Result<Sta
         cancel: state.cancel.clone(),
     };
     let supervisor = state.supervisor.clone();
-    let (result, runtime_ready) = package_then_runtime(
-        state,
-        release::install_latest(&source, &job, async move { supervisor.stop().await }),
-        runtime_step(state),
-    )
-    .await;
-    // Released by `package_then_runtime`, at the moment the page needs it. A later drop could clear
-    // the flag of an install begun since.
-    std::mem::forget(claim);
+    let result = release::install_latest(&source, &job, async move { supervisor.stop().await }).await;
+    *state.progress.lock().expect("standalone lock") = None;
+    // Before the start below, which refuses while installing.
+    drop(claim);
 
-    if runtime_ready && (was_running || (result.is_ok() && super::starts_after_install(false, state.layout.is_bootstrapped()))) {
-        if let Err(error) = ensure_started(app, None).await {
+    // A new package starts; a failed one brings back the server it would have replaced.
+    if was_running || result.is_ok() {
+        if let Err(error) = ensure_started(app).await {
             eprintln!("[standalone] 설치 후 시작 실패: {error}");
         }
     }
@@ -433,8 +288,8 @@ fn manifest_beside(archive: &Path) -> PathBuf {
 }
 
 /// Installs from a local package file, in debug builds only: it has no signature to check. Stops a
-/// running server, unpacks, and starts the new one if its data has had a first run; otherwise it
-/// waits for the 시작 button. A failed start is the view's status rather than an error here.
+/// running server, unpacks, and starts the new one. A failed start is the view's status rather than
+/// an error here.
 #[tauri::command]
 pub async fn standalone_install(
     app: AppHandle,
@@ -463,23 +318,19 @@ async fn install_file(
     state.supervisor.stop().await;
 
     let worker = state.clone();
-    let unpack = async move {
-        tauri::async_runtime::spawn_blocking(move || {
-            package::install(&archive, &manifest, &worker.layout, env!("CARGO_PKG_VERSION"), &|p| {
-                *worker.progress.lock().expect("standalone lock") = Some(p);
-            })
+    let result = tauri::async_runtime::spawn_blocking(move || {
+        package::install(&archive, &manifest, &worker.layout, env!("CARGO_PKG_VERSION"), &|p| {
+            *worker.progress.lock().expect("standalone lock") = Some(p);
         })
-        .await
-        .map_err(|e| IpcError::new("UNPACK_FAILED", e.to_string()))?
-        .map_err(package_error)
-    };
-    let (result, runtime_ready) = package_then_runtime(state, unpack, runtime_step(state)).await;
-    std::mem::forget(claim); // released above, as in `install_latest`
+    })
+    .await
+    .map_err(|e| IpcError::new("UNPACK_FAILED", e.to_string()))
+    .and_then(|unpacked| unpacked.map_err(package_error));
+    *state.progress.lock().expect("standalone lock") = None;
+    drop(claim); // before the start, as in `install_latest`
     result?;
-    if runtime_ready && super::starts_after_install(false, state.layout.is_bootstrapped()) {
-        if let Err(error) = ensure_started(app, None).await {
-            eprintln!("[standalone] 설치 후 시작 실패: {error}");
-        }
+    if let Err(error) = ensure_started(app).await {
+        eprintln!("[standalone] 설치 후 시작 실패: {error}");
     }
     Ok(view_of(state))
 }
@@ -493,10 +344,7 @@ async fn stop_for_delete(state: &SharedStandalone) {
 }
 
 /// 데이터 삭제(초기화): everything the data folder holds and everything that pointed at it. The
-/// package stays, so the page is back at the first-run form.
-///
-/// The signing secret goes too. Nothing it signed means anything once the accounts are gone, and
-/// the next start makes a new one.
+/// package stays, and the next start begins with empty data.
 #[tauri::command]
 pub async fn standalone_delete_data(app: AppHandle) -> Result<StandaloneView, IpcError> {
     let state = state_of(&app)?;
@@ -517,12 +365,6 @@ async fn delete_data(app: &AppHandle, state: &SharedStandalone) -> Result<Standa
         .await
         .map_err(|e| IpcError::new("UNPACK_FAILED", e.to_string()))?
         .map_err(package_error)?;
-    if let Some(ctx) = app.try_state::<crate::runtime::SharedRuntime>() {
-        let _ = ctx
-            .inner()
-            .secrets()
-            .delete(crate::storage::secrets::SecretScope::App, super::JWT_SECRET_NAME);
-    }
     drop(claim);
     Ok(view_of(state))
 }
@@ -550,22 +392,13 @@ async fn delete_package(app: &AppHandle, state: &SharedStandalone) -> Result<Sta
 
 /// Starts it from the 단독버전 page, including after a crash.
 #[tauri::command]
-pub async fn standalone_start(
-    app: AppHandle,
-    first_run: Option<FirstRunForm>,
-) -> Result<StandaloneView, IpcError> {
+pub async fn standalone_start(app: AppHandle) -> Result<StandaloneView, IpcError> {
     let state = state_of(&app)?;
-    let first_run = validated(first_run)?;
     if let Some(error) = state.start_refused() {
         return Err(IpcError::new(&error.code, error.message));
     }
     *state.last_failure.lock().expect("standalone lock") = None;
-    // What the 시작 button's notice is for: a package already on disk has not been through the
-    // install's own step, and a runtime can be removed later.
-    if state.supervisor.ready().is_none() && !runtime_step(&state).await {
-        return Ok(view_of(&state));
-    }
-    if let Err(error) = ensure_started(&app, first_run).await {
+    if let Err(error) = ensure_started(&app).await {
         return Err(IpcError::new(&error.code, super::failure_text(&error.code, &error.message)));
     }
     Ok(view_of(&state))
@@ -578,8 +411,10 @@ pub async fn standalone_stop(app: AppHandle) -> Result<StandaloneView, IpcError>
     Ok(view_of(&state))
 }
 
-/// A new token after the server refused this window's (`TOKEN_REVOKED`), from the server itself: the
-/// app's copy of `tokenVersion` is stale at that point. The page stores it with `save_auth_token`.
+/// A new token after the server refused this window's (a 401: tokens live minutes, and a restart
+/// changes the secret). Signed here, for the committed document's origin only while that is the
+/// running server. Filed as the window's login before it is handed back, so the page's
+/// `save_auth_token` of it finds nothing changed and the window's agent connection stays.
 #[tauri::command]
 pub async fn standalone_renew_login(
     window: tauri::WebviewWindow,
@@ -589,10 +424,16 @@ pub async fn standalone_renew_login(
         .try_state::<SharedStandalone>()
         .map(|s| s.inner().clone())
         .ok_or("단독버전을 사용할 수 없습니다")?;
-    if !state.supervisor.is_origin(&document.origin) {
+    renew_login(&state.supervisor, window.label(), document.origin)
+}
+
+fn renew_login(supervisor: &super::server::Supervisor, label: &str, origin: String) -> Result<String, String> {
+    if !supervisor.is_origin(&origin) {
         return Err("단독버전 서버의 창이 아닙니다".to_string());
     }
-    state.supervisor.request_admin_token().await
+    let token = supervisor.sign_token(Audience::Web).ok_or("단독버전 서버가 실행 중이 아닙니다")?;
+    window_login::set_window_token(label, TokenRecord { token: token.clone(), origin });
+    Ok(token)
 }
 
 #[cfg(test)]
@@ -604,21 +445,18 @@ mod tests {
         let running = Status::Running { origin: "o".into(), version: "v".into() };
         let failed = Status::Failed { code: "c".into(), message: "m".into() };
         let crashed = Status::Crashed { message: "m".into() };
-        assert_eq!(card_state(true, true, false, true, &running), "deleting", "whatever else it was doing");
-        assert_eq!(card_state(false, false, false, false, &Status::Stopped), "notInstalled");
-        assert_eq!(card_state(false, true, false, false, &Status::Stopped), "notInstalled", "kept data");
-        assert_eq!(card_state(false, false, true, false, &Status::Stopped), "installing");
-        assert_eq!(card_state(true, true, true, false, &running), "installing", "an update in progress");
-        assert_eq!(card_state(true, false, false, false, &Status::Stopped), "setup");
-        assert_eq!(card_state(true, false, false, false, &failed), "setup", "a first start that failed asks again");
-        assert_eq!(card_state(true, false, false, false, &Status::Starting { stage: None }), "starting", "the first start itself");
-        let staged = Status::Starting { stage: Some("db-start".into()) };
-        assert_eq!(card_state(true, true, false, false, &staged), "starting", "a stage changes nothing here");
-        assert_eq!(card_state(true, true, false, false, &Status::Stopping), "stopping");
-        assert_eq!(card_state(true, true, false, false, &running), "running");
-        assert_eq!(card_state(true, true, false, false, &Status::Stopped), "stopped");
-        assert_eq!(card_state(true, true, false, false, &failed), "error");
-        assert_eq!(card_state(true, true, false, false, &crashed), "error");
+        assert_eq!(card_state(true, false, true, &running), "deleting", "whatever else it was doing");
+        assert_eq!(card_state(false, false, false, &Status::Stopped), "notInstalled");
+        assert_eq!(card_state(false, true, false, &Status::Stopped), "installing");
+        assert_eq!(card_state(true, true, false, &running), "installing", "an update in progress");
+        assert_eq!(card_state(true, false, false, &Status::Starting { stage: None }), "starting", "the first start itself");
+        let staged = Status::Starting { stage: Some("data-init".into()) };
+        assert_eq!(card_state(true, false, false, &staged), "starting", "a stage changes nothing here");
+        assert_eq!(card_state(true, false, false, &Status::Stopping), "stopping");
+        assert_eq!(card_state(true, false, false, &running), "running");
+        assert_eq!(card_state(true, false, false, &Status::Stopped), "stopped", "installed and never started: no setup step");
+        assert_eq!(card_state(true, false, false, &failed), "error");
+        assert_eq!(card_state(true, false, false, &crashed), "error");
     }
 
     fn state_in(dir: &Path) -> SharedStandalone {
@@ -679,6 +517,36 @@ mod tests {
             let _ = remember_failure::<()>(&state, Err(IpcError::new(code, "x".to_string())));
             assert_eq!(view_of(&state).last_failure, None, "{code}");
         }
+    }
+
+    /// A renewal is signed only for the running server's own origin, and is filed as the window's
+    /// login first, so the page saving it changes nothing and ends no agent connection.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_renewal_is_for_the_running_servers_window_only_and_is_filed_first() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let script = dir.path().join("fake.sh");
+        std::fs::write(
+            &script,
+            "#!/bin/sh\necho '{\"event\":\"ready\",\"contract\":1,\"version\":\"0.2.0\",\"origin\":\"http://127.0.0.1:23457\",\"port\":23457,\"pid\":1,\"dataDir\":\"/d\"}'\nwhile read -r line; do case \"$line\" in *stop*) exit 0 ;; esac; done\n",
+        )
+        .unwrap();
+        std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let supervisor = Arc::new(super::super::server::Supervisor::new());
+        let label = "server-renew-test";
+        let origin = "http://127.0.0.1:23457".to_string();
+        assert!(renew_login(&supervisor, label, origin.clone()).is_err(), "nothing running");
+
+        let spec = super::super::server::ServerSpec { node: "/bin/sh".into(), script, data_dir: dir.path().join("data"), port: None };
+        supervisor.start(spec).await.unwrap();
+        assert!(renew_login(&supervisor, label, "http://127.0.0.1:1".into()).is_err(), "another origin");
+        assert_eq!(window_login::window_token_record(label), None, "and nothing filed for it");
+
+        let token = renew_login(&supervisor, label, origin.clone()).unwrap();
+        assert_eq!(window_login::window_token_record(label), Some(TokenRecord { token, origin }));
+        supervisor.stop().await;
+        window_login::clear_window_token(label);
     }
 
     #[test]

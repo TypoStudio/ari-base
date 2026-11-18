@@ -12,7 +12,7 @@ import readline from "node:readline";
 import util from "node:util";
 import { spawnSync } from "node:child_process";
 import { EXIT, StartError, loadConfig } from "./config.js";
-import { createAuth, signHs256 } from "./auth.js";
+import { createAuth } from "./auth.js";
 import { openDatabase } from "./db.js";
 import { createApp } from "./http.js";
 
@@ -22,9 +22,6 @@ const CONTRACT = 1;
 const PORT_RANGE = [20000, 40000];
 const STOP_DEADLINE_MS = 25000;
 const LOG_ROTATE_BYTES = 5 * 1024 * 1024;
-// What `ready.admin` names until the app stops signing its tokens from it (README "앱 쪽에서 바꿀 것").
-const LOCAL_USER = { sub: "local" };
-const ADMIN_TOKEN_TTL_SECS = 30 * 24 * 3600;
 const HERE = import.meta.dirname;
 const IS_WINDOWS = process.platform === "win32";
 
@@ -78,8 +75,7 @@ function fail(e) {
 
 // ── server.json, the lock, the port ──────────────────────────────────────────
 
-// `port` keeps the origin stable (the webview keeps its storage per origin); `bootstrapped` tells
-// the app that a first start has finished.
+// `port` keeps the origin stable (the webview keeps its storage per origin).
 function loadState(dataDir) {
   const file = path.join(dataDir, "server.json");
   let state = {};
@@ -216,11 +212,6 @@ async function main() {
   progress(fs.existsSync(dbFile) ? "data-check" : "data-init");
   const { db, fresh, applied } = openDatabase(dbFile);
   mark("data");
-  const firstRun = !state.bootstrapped;
-  if (firstRun) {
-    state.bootstrapped = new Date().toISOString();
-    save();
-  }
 
   const auth = createAuth(config);
   if (auth.mode === "none") log("WARN", "[server] AUTH_MODE=none: every local program can use the API");
@@ -265,7 +256,7 @@ async function main() {
   mark("listen");
   if (stopping) return;
 
-  if (config.control) listenForCommands(shutdown, config.secret);
+  if (config.control) listenForCommands(shutdown);
   emit("ready", {
     contract: CONTRACT,
     version: pkg.version,
@@ -276,10 +267,8 @@ async function main() {
     pid: process.pid,
     dataDir: config.dataDir,
     logFile,
-    firstRun,
     freshDatabase: fresh,
     migrationsApplied: applied,
-    admin: LOCAL_USER,
     node: process.version,
     timingsMs: timings,
   });
@@ -288,7 +277,7 @@ async function main() {
 
 // The stdin control channel (STANDALONE_CONTROL=stdin): one JSON command per line. EOF means the
 // app is gone, so the server follows it out even when the app was killed outright.
-function listenForCommands(shutdown, secret) {
+function listenForCommands(shutdown) {
   const rl = readline.createInterface({ input: process.stdin });
   rl.on("line", (line) => {
     let msg;
@@ -299,11 +288,6 @@ function listenForCommands(shutdown, secret) {
     }
     const id = msg?.id;
     if (msg?.cmd === "stop") return shutdown("stdin stop");
-    // Kept while the app still asks for it (Supervisor::request_admin_token).
-    if (msg?.cmd === "admin-token" && secret) {
-      const iat = Math.floor(Date.now() / 1000);
-      return emit("admin-token", { id, token: signHs256({ ...LOCAL_USER, iat, exp: iat + ADMIN_TOKEN_TTL_SECS }, secret), admin: LOCAL_USER });
-    }
     emit("command-error", { id, message: `unknown command ${msg?.cmd}` });
   });
   rl.on("close", () => shutdown("stdin closed"));

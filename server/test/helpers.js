@@ -60,7 +60,7 @@ export function startServer({ dataDir = path.join(tempDir(), "data"), env = {}, 
 
 export const token = (claims = {}, secret = SECRET) => {
   const iat = Math.floor(Date.now() / 1000);
-  return signHs256({ sub: "local", iat, exp: iat + 300, ...claims }, secret);
+  return signHs256({ sub: "local", aud: "web", iat, exp: iat + 300, ...claims }, secret);
 };
 
 // A raw HTTP request, so Host and Origin can be anything (fetch fixes Host).

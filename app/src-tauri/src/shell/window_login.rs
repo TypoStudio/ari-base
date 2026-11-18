@@ -23,10 +23,12 @@
 //! in the window, recorded in `note_commit`, and a call is refused unless it comes from that
 //! document's origin.
 //!
-//! **The Standalone server's windows** (IST-86-5) have no login screen: `resolve_window_login` signs
-//! a token for them, from the same committed-origin check, only while that origin is the app's own
-//! running server. That token is not kept in the vault, nor as the server's last login; a restart
-//! signs another.
+//! **The Standalone server's windows** have no login screen: `resolve_window_login` signs a token for
+//! them, from the same committed-origin check, only while that origin is the app's own running
+//! server — a fresh one on every call, since those tokens live minutes and a restart changes the
+//! secret (security review S-17). A page whose token is refused mid-session asks
+//! `standalone_renew_login` for another. That token is not kept in the vault, nor as the server's
+//! last login.
 //!
 //! The three commands are synchronous on purpose. A sync command runs inline in the invoke handler
 //! on the main thread, which is also where commits are reported, so nothing can commit between
@@ -410,14 +412,14 @@ pub fn save_auth_token(window: tauri::WebviewWindow, token: String) -> Result<()
 }
 
 /// The session this window is to come up in, or none — in which case the page signs out and shows
-/// the login screen. A window arrives signed in because it signed in, or is a duplicate of one that
-/// did, or is a server window on this app's own Standalone server, which has no login screen to send
-/// it to, or because its server has a last login (IST-86-9) and the window has none of its own.
+/// the login screen. A server window on this app's own Standalone server, which has no login screen
+/// to send it to, is signed a fresh token. Any other window arrives signed in because it signed in,
+/// or is a duplicate of one that did, or because its server has a last login (IST-86-9) and the
+/// window has none of its own.
 #[tauri::command]
 pub fn resolve_window_login(window: tauri::WebviewWindow) -> Option<String> {
-    resolve_for(window.label(), |origin| {
-        crate::standalone::token_for(&window, origin).or_else(|| server_last_login(&window, origin))
-    })
+    starting_login(window.label(), |origin| crate::standalone::token_for(&window, origin))
+        .or_else(|| resolve_for(window.label(), |origin| server_last_login(&window, origin)))
 }
 
 /// The window's own login first; only a window without one is given a starting login.
@@ -677,6 +679,10 @@ mod tests {
         commit(label, own);
         assert_eq!(starting_login(label, token_for).as_deref(), Some("signed-here"));
         assert_eq!(resolve_login(label).as_deref(), Some("signed-here"), "kept like any window's login");
+        // Asked again (a reload after the token expired): signed anew over what the window holds.
+        let fresh = |origin: &str| (origin == own).then(|| "signed-again".to_string());
+        assert_eq!(starting_login(label, fresh).as_deref(), Some("signed-again"));
+        assert_eq!(resolve_login(label).as_deref(), Some("signed-again"));
 
         commit(label, A);
         assert_eq!(resolve_login(label), None, "and it does not follow the window elsewhere");

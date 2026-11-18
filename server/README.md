@@ -44,13 +44,13 @@ Node 프로세스 하나, 저장은 내장 `node:sqlite`, 실행 의존성은 �
 
 - **stdout** — 한 줄에 JSON 이벤트 하나. 그 밖의 출력은 모두 `logs/server.log` 로 간다.
   - `progress {stage}` — `data-init`(새 DB) 또는 `data-check`, 그다음 `listen`
-  - `ready {contract, version, origin, port, portChanged, previousPort?, pid, dataDir, logFile, firstRun, freshDatabase, migrationsApplied, admin, node, timingsMs}`
+  - `ready {contract, version, origin, port, portChanged, previousPort?, pid, dataDir, logFile, freshDatabase, migrationsApplied, node, timingsMs}` — 계정은 없다. 토큰의 `sub` 는 언제나 `local`
   - `error {code, message}` — 시작 실패. 곧 종료한다
   - `stopped {reason, stopMs}`
-  - `admin-token {id, token, admin}` · `command-error {id?, message}` — stdin 명령의 답
-- **stdin** — 한 줄에 JSON 명령 하나. `{"cmd":"stop"}`, `{"cmd":"admin-token","id":…}`. EOF 는 앱이 사라졌다는 뜻이고 서버도 멈춘다.
+  - `command-error {id?, message}` — 모르는 stdin 명령의 답
+- **stdin** — 한 줄에 JSON 명령 하나. `{"cmd":"stop"}` 하나뿐이다. EOF 는 앱이 사라졌다는 뜻이고 서버도 멈춘다.
 - **종료 코드** — 0 정상, 1 시작 실패(`BOOT_FAILED`·`DATA_TOO_NEW`), 2 설정(`CONFIG`), 3 `LOCKED`, 4 `PORT_IN_USE`.
-- **데이터 폴더** — `app.db`, `server.json`(`port`, `bootstrapped`), `server.lock`(pid), `logs/server.log`(5MB 를 넘으면 시작할 때 `.1` 로 돌린다). 파일은 0600, 폴더는 0700.
+- **데이터 폴더** — `app.db`, `server.json`(`port`), `server.lock`(pid), `logs/server.log`(5MB 를 넘으면 시작할 때 `.1` 로 돌린다). 파일은 0600, 폴더는 0700.
 - SIGTERM·SIGINT·SIGHUP 도 정상 종료다. 25초 안에 못 멈추면 스스로 끝낸다.
 
 ## API
@@ -66,7 +66,8 @@ Node 프로세스 하나, 저장은 내장 `node:sqlite`, 실행 의존성은 �
 | 그 밖의 경로 | 없음 | 웹 빌드. 파일이 없고 확장자도 없는 경로는 `index.html`(SPA) |
 
 - `/api/*` 는 `Authorization: Bearer` 의 HS256 토큰만 받는다. 쿠키는 읽지 않는다. `alg` 는 HS256 고정, `exp` 필수.
-  `aud` 가 있으면 REST 는 `web`, `/api/mcp` 는 `mcp` 여야 한다.
+  `aud` 도 필수다 — REST 는 `web`, `/api/mcp` 는 `mcp`. 단독버전에서는 앱이 시작할 때마다 새 비밀(`STANDALONE_JWT_SECRET`)을 만들어 넘기고,
+  수명이 15분인 토큰을 서명한다. 화면은 401 을 받으면 앱에 새 토큰을 받아(`standalone_renew_login`) 한 번 다시 보낸다.
 - 읽기(GET·HEAD)가 아닌 `/api/*` 요청은 `Content-Type: application/json` 이어야 한다(415). 본문은 1MB 까지(413).
 - 모든 응답에 CSP(`default-src 'self'; img-src 'self' blob: data:; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'`)와 `X-Content-Type-Options: nosniff` 를 붙인다.
 - 정적 경로는 디코드한 뒤 조각마다 판단한다 — `.` 으로 시작하는 조각, 역슬래시, NUL, `:` 은 404. 심볼릭 링크를 따라간 실제 경로도 웹 폴더 안이어야 한다.
@@ -79,14 +80,7 @@ GET·DELETE 는 405, 알림은 202, `Accept` 에 `application/json` 이 없으�
 도구 호출은 호출자마다 분당 120번, 결과는 256KB 까지이고 호출마다 로그에 이름·호출자·결과·시간을 남긴다(인자는 남기지 않는다).
 `write: true` 도구는 `annotations.readOnlyHint: false` 로 보인다 — 승인은 서버가 아니라 앱의 권한 상자가 한다.
 
-## 앱 쪽에서 바꿀 것
+## 앱 쪽에서 남은 것
 
-이 서버는 지금의 앱과 그대로 맞물린다(`ready.admin` 과 `admin-token` 은 그래서 남겼다). 통합 단계에서 앱이 바꿀 것:
-
-1. 첫 실행 폼(`FirstRun`, `NEEDS_FIRST_RUN`, `STANDALONE_ADMIN_*`·`STANDALONE_ORG_*` 전달)을 없앤다. 서버는 이 값을 읽지 않는다.
-2. `RELAY_AGENT_ENABLED` 를 넘기지 않는다.
-3. 토큰: 시작할 때마다 새 비밀을 만들고(S-17), 수명을 분 단위로, `aud`(`web`/`mcp`)를 넣어 서명한다. 그 뒤 서버는 `aud` 를 필수로 바꾼다.
-4. `Ready.admin` 을 선택으로 바꾸고 토큰 클레임을 `{ sub: "local" }` 로 고정한 뒤, 서버에서 `ready.admin` 과 `admin-token` 명령을 지운다.
-5. `vc_runtime`·`PG_DLL_MISSING`·`DATA_TOO_NEW` 의 Postgres 문구를 정리한다(서버는 더 이상 Postgres 를 쓰지 않는다).
-6. `mcp_proxy`: `Upstream::Standalone`(앱이 서명한 `aud: "mcp"` 토큰)을 더하고, 전달 헤더에 `mcp-method`·`mcp-name` 을 더한다(2026-07-28 요청에 필요).
-7. 단독버전 origin 의 manifest 는 `/.well-known/<slug>-agent.json` 이다(`/api/agent/relay/manifest` 는 없다).
+`mcp_proxy`: `Upstream::Standalone`(앱이 서명한 `aud: "mcp"` 토큰 — `Supervisor::sign_token(Audience::Mcp)`, 업스트림 `{ready.origin}/api/mcp`)을 더하고,
+전달 헤더에 `mcp-method`·`mcp-name` 을 더한다(2026-07-28 요청에 필요). 도구 호스트 단계(P4)의 일이다.

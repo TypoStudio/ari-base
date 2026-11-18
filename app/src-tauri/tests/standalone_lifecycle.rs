@@ -14,9 +14,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use simple_issue_tracker_relay_lib::standalone::package::{self, Layout};
-use simple_issue_tracker_relay_lib::standalone::server::{FirstRun, ServerSpec, Status, Supervisor};
-
-const SECRET: &str = "fake-app-secret-for-the-standalone-lifecycle-test";
+use simple_issue_tracker_relay_lib::standalone::server::{Audience, ServerSpec, Status, Supervisor};
 
 fn package_dir() -> Option<PathBuf> {
     let path = std::env::var("STANDALONE_TEST_PKG")
@@ -46,8 +44,6 @@ fn spec(pkg: &Path, data: &Path) -> ServerSpec {
         node: pkg.join("node/bin/node"),
         script: pkg.join("server/start.js"),
         data_dir: data.to_path_buf(),
-        jwt_secret: SECRET.to_string(),
-        first_run: None,
         port: None,
     }
 }
@@ -99,17 +95,13 @@ async fn the_app_side_of_the_run_contract() {
     let sup = Arc::new(Supervisor::new());
     let ready = sup.start(spec(&pkg, &data)).await.expect("first start");
     assert_eq!(ready.contract, package::RUN_CONTRACT);
-    assert!(ready.first_run);
     assert!(ready.origin.starts_with("http://127.0.0.1:"));
-    assert_eq!(ready.admin["sub"], "me@standalone.local");
     assert!(matches!(sup.status(), Status::Running { .. }));
 
     // The token this app signs itself is what the api accepts.
-    let token = sup.sign_token().expect("a token");
+    let token = sup.sign_token(Audience::Web).expect("a token");
     assert_eq!(me(&ready.origin, &token).await, 200, "self-signed admin token");
     assert_eq!(me(&ready.origin, "not-a-token").await, 401);
-    let issued = sup.request_admin_token().await.expect("stdin admin-token");
-    assert_eq!(me(&ready.origin, &issued).await, 200, "server-issued token");
 
     // What the agent connection needs from this server (IST-86-4 review §7): relay on, FRONT_URL.
     let manifest: serde_json::Value = reqwest::get(format!("{}/api/agent/relay/manifest", ready.origin))
@@ -139,12 +131,11 @@ async fn the_app_side_of_the_run_contract() {
     Command::new("kill").arg("-9").arg(pid.to_string()).status().unwrap();
     wait_for_crash(&sup).await;
     assert_eq!(sup.ready(), None);
-    assert_eq!(sup.sign_token(), None, "no server, no token");
+    assert_eq!(sup.sign_token(Audience::Web), None, "no server, no token");
 
     let again = sup.start(spec(&pkg, &data)).await.expect("restart after the crash");
     assert_eq!(again.origin, ready.origin, "the port is part of the data");
-    assert!(!again.first_run);
-    assert_eq!(me(&again.origin, &sup.sign_token().unwrap()).await, 200);
+    assert_eq!(me(&again.origin, &sup.sign_token(Audience::Web).unwrap()).await, 200);
 
     // A clean stop takes Postgres with it and frees the folder.
     sup.stop().await;
@@ -170,120 +161,6 @@ async fn the_app_side_of_the_run_contract() {
     assert_eq!(refused.code, "PORT_IN_USE", "{refused}");
     assert!(matches!(sup.status(), Status::Failed { .. }));
     assert!(!postgres_running(&data));
-}
-
-async fn org_of(origin: &str, token: &str, org_id: &str) -> serde_json::Value {
-    let body: serde_json::Value = reqwest::Client::new()
-        .get(format!("{origin}/api/orgs/{org_id}"))
-        .bearer_auth(token)
-        .header("X-Org-Id", org_id)
-        .send()
-        .await
-        .unwrap()
-        .json()
-        .await
-        .unwrap();
-    body["data"].clone()
-}
-
-/// What the settings window asked for is what gets created, the token follows the account it made
-/// rather than a constant, and a data folder that has been through this ignores new values.
-#[tokio::test(flavor = "multi_thread")]
-async fn the_first_run_creates_the_named_account_once() {
-    let Some(pkg) = package_dir() else {
-        eprintln!("skipped: no standalone package built");
-        return;
-    };
-    let tmp = tempfile::tempdir_in("/tmp").unwrap();
-    let pkg = current_package(&pkg, &tmp.path().join("pkg"));
-    let layout = Layout::new(tmp.path().join("standalone"));
-    assert!(!layout.is_bootstrapped());
-
-    let mut first = spec(&pkg, &layout.data());
-    first.first_run = Some(FirstRun {
-        name: "홍길동".into(),
-        org_name: "우리 회사".into(),
-        email: Some("hong@example.com".into()),
-        org_lang: Some("en".into()),
-    });
-    let sup = Arc::new(Supervisor::new());
-    let ready = sup.start(first).await.expect("first start");
-    assert!(ready.first_run);
-    assert_eq!(ready.admin["sub"], "hong@example.com");
-    assert_eq!(ready.admin["email"], "hong@example.com");
-    assert_eq!(ready.admin["name"], "홍길동");
-    assert!(layout.is_bootstrapped());
-
-    let token = sup.sign_token().unwrap();
-    assert_eq!(me(&ready.origin, &token).await, 200, "signed for the account it made");
-    let issued = sup.request_admin_token().await.expect("stdin admin-token finds the same account");
-    assert_eq!(me(&ready.origin, &issued).await, 200);
-
-    let org_id = ready.org.as_ref().unwrap()["id"].as_str().unwrap().to_string();
-    let org = org_of(&ready.origin, &token, &org_id).await;
-    assert_eq!(org["name"], "우리 회사", "{org}");
-    assert_eq!(org["emailLang"], "en", "{org}");
-    assert_eq!(ready.org.as_ref().unwrap()["slug"], "local");
-    sup.stop().await;
-
-    let mut second = spec(&pkg, &layout.data());
-    second.first_run = Some(FirstRun {
-        name: "다른 사람".into(),
-        org_name: "다른 조직".into(),
-        email: Some("other@example.com".into()),
-        org_lang: Some("ko".into()),
-    });
-    let again = sup.start(second).await.expect("second start");
-    assert!(!again.first_run);
-    assert_eq!(again.admin["sub"], "hong@example.com", "the account stays");
-    assert_eq!(again.admin["name"], "홍길동");
-    let token = sup.sign_token().unwrap();
-    assert_eq!(me(&again.origin, &token).await, 200);
-    let org = org_of(&again.origin, &token, &org_id).await;
-    assert_eq!(org["name"], "우리 회사", "{org}");
-    assert_eq!(org["emailLang"], "en", "{org}");
-    sup.stop().await;
-
-    // 초기화: the data goes, the package does not, and the next start is a first run again.
-    package::delete_data(&layout).unwrap();
-    assert!(!layout.is_bootstrapped(), "the page asks again");
-    assert!(pkg.join("server/start.js").is_file(), "the package stays");
-    let mut after_reset = spec(&pkg, &layout.data());
-    after_reset.first_run = Some(FirstRun {
-        name: "새 사람".into(),
-        org_name: "새 조직".into(),
-        email: None,
-        org_lang: None,
-    });
-    let fresh = sup.start(after_reset).await.expect("start after the reset");
-    assert!(fresh.first_run);
-    assert_eq!(fresh.admin["name"], "새 사람");
-    assert_eq!(fresh.admin["sub"], "me@standalone.local", "the old account is gone");
-    sup.stop().await;
-}
-
-/// A first run with an address that is not one stops before anything is created.
-#[tokio::test(flavor = "multi_thread")]
-async fn a_bad_email_is_refused_by_the_contract() {
-    let Some(pkg) = package_dir() else {
-        eprintln!("skipped: no standalone package built");
-        return;
-    };
-    let tmp = tempfile::tempdir_in("/tmp").unwrap();
-    let pkg = current_package(&pkg, &tmp.path().join("pkg"));
-    let layout = Layout::new(tmp.path().join("standalone"));
-    let mut bad = spec(&pkg, &layout.data());
-    bad.first_run = Some(FirstRun {
-        name: "a".into(),
-        org_name: "b".into(),
-        email: Some("not-an-email".into()),
-        org_lang: None,
-    });
-    let sup = Arc::new(Supervisor::new());
-    let error = sup.start(bad).await.unwrap_err();
-    assert_eq!(error.code, "CONFIG", "{error}");
-    assert!(!layout.is_bootstrapped());
-    assert!(!postgres_running(&layout.data()), "postgres went down with the failed boot");
 }
 
 /// The published archive, unpacked the way the settings window does it, runs and carries no
@@ -312,7 +189,6 @@ async fn the_archive_installs_runs_and_is_not_quarantined() {
     .unwrap()
     .expect("install");
     assert!(layout.is_installed());
-    assert!(!layout.is_bootstrapped(), "installing asks nothing and starts nothing");
     assert!(!layout.data().exists());
 
     let xattr = Command::new("xattr").arg("-r").arg(layout.package()).output().unwrap();
@@ -323,7 +199,7 @@ async fn the_archive_installs_runs_and_is_not_quarantined() {
 
     let sup = Arc::new(Supervisor::new());
     let ready = sup.start(spec(&layout.package(), &layout.data())).await.expect("start from the install");
-    assert_eq!(me(&ready.origin, &sup.sign_token().unwrap()).await, 200);
+    assert_eq!(me(&ready.origin, &sup.sign_token(Audience::Web).unwrap()).await, 200);
     sup.stop().await;
     assert_eq!(sup.status(), Status::Stopped);
 }

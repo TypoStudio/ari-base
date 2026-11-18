@@ -25,7 +25,7 @@ interface ServerEntry {
 }
 
 /** `standalone::commands::card_state`: what the 내 컴퓨터 card says and offers. */
-type CardState = 'notInstalled' | 'installing' | 'deleting' | 'setup' | 'starting' | 'stopping' | 'running' | 'stopped' | 'error'
+type CardState = 'notInstalled' | 'installing' | 'deleting' | 'starting' | 'stopping' | 'running' | 'stopped' | 'error'
 
 // Same reasoning as the settings window (`main.ts`): this app is connected to several servers at
 // once, so there is no organisation whose theme it should follow, and it tracks the OS instead.
@@ -326,7 +326,6 @@ function renderCard(state: CardState, entry: ServerEntry | undefined) {
   const status: Partial<Record<CardState, string>> = {
     installing: tr('설치하는 중…', 'Installing…'),
     deleting: tr('삭제하는 중…', 'Deleting…'),
-    setup: tr('설정이 필요합니다', 'Setup needed'),
     starting: tr('시작하는 중…', 'Starting…'),
     stopping: tr('정지하는 중…', 'Stopping…'),
     stopped: tr('정지됨', 'Stopped'),
@@ -339,15 +338,13 @@ function renderCard(state: CardState, entry: ServerEntry | undefined) {
   const action: [string, () => void] | null =
     state === 'notInstalled'
       ? [tr('단독버전 설치', 'Install Standalone'), openStandalonePage]
-      : state === 'setup'
-        ? [tr('설정하기', 'Set up'), openStandalonePage]
-        : entry && state === 'running'
-          ? [tr('열기', 'Open'), () => void connect(entry.url)]
-          : entry && state === 'stopped'
-            ? [tr('시작', 'Start'), () => void connect(entry.url)]
-            : entry && state === 'error'
-              ? [tr('다시 시작', 'Restart'), () => void connect(entry.url)]
-              : null
+      : entry && state === 'running'
+        ? [tr('열기', 'Open'), () => void connect(entry.url)]
+        : entry && state === 'stopped'
+          ? [tr('시작', 'Start'), () => void connect(entry.url)]
+          : entry && state === 'error'
+            ? [tr('다시 시작', 'Restart'), () => void connect(entry.url)]
+            : null
   $guideOpen.hidden = !action
   if (action) {
     $guideOpen.textContent = action[0]

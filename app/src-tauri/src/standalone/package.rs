@@ -1,4 +1,4 @@
-//! Installing and removing the Standalone server package (IST-86-5, design §4.4).
+//! Installing and removing the Standalone server package (design §6.4).
 //!
 //! What ends up on disk, under the app data folder:
 //!
@@ -70,15 +70,6 @@ impl Layout {
 
     fn manifest(&self) -> PathBuf {
         self.package().join("manifest.json")
-    }
-
-    /// Whether a first run has finished on this data folder: the server's own record of it. Until
-    /// then the account and org have not been made, so the app has something to ask.
-    pub fn is_bootstrapped(&self) -> bool {
-        fs::read_to_string(self.data().join("server.json"))
-            .ok()
-            .and_then(|text| serde_json::from_str::<serde_json::Value>(&text).ok())
-            .is_some_and(|state| state.get("bootstrapped").is_some_and(|v| !v.is_null()))
     }
 
     /// Whether a package is unpacked here. Install swaps directories, so this is never half true.
@@ -262,14 +253,14 @@ pub struct Progress {
     pub total: u64,
 }
 
-/// This computer in the manifest's vocabulary: Node's names, and `windows` as embedded-postgres has it.
+/// This computer in the manifest's vocabulary: Node's names, with `darwin` and `windows`.
 pub fn platform_here() -> (&'static str, &'static str) {
     let platform = match std::env::consts::OS {
         "macos" => "darwin",
         other => other,
     };
     let arch = match (std::env::consts::OS, std::env::consts::ARCH) {
-        // embedded-postgres has no Windows arm64 binaries; Windows on Arm runs the x64 package emulated.
+        // One Windows package, x64: Windows on Arm runs it emulated.
         ("windows", _) => "x64",
         (_, "aarch64") => "arm64",
         (_, "x86_64") => "x64",
@@ -782,48 +773,35 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn a_data_folder_is_bootstrapped_only_once_the_server_has_said_so() {
-        let dir = tempfile::tempdir().unwrap();
-        let layout = layout(dir.path());
-        assert!(!layout.is_bootstrapped(), "no data folder");
-        fs::create_dir_all(layout.data()).unwrap();
-        fs::write(layout.data().join("server.json"), br#"{"port":20000}"#).unwrap();
-        assert!(!layout.is_bootstrapped(), "a first run that did not finish");
-        fs::write(layout.data().join("server.json"), br#"{"bootstrapped":"2026-11-09T00:00:00.000Z"}"#).unwrap();
-        assert!(layout.is_bootstrapped());
-    }
-
-    #[test]
-    fn deleting_the_package_keeps_the_data_and_a_reinstall_does_not_ask_again() {
+    fn deleting_the_package_keeps_the_data_for_a_reinstall() {
         let dir = tempfile::tempdir().unwrap();
         let (archive, manifest_path) = write_package(dir.path(), &manifest());
         let layout = layout(dir.path());
         install(&archive, &manifest_path, &layout, APP, &|_| {}).unwrap();
         fs::create_dir_all(layout.data()).unwrap();
-        fs::write(layout.data().join("server.json"), br#"{"bootstrapped":"2026-11-09"}"#).unwrap();
+        fs::write(layout.data().join("app.db"), b"mine").unwrap();
 
         delete_package(&layout).unwrap();
         assert!(!layout.is_installed());
-        assert!(layout.is_bootstrapped(), "the data is untouched");
+        assert_eq!(fs::read(layout.data().join("app.db")).unwrap(), b"mine", "the data is untouched");
 
         install(&archive, &manifest_path, &layout, APP, &|_| {}).unwrap();
         assert!(layout.is_installed());
-        assert!(layout.is_bootstrapped(), "so the reinstall has nothing to ask");
+        assert_eq!(fs::read(layout.data().join("app.db")).unwrap(), b"mine", "and the reinstall finds it");
     }
 
     #[test]
-    fn deleting_the_data_keeps_the_package_and_a_first_run_is_needed_again() {
+    fn deleting_the_data_keeps_the_package() {
         let dir = tempfile::tempdir().unwrap();
         let (archive, manifest_path) = write_package(dir.path(), &manifest());
         let layout = layout(dir.path());
         install(&archive, &manifest_path, &layout, APP, &|_| {}).unwrap();
-        fs::create_dir_all(layout.data().join("pg")).unwrap();
-        fs::write(layout.data().join("server.json"), br#"{"bootstrapped":"2026-11-09"}"#).unwrap();
+        fs::create_dir_all(layout.data().join("logs")).unwrap();
+        fs::write(layout.data().join("server.json"), br#"{"port":20000}"#).unwrap();
 
         delete_data(&layout).unwrap();
         assert!(layout.is_installed(), "the package stays");
         assert!(!layout.data().exists(), "all of the data goes");
-        assert!(!layout.is_bootstrapped());
     }
 
     #[test]

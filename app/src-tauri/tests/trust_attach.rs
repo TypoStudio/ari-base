@@ -241,7 +241,7 @@ fn start_frame(app: &App, pairing: &WindowPairing, browser: &TestBrowser, keys: 
 /// stdin until `stop`, which it takes a moment over so a test can see the stop under way.
 fn fake_standalone(dir: &std::path::Path, port: u16) -> ServerSpec {
     let ready = format!(
-        r#"{{"event":"ready","contract":1,"version":"0.1.0","origin":"http://127.0.0.1:{port}","port":{port},"portChanged":false,"pid":1,"dataDir":"/d","logFile":"/l","firstRun":false,"admin":{{"sub":"me@standalone.local","name":"Me","email":"me@standalone.local","tokenVersion":1}},"org":{{"id":"o","slug":"local"}}}}"#
+        r#"{{"event":"ready","contract":1,"version":"0.1.0","origin":"http://127.0.0.1:{port}","port":{port},"portChanged":false,"pid":1,"dataDir":"/d","logFile":"/l"}}"#
     );
     let script = dir.join("standalone.sh");
     std::fs::write(
@@ -256,8 +256,6 @@ fn fake_standalone(dir: &std::path::Path, port: u16) -> ServerSpec {
         node: "/bin/sh".into(),
         script,
         data_dir: dir.join("data"),
-        jwt_secret: "app-secret-that-is-long-enough-for-tests".into(),
-        first_run: None,
         port: None,
     }
 }

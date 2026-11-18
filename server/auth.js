@@ -34,9 +34,9 @@ export function verifyHs256(token, secret, audience, now = Date.now() / 1000) {
   if (header?.alg !== "HS256" || header.crit !== undefined) return null;
   if (typeof claims?.sub !== "string" || typeof claims.exp !== "number" || claims.exp <= now) return null;
   if (claims.nbf !== undefined && !(typeof claims.nbf === "number" && claims.nbf <= now)) return null;
-  // `web` for the pages' REST calls, `mcp` for /api/mcp. Checked when present; the app does not
-  // put one in yet, so a token without `aud` passes for both until it does (security review §4.5).
-  if (claims.aud !== undefined && ![claims.aud].flat().includes(audience)) return null;
+  // `web` for the pages' REST calls, `mcp` for /api/mcp. Required: a token signed for one is no use
+  // for the other (security review §4.5).
+  if (![claims.aud].flat().includes(audience)) return null;
   return claims;
 }
 

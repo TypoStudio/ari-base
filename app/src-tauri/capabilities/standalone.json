@@ -18,9 +18,6 @@
     "allow-standalone-check-update",
     "allow-standalone-cancel-install",
     "allow-standalone-open-server",
-    "allow-standalone-reveal-data",
-    "allow-standalone-check-runtime",
-    "allow-standalone-install-runtime",
-    "allow-standalone-open-runtime-link"
+    "allow-standalone-reveal-data"
   ]
 }

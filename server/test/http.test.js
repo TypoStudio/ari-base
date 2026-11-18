@@ -63,6 +63,8 @@ describe("with a web build", () => {
       "no exp": `Bearer ${token({ exp: undefined })}`,
       "not yet valid": `Bearer ${token({ nbf: now + 600 })}`,
       "no sub": `Bearer ${token({ sub: undefined })}`,
+      "no aud": `Bearer ${token({ aud: undefined })}`,
+      "another aud": `Bearer ${token({ aud: "other" })}`,
       "alg none": `Bearer ${unsigned({ alg: "none" })}.`,
       "alg none, signed": `Bearer ${unsigned({ alg: "none" })}.${token().split(".")[2]}`,
       "basic auth": `Basic ${Buffer.from("a:b").toString("base64")}`,
@@ -90,7 +92,8 @@ describe("with a web build", () => {
   test("anything but a read must be application/json (415)", async () => {
     for (const [method, p] of API_ROUTES.filter(([m]) => m !== "GET")) {
       for (const type of [undefined, "text/plain", "application/x-www-form-urlencoded", "multipart/form-data; boundary=x"]) {
-        const headers = { Authorization: `Bearer ${token()}`, Accept: "application/json", ...(type && { "Content-Type": type }) };
+        const aud = p === "/api/mcp" ? "mcp" : "web";
+        const headers = { Authorization: `Bearer ${token({ aud })}`, Accept: "application/json", ...(type && { "Content-Type": type }) };
         assert.equal((await request(port, { method, path: p, headers, body: "{}" })).status, 415, `${method} ${p} ${type}`);
       }
     }

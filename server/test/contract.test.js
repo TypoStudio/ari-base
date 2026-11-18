@@ -19,33 +19,33 @@ test("first start, second instance, stop, restart, crash and EOF", async (t) => 
   assert.equal(ready.contract, 1);
   assert.equal(ready.origin, `http://127.0.0.1:${ready.port}`);
   assert.ok(ready.port >= 20000 && ready.port < 40000, `${ready.port}`);
-  assert.equal(ready.firstRun, true);
+  assert.equal(ready.freshDatabase, true);
   assert.equal(ready.migrationsApplied, 2);
-  assert.deepEqual(ready.admin, { sub: "local" });
+  assert.equal(ready.admin, undefined, "no account: the app signs { sub: \"local\" } itself");
   assert.equal(ready.pid, s.child.pid);
   assert.equal(ready.dataDir, s.dataDir);
 
   const state = JSON.parse(fs.readFileSync(path.join(s.dataDir, "server.json"), "utf8"));
   assert.equal(state.port, ready.port);
-  assert.ok(state.bootstrapped, "the app reads `bootstrapped` to start the server with itself");
+  assert.deepEqual(Object.keys(state), ["port"]);
   if (process.platform !== "win32") {
     for (const f of ["server.json", "server.lock", "app.db", "logs/server.log"]) {
       assert.equal(fs.statSync(path.join(s.dataDir, f)).mode & 0o777, 0o600, f);
     }
   }
 
-  // The token the app signs from `ready.admin` (sign_admin_token: claims + iat + 30 days).
+  // The token the app signs (Supervisor::sign_token: sub local, aud, minutes of life).
   const iat = Math.floor(Date.now() / 1000);
   const { signHs256 } = await import("../auth.js");
-  const appToken = signHs256({ ...ready.admin, iat, exp: iat + 30 * 24 * 3600 }, SECRET);
+  const appToken = signHs256({ sub: "local", aud: "web", iat, exp: iat + 15 * 60 }, SECRET);
   const added = await api(ready.port, "POST", "/api/notes", { title: "kept" }, { Authorization: `Bearer ${appToken}` });
   assert.equal(added.status, 201);
+  assert.ok(verifyHs256(appToken, SECRET, "web"));
+  assert.equal(verifyHs256(appToken, SECRET, "mcp"), null, "a window's token is no use at /api/mcp");
 
-  // stdin admin-token answers a working token.
+  // The only command is stop; anything else, the old admin-token included, is answered as unknown.
   s.send({ cmd: "admin-token", id: "t1" });
-  const issued = await s.next((e) => e.event === "admin-token" && e.id === "t1");
-  assert.ok(verifyHs256(issued.token, SECRET, "web"));
-  assert.deepEqual(issued.admin, { sub: "local" });
+  assert.match((await s.next((e) => e.event === "command-error" && e.id === "t1")).message, /unknown command/);
   s.send({ cmd: "nope", id: "t2" });
   assert.match((await s.next((e) => e.event === "command-error" && e.id === "t2")).message, /unknown command/);
 
@@ -65,7 +65,7 @@ test("first start, second instance, stop, restart, crash and EOF", async (t) => 
   s = startServer({ dataDir: s.dataDir });
   const again = await s.settled;
   assert.equal(again.port, ready.port);
-  assert.equal(again.firstRun, false);
+  assert.equal(again.freshDatabase, false);
   assert.equal(again.migrationsApplied, 0);
   assert.deepEqual(s.events.filter((e) => e.event === "progress").map((e) => e.stage), ["data-check", "listen"]);
   assert.equal((await api(again.port, "GET", "/api/notes")).json.data[0].title, "kept");
