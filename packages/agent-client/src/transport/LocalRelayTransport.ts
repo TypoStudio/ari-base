@@ -971,7 +971,8 @@ export class LocalRelayTransport implements AgentTransport {
     if (conversationId) {
       await this.ensurePoller(conversationId)
     } else {
-      for (const id of this.conversations.keys()) await this.ensurePoller(id)
+      // A transcript read before anyone listened left only its position (see `ensurePoller`).
+      for (const id of new Set([...this.conversations.keys(), ...this.cursors.keys()])) await this.ensurePoller(id)
     }
 
     return () => {
@@ -1148,7 +1149,9 @@ export class LocalRelayTransport implements AgentTransport {
       statusAt: { generation: snapshot.generation, seq: cursor },
     })
     void this.ensurePoller(conversationId, { generation: snapshot.generation, seq: cursor })
-    return session
+    // A copy: `apply` writes into the tracked session, and a caller's copy (a store snapshot) must
+    // only change when the caller is told.
+    return { ...session }
   }
 
   /**
@@ -1188,7 +1191,12 @@ export class LocalRelayTransport implements AgentTransport {
           ? { generation: row.generation ?? 0, seq: row.lastSeq }
           : previous?.statusAt,
     })
-    return session
+    // The row says where the app's answer stands, so a loop started later for this conversation
+    // begins there rather than replaying its whole history as live events.
+    if (typeof row.lastSeq === 'number') {
+      this.cursors.set(id, laterCursor(this.cursors.get(id), { generation: row.generation ?? 0, seq: row.lastSeq }))
+    }
+    return { ...session }
   }
 
   protected state(conversationId: string): ConversationState {
@@ -1240,6 +1248,14 @@ export class LocalRelayTransport implements AgentTransport {
     return () => this.heldPolls.delete(conversationId)
   }
 
+  /** Some subscription takes this conversation's events: one for it by name, or one for all. */
+  private listening(conversationId: string): boolean {
+    for (const set of this.subscriptions.values()) {
+      for (const entry of set) if (entry.conversationId === null || entry.conversationId === conversationId) return true
+    }
+    return false
+  }
+
   private eventsLikely(conversationId: string): boolean {
     for (const set of this.subscriptions.values()) {
       for (const entry of set) if (entry.conversationId === conversationId) return true
@@ -1261,6 +1277,12 @@ export class LocalRelayTransport implements AgentTransport {
     const existing = this.pollers.get(conversationId)
     if (existing) {
       if (cursor) existing.reset(cursor)
+      return
+    }
+    // With nobody to hand its events to, a loop would read them, move the cursor past them and
+    // drop them. Only the position is kept; `subscribe` starts the loop from it.
+    if (!this.listening(conversationId)) {
+      if (cursor) this.cursors.set(conversationId, laterCursor(this.cursors.get(conversationId), cursor))
       return
     }
     const poller = new EventPoller({
