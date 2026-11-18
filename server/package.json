@@ -1,15 +1,22 @@
 {
-  "name": "issue-tracker-standalone-server",
+  "name": "ari-base-server",
   "private": true,
-  "version": "0.1.2",
-  "description": "Issue Tracker Standalone add-on: api + embedded Postgres + web in one Node process on 127.0.0.1",
-  "type": "commonjs",
+  "version": "0.2.0",
+  "description": "Ari Base server: the standalone server the desktop app runs, and the remote deployment target. One Node process, node:sqlite, no runtime dependencies.",
+  "type": "module",
+  "engines": {
+    "node": ">=22.13"
+  },
   "standalone": {
     "runContract": 1,
     "nodeVersion": "26.13.0",
     "appVersionRange": ">=0.1.0 <1.0.0"
   },
-  "dependencies": {
-    "embedded-postgres": "16.15.0-beta.19"
+  "scripts": {
+    "start": "node start.js",
+    "test": "node --test"
+  },
+  "devDependencies": {
+    "@modelcontextprotocol/client": "2.4.0"
   }
 }

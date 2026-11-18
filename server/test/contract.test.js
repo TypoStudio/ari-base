@@ -1,0 +1,151 @@
+// The run contract end to end, against the real start.js, spawned as the app spawns it.
+import assert from "node:assert/strict";
+import fs from "node:fs";
+import net from "node:net";
+import path from "node:path";
+import { test } from "node:test";
+import { DatabaseSync } from "node:sqlite";
+import { verifyHs256 } from "../auth.js";
+import { SECRET, api, startServer, tempDir } from "./helpers.js";
+
+test("first start, second instance, stop, restart, crash and EOF", async (t) => {
+  // First start on an empty data folder.
+  let s = startServer();
+  let ready = await s.settled;
+  assert.equal(ready.event, "ready", JSON.stringify(ready));
+  assert.deepEqual(s.events.filter((e) => e.event === "progress").map((e) => e.stage), ["data-init", "listen"]);
+  assert.ok(s.lines.every((l) => JSON.parse(l)), "stdout carries only JSON lines");
+  // The fields the app's `Ready` requires (standalone/server.rs), and the origin it insists on.
+  assert.equal(ready.contract, 1);
+  assert.equal(ready.origin, `http://127.0.0.1:${ready.port}`);
+  assert.ok(ready.port >= 20000 && ready.port < 40000, `${ready.port}`);
+  assert.equal(ready.firstRun, true);
+  assert.equal(ready.migrationsApplied, 1);
+  assert.deepEqual(ready.admin, { sub: "local" });
+  assert.equal(ready.pid, s.child.pid);
+  assert.equal(ready.dataDir, s.dataDir);
+
+  const state = JSON.parse(fs.readFileSync(path.join(s.dataDir, "server.json"), "utf8"));
+  assert.equal(state.port, ready.port);
+  assert.ok(state.bootstrapped, "the app reads `bootstrapped` to start the server with itself");
+  if (process.platform !== "win32") {
+    for (const f of ["server.json", "server.lock", "app.db", "logs/server.log"]) {
+      assert.equal(fs.statSync(path.join(s.dataDir, f)).mode & 0o777, 0o600, f);
+    }
+  }
+
+  // The token the app signs from `ready.admin` (sign_admin_token: claims + iat + 30 days).
+  const iat = Math.floor(Date.now() / 1000);
+  const { signHs256 } = await import("../auth.js");
+  const appToken = signHs256({ ...ready.admin, iat, exp: iat + 30 * 24 * 3600 }, SECRET);
+  const added = await api(ready.port, "POST", "/api/notes", { title: "kept" }, { Authorization: `Bearer ${appToken}` });
+  assert.equal(added.status, 201);
+
+  // stdin admin-token answers a working token.
+  s.send({ cmd: "admin-token", id: "t1" });
+  const issued = await s.next((e) => e.event === "admin-token" && e.id === "t1");
+  assert.ok(verifyHs256(issued.token, SECRET, "web"));
+  assert.deepEqual(issued.admin, { sub: "local" });
+  s.send({ cmd: "nope", id: "t2" });
+  assert.match((await s.next((e) => e.event === "command-error" && e.id === "t2")).message, /unknown command/);
+
+  // A second server on the same data folder is refused.
+  const second = startServer({ dataDir: s.dataDir });
+  const refused = await second.settled;
+  assert.equal(refused.code, "LOCKED");
+  assert.equal((await second.exited).code, 3);
+
+  // stdin stop.
+  s.send({ cmd: "stop" });
+  assert.equal((await s.next((e) => e.event === "stopped")).reason, "stdin stop");
+  assert.equal((await s.exited).code, 0);
+  assert.ok(!fs.existsSync(path.join(s.dataDir, "server.lock")), "lock released");
+
+  // Restart: same port, not a first run, the data is there.
+  s = startServer({ dataDir: s.dataDir });
+  const again = await s.settled;
+  assert.equal(again.port, ready.port);
+  assert.equal(again.firstRun, false);
+  assert.equal(again.migrationsApplied, 0);
+  assert.deepEqual(s.events.filter((e) => e.event === "progress").map((e) => e.stage), ["data-check", "listen"]);
+  assert.equal((await api(again.port, "GET", "/api/notes")).json.data[0].title, "kept");
+
+  // SIGTERM stops it cleanly (Windows has no SIGTERM; the app uses stdin there).
+  if (process.platform !== "win32") {
+    s.child.kill("SIGTERM");
+    assert.equal((await s.next((e) => e.event === "stopped")).reason, "SIGTERM");
+    assert.equal((await s.exited).code, 0);
+    s = startServer({ dataDir: s.dataDir });
+    await s.settled;
+  }
+
+  // Killed outright: the stale lock does not stop the next start.
+  s.child.kill("SIGKILL");
+  await s.exited;
+  assert.ok(fs.existsSync(path.join(s.dataDir, "server.lock")), "a killed server leaves its lock");
+  s = startServer({ dataDir: s.dataDir });
+  assert.equal((await s.settled).event, "ready");
+
+  // The app going away closes stdin: the server follows it out.
+  s.child.stdin.end();
+  assert.equal((await s.next((e) => e.event === "stopped")).reason, "stdin closed");
+  assert.equal((await s.exited).code, 0);
+});
+
+test("a port that moved is reported, a forced port in use is PORT_IN_USE", async () => {
+  const dataDir = path.join(tempDir(), "data");
+  let s = startServer({ dataDir });
+  const first = await s.settled;
+  await s.stop();
+
+  const blocker = net.createServer().listen(first.port, "127.0.0.1");
+  await new Promise((r) => blocker.once("listening", r));
+  try {
+    s = startServer({ dataDir });
+    const moved = await s.settled;
+    assert.equal(moved.portChanged, true);
+    assert.equal(moved.previousPort, first.port);
+    assert.notEqual(moved.port, first.port);
+    await s.stop();
+
+    s = startServer({ env: { STANDALONE_PORT: String(first.port) } });
+    assert.equal((await s.settled).code, "PORT_IN_USE");
+    assert.equal((await s.exited).code, 4);
+  } finally {
+    blocker.close();
+  }
+});
+
+test("data written by a newer server is DATA_TOO_NEW", async () => {
+  const dataDir = path.join(tempDir(), "data");
+  fs.mkdirSync(dataDir);
+  const db = new DatabaseSync(path.join(dataDir, "app.db"));
+  db.exec("PRAGMA user_version = 99");
+  db.close();
+  const s = startServer({ dataDir });
+  const error = await s.settled;
+  assert.equal(error.code, "DATA_TOO_NEW");
+  assert.equal((await s.exited).code, 1);
+});
+
+test("a damaged server.json does not stop the start", async () => {
+  for (const content of ["null", '{"port":"abc"}', '{"port":70000}', "[1]", "{"]) {
+    const dataDir = path.join(tempDir(), "data");
+    fs.mkdirSync(dataDir);
+    fs.writeFileSync(path.join(dataDir, "server.json"), content);
+    const s = startServer({ dataDir });
+    assert.equal((await s.settled).event, "ready", content);
+    await s.stop();
+  }
+});
+
+test("a large log is rotated at start", async () => {
+  const dataDir = path.join(tempDir(), "data");
+  fs.mkdirSync(path.join(dataDir, "logs"), { recursive: true });
+  fs.writeFileSync(path.join(dataDir, "logs", "server.log"), Buffer.alloc(6 * 1024 * 1024, "x"));
+  const s = startServer({ dataDir });
+  await s.settled;
+  await s.stop();
+  assert.equal(fs.statSync(path.join(dataDir, "logs", "server.log.1")).size, 6 * 1024 * 1024);
+  assert.ok(fs.statSync(path.join(dataDir, "logs", "server.log")).size < 1024 * 1024);
+});
