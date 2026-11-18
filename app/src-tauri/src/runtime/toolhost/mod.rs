@@ -17,5 +17,6 @@
 #![allow(dead_code)]
 
 pub(crate) mod limits;
+pub(crate) mod providers;
 pub(crate) mod schema;
 pub(crate) mod types;
