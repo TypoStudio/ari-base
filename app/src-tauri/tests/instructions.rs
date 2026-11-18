@@ -9,16 +9,16 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 
-use simple_issue_tracker_relay_lib::runtime::codex;
-use simple_issue_tracker_relay_lib::runtime::conversations::{self, StartMeta};
-use simple_issue_tracker_relay_lib::runtime::oneshot::{ModelRunner, Oneshot, PromptInput, RuntimeModelRunner};
-use simple_issue_tracker_relay_lib::runtime::origins::{self, TrustKind};
-use simple_issue_tracker_relay_lib::runtime::protocol::Instructions;
-use simple_issue_tracker_relay_lib::runtime::runners::{self, CliRunner, Runner};
-use simple_issue_tracker_relay_lib::runtime::sessions::{self, SessionStatus, SessionStore, StartInput, Started};
-use simple_issue_tracker_relay_lib::runtime::test_ctx::InMemoryRuntimeContext;
-use simple_issue_tracker_relay_lib::runtime::turns::{self, ConversationRow};
-use simple_issue_tracker_relay_lib::runtime::SharedRuntime;
+use ari_base_lib::runtime::codex;
+use ari_base_lib::runtime::conversations::{self, StartMeta};
+use ari_base_lib::runtime::oneshot::{ModelRunner, Oneshot, PromptInput, RuntimeModelRunner};
+use ari_base_lib::runtime::origins::{self, TrustKind};
+use ari_base_lib::runtime::protocol::Instructions;
+use ari_base_lib::runtime::runners::{self, CliRunner, Runner};
+use ari_base_lib::runtime::sessions::{self, SessionStatus, SessionStore, StartInput, Started};
+use ari_base_lib::runtime::test_ctx::InMemoryRuntimeContext;
+use ari_base_lib::runtime::turns::{self, ConversationRow};
+use ari_base_lib::runtime::SharedRuntime;
 
 const ORIGIN: &str = "https://one.example-instructions.test";
 const CONV: &str = "conv_instructionsXXXXXXXXXX";

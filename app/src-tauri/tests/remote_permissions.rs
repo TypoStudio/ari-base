@@ -27,26 +27,26 @@ use p256::ecdsa::SigningKey;
 use p256::SecretKey;
 use rand_core::OsRng;
 
-use simple_issue_tracker_relay_lib::crypto::envelope::EnvelopeHeader;
-use simple_issue_tracker_relay_lib::crypto::frame::{seal_command, Frame};
-use simple_issue_tracker_relay_lib::crypto::identity::CommandBinding;
-use simple_issue_tracker_relay_lib::crypto::session::{
+use ari_base_lib::crypto::envelope::EnvelopeHeader;
+use ari_base_lib::crypto::frame::{seal_command, Frame};
+use ari_base_lib::crypto::identity::CommandBinding;
+use ari_base_lib::crypto::session::{
     derive_session_keys, Direction, HandshakeContext, SessionKeys,
 };
-use simple_issue_tracker_relay_lib::crypto::PROTOCOL_VERSION;
-use simple_issue_tracker_relay_lib::runtime::commands::{
+use ari_base_lib::crypto::PROTOCOL_VERSION;
+use ari_base_lib::runtime::commands::{
     BackendFuture, BackendRequest, CommandBackend, CommandCore, InMemoryScope, ScopeCheck,
 };
-use simple_issue_tracker_relay_lib::runtime::context::RuntimeContext;
-use simple_issue_tracker_relay_lib::runtime::origins::{ensure_origin, TrustKind, BUNDLED_ORIGIN};
-use simple_issue_tracker_relay_lib::runtime::native::{NativeConfirmKind, NativeDecision};
-use simple_issue_tracker_relay_lib::runtime::outbox::CURSOR_START;
-use simple_issue_tracker_relay_lib::runtime::permissions::{Gate, RaisedPermission};
-use simple_issue_tracker_relay_lib::runtime::protocol::{InnerEvent, PermissionOption};
-use simple_issue_tracker_relay_lib::runtime::test_ctx::InMemoryRuntimeContext;
-use simple_issue_tracker_relay_lib::runtime::turns::{self, ConversationRow};
-use simple_issue_tracker_relay_lib::transport::envelope::{run_command, PathExpectation};
-use simple_issue_tracker_relay_lib::transport::session::Session;
+use ari_base_lib::runtime::context::RuntimeContext;
+use ari_base_lib::runtime::origins::{ensure_origin, TrustKind, BUNDLED_ORIGIN};
+use ari_base_lib::runtime::native::{NativeConfirmKind, NativeDecision};
+use ari_base_lib::runtime::outbox::CURSOR_START;
+use ari_base_lib::runtime::permissions::{Gate, RaisedPermission};
+use ari_base_lib::runtime::protocol::{InnerEvent, PermissionOption};
+use ari_base_lib::runtime::test_ctx::InMemoryRuntimeContext;
+use ari_base_lib::runtime::turns::{self, ConversationRow};
+use ari_base_lib::transport::envelope::{run_command, PathExpectation};
+use ari_base_lib::transport::session::Session;
 
 const A: &str = "https://issue.example-a.test";
 const B: &str = "https://issue.example-b.test";

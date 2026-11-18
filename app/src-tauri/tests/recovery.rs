@@ -30,24 +30,24 @@ use p256::ecdsa::{Signature, SigningKey};
 use p256::SecretKey;
 use rand_core::OsRng;
 
-use simple_issue_tracker_relay_lib::runtime::commands::{
+use ari_base_lib::runtime::commands::{
     BackendFuture, BackendRequest, CommandBackend,
 };
-use simple_issue_tracker_relay_lib::runtime::context::RuntimeContext;
-use simple_issue_tracker_relay_lib::runtime::dedupe::{Begin, Dedupe, Duplicate};
-use simple_issue_tracker_relay_lib::runtime::outbox::{EventLog, CURSOR_START};
-use simple_issue_tracker_relay_lib::runtime::protocol::{reject, InnerEvent, TurnStarted};
-use simple_issue_tracker_relay_lib::runtime::recovery::{
+use ari_base_lib::runtime::context::RuntimeContext;
+use ari_base_lib::runtime::dedupe::{Begin, Dedupe, Duplicate};
+use ari_base_lib::runtime::outbox::{EventLog, CURSOR_START};
+use ari_base_lib::runtime::protocol::{reject, InnerEvent, TurnStarted};
+use ari_base_lib::runtime::recovery::{
     BoxFuture, Recovery, RecoveryProbe, SessionFacts, SessionStoreProbe, REASON_APP_RESTART,
 };
-use simple_issue_tracker_relay_lib::runtime::test_ctx::InMemoryRuntimeContext;
-use simple_issue_tracker_relay_lib::runtime::turns::{self, ConversationRow};
-use simple_issue_tracker_relay_lib::runtime::{conversations, sessions};
-use simple_issue_tracker_relay_lib::crypto::keys::jwk_to_public;
-use simple_issue_tracker_relay_lib::transport::session::{
+use ari_base_lib::runtime::test_ctx::InMemoryRuntimeContext;
+use ari_base_lib::runtime::turns::{self, ConversationRow};
+use ari_base_lib::runtime::{conversations, sessions};
+use ari_base_lib::crypto::keys::jwk_to_public;
+use ari_base_lib::transport::session::{
     connect_payload, ChallengeRequest, ConnectRole, OpenRequest, ResolveError, SessionRegistry,
 };
-use simple_issue_tracker_relay_lib::transport::ApprovedBrowsers;
+use ari_base_lib::transport::ApprovedBrowsers;
 
 const A: &str = "https://issue.example-a.test";
 const B: &str = "https://issue.example-b.test";
@@ -342,7 +342,7 @@ async fn the_restored_session_index_is_what_the_probe_reads() {
     // An index file as the run before the crash left it: the session was Running with a pid.
     let index = ctx.origin_file(
         A,
-        simple_issue_tracker_relay_lib::runtime::OriginFile::SessionsIndex,
+        ari_base_lib::runtime::OriginFile::SessionsIndex,
     );
     std::fs::create_dir_all(index.parent().unwrap()).expect("session dir");
     std::fs::write(

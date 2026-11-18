@@ -18,24 +18,24 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use simple_issue_tracker_relay_lib::runtime::commands::{
+use ari_base_lib::runtime::commands::{
     BackendFuture, BackendRequest, CommandBackend, CommandCore, CommandMeta, InMemoryScope,
     ScopeCheck,
 };
-use simple_issue_tracker_relay_lib::runtime::context::{
+use ari_base_lib::runtime::context::{
     app_file_path, origin_file_path, lock_storage, AppFile, OriginFile, RuntimeContext,
     RuntimeError, SharedStorageSlot, StorageRef,
 };
-use simple_issue_tracker_relay_lib::runtime::events::EventSink;
-use simple_issue_tracker_relay_lib::runtime::native::{NativeConfirm, NativeDecision, NativeUi};
-use simple_issue_tracker_relay_lib::runtime::outbox::CURSOR_START;
-use simple_issue_tracker_relay_lib::runtime::protocol::{
+use ari_base_lib::runtime::events::EventSink;
+use ari_base_lib::runtime::native::{NativeConfirm, NativeDecision, NativeUi};
+use ari_base_lib::runtime::outbox::CURSOR_START;
+use ari_base_lib::runtime::protocol::{
     reject, ConversationInterrupt, ConversationPrompt, ConversationSetModel, ConversationStart,
     InnerCommand, InnerEvent,
 };
-use simple_issue_tracker_relay_lib::runtime::turns::{self, ConversationRow};
-use simple_issue_tracker_relay_lib::storage::secrets::{InMemorySecretStore, SecretStore};
-use simple_issue_tracker_relay_lib::storage::Storage;
+use ari_base_lib::runtime::turns::{self, ConversationRow};
+use ari_base_lib::storage::secrets::{InMemorySecretStore, SecretStore};
+use ari_base_lib::storage::Storage;
 
 const A: &str = "https://issue.example-a.test";
 const B: &str = "http://localhost:5173";
@@ -263,7 +263,7 @@ fn prompt(
     })
 }
 
-fn rejected(outcome: &simple_issue_tracker_relay_lib::runtime::commands::CommandOutcome) -> String {
+fn rejected(outcome: &ari_base_lib::runtime::commands::CommandOutcome) -> String {
     outcome
         .rejected_code()
         .unwrap_or_else(|| panic!("expected a rejection, got {:?}", outcome.response))
@@ -330,7 +330,7 @@ async fn a_command_accepted_before_a_crash_is_never_re_run_after_the_restart() {
         );
         // Accepted — the row is written before execution — and then the process goes away without
         // ever recording a result.
-        let simple_issue_tracker_relay_lib::runtime::dedupe::Begin::Fresh(token) = core
+        let ari_base_lib::runtime::dedupe::Begin::Fresh(token) = core
             .dedupe()
             .begin(A, "cmd_1", CONV, "req_1")
             .expect("begin")
@@ -690,15 +690,15 @@ async fn a_sealed_frame_runs_through_the_core_and_a_resend_replays_the_record() 
     use p256::ecdsa::SigningKey;
     use p256::SecretKey;
     use rand_core::OsRng;
-    use simple_issue_tracker_relay_lib::crypto::envelope::EnvelopeHeader;
-    use simple_issue_tracker_relay_lib::crypto::frame::seal_command;
-    use simple_issue_tracker_relay_lib::crypto::identity::CommandBinding;
-    use simple_issue_tracker_relay_lib::crypto::session::{
+    use ari_base_lib::crypto::envelope::EnvelopeHeader;
+    use ari_base_lib::crypto::frame::seal_command;
+    use ari_base_lib::crypto::identity::CommandBinding;
+    use ari_base_lib::crypto::session::{
         derive_session_keys, Direction, HandshakeContext,
     };
-    use simple_issue_tracker_relay_lib::crypto::PROTOCOL_VERSION;
-    use simple_issue_tracker_relay_lib::transport::envelope;
-    use simple_issue_tracker_relay_lib::transport::Session;
+    use ari_base_lib::crypto::PROTOCOL_VERSION;
+    use ari_base_lib::transport::envelope;
+    use ari_base_lib::transport::Session;
 
     let h = harness();
     h.conversation(A, CONV, 3, 1);

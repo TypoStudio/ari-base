@@ -20,18 +20,18 @@ use base64::Engine;
 use common::{open_sealed, send, FrameSpec, Reply, TestBrowser};
 use sha2::{Digest, Sha256};
 
-use simple_issue_tracker_relay_lib::transport::session::SESSION_HEADER;
-use simple_issue_tracker_relay_lib::crypto::frame::Frame;
-use simple_issue_tracker_relay_lib::crypto::session::SessionKeys;
-use simple_issue_tracker_relay_lib::runtime::attachments::{self, MAX_FILES};
-use simple_issue_tracker_relay_lib::runtime::commands::{
+use ari_base_lib::transport::session::SESSION_HEADER;
+use ari_base_lib::crypto::frame::Frame;
+use ari_base_lib::crypto::session::SessionKeys;
+use ari_base_lib::runtime::attachments::{self, MAX_FILES};
+use ari_base_lib::runtime::commands::{
     CommandBackend, CommandCore, RegistryScope, RuntimeBackend, ScopeCheck,
 };
-use simple_issue_tracker_relay_lib::runtime::context::RuntimeContext;
-use simple_issue_tracker_relay_lib::runtime::test_ctx::InMemoryRuntimeContext;
-use simple_issue_tracker_relay_lib::runtime::turns::{self, ConversationRow};
-use simple_issue_tracker_relay_lib::runtime::workspaces;
-use simple_issue_tracker_relay_lib::transport::{
+use ari_base_lib::runtime::context::RuntimeContext;
+use ari_base_lib::runtime::test_ctx::InMemoryRuntimeContext;
+use ari_base_lib::runtime::turns::{self, ConversationRow};
+use ari_base_lib::runtime::workspaces;
+use ari_base_lib::transport::{
     ApprovedBrowsers, InMemoryHost, LocalTransportConfig, LocalTransportHandle, TransportHost,
     ATTACHMENT_MAX_BODY_BYTES, DEFAULT_MAX_BODY_BYTES,
 };
@@ -221,7 +221,7 @@ async fn boot() -> Harness {
     ));
     let host: Arc<InMemoryHost> = Arc::new(InMemoryHost::new());
 
-    let handle = simple_issue_tracker_relay_lib::transport::start(
+    let handle = ari_base_lib::transport::start(
         LocalTransportConfig {
             port: 0,
             bind_v6: false,

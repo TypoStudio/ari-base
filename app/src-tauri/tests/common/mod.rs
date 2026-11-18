@@ -33,18 +33,18 @@ use rand_core::OsRng;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpStream;
 
-use simple_issue_tracker_relay_lib::transport::session::SESSION_HEADER;
-use simple_issue_tracker_relay_lib::crypto::envelope::EnvelopeHeader;
-use simple_issue_tracker_relay_lib::crypto::frame::{seal_command, Frame};
-use simple_issue_tracker_relay_lib::crypto::identity::CommandBinding;
-use simple_issue_tracker_relay_lib::crypto::keys::{jwk_to_public, public_to_jwk, PublicJwk};
-use simple_issue_tracker_relay_lib::crypto::session::{
+use ari_base_lib::transport::session::SESSION_HEADER;
+use ari_base_lib::crypto::envelope::EnvelopeHeader;
+use ari_base_lib::crypto::frame::{seal_command, Frame};
+use ari_base_lib::crypto::identity::CommandBinding;
+use ari_base_lib::crypto::keys::{jwk_to_public, public_to_jwk, PublicJwk};
+use ari_base_lib::crypto::session::{
     derive_session_keys, Direction, HandshakeContext, SessionKeys,
 };
-use simple_issue_tracker_relay_lib::crypto::PROTOCOL_VERSION;
-use simple_issue_tracker_relay_lib::transport::session::{connect_payload, ConnectRole};
-use simple_issue_tracker_relay_lib::transport::local::relay_from_window;
-use simple_issue_tracker_relay_lib::transport::{
+use ari_base_lib::crypto::PROTOCOL_VERSION;
+use ari_base_lib::transport::session::{connect_payload, ConnectRole};
+use ari_base_lib::transport::local::relay_from_window;
+use ari_base_lib::transport::{
     ApprovedBrowser, ApprovedBrowsers, LocalTransportHandle, WindowApproval,
 };
 
@@ -562,7 +562,7 @@ pub fn open_sealed(keys: &SessionKeys, reply: &Reply) -> serde_json::Value {
     let ciphertext = URL_SAFE_NO_PAD
         .decode(envelope["ciphertext"].as_str().expect("ciphertext"))
         .expect("base64url");
-    let plaintext = simple_issue_tracker_relay_lib::crypto::envelope::open(
+    let plaintext = ari_base_lib::crypto::envelope::open(
         &keys.device_to_browser,
         &header,
         &ciphertext,

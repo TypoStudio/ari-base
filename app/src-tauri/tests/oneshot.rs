@@ -13,16 +13,16 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use simple_issue_tracker_relay_lib::runtime::cancel::Cancel;
-use simple_issue_tracker_relay_lib::runtime::oneshot::{
+use ari_base_lib::runtime::cancel::Cancel;
+use ari_base_lib::runtime::oneshot::{
     ModelRunner, ModelTurn, Oneshot, OneshotConfig, OneshotFuture, PromptInput, TurnDone, TurnFailure, TurnOutput,
 };
-use simple_issue_tracker_relay_lib::runtime::outbox::{EventLog, CURSOR_START};
-use simple_issue_tracker_relay_lib::runtime::permissions::{Gate, PermissionTable, RaisedPermission};
-use simple_issue_tracker_relay_lib::runtime::protocol::PermissionOption;
-use simple_issue_tracker_relay_lib::runtime::test_ctx::InMemoryRuntimeContext;
-use simple_issue_tracker_relay_lib::runtime::turns::{self, ConversationRow};
-use simple_issue_tracker_relay_lib::runtime::RuntimeContext;
+use ari_base_lib::runtime::outbox::{EventLog, CURSOR_START};
+use ari_base_lib::runtime::permissions::{Gate, PermissionTable, RaisedPermission};
+use ari_base_lib::runtime::protocol::PermissionOption;
+use ari_base_lib::runtime::test_ctx::InMemoryRuntimeContext;
+use ari_base_lib::runtime::turns::{self, ConversationRow};
+use ari_base_lib::runtime::RuntimeContext;
 
 const CONV: &str = "conv_eBDSuDrJ2V6vMAmsykyHJg";
 
@@ -194,11 +194,11 @@ impl Harness {
 
     /// Starts the harness conversation in `workspace_id`, the way `conversation.start` records it.
     fn start_in(&self, workspace_id: &str) {
-        simple_issue_tracker_relay_lib::runtime::conversations::save_start(
+        ari_base_lib::runtime::conversations::save_start(
             self.ctx.as_ref(),
             &self.deployment,
             CONV,
-            &simple_issue_tracker_relay_lib::runtime::conversations::StartMeta {
+            &ari_base_lib::runtime::conversations::StartMeta {
                 workspace_id: workspace_id.to_string(),
                 ..Default::default()
             },
@@ -384,7 +384,7 @@ async fn a_registered_workspace_is_the_runners_folder_and_no_event_carries_its_p
         // keeps it out so that the assertion below is about what the app adds.
         &["여기서 작업합니다."],
     );
-    let workspace = simple_issue_tracker_relay_lib::runtime::workspaces::ensure(
+    let workspace = ari_base_lib::runtime::workspaces::ensure(
         harness.ctx.as_ref(),
         &harness.deployment,
         "notes",
@@ -392,7 +392,7 @@ async fn a_registered_workspace_is_the_runners_folder_and_no_event_carries_its_p
     .await
     .expect("a workspace");
     harness.ctx.ui_script().push_folder(Some(root.clone()));
-    simple_issue_tracker_relay_lib::runtime::workspaces::register_root(
+    ari_base_lib::runtime::workspaces::register_root(
         harness.ctx.as_ref(),
         &harness.deployment,
         &workspace.workspace_id,
@@ -421,12 +421,12 @@ async fn a_registered_workspace_is_the_runners_folder_and_no_event_carries_its_p
 
 mod http {
     use super::*;
-    use simple_issue_tracker_relay_lib::runtime::conversations::{save_start, StartMeta};
-    use simple_issue_tracker_relay_lib::runtime::oneshot::RuntimeModelRunner;
-    use simple_issue_tracker_relay_lib::runtime::providers::fake_server::{script, FakeModelServer, Reply};
-    use simple_issue_tracker_relay_lib::runtime::providers::Dialect;
-    use simple_issue_tracker_relay_lib::runtime::runners::{self, HttpRunner, Runner};
-    use simple_issue_tracker_relay_lib::runtime::sessions::{self, SessionStore};
+    use ari_base_lib::runtime::conversations::{save_start, StartMeta};
+    use ari_base_lib::runtime::oneshot::RuntimeModelRunner;
+    use ari_base_lib::runtime::providers::fake_server::{script, FakeModelServer, Reply};
+    use ari_base_lib::runtime::providers::Dialect;
+    use ari_base_lib::runtime::runners::{self, HttpRunner, Runner};
+    use ari_base_lib::runtime::sessions::{self, SessionStore};
 
     pub(super) const ORIGIN: &str = "https://one.example-http.test";
 
@@ -609,8 +609,8 @@ mod http {
     /// answer; `turn.ended.usage` sums both requests and the ledger has the turn under its runner.
     #[tokio::test]
     async fn an_http_turn_calls_a_host_tool_and_records_it() {
-        use simple_issue_tracker_relay_lib::runtime::toolhost::gate::UncheckedGate;
-        use simple_issue_tracker_relay_lib::runtime::toolhost::{FakeToolHost, ToolHost};
+        use ari_base_lib::runtime::toolhost::gate::UncheckedGate;
+        use ari_base_lib::runtime::toolhost::{FakeToolHost, ToolHost};
         let server = FakeModelServer::start().await;
         server.push(script::calls(Dialect::Ollama, "", &[("", "add_note", r#"{"title":"장보기"}"#)]));
         server.push(script::text(Dialect::Ollama, &["메모를 남겼습니다."]));
@@ -659,8 +659,8 @@ mod http {
     /// without tools — the host is not even listed — and the answer is remembered for the model.
     #[tokio::test]
     async fn a_model_without_tool_support_is_asked_without_tools() {
-        use simple_issue_tracker_relay_lib::runtime::toolhost::gate::UncheckedGate;
-        use simple_issue_tracker_relay_lib::runtime::toolhost::{FakeToolHost, ToolHost};
+        use ari_base_lib::runtime::toolhost::gate::UncheckedGate;
+        use ari_base_lib::runtime::toolhost::{FakeToolHost, ToolHost};
         let server = FakeModelServer::start().await;
         server.route("/api/show", Reply::status(200, r#"{"capabilities":["completion","vision"]}"#));
         server.push(script::text(Dialect::Ollama, &["도구 없이 답합니다."]));
@@ -691,9 +691,9 @@ mod http {
     /// then refuses the first request that offered them, the turn fails `tools_unsupported`.
     #[tokio::test]
     async fn an_opt_in_server_that_refuses_tools_is_tools_unsupported() {
-        use simple_issue_tracker_relay_lib::runtime::accounts::model::{AccountOptions, Tools};
-        use simple_issue_tracker_relay_lib::runtime::toolhost::gate::UncheckedGate;
-        use simple_issue_tracker_relay_lib::runtime::toolhost::{FakeToolHost, ToolHost};
+        use ari_base_lib::runtime::accounts::model::{AccountOptions, Tools};
+        use ari_base_lib::runtime::toolhost::gate::UncheckedGate;
+        use ari_base_lib::runtime::toolhost::{FakeToolHost, ToolHost};
         let server = FakeModelServer::start().await;
         server.push(Reply::status(400, r#"{"error":{"message":"tools param requires --jinja flag"}}"#));
         let http = Http::new("llamacpp", &server).await;
@@ -732,7 +732,7 @@ mod http {
     /// app's own line, in every request — never in a user message.
     #[tokio::test]
     async fn instructions_reach_an_http_runner_as_system_text() {
-        use simple_issue_tracker_relay_lib::runtime::protocol::Instructions;
+        use ari_base_lib::runtime::protocol::Instructions;
         let server = FakeModelServer::start().await;
         server.push(script::text(Dialect::OpenAiChat { include_usage: false }, &["arr"]));
         server.push(script::text(Dialect::OpenAiChat { include_usage: false }, &["arr again"]));
@@ -743,7 +743,7 @@ mod http {
             instructions: Some(Instructions::try_from("Answer as a pirate.".to_string()).expect("instructions")),
             ..Default::default()
         };
-        simple_issue_tracker_relay_lib::runtime::conversations::save_context(http.ctx.as_ref(), ORIGIN, CONV, &start).expect("context");
+        ari_base_lib::runtime::conversations::save_context(http.ctx.as_ref(), ORIGIN, CONV, &start).expect("context");
         http.ask("cmd_1", "hello").await;
         http.ask("cmd_2", "again").await;
         for seen in server.seen_at("/chat/completions") {
@@ -779,16 +779,16 @@ mod http {
 #[cfg(unix)]
 mod unrestricted {
     use super::*;
-    use simple_issue_tracker_relay_lib::runtime::commands::{CommandBackend, CommandCore, CommandMeta, InMemoryScope, RuntimeBackend, ScopeCheck};
-    use simple_issue_tracker_relay_lib::runtime::native::{NativeConfirmKind, NativeDecision};
-    use simple_issue_tracker_relay_lib::runtime::oneshot::RuntimeModelRunner;
-    use simple_issue_tracker_relay_lib::runtime::origins::{self, TrustKind};
-    use simple_issue_tracker_relay_lib::runtime::protocol::InnerCommand;
-    use simple_issue_tracker_relay_lib::runtime::runners::{self, CliRunner, HttpRunner, Runner};
-    use simple_issue_tracker_relay_lib::runtime::conversations;
-    use simple_issue_tracker_relay_lib::runtime::providers::fake_server::{script, FakeModelServer, Reply};
-    use simple_issue_tracker_relay_lib::runtime::providers::Dialect;
-    use simple_issue_tracker_relay_lib::runtime::sessions;
+    use ari_base_lib::runtime::commands::{CommandBackend, CommandCore, CommandMeta, InMemoryScope, RuntimeBackend, ScopeCheck};
+    use ari_base_lib::runtime::native::{NativeConfirmKind, NativeDecision};
+    use ari_base_lib::runtime::oneshot::RuntimeModelRunner;
+    use ari_base_lib::runtime::origins::{self, TrustKind};
+    use ari_base_lib::runtime::protocol::InnerCommand;
+    use ari_base_lib::runtime::runners::{self, CliRunner, HttpRunner, Runner};
+    use ari_base_lib::runtime::conversations;
+    use ari_base_lib::runtime::providers::fake_server::{script, FakeModelServer, Reply};
+    use ari_base_lib::runtime::providers::Dialect;
+    use ari_base_lib::runtime::sessions;
 
     const BROWSER: &str = "bk_test";
 

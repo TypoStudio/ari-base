@@ -17,9 +17,9 @@ use std::time::Duration;
 
 use base64::engine::general_purpose::STANDARD;
 use base64::Engine;
-use simple_issue_tracker_relay_lib::standalone::package::{self, Layout, Manifest, SignatureCheck};
-use simple_issue_tracker_relay_lib::standalone::release;
-use simple_issue_tracker_relay_lib::standalone::server::{Audience, ServerSpec, Status, Supervisor};
+use ari_base_lib::standalone::package::{self, Layout, Manifest, SignatureCheck};
+use ari_base_lib::standalone::release;
+use ari_base_lib::standalone::server::{Audience, ServerSpec, Status, Supervisor};
 
 /// The `node` the server runs under, as a package's own would be: an absolute path.
 fn node() -> PathBuf {

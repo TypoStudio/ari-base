@@ -16,26 +16,26 @@ use std::path::Path;
 use std::sync::Arc;
 use std::time::Duration;
 
-use simple_issue_tracker_relay_lib::crypto::frame::Frame;
-use simple_issue_tracker_relay_lib::crypto::session::SessionKeys;
-use simple_issue_tracker_relay_lib::runtime::cancel::Cancel;
-use simple_issue_tracker_relay_lib::runtime::commands::{
+use ari_base_lib::crypto::frame::Frame;
+use ari_base_lib::crypto::session::SessionKeys;
+use ari_base_lib::runtime::cancel::Cancel;
+use ari_base_lib::runtime::commands::{
     CommandBackend, CommandCore, RegistryScope, RuntimeBackend, ScopeCheck,
 };
-use simple_issue_tracker_relay_lib::runtime::context::RuntimeContext;
-use simple_issue_tracker_relay_lib::runtime::ids::ConversationId;
-use simple_issue_tracker_relay_lib::runtime::native::{NativeConfirmKind, NativeDecision};
-use simple_issue_tracker_relay_lib::runtime::oneshot::{ModelRunner, Oneshot, RuntimeModelRunner};
-use simple_issue_tracker_relay_lib::runtime::outbox::{EventLog, CURSOR_START};
-use simple_issue_tracker_relay_lib::runtime::permissions::PermissionTable;
-use simple_issue_tracker_relay_lib::runtime::providers::fake_server::{script, FakeModelServer, Reply as ModelReply};
-use simple_issue_tracker_relay_lib::runtime::providers::Dialect;
-use simple_issue_tracker_relay_lib::runtime::runners::{self, CliRunner, HttpRunner, Runner};
-use simple_issue_tracker_relay_lib::runtime::test_ctx::InMemoryRuntimeContext;
-use simple_issue_tracker_relay_lib::runtime::toolhost::gate::ToolGate;
-use simple_issue_tracker_relay_lib::runtime::toolhost::{CallPath, FakeToolHost, ToolCaller, ToolHost};
-use simple_issue_tracker_relay_lib::runtime::{config, conversations};
-use simple_issue_tracker_relay_lib::transport::{
+use ari_base_lib::runtime::context::RuntimeContext;
+use ari_base_lib::runtime::ids::ConversationId;
+use ari_base_lib::runtime::native::{NativeConfirmKind, NativeDecision};
+use ari_base_lib::runtime::oneshot::{ModelRunner, Oneshot, RuntimeModelRunner};
+use ari_base_lib::runtime::outbox::{EventLog, CURSOR_START};
+use ari_base_lib::runtime::permissions::PermissionTable;
+use ari_base_lib::runtime::providers::fake_server::{script, FakeModelServer, Reply as ModelReply};
+use ari_base_lib::runtime::providers::Dialect;
+use ari_base_lib::runtime::runners::{self, CliRunner, HttpRunner, Runner};
+use ari_base_lib::runtime::test_ctx::InMemoryRuntimeContext;
+use ari_base_lib::runtime::toolhost::gate::ToolGate;
+use ari_base_lib::runtime::toolhost::{CallPath, FakeToolHost, ToolCaller, ToolHost};
+use ari_base_lib::runtime::{config, conversations};
+use ari_base_lib::transport::{
     ApprovedBrowsers, InMemoryHost, LocalTransportConfig, LocalTransportHandle, TransportHost,
 };
 
@@ -200,7 +200,7 @@ async fn boot() -> Harness {
     ));
     let host: Arc<InMemoryHost> = Arc::new(InMemoryHost::new());
 
-    let handle = simple_issue_tracker_relay_lib::transport::start(
+    let handle = ari_base_lib::transport::start(
         LocalTransportConfig {
             port: 0,
             bind_v6: false,
@@ -646,7 +646,7 @@ async fn a_page_without_elevation_cannot_approve_a_write_tool_through_the_real_l
 /// result and answers.
 #[tokio::test]
 async fn an_http_conversation_calls_add_note_on_the_real_server() {
-    use simple_issue_tracker_relay_lib::standalone::{self, server::{ServerSpec, Supervisor}};
+    use ari_base_lib::standalone::{self, server::{ServerSpec, Supervisor}};
     let node = std::env::var_os("PATH")
         .and_then(|paths| std::env::split_paths(&paths).map(|dir| dir.join("node")).find(|p| p.is_file()))
         .expect("node on PATH (server/ needs Node 22.13 or later)");

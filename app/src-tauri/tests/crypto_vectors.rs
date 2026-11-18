@@ -3,12 +3,12 @@
 // reads the same files.
 
 use p256::ecdsa::VerifyingKey;
-use simple_issue_tracker_relay_lib::crypto::envelope::{open, seal};
-use simple_issue_tracker_relay_lib::crypto::identity::{verify_command, CommandBinding};
-use simple_issue_tracker_relay_lib::crypto::keys::{b64, jwk_to_public, jwk_to_secret, unb64, PublicJwk};
-use simple_issue_tracker_relay_lib::crypto::session::{derive_session_keys, shared_secret, HandshakeContext};
-use simple_issue_tracker_relay_lib::crypto::vectors::VectorFile;
-use simple_issue_tracker_relay_lib::crypto::{PROTOCOL_VERSION, SUITE};
+use ari_base_lib::crypto::envelope::{open, seal};
+use ari_base_lib::crypto::identity::{verify_command, CommandBinding};
+use ari_base_lib::crypto::keys::{b64, jwk_to_public, jwk_to_secret, unb64, PublicJwk};
+use ari_base_lib::crypto::session::{derive_session_keys, shared_secret, HandshakeContext};
+use ari_base_lib::crypto::vectors::VectorFile;
+use ari_base_lib::crypto::{PROTOCOL_VERSION, SUITE};
 
 fn load() -> VectorFile {
     load_file("vectors.json")
@@ -108,7 +108,7 @@ fn signature_cases_verify_as_expected() {
 #[test]
 fn nonce_cases_reproduce() {
     for case in load().nonce_cases {
-        let header = simple_issue_tracker_relay_lib::crypto::envelope::EnvelopeHeader {
+        let header = ari_base_lib::crypto::envelope::EnvelopeHeader {
             protocol_version: PROTOCOL_VERSION,
             deployment_id: "x".into(),
             key_generation: 0,

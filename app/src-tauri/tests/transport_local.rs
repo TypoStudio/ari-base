@@ -20,13 +20,13 @@ use p256::ecdsa::{Signature, SigningKey};
 
 use common::{json_headers, open_sealed, send, FrameSpec, Reply, TestBrowser};
 
-use simple_issue_tracker_relay_lib::transport::session::SESSION_HEADER;
-use simple_issue_tracker_relay_lib::crypto::envelope::EnvelopeHeader;
-use simple_issue_tracker_relay_lib::crypto::frame::Frame;
-use simple_issue_tracker_relay_lib::crypto::keys::{jwk_to_public, PublicJwk};
-use simple_issue_tracker_relay_lib::crypto::session::SessionKeys;
-use simple_issue_tracker_relay_lib::transport::session::{connect_payload, ConnectRole};
-use simple_issue_tracker_relay_lib::transport::{
+use ari_base_lib::transport::session::SESSION_HEADER;
+use ari_base_lib::crypto::envelope::EnvelopeHeader;
+use ari_base_lib::crypto::frame::Frame;
+use ari_base_lib::crypto::keys::{jwk_to_public, PublicJwk};
+use ari_base_lib::crypto::session::SessionKeys;
+use ari_base_lib::transport::session::{connect_payload, ConnectRole};
+use ari_base_lib::transport::{
     ApprovedBrowsers, InMemoryHost, LocalTransportConfig, LocalTransportHandle, TransportHost,
 };
 
@@ -79,7 +79,7 @@ fn boot(deployments: &[&str], host: Arc<InMemoryHost>) -> Harness {
 }
 
 fn serve(browser: TestBrowser, browsers: Arc<ApprovedBrowsers>, host: Arc<InMemoryHost>) -> Harness {
-    let handle = simple_issue_tracker_relay_lib::transport::start(
+    let handle = ari_base_lib::transport::start(
         LocalTransportConfig {
             port: 0,
             bind_v6: false,
@@ -530,7 +530,7 @@ async fn a_challenge_and_a_signed_open_yield_a_working_session() {
     let ciphertext = URL_SAFE_NO_PAD
         .decode(envelope["ciphertext"].as_str().unwrap())
         .unwrap();
-    let plaintext = simple_issue_tracker_relay_lib::crypto::envelope::open(
+    let plaintext = ari_base_lib::crypto::envelope::open(
         &keys.device_to_browser,
         &header,
         &ciphertext,
@@ -539,7 +539,7 @@ async fn a_challenge_and_a_signed_open_yield_a_working_session() {
     let body: serde_json::Value = serde_json::from_slice(&plaintext).unwrap();
     assert_eq!(
         body["protocolVersions"],
-        serde_json::json!([simple_issue_tracker_relay_lib::crypto::PROTOCOL_VERSION])
+        serde_json::json!([ari_base_lib::crypto::PROTOCOL_VERSION])
     );
 }
 

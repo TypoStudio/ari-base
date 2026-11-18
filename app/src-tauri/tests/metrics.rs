@@ -17,14 +17,14 @@
 
 use std::sync::Arc;
 
-use simple_issue_tracker_relay_lib::metrics;
-use simple_issue_tracker_relay_lib::runtime::commands::{
+use ari_base_lib::metrics;
+use ari_base_lib::runtime::commands::{
     BackendFuture, BackendRequest, CommandBackend, CommandCore, CommandMeta, InMemoryScope,
     ScopeCheck,
 };
-use simple_issue_tracker_relay_lib::runtime::context::RuntimeContext;
-use simple_issue_tracker_relay_lib::runtime::protocol::{CapabilitiesGet, InnerCommand, MetricsGet};
-use simple_issue_tracker_relay_lib::runtime::test_ctx::InMemoryRuntimeContext;
+use ari_base_lib::runtime::context::RuntimeContext;
+use ari_base_lib::runtime::protocol::{CapabilitiesGet, InnerCommand, MetricsGet};
+use ari_base_lib::runtime::test_ctx::InMemoryRuntimeContext;
 
 const BROWSER: &str = "brw_19CAqY3_VUp3r-nz-R9mxA";
 const DEVICE: &str = "dev_5BsJZSPshSbKBs11uZRzuQ";

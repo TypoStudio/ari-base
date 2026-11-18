@@ -18,25 +18,25 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use simple_issue_tracker_relay_lib::runtime::context::{
+use ari_base_lib::runtime::context::{
     app_file_path, origin_file_path, lock_storage, AppFile, OriginFile, RuntimeContext,
     RuntimeError, SharedStorageSlot, StorageRef,
 };
-use simple_issue_tracker_relay_lib::runtime::events::{EventFilter, EventSink, RuntimeEvent};
-use simple_issue_tracker_relay_lib::runtime::native::{
+use ari_base_lib::runtime::events::{EventFilter, EventSink, RuntimeEvent};
+use ari_base_lib::runtime::native::{
     NativeConfirm, NativeConfirmKind, NativeDecision, NativeUi,
 };
-use simple_issue_tracker_relay_lib::runtime::permissions::Elevations;
-use simple_issue_tracker_relay_lib::runtime::protocol::Decision;
-use simple_issue_tracker_relay_lib::runtime::toolhost::gate::ToolGate;
-use simple_issue_tracker_relay_lib::runtime::runners::{self, CliRunner, Runner};
-use simple_issue_tracker_relay_lib::runtime::sessions::{
+use ari_base_lib::runtime::permissions::Elevations;
+use ari_base_lib::runtime::protocol::Decision;
+use ari_base_lib::runtime::toolhost::gate::ToolGate;
+use ari_base_lib::runtime::runners::{self, CliRunner, Runner};
+use ari_base_lib::runtime::sessions::{
     self, SessionStore, StartInput, EVENT_SESSION_EVENT, EVENT_SESSION_PERMISSION,
     EVENT_SESSION_PERMISSION_DONE, EVENT_SESSION_UPDATE,
 };
-use simple_issue_tracker_relay_lib::runtime::SharedRuntime;
-use simple_issue_tracker_relay_lib::storage::secrets::{InMemorySecretStore, SecretStore};
-use simple_issue_tracker_relay_lib::storage::{Storage, EVENTS_TABLE};
+use ari_base_lib::runtime::SharedRuntime;
+use ari_base_lib::storage::secrets::{InMemorySecretStore, SecretStore};
+use ari_base_lib::storage::{Storage, EVENTS_TABLE};
 
 const DEPLOYMENT: &str = "https://issue.example-headless.test";
 /// Generous: this waits on a spawned child, not on a sleep, so the only way to reach it is a real

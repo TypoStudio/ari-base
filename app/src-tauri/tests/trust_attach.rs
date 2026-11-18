@@ -21,22 +21,22 @@ use std::time::Duration;
 
 use common::{open_sealed, FrameSpec, Reply, TestBrowser};
 
-use simple_issue_tracker_relay_lib::transport::session::SESSION_HEADER;
-use simple_issue_tracker_relay_lib::crypto::keys::public_to_jwk;
-use simple_issue_tracker_relay_lib::crypto::session::SessionKeys;
-use simple_issue_tracker_relay_lib::runtime::commands::{
+use ari_base_lib::transport::session::SESSION_HEADER;
+use ari_base_lib::crypto::keys::public_to_jwk;
+use ari_base_lib::crypto::session::SessionKeys;
+use ari_base_lib::runtime::commands::{
     BackendFuture, BackendRequest, CommandBackend, CommandCore, RegistryScope, ScopeCheck,
 };
-use simple_issue_tracker_relay_lib::runtime::context::RuntimeContext;
-use simple_issue_tracker_relay_lib::runtime::origins::{self, BUNDLED_ORIGIN};
-use simple_issue_tracker_relay_lib::runtime::test_ctx::InMemoryRuntimeContext;
-use simple_issue_tracker_relay_lib::shell::agent_window::{
+use ari_base_lib::runtime::context::RuntimeContext;
+use ari_base_lib::runtime::origins::{self, BUNDLED_ORIGIN};
+use ari_base_lib::runtime::test_ctx::InMemoryRuntimeContext;
+use ari_base_lib::shell::agent_window::{
     self, attach_window, decide, frame_allowed, Refusal, Trust, WindowPairing,
 };
-use simple_issue_tracker_relay_lib::shell::window_login::{agent_document, note_commit, on_bundled_page};
-use simple_issue_tracker_relay_lib::standalone::server::{ServerSpec, Status, Supervisor};
-use simple_issue_tracker_relay_lib::transport::local::{relay_from_window, LocalTransport};
-use simple_issue_tracker_relay_lib::transport::{
+use ari_base_lib::shell::window_login::{agent_document, note_commit, on_bundled_page};
+use ari_base_lib::standalone::server::{ServerSpec, Status, Supervisor};
+use ari_base_lib::transport::local::{relay_from_window, LocalTransport};
+use ari_base_lib::transport::{
     ApprovedBrowsers, InMemoryHost, LocalTransportConfig, LocalTransportHandle, TransportHost,
     WindowApproval,
 };
@@ -86,7 +86,7 @@ fn transports() -> &'static Mutex<Vec<Arc<LocalTransport>>> {
 fn install_document_gone_hook() {
     static ONCE: OnceLock<()> = OnceLock::new();
     ONCE.get_or_init(|| {
-        simple_issue_tracker_relay_lib::shell::window_login::on_document_gone(|label| {
+        ari_base_lib::shell::window_login::on_document_gone(|label| {
             for transport in transports().lock().unwrap().iter() {
                 agent_window::end_window(transport, label);
             }
@@ -132,7 +132,7 @@ impl App {
             scope as Arc<dyn ScopeCheck>,
             backend.clone() as Arc<dyn CommandBackend>,
         ));
-        let handle = simple_issue_tracker_relay_lib::transport::start(
+        let handle = ari_base_lib::transport::start(
             LocalTransportConfig {
                 port: 0,
                 bind_v6: false,
@@ -218,7 +218,7 @@ impl App {
 
 fn commit(label: &str, url: &str) {
     let url = Url::parse(url).unwrap();
-    note_commit(label, &url, simple_issue_tracker_relay_lib::shell::servers::is_picker_url(&url));
+    note_commit(label, &url, ari_base_lib::shell::servers::is_picker_url(&url));
 }
 
 /// A sealed `conversation.start` for `pairing`, as the page sends it.
@@ -349,7 +349,7 @@ async fn a_window_on_the_live_standalone_origin_attaches_at_t2_and_opens_a_sessi
     assert_eq!(document.0, origin);
     assert_eq!(pairing.deployment_id, origin);
     let row = app.deployment_row(&origin).expect("the child's origin has its row");
-    assert_eq!(row.label, simple_issue_tracker_relay_lib::standalone::entry_label());
+    assert_eq!(row.label, ari_base_lib::standalone::entry_label());
 
     let (session, keys) =
         common::open_session_over_relay(&app.handle, &browser, &origin, BROWSER_KEY, &pairing.pairing_id).await;
@@ -561,7 +561,7 @@ async fn the_socket_refuses_a_standalone_session_once_the_child_stops_without_en
     assert!(app.browsers.window_approval(label).is_some(), "nothing called end_origin");
     assert_eq!(app.direct(&origin, &session).await, 403, "the direct socket refuses too");
     // The app's own page is not a Standalone origin and keeps its sessions.
-    assert!(simple_issue_tracker_relay_lib::transport::deployment_live(BUNDLED_ORIGIN, &|_: &str| false));
+    assert!(ari_base_lib::transport::deployment_live(BUNDLED_ORIGIN, &|_: &str| false));
 }
 
 /// P2 verify T-1. `http://tauri.localhost` is where WebView2 (Windows) serves the bundle; on macOS
@@ -569,9 +569,9 @@ async fn the_socket_refuses_a_standalone_session_once_the_child_stops_without_en
 #[test]
 fn http_tauri_localhost_is_the_bundle_only_on_windows() {
     let url = Url::parse("http://tauri.localhost/home.html").unwrap();
-    let bundled = simple_issue_tracker_relay_lib::shell::servers::is_bundled_page(&url);
+    let bundled = ari_base_lib::shell::servers::is_bundled_page(&url);
     assert_eq!(bundled, cfg!(windows));
-    assert!(simple_issue_tracker_relay_lib::shell::servers::is_bundled_page(&Url::parse(BUNDLED_PAGE).unwrap()));
+    assert!(ari_base_lib::shell::servers::is_bundled_page(&Url::parse(BUNDLED_PAGE).unwrap()));
 }
 
 /// T1 and T2 answer the page in the shape it keeps as `PairedDevice`, from the same device.

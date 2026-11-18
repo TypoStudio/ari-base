@@ -19,24 +19,24 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 
-use simple_issue_tracker_relay_lib::transport::session::SESSION_HEADER;
-use simple_issue_tracker_relay_lib::crypto::frame::Frame;
-use simple_issue_tracker_relay_lib::crypto::session::SessionKeys;
-use simple_issue_tracker_relay_lib::runtime::commands::{
+use ari_base_lib::transport::session::SESSION_HEADER;
+use ari_base_lib::crypto::frame::Frame;
+use ari_base_lib::crypto::session::SessionKeys;
+use ari_base_lib::runtime::commands::{
     CommandBackend, CommandCore, RegistryScope, RuntimeBackend, ScopeCheck,
 };
-use simple_issue_tracker_relay_lib::runtime::context::RuntimeContext;
-use simple_issue_tracker_relay_lib::runtime::conversations;
-use simple_issue_tracker_relay_lib::runtime::native::{NativeConfirmKind, NativeDecision};
-use simple_issue_tracker_relay_lib::runtime::permissions::{
+use ari_base_lib::runtime::context::RuntimeContext;
+use ari_base_lib::runtime::conversations;
+use ari_base_lib::runtime::native::{NativeConfirmKind, NativeDecision};
+use ari_base_lib::runtime::permissions::{
     Gate, PermissionTable, RaisedPermission,
 };
-use simple_issue_tracker_relay_lib::runtime::protocol::{InnerEvent, PermissionOption};
-use simple_issue_tracker_relay_lib::runtime::runners::{self, CliRunner, Runner};
-use simple_issue_tracker_relay_lib::runtime::test_ctx::InMemoryRuntimeContext;
-use simple_issue_tracker_relay_lib::runtime::turns::{self, ConversationRow};
-use simple_issue_tracker_relay_lib::runtime::workspaces;
-use simple_issue_tracker_relay_lib::transport::{
+use ari_base_lib::runtime::protocol::{InnerEvent, PermissionOption};
+use ari_base_lib::runtime::runners::{self, CliRunner, Runner};
+use ari_base_lib::runtime::test_ctx::InMemoryRuntimeContext;
+use ari_base_lib::runtime::turns::{self, ConversationRow};
+use ari_base_lib::runtime::workspaces;
+use ari_base_lib::transport::{
     ApprovedBrowsers, InMemoryHost, LocalTransportConfig, LocalTransportHandle, TransportHost,
 };
 
@@ -252,7 +252,7 @@ async fn boot() -> Harness {
     ));
     let host: Arc<InMemoryHost> = Arc::new(InMemoryHost::new());
 
-    let handle = simple_issue_tracker_relay_lib::transport::start(
+    let handle = ari_base_lib::transport::start(
         LocalTransportConfig {
             port: 0,
             bind_v6: false,
@@ -428,7 +428,7 @@ async fn a_conversation_naming_a_mapped_workspace_starts() {
     let guard = tempfile::tempdir().expect("temp dir");
     let root = guard.path().join("relay-mapped-checkout");
     std::fs::create_dir_all(root.join("src")).expect("checkout");
-    let workspace = simple_issue_tracker_relay_lib::runtime::workspaces::ensure(
+    let workspace = ari_base_lib::runtime::workspaces::ensure(
         harness.ctx.as_ref(),
         DEPLOYMENT_A,
         "DEV",
@@ -436,7 +436,7 @@ async fn a_conversation_naming_a_mapped_workspace_starts() {
     .await
     .expect("ensure");
     harness.ctx.ui_script().push_folder(Some(root.clone()));
-    simple_issue_tracker_relay_lib::runtime::workspaces::register_root(
+    ari_base_lib::runtime::workspaces::register_root(
         harness.ctx.as_ref(),
         DEPLOYMENT_A,
         &workspace.workspace_id,
@@ -445,7 +445,7 @@ async fn a_conversation_naming_a_mapped_workspace_starts() {
     .expect("register");
 
     // The resolution the start now performs, through the same function it calls.
-    let resolved = simple_issue_tracker_relay_lib::runtime::sandbox::root_for(
+    let resolved = ari_base_lib::runtime::sandbox::root_for(
         harness.ctx.as_ref(),
         DEPLOYMENT_A,
         &workspace.workspace_id,
@@ -1099,7 +1099,7 @@ async fn a_grant_does_not_follow_the_workspace_to_another_folder() {
 /// conversation's own and the stop arm that ends it is the resident one.
 #[tokio::test]
 async fn stopping_a_conversation_ends_its_resident_child() {
-    use simple_issue_tracker_relay_lib::runtime::sessions::SessionStatus;
+    use ari_base_lib::runtime::sessions::SessionStatus;
     if !Path::new("/bin/sh").exists() {
         return;
     }
@@ -1157,7 +1157,7 @@ async fn stopping_a_conversation_ends_its_resident_child() {
 /// asked, and the prompt keeps waiting. A refusal is still the page's to give.
 #[tokio::test]
 async fn a_tool_call_the_cli_raises_cannot_be_approved_by_the_page_alone() {
-    use simple_issue_tracker_relay_lib::runtime::bridge::Bridge;
+    use ari_base_lib::runtime::bridge::Bridge;
     if !Path::new("/bin/sh").exists() {
         return;
     }

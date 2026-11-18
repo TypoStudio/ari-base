@@ -16,16 +16,16 @@
 
 use std::sync::Arc;
 
-use simple_issue_tracker_relay_lib::crypto::frame::Frame;
-use simple_issue_tracker_relay_lib::crypto::session::SessionKeys;
-use simple_issue_tracker_relay_lib::runtime::commands::{
+use ari_base_lib::crypto::frame::Frame;
+use ari_base_lib::crypto::session::SessionKeys;
+use ari_base_lib::runtime::commands::{
     CommandBackend, CommandCore, RegistryScope, RuntimeBackend, ScopeCheck,
 };
-use simple_issue_tracker_relay_lib::runtime::context::RuntimeContext;
-use simple_issue_tracker_relay_lib::runtime::native::NativeDecision;
-use simple_issue_tracker_relay_lib::runtime::test_ctx::InMemoryRuntimeContext;
-use simple_issue_tracker_relay_lib::runtime::runners;
-use simple_issue_tracker_relay_lib::transport::{
+use ari_base_lib::runtime::context::RuntimeContext;
+use ari_base_lib::runtime::native::NativeDecision;
+use ari_base_lib::runtime::test_ctx::InMemoryRuntimeContext;
+use ari_base_lib::runtime::runners;
+use ari_base_lib::transport::{
     ApprovedBrowsers, InMemoryHost, LocalTransportConfig, LocalTransportHandle, TransportHost,
 };
 
@@ -165,7 +165,7 @@ async fn boot_with_body_cap(max_body_bytes: Option<usize>) -> Harness {
     ));
     let host: Arc<InMemoryHost> = Arc::new(InMemoryHost::new());
 
-    let handle = simple_issue_tracker_relay_lib::transport::start(
+    let handle = ari_base_lib::transport::start(
         LocalTransportConfig {
             port: 0,
             bind_v6: false,
@@ -388,8 +388,8 @@ async fn an_approved_exec_command_is_stored_and_the_answer_names_none_of_it() {
 #[cfg(unix)]
 #[tokio::test]
 async fn a_page_cannot_change_or_remove_a_managed_account() {
-    use simple_issue_tracker_relay_lib::runtime::accounts::model::AccountOptions;
-    use simple_issue_tracker_relay_lib::runtime::context::AppFile;
+    use ari_base_lib::runtime::accounts::model::AccountOptions;
+    use ari_base_lib::runtime::context::AppFile;
     let harness = boot().await;
     let account = runners::Runner::Cli(runners::CliRunner {
         id: "acct-managed-1".into(),
@@ -404,7 +404,7 @@ async fn a_page_cannot_change_or_remove_a_managed_account() {
         panic!("stored")
     };
     // Its directory exists, as after any launch.
-    simple_issue_tracker_relay_lib::runtime::accounts::spawn_env(&loaded).expect("prepared");
+    ari_base_lib::runtime::accounts::spawn_env(&loaded).expect("prepared");
     let dir = loaded.account_dir.clone().expect("a managed account has a directory");
     assert!(dir.join("settings.json").exists());
     let before = std::fs::read(harness.ctx.app_file(AppFile::Runners)).unwrap();
@@ -698,7 +698,7 @@ async fn settings_round_trip_and_keep_what_the_protocol_does_not_carry() {
     let harness = boot().await;
     let path = harness
         .ctx
-        .app_file(simple_issue_tracker_relay_lib::runtime::context::AppFile::Settings);
+        .app_file(ari_base_lib::runtime::context::AppFile::Settings);
     std::fs::create_dir_all(path.parent().expect("parent")).expect("dir");
     std::fs::write(
         &path,
@@ -761,7 +761,7 @@ async fn the_default_working_folder_is_picked_on_this_computer_and_cleared_witho
     );
     let path = harness
         .ctx
-        .app_file(simple_issue_tracker_relay_lib::runtime::context::AppFile::Settings);
+        .app_file(ari_base_lib::runtime::context::AppFile::Settings);
     let saved: serde_json::Value =
         serde_json::from_str(&std::fs::read_to_string(&path).expect("read")).expect("json");
     assert_eq!(saved["session"]["defaultCwd"], canonical.display().to_string(), "saved by the app");
@@ -1119,8 +1119,8 @@ async fn the_thirty_first_ask_in_a_minute_is_refused_and_every_ask_is_in_the_led
 #[cfg(unix)]
 #[tokio::test]
 async fn an_ask_without_a_runner_takes_the_work_role_then_chat_then_the_default() {
-    use simple_issue_tracker_relay_lib::runtime::protocol::{RoleChoice, RoleDefaults};
-    use simple_issue_tracker_relay_lib::runtime::sessions;
+    use ari_base_lib::runtime::protocol::{RoleChoice, RoleDefaults};
+    use ari_base_lib::runtime::sessions;
     let harness = boot().await;
     let scratch = tempfile::tempdir().unwrap();
     for id in ["rnr_work", "rnr_chat", "rnr_default"] {
@@ -1178,9 +1178,9 @@ async fn an_ask_without_a_runner_takes_the_work_role_then_chat_then_the_default(
 /// and the usage, which is also one ledger row.
 #[tokio::test]
 async fn an_http_ask_declares_no_tools() {
-    use simple_issue_tracker_relay_lib::runtime::providers::fake_server::{script, FakeModelServer, Reply};
-    use simple_issue_tracker_relay_lib::runtime::providers::Dialect;
-    use simple_issue_tracker_relay_lib::runtime::runners::{self, HttpRunner, Runner};
+    use ari_base_lib::runtime::providers::fake_server::{script, FakeModelServer, Reply};
+    use ari_base_lib::runtime::providers::Dialect;
+    use ari_base_lib::runtime::runners::{self, HttpRunner, Runner};
     for (r#type, dialect, path) in [("ollama", Dialect::Ollama, "/api/chat"), ("anthropic", Dialect::Anthropic, "/v1/messages")] {
         let harness = boot().await;
         let server = FakeModelServer::start().await;
@@ -1227,9 +1227,9 @@ async fn an_http_ask_declares_no_tools() {
 /// other, and the ledger keeps two sums.
 #[tokio::test]
 async fn two_accounts_of_one_provider_alternate() {
-    use simple_issue_tracker_relay_lib::runtime::providers::fake_server::{script, FakeModelServer};
-    use simple_issue_tracker_relay_lib::runtime::providers::Dialect;
-    use simple_issue_tracker_relay_lib::runtime::runners::{self, HttpRunner, Runner};
+    use ari_base_lib::runtime::providers::fake_server::{script, FakeModelServer};
+    use ari_base_lib::runtime::providers::Dialect;
+    use ari_base_lib::runtime::runners::{self, HttpRunner, Runner};
     let harness = boot().await;
     let server = FakeModelServer::start().await;
     let account = |id: &str, key: &str| {

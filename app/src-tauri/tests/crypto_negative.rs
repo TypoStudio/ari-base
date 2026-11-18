@@ -6,11 +6,11 @@ use p256::ecdsa::{SigningKey, VerifyingKey};
 use p256::SecretKey;
 use rand_chacha::rand_core::SeedableRng;
 use rand_chacha::ChaCha20Rng;
-use simple_issue_tracker_relay_lib::crypto::envelope::{open, seal, EnvelopeHeader};
-use simple_issue_tracker_relay_lib::crypto::identity::{sign_command, verify_command, CommandBinding};
-use simple_issue_tracker_relay_lib::crypto::keys::{jwk_to_public, PublicJwk};
-use simple_issue_tracker_relay_lib::crypto::session::{derive_session_keys, Direction, HandshakeContext};
-use simple_issue_tracker_relay_lib::crypto::PROTOCOL_VERSION;
+use ari_base_lib::crypto::envelope::{open, seal, EnvelopeHeader};
+use ari_base_lib::crypto::identity::{sign_command, verify_command, CommandBinding};
+use ari_base_lib::crypto::keys::{jwk_to_public, PublicJwk};
+use ari_base_lib::crypto::session::{derive_session_keys, Direction, HandshakeContext};
+use ari_base_lib::crypto::PROTOCOL_VERSION;
 
 fn keys() -> (SecretKey, SecretKey) {
     let mut rng = ChaCha20Rng::from_seed([7u8; 32]);

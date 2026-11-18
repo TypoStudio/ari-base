@@ -10,20 +10,20 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use serde_json::json;
-use simple_issue_tracker_relay_lib::runtime::context::RuntimeContext;
-use simple_issue_tracker_relay_lib::runtime::conversations;
-use simple_issue_tracker_relay_lib::runtime::events::EventFilter;
-use simple_issue_tracker_relay_lib::runtime::mcp_proxy;
-use simple_issue_tracker_relay_lib::runtime::origins::{ensure_origin, TrustKind, BUNDLED_ORIGIN};
-use simple_issue_tracker_relay_lib::runtime::permissions::{
+use ari_base_lib::runtime::context::RuntimeContext;
+use ari_base_lib::runtime::conversations;
+use ari_base_lib::runtime::events::EventFilter;
+use ari_base_lib::runtime::mcp_proxy;
+use ari_base_lib::runtime::origins::{ensure_origin, TrustKind, BUNDLED_ORIGIN};
+use ari_base_lib::runtime::permissions::{
     Elevation, Elevations, PermissionError, PermissionTable, DECIDED_BY_CLOSED,
 };
-use simple_issue_tracker_relay_lib::runtime::protocol::Decision;
-use simple_issue_tracker_relay_lib::runtime::test_ctx::InMemoryRuntimeContext;
-use simple_issue_tracker_relay_lib::runtime::toolhost::gate::ToolGate;
-use simple_issue_tracker_relay_lib::runtime::toolhost::{FakeToolHost, ToolHost};
-use simple_issue_tracker_relay_lib::runtime::turns::{self, ConversationRow};
-use simple_issue_tracker_relay_lib::runtime::SharedRuntime;
+use ari_base_lib::runtime::protocol::Decision;
+use ari_base_lib::runtime::test_ctx::InMemoryRuntimeContext;
+use ari_base_lib::runtime::toolhost::gate::ToolGate;
+use ari_base_lib::runtime::toolhost::{FakeToolHost, ToolHost};
+use ari_base_lib::runtime::turns::{self, ConversationRow};
+use ari_base_lib::runtime::SharedRuntime;
 
 const CONV: &str = "conv_eBDSuDrJ2V6vMAmsykyHJg";
 
@@ -85,7 +85,7 @@ async fn json_of(response: reqwest::Response) -> serde_json::Value {
 }
 
 impl Fixture {
-    async fn wait_for_prompt(&self) -> simple_issue_tracker_relay_lib::runtime::permissions::PendingRecord {
+    async fn wait_for_prompt(&self) -> ari_base_lib::runtime::permissions::PendingRecord {
         for _ in 0..300 {
             if let Some(record) = self.table.pending_records(BUNDLED_ORIGIN, CONV).expect("pending").into_iter().next() {
                 return record;

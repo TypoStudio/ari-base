@@ -7,9 +7,9 @@ use std::sync::Arc;
 
 use common::{challenge_body, open_session, TestBrowser};
 
-use simple_issue_tracker_relay_lib::transport::session::SESSION_HEADER;
-use simple_issue_tracker_relay_lib::transport::local::relay_from_window;
-use simple_issue_tracker_relay_lib::transport::{
+use ari_base_lib::transport::session::SESSION_HEADER;
+use ari_base_lib::transport::local::relay_from_window;
+use ari_base_lib::transport::{
     ApprovedBrowsers, InMemoryHost, LocalTransportConfig, LocalTransportHandle, TransportHost,
     WindowApproval,
 };
@@ -22,7 +22,7 @@ const DEVICE_ID: &str = "dev_5BsJZSPshSbKBs11uZRzuQ";
 
 fn boot() -> (LocalTransportHandle, Arc<ApprovedBrowsers>) {
     let browsers = Arc::new(ApprovedBrowsers::new());
-    let handle = simple_issue_tracker_relay_lib::transport::start(
+    let handle = ari_base_lib::transport::start(
         LocalTransportConfig {
             port: 0,
             bind_v6: false,
@@ -169,7 +169,7 @@ async fn ending_an_origin_closes_its_windows_and_their_sessions() {
     let transport = Arc::clone(handle.transport());
     assert_eq!(transport.sessions.session_count(), 1);
 
-    simple_issue_tracker_relay_lib::shell::agent_window::end_origin_on(&transport, DEPLOYMENT_A);
+    ari_base_lib::shell::agent_window::end_origin_on(&transport, DEPLOYMENT_A);
 
     assert_eq!(browsers.window_count(), 0);
     assert_eq!(transport.sessions.session_count(), 0);

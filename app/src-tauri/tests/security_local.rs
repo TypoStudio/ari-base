@@ -39,33 +39,33 @@ use rand_core::OsRng;
 
 use common::{json_headers, open_sealed, open_session, send, FrameSpec, Reply, TestBrowser};
 
-use simple_issue_tracker_relay_lib::transport::session::SESSION_HEADER;
-use simple_issue_tracker_relay_lib::auth::LeaseGate;
-use simple_issue_tracker_relay_lib::crypto::envelope::EnvelopeHeader;
-use simple_issue_tracker_relay_lib::crypto::frame::{seal_command, verify_and_open, Frame, FrameError};
-use simple_issue_tracker_relay_lib::crypto::identity::CommandBinding;
-use simple_issue_tracker_relay_lib::crypto::keys::PublicJwk;
-use simple_issue_tracker_relay_lib::crypto::session::{Direction, SessionKeys};
-use simple_issue_tracker_relay_lib::crypto::PROTOCOL_VERSION;
-use simple_issue_tracker_relay_lib::runtime::commands::{
+use ari_base_lib::transport::session::SESSION_HEADER;
+use ari_base_lib::auth::LeaseGate;
+use ari_base_lib::crypto::envelope::EnvelopeHeader;
+use ari_base_lib::crypto::frame::{seal_command, verify_and_open, Frame, FrameError};
+use ari_base_lib::crypto::identity::CommandBinding;
+use ari_base_lib::crypto::keys::PublicJwk;
+use ari_base_lib::crypto::session::{Direction, SessionKeys};
+use ari_base_lib::crypto::PROTOCOL_VERSION;
+use ari_base_lib::runtime::commands::{
     BackendFuture, BackendRequest, CommandBackend, CommandCore, RegistryScope, RuntimeBackend,
     ScopeCheck,
 };
-use simple_issue_tracker_relay_lib::runtime::context::RuntimeContext;
-use simple_issue_tracker_relay_lib::runtime::conversations;
-use simple_issue_tracker_relay_lib::runtime::dedupe::{Begin, Dedupe};
-use simple_issue_tracker_relay_lib::runtime::outbox::EventLog;
-use simple_issue_tracker_relay_lib::runtime::permissions::{
+use ari_base_lib::runtime::context::RuntimeContext;
+use ari_base_lib::runtime::conversations;
+use ari_base_lib::runtime::dedupe::{Begin, Dedupe};
+use ari_base_lib::runtime::outbox::EventLog;
+use ari_base_lib::runtime::permissions::{
     Gate, PermissionTable, RaisedPermission,
 };
-use simple_issue_tracker_relay_lib::runtime::protocol::{
+use ari_base_lib::runtime::protocol::{
     reject, InnerEvent, PermissionOption,
 };
-use simple_issue_tracker_relay_lib::runtime::test_ctx::InMemoryRuntimeContext;
-use simple_issue_tracker_relay_lib::runtime::turns::{self, ConversationRow};
-use simple_issue_tracker_relay_lib::transport::guard::resolve_route;
-use simple_issue_tracker_relay_lib::transport::session::DEFAULT_IDLE_TIMEOUT_MS;
-use simple_issue_tracker_relay_lib::transport::{
+use ari_base_lib::runtime::test_ctx::InMemoryRuntimeContext;
+use ari_base_lib::runtime::turns::{self, ConversationRow};
+use ari_base_lib::transport::guard::resolve_route;
+use ari_base_lib::transport::session::DEFAULT_IDLE_TIMEOUT_MS;
+use ari_base_lib::transport::{
     ApprovedBrowsers, InMemoryHost, LocalTransportConfig, LocalTransportHandle, TransportHost,
 };
 
@@ -151,7 +151,7 @@ impl CommandBackend for FakeBackend {
 
             if matches!(
                 request.command,
-                simple_issue_tracker_relay_lib::runtime::protocol::InnerCommand::RunnersList(_)
+                ari_base_lib::runtime::protocol::InnerCommand::RunnersList(_)
             ) {
                 let real = self.real.lock().unwrap().take();
                 if let Some(real) = real {
@@ -307,7 +307,7 @@ impl App {
         );
 
         let host: Arc<InMemoryHost> = Arc::new(InMemoryHost::new());
-        let handle = simple_issue_tracker_relay_lib::transport::start(
+        let handle = ari_base_lib::transport::start(
             LocalTransportConfig {
                 port: 0,
                 bind_v6: false,
@@ -857,9 +857,9 @@ async fn a_signature_from_an_unapproved_key_over_a_valid_transcript_opens_no_ses
     let device_jwk: PublicJwk =
         serde_json::from_value(challenge["deviceAgreePublicJwk"].clone()).unwrap();
     let device_agree =
-        simple_issue_tracker_relay_lib::crypto::keys::jwk_to_public(&device_jwk).unwrap();
-    let payload = simple_issue_tracker_relay_lib::transport::session::connect_payload(
-        simple_issue_tracker_relay_lib::transport::session::ConnectRole::Browser,
+        ari_base_lib::crypto::keys::jwk_to_public(&device_jwk).unwrap();
+    let payload = ari_base_lib::transport::session::connect_payload(
+        ari_base_lib::transport::session::ConnectRole::Browser,
         DEPLOYMENT_A,
         challenge["challengeId"].as_str().unwrap(),
         BROWSER_KEY_A,
@@ -1709,7 +1709,7 @@ async fn a_body_over_the_cap_is_refused_before_it_is_parsed() {
     let before = app.counts();
     let path = format!("/v1/conversations/{CONV_A}/commands");
 
-    let default_cap = simple_issue_tracker_relay_lib::transport::DEFAULT_MAX_BODY_BYTES;
+    let default_cap = ari_base_lib::transport::DEFAULT_MAX_BODY_BYTES;
     let oversize = vec![b'x'; default_cap + 1];
     let reply = app.post(&conn, &path, &oversize).await;
     assert_eq!(reply.status, 413);
@@ -1730,7 +1730,7 @@ async fn a_body_over_the_cap_is_refused_before_it_is_parsed() {
     // and this is the assertion that the raise stopped there. The command surface still refuses a
     // body over the default (above), and the upload route refuses one over its own ceiling.
     let attachments = format!("/v1/conversations/{CONV_A}/attachments");
-    let attachment_cap = simple_issue_tracker_relay_lib::transport::ATTACHMENT_MAX_BODY_BYTES;
+    let attachment_cap = ari_base_lib::transport::ATTACHMENT_MAX_BODY_BYTES;
     assert!(attachment_cap > default_cap);
     let reply = app
         .post(&conn, &attachments, &vec![b'x'; attachment_cap + 1])
@@ -1760,7 +1760,7 @@ async fn a_burst_past_the_sessions_bucket_is_refused_without_processing_the_exce
 
     // The clock is held still, so nothing refills: this is one second's worth of requests, in one
     // second, by construction.
-    let burst = simple_issue_tracker_relay_lib::transport::RateConfig::default().burst;
+    let burst = ari_base_lib::transport::RateConfig::default().burst;
     for n in 0..burst {
         let reply = app.get(&conn, "/v1/capabilities").await;
         assert_eq!(reply.status, 200, "request {n} of the allowance");
@@ -1938,7 +1938,7 @@ async fn no_secret_no_absolute_path_and_no_session_key_reaches_any_answer() {
 
 fn delta(text: &str) -> InnerEvent {
     InnerEvent::ConversationDelta(
-        simple_issue_tracker_relay_lib::runtime::protocol::ConversationDelta {
+        ari_base_lib::runtime::protocol::ConversationDelta {
             conversation_id: CONV_A.into(),
             generation: 0,
             seq: 0,

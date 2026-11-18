@@ -7,10 +7,10 @@
 
 use std::path::{Path, PathBuf};
 
-use simple_issue_tracker_relay_lib::runtime::picked;
-use simple_issue_tracker_relay_lib::runtime::sandbox;
-use simple_issue_tracker_relay_lib::runtime::test_ctx::InMemoryRuntimeContext;
-use simple_issue_tracker_relay_lib::runtime::workspaces;
+use ari_base_lib::runtime::picked;
+use ari_base_lib::runtime::sandbox;
+use ari_base_lib::runtime::test_ctx::InMemoryRuntimeContext;
+use ari_base_lib::runtime::workspaces;
 
 const A: &str = "https://issue.example-a.test";
 
@@ -90,7 +90,7 @@ fn a_case_variant_of_library_is_refused() {
 /// the app's own screen is refused rather than run in the link's target.
 #[tokio::test]
 async fn a_default_folder_swapped_for_a_symlink_is_refused_at_spawn() {
-    use simple_issue_tracker_relay_lib::runtime::origins::{self, TrustKind, BUNDLED_ORIGIN};
+    use ari_base_lib::runtime::origins::{self, TrustKind, BUNDLED_ORIGIN};
     let ctx = InMemoryRuntimeContext::new();
     origins::ensure_origin(&ctx, BUNDLED_ORIGIN, TrustKind::Bundled, "Ari").unwrap();
     let tmp = tempfile::tempdir().unwrap();
@@ -120,8 +120,8 @@ async fn a_default_folder_swapped_for_a_symlink_is_refused_at_spawn() {
 async fn concurrent_first_chunks_stay_under_the_origin_ceiling() {
     use base64::engine::general_purpose::URL_SAFE_NO_PAD;
     use base64::Engine;
-    use simple_issue_tracker_relay_lib::runtime::attachments::{self, AttachmentError, PutChunk};
-    use simple_issue_tracker_relay_lib::runtime::context::RuntimeContext;
+    use ari_base_lib::runtime::attachments::{self, AttachmentError, PutChunk};
+    use ari_base_lib::runtime::context::RuntimeContext;
 
     let ctx = std::sync::Arc::new(InMemoryRuntimeContext::new());
     ctx.register_deployment(A);

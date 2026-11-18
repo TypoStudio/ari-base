@@ -15,26 +15,26 @@ use std::sync::Arc;
 
 use common::{open_sealed, send, FrameSpec, Reply, TestBrowser};
 
-use simple_issue_tracker_relay_lib::transport::session::SESSION_HEADER;
-use simple_issue_tracker_relay_lib::capabilities;
-use simple_issue_tracker_relay_lib::crypto::frame::Frame;
-use simple_issue_tracker_relay_lib::crypto::session::SessionKeys;
-use simple_issue_tracker_relay_lib::runtime::bridge::Bridge;
-use simple_issue_tracker_relay_lib::runtime::commands::{
+use ari_base_lib::transport::session::SESSION_HEADER;
+use ari_base_lib::capabilities;
+use ari_base_lib::crypto::frame::Frame;
+use ari_base_lib::crypto::session::SessionKeys;
+use ari_base_lib::runtime::bridge::Bridge;
+use ari_base_lib::runtime::commands::{
     BackendFuture, BackendRequest, CommandBackend, CommandCore, RegistryScope, RuntimeBackend,
     ScopeCheck,
 };
-use simple_issue_tracker_relay_lib::runtime::context::{EventScope, RuntimeContext};
-use simple_issue_tracker_relay_lib::runtime::conversations;
-use simple_issue_tracker_relay_lib::runtime::events::RuntimeEvent;
-use simple_issue_tracker_relay_lib::runtime::permissions::{
+use ari_base_lib::runtime::context::{EventScope, RuntimeContext};
+use ari_base_lib::runtime::conversations;
+use ari_base_lib::runtime::events::RuntimeEvent;
+use ari_base_lib::runtime::permissions::{
     Gate, PermissionTable, RaisedPermission,
 };
-use simple_issue_tracker_relay_lib::runtime::protocol::{InnerEvent, PermissionOption};
-use simple_issue_tracker_relay_lib::runtime::sessions;
-use simple_issue_tracker_relay_lib::runtime::test_ctx::InMemoryRuntimeContext;
-use simple_issue_tracker_relay_lib::runtime::turns::{self, ConversationRow};
-use simple_issue_tracker_relay_lib::transport::{
+use ari_base_lib::runtime::protocol::{InnerEvent, PermissionOption};
+use ari_base_lib::runtime::sessions;
+use ari_base_lib::runtime::test_ctx::InMemoryRuntimeContext;
+use ari_base_lib::runtime::turns::{self, ConversationRow};
+use ari_base_lib::transport::{
     ApprovedBrowsers, InMemoryHost, LocalTransportConfig, LocalTransportHandle, TransportHost,
 };
 
@@ -100,13 +100,13 @@ impl CommandBackend for FakeBackend {
                 .push(request.command.type_name().to_string());
             if matches!(
                 request.command,
-                simple_issue_tracker_relay_lib::runtime::protocol::InnerCommand::RunnersList(_)
+                ari_base_lib::runtime::protocol::InnerCommand::RunnersList(_)
             ) {
                 if let Some(real) = self.real.as_ref() {
                     return real.run(request).await;
                 }
             }
-            if let simple_issue_tracker_relay_lib::runtime::protocol::InnerCommand::PermissionRespond(
+            if let ari_base_lib::runtime::protocol::InnerCommand::PermissionRespond(
                 respond,
             ) = &request.command
             {
@@ -242,8 +242,8 @@ impl Harness {
         PermissionTable::new(self.ctx.clone() as Arc<dyn RuntimeContext>)
     }
 
-    fn log(&self) -> simple_issue_tracker_relay_lib::runtime::outbox::EventLog {
-        simple_issue_tracker_relay_lib::runtime::outbox::EventLog::new(
+    fn log(&self) -> ari_base_lib::runtime::outbox::EventLog {
+        ari_base_lib::runtime::outbox::EventLog::new(
             self.ctx.clone() as Arc<dyn RuntimeContext>
         )
     }
@@ -279,7 +279,7 @@ async fn boot() -> Harness {
     ));
     let host: Arc<InMemoryHost> = Arc::new(InMemoryHost::new());
 
-    let handle = simple_issue_tracker_relay_lib::transport::start(
+    let handle = ari_base_lib::transport::start(
         LocalTransportConfig {
             port: 0,
             bind_v6: false,
@@ -1107,7 +1107,7 @@ async fn the_conversation_session_join_survives_a_restart() {
 
 fn delta(text: &str) -> InnerEvent {
     InnerEvent::ConversationDelta(
-        simple_issue_tracker_relay_lib::runtime::protocol::ConversationDelta {
+        ari_base_lib::runtime::protocol::ConversationDelta {
             conversation_id: CONVERSATION_ID.into(),
             generation: 0,
             seq: 0,

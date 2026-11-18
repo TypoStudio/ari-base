@@ -23,16 +23,16 @@ use std::path::Path;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use simple_issue_tracker_relay_lib::runtime::commands::{CommandBackend, CommandCore, CommandMeta, InMemoryScope, RuntimeBackend, ScopeCheck};
-use simple_issue_tracker_relay_lib::runtime::oneshot::{ModelRunner, Oneshot, RuntimeModelRunner};
-use simple_issue_tracker_relay_lib::runtime::origins::{self, TrustKind};
-use simple_issue_tracker_relay_lib::runtime::outbox::{EventLog, CURSOR_START};
-use simple_issue_tracker_relay_lib::runtime::permissions::PermissionTable;
-use simple_issue_tracker_relay_lib::runtime::protocol::InnerCommand;
-use simple_issue_tracker_relay_lib::runtime::runners::{self, HttpRunner, Runner};
-use simple_issue_tracker_relay_lib::runtime::test_ctx::InMemoryRuntimeContext;
-use simple_issue_tracker_relay_lib::runtime::RuntimeContext;
-use simple_issue_tracker_relay_lib::standalone::{self, server::{ServerSpec, Supervisor}};
+use ari_base_lib::runtime::commands::{CommandBackend, CommandCore, CommandMeta, InMemoryScope, RuntimeBackend, ScopeCheck};
+use ari_base_lib::runtime::oneshot::{ModelRunner, Oneshot, RuntimeModelRunner};
+use ari_base_lib::runtime::origins::{self, TrustKind};
+use ari_base_lib::runtime::outbox::{EventLog, CURSOR_START};
+use ari_base_lib::runtime::permissions::PermissionTable;
+use ari_base_lib::runtime::protocol::InnerCommand;
+use ari_base_lib::runtime::runners::{self, HttpRunner, Runner};
+use ari_base_lib::runtime::test_ctx::InMemoryRuntimeContext;
+use ari_base_lib::runtime::RuntimeContext;
+use ari_base_lib::standalone::{self, server::{ServerSpec, Supervisor}};
 
 const ORIGIN: &str = "app://bundled";
 const CONV: &str = "conv_livetoolloopXXXXXXXXX";
@@ -107,9 +107,9 @@ async fn main() {
     origins::ensure_origin(ctx.as_ref(), ORIGIN, TrustKind::Bundled, "Ari").expect("bundled origin");
     ctx.set_tool_host(ORIGIN, Some(host));
     let account = (kind != "anthropic" && kind != "ollama" && kind != "lmstudio").then(|| {
-        simple_issue_tracker_relay_lib::runtime::accounts::model::AccountOptions {
+        ari_base_lib::runtime::accounts::model::AccountOptions {
             managed: false,
-            tools: Some(simple_issue_tracker_relay_lib::runtime::accounts::model::Tools::On),
+            tools: Some(ari_base_lib::runtime::accounts::model::Tools::On),
             max_output_tokens: None,
             prices: Default::default(),
         }
