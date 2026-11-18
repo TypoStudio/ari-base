@@ -1,0 +1,94 @@
+# Builds a signed, universal macOS release of the app. Started by hand only; publishes nothing.
+#
+# The output is a workflow artifact: the .dmg, and the .app.tar.gz with its updater .sig. Publishing
+# stays a separate, local step with app/scripts/publish-github.sh (app/README-release.md), so this
+# workflow needs no write access to anything.
+#
+# Secrets (set them on the `release` environment, so a protection rule can gate who runs this):
+#   TAURI_SIGNING_PRIVATE_KEY           this product's own updater private key (never the template's)
+#   TAURI_SIGNING_PRIVATE_KEY_PASSWORD  its password
+#
+# Windows: not built. The code has never been compiled for Windows since it was carved out; the
+# first thing to check when Windows is taken up is the `windows` crate's feature list in
+# app/src-tauri/Cargo.toml, and the Windows-conditional code paths are unverified.
+#
+# Third-party actions are pinned to full commit SHAs; the tag each one was resolved from is beside it.
+name: release-build
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-build
+  cancel-in-progress: false
+
+env:
+  YARN_VERSION: 1.22.22
+
+jobs:
+  macos:
+    name: universal macOS build
+    runs-on: macos-latest
+    timeout-minutes: 90
+    environment: release
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: '22'
+
+      - uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc # master
+        with:
+          toolchain: stable
+          targets: aarch64-apple-darwin,x86_64-apple-darwin
+
+      - name: Install yarn classic
+        run: npm install --global --ignore-scripts "yarn@$YARN_VERSION"
+
+      - name: Install dependencies
+        run: yarn --mutex network install --frozen-lockfile
+
+      - name: Versions agree and tauri.conf.json matches brand.json
+        run: |
+          bash app/scripts/bump-version.sh --check
+          node scripts/gen-tauri-conf.mjs
+          git diff --exit-code -- app/src-tauri/tauri.conf.json
+
+      # Fail before a long build rather than produce bundles no installed app will accept. Only
+      # emptiness is tested; the values never reach the log.
+      - name: Signing secrets are present
+        env:
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+        run: |
+          [ -n "$TAURI_SIGNING_PRIVATE_KEY" ] || { echo "::error::TAURI_SIGNING_PRIVATE_KEY is not set"; exit 1; }
+          [ -n "$TAURI_SIGNING_PRIVATE_KEY_PASSWORD" ] || { echo "::error::TAURI_SIGNING_PRIVATE_KEY_PASSWORD is not set"; exit 1; }
+
+      - name: Build
+        working-directory: app
+        env:
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+          RELAY_BUILD_ID: ci.${{ github.run_number }}.${{ github.sha }}
+          ASTRYX_CHECK: ''
+        run: yarn tauri build -c src-tauri/tauri.prod.conf.json --target universal-apple-darwin
+
+      # The artifact is named after brand.json's slug, so a fork's artifacts carry its own name.
+      - name: Artifact name
+        id: name
+        run: echo "slug=$(jq -er '.slug' brand.json)" >> "$GITHUB_OUTPUT"
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ${{ steps.name.outputs.slug }}-macos-universal
+          path: |
+            app/src-tauri/target/universal-apple-darwin/release/bundle/dmg/*.dmg
+            app/src-tauri/target/universal-apple-darwin/release/bundle/macos/*.app.tar.gz
+            app/src-tauri/target/universal-apple-darwin/release/bundle/macos/*.app.tar.gz.sig
+          if-no-files-found: error
