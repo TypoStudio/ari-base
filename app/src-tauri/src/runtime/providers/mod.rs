@@ -31,6 +31,7 @@
 //!   fails it with the vendor's message cut to 400 characters; an unknown event is skipped.
 
 pub(crate) mod anthropic;
+pub(crate) mod capability;
 #[cfg(any(test, feature = "test-support"))]
 pub mod fake_server;
 mod framing;

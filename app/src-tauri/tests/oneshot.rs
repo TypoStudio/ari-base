@@ -612,6 +612,7 @@ mod http {
         let server = FakeModelServer::start().await;
         server.push(script::calls(Dialect::Ollama, "", &[("", "add_note", r#"{"title":"장보기"}"#)]));
         server.push(script::text(Dialect::Ollama, &["메모를 남겼습니다."]));
+        server.route("/api/show", Reply::status(200, r#"{"capabilities":["completion","tools"]}"#));
         let http = Http::new("ollama", &server).await;
         let schema = serde_json::json!({ "type": "object", "additionalProperties": false, "required": ["title"], "properties": { "title": { "type": "string" } } });
         let host = FakeToolHost::new(vec![FakeToolHost::tool("add_note", true, schema)]);
@@ -650,6 +651,79 @@ mod http {
             .query_row("SELECT runner_id, output FROM usage WHERE kind = 'turn'", [], |r| Ok((r.get(0)?, r.get(1)?)))
             .expect("one ledger row");
         assert_eq!(ledger, ("rnr_http".to_string(), 2 * script::OUTPUT_TOKENS as i64));
+    }
+
+    /// §2.2. An Ollama model whose server does not list `tools` among its capabilities is asked
+    /// without tools — the host is not even listed — and the answer is remembered for the model.
+    #[tokio::test]
+    async fn a_model_without_tool_support_is_asked_without_tools() {
+        use simple_issue_tracker_relay_lib::runtime::toolhost::gate::UncheckedGate;
+        use simple_issue_tracker_relay_lib::runtime::toolhost::{FakeToolHost, ToolHost};
+        let server = FakeModelServer::start().await;
+        server.route("/api/show", Reply::status(200, r#"{"capabilities":["completion","vision"]}"#));
+        server.push(script::text(Dialect::Ollama, &["도구 없이 답합니다."]));
+        server.push(script::text(Dialect::Ollama, &["또."]));
+        let http = Http::new("ollama", &server).await;
+        let schema = serde_json::json!({ "type": "object", "additionalProperties": false });
+        let host = FakeToolHost::new(vec![FakeToolHost::tool("add_note", true, schema)]);
+        http.ctx.set_tool_host(ORIGIN, Some(host.clone() as Arc<dyn ToolHost>));
+        let shared: Arc<dyn RuntimeContext> = Arc::clone(&http.ctx) as Arc<dyn RuntimeContext>;
+        let runner = RuntimeModelRunner::new(Arc::clone(&shared), http.store.clone())
+            .with_tool_access(Arc::new(UncheckedGate::new(Arc::clone(&shared))));
+        let http = Http {
+            oneshot: Arc::new(Oneshot::new(shared, Arc::new(runner) as Arc<dyn ModelRunner>)),
+            ctx: Arc::clone(&http.ctx),
+            store: http.store.clone(),
+        };
+        http.ask("cmd_1", "질문").await;
+        http.ask("cmd_2", "질문 둘").await;
+        let chats = server.seen_at("/api/chat");
+        assert_eq!(chats.len(), 2);
+        assert!(chats.iter().all(|c| c.body.get("tools").is_none()), "{:?}", chats[0].body);
+        assert_eq!(host.lists(), 0);
+        assert_eq!(server.seen_at("/api/show").len(), 1, "asked once for the model");
+        assert_eq!(http.of("turn.ended")[1]["outcome"], "completed");
+    }
+
+    /// §2.2. A generic OpenAI-style server gets tools only when its account's switch is on; when it
+    /// then refuses the first request that offered them, the turn fails `tools_unsupported`.
+    #[tokio::test]
+    async fn an_opt_in_server_that_refuses_tools_is_tools_unsupported() {
+        use simple_issue_tracker_relay_lib::runtime::accounts::model::{AccountOptions, Tools};
+        use simple_issue_tracker_relay_lib::runtime::toolhost::gate::UncheckedGate;
+        use simple_issue_tracker_relay_lib::runtime::toolhost::{FakeToolHost, ToolHost};
+        let server = FakeModelServer::start().await;
+        server.push(Reply::status(400, r#"{"error":{"message":"tools param requires --jinja flag"}}"#));
+        let http = Http::new("llamacpp", &server).await;
+        runners::save(
+            http.ctx.as_ref(),
+            &[Runner::Http(HttpRunner {
+                id: "rnr_http".into(),
+                r#type: "llamacpp".into(),
+                name: "fake".into(),
+                base_url: server.base_url(),
+                api_key: None,
+                models: vec![],
+                account: Some(AccountOptions { managed: false, tools: Some(Tools::On), max_output_tokens: None, prices: Default::default() }),
+            })],
+        )
+        .await
+        .expect("switch on");
+        let schema = serde_json::json!({ "type": "object", "additionalProperties": false });
+        http.ctx.set_tool_host(ORIGIN, Some(FakeToolHost::new(vec![FakeToolHost::tool("add_note", true, schema)]) as Arc<dyn ToolHost>));
+        let shared: Arc<dyn RuntimeContext> = Arc::clone(&http.ctx) as Arc<dyn RuntimeContext>;
+        let runner = RuntimeModelRunner::new(Arc::clone(&shared), http.store.clone())
+            .with_tool_access(Arc::new(UncheckedGate::new(Arc::clone(&shared))));
+        let http = Http {
+            oneshot: Arc::new(Oneshot::new(shared, Arc::new(runner) as Arc<dyn ModelRunner>)),
+            ctx: Arc::clone(&http.ctx),
+            store: http.store.clone(),
+        };
+        http.ask("cmd_1", "질문").await;
+        assert!(server.seen()[0].body.get("tools").is_some());
+        let error = &http.of("runtime.error")[0];
+        assert_eq!(error["code"], "tools_unsupported");
+        assert!(error["message"].as_str().unwrap().contains("--jinja"), "{error}");
     }
 
     /// A vendor error mid-stream fails the turn with the vendor's sentence; the turn's question is

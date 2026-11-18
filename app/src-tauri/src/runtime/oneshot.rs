@@ -681,7 +681,7 @@ impl RuntimeModelRunner {
         let (origin, conversation) = (turn.deployment_id.as_str(), turn.conversation_id.as_str());
         let conversation_id = super::ids::ConversationId::parse(conversation)
             .map_err(|_| TurnFailure::new(reject::MODEL_ERROR, "대화 id 가 올바르지 않습니다."))?;
-        let support = toolloop::tool_support(runner);
+        let support = toolloop::tool_support(runner, &turn.model).await;
         let gate = self.tool_access();
         let history = toolloop::history::load(self.ctx.as_ref(), origin, conversation);
         let loop_turn = LoopTurn {

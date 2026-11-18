@@ -174,9 +174,12 @@ impl FakeModelServer {
 
 async fn serve(mut stream: TcpStream, state: Arc<State>) {
     let Some(seen) = read_request(&mut stream).await else { return };
+    // The queue answers the three dialects' chat endpoints only; anything else not routed (a
+    // capability probe nobody scripted) is a 404, and takes no scripted reply from a turn.
+    let chat = ["/v1/messages", "/chat/completions", "/api/chat"].iter().any(|p| seen.path.ends_with(p));
     let reply = {
         let routed = state.routes.lock().expect("routes").get(&seen.path).cloned();
-        routed.or_else(|| state.replies.lock().expect("replies").pop_front())
+        routed.or_else(|| if chat { state.replies.lock().expect("replies").pop_front() } else { Some(Reply::status(404, "{}")) })
     }
     .unwrap_or_else(|| Reply::status(500, r#"{"error":"the fake model server has no reply scripted"}"#));
     state.seen.lock().expect("seen").push(seen);
@@ -186,6 +189,7 @@ async fn serve(mut stream: TcpStream, state: Arc<State>) {
         200 => "OK",
         307 => "Temporary Redirect",
         400 => "Bad Request",
+        404 => "Not Found",
         _ => "Status",
     };
     let mut head = format!("HTTP/1.1 {} {reason}\r\ncontent-type: {}\r\nconnection: close\r\n", reply.status, reply.content_type);
