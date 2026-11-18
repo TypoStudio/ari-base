@@ -180,10 +180,8 @@ fn an_external_page_has_no_ipc() {
 /// committed document only, and never an external window — not even one showing that server.
 #[test]
 fn the_agent_connection_is_a_server_windows_and_nothing_elses() {
-    const AGENT: [&str; 5] = [
-        "agent_window_retry",
+    const AGENT: [&str; 3] = [
         "agent_window_status",
-        "agent_window_enroll",
         "agent_window_attach",
         "agent_loopback_frame",
     ];
@@ -328,7 +326,9 @@ fn the_capability_files_say_what_the_groups_say() {
     let picker = include_str!("../../capabilities/shell-picker.json");
     let standalone = include_str!("../../capabilities/standalone.json");
     let ui_boot = include_str!("../../capabilities/ui-boot.json");
+    let agent_local = include_str!("../../capabilities/agent-local.json");
     assert_eq!(app_permissions(ui_boot), expected(names::UI_BOOT));
+    assert_eq!(app_permissions(agent_local), expected(names::AGENT_LOCAL));
     assert_eq!(app_permissions(default), expected(names::APP_WINDOWS));
     assert_eq!(app_permissions(standalone), expected(names::STANDALONE_PAGE));
     assert_eq!(app_permissions(picker), expected(names::PICKER));
@@ -351,6 +351,7 @@ fn the_capability_files_say_what_the_groups_say() {
         (picker, vec!["main", "server-*"]),
         (standalone, vec!["main", "server-*", "settings"]),
         (ui_boot, vec!["settings", "confirm", "logs", "main", "server-*"]),
+        (agent_local, vec!["main", "server-*", "settings"]),
     ] {
         let value: serde_json::Value = serde_json::from_str(file).unwrap();
         let listed: Vec<&str> = value["windows"]
@@ -363,7 +364,7 @@ fn the_capability_files_say_what_the_groups_say() {
     }
     // The two local files stay local. A `remote` key is the one edit that would put the runtime
     // within reach of the web.
-    for file in [default, picker, standalone, ui_boot] {
+    for file in [default, picker, standalone, ui_boot, agent_local] {
         let value: serde_json::Value = serde_json::from_str(file).unwrap();
         assert!(value.get("remote").is_none());
     }
@@ -664,13 +665,31 @@ fn the_groups_cover_every_command() {
             || names::PICKER.contains(c)
             || names::UI_BOOT.contains(c)
             || names::CONNECTED_SERVER.contains(c)
+            || names::AGENT_LOCAL.contains(c)
     };
     for command in names::ALL {
         assert!(in_a_group(command), "{command} is registered but belongs to nobody");
     }
-    for group in [names::APP_WINDOWS, names::STANDALONE_PAGE, names::PICKER, names::UI_BOOT, names::CONNECTED_SERVER] {
+    for group in [
+        names::APP_WINDOWS,
+        names::STANDALONE_PAGE,
+        names::PICKER,
+        names::UI_BOOT,
+        names::CONNECTED_SERVER,
+        names::AGENT_LOCAL,
+    ] {
         for command in group {
             assert!(names::ALL.contains(command), "{command} is listed but not registered");
+        }
+    }
+    // The one named overlap: the agent commands of T1 are T2's, and gated and bound to the document
+    // in both (`window_login::passes_gate`).
+    for command in names::AGENT_LOCAL {
+        assert!(names::CONNECTED_SERVER.contains(command), "{command}");
+        assert!(super::window_login::GATED_COMMANDS.contains(command), "{command}");
+        assert!(super::window_login::DOCUMENT_BOUND_COMMANDS.contains(command), "{command}");
+        for group in [names::APP_WINDOWS, names::STANDALONE_PAGE, names::PICKER, names::UI_BOOT] {
+            assert!(!group.contains(command), "{command}");
         }
     }
     for command in names::APP_WINDOWS {
@@ -689,4 +708,72 @@ fn the_groups_cover_every_command() {
     ] {
         assert!(!names::CONNECTED_SERVER.contains(&command), "{command}");
     }
+}
+
+/// T1 (security review §4.2, S-10). The agent commands reach a local caller in the windows that take
+/// the agent, and the gate behind the ACL lets one through only while that window's committed
+/// document is a bundled page: a local frame under a server's document, a server's frame inside a
+/// bundled page, and every other gated command from a local caller are refused. Commits go through
+/// `note_commit` as `on_page_load` calls it; the ACL entries are the ones Tauri resolves.
+#[test]
+fn a_bundled_page_reaches_the_agent_commands_only_as_the_committed_local_document() {
+    use super::servers::is_picker_url;
+    use super::window_login::{caller_is_local, forget_window, note_commit, passes_gate, GATED_COMMANDS};
+    let label = "server-t1-gate";
+    let commit = |url: &str| {
+        let url = Url::parse(url).unwrap();
+        note_commit(label, &url, is_picker_url(&url));
+    };
+    with_authority(&[SERVER], |authority| {
+        let resolve = |command: &str, window: &str, origin: &Origin| {
+            authority
+                .resolve_access(command, window, window, origin)
+                .unwrap_or_else(|| panic!("{command} in {window} is granted"))
+        };
+        for command in names::AGENT_LOCAL {
+            for window in ["main", "server-1", "settings"] {
+                assert!(caller_is_local(&resolve(command, window, &Origin::Local)), "{command} in {window}");
+            }
+            for window in ["confirm", "logs", "ext-1"] {
+                assert!(!allowed(authority, command, window, &Origin::Local), "{command} in {window}");
+            }
+            let from_server = resolve(command, "main", &remote("https://issue.example.com/acme"));
+            assert!(!caller_is_local(&from_server), "{command}: a server's page is not local");
+            assert!(!caller_is_local(&[]), "nothing resolved is nobody");
+        }
+
+        let local = resolve("agent_window_attach", "main", &Origin::Local);
+        let from_server = resolve("agent_window_attach", "main", &remote("https://issue.example.com/acme"));
+
+        commit("tauri://localhost/index.html");
+        for command in names::AGENT_LOCAL {
+            assert!(passes_gate(command, label, &local), "{command}: the bundled page itself");
+            assert!(!passes_gate(command, label, &from_server), "{command}: a server's frame in it");
+            assert!(!passes_gate(command, label, &[]), "{command}: nothing resolved");
+        }
+        for command in GATED_COMMANDS {
+            if !names::AGENT_LOCAL.contains(&command) {
+                assert!(!passes_gate(command, label, &local), "{command}: not an agent command");
+            }
+        }
+
+        commit("https://issue.example.com/acme");
+        for command in names::AGENT_LOCAL {
+            assert!(!passes_gate(command, label, &local), "{command}: a local frame under a server");
+            assert!(passes_gate(command, label, &from_server), "{command}: the server's own page");
+        }
+
+        for url in ["about:blank", "blob:http://tauri.localhost/1f6c0c5e-uuid", "http://tauri.localhost:8080/index.html"] {
+            commit("tauri://localhost/index.html");
+            commit(url);
+            for command in names::AGENT_LOCAL {
+                assert!(!passes_gate(command, label, &local), "{command} on {url}");
+            }
+        }
+        commit("tauri://localhost/index.html");
+        forget_window(label);
+        for command in names::AGENT_LOCAL {
+            assert!(!passes_gate(command, label, &local), "{command}: the window is gone");
+        }
+    });
 }

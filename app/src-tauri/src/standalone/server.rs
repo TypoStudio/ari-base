@@ -221,6 +221,14 @@ impl Supervisor {
             .is_ok_and(|c| !c.exited && c.ready.as_ref().is_some_and(|ready| ready.origin == origin))
     }
 
+    /// [`is_origin`](Self::is_origin), and the server is running rather than starting or stopping:
+    /// what an app window is given the agent on (T2). A stop under way is already leaving.
+    pub fn is_live_origin(&self, origin: &str) -> bool {
+        // Read and released before `current` is locked.
+        let running = matches!(&*self.status.borrow(), Status::Running { origin: running, .. } if running == origin);
+        running && self.is_origin(origin)
+    }
+
     /// A token for the local admin, signed here with the latest claims. No HTTP and no await.
     pub fn sign_token(&self) -> Option<String> {
         let current = self.current.lock().ok()?;

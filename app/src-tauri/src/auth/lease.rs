@@ -50,6 +50,7 @@ use serde::Deserialize;
 use serde_json::json;
 use sha2::{Digest, Sha256};
 
+use super::gate::LeaseGate;
 use crate::crypto::device_identity::DeviceIdentity;
 use crate::crypto::keys::b64;
 use crate::crypto::wire::{put_bytes, WireError};
@@ -255,22 +256,6 @@ impl LeaseState {
     }
 }
 
-/// The one question the command core asks. A single method on purpose: the core must not be able
-/// to read, wait on or renew a lease, only to find out whether there is one.
-pub trait LeaseGate: Send + Sync {
-    fn is_active(&self, deployment_id: &str) -> bool;
-}
-
-/// For builds and tests with no lease manager attached — the loopback-only app, and every
-/// `CommandCore` test that is about something else.
-pub struct AlwaysActive;
-
-impl LeaseGate for AlwaysActive {
-    fn is_active(&self, _deployment_id: &str) -> bool {
-        true
-    }
-}
-
 // ---------------------------------------------------------------------------
 // The server call
 // ---------------------------------------------------------------------------
@@ -381,8 +366,9 @@ impl LeaseApi for HttpLeaseApi {
             // The same rule the pairing calls follow: `http` only to loopback, so a credential is
             // never put on the wire in the clear to a machine on the network. Reused rather than
             // restated — one spelling of "where may this app talk" is the point of it.
-            let base = crate::auth::pairing::HttpPairingApi::base(&request.deployment_id)
-                .map_err(|e| LeaseApiError::Unreachable(e.to_string()))?;
+            let base = crate::http::secure_base(&request.deployment_id).ok_or_else(|| {
+                LeaseApiError::Unreachable(format!("{} 에 보낼 수 없는 주소입니다", request.deployment_id))
+            })?;
             let url = format!("{base}{}", heartbeat_path(&request.device_id));
 
             let client = crate::http::builder()

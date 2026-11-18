@@ -46,7 +46,7 @@ use std::future::Future;
 use std::pin::Pin;
 use std::sync::{Arc, Mutex};
 
-use crate::auth::lease::{AlwaysActive, LeaseGate};
+use crate::auth::{AlwaysActive, LeaseGate};
 use crate::transport::PausedDeployments;
 
 use super::context::RuntimeContext;

@@ -121,6 +121,12 @@ pub fn is_own_origin(app: &AppHandle, origin: &str) -> bool {
     standalone(app).is_some_and(|s| s.supervisor.is_origin(origin))
 }
 
+/// Whether `origin` is the Standalone server this app is running right now, and not stopping
+/// (`Supervisor::is_live_origin`). The T2 fact an app window's agent connection is decided on.
+pub fn is_live_origin(app: &AppHandle, origin: &str) -> bool {
+    standalone(app).is_some_and(|s| s.supervisor.is_live_origin(origin))
+}
+
 /// A fresh admin token, when `origin` is the running server's.
 pub fn token_for<R: tauri::Runtime>(
     manager: &impl Manager<R>,

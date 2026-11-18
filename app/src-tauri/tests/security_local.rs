@@ -39,7 +39,7 @@ use rand_core::OsRng;
 
 use common::{json_headers, open_sealed, open_session, send, FrameSpec, Reply, TestBrowser};
 
-use simple_issue_tracker_relay_lib::auth::lease::LeaseGate;
+use simple_issue_tracker_relay_lib::auth::LeaseGate;
 use simple_issue_tracker_relay_lib::crypto::envelope::EnvelopeHeader;
 use simple_issue_tracker_relay_lib::crypto::frame::{seal_command, verify_and_open, Frame, FrameError};
 use simple_issue_tracker_relay_lib::crypto::identity::CommandBinding;

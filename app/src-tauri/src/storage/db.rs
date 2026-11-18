@@ -18,7 +18,7 @@ use rusqlite::Connection;
 use super::{random_bytes, StorageError};
 
 /// Schema version this build expects. Bump it and append a migration; never edit an applied one.
-pub const SCHEMA_VERSION: i64 = 16;
+pub const SCHEMA_VERSION: i64 = 17;
 
 /// The SQLite file's name inside the app data directory.
 pub const DB_FILE_NAME: &str = "relay.sqlite3";
@@ -205,6 +205,11 @@ pub fn migrate(conn: &Connection) -> Result<(), StorageError> {
                 return Err(e);
             }
         }
+    }
+
+    if current < 17 {
+        exec(conn, MIGRATION_V17)?;
+        record(conn, 17)?;
     }
 
     Ok(())
@@ -717,6 +722,14 @@ INSERT INTO window_auto_connect_off (deployment_id, set_at)
 ALTER TABLE deployments DROP COLUMN auto_connect;
 ";
 
+/// v17 (P2) — how far an origin is trusted (design §5.1): `bundled` is the app's own page (T1, the
+/// fixed pseudo-origin `app://bundled`), `standalone` the app's own child server (T2), `server` any
+/// other. Every row before this one was added by hand or by a registration, so it is a `server`.
+const MIGRATION_V17: &str = "
+ALTER TABLE deployments ADD COLUMN trust_kind TEXT NOT NULL DEFAULT 'server'
+    CHECK (trust_kind IN ('bundled', 'standalone', 'server'));
+";
+
 /// Associated data for one row's blob: the label, the table name, and the row's primary key, each
 /// length-prefixed so the pieces cannot run together.
 ///
@@ -941,7 +954,9 @@ mod tests {
             // Back to what a v15 build left behind: the column, and no table.
             let conn = open(&path).expect("open");
             conn.execute_batch(
-                "DROP TABLE window_auto_connect_off;
+                "ALTER TABLE deployments DROP COLUMN trust_kind;
+                 DELETE FROM schema_migrations WHERE version = 17;
+                 DROP TABLE window_auto_connect_off;
                  ALTER TABLE deployments ADD COLUMN auto_connect INTEGER NOT NULL DEFAULT 1;
                  DELETE FROM schema_migrations WHERE version = 16;
                  INSERT INTO deployments (deployment_id, label, added_at, remote_enabled, auto_connect)
@@ -966,6 +981,37 @@ mod tests {
         conn.execute("DELETE FROM deployments WHERE deployment_id = 'https://off.test'", [])
             .expect("remove the server");
         assert_eq!(off("https://off.test"), 1, "no cascade: the opt-out stays");
+    }
+
+    #[test]
+    fn v17_adds_the_trust_kind_and_an_older_row_is_a_server() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let path = dir.path().join(DB_FILE_NAME);
+        {
+            // Back to what a v16 build left behind: no column, one server.
+            let conn = open(&path).expect("open");
+            conn.execute_batch(
+                "ALTER TABLE deployments DROP COLUMN trust_kind;
+                 DELETE FROM schema_migrations WHERE version = 17;
+                 INSERT INTO deployments (deployment_id, label, added_at, remote_enabled)
+                 VALUES ('https://a.test', 'A', '2026-11-18T00:00:00Z', 0);",
+            )
+            .expect("rewind to v16");
+        }
+        let conn = open(&path).expect("reopen at v17");
+        let kind: String = conn
+            .query_row("SELECT trust_kind FROM deployments WHERE deployment_id = 'https://a.test'", [], |r| {
+                r.get(0)
+            })
+            .expect("kind");
+        assert_eq!(kind, "server");
+        for kind in ["bundled", "standalone", "server"] {
+            conn.execute("UPDATE deployments SET trust_kind = ?1", [kind]).expect(kind);
+        }
+        assert!(
+            conn.execute("UPDATE deployments SET trust_kind = 'trusted'", []).is_err(),
+            "only the three kinds"
+        );
     }
 
     #[test]

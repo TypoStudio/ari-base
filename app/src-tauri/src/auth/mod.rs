@@ -8,17 +8,20 @@
 //!   what replaced `login`: there is no second sign-in any more, because [`pairing`] is the
 //!   sign-in and the credential an agent's MCP config is built from comes back with the approval.
 //! - [`lease`] — what keeps that registration alive afterwards (RLY-2-11): the signed device
-//!   credential, the per-server renewal loop, and the gate new work has to pass.
+//!   credential and the per-server renewal loop.
+//! - [`gate`] — the gate new work has to pass ([`LeaseGate`]), kept as the T3 seam.
 //! - [`lifecycle`] — how a connection *ends* (RLY-5-4): 연결 일시 중지, 전체 작업 중단, 로그아웃,
 //!   기기 회수 and an expired lease, with one table of what each of them stops and what it keeps.
 
 pub mod confirm;
 pub mod disconnect;
 pub mod enrollment;
+pub mod gate;
 pub mod lease;
 pub mod lifecycle;
 pub mod pairing;
 
+pub use gate::{AlwaysActive, LeaseGate};
 pub use enrollment::{
     load_approved_browsers, load_enrollments, EnrolledDevice, Enrollment, EnrollmentError,
 };
@@ -26,8 +29,8 @@ pub use disconnect::{
     DeviceLogout, DisconnectApi, HttpDisconnectApi, LogoutOutcome, RevokeRequest,
 };
 pub use lease::{
-    lease_for_deployment, lease_for_enrollment, AlwaysActive, Lease, LeaseApi, LeaseApiError,
-    LeaseDeployment, LeaseGate, LeaseObserver,
+    lease_for_deployment, lease_for_enrollment, Lease, LeaseApi, LeaseApiError,
+    LeaseDeployment, LeaseObserver,
     LeaseManager,
     LeaseSnapshot, LeaseState, SessionInterrupter,
 };

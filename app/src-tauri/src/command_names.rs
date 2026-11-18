@@ -12,6 +12,10 @@
 //   UI_BOOT           capabilities/ui-boot.json        all of the app's pages    local pages
 //   PICKER            capabilities/shell-picker.json   main, server-*            local pages
 //   CONNECTED_SERVER  servers::server_capability       main, server-*            one remote origin
+//   AGENT_LOCAL       capabilities/agent-local.json    main, server-*, settings  local pages
+//
+// AGENT_LOCAL is the one overlap: its three commands are also CONNECTED_SERVER's, because the app's
+// own bundled page (T1) and the live Standalone server's page (T2) both attach to the agent.
 //
 // An external window (`ext-*`) shows a third-party page and is granted nothing.
 //
@@ -64,10 +68,8 @@ pub const ALL: &[&str] = &[
     "resolve_window_login",
     "clear_auth_token",
     "agent_window_status",
-    "agent_window_enroll",
     "agent_window_attach",
     "agent_loopback_frame",
-    "agent_window_retry",
     "standalone_status",
     "standalone_install",
     "standalone_delete_data",
@@ -157,9 +159,9 @@ pub const PICKER: &[&str] = &[
 pub const UI_BOOT: &[&str] = &["ui_booted"];
 
 /// What a page of a server the user connected to may call. Each acts on the calling window alone.
-/// The four `agent_*` commands (IST-86-4) are the app window's agent connection: they hand out
-/// public values only and are answered to the window's committed document alone
-/// (`window_login::GATED_COMMANDS`) — see `shell::agent_window`.
+/// The three `agent_*` commands are the app window's agent connection: they hand out public values
+/// only and are answered to the window's committed document alone (`window_login::GATED_COMMANDS`);
+/// `shell::agent_window` refuses every server but the app's own Standalone one until T3.
 pub const CONNECTED_SERVER: &[&str] = &[
     "set_window_title",
     "disconnect_server",
@@ -169,11 +171,19 @@ pub const CONNECTED_SERVER: &[&str] = &[
     "resolve_window_login",
     "clear_auth_token",
     "agent_window_status",
-    "agent_window_enroll",
     "agent_window_attach",
     "agent_loopback_frame",
-    "agent_window_retry",
     "standalone_renew_login",
+];
+
+/// The agent connection for the app's own bundled page (T1, `shell::agent_window`). The same three
+/// commands a connected server's page holds, granted to local pages; `window_login` lets a local
+/// caller through only while its window's committed document is a bundled page, and they stay in
+/// `window_login::GATED_COMMANDS` and `DOCUMENT_BOUND_COMMANDS`.
+pub const AGENT_LOCAL: &[&str] = &[
+    "agent_window_status",
+    "agent_window_attach",
+    "agent_loopback_frame",
 ];
 
 /// The permission Tauri generates for a command (`set_window_title` → `allow-set-window-title`).

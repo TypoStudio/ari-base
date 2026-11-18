@@ -220,9 +220,9 @@ impl DisconnectApi for HttpDisconnectApi {
     fn revoke_device<'a>(&'a self, request: RevokeRequest) -> BoxFuture<'a, Result<bool, String>> {
         Box::pin(async move {
             // The same allow-list every other outbound call follows — one spelling of "where may
-            // this app talk" (see `HttpPairingApi::base`).
-            let base = super::pairing::HttpPairingApi::base(&request.deployment_id)
-                .map_err(|e| e.to_string())?;
+            // this app talk" (`crate::http::secure_base`).
+            let base = crate::http::secure_base(&request.deployment_id)
+                .ok_or_else(|| format!("{} 에 보낼 수 없는 주소입니다", request.deployment_id))?;
             let client = crate::http::builder()
                 .timeout(TIMEOUT)
                 .build()

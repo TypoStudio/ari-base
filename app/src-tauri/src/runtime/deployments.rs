@@ -109,6 +109,81 @@ pub struct DeploymentRecord {
     pub remote_enabled: bool,
 }
 
+/// T1's deployment id: the app's own bundled page has no web origin, so it is given this fixed one.
+/// Never a committed http(s) origin (`canonical_origin` refuses the scheme), so no server can be on it.
+pub const BUNDLED_ORIGIN: &str = "app://bundled";
+
+/// The one account of T1 and T2. Both surfaces are the app's own; T3 brings real accounts.
+pub const LOCAL_ACCOUNT: &str = "local";
+
+/// How far an origin is trusted (`deployments.trust_kind`, design §5.1).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TrustKind {
+    /// T1: the app's own bundled page, filed under [`BUNDLED_ORIGIN`].
+    Bundled,
+    /// T2: the origin of the app's own running Standalone server.
+    Standalone,
+    /// Any other server. Not attached to before T3.
+    Server,
+}
+
+impl TrustKind {
+    /// The column's value.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            TrustKind::Bundled => "bundled",
+            TrustKind::Standalone => "standalone",
+            TrustKind::Server => "server",
+        }
+    }
+}
+
+/// The row an attached window's conversations and commands hang off, made without asking anyone:
+/// at T1 and T2 the app made both ends itself, so there is no manifest to read and no registration.
+/// An existing row keeps its label and gets `kind`.
+///
+/// [`BUNDLED_ORIGIN`] is taken only as [`TrustKind::Bundled`] and only it is; it is not a web origin
+/// and is never put through `canonical_origin`. Any other origin must already be canonical.
+pub fn ensure_origin(
+    ctx: &dyn RuntimeContext,
+    origin: &str,
+    kind: TrustKind,
+    label: &str,
+) -> Result<DeploymentRecord, DeploymentError> {
+    let well_formed = match kind {
+        TrustKind::Bundled => origin == BUNDLED_ORIGIN,
+        TrustKind::Standalone | TrustKind::Server => {
+            origin != BUNDLED_ORIGIN && canonical_origin(origin).as_deref() == Some(origin)
+        }
+    };
+    if !well_formed {
+        return Err(DeploymentError::InvalidUrl {
+            typed: origin.to_string(),
+        });
+    }
+    let label = if kind == TrustKind::Bundled {
+        label.trim().to_string()
+    } else {
+        fallback_label(label, origin)
+    };
+    {
+        let storage = ctx.storage()?;
+        let conn = storage.conn();
+        conn.execute(
+            "INSERT OR IGNORE INTO deployments (deployment_id, label, added_at, remote_enabled, trust_kind)
+             VALUES (?1, ?2, ?3, 0, ?4)",
+            rusqlite::params![origin, label, now_iso(), kind.as_str()],
+        )
+        .map_err(sqlite("ensure deployment"))?;
+        conn.execute(
+            "UPDATE deployments SET trust_kind = ?2 WHERE deployment_id = ?1",
+            rusqlite::params![origin, kind.as_str()],
+        )
+        .map_err(sqlite("set trust kind"))?;
+    }
+    get_deployment(ctx, origin)
+}
+
 /// Why a server could not be added, changed or removed.
 ///
 /// Every variant carries what the settings screen has to show, because the useful half of most of
@@ -915,6 +990,57 @@ mod tests {
         assert!(body.contains("protocolVersions"));
         // And the authenticated one is never touched when this answers.
         assert_eq!(asked.lock().unwrap().as_slice(), [RELAY_MANIFEST_PATH]);
+    }
+
+    /// T1 and T2 make their row from what the app knows, with no request: the test context has no
+    /// network, and a manifest fetch would fail here.
+    #[test]
+    fn the_apps_own_origin_gets_a_row_without_any_request() {
+        let ctx = InMemoryRuntimeContext::new();
+        let kind_of = |id: &str| -> String {
+            ctx.storage()
+                .unwrap()
+                .conn()
+                .query_row("SELECT trust_kind FROM deployments WHERE deployment_id = ?1", [id], |r| r.get(0))
+                .unwrap()
+        };
+
+        let bundled = ensure_origin(&ctx, BUNDLED_ORIGIN, TrustKind::Bundled, "Ari").unwrap();
+        assert_eq!((bundled.deployment_id.as_str(), bundled.label.as_str()), (BUNDLED_ORIGIN, "Ari"));
+        assert_eq!(kind_of(BUNDLED_ORIGIN), "bundled");
+
+        let own = "http://127.0.0.1:20000";
+        let standalone = ensure_origin(&ctx, own, TrustKind::Standalone, "단독버전").unwrap();
+        assert_eq!(standalone.label, "단독버전");
+        assert_eq!(kind_of(own), "standalone");
+
+        // Again: one row, the label kept, the kind set.
+        ctx.register_deployment("https://a.test");
+        assert_eq!(kind_of("https://a.test"), "server", "a row from before has the default");
+        let again = ensure_origin(&ctx, "https://a.test", TrustKind::Standalone, "other").unwrap();
+        assert_eq!(again.label, "https://a.test");
+        assert_eq!(kind_of("https://a.test"), "standalone");
+        ensure_origin(&ctx, BUNDLED_ORIGIN, TrustKind::Bundled, "renamed").unwrap();
+        assert_eq!(get_deployment(&ctx, BUNDLED_ORIGIN).unwrap().label, "Ari");
+        assert_eq!(list_deployments(&ctx).unwrap().len(), 3);
+
+        // The pseudo-origin is T1's alone, and nothing else is taken unless canonical.
+        for (origin, kind) in [
+            (BUNDLED_ORIGIN, TrustKind::Standalone),
+            (BUNDLED_ORIGIN, TrustKind::Server),
+            ("http://127.0.0.1:20000", TrustKind::Bundled),
+            ("app://bundled/", TrustKind::Bundled),
+            ("http://127.0.0.1:20000/", TrustKind::Standalone),
+            ("HTTPS://A.TEST", TrustKind::Server),
+            ("about:blank", TrustKind::Server),
+            ("null", TrustKind::Standalone),
+        ] {
+            assert!(
+                matches!(ensure_origin(&ctx, origin, kind, ""), Err(DeploymentError::InvalidUrl { .. })),
+                "{origin} as {kind:?}"
+            );
+        }
+        assert_eq!(list_deployments(&ctx).unwrap().len(), 3);
     }
 
     /// IST-86-4. 삭제 forgets the server but not that its connection was ended: a window still open

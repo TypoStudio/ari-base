@@ -1,0 +1,574 @@
+//! P2. Who gets this computer's agent: the trust decision (T1, T2) from a window's commit to a sealed
+//! command, through the pieces the three agent commands are made of — `window_login::note_commit` →
+//! `agent_document` → `agent_window::decide` → `attach_window` → `frame_allowed` →
+//! `transport::local::relay_from_window`. These stand in for the design's manual check until the
+//! chat screen exists (T1 in P6, T2 in P7).
+//!
+//! The Standalone server is a `/bin/sh` script speaking the run contract's stdout and stdin lines,
+//! started by the real `Supervisor`; its `ready` line is the one the current `Ready` parses.
+//!
+//! Commits go through the same hook the app installs (`lib.rs`: `window_login::on_document_gone` →
+//! `agent_window::end_window`), on every transport a test started. Labels are unique per test, since
+//! `window_login` is process-wide.
+
+#![cfg(unix)]
+
+mod common;
+
+use std::os::unix::fs::PermissionsExt;
+use std::sync::{Arc, Mutex, OnceLock};
+use std::time::Duration;
+
+use common::{open_sealed, FrameSpec, Reply, TestBrowser};
+
+use simple_issue_tracker_relay_lib::crypto::keys::public_to_jwk;
+use simple_issue_tracker_relay_lib::crypto::session::SessionKeys;
+use simple_issue_tracker_relay_lib::runtime::commands::{
+    BackendFuture, BackendRequest, CommandBackend, CommandCore, RegistryScope, ScopeCheck,
+};
+use simple_issue_tracker_relay_lib::runtime::context::RuntimeContext;
+use simple_issue_tracker_relay_lib::runtime::deployments::{self, BUNDLED_ORIGIN, LOCAL_ACCOUNT};
+use simple_issue_tracker_relay_lib::runtime::test_ctx::InMemoryRuntimeContext;
+use simple_issue_tracker_relay_lib::shell::agent_window::{
+    self, attach_window, decide, frame_allowed, Refusal, Trust, WindowPairing,
+};
+use simple_issue_tracker_relay_lib::shell::window_login::{agent_document, note_commit, on_bundled_page};
+use simple_issue_tracker_relay_lib::standalone::server::{ServerSpec, Status, Supervisor};
+use simple_issue_tracker_relay_lib::transport::local::{relay_from_window, LocalTransport};
+use simple_issue_tracker_relay_lib::transport::{
+    ApprovedBrowsers, InMemoryHost, LocalTransportConfig, LocalTransportHandle, TransportHost,
+    WindowApproval,
+};
+use tauri::Url;
+
+const BUNDLED_PAGE: &str = "tauri://localhost/index.html";
+const BROWSER_KEY: &str = "brw_trust0000000000000000";
+const CLIENT_REQUEST_ID: &str = "req_8Tdjvus_SJ8G80rLWleiEA";
+
+// ---------------------------------------------------------------------------
+// The app under test
+// ---------------------------------------------------------------------------
+
+/// A backend that runs nothing and remembers who asked for what.
+#[derive(Default)]
+struct RecordingBackend {
+    ran: Mutex<Vec<(String, String, String)>>,
+}
+
+impl RecordingBackend {
+    /// `(deployment, command type, account)` per command that reached it.
+    fn ran(&self) -> Vec<(String, String, String)> {
+        self.ran.lock().unwrap().clone()
+    }
+}
+
+impl CommandBackend for RecordingBackend {
+    fn run<'a>(&'a self, request: BackendRequest) -> BackendFuture<'a, Result<serde_json::Value, String>> {
+        Box::pin(async move {
+            self.ran.lock().unwrap().push((
+                request.deployment_id.clone(),
+                request.command.type_name().to_string(),
+                request.account_user_id.clone(),
+            ));
+            Ok(serde_json::json!({ "ran": request.command.type_name() }))
+        })
+    }
+}
+
+/// Every transport a test started, for the document-gone hook.
+fn transports() -> &'static Mutex<Vec<Arc<LocalTransport>>> {
+    static ALL: OnceLock<Mutex<Vec<Arc<LocalTransport>>>> = OnceLock::new();
+    ALL.get_or_init(Default::default)
+}
+
+/// What `lib.rs` wires: a document that is gone takes its window's approval and sessions with it.
+fn install_document_gone_hook() {
+    static ONCE: OnceLock<()> = OnceLock::new();
+    ONCE.get_or_init(|| {
+        simple_issue_tracker_relay_lib::shell::window_login::on_document_gone(|label| {
+            for transport in transports().lock().unwrap().iter() {
+                agent_window::end_window(transport, label);
+            }
+        });
+    });
+}
+
+struct App {
+    ctx: Arc<InMemoryRuntimeContext>,
+    browsers: Arc<ApprovedBrowsers>,
+    handle: LocalTransportHandle,
+    backend: Arc<RecordingBackend>,
+    device_public: p256::ecdsa::VerifyingKey,
+}
+
+impl App {
+    /// An empty store (no server registered), the loopback listener with this install's identity,
+    /// and the command core over the scope the app runs.
+    fn boot() -> App {
+        install_document_gone_hook();
+        let ctx = Arc::new(InMemoryRuntimeContext::new());
+        let browsers = Arc::new(ApprovedBrowsers::new());
+        let backend = Arc::new(RecordingBackend::default());
+        let scope = Arc::new(RegistryScope::new(
+            ctx.clone() as Arc<dyn RuntimeContext>,
+            Arc::clone(&browsers),
+        ));
+        let core = Arc::new(CommandCore::new(
+            ctx.clone() as Arc<dyn RuntimeContext>,
+            scope as Arc<dyn ScopeCheck>,
+            backend.clone() as Arc<dyn CommandBackend>,
+        ));
+        let handle = simple_issue_tracker_relay_lib::transport::start(
+            LocalTransportConfig {
+                port: 0,
+                bind_v6: false,
+                long_poll_ms: 300,
+                ..LocalTransportConfig::default()
+            },
+            Arc::new(InMemoryHost::new()) as Arc<dyn TransportHost>,
+            Arc::clone(&browsers),
+        )
+        .expect("start the loopback transport");
+        let device_public = common::install_device_identity(&handle);
+        assert!(handle.attach_core(core));
+        transports().lock().unwrap().push(Arc::clone(handle.transport()));
+        App { ctx, browsers, handle, backend, device_public }
+    }
+
+    fn transport(&self) -> &LocalTransport {
+        self.handle.transport()
+    }
+
+    /// `agent_window_attach`, for the document the gate stamps now: `decide` on what the window
+    /// system says, then `attach_window`.
+    fn attach(
+        &self,
+        label: &str,
+        own_standalone: bool,
+        browser: &TestBrowser,
+    ) -> Result<((String, u64), WindowPairing), Refusal> {
+        let document = agent_document(label).ok_or(Refusal::NotServerWindow)?;
+        let trust = decide(label, &document, on_bundled_page(label), own_standalone)?;
+        let pairing = attach_window(
+            self.transport(),
+            self.ctx.as_ref(),
+            label,
+            &document,
+            trust,
+            BROWSER_KEY,
+            &browser.identity_jwk(),
+        )?;
+        Ok((document, pairing))
+    }
+
+    /// `agent_loopback_frame`: `frame_allowed` for the stamped document, then the relay.
+    async fn frame(
+        &self,
+        label: &str,
+        document: &(String, u64),
+        own_standalone: bool,
+        method: &str,
+        path: &str,
+        session: &str,
+        body: Option<String>,
+    ) -> Result<Reply, Refusal> {
+        frame_allowed(self.transport(), label, document, on_bundled_page(label), own_standalone)?;
+        let reply = relay_from_window(
+            Arc::clone(self.handle.transport()),
+            &document.0,
+            method,
+            path,
+            &[
+                ("X-Relay-Session".to_string(), session.to_string()),
+                ("Content-Type".to_string(), "application/json".to_string()),
+            ],
+            body,
+        )
+        .await
+        .expect("relayed");
+        Ok(Reply { status: reply.status, headers: Vec::new(), body: reply.body })
+    }
+
+    fn deployment_row(&self, origin: &str) -> Option<deployments::DeploymentRecord> {
+        deployments::get_deployment(self.ctx.as_ref(), origin).ok()
+    }
+}
+
+fn commit(label: &str, url: &str) {
+    let url = Url::parse(url).unwrap();
+    note_commit(label, &url, simple_issue_tracker_relay_lib::shell::servers::is_picker_url(&url));
+}
+
+/// A sealed `conversation.start` for `pairing`, as the page sends it.
+fn start_frame(app: &App, pairing: &WindowPairing, browser: &TestBrowser, keys: &SessionKeys, conversation: &str) -> String {
+    let command_id = "cmd_zGXqvyeSkOnjFVYyQRmpxw";
+    let spec = FrameSpec::new(
+        &pairing.deployment_id,
+        &pairing.browser_key_id,
+        &pairing.device_id,
+        conversation,
+        command_id,
+        CLIENT_REQUEST_ID,
+        1,
+        app.handle.transport().host.now_ms(),
+    );
+    let inner = serde_json::json!({
+        "type": "conversation.start",
+        "commandId": command_id,
+        "clientRequestId": CLIENT_REQUEST_ID,
+        "conversationId": conversation,
+        "generation": 1,
+        "issuedAtMs": 1,
+        "expectedRevision": null,
+        "kind": "issue",
+        "orgId": "org_9f3c21",
+        "workspaceId": "wks_1",
+        "runnerId": "rnr_claude",
+        "model": "sonnet",
+        "mode": "default",
+        "projectId": "proj_dev",
+        "issueCode": "DEV-1284",
+        "title": "토큰 만료 재로그인",
+    });
+    serde_json::to_string(&common::seal(&spec, keys, &browser.identity, &inner)).unwrap()
+}
+
+// ---------------------------------------------------------------------------
+// The Standalone server
+// ---------------------------------------------------------------------------
+
+/// `/bin/sh` speaking the run contract: the `ready` line the current `Ready` parses, on `port`, then
+/// stdin until `stop`, which it takes a moment over so a test can see the stop under way.
+fn fake_standalone(dir: &std::path::Path, port: u16) -> ServerSpec {
+    let ready = format!(
+        r#"{{"event":"ready","contract":1,"version":"0.1.0","origin":"http://127.0.0.1:{port}","port":{port},"portChanged":false,"pid":1,"dataDir":"/d","logFile":"/l","firstRun":false,"admin":{{"sub":"me@standalone.local","name":"Me","email":"me@standalone.local","tokenVersion":1}},"org":{{"id":"o","slug":"local"}}}}"#
+    );
+    let script = dir.join("standalone.sh");
+    std::fs::write(
+        &script,
+        format!(
+            "#!/bin/sh\necho '{ready}'\nwhile read -r line; do\n  case \"$line\" in\n    *'\"cmd\":\"stop\"'*) sleep 1; echo '{{\"event\":\"stopped\"}}'; exit 0 ;;\n  esac\ndone\n"
+        ),
+    )
+    .unwrap();
+    std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+    ServerSpec {
+        node: "/bin/sh".into(),
+        script,
+        data_dir: dir.join("data"),
+        jwt_secret: "app-secret-that-is-long-enough-for-tests".into(),
+        first_run: None,
+        port: None,
+    }
+}
+
+async fn live_standalone(dir: &std::path::Path, port: u16) -> (Arc<Supervisor>, String) {
+    let supervisor = Arc::new(Supervisor::new());
+    let ready = supervisor.start(fake_standalone(dir, port)).await.expect("the child is ready");
+    assert_eq!(ready.origin, format!("http://127.0.0.1:{port}"));
+    assert!(supervisor.is_live_origin(&ready.origin));
+    (supervisor, ready.origin)
+}
+
+// ---------------------------------------------------------------------------
+// End to end
+// ---------------------------------------------------------------------------
+
+/// T1: the app's own page in a server window attaches with no server, no registration and no
+/// question, opens a session through the window relay, and a sealed `conversation.start` reaches
+/// the backend under the pseudo-origin and the local account.
+#[tokio::test]
+async fn a_bundled_page_attaches_at_t1_and_opens_a_session_through_the_window_relay() {
+    let app = App::boot();
+    let browser = TestBrowser::new();
+    let label = "server-701";
+    commit(label, BUNDLED_PAGE);
+
+    let (document, pairing) = app.attach(label, false, &browser).expect("attached at T1");
+    assert_eq!(document.0, BUNDLED_ORIGIN);
+    assert_eq!(pairing.deployment_id, BUNDLED_ORIGIN);
+    assert_eq!(pairing.loopback_port, app.handle.port());
+    assert_eq!(pairing.device_public_jwk, public_to_jwk(&p256::PublicKey::from(&app.device_public)));
+    assert_eq!(app.browsers.window_approval(label).map(|w| w.epoch), Some(document.1));
+    let row = app.deployment_row(BUNDLED_ORIGIN).expect("the pseudo-origin has its row");
+    assert_eq!(row.label, env!("BRAND_PRODUCT_NAME"));
+
+    frame_allowed(app.transport(), label, &document, on_bundled_page(label), false).expect("frames may go");
+    let (session, keys) = common::open_session_over_relay(
+        &app.handle,
+        &browser,
+        BUNDLED_ORIGIN,
+        BROWSER_KEY,
+        &pairing.pairing_id,
+    )
+    .await;
+
+    let conversation = "conv_t1t1t1t1t1t1t1t1t1t1t1";
+    let body = start_frame(&app, &pairing, &browser, &keys, conversation);
+    let reply = app
+        .frame(label, &document, false, "POST", &format!("/v1/conversations/{conversation}/commands"), &session, Some(body))
+        .await
+        .expect("the frame is allowed");
+    let event = open_sealed(&keys, &reply);
+    assert_eq!(event["type"], "command.completed", "{event}");
+    assert_eq!(
+        app.backend.ran(),
+        vec![(BUNDLED_ORIGIN.to_string(), "conversation.start".to_string(), LOCAL_ACCOUNT.to_string())]
+    );
+}
+
+/// T2: a server window on the live Standalone child's `ready.origin` attaches, opens a session
+/// through the relay, and its `conversation.start` reaches the backend under that origin.
+#[tokio::test]
+async fn a_window_on_the_live_standalone_origin_attaches_at_t2_and_opens_a_session_through_the_window_relay() {
+    let dir = tempfile::tempdir().unwrap();
+    let (supervisor, origin) = live_standalone(dir.path(), 23471).await;
+    let app = App::boot();
+    let browser = TestBrowser::new();
+    let label = "server-702";
+    commit(label, &format!("{origin}/acme/issues"));
+
+    let own = supervisor.is_live_origin(&origin);
+    let (document, pairing) = app.attach(label, own, &browser).expect("attached at T2");
+    assert_eq!(document.0, origin);
+    assert_eq!(pairing.deployment_id, origin);
+    let row = app.deployment_row(&origin).expect("the child's origin has its row");
+    assert_eq!(row.label, simple_issue_tracker_relay_lib::standalone::entry_label());
+
+    let (session, keys) =
+        common::open_session_over_relay(&app.handle, &browser, &origin, BROWSER_KEY, &pairing.pairing_id).await;
+    let conversation = "conv_t2t2t2t2t2t2t2t2t2t2t2";
+    let body = start_frame(&app, &pairing, &browser, &keys, conversation);
+    let own = supervisor.is_live_origin(&origin);
+    let reply = app
+        .frame(label, &document, own, "POST", &format!("/v1/conversations/{conversation}/commands"), &session, Some(body))
+        .await
+        .expect("the frame is allowed");
+    assert_eq!(open_sealed(&keys, &reply)["type"], "command.completed");
+    assert_eq!(
+        app.backend.ran(),
+        vec![(origin.clone(), "conversation.start".to_string(), LOCAL_ACCOUNT.to_string())]
+    );
+    supervisor.stop().await;
+}
+
+// ---------------------------------------------------------------------------
+// Refusals
+// ---------------------------------------------------------------------------
+
+/// A bundled page that navigates to a server: the commit ends its approval and sessions, the old
+/// document's frames are refused, and the window on the server is not T1.
+#[tokio::test]
+async fn a_bundled_window_that_navigates_to_a_server_loses_its_approval() {
+    let app = App::boot();
+    let browser = TestBrowser::new();
+    let label = "server-703";
+    commit(label, BUNDLED_PAGE);
+    let (document, pairing) = app.attach(label, false, &browser).expect("attached at T1");
+    let (session, _keys) =
+        common::open_session_over_relay(&app.handle, &browser, BUNDLED_ORIGIN, BROWSER_KEY, &pairing.pairing_id).await;
+    let reply = app.frame(label, &document, false, "GET", "/v1/capabilities", &session, None).await.unwrap();
+    assert_eq!(reply.status, 200, "{}", reply.body);
+
+    commit(label, "https://issue.example.com/acme");
+    assert!(app.browsers.window_approval(label).is_none(), "the approval went with the document");
+    assert_eq!(
+        app.frame(label, &document, false, "GET", "/v1/capabilities", &session, None).await.err(),
+        Some(Refusal::DocumentChanged)
+    );
+    // And the session itself is gone, whatever reaches the port.
+    let direct = relay_from_window(
+        Arc::clone(app.handle.transport()),
+        BUNDLED_ORIGIN,
+        "GET",
+        "/v1/capabilities",
+        &[("X-Relay-Session".to_string(), session.clone())],
+        None,
+    )
+    .await
+    .unwrap();
+    assert_ne!(direct.status, 200);
+
+    // Attaching again from the server's page is not T1, and the old document cannot attach.
+    let now = agent_document(label).unwrap();
+    assert_eq!(now.0, "https://issue.example.com");
+    assert_eq!(decide(label, &now, on_bundled_page(label), false), Err(Refusal::NotTrusted));
+    assert_eq!(decide(label, &document, on_bundled_page(label), false), Err(Refusal::NotServerWindow));
+    assert_eq!(app.attach(label, false, &TestBrowser::new()).err(), Some(Refusal::NotTrusted));
+    assert_eq!(
+        attach_window(app.transport(), app.ctx.as_ref(), label, &document, Trust::Bundled, BROWSER_KEY, &browser.identity_jwk())
+            .err(),
+        Some(Refusal::DocumentChanged)
+    );
+    assert!(app.browsers.window_approval(label).is_none());
+}
+
+/// An attach that read the document before a reload is refused and leaves nothing behind.
+#[tokio::test]
+async fn an_attach_for_an_earlier_document_is_refused() {
+    let app = App::boot();
+    let browser = TestBrowser::new();
+    let label = "server-704";
+    commit(label, BUNDLED_PAGE);
+    let earlier = agent_document(label).unwrap();
+    let trust = decide(label, &earlier, on_bundled_page(label), false).unwrap();
+    commit(label, BUNDLED_PAGE);
+    assert_ne!(agent_document(label), Some(earlier.clone()), "a reload is a new document");
+
+    assert_eq!(
+        attach_window(app.transport(), app.ctx.as_ref(), label, &earlier, trust, BROWSER_KEY, &browser.identity_jwk())
+            .err(),
+        Some(Refusal::DocumentChanged)
+    );
+    assert!(app.browsers.window_approval(label).is_none(), "nothing installed");
+    assert_eq!(app.browsers.window_count(), 0);
+    assert_eq!(
+        frame_allowed(app.transport(), label, &earlier, on_bundled_page(label), false),
+        Err(Refusal::DocumentChanged)
+    );
+}
+
+/// With the Standalone child running, any other origin is refused: an https server, and a loopback
+/// origin on another port. An approval made for one some other way still relays nothing.
+#[tokio::test]
+async fn an_origin_that_is_not_the_standalone_child_is_refused() {
+    let dir = tempfile::tempdir().unwrap();
+    let (supervisor, origin) = live_standalone(dir.path(), 23472).await;
+    let app = App::boot();
+    let browser = TestBrowser::new();
+
+    for (label, url) in [
+        ("server-705", "https://issue.example.com/acme"),
+        ("server-706", "http://127.0.0.1:23473/acme"),
+        ("server-707", "http://localhost:23472/acme"),
+    ] {
+        commit(label, url);
+        let document = agent_document(label).unwrap();
+        assert_ne!(document.0, origin);
+        let own = supervisor.is_live_origin(&document.0);
+        assert!(!own, "{url}");
+        assert_eq!(decide(label, &document, on_bundled_page(label), own), Err(Refusal::NotTrusted), "{url}");
+        assert_eq!(app.attach(label, own, &browser).err(), Some(Refusal::NotTrusted), "{url}");
+        assert!(app.deployment_row(&document.0).is_none(), "{url}: no row");
+
+        app.browsers
+            .approve_window(WindowApproval {
+                label: label.to_string(),
+                epoch: document.1,
+                entry: browser.approval(&document.0, BROWSER_KEY, "win_x", "dev_x"),
+            })
+            .unwrap();
+        assert_eq!(
+            frame_allowed(app.transport(), label, &document, on_bundled_page(label), own),
+            Err(Refusal::NotTrusted),
+            "{url}: checked on every frame"
+        );
+    }
+    supervisor.stop().await;
+}
+
+/// The child stopping — under way, then done — refuses a new attach and the next frame of a session
+/// that was open.
+#[tokio::test]
+async fn when_the_standalone_child_is_gone_its_window_cannot_attach_or_relay() {
+    let dir = tempfile::tempdir().unwrap();
+    let (supervisor, origin) = live_standalone(dir.path(), 23474).await;
+    let app = App::boot();
+    let browser = TestBrowser::new();
+    let label = "server-708";
+    commit(label, &origin);
+    let (document, pairing) = app.attach(label, supervisor.is_live_origin(&origin), &browser).expect("T2");
+    let (session, _keys) =
+        common::open_session_over_relay(&app.handle, &browser, &origin, BROWSER_KEY, &pairing.pairing_id).await;
+    let own = supervisor.is_live_origin(&origin);
+    let reply = app.frame(label, &document, own, "GET", "/v1/capabilities", &session, None).await.unwrap();
+    assert_eq!(reply.status, 200, "{}", reply.body);
+
+    // The stop is under way: the child still holds its origin, and is already nobody's to attach to.
+    let mut status = supervisor.subscribe();
+    let stopping = {
+        let supervisor = Arc::clone(&supervisor);
+        tokio::spawn(async move { supervisor.stop().await })
+    };
+    tokio::time::timeout(Duration::from_secs(5), status.wait_for(|s| matches!(s, Status::Stopping)))
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(supervisor.is_origin(&origin), "the process is still there");
+    let own = supervisor.is_live_origin(&origin);
+    assert!(!own);
+    assert_eq!(decide(label, &document, on_bundled_page(label), own), Err(Refusal::NotTrusted));
+    assert_eq!(
+        app.frame(label, &document, own, "GET", "/v1/capabilities", &session, None).await.err(),
+        Some(Refusal::NotTrusted)
+    );
+
+    stopping.await.unwrap();
+    assert_eq!(supervisor.status(), Status::Stopped);
+    let own = supervisor.is_live_origin(&origin);
+    assert!(!own);
+    assert_eq!(app.attach(label, own, &TestBrowser::new()).err(), Some(Refusal::NotTrusted));
+    assert_eq!(
+        app.frame(label, &document, own, "GET", "/v1/capabilities", &session, None).await.err(),
+        Some(Refusal::NotTrusted),
+        "the open session's next frame"
+    );
+}
+
+/// T1 and T2 answer the page in the shape it keeps as `PairedDevice`, from the same device.
+#[tokio::test]
+async fn the_attach_answer_has_the_same_shape_at_both_levels() {
+    let dir = tempfile::tempdir().unwrap();
+    let (supervisor, origin) = live_standalone(dir.path(), 23475).await;
+    let app = App::boot();
+
+    commit("server-709", BUNDLED_PAGE);
+    let (_, bundled) = app.attach("server-709", false, &TestBrowser::new()).unwrap();
+    commit("server-710", &origin);
+    let (_, standalone) = app.attach("server-710", supervisor.is_live_origin(&origin), &TestBrowser::new()).unwrap();
+
+    let keys = |pairing: &WindowPairing| {
+        let value = serde_json::to_value(pairing).unwrap();
+        let mut keys: Vec<String> = value.as_object().unwrap().keys().cloned().collect();
+        keys.sort();
+        keys
+    };
+    let expected = ["browserKeyId", "deploymentId", "deviceId", "devicePublicJwk", "loopbackPort", "pairingId"];
+    assert_eq!(keys(&bundled), expected);
+    assert_eq!(keys(&standalone), expected);
+    assert_eq!(bundled.device_id, standalone.device_id, "one install, one device");
+    assert!(bundled.device_id.starts_with("dev_") && bundled.device_id.len() == 26);
+    assert!(bundled.pairing_id.starts_with("win_") && standalone.pairing_id.starts_with("win_"));
+    assert_ne!(bundled.pairing_id, standalone.pairing_id);
+    supervisor.stop().await;
+}
+
+/// The confirmation, log and external windows take no agent, whatever page is in them — and an
+/// approval made for one some other way relays nothing.
+#[tokio::test]
+async fn a_bundled_page_in_a_window_that_takes_no_agent_is_refused() {
+    let app = App::boot();
+    let browser = TestBrowser::new();
+    for label in ["confirm", "logs", "ext-1"] {
+        commit(label, BUNDLED_PAGE);
+        assert!(on_bundled_page(label), "{label}");
+        let document = agent_document(label).unwrap();
+        assert_eq!(document.0, BUNDLED_ORIGIN);
+        assert_eq!(decide(label, &document, true, false), Err(Refusal::NotServerWindow), "{label}");
+        assert_eq!(app.attach(label, false, &browser).err(), Some(Refusal::NotServerWindow), "{label}");
+
+        app.browsers
+            .approve_window(WindowApproval {
+                label: label.to_string(),
+                epoch: document.1,
+                entry: browser.approval(BUNDLED_ORIGIN, &format!("brw_{label}"), "win_x", "dev_x"),
+            })
+            .unwrap();
+        assert_eq!(
+            frame_allowed(app.transport(), label, &document, true, false),
+            Err(Refusal::NotServerWindow),
+            "{label}: checked on every frame"
+        );
+    }
+    assert!(app.deployment_row(BUNDLED_ORIGIN).is_none(), "nothing was attached");
+}

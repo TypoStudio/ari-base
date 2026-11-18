@@ -575,10 +575,8 @@ pub fn run() {
             shell::window_login::clear_auth_token,
             // IST-86-4. A server window's agent connection; see `shell::agent_window`.
             shell::agent_window::agent_window_status,
-            shell::agent_window::agent_window_enroll,
             shell::agent_window::agent_window_attach,
             shell::agent_window::agent_loopback_frame,
-            shell::agent_window::agent_window_retry,
             // IST-86-5. The Standalone server; the last one is a server window's, not the tray's.
             standalone::commands::standalone_status,
             standalone::commands::standalone_install,

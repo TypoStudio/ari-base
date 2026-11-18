@@ -84,7 +84,8 @@ use crate::state::ConnectionStatus;
 use crate::storage::secrets::SecretScope;
 use crate::transport::{ApprovedBrowsers, PausedDeployments};
 
-use super::lease::{LeaseGate, SessionInterrupter};
+use super::gate::LeaseGate;
+use super::lease::SessionInterrupter;
 
 /// ISO-8601, the spelling every timestamp column in this schema uses.
 fn iso_now(now_ms: u64) -> String {

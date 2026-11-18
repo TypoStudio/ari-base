@@ -42,24 +42,21 @@ use tauri::{Manager, Runtime, Url};
 
 /// The commands answered only to the committed document: the three that hand out or accept a
 /// window's token, and the app window's agent connection (IST-86-4, `shell::agent_window`).
-pub const GATED_COMMANDS: [&str; 9] = [
+pub const GATED_COMMANDS: [&str; 7] = [
     "save_auth_token",
     "resolve_window_login",
     "clear_auth_token",
     "agent_window_status",
-    "agent_window_enroll",
     "agent_window_attach",
     "agent_loopback_frame",
-    "agent_window_retry",
     "standalone_renew_login",
 ];
 
 /// The gated commands that run on a tokio task: everything after the gate is later than the gate, so
 /// the document it let through is captured there and handed to the body as [`CommittedDocument`]
 /// rather than read again once a commit may have happened. Each of these takes that argument.
-pub const DOCUMENT_BOUND_COMMANDS: [&str; 5] = [
+pub const DOCUMENT_BOUND_COMMANDS: [&str; 4] = [
     "agent_window_status",
-    "agent_window_enroll",
     "agent_window_attach",
     "agent_loopback_frame",
     "standalone_renew_login",
@@ -219,6 +216,18 @@ pub fn committed_origin(label: &str) -> Option<String> {
     committed_url(label).map(|url| url.origin().ascii_serialization())
 }
 
+/// The document the agent connection of `label` is bound to: on a bundled page, the fixed T1
+/// pseudo-origin and the epoch; otherwise the committed server document. Decided by
+/// [`on_bundled_page`] alone — a window with nothing committed, `about:blank` or a `blob:` has no
+/// server document either, and it gets nothing here.
+pub fn agent_document(label: &str) -> Option<(String, u64)> {
+    if on_bundled_page(label) {
+        let epoch = *epochs().lock().ok()?.get(label)?;
+        return Some((crate::runtime::deployments::BUNDLED_ORIGIN.to_string(), epoch));
+    }
+    current_document(label)
+}
+
 /// Whether the caller these ACL entries were resolved for is on the committed document's origin.
 /// `acl` is what Tauri matched the caller's own origin against, so a pattern that also covers the
 /// committed URL means the two are the same server.
@@ -230,6 +239,13 @@ pub fn caller_is_on_committed_origin(acl: &[ResolvedCommand], committed: Option<
         ExecutionContext::Remote { url } => url.test(committed),
         ExecutionContext::Local => false,
     })
+}
+
+/// Whether the caller these ACL entries were resolved for is one of the app's own pages: something
+/// was resolved, and all of it through a local capability. A remote caller resolves only `Remote`
+/// entries, so a server's frame inside a bundled page is not local.
+pub fn caller_is_local(acl: &[ResolvedCommand]) -> bool {
+    !acl.is_empty() && acl.iter().all(|command| matches!(command.context, ExecutionContext::Local))
 }
 
 /// Whether the window's committed document is a page of the app's bundle, which the 단독버전
@@ -290,18 +306,28 @@ impl<'de, R: Runtime> CommandArg<'de, R> for CommittedDocument {
 /// The gate in front of `GATED_COMMANDS`, in the app's invoke handler. Everything else passes
 /// straight through: this is about which document is asking, not whether it may ask at all.
 fn allowed<R: Runtime>(invoke: &Invoke<R>) -> bool {
-    let command = invoke.message.command();
+    passes_gate(
+        invoke.message.command(),
+        invoke.message.webview_ref().label(),
+        invoke.acl.as_deref().unwrap_or_default(),
+    )
+}
+
+/// [`allowed`] from what it reads off the invoke: the command, the window, and the ACL entries
+/// Tauri resolved for the calling frame. A gated command passes for the committed server document's
+/// own origin; the agent commands (`command_names::AGENT_LOCAL`) also for one of the app's own pages
+/// while the window's committed document is a bundled page (T1).
+pub fn passes_gate(command: &str, label: &str, acl: &[ResolvedCommand]) -> bool {
     if crate::command_names::STANDALONE_PAGE.contains(&command) {
-        return on_bundled_page(invoke.message.webview_ref().label());
+        return on_bundled_page(label);
     }
     if !GATED_COMMANDS.contains(&command) {
         return true;
     }
-    let webview = invoke.message.webview_ref();
-    caller_is_on_committed_origin(
-        invoke.acl.as_deref().unwrap_or_default(),
-        committed_url(webview.label()).as_ref(),
-    )
+    caller_is_on_committed_origin(acl, committed_url(label).as_ref())
+        || (crate::command_names::AGENT_LOCAL.contains(&command)
+            && caller_is_local(acl)
+            && on_bundled_page(label))
 }
 
 /// Wraps the app's invoke handler with `allowed`.
@@ -317,9 +343,16 @@ where
                 .reject("이 창에 표시된 문서가 보낸 요청이 아닙니다");
             return true;
         }
-        if DOCUMENT_BOUND_COMMANDS.contains(&invoke.message.command()) {
+        let command = invoke.message.command();
+        if DOCUMENT_BOUND_COMMANDS.contains(&command) {
             // In the same turn as the gate above, on the thread commits are reported on.
-            let Some((origin, epoch)) = current_document(invoke.message.webview_ref().label()) else {
+            let label = invoke.message.webview_ref().label();
+            let document = if crate::command_names::AGENT_LOCAL.contains(&command) {
+                agent_document(label)
+            } else {
+                current_document(label)
+            };
+            let Some((origin, epoch)) = document else {
                 invoke
                     .resolver
                     .reject("이 창에 표시된 문서가 보낸 요청이 아닙니다");
@@ -535,6 +568,39 @@ mod tests {
         commit(label, A);
         forget_window(label);
         assert_eq!(current_document(label), None);
+    }
+
+    /// T1's document is the window's bundled page: the pseudo-origin and the epoch, gone with the
+    /// next commit whatever it is, and never handed to a document that is merely not a server's.
+    #[test]
+    fn a_bundled_page_has_a_document_of_its_own_and_loses_it_on_the_next_commit() {
+        use crate::runtime::deployments::BUNDLED_ORIGIN;
+        let label = "t-agent-document";
+        let app_page = |u: &str| note_commit(label, &url(u), super::super::servers::is_picker_url(&url(u)));
+        assert_eq!(agent_document(label), None, "nothing committed yet");
+
+        app_page("tauri://localhost/index.html");
+        let (origin, first) = agent_document(label).unwrap();
+        assert_eq!(origin, BUNDLED_ORIGIN);
+        assert_eq!(current_document(label), None, "no server document");
+
+        app_page("tauri://localhost/index.html");
+        let (_, second) = agent_document(label).unwrap();
+        assert_ne!(first, second, "a reload is a new document");
+
+        commit(label, A);
+        assert_eq!(agent_document(label), current_document(label));
+        assert_eq!(agent_document(label).unwrap().0, A, "a server's page is its own origin's");
+
+        for not_bundled in ["about:blank", "blob:http://tauri.localhost/1f6c0c5e-uuid", "data:text/html,x", "http://tauri.localhost:8080/index.html"] {
+            app_page("tauri://localhost/index.html");
+            assert!(agent_document(label).is_some());
+            app_page(not_bundled);
+            assert_eq!(agent_document(label), None, "{not_bundled}");
+        }
+        app_page("tauri://localhost/index.html");
+        forget_window(label);
+        assert_eq!(agent_document(label), None, "labels are handed out again");
     }
 
     /// The approval is bound to the account of the login it was made under, so a different login

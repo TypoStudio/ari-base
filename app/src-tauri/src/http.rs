@@ -32,6 +32,27 @@ pub fn client() -> reqwest::Client {
     builder().build().unwrap_or_else(|_| reqwest::Client::new())
 }
 
+/// Where this app may send a request that carries, or brings back, a credential: https, or plain
+/// http to this machine. A machine on the network over plaintext gets nothing, because a token on
+/// the wire in the clear there is the same leak whichever way it travels. Answers the origin with
+/// any trailing slash trimmed, which is what callers put their paths after. One spelling of "where
+/// may this app talk".
+pub(crate) fn secure_base(origin: &str) -> Option<String> {
+    let trimmed = origin.trim().trim_end_matches('/');
+    let url = url::Url::parse(trimmed).ok()?;
+    match url.scheme() {
+        "https" => {}
+        "http" => {
+            let host = url.host_str().unwrap_or_default();
+            if !matches!(host, "localhost" | "127.0.0.1" | "::1" | "[::1]") {
+                return None;
+            }
+        }
+        _ => return None,
+    }
+    Some(trimmed.to_string())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -99,6 +120,16 @@ mod tests {
             !head.contains("user-agent:"),
             "reqwest started sending an agent of its own, so this module may be unnecessary: {head}"
         );
+    }
+
+    #[test]
+    fn the_http_client_will_not_send_a_token_to_a_plaintext_host_on_the_network() {
+        assert!(secure_base("https://issue.example-a.test").is_some());
+        assert!(secure_base("http://localhost:5173").is_some());
+        assert!(secure_base("http://127.0.0.1:4000").is_some());
+        for bad in ["http://issue.example-a.test", "ftp://a.test", "not a url"] {
+            assert!(secure_base(bad).is_none(), "{bad} was accepted");
+        }
     }
 
     /// Every client in the crate comes from here.

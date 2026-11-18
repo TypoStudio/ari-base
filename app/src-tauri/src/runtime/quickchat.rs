@@ -1757,8 +1757,9 @@ impl HttpTrackerApi {
     /// `http` only to loopback — the rule every other call in this app follows, reused rather than
     /// restated so there is one spelling of "where may this app talk".
     fn url(auth: &TrackerAuth, path: &str) -> Result<String, TrackerApiError> {
-        let base = crate::auth::pairing::HttpPairingApi::base(&auth.deployment_id)
-            .map_err(|e| TrackerApiError::Unreachable(e.to_string()))?;
+        let base = crate::http::secure_base(&auth.deployment_id).ok_or_else(|| {
+            TrackerApiError::Unreachable(format!("{} 에 보낼 수 없는 주소입니다", auth.deployment_id))
+        })?;
         Ok(format!("{base}/api{path}"))
     }
 

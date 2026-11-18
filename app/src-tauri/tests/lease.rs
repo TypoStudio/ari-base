@@ -25,8 +25,9 @@ use std::time::Instant;
 
 use simple_issue_tracker_relay_lib::auth::lease::{
     self, HeartbeatRequest, HeartbeatResponse, LeaseApi, LeaseApiError, LeaseDeployment,
-    LeaseGate, LeaseManager, LeaseState, SessionInterrupter, SAFETY_MARGIN_MS,
+    LeaseManager, LeaseState, SessionInterrupter, SAFETY_MARGIN_MS,
 };
+use simple_issue_tracker_relay_lib::auth::LeaseGate;
 use simple_issue_tracker_relay_lib::crypto::device_identity::DeviceIdentity;
 use simple_issue_tracker_relay_lib::crypto::keys::{b64, public_to_jwk, unb64};
 use simple_issue_tracker_relay_lib::runtime::context::{
