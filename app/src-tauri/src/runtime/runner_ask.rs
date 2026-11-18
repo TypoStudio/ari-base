@@ -427,6 +427,9 @@ fn model_error_text(error: &ModelError) -> String {
         ModelError::Vendor(message) => format!("러너가 답하지 못했습니다: {message}"),
         ModelError::Framing(_) => "러너의 답을 읽을 수 없습니다.".to_string(),
         ModelError::Incomplete => "러너의 답이 중간에 끊겼습니다.".to_string(),
+        ModelError::Status { .. } | ModelError::Transport(_) | ModelError::Silent | ModelError::Cancelled => {
+            error.message()
+        }
     }
 }
 
