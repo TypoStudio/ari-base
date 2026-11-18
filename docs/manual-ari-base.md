@@ -94,20 +94,22 @@
 
 ## 3. 지금 상태 — ★ 단계마다 이 절만 고친다
 
-> **기준일 2026-11-18. 단계: P2 끝남. 다음은 P3(§3.5). P0 의 실제 창 확인(§3.4)은 아직 남아 있다.**
+> **기준일 2026-11-18. 단계: P3 끝남. 다음은 P4(§3.5). P0 의 실제 창 확인(§3.4)은 아직 남아 있다.**
 > 출발점 코드를 이슈트래커 저장소에서 복사해 왔고, 제품 식별자가 `brand.json` 에서 나온다.
 > P1 에서 이슈트래커 고유 기능(작업·트리거, 원격 중계·공유, git·작업 도구, 트래커 도우미, 사이트 위젯·OAuth 창)을 지웠다.
 > P2 에서 신뢰 모델을 T1(번들 화면)·T2(자기 단독버전)로 바꾸고 페어링·기기 등록·임대·연결 해제를 지웠으며, 권한 상자(보안성 검토 S-01)를 CLI 러너 대화에 넣었다.
+> P3 에서 프로토콜을 v2 로 올리고(명령 33·이벤트 13, `context`·`instructions`, `workspace.register-root{key}`, 헤더 `x-agent-session`), 저장소를 새 파일 `agent.sqlite3` 으로 다시 시작했고, 작업 폴더를 `(origin, key)` 로 나눴다.
 > P7 의 서버 쪽이 먼저 들어왔다 — `server/` 를 다시 썼고(Postgres 없음, 메모 예제, `/api/mcp`), 앱의 단독버전 쪽을 거기에 맞췄고, 패키지를 이 저장소에서 빌드한다. `mcp_proxy` 연결(P4 와 함께)과 사람 확인은 남았다(§3.5). 테스트는 초록이다.
 
 ### 3.1 지금 되는 것 / 안 되는 것
 
 | 항목 | 지금 | 언제 |
 |---|---|---|
-| 프로토콜 fixture 검사 `yarn check-fixtures` | **된다** — `OK 79 fixtures, 79 message types, 1 variants` (프로토콜 **v1**, 이슈트래커 것 그대로) | v2 는 P3 |
+| 프로토콜 fixture 검사 `yarn check-fixtures` | **된다** — `OK 46 fixtures, 46 message types, 3 variants`(프로토콜 **v2**, 명령 33·이벤트 13). 계약은 `protocol/README.md`, AG-UI 대응표는 `docs/protocol-ag-ui-mapping.md` | P3 |
+| 봉투 벡터 | **된다** — `app/spike/crypto/vectors.json`(v1, 바이트 그대로)과 v2 봉투 사례 8개 `vectors-v2.json`. `node app/spike/crypto/gen-v2-envelope-cases.mjs --check` 가 v1 을 재현한 뒤 v2 파일을 대조한다. Rust·TS 테스트가 두 파일을 다 재현한다 | P3 |
 | agent-client 테스트 `yarn test:relay` | **된다** — 18 파일, 382 통과·건너뜀 0. P3 가 남긴 건너뜀 7개 중 6개는 P5 에서 되살렸고(거절 코드 4개의 전송 쪽, 대상 스토어 2개), 하나는 브라우저 페어링과 함께 지웠다. 대상은 `src/{relay,transport,stores,ask}/**/*.test.ts`. 컴퓨터가 바쁘면 시간에 기대는 테스트가 가끔 하나 실패한다 — 다시 돌리면 지나간다 | P5 |
 | agent-client 타입 검사 `yarn workspace @ari/agent-client type-check` | **된다** — `tsc` 오류 0. 패키지 진입점은 `@ari/agent-client`(`src/index.ts`)와 시험용 `@ari/agent-client/testing`(`DeviceDouble`·`FakeAgentTransport`·`FakeTarget`) | P5 |
-| Rust 테스트 `cargo test --no-fail-fast` (`app/src-tauri`) | **된다** — 945 통과·0 실패·0 무시, 컴파일 경고 0(`cargo check --all-targets` 도 0). P7 의 단독버전 통합 뒤 돌린 결과다. P0 때는 1,356, P1 뒤 1,063, P2 뒤 974 였고, 줄어든 것은 지운 기능의 테스트다(P7 통합은 VC++ 런타임 23개와 첫 실행 폼 테스트를 지우고 토큰·되돌리기 테스트를 더했다). `tests/standalone_lifecycle.rs` 는 이 저장소의 `server/` 를 `PATH` 의 `node`(22.13 이상)로 띄워 실행 계약을 본다 — node 가 없으면 실패한다 | P7 |
+| Rust 테스트 `cargo test --no-fail-fast` (`app/src-tauri`) | **된다** — 931 통과·0 실패·0 무시, 컴파일 경고 0(`cargo check --all-targets` 도 0, `cargo doc --no-deps` 경고 36). P3 뒤 돌린 결과다. P0 때는 1,356, P1 뒤 1,063, P2 뒤 974, P7 통합 뒤 956 이었고, 줄어든 것은 지운 기능의 테스트다(P3 은 빠른대화 도구 루프·outbox·이주 사슬·`projects.rs` 의 테스트를 지우고 id·저장소·작업 폴더·첨부의 보안 테스트를 더했다). `tests/standalone_lifecycle.rs` 는 이 저장소의 `server/` 를 `PATH` 의 `node`(22.13 이상)로 띄워 실행 계약을 본다 — node 가 없으면 실패한다 | P7 |
 | Windows 빌드 | 확인하지 못했다 — P1·P2·P7 을 한 컴퓨터에 Windows 대상이 없었다. P1·P2 는 `#[cfg(windows)]` 블록을 건드리지 않았다. P7 통합은 Windows 전용 코드를 지웠다 — `standalone/vc_runtime_win.rs`(파일째), `standalone/vc_runtime.rs` 의 Windows 블록, `standalone/commands.rs` 의 `#[cfg(windows)]`/`#[cfg(not(windows))]` `runtime_step` 둘, `Cargo.toml` 의 `windows` 크레이트 기능 목록(지금은 기능 없이 `windows = "0.62"`, `shell/content_filter.rs` 가 `windows::core::PWSTR` 만 쓴다). `standalone/server.rs` 의 `creation_flags` 블록은 그대로다 | 다음 Windows 빌드 때 — 기능 목록부터 본다 |
 | 스크립트 테스트 | **된다** — `bash app/scripts/test-bump.sh` 17 통과, `bash app/scripts/test-release-target.sh` 38 통과 | P0 |
 | Astryx 확인 페이지 | 있다 — `app/astryx-check.html`, `app/src/astryx-check/`, `app/tauri.astryx-check.conf.json`, 스크립트 `yarn astryx-check`. 창에서 직접 보는 확인은 아직이다(§3.4). 앱 빌드 입력에는 `ASTRYX_CHECK=1` 일 때만 들어간다 | P0 |
@@ -120,10 +122,15 @@
 | 웹 `web/` | **된다** — 앱 창에서는 대시보드 타일·러너 상태·세션 목록·대화 화면·메모에서 대화 시작(`context`·`instructions`)·도구 호출 뒤 메모 목록 갱신·요약(`askJson`)이 실제 스토어로 돈다. 일반 브라우저에서는 "앱에서 여십시오" 안내. `yarn test:web` 33 통과(실제 어댑터를 창 IPC 와 `DeviceDouble` 로 끝까지 도는 테스트 5개 포함), `tsc` 0. 설정 창 열기는 서버 화면이 부를 명령이 아직 없어 거절된다 | 사람 확인은 P7 |
 | 신뢰 모델 T1·T2 | **있다** — 판정은 `shell/agent_window.rs` `decide` 하나. T1: 번들 화면(창 `main`·`server-*`·`settings`)은 가상 origin `app://bundled` 로 붙는다. T2: 서버 창의 origin 이 실행 중인 단독버전 자식의 origin 과 정확히 같을 때만. 그 밖(원격 서버 포함)은 `not_trusted` — 원격 서버는 서버 목록에 넣고 탭으로 열 수는 있지만 에이전트는 쓸 수 없다. 서버 계정·기기 등록·임대·매니페스트 확인은 없다. 자동 테스트 `tests/trust_attach.rs` 가 T1·T2 각각 창 중계로 세션을 열고 `conversation.start` 까지 보낸다 | T3(원격 서버)는 이음매만 — I1 |
 | 권한 상자(보안성 검토 S-01) | **있다**(CLI 러너 대화) — 페이지 혼자 승인하는 것은 질문(`AskUserQuestion`)과 `TodoWrite` 뿐이다. 다른 도구 승인과 편집 단계 모드는 대화마다 한 번 이 컴퓨터의 확인 창에서 허락받아야 하고(앱 자체 화면 T1 은 처음부터 허락된 것으로 본다), `bypassPermissions`·`dontAsk`·`auto` 같은 모드는 어느 화면이든 확인 창이 묻는다. 허락은 앱을 끝낼 때까지 그 대화에만 있다. 실행 중인 claude 대화를 bypass 계열로 바꾸면 다음 메시지에서 프로세스를 다시 띄운다. 거절한 뒤 60초는 같은 화면이 다시 묻지 못한다 | MCP `write:true`·HTTP 도구 루프·일회성 러너는 P4 |
-| `context`·`instructions`·`agent.ask/askJson/transcript`·`ToolHost`·계정 모델 | 없다. 비슷한 지금 것: `runners.ask`(프로토콜 v1 명령), `mcp_proxy`(이슈트래커 서버용) | P3·P4 |
+| `context`·`instructions` | **받는다** — `conversation.start` 의 `context`(`{ kind, id, title?, meta? }`, meta 8 KiB 까지)와 `instructions`(32 KiB 까지)를 디코드에서 검사해 `conversations.context_blob` 에 봉인하고 스냅샷·목록에 `context` 를 돌려준다. `instructions` 를 러너에 적용하는 것은 P4 — 그때까지 기능표의 `instructions` 행은 `unsupported` | 적용은 P4 |
+| `agent.ask/askJson/transcript`·`ToolHost`·계정 모델 | 없다. 비슷한 지금 것: `runners.ask`(v2 명령 그대로), `mcp_proxy`(이슈트래커 서버용) | P4 |
+| 대화의 실행 경로 | `conversation.start` 때 러너로 한 번 정한다 — 상주 세션 프로토콜이 있는 러너는 상주(`resident`), 없으면 프롬프트마다 모델을 한 번 부르는 단발(`oneshot`, 도구 없음). `conversations.run_path` 에 남는다. 빠른대화(트래커 도구 루프·제안·이동)는 지웠다 | 단발의 도구는 P4 |
+| 저장소 | 새 파일 `agent.sqlite3`(스키마 v1, 이주 사슬 없음), origin 별 폴더는 `origins/`. 모든 표가 `origin` 으로 시작하고 봉인 열의 AAD 에 표·열·기본 키가 들어간다. 데이터베이스는 있는데 키체인에 키가 없으면 새 키를 만들지 않고 저장소를 열지 않는다(로그에 이유, 복구는 파일을 지우는 것). P3 전 빌드를 돌린 개발 컴퓨터의 `relay.sqlite3*`·`deployments/` 는 읽지 않는다 — 지워도 된다 | 재설정 버튼은 P6 |
+| 작업 폴더 | `workspace.register-root{key}` 하나로 등록한다 — 제목을 앱이 쓰는 폴더 선택 창이 뜨고(한 번에 하나), 고른 폴더는 그 origin 의 `key` 아래에만 등록된다. 다른 origin 은 그 폴더를 쓸 수 없다. 기본 폴더는 앱 자체 화면·단독버전만 쓴다. 폴더는 대화를 시작·재개·재실행할 때마다 다시 판정하고, 등록 뒤 심볼릭 링크로 바뀐 폴더는 거절한다. 홈·그 조상·표준 폴더(파일 신원으로)·홈의 점 폴더·`~/Library`·앱 데이터 폴더·시스템 폴더는 고를 수 없다. `projects.json` 과 `workspace.pick-folder` 는 없다 | |
+| 평문 사본 | CLI 원문 흐름(`stream.jsonl`)은 디스크에 쓰지 않는다 — 대화 기록은 봉인된 `events` 표다. 단발 턴의 출력은 턴마다 만든 폴더에 두고 끝나면 지운다. 첨부 원본은 평문이고(러너가 경로로 연다) 대화를 지우면 함께 지운다. 첨부 파일 이름은 ID 의 SHA-256, 한도는 대화마다(10개·100 MiB)와 origin 마다(200개·500 MiB) | 첨부 원본은 남은 것(보안성 검토 S-18) |
 | 서버 도구 등록부 `/api/mcp`, 메모 예제 | **있다** — `list_notes`·`add_note`, 메모는 `summary`·`tags` 를 갖는다. 앱의 `mcp_proxy` 는 아직 단독버전에 이어지지 않았다(`Upstream::Standalone`, `aud: mcp` 토큰은 `Supervisor::sign_token(Audience::Mcp)` 로 준비됐다) | 프록시 연결은 P4(도구 호스트) |
 | 선택 모듈 `jobs`·`git` | 없다 — P1 에서 지웠다(feature 로 남기지 않음). 보안성 검토 S-03(git 옵션 주입)도 함께 사라졌다 | 일반형은 I4 |
-| 지운 기능의 명령(`job.*`·`trigger.*`·`templates.*`·`draft.take`·`conversation.share`·`attachment.put-remote`·`browser.register-agreement`·`workspace.git-*`·`workspace.{run-task,create-branch,propose-file-change}`, 24개) | 형식은 프로토콜 v1 에 그대로 있고, 보내면 `command.rejected{not_routed_yet}` 로 답한다. 지원 기능 표에서 `git`·`gitGraph`·`jobs`·`templates`·`triggers` 는 `unsupported` 다. 빠른대화의 `quick.start-issue-work` 도 거절한다 | 형식 삭제는 P3(v2) |
+| 지운 기능의 명령(`job.*`·`trigger.*`·`templates.*`·`draft.take`·`conversation.share`·`attachment.put-remote`·`browser.register-agreement`·`workspace.git-*`·`workspace.{run-task,create-branch,propose-file-change,pick-folder}`·`quick.*`, 27개) | v2 에서 형식째 없어졌다 — 보내면 안쪽 메시지 디코드에서 403 이고 명령 행도 남지 않는다. 기능표는 12행이고 없는 모듈은 행이 없다 | 돌아오는 모듈(`jobs`·`git`)은 자기 행과 함께 — I4 |
 | 설정 창 | 개인 트리거 카드·동시 실행 수, 연결된 브라우저 카드, 서버의 원격 접근 옵션, 서버 추가·연결 해제·앱 창 자동 연결, 임대 진단 칸이 없다. 서버 목록에 앱 자체 화면(`app://bundled`, 제품 이름으로 표시)과 단독버전 origin 이 처음 붙을 때 줄로 생긴다. 연결 상태는 연결됨·연결 끊김·일시 정지 셋 | 화면 재작성 P6 |
 | 외부 링크 창(`ext-*`) | IPC 가 전혀 없다(사이트 위젯 명령을 지웠다). 서버 창의 원격 페이지는 Tauri 이벤트를 들을 수 없다(보안성 검토 S-27) | |
 
@@ -136,7 +143,7 @@
 | P0 | 복사한 코드의 테스트가 초록(`cargo test`, agent-client vitest). `brand.json`·생성 스크립트. Astryx 가 Tauri 웹뷰에서 렌더·한글 입력·스트리밍 표시가 되는지 확인 | **끝남** — 창에서 직접 확인만 남음(§3.4) |
 | P1 | 이슈트래커 고유 모듈(트리거·작업·초안·git 등) 삭제. 크레이트 경고 0 | **끝남** — `src/` 89,355 → 69,780 줄, `tests/` 28,427 → 16,080 줄 |
 | P2 | 신뢰 모델 T1·T2(T3 는 이음매), 페어링·기기 등록·임대 제거, 권한 상자(S-01) | **끝남** — `src/` 69,780 → 62,551 줄, `tests/` 16,080 → 15,560 줄. 사람이 단독버전 창에서 한 턴 대화하는 확인은 P7 로, 앱 자체 화면에서의 확인은 P6 으로 미뤘다(아래 §3.5) |
-| P3 | 프로토콜 v2 — `context`, `workspace.register-root{key}`, 헤더 `x-agent-session`. AG-UI 이벤트 대응표(문서만) | 예정 |
+| P3 | 프로토콜 v2 — `context`, `workspace.register-root{key}`, 헤더 `x-agent-session`. AG-UI 이벤트 대응표(문서만) | **끝남** — Rust `src/` 61,594 → 58,221 줄, `tests/` 15,992 → 15,114 줄, `protocol/README.md` 894 → 544 줄. 저장소 재시작(`agent.sqlite3`), 작업 폴더 `(origin, key)`, 보안성 검토 S-14·S-28·S-29·S-31·S-35 조치, S-18 일부 |
 | P4 | one-shot 러너 통합(ollama·anthropic 등도 같은 대화), `ToolHost`·도구 루프, `instructions`, `agent.ask`/`askJson`/`transcript`, 계정 모델 | 예정 |
 | P5 | `packages/agent-client`(상태 스토어 포함) 정리, `packages/agent-ui`(React + Astryx), `web/` 대시보드·세션 화면 | **TS 쪽 끝남** — 스토어 넷, 훅과 `AgentSide`, 웹의 실제 어댑터. `transcript`·기본 러너 고르기는 P4 가 채운다 |
 | P6 | 앱 번들 화면(React) — 홈·에이전트 탭·설정(계정·러너)·로그·단독버전. 서버 없이 앱 자체 화면에서 대화 | 예정 |
@@ -185,19 +192,22 @@
 
 확인할 때도 맨 위 두 조건을 지킨다. 끝나면 셸에 `ASTRYX_CHECK=1` 을 남기지 않는다 — 남은 채로 `tauri build` 하면 확인 페이지가 앱에 들어간다.
 
-### 3.5 다음 — P3
+### 3.5 다음 — P4
 
-P3 은 프로토콜 v2 다 — `context`, `workspace.register-root{key}`, 헤더 `x-agent-session`, fixture·Rust 왕복 테스트·웹 클라이언트, AG-UI 대응표(문서만).
-SQLite 스키마도 이때 한 번 다시 시작한다(`deployments` → `origins`, `conversations.account_user_id`, P1 부터 쓰는 곳이 없는 열·테이블).
-작업 폴더 키를 `(origin, workspace_key)` 로 바꾸면서 보안성 검토 S-14(폴더 선택 창 제목·`too_broad`)·S-28(origin 사이에 공유되는 작업 폴더)·S-29(실행 시점 cwd 재검사)를 고친다 — 셋 다 T3 전에 끝낸다.
-지운 기능의 명령 24개의 형식도 v2 에서 뺀다.
+P4 는 단발 러너 통합(ollama·anthropic 등도 같은 대화), `ToolHost`·도구 루프, `instructions` 적용, `agent.ask`·`askJson`·`transcript`, 계정 모델이다.
 
-P2 가 남긴 것:
-- **사람이 하는 확인은 미뤘다.** 설계서의 "서버 없이 단독버전 창에서 claude 러너와 한 턴"은 지금 할 수 없다 — 단독버전 서버(`server/`)는 P7 재작성 전에는 뜨지 않고, 대화 화면은 P5·P6 에 생긴다. 대신 `tests/trust_attach.rs` 가 T1·T2 각각 창 중계로 세션을 열고 `conversation.start` 를 런타임까지 보낸다(T2 는 셸 스크립트로 만든 가짜 단독버전 자식). 사람 확인은 P6(앱 자체 화면에서 대화)과 P7(단독버전 창에서 한 턴)에서 한다.
-- 권한 상자의 나머지(MCP 도구를 `write:true` 로 가르기, HTTP 러너 도구 루프·`quick.approve`, 일회성 러너, 프록시 쪽 강제)는 P4. 빠른대화는 그때까지 skip 플래그 없이 뜬다.
-- 페이지 쪽 클라이언트(`packages/agent-client`)의 기기 등록 갈래는 P5 에서 지웠고, `not_trusted` 를 제 이유로 읽는다. 승격을 기다리는 동안 화면이 "이 컴퓨터에서 확인 중"을 보여 주는지는 P6 에서 본다.
-- 번들 에이전트 화면(P6)은 URL 쿼리·해시·`postMessage`·`window.name` 을 입력으로 쓰지 않는다 — 원격 페이지가 서버 창을 번들 화면으로 옮길 수 있다(보안성 검토 §4.2).
-- `runtime/mcp.rs` 의 토큰 발급과 `mcp_proxy::Upstream::Account` 는 쓰는 쪽이 없는 채로 남아 있다 — P4. 로그인 보관(`shell/login_vault.rs`)은 I1.
+P3 이 준비해 둔 것:
+- **단발 러너** — `runtime/oneshot.rs` 에 `ModelRunner`·`RuntimeModelRunner`·턴 조정기가 있다. 상주·단발 선택은 함수 하나(`oneshot::run_path`)와 열 하나(`conversations.run_path`)라 `sessions::start` 가 넘겨받을 수 있다. 단발 턴은 지금 도구가 없다.
+- **도구 루프** — 옛 빠른대화의 도구 호출 파서는 옮기지 않고 지웠다(보안성 검토 S-13). 도구 호출이 다닐 길은 `conversation.tool-call`·`conversation.tool-result` 그대로다. `mcp_proxy::Upstream`·`runtime/mcp.rs` 는 계정 자리에 `origins::LOCAL_ACCOUNT` 를 받는 것 말고는 그대로다.
+- **`instructions`** — 디코드에서 크기를 보고 `context_blob` 에 봉인해 둔다. 기능표의 `instructions` 행을 `direct` 로 바꾸는 것이 스위치다.
+- **`agent.ask`·`transcript`** — `runners.ask` 와 `runner_ask.rs` 는 그대로다. 대화 기록의 출처는 봉인된 `events` 표 하나다(원문 흐름 파일은 없다).
+- **계정 모델** — `runners.json` 은 건드리지 않았다. `runnerId` 는 문자 집합만 검사하므로 계정 ID 가 어떤 접두사를 써도 된다. 대화별 계정 열은 지웠다 — T3 는 계정을 origin 의 신뢰 기록에 둔다.
+
+P2 가 남긴 것 중 아직 열린 것:
+- **사람이 하는 확인** — P6(앱 자체 화면에서 대화)과 P7(단독버전 창에서 한 턴). 지금은 `tests/trust_attach.rs` 가 T1·T2 각각 창 중계로 세션을 열고 `conversation.start` 를 런타임까지 보낸다.
+- 권한 상자의 나머지(MCP 도구를 `write:true` 로 가르기, HTTP 러너 도구 루프, 일회성 러너, 프록시 쪽 강제)는 P4.
+- 번들 에이전트 화면(P6)은 URL 쿼리·해시·`postMessage`·`window.name` 을 입력으로 쓰지 않는다(보안성 검토 §4.2).
+- 설정 쓰기(`settings.*`·`runners.*`)를 번들 화면으로 좁히는 것은 I1. 루프백 TCP 리스너를 닫는 것도 그 뒤다(창 중계가 이미 프로세스 안에서 돈다).
 
 P7 의 서버 쪽이 남긴 것:
 - `mcp_proxy` 에 `Upstream::Standalone`(업스트림 `{ready.origin}/api/mcp`, `aud: mcp` 토큰)을 더하고 전달 헤더에 `mcp-method`·`mcp-name` 을 넣는다 — 도구 호스트(P4)와 함께.
