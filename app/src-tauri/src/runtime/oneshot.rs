@@ -690,12 +690,15 @@ impl RuntimeModelRunner {
         let support = toolloop::tool_support(runner, &turn.model).await;
         let gate = self.tool_access();
         let history = toolloop::history::load(self.ctx.as_ref(), origin, conversation);
+        // Plan §4.4: the workspace's `extraPrompt` and the conversation's `instructions`, after the
+        // app's own line, in every request.
+        let parts = super::instructions::parts_for(self.ctx.as_ref(), origin, conversation).unwrap_or_default();
         let loop_turn = LoopTurn {
             origin,
             conversation_id: &conversation_id,
             turn_id: &turn.turn_id,
             model: &turn.model,
-            system: system_text(None, None),
+            system: system_text(parts.extra_prompt.as_deref(), parts.instructions.as_deref()),
             max_output_tokens: toolloop::max_output_tokens(runner),
             offer_tools: support.offers(),
         };
@@ -813,13 +816,25 @@ impl RuntimeModelRunner {
             .join(uuid::Uuid::new_v4().simple().to_string());
         std::fs::create_dir_all(&log_dir)
             .map_err(|e| format!("로그 폴더를 만들 수 없습니다: {e}"))?;
+        // Plan §4.4: the app's frame of the conversation's instructions, ahead of the first prompt
+        // of a CLI that keeps its own session, and of every replay of one that does not. Only a
+        // runner whose prompt goes by stdin or file gets here with instructions —
+        // `sessions::start_conversation` refuses the others.
+        let instructions = super::instructions::text_for(self.ctx.as_ref(), &turn.deployment_id, &turn.conversation_id)
+            .ok()
+            .flatten()
+            .filter(|_| !super::sessions::prompt_only_in_argv(runner));
+        let prompt = match instructions {
+            Some(text) if !native || previous.is_none() => super::instructions::frame(&text, &turn.prompt),
+            _ => turn.prompt.clone(),
+        };
         let flag = CancelFlag::of(cancel);
         let answer: Result<String, String> = async {
             let (progress, _rx) = tokio::sync::mpsc::unbounded_channel();
             let result = super::transports::run(
                 runner,
                 &turn.model,
-                &turn.prompt,
+                &prompt,
                 Some(&cwd),
                 Arc::clone(&flag.flag),
                 &messages,

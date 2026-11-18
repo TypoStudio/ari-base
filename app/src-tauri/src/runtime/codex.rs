@@ -69,9 +69,11 @@ pub fn initialize() -> Value {
         "id": ID_INITIALIZE,
         "method": "initialize",
         "params": {
+            // This product's own name (brand.json), which the app-server documents as how a rich
+            // client identifies itself (plan P4 §5.7, S-37) — never another product's.
             "clientInfo": {
-                "name": "issue-tracker-desktop",
-                "title": "Issue Tracker",
+                "name": concat!(env!("BRAND_SLUG"), "-desktop"),
+                "title": env!("BRAND_PRODUCT_NAME"),
                 "version": env!("CARGO_PKG_VERSION"),
             },
             "capabilities": null
@@ -120,7 +122,10 @@ pub fn initialized() -> Value {
     json!({ "method": "initialized" })
 }
 
-pub fn thread_start(cwd: &str, model: &str, mode: &str) -> Value {
+/// `instructions` — the conversation's (plan P4 §4.4) — go as `developerInstructions`, a parameter
+/// of `thread/start` and `thread/resume` in the schema codex 0.160.0 generates for its own
+/// app-server. Never on the command line (S-36).
+pub fn thread_start(cwd: &str, model: &str, mode: &str, instructions: Option<&str>) -> Value {
     let mut params = json!({
         "cwd": cwd,
         "approvalPolicy": approval_policy_for(mode),
@@ -129,12 +134,15 @@ pub fn thread_start(cwd: &str, model: &str, mode: &str) -> Value {
     if !model.trim().is_empty() {
         params["model"] = json!(model);
     }
+    if let Some(text) = instructions.filter(|t| !t.trim().is_empty()) {
+        params["developerInstructions"] = json!(text);
+    }
     json!({ "id": ID_THREAD, "method": "thread/start", "params": params })
 }
 
 /// Reattaches to a thread codex stored on disk, so a resumed session continues the same
 /// conversation instead of opening an empty one.
-pub fn thread_resume(thread_id: &str, cwd: &str, model: &str, mode: &str) -> Value {
+pub fn thread_resume(thread_id: &str, cwd: &str, model: &str, mode: &str, instructions: Option<&str>) -> Value {
     let mut params = json!({
         "threadId": thread_id,
         "cwd": cwd,
@@ -143,6 +151,9 @@ pub fn thread_resume(thread_id: &str, cwd: &str, model: &str, mode: &str) -> Val
     });
     if !model.trim().is_empty() {
         params["model"] = json!(model);
+    }
+    if let Some(text) = instructions.filter(|t| !t.trim().is_empty()) {
+        params["developerInstructions"] = json!(text);
     }
     json!({ "id": ID_THREAD, "method": "thread/resume", "params": params })
 }

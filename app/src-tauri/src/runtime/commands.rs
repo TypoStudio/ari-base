@@ -1657,7 +1657,9 @@ impl RuntimeBackend {
                 .and_then(|session| session.native_session_id),
             None => None,
         };
-        let session = super::sessions::start(
+        // The replacement child gets the conversation's instructions as the first one did (§4.4).
+        let instructions = super::instructions::parts_of(self.ctx.as_ref(), deployment_id, &start).text();
+        let session = super::sessions::start_with(
             &self.ctx,
             &self.sessions,
             super::sessions::StartInput {
@@ -1676,6 +1678,7 @@ impl RuntimeBackend {
                 connect_mcp: None,
                 allow_skip_permissions: elevation >= Elevation::Bypass,
             },
+            instructions,
         )
         .await?;
         // The conversation now points at the new child, for this run and the next restart.
@@ -1863,6 +1866,9 @@ impl CommandBackend for RuntimeBackend {
                     );
                     // Plan P4 §3.1: `sessions` chooses the path — a resident session is launched,
                     // a one-shot conversation launches nothing.
+                    // Plan §4.4: the workspace's `extraPrompt` and the page's `instructions`, applied
+                    // by the path itself; refused where the only way in is an argument.
+                    let instructions = super::instructions::parts_of(self.ctx.as_ref(), &deployment, &recorded).text();
                     let started = super::sessions::start_conversation(
                             &self.ctx,
                             &self.sessions,
@@ -1881,6 +1887,7 @@ impl CommandBackend for RuntimeBackend {
                                 connect_mcp: None,
                                 allow_skip_permissions: elevation >= Elevation::Bypass,
                             },
+                            instructions,
                         )
                         .await?;
                     let oneshot = match started {
