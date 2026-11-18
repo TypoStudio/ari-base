@@ -405,3 +405,47 @@ async fn a_page_without_elevation_cannot_approve_a_write_tool_from_the_loop() {
     assert_eq!(outcome.text, "The user did not allow this call.");
     assert!(host.calls().is_empty());
 }
+
+// A late approval after any termination action must never reach a host write.
+async fn proxy_prompt_is_cancelled(action: &str) {
+    let harness = boot().await;
+    let (host, revision) = conversation_with_tools(&harness).await;
+    let session = conversations::session_id(harness.ctx.as_ref(), DEPLOYMENT_A, CONVERSATION).unwrap().unwrap();
+    let dir = config::session_dir(harness.ctx.as_ref(), DEPLOYMENT_A, &session).unwrap();
+    let config: serde_json::Value = serde_json::from_slice(&std::fs::read(dir.join("mcp.json")).unwrap()).unwrap();
+    let url = config["mcpServers"].as_object().unwrap().values().next().unwrap()["url"].as_str().unwrap().to_string();
+    let call = tokio::spawn(async move {
+        reqwest::Client::new().post(url).json(&serde_json::json!({
+            "jsonrpc": "2.0", "id": 1, "method": "tools/call",
+            "params": { "name": "add_note", "arguments": { "title": "must not run" } }
+        })).send().await.unwrap().json::<serde_json::Value>().await.unwrap()
+    });
+    let pending = prompt_of(&harness).await;
+    let body = match action {
+        "conversation.interrupt" => serde_json::json!({"type": action, "turnId": pending["turnId"], "reason": "user"}),
+        "conversation.stop" => serde_json::json!({"type": action, "reason": "user"}),
+        _ => serde_json::json!({"type": action}),
+    };
+    let ended = harness.conversation(1, serde_json::json!(revision), body).await;
+    assert_eq!(ended["type"], "command.completed", "{ended}");
+    let reply = tokio::time::timeout(Duration::from_secs(2), call).await.expect("termination closes the pending call immediately").unwrap();
+    assert_eq!(reply["result"]["isError"], true, "{reply}");
+    harness.ctx.ui_script().push_decision(NativeDecision::Approved);
+    let _late = harness.conversation(1, serde_json::json!(revision_of(&ended)), respond(&pending, "allow")).await;
+    assert!(host.calls().is_empty(), "a late yes ran the write after {action}");
+    let permissions = simple_issue_tracker_relay_lib::runtime::permissions::PermissionTable::new(harness.ctx.clone());
+    assert!(permissions.pending_records(DEPLOYMENT_A, CONVERSATION).unwrap().is_empty(), "the prompt remains open after {action}");
+}
+
+#[tokio::test]
+async fn interrupt_cancels_a_proxy_approval_before_a_late_yes() {
+    proxy_prompt_is_cancelled("conversation.interrupt").await;
+}
+#[tokio::test]
+async fn stop_cancels_a_proxy_approval_before_a_late_yes() {
+    proxy_prompt_is_cancelled("conversation.stop").await;
+}
+#[tokio::test]
+async fn remove_cancels_a_proxy_approval_before_a_late_yes() {
+    proxy_prompt_is_cancelled("conversation.remove").await;
+}

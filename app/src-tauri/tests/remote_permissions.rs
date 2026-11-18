@@ -896,3 +896,24 @@ async fn an_elevation_granted_in_one_conversation_is_not_held_in_another() {
     assert_eq!(asked(), 2, "the other conversation asks for itself");
     assert!(h.core.permissions().pending(A, OTHER_CONV).unwrap().contains(&other));
 }
+
+#[tokio::test]
+async fn bypass_grants_name_one_mode_and_end_on_a_safer_change() {
+    let h = Harness::bundled();
+    h.conversation(BUNDLED_ORIGIN, CONV);
+    for (seq, mode, approve, expected_questions) in [
+        (1, "dontAsk", true, 1),
+        (2, "bypassPermissions", true, 2),
+        (3, "plan", false, 2),
+        (4, "bypassPermissions", true, 3),
+    ] {
+        if approve { h.ctx.ui_script().push_decision(NativeDecision::Approved); }
+        let id = format!("cmd_modeBound{seq:0>12}");
+        let frame = h.command_frame(&id, seq, CONV, serde_json::json!({"type":"conversation.set-mode", "mode":mode}));
+        let event = h.relay(&frame).await;
+        assert_eq!(event["type"], "command.completed", "{event}");
+        let questions = h.ctx.ui_script().requests();
+        assert_eq!(questions.len(), expected_questions, "mode {mode}");
+        if approve { assert!(questions.last().unwrap().detail.contains(mode), "the native question must name {mode}"); }
+    }
+}

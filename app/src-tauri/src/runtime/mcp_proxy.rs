@@ -60,6 +60,7 @@ struct Grant {
     /// The server name this launch's config gives the proxy (`mcp::server_alias`).
     alias: String,
     gate: Arc<ToolGate>,
+    cancel: Cancel,
 }
 
 fn grants() -> &'static Mutex<HashMap<String, Grant>> {
@@ -83,7 +84,11 @@ pub fn register(
     OsRng.fill_bytes(&mut secret);
     let capability = URL_SAFE_NO_PAD.encode(secret);
     let mut g = grants().lock().expect("mcp grants");
-    g.retain(|_, grant| grant.origin != origin || grant.session_id != session_id);
+    g.retain(|_, grant| {
+        let keep = grant.origin != origin || grant.session_id != session_id;
+        if !keep { grant.cancel.cancel(); }
+        keep
+    });
     g.insert(
         capability.clone(),
         Grant {
@@ -92,6 +97,7 @@ pub fn register(
             session_id: session_id.to_string(),
             alias: alias.to_string(),
             gate,
+            cancel: Cancel::new(),
         },
     );
     Ok(format!("http://127.0.0.1:{port}{PREFIX}{capability}"))
@@ -105,7 +111,26 @@ pub fn release(url: &str) {
     let Some((_, capability)) = url.rsplit_once(PREFIX) else {
         return;
     };
-    grants().lock().expect("mcp grants").remove(capability);
+    if let Some(grant) = grants().lock().expect("mcp grants").remove(capability) {
+        grant.cancel.cancel();
+    }
+}
+
+/// End pending proxy calls immediately; a late approval cannot run a write.
+pub fn cancel_session(origin: &str, session_id: &str) {
+    for grant in grants().lock().expect("mcp grants").values() {
+        if grant.origin == origin && grant.session_id == session_id { grant.cancel.cancel(); }
+    }
+}
+
+/// A new prompt gets a new cancellation generation. Already-running requests keep the old one.
+pub fn begin_turn(origin: &str, session_id: &str) {
+    for grant in grants().lock().expect("mcp grants").values_mut() {
+        if grant.origin == origin && grant.session_id == session_id {
+            grant.cancel.cancel();
+            grant.cancel = Cancel::new();
+        }
+    }
 }
 
 /// The server alias of the session's live capability, if it has one. What the bridge strips from a
@@ -282,7 +307,7 @@ impl LaunchGate for Bound {
                 return Refusal::NoTools.outcome();
             };
             let caller = ToolCaller { origin: &self.0.origin, conversation_id: &conversation, turn_id: "", path: CallPath::Proxy };
-            self.0.gate.call(&caller, name, arguments, &Cancel::new()).await
+            self.0.gate.call(&caller, name, arguments, &self.0.cancel).await
         })
     }
 }

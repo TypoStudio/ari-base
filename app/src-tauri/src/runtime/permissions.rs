@@ -195,7 +195,7 @@ pub struct Elevations {
 #[derive(Default)]
 struct ElevationState {
     /// The level and the working folder the question named.
-    granted: HashMap<(String, String), (Elevation, String)>,
+    granted: HashMap<(String, String), (Elevation, String, String)>,
     /// How many times each conversation's elevation was ended, and every one's at once.
     ended: HashMap<(String, String), u64>,
     ended_all: u64,
@@ -227,15 +227,15 @@ impl Elevations {
 
     /// What this computer granted in one conversation while it works in `folder`. `None` when
     /// nothing was, or when the grant named another folder.
-    pub fn level(&self, deployment_id: &str, conversation_id: &str, folder: &str) -> Elevation {
+    pub fn level(&self, deployment_id: &str, conversation_id: &str, folder: &str, mode: &str) -> Elevation {
         self.state
             .lock()
             .ok()
             .and_then(|s| {
                 s.granted
                     .get(&key(deployment_id, conversation_id))
-                    .filter(|(_, granted_in)| granted_in == folder)
-                    .map(|(level, _)| *level)
+                    .filter(|(_, granted_in, granted_mode)| granted_in == folder && granted_mode == mode)
+                    .map(|(level, _, _)| *level)
             })
             .unwrap_or(Elevation::None)
     }
@@ -265,6 +265,7 @@ impl Elevations {
         conversation_id: &str,
         level: Elevation,
         folder: &str,
+        mode: &str,
         generation: u64,
     ) -> bool {
         let Ok(mut s) = self.state.lock() else {
@@ -275,10 +276,10 @@ impl Elevations {
             return false;
         }
         let held = match s.granted.get(&key) {
-            Some((held, granted_in)) if granted_in == folder => (*held).max(level),
+            Some((held, granted_in, granted_mode)) if granted_in == folder && granted_mode == mode => (*held).max(level),
             _ => level,
         };
-        s.granted.insert(key, (held, folder.to_string()));
+        s.granted.insert(key, (held, folder.to_string(), mode.to_string()));
         true
     }
 
@@ -350,6 +351,7 @@ pub async fn elevation_of(
     deployment_id: &str,
     conversation_id: &str,
     workspace_id: Option<&str>,
+    mode: Option<&str>,
 ) -> Elevation {
     let baseline = super::origins::trust_kind_of(ctx, deployment_id)
         .map(baseline)
@@ -357,6 +359,11 @@ pub async fn elevation_of(
     if !elevations.holds(deployment_id, conversation_id) {
         return baseline;
     }
+    let start = super::conversations::load_start(ctx, deployment_id, conversation_id).unwrap_or_default();
+    let mode = match mode {
+        Some(mode) => mode.to_string(),
+        None => super::sessions::initial_mode(ctx, &start.runner_id, &start.mode).await,
+    };
     let workspace = match workspace_id {
         Some(workspace) => workspace.to_string(),
         None => super::conversations::load_start(ctx, deployment_id, conversation_id)
@@ -364,7 +371,7 @@ pub async fn elevation_of(
             .workspace_id,
     };
     let folder = folder_shown(ctx, deployment_id, &workspace).await;
-    baseline.max(elevations.level(deployment_id, conversation_id, &folder))
+    baseline.max(elevations.level(deployment_id, conversation_id, &folder, &mode))
 }
 
 /// The working folder of `workspace_id` as the elevation question shows it, and as a grant is
@@ -1509,29 +1516,29 @@ mod tests {
     fn an_elevation_belongs_to_one_conversation_and_ends_with_it() {
         const DIR: &str = "/work/docs";
         let table = Elevations::new();
-        let grant = |d, c, level| assert!(table.grant(d, c, level, DIR, table.generation(d, c)));
-        assert_eq!(table.level(A, CONV, DIR), Elevation::None);
+        let grant = |d, c, level| assert!(table.grant(d, c, level, DIR, "default", table.generation(d, c)));
+        assert_eq!(table.level(A, CONV, DIR, "default"), Elevation::None);
 
         grant(A, CONV, Elevation::Approve);
-        assert_eq!(table.level(A, CONV, DIR), Elevation::Approve);
-        assert_eq!(table.level(A, "conv_other", DIR), Elevation::None, "another conversation");
-        assert_eq!(table.level(B, CONV, DIR), Elevation::None, "the same id on another origin");
+        assert_eq!(table.level(A, CONV, DIR, "default"), Elevation::Approve);
+        assert_eq!(table.level(A, "conv_other", DIR, "default"), Elevation::None, "another conversation");
+        assert_eq!(table.level(B, CONV, DIR, "default"), Elevation::None, "the same id on another origin");
 
         // A grant never lowers what is held.
         grant(A, CONV, Elevation::Bypass);
         grant(A, CONV, Elevation::Approve);
-        assert_eq!(table.level(A, CONV, DIR), Elevation::Bypass);
+        assert_eq!(table.level(A, CONV, DIR, "default"), Elevation::Bypass);
 
         grant(A, "conv_other", Elevation::Approve);
         table.end(A, CONV);
-        assert_eq!(table.level(A, CONV, DIR), Elevation::None);
+        assert_eq!(table.level(A, CONV, DIR, "default"), Elevation::None);
         assert!(!table.holds(A, CONV));
-        assert_eq!(table.level(A, "conv_other", DIR), Elevation::Approve, "ending one ends one");
+        assert_eq!(table.level(A, "conv_other", DIR, "default"), Elevation::Approve, "ending one ends one");
 
         grant(B, CONV, Elevation::Approve);
         table.end_all();
-        assert_eq!(table.level(A, "conv_other", DIR), Elevation::None);
-        assert_eq!(table.level(B, CONV, DIR), Elevation::None);
+        assert_eq!(table.level(A, "conv_other", DIR, "default"), Elevation::None);
+        assert_eq!(table.level(B, CONV, DIR, "default"), Elevation::None);
 
         // The baseline is one match on the trust kind (owner decision Q2).
         assert_eq!(baseline(TrustKind::Bundled), Elevation::Approve);
@@ -1545,13 +1552,13 @@ mod tests {
     #[test]
     fn a_grant_is_for_one_folder_and_not_after_its_conversation_ended() {
         let table = Elevations::new();
-        assert!(table.grant(A, CONV, Elevation::Bypass, "/work/docs", table.generation(A, CONV)));
-        assert_eq!(table.level(A, CONV, "/work/docs"), Elevation::Bypass);
-        assert_eq!(table.level(A, CONV, "/work/secret"), Elevation::None, "another folder");
+        assert!(table.grant(A, CONV, Elevation::Bypass, "/work/docs", "default", table.generation(A, CONV)));
+        assert_eq!(table.level(A, CONV, "/work/docs", "default"), Elevation::Bypass);
+        assert_eq!(table.level(A, CONV, "/work/secret", "default"), Elevation::None, "another folder");
         assert!(table.holds(A, CONV));
-        assert!(table.grant(A, CONV, Elevation::Approve, "/work/secret", table.generation(A, CONV)));
-        assert_eq!(table.level(A, CONV, "/work/secret"), Elevation::Approve, "replaced, not raised");
-        assert_eq!(table.level(A, CONV, "/work/docs"), Elevation::None);
+        assert!(table.grant(A, CONV, Elevation::Approve, "/work/secret", "default", table.generation(A, CONV)));
+        assert_eq!(table.level(A, CONV, "/work/secret", "default"), Elevation::Approve, "replaced, not raised");
+        assert_eq!(table.level(A, CONV, "/work/docs", "default"), Elevation::None);
 
         for end in [
             &(|t: &Elevations| t.end(A, CONV)) as &dyn Fn(&Elevations),
@@ -1559,14 +1566,14 @@ mod tests {
         ] {
             let asked_at = table.generation(A, CONV);
             end(&table); // while the question is on screen
-            assert!(!table.grant(A, CONV, Elevation::Bypass, "/work/docs", asked_at));
+            assert!(!table.grant(A, CONV, Elevation::Bypass, "/work/docs", "default", asked_at));
             assert!(!table.holds(A, CONV), "nothing granted");
         }
         // Another conversation's stop changes nothing for this one's question.
         let asked_at = table.generation(A, CONV);
         table.end(A, "conv_other");
         table.end(B, CONV);
-        assert!(table.grant(A, CONV, Elevation::Approve, "/work/docs", asked_at));
+        assert!(table.grant(A, CONV, Elevation::Approve, "/work/docs", "default", asked_at));
     }
 
     /// A refusal quiets the whole origin for [`REFUSAL_COOLDOWN`], not just the conversation it was
@@ -1590,7 +1597,7 @@ mod tests {
 
         // Neither a yes in one conversation nor a stop lifts it: a page cannot stop a conversation,
         // start a new one and be asked again. 전체 작업 중단 at this computer does.
-        assert!(table.grant(B, CONV, Elevation::Approve, "/w", table.generation(B, CONV)));
+        assert!(table.grant(B, CONV, Elevation::Approve, "/w", "default", table.generation(B, CONV)));
         table.end(B, CONV);
         assert!(table.recently_refused(B, Elevation::Bypass, soon));
         table.end_all();

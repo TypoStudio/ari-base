@@ -629,7 +629,7 @@ impl CommandCore {
             {
                 let start = super::conversations::load_start(self.ctx.as_ref(), deployment_id, &conversation_id)
                     .unwrap_or_default();
-                self.unrestricted_runner(&start.runner_id).await.then(|| (String::new(), None, true))
+                self.unrestricted_runner(&start.runner_id).await.then(|| (start.mode.clone(), None, true))
             }
             _ => None,
         };
@@ -641,10 +641,20 @@ impl CommandCore {
                     "이 러너는 묻지 않고 파일을 바꾸고 명령을 실행합니다.".to_string(),
                 )
             });
-            let workspace = start.as_ref().map(|s| s.workspace_id.as_str());
-            if needs > self.elevation_of(deployment_id, &conversation_id, workspace).await {
+            let workspace = start.as_ref().map(|s| s.workspace_id.as_str()).unwrap_or("");
+            let stored = super::conversations::load_start(self.ctx.as_ref(), deployment_id, &conversation_id).unwrap_or_default();
+            let workspace = if start.is_some() { workspace } else { &stored.workspace_id };
+            let folder = self.folder_shown(deployment_id, workspace).await;
+            let baseline = super::origins::trust_kind_of(self.ctx.as_ref(), deployment_id)
+                .map(super::permissions::baseline).unwrap_or(Elevation::None);
+            let held = self.elevations.level(deployment_id, &conversation_id, &folder, &mode);
+            // A mode change ends the previous grant, even when the new mode needs no question.
+            if matches!(inner, InnerCommand::ConversationSetMode(_)) && held == Elevation::None {
+                self.elevations.end(deployment_id, &conversation_id);
+            }
+            if needs > baseline.max(held) {
                 if let Err((code, message)) =
-                    self.ask_elevation(deployment_id, &conversation_id, needs, start, trigger).await
+                    self.ask_elevation(deployment_id, &conversation_id, needs, start, Some(mode), trigger).await
                 {
                     return self
                         .finish(
@@ -735,7 +745,7 @@ impl CommandCore {
                 // S-01: an approval of a write or exec tool from a page that holds no elevation
                 // asks this computer once for the conversation, then is decided again from the top
                 // — the prompt may have been answered by another tab meanwhile.
-                let decided = match decide(self.elevation_of(deployment_id, &conversation_id, None).await) {
+                let decided = match decide(self.elevation_of(deployment_id, &conversation_id, None, None).await) {
                     Err(PermissionError::NeedsElevation) => {
                         // The question names the prompt that set it off.
                         let trigger = self
@@ -754,11 +764,12 @@ impl CommandCore {
                                 &conversation_id,
                                 Elevation::Approve,
                                 None,
+                                None,
                                 trigger,
                             )
                             .await
                         {
-                            Ok(()) => decide(self.elevation_of(deployment_id, &conversation_id, None).await)
+                            Ok(()) => decide(self.elevation_of(deployment_id, &conversation_id, None, None).await)
                                 .map_err(|e| (e.code(), e.message())),
                             Err(refused) => Err(refused),
                         }
@@ -908,6 +919,7 @@ impl CommandCore {
         deployment_id: &str,
         conversation_id: &str,
         workspace_id: Option<&str>,
+        mode: Option<&str>,
     ) -> Elevation {
         super::permissions::elevation_of(
             self.ctx.as_ref(),
@@ -915,6 +927,7 @@ impl CommandCore {
             deployment_id,
             conversation_id,
             workspace_id,
+            mode,
         )
         .await
     }
@@ -940,6 +953,7 @@ impl CommandCore {
         conversation_id: &str,
         level: Elevation,
         start: Option<super::conversations::StartMeta>,
+        mode: Option<String>,
         trigger: Option<(String, String)>,
     ) -> Result<(), (&'static str, String)> {
         let denied = || {
@@ -967,7 +981,11 @@ impl CommandCore {
                 .unwrap_or_default(),
         };
         let folder = self.folder_shown(deployment_id, &start.workspace_id).await;
-        let request = elevation_question(deployment_id, level, &start, &folder, trigger.as_ref());
+        let mode = match mode {
+            Some(mode) => mode,
+            None => super::sessions::initial_mode(self.ctx.as_ref(), &start.runner_id, &start.mode).await,
+        };
+        let request = elevation_question(deployment_id, level, &start, &folder, &mode, trigger.as_ref());
         let ctx = Arc::clone(&self.ctx);
         // The in-flight marker travels with the question, so it is held as long as the window is
         // up even if this command is dropped, and comes back to be released after the answer is
@@ -982,7 +1000,7 @@ impl CommandCore {
             NativeDecision::Approved => {
                 if self
                     .elevations
-                    .grant(deployment_id, conversation_id, level, &folder, generation)
+                    .grant(deployment_id, conversation_id, level, &folder, &mode, generation)
                 {
                     Ok(())
                 } else {
@@ -1077,8 +1095,13 @@ impl CommandCore {
             }
             _ => None,
         };
+        let mode = match inner {
+            InnerCommand::ConversationStart(start) => Some(super::sessions::initial_mode(self.ctx.as_ref(), &start.runner_id, &start.mode).await),
+            InnerCommand::ConversationSetMode(set) => Some(set.mode.clone()),
+            _ => None,
+        };
         let elevation = self
-            .elevation_of(deployment_id, inner.common().conversation_id, workspace)
+            .elevation_of(deployment_id, inner.common().conversation_id, workspace, mode.as_deref())
             .await;
         match self
             .backend
@@ -1295,6 +1318,7 @@ fn elevation_question(
     level: Elevation,
     start: &super::conversations::StartMeta,
     folder: &str,
+    mode: &str,
     trigger: Option<&(String, String)>,
 ) -> NativeConfirm {
     let bypass = level >= Elevation::Bypass;
@@ -1307,8 +1331,7 @@ fn elevation_question(
         (
             "이 대화를 확인 없이 실행하도록 할까요?",
             format!(
-                "허용하면 앱을 끝낼 때까지 {origin} 의 모든 화면이 이 대화를 묻지 않고 실행하는 \
-                 모드로 바꿀 수 있고, 이 대화의 도구 사용(파일 쓰기·명령 실행)도 승인할 수 있습니다."
+                "허용하면 앱을 끝낼 때까지 {origin} 의 모든 화면이 이 대화를 아래에 표시된 모드로 실행하고, 이 대화의 도구 사용(파일 쓰기·명령 실행)도 승인할 수 있습니다."
             ),
         )
     } else {
@@ -1325,11 +1348,12 @@ fn elevation_question(
         deployment_id: deployment_id.to_string(),
         summary: summary.to_string(),
         detail: format!(
-            "요청한 곳\t{}\n대화\t{}\n러너\t{}\n작업 폴더\t{}\n{}{meaning}",
+            "요청한 곳\t{}\n대화\t{}\n러너\t{}\n작업 폴더\t{}\n모드\t{}\n{}{meaning}",
             origin,
             if title.is_empty() { "(제목 없음)".to_string() } else { title },
             if runner.is_empty() { "(기본)".to_string() } else { runner },
             one_line(folder, 240),
+            super::confirm_window::visible(mode),
             match trigger {
                 Some((tool, summary)) => format!(
                     "도구\t{}\n요청 내용\t{}\n",

@@ -2496,6 +2496,8 @@ pub async fn send_prompt(
         return Err("세션 입력이 닫혔습니다".to_string());
     };
 
+    mcp_proxy::begin_turn(deployment_id, id);
+
     // The JSON-RPC transports compose their own turn, and cannot send one before the
     // handshake has produced a session id — until then the prompt is parked.
     let protocol = store.get_by_key(&key).await.map(|s| s.protocol);
@@ -2545,6 +2547,7 @@ pub async fn interrupt(
     deployment_id: &str,
     id: &str,
 ) -> Result<(), String> {
+    mcp_proxy::cancel_session(deployment_id, id);
     let key = SessionKey::new(deployment_id, id);
     let meta = store
         .get_by_key(&key)
@@ -2793,6 +2796,7 @@ fn answer_tool_request(
 }
 
 pub async fn stop(store: &SessionStore, deployment_id: &str, id: &str) -> Result<(), String> {
+    mcp_proxy::cancel_session(deployment_id, id);
     let mut g = store.inner.lock().await;
     let e = g
         .get_mut(&SessionKey::new(deployment_id, id))
@@ -2839,6 +2843,7 @@ pub async fn remove(
     deployment_id: &str,
     id: &str,
 ) -> Result<(), String> {
+    mcp_proxy::cancel_session(deployment_id, id);
     let key = SessionKey::new(deployment_id, id);
     {
         let mut g = store.inner.lock().await;

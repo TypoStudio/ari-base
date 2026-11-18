@@ -381,13 +381,13 @@ mod tests {
         use crate::runtime::permissions::{Elevation, Elevations};
         let h = harness(FakeSessions::with_session(A, "s1"));
         let elevations = Arc::new(Elevations::new());
-        assert!(elevations.grant(A, "conv_a", Elevation::Bypass, "/w", elevations.generation(A, "conv_a")));
-        assert!(elevations.grant(B, "conv_b", Elevation::Approve, "/w", elevations.generation(B, "conv_b")));
+        assert!(elevations.grant(A, "conv_a", Elevation::Bypass, "/w", "default", elevations.generation(A, "conv_a")));
+        assert!(elevations.grant(B, "conv_b", Elevation::Approve, "/w", "default", elevations.generation(B, "conv_b")));
         h.lifecycle.set_elevations(Arc::clone(&elevations));
 
         h.lifecycle.abort_all_work().await;
-        assert_eq!(elevations.level(A, "conv_a", "/w"), Elevation::None);
-        assert_eq!(elevations.level(B, "conv_b", "/w"), Elevation::None);
+        assert_eq!(elevations.level(A, "conv_a", "/w", "default"), Elevation::None);
+        assert_eq!(elevations.level(B, "conv_b", "/w", "default"), Elevation::None);
     }
 
     /// 전체 작업 중단 stops work everywhere and changes no connection status — it is the separate

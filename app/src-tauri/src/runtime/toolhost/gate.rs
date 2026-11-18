@@ -207,8 +207,9 @@ impl ToolGate {
         let token = GateToken::new();
         let run = tokio::time::timeout(spec.timeout, host.call(&token, caller, &spec.name, args));
         let answer = tokio::select! {
-            answer = run => answer,
+            biased;
             () = cancel.cancelled() => return Refusal::Cancelled.outcome(),
+            answer = run => answer,
         };
         match answer {
             Err(_) | Ok(Err(ToolError::Timeout)) => Refusal::TimedOut.outcome(),
@@ -302,7 +303,7 @@ impl ToolGate {
             .map(|start| start.mode)
             .unwrap_or_default();
         mode == BYPASS_MODE
-            && permissions::elevation_of(self.ctx.as_ref(), &self.elevations, caller.origin, &conversation, None).await
+            && permissions::elevation_of(self.ctx.as_ref(), &self.elevations, caller.origin, &conversation, None, None).await
                 >= Elevation::Bypass
     }
 
@@ -361,8 +362,9 @@ impl ToolGate {
         self.permissions.record(origin, conversation, event);
 
         let decision = tokio::select! {
-            decision = rx => decision.ok(),
+            biased;
             () = cancel.cancelled() => return Err(Refusal::Cancelled), // `prompt` closes the row
+            decision = rx => decision.ok(),
             () = closed_elsewhere(&mut events, &permission_id) => {
                 prompt.settle();
                 return Err(Refusal::NotAllowed);
@@ -676,7 +678,7 @@ mod tests {
         /// What the command core and the backend do with a `permission.respond`: decide at the
         /// page's elevation, then wake the call through the sealed reference.
         async fn respond(&self, origin: &str, record: &PendingRecord, hash: &str, decision: Decision) -> Result<bool, PermissionError> {
-            let elevation = permissions::elevation_of(self.ctx.as_ref(), &self.elevations, origin, CONV, None).await;
+            let elevation = permissions::elevation_of(self.ctx.as_ref(), &self.elevations, origin, CONV, None, None).await;
             let option = if decision == Decision::Allow { "allow" } else { "deny" };
             self.table.decide(origin, CONV, &record.permission_id, hash, &record.turn_id, option, decision, elevation)?;
             let internal = self.table.internal_ref(origin, CONV, &record.permission_id).expect("ref").expect("sealed");
@@ -771,7 +773,7 @@ mod tests {
             let f = fixture(SERVER, mode);
             if granted {
                 let generation = f.elevations.generation(SERVER, CONV);
-                assert!(f.elevations.grant(SERVER, CONV, Elevation::Bypass, "기본 작업 폴더", generation));
+                assert!(f.elevations.grant(SERVER, CONV, Elevation::Bypass, "기본 작업 폴더", mode, generation));
             }
             let call = f.call(SERVER, "add_note", json!({ "title": "x" }), Cancel::new());
             tokio::time::sleep(Duration::from_millis(100)).await;
