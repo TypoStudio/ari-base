@@ -286,6 +286,39 @@ pub fn run_path_of(runner: &Runner) -> RunPath {
     })
 }
 
+/// Whether a conversation on `runner` runs a CLI that cannot ask before acting (plan §3.3, S-11):
+/// a one-shot CLI whose `runners::oneshot_policy` is the unrestricted form. Such a conversation
+/// starts, and each of its prompts spawns, only while this computer's bypass grant holds.
+pub fn unrestricted_oneshot(runner: &Runner) -> bool {
+    matches!(run_path_of(runner), RunPath::OneShot(OneShotKind::Cli))
+        && matches!(runner, Runner::Cli(cli) if super::runners::oneshot_policy(&cli.r#type) == super::runners::OneshotPolicy::Unrestricted)
+}
+
+/// What [`start_conversation`] started.
+#[derive(Debug)]
+pub enum Started {
+    /// A resident CLI session, launched.
+    Resident(AgentSession),
+    /// Nothing: a one-shot conversation has no child; each prompt is one turn (`oneshot`).
+    OneShot(OneShotKind),
+}
+
+/// Starts a conversation on its runner's run path (plan §3.1) — the one entry `conversation.start`
+/// calls. `Resident` launches the session as [`start`] does; `OneShot` launches nothing.
+pub async fn start_conversation(
+    ctx: &SharedRuntime,
+    store: &SessionStore,
+    input: StartInput,
+) -> Result<Started, String> {
+    let runner = super::runners::find(ctx.as_ref(), &input.runner_id)
+        .await
+        .map_err(|_| format!("runner not found: {}", input.runner_id))?;
+    match run_path_of(&runner) {
+        RunPath::Resident(_) => start(ctx, store, input).await.map(Started::Resident),
+        RunPath::OneShot(kind) => Ok(Started::OneShot(kind)),
+    }
+}
+
 /// Thinking effort levels each protocol takes (IST-111) — the same lists as the web's
 /// `effortLevelsFor`. Empty for a protocol with no way to set one.
 pub fn effort_levels(protocol: Option<Protocol>) -> &'static [&'static str] {

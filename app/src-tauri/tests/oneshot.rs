@@ -153,6 +153,7 @@ impl Harness {
                 PromptInput {
                     command_id: command_id.into(),
                     text: text.into(),
+                    unrestricted_allowed: false,
                 },
             )
             .expect("the prompt is accepted");
@@ -246,7 +247,7 @@ async fn a_second_prompt_during_a_turn_is_refused() {
     harness.prompt("cmd_1", "첫 질문");
     let refused = harness
         .oneshot
-        .prompt(&harness.deployment, CONV, PromptInput { command_id: "cmd_2".into(), text: "둘째".into() })
+        .prompt(&harness.deployment, CONV, PromptInput { command_id: "cmd_2".into(), text: "둘째".into(), unrestricted_allowed: false })
         .expect_err("a turn is in flight");
     assert!(refused.contains("preempted"), "{refused}");
     release.send(true).expect("release");
@@ -487,7 +488,7 @@ mod http {
 
         pub fn prompt(&self, command_id: &str, text: &str) {
             self.oneshot
-                .prompt(ORIGIN, CONV, PromptInput { command_id: command_id.into(), text: text.into() })
+                .prompt(ORIGIN, CONV, PromptInput { command_id: command_id.into(), text: text.into(), unrestricted_allowed: false })
                 .expect("accepted");
         }
 
@@ -738,5 +739,249 @@ mod http {
         assert_eq!(error["code"], "model_error");
         assert!(error["message"].as_str().unwrap().contains("model is overloaded"), "{error}");
         assert_eq!(http.of("turn.ended")[0]["outcome"], "failed");
+    }
+}
+
+// ---------------------------------------------------------------------------
+// One-shot CLIs that cannot ask: the native bypass grant, at the start and at every prompt
+// (plan P4 §3.3, S-11, review rule 5 as amended by owner question Q1)
+// ---------------------------------------------------------------------------
+
+#[cfg(unix)]
+mod unrestricted {
+    use super::*;
+    use simple_issue_tracker_relay_lib::runtime::commands::{CommandBackend, CommandCore, CommandMeta, InMemoryScope, RuntimeBackend, ScopeCheck};
+    use simple_issue_tracker_relay_lib::runtime::native::{NativeConfirmKind, NativeDecision};
+    use simple_issue_tracker_relay_lib::runtime::oneshot::RuntimeModelRunner;
+    use simple_issue_tracker_relay_lib::runtime::origins::{self, TrustKind};
+    use simple_issue_tracker_relay_lib::runtime::protocol::InnerCommand;
+    use simple_issue_tracker_relay_lib::runtime::runners::{self, CliRunner, HttpRunner, Runner};
+    use simple_issue_tracker_relay_lib::runtime::sessions;
+
+    const BROWSER: &str = "bk_test";
+
+    struct Core {
+        ctx: Arc<InMemoryRuntimeContext>,
+        core: CommandCore,
+        backend: Arc<RuntimeBackend>,
+        origin: &'static str,
+        argv: std::path::PathBuf,
+        _work: tempfile::TempDir,
+        next: std::cell::Cell<u32>,
+    }
+
+    /// A core over a real backend and coordinator, an origin of `kind`, and a `custom` CLI runner
+    /// (no session protocol, no one-shot policy row: the unrestricted form) whose every spawn is a
+    /// line in `argv`.
+    async fn core(origin: &'static str, kind: TrustKind) -> Core {
+        use std::os::unix::fs::PermissionsExt;
+        let ctx = Arc::new(InMemoryRuntimeContext::new());
+        origins::ensure_origin(ctx.as_ref(), origin, kind, "test").expect("origin");
+        let work = tempfile::tempdir().expect("work");
+        let argv = work.path().join("argv.log");
+        let script = work.path().join("fake-cli.sh");
+        std::fs::write(&script, format!("#!/bin/sh\nprintf '%s\\n' \"$*\" >> '{}'\necho answered\n", argv.display())).expect("script");
+        std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).expect("chmod");
+        let mut settings = sessions::load_settings(ctx.as_ref()).await.expect("settings");
+        settings.default_cwd = Some(work.path().display().to_string());
+        sessions::save_settings(ctx.as_ref(), settings).await.expect("save settings");
+        runners::save(
+            ctx.as_ref(),
+            &[Runner::Cli(CliRunner {
+                id: "rnr_cli".into(),
+                r#type: "custom".into(),
+                name: "fake".into(),
+                binary: script.display().to_string(),
+                args_template: vec!["{{prompt}}".into()],
+                stdin_mode: "arg".into(),
+                cwd_required: true,
+                ..Default::default()
+            })],
+        )
+        .await
+        .expect("runner");
+        build(ctx, origin, argv, work, false)
+    }
+
+    /// The core again over the same storage — what a restart leaves: no grant survives it.
+    fn build(ctx: Arc<InMemoryRuntimeContext>, origin: &'static str, argv: std::path::PathBuf, work: tempfile::TempDir, existing: bool) -> Core {
+        let shared: Arc<dyn RuntimeContext> = Arc::clone(&ctx) as Arc<dyn RuntimeContext>;
+        let backend = Arc::new(RuntimeBackend::new(Arc::clone(&shared)));
+        backend.set_oneshot(Arc::new(Oneshot::new(
+            Arc::clone(&shared),
+            Arc::new(RuntimeModelRunner::new(Arc::clone(&shared), backend.sessions().clone())) as Arc<dyn ModelRunner>,
+        )));
+        let scope = Arc::new(InMemoryScope::new());
+        scope.approve_browser(origin, BROWSER);
+        if existing {
+            scope.remember_conversation(origin, CONV);
+        }
+        let core = CommandCore::new(shared, scope as Arc<dyn ScopeCheck>, Arc::clone(&backend) as Arc<dyn CommandBackend>);
+        Core { ctx, core, backend, origin, argv, _work: work, next: std::cell::Cell::new(0) }
+    }
+
+    impl Core {
+        fn restart(self) -> Core {
+            let Core { ctx, origin, argv, _work, next, .. } = self;
+            let core = build(ctx, origin, argv, _work, true);
+            // Command ids are the page's; a restarted app still knows the ones it has seen.
+            core.next.set(next.get());
+            core
+        }
+
+        async fn send(&self, kind: &str, extra: serde_json::Value) -> Result<serde_json::Value, String> {
+            let n = self.next.get() + 1;
+            self.next.set(n);
+            let mut command = serde_json::json!({
+                "type": kind,
+                "commandId": format!("cmd_{n}"),
+                "clientRequestId": format!("req_{n}"),
+                "conversationId": CONV,
+                "generation": 1,
+                "issuedAtMs": 1_789_000_000_000u64,
+            });
+            for (k, v) in extra.as_object().expect("object") {
+                command[k] = v.clone();
+            }
+            let inner: InnerCommand = serde_json::from_value(command).expect("a command");
+            let outcome = self
+                .core
+                .handle(self.origin, inner, CommandMeta { browser_key_id: BROWSER.into(), device_id: "dev_test".into(), local: true })
+                .await;
+            match outcome.rejected_code() {
+                Some(code) => Err(code.to_string()),
+                None => Ok(serde_json::to_value(&outcome.response).expect("json")),
+            }
+        }
+
+        async fn start(&self) -> Result<serde_json::Value, String> {
+            self.send("conversation.start", serde_json::json!({ "runnerId": "rnr_cli", "model": "", "mode": "" })).await
+        }
+
+        /// A prompt, and — when it was accepted — its turn run to the end.
+        async fn prompt(&self, text: &str) -> Result<serde_json::Value, String> {
+            let before = self.count("turn.ended");
+            let answer = self.send("conversation.prompt", serde_json::json!({ "text": text })).await?;
+            for _ in 0..500 {
+                if self.count("turn.ended") > before {
+                    return Ok(answer);
+                }
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+            panic!("the turn never ended");
+        }
+
+        fn count(&self, kind: &str) -> usize {
+            EventLog::new(Arc::clone(&self.ctx) as Arc<dyn RuntimeContext>)
+                .events_after(self.origin, CONV, 1, CURSOR_START)
+                .expect("events")
+                .iter()
+                .filter(|e| e.kind == kind)
+                .count()
+        }
+
+        fn spawns(&self) -> usize {
+            std::fs::read_to_string(&self.argv).map(|t| t.lines().count()).unwrap_or(0)
+        }
+
+        fn bypass_questions(&self) -> usize {
+            self.ctx
+                .ui_script()
+                .requests()
+                .iter()
+                .filter(|r| matches!(r.kind, NativeConfirmKind::Elevation { bypass: true }))
+                .count()
+        }
+    }
+
+    /// S-11. No child before this computer says yes; a no starts nothing — and the bundled screen,
+    /// which approves ordinary tools by itself, is asked too.
+    #[tokio::test]
+    async fn an_unrestricted_runner_starts_nothing_until_this_computer_agrees() {
+        let refused = core("https://one.example-unrestricted-no.test", TrustKind::Standalone).await;
+        refused.ctx.ui_script().push_decision(NativeDecision::Denied);
+        assert_eq!(refused.start().await.unwrap_err(), "native_denied");
+        assert_eq!(refused.bypass_questions(), 1);
+        assert_eq!(refused.spawns(), 0);
+
+        for (origin, kind) in [
+            ("https://one.example-unrestricted-yes.test", TrustKind::Standalone),
+            ("app://bundled", TrustKind::Bundled),
+        ] {
+            let agreed = core(origin, kind).await;
+            agreed.ctx.ui_script().push_decision(NativeDecision::Approved);
+            agreed.start().await.expect("started after the native yes");
+            assert_eq!(agreed.bypass_questions(), 1, "{origin}: the question was asked");
+            let question = agreed.ctx.ui_script().requests()[0].clone();
+            assert!(question.detail.contains("묻지 않고 파일을 바꾸고 명령을 실행"), "{}", question.detail);
+            assert!(question.detail.contains("rnr_cli"), "names the runner: {}", question.detail);
+            assert_eq!(agreed.spawns(), 0, "a one-shot start spawns nothing");
+            agreed.prompt("하나").await.expect("prompt");
+            assert_eq!(agreed.spawns(), 1, "{origin}");
+        }
+    }
+
+    /// S-11. The grant is checked before every spawn, not only at the start: after a stop, after
+    /// 전체 작업 중단, after a restart, and after the runner was edited into an unrestricted type under
+    /// the same run path, the next prompt spawns nothing until this computer agrees again.
+    #[tokio::test]
+    async fn an_unrestricted_runner_is_asked_about_again_once_its_grant_is_gone() {
+        // After `conversation.stop`.
+        let h = core("https://one.example-again-stop.test", TrustKind::Standalone).await;
+        h.ctx.ui_script().push_decision(NativeDecision::Approved);
+        h.start().await.expect("start");
+        h.prompt("하나").await.expect("first prompt");
+        assert_eq!(h.spawns(), 1);
+        h.send("conversation.stop", serde_json::json!({ "reason": "user" })).await.expect("stop");
+        h.ctx.ui_script().push_decision(NativeDecision::Denied);
+        assert_eq!(h.prompt("둘").await.unwrap_err(), "native_denied");
+        assert_eq!(h.spawns(), 1, "nothing spawned after the grant ended");
+        assert_eq!(h.bypass_questions(), 2, "asked again");
+
+        // After 전체 작업 중단 (every grant ends), then a yes.
+        let h = core("https://one.example-again-abort.test", TrustKind::Standalone).await;
+        h.ctx.ui_script().push_decision(NativeDecision::Approved);
+        h.start().await.expect("start");
+        h.core.elevations().end_all();
+        h.ctx.ui_script().push_decision(NativeDecision::Approved);
+        h.prompt("하나").await.expect("asked and agreed");
+        assert_eq!(h.bypass_questions(), 2);
+        assert_eq!(h.spawns(), 1);
+
+        // After a restart: a fresh core over the same storage holds no grant.
+        let h = core("https://one.example-again-restart.test", TrustKind::Standalone).await;
+        h.ctx.ui_script().push_decision(NativeDecision::Approved);
+        h.start().await.expect("start");
+        h.prompt("하나").await.expect("first prompt");
+        let h = h.restart();
+        h.ctx.ui_script().push_decision(NativeDecision::Denied);
+        assert_eq!(h.prompt("둘").await.unwrap_err(), "native_denied");
+        assert_eq!(h.spawns(), 1);
+
+        // After the runner was edited, under the same one-shot path, from a type that asks nothing
+        // of this computer (an HTTP endpoint) into `custom`.
+        let h = core("https://one.example-again-edit.test", TrustKind::Standalone).await;
+        let cli = runners::find(h.ctx.as_ref(), "rnr_cli").await.expect("runner");
+        runners::save(
+            h.ctx.as_ref(),
+            &[Runner::Http(HttpRunner {
+                id: "rnr_cli".into(),
+                r#type: "openai-compat".into(),
+                name: "fake".into(),
+                base_url: "http://127.0.0.1:9".into(),
+                api_key: None,
+                models: vec![],
+                account: None,
+            })],
+        )
+        .await
+        .expect("as HTTP");
+        h.start().await.expect("an HTTP start asks nothing");
+        assert_eq!(h.bypass_questions(), 0);
+        runners::save(h.ctx.as_ref(), &[cli]).await.expect("edited into custom");
+        h.ctx.ui_script().push_decision(NativeDecision::Denied);
+        assert_eq!(h.prompt("하나").await.unwrap_err(), "native_denied");
+        assert_eq!(h.spawns(), 0);
+        let _ = &h.backend;
     }
 }

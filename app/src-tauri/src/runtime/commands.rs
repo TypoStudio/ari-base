@@ -612,20 +612,39 @@ impl CommandCore {
         // ---- S-01: a mode the page may not set by itself asks this computer first. The start is
         // measured by the mode it would really run in — the runner's default when none is named —
         // and refused before its row exists, so a refused start starts nothing.
+        //
+        // Plan P4 §3.3 (S-11): a one-shot CLI that cannot ask before acting is asked about as a
+        // bypass-type mode — at its start, and again before every prompt, because a one-shot
+        // conversation outlives its grant (stop, 전체 작업 중단, a restart) and its runner can be
+        // edited into such a type under the same run path.
         let mode_asked = match &inner {
             InnerCommand::ConversationStart(start) => Some((
                 super::sessions::initial_mode(self.ctx.as_ref(), &start.runner_id, &start.mode).await,
                 Some(super::conversations::StartMeta::of(start)),
+                self.unrestricted_runner(&start.runner_id).await,
             )),
-            InnerCommand::ConversationSetMode(set) => Some((set.mode.clone(), None)),
+            InnerCommand::ConversationSetMode(set) => Some((set.mode.clone(), None, false)),
+            InnerCommand::ConversationPrompt(_)
+                if row.as_ref().is_some_and(|r| r.run_path == super::oneshot::RUN_PATH_ONESHOT) =>
+            {
+                let start = super::conversations::load_start(self.ctx.as_ref(), deployment_id, &conversation_id)
+                    .unwrap_or_default();
+                self.unrestricted_runner(&start.runner_id).await.then(|| (String::new(), None, true))
+            }
             _ => None,
         };
-        if let Some((mode, start)) = mode_asked {
-            let needs = mode_needs(&mode);
+        if let Some((mode, start, unrestricted)) = mode_asked {
+            let needs = if unrestricted { Elevation::Bypass } else { mode_needs(&mode) };
+            let trigger = unrestricted.then(|| {
+                (
+                    "단발 실행 러너".to_string(),
+                    "이 러너는 묻지 않고 파일을 바꾸고 명령을 실행합니다.".to_string(),
+                )
+            });
             let workspace = start.as_ref().map(|s| s.workspace_id.as_str());
             if needs > self.elevation_of(deployment_id, &conversation_id, workspace).await {
                 if let Err((code, message)) =
-                    self.ask_elevation(deployment_id, &conversation_id, needs, start, None).await
+                    self.ask_elevation(deployment_id, &conversation_id, needs, start, trigger).await
                 {
                     return self
                         .finish(
@@ -867,6 +886,14 @@ impl CommandCore {
             true,
         )
         .await
+    }
+
+    /// Whether `runner_id` names a one-shot CLI in its unrestricted form (plan §3.3). Read now, at
+    /// every ask: a runner can be edited between two prompts.
+    async fn unrestricted_runner(&self, runner_id: &str) -> bool {
+        super::runners::find(self.ctx.as_ref(), runner_id)
+            .await
+            .is_ok_and(|runner| super::sessions::unrestricted_oneshot(&runner))
     }
 
     /// What a page of `deployment_id` holds in `conversation_id` (S-01): the origin's baseline or
@@ -1803,7 +1830,7 @@ impl CommandBackend for RuntimeBackend {
                     // model call, made by the coordinator when the prompt arrives. A conversation on
                     // an HTTP runner has no session at all, and spawning one for it at `start`
                     // would fail the whole command for a process it never needed.
-                    let oneshot = self.is_oneshot(&deployment, &conversation);
+                    let stored_oneshot = self.is_oneshot(&deployment, &conversation);
                     let recorded = super::conversations::StartMeta::of(&start);
                     // S-29 / plan §3.4: an unknown, foreign or rootless `workspaceId` — or no
                     // workspace for an origin the default folder is not for — is refused here with
@@ -1834,10 +1861,9 @@ impl CommandBackend for RuntimeBackend {
                             .await,
                         elevation,
                     );
-                    let session = if oneshot {
-                        None
-                    } else {
-                        Some(super::sessions::start(
+                    // Plan P4 §3.1: `sessions` chooses the path — a resident session is launched,
+                    // a one-shot conversation launches nothing.
+                    let started = super::sessions::start_conversation(
                             &self.ctx,
                             &self.sessions,
                             super::sessions::StartInput {
@@ -1856,10 +1882,21 @@ impl CommandBackend for RuntimeBackend {
                                 allow_skip_permissions: elevation >= Elevation::Bypass,
                             },
                         )
-                        .await?)
+                        .await?;
+                    let oneshot = match started {
+                        super::sessions::Started::Resident(session) => {
+                            self.join(&deployment, &conversation, &session.id);
+                            false
+                        }
+                        super::sessions::Started::OneShot(_) => true,
                     };
-                    if let Some(session) = &session {
-                        self.join(&deployment, &conversation, &session.id);
+                    // The row's path was read from the runner a moment ago; a runner edited in
+                    // between is not switched silently (plan §3.1).
+                    if oneshot != stored_oneshot {
+                        return Err(coded_rejection(
+                            reject::RUNNER_CHANGED,
+                            "대화를 시작하는 사이에 러너가 바뀌었습니다. 다시 시작하세요.",
+                        ));
                     }
                     // §4.2 makes these required fields of `conversation.snapshot` and no recorded
                     // event carries them, so the start is the one moment they can be written down.
@@ -1935,17 +1972,22 @@ impl CommandBackend for RuntimeBackend {
                     // conversation does not have an answer for.
                     if let Some(oneshot) = self.oneshot_for(&deployment, &conversation)? {
                         // S-01: a runner the coordinator launches reads the start record's mode.
-                        if let Ok(start) =
-                            super::conversations::load_start(self.ctx.as_ref(), &deployment, &conversation)
-                        {
+                        let start = super::conversations::load_start(self.ctx.as_ref(), &deployment, &conversation)
+                            .unwrap_or_default();
+                        if !start.runner_id.is_empty() {
                             self.clamp_stored_mode(&deployment, &conversation, &start.mode, elevation);
                         }
+                        // Plan §3.3: the core asked this computer before this arm ran; what the page
+                        // holds now is what the turn may spawn with, and the runner checks it again
+                        // at the spawn.
+                        let unrestricted_allowed = elevation >= Elevation::Bypass;
                         return oneshot.prompt(
                             &deployment,
                             &conversation,
                             super::oneshot::PromptInput {
                                 command_id: command_id.clone(),
                                 text,
+                                unrestricted_allowed,
                             },
                         );
                     }

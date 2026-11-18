@@ -102,6 +102,8 @@ pub struct ModelTurn {
     /// The conversation's thinking effort, from its start record. `None` is the runner's own
     /// default.
     pub effort: Option<String>,
+    /// [`PromptInput::unrestricted_allowed`].
+    pub unrestricted_allowed: bool,
 }
 
 /// One tool call as a turn reports it — the app's own id, the host's tool name, the arguments as
@@ -182,6 +184,9 @@ pub struct Oneshot {
 pub struct PromptInput {
     pub command_id: String,
     pub text: String,
+    /// Whether this computer's bypass grant held for the conversation when the prompt was accepted
+    /// — what lets a one-shot CLI in its unrestricted form be spawned (plan §3.3).
+    pub unrestricted_allowed: bool,
 }
 
 impl Oneshot {
@@ -428,6 +433,7 @@ impl Oneshot {
                         workspace_id,
                         cwd: Some(cwd),
                         effort: start.effort.clone(),
+                        unrestricted_allowed: input.unrestricted_allowed,
                     },
                     &out,
                     cancel,
@@ -890,6 +896,40 @@ impl super::toolloop::LoopEvents for LoopOut<'_> {
     }
 }
 
+/// The runner a one-shot CLI turn spawns (plan §3.3), decided again at this spawn from the runner
+/// as it is now: the restricted form's fixed argv in place of the preset's, or the preset's own
+/// argv only while this computer's bypass grant holds. Without it nothing is spawned.
+pub fn launch_form(runner: &super::runners::Runner, unrestricted_allowed: bool) -> Result<super::runners::Runner, TurnFailure> {
+    let super::runners::Runner::Cli(cli) = runner else {
+        return Ok(runner.clone());
+    };
+    form_for(runner, super::runners::oneshot_policy(&cli.r#type), unrestricted_allowed)
+}
+
+fn form_for(
+    runner: &super::runners::Runner,
+    policy: super::runners::OneshotPolicy,
+    unrestricted_allowed: bool,
+) -> Result<super::runners::Runner, TurnFailure> {
+    let super::runners::Runner::Cli(cli) = runner else {
+        return Ok(runner.clone());
+    };
+    match policy {
+        super::runners::OneshotPolicy::Restricted { args } => {
+            let mut restricted = cli.clone();
+            restricted.args_template = args.iter().map(|a| a.to_string()).collect();
+            // The fixed form is all of it: no resume flags the preset would add.
+            restricted.native_session = None;
+            Ok(super::runners::Runner::Cli(restricted))
+        }
+        super::runners::OneshotPolicy::Unrestricted if unrestricted_allowed => Ok(runner.clone()),
+        super::runners::OneshotPolicy::Unrestricted => Err(TurnFailure::new(
+            reject::NATIVE_CONFIRM_REQUIRED,
+            "이 러너는 묻지 않고 파일을 바꾸고 명령을 실행합니다. 이 컴퓨터에서 허용해야 실행합니다.",
+        )),
+    }
+}
+
 /// A turn's token counts as `turn.ended.usage` carries them.
 fn turn_usage(usage: super::providers::Usage) -> TurnUsage {
     TurnUsage {
@@ -921,6 +961,7 @@ impl ModelRunner for RuntimeModelRunner {
                 }
                 // A CLI with no resident-session protocol runs one process per turn (RLY-5-102).
                 super::sessions::RunPath::OneShot(super::sessions::OneShotKind::Cli) => {
+                    let runner = launch_form(&runner, turn.unrestricted_allowed)?;
                     let text = self.ask_once(&turn, &runner, cancel).await?;
                     out.delta(&text);
                     Ok(TurnDone::default())
@@ -953,6 +994,46 @@ mod tests {
         fn tool_result(&self, _: &str, _: bool, _: &str, _: bool) {
             panic!("a CLI turn reported a host tool result");
         }
+    }
+
+    /// S-11, plan §3.3. The restricted form is the app's fixed argv, whole: none of the preset's
+    /// acting flags (`aider --yes`) and no resume flags survive into it.
+    #[test]
+    fn a_restricted_launch_never_carries_the_presets_acting_flags() {
+        let preset = super::super::runners::cli_preset("aider").expect("aider preset");
+        assert!(preset.args_template.contains(&"--yes"), "the preset acts without asking: {:?}", preset.args_template);
+        let runner = super::super::runners::Runner::Cli(super::super::runners::CliRunner {
+            id: "rnr_aider".into(),
+            r#type: "aider".into(),
+            args_template: preset.args_template.iter().map(|s| s.to_string()).collect(),
+            ..Default::default()
+        });
+        let restricted = form_for(
+            &runner,
+            super::super::runners::OneshotPolicy::Restricted { args: super::super::runners::AIDER_RESTRICTED },
+            false,
+        )
+        .expect("a restricted form needs no grant");
+        let super::super::runners::Runner::Cli(cli) = restricted else { unreachable!() };
+        assert!(!cli.args_template.iter().any(|a| a == "--yes"), "{:?}", cli.args_template);
+        assert!(cli.args_template.windows(2).any(|w| w == ["--chat-mode", "ask"]), "{:?}", cli.args_template);
+        assert!(cli.args_template.iter().any(|a| a == "{{prompt_file}}"), "the prompt by file, not argv (S-36)");
+        assert!(cli.native_session.is_none());
+    }
+
+    /// S-11. The unrestricted form without this computer's grant is no runner at all: the spawn
+    /// site refuses, whatever the caller said before.
+    #[test]
+    fn an_unrestricted_form_without_the_grant_is_refused_at_the_spawn() {
+        let runner = super::super::runners::Runner::Cli(super::super::runners::CliRunner {
+            id: "rnr_custom".into(),
+            r#type: "custom".into(),
+            args_template: vec!["{{prompt}}".into()],
+            ..Default::default()
+        });
+        let refused = launch_form(&runner, false).expect_err("no grant, no child");
+        assert_eq!(refused.code, reject::NATIVE_CONFIRM_REQUIRED);
+        assert!(launch_form(&runner, true).is_ok());
     }
 
     impl RuntimeModelRunner {
@@ -1053,6 +1134,8 @@ mod tests {
             workspace_id: None,
             cwd: None,
             effort: None,
+            // Granted, as the core's mode gate would have: the test is about the spawn, not the ask.
+            unrestricted_allowed: true,
         };
 
         let first = model
@@ -1165,6 +1248,7 @@ mod tests {
                 workspace_id: None,
                 cwd: None,
                 effort: None,
+                unrestricted_allowed: true,
             })
             .await
             .expect_err("an empty answer is not an answer");
@@ -1237,6 +1321,7 @@ mod tests {
                 workspace_id: None,
                 cwd: None,
                 effort: None,
+                unrestricted_allowed: true,
             })
             .await
             .expect("the turn answers");
