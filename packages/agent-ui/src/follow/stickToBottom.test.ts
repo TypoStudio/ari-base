@@ -187,4 +187,19 @@ describe('StickToBottom', () => {
     globalThis.dispatchEvent(new PointerEvent('pointerup'))
     f.dispose()
   })
+
+  test('a slow trackpad scroll up (a few px per event) escapes the follower while tokens stream in', () => {
+    const s = fakeScroller()
+    const f = new StickToBottom(s.el, undefined, env())
+    resizeCallbacks.forEach((cb) => cb())
+    // Each frame the wheel moves the view up 6 px, then a token grows the content by 2 px.
+    for (let i = 0; i < 60; i++) {
+      clock += 16
+      s.el.dispatchEvent(new WheelEvent('wheel', { deltaY: -6 }))
+      scrollTo(s.el, s.el.scrollTop - 6)
+      grow(s, 2)
+    }
+    expect(f.isAttached()).toBe(false)
+    f.dispose()
+  })
 })

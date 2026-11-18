@@ -147,13 +147,15 @@ export class StickToBottom {
     const movedUp = top < this.lastTop - 0.5
     this.lastTop = top
     const d = this.distance()
-    if (d <= ATTACH_PX) {
+    const userScroll = this.dragging || this.env.now() < this.intentUntil
+    const userUp = userScroll && movedUp && this.intentDir !== 'down'
+    // A small user step up stays inside ATTACH_PX; it must release, not re-attach.
+    if (d <= ATTACH_PX && !userUp) {
       this.setAttached(true)
       return
     }
-    if (this.dragging || this.env.now() < this.intentUntil) {
+    if (userScroll) {
       // Only the user's own scroll decides: up releases, down near the bottom re-attaches.
-      const userUp = movedUp && this.intentDir !== 'down'
       if (userUp) this.setAttached(false)
       else if (d <= REATTACH_PX) {
         this.setAttached(true)
