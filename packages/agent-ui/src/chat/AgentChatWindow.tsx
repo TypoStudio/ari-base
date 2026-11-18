@@ -20,7 +20,7 @@ import { Spinner } from '@astryxdesign/core/Spinner'
 import { StatusDot } from '@astryxdesign/core/StatusDot'
 import { Text } from '@astryxdesign/core/Text'
 import { Tooltip } from '@astryxdesign/core/Tooltip'
-import { useT, type MessageKey } from '../i18n/I18n'
+import { isMessageKey, useT, type MessageKey } from '../i18n/I18n'
 import { useStickToBottom } from '../follow/useStickToBottom'
 import { PermissionBox } from '../permission/PermissionBox'
 import { TargetStatusChip, isOffline } from '../status/TargetStatusChip'
@@ -318,6 +318,12 @@ function StatusStrip(props: AgentChatWindowProps & { showTitle: boolean }) {
   )
 }
 
+/** A runner's own effort value the app passed through has no wording here; it is shown as itself. */
+function effortLabel(effort: string, t: ReturnType<typeof useT>): string {
+  const key = `effort.${effort}`
+  return isMessageKey(key) ? t(key) : effort
+}
+
 function Pickers(props: AgentChatWindowProps & { canPrompt: boolean }) {
   const t = useT()
   const { session, runners = [], canPrompt } = props
@@ -355,7 +361,7 @@ function Pickers(props: AgentChatWindowProps & { canPrompt: boolean }) {
           label={t('chat.effort')}
           isLabelHidden
           value={session.effort ?? ''}
-          options={[{ value: '', label: t('chat.effortDefault') }, ...efforts.map((e) => ({ value: e, label: t(`effort.${e}` as MessageKey) }))]}
+          options={[{ value: '', label: t('chat.effortDefault') }, ...efforts.map((e) => ({ value: e, label: effortLabel(e, t) }))]}
           onChange={(v) => v !== (session.effort ?? '') && props.onPickEffort?.(v)}
         />
       ) : null}

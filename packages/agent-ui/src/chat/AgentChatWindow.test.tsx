@@ -106,4 +106,15 @@ describe('AgentChatWindow', () => {
     fireEvent.scroll(scroller)
     expect(onLoadOlder).not.toHaveBeenCalled()
   })
+
+  // The app passes a runner's own effort value through; one this package has no word for is shown as itself.
+  test('an effort with no wording of its own is labelled by its value, not by a message key', async () => {
+    renderUi(<AgentChatWindow session={session({ effort: 'minimal' })} items={[]} onSend={() => {}} onPickEffort={() => {}} />)
+    const box = screen.getAllByRole('combobox').find((b) => b.textContent?.includes('minimal') || b.textContent?.includes('effort.'))!
+    fireEvent.click(box)
+    await waitFor(() => expect(box.getAttribute('aria-expanded')).toBe('true'))
+    const list = document.getElementById(box.getAttribute('aria-controls')!)!
+    expect(within(list).getByRole('option', { name: 'minimal' })).toBeTruthy()
+    expect(document.body.textContent).not.toContain('effort.minimal')
+  })
 })
