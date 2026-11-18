@@ -4,11 +4,12 @@
 다른 제품이 이 저장소를 포크해 화면과 기능을 바꿔 쓴다. 아리덱(`../deck`)과 이슈트래커 앱이 첫 사용자다.
 
 ## 지금 상태
-- **P3 끝남**(2026-11-18) — 프로토콜 v2 가 앱이 말하는 유일한 프로토콜이다: 명령 33·이벤트 13, `conversation.start{ context?, instructions?, workspaceId? }`, `workspace.register-root{ key }`, 헤더 `x-agent-session`, 페이지가 정하는 id 는 디코드에서 형식을 검사한다. 저장소는 새 파일 `agent.sqlite3`(스키마 v1 — `origins`, 모든 표가 `origin` 으로 시작, 봉인 AAD 에 열 이름)로 다시 시작했다. 작업 폴더는 `(origin, key)` 로 그 origin 만 쓰고 실행할 때마다 다시 판정하며, 기본 폴더는 앱 자체 화면·단독버전만 쓴다. 대화의 실행 경로(상주·단발)는 러너가 정한다. AG-UI 대응표는 `docs/protocol-ag-ui-mapping.md`. 수치는 설명서 §3.
-- P2 — 신뢰 모델 T1(번들 화면, 가상 origin `app://bundled`)·T2(실행 중인 자기 단독버전의 origin), 그 밖은 `not_trusted`(T3 는 이음매만). 권한 상자(S-01)는 CLI 러너 대화에 있다 — 쓰기·실행 승인과 bypass 계열 모드는 이 컴퓨터의 확인 창을 거친다.
-- 사람이 하는 확인이 남았다: P0 의 실제 Tauri 창 확인(한글 입력·WKWebView·WebView2·빌드된 화면의 CSP, 설명서 §3.4), 그리고 대화 확인은 P6(앱 자체 화면)·P7(단독버전 창)로 미뤘다. 지금은 macOS 만 본다.
-- 보안성 검토: P1 이 S-03·S-27, P2 가 S-10·S-30, P3 이 S-14·S-28·S-29·S-31·S-35 를 닫았고 S-01(나머지 P4)·S-18(첨부 원본 바이트)은 일부 조치다. 앱은 띄워도 되지만 두 조건(앱 자체 화면·자기 단독버전만 연결, 믿는 저장소만 작업 폴더)을 지킨다. 릴리스는 하지 않는다.
-- 다음은 **P4**(단발 러너 통합, `ToolHost`·도구 루프, `instructions` 적용, `agent.ask`·`transcript`, 계정 모델) — 설명서 §3.5.
+- **P4 끝남**(2026-11-19) — 도구 호스트 `ToolHost` 와 게이트 하나: `mcp_proxy` 는 전달을 그만두고 MCP 를 직접 끝내고, HTTP 러너의 새 도구 루프(Anthropic·OpenAI 호환·Ollama 방언)도 같은 게이트(목록·스키마·한도·쓰기 승인)를 거친다. 단발 러너도 대화한다 — 묻지 못하는 단발 CLI 는 시작과 프롬프트마다 이 컴퓨터의 확인 창. `instructions` 는 경로마다 적용(argv 로만 받는 러너는 `instructions_unsupported`), `agent.ask` 는 `runners.ask`(claude·HTTP 만, `askJson`·`transcript` 는 agent-client). 계정 모델: 러너 기록 위의 계정(과금은 끌어냄), 관리 계정의 0700 설정 폴더, 비밀은 봉인된 `secrets` 행, `usage` 장부, 설정 창의 `accounts_*` 명령 여덟. P6 설정 창이 실제 명령에 이어졌다(저장소 초기화만 없음). 결정: 1차는 macOS 만, `brand.json` `accounts.managedLogin` 은 비움(구독 로그인 꺼짐), 물려받은 API 키는 구독으로 청구되는 모든 CLI 러너의 환경에서 지움, Anthropic 프롬프트 캐시는 요청하지 않음. 수치는 설명서 §3.
+- P3 — 프로토콜 v2 가 앱이 말하는 유일한 프로토콜이다: 명령 33·이벤트 13(P4 는 선택 필드·거절 코드·기능표 행만 더함), `conversation.start{ context?, instructions?, workspaceId? }`, `workspace.register-root{ key }`, 헤더 `x-agent-session`, 페이지가 정하는 id 는 디코드에서 형식을 검사한다. 저장소는 `agent.sqlite3`(지금 스키마 v2, 모든 표가 `origin` 으로 시작, 봉인 AAD 에 열 이름). 작업 폴더는 `(origin, key)` 로 그 origin 만 쓰고 실행할 때마다 다시 판정하며, 기본 폴더는 앱 자체 화면·단독버전만 쓴다. 대화의 실행 경로(상주·단발)는 러너가 정한다. AG-UI 대응표는 `docs/protocol-ag-ui-mapping.md`.
+- P2 — 신뢰 모델 T1(번들 화면, 가상 origin `app://bundled`)·T2(실행 중인 자기 단독버전의 origin), 그 밖은 `not_trusted`(T3 는 이음매만). 권한 상자(S-01)는 모든 대화 경로에 있다 — 쓰기·실행 승인과 bypass 계열 모드는 이 컴퓨터의 확인 창을 거치고, bypass 허락은 확인 창이 보여 준 모드 하나에 묶인다.
+- 사람이 하는 확인이 남았다: 앱의 첫 실행(한글 입력·WKWebView·빌드된 화면의 CSP·설정 창과 폴더 선택 창·확인 창, 창에서 대화를 보며 승인 누르기), 로그인한 CLI, 유료 API 키, 내려받은 로컬 모델 — 설명서 §3.4. 지금은 macOS 만 본다.
+- 보안성 검토: P1 이 S-03·S-27, P2 가 S-10·S-30, P3 이 S-14·S-28·S-29·S-31·S-35, P4 가 S-01·S-11·S-13·S-15·S-16·S-40 을 닫았고 S-18(첨부 원본 바이트)·S-36(argv 로만 받는 프리셋)은 일부 조치다. 앱은 띄워도 되지만 두 조건(앱 자체 화면·자기 단독버전만 연결, 믿는 저장소만 작업 폴더)을 지킨다. 릴리스는 하지 않는다.
+- 다음은 P3·P4 검증이 남긴 보안 발견 다섯(지운 대화의 데이터 보존, CLI 기록 목록이 폴더를 넘는 것, 너무 넓은 폴더 거절의 빈틈, 기본 폴더의 심볼릭 링크 검사 누락, 첨부 한도의 경쟁 조건)이고, 그 뒤 P5·P7(설계서 §11) — 설명서 §3.5.
 - 단계마다 끝나면 로컬 커밋을 하나 남긴다. 저장소는 공개한다(MIT) — 고객사 이름·로컬 경로·서명 키 보관 정보를 쓰지 않는다.
 
 ## 먼저 읽을 것

@@ -174,6 +174,12 @@ cursor-agent·aider)는 `kind:"quick"` → 이슈 도구 루프 안의 `RuntimeM
 HTTP 러너용 **도구 루프**는 현행 `quickchat.rs` 의 것을 살린다 — 이슈 API 의존(`HttpTrackerApi`·`/agent/intents`)만 떼어 `ToolHost` 를 부르게 한다.
 `quick.*` 명령·제안/이동 전용 이벤트는 지운다(보통 대화의 도구 호출·권한 상자로 대체).
 
+**P4 에서 달라진 것**: 도구 루프는 살리지 않고 새로 썼다(`runtime/toolloop.rs`) — 옛 루프는 모델 출력에서 도구 호출을 찾아 그대로 믿어서(보안성 검토 S-13) P3 에서 지웠고,
+새 루프는 세 방언(Anthropic·OpenAI 호환·Ollama)의 네이티브 tool-call 필드만 읽는다. `mcp_proxy` 는 서버로 전달하지 않고 MCP 를 직접 끝낸다 —
+`initialize`·`tools/list`·`tools/call` 만 답하고, 두 길 모두 게이트(`toolhost/gate.rs`) 하나를 거쳐 `ToolHost` 에 닿는다.
+단발 대화의 `set-mode` 는 HTTP 러너면 안전 모드나 `bypassPermissions`(이 컴퓨터의 확인)만 받고, 단발 CLI 면 거절한다(실행 형태가 시작 때 정해진다).
+HTTP 대화의 첨부는 텍스트 파일을 합쳐 256 KiB 까지 메시지에 넣고 그 밖은 `attachment_unsupported` 다.
+
 ## 5. 신뢰 모델과 프로토콜 v2
 
 ### 5.1 신뢰 — 계정·서버 등록 없이 origin 으로
@@ -188,6 +194,7 @@ HTTP 러너용 **도구 루프**는 현행 `quickchat.rs` 의 것을 살린다 �
 - `origins.trust_kind`(`bundled`·`standalone`·`server`) 컬럼, attach 응답은 세 등급 모두 현행 `PairedDevice` 모양
 - `CommandCore` 의 `LeaseGate` 트레이트는 남긴다(v1 은 기본값 `AlwaysActive`)
 - `mcp_proxy::Upstream` 은 enum 으로 둔다 — v1 `Standalone`(앱이 서명한 토큰), 나중에 `Account`(기기에 묶인 서버 토큰)
+  → P4: 프록시가 전달을 그만둬 `Upstream` 은 없다. 자격 증명은 도구 호스트의 토큰 출처(`mcp_http::TokenSource`, v1 은 단독버전 감독자가 요청마다 서명하는 `McpTokens`)에 있고, T3 의 기기에 묶인 토큰은 그 자리의 다른 구현이다
 - `window_login` 의 창별 토큰 저장·문서 origin 게이트는 일반형으로 유지
 - 서버 `auth/` 는 미들웨어 인터페이스 + `standalone-token` 구현 하나
 - T3 를 붙이는 날 이슈트래커에서 옮겨 올 것: 앱 `auth/{pairing,enrollment,lease,disconnect}.rs`(~4.8k 줄), 서버 `relayDeviceService`·`/api/agent/devices/*`
@@ -196,6 +203,7 @@ HTTP 러너용 **도구 루프**는 현행 `quickchat.rs` 의 것을 살린다 �
 
 **위험**: 연결된 페이지는 로컬 에이전트를 몰 수 있다(파일 쓰기·명령 실행). T1·T2 는 앱이 직접 띄운 화면이라 범위가 좁고,
 T3 는 서버 인증 뒤에 둔다. 공통 완화: 권한 상자(도구 승인)는 그대로, 작업 폴더 밖 cwd 거부(`sandbox.rs`).
+bypass 계열 모드의 허락은 확인 창이 이름을 보여 준 모드 하나와 작업 폴더에 묶이고, 더 안전한 모드로 바꾸면 끝난다(P4).
 
 manifest 는 `GET {origin}/.well-known/<brand.slug>-agent.json` → `{ protocolVersions: [2] }` 하나만 본다
 (`relay.enabled`·`deploymentOrigin` 제거).
@@ -253,6 +261,8 @@ server/tools/notes.js
 | 역할이 정해진 대화 열기 | `conversation.start({ context, instructions })` | `instructions` 필드 신규(§5.2) — 그 대화의 첫 지침으로 들어간다 |
 | 대화 기록 읽기 | `agent.transcript(conversationId)` | 현행 이벤트 로그 조회 |
 
+- P4: `agent.ask` 의 선로 이름은 `runners.ask` 그대로이고, 도구를 끌 수 있는 러너(claude·HTTP)만 받으며 `runnerId` 가 없으면 역할 기본값을 쓴다.
+  `askJson` 과 `transcript` 는 둘 다 `agent-client` 안에서 끝난다 — `transcript` 는 기존 대화 읽기 경로를 넘기며 턴으로 접고, 선로에 새 명령이 없다.
 - 호출자는 **화면**이다. 서버는 사용자 컴퓨터의 앱에 먼저 말을 걸 수 없다 — 결과를 서버에 남기려면 화면이 받아서 REST 로 올린다.
 - 서버가 시작하는 작업(예약·웹훅으로 에이전트 실행)은 v1 범위 밖이고, **선택 모듈 `jobs`** 로 뒤에 넣는다(§12.3).
   이슈트래커의 개인 트리거 대기열(`triggers.rs` + 서버 작업 큐)에서 트리거·이슈를 뺀 일반형이다.
@@ -367,6 +377,9 @@ manifest(`standalone-<platform>-<arch>.json`)·`runContract`/`appVersionRange` �
 - CLI 마다 설정 폴더를 바꾸는 환경변수가 무엇인지는 구현 전에 확인한다(Claude Code·Codex 는 있음, Gemini CLI 는 확인 필요).
 - **사용량**: 종량 계정은 턴마다 토큰·추정 비용을 계정별로 적는다. 구독 계정은 한도 도달 여부만(러너가 알려 줄 때).
 - **구독 계정의 약관**: 다른 제품·아리앱이 사용자의 구독을 쓰게 되는 구조라 제공자별 약관을 확인한다. 안 되는 제공자는 종량·로컬만 연다.
+- **P4 에서 달라진 것**: 과금 종류는 표시 필드로 저장하지 않고 러너에서 끌어낸다 — CLI 는 자격 증명 환경변수가 있으면 종량, 없으면 구독, HTTP 는 키가 있으면 종량, 없으면 주소와 상관없이 로컬.
+  키는 키체인 항목이 아니라 `agent.sqlite3` 의 봉인된 `secrets` 행에 두고, 키체인 항목에는 데이터베이스를 여는 데 필요한 셋만 둔다.
+  설정 창에서 만든 CLI 계정은 관리 계정이다 — 앱이 만든 0700 설정 폴더로 띄우고 앱 소유 파일을 실행마다 템플릿으로 다시 쓴다. 구독 로그인은 `brand.json` `accounts.managedLogin` 이 빈 채로 나간다(약관 확인 전).
 
 ## 7. 앱 저장소 스키마 v1 (새로 시작)
 
