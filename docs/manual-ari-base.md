@@ -97,7 +97,8 @@
 > **기준일 2026-11-18. 단계: P2 끝남. 다음은 P3(§3.5). P0 의 실제 창 확인(§3.4)은 아직 남아 있다.**
 > 출발점 코드를 이슈트래커 저장소에서 복사해 왔고, 제품 식별자가 `brand.json` 에서 나온다.
 > P1 에서 이슈트래커 고유 기능(작업·트리거, 원격 중계·공유, git·작업 도구, 트래커 도우미, 사이트 위젯·OAuth 창)을 지웠다.
-> P2 에서 신뢰 모델을 T1(번들 화면)·T2(자기 단독버전)로 바꾸고 페어링·기기 등록·임대·연결 해제를 지웠으며, 권한 상자(보안성 검토 S-01)를 CLI 러너 대화에 넣었다. 테스트는 초록이다.
+> P2 에서 신뢰 모델을 T1(번들 화면)·T2(자기 단독버전)로 바꾸고 페어링·기기 등록·임대·연결 해제를 지웠으며, 권한 상자(보안성 검토 S-01)를 CLI 러너 대화에 넣었다.
+> P7 의 서버 쪽이 먼저 들어왔다 — `server/` 를 다시 썼고(Postgres 없음, 메모 예제, `/api/mcp`), 앱의 단독버전 쪽을 거기에 맞췄고, 패키지를 이 저장소에서 빌드한다. `mcp_proxy` 연결(P4 와 함께)과 사람 확인은 남았다(§3.5). 테스트는 초록이다.
 
 ### 3.1 지금 되는 것 / 안 되는 것
 
@@ -106,19 +107,19 @@
 | 프로토콜 fixture 검사 `yarn check-fixtures` | **된다** — `OK 79 fixtures, 79 message types, 1 variants` (프로토콜 **v1**, 이슈트래커 것 그대로) | v2 는 P3 |
 | agent-client 테스트 `yarn test:relay` | **된다** — 16 파일, 419 통과·8 건너뜀. `src/relay/draft.test.ts` 는 제외(웹 앱의 스토어가 필요하고 `draft.ts` 는 삭제 예정). 복사한 코드의 `@/agent/…` import 는 `packages/agent-client/vitest.config.ts` 의 별칭으로 푼다. 컴퓨터가 바쁘면 시간에 기대는 테스트(`LocalRelayTransport.test.ts` 의 폴링 등)가 가끔 하나 실패한다 — 다시 돌리면 지나간다 | P0 |
 | agent-client 타입 검사 `yarn workspace @ari/agent-client type-check` | **실패한다** — `tsc` 오류 14개(예: `src/relay/draft.ts` 가 웹 앱의 `@/stores/agentTargetStore` 를 찾지 못한다) | P5 의 `tsc` 클린 빌드까지 |
-| Rust 테스트 `cargo test --no-fail-fast` (`app/src-tauri`) | **된다** — 974 통과·0 실패·0 무시, 컴파일 경고 0(`cargo check --all-targets` 도 0). P2 를 마친 뒤 돌린 결과다. P0 때는 1,356, P1 뒤 1,063 이었고, 줄어든 것은 지운 기능의 테스트다(P2 는 신뢰 판정·권한 상자 테스트를 더했다). `cargo doc --no-deps` 경고는 40 | P2 |
-| Windows 빌드 | 확인하지 못했다 — P1·P2 를 한 컴퓨터에 Windows 대상이 없었다. 두 단계 모두 `#[cfg(windows)]` 블록을 건드리지 않았다 | 다음 Windows 빌드 때 |
+| Rust 테스트 `cargo test --no-fail-fast` (`app/src-tauri`) | **된다** — 945 통과·0 실패·0 무시, 컴파일 경고 0(`cargo check --all-targets` 도 0). P7 의 단독버전 통합 뒤 돌린 결과다. P0 때는 1,356, P1 뒤 1,063, P2 뒤 974 였고, 줄어든 것은 지운 기능의 테스트다(P7 통합은 VC++ 런타임 23개와 첫 실행 폼 테스트를 지우고 토큰·되돌리기 테스트를 더했다). `tests/standalone_lifecycle.rs` 는 이 저장소의 `server/` 를 `PATH` 의 `node`(22.13 이상)로 띄워 실행 계약을 본다 — node 가 없으면 실패한다 | P7 |
+| Windows 빌드 | 확인하지 못했다 — P1·P2·P7 을 한 컴퓨터에 Windows 대상이 없었다. P1·P2 는 `#[cfg(windows)]` 블록을 건드리지 않았다. P7 통합은 Windows 전용 코드를 지웠다 — `standalone/vc_runtime_win.rs`(파일째), `standalone/vc_runtime.rs` 의 Windows 블록, `standalone/commands.rs` 의 `#[cfg(windows)]`/`#[cfg(not(windows))]` `runtime_step` 둘, `Cargo.toml` 의 `windows` 크레이트 기능 목록(지금은 기능 없이 `windows = "0.62"`, `shell/content_filter.rs` 가 `windows::core::PWSTR` 만 쓴다). `standalone/server.rs` 의 `creation_flags` 블록은 그대로다 | 다음 Windows 빌드 때 — 기능 목록부터 본다 |
 | 스크립트 테스트 | **된다** — `bash app/scripts/test-bump.sh` 17 통과, `bash app/scripts/test-release-target.sh` 38 통과 | P0 |
 | Astryx 확인 페이지 | 있다 — `app/astryx-check.html`, `app/src/astryx-check/`, `app/tauri.astryx-check.conf.json`, 스크립트 `yarn astryx-check`. 창에서 직접 보는 확인은 아직이다(§3.4). 앱 빌드 입력에는 `ASTRYX_CHECK=1` 일 때만 들어간다 | P0 |
-| `brand.json` | **읽는다** — Rust 상수(`build.rs` → `BRAND_*` → `env!`), `tauri.conf.json`(`yarn gen:tauri-conf` 로 생성), 릴리스 스크립트(`jq` 로 `updateRepo`). 화면·`server/` 는 아직 읽지 않는다. 포크 검사도 여기서 한다(§6.1) | 화면 P6, `server/` P7, 전체 확인 P8 |
+| `brand.json` | **읽는다** — Rust 상수(`build.rs` → `BRAND_*` → `env!`), `tauri.conf.json`(`yarn gen:tauri-conf` 로 생성), 릴리스 스크립트(`jq` 로 `updateRepo`), `server/start.js`(manifest 경로의 `slug`), `server/scripts/build-package.sh`(패키지·archive 이름). 화면은 아직 읽지 않는다. 포크 검사도 여기서 한다(§6.1) | 화면 P6, 전체 확인 P8 |
 | 앱 실행 | **된다** — 맨 위 두 조건을 지킨다 | |
 | 앱 번들 화면 | 이슈트래커의 Vue 화면(서버 선택·설정·로그·확인 창·단독버전). 제목에 아직 `Simple Issue Tracker` 가 나온다. React 로 다시 짜는 것은 P6 | P6 |
-| 단독버전 서버 `server/` | **실행할 수 없다** — 이슈트래커의 `api/`·`web/` 과 내장 Postgres 를 전제로 한다. `--check-runtime` 만 돈다 | 재작성 P7 |
+| 단독버전 서버 `server/` | **된다** — Node 하나, `node:sqlite`, 실행 의존성 없음. `server/` 에서 `npm test` 30 통과. 앱과의 실행 계약: 첫 실행 폼·계정이 없고(`ready` 는 origin 과 실행 정보만), 설치된 패키지는 앱과 함께 뜬다. 토큰은 앱이 서버를 띄울 때마다 새로 만든 비밀로 서명하고 15분 가며 `aud` 가 창 `web`·프록시 `mcp` 로 나뉜다. 창은 401 을 받으면 `standalone_renew_login` 으로 새 토큰을 받는다. 정적 파일 CSP 는 `style-src 'self' 'unsafe-inline'` 을 더했다(Astryx 의 `<style>`, 스크립트는 `'self'` 만). 패키지: `server/scripts/build-package.sh`(macOS, 서명은 키가 있을 때만), `node server/scripts/run-package.mjs --pkg …` 로 실행 계약 확인 — darwin-arm64 는 압축 26.9 MB, 풀면 140.8 MB(대부분 Node), `web/dist` 를 넣으면 27.2 MB | 공개 릴리스는 P8 |
 | 대화 UI 패키지 `packages/agent-ui`, 웹 `web/` | 없다 | P5 |
 | 신뢰 모델 T1·T2 | **있다** — 판정은 `shell/agent_window.rs` `decide` 하나. T1: 번들 화면(창 `main`·`server-*`·`settings`)은 가상 origin `app://bundled` 로 붙는다. T2: 서버 창의 origin 이 실행 중인 단독버전 자식의 origin 과 정확히 같을 때만. 그 밖(원격 서버 포함)은 `not_trusted` — 원격 서버는 서버 목록에 넣고 탭으로 열 수는 있지만 에이전트는 쓸 수 없다. 서버 계정·기기 등록·임대·매니페스트 확인은 없다. 자동 테스트 `tests/trust_attach.rs` 가 T1·T2 각각 창 중계로 세션을 열고 `conversation.start` 까지 보낸다 | T3(원격 서버)는 이음매만 — I1 |
 | 권한 상자(보안성 검토 S-01) | **있다**(CLI 러너 대화) — 페이지 혼자 승인하는 것은 질문(`AskUserQuestion`)과 `TodoWrite` 뿐이다. 다른 도구 승인과 편집 단계 모드는 대화마다 한 번 이 컴퓨터의 확인 창에서 허락받아야 하고(앱 자체 화면 T1 은 처음부터 허락된 것으로 본다), `bypassPermissions`·`dontAsk`·`auto` 같은 모드는 어느 화면이든 확인 창이 묻는다. 허락은 앱을 끝낼 때까지 그 대화에만 있다. 실행 중인 claude 대화를 bypass 계열로 바꾸면 다음 메시지에서 프로세스를 다시 띄운다. 거절한 뒤 60초는 같은 화면이 다시 묻지 못한다 | MCP `write:true`·HTTP 도구 루프·일회성 러너는 P4 |
 | `context`·`instructions`·`agent.ask/askJson/transcript`·`ToolHost`·계정 모델 | 없다. 비슷한 지금 것: `runners.ask`(프로토콜 v1 명령), `mcp_proxy`(이슈트래커 서버용) | P3·P4 |
-| 서버 도구 등록부 `/api/mcp`, 메모 예제 | 없다 | P7 |
+| 서버 도구 등록부 `/api/mcp`, 메모 예제 | **있다** — `list_notes`·`add_note`, 메모는 `summary`·`tags` 를 갖는다. 앱의 `mcp_proxy` 는 아직 단독버전에 이어지지 않았다(`Upstream::Standalone`, `aud: mcp` 토큰은 `Supervisor::sign_token(Audience::Mcp)` 로 준비됐다) | 프록시 연결은 P4(도구 호스트) |
 | 선택 모듈 `jobs`·`git` | 없다 — P1 에서 지웠다(feature 로 남기지 않음). 보안성 검토 S-03(git 옵션 주입)도 함께 사라졌다 | 일반형은 I4 |
 | 지운 기능의 명령(`job.*`·`trigger.*`·`templates.*`·`draft.take`·`conversation.share`·`attachment.put-remote`·`browser.register-agreement`·`workspace.git-*`·`workspace.{run-task,create-branch,propose-file-change}`, 24개) | 형식은 프로토콜 v1 에 그대로 있고, 보내면 `command.rejected{not_routed_yet}` 로 답한다. 지원 기능 표에서 `git`·`gitGraph`·`jobs`·`templates`·`triggers` 는 `unsupported` 다. 빠른대화의 `quick.start-issue-work` 도 거절한다 | 형식 삭제는 P3(v2) |
 | 설정 창 | 개인 트리거 카드·동시 실행 수, 연결된 브라우저 카드, 서버의 원격 접근 옵션, 서버 추가·연결 해제·앱 창 자동 연결, 임대 진단 칸이 없다. 서버 목록에 앱 자체 화면(`app://bundled`, 제품 이름으로 표시)과 단독버전 origin 이 처음 붙을 때 줄로 생긴다. 연결 상태는 연결됨·연결 끊김·일시 정지 셋 | 화면 재작성 P6 |
@@ -137,7 +138,7 @@
 | P4 | one-shot 러너 통합(ollama·anthropic 등도 같은 대화), `ToolHost`·도구 루프, `instructions`, `agent.ask`/`askJson`/`transcript`, 계정 모델 | 예정 |
 | P5 | `packages/agent-client`(상태 스토어 포함) 정리, `packages/agent-ui`(React + Astryx), `web/` 대시보드·세션 화면 | 예정 |
 | P6 | 앱 번들 화면(React) — 홈·에이전트 탭·설정(계정·러너)·로그·단독버전. 서버 없이 앱 자체 화면에서 대화 | 예정 |
-| P7 | `server/` 재작성(Postgres 없음) — 서비스·라우트·도구 등록부 `/api/mcp`, 메모 예제, 단독버전 패키지 | 예정 |
+| P7 | `server/` 재작성(Postgres 없음) — 서비스·라우트·도구 등록부 `/api/mcp`, 메모 예제, 단독버전 패키지 | **서버 쪽 먼저 끝남** — 서버 재작성, 앱 쪽 통합(첫 실행 폼·VC++ 런타임 삭제, 토큰 S-17, 되돌리기 막기 S-33), 패키지 빌드·실행. 남은 것: `mcp_proxy` 연결(P4), 단독버전 창에서 한 턴 대화하는 사람 확인 |
 | P8 | 릴리스 스크립트가 `brand.json` 을 읽음. 다른 `brand.json` 으로 빌드했을 때 옛 식별자 0 건 | 예정 |
 | I1~I6 | 이슈트래커를 아리베이스 위로 — T3 서버 계약(I1), 이슈트래커 웹의 v2 경로(I2), 원격 MCP(I3), 선택 모듈 `jobs`·`git`(I4), 이슈트래커 `brand.json` 으로 배포(I5), 옛 코드 삭제(I6) | P8 뒤 |
 
@@ -195,6 +196,11 @@ P2 가 남긴 것:
 - 페이지 쪽 클라이언트(`packages/agent-client`)는 아직 기기 등록 갈래를 갖고 있고 `not_trusted` 를 `unknown` 으로 읽는다 — P5 에서 정리한다. 승격을 기다리는 동안 화면이 "이 컴퓨터에서 확인 중"을 보여 주는지도 P5·P6 에서 본다.
 - 번들 에이전트 화면(P6)은 URL 쿼리·해시·`postMessage`·`window.name` 을 입력으로 쓰지 않는다 — 원격 페이지가 서버 창을 번들 화면으로 옮길 수 있다(보안성 검토 §4.2).
 - `runtime/mcp.rs` 의 토큰 발급과 `mcp_proxy::Upstream::Account` 는 쓰는 쪽이 없는 채로 남아 있다 — P4. 로그인 보관(`shell/login_vault.rs`)은 I1.
+
+P7 의 서버 쪽이 남긴 것:
+- `mcp_proxy` 에 `Upstream::Standalone`(업스트림 `{ready.origin}/api/mcp`, `aud: mcp` 토큰)을 더하고 전달 헤더에 `mcp-method`·`mcp-name` 을 넣는다 — 도구 호스트(P4)와 함께.
+- 사람이 하는 확인: 단독버전 창에서 한 턴 대화, 토큰이 15분을 넘긴 뒤에도 창이 끊기지 않는지(401 → `standalone_renew_login` → 다시 보내기는 웹 클라이언트가 해야 한다).
+- 단독버전 패키지의 첫 설치는 옛 서명본을 막지 못한다(보안성 검토 S-33 의 남은 것). Windows 패키지는 빌드만 할 수 있고 돌려 보지 않았다.
 
 ---
 
