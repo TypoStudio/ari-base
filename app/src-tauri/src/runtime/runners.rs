@@ -1459,7 +1459,7 @@ pub fn masked(runner: &Runner) -> serde_json::Value {
             "hasApiKey": cli.env.keys().any(|k| plain_credential_key(&k.to_ascii_uppercase())),
             "envCount": cli.env.len(),
             "env": cli.env.iter().map(|(k, v)| {
-                let shown = if plain_credential_key(&k.trim().to_ascii_uppercase()) { "" } else { v.as_str() };
+                let shown = if secret_looking_key(k) { "" } else { v.as_str() };
                 (k.clone(), serde_json::Value::from(shown))
             }).collect::<serde_json::Map<_, _>>(),
         }),
@@ -1490,6 +1490,18 @@ pub fn masked(runner: &Runner) -> serde_json::Value {
         fields.insert("limited".into(), serde_json::json!(true));
     }
     row
+}
+
+/// A variable whose value the projection never carries: every credential-shaped name, and any
+/// other name that reads like a secret — `CLAUDE_CODE_OAUTH_TOKEN`, `GITHUB_TOKEN`,
+/// `AWS_SECRET_ACCESS_KEY` — which a user may have approved in the native dialog. A value blanked
+/// by mistake costs nothing: an empty value sent back means "keep what is stored".
+fn secret_looking_key(key: &str) -> bool {
+    let upper = key.trim().to_ascii_uppercase();
+    plain_credential_key(&upper)
+        || ["TOKEN", "SECRET", "PASSWORD", "PASSWD", "CREDENTIAL", "KEY", "AUTH", "COOKIE", "SESSION"]
+            .iter()
+            .any(|word| upper.contains(word))
 }
 
 /// Who pays for this runner (plan P4 §5.1), derived from what it is: a CLI with a credential-shaped
@@ -2703,6 +2715,10 @@ mod tests {
         let ctx = InMemoryRuntimeContext::new();
         let runner = with_env(cli("claude", "/opt/test/claude", &[]), "ANTHROPIC_API_KEY", "sk-ant-secret");
         let runner = with_env(runner, "ANTHROPIC_BASE_URL", "https://proxy.example");
+        // Not credential-shaped, but secrets all the same (review of lane A).
+        let runner = with_env(runner, "CLAUDE_CODE_OAUTH_TOKEN", "sk-ant-oat-secret");
+        let runner = with_env(runner, "GITHUB_TOKEN", "ghp-secret");
+        let runner = with_env(runner, "AWS_SECRET_ACCESS_KEY", "aws-secret");
         save(&ctx, &[runner, Runner::Http(HttpRunner { api_key: Some("sk-http-secret".into()), ..match http("anthropic", "https://api.anthropic.com") { Runner::Http(h) => h, _ => unreachable!() } })]).await.unwrap();
         let loaded = load(&ctx).await.unwrap();
         let Runner::Cli(c) = &loaded[0] else { unreachable!() };
@@ -2710,7 +2726,10 @@ mod tests {
 
         let body = masked_list(&loaded);
         let text = body.to_string();
-        assert!(!text.contains("sk-ant-secret") && !text.contains("sk-http-secret"), "{text}");
+        for secret in ["sk-ant-secret", "sk-http-secret", "sk-ant-oat-secret", "ghp-secret", "aws-secret"] {
+            assert!(!text.contains(secret), "{secret}: {text}");
+        }
+        assert_eq!(body["runners"][0]["env"]["CLAUDE_CODE_OAUTH_TOKEN"], "");
         assert_eq!(body["runners"][0]["env"]["ANTHROPIC_API_KEY"], "");
         assert_eq!(body["runners"][0]["env"]["ANTHROPIC_BASE_URL"], "https://proxy.example");
         assert_eq!(body["runners"][0]["hasApiKey"], true);

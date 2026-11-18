@@ -273,10 +273,10 @@ impl Directory {
                 dir.retain(&[])?;
                 self.unlink(child, true)
             }
-            Err(_) => {
-                self.open_file(child)?;
-                self.unlink(child, false)
-            }
+            // A link, a special file or a file: unlinkat removes the name and never follows it,
+            // so there is nothing to open first — and a link left by a CLI must not make the
+            // account impossible to remove.
+            Err(_) => self.unlink(child, false),
         }
     }
 

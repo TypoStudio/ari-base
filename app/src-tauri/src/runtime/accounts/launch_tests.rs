@@ -177,6 +177,14 @@ async fn an_inherited_api_key_is_not_handed_to_a_subscription_account() {
             assert!(!env.contains_key(k), "{k} reached a subscription account (managed: {managed})");
         }
     }
+    // A subscription runner's own token is its login and stays (review of lane A).
+    let mut own = runner("claude", "own-token", &script, false, &data);
+    own.env.insert("CLAUDE_CODE_OAUTH_TOKEN".into(), "sk-ant-oat-own".into());
+    run_with(&own, &[("ANTHROPIC_API_KEY", "sk-stray")], out.path()).await;
+    let env = child_env(out.path());
+    assert_eq!(env["CLAUDE_CODE_OAUTH_TOKEN"], "sk-ant-oat-own");
+    assert!(!env.contains_key("ANTHROPIC_API_KEY"));
+
     // A pay-per-use account keeps its own key.
     let mut metered = runner("claude", "acct-metered", &script, true, &data);
     metered.env.insert("ANTHROPIC_API_KEY".into(), "sk-own".into());
@@ -204,6 +212,12 @@ async fn a_managed_login_is_not_pointed_at_another_host() {
         ("CODEX_HOME", "/tmp/elsewhere"),
         ("GEMINI_CLI_HOME", "/tmp/elsewhere"),
         ("XDG_CONFIG_HOME", "/tmp/elsewhere"),
+        // Backend switches and cloud credentials that would send the account elsewhere.
+        ("CLAUDE_CODE_USE_BEDROCK", "1"),
+        ("CLAUDE_CODE_OAUTH_TOKEN", "sk-ant-oat-stray"),
+        ("AWS_SECRET_ACCESS_KEY", "x"),
+        ("GOOGLE_APPLICATION_CREDENTIALS", "/tmp/sa.json"),
+        ("GOOGLE_GENAI_USE_VERTEXAI", "true"),
     ];
     let cli = runner("claude", "acct-1", &script, true, &data);
     run_with(&cli, &hostile, out.path()).await;
@@ -312,6 +326,18 @@ fn removing_an_account_removes_only_its_own_directory() {
     assert!(!mine.directory(&data).exists());
     assert!(other.directory(&data).join("settings.json").exists(), "a sibling is untouched");
     assert!(!templates::remove(&data, &mine).unwrap(), "nothing left to remove");
+
+    // A link a CLI left inside an account (`debug/latest`) does not block its removal, and the
+    // link's target is not followed.
+    let linked = identity::AccountId::parse("acct-linked").unwrap();
+    templates::prepare(&data, &linked, templates::Provider::Claude, &[]).unwrap();
+    let target = tempfile::tempdir().unwrap();
+    std::fs::write(target.path().join("keep.txt"), "x").unwrap();
+    std::fs::create_dir(linked.directory(&data).join("debug")).unwrap();
+    std::os::unix::fs::symlink(target.path(), linked.directory(&data).join("debug/latest")).unwrap();
+    assert!(templates::remove(&data, &linked).unwrap());
+    assert!(!linked.directory(&data).exists());
+    assert!(target.path().join("keep.txt").exists());
 
     // The digest path replaced by a link to another folder: refused, the folder untouched.
     let victim = tempfile::tempdir().unwrap();

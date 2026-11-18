@@ -2497,6 +2497,9 @@ impl CommandBackend for RuntimeBackend {
                 // it does. `sessions::save_settings` does the same for the keys other modules own
                 // in that file, `device.name` among them.
                 InnerCommand::SettingsPut(put) => {
+                    // The roles name runners: checked and saved while no runner can be removed
+                    // (which rewrites this file too).
+                    let _runners = super::runners::write_lock().await;
                     let mut settings =
                         super::sessions::get_session_settings(self.ctx.as_ref()).await?;
                     settings.idle_timeout_min = put.session.idle_timeout_min;

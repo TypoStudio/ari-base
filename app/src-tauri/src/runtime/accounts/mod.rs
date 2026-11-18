@@ -92,15 +92,22 @@ impl SpawnEnv {
         }
         // A subscription login is not overridden by a stray key: in `-p` mode Claude Code uses a
         // key that is present, and the wrong account would be billed.
+        // The runner's own variable is what the user chose for it (a `CLAUDE_CODE_OAUTH_TOKEN` is
+        // a subscription login of its own) and stays.
+        if self.own.contains(&upper) && !environment::refused_key(key, self.managed) {
+            return false;
+        }
         if self.subscription && environment::SUBSCRIPTION_KEYS.contains(&upper.as_str()) {
             return true;
         }
         if !self.managed {
             return false;
         }
-        // A managed account's credentials are its own: none inherited from the app.
-        if environment::credential_key(&upper) {
-            return !self.own.contains(&upper);
+        // A managed account's credentials and vendor switches are its own: none inherited from
+        // the app — not a key, not a backend switch (`CLAUDE_CODE_USE_BEDROCK`), not a cloud
+        // credential that would send its requests elsewhere.
+        if environment::credential_key(&upper) || inherited_vendor_variable(&upper) {
+            return true;
         }
         // The app user's home stays (a CLI needs one); every other root, endpoint, proxy and
         // certificate variable goes, so the login is neither relocated nor sent elsewhere.
@@ -137,6 +144,15 @@ impl SpawnEnv {
             }
         }
     }
+}
+
+/// Variables of the vendors and clouds an agent CLI can be pointed at. A managed account takes
+/// none of them from the app's environment; its own record may still set its key.
+fn inherited_vendor_variable(upper: &str) -> bool {
+    const PREFIXES: &[&str] = &[
+        "ANTHROPIC_", "CLAUDE_", "CODEX_", "OPENAI_", "GEMINI_", "GOOGLE_", "VERTEX", "AWS_", "AZURE_",
+    ];
+    PREFIXES.iter().any(|p| upper.starts_with(p)) || upper.ends_with("_TOKEN") || upper.ends_with("_SECRET")
 }
 
 /// The coded rejection a spawn of a managed account answers when its directory cannot be made or

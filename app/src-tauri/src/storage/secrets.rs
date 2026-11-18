@@ -441,7 +441,12 @@ impl<B: SecretStore> LayeredStore<B> {
                 sealed_secrets::put(storage, &scope, &name, &value)?;
             }
         }
-        self.vault.keep_only_bootstrap()
+        // The rows are what is read from now on. Shrinking the item is retried at the next
+        // launch if the keychain refuses it now, rather than blocking every secret meanwhile.
+        if let Err(e) = self.vault.keep_only_bootstrap() {
+            eprintln!("[relay] 키체인 항목을 좁히지 못했습니다(다음 실행 때 다시): {e}");
+        }
+        Ok(())
     }
 }
 
