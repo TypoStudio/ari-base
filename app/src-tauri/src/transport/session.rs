@@ -3,18 +3,18 @@
 //!
 //! Two requests make a session:
 //!
-//! 1. `POST /v1/connections/challenge` — the browser names the deployment it believes it is
-//!    talking to, the browser key the server approved for it, and a fresh ECDH public key. The app
-//!    answers with a nonce, its own fresh ECDH public key, and **its signature over the transcript**
-//!    (`deviceSignature`, RLY-4-1 결함 4). The browser checks that signature against the device
-//!    public key it recorded at pairing time, which is what makes the handshake mutual: without it
-//!    a relay standing in the middle of the challenge could impersonate the device and be handed
-//!    the browser's command plaintexts.
-//! 2. `POST /v1/connections/open` — the browser signs the whole transcript with the **identity**
-//!    key that was approved during pairing. Only a browser whose identity key is already in
-//!    [`ApprovedBrowsers`] for that deployment can produce it, which is what design §7.2 means by
-//!    "서버가 보내 준 공개 키만으로 새 상대를 자동 신뢰하지 않는다" — the server is not in this path
-//!    at all.
+//! 1. `POST /v1/connections/challenge` — the page names the deployment it believes it is
+//!    talking to, the browser key id its window's attach installed, and a fresh ECDH public key.
+//!    The app answers with a nonce, its own fresh ECDH public key, and **its signature over the
+//!    transcript** (`deviceSignature`, RLY-4-1 결함 4). The page checks that signature against the
+//!    device public key the attach answer handed it, which is what makes the handshake mutual:
+//!    without it a relay standing in the middle of the challenge could impersonate the device and
+//!    be handed the page's command plaintexts.
+//! 2. `POST /v1/connections/open` — the page signs the whole transcript with the **identity** key
+//!    its window's attach approved (`shell::agent_window`, T1/T2). Only a page whose identity key is
+//!    already in [`ApprovedBrowsers`] for that deployment can produce it, which is what design §7.2
+//!    means by "서버가 보내 준 공개 키만으로 새 상대를 자동 신뢰하지 않는다" — no server is in this
+//!    path at all.
 //!
 //! Both signatures cover the same transcript ([`connect_payload`]), differing only in the role
 //! suffix on the label: the device signs under `…-CONNECT-v1:device` and the browser under
@@ -64,8 +64,8 @@ pub const NONCE_LEN: usize = 32;
 
 /// Label stem for the `/v1/connections/open` signature payload.
 ///
-/// Its own label, like `SITKRELAY-ENROLL-v1` and `SITKRELAY-SIG-v1`, so a connect signature can
-/// never verify as a command signature or an enrollment proof and vice versa. The role suffix
+/// Its own label, like `SITKRELAY-SIG-v1`, so a connect signature can never verify as a command
+/// signature and vice versa. The role suffix
 /// ([`ConnectRole`]) is appended to it; neither half of the handshake signs this stem alone.
 pub const CONNECT_LABEL: &[u8] = b"SITKRELAY-CONNECT-v1";
 
@@ -81,7 +81,7 @@ pub const CONNECT_LABEL: &[u8] = b"SITKRELAY-CONNECT-v1";
 pub enum ConnectRole {
     /// This app — `deviceSignature` on the challenge response.
     Device,
-    /// The paired browser — `browserSignature` on `/v1/connections/open`.
+    /// The page with the approved key — `browserSignature` on `/v1/connections/open`.
     Browser,
 }
 
@@ -135,23 +135,23 @@ pub fn connect_payload(
 // Approved browsers
 // ---------------------------------------------------------------------------
 
-/// One browser key that pairing approved for one deployment.
+/// One browser key an app window's attach approved for one deployment (T1/T2).
 #[derive(Debug, Clone)]
 pub struct ApprovedBrowser {
     pub deployment_id: String,
-    /// `brw_…`, issued by the deployment server.
+    /// `brw_…`, the id the page chose for its key.
     pub browser_key_id: String,
-    /// The browser's long-term ECDSA identity key. Approved out of band during pairing; a session
-    /// can only be opened by whoever holds its private half.
+    /// The public key the committed document made. A session can only be opened by whoever holds
+    /// its private half, which never leaves that document.
     pub identity_public: VerifyingKey,
-    /// The pairing this approval came from. Bound into the handshake transcript, so a session key
-    /// derived under one pairing cannot be reused under another.
+    /// A fresh id per attach (the field keeps its protocol name). Bound into the handshake
+    /// transcript, so a session key derived under one approval cannot be reused under another.
     pub pairing_id: String,
-    /// The `deviceId` this deployment server issued to this app. The `senderId` of every sealed
-    /// response.
+    /// This install's own device id (`shell::agent_window::local_device_id`). The `senderId` of
+    /// every sealed response.
     pub device_id: String,
-    /// The account this browser profile acts as on that server (IST-75) — the one it last paired
-    /// as. Commands arriving on its sessions run as this account.
+    /// The account commands arriving on its sessions run as: `deployments::LOCAL_ACCOUNT` at
+    /// T1/T2.
     pub account_user_id: String,
 }
 
@@ -159,8 +159,7 @@ pub struct ApprovedBrowser {
 /// origins the guard will answer a pre-session request from.
 ///
 /// Window approvals only (IST-86-4, P2): one per app window, for the key the document committed in
-/// it made, held in memory only. The pairing-era half (approvals read back from the
-/// `approved_browsers` table) went with pairing.
+/// it made, held in memory only.
 #[derive(Default)]
 pub struct ApprovedBrowsers {
     windows: Mutex<HashMap<String, WindowApproval>>,
@@ -334,8 +333,8 @@ pub struct ChallengeResponse {
     pub device_agree_public_jwk: PublicJwk,
     pub expires_at_ms: u64,
     /// base64url of the 64-byte `r ‖ s` over [`connect_payload`], made with this machine's
-    /// long-term identity key (결함 4). The browser verifies it against the device public key it
-    /// recorded at pairing time and refuses to call `/open` if it does not check out.
+    /// long-term identity key (결함 4). The page verifies it against the device public key its
+    /// window's attach answer gave it and refuses to call `/open` if it does not check out.
     pub device_signature: String,
 }
 
@@ -384,14 +383,14 @@ pub enum SessionError {
     /// opened a session under (결함 7). The browser has to propose a higher one.
     StaleKeyGeneration,
     /// This machine has no identity key to sign the transcript with, so it cannot prove to the
-    /// browser that it is the device that was paired. The protected store refused (design §7.2);
+    /// page that it is the device its attach answer named. The protected store refused (design §7.2);
     /// there is no unsigned handshake to fall back to.
     NoDeviceIdentity,
 }
 
 impl SessionError {
     /// 409 for a spent challenge, 403 for everything else. A browser that gets 409 has to start a
-    /// new challenge; a browser that gets 403 has to pair again, and telling it *which* of the
+    /// new challenge; a page that gets 403 has to attach again, and telling it *which* of the
     /// four 403 reasons applied would only help someone probing for approved key ids.
     pub fn status(&self) -> u16 {
         match self {
@@ -584,7 +583,7 @@ impl SessionRegistry {
         now_ms: u64,
     ) -> Result<ChallengeResponse, SessionError> {
         // D8, and the reason this is checked here rather than only in the guard: the guard knows
-        // the origin is *a* registered deployment, this knows it is *the* one the body names.
+        // the origin is *an* approved deployment, this knows it is *the* one the body names.
         if request.deployment_id != origin {
             return Err(SessionError::OriginMismatch);
         }
@@ -612,7 +611,8 @@ impl SessionRegistry {
             }
         }
 
-        // Before any key is generated: an app with no identity cannot prove it is the paired device,
+        // Before any key is generated: an app with no identity cannot prove it is the device the
+        // attach answer named,
         // and an unsigned challenge is not something the browser may act on.
         let device_signing = self
             .device_identity
@@ -632,8 +632,8 @@ impl SessionRegistry {
         let expires_at_ms = now_ms.saturating_add(self.challenge_ttl_ms);
 
         // 결함 4 — the device half of the mutual authentication. The same transcript `/open`
-        // verifies the browser against, signed with the identity key the browser recorded when it
-        // paired. A relay that stood in the middle of this exchange could produce everything else
+        // verifies the page against, signed with the identity key the attach answer handed the
+        // page. A relay that stood in the middle of this exchange could produce everything else
         // in this response; it cannot produce this.
         let transcript = connect_payload(
             // This app's half, under the `:device` label (R-4).
@@ -934,18 +934,18 @@ impl SessionRegistry {
     /// answers how many sessions went (RLY-4-4).
     ///
     /// Narrower than [`revoke_deployment`](SessionRegistry::revoke_deployment) because the question
-    /// is narrower: revoking one browser must leave the user's other browsers on the same server
+    /// is narrower: one window's approval ending must leave the other windows on the same origin
     /// working, so the coarse call would be a second, silent revocation nobody asked for.
     ///
     /// This is **not** what makes a revocation take effect — `transport::guard` re-reads
-    /// [`ApprovedBrowsers`] on every request, so a revoked key is refused from the next one whether
+    /// [`ApprovedBrowsers`] on every request, so a removed key is refused from the next one whether
     /// or not this ran (design §7.2). What it does is stop the app from holding agreed key material
     /// for a peer it will never answer again, and stop an `/open` that was already in flight from
     /// minting a session for the key that just lost its approval.
     ///
     /// The key generation ledger is deliberately **kept**: it is keyed by `(deployment,
     /// browserKeyId)` and its job is to refuse a generation that does not move forward. Forgetting it
-    /// on revocation would let a re-pairing of the same key id start over at a generation the app has
+    /// on revocation would let a re-attach with the same key id start over at a generation the app has
     /// already seen.
     pub fn revoke_browser(&self, deployment_id: &str, browser_key_id: &str) -> usize {
         let mut inner = self.inner.lock().expect("session registry lock");
@@ -964,8 +964,8 @@ impl SessionRegistry {
     /// answers how many went. The server's other accounts keep their tabs.
     ///
     /// A half-finished challenge needs no sweep here: `/open` looks the browser up in
-    /// [`ApprovedBrowsers`] again, and the account's approvals leave that registry with its
-    /// registration.
+    /// [`ApprovedBrowsers`] again. No caller since P2 removed the account logout; at T1/T2 every
+    /// approval acts as `deployments::LOCAL_ACCOUNT`.
     pub fn revoke_account(&self, deployment_id: &str, account_user_id: &str) -> usize {
         let mut inner = self.inner.lock().expect("session registry lock");
         let before = inner.sessions.len();
@@ -1545,7 +1545,7 @@ mod tests {
         ] {
             assert_ne!(base, other);
         }
-        // And it is not an enrollment or a command payload.
+        // And it is not a command payload.
         assert!(base.starts_with(CONNECT_LABEL));
         assert!(base.starts_with(b"SITKRELAY-CONNECT-v1:browser"));
         assert!(

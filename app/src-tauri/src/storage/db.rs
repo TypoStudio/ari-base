@@ -18,7 +18,7 @@ use rusqlite::Connection;
 use super::{random_bytes, StorageError};
 
 /// Schema version this build expects. Bump it and append a migration; never edit an applied one.
-pub const SCHEMA_VERSION: i64 = 17;
+pub const SCHEMA_VERSION: i64 = 18;
 
 /// The SQLite file's name inside the app data directory.
 pub const DB_FILE_NAME: &str = "relay.sqlite3";
@@ -210,6 +210,11 @@ pub fn migrate(conn: &Connection) -> Result<(), StorageError> {
     if current < 17 {
         exec(conn, MIGRATION_V17)?;
         record(conn, 17)?;
+    }
+
+    if current < 18 {
+        exec(conn, MIGRATION_V18)?;
+        record(conn, 18)?;
     }
 
     Ok(())
@@ -730,6 +735,15 @@ ALTER TABLE deployments ADD COLUMN trust_kind TEXT NOT NULL DEFAULT 'server'
     CHECK (trust_kind IN ('bundled', 'standalone', 'server'));
 ";
 
+/// v18 (P2) — the registration tables go with pairing, enrolment and the window opt-out: an app
+/// window is trusted by what it shows (T1/T2), not by a stored registration, so nothing reads or
+/// writes these any more. `IF EXISTS` keeps a rerun after a crash halfway harmless.
+const MIGRATION_V18: &str = "
+DROP TABLE IF EXISTS enrollments;
+DROP TABLE IF EXISTS approved_browsers;
+DROP TABLE IF EXISTS window_auto_connect_off;
+";
+
 /// Associated data for one row's blob: the label, the table name, and the row's primary key, each
 /// length-prefixed so the pieces cannot run together.
 ///
@@ -848,19 +862,16 @@ mod tests {
 
         let conn = open(&path).expect("first open");
         let mut expected = vec![
-            "approved_browsers",
             "attachments",
             "commands",
             "conversations",
             "deployments",
-            "enrollments",
             "events",
             "outbox",
             "permissions",
             "record_command_seq",
             "record_keys",
             "schema_migrations",
-            "window_auto_connect_off",
             "workspaces",
         ];
         expected.sort_unstable();
@@ -915,90 +926,75 @@ mod tests {
             .query_row("SELECT MAX(version) FROM schema_migrations", [], |r| r.get(0))
             .expect("version");
         assert_eq!(version, SCHEMA_VERSION);
-        assert!(table_names(&conn).contains(&"approved_browsers".to_string()));
         assert!(table_names(&conn).contains(&"workspaces".to_string()));
         assert!(table_names(&conn).contains(&"record_keys".to_string()));
         // v3's columns are on the v1 tables, so they have to exist on an upgraded file too.
         assert!(columns(&conn, "conversations").contains(&"session_id".to_string()));
         assert!(columns(&conn, "permissions").contains(&"internal_ref_blob".to_string()));
-        // v8's are on v2's table, which is the same upgrade-in-place case one version further on.
-        assert!(columns(&conn, "approved_browsers").contains(&"record_agreement_jwk".to_string()));
-        assert!(columns(&conn, "approved_browsers").contains(&"record_agreement_sig".to_string()));
 
         let kept: i64 = conn
             .query_row("SELECT COUNT(*) FROM deployments", [], |r| r.get(0))
             .expect("count");
         assert_eq!(kept, 1, "the v1 rows survived the upgrade");
+    }
 
-        // And the new table hangs off the same server, so removing it takes the approval too.
-        conn.execute(
-            "INSERT INTO approved_browsers
-                 (deployment_id, browser_key_id, browser_public_jwk, pairing_id, approved_at)
-             VALUES ('https://a.test', 'brw_1', '{}', 'pair_1', '2026-09-12T00:00:00Z')",
-            [],
+    /// Replays v1..=`last` on a fresh file, the way a build that only knew `last` left it.
+    fn database_at(path: &Path, last: usize) -> Connection {
+        let conn = Connection::open(path).expect("create");
+        conn.execute_batch(
+            "CREATE TABLE schema_migrations (version INTEGER PRIMARY KEY NOT NULL, applied_at TEXT NOT NULL);",
         )
-        .expect("approve a browser");
-        conn.execute("DELETE FROM deployments WHERE deployment_id = 'https://a.test'", [])
-            .expect("delete deployment");
-        let left: i64 = conn
-            .query_row("SELECT COUNT(*) FROM approved_browsers", [], |r| r.get(0))
-            .expect("count");
-        assert_eq!(left, 0);
+        .expect("migrations table");
+        for (version, sql) in [
+            MIGRATION_V1, MIGRATION_V2, MIGRATION_V3, MIGRATION_V4, MIGRATION_V5, MIGRATION_V6,
+            MIGRATION_V7, MIGRATION_V8, MIGRATION_V9, MIGRATION_V10, MIGRATION_V11, MIGRATION_V12,
+            MIGRATION_V13, MIGRATION_V14, MIGRATION_V15, MIGRATION_V16,
+        ]
+        .into_iter()
+        .take(last)
+        .enumerate()
+        {
+            conn.execute_batch(sql).expect("apply");
+            record(&conn, version as i64 + 1).expect("record");
+        }
+        conn
     }
 
     #[test]
-    fn v16_keeps_the_opt_outs_and_they_outlive_the_server() {
+    fn v17_adds_the_trust_kind_and_v18_drops_the_registration_tables() {
         let dir = tempfile::tempdir().expect("temp dir");
         let path = dir.path().join(DB_FILE_NAME);
         {
-            // Back to what a v15 build left behind: the column, and no table.
-            let conn = open(&path).expect("open");
+            // What a v16 build left behind: one server, registered, with an approved browser and
+            // the window opt-out set.
+            let conn = database_at(&path, 16);
             conn.execute_batch(
-                "ALTER TABLE deployments DROP COLUMN trust_kind;
-                 DELETE FROM schema_migrations WHERE version = 17;
-                 DROP TABLE window_auto_connect_off;
-                 ALTER TABLE deployments ADD COLUMN auto_connect INTEGER NOT NULL DEFAULT 1;
-                 DELETE FROM schema_migrations WHERE version = 16;
-                 INSERT INTO deployments (deployment_id, label, added_at, remote_enabled, auto_connect)
-                 VALUES ('https://off.test', 'Off', '2026-11-09T00:00:00Z', 0, 0),
-                        ('https://on.test', 'On', '2026-11-09T00:00:00Z', 0, 1);",
+                "INSERT INTO deployments (deployment_id, label, added_at, remote_enabled)
+                     VALUES ('https://a.test', 'A', '2026-11-18T00:00:00Z', 0);
+                 INSERT INTO enrollments
+                     (deployment_id, device_id, account_user_id, org_ids_json, enrolled_at)
+                     VALUES ('https://a.test', 'dev_a', 'u_alice', '[]', '2026-11-18T00:00:00Z');
+                 INSERT INTO approved_browsers
+                     (deployment_id, browser_key_id, browser_public_jwk, pairing_id, approved_at, account_user_id)
+                     VALUES ('https://a.test', 'brw_1', '{}', 'pair_1', '2026-11-18T00:00:00Z', 'u_alice');
+                 INSERT INTO window_auto_connect_off (deployment_id, set_at)
+                     VALUES ('https://a.test', '2026-11-18T00:00:00Z');",
             )
-            .expect("rewind to v15");
+            .expect("v16 rows");
         }
-        let conn = open(&path).expect("reopen at v16");
-        assert!(!columns(&conn, "deployments").contains(&"auto_connect".to_string()));
-        let off = |id: &str| -> i64 {
-            conn.query_row(
-                "SELECT COUNT(*) FROM window_auto_connect_off WHERE deployment_id = ?1",
-                [id],
-                |r| r.get(0),
-            )
-            .expect("count")
-        };
-        assert_eq!(off("https://off.test"), 1);
-        assert_eq!(off("https://on.test"), 0);
+        let conn = open(&path).expect("reopen at the current version");
+        let version: i64 = conn
+            .query_row("SELECT MAX(version) FROM schema_migrations", [], |r| r.get(0))
+            .expect("version");
+        assert_eq!(version, SCHEMA_VERSION);
 
-        conn.execute("DELETE FROM deployments WHERE deployment_id = 'https://off.test'", [])
-            .expect("remove the server");
-        assert_eq!(off("https://off.test"), 1, "no cascade: the opt-out stays");
-    }
-
-    #[test]
-    fn v17_adds_the_trust_kind_and_an_older_row_is_a_server() {
-        let dir = tempfile::tempdir().expect("temp dir");
-        let path = dir.path().join(DB_FILE_NAME);
-        {
-            // Back to what a v16 build left behind: no column, one server.
-            let conn = open(&path).expect("open");
-            conn.execute_batch(
-                "ALTER TABLE deployments DROP COLUMN trust_kind;
-                 DELETE FROM schema_migrations WHERE version = 17;
-                 INSERT INTO deployments (deployment_id, label, added_at, remote_enabled)
-                 VALUES ('https://a.test', 'A', '2026-11-18T00:00:00Z', 0);",
-            )
-            .expect("rewind to v16");
+        // v18: the three registration tables are gone and the server row is not.
+        let tables = table_names(&conn);
+        for gone in ["enrollments", "approved_browsers", "window_auto_connect_off"] {
+            assert!(!tables.contains(&gone.to_string()), "{gone} dropped");
         }
-        let conn = open(&path).expect("reopen at v17");
+
+        // v17: the older row is a server, and only the three kinds are accepted.
         let kind: String = conn
             .query_row("SELECT trust_kind FROM deployments WHERE deployment_id = 'https://a.test'", [], |r| {
                 r.get(0)
@@ -1015,29 +1011,13 @@ mod tests {
     }
 
     #[test]
-    fn v14_upgrades_a_v13_database_without_losing_a_registration() {
-        // IST-75. The upgrade a user with one paired account takes: the rebuilt `enrollments` has to
-        // carry the row over, and the two new account columns have to name that account — otherwise
-        // the browser it approved would join no enrolment and have to pair again.
+    fn a_v13_database_with_a_registration_replays_to_the_latest_version() {
+        // The v14 table rebuild, the v16 move and the v18 drop all run over rows a paired build left
+        // behind; the replay has to reach the latest version with the conversations' account kept.
         let dir = tempfile::tempdir().expect("temp dir");
         let path = dir.path().join(DB_FILE_NAME);
         {
-            let conn = Connection::open(&path).expect("create v13");
-            conn.execute_batch(
-                "CREATE TABLE schema_migrations (version INTEGER PRIMARY KEY NOT NULL, applied_at TEXT NOT NULL);",
-            )
-            .expect("migrations table");
-            for (version, sql) in [
-                MIGRATION_V1, MIGRATION_V2, MIGRATION_V3, MIGRATION_V4, MIGRATION_V5, MIGRATION_V6,
-                MIGRATION_V7, MIGRATION_V8, MIGRATION_V9, MIGRATION_V10, MIGRATION_V11,
-                MIGRATION_V12, MIGRATION_V13,
-            ]
-            .into_iter()
-            .enumerate()
-            {
-                conn.execute_batch(sql).expect("apply");
-                record(&conn, version as i64 + 1).expect("record");
-            }
+            let conn = database_at(&path, 13);
             conn.execute_batch(
                 "INSERT INTO deployments (deployment_id, label, added_at, remote_enabled)
                      VALUES ('https://a.test', 'A', '2026-09-12T00:00:00Z', 0),
@@ -1057,38 +1037,11 @@ mod tests {
             .expect("v13 rows");
         }
 
-        let conn = open(&path).expect("reopen at v14");
+        let conn = open(&path).expect("reopen at the current version");
         let version: i64 = conn
             .query_row("SELECT MAX(version) FROM schema_migrations", [], |r| r.get(0))
             .expect("version");
         assert_eq!(version, SCHEMA_VERSION);
-
-        let enrolled: Vec<(String, String, String, Option<String>)> = conn
-            .prepare(
-                "SELECT deployment_id, device_id, account_user_id, revoked_at
-                   FROM enrollments ORDER BY deployment_id",
-            )
-            .expect("prepare")
-            .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))
-            .expect("query")
-            .collect::<Result<_, _>>()
-            .expect("rows");
-        assert_eq!(
-            enrolled,
-            vec![
-                ("https://a.test".into(), "dev_a".into(), "u_alice".into(), None),
-                (
-                    "https://b.test".into(),
-                    "dev_b".into(),
-                    "u_bob".into(),
-                    Some("2026-09-13T00:00:00Z".into())
-                ),
-            ]
-        );
-        let browser: String = conn
-            .query_row("SELECT account_user_id FROM approved_browsers", [], |r| r.get(0))
-            .expect("browser");
-        assert_eq!(browser, "u_alice");
         let accounts: Vec<String> = conn
             .prepare("SELECT account_user_id FROM conversations ORDER BY conversation_id")
             .expect("prepare")
@@ -1097,26 +1050,6 @@ mod tests {
             .collect::<Result<_, _>>()
             .expect("rows");
         assert_eq!(accounts, vec!["u_alice".to_string(), "u_bob".to_string()]);
-
-        // The new key: a second account on the same server is a second row, not a replacement.
-        conn.execute(
-            "INSERT INTO enrollments
-                 (deployment_id, device_id, account_user_id, org_ids_json, enrolled_at)
-                 VALUES ('https://a.test', 'dev_a2', 'u_carol', '[]', '2026-09-14T00:00:00Z')",
-            [],
-        )
-        .expect("a second account on one server");
-        // And the cascade survived the rebuild.
-        conn.execute("DELETE FROM deployments WHERE deployment_id = 'https://a.test'", [])
-            .expect("delete");
-        let left: i64 = conn
-            .query_row(
-                "SELECT COUNT(*) FROM enrollments WHERE deployment_id = 'https://a.test'",
-                [],
-                |r| r.get(0),
-            )
-            .expect("count");
-        assert_eq!(left, 0);
     }
 
     #[test]

@@ -1,8 +1,8 @@
 //! The questions only the machine in front of the user can answer (RLY-1-3).
 //!
 //! Design §8, last paragraph: **"대상 컴퓨터의 네이티브 확인이 필요한 동작은 원격 승인으로
-//! 우회하지 않는다."** Every request in this file is one of those. A browser — local or relayed,
-//! paired or not — can *trigger* one, but it can never *satisfy* one: the answer has to come from a
+//! 우회하지 않는다."** Every request in this file is one of those. A page — an app window's or a
+//! relayed one, trusted or not — can *trigger* one, but it can never *satisfy* one: the answer has to come from a
 //! dialog on this desktop, because the whole point of the question is that the person sitting at
 //! this computer agrees. A transport that replied on the user's behalf would erase the only
 //! boundary between "the server asked" and "the owner allowed".

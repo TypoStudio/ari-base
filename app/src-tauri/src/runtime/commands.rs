@@ -87,8 +87,8 @@ pub struct CommandMeta {
 
 /// §5 step 9 — does this browser, on this server, get to touch this conversation?
 ///
-/// A trait because the durable answer lives in `storage.enrollments` and the approved-browser
-/// registry, neither of which is filled in yet.
+/// A trait so a unit test can state both halves by hand ([`InMemoryScope`]); the app runs
+/// [`RegistryScope`].
 pub trait ScopeCheck: Send + Sync {
     /// Whether `browser_key_id` is an approved key of `deployment_id`.
     fn browser_approved(&self, deployment_id: &str, browser_key_id: &str) -> bool;
@@ -108,7 +108,7 @@ pub trait ScopeCheck: Send + Sync {
 /// **Not what the app runs** — that is [`RegistryScope`], whose two answers come from the one
 /// approved-browser registry and the `conversations` table. This one is kept because a unit test
 /// about the core should be able to say "this key is approved, this conversation exists" without
-/// a pairing and a database.
+/// a window approval and a database.
 #[derive(Default)]
 pub struct InMemoryScope {
     /// `deploymentId -> approved browser key ids`. D8: never a flat set of key ids.
@@ -165,13 +165,12 @@ impl ScopeCheck for InMemoryScope {
     }
 }
 
-/// The scope check the app runs: the pairing registry and the `conversations` table (RLY-2-7).
+/// The scope check the app runs: the window approvals and the `conversations` table (RLY-2-7).
 ///
-/// Closes the `TODO(RLY-2-4)` that stood here, and the matching one in `lib.rs` that kept a second
-/// list of approved keys in step by hand. There is now **one** place a browser key is approved and
-/// revoked — [`ApprovedBrowsers`], which `auth::enrollment` fills at startup and pairing updates —
-/// so a key revoked while the app runs stops passing the core's §5 step 9 on the next command, for
-/// the same reason and at the same moment that it stops opening sessions (`transport::guard`).
+/// There is **one** place a browser key is approved and removed —
+/// [`ApprovedBrowsers`](crate::transport::ApprovedBrowsers), which an app window's attach fills and
+/// the end of its document empties (`shell::agent_window`) — so a key removed while the app runs stops passing the core's §5 step 9 on the next command,
+/// for the same reason and at the same moment that it stops opening sessions (`transport::guard`).
 ///
 /// The conversation half reads `conversations` rather than an in-memory set, which is what makes
 /// ownership survive a restart: the set was empty on the run after a reboot, so every follow-up
@@ -298,8 +297,8 @@ pub struct CommandCore {
     lanes: ConversationLanes,
     scope: Arc<dyn ScopeCheck>,
     backend: Arc<dyn CommandBackend>,
-    /// RLY-2-11. Defaults to [`AlwaysActive`] so a build with no remote connection — and every
-    /// test about something else — behaves exactly as it did before leases existed.
+    /// RLY-2-11, kept as the T3 seam. Defaults to [`AlwaysActive`], which is what the app runs at
+    /// T1/T2: no gate is attached.
     lease_gate: Arc<dyn LeaseGate>,
     /// RLY-5-4. The settings window's 연결 일시 중지, read on every turn. Empty by default, which is a table
     /// that pauses nothing — the same arrangement as `lease_gate`'s [`AlwaysActive`]. Shared with
@@ -342,9 +341,9 @@ impl CommandCore {
         self
     }
 
-    /// Attaches the permission lease (RLY-2-11). A builder rather than a `new` parameter because
-    /// the gate is optional by construction: the loopback path works on a machine that has never
-    /// registered a server, and that path must not have to invent a lease to say so.
+    /// Attaches a gate on new work (RLY-2-11). The T3 seam: nothing in the app calls it at T1/T2,
+    /// so the gate stays [`AlwaysActive`]. A builder rather than a `new` parameter because the gate
+    /// is optional by construction.
     pub fn with_lease_gate(mut self, gate: Arc<dyn LeaseGate>) -> CommandCore {
         self.lease_gate = gate;
         self
@@ -505,7 +504,7 @@ impl CommandCore {
         }
 
         // ---- RLY-5-4: 연결 일시 중지. Design §8 — "신규 요청을 차단하되 실행 중 작업을 임의로
-        // 끊지 않으며, 전체 작업 중단은 별도 메뉴다". Ahead of the lease check because a pause is the
+        // 끊지 않으며, 전체 작업 중단은 별도 메뉴다". Ahead of the gate check because a pause is the
         // user's own decision and should be the reason they are told about; gated on the same
         // `starts_a_turn` predicate, so a stop or an interrupt still reaches a paused server — that
         // is the separate menu item's business and the way out of a pause.
@@ -528,11 +527,11 @@ impl CommandCore {
                 .await;
         }
 
-        // ---- RLY-2-11: the permission lease. Design §8 — "서버에 연결할 수 없으면 새 작업·자동
-        // 재개를 거부한다", and 기기 회수·탈퇴·조직 접근 상실 refuse new work immediately. Gated on
-        // the same predicate as the outbox check below, so `conversation.resume` — auto-resume — is
-        // covered without naming it twice. Reads, stops and interrupts stay open: the way out of a
-        // dead lease is to look and to stop.
+        // ---- RLY-2-11: the gate on new work, kept as the T3 seam (`AlwaysActive` at T1/T2).
+        // Design §8 — "서버에 연결할 수 없으면 새 작업·자동 재개를 거부한다". Gated on the same
+        // predicate as the outbox check below, so `conversation.resume` — auto-resume — is covered
+        // without naming it twice. Reads, stops and interrupts stay open: the way out of a refusal
+        // is to look and to stop.
         if starts_a_turn(&inner) && !self.lease_gate.is_active(deployment_id) {
             return self
                 .finish(
@@ -1207,7 +1206,7 @@ impl CommandCore {
         CommandOutcome { response, seq: None }
     }
 
-    /// A refusal with no row behind it — the store is closed, or the server is not registered.
+    /// A refusal with no row behind it — the store is closed, or the origin has no row.
     fn reject_unrecorded(
         &self,
         command_id: &str,

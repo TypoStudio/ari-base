@@ -12,30 +12,6 @@ pub const SIGNATURE_LABEL: &[u8] = b"SITKRELAY-SIG-v1";
 pub const KEY_INFO_DEVICE_TO_BROWSER: &[u8] = b"SITKRELAY-KEY-v1:device-to-browser";
 pub const KEY_INFO_BROWSER_TO_DEVICE: &[u8] = b"SITKRELAY-KEY-v1:browser-to-device";
 
-/// Device enrollment proof (RLY-2-1, **v2** in RLY-4-4). Signed by the long-term device identity
-/// key over `lp(deploymentOrigin) ‖ lp(pairingId) ‖ lp(confirmCode) ‖ lp(browserKeyId) ‖
-/// lp(browserPub SEC1)` and checked by the server in RLY-2-3. Its own label keeps an enrollment
-/// signature from ever verifying as a command signature, and vice versa.
-///
-/// v1 covered the browser key *id* but not the browser key, so a deployment server could hand the
-/// app a different public key under the same id and the signature would still verify (RLY-4-1
-/// 결함 3 / C3). The layout changed, so the label changed with it — a v1 signature must not verify
-/// against a v2 verifier, and there is nothing to negotiate because the app and the server are
-/// released together.
-pub const ENROLL_LABEL: &[u8] = b"SITKRELAY-ENROLL-v2";
-
-/// The short authentication string the user compares between the native window and the browser
-/// (RLY-4-4, C3). `SHA-256(SAS_LABEL ‖ lp(deploymentId) ‖ lp(pairingId) ‖ lp(browserPub SEC1) ‖
-/// lp(devicePub SEC1))`, truncated to six decimal digits — see `device_identity::sas_code`.
-pub const SAS_LABEL: &[u8] = b"SITKRELAY-SAS-v1";
-
-/// What a proposed device signs to collect the result of its own proposal (RLY-4-11).
-/// `PAIRPOLL_LABEL ‖ lp(deploymentOrigin) ‖ lp(pairingId) ‖ lp(deviceKeyId) ‖ lp(tsMs) ‖ lp(method)
-/// ‖ lp(path)` — the same shape as `DEVAUTH_LABEL`'s, with the key id where the device id would be,
-/// because at collection time the server has issued no device id and the key is the only name both
-/// ends share. Its own label so an enrolment signature can never be presented as a collection one.
-pub const PAIRPOLL_LABEL: &[u8] = b"SITKRELAY-PAIRPOLL-v1";
-
 /// Associated data label for a record sealed with a record key (RLY-4-4). Distinct from
 /// [`AAD_LABEL`] because the two use different keys for different lifetimes: a session envelope is
 /// readable for as long as one handshake lasts, a record for as long as the server keeps it.

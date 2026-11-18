@@ -285,7 +285,7 @@ pub fn origin_allowed(origin: Option<&str>, allow_list: &[String]) -> bool {
         .any(|entry| entry == origin)
 }
 
-/// Normalize an allow-list entry supplied by configuration or by pairing.
+/// Normalize an allow-list entry supplied by configuration or by a window approval.
 /// Only a trailing slash is forgiven; case and port are compared verbatim because a browser always
 /// sends the lowercase serialized origin with an explicit port.
 pub fn normalize_allow_entry(raw: &str) -> String {
@@ -301,7 +301,7 @@ pub fn origin_is(origin: Option<&str>, deployment_id: &str) -> bool {
 /// An origin that could belong to *some* deployment: present, non-empty, not `null`, not `*`.
 ///
 /// Not an authorisation — [`origin_allowed`] is. This is only what `/v1/health` needs, because a
-/// browser has to be able to discover that the app is running before anything has been paired, and
+/// page has to be able to discover that the app is running before its window has attached, and
 /// `{ok:true}` carries no business data (design §7.1).
 pub fn origin_is_wellformed(origin: Option<&str>) -> bool {
     match origin {
@@ -504,15 +504,16 @@ impl Guard {
             Some(session_id) => match sessions.resolve(session_id, now_ms) {
                 Ok(session) => {
                     // A valid session used from another server's page. This is the case an
-                    // allow-list alone would let through, because B may be registered too.
+                    // allow-list alone would let through, because B may be approved too.
                     if !origin_is(origin_header, &session.deployment_id) {
                         return reject(403, "origin-not-session-deployment", None);
                     }
                     // The approval is re-read on every request rather than trusted from the
                     // handshake. Design §7.2: "브라우저·기기 연결 해제 시 해당 키의 새 연결과 명령을
-                    // 거부하고 세션을 종료한다" — checking here is what makes a revocation take
-                    // effect on the next request instead of whenever the session happens to idle
-                    // out, and it needs nobody to remember to close anything.
+                    // 거부하고 세션을 종료한다" — checking here is what makes the end of a window's
+                    // approval (a new commit, the window closing) take effect on the next request
+                    // instead of whenever the session happens to idle out, and it needs nobody to
+                    // remember to close anything.
                     if browsers
                         .find(&session.deployment_id, &session.browser_key_id)
                         .is_none()
@@ -522,7 +523,7 @@ impl Guard {
                     Some(session)
                 }
                 Err(e) => {
-                    // The 401 is only visible to a registered deployment; to anyone else this is
+                    // The 401 is only visible to an approved deployment; to anyone else this is
                     // still just an origin the app does not answer.
                     if !browsers.knows_deployment(&origin) {
                         return reject(403, "origin-rejected", None);
@@ -559,10 +560,8 @@ impl Guard {
         //    A preflight carries no data and grants nothing: refusing one does not stop the request,
         //    it only turns whatever the request would have been told into an **opaque network
         //    error**, which the page cannot read or act on. The 503 below already says this in as
-        //    many words. It applies just as much to a browser whose deployment this app does not
-        //    know *yet*: at the last step of a first pairing the app is still recording the
-        //    approval, and the browser met a CORS failure with no status where a plain `404
-        //    unknown-pairing` was waiting — so its retry, which looks at the status, never fired.
+        //    many words. It applies just as much to a page whose deployment this app does not know
+        //    *yet*: a refused preflight would hide the status its retry looks at.
         //
         //    The request itself is still judged by rule 5; all this decides is that the answer is
         //    legible. Rate limiting stays ahead of it, so preflights cannot be used to skip it.
@@ -871,7 +870,7 @@ mod tests {
             "/v1/conversations/conv_1/permissions/perm_1",
             "/v1/conversations/conv_1/permissions//respond",
             "/v1/conversations/conv_1/permissions/a/b/respond",
-            // P2: pairing completion went with pairing.
+            // P2: removed with pairing; it must stay a 404.
             "/v1/pairings/complete",
         ] {
             assert!(resolve_route(unknown).is_none(), "{unknown} must be a 404");

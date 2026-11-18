@@ -33,7 +33,7 @@ use crate::state::ConnectionStatus;
 use crate::transport::PausedDeployments;
 
 /// `runtime.error` code for work the person at this computer stopped on purpose (design §8's 전체
-/// 작업 중단). Distinct from `lease_expired` and from a runner failing: nothing is wrong, and the
+/// 작업 중단). Distinct from a runner failing: nothing is wrong, and the
 /// browser should say so rather than offering a retry of something nobody wants retried.
 pub const EVENT_CODE_ABORTED_BY_USER: &str = "aborted_by_user";
 
@@ -158,7 +158,7 @@ impl Lifecycle {
     /// Lifts a pause and puts the row back on the status a row starts in (`AppState::set_deployments`).
     pub fn resume(&self, deployment_id: &str) {
         self.pauses.set(deployment_id, false);
-        self.announce(deployment_id, ConnectionStatus::Unpaired);
+        self.announce(deployment_id, ConnectionStatus::Connected);
     }
 
     /// Every server at once. No menu offers it since the tray's 연결 일시 중지 ▸ 전체 went (IST-86-3).
@@ -354,11 +354,10 @@ mod tests {
 
         h.lifecycle.resume(A);
         assert!(!h.pauses.is_paused(A));
-        // Back to the status a row starts in (`AppState::set_deployments`): there is no lease
-        // left to give a verdict of its own.
+        // Back to the status a row starts in (`AppState::set_deployments`).
         assert_eq!(
             h.statuses.lock().unwrap().last().cloned(),
-            Some((A.to_string(), ConnectionStatus::Unpaired))
+            Some((A.to_string(), ConnectionStatus::Connected))
         );
     }
 

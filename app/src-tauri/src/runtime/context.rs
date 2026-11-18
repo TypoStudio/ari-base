@@ -63,8 +63,8 @@ impl EventScope {
 
 /// A file belonging to the whole app. Inventory §2(b), "앱 공용" rows.
 ///
-/// `device-id.json` from the desktop app is deliberately absent: the server-issued `deviceId` is
-/// per-server in this app and lives in the `enrollments` table, and the machine's own opaque id is
+/// `device-id.json` from the desktop app is deliberately absent: the `deviceId` is derived from the
+/// device identity key (`shell::agent_window::local_device_id`), and the machine's own opaque id is
 /// `Storage::install_id`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum AppFile {

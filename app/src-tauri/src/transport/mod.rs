@@ -244,8 +244,8 @@ impl TransportHost for StorageHost {
             rusqlite::params![deployment_id, command_id, conversation_id, client_request_id],
         );
         if let Err(e) = recorded {
-            // The foreign key on `deployments` is the expected failure until RLY-2-4 registers the
-            // server. Logged without the ids' contents so the line carries no business data.
+            // The foreign key on `deployments` is the expected failure when the origin has no row
+            // (an app window's attach writes it, `deployments::ensure_origin`). Logged without the ids' contents so the line carries no business data.
             eprintln!("[relay] command dedupe not recorded: {e}");
         }
         false

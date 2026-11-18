@@ -417,12 +417,12 @@ mod tests {
                 deployment(
                     "https://issue.example-a.test",
                     "고객사 서버",
-                    ConnectionStatus::Disconnected,
+                    ConnectionStatus::Connected,
                 ),
                 deployment(
                     "http://localhost:5173",
                     "로컬 도커",
-                    ConnectionStatus::Disconnected,
+                    ConnectionStatus::Connected,
                 ),
             ],
             paused_all: false,
@@ -456,7 +456,7 @@ mod tests {
         );
     }
 
-    /// IST-86-3. The servers are the settings window's to list, pause and disconnect; the tray does
+    /// IST-86-3. The servers are the settings window's to list, pause and remove; the tray does
     /// not change with them, which is also why it is never rebuilt.
     #[test]
     fn the_menu_is_the_same_whatever_servers_there_are() {

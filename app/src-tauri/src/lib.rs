@@ -630,7 +630,7 @@ pub fn run() {
 
                     // The shared command core (RLY-2-6). Attached after `start` because it needs
                     // the runtime context.
-                    // No lease gate: the core's default `AlwaysActive` is the T3 seam (plan §1.6).
+                    // No lease gate: the core's default `AlwaysActive` is the T3 seam (design §5.1).
                     let mut core = runtime::commands::CommandCore::new(
                         runtime_ref.clone(),
                         core_scope.clone() as std::sync::Arc<dyn runtime::commands::ScopeCheck>,

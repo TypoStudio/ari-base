@@ -5,9 +5,9 @@
 //! every open. [`AppState::set_deployments`] is the only way it changes, and every caller runs it
 //! straight after a write (`commands_settings`) or at startup (`lib::run`).
 //!
-//! `status` is the one field that does **not** come from storage. It describes a live connection,
-//! so every server starts [`ConnectionStatus::Disconnected`] and the permission lease
-//! (`auth::lease`, RLY-2-11) moves it from there through [`AppState::set_status`].
+//! `status` is the one field that does **not** come from storage. An origin row is
+//! [`ConnectionStatus::Connected`] unless it is paused: at T1/T2 there is no registration to report
+//! on, so the only thing that moves it is a pause (`auth::Lifecycle`).
 
 use std::sync::{Arc, Mutex};
 
@@ -22,36 +22,17 @@ use crate::storage::Storage;
 #[serde(rename_all = "camelCase")]
 pub enum ConnectionStatus {
     Connected,
-    /// Connected, and a browser on another computer is driving this one through that server
-    /// (RLY-4-3). Per server, like everything else here (D8): one server relaying says nothing about
-    /// another.
-    RemoteConnected,
+    /// The row is not in [`AppState`] (yet): the settings window's fallback.
     Disconnected,
-    /// No browser has been connected to this server from this computer — there is no registration
-    /// here to be connected *with* (RLY-5-49).
-    ///
-    /// Distinct from [`Disconnected`](ConnectionStatus::Disconnected), which says an attempt was
-    /// made and did not work. A server that was only just added, and one this app has signed out
-    /// of, are not broken; telling the user `연결 안 됨` about them sends them looking for a fault
-    /// instead of to the browser's 이 컴퓨터 연결.
-    Unpaired,
     Paused,
-    ReauthRequired,
 }
 
 impl ConnectionStatus {
     pub fn label(self) -> &'static str {
         match self {
             ConnectionStatus::Connected => "연결됨",
-            ConnectionStatus::RemoteConnected => "원격 연결",
             ConnectionStatus::Disconnected => "연결 안 됨",
-            ConnectionStatus::Unpaired => "연결 없음",
             ConnectionStatus::Paused => "일시 중지",
-            // 연결, not 인증 (RLY-5-92). This app has no login — connecting *is* the authorisation
-            // (RLY-4-10) — so 인증 names a step that does not exist, and the way back is the browser's
-            // 이 컴퓨터 연결 button. The browser's own message says the same thing, and two names for
-            // one state is how a user ends up looking for a screen that is not there.
-            ConnectionStatus::ReauthRequired => "다시 연결 필요",
         }
     }
 }
@@ -93,14 +74,12 @@ impl AppState {
     /// and a newly added one starts paused if the global pause is on, because "전체" means the
     /// whole app and not just the servers that were there when it was ticked.
     pub fn set_deployments(&mut self, records: &[DeploymentRecord]) {
-        // Nothing has connected yet, which is what `Unpaired` says. A server that *does* hold a
-        // registration is moved off it by its first heartbeat a moment later (`lib::run` starts a
-        // lease for every live enrolment); a server that holds none never gets a lease loop, so it
-        // stays here — which is the answer the user needs (RLY-5-49).
+        // An origin row is connected unless it is paused: no registration is left to give a
+        // verdict of its own.
         let fresh = if self.paused_all {
             ConnectionStatus::Paused
         } else {
-            ConnectionStatus::Unpaired
+            ConnectionStatus::Connected
         };
         let next: Vec<Deployment> = records
             .iter()
@@ -122,8 +101,7 @@ impl AppState {
             .find(|d| d.deployment_id == deployment_id)
     }
 
-    /// Pause or resume one deployment. Nothing is connected yet in this ticket, so resuming lands
-    /// on `Disconnected`; once the transports exist (RLY-2-*) the real status comes from them.
+    /// Pause or resume one deployment. Resuming lands on `Connected`, the status a row starts in.
     pub fn set_paused(&mut self, deployment_id: &str, paused: bool) {
         if let Some(d) = self
             .deployments
@@ -133,7 +111,7 @@ impl AppState {
             d.status = if paused {
                 ConnectionStatus::Paused
             } else {
-                ConnectionStatus::Disconnected
+                ConnectionStatus::Connected
             };
         }
         // A single server coming back means the global pause no longer holds.
@@ -142,34 +120,9 @@ impl AppState {
         }
     }
 
-    /// Reports what a live connection is doing (RLY-2-11: the lease manager calls this on every
-    /// state change).
-    ///
-    /// A paused server is left alone. Pausing is the user's decision and a renewal succeeding is
-    /// not an argument against it — without this, the first heartbeat after a pause would quietly
-    /// mark the server resumed again. Returns whether anything moved.
-    pub fn set_status(&mut self, deployment_id: &str, status: ConnectionStatus) -> bool {
-        let Some(d) = self
-            .deployments
-            .iter_mut()
-            .find(|d| d.deployment_id == deployment_id)
-        else {
-            return false;
-        };
-        if d.status == ConnectionStatus::Paused || d.status == status {
-            return false;
-        }
-        d.status = status;
-        true
-    }
-
-    /// Sets a status that outranks a pause (RLY-5-4).
-    ///
-    /// [`set_status`](AppState::set_status) deliberately leaves a paused server alone, because a
-    /// heartbeat succeeding is not an argument against the user's decision. A logout or a revoked
-    /// device *is*: the connection is finished, and a menu still reading 일시 중지 would offer to
-    /// resume something that no longer exists. So this is the one way past that guard, and it is
-    /// named after what it does rather than looking like an ordinary report.
+    /// Sets a status whatever the row shows now, a pause included (RLY-5-4): the lifecycle's
+    /// status sink, so a resume moves a server that is currently paused. Returns whether anything
+    /// moved.
     pub fn force_status(&mut self, deployment_id: &str, status: ConnectionStatus) -> bool {
         let Some(d) = self
             .deployments
@@ -193,7 +146,7 @@ impl AppState {
         let next = if paused {
             ConnectionStatus::Paused
         } else {
-            ConnectionStatus::Disconnected
+            ConnectionStatus::Connected
         };
         for d in &mut self.deployments {
             d.status = next;
@@ -243,41 +196,45 @@ mod tests {
             state.deployments.push(Deployment {
                 deployment_id: id.to_string(),
                 label: label.to_string(),
-                status: ConnectionStatus::Disconnected,
+                status: ConnectionStatus::Connected,
             });
         }
         state
     }
 
-    /// RLY-5-49. A server nothing has connected to says so, rather than reporting a fault:
-    /// `연결 안 됨` is an outcome, and a server with no registration has had nothing tried.
+    /// An origin row is connected unless it is paused: there is no registration to wait for.
     #[test]
-    fn a_server_with_nothing_connected_reads_연결_없음() {
-        let mut state = AppState::default();
-        state.set_deployments(&[DeploymentRecord {
+    fn an_origin_row_reads_연결됨_unless_paused() {
+        let record = DeploymentRecord {
             deployment_id: "http://localhost:5173".into(),
             label: "로컬 도커".into(),
             added_at: "2026-09-16T00:00:00.000Z".into(),
             remote_enabled: false,
-        }]);
-        assert_eq!(state.deployments[0].status, ConnectionStatus::Unpaired);
-        assert_eq!(state.deployments[0].status.label(), "연결 없음");
+        };
+        let mut state = AppState::default();
+        state.set_deployments(std::slice::from_ref(&record));
+        assert_eq!(state.deployments[0].status, ConnectionStatus::Connected);
+        assert_eq!(state.deployments[0].status.label(), "연결됨");
+
+        let mut paused = AppState::default();
+        paused.set_paused_all(true);
+        paused.set_deployments(&[record]);
+        assert_eq!(paused.deployments[0].status, ConnectionStatus::Paused);
     }
 
-    /// RLY-5-4: a logout has to move a server the user had paused. `set_status` leaves a paused row
-    /// alone on purpose, so a logout goes through `force_status`.
+    /// RLY-5-4: the lifecycle's resume has to move a server the user had paused, so it goes
+    /// through `force_status`.
     #[test]
-    fn a_logged_out_server_stops_looking_paused() {
+    fn a_resumed_server_stops_looking_paused() {
         let mut state = two_servers();
         let id = state.deployments[0].deployment_id.clone();
         state.set_paused(&id, true);
-        assert!(!state.set_status(&id, ConnectionStatus::ReauthRequired), "a report is ignored");
 
-        assert!(state.force_status(&id, ConnectionStatus::ReauthRequired));
-        assert_eq!(state.deployments[0].status, ConnectionStatus::ReauthRequired);
-        assert_eq!(state.deployments[0].status.label(), "다시 연결 필요");
+        assert!(state.force_status(&id, ConnectionStatus::Connected));
+        assert_eq!(state.deployments[0].status, ConnectionStatus::Connected);
+        assert_eq!(state.deployments[0].status.label(), "연결됨");
         // Saying the same thing twice does not report a change.
-        assert!(!state.force_status(&id, ConnectionStatus::ReauthRequired));
+        assert!(!state.force_status(&id, ConnectionStatus::Connected));
     }
 
     #[test]

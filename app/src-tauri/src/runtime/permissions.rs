@@ -398,7 +398,7 @@ pub struct PendingRecord {
     /// Always `0` from this app — a prompt waits until it is answered or closed (IST-22). Kept on
     /// the wire because the browser reads `0` as "no expiry".
     pub expires_at_ms: u64,
-    /// Answerable only at this computer — see [`RaisedPermission::native`].
+    /// Answerable only at this computer — see [`RaisedPermission::gate`].
     pub native: bool,
     /// `AskUserQuestion`'s choices, when the prompt is one.
     pub questions: Option<serde_json::Value>,

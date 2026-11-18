@@ -4,9 +4,8 @@
 //! port when that one is taken. **Never `0.0.0.0`**: design §6 is explicit that the API is not
 //! opened on a LAN address, and a bind is the one place that rule can be broken silently.
 //!
-//! The chosen port is reported through [`LocalTransportInfo`], which is what the pairing flow
-//! (RLY-2-4) puts into the enrollment response — D2: "충돌 시 앱이 다른 포트를 고르고 등록 응답으로
-//! 전달".
+//! The chosen port is reported through [`LocalTransportInfo`]. App windows do not need it: their
+//! pages reach these routes over IPC (`relay_from_window`), not over the socket.
 
 use std::convert::Infallible;
 use std::io;
@@ -73,7 +72,7 @@ impl Default for LocalTransportConfig {
     }
 }
 
-/// Where the listener ended up. Read by the pairing flow and by the tray.
+/// Where the listener ended up.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LocalTransportInfo {
     pub port: u16,
@@ -131,7 +130,7 @@ impl LocalTransport {
     /// Hands the handshake the key it signs `/v1/connections/challenge` with (RLY-4-1 결함 4).
     ///
     /// Separate from [`set_device_public_jwk`](LocalTransport::set_device_public_jwk) only because
-    /// the two are read by different things — the public half is published to a pairing browser,
+    /// the two are read by different things — the public half goes to a window's attach answer,
     /// the private half never leaves this process. Both come from the same `DeviceIdentity`, and an
     /// app that has one has both.
     pub fn set_device_identity(&self, signing: p256::ecdsa::SigningKey) {
@@ -186,15 +185,15 @@ impl LocalTransportHandle {
 /// Binds the loopback sockets, falling back to an OS-assigned port on conflict.
 ///
 /// Synchronous `std` listeners on purpose: the port has to be known before the app can tell anyone
-/// about it, and an async bind would make [`LocalTransportInfo`] arrive later than the pairing flow
-/// that reads it.
+/// about it, and an async bind would make [`LocalTransportInfo`] arrive later than anything that
+/// reads it.
 pub fn bind(config: &LocalTransportConfig) -> io::Result<(Vec<StdTcpListener>, LocalTransportInfo)> {
     let v4 = match StdTcpListener::bind((Ipv4Addr::LOCALHOST, config.port)) {
         Ok(listener) => listener,
         Err(e) if e.kind() == io::ErrorKind::AddrInUse && config.port != 0 => {
             // Another process — very likely a second copy of this app, or the desktop app's dev
             // server — owns the default port. Taking any free port is better than not starting:
-            // the browser learns the number from the enrollment response, not from a constant.
+            // nothing relies on the number being a constant.
             eprintln!("[relay] port {} is taken, asking the OS for another", config.port);
             StdTcpListener::bind((Ipv4Addr::LOCALHOST, 0))?
         }
@@ -394,14 +393,12 @@ where
             &allowed.origin,
             // Liveness, plus one bit about the caller and nobody else (RLY-5-52).
             //
-            // `knowsYou` is whether this app holds a registration for **the origin that asked**. A
-            // page cannot ask about any other origin — the browser sets `Origin`, and the answer is
-            // scoped to it — and it learns nothing it could not already learn by attempting a
+            // `knowsYou` is whether this app holds a window approval for **the origin that asked**.
+            // A page cannot ask about any other origin — the browser sets `Origin`, and the answer
+            // is scoped to it — and it learns nothing it could not already learn by attempting a
             // handshake. What it buys is the difference between the two states that look identical
             // from outside: an app that is restarting (knows you, session momentarily dead) and an
-            // app that has dropped its enrolment (running, and will refuse every handshake). The
-            // browser was inferring that from "health answered but the call failed", which reads a
-            // restart as a revocation and throws away a working pairing.
+            // app that holds no approval for that origin (running, and will refuse every handshake).
             &serde_json::json!({
                 "ok": true,
                 "knowsYou": transport.browsers.knows_deployment(&allowed.origin),
@@ -494,7 +491,7 @@ fn challenge(transport: &LocalTransport, allowed: &Allowed, body: &Bytes) -> Han
             // deployment it claims to be. The one exception is 409, exactly as in `open` below —
             // `key-generation-not-ahead` is the refusal the browser has to *read* to answer with
             // a higher generation (결함 7), and without the echo `fetch` reports it as an opaque
-            // network error, so the retry never fires and the pairing ends at `연결 실패 (단계:
+            // network error, so the retry never fires and the connection ends at `연결 실패 (단계:
             // connecting)` (RLY-5-40). A 409 says nothing about approved keys: it is only reached
             // once the key was found.
             origin: (e.status() == 409).then(|| allowed.origin.clone()),

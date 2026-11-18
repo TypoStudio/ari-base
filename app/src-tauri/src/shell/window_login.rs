@@ -376,8 +376,8 @@ fn save_login(label: &str, token: String) -> Result<(), String> {
     let origin = committed_origin(label).ok_or("연결된 서버가 없는 창입니다")?;
     let unchanged = window_token_record(label).is_some_and(|r| r.token == token && r.origin == origin);
     set_window_token(label, TokenRecord { token, origin });
-    // A different login may be a different account, and the agent connection was made for the old
-    // one (`agent_window` asks the server which account a token is). The page attaches again.
+    // A different login may be a different account, and the agent connection was made under the
+    // old one. The page attaches again — the one place a T2 approval ends without a navigation.
     if !unchanged {
         end_document(label);
     }

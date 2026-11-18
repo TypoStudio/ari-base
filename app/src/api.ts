@@ -14,15 +14,8 @@ export interface IpcError {
   message: string
 }
 
-export type ConnectionStatus =
-  | 'connected'
-  /** RLY-4-3: a browser on another computer is driving this machine through that server. */
-  | 'remoteConnected'
-  | 'disconnected'
-  /** RLY-5-49: nothing has been connected to that server from this computer. */
-  | 'unpaired'
-  | 'paused'
-  | 'reauthRequired'
+/** An origin row is `connected` unless paused; `disconnected` is a row the app state does not hold yet. */
+export type ConnectionStatus = 'connected' | 'disconnected' | 'paused'
 
 export interface DeploymentView {
   deploymentId: string

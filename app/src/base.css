@@ -376,8 +376,6 @@ input[type='text'].srv-label-input { flex: 0 1 18rem; min-width: 0; height: 28px
 .srv-status::before { content: ''; width: 6px; height: 6px; border-radius: var(--radius-full); background: currentColor; }
 .srv-status.is-ok { background: var(--success-light); color: var(--success-dark); }
 .srv-status.is-warn { background: var(--warning-light); color: var(--warning-dark); }
-.srv-status.is-bad { background: var(--danger-light); color: var(--danger-dark); }
-.srv-status.is-idle { background: var(--neutral-50); color: var(--neutral-500); }
 
 /* Quiet until pointed at, and red throughout: it asks first (the in-page dialog), but it is the one
    action here that takes a server's records with it. */

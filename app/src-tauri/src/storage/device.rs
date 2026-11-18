@@ -1,7 +1,7 @@
 //! The install id.
 //!
-//! This is **not** the `deviceId`. A `deviceId` is issued by a deployment server when the app
-//! enrols with it, so there is one per server and it lives in `enrollments` (D8). This id is the
+//! This is **not** the `deviceId`, which is derived from the device identity key
+//! (`shell::agent_window::local_device_id`). This id is the
 //! app's own: one opaque random value per installation, used where the app has to refer to itself
 //! before any server has named it — log lines, the lock/diagnostic surface, and the default device
 //! name shown during onboarding.

@@ -261,13 +261,12 @@ const TOKEN_LIFETIME_DAYS: i64 = 90;
 /// What the agent needs, and no more. Without this the token carries whatever the server's
 /// default is, which is wider than reading and writing the issues it was given.
 ///
-/// Public because [`crate::auth::pairing`] asks the deployment to mint exactly this list at
-/// approval time (RLY-4-10): the token it comes back with is the credential an agent is handed, so
-/// the two must not drift. The server's own `AGENT_TOKEN_SCOPES` is the other copy.
+/// Public because a token minted for an agent must carry exactly this list (RLY-4-10; pairing, which
+/// asked the deployment for it at approval time, went in P2 and minting is P4's), so the two must
+/// not drift. The server's own `AGENT_TOKEN_SCOPES` is the other copy.
 /// Deliberately **not** `agents:admin` / `config:admin` / `issues:delete`, and deliberately not
 /// `triggers:me` either — a personal trigger runs a prompt on its owner's laptop, and the relay
-/// reaches that surface with its signed device credential (`auth::lease`), never with a token it
-/// puts in front of a model.
+/// never reaches that surface with a token it puts in front of a model.
 pub const TOKEN_SCOPES: &[&str] = &["issues:read", "issues:write", "comments:write"];
 
 /// Whether `token_scopes` is within what an agent may be handed.

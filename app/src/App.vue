@@ -152,10 +152,9 @@ let pollTimer: number | undefined
 /**
  * The rows that change from outside this window (RLY-5-94).
  *
- * The server list, each server's connection state and the browsers approved on it move without this
- * window doing anything — a pairing, a revocation from the browser, a lease going stale — and they
- * used to be read **once, on mount**. The rows then said whatever had been true when the window
- * opened, which is how a server that had just been disconnected went on reading 연결됨.
+ * The server list and each server's pause move without this window doing anything — the tray's
+ * 전체 작업 중단, another settings window — and they used to be read **once, on mount**. The rows
+ * then said whatever had been true when the window opened.
  *
  * Not `load()`: that also refills the device-name box and the autostart checkbox, and refilling a
  * field every five seconds takes the keystrokes out from under the user. For the same reason the
@@ -661,19 +660,8 @@ function cancelRename(row: DeploymentView, event: KeyboardEvent) {
 }
 
 /** The colour of a server's status chip. The words are the app's own (`statusLabel`). */
-function statusTone(row: DeploymentView): 'ok' | 'warn' | 'bad' | 'idle' {
-  switch (row.status) {
-    case 'connected':
-    case 'remoteConnected':
-      return 'ok'
-    case 'paused':
-    case 'disconnected':
-      return 'warn'
-    case 'reauthRequired':
-      return 'bad'
-    default:
-      return 'idle'
-  }
+function statusTone(row: DeploymentView): 'ok' | 'warn' {
+  return row.status === 'connected' ? 'ok' : 'warn'
 }
 
 </script>
