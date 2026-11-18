@@ -1,0 +1,86 @@
+import { useEffect, useRef, useState } from 'react'
+import { useLang } from '@ari/agent-ui'
+import { Button } from '@astryxdesign/core/Button'
+import { EmptyState } from '@astryxdesign/core/EmptyState'
+import { Switch } from '@astryxdesign/core/Switch'
+import { TextInput } from '@astryxdesign/core/TextInput'
+import type { AppApi } from '../platform/api'
+import { ErrorNotice, Loading, PageHead, useAction, useResource, useWords } from '../ui'
+export function Logs({ api }: { api: AppApi }) {
+  const w = useWords()
+  const lang = useLang()
+  const resource = useResource(api.logsRecent, 1000)
+  const action = useAction()
+  const [filter, setFilter] = useState('')
+  const [follow, setFollow] = useState(true)
+  const [copied, setCopied] = useState(false)
+  const box = useRef<HTMLDivElement>(null)
+  const previous = useRef('')
+  const lines = resource.value ?? []
+  const shown = lines.filter((l) => l.text.toLowerCase().includes(filter.trim().toLowerCase()))
+  const last = lines.at(-1)
+  const signature = last ? `${last.at}:${last.text}` : ''
+  useEffect(() => {
+    if (follow && signature !== previous.current && box.current) box.current.scrollTop = box.current.scrollHeight
+    previous.current = signature
+  }, [follow, signature])
+  const time = (at: number) => new Date(at).toLocaleTimeString(lang, { hour12: false, fractionalSecondDigits: 3 })
+  return (
+    <main className="page logs-page">
+      <PageHead
+        title={w('활동 로그', 'Activity log')}
+        description={w('최근 1,000줄 · 앱을 닫으면 지워집니다.', 'Last 1,000 lines · cleared when the app closes.')}
+      />
+      <div className="log-toolbar">
+        <TextInput
+          label={w('로그 검색', 'Search logs')}
+          type="search"
+          value={filter}
+          onChange={setFilter}
+          hasClear
+          width="100%"
+        />
+        <div className="actions">
+          <Switch label={w('새 줄 따라가기', 'Follow new lines')} value={follow} onChange={setFollow} />
+          <Button label={w('새로 고침', 'Refresh')} onClick={() => void resource.refresh()} />
+          <Button
+            label={copied ? w('복사했습니다', 'Copied') : w('보이는 줄 복사', 'Copy visible lines')}
+            onClick={() =>
+              void action.run(async () => {
+                await api.copyText(shown.map((l) => `${time(l.at)} ${l.text}`).join('\n'))
+                setCopied(true)
+              })
+            }
+          />
+          <Button
+            label={w('지우기', 'Clear')}
+            isDisabled={action.busy}
+            onClick={() =>
+              void action.run(async () => {
+                await api.logsClear()
+                await resource.refresh()
+              })
+            }
+          />
+        </div>
+      </div>
+      <ErrorNotice error={resource.error || action.error} />
+      {resource.loading ? (
+        <Loading />
+      ) : !shown.length ? (
+        <EmptyState
+          title={filter ? w('일치하는 로그가 없습니다', 'No matching logs') : w('아직 로그가 없습니다', 'No logs yet')}
+        />
+      ) : (
+        <div ref={box} className="log-lines" tabIndex={0} aria-label={w('로그 내용', 'Log entries')}>
+          {shown.map((line, i) => (
+            <div className="log-line" key={`${line.at}-${i}`}>
+              <time>{time(line.at)}</time>
+              <span>{line.text}</span>
+            </div>
+          ))}
+        </div>
+      )}
+    </main>
+  )
+}

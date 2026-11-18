@@ -1,0 +1,13 @@
+{
+  "name": "@ari/bundled-screens",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "gallery": "../../node_modules/.bin/vite build --config vite.config.ts --mode gallery && ../../node_modules/.bin/vite preview --config vite.config.ts --mode gallery",
+    "gallery:build": "../../node_modules/.bin/vite build --config vite.config.ts --mode gallery",
+    "gallery:preview": "../../node_modules/.bin/vite build --config vite.config.ts --mode gallery && ../../node_modules/.bin/vite preview --config vite.config.ts --mode gallery",
+    "build": "../../node_modules/.bin/vite build --config vite.config.ts",
+    "type-check": "../../node_modules/.bin/tsc --noEmit -p tsconfig.json",
+    "test": "../../node_modules/.bin/vitest run --config vite.config.ts"
+  }
+}

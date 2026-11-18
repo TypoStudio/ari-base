@@ -23,8 +23,20 @@ export const ACCOUNT_SIGN_IN_EVENT = 'accounts-sign-in' // P4 event spelling is 
 
 // These operations use encrypted protocol v2 through agent-client's future stores, NOT new Tauri
 // commands. The binding is supplied once at integration, alongside the SAME AgentSide web uses.
-export type AgentSettingsPort = Pick<AppApi, 'getAgentSettings' | 'detectRunners' | 'testAccount' |
-  'setRole' | 'setSession' | 'registerFolder' | 'updateFolder' | 'removeFolder'>
+export type AgentSettingsPort = Pick<
+  AppApi,
+  | 'getAgentSettings'
+  | 'detectRunners'
+  | 'testAccount'
+  | 'setRole'
+  | 'setSession'
+  | 'registerFolder'
+  | 'updateFolder'
+  | 'removeFolder'
+  | 'adoptRunner'
+  | 'pickDefaultFolder'
+  | 'clearDefaultFolder'
+>
 export type Invoke = <T>(command: string, args?: Record<string, unknown>) => Promise<T>
 export interface NativeEvents {
   signIn(handler: (event: SignInEvent) => void): Promise<() => void>
@@ -37,14 +49,21 @@ const nativeEvents: NativeEvents = {
   close: (handler) => getCurrentWindow().onCloseRequested(handler),
 }
 
-export function createTauriApi(agent: AgentSide, protocol: AgentSettingsPort,
-  ipc: Invoke = invoke, events: NativeEvents = nativeEvents): AppApi {
+export function createTauriApi(
+  agent: AgentSide,
+  protocol: AgentSettingsPort,
+  ipc: Invoke = invoke,
+  events: NativeEvents = nativeEvents,
+): AppApi {
   return {
-    origin: BUNDLED_ORIGIN, agent,
+    origin: BUNDLED_ORIGIN,
+    agent,
     boot: () => ipc('ui_booted'), // Exists today.
     listServers: () => ipc('list_servers'), // Exists today.
     probeServer: (url) => ipc('probe_server', { url }), // Changes in P3: v2 branded manifest.
-    openServer: async (url, tabbed) => { await ipc('open_server_window', { url, tabbed }) }, // Exists today; keep home open.
+    openServer: async (url, tabbed) => {
+      await ipc('open_server_window', { url, tabbed })
+    }, // Exists today; keep home open.
     removeServer: (url) => ipc('remove_server', { url }), // Exists today.
     pickerError: () => ipc('content_filter_error'), // Exists today.
     openStandalone: () => ipc('open_standalone_page'), // Exists today.
@@ -74,6 +93,9 @@ export function createTauriApi(agent: AgentSide, protocol: AgentSettingsPort,
     setAccountPrices: (id, prices) => ipc('accounts_set_prices', { id, prices }), // Arrives in P4.
     accountUsage: (range) => ipc('accounts_usage', { range }), // Arrives in P4.
     getAgentSettings: protocol.getAgentSettings, // Changes in P3/P4: runner projection, roles, workspace keys.
+    adoptRunner: protocol.adoptRunner, // Exists today: runners.add for an unmanaged detected runner.
+    pickDefaultFolder: protocol.pickDefaultFolder, // Exists today: settings.pick-default-cwd; native folder dialog.
+    clearDefaultFolder: protocol.clearDefaultFolder, // Exists today: settings.put defaultCwd null.
     detectRunners: protocol.detectRunners, // Exists today over runners.probe; P5 store binding pending.
     testAccount: protocol.testAccount, // Changes in P4: provider-aware authentication/probe.
     setRole: protocol.setRole, // Arrives in P4: settings.put roles.
@@ -98,9 +120,11 @@ export function createTauriApi(agent: AgentSide, protocol: AgentSettingsPort,
     standaloneReveal: () => ipc('standalone_reveal_data'), // Exists today.
     standaloneDeleteData: () => ipc('standalone_delete_data'), // Exists today.
     standaloneDeletePackage: () => ipc('standalone_delete_package'), // Exists today.
-    openLink: async (url) => { // Exists today: opener plugin; requires http(s)-scoped capability on agent page.
+    openLink: async (url) => {
+      // Exists today: opener plugin; requires http(s)-scoped capability on agent page.
       const parsed = new URL(url)
-      if (!['http:', 'https:'].includes(parsed.protocol) || parsed.username || parsed.password) throw new Error('invalid_link')
+      if (!['http:', 'https:'].includes(parsed.protocol) || parsed.username || parsed.password)
+        throw new Error('invalid_link')
       await ipc('plugin:opener|open_url', { url: parsed.href, with: null })
     },
   }
@@ -109,8 +133,18 @@ export function createTauriApi(agent: AgentSide, protocol: AgentSettingsPort,
 // Explicit bootstrap seam while P5 stores are absent. Never send plaintext command bodies through
 // agent_loopback_frame or invent settings_* commands for protocol operations.
 export const pendingAgentSettings: AgentSettingsPort = {
-  getAgentSettings: unavailable, detectRunners: unavailable, testAccount: unavailable,
-  setRole: unavailable, setSession: unavailable, registerFolder: unavailable,
-  updateFolder: unavailable, removeFolder: unavailable,
+  adoptRunner: unavailable,
+  pickDefaultFolder: unavailable,
+  clearDefaultFolder: unavailable,
+  getAgentSettings: unavailable,
+  detectRunners: unavailable,
+  testAccount: unavailable,
+  setRole: unavailable,
+  setSession: unavailable,
+  registerFolder: unavailable,
+  updateFolder: unavailable,
+  removeFolder: unavailable,
 }
-async function unavailable(): Promise<never> { throw new Error('agent_not_connected') }
+async function unavailable(): Promise<never> {
+  throw new Error('agent_not_connected')
+}

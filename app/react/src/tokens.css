@@ -1,0 +1,9 @@
+/* Alias the existing Astryx tokens. Product screens add no independent palette or font. */
+[data-astryx-theme='neutral'] {
+  --screen-background: var(--color-background-surface);
+  --screen-muted: var(--color-background-muted);
+  --screen-text: var(--color-text-primary);
+  --screen-border: var(--color-border);
+  --screen-font: var(--font-family-body);
+  --screen-mono: var(--font-family-code);
+}
