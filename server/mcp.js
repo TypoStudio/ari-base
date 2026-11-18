@@ -22,7 +22,8 @@ class RpcError extends Error {
   }
 }
 
-const reply = (status, id, error) => ({ status, json: { jsonrpc: "2.0", ...(id !== undefined && { id }), error } });
+// `id` is null when the request's own could not be read (JSON-RPC 2.0 §5).
+const reply = (status, id, error) => ({ status, json: { jsonrpc: "2.0", id, error } });
 const isObject = (v) => typeof v === "object" && v !== null && !Array.isArray(v);
 
 export function createMcp(tools, serverInfo, log, { callsPerMinute = 120 } = {}) {
@@ -72,12 +73,12 @@ export function createMcp(tools, serverInfo, log, { callsPerMinute = 120 } = {})
   }
 
   return async function handle(message, headers, ctx) {
-    if (!isObject(message) || message.jsonrpc !== "2.0") return reply(400, undefined, { code: -32600, message: "Expected one JSON-RPC 2.0 message" });
+    if (!isObject(message) || message.jsonrpc !== "2.0") return reply(400, null, { code: -32600, message: "Expected one JSON-RPC 2.0 message" });
     const { id, method, params } = message;
-    if (typeof method !== "string") return reply(400, undefined, { code: -32600, message: "Expected a request or a notification" });
+    if (typeof method !== "string") return reply(400, null, { code: -32600, message: "Expected a request or a notification" });
     // A notification (`notifications/initialized`, `notifications/cancelled`): nothing to do here.
     if (id === undefined) return { status: 202 };
-    if (typeof id !== "string" && !Number.isSafeInteger(id)) return reply(400, undefined, { code: -32600, message: "Invalid id" });
+    if (typeof id !== "string" && !Number.isSafeInteger(id)) return reply(400, null, { code: -32600, message: "Invalid id" });
     if (params !== undefined && !isObject(params)) return reply(200, id, { code: -32602, message: "params must be an object" });
 
     const header = headers["mcp-protocol-version"];

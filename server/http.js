@@ -99,6 +99,8 @@ export async function createApp({ origin, slug, version, auth, db, webDir, log }
       try {
         body = text ? JSON.parse(text) : undefined;
       } catch {
+        // At /api/mcp the refusal is the JSON-RPC parse error, so an MCP client can read it.
+        if (pathname === "/api/mcp") return sendJson(res, 400, { jsonrpc: "2.0", id: null, error: { code: -32700, message: "Parse error" } });
         return sendJson(res, 400, { error: "bad_json" });
       }
     }

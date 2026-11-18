@@ -97,6 +97,17 @@ describe("/api/mcp", () => {
     assert.equal((await post({ jsonrpc: "2.0", id: 1, method: "resources/list" })).json.error.code, -32601);
   });
 
+  test("a request whose id cannot be read is answered with id null; unparseable JSON with -32700", async () => {
+    for (const body of [{ jsonrpc: "2.0", id: null, method: "ping" }, { jsonrpc: "2.0", id: 1.5, method: "ping" }, { id: 1, method: "ping" }, [{ jsonrpc: "2.0", id: 1, method: "ping" }]]) {
+      const r = await post(body);
+      assert.equal(r.status, 400);
+      assert.deepEqual([r.json?.jsonrpc, r.json?.id, r.json?.error?.code], ["2.0", null, -32600], `${JSON.stringify(body)} -> ${r.text}`);
+    }
+    const r = await post("{");
+    assert.equal(r.status, 400);
+    assert.deepEqual([r.json?.jsonrpc, r.json?.id, r.json?.error?.code], ["2.0", null, -32700], r.text);
+  });
+
   test("2026-07-28: version and header checks", async () => {
     const meta = (v) => ({ _meta: { "io.modelcontextprotocol/protocolVersion": v } });
     const call = { jsonrpc: "2.0", id: 1, method: "tools/call", params: { name: "list_notes", arguments: {}, ...meta("2026-07-28") } };
