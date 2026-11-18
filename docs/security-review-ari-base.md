@@ -7,7 +7,7 @@
 > 이 문서의 "상태" 칸은 조치할 때마다 고친다.
 >
 > **재검증·조치(2026-11-18)**: 독립 검토자가 S-01~S-09·S-19 를 다시 확인했다. 그 결과로 S-04~S-08 을 상에서 중으로, S-19 를 중에서 하로 내렸고(이유는 각 행에),
-> 같은 날 "지금" 항목을 고쳤다. 39건 중 **조치됨 10, 일부 조치 4, 열림 25**다 — 상 3건(조치됨 1·열림 2), 중 18건(조치됨 4·일부 2·열림 12), 하 18건(조치됨 5·일부 2·열림 11).
+> 같은 날 "지금" 항목을 고쳤고, P1 이 S-03·S-27 을 닫았다. 39건 중 **조치됨 12, 일부 조치 4, 열림 23**이다 — 상 3건(조치됨 2·열림 1), 중 18건(조치됨 4·일부 2·열림 12), 하 18건(조치됨 6·일부 2·열림 10).
 > "열림"에는 규칙만 기록했거나 해당 단계를 기다리는 항목이 들어 있다.
 
 ## 1. 결론
@@ -44,7 +44,7 @@
 |---|---|---|---|---|---|---|---|
 | S-01 | 페이지가 자기 도구 요청을 승인하고, `conversation.start.mode`·`conversation.set-mode` 로 `bypassPermissions` 를 켤 수 있다. claude 자식은 항상 `--allow-dangerously-skip-permissions` 로 뜬다. 이미 있는 `native` 게이트(`decide` 가 `native` 인 요청을 `NativeOnly` 로 거절)는 CLI 가 요청 자체에 `native` 를 실을 때만 걸리고 앱은 이 표시를 붙이지 않아, 보통의 도구 요청(Bash·Write…)은 전부 페이지가 답할 수 있다. codex 는 bypass 에서도 sandbox `workspace-write` 를 유지해 작업 폴더 안의 무확인 실행이고, 제한 없이 열리는 것은 claude 다 | `transport/routes/permissions.rs:34`, `runtime/permissions.rs:369-453`(게이트 `:420-424`), `bridge.rs:529,691-705`, `commands.rs:1459,1835-1855`, `sessions.rs:1232,1499-1535`, `codex.rs:46,60-64` | (a) → 화면에 아무것도 뜨지 않은 채 사용자 권한으로 셸 실행 | 물려받음 | 코드 | **T3 전 필수**(P2~P4). 규칙은 §4.1 — 기존 `native` 게이트를 넓혀 쓴다 | 미조치 |
 | S-02 | `runners.ask` 가 페이지가 준 `commandId` 를 경로로 써서 그 폴더에서 러너를 돌린 뒤 `remove_dir_all` 한다. `commandId` 형식 검사가 없고 절대 경로면 기준 폴더를 대체한다. 러너 자체도 작업 폴더 루트 검사 없이 그 폴더에서 돈다. 같은 패턴인 `quickchat.rs:2113-2117` 의 `conversation_id` 는 지우지 않고, 그 폴더를 만들어 `stdout.log`·`stderr.log` 를 덮어쓴다(이것만이면 중) | `commands.rs:2259-2262`, `runner_ask.rs:30-37` | (a) → 모델·승인 없이 임의 폴더 삭제 | 물려받음 | 실행(고치기 전 테스트로 재현) | 2026-11-18 | **조치됨** — 임시 폴더는 앱이 지은 UUID, 대화 로그 폴더는 대화 ID 의 SHA-256. `runners_ask_never_runs_in_or_removes_a_folder_the_command_id_names`(`tests/runners_routes.rs`), `quickchat::tests::a_one_shot_turn_never_writes_its_logs_where_the_conversation_id_points`. 첨부 ID 도 `is_safe_component` 로 거른다 — `attachments::tests::an_attachment_id_that_is_not_one_path_component_is_refused` |
-| S-03 | git 옵션 주입 — `workspace.git-diff` 의 `ref`, `git-file-diff` 의 `commit` 이 검사 없이 `--` 앞 인자로 간다(`--output=<경로>`). 덮는 내용은 diff 텍스트라 에이전트가 일부를 정할 수 있다 | `gitdiff.rs:265-270,303-309`, `gitroutes.rs:325-350,538` | (a) → 사용자 소유 임의 파일 덮어쓰기·0 바이트로 비우기. 셸 설정 파일이면 코드 실행에 가깝다 | 물려받음 | 실행(임시 저장소에서 git 으로 재현) | P1 에서 git 모듈을 지우면 사라진다. 남기면 그때 수정 | P1 대기 |
+| S-03 | git 옵션 주입 — `workspace.git-diff` 의 `ref`, `git-file-diff` 의 `commit` 이 검사 없이 `--` 앞 인자로 간다(`--output=<경로>`). 덮는 내용은 diff 텍스트라 에이전트가 일부를 정할 수 있다 | `gitdiff.rs:265-270,303-309`, `gitroutes.rs:325-350,538` | (a) → 사용자 소유 임의 파일 덮어쓰기·0 바이트로 비우기. 셸 설정 파일이면 코드 실행에 가깝다 | 물려받음 | 실행(임시 저장소에서 git 으로 재현) | P1 에서 git 모듈을 지우면 사라진다. 남기면 그때 수정 | **조치됨**(P1) — git 모듈 여섯 파일(`gitdiff.rs`·`gitroutes.rs` 포함)을 지웠고 `workspace.git-*` 는 `not_routed_yet` 로 거절한다(`m3_gaps::a_removed_feature_is_refused_as_not_routed_yet`) |
 
 ### 3.2 중
 
@@ -78,7 +78,7 @@
 | S-24 | `ready.origin` 을 자식 stdout 에서 받은 그대로 믿었다. 나중에 온 `ready` 줄이 origin 을 바꾸고, `http://127.0.0.1:<port>` 인지 검사하지 않았다 | `standalone/server.rs:360-396` | 2026-11-18 | **조치됨** — `server::tests::a_ready_line_whose_origin_is_not_the_loopback_at_its_port_is_a_boot_failure`, `server::tests::a_second_ready_line_does_not_replace_the_origin` |
 | S-25 | `yarn astryx-check` 는 개발 모드라 CSP 가 적용되지 않는다. Astryx 가 `script-src 'self'` 아래에서 도는지는 빌드된 화면으로 따로 봐야 한다 | `tauri-2.12.5/src/protocol/tauri.rs:183` | P0 수동 확인(설명서 §3) | 미조치 |
 | S-26 | Astryx 확인 페이지가 릴리스 빌드 입력에 들어 있었다(IPC 권한은 없다) | `app/vite.config.ts:18-21` | 2026-11-18 | **조치됨** — `ASTRYX_CHECK=1` 일 때만 입력에 넣는다. 덮는 자동 테스트는 없고 `yarn vite:build` 출력(세 페이지)으로 확인했다. `ASTRYX_CHECK=1` 을 둔 채 `tauri build` 하면 들어간다(`build-ui-bundle.sh` 는 이 변수를 비운다) |
-| S-27 | macOS 에서 연결된 서버 페이지가 모든 딥 링크를 듣는다. `deepLinkScheme` 이 null 인 지금은 영향이 없다. **이슈트래커에는 살아 있다**(`sitk://oauth?code=` 를 연결된 페이지가 받는다) | `lib.rs:544`, `servers.rs:1158` | P1(위젯 삭제 뒤 `core:event:allow-listen` 제거) | P1 대기 |
+| S-27 | macOS 에서 연결된 서버 페이지가 모든 딥 링크를 듣는다. `deepLinkScheme` 이 null 인 지금은 영향이 없다. **이슈트래커에는 살아 있다**(`sitk://oauth?code=` 를 연결된 페이지가 받는다) | `lib.rs:544`, `servers.rs:1158` | P1(위젯 삭제 뒤 `core:event:allow-listen` 제거) | **조치됨**(P1) — 위젯을 지운 뒤 앱이 원격 페이지로 보내는 Tauri 이벤트가 없어 서버 capability 에서 `core:event:allow-listen`·`unlisten` 을 뺐다(`acl_tests::a_connected_servers_page_reaches_the_window_commands_and_nothing_else` 가 거부를 확인) |
 | S-28 | 작업 폴더 루트가 origin 사이에 공유된다(`ensure_allowed_cwd` 가 전체 합집합) | `sandbox.rs:122,141`, `context.rs:237` | P2 — `(origin, workspace_key)` 재설계가 origin 별로 나눠야 한다 | P2 대기 |
 | S-29 | cwd 를 쓰는 시점에 다시 검사하지 않는다(심볼릭 링크 바꿔치기) | `sessions.rs:988` | P2 | 미조치 |
 | S-30 | `confirm_answer` 에 질문 ID 가 없어 늦은 클릭이 다음 질문을 승인할 수 있다. `settings`·`logs` 창도 이 명령을 가진다 | `confirm_window.rs:124-130,207-211` | P2 | 미조치 |

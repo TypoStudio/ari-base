@@ -94,9 +94,9 @@
 
 ## 3. 지금 상태 — ★ 단계마다 이 절만 고친다
 
-> **기준일 2026-11-18. 단계: P0 끝남 — 실제 Tauri 창에서 사람이 하는 확인(§3.4)만 남았다. 다음은 P1(§3.5).**
-> 출발점 코드를 이슈트래커 저장소에서 복사해 왔고, 테스트가 초록이며, 제품 식별자가 `brand.json` 에서 나온다.
-> 보안성 검토(`docs/security-review-ari-base.md`)를 했고 "지금" 고칠 항목을 고쳤다. 이슈트래커 고유 기능은 아직 하나도 걷어 내지 않았다.
+> **기준일 2026-11-18. 단계: P1 끝남. 다음은 P2(§3.5). P0 의 실제 창 확인(§3.4)은 아직 남아 있다.**
+> 출발점 코드를 이슈트래커 저장소에서 복사해 왔고, 제품 식별자가 `brand.json` 에서 나온다.
+> P1 에서 이슈트래커 고유 기능(작업·트리거, 원격 중계·공유, git·작업 도구, 트래커 도우미, 사이트 위젯·OAuth 창)을 지웠다. 테스트는 초록이다.
 
 ### 3.1 지금 되는 것 / 안 되는 것
 
@@ -105,7 +105,8 @@
 | 프로토콜 fixture 검사 `yarn check-fixtures` | **된다** — `OK 79 fixtures, 79 message types, 1 variants` (프로토콜 **v1**, 이슈트래커 것 그대로) | v2 는 P3 |
 | agent-client 테스트 `yarn test:relay` | **된다** — 16 파일, 419 통과·8 건너뜀. `src/relay/draft.test.ts` 는 제외(웹 앱의 스토어가 필요하고 `draft.ts` 는 삭제 예정). 복사한 코드의 `@/agent/…` import 는 `packages/agent-client/vitest.config.ts` 의 별칭으로 푼다. 컴퓨터가 바쁘면 시간에 기대는 테스트(`LocalRelayTransport.test.ts` 의 폴링 등)가 가끔 하나 실패한다 — 다시 돌리면 지나간다 | P0 |
 | agent-client 타입 검사 `yarn workspace @ari/agent-client type-check` | **실패한다** — `tsc` 오류 14개(예: `src/relay/draft.ts` 가 웹 앱의 `@/stores/agentTargetStore` 를 찾지 못한다) | P5 의 `tsc` 클린 빌드까지 |
-| Rust 테스트 `cargo test --no-fail-fast` (`app/src-tauri`) | **된다** — 1,356 통과·0 실패·0 무시, 컴파일 경고 0. 2026-11-18 보안 조치 때 돌린 결과다(이 절을 고칠 때는 다시 돌리지 않았다) | P0 |
+| Rust 테스트 `cargo test --no-fail-fast` (`app/src-tauri`) | **된다** — 1,063 통과·0 실패·0 무시, 컴파일 경고 0(`cargo check --all-targets` 도 0). P1 을 마친 뒤 돌린 결과다. P0 때는 1,356 이었고, 줄어든 것은 지운 기능의 테스트다 | P1 |
+| Windows 빌드 | 확인하지 못했다 — P1 을 한 컴퓨터에 Windows 대상이 없었다. P1 은 `#[cfg(windows)]` 블록을 건드리지 않았다 | 다음 Windows 빌드 때 |
 | 스크립트 테스트 | **된다** — `bash app/scripts/test-bump.sh` 17 통과, `bash app/scripts/test-release-target.sh` 38 통과 | P0 |
 | Astryx 확인 페이지 | 있다 — `app/astryx-check.html`, `app/src/astryx-check/`, `app/tauri.astryx-check.conf.json`, 스크립트 `yarn astryx-check`. 창에서 직접 보는 확인은 아직이다(§3.4). 앱 빌드 입력에는 `ASTRYX_CHECK=1` 일 때만 들어간다 | P0 |
 | `brand.json` | **읽는다** — Rust 상수(`build.rs` → `BRAND_*` → `env!`), `tauri.conf.json`(`yarn gen:tauri-conf` 로 생성), 릴리스 스크립트(`jq` 로 `updateRepo`). 화면·`server/` 는 아직 읽지 않는다. 포크 검사도 여기서 한다(§6.1) | 화면 P6, `server/` P7, 전체 확인 P8 |
@@ -116,7 +117,10 @@
 | 신뢰 모델 T1·T2 | 없다 — 지금은 이슈트래커 방식(서버 계정·기기 등록·15초 임대) | P2 |
 | `context`·`instructions`·`agent.ask/askJson/transcript`·`ToolHost`·계정 모델 | 없다. 비슷한 지금 것: `runners.ask`(프로토콜 v1 명령), `mcp_proxy`(이슈트래커 서버용) | P3·P4 |
 | 서버 도구 등록부 `/api/mcp`, 메모 예제 | 없다 | P7 |
-| 선택 모듈 `jobs`·`git` | 코드는 이슈트래커 것이 그대로 들어 있다(아직 모듈로 나누지 않음) | P1 에서 삭제·분리, 일반형은 I4 |
+| 선택 모듈 `jobs`·`git` | 없다 — P1 에서 지웠다(feature 로 남기지 않음). 보안성 검토 S-03(git 옵션 주입)도 함께 사라졌다 | 일반형은 I4 |
+| 지운 기능의 명령(`job.*`·`trigger.*`·`templates.*`·`draft.take`·`conversation.share`·`attachment.put-remote`·`browser.register-agreement`·`workspace.git-*`·`workspace.{run-task,create-branch,propose-file-change}`, 24개) | 형식은 프로토콜 v1 에 그대로 있고, 보내면 `command.rejected{not_routed_yet}` 로 답한다. 지원 기능 표에서 `git`·`gitGraph`·`jobs`·`templates`·`triggers` 는 `unsupported` 다. 빠른대화의 `quick.start-issue-work` 도 거절한다 | 형식 삭제는 P3(v2) |
+| 설정 창 | 개인 트리거 카드·동시 실행 수, 연결된 브라우저 카드, 서버의 원격 접근 옵션이 없다. 서버 목록의 계정은 이름 대신 사용자 ID 로 보인다(이름을 담던 로그인 기록 파일을 지웠다) | 화면 재작성 P6 |
+| 외부 링크 창(`ext-*`) | IPC 가 전혀 없다(사이트 위젯 명령을 지웠다). 서버 창의 원격 페이지는 Tauri 이벤트를 들을 수 없다(보안성 검토 S-27) | |
 
 ### 3.2 단계표
 
@@ -125,7 +129,7 @@
 | 단계 | 끝나면 쓸 수 있는 것 | 상태 |
 |---|---|---|
 | P0 | 복사한 코드의 테스트가 초록(`cargo test`, agent-client vitest). `brand.json`·생성 스크립트. Astryx 가 Tauri 웹뷰에서 렌더·한글 입력·스트리밍 표시가 되는지 확인 | **끝남** — 창에서 직접 확인만 남음(§3.4) |
-| P1 | 이슈트래커 고유 모듈(트리거·작업·초안·git 등) 삭제. 크레이트 경고 0 | 예정 |
+| P1 | 이슈트래커 고유 모듈(트리거·작업·초안·git 등) 삭제. 크레이트 경고 0 | **끝남** — `src/` 89,355 → 69,780 줄, `tests/` 28,427 → 16,080 줄 |
 | P2 | 신뢰 모델 T1~T3(이음매), 페어링·기기 등록·임대 제거. 서버 없이 단독버전 창에서 claude 러너와 대화 | 예정 |
 | P3 | 프로토콜 v2 — `context`, `workspace.register-root{key}`, 헤더 `x-agent-session`. AG-UI 이벤트 대응표(문서만) | 예정 |
 | P4 | one-shot 러너 통합(ollama·anthropic 등도 같은 대화), `ToolHost`·도구 루프, `instructions`, `agent.ask`/`askJson`/`transcript`, 계정 모델 | 예정 |
@@ -156,7 +160,7 @@
 | 어디 | 무엇 | 언제 없어지나 |
 |---|---|---|
 | `app/index.html`, `app/picker.html`, `app/src/App.vue` | 화면 제목 `Simple Issue Tracker` | P6(화면 재작성) |
-| `lib.rs`, `auth/pairing.rs` `DEEP_LINK_SCHEME = "sitk://"` | 명령줄 인자를 읽는 코드의 상수. OS 등록은 없다 | P1(`auth/deeplink.rs`)·P2(페어링) |
+| `lib.rs`, `auth/pairing.rs` `DEEP_LINK_SCHEME = "sitk://"` | 명령줄 인자를 읽는 코드의 상수. OS 등록은 없다. 남은 동작은 `pair`·`open` 둘이다 | P2(페어링) |
 | `app/package.json` `name`·`description`, `app/src-tauri/Cargo.toml` `description`, `runtime/codex.rs` `clientInfo`, `shell/content_filter.rs` `RULE_LIST_IDENTIFIER` | 패키지 설명·codex 에 알리는 이름·내부 규칙 목록 이름 | P8 |
 | `app/scripts/publish-github.sh` `PRODUCT`·`BINARY` | 이 이름 때문에 아리베이스 빌드로는 스크립트가 중간에 멈춘다(닫힌 쪽 실패) | P8 |
 | `app/README-release.md` | 이슈트래커의 배포 절차 문서 그대로다(머리말에 그렇게 적혀 있다) | P8 |
@@ -176,13 +180,13 @@
 
 확인할 때도 맨 위 두 조건을 지킨다. 끝나면 셸에 `ASTRYX_CHECK=1` 을 남기지 않는다 — 남은 채로 `tauri build` 하면 확인 페이지가 앱에 들어간다.
 
-### 3.5 다음 — P1
+### 3.5 다음 — P2
 
-P1 은 이슈트래커 고유 모듈을 지운다 — 작업·트리거, 원격 중계·공유, git·작업 도구, 트래커 도우미, 위젯·OAuth.
-작업 계획 기준으로 소스 24 파일 약 17,500 줄과 통합 테스트 약 12,400 줄이 빠진다. 단계마다 `cargo check --all-targets` 가 깨끗하게 끝나게 잘게 나눠 한 사람씩 차례로 고치고,
-끝나면 `cargo test --no-fail-fast` 초록·경고 0 이다(§7). 프로토콜(`protocol.rs`·`protocol.ts`·fixture·검사기)은 그대로 두고, 지운 기능의 명령은 `command.rejected{not_routed_yet}` 로 답한다.
-페어링·등록·임대와 `standalone/*` 는 P1 이 아니다(P2·P7). 보안성 검토의 S-03(git 옵션 주입)은 git 모듈과 함께 사라지고, P1 이 건드리는 영역에서 지키는 통제는 그 문서 §6 에 있다.
-시작 전에 정할 것: 선택 모듈 `jobs`·`git` 을 지금 지우고 I4 에서 다시 옮길지, 꺼 둔 cargo feature 로 남길지(설계서 §10 Q3 와 함께) — 이것이 P1 의 크기를 정한다.
+P2 는 신뢰 모델을 바꾼다 — 신뢰 모델 T1~T3(이음매)를 넣고, 페어링·기기 등록·임대(`auth/{pairing,enrollment,lease,disconnect,confirm}.rs`)를
+걷어 낸다. 검증은 서버 없이 단독버전 창에서 claude 러너와 한 턴 대화하는 것이다(수동, 설계서 §11).
+P1 이 P2 몫으로 남긴 것: 임대의 HTTP 호출(`HttpLeaseApi`)은 `auth/lease.rs` 로 옮겨 두었고, 명령 코어는 아직 `auth::lease` 의 `LeaseGate`·`AlwaysActive` 를 쓴다.
+페어링의 기록 범위 질문을 지워서 `confirm::past_records` 는 부르는 곳이 없다. `tests/security_local.rs` 는 페어링 시절 승인으로 세션을 만든다 —
+지우지 말고 창 승인 도우미로 옮긴다(보안성 검토 §6). P2 가 건드리는 영역에서 지키는 통제는 그 문서 §4.2·§6 에 있다.
 
 ---
 
