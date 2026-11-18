@@ -531,7 +531,7 @@ v1 의 §6 "서버 중계 경계"는 지웠다. v2 에는 서버를 거치는 �
 §1 의 수신 규칙에 맞지 않으면 404 다.
 
 거부 코드(v2 에서 앱이 쓰는 것): `revision_conflict` · `stale_generation` · `scope` · `unverified_after_restart` ·
-`storage_full` · `storage_unavailable` · `no_conversation` · `preempted` · `lease_inactive` · `paused` ·
+`storage_unavailable` · `no_conversation` · `preempted` · `lease_inactive` · `paused` ·
 `permission_already_decided` · `permission_not_found` · `permission_request_mismatch` · `permission_option_unknown` ·
 `workspace_not_found` · `native_confirm_required` · `native_denied` · `secret_store_unavailable` · `runner_not_found` ·
 `attachment_limit` · `attachment_checksum_mismatch` · `attachment_not_found` · `model_error` · `runtime_error`.
@@ -539,5 +539,6 @@ v1 의 §6 "서버 중계 경계"는 지웠다. v2 에는 서버를 거치는 �
 - `secret_store_unavailable` 은 보호 저장소가 비밀 값을 받지 않아 **아무것도 쓰지 않았다**는 뜻이다(평문 대체 없음).
 - `lease_inactive` 는 지금 내는 곳이 없다 — 임대 검사 이음매를 지키는 테스트가 쓰고, 원격 서버 연결(T3)이 다시 쓴다.
 - `model_error` 는 단발 경로의 모델 호출이 실패했다는 뜻이다(v1 의 `quick_model_error`).
+- `storage_full` 은 지웠다 — 내던 곳이 중계 서버로 보낼 봉투의 대기열(outbox)이었고 v2 에는 그 대기열이 없다.
 - v1 의 `not_routed_yet`·`permission_expired`·`draft_not_found`·`task_not_allowed`·`branch_name_invalid`·
   `path_outside_workspace`·`job_not_found`·`target_mismatch` 와 `quick_*` 코드는 더 이상 나오지 않는다.
