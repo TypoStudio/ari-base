@@ -86,8 +86,11 @@ fn write_cli_history(root: &Path, session_id: &str, first_message: &str) {
             .map(|c| if c.is_ascii_alphanumeric() || c == '-' { c } else { '-' })
             .collect()
     };
+    // The CLI records the folder it ran in on every entry; the app trusts that rather than the
+    // directory name, which more than one folder can share (P3 verification F3).
     let line = serde_json::json!({
         "type": "user",
+        "cwd": root.display().to_string(),
         "message": { "content": [{ "type": "text", "text": first_message }] },
     });
     // Both spellings of the same directory. `sandbox::root_for` hands the arm a resolved path, and on
@@ -1882,4 +1885,31 @@ async fn a_removed_conversation_takes_its_command_records_with_it() {
         .await;
     assert_ne!(again["type"], "command.completed", "{again}");
     assert!(!again.to_string().contains("SECRET-ATTACHMENT-CANARY"), "{again}");
+}
+
+// ---------------------------------------------------------------------------
+// P3 verification F3: a folder whose name encodes to the same CLI history directory
+// ---------------------------------------------------------------------------
+
+/// The CLI's directory name for a folder is lossy — every character outside `[A-Za-z0-9-]`, Hangul
+/// included, becomes `-` — so `…/고객A` and `…/회사A` share one. A workspace at the first must not
+/// list the second's history (here unregistered); its own still answers.
+#[tokio::test]
+async fn cli_sessions_of_a_folder_sharing_the_directory_name_are_not_listed() {
+    let harness = boot().await;
+    let tmp = tempfile::tempdir().expect("temp dir");
+    let registered = tmp.path().join("고객A");
+    let unregistered = tmp.path().join("회사A");
+    std::fs::create_dir_all(&registered).unwrap();
+    std::fs::create_dir_all(&unregistered).unwrap();
+    write_cli_history(&unregistered, "sess-other-folder", "OTHER-FOLDER-SECRET-CANARY");
+    write_cli_history(&registered, "sess-own-folder", "이 폴더의 기록");
+
+    let workspace_id = workspace_with_root(&harness, "P3V", &registered).await;
+    let event = harness
+        .control(serde_json::json!({ "type": "workspace.cli-sessions", "workspaceId": workspace_id }))
+        .await;
+    let sessions = result_of(&event)["sessions"].as_array().expect("a list").clone();
+    let ids: Vec<&str> = sessions.iter().filter_map(|s| s["sessionId"].as_str()).collect();
+    assert_eq!(ids, ["sess-own-folder"], "{sessions:?}");
 }

@@ -2904,19 +2904,28 @@ fn dirs_home() -> Option<std::path::PathBuf> {
         .map(std::path::PathBuf::from)
 }
 
-/// Extracts a display title from the first user message of a transcript.
-async fn cli_session_title(path: &std::path::Path) -> Option<String> {
-    let file = tokio::fs::File::open(path).await.ok()?;
+/// The working folder a transcript records (the `cwd` field of its entries) and a display title
+/// from its first user message.
+///
+/// The folder is what makes the directory lookup trustworthy: the CLI's encoding is lossy (every
+/// character outside `[A-Za-z0-9-]`, Hangul included, becomes `-`), so `…/고객A` and `…/회사A`, or
+/// `my.app` and `my_app`, share one directory (P3 verification F3).
+async fn cli_session_facts(path: &std::path::Path) -> (Option<String>, Option<String>) {
+    let (mut cwd, mut title) = (None, None);
+    let Ok(file) = tokio::fs::File::open(path).await else { return (cwd, title) };
     let mut lines = BufReader::new(file).lines();
     let mut scanned = 0;
     while let Ok(Some(line)) = lines.next_line().await {
         scanned += 1;
         // The opening user turn is near the top; bail out rather than read a huge file.
-        if scanned > 40 {
+        if scanned > 40 || (cwd.is_some() && title.is_some()) {
             break;
         }
         let Ok(v) = serde_json::from_str::<serde_json::Value>(&line) else { continue };
-        if v.get("type").and_then(|t| t.as_str()) != Some("user") {
+        if cwd.is_none() {
+            cwd = v.get("cwd").and_then(|c| c.as_str()).map(str::to_string);
+        }
+        if title.is_some() || v.get("type").and_then(|t| t.as_str()) != Some("user") {
             continue;
         }
         let content = v.get("message").and_then(|m| m.get("content"));
@@ -2929,11 +2938,9 @@ async fn cli_session_title(path: &std::path::Path) -> Option<String> {
                 .to_string(),
             _ => continue,
         };
-        if let Some(t) = derive_title(&text) {
-            return Some(t);
-        }
+        title = derive_title(&text);
     }
-    None
+    (cwd, title)
 }
 
 /// The first line of a prompt worth reading, as a label for a CLI's own session in a list.
@@ -2970,15 +2977,22 @@ pub async fn list_cli_sessions(cwd: &str, limit: usize) -> Vec<CliSession> {
         found.push((modified, stem.to_string(), path));
     }
     found.sort_by_key(|(m, _, _)| std::cmp::Reverse(*m));
-    found.truncate(limit);
 
-    let mut out = Vec::with_capacity(found.len());
+    // Only transcripts recorded in this very folder: one with no recorded folder, or another folder
+    // that encodes to the same name, is not this folder's history.
+    let Ok(root) = std::fs::canonicalize(cwd) else {
+        return Vec::new();
+    };
+    let mut out = Vec::new();
     for (modified_at, session_id, path) in found {
-        out.push(CliSession {
-            title: cli_session_title(&path).await,
-            session_id,
-            modified_at,
-        });
+        if out.len() >= limit {
+            break;
+        }
+        let (recorded, title) = cli_session_facts(&path).await;
+        let same = recorded.and_then(|c| std::fs::canonicalize(c).ok()).is_some_and(|c| c == root);
+        if same {
+            out.push(CliSession { title, session_id, modified_at });
+        }
     }
     out
 }
