@@ -1,0 +1,14 @@
+# Names check-brand-swap.sh accepts, each with its reason. One per line, tab-separated:
+#   <path prefix>	<name as written, or * for every hit in that path>	<reason>
+# A hit under <path prefix> is not counted once its accepted names are taken out of the line and
+# nothing else of the template's identity is left in it. Keep this list short: anything a fork would
+# ship under its own name belongs in brand.json, not here.
+app/src-tauri/	SITKRELAY-	Cryptographic domain-separation labels of the wire protocol and the store: changing one changes every signature, key derivation and test vector (protocol/README.md §2.1).
+packages/agent-client/src/relay/	SITKRELAY-	The browser side of the same labels; must stay byte-identical to the app's.
+app/spike/crypto/	SITKRELAY-	The labels in the spike that generated the committed test vectors.
+protocol/	SITKRELAY-	protocol/README.md records the decision to keep the labels.
+app/spike/crypto/	sitk-relay-spike-vectors-seed-01	Fixed seed of the committed test vectors; another seed is other vectors.
+packages/agent-client/src/relay/crypto/identityStore	sitk-relay	The page's own IndexedDB database for its device keys: per origin, never shown; renaming it is a stored-key migration.
+app/src-tauri/	ari_base_lib	The library crate's Rust name: internal to the build, not in any bundle, window or wire message.
+app/src-tauri/Cargo.	ari-base-desktop	The Cargo package name: internal to the build (the User-Agent and every identifier come from brand.json), but it is the executable's file name inside the bundle.
+app/src-tauri/build.rs	*	The fork guard (S-06) compares brand.json with the template's own values, so it has to hold them.

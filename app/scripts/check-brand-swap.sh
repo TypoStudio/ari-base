@@ -17,12 +17,18 @@
 # docs/, the root README.md and CLAUDE.md, and references elsewhere to a file under docs/. Also
 # skipped: brand.json (the probe's), this script, and binary files.
 #
-# Exit 0 when nothing is found, 1 when something is, 2 when the check itself could not run.
+# Names that stay on purpose are listed, each with its reason, in `brand-accepted.tsv` beside this
+# script: a hit is not counted once the names accepted for its path are taken out of the line and
+# nothing else matches. The accepted hits are summarised, not hidden.
+#
+# Exit 0 when nothing but accepted names is found, 1 when something else is, 2 when the check itself
+# could not run.
 set -euo pipefail
 
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 ROOT="$(cd "$HERE/../.." && pwd)"
 SELF="app/scripts/$(basename "${BASH_SOURCE[0]}")"
+ACCEPTED="app/scripts/brand-accepted.tsv"
 
 fail() { echo "error: $*" >&2; exit 2; }
 for tool in git jq node grep tar; do command -v "$tool" >/dev/null || fail "missing tool: $tool"; done
@@ -82,18 +88,49 @@ fi
     --exclude-dir=.git --exclude-dir=node_modules --exclude-dir=target --exclude-dir=dist \
     -- "${TARGETS[@]}" 2>/dev/null || true) \
   | sed 's#^\./##' \
-  | grep -vE "^(docs/|README\.md:|CLAUDE\.md:|brand\.json:|${SELF//./\\.}:)" > "$WORK/raw" || true
+  | grep -vE "^(docs/|README\.md:|CLAUDE\.md:|brand\.json:|${SELF//./\\.}:|${ACCEPTED//./\\.}:)" > "$WORK/raw" || true
 # A reference to one of the template's documents (`docs/manual-ari-base.md`) names a file a fork keeps
 # under that name, not the product: a line whose only hits are such paths is not counted.
 sed -E 's#docs/[A-Za-z0-9_./-]*\.md##g' "$WORK/raw" | grep -niF -f "$WORK/patterns.final" | cut -d: -f1 > "$WORK/keep" || true
-awk 'NR == FNR { keep[$1] = 1; next } FNR in keep' "$WORK/keep" "$WORK/raw" > "$WORK/hits"
+awk 'NR == FNR { keep[$1] = 1; next } FNR in keep' "$WORK/keep" "$WORK/raw" > "$WORK/found"
+
+# Split what was found into accepted names (brand-accepted.tsv) and the rest.
+[ -f "$ROOT/$ACCEPTED" ] || fail "missing $ACCEPTED"
+node - "$ROOT/$ACCEPTED" "$WORK/patterns.final" "$WORK/found" "$WORK/hits" "$WORK/accepted" <<'NODE'
+const fs = require('fs')
+const [acceptedFile, patternsFile, foundFile, hitsFile, acceptedOut] = process.argv.slice(2)
+const entries = fs.readFileSync(acceptedFile, 'utf8').split('\n')
+  .filter((l) => l.trim() && !l.startsWith('#'))
+  .map((l) => { const [prefix, name, reason] = l.split('\t'); return { prefix, name, reason, lines: 0 } })
+for (const e of entries) if (!e.prefix || !e.name || !e.reason) { console.error(`malformed entry: ${JSON.stringify(e)}`); process.exit(2) }
+const patterns = fs.readFileSync(patternsFile, 'utf8').split('\n').filter(Boolean).map((p) => p.toLowerCase())
+const hits = [], accepted = []
+for (const line of fs.readFileSync(foundFile, 'utf8').split('\n').filter(Boolean)) {
+  const path = line.slice(0, line.indexOf(':'))
+  const mine = entries.filter((e) => path.startsWith(e.prefix))
+  let rest = line.slice(path.length)
+  for (const e of mine) rest = e.name === '*' ? '' : rest.split(e.name).join('')
+  if (mine.length && !patterns.some((p) => rest.toLowerCase().includes(p))) {
+    accepted.push(line)
+    for (const e of mine) if (e.name === '*' || line.slice(path.length).includes(e.name)) e.lines++
+  } else hits.push(line)
+}
+fs.writeFileSync(hitsFile, hits.map((l) => l + '\n').join(''))
+fs.writeFileSync(acceptedOut, entries.filter((e) => e.lines).map((e) => `  ${e.name}  (${e.prefix}, ${e.lines} lines) — ${e.reason}\n`).join(''))
+NODE
 
 echo "patterns ($(wc -l < "$WORK/patterns.final" | tr -d ' ')):"
 sed 's/^/  /' "$WORK/patterns.final"
 echo
 
+if [ -s "$WORK/accepted" ]; then
+  echo "accepted names ($ACCEPTED):"
+  cat "$WORK/accepted"
+  echo
+fi
+
 if [ ! -s "$WORK/hits" ]; then
-  echo "clean: nothing of the template's identity is left under the probe brand.json"
+  echo "clean: nothing of the template's identity is left under the probe brand.json but the accepted names"
   exit 0
 fi
 
