@@ -54,6 +54,7 @@ use super::dedupe::{Begin, CommandResult, CommandToken, Dedupe, DedupeError, Dup
 use super::outbox::{EventLog, Recorded};
 use super::native::{NativeConfirm, NativeConfirmKind, NativeDecision};
 use super::permissions::{mode_needs, Elevation, Elevations, PermissionError, PermissionTable};
+use super::toolhost::gate::BYPASS_MODE;
 use super::protocol::{
     reject, CommandAccepted, CommandCompleted, CommandRejected, InnerCommand, InnerEvent,
     CONTROL_CONVERSATION_ID,
@@ -617,6 +618,23 @@ impl CommandCore {
         // bypass-type mode — at its start, and again before every prompt, because a one-shot
         // conversation outlives its grant (stop, 전체 작업 중단, a restart) and its runner can be
         // edited into such a type under the same run path.
+        // Plan §3.2 and §4.4: what a one-shot conversation refuses is refused before this computer
+        // is asked anything — a question about something that will not run is not put up.
+        if let Some((code, message)) = self.refused_before_asking(deployment_id, &conversation_id, &inner, row.as_ref()).await {
+            return self
+                .finish(
+                    token,
+                    deployment_id,
+                    &conversation_id,
+                    CommandResult::rejected(code, message).with_revision(current_revision),
+                    &command_id,
+                    &client_request_id,
+                    current_revision,
+                    true,
+                )
+                .await;
+        }
+
         let mode_asked = match &inner {
             InnerCommand::ConversationStart(start) => Some((
                 super::sessions::initial_mode(self.ctx.as_ref(), &start.runner_id, &start.mode).await,
@@ -906,6 +924,55 @@ impl CommandCore {
 
     /// Whether `runner_id` names a one-shot CLI in its unrestricted form (plan §3.3). Read now, at
     /// every ask: a runner can be edited between two prompts.
+    /// Plan §4.4: `instructions` on a runner that can take them only as an argument. Plan §3.2: a
+    /// one-shot conversation's `set-mode` — on an HTTP runner a safe mode or `bypassPermissions`
+    /// (it only moves the gate's approval rule; the latter is still asked about), on a one-shot CLI
+    /// nothing (its launch form is fixed at the start).
+    async fn refused_before_asking(
+        &self,
+        deployment_id: &str,
+        conversation_id: &str,
+        inner: &InnerCommand,
+        row: Option<&ConversationRow>,
+    ) -> Option<(&'static str, String)> {
+        match inner {
+            InnerCommand::ConversationStart(start) => {
+                let runner = super::runners::find(self.ctx.as_ref(), &start.runner_id).await.ok()?;
+                let meta = super::conversations::StartMeta::of(start);
+                let instructions = super::instructions::parts_of(self.ctx.as_ref(), deployment_id, &meta).text();
+                (instructions.is_some() && super::sessions::refuses_instructions(&runner)).then(|| {
+                    (
+                        reject::INSTRUCTIONS_UNSUPPORTED,
+                        "이 러너는 질문을 실행 인자로만 받아 대화 지시를 안전하게 전할 수 없습니다.".to_string(),
+                    )
+                })
+            }
+            InnerCommand::ConversationSetMode(set)
+                if row.is_some_and(|r| r.run_path == super::oneshot::RUN_PATH_ONESHOT) =>
+            {
+                let start = super::conversations::load_start(self.ctx.as_ref(), deployment_id, conversation_id).unwrap_or_default();
+                match super::runners::find(self.ctx.as_ref(), &start.runner_id).await {
+                    Ok(super::runners::Runner::Http(_))
+                        if mode_needs(&set.mode) == Elevation::None || set.mode == BYPASS_MODE =>
+                    {
+                        None
+                    }
+                    Ok(super::runners::Runner::Http(_)) => Some((
+                        reject::RUNTIME,
+                        format!(
+                            "HTTP 러너 대화는 기본·계획 모드와 {BYPASS_MODE} 만 쓸 수 있습니다."
+                        ),
+                    )),
+                    _ => Some((
+                        reject::RUNTIME,
+                        "단발 실행 CLI 러너의 대화는 모드를 바꿀 수 없습니다. 시작할 때 정한 형태로만 실행됩니다.".to_string(),
+                    )),
+                }
+            }
+            _ => None,
+        }
+    }
+
     async fn unrestricted_runner(&self, runner_id: &str) -> bool {
         super::runners::find(self.ctx.as_ref(), runner_id)
             .await
@@ -1999,6 +2066,12 @@ impl CommandBackend for RuntimeBackend {
                     // Resolved before the one-shot branch so a one-shot conversation gets them too.
                     let text = match prompt.attachment_ids.as_deref() {
                         None | Some([]) => prompt.text.clone(),
+                        // Plan §3.2: an HTTP model cannot open a path — text goes into the message.
+                        Some(ids) if http_oneshot(self.ctx.as_ref(), &deployment, &conversation).await => {
+                            let rows = super::attachments::rows_for(self.ctx.as_ref(), &deployment, &conversation, ids)
+                                .map_err(attachment_rejection)?;
+                            inline_attachments(&prompt.text, &rows)?
+                        }
                         Some(ids) => {
                             let paths = super::attachments::paths_for(
                                 self.ctx.as_ref(),
@@ -2737,6 +2810,62 @@ fn with_attachments(text: &str, paths: &[std::path::PathBuf]) -> String {
          (이슈·티켓을 만들거나 기존 이슈에 첨부할 때는 사용자가 원하지 않는다고 하지 않는 한 \
          도구의 attachments 에 위 경로(또는 끝의 att_ id)를 넣으세요 — 파일이 이슈 첨부로 등록됩니다.)\n\n{text}"
     )
+}
+
+/// Whether the conversation is one-shot on an HTTP runner (its turns are the tool loop).
+async fn http_oneshot(ctx: &dyn RuntimeContext, deployment_id: &str, conversation_id: &str) -> bool {
+    let oneshot = turns::read(ctx, deployment_id, conversation_id)
+        .ok()
+        .flatten()
+        .is_some_and(|r| r.run_path == super::oneshot::RUN_PATH_ONESHOT);
+    if !oneshot {
+        return false;
+    }
+    let start = super::conversations::load_start(ctx, deployment_id, conversation_id).unwrap_or_default();
+    matches!(super::runners::find(ctx, &start.runner_id).await, Ok(super::runners::Runner::Http(_)))
+}
+
+/// What an HTTP conversation's attachments may add to one message, in all (plan P4 §3.2).
+pub const HTTP_ATTACHMENT_BYTES: u64 = 256 * 1024;
+
+/// The types an HTTP conversation takes as text. The bytes must also be UTF-8 without a NUL —
+/// the type is the page's word, the content is checked.
+const TEXT_TYPES: &[&str] = &[
+    "application/json",
+    "application/xml",
+    "application/yaml",
+    "application/x-yaml",
+    "application/toml",
+    "application/javascript",
+    "application/x-sh",
+];
+
+/// The prompt an HTTP model receives with attachments (plan P4 §3.2): each text file written into
+/// the user message under its name, 256 KiB in all; any other file is `attachment_unsupported`,
+/// and nothing of where a file lies on this disk is sent.
+fn inline_attachments(text: &str, rows: &[super::attachments::Attachment]) -> Result<String, String> {
+    let unsupported = |why: String| coded_rejection(reject::ATTACHMENT_UNSUPPORTED, &why);
+    let total: u64 = rows.iter().map(|r| r.size).sum();
+    if total > HTTP_ATTACHMENT_BYTES {
+        return Err(unsupported("HTTP 러너 대화의 첨부는 텍스트 파일 256 KiB 까지입니다.".to_string()));
+    }
+    let mut out = String::new();
+    for row in rows {
+        let mime = row.mime.split(';').next().unwrap_or("").trim().to_ascii_lowercase();
+        let typed_as_text = mime.is_empty() || mime.starts_with("text/") || TEXT_TYPES.contains(&mime.as_str());
+        let bytes = std::fs::read(row.path()).map_err(|_| coded_rejection(reject::ATTACHMENT_NOT_FOUND, "첨부 파일을 읽을 수 없습니다."))?;
+        if bytes.len() as u64 > HTTP_ATTACHMENT_BYTES {
+            return Err(unsupported("HTTP 러너 대화의 첨부는 텍스트 파일 256 KiB 까지입니다.".to_string()));
+        }
+        let content = match String::from_utf8(bytes) {
+            Ok(content) if typed_as_text && !content.contains('\0') => content,
+            _ => return Err(unsupported(format!("HTTP 러너 대화에는 텍스트 파일만 첨부할 수 있습니다: {}", one_line(&row.name, 120)))),
+        };
+        let name = one_line(&row.name, 120);
+        out.push_str(&format!("[첨부 파일: {name}]\n{content}\n[첨부 파일 끝: {name}]\n\n"));
+    }
+    out.push_str(text);
+    Ok(out)
 }
 
 /// `SessionSettings` as §3.2 puts it on the wire.

@@ -320,7 +320,7 @@ pub async fn start_conversation(
         .map_err(|_| format!("runner not found: {}", input.runner_id))?;
     match run_path_of(&runner) {
         RunPath::Resident(_) => start_with(ctx, store, input, instructions).await.map(Started::Resident),
-        RunPath::OneShot(OneShotKind::Cli) if instructions.is_some() && prompt_only_in_argv(&runner) => {
+        RunPath::OneShot(OneShotKind::Cli) if instructions.is_some() && refuses_instructions(&runner) => {
             Err(super::commands::coded_rejection(
                 super::protocol::reject::INSTRUCTIONS_UNSUPPORTED,
                 "이 러너는 질문을 실행 인자로만 받아 대화 지시를 안전하게 전할 수 없습니다.",
@@ -328,6 +328,13 @@ pub async fn start_conversation(
         }
         RunPath::OneShot(kind) => Ok(Started::OneShot(kind)),
     }
+}
+
+/// Whether a conversation on `runner` with instructions is `instructions_unsupported` (plan §4.4):
+/// a one-shot CLI whose prompt can only be an argument. The core checks it before any native
+/// question; [`start_conversation`] again at the start.
+pub fn refuses_instructions(runner: &Runner) -> bool {
+    matches!(run_path_of(runner), RunPath::OneShot(OneShotKind::Cli)) && prompt_only_in_argv(runner)
 }
 
 /// Whether a one-shot CLI's prompt — and with it a frame of instructions — can only be an argument

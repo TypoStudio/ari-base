@@ -420,6 +420,17 @@ pub fn paths_for(
     conversation_id: &str,
     ids: &[impl AsRef<str>],
 ) -> Result<Vec<PathBuf>, AttachmentError> {
+    Ok(rows_for(ctx, deployment_id, conversation_id, ids)?.into_iter().map(|row| row.path).collect())
+}
+
+/// The rows behind the ids, under the same checks as [`paths_for`] — for a path that reads the
+/// bytes itself rather than handing a runner the file (an HTTP model, plan P4 §3.2).
+pub fn rows_for(
+    ctx: &dyn RuntimeContext,
+    deployment_id: &str,
+    conversation_id: &str,
+    ids: &[impl AsRef<str>],
+) -> Result<Vec<Attachment>, AttachmentError> {
     let mut out = Vec::with_capacity(ids.len());
     for id in ids {
         let row = get(ctx, deployment_id, id.as_ref())?;
@@ -429,7 +440,7 @@ pub fn paths_for(
         if !row.path.exists() {
             return Err(AttachmentError::NotFound);
         }
-        out.push(row.path);
+        out.push(row);
     }
     Ok(out)
 }

@@ -785,6 +785,9 @@ mod unrestricted {
     use simple_issue_tracker_relay_lib::runtime::origins::{self, TrustKind};
     use simple_issue_tracker_relay_lib::runtime::protocol::InnerCommand;
     use simple_issue_tracker_relay_lib::runtime::runners::{self, CliRunner, HttpRunner, Runner};
+    use simple_issue_tracker_relay_lib::runtime::conversations;
+    use simple_issue_tracker_relay_lib::runtime::providers::fake_server::{script, FakeModelServer, Reply};
+    use simple_issue_tracker_relay_lib::runtime::providers::Dialect;
     use simple_issue_tracker_relay_lib::runtime::sessions;
 
     const BROWSER: &str = "bk_test";
@@ -1131,5 +1134,147 @@ mod unrestricted {
             .unwrap_err();
         assert_eq!(refused, "instructions_unsupported");
         assert_eq!(h.spawns(), 0);
+        // Refused before this computer is asked anything (the runner is unrestricted, so the start
+        // would otherwise have raised the bypass question first).
+        assert_eq!(h.ctx.ui_script().requests().len(), 0, "a question was raised for a refused start");
+    }
+
+    /// An HTTP runner `rnr_http` on `server`, beside the CLI one.
+    async fn with_http_runner(h: &Core, server: &FakeModelServer) {
+        server.route("/api/show", Reply::status(200, r#"{"capabilities":["completion"]}"#));
+        let cli = runners::find(h.ctx.as_ref(), "rnr_cli").await.expect("runner");
+        runners::save(
+            h.ctx.as_ref(),
+            &[
+                cli,
+                Runner::Http(HttpRunner {
+                    id: "rnr_http".into(),
+                    r#type: "ollama".into(),
+                    name: "fake model".into(),
+                    base_url: server.base_url(),
+                    api_key: None,
+                    models: vec!["m".into()],
+                    account: None,
+                }),
+            ],
+        )
+        .await
+        .expect("runners");
+    }
+
+    /// Plan §3.2. A one-shot conversation's `set-mode`: on an HTTP runner a safe mode is taken
+    /// with no question, `bypassPermissions` is asked about and then taken, any other name is
+    /// refused without a question; on a one-shot CLI every change is refused without a question.
+    #[tokio::test]
+    async fn set_mode_on_a_one_shot_conversation_follows_its_runner() {
+        let server = FakeModelServer::start().await;
+        let h = core("https://one.example-set-mode-http.test", TrustKind::Standalone).await;
+        with_http_runner(&h, &server).await;
+        h.send("conversation.start", serde_json::json!({ "runnerId": "rnr_http", "model": "m", "mode": "" }))
+            .await
+            .expect("an HTTP start asks nothing");
+        let asked = || h.ctx.ui_script().requests().len();
+        let stored = || conversations::load_start(h.ctx.as_ref(), h.origin, CONV).expect("start").mode;
+        let set = |mode: &'static str| h.send("conversation.set-mode", serde_json::json!({ "mode": mode }));
+
+        set("plan").await.expect("a safe mode");
+        assert_eq!((asked(), stored().as_str()), (0, "plan"));
+        for refused in ["acceptEdits", "dontAsk", "auto", "manual"] {
+            assert_eq!(set(refused).await.unwrap_err(), "runtime_error", "{refused}");
+            assert_eq!(asked(), 0, "{refused}: refused without a question");
+            assert_eq!(stored(), "plan");
+        }
+        h.ctx.ui_script().push_decision(NativeDecision::Denied);
+        assert_eq!(set("bypassPermissions").await.unwrap_err(), "native_denied");
+        assert_eq!((asked(), stored().as_str()), (1, "plan"));
+        let h = core("https://one.example-set-mode-http-yes.test", TrustKind::Standalone).await;
+        with_http_runner(&h, &server).await;
+        h.send("conversation.start", serde_json::json!({ "runnerId": "rnr_http", "model": "m", "mode": "" })).await.expect("start");
+        h.ctx.ui_script().push_decision(NativeDecision::Approved);
+        h.send("conversation.set-mode", serde_json::json!({ "mode": "bypassPermissions" })).await.expect("agreed");
+        assert_eq!(conversations::load_start(h.ctx.as_ref(), h.origin, CONV).expect("start").mode, "bypassPermissions");
+
+        let cli = core("https://one.example-set-mode-cli.test", TrustKind::Standalone).await;
+        cli.ctx.ui_script().push_decision(NativeDecision::Approved);
+        cli.start().await.expect("start");
+        let asked = cli.ctx.ui_script().requests().len();
+        for mode in ["plan", "default", "bypassPermissions"] {
+            cli.ctx.ui_script().push_decision(NativeDecision::Approved);
+            assert_eq!(
+                cli.send("conversation.set-mode", serde_json::json!({ "mode": mode })).await.unwrap_err(),
+                "runtime_error",
+                "{mode}"
+            );
+            assert_eq!(cli.ctx.ui_script().requests().len(), asked, "{mode}: refused without a question");
+        }
+    }
+
+    /// Uploads `bytes` as one attachment of the conversation.
+    async fn attach(h: &Core, id: &str, name: &str, mime: &str, bytes: &[u8]) {
+        use base64::engine::general_purpose::URL_SAFE_NO_PAD;
+        use base64::Engine;
+        use sha2::Digest;
+        let digest = URL_SAFE_NO_PAD.encode(sha2::Sha256::digest(bytes));
+        let chunks: Vec<&[u8]> = if bytes.is_empty() { vec![bytes] } else { bytes.chunks(200 * 1024).collect() };
+        for (i, chunk) in chunks.iter().enumerate() {
+            h.send(
+                "attachment.put",
+                serde_json::json!({
+                    "attachmentId": id, "filename": name, "mimeType": mime, "byteLength": bytes.len(),
+                    "sha256": digest, "chunkIndex": i, "chunkCount": chunks.len(), "data": URL_SAFE_NO_PAD.encode(chunk),
+                }),
+            )
+            .await
+            .expect("attachment.put");
+        }
+    }
+
+    /// Plan §3.2. An HTTP model cannot open a path: a text attachment is written into the user
+    /// message under its name and no path of this disk is in the request; anything else — another
+    /// type, bytes that are not text, more than 256 KiB in all — is `attachment_unsupported` and
+    /// no request is made.
+    #[tokio::test]
+    async fn an_http_conversation_inlines_text_attachments_and_refuses_the_rest() {
+        let server = FakeModelServer::start().await;
+        server.push(script::text(Dialect::Ollama, &["읽었습니다."]));
+        let h = core("https://one.example-http-attach.test", TrustKind::Standalone).await;
+        with_http_runner(&h, &server).await;
+        h.send("conversation.start", serde_json::json!({ "runnerId": "rnr_http", "model": "m", "mode": "" })).await.expect("start");
+
+        attach(&h, "att_eBDSuDrJ2V6vMAmsykyHJA", "notes.md", "text/markdown", "회의 메모: 화요일".as_bytes()).await;
+        h.send("conversation.prompt", serde_json::json!({ "text": "요약해 줘", "attachmentIds": ["att_eBDSuDrJ2V6vMAmsykyHJA"] }))
+            .await
+            .expect("a text attachment is taken");
+        assert!(server.wait_for_requests(2).await);
+        let chat = server.seen_at("/api/chat");
+        assert_eq!(chat.len(), 1);
+        let body = chat[0].body.to_string();
+        assert!(body.contains("회의 메모: 화요일") && body.contains("notes.md") && body.contains("요약해 줘"), "{body}");
+        let data = h.ctx.dir().display().to_string();
+        assert!(!body.contains(&data) && !body.contains("attachments/"), "a local path reached the request: {body}");
+        for _ in 0..500 {
+            if h.count("turn.ended") == 1 { break; }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+
+        attach(&h, "att_eBDSuDrJ2V6vMAmsykyHJB", "photo.png", "image/png", &[0x89, b'P', b'N', b'G', 0, 1, 2]).await;
+        attach(&h, "att_eBDSuDrJ2V6vMAmsykyHJC", "fake.txt", "text/plain", &[b'a', 0, b'b']).await;
+        attach(&h, "att_eBDSuDrJ2V6vMAmsykyHJD", "big-1.txt", "text/plain", &vec![b'x'; 130 * 1024]).await;
+        attach(&h, "att_eBDSuDrJ2V6vMAmsykyHJE", "big-2.txt", "text/plain", &vec![b'y'; 130 * 1024]).await;
+        for ids in [
+            vec!["att_eBDSuDrJ2V6vMAmsykyHJB"],
+            vec!["att_eBDSuDrJ2V6vMAmsykyHJC"],
+            vec!["att_eBDSuDrJ2V6vMAmsykyHJD", "att_eBDSuDrJ2V6vMAmsykyHJE"],
+        ] {
+            let refused = h.send("conversation.prompt", serde_json::json!({ "text": "봐 줘", "attachmentIds": ids })).await;
+            assert_eq!(refused.unwrap_err(), "attachment_unsupported", "{ids:?}");
+        }
+        // One of the two large files alone fits.
+        server.push(script::text(Dialect::Ollama, &["네."]));
+        h.send("conversation.prompt", serde_json::json!({ "text": "봐 줘", "attachmentIds": ["att_eBDSuDrJ2V6vMAmsykyHJD"] }))
+            .await
+            .expect("130 KiB of text fits");
+        assert!(server.wait_for_requests(3).await);
+        assert_eq!(server.seen_at("/api/chat").len(), 2, "no request for a refused prompt");
     }
 }

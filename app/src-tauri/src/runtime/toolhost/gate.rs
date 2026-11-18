@@ -61,7 +61,7 @@ const RATE_WINDOW: Duration = Duration::from_secs(60);
 /// The mode under which a write tool runs without a prompt — exactly this name, and only with a
 /// native bypass grant. Not `permissions::mode_needs(..) == Bypass`, which also answers for
 /// `dontAsk`, `manual` and any unknown name.
-const BYPASS_MODE: &str = "bypassPermissions";
+pub(crate) const BYPASS_MODE: &str = "bypassPermissions";
 /// A prompt's summary: each argument's value clipped to this many characters…
 const SUMMARY_VALUE_CHARS: usize = 500;
 /// …and all of them together to this many.

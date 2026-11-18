@@ -64,7 +64,7 @@ pub struct StartMeta {
     /// (plan P3 §2.2): written once at the start by [`save_context`], read back by [`load_start`].
     #[serde(skip)]
     pub context: Option<super::protocol::ConversationContext>,
-    /// `conversation.start.instructions`, beside `context`. Stored, not yet applied (P4).
+    /// `conversation.start.instructions`, beside `context`. Applied by each run path (`runtime::instructions`, plan P4 §4.4).
     #[serde(skip)]
     pub instructions: Option<super::protocol::Instructions>,
 }
