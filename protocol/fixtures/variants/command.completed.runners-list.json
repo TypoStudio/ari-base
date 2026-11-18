@@ -40,6 +40,7 @@
             "claude-opus-5"
           ],
           "name": "Claude Code (API)",
+          "prices": {},
           "protocol": "stream-json",
           "runnerId": "rnr_8_YKxGubwT9Py97i4qTakQ",
           "tools": "always",
@@ -60,6 +61,12 @@
             "claude-opus-5"
           ],
           "name": "Claude Code (회사)",
+          "prices": {
+            "claude-opus-5": {
+              "inPerMTok": 15.0,
+              "outPerMTok": 75.0
+            }
+          },
           "protocol": "stream-json",
           "runnerId": "rnr_Fx3vJq7KLm2Np9Rs4Tu6Ww",
           "signedIn": true,
@@ -79,6 +86,7 @@
           "models": [],
           "name": "Aider",
           "oneshot": "unrestricted",
+          "prices": {},
           "protocol": null,
           "runnerId": "rnr_Ad3rQ9wE2rT5yU8iO1pA4s",
           "tools": "none",
@@ -95,6 +103,7 @@
             "qwen3-coder"
           ],
           "name": "LAN vLLM",
+          "prices": {},
           "protocol": null,
           "runnerId": "rnr_Ln7kP2mQ5sV8xZ1cB4nM6q",
           "tools": "none",

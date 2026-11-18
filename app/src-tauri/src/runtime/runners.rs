@@ -1480,6 +1480,11 @@ pub fn masked(runner: &Runner) -> serde_json::Value {
     fields.insert("managed".into(), serde_json::json!(runner.is_managed()));
     fields.insert("tools".into(), serde_json::json!(tools_of(runner)));
     fields.insert("ask".into(), serde_json::json!(ask_eligible(runner)));
+    // The stored prices, `{}` when none: `accounts_set_prices` replaces the whole map, so a screen
+    // has to see it to change one price without dropping the rest. User-entered numbers, not secrets.
+    let no_prices = std::collections::BTreeMap::new();
+    let prices = runner.account().map_or(&no_prices, |a| &a.prices);
+    fields.insert("prices".into(), serde_json::json!(prices));
     if let Some(form) = oneshot_form(runner) {
         fields.insert("oneshot".into(), serde_json::json!(form));
     }
@@ -2791,7 +2796,11 @@ mod tests {
             (c.default_effort, c.default_mode) = (Some("high".into()), Some("plan".into()));
         }
         let keyed = named(keyed, "rnr_8_YKxGubwT9Py97i4qTakQ", "Claude Code (API)", &["claude-opus-5"]);
-        let account = named(managed(cli("claude", "/opt/test/claude", &[])), "rnr_Fx3vJq7KLm2Np9Rs4Tu6Ww", "Claude Code (회사)", &["claude-opus-5"]);
+        let mut account = named(managed(cli("claude", "/opt/test/claude", &[])), "rnr_Fx3vJq7KLm2Np9Rs4Tu6Ww", "Claude Code (회사)", &["claude-opus-5"]);
+        if let Some(options) = account.account_mut().as_mut() {
+            let price = crate::runtime::accounts::model::Price { in_per_m_tok: 15.0, out_per_m_tok: 75.0 };
+            options.prices = [("claude-opus-5".to_string(), price)].into();
+        }
         // Process-wide state, keyed by an id no other test uses.
         crate::runtime::accounts::set_signed_in("rnr_Fx3vJq7KLm2Np9Rs4Tu6Ww", Some(true));
         crate::runtime::accounts::note_limit("rnr_Fx3vJq7KLm2Np9Rs4Tu6Ww", 1789000100000);
@@ -2801,6 +2810,29 @@ mod tests {
         let body = masked_list(&[keyed, account, oneshot, lan]);
         assert!(!body.to_string().contains("sk-ant-fixture"));
         assert_eq!(body, fixture["inner"]["result"], "{body:#}");
+    }
+
+    /// The stored prices are on every row, `{}` when there are none: `accounts_set_prices` replaces the
+    /// whole map, so a screen that cannot see the stored map can only save one price by deleting the
+    /// others. Prices are not secrets.
+    #[test]
+    fn every_masked_row_carries_the_stored_prices() {
+        use crate::runtime::accounts::model::{AccountOptions, Price};
+        let mut priced = http("vllm", "http://localhost:8000/v1");
+        *priced.account_mut() = Some(AccountOptions {
+            prices: [
+                ("m1".to_string(), Price { in_per_m_tok: 1.0, out_per_m_tok: 2.5 }),
+                ("m2".to_string(), Price { in_per_m_tok: 0.0, out_per_m_tok: 0.5 }),
+            ]
+            .into(),
+            ..Default::default()
+        });
+        assert_eq!(
+            masked(&priced)["prices"],
+            serde_json::json!({ "m1": { "inPerMTok": 1.0, "outPerMTok": 2.5 }, "m2": { "inPerMTok": 0.0, "outPerMTok": 0.5 } })
+        );
+        assert_eq!(masked(&cli("claude", "/opt/test/claude", &[]))["prices"], serde_json::json!({}), "no account at all");
+        assert_eq!(masked(&managed(cli("claude", "/opt/test/claude", &[])))["prices"], serde_json::json!({}), "an account without prices");
     }
 
     /// The account fields a page may not set survive its update; the ones it may set are taken.

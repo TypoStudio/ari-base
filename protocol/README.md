@@ -299,7 +299,7 @@ AG-UI 대응표: [`docs/protocol-ag-ui-mapping.md`](../docs/protocol-ag-ui-mappi
 #### 러너
 
 **모든 `runners.*` 응답은 같은 마스킹 투영을 지난다** — `{ runnerId, kind, type, name, models, protocol, hasApiKey,
-envCount, env?, billing, managed, tools, ask, signedIn?, limited?, oneshot? }`. 실행 파일 경로·인자·base URL 은 어느
+envCount, env?, billing, managed, tools, ask, prices, signedIn?, limited?, oneshot? }`. 실행 파일 경로·인자·base URL 은 어느
 응답에도 없다. `apiKey` 는 들어오기만 하고 나가지 않는다 — OS 자격 증명 저장소로 가고 응답은 `hasApiKey: bool`
 뿐이다. CLI 러너의 환경변수(`env`)는 이름이 돌아오고, **자격 증명 모양인 키의 값은 빈 문자열**이다(빈 값은 `update`
 에서 "저장된 값 유지"다).
@@ -311,7 +311,9 @@ envCount, env?, billing, managed, tools, ask, signedIn?, limited?, oneshot? }`. 
   `tools` 는 이 러너의 대화가 앱의 도구를 쓰는지 — `always`·`per-model`(모델마다 앱이 확인)·`opt-in`(계정의
   `tools: "on"` 일 때만)·`none`. `oneshot?` 은 상주 세션이 없는 CLI 러너가 도는 형태로, `restricted` 는 쓰기·실행
   도구가 없는 고정 인자, `unrestricted` 는 묻지 않고 실행하는 형태라 대화마다 이 컴퓨터의 확인 창을 거친다.
-  `ask` 는 `runners.ask` 에 쓸 수 있는 러너인지다.
+  `ask` 는 `runners.ask` 에 쓸 수 있는 러너인지다. `prices` 는 사용자가 넣은 모델별 가격
+  `{ [model]: { inPerMTok, outPerMTok } }`(백만 토큰당 USD)이고 **늘 있다** — 없으면 `{}`. 가격을 저장하는 명령은
+  맵 전체를 바꾸므로 화면은 이것을 보고 맵 전체를 보낸다. 비밀이 아니다.
 
 - `protocol` 은 그 러너가 상주 세션에서 말하는 프로토콜(`stream-json`·`acp`·`app-server`)이고, 단발 실행만 되는
   러너는 `null` 이다. `runners.list` 는 그 부분집합을 `sessionRunners: [{ runnerId, protocol }]` 로도 답한다. 값은
