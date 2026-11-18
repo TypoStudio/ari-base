@@ -4,6 +4,7 @@ import { resolve } from 'node:path'
 import { describe, expect, it, vi } from 'vitest'
 import { ARRIVES_LATER, createTauriApi, PLUGIN_COMMANDS, type Invoke } from '../src/platform/tauri'
 import { createFakeApi } from '../src/platform/fake'
+vi.mock('@tauri-apps/api/window', () => ({ getCurrentWindow: vi.fn() }))
 const root = resolve(import.meta.dirname, '../..')
 const source = readFileSync(resolve(root, 'app/src/platform/tauri.ts'), 'utf8')
 const rust = readFileSync(resolve(root, 'app/src-tauri/src/command_names.rs'), 'utf8')
@@ -36,7 +37,6 @@ describe('IPC and bundle contract', () => {
     })
     await api.confirmAnswer(31, false)
     await api.openServer('https://example.com', true)
-    await expect(api.addAccount({ provider: 'ollama', name: 'Local', endpoint: 'http://localhost:11434/v1' })).rejects.toThrow('not available')
     await api.standaloneStart()
     await expect(api.resetStorage()).rejects.toThrow('not available')
     expect(ipc.mock.calls).toEqual([
@@ -114,26 +114,68 @@ it('audits every native invoke in production sources and the shared window trans
   expect(seen.filter(c => !permitted.has(c))).toEqual([])
   expect(() => literalCalls('ipc(command)', 'bad.ts')).toThrow()
 })
-it('lists every provisional command explicitly and refuses every call before IPC', async () => {
-  expect(Object.keys(ARRIVES_LATER).sort()).toEqual([
-    'accounts_add', 'accounts_cancel_sign_in', 'accounts_remove', 'accounts_set_prices', 'accounts_set_tools',
-    'accounts_sign_in', 'accounts_status', 'accounts_usage', 'settings_reset_storage',
-  ])
+it('keeps storage reset explicitly unavailable without IPC', async () => {
+  expect(Object.keys(ARRIVES_LATER)).toEqual(['settings_reset_storage'])
   const f = createFakeApi()
   const ipc = vi.fn<Invoke>()
   const api = createTauriApi(f.api.agent, f.api, ipc as Invoke)
-  const pending = [
-    () => api.addAccount({ provider: 'ollama', name: 'Local' }), () => api.signIn('a'), () => api.cancelSignIn('a'),
-    () => api.accountStatus('a'), () => api.removeAccount('a'), () => api.setAccountTools('a', 'on'),
-    () => api.setAccountPrices('a', {}), () => api.accountUsage({ from: 0, to: 1 }), () => api.resetStorage(),
-    () => api.onSignIn(() => {}),
-  ]
-  for (const call of pending) await expect(call()).rejects.toThrow('not available')
+  await expect(api.resetStorage()).rejects.toThrow('not available')
   expect(ipc).not.toHaveBeenCalled()
+  expect(api.storageResetAvailable).toBe(false)
   for (const command of Object.keys(ARRIVES_LATER)) {
     expect(calls).not.toContain(command)
     expect(source).toContain(`unavailableCommand('${command}')`)
   }
+})
+it('binds all eight native account commands with masked row mapping and exact arguments', async () => {
+  const f = createFakeApi()
+  const row = {
+    runnerId: 'rnr_local', type: 'ollama', name: 'Local', kind: 'http', models: ['m'],
+    hasApiKey: false, envCount: 0, billing: 'local', managed: false, tools: 'per-model', ask: true,
+    endpoint: 'not-in-the-projection', credential: 'not-for-the-view',
+  }
+  const ipc = vi.fn<Invoke>().mockResolvedValue(row)
+  const api = createTauriApi(f.api.agent, f.api, ipc as Invoke)
+  const input = { provider: 'ollama' as const, name: 'Local', endpoint: 'http://localhost:11434/v1' }
+  const account = await api.addAccount(input)
+  expect(account).toMatchObject({ id: 'rnr_local', provider: 'ollama', label: 'Local', kind: 'http', models: ['m'], billing: 'local', tools: 'per-model', ask: true })
+  expect(account).not.toHaveProperty('credential')
+  expect(account).not.toHaveProperty('endpoint')
+  expect(await api.accountStatus('rnr_local')).toEqual(account)
+  ipc.mockResolvedValue(true)
+  expect(await api.signIn('rnr_local')).toBeUndefined()
+  expect(await api.cancelSignIn('rnr_local')).toBeUndefined()
+  await api.removeAccount('rnr_local')
+  await api.setAccountTools('rnr_local', 'on')
+  const prices = { m: { inPerMTok: 1, outPerMTok: 2 } }
+  await api.setAccountPrices('rnr_local', prices)
+  const usage = [{ accountId: 'rnr_local', model: 'm', day: '2026-11-18', records: 1, input: 10, output: 2, cacheRead: 0, cacheWrite: 0 }]
+  ipc.mockResolvedValue(usage)
+  expect(await api.accountUsage({ from: 0, to: 1 })).toEqual(usage)
+  expect(ipc.mock.calls).toEqual([
+    ['accounts_add', { input }], ['accounts_status', { id: 'rnr_local' }],
+    ['accounts_sign_in', { id: 'rnr_local' }], ['accounts_cancel_sign_in', { id: 'rnr_local' }],
+    ['accounts_remove', { id: 'rnr_local' }], ['accounts_set_tools', { id: 'rnr_local', tools: 'on' }],
+    ['accounts_set_prices', { id: 'rnr_local', prices }], ['accounts_usage', { range: { from: 0, to: 1 } }],
+  ])
+})
+it('subscribes to sign-in progress on the current window and returns its cleanup', async () => {
+  const windowApi = await import('@tauri-apps/api/window')
+  const off = vi.fn()
+  const listen = vi.fn().mockResolvedValue(off)
+  const getWindow = vi.mocked(windowApi.getCurrentWindow).mockReturnValue({ listen } as unknown as ReturnType<typeof windowApi.getCurrentWindow>)
+  const f = createFakeApi()
+  const handler = vi.fn()
+  const api = createTauriApi(f.api.agent, f.api, vi.fn<Invoke>() as Invoke)
+  const dispose = await api.onSignIn(handler)
+  expect(getWindow).toHaveBeenCalledOnce()
+  expect(listen).toHaveBeenCalledWith('accounts-sign-in', expect.any(Function))
+  const payload = { accountId: 'rnr_a', state: 'running', text: '<plain text>' }
+  listen.mock.calls[0]![1]({ payload })
+  expect(handler).toHaveBeenCalledWith(payload)
+  dispose()
+  expect(off).toHaveBeenCalledOnce()
+  getWindow.mockReset()
 })
 it('cross-checks each screen API reference against its native window command groups', () => {
   const file = ts.createSourceFile('tauri.ts', source, ts.ScriptTarget.Latest, true)

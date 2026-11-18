@@ -1,0 +1,25 @@
+import type { RelayMaskedRunner } from '@ari/agent-client'
+import type { Account } from './api'
+
+/** Native account commands return the same masked row as runners.list. No path or secret is copied. */
+export function accountView(row: RelayMaskedRunner): Account {
+  return {
+    id: row.runnerId,
+    provider: row.type,
+    kind: row.kind,
+    label: row.name,
+    models: [...row.models],
+    hasCredential: row.hasApiKey,
+    envCount: row.envCount,
+    protocol: row.protocol,
+    defaultEffort: row.defaultEffort ?? undefined,
+    defaultMode: row.defaultMode ?? undefined,
+    billing: row.billing,
+    managed: row.managed,
+    signedIn: row.signedIn,
+    limited: row.limited,
+    tools: row.tools,
+    oneshot: row.oneshot,
+    ask: row.ask,
+  }
+}

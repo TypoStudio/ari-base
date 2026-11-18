@@ -8,7 +8,7 @@ export { RelayError, type RelayFailureCode } from './relay/client'
 export { RelayCommandRejectedError } from './relay/transportShared'
 export { APP_WINDOW_REASONS, AppWindowError, type AppWindowReason, type AppWindowStatus, type Invoke } from './relay/appWindow'
 export type { PairedDevice } from './relay/pairing'
-export { PROTOCOL_VERSION } from './relay/protocol'
+export { PROTOCOL_VERSION, type RelayMaskedRunner } from './relay/protocol'
 
 // The stores.
 export { Store, type ReadableStore } from './stores/store'

@@ -419,7 +419,7 @@ fn only_the_committed_documents_origin_passes_the_token_gate() {
 /// with nothing to say why. `src/platform/tauri.ts` names the calls in the shared typed adapter.
 #[test]
 fn the_settings_screens_call_exactly_what_they_are_granted() {
-    let called = super::picker_tests::calls_between("getCapabilities:", "resetStorage:");
+    let called = super::picker_tests::calls_between("getCapabilities:", "getAgentSettings:");
     let mut granted: Vec<&str> = names::APP_WINDOWS.to_vec();
     granted.sort();
     assert_eq!(called, granted);
@@ -857,8 +857,7 @@ fn every_react_ipc_name_is_registered_or_an_explicit_disabled_proposal() {
     expected.push("plugin:opener|open_url");
     expected.sort();
     assert_eq!(called, expected, "no unknown invoke and no unneeded native grant");
-    for command in ["accounts_add", "accounts_sign_in", "accounts_cancel_sign_in", "accounts_status",
-        "accounts_remove", "accounts_set_tools", "accounts_set_prices", "accounts_usage", "settings_reset_storage"] {
+    for command in ["settings_reset_storage"] {
         assert!(!called.contains(&command), "provisional {command} must never invoke");
         assert!(source.contains(&format!("unavailableCommand('{command}')")), "{command} must fail closed explicitly");
     }
@@ -867,4 +866,20 @@ fn every_react_ipc_name_is_registered_or_an_explicit_disabled_proposal() {
     for command in names::AGENT_LOCAL {
         assert!(shared.contains(&format!("('{command}'")), "shared window transport: {command}");
     }
+}
+
+/// Login progress may be received only by the local settings window; pages cannot forge events.
+#[test]
+fn account_progress_listeners_are_only_granted_to_local_settings() {
+    with_authority(&[SERVER], |authority| {
+        for window in ["settings", "main", "server-1", "confirm", "logs", "standalone", "ext-1"] {
+            for command in ["plugin:event|listen", "plugin:event|unlisten"] {
+                assert_eq!(allowed(authority, command, window, &Origin::Local), window == "settings", "{window}: {command}");
+                assert!(!allowed(authority, command, window, &remote(SERVER)), "{window}: {command}");
+            }
+            for command in ["plugin:event|emit", "plugin:event|emit_to"] {
+                assert!(!allowed(authority, command, window, &Origin::Local), "{window}: {command}");
+            }
+        }
+    });
 }

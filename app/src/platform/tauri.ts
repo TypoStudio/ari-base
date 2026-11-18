@@ -1,24 +1,17 @@
 // Real IPC adapter. Every method is tagged below; no fallback to the fake in a production build.
-// P4 lists account command names, not their DTOs/event name. Those provisional shapes must be
-// reconciled with the landed Rust before activation. Reset is a P6 proposal, not a P3 command.
+// Account DTOs match the native settings commands. Storage reset remains unavailable.
 import { invoke } from '@tauri-apps/api/core'
+import { getCurrentWindow } from '@tauri-apps/api/window'
+import { accountView } from './accounts'
 import type { AppApi, AgentSide, SignInEvent } from './api'
 import { BUNDLED_ORIGIN } from './api'
 
 export const ARRIVES_LATER = {
-  accounts_add: 'P4 §5.3; input DTO provisional',
-  accounts_sign_in: 'P4 §5.3; id argument provisional',
-  accounts_cancel_sign_in: 'P4 §5.3; id argument provisional',
-  accounts_status: 'P4 §5.3; id argument and projection provisional',
-  accounts_remove: 'P4 §5.3; id argument provisional',
-  accounts_set_tools: 'P4 §11; id/tools arguments provisional',
-  accounts_set_prices: 'P4 §11; id/prices arguments provisional',
-  accounts_usage: 'P4 §5.6; range/result DTO provisional',
   settings_reset_storage: 'P6 proposal for P3 Q4; must work when storage cannot open; native confirmation required',
 } as const
 // A registered plugin command, verified separately against the opener capability in the test.
 export const PLUGIN_COMMANDS = ['plugin:opener|open_url'] as const
-export const ACCOUNT_SIGN_IN_EVENT = 'accounts-sign-in' // P4 event spelling is provisional.
+export const ACCOUNT_SIGN_IN_EVENT = 'accounts-sign-in'
 
 // These operations use encrypted protocol v2 through agent-client's future stores, NOT new Tauri
 // commands. The binding is supplied once at integration, alongside the SAME AgentSide web uses.
@@ -45,8 +38,8 @@ export interface NativeEvents {
 // window does not hold it, so it could never close. Rust's deny_if_current answers a close.
 
 const nativeEvents: NativeEvents = {
-  // Arrives in P4: window-targeted, text-only login progress. Never listen application-wide.
-  signIn: async () => { throw new Error('Sign-in is not available in this build.') },
+  // Listen only on this window; the native command emits text to its calling window.
+  signIn: async (handler) => getCurrentWindow().listen<SignInEvent>(ACCOUNT_SIGN_IN_EVENT, ({ payload }) => handler(payload)),
 }
 
 export function createTauriApi(
@@ -84,15 +77,15 @@ export function createTauriApi(
     installAppUpdate: () => ipc('settings_install_app_update'), // Exists today.
     restartUi: () => ipc('settings_restart_for_ui_update'), // Exists today.
     resetStorage: () => unavailableCommand('settings_reset_storage'), // Arrives later: P6 proposal for P3 Q4, NOT yet specified by Rust.
-    addAccount: (_input) => unavailableCommand('accounts_add'), // Arrives in P4; billing derived by Rust.
-    signIn: (_id) => unavailableCommand('accounts_sign_in'), // Arrives in P4.
-    cancelSignIn: (_id) => unavailableCommand('accounts_cancel_sign_in'), // Arrives in P4.
-    onSignIn: events.signIn, // Arrives in P4: provisional event above.
-    accountStatus: (_id) => unavailableCommand('accounts_status'), // Arrives in P4.
-    removeAccount: (_id) => unavailableCommand('accounts_remove'), // Arrives in P4; never runners.remove for managed accounts.
-    setAccountTools: (_id, _tools) => unavailableCommand('accounts_set_tools'), // Arrives in P4.
-    setAccountPrices: (_id, _prices) => unavailableCommand('accounts_set_prices'), // Arrives in P4.
-    accountUsage: (_range) => unavailableCommand('accounts_usage'), // Arrives in P4.
+    addAccount: async (input) => accountView(await ipc('accounts_add', { input })),
+    signIn: async (id) => { await ipc('accounts_sign_in', { id }) },
+    cancelSignIn: async (id) => { await ipc('accounts_cancel_sign_in', { id }) },
+    onSignIn: events.signIn,
+    accountStatus: async (id) => accountView(await ipc('accounts_status', { id })),
+    removeAccount: (id) => ipc('accounts_remove', { id }),
+    setAccountTools: async (id, tools) => { await ipc('accounts_set_tools', { id, tools }) },
+    setAccountPrices: async (id, prices) => { await ipc('accounts_set_prices', { id, prices }) },
+    accountUsage: (range) => ipc('accounts_usage', { range }),
     getAgentSettings: protocol.getAgentSettings, // Changes in P3/P4: runner projection, roles, workspace keys.
     adoptRunner: protocol.adoptRunner, // Exists today: runners.add for an unmanaged detected runner.
     pickDefaultFolder: protocol.pickDefaultFolder, // Exists today: settings.pick-default-cwd; native folder dialog.
