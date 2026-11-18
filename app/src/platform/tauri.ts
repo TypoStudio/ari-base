@@ -13,8 +13,8 @@ export const ARRIVES_LATER = {
 export const PLUGIN_COMMANDS = ['plugin:opener|open_url'] as const
 export const ACCOUNT_SIGN_IN_EVENT = 'accounts-sign-in'
 
-// These operations use encrypted protocol v2 through agent-client's future stores, NOT new Tauri
-// commands. The binding is supplied once at integration, alongside the SAME AgentSide web uses.
+// These operations use encrypted protocol v2 through agent-client's target store, NOT new Tauri
+// commands. The settings window binds them with `createAgentSettings` (agentSettings.ts).
 export type AgentSettingsPort = Pick<
   AppApi,
   | 'getAgentSettings'
@@ -86,17 +86,18 @@ export function createTauriApi(
     setAccountTools: async (id, tools) => { await ipc('accounts_set_tools', { id, tools }) },
     setAccountPrices: async (id, prices) => { await ipc('accounts_set_prices', { id, prices }) },
     accountUsage: (range) => ipc('accounts_usage', { range }),
-    getAgentSettings: protocol.getAgentSettings, // Changes in P3/P4: runner projection, roles, workspace keys.
-    adoptRunner: protocol.adoptRunner, // Exists today: runners.add for an unmanaged detected runner.
-    pickDefaultFolder: protocol.pickDefaultFolder, // Exists today: settings.pick-default-cwd; native folder dialog.
-    clearDefaultFolder: protocol.clearDefaultFolder, // Exists today: settings.put defaultCwd null.
-    detectRunners: protocol.detectRunners, // Exists today over runners.probe; P5 store binding pending.
-    testAccount: protocol.testAccount, // Changes in P4: provider-aware authentication/probe.
-    setRole: protocol.setRole, // Arrives in P4: settings.put roles.
-    setSession: protocol.setSession, // Exists today over settings.put.
-    registerFolder: protocol.registerFolder, // Changes in P3: workspace.register-root{key}; native picker.
-    updateFolder: protocol.updateFolder, // Changes in P3: workspace.set-defaults, scoped by origin.
-    removeFolder: protocol.removeFolder, // Changes in P3: workspace.remove, scoped by origin.
+    // Protocol v2 over the sealed target, bound in the settings window (agentSettings.ts).
+    getAgentSettings: protocol.getAgentSettings, // runners.list + settings.get + workspace.list.
+    adoptRunner: protocol.adoptRunner, // runners.add for an unmanaged detected runner.
+    pickDefaultFolder: protocol.pickDefaultFolder, // settings.pick-default-cwd; native folder dialog.
+    clearDefaultFolder: protocol.clearDefaultFolder, // settings.pick-default-cwd{clear}; settings.put carries no path.
+    detectRunners: protocol.detectRunners, // runners.probe.
+    testAccount: protocol.testAccount, // runners.test.
+    setRole: protocol.setRole, // settings.put roles, read-modify-write.
+    setSession: protocol.setSession, // settings.put session, read-modify-write.
+    registerFolder: protocol.registerFolder, // workspace.register-root{key}; native picker.
+    updateFolder: protocol.updateFolder, // workspace.set-defaults, scoped by origin.
+    removeFolder: protocol.removeFolder, // workspace.remove, scoped by origin.
     logsRecent: () => ipc('logs_recent', { limit: 1000 }), // Exists today.
     logsClear: () => ipc('logs_clear'), // Exists today.
     copyText: (text) => navigator.clipboard.writeText(text), // Exists today: webview clipboard, explicit user action.
@@ -123,8 +124,7 @@ export function createTauriApi(
   }
 }
 
-// Account/settings seam pending the P4 account DTOs. P5 now supplies the conversation stores.
-// Never send plaintext command bodies through
+// The windows that show no account settings. Never send plaintext command bodies through
 // agent_loopback_frame or invent settings_* commands for protocol operations.
 export const pendingAgentSettings: AgentSettingsPort = {
   adoptRunner: unavailable,

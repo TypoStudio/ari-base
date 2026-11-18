@@ -15,11 +15,20 @@ afterEach(() => {
 const agentCalls = () => ipc.mock.calls.map(([command]) => command).filter((c) => c.startsWith('agent_'))
 
 describe('bundled entry', () => {
-  it.each(['confirm', 'logs', 'settings', 'standalone'] as const)('%s never attaches to the agent', async (screen) => {
+  it.each(['confirm', 'logs', 'standalone'] as const)('%s never attaches to the agent', async (screen) => {
     document.body.innerHTML = '<div id="root"></div>'
     mount(screen)
     await waitFor(() => expect(ipc).toHaveBeenCalledWith('ui_booted'))
     expect(agentCalls()).toEqual([])
+  })
+  it('settings asks once over this window IPC for its account settings, holding no conversation', async () => {
+    document.body.innerHTML = '<div id="root"></div>'
+    mount('settings')
+    await waitFor(() => expect(ipc).toHaveBeenCalledWith('ui_booted'))
+    await waitFor(() => expect(agentCalls()).toContain('agent_window_status'))
+    // One target only: the settings port's. The conversation agent of this window never asks.
+    expect(agentCalls().filter((c) => c === 'agent_window_status')).toHaveLength(1)
+    expect(agentCalls().every((c) => ['agent_window_status', 'agent_window_attach', 'agent_loopback_frame'].includes(c))).toBe(true)
   })
   it('the agent tab asks the app over this window IPC', async () => {
     document.body.innerHTML = '<div id="root"></div>'

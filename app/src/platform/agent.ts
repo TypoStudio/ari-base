@@ -1,5 +1,5 @@
 import { invoke, isTauri } from '@tauri-apps/api/core'
-import { createAskStore, createSessionStore, createTargetStore, type Invoke } from '@ari/agent-client'
+import { createAskStore, createSessionStore, createTargetStore, type Invoke, type TargetStore } from '@ari/agent-client'
 import { createStoreAgent, type AgentSide, type Lang } from '@ari/agent-ui'
 
 /** Bundled entry only. Rust binds the document to app://bundled; no page-supplied origin or server. */
@@ -16,4 +16,9 @@ export function createBundledAgent(options: { invoke?: Invoke | null; lang?: Lan
     inApp: ipc !== null,
     // openSettings stays refused until the shell provides a settings-window command.
   })
+}
+
+/** The settings window's target: the same sealed v2 transport, with no session or ask store. */
+export function createBundledTarget(): TargetStore {
+  return createTargetStore({ invoke: isTauri() ? invoke : null })
 }
