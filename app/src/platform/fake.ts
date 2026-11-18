@@ -334,7 +334,10 @@ export function createFakeApi(options: { lang?: 'ko' | 'en'; state?: FakeState; 
       return copy(f)
     },
     updateFolder: async (id, patch) => {
-      agents.folders = agents.folders.map((f) => (f.id === id ? { ...f, ...patch } : f))
+      // As `workspace.set-defaults`: an absent field keeps what is stored, '' clears it.
+      const merged = (f: (typeof agents.folders)[number]) =>
+        Object.fromEntries(Object.entries({ ...f, ...patch }).filter(([, v]) => v !== '')) as unknown as typeof f
+      agents.folders = agents.folders.map((f) => (f.id === id ? merged(f) : f))
     },
     removeFolder: async (id) => {
       agents.folders = agents.folders.filter((f) => f.id !== id)

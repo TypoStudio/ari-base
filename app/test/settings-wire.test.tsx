@@ -119,3 +119,31 @@ describe('model prices over the real adapters', () => {
     expect(within(dialog).getByText(/cannot be saved here/)).not.toBeNull()
   })
 })
+
+describe('work folder defaults over the real adapters', () => {
+  async function editFolder(option: string) {
+    const { transport } = harness({ withPrices: true })
+    await openAccounts()
+    fireEvent.click(await screen.findByRole('button', { name: 'Edit' }))
+    const dialog = await screen.findByRole('dialog')
+    fireEvent.click(within(dialog).getByRole('combobox', { name: 'Default account' }))
+    fireEvent.click(await screen.findByRole('option', { name: option }))
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Save' }))
+    await waitFor(() => expect(transport.sent.some(([t]) => t === 'workspace.set-defaults')).toBe(true))
+    return transport.sent.find(([t]) => t === 'workspace.set-defaults')![1]
+  }
+
+  // Rust merge_field: absent keeps what is stored, '' clears.
+  it('changing a folder to another account does not leave the old account’s model behind', async () => {
+    expect(await editFolder('Other API')).toEqual(expect.objectContaining({ defaultRunnerId: 'rnr_b', defaultModel: '' }))
+  })
+
+  it('choosing "Default account" for a folder clears its stored account and model', async () => {
+    expect(await editFolder('Default account')).toEqual(expect.objectContaining({ defaultRunnerId: '', defaultModel: '' }))
+  })
+
+  it('does not wipe the folder’s instructions, which this window is not shown', async () => {
+    // What goes on the wire (an `undefined` field is not sent).
+    expect(JSON.parse(JSON.stringify(await editFolder('Other API')))).not.toHaveProperty('extraPrompt')
+  })
+})

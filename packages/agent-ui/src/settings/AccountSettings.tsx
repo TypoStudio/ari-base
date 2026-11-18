@@ -61,6 +61,7 @@ export interface AccountSettingsProps {
   onClearDefaultFolder?: () => void
   onAddFolder?: () => void
   onRepickFolder?: (id: string) => void
+  /** A field absent from `patch` is left as stored; `''` clears it (`setWorkspaceDefaults`). */
   onFolderChange?: (id: string, patch: Partial<Pick<WorkspaceFolderView, 'defaultAccountId' | 'defaultModel' | 'defaultEffort' | 'extraPrompt'>>) => void
   onRemoveFolder?: (id: string) => void
 }
@@ -426,7 +427,11 @@ function FolderDialog({ folder, accounts, onClose, onSave }: { folder: Workspace
             label={t('common.save')}
             variant="primary"
             onClick={() => {
-              onSave({ defaultAccountId: accountId || undefined, defaultModel: model || undefined, defaultEffort: effort || undefined, extraPrompt: prompt.trim() || undefined })
+              // '' clears a stored value and an absent field keeps it (`setWorkspaceDefaults`). The
+              // instructions are sent only when edited: a host that cannot read them shows the box
+              // empty, and an untouched empty box must not wipe what it never showed.
+              const edited = prompt.trim() !== (folder.extraPrompt ?? '').trim()
+              onSave({ defaultAccountId: accountId, defaultModel: model, defaultEffort: effort, ...(edited ? { extraPrompt: prompt.trim() } : {}) })
               onClose()
             }}
           />
