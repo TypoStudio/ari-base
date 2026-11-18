@@ -66,6 +66,7 @@ pub mod attachments;
 // ---- RLY-5-3: 비정상 종료·재시작·절전 ----
 /// What a crash leaves behind, and what waking from sleep invalidates.
 pub mod recovery;
+pub(crate) mod toolhost;
 
 // The in-memory `RuntimeContext`. `test-support` is a dev-only feature the self dev-dependency in
 // `Cargo.toml` turns on, so integration tests get the same fixture the unit tests use instead of
