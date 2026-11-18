@@ -13,8 +13,9 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+use simple_issue_tracker_relay_lib::runtime::cancel::Cancel;
 use simple_issue_tracker_relay_lib::runtime::oneshot::{
-    ModelRunner, ModelTurn, Oneshot, OneshotConfig, OneshotFuture, PromptInput,
+    ModelRunner, ModelTurn, Oneshot, OneshotConfig, OneshotFuture, PromptInput, TurnDone, TurnFailure, TurnOutput,
 };
 use simple_issue_tracker_relay_lib::runtime::outbox::{EventLog, CURSOR_START};
 use simple_issue_tracker_relay_lib::runtime::permissions::{Gate, PermissionTable, RaisedPermission};
@@ -36,6 +37,7 @@ struct ScriptedModel {
     seen: Mutex<Vec<ModelTurn>>,
     /// Held open until released, so a test can interrupt a turn that is genuinely mid-flight.
     hold: Mutex<Option<tokio::sync::watch::Receiver<bool>>>,
+    /// Turns that saw their cancel while held.
     interrupts: AtomicUsize,
 }
 
@@ -61,7 +63,12 @@ impl ScriptedModel {
 }
 
 impl ModelRunner for ScriptedModel {
-    fn send<'a>(&'a self, turn: ModelTurn) -> OneshotFuture<'a, Result<String, String>> {
+    fn send<'a>(
+        &'a self,
+        turn: ModelTurn,
+        out: &'a dyn TurnOutput,
+        cancel: &'a Cancel,
+    ) -> OneshotFuture<'a, Result<TurnDone, TurnFailure>> {
         Box::pin(async move {
             // Recorded **before** the gate: a test that wants to interrupt a call in flight has to
             // be able to see that the turn is in one.
@@ -73,21 +80,25 @@ impl ModelRunner for ScriptedModel {
             let gate = self.hold.lock().expect("hold").clone();
             if let Some(mut gate) = gate {
                 if !*gate.borrow_and_update() {
-                    let _ = gate.changed().await;
+                    // The turn's cancel is noticed while held, as a real runner races it; the
+                    // reply is still given once released, so the coordinator has to be the one
+                    // that does not record it.
+                    tokio::select! {
+                        _ = gate.changed() => {}
+                        () = cancel.cancelled() => {
+                            self.interrupts.fetch_add(1, Ordering::SeqCst);
+                            let _ = gate.changed().await;
+                        }
+                    }
                 }
             }
-            let replies = self.replies.lock().expect("replies");
-            Ok(replies
-                .get(index)
-                .or_else(|| replies.last())
-                .cloned()
-                .unwrap_or_default())
+            let reply = {
+                let replies = self.replies.lock().expect("replies");
+                replies.get(index).or_else(|| replies.last()).cloned().unwrap_or_default()
+            };
+            out.delta(&reply);
+            Ok(TurnDone::default())
         })
-    }
-
-    fn interrupt<'a>(&'a self, _deployment_id: String, _conversation_id: String) -> OneshotFuture<'a, ()> {
-        self.interrupts.fetch_add(1, Ordering::SeqCst);
-        Box::pin(async {})
     }
 }
 
@@ -261,7 +272,13 @@ async fn an_interrupt_stops_the_turn_mid_way() {
     assert_eq!(model.calls(), 1, "the turn never reached the model");
 
     harness.oneshot.interrupt(&harness.deployment, CONV).await.expect("interrupted");
-    assert_eq!(model.interrupts.load(Ordering::SeqCst), 1, "the runner was told to stop");
+    for _ in 0..500 {
+        if model.interrupts.load(Ordering::SeqCst) == 1 {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
+    assert_eq!(model.interrupts.load(Ordering::SeqCst), 1, "the runner saw the turn's cancel");
     // The model is let go only now: the cancellation was taken while the call was in flight, and
     // the turn has to honour it on the far side of the wait rather than record the reply.
     release.send(true).expect("release the model");
@@ -393,5 +410,209 @@ async fn a_registered_workspace_is_the_runners_folder_and_no_event_carries_its_p
             !text.contains(&root_text),
             "{kind} carries an absolute path (design §5): {text}"
         );
+    }
+}
+
+// ---------------------------------------------------------------------------
+// HTTP runners: streamed, with a sealed history, cancelled mid-request (plan P4 §2.6–2.7)
+// ---------------------------------------------------------------------------
+
+mod http {
+    use super::*;
+    use simple_issue_tracker_relay_lib::runtime::conversations::{save_start, StartMeta};
+    use simple_issue_tracker_relay_lib::runtime::oneshot::RuntimeModelRunner;
+    use simple_issue_tracker_relay_lib::runtime::providers::fake_server::{script, FakeModelServer, Reply};
+    use simple_issue_tracker_relay_lib::runtime::providers::Dialect;
+    use simple_issue_tracker_relay_lib::runtime::runners::{self, HttpRunner, Runner};
+    use simple_issue_tracker_relay_lib::runtime::sessions::{self, SessionStore};
+
+    pub(super) const ORIGIN: &str = "https://one.example-http.test";
+
+    pub(super) struct Http {
+        pub ctx: Arc<InMemoryRuntimeContext>,
+        pub store: SessionStore,
+        pub oneshot: Arc<Oneshot>,
+    }
+
+    impl Http {
+        /// A conversation on an HTTP runner of `runner_type` whose endpoint is `server`.
+        pub async fn new(runner_type: &str, server: &FakeModelServer) -> Http {
+            let ctx = Arc::new(InMemoryRuntimeContext::new());
+            ctx.register_deployment(ORIGIN);
+            turns::create(
+                ctx.as_ref(),
+                &ConversationRow {
+                    deployment_id: ORIGIN.into(),
+                    conversation_id: CONV.into(),
+                    run_path: "oneshot".into(),
+                    revision: 1,
+                    generation: 1,
+                },
+            )
+            .expect("create the conversation");
+            runners::save(
+                ctx.as_ref(),
+                &[Runner::Http(HttpRunner {
+                    id: "rnr_http".into(),
+                    r#type: runner_type.into(),
+                    name: "fake".into(),
+                    base_url: server.base_url(),
+                    api_key: Some("k".into()),
+                    models: vec![],
+                    account: None,
+                })],
+            )
+            .await
+            .expect("seed the runner");
+            save_start(
+                ctx.as_ref(),
+                ORIGIN,
+                CONV,
+                &StartMeta { runner_id: "rnr_http".into(), model: "m".into(), ..Default::default() },
+            )
+            .expect("start record");
+            let store = SessionStore::new();
+            let oneshot = Http::coordinator(&ctx, &store);
+            Http { ctx, store, oneshot }
+        }
+
+        /// A coordinator over the same storage — what the app builds again after a restart.
+        pub fn coordinator(ctx: &Arc<InMemoryRuntimeContext>, store: &SessionStore) -> Arc<Oneshot> {
+            let shared: Arc<dyn RuntimeContext> = Arc::clone(ctx) as Arc<dyn RuntimeContext>;
+            Arc::new(Oneshot::new(
+                Arc::clone(&shared),
+                Arc::new(RuntimeModelRunner::new(shared, store.clone())) as Arc<dyn ModelRunner>,
+            ))
+        }
+
+        pub fn prompt(&self, command_id: &str, text: &str) {
+            self.oneshot
+                .prompt(ORIGIN, CONV, PromptInput { command_id: command_id.into(), text: text.into() })
+                .expect("accepted");
+        }
+
+        pub async fn ask(&self, command_id: &str, text: &str) {
+            self.prompt(command_id, text);
+            assert!(self.oneshot.wait_for_idle(ORIGIN, CONV, Duration::from_secs(10)).await, "the turn did not finish");
+        }
+
+        pub fn events(&self) -> Vec<(String, serde_json::Value)> {
+            EventLog::new(Arc::clone(&self.ctx) as Arc<dyn RuntimeContext>)
+                .events_after(ORIGIN, CONV, 1, CURSOR_START)
+                .expect("events")
+                .into_iter()
+                .map(|e| (e.kind, e.payload))
+                .collect()
+        }
+
+        pub fn of(&self, kind: &str) -> Vec<serde_json::Value> {
+            self.events().into_iter().filter(|(k, _)| k == kind).map(|(_, p)| p).collect()
+        }
+
+        pub fn shown(&self) -> String {
+            self.of("conversation.delta").iter().map(|d| d["textDelta"].as_str().unwrap_or("").to_string()).collect()
+        }
+
+        pub async fn wait_for_text(&self, text: &str) {
+            for _ in 0..500 {
+                if self.shown().contains(text) {
+                    return;
+                }
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+            panic!("never shown: {text}; events {:?}", self.events());
+        }
+    }
+
+    fn anthropic_head(text: &str) -> Vec<u8> {
+        let events = [
+            serde_json::json!({ "type": "message_start", "message": { "id": "msg_1", "type": "message", "role": "assistant", "content": [],
+                "usage": { "input_tokens": 3, "output_tokens": 1 } } }),
+            serde_json::json!({ "type": "content_block_start", "index": 0, "content_block": { "type": "text", "text": "" } }),
+            serde_json::json!({ "type": "content_block_delta", "index": 0, "delta": { "type": "text_delta", "text": text } }),
+        ];
+        events.iter().map(|e| format!("event: {}\ndata: {e}\n\n", e["type"].as_str().unwrap())).collect::<String>().into_bytes()
+    }
+
+    /// Text reaches the page as it streams; the turn's usage is on `turn.ended`; and what the model
+    /// was told and answered is there for the next turn — after a restart too, because it is stored,
+    /// not held in memory.
+    #[tokio::test]
+    async fn an_http_turn_streams_and_its_history_survives_a_restart() {
+        let server = FakeModelServer::start().await;
+        server.push(script::text(Dialect::Anthropic, &["첫 ", "답입니다."]));
+        server.push(script::text(Dialect::Anthropic, &["둘째 답."]));
+        let http = Http::new("anthropic", &server).await;
+
+        http.ask("cmd_1", "첫 질문").await;
+        assert!(http.of("conversation.delta").len() >= 2, "streamed in pieces: {:?}", http.events());
+        assert_eq!(http.shown(), "첫 답입니다.");
+        let ended = &http.of("turn.ended")[0];
+        assert_eq!(ended["outcome"], "completed");
+        assert_eq!(ended["usage"]["inputTokens"], script::INPUT_TOKENS);
+        assert_eq!(ended["usage"]["outputTokens"], script::OUTPUT_TOKENS);
+
+        // A restart: a new coordinator and runner over the same storage.
+        let after = Http { oneshot: Http::coordinator(&http.ctx, &http.store), ctx: Arc::clone(&http.ctx), store: http.store.clone() };
+        after.ask("cmd_2", "둘째 질문").await;
+        let second = &server.seen()[1].body;
+        assert_eq!(
+            second["messages"],
+            serde_json::json!([
+                { "role": "user", "content": [{ "type": "text", "text": "첫 질문" }] },
+                { "role": "assistant", "content": [{ "type": "text", "text": "첫 답입니다." }] },
+                { "role": "user", "content": [{ "type": "text", "text": "둘째 질문" }] },
+            ])
+        );
+    }
+
+    /// `conversation.interrupt` mid-stream: the request is dropped (the server sees the connection
+    /// go, which is how a local server stops generating), the turn ends `interrupted`, and the text
+    /// already shown is what the history keeps.
+    #[tokio::test]
+    async fn an_interrupt_drops_the_request_and_keeps_what_was_shown() {
+        let server = FakeModelServer::start().await;
+        server.push(Reply::hang("text/event-stream", anthropic_head("부분")));
+        server.push(script::text(Dialect::Anthropic, &["다음."]));
+        let http = Http::new("anthropic", &server).await;
+
+        http.prompt("cmd_1", "긴 질문");
+        http.wait_for_text("부분").await;
+        http.oneshot.interrupt(ORIGIN, CONV).await.expect("interrupt");
+        assert!(http.oneshot.wait_for_idle(ORIGIN, CONV, Duration::from_secs(5)).await);
+        assert_eq!(http.of("turn.ended")[0]["outcome"], "interrupted");
+        assert!(server.wait_for_disconnects(1).await, "the request was left running");
+
+        http.ask("cmd_2", "다음 질문").await;
+        let messages = &server.seen()[1].body["messages"];
+        assert_eq!(messages[1], serde_json::json!({ "role": "assistant", "content": [{ "type": "text", "text": "부분" }] }));
+    }
+
+    /// 전체 작업 중단 stops a server's sessions, and its one-shot turns with them.
+    #[tokio::test]
+    async fn stopping_the_servers_work_cancels_its_one_shot_turn() {
+        let server = FakeModelServer::start().await;
+        server.push(Reply::hang("text/event-stream", anthropic_head("…")));
+        let http = Http::new("anthropic", &server).await;
+        http.prompt("cmd_1", "질문");
+        http.wait_for_text("…").await;
+        sessions::stop_deployment(&http.store, ORIGIN).await;
+        assert!(http.oneshot.wait_for_idle(ORIGIN, CONV, Duration::from_secs(5)).await);
+        assert_eq!(http.of("turn.ended")[0]["outcome"], "interrupted");
+        assert!(server.wait_for_disconnects(1).await);
+    }
+
+    /// A vendor error mid-stream fails the turn with the vendor's sentence; the turn's question is
+    /// not kept for the next one as if it had been answered.
+    #[tokio::test]
+    async fn a_vendor_error_fails_the_turn_with_its_message() {
+        let server = FakeModelServer::start().await;
+        server.push(script::error(Dialect::Ollama, "model is overloaded"));
+        let http = Http::new("ollama", &server).await;
+        http.ask("cmd_1", "질문").await;
+        let error = &http.of("runtime.error")[0];
+        assert_eq!(error["code"], "model_error");
+        assert!(error["message"].as_str().unwrap().contains("model is overloaded"), "{error}");
+        assert_eq!(http.of("turn.ended")[0]["outcome"], "failed");
     }
 }

@@ -1978,15 +1978,10 @@ impl CommandBackend for RuntimeBackend {
                     // A one-shot conversation usually has no child to stop. Ending it is ending its
                     // turn — the alternative here is a session lookup that answers "이 대화의 실행
                     // 세션을 찾을 수 없습니다" for a conversation that is working.
+                    // A one-shot conversation holds no child between turns (plan P4 §3.1, P2
+                    // verify P-3): stopping it is cancelling the turn in flight.
                     if let Some(oneshot) = self.oneshot_for(&deployment, &conversation)? {
                         oneshot.interrupt(&deployment, &conversation).await?;
-                        // …and a CLI child the coordinator holds for it, as a resident stop ends its own:
-                        // it was launched in the mode the page held then, and keeps any 항상 허용
-                        // rule it was given, so it must not outlive the elevation this stop ends
-                        // (P2 verify P-3). The next turn relaunches it, on the same thread.
-                        if let Some(id) = self.live_session_id(&deployment, &conversation).await {
-                            super::sessions::stop(&self.sessions, &deployment, &id).await?;
-                        }
                         return Ok(serde_json::json!({ "stopped": true }));
                     }
                     let id = self.session_id(&deployment, &conversation)?;
@@ -2128,6 +2123,13 @@ impl CommandBackend for RuntimeBackend {
                 // session is not an error here. What would be an error is the row surviving, and
                 // `conversations::remove` reports whether it was there.
                 InnerCommand::ConversationRemove(_) => {
+                    // A one-shot turn in flight ends with its conversation (plan P4 §2.7).
+                    // Waited for, briefly, so that the turn's last history write is not made after
+                    // the rows below are gone.
+                    if let Some(oneshot) = self.oneshot_for(&deployment, &conversation)? {
+                        oneshot.interrupt(&deployment, &conversation).await?;
+                        oneshot.wait_for_idle(&deployment, &conversation, std::time::Duration::from_secs(2)).await;
+                    }
                     if let Ok(id) = self.session_id(&deployment, &conversation) {
                         // Best effort on purpose: the record goes either way, and leaving a row a
                         // browser was told is gone is worse than leaving a stopped child.

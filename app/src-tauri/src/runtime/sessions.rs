@@ -510,9 +510,31 @@ pub struct SessionStore {
     /// the one-shot runner (lane L) reach the instance `permission.respond` answers. `None` until
     /// `lib.rs` hands it over — and in a test that never does, which then has no tools.
     tool_gate: Arc<std::sync::Mutex<Option<Arc<super::toolhost::gate::ToolGate>>>>,
+    /// The cancel of each one-shot turn in flight, per `(deployment, conversation)` (plan P4 §2.7),
+    /// so that [`stop_deployment`] — 전체 작업 중단, a logout — ends those turns as it ends children.
+    oneshot_turns: Arc<std::sync::Mutex<HashMap<(String, String), super::cancel::Cancel>>>,
+}
+
+/// A one-shot turn's place in [`SessionStore`]; the turn leaves it when this is dropped.
+pub struct TurnRegistration {
+    turns: Arc<std::sync::Mutex<HashMap<(String, String), super::cancel::Cancel>>>,
+    key: (String, String),
+}
+
+impl Drop for TurnRegistration {
+    fn drop(&mut self) {
+        self.turns.lock().expect("oneshot turns").remove(&self.key);
+    }
 }
 
 impl SessionStore {
+    /// Lists a one-shot turn's cancel until the returned registration is dropped.
+    pub fn register_turn(&self, deployment_id: &str, conversation_id: &str, cancel: &super::cancel::Cancel) -> TurnRegistration {
+        let key = (deployment_id.to_string(), conversation_id.to_string());
+        self.oneshot_turns.lock().expect("oneshot turns").insert(key.clone(), cancel.clone());
+        TurnRegistration { turns: Arc::clone(&self.oneshot_turns), key }
+    }
+
     pub fn new() -> Self {
         Self::default()
     }
@@ -2595,6 +2617,12 @@ pub async fn stop(store: &SessionStore, deployment_id: &str, id: &str) -> Result
 /// The ids come back because the caller has to tell somebody: `runtime.error` is reported per
 /// conversation, and a conversation is found from its session id (`conversations::conversation_of_session`).
 pub async fn stop_deployment(store: &SessionStore, deployment_id: &str) -> Vec<String> {
+    // The one-shot turns of this server first: they have no child to stop, only a cancel to set.
+    for ((deployment, _), cancel) in store.oneshot_turns.lock().expect("oneshot turns").iter() {
+        if deployment == deployment_id {
+            cancel.cancel();
+        }
+    }
     let mut stopped = Vec::new();
     for session in store.list(deployment_id).await {
         if stop(store, deployment_id, &session.id).await.is_ok() {
