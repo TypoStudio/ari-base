@@ -1,8 +1,9 @@
 use super::{
     types::{bounded_text, protocol},
     wire::{self, Sse, LEGACY, MAX_BODY},
-    ListedTool, ToolError, ToolName, ToolOutcome,
+    ListedTool, ToolError, ToolName, ToolOutcome, ToolSpec,
 };
+use crate::runtime::toolhost::{limits, GateToken, ToolCaller, ToolHost};
 use futures::future::BoxFuture;
 use reqwest::{header, redirect::Policy, Client};
 use serde_json::{json, Value};
@@ -10,8 +11,9 @@ use std::{sync::Arc, time::Duration};
 use tokio::sync::Mutex;
 use url::Url;
 
-/// Implemented by the app's live-server supervisor adapter at P4 integration.
-/// It must return a newly obtained `aud: mcp` token or Unavailable if stopped.
+/// Where a host's credential comes from: a newly obtained `aud: mcp` token for every request, or
+/// `Unavailable` once the server is gone. The standalone's supervisor is the app's one source
+/// (`standalone::tool_host_for`); `Upstream::Account` (T3) would be another.
 pub(crate) trait TokenSource: Send + Sync {
     fn token(&self) -> BoxFuture<'_, Result<String, ToolError>>;
 }
@@ -24,8 +26,8 @@ struct Session {
     generation: u64,
 }
 
-/// Transport implementation for the future ToolHost adapter. The endpoint and
-/// credential source are app-owned constructor arguments, never tool arguments.
+/// The MCP client behind the first [`ToolHost`]. The endpoint and the credential source are
+/// app-owned constructor arguments, never tool arguments.
 pub(crate) struct McpHttpHost {
     endpoint: Url,
     http: Client,
@@ -316,6 +318,37 @@ impl McpHttpHost {
                 Ok(Exchange::Reply(wire::response(value, id)?, session_id))
             }
         }
+    }
+}
+
+/// The trait the gate calls (plan §1.2–1.3). A listing is admitted here, entry by entry: a tool
+/// whose name, description or schema is outside the limits is absent, with one log line, and is
+/// never offered unvalidated.
+impl ToolHost for McpHttpHost {
+    fn list<'a>(&'a self, _caller: &'a ToolCaller<'a>) -> BoxFuture<'a, Result<Vec<ToolSpec>, ToolError>> {
+        Box::pin(async move {
+            let listed = McpHttpHost::list(self).await?;
+            let mut offered = Vec::new();
+            for tool in &listed {
+                match tool.admit() {
+                    Ok(spec) => offered.push(spec),
+                    Err(why) => eprintln!("[relay] tool {} not offered: {why:?}", tool.name.as_str()),
+                }
+            }
+            offered.truncate(limits::TOOLS_OFFERED);
+            Ok(offered)
+        })
+    }
+
+    fn call<'a>(
+        &'a self,
+        _gate: &'a GateToken,
+        _caller: &'a ToolCaller<'a>,
+        name: &'a ToolName,
+        args: Value,
+    ) -> BoxFuture<'a, Result<ToolOutcome, ToolError>> {
+        // The gate races its own per-tool timeout as well; this one bounds the request itself.
+        Box::pin(McpHttpHost::call(self, name, args, limits::TOOL_TIMEOUT))
     }
 }
 

@@ -33,7 +33,17 @@ mod types;
 mod wire;
 
 pub(crate) use super::types::{ToolError, ToolName, ToolOutcome, ToolSpec};
+pub(crate) use client::TokenSource;
 pub(crate) use types::ListedTool;
+
+/// The host for the server at `origin`, under `tokens`: an MCP client fixed on `{origin}/api/mcp`
+/// (plan §1.3). `Err` for anything but a bare `http(s)` origin.
+pub(crate) fn host(
+    origin: &str,
+    tokens: std::sync::Arc<dyn TokenSource>,
+) -> Result<std::sync::Arc<dyn super::ToolHost>, ToolError> {
+    Ok(std::sync::Arc::new(client::McpHttpHost::new(origin, tokens)?))
+}
 
 #[cfg(test)]
 mod client_tests;

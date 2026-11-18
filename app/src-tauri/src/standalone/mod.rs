@@ -24,6 +24,7 @@ use std::time::{Duration, Instant};
 use tauri::{AppHandle, Manager};
 use tauri_plugin_dialog::{DialogExt, MessageDialogButtons, MessageDialogKind};
 
+use crate::runtime::toolhost::{mcp_http, ToolError, ToolHost};
 use crate::runtime::SharedRuntime;
 use crate::shell::{menu, servers, window_login};
 
@@ -55,6 +56,9 @@ pub struct Standalone {
     update_checked: Mutex<Option<Instant>>,
     /// Why the last install or deletion failed, for a page opened again after it. Until the next one.
     last_failure: Mutex<Option<commands::Failure>>,
+    /// The tool host for the server's origin (plan P4 §1.3), made once per origin so its MCP
+    /// session is initialised once. It holds no credential: every request asks the supervisor.
+    tool_host: Mutex<Option<(String, Arc<dyn ToolHost>)>>,
 }
 
 impl Standalone {
@@ -70,6 +74,7 @@ impl Standalone {
             checked: Mutex::new(release::Checked::NotYet),
             update_checked: Mutex::new(None),
             last_failure: Mutex::new(None),
+            tool_host: Mutex::new(None),
         }
     }
 }
@@ -120,6 +125,41 @@ pub fn token_for<R: tauri::Runtime>(
 ) -> Option<String> {
     let state = manager.try_state::<SharedStandalone>()?;
     state.supervisor.is_origin(origin).then(|| state.supervisor.sign_token(Audience::Web))?
+}
+
+/// The origin of the server this app is running now, while it runs (not starting or stopping).
+pub fn live_origin(app: &AppHandle) -> Option<String> {
+    let state = standalone(app)?;
+    let origin = state.supervisor.ready()?.origin;
+    state.supervisor.is_live_origin(&origin).then_some(origin)
+}
+
+/// The tool host of the server at `origin`, when it is the one this app is running now (plan P4
+/// §1.4). Asked at every use: a stopping or stopped server gives none on the very next call.
+pub fn tool_host_for(app: &AppHandle, origin: &str) -> Option<Arc<dyn ToolHost>> {
+    let state = standalone(app)?;
+    if !state.supervisor.is_live_origin(origin) {
+        return None;
+    }
+    let mut held = state.tool_host.lock().ok()?;
+    if let Some((for_origin, host)) = held.as_ref() {
+        if for_origin == origin {
+            return Some(Arc::clone(host));
+        }
+    }
+    let host = mcp_http::host(origin, Arc::new(McpTokens(Arc::clone(&state.supervisor)))).ok()?;
+    *held = Some((origin.to_string(), Arc::clone(&host)));
+    Some(host)
+}
+
+/// The tool host's credential: a fresh `aud: mcp` token from the supervisor for every request, so
+/// a 15-minute token never expires mid-conversation and a stopped server yields none.
+struct McpTokens(Arc<Supervisor>);
+
+impl mcp_http::TokenSource for McpTokens {
+    fn token(&self) -> futures::future::BoxFuture<'_, Result<String, ToolError>> {
+        Box::pin(async move { self.0.sign_token(Audience::Mcp).ok_or(ToolError::Unavailable) })
+    }
 }
 
 /// Installs the state, watches the server for the crash prompt and starts it if installed.
@@ -449,5 +489,42 @@ mod tests {
             assert_ne!(failure_text(code, "raw"), "raw", "{code}");
         }
         assert_eq!(failure_text("BOOT_FAILED", "disk on fire"), "disk on fire");
+    }
+
+    /// Plan P4 §8.2 rule 4: every request of the tool host carries a token signed for the MCP
+    /// audience at that moment, and none once the server is gone.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn every_request_carries_a_fresh_token_for_the_mcp_audience() {
+        use crate::runtime::toolhost::mcp_http::TokenSource;
+        use base64::Engine as _;
+        use std::os::unix::fs::PermissionsExt;
+
+        let dir = tempfile::tempdir().unwrap();
+        let script = dir.path().join("fake.sh");
+        let ready = r#"{"event":"ready","contract":1,"version":"0.1.0","origin":"http://127.0.0.1:23457","port":23457,"portChanged":false,"pid":1,"dataDir":"/d","logFile":"/l"}"#;
+        let serves = r#"while read -r line; do case "$line" in *'"cmd":"stop"'*) echo '{"event":"stopped","reason":"stdin stop","stopMs":1}'; exit 0 ;; esac; done"#;
+        std::fs::write(&script, format!("#!/bin/sh\necho '{ready}'\n{serves}\n")).unwrap();
+        std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let supervisor = Arc::new(Supervisor::new());
+        supervisor
+            .start(ServerSpec { node: "/bin/sh".into(), script, data_dir: dir.path().join("data"), port: None })
+            .await
+            .unwrap();
+
+        let claims = |token: &str| -> serde_json::Value {
+            let body = token.split('.').nth(1).unwrap();
+            serde_json::from_slice(&base64::engine::general_purpose::URL_SAFE_NO_PAD.decode(body).unwrap()).unwrap()
+        };
+        let tokens = McpTokens(Arc::clone(&supervisor));
+        let first = claims(&tokens.token().await.unwrap());
+        tokio::time::sleep(Duration::from_millis(1100)).await;
+        let second = claims(&tokens.token().await.unwrap());
+        assert_eq!(first["aud"], "mcp");
+        assert_eq!(second["aud"], "mcp");
+        assert_ne!(first["iat"], second["iat"], "signed per request, not once");
+
+        supervisor.stop().await;
+        assert_eq!(tokens.token().await, Err(ToolError::Unavailable), "no server, no token");
     }
 }
