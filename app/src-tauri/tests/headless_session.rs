@@ -2,7 +2,7 @@
 //!
 //! Everything a real conversation touches is real here — `runners::add_runner` with its native
 //! approval, `sessions::start` spawning a child, the stdout reader, the permission round trip, the
-//! transcript on disk and the encrypted `events` rows. The only fake is the agent itself
+//! encrypted `events` rows (and no transcript on disk). The only fake is the agent itself
 //! (`tests/fixtures/fake-runner.sh`), because what is being proved is that the runtime reaches one
 //! and records what comes back, not what a language model says.
 //!
@@ -338,10 +338,7 @@ async fn a_whole_session_runs_with_no_window_and_no_browser() {
         &shared,
         &store,
         StartInput {
-            issue_code: "SMOKE-1".into(),
-            issue_title: Some("headless smoke".into()),
             deployment_id: DEPLOYMENT.into(),
-            title: None,
             runner_id: registered.id().to_string(),
             model: "fake-model".into(),
             workspace_id: None,
@@ -357,7 +354,6 @@ async fn a_whole_session_runs_with_no_window_and_no_browser() {
     .await
     .expect("start the session");
     let sid = session.id.clone();
-    let transcript = PathBuf::from(session.log.clone().expect("transcript path"));
 
     // ---- turn 1 ----
     sessions::send_prompt(ctx.as_ref(), &store, DEPLOYMENT, &sid, "hello")
@@ -442,14 +438,28 @@ async fn a_whole_session_runs_with_no_window_and_no_browser() {
     assert_eq!(finished.native_session_id.as_deref(), Some("sess-fake-runner-1"));
     assert_eq!(finished.context_window, Some(200_000));
 
-    // ---- (c) the transcript ----
-    let text = std::fs::read_to_string(&transcript).expect("read transcript");
-    assert!(transcript.starts_with(ctx.path()), "transcript outside the app dir");
-    assert!(
-        text.contains("\"text\":\"hello\"") && text.contains("\"text\":\"ask-permission\""),
-        "both user turns belong in the transcript"
-    );
-    assert!(text.contains("turn 2 complete"), "the agent's side is missing");
+    // ---- (c) no plaintext copy (S-18, Q5) ----
+    // v1 appended the raw CLI stream and every prompt to `sessions/<id>/stream.jsonl`. Nothing reads
+    // it; the parsed stream is the sealed `events` table. So neither a prompt nor the agent's text
+    // is anywhere in clear under the data directory, `index.json` included.
+    let mut stack = vec![ctx.path().to_path_buf()];
+    while let Some(dir) = stack.pop() {
+        for entry in std::fs::read_dir(&dir).expect("read dir").flatten() {
+            let path = entry.path();
+            if path.is_dir() {
+                stack.push(path);
+                continue;
+            }
+            assert_ne!(path.file_name().and_then(|n| n.to_str()), Some("stream.jsonl"), "{path:?}");
+            let bytes = std::fs::read(&path).unwrap_or_default();
+            for canary in ["ask-permission", "turn 2 complete"] {
+                assert!(
+                    !bytes.windows(canary.len()).any(|w| w == canary.as_bytes()),
+                    "{canary:?} is in clear in {path:?}"
+                );
+            }
+        }
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -509,10 +519,7 @@ async fn only_an_elevated_launch_carries_the_skip_flag() {
             &shared,
             &store,
             StartInput {
-                issue_code: "SMOKE-2".into(),
-                issue_title: None,
                 deployment_id: DEPLOYMENT.into(),
-                title: None,
                 runner_id: registered.id().to_string(),
                 model: "fake-model".into(),
                 workspace_id: None,
@@ -760,10 +767,7 @@ async fn a_disconnected_session_gets_mcp_and_a_double_resume_starts_one_child() 
         &shared,
         &store,
         StartInput {
-            issue_code: "SMOKE-2".into(),
-            issue_title: None,
             deployment_id: DEPLOYMENT.into(),
-            title: None,
             runner_id: registered.id().to_string(),
             model: "fake-model".into(),
             workspace_id: None,

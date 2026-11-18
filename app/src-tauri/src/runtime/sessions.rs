@@ -325,7 +325,6 @@ pub enum SessionStatus {
 #[serde(rename_all = "camelCase")]
 pub struct AgentSession {
     pub id: String,
-    pub issue_code: String,
     pub runner_id: String,
     pub model: String,
     /// The `wks_` workspace the session works in; `None` is the app's default folder. What is
@@ -343,14 +342,6 @@ pub struct AgentSession {
     /// Epoch ms of the last prompt or event. Used to order the session list.
     #[serde(default)]
     pub last_activity_at: i64,
-    /// First line of the user's opening prompt. Nearly useless as a label — every session
-    /// opens with the same rendered template — so lists prefer `issue_title`.
-    #[serde(default)]
-    pub title: Option<String>,
-    /// Title of the issue this session is attached to, captured at start. Persisted so the
-    /// label survives a restart even when the issue is not in the client's cache.
-    #[serde(default)]
-    pub issue_title: Option<String>,
     /// The deployment server this session belongs to (D8).
     ///
     /// Sessions live on the machine, not on a server, and one app talks to several. Issue codes
@@ -404,9 +395,6 @@ pub struct AgentSession {
     pub allow_skip_permissions: bool,
     #[serde(default)]
     pub error: Option<String>,
-    /// Absolute path of the raw NDJSON transcript.
-    #[serde(default)]
-    pub log: Option<String>,
 }
 
 /// Sessions recorded before the ACP transport existed were all stream-json.
@@ -760,18 +748,9 @@ pub struct PermissionRequestPayload {
 }
 
 pub struct StartInput {
-    pub issue_code: String,
-    pub issue_title: Option<String>,
     /// The deployment server this session belongs to (D8). Required — see
     /// [`AgentSession::deployment_id`].
     pub deployment_id: String,
-    /// Label for lists, when the caller knows a better one than the opening prompt gives.
-    ///
-    /// The palette conversation does: its prompt opens with the system preamble and the tool
-    /// catalogue, so every one of its sessions derived the same title and the list could not tell
-    /// them apart. It passes the question that started the session instead. None keeps the old
-    /// behaviour — the first line of the opening prompt, filled in by `record_prompt`.
-    pub title: Option<String>,
     pub runner_id: String,
     pub model: String,
     /// The `wks_` workspace to work in; `None` is the app's default folder. The directory is derived
@@ -857,7 +836,6 @@ pub async fn start(
         context_tokens: None,
         context_window: None,
         id: Uuid::new_v4().to_string(),
-        issue_code: input.issue_code,
         runner_id: cli.id.clone(),
         model: input.model,
         workspace_id: input.workspace_id,
@@ -865,8 +843,6 @@ pub async fn start(
         status: SessionStatus::Starting,
         created_at: now,
         last_activity_at: now,
-        title: input.title,
-        issue_title: input.issue_title,
         deployment_id: input.deployment_id,
         auth_methods: Vec::new(),
         modes: Vec::new(),
@@ -878,7 +854,6 @@ pub async fn start(
         connect_mcp: input.connect_mcp,
         allow_skip_permissions: input.allow_skip_permissions,
         error: None,
-        log: None,
     };
     launch(ctx, store, &cli, meta).await
 }
@@ -967,10 +942,10 @@ async fn launch(
     meta.cwd = Some(cwd.display().to_string());
 
     let key = SessionKey::of(&meta);
+    // The session's own directory holds the runner's config (MCP, codex home). Not a transcript:
+    // the raw CLI stream is not written to disk (S-18, Q5) — the parsed stream is the sealed
+    // `events` table.
     let dir = config::session_dir(ctx.as_ref(), &key.deployment_id, &key.session_id)?;
-    // Appended to, not truncated — a resumed session keeps its earlier transcript.
-    let log_path = dir.join("stream.jsonl");
-    meta.log = Some(log_path.to_string_lossy().into_owned());
 
     let settings = load_settings(ctx.as_ref()).await.unwrap_or_default();
     let connect_mcp = meta.connect_mcp.unwrap_or(settings.connect_mcp);
@@ -1100,7 +1075,6 @@ async fn launch(
         key.clone(),
         meta.protocol,
         stdout,
-        log_path,
     );
     if let Some(err) = stderr {
         spawn_stderr_reader(Arc::clone(ctx), store.clone(), key.clone(), err);
@@ -1289,24 +1263,13 @@ fn spawn_stdout_reader(
     key: SessionKey,
     protocol: Protocol,
     stdout: tokio::process::ChildStdout,
-    log_path: std::path::PathBuf,
 ) {
     tokio::spawn(async move {
         let mut lines = BufReader::new(stdout).lines();
-        let mut log = tokio::fs::OpenOptions::new()
-            .create(true)
-            .append(true)
-            .open(&log_path)
-            .await
-            .ok();
 
         while let Ok(Some(line)) = lines.next_line().await {
             if line.trim().is_empty() {
                 continue;
-            }
-            if let Some(f) = log.as_mut() {
-                let _ = f.write_all(line.as_bytes()).await;
-                let _ = f.write_all(b"\n").await;
             }
             let Ok(value) = serde_json::from_str::<serde_json::Value>(&line) else {
                 // Non-JSON line (e.g. a stray warning) — surface it as raw text rather than dropping it.
@@ -2232,35 +2195,6 @@ fn spawn_supervisor(
 
 // ---------- Turn operations ----------
 
-/// Appends a line to the session transcript.
-///
-/// The CLI only echoes assistant/system/result records on stdout — a prompt sent through
-/// stdin appears nowhere in its output. Without writing it here, replaying the transcript
-/// would rebuild the agent's side of the conversation but drop every user turn.
-async fn append_transcript(log: &str, line: &str) {
-    let Ok(mut f) = tokio::fs::OpenOptions::new()
-        .create(true)
-        .append(true)
-        .open(log)
-        .await
-    else {
-        return;
-    };
-    let _ = f.write_all(line.as_bytes()).await;
-    let _ = f.write_all(b"\n").await;
-}
-
-/// First line of the opening prompt, used to label the session in lists. Trigger sessions take
-/// their title from here too, so both kinds read the same way.
-pub(crate) fn derive_title(prompt: &str) -> Option<String> {
-    let line = prompt
-        .lines()
-        .map(str::trim)
-        .find(|l| !l.is_empty() && !l.starts_with('#'))?;
-    let title: String = line.chars().take(80).collect();
-    Some(title)
-}
-
 pub async fn send_prompt(
     ctx: &dyn super::RuntimeContext,
     store: &SessionStore,
@@ -2295,7 +2229,7 @@ pub async fn send_prompt(
                 None => return Err(format!("session not found: {id}")),
             }
         };
-        record_prompt(ctx, store, &key, prompt).await;
+        store.touch(&key).await;
         if ready {
             match protocol {
                 Some(Protocol::AppServer) => send_app_server_prompt(ctx, store, &key, prompt).await,
@@ -2313,7 +2247,7 @@ pub async fn send_prompt(
     });
     tx.send(msg.to_string())
         .map_err(|_| "세션 입력이 닫혔습니다".to_string())?;
-    record_prompt(ctx, store, &key, prompt).await;
+    store.touch(&key).await;
     if let Some(s) = store
         .update(&key, |s| s.status = SessionStatus::Running)
         .await
@@ -2321,37 +2255,6 @@ pub async fn send_prompt(
         emit_and_persist(ctx, store, &s).await;
     }
     Ok(())
-}
-
-/// Records a user turn: appends it to the transcript, refreshes activity and names the
-/// session on the first prompt. Shared by both protocols — the CLI never echoes what it
-/// was sent, so replaying the transcript would otherwise show only the agent's half.
-async fn record_prompt(
-    ctx: &dyn super::RuntimeContext,
-    store: &SessionStore,
-    key: &SessionKey,
-    prompt: &str,
-) {
-    if let Some(log) = store.get_by_key(key).await.and_then(|s| s.log) {
-        let line = serde_json::json!({
-            "type": "user",
-            "message": { "role": "user", "content": [{ "type": "text", "text": prompt }] },
-        });
-        append_transcript(&log, &line.to_string()).await;
-    }
-    store.touch(key).await;
-    let title = derive_title(prompt);
-    if let Some(s) = store
-        .update(key, |s| {
-            // Only the opening prompt names the session.
-            if s.title.is_none() {
-                s.title = title;
-            }
-        })
-        .await
-    {
-        emit_and_persist(ctx, store, &s).await;
-    }
 }
 
 /// Aborts the in-flight turn. The child stays alive and accepts the next prompt.
@@ -2666,74 +2569,6 @@ pub async fn remove(
     Ok(())
 }
 
-/// Returns the raw NDJSON transcript so the UI can rebuild a timeline that only ever
-/// existed in a page's memory (lost on reload) or in a previous app run.
-pub async fn read_transcript(
-    ctx: &dyn super::RuntimeContext,
-    store: &SessionStore,
-    deployment_id: &str,
-    id: &str,
-    max_bytes: Option<usize>,
-) -> Result<String, String> {
-    let key = SessionKey::new(deployment_id, id);
-    let path = match store.get_by_key(&key).await.and_then(|s| s.log) {
-        Some(p) => std::path::PathBuf::from(p),
-        // Fall back to the conventional location — a session restored from an index
-        // written by an older build may not carry the path.
-        None => config::session_dir(ctx, deployment_id, id)?.join("stream.jsonl"),
-    };
-    if !path.exists() {
-        return Ok(String::new());
-    }
-    // Clamped and read by seek rather than loaded whole: a long-running session's transcript is
-    // unbounded, and the caller naming the budget is a remote page.
-    let budget = max_bytes.unwrap_or(MAX_TRANSCRIPT).min(MAX_TRANSCRIPT);
-    let head_budget = TRANSCRIPT_HEAD.min(budget / 2);
-    let (head, tail) =
-        super::transports::tail::read_ends(&path, head_budget, budget - head_budget).await?;
-    if tail.is_empty() {
-        return Ok(String::from_utf8_lossy(&head).into_owned());
-    }
-    let total = tokio::fs::metadata(&path)
-        .await
-        .map(|m| m.len())
-        .unwrap_or((head.len() + tail.len()) as u64);
-    Ok(head_and_tail(&head, &tail, total))
-}
-
-/// Most of a transcript one call will return.
-const MAX_TRANSCRIPT: usize = 4 * 1024 * 1024;
-
-/// Head of the transcript kept when it does not fit the budget.
-///
-/// The first record is the opening prompt — the one line that says what the session was for.
-/// Keeping only the tail leaves a replay that begins mid-tool-call, with no sign that anything
-/// came before. Big enough for a rendered template and the turns around it.
-const TRANSCRIPT_HEAD: usize = 64 * 1024;
-
-/// Joins the two ends of an oversized transcript, both cut at line boundaries, with a marker
-/// record naming what was dropped — silent truncation reads as a complete transcript.
-///
-/// `total` is the file's real size, so the marker counts what is missing from the file rather
-/// than from the two windows that were read.
-fn head_and_tail(head: &[u8], tail: &[u8], total: u64) -> String {
-    // Cut back to the last complete line, so the client never parses half a record.
-    let head_end = head.iter().rposition(|b| *b == b'\n').map_or(0, |i| i + 1);
-    // Forward to the next one, for the same reason at the other end.
-    let tail = match tail.iter().position(|b| *b == b'\n') {
-        Some(i) => &tail[i + 1..],
-        None => tail,
-    };
-    let dropped = total.saturating_sub(head_end as u64 + tail.len() as u64);
-    let marker = serde_json::json!({ "type": "elided", "bytes": dropped });
-    format!(
-        "{}{}\n{}",
-        String::from_utf8_lossy(&head[..head_end]),
-        marker,
-        String::from_utf8_lossy(tail),
-    )
-}
-
 // ---------- CLI-side session discovery ----------
 
 /// A conversation the CLI stored on disk, discovered outside of this app.
@@ -2798,6 +2633,15 @@ async fn cli_session_title(path: &std::path::Path) -> Option<String> {
         }
     }
     None
+}
+
+/// The first line of a prompt worth reading, as a label for a CLI's own session in a list.
+fn derive_title(prompt: &str) -> Option<String> {
+    let line = prompt
+        .lines()
+        .map(str::trim)
+        .find(|l| !l.is_empty() && !l.starts_with('#'))?;
+    Some(line.chars().take(80).collect())
 }
 
 pub async fn list_cli_sessions(cwd: &str, limit: usize) -> Vec<CliSession> {
@@ -3162,7 +3006,6 @@ mod tests {
             context_tokens: None,
             context_window: None,
             id: id.to_string(),
-            issue_code: "X-1".into(),
             runner_id: "r".into(),
             model: "m".into(),
             workspace_id: None,
@@ -3170,8 +3013,6 @@ mod tests {
             status: SessionStatus::Idle,
             created_at: 1,
             last_activity_at: 1,
-            title: None,
-            issue_title: None,
             deployment_id: deployment_id.to_string(),
             auth_methods: Vec::new(),
             modes: Vec::new(),
@@ -3183,7 +3024,6 @@ mod tests {
             connect_mcp: None,
             allow_skip_permissions: false,
             error: None,
-            log: None,
         }
     }
 
@@ -3501,17 +3341,6 @@ mod tests {
             ctx.default_cwd(A),
             Some(std::path::PathBuf::from("/w"))
         );
-    }
-
-    #[test]
-    fn an_oversized_transcript_says_what_it_dropped() {
-        let head = b"{\"a\":1}\n{\"b\":2}\n";
-        let tail = b"cut}\n{\"z\":9}\n";
-        let joined = head_and_tail(head, tail, 10_000);
-        assert!(joined.contains("\"type\":\"elided\""));
-        // The partial record at the front of the tail window is gone, not half-parsed.
-        assert!(!joined.contains("cut}"));
-        assert!(joined.contains("{\"z\":9}"));
     }
 
     #[test]

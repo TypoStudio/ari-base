@@ -445,6 +445,11 @@ pub fn remove(
         conn.execute(sql, rusqlite::params![deployment_id, conversation_id])
             .map_err(|e| storage_error("remove conversation", e))?;
     }
+    drop(storage);
+    // Its attachments go with it (S-18) rather than waiting for the next start-up sweep.
+    if let Err(e) = super::attachments::remove_conversation(ctx, deployment_id, conversation_id) {
+        eprintln!("[relay] conversation attachments not removed: {e}");
+    }
     Ok(true)
 }
 

@@ -1621,10 +1621,7 @@ impl RuntimeBackend {
             &self.ctx,
             &self.sessions,
             super::sessions::StartInput {
-                issue_code: String::new(),
-                issue_title: start.title.clone(),
                 deployment_id: deployment_id.to_string(),
-                title: start.title.clone(),
                 runner_id: start.runner_id.clone(),
                 model: start.model.clone(),
                 // The folder is derived again at launch (S-29); a workspace removed or moved since
@@ -1831,10 +1828,7 @@ impl CommandBackend for RuntimeBackend {
                             &self.ctx,
                             &self.sessions,
                             super::sessions::StartInput {
-                                issue_code: String::new(),
-                                issue_title: recorded.shown_title(),
                                 deployment_id: deployment.clone(),
-                                title: recorded.shown_title(),
                                 runner_id: start.runner_id.to_string(),
                                 model: start.model.clone(),
                                 // No absolute path crosses the protocol (design §5): the page names

@@ -459,14 +459,6 @@ fn new_turn_id() -> String {
     format!("turn_{}", URL_SAFE_NO_PAD.encode(bytes))
 }
 
-fn first_line(text: &str) -> String {
-    let line = text.lines().next().unwrap_or_default().trim();
-    if line.chars().count() <= 120 {
-        return line.to_string();
-    }
-    line.chars().take(120).collect()
-}
-
 /// [`ModelRunner`] over the ported runtime: a resident CLI session, or a one-shot HTTP call.
 ///
 /// Which one is decided by the runner, exactly as `agentAskStore` decided it — a CLI that can hold
@@ -550,13 +542,7 @@ impl RuntimeModelRunner {
             &self.ctx,
             &self.sessions,
             super::sessions::StartInput {
-                issue_code: SESSION_CODE.to_string(),
-                issue_title: None,
                 deployment_id: turn.deployment_id.clone(),
-                // Without this the session is labelled with the first line of what is actually
-                // sent — the system preamble — so every quick conversation appeared under the
-                // same name (`agentAskStore`).
-                title: Some(first_line(&turn.prompt)),
                 runner_id: turn.runner_id.clone(),
                 model: turn.model.clone(),
                 // No absolute path crosses the protocol (design §5): `launch` derives the folder
@@ -872,12 +858,6 @@ fn read_reply(inner: &serde_json::Value, streamed: &mut bool, text: &mut String)
         }
     }
 }
-
-/// The issue code a one-shot conversation's session is recorded under, when its runner holds one.
-///
-/// Deliberately not the issue the user happens to be looking at: that made the conversation
-/// indistinguishable from an agent working on that issue's code (`agentAskStore`).
-pub const SESSION_CODE: &str = "AGENT";
 
 impl ModelRunner for RuntimeModelRunner {
     fn send<'a>(&'a self, turn: ModelTurn) -> OneshotFuture<'a, Result<String, String>> {
