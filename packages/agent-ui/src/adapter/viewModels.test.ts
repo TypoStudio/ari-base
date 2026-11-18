@@ -20,6 +20,9 @@ describe('timeline rows', () => {
       { kind: 'unverified' as const, key: 'e', text: '', resumable: true },
       { kind: 'elided' as const, key: 'f', text: '' },
       { kind: 'raw' as const, key: 'g', text: 'native_confirm_required: …' },
+      { kind: 'assistant' as const, key: 'h', text: '답' },
+      { kind: 'thinking' as const, key: 'i', text: '생각' },
+      { kind: 'toolResult' as const, key: 'j', text: '앞 페이지의 결과', ok: true },
     ]
     expect(toTimelineItems(items, t)).toEqual([
       { kind: 'user', key: 'a', text: '질문', attachments: [{ name: 'x.png' }] },
@@ -29,6 +32,9 @@ describe('timeline rows', () => {
       { kind: 'unverified', key: 'e', resumable: true },
       { kind: 'elided', key: 'f' },
       { kind: 'notice', key: 'g', text: 'native_confirm_required: …' },
+      { kind: 'assistant', key: 'h', text: '답' },
+      { kind: 'thinking', key: 'i', text: '생각' },
+      { kind: 'notice', key: 'j', text: '앞 페이지의 결과' },
     ])
   })
 

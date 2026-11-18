@@ -61,6 +61,8 @@ test("first start, second instance, stop, restart, crash and EOF", async (t) => 
   assert.equal((await s.next((e) => e.event === "stopped")).reason, "stdin stop");
   assert.equal((await s.exited).code, 0);
   assert.ok(!fs.existsSync(path.join(s.dataDir, "server.lock")), "lock released");
+  // After `ready` too: through requests, unknown commands, a refused second start and the stop.
+  assert.ok(s.lines.every((l) => JSON.parse(l)), "stdout carries only JSON lines, to the end");
 
   // Restart: same port, not a first run, the data is there.
   s = startServer({ dataDir: s.dataDir });
@@ -91,6 +93,7 @@ test("first start, second instance, stop, restart, crash and EOF", async (t) => 
   s.child.stdin.end();
   assert.equal((await s.next((e) => e.event === "stopped")).reason, "stdin closed");
   assert.equal((await s.exited).code, 0);
+  assert.ok(s.lines.every((l) => JSON.parse(l)), "stdout carries only JSON lines, to the end");
 });
 
 test("a port that moved is reported, a forced port in use is PORT_IN_USE", async () => {

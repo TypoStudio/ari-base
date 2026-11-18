@@ -139,15 +139,25 @@ describe("/api/mcp", () => {
 
 describe("the tool registry in-process", () => {
   const ctx = { user: { sub: "a" } };
-  const call = (mcp, name, args = {}) => mcp({ jsonrpc: "2.0", id: 1, method: "tools/call", params: { name, arguments: args } }, {}, ctx);
+  const call = (mcp, name, args = {}, as = ctx) => mcp({ jsonrpc: "2.0", id: 1, method: "tools/call", params: { name, arguments: args } }, {}, as);
   const quiet = () => {};
   const empty = { type: "object", properties: {}, additionalProperties: false };
 
   test("calls are limited per caller and minute", async () => {
-    const mcp = createMcp([{ name: "t", description: "", inputSchema: empty, handler: () => ({}) }], { name: "x", version: "0" }, quiet, { callsPerMinute: 2 });
-    assert.equal((await call(mcp, "t")).json.result.isError, undefined);
-    assert.equal((await call(mcp, "t")).json.result.isError, undefined);
-    assert.match((await call(mcp, "t")).json.result.content[0].text, /Too many tool calls/);
+    // The limit counts calendar minutes: a run that crosses one is not a run of one minute, so it is
+    // done again rather than read.
+    for (;;) {
+      const minute = Math.floor(Date.now() / 60000);
+      const mcp = createMcp([{ name: "t", description: "", inputSchema: empty, handler: () => ({}) }], { name: "x", version: "0" }, quiet, { callsPerMinute: 2 });
+      const a = [await call(mcp, "t"), await call(mcp, "t"), await call(mcp, "t")];
+      const other = await call(mcp, "t", {}, { user: { sub: "b" } });
+      if (Math.floor(Date.now() / 60000) !== minute) continue;
+      assert.equal(a[0].json.result.isError, undefined);
+      assert.equal(a[1].json.result.isError, undefined);
+      assert.match(a[2].json.result.content[0].text, /Too many tool calls/);
+      assert.equal(other.json.result.isError, undefined, "another caller has its own count");
+      break;
+    }
   });
 
   test("a tool that throws or answers too much is a tool error, not a crash", async () => {
