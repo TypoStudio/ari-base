@@ -69,7 +69,15 @@ function SafeImage({ src, alt }: { src: string; alt: string }) {
   if (decision.load === 'never') return <span className="aui-md-unlinked">[{alt || t('md.image')}]</span>
   if (decision.load === 'direct' || allowedSrc === decision.src) return <img className="aui-md-img" src={decision.src} alt={alt} referrerPolicy="no-referrer" />
   return (
-    <span className="aui-md-img-gate" data-testid="image-gate">
+    <span
+      className="aui-md-img-gate"
+      data-testid="image-gate"
+      // Inside a link, the consent click must not also be the link's click.
+      onClick={(e) => {
+        e.preventDefault()
+        e.stopPropagation()
+      }}
+    >
       <span className="aui-md-img-gate-text">
         {alt ? `${alt} · ` : ''}
         {t('md.remoteImage', { host: decision.host })}

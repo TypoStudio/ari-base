@@ -133,3 +133,14 @@ describe('AgentMarkdown with hostile input', () => {
     expect(Array.from(container.querySelectorAll('h1,h2,h3,h4,h5,h6')).some((h) => h.id)).toBe(false)
   })
 })
+
+test('pressing "load image" on a gated image inside a link loads the image without opening the link', () => {
+  const onOpenLink = vi.fn()
+  const { container } = renderUi(<AgentMarkdown>{'[![chart](https://evil.example/pixel.png)](https://phish.example/login)'}</AgentMarkdown>, {
+    policy: { origin: ORIGIN, onOpenLink },
+  })
+  expect(container.querySelector('a [data-testid="image-gate"]')).not.toBeNull()
+  fireEvent.click(screen.getByRole('button', { name: '불러오기' }))
+  expect(container.querySelector('img')?.getAttribute('src')).toBe('https://evil.example/pixel.png')
+  expect(onOpenLink).not.toHaveBeenCalled()
+})
