@@ -62,9 +62,6 @@ export interface SettingsView {
    * error rather than appearing to work.
    */
   autostart: boolean
-  /** How many personal-trigger jobs this computer runs at once (IST-29), and the largest accepted. */
-  triggerMaxConcurrent: number
-  triggerMaxConcurrentLimit: number
   /** IST-86-4: whether the app's windows keep their logins across a restart. */
   keepWindowLogins: boolean
   /** Whether a launch starts in the tray with no window, running only the agent. */
@@ -230,10 +227,6 @@ export const settingsSetKeepWindowLogins = (enabled: boolean): Promise<boolean> 
 
 export const settingsSetStartInTray = (enabled: boolean): Promise<boolean> =>
   invoke('settings_set_start_in_tray', { enabled })
-
-/** Answers the value saved. Out of range is refused with `MAX_CONCURRENT_OUT_OF_RANGE`. */
-export const settingsSetTriggerMaxConcurrent = (value: number): Promise<number> =>
-  invoke('settings_set_trigger_max_concurrent', { value })
 
 export const deploymentsAdd = (url: string, label: string): Promise<DeploymentView> =>
   invoke('deployments_add', { url, label })

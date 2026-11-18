@@ -21,7 +21,6 @@ pub mod acp;
 pub mod codex;
 pub mod config;
 pub mod deployments;
-pub mod dispatch;
 pub mod probe;
 pub mod runner_ask;
 pub mod runners;
@@ -34,8 +33,6 @@ pub mod filediff;
 pub mod gitdiff;
 pub mod gitstatus;
 pub mod gitwrite;
-pub mod jobguard;
-pub mod jobs;
 pub mod logins;
 pub mod mcp;
 pub mod mcp_proxy;
@@ -69,10 +66,6 @@ pub mod share;
 // ---- RLY-3-6: 빠른대화 조정기 ----
 /// The model↔tool loop of a `kind: "quick"` conversation, run in the app rather than in a tab.
 pub mod quickchat;
-
-// ---- RLY-3-7: 개인 트리거 워커 ----
-/// The per-server loop that claims personal-trigger jobs.
-pub mod triggers;
 
 // ---- RLY-3-3: Git 상태·diff ----
 /// The `workspace.git-*` routes: a `wks_` id in, a masked answer out.

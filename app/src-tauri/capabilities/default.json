@@ -36,7 +36,6 @@
     "allow-confirm-answer",
     "allow-settings-set-device-name",
     "allow-settings-set-autostart",
-    "allow-settings-set-trigger-max-concurrent",
     "allow-settings-set-keep-window-logins",
     "allow-settings-set-start-in-tray",
     "allow-settings-set-update-address",

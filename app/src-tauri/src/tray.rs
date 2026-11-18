@@ -275,14 +275,13 @@ const BUSY_ICONS: [tauri::image::Image<'static>; BUSY_FRAMES] = [
     tauri::include_image!("icons/tray-busy/color-11.png"),
 ];
 
-/// Whether the app counts as working: any session starting or in a turn, or any job queued or
-/// running — on any server (D8), since there is one icon for all of them.
-fn is_busy(statuses: &[crate::runtime::sessions::SessionStatus], live_jobs: usize) -> bool {
+/// Whether the app counts as working: any session starting or in a turn — on any server (D8),
+/// since there is one icon for all of them.
+fn is_busy(statuses: &[crate::runtime::sessions::SessionStatus]) -> bool {
     use crate::runtime::sessions::SessionStatus;
-    live_jobs > 0
-        || statuses
-            .iter()
-            .any(|s| matches!(s, SessionStatus::Starting | SessionStatus::Running))
+    statuses
+        .iter()
+        .any(|s| matches!(s, SessionStatus::Starting | SessionStatus::Running))
 }
 
 /// The frame to show next: `None` is the idle (check) icon, `Some(n)` a spinner frame.
@@ -308,14 +307,10 @@ fn show_frame(app: &AppHandle, frame: Option<usize>) -> tauri::Result<()> {
 
 /// Spins the tray icon while an agent is working and puts the check back when it stops (IST-14).
 ///
-/// Polled rather than signalled: sessions and jobs change state in a dozen places across the
-/// runtime, and a missed notification would leave the icon spinning forever. While idle this is
-/// two lock-and-scan calls every half second and no icon traffic at all.
-pub fn spawn_busy_indicator(
-    app: &AppHandle,
-    sessions: crate::runtime::sessions::SessionStore,
-    jobs: crate::runtime::jobs::JobStore,
-) {
+/// Polled rather than signalled: sessions change state in a dozen places across the runtime, and a
+/// missed notification would leave the icon spinning forever. While idle this is one lock-and-scan
+/// call every half second and no icon traffic at all.
+pub fn spawn_busy_indicator(app: &AppHandle, sessions: crate::runtime::sessions::SessionStore) {
     let app = app.clone();
     tauri::async_runtime::spawn(async move {
         let mut frame: Option<usize> = None;
@@ -329,7 +324,7 @@ pub fn spawn_busy_indicator(
                     .into_iter()
                     .map(|s| s.status)
                     .collect();
-                busy = is_busy(&statuses, jobs.live_ids().await.len());
+                busy = is_busy(&statuses);
                 checked_at = Some(std::time::Instant::now());
             }
             let next = next_frame(frame, busy);
@@ -368,7 +363,7 @@ fn on_menu_event(app: &AppHandle, event: tauri::menu::MenuEvent) {
 
     match id.as_str() {
         ID_STOP_ALL => {
-            // Design §8's separate menu item: every running session and job ends, and no connection
+            // Design §8's separate menu item: every running session ends, and no connection
             // is paused or signed out. Nothing is asked first — the whole point of the item is that
             // somebody wants it to stop now.
             let Some(lifecycle) = lifecycle(app) else {
@@ -377,10 +372,7 @@ fn on_menu_event(app: &AppHandle, event: tauri::menu::MenuEvent) {
             };
             tauri::async_runtime::spawn(async move {
                 let report = lifecycle.abort_all_work().await;
-                eprintln!(
-                    "[relay] 전체 작업 중단: 세션 {} · 작업 {} · 트리거 작업 {}",
-                    report.sessions_stopped, report.jobs_cancelled, report.trigger_jobs_aborted
-                );
+                eprintln!("[relay] 전체 작업 중단: 세션 {}", report.sessions_stopped);
             });
         }
         // RLY-5-5 owns the check itself; this is the one surface that can start it.
@@ -561,11 +553,10 @@ mod tests {
     #[test]
     fn the_icon_spins_while_anything_runs_and_rests_when_nothing_does() {
         use crate::runtime::sessions::SessionStatus::*;
-        assert!(!is_busy(&[], 0));
-        assert!(!is_busy(&[Idle, Exited, Failed], 0), "an open but quiet session is not work");
-        assert!(is_busy(&[Idle, Running], 0), "one server's turn is enough (D8)");
-        assert!(is_busy(&[Starting], 0));
-        assert!(is_busy(&[], 1), "a queued or running job counts");
+        assert!(!is_busy(&[]));
+        assert!(!is_busy(&[Idle, Exited, Failed]), "an open but quiet session is not work");
+        assert!(is_busy(&[Idle, Running]), "one server's turn is enough (D8)");
+        assert!(is_busy(&[Starting]));
 
         assert_eq!(next_frame(None, false), None);
         assert_eq!(next_frame(None, true), Some(0));

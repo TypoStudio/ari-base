@@ -40,11 +40,10 @@ use simple_issue_tracker_relay_lib::runtime::commands::{
 };
 use simple_issue_tracker_relay_lib::runtime::context::RuntimeContext;
 use simple_issue_tracker_relay_lib::runtime::dedupe::{Begin, Dedupe, Duplicate};
-use simple_issue_tracker_relay_lib::runtime::jobs::{self, JobStatus, JobStore};
 use simple_issue_tracker_relay_lib::runtime::outbox::{EventLog, Outbox, CURSOR_START};
 use simple_issue_tracker_relay_lib::runtime::protocol::{reject, InnerEvent, TurnStarted};
 use simple_issue_tracker_relay_lib::runtime::recovery::{
-    self, BoxFuture, LeaseRecheck, PollReset, Recovery, RecoveryProbe, SessionFacts, SleepDetector,
+    self, BoxFuture, LeaseRecheck, Recovery, RecoveryProbe, SessionFacts, SleepDetector,
     REASON_APP_RESTART,
 };
 use simple_issue_tracker_relay_lib::runtime::test_ctx::InMemoryRuntimeContext;
@@ -192,23 +191,6 @@ impl SessionInterrupter for CountingInterrupter {
     ) -> std::pin::Pin<Box<dyn std::future::Future<Output = usize> + Send + 'a>> {
         self.calls.fetch_add(1, Ordering::SeqCst);
         Box::pin(async move { 0 })
-    }
-}
-
-/// A poll schedule that records which servers it was told to poll now.
-#[derive(Default)]
-struct CountingPolls {
-    polled: Mutex<Vec<String>>,
-}
-
-impl PollReset for CountingPolls {
-    fn poll_now<'a>(&'a self, deployment_id: &'a str) -> BoxFuture<'a, ()> {
-        Box::pin(async move {
-            self.polled
-                .lock()
-                .expect("poll lock")
-                .push(deployment_id.to_string());
-        })
     }
 }
 
@@ -494,69 +476,6 @@ async fn unacked_outbox_envelopes_stay_queued_across_the_pass() {
     assert_eq!(report.unverified_commands, 1);
 }
 
-/// A detached job survives the app; a job whose process is gone does not, and its transcript is the
-/// one thing that must survive both.
-#[tokio::test]
-async fn a_dead_job_fails_with_its_log_intact_and_a_live_one_keeps_running() {
-    let ctx = ctx();
-    let dir = tempfile::tempdir().expect("temp dir");
-    let dead_log = dir.path().join("dead.log");
-    std::fs::write(&dead_log, b"half a build\n").expect("write log");
-
-    let store = JobStore::new(2);
-    let mut dead = jobs::Job::new(
-        A.into(),
-        "DEV-1".into(),
-        jobs::JobMode::Execute,
-        "rnr_claude".into(),
-        "sonnet".into(),
-    );
-    jobs::mark_started(&mut dead);
-    dead.pid = Some(999_999);
-    dead.stdout_log = Some(dead_log.to_string_lossy().into_owned());
-    let dead_id = dead.id.clone();
-
-    // A detached child that really did outlive the app. `std::process::id()` is alive by definition.
-    let mut live = jobs::Job::new(
-        A.into(),
-        "DEV-2".into(),
-        jobs::JobMode::Execute,
-        "rnr_claude".into(),
-        "sonnet".into(),
-    );
-    jobs::mark_started(&mut live);
-    live.detached = true;
-    live.pid = Some(std::process::id());
-    let live_id = live.id.clone();
-
-    store.insert(dead).await;
-    store.insert(live).await;
-
-    let probe = Arc::new(FakeProbe::default());
-    probe.alive.lock().unwrap().push(std::process::id());
-    let report = Recovery::new(ctx.clone() as Arc<dyn RuntimeContext>, probe)
-        .with_jobs(store.clone())
-        .reconcile_deployment(A)
-        .await;
-
-    assert_eq!(report.failed_jobs, vec![dead_id.clone()]);
-    let failed = store.get(A, &dead_id).await.expect("dead job");
-    assert_eq!(failed.status, JobStatus::Failed);
-    assert_eq!(failed.error.as_deref(), Some(REASON_APP_RESTART));
-    assert_eq!(
-        failed.stdout_log.as_deref(),
-        Some(dead_log.to_string_lossy().as_ref()),
-        "the path is kept so the log can still be read"
-    );
-    assert_eq!(std::fs::read_to_string(&dead_log).unwrap(), "half a build\n");
-
-    assert_eq!(
-        store.get(A, &live_id).await.expect("live job").status,
-        JobStatus::Running,
-        "a detached job that is still running is not a crash"
-    );
-}
-
 // ---------------------------------------------------------------------------
 // 3. Sleep and resume
 // ---------------------------------------------------------------------------
@@ -587,14 +506,13 @@ fn lease_manager(
 }
 
 /// A five-minute wall jump with no monotonic time is a suspend: every registered server's lease is
-/// re-checked at once, and the trigger queue is polled instead of waiting out the rest of its minute.
+/// re-checked at once.
 #[tokio::test]
-async fn waking_from_sleep_rechecks_every_lease_and_polls_the_queues() {
+async fn waking_from_sleep_rechecks_every_lease() {
     let ctx = ctx();
     let api = Arc::new(CountingLeaseApi::default());
     let interrupter = Arc::new(CountingInterrupter::default());
     let leases = lease_manager(&ctx, api.clone(), interrupter.clone());
-    let polls = Arc::new(CountingPolls::default());
 
     let mut detector = SleepDetector::new(ctx.as_ref());
     ctx.advance_ms(5 * 60_000);
@@ -603,11 +521,7 @@ async fn waking_from_sleep_rechecks_every_lease_and_polls_the_queues() {
         .expect("a five-minute wall jump with ~0 monotonic time is a sleep");
     assert!(drift >= 5 * 60_000 - 1_000, "drift was {drift}ms");
 
-    recovery::on_resume(
-        Arc::clone(&leases) as Arc<dyn LeaseRecheck>,
-        Some(Arc::clone(&polls) as Arc<dyn PollReset>),
-    )
-    .await;
+    recovery::on_resume(Arc::clone(&leases) as Arc<dyn LeaseRecheck>).await;
 
     let mut beats = api.beats();
     beats.sort();
@@ -616,9 +530,6 @@ async fn waking_from_sleep_rechecks_every_lease_and_polls_the_queues() {
         vec![A.to_string(), B.to_string()],
         "every registered server is re-checked — a lease is per server (D8)"
     );
-    let mut polled = polls.polled.lock().unwrap().clone();
-    polled.sort();
-    assert_eq!(polled, vec![A.to_string(), B.to_string()]);
     assert_eq!(
         interrupter.calls.load(Ordering::SeqCst),
         0,
@@ -633,7 +544,6 @@ async fn a_ten_second_drift_fires_nothing() {
     let ctx = ctx();
     let api = Arc::new(CountingLeaseApi::default());
     let leases = lease_manager(&ctx, api.clone(), Arc::new(CountingInterrupter::default()));
-    let polls = Arc::new(CountingPolls::default());
 
     let mut detector = SleepDetector::new(ctx.as_ref());
     ctx.advance_ms(10_000);
@@ -641,12 +551,11 @@ async fn a_ten_second_drift_fires_nothing() {
 
     // The watcher would have gone straight back to sleep; nothing is called.
     assert!(api.beats().is_empty());
-    assert!(polls.polled.lock().unwrap().is_empty());
 
     // And once a real jump happens, the same detector reports it — the small drift did not consume it.
     ctx.advance_ms(10 * 60_000);
     assert!(detector.check(ctx.as_ref()).is_some());
-    recovery::on_resume(Arc::clone(&leases) as Arc<dyn LeaseRecheck>, None).await;
+    recovery::on_resume(Arc::clone(&leases) as Arc<dyn LeaseRecheck>).await;
     assert_eq!(api.beats().len(), 2);
 }
 

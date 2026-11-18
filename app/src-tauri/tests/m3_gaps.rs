@@ -828,125 +828,42 @@ async fn a_snapshot_carries_the_waiting_prompts_whole_and_not_only_their_ids() {
 }
 
 // ---------------------------------------------------------------------------
-// job.dispatch · job.cancel  (the two 구현 rows of 작업)
+// Removed features (design §4.3)
 // ---------------------------------------------------------------------------
 
-/// `job.dispatch` reaches the runtime through `sandbox::root_for`, and `job.cancel` reaches the job.
-///
-/// The map's note on these two rows is exact: the only test that touched `job.dispatch` replaced the
-/// dispatcher with a fake, so neither the `InnerCommand::JobDispatch` arm nor the `sandbox::root_for`
-/// step was ever executed. That step is the whole reason the command has no `cwd` field, so it is
-/// what this asserts first.
+/// A command whose feature this app no longer carries is refused as `not_routed_yet`, the code a
+/// client already treats as "not on this path", and never answered with an empty result that would
+/// read as "nothing there". The wire types stay until protocol v2, so each is sent exactly as its
+/// protocol fixture spells it.
 #[tokio::test]
-async fn a_dispatch_resolves_its_workspace_before_anything_runs_and_a_cancel_reaches_the_job() {
-    if !Path::new("/bin/sh").exists() {
-        return;
-    }
+async fn a_removed_feature_is_refused_as_not_routed_yet() {
     let harness = boot().await;
-    let runner_id = fake_runner(&harness).await;
-    let (_guard, root) = checkout("relay-job-tree");
-    let workspace_id = workspace_with_root(&harness, "DEV", &root).await;
 
-    let dispatch = |workspace: String, runner: String| {
-        let harness = &harness;
-        async move {
-            harness
-                .control(serde_json::json!({
-                    "type": "job.dispatch",
-                    "jobId": "job_kT2sRvXmQ1pLbZnYgWoHdA",
-                    "jobKind": "execute",
-                    "workspaceId": workspace,
-                    "runnerId": runner,
-                    "issueCode": "DEV-1284",
-                    "prompt": "hello",
-                }))
-                .await
-        }
-    };
-
-    // An id this server does not have never reaches a runner. One code for "never existed" and
-    // "another server's", as everywhere else (D8).
-    let event = dispatch("wks_00000000000000000000AA".into(), runner_id.clone()).await;
-    assert_eq!(rejection_of(&event).0, "workspace_not_found");
-
-    // A workspace nobody has chosen a folder for is the native confirmation, not a failure — the
-    // answer tells the browser to go to that computer.
-    let rootless = workspaces::ensure(harness.ctx.as_ref(), DEPLOYMENT_A, Some("org_9f3c21"), "OPS")
-        .await
-        .expect("ensure");
-    let event = dispatch(rootless.workspace_id.clone(), runner_id.clone()).await;
-    assert_eq!(rejection_of(&event).0, "native_confirm_required");
-
-    // A runner that is not registered is refused *after* the root resolved, which is what proves the
-    // resolve happens first: a rejection naming the runner could not have come from the workspace.
-    let event = dispatch(workspace_id.clone(), "rnr_00000000000000000000AA".into()).await;
-    let (code, message) = rejection_of(&event);
-    assert_eq!(code, "runtime_error");
-    assert!(message.contains("runner not found"), "{message:?}");
-
-    // ---- the real thing ----
-    let event = dispatch(workspace_id.clone(), runner_id.clone()).await;
-    let job_id = result_of(&event)["jobId"].as_str().expect("a job id").to_string();
-    // **The app's own id, not the one the command carried.** `dispatch::dispatch` mints it
-    // (`Job::new`), so the answer is what the browser has to key on — asserted here because it is
-    // surprising: the command has a `jobId` field and the app does not use it as the job's identity.
-    // Noted rather than changed: the browser reads the answer, and renumbering jobs is a change to
-    // the desktop port's behaviour that belongs to whichever ticket owns `job.dispatch`.
-    assert!(!job_id.is_empty(), "{job_id}");
-
-    // `job.list` is masked: the directory is named by its workspace and the log paths are absent.
-    let event = harness.control(serde_json::json!({ "type": "job.list" })).await;
-    let jobs = result_of(&event)["jobs"].as_array().expect("a list").clone();
-    let row = jobs.iter().find(|row| row["id"] == job_id.as_str()).expect("the job");
-    assert_eq!(row["workspaceId"], workspace_id);
-    assert!(row.get("stdoutLog").is_none(), "a log path reached the browser: {row}");
-    let text = serde_json::to_string(&jobs).expect("serialise");
-    assert!(!text.contains(&root.display().to_string()), "the checkout leaked: {text}");
-
-    // ---- job.cancel ----
-    let event = harness
-        .control(serde_json::json!({
-            "type": "job.cancel",
-            "jobId": job_id,
-            "reason": "user_requested",
-        }))
-        .await;
-    assert_eq!(result_of(&event)["cancelled"], true, "cancel: {event}");
-
-    // And a job id this server does not have is `job_not_found` rather than a silent success — a
-    // cancel that reports success for a job it never found is the worst of the three answers.
-    let event = harness
-        .control(serde_json::json!({
-            "type": "job.cancel",
-            "jobId": "job_00000000000000000000AA",
-            "reason": "user_requested",
-        }))
-        .await;
-    assert_eq!(rejection_of(&event).0, "job_not_found");
+    for name in [
+        "job.dispatch",
+        "job.cancel",
+        "job.list",
+        "job.get",
+        "job.log",
+        "trigger.list",
+        "trigger.poll-now",
+    ] {
+        let event = harness.control(fixture_inner(name)).await;
+        assert_eq!(rejection_of(&event).0, "not_routed_yet", "{name}: {event}");
+    }
 }
 
-// ---------------------------------------------------------------------------
-// trigger.list  (the 구현 row of 개인 트리거, and D-9)
-// ---------------------------------------------------------------------------
-
-/// `trigger.list` answers even with no worker, and says which case that is.
-///
-/// This is the `agent_job_active` row — the browser's only read of what a trigger is doing over
-/// there — and D-9. The arm used to answer `not_routed_yet` when no worker was installed, the worker
-/// is built only once the app holds a lease for the server, and the web swallowed the refusal into an
-/// empty state. So a signed-out app and an app with nothing held up drew the same screen.
-/// `workerActive` is the difference, and a read that always succeeds is what lets the screen say so.
-#[tokio::test]
-async fn a_trigger_read_succeeds_with_no_worker_and_reports_that_there_is_none() {
-    let harness = boot().await;
-
-    let event = harness.control(serde_json::json!({ "type": "trigger.list" })).await;
-    let state = result_of(&event);
-    assert_eq!(state["workerActive"], false, "no worker is built in this harness");
-    assert_eq!(state["running"], serde_json::json!([]));
-    assert_eq!(state["skipped"], serde_json::json!([]));
-    // The old answer, which is what made the empty lists unreadable.
-    assert_eq!(event["type"], "command.completed", "a read must not be a refusal: {event}");
+/// The inner command of `protocol/fixtures/<name>.json`, without the fields `post` sets itself.
+fn fixture_inner(name: &str) -> serde_json::Value {
+    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join(format!("../../protocol/fixtures/{name}.json"));
+    let text = std::fs::read_to_string(&path).unwrap_or_else(|e| panic!("{}: {e}", path.display()));
+    let mut fixture: serde_json::Value = serde_json::from_str(&text).expect("fixture json");
+    let mut inner = fixture["inner"].take();
+    let object = inner.as_object_mut().expect("an inner object");
+    for key in ["commandId", "clientRequestId", "conversationId", "generation", "issuedAtMs", "expectedRevision"] {
+        object.remove(key);
+    }
+    inner
 }
 
 // ---------------------------------------------------------------------------

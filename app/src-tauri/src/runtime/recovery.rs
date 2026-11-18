@@ -24,8 +24,8 @@
 //! precaution, it is the requirement: a command that was accepted and whose result was never
 //! recorded may have already created the issue, pushed the branch or written the file. Running it
 //! again is the one outcome worse than admitting it is unknown. The structural guarantee is that
-//! this module holds no [`CommandBackend`](super::commands::CommandBackend), no
-//! [`SessionLauncher`](super::triggers::SessionLauncher) and nothing that can start a process —
+//! this module holds no [`CommandBackend`](super::commands::CommandBackend) and nothing that can
+//! start a process —
 //! what it holds is a [`RecoveryProbe`], whose whole vocabulary is questions.
 //!
 //! ## Why a new event rather than `turn.ended { outcome: "unknown" }`
@@ -69,8 +69,7 @@ use rusqlite::OptionalExtension;
 
 use crate::storage::EVENTS_TABLE;
 
-use super::context::{EventScope, RuntimeContext, RuntimeError};
-use super::jobs::{self, JobStatus, JobStore};
+use super::context::{RuntimeContext, RuntimeError};
 use super::outbox::{EventLog, Outbox, CURSOR_START};
 use super::protocol::{InnerEvent, TurnUnverified};
 use super::turns;
@@ -137,25 +136,6 @@ pub trait RecoveryProbe: Send + Sync {
     fn native_session_found<'a>(&'a self, facts: &'a SessionFacts) -> BoxFuture<'a, bool>;
 }
 
-/// The personal-trigger worker, as this module needs it.
-///
-/// The same one method [`auth::lifecycle::TriggerControl`](crate::auth::lifecycle::TriggerControl)
-/// exposes, and deliberately not a second path: a trigger job that has to be reported aborted is
-/// reported by the code that already knows how (`triggers::abort_running` sends the report *before*
-/// killing the session, so the server does not keep the job `running` until its lease lapses). This
-/// trait exists only so `recovery` does not depend on `auth`.
-pub trait TriggerAbort: Send + Sync {
-    fn abort_running<'a>(&'a self, deployment_id: &'a str, reason: &'a str) -> BoxFuture<'a, bool>;
-}
-
-impl TriggerAbort for super::triggers::TriggerWorker {
-    fn abort_running<'a>(&'a self, deployment_id: &'a str, reason: &'a str) -> BoxFuture<'a, bool> {
-        Box::pin(async move {
-            super::triggers::TriggerWorker::abort_running(self, deployment_id, reason).await
-        })
-    }
-}
-
 // ---------------------------------------------------------------------------
 // What it found
 // ---------------------------------------------------------------------------
@@ -186,10 +166,6 @@ pub struct DeploymentReport {
     pub unverified_commands: usize,
     /// Un-acknowledged outbox envelopes. Not modified either.
     pub outbox_pending: usize,
-    /// Jobs moved to `failed { app_restart }` because their pid is gone.
-    pub failed_jobs: Vec<String>,
-    /// Whether a claimed trigger job was reported aborted to the server.
-    pub trigger_aborted: bool,
 }
 
 /// Every server's report.
@@ -202,10 +178,6 @@ impl StartupReport {
     pub fn unverified_turns(&self) -> usize {
         self.deployments.iter().map(|d| d.unverified_turns.len()).sum()
     }
-
-    pub fn failed_jobs(&self) -> usize {
-        self.deployments.iter().map(|d| d.failed_jobs.len()).sum()
-    }
 }
 
 // ---------------------------------------------------------------------------
@@ -216,30 +188,11 @@ impl StartupReport {
 pub struct Recovery {
     ctx: Arc<dyn RuntimeContext>,
     probe: Arc<dyn RecoveryProbe>,
-    /// The store dispatch runs jobs in. `None` when there is no job machinery (a test, or a build
-    /// without it) — the pass then has no jobs to reconcile rather than failing.
-    jobs: Option<JobStore>,
-    triggers: std::sync::Mutex<Option<Arc<dyn TriggerAbort>>>,
 }
 
 impl Recovery {
     pub fn new(ctx: Arc<dyn RuntimeContext>, probe: Arc<dyn RecoveryProbe>) -> Recovery {
-        Recovery {
-            ctx,
-            probe,
-            jobs: None,
-            triggers: std::sync::Mutex::new(None),
-        }
-    }
-
-    pub fn with_jobs(mut self, jobs: JobStore) -> Recovery {
-        self.jobs = Some(jobs);
-        self
-    }
-
-    /// Hands over the trigger worker once it exists. Replaces any previous one.
-    pub fn set_triggers(&self, triggers: Arc<dyn TriggerAbort>) {
-        *self.triggers.lock().expect("recovery lock") = Some(triggers);
+        Recovery { ctx, probe }
     }
 
     /// The whole startup pass, over every registered server.
@@ -315,17 +268,6 @@ impl Recovery {
             .map(|pending| pending.len())
             .unwrap_or(0);
 
-        if let Some(jobs) = self.jobs.as_ref() {
-            report.failed_jobs = self.fail_dead_jobs(jobs, deployment_id).await;
-        }
-
-        let triggers = self.triggers.lock().expect("recovery lock").clone();
-        if let Some(triggers) = triggers {
-            report.trigger_aborted = triggers
-                .abort_running(deployment_id, REASON_APP_RESTART)
-                .await;
-        }
-
         report
     }
 
@@ -370,46 +312,6 @@ impl Recovery {
             seq: recorded.seq,
             native_session_found,
         })
-    }
-
-    /// `running` jobs whose process is gone become `failed { app_restart }`.
-    ///
-    /// The transcript is untouched: `stdout_log`/`stderr_log` are the only record of what the agent
-    /// did before the app died, and a job that cannot be accounted for is precisely the one whose
-    /// log somebody will read. `mark_failed` writes the reason into `error`; nothing deletes files.
-    async fn fail_dead_jobs(&self, jobs: &JobStore, deployment_id: &str) -> Vec<String> {
-        let mut failed = Vec::new();
-        for id in jobs.live_ids().await {
-            let Some(job) = jobs.get_internal(&id).await else {
-                continue;
-            };
-            if job.deployment_id != deployment_id || job.status != JobStatus::Running {
-                continue;
-            }
-            if job.pid.is_some_and(|pid| self.probe.process_alive(pid)) {
-                continue;
-            }
-            let updated = jobs
-                .update(&id, |j| jobs::mark_failed(j, REASON_APP_RESTART.to_string()))
-                .await;
-            if let Some(job) = updated {
-                // The same name and scope `dispatch::emit_update` uses, so a subscriber following
-                // one job cannot tell a restart-failure from any other transition by shape.
-                match serde_json::to_value(&job) {
-                    Ok(payload) => self.ctx.emit(
-                        EventScope::Conversation {
-                            deployment_id: job.deployment_id.clone(),
-                            conversation_id: job.id.clone(),
-                        },
-                        jobs::EVENT_JOB_UPDATE,
-                        payload,
-                    ),
-                    Err(e) => eprintln!("작업 이벤트를 만들 수 없습니다: {e}"),
-                }
-                failed.push(id);
-            }
-        }
-        failed
     }
 }
 
@@ -688,26 +590,6 @@ impl LeaseRecheck for crate::auth::lease::LeaseManager {
     }
 }
 
-/// The trigger worker's polling schedule, as the sleep watcher needs it.
-///
-/// "Backoff reset" in the ticket's sense: the loop sleeps a fixed minute between passes on a
-/// monotonic timer, so a machine that slept an hour wakes up with most of that minute still to run
-/// and a queue that has been waiting the whole time. Polling once immediately is what resets it.
-pub trait PollReset: Send + Sync {
-    fn poll_now<'a>(&'a self, deployment_id: &'a str) -> BoxFuture<'a, ()>;
-}
-
-impl PollReset for super::triggers::TriggerWorker {
-    fn poll_now<'a>(&'a self, deployment_id: &'a str) -> BoxFuture<'a, ()> {
-        // A poke, not a pass: since IST-29 a pass lasts as long as the jobs it starts, and the
-        // sleep watcher must not wait minutes on one server's agents before renewing the next
-        // server's lease. The loop polls at once; an unregistered server has no loop to wake.
-        Box::pin(async move {
-            super::triggers::TriggerWorker::poll_now(self, deployment_id);
-        })
-    }
-}
-
 /// Measures wall-clock time against monotonic time.
 ///
 /// The two clocks answer different questions and that is the whole mechanism: `Instant` stops while
@@ -761,7 +643,6 @@ impl SleepDetector {
 pub async fn watch_for_sleep(
     ctx: Arc<dyn RuntimeContext>,
     leases: Arc<dyn LeaseRecheck>,
-    triggers: Option<Arc<dyn PollReset>>,
 ) {
     let mut detector = SleepDetector::new(ctx.as_ref());
     loop {
@@ -771,8 +652,8 @@ pub async fn watch_for_sleep(
         let Some(drift_ms) = detector.check(ctx.as_ref()) else {
             continue;
         };
-        eprintln!("[relay] 절전 복귀 감지 ({drift_ms}ms) — 임대·트리거를 다시 확인합니다");
-        on_resume(Arc::clone(&leases), triggers.clone()).await;
+        eprintln!("[relay] 절전 복귀 감지 ({drift_ms}ms) — 임대를 다시 확인합니다");
+        on_resume(Arc::clone(&leases)).await;
     }
 }
 
@@ -781,12 +662,9 @@ pub async fn watch_for_sleep(
 /// Loopback sessions are absent on purpose: their idle limit is compared on the wall clock
 /// (`transport::session::expired`), so a machine that slept past it finds them expired on the next
 /// `resolve` with nothing to trigger. Asserted in `tests/recovery.rs`.
-pub async fn on_resume(leases: Arc<dyn LeaseRecheck>, triggers: Option<Arc<dyn PollReset>>) {
+pub async fn on_resume(leases: Arc<dyn LeaseRecheck>) {
     for deployment_id in leases.deployments() {
         leases.renew_now(&deployment_id).await;
-        if let Some(triggers) = triggers.as_ref() {
-            triggers.poll_now(&deployment_id).await;
-        }
     }
 }
 
@@ -978,43 +856,6 @@ mod tests {
 
         // Still reserved afterwards, which is what makes the resend answer 확인 불가 rather than run.
         assert_eq!(accepted_without_result(ctx.as_ref(), A).unwrap(), 1);
-    }
-
-    #[tokio::test]
-    async fn a_running_job_whose_pid_is_gone_fails_with_its_log_intact() {
-        let (ctx, probe) = fixture();
-        let dir = tempfile::tempdir().expect("temp dir");
-        let log = dir.path().join("stdout.log");
-        std::fs::write(&log, b"tool output\n").expect("write log");
-
-        let jobs = JobStore::new(2);
-        let mut job = jobs::Job::new(
-            A.into(),
-            "DEV-1".into(),
-            jobs::JobMode::Execute,
-            "rnr_1".into(),
-            "sonnet".into(),
-        );
-        jobs::mark_started(&mut job);
-        job.pid = Some(4242);
-        job.stdout_log = Some(log.to_string_lossy().into_owned());
-        let job_id = job.id.clone();
-        jobs.insert(job).await;
-
-        let recovery = Recovery::new(ctx.clone() as Arc<dyn RuntimeContext>, probe.clone())
-            .with_jobs(jobs.clone());
-        let report = recovery.reconcile_deployment(A).await;
-
-        assert_eq!(report.failed_jobs, vec![job_id.clone()]);
-        let after = jobs.get(A, &job_id).await.expect("job");
-        assert_eq!(after.status, JobStatus::Failed);
-        assert_eq!(after.error.as_deref(), Some(REASON_APP_RESTART));
-        assert!(log.exists(), "the transcript is the only record of what ran");
-        assert_eq!(
-            std::fs::read_to_string(&log).unwrap(),
-            "tool output\n",
-            "and it is not rewritten either"
-        );
     }
 
     #[test]

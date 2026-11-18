@@ -21,8 +21,14 @@ use std::sync::atomic::AtomicBool;
 use std::sync::Arc;
 use tokio::sync::mpsc::UnboundedSender;
 
-use crate::runtime::jobs::ChatMessage;
 use crate::runtime::runners::Runner;
+
+#[derive(serde::Serialize, serde::Deserialize, Clone, Debug)]
+#[serde(rename_all = "camelCase")]
+pub struct ChatMessage {
+    pub role: String, // "user" | "assistant" | "system"
+    pub content: String,
+}
 
 #[derive(Default, Debug)]
 pub struct RunResult {

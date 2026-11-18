@@ -26,7 +26,6 @@ import {
   settingsSetStartInTray,
   settingsSetUpdateAddress,
   settingsSetDeviceName,
-  settingsSetTriggerMaxConcurrent,
   settingsUpdateStatus,
   browsersList,
   browsersRevoke,
@@ -55,7 +54,6 @@ import { standaloneStatus, type StandaloneView } from './standaloneApi'
 const SECTIONS = [
   { id: 'device', label: '기기' },
   { id: 'servers', label: '서버 목록' },
-  { id: 'triggers', label: '개인 트리거' },
   { id: 'browsers', label: '연결된 브라우저' },
   { id: 'features', label: '지원 기능' },
   { id: 'diagnostics', label: '진단' },
@@ -414,7 +412,6 @@ async function load() {
     keepWindowLogins.value = settings.value.keepWindowLogins
     startInTray.value = settings.value.startInTray
     updateAddress.value = settings.value.updateAddress
-    maxConcurrent.value = settings.value.triggerMaxConcurrent
     loadError.value = null
   } catch (e) {
     loadError.value = asIpcError(e)
@@ -612,32 +609,6 @@ async function toggleKeepWindowLogins(event: Event) {
   } catch (e) {
     loadError.value = asIpcError(e)
     keepWindowLogins.value = settings.value?.keepWindowLogins ?? true
-  }
-}
-
-// ---------- concurrent trigger jobs (IST-29) ----------
-//
-// How many personal-trigger jobs this computer runs at once, every server together. Jobs in one
-// checkout still run one after another; this caps how many checkouts are worked on at the same time.
-
-const maxConcurrent = ref(10)
-const maxConcurrentSaved = ref(false)
-const maxConcurrentError = ref('')
-
-async function saveMaxConcurrent() {
-  maxConcurrentSaved.value = false
-  maxConcurrentError.value = ''
-  const limit = settings.value?.triggerMaxConcurrentLimit ?? 20
-  const value = Number(maxConcurrent.value)
-  if (!Number.isInteger(value) || value < 1 || value > limit) {
-    maxConcurrentError.value = `1 이상 ${limit} 이하의 정수를 입력하십시오.`
-    return
-  }
-  try {
-    maxConcurrent.value = await settingsSetTriggerMaxConcurrent(value)
-    maxConcurrentSaved.value = true
-  } catch (e) {
-    maxConcurrentError.value = asIpcError(e).message
   }
 }
 
@@ -967,26 +938,6 @@ async function toggleRemote(row: DeploymentView, event: Event) {
           <span>앱을 다시 열어도 서버 창의 로그인을 유지 (키체인에 보관, 끄면 모두 지움)</span>
         </span>
       </label>
-      <label class="field">
-        <span>최대 동시 실행 세션 수</span>
-        <span class="inline">
-          <input
-            v-model.number="maxConcurrent"
-            type="number"
-            min="1"
-            :max="settings?.triggerMaxConcurrentLimit ?? 20"
-            step="1"
-            @keyup.enter="saveMaxConcurrent"
-          />
-          <button type="button" @click="saveMaxConcurrent">저장</button>
-          <em v-if="maxConcurrentSaved" class="ok">저장됨</em>
-          <em v-if="maxConcurrentError" class="error">{{ maxConcurrentError }}</em>
-        </span>
-      </label>
-      <p class="note">
-        개인 트리거 작업을 이 컴퓨터에서 동시에 몇 개까지 실행할지 정합니다(모든 서버 합계, 기본 10).
-        같은 이슈의 작업은 이 값과 관계없이 한 번에 하나씩 실행하고, 나머지는 대기열에 남습니다.
-      </p>
       <dl class="facts">
         <dt>설치 ID</dt>
         <dd>{{ settings?.installId ?? '—' }}</dd>
@@ -1166,17 +1117,6 @@ async function toggleRemote(row: DeploymentView, event: Event) {
     <!-- The 단독버전 page itself, without its back link and title (IST-86-5). Mounted while the entry
          is there rather than while it is selected, so a half-filled first-run form survives too. -->
     <Standalone v-if="standaloneEntry" v-show="section === 'standalone'" embedded @view="noteStandalone" />
-
-    <section v-show="section === 'triggers'">
-      <h2 class="card-title"><svg class="ico" viewBox="0 0 24 24" aria-hidden="true" v-html="SECTION_ICONS.triggers"></svg>개인 트리거</h2>
-      <p class="note">
-        개인 트리거가 만든 작업은 별도 승인 없이 이 컴퓨터에서 바로 실행됩니다(최대 1분 안에 가져옵니다).
-        트리거와 이 컴퓨터의 연결 모두 본인 계정으로 만든 것이기 때문입니다. 실행 권한은 트리거에 설정한
-        권한 모드를 넘지 않고, 폴더 매핑이 있는 프로젝트의 작업만, 위의 최대 동시 실행 세션 수까지 실행합니다.
-        24시간이 지난 작업은 자동으로 시작하지 않습니다. 가져가지 못한 작업의 이유(폴더 매핑 없음 등)는
-        웹의 개인 트리거 화면에 표시됩니다.
-      </p>
-    </section>
 
     <!-- RLY-4-4. Which browsers may drive this computer, and which of them can read the records the
          server holds. Two permissions, two columns: approving a browser lets it send commands, and

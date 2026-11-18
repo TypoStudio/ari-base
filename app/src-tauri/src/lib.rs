@@ -210,13 +210,9 @@ pub(crate) fn start_lease_for(
         eprintln!("[relay] {deployment_id} 의 등록이 없거나 조직이 없어 임대를 시작하지 않습니다");
         return;
     };
-    // The trigger loop and the relayed-conversation loop sign with the device id too, and they were
-    // only ever started at boot. A re-pairing replaces this computer's device on the server and
-    // revokes the old one, so a loop left on the old id was answered `410 DEVICE_REVOKED` on every
-    // poll — trigger jobs stayed `queued` until the app was restarted, with the lease reading fine.
-    let triggers = app
-        .try_state::<std::sync::Arc<runtime::triggers::TriggerWorker>>()
-        .map(|state| std::sync::Arc::clone(state.inner()));
+    // The relayed-conversation loop signs with the device id too, and it was only ever started at
+    // boot. A re-pairing replaces this computer's device on the server and revokes the old one, so
+    // a loop left on the old id was answered `410 DEVICE_REVOKED` on every poll.
     // Only a loop that is already running: 원격 접근 is switched on separately (design §7), and a
     // pairing must not start it.
     let remote = app
@@ -226,14 +222,6 @@ pub(crate) fn start_lease_for(
     // A tokio context: the loops are spawned tasks.
     let leases = std::sync::Arc::clone(leases.inner());
     tauri::async_runtime::block_on(async move {
-        if let Some(triggers) = triggers {
-            triggers.start_for(runtime::triggers::TriggerDeployment {
-                deployment_id: lease.deployment_id.clone(),
-                device_id: lease.device_id.clone(),
-                org_id: lease.org_id.clone(),
-                account_user_id: lease.account_user_id.clone(),
-            });
-        }
         if let Some(remote) = remote {
             // 원격 접근 runs one loop per server on one device (IST-75). With a second account now
             // connected there is no single device left to sign it with, so it stops rather than
@@ -613,8 +601,6 @@ pub fn run() {
             commands_settings::settings_set_device_name,
             // RLY-5-5. Launch at login is a property of this computer, not of any server.
             commands_settings::settings_set_autostart,
-            // IST-29. How many trigger jobs run at once is this computer's limit too.
-            commands_settings::settings_set_trigger_max_concurrent,
             // IST-86-4 (U4). Whether window logins are kept across a restart.
             commands_settings::settings_set_keep_window_logins,
             // Whether a launch starts in the tray with no window.
@@ -797,7 +783,6 @@ pub fn run() {
                     std::sync::Arc::new(transport::PausedDeployments::new()),
                     std::sync::Arc::new(backend.sessions().clone())
                         as std::sync::Arc<dyn auth::SessionControl>,
-                    backend.jobs().clone(),
                     // RLY-4-10: 이 서버 연결 해제 — a signed `DELETE /api/agent/devices/:id`,
                     // which revokes the device and the agent token pairing minted with it. There is
                     // no account sign-out any more because there is no separate account sign-in.
@@ -857,41 +842,8 @@ pub fn run() {
                     runtime_ref.clone(),
                     backend.sessions().clone(),
                 )),
-                std::sync::Arc::new(runtime::quickchat::RuntimeJobDispatcher::new(
-                    runtime_ref.clone(),
-                    backend.jobs().clone(),
-                )),
+                std::sync::Arc::new(runtime::quickchat::NoJobDispatcher),
             )));
-
-            // The personal-trigger worker (RLY-3-7). Built from the *same* backend as the leases,
-            // for the same reason: its jobs run in the session store the lease loop interrupts, and
-            // they queue behind the work-tree locks of the job store. It is gated on the lease —
-            // a server whose lease is not Active is not polled at all — so it is only built when
-            // there are leases to gate it with.
-            let triggers = leases.as_ref().map(|leases| {
-                let worker = runtime::triggers::TriggerWorker::new(
-                    runtime_ref.clone(),
-                    std::sync::Arc::new(transport::remote::HttpTriggerApi),
-                    std::sync::Arc::new(runtime::triggers::RuntimeSessionLauncher::new(
-                        runtime_ref.clone(),
-                        backend.sessions().clone(),
-                    )),
-                    backend.jobs().clone(),
-                    // RLY-5-4: a paused server is not polled either, and it stops being polled
-                    // without the pause having to deregister the loop — see `PausableLeaseGate`.
-                    std::sync::Arc::new(auth::PausableLeaseGate::new(
-                        std::sync::Arc::clone(leases) as std::sync::Arc<dyn auth::LeaseGate>,
-                        std::sync::Arc::clone(&pauses),
-                    )) as std::sync::Arc<dyn auth::LeaseGate>,
-                );
-                // `trigger.list` is a read of this worker's state, and the command core reaches it
-                // through the backend.
-                backend.set_triggers(std::sync::Arc::clone(&worker));
-                lifecycle.set_triggers(
-                    std::sync::Arc::clone(&worker) as std::sync::Arc<dyn auth::TriggerControl>
-                );
-                worker
-            });
 
             // What the relayed path (RLY-4-3) needs from the loopback block below: the *same* command
             // core, so there is one de-duplication store and one event log across both connection
@@ -1019,23 +971,12 @@ pub fn run() {
             // compares against *is* the restored index: asked before, it would find no session for
             // any conversation and mark every open turn unverified on the strength of a read that
             // had not happened yet.
-            let recovery = std::sync::Arc::new(
-                runtime::recovery::Recovery::new(
-                    runtime_ref.clone(),
-                    std::sync::Arc::new(runtime::recovery::SessionStoreProbe::new(
-                        backend.sessions().clone(),
-                    )),
-                )
-                .with_jobs(backend.jobs().clone()),
-            );
-            // A trigger job the last run had claimed is reported aborted through the worker's own
-            // path (`triggers::abort_running` reports before it kills), so the server stops showing
-            // it as running instead of waiting out its lease.
-            if let Some(triggers) = triggers.as_ref() {
-                recovery.set_triggers(
-                    std::sync::Arc::clone(triggers) as std::sync::Arc<dyn runtime::recovery::TriggerAbort>
-                );
-            }
+            let recovery = std::sync::Arc::new(runtime::recovery::Recovery::new(
+                runtime_ref.clone(),
+                std::sync::Arc::new(runtime::recovery::SessionStoreProbe::new(
+                    backend.sessions().clone(),
+                )),
+            ));
             for record in &deployments {
                 let backend = std::sync::Arc::clone(&backend);
                 let recovery = std::sync::Arc::clone(&recovery);
@@ -1049,15 +990,11 @@ pub fn run() {
                     // Design §8 — a turn the last run started and never finished is marked
                     // 중단·확인 불가 and its conversation's generation moves on. Nothing is re-run.
                     let report = recovery.reconcile_deployment(&deployment_id).await;
-                    if !report.unverified_turns.is_empty()
-                        || !report.failed_jobs.is_empty()
-                        || report.unverified_commands > 0
-                    {
+                    if !report.unverified_turns.is_empty() || report.unverified_commands > 0 {
                         eprintln!(
-                            "[relay] 재시작 정리 {deployment_id}: 확인 불가 턴 {}건 · 확인 불가 명령 {}건 · 실패 처리한 작업 {}건 · 전송 대기 {}건",
+                            "[relay] 재시작 정리 {deployment_id}: 확인 불가 턴 {}건 · 확인 불가 명령 {}건 · 전송 대기 {}건",
                             report.unverified_turns.len(),
                             report.unverified_commands,
-                            report.failed_jobs.len(),
                             report.outbox_pending,
                         );
                     }
@@ -1163,51 +1100,19 @@ pub fn run() {
                 // A suspended machine comes back with every server-granted deadline older than the
                 // monotonic timers noticed — `tokio::time::sleep` stops with the machine and
                 // `SystemTime` does not — so the gap between the two clocks is measured and a jump
-                // past a minute re-checks the leases and polls the trigger queues at once instead of
-                // waiting out the rest of the interval.
+                // past a minute re-checks the leases at once instead of waiting out the rest of the
+                // interval.
                 let watcher_ctx = runtime_ref.clone();
                 let watcher_leases =
                     std::sync::Arc::clone(leases) as std::sync::Arc<dyn runtime::recovery::LeaseRecheck>;
-                let watcher_polls = triggers.as_ref().map(|triggers| {
-                    std::sync::Arc::clone(triggers) as std::sync::Arc<dyn runtime::recovery::PollReset>
-                });
                 tauri::async_runtime::spawn(async move {
-                    runtime::recovery::watch_for_sleep(watcher_ctx, watcher_leases, watcher_polls)
-                        .await;
+                    runtime::recovery::watch_for_sleep(watcher_ctx, watcher_leases).await;
                 });
                 app.manage(std::sync::Arc::clone(leases));
             }
             // The tray's 전체 작업 중단 and the settings window's pause and 연결 해제 all reach the
             // coordinator through managed state (RLY-5-4).
             app.manage(std::sync::Arc::clone(&lifecycle));
-
-            // The trigger loops, alongside the lease loops and over the same enrolment rows: a
-            // server this app holds no `deviceId` on has nothing to sign a queue listing with.
-            if let Some(triggers) = triggers.as_ref() {
-                let enrolled = runtime_ref
-                    .storage()
-                    .map_err(|e| e.to_string())
-                    .and_then(|s| auth::load_enrollments(s.conn()).map_err(|e| e.to_string()));
-                match enrolled {
-                    Ok(rows) => {
-                        tauri::async_runtime::block_on(async {
-                            for row in rows {
-                                let Some(org_id) = row.org_ids.first().cloned() else {
-                                    continue; // already reported by the lease loop above
-                                };
-                                triggers.start_for(runtime::triggers::TriggerDeployment {
-                                    deployment_id: row.deployment_id,
-                                    device_id: row.device_id,
-                                    org_id,
-                                    account_user_id: row.account_user_id,
-                                });
-                            }
-                        });
-                    }
-                    Err(e) => eprintln!("[relay] 트리거 워커를 시작하지 못했습니다: {e}"),
-                }
-                app.manage(std::sync::Arc::clone(triggers));
-            }
 
             // The server-relayed conversation path (RLY-4-3). One independent loop, outbox and
             // backoff state per server (D8), started only for a server that has `remote_enabled` set
@@ -1309,12 +1214,8 @@ pub fn run() {
             }
 
             tray::create_tray(app.handle())?;
-            // IST-14. The same stores every conversation, trigger and quick chat runs in.
-            tray::spawn_busy_indicator(
-                app.handle(),
-                backend.sessions().clone(),
-                backend.jobs().clone(),
-            );
+            // IST-14. The same store every conversation and quick chat runs in.
+            tray::spawn_busy_indicator(app.handle(), backend.sessions().clone());
 
             // RLY-5-5. After the tray, because the tray is where the user can also ask for a check
             // and the menu should exist before the first automatic one can put a dialog up. Startup

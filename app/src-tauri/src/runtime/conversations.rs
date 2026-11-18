@@ -394,30 +394,6 @@ pub fn session_joins(
     Ok(rows)
 }
 
-/// The issue conversations of one issue under one server, most recently updated first (IST-48).
-/// A quick chat is not one of them even when it names the issue — its turns are the app's own loop.
-pub fn of_issue(
-    ctx: &dyn RuntimeContext,
-    deployment_id: &str,
-    issue_code: &str,
-) -> Result<Vec<String>, RuntimeError> {
-    let storage = ctx.storage()?;
-    let mut stmt = storage
-        .conn()
-        .prepare(
-            "SELECT conversation_id FROM conversations
-              WHERE deployment_id = ?1 AND issue_id = ?2 AND kind = 'issue'
-              ORDER BY updated_at DESC, conversation_id",
-        )
-        .map_err(|e| storage_error("prepare issue conversations", e))?;
-    let rows = stmt
-        .query_map(rusqlite::params![deployment_id, issue_code], |row| row.get::<_, String>(0))
-        .map_err(|e| storage_error("read issue conversations", e))?
-        .collect::<Result<Vec<_>, _>>()
-        .map_err(|e| storage_error("read issue conversations", e))?;
-    Ok(rows)
-}
-
 /// Whether this server owns this conversation. The durable half of
 /// [`ScopeCheck::owns_conversation`](super::commands::ScopeCheck::owns_conversation).
 pub fn exists(

@@ -27,7 +27,7 @@ use tokio::sync::mpsc::UnboundedSender;
 
 use super::util::{cancel_waiter, kill_process_group, HARD_TIMEOUT, MAX_OUTPUT_BYTES, RUN_TIMEOUT};
 use super::{LogPaths, RunProgress, RunResult};
-use crate::runtime::jobs::ChatMessage;
+use crate::runtime::transports::ChatMessage;
 use crate::runtime::runners::CliRunner;
 
 /// Model flag by CLI type, for runners whose argsTemplate does not spell `{{model}}`.

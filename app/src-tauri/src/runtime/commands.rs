@@ -1127,7 +1127,6 @@ fn starts_a_turn(inner: &InnerCommand) -> bool {
         InnerCommand::ConversationStart(_)
             | InnerCommand::ConversationPrompt(_)
             | InnerCommand::ConversationResume(_)
-            | InnerCommand::JobDispatch(_)
     )
 }
 
@@ -1210,7 +1209,6 @@ fn event_for(
 pub struct RuntimeBackend {
     ctx: super::SharedRuntime,
     sessions: super::sessions::SessionStore,
-    jobs: super::jobs::JobStore,
     /// `(deploymentId, conversationId) -> session id`. D8: keyed on the pair.
     session_ids: Mutex<HashMap<(String, String), String>>,
     /// The quick-chat coordinator (RLY-3-6), attached after construction for the same reason the
@@ -1218,11 +1216,6 @@ pub struct RuntimeBackend {
     /// build that never started one, and then a `quick.*` command is refused rather than silently
     /// doing nothing.
     quickchat: Mutex<Option<Arc<super::quickchat::QuickChat>>>,
-    /// The personal-trigger worker (RLY-3-7), attached after construction because it is built
-    /// *from* this backend's session store and job locks — `trigger.list` is a read of its state.
-    /// `None` in a build that never started one, and then the command is refused rather than
-    /// answered with an empty list that would read as "nothing is waiting for approval".
-    triggers: Mutex<Option<Arc<super::triggers::TriggerWorker>>>,
     /// What `conversation.share` needs (RLY-4-3b): the **core's** outbox, so a backfill counts against
     /// the same ceiling the core refuses new turns on, and the one call that deletes a server copy.
     ///
@@ -1246,10 +1239,6 @@ pub struct RuntimeBackend {
     >,
 }
 
-/// How many jobs may run at once. The desktop app's number, kept so a port does not change
-/// behaviour.
-const MAX_CONCURRENT_JOBS: usize = 2;
-
 /// `workspace.cli-sessions` with no `limit`. The desktop caller's own default.
 const DEFAULT_CLI_SESSIONS: u32 = 30;
 
@@ -1264,9 +1253,7 @@ impl RuntimeBackend {
         RuntimeBackend {
             ctx,
             sessions: super::sessions::SessionStore::new(),
-            jobs: super::jobs::JobStore::new(MAX_CONCURRENT_JOBS),
             session_ids: Mutex::new(HashMap::new()),
-            triggers: Mutex::new(None),
             quickchat: Mutex::new(None),
             share: Mutex::new(None),
             remote_attachments: Mutex::new(None),
@@ -1289,11 +1276,6 @@ impl RuntimeBackend {
         api: Arc<dyn super::share::ShareApi>,
     ) {
         *self.share.lock().expect("share lock") = Some((outbox, api));
-    }
-
-    /// Hands the backend the trigger worker, once it exists. Replaces any previous one.
-    pub fn set_triggers(&self, worker: Arc<super::triggers::TriggerWorker>) {
-        *self.triggers.lock().expect("trigger worker lock") = Some(worker);
     }
 
     /// Hands the backend the quick-chat coordinator (RLY-3-6). Replaces any previous one.
@@ -1333,10 +1315,6 @@ impl RuntimeBackend {
 
     pub fn sessions(&self) -> &super::sessions::SessionStore {
         &self.sessions
-    }
-
-    pub fn jobs(&self) -> &super::jobs::JobStore {
-        &self.jobs
     }
 
     /// Brings one server's sessions back after a restart, and with them the conversation join.
@@ -1461,7 +1439,6 @@ impl RuntimeBackend {
                 isolated: false,
                 connect_mcp: None,
                 job_token: None,
-                job_lease: None,
                 // The replacement runs as the conversation's own account (IST-75).
                 account_user_id: super::conversations::account_of(
                     self.ctx.as_ref(),
@@ -1663,7 +1640,6 @@ impl CommandBackend for RuntimeBackend {
                                 isolated: false,
                                 connect_mcp: None,
                                 job_token: None,
-                                job_lease: None,
                                 // The starting browser's account (IST-75), which the core has
                                 // already recorded on the conversation row.
                                 account_user_id: request.account_user_id.clone(),
@@ -1968,92 +1944,6 @@ impl CommandBackend for RuntimeBackend {
                     )
                     .await?;
                     Ok(serde_json::json!({ "decision": respond.decision }))
-                }
-                // RLY-3-4. The directory is `workspaceId` resolved here and nowhere else: the
-                // command has no `cwd` field, so `sandbox::root_for` is the only way this reaches a
-                // path, and the path never travels back — the job record carries the id instead.
-                InnerCommand::JobDispatch(job) => {
-                    let root = super::sandbox::root_for(
-                        self.ctx.as_ref(),
-                        &deployment,
-                        &job.workspace_id,
-                    )
-                    .await
-                    .map_err(workspace_rejection)?;
-                    let mode = match job.job_kind.as_str() {
-                        "design" => super::jobs::JobMode::Design,
-                        _ => super::jobs::JobMode::Execute,
-                    };
-                    let dispatched = super::dispatch::dispatch(
-                        &self.ctx,
-                        &self.jobs,
-                        super::dispatch::DispatchInput {
-                            issue_code: job
-                                .issue_code
-                                .clone()
-                                .or_else(|| job.task_name.clone())
-                                .unwrap_or_default(),
-                            mode,
-                            runner_id: job.runner_id.clone(),
-                            model: job.model.clone().unwrap_or_default(),
-                            prompt: job.prompt.clone().unwrap_or_default(),
-                            cwd: Some(root.display().to_string()),
-                            messages: Vec::new(),
-                            previous_session_id: job.previous_session_id.clone(),
-                            deployment_id: deployment.clone(),
-                            workspace_id: Some(job.workspace_id.clone()),
-                        },
-                    )
-                    .await?;
-                    Ok(serde_json::json!({ "jobId": dispatched.id }))
-                }
-                InnerCommand::JobCancel(cancel) => {
-                    // `job_not_found` for an id this server does not have, which is the code
-                    // `job.get` already answers and the one README §8 lists — and, for the reason D8
-                    // gives everywhere, also the answer for another server's job. Checked here
-                    // because `JobStore::request_cancel` spells both "no such job" and "nothing to
-                    // signal" as one plain string, and a browser has to tell them apart: one is a
-                    // stale id it should stop showing, the other is worth a retry.
-                    if self.jobs.get(&deployment, &cancel.job_id).await.is_none() {
-                        return Err(job_not_found(&cancel.job_id));
-                    }
-                    super::dispatch::cancel_job(&self.jobs, &deployment, &cancel.job_id).await?;
-                    Ok(serde_json::json!({ "cancelled": true }))
-                }
-                // The three reads of the 작업 group. Masked by [`masked_job`], which is the only
-                // place a `Job` becomes something the browser sees.
-                InnerCommand::JobList(_) => {
-                    let jobs = self.jobs.list(&deployment).await;
-                    Ok(serde_json::json!({
-                        "jobs": jobs.iter().map(masked_job).collect::<Vec<_>>(),
-                    }))
-                }
-                InnerCommand::JobGet(get) => {
-                    let job = self
-                        .jobs
-                        .get(&deployment, &get.job_id)
-                        .await
-                        .ok_or_else(|| job_not_found(&get.job_id))?;
-                    Ok(masked_job(&job))
-                }
-                // The log file's path comes off the job record. There is no path argument and no
-                // way to make one — `docs/relay-command-map.md`, 작업.
-                InnerCommand::JobLog(log) => {
-                    let job = self
-                        .jobs
-                        .get(&deployment, &log.job_id)
-                        .await
-                        .ok_or_else(|| job_not_found(&log.job_id))?;
-                    let path = match log.stream.as_str() {
-                        "stderr" => job.stderr_log.clone(),
-                        _ => job.stdout_log.clone(),
-                    };
-                    // No file yet is not an error: a queued job has produced nothing, and an empty
-                    // answer says that without inventing a failure.
-                    let Some(path) = path else {
-                        return Ok(serde_json::json!({ "text": "", "truncated": false }));
-                    };
-                    read_job_log(std::path::Path::new(&path), log.tail_bytes).await
                 }
                 // RLY-3-4 — one of the project's own commands, checked before anything spawns.
                 InnerCommand::WorkspaceRunTask(task) => {
@@ -2674,39 +2564,6 @@ impl CommandBackend for RuntimeBackend {
                         "attachments": picked.iter().map(|a| a.to_json()).collect::<Vec<_>>(),
                     }))
                 }
-                // RLY-3-7 / IST-23 — what is running now, and which queued jobs this computer
-                // skipped and why. A read, and only a read. The shape carries no prompt, issue
-                // title or path.
-                InnerCommand::TriggerList(_) => {
-                    let worker = self
-                        .triggers
-                        .lock()
-                        .expect("trigger worker lock")
-                        .as_ref()
-                        .map(Arc::clone);
-                    // RLY-3-11 / D-9. No worker is not a routing failure — `lib.rs` builds one only
-                    // once this app holds a permission lease for a server, so "not logged in yet" was
-                    // being reported as `not_routed_yet` and the browser turned that refusal into an
-                    // empty list. The read answers either way and `workerActive` is what separates
-                    // "nothing is held up" from "nobody could be asked".
-                    let state = match worker {
-                        Some(worker) => worker.state(&deployment),
-                        None => super::triggers::TriggerState::inactive(),
-                    };
-                    serde_json::to_value(state).map_err(|e| e.to_string())
-                }
-                // IST-28 — a hint, not an order: the next list is still the server's to answer.
-                // `accepted: false` when no worker or no loop for this server is running here.
-                InnerCommand::TriggerPollNow(_) => {
-                    let worker = self
-                        .triggers
-                        .lock()
-                        .expect("trigger worker lock")
-                        .as_ref()
-                        .map(Arc::clone);
-                    let accepted = worker.is_some_and(|w| w.poll_now(&deployment));
-                    Ok(serde_json::json!({ "accepted": accepted }))
-                }
                 // RLY-3-9. The draft a `sitk://draft` link left behind, handed over once and
                 // only to a browser approved for the deployment that link named. `sourceOrigin` is
                 // what the page claimed it was; it travels so the composer can say so, and decides
@@ -2755,6 +2612,17 @@ impl CommandBackend for RuntimeBackend {
                             start.browser_tab_id.as_deref(),
                         )
                         .await
+                }
+                // Commands of features this app does not carry (design §4.3). Their wire types stay
+                // until protocol v2 (P3); the core answers `command.rejected{not_routed_yet}`.
+                InnerCommand::JobDispatch(_)
+                | InnerCommand::JobCancel(_)
+                | InnerCommand::JobList(_)
+                | InnerCommand::JobGet(_)
+                | InnerCommand::JobLog(_)
+                | InnerCommand::TriggerList(_)
+                | InnerCommand::TriggerPollNow(_) => {
+                    Err(reject::NOT_ROUTED_YET.to_string())
                 }
             }
         })
@@ -2808,9 +2676,6 @@ fn option_values_ok(command: &InnerCommand) -> Result<(), String> {
         InnerCommand::ConversationSetModel(c) => vec![("model", c.model.clone())],
         InnerCommand::ConversationSetMode(c) => vec![("mode", c.mode.clone())],
         InnerCommand::ConversationSetEffort(c) => vec![("effort", c.effort.clone())],
-        InnerCommand::JobDispatch(c) => {
-            [some("model", &c.model), some("previousSessionId", &c.previous_session_id)].into_iter().flatten().collect()
-        }
         InnerCommand::WorkspaceSetDefaults(c) => {
             [some("defaultModel", &c.default_model), some("defaultEffort", &c.default_effort)].into_iter().flatten().collect()
         }
@@ -2889,85 +2754,6 @@ fn session_settings_json(
         answer["defaultCwd"] = serde_json::json!(cwd);
     }
     answer
-}
-
-/// The `job_not_found` rejection, as the backend error string that carries its own code.
-fn job_not_found(job_id: &str) -> String {
-    coded_rejection(
-        reject::JOB_NOT_FOUND,
-        format!("작업을 찾을 수 없습니다: {job_id}"),
-    )
-}
-
-/// One `Job` as the browser is allowed to see it (RLY-3-4, design §5).
-///
-/// Built field by field rather than by serialising the record, because the record holds two
-/// absolute paths (`stdoutLog`, `stderrLog`) and a `#[derive(Serialize)]` would put them one
-/// refactor away from the wire. What stands in for the directory is `workspaceId` — an id the
-/// browser already holds.
-///
-/// `pid` is left out for the same reason the log paths are: it describes this machine rather than
-/// the work, and `job.cancel` takes a job id, so nothing the browser does needs it.
-fn masked_job(job: &super::jobs::Job) -> serde_json::Value {
-    let mut value = serde_json::json!({
-        "id": job.id,
-        "issueCode": job.issue_code,
-        "mode": job.mode,
-        "runnerId": job.runner_id,
-        "model": job.model,
-        "status": job.status,
-        "createdAt": job.created_at,
-        // The same spelling the event payloads use, so one job is not `server` on the stream and
-        // `deploymentId` in the list — see `jobs::Job::deployment_id`.
-        "server": job.deployment_id,
-        "detached": job.detached,
-    });
-    let object = value.as_object_mut().expect("a json object");
-    if let Some(workspace_id) = &job.workspace_id {
-        object.insert("workspaceId".into(), serde_json::json!(workspace_id));
-    }
-    if let Some(started) = job.started_at {
-        object.insert("startedAt".into(), serde_json::json!(started));
-    }
-    if let Some(finished) = job.finished_at {
-        object.insert("finishedAt".into(), serde_json::json!(finished));
-    }
-    if let Some(output) = &job.output {
-        object.insert("output".into(), serde_json::json!(output));
-    }
-    if let Some(error) = &job.error {
-        object.insert("error".into(), serde_json::json!(error));
-    }
-    if let Some(session_id) = &job.session_id {
-        object.insert("sessionId".into(), serde_json::json!(session_id));
-    }
-    if !job.messages.is_empty() {
-        object.insert("messages".into(), serde_json::json!(job.messages));
-    }
-    value
-}
-
-/// The most `job.log` will answer with, whatever `tailBytes` asks for.
-///
-/// A cap rather than a preference: the answer is sealed into one envelope and held in memory on
-/// both sides, and a job that printed a gigabyte would otherwise decide how much of this machine's
-/// memory a browser gets to claim.
-const MAX_JOB_LOG_BYTES: u64 = 256 * 1024;
-
-/// `{ text, truncated }` — the tail of one log file. `truncated` means there is more above it.
-async fn read_job_log(
-    path: &std::path::Path,
-    tail_bytes: Option<u64>,
-) -> Result<serde_json::Value, String> {
-    let want = tail_bytes.unwrap_or(MAX_JOB_LOG_BYTES).min(MAX_JOB_LOG_BYTES);
-    let total = tokio::fs::metadata(path).await.map(|m| m.len()).unwrap_or(0);
-    // `head = 0`: only the tail is wanted, and `read_ends` reads exactly that window.
-    let (_head, tail) = super::transports::tail::read_ends(path, 0, want as usize).await?;
-    let truncated = total > tail.len() as u64;
-    Ok(serde_json::json!({
-        "text": String::from_utf8_lossy(&tail),
-        "truncated": truncated,
-    }))
 }
 
 /// The template *kind* a protocol `templateId` names — the id with its `tpl_` prefix taken off.

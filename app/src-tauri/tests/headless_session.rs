@@ -336,7 +336,6 @@ async fn a_whole_session_runs_with_no_window_and_no_browser() {
             // No tracker to reach and no token to mint: the fake agent has no MCP either way.
             connect_mcp: Some(false),
             job_token: None,
-            job_lease: None,
             account_user_id: "u_alice".into(),
         },
     )
@@ -505,7 +504,6 @@ async fn a_claude_session_is_launched_so_any_mode_can_be_set_in_place() {
             isolated: false,
             connect_mcp: Some(false),
             job_token: None,
-            job_lease: None,
             account_user_id: "u_alice".into(),
         },
     )
@@ -692,247 +690,6 @@ async fn a_quick_chat_turn_reattaches_the_thread_of_a_dead_session() {
     sessions::stop_deployment(&store, DEPLOYMENT).await;
 }
 
-/// IST-48. A trigger job for an issue that already has a conversation on this computer — one a
-/// person opened from the issue, or one an earlier job opened — goes into it as its next turn,
-/// relaunched on the CLI's own thread under the new job's token, and the issue keeps one
-/// conversation however many times its trigger fires. With the option off, each job opens a
-/// conversation of its own, as before.
-#[tokio::test]
-async fn a_continuing_trigger_job_is_the_next_turn_of_the_issues_conversation() {
-    use simple_issue_tracker_relay_lib::runtime::conversations;
-    use simple_issue_tracker_relay_lib::runtime::jobguard::JobLease;
-    use simple_issue_tracker_relay_lib::runtime::triggers::{
-        LaunchSpec, RuntimeSessionLauncher, SessionLauncher,
-    };
-
-    if !Path::new("/bin/sh").exists() {
-        println!("no /bin/sh on this machine — trigger continuation skipped");
-        return;
-    }
-    let fixture = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/fake-runner.sh");
-    let ctx = HeadlessContext::open();
-    ctx.register(DEPLOYMENT);
-    let shared: SharedRuntime = ctx.clone();
-    let store = SessionStore::new();
-    let argv_log = ctx.path().join("argv.log");
-    let registered = runners::add_runner(
-        &shared,
-        DEPLOYMENT,
-        Runner::Cli(CliRunner {
-            id: String::new(),
-            r#type: "claude".into(),
-            name: "fake runner".into(),
-            binary: fixture.to_string_lossy().into_owned(),
-            args_template: Vec::new(),
-            stdin_mode: "stdin".into(),
-            models: vec!["fake-model".into()],
-            cwd_required: false,
-            env: [(
-                "RELAY_TEST_ARGV_LOG".to_string(),
-                argv_log.to_string_lossy().into_owned(),
-            )]
-            .into_iter()
-            .collect(),
-            native_session: None,
-            default_mode: None,
-            default_effort: None,
-        }),
-    )
-    .await
-    .expect("register the fixture runner");
-    let launcher = RuntimeSessionLauncher::new(shared.clone(), store.clone());
-
-    let spec = |job: &str, continue_session: bool| {
-        let now = chrono::Utc::now();
-        LaunchSpec {
-            deployment_id: DEPLOYMENT.into(),
-            account_user_id: "u_alice".into(),
-            org_id: "org_a".into(),
-            project_id: Some("p_1".into()),
-            project_prefix: "FON".into(),
-            issue_code: "FON-7".into(),
-            title: "FON-7 작업".into(),
-            runner_id: registered.id().to_string(),
-            model: "fake-model".into(),
-            cwd: ctx.path().to_string_lossy().into_owned(),
-            permission_mode: Some("acceptEdits".into()),
-            effort: None,
-            prompt: format!("{job} 의 일을 해줘"),
-            job_token: format!("itk_{job}_secret"),
-            lease: JobLease {
-                job_id: job.into(),
-                claimed_by: "dev_a".into(),
-                request_started_ms: now.timestamp_millis(),
-                server_now: now.to_rfc3339(),
-                lease_until: (now + chrono::Duration::minutes(5)).to_rfc3339(),
-            },
-            continue_session,
-        }
-    };
-    let until_idle = |id: String| {
-        let store = store.clone();
-        async move {
-            let deadline = tokio::time::Instant::now() + WAIT;
-            loop {
-                let session = store.get(DEPLOYMENT, &id).await.expect("session");
-                if session.status == sessions::SessionStatus::Idle && session.native_session_id.is_some() {
-                    return;
-                }
-                assert!(tokio::time::Instant::now() < deadline, "the turn never ended");
-                tokio::time::sleep(Duration::from_millis(20)).await;
-            }
-        }
-    };
-    let issue_conversations =
-        || conversations::of_issue(ctx.as_ref(), DEPLOYMENT, "FON-7").expect("issue conversations");
-    let resumed_thread = || {
-        let argv = std::fs::read_to_string(&argv_log).expect("argv");
-        let args: Vec<String> = argv.lines().map(str::to_string).collect();
-        args.iter()
-            .position(|a| a == "--resume")
-            .and_then(|i| args.get(i + 1).cloned())
-    };
-
-    // ---- a person opens a conversation on the issue and runs one turn, with no job token ----
-    let conversation = "conv_by_hand".to_string();
-    simple_issue_tracker_relay_lib::runtime::turns::create(
-        ctx.as_ref(),
-        &simple_issue_tracker_relay_lib::runtime::turns::ConversationRow {
-            deployment_id: DEPLOYMENT.into(),
-            conversation_id: conversation.clone(),
-            kind: "issue".into(),
-            project_id: Some("p_1".into()),
-            issue_id: Some("FON-7".into()),
-            revision: 0,
-            generation: 1,
-        },
-    )
-    .expect("conversation row");
-    conversations::save_start(
-        ctx.as_ref(),
-        DEPLOYMENT,
-        &conversation,
-        &conversations::StartMeta {
-            org_id: "org_a".into(),
-            workspace_id: String::new(),
-            runner_id: registered.id().to_string(),
-            model: "fake-model".into(),
-            mode: "default".into(),
-            effort: None,
-            title: Some("직접 연 대화".into()),
-        },
-    )
-    .expect("start record");
-    // As `conversation.start` records it: the account of the browser that opened it (IST-75).
-    conversations::set_account(ctx.as_ref(), DEPLOYMENT, &conversation, "u_alice").expect("account");
-    let by_hand = sessions::start(
-        &shared,
-        &store,
-        StartInput {
-            issue_code: "FON-7".into(),
-            issue_title: None,
-            deployment_id: DEPLOYMENT.into(),
-            title: None,
-            runner_id: registered.id().to_string(),
-            model: "fake-model".into(),
-            cwd: Some(ctx.path().to_string_lossy().into_owned()),
-            resume_session_id: None,
-            permission_mode: Some("default".into()),
-            effort: None,
-            isolated: false,
-            connect_mcp: Some(false),
-            job_token: None,
-            job_lease: None,
-            account_user_id: "u_alice".into(),
-        },
-    )
-    .await
-    .expect("start by hand");
-    conversations::set_session_id(ctx.as_ref(), DEPLOYMENT, &conversation, &by_hand.id).expect("join");
-    sessions::send_prompt(ctx.as_ref(), &store, DEPLOYMENT, &by_hand.id, "직접 물어봄")
-        .await
-        .expect("prompt by hand");
-    until_idle(by_hand.id.clone()).await;
-
-    // ---- the first job goes into that conversation rather than opening one ----
-    let first = launcher.start(spec("job_1", true)).await.expect("first job");
-    // IST-50: the server is told the job went into the existing conversation, by the browser's id.
-    assert!(first.resumed);
-    assert_eq!(first.conversation_id.as_deref(), Some(conversation.as_str()));
-    let first = first.session_id;
-    assert_ne!(first, by_hand.id, "relaunched under the job's token");
-    until_idle(first.clone()).await;
-    assert_eq!(issue_conversations(), vec![conversation.clone()]);
-    assert_eq!(resumed_thread().as_deref(), Some("sess-fake-runner-1"));
-    // Only the job's own MCP: a server from the runner's config would write as the owner.
-    let argv = std::fs::read_to_string(&argv_log).expect("argv");
-    assert!(argv.lines().any(|a| a == "--strict-mcp-config"), "not isolated: {argv}");
-    // The job's MCP goes through the relay's loopback proxy: the config names a capability URL,
-    // never the job token itself.
-    let config_path = argv
-        .lines()
-        .skip_while(|a| *a != "--mcp-config")
-        .nth(1)
-        .expect("an --mcp-config path");
-    let config = std::fs::read_to_string(config_path).expect("mcp.json");
-    let url = serde_json::from_str::<serde_json::Value>(&config).expect("json")["mcpServers"]
-        ["issue-tracker"]["url"]
-        .as_str()
-        .expect("a url")
-        .to_string();
-    assert!(url.starts_with("http://127.0.0.1:"), "{url}");
-    assert!(!config.contains("itk_job_1_secret"), "{config}");
-
-    // ---- the second job is that conversation's next turn, with the idle child relaunched ----
-    let second = launcher.start(spec("job_2", true)).await.expect("second job");
-    // IST-50: the server is told the job went into the existing conversation, by the browser's id.
-    assert!(second.resumed);
-    assert_eq!(second.conversation_id.as_deref(), Some(conversation.as_str()));
-    let second = second.session_id;
-    assert_ne!(second, first, "relaunched under the new job's token");
-    until_idle(second.clone()).await;
-    assert_eq!(issue_conversations(), vec![conversation.clone()], "still one conversation");
-    assert_eq!(
-        conversations::session_id(ctx.as_ref(), DEPLOYMENT, &conversation).expect("join"),
-        Some(second.clone())
-    );
-    assert_eq!(resumed_thread().as_deref(), Some("sess-fake-runner-1"));
-
-    // ---- an ended session is restarted the same way ----
-    sessions::stop(&store, DEPLOYMENT, &second).await.expect("stop");
-    let deadline = tokio::time::Instant::now() + WAIT;
-    while store.get(DEPLOYMENT, &second).await.expect("session").status != sessions::SessionStatus::Exited {
-        assert!(tokio::time::Instant::now() < deadline, "the child never exited");
-        tokio::time::sleep(Duration::from_millis(20)).await;
-    }
-    let third = launcher.start(spec("job_3", true)).await.expect("third job");
-    // IST-50: the server is told the job went into the existing conversation, by the browser's id.
-    assert!(third.resumed);
-    assert_eq!(third.conversation_id.as_deref(), Some(conversation.as_str()));
-    let third = third.session_id;
-    until_idle(third.clone()).await;
-    assert_eq!(issue_conversations(), vec![conversation.clone()]);
-    assert_eq!(resumed_thread().as_deref(), Some("sess-fake-runner-1"));
-
-    // ---- a job of a session too narrow for it does not go in: a new conversation ----
-    let mut narrower = spec("job_4", true);
-    narrower.permission_mode = Some("plan".into());
-    let fourth = launcher.start(narrower).await.expect("fourth job");
-    assert!(!fourth.resumed);
-    assert!(fourth.conversation_id.as_deref().is_some_and(|c| c != conversation));
-    until_idle(fourth.session_id).await;
-    assert_eq!(issue_conversations().len(), 2, "acceptEdits session is past a plan ceiling");
-
-    // ---- with the option off, a job always opens its own ----
-    let fifth = launcher.start(spec("job_5", false)).await.expect("fifth job");
-    assert!(!fifth.resumed);
-    until_idle(fifth.session_id).await;
-    assert_eq!(issue_conversations().len(), 3);
-    assert_eq!(resumed_thread(), None);
-
-    sessions::stop_deployment(&store, DEPLOYMENT).await;
-}
-
 /// IST-62, two things a session gets right about its MCP capability:
 ///
 ///  - started while this computer is not connected to the server, it still gets one, so the
@@ -997,7 +754,6 @@ async fn a_disconnected_session_gets_mcp_and_a_double_resume_starts_one_child() 
             isolated: false,
             connect_mcp: Some(true),
             job_token: None,
-            job_lease: None,
             account_user_id: "u_alice".into(),
         },
     )

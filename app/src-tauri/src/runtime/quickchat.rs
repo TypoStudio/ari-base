@@ -1903,7 +1903,7 @@ pub struct RuntimeModelRunner {
     session_ids: Mutex<HashMap<(String, String), String>>,
     /// `(deployment, conversation) -> transcript`, for the HTTP path and for a one-shot CLI with
     /// no native session of its own (RLY-5-102).
-    history: Mutex<HashMap<(String, String), Vec<super::jobs::ChatMessage>>>,
+    history: Mutex<HashMap<(String, String), Vec<super::transports::ChatMessage>>>,
     /// `(deployment, conversation) -> the CLI's own conversation id`, for a one-shot CLI that can
     /// continue a thread by id (`agy --conversation <id>`) rather than by replaying it.
     oneshot_ids: Mutex<HashMap<(String, String), String>>,
@@ -1989,7 +1989,6 @@ impl RuntimeModelRunner {
                 // and the approval gate all live. A second route past all four is not offered.
                 connect_mcp: Some(false),
                 job_token: None,
-                job_lease: None,
                 account_user_id: super::conversations::account_of(
                     self.ctx.as_ref(),
                     &turn.deployment_id,
@@ -2152,8 +2151,8 @@ impl RuntimeModelRunner {
         if !native {
             let mut history = self.history.lock().expect("quickchat lock");
             let thread = history.entry(k).or_default();
-            thread.push(super::jobs::ChatMessage { role: "user".into(), content: turn.prompt.clone() });
-            thread.push(super::jobs::ChatMessage { role: "assistant".into(), content: result.text.clone() });
+            thread.push(super::transports::ChatMessage { role: "user".into(), content: turn.prompt.clone() });
+            thread.push(super::transports::ChatMessage { role: "assistant".into(), content: result.text.clone() });
         }
         Ok(result.text)
     }
@@ -2189,11 +2188,11 @@ impl RuntimeModelRunner {
         let thread = history
             .entry(key(&turn.deployment_id, &turn.conversation_id))
             .or_default();
-        thread.push(super::jobs::ChatMessage {
+        thread.push(super::transports::ChatMessage {
             role: "user".into(),
             content: turn.prompt.clone(),
         });
-        thread.push(super::jobs::ChatMessage {
+        thread.push(super::transports::ChatMessage {
             role: "assistant".into(),
             content: result.text.clone(),
         });
@@ -2295,59 +2294,14 @@ impl ModelRunner for RuntimeModelRunner {
     }
 }
 
-/// [`JobDispatcher`] over the ported runtime — the same `dispatch` path `job.dispatch` takes.
-///
-/// The checkout comes from the project prefix through the workspace registry and
-/// `sandbox::root_for`, never from the directive: an approved proposal is a tracker record, and a
-/// path inside one would be a way to name a directory from the server side (design §5).
-pub struct RuntimeJobDispatcher {
-    ctx: super::SharedRuntime,
-    jobs: super::jobs::JobStore,
-}
+/// [`JobDispatcher`] for a build without a job runner: every `quick.start-issue-work` is refused
+/// with `not_routed_yet`, the same code a removed command answers.
+pub struct NoJobDispatcher;
 
-impl RuntimeJobDispatcher {
-    pub fn new(ctx: super::SharedRuntime, jobs: super::jobs::JobStore) -> RuntimeJobDispatcher {
-        RuntimeJobDispatcher { ctx, jobs }
-    }
-}
-
-impl JobDispatcher for RuntimeJobDispatcher {
-    fn dispatch<'a>(&'a self, spec: IssueWorkSpec) -> QuickFuture<'a, Result<String, String>> {
+impl JobDispatcher for NoJobDispatcher {
+    fn dispatch<'a>(&'a self, _spec: IssueWorkSpec) -> QuickFuture<'a, Result<String, String>> {
         Box::pin(async move {
-            let workspaces = super::workspaces::load_all(self.ctx.as_ref(), &spec.deployment_id)
-                .await
-                .map_err(|e| e.message())?;
-            let workspace = workspaces
-                .iter()
-                .find(|w| w.project_prefix.eq_ignore_ascii_case(&spec.project_prefix) && w.has_root())
-                .ok_or_else(|| {
-                    coded_rejection(
-                        reject::WORKSPACE_NOT_FOUND,
-                        "이 프로젝트의 폴더가 이 컴퓨터에 등록되어 있지 않습니다.",
-                    )
-                })?;
-            let root = super::sandbox::root_for(self.ctx.as_ref(), &spec.deployment_id, &workspace.workspace_id)
-                .await
-                .map_err(|e| coded_rejection(e.code(), e.message()))?;
-
-            let dispatched = super::dispatch::dispatch(
-                &self.ctx,
-                &self.jobs,
-                super::dispatch::DispatchInput {
-                    issue_code: spec.issue_code.clone(),
-                    mode: super::jobs::JobMode::Execute,
-                    runner_id: spec.runner_id.clone(),
-                    model: spec.model.clone(),
-                    prompt: spec.brief.clone(),
-                    cwd: Some(root.display().to_string()),
-                    messages: Vec::new(),
-                    previous_session_id: None,
-                    deployment_id: spec.deployment_id.clone(),
-                    workspace_id: Some(workspace.workspace_id.clone()),
-                },
-            )
-            .await?;
-            Ok(dispatched.id)
+            Err(coded_rejection(reject::NOT_ROUTED_YET, "이 앱은 작업 실행을 지원하지 않습니다."))
         })
     }
 }

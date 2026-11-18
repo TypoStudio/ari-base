@@ -36,7 +36,6 @@ use crate::capabilities::{capabilities, Capabilities};
 use crate::runtime::context::AppFile;
 use crate::runtime::deployments::{self, DeploymentError, DeploymentRecord};
 use crate::auth::browser_approval::{self, BrowserApproval, Revoked};
-use crate::runtime::triggers;
 use crate::runtime::{RuntimeContext, SharedRuntime};
 use crate::state::{ConnectionStatus, SharedState};
 use crate::transport::LocalTransportHandle;
@@ -131,9 +130,6 @@ pub struct SettingsView {
     /// is the honest answer for the screen — the checkbox then shows unchecked and ticking it
     /// reports the real error rather than silently doing nothing.
     pub autostart: bool,
-    /// How many trigger jobs this computer runs at once (IST-29), and the largest value accepted.
-    pub trigger_max_concurrent: usize,
-    pub trigger_max_concurrent_limit: usize,
     /// Whether the app's windows keep their logins across a restart (IST-86-4, U4).
     pub keep_window_logins: bool,
     /// Whether a launch starts in the tray with no window (`shell::start_in_tray`).
@@ -185,8 +181,6 @@ pub fn settings_get(
         loopback_port: app.try_state::<LocalTransportHandle>().map(|h| h.port()),
         protected_store_unavailable,
         autostart: autostart_enabled(&app),
-        trigger_max_concurrent: triggers::max_concurrent(ctx),
-        trigger_max_concurrent_limit: triggers::MAX_CONCURRENT_LIMIT,
         keep_window_logins: crate::shell::login_vault::keep_enabled(ctx),
         start_in_tray: read_start_in_tray(ctx),
         update_address: crate::updater::saved_address(ctx),
@@ -221,32 +215,6 @@ pub fn settings_set_autostart(app: AppHandle, enabled: bool) -> Result<bool, Ipc
         )
     })?;
     Ok(autostart_enabled(&app))
-}
-
-/// How many trigger jobs this computer runs at once (IST-29). Answers the value saved.
-///
-/// Out of range is refused rather than clamped: the window shows what the user typed, and a number
-/// quietly turned into another one is a setting nobody chose. The running worker reads the file on
-/// every poll, so nothing has to be told about the change.
-#[tauri::command]
-pub fn settings_set_trigger_max_concurrent(
-    runtime: State<'_, SharedRuntime>,
-    value: i64,
-) -> Result<usize, IpcError> {
-    let limit = triggers::MAX_CONCURRENT_LIMIT;
-    if value < 1 || value > limit as i64 {
-        return Err(IpcError::new(
-            "MAX_CONCURRENT_OUT_OF_RANGE",
-            format!("동시 실행 수는 1 이상 {limit} 이하로 지정하십시오."),
-        ));
-    }
-    let ctx = runtime.inner().as_ref();
-    write_settings_key(
-        ctx,
-        triggers::SETTINGS_KEY,
-        serde_json::json!({ triggers::MAX_CONCURRENT_KEY: value }),
-    )?;
-    Ok(triggers::max_concurrent(ctx))
 }
 
 /// Whether the app's windows keep their logins across a restart (IST-86-4, U4). Turning it off
@@ -889,31 +857,6 @@ mod tests {
             Some(std::path::PathBuf::from("/work/repo")),
             "the session settings were overwritten"
         );
-    }
-
-    #[test]
-    fn the_concurrency_limit_defaults_to_ten_and_keeps_the_other_keys() {
-        let ctx = InMemoryRuntimeContext::new();
-        assert_eq!(triggers::max_concurrent(&ctx), 10, "the default");
-
-        write_device_name(&ctx, "맥미니").expect("name");
-        write_settings_key(
-            &ctx,
-            triggers::SETTINGS_KEY,
-            serde_json::json!({ triggers::MAX_CONCURRENT_KEY: 3 }),
-        )
-        .expect("write");
-        assert_eq!(triggers::max_concurrent(&ctx), 3);
-        assert_eq!(read_device_name(&ctx), "맥미니", "the device name was overwritten");
-
-        // A file edited by hand to something the window would refuse reads as the default.
-        write_settings_key(
-            &ctx,
-            triggers::SETTINGS_KEY,
-            serde_json::json!({ triggers::MAX_CONCURRENT_KEY: 0 }),
-        )
-        .expect("write");
-        assert_eq!(triggers::max_concurrent(&ctx), 10);
     }
 
     #[test]

@@ -17,7 +17,7 @@ use std::sync::atomic::AtomicBool;
 use std::sync::Arc;
 
 use super::util::{cancel_waiter, RUN_TIMEOUT};
-use crate::runtime::jobs::ChatMessage;
+use crate::runtime::transports::ChatMessage;
 use crate::runtime::runners::HttpRunner;
 
 pub async fn run(

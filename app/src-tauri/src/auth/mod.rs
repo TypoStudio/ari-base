@@ -49,7 +49,7 @@ pub use lease::{
 };
 pub use lifecycle::{
     AbortReport, AccountLogout, LeaseControl, Lifecycle, LogoutReport, LoopbackSessions,
-    PausableLeaseGate, SessionControl, TriggerControl,
+    PausableLeaseGate, SessionControl,
 };
 pub use pairing::{
     handle_pair_link, parse_pair_link, DeploymentRegistrar, HttpPairingApi, PairLink, Paired,

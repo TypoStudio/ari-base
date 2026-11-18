@@ -26,7 +26,7 @@ use std::sync::{Arc, Mutex};
 use common::{open_sealed, send, FrameSpec, Reply, TestBrowser};
 
 use simple_issue_tracker_relay_lib::auth::lifecycle::{
-    AccountLogout, LeaseControl, Lifecycle, SessionControl, TriggerControl,
+    AccountLogout, LeaseControl, Lifecycle, SessionControl,
 };
 use simple_issue_tracker_relay_lib::auth::{self, Enrollment};
 use simple_issue_tracker_relay_lib::crypto::frame::Frame;
@@ -38,7 +38,6 @@ use simple_issue_tracker_relay_lib::runtime::commands::{
 };
 use simple_issue_tracker_relay_lib::runtime::protocol::{reject, ConversationPrompt, InnerCommand};
 use simple_issue_tracker_relay_lib::runtime::context::RuntimeContext;
-use simple_issue_tracker_relay_lib::runtime::jobs::{Job, JobMode, JobStore, JobStatus};
 use simple_issue_tracker_relay_lib::runtime::test_ctx::InMemoryRuntimeContext;
 use simple_issue_tracker_relay_lib::runtime::turns::{self, ConversationRow};
 use simple_issue_tracker_relay_lib::runtime::{conversations, logins};
@@ -173,51 +172,6 @@ impl SessionControl for FakeSessions {
 }
 
 #[derive(Default)]
-struct FakeTriggers {
-    stopped: Mutex<Vec<String>>,
-    running: Mutex<Vec<String>>,
-    aborted: Mutex<Vec<String>>,
-}
-
-impl TriggerControl for FakeTriggers {
-    fn stop_polling(&self, deployment_id: &str) {
-        self.stopped.lock().unwrap().push(deployment_id.to_string());
-    }
-
-    fn abort_running<'a>(
-        &'a self,
-        deployment_id: &'a str,
-        _reason: &'a str,
-    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = bool> + Send + 'a>> {
-        Box::pin(async move {
-            let mut running = self.running.lock().unwrap();
-            if !running.iter().any(|d| d == deployment_id) {
-                return false;
-            }
-            running.retain(|d| d != deployment_id);
-            self.aborted.lock().unwrap().push(deployment_id.to_string());
-            true
-        })
-    }
-
-    fn stop_polling_account(&self, deployment_id: &str, account_user_id: &str) {
-        self.stopped
-            .lock()
-            .unwrap()
-            .push(format!("{deployment_id}#{account_user_id}"));
-    }
-
-    fn abort_running_account<'a>(
-        &'a self,
-        _deployment_id: &'a str,
-        _account_user_id: &'a str,
-        _reason: &'a str,
-    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = bool> + Send + 'a>> {
-        Box::pin(async move { false })
-    }
-}
-
-#[derive(Default)]
 struct FakeLeases {
     stopped: Mutex<Vec<String>>,
 }
@@ -275,9 +229,7 @@ struct App {
     lifecycle: Arc<Lifecycle>,
     pauses: Arc<PausedDeployments>,
     sessions: Arc<FakeSessions>,
-    triggers: Arc<FakeTriggers>,
     leases: Arc<FakeLeases>,
-    jobs: JobStore,
     backend: Arc<FakeBackend>,
     browser: TestBrowser,
     statuses: Arc<Mutex<Vec<(String, ConnectionStatus)>>>,
@@ -328,23 +280,19 @@ async fn boot() -> App {
     ));
 
     let sessions = Arc::new(FakeSessions::default());
-    let triggers = Arc::new(FakeTriggers::default());
     let leases = Arc::new(FakeLeases::default());
-    let jobs = JobStore::new(2);
     let statuses = Arc::new(Mutex::new(Vec::new()));
 
     let lifecycle = Lifecycle::new(
         ctx.clone() as Arc<dyn RuntimeContext>,
         Arc::new(PausedDeployments::new()),
         Arc::clone(&sessions) as Arc<dyn SessionControl>,
-        jobs.clone(),
         Arc::new(StoreClearingLogout {
             ctx: ctx.clone() as Arc<dyn RuntimeContext>,
             calls: AtomicUsize::new(0),
         }) as Arc<dyn AccountLogout>,
         Arc::new(|| vec![A.to_string(), B.to_string()]),
     );
-    lifecycle.set_triggers(Arc::clone(&triggers) as Arc<dyn TriggerControl>);
     lifecycle.set_leases(Arc::clone(&leases) as Arc<dyn LeaseControl>);
     {
         let recorder = Arc::clone(&statuses);
@@ -398,9 +346,7 @@ async fn boot() -> App {
         lifecycle,
         pauses,
         sessions,
-        triggers,
         leases,
-        jobs,
         backend,
         browser,
         statuses,
@@ -580,27 +526,6 @@ impl App {
             .await
     }
 
-    async fn queue_job(&self, deployment_id: &str, id: &str) {
-        let mut job = Job::new(
-            deployment_id.to_string(),
-            "DEV-1".to_string(),
-            JobMode::Execute,
-            "rnr_claude".to_string(),
-            "sonnet".to_string(),
-        );
-        job.id = id.to_string();
-        job.status = JobStatus::Running;
-        self.jobs.insert(job).await;
-    }
-
-    async fn cancelled(&self, id: &str) -> bool {
-        self.jobs
-            .cancel_flag(id)
-            .await
-            .map(|flag| flag.load(Ordering::SeqCst))
-            .unwrap_or(false)
-    }
-
     fn secret(&self, deployment_id: &str, name: &str) -> Option<String> {
         self.ctx
             .secret_store()
@@ -769,20 +694,15 @@ async fn pausing_one_server_leaves_the_other_answering_and_전체_covers_both() 
 
 /// The separate menu item: work stops everywhere, and no connection is paused or signed out.
 #[tokio::test]
-async fn aborting_all_work_stops_sessions_and_jobs_and_leaves_the_connections_up() {
+async fn aborting_all_work_stops_sessions_and_leaves_the_connections_up() {
     let app = boot().await;
     app.sessions.start(A, "s_a");
     app.sessions.start(B, "s_b");
-    app.queue_job(A, "job_a").await;
-    app.triggers.running.lock().unwrap().push(A.to_string());
 
     let report = app.lifecycle.abort_all_work().await;
     assert_eq!(report.sessions_stopped, 2);
-    assert_eq!(report.jobs_cancelled, 1);
-    assert_eq!(report.trigger_jobs_aborted, 1);
     assert!(app.sessions.running(A).is_empty());
     assert!(app.sessions.running(B).is_empty());
-    assert!(app.cancelled("job_a").await);
 
     // Nothing about the connections moved: new work is still accepted, and the tray still says what
     // it said. Somebody who also wants the connection closed pauses it.
@@ -817,8 +737,6 @@ async fn logging_out_of_one_server_ends_it_and_leaves_the_other_fully_working() 
     app.sign_in(B).await;
     app.sessions.start(A, "s_a");
     app.sessions.start(B, "s_b");
-    app.queue_job(A, "job_a").await;
-    app.queue_job(B, "job_b").await;
 
     let report = app.lifecycle.logout(A).await;
 
@@ -826,12 +744,9 @@ async fn logging_out_of_one_server_ends_it_and_leaves_the_other_fully_working() 
     assert_eq!(report.sessions_stopped, 1);
     assert!(app.sessions.running(A).is_empty());
     assert_eq!(app.sessions.running(B), vec!["s_b".to_string()]);
-    assert!(app.cancelled("job_a").await);
-    assert!(!app.cancelled("job_b").await, "B's job is not the user's business here");
 
     // A's loops are stopped.
     assert_eq!(app.leases.stopped.lock().unwrap().as_slice(), [A.to_string()]);
-    assert_eq!(app.triggers.stopped.lock().unwrap().as_slice(), [A.to_string()]);
 
     // A's browser session is gone: the next request is a 401 and the page has to re-handshake.
     let refused = app.get(A, "/v1/conversations").await;
@@ -937,7 +852,6 @@ async fn disconnecting_one_of_two_accounts_leaves_the_other_connected() {
     assert_eq!(report.sessions_stopped, 1);
     assert_eq!(app.sessions.running(A), vec!["s_alice".to_string()]);
     assert_eq!(app.leases.stopped.lock().unwrap().as_slice(), [format!("{A}#u_bob")]);
-    assert_eq!(app.triggers.stopped.lock().unwrap().as_slice(), [format!("{A}#u_bob")]);
 
     // Bob's credentials are gone; Alice's are where they were.
     assert_eq!(app.secret(A, &format!("{NAME_LOGIN_TOKEN}/u_bob")), None);
@@ -997,13 +911,11 @@ async fn a_revoked_device_stops_that_servers_work_immediately() {
     app.sign_in(A).await;
     app.sessions.start(A, "s_a");
     app.sessions.start(B, "s_b");
-    app.triggers.running.lock().unwrap().push(A.to_string());
 
     app.lifecycle.device_revoked(A).await;
 
     assert!(app.sessions.running(A).is_empty());
     assert_eq!(app.sessions.running(B), vec!["s_b".to_string()]);
-    assert_eq!(app.triggers.aborted.lock().unwrap().as_slice(), [A.to_string()]);
     assert_eq!(app.leases.stopped.lock().unwrap().as_slice(), [A.to_string()]);
     assert_eq!(app.secret(A, &format!("{NAME_LOGIN_TOKEN}/{ACCOUNT}")), None);
     assert_eq!(

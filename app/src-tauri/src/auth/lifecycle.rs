@@ -79,7 +79,6 @@ use std::sync::{Arc, Mutex};
 use serde_json::json;
 
 use crate::runtime::context::{DeploymentFile, EventScope};
-use crate::runtime::jobs::{JobStatus, JobStore};
 use crate::runtime::{conversations, logins, sessions, RuntimeContext};
 use crate::state::ConnectionStatus;
 use crate::storage::secrets::SecretScope;
@@ -186,55 +185,6 @@ impl SessionControl for sessions::SessionStore {
                 }
             }
             stopped
-        })
-    }
-}
-
-/// The personal-trigger worker, as this file needs it (RLY-3-7).
-pub trait TriggerControl: Send + Sync {
-    /// Deregisters the server's polling loop. Used by a logout and a revocation — **not** by a
-    /// pause, which stops polling through the lease gate ([`PausableLeaseGate`]) so that resuming
-    /// needs no enrolment to be read back.
-    fn stop_polling(&self, deployment_id: &str);
-
-    /// Tells the server its claimed job was aborted and kills its session. `false` when there was
-    /// none.
-    fn abort_running<'a>(&'a self, deployment_id: &'a str, reason: &'a str) -> BoxFuture<'a, bool>;
-
-    /// [`stop_polling`](TriggerControl::stop_polling) for one account of the server (IST-75).
-    fn stop_polling_account(&self, deployment_id: &str, account_user_id: &str);
-
-    /// [`abort_running`](TriggerControl::abort_running) for one account of the server (IST-75).
-    fn abort_running_account<'a>(
-        &'a self,
-        deployment_id: &'a str,
-        account_user_id: &'a str,
-        reason: &'a str,
-    ) -> BoxFuture<'a, bool>;
-}
-
-impl TriggerControl for crate::runtime::triggers::TriggerWorker {
-    fn stop_polling(&self, deployment_id: &str) {
-        self.stop_for(deployment_id);
-    }
-
-    fn abort_running<'a>(&'a self, deployment_id: &'a str, reason: &'a str) -> BoxFuture<'a, bool> {
-        Box::pin(async move { self.abort_running(deployment_id, reason).await })
-    }
-
-    fn stop_polling_account(&self, deployment_id: &str, account_user_id: &str) {
-        self.stop_account(deployment_id, account_user_id);
-    }
-
-    fn abort_running_account<'a>(
-        &'a self,
-        deployment_id: &'a str,
-        account_user_id: &'a str,
-        reason: &'a str,
-    ) -> BoxFuture<'a, bool> {
-        Box::pin(async move {
-            self.abort_running_account(deployment_id, account_user_id, reason)
-                .await
         })
     }
 }
@@ -354,13 +304,11 @@ impl LeaseGate for PausableLeaseGate {
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct AbortReport {
     pub sessions_stopped: usize,
-    pub jobs_cancelled: usize,
-    pub trigger_jobs_aborted: usize,
 }
 
 impl AbortReport {
     pub fn is_empty(&self) -> bool {
-        self.sessions_stopped == 0 && self.jobs_cancelled == 0 && self.trigger_jobs_aborted == 0
+        self.sessions_stopped == 0
     }
 }
 
@@ -372,7 +320,6 @@ pub struct LogoutReport {
     /// How many of them the server also destroyed its own copy of.
     pub revoked: usize,
     pub sessions_stopped: usize,
-    pub jobs_cancelled: usize,
     pub loopback_sessions_closed: usize,
 }
 
@@ -415,13 +362,11 @@ pub struct Lifecycle {
     ctx: Arc<dyn RuntimeContext>,
     pauses: Arc<PausedDeployments>,
     sessions: Arc<dyn SessionControl>,
-    jobs: JobStore,
     accounts: Arc<dyn AccountLogout>,
     deployment_ids: DeploymentIds,
     status: Mutex<Option<StatusSink>>,
-    // Set after construction: the app builds the transport, the leases and the trigger worker in
-    // that order, and any of the three can be absent on a machine whose credential store refused.
-    triggers: Mutex<Option<Arc<dyn TriggerControl>>>,
+    // Set after construction: the app builds the transport and the leases in that order, and
+    // either can be absent on a machine whose credential store refused.
     leases: Mutex<Option<Arc<dyn LeaseControl>>>,
     loopback: Mutex<Option<Arc<dyn LoopbackSessions>>>,
     /// The in-memory browser registry, so ending a registration can drop the approvals that hung
@@ -434,7 +379,6 @@ impl Lifecycle {
         ctx: Arc<dyn RuntimeContext>,
         pauses: Arc<PausedDeployments>,
         sessions: Arc<dyn SessionControl>,
-        jobs: JobStore,
         accounts: Arc<dyn AccountLogout>,
         deployment_ids: DeploymentIds,
     ) -> Arc<Lifecycle> {
@@ -442,11 +386,9 @@ impl Lifecycle {
             ctx,
             pauses,
             sessions,
-            jobs,
             accounts,
             deployment_ids,
             status: Mutex::new(None),
-            triggers: Mutex::new(None),
             leases: Mutex::new(None),
             loopback: Mutex::new(None),
             browsers: Mutex::new(None),
@@ -455,10 +397,6 @@ impl Lifecycle {
 
     pub fn set_status_sink(&self, sink: StatusSink) {
         *self.status.lock().expect("lifecycle lock") = Some(sink);
-    }
-
-    pub fn set_triggers(&self, triggers: Arc<dyn TriggerControl>) {
-        *self.triggers.lock().expect("lifecycle lock") = Some(triggers);
     }
 
     pub fn set_leases(&self, leases: Arc<dyn LeaseControl>) {
@@ -533,8 +471,6 @@ impl Lifecycle {
         for id in self.deployments() {
             let one = self.end_work(&id, EndReason::UserAbort).await;
             report.sessions_stopped += one.sessions_stopped;
-            report.jobs_cancelled += one.jobs_cancelled;
-            report.trigger_jobs_aborted += one.trigger_jobs_aborted;
         }
         report
     }
@@ -559,7 +495,6 @@ impl Lifecycle {
 
         let mut report = LogoutReport {
             sessions_stopped: ended.sessions_stopped,
-            jobs_cancelled: ended.jobs_cancelled,
             ..LogoutReport::default()
         };
 
@@ -622,18 +557,9 @@ impl Lifecycle {
         if let Some(leases) = self.leases.lock().expect("lifecycle lock").clone() {
             leases.stop_renewing_account(deployment_id, account_user_id);
         }
-        if let Some(triggers) = self.triggers.lock().expect("lifecycle lock").clone() {
-            triggers.stop_polling_account(deployment_id, account_user_id);
-        }
 
         let ids = self.account_sessions(deployment_id, account_user_id).await;
         let stopped = self.sessions.stop_sessions(deployment_id, &ids).await;
-        let triggers = self.triggers.lock().expect("lifecycle lock").clone();
-        if let Some(triggers) = triggers {
-            triggers
-                .abort_running_account(deployment_id, account_user_id, reason.message())
-                .await;
-        }
         self.report_stopped(deployment_id, &stopped, reason);
 
         let mut report = LogoutReport {
@@ -747,60 +673,20 @@ impl Lifecycle {
 
     // ---- shared steps ----
 
-    /// Stops the two loops that keep talking to one server.
+    /// Stops the lease loop that keeps talking to one server.
     fn stop_connection(&self, deployment_id: &str) {
         if let Some(leases) = self.leases.lock().expect("lifecycle lock").clone() {
             leases.stop_renewing(deployment_id);
         }
-        if let Some(triggers) = self.triggers.lock().expect("lifecycle lock").clone() {
-            triggers.stop_polling(deployment_id);
-        }
     }
 
-    /// Stops one server's running work: sessions, jobs, and the claimed trigger job.
-    ///
-    /// The trigger job is reported to its server before its session is killed, because a job left
-    /// `running` there blocks the next one until its lease lapses — the app knowing it stopped is
-    /// not the same as the server knowing.
+    /// Stops one server's running work: its sessions.
     async fn end_work(&self, deployment_id: &str, reason: EndReason) -> AbortReport {
         let stopped = self.sessions.stop_deployment(deployment_id).await;
-        let cancelled = self.cancel_jobs(deployment_id).await;
-        // The guard is dropped on its own line: a `MutexGuard` held across the `.await` below would
-        // make this future `!Send`, and the tray spawns it.
-        let triggers = self.triggers.lock().expect("lifecycle lock").clone();
-        let trigger = match triggers {
-            Some(triggers) => triggers
-                .abort_running(deployment_id, reason.message())
-                .await,
-            None => false,
-        };
-
         self.report_stopped(deployment_id, &stopped, reason);
         AbortReport {
             sessions_stopped: stopped.len(),
-            jobs_cancelled: cancelled,
-            trigger_jobs_aborted: usize::from(trigger),
         }
-    }
-
-    /// Cancels every unfinished job of one server (`dispatch::cancel_job`'s flag, set directly on
-    /// the store so a job that finished between the two steps is not an error).
-    async fn cancel_jobs(&self, deployment_id: &str) -> usize {
-        let mut cancelled = 0;
-        for job in self.jobs.list(deployment_id).await {
-            if !matches!(job.status, JobStatus::Queued | JobStatus::Running) {
-                continue;
-            }
-            if self
-                .jobs
-                .request_cancel(deployment_id, &job.id)
-                .await
-                .is_ok()
-            {
-                cancelled += 1;
-            }
-        }
-        cancelled
     }
 
     /// Tells the browser, per conversation, that its turn was ended and why.
@@ -1037,7 +923,6 @@ impl SessionInterrupter for Lifecycle {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::runtime::jobs::{Job, JobMode};
     use crate::runtime::test_ctx::InMemoryRuntimeContext;
     use std::sync::atomic::{AtomicUsize, Ordering};
 
@@ -1138,62 +1023,6 @@ mod tests {
     }
 
     #[derive(Default)]
-    struct FakeTriggers {
-        stopped: Mutex<Vec<String>>,
-        aborted: Mutex<Vec<(String, String)>>,
-        running: Mutex<Vec<String>>,
-        stopped_accounts: Mutex<Vec<(String, String)>>,
-        aborted_accounts: Mutex<Vec<(String, String)>>,
-    }
-
-    impl TriggerControl for FakeTriggers {
-        fn stop_polling(&self, deployment_id: &str) {
-            self.stopped.lock().unwrap().push(deployment_id.to_string());
-        }
-
-        fn abort_running<'a>(
-            &'a self,
-            deployment_id: &'a str,
-            reason: &'a str,
-        ) -> BoxFuture<'a, bool> {
-            Box::pin(async move {
-                let mut running = self.running.lock().unwrap();
-                if !running.iter().any(|d| d == deployment_id) {
-                    return false;
-                }
-                running.retain(|d| d != deployment_id);
-                self.aborted
-                    .lock()
-                    .unwrap()
-                    .push((deployment_id.to_string(), reason.to_string()));
-                true
-            })
-        }
-
-        fn stop_polling_account(&self, deployment_id: &str, account_user_id: &str) {
-            self.stopped_accounts
-                .lock()
-                .unwrap()
-                .push((deployment_id.to_string(), account_user_id.to_string()));
-        }
-
-        fn abort_running_account<'a>(
-            &'a self,
-            deployment_id: &'a str,
-            account_user_id: &'a str,
-            _reason: &'a str,
-        ) -> BoxFuture<'a, bool> {
-            Box::pin(async move {
-                self.aborted_accounts
-                    .lock()
-                    .unwrap()
-                    .push((deployment_id.to_string(), account_user_id.to_string()));
-                true
-            })
-        }
-    }
-
-    #[derive(Default)]
     struct FakeLeases {
         stopped: Mutex<Vec<String>>,
         stopped_accounts: Mutex<Vec<(String, String)>>,
@@ -1263,11 +1092,9 @@ mod tests {
     struct Harness {
         lifecycle: Arc<Lifecycle>,
         sessions: Arc<FakeSessions>,
-        triggers: Arc<FakeTriggers>,
         leases: Arc<FakeLeases>,
         loopback: Arc<FakeLoopback>,
         accounts: Arc<FakeAccounts>,
-        jobs: JobStore,
         statuses: Arc<Mutex<Vec<(String, ConnectionStatus)>>>,
         pauses: Arc<PausedDeployments>,
     }
@@ -1275,8 +1102,6 @@ mod tests {
     fn harness(sessions: Arc<FakeSessions>) -> Harness {
         let ctx: Arc<dyn RuntimeContext> = Arc::new(InMemoryRuntimeContext::new());
         let pauses = Arc::new(PausedDeployments::new());
-        let jobs = JobStore::new(2);
-        let triggers = Arc::new(FakeTriggers::default());
         let leases = Arc::new(FakeLeases::default());
         let loopback = Arc::new(FakeLoopback::default());
         let accounts = Arc::new(FakeAccounts::default());
@@ -1286,11 +1111,9 @@ mod tests {
             Arc::clone(&ctx),
             Arc::clone(&pauses),
             Arc::clone(&sessions) as Arc<dyn SessionControl>,
-            jobs.clone(),
             Arc::clone(&accounts) as Arc<dyn AccountLogout>,
             Arc::new(|| vec![A.to_string(), B.to_string()]),
         );
-        lifecycle.set_triggers(Arc::clone(&triggers) as Arc<dyn TriggerControl>);
         lifecycle.set_leases(Arc::clone(&leases) as Arc<dyn LeaseControl>);
         lifecycle.set_loopback(Arc::clone(&loopback) as Arc<dyn LoopbackSessions>);
         let recorder = Arc::clone(&statuses);
@@ -1301,26 +1124,12 @@ mod tests {
         Harness {
             lifecycle,
             sessions,
-            triggers,
             leases,
             loopback,
             accounts,
-            jobs,
             statuses,
             pauses,
         }
-    }
-
-    fn job(deployment_id: &str, id: &str) -> Job {
-        let mut job = Job::new(
-            deployment_id.to_string(),
-            "DEV-1".to_string(),
-            JobMode::Execute,
-            "runner".to_string(),
-            "model".to_string(),
-        );
-        job.id = id.to_string();
-        job
     }
 
     /// A pause is a refusal, not a stop: the table is set, the status moves, and nothing was asked
@@ -1337,10 +1146,6 @@ mod tests {
         assert!(
             h.leases.stopped.lock().unwrap().is_empty(),
             "a pause is not a logout — the lease keeps renewing"
-        );
-        assert!(
-            h.triggers.stopped.lock().unwrap().is_empty(),
-            "polling stops through the gate, not by deregistering"
         );
         assert_eq!(
             h.statuses.lock().unwrap().as_slice(),
@@ -1381,24 +1186,9 @@ mod tests {
             .unwrap()
             .push((B.to_string(), "s2".to_string()));
         let h = harness(sessions);
-        h.jobs.insert(job(A, "job_a")).await;
-        h.triggers.running.lock().unwrap().push(A.to_string());
 
         let report = h.lifecycle.abort_all_work().await;
         assert_eq!(report.sessions_stopped, 2, "every server's sessions");
-        assert_eq!(report.jobs_cancelled, 1);
-        assert_eq!(report.trigger_jobs_aborted, 1);
-        assert_eq!(
-            h.jobs
-                .cancel_flag("job_a")
-                .await
-                .map(|f| f.load(Ordering::SeqCst)),
-            Some(true)
-        );
-        assert_eq!(
-            h.triggers.aborted.lock().unwrap()[0].1,
-            "사용자가 전체 작업을 중단했습니다"
-        );
 
         assert!(!h.pauses.is_paused(A), "aborting work does not pause");
         assert!(h.leases.stopped.lock().unwrap().is_empty(), "and does not log out");
@@ -1423,7 +1213,6 @@ mod tests {
         assert_eq!(report.sessions_stopped, 1, "A's session only");
         assert_eq!(report.loopback_sessions_closed, 1);
         assert_eq!(h.leases.stopped.lock().unwrap().as_slice(), [A.to_string()]);
-        assert_eq!(h.triggers.stopped.lock().unwrap().as_slice(), [A.to_string()]);
         assert_eq!(h.loopback.revoked.lock().unwrap().as_slice(), [A.to_string()]);
         assert_eq!(
             h.statuses.lock().unwrap().last().cloned(),
@@ -1440,15 +1229,10 @@ mod tests {
     #[tokio::test]
     async fn a_revoked_device_stops_work_and_clears_the_connection() {
         let h = harness(FakeSessions::with_session(A, "s1"));
-        h.triggers.running.lock().unwrap().push(A.to_string());
 
         h.lifecycle.device_revoked(A).await;
         assert_eq!(h.sessions.stopped.lock().unwrap().as_slice(), [A.to_string()]);
         assert_eq!(h.leases.stopped.lock().unwrap().as_slice(), [A.to_string()]);
-        assert_eq!(
-            h.triggers.aborted.lock().unwrap()[0].1,
-            "기기 등록이 회수되어 실행 중 작업을 중단했습니다"
-        );
         assert_eq!(
             h.statuses.lock().unwrap().last().cloned(),
             Some((A.to_string(), ConnectionStatus::ReauthRequired))

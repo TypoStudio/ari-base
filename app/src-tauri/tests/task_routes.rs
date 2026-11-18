@@ -20,7 +20,6 @@ use simple_issue_tracker_relay_lib::runtime::commands::{
     CommandBackend, CommandCore, RegistryScope, RuntimeBackend, ScopeCheck,
 };
 use simple_issue_tracker_relay_lib::runtime::context::RuntimeContext;
-use simple_issue_tracker_relay_lib::runtime::jobs::{Job, JobMode};
 use simple_issue_tracker_relay_lib::runtime::test_ctx::InMemoryRuntimeContext;
 use simple_issue_tracker_relay_lib::runtime::workspaces;
 use simple_issue_tracker_relay_lib::transport::{
@@ -45,7 +44,6 @@ const CONTROL: &str = "-";
 struct Harness {
     handle: LocalTransportHandle,
     ctx: Arc<InMemoryRuntimeContext>,
-    backend: Arc<RuntimeBackend>,
     browser: TestBrowser,
     session_id: String,
     keys: SessionKeys,
@@ -150,7 +148,7 @@ async fn boot() -> Harness {
     let core = Arc::new(CommandCore::new(
         ctx.clone() as Arc<dyn RuntimeContext>,
         scope as Arc<dyn ScopeCheck>,
-        Arc::clone(&backend) as Arc<dyn CommandBackend>,
+        backend as Arc<dyn CommandBackend>,
     ));
     let host: Arc<InMemoryHost> = Arc::new(InMemoryHost::new());
 
@@ -176,7 +174,6 @@ async fn boot() -> Harness {
     Harness {
         handle,
         ctx,
-        backend,
         browser,
         session_id,
         keys,
@@ -532,107 +529,4 @@ async fn a_path_outside_the_workspace_is_refused() {
         std::fs::read_to_string(&outside).expect("read back"),
         "untouched\n"
     );
-}
-
-// ---------------------------------------------------------------------------
-// job.list / job.get / job.log
-// ---------------------------------------------------------------------------
-
-/// The record on this machine holds two absolute paths and a pid. What the browser is given holds
-/// neither — the checkout is named by the id it already has.
-#[tokio::test]
-async fn the_job_list_is_masked_and_names_the_workspace_instead_of_the_directory() {
-    let harness = boot().await;
-    let (_guard, root) = project("{ \"lint\": \"true\" }");
-    let workspace_id = harness.workspace_at("DEV", &root).await;
-
-    let mut job = Job::new(
-        DEPLOYMENT_A.to_string(),
-        "DEV-1284".to_string(),
-        JobMode::Execute,
-        "rnr_8_YKxGubwT9Py97i4qTakQ".to_string(),
-        "claude-opus-5".to_string(),
-    );
-    job.workspace_id = Some(workspace_id.clone());
-    job.pid = Some(4242);
-    job.stdout_log = Some(root.join("out.log").display().to_string());
-    job.stderr_log = Some(root.join("err.log").display().to_string());
-    let job_id = job.id.clone();
-    harness.backend.jobs().insert(job).await;
-
-    let event = harness.run(serde_json::json!({ "type": "job.list" })).await;
-    let jobs = result_of(&event)["jobs"].as_array().expect("a list");
-    assert_eq!(jobs.len(), 1);
-    assert_eq!(jobs[0]["id"], job_id);
-    assert_eq!(jobs[0]["issueCode"], "DEV-1284");
-    assert_eq!(jobs[0]["workspaceId"], workspace_id);
-    assert_eq!(jobs[0]["server"], DEPLOYMENT_A);
-    assert!(jobs[0].get("stdoutLog").is_none(), "{event}");
-    assert!(jobs[0].get("stderrLog").is_none(), "{event}");
-    assert!(jobs[0].get("pid").is_none(), "{event}");
-    no_path_leaked(&event, &[&root]);
-
-    // `job.get` is the same record, one at a time.
-    let one = harness
-        .run(serde_json::json!({ "type": "job.get", "jobId": job_id }))
-        .await;
-    assert_eq!(result_of(&one)["id"], job_id);
-    no_path_leaked(&one, &[&root]);
-
-    // An id that is not this server's is `job_not_found`, told apart from nothing (D8).
-    let missing = harness
-        .run(serde_json::json!({ "type": "job.get", "jobId": "job_00000000000000000000AA" }))
-        .await;
-    rejection(&missing, "job_not_found");
-}
-
-/// The log is read from the path on the record, capped, and says so when it cut something off.
-#[tokio::test]
-async fn the_log_is_capped_and_reports_that_it_was_cut() {
-    let harness = boot().await;
-    let (_guard, root) = project("{ \"lint\": \"true\" }");
-    let workspace_id = harness.workspace_at("DEV", &root).await;
-
-    // Larger than the 256 KiB ceiling, so the answer is a tail whatever `tailBytes` asks for.
-    let big = "x".repeat(300 * 1024);
-    let log = root.join("out.log");
-    std::fs::write(&log, &big).expect("log");
-
-    let mut job = Job::new(
-        DEPLOYMENT_A.to_string(),
-        "DEV-1284".to_string(),
-        JobMode::Execute,
-        "rnr_8_YKxGubwT9Py97i4qTakQ".to_string(),
-        "claude-opus-5".to_string(),
-    );
-    job.workspace_id = Some(workspace_id);
-    job.stdout_log = Some(log.display().to_string());
-    let job_id = job.id.clone();
-    harness.backend.jobs().insert(job).await;
-
-    // Asking for more than the cap gets the cap, not more.
-    let event = harness
-        .run(serde_json::json!({
-            "type": "job.log",
-            "jobId": job_id,
-            "stream": "stdout",
-            "tailBytes": 10_000_000,
-        }))
-        .await;
-    let result = result_of(&event);
-    assert_eq!(result["truncated"], true, "{event}");
-    assert_eq!(result["text"].as_str().expect("text").len(), 256 * 1024);
-    no_path_leaked(&event, &[&root]);
-
-    // A stream with no file yet is an empty answer rather than a failure — a queued job has
-    // printed nothing, and that is not an error to report.
-    let stderr = harness
-        .run(serde_json::json!({
-            "type": "job.log",
-            "jobId": job_id,
-            "stream": "stderr",
-        }))
-        .await;
-    assert_eq!(result_of(&stderr)["text"], "");
-    assert_eq!(result_of(&stderr)["truncated"], false);
 }

@@ -52,7 +52,6 @@ use super::acp;
 use super::codex;
 use super::config;
 use super::context::{AppFile, EventScope};
-use super::jobguard::{self, JobLease};
 use super::mcp;
 use super::mcp_proxy;
 use super::runners::{CliRunner, Runner};
@@ -786,9 +785,6 @@ pub struct StartInput {
     /// part of the claim. Replaces the shared per-server MCP token for this session only —
     /// see [`mcp::job_target`] for why the distinction matters.
     pub job_token: Option<String>,
-    /// Lease to supervise this session under. Present exactly when the session is a trigger
-    /// job's, and registered with `jobguard` before the child is spawned.
-    pub job_lease: Option<JobLease>,
     /// The account connected to this server that the session acts as (IST-75) — whose credential
     /// the MCP proxy forwards the agent's calls under. The conversation's account; ignored when a
     /// `job_token` is present, which is the job's own credential.
@@ -889,7 +885,6 @@ pub async fn start(
         &cli,
         meta,
         input.job_token,
-        input.job_lease,
         input.account_user_id,
     )
     .await
@@ -968,7 +963,7 @@ async fn relaunch(
         .flatten()
         .unwrap_or_default();
     let account = super::conversations::account_of(ctx.as_ref(), deployment_id, &conversation);
-    launch(ctx, store, &cli, meta, None, None, account).await
+    launch(ctx, store, &cli, meta, None, account).await
 }
 
 /// Spawns the child for `meta` and wires up the reader/writer/watchdog tasks.
@@ -979,7 +974,6 @@ async fn launch(
     cli: &CliRunner,
     mut meta: AgentSession,
     job_token: Option<String>,
-    job_lease: Option<JobLease>,
     account_user_id: String,
 ) -> Result<AgentSession, String> {
     // Checked before spawning: a session outlives the project mapping that created it, so
@@ -1053,15 +1047,6 @@ async fn launch(
         } else {
             None
         };
-
-        // Before the spawn, deliberately: a child that exists before its supervisor does is a child
-        // nobody would stop. An already-expired lease fails here, with nothing started to clean up.
-        if let Some(lease) = job_lease.as_ref() {
-            // The guard kills through the store rather than holding a session handle — see
-            // `impl SessionKiller for SessionStore`, which is what breaks the sessions⇄jobguard cycle.
-            let killer: Arc<dyn jobguard::SessionKiller> = Arc::new(store.clone());
-            jobguard::register(ctx, &killer, &key.deployment_id, &key.session_id, lease).await?;
-        }
         Ok::<_, String>((mcp_config_path, codex_home))
     }
     .await;
@@ -1091,12 +1076,6 @@ async fn launch(
         Err(e) => {
             if let Some(url) = &mcp {
                 mcp_proxy::release(url);
-            }
-            // The registration above now points at a session that does not exist. Left behind, the
-            // ticker would eventually "abort" it and tell the browser the job died at its deadline
-            // — minutes after it actually failed to start, and with the wrong reason.
-            if let Some(lease) = job_lease.as_ref() {
-                jobguard::release(&key.deployment_id, &lease.job_id).await;
             }
             return Err(e);
         }
@@ -2573,9 +2552,6 @@ pub async fn remove(
             kill.store(true, Ordering::SeqCst);
         }
     }
-    // A deleted session cannot finish its job, so supervision ends here and the browser is
-    // told, which is its cue to cancel the job (and its token) on the server.
-    jobguard::forget_session(ctx, deployment_id, id).await;
     if let Ok(dir) = config::session_dir(ctx, deployment_id, id) {
         let _ = tokio::fs::remove_dir_all(dir).await;
     }
@@ -2755,26 +2731,6 @@ pub async fn list_cli_sessions(cwd: &str, limit: usize) -> Vec<CliSession> {
         });
     }
     out
-}
-
-/// Lets `jobguard` end a supervised session without holding a session handle of its own.
-///
-/// The desktop app reached for `app.state::<SessionStore>()` inside `jobguard` — the one
-/// `tauri::Manager` use in the whole port, and a compile cycle once both modules live in
-/// `runtime`. The trait inverts it: `jobguard` names what it needs, this module provides it.
-/// Both halves of the key travel, so a job of server A can never stop server B's session that
-/// happens to carry the same id.
-impl jobguard::SessionKiller for SessionStore {
-    fn stop_session<'a>(
-        &'a self,
-        deployment_id: &'a str,
-        session_id: &'a str,
-    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send + 'a>> {
-        Box::pin(async move {
-            // A session that is already gone is the outcome that was wanted.
-            let _ = stop(self, deployment_id, session_id).await;
-        })
-    }
 }
 
 // ---------- Entry points ----------
