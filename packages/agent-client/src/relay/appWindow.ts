@@ -12,9 +12,9 @@
 // browser's), and nothing is announced to sibling tabs — the app windows share one WebKit data
 // store, and a pairing one of them wrote would send the others to a key they do not hold.
 //
-// When this account has no device on the server yet, the registration runs as RLY-4-11 has it: this
-// page makes the two calls that carry the person's credential (enroll, finalize), the app makes the
-// device-signed ones. The app never writes with the page's token.
+// Since P2 the app answers `ready` or `unavailable` and nothing else: it decides by the window's
+// origin (T1 the bundled screen, T2 the running standalone's pages, design §5.1), so there is no
+// registration for the page to take part in any more.
 //
 // The loopback is reached over IPC rather than over the socket (`appWindowFetch`): an https page in
 // WKWebView cannot fetch `http://127.0.0.1`. The frames are the sealed ones `RelayClient` builds,
@@ -24,35 +24,24 @@
 // tests stand this up in node.
 
 import type { BrowserIdentity } from './crypto/identityStore'
-import type { EnrolledPairing, FinalizedDevice, PairedDevice } from './pairing'
-import type { PublicJwk } from './crypto/keys'
+import type { PairedDevice } from './pairing'
 
 /** What `agent_window_status` answers. */
 export interface AppWindowStatus {
-  state: 'ready' | 'needs_enrollment' | 'unavailable'
+  state: 'ready' | 'unavailable'
   reason?: string | null
 }
 
 /**
- * The reasons the app gives, as i18n key suffixes under `agent.appWindow.reason`. One list, because
- * `the_reason_codes_are_the_ones_the_page_knows` on the Rust side names exactly these.
+ * The reasons the app gives (`Refusal::code` in `shell/agent_window.rs`; its test
+ * `the_reason_codes_are_the_ones_the_page_knows` names exactly these). Anything else reads `unknown`.
  */
 export const APP_WINDOW_REASONS = [
   'not_server_window',
   'insecure_origin',
-  'not_confirmed',
-  'relay_disabled',
-  'origin_mismatch',
-  'protocol_mismatch',
-  'unreachable',
-  'not_signed_in',
-  'auto_connect_off',
+  'not_trusted',
   'unavailable',
   'document_changed',
-  'busy',
-  'enroll_failed',
-  'needs_enrollment',
-  'enroll_declined',
   'not_attached',
   'bad_key',
 ] as const
@@ -95,53 +84,21 @@ export async function probeAppWindow(invoke: Invoke): Promise<AppWindowStatus | 
 
 export interface AppWindowDeps {
   invoke: Invoke
-  /** `POST /agent/devices/enroll` with this page's login. */
-  enroll: (body: {
-    browserPublicKey: PublicJwk
-    browserKeyId: string
-    deviceName?: string
-  }) => Promise<EnrolledPairing>
-  /** `POST /agent/devices/pairings/:id/finalize` with this page's login. */
-  finalize: (pairingId: string, deviceKeyId: string) => Promise<FinalizedDevice>
   /** This document's key. The same one for every call in one document. */
   identity: () => Promise<BrowserIdentity>
-  deviceName?: string
 }
 
 /**
- * Registers this computer for the signed-in account if it has to, then approves this document's key
- * and answers what the loopback is opened with (review §4.1 steps 1–5).
+ * Approves this document's key and answers what the loopback is opened with.
  *
  * Throws `AppWindowError` with the app's reason when the window may not have the agent.
  */
 export async function connectAppWindow(deps: AppWindowDeps): Promise<PairedDevice> {
   const status = await probeAppWindow(deps.invoke)
   if (!status) throw new AppWindowError('unavailable')
-  if (status.state === 'unavailable') throw new AppWindowError(asReason(status.reason))
+  if (status.state !== 'ready') throw new AppWindowError(asReason(status.reason))
 
   const identity = await deps.identity()
-  if (status.state === 'needs_enrollment') {
-    const enrolled = await deps.enroll({
-      browserPublicKey: identity.publicSignJwk,
-      browserKeyId: identity.browserKeyId,
-      deviceName: deps.deviceName,
-    })
-    let deviceKeyId: string
-    try {
-      const answer = await deps.invoke<{ deviceKeyId: string }>('agent_window_enroll', {
-        pairingId: enrolled.pairingId,
-        browserKeyId: identity.browserKeyId,
-        browserPublicKey: identity.publicSignJwk,
-      })
-      deviceKeyId = answer.deviceKeyId
-    } catch (e) {
-      throw new AppWindowError(asReason(e))
-    }
-    // The authorised step, with this page's login. The app is already waiting for its result and
-    // checks that the registration is this window's account before it keeps anything.
-    await deps.finalize(enrolled.pairingId, deviceKeyId)
-  }
-
   try {
     return await deps.invoke<PairedDevice>('agent_window_attach', {
       browserKeyId: identity.browserKeyId,

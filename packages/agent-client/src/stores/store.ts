@@ -28,8 +28,10 @@ export class Store<T extends object> implements ReadableStore<T> {
   }
 }
 
-/** A copy of `map` with `key` set to `value`, or removed when `value` is undefined. */
+/** A copy of `map` with `key` set to `value`, or removed when `value` is undefined. The same map when nothing is removed. */
 export function withEntry<K, V>(map: ReadonlyMap<K, V>, key: K, value: V | undefined): ReadonlyMap<K, V> {
+  // Removing what is not there changes nothing, and must not look like a change to a reader.
+  if (value === undefined && !map.has(key)) return map
   const next = new Map(map)
   if (value === undefined) next.delete(key)
   else next.set(key, value)

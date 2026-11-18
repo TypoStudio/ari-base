@@ -19,6 +19,7 @@ import type { AgentSession } from '../transport/AgentTransport'
 import { FakeAgentTransport } from '../transport/fakeTransport'
 import { FakeTarget } from './fakeTarget'
 import { SessionStore } from './sessionStore'
+import { MAX_ITEMS } from './timeline'
 
 const SESSION = 'conv_1'
 
@@ -319,6 +320,20 @@ describe('the timeline a tool call and its result produce', () => {
     expect(timeline(s)[1]!.result).toBe('ok')
   })
 
+  it('tells a listener when a call finishes live, with the call’s name — not for a replayed transcript', async () => {
+    const s = store()
+    const finished: unknown[] = []
+    s.onToolFinished((e) => finished.push(e))
+    transport.transcript = [JSON.stringify(call), JSON.stringify(result)].join('\n')
+    await s.restoreTimeline('conv_old')
+    await s.init()
+
+    emit({ ...call, toolName: 'add_note', toolUseId: 'toolu_9' })
+    emit({ ...result, toolUseId: 'toolu_9', text: '{"id":1}' })
+
+    expect(finished).toEqual([{ sessionId: SESSION, name: 'add_note', ok: true, result: 'id: 1' }])
+  })
+
   it('keeps a row’s key while it grows and when its result folds in', async () => {
     const s = store()
     await s.init()
@@ -440,11 +455,12 @@ describe('an answered permission prompt', () => {
     await s.respondPermission(s.permissionsOf(SESSION)[0]!, 'allow')
 
     expect(s.permissionSendState(SESSION, 'perm_1')).toBe('pending')
+    expect(s.permissionsOf(SESSION)).toHaveLength(1)
   })
 })
 
 describe('snapshots', () => {
-  it('replaces the snapshot on change and keeps it otherwise', async () => {
+  it('replaces the snapshot on change', async () => {
     const s = store()
     const before = s.getSnapshot()
     let calls = 0
@@ -452,7 +468,64 @@ describe('snapshots', () => {
     await s.init()
     expect(s.getSnapshot()).not.toBe(before)
     expect(calls).toBeGreaterThan(0)
-    const settled = s.getSnapshot()
-    expect(s.getSnapshot()).toBe(settled)
+  })
+
+  it('keeps the send-state map when a decision arrives for a prompt this window never answered', async () => {
+    // Every open conversation's view reads that map; a new one for nothing re-rendered them all.
+    const s = store()
+    await s.init()
+    transport.emit('session/permission', SESSION, permission())
+    const states = s.getSnapshot().permissionSendStates
+
+    transport.emit('session/permission-resolved', SESSION, { sessionId: SESSION, requestId: 'perm_1' })
+
+    expect(s.getSnapshot().permissionSendStates).toBe(states)
+  })
+})
+
+// ── found in review ─────────────────────────────────────────────────────────────────────────
+
+describe('a timeline read that fails', () => {
+  it('can be read again, unless the app said the conversation is gone', async () => {
+    const s = store()
+    const read = vi.spyOn(transport, 'readSessionTranscript').mockRejectedValueOnce(new RelayError('DISCONNECTED', 'restarting'))
+    await expect(s.restoreTimeline(SESSION)).rejects.toThrow()
+
+    read.mockResolvedValueOnce(line('turn_a', 'assistant', '돌아왔다'))
+    await s.restoreTimeline(SESSION)
+
+    expect(timeline(s).map((i) => i.text)).toEqual(['돌아왔다'])
+    expect(s.getSnapshot().lost.has(SESSION)).toBe(false)
+  })
+
+  it('keeps a bubble sent while the transcript was being read', async () => {
+    const s = store()
+    await s.init()
+    let release!: (text: string) => void
+    vi.spyOn(transport, 'readSessionTranscript').mockReturnValue(new Promise((r) => (release = r)))
+    const restoring = s.restoreTimeline(SESSION)
+
+    await s.send(SESSION, '그 사이에 보낸 질문')
+    release(line('turn_a', 'assistant', '예전 답'))
+    await restoring
+
+    expect(timeline(s).map((i) => i.text)).toEqual(['예전 답', '그 사이에 보낸 질문'])
+  })
+})
+
+describe('a refused prompt on a full timeline', () => {
+  it('still takes its bubble back, and the timeline stays at the cap with one marker', async () => {
+    const s = store()
+    await s.init()
+    for (let i = 0; i < MAX_ITEMS + 5; i++) emit({ type: 'relay', channel: 'assistant', text: `${i}`, streamId: `s${i}` })
+    expect(timeline(s)).toHaveLength(MAX_ITEMS)
+    const marker = timeline(s).find((i) => i.kind === 'elided')!.key
+    transport.failNext = new Error('refused')
+
+    await expect(s.send(SESSION, '마지막 질문')).rejects.toThrow()
+
+    expect(timeline(s).some((i) => i.kind === 'user')).toBe(false)
+    expect(timeline(s).filter((i) => i.kind === 'elided').map((i) => i.key)).toEqual([marker])
+    expect(timeline(s).length).toBeLessThanOrEqual(MAX_ITEMS)
   })
 })

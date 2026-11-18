@@ -62,6 +62,11 @@ describe('askJson', () => {
     expect(ask).toHaveBeenCalledTimes(2)
   })
 
+  it('reads a fenced block with CRLF, a spaced tag, or ``` inside a string value', () => {
+    expect(parseAnswer('```json \r\n{"a":1}\r\n```')).toEqual({ ok: true, value: { a: 1 } })
+    expect(parseAnswer('```json\n{"md":"use ```js``` here"}\n```')).toEqual({ ok: true, value: { md: 'use ```js``` here' } })
+  })
+
   it('does not search for JSON inside prose', async () => {
     expect(parseAnswer('Here you go: {"summary":"s","tags":[]}').ok).toBe(false)
     expect(parseAnswer('```json\n{"a":1}\n```\n```json\n{"a":2}\n```').ok).toBe(false)

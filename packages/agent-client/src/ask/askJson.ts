@@ -63,12 +63,15 @@ export function retryPrompt(prompt: string, schema: JsonSchema, rejected: string
  */
 export function parseAnswer(answer: string): { ok: true; value: unknown } | { ok: false; error: string } {
   const trimmed = answer.trim()
-  const fenced = /^```[a-zA-Z]*\n([\s\S]*?)\n?```$/.exec(trimmed)
+  // An opening fence with an optional language tag (and stray spaces), CRLF or LF, and a closing
+  // fence that ends the answer. The body is whatever lies between: if it parses, it is the answer —
+  // a ``` inside a JSON string value is just text.
+  const fenced = /^```[a-zA-Z]*[ \t]*\r?\n([\s\S]*?)\r?\n?```$/.exec(trimmed)
   const body = fenced ? fenced[1]!.trim() : trimmed
-  if (fenced && body.includes('```')) return { ok: false, error: 'the answer must be one JSON value, not several blocks' }
   try {
     return { ok: true, value: JSON.parse(body) }
   } catch {
+    if (fenced && body.includes('```')) return { ok: false, error: 'the answer must be one JSON value, not several blocks' }
     return { ok: false, error: 'the answer is not JSON' }
   }
 }

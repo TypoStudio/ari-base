@@ -83,6 +83,13 @@ export interface TargetStoreDeps {
 
 const REATTACH_INTERVAL_MS = 10_000
 
+/**
+ * Refusals that can end by themselves — the app still starting, the window's document being
+ * replaced, an IPC hiccup — and so are tried again. The others (`not_trusted`, `insecure_origin`,
+ * `not_server_window`, `bad_key`) are the app's decision about this window and stay as they are.
+ */
+const RETRYABLE: ReadonlySet<string> = new Set(['unavailable', 'not_attached', 'document_changed', 'unknown'])
+
 export class TargetStore extends Store<TargetState> implements AgentTarget {
   private readonly prober: () => Promise<AppWindowStatus | null>
   private readonly connector: (identity: () => Promise<BrowserIdentity>) => Promise<PairedDevice>
@@ -99,6 +106,9 @@ export class TargetStore extends Store<TargetState> implements AgentTarget {
   /** Bumped by every `refresh`, so one that a newer one overtook does not write its result. */
   private refreshSeq = 0
   private stopWatching: (() => void) | null = null
+  /** Refreshes in flight — a focus during one is not a reason to start over. */
+  private refreshing = 0
+  private disposed = false
 
   constructor(deps: TargetStoreDeps) {
     super({
@@ -119,15 +129,7 @@ export class TargetStore extends Store<TargetState> implements AgentTarget {
       deps.connector ??
       ((identity) => {
         if (!invoke) return Promise.reject(new AppWindowError('unavailable'))
-        return connectAppWindow({
-          invoke,
-          identity,
-          // The app stopped asking for a registration in P2 (it answers `ready` or `unavailable`), so
-          // these two are never reached. Kept as refusals rather than server calls: a page has no
-          // device routes to call any more.
-          enroll: () => Promise.reject(new AppWindowError('needs_enrollment')),
-          finalize: () => Promise.reject(new AppWindowError('needs_enrollment')),
-        })
+        return connectAppWindow({ invoke, identity })
       })
     this.clientFactory =
       deps.clientFactory ??
@@ -211,28 +213,42 @@ export class TargetStore extends Store<TargetState> implements AgentTarget {
    * Cheap to call again: the probe runs once per document and the attach once per approval.
    */
   async refresh(): Promise<void> {
+    if (this.disposed) return
+    this.refreshing++
+    try {
+      await this.refreshOnce()
+    } finally {
+      this.refreshing--
+    }
+  }
+
+  private async refreshOnce(): Promise<void> {
     const seq = ++this.refreshSeq
     await this.resolveAppWindow()
+    if (this.disposed) return
     if (this.getSnapshot().appWindow !== 'yes') {
       this.patch({ checked: true })
       return
     }
     if (!this.getSnapshot().pairing) await this.attach()
+    if (this.disposed || seq !== this.refreshSeq) return
 
     const relay = this.transport()
     if (!relay) {
-      if (seq !== this.refreshSeq) return
       this.patch({ capabilities: null, reachable: false, checked: true })
+      // The attach failed. Only the app's own "no" stays; anything that can pass is tried again —
+      // otherwise the window sat offline until it next gained focus (IST-86-8).
+      if (RETRYABLE.has(this.getSnapshot().appWindowReason ?? 'unknown')) void this.reattach()
       return
     }
     try {
       const capabilities = await relay.capabilities()
       // A newer refresh (a reattach, say) owns the state now (IST-86-8).
-      if (seq !== this.refreshSeq) return
+      if (this.disposed || seq !== this.refreshSeq) return
       this.patch({ capabilities, reachable: true, needsReauth: relay.client.needsReauth, checked: true })
     } catch (e) {
       // Usually the transport a newer refresh replaced: its failure is not this window's state.
-      if (seq !== this.refreshSeq) return
+      if (this.disposed || seq !== this.refreshSeq) return
       const needsReauth = relay.client.needsReauth || (e as { code?: string } | null)?.code === 'NEEDS_REAUTH'
       this.patch({ capabilities: null, reachable: false, needsReauth, checked: true })
       // The app's port was never this page's to probe; the approval is what to renew.
@@ -246,12 +262,15 @@ export class TargetStore extends Store<TargetState> implements AgentTarget {
    */
   async recoverIfOffline(): Promise<void> {
     const state = this.getSnapshot()
-    if (state.appWindow !== 'yes' || state.reachable) return
+    // Not before the first answer, and not while one is on its way: tearing down an attach that is
+    // about to succeed would also start the 10 s wait for no reason.
+    if (state.appWindow !== 'yes' || state.reachable || !state.checked || this.refreshing) return
     await this.reattach()
   }
 
   /** Drops this document's approval and its transport and attaches again — at most every 10 s. */
   async reattach(): Promise<void> {
+    if (this.disposed) return
     const now = this.now()
     const wait = this.lastReattachAt + REATTACH_INTERVAL_MS - now
     if (wait > 0) {
@@ -295,6 +314,9 @@ export class TargetStore extends Store<TargetState> implements AgentTarget {
 
   /** Stops the transport's loops, the retry timer and the focus listener. */
   dispose(): void {
+    this.disposed = true
+    // Whatever is still in flight finds a newer refresh owns the state, and writes nothing.
+    this.refreshSeq++
     this.dropTransport()
     if (this.reattachTimer) clearTimeout(this.reattachTimer)
     this.reattachTimer = null

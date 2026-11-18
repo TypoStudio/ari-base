@@ -53,6 +53,15 @@ const LOST_CODES = new Set(['scope', 'no_conversation'])
 
 export type OlderState = 'more' | 'loading' | 'done'
 
+/** A tool call that finished during a conversation (F5: agent → app). */
+export interface ToolFinished {
+  sessionId: string
+  name: string
+  ok: boolean
+  /** The result text, as far as the tool event carries it. */
+  result?: string
+}
+
 export interface SessionState {
   sessions: ReadonlyMap<string, AgentSession>
   /** Newest first — what every list shows. */
@@ -89,6 +98,8 @@ export class SessionStore extends Store<SessionState> {
   private stops: Array<() => void> = []
   private initPromise: Promise<void> | null = null
   private readonly stopTarget: () => void
+  private readonly toolListeners = new Set<(event: ToolFinished) => void>()
+  private disposed = false
   private readonly nextKey = () => `r${++this.keySeq}`
 
   constructor(private readonly target: AgentTarget) {
@@ -198,8 +209,18 @@ export class SessionStore extends Store<SessionState> {
     this.set({ sessionRunners, runners })
   }
 
+  /**
+   * Called when a tool call finishes in any conversation, live — never for rows a transcript replay
+   * rebuilds (design §5.3 F5: the screen reloads what the agent changed). Returns the unsubscribe.
+   */
+  onToolFinished(listener: (event: ToolFinished) => void): () => void {
+    this.toolListeners.add(listener)
+    return () => void this.toolListeners.delete(listener)
+  }
+
   /** Lets go of the transport's handlers and the target. */
   dispose(): void {
+    this.disposed = true
     this.detach()
     this.stopTarget()
     this.initPromise = null
@@ -226,16 +247,17 @@ export class SessionStore extends Store<SessionState> {
     // Thrown rather than returned: silence here is a session waiting on a brief that never went.
     const transport = this.need()
     await this.ensureLive()
-    const before = this.timelineOf(sessionId).length
     this.push(sessionId, [{ kind: 'user', text: prompt, ...(shown?.length ? { attachments: shown } : {}) }])
+    const bubble = this.timelineOf(sessionId).at(-1)?.key
     this.setAwaiting(sessionId, true)
     try {
       await transport.sendPrompt(sessionId, prompt, attachmentIds)
     } catch (e) {
       this.setAwaiting(sessionId, false)
       const kept = this.timelineOf(sessionId)
-      // Only what this call added, and only when nothing else arrived since.
-      if (kept.length === before + 1) this.setTimeline(sessionId, kept.slice(0, before))
+      // Only the row this call added, and only when nothing else arrived since — found by its key,
+      // so a timeline trimmed at its cap is rolled back too.
+      if (bubble && kept.at(-1)?.key === bubble) this.setTimeline(sessionId, kept.slice(0, -1))
       const code = rejectionCodeOf(e)
       this.push(sessionId, [{ kind: 'error', reason: 'sendFailed', text: errorText(e), ...(code ? { code } : {}) }])
       this.noteLost(sessionId, e)
@@ -305,19 +327,24 @@ export class SessionStore extends Store<SessionState> {
    */
   async restoreTimeline(sessionId: string): Promise<void> {
     if (!this.can() || this.restored.has(sessionId)) return
-    this.restored.add(sessionId)
     const transport = this.need()
+    this.restored.add(sessionId)
+    // Rows that were on screen before the read: the transcript replaces them. Anything added while
+    // it was in flight (a bubble sent meanwhile, live output) is kept, after it — as `loadOlder` does.
+    const before = new Set(this.timelineOf(sessionId).map((i) => i.key))
     let text: string
     try {
       text = await transport.readSessionTranscript(sessionId, 4_000_000)
     } catch (e) {
-      this.noteLost(sessionId, e)
+      // A failed read can be tried again (the app restarting, a reattach in progress) — unless the
+      // app said it does not have the conversation at all.
+      if (!this.noteLost(sessionId, e)) this.restored.delete(sessionId)
       throw e
     }
     if (transport.readOlderTranscript) this.setOlderState(sessionId, 'more')
     if (!text) return
-    this.setTimeline(sessionId, [])
-    this.push(sessionId, itemsOf(text))
+    const live = this.timelineOf(sessionId).filter((i) => !before.has(i.key))
+    this.setTimeline(sessionId, fold([], [...itemsOf(text), ...live], this.nextKey))
   }
 
   /**
@@ -349,13 +376,15 @@ export class SessionStore extends Store<SessionState> {
    * Re-reads outstanding prompts. The events that carried them do not survive a reload, and the
    * agent stays blocked until answered.
    */
-  async refreshPermissions(sessionId: string): Promise<void> {
-    if (!this.can()) return
+  async refreshPermissions(sessionId: string): Promise<boolean> {
+    if (!this.can()) return false
     try {
       const list = await this.need().listPendingPermissions(sessionId)
       this.set({ permissions: withEntry(this.getSnapshot().permissions, sessionId, list) })
+      return true
     } catch {
-      // Asked again on the next open.
+      // Not an error to show: the caller asks again (the agent side does once the app is back).
+      return false
     }
   }
 
@@ -439,6 +468,7 @@ export class SessionStore extends Store<SessionState> {
       // The list is read again by `refreshList`.
     }
     await this.refreshRunners().catch(() => {})
+    if (this.disposed) return
     // Replay live sessions before subscribing: a working session emits at once, and those entries
     // would otherwise be mistaken for a timeline that needs no restore. Ended ones replay on open.
     for (const s of this.getSnapshot().sessions.values()) {
@@ -458,12 +488,16 @@ export class SessionStore extends Store<SessionState> {
   /** Registers the live handlers on the current transport (IST-58). A no-op while it is the same. */
   private async attach(): Promise<void> {
     const transport = this.target.transport()
-    if (!transport || transport === this.attachedTo) return
+    if (this.disposed || !transport || transport === this.attachedTo) return
     this.detach()
     this.attachedTo = transport
     const on = async (run: () => Promise<() => void>) => {
       try {
-        this.stops.push(await run())
+        const stop = await run()
+        // Disposed, or moved to another transport, while this subscription was being made: it is
+        // not this store's any more, and left in place it would deliver every event twice.
+        if (this.disposed || this.attachedTo !== transport) stop()
+        else this.stops.push(stop)
       } catch {
         // One channel failing to subscribe does not take the others with it.
       }
@@ -491,8 +525,23 @@ export class SessionStore extends Store<SessionState> {
         // Anything the agent said back, an error included, ends the wait. The prompt's echo does not.
         if (items.some((item) => item.kind !== 'user')) this.setAwaiting(payload.sessionId, false)
         this.push(payload.sessionId, items)
+        for (const item of items) if (item.kind === 'toolResult') this.toolFinished(payload.sessionId, item)
       }),
     )
+  }
+
+  private toolFinished(sessionId: string, result: SessionItem): void {
+    if (!this.toolListeners.size) return
+    const call = [...this.timelineOf(sessionId)].reverse().find((i) => i.kind === 'tool' && i.toolUseId === result.toolUseId)
+    if (!call) return
+    const event: ToolFinished = { sessionId, name: call.toolName ?? 'tool', ok: result.ok !== false, result: result.text }
+    for (const listener of [...this.toolListeners]) {
+      try {
+        listener(event)
+      } catch {
+        // One bad listener does not stop the others.
+      }
+    }
   }
 
   private detach(): void {
@@ -515,7 +564,7 @@ export class SessionStore extends Store<SessionState> {
         ? withMember(state.awaitingReply, s.id, false)
         : state.awaitingReply
     // A lost conversation stays ended whatever a late update says.
-    const session: AgentSession = state.lost.has(s.id) ? { ...s, status: 'exited', revivesOnPrompt: false } : s
+    const session: AgentSession = state.lost.has(s.id) ? { ...s, status: 'exited', revivesOnPrompt: false, nativeSessionId: undefined } : s
     const sessions = withEntry(state.sessions, s.id, session)
     this.set({ sessions, list: sortNewest(sessions), turnStartedAt, awaitingReply })
   }
@@ -556,20 +605,23 @@ export class SessionStore extends Store<SessionState> {
   }
 
   private setPermissionSendState(sessionId: string, requestId: unknown, state: 'sent' | 'pending' | null): void {
+    const key = permissionStateKey(sessionId, requestId)
+    if ((this.getSnapshot().permissionSendStates.get(key) ?? null) === state) return
     this.set({
       permissionSendStates: withEntry(this.getSnapshot().permissionSendStates, permissionStateKey(sessionId, requestId), state ?? undefined),
     })
   }
 
   /** The app answered that it does not have this conversation: it is over, and says so. */
-  private noteLost(sessionId: string, error: unknown): void {
+  private noteLost(sessionId: string, error: unknown): boolean {
     const code = rejectionCodeOf(error)
     const gone = (code && LOST_CODES.has(code)) || (error instanceof RelayError && error.status === 404)
-    if (!gone) return
+    if (!gone) return false
     const state = this.getSnapshot()
     this.set({ lost: withMember(state.lost, sessionId, true) })
     const s = state.sessions.get(sessionId)
     if (s) this.upsert(s)
+    return true
   }
 }
 

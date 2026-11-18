@@ -21,6 +21,7 @@ export {
   rejectionCodeOf,
   type OlderState,
   type SessionState,
+  type ToolFinished,
 } from './stores/sessionStore'
 export { normalizeEvent, itemsOf, MAX_ITEMS, type SessionItem, type SentAttachment } from './stores/timeline'
 export { AskStore, createAskStore, type AskArgs, type AskState } from './stores/askStore'

@@ -49,7 +49,6 @@ import { EventPoller } from '../relay/poll'
 // feature table and the path-switch state — live in `transportShared.ts` and are re-exported below.
 import {
   ALL_FEATURES,
-  AgentFeatureUnsupportedError,
   RelayCommandRejectedError,
   SUPPORT_VALUES,
   bindingOf,
@@ -62,7 +61,6 @@ import {
 } from '../relay/transportShared'
 import {
   CONTROL_CONVERSATION_ID,
-  type CommandBindingFrame,
   type ConversationSnapshotEvent,
   type ConversationTurn,
   type HistoryCursor,
@@ -1222,6 +1220,10 @@ export class LocalRelayTransport implements AgentTransport {
     conversationId: string,
     cursor?: { generation: number; seq: number },
   ): Promise<void> {
+    // The control conversation has no event stream (`GET …/-/events` is a 404). A control command's
+    // answer passes through `apply`, which leaves a `-` entry among the conversations, and a later
+    // `subscribe(null)` would otherwise start a loop for it.
+    if (conversationId === CONTROL_CONVERSATION_ID) return
     const existing = this.pollers.get(conversationId)
     if (existing) {
       if (cursor) existing.reset(cursor)

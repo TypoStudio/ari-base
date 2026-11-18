@@ -459,6 +459,19 @@ describe('LocalRelayTransport', () => {
     expect(events).toHaveLength(0)
   })
 
+  it('never polls the control conversation, even after a control command answered', async () => {
+    const device = await DeviceDouble.create()
+    const transport = await transportOver(device)
+    taskStub(device, () => ({ runners: [] }))
+
+    await transport.listRunners()
+    await transport.subscribe('session/event', null, () => {})
+    await new Promise((resolve) => setTimeout(resolve, 20))
+
+    expect(device.eventPolls).not.toContain(CONTROL_CONVERSATION_ID)
+    await transport.dispose()
+  })
+
   it('maps a GET /v1/conversations summary row onto the store shape', async () => {
     const device = await DeviceDouble.create()
     const transport = await transportOver(device)
@@ -470,24 +483,28 @@ describe('LocalRelayTransport', () => {
         revision: 4,
         generation: 1,
         updatedAt: 1789000130400,
+        lastSeq: 17,
         runnerId: 'rnr_1',
         model: 'claude-opus-5',
         mode: 'plan',
         title: '로그인 만료 처리',
         state: 'running',
         workspaceId: WORKSPACE_ID,
+        effort: 'high',
         context,
       },
-      // The app's default folder and no domain object: both fields are simply absent.
+      // The app's default folder, no domain object, no effort picked: those three are simply
+      // absent; a conversation started without a title has `title: null` (README §8, 51d9ecf).
       {
         conversationId: 'conv_summary_2',
         revision: 0,
         generation: 0,
         updatedAt: 1789000130500,
+        lastSeq: -1,
         runnerId: 'rnr_1',
         model: 'claude-opus-5',
         mode: '',
-        title: '메모 정리',
+        title: null,
         state: 'idle',
       },
     ]
@@ -509,7 +526,10 @@ describe('LocalRelayTransport', () => {
       lastActivityAt: 1789000130400,
       server: device.deploymentId,
     })
-    expect(sessions[1]).toMatchObject({ id: 'conv_summary_2', title: '메모 정리', status: 'idle' })
+    expect(sessions[0]!.effort).toBe('high')
+    expect(sessions[1]).toMatchObject({ id: 'conv_summary_2', status: 'idle' })
+    expect(sessions[1]!.title).toBeUndefined()
+    expect(sessions[1]!.effort).toBeUndefined()
     expect(sessions[1]).not.toHaveProperty('workspaceId')
     expect(sessions[1]).not.toHaveProperty('context')
   })

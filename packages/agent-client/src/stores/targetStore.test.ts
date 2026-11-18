@@ -138,8 +138,11 @@ describe('the target store in an app window', () => {
 
     const first = s.refresh()
     await vi.waitFor(() => expect(built).toBe(1))
-    // A focus while the first check is still out.
+    // A focus while the first check is still out changes nothing (it is not offline yet) …
     await s.recoverIfOffline()
+    expect(built).toBe(1)
+    // … but a reattach for another reason (the reconnect button, the transport's trouble) does.
+    await s.reattach()
     expect(s.getSnapshot().reachable).toBe(true)
 
     release()
@@ -150,22 +153,60 @@ describe('the target store in an app window', () => {
     expect(s.getSnapshot().capabilities).not.toBeNull()
   })
 
-  it('tries again when the 10 s limit ends instead of dropping the request (IST-86-8)', async () => {
+  it('tries a failed attach again by itself, at most every 10 s, until it works (IST-86-8)', async () => {
     vi.useFakeTimers({ toFake: ['setTimeout', 'Date'] })
+    const device = await DeviceDouble.create()
+    let up = false
     const connector = vi.fn(async (): Promise<PairedDevice> => {
-      throw new AppWindowError('unreachable')
+      if (!up) throw new AppWindowError('unavailable')
+      return device.pairing
     })
-    const s = store({ invoke: noIpc, prober: async () => ({ state: 'ready' }), connector })
+    const s = store({ invoke: noIpc, prober: async () => ({ state: 'ready' }), connector, clientFactory: doubleClient(device) })
 
     await s.refresh()
-    await s.recoverIfOffline()
-    expect(connector).toHaveBeenCalledTimes(2)
-    // Inside the limit: put off rather than lost.
+    // The first failure retries at once; the second waits for the limit.
+    await vi.waitFor(() => expect(connector).toHaveBeenCalledTimes(2))
+    // A focus inside the limit is put off, not added.
     await s.recoverIfOffline()
     expect(connector).toHaveBeenCalledTimes(2)
 
     await vi.advanceTimersByTimeAsync(10_000)
     expect(connector).toHaveBeenCalledTimes(3)
+
+    // The app is up by the next try, and nothing had to gain focus for it.
+    up = true
+    await vi.advanceTimersByTimeAsync(10_000)
+    await vi.waitFor(() => expect(s.getSnapshot().status).toBe('direct'))
+    expect(connector).toHaveBeenCalledTimes(4)
+  })
+
+  it('does not retry the app’s own refusal', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'Date'] })
+    const connector = vi.fn(async (): Promise<PairedDevice> => {
+      throw new AppWindowError('not_trusted')
+    })
+    const s = store({ invoke: noIpc, prober: async () => ({ state: 'unavailable', reason: 'not_trusted' }), connector })
+
+    await s.refresh()
+    await vi.advanceTimersByTimeAsync(30_000)
+
+    expect(connector).toHaveBeenCalledTimes(1)
+    expect(s.getSnapshot().appWindowReason).toBe('not_trusted')
+  })
+
+  it('stops trying once disposed', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'Date'] })
+    const connector = vi.fn(async (): Promise<PairedDevice> => {
+      throw new AppWindowError('unavailable')
+    })
+    const s = store({ invoke: noIpc, prober: async () => ({ state: 'ready' }), connector })
+    await s.refresh()
+    await vi.waitFor(() => expect(connector).toHaveBeenCalledTimes(2))
+
+    s.dispose()
+    await vi.advanceTimersByTimeAsync(30_000)
+
+    expect(connector).toHaveBeenCalledTimes(2)
   })
 
   it('attaches again when the transport reports the app gone, and only for the current transport', async () => {

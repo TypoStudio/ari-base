@@ -165,22 +165,28 @@ export interface CapabilitiesBody {
  */
 export interface ConversationSummary {
   conversationId: string
-  revision?: number
-  generation?: number
+  revision: number
+  generation: number
   /** Epoch ms, or an ISO string. Both are accepted; the app has sent both shapes. */
-  updatedAt?: number | string
-  runnerId?: string
-  model?: string
-  mode?: string
-  title?: string
-  state?: string
+  updatedAt: number | string
+  /**
+   * The last event of the current generation that `state` reflects (RLY-5-120); `-1` when the
+   * generation has none. Always sent (README §8, 51d9ecf); the transport still reads its absence as
+   * "unknown", because the body is the app's word and not this type's.
+   */
+  lastSeq: number
+  runnerId: string
+  model: string
+  mode: string
+  /** As the snapshot's: `start.title`, else `context.title`; `null` when neither was given. */
+  title: string | null
+  state: string
   /** Absent: the app's default folder. */
   workspaceId?: string
+  /** Only when one was picked with `conversation.set-effort`. */
+  effort?: string
   /** What `conversation.start` carried. */
   context?: ConversationContext
-  effort?: string | null
-  /** The last event `state` reflects (RLY-5-120); `-1` for none. */
-  lastSeq?: number
 }
 
 /** `GET /v1/conversations/:id`. `cursor: -1` means the conversation has recorded no events yet. */
