@@ -505,7 +505,7 @@ v1 의 §6 "서버 중계 경계"는 지웠다. v2 에는 서버를 거치는 �
 |---|---|
 | `GET /v1/capabilities` | `{ protocolVersions: [2], appVersion, features: { <feature>: "direct" \| "native" \| "unsupported" }, deploymentId, deviceId }` — `features` 는 `fixtures/capabilities/capabilities.json` 의 12행 |
 | `GET /v1/workspaces` | `{ workspaces: [ { workspaceId, key, defaultRunnerId, defaultModel, defaultEffort, hasRoot, registeredAt, root? } ] }` — `workspace.list` 과 같은 본문. 그 origin 의 워크스페이스만. `root` 는 이 컴퓨터의 화면에만 |
-| `GET /v1/conversations` | `{ conversations: [ { conversationId, revision, generation, updatedAt, runnerId, model, mode, title, state, workspaceId?, context? } ] }` — 그 origin 의 대화만 |
+| `GET /v1/conversations` | `{ conversations: [ { conversationId, revision, generation, updatedAt, lastSeq, runnerId, model, mode, title, state, workspaceId?, effort?, context? } ] }` — 그 origin 의 대화만. `lastSeq` 는 `state` 가 반영한 현재 세대의 마지막 이벤트 번호(없으면 `-1`)로, 기록을 다시 읽는 페이지가 이미 반영된 이벤트를 가른다. `effort` 는 `conversation.set-effort` 로 고른 값이 있을 때만, `title` 은 스냅샷과 같다(없으면 `null`) |
 | `GET /v1/conversations/:id` | `{ snapshot: <conversation.snapshot 이벤트>, cursor }` — `cursor: -1` 은 기록 없음 |
 | `GET /v1/conversations/:id/events?after=<seq>[&wait=<초>]` | `{ events: [ <이벤트>… ], cursor, generation }` — 최대 25초 롱폴, 없으면 `events: []`. `after` 생략 또는 `-1` 은 처음부터. `wait` 는 기다림을 줄인다 — `0` 은 즉시 답, 생략·해석 불가는 25초, 25초보다 길게는 안 된다 |
 | `GET /v1/conversations/:id/history?generation=<g>&seq=<s>` | `{ turns: [ <turns[] 와 같은 모양>… ], before }` — `(g, s)` 앞의 200개 이벤트로 만든 턴. `before` 는 그다음 페이지의 커서, 처음에 닿으면 `null` |
