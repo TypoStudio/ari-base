@@ -119,6 +119,25 @@ describe('shared AgentSide integration', () => {
     f.api.agent.dispose()
   })
 
+  it('stops a turn while another conversation action is still pending', async () => {
+    const f = createFakeApi({ lang: 'en', state: 'empty', stepMs: 0 })
+    const id = await f.api.agent.start({ context: { kind: 'task', id: 'busy', title: 'Busy work' } })
+    const store = derive(
+      f.api.agent.conversation(id),
+      (view) => view && { ...view, session: { ...view.session, status: 'running' as const, olderHistory: true as const } },
+    )
+    vi.spyOn(f.api.agent, 'conversation').mockReturnValue(store)
+    // A call that has not come back — as a bypass mode does while the native confirm window waits.
+    vi.spyOn(f.api.agent, 'loadOlder').mockReturnValue(new Promise(() => {}))
+    const interrupt = vi.spyOn(f.api.agent, 'interrupt').mockResolvedValue()
+    render(<App api={f.api} screen="agent" lang="en" />)
+    fireEvent.click(await screen.findByText('Busy work'))
+    await click('Load earlier messages')
+    await click('Stop')
+    await waitFor(() => expect(interrupt).toHaveBeenCalledWith(id))
+    f.api.agent.dispose()
+  })
+
   it('attaches the real adapter over this window IPC with the bundled origin', async () => {
     const device = await DeviceDouble.create({ nowMs: Date.now(), deploymentId: 'app://bundled' })
     const app = device.appInvoke()

@@ -134,6 +134,10 @@ export function Agent({ api }: { api: AppApi }) {
 function Conversation({ id, api }: { id: string; api: AppApi }) {
   const w = useWords()
   const action = useAction()
+  // Stop and End have their own locks: the shared one can be held for minutes (a bypass mode waits
+  // for the native confirm window), and a dropped Stop would look like one that worked.
+  const interrupt = useAction()
+  const end = useAction()
   const view = useStoreSnapshot(useMemo(() => api.agent.conversation(id), [api.agent, id]))
   const runners = useStoreSnapshot(api.agent.runners)
   const target = useStoreSnapshot(api.agent.target)
@@ -169,7 +173,7 @@ function Conversation({ id, api }: { id: string; api: AppApi }) {
   if (!view) return <EmptyState title={w('대화를 불러오는 중입니다', 'Loading conversation')} />
   return (
     <>
-      <ErrorNotice error={action.error} />
+      <ErrorNotice error={interrupt.error || end.error || action.error} />
       <AgentChatWindow
         session={view.session}
         items={view.items}
@@ -195,8 +199,8 @@ function Conversation({ id, api }: { id: string; api: AppApi }) {
           )
           setAttachments((old) => old.filter((a) => !sent.some((s) => s.key === a.key)))
         }}
-        onInterrupt={() => void action.run(() => api.agent.interrupt(id))}
-        onEndSession={() => void action.run(() => api.agent.end(id))}
+        onInterrupt={() => void interrupt.run(() => api.agent.interrupt(id))}
+        onEndSession={() => void end.run(() => api.agent.end(id))}
         onResume={() => api.agent.resume(id)}
         onLoadOlder={() => void action.run(() => api.agent.loadOlder(id))}
         onPickModel={(v) => void action.run(() => api.agent.setModel(id, v))}
