@@ -2,7 +2,7 @@
 //
 // Rewritten rather than copied, as `docs/relay-port-inventory.md` §3 calls for: the original is a
 // wrapper around `tauri::Manager::path()` and takes an `AppHandle` eighteen times. Everything that
-// was a path *function* there is a [`RuntimeContext`] method here (`app_file`, `deployment_file`),
+// was a path *function* there is a [`RuntimeContext`] method here (`app_file`, `origin_file`),
 // so what is left in this file is what the trait deliberately does not answer: the directories that
 // hang off a file the trait does name (`session_dir`).
 //
@@ -16,7 +16,7 @@
 
 use std::path::{Path, PathBuf};
 
-use super::context::{DeploymentFile, RuntimeContext};
+use super::context::{OriginFile, RuntimeContext};
 
 /// Creates a directory if it is not already there.
 pub fn ensure_dir(dir: &Path) -> Result<(), String> {
@@ -30,14 +30,14 @@ pub fn ensure_dir(dir: &Path) -> Result<(), String> {
 ///
 /// Derived from a file the trait does name rather than added to the trait: `RuntimeContext` hands
 /// out *files*, on purpose — the enum is what lets RLY-1-2's SQLite take these over without the
-/// call sites moving (`deployment_file` becomes `WHERE deployment_id = ?`). A directory accessor
-/// would be one more thing to keep in step. `DeploymentFile::Projects` sits directly in the
+/// call sites moving (`origin_file` becomes `WHERE deployment_id = ?`). A directory accessor
+/// would be one more thing to keep in step. `OriginFile::Projects` sits directly in the
 /// server's directory, so its parent is that directory.
-fn deployment_dir(ctx: &dyn RuntimeContext, deployment_id: &str) -> PathBuf {
-    ctx.deployment_file(deployment_id, DeploymentFile::Projects)
+fn origin_dir(ctx: &dyn RuntimeContext, deployment_id: &str) -> PathBuf {
+    ctx.origin_file(deployment_id, OriginFile::Projects)
         .parent()
         .map(Path::to_path_buf)
-        // Unreachable: `deployment_file_path` always joins a file name onto a directory.
+        // Unreachable: `origin_file_path` always joins a file name onto a directory.
         .unwrap_or_else(|| PathBuf::from("."))
 }
 
@@ -51,11 +51,11 @@ pub fn session_dir(
     deployment_id: &str,
     session_id: &str,
 ) -> Result<PathBuf, String> {
-    let index = ctx.deployment_file(deployment_id, DeploymentFile::SessionsIndex);
+    let index = ctx.origin_file(deployment_id, OriginFile::SessionsIndex);
     let sessions = index
         .parent()
         .map(Path::to_path_buf)
-        .unwrap_or_else(|| deployment_dir(ctx, deployment_id).join("sessions"));
+        .unwrap_or_else(|| origin_dir(ctx, deployment_id).join("sessions"));
     // The id is generated here (a v4 UUID) and never taken from a caller, but it ends up in a
     // path, so it is checked rather than trusted — a `..` would climb out of the server's tree.
     if !is_safe_component(session_id) {

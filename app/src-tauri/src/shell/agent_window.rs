@@ -7,13 +7,13 @@
 //! - **T1** — the app's own bundled page in a server window or the settings window. The window's
 //!   committed document must be a bundled page (`window_login::on_bundled_page`, asked positively;
 //!   a window with no server document, `about:blank` or a `blob:` is not one). Filed under the fixed
-//!   pseudo-origin `deployments::BUNDLED_ORIGIN`.
+//!   pseudo-origin `origins::BUNDLED_ORIGIN`.
 //! - **T2** — a server window on the origin of the app's own Standalone server while it is running
 //!   (`standalone::is_live_origin`), over https or loopback http.
 //!
 //! Every other server is refused with `not_trusted` until T3. There is no registration, no manifest,
 //! no account lookup and no lease: the app made both surfaces itself. The account is
-//! `deployments::LOCAL_ACCOUNT`, the device id is this install's own ([`local_device_id`]).
+//! `origins::LOCAL_ACCOUNT`, the device id is this install's own ([`local_device_id`]).
 //!
 //! **The approval** is the public key the committed document made, in memory, bound to the window
 //! label, that document's epoch and its origin (`ApprovedBrowsers::approve_window`). Everything the
@@ -40,7 +40,7 @@ use sha2::{Digest, Sha256};
 use tauri::{AppHandle, Manager, Url};
 
 use crate::crypto::keys::{jwk_to_public, PublicJwk};
-use crate::runtime::{deployments, RuntimeContext, SharedRuntime};
+use crate::runtime::{origins, RuntimeContext, SharedRuntime};
 use crate::transport::{
     self, ApprovedBrowser, ApprovedBrowsers, LocalTransportHandle, WindowApproval,
     WindowApprovalRefused,
@@ -88,8 +88,7 @@ fn refuse<T>(refusal: Refusal) -> Result<T, String> {
     Err(refusal.code().to_string())
 }
 
-/// https, or plain http to this machine. The same rule the app's own calls to a server follow
-/// (`crate::http::secure_base`). A server on the LAN over http is left out: anyone on the network
+/// https, or plain http to this machine. A server on the LAN over http is left out: anyone on the network
 /// could put script into its pages, and that script would be handed this computer's agent.
 pub fn secure_origin(origin: &str) -> bool {
     let Ok(url) = Url::parse(origin) else {
@@ -142,7 +141,7 @@ fn install_if_current(
 /// How far a window that may attach is trusted.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Trust {
-    /// T1: the app's own bundled page, filed under `deployments::BUNDLED_ORIGIN`.
+    /// T1: the app's own bundled page, filed under `origins::BUNDLED_ORIGIN`.
     Bundled,
     /// T2: a server window on the origin of the app's own running Standalone server.
     Standalone,
@@ -167,7 +166,7 @@ pub fn decide(
     own_standalone: bool,
 ) -> Result<Trust, Refusal> {
     let origin = document.0.as_str();
-    if origin == deployments::BUNDLED_ORIGIN {
+    if origin == origins::BUNDLED_ORIGIN {
         return if bundled_now && takes_the_agent(label) {
             Ok(Trust::Bundled)
         } else {
@@ -223,12 +222,12 @@ pub fn attach_window(
     // `Bundled` and a web origin only as anything else, so a trust that does not fit the document
     // stops here.
     let (kind, shown_as) = match trust {
-        Trust::Bundled => (deployments::TrustKind::Bundled, env!("BRAND_PRODUCT_NAME")),
-        Trust::Standalone => (deployments::TrustKind::Standalone, crate::standalone::entry_label()),
+        Trust::Bundled => (origins::TrustKind::Bundled, env!("BRAND_PRODUCT_NAME")),
+        Trust::Standalone => (origins::TrustKind::Standalone, crate::standalone::entry_label()),
     };
-    match deployments::ensure_origin(ctx, &origin, kind, shown_as) {
+    match origins::ensure_origin(ctx, &origin, kind, shown_as) {
         Ok(_) => {}
-        Err(deployments::DeploymentError::InvalidUrl { .. }) => return Err(Refusal::NotTrusted),
+        Err(origins::OriginError::InvalidUrl { .. }) => return Err(Refusal::NotTrusted),
         Err(e) => {
             eprintln!("[relay] 앱 창: {origin} 을 기록하지 못했습니다: {e}");
             return Err(Refusal::Unavailable);
@@ -242,7 +241,6 @@ pub fn attach_window(
         identity_public: p256::ecdsa::VerifyingKey::from(&public),
         pairing_id: pairing_id.clone(),
         device_id: device_id.clone(),
-        account_user_id: deployments::LOCAL_ACCOUNT.to_string(),
     };
     if let Some(replaced) = install_if_current(&transport.browsers, label, document.clone(), entry)? {
         transport
@@ -446,7 +444,7 @@ pub fn end_origin(app: &AppHandle, origin: &str) {
 
 /// [`end_origin`] on a transport in hand: every window approval of `origin` and its sessions.
 pub fn end_origin_on(transport: &transport::local::LocalTransport, origin: &str) {
-    for entry in transport.browsers.revoke_windows_for(origin, None) {
+    for entry in transport.browsers.revoke_windows_for(origin) {
         transport
             .sessions
             .revoke_browser(&entry.deployment_id, &entry.browser_key_id);
@@ -469,7 +467,6 @@ mod tests {
             identity_public: *SigningKey::from(&SecretKey::random(&mut OsRng)).verifying_key(),
             pairing_id: random_pairing_id(),
             device_id: "dev_1".into(),
-            account_user_id: "alice".into(),
         }
     }
 
@@ -490,7 +487,7 @@ mod tests {
     /// other combination is a refusal.
     #[test]
     fn the_decision_is_bundled_standalone_or_a_refusal() {
-        use deployments::BUNDLED_ORIGIN as BUNDLED;
+        use origins::BUNDLED_ORIGIN as BUNDLED;
         const OWN: &str = "http://127.0.0.1:20000";
         let doc = |origin: &str| (origin.to_string(), 7);
         let cases: &[(&str, &str, bool, bool, Result<Trust, Refusal>)] = &[

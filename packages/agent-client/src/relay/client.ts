@@ -4,7 +4,7 @@
 // this is one class rather than a set of functions is that three pieces of state have to move
 // together or the protocol breaks:
 //
-//   - the **session** (`X-Relay-Session`), which is what the app resolves the AEAD keys from;
+//   - the **session** (`X-Agent-Session`), which is what the app resolves the AEAD keys from;
 //   - the **outbound `seq`**, one counter per session shared by every conversation. README §3.1 is
 //     explicit that splitting it per conversation repeats an AEAD nonce under one key;
 //   - the **`keyGeneration`**, which is what makes resetting that counter to 0 legal after a
@@ -20,7 +20,7 @@
 //
 // Routes used (the loopback surface of RLY-2-5/2-7). **Every answer is one envelope.** A `GET`
 // seals a *result object*, not an event; a `POST` seals the recorded `command.*` event itself.
-// The bodies are fixed by desktop/protocol/README.md §8 and are named here rather than at the call
+// The bodies are fixed by protocol/README.md §8 and are named here rather than at the call
 // sites, so a route that changes shape breaks in one place:
 //
 //   GET  /v1/health                             plaintext liveness, no session
@@ -46,24 +46,17 @@ import {
   type PublicJwk,
 } from './crypto/keys'
 import { deriveSessionKeys, keyForDirection, type SessionKeys } from './crypto/session'
-import { claimAgreementKey } from './crypto/records'
 import { Writer, bs } from './crypto/wire'
 import { getOrCreateIdentity, type BrowserIdentity } from './crypto/identityStore'
 import { takeKeyGeneration, type PairedDevice } from './pairing'
 import {
-  RelaySocket,
-  SOCKET_PATH,
-  SocketRefusal,
-  type SocketFactory,
-  type SocketLike,
-  type SocketPage,
-} from './socket'
-import {
   CONTROL_CONVERSATION_ID,
+  PROTOCOL_VERSION,
   ProtocolError,
   isEventType,
   type CommandBindingFrame,
   type CommandFrame,
+  type ConversationContext,
   type ConversationTurn,
   type HistoryCursor,
   type InnerCommand,
@@ -82,7 +75,7 @@ import {
 const CONNECT_LABEL_DEVICE = 'SITKRELAY-CONNECT-v1:device'
 const CONNECT_LABEL_BROWSER = 'SITKRELAY-CONNECT-v1:browser'
 
-export const PROTOCOL_VERSION = 1
+export { PROTOCOL_VERSION }
 
 /** README §1: "명령은 발급 후 짧게(제안 30초)". */
 export const COMMAND_TTL_MS = 30_000
@@ -164,26 +157,36 @@ export interface CapabilitiesBody {
   deviceId?: string
 }
 
-/** One row of `GET /v1/conversations` — a summary, not a snapshot. */
+/**
+ * One row of `GET /v1/conversations` — a summary, not a snapshot (README §8).
+ *
+ * `effort` and `lastSeq` are not in README §8's list; they are read when present and their absence
+ * is the ordinary case, as it was from an older app.
+ */
 export interface ConversationSummary {
   conversationId: string
-  kind?: string
-  projectId?: string | null
-  issueCode?: string | null
-  revision?: number
-  generation?: number
+  revision: number
+  generation: number
   /** Epoch ms, or an ISO string. Both are accepted; the app has sent both shapes. */
-  updatedAt?: number | string
-  orgId?: string
+  updatedAt: number | string
+  /**
+   * The last event of the current generation that `state` reflects (RLY-5-120); `-1` when the
+   * generation has none. Always sent (README §8, 51d9ecf); the transport still reads its absence as
+   * "unknown", because the body is the app's word and not this type's.
+   */
+  lastSeq: number
+  runnerId: string
+  model: string
+  mode: string
+  /** As the snapshot's: `start.title`, else `context.title`; `null` when neither was given. */
+  title: string | null
+  state: string
+  /** Absent: the app's default folder. */
   workspaceId?: string
-  runnerId?: string
-  model?: string
-  mode?: string
-  effort?: string | null
-  title?: string
-  state?: string
-  /** The last event `state` reflects (RLY-5-120); `-1` for none. Absent from an older app. */
-  lastSeq?: number
+  /** Only when one was picked with `conversation.set-effort`. */
+  effort?: string
+  /** What `conversation.start` carried. */
+  context?: ConversationContext
 }
 
 /** `GET /v1/conversations/:id`. `cursor: -1` means the conversation has recorded no events yet. */
@@ -212,8 +215,7 @@ export interface EventPage {
   generation: number
   /**
    * An empty page the source held for its full wait before answering. Asking again at once is then
-   * not a busy loop, so the poller skips its backoff — which matters on the event socket, where a
-   * backoff is time with no pull open and an event arriving in it waits for the next ask.
+   * not a busy loop, so the poller skips its backoff. The loopback HTTP route does not set it.
    */
   held?: boolean
 }
@@ -231,12 +233,6 @@ export interface RelayClientDeps {
   agreementKeys: () => Promise<CryptoKeyPair>
   /** 16 random bytes, the body of every generated id. */
   randomBytes: (length: number) => Uint8Array
-  /**
-   * Opens the event socket (`GET /v1/ws`), or `null` to follow conversations over HTTP only. The
-   * default is the browser's `WebSocket` in a page and `null` elsewhere, so a test that injects
-   * `fetch` never dials a real socket.
-   */
-  webSocket: SocketFactory | null
 }
 
 function defaultDeps(): RelayClientDeps {
@@ -246,10 +242,6 @@ function defaultDeps(): RelayClientDeps {
     identity: (deploymentId) => getOrCreateIdentity(deploymentId, { remember: true }),
     agreementKeys: () => generateAgreementKey(),
     randomBytes: (length) => crypto.getRandomValues(new Uint8Array(length)),
-    webSocket:
-      typeof document !== 'undefined' && typeof WebSocket === 'function'
-        ? (url, protocols) => new WebSocket(url, protocols) as unknown as SocketLike
-        : null,
   }
 }
 
@@ -329,36 +321,14 @@ export class RelayClient {
   private session: OpenSession | null = null
   /** In flight `session()` call, so ten parallel commands open one session and not ten. */
   private opening: Promise<OpenSession> | null = null
-  /**
-   * The session id this browser's record agreement key was last published on (RLY-4-4). Keyed by
-   * session rather than by a boolean: a re-negotiation is a new session, and the app's approval may
-   * have been revoked and re-granted in between.
-   */
-  private agreementPublishedFor: string | null = null
   /** Set once the app has refused a re-opened session. The store shows `다시 인증 필요`. */
   private reauthRequired = false
-  /** The event socket, when the deps can open one. `getEvents` falls back to HTTP without it. */
-  private readonly socket: RelaySocket | null
 
   constructor(
     readonly pairing: PairedDevice,
     deps: Partial<RelayClientDeps> = {},
   ) {
     this.deps = { ...defaultDeps(), ...deps }
-    const create = this.deps.webSocket
-    this.socket = create
-      ? new RelaySocket({
-          url: `ws://127.0.0.1:${this.pairing.loopbackPort}${SOCKET_PATH}`,
-          create,
-          sessionId: async () => (await this.currentSession()).id,
-          now: () => this.deps.now(),
-        })
-      : null
-  }
-
-  /** Closes the event socket. The next `getEvents` opens a new one. */
-  closeSocket(): void {
-    this.socket?.close()
   }
 
   get deploymentId(): string {
@@ -391,18 +361,9 @@ export class RelayClient {
   // The session
   // -------------------------------------------------------------------------
 
-  /**
-   * The current session, opening one if there is none.
-   *
-   * Also publishes this browser's record agreement key (RLY-4-4). Here rather than inside
-   * `negotiate` on purpose: `negotiate` must stay the handshake and nothing else — it is called from
-   * `withSession`'s retry path, and a command sent from inside it would recurse through
-   * `currentSession`. `ensureSession` is the call a caller makes when it is *about to use* the
-   * connection, which is exactly when the app should know where to send record keys.
-   */
+  /** The current session, opening one if there is none. */
   async ensureSession(): Promise<void> {
     await this.currentSession()
-    await this.publishAgreementKey()
   }
 
   private async currentSession(): Promise<OpenSession> {
@@ -523,6 +484,18 @@ export class RelayClient {
    * re-negotiation has to keep the same `commandId` — §3.4 — even though the ciphertext changes.
    */
   async sealCommand(inner: InnerCommand, binding: CommandBindingFrame): Promise<CommandFrame> {
+    return (await this.sealUnder(inner, binding)).frame
+  }
+
+  /**
+   * `sealCommand`, and the session it sealed under. The POST has to name that session: reading it
+   * again after the await names whichever session is current by then, and a re-negotiation in between
+   * sends a frame sealed under the old keys with the new session's id (S-19's remainder).
+   */
+  private async sealUnder(
+    inner: InnerCommand,
+    binding: CommandBindingFrame,
+  ): Promise<{ frame: CommandFrame; session: OpenSession }> {
     const session = await this.currentSession()
     const identity = await this.deps.identity(this.deploymentId)
 
@@ -559,7 +532,7 @@ export class RelayClient {
     }
     const signature = await signCommand(identity.signKeys.privateKey, signed, ciphertext)
 
-    return {
+    const frame: CommandFrame = {
       binding,
       envelope: {
         protocolVersion: header.protocolVersion,
@@ -575,6 +548,7 @@ export class RelayClient {
         signature: b64(signature),
       },
     }
+    return { frame, session }
   }
 
 
@@ -739,61 +713,6 @@ export class RelayClient {
     }
   }
 
-  /**
-   * Tells the app which long-term key to wrap this browser's **record keys** to (RLY-4-4).
-   *
-   * Sent once per session, right after one opens, because that is the moment three things are
-   * simultaneously true: the app has agreed to talk to this browser key, the loopback is reachable,
-   * and the identity key that has to sign the claim is loaded. A browser that never opens a session
-   * never needs record keys either — it cannot read anything.
-   *
-   * **Idempotent and best-effort.** Re-registering the same key is a no-op for the app (it rewrites
-   * the same two columns), and a failure is swallowed: without it this browser simply receives no
-   * key envelopes and 원격 기록 stays unreadable, which is a degraded state the UI already renders.
-   * Failing the session over it would take away the direct connection too, which works fine.
-   *
-   * Returns whether the app accepted it, so a caller that wants to report the degraded state can.
-   */
-  async publishAgreementKey(): Promise<boolean> {
-    const session = await this.currentSession()
-    if (this.agreementPublishedFor === session.id) return true
-
-    try {
-      const identity = await this.deps.identity(this.deploymentId)
-      const claim = await claimAgreementKey(
-        identity.signKeys.privateKey,
-        this.deploymentId,
-        identity.browserKeyId,
-        identity.publicRecordAgreeJwk,
-      )
-      const commandId = this.newId('cmd_')
-      const inner: InnerCommand = {
-        type: 'browser.register-agreement',
-        commandId,
-        clientRequestId: this.newId('req_'),
-        // The control conversation (§2.3): this is about the browser, not about one conversation.
-        conversationId: CONTROL_CONVERSATION_ID,
-        generation: 0,
-        issuedAtMs: this.deps.now(),
-        expectedRevision: null,
-        agreePublicJwk: claim.agreementPublicKey,
-        claim: claim.signature,
-      }
-      // `browserKeyId` is deliberately absent from the payload — the app takes the subject from the
-      // key that signed this frame. See README §3.2 기록 키 수신자 등록.
-      await this.sendCommand(inner, {
-        commandId,
-        clientRequestId: inner.clientRequestId,
-        targetDeviceId: session.deviceId,
-        generation: 0,
-      })
-      this.agreementPublishedFor = session.id
-      return true
-    } catch {
-      return false
-    }
-  }
-
   /** A sealed GET, opened into whatever the route put inside. */
   async getSealed(path: string): Promise<unknown> {
     const envelope = await this.withSession<OuterEnvelope>((session) =>
@@ -811,32 +730,12 @@ export class RelayClient {
    * omitted) reads from the start.
    *
    * `wait` shortens the hold, `0` being "answer now" (RLY-5-125); absent is the app's full hold.
-   *
-   * Asked over the event socket when one can be had, where every pull is held — a held pull there
-   * costs no connection, so `wait` is ignored. Over HTTP otherwise, including when the socket
-   * closed while this was waiting on it.
    */
   async getEvents(
     conversationId: string,
     afterSeq: number,
     options: { wait?: number } = {},
   ): Promise<EventPage> {
-    if (this.socket) {
-      let answer: SocketPage | null
-      try {
-        answer = await this.socket.pull(conversationId, afterSeq)
-      } catch (e) {
-        const status = e instanceof SocketRefusal ? e.status : 0
-        throw new RelayError('REFUSED', `the app answered ${status}`, status)
-      }
-      // Closed on purpose (the transport was disposed): the loop asking has stopped, and a page
-      // from a generation below any real one is read by it as nothing new.
-      if (answer?.envelope === null) return { events: [], cursor: afterSeq, generation: -1 }
-      if (answer) {
-        const page = await this.pageFrom(answer.envelope as OuterEnvelope, conversationId)
-        return page.events.length === 0 && answer.held ? { ...page, held: true } : page
-      }
-    }
     const wait = options.wait === undefined ? '' : `&wait=${options.wait}`
     const path = `/v1/conversations/${encodeURIComponent(conversationId)}/events?after=${afterSeq}${wait}`
     const envelope = await this.withSession<OuterEnvelope>((session) =>
@@ -935,12 +834,13 @@ export class RelayClient {
       // were failing that way (IST-86-8). Only the sealing waits; the requests still overlap.
       let sent!: Promise<Response>
       const turn = this.sendTurn.then(async () => {
-        const frame = await this.sealCommand(inner, binding)
+        const { frame, session } = await this.sealUnder(inner, binding)
         sent = this.deps.fetch(this.url(path), {
           method: 'POST',
           headers: {
             'content-type': 'application/json',
-            ...sessionHeaders(await this.currentSession()),
+            // The session the frame was sealed under, not the current one (S-19).
+            ...sessionHeaders(session),
           },
           body: JSON.stringify(frame),
         })
@@ -1030,7 +930,7 @@ export class RelayClient {
 function sessionHeaders(session: OpenSession): Record<string, string> {
   // The one credential a loopback request carries. `Origin` is set by the browser and is
   // deliberately absent here (see the file header).
-  return { 'X-Relay-Session': session.id }
+  return { 'X-Agent-Session': session.id }
 }
 
 /** README §5 step 7: an inner message this build cannot name is not handled as if it were. */

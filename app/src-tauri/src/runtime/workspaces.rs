@@ -60,11 +60,10 @@ const WORKSPACE_ID_PREFIX: &str = "wks_";
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Workspace {
     pub workspace_id: String,
-    /// The server this workspace belongs to (D8). Never compared by id alone.
+    /// The origin this workspace belongs to. Never compared by id alone.
     pub deployment_id: String,
-    /// The organization the prefix belongs to. `None` for a server with no organization layer.
-    pub org_id: Option<String>,
-    pub project_prefix: String,
+    /// The page's own name for it (`workspace.register-root.key`), unique within the origin.
+    pub key: String,
     /// The checkout on this disk, once the user has chosen one in the native picker.
     ///
     /// Private, and read through [`Workspace::root`]: nothing outside this module and
@@ -105,8 +104,7 @@ impl Workspace {
     pub fn to_json_for(&self, local: bool) -> serde_json::Value {
         let mut row = serde_json::json!({
             "workspaceId": self.workspace_id,
-            "orgId": self.org_id,
-            "projectPrefix": self.project_prefix,
+            "key": self.key,
             "defaultRunnerId": self.default_runner_id,
             "defaultModel": self.default_model,
             "defaultEffort": self.default_effort,
@@ -237,18 +235,18 @@ pub fn resolve(
     let row = storage
         .conn()
         .query_row(
-            "SELECT workspace_id, org_id, project_prefix, root_blob, meta_json, registered_at
+            "SELECT workspace_id, key, root_blob, meta_blob, registered_at
                FROM workspaces
-              WHERE deployment_id = ?1 AND workspace_id = ?2",
+              WHERE origin = ?1 AND workspace_id = ?2",
             rusqlite::params![deployment_id, workspace_id],
             |row| read_row(deployment_id, row),
         )
         .optional()
         .map_err(|e| sql("read workspace", e))?;
-    let Some((workspace, root_blob)) = row else {
+    let Some(sealed) = row else {
         return Err(WorkspaceError::NotFound);
     };
-    Ok(with_root(&storage, deployment_id, workspace, root_blob))
+    Ok(open_row(&storage, deployment_id, sealed))
 }
 
 // ---------------------------------------------------------------------------
@@ -264,18 +262,17 @@ pub fn resolve(
 pub async fn ensure(
     ctx: &dyn RuntimeContext,
     deployment_id: &str,
-    org_id: Option<&str>,
-    project_prefix: &str,
+    key: &str,
 ) -> Result<Workspace, WorkspaceError> {
-    if project_prefix.trim().is_empty() {
-        return Err(WorkspaceError::Rejected("prefix는 필수입니다".to_string()));
+    if key.trim().is_empty() {
+        return Err(WorkspaceError::Rejected("key는 필수입니다".to_string()));
     }
     import_mappings(ctx, deployment_id).await?;
-    if let Some(existing) = find(ctx, deployment_id, org_id, project_prefix)? {
+    if let Some(existing) = find(ctx, deployment_id, key)? {
         return Ok(existing);
     }
-    insert(ctx, deployment_id, org_id, project_prefix, None, &Defaults::default())?;
-    find(ctx, deployment_id, org_id, project_prefix)?.ok_or(WorkspaceError::NotFound)
+    insert(ctx, deployment_id, key, None, &Defaults::default())?;
+    find(ctx, deployment_id, key)?.ok_or(WorkspaceError::NotFound)
 }
 
 /// Changes the runner, model or extra prompt a workspace starts conversations with.
@@ -338,8 +335,8 @@ pub async fn register_root(
         ctx,
         ProjectMapping {
             deployment_id: deployment_id.to_string(),
-            prefix: workspace.project_prefix.clone(),
-            org_id: workspace.org_id.clone(),
+            prefix: workspace.key.clone(),
+            org_id: None,
             org_name: None,
             source_path: String::new(),
             default_runner_id: workspace.default_runner_id.clone(),
@@ -369,7 +366,7 @@ pub async fn remove(
         storage
             .conn()
             .execute(
-                "DELETE FROM workspaces WHERE deployment_id = ?1 AND workspace_id = ?2",
+                "DELETE FROM workspaces WHERE origin = ?1 AND workspace_id = ?2",
                 rusqlite::params![deployment_id, workspace_id],
             )
             .map_err(|e| sql("delete workspace", e))?;
@@ -379,8 +376,8 @@ pub async fn remove(
     let _ = projects::remove(
         ctx,
         deployment_id,
-        &workspace.project_prefix,
-        workspace.org_id.as_deref(),
+        &workspace.key,
+        None,
     )
     .await;
     Ok(())
@@ -411,7 +408,7 @@ async fn import_mappings(
         };
         let root = Some(mapping.source_path.as_str()).filter(|p| !p.trim().is_empty());
 
-        match find(ctx, deployment_id, mapping.org_id.as_deref(), &mapping.prefix)? {
+        match find(ctx, deployment_id, &mapping.prefix)? {
             Some(existing) => {
                 write_root(ctx, deployment_id, &existing.workspace_id, root)?;
                 write_meta(ctx, deployment_id, &existing.workspace_id, &defaults)?;
@@ -419,7 +416,6 @@ async fn import_mappings(
             None => insert(
                 ctx,
                 deployment_id,
-                mapping.org_id.as_deref(),
                 &mapping.prefix,
                 root,
                 &defaults,
@@ -446,8 +442,8 @@ async fn mirror_to_projects(
         ctx,
         ProjectMapping {
             deployment_id: workspace.deployment_id.clone(),
-            prefix: workspace.project_prefix.clone(),
-            org_id: workspace.org_id.clone(),
+            prefix: workspace.key.clone(),
+            org_id: None,
             org_name: None,
             source_path: root.display().to_string(),
             default_runner_id: defaults.default_runner_id.clone(),
@@ -473,10 +469,10 @@ fn rows(
     let mut stmt = storage
         .conn()
         .prepare(
-            "SELECT workspace_id, org_id, project_prefix, root_blob, meta_json, registered_at
+            "SELECT workspace_id, key, root_blob, meta_blob, registered_at
                FROM workspaces
-              WHERE deployment_id = ?1
-              ORDER BY project_prefix, workspace_id",
+              WHERE origin = ?1
+              ORDER BY key, workspace_id",
         )
         .map_err(|e| sql("prepare workspace list", e))?;
     let found = stmt
@@ -489,63 +485,51 @@ fn rows(
 
     Ok(found
         .into_iter()
-        .map(|(workspace, blob)| with_root(&storage, deployment_id, workspace, blob))
+        .map(|sealed| open_row(&storage, deployment_id, sealed))
         .collect())
 }
 
 fn find(
     ctx: &dyn RuntimeContext,
     deployment_id: &str,
-    org_id: Option<&str>,
-    project_prefix: &str,
+    key: &str,
 ) -> Result<Option<Workspace>, WorkspaceError> {
     let storage = ctx.storage()?;
     let row = storage
         .conn()
         .query_row(
-            "SELECT workspace_id, org_id, project_prefix, root_blob, meta_json, registered_at
+            "SELECT workspace_id, key, root_blob, meta_blob, registered_at
                FROM workspaces
-              WHERE deployment_id = ?1 AND org_id = ?2 AND project_prefix = ?3",
-            rusqlite::params![deployment_id, org_column(org_id), project_prefix],
+              WHERE origin = ?1 AND key = ?2",
+            rusqlite::params![deployment_id, key],
             |row| read_row(deployment_id, row),
         )
         .optional()
         .map_err(|e| sql("find workspace", e))?;
-    Ok(row.map(|(workspace, blob)| with_root(&storage, deployment_id, workspace, blob)))
+    Ok(row.map(|sealed| open_row(&storage, deployment_id, sealed)))
 }
 
 fn insert(
     ctx: &dyn RuntimeContext,
     deployment_id: &str,
-    org_id: Option<&str>,
-    project_prefix: &str,
+    key: &str,
     root: Option<&str>,
     defaults: &Defaults,
 ) -> Result<(), WorkspaceError> {
     let workspace_id = mint_id();
     let storage = ctx.storage()?;
-    let blob = match root {
-        Some(path) => Some(storage.encrypt_blob(
-            WORKSPACES_TABLE,
-            &[deployment_id, &workspace_id],
-            path.as_bytes(),
-        )?),
+    let pk = [deployment_id, workspace_id.as_str()];
+    let root_blob = match root {
+        Some(path) => Some(storage.encrypt_blob(WORKSPACES_TABLE, "root_blob", &pk, path.as_bytes())?),
         None => None,
     };
+    let meta_blob = storage.encrypt_blob(WORKSPACES_TABLE, "meta_blob", &pk, &meta_bytes(defaults))?;
     storage
         .conn()
         .execute(
-            "INSERT INTO workspaces
-                 (deployment_id, workspace_id, org_id, project_prefix, root_blob, meta_json, registered_at)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))",
-            rusqlite::params![
-                deployment_id,
-                workspace_id,
-                org_column(org_id),
-                project_prefix,
-                blob,
-                meta_column(defaults),
-            ],
+            "INSERT INTO workspaces (origin, workspace_id, key, root_blob, meta_blob, registered_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))",
+            rusqlite::params![deployment_id, workspace_id, key, root_blob, meta_blob],
         )
         .map_err(|e| sql("insert workspace", e))?;
     Ok(())
@@ -561,6 +545,7 @@ fn write_root(
     let blob = match root {
         Some(path) => Some(storage.encrypt_blob(
             WORKSPACES_TABLE,
+            "root_blob",
             &[deployment_id, workspace_id],
             path.as_bytes(),
         )?),
@@ -570,7 +555,7 @@ fn write_root(
         .conn()
         .execute(
             "UPDATE workspaces SET root_blob = ?3
-              WHERE deployment_id = ?1 AND workspace_id = ?2",
+              WHERE origin = ?1 AND workspace_id = ?2",
             rusqlite::params![deployment_id, workspace_id, blob],
         )
         .map_err(|e| sql("write workspace root", e))?;
@@ -584,77 +569,82 @@ fn write_meta(
     defaults: &Defaults,
 ) -> Result<(), WorkspaceError> {
     let storage = ctx.storage()?;
+    // Sealed (plan P3 §2.2): `extraPrompt` is a prompt body, and its plain twin in `projects.json`
+    // goes with the schema restart's next step.
+    let blob = storage.encrypt_blob(
+        WORKSPACES_TABLE,
+        "meta_blob",
+        &[deployment_id, workspace_id],
+        &meta_bytes(defaults),
+    )?;
     storage
         .conn()
         .execute(
-            "UPDATE workspaces SET meta_json = ?3
-              WHERE deployment_id = ?1 AND workspace_id = ?2",
-            rusqlite::params![deployment_id, workspace_id, meta_column(defaults)],
+            "UPDATE workspaces SET meta_blob = ?3
+              WHERE origin = ?1 AND workspace_id = ?2",
+            rusqlite::params![deployment_id, workspace_id, blob],
         )
         .map_err(|e| sql("write workspace defaults", e))?;
     Ok(())
 }
 
-/// The row as it comes out of SQLite, with the sealed root still sealed — opening it needs the
-/// storage guard, which the row mapper does not hold.
-fn read_row(
-    deployment_id: &str,
-    row: &rusqlite::Row<'_>,
-) -> rusqlite::Result<(Workspace, Option<Vec<u8>>)> {
-    let org: String = row.get(1)?;
-    let meta: String = row.get(4)?;
-    let defaults: Defaults = serde_json::from_str(&meta).unwrap_or_default();
+/// One row as it comes out of SQLite: the plain columns, and the two sealed ones still sealed —
+/// opening them needs the storage guard, which the row mapper does not hold.
+type SealedRow = (Workspace, Option<Vec<u8>>, Option<Vec<u8>>);
+
+fn read_row(deployment_id: &str, row: &rusqlite::Row<'_>) -> rusqlite::Result<SealedRow> {
     Ok((
         Workspace {
             workspace_id: row.get(0)?,
             deployment_id: deployment_id.to_string(),
-            org_id: Some(org).filter(|o| !o.is_empty()),
-            project_prefix: row.get(2)?,
+            key: row.get(1)?,
             root: None,
-            default_runner_id: defaults.default_runner_id,
-            default_model: defaults.default_model,
-            extra_prompt: defaults.extra_prompt,
-            default_effort: defaults.default_effort,
-            registered_at: row.get(5)?,
+            default_runner_id: None,
+            default_model: None,
+            extra_prompt: None,
+            default_effort: None,
+            registered_at: row.get(4)?,
         },
+        row.get(2)?,
         row.get(3)?,
     ))
 }
 
-/// Opens the sealed root into the record.
+/// Opens the sealed root and defaults into the record.
 ///
-/// An unreadable blob leaves the workspace rootless rather than failing the whole read: the row
-/// still names a project, and `hasRoot: false` is the honest answer for a root this build cannot
-/// open — the user re-picks the folder, which is the same repair as for a checkout that moved.
-fn with_root(
+/// An unreadable blob leaves that part empty rather than failing the whole read: the row still
+/// names a workspace, and `hasRoot: false` is the honest answer for a root this build cannot open —
+/// the user re-picks the folder, which is the same repair as for a checkout that moved.
+fn open_row(
     storage: &super::context::StorageRef<'_>,
     deployment_id: &str,
-    mut workspace: Workspace,
-    blob: Option<Vec<u8>>,
+    (mut workspace, root, meta): SealedRow,
 ) -> Workspace {
-    workspace.root = blob.and_then(|blob| {
-        match storage.decrypt_blob(
-            WORKSPACES_TABLE,
-            &[deployment_id, &workspace.workspace_id],
-            &blob,
-        ) {
-            Ok(bytes) => String::from_utf8(bytes).ok().map(PathBuf::from),
+    let pk = [deployment_id, workspace.workspace_id.as_str()];
+    let open = |column: &str, blob: Option<Vec<u8>>| {
+        blob.and_then(|blob| match storage.decrypt_blob(WORKSPACES_TABLE, column, &pk, &blob) {
+            Ok(bytes) => Some(bytes),
             Err(e) => {
-                eprintln!("[relay] workspace root not readable: {e}");
+                eprintln!("[relay] workspace {column} not readable: {e}");
                 None
             }
-        }
-    });
+        })
+    };
+    workspace.root = open("root_blob", root)
+        .and_then(|bytes| String::from_utf8(bytes).ok())
+        .map(PathBuf::from);
+    let defaults: Defaults = open("meta_blob", meta)
+        .and_then(|bytes| serde_json::from_slice(&bytes).ok())
+        .unwrap_or_default();
+    workspace.default_runner_id = defaults.default_runner_id;
+    workspace.default_model = defaults.default_model;
+    workspace.extra_prompt = defaults.extra_prompt;
+    workspace.default_effort = defaults.default_effort;
     workspace
 }
 
-/// `''` rather than `NULL` for "no organization" — see the v4 migration comment.
-fn org_column(org_id: Option<&str>) -> String {
-    org_id.unwrap_or("").to_string()
-}
-
-fn meta_column(defaults: &Defaults) -> String {
-    serde_json::to_string(defaults).unwrap_or_else(|_| "{}".to_string())
+fn meta_bytes(defaults: &Defaults) -> Vec<u8> {
+    serde_json::to_vec(defaults).unwrap_or_else(|_| b"{}".to_vec())
 }
 
 /// `wks_` + 22 base64url characters = 128 bits (§1).
@@ -696,13 +686,13 @@ mod tests {
         (dir, repo)
     }
 
-    async fn mapped(ctx: &InMemoryRuntimeContext, deployment: &str, org: &str, prefix: &str, path: &Path) {
+    async fn mapped(ctx: &InMemoryRuntimeContext, deployment: &str, key: &str, path: &Path) {
         projects::upsert(
             ctx,
             ProjectMapping {
                 deployment_id: deployment.into(),
-                prefix: prefix.into(),
-                org_id: Some(org.into()),
+                prefix: key.into(),
+                org_id: None,
                 org_name: None,
                 source_path: path.display().to_string(),
                 default_runner_id: None,
@@ -721,7 +711,7 @@ mod tests {
     async fn ids_are_minted_once_and_survive_a_second_load() {
         let ctx = ctx();
         let (_guard, path) = repo("dev");
-        mapped(&ctx, A, "org-1", "DEV", &path).await;
+        mapped(&ctx, A, "DEV", &path).await;
 
         let first = load_all(&ctx, A).await.expect("load");
         assert_eq!(first.len(), 1);
@@ -742,15 +732,15 @@ mod tests {
         );
     }
 
-    /// D8. An org id is a value a server makes up, so `org-1/DEV` on two servers is two projects,
-    /// two checkouts and two ids — and neither server can name the other's.
+    /// The same key under two origins is two workspaces, two checkouts and two ids — and neither
+    /// origin can name the other's.
     #[tokio::test]
-    async fn the_same_org_and_prefix_under_two_servers_get_two_ids() {
+    async fn the_same_key_under_two_origins_gets_two_ids() {
         let ctx = ctx();
         let (_a_guard, a_path) = repo("a-dev");
         let (_b_guard, b_path) = repo("b-dev");
-        mapped(&ctx, A, "org-1", "DEV", &a_path).await;
-        mapped(&ctx, B, "org-1", "DEV", &b_path).await;
+        mapped(&ctx, A, "DEV", &a_path).await;
+        mapped(&ctx, B, "DEV", &b_path).await;
 
         let a = load_all(&ctx, A).await.expect("A");
         let b = load_all(&ctx, B).await.expect("B");
@@ -773,21 +763,6 @@ mod tests {
         ));
     }
 
-    /// Two organizations on one server keep their own `DEV`, which is `projects.rs`'s key and so
-    /// has to be the registry's too.
-    #[tokio::test]
-    async fn two_orgs_on_one_server_are_two_workspaces() {
-        let ctx = ctx();
-        let (_one, one) = repo("one");
-        let (_two, two) = repo("two");
-        mapped(&ctx, A, "org-1", "DEV", &one).await;
-        mapped(&ctx, A, "org-2", "DEV", &two).await;
-
-        let list = load_all(&ctx, A).await.expect("load");
-        assert_eq!(list.len(), 2);
-        assert_ne!(list[0].workspace_id, list[1].workspace_id);
-    }
-
     /// Design §5. The path is in the record, and must not be in what the record serialises to.
     #[tokio::test]
     async fn no_list_item_carries_the_root() {
@@ -797,7 +772,7 @@ mod tests {
         // so finding it means the path leaked and not that two strings happened to match.
         let canary = dir.path().join("canary-9f3c21-source-tree");
         std::fs::create_dir_all(&canary).expect("canary dir");
-        mapped(&ctx, A, "org-1", "DEV", &canary).await;
+        mapped(&ctx, A, "DEV", &canary).await;
 
         let list = load_all(&ctx, A).await.expect("load");
         assert_eq!(list[0].root(), Some(canary.as_path()), "the app still knows it");
@@ -818,7 +793,7 @@ mod tests {
     async fn set_defaults_merges_and_persists() {
         let ctx = ctx();
         let (_guard, path) = repo("dev");
-        mapped(&ctx, A, "org-1", "DEV", &path).await;
+        mapped(&ctx, A, "DEV", &path).await;
         let id = load_all(&ctx, A).await.expect("load")[0].workspace_id.clone();
 
         set_defaults(
@@ -862,7 +837,7 @@ mod tests {
     #[tokio::test]
     async fn a_rootless_workspace_gets_its_folder_from_the_picker() {
         let ctx = ctx();
-        let workspace = ensure(&ctx, A, Some("org-1"), "DEV").await.expect("ensure");
+        let workspace = ensure(&ctx, A, "DEV").await.expect("ensure");
         assert!(!workspace.has_root());
         assert!(projects::load(&ctx, A).await.expect("mappings").is_empty());
 
@@ -890,7 +865,7 @@ mod tests {
     #[tokio::test]
     async fn an_unavailable_picker_stores_nothing() {
         let ctx = ctx();
-        let workspace = ensure(&ctx, A, Some("org-1"), "DEV").await.expect("ensure");
+        let workspace = ensure(&ctx, A, "DEV").await.expect("ensure");
 
         // No folder queued — `ScriptedNativeUi`'s answer when there is no dialog to put up.
         let err = register_root(&ctx, A, &workspace.workspace_id)
@@ -914,7 +889,7 @@ mod tests {
 
         let ctx = ctx();
         let (_guard, path) = repo("dev");
-        mapped(&ctx, A, "org-1", "DEV", &path).await;
+        mapped(&ctx, A, "DEV", &path).await;
         let a = load_all(&ctx, A).await.expect("load")[0].workspace_id.clone();
 
         assert_eq!(
@@ -927,7 +902,7 @@ mod tests {
             Err(WorkspaceError::NotFound)
         ));
         // Registered, but nobody has chosen a folder at the machine yet.
-        let rootless = ensure(&ctx, A, Some("org-2"), "OPS").await.expect("ensure");
+        let rootless = ensure(&ctx, A, "OPS").await.expect("ensure");
         assert!(matches!(
             root_for(&ctx, A, &rootless.workspace_id).await,
             Err(WorkspaceError::NeedsTargetComputer)
@@ -939,7 +914,7 @@ mod tests {
     async fn removing_a_workspace_takes_its_mapping() {
         let ctx = ctx();
         let (_guard, path) = repo("dev");
-        mapped(&ctx, A, "org-1", "DEV", &path).await;
+        mapped(&ctx, A, "DEV", &path).await;
         let id = load_all(&ctx, A).await.expect("load")[0].workspace_id.clone();
 
         remove(&ctx, A, &id).await.expect("remove");

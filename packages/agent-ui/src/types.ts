@@ -239,6 +239,25 @@ export interface AccountView {
   defaultEffort?: string
   defaultMode?: string
   test?: { state: 'testing' } | { state: 'done'; ok: boolean; detail: string }
+  /** The app keeps this account's own config directory (P4 plan §5.2). */
+  managed?: boolean
+  /** Signed in to the provider; absent = not known (shown only when set). */
+  signedIn?: boolean
+  /** The provider said a limit was reached, until a turn succeeds again (P4 plan §5.6). */
+  limited?: boolean
+  /** Usage over the range the host shows (`accounts_usage`, P4 plan §5.6). Absent = not counted. */
+  usage?: AccountUsageView
+  /** Prices the user entered, per model, for working out cost (P4 plan §5.1 `account.prices`). */
+  prices?: Record<string, { inPerMTok: number; outPerMTok: number }>
+}
+
+export interface AccountUsageView {
+  inputTokens: number
+  outputTokens: number
+  /** The runner's own cost figure, else tokens × prices; absent when neither exists. Millionths of the currency unit. */
+  costMicros?: number
+  /** What the numbers cover, already worded by the host ("최근 30일"). */
+  range?: string
 }
 
 export interface DetectedRunnerView {

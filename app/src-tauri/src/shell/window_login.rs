@@ -225,7 +225,7 @@ pub fn committed_origin(label: &str) -> Option<String> {
 pub fn agent_document(label: &str) -> Option<(String, u64)> {
     if on_bundled_page(label) {
         let epoch = *epochs().lock().ok()?.get(label)?;
-        return Some((crate::runtime::deployments::BUNDLED_ORIGIN.to_string(), epoch));
+        return Some((crate::runtime::origins::BUNDLED_ORIGIN.to_string(), epoch));
     }
     current_document(label)
 }
@@ -578,7 +578,7 @@ mod tests {
     /// next commit whatever it is, and never handed to a document that is merely not a server's.
     #[test]
     fn a_bundled_page_has_a_document_of_its_own_and_loses_it_on_the_next_commit() {
-        use crate::runtime::deployments::BUNDLED_ORIGIN;
+        use crate::runtime::origins::BUNDLED_ORIGIN;
         let label = "t-agent-document";
         let app_page = |u: &str| note_commit(label, &url(u), super::super::servers::is_picker_url(&url(u)));
         assert_eq!(agent_document(label), None, "nothing committed yet");

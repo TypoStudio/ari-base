@@ -20,6 +20,7 @@ use base64::Engine;
 use common::{open_sealed, send, FrameSpec, Reply, TestBrowser};
 use sha2::{Digest, Sha256};
 
+use simple_issue_tracker_relay_lib::transport::session::SESSION_HEADER;
 use simple_issue_tracker_relay_lib::crypto::frame::Frame;
 use simple_issue_tracker_relay_lib::crypto::session::SessionKeys;
 use simple_issue_tracker_relay_lib::runtime::attachments::{self, MAX_FILES};
@@ -65,7 +66,7 @@ impl Harness {
     fn headers(&self) -> Vec<(&str, &str)> {
         vec![
             ("Origin", DEPLOYMENT_A),
-            ("X-Relay-Session", self.session_id.as_str()),
+            (SESSION_HEADER, self.session_id.as_str()),
             ("Content-Type", "application/json"),
         ]
     }
@@ -184,9 +185,7 @@ impl Harness {
             &ConversationRow {
                 deployment_id: deployment.into(),
                 conversation_id: conversation_id.into(),
-                kind: "issue".into(),
-                project_id: Some("proj_dev".into()),
-                issue_id: Some("DEV-1284".into()),
+                run_path: "resident".into(),
                 revision: 0,
                 generation: 1,
             },
@@ -486,7 +485,7 @@ async fn previews_answer_text_an_image_and_neither() {
 /// Registers a workspace whose root is `root`, through the path the app actually uses: the folder
 /// dialog on this machine answers, `picked` remembers it, and the registry stores what came back.
 async fn register_root(ctx: &InMemoryRuntimeContext, root: &Path) -> String {
-    let workspace = workspaces::ensure(ctx, DEPLOYMENT_A, Some("org_9f3c21"), "DEV")
+    let workspace = workspaces::ensure(ctx, DEPLOYMENT_A, "DEV")
         .await
         .expect("ensure workspace");
     ctx.ui_script().push_folder(Some(root.to_path_buf()));

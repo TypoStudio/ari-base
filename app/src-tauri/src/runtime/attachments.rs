@@ -39,7 +39,7 @@ use base64::Engine;
 use rusqlite::OptionalExtension;
 use sha2::{Digest, Sha256};
 
-use super::context::{DeploymentFile, RuntimeContext, RuntimeError};
+use super::context::{OriginFile, RuntimeContext, RuntimeError};
 use super::protocol::reject;
 use super::{picked, sandbox};
 
@@ -204,7 +204,7 @@ impl PutOutcome {
 
 /// `<data>/deployments/<encoded deploymentId>/attachments/<encoded conversationId>/`.
 fn conversation_dir(ctx: &dyn RuntimeContext, deployment_id: &str, conversation_id: &str) -> PathBuf {
-    ctx.deployment_file(deployment_id, DeploymentFile::Attachments)
+    ctx.origin_file(deployment_id, OriginFile::Attachments)
         .join(super::context::encode_path_segment(conversation_id))
 }
 
@@ -232,22 +232,57 @@ pub fn new_id() -> String {
 // Reading
 // ---------------------------------------------------------------------------
 
-const COLUMNS: &str = "attachment_id, conversation_id, name, mime, size, sha256, \
+const COLUMNS: &str = "attachment_id, conversation_id, name_blob, mime, size, sha256, \
                        received_chunks, chunk_count, path, created_at";
 
-fn read_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<Attachment> {
-    Ok(Attachment {
-        attachment_id: row.get(0)?,
-        conversation_id: row.get(1)?,
-        name: row.get(2)?,
-        mime: row.get(3)?,
-        size: row.get::<_, i64>(4)?.max(0) as u64,
-        sha256: row.get(5)?,
-        received_chunks: row.get::<_, i64>(6)?.max(0) as u32,
-        chunk_count: row.get::<_, i64>(7)?.max(0) as u32,
-        path: PathBuf::from(row.get::<_, String>(8)?),
-        created_at: row.get(9)?,
-    })
+/// The `attachments` table name, as used for the blob AAD.
+const ATTACHMENTS_TABLE: &str = "attachments";
+
+/// One row with its name still sealed — opening it needs the storage guard, which the row mapper
+/// does not hold.
+type SealedAttachment = (Attachment, Vec<u8>);
+
+/// `offset` is where the [`COLUMNS`] start in the row.
+fn read_row_at(row: &rusqlite::Row<'_>, offset: usize) -> rusqlite::Result<SealedAttachment> {
+    Ok((
+        Attachment {
+            attachment_id: row.get(offset)?,
+            conversation_id: row.get(offset + 1)?,
+            name: String::new(),
+            mime: row.get(offset + 3)?,
+            size: row.get::<_, i64>(offset + 4)?.max(0) as u64,
+            sha256: row.get(offset + 5)?,
+            received_chunks: row.get::<_, i64>(offset + 6)?.max(0) as u32,
+            chunk_count: row.get::<_, i64>(offset + 7)?.max(0) as u32,
+            path: PathBuf::from(row.get::<_, String>(offset + 8)?),
+            created_at: row.get(offset + 9)?,
+        },
+        row.get(offset + 2)?,
+    ))
+}
+
+fn read_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<SealedAttachment> {
+    read_row_at(row, 0)
+}
+
+/// Opens the sealed file name (S-18: the name the page gave is business data, like the bytes'
+/// meaning). An unreadable one is shown as nameless rather than failing the read.
+fn with_name(
+    storage: &super::context::StorageRef<'_>,
+    deployment_id: &str,
+    (mut attachment, blob): SealedAttachment,
+) -> Attachment {
+    attachment.name = storage
+        .decrypt_blob(
+            ATTACHMENTS_TABLE,
+            "name_blob",
+            &[deployment_id, attachment.attachment_id.as_str()],
+            &blob,
+        )
+        .ok()
+        .and_then(|bytes| String::from_utf8(bytes).ok())
+        .unwrap_or_default();
+    attachment
 }
 
 fn sql(context: &str, e: rusqlite::Error) -> AttachmentError {
@@ -268,12 +303,13 @@ pub fn get(
     storage
         .conn()
         .query_row(
-            &format!("SELECT {COLUMNS} FROM attachments WHERE deployment_id = ?1 AND attachment_id = ?2"),
+            &format!("SELECT {COLUMNS} FROM attachments WHERE origin = ?1 AND attachment_id = ?2"),
             rusqlite::params![deployment_id, attachment_id],
             |row| read_row(row),
         )
         .optional()
         .map_err(|e| sql("read attachment", e))?
+        .map(|sealed| with_name(&storage, deployment_id, sealed))
         .ok_or(AttachmentError::NotFound)
 }
 
@@ -288,7 +324,7 @@ pub fn list(
         .conn()
         .prepare(&format!(
             "SELECT {COLUMNS} FROM attachments
-              WHERE deployment_id = ?1 AND conversation_id = ?2
+              WHERE origin = ?1 AND conversation_id = ?2
               ORDER BY created_at, attachment_id"
         ))
         .map_err(|e| sql("prepare attachment list", e))?;
@@ -299,7 +335,8 @@ pub fn list(
         .map_err(|e| sql("query attachment list", e))?;
     let mut out = Vec::new();
     for row in rows {
-        out.push(row.map_err(|e| sql("read attachment row", e))?);
+        let sealed = row.map_err(|e| sql("read attachment row", e))?;
+        out.push(with_name(&storage, deployment_id, sealed));
     }
     Ok(out)
 }
@@ -313,11 +350,11 @@ pub fn paths_for(
     ctx: &dyn RuntimeContext,
     deployment_id: &str,
     conversation_id: &str,
-    ids: &[String],
+    ids: &[impl AsRef<str>],
 ) -> Result<Vec<PathBuf>, AttachmentError> {
     let mut out = Vec::with_capacity(ids.len());
     for id in ids {
-        let row = get(ctx, deployment_id, id)?;
+        let row = get(ctx, deployment_id, id.as_ref())?;
         if row.conversation_id != conversation_id || !row.complete() {
             return Err(AttachmentError::NotFound);
         }
@@ -513,18 +550,25 @@ fn insert(
     row: &Attachment,
 ) -> Result<(), AttachmentError> {
     let storage = ctx.storage()?;
+    let name_blob = storage.encrypt_blob(
+        ATTACHMENTS_TABLE,
+        "name_blob",
+        &[deployment_id, row.attachment_id.as_str()],
+        row.name.as_bytes(),
+    )
+    .map_err(|e| AttachmentError::Storage(RuntimeError::Storage(e)))?;
     storage
         .conn()
         .execute(
             "INSERT INTO attachments
-                 (deployment_id, attachment_id, conversation_id, name, mime, size, sha256,
+                 (origin, attachment_id, conversation_id, name_blob, mime, size, sha256,
                   received_chunks, chunk_count, path, created_at)
              VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, 0, ?8, ?9, ?10)",
             rusqlite::params![
                 deployment_id,
                 row.attachment_id,
                 row.conversation_id,
-                row.name,
+                name_blob,
                 row.mime,
                 row.size as i64,
                 row.sha256,
@@ -548,7 +592,7 @@ fn bump(
         .conn()
         .execute(
             "UPDATE attachments SET received_chunks = ?3
-              WHERE deployment_id = ?1 AND attachment_id = ?2",
+              WHERE origin = ?1 AND attachment_id = ?2",
             rusqlite::params![deployment_id, attachment_id, received as i64],
         )
         .map_err(|e| sql("update attachment", e))?;
@@ -573,7 +617,7 @@ pub async fn remove(
 async fn discard(ctx: &dyn RuntimeContext, deployment_id: &str, row: &Attachment) {
     if let Ok(storage) = ctx.storage() {
         if let Err(e) = storage.conn().execute(
-            "DELETE FROM attachments WHERE deployment_id = ?1 AND attachment_id = ?2",
+            "DELETE FROM attachments WHERE origin = ?1 AND attachment_id = ?2",
             rusqlite::params![deployment_id, row.attachment_id],
         ) {
             eprintln!("[relay] 첨부 레코드 정리 실패: {e}");
@@ -819,9 +863,9 @@ fn all_rows(ctx: &dyn RuntimeContext) -> Result<Vec<SweepRow>, AttachmentError> 
     let mut stmt = storage
         .conn()
         .prepare(&format!(
-            "SELECT deployment_id, {COLUMNS},
+            "SELECT origin, {COLUMNS},
                     EXISTS (SELECT 1 FROM conversations c
-                             WHERE c.deployment_id = attachments.deployment_id
+                             WHERE c.origin = attachments.origin
                                AND c.conversation_id = attachments.conversation_id)
                FROM attachments"
         ))
@@ -829,18 +873,8 @@ fn all_rows(ctx: &dyn RuntimeContext) -> Result<Vec<SweepRow>, AttachmentError> 
     let rows = stmt
         .query_map([], |row| {
             let deployment_id: String = row.get(0)?;
-            let attachment = Attachment {
-                attachment_id: row.get(1)?,
-                conversation_id: row.get(2)?,
-                name: row.get(3)?,
-                mime: row.get(4)?,
-                size: row.get::<_, i64>(5)?.max(0) as u64,
-                sha256: row.get(6)?,
-                received_chunks: row.get::<_, i64>(7)?.max(0) as u32,
-                chunk_count: row.get::<_, i64>(8)?.max(0) as u32,
-                path: PathBuf::from(row.get::<_, String>(9)?),
-                created_at: row.get(10)?,
-            };
+            // The sweep needs the path and the conversation, never the name: left sealed.
+            let (attachment, _name) = read_row_at(row, 1)?;
             let exists: i64 = row.get(11)?;
             Ok((deployment_id, attachment, exists != 0))
         })
@@ -858,7 +892,7 @@ fn prune_empty_dirs(ctx: &dyn RuntimeContext) {
     let Ok(storage) = ctx.storage() else { return };
     let mut stmt = match storage
         .conn()
-        .prepare("SELECT DISTINCT deployment_id FROM deployments")
+        .prepare("SELECT DISTINCT origin FROM origins")
     {
         Ok(stmt) => stmt,
         Err(_) => return,
@@ -871,7 +905,7 @@ fn prune_empty_dirs(ctx: &dyn RuntimeContext) {
     drop(storage);
 
     for deployment_id in ids {
-        let root = ctx.deployment_file(&deployment_id, DeploymentFile::Attachments);
+        let root = ctx.origin_file(&deployment_id, OriginFile::Attachments);
         let Ok(entries) = std::fs::read_dir(&root) else { continue };
         for entry in entries.flatten() {
             if entry.path().is_dir()
@@ -1183,7 +1217,7 @@ mod tests {
             .expect_err("refused");
             assert!(matches!(err, AttachmentError::Rejected(_)), "{conversation} {id}: {err:?}");
         }
-        assert!(!ctx.deployment_file(A, DeploymentFile::Attachments).exists(), "nothing was written");
+        assert!(!ctx.origin_file(A, OriginFile::Attachments).exists(), "nothing was written");
     }
 
     #[tokio::test]

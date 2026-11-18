@@ -202,8 +202,16 @@
   border: 1px solid var(--color-border); border-radius: var(--radius-element);
   font-size: var(--text-supporting-size);
 }
-.aui-roles { display: grid; grid-template-columns: max-content minmax(180px, 1fr) minmax(140px, 0.8fr); gap: var(--spacing-2) var(--spacing-3); align-items: center; }
+.aui-folder-chip { max-width: 100%; min-width: 0; overflow-wrap: anywhere; }
+/* Columns may shrink to nothing rather than push the card wider than its container; in a narrow
+   container (a side panel, a small window) each role stacks its label over its two pickers. */
+.aui-roles-wrap { container-type: inline-size; }
+.aui-roles { display: grid; grid-template-columns: max-content minmax(0, 1fr) minmax(0, 0.8fr); gap: var(--spacing-2) var(--spacing-3); align-items: center; }
 .aui-roles-row { display: contents; }
+@container (max-width: 480px) {
+  .aui-roles { grid-template-columns: minmax(0, 1fr); }
+}
+.aui-field-narrow { width: 100%; max-width: 360px; }
 
 /* ── toasts ─────────────────────────────────────────────────────────────── */
 .aui-toasts {

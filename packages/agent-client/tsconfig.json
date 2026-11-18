@@ -21,10 +21,6 @@
     "skipLibCheck": true,
     "lib": ["ES2022", "DOM", "DOM.Iterable"],
     "types": [],
-    "noUncheckedIndexedAccess": true,
-    "paths": {
-      "@/agent/*": ["./src/*"],
-      "@/utils/agentPermission": ["./src/utils/agentPermission.ts"]
-    }
+    "noUncheckedIndexedAccess": true
   }
 }

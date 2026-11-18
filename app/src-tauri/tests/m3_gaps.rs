@@ -19,6 +19,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 
+use simple_issue_tracker_relay_lib::transport::session::SESSION_HEADER;
 use simple_issue_tracker_relay_lib::crypto::frame::Frame;
 use simple_issue_tracker_relay_lib::crypto::session::SessionKeys;
 use simple_issue_tracker_relay_lib::runtime::commands::{
@@ -40,7 +41,7 @@ use simple_issue_tracker_relay_lib::transport::{
 };
 
 mod common;
-use common::{json_headers, open_sealed, send, FrameSpec, TestBrowser};
+use common::{json_headers, open_sealed, send, FrameSpec, Reply, TestBrowser};
 
 const DEPLOYMENT_A: &str = "https://issue.example-a.test";
 const DEPLOYMENT_B: &str = "https://issue.example-b.test";
@@ -166,8 +167,20 @@ impl Harness {
         conversation_id: &str,
         generation: u32,
         expected_revision: serde_json::Value,
-        mut inner: serde_json::Value,
+        inner: serde_json::Value,
     ) -> serde_json::Value {
+        let reply = self.post_reply(conversation_id, generation, expected_revision, inner).await;
+        open_sealed(&self.keys, &reply)
+    }
+
+    /// [`Self::post`] without opening the answer, for the refusals that are an HTTP status.
+    async fn post_reply(
+        &self,
+        conversation_id: &str,
+        generation: u32,
+        expected_revision: serde_json::Value,
+        mut inner: serde_json::Value,
+    ) -> Reply {
         let command_id = self.command_id();
         let object = inner.as_object_mut().expect("an inner object");
         object.insert("commandId".into(), serde_json::json!(command_id));
@@ -178,15 +191,14 @@ impl Harness {
         object.insert("expectedRevision".into(), expected_revision);
 
         let frame = self.frame(conversation_id, &command_id, generation, &inner);
-        let reply = send(
+        send(
             self.port(),
             "POST",
             &format!("/v1/conversations/{conversation_id}/commands"),
             &self.headers(),
             Some(serde_json::to_vec(&frame).unwrap().as_slice()),
         )
-        .await;
-        open_sealed(&self.keys, &reply)
+        .await
     }
 
     fn frame(
@@ -307,7 +319,7 @@ fn checkout(name: &str) -> (tempfile::TempDir, PathBuf) {
 
 /// A workspace of `DEPLOYMENT_A` with a root registered through the native picker.
 async fn workspace_with_root(harness: &Harness, prefix: &str, root: &Path) -> String {
-    let workspace = workspaces::ensure(harness.ctx.as_ref(), DEPLOYMENT_A, Some("org_9f3c21"), prefix)
+    let workspace = workspaces::ensure(harness.ctx.as_ref(), DEPLOYMENT_A, prefix)
         .await
         .expect("ensure the workspace");
     harness.ctx.ui_script().push_folder(Some(root.to_path_buf()));
@@ -414,7 +426,6 @@ async fn a_conversation_naming_a_mapped_workspace_starts() {
     let workspace = simple_issue_tracker_relay_lib::runtime::workspaces::ensure(
         harness.ctx.as_ref(),
         DEPLOYMENT_A,
-        Some("org_9f3c21"),
         "DEV",
     )
     .await
@@ -444,13 +455,10 @@ async fn a_conversation_naming_a_mapped_workspace_starts() {
             serde_json::Value::Null,
             serde_json::json!({
                 "type": "conversation.start",
-                "kind": "issue",
-                "orgId": "org_9f3c21",
                 "workspaceId": workspace.workspace_id,
                 "runnerId": runner_id,
                 "model": "fake-model",
                 "mode": "",
-                "issueCode": "DEV-1284",
                 "title": "DEV-1284",
             }),
         )
@@ -470,13 +478,9 @@ async fn start_conversation(harness: &Harness, runner_id: &str) -> u32 {
             serde_json::Value::Null,
             serde_json::json!({
                 "type": "conversation.start",
-                "kind": "issue",
-                "orgId": "org_9f3c21",
-                "workspaceId": "",
                 "runnerId": runner_id,
                 "model": "fake-model",
                 "mode": "",
-                "issueCode": "DEV-1284",
                 "title": "DEV-1284 로그인 만료 처리",
             }),
         )
@@ -601,13 +605,9 @@ const SECOND: &str = "conv_ModeGateSecondConvAAAA";
 fn start_body(runner_id: &str, mode: &str) -> serde_json::Value {
     serde_json::json!({
         "type": "conversation.start",
-        "kind": "issue",
-        "orgId": "org_9f3c21",
-        "workspaceId": "",
         "runnerId": runner_id,
         "model": "fake-model",
         "mode": mode,
-        "issueCode": "DEV-1284",
         "title": "DEV-1284",
     })
 }
@@ -916,9 +916,9 @@ async fn cwd_runner(harness: &Harness, argv_log: &Path, cwd_log: &Path) -> Strin
 
 fn start_in(runner_id: &str, workspace_id: &str, mode: &str) -> serde_json::Value {
     serde_json::json!({
-        "type": "conversation.start", "kind": "issue", "orgId": "org_9f3c21",
+        "type": "conversation.start",
         "workspaceId": workspace_id, "runnerId": runner_id, "model": "fake-model",
-        "mode": mode, "issueCode": "DOC-1", "title": "fix a typo",
+        "mode": mode, "title": "fix a typo",
     })
 }
 
@@ -1082,15 +1082,16 @@ async fn a_grant_does_not_follow_the_workspace_to_another_folder() {
     assert_eq!(harness.ctx.ui_script().requests().len(), asked, "no dialog at prompt time");
 }
 
-/// P2 verify P-3. A quick chat's resident CLI child was launched in the mode the page held then; a
-/// stop ends it, as it ends an issue conversation's, so nothing launched under the elevation the
-/// stop ended keeps running — its mode, and any 항상 허용 rule it was given for its session. The
-/// next turn relaunches it, on the same thread, in the mode the start record now says.
+/// P2 verify P-3, ported to protocol v2. A conversation's resident CLI child was launched in the
+/// mode the page held then; a stop ends it, so nothing launched under the elevation the stop ended
+/// keeps running — its mode, and any 항상 허용 rule it was given for its session. The next prompt
+/// relaunches it, on the same thread, in the mode the start record now says.
+///
+/// v1 asserted this for a quick chat's child, which the coordinator launched itself. In v2 a runner
+/// that holds a session is always on the resident path (plan P3 §1.7), so the same child is the
+/// conversation's own and the stop arm that ends it is the resident one.
 #[tokio::test]
-async fn stopping_a_quick_chat_ends_its_resident_child() {
-    use simple_issue_tracker_relay_lib::runtime::quickchat::{
-        HttpTrackerApi, ModelRunner, ModelTurn, NoJobDispatcher, QuickChat, RuntimeModelRunner,
-    };
+async fn stopping_a_conversation_ends_its_resident_child() {
     use simple_issue_tracker_relay_lib::runtime::sessions::SessionStatus;
     if !Path::new("/bin/sh").exists() {
         return;
@@ -1100,42 +1101,25 @@ async fn stopping_a_quick_chat_ends_its_resident_child() {
     let argv_log = logs.path().join("argv.log");
     let runner_id = fake_runner_with(&harness, None, Some(&argv_log)).await;
     no_mcp(&harness, &runner_id).await;
-    let shared = harness.ctx.clone() as Arc<dyn RuntimeContext>;
-    let model = Arc::new(RuntimeModelRunner::new(shared.clone(), harness.backend.sessions().clone()));
-    harness.backend.set_quickchat(Arc::new(QuickChat::new(
-        shared,
-        Arc::new(HttpTrackerApi),
-        model.clone() as Arc<dyn ModelRunner>,
-        Arc::new(NoJobDispatcher),
-    )));
 
     harness.ctx.ui_script().push_decision(NativeDecision::Approved);
-    let mut start = start_body(&runner_id, "acceptEdits");
-    start["kind"] = serde_json::json!("quick");
-    let event = harness.conversation(1, serde_json::Value::Null, start).await;
-    assert_eq!(result_of(&event)["state"], "idle", "{event}");
-    let revision = revision_of(&event);
-
-    // A turn of the loop: the resident child, launched in the start record's mode.
-    let turn = |mode: &str| ModelTurn {
-        deployment_id: DEPLOYMENT_A.into(),
-        conversation_id: CONVERSATION.into(),
-        runner_id: runner_id.clone(),
-        model: "fake-model".into(),
-        mode: mode.into(),
-        prompt: "hello".into(),
-        step: 0,
-        cwd: None,
-        effort: None,
-    };
-    model.send(turn("acceptEdits")).await.expect("a reply");
+    let event = harness.conversation(1, serde_json::Value::Null, start_body(&runner_id, "acceptEdits")).await;
+    assert_eq!(result_of(&event)["state"], "running", "{event}");
+    let mut revision = revision_of(&event);
     assert_eq!(mode_flag(&argv_of(&argv_log).await), Some("acceptEdits"));
+    let event = harness
+        .conversation(1, serde_json::json!(revision), serde_json::json!({ "type": "conversation.prompt", "text": "hello" }))
+        .await;
+    assert_eq!(result_of(&event)["delivered"], true, "{event}");
+    revision = revision_of(&event);
+    wait_for_state(&harness, CONVERSATION, "idle").await;
     let session = harness.backend.session_for(DEPLOYMENT_A, CONVERSATION).expect("the resident session");
 
     let event = harness
         .conversation(1, serde_json::json!(revision), serde_json::json!({ "type": "conversation.stop", "reason": "user" }))
         .await;
     assert_eq!(result_of(&event)["stopped"], true, "{event}");
+    revision = revision_of(&event);
     tokio::time::timeout(Duration::from_secs(10), async {
         loop {
             let status = harness.backend.sessions().get(DEPLOYMENT_A, &session).await.map(|s| s.status);
@@ -1148,9 +1132,13 @@ async fn stopping_a_quick_chat_ends_its_resident_child() {
     .await
     .expect("the stop ended the resident child");
 
-    // The next turn — its mode clamped by the prompt arm — relaunches it on the same thread.
+    // The next prompt — its mode clamped now that the elevation is gone — relaunches it on the
+    // same thread.
     std::fs::remove_file(&argv_log).ok();
-    model.send(turn("")).await.expect("a reply");
+    let event = harness
+        .conversation(1, serde_json::json!(revision), serde_json::json!({ "type": "conversation.prompt", "text": "again" }))
+        .await;
+    assert_eq!(result_of(&event)["delivered"], true, "{event}");
     let relaunched = argv_of(&argv_log).await;
     assert_eq!(mode_flag(&relaunched), Some("default"), "{relaunched:?}");
     assert!(relaunched.iter().any(|a| a == "--resume"), "{relaunched:?}");
@@ -1197,7 +1185,7 @@ async fn a_tool_call_the_cli_raises_cannot_be_approved_by_the_page_alone() {
         .expect("storage")
         .conn()
         .query_row(
-            "SELECT native FROM permissions WHERE deployment_id = ?1 AND conversation_id = ?2",
+            "SELECT native FROM permissions WHERE origin = ?1 AND conversation_id = ?2",
             [DEPLOYMENT_A, CONVERSATION],
             |row| row.get(0),
         )
@@ -1365,9 +1353,7 @@ async fn a_snapshot_carries_the_waiting_prompts_whole_and_not_only_their_ids() {
         &ConversationRow {
             deployment_id: DEPLOYMENT_A.into(),
             conversation_id: CONVERSATION.into(),
-            kind: "issue".into(),
-            project_id: Some("proj_dev".into()),
-            issue_id: Some("DEV-1284".into()),
+            run_path: "resident".into(),
             revision: 3,
             generation: 1,
         },
@@ -1378,13 +1364,14 @@ async fn a_snapshot_carries_the_waiting_prompts_whole_and_not_only_their_ids() {
         DEPLOYMENT_A,
         CONVERSATION,
         &conversations::StartMeta {
-            org_id: "org_9f3c21".into(),
             workspace_id: "wks_1".into(),
             runner_id: "rnr_claude".into(),
             model: "fake-model".into(),
             mode: "plan".into(),
             effort: None,
             title: Some("DEV-1284 로그인 만료 처리".into()),
+            context: None,
+            instructions: None,
         },
     )
     .expect("save the start");
@@ -1535,7 +1522,7 @@ async fn the_command_status_route_is_session_bound_and_unforgiving_about_the_id(
         harness.port(),
         "GET",
         "/v1/commands/cmd_a/cmd_b",
-        &[("Origin", DEPLOYMENT_A), ("X-Relay-Session", harness.session_id.as_str())],
+        &[("Origin", DEPLOYMENT_A), (SESSION_HEADER, harness.session_id.as_str())],
         None,
     )
     .await;
@@ -1546,12 +1533,13 @@ async fn the_command_status_route_is_session_bound_and_unforgiving_about_the_id(
 // Removed features (design §4.3)
 // ---------------------------------------------------------------------------
 
-/// A command whose feature this app no longer carries is refused as `not_routed_yet`, the code a
-/// client already treats as "not on this path", and never answered with an empty result that would
-/// read as "nothing there". The wire types stay until protocol v2, so each is sent exactly as its
-/// protocol fixture spells it.
+/// A command type protocol v2 removed is an unknown variant: the frame is refused at decode with
+/// the uniform 403, and the de-duplication row reserved for it is released, so the command status
+/// route still answers `unknown` — nothing about it was stored. (Replaces P1's
+/// `a_removed_feature_is_refused_as_not_routed_yet`: v1 kept the wire types and answered
+/// `not_routed_yet`; v2 has no such type to answer for.)
 #[tokio::test]
-async fn a_removed_feature_is_refused_as_not_routed_yet() {
+async fn a_type_v2_removed_is_refused_at_decode_and_leaves_no_row() {
     let harness = boot().await;
 
     for name in [
@@ -1577,47 +1565,17 @@ async fn a_removed_feature_is_refused_as_not_routed_yet() {
         "templates.get",
         "templates.put",
         "draft.take",
+        "conversation.share",
+        "attachment.put-remote",
     ] {
-        let event = harness.control(fixture_inner(name)).await;
-        assert_eq!(rejection_of(&event).0, "not_routed_yet", "{name}: {event}");
-    }
-
-    // The conversation-scoped ones need a conversation this server owns, or the scope check would
-    // answer first.
-    turns::create(
-        harness.ctx.as_ref(),
-        &ConversationRow {
-            deployment_id: DEPLOYMENT_A.into(),
-            conversation_id: CONVERSATION.into(),
-            kind: "issue".into(),
-            project_id: Some("proj_dev".into()),
-            issue_id: Some("DEV-1284".into()),
-            revision: 3,
-            generation: 1,
-        },
-    )
-    .expect("create the conversation");
-    let mut revision = 3;
-    for name in ["conversation.share", "attachment.put-remote"] {
-        let event = harness
-            .conversation(1, serde_json::json!(revision), fixture_inner(name))
+        let command_id = format!("cmd_{:0>22}", harness.next_command.get() + 1);
+        let reply = harness
+            .post_reply(CONTROL, 0, serde_json::Value::Null, serde_json::json!({ "type": name }))
             .await;
-        assert_eq!(rejection_of(&event).0, "not_routed_yet", "{name}: {event}");
-        revision = revision_of(&event);
+        assert_eq!(reply.status, 403, "{name}: {}", reply.body);
+        let status = harness.get(&format!("/v1/commands/{command_id}")).await;
+        assert_eq!(status["state"], "unknown", "{name}: {status}");
     }
-}
-
-/// The inner command of `protocol/fixtures/<name>.json`, without the fields `post` sets itself.
-fn fixture_inner(name: &str) -> serde_json::Value {
-    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join(format!("../../protocol/fixtures/{name}.json"));
-    let text = std::fs::read_to_string(&path).unwrap_or_else(|e| panic!("{}: {e}", path.display()));
-    let mut fixture: serde_json::Value = serde_json::from_str(&text).expect("fixture json");
-    let mut inner = fixture["inner"].take();
-    let object = inner.as_object_mut().expect("an inner object");
-    for key in ["commandId", "clientRequestId", "conversationId", "generation", "issuedAtMs", "expectedRevision"] {
-        object.remove(key);
-    }
-    inner
 }
 
 // ---------------------------------------------------------------------------
@@ -1658,7 +1616,7 @@ async fn cli_sessions_are_scoped_by_workspace_and_never_by_a_path_the_caller_nam
 
     // 2. A workspace nobody has chosen a folder for. Not an empty list — an empty list reads as
     //    "there is nothing to continue", and the truth is that nobody can look yet.
-    let rootless = workspaces::ensure(harness.ctx.as_ref(), DEPLOYMENT_A, Some("org_9f3c21"), "OPS")
+    let rootless = workspaces::ensure(harness.ctx.as_ref(), DEPLOYMENT_A, "OPS")
         .await
         .expect("ensure");
     let event = ask(rootless.workspace_id.clone(), serde_json::Value::Null).await;
@@ -1693,4 +1651,56 @@ async fn cli_sessions_are_scoped_by_workspace_and_never_by_a_path_the_caller_nam
         serde_json::json!([]),
         "a checkout with no CLI history answers an empty list, which is the honest one"
     );
+}
+
+// ---------------------------------------------------------------------------
+// conversation.start's context and instructions (protocol v2, README §3.2)
+// ---------------------------------------------------------------------------
+
+/// `context` and `instructions` are bounded at decode: an unknown context key, an oversize `meta`,
+/// a control character in the id or 33 KiB of instructions is refused with the uniform 403 before
+/// anything is stored — no conversation row, no command row.
+#[tokio::test]
+async fn an_oversize_or_unknown_context_or_instructions_is_refused_and_stores_nothing() {
+    let harness = boot().await;
+    let runner_id = fake_runner_with(&harness, None, None).await;
+    let start = |extra: serde_json::Value| {
+        let mut body = serde_json::json!({
+            "type": "conversation.start",
+            "runnerId": runner_id,
+            "model": "fake-model",
+            "mode": "",
+        });
+        for (k, v) in extra.as_object().unwrap() {
+            body[k] = v.clone();
+        }
+        body
+    };
+    let big_meta: serde_json::Map<String, serde_json::Value> =
+        (0..200).map(|i| (format!("k{i:03}"), serde_json::json!("x".repeat(40)))).collect();
+    for (what, extra) in [
+        ("unknown key", serde_json::json!({ "context": { "kind": "issue", "id": "A-1", "url": "https://x" } })),
+        ("oversize meta", serde_json::json!({ "context": { "kind": "issue", "id": "A-1", "meta": big_meta } })),
+        ("control character", serde_json::json!({ "context": { "kind": "issue", "id": "A\n1" } })),
+        ("bad kind", serde_json::json!({ "context": { "kind": "a b", "id": "A-1" } })),
+        ("33 KiB instructions", serde_json::json!({ "instructions": "가".repeat(11 * 1024) })),
+    ] {
+        let command_id = format!("cmd_{:0>22}", harness.next_command.get() + 1);
+        let reply = harness.post_reply(CONVERSATION, 1, serde_json::Value::Null, start(extra)).await;
+        assert_eq!(reply.status, 403, "{what}: {}", reply.body);
+        let status = harness.get(&format!("/v1/commands/{command_id}")).await;
+        assert_eq!(status["state"], "unknown", "{what}: {status}");
+    }
+    assert!(
+        !conversations::exists(harness.ctx.as_ref(), DEPLOYMENT_A, CONVERSATION).expect("read"),
+        "no conversation row was created"
+    );
+
+    // At the limits, the same start is accepted.
+    let at_limit = start(serde_json::json!({
+        "context": { "kind": "issue", "id": "A-1", "title": "제목", "meta": { "priority": "high" } },
+        "instructions": "x".repeat(32 * 1024),
+    }));
+    let event = harness.conversation(1, serde_json::Value::Null, at_limit).await;
+    assert_eq!(event["type"], "command.completed", "{event}");
 }

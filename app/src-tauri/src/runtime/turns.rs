@@ -46,9 +46,8 @@ use super::context::{RuntimeContext, RuntimeError};
 pub struct ConversationRow {
     pub deployment_id: String,
     pub conversation_id: String,
-    pub kind: String,
-    pub project_id: Option<String>,
-    pub issue_id: Option<String>,
+    /// `resident` or `oneshot`, chosen once at `conversation.start` (plan P3 §1.7).
+    pub run_path: String,
     /// §3.3 — bumped on every accepted state-changing command.
     pub revision: u32,
     /// §1 — bumped every time the conversation's CLI process is started again.
@@ -135,18 +134,16 @@ pub fn read(
     let row = storage
         .conn()
         .query_row(
-            "SELECT kind, project_id, issue_id, revision, generation FROM conversations
-             WHERE deployment_id = ?1 AND conversation_id = ?2",
+            "SELECT run_path, revision, generation FROM conversations
+             WHERE origin = ?1 AND conversation_id = ?2",
             rusqlite::params![deployment_id, conversation_id],
             |row| {
                 Ok(ConversationRow {
                     deployment_id: deployment_id.to_string(),
                     conversation_id: conversation_id.to_string(),
-                    kind: row.get(0)?,
-                    project_id: row.get(1)?,
-                    issue_id: row.get(2)?,
-                    revision: row.get::<_, i64>(3)? as u32,
-                    generation: row.get::<_, i64>(4)? as u32,
+                    run_path: row.get(0)?,
+                    revision: row.get::<_, i64>(1)? as u32,
+                    generation: row.get::<_, i64>(2)? as u32,
                 })
             },
         )
@@ -169,17 +166,14 @@ pub fn create(ctx: &dyn RuntimeContext, row: &ConversationRow) -> Result<(), Run
         .conn()
         .execute(
             "INSERT OR IGNORE INTO conversations
-                 (deployment_id, conversation_id, kind, project_id, issue_id,
-                  revision, generation, created_at, updated_at)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7,
+                 (origin, conversation_id, run_path, revision, generation, created_at, updated_at)
+             VALUES (?1, ?2, ?3, ?4, ?5,
                      strftime('%Y-%m-%dT%H:%M:%fZ', 'now'),
                      strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))",
             rusqlite::params![
                 row.deployment_id,
                 row.conversation_id,
-                row.kind,
-                row.project_id,
-                row.issue_id,
+                row.run_path,
                 row.revision as i64,
                 row.generation as i64,
             ],
@@ -204,7 +198,7 @@ pub fn bump_revision(
             "UPDATE conversations
                 SET revision = revision + 1,
                     updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now')
-              WHERE deployment_id = ?1 AND conversation_id = ?2
+              WHERE origin = ?1 AND conversation_id = ?2
           RETURNING revision",
             rusqlite::params![deployment_id, conversation_id],
             |row| row.get(0),
@@ -234,7 +228,7 @@ pub fn set_generation(
             "UPDATE conversations
                 SET generation = MAX(generation, ?3),
                     updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now')
-              WHERE deployment_id = ?1 AND conversation_id = ?2
+              WHERE origin = ?1 AND conversation_id = ?2
           RETURNING generation",
             rusqlite::params![deployment_id, conversation_id, generation as i64],
             |row| row.get(0),
@@ -423,9 +417,7 @@ mod tests {
         ConversationRow {
             deployment_id: A.into(),
             conversation_id: "conv_1".into(),
-            kind: "issue".into(),
-            project_id: Some("proj_dev".into()),
-            issue_id: Some("DEV-1284".into()),
+            run_path: "resident".into(),
             revision,
             generation,
         }

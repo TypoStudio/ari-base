@@ -35,7 +35,7 @@ use simple_issue_tracker_relay_lib::runtime::commands::{
 };
 use simple_issue_tracker_relay_lib::runtime::context::RuntimeContext;
 use simple_issue_tracker_relay_lib::runtime::dedupe::{Begin, Dedupe, Duplicate};
-use simple_issue_tracker_relay_lib::runtime::outbox::{EventLog, Outbox, CURSOR_START};
+use simple_issue_tracker_relay_lib::runtime::outbox::{EventLog, CURSOR_START};
 use simple_issue_tracker_relay_lib::runtime::protocol::{reject, InnerEvent, TurnStarted};
 use simple_issue_tracker_relay_lib::runtime::recovery::{
     BoxFuture, Recovery, RecoveryProbe, SessionFacts, SessionStoreProbe, REASON_APP_RESTART,
@@ -150,9 +150,7 @@ fn conversation(ctx: &InMemoryRuntimeContext, deployment_id: &str, conversation_
         &ConversationRow {
             deployment_id: deployment_id.into(),
             conversation_id: conversation_id.into(),
-            kind: "issue".into(),
-            project_id: Some("proj_dev".into()),
-            issue_id: Some("DEV-1284".into()),
+            run_path: "resident".into(),
             revision: 7,
             generation: 1,
         },
@@ -342,9 +340,9 @@ async fn the_restored_session_index_is_what_the_probe_reads() {
     crash_mid_turn(&ctx);
 
     // An index file as the run before the crash left it: the session was Running with a pid.
-    let index = ctx.deployment_file(
+    let index = ctx.origin_file(
         A,
-        simple_issue_tracker_relay_lib::runtime::DeploymentFile::SessionsIndex,
+        simple_issue_tracker_relay_lib::runtime::OriginFile::SessionsIndex,
     );
     std::fs::create_dir_all(index.parent().unwrap()).expect("session dir");
     std::fs::write(
@@ -390,33 +388,7 @@ async fn the_restored_session_index_is_what_the_probe_reads() {
 }
 
 // ---------------------------------------------------------------------------
-// 2. What must not be tidied up
-// ---------------------------------------------------------------------------
-
-/// Design §8 keeps the un-acked envelopes; the pass has nothing to do and must do nothing.
-#[tokio::test]
-async fn unacked_outbox_envelopes_stay_queued_across_the_pass() {
-    let ctx = ctx();
-    crash_mid_turn(&ctx);
-    let outbox = Outbox::new(ctx.clone() as Arc<dyn RuntimeContext>);
-    outbox.enqueue(A, b"sealed-1").expect("enqueue");
-    outbox.enqueue(A, b"sealed-2").expect("enqueue");
-
-    let probe = Arc::new(FakeProbe::default());
-    let report = Recovery::new(ctx.clone() as Arc<dyn RuntimeContext>, probe)
-        .reconcile_deployment(A)
-        .await;
-
-    assert_eq!(report.outbox_pending, 2, "the pass reports rather than acks");
-    let pending = outbox.pending(A, CURSOR_START).expect("pending");
-    assert_eq!(pending.len(), 2);
-    assert_eq!(pending[0].bytes, b"sealed-1".to_vec());
-    assert_eq!(pending[1].bytes, b"sealed-2".to_vec());
-    assert_eq!(report.unverified_commands, 1);
-}
-
-// ---------------------------------------------------------------------------
-// 3. Sleep
+// 2. Sleep
 // ---------------------------------------------------------------------------
 
 /// The loopback session registry needs no resume handling, and this is why: the idle limit is

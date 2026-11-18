@@ -9,7 +9,7 @@
 //! - [`guard`] — everything checked before a handler runs: `Host`, `Origin`, the session binding,
 //!   CORS preflight, method/route, content type, body size, rate.
 //! - [`session`] — the authenticated key exchange (`/v1/connections/challenge` → `/open`) and the
-//!   session table the guard resolves `X-Relay-Session` against.
+//!   session table the guard resolves `X-Agent-Session` against.
 //! - [`envelope`] — `Frame` in, sealed [`OuterEnvelope`](crate::crypto::frame::OuterEnvelope) out.
 //! - [`local`] — the listener, the routes, and the handle the app keeps in managed state.
 //!
@@ -164,7 +164,7 @@ pub type StandaloneLiveness = Arc<dyn Fn(&str) -> bool + Send + Sync>;
 /// always this app's, and any other origin only while it is the running Standalone server's (T2,
 /// `standalone::is_live_origin`). Every other origin has no session to serve until T3.
 pub fn deployment_live(deployment_id: &str, standalone_live: &dyn Fn(&str) -> bool) -> bool {
-    deployment_id == crate::runtime::deployments::BUNDLED_ORIGIN || standalone_live(deployment_id)
+    deployment_id == crate::runtime::origins::BUNDLED_ORIGIN || standalone_live(deployment_id)
 }
 
 /// Wall clock helper, so the two hosts agree on what "now" means.
@@ -253,7 +253,7 @@ impl TransportHost for StorageHost {
 
         let already = conn
             .query_row(
-                "SELECT 1 FROM commands WHERE deployment_id = ?1 AND command_id = ?2",
+                "SELECT 1 FROM commands WHERE origin = ?1 AND command_id = ?2",
                 rusqlite::params![deployment_id, command_id],
                 |_| Ok(()),
             )
@@ -269,13 +269,13 @@ impl TransportHost for StorageHost {
         // so the pair is reserved across a restart.
         let recorded = conn.execute(
             "INSERT INTO commands
-                 (deployment_id, command_id, conversation_id, client_request_id, received_at, state)
+                 (origin, command_id, conversation_id, client_request_id, received_at, state)
              VALUES (?1, ?2, ?3, ?4, strftime('%Y-%m-%dT%H:%M:%fZ', 'now'), 'received')",
             rusqlite::params![deployment_id, command_id, conversation_id, client_request_id],
         );
         if let Err(e) = recorded {
             // The foreign key on `deployments` is the expected failure when the origin has no row
-            // (an app window's attach writes it, `deployments::ensure_origin`). Logged without the ids' contents so the line carries no business data.
+            // (an app window's attach writes it, `origins::ensure_origin`). Logged without the ids' contents so the line carries no business data.
             eprintln!("[relay] command dedupe not recorded: {e}");
         }
         false
@@ -412,8 +412,8 @@ mod tests {
             storage
                 .conn()
                 .execute(
-                    "INSERT OR IGNORE INTO deployments (deployment_id, label, added_at, remote_enabled)
-                     VALUES ('https://a.test', 'A', '2026-09-12T00:00:00Z', 0)",
+                    "INSERT OR IGNORE INTO origins (origin, label, trust_kind, added_at)
+                     VALUES ('https://a.test', 'A', 'server', '2026-09-12T00:00:00Z')",
                     [],
                 )
                 .expect("register deployment");

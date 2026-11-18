@@ -23,7 +23,7 @@
 use serde::{Deserialize, Serialize};
 use std::path::Path;
 
-use super::context::{DeploymentFile, RuntimeContext};
+use super::context::{OriginFile, RuntimeContext};
 use super::picked;
 
 #[derive(Serialize, Deserialize, Clone, Debug)]
@@ -116,7 +116,7 @@ pub async fn load(
     ctx: &dyn RuntimeContext,
     deployment_id: &str,
 ) -> Result<Vec<ProjectMapping>, String> {
-    let path = ctx.deployment_file(deployment_id, DeploymentFile::Projects);
+    let path = ctx.origin_file(deployment_id, OriginFile::Projects);
     if !path.exists() {
         return Ok(vec![]);
     }
@@ -154,7 +154,7 @@ fn deployment_ids(ctx: &dyn RuntimeContext) -> Vec<String> {
     };
     let Ok(mut stmt) = storage
         .conn()
-        .prepare("SELECT deployment_id FROM deployments")
+        .prepare("SELECT origin FROM origins")
     else {
         return Vec::new();
     };
@@ -169,7 +169,7 @@ pub async fn save(
     deployment_id: &str,
     mappings: &[ProjectMapping],
 ) -> Result<(), String> {
-    let path = ctx.deployment_file(deployment_id, DeploymentFile::Projects);
+    let path = ctx.origin_file(deployment_id, OriginFile::Projects);
     if let Some(parent) = path.parent() {
         tokio::fs::create_dir_all(parent)
             .await
@@ -415,7 +415,7 @@ mod tests {
         assert!(matches!(err, ProjectsError::NeedsTargetComputer), "{err:?}");
         assert!(err.message().contains("대상 컴퓨터"), "{}", err.message());
         assert!(load(&ctx, A).await.expect("load").is_empty());
-        assert!(!ctx.deployment_file(A, DeploymentFile::Projects).exists());
+        assert!(!ctx.origin_file(A, OriginFile::Projects).exists());
     }
 
     /// The picker's answer still goes through `picked::accept_root`, so a user who is talked into

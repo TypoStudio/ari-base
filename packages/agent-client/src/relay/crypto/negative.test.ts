@@ -16,7 +16,7 @@ async function pair() {
 }
 
 const header = (): EnvelopeHeader => ({
-  protocolVersion: 1, deploymentId: 'https://issue.example-a.test', keyGeneration: 3,
+  protocolVersion: 2, deploymentId: 'https://issue.example-a.test', keyGeneration: 3,
   senderId: 'brw_1', targetId: 'dev_1', conversationId: 'conv_1', seq: 42n, expiresAtMs: 1_800_000_000_000n, direction: 'browser-to-device',
 })
 
@@ -36,7 +36,8 @@ describe('envelope rejects', () => {
     const h = header()
     const ct = await seal(keys.browserToDevice, h, new TextEncoder().encode('hello'))
     const mutations: Array<[string, Partial<EnvelopeHeader>]> = [
-      ['protocolVersion', { protocolVersion: 2 }],
+      ['protocolVersion', { protocolVersion: 1 }],
+      ['protocolVersion', { protocolVersion: 3 }],
       ['deploymentId', { deploymentId: 'https://issue.example-b.test' }],
       ['keyGeneration', { keyGeneration: 4 }],
       ['senderId', { senderId: 'brw_1x' }],

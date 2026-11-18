@@ -13,6 +13,7 @@ export function Session({ id }: { id: string }) {
   const agent = useAgent()
   const view = useStore(useMemo(() => agent.conversation(id), [agent, id]))
   const runners = useStore(agent.runners)
+  const target = useStore(agent.target)
   const [failed, setFailed] = useState(false)
   const report = (p: Promise<unknown>) => void p.then(() => setFailed(false), () => setFailed(true))
   if (!agent.inApp) return <OutsideNotice />
@@ -27,9 +28,18 @@ export function Session({ id }: { id: string }) {
           items={view.items}
           permissions={[...view.permissions]}
           runners={[...runners]}
+          target={target}
           onSend={(text) => agent.send(id, text)}
           onInterrupt={() => report(agent.interrupt(id))}
           onEndSession={() => report(agent.end(id))}
+          onResume={() => agent.resume(id)}
+          onLoadOlder={() => report(agent.loadOlder(id))}
+          onPickModel={(model) => report(agent.setModel(id, model))}
+          onPickEffort={(effort) => report(agent.setEffort(id, effort))}
+          onPickMode={(mode) => report(agent.setMode(id, mode))}
+          onGrantMode={(mode) => agent.setMode(id, mode)}
+          onAuthenticate={(methodId) => agent.authenticate(id, methodId)}
+          onReconnect={() => agent.reconnect()}
           onRespondPermission={(requestId, optionId, answers) => agent.respond(id, requestId, optionId, answers)}
         />
       </div>

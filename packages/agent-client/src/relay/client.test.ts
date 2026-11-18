@@ -4,10 +4,8 @@ import { describe, expect, it } from 'vitest'
 
 import { RelayClient, RelayError } from './client'
 import { DeviceDouble } from './deviceDouble'
-import type { ConversationPromptCommand, InnerCommand, OuterEnvelope } from './protocol'
-import { agreementClaimPayload } from './crypto/records'
-import { importVerifyKey, unb64 } from './crypto/keys'
-import { bs } from './crypto/wire'
+import type { ConversationPromptCommand, OuterEnvelope } from './protocol'
+import { unb64 } from './crypto/keys'
 import { open as openAead } from './crypto/envelope'
 import { keyForDirection, type SessionKeys } from './crypto/session'
 
@@ -36,6 +34,19 @@ function prompt(device: DeviceDouble, text: string): ConversationPromptCommand {
     issuedAtMs: device.nowMs,
     expectedRevision: 3,
     text,
+  }
+}
+
+function runtimeError(device: DeviceDouble) {
+  return {
+    type: 'runtime.error',
+    conversationId: CONVERSATION,
+    generation: 0,
+    seq: 0,
+    emittedAtMs: device.nowMs,
+    code: 'x',
+    message: 'x',
+    fatal: false,
   }
 }
 
@@ -180,6 +191,88 @@ describe('RelayClient', () => {
     expect(third.envelope.seq).toBe(0)
   })
 
+  // S-19's remainder (review §3.3, plan §4.3). `postCommand` sealed under one session and then read
+  // the session again for the header, so a re-negotiation landing mid-seal sent a frame sealed under
+  // the old keys with the new session's id — which the app cannot open. The header must name the
+  // session whose key sealed the frame.
+  it('names in the header the session whose key sealed the frame, when a re-negotiation lands mid-seal', async () => {
+    const device = await DeviceDouble.create()
+    const deps = device.clientDeps()
+    let hold: { reached: () => void; release: Promise<void> } | null = null
+    const posted: { session: string; keyGeneration: number }[] = []
+    const client = new RelayClient(device.pairing, {
+      ...deps,
+      identity: async (deploymentId) => {
+        const gate = hold
+        hold = null
+        if (gate) {
+          gate.reached()
+          await gate.release
+        }
+        return deps.identity(deploymentId)
+      },
+      fetch: async (input, init) => {
+        if (String(input).includes('/commands')) {
+          const headers = init?.headers as Record<string, string>
+          const frame = JSON.parse(String(init?.body)) as { envelope: OuterEnvelope }
+          posted.push({ session: headers['X-Agent-Session']!, keyGeneration: frame.envelope.keyGeneration })
+        }
+        return deps.fetch(input, init)
+      },
+    })
+    await client.ensureSession()
+    const firstSession = (client as unknown as { session: { id: string } }).session.id
+
+    let release!: () => void
+    const reached = new Promise<void>((reachedResolve) => {
+      hold = { reached: reachedResolve, release: new Promise((r) => (release = r)) }
+    })
+    const inner = prompt(device, 'mid-seal')
+    const sending = client.sendCommand(inner, {
+      commandId: inner.commandId,
+      clientRequestId: inner.clientRequestId,
+      targetDeviceId: device.deviceId,
+      generation: inner.generation,
+    })
+    await reached // sealing under the first session, waiting for the identity
+    await client.reopen()
+    release()
+
+    // The app opened the command: no BLOCKED_ORIGIN, no AEAD failure on its side.
+    await expect(sending).resolves.toMatchObject({ type: 'command.accepted' })
+    // The first POST named the session it was sealed under. That session is gone, so the app answered
+    // 401 and the command was resealed under the new one — same `commandId` (§3.4).
+    expect(posted[0]!.session).toBe(firstSession)
+    expect(posted.at(-1)!.session).not.toBe(firstSession)
+    expect(device.received.map((r) => r.inner.commandId)).toEqual([inner.commandId])
+  })
+
+  // Review §6: the version and direction checks of `openInner` had no test. Both are refused before
+  // the AEAD, so the message says which check it was.
+  it.each([1, 3])('refuses an envelope of protocolVersion %i', async (version) => {
+    const device = await DeviceDouble.create()
+    const client = new RelayClient(device.pairing, device.clientDeps())
+    await client.ensureSession()
+    const envelope = await device.sealEvent(CONVERSATION, runtimeError(device))
+
+    await expect(client.openEvent({ ...envelope, protocolVersion: version })).rejects.toThrow(
+      /unsupported protocolVersion/,
+    )
+    // The untouched envelope opens, so the refusal is about the version.
+    await expect(client.openEvent(envelope)).resolves.toMatchObject({ type: 'runtime.error' })
+  })
+
+  it('refuses an envelope that claims the browser-to-device direction', async () => {
+    const device = await DeviceDouble.create()
+    const client = new RelayClient(device.pairing, device.clientDeps())
+    await client.ensureSession()
+    const envelope = await device.sealEvent(CONVERSATION, runtimeError(device))
+
+    await expect(
+      client.openEvent({ ...envelope, direction: 'browser-to-device' }),
+    ).rejects.toThrow(/not device-to-browser/)
+  })
+
   it('re-opens the session once on 401 and then surfaces NEEDS_REAUTH', async () => {
     const device = await DeviceDouble.create()
     device.refuseSession = true
@@ -262,82 +355,6 @@ describe('RelayClient', () => {
     expect(Object.keys(device.identity)).not.toContain('agreeKeys')
   })
 
-  // RLY-4-4. The app will not wrap a record key to a public key it has not verified, so the key has
-  // to reach it — and it reaches it here, on the loopback, rather than through the relay (design
-  // §7.2: 서버가 보내 준 공개 키만으로 새 상대를 자동 신뢰하지 않는다).
-  it('publishes this browser record agreement key once the session is open', async () => {
-    const device = await DeviceDouble.create()
-    const client = new RelayClient(device.pairing, device.clientDeps())
-
-    await client.ensureSession()
-
-    const sent = device.received.filter((r) => r.inner.type === 'browser.register-agreement')
-    expect(sent).toHaveLength(1)
-    const inner = sent[0]!.inner as InnerCommand & { agreePublicJwk: { x: string }; claim: string }
-    // The control conversation: this is about the browser, not about one conversation (§2.3).
-    expect(inner.conversationId).toBe('-')
-    expect(inner.agreePublicJwk).toEqual(device.identity.publicRecordAgreeJwk)
-    // Not the session agreement key, which is fresh per handshake and never leaves as a claim.
-    expect(inner.agreePublicJwk.x).not.toBe(device.identity.publicSignJwk.x)
-    expect(unb64(inner.claim)).toHaveLength(64)
-    // `browserKeyId` is the transport's to know, not the payload's to assert — one approved browser
-    // must not be able to register a record-key recipient for another.
-    expect(Object.keys(inner)).not.toContain('browserKeyId')
-
-    // The claim verifies against this browser's identity key over the RECAGREE payload.
-    const verifyKey = await importVerifyKey(device.identity.publicSignJwk)
-    const payload = agreementClaimPayload(
-      device.pairing.deploymentId,
-      device.identity.browserKeyId,
-      inner.agreePublicJwk as never,
-    )
-    expect(
-      await crypto.subtle.verify(
-        { name: 'ECDSA', hash: 'SHA-256' },
-        verifyKey,
-        bs(unb64(inner.claim)),
-        bs(payload),
-      ),
-    ).toBe(true)
-  })
-
-  it('publishes it once per session, not once per call', async () => {
-    // Idempotent for the app either way, but a command per `ensureSession` would put a write on
-    // every read path for no gain.
-    const device = await DeviceDouble.create()
-    const client = new RelayClient(device.pairing, device.clientDeps())
-
-    await client.ensureSession()
-    await client.ensureSession()
-    expect(device.received.filter((r) => r.inner.type === 'browser.register-agreement')).toHaveLength(1)
-
-    // A re-negotiation is a new session — the approval may have been revoked and re-granted — so it
-    // is published again.
-    await client.reopen()
-    await client.ensureSession()
-    expect(device.received.filter((r) => r.inner.type === 'browser.register-agreement')).toHaveLength(2)
-  })
-
-  it('keeps the session usable when the app refuses the agreement key', async () => {
-    // Without it this browser simply gets no key envelopes and remote history stays unreadable. That
-    // is a degraded state the UI renders; failing the session would take the *direct* connection
-    // away too, and that one works.
-    const device = await DeviceDouble.create()
-    const deps = device.clientDeps()
-    const client = new RelayClient(device.pairing, {
-      ...deps,
-      fetch: async (input, init) => {
-        const url = new URL(String(input))
-        if (url.pathname.includes('/commands')) return new Response('{}', { status: 403 })
-        return deps.fetch(input, init)
-      },
-    })
-
-    await client.ensureSession()
-    // The session opened, and the failure did not propagate.
-    expect(await client.publishAgreementKey()).toBe(false)
-  })
-
   it('refuses an envelope minted for another deployment', async () => {
     const device = await DeviceDouble.create()
     const client = new RelayClient(device.pairing, device.clientDeps())
@@ -371,7 +388,7 @@ describe('RelayClient read routes (README §8)', () => {
     await client.ensureSession()
     device.stub('GET /v1/capabilities', async () => ({
       body: await device.seal('-', {
-        protocolVersions: [1],
+        protocolVersions: [2],
         appVersion: '0.3.1',
         features: { session: 'direct', folderPick: 'native' },
         deploymentId: device.deploymentId,
@@ -382,7 +399,7 @@ describe('RelayClient read routes (README §8)', () => {
     const capabilities = await client.capabilities()
 
     expect(capabilities).toEqual({
-      protocolVersions: [1],
+      protocolVersions: [2],
       appVersion: '0.3.1',
       features: { session: 'direct', folderPick: 'native' },
       deploymentId: device.deploymentId,

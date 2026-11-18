@@ -1,28 +1,16 @@
-// What the two relay transports share (RLY-4-5).
+// What a transport over the agent connection needs besides its client (RLY-4-5, RLY-5-1).
 //
-// `LocalRelayTransport` was written first and against one concrete class, `RelayClient`. When the
-// server-relayed transport arrived it needed the same command builders, the same refusal handling
-// and the same event→UI mapping — roughly 1800 lines of it — so the question was what to duplicate.
-// The answer turned out to be **nothing**: the transport reaches its client through a handful of
-// members — nine at RLY-4-5, ten since RLY-5-1 added `commandStatus` — and every one of them has a
-// relayed equivalent. That set is [`RelayChannel`] below, and naming it is what let
-// `RemoteRelayTransport` be a subclass with four overrides instead of a second copy of the engine.
-//
-// So this file holds the pieces that would otherwise have been copied, and only those:
-//
-//   - [`RelayChannel`] — the client surface a transport depends on;
+//   - [`RelayChannel`] — the client surface a transport depends on, so a test double can stand in;
 //   - [`bindingOf`] — README §2.2's four signed values that the envelope does not carry;
 //   - [`buildInnerCommand`] — README §3.0's common fields;
 //   - the two error types, which callers `instanceof` against and which therefore must be **one**
-//     class each no matter which transport threw (`utils/agentErrorMessage.ts` is the reason);
-//   - the feature tables both capability answers are checked against;
+//     class each;
+//   - the feature table a capabilities answer is checked against;
 //   - RLY-5-1's two halves of a path switch — [`pathScope`], the per-conversation state that outlives
-//     one transport instance, and [`sendWithAckRecovery`], the one rule for a receipt that never
-//     came. Both are here for the same reason as everything above: they must be *one* rule, and
-//     neither transport is their owner.
+//     one transport instance, and [`sendWithAckRecovery`], the one rule for a receipt that never came.
 //
-// They live under `agent/relay/` rather than beside the transports because `agent/relay/draft.ts`
-// already imports one of them and the protocol types they are built from are here.
+// The issue tracker's server relay was the second transport these were shared with; it is gone
+// (design Q9), and the pieces stay here because the store work (P5) builds on them.
 
 import type {
   CapabilitiesBody,
@@ -34,19 +22,11 @@ import type {
 import { RelayError, RelayNoAnswerError } from './client'
 import type { EventCursor } from './poll'
 import type { CommandBindingFrame, HistoryCursor, InnerCommand, InnerEvent } from './protocol'
-import type { AgentFeature, AgentFeatureSupport } from '@/agent/transport/AgentTransport'
+import type { AgentFeature, AgentFeatureSupport } from '../transport/AgentTransport'
 
 /**
- * Everything a relay transport asks of its client, and nothing more.
- *
- * Both `RelayClient` (loopback, RLY-2-9) and `RemoteRelayClient` (server relay, RLY-4-5) satisfy it
- * structurally — neither declares `implements`, because the interface is a description of what the
- * transport already used rather than a contract either client was designed against.
- *
- * The three read members are where the two differ most. Over the loopback they are sealed `GET`
- * routes (README §8); over the relay there is no read route at all, so the remote client answers
- * `capabilities` from a `capabilities.get` command and rebuilds the other two from the event log.
- * That difference is entirely inside the client, which is the point.
+ * Everything a transport asks of its client, and nothing more. `RelayClient` satisfies it
+ * structurally; a test can hand the transport anything else that does.
  */
 export interface RelayChannel {
   /** The deployment every id below is unique under (README §1, D8). */
@@ -257,18 +237,12 @@ export const ALL_FEATURES: readonly AgentFeature[] = [
   'runnerSecrets',
   'runnerDiscovery',
   'runnerAsk',
-  'projects',
+  'workspaces',
   'settings',
   'folderPick',
-  'git',
-  'gitGraph',
-  'jobs',
   'attachments',
   'filePick',
-  'templates',
-  'quickChat',
-  'triggers',
-  'widget',
+  'instructions',
 ]
 
 export const SUPPORT_VALUES: readonly AgentFeatureSupport[] = ['direct', 'native', 'unsupported']
@@ -359,22 +333,4 @@ export function buildInnerCommand(
     expectedRevision,
     ...clean,
   } as InnerCommand
-}
-
-/**
- * What a share toggle tells the screen (RLY-4-3b's `command.completed.result`).
- *
- * `serverDeleteRequested` is a separate fact from `enabled: false`. The app can always stop sharing
- * locally — that half is its own — but deleting the server copy needs a login token for that
- * deployment, and it may not have one. When it does not, sharing really is off and the user must
- * simply not be told that a deletion was requested, because none was.
- */
-export interface ShareResult {
-  enabled: boolean
-  /** False when the app had no credential for that server; then `backupRetentionDays` is null. */
-  serverDeleteRequested: boolean
-  /** How long a backup may still hold the ciphertext. `null` when nothing was deleted. */
-  backupRetentionDays: number | null
-  /** On enable, how many backlog records went to the outbox. `0` when already shared. */
-  queued: number
 }

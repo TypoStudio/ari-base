@@ -1,20 +1,20 @@
-// AgentTransport over the loopback relay app on this computer (RLY-2-9).
+// AgentTransport over the agent connection to the app on this computer (RLY-2-9) — the loopback, or an
+// app window's IPC road to it (`relay/appWindow.ts`). Same sealed frames either way.
 //
-// Every method here is one of the inner commands of desktop/protocol/README.md §3.2, or one of the
-// four read routes of the loopback surface. The map, in the order of the contract:
+// Every method here is one of the inner commands of protocol/README.md §3.2, or one of the read routes
+// of §8. The map, in the order of the contract:
 //
 //   startSession            conversation.start          sendPrompt        conversation.prompt
 //   interruptSession        conversation.interrupt      stopSession       conversation.stop
 //   resumeSession           conversation.resume         setSessionModel   conversation.set-model
 //   setSessionMode          conversation.set-mode       respondPermission permission.respond
-//   dispatchJob             job.dispatch                cancelJob         job.cancel
+//   listWorkspaces          workspace.list              registerWorkspaceRoot workspace.register-root
+//   setWorkspaceDefaults    workspace.set-defaults      removeWorkspace   workspace.remove
 //   listRunners             runners.list                capabilities()    GET /v1/capabilities
 //   probeRunners            runners.probe               testRunner        runners.test
 //   addRunner               runners.add                 updateRunner      runners.update
 //   removeRunner            runners.remove              getSessionSettings settings.get
 //   setSessionSettings      settings.put
-//   readTemplate            templates.get               writeTemplate     templates.put
-//   readDefaultTemplate     templates.get (fallback)    listTriggerState  trigger.list
 //   listSessions            GET /v1/conversations
 //   readSessionTranscript   GET /v1/conversations/:id ({ snapshot, cursor })
 //   subscribe               GET /v1/conversations/:id/events?after=<seq>  (poll.ts)
@@ -31,7 +31,7 @@
 //   - `native`      — the action exists but only the machine's own window may perform it
 //                     (README §3.2 keeps `add_runner`·`pick_folder`·… out of the contract on
 //                     purpose, so that remote approval cannot reach them);
-//   - `unsupported` — v1 has no command for it yet.
+//   - `unsupported` — the protocol has no command for it.
 //
 // Conversation ↔ session: the contract's `conversationId` is the store's `AgentSession.id`, and
 // the snapshot is what an `AgentSession` is built from. `revision` is tracked per conversation
@@ -39,21 +39,16 @@
 // there is the two-tabs bug that rule exists to prevent.
 
 import {
-  RelayClient,
   RelayError,
   COMMAND_TTL_MS,
   type ConversationRead,
   type ConversationSummary,
-} from '@/agent/relay/client'
-import { EventPoller } from '@/agent/relay/poll'
-// RLY-4-5. These used to be declared in this file. They moved to `transportShared.ts` when
-// `RemoteRelayTransport` arrived and needed the same ones — the two error classes above all, which
-// callers `instanceof` against (`utils/agentErrorMessage.ts`), so there has to be exactly one of
-// each no matter which transport threw. They are re-exported at the bottom of this file, so every
-// existing import site is untouched.
+} from '../relay/client'
+import { EventPoller } from '../relay/poll'
+// The shared pieces — command builders, the two error classes callers `instanceof` against, the
+// feature table and the path-switch state — live in `transportShared.ts` and are re-exported below.
 import {
   ALL_FEATURES,
-  AgentFeatureUnsupportedError,
   RelayCommandRejectedError,
   SUPPORT_VALUES,
   bindingOf,
@@ -62,13 +57,10 @@ import {
   nativeOnly,
   pathScope,
   sendWithAckRecovery,
-  unsupported,
   type RelayChannel,
-  type ShareResult,
-} from '@/agent/relay/transportShared'
+} from '../relay/transportShared'
 import {
   CONTROL_CONVERSATION_ID,
-  type CommandBindingFrame,
   type ConversationSnapshotEvent,
   type ConversationTurn,
   type HistoryCursor,
@@ -80,8 +72,7 @@ import {
   type RelayPendingPermission,
   type RelayRunnerCandidate,
   type RelayRunnerSpec,
-  type WorkspaceGitDiffSide,
-} from '@/agent/relay/protocol'
+} from '../relay/protocol'
 import type {
   AgentCapabilities,
   AgentEventChannel,
@@ -91,45 +82,23 @@ import type {
   AgentFeatureSupport,
   AgentSession,
   AgentTransport,
-  BranchResult,
   Candidate,
-  ChangedFile,
-  GitLog,
-  GitLogCommit,
-  GitLogRepo,
-  GitLogWorktree,
   CliRunner,
   CliSession,
-  DiffTarget,
-  DispatchArgs,
-  FileProposal,
   HttpRunner,
-  IssueChanges,
-  IssueGitStatus,
-  IssueStage,
-  Job,
-  JobLogStream,
   PermissionAnswer,
   PermissionRequest,
-  ProjectMapping,
-  RepoChanges,
-  RepoStatus,
   Runner,
+  RunnerAskArgs,
   SessionRunner,
   SessionSettings,
   SessionStatus,
   StageOptions,
-  RunnerAskArgs,
   StartSessionArgs,
-  TaskResult,
-  TemplateKind,
   TestResult,
-  TriggerRunningJob,
-  TriggerSkippedJob,
-  TriggerState,
   Unsubscribe,
-  QuickChatStartArgs,
-  QuickChatTransport,
+  WorkspaceDefaults,
+  WorkspaceFolder,
 } from './AgentTransport'
 
 /**
@@ -262,41 +231,21 @@ interface PendingPermission {
 type Subscription = { conversationId: string | null; handler: (event: unknown) => void }
 
 /**
- * The answer to `draft.take` (RLY-3-9) — the composer text a third-party page asked for, plus the
- * origin it said it was. `sourceOrigin` is a claim the relay app records and does not check.
- */
-/**
- * One row of `workspace.list` (README §3.2). **No `root`** — the target computer says whether a
- * folder is registered, never where it is (design §5).
+ * One row of `workspace.list` (README §3.2, §8). `root` only for a screen on this computer (design §5);
+ * `hasRoot` is the question about existence.
  */
 export interface RelayWorkspace {
   workspaceId: string
-  orgId: string | null
-  projectPrefix: string
+  key: string
   defaultRunnerId: string | null
   defaultModel: string | null
-  /** IST-111 — absent from an app that predates it. */
   defaultEffort?: string | null
   hasRoot: boolean
-  /**
-   * Where the checkout is, **only** when this browser is on the target computer (RLY-5-55).
-   *
-   * Design §5 withholds a *remote* absolute path, so the app answers this one by road: the loopback
-   * is told, the relayed road is not. Absent therefore means "not this browser's to see" rather
-   * than "not set" — `hasRoot` is the question about existence.
-   */
   root?: string
   registeredAt: string
 }
 
-export interface RelayDraft {
-  issueCode: string
-  text: string
-  sourceOrigin: string | null
-  createdAtMs: number
-}
-
-export class LocalRelayTransport implements AgentTransport, QuickChatTransport {
+export class LocalRelayTransport implements AgentTransport {
   /**
    * The four maps that belong to the *conversation* rather than to this connection (RLY-5-1).
    *
@@ -312,8 +261,6 @@ export class LocalRelayTransport implements AgentTransport, QuickChatTransport {
   /** Where each conversation's poll loop had read to, kept across the switch. */
   protected readonly cursors: Map<string, { generation: number; seq: number }>
   protected readonly subscriptions: Map<AgentEventChannel, Set<Subscription>>
-  protected readonly jobs = new Map<string, Job>()
-  protected readonly jobLogs = new Map<string, string>()
   protected readonly pollers = new Map<string, EventPoller>()
   /**
    * Where the next older page of each restored transcript starts (IST-26); `null` once the start
@@ -331,15 +278,6 @@ export class LocalRelayTransport implements AgentTransport, QuickChatTransport {
    */
   protected readonly answeredCommands = new Set<string>()
   /**
-   * `projectPrefix` (upper case) → `workspaceId`, from the last `workspace.list` (RLY-3-3).
-   *
-   * Cached because a list of thirty issue rows would otherwise ask for the registry thirty times,
-   * and null rather than empty so "never asked" and "asked, and there are none" stay apart — the
-   * second is a real answer and must not send another round trip per row.
-   */
-  protected workspacesByPrefix: Map<string, string> | null = null
-
-  /**
    * Told when the loopback itself is the problem — the app is gone, or the approval was revoked.
    * `agentTargetStore` sets it, so design §2's `연결 안 됨` / `다시 인증 필요` appears while the
    * user is looking at a conversation rather than only after the next manual refresh.
@@ -347,11 +285,8 @@ export class LocalRelayTransport implements AgentTransport, QuickChatTransport {
   onConnectionTrouble: ((error: RelayError) => void) | null = null
 
   /**
-   * RLY-4-5: typed as [`RelayChannel`] rather than as `RelayClient`. Every member of the class
-   * below reaches its target through the nine members of that interface, which is what makes
-   * `RemoteRelayTransport` a subclass with four overrides rather than a second copy of this
-   * engine. The loopback client still satisfies it structurally; nothing about this transport
-   * changed.
+   * Typed as [`RelayChannel`] rather than as `RelayClient`: every member of the class below reaches
+   * its target through that interface's members, which is all a test double has to provide.
    */
   constructor(readonly client: RelayChannel) {
     const scope = pathScope<ConversationState, PendingPermission, Subscription>(
@@ -401,42 +336,23 @@ export class LocalRelayTransport implements AgentTransport, QuickChatTransport {
   }
 
   /**
-   * `metrics.get` — this app's diagnostics for this deployment (RLY-5-6, design §9).
+   * `metrics.get` — this app's diagnostics for this origin (README §3.2).
    *
    * Not part of `AgentTransport`: it is not a capability a screen gates on, it is a number a status
-   * tooltip shows. `RemoteRelayTransport` inherits this method and **must not use it** — a relayed
-   * control command's answer rides on the device's ack, which no browser route serves, so the store
-   * reads `GET /api/agent/relay/usage` for a remote target instead. See `agentTargetStore`.
-   *
-   * Every field is read defensively: an older app answers a shorter object, and a missing counter
-   * is `0` rather than a reason to show nothing.
+   * tooltip shows. The field list is the app's (`metrics.rs`) and not pinned by a fixture, so every
+   * number in the answer is passed through and every one is optional.
    */
   async metrics(): Promise<MetricsSnapshot> {
     const result = await this.control('metrics.get', {})
     const row = (result && typeof result === 'object' ? result : {}) as Record<string, unknown>
-    const num = (key: string): number => (typeof row[key] === 'number' ? (row[key] as number) : 0)
-    const opt = (key: string): number | null =>
-      typeof row[key] === 'number' ? (row[key] as number) : null
-    return {
-      commandToFirstEventP50Ms: opt('commandToFirstEventP50Ms'),
-      commandToFirstEventP95Ms: opt('commandToFirstEventP95Ms'),
-      commandToFirstEventSamples: num('commandToFirstEventSamples'),
-      pollRequestsTotal: num('pollRequestsTotal'),
-      pollRequestsPerMinute: num('pollRequestsPerMinute'),
-      pollWaitTotalMs: num('pollWaitTotalMs'),
-      outboxPendingBytes: num('outboxPendingBytes'),
-      outboxPendingItems: num('outboxPendingItems'),
-      acksPending: num('acksPending'),
-      reconnectAttempts: num('reconnectAttempts'),
-      reconnectSuccesses: num('reconnectSuccesses'),
-      leaseRenewOk: num('leaseRenewOk'),
-      leaseRenewFail: num('leaseRenewFail'),
-      commandsRelayedTotal: num('commandsRelayedTotal'),
-      eventsUploadedTotal: num('eventsUploadedTotal'),
+    const out: MetricsSnapshot = {}
+    for (const [key, value] of Object.entries(row)) {
+      if ((typeof value === 'number' && Number.isFinite(value)) || value === null) out[key] = value
     }
+    return out
   }
 
-  // ── 2. Runner / project metadata ───────────────────────────────────────────
+  // ── 2. Runner / workspace metadata ─────────────────────────────────────────
 
   /**
    * `runners.probe` — what the target computer has installed (RLY-3-1).
@@ -543,136 +459,60 @@ export class LocalRelayTransport implements AgentTransport, QuickChatTransport {
       .map((runner) => ({ runnerId: runner.runnerId, protocol: runner.protocol! }))
   }
 
-  // ── Project mappings ───────────────────────────────────────────────────────
+  // ── Workspaces ─────────────────────────────────────────────────────────────
   //
-  // On a relay target **a mapping is a workspace** (RLY-3-11). The desktop shell's mapping is
-  // `(prefix, org) -> absolute path`; the relay's registry is `(prefix, org) -> wks_ id`, with the
-  // path held on the target computer and never sent (design §5). The three methods below are that
-  // one registry seen through the older interface, so `capabilities.projects: direct` is true rather
-  // than the false claim RLY-3-10 recorded as D-1 — three methods that threw while the app said the
-  // feature worked.
-  //
-  // What a relay cannot do is *create* one from here: a new mapping needs a folder chosen in the
-  // dialog on that computer (`workspace.register-root`), and design §8 forbids satisfying that
-  // remotely. That case is the typed `native` refusal, not `unsupported` — the difference between
-  // "go and finish this over there" and "this cannot be done at all".
+  // A workspace is a folder the user chose on this computer for this origin, under a `key` the page
+  // named (README §3.2). The page never names a path: `registerWorkspaceRoot` asks the app to open its
+  // folder chooser, and everything after addresses the workspace by its `wks_` id.
 
-  async listProjectMappings(): Promise<ProjectMapping[]> {
-    const workspaces = await this.listWorkspaces()
-    return workspaces.map(mappingOf)
+  /** `workspace.list` — this origin's workspaces. */
+  async listWorkspaces(): Promise<WorkspaceFolder[]> {
+    const result = await this.control('workspace.list', {})
+    return readList<RelayWorkspace>(result, 'workspaces').map(workspaceOf)
   }
 
   /**
-   * `workspace.set-defaults` — the runner, model and extra prompt a project starts with.
+   * `workspace.register-root { key }` — asks the app to open its folder chooser (README §3.2).
    *
-   * The folder is not among them and cannot be: it is not a field of this command, and the only
-   * input that grants one is the picker on the target computer. A mapping for a prefix the target
-   * has never registered is therefore `native` rather than a create.
+   * The command carries **no path**, in either direction: the dialog on this computer is the only
+   * input, and its title is the app's. A cancelled or unshowable dialog comes back as
+   * `native_confirm_required`; a folder the app will not grant (home, a system folder) as
+   * `runtime_error` with the app's reason. The answer is the workspace as `workspace.list` has it.
    */
-  async setProjectMapping(mapping: ProjectMapping): Promise<ProjectMapping> {
-    const workspaceId = await this.workspaceForMapping(mapping)
-    // `?? ''`, not the bare value (RLY-5-56). `JSON.stringify` drops an `undefined` key, and an
-    // absent field means "leave what is stored" on the app side — so a mapping whose runner the user
-    // has just set back to 기본 runner… would arrive saying nothing about the runner, and the old one
-    // would survive. This call is a whole-mapping write, so a field it does not carry is a field the
-    // user cleared, and the empty string is how that is said out loud.
+  async registerWorkspaceRoot(key: string): Promise<WorkspaceFolder> {
+    const result = await this.control('workspace.register-root', { key })
+    return workspaceOf((result ?? {}) as RelayWorkspace)
+  }
+
+  /**
+   * `workspace.set-defaults` — the runner, model, effort and extra prompt a workspace starts with.
+   * An absent field is left as stored and `''` clears it (README §3.2), so this sends exactly what it
+   * is given.
+   */
+  async setWorkspaceDefaults(workspaceId: string, defaults: WorkspaceDefaults): Promise<WorkspaceFolder> {
     const result = await this.control('workspace.set-defaults', {
       workspaceId,
-      defaultRunnerId: mapping.defaultRunnerId ?? '',
-      defaultModel: mapping.defaultModel ?? '',
-      extraPrompt: mapping.extraPrompt ?? '',
-      defaultEffort: mapping.defaultEffort ?? '',
+      defaultRunnerId: defaults.defaultRunnerId,
+      defaultModel: defaults.defaultModel,
+      extraPrompt: defaults.extraPrompt,
+      defaultEffort: defaults.defaultEffort,
     })
     // The answer is the stored row, which is the one that says what actually happened.
-    return mappingOf((result ?? {}) as RelayWorkspace)
+    return workspaceOf((result ?? {}) as RelayWorkspace)
   }
 
-  async removeProjectMapping(prefix: string, orgId?: string): Promise<void> {
-    const workspaceId = await this.workspaceForMapping({ prefix, orgId })
+  async removeWorkspace(workspaceId: string): Promise<void> {
     await this.control('workspace.remove', { workspaceId })
-    // The cached prefix index named a workspace that is gone; the next lookup has to re-read.
-    this.workspacesByPrefix = null
-  }
-
-  /**
-   * The `wks_` id behind a mapping, or the refusal that says where to finish the job.
-   *
-   * A prefix the target has no workspace for is `folderPick`/`native`: the registry entry is created
-   * by choosing a folder over there, so the user is sent to that computer rather than told the
-   * feature does not exist.
-   */
-  protected async workspaceForMapping(mapping: {
-    prefix: string
-    orgId?: string
-    workspaceId?: string
-  }): Promise<string> {
-    if (mapping.workspaceId) return mapping.workspaceId
-    const prefix = mapping.prefix.trim().toUpperCase()
-    if (!this.workspacesByPrefix) await this.listWorkspaces()
-    const hit = this.workspacesByPrefix?.get(prefix)
-    if (hit) return hit
-    // Registered while this tab was open is the ordinary miss; re-read once before giving up.
-    await this.listWorkspaces()
-    const found = this.workspacesByPrefix?.get(prefix)
-    if (found) return found
-    throw new AgentFeatureUnsupportedError('folderPick', 'native')
   }
 
   /**
    * There is no picker here and there never will be: a browser cannot put a dialog on another
    * machine's screen, and a path it typed would be a grant it awarded itself. Use
-   * [`registerProjectRoot`](LocalRelayTransport.registerProjectRoot), which asks the *app* to put
-   * one up.
+   * [`registerWorkspaceRoot`](LocalRelayTransport.registerWorkspaceRoot), which asks the *app* to
+   * put one up.
    */
   async pickFolder(): Promise<string | null> {
     return nativeOnly('folderPick')
-  }
-
-  /**
-   * `workspace.register-root` — asks the target computer to open its folder chooser (RLY-5-53).
-   *
-   * The command carries **no path**, in either direction: the dialog over there is the only input,
-   * and `workspace.list` answers `hasRoot` rather than a root, so this browser never learns the
-   * directory it just registered. That is the whole safety property, and it is why sending this
-   * from a browser is sound — the app decides what a folder is, exactly as it does for its own
-   * window.
-   *
-   * Nothing sent it before. The button that would have was gated on being the target computer's own
-   * Tauri window, which a browser never is, so the app's handler was unreachable and a project
-   * mapping could not be created at all from a browser (RLY-5-53).
-   *
-   * A cancelled or unshowable dialog comes back as `native_confirm_required`, which is the honest
-   * answer for a *remote* browser: nobody is sitting at that machine to answer it.
-   */
-  async registerProjectRoot(mapping: {
-    prefix: string
-    orgId?: string
-    workspaceId?: string
-  }): Promise<ProjectMapping> {
-    const known = this.workspacesByPrefix?.get(mapping.prefix) ?? mapping.workspaceId
-    const result = await this.control('workspace.register-root', {
-      // One of the two, never both: the id when this mapping already has a workspace, the prefix
-      // when this is its first root.
-      ...(known ? { workspaceId: known } : { projectPrefix: mapping.prefix, orgId: mapping.orgId }),
-    })
-    // The prefix index now names a workspace that may not have existed a moment ago.
-    this.workspacesByPrefix = null
-    return mappingOf((result ?? {}) as RelayWorkspace)
-  }
-
-  /**
-   * `workspace.pick-folder` — the quick chat's 폴더 선택 (IST-6).
-   *
-   * Same rule as `registerProjectRoot`: the dialog is on the target computer and no path comes
-   * back, only a `fld_` handle to start the quick chat with. `name` arrives only when this browser
-   * is on that computer. A cancelled dialog is `native_confirm_required`, not null — the app cannot
-   * tell a cancel from nobody being there, and neither can this side.
-   */
-  async pickWorkFolder(): Promise<{ id: string; name?: string } | null> {
-    const result = (await this.control('workspace.pick-folder', {})) as
-      | { folderId?: string; name?: string }
-      | null
-    return result?.folderId ? { id: result.folderId, name: result.name || undefined } : null
   }
 
   /**
@@ -706,24 +546,7 @@ export class LocalRelayTransport implements AgentTransport, QuickChatTransport {
     return sessionSettingsOf(result)
   }
 
-  async readTemplate(kind: TemplateKind): Promise<string> {
-    const result = await this.control('templates.get', { templateId: kind })
-    return readString(result, 'body')
-  }
-
-  async readDefaultTemplate(kind: TemplateKind): Promise<string> {
-    const result = await this.control('templates.get', {
-      templateId: kind,
-      fallbackToDefault: true,
-    })
-    return readString(result, 'body')
-  }
-
-  async writeTemplate(kind: TemplateKind, content: string): Promise<void> {
-    await this.control('templates.put', { templateId: kind, scope: 'user', body: content })
-  }
-
-  // ── 3. Conversation / job queries ──────────────────────────────────────────
+  // ── 3. Conversation queries ────────────────────────────────────────────────
 
   /** `GET /v1/conversations` — the conversations this deployment's session may see (D8). */
   async listSessions(): Promise<AgentSession[]> {
@@ -734,8 +557,7 @@ export class LocalRelayTransport implements AgentTransport, QuickChatTransport {
       const session = this.rememberSummary(row)
       if (!session) continue
       sessions.push(session)
-      // A conversation the app started on its own (a trigger job) is first seen here, after the
-      // stores subscribed — so it gets its loop now, from the row's position, or its status would
+      // A conversation another tab or window started is first seen here, after the stores subscribed — so it gets its loop now, from the row's position, or its status would
       // never move on screen.
       if (!known && this.subscriptions.size) {
         void this.ensurePoller(session.id, this.conversations.get(session.id)?.statusAt)
@@ -773,16 +595,11 @@ export class LocalRelayTransport implements AgentTransport, QuickChatTransport {
   }
 
   /**
-   * `workspace.cli-sessions` — the conversations the CLI already has for one checkout (RLY-3-11).
-   *
-   * `target` is a `wks_` id, a project prefix or an issue code on this transport, never a path: the
-   * desktop command took an unchecked `cwd` and would read any directory's CLI history, and the
-   * relay replaces that argument with an id the target resolves through its own registry. A
-   * workspace with no folder chosen answers `native_confirm_required`, which arrives here as the
-   * typed `native` refusal rather than as an empty list.
+   * `workspace.cli-sessions` — the conversations the CLI already has for one workspace (RLY-3-11).
+   * The directory is the app's to resolve; a workspace with no folder chosen answers
+   * `native_confirm_required`, which arrives as a coded `RelayCommandRejectedError` rather than `[]`.
    */
-  async listCliSessions(target: string, limit = 30): Promise<CliSession[]> {
-    const workspaceId = await this.workspaceIdFor(target)
+  async listCliSessions(workspaceId: string, limit = 30): Promise<CliSession[]> {
     const result = await this.control('workspace.cli-sessions', { workspaceId, limit })
     return readList<CliSession>(result, 'sessions')
   }
@@ -817,121 +634,21 @@ export class LocalRelayTransport implements AgentTransport, QuickChatTransport {
       .map((pending) => pending.request)
   }
 
-  /**
-   * `job.list` (RLY-3-4) — this server's jobs as the app holds them, masked.
-   *
-   * The answer replaces the two absolute log paths and the pid with `workspaceId`, so a record
-   * from here is not the same shape as the desktop's: `stdoutLog`/`stderrLog` are simply absent,
-   * and `readJobLog` is how the contents are reached instead.
-   *
-   * The live map is still merged in, because `job.progress` may have moved a job on since the
-   * list was taken and the newer state is the true one.
-   */
-  async listJobs(): Promise<Job[]> {
-    const result = await this.control('job.list', {})
-    for (const job of readList<Job>(result, 'jobs')) {
-      this.jobs.set(job.id, { ...this.jobs.get(job.id), ...job })
-    }
-    return [...this.jobs.values()]
-  }
-
-  async getJob(jobId: string): Promise<Job | null> {
-    try {
-      const job = (await this.control('job.get', { jobId })) as Job | null
-      if (!job?.id) return this.jobs.get(jobId) ?? null
-      const merged = { ...this.jobs.get(jobId), ...job }
-      this.jobs.set(jobId, merged)
-      return merged
-    } catch (error) {
-      // A job this app never had is `job_not_found`, which is a "no" rather than a failure — the
-      // caller asked whether it exists. Anything else is a real fault and travels.
-      if (error instanceof RelayCommandRejectedError && error.rejectionCode === 'job_not_found') {
-        return null
-      }
-      throw error
-    }
-  }
-
-  /**
-   * `job.log` — the tail of the job's own log file on the target computer.
-   *
-   * The path is not an argument: it comes off the job record over there. `tailBytes` is a request
-   * and the app caps it at 256 KiB, so asking for more is not an error and does not get more.
-   *
-   * Falls back to what the progress events carried when the job has no file yet — a job that only
-   * ever streamed has its output here and nowhere else.
-   */
-  async readJobLog(jobId: string, stream: JobLogStream, tailBytes?: number): Promise<string> {
-    const result = (await this.control('job.log', { jobId, stream, tailBytes })) as {
-      text?: string
-    } | null
-    const text = typeof result?.text === 'string' ? result.text : ''
-    if (text) return text
-    const streamed = this.jobLogs.get(jobId) ?? ''
-    return tailBytes && streamed.length > tailBytes ? streamed.slice(-tailBytes) : streamed
-  }
-
-  /**
-   * `trigger.list` — what the relay app is running and which queued jobs it skipped and why
-   * (RLY-3-7, IST-23). A read, so a control command with no arguments and no revision.
-   */
-  async listTriggerState(): Promise<TriggerState> {
-    const result = await this.control('trigger.list', {})
-    return {
-      running: readList<TriggerRunningJob>(result, 'running'),
-      // IST-23. An app from before IST-23 answers no such field; it reads as nothing skipped.
-      skipped: readList<TriggerSkippedJob>(result, 'skipped'),
-      // RLY-3-11 — an app with no trigger worker answers empty lists and `false`, because
-      // "nothing is held up" and "nobody could be asked" are different facts and were
-      // being drawn as the same screen (D-9). An answer with no such field is an older app, which
-      // only ever answered when it *had* a worker.
-      workerActive: readBoolean(result, 'workerActive') || !('workerActive' in ((result ?? {}) as object)),
-    }
-  }
-
-  /** `trigger.poll-now` (IST-28). See `AgentTransport.pollTriggersNow`. */
-  async pollTriggersNow(): Promise<void> {
-    await this.control('trigger.poll-now', {})
-  }
-
-  /**
-   * `draft.take` — the text a `sitk://draft` link left in the relay app (RLY-3-9).
-   *
-   * Not on `AgentTransport`: the draft hand-off is what a relay target has *instead of* the
-   * desktop shell's widget bridge (`widget_open_agent`), so there is no second implementation for
-   * the interface to abstract over. `web/src/agent/relay/draft.ts` is the only caller.
-   *
-   * Once-only by contract — the app deletes the draft as it answers — so a second call rejects
-   * with `draft_not_found` and that is a `RelayCommandRejectedError`, not an empty answer.
-   */
-  async takeDraft(draftId: string): Promise<RelayDraft> {
-    const result = await this.control('draft.take', { draftId })
-    const row = (result && typeof result === 'object' ? result : {}) as Record<string, unknown>
-    return {
-      issueCode: typeof row['issueCode'] === 'string' ? row['issueCode'] : '',
-      text: typeof row['text'] === 'string' ? row['text'] : '',
-      // The origin the page *claimed*. Kept nullable rather than defaulted to the page's own
-      // origin: "we do not know where this came from" and "it came from here" are different
-      // things to put in front of a user.
-      sourceOrigin: typeof row['sourceOrigin'] === 'string' ? row['sourceOrigin'] : null,
-      createdAtMs: typeof row['createdAtMs'] === 'number' ? row['createdAtMs'] : 0,
-    }
-  }
-
   // ── 4. Message / control commands ──────────────────────────────────────────
 
   async startSession(args: StartSessionArgs): Promise<AgentSession> {
     const conversationId = this.client.newId('conv_')
     // `null` is fixed for a new conversation: there is no revision to compare against (§3.3).
+    // Absent fields stay absent (`buildInnerCommand` drops `undefined`): no `workspaceId` is the app's
+    // default folder, and the empty string is refused (README §3.2).
     await this.send(conversationId, 'conversation.start', 0, null, {
-      kind: args.issueCode ? 'issue' : 'quick',
-      orgId: '',
-      workspaceId: args.cwd ?? '',
       runnerId: args.runnerId,
       model: args.model ?? '',
       mode: args.permissionMode ?? '',
-      issueCode: args.issueCode,
-      title: args.title ?? args.issueTitle,
+      workspaceId: args.workspaceId || undefined,
+      title: args.title || undefined,
+      context: args.context,
+      instructions: args.instructions,
     })
     // The app confirms the conversation; the snapshot is the first authoritative state of it.
     const { snapshot, cursor } = await this.snapshot(conversationId)
@@ -968,77 +685,7 @@ export class LocalRelayTransport implements AgentTransport, QuickChatTransport {
     this.emit('session/update', sessionId, { ...state.session })
   }
 
-  // ── 4b. Quick chat (RLY-3-6) ───────────────────────────────────────────────
-  //
-  // The loop runs on the target computer, so what is here is four commands and nothing else: a
-  // conversation, a question, a decision and a launch. Everything the turn does comes back as
-  // events — which is what lets the tab be closed while it runs.
-
-  async startQuickChat(args: QuickChatStartArgs): Promise<string> {
-    const conversationId = this.client.newId('conv_')
-    await this.send(conversationId, 'conversation.start', 0, null, {
-      kind: 'quick',
-      orgId: args.orgId,
-      // A registered workspace or a picked folder (IST-6); empty is the app's configured default.
-      workspaceId: args.workspaceId ?? '',
-      runnerId: args.runnerId,
-      model: args.model ?? '',
-      mode: args.permissionMode ?? '',
-      title: args.title,
-    })
-    const { snapshot, cursor } = await this.snapshot(conversationId)
-    this.remember(conversationId, snapshot, cursor)
-    return conversationId
-  }
-
-  async sendQuickPrompt(
-    conversationId: string,
-    text: string,
-    browserTabId: string,
-    attachmentIds?: string[],
-  ): Promise<void> {
-    await this.mutate(conversationId, 'conversation.prompt', {
-      text,
-      attachmentIds: attachmentIds?.length ? attachmentIds : undefined,
-      // Omitted rather than sent empty: an empty string would name a tab that does not exist,
-      // and the app would then address a navigation to nobody with a value that looks like a tab.
-      browserTabId: browserTabId || undefined,
-    })
-  }
-
-  async interruptQuickChat(conversationId: string): Promise<void> {
-    await this.interruptSession(conversationId)
-  }
-
-  async approveQuickProposal(
-    conversationId: string,
-    proposalId: string,
-    decision: 'allow' | 'deny',
-    browserTabId?: string,
-  ): Promise<void> {
-    // `expectedRevision: null` is fixed by the contract: races are settled by "first decision
-    // wins", so a revision check here would refuse the second tab for the wrong reason.
-    await this.decide(conversationId, 'quick.approve', {
-      proposalId,
-      decision,
-      // Omitted rather than sent empty, as on `conversation.prompt`: an empty string would name a
-      // tab that does not exist (RLY-5-2).
-      browserTabId: browserTabId || undefined,
-    })
-  }
-
-  async startQuickIssueWork(
-    conversationId: string,
-    proposalId: string,
-    browserTabId?: string,
-  ): Promise<void> {
-    await this.decide(conversationId, 'quick.start-issue-work', {
-      proposalId,
-      browserTabId: browserTabId || undefined,
-    })
-  }
-
-  /** A conversation command that carries no `expectedRevision` (README §3.2, 빠른대화). */
+  /** A conversation command that carries no `expectedRevision` (README §3.2, §3.3). */
   protected async decide(
     conversationId: string,
     type: InnerCommand['type'],
@@ -1096,60 +743,6 @@ export class LocalRelayTransport implements AgentTransport, QuickChatTransport {
     return nativeOnly('runnerSecrets')
   }
 
-  /**
-   * `job.dispatch`. The directory is a `workspaceId` and never a path (design §5).
-   *
-   * `DispatchArgs.workspaceId` is what a caller on this transport should set; `cwd` is accepted
-   * as the same thing because that is what an `AgentSession` on this transport already carries
-   * (`listSessions` puts the workspace id there), and a prefix is resolved through the registry.
-   *
-   * The accumulated `messages` are deliberately not sent: the contract has no field for them, and
-   * a follow-up turn is continued by `previousSessionId` — the runner resumes its own session, so
-   * the transcript does not have to travel back to the machine that is holding it.
-   */
-  async dispatchJob(args: DispatchArgs): Promise<Job> {
-    const requestedJobId = this.client.newId('job_')
-    // Three sources, in order of how much they are worth trusting: what the caller named, the
-    // session's own workspace (`AgentSession.cwd` is an id on this transport), and the issue code's
-    // project prefix — which is what every existing caller has, because `cwd` comes from a project
-    // mapping and a relay target has none.
-    const workspaceId = await this.workspaceIdFor(
-      args.workspaceId ?? (args.cwd?.startsWith('wks_') ? args.cwd : undefined) ?? args.issueCode,
-    )
-    const result = await this.send(CONTROL_CONVERSATION_ID, 'job.dispatch', 0, null, {
-      jobId: requestedJobId,
-      jobKind: args.mode,
-      workspaceId,
-      runnerId: args.runnerId,
-      model: args.model,
-      prompt: args.prompt,
-      issueCode: args.issueCode,
-      previousSessionId: args.previousSessionId,
-    })
-    // The app mints the job's real id (`dispatch::dispatch` → `Job::new`) and answers with it; the
-    // id this browser proposed is only the command's idempotency handle. Tracking the record under
-    // the proposed id would leave a phantom `queued` row that no later `job.*` event ever settles.
-    // `readString` answers '' for a missing key, so `||` is the fallback that actually works.
-    const jobId = readString(result, 'jobId') || requestedJobId
-    const job: Job = {
-      id: jobId,
-      issueCode: args.issueCode,
-      mode: args.mode,
-      runnerId: args.runnerId,
-      model: args.model,
-      status: 'queued',
-      createdAt: Date.now(),
-      server: this.client.deploymentId,
-      workspaceId,
-    }
-    this.jobs.set(jobId, job)
-    return job
-  }
-
-  async cancelJob(jobId: string): Promise<void> {
-    await this.send(CONTROL_CONVERSATION_ID, 'job.cancel', 0, null, { jobId, reason: 'user' })
-  }
-
   // ── 5. Permission responses ────────────────────────────────────────────────
 
   /**
@@ -1180,270 +773,6 @@ export class LocalRelayTransport implements AgentTransport, QuickChatTransport {
     )
     this.absorb(answer.sessionId, event)
     this.permissions.delete(permissionId)
-  }
-
-  // ── 6. Git / file operations ───────────────────────────────────────────────
-  // RLY-3-3. The desktop shell's git commands take an issue code and an absolute repository path;
-  // the contract's take a `wks_` id. The gap between them is closed here and nowhere else:
-  // `workspaceFor` turns the issue code's project prefix into a workspace id through
-  // `workspace.list`, and everything the answers carry back — `RepoChanges.path`,
-  // `BranchChanges.worktree` — is a handle the app minted, passed back untouched.
-
-  /**
-   * `workspace.list` — the checkouts this deployment has registered (README §3.2).
-   *
-   * Not on `AgentTransport`: the desktop shell has no workspace registry, so there is no second
-   * implementation for the interface to abstract over. It is public because the agent screens
-   * need it to offer a project picker that names ids rather than paths.
-   */
-  async listWorkspaces(): Promise<RelayWorkspace[]> {
-    const result = await this.control('workspace.list', {})
-    const rows = readList<RelayWorkspace>(result, 'workspaces')
-    // Rebuilt rather than merged: a workspace removed on the target must disappear here too,
-    // otherwise the next scan addresses an id that is gone and reads `workspace_not_found`.
-    const index = new Map<string, string>()
-    for (const row of rows) {
-      if (row.projectPrefix) index.set(row.projectPrefix.toUpperCase(), row.workspaceId)
-    }
-    this.workspacesByPrefix = index
-    return rows
-  }
-
-  /**
-   * The workspace an issue code belongs to, by its project prefix (`DEV-412` → `DEV`).
-   *
-   * The list is cached because a screenful of issue rows asks for it once per row otherwise. A
-   * miss refreshes once — a project registered while the tab was open is the ordinary case — and
-   * only then gives up, with the same i18n key an unregistered root produces, because from the
-   * user's side both mean "go to that computer and finish setting this up".
-   */
-  protected async workspaceFor(issueCode: string): Promise<string> {
-    const prefix = (issueCode.split('-')[0] ?? '').trim().toUpperCase()
-    if (!prefix) throw new Error(`not an issue code: ${issueCode}`)
-    const hit = this.workspacesByPrefix?.get(prefix)
-    if (hit) return hit
-    await this.listWorkspaces()
-    const found = this.workspacesByPrefix?.get(prefix)
-    if (found) return found
-    throw new AgentFeatureUnsupportedError('git', 'native')
-  }
-
-  /**
-   * A workspace id from whatever a caller on this transport had to hand (RLY-3-4).
-   *
-   * The group 6 methods and `dispatchJob` are typed with a `cwd`, because the desktop shell takes
-   * an absolute path there. On this transport that argument is **never** a path — the browser is
-   * not given one (design §5) — so the three things it can legitimately be are accepted:
-   *
-   *  - a `wks_` id, which is what `listWorkspaces` and `AgentSession.cwd` hand out here;
-   *  - a project prefix or an issue code (`DEV`, `DEV-412`), resolved through the registry;
-   *  - nothing, when exactly one workspace is registered and there is no ambiguity to resolve.
-   *
-   * Anything else is refused rather than guessed at. Passing an absolute path through would make
-   * the app answer `workspace_not_found` for a reason that reads like a missing folder, and
-   * silently sending a path is the thing this whole indirection exists to prevent.
-   */
-  protected async workspaceIdFor(reference?: string | null): Promise<string> {
-    const value = (reference ?? '').trim()
-    if (value.startsWith('wks_')) return value
-    if (value.includes('/') || value.includes('\\')) {
-      // A path. There is no way to turn one into an id from here, and pretending otherwise would
-      // send it to the target as an id.
-      throw new AgentFeatureUnsupportedError('jobs', 'native')
-    }
-    if (value) return this.workspaceFor(value.includes('-') ? value : `${value}-0`)
-    if (!this.workspacesByPrefix) await this.listWorkspaces()
-    const only = [...(this.workspacesByPrefix?.values() ?? [])]
-    if (only.length === 1) return only[0]!
-    throw new AgentFeatureUnsupportedError('jobs', 'native')
-  }
-
-  async scanIssueGitStatus(issueCode: string, fetch: boolean): Promise<IssueGitStatus> {
-    const workspaceId = await this.workspaceFor(issueCode)
-    const result = await this.control('workspace.git-status', { workspaceId, issueCode, fetch })
-    // No `root`: the app does not send one and this does not invent one (design §5).
-    return { repos: readList<RepoStatus>(result, 'repos') }
-  }
-
-  /**
-   * Codes arrive mixed from a list screen, and a workspace is one project's checkout — so they are
-   * grouped by prefix and one command goes out per workspace. A prefix with no workspace is
-   * dropped rather than failing the batch: the row simply has no stage, which is what it already
-   * renders when a project is not mapped on the target computer.
-   */
-  async scanIssueStages(issueCodes: string[], releaseBranches?: string[]): Promise<IssueStage[]> {
-    const byPrefix = new Map<string, string[]>()
-    for (const code of issueCodes) {
-      const prefix = (code.split('-')[0] ?? '').trim().toUpperCase()
-      if (!prefix) continue
-      const bucket = byPrefix.get(prefix)
-      if (bucket) bucket.push(code)
-      else byPrefix.set(prefix, [code])
-    }
-    if (!byPrefix.size) return []
-    if (!this.workspacesByPrefix) await this.listWorkspaces()
-
-    const out: IssueStage[] = []
-    for (const [prefix, codes] of byPrefix) {
-      const workspaceId = this.workspacesByPrefix?.get(prefix)
-      if (!workspaceId) continue
-      const result = await this.control('workspace.git-stages', {
-        workspaceId,
-        issueCodes: codes,
-        // Only when set: an app older than the field refuses the whole command over it.
-        ...(releaseBranches?.length ? { releaseBranches } : {}),
-      })
-      out.push(...readList<IssueStage>(result, 'stages'))
-    }
-    return out
-  }
-
-  async scanIssueChanges(issueCode: string): Promise<IssueChanges> {
-    const workspaceId = await this.workspaceFor(issueCode)
-    const result = await this.control('workspace.git-changes', { workspaceId, issueCode })
-    return { repos: readList<RepoChanges>(result, 'repos') }
-  }
-
-  async readIssueFileDiff(issueCode: string, target: DiffTarget): Promise<string> {
-    const workspaceId = await this.workspaceFor(issueCode)
-    // The three pictures the app knows, chosen the same way the store already chose between them:
-    // a commit wins, then an uncommitted file's checkout, then the branch against its baseline.
-    const side: WorkspaceGitDiffSide = target.commit
-      ? 'commit'
-      : target.worktree
-        ? 'worktree'
-        : 'committed'
-    const result = await this.control('workspace.git-file-diff', {
-      workspaceId,
-      issueCode,
-      path: target.file.path,
-      side,
-      repo: target.repoPath || undefined,
-      branch: target.branch || undefined,
-      commit: target.commit ?? undefined,
-      // `base` is deliberately not sent: it is a fact about the checkout (develop, else main, else
-      // master) and the app resolves it there, so a stale page cannot ask for a comparison against
-      // a branch that computer does not have.
-    })
-    return readString(result, 'diff')
-  }
-
-  async readCommitFiles(issueCode: string, repoPath: string, sha: string): Promise<ChangedFile[]> {
-    // `repoPath` is the handle `workspace.git-changes` answered with — a name inside a workspace,
-    // which does not say which workspace. The issue code does, and it is the same one the tree was
-    // scanned under, so the two together address exactly the repository the reader is looking at.
-    const workspaceId = await this.workspaceFor(issueCode)
-    const result = await this.control('workspace.git-commit-files', {
-      workspaceId,
-      sha,
-      repo: repoPath || undefined,
-    })
-    return readList<ChangedFile>(result, 'files')
-  }
-
-  async readGitLog(projectPrefix: string, skip = 0, repo?: string): Promise<GitLog> {
-    // `workspaceFor` reads only the prefix off an issue code, so any number names the project.
-    const workspaceId = await this.workspaceFor(`${projectPrefix}-0`)
-    const result = (await this.control('workspace.git-log', {
-      workspaceId,
-      skip,
-      ...(repo ? { repo } : {}),
-    })) as
-      | Partial<GitLog>
-      | undefined
-    return {
-      name: result?.name ?? '',
-      repos: readList<GitLogRepo>(result, 'repos'),
-      commits: readList<GitLogCommit>(result, 'commits'),
-      worktrees: readList<GitLogWorktree>(result, 'worktrees'),
-      hasMore: result?.hasMore === true,
-    }
-  }
-
-  /**
-   * `workspace.run-task` — one of the project's own commands, named rather than written.
-   *
-   * `cwd` is a workspace id (or a project prefix) on this transport, not a path: the browser is
-   * never given one and may not supply one. The allow-list lives on the target — the fixed
-   * read/build-only list plus that workspace's `package.json` scripts — and a command outside it
-   * comes back as `task_not_allowed` before anything spawns. Nothing here tries to pre-empt that
-   * check: a second copy of an allow-list is a second copy to get wrong.
-   */
-  async runTask(command: string, cwd: string): Promise<TaskResult> {
-    const workspaceId = await this.workspaceIdFor(cwd)
-    const result = (await this.control('workspace.run-task', { workspaceId, command })) as {
-      exitCode?: number | null
-      stdout?: string
-      stderr?: string
-      truncated?: boolean
-      durationMs?: number
-      timedOut?: boolean
-    }
-    return {
-      command,
-      // The answer has no directory in it and this is the only handle there is. Putting the
-      // workspace id here keeps `TaskResult.cwd` meaningful without inventing a path.
-      cwd: workspaceId,
-      exitCode: result.exitCode ?? null,
-      stdout: result.stdout ?? '',
-      stderr: result.stderr ?? '',
-      truncated: !!result.truncated,
-      durationMs: result.durationMs ?? 0,
-      timedOut: !!result.timedOut,
-    }
-  }
-
-  /**
-   * `workspace.propose-file-change` — what the change would look like, without making it.
-   *
-   * `applied` is `false` by contract and there is no apply command in v1 (설계서 §3, 제안과 적용의
-   * 구분); applying stays on the target computer's own screen. `resolvedPath` comes back empty
-   * because it is the absolute path of the file, which design §5 keeps off the wire — `path` is
-   * the workspace-relative one and is what a reviewer reads.
-   */
-  async proposeFileChange(cwd: string, path: string, content: string): Promise<FileProposal> {
-    const workspaceId = await this.workspaceIdFor(cwd)
-    const result = (await this.control('workspace.propose-file-change', {
-      workspaceId,
-      path,
-      content,
-    })) as {
-      path?: string
-      diff?: string
-      addedLines?: number
-      removedLines?: number
-      isNew?: boolean
-    }
-    const isNew = !!result.isNew
-    return {
-      path: result.path ?? path,
-      resolvedPath: '',
-      exists: !isNew,
-      diff: result.diff ?? '',
-      addedLines: result.addedLines ?? 0,
-      removedLines: result.removedLines ?? 0,
-      isNew,
-    }
-  }
-
-  /**
-   * `workspace.create-branch` — creates a ref and nothing else: no checkout, no commit, no push.
-   * An existing branch is `alreadyExisted: true` rather than a failure, so a retry after a lost
-   * reply does not turn a success into an error.
-   */
-  async createBranch(cwd: string, name: string, base: string | null): Promise<BranchResult> {
-    const workspaceId = await this.workspaceIdFor(cwd)
-    const result = (await this.control('workspace.create-branch', {
-      workspaceId,
-      name,
-      base: base ?? undefined,
-    })) as { branch?: string; base?: string; alreadyExisted?: boolean }
-    return {
-      branch: result.branch ?? name,
-      base: result.base ?? base ?? 'HEAD',
-      cwd: workspaceId,
-      alreadyExisted: !!result.alreadyExisted,
-    }
   }
 
   // ── 7. Attachments ─────────────────────────────────────────────────────────
@@ -1545,10 +874,6 @@ export class LocalRelayTransport implements AgentTransport, QuickChatTransport {
     conversationId: string | undefined,
     type:
       | 'attachment.put'
-      // RLY-4-6 — the relayed upload. An ordinary command here: the bytes went to the object store
-      // and this only announces their shape, so it rides `/commands` like the four reads below and
-      // not `attachment.put`'s raised-body route.
-      | 'attachment.put-remote'
       | 'attachment.list'
       | 'attachment.preview'
       | 'attachment.remove'
@@ -1591,10 +916,10 @@ export class LocalRelayTransport implements AgentTransport, QuickChatTransport {
   /**
    * One poll loop per conversation (poll.ts), fanned out to the channels the stores listen on.
    *
-   * `conversationId: null` means "everything", which is what the stores ask for. It starts the
-   * control loop — where job progress and anything not bound to a conversation arrives — plus one
-   * loop per conversation already known. A conversation discovered later (started here, or listed)
-   * gets its loop then.
+   * `conversationId: null` means "everything", which is what the stores ask for: one loop per
+   * conversation already known. A conversation discovered later (started here, or listed) gets its
+   * loop then. The control conversation (`-`) is never polled: its answers are the sealed bodies of
+   * the commands' own POSTs, and it has no event stream (`GET …/-/events` is a 404, RLY-5-76).
    */
   async subscribe<C extends AgentEventChannel>(
     channel: C,
@@ -1612,7 +937,6 @@ export class LocalRelayTransport implements AgentTransport, QuickChatTransport {
     if (conversationId) {
       await this.ensurePoller(conversationId)
     } else {
-      if (this.pollsControlConversation) await this.ensurePoller(CONTROL_CONVERSATION_ID)
       for (const id of this.conversations.keys()) await this.ensurePoller(id)
     }
 
@@ -1641,12 +965,7 @@ export class LocalRelayTransport implements AgentTransport, QuickChatTransport {
     for (const [conversationId, poller] of pollers) {
       this.cursors.set(conversationId, poller.position)
     }
-    const stopped = Promise.all(pollers.map(([, poller]) => poller.stop()))
-    // The event socket is this transport's alone to keep open: left open, its heartbeat keeps the
-    // app's session alive for a tab that stopped listening. Closed after `stop` has flagged the
-    // loops, so the pulls it cuts short are discarded rather than asked again over HTTP.
-    if (this.client instanceof RelayClient) this.client.closeSocket()
-    await stopped
+    await Promise.all(pollers.map(([, poller]) => poller.stop()))
   }
 
   /**
@@ -1663,55 +982,10 @@ export class LocalRelayTransport implements AgentTransport, QuickChatTransport {
    */
   async resume(): Promise<void> {
     if (!this.subscriptions.size) return
-    if (this.pollsControlConversation) await this.ensurePoller(CONTROL_CONVERSATION_ID)
     for (const id of this.conversations.keys()) await this.ensurePoller(id)
   }
 
-  /**
-   * Whether the control conversation (`-`) has an event stream worth reading (RLY-5-76).
-   *
-   * **Not over the loopback.** A control command is answered in the sealed body of its own HTTP
-   * response, and `-` is not a conversation: it has no row, so `GET /v1/conversations/-/events`
-   * answers `404 unknown-conversation`, correctly. Polling it anyway produced one 404 per long-poll
-   * timeout, forever — 69 of them in the few minutes of log that led here.
-   *
-   * Over the relay it is a different question and `RemoteRelayTransport` says so: there, an
-   * enqueued command's outcome can arrive as an event instead of in the response (RLY-4-2), and
-   * `routeAnswer` is what hands it to the caller still waiting.
-   */
-  protected get pollsControlConversation(): boolean {
-    return false
-  }
-
   // ── Commands ───────────────────────────────────────────────────────────────
-
-  /**
-   * Turns the server's copy of one conversation on or off (RLY-4-5, design §7).
-   *
-   * On the base transport rather than on `RemoteRelayTransport` because the normal order of events
-   * is to share a conversation from the computer it runs on and only then go and open it somewhere
-   * else — a toggle that only existed on the remote transport could never be reached before the
-   * first remote connection, which is the one case it is needed for.
-   *
-   * The app does the deleting on the way off, and reports how long a backup may still hold the
-   * ciphertext in its own result. See `desktop/protocol/README.md` §3.2.
-   */
-  async shareConversation(conversationId: string, enabled: boolean): Promise<ShareResult> {
-    const result = (await this.mutate(conversationId, 'conversation.share', { enabled })) as
-      | Record<string, unknown>
-      | undefined
-    const days = result?.['backupRetentionDays']
-    const queued = result?.['queued']
-    return {
-      // The app's own answer, not the request: re-sharing something already shared answers
-      // `enabled: true` with `queued: 0`, and a refusal never reaches here at all.
-      enabled: typeof result?.['enabled'] === 'boolean' ? (result['enabled'] as boolean) : enabled,
-      serverDeleteRequested: result?.['serverDeleteRequested'] === true,
-      backupRetentionDays: typeof days === 'number' ? days : null,
-      queued: typeof queued === 'number' ? queued : 0,
-    }
-  }
-
 
   /** A control command: conversation `"-"`, generation 0, no revision (README §2.3). */
   protected async control(type: InnerCommand['type'], fields: Record<string, unknown>) {
@@ -1819,12 +1093,11 @@ export class LocalRelayTransport implements AgentTransport, QuickChatTransport {
     const previous = this.conversations.get(conversationId)
     const session: AgentSession = {
       id: conversationId,
-      issueCode: snapshot.issueCode ?? '',
-      issueTitle: snapshot.title,
       title: snapshot.title,
+      ...(snapshot.context ? { context: snapshot.context } : {}),
       runnerId: snapshot.runnerId,
       model: snapshot.model,
-      cwd: snapshot.workspaceId,
+      ...(snapshot.workspaceId ? { workspaceId: snapshot.workspaceId } : {}),
       status: statusOf(snapshot.state),
       createdAt: previous?.session.createdAt ?? snapshot.turns[0]?.startedAtMs ?? Date.now(),
       lastActivityAt: snapshot.emittedAtMs,
@@ -1858,12 +1131,11 @@ export class LocalRelayTransport implements AgentTransport, QuickChatTransport {
     const updatedAt = millis(row.updatedAt) ?? Date.now()
     const session: AgentSession = {
       id,
-      issueCode: row.issueCode ?? '',
-      issueTitle: row.title || undefined,
       title: row.title || undefined,
+      ...(row.context ? { context: row.context } : {}),
       runnerId: row.runnerId ?? '',
       model: row.model ?? '',
-      cwd: row.workspaceId || undefined,
+      ...(row.workspaceId ? { workspaceId: row.workspaceId } : {}),
       status: statusOf(row.state ?? ''),
       createdAt: previous?.session.createdAt ?? updatedAt,
       lastActivityAt: updatedAt,
@@ -1894,7 +1166,6 @@ export class LocalRelayTransport implements AgentTransport, QuickChatTransport {
         turnId: null,
         session: {
           id: conversationId,
-          issueCode: '',
           runnerId: '',
           model: '',
           status: 'idle',
@@ -1949,6 +1220,10 @@ export class LocalRelayTransport implements AgentTransport, QuickChatTransport {
     conversationId: string,
     cursor?: { generation: number; seq: number },
   ): Promise<void> {
+    // The control conversation has no event stream (`GET …/-/events` is a 404). A control command's
+    // answer passes through `apply`, which leaves a `-` entry among the conversations, and a later
+    // `subscribe(null)` would otherwise start a loop for it.
+    if (conversationId === CONTROL_CONVERSATION_ID) return
     const existing = this.pollers.get(conversationId)
     if (existing) {
       if (cursor) existing.reset(cursor)
@@ -2118,6 +1393,16 @@ export class LocalRelayTransport implements AgentTransport, QuickChatTransport {
         this.emit('session/update', conversationId, { ...state.session })
         return
 
+      // The app restarted mid-turn and cannot say what the turn did (설계서 §8). The timeline says
+      // so; resuming is a button the person presses, never something that happens.
+      case 'turn.unverified':
+        this.emit('session/event', conversationId, {
+          sessionId: conversationId,
+          event: { type: 'unverified', turnId: event.turnId, nativeSessionFound: event.nativeSessionFound === true },
+          server: this.client.deploymentId,
+        })
+        return
+
       case 'permission.requested': {
         // Same fields as a snapshot's pending record, so the same reading of them.
         const request = permissionRequestOf(conversationId, event)
@@ -2144,32 +1429,6 @@ export class LocalRelayTransport implements AgentTransport, QuickChatTransport {
         })
         return
 
-      case 'job.progress': {
-        const job: Job = {
-          ...(this.jobs.get(event.jobId) ?? {
-            id: event.jobId,
-            issueCode: '',
-            mode: 'execute',
-            runnerId: '',
-            model: '',
-            createdAt: Date.now(),
-            server: this.client.deploymentId,
-          }),
-          status: jobStatusOf(event.state),
-        }
-        this.jobs.set(event.jobId, job)
-        if (event.logDelta) {
-          this.jobLogs.set(event.jobId, (this.jobLogs.get(event.jobId) ?? '') + event.logDelta)
-          this.emit('job/stream', conversationId, {
-            jobId: event.jobId,
-            chunk: event.logDelta,
-            server: this.client.deploymentId,
-          })
-        }
-        this.emit('job/update', conversationId, job)
-        return
-      }
-
       case 'command.accepted':
         state.revision = event.revision
         return
@@ -2191,51 +1450,6 @@ export class LocalRelayTransport implements AgentTransport, QuickChatTransport {
         })
         return
       }
-
-      // RLY-3-6. The three the quick chat adds. They are published on their own channels rather
-      // than folded into `session/event`: a proposal is a decision to make and a navigation is a
-      // move to perform, and neither is a line of transcript.
-      case 'quick.proposal':
-        this.emit('quick/proposal', conversationId, {
-          conversationId,
-          proposalId: event.proposalId,
-          kind: event.kind,
-          summary: event.summary,
-          payload: event.payload,
-        })
-        return
-
-      case 'quick.navigate':
-        this.emit('quick/navigate', conversationId, {
-          conversationId,
-          targetTabId: event.targetTabId,
-          route: event.route,
-          label: event.label ?? '',
-          params: event.params ?? {},
-          filters: event.filters ?? null,
-        })
-        return
-
-      case 'quick.tool-result':
-        this.emit('quick/tool-result', conversationId, {
-          conversationId,
-          toolCallId: event.toolCallId,
-          ok: event.ok,
-          summary: event.summary,
-        })
-        return
-
-      // RLY-5-2. A decision taken anywhere, on its own channel: every tab of every approved
-      // browser hears it, and the tab that did not decide is the one it is for.
-      case 'quick.decided':
-        this.emit('quick/decided', conversationId, {
-          conversationId,
-          proposalId: event.proposalId,
-          decision: event.decision,
-          decidedByTabId: event.decidedByTabId ?? '',
-          jobId: event.jobId ?? null,
-        })
-        return
 
       case 'runtime.error':
         // Shown rather than swallowed: `native_confirm_required` lands here, and the user has to
@@ -2284,25 +1498,20 @@ export class LocalRelayTransport implements AgentTransport, QuickChatTransport {
 // ─────────────────────────────────────────────────────────────────────────────
 
 /**
- * One `workspace.list` row as the `ProjectMapping` the screens already read (RLY-3-11).
- *
- * `sourcePath` is deliberately **absent** rather than `''`. On this transport the target does not
- * say where the checkout is (design §5), and an empty string would be read as "no folder chosen" by
- * every caller that tests it — which is a different fact and one `hasRoot` answers truthfully.
+ * One `workspace.list` row as a `WorkspaceFolder`. `root` is present only when the app named it — to a
+ * screen on this computer — because "not told where" is a different fact from "no folder chosen",
+ * and `hasRoot` answers the second.
  */
-function mappingOf(row: RelayWorkspace): ProjectMapping {
+function workspaceOf(row: RelayWorkspace): WorkspaceFolder {
   return {
-    prefix: row.projectPrefix ?? '',
-    orgId: row.orgId ?? undefined,
-    workspaceId: row.workspaceId,
+    workspaceId: str(row.workspaceId),
+    key: str(row.key),
     hasRoot: row.hasRoot === true,
-    // Spread, not `?? undefined`: the key is **absent** when the app did not name a root, because
-    // "this road is not told where" is a different fact from "no folder is registered" — and
-    // `hasRoot` is the one that answers the second. Present only on the loopback (RLY-5-55).
-    ...(row.root ? { sourcePath: row.root } : {}),
-    defaultRunnerId: row.defaultRunnerId ?? undefined,
-    defaultModel: row.defaultModel ?? undefined,
-    defaultEffort: row.defaultEffort ?? undefined,
+    ...(row.root ? { root: row.root } : {}),
+    ...(row.defaultRunnerId ? { defaultRunnerId: row.defaultRunnerId } : {}),
+    ...(row.defaultModel ? { defaultModel: row.defaultModel } : {}),
+    ...(row.defaultEffort ? { defaultEffort: row.defaultEffort } : {}),
+    ...(row.registeredAt ? { registeredAt: row.registeredAt } : {}),
   }
 }
 
@@ -2527,21 +1736,6 @@ function statusOf(state: string): SessionStatus {
   }
 }
 
-function jobStatusOf(state: string): Job['status'] {
-  switch (state) {
-    case 'running':
-      return 'running'
-    case 'succeeded':
-      return 'succeeded'
-    case 'failed':
-      return 'failed'
-    case 'cancelled':
-      return 'cancelled'
-    default:
-      return 'queued'
-  }
-}
-
 /** ACP names the refusing choice; anything else is an approval. */
 function isDenial(label: string): boolean {
   return /reject|deny|no/i.test(label)
@@ -2588,16 +1782,14 @@ function transcriptOf(turns: ConversationTurn[]): string {
     .join('\n')
 }
 
-// RLY-4-5. Declared here until `RemoteRelayTransport` needed the same ones; re-exported from their
-// old home so that every `from '@/agent/transport/LocalRelayTransport'` in the tree — and
-// `transport/index.ts`, and `agent/relay/draft.ts`, and four component tests — keeps working. The
-// same rule `AgentTransport.ts` states for the wire types it took over from the stores.
+// Declared in `relay/transportShared.ts`; re-exported here so `transport/index.ts` and the tests import
+// them from the transport they are thrown by.
 export {
   AgentFeatureUnsupportedError,
   RelayCommandRejectedError,
   bindingOf,
-} from '@/agent/relay/transportShared'
-export type { RelayChannel, ShareResult } from '@/agent/relay/transportShared'
+} from '../relay/transportShared'
+export type { RelayChannel } from '../relay/transportShared'
 
-/** Helpers the remote transport reuses: one `AgentSession.status`/`Job.status` mapping, not two. */
-export { statusOf, jobStatusOf, isDenial, millis, readList, mappingOf, permissionRequestOf }
+/** Helpers the store adapter reuses: one `AgentSession.status` mapping, not two. */
+export { statusOf, isDenial, millis, readList, workspaceOf, permissionRequestOf }

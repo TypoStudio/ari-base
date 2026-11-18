@@ -1,4 +1,10 @@
-//! Canonical origin of a deployment server (RLY-1-4, D8).
+//! The origins this app talks to: the canonical form of an origin, and the `origins` table every
+//! other table hangs off (plan P3 §3.1; `deployments` before protocol v2).
+//!
+//! An origin is the page's: `app://bundled` for the app's own screen, the standalone server's own
+//! address for its window, and later an authenticated remote server's. The wire still calls it
+//! `deploymentId` (protocol/README.md §2.1), and Rust parameters outside this module keep that name
+//! until the naming pass.
 //!
 //! `desktop/src-tauri/src/servers.rs` has two functions the ported runtime depends on without
 //! naming: `normalize` (`:48`) and `origin_of` (`:69`). `servers.rs` is not ported — it is the
@@ -53,22 +59,22 @@ use serde::{Deserialize, Serialize};
 
 use crate::storage::secrets::{SecretScope, NAME_LOGIN_TOKEN};
 
-use super::context::{DeploymentFile, RuntimeContext, RuntimeError};
+use super::context::{OriginFile, RuntimeContext, RuntimeError};
 
-/// One registered deployment server, as the `deployments` table holds it.
+/// One origin, as the `origins` table holds it.
 ///
-/// `deployment_id` is the origin the row was made for ([`ensure_origin`]). `label` is the user's
-/// name for it and is the only field they own.
+/// `origin` is the origin the row was made for ([`ensure_origin`]); it serialises as
+/// `deploymentId` because that is what the settings window's DTO has always called it. `label` is
+/// the app's name for it (the user may rename it) and is what the folder dialog's title shows.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
-pub struct DeploymentRecord {
-    pub deployment_id: String,
+pub struct OriginRecord {
+    #[serde(rename = "deploymentId")]
+    pub origin: String,
     pub label: String,
+    pub trust_kind: TrustKind,
     /// RFC 3339, UTC, milliseconds. The column is TEXT and SQLite sorts it correctly as a string.
     pub added_at: String,
-    /// Whether this server may relay commands from other computers (design §2, RLY-4). Stored
-    /// here and nowhere else; nothing in Phase 1–3 reads it.
-    pub remote_enabled: bool,
 }
 
 /// T1's deployment id: the app's own bundled page has no web origin, so it is given this fixed one.
@@ -78,8 +84,9 @@ pub const BUNDLED_ORIGIN: &str = "app://bundled";
 /// The one account of T1 and T2. Both surfaces are the app's own; T3 brings real accounts.
 pub const LOCAL_ACCOUNT: &str = "local";
 
-/// How far an origin is trusted (`deployments.trust_kind`, design §5.1).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+/// How far an origin is trusted (`origins.trust_kind`, design §5.1).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
 pub enum TrustKind {
     /// T1: the app's own bundled page, filed under [`BUNDLED_ORIGIN`].
     Bundled,
@@ -90,6 +97,13 @@ pub enum TrustKind {
 }
 
 impl TrustKind {
+    /// The kind a column value names, or `None` for one this build does not write.
+    pub fn parse(value: &str) -> Option<TrustKind> {
+        [TrustKind::Bundled, TrustKind::Standalone, TrustKind::Server]
+            .into_iter()
+            .find(|k| k.as_str() == value)
+    }
+
     /// The column's value.
     pub fn as_str(self) -> &'static str {
         match self {
@@ -107,14 +121,12 @@ pub fn trust_kind_of(ctx: &dyn RuntimeContext, deployment_id: &str) -> Option<Tr
     let kind: String = storage
         .conn()
         .query_row(
-            "SELECT trust_kind FROM deployments WHERE deployment_id = ?1",
+            "SELECT trust_kind FROM origins WHERE origin = ?1",
             [deployment_id],
             |row| row.get(0),
         )
         .ok()?;
-    [TrustKind::Bundled, TrustKind::Standalone, TrustKind::Server]
-        .into_iter()
-        .find(|k| k.as_str() == kind)
+    TrustKind::parse(&kind)
 }
 
 /// The row an attached window's conversations and commands hang off, made without asking anyone:
@@ -128,7 +140,7 @@ pub fn ensure_origin(
     origin: &str,
     kind: TrustKind,
     label: &str,
-) -> Result<DeploymentRecord, DeploymentError> {
+) -> Result<OriginRecord, OriginError> {
     let well_formed = match kind {
         TrustKind::Bundled => origin == BUNDLED_ORIGIN,
         TrustKind::Standalone | TrustKind::Server => {
@@ -136,7 +148,7 @@ pub fn ensure_origin(
         }
     };
     if !well_formed {
-        return Err(DeploymentError::InvalidUrl {
+        return Err(OriginError::InvalidUrl {
             typed: origin.to_string(),
         });
     }
@@ -149,18 +161,18 @@ pub fn ensure_origin(
         let storage = ctx.storage()?;
         let conn = storage.conn();
         conn.execute(
-            "INSERT OR IGNORE INTO deployments (deployment_id, label, added_at, remote_enabled, trust_kind)
-             VALUES (?1, ?2, ?3, 0, ?4)",
-            rusqlite::params![origin, label, now_iso(), kind.as_str()],
+            "INSERT OR IGNORE INTO origins (origin, label, trust_kind, added_at)
+             VALUES (?1, ?2, ?3, ?4)",
+            rusqlite::params![origin, label, kind.as_str(), now_iso()],
         )
-        .map_err(sqlite("ensure deployment"))?;
+        .map_err(sqlite("ensure origin"))?;
         conn.execute(
-            "UPDATE deployments SET trust_kind = ?2 WHERE deployment_id = ?1",
+            "UPDATE origins SET trust_kind = ?2 WHERE origin = ?1",
             rusqlite::params![origin, kind.as_str()],
         )
         .map_err(sqlite("set trust kind"))?;
     }
-    get_deployment(ctx, origin)
+    get(ctx, origin)
 }
 
 /// Why a server could not be added, changed or removed.
@@ -169,7 +181,7 @@ pub fn ensure_origin(
 /// these is a pair of values — what was typed and what the server said — and a flattened string
 /// would make the screen re-parse it.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub enum DeploymentError {
+pub enum OriginError {
     /// Not a web address at all. `canonical_origin` refused it.
     InvalidUrl { typed: String },
     /// No row for that id. A settings window that has fallen behind a removal lands here.
@@ -178,88 +190,88 @@ pub enum DeploymentError {
     Storage { message: String },
 }
 
-impl DeploymentError {
+impl OriginError {
     /// A stable machine-readable tag. The UI branches on this, never on the message.
     pub fn code(&self) -> &'static str {
         match self {
-            DeploymentError::InvalidUrl { .. } => "INVALID_URL",
-            DeploymentError::NotRegistered { .. } => "NOT_REGISTERED",
-            DeploymentError::Storage { .. } => "STORAGE_UNAVAILABLE",
+            OriginError::InvalidUrl { .. } => "INVALID_URL",
+            OriginError::NotRegistered { .. } => "NOT_REGISTERED",
+            OriginError::Storage { .. } => "STORAGE_UNAVAILABLE",
         }
     }
 }
 
 /// User-visible wording. Korean, because this is what the settings window shows (design §1).
-impl std::fmt::Display for DeploymentError {
+impl std::fmt::Display for OriginError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            DeploymentError::InvalidUrl { typed } => {
+            OriginError::InvalidUrl { typed } => {
                 write!(f, "서버 주소가 올바르지 않습니다: {typed}")
             }
-            DeploymentError::NotRegistered { deployment_id } => {
+            OriginError::NotRegistered { deployment_id } => {
                 write!(f, "{deployment_id} 는 등록되지 않은 서버입니다")
             }
-            DeploymentError::Storage { message } => write!(f, "{message}"),
+            OriginError::Storage { message } => write!(f, "{message}"),
         }
     }
 }
 
-impl std::error::Error for DeploymentError {}
+impl std::error::Error for OriginError {}
 
-impl From<RuntimeError> for DeploymentError {
+impl From<RuntimeError> for OriginError {
     fn from(e: RuntimeError) -> Self {
-        DeploymentError::Storage {
+        OriginError::Storage {
             message: e.to_string(),
         }
     }
 }
 
-impl From<crate::storage::StorageError> for DeploymentError {
+impl From<crate::storage::StorageError> for OriginError {
     fn from(e: crate::storage::StorageError) -> Self {
-        DeploymentError::Storage {
+        OriginError::Storage {
             message: e.to_string(),
         }
     }
 }
 
-/// Every registered server, oldest first — the order the tray and the settings list show.
-pub fn list_deployments(ctx: &dyn RuntimeContext) -> Result<Vec<DeploymentRecord>, DeploymentError> {
+/// Every origin, oldest first — the order the tray and the settings list show.
+pub fn list(ctx: &dyn RuntimeContext) -> Result<Vec<OriginRecord>, OriginError> {
     let storage = ctx.storage()?;
     let mut stmt = storage
         .conn()
         .prepare(
-            "SELECT deployment_id, label, added_at, remote_enabled
-               FROM deployments
-              ORDER BY added_at, deployment_id",
+            "SELECT origin, label, trust_kind, added_at
+               FROM origins
+              ORDER BY added_at, origin",
         )
-        .map_err(sqlite("list deployments"))?;
+        .map_err(sqlite("list origins"))?;
     let rows = stmt
         .query_map([], |row| {
-            Ok(DeploymentRecord {
-                deployment_id: row.get(0)?,
-                label: row.get(1)?,
-                added_at: row.get(2)?,
-                remote_enabled: row.get::<_, i64>(3)? != 0,
-            })
+            Ok((
+                row.get::<_, String>(0)?,
+                row.get::<_, String>(1)?,
+                row.get::<_, String>(2)?,
+                row.get::<_, String>(3)?,
+            ))
         })
-        .map_err(sqlite("list deployments"))?;
+        .map_err(sqlite("list origins"))?;
     let mut out = Vec::new();
     for row in rows {
-        out.push(row.map_err(sqlite("read deployment row"))?);
+        let (origin, label, kind, added_at) = row.map_err(sqlite("read origin row"))?;
+        // The column has a CHECK; a value this build does not know is the least trust.
+        let trust_kind = TrustKind::parse(&kind).unwrap_or(TrustKind::Server);
+        out.push(OriginRecord { origin, label, trust_kind, added_at });
     }
     Ok(out)
 }
 
-/// One server, or `NotRegistered`.
-pub fn get_deployment(
-    ctx: &dyn RuntimeContext,
-    deployment_id: &str,
-) -> Result<DeploymentRecord, DeploymentError> {
-    list_deployments(ctx)?
+/// One origin, or `NotRegistered`.
+pub fn get(ctx: &dyn RuntimeContext, origin: &str) -> Result<OriginRecord, OriginError> {
+    list(ctx)?
         .into_iter()
-        .find(|d| d.deployment_id == deployment_id)
-        .ok_or_else(|| DeploymentError::NotRegistered {
-            deployment_id: deployment_id.to_string(),
+        .find(|d| d.origin == origin)
+        .ok_or_else(|| OriginError::NotRegistered {
+            deployment_id: origin.to_string(),
         })
 }
 
@@ -269,48 +281,45 @@ pub fn set_label(
     ctx: &dyn RuntimeContext,
     deployment_id: &str,
     label: &str,
-) -> Result<DeploymentRecord, DeploymentError> {
+) -> Result<OriginRecord, OriginError> {
     let label = fallback_label(label, deployment_id);
     let changed = {
         let storage = ctx.storage()?;
         storage
             .conn()
             .execute(
-                "UPDATE deployments SET label = ?2 WHERE deployment_id = ?1",
+                "UPDATE origins SET label = ?2 WHERE origin = ?1",
                 rusqlite::params![deployment_id, label],
             )
             .map_err(sqlite("set label"))?
     };
     if changed == 0 {
-        return Err(DeploymentError::NotRegistered {
+        return Err(OriginError::NotRegistered {
             deployment_id: deployment_id.to_string(),
         });
     }
-    get_deployment(ctx, deployment_id)
+    get(ctx, deployment_id)
 }
 
 /// Removes a server and everything derived from it (D8 — "로그아웃은 해당 서버의 작업·연결·파생
 /// 자격 증명만 정리한다"). Three stores have to be cleared, and only one of them cascades:
 ///
-/// 1. **SQLite.** Every server-scoped table carries `REFERENCES deployments(deployment_id) ON
-///    DELETE CASCADE` and `PRAGMA foreign_keys` is on, so one `DELETE` takes the conversations,
-///    commands, events, permissions and outbox with it.
+/// 1. **SQLite.** Every origin-scoped table carries `REFERENCES origins(origin) ON DELETE CASCADE`
+///    and `PRAGMA foreign_keys` is on, so one `DELETE` takes the conversations, commands, events,
+///    permissions, workspaces and attachments with it.
 /// 2. **The credential store.** Keychain entries are not rows and nothing cascades to them. The
 ///    names under `SecretScope::Deployment` are `login-token` (a "newest login" mirror older builds
 ///    wrote; still swept), `login-token/<userId>` per account (what `RuntimeContext::account_token`
 ///    reads),
 ///    and `mcp-token/<account>` per account a token was minted for. Since P2 there is one account,
 ///    [`LOCAL_ACCOUNT`]; real accounts return with T3.
-/// 3. **The server's directory** under `<data>/deployments/<encoded id>/`: project mappings,
-///    login and MCP metadata, session transcripts, job logs, templates. Removed wholesale.
+/// 3. **The origin's directory** under `<data>/origins/<encoded origin>/`: MCP metadata, sessions,
+///    attachments, scratch folders. Removed wholesale.
 ///
 /// Best-effort past the database: a keychain or filesystem failure is logged, not returned. The
 /// row is already gone by then, so returning an error would leave the user with a server that
 /// still appears removed and a button that says it failed.
-pub async fn remove_deployment(
-    ctx: &dyn RuntimeContext,
-    deployment_id: &str,
-) -> Result<(), DeploymentError> {
+pub async fn remove(ctx: &dyn RuntimeContext, deployment_id: &str) -> Result<(), OriginError> {
     let accounts = [LOCAL_ACCOUNT];
 
     let changed = {
@@ -318,13 +327,13 @@ pub async fn remove_deployment(
         storage
             .conn()
             .execute(
-                "DELETE FROM deployments WHERE deployment_id = ?1",
+                "DELETE FROM origins WHERE origin = ?1",
                 rusqlite::params![deployment_id],
             )
-            .map_err(sqlite("remove deployment"))?
+            .map_err(sqlite("remove origin"))?
     };
     if changed == 0 {
-        return Err(DeploymentError::NotRegistered {
+        return Err(OriginError::NotRegistered {
             deployment_id: deployment_id.to_string(),
         });
     }
@@ -353,8 +362,8 @@ pub async fn remove_deployment(
 
 // ---------- helpers ----------
 
-fn sqlite(context: &'static str) -> impl Fn(rusqlite::Error) -> DeploymentError {
-    move |e| DeploymentError::Storage {
+fn sqlite(context: &'static str) -> impl Fn(rusqlite::Error) -> OriginError {
+    move |e| OriginError::Storage {
         message: format!("{context}: {e}"),
     }
 }
@@ -362,7 +371,7 @@ fn sqlite(context: &'static str) -> impl Fn(rusqlite::Error) -> DeploymentError 
 /// `<data>/deployments/<encoded id>/`, derived from a file the runtime trait does name. The trait
 /// hands out files rather than directories on purpose (see `runtime::config`).
 fn deployment_dir_of(ctx: &dyn RuntimeContext, deployment_id: &str) -> std::path::PathBuf {
-    ctx.deployment_file(deployment_id, DeploymentFile::Projects)
+    ctx.origin_file(deployment_id, OriginFile::Projects)
         .parent()
         .map(std::path::Path::to_path_buf)
         .unwrap_or_else(|| std::path::PathBuf::from("."))
@@ -464,12 +473,12 @@ mod tests {
             ctx.storage()
                 .unwrap()
                 .conn()
-                .query_row("SELECT trust_kind FROM deployments WHERE deployment_id = ?1", [id], |r| r.get(0))
+                .query_row("SELECT trust_kind FROM origins WHERE origin = ?1", [id], |r| r.get(0))
                 .unwrap()
         };
 
         let bundled = ensure_origin(&ctx, BUNDLED_ORIGIN, TrustKind::Bundled, "Ari").unwrap();
-        assert_eq!((bundled.deployment_id.as_str(), bundled.label.as_str()), (BUNDLED_ORIGIN, "Ari"));
+        assert_eq!((bundled.origin.as_str(), bundled.label.as_str()), (BUNDLED_ORIGIN, "Ari"));
         assert_eq!(kind_of(BUNDLED_ORIGIN), "bundled");
 
         let own = "http://127.0.0.1:20000";
@@ -484,8 +493,8 @@ mod tests {
         assert_eq!(again.label, "https://a.test");
         assert_eq!(kind_of("https://a.test"), "standalone");
         ensure_origin(&ctx, BUNDLED_ORIGIN, TrustKind::Bundled, "renamed").unwrap();
-        assert_eq!(get_deployment(&ctx, BUNDLED_ORIGIN).unwrap().label, "Ari");
-        assert_eq!(list_deployments(&ctx).unwrap().len(), 3);
+        assert_eq!(get(&ctx, BUNDLED_ORIGIN).unwrap().label, "Ari");
+        assert_eq!(list(&ctx).unwrap().len(), 3);
 
         // The pseudo-origin is T1's alone, and nothing else is taken unless canonical.
         for (origin, kind) in [
@@ -499,11 +508,11 @@ mod tests {
             ("null", TrustKind::Standalone),
         ] {
             assert!(
-                matches!(ensure_origin(&ctx, origin, kind, ""), Err(DeploymentError::InvalidUrl { .. })),
+                matches!(ensure_origin(&ctx, origin, kind, ""), Err(OriginError::InvalidUrl { .. })),
                 "{origin} as {kind:?}"
             );
         }
-        assert_eq!(list_deployments(&ctx).unwrap().len(), 3);
+        assert_eq!(list(&ctx).unwrap().len(), 3);
     }
 
     #[tokio::test]
@@ -522,17 +531,17 @@ mod tests {
 
         let renamed = set_label(&ctx, "https://a.test", " 로컬 도커 ").expect("rename");
         assert_eq!(renamed.label, "로컬 도커");
-        assert_eq!(renamed.deployment_id, added.deployment_id);
+        assert_eq!(renamed.origin, added.origin);
         assert_eq!(renamed.added_at, added.added_at);
 
         // A server that is not in the list is not silently created.
         for missing in [
             set_label(&ctx, "https://b.test", "x"),
-            get_deployment(&ctx, "https://b.test"),
+            get(&ctx, "https://b.test"),
         ] {
             assert_eq!(
                 missing.expect_err("unknown server"),
-                DeploymentError::NotRegistered {
+                OriginError::NotRegistered {
                     deployment_id: "https://b.test".into()
                 }
             );
@@ -576,9 +585,9 @@ mod tests {
         std::fs::create_dir_all(&dir).expect("server dir");
         std::fs::write(dir.join("mcp.json"), "{}").expect("a file in it");
 
-        remove_deployment(&ctx, "https://a.test").await.expect("remove");
+        remove(&ctx, "https://a.test").await.expect("remove");
 
-        assert!(list_deployments(&ctx).expect("list").is_empty());
+        assert!(list(&ctx).expect("list").is_empty());
         let events_after: i64 = ctx
             .storage()
             .expect("storage")
@@ -602,10 +611,10 @@ mod tests {
 
         // Removing it again is an error, not a second cascade.
         assert_eq!(
-            remove_deployment(&ctx, "https://a.test")
+            remove(&ctx, "https://a.test")
                 .await
                 .expect_err("gone"),
-            DeploymentError::NotRegistered {
+            OriginError::NotRegistered {
                 deployment_id: "https://a.test".into()
             }
         );
@@ -623,7 +632,7 @@ mod tests {
                 .expect("file");
         }
 
-        remove_deployment(&ctx, "https://a.test").await.expect("remove a");
+        remove(&ctx, "https://a.test").await.expect("remove a");
 
         assert_eq!(
             ctx.secret_store()
@@ -632,10 +641,10 @@ mod tests {
             Some("header.payload.sig".to_string())
         );
         assert_eq!(
-            list_deployments(&ctx)
+            list(&ctx)
                 .expect("list")
                 .into_iter()
-                .map(|d| d.deployment_id)
+                .map(|d| d.origin)
                 .collect::<Vec<_>>(),
             vec!["https://b.test".to_string()]
         );
@@ -647,10 +656,10 @@ mod tests {
 
         for err in [
             ensure_origin(&ctx, "https://a.test", TrustKind::Server, "").expect_err("ensure"),
-            list_deployments(&ctx).expect_err("list"),
+            list(&ctx).expect_err("list"),
             set_label(&ctx, "https://a.test", "x").expect_err("label"),
         ] {
-            assert!(matches!(err, DeploymentError::Storage { .. }), "{err:?}");
+            assert!(matches!(err, OriginError::Storage { .. }), "{err:?}");
             assert_eq!(err.code(), "STORAGE_UNAVAILABLE");
         }
     }

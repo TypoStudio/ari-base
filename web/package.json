@@ -1,6 +1,7 @@
 {
   "name": "@ari/web",
   "private": true,
+  "license": "MIT",
   "version": "0.0.0",
   "type": "module",
   "description": "Ari Base web: dashboard and conversations, served by server/. The example every fork starts from.",
@@ -11,6 +12,7 @@
     "type-check": "tsc --noEmit -p tsconfig.json"
   },
   "dependencies": {
+    "@ari/agent-client": "0.0.0",
     "@ari/agent-ui": "0.0.0",
     "@astryxdesign/core": "0.7.16",
     "@astryxdesign/theme-neutral": "0.7.16",

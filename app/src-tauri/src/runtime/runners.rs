@@ -17,7 +17,7 @@
 //     `ctx.ui().confirm(..)`. `vet()` is untouched: it still decides *whether* to ask and composes
 //     the exact text shown.
 //   - `tauri::Url` → `url::Url`, and origin comparison goes through
-//     [`deployments::canonical_origin`], which is where `servers::origin_of` went.
+//     [`origins::canonical_origin`], which is where `servers::origin_of` went.
 
 use serde::{Deserialize, Serialize};
 use std::path::Path;
@@ -28,7 +28,7 @@ use crate::storage::secrets::{SecretError, SecretScope};
 
 use super::config;
 use super::context::{AppFile, RuntimeContext};
-use super::deployments::canonical_origin;
+use super::origins::canonical_origin;
 use super::native::{NativeConfirm, NativeConfirmKind, NativeDecision};
 use super::SharedRuntime;
 
@@ -2147,12 +2147,12 @@ mod tests {
         fn app_file(&self, f: AppFile) -> std::path::PathBuf {
             self.0.app_file(f)
         }
-        fn deployment_file(
+        fn origin_file(
             &self,
             deployment_id: &str,
-            f: crate::runtime::context::DeploymentFile,
+            f: crate::runtime::context::OriginFile,
         ) -> std::path::PathBuf {
-            self.0.deployment_file(deployment_id, f)
+            self.0.origin_file(deployment_id, f)
         }
         fn secrets(&self) -> &dyn SecretStore {
             &crate::storage::secrets::RefusingSecretStore

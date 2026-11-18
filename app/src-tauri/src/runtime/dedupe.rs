@@ -246,7 +246,7 @@ impl Dedupe {
         // the two statements would be a race, and the schema already states the constraint.
         let inserted = conn.execute(
             "INSERT OR IGNORE INTO commands
-                 (deployment_id, command_id, conversation_id, client_request_id, received_at, state)
+                 (origin, command_id, conversation_id, client_request_id, received_at, state)
              VALUES (?1, ?2, ?3, ?4, strftime('%Y-%m-%dT%H:%M:%fZ', 'now'), ?5)",
             rusqlite::params![
                 deployment_id,
@@ -272,7 +272,7 @@ impl Dedupe {
         let row: Option<(String, Option<Vec<u8>>)> = conn
             .query_row(
                 "SELECT state, result_blob FROM commands
-                 WHERE deployment_id = ?1 AND command_id = ?2",
+                 WHERE origin = ?1 AND command_id = ?2",
                 rusqlite::params![deployment_id, command_id],
                 |row| Ok((row.get(0)?, row.get(1)?)),
             )
@@ -290,7 +290,7 @@ impl Dedupe {
         if state == STATE_DONE {
             let blob = blob.ok_or(DedupeError::Corrupt)?;
             let plaintext = storage
-                .decrypt_blob(COMMANDS_TABLE, &[deployment_id, command_id], &blob)
+                .decrypt_blob(COMMANDS_TABLE, "result_blob", &[deployment_id, command_id], &blob)
                 .map_err(|_| DedupeError::Corrupt)?;
             let result: RecordedResult =
                 serde_json::from_slice(&plaintext).map_err(|_| DedupeError::Corrupt)?;
@@ -322,14 +322,14 @@ impl Dedupe {
             let storage = self.ctx.storage()?;
             let blob = storage
                 .encrypt_blob(
-                    COMMANDS_TABLE,
+                    COMMANDS_TABLE, "result_blob",
                     &[&token.deployment_id, &token.command_id],
                     &plaintext,
                 )
                 .map_err(|_| DedupeError::Corrupt)?;
             storage.conn().execute(
                 "UPDATE commands SET state = ?3, result_blob = ?4
-                 WHERE deployment_id = ?1 AND command_id = ?2",
+                 WHERE origin = ?1 AND command_id = ?2",
                 rusqlite::params![token.deployment_id, token.command_id, STATE_DONE, blob],
             )?;
         }
@@ -361,7 +361,7 @@ impl Dedupe {
             .conn()
             .query_row(
                 "SELECT conversation_id, client_request_id, state, result_blob FROM commands
-                 WHERE deployment_id = ?1 AND command_id = ?2",
+                 WHERE origin = ?1 AND command_id = ?2",
                 rusqlite::params![deployment_id, command_id],
                 |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
             )
@@ -373,7 +373,7 @@ impl Dedupe {
         let duplicate = if state == STATE_DONE {
             let blob = blob.ok_or(DedupeError::Corrupt)?;
             let plaintext = storage
-                .decrypt_blob(COMMANDS_TABLE, &[deployment_id, command_id], &blob)
+                .decrypt_blob(COMMANDS_TABLE, "result_blob", &[deployment_id, command_id], &blob)
                 .map_err(|_| DedupeError::Corrupt)?;
             Duplicate::Recorded(
                 serde_json::from_slice(&plaintext).map_err(|_| DedupeError::Corrupt)?,
@@ -411,7 +411,7 @@ impl Dedupe {
             .conn()
             .query_row(
                 "SELECT result_blob FROM commands
-                 WHERE deployment_id = ?1 AND command_id = ?2 AND state = ?3",
+                 WHERE origin = ?1 AND command_id = ?2 AND state = ?3",
                 rusqlite::params![deployment_id, command_id, STATE_DONE],
                 |row| row.get(0),
             )
@@ -420,7 +420,7 @@ impl Dedupe {
             return Ok(None);
         };
         let plaintext = storage
-            .decrypt_blob(COMMANDS_TABLE, &[deployment_id, command_id], &blob)
+            .decrypt_blob(COMMANDS_TABLE, "result_blob", &[deployment_id, command_id], &blob)
             .map_err(|_| DedupeError::Corrupt)?;
         serde_json::from_slice(&plaintext)
             .map(Some)
@@ -440,7 +440,7 @@ impl Dedupe {
             let storage = self.ctx.storage()?;
             storage.conn().execute(
                 "DELETE FROM commands
-                 WHERE deployment_id = ?1 AND command_id = ?2 AND state = ?3",
+                 WHERE origin = ?1 AND command_id = ?2 AND state = ?3",
                 rusqlite::params![token.deployment_id, token.command_id, STATE_ACCEPTED],
             )?;
         }
@@ -684,8 +684,8 @@ mod tests {
                 .execute(
                     "UPDATE commands SET state = 'done',
                         result_blob = (SELECT result_blob FROM commands
-                                       WHERE deployment_id = ?1 AND command_id = 'cmd_1')
-                     WHERE deployment_id = ?1 AND command_id = 'cmd_2'",
+                                       WHERE origin = ?1 AND command_id = 'cmd_1')
+                     WHERE origin = ?1 AND command_id = 'cmd_2'",
                     rusqlite::params![A],
                 )
                 .expect("move blob");
@@ -739,8 +739,8 @@ mod tests {
             storage
                 .conn()
                 .execute(
-                    "INSERT OR IGNORE INTO deployments (deployment_id, label, added_at)
-                     VALUES (?1, ?1, '2026-09-12T00:00:00.000Z')",
+                    "INSERT OR IGNORE INTO origins (origin, label, trust_kind, added_at)
+                     VALUES (?1, ?1, 'server', '2026-09-12T00:00:00.000Z')",
                     rusqlite::params![deployment_id],
                 )
                 .expect("register deployment");
@@ -756,12 +756,12 @@ mod tests {
             crate::runtime::context::app_file_path(&self.dir, &f)
         }
 
-        fn deployment_file(
+        fn origin_file(
             &self,
             deployment_id: &str,
-            f: crate::runtime::context::DeploymentFile,
+            f: crate::runtime::context::OriginFile,
         ) -> std::path::PathBuf {
-            crate::runtime::context::deployment_file_path(&self.dir, deployment_id, &f)
+            crate::runtime::context::origin_file_path(&self.dir, deployment_id, &f)
         }
 
         fn secrets(&self) -> &dyn crate::storage::secrets::SecretStore {

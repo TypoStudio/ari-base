@@ -33,6 +33,7 @@ use rand_core::OsRng;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpStream;
 
+use simple_issue_tracker_relay_lib::transport::session::SESSION_HEADER;
 use simple_issue_tracker_relay_lib::crypto::envelope::EnvelopeHeader;
 use simple_issue_tracker_relay_lib::crypto::frame::{seal_command, Frame};
 use simple_issue_tracker_relay_lib::crypto::identity::CommandBinding;
@@ -207,11 +208,11 @@ fn next_key_generation() -> u32 {
     NEXT.fetch_add(1, Ordering::SeqCst)
 }
 
-/// `Origin` + `Content-Type: application/json`, and `X-Relay-Session` when there is one.
+/// `Origin` + `Content-Type: application/json`, and `X-Agent-Session` when there is one.
 pub fn json_headers<'a>(origin: &'a str, session: Option<&'a str>) -> Vec<(&'a str, &'a str)> {
     let mut headers = vec![("Origin", origin), ("Content-Type", "application/json")];
     if let Some(session) = session {
-        headers.push(("X-Relay-Session", session));
+        headers.push((SESSION_HEADER, session));
     }
     headers
 }
@@ -250,7 +251,6 @@ impl TestBrowser {
             identity_public: *self.identity.verifying_key(),
             pairing_id: pairing_id.to_string(),
             device_id: device_id.to_string(),
-            account_user_id: "u_alice".into(),
         }
     }
 

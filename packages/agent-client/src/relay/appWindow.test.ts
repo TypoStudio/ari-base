@@ -1,7 +1,8 @@
-// IST-86-4. The app window's road to this computer's agent: the probe, the registration order, and
-// the IPC relay carrying the same sealed frames a browser sends to the port.
+// IST-86-4. The app window's road to this computer's agent: the probe, the attach, and the IPC relay
+// carrying the same sealed frames a browser sends to the port. The registration-order case went with
+// the registration (P2: the app decides by origin and never answers `needs_enrollment`).
 
-import { describe, expect, it, vi } from 'vitest'
+import { describe, expect, it } from 'vitest'
 
 import {
   AppWindowError,
@@ -43,27 +44,23 @@ describe('probeAppWindow', () => {
 
   it('reports whatever the new app answers, a refusal included', async () => {
     const { invoke } = shell({
-      agent_window_status: () => ({ state: 'unavailable', reason: 'relay_disabled' }),
+      agent_window_status: () => ({ state: 'unavailable', reason: 'not_trusted' }),
     })
-    expect(await probeAppWindow(invoke)).toEqual({ state: 'unavailable', reason: 'relay_disabled' })
+    expect(await probeAppWindow(invoke)).toEqual({ state: 'unavailable', reason: 'not_trusted' })
   })
 })
 
 describe('connectAppWindow', () => {
-  it('attaches straight away when this computer is already registered for the account', async () => {
+  it('attaches with this document’s public key', async () => {
     const identity = await createEphemeralIdentity()
-    const enroll = vi.fn()
-    const finalize = vi.fn()
     const { invoke, calls } = shell({
       agent_window_status: () => ({ state: 'ready' }),
       agent_window_attach: () => PAIRED,
     })
 
-    const paired = await connectAppWindow({ invoke, enroll, finalize, identity: async () => identity })
+    const paired = await connectAppWindow({ invoke, identity: async () => identity })
 
     expect(paired).toEqual(PAIRED)
-    expect(enroll).not.toHaveBeenCalled()
-    expect(finalize).not.toHaveBeenCalled()
     expect(calls.map((c) => c.cmd)).toEqual(['agent_window_status', 'agent_window_attach'])
     // Public values only: the key id and the public JWK of this document's key.
     expect(calls[1]!.args).toEqual({
@@ -72,58 +69,21 @@ describe('connectAppWindow', () => {
     })
   })
 
-  it('registers in RLY-4-11 order: the page enrolls, the app proposes, the page finalises', async () => {
-    const identity = await createEphemeralIdentity()
-    const order: string[] = []
-    const enroll = vi.fn(async (body: unknown) => {
-      order.push('enroll')
-      expect(body).toMatchObject({
-        browserKeyId: identity.browserKeyId,
-        browserPublicKey: identity.publicSignJwk,
-      })
-      return { pairingId: 'pair_1', expiresAt: '2099-01-01T00:00:00Z', deploymentOrigin: PAIRED.deploymentId }
-    })
-    const finalize = vi.fn(async (pairingId: string, deviceKeyId: string) => {
-      order.push(`finalize ${pairingId} ${deviceKeyId}`)
-      return {} as never
-    })
+  it.each(['insecure_origin', 'not_trusted'])('throws the reason the app gave (%s), and attaches nothing', async (reason) => {
     const { invoke, calls } = shell({
-      agent_window_status: () => ({ state: 'needs_enrollment' }),
-      agent_window_enroll: (args) => {
-        order.push('propose')
-        expect(args).toEqual({
-          pairingId: 'pair_1',
-          browserKeyId: identity.browserKeyId,
-          browserPublicKey: identity.publicSignJwk,
-        })
-        return { deviceKeyId: 'dk_1' }
-      },
-      agent_window_attach: () => {
-        order.push('attach')
-        return PAIRED
-      },
+      agent_window_status: () => ({ state: 'unavailable', reason }),
     })
-
-    await connectAppWindow({ invoke, enroll, finalize, identity: async () => identity })
-
-    expect(order).toEqual(['enroll', 'propose', 'finalize pair_1 dk_1', 'attach'])
-    expect(calls.map((c) => c.cmd)).not.toContain('agent_loopback_frame')
+    const failure = await connectAppWindow({ invoke, identity: createEphemeralIdentity }).catch((e: unknown) => e)
+    expect(failure).toBeInstanceOf(AppWindowError)
+    expect((failure as AppWindowError).reason).toBe(reason)
+    expect(calls.map((c) => c.cmd)).toEqual(['agent_window_status'])
   })
 
-  it('throws the reason the app gave, and registers nothing', async () => {
-    const enroll = vi.fn()
-    const { invoke } = shell({
-      agent_window_status: () => ({ state: 'unavailable', reason: 'insecure_origin' }),
-    })
-    const failure = await connectAppWindow({
-      invoke,
-      enroll,
-      finalize: vi.fn(),
-      identity: createEphemeralIdentity,
-    }).catch((e: unknown) => e)
-    expect(failure).toBeInstanceOf(AppWindowError)
-    expect((failure as AppWindowError).reason).toBe('insecure_origin')
-    expect(enroll).not.toHaveBeenCalled()
+  it('reads an answer the app no longer gives (an old registration request) as unknown, and attaches nothing', async () => {
+    const { invoke, calls } = shell({ agent_window_status: () => ({ state: 'needs_enrollment' }) })
+    const failure = await connectAppWindow({ invoke, identity: createEphemeralIdentity }).catch((e: unknown) => e)
+    expect((failure as AppWindowError).reason).toBe('unknown')
+    expect(calls.map((c) => c.cmd)).toEqual(['agent_window_status'])
   })
 
   it('reads a refused attach as its reason', async () => {
@@ -133,12 +93,7 @@ describe('connectAppWindow', () => {
         throw 'document_changed'
       },
     })
-    const failure = await connectAppWindow({
-      invoke,
-      enroll: vi.fn(),
-      finalize: vi.fn(),
-      identity: createEphemeralIdentity,
-    }).catch((e: unknown) => e)
+    const failure = await connectAppWindow({ invoke, identity: createEphemeralIdentity }).catch((e: unknown) => e)
     expect((failure as AppWindowError).reason).toBe('document_changed')
   })
 })
@@ -150,14 +105,14 @@ describe('appWindowFetch', () => {
     })
     const response = await appWindowFetch(invoke)('http://127.0.0.1:27411/v1/conversations/c/events?after=3', {
       method: 'GET',
-      headers: { 'X-Relay-Session': 'ses_1' },
+      headers: { 'X-Agent-Session': 'ses_1' },
     })
     expect(response.status).toBe(200)
     expect(await response.json()).toEqual({ ok: true })
     expect(calls[0]!.args).toEqual({
       path: '/v1/conversations/c/events?after=3',
       method: 'GET',
-      headers: [['x-relay-session', 'ses_1']],
+      headers: [['x-agent-session', 'ses_1']],
       body: null,
     })
   })
@@ -178,7 +133,7 @@ describe('appWindowFetch', () => {
     // The app side of the relay: what the shell hands the loopback handler, with the header names
     // in the spelling the handler matches case-insensitively.
     const canonical: Record<string, string> = {
-      'x-relay-session': 'X-Relay-Session',
+      'x-agent-session': 'X-Agent-Session',
       'content-type': 'Content-Type',
     }
     const { invoke, calls } = shell({

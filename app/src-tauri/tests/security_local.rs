@@ -39,6 +39,7 @@ use rand_core::OsRng;
 
 use common::{json_headers, open_sealed, open_session, send, FrameSpec, Reply, TestBrowser};
 
+use simple_issue_tracker_relay_lib::transport::session::SESSION_HEADER;
 use simple_issue_tracker_relay_lib::auth::LeaseGate;
 use simple_issue_tracker_relay_lib::crypto::envelope::EnvelopeHeader;
 use simple_issue_tracker_relay_lib::crypto::frame::{seal_command, verify_and_open, Frame, FrameError};
@@ -78,8 +79,6 @@ const DEVICE_A: &str = "dev_5BsJZSPshSbKBs11uZRzuQ";
 const DEVICE_B: &str = "dev_bbbbbbbbbbbbbbbbbbbbbb";
 const CONV_A: &str = "conv_eBDSuDrJ2V6vMAmsykyHJg";
 const CONV_B: &str = "conv_bbbbbbbbbbbbbbbbbbbbbb";
-const ORG_A: &str = "org_9f3c21";
-const ORG_B: &str = "org_bbbbbb";
 const REQ: &str = "req_8Tdjvus_SJ8G80rLWleiEA";
 /// Short enough that "nothing was waiting" is a fast assertion rather than a 25 second one.
 const LONG_POLL_MS: u64 = 300;
@@ -363,7 +362,7 @@ impl App {
             path,
             &[
                 ("Origin", DEPLOYMENT_A),
-                ("X-Relay-Session", conn.session_id.as_str()),
+                (SESSION_HEADER, conn.session_id.as_str()),
             ],
             None,
         )
@@ -420,15 +419,13 @@ impl App {
     }
 
     /// Puts a conversation in the store the way `conversation.start` would.
-    fn conversation(&self, deployment: &str, conversation_id: &str, org_id: &str, revision: u32) {
+    fn conversation(&self, deployment: &str, conversation_id: &str, revision: u32) {
         turns::create(
             self.ctx.as_ref(),
             &ConversationRow {
                 deployment_id: deployment.into(),
                 conversation_id: conversation_id.into(),
-                kind: "issue".into(),
-                project_id: Some("proj_dev".into()),
-                issue_id: Some("DEV-1284".into()),
+                run_path: "resident".into(),
                 revision,
                 generation: 1,
             },
@@ -439,13 +436,14 @@ impl App {
             deployment,
             conversation_id,
             &conversations::StartMeta {
-                org_id: org_id.into(),
                 workspace_id: "wks_1".into(),
                 runner_id: "rnr_claude".into(),
                 model: "sonnet".into(),
                 mode: "default".into(),
                 effort: None,
                 title: Some("토큰 만료 재로그인".into()),
+                context: None,
+                instructions: None,
             },
         )
         .expect("save the start arguments");
@@ -505,7 +503,7 @@ fn prompt_json(
 #[tokio::test]
 async fn a_forged_origin_is_refused_on_every_route_and_writes_nothing() {
     let app = App::boot().await;
-    app.conversation(DEPLOYMENT_A, CONV_A, ORG_A, 1);
+    app.conversation(DEPLOYMENT_A, CONV_A, 1);
     let conn = app.connect().await;
     let before = app.counts();
 
@@ -539,7 +537,7 @@ async fn a_forged_origin_is_refused_on_every_route_and_writes_nothing() {
 
     for origin in forged {
         for path in &reads {
-            let mut headers = vec![("X-Relay-Session", conn.session_id.as_str())];
+            let mut headers = vec![(SESSION_HEADER, conn.session_id.as_str())];
             if let Some(origin) = origin {
                 headers.push(("Origin", origin));
             }
@@ -555,7 +553,7 @@ async fn a_forged_origin_is_refused_on_every_route_and_writes_nothing() {
         for path in &writes {
             let mut headers = vec![
                 ("Content-Type", "application/json"),
-                ("X-Relay-Session", conn.session_id.as_str()),
+                (SESSION_HEADER, conn.session_id.as_str()),
             ];
             if let Some(origin) = origin {
                 headers.push(("Origin", origin));
@@ -581,7 +579,7 @@ async fn a_forged_origin_is_refused_on_every_route_and_writes_nothing() {
 #[tokio::test]
 async fn a_session_of_one_deployment_is_refused_from_the_other_deployments_origin() {
     let app = App::boot_multi().await;
-    app.conversation(DEPLOYMENT_A, CONV_A, ORG_A, 1);
+    app.conversation(DEPLOYMENT_A, CONV_A, 1);
     let conn = app.connect().await;
     let before = app.counts();
 
@@ -596,7 +594,7 @@ async fn a_session_of_one_deployment_is_refused_from_the_other_deployments_origi
             &path,
             &[
                 ("Origin", DEPLOYMENT_B),
-                ("X-Relay-Session", conn.session_id.as_str()),
+                (SESSION_HEADER, conn.session_id.as_str()),
             ],
             None,
         )
@@ -689,7 +687,7 @@ async fn a_forged_host_is_refused_including_an_absolute_form_target() {
                     ("Host", host.as_str()),
                     ("Origin", DEPLOYMENT_A),
                     ("Content-Type", "application/json"),
-                    ("X-Relay-Session", conn.session_id.as_str()),
+                    (SESSION_HEADER, conn.session_id.as_str()),
                 ],
                 Some(b"{}"),
             )
@@ -715,7 +713,7 @@ async fn a_forged_host_is_refused_including_an_absolute_form_target() {
             &[
                 ("Host", &format!("127.0.0.1:{port}")),
                 ("Origin", DEPLOYMENT_A),
-                ("X-Relay-Session", conn.session_id.as_str()),
+                (SESSION_HEADER, conn.session_id.as_str()),
             ],
             None,
         )
@@ -930,7 +928,7 @@ async fn a_signature_from_an_unapproved_key_over_a_valid_transcript_opens_no_ses
 #[tokio::test]
 async fn an_identical_frame_sent_twice_is_refused_and_never_executed_twice() {
     let app = App::boot().await;
-    app.conversation(DEPLOYMENT_A, CONV_A, ORG_A, 1);
+    app.conversation(DEPLOYMENT_A, CONV_A, 1);
     let conn = app.connect().await;
 
     let frame = app.prompt(&conn, "cmd_replayidentical___", CONV_A);
@@ -960,7 +958,7 @@ async fn an_identical_frame_sent_twice_is_refused_and_never_executed_twice() {
 #[tokio::test]
 async fn the_same_command_resealed_on_a_new_session_replays_the_record_and_runs_once() {
     let app = App::boot().await;
-    app.conversation(DEPLOYMENT_A, CONV_A, ORG_A, 1);
+    app.conversation(DEPLOYMENT_A, CONV_A, 1);
     let path = format!("/v1/conversations/{CONV_A}/commands");
     let command_id = "cmd_resendaftersession";
 
@@ -994,7 +992,7 @@ async fn the_same_command_resealed_on_a_new_session_replays_the_record_and_runs_
 #[tokio::test]
 async fn an_events_poll_replayed_with_an_old_cursor_answers_identically_and_changes_nothing() {
     let app = App::boot().await;
-    app.conversation(DEPLOYMENT_A, CONV_A, ORG_A, 1);
+    app.conversation(DEPLOYMENT_A, CONV_A, 1);
     let conn = app.connect().await;
 
     let log = app.log();
@@ -1022,7 +1020,7 @@ async fn an_events_poll_replayed_with_an_old_cursor_answers_identically_and_chan
 #[tokio::test]
 async fn an_expired_session_id_is_refused_on_reads_and_on_commands() {
     let app = App::boot().await;
-    app.conversation(DEPLOYMENT_A, CONV_A, ORG_A, 1);
+    app.conversation(DEPLOYMENT_A, CONV_A, 1);
     let conn = app.connect().await;
     let frame = app.prompt(&conn, "cmd_afterexpiry_______", CONV_A);
     let before = app.counts();
@@ -1055,7 +1053,7 @@ async fn an_expired_session_id_is_refused_on_reads_and_on_commands() {
 #[tokio::test]
 async fn a_frame_whose_expiry_has_passed_is_refused_and_reserves_nothing() {
     let app = App::boot().await;
-    app.conversation(DEPLOYMENT_A, CONV_A, ORG_A, 1);
+    app.conversation(DEPLOYMENT_A, CONV_A, 1);
     let conn = app.connect().await;
     let before = app.counts();
 
@@ -1080,7 +1078,7 @@ async fn a_frame_whose_expiry_has_passed_is_refused_and_reserves_nothing() {
 #[tokio::test]
 async fn a_permission_answered_a_day_later_is_still_decided() {
     let app = App::boot().await;
-    app.conversation(DEPLOYMENT_A, CONV_A, ORG_A, 1);
+    app.conversation(DEPLOYMENT_A, CONV_A, 1);
     let conn = app.connect().await;
     let (permission_id, request_hash) = raise(&app);
 
@@ -1137,8 +1135,8 @@ async fn a_permission_answered_a_day_later_is_still_decided() {
 #[tokio::test]
 async fn a_refused_lease_stops_a_new_turn_and_leaves_the_running_one_alone() {
     let app = App::boot().await;
-    app.conversation(DEPLOYMENT_A, CONV_A, ORG_A, 1);
-    app.conversation(DEPLOYMENT_A, CONV_B, ORG_A, 1);
+    app.conversation(DEPLOYMENT_A, CONV_A, 1);
+    app.conversation(DEPLOYMENT_A, CONV_B, 1);
     let conn = app.connect().await;
 
     // A turn that is genuinely in flight: it is inside the backend and will not come out until the
@@ -1207,8 +1205,8 @@ async fn a_refused_lease_stops_a_new_turn_and_leaves_the_running_one_alone() {
 #[tokio::test]
 async fn another_deployments_conversation_is_invisible_and_out_of_scope() {
     let app = App::boot_multi().await;
-    app.conversation(DEPLOYMENT_A, CONV_A, ORG_A, 1);
-    app.conversation(DEPLOYMENT_B, CONV_B, ORG_B, 1);
+    app.conversation(DEPLOYMENT_A, CONV_A, 1);
+    app.conversation(DEPLOYMENT_B, CONV_B, 1);
     let conn = app.connect().await;
 
     // Not listed.
@@ -1216,9 +1214,11 @@ async fn another_deployments_conversation_is_invisible_and_out_of_scope() {
     let conversations = list["conversations"].as_array().expect("a list");
     assert_eq!(conversations.len(), 1, "{list}");
     assert_eq!(conversations[0]["conversationId"], CONV_A);
+    // v1 checked the other server's org id here; v2 has no org field, so the check is on the one
+    // thing of the other origin's that could appear: its conversation id.
     assert!(
-        !serde_json::to_string(&list).unwrap().contains(ORG_B),
-        "the other server's org id does not appear either"
+        !serde_json::to_string(&list).unwrap().contains(CONV_B),
+        "the other origin's conversation does not appear anywhere in the list"
     );
 
     // Not readable — a 404, indistinguishable from an id that never existed.
@@ -1261,7 +1261,7 @@ async fn another_deployments_conversation_is_invisible_and_out_of_scope() {
 #[tokio::test]
 async fn a_command_accepted_before_a_crash_is_unverified_after_the_restart() {
     let mut app = App::boot().await;
-    app.conversation(DEPLOYMENT_A, CONV_A, ORG_A, 1);
+    app.conversation(DEPLOYMENT_A, CONV_A, 1);
     let path = format!("/v1/conversations/{CONV_A}/commands");
 
     // One command that finished before the crash, so the two answers can be told apart.
@@ -1320,7 +1320,7 @@ async fn a_command_accepted_before_a_crash_is_unverified_after_the_restart() {
 #[tokio::test]
 async fn a_frame_labelled_device_to_browser_is_refused_and_leaves_no_command_row() {
     let app = App::boot().await;
-    app.conversation(DEPLOYMENT_A, CONV_A, ORG_A, 1);
+    app.conversation(DEPLOYMENT_A, CONV_A, 1);
     let conn = app.connect().await;
     let before = app.counts();
 
@@ -1378,7 +1378,7 @@ async fn a_frame_labelled_device_to_browser_is_refused_and_leaves_no_command_row
 #[tokio::test]
 async fn a_forged_max_seq_frame_does_not_shut_the_session_down() {
     let app = App::boot().await;
-    app.conversation(DEPLOYMENT_A, CONV_A, ORG_A, 1);
+    app.conversation(DEPLOYMENT_A, CONV_A, 1);
     let conn = app.connect().await;
     let before = app.counts();
     let path = format!("/v1/conversations/{CONV_A}/commands");
@@ -1406,7 +1406,7 @@ async fn a_forged_max_seq_frame_does_not_shut_the_session_down() {
 #[tokio::test]
 async fn a_plaintext_body_is_never_accepted_in_place_of_a_frame() {
     let app = App::boot().await;
-    app.conversation(DEPLOYMENT_A, CONV_A, ORG_A, 1);
+    app.conversation(DEPLOYMENT_A, CONV_A, 1);
     let conn = app.connect().await;
     let before = app.counts();
     let path = format!("/v1/conversations/{CONV_A}/commands");
@@ -1426,7 +1426,7 @@ async fn a_plaintext_body_is_never_accepted_in_place_of_a_frame() {
         &[
             ("Origin", DEPLOYMENT_A),
             ("Content-Type", "text/plain"),
-            ("X-Relay-Session", conn.session_id.as_str()),
+            (SESSION_HEADER, conn.session_id.as_str()),
         ],
         Some(&plaintext),
     )
@@ -1471,12 +1471,13 @@ async fn a_plaintext_body_is_never_accepted_in_place_of_a_frame() {
 #[tokio::test]
 async fn a_frame_of_another_protocol_version_is_refused_before_its_signature_is_checked() {
     let app = App::boot().await;
-    app.conversation(DEPLOYMENT_A, CONV_A, ORG_A, 1);
+    app.conversation(DEPLOYMENT_A, CONV_A, 1);
     let conn = app.connect().await;
     let before = app.counts();
     let path = format!("/v1/conversations/{CONV_A}/commands");
 
-    for version in [0u8, 2u8] {
+    // 1 is the downgrade the contract forbids (README §7); 0 and 3 are versions nobody speaks.
+    for version in [0u8, 1u8, 3u8] {
         let command_id = "cmd_wrongversion______";
         let seq = conn.next_seq();
         let spec = FrameSpec {
@@ -1508,7 +1509,7 @@ async fn a_frame_of_another_protocol_version_is_refused_before_its_signature_is_
     // it is observable: a frame that is both an unsupported version and unsigned stops at step 1.
     let command_id = "cmd_versionbeforesig__";
     let spec = FrameSpec {
-        protocol_version: 2,
+        protocol_version: PROTOCOL_VERSION + 1,
         ..FrameSpec::new(
             DEPLOYMENT_A,
             BROWSER_KEY_A,
@@ -1537,7 +1538,7 @@ async fn a_frame_of_another_protocol_version_is_refused_before_its_signature_is_
         &mut |_, _| panic!("de-duplication must not be reached"),
     )
     .expect_err("an unsupported version never opens");
-    assert_eq!(error, FrameError::UnsupportedProtocolVersion { got: 2 });
+    assert_eq!(error, FrameError::UnsupportedProtocolVersion { got: PROTOCOL_VERSION + 1 });
 }
 
 /// There is no route, and no flag, that would give a session without key material.
@@ -1657,7 +1658,7 @@ async fn a_connection_without_key_material_is_refused_and_no_plaintext_route_exi
 #[tokio::test]
 async fn a_get_changes_nothing_even_with_a_body() {
     let app = App::boot().await;
-    app.conversation(DEPLOYMENT_A, CONV_A, ORG_A, 1);
+    app.conversation(DEPLOYMENT_A, CONV_A, 1);
     let conn = app.connect().await;
     let before = app.counts();
 
@@ -1703,7 +1704,7 @@ async fn a_get_changes_nothing_even_with_a_body() {
 #[tokio::test]
 async fn a_body_over_the_cap_is_refused_before_it_is_parsed() {
     let app = App::boot().await;
-    app.conversation(DEPLOYMENT_A, CONV_A, ORG_A, 1);
+    app.conversation(DEPLOYMENT_A, CONV_A, 1);
     let conn = app.connect().await;
     let before = app.counts();
     let path = format!("/v1/conversations/{CONV_A}/commands");
@@ -1717,7 +1718,9 @@ async fn a_body_over_the_cap_is_refused_before_it_is_parsed() {
     // A frame padded to just over the cap — valid in every other way — is refused the same way, so
     // the limit is not something a well-formed request can talk its way past.
     let mut frame = app.prompt(&conn, "cmd_oversizeframe_____", CONV_A);
-    frame.binding.client_request_id = format!("req_{}", "x".repeat(default_cap));
+    // (Padded in `targetDeviceId`: `clientRequestId` is length-checked at decode since protocol v2,
+    // and the point here is the byte cap, which comes first.)
+    frame.binding.target_device_id = format!("dev_{}", "x".repeat(default_cap));
     let reply = app
         .post(&conn, &path, &serde_json::to_vec(&frame).unwrap())
         .await;
@@ -1751,7 +1754,7 @@ async fn a_body_over_the_cap_is_refused_before_it_is_parsed() {
 #[tokio::test]
 async fn a_burst_past_the_sessions_bucket_is_refused_without_processing_the_excess() {
     let app = App::boot().await;
-    app.conversation(DEPLOYMENT_A, CONV_A, ORG_A, 1);
+    app.conversation(DEPLOYMENT_A, CONV_A, 1);
     let conn = app.connect().await;
     let before = app.counts();
 
@@ -1788,7 +1791,7 @@ async fn a_burst_past_the_sessions_bucket_is_refused_without_processing_the_exce
 #[tokio::test]
 async fn no_secret_no_absolute_path_and_no_session_key_reaches_any_answer() {
     let app = App::boot().await;
-    app.conversation(DEPLOYMENT_A, CONV_A, ORG_A, 1);
+    app.conversation(DEPLOYMENT_A, CONV_A, 1);
     let conn = app.connect().await;
 
     // A runner catalogue with everything §3.2 forbids sending — and a CLI environment, which it

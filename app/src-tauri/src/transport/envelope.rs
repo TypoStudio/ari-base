@@ -24,6 +24,7 @@ use crate::crypto::session::Direction;
 use crate::crypto::PROTOCOL_VERSION;
 use crate::runtime::commands::{CommandCore, CommandMeta};
 use crate::runtime::dedupe::Begin;
+use crate::runtime::ids::ConversationId;
 use crate::runtime::protocol::InnerCommand;
 
 use super::session::Session;
@@ -196,7 +197,9 @@ pub fn seal_for_session(
         key_generation: header.key_generation,
         sender_id: header.sender_id,
         target_id: header.target_id,
-        conversation_id: header.conversation_id,
+        // The app seals only for ids it has already checked; one that is not is a bug here, and
+        // nothing is sent rather than a frame the page would refuse.
+        conversation_id: ConversationId::parse(&header.conversation_id).map_err(|_| EnvelopeError::Seal)?,
         seq: header.seq,
         expires_at_ms: header.expires_at_ms,
         direction: header.direction,
@@ -300,7 +303,6 @@ pub async fn run_command(
     let meta = CommandMeta {
         browser_key_id: session.browser_key_id.clone(),
         device_id: session.device_id.clone(),
-        account_user_id: session.account_user_id.clone(),
         local: path.local,
     };
 
@@ -437,7 +439,6 @@ mod tests {
                 deployment_id: DEPLOYMENT_A.into(),
                 browser_key_id: "brw_19CAqY3_VUp3r-nz-R9mxA".into(),
                 device_id: "dev_5BsJZSPshSbKBs11uZRzuQ".into(),
-                account_user_id: "u_alice".into(),
                 key_generation: 0,
                 browser_identity: *signing.verifying_key(),
                 keys,
@@ -577,7 +578,7 @@ mod tests {
     #[test]
     fn a_sealed_response_round_trips_and_carries_no_signature() {
         let f = fixture();
-        let value = serde_json::json!({ "protocolVersions": [1] });
+        let value = serde_json::json!({ "protocolVersions": [PROTOCOL_VERSION] });
         let envelope = seal_json(&f.session, 0, CONTROL_CONVERSATION_ID, NOW, &value).expect("seal");
 
         assert_eq!(envelope.direction, Direction::DeviceToBrowser);

@@ -1,89 +1,52 @@
-// The contract every agent execution target is reached through.
+// The contract the agent connection is reached through.
 //
-// One interface, three implementations: `TauriAgentTransport` (the existing desktop shell),
-// `LocalRelayTransport` (the relay app on this computer) and `RemoteRelayTransport` (the relay app
-// on another computer, via the server). See docs/design-browser-desktop-agent.md §5.
+// One implementation today, `LocalRelayTransport` (the app on this computer, over the loopback or an
+// app window's IPC), and `FakeAgentTransport` for screen tests. The issue tracker's other two — the
+// desktop shell's Tauri IPC (protocol v0) and the server relay — are gone (design §6.1, Q9).
 //
 // Two rules hold the shape of this file:
-//   1. Methods are domain verbs, never command names. A transport that is not Tauri has no
-//      `invoke`, and a generic `invoke(command, args)` passthrough would put arbitrary local
-//      execution one network hop away from the browser.
-//   2. Every argument and return value is a named type exported from here. The wire types were
-//      moved out of the stores that used to own them and are re-exported from their old homes,
-//      so nothing downstream had to change its imports.
-//
-// The eight contract groups below are the ones named in design §5.
+//   1. Methods are domain verbs, never command names. A generic `invoke(command, args)` passthrough
+//      would put arbitrary local execution one network hop away from the page.
+//   2. Every argument and return value is a named type exported from here.
 
 // ── Group 1: capabilities ────────────────────────────────────────────────────
 
 /**
- * A capability group as listed in the dev plan §3 command map. A target answers for each one
- * whether the browser can drive it (`direct`), whether it needs a confirmation on the machine
- * running the agent (`native`), or whether this target cannot do it at all (`unsupported`).
+ * One row of the app's feature table (`protocol/fixtures/capabilities/capabilities.json`, README §8).
+ * The app answers for each whether the page can drive it (`direct`), whether it needs a confirmation
+ * on this computer (`native`), or whether this build cannot do it (`unsupported`). A row the app does
+ * not send counts as `unsupported`: a module that comes back later (`jobs`, `git`) adds its row.
  */
 export type AgentFeature =
   | 'session'
-  /**
-   * Removing a conversation and its transcript, which is not the same question as whether a
-   * conversation can be held. The desktop shell owns the record and can drop it; the relay app
-   * keeps it on the target computer and v1 has no command for it (design §7). Split out so the
-   * 에이전트 관리 screen can hide a delete button instead of offering one that throws.
-   */
+  /** Removing a conversation and its transcript (`conversation.remove`). */
   | 'sessionDelete'
   | 'runners'
   | 'runnerSecrets'
   /**
-   * Asking the target computer what agent CLIs and local model servers it has (`runners.probe`,
-   * RLY-3-1). Split from `runners` because the two are different questions — "may I choose one"
-   * and "may I ask what is installed over there" — and because a target can answer yes to the
-   * first and no to the second.
-   *
-   * `direct` on the relay: probing consents to nothing and writes nothing, and the answer is
-   * masked (no binary paths, README §3.2).
+   * Asking this computer what agent CLIs and local model servers it has (`runners.probe`). Split from
+   * `runners` because "may I choose one" and "may I ask what is installed" are different questions.
    */
   | 'runnerDiscovery'
-  /**
-   * Asking a runner one question and getting its answer (`runners.ask`, RLY-5-106) — the issue
-   * form's 에이전트로 다듬기. Only the loopback: over the relay a control command's result has no
-   * way back yet, and the desktop shell has no such command.
-   */
+  /** Asking a runner one question and getting its answer (`runners.ask`). */
   | 'runnerAsk'
-  | 'projects'
-  /**
-   * App-wide session defaults — idle timeout, MCP connection, default runner (RLY-3-1). They used
-   * to ride on `projects`, which made a target with no project mappings look as though it had no
-   * settings either; they are app-wide (D8) and the mappings are per server, so they are two
-   * answers.
-   */
+  /** The origin's workspaces (`workspace.*`). */
+  | 'workspaces'
+  /** App-wide session defaults — idle timeout, MCP connection, default runner. */
   | 'settings'
   | 'folderPick'
-  | 'git'
-  /**
-   * The commit graph and worktree list (`workspace.git-log`, IST-33). Its own key because an older
-   * relay app answers `git` without this command and refuses the frame outright.
-   */
-  | 'gitGraph'
-  | 'jobs'
   | 'attachments'
   | 'filePick'
-  | 'templates'
   /**
-   * Holding a quick chat — the command palette's conversation (RLY-3-6).
-   *
-   * Separate from `session` because the two are different questions. `session` is "may I hold a
-   * conversation with a CLI on that computer"; this is "is there a quick chat here at all", and
-   * the server-model target answers yes to the second and no to the first. Where the loop runs
-   * differs per target and is not this flag's business: the relay app runs it in the app, the
-   * desktop shell still runs it in the tab, the server target answers through `/api/agent/ask`.
+   * Whether `StartSessionArgs.instructions` is applied to the runner. `unsupported` until P4: the app
+   * stores them sealed and does not yet hand them on (README §3.2).
    */
-  | 'quickChat'
-  | 'triggers'
-  | 'widget'
+  | 'instructions'
 
 export type AgentFeatureSupport = 'direct' | 'native' | 'unsupported'
 
 export interface AgentCapabilities {
-  /** Protocol versions the target speaks. `0` is the legacy Tauri IPC, which has no envelope. */
+  /** Protocol versions the target speaks (`GET /v1/capabilities`). */
   protocolVersions: number[]
   features: Record<AgentFeature, AgentFeatureSupport>
 }
@@ -189,38 +152,29 @@ export interface HttpCandidate {
 
 export type Candidate = CliCandidate | HttpCandidate
 
-export interface ProjectMapping {
-  prefix: string
-  /** Organization the prefix belongs to, recorded when the mapping was saved. */
-  orgId?: string
-  /** Kept with the id so the label still shows after switching to another org. */
-  orgName?: string
-  /**
-   * The checkout on the target computer — **desktop shell only** (RLY-3-11).
-   *
-   * A relay target never sends one: design §5 keeps absolute paths off the protocol in both
-   * directions, and `workspace.list` answers `hasRoot` instead. Optional rather than empty-string so
-   * that "this target does not say where" cannot be mistaken for "no folder is registered"; use
-   * `hasRoot` for the second question and `workspaceId` to address the checkout.
-   */
-  sourcePath?: string
-  /**
-   * The handle a relay target addresses this checkout by (`wks_…`). Absent on the desktop shell,
-   * which has no registry and uses `sourcePath` for both jobs.
-   */
-  workspaceId?: string
-  /**
-   * Whether a folder has actually been chosen for this mapping on the target computer.
-   *
-   * On the relay this is the only truthful answer to "can work start here" — the path that would
-   * have answered it is not sent. The desktop shell has a path or it has nothing, so it fills this
-   * from that.
-   */
-  hasRoot?: boolean
+/**
+ * One of this origin's workspaces (`workspace.list`, README §3.2 and §8) — a folder the user chose on
+ * this computer under a `key` the page named. Addressed by `workspaceId`; `root` is the folder itself,
+ * sent only to a screen on this computer, and `hasRoot` is what every asker is told.
+ */
+export interface WorkspaceFolder {
+  workspaceId: string
+  /** The page's own name for it, `^[A-Za-z0-9][A-Za-z0-9._:/-]{0,127}$`. */
+  key: string
+  hasRoot: boolean
+  /** Only for a screen on this computer. Absent means "not this page's to see", not "not set". */
+  root?: string
+  defaultRunnerId?: string
+  defaultModel?: string
+  defaultEffort?: string
+  registeredAt?: string
+}
+
+/** What `setWorkspaceDefaults` may change. An absent field is left as stored; `''` clears it. */
+export interface WorkspaceDefaults {
   defaultRunnerId?: string
   defaultModel?: string
   extraPrompt?: string
-  /** Thinking effort a new conversation here starts at (IST-111). Wins over the runner's. */
   defaultEffort?: string
 }
 
@@ -255,9 +209,6 @@ export interface SessionSettings {
    */
   readonly mcpConfigured?: boolean
 }
-
-/** The one prompt template. Design used to be a second kind; it is gone — see AgentActions. */
-export type TemplateKind = 'execute'
 
 /** Runners that can hold a resident session, with the wire protocol each speaks. */
 export interface SessionRunner {
@@ -294,20 +245,18 @@ export interface AuthMethod {
 
 export interface AgentSession {
   id: string
-  issueCode: string
   runnerId: string
   model: string
-  cwd?: string
+  /** The workspace it runs in. Absent: the app's default folder. Never a path. */
+  workspaceId?: string
   status: SessionStatus
   createdAt: number
   /** Epoch ms of the last prompt or event. */
   lastActivityAt: number
-  /** What the session is called in lists. The palette conversation passes the question that
-   *  started it; an issue work session leaves it to the desktop, which takes the first line of
-   *  the opening prompt — the same rendered template every time, so prefer issueTitle there. */
+  /** What the session is called in lists: `start.title`, else `context.title` (the app decides). */
   title?: string
-  /** Title of the attached issue, captured when the session started. */
-  issueTitle?: string
+  /** What `startSession` said the conversation is about, returned unchanged by the app. */
+  context?: ConversationContext
   /** Origin of the server this session was started against. Absent on records written before
    *  the desktop started stamping it. See `onThisServer`. */
   server?: string | null
@@ -345,141 +294,34 @@ export interface CliSession {
   modifiedAt: number
 }
 
-export type JobStatus = 'queued' | 'running' | 'succeeded' | 'failed' | 'cancelled'
-export type JobMode = 'design' | 'execute'
-
-export interface ChatMessage {
-  role: 'user' | 'assistant' | 'system'
-  content: string
-}
-
-export interface Job {
-  id: string
-  issueCode: string
-  mode: JobMode
-  runnerId: string
-  model: string
-  status: JobStatus
-  createdAt: number
-  /** Origin of the server this was dispatched from. Absent on records written before the
-   *  desktop started stamping it. See `onThisServer`. */
-  server?: string | null
-  startedAt?: number
-  finishedAt?: number
-  output?: string
-  error?: string
-  messages?: ChatMessage[]
-  /** Native session id (e.g. claude --resume). Passed as-is to subsequent turn dispatches. */
-  sessionId?: string
-  /** CLI transport only — PID of the spawned child process. */
-  pid?: number
-  /** Child is still alive past the soft timeout; continuing to wait. */
-  detached?: boolean
-  /** CLI transport only — absolute path of the file to which the child's stdout is redirected. */
-  stdoutLog?: string
-  /** CLI transport only — absolute path of the file to which the child's stderr is redirected. */
-  stderrLog?: string
-  /**
-   * The workspace the job ran in (RLY-3-4). Present on a relay target and absent on the desktop,
-   * which names the directory instead.
-   *
-   * On a relay target this is the *only* handle to the checkout: `job.list` masks the two log
-   * paths and the pid out of every record, so `stdoutLog`/`stderrLog` are undefined there and
-   * `readJobLog` is how the contents are reached.
-   */
-  workspaceId?: string
-}
-
-export type JobLogStream = 'stdout' | 'stderr'
-
-/**
- * A queued job the target computer saw and left alone, with the reason (IST-23).
- *
- * Not a refusal — another of the owner's computers may have the checkout — but without it the row
- * just sits at "queued". `no_subject`: the server sent no subject code, so there is no project
- * prefix to map. `no_mapping`: no folder mapping for `prefix` on that computer.
- */
-export interface TriggerSkippedJob {
-  jobId: string
-  triggerId: string
-  reason: 'no_subject' | 'no_mapping'
-  prefix: string | null
-}
-
-/** A trigger job the target computer is running right now. */
-export interface TriggerRunningJob {
-  jobId: string
-  triggerId: string
-  sessionId: string | null
-  deadlineMs: number
-}
-
-export interface TriggerState {
-  running: TriggerRunningJob[]
-  skipped: TriggerSkippedJob[]
-  /**
-   * Whether the target computer has a trigger worker at all (RLY-3-11).
-   *
-   * `false` means the question could not be asked — the relay app builds its worker only once it
-   * holds a permission lease for this server, so before sign-in there is nobody to ask. Without this
-   * flag "nothing is held up" and "we could not find out" are the same empty screen, which is the
-   * silent failure RLY-3-10 recorded as D-9.
-   */
-  workerActive: boolean
-}
-
 // ── Group 4: message / control commands ──────────────────────────────────────
 
-export interface StartSessionArgs {
-  issueCode: string
-  issueTitle?: string
-  /** Label for lists. Left out, the desktop takes the first line of the opening prompt — which is
-   *  the system preamble for the palette conversation, identical across every session. */
+/**
+ * What a conversation is about, in the terms of the product built on this app — an issue, a
+ * document, an order (`conversation.start.context`, design §5.2). The app does not interpret it.
+ */
+export interface ConversationContext {
+  kind: string
+  id: string
   title?: string
-  runnerId: string
-  model?: string
-  cwd?: string
-  resumeSessionId?: string
-  permissionMode?: string
-  /** Start without the MCP servers the runner's own config registers. Used by the agent
-   *  conversation, whose tools all run on the connected server. */
-  isolated?: boolean
-  /** The credential a trigger job's session runs under, instead of the shared per-server token.
-   *  It is what lets the server tell an agent's write apart from its owner's — which is what the
-   *  chain limit and the unattended-shell rule are enforced with.
-   *  See docs/design-personal-triggers.md §2. */
-  jobToken?: string
-  /** Everything Rust needs to supervise the job's local abort deadline itself. The webview cannot
-   *  be the one holding that timer: if it freezes, the agent carries on editing files. §3. */
-  jobLease?: {
-    jobId: string
-    claimedBy: string
-    /** Epoch ms captured *before* the claim request went out — the round trip is time already
-     *  spent out of the lease. */
-    requestStartedMs: number
-    serverNow: string
-    leaseUntil: string
-  }
+  meta?: Record<string, unknown>
 }
 
-export interface DispatchArgs {
-  issueCode: string
-  mode: JobMode
+export interface StartSessionArgs {
   runnerId: string
-  model: string
-  prompt: string
-  /** Absolute working directory. The desktop target's way of naming where to run. */
-  cwd?: string
-  /**
-   * The workspace to run in, for a target that addresses checkouts by id (RLY-3-4).
-   *
-   * Preferred over `cwd` on a relay target, which is never given a path and may not supply one
-   * (design §5). Left unset, the relay transport resolves the issue code's project prefix through
-   * the workspace registry.
-   */
+  model?: string
+  /** Label for lists. Left out, the app uses `context.title`. */
+  title?: string
+  /** What the conversation is about. Opaque to the app; returned on the snapshot and the list. */
+  context?: ConversationContext
+  /** Role instructions for this conversation only (design §5.4). Applied from P4 — see `instructions`. */
+  instructions?: string
+  /** One of this origin's workspaces. Absent: the app's default folder. */
   workspaceId?: string
-  messages?: ChatMessage[]
-  previousSessionId?: string
+  resumeSessionId?: string
+  permissionMode?: string
+  /** Start without the MCP servers the runner's own config registers. */
+  isolated?: boolean
 }
 
 // ── Group 5: permission responses ────────────────────────────────────────────
@@ -550,264 +392,7 @@ export interface PermissionAnswer {
   answers: Record<string, string> | null
 }
 
-// ── Group 6: git / file operations ───────────────────────────────────────────
-
-export interface WorktreeStatus {
-  path: string
-  /** null = detached HEAD */
-  branch: string | null
-  dirty: boolean
-}
-
-/** A feature branch as it exists on a remote. `authorName` is the commit author —
- *  git records no pusher identity anywhere. */
-export interface RemoteBranch {
-  remote: string
-  authorName: string
-  authorEmail: string
-  committedAt: string
-  subject: string
-}
-
-/** Local branch vs its remote counterpart. */
-export type PushState = 'notPushed' | 'inSync' | 'localAhead' | 'remoteAhead' | 'diverged'
-
-export interface BranchStatus {
-  branch: string
-  /** False when only a remote carries this branch (someone else pushed it). */
-  local: boolean
-  /** Author of the tip commit — of the local ref when present, else of the remote ref. */
-  authorName: string | null
-  remotes: RemoteBranch[]
-  /** null for remote-only branches. */
-  pushState: PushState | null
-  pushAhead: number
-  pushBehind: number
-  lastCommitAt: string | null
-  lastCommitSubject: string | null
-  /** Commits ahead of develop (or main when develop is absent) */
-  ahead: number | null
-  /** True when the branch never moved from its creation commit — merge state is undecidable. */
-  untouched: boolean
-  worktree: WorktreeStatus | null
-  /** null = the target branch does not exist in this repo */
-  mergedDevelop: boolean | null
-  mergedMain: boolean | null
-  mergedReleaseReady: string[]
-  mergedRelease: string[]
-}
-
-export interface RepoStatus {
-  name: string
-  branches: BranchStatus[]
-  extraWorktrees: WorktreeStatus[]
-}
-
-/** Coarse dev progress used by issue lists. Ordered: none < working < releaseReady < released. */
-export type DevStage = 'none' | 'working' | 'releaseReady' | 'released'
-
-export interface RepoStage {
-  name: string
-  stage: DevStage
-  /** Extra tooltip detail, not a stage of its own. */
-  mergedDevelop: boolean
-  branches: string[]
-}
-
-export interface IssueStage {
-  code: string
-  stage: DevStage
-  /** Only repos carrying a branch for this issue. */
-  repos: RepoStage[]
-}
-
-export interface IssueGitStatus {
-  /**
-   * The checkout the scan walked. Present only on the desktop shell, which answers with an
-   * absolute path; a relay target omits it, because design §5 does not let a path reach a browser
-   * and a field that is always empty is a field somebody eventually fills.
-   */
-  root?: string
-  repos: RepoStatus[]
-}
-
-// The changed-source viewer's wire types (RLY-3-3). They lived in `sourceDiffStore` while the
-// only way to reach them was `invoke`; they are here now for the reason rule 2 of this file's
-// header gives — an argument or a return value of the contract is named here — and re-exported
-// from the store so nothing downstream changed its imports.
-
-export interface ChangedFile {
-  /** Repository-relative, which is what git itself prints. */
-  path: string
-  /** git's own letter: A added, M modified, D deleted, R renamed… */
-  status: string
-  additions: number
-  deletions: number
-  /** A working-tree change that is not in any commit yet. */
-  uncommitted: boolean
-}
-
-/** Why a branch has nothing to show. Listed rather than hidden — see the Rust side. */
-export type EmptyReason = 'noCommits' | 'merged' | 'noBaseline'
-
-/** One commit behind a branch. `merged` means it was found in the baseline by issue code. */
-export interface CommitInfo {
-  sha: string
-  short: string
-  author: string
-  date: string
-  subject: string
-  merged: boolean
-  /** IST-41. Baselines (`develop`, `main`…) that contain a merged commit. Absent from an older
-   *  relay app, and empty for a commit still ahead of the baseline. */
-  baselines?: string[]
-}
-
-export interface BranchChanges {
-  branch: string
-  /** Baseline the committed files are measured against. */
-  base?: string | null
-  /**
-   * Set when the branch has a checkout whose uncommitted changes are readable. **Opaque** — it is
-   * an absolute path on the desktop shell and a repository handle on a relay target, and the only
-   * thing a caller does with it is pass it back or test it for null.
-   */
-  worktree?: string | null
-  files: ChangedFile[]
-  commits: CommitInfo[]
-  emptyReason?: EmptyReason | null
-}
-
-export interface RepoChanges {
-  name: string
-  /**
-   * The handle this repository is addressed by on the next call. An absolute path on the desktop
-   * shell; on a relay target the directory name inside the workspace (design §5 — no path reaches
-   * the browser). Passed back verbatim as `DiffTarget.repoPath`, never parsed.
-   */
-  path: string
-  branches: BranchChanges[]
-}
-
-export interface IssueChanges {
-  /** Absent on a relay target, for the same reason as `IssueGitStatus.root`. */
-  root?: string
-  repos: RepoChanges[]
-}
-
-// The Git graph popup's wire types (IST-33).
-
-export interface GitLogRef {
-  /** `develop`, `origin/develop`, `v1.2.0` — without the `refs/…/` prefix. */
-  name: string
-  kind: 'branch' | 'remote' | 'tag'
-}
-
-export interface GitLogCommit {
-  sha: string
-  /** First parent first; two or more make it a merge. */
-  parents: string[]
-  author: string
-  /** ISO 8601 author date. */
-  date: string
-  subject: string
-  refs: GitLogRef[]
-}
-
-export interface GitLogWorktree {
-  /** A masked name, not a location — relative to the workspace, or the directory's own name. */
-  path: string
-  /** Null when the checkout is detached. */
-  branch: string | null
-  head: string
-  /** The checkout the workspace itself points at. */
-  current: boolean
-  dirty: boolean
-}
-
-export interface GitLogRepo {
-  /** The handle `readGitLog` takes as `repo`: the root's directory name, or a submodule path. */
-  name: string
-  worktrees: GitLogWorktree[]
-}
-
-export interface GitLog {
-  name: string
-  /**
-   * Every repository the workspace answers to — the root first, then its submodules — each with
-   * its worktrees. Empty from a relay that predates submodule graphs, which reads as "only the
-   * root".
-   */
-  repos: GitLogRepo[]
-  /** Newest first, every child before its parents. */
-  commits: GitLogCommit[]
-  worktrees: GitLogWorktree[]
-  hasMore: boolean
-}
-
-/** Which file a diff is wanted for, and from which of the three pictures. */
-export interface DiffTarget {
-  /** `RepoChanges.path` — a handle, not something to build a path out of. */
-  repoPath: string
-  branch: string
-  base?: string | null
-  /** `BranchChanges.worktree` when the file is uncommitted, else null. */
-  worktree?: string | null
-  /** Set when the file was picked under a commit rather than under the branch itself. */
-  commit?: string | null
-  file: ChangedFile
-}
-
-export interface TaskResult {
-  command: string
-  cwd: string
-  exitCode: number | null
-  stdout: string
-  stderr: string
-  durationMs: number
-  truncated: boolean
-  timedOut: boolean
-}
-
-export interface FileProposal {
-  path: string
-  resolvedPath: string
-  exists: boolean
-  diff: string
-  addedLines: number
-  removedLines: number
-  isNew: boolean
-}
-
-export interface BranchResult {
-  branch: string
-  base: string
-  cwd: string
-  alreadyExisted: boolean
-}
-
 // ── Group 8: event subscription ──────────────────────────────────────────────
-
-/**
- * The page a site widget was sitting on when it asked for the agent: the payload of the retired
- * desktop shell's `agent://widget/open`, and the answer to the app's `widget_take_pending`. It comes
- * from a page this app does not control and may be sent with no user action, so nothing here is
- * acted on until the user accepts it (`agentSessionStore.onWidgetOpen`, IST-87).
- */
-export interface WidgetAgentContext {
-  /** Server the widget addressed. Not every window that receives the event is on it. */
-  trackerOrigin: string
-  /** Widget integration key from the host page's script tag. Public by nature. */
-  key: string
-  /** Origin of the calling page as the desktop shell observed it — the one worth showing. */
-  hostOrigin: string | null
-  /** Origin the page claimed to be. Kept apart from the observed one on purpose. */
-  claimedHostOrigin: string
-  pageUrl: string
-  pageTitle?: string | null
-  issueCode?: string | null
-  selection?: string | null
-}
 
 /** One raw runner event, normalized by the consumer into a timeline entry. */
 export interface SessionStreamEvent {
@@ -824,118 +409,12 @@ export interface SessionPermissionResolvedEvent {
   server?: string | null
 }
 
-export interface JobStreamEvent {
-  jobId?: string
-  chunk?: string
-  server?: string | null
-}
-
 /** The event streams a target publishes, and what each one carries. */
 export interface AgentEventMap {
   'session/update': AgentSession
   'session/event': SessionStreamEvent
   'session/permission': SessionPermissionEvent
   'session/permission-resolved': SessionPermissionResolvedEvent
-  'session/widget-open': WidgetAgentContext
-  'job/update': Job
-  'job/stream': JobStreamEvent
-  // RLY-3-6 — a quick chat whose loop runs on the target computer reports through these.
-  'quick/proposal': QuickProposal
-  'quick/navigate': QuickNavigation
-  'quick/tool-result': QuickToolResult
-  // RLY-5-2 — a proposal settled, on every tab rather than only on the one that decided it.
-  'quick/decided': QuickDecision
-}
-
-/** A write the target computer is holding for a decision (`quick.proposal`). */
-export interface QuickProposal {
-  conversationId: string
-  proposalId: string
-  /** The tool that would run — `create_issue`, `start_issue_work`, … */
-  kind: string
-  summary: string
-  payload: Record<string, unknown>
-}
-
-/**
- * Where the screen that asked should go (`quick.navigate`).
- *
- * `targetTabId` is the id the prompt carried. A tab applies it only when it is its own —
- * one question must not move every open tab (design §5).
- */
-export interface QuickNavigation {
-  conversationId: string
-  targetTabId: string
-  /** A route name, with whatever that route needs — the `navigate_to` answer, carried across. */
-  route: string
-  label: string
-  params: Record<string, unknown>
-  filters: Record<string, unknown> | null
-}
-
-/**
- * A held write of a quick chat, settled (`quick.decided`).
- *
- * Published to every tab: the one that pressed the button already knows, and the one that did not
- * is the reason the event exists (design §8 "첫 응답만 적용하고 다른 탭에는 결정 상태를 전달한다").
- * `decidedByTabId` is what lets a tab tell the two apart. `jobId` appears on the launch of an
- * approved `start_issue_work`, not on the decision itself.
- */
-export interface QuickDecision {
-  conversationId: string
-  proposalId: string
-  decision: 'allow' | 'deny'
-  decidedByTabId: string
-  jobId: string | null
-}
-
-/** One settled tool call of a quick chat (`quick.tool-result`). A summary, not a result body. */
-export interface QuickToolResult {
-  conversationId: string
-  toolCallId: string
-  ok: boolean
-  summary: string
-}
-
-/**
- * What a target that runs the quick-chat loop itself offers on top of `AgentTransport` (RLY-3-6).
- *
- * Deliberately not part of `AgentTransport`: the desktop shell answers `quickChat: 'direct'` and
- * has none of these, because there the loop runs in the tab (`utils/agentLocalLoop.ts`). A method
- * that threw on a target whose capabilities say `direct` would be a contradiction, so the methods
- * only exist where they work and the store narrows with `runsQuickChat()`.
- */
-export interface QuickChatTransport {
-  /** Starts a `kind: "quick"` conversation and answers with its id. */
-  startQuickChat(args: QuickChatStartArgs): Promise<string>
-  /**
-   * One question. The turn runs on the target computer and reports as events. `attachmentIds` are
-   * uploads to this conversation (IST-7), resolved by the app as `conversation.prompt`'s are.
-   */
-  sendQuickPrompt(
-    conversationId: string,
-    text: string,
-    browserTabId: string,
-    attachmentIds?: string[],
-  ): Promise<void>
-  /** Ends the turn in flight. The conversation and its transcript stay. */
-  interruptQuickChat(conversationId: string): Promise<void>
-  /**
-   * Decides a held write. `browserTabId` is this tab's own name, echoed back on `quick.decided` so
-   * the sibling tabs can tell this decision from their own (RLY-5-2).
-   */
-  approveQuickProposal(
-    conversationId: string,
-    proposalId: string,
-    decision: 'allow' | 'deny',
-    browserTabId?: string,
-  ): Promise<void>
-  /** Launches an approved `start_issue_work`. Once per command id, wherever it is sent from. */
-  startQuickIssueWork(
-    conversationId: string,
-    proposalId: string,
-    browserTabId?: string,
-  ): Promise<void>
 }
 
 /** `runners.ask` (RLY-5-106). */
@@ -948,26 +427,6 @@ export interface RunnerAskArgs {
   attachmentIds?: string[]
   /** How hard to think (RLY-5-112). Absent: the runner's own default. */
   effort?: 'low' | 'medium' | 'high'
-}
-
-export interface QuickChatStartArgs {
-  orgId: string
-  runnerId: string
-  model?: string
-  permissionMode?: string
-  title?: string
-  /**
-   * Where the runner works (IST-6): a `wks_` workspace or a `fld_` folder from `pickWorkFolder`.
-   * Absent is the app's default folder.
-   */
-  workspaceId?: string
-}
-
-/** Whether this target runs the quick-chat loop itself. */
-export function runsQuickChat(
-  transport: AgentTransport | null,
-): transport is AgentTransport & QuickChatTransport {
-  return !!transport && typeof (transport as Partial<QuickChatTransport>).startQuickChat === 'function'
 }
 
 export type AgentEventChannel = keyof AgentEventMap
@@ -1014,7 +473,7 @@ export interface AgentTransport {
   // 1. Capabilities — what this target can be asked for at all.
   capabilities(): Promise<AgentCapabilities>
 
-  // 2. Runner / project metadata (runners, mappings, session defaults, templates).
+  // 2. Runner / workspace metadata (runners, workspaces, session defaults).
   probeRunners(): Promise<Candidate[]>
   listRunners(): Promise<Runner[]>
   addRunner(runner: Runner): Promise<Runner>
@@ -1033,42 +492,26 @@ export interface AgentTransport {
   /** One question to a runner, its answer as text (RLY-5-106). See `RunnerAskArgs`. */
   askRunner(args: RunnerAskArgs): Promise<string>
   listSessionRunners(): Promise<SessionRunner[]>
-  listProjectMappings(): Promise<ProjectMapping[]>
-  setProjectMapping(mapping: ProjectMapping): Promise<ProjectMapping>
-  removeProjectMapping(prefix: string, orgId?: string): Promise<void>
+  /** `workspace.list` — this origin's workspaces (README §3.2). */
+  listWorkspaces(): Promise<WorkspaceFolder[]>
+  /**
+   * `workspace.register-root { key }` — asks **this computer** to open its folder chooser for the
+   * workspace named `key`, creating it on first use and replacing its root after (README §3.2). The
+   * chosen path never travels to the page except as `root` to a screen on this computer. A cancelled
+   * or unshowable dialog is `native_confirm_required`.
+   */
+  registerWorkspaceRoot(key: string): Promise<WorkspaceFolder>
+  /** `workspace.set-defaults`. An absent field is left as stored; `''` clears it. */
+  setWorkspaceDefaults(workspaceId: string, defaults: WorkspaceDefaults): Promise<WorkspaceFolder>
+  /** `workspace.remove`. */
+  removeWorkspace(workspaceId: string): Promise<void>
   /** Native folder picker. Resolves to null when the user cancels, which is not an error. */
   pickFolder(title?: string): Promise<string | null>
   /**
-   * Gives a project mapping its checkout, by asking the **target computer** to open its folder
-   * chooser (RLY-5-53).
-   *
-   * Separate from [`pickFolder`](AgentTransport.pickFolder) because the two answer different
-   * questions. `pickFolder` returns a path to this window, which only a shell running on the target
-   * machine can do. This one returns the *mapping*: over the relay the path never crosses, so
-   * `hasRoot` is the whole answer, and the dialog happens over there.
-   *
-   * Optional: a transport with no registry (the server model) does not implement it.
-   */
-  registerProjectRoot?(mapping: {
-    prefix: string
-    orgId?: string
-    workspaceId?: string
-  }): Promise<ProjectMapping>
-  /**
-   * A working folder for the quick chat, chosen in the **target computer's** folder dialog (IST-6).
-   *
-   * `id` is what the quick chat is started with: the path itself on the desktop shell, a `fld_`
-   * handle on a relay, where the path never crosses the protocol. `name` is the folder's last
-   * component for the picker label, when the target says it. Null when the user cancels.
-   *
-   * Optional: without it the caller falls back to [`pickFolder`](AgentTransport.pickFolder).
-   */
-  pickWorkFolder?(): Promise<{ id: string; name?: string } | null>
-  /**
    * The default working folder, chosen in the **target computer's** folder dialog (RLY-5-122).
    *
-   * `setSessionSettings` cannot carry it over a relay — it is an absolute path (design §5) — so this
-   * is the relay's road, like `registerProjectRoot` is for a project's checkout. `clear` goes back
+   * `setSessionSettings` cannot carry it — it is an absolute path (design §5) — so this is its road,
+   * like `registerWorkspaceRoot` is for a workspace's folder. `clear` goes back
    * to the app's own folder without a dialog. The answer is the settings as `getSessionSettings`
    * reads them; `defaultCwd` holds the path only when this browser is on that computer. A cancelled
    * dialog is `native_confirm_required`.
@@ -1078,12 +521,8 @@ export interface AgentTransport {
   pickDefaultCwd?(opts?: { clear?: boolean }): Promise<SessionSettings>
   getSessionSettings(): Promise<SessionSettings>
   setSessionSettings(settings: SessionSettings): Promise<SessionSettings>
-  readTemplate(kind: TemplateKind): Promise<string>
-  /** The template as it ships. `readTemplate` returns the edited copy, so it cannot answer this. */
-  readDefaultTemplate(kind: TemplateKind): Promise<string>
-  writeTemplate(kind: TemplateKind, content: string): Promise<void>
 
-  // 3. Conversation / job queries — state that already exists on the target.
+  // 3. Conversation queries — state that already exists on the target.
   listSessions(): Promise<AgentSession[]>
   readSessionTranscript(sessionId: string, maxBytes: number): Promise<string>
   /**
@@ -1092,37 +531,15 @@ export interface AgentTransport {
    * `readSessionTranscript` returned.
    */
   readOlderTranscript?(sessionId: string): Promise<{ text: string; more: boolean }>
-  /**
-   * The conversations the CLI already has on disk for one checkout.
-   *
-   * `target` is whatever addresses a checkout on this transport: an absolute path on the desktop
-   * shell, a `wks_` workspace id (or a project prefix) on a relay. It is never parsed by the caller.
-   */
-  listCliSessions(target: string, limit: number): Promise<CliSession[]>
+  /** `workspace.cli-sessions` — the conversations the CLI already has on disk for one workspace. */
+  listCliSessions(workspaceId: string, limit: number): Promise<CliSession[]>
   listPendingPermissions(sessionId: string): Promise<PermissionRequest[]>
-  listJobs(): Promise<Job[]>
-  getJob(jobId: string): Promise<Job | null>
-  readJobLog(jobId: string, stream: JobLogStream, tailBytes?: number): Promise<string>
-  /**
-   * The personal-trigger state of the target computer: which jobs it is running, and which queued
-   * jobs it left alone and why (RLY-3-7, IST-23).
-   *
-   * A read and only a read. Nothing in the answer carries a prompt, an issue title or a path.
-   */
-  listTriggerState(): Promise<TriggerState>
 
-  /**
-   * Asks the target to list its trigger queue now instead of at the end of its poll interval
-   * (IST-28). Only the loopback relay has it; elsewhere the queue is polled on its own timer.
-   */
-  pollTriggersNow?(): Promise<void>
-
-  // 4. Message / control commands — everything that moves a conversation or job forward.
+  // 4. Message / control commands — everything that moves a conversation forward.
   startSession(args: StartSessionArgs): Promise<AgentSession>
   /**
-   * `attachmentIds` are what `stageDroppedFile`/`pickFiles` returned for this target (RLY-3-5).
-   * The relay resolves them to files on the agent computer; the Tauri target's ids *are* paths and
-   * it inlines them the way the palette always has. Either way the caller never holds a path.
+   * `attachmentIds` are what `stageDroppedFile`/`pickFiles` returned (RLY-3-5). The app resolves
+   * them to files on its side; the caller never holds a path.
    */
   sendPrompt(sessionId: string, prompt: string, attachmentIds?: string[]): Promise<void>
   interruptSession(sessionId: string): Promise<void>
@@ -1134,37 +551,12 @@ export interface AgentTransport {
   /** IST-111. `''` returns to the runner's default. */
   setSessionEffort(sessionId: string, effort: string): Promise<void>
   authenticateSession(sessionId: string, methodId: string): Promise<void>
-  dispatchJob(args: DispatchArgs): Promise<Job>
-  cancelJob(jobId: string): Promise<void>
 
   // 5. Permission responses — the one call that unblocks a waiting agent.
   respondPermission(answer: PermissionAnswer): Promise<void>
 
-  // 6. Git / file operations. Read-only scans plus the two guarded writes.
-  scanIssueGitStatus(issueCode: string, fetch: boolean): Promise<IssueGitStatus>
-  /** `releaseBranches` (IST-115-4) replaces the target's own idea of "released"; omitted = its own. */
-  scanIssueStages(issueCodes: string[], releaseBranches?: string[]): Promise<IssueStage[]>
-  /** The changed-file tree behind an issue's branches (RLY-3-3). */
-  scanIssueChanges(issueCode: string): Promise<IssueChanges>
-  /** One file's unified diff. `issueCode` names the scan the target came out of. */
-  readIssueFileDiff(issueCode: string, target: DiffTarget): Promise<string>
-  /**
-   * The files one commit touched — how work that has already merged is reached. `issueCode` and
-   * `repoPath` say which checkout: the shell resolves the second, a relay target the first.
-   */
-  readCommitFiles(issueCode: string, repoPath: string, sha: string): Promise<ChangedFile[]>
-  /**
-   * A project's commit graph and worktrees (IST-33). `skip` asks for the page after the first;
-   * `repo` is a handle from `GitLog.repos`, and none means the root.
-   */
-  readGitLog(projectPrefix: string, skip?: number, repo?: string): Promise<GitLog>
-  runTask(command: string, cwd: string): Promise<TaskResult>
-  proposeFileChange(cwd: string, path: string, content: string): Promise<FileProposal>
-  createBranch(cwd: string, name: string, base: string | null): Promise<BranchResult>
-
-  // 7. Attachments. The strings these return and take are **opaque handles**, not paths: the
-  //    Tauri target mints staged file paths, the relay mints `att_` ids (RLY-3-5). A caller that
-  //    parses one is reading something the next target will spell differently.
+  // 7. Attachments. The strings these return and take are **opaque handles** (`att_` ids), not
+  //    paths (RLY-3-5).
   pickFiles(title?: string, conversationId?: string): Promise<string[]>
   stageDroppedFile(name: string, data: string, options?: StageOptions): Promise<string>
   readAttachmentPreview(handle: string): Promise<string | null>

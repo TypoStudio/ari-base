@@ -20,7 +20,7 @@ pub mod tauri_ctx;
 pub mod acp;
 pub mod codex;
 pub mod config;
-pub mod deployments;
+pub mod origins;
 pub mod probe;
 pub mod runner_ask;
 pub mod runners;
@@ -32,7 +32,6 @@ pub mod transports;
 pub mod mcp;
 pub mod mcp_proxy;
 pub mod picked;
-pub mod quick_folders;
 pub mod projects;
 pub mod sandbox;
 pub mod vault;
@@ -41,6 +40,8 @@ pub mod vault;
 pub mod commands;
 pub mod dedupe;
 pub mod outbox;
+/// Ids that validate themselves at decode (plan P3 §1.8).
+pub mod ids;
 pub mod protocol;
 pub mod turns;
 
@@ -52,9 +53,8 @@ pub mod conversations;
 /// The permission table — opaque ids out, the CLI's own request id in.
 pub mod permissions;
 
-// ---- RLY-3-6: 빠른대화 조정기 ----
-/// The model↔tool loop of a `kind: "quick"` conversation, run in the app rather than in a tab.
-pub mod quickchat;
+/// One-shot conversations: one model call per prompt, for a runner that holds no session.
+pub mod oneshot;
 
 // ---- RLY-3-2: 워크스페이스 ----
 /// The `wks_` registry: the id a browser names instead of an absolute path.
@@ -80,8 +80,8 @@ mod tests;
 use std::sync::Arc;
 
 pub use context::{
-    AppFile, DeploymentFile, EventScope, RuntimeContext, RuntimeError, SharedStorageSlot,
-    StorageRef, DEPLOYMENTS_DIR,
+    AppFile, OriginFile, EventScope, RuntimeContext, RuntimeError, SharedStorageSlot,
+    StorageRef, ORIGINS_DIR,
 };
 pub use events::{EventFilter, EventSink, RuntimeEvent};
 pub use native::{NativeConfirm, NativeConfirmKind, NativeDecision, NativeUi};

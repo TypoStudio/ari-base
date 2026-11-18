@@ -58,6 +58,11 @@ pub enum StorageError {
     /// The stored key exists but is not a 32-byte hex string. Someone edited the credential store;
     /// overwriting it would throw away every encrypted row, so this is reported instead.
     MalformedStorageKey,
+    /// The database is there and the credential store has no key for it (security review S-35).
+    /// The key is stored before the file is first created, so this can only mean the key was lost;
+    /// minting a new one would start an empty-looking store beside rows nobody can read. Nothing is
+    /// created. Recovery until the settings screen has a reset is deleting the file by hand.
+    StorageKeyLost { path: PathBuf },
     Io {
         path: PathBuf,
         source: std::io::Error,
@@ -85,6 +90,12 @@ impl std::fmt::Display for StorageError {
             StorageError::MalformedStorageKey => {
                 write!(f, "the stored storage key is not {STORAGE_KEY_LEN} hex bytes")
             }
+            StorageError::StorageKeyLost { path } => write!(
+                f,
+                "{} exists but the protected store has no key for it; the rows cannot be read \
+                 (delete the file to start over)",
+                path.display()
+            ),
             StorageError::Io { path, source } => write!(f, "{}: {source}", path.display()),
             StorageError::Sqlite { context, source } => write!(f, "{context}: {source}"),
             StorageError::Schema(msg) => write!(f, "{msg}"),
@@ -145,10 +156,13 @@ impl Storage {
         let lock = Lock::acquire(&dir.join(LOCK_FILE_NAME))?;
         // Then the key, before the database file is touched. A store that cannot give up the key
         // means the rows could not be read anyway, and creating an empty database would only hide
-        // that behind a "new install" look.
-        let key = load_or_create_storage_key(secrets)?;
+        // that behind a "new install" look. A database whose key is gone is refused for the same
+        // reason (S-35): the key is stored before the file is created, so never one without the
+        // other except by loss.
+        let db_path = dir.join(db::DB_FILE_NAME);
+        let key = load_or_create_storage_key(secrets, &db_path)?;
         let install_id = device::device_install_id(secrets)?;
-        let conn = db::open(&dir.join(db::DB_FILE_NAME))?;
+        let conn = db::open(&db_path)?;
 
         Ok(Storage {
             dir: dir.to_path_buf(),
@@ -172,24 +186,27 @@ impl Storage {
         &self.install_id
     }
 
-    /// Seals a `*_blob` column value. `primary_key` is that row's key, in schema order.
+    /// Seals a `*_blob` column value. `column` is the column it goes in and `primary_key` that
+    /// row's key, in schema order — both part of the associated data (plan P3 §2.3).
     pub fn encrypt_blob(
         &self,
         table: &str,
+        column: &str,
         primary_key: &[&str],
         plaintext: &[u8],
     ) -> Result<Vec<u8>, StorageError> {
-        db::encrypt_blob(&self.key, table, primary_key, plaintext)
+        db::encrypt_blob(&self.key, table, column, primary_key, plaintext)
     }
 
-    /// Opens a `*_blob` column value sealed by `encrypt_blob` for the same row.
+    /// Opens a `*_blob` column value sealed by `encrypt_blob` for the same row and column.
     pub fn decrypt_blob(
         &self,
         table: &str,
+        column: &str,
         primary_key: &[&str],
         blob: &[u8],
     ) -> Result<Vec<u8>, StorageError> {
-        db::decrypt_blob(&self.key, table, primary_key, blob)
+        db::decrypt_blob(&self.key, table, column, primary_key, blob)
     }
 
     /// Records one conversation event and returns the sequence number it was given.
@@ -217,7 +234,7 @@ impl Storage {
             .conn
             .query_row(
                 "SELECT generation FROM conversations
-                 WHERE deployment_id = ?1 AND conversation_id = ?2",
+                 WHERE origin = ?1 AND conversation_id = ?2",
                 rusqlite::params![deployment_id, conversation_id],
                 |row| row.get(0),
             )
@@ -232,7 +249,7 @@ impl Storage {
             .conn
             .query_row(
                 "SELECT COALESCE(MAX(seq), 0) + 1 FROM events
-                 WHERE deployment_id = ?1 AND conversation_id = ?2 AND generation = ?3",
+                 WHERE origin = ?1 AND conversation_id = ?2 AND generation = ?3",
                 rusqlite::params![deployment_id, conversation_id, generation],
                 |row| row.get(0),
             )
@@ -245,6 +262,7 @@ impl Storage {
         let seq_text = seq.to_string();
         let blob = self.encrypt_blob(
             EVENTS_TABLE,
+            "payload_blob",
             &[deployment_id, conversation_id, &generation_text, &seq_text],
             payload,
         )?;
@@ -252,7 +270,7 @@ impl Storage {
         self.conn
             .execute(
                 "INSERT INTO events
-                     (deployment_id, conversation_id, generation, seq, kind, payload_blob, created_at)
+                     (origin, conversation_id, generation, seq, kind, payload_blob, created_at)
                  VALUES (?1, ?2, ?3, ?4, ?5, ?6, strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))",
                 rusqlite::params![deployment_id, conversation_id, generation, seq, kind, blob],
             )
@@ -265,12 +283,14 @@ impl Storage {
     }
 }
 
-/// Reads the storage key, creating it with OS randomness on first run.
+/// Reads the storage key, creating it with OS randomness on first run — and only on a first run:
+/// beside an existing `db_path` a missing key is [`StorageError::StorageKeyLost`].
 ///
 /// Hex rather than raw bytes because a credential store entry is a string on every platform this
 /// app targets, and hex survives the round trip without an encoding question.
 fn load_or_create_storage_key(
     secrets: &dyn SecretStore,
+    db_path: &Path,
 ) -> Result<[u8; STORAGE_KEY_LEN], StorageError> {
     if let Some(existing) = secrets.get(SecretScope::App, NAME_STORAGE_KEY)? {
         let bytes = hex_decode(&existing).ok_or(StorageError::MalformedStorageKey)?;
@@ -278,6 +298,11 @@ fn load_or_create_storage_key(
             .try_into()
             .map_err(|_| StorageError::MalformedStorageKey)?;
         return Ok(key);
+    }
+    if db_path.exists() {
+        return Err(StorageError::StorageKeyLost {
+            path: db_path.to_path_buf(),
+        });
     }
 
     let key: [u8; STORAGE_KEY_LEN] = random_bytes();
@@ -370,11 +395,11 @@ mod tests {
         );
 
         let sealed = storage
-            .encrypt_blob("outbox", &["https://a.test", "1"], b"envelope")
+            .encrypt_blob("commands", "result_blob", &["https://a.test", "1"], b"envelope")
             .expect("seal");
         assert_eq!(
             storage
-                .decrypt_blob("outbox", &["https://a.test", "1"], &sealed)
+                .decrypt_blob("commands", "result_blob", &["https://a.test", "1"], &sealed)
                 .expect("open"),
             b"envelope"
         );
@@ -388,35 +413,47 @@ mod tests {
         let sealed = {
             let storage = Storage::open_in(dir.path(), &secrets).expect("first open");
             storage
-                .encrypt_blob("outbox", &["https://a.test", "1"], b"envelope")
+                .encrypt_blob("commands", "result_blob", &["https://a.test", "1"], b"envelope")
                 .expect("seal")
         };
 
         let storage = Storage::open_in(dir.path(), &secrets).expect("second open");
         assert_eq!(
             storage
-                .decrypt_blob("outbox", &["https://a.test", "1"], &sealed)
+                .decrypt_blob("commands", "result_blob", &["https://a.test", "1"], &sealed)
                 .expect("open"),
             b"envelope",
             "a restart must still read what the previous run wrote"
         );
     }
 
+    /// Security review S-35. A database whose key the credential store no longer has is refused —
+    /// not given a new key that would start an empty-looking store beside rows nobody can read —
+    /// and nothing is created or changed: no key, no new rows.
     #[test]
-    fn a_key_from_another_install_cannot_read_the_rows() {
+    fn a_database_without_its_key_is_not_given_a_new_one() {
         let dir = tempfile::tempdir().expect("temp dir");
         let sealed = {
             let storage = Storage::open_in(dir.path(), &InMemorySecretStore::new()).expect("open");
             storage
-                .encrypt_blob("outbox", &["https://a.test", "1"], b"envelope")
+                .encrypt_blob("commands", "result_blob", &["https://a.test", "1"], b"envelope")
                 .expect("seal")
         };
+        let before = std::fs::read(dir.path().join(db::DB_FILE_NAME)).expect("the file");
 
-        // Same directory, empty credential store: a fresh key is created and the old rows stay
-        // shut. This is the "키를 잃으면 … 복구할 수 없음" case from design §7.2.
-        let storage = Storage::open_in(dir.path(), &InMemorySecretStore::new()).expect("open");
+        // Same directory, a credential store that lost the key.
+        let secrets = InMemorySecretStore::new();
+        let err = Storage::open_in(dir.path(), &secrets).expect_err("refused");
+        assert!(matches!(err, StorageError::StorageKeyLost { .. }), "{err}");
+        assert_eq!(
+            secrets.get(SecretScope::App, NAME_STORAGE_KEY).unwrap(),
+            None,
+            "no new key was minted"
+        );
+        assert_eq!(std::fs::read(dir.path().join(db::DB_FILE_NAME)).unwrap(), before);
+        // A key of another install still cannot read what was sealed — the AEAD half of design §7.2.
         assert!(matches!(
-            storage.decrypt_blob("outbox", &["https://a.test", "1"], &sealed),
+            db::decrypt_blob(&[7u8; 32], "commands", "result_blob", &["https://a.test", "1"], &sealed),
             Err(StorageError::Crypto)
         ));
     }

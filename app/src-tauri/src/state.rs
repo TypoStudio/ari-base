@@ -13,7 +13,7 @@ use std::sync::{Arc, Mutex};
 
 use serde::{Deserialize, Serialize};
 
-use crate::runtime::deployments::DeploymentRecord;
+use crate::runtime::origins::OriginRecord;
 use crate::storage::Storage;
 
 /// How a single deployment server connection is doing. The labels are the ones the design
@@ -73,7 +73,7 @@ impl AppState {
     /// its `status` — re-reading the table must not silently resume a connection the user paused —
     /// and a newly added one starts paused if the global pause is on, because "전체" means the
     /// whole app and not just the servers that were there when it was ticked.
-    pub fn set_deployments(&mut self, records: &[DeploymentRecord]) {
+    pub fn set_deployments(&mut self, records: &[OriginRecord]) {
         // An origin row is connected unless it is paused: no registration is left to give a
         // verdict of its own.
         let fresh = if self.paused_all {
@@ -84,10 +84,10 @@ impl AppState {
         let next: Vec<Deployment> = records
             .iter()
             .map(|record| Deployment {
-                deployment_id: record.deployment_id.clone(),
+                deployment_id: record.origin.clone(),
                 label: record.label.clone(),
                 status: self
-                    .find(&record.deployment_id)
+                    .find(&record.origin)
                     .map(|existing| existing.status)
                     .unwrap_or(fresh),
             })
@@ -205,11 +205,11 @@ mod tests {
     /// An origin row is connected unless it is paused: there is no registration to wait for.
     #[test]
     fn an_origin_row_reads_연결됨_unless_paused() {
-        let record = DeploymentRecord {
-            deployment_id: "http://localhost:5173".into(),
+        let record = OriginRecord {
+            origin: "http://localhost:5173".into(),
             label: "로컬 도커".into(),
+            trust_kind: crate::runtime::origins::TrustKind::Standalone,
             added_at: "2026-09-16T00:00:00.000Z".into(),
-            remote_enabled: false,
         };
         let mut state = AppState::default();
         state.set_deployments(std::slice::from_ref(&record));

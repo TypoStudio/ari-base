@@ -5,8 +5,8 @@
 //! need and nothing the gate does:
 //!
 //! - [`StartMeta`] — the `conversation.start` arguments, sealed into `conversations.start_blob`.
-//!   §4.2 makes `orgId`, `workspaceId`, `runnerId`, `model`, `mode` and `title` required fields of
-//!   `conversation.snapshot`, and **no recorded event carries them**: the transcript holds
+//!   §4.2 makes `runnerId`, `model`, `mode` and `title` fields of `conversation.snapshot` (with
+//!   `workspaceId` and `context` when given), and **no recorded event carries them**: the transcript holds
 //!   `command.accepted`/`command.completed`, not the command's arguments. Without this column a
 //!   snapshot read after a restart could only guess, so the start writes them down once.
 //! - the **join** between a protocol `conv_…` and the session id `sessions::start` minted. It was
@@ -45,10 +45,11 @@ pub const SNAPSHOT_EVENTS: usize = 200;
 /// Serialised into one sealed column rather than into columns of its own: none of these is queried
 /// on, and every one of them is business data (design §7.1). A column per field would be six more
 /// plaintext values in the file for no lookup.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct StartMeta {
-    pub org_id: String,
+    /// The `wks_` id the conversation was started in; empty is the app's default folder.
+    #[serde(default)]
     pub workspace_id: String,
     pub runner_id: String,
     pub model: String,
@@ -59,15 +60,60 @@ pub struct StartMeta {
     pub effort: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub title: Option<String>,
+    /// `conversation.start.context`. Sealed in `conversations.context_blob`, not in `start_blob`
+    /// (plan P3 §2.2): written once at the start by [`save_context`], read back by [`load_start`].
+    #[serde(skip)]
+    pub context: Option<super::protocol::ConversationContext>,
+    /// `conversation.start.instructions`, beside `context`. Stored, not yet applied (P4).
+    #[serde(skip)]
+    pub instructions: Option<super::protocol::Instructions>,
+}
+
+/// What `conversations.context_blob` holds: the page's own `context` and `instructions`.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+struct ContextBlob {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    context: Option<super::protocol::ConversationContext>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    instructions: Option<super::protocol::Instructions>,
+}
+
+impl StartMeta {
+    /// What `conversation.start` said, before the runner's defaults are applied.
+    pub fn of(start: &super::protocol::ConversationStart) -> StartMeta {
+        StartMeta {
+            workspace_id: start
+                .workspace_id
+                .as_ref()
+                .map(|w| w.to_string())
+                .unwrap_or_default(),
+            runner_id: start.runner_id.to_string(),
+            model: start.model.clone(),
+            mode: start.mode.clone(),
+            effort: None,
+            title: start.title.clone(),
+            context: start.context.clone(),
+            instructions: start.instructions.clone(),
+        }
+    }
+
+    /// The title a list or a snapshot shows: the start's own, else the context's.
+    pub fn shown_title(&self) -> Option<String> {
+        self.title
+            .clone()
+            .or_else(|| self.context.as_ref().and_then(|c| c.title.clone()))
+    }
+
+    /// `None` for the default folder, as the wire says it.
+    pub fn workspace(&self) -> Option<String> {
+        Some(self.workspace_id.clone()).filter(|w| !w.is_empty())
+    }
 }
 
 /// One conversation as `GET /v1/conversations` lists it.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct ConversationRecord {
     pub conversation_id: String,
-    pub kind: String,
-    pub project_id: Option<String>,
-    pub issue_code: Option<String>,
     pub revision: u32,
     pub generation: u32,
     pub updated_at: String,
@@ -90,36 +136,42 @@ impl ConversationRecord {
     /// identifier for (§1), and handing it out would give a page a second name for a conversation
     /// that no ownership check is written against.
     pub fn to_json(&self) -> serde_json::Value {
-        serde_json::json!({
+        // README §8: `workspaceId`, `effort` and `context` only when there is one; `lastSeq`
+        // always (RLY-5-120), `title` as the snapshot gives it.
+        let mut row = serde_json::json!({
             "conversationId": self.conversation_id,
-            "kind": self.kind,
-            "projectId": self.project_id,
-            "issueCode": self.issue_code,
             "revision": self.revision,
             "generation": self.generation,
             "updatedAt": self.updated_at,
             "lastSeq": self.last_seq,
-            "orgId": self.start.org_id,
-            "workspaceId": self.start.workspace_id,
             "runnerId": self.start.runner_id,
             "model": self.start.model,
             "mode": self.start.mode,
-            "effort": self.start.effort,
-            "title": self.start.title,
+            "title": self.start.shown_title(),
             "state": self.state.clone().unwrap_or_else(|| "unknown".to_string()),
-        })
+        });
+        if let Some(object) = row.as_object_mut() {
+            if let Some(workspace) = self.start.workspace() {
+                object.insert("workspaceId".into(), serde_json::json!(workspace));
+            }
+            if let Some(effort) = &self.start.effort {
+                object.insert("effort".into(), serde_json::json!(effort));
+            }
+            if let Some(context) = &self.start.context {
+                object.insert("context".into(), serde_json::json!(context));
+            }
+        }
+        row
     }
 }
 
-/// `OutboxError` as a `RuntimeError`. The one case with no counterpart — a full outbox — is a
-/// storage condition from a reader's side, and a read is what this module does.
+/// `OutboxError` as a `RuntimeError`.
 fn outbox_error(e: super::outbox::OutboxError) -> RuntimeError {
     use super::outbox::OutboxError;
     match e {
         OutboxError::Runtime(e) => e,
         OutboxError::Storage(e) => RuntimeError::Storage(e),
         OutboxError::Sqlite(e) => storage_error("read events", e),
-        OutboxError::StorageFull { .. } => RuntimeError::StorageUnavailable,
     }
 }
 
@@ -130,7 +182,8 @@ fn storage_error(context: &str, e: rusqlite::Error) -> RuntimeError {
     })
 }
 
-/// Records the start arguments of a conversation that has just been created.
+/// Records the start arguments of a conversation (and rewrites them on `set-model`, `set-mode`,
+/// `set-effort`). `context` and `instructions` are not part of this blob — see [`save_context`].
 pub fn save_start(
     ctx: &dyn RuntimeContext,
     deployment_id: &str,
@@ -141,6 +194,7 @@ pub fn save_start(
     let bytes = serde_json::to_vec(start).unwrap_or_else(|_| b"{}".to_vec());
     let blob = storage.encrypt_blob(
         CONVERSATIONS_TABLE,
+        "start_blob",
         &[deployment_id, conversation_id],
         &bytes,
     )?;
@@ -148,10 +202,45 @@ pub fn save_start(
         .conn()
         .execute(
             "UPDATE conversations SET start_blob = ?3
-              WHERE deployment_id = ?1 AND conversation_id = ?2",
+              WHERE origin = ?1 AND conversation_id = ?2",
             rusqlite::params![deployment_id, conversation_id, blob],
         )
         .map_err(|e| storage_error("save conversation start", e))?;
+    Ok(())
+}
+
+/// Seals the page's `context` and `instructions` into `context_blob`, once, at the start. `NULL`
+/// when both are absent.
+pub fn save_context(
+    ctx: &dyn RuntimeContext,
+    deployment_id: &str,
+    conversation_id: &str,
+    start: &StartMeta,
+) -> Result<(), RuntimeError> {
+    let storage = ctx.storage()?;
+    let blob = if start.context.is_none() && start.instructions.is_none() {
+        None
+    } else {
+        let bytes = serde_json::to_vec(&ContextBlob {
+            context: start.context.clone(),
+            instructions: start.instructions.clone(),
+        })
+        .unwrap_or_else(|_| b"{}".to_vec());
+        Some(storage.encrypt_blob(
+            CONVERSATIONS_TABLE,
+            "context_blob",
+            &[deployment_id, conversation_id],
+            &bytes,
+        )?)
+    };
+    storage
+        .conn()
+        .execute(
+            "UPDATE conversations SET context_blob = ?3
+              WHERE origin = ?1 AND conversation_id = ?2",
+            rusqlite::params![deployment_id, conversation_id, blob],
+        )
+        .map_err(|e| storage_error("save conversation context", e))?;
     Ok(())
 }
 
@@ -166,33 +255,39 @@ pub fn load_start(
     conversation_id: &str,
 ) -> Result<StartMeta, RuntimeError> {
     let storage = ctx.storage()?;
-    let blob: Option<Vec<u8>> = storage
+    let blobs: Option<(Option<Vec<u8>>, Option<Vec<u8>>)> = storage
         .conn()
         .query_row(
-            "SELECT start_blob FROM conversations
-              WHERE deployment_id = ?1 AND conversation_id = ?2",
+            "SELECT start_blob, context_blob FROM conversations
+              WHERE origin = ?1 AND conversation_id = ?2",
             rusqlite::params![deployment_id, conversation_id],
-            |row| row.get(0),
+            |row| Ok((row.get(0)?, row.get(1)?)),
         )
         .optional()
-        .map_err(|e| storage_error("read conversation start", e))?
-        .flatten();
-
-    let Some(blob) = blob else {
+        .map_err(|e| storage_error("read conversation start", e))?;
+    let Some((start_blob, context_blob)) = blobs else {
         return Ok(StartMeta::default());
     };
-    let bytes = match storage.decrypt_blob(
-        CONVERSATIONS_TABLE,
-        &[deployment_id, conversation_id],
-        &blob,
-    ) {
-        Ok(bytes) => bytes,
-        Err(e) => {
-            eprintln!("[relay] conversation start not readable: {e}");
-            return Ok(StartMeta::default());
+    let open = |column: &str, blob: Option<Vec<u8>>| -> Option<Vec<u8>> {
+        let blob = blob?;
+        match storage.decrypt_blob(CONVERSATIONS_TABLE, column, &[deployment_id, conversation_id], &blob) {
+            Ok(bytes) => Some(bytes),
+            Err(e) => {
+                eprintln!("[relay] conversation {column} not readable: {e}");
+                None
+            }
         }
     };
-    Ok(serde_json::from_slice(&bytes).unwrap_or_default())
+    let mut start: StartMeta = open("start_blob", start_blob)
+        .and_then(|bytes| serde_json::from_slice(&bytes).ok())
+        .unwrap_or_default();
+    if let Some(blob) = open("context_blob", context_blob)
+        .and_then(|bytes| serde_json::from_slice::<ContextBlob>(&bytes).ok())
+    {
+        start.context = blob.context;
+        start.instructions = blob.instructions;
+    }
+    Ok(start)
 }
 
 /// Records which CLI session is running this conversation.
@@ -207,100 +302,11 @@ pub fn set_session_id(
         .conn()
         .execute(
             "UPDATE conversations SET session_id = ?3, updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now')
-              WHERE deployment_id = ?1 AND conversation_id = ?2",
+              WHERE origin = ?1 AND conversation_id = ?2",
             rusqlite::params![deployment_id, conversation_id, session_id],
         )
         .map_err(|e| storage_error("set conversation session", e))?;
     Ok(())
-}
-
-/// Records the account a conversation runs as (IST-75). Written right after the row is created —
-/// by `conversation.start` from the asking browser's account, and by a trigger job from its
-/// connection's account.
-pub fn set_account(
-    ctx: &dyn RuntimeContext,
-    deployment_id: &str,
-    conversation_id: &str,
-    account_user_id: &str,
-) -> Result<(), RuntimeError> {
-    let storage = ctx.storage()?;
-    storage
-        .conn()
-        .execute(
-            "UPDATE conversations SET account_user_id = ?3
-              WHERE deployment_id = ?1 AND conversation_id = ?2",
-            rusqlite::params![deployment_id, conversation_id, account_user_id],
-        )
-        .map_err(|e| storage_error("set conversation account", e))?;
-    Ok(())
-}
-
-/// The account a conversation runs as (IST-75) — whose credential its tracker calls, uploads and
-/// agent sessions use.
-///
-/// A row with no account (written by a path that predates the column, or not found at all)
-/// answers `""`, which names no credential: refusing is safer than guessing an account. (The
-/// fallback to the server's only registration went with the `enrollments` table in P2.)
-pub fn account_of(ctx: &dyn RuntimeContext, deployment_id: &str, conversation_id: &str) -> String {
-    let Ok(storage) = ctx.storage() else {
-        return String::new();
-    };
-    let recorded: Option<String> = storage
-        .conn()
-        .query_row(
-            "SELECT account_user_id FROM conversations
-              WHERE deployment_id = ?1 AND conversation_id = ?2",
-            rusqlite::params![deployment_id, conversation_id],
-            |row| row.get(0),
-        )
-        .optional()
-        .ok()
-        .flatten();
-    recorded.unwrap_or_default()
-}
-
-/// Whether a browser connected as `account_user_id` may see and drive this conversation (IST-75).
-///
-/// Two accounts on one server share the `conversations` partition, and a conversation runs with its
-/// own account's credential — so letting another account's browser read or prompt it would hand
-/// that browser the other account's access. An empty side (a pre-v14 row nothing could attribute,
-/// or a caller with no account) is not a mismatch.
-pub fn visible_to(
-    ctx: &dyn RuntimeContext,
-    deployment_id: &str,
-    conversation_id: &str,
-    account_user_id: &str,
-) -> bool {
-    if account_user_id.is_empty() {
-        return true;
-    }
-    let owner = account_of(ctx, deployment_id, conversation_id);
-    owner.is_empty() || owner == account_user_id
-}
-
-/// The conversations of one server that run as one account, with their CLI session (IST-75).
-/// What an account-scoped disconnect stops.
-pub fn of_account(
-    ctx: &dyn RuntimeContext,
-    deployment_id: &str,
-    account_user_id: &str,
-) -> Result<Vec<(String, Option<String>)>, RuntimeError> {
-    let storage = ctx.storage()?;
-    let mut stmt = storage
-        .conn()
-        .prepare(
-            "SELECT conversation_id, session_id FROM conversations
-              WHERE deployment_id = ?1 AND account_user_id = ?2",
-        )
-        .map_err(|e| storage_error("list account conversations", e))?;
-    let rows = stmt
-        .query_map(rusqlite::params![deployment_id, account_user_id], |row| {
-            Ok((row.get::<_, String>(0)?, row.get::<_, Option<String>>(1)?))
-        })
-        .map_err(|e| storage_error("list account conversations", e))?
-        .collect::<Result<Vec<_>, _>>()
-        .map_err(|e| storage_error("list account conversations", e))?;
-    Ok(rows)
 }
 
 /// The CLI session of one conversation.
@@ -314,7 +320,7 @@ pub fn session_id(
         .conn()
         .query_row(
             "SELECT session_id FROM conversations
-              WHERE deployment_id = ?1 AND conversation_id = ?2",
+              WHERE origin = ?1 AND conversation_id = ?2",
             rusqlite::params![deployment_id, conversation_id],
             |row| row.get(0),
         )
@@ -323,24 +329,24 @@ pub fn session_id(
     Ok(id.flatten().filter(|s| !s.is_empty()))
 }
 
-/// The `kind` of one conversation (`issue` / `quick` / …), or `None` when there is no such row.
-pub fn kind(
+/// The run path of one conversation (`resident` / `oneshot`), or `None` when there is no such row.
+pub fn run_path(
     ctx: &dyn RuntimeContext,
     deployment_id: &str,
     conversation_id: &str,
 ) -> Result<Option<String>, RuntimeError> {
     let storage = ctx.storage()?;
-    let kind: Option<String> = storage
+    let path: Option<String> = storage
         .conn()
         .query_row(
-            "SELECT kind FROM conversations
-              WHERE deployment_id = ?1 AND conversation_id = ?2",
+            "SELECT run_path FROM conversations
+              WHERE origin = ?1 AND conversation_id = ?2",
             rusqlite::params![deployment_id, conversation_id],
             |row| row.get(0),
         )
         .optional()
-        .map_err(|e| storage_error("read conversation kind", e))?;
-    Ok(kind)
+        .map_err(|e| storage_error("read conversation run path", e))?;
+    Ok(path)
 }
 
 /// The conversation a CLI session belongs to — the direction the permission bridge reads.
@@ -354,7 +360,7 @@ pub fn conversation_of_session(
         .conn()
         .query_row(
             "SELECT conversation_id FROM conversations
-              WHERE deployment_id = ?1 AND session_id = ?2",
+              WHERE origin = ?1 AND session_id = ?2",
             rusqlite::params![deployment_id, session_id],
             |row| row.get(0),
         )
@@ -374,7 +380,7 @@ pub fn session_joins(
         .conn()
         .prepare(
             "SELECT conversation_id, session_id FROM conversations
-              WHERE deployment_id = ?1 AND session_id IS NOT NULL AND session_id <> ''",
+              WHERE origin = ?1 AND session_id IS NOT NULL AND session_id <> ''",
         )
         .map_err(|e| storage_error("prepare session joins", e))?;
     let rows = stmt
@@ -398,7 +404,7 @@ pub fn exists(
     let found: Option<i64> = storage
         .conn()
         .query_row(
-            "SELECT 1 FROM conversations WHERE deployment_id = ?1 AND conversation_id = ?2",
+            "SELECT 1 FROM conversations WHERE origin = ?1 AND conversation_id = ?2",
             rusqlite::params![deployment_id, conversation_id],
             |row| row.get(0),
         )
@@ -432,9 +438,9 @@ pub fn remove(
     let storage = ctx.storage()?;
     let conn = storage.conn();
     for sql in [
-        "DELETE FROM events WHERE deployment_id = ?1 AND conversation_id = ?2",
-        "DELETE FROM permissions WHERE deployment_id = ?1 AND conversation_id = ?2",
-        "DELETE FROM conversations WHERE deployment_id = ?1 AND conversation_id = ?2",
+        "DELETE FROM events WHERE origin = ?1 AND conversation_id = ?2",
+        "DELETE FROM permissions WHERE origin = ?1 AND conversation_id = ?2",
+        "DELETE FROM conversations WHERE origin = ?1 AND conversation_id = ?2",
     ] {
         conn.execute(sql, rusqlite::params![deployment_id, conversation_id])
             .map_err(|e| storage_error("remove conversation", e))?;
@@ -455,13 +461,13 @@ pub fn list(
         let mut stmt = storage
             .conn()
             .prepare(
-                "SELECT c.conversation_id, c.kind, c.project_id, c.issue_id, c.revision, c.generation, c.updated_at,
+                "SELECT c.conversation_id, c.revision, c.generation, c.updated_at,
                         COALESCE((SELECT MAX(e.seq) FROM events e
-                                   WHERE e.deployment_id = c.deployment_id
+                                   WHERE e.origin = c.origin
                                      AND e.conversation_id = c.conversation_id
                                      AND e.generation = c.generation), -1)
                    FROM conversations c
-                  WHERE c.deployment_id = ?1
+                  WHERE c.origin = ?1
                   ORDER BY c.updated_at DESC, c.conversation_id",
             )
             .map_err(|e| storage_error("prepare conversation list", e))?;
@@ -469,13 +475,10 @@ pub fn list(
             .query_map(rusqlite::params![deployment_id], |row| {
                 Ok(ConversationRecord {
                     conversation_id: row.get(0)?,
-                    kind: row.get(1)?,
-                    project_id: row.get(2)?,
-                    issue_code: row.get(3)?,
-                    revision: row.get::<_, i64>(4)? as u32,
-                    generation: row.get::<_, i64>(5)? as u32,
-                    updated_at: row.get(6)?,
-                    last_seq: row.get(7)?,
+                    revision: row.get::<_, i64>(1)? as u32,
+                    generation: row.get::<_, i64>(2)? as u32,
+                    updated_at: row.get(3)?,
+                    last_seq: row.get(4)?,
                     start: StartMeta::default(),
                     state: None,
                 })
@@ -679,16 +682,13 @@ pub fn snapshot(
             .find(|e| e.kind != "conversation.snapshot")
             .map(|e| state_of(&e.kind))
             .unwrap_or_else(|| "new".to_string()),
-        kind: snapshot.kind,
-        org_id: start.org_id,
-        project_id: snapshot.project_id,
-        issue_code: snapshot.issue_id,
-        workspace_id: start.workspace_id,
+        workspace_id: start.workspace(),
+        title: start.shown_title(),
         runner_id: start.runner_id,
         model: start.model,
         mode: start.mode,
         effort: start.effort,
-        title: start.title,
+        context: start.context,
         // Assembled from the events that are actually in the log (RLY-5-60).
         //
         // This was `Vec::new()` with a note saying nothing records `turn.started`/`turn.ended`
@@ -757,9 +757,9 @@ fn last_event_kind(
         .conn()
         .query_row(
             "SELECT kind FROM events
-              WHERE deployment_id = ?1 AND conversation_id = ?2
+              WHERE origin = ?1 AND conversation_id = ?2
                 AND generation = (SELECT generation FROM conversations
-                                   WHERE deployment_id = ?1 AND conversation_id = ?2)
+                                   WHERE origin = ?1 AND conversation_id = ?2)
               ORDER BY seq DESC LIMIT 1",
             rusqlite::params![deployment_id, conversation_id],
             |row| row.get(0),
@@ -808,9 +808,7 @@ mod tests {
             &ConversationRow {
                 deployment_id: deployment.into(),
                 conversation_id: id.into(),
-                kind: "issue".into(),
-                project_id: Some("proj_dev".into()),
-                issue_id: Some("DEV-1284".into()),
+                run_path: "resident".into(),
                 revision: 1,
                 generation: 1,
             },
@@ -818,27 +816,71 @@ mod tests {
         .expect("create");
     }
 
-    #[test]
-    fn another_accounts_conversation_is_not_visible() {
-        // IST-75: two accounts share one server's partition; each sees only its own.
-        let ctx = ctx();
-        conversation(&ctx, A, "conv_alice");
-        set_account(ctx.as_ref(), A, "conv_alice", "alice").expect("set");
-        assert!(visible_to(ctx.as_ref(), A, "conv_alice", "alice"));
-        assert!(!visible_to(ctx.as_ref(), A, "conv_alice", "bob"));
-        // A caller with no account (a test, a pre-v14 path) is not refused.
-        assert!(visible_to(ctx.as_ref(), A, "conv_alice", ""));
-    }
-
     fn start() -> StartMeta {
         StartMeta {
-            org_id: "org_9f3c21".into(),
             workspace_id: "wks_1".into(),
             runner_id: "rnr_claude".into(),
             model: "sonnet".into(),
             mode: "default".into(),
             effort: None,
             title: Some("토큰 만료".into()),
+            context: None,
+            instructions: None,
+        }
+    }
+
+    /// Plan P3 §1.4/§2.2. `context` and `instructions` are stored sealed and come back on the
+    /// snapshot and the list; neither appears in clear anywhere in the store's files.
+    #[test]
+    fn context_and_instructions_are_sealed_and_returned_by_snapshot_and_list() {
+        const CONTEXT_CANARY: &str = "CONTEXT-CANARY-71f3";
+        const INSTRUCTIONS_CANARY: &str = "INSTRUCTIONS-CANARY-9c2e";
+        let ctx = ctx();
+        conversation(&ctx, A, "conv_1");
+        let context: crate::runtime::protocol::ConversationContext = serde_json::from_value(serde_json::json!({
+            "kind": "issue",
+            "id": CONTEXT_CANARY,
+            "title": "문맥 제목",
+            "meta": { "note": CONTEXT_CANARY },
+        }))
+        .expect("a valid context");
+        let start = StartMeta {
+            title: None,
+            context: Some(context.clone()),
+            instructions: Some(INSTRUCTIONS_CANARY.to_string().try_into().expect("short")),
+            ..start()
+        };
+        save_start(ctx.as_ref(), A, "conv_1", &start).expect("save");
+        save_context(ctx.as_ref(), A, "conv_1", &start).expect("save context");
+        let shared: Arc<dyn RuntimeContext> = ctx.clone();
+
+        let (event, _) = snapshot(&shared, A, "conv_1").expect("snapshot").expect("some");
+        let InnerEvent::ConversationSnapshot(s) = &event else {
+            panic!("a snapshot event");
+        };
+        assert_eq!(s.context.as_ref(), Some(&context));
+        assert_eq!(s.title.as_deref(), Some("문맥 제목"), "the context's title stands in for none");
+        let listed = list(ctx.as_ref(), A).expect("list");
+        assert_eq!(listed[0].to_json()["context"]["id"], CONTEXT_CANARY);
+        assert_eq!(load_start(ctx.as_ref(), A, "conv_1").expect("load").instructions, start.instructions);
+
+        // Not in clear in any file the store wrote — the database, its journal, anything beside it.
+        let mut stack = vec![ctx.dir().to_path_buf()];
+        while let Some(dir) = stack.pop() {
+            for entry in std::fs::read_dir(&dir).expect("read dir").flatten() {
+                let path = entry.path();
+                if path.is_dir() {
+                    stack.push(path);
+                    continue;
+                }
+                let bytes = std::fs::read(&path).unwrap_or_default();
+                for canary in [CONTEXT_CANARY, INSTRUCTIONS_CANARY] {
+                    assert!(
+                        !bytes.windows(canary.len()).any(|w| w == canary.as_bytes()),
+                        "{canary} is in clear in {path:?}"
+                    );
+                }
+            }
         }
     }
 
@@ -1094,8 +1136,7 @@ mod tests {
         let InnerEvent::ConversationSnapshot(s) = &event else {
             panic!("a snapshot event");
         };
-        assert_eq!(s.org_id, "org_9f3c21");
-        assert_eq!(s.workspace_id, "wks_1");
+        assert_eq!(s.workspace_id.as_deref(), Some("wks_1"));
         assert_eq!(s.revision, 1);
         assert_eq!(s.seq, 0);
         assert_eq!(s.state, "new");

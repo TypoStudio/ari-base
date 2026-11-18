@@ -19,7 +19,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use simple_issue_tracker_relay_lib::runtime::context::{
-    app_file_path, deployment_file_path, lock_storage, AppFile, DeploymentFile, RuntimeContext,
+    app_file_path, origin_file_path, lock_storage, AppFile, OriginFile, RuntimeContext,
     RuntimeError, SharedStorageSlot, StorageRef,
 };
 use simple_issue_tracker_relay_lib::runtime::events::{EventFilter, EventSink, RuntimeEvent};
@@ -79,8 +79,8 @@ impl HeadlessContext {
         storage
             .conn()
             .execute(
-                "INSERT INTO deployments (deployment_id, label, added_at)
-                 VALUES (?1, ?1, '2026-09-12T00:00:00.000Z')",
+                "INSERT INTO origins (origin, label, trust_kind, added_at)
+                 VALUES (?1, ?1, 'server', '2026-09-12T00:00:00.000Z')",
                 rusqlite::params![deployment_id],
             )
             .expect("register deployment");
@@ -96,8 +96,8 @@ impl RuntimeContext for HeadlessContext {
         app_file_path(self.dir.path(), &f)
     }
 
-    fn deployment_file(&self, deployment_id: &str, f: DeploymentFile) -> PathBuf {
-        deployment_file_path(self.dir.path(), deployment_id, &f)
+    fn origin_file(&self, deployment_id: &str, f: OriginFile) -> PathBuf {
+        origin_file_path(self.dir.path(), deployment_id, &f)
     }
 
     fn secrets(&self) -> &dyn SecretStore {
@@ -190,7 +190,7 @@ fn recorded(
         .conn()
         .prepare(
             "SELECT generation, seq, kind, payload_blob FROM events
-             WHERE deployment_id = ?1 AND conversation_id = ?2
+             WHERE origin = ?1 AND conversation_id = ?2
              ORDER BY generation, seq",
         )
         .expect("prepare events read");
@@ -214,7 +214,7 @@ fn recorded(
         .map(|(generation, seq, kind, blob)| {
             let plain = storage
                 .decrypt_blob(
-                    EVENTS_TABLE,
+                    EVENTS_TABLE, "payload_blob",
                     &[
                         deployment_id,
                         conversation_id,
@@ -336,7 +336,6 @@ async fn a_whole_session_runs_with_no_window_and_no_browser() {
             isolated: false,
             // No tracker to reach and no token to mint: the fake agent has no MCP either way.
             connect_mcp: Some(false),
-            account_user_id: "u_alice".into(),
             allow_skip_permissions: false,
         },
     )
@@ -507,7 +506,6 @@ async fn only_an_elevated_launch_carries_the_skip_flag() {
                 effort: None,
                 isolated: false,
                 connect_mcp: Some(false),
-                account_user_id: "u_alice".into(),
                 allow_skip_permissions: elevated,
             },
         )
@@ -565,9 +563,7 @@ async fn only_an_elevated_launch_carries_the_skip_flag() {
 /// place reattaching is visible.
 #[tokio::test]
 async fn a_quick_chat_turn_reattaches_the_thread_of_a_dead_session() {
-    use simple_issue_tracker_relay_lib::runtime::quickchat::{
-        ModelRunner, ModelTurn, RuntimeModelRunner,
-    };
+    use simple_issue_tracker_relay_lib::runtime::oneshot::{ModelRunner, ModelTurn, RuntimeModelRunner};
 
     const CONVERSATION: &str = "conv_quick_resume";
 
@@ -610,7 +606,7 @@ async fn a_quick_chat_turn_reattaches_the_thread_of_a_dead_session() {
     .expect("register the fixture runner");
 
     // ---- what a restart leaves behind: a thread id, and no process to reach it with ----
-    let index = ctx.deployment_file(DEPLOYMENT, DeploymentFile::SessionsIndex);
+    let index = ctx.origin_file(DEPLOYMENT, OriginFile::SessionsIndex);
     std::fs::create_dir_all(index.parent().expect("index dir")).expect("index dir");
     std::fs::write(
         &index,
@@ -654,8 +650,8 @@ async fn a_quick_chat_turn_reattaches_the_thread_of_a_dead_session() {
             .conn()
             .execute(
                 "INSERT INTO conversations
-                   (deployment_id, conversation_id, kind, created_at, updated_at, session_id)
-                 VALUES (?1, ?2, 'quick', '2026-09-20T00:00:00.000Z', '2026-09-20T00:00:00.000Z', 'sess-quick')",
+                   (origin, conversation_id, run_path, created_at, updated_at, session_id)
+                 VALUES (?1, ?2, 'oneshot', '2026-09-20T00:00:00.000Z', '2026-09-20T00:00:00.000Z', 'sess-quick')",
                 rusqlite::params![DEPLOYMENT, CONVERSATION],
             )
             .expect("join the conversation to the dead session");
@@ -671,7 +667,6 @@ async fn a_quick_chat_turn_reattaches_the_thread_of_a_dead_session() {
             model: "fake-model".into(),
             mode: String::new(),
             prompt: "이어서 해줘".into(),
-            step: 1,
             cwd: Some(ctx.path().to_string_lossy().into_owned()),
             effort: None,
         })
@@ -761,7 +756,6 @@ async fn a_disconnected_session_gets_mcp_and_a_double_resume_starts_one_child() 
             effort: None,
             isolated: false,
             connect_mcp: Some(true),
-            account_user_id: "u_alice".into(),
             allow_skip_permissions: false,
         },
     )

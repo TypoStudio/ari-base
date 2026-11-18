@@ -1,6 +1,6 @@
 {
   "name": "issue-tracker-desktop",
-  "license": "PolyForm-Internal-Use-1.0.0",
+  "license": "MIT",
   "private": true,
   "version": "0.3.3",
   "type": "module",

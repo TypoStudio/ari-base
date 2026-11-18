@@ -77,26 +77,22 @@ pub enum AppFile {
     Log,
 }
 
-/// A file belonging to one deployment server. Inventory §2(b), "서버별" rows.
+/// A file belonging to one origin (plan P3 §3.1).
 ///
 /// Kept as an enum rather than free path functions so that moving any of these into SQLite later
-/// changes this file only — a `DeploymentFile` is a `WHERE deployment_id = ?` waiting to happen.
+/// changes this file only — an `OriginFile` is a `WHERE origin = ?` waiting to happen.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub enum DeploymentFile {
+pub enum OriginFile {
     /// Project folder mappings (`projects.rs`).
     Projects,
-    /// The non-secret half of the tracker logins; the token itself is in the credential store.
-    Logins,
     /// The non-secret half of a minted MCP token (`mcp.rs`).
     McpToken,
     /// `sessions/index.json`.
     SessionsIndex,
-    /// `quick-logs/<conversation>/{stdout,stderr}.log` — the child's output for a one-shot
-    /// quick-chat turn (RLY-5-102). Overwritten turn by turn; nothing reads it back but a person
-    /// looking for why a CLI answered nothing.
-    QuickLogs,
-    /// `templates/<kind>.md`. Server-scoped per the inventory table, not app-scoped.
-    Templates(String),
+    /// `scratch/` — the directories a single run makes and removes when it is over: a one-shot
+    /// turn's output (`oneshot`), a `runners.ask` question's folder (`runner_ask`). Each run names
+    /// its own with a fresh UUID; nothing here outlives the run that made it (security review S-18).
+    Scratch,
     /// The root of this server's attachment store (RLY-3-5). One directory per conversation hangs
     /// off it; `attachments.rs` joins the two encoded segments.
     ///
@@ -106,8 +102,9 @@ pub enum DeploymentFile {
     Attachments,
 }
 
-/// Directory under the app data dir that every server's files hang off.
-pub const DEPLOYMENTS_DIR: &str = "deployments";
+/// Directory under the app data dir that every origin's files hang off (`deployments/` before the
+/// protocol v2 restart; a development machine may still have that one, unread).
+pub const ORIGINS_DIR: &str = "origins";
 
 /// Something the app could not give the runtime.
 #[derive(Debug)]
@@ -182,7 +179,7 @@ pub trait RuntimeContext: Send + Sync {
 
     fn app_file(&self, f: AppFile) -> PathBuf;
 
-    fn deployment_file(&self, deployment_id: &str, f: DeploymentFile) -> PathBuf;
+    fn origin_file(&self, deployment_id: &str, f: OriginFile) -> PathBuf;
 
     fn secrets(&self) -> &dyn SecretStore;
 
@@ -294,25 +291,21 @@ pub fn app_file_path(data_dir: &Path, f: &AppFile) -> PathBuf {
     }
 }
 
-/// `<data>/deployments/<encoded deploymentId>/`.
-pub fn deployment_dir(data_dir: &Path, deployment_id: &str) -> PathBuf {
+/// `<data>/origins/<encoded origin>/`.
+pub fn origin_dir(data_dir: &Path, deployment_id: &str) -> PathBuf {
     data_dir
-        .join(DEPLOYMENTS_DIR)
+        .join(ORIGINS_DIR)
         .join(encode_path_segment(deployment_id))
 }
 
-pub fn deployment_file_path(data_dir: &Path, deployment_id: &str, f: &DeploymentFile) -> PathBuf {
-    let dir = deployment_dir(data_dir, deployment_id);
+pub fn origin_file_path(data_dir: &Path, deployment_id: &str, f: &OriginFile) -> PathBuf {
+    let dir = origin_dir(data_dir, deployment_id);
     match f {
-        DeploymentFile::Projects => dir.join("projects.json"),
-        DeploymentFile::Logins => dir.join("logins.json"),
-        DeploymentFile::McpToken => dir.join("mcp-token.json"),
-        DeploymentFile::SessionsIndex => dir.join("sessions").join("index.json"),
-        DeploymentFile::QuickLogs => dir.join("quick-logs"),
-        DeploymentFile::Templates(kind) => dir
-            .join("templates")
-            .join(format!("{}.md", encode_path_segment(kind))),
-        DeploymentFile::Attachments => dir.join("attachments"),
+        OriginFile::Projects => dir.join("projects.json"),
+        OriginFile::McpToken => dir.join("mcp-token.json"),
+        OriginFile::SessionsIndex => dir.join("sessions").join("index.json"),
+        OriginFile::Scratch => dir.join("scratch"),
+        OriginFile::Attachments => dir.join("attachments"),
     }
 }
 
@@ -400,7 +393,7 @@ mod tests {
     }
 
     #[test]
-    fn app_files_sit_at_the_top_and_deployment_files_under_their_server() {
+    fn app_files_sit_at_the_top_and_origin_files_under_their_origin() {
         let data = PathBuf::from("/data");
 
         assert_eq!(
@@ -417,33 +410,29 @@ mod tests {
         );
 
         let id = "https://issue.example-a.test";
-        let root = PathBuf::from("/data/deployments/https%3A%2F%2Fissue.example-a.test");
+        let root = PathBuf::from("/data/origins/https%3A%2F%2Fissue.example-a.test");
         assert_eq!(
-            deployment_file_path(&data, id, &DeploymentFile::Projects),
+            origin_file_path(&data, id, &OriginFile::Projects),
             root.join("projects.json")
         );
         assert_eq!(
-            deployment_file_path(&data, id, &DeploymentFile::Logins),
-            root.join("logins.json")
-        );
-        assert_eq!(
-            deployment_file_path(&data, id, &DeploymentFile::McpToken),
+            origin_file_path(&data, id, &OriginFile::McpToken),
             root.join("mcp-token.json")
         );
         assert_eq!(
-            deployment_file_path(&data, id, &DeploymentFile::SessionsIndex),
+            origin_file_path(&data, id, &OriginFile::SessionsIndex),
             root.join("sessions/index.json")
         );
         assert_eq!(
-            deployment_file_path(&data, id, &DeploymentFile::Templates("issue".into())),
-            root.join("templates/issue.md")
+            origin_file_path(&data, id, &OriginFile::Scratch),
+            root.join("scratch")
         );
 
         // No app-scoped file may land inside a server's directory, and no two servers may share one.
-        let other = deployment_file_path(&data, "http://localhost:5173", &DeploymentFile::Projects);
+        let other = origin_file_path(&data, "http://localhost:5173", &OriginFile::Projects);
         assert_ne!(
             other,
-            deployment_file_path(&data, id, &DeploymentFile::Projects)
+            origin_file_path(&data, id, &OriginFile::Projects)
         );
         assert!(!app_file_path(&data, &AppFile::Runners).starts_with(root));
     }

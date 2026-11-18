@@ -21,3 +21,22 @@ export { Toasts, type ToastsProps } from './status/Toasts'
 export { FloatingWindow, useWindowStack, useViewport, type FloatingWindowProps } from './window/FloatingWindow'
 export { stackReducer, placeWindows, emptyStack, type StackState, type StackAction, type PlacedWindow } from './window/windowStack'
 export * from './window/geometry'
+// The store adapter (P5): hooks over @ari/agent-client's stores, and the view-model mapping behind them.
+export { translator, isMessageKey, type Translate } from './i18n/I18n'
+export { useStoreSnapshot, useSessions, useRunnerOptions, useConversation, useTarget, useAsk, useToasts } from './adapter/hooks'
+export { derive, sessionSummaries, conversationView } from './adapter/derive'
+export {
+  toTimelineItems,
+  toPermissionView,
+  findPermission,
+  toRunnerOptions,
+  toSessionSummaries,
+  toChatSessionView,
+  toConversationView,
+  toTargetView,
+  toToastViews,
+  rejectionText,
+  type ConversationView,
+  type TargetView,
+} from './adapter/viewModels'
+export * from './agentSide/index'

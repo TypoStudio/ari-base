@@ -505,7 +505,7 @@ v1 의 §6 "서버 중계 경계"는 지웠다. v2 에는 서버를 거치는 �
 |---|---|
 | `GET /v1/capabilities` | `{ protocolVersions: [2], appVersion, features: { <feature>: "direct" \| "native" \| "unsupported" }, deploymentId, deviceId }` — `features` 는 `fixtures/capabilities/capabilities.json` 의 12행 |
 | `GET /v1/workspaces` | `{ workspaces: [ { workspaceId, key, defaultRunnerId, defaultModel, defaultEffort, hasRoot, registeredAt, root? } ] }` — `workspace.list` 과 같은 본문. 그 origin 의 워크스페이스만. `root` 는 이 컴퓨터의 화면에만 |
-| `GET /v1/conversations` | `{ conversations: [ { conversationId, revision, generation, updatedAt, runnerId, model, mode, title, state, workspaceId?, context? } ] }` — 그 origin 의 대화만 |
+| `GET /v1/conversations` | `{ conversations: [ { conversationId, revision, generation, updatedAt, lastSeq, runnerId, model, mode, title, state, workspaceId?, effort?, context? } ] }` — 그 origin 의 대화만. `lastSeq` 는 `state` 가 반영한 현재 세대의 마지막 이벤트 번호(없으면 `-1`)로, 기록을 다시 읽는 페이지가 이미 반영된 이벤트를 가른다. `effort` 는 `conversation.set-effort` 로 고른 값이 있을 때만, `title` 은 스냅샷과 같다(없으면 `null`) |
 | `GET /v1/conversations/:id` | `{ snapshot: <conversation.snapshot 이벤트>, cursor }` — `cursor: -1` 은 기록 없음 |
 | `GET /v1/conversations/:id/events?after=<seq>[&wait=<초>]` | `{ events: [ <이벤트>… ], cursor, generation }` — 최대 25초 롱폴, 없으면 `events: []`. `after` 생략 또는 `-1` 은 처음부터. `wait` 는 기다림을 줄인다 — `0` 은 즉시 답, 생략·해석 불가는 25초, 25초보다 길게는 안 된다 |
 | `GET /v1/conversations/:id/history?generation=<g>&seq=<s>` | `{ turns: [ <turns[] 와 같은 모양>… ], before }` — `(g, s)` 앞의 200개 이벤트로 만든 턴. `before` 는 그다음 페이지의 커서, 처음에 닿으면 `null` |
@@ -531,7 +531,7 @@ v1 의 §6 "서버 중계 경계"는 지웠다. v2 에는 서버를 거치는 �
 §1 의 수신 규칙에 맞지 않으면 404 다.
 
 거부 코드(v2 에서 앱이 쓰는 것): `revision_conflict` · `stale_generation` · `scope` · `unverified_after_restart` ·
-`storage_full` · `storage_unavailable` · `no_conversation` · `preempted` · `lease_inactive` · `paused` ·
+`storage_unavailable` · `no_conversation` · `preempted` · `lease_inactive` · `paused` ·
 `permission_already_decided` · `permission_not_found` · `permission_request_mismatch` · `permission_option_unknown` ·
 `workspace_not_found` · `native_confirm_required` · `native_denied` · `secret_store_unavailable` · `runner_not_found` ·
 `attachment_limit` · `attachment_checksum_mismatch` · `attachment_not_found` · `model_error` · `runtime_error`.
@@ -539,5 +539,6 @@ v1 의 §6 "서버 중계 경계"는 지웠다. v2 에는 서버를 거치는 �
 - `secret_store_unavailable` 은 보호 저장소가 비밀 값을 받지 않아 **아무것도 쓰지 않았다**는 뜻이다(평문 대체 없음).
 - `lease_inactive` 는 지금 내는 곳이 없다 — 임대 검사 이음매를 지키는 테스트가 쓰고, 원격 서버 연결(T3)이 다시 쓴다.
 - `model_error` 는 단발 경로의 모델 호출이 실패했다는 뜻이다(v1 의 `quick_model_error`).
+- `storage_full` 은 지웠다 — 내던 곳이 중계 서버로 보낼 봉투의 대기열(outbox)이었고 v2 에는 그 대기열이 없다.
 - v1 의 `not_routed_yet`·`permission_expired`·`draft_not_found`·`task_not_allowed`·`branch_name_invalid`·
   `path_outside_workspace`·`job_not_found`·`target_mismatch` 와 `quick_*` 코드는 더 이상 나오지 않는다.

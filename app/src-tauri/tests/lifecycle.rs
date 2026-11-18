@@ -20,6 +20,7 @@ use std::sync::{Arc, Mutex};
 
 use common::{open_sealed, send, FrameSpec, Reply, TestBrowser};
 
+use simple_issue_tracker_relay_lib::transport::session::SESSION_HEADER;
 use simple_issue_tracker_relay_lib::auth::lifecycle::{Lifecycle, SessionControl};
 use simple_issue_tracker_relay_lib::crypto::frame::Frame;
 use simple_issue_tracker_relay_lib::crypto::session::SessionKeys;
@@ -265,7 +266,7 @@ impl App {
     fn headers<'a>(&'a self, deployment_id: &'a str) -> Vec<(&'a str, &'a str)> {
         vec![
             ("Origin", deployment_id),
-            ("X-Relay-Session", self.session_of(deployment_id)),
+            (SESSION_HEADER, self.session_of(deployment_id)),
             ("Content-Type", "application/json"),
         ]
     }
@@ -293,9 +294,7 @@ impl App {
             &ConversationRow {
                 deployment_id: deployment_id.into(),
                 conversation_id: conversation_id.into(),
-                kind: "issue".into(),
-                project_id: Some("proj_dev".into()),
-                issue_id: Some("DEV-1".into()),
+                run_path: "resident".into(),
                 revision: 1,
                 generation: 1,
             },
@@ -306,13 +305,14 @@ impl App {
             deployment_id,
             conversation_id,
             &conversations::StartMeta {
-                org_id: "org_a".into(),
                 workspace_id: "wks_1".into(),
                 runner_id: "rnr_claude".into(),
                 model: "sonnet".into(),
                 mode: "default".into(),
                 effort: None,
                 title: Some("이슈 작업".into()),
+                context: None,
+                instructions: None,
             },
         )
         .expect("save start");
@@ -374,20 +374,18 @@ impl App {
             .handle(
                 deployment_id,
                 InnerCommand::ConversationPrompt(ConversationPrompt {
-                    command_id: command_id.into(),
-                    client_request_id: format!("req_{command_id}"),
-                    conversation_id: conversation_id.into(),
+                    command_id: command_id.parse().unwrap(),
+                    client_request_id: format!("req_{command_id}").parse().unwrap(),
+                    conversation_id: conversation_id.parse().unwrap(),
                     generation: 1,
                     issued_at_ms: 1_789_000_000_000,
                     expected_revision: None,
                     text: "계속 진행해 주세요".into(),
                     attachment_ids: None,
-                    browser_tab_id: None,
                 }),
                 CommandMeta {
                     browser_key_id: BROWSER_KEY_ID.into(),
                     device_id: DEVICE_ID.into(),
-                    account_user_id: "u_alice".into(),
                 local: false,
             },
             )

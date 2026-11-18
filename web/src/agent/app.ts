@@ -1,32 +1,31 @@
-// STUB — the real agent side, to be written over @ari/agent-client's stores (design §6.1) once they
-// exist: sessionStore → sessions / conversation, targetStore → inApp and the connection, askStore →
-// askJson, runners.probe → runners, the tool rows of the event stream → onToolDone.
+// The real agent side: @ari/agent-client's stores over this window's IPC, mapped to the screens'
+// view models by @ari/agent-ui's `createStoreAgent` (design §6.1–§6.3).
 //
-// Until then it only knows where it runs. In an ordinary browser that is all the page needs (it shows
-// "open this in the app"); in an app window the lists stay empty and every action fails with
-// `agent_not_connected`.
+// In an ordinary browser there is no IPC: the target store says `appWindow: 'no'` at once, nothing is
+// asked of anybody, and the page shows "open this in the app". In an app window the target store asks
+// the app whether this page may have the agent, attaches with a key this document makes, and the
+// session store follows it.
+import { createAskStore, createSessionStore, createTargetStore, type Invoke } from '@ari/agent-client'
+import { createStoreAgent, type AgentSide, type Lang } from '@ari/agent-ui'
 import { appInvoke } from '../shell'
-import type { AgentSide, ReadableStore } from './agent'
+import { browserLang } from '../text'
 
-const fixed = <T>(value: T): ReadableStore<T> => ({ subscribe: () => () => {}, getSnapshot: () => value })
-const notYet = () => Promise.reject(new Error('agent_not_connected'))
-const noConversation = fixed(null)
+export interface AppAgentOptions {
+  lang?: Lang
+  /** The app's IPC. Default: the window's own (`window.__TAURI__.core.invoke`), null in a browser. */
+  invoke?: Invoke | null
+}
 
-export function createAppAgent(): AgentSide {
-  return {
-    inApp: appInvoke() !== null,
-    sessions: fixed([]),
-    conversation: () => noConversation,
-    runners: fixed([]),
-    start: notYet,
-    send: notYet,
-    interrupt: notYet,
-    end: notYet,
-    respond: notYet,
-    probeRunners: () => Promise.resolve(),
-    askJson: notYet,
-    onToolDone: () => () => {},
-    // The app has no command for a server page to open its settings window yet (CONNECTED_SERVER).
-    openSettings: notYet,
-  }
+export function createAppAgent(opts: AppAgentOptions = {}): AgentSide {
+  const invoke = opts.invoke === undefined ? appInvoke() : opts.invoke
+  const target = createTargetStore({ invoke })
+  return createStoreAgent({
+    target,
+    sessions: createSessionStore(target),
+    ask: createAskStore(target),
+    lang: opts.lang ?? browserLang(),
+    inApp: invoke !== null,
+    // No command lets a server page open the app's settings window yet (`CONNECTED_SERVER`), so this
+    // stays refused (`settings_unavailable`) and the page says the action did not finish.
+  })
 }
