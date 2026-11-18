@@ -4,9 +4,9 @@
     "attachments": "direct",
     "filePick": "native",
     "folderPick": "native",
-    "git": "direct",
-    "gitGraph": "direct",
-    "jobs": "direct",
+    "git": "unsupported",
+    "gitGraph": "unsupported",
+    "jobs": "unsupported",
     "projects": "direct",
     "quickChat": "direct",
     "runnerAsk": "direct",
@@ -16,8 +16,8 @@
     "session": "direct",
     "sessionDelete": "direct",
     "settings": "direct",
-    "templates": "direct",
-    "triggers": "direct",
+    "templates": "unsupported",
+    "triggers": "unsupported",
     "widget": "unsupported"
   }
 }

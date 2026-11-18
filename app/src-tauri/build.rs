@@ -195,10 +195,10 @@ fn fork_guard(brand: &serde_json::Value, identifier: &str) {
 /// "is the app I am looking at the one I just built" has been an open question all through this
 /// work — twice a fix looked broken because the old bundle was still running.
 ///
-/// The value comes from `RELAY_BUILD_ID` when a build script sets one (`dev-bundle.sh`,
-/// `publish-release.sh`, CI), because only the caller knows *when* the build was started. Without
-/// it, git says what it can: the short commit and whether the tree had uncommitted changes. With
-/// neither, `unknown` — a guess dressed as a stamp would be worse than admitting it.
+/// The value comes from `RELAY_BUILD_ID` when a build script or CI sets one, because only the
+/// caller knows *when* the build was started. Without it, git says what it can: the short commit
+/// and whether the tree had uncommitted changes. With neither, `unknown` — a guess dressed as a
+/// stamp would be worse than admitting it.
 fn stamp_build() {
     // A changed value is a changed binary, so cargo has to look at it every time.
     println!("cargo:rerun-if-env-changed=RELAY_BUILD_ID");

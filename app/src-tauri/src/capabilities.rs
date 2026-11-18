@@ -176,7 +176,11 @@ pub struct Capabilities {
 /// Every value is the `처리` column of `docs/relay-command-map.md` for that group, and the two are
 /// checked against each other by RLY-3-10.
 ///
-/// [`Feature::Widget`] is the one `unsupported` entry, and it is **not** a ticket that has not
+/// [`Feature::Git`], [`Feature::GitGraph`], [`Feature::Jobs`], [`Feature::Templates`] and
+/// [`Feature::Triggers`] are `unsupported` since P1 removed them: their commands still parse (the wire
+/// types stay until protocol v2) and are refused with `not_routed_yet`.
+///
+/// [`Feature::Widget`] is `unsupported` too, and it is **not** a ticket that has not
 /// landed. RLY-3-9 finished by deciding the relay gets no widget bridge at all: a third-party page
 /// fills a draft through the `sitk://draft` deep link and the user sends it from the tracker's
 /// own screen, so there is nothing for a capability to switch on (`docs/relay-command-map.md`, 위젯).
@@ -200,19 +204,11 @@ pub fn capabilities() -> Capabilities {
             | Feature::SessionDelete
             | Feature::Runners
             | Feature::Projects
-            // RLY-3-3. The six `workspace.git-*` reads take a `wks_` id and never a path, and
-            // their answers are masked (`runtime::gitroutes`), so nothing about them needs a
-            // dialog on this computer — which is what keeps this `direct` rather than `native`.
-            | Feature::Git
-            // IST-33. A read like the others in `runtime::gitroutes`, by `wks_` id only.
-            | Feature::GitGraph
-            | Feature::Jobs
             | Feature::Attachments
             // RLY-3-6. The coordinator is `runtime::quickchat`; nothing about a quick chat needs
             // a dialog on this computer, because every write it proposes is applied on the server
             // and the decision arrives as a signed command.
-            | Feature::QuickChat
-            | Feature::Templates => Support::Direct,
+            | Feature::QuickChat => Support::Direct,
             // RLY-3-1. Discovery reads the target machine and the answer is masked
             // (`runners::masked_candidates` carries no binary path), so it is driven from the
             // browser like any other read. Settings are one app-wide file this app owns outright.
@@ -223,10 +219,13 @@ pub fn capabilities() -> Capabilities {
             // The three that end at this machine: a secret that must not travel, and two pickers
             // only the OS can put up.
             Feature::RunnerSecrets | Feature::FolderPick | Feature::FilePick => Support::Native,
-            // RLY-3-7 / IST-23. `direct` is about what the browser may *read* — the running and
-            // skipped jobs (`trigger.list`). Jobs are claimed without a pre-approval step.
-            Feature::Triggers => Support::Direct,
-            Feature::Widget => Support::Unsupported,
+            // Removed in P1 (design §4.3). The rows stay until protocol v2 drops them.
+            Feature::Git
+            | Feature::GitGraph
+            | Feature::Jobs
+            | Feature::Templates
+            | Feature::Triggers
+            | Feature::Widget => Support::Unsupported,
         };
         features.insert(feature, support);
     }
@@ -308,18 +307,13 @@ mod tests {
         let level = |f: Feature| *caps.features.get(&f).expect("entry");
 
         for direct in [
-            Feature::Triggers,
-            Feature::Git,
-            Feature::GitGraph,
             Feature::Session,
             Feature::SessionDelete,
             Feature::Runners,
             Feature::RunnerDiscovery,
             Feature::Projects,
             Feature::Settings,
-            Feature::Jobs,
             Feature::Attachments,
-            Feature::Templates,
             Feature::QuickChat,
         ] {
             assert_eq!(level(direct), Support::Direct, "{direct:?}");
@@ -331,9 +325,16 @@ mod tests {
         ] {
             assert_eq!(level(native), Support::Native, "{native:?}");
         }
-        // Nothing flips this one. RLY-3-9 decided against a widget bridge on the relay, so
-        // "미지원" is the settled answer and not a waiting room (D-4).
-        for unsupported in [Feature::Widget] {
+        // Nothing flips the widget. RLY-3-9 decided against a widget bridge on the relay, so
+        // "미지원" is the settled answer and not a waiting room (D-4). The other five went in P1.
+        for unsupported in [
+            Feature::Widget,
+            Feature::Git,
+            Feature::GitGraph,
+            Feature::Jobs,
+            Feature::Templates,
+            Feature::Triggers,
+        ] {
             assert_eq!(level(unsupported), Support::Unsupported, "{unsupported:?}");
         }
     }

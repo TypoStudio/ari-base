@@ -526,8 +526,8 @@ async fn load_secrets(ctx: &dyn RuntimeContext, runner: &mut Runner) {
                 // Only overwrite on success. Replacing the empty marker with `None` because the
                 // keychain was locked for a moment would make the next save write `null`, and
                 // from then on nothing would look in the store again — the key would still be
-                // there, orphaned, and gone from the product. The CLI arm above and
-                // `logins::read` both keep the pointer for the same reason.
+                // there, orphaned, and gone from the product. The CLI arm above keeps the
+                // pointer for the same reason.
                 if let Some(secret) = secret_get(ctx, &vault_key(&h.id, API_KEY_FIELD)).await {
                     h.api_key = Some(secret);
                 }

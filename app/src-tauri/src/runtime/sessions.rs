@@ -781,13 +781,8 @@ pub struct StartInput {
     /// adds a second route that none of those apply to — the model was reaching for
     /// `search_issues` over MCP, which no run would ever have recorded.
     pub connect_mcp: Option<bool>,
-    /// Credential for a session running a claimed personal-trigger job, minted by the server as
-    /// part of the claim. Replaces the shared per-server MCP token for this session only —
-    /// see [`mcp::job_target`] for why the distinction matters.
-    pub job_token: Option<String>,
     /// The account connected to this server that the session acts as (IST-75) — whose credential
-    /// the MCP proxy forwards the agent's calls under. The conversation's account; ignored when a
-    /// `job_token` is present, which is the job's own credential.
+    /// the MCP proxy forwards the agent's calls under. The conversation's account.
     pub account_user_id: String,
 }
 
@@ -884,7 +879,6 @@ pub async fn start(
         store,
         &cli,
         meta,
-        input.job_token,
         input.account_user_id,
     )
     .await
@@ -963,7 +957,7 @@ async fn relaunch(
         .flatten()
         .unwrap_or_default();
     let account = super::conversations::account_of(ctx.as_ref(), deployment_id, &conversation);
-    launch(ctx, store, &cli, meta, None, account).await
+    launch(ctx, store, &cli, meta, account).await
 }
 
 /// Spawns the child for `meta` and wires up the reader/writer/watchdog tasks.
@@ -973,7 +967,6 @@ async fn launch(
     store: &SessionStore,
     cli: &CliRunner,
     mut meta: AgentSession,
-    job_token: Option<String>,
     account_user_id: String,
 ) -> Result<AgentSession, String> {
     // Checked before spawning: a session outlives the project mapping that created it, so
@@ -994,31 +987,19 @@ async fn launch(
     let settings = load_settings(ctx.as_ref()).await.unwrap_or_default();
     let connect_mcp = meta.connect_mcp.unwrap_or(settings.connect_mcp);
     // Against the session's own server.
-    //
-    // A job token wins over the `connect_mcp` setting rather than being gated by it: running a
-    // trigger job's session without the credential that marks its writes as the job's is the one
-    // outcome that must not happen quietly.
     let server = key.deployment_id.as_str();
-    let upstream = match (job_token, connect_mcp) {
-        (Some(token), _) => {
-            // Refused rather than started without it. A trigger job whose session cannot reach the
-            // tracker as the job would still run — and every write it made would look like its
-            // owner acting by hand, which is precisely what the job token exists to prevent.
-            mcp::job_target(server, &token)
-                .ok_or_else(|| format!("에이전트가 닿을 수 없는 서버입니다: {server}"))?;
-            Some(mcp_proxy::Upstream::Job(token))
-        }
+    let upstream = match connect_mcp {
         // Any server an agent can reach gets a capability, connected or not: the proxy resolves
         // the credential on every request, so a session started while disconnected (or before a
         // re-pairing) picks the connection up once it is back instead of running without tools
         // for its whole life. Until then each call answers "reconnect" rather than nothing.
         // `?`: a credential store that refused is still reported, not quietly turned into a
         // session with no tools (design §7.2).
-        (None, true) if mcp::reachable_base(server).is_some() => {
+        true if mcp::reachable_base(server).is_some() => {
             mcp::target(ctx.as_ref(), server, &account_user_id).await?;
             Some(mcp_proxy::Upstream::Account(account_user_id.clone()))
         }
-        (None, _) => None,
+        _ => None,
     };
     // The agent is handed a loopback capability URL, never a credential. Registered per launch, so
     // a resumed session's rewritten config names a live capability; released when the child exits.

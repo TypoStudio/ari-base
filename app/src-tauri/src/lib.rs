@@ -423,7 +423,7 @@ pub fn run() {
     // impossible in a way that looks like the browser's fault (RLY-5-89).
     if !running_from_bundle() {
         eprintln!(
-            "[relay] 번들이 아닌 바이너리로 실행 중입니다 — sitk:// 링크가 이 프로세스에 도달하지 않아 브라우저의 ‘이 컴퓨터 연결’ 이 끝나지 않습니다. 페어링을 테스트하려면 desktop/scripts/dev-bundle.sh 로 실행하세요."
+            "[relay] 번들이 아닌 바이너리로 실행 중입니다 — sitk:// 링크가 이 프로세스에 도달하지 않아 브라우저의 ‘이 컴퓨터 연결’ 이 끝나지 않습니다. 페어링을 테스트하려면 번들(.app)로 빌드해 실행하세요."
         );
     }
     let mut context = tauri_context();
@@ -450,7 +450,7 @@ pub fn run() {
             // (RLY-5-89).
             if !running_from_bundle() {
                 eprintln!(
-                    "[relay] 이 프로세스는 번들이 아니라 sitk:// 링크를 받지 못합니다 — 방금 전달된 연결 요청은 버려졌습니다. 이 프로세스를 끝내고 desktop/scripts/dev-bundle.sh 로 다시 실행하세요."
+                    "[relay] 이 프로세스는 번들이 아니라 sitk:// 링크를 받지 못합니다 — 방금 전달된 연결 요청은 버려졌습니다. 이 프로세스를 끝내고 번들(.app)로 빌드해 다시 실행하세요."
                 );
             }
             // A second launch with no link in it is someone asking for the app (IST-86-3).

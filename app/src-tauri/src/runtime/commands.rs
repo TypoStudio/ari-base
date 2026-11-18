@@ -33,13 +33,13 @@
 //! produces one. All of them go through [`EventLog::record`], which is what gives them §4.3's
 //! gapless `seq`.
 //!
-//! ## What is not wired yet
+//! ## What is refused
 //!
-//! `workspace.*` and `attachment.put` parse, de-duplicate, gate and record exactly like the rest,
-//! and then answer `command.rejected { code: "not_routed_yet" }`. They are held back because each
-//! needs an identifier this app cannot yet resolve — a `wks_` workspace id, an `att_` attachment
-//! id — and inventing a mapping here would be a second, wrong answer to a question RLY-3-2/3-5
-//! have to answer once. See [`RuntimeBackend::run`].
+//! The commands of the features this app does not carry (design §4.3: jobs, triggers, git and
+//! task tools, templates, drafts, sharing, remote attachments, browser record keys) still parse,
+//! de-duplicate, gate and record exactly like the rest, and then answer
+//! `command.rejected { code: "not_routed_yet" }`. Their wire types stay until protocol v2. See
+//! [`RuntimeBackend::run`].
 
 use std::collections::{HashMap, HashSet};
 use std::future::Future;
@@ -217,9 +217,8 @@ pub struct BackendRequest {
     pub deployment_id: String,
     pub command: InnerCommand,
     /// The approved browser key whose signature carried this frame (§5 step 9), not a claim from
-    /// the payload. Needed by the arms whose *subject* is the sender rather than a conversation —
-    /// `browser.register-agreement` (RLY-4-4) is the first: a claim that named its own subject
-    /// would let one approved browser register a record key for another.
+    /// the payload. For an arm whose *subject* is the sender rather than a conversation: a claim
+    /// that named its own subject would let one approved browser act for another.
     pub browser_key_id: String,
     /// The account that browser acts as (IST-75) — see [`CommandMeta::account_user_id`].
     pub account_user_id: String,
@@ -857,7 +856,7 @@ impl CommandCore {
         }
 
         if !inner.is_conversation_scoped() || inner.is_attachment() {
-            // The control envelope carries no turn: capabilities, runners, templates, jobs and
+            // The control envelope carries no turn: capabilities, runners, workspaces and
             // attachments are not a conversation's business and must not queue behind one.
             //
             // An `attachment.*` command names a conversation — that is what its quota is counted
@@ -1389,7 +1388,6 @@ impl RuntimeBackend {
                 effort: start.effort.clone(),
                 isolated: false,
                 connect_mcp: None,
-                job_token: None,
                 // The replacement runs as the conversation's own account (IST-75).
                 account_user_id: super::conversations::account_of(
                     self.ctx.as_ref(),
@@ -1590,7 +1588,6 @@ impl CommandBackend for RuntimeBackend {
                                 effort: effort.clone(),
                                 isolated: false,
                                 connect_mcp: None,
-                                job_token: None,
                                 // The starting browser's account (IST-75), which the core has
                                 // already recorded on the conversation row.
                                 account_user_id: request.account_user_id.clone(),

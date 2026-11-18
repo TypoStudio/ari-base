@@ -70,8 +70,6 @@ pub enum Upstream {
     /// One account connected to the server (IST-75), its credential resolved afresh on every
     /// request.
     Account(String),
-    /// A personal-trigger job's own token, minted by the server for that job.
-    Job(String),
 }
 
 struct Grant {
@@ -233,17 +231,11 @@ async fn handle(request: Request<Incoming>, port: u16) -> Result<Response<ProxyB
         ));
     };
 
-    let account = match &upstream {
-        Upstream::Account(account) => Some(account.clone()),
-        Upstream::Job(_) => None,
-    };
+    let Upstream::Account(account) = upstream;
     // The credential that is current now, not the one the session was started with.
-    let target = match upstream {
-        Upstream::Job(token) => mcp::job_target(&deployment_id, &token),
-        Upstream::Account(account) => match mcp::target(ctx.as_ref(), &deployment_id, &account).await {
-            Ok(t) => t,
-            Err(e) => return Ok(rpc_error(StatusCode::SERVICE_UNAVAILABLE, &e.message())),
-        },
+    let target = match mcp::target(ctx.as_ref(), &deployment_id, &account).await {
+        Ok(t) => t,
+        Err(e) => return Ok(rpc_error(StatusCode::SERVICE_UNAVAILABLE, &e.message())),
     };
     let Some(target) = target else {
         return Ok(rpc_error(
@@ -267,8 +259,8 @@ async fn handle(request: Request<Incoming>, port: u16) -> Result<Response<ProxyB
     };
     // The account's token was refused while the device itself is still registered: deleted on the
     // token screen, or swept with an old device. The way back is a reconnect, and the agent is told
-    // so. A job token is the server's to end.
-    if account.is_some() && upstream.status() == reqwest::StatusCode::UNAUTHORIZED {
+    // so.
+    if upstream.status() == reqwest::StatusCode::UNAUTHORIZED {
         return Ok(rpc_error(
             StatusCode::UNAUTHORIZED,
             "The issue tracker no longer accepts this relay's credential. Reconnect this computer from the browser.",

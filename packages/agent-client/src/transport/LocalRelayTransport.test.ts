@@ -256,7 +256,8 @@ describe('LocalRelayTransport', () => {
     expect(capabilities.protocolVersions).toEqual([1])
     expect(capabilities.features.session).toBe('direct')
     expect(capabilities.features.folderPick).toBe('native')
-    expect(capabilities.features.git).toBe('direct')
+    // P1 removed the app's git reads; the row stays until protocol v2.
+    expect(capabilities.features.git).toBe('unsupported')
     // RLY-3-11: `direct`, and now truthfully so — `listProjectMappings` reads `workspace.list`.
     expect(capabilities.features.projects).toBe('direct')
     expect(capabilities.features.sessionDelete).toBe('direct')

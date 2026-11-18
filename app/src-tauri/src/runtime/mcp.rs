@@ -12,7 +12,7 @@
 //
 // Neither carries a credential any more: the URL an agent is given is a per-session capability on
 // the relay's loopback proxy (`mcp_proxy`), which attaches the credential that is current at request
-// time. [`target`] / [`job_target`] resolve that upstream credential; the config writers below only
+// time. [`target`] resolves that upstream credential; the config writers below only
 // ever see the proxy URL. The Claude side is still written to a file and passed by path, because
 // the capability is a secret too.
 //
@@ -198,8 +198,8 @@ pub async fn target(
         // A JWT credential. No fallback to it: minting is how the token becomes *this account's*,
         // and handing the agent a JWT when minting fails would send whatever credential the app
         // happens to hold to an endpoint it may not belong to. Nothing in this app files a JWT any
-        // more (`logins::remember` has no production caller since RLY-4-10), so this branch is the
-        // one a future credential kind would arrive on rather than one the app reaches today.
+        // more (pairing files an `itk_` token since RLY-4-10), so this branch is the one a future
+        // credential kind would arrive on rather than one the app reaches today.
         None => match mint_and_store(ctx, deployment_id, &base, account, &jwt).await? {
             Some(token) => token,
             None => return Ok(None),
@@ -474,24 +474,6 @@ async fn mint_api_token(base: &str, jwt: &str, expires_at: &str) -> Option<Strin
         .get("token")?
         .as_str()
         .map(|s| s.to_string())
-}
-
-/// Points a personal-trigger job's session at the same endpoint under its own credential.
-///
-/// The shared `itk_` token of [`target`] would work just as well as authentication, and that is
-/// exactly the problem: the server uses the token to tell "this write came from trigger job X"
-/// apart from "the user did this by hand", and the chain-depth limit and the unattended-shell
-/// rule are enforced on that distinction. No minting or storage here — the token is the server's
-/// answer to the claim and dies with the job.
-pub fn job_target(deployment_id: &str, token: &str) -> Option<McpTarget> {
-    // Through the same gate `target` uses. The credential differs — minted by the server for one
-    // trigger job rather than for this login — but where it may be sent does not: a job token
-    // handed over plain http to an arbitrary host is the same leak the gate exists to stop.
-    let base = reachable_base(deployment_id)?;
-    Some(McpTarget {
-        url: format!("{base}/api/mcp"),
-        token: token.to_string(),
-    })
 }
 
 /// ACP `McpServer`, HTTP variant, pointed at the session's proxy URL. `headers` is required by the

@@ -1988,7 +1988,6 @@ impl RuntimeModelRunner {
                 // intent endpoint, where the run record, the dry-run rule, the tool-call ceiling
                 // and the approval gate all live. A second route past all four is not offered.
                 connect_mcp: Some(false),
-                job_token: None,
                 account_user_id: super::conversations::account_of(
                     self.ctx.as_ref(),
                     &turn.deployment_id,

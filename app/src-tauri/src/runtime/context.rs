@@ -243,7 +243,7 @@ pub trait RuntimeContext: Send + Sync {
     ///
     /// Server- and account-scoped: the credential store entry is
     /// `simple-issue-tracker-relay` / `deployment/<deploymentId>/login-token/<accountUserId>`, which
-    /// is what `logins::remember_as` files. There is no "the server's token" any more — several
+    /// is what pairing files. There is no "the server's token" any more — several
     /// accounts can be connected to one server, and every caller names the one it acts as (a
     /// conversation's own account, a trigger connection's, a browser's).
     fn account_token(&self, deployment_id: &str, account_user_id: &str) -> Option<String> {

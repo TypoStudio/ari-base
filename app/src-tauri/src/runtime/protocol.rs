@@ -770,7 +770,7 @@ commands! {
     /// One of the project's **own** commands, named rather than written.
     ///
     /// `command` is not a shell line and is never handed to a shell. It is checked against
-    /// [`tasks::ALWAYS_ALLOWED`](super::tasks) ∪ the workspace's `package.json` scripts, and
+    /// `tasks::ALWAYS_ALLOWED` ∪ the workspace's `package.json` scripts, and
     /// against `has_shell_metachars`, **before anything spawns**; anything else is
     /// `task_not_allowed`. That is design §3's "브라우저 요청을 범용 셸 실행으로 변환하지
     /// 않는다" expressed as a schema: there is no field in which an arbitrary program could
@@ -780,7 +780,7 @@ commands! {
         command: String,
     },
     /// Creates a branch, and only that. No checkout, no commit, no push — see
-    /// [`gitwrite`](super::gitwrite): adding a ref cannot lose work, and everything past it can.
+    /// `gitwrite`: adding a ref cannot lose work, and everything past it can.
     /// A name git would read as an option or as a ref expression is `branch_name_invalid`.
     WorkspaceCreateBranch => "workspace.create-branch" {
         workspace_id: String,

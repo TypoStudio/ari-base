@@ -335,7 +335,6 @@ async fn a_whole_session_runs_with_no_window_and_no_browser() {
             isolated: false,
             // No tracker to reach and no token to mint: the fake agent has no MCP either way.
             connect_mcp: Some(false),
-            job_token: None,
             account_user_id: "u_alice".into(),
         },
     )
@@ -503,7 +502,6 @@ async fn a_claude_session_is_launched_so_any_mode_can_be_set_in_place() {
             effort: None,
             isolated: false,
             connect_mcp: Some(false),
-            job_token: None,
             account_user_id: "u_alice".into(),
         },
     )
@@ -753,7 +751,6 @@ async fn a_disconnected_session_gets_mcp_and_a_double_resume_starts_one_child() 
             effort: None,
             isolated: false,
             connect_mcp: Some(true),
-            job_token: None,
             account_user_id: "u_alice".into(),
         },
     )

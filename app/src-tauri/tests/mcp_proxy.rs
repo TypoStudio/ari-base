@@ -224,26 +224,6 @@ async fn an_account_capability_forwards_with_the_credential_current_at_request_t
     assert_eq!(server.seen().len(), 3);
 }
 
-/// A trigger job's session reaches the server as the job, never as the account — the server tells
-/// the two kinds of write apart by exactly this.
-#[tokio::test]
-async fn a_job_capability_forwards_with_the_job_token() {
-    let server = FakeDeployment::start(Mode::Json).await;
-    let ctx: SharedRuntime = Arc::new(InMemoryRuntimeContext::new());
-    pair(&ctx, &server.base, "itk_account_secret").await;
-
-    let url = mcp_proxy::register(
-        &ctx,
-        &server.base,
-        "session-job",
-        Upstream::Job("itk_job_secret".into()),
-    )
-    .expect("register");
-    assert_eq!(post(&url).await.status(), 200);
-    assert_eq!(server.seen()[0].authorization, "Bearer itk_job_secret");
-    mcp_proxy::release(&url);
-}
-
 /// Re-registering a session (a resume) retires the capability its previous run was given.
 #[tokio::test]
 async fn a_resumed_session_gets_a_fresh_capability_and_the_old_one_dies() {
