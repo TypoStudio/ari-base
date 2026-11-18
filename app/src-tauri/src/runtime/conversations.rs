@@ -323,7 +323,7 @@ pub fn session_id(
     Ok(id.flatten().filter(|s| !s.is_empty()))
 }
 
-/// The `kind` of one conversation (`issue` / `quick` / …), or `None` when there is no such row.
+/// The run path of one conversation (`resident` / `oneshot`), or `None` when there is no such row.
 pub fn kind(
     ctx: &dyn RuntimeContext,
     deployment_id: &str,

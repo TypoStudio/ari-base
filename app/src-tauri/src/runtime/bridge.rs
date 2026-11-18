@@ -138,15 +138,14 @@ impl Bridge {
             }
         };
 
-        // A quick conversation's turn is opened, answered and closed by `quickchat` itself — the
-        // answer it records is the reply with the tool-call JSON stripped and the notes prepended,
-        // under a turn id it minted. The session behind it is joined so that the *process* reaches
-        // the browser: tool calls, thinking, permission prompts (RLY-5-25). Translating its text
-        // and its status as well put the same answer on screen a second time, on a turn the
-        // browser had never been told about — which it drew as 다른 탭에서 시작한 대화 (RLY-5-43).
+        // A one-shot conversation's turn is opened, answered and closed by `oneshot` itself, under
+        // a turn id it minted. A session behind it (a runner that turned out to hold one) is joined
+        // so that the *process* reaches the page: tool calls, thinking, permission prompts
+        // (RLY-5-25). Translating its text and its status as well would put the same answer on
+        // screen a second time, on a turn the page had never been told about (RLY-5-43).
         let quick = matches!(
             conversations::kind(self.ctx.as_ref(), deployment_id, &conversation),
-            Ok(Some(ref kind)) if kind == "quick"
+            Ok(Some(ref kind)) if kind == super::oneshot::RUN_PATH_ONESHOT
         );
 
         let produced = match event.name.as_str() {
@@ -461,7 +460,7 @@ impl Bridge {
     /// A CLI blocks its turn on a prompt, so a session that went back to `idle` has none open, and
     /// one that `exited` or `failed` has nobody left to answer. Any row still open is dead: without an
     /// expiry it would stay on screen for good, and answering it would reach no one. Runs for quick
-    /// conversations too — their turns are `quickchat`'s, but the prompts are the session's.
+    /// conversations too — their turns are `oneshot`'s, but the prompts are the session's.
     fn on_session_settled(
         &self,
         deployment_id: &str,
@@ -595,7 +594,7 @@ fn offered_options(params: &serde_json::Value) -> Vec<PermissionOption> {
 /// Claude Code's stream-json sends an answer twice: `stream_event` deltas while it writes, then the
 /// whole `assistant` message. `streamed` is the caller's per-turn flag — set here when the first
 /// shape is seen — and the answer is whether the second shape should be dropped. Shared between
-/// [`Bridge::on_output`] and the quick chat's reply reader (`quickchat::read_reply`), which reads the
+/// [`Bridge::on_output`] and the one-shot reply reader (`oneshot::read_reply`), which reads the
 /// same raw lines and had its own copy of neither the flag nor the rule (RLY-5-41).
 pub fn repeats_streamed(event: &serde_json::Value, streamed: &mut bool) -> bool {
     let kind = event.get("type").and_then(|v| v.as_str()).unwrap_or("");
@@ -1028,7 +1027,7 @@ mod tests {
     const SESSION: &str = "5f0d4e7a-session";
 
     fn bridge() -> (Arc<InMemoryRuntimeContext>, Bridge) {
-        bridge_of_kind("issue")
+        bridge_of_kind("resident")
     }
 
     fn bridge_of_kind(kind: &str) -> (Arc<InMemoryRuntimeContext>, Bridge) {
@@ -1474,12 +1473,12 @@ mod tests {
         );
     }
 
-    /// RLY-5-43. The quick chat composes and records its own answer and its own turn; the session
+    /// RLY-5-43. A one-shot conversation records its own answer and its own turn; the session
     /// joined to it is there for the process. Text and status from that session must not be
     /// translated, or the answer lands a second time under a turn id the browser never saw.
     #[test]
-    fn a_quick_conversation_gets_the_process_and_not_the_answer() {
-        let (_ctx, bridge) = bridge_of_kind("quick");
+    fn a_oneshot_conversation_gets_the_process_and_not_the_answer() {
+        let (_ctx, bridge) = bridge_of_kind("oneshot");
         let started = bridge.absorb(&session_event(
             sessions::EVENT_SESSION_UPDATE,
             serde_json::json!({ "status": "running" }),
@@ -1866,7 +1865,7 @@ mod tests {
     /// closed — announced to every tab — instead of staying on screen with no one to answer it.
     #[test]
     fn a_prompt_left_open_when_the_session_settles_is_closed() {
-        for (kind, status) in [("issue", "idle"), ("issue", "exited"), ("quick", "failed"), ("quick", "idle")] {
+        for (kind, status) in [("resident", "idle"), ("resident", "exited"), ("oneshot", "failed"), ("oneshot", "idle")] {
             let (ctx, bridge) = bridge_of_kind(kind);
             let permission_id = ask(&bridge, 42);
 

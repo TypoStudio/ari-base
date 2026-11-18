@@ -462,7 +462,6 @@ async fn a_start_with_a_fresh_id_creates_the_row_and_answers_with_the_recorded_e
             "generation": 1,
             "issuedAtMs": 1,
             "expectedRevision": null,
-            "kind": "issue",
             "orgId": "org_9f3c21",
             "workspaceId": "wks_1",
             "runnerId": "rnr_claude",

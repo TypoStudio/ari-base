@@ -383,7 +383,6 @@ impl App {
                     expected_revision: None,
                     text: "계속 진행해 주세요".into(),
                     attachment_ids: None,
-                    browser_tab_id: None,
                 }),
                 CommandMeta {
                     browser_key_id: BROWSER_KEY_ID.into(),

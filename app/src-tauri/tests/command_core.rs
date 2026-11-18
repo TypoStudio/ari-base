@@ -31,7 +31,7 @@ use simple_issue_tracker_relay_lib::runtime::native::{NativeConfirm, NativeDecis
 use simple_issue_tracker_relay_lib::runtime::outbox::{Outbox, CURSOR_START};
 use simple_issue_tracker_relay_lib::runtime::protocol::{
     reject, ConversationInterrupt, ConversationPrompt, ConversationSetModel, ConversationStart,
-    ConversationKind, InnerCommand, InnerEvent,
+    InnerCommand, InnerEvent,
 };
 use simple_issue_tracker_relay_lib::runtime::turns::{self, ConversationRow};
 use simple_issue_tracker_relay_lib::storage::secrets::{InMemorySecretStore, SecretStore};
@@ -278,7 +278,6 @@ fn prompt(
         attachment_ids: None,
         // RLY-3-6's optional tab id. These tests are about the core, not about a quick chat, and
         // an issue conversation's prompt never carries one.
-        browser_tab_id: None,
     })
 }
 
@@ -670,7 +669,6 @@ async fn starting_a_conversation_registers_it_and_numbers_its_events_from_zero()
         generation: 1,
         issued_at_ms: 1_789_000_000_000,
         expected_revision: None,
-        kind: ConversationKind::Issue,
         org_id: "org_9f3c21".into(),
         workspace_id: "wks_Dv9-WBNZPiULBKiZyhDXkQ".into(),
         runner_id: "rnr_8_YKxGubwT9Py97i4qTakQ".into(),
@@ -685,7 +683,9 @@ async fn starting_a_conversation_registers_it_and_numbers_its_events_from_zero()
 
     // The conversation is now this server's, so the next command passes step 9 and step 8.
     let (snapshot, _) = h.core.events().snapshot(A, CONV, 50).expect("snapshot");
-    assert_eq!(snapshot.kind, "issue");
+    // Plan P3 §1.7: the run path is chosen from the runner; one this app does not know takes the
+    // resident path, whose start then refuses it.
+    assert_eq!(snapshot.kind, "resident");
     assert_eq!(snapshot.project_id.as_deref(), Some("proj_dev"));
     assert_eq!(snapshot.generation, 1);
 

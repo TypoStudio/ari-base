@@ -701,10 +701,9 @@ impl CommandCore {
                 &ConversationRow {
                     deployment_id: deployment_id.to_string(),
                     conversation_id: conversation_id.clone(),
-                    kind: match start.kind {
-                        super::protocol::ConversationKind::Issue => "issue".into(),
-                        super::protocol::ConversationKind::Quick => "quick".into(),
-                    },
+                    // Plan P3 §1.7 — the run path, chosen once from the runner (written into the `kind`
+                    // column until the schema restart names it `run_path`).
+                    kind: super::oneshot::run_path(self.ctx.as_ref(), &start.runner_id).await.into(),
                     project_id: start.project_id.clone(),
                     issue_id: start.issue_code.clone(),
                     revision: 0,
@@ -727,7 +726,7 @@ impl CommandCore {
                     .await;
             }
             // The account it runs as (IST-75): the starting browser's. Every later credential lookup
-            // for this conversation — its agent session, quick-chat calls, uploads — reads it here.
+            // for this conversation — its agent session, uploads — reads it here.
             if let Err(e) = super::conversations::set_account(
                 self.ctx.as_ref(),
                 deployment_id,
@@ -1532,11 +1531,10 @@ pub struct RuntimeBackend {
     sessions: super::sessions::SessionStore,
     /// `(deploymentId, conversationId) -> session id`. D8: keyed on the pair.
     session_ids: Mutex<HashMap<(String, String), String>>,
-    /// The quick-chat coordinator (RLY-3-6), attached after construction because it is built from
-    /// this backend's session store. `None` in a
-    /// build that never started one, and then a `quick.*` command is refused rather than silently
-    /// doing nothing.
-    quickchat: Mutex<Option<Arc<super::quickchat::QuickChat>>>,
+    /// The one-shot coordinator (plan P3 §1.7), attached after construction because it is built
+    /// from this backend's session store. `None` in a build that never attached one, and then a
+    /// one-shot conversation's prompt is refused rather than silently doing nothing.
+    oneshot: Mutex<Option<Arc<super::oneshot::Oneshot>>>,
 }
 
 /// `workspace.cli-sessions` with no `limit`. The desktop caller's own default.
@@ -1554,43 +1552,41 @@ impl RuntimeBackend {
             ctx,
             sessions: super::sessions::SessionStore::new(),
             session_ids: Mutex::new(HashMap::new()),
-            quickchat: Mutex::new(None),
+            oneshot: Mutex::new(None),
         }
     }
 
-    /// Hands the backend the quick-chat coordinator (RLY-3-6). Replaces any previous one.
-    pub fn set_quickchat(&self, quickchat: Arc<super::quickchat::QuickChat>) {
-        *self.quickchat.lock().expect("quickchat lock") = Some(quickchat);
+    /// Hands the backend the one-shot coordinator. Replaces any previous one.
+    pub fn set_oneshot(&self, oneshot: Arc<super::oneshot::Oneshot>) {
+        *self.oneshot.lock().expect("oneshot lock") = Some(oneshot);
     }
 
-    /// The coordinator, when this conversation is a quick chat and one is attached.
+    /// Whether this conversation runs one model call per prompt.
     ///
-    /// Read off the stored `kind` rather than off the command, because the command cannot be
-    /// trusted to say which kind of conversation it is talking to — `conversation.start` fixed
-    /// that at creation and the row is what remembers it.
-    fn quickchat_for(&self, deployment_id: &str, conversation_id: &str) -> Option<Arc<super::quickchat::QuickChat>> {
-        let quick = turns::read(self.ctx.as_ref(), deployment_id, conversation_id)
+    /// Read off the stored run path rather than off the command, because `conversation.start`
+    /// fixed it from the runner and the row is what remembers it.
+    fn is_oneshot(&self, deployment_id: &str, conversation_id: &str) -> bool {
+        turns::read(self.ctx.as_ref(), deployment_id, conversation_id)
             .ok()
             .flatten()
-            .is_some_and(|row| row.kind == "quick");
-        if !quick {
-            return None;
-        }
-        self.quickchat.lock().expect("quickchat lock").as_ref().map(Arc::clone)
+            .is_some_and(|row| row.kind == super::oneshot::RUN_PATH_ONESHOT)
     }
 
-    /// The coordinator for a `quick.*` command, or the refusal that says why not.
-    fn quickchat_required(
+    /// The coordinator for a one-shot conversation, or `None` when this one holds a session.
+    fn oneshot_for(
         &self,
         deployment_id: &str,
         conversation_id: &str,
-    ) -> Result<Arc<super::quickchat::QuickChat>, String> {
-        self.quickchat_for(deployment_id, conversation_id).ok_or_else(|| {
-            coded_rejection(
-                super::quickchat::CODE_NOT_QUICK,
-                "이 대화는 빠른대화가 아닙니다.",
-            )
-        })
+    ) -> Result<Option<Arc<super::oneshot::Oneshot>>, String> {
+        if !self.is_oneshot(deployment_id, conversation_id) {
+            return Ok(None);
+        }
+        self.oneshot
+            .lock()
+            .expect("oneshot lock")
+            .as_ref()
+            .map(|o| Some(Arc::clone(o)))
+            .ok_or_else(|| "이 빌드에는 단발 대화를 실행할 수단이 없습니다.".to_string())
     }
 
     pub fn sessions(&self) -> &super::sessions::SessionStore {
@@ -1659,7 +1655,7 @@ impl RuntimeBackend {
     ///
     /// `None` when the conversation names no workspace, when the id names nothing, or when the
     /// mapping has no folder chosen yet. All three mean the same thing to `sessions::start`: the
-    /// app decides, which is its configured default. Not an error — a quick chat legitimately
+    /// app decides, which is its configured default. Not an error — a conversation legitimately
     /// carries no workspace at all.
     /// The session a prompt should go to, starting a new one when the old one is gone (RLY-5-63).
     ///
@@ -1881,22 +1877,19 @@ impl CommandBackend for RuntimeBackend {
         Box::pin(async move {
             let deployment = request.deployment_id;
             let conversation = request.command.common().conversation_id.to_string();
-            // RLY-3-6 — the one argument a quick-chat arm needs from §3.0 rather than from its own
-            // fields: `quick.start-issue-work` dispatches once per `commandId`, so the id has to
-            // reach the coordinator.
+            // The one §3.0 field the prompt arm needs: a prompt's user turn is named by its
+            // `commandId`, and the one-shot coordinator records it on the turn's events.
             let command_id = request.command.common().command_id.to_string();
             let elevation = request.elevation;
             option_values_ok(&request.command)?;
 
             match request.command {
                 InnerCommand::ConversationStart(start) => {
-                    // RLY-3-6. A quick chat starts no child here. Its model call belongs to a
-                    // turn, and which transport answers it — a resident CLI session or one HTTP
-                    // request — is the coordinator's to decide when the first prompt arrives. A
-                    // conversation on an HTTP runner has no session at all, and spawning one for
-                    // it at `start` would fail the whole command for a process it never needed.
-                    let quick = matches!(start.kind, super::protocol::ConversationKind::Quick)
-                        && self.quickchat.lock().expect("quickchat lock").is_some();
+                    // Plan P3 §1.7. A one-shot conversation starts no child here: each prompt is one
+                    // model call, made by the coordinator when the prompt arrives. A conversation on
+                    // an HTTP runner has no session at all, and spawning one for it at `start`
+                    // would fail the whole command for a process it never needed.
+                    let oneshot = self.is_oneshot(&deployment, &conversation);
                     let start_cwd = self.start_cwd(&deployment, &start.workspace_id).await;
                     // IST-111 — the project's default effort, else the runner's.
                     let project_effort = super::workspaces::resolve(
@@ -1920,7 +1913,7 @@ impl CommandBackend for RuntimeBackend {
                             .await,
                         elevation,
                     );
-                    let session = if quick {
+                    let session = if oneshot {
                         None
                     } else {
                         Some(super::sessions::start(
@@ -1976,7 +1969,7 @@ impl CommandBackend for RuntimeBackend {
                     ) {
                         eprintln!("[relay] conversation start arguments not stored: {e}");
                     }
-                    Ok(serde_json::json!({ "state": if quick { "idle" } else { "running" } }))
+                    Ok(serde_json::json!({ "state": if oneshot { "idle" } else { "running" } }))
                 }
                 InnerCommand::ConversationPrompt(prompt) => {
                     // The question, written down (RLY-5-61).
@@ -2010,7 +2003,7 @@ impl CommandBackend for RuntimeBackend {
                     // sent: the staged files are listed above the question so the CLI reads them
                     // itself (`agentAskStore`'s "[첨부 파일 …]" block). No new `sessions` entry
                     // point — `send_prompt` is the path a prompt takes, attachments or not.
-                    // Resolved before the quick-chat branch so a quick chat gets them too (IST-7).
+                    // Resolved before the one-shot branch so a one-shot conversation gets them too.
                     let text = match prompt.attachment_ids.as_deref() {
                         None | Some([]) => prompt.text.clone(),
                         Some(ids) => {
@@ -2024,23 +2017,22 @@ impl CommandBackend for RuntimeBackend {
                             with_attachments(&prompt.text, &paths)
                         }
                     };
-                    // RLY-3-6. A quick chat's turn is the app's own model↔tool loop, not a prompt
-                    // handed to a CLI — so it is routed before the session lookup, which a quick
-                    // conversation on an HTTP runner does not have an answer for.
-                    if let Some(quick) = self.quickchat_for(&deployment, &conversation) {
-                        // S-01: the loop launches its CLI from the start record's mode.
+                    // A one-shot conversation's turn is one model call, not a prompt handed to a
+                    // resident CLI — so it is routed before the session lookup, which a one-shot
+                    // conversation does not have an answer for.
+                    if let Some(oneshot) = self.oneshot_for(&deployment, &conversation)? {
+                        // S-01: a runner the coordinator launches reads the start record's mode.
                         if let Ok(start) =
                             super::conversations::load_start(self.ctx.as_ref(), &deployment, &conversation)
                         {
                             self.clamp_stored_mode(&deployment, &conversation, &start.mode, elevation);
                         }
-                        return quick.prompt(
+                        return oneshot.prompt(
                             &deployment,
                             &conversation,
-                            super::quickchat::PromptInput {
+                            super::oneshot::PromptInput {
                                 command_id: command_id.clone(),
                                 text,
-                                browser_tab_id: prompt.browser_tab_id.clone(),
                             },
                         );
                     }
@@ -2059,24 +2051,23 @@ impl CommandBackend for RuntimeBackend {
                     Ok(serde_json::json!({ "delivered": true }))
                 }
                 InnerCommand::ConversationInterrupt(_) => {
-                    // RLY-3-6. Stopping a quick chat is stopping the loop, not only the child: the
-                    // lane pre-emption ahead of this arm cancels what is queued, and the
-                    // coordinator's flag is what ends the turn already running.
-                    if let Some(quick) = self.quickchat_for(&deployment, &conversation) {
-                        return quick.interrupt(&deployment, &conversation).await;
+                    // Interrupting a one-shot conversation is stopping its turn: the lane pre-emption
+                    // ahead of this arm cancels what is queued, and the coordinator's flag is what
+                    // ends the turn already running.
+                    if let Some(oneshot) = self.oneshot_for(&deployment, &conversation)? {
+                        return oneshot.interrupt(&deployment, &conversation).await;
                     }
                     let id = self.session_id(&deployment, &conversation)?;
                     super::sessions::interrupt(&self.sessions, &deployment, &id).await?;
                     Ok(serde_json::json!({ "interrupted": true }))
                 }
                 InnerCommand::ConversationStop(_) => {
-                    // RLY-3-6. A quick chat on an HTTP runner has no child to stop, and one on a
-                    // CLI runner has a session the coordinator owns. Either way, ending it is
-                    // ending the loop — the alternative here is a session lookup that answers
-                    // "이 대화의 실행 세션을 찾을 수 없습니다" for a conversation that is working.
-                    if let Some(quick) = self.quickchat_for(&deployment, &conversation) {
-                        quick.interrupt(&deployment, &conversation).await?;
-                        // …and its resident CLI child, as an issue conversation's stop ends its own:
+                    // A one-shot conversation usually has no child to stop. Ending it is ending its
+                    // turn — the alternative here is a session lookup that answers "이 대화의 실행
+                    // 세션을 찾을 수 없습니다" for a conversation that is working.
+                    if let Some(oneshot) = self.oneshot_for(&deployment, &conversation)? {
+                        oneshot.interrupt(&deployment, &conversation).await?;
+                        // …and a CLI child the coordinator holds for it, as a resident stop ends its own:
                         // it was launched in the mode the page held then, and keeps any 항상 허용
                         // rule it was given, so it must not outlive the elevation this stop ends
                         // (P2 verify P-3). The next turn relaunches it, on the same thread.
@@ -2219,8 +2210,8 @@ impl CommandBackend for RuntimeBackend {
                 // to happen together: the session (its child, its supervision and its transcript
                 // directory) and the conversation record (its row, its events, its open prompts).
                 //
-                // A conversation with no session is the ordinary case — a quick chat on an HTTP
-                // runner never had one, and one restored from disk may have lost it — so a missing
+                // A conversation with no session is the ordinary case — a one-shot conversation
+                // never had one, and one restored from disk may have lost it — so a missing
                 // session is not an error here. What would be an error is the row surviving, and
                 // `conversations::remove` reports whether it was there.
                 InnerCommand::ConversationRemove(_) => {
@@ -2622,35 +2613,6 @@ impl CommandBackend for RuntimeBackend {
                     Ok(serde_json::json!({
                         "attachments": picked.iter().map(|a| a.to_json()).collect::<Vec<_>>(),
                     }))
-                }
-                // RLY-3-6. The decision is the browser's; the credential is this app's. The
-                // coordinator checks that the proposal is this conversation's and undecided before
-                // anything reaches the server.
-                InnerCommand::QuickApprove(approve) => {
-                    let quick = self.quickchat_required(&deployment, &conversation)?;
-                    quick
-                        .approve(
-                            &deployment,
-                            &conversation,
-                            &approve.proposal_id,
-                            approve.decision,
-                            // RLY-5-2 — echoed on `quick.decided` so the other tabs can tell this
-                            // decision from their own.
-                            approve.browser_tab_id.as_deref(),
-                        )
-                        .await
-                }
-                InnerCommand::QuickStartIssueWork(start) => {
-                    let quick = self.quickchat_required(&deployment, &conversation)?;
-                    quick
-                        .start_issue_work(
-                            &deployment,
-                            &conversation,
-                            &start.proposal_id,
-                            &command_id,
-                            start.browser_tab_id.as_deref(),
-                        )
-                        .await
                 }
             }
         })
@@ -3071,7 +3033,6 @@ mod tests {
             expected_revision,
             text: "hello".into(),
             attachment_ids: None,
-            browser_tab_id: None,
         })
     }
 

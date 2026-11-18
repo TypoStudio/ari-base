@@ -58,14 +58,6 @@ pub struct EventCommon<'a> {
     pub emitted_at_ms: u64,
 }
 
-/// `conversation.start`'s `kind`. §3.2 fixes the two values.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "lowercase")]
-pub enum ConversationKind {
-    Issue,
-    Quick,
-}
-
 /// `permission.respond`'s `decision`, and `permission.decided`'s. §3.2.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -326,7 +318,6 @@ macro_rules! commands {
 commands! {
     /// `null` `expectedRevision` is fixed by §3.2 — a new conversation has no revision to compare.
     ConversationStart => "conversation.start" {
-        kind: ConversationKind,
         org_id: String,
         workspace_id: String,
         runner_id: String,
@@ -343,15 +334,6 @@ commands! {
         text: String,
         #[serde(skip_serializing_if = "Option::is_none")]
         attachment_ids: Option<Vec<String>>,
-        /// RLY-3-6 — which browser tab asked, for the answers that belong to one screen.
-        ///
-        /// A quick chat's `navigate_to` moves the page that asked and no other (design §5), and
-        /// the app cannot tell two tabs of the same browser apart on its own: they share a
-        /// browser key, a session and a conversation. So the tab names itself, and the app puts
-        /// the name back on `quick.navigate`. Optional because it is a hint, not a credential —
-        /// nothing is authorised by it, and a command without one simply moves no screen.
-        #[serde(skip_serializing_if = "Option::is_none")]
-        browser_tab_id: Option<String>,
     },
     ConversationInterrupt => "conversation.interrupt" {
         turn_id: String,
@@ -581,38 +563,6 @@ commands! {
     SettingsPickDefaultCwd => "settings.pick-default-cwd" {
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         clear: bool,
-    },
-    // ---- RLY-3-6: 빠른대화 조정기 ----
-    /// Decides a held write of a quick chat (`quick.proposal`).
-    ///
-    /// The app applies it with **its own** login, so the browser is deciding rather than acting —
-    /// which is why there is no run id, no token and no payload here: everything that will be
-    /// applied was already shown in the proposal the app is holding.
-    ///
-    /// `expectedRevision` is `null` for the reason `permission.respond`'s is (§3.3): two tabs
-    /// answering at once are settled by "first decision wins", not by the revision, and bumping it
-    /// would make the other tab's *unrelated* prompt fail for the wrong reason.
-    QuickApprove => "quick.approve" {
-        proposal_id: String,
-        decision: Decision,
-        /// RLY-5-2. The tab that pressed the button, echoed back on `quick.decided` so the other
-        /// tabs can tell "somebody else decided this" from their own answer landing. Optional and
-        /// authorising nothing, for the reason `conversation.prompt.browserTabId` is (§3.2).
-        #[serde(skip_serializing_if = "Option::is_none")]
-        browser_tab_id: Option<String>,
-    },
-    /// Carries out an approved `start_issue_work` — the one approved change that finishes on this
-    /// computer rather than on the server.
-    ///
-    /// Separate from `quick.approve` because it is the launch, and because the `commandId` is what
-    /// makes it happen once: two tabs watching the same approval and sending the same command id
-    /// dispatch one job (design §5, "동일한 명령 ID로 한 번만").
-    QuickStartIssueWork => "quick.start-issue-work" {
-        proposal_id: String,
-        /// RLY-5-2. As on `quick.approve`: the launcher's own name, echoed on the `quick.decided`
-        /// that carries the `jobId`.
-        #[serde(skip_serializing_if = "Option::is_none")]
-        browser_tab_id: Option<String>,
     },
 }
 
@@ -899,73 +849,6 @@ events! {
         #[serde(skip_serializing_if = "Option::is_none")]
         command_id: Option<String>,
     },
-    // ---- RLY-3-6: 빠른대화 조정기 ----
-    /// A write the model asked for, executed by the server as a preview and held for a decision.
-    ///
-    /// `payload` is the server's own preview of the change — tracker data, which is what the
-    /// approval box has to show. It is never a local path and never a credential: the loop's
-    /// summaries are built from tool names and counts (`quickchat::describe_result`).
-    QuickProposal => "quick.proposal" {
-        proposal_id: String,
-        /// The tool that would run — `create_issue`, `start_issue_work`, …
-        kind: String,
-        summary: String,
-        payload: serde_json::Value,
-    },
-    /// Where the screen that asked should go.
-    ///
-    /// `targetTabId` is the `browserTabId` of the `conversation.prompt` that produced it, and a
-    /// tab that does not recognise it ignores the event. Design §5: "`navigate_to` 결과는 요청한
-    /// 화면에만" — one question must not move every open tab.
-    QuickNavigate => "quick.navigate" {
-        target_tab_id: String,
-        /// The **route name** the tracker's `navigate_to` answered with, not a URL.
-        route: String,
-        /// The arguments that route needs, as the same tool answered them. Optional and carried
-        /// rather than dropped: `issue-detail` without its code is not a screen, so an event with
-        /// only a name would be a move the browser cannot make. §7 lets an event grow optional
-        /// fields, which is why these are not a second event type.
-        #[serde(skip_serializing_if = "Option::is_none")]
-        label: Option<String>,
-        #[serde(skip_serializing_if = "Option::is_none")]
-        params: Option<serde_json::Value>,
-        #[serde(skip_serializing_if = "Option::is_none")]
-        filters: Option<serde_json::Value>,
-    },
-    /// One tool call of a quick chat, settled.
-    ///
-    /// A summary, not a result: the answer's body belongs in the conversation, and this event is
-    /// read by every tab of every browser approved for this server.
-    QuickToolResult => "quick.tool-result" {
-        tool_call_id: String,
-        ok: bool,
-        summary: String,
-    },
-    // ---- RLY-5-2: 다중 탭 ----
-    /// A held write of a quick chat, settled — announced to **every** tab.
-    ///
-    /// `quick.approve` answers the tab that sent it and nothing else, so a second tab kept showing
-    /// an approval box for a change that had already been applied, and learned otherwise only by
-    /// pressing the button and reading `permission_already_decided`. This is the `quick.*` half of
-    /// what `permission.decided` does for a permission prompt (§3.3, design §8 "첫 응답만 적용하고
-    /// 다른 탭에는 결정 상태를 전달한다"): first decision wins, and the decision itself is an event.
-    ///
-    /// Recorded **once per settled thing**: once when the decision is applied (the refused second
-    /// answer records nothing), and once more — carrying `jobId` — when an approved
-    /// `start_issue_work` is actually launched, which is the other button a second tab has to stop
-    /// offering. A tab that has already cleared the proposal ignores the second.
-    QuickDecided => "quick.decided" {
-        proposal_id: String,
-        decision: Decision,
-        /// The `browserTabId` of the command that decided it, when it named itself. A receiver
-        /// compares it with its own id to tell its own answer from somebody else's; it is a
-        /// recipient name, not a credential (§3.2, 빠른대화).
-        #[serde(skip_serializing_if = "Option::is_none")]
-        decided_by_tab_id: Option<String>,
-        /// The job an approved `start_issue_work` launched. Absent on the decision itself.
-        #[serde(skip_serializing_if = "Option::is_none")]
-        job_id: Option<String>,
-    },
 }
 
 // ---------------------------------------------------------------------------
@@ -1020,6 +903,9 @@ pub mod reject {
     pub const PERMISSION_OPTION_UNKNOWN: &str = "permission_option_unknown";
     /// The runtime refused it. `message` carries the runtime's own text.
     pub const RUNTIME: &str = "runtime_error";
+    /// `runtime.error.code` — a one-shot conversation's model could not be reached, refused, or did
+    /// not answer in time (plan P3 §1.7; v1's `quick_model_error`).
+    pub const MODEL_ERROR: &str = "model_error";
     /// A `conversation.*` command for a conversation that was never started.
     pub const NO_CONVERSATION: &str = "no_conversation";
     /// The protected store is closed (design §7.2). Retryable: a restart may fix it.
@@ -1095,14 +981,8 @@ mod tests {
         "conversation.start",
         "conversation.snapshot",
         "workspace.register-root",
-        // Removed by v2, still parsed (R2, R3).
-        "quick.approve",
-        "quick.start-issue-work",
+        // Removed by v2, still parsed (R3).
         "workspace.pick-folder",
-        "quick.proposal",
-        "quick.navigate",
-        "quick.tool-result",
-        "quick.decided",
     ];
 
     /// The contract test. Every fixture's `inner` has to parse into the enum its `type` names and
@@ -1214,7 +1094,7 @@ mod tests {
             "workspace.git-log", "workspace.run-task", "workspace.create-branch",
             "workspace.propose-file-change", "attachment.put-remote", "trigger.list",
             "trigger.poll-now", "templates.list", "templates.get", "templates.put", "draft.take",
-            "browser.register-agreement",
+            "browser.register-agreement", "quick.approve", "quick.start-issue-work",
         ];
         for type_name in removed_commands {
             let command = serde_json::json!({
@@ -1228,7 +1108,14 @@ mod tests {
                 .to_string();
             assert!(error.contains("unknown variant"), "{type_name}: {error}");
         }
-        for type_name in ["job.progress", "attachment.shared"] {
+        for type_name in [
+            "job.progress",
+            "attachment.shared",
+            "quick.proposal",
+            "quick.navigate",
+            "quick.tool-result",
+            "quick.decided",
+        ] {
             let event = serde_json::json!({
                 "type": type_name,
                 "conversationId": "-", "generation": 0, "seq": 0, "emittedAtMs": 1,

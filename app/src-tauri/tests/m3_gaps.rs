@@ -456,7 +456,6 @@ async fn a_conversation_naming_a_mapped_workspace_starts() {
             serde_json::Value::Null,
             serde_json::json!({
                 "type": "conversation.start",
-                "kind": "issue",
                 "orgId": "org_9f3c21",
                 "workspaceId": workspace.workspace_id,
                 "runnerId": runner_id,
@@ -482,7 +481,6 @@ async fn start_conversation(harness: &Harness, runner_id: &str) -> u32 {
             serde_json::Value::Null,
             serde_json::json!({
                 "type": "conversation.start",
-                "kind": "issue",
                 "orgId": "org_9f3c21",
                 "workspaceId": "",
                 "runnerId": runner_id,
@@ -613,7 +611,6 @@ const SECOND: &str = "conv_ModeGateSecondConvAAAA";
 fn start_body(runner_id: &str, mode: &str) -> serde_json::Value {
     serde_json::json!({
         "type": "conversation.start",
-        "kind": "issue",
         "orgId": "org_9f3c21",
         "workspaceId": "",
         "runnerId": runner_id,
@@ -928,7 +925,7 @@ async fn cwd_runner(harness: &Harness, argv_log: &Path, cwd_log: &Path) -> Strin
 
 fn start_in(runner_id: &str, workspace_id: &str, mode: &str) -> serde_json::Value {
     serde_json::json!({
-        "type": "conversation.start", "kind": "issue", "orgId": "org_9f3c21",
+        "type": "conversation.start", "orgId": "org_9f3c21",
         "workspaceId": workspace_id, "runnerId": runner_id, "model": "fake-model",
         "mode": mode, "issueCode": "DOC-1", "title": "fix a typo",
     })
@@ -1094,15 +1091,16 @@ async fn a_grant_does_not_follow_the_workspace_to_another_folder() {
     assert_eq!(harness.ctx.ui_script().requests().len(), asked, "no dialog at prompt time");
 }
 
-/// P2 verify P-3. A quick chat's resident CLI child was launched in the mode the page held then; a
-/// stop ends it, as it ends an issue conversation's, so nothing launched under the elevation the
-/// stop ended keeps running — its mode, and any 항상 허용 rule it was given for its session. The
-/// next turn relaunches it, on the same thread, in the mode the start record now says.
+/// P2 verify P-3, ported to protocol v2. A conversation's resident CLI child was launched in the
+/// mode the page held then; a stop ends it, so nothing launched under the elevation the stop ended
+/// keeps running — its mode, and any 항상 허용 rule it was given for its session. The next prompt
+/// relaunches it, on the same thread, in the mode the start record now says.
+///
+/// v1 asserted this for a quick chat's child, which the coordinator launched itself. In v2 a runner
+/// that holds a session is always on the resident path (plan P3 §1.7), so the same child is the
+/// conversation's own and the stop arm that ends it is the resident one.
 #[tokio::test]
-async fn stopping_a_quick_chat_ends_its_resident_child() {
-    use simple_issue_tracker_relay_lib::runtime::quickchat::{
-        HttpTrackerApi, ModelRunner, ModelTurn, NoJobDispatcher, QuickChat, RuntimeModelRunner,
-    };
+async fn stopping_a_conversation_ends_its_resident_child() {
     use simple_issue_tracker_relay_lib::runtime::sessions::SessionStatus;
     if !Path::new("/bin/sh").exists() {
         return;
@@ -1112,42 +1110,25 @@ async fn stopping_a_quick_chat_ends_its_resident_child() {
     let argv_log = logs.path().join("argv.log");
     let runner_id = fake_runner_with(&harness, None, Some(&argv_log)).await;
     no_mcp(&harness, &runner_id).await;
-    let shared = harness.ctx.clone() as Arc<dyn RuntimeContext>;
-    let model = Arc::new(RuntimeModelRunner::new(shared.clone(), harness.backend.sessions().clone()));
-    harness.backend.set_quickchat(Arc::new(QuickChat::new(
-        shared,
-        Arc::new(HttpTrackerApi),
-        model.clone() as Arc<dyn ModelRunner>,
-        Arc::new(NoJobDispatcher),
-    )));
 
     harness.ctx.ui_script().push_decision(NativeDecision::Approved);
-    let mut start = start_body(&runner_id, "acceptEdits");
-    start["kind"] = serde_json::json!("quick");
-    let event = harness.conversation(1, serde_json::Value::Null, start).await;
-    assert_eq!(result_of(&event)["state"], "idle", "{event}");
-    let revision = revision_of(&event);
-
-    // A turn of the loop: the resident child, launched in the start record's mode.
-    let turn = |mode: &str| ModelTurn {
-        deployment_id: DEPLOYMENT_A.into(),
-        conversation_id: CONVERSATION.into(),
-        runner_id: runner_id.clone(),
-        model: "fake-model".into(),
-        mode: mode.into(),
-        prompt: "hello".into(),
-        step: 0,
-        cwd: None,
-        effort: None,
-    };
-    model.send(turn("acceptEdits")).await.expect("a reply");
+    let event = harness.conversation(1, serde_json::Value::Null, start_body(&runner_id, "acceptEdits")).await;
+    assert_eq!(result_of(&event)["state"], "running", "{event}");
+    let mut revision = revision_of(&event);
     assert_eq!(mode_flag(&argv_of(&argv_log).await), Some("acceptEdits"));
+    let event = harness
+        .conversation(1, serde_json::json!(revision), serde_json::json!({ "type": "conversation.prompt", "text": "hello" }))
+        .await;
+    assert_eq!(result_of(&event)["delivered"], true, "{event}");
+    revision = revision_of(&event);
+    wait_for_state(&harness, CONVERSATION, "idle").await;
     let session = harness.backend.session_for(DEPLOYMENT_A, CONVERSATION).expect("the resident session");
 
     let event = harness
         .conversation(1, serde_json::json!(revision), serde_json::json!({ "type": "conversation.stop", "reason": "user" }))
         .await;
     assert_eq!(result_of(&event)["stopped"], true, "{event}");
+    revision = revision_of(&event);
     tokio::time::timeout(Duration::from_secs(10), async {
         loop {
             let status = harness.backend.sessions().get(DEPLOYMENT_A, &session).await.map(|s| s.status);
@@ -1160,9 +1141,13 @@ async fn stopping_a_quick_chat_ends_its_resident_child() {
     .await
     .expect("the stop ended the resident child");
 
-    // The next turn — its mode clamped by the prompt arm — relaunches it on the same thread.
+    // The next prompt — its mode clamped now that the elevation is gone — relaunches it on the
+    // same thread.
     std::fs::remove_file(&argv_log).ok();
-    model.send(turn("")).await.expect("a reply");
+    let event = harness
+        .conversation(1, serde_json::json!(revision), serde_json::json!({ "type": "conversation.prompt", "text": "again" }))
+        .await;
+    assert_eq!(result_of(&event)["delivered"], true, "{event}");
     let relaunched = argv_of(&argv_log).await;
     assert_eq!(mode_flag(&relaunched), Some("default"), "{relaunched:?}");
     assert!(relaunched.iter().any(|a| a == "--resume"), "{relaunched:?}");

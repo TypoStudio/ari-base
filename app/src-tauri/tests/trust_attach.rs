@@ -242,7 +242,6 @@ fn start_frame(app: &App, pairing: &WindowPairing, browser: &TestBrowser, keys: 
         "generation": 1,
         "issuedAtMs": 1,
         "expectedRevision": null,
-        "kind": "issue",
         "orgId": "org_9f3c21",
         "workspaceId": "wks_1",
         "runnerId": "rnr_claude",

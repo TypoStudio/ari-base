@@ -52,9 +52,8 @@ pub mod conversations;
 /// The permission table — opaque ids out, the CLI's own request id in.
 pub mod permissions;
 
-// ---- RLY-3-6: 빠른대화 조정기 ----
-/// The model↔tool loop of a `kind: "quick"` conversation, run in the app rather than in a tab.
-pub mod quickchat;
+/// One-shot conversations: one model call per prompt, for a runner that holds no session.
+pub mod oneshot;
 
 // ---- RLY-3-2: 워크스페이스 ----
 /// The `wks_` registry: the id a browser names instead of an absolute path.

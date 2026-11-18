@@ -585,18 +585,14 @@ pub fn run() {
                 ));
             }
 
-            // The quick-chat coordinator (RLY-3-6). The same session store and job store again:
-            // a quick chat on a CLI runner holds a session like any other conversation, and an
-            // approved `start_issue_work` dispatches through the job store the work-tree locks
-            // are taken in.
-            backend.set_quickchat(std::sync::Arc::new(runtime::quickchat::QuickChat::new(
+            // The one-shot coordinator (plan P3 §1.7). The same session store again: a runner
+            // that turns out to hold a session after all holds it in the backend's store.
+            backend.set_oneshot(std::sync::Arc::new(runtime::oneshot::Oneshot::new(
                 runtime_ref.clone(),
-                std::sync::Arc::new(runtime::quickchat::HttpTrackerApi),
-                std::sync::Arc::new(runtime::quickchat::RuntimeModelRunner::new(
+                std::sync::Arc::new(runtime::oneshot::RuntimeModelRunner::new(
                     runtime_ref.clone(),
                     backend.sessions().clone(),
                 )),
-                std::sync::Arc::new(runtime::quickchat::NoJobDispatcher),
             )));
 
             match tauri::async_runtime::block_on(async {

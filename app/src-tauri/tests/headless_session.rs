@@ -565,9 +565,7 @@ async fn only_an_elevated_launch_carries_the_skip_flag() {
 /// place reattaching is visible.
 #[tokio::test]
 async fn a_quick_chat_turn_reattaches_the_thread_of_a_dead_session() {
-    use simple_issue_tracker_relay_lib::runtime::quickchat::{
-        ModelRunner, ModelTurn, RuntimeModelRunner,
-    };
+    use simple_issue_tracker_relay_lib::runtime::oneshot::{ModelRunner, ModelTurn, RuntimeModelRunner};
 
     const CONVERSATION: &str = "conv_quick_resume";
 
@@ -655,7 +653,7 @@ async fn a_quick_chat_turn_reattaches_the_thread_of_a_dead_session() {
             .execute(
                 "INSERT INTO conversations
                    (deployment_id, conversation_id, kind, created_at, updated_at, session_id)
-                 VALUES (?1, ?2, 'quick', '2026-09-20T00:00:00.000Z', '2026-09-20T00:00:00.000Z', 'sess-quick')",
+                 VALUES (?1, ?2, 'oneshot', '2026-09-20T00:00:00.000Z', '2026-09-20T00:00:00.000Z', 'sess-quick')",
                 rusqlite::params![DEPLOYMENT, CONVERSATION],
             )
             .expect("join the conversation to the dead session");
@@ -671,7 +669,6 @@ async fn a_quick_chat_turn_reattaches_the_thread_of_a_dead_session() {
             model: "fake-model".into(),
             mode: String::new(),
             prompt: "이어서 해줘".into(),
-            step: 1,
             cwd: Some(ctx.path().to_string_lossy().into_owned()),
             effort: None,
         })

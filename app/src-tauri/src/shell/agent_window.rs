@@ -88,8 +88,7 @@ fn refuse<T>(refusal: Refusal) -> Result<T, String> {
     Err(refusal.code().to_string())
 }
 
-/// https, or plain http to this machine. The same rule the app's own calls to a server follow
-/// (`crate::http::secure_base`). A server on the LAN over http is left out: anyone on the network
+/// https, or plain http to this machine. A server on the LAN over http is left out: anyone on the network
 /// could put script into its pages, and that script would be handed this computer's agent.
 pub fn secure_origin(origin: &str) -> bool {
     let Ok(url) = Url::parse(origin) else {

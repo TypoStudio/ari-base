@@ -690,7 +690,7 @@ async fn a_refusal_quiets_every_conversation_of_the_origin_for_a_while() {
             3 + seq as u64,
             conversation_id,
             serde_json::json!({
-                "type": "conversation.start", "kind": "issue", "orgId": "", "workspaceId": "",
+                "type": "conversation.start", "orgId": "", "workspaceId": "",
                 "runnerId": "", "model": "", "mode": "bypassPermissions",
             }),
         );
@@ -818,7 +818,7 @@ async fn a_bypass_mode_asks_this_computer_even_on_the_apps_own_page() {
         4,
         OTHER_CONV,
         serde_json::json!({
-            "type": "conversation.start", "kind": "issue", "orgId": "", "workspaceId": "",
+            "type": "conversation.start", "orgId": "", "workspaceId": "",
             "runnerId": "", "model": "", "mode": "dontAsk",
         }),
     );
