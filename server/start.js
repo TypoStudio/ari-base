@@ -10,7 +10,7 @@ import net from "node:net";
 import path from "node:path";
 import readline from "node:readline";
 import util from "node:util";
-import { spawnSync } from "node:child_process";
+import { DatabaseSync } from "node:sqlite";
 import { EXIT, StartError, loadConfig } from "./config.js";
 import { createAuth } from "./auth.js";
 import { openDatabase } from "./db.js";
@@ -23,7 +23,6 @@ const PORT_RANGE = [20000, 40000];
 const STOP_DEADLINE_MS = 25000;
 const LOG_ROTATE_BYTES = 5 * 1024 * 1024;
 const HERE = import.meta.dirname;
-const IS_WINDOWS = process.platform === "win32";
 
 const t0 = performance.now();
 const timings = {};
@@ -92,74 +91,44 @@ function loadState(dataDir) {
   return { state, save };
 }
 
-// The command line of a live pid, or "" when it cannot be read.
-function commandLineOf(pid) {
-  if (IS_WINDOWS) {
-    // UTF-8 so a Korean user folder compares equal to the path this process holds.
-    const script = `[Console]::OutputEncoding=[Text.Encoding]::UTF8;(Get-CimInstance Win32_Process -Filter 'ProcessId=${Number(pid)}').CommandLine`;
-    const powershell = path.join(process.env.SystemRoot || "C:\\Windows", "System32", "WindowsPowerShell", "v1.0", "powershell.exe");
-    const r = spawnSync(powershell, ["-NoProfile", "-NonInteractive", "-Command", script], { encoding: "utf8", windowsHide: true });
-    return r.status === 0 ? r.stdout : "";
-  }
-  const r = spawnSync("ps", ["-p", String(pid), "-o", "command="], { encoding: "utf8" });
-  return r.status === 0 ? r.stdout : "";
-}
-
-function isOurServer(pid) {
-  try {
-    process.kill(pid, 0);
-  } catch (e) {
-    if (e.code === "ESRCH") return false;
-  }
-  // A pid left by a crash may since belong to another program; check what it runs. Both spellings
-  // of this file: the command line shows the path it was started with, which can go through a
-  // symlink (macOS /tmp), while HERE is resolved.
-  const commandLine = commandLineOf(pid);
-  return [path.join(HERE, "start.js"), path.resolve(process.argv[1])].some((own) => commandLine.includes(own));
-}
-
+// The data folder belongs to one server at a time. What holds it is an exclusive SQLite lock on
+// `server.lock.db`, kept open for the life of the process: the kernel lets go of it when the
+// process ends, however it ends, so there is no stale holder to judge and no window between
+// creating a lock and filling it in. `server.lock` beside it names the holder ({ pid, startedAt })
+// for people and the app; it is written whole (renamed into place) and only while the lock is held.
+let lockDb = null; // kept referenced: closing the handle lets go of the folder
 function acquireLock(dataDir) {
   const file = path.join(dataDir, "server.lock");
-  for (let attempt = 0; attempt < 2; attempt++) {
+  try {
+    lockDb = new DatabaseSync(path.join(dataDir, "server.lock.db"), { timeout: 0 });
+    lockDb.exec("PRAGMA locking_mode = EXCLUSIVE; PRAGMA journal_mode = OFF; BEGIN EXCLUSIVE; COMMIT;");
+  } catch (e) {
+    lockDb?.close();
+    lockDb = null;
+    if ((e.errcode & 0xff) !== 5) throw e; // SQLITE_BUSY is a holder; anything else is not a lock
+    let holder = null;
     try {
-      fs.writeFileSync(file, JSON.stringify({ pid: process.pid, startedAt: new Date().toISOString() }), { flag: "wx", mode: 0o600 });
-      return () => {
-        try {
-          if (JSON.parse(fs.readFileSync(file, "utf8")).pid === process.pid) fs.unlinkSync(file);
-        } catch { /* gone */ }
-      };
-    } catch (e) {
-      if (e.code !== "EEXIST") throw e;
-      let holder = null;
-      try {
-        holder = JSON.parse(fs.readFileSync(file, "utf8")).pid;
-      } catch { /* torn write */ }
-      if (holder && holder !== process.pid && isOurServer(holder)) {
-        throw new StartError("LOCKED", `data dir is in use by pid ${holder}`, EXIT.LOCKED);
-      }
-      // Moved aside first, so a server that replaced the stale lock meanwhile does not lose its own.
-      const aside = `${file}.${process.pid}`;
-      try {
-        fs.renameSync(file, aside);
-      } catch {
-        continue;
-      }
-      let moved = null;
-      try {
-        moved = JSON.parse(fs.readFileSync(aside, "utf8")).pid;
-      } catch { /* torn write */ }
-      if (moved !== holder) {
-        try {
-          fs.linkSync(aside, file);
-        } catch { /* another server holds a new lock already */ }
-        fs.rmSync(aside, { force: true });
-        throw new StartError("LOCKED", `data dir is in use by pid ${moved}`, EXIT.LOCKED);
-      }
-      log("WARN", `[server] removing stale lock (pid ${holder || "?"})`);
-      fs.rmSync(aside, { force: true });
-    }
+      holder = JSON.parse(fs.readFileSync(file, "utf8")).pid;
+    } catch { /* not written yet */ }
+    throw new StartError("LOCKED", `data dir is in use${holder ? ` by pid ${holder}` : ""} (${e.message})`, EXIT.LOCKED);
   }
-  throw new StartError("LOCKED", "could not take the data dir lock", EXIT.LOCKED);
+  let stale = null; // the pid a server that is gone left behind, for the log
+  try {
+    stale = JSON.parse(fs.readFileSync(file, "utf8")).pid ?? "?";
+  } catch (e) {
+    if (e.code !== "ENOENT") stale = "?";
+  }
+  fs.writeFileSync(`${file}.${process.pid}`, JSON.stringify({ pid: process.pid, startedAt: new Date().toISOString() }), { mode: 0o600 });
+  fs.renameSync(`${file}.${process.pid}`, file);
+  const release = () => {
+    if (!lockDb) return;
+    try {
+      if (JSON.parse(fs.readFileSync(file, "utf8")).pid === process.pid) fs.unlinkSync(file);
+    } catch { /* gone */ }
+    lockDb.close();
+    lockDb = null;
+  };
+  return { release, stale };
 }
 
 function canListen(port, host) {
@@ -201,10 +170,12 @@ async function main() {
 
   process.umask(0o077);
   fs.mkdirSync(config.dataDir, { recursive: true, mode: 0o700 });
+  // The lock first: a start that is refused must not touch the running server's log.
+  const { release: releaseLock, stale } = acquireLock(config.dataDir);
+  process.on("exit", releaseLock);
   const logFile = openLog(config.dataDir);
   log("INFO", `[server] ${pkg.version} starting (node ${process.version} ${process.platform}-${process.arch}, pid ${process.pid}, auth ${config.authMode})`);
-  const releaseLock = acquireLock(config.dataDir);
-  process.on("exit", releaseLock);
+  if (stale !== null) log("WARN", `[server] replaced the lock a stopped server left (pid ${stale})`);
 
   const { state, save } = loadState(config.dataDir);
   const { port, portChanged, previousPort } = await choosePort(config, state, save);

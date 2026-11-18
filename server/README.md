@@ -50,7 +50,7 @@ Node 프로세스 하나, 저장은 내장 `node:sqlite`, 실행 의존성은 �
   - `command-error {id?, message}` — 모르는 stdin 명령의 답
 - **stdin** — 한 줄에 JSON 명령 하나. `{"cmd":"stop"}` 하나뿐이다. EOF 는 앱이 사라졌다는 뜻이고 서버도 멈춘다.
 - **종료 코드** — 0 정상, 1 시작 실패(`BOOT_FAILED`·`DATA_TOO_NEW`), 2 설정(`CONFIG`), 3 `LOCKED`, 4 `PORT_IN_USE`.
-- **데이터 폴더** — `app.db`, `server.json`(`port`), `server.lock`(pid), `logs/server.log`(5MB 를 넘으면 시작할 때 `.1` 로 돌린다). 파일은 0600, 폴더는 0700.
+- **데이터 폴더** — `app.db`, `server.json`(`port`), `server.lock`(지금 폴더를 쥔 서버의 `{ pid, startedAt }`, 통째로 바꿔 넣는다), `server.lock.db`(폴더를 쥐는 SQLite 배타 잠금 — 프로세스가 끝나면 커널이 놓으므로 남은 잠금을 판정하지 않는다. 지우지 않는다), `logs/server.log`(5MB 를 넘으면 시작할 때 `.1` 로 돌린다). 파일은 0600, 폴더는 0700.
 - SIGTERM·SIGINT·SIGHUP 도 정상 종료다. 25초 안에 못 멈추면 스스로 끝낸다.
 
 ## API

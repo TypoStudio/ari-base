@@ -1,12 +1,13 @@
 // The run contract end to end, against the real start.js, spawned as the app spawns it.
 import assert from "node:assert/strict";
+import { spawn } from "node:child_process";
 import fs from "node:fs";
 import net from "node:net";
 import path from "node:path";
 import { test } from "node:test";
 import { DatabaseSync } from "node:sqlite";
 import { verifyHs256 } from "../auth.js";
-import { SECRET, START, api, startServer, tempDir } from "./helpers.js";
+import { SECRET, START, api, request, startServer, tempDir, token } from "./helpers.js";
 
 test("first start, second instance, stop, restart, crash and EOF", async (t) => {
   // First start on an empty data folder.
@@ -164,5 +165,80 @@ test("a server started through a symlinked path still holds its lock", { skip: p
     assert.equal((await second.exited).code, 3);
   } finally {
     await Promise.all([first.stop(), second.stop()]);
+  }
+});
+
+// `npm start` runs `node start.js` from the server folder, so the holder's command line carries a
+// relative script path. The folder is held by the process, whatever it was started as.
+test("a server started as `node start.js` from its folder (npm start) holds its lock", async () => {
+  const relative = startServer({ start: "start.js", cwd: path.dirname(START) });
+  assert.equal((await relative.settled).event, "ready");
+  const second = startServer({ dataDir: relative.dataDir });
+  try {
+    const refused = await second.settled;
+    assert.equal(refused.code, "LOCKED", JSON.stringify(refused));
+  } finally {
+    await Promise.all([relative.stop(), second.stop()]);
+  }
+});
+
+// A holder that has taken the folder but not written `server.lock` yet: the next start is refused,
+// it does not read the empty file as a lock left behind.
+test("a lock whose holder has not written it yet is not taken over", async () => {
+  const dataDir = path.join(tempDir(), "data");
+  fs.mkdirSync(dataDir);
+  fs.writeFileSync(path.join(dataDir, "server.lock"), "");
+  const holder = spawn(process.execPath, ["-e", `
+    const db = new (require("node:sqlite").DatabaseSync)(${JSON.stringify(path.join(dataDir, "server.lock.db"))});
+    db.exec("PRAGMA locking_mode = EXCLUSIVE; PRAGMA journal_mode = OFF; BEGIN EXCLUSIVE; COMMIT;");
+    console.log("held");
+    process.stdin.on("end", () => process.exit(0)).resume();`], { stdio: ["pipe", "pipe", "inherit"] });
+  await new Promise((resolve) => holder.stdout.once("data", resolve));
+  const s = startServer({ dataDir });
+  try {
+    const settled = await s.settled;
+    assert.equal(settled.code, "LOCKED", JSON.stringify(settled));
+  } finally {
+    holder.stdin.end();
+    await s.stop();
+  }
+});
+
+test("parallel starts on a data dir a stopped server left its lock in: exactly one runs", async () => {
+  for (let round = 0; round < 5; round++) {
+    const dataDir = path.join(tempDir(), "data");
+    fs.mkdirSync(dataDir);
+    fs.writeFileSync(path.join(dataDir, "server.lock"), JSON.stringify({ pid: 999999, startedAt: "2026-01-01T00:00:00.000Z" }));
+    const servers = Array.from({ length: 8 }, () => startServer({ dataDir }));
+    const settled = await Promise.all(servers.map((s) => s.settled));
+    const ready = settled.filter((e) => e.event === "ready").length;
+    for (const s of servers) if (s.child.exitCode === null) s.child.kill("SIGTERM");
+    await Promise.all(servers.map((s) => s.exited));
+    assert.equal(ready, 1, `round ${round}: ${ready} servers ran on one data dir at once`);
+    assert.deepEqual(settled.filter((e) => e.event !== "ready").map((e) => e.code), Array(7).fill("LOCKED"));
+  }
+});
+
+test("a refused second start does not rotate the running server's log", async () => {
+  const a = startServer();
+  const { port } = await a.settled;
+  const log = path.join(a.dataDir, "logs", "server.log");
+  fs.appendFileSync(log, Buffer.alloc(6 * 1024 * 1024, "x"));
+  try {
+    const b = startServer({ dataDir: a.dataDir });
+    assert.equal((await b.settled).code, "LOCKED");
+    await b.exited;
+    // The running server logs every MCP tool call; its line must land in server.log.
+    await request(port, {
+      method: "POST",
+      path: "/api/mcp",
+      headers: { Authorization: `Bearer ${token({ aud: "mcp", sub: "after_refused" })}`, "Content-Type": "application/json", Accept: "application/json" },
+      body: { jsonrpc: "2.0", id: 1, method: "tools/call", params: { name: "list_notes", arguments: {} } },
+    });
+    await new Promise((r) => setTimeout(r, 200));
+    assert.ok(!fs.existsSync(log + ".1"), "the running server's log was rotated away");
+    assert.match(fs.readFileSync(log, "utf8"), /by after_refused/);
+  } finally {
+    await a.stop();
   }
 });
