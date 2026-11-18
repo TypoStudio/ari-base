@@ -59,6 +59,10 @@ pub enum RunnerError {
     /// a filesystem or store error whose text names this machine — and is answered generically.
     Rejected(String),
     Failed(String),
+    /// A managed account changed or removed from a page (plan P4 §5.3). Only this computer's
+    /// settings window writes one: a removal signs its login out and deletes its directory, and an
+    /// update could repoint it.
+    NativeOnly,
 }
 
 impl RunnerError {
@@ -76,6 +80,7 @@ impl RunnerError {
             RunnerError::NativeDenied => super::protocol::reject::NATIVE_DENIED,
             RunnerError::NotFound => super::protocol::reject::RUNNER_NOT_FOUND,
             RunnerError::Rejected(_) | RunnerError::Failed(_) => super::protocol::reject::RUNTIME,
+            RunnerError::NativeOnly => super::protocol::reject::ACCOUNT_NATIVE_ONLY,
         }
     }
 
@@ -98,6 +103,7 @@ impl RunnerError {
             RunnerError::NativeConfirmRequired
             | RunnerError::NativeDenied
             | RunnerError::NotFound
+            | RunnerError::NativeOnly
             | RunnerError::Rejected(_) => self.to_string(),
             RunnerError::Failed(_) => {
                 "러너를 저장하지 못했습니다. 대상 컴퓨터의 앱에서 자세한 내용을 확인하세요.".to_string()
@@ -119,6 +125,10 @@ impl std::fmt::Display for RunnerError {
             ),
             RunnerError::NativeDenied => write!(f, "대상 컴퓨터에서 등록을 거부했습니다."),
             RunnerError::NotFound => write!(f, "러너를 찾을 수 없습니다."),
+            RunnerError::NativeOnly => write!(
+                f,
+                "이 계정은 앱이 관리하는 계정이라 이 컴퓨터의 설정 창에서만 바꾸거나 지울 수 있습니다."
+            ),
             RunnerError::Rejected(msg) | RunnerError::Failed(msg) => write!(f, "{msg}"),
         }
     }
@@ -176,6 +186,26 @@ impl Runner {
                 Runner::Http(r) => r.id = new_id,
             }
         }
+    }
+    /// The account fields of plan P4 §5.1, if any were stored.
+    pub fn account(&self) -> Option<&super::accounts::model::AccountOptions> {
+        match self {
+            Runner::Cli(r) => r.account.as_ref(),
+            Runner::Http(r) => r.account.as_ref(),
+        }
+    }
+
+    fn account_mut(&mut self) -> &mut Option<super::accounts::model::AccountOptions> {
+        match self {
+            Runner::Cli(r) => &mut r.account,
+            Runner::Http(r) => &mut r.account,
+        }
+    }
+
+    /// An account the app made and keeps (plan P4 §5.3): only this computer's settings window
+    /// changes or removes it.
+    pub fn is_managed(&self) -> bool {
+        self.account().is_some_and(|a| a.managed)
     }
 }
 
@@ -514,6 +544,19 @@ pub const HTTP_PRESETS: &[HttpPreset] = &[
 
 // ---------- Store ----------
 
+/// `runners.json`'s format. 2 adds the `account` field (plan P4 §5.1). A file a newer build wrote
+/// is read but never rewritten: saving it would drop the fields this build does not know.
+const SCHEMA_VERSION: u32 = 2;
+
+/// One writer at a time around load-modify-save (plan P4 §5.1): `add`, `update`, `remove` and the
+/// settings window's account commands. Two of them interleaved used to write whichever finished
+/// last, losing the other's change. Held across the native question an `add` may ask, so a second
+/// write waits for the answer rather than racing it.
+pub(crate) async fn write_lock() -> tokio::sync::MutexGuard<'static, ()> {
+    static LOCK: std::sync::OnceLock<tokio::sync::Mutex<()>> = std::sync::OnceLock::new();
+    LOCK.get_or_init(Default::default).lock().await
+}
+
 #[derive(Serialize, Deserialize, Default)]
 struct RunnersFile {
     #[serde(default)]
@@ -535,11 +578,47 @@ pub async fn load(ctx: &dyn RuntimeContext) -> Result<Vec<Runner>, String> {
         .map_err(|e| format!("read {path:?}: {e}"))?;
     let file: RunnersFile =
         serde_json::from_str(&text).map_err(|e| format!("parse {path:?}: {e}"))?;
+    if file.schema_version > SCHEMA_VERSION {
+        eprintln!(
+            "[relay] runners.json 은 이 앱보다 새 버전이 썼습니다(형식 {}). 읽기만 합니다.",
+            file.schema_version
+        );
+    }
     let mut runners = file.runners;
+    // Canonical, because the account directory is opened component by component without
+    // following links (`accounts::templates`).
+    let app_data = super::picked::app_data_dir(ctx);
     for r in runners.iter_mut() {
+        drop_refused_env(r);
         load_secrets(ctx, r).await;
+        // A managed account's directory (plan P4 §5.2), derived from the id so that no spawn site
+        // needs a context. A non-managed runner has none.
+        if let Runner::Cli(c) = r {
+            c.account_dir = c
+                .account
+                .as_ref()
+                .filter(|a| a.managed)
+                .and(app_data.as_deref())
+                .and_then(|data| super::accounts::directory_for(data, &c.id));
+        }
     }
     Ok(runners)
+}
+
+/// A stored runner keeps no variable [`vet`] would now refuse — an older build stored
+/// `CLAUDE_CONFIG_DIR` after a native question, which plan P4 §5.2 turns into a refusal. Dropped
+/// on load, with a log line naming it, so no spawn ever sees it.
+fn drop_refused_env(runner: &mut Runner) {
+    let Runner::Cli(c) = runner else { return };
+    let managed = c.account.as_ref().is_some_and(|a| a.managed);
+    let id = c.id.clone();
+    c.env.retain(|key, _| {
+        let keep = !matches!(classify_env_key(key, managed), EnvVerdict::Refused);
+        if !keep {
+            eprintln!("[relay] 러너 {id} 의 환경변수 {key} 는 허용되지 않아 쓰지 않습니다.");
+        }
+        keep
+    });
 }
 
 /// Where a runner's secret is filed in the OS credential store.
@@ -681,8 +760,17 @@ pub async fn save(ctx: &dyn RuntimeContext, runners: &[Runner]) -> Result<(), Ru
     for r in runners.iter_mut() {
         store_secrets(ctx, r).await?;
     }
+    // A newer build's file is left as it is (see `SCHEMA_VERSION`).
+    if let Ok(text) = tokio::fs::read_to_string(&path).await {
+        let stored = serde_json::from_str::<RunnersFile>(&text).map(|f| f.schema_version);
+        if stored.is_ok_and(|v| v > SCHEMA_VERSION) {
+            return Err(RunnerError::Rejected(
+                "이 앱보다 새 버전이 쓴 러너 목록이라 바꾸지 않습니다. 앱을 업데이트하세요.".to_string(),
+            ));
+        }
+    }
     let file = RunnersFile {
-        schema_version: 1,
+        schema_version: SCHEMA_VERSION,
         runners,
     };
     let text = serde_json::to_string_pretty(&file)
@@ -876,9 +964,19 @@ enum EnvVerdict {
     Refused,
 }
 
-fn classify_env_key(key: &str) -> EnvVerdict {
+/// Review §4.4 rule 7 (S-16): the variables that move a CLI's configuration root — where its
+/// hooks, MCP servers and login live — are refused for **every** runner, from a page and from the
+/// settings window alike, and so are endpoint and interception variables on a managed account,
+/// whose login must not be sent to another host. Only the account model sets a configuration root
+/// (`accounts::spawn_env`). `GEMINI_API_KEY` and the other credential-shaped names stay allowed.
+/// Before P4 these were asked about.
+fn moves_config_or_endpoint(key: &str, managed: bool) -> bool {
+    super::accounts::environment::refused_key(key, managed)
+}
+
+fn classify_env_key(key: &str, managed: bool) -> EnvVerdict {
     let k = key.trim().to_ascii_uppercase();
-    if unjudgeable_env_key(&k) {
+    if unjudgeable_env_key(&k) || moves_config_or_endpoint(key, managed) {
         EnvVerdict::Refused
     } else if plain_credential_key(&k) {
         EnvVerdict::Allowed
@@ -888,12 +986,17 @@ fn classify_env_key(key: &str) -> EnvVerdict {
 }
 
 /// Refuse the unjudgeable keys, and report whether anything left needs the user's word.
-fn check_env(env: &std::collections::HashMap<String, String>) -> Result<bool, String> {
+fn check_env(env: &std::collections::HashMap<String, String>, managed: bool) -> Result<bool, String> {
     let mut ask = false;
     for key in env.keys() {
-        match classify_env_key(key) {
+        match classify_env_key(key, managed) {
             EnvVerdict::Allowed => {}
             EnvVerdict::Ask => ask = true,
+            EnvVerdict::Refused if moves_config_or_endpoint(key, managed) => {
+                return Err(format!(
+                    "설정 폴더나 접속 주소를 바꾸는 환경변수는 등록할 수 없습니다: {key}"
+                ))
+            }
             EnvVerdict::Refused => {
                 return Err(format!(
                     "실행 경로를 바꾸는 환경변수는 등록할 수 없습니다: {key}"
@@ -935,7 +1038,9 @@ pub fn http_preset(r#type: &str) -> Option<&'static HttpPreset> {
 pub fn vet(runner: &mut Runner) -> Result<Vetted, String> {
     match runner {
         Runner::Cli(r) => {
-            let env_needs_asking = check_env(&r.env)?;
+            let managed = r.account.as_ref().is_some_and(|a| a.managed);
+            let env_needs_asking = check_env(&r.env, managed)?;
+            check_output_ceiling(r.account.as_ref())?;
             if r.binary.trim().is_empty() {
                 return Err("실행 파일 경로가 비어 있습니다".to_string());
             }
@@ -979,6 +1084,7 @@ pub fn vet(runner: &mut Runner) -> Result<Vetted, String> {
             Ok(Vetted::Preset)
         }
         Runner::Http(r) => {
+            check_output_ceiling(r.account.as_ref())?;
             let raw = r.base_url.trim();
             if raw.is_empty() {
                 return Err("base URL이 비어 있습니다".to_string());
@@ -1013,6 +1119,20 @@ pub fn vet(runner: &mut Runner) -> Result<Vetted, String> {
     }
 }
 
+/// `maxOutputTokens` is a number of tokens a model may write in one reply: at least one.
+fn check_output_ceiling(account: Option<&super::accounts::model::AccountOptions>) -> Result<(), String> {
+    match account.and_then(|a| a.max_output_tokens) {
+        Some(n) if !(1..=MAX_OUTPUT_TOKENS_CEILING).contains(&n) => Err(format!(
+            "출력 상한은 1 이상 {MAX_OUTPUT_TOKENS_CEILING} 이하여야 합니다: {n}"
+        )),
+        _ => Ok(()),
+    }
+}
+
+/// The largest `maxOutputTokens` a runner may store. Far above any vendor's current limit; it only
+/// keeps a typo from becoming a request no server answers.
+const MAX_OUTPUT_TOKENS_CEILING: u32 = 1_000_000;
+
 /// The command line this app would run is what is being approved.
 fn needs_exec_approval(r: &CliRunner) -> Vetted {
     Vetted::NeedsApproval {
@@ -1032,10 +1152,11 @@ fn describe_cli(r: &CliRunner) -> String {
     // Keys *and* values: `ANTHROPIC_BASE_URL=https://…` is the whole question, and a list of
     // names alone would have the user approving something they cannot see. Credential values
     // stay hidden — the user set those, and they are not what the dialog is asking about.
+    let managed = r.account.as_ref().is_some_and(|a| a.managed);
     let mut rows: Vec<String> = r
         .env
         .iter()
-        .map(|(k, v)| match classify_env_key(k) {
+        .map(|(k, v)| match classify_env_key(k, managed) {
             EnvVerdict::Allowed => format!("  {k}=(설정된 값)"),
             _ => format!("  {k}={v}"),
         })
@@ -1116,6 +1237,16 @@ pub async fn add_runner(
     deployment_id: &str,
     runner: Runner,
 ) -> Result<Runner, RunnerError> {
+    let _write = write_lock().await;
+    add_runner_locked(ctx, deployment_id, runner).await
+}
+
+/// [`add_runner`] for a caller that already holds [`write_lock`].
+pub(crate) async fn add_runner_locked(
+    ctx: &SharedRuntime,
+    deployment_id: &str,
+    runner: Runner,
+) -> Result<Runner, RunnerError> {
     let mut list = load(ctx.as_ref()).await?;
     let mut new_runner = runner;
     new_runner.ensure_id();
@@ -1153,7 +1284,13 @@ pub async fn add_runner(
 /// The name is left out on purpose — it is a label on a list, and two rows that run the identical
 /// command are the same runner whatever they are called. The model list is left out for the same
 /// reason: it is a preference about one runner, not a second runner.
+///
+/// A managed account is never the same as another runner (plan P4 §5.1): two accounts of one CLI
+/// are two logins in two directories, whatever their command lines.
 fn same_command(a: &Runner, b: &Runner) -> bool {
+    if a.is_managed() != b.is_managed() || (a.is_managed() && a.id() != b.id()) {
+        return false;
+    }
     match (a, b) {
         (Runner::Cli(a), Runner::Cli(b)) => {
             a.r#type == b.r#type
@@ -1173,11 +1310,16 @@ pub async fn update_runner(
     id: String,
     runner: Runner,
 ) -> Result<Runner, RunnerError> {
+    let _write = write_lock().await;
     let mut list = load(ctx.as_ref()).await?;
     let idx = list
         .iter()
         .position(|r| r.id() == id)
         .ok_or(RunnerError::NotFound)?;
+    // A page cannot change a managed account (plan P4 §5.3); the settings window does that.
+    if list[idx].is_managed() {
+        return Err(RunnerError::NativeOnly);
+    }
     let mut updated = runner;
     // id from path param takes precedence
     match &mut updated {
@@ -1186,6 +1328,7 @@ pub async fn update_runner(
     }
     // The caller was handed redacted secrets, so it sends them back redacted.
     restore_secrets(&mut updated, list.get(idx));
+    restore_account(&mut updated, list.get(idx));
     forget_removed_secrets(ctx.as_ref(), &updated, list.get(idx)).await;
     // Editing is the same decision as adding: an approved runner can be turned into any other
     // command line, so the check cannot be skipped just because the id already exists.
@@ -1206,6 +1349,18 @@ pub async fn update_runner(
 }
 
 pub async fn remove_runner(ctx: &dyn RuntimeContext, id: String) -> Result<(), RunnerError> {
+    let _write = write_lock().await;
+    // A page cannot remove a managed account (plan P4 §5.3): that signs a login out and deletes
+    // its directory, which the settings window's `accounts_remove` does.
+    if find(ctx, &id).await?.is_managed() {
+        return Err(RunnerError::NativeOnly);
+    }
+    remove_runner_locked(ctx, &id).await.map(|_| ())
+}
+
+/// Removes the record, its secrets and a default that named it, for a caller holding
+/// [`write_lock`]. Answers what was removed.
+pub(crate) async fn remove_runner_locked(ctx: &dyn RuntimeContext, id: &str) -> Result<Runner, RunnerError> {
     let mut list = load(ctx).await?;
     let Some(idx) = list.iter().position(|r| r.id() == id) else {
         return Err(RunnerError::NotFound);
@@ -1219,12 +1374,44 @@ pub async fn remove_runner(ctx: &dyn RuntimeContext, id: String) -> Result<(), R
     // what a `conversation.start` with no runner of its own resolves to — and the user's settings
     // file held exactly that: `defaultRunnerId` pointing at a codex row deleted hours earlier.
     if let Ok(mut settings) = super::sessions::load_settings(ctx).await {
+        let mut changed = false;
         if settings.default_runner_id.as_deref() == Some(removed.id()) {
             settings.default_runner_id = None;
+            changed = true;
+        }
+        // The same for a role default (plan P4 §5.1).
+        if let Some(roles) = settings.roles.as_mut() {
+            for role in [&mut roles.chat, &mut roles.work, &mut roles.screen] {
+                if role.as_ref().is_some_and(|c| c.runner_id.as_str() == removed.id()) {
+                    *role = None;
+                    changed = true;
+                }
+            }
+            if *roles == Default::default() {
+                settings.roles = None;
+            }
+        }
+        if changed {
             super::sessions::save_settings(ctx, settings).await?;
         }
     }
-    Ok(())
+    Ok(removed)
+}
+
+/// Put back the account fields a page cannot set (plan P4 §5.1). `managed` and `prices` are
+/// always the stored ones; `tools` and `maxOutputTokens` are the page's when it sent them and the
+/// stored ones when it did not ("absent keeps what is stored").
+pub fn restore_account(incoming: &mut Runner, existing: Option<&Runner>) {
+    let stored = existing.and_then(Runner::account).cloned().unwrap_or_default();
+    let sent = incoming.account().cloned().unwrap_or_default();
+    let merged = super::accounts::model::AccountOptions {
+        managed: stored.managed,
+        tools: sent.tools.or(stored.tools),
+        max_output_tokens: sent.max_output_tokens.or(stored.max_output_tokens),
+        prices: stored.prices,
+    };
+    *incoming.account_mut() =
+        (merged != super::accounts::model::AccountOptions::default()).then_some(merged);
 }
 
 // ---------- Protocol projections (RLY-3-1) ----------
@@ -1235,11 +1422,13 @@ pub async fn remove_runner(ctx: &dyn RuntimeContext, id: String) -> Result<(), R
 // differently — a page on a server has no business learning this machine's paths or its base
 // URLs. So the wire projection is built here, once, and every `runners.*` answer goes through it.
 //
-// The environment is the one exception, and it is carried **whole**: a CLI runner's env is a
-// setting the browser page edits (`CLAUDE_CONFIG_DIR=…`), and an editor that cannot see what is
-// stored replaces it with nothing on every save — adding a second variable, or saving the model
-// list, used to wipe the first. The envelope is sealed end to end, so the server still never
-// reads it; the reader is the user's own browser, which is where the setting was typed.
+// The environment is the one exception: a CLI runner's env is a setting the browser page edits,
+// and an editor that cannot see what is stored replaces it with nothing on every save — adding a
+// second variable, or saving the model list, used to wipe the first. So every **name** travels,
+// with its value — except a credential-shaped one, whose value is an empty string (plan P4 §5.3:
+// a connected page used to read a stored `ANTHROPIC_API_KEY` here). An empty value sent back on
+// `runners.update` means "keep what is stored" (`from_spec`, `restore_secrets`), so the round trip
+// still works.
 
 /// One runner as §3.2 puts it on the wire: identity, kind, name, models, the resident-session
 /// protocol it speaks, a flag that says a credential is set, and (for a CLI runner) its
@@ -1253,7 +1442,7 @@ pub async fn remove_runner(ctx: &dyn RuntimeContext, id: String) -> Result<(), R
 /// launcher uses — so the answer cannot drift from what a session would actually speak.
 pub fn masked(runner: &Runner) -> serde_json::Value {
     let protocol = super::sessions::session_protocol(runner);
-    match runner {
+    let mut row = match runner {
         Runner::Cli(cli) => serde_json::json!({
             "runnerId": cli.id,
             "kind": "cli",
@@ -1269,7 +1458,10 @@ pub fn masked(runner: &Runner) -> serde_json::Value {
             // `load` or from `redacted`.
             "hasApiKey": cli.env.keys().any(|k| plain_credential_key(&k.to_ascii_uppercase())),
             "envCount": cli.env.len(),
-            "env": cli.env,
+            "env": cli.env.iter().map(|(k, v)| {
+                let shown = if plain_credential_key(&k.trim().to_ascii_uppercase()) { "" } else { v.as_str() };
+                (k.clone(), serde_json::Value::from(shown))
+            }).collect::<serde_json::Map<_, _>>(),
         }),
         Runner::Http(http) => serde_json::json!({
             "runnerId": http.id,
@@ -1281,7 +1473,84 @@ pub fn masked(runner: &Runner) -> serde_json::Value {
             "hasApiKey": http.api_key.is_some(),
             "envCount": 0,
         }),
+    };
+    // The account fields (plan P4 §5.1, §6): derived here, never taken from a page.
+    let fields = row.as_object_mut().expect("a runner row is an object");
+    fields.insert("billing".into(), serde_json::json!(billing(runner)));
+    fields.insert("managed".into(), serde_json::json!(runner.is_managed()));
+    fields.insert("tools".into(), serde_json::json!(tools_of(runner)));
+    fields.insert("ask".into(), serde_json::json!(ask_eligible(runner)));
+    if let Some(form) = oneshot_form(runner) {
+        fields.insert("oneshot".into(), serde_json::json!(form));
     }
+    if let Some(signed_in) = super::accounts::signed_in(runner.id()) {
+        fields.insert("signedIn".into(), serde_json::json!(signed_in));
+    }
+    if super::accounts::limited(runner.id()) {
+        fields.insert("limited".into(), serde_json::json!(true));
+    }
+    row
+}
+
+/// Who pays for this runner (plan P4 §5.1), derived from what it is: a CLI with a credential-shaped
+/// variable or an HTTP runner with a key is `metered`; an HTTP runner without one is `local`; any
+/// other CLI runs on its own login, `subscription`. `None` only for an HTTP address that does not
+/// parse, which `vet` never stores.
+pub fn billing(runner: &Runner) -> Option<super::accounts::model::BillingKind> {
+    use super::accounts::model::{billing_kind, BillingInput};
+    match runner {
+        Runner::Cli(c) => {
+            let keys: Vec<&str> = c.env.keys().map(String::as_str).collect();
+            billing_kind(BillingInput::Cli { env_keys: &keys }).ok()
+        }
+        Runner::Http(h) => billing_kind(BillingInput::Http {
+            endpoint: h.base_url.trim(),
+            has_key: h.api_key.is_some(),
+        })
+        .ok(),
+    }
+}
+
+/// Whether this runner's conversations use the app's tools (plan P4 §2.2): `always` (Anthropic's
+/// API, and the CLIs that take the app's MCP server), `per-model` (Ollama and LM Studio, asked per
+/// model), `opt-in` (another OpenAI-compatible server whose account switched tools on), `none`.
+pub fn tools_of(runner: &Runner) -> &'static str {
+    use super::accounts::model::Tools;
+    match runner {
+        Runner::Http(h) => match h.r#type.as_str() {
+            "anthropic" => "always",
+            "ollama" | "lmstudio" => "per-model",
+            _ if h.account.as_ref().and_then(|a| a.tools) == Some(Tools::On) => "opt-in",
+            _ => "none",
+        },
+        Runner::Cli(c) => match c.r#type.as_str() {
+            "claude" | "codex" | "gemini" => "always",
+            _ => "none",
+        },
+    }
+}
+
+/// Whether `runners.ask` may use this runner (plan P4 §4.1): where "no tools" is established —
+/// every HTTP runner, and Claude Code. Lane K's `runner_ask` decides the same set; this is the
+/// projection's copy of that answer.
+pub fn ask_eligible(runner: &Runner) -> bool {
+    match runner {
+        Runner::Http(_) => true,
+        Runner::Cli(c) => c.r#type == "claude",
+    }
+}
+
+/// How a CLI runner with no resident session runs (plan P4 §3.3), or `None` for one that has a
+/// session and for HTTP runners.
+fn oneshot_form(runner: &Runner) -> Option<&'static str> {
+    let Runner::Cli(c) = runner else { return None };
+    if super::sessions::session_protocol(runner).is_some() {
+        return None;
+    }
+    Some(match oneshot_policy(&c.r#type) {
+        OneshotPolicy::Restricted { .. } => "restricted",
+        OneshotPolicy::Unrestricted => "unrestricted",
+    })
 }
 
 /// `{ runners: [...], sessionRunners: [...] }` — the body of `runners.list`.
@@ -1399,7 +1668,7 @@ pub fn from_spec(spec: &super::protocol::RunnerSpec, id: Option<&str>) -> Runner
             // is the same path an unedited secret takes from the app's own settings window.
             api_key: Some(spec.api_key.clone().unwrap_or_else(|| REDACTED.to_string())),
             models,
-            account: None,
+            account: spec_account(spec),
         });
     }
 
@@ -1454,8 +1723,21 @@ pub fn from_spec(spec: &super::protocol::RunnerSpec, id: Option<&str>) -> Runner
             .map(str::trim)
             .filter(|e| !e.is_empty())
             .map(str::to_string),
-            account: None,
-            account_dir: None,
+        account: spec_account(spec),
+        account_dir: None,
+    })
+}
+
+/// The account fields a page may set: `tools` and `maxOutputTokens` (plan P4 §6). `managed` and
+/// prices have no field in the spec; `restore_account` keeps the stored ones on an update.
+fn spec_account(spec: &super::protocol::RunnerSpec) -> Option<super::accounts::model::AccountOptions> {
+    (spec.tools.is_some() || spec.max_output_tokens.is_some()).then(|| {
+        super::accounts::model::AccountOptions {
+            managed: false,
+            tools: spec.tools,
+            max_output_tokens: spec.max_output_tokens,
+            prices: Default::default(),
+        }
     })
 }
 
@@ -1657,7 +1939,9 @@ mod tests {
         mem.ui_script().push_decision(crate::runtime::NativeDecision::Approved);
         let ctx: SharedRuntime = std::sync::Arc::new(mem);
         let Runner::Cli(mut cli) = cli("claude", "/opt/test/claude", &["-p"]) else { unreachable!() };
-        cli.env.insert("CLAUDE_CONFIG_DIR".into(), "/tmp/claude-one".into());
+        // Ported: was `CLAUDE_CONFIG_DIR`, which plan P4 §5.2 refuses outright. Any variable that
+        // is asked about makes the same point.
+        cli.env.insert("ANTHROPIC_BASE_URL".into(), "https://proxy.example".into());
         let added = add_runner(&ctx, "https://a.example.com", Runner::Cli(cli))
             .await
             .expect("add (approved once)");
@@ -1714,7 +1998,8 @@ mod tests {
     fn the_masked_list_says_which_runners_can_hold_a_session() {
         let mut streaming = cli("claude", "/usr/bin/claude", &["{{prompt}}"]);
         if let Runner::Cli(c) = &mut streaming {
-            c.env.insert("CLAUDE_CONFIG_DIR".into(), "/Users/me/.claude-one".into());
+            // Ported: was `CLAUDE_CONFIG_DIR`, which a runner can no longer hold (plan P4 §5.2).
+            c.env.insert("ANTHROPIC_BASE_URL".into(), "https://proxy.example".into());
         }
         let mut asking = cli("gemini", "/usr/bin/gemini", &["{{prompt}}"]);
         let mut oneshot = cli("aider", "/usr/bin/aider", &["{{prompt}}"]);
@@ -1752,8 +2037,9 @@ mod tests {
             vec![("rnr_claude", "stream-json"), ("rnr_gemini", "acp")],
         );
 
-        // The environment rides along whole, so the page's editor can round-trip it.
-        assert_eq!(rows[0]["env"]["CLAUDE_CONFIG_DIR"], "/Users/me/.claude-one");
+        // Every name rides along, with its value unless it is a credential, so the page's editor
+        // can round-trip it.
+        assert_eq!(rows[0]["env"]["ANTHROPIC_BASE_URL"], "https://proxy.example");
         assert!(rows[3].get("env").is_none(), "an HTTP runner has no environment");
 
         // Still masked: adding a field must not have added a path.
@@ -1820,20 +2106,26 @@ mod tests {
 
     #[test]
     fn only_credential_shaped_env_keys_pass_without_asking() {
-        for ok in ["ANTHROPIC_API_KEY", "OPENAI_API_KEY", "FOO_AUTH_TOKEN", "X_API_TOKEN"] {
-            assert!(matches!(classify_env_key(ok), EnvVerdict::Allowed), "{ok}");
+        for ok in ["ANTHROPIC_API_KEY", "OPENAI_API_KEY", "FOO_AUTH_TOKEN", "X_API_TOKEN", "GEMINI_API_KEY"] {
+            assert!(matches!(classify_env_key(ok, false), EnvVerdict::Allowed), "{ok}");
+            assert!(matches!(classify_env_key(ok, true), EnvVerdict::Allowed), "{ok}");
         }
-        // Not a credential and not obviously hostile — the user is shown it and asked. These
-        // are the ones a deny-list would have let through silently: they relocate the agent's
-        // own config root, or the endpoint its model lives on.
-        for ask in ["HOME", "USERPROFILE", "XDG_CONFIG_HOME", "CLAUDE_CONFIG_DIR", "CODEX_HOME", "ANTHROPIC_BASE_URL", "HTTP_PROXY"] {
-            assert!(matches!(classify_env_key(ask), EnvVerdict::Ask), "{ask}");
+        // Ported (plan P4 §8.1): the variables that relocate the agent's own config root used to
+        // be asked about here; review rule 7 refuses them for every runner.
+        for refused in ["HOME", "USERPROFILE", "XDG_CONFIG_HOME", "CLAUDE_CONFIG_DIR", "CODEX_HOME"] {
+            assert!(matches!(classify_env_key(refused, false), EnvVerdict::Refused), "{refused}");
+        }
+        // Not a credential and not obviously hostile — the user is shown it and asked: the endpoint
+        // its model lives on. On a managed account these are refused (`a_managed_login_…`).
+        for ask in ["ANTHROPIC_BASE_URL", "HTTP_PROXY"] {
+            assert!(matches!(classify_env_key(ask, false), EnvVerdict::Ask), "{ask}");
         }
         // Case and surrounding whitespace are not a way around any of it.
-        assert!(matches!(classify_env_key("ld_preload"), EnvVerdict::Refused));
-        assert!(matches!(classify_env_key(" PATH "), EnvVerdict::Refused));
-        assert!(matches!(classify_env_key("git_config_key_0"), EnvVerdict::Refused));
-        assert!(matches!(classify_env_key("anthropic_api_key"), EnvVerdict::Allowed));
+        assert!(matches!(classify_env_key("ld_preload", false), EnvVerdict::Refused));
+        assert!(matches!(classify_env_key(" PATH ", false), EnvVerdict::Refused));
+        assert!(matches!(classify_env_key("git_config_key_0", false), EnvVerdict::Refused));
+        assert!(matches!(classify_env_key("claude_config_dir", false), EnvVerdict::Refused));
+        assert!(matches!(classify_env_key("anthropic_api_key", false), EnvVerdict::Allowed));
     }
 
     /// A preset runner with only its API key set is registered without a dialog; the same runner
@@ -2328,5 +2620,242 @@ mod tests {
         }
         let codex = CLI_PRESETS.iter().find(|p| p.r#type == "codex").unwrap();
         assert_eq!(codex.stdin_mode, "stdin");
+    }
+
+    // ---------- plan P4 §5 (lane A) ----------
+
+    fn with_env(mut runner: Runner, key: &str, value: &str) -> Runner {
+        if let Runner::Cli(c) = &mut runner {
+            c.env.insert(key.into(), value.into());
+        }
+        runner
+    }
+
+    fn managed(mut runner: Runner) -> Runner {
+        *runner.account_mut() = Some(crate::runtime::accounts::model::AccountOptions { managed: true, ..Default::default() });
+        runner
+    }
+
+    /// Review rule 7, S-16: no runner — preset, custom, managed or not — can hold a variable that
+    /// moves a CLI's configuration root, from a page (`from_spec` → `vet`) or the settings window.
+    #[test]
+    fn config_root_variables_are_refused_in_any_runner_spec() {
+        let roots = [
+            "HOME", "USERPROFILE", "APPDATA", "LOCALAPPDATA", "XDG_CONFIG_HOME", "XDG_DATA_HOME",
+            "XDG_STATE_HOME", "CLAUDE_CONFIG_DIR", "CODEX_HOME", "GEMINI_CLI_HOME",
+            "GEMINI_FORCE_ENCRYPTED_FILE_STORAGE", "QWEN_HOME", "CURSOR_CONFIG_DIR", "GOOSE_PATH_ROOT",
+            "COPILOT_HOME", "OPENCODE_CONFIG", "codex_home",
+        ];
+        for key in roots {
+            for r#type in ["claude", "codex", "gemini", "custom"] {
+                for runner in [
+                    with_env(cli(r#type, "/opt/test/x", &[]), key, "/tmp/elsewhere"),
+                    managed(with_env(cli(r#type, "/opt/test/x", &[]), key, "/tmp/elsewhere")),
+                ] {
+                    let err = vet(&mut runner.clone()).expect_err(key);
+                    assert!(err.contains(key), "{key}: {err}");
+                }
+            }
+            // Through the page's own shape as well.
+            let spec = crate::runtime::protocol::RunnerSpec {
+                r#type: "claude".into(),
+                name: "n".into(),
+                env: Some([(key.to_string(), "/tmp/elsewhere".to_string())].into()),
+                ..serde_json::from_value(serde_json::json!({"type": "claude", "name": "n"})).unwrap()
+            };
+            assert!(vet(&mut from_spec(&spec, None)).is_err(), "{key}");
+        }
+        // The plan's one exception: a credential-shaped GEMINI_/QWEN_ name stays allowed.
+        for key in ["GEMINI_API_KEY", "QWEN_API_KEY"] {
+            assert!(matches!(classify_env_key(key, true), EnvVerdict::Allowed), "{key}");
+        }
+    }
+
+    /// Rule 7: a managed login is not pointed at another host. Endpoint and interception variables
+    /// are refused in a managed account's env (they are a native question on an unmanaged one).
+    #[test]
+    fn a_managed_login_is_not_pointed_at_another_host_by_its_env() {
+        for key in [
+            "ANTHROPIC_BASE_URL", "OPENAI_BASE_URL", "HTTPS_PROXY", "https_proxy", "HTTP_PROXY",
+            "ALL_PROXY", "NO_PROXY", "NODE_EXTRA_CA_CERTS", "SSL_CERT_FILE", "SSL_CERT_DIR",
+            "CODEX_CA_CERTIFICATE",
+        ] {
+            let mut runner = managed(with_env(cli("claude", "/opt/test/claude", &[]), key, "x"));
+            assert!(vet(&mut runner).is_err(), "{key}");
+            assert!(!matches!(classify_env_key(key, false), EnvVerdict::Refused), "{key} unmanaged");
+        }
+    }
+
+    /// A runner stored before P4 with a configuration root keeps working, without it.
+    #[tokio::test]
+    async fn a_stored_config_root_is_dropped_on_load() {
+        let ctx = InMemoryRuntimeContext::new();
+        let mut runner = with_env(cli("claude", "/opt/test/claude", &[]), "CLAUDE_CONFIG_DIR", "/tmp/x");
+        runner = with_env(runner, "ANTHROPIC_BASE_URL", "https://proxy.example");
+        let file = serde_json::json!({ "schema_version": 1, "runners": [runner] });
+        std::fs::write(ctx.app_file(AppFile::Runners), file.to_string()).unwrap();
+        let Runner::Cli(loaded) = load(&ctx).await.unwrap().remove(0) else { unreachable!() };
+        assert!(!loaded.env.contains_key("CLAUDE_CONFIG_DIR"));
+        assert_eq!(loaded.env["ANTHROPIC_BASE_URL"], "https://proxy.example");
+    }
+
+    /// Plan P4 §5.3, a finding outside the review: the wire projection never carries a stored
+    /// credential. `runners.list` builds it from `load`, which has filled the values in.
+    #[tokio::test]
+    async fn a_stored_credential_is_never_in_the_wire_projection() {
+        let ctx = InMemoryRuntimeContext::new();
+        let runner = with_env(cli("claude", "/opt/test/claude", &[]), "ANTHROPIC_API_KEY", "sk-ant-secret");
+        let runner = with_env(runner, "ANTHROPIC_BASE_URL", "https://proxy.example");
+        save(&ctx, &[runner, Runner::Http(HttpRunner { api_key: Some("sk-http-secret".into()), ..match http("anthropic", "https://api.anthropic.com") { Runner::Http(h) => h, _ => unreachable!() } })]).await.unwrap();
+        let loaded = load(&ctx).await.unwrap();
+        let Runner::Cli(c) = &loaded[0] else { unreachable!() };
+        assert_eq!(c.env["ANTHROPIC_API_KEY"], "sk-ant-secret", "load fills the value in");
+
+        let body = masked_list(&loaded);
+        let text = body.to_string();
+        assert!(!text.contains("sk-ant-secret") && !text.contains("sk-http-secret"), "{text}");
+        assert_eq!(body["runners"][0]["env"]["ANTHROPIC_API_KEY"], "");
+        assert_eq!(body["runners"][0]["env"]["ANTHROPIC_BASE_URL"], "https://proxy.example");
+        assert_eq!(body["runners"][0]["hasApiKey"], true);
+        assert_eq!(body["runners"][1]["hasApiKey"], true);
+    }
+
+    /// Plan P4 §6: the projection's account fields, derived from the record.
+    #[test]
+    fn the_projection_carries_the_derived_account_fields() {
+        let subscription = cli("claude", "/opt/test/claude", &[]);
+        let metered = managed(with_env(cli("codex", "/opt/test/codex", &[]), "CODEX_API_KEY", "k"));
+        let oneshot = cli("aider", "/opt/test/aider", &[]);
+        let local = http("ollama", "http://localhost:11434/v1");
+        let lan = http("openai-compat", "http://192.168.1.20:8000/v1");
+        let mut opted = http("vllm", "http://localhost:8000/v1");
+        *opted.account_mut() = Some(crate::runtime::accounts::model::AccountOptions {
+            tools: Some(crate::runtime::accounts::model::Tools::On),
+            ..Default::default()
+        });
+        let keyed = Runner::Http(HttpRunner { api_key: Some("k".into()), ..match http("anthropic", "https://api.anthropic.com") { Runner::Http(h) => h, _ => unreachable!() } });
+
+        let rows: Vec<serde_json::Value> =
+            [&subscription, &metered, &oneshot, &local, &lan, &opted, &keyed].iter().map(|r| masked(r)).collect();
+        let field = |i: usize, k: &str| rows[i][k].clone();
+        let billing: Vec<_> = (0..7).map(|i| field(i, "billing")).collect();
+        assert_eq!(billing, ["subscription", "metered", "subscription", "local", "local", "local", "metered"]);
+        let tools: Vec<_> = (0..7).map(|i| field(i, "tools")).collect();
+        assert_eq!(tools, ["always", "always", "none", "per-model", "none", "opt-in", "always"]);
+        let ask: Vec<_> = (0..7).map(|i| field(i, "ask")).collect();
+        assert_eq!(ask, [true, false, false, true, true, true, true]);
+        assert_eq!(field(1, "managed"), true);
+        assert_eq!(field(0, "managed"), false);
+        assert_eq!(field(2, "oneshot"), "unrestricted");
+        assert!(rows[0].get("oneshot").is_none() && rows[3].get("oneshot").is_none());
+        assert!(rows[0].get("signedIn").is_none(), "not known is left out");
+    }
+
+    /// The account fields a page may not set survive its update; the ones it may set are taken.
+    #[test]
+    fn a_page_update_keeps_the_stored_managed_flag_and_prices() {
+        use crate::runtime::accounts::model::{AccountOptions, Price, Tools};
+        let mut stored = http("vllm", "http://localhost:8000/v1");
+        *stored.account_mut() = Some(AccountOptions {
+            managed: false,
+            tools: Some(Tools::Off),
+            max_output_tokens: Some(4096),
+            prices: [("m".to_string(), Price { in_per_m_tok: 1.0, out_per_m_tok: 2.0 })].into(),
+        });
+        let spec: crate::runtime::protocol::RunnerSpec =
+            serde_json::from_value(serde_json::json!({"type": "vllm", "name": "n", "tools": "on"})).unwrap();
+        let mut incoming = from_spec(&spec, Some("x"));
+        restore_account(&mut incoming, Some(&stored));
+        let account = incoming.account().unwrap();
+        assert_eq!(account.tools, Some(Tools::On));
+        assert_eq!(account.max_output_tokens, Some(4096));
+        assert_eq!(account.prices.len(), 1);
+        // A spec has no field for `managed` or prices.
+        for forged in [serde_json::json!({"type": "vllm", "name": "n", "managed": true}),
+                       serde_json::json!({"type": "vllm", "name": "n", "prices": {}})] {
+            assert!(serde_json::from_value::<crate::runtime::protocol::RunnerSpec>(forged).is_err());
+        }
+        assert!(vet(&mut {
+            let mut r = http("vllm", "http://localhost:8000/v1");
+            *r.account_mut() = Some(AccountOptions { max_output_tokens: Some(0), ..Default::default() });
+            r
+        }).is_err());
+    }
+
+    /// Plan P4 §5.3: a page cannot change or remove a managed account; the record is untouched.
+    #[tokio::test]
+    async fn a_page_cannot_change_or_remove_a_managed_account() {
+        let mem = InMemoryRuntimeContext::new();
+        let ctx: SharedRuntime = std::sync::Arc::new(mem);
+        let mut account = managed(cli("claude", "/opt/test/claude", &[]));
+        if let Runner::Cli(c) = &mut account {
+            c.id = "acct-1".into();
+        }
+        save(ctx.as_ref(), std::slice::from_ref(&account)).await.unwrap();
+        let before = std::fs::read(ctx.app_file(AppFile::Runners)).unwrap();
+
+        let edit = with_env(account.clone(), "ANTHROPIC_API_KEY", "sk");
+        assert!(matches!(
+            update_runner(&ctx, "https://a.test", "acct-1".into(), edit).await,
+            Err(RunnerError::NativeOnly)
+        ));
+        assert!(matches!(remove_runner(ctx.as_ref(), "acct-1".into()).await, Err(RunnerError::NativeOnly)));
+        assert_eq!(RunnerError::NativeOnly.code(), crate::runtime::protocol::reject::ACCOUNT_NATIVE_ONLY);
+        assert_eq!(std::fs::read(ctx.app_file(AppFile::Runners)).unwrap(), before);
+    }
+
+    /// Two managed accounts of one CLI are two runners, never merged as "the same command".
+    #[test]
+    fn two_managed_accounts_of_one_cli_are_never_the_same_command() {
+        let mut a = managed(cli("claude", "/opt/test/claude", &["-p"]));
+        let mut b = a.clone();
+        if let (Runner::Cli(a), Runner::Cli(b)) = (&mut a, &mut b) {
+            a.id = "acct-a".into();
+            b.id = "acct-b".into();
+        }
+        assert!(!same_command(&a, &b));
+        assert!(!same_command(&a, &cli("claude", "/opt/test/claude", &["-p"])));
+        assert!(same_command(&a, &a.clone()));
+    }
+
+    /// A file a newer build wrote is read, and never rewritten with its unknown fields dropped.
+    #[tokio::test]
+    async fn a_newer_runners_file_is_read_but_not_rewritten() {
+        let ctx = InMemoryRuntimeContext::new();
+        let file = serde_json::json!({ "schema_version": 3, "runners": [cli("claude", "/opt/test/claude", &[])], "future": 1 });
+        std::fs::write(ctx.app_file(AppFile::Runners), file.to_string()).unwrap();
+        assert_eq!(load(&ctx).await.unwrap().len(), 1);
+        assert!(save(&ctx, &[]).await.is_err());
+        let after: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(ctx.app_file(AppFile::Runners)).unwrap()).unwrap();
+        assert_eq!(after, file);
+        // And this build writes version 2.
+        std::fs::remove_file(ctx.app_file(AppFile::Runners)).unwrap();
+        save(&ctx, &[]).await.unwrap();
+        let written: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(ctx.app_file(AppFile::Runners)).unwrap()).unwrap();
+        assert_eq!(written["schema_version"], 2);
+    }
+
+    /// One writer at a time: two adds at once both land.
+    #[tokio::test]
+    async fn concurrent_writes_do_not_lose_each_other() {
+        let mem = InMemoryRuntimeContext::new();
+        let ctx: SharedRuntime = std::sync::Arc::new(mem);
+        let adds = (0..8).map(|i| {
+            let ctx = ctx.clone();
+            tokio::spawn(async move {
+                let mut r = http("ollama", "http://localhost:11434/v1");
+                if let Runner::Http(h) = &mut r {
+                    h.id = format!("r{i}");
+                    h.base_url = format!("http://localhost:{}/v1", 20000 + i);
+                }
+                add_runner(&ctx, "https://a.test", r).await
+            })
+        });
+        for add in adds.collect::<Vec<_>>() {
+            add.await.unwrap().expect("add");
+        }
+        assert_eq!(load(ctx.as_ref()).await.unwrap().len(), 8);
     }
 }

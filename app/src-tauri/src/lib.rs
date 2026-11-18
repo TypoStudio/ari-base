@@ -239,9 +239,18 @@ fn open_storage(app: &AppHandle) -> bool {
     match Storage::open(app) {
         Ok(storage) => {
             eprintln!("[relay] storage open at {}", storage.dir().display());
+            // The usage ledger keeps 400 days (plan P4 §5.6).
+            let now_ms = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map_or(0, |d| d.as_millis() as u64);
+            if let Err(e) = runtime::usage::prune(&storage, now_ms) {
+                eprintln!("[relay] 오래된 사용량을 지우지 못했습니다: {e}");
+            }
             let managed = app.state::<SharedStorage>();
             let mut slot = managed.0.lock().expect("storage lock");
             *slot = Some(storage);
+            // Runner keys and login tokens are sealed rows of this database (plan P4 §5.5).
+            storage::secrets::attach_sealed_storage(std::sync::Arc::clone(&managed.0));
             true
         }
         // A key entry that exists but is unusable lands here too: from the user's side it is the
@@ -437,6 +446,14 @@ pub fn run() {
             // RLY-5-4: 연결 일시 중지, from the settings window.
             commands_settings::deployments_pause,
             commands_settings::runners_authenticate,
+            commands_settings::accounts_add,
+            commands_settings::accounts_sign_in,
+            commands_settings::accounts_cancel_sign_in,
+            commands_settings::accounts_status,
+            commands_settings::accounts_remove,
+            commands_settings::accounts_set_tools,
+            commands_settings::accounts_set_prices,
+            commands_settings::accounts_usage,
             // IST-86-3. The window commands. Who may call which is `command_names.rs`.
             shell::commands::app_version,
             shell::commands::list_servers,

@@ -295,13 +295,18 @@ fn billing_is_derived_from_transport_credentials_and_loopback() {
             Ok(BillingKind::Metered)
         );
     }
-    for endpoint in [
-        "https://localhost.example",
-        "http://192.168.1.1",
-        "https://example.invalid",
-        "file:///x",
-        "bad",
-    ] {
+    // A keyless server elsewhere is the user's own (owner decision, 2026-11-18): local, not an
+    // error. Ported: this loop expected an error for the first three.
+    for endpoint in ["https://localhost.example", "http://192.168.1.1", "https://example.invalid"] {
+        assert_eq!(
+            billing_kind(BillingInput::Http {
+                endpoint,
+                has_key: false
+            }),
+            Ok(BillingKind::Local)
+        );
+    }
+    for endpoint in ["file:///x", "bad"] {
         assert!(billing_kind(BillingInput::Http {
             endpoint,
             has_key: false

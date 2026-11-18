@@ -31,6 +31,14 @@
     "allow-settings-restart-for-ui-update",
     "allow-deployments-remove",
     "allow-deployments-set-label",
-    "allow-deployments-pause"
+    "allow-deployments-pause",
+    "allow-accounts-add",
+    "allow-accounts-sign-in",
+    "allow-accounts-cancel-sign-in",
+    "allow-accounts-status",
+    "allow-accounts-remove",
+    "allow-accounts-set-tools",
+    "allow-accounts-set-prices",
+    "allow-accounts-usage"
   ]
 }

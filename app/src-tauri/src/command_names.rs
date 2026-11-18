@@ -51,6 +51,14 @@ pub const ALL: &[&str] = &[
     "deployments_set_label",
     "deployments_pause",
     "runners_authenticate",
+    "accounts_add",
+    "accounts_sign_in",
+    "accounts_cancel_sign_in",
+    "accounts_status",
+    "accounts_remove",
+    "accounts_set_tools",
+    "accounts_set_prices",
+    "accounts_usage",
     "app_version",
     "list_servers",
     "remove_server",
@@ -103,6 +111,15 @@ pub const APP_WINDOWS: &[&str] = &[
     "deployments_remove",
     "deployments_set_label",
     "deployments_pause",
+    // The account model's writers (plan P4 §5.3): this computer's settings window only.
+    "accounts_add",
+    "accounts_sign_in",
+    "accounts_cancel_sign_in",
+    "accounts_status",
+    "accounts_remove",
+    "accounts_set_tools",
+    "accounts_set_prices",
+    "accounts_usage",
 ];
 
 /// The 단독버전 page, and nothing else. These install and run a program on this computer, so they

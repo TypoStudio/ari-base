@@ -376,8 +376,145 @@ async fn an_approved_exec_command_is_stored_and_the_answer_names_none_of_it() {
     assert_eq!(rows.len(), 1);
     assert_eq!(rows[0]["hasApiKey"], true);
     assert_eq!(rows[0]["env"]["ACME_REGION"], CANARY_ENV_VALUE, "{listed}");
-    assert_eq!(rows[0]["env"]["ACME_API_KEY"], CANARY_KEY, "{listed}");
+    // Ported (plan P4 §5.3): a credential-shaped value no longer leaves the machine — its name
+    // does, with an empty value, which `runners.update` reads as "keep what is stored".
+    assert_eq!(rows[0]["env"]["ACME_API_KEY"], "", "{listed}");
+    assert!(!listed.to_string().contains(CANARY_KEY), "the stored key reached the page: {listed}");
     only_the_env_crossed(&listed);
+}
+
+/// Plan P4 §5.3, review rule 7: a page cannot change or remove a managed account — the settings
+/// window's commands are its only writers. The record and the account's directory are untouched.
+#[cfg(unix)]
+#[tokio::test]
+async fn a_page_cannot_change_or_remove_a_managed_account() {
+    use simple_issue_tracker_relay_lib::runtime::accounts::model::AccountOptions;
+    use simple_issue_tracker_relay_lib::runtime::context::AppFile;
+    let harness = boot().await;
+    let account = runners::Runner::Cli(runners::CliRunner {
+        id: "acct-managed-1".into(),
+        r#type: "claude".into(),
+        name: "Work".into(),
+        binary: "/bin/true".into(),
+        account: Some(AccountOptions { managed: true, ..Default::default() }),
+        ..Default::default()
+    });
+    runners::save(harness.ctx.as_ref(), &[account]).await.expect("save");
+    let Ok(runners::Runner::Cli(loaded)) = runners::find(harness.ctx.as_ref(), "acct-managed-1").await else {
+        panic!("stored")
+    };
+    // Its directory exists, as after any launch.
+    simple_issue_tracker_relay_lib::runtime::accounts::spawn_env(&loaded).expect("prepared");
+    let dir = loaded.account_dir.clone().expect("a managed account has a directory");
+    assert!(dir.join("settings.json").exists());
+    let before = std::fs::read(harness.ctx.app_file(AppFile::Runners)).unwrap();
+
+    let update = harness
+        .run(serde_json::json!({
+            "type": "runners.update",
+            "runnerId": "acct-managed-1",
+            "runner": { "type": "custom", "name": "x", "execCommand": ["/bin/sh", "-c", "{{prompt}}"] },
+        }))
+        .await;
+    rejection_of(&update, "account_native_only");
+    let remove = harness
+        .run(serde_json::json!({ "type": "runners.remove", "runnerId": "acct-managed-1" }))
+        .await;
+    rejection_of(&remove, "account_native_only");
+
+    assert_eq!(std::fs::read(harness.ctx.app_file(AppFile::Runners)).unwrap(), before);
+    assert!(dir.join("settings.json").exists(), "the directory is untouched");
+    assert!(harness.ctx.ui_script().requests().is_empty(), "nothing was even asked");
+}
+
+/// Review rule 7, S-16: a page cannot store a variable that moves a CLI's configuration root,
+/// through `runners.add` or `runners.update`; `GEMINI_API_KEY` is still a credential.
+#[tokio::test]
+async fn config_root_variables_are_refused_from_runners_add_and_update() {
+    let harness = boot().await;
+    for key in ["CLAUDE_CONFIG_DIR", "CODEX_HOME", "HOME", "XDG_CONFIG_HOME", "GEMINI_CLI_HOME"] {
+        let add = harness
+            .run(serde_json::json!({
+                "type": "runners.add",
+                "runner": { "type": "custom", "name": "x", "execCommand": ["/bin/true"], "env": { key: "/tmp/elsewhere" } },
+            }))
+            .await;
+        rejection_of(&add, "runtime_error");
+        assert!(add["message"].as_str().unwrap_or_default().contains(key), "{add}");
+    }
+    assert!(runners::load(harness.ctx.as_ref()).await.expect("load").is_empty());
+    assert!(harness.ctx.ui_script().requests().is_empty(), "refused, not asked about");
+
+    harness.ctx.ui_script().push_decision(NativeDecision::Approved);
+    let added = harness
+        .run(serde_json::json!({
+            "type": "runners.add",
+            "runner": { "type": "custom", "name": "g", "execCommand": ["/bin/true"], "env": { "GEMINI_API_KEY": CANARY_KEY } },
+        }))
+        .await;
+    let id = result_of(&added)["runnerId"].as_str().expect("id").to_string();
+    let update = harness
+        .run(serde_json::json!({
+            "type": "runners.update",
+            "runnerId": id,
+            "runner": { "type": "custom", "name": "g", "execCommand": ["/bin/true"], "env": { "GEMINI_API_KEY": "", "CODEX_HOME": "/tmp/x" } },
+        }))
+        .await;
+    rejection_of(&update, "runtime_error");
+    nothing_leaked(&update);
+}
+
+/// Plan P4 §5.1: the role defaults round-trip through `settings.put` / `settings.get`, absent
+/// keeps them, an unknown runner is refused, and removing a runner clears the roles that named it.
+#[tokio::test]
+async fn role_defaults_round_trip_and_follow_their_runner() {
+    let harness = boot().await;
+    for id in ["rnr-chat", "rnr-work"] {
+        let runner = runners::Runner::Http(runners::HttpRunner {
+            id: id.into(),
+            r#type: "ollama".into(),
+            name: id.into(),
+            base_url: "http://localhost:11434/v1".into(),
+            ..Default::default()
+        });
+        let mut list = runners::load(harness.ctx.as_ref()).await.expect("load");
+        list.push(runner);
+        runners::save(harness.ctx.as_ref(), &list).await.expect("save");
+    }
+    let session = |roles: serde_json::Value| {
+        serde_json::json!({
+            "type": "settings.put",
+            "session": { "idleTimeoutMin": 10, "connectMcp": true, "roles": roles },
+        })
+    };
+    let written = harness
+        .run(session(serde_json::json!({
+            "chat": { "runnerId": "rnr-chat", "model": "qwen3" },
+            "work": { "runnerId": "rnr-work" },
+        })))
+        .await;
+    assert_eq!(result_of(&written)["session"]["roles"]["chat"]["model"], "qwen3");
+    // Absent keeps what is stored.
+    let kept = harness
+        .run(serde_json::json!({ "type": "settings.put", "session": { "idleTimeoutMin": 5, "connectMcp": true } }))
+        .await;
+    assert_eq!(result_of(&kept)["session"]["roles"]["work"]["runnerId"], "rnr-work");
+    let read = harness.run(serde_json::json!({ "type": "settings.get" })).await;
+    assert_eq!(result_of(&read)["session"]["roles"]["chat"]["runnerId"], "rnr-chat");
+
+    for (roles, code) in [
+        (serde_json::json!({ "chat": { "runnerId": "rnr-nobody" } }), "runner_not_found"),
+        (serde_json::json!({ "chat": { "runnerId": "rnr-chat", "model": "--dangerously" } }), "model_not_allowed"),
+    ] {
+        rejection_of(&harness.run(session(roles)).await, code);
+    }
+
+    let removed = harness.run(serde_json::json!({ "type": "runners.remove", "runnerId": "rnr-work" })).await;
+    result_of(&removed);
+    let read = harness.run(serde_json::json!({ "type": "settings.get" })).await;
+    let roles = &result_of(&read)["session"]["roles"];
+    assert!(roles.get("work").is_none(), "{read}");
+    assert_eq!(roles["chat"]["runnerId"], "rnr-chat");
 }
 
 /// Nobody could be asked — a locked screen, a remote request, no desk to stand at. Design §3: not

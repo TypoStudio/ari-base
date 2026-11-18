@@ -318,6 +318,10 @@ pub struct TestResult {
     pub detail: String,
 }
 
+/// The Anthropic API version the account test names. Listing models is the same under every
+/// version; the conversation path keeps its own constant.
+const ANTHROPIC_VERSION: &str = "2023-06-01";
+
 pub async fn test_runner(runner: &Runner) -> TestResult {
     match runner {
         Runner::Cli(r) => {
@@ -367,15 +371,27 @@ pub async fn test_runner(runner: &Runner) -> TestResult {
             }
         }
         Runner::Http(r) => {
-            let url = format!("{}/models", r.base_url.trim_end_matches('/'));
+            // Anthropic's API lists models at `/v1/models` and takes its key as `x-api-key` with a
+            // version header, not as a bearer (plan P4 §5.3): the old test sent a bearer to
+            // `{base}/models` and could never succeed for an Anthropic account.
+            let anthropic = r.r#type == "anthropic";
+            let base = r.base_url.trim_end_matches('/');
+            let url = if anthropic {
+                format!("{}/v1/models", base.trim_end_matches("/v1"))
+            } else {
+                format!("{base}/models")
+            };
             let builder = crate::http::builder().timeout(TEST_TIMEOUT);
             let client = match builder.build() {
                 Ok(c) => c,
                 Err(e) => return TestResult { ok: false, detail: format!("client build: {e}") },
             };
             let mut req = client.get(&url);
+            if anthropic {
+                req = req.header("anthropic-version", ANTHROPIC_VERSION);
+            }
             if let Some(key) = &r.api_key {
-                req = req.bearer_auth(key);
+                req = if anthropic { req.header("x-api-key", key) } else { req.bearer_auth(key) };
             }
             match req.send().await {
                 Ok(res) => {
@@ -417,6 +433,68 @@ mod tests {
 
     fn run(stdout: &str) -> VersionRun {
         VersionRun { success: true, stdout: stdout.to_string() }
+    }
+
+    /// One request to a local fake: what it was sent, and a model list back.
+    async fn fake_models_server() -> (String, tokio::task::JoinHandle<String>) {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        let served = tokio::spawn(async move {
+            let (mut socket, _) = listener.accept().await.unwrap();
+            let mut seen = Vec::new();
+            let mut buf = [0u8; 4096];
+            while !seen.windows(4).any(|w| w == b"\r\n\r\n") {
+                let n = socket.read(&mut buf).await.unwrap();
+                if n == 0 {
+                    break;
+                }
+                seen.extend_from_slice(&buf[..n]);
+            }
+            let body = r#"{"data":[{"id":"claude-test-1"},{"id":"claude-test-2"}]}"#;
+            let reply = format!(
+                "HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
+                body.len()
+            );
+            socket.write_all(reply.as_bytes()).await.unwrap();
+            String::from_utf8_lossy(&seen).into_owned()
+        });
+        (base, served)
+    }
+
+    fn http_runner(r#type: &str, base_url: String) -> Runner {
+        Runner::Http(crate::runtime::runners::HttpRunner {
+            id: "r".into(),
+            r#type: r#type.into(),
+            name: "n".into(),
+            base_url,
+            api_key: Some("sk-ant-test-key".into()),
+            models: vec![],
+            account: None,
+        })
+    }
+
+    /// Plan P4 §5.3: an Anthropic account is tested at `/v1/models` with `x-api-key` and the
+    /// version header — never with the key as a bearer.
+    #[tokio::test]
+    async fn the_anthropic_account_test_sends_its_key_as_anthropic_asks() {
+        for suffix in ["", "/v1", "/"] {
+            let (base, served) = fake_models_server().await;
+            let result = test_runner(&http_runner("anthropic", format!("{base}{suffix}"))).await;
+            let request = served.await.unwrap().to_ascii_lowercase();
+            assert!(result.ok, "{}", result.detail);
+            assert!(result.detail.contains("2"), "{}", result.detail);
+            assert!(request.starts_with("get /v1/models "), "{request}");
+            assert!(request.contains("x-api-key: sk-ant-test-key"), "{request}");
+            assert!(request.contains("anthropic-version: 2023-06-01"), "{request}");
+            assert!(!request.contains("authorization"), "{request}");
+        }
+        // Every other HTTP runner keeps the OpenAI-style test.
+        let (base, served) = fake_models_server().await;
+        assert!(test_runner(&http_runner("openai-compat", format!("{base}/v1"))).await.ok);
+        let request = served.await.unwrap().to_ascii_lowercase();
+        assert!(request.starts_with("get /v1/models "), "{request}");
+        assert!(request.contains("authorization: bearer sk-ant-test-key"), "{request}");
     }
 
     #[test]

@@ -2380,6 +2380,12 @@ impl CommandBackend for RuntimeBackend {
                     settings.idle_timeout_min = put.session.idle_timeout_min;
                     settings.connect_mcp = put.session.connect_mcp;
                     settings.default_runner_id = put.session.default_runner_id.clone();
+                    // Plan P4 §5.1: absent keeps what is stored; each role names a runner that
+                    // exists and, if any, a model that could be an argument.
+                    if let Some(roles) = &put.session.roles {
+                        check_roles(self.ctx.as_ref(), roles).await?;
+                        settings.roles = Some(roles.clone()).filter(|r| *r != Default::default());
+                    }
                     super::sessions::set_session_settings(self.ctx.as_ref(), settings.clone())
                         .await?;
                     Ok(session_settings_json(
@@ -2715,7 +2721,32 @@ fn session_settings_json(
     if let (true, Some(cwd)) = (local, default_cwd) {
         answer["defaultCwd"] = serde_json::json!(cwd);
     }
+    // Plan P4 §5.1: present once any role was chosen.
+    if let Some(roles) = &settings.roles {
+        answer["session"]["roles"] = serde_json::json!(roles);
+    }
     answer
+}
+
+/// `settings.put`'s role defaults (plan P4 §5.1): each names a stored runner, and its model — when
+/// it names one — is neither dash-led nor carries a control character, the rule every other model
+/// field of the protocol keeps.
+async fn check_roles(
+    ctx: &dyn super::RuntimeContext,
+    roles: &super::protocol::RoleDefaults,
+) -> Result<(), String> {
+    let runners = super::runners::load(ctx).await?;
+    for choice in [&roles.chat, &roles.work, &roles.screen].into_iter().flatten() {
+        if !runners.iter().any(|r| r.id() == choice.runner_id.as_str()) {
+            return Err(coded_rejection(reject::RUNNER_NOT_FOUND, "역할에 고른 러너를 찾을 수 없습니다."));
+        }
+        if choice.model.as_deref().is_some_and(|m| {
+            m.trim().is_empty() || m.starts_with('-') || m.chars().any(char::is_control) || m.chars().count() > 128
+        }) {
+            return Err(coded_rejection(reject::MODEL_NOT_ALLOWED, "역할의 model 값이 올바르지 않습니다."));
+        }
+    }
+    Ok(())
 }
 
 /// A [`RunnerError`](super::runners::RunnerError) as the backend error string that carries its own

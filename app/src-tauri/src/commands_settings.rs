@@ -474,6 +474,128 @@ pub async fn runners_authenticate(
     .map_err(|e| IpcError::new("RUNNER_AUTH_FAILED", e))
 }
 
+// ---------- accounts (plan P4 §5.3) ----------
+//
+// The only writers of a managed account: this window's commands, never a protocol command (a page
+// sees `accounts: native`, and `runners.update` / `runners.remove` refuse a managed account). The
+// work is in `runtime::accounts::manage`; these hand it the runtime and the window.
+
+/// The event a sign-in's lines reach the window that asked on. Sent to that window only.
+pub const ACCOUNT_SIGN_IN_EVENT: &str = "accounts-sign-in";
+
+impl From<crate::runtime::accounts::manage::AccountError> for IpcError {
+    fn from(e: crate::runtime::accounts::manage::AccountError) -> Self {
+        use crate::runtime::accounts::manage::AccountError;
+        // The operator's detail stays in this computer's log; the window gets the sentence.
+        if matches!(e, AccountError::Failed(_) | AccountError::Runner(_)) {
+            eprintln!("[relay] 계정 작업 실패: {e:?}");
+        }
+        IpcError::new(e.code(), e.message())
+    }
+}
+
+fn runtime_of(app: &AppHandle) -> Result<SharedRuntime, IpcError> {
+    app.try_state::<SharedRuntime>()
+        .map(|state| std::sync::Arc::clone(state.inner()))
+        .ok_or_else(|| {
+            IpcError::new(
+                "RUNTIME_UNAVAILABLE",
+                "앱이 아직 준비되지 않았습니다. 보호 저장소를 열 수 없을 수 있습니다.".to_string(),
+            )
+        })
+}
+
+/// Adds an account: `{ provider, name, endpoint?, credential? }` → the account's runner row (the
+/// protocol's projection: billing derived, no secret). A CLI provider is a managed account with
+/// its own directory; without a credential it needs the provider's sign-in, which ships off.
+#[tauri::command]
+pub async fn accounts_add(
+    app: AppHandle,
+    input: crate::runtime::accounts::manage::AddAccount,
+) -> Result<serde_json::Value, IpcError> {
+    let runtime = runtime_of(&app)?;
+    let runner = crate::runtime::accounts::manage::add(&runtime, input).await?;
+    Ok(crate::runtime::accounts::manage::view(&runner))
+}
+
+/// Runs the account's CLI sign-in. Its output reaches the calling window as `accounts-sign-in`
+/// events `{ accountId, state: running | done | failed, text }`; answers whether it is signed in.
+#[tauri::command]
+pub async fn accounts_sign_in(
+    app: AppHandle,
+    window: tauri::WebviewWindow,
+    id: String,
+) -> Result<bool, IpcError> {
+    use tauri::Emitter;
+    let runtime = runtime_of(&app)?;
+    let label = window.label().to_string();
+    let mut sink = move |event: crate::runtime::accounts::manage::SignInEvent| {
+        let _ = window.emit_to(tauri::EventTarget::labeled(label.clone()), ACCOUNT_SIGN_IN_EVENT, event);
+    };
+    Ok(crate::runtime::accounts::manage::sign_in(runtime.as_ref(), &id, &mut sink).await?)
+}
+
+/// Stops the running sign-in of that account. Answers whether one was running.
+#[tauri::command]
+pub fn accounts_cancel_sign_in(id: String) -> bool {
+    crate::runtime::accounts::manage::cancel_sign_in(&id)
+}
+
+/// Reads whether the account is signed in (from its CLI), and answers its row with `signedIn`.
+#[tauri::command]
+pub async fn accounts_status(app: AppHandle, id: String) -> Result<serde_json::Value, IpcError> {
+    let runtime = runtime_of(&app)?;
+    crate::runtime::accounts::manage::status(runtime.as_ref(), &id).await?;
+    let runner = crate::runtime::runners::find(runtime.as_ref(), &id)
+        .await
+        .map_err(crate::runtime::accounts::manage::AccountError::from)?;
+    Ok(crate::runtime::accounts::manage::view(&runner))
+}
+
+/// Removes an account: a managed one is signed out and its directory deleted.
+#[tauri::command]
+pub async fn accounts_remove(app: AppHandle, id: String) -> Result<(), IpcError> {
+    let runtime = runtime_of(&app)?;
+    Ok(crate::runtime::accounts::manage::remove(runtime.as_ref(), &id).await?)
+}
+
+/// `tools: "on" | "off"` for an account → its row.
+#[tauri::command]
+pub async fn accounts_set_tools(
+    app: AppHandle,
+    id: String,
+    tools: crate::runtime::accounts::model::Tools,
+) -> Result<serde_json::Value, IpcError> {
+    let runtime = runtime_of(&app)?;
+    let runner = crate::runtime::accounts::manage::set_tools(runtime.as_ref(), &id, tools).await?;
+    Ok(crate::runtime::accounts::manage::view(&runner))
+}
+
+/// `prices: { [model]: { inPerMTok, outPerMTok } }` (US dollars per million tokens) → its row.
+#[tauri::command]
+pub async fn accounts_set_prices(
+    app: AppHandle,
+    id: String,
+    prices: std::collections::BTreeMap<String, crate::runtime::accounts::model::Price>,
+) -> Result<serde_json::Value, IpcError> {
+    let runtime = runtime_of(&app)?;
+    let runner = crate::runtime::accounts::manage::set_prices(runtime.as_ref(), &id, prices).await?;
+    Ok(crate::runtime::accounts::manage::view(&runner))
+}
+
+/// `range: { from, to }` (milliseconds) → `[{ accountId, model, day, records, input, output,
+/// cacheRead, cacheWrite, costUsd? }]`, one row per account, model and UTC day (plan P4 §5.6).
+#[tauri::command]
+pub async fn accounts_usage(
+    app: AppHandle,
+    range: crate::runtime::usage::UsageRange,
+) -> Result<Vec<crate::runtime::usage::UsageSum>, IpcError> {
+    let runtime = runtime_of(&app)?;
+    crate::runtime::usage::sums(runtime.as_ref(), range)
+        .await
+        .map_err(|message| IpcError::new("USAGE_UNAVAILABLE", message))
+}
+
 // ---------- helpers ----------
 
 fn view(record: &OriginRecord, status: ConnectionStatus) -> DeploymentView {

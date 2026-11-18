@@ -280,6 +280,17 @@ impl Directory {
         }
     }
 
+    /// Removes the directory `child` and everything in it, refusing a link or a file in its place.
+    pub fn remove_dir(&self, child: &str) -> io::Result<()> {
+        let dir = self.open_dir(OsStr::new(child)).map_err(|e| match e.kind() {
+            io::ErrorKind::NotFound => e,
+            _ => refused(),
+        })?;
+        dir.check_owner()?;
+        dir.retain(&[])?;
+        self.unlink(OsStr::new(child), true)
+    }
+
     pub fn retain(&self, keep: &[&str]) -> io::Result<()> {
         for child in self.entries()? {
             if !keep.iter().any(|name| child == *name) {

@@ -118,6 +118,35 @@ pub fn prepare(
     })
 }
 
+/// Deletes an account's directory (plan P4 §5.3, removing a managed account): re-derived from the
+/// id, opened without following any link, and refused unless it is a real directory of this user
+/// directly under `<data>/accounts/` whose identity marker names this id. `Ok(false)` when there
+/// is nothing to delete.
+pub fn remove(app_data: &Path, id: &AccountId) -> io::Result<bool> {
+    let data = Directory::open_absolute(app_data)?;
+    let accounts = match data.open_dir(std::ffi::OsStr::new("accounts")) {
+        Ok(dir) => dir,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(false),
+        Err(_) => return Err(super::private_fs::refused()),
+    };
+    let name = id.directory_name();
+    let account = match accounts.open_dir(std::ffi::OsStr::new(&name)) {
+        Ok(dir) => dir,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(false),
+        // A link in its place, or anything that is not a directory.
+        Err(_) => return Err(super::private_fs::refused()),
+    };
+    match account.read_bounded(".account-id", 128) {
+        Ok(marker) if marker != id.as_str().as_bytes() => return Err(super::private_fs::refused()),
+        Ok(_) => {}
+        Err(e) if e.kind() == io::ErrorKind::NotFound => {}
+        Err(_) => return Err(super::private_fs::refused()),
+    }
+    drop(account);
+    accounts.remove_dir(&name)?;
+    Ok(true)
+}
+
 /// The only retained leaf is the documented auth selector; no executable settings survive.
 fn gemini_settings(bytes: &[u8]) -> Value {
     let old: Value = serde_json::from_slice(bytes).unwrap_or(Value::Null);
