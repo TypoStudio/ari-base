@@ -68,9 +68,9 @@ pub fn no_answer_reason(stderr_log: &std::path::Path) -> String {
         .unwrap_or_default();
     let last: String = last.chars().take(400).collect();
     if last.is_empty() {
-        "러너가 답 없이 끝났습니다.".to_string()
+        "에이전트가 답 없이 끝났습니다.".to_string()
     } else {
-        format!("러너가 답 없이 끝났습니다. 러너의 마지막 출력: {last}")
+        format!("에이전트가 답 없이 끝났습니다. 에이전트의 마지막 출력: {last}")
     }
 }
 

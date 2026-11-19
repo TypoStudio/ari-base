@@ -33,7 +33,7 @@ export function Guide({ api }: { api: AppApi }) {
         <div className="actions">
           <Button
             variant="primary"
-            label={w('러너 연결하기', 'Set up a runner')}
+            label={w('에이전트 연결하기', 'Set up a runner')}
             isLoading={action.busy}
             onClick={() =>
               void action.run(async () => {

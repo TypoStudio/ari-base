@@ -24,19 +24,20 @@ function show(page: ScreenName, state: FakeState, setup?: (f: ReturnType<typeof 
 }
 
 describe('a detected server that needs a key', () => {
-  it('is offered in the accounts section and added with its address prefilled and a key', async () => {
+  it('is offered under Add AI agent and added with its address prefilled and a key', async () => {
     const f = show('settings', 'empty')
     const add = vi.spyOn(f.api, 'addAccount')
-    await click('Accounts and runners')
+    await click('AI agents')
+    await click('Add AI agent')
     await click('Look again')
     await screen.findByText(/Found — needs a key/)
     await click('Add with a key')
     const endpoint = (await screen.findByRole('textbox', { name: 'Endpoint' })) as HTMLInputElement
     expect(endpoint.value).toBe('http://127.0.0.1:8317/v1')
-    expect((screen.getByRole('textbox', { name: 'Account name' }) as HTMLInputElement).value).toBe(proxy.displayName)
+    expect((screen.getByRole('textbox', { name: 'Display name' }) as HTMLInputElement).value).toBe(proxy.displayName)
     expect(screen.getByText(/only through its OpenAI-compatible endpoint \(\/v1\) and its Anthropic endpoint/)).toBeTruthy()
     fireEvent.change(screen.getByLabelText('API key'), { target: { value: 'sk-local' } })
-    await click('Save account')
+    await click('Save')
     await waitFor(() =>
       expect(add).toHaveBeenCalledWith({
         provider: 'openai-compat',
@@ -52,11 +53,12 @@ describe('a detected server that needs a key', () => {
   it('gets the app tools switch once added, which turns its tools on and off', async () => {
     const f = show('settings', 'empty')
     const tools = vi.spyOn(f.api, 'setAccountTools')
-    await click('Accounts and runners')
+    await click('AI agents')
+    await click('Add AI agent')
     await click('Look again')
     await click('Add with a key')
     fireEvent.change(await screen.findByLabelText('API key'), { target: { value: 'sk-local' } })
-    await click('Save account')
+    await click('Save')
     const toggle = (await screen.findByRole('switch', { name: 'Use app tools' })) as HTMLInputElement
     expect(toggle.checked).toBe(false)
     expect(screen.getByText(/Write tools still ask first/)).toBeTruthy()

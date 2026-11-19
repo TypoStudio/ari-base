@@ -91,7 +91,7 @@ fn guard_prompt(mut args: Vec<String>, cli_type: &str, at: Option<usize>, prompt
         }
         "codex" | "aider" | "antigravity" => {}
         _ if prompt.starts_with('-') && !after_dashes => {
-            return Err("이 러너에는 '-' 로 시작하는 질문을 보낼 수 없습니다. 앞에 다른 글자를 붙여 주세요.".to_string());
+            return Err("이 에이전트에는 '-' 로 시작하는 질문을 보낼 수 없습니다. 앞에 다른 글자를 붙여 주세요.".to_string());
         }
         _ => {}
     }
@@ -176,7 +176,7 @@ fn failure_message(runner_name: &str, stderr: &str) -> String {
         .take(400)
         .collect::<String>();
     let limited = limit_reached(stderr);
-    let name = if runner_name.trim().is_empty() { "러너" } else { runner_name.trim() };
+    let name = if runner_name.trim().is_empty() { "에이전트" } else { runner_name.trim() };
     match (limited, reason.is_empty()) {
         (true, false) => format!("{name} 사용 한도에 도달했습니다. {reason}"),
         (true, true) => format!("{name} 사용 한도에 도달했습니다."),
@@ -637,7 +637,7 @@ mod model_flag_tests {
             failure_message("OpenAI Codex CLI", "starting\nsomething broke\n"),
             "OpenAI Codex CLI 실행이 오류로 끝났습니다: something broke"
         );
-        assert_eq!(failure_message("", ""), "러너 실행이 오류로 끝났습니다.");
+        assert_eq!(failure_message("", ""), "에이전트 실행이 오류로 끝났습니다.");
     }
 
     /// Security review S-12. gemini's model is attached to its flag: yargs reads `--model --yolo`

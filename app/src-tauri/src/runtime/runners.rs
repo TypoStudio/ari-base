@@ -106,7 +106,7 @@ impl RunnerError {
             | RunnerError::NativeOnly
             | RunnerError::Rejected(_) => self.to_string(),
             RunnerError::Failed(_) => {
-                "러너를 저장하지 못했습니다. 대상 컴퓨터의 앱에서 자세한 내용을 확인하세요.".to_string()
+                "에이전트를 저장하지 못했습니다. 대상 컴퓨터의 앱에서 자세한 내용을 확인하세요.".to_string()
             }
         }
     }
@@ -117,14 +117,14 @@ impl std::fmt::Display for RunnerError {
         match self {
             RunnerError::SecretStoreUnavailable { account, reason } => write!(
                 f,
-                "보호 저장소를 사용할 수 없어 러너 비밀 값을 저장하지 않았습니다 ({account}): {reason}"
+                "보호 저장소를 사용할 수 없어 에이전트 비밀 값을 저장하지 않았습니다 ({account}): {reason}"
             ),
             RunnerError::NativeConfirmRequired => write!(
                 f,
-                "이 러너는 대상 컴퓨터에서 확인해야 등록할 수 있습니다. 릴레이 앱이 실행 중인 컴퓨터에서 확인 창을 확인하세요."
+                "이 에이전트는 대상 컴퓨터에서 확인해야 등록할 수 있습니다. 릴레이 앱이 실행 중인 컴퓨터에서 확인 창을 확인하세요."
             ),
             RunnerError::NativeDenied => write!(f, "대상 컴퓨터에서 등록을 거부했습니다."),
-            RunnerError::NotFound => write!(f, "러너를 찾을 수 없습니다."),
+            RunnerError::NotFound => write!(f, "에이전트를 찾을 수 없습니다."),
             RunnerError::NativeOnly => write!(
                 f,
                 "이 계정은 앱이 관리하는 계정이라 이 컴퓨터의 설정 창에서만 바꾸거나 지울 수 있습니다."
@@ -619,7 +619,7 @@ fn drop_refused_env(runner: &mut Runner) {
     c.env.retain(|key, _| {
         let keep = !matches!(classify_env_key(key, managed), EnvVerdict::Refused);
         if !keep {
-            eprintln!("[relay] 러너 {id} 의 환경변수 {key} 는 허용되지 않아 쓰지 않습니다.");
+            eprintln!("[relay] 에이전트 {id} 의 환경변수 {key} 는 허용되지 않아 쓰지 않습니다.");
         }
         keep
     });
@@ -649,7 +649,7 @@ async fn secret_get(ctx: &dyn RuntimeContext, key: &str) -> Option<String> {
     match ctx.secrets().get(SecretScope::App, key) {
         Ok(found) => found,
         Err(e) => {
-            eprintln!("[relay] 러너 비밀 값을 읽지 못했습니다: {e}");
+            eprintln!("[relay] 에이전트 비밀 값을 읽지 못했습니다: {e}");
             None
         }
     }
@@ -703,7 +703,7 @@ pub async fn forget_removed_secrets(
 /// Removes one entry, reporting a store that refused rather than pretending it is gone.
 async fn secret_delete(ctx: &dyn RuntimeContext, key: &str) {
     if let Err(e) = ctx.secrets().delete(SecretScope::App, key) {
-        eprintln!("[relay] 러너 비밀 값을 지우지 못했습니다: {e}");
+        eprintln!("[relay] 에이전트 비밀 값을 지우지 못했습니다: {e}");
     }
 }
 
@@ -769,7 +769,7 @@ pub async fn save(ctx: &dyn RuntimeContext, runners: &[Runner]) -> Result<(), Ru
         let stored = serde_json::from_str::<RunnersFile>(&text).map(|f| f.schema_version);
         if stored.is_ok_and(|v| v > SCHEMA_VERSION) {
             return Err(RunnerError::Rejected(
-                "이 앱보다 새 버전이 쓴 러너 목록이라 바꾸지 않습니다. 앱을 업데이트하세요.".to_string(),
+                "이 앱보다 새 버전이 쓴 에이전트 목록이라 바꾸지 않습니다. 앱을 업데이트하세요.".to_string(),
             ));
         }
     }
@@ -1122,8 +1122,8 @@ pub fn vet(runner: &mut Runner) -> Result<Vetted, String> {
                     // variant names: a runner definition this app has not seen approved before.
                     kind: NativeConfirmKind::RunnerExecCommand,
                     detail: format!(
-                        "HTTP 러너 등록\n\n이름: {}\n주소: {}\n\n이 앱이 이 주소로 요청을 보내고, \
-                         이 러너에 저장된 API 키를 함께 보냅니다.",
+                        "HTTP 에이전트 등록\n\n이름: {}\n주소: {}\n\n이 앱이 이 주소로 요청을 보내고, \
+                         이 에이전트에 저장된 API 키를 함께 보냅니다.",
                         r.name, raw
                     ),
                 })
@@ -1227,7 +1227,7 @@ async fn approve_runner(
     let request = NativeConfirm {
         kind,
         deployment_id: deployment_id.to_string(),
-        summary: "러너 등록 확인".to_string(),
+        summary: "에이전트 등록 확인".to_string(),
         detail,
     };
     // `NativeUi::confirm` blocks until the dialog is answered and must not run on the main

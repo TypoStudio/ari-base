@@ -162,7 +162,7 @@ describe('shared AgentSide integration', () => {
 it('shows account status and usage and persists model prices without losing other prices', async () => {
   const f = createFakeApi({ lang: 'en', state: 'ready', stepMs: 0 })
   render(<App api={f.api} screen="settings" lang="en" />)
-  await click('Accounts and runners')
+  await click('AI agents')
   await screen.findByText(/12,000/)
   const menu = screen.getAllByRole('button', { name: /more/i })[0]!
   fireEvent.click(menu)

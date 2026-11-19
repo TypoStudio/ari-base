@@ -15,7 +15,7 @@ describe('routes', () => {
   test('/ is the dashboard with tiles, runners and notes', async () => {
     renderApp(createFakeAgent({ stepMs: 0, seed: true }))
     expect(screen.getByRole('heading', { level: 1, name: '대시보드' })).toBeTruthy()
-    expect(screen.getByRole('heading', { name: '러너' })).toBeTruthy()
+    expect(screen.getByRole('heading', { name: '에이전트' })).toBeTruthy()
     expect(await screen.findByText('메모가 없습니다')).toBeTruthy()
     // The seed has one conversation that ended today and one that ended yesterday.
     expect(screen.getByRole('link', { name: '오늘 끝남 1' })).toBeTruthy()

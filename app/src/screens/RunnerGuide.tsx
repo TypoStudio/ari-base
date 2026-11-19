@@ -52,25 +52,25 @@ export function RunnerGuideText({ keyed }: { keyed: string | null }) {
   return (
     <>
       <Heading level={2} id="runner-guide-title">
-        {w('대화하려면 러너를 연결하십시오', 'Set up a runner to start talking')}
+        {w('대화하려면 에이전트를 연결하십시오', 'Set up a runner to start talking')}
       </Heading>
       <Text>
         {w(
-          '러너는 실제로 대화를 맡는 AI 에이전트 프로그램이나 모델 서버입니다. Claude Code, Codex, Gemini CLI, API 키, 또는 Ollama·LM Studio 같은 로컬 모델 서버를 쓸 수 있습니다.',
+          '에이전트는 실제로 대화를 맡는 AI 프로그램이나 모델 서버입니다. Claude Code, Codex, Gemini CLI, API 키, 또는 Ollama·LM Studio 같은 로컬 모델 서버를 쓸 수 있습니다.',
           'A runner is the AI agent program or model server that does the talking: Claude Code, Codex, Gemini CLI, an API key, or a local model server such as Ollama or LM Studio.',
         )}
       </Text>
       <Text>
         {w(
-          '설정에서 이 컴퓨터에 있는 러너를 찾거나 새로 추가하십시오.',
+          '설정에서 이 컴퓨터에 있는 에이전트를 찾거나 새로 추가하십시오.',
           'Settings finds the ones on this computer, or lets you add one.',
         )}
       </Text>
       {keyed && (
         <Text>
           {w(
-            `이 컴퓨터에서 ${keyed} 를 찾았습니다 — 키가 필요합니다. 설정의 계정에서 "키와 함께 추가"를 누르십시오.`,
-            `Found ${keyed} on this computer — it needs a key. In Settings, under accounts, press "Add with a key".`,
+            `이 컴퓨터에서 ${keyed} 를 찾았습니다 — 키가 필요합니다. 설정의 AI 에이전트 추가에서 "키와 함께 추가"를 누르십시오.`,
+            `Found ${keyed} on this computer — it needs a key. In Settings, under Add AI agent, press "Add with a key".`,
           )}
         </Text>
       )}
@@ -84,8 +84,8 @@ export function RunnerGuideFootnote() {
   return (
     <Text type="supporting">
       {w(
-        'OpenAI 호환 서버는 그곳의 계정 추가에서 주소와 API 키로 추가합니다.',
-        'An OpenAI-compatible server is added there, under Add account, by its address and API key.',
+        'OpenAI 호환 서버는 그곳의 AI 에이전트 추가에서 주소와 API 키로 직접 추가합니다.',
+        'An OpenAI-compatible server is added there by hand, under Add AI agent, by its address and API key.',
       )}
     </Text>
   )
@@ -118,7 +118,7 @@ export function RunnerGuide({ api }: { api: AppApi }) {
         <div className="actions">
           <Button
             variant="primary"
-            label={w('러너 연결하기', 'Set up a runner')}
+            label={w('에이전트 연결하기', 'Set up a runner')}
             isLoading={action.busy}
             onClick={() => void action.run(() => api.openWindow('settings', { section: 'accounts' }))}
           />

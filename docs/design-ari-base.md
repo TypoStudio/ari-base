@@ -575,7 +575,7 @@ identifier 만 덮음)뿐이다. 아리베이스는 정본 한 파일에서 전�
 | 번들 화면·`web/`·`server/` | Vite `define` / HTML transform, server 는 `brand.json` 직접 읽기 |
 | 릴리스 스크립트·CI | `brand.json` 을 `jq` 로 |
 | `modules`(r9) | `scripts/modules.mjs` 가 풀어 Vite 페이지, `app/` 의 `yarn dev`·`yarn build` 와 `scripts/verify.sh` 의 `--features`, `build.rs` `verify_modules`(기능과 다르면 거절)로 간다(§3.2) |
-| `accounts.managedLogin`(P4) | `build.rs` 가 읽는다 — 설정 창이 "계정 추가 → 로그인"을 보일 CLI 종류. 템플릿은 빈 목록(약관 확인 전, §6.5) |
+| `accounts.managedLogin`(P4) | `build.rs` 가 읽는다 — 설정 창이 "AI 에이전트 추가 → 수동 추가 → 로그인"을 보일 CLI 종류. 템플릿은 빈 목록(약관 확인 전, §6.5) |
 
 `tabbingId` 는 `servers`, `standaloneRepo`·`standaloneLabel` 은 `servers`·`standalone` 의 화면과 코드만 쓴다 — 값은 어느 구성이든 있어야 한다(`build.rs` 가 검사한다).
 

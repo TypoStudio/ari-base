@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState } from 'react'
-import { AccountSettings, useLang, type DetectedRunnerView } from '@ari/agent-ui'
+import { AccountSettings, DetectedRunners, useLang, type DetectedRunnerView } from '@ari/agent-ui'
 import { AlertDialog } from '@astryxdesign/core/AlertDialog'
 import { Banner } from '@astryxdesign/core/Banner'
 import { Button } from '@astryxdesign/core/Button'
@@ -7,6 +7,8 @@ import { Card } from '@astryxdesign/core/Card'
 import { Collapsible } from '@astryxdesign/core/Collapsible'
 import { Dialog, DialogHeader } from '@astryxdesign/core/Dialog'
 import { Heading } from '@astryxdesign/core/Heading'
+import { Layout, LayoutContent, LayoutFooter } from '@astryxdesign/core/Layout'
+import { SegmentedControl, SegmentedControlItem } from '@astryxdesign/core/SegmentedControl'
 import { Selector } from '@astryxdesign/core/Selector'
 import { Switch } from '@astryxdesign/core/Switch'
 import { Text } from '@astryxdesign/core/Text'
@@ -32,7 +34,7 @@ export function Settings({ api }: { api: AppApi }) {
   }, [])
   const sections: [Section, string][] = [
     ['general', w('일반', 'General')],
-    ['accounts', w('계정과 러너', 'Accounts and runners')],
+    ['accounts', w('AI 에이전트', 'AI agents')],
     ['updates', w('업데이트', 'Updates')],
     ['storage', w('저장소 복구', 'Storage recovery')],
   ]
@@ -212,15 +214,13 @@ function Accounts({ api }: { api: AppApi }) {
   const resource = useResource(load)
   const action = useAction()
   const cancelLogin = useAction()
-  // `true` is the empty form; a detected server that needs a key opens it filled in.
-  const [adding, setAdding] = useState<boolean | DetectedRunnerView>(false)
+  const [adding, setAdding] = useState(false)
   const [pricing, setPricing] = useState<Account | null>(null)
   // `runners.list` carries no test result, so the last answer of `testAccount` is kept here.
   const [tests, setTests] = useState<Record<string, NonNullable<Account['test']>>>({})
   const [folder, setFolder] = useState(false)
   const [key, setKey] = useState('')
   const [login, setLogin] = useState<{ id: string; text: string; running: boolean } | null>(null)
-  const [probe, setProbe] = useState<'idle' | 'probing' | 'done' | 'failed'>('idle')
   const [eventError, setEventError] = useState<unknown>(null)
   const [eventsReady, setEventsReady] = useState(false)
   useEffect(() => {
@@ -268,8 +268,6 @@ function Accounts({ api }: { api: AppApi }) {
         accounts={(value?.accounts ?? []).map((a) => (tests[a.id] ? { ...a, test: tests[a.id] } : a))}
         isLoading={resource.loading}
         roleDefaults={value?.roles ?? {}}
-        detected={value?.detected ?? []}
-        probe={{ state: probe }}
         session={value?.session}
         folders={value?.folders}
         can={{
@@ -304,24 +302,6 @@ function Accounts({ api }: { api: AppApi }) {
         }
         onRoleDefaultChange={(role, v) => void change(() => api.setRole(role, v))}
         onSessionChange={(patch) => void change(() => api.setSession(patch))}
-        onProbe={() =>
-          void action.run(async () => {
-            setProbe('probing')
-            try {
-              await api.detectRunners()
-              setProbe('done')
-              await resource.refresh()
-            } catch (e) {
-              setProbe('failed')
-              throw e
-            }
-          })
-        }
-        onAdopt={(id) => {
-          const found = value?.detected.find((d) => d.key === id)
-          if (found?.needsKey) setAdding(found)
-          else void change(() => api.adoptRunner(id))
-        }}
         onPickDefaultFolder={() => void change(api.pickDefaultFolder)}
         onClearDefaultFolder={() => void change(api.clearDefaultFolder)}
         onAddFolder={() => setFolder(true)}
@@ -367,9 +347,9 @@ function Accounts({ api }: { api: AppApi }) {
       {adding && (
         <AddAccountDialog
           api={api}
-          found={adding === true ? undefined : adding}
+          detected={value?.detected ?? []}
           onClose={() => setAdding(false)}
-          onAdded={() => void resource.refresh()}
+          onAdded={() => resource.refresh()}
         />
       )}
       <Dialog isOpen={folder} onOpenChange={setFolder} width={460} aria-label={w('작업 폴더 추가', 'Add work folder')}>
@@ -497,26 +477,30 @@ function PricesDialog({
     </Dialog>
   )
 }
+// Adding an AI agent, two ways: one found on this computer (an installed agent CLI, a local model
+// server) in a press, or one described by hand — its provider, address and key.
 function AddAccountDialog({
   api,
-  found,
+  detected,
   onClose,
   onAdded,
 }: {
   api: AppApi
-  /** A server detection found that needs a key: its type and address are filled in. */
-  found?: DetectedRunnerView
+  detected: DetectedRunnerView[]
   onClose: () => void
-  onAdded: () => void
+  /** Something was added or found: the settings are read again. */
+  onAdded: () => Promise<unknown>
 }) {
   const w = useWords()
   const action = useAction()
-  // Every detected HTTP type but these three speaks the OpenAI-compatible API.
-  const foundProvider = found && (['ollama', 'lmstudio', 'anthropic'].includes(found.provider) ? found.provider : 'openai-compat')
-  const [provider, setProvider] = useState<AddAccount['provider']>((foundProvider as AddAccount['provider']) ?? 'ollama')
-  const [name, setName] = useState(found?.name ?? '')
-  const [endpoint, setEndpoint] = useState(found?.baseUrl ?? 'http://localhost:11434/v1')
+  const [how, setHow] = useState<'auto' | 'manual'>('auto')
+  const [probe, setProbe] = useState<'idle' | 'probing' | 'done' | 'failed'>('idle')
+  const [provider, setProvider] = useState<AddAccount['provider']>('ollama')
+  const [name, setName] = useState('')
+  const [endpoint, setEndpoint] = useState('http://localhost:11434/v1')
   const [credential, setCredential] = useState('')
+  // A found server that needs a key: the form, filled in with what was found.
+  const [found, setFound] = useState<DetectedRunnerView | null>(null)
   const cli = ['claude', 'codex', 'gemini'].includes(provider)
   const options: { value: AddAccount['provider']; label: string; endpoint?: string }[] = [
     { value: 'ollama', label: 'Ollama', endpoint: 'http://localhost:11434/v1' },
@@ -531,106 +515,169 @@ function AddAccountDialog({
       .filter((p) => __BRAND__.managedLogin.includes(p))
       .map((p) => ({ value: p, label: { claude: 'Claude Code', codex: 'Codex', gemini: 'Gemini CLI' }[p] })),
   ]
-  return (
-    <Dialog
-      isOpen
-      onOpenChange={(o) => !o && !action.busy && onClose()}
-      width={500}
-      aria-label={w('계정 추가', 'Add account')}
-    >
-      <DialogHeader
-        title={w('계정 추가', 'Add account')}
-        subtitle={w(
-          '같은 제공자의 계정을 여러 개 추가할 수 있습니다.',
-          'You can add more than one account from the same provider.',
-        )}
-        onOpenChange={(o) => !o && !action.busy && onClose()}
-      />
-      <div className="stack">
-        <Selector
-          label={w('제공자', 'Provider')}
-          value={provider}
-          options={options}
-          onChange={(p) => {
-            setProvider(p as AddAccount['provider'])
-            setEndpoint(options.find((o) => o.value === p)?.endpoint ?? '')
+  const close = (open: boolean) => !open && !action.busy && onClose()
+  const title = w('AI 에이전트 추가', 'Add AI agent')
+  const buttons = (
+    <div className="actions">
+      <Button label={w('취소', 'Cancel')} isDisabled={action.busy} onClick={onClose} />
+      <Button
+        label={w('저장', 'Save')}
+        variant="primary"
+        isLoading={action.busy}
+        isDisabled={!name.trim() || (!cli && !endpoint.trim())}
+        onClick={() =>
+          void action.run(async () => {
+            await api.addAccount({
+              provider,
+              name: name.trim(),
+              endpoint: endpoint || undefined,
+              credential: credential || undefined,
+            })
             setCredential('')
-          }}
-          width="100%"
-        />
-        <TextInput label={w('계정 이름', 'Account name')} value={name} onChange={setName} width="100%" />
-        {found?.provider === 'openai-compat' && (
-          <Text>
-            {w(
-              '이 앱은 이 서버와 OpenAI 호환 엔드포인트(/v1)와 Anthropic 엔드포인트(제공자 Anthropic API, 주소는 /v1 을 뺀 루트)로만 대화합니다.',
-              'The app talks to this server only through its OpenAI-compatible endpoint (/v1) and its Anthropic endpoint (provider Anthropic API, the root address without /v1).',
+            await onAdded()
+            onClose()
+          })
+        }
+      />
+    </div>
+  )
+  return (
+    // The list of found agents and the form can be taller than the window: the content scrolls
+    // between the dialog's header and the form's buttons.
+    <Dialog isOpen onOpenChange={close} width={520} aria-label={title}>
+      <Layout
+        header={
+          <DialogHeader
+            title={title}
+            subtitle={w(
+              '같은 제공자의 계정을 여러 개 추가할 수 있습니다.',
+              'You can add more than one account from the same provider.',
             )}
-          </Text>
-        )}
-        {!cli && (
-          <>
-            <TextInput
-              label={w('주소', 'Endpoint')}
-              value={endpoint}
-              onChange={setEndpoint}
-              type="url"
-              placeholder={provider === 'openai-compat' ? 'http://127.0.0.1:8317/v1' : undefined}
-              description={
-                provider === 'openai-compat'
-                  ? w(
-                      '서버의 OpenAI 호환 주소입니다. 보통 /v1 로 끝납니다.',
-                      'The server’s OpenAI-compatible address, usually ending in /v1.',
-                    )
-                  : undefined
-              }
-              width="100%"
-            />
-            <TextInput
-              label={w('API 키', 'API key')}
-              type="password"
-              value={credential}
-              onChange={setCredential}
-              autoComplete="off"
-              description={w(
-                '인증이 없는 로컬 서버는 비워 두십시오.',
-                'Leave empty for a local server without authentication.',
-              )}
-              width="100%"
-            />
-          </>
-        )}
-        {cli && (
-          <Text>
-            {w(
-              '추가한 뒤 계정 메뉴에서 공식 CLI에 로그인하십시오.',
-              'After adding, sign in through the official CLI from the account menu.',
-            )}
-          </Text>
-        )}
-        <ErrorNotice error={action.error} />
-        <div className="actions">
-          <Button label={w('취소', 'Cancel')} isDisabled={action.busy} onClick={onClose} />
-          <Button
-            label={w('계정 저장', 'Save account')}
-            variant="primary"
-            isLoading={action.busy}
-            isDisabled={!name.trim() || (!cli && !endpoint.trim())}
-            onClick={() =>
-              void action.run(async () => {
-                await api.addAccount({
-                  provider,
-                  name: name.trim(),
-                  endpoint: endpoint || undefined,
-                  credential: credential || undefined,
-                })
-                setCredential('')
-                onAdded()
-                onClose()
-              })
-            }
+            onOpenChange={close}
           />
-        </div>
-      </div>
+        }
+        footer={how === 'manual' ? <LayoutFooter hasDivider>{buttons}</LayoutFooter> : undefined}
+        content={
+          <LayoutContent>
+            <div className="stack">
+              <SegmentedControl
+                label={w('추가 방법', 'How to add')}
+                value={how}
+                onChange={(v) => setHow(v as 'auto' | 'manual')}
+                size="sm"
+              >
+                <SegmentedControlItem value="auto" label={w('자동 추가', 'Automatic')} />
+                <SegmentedControlItem value="manual" label={w('수동 추가', 'Manual')} />
+              </SegmentedControl>
+              {how === 'auto' ? (
+                <>
+                  <DetectedRunners
+                    detected={detected}
+                    probe={{ state: probe }}
+                    can={{ probe: !action.busy }}
+                    onProbe={() =>
+                      void action.run(async () => {
+                        setProbe('probing')
+                        try {
+                          await api.detectRunners()
+                          await onAdded()
+                          setProbe('done')
+                        } catch (e) {
+                          setProbe('failed')
+                          throw e
+                        }
+                      })
+                    }
+                    onAdopt={(key) => {
+                      const d = detected.find((d) => d.key === key)
+                      if (!d || action.busy) return
+                      if (d.needsKey) {
+                        // Every detected HTTP type but these three speaks the OpenAI-compatible API.
+                        setProvider((['ollama', 'lmstudio', 'anthropic'].includes(d.provider) ? d.provider : 'openai-compat') as AddAccount['provider'])
+                        setName(d.name)
+                        setEndpoint(d.baseUrl ?? '')
+                        setCredential('')
+                        setFound(d)
+                        setHow('manual')
+                      } else
+                        void action.run(async () => {
+                          await api.adoptRunner(key)
+                          await onAdded()
+                        })
+                    }}
+                  />
+                  <ErrorNotice error={action.error} />
+                </>
+              ) : (
+                <>
+                  <Selector
+                    label={w('제공자', 'Provider')}
+                    value={provider}
+                    options={options}
+                    onChange={(p) => {
+                      setProvider(p as AddAccount['provider'])
+                      setEndpoint(options.find((o) => o.value === p)?.endpoint ?? '')
+                      setCredential('')
+                      setFound(null)
+                    }}
+                    width="100%"
+                  />
+                  <TextInput label={w('표시 이름', 'Display name')} value={name} onChange={setName} width="100%" />
+                  {found?.provider === 'openai-compat' && (
+                    <Text>
+                      {w(
+                        '이 앱은 이 서버와 OpenAI 호환 엔드포인트(/v1)와 Anthropic 엔드포인트(제공자 Anthropic API, 주소는 /v1 을 뺀 루트)로만 대화합니다.',
+                        'The app talks to this server only through its OpenAI-compatible endpoint (/v1) and its Anthropic endpoint (provider Anthropic API, the root address without /v1).',
+                      )}
+                    </Text>
+                  )}
+                  {!cli && (
+                    <>
+                      <TextInput
+                        label={w('주소', 'Endpoint')}
+                        value={endpoint}
+                        onChange={setEndpoint}
+                        type="url"
+                        placeholder={provider === 'openai-compat' ? 'http://127.0.0.1:8317/v1' : undefined}
+                        description={
+                          provider === 'openai-compat'
+                            ? w(
+                                '서버의 OpenAI 호환 주소입니다. 보통 /v1 로 끝납니다.',
+                                'The server’s OpenAI-compatible address, usually ending in /v1.',
+                              )
+                            : undefined
+                        }
+                        width="100%"
+                      />
+                      <TextInput
+                        label={w('API 키', 'API key')}
+                        type="password"
+                        value={credential}
+                        onChange={setCredential}
+                        autoComplete="off"
+                        description={w(
+                          '인증이 없는 로컬 서버는 비워 두십시오.',
+                          'Leave empty for a local server without authentication.',
+                        )}
+                        width="100%"
+                      />
+                    </>
+                  )}
+                  {cli && (
+                    <Text>
+                      {w(
+                        '추가한 뒤 목록의 메뉴에서 공식 CLI에 로그인하십시오.',
+                        'After adding, sign in through the official CLI from its menu in the list.',
+                      )}
+                    </Text>
+                  )}
+                  <ErrorNotice error={action.error} />
+                </>
+              )}
+            </div>
+          </LayoutContent>
+        }
+      />
     </Dialog>
   )
 }

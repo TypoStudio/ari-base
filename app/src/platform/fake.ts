@@ -127,7 +127,7 @@ export function createFakeApi(options: { lang?: 'ko' | 'en'; state?: FakeState; 
       ? []
       : [
           { at: 1805500800000, text: ko ? '앱 자체 화면이 연결되었습니다.' : 'Bundled page connected.' },
-          { at: 1805500801000, text: ko ? '로컬 러너를 감지했습니다.' : 'Local runner detected.' },
+          { at: 1805500801000, text: ko ? '로컬 에이전트를 감지했습니다.' : 'Local runner detected.' },
         ]
   const signInListeners = new Set<(event: SignInEvent) => void>()
   const calls: { name: string; args?: unknown }[] = []

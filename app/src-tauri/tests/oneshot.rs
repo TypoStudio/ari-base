@@ -1078,7 +1078,7 @@ mod unrestricted {
         assert_eq!(h.spawns(), 0);
         assert_eq!(h.bypass_questions(), 2);
         let question = h.ctx.ui_script().requests().last().cloned().expect("question");
-        assert!(question.detail.contains("단발 실행 러너"), "{}", question.detail);
+        assert!(question.detail.contains("단발 실행 에이전트"), "{}", question.detail);
         assert!(question.detail.contains("모드\tbypassPermissions"), "names the mode: {}", question.detail);
     }
 

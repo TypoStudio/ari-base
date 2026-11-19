@@ -109,13 +109,13 @@ pub async fn runner_for(
         .as_deref()
         .and_then(|id| RunnerId::parse(id).ok())
         .map(|id| (id, None))
-        .ok_or_else(|| coded_rejection(reject::RUNNER_REQUIRED, "물어볼 러너를 고르세요."))
+        .ok_or_else(|| coded_rejection(reject::RUNNER_REQUIRED, "물어볼 에이전트를 고르세요."))
 }
 
 /// The model an ask names, checked (plan §4.1): a member of the runner's `models` when that list
 /// is non-empty, else a [`ModelName`]. None named is the runner's own default (`""`).
 pub fn model_for(runner: AskRunner<'_>, asked: Option<&str>) -> Result<String, String> {
-    let refused = || coded_rejection(reject::MODEL_NOT_ALLOWED, "이 러너가 쓸 수 없는 모델입니다.");
+    let refused = || coded_rejection(reject::MODEL_NOT_ALLOWED, "이 에이전트가 쓸 수 없는 모델입니다.");
     let Some(asked) = asked.filter(|m| !m.is_empty()) else {
         return match runner {
             AskRunner::Claude(_) => Ok(String::new()),
@@ -146,7 +146,7 @@ pub fn attachments_fit(runner: AskRunner<'_>, count: usize) -> Result<(), String
     match runner {
         AskRunner::Http(_) if count > 0 => Err(coded_rejection(
             reject::ATTACHMENT_UNSUPPORTED,
-            "이 러너에게는 파일을 붙여 물어볼 수 없습니다.",
+            "이 에이전트에게는 파일을 붙여 물어볼 수 없습니다.",
         )),
         _ => Ok(()),
     }
@@ -409,13 +409,13 @@ async fn ask_http_with(
     };
     record(ctx, deployment_id, &http.id, model, usage.as_ref());
     let reply = match reply {
-        Err(_) => return Err("러너가 제한 시간 안에 답하지 않았습니다.".to_string()),
+        Err(_) => return Err("에이전트가 제한 시간 안에 답하지 않았습니다.".to_string()),
         Ok(Err(e)) => return Err(model_error_text(&e)),
         Ok(Ok(reply)) => reply,
     };
     let text = if reply.text.trim().is_empty() { reply.refusal.unwrap_or_default() } else { reply.text };
     if text.trim().is_empty() {
-        return Err("러너가 아무 답도 하지 않았습니다.".to_string());
+        return Err("에이전트가 아무 답도 하지 않았습니다.".to_string());
     }
     let (text, truncated) = cut_answer(text);
     Ok(AskAnswer { text, truncated, usage })
@@ -424,9 +424,9 @@ async fn ask_http_with(
 fn model_error_text(error: &ModelError) -> String {
     match error {
         // Already cut to 400 characters by the dialect.
-        ModelError::Vendor(message) => format!("러너가 답하지 못했습니다: {message}"),
-        ModelError::Framing(_) => "러너의 답을 읽을 수 없습니다.".to_string(),
-        ModelError::Incomplete => "러너의 답이 중간에 끊겼습니다.".to_string(),
+        ModelError::Vendor(message) => format!("에이전트가 답하지 못했습니다: {message}"),
+        ModelError::Framing(_) => "에이전트의 답을 읽을 수 없습니다.".to_string(),
+        ModelError::Incomplete => "에이전트의 답이 중간에 끊겼습니다.".to_string(),
         ModelError::Status { .. } | ModelError::Transport(_) | ModelError::Silent | ModelError::Cancelled => {
             error.message()
         }
@@ -543,7 +543,7 @@ async fn ask_in(
             cancel.store(true, Ordering::SeqCst);
             let _ = run.await;
             guard.armed = false;
-            return Err("러너가 제한 시간 안에 답하지 않았습니다.".to_string());
+            return Err("에이전트가 제한 시간 안에 답하지 않았습니다.".to_string());
         }
     };
     guard.armed = false;

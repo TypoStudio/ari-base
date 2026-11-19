@@ -79,7 +79,7 @@ function harness({ withPrices, extraPrompt }: { withPrices: boolean; extraPrompt
 }
 
 async function openAccounts() {
-  fireEvent.click(await screen.findByRole('button', { name: 'Accounts and runners' }))
+  fireEvent.click(await screen.findByRole('button', { name: 'AI agents' }))
   await screen.findAllByText('Paid API')
 }
 
@@ -131,7 +131,7 @@ describe('work folder defaults over the real adapters', () => {
     await openAccounts()
     fireEvent.click(await screen.findByRole('button', { name: 'Edit' }))
     const dialog = await screen.findByRole('dialog')
-    fireEvent.click(within(dialog).getByRole('combobox', { name: 'Default account' }))
+    fireEvent.click(within(dialog).getByRole('combobox', { name: 'Default AI agent' }))
     fireEvent.click(await screen.findByRole('option', { name: option }))
     fireEvent.click(within(dialog).getByRole('button', { name: 'Save' }))
     await waitFor(() => expect(transport.sent.some(([t]) => t === 'workspace.set-defaults')).toBe(true))
@@ -143,8 +143,8 @@ describe('work folder defaults over the real adapters', () => {
     expect(await editFolder('Other API')).toEqual(expect.objectContaining({ defaultRunnerId: 'rnr_b', defaultModel: '' }))
   })
 
-  it('choosing "Default account" for a folder clears its stored account and model', async () => {
-    expect(await editFolder('Default account')).toEqual(expect.objectContaining({ defaultRunnerId: '', defaultModel: '' }))
+  it('choosing "Default AI agent" for a folder clears its stored account and model', async () => {
+    expect(await editFolder('Default AI agent')).toEqual(expect.objectContaining({ defaultRunnerId: '', defaultModel: '' }))
   })
 
   // On this computer the app sends the stored instructions with the list: shown, and clearable.

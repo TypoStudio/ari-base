@@ -80,7 +80,7 @@ describe('the work folder dialog', () => {
 
   /** Picks an option of the dialog's account selector. */
   async function pick(option: string) {
-    const box = within(screen.getByRole('dialog')).getByRole('combobox', { name: '기본 계정' })
+    const box = within(screen.getByRole('dialog')).getByRole('combobox', { name: '기본 AI 에이전트' })
     fireEvent.click(box)
     await waitFor(() => expect(box.getAttribute('aria-expanded')).toBe('true'))
     const list = document.getElementById(box.getAttribute('aria-controls')!)!
@@ -96,7 +96,7 @@ describe('the work folder dialog', () => {
 
   it('choosing the default account clears the stored account, model and effort', async () => {
     const patch = await save({ defaultAccountId: 'rnr_a', defaultModel: 'm1' }, async () => {
-      await pick('기본 계정')
+      await pick('기본 AI 에이전트')
     })
     expect(patch).toMatchObject({ defaultAccountId: '', defaultModel: '', defaultEffort: '' })
   })

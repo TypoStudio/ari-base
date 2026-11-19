@@ -143,7 +143,7 @@ export function AccountSettings(props: AccountSettingsProps) {
         </div>
       </SettingsSection>
 
-      {can.probe && props.detected ? <DetectedSection {...props} /> : null}
+      {can.probe && props.detected ? <DetectedRunners {...props} /> : null}
 
       {props.session ? (
         <SettingsSection title={t('settings.session')} description={t('settings.sessionHint')}>
@@ -350,7 +350,8 @@ function AccountRow({ a, editable: can, onTestAccount, onEditModels, onEditEnv, 
   )
 }
 
-function DetectedSection({ detected = [], probe, onProbe, onAdopt, can }: AccountSettingsProps) {
+/** The runners found on this computer that are not registered yet, each with its way in. */
+export function DetectedRunners({ detected = [], probe, onProbe, onAdopt, can }: Pick<AccountSettingsProps, 'detected' | 'probe' | 'onProbe' | 'onAdopt' | 'can'>) {
   const t = useT()
   const fresh = detected.filter((d) => !d.registered)
   const probing = probe?.state === 'probing'

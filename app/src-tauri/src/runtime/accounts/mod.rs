@@ -178,9 +178,9 @@ fn prepare_lock(dir: &Path) -> Arc<Mutex<()>> {
 #[cfg(unix)]
 fn prepare_managed(runner: &CliRunner) -> Result<Pin, String> {
     let provider = provider_of(&runner.r#type)
-        .ok_or_else(|| dir_unavailable("이 종류의 러너는 앱이 관리하는 계정을 지원하지 않습니다"))?;
+        .ok_or_else(|| dir_unavailable("이 종류의 에이전트는 앱이 관리하는 계정을 지원하지 않습니다"))?;
     let dir = runner.account_dir.as_deref().ok_or_else(|| dir_unavailable("폴더 경로가 없습니다"))?;
-    let id = identity::AccountId::parse(&runner.id).map_err(|_| dir_unavailable("러너 id"))?;
+    let id = identity::AccountId::parse(&runner.id).map_err(|_| dir_unavailable("에이전트 id"))?;
     let app_data = dir
         .parent()
         .and_then(Path::parent)

@@ -125,7 +125,7 @@ pub async fn sums(ctx: &dyn RuntimeContext, range: UsageRange) -> Result<Vec<Usa
         "사용량을 읽지 못했습니다.".to_string()
     };
     let runners = super::runners::load(ctx).await.map_err(|e| {
-        eprintln!("[relay] 사용량에 쓸 러너 목록을 읽지 못했습니다: {e}");
+        eprintln!("[relay] 사용량에 쓸 에이전트 목록을 읽지 못했습니다: {e}");
         "사용량을 읽지 못했습니다.".to_string()
     })?;
     struct Row {

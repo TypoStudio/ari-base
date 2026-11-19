@@ -323,7 +323,7 @@ pub async fn start_conversation(
         RunPath::OneShot(OneShotKind::Cli) if instructions.is_some() && refuses_instructions(&runner) => {
             Err(super::commands::coded_rejection(
                 super::protocol::reject::INSTRUCTIONS_UNSUPPORTED,
-                "이 러너는 질문을 실행 인자로만 받아 대화 지시를 안전하게 전할 수 없습니다.",
+                "이 에이전트는 질문을 실행 인자로만 받아 대화 지시를 안전하게 전할 수 없습니다.",
             ))
         }
         RunPath::OneShot(kind) => Ok(Started::OneShot(kind)),
@@ -952,9 +952,9 @@ async fn resolve_cli(
         .find(|r| r.id() == runner_id)
         .ok_or_else(|| format!("runner not found: {runner_id}"))?;
     let protocol = session_protocol(&runner)
-        .ok_or_else(|| "이 러너는 대화형 세션을 지원하지 않습니다".to_string())?;
+        .ok_or_else(|| "이 에이전트는 대화형 세션을 지원하지 않습니다".to_string())?;
     let Runner::Cli(cli) = runner else {
-        return Err("대화형 세션은 CLI 러너만 지원합니다".to_string());
+        return Err("대화형 세션은 CLI 에이전트만 지원합니다".to_string());
     };
     Ok((cli, protocol))
 }
@@ -1588,7 +1588,7 @@ pub async fn set_model(
         .await
         .ok_or_else(|| format!("session not found: {id}"))?;
     if meta.protocol != Protocol::StreamJson {
-        return Err("이 러너는 대화 중 모델 변경을 지원하지 않습니다".to_string());
+        return Err("이 에이전트는 대화 중 모델 변경을 지원하지 않습니다".to_string());
     }
     let model = model.trim();
     // Empty is the picker's "default model" entry — the state a session started in without an
@@ -1646,7 +1646,7 @@ pub async fn set_effort(
             .await?;
         }
         Protocol::AppServer => {}
-        Protocol::Acp => return Err("이 러너는 사고모드 변경을 지원하지 않습니다".to_string()),
+        Protocol::Acp => return Err("이 에이전트는 사고모드 변경을 지원하지 않습니다".to_string()),
     }
     let stored = (!effort.is_empty()).then(|| effort.to_string());
     if let Some(s) = store.update(&key, |s| s.effort = stored).await {
@@ -1744,7 +1744,7 @@ pub async fn set_mode(
         return Ok(());
     }
     if meta.protocol != Protocol::Acp {
-        return Err("이 러너는 재시작 없이 권한을 바꿀 수 없습니다".to_string());
+        return Err("이 에이전트는 재시작 없이 권한을 바꿀 수 없습니다".to_string());
     }
     let sid = meta
         .native_session_id

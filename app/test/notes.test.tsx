@@ -195,7 +195,7 @@ describe('notes window', () => {
 })
 
 const guideHeading = { name: 'Set up a runner to start talking' }
-const runnerWords = /runner|러너|Claude Code|Ollama|OpenAI-compatible/i
+const runnerWords = /runner|러너|에이전트|Claude Code|Ollama|OpenAI-compatible/i
 
 describe('the memo window carries nothing of the agent', () => {
   it.each(['ready', 'no-runner'] as const)('with %s, in English and Korean', async (state) => {
@@ -246,8 +246,8 @@ describe('runner guide window', () => {
 
   it('reads in Korean', async () => {
     show('guide', 'no-runner', 'ko')
-    await screen.findByRole('heading', { name: '대화하려면 러너를 연결하십시오' })
-    expect(screen.getByRole('button', { name: '러너 연결하기' })).toBeTruthy()
+    await screen.findByRole('heading', { name: '대화하려면 에이전트를 연결하십시오' })
+    expect(screen.getByRole('button', { name: '에이전트 연결하기' })).toBeTruthy()
     expect(screen.getByRole('button', { name: '나중에' })).toBeTruthy()
   })
 })
@@ -342,11 +342,11 @@ describe('window navigation and signals', () => {
     window.__APP_SHOW_ACCOUNTS__ = true
     try {
       show('settings')
-      await screen.findByRole('button', { name: 'Add account' })
+      await screen.findByRole('button', { name: 'Add AI agent' })
       await click('General')
-      expect(screen.queryByRole('button', { name: 'Add account' })).toBeNull()
+      expect(screen.queryByRole('button', { name: 'Add AI agent' })).toBeNull()
       act(() => window.dispatchEvent(new Event('app-show-accounts')))
-      expect(screen.getByRole('button', { name: 'Add account' })).toBeTruthy()
+      expect(screen.getByRole('button', { name: 'Add AI agent' })).toBeTruthy()
     } finally {
       delete window.__APP_SHOW_ACCOUNTS__
     }
@@ -355,16 +355,17 @@ describe('window navigation and signals', () => {
   it('adds an OpenAI-compatible server by its address and key', async () => {
     const f = show('settings')
     const add = vi.spyOn(f.api, 'addAccount')
-    await click('Accounts and runners')
-    await click('Add account')
+    await click('AI agents')
+    await click('Add AI agent')
+    fireEvent.click(await screen.findByRole('radio', { name: 'Manual' }))
     fireEvent.click(await screen.findByRole('combobox', { name: 'Provider' }))
     fireEvent.click(await screen.findByRole('option', { name: 'OpenAI-compatible server (address and API key)' }))
     const endpoint = screen.getByRole('textbox', { name: 'Endpoint' }) as HTMLInputElement
     expect(endpoint.placeholder).toBe('http://127.0.0.1:8317/v1')
-    fireEvent.change(screen.getByRole('textbox', { name: 'Account name' }), { target: { value: 'Local proxy' } })
+    fireEvent.change(screen.getByRole('textbox', { name: 'Display name' }), { target: { value: 'Local proxy' } })
     fireEvent.change(endpoint, { target: { value: 'http://127.0.0.1:8317/v1' } })
     fireEvent.change(screen.getByLabelText('API key'), { target: { value: 'sk-local' } })
-    await click('Save account')
+    await click('Save')
     await waitFor(() =>
       expect(add).toHaveBeenCalledWith({
         provider: 'openai-compat',

@@ -151,7 +151,7 @@ pub(crate) async fn add_with(
     locate: &(dyn Fn(&str) -> Option<String> + Sync),
 ) -> Result<Runner, AccountError> {
     let name = clean_text(Some(&input.name), "이름", 200)?
-        .ok_or_else(|| AccountError::Rejected("계정 이름을 적으세요.".into()))?;
+        .ok_or_else(|| AccountError::Rejected("표시 이름을 적으십시오.".into()))?;
     let credential = clean_text(input.credential.as_deref(), "API 키", 8 * 1024)?;
     let runner = if let Some(preset) = runners::http_preset(&input.provider) {
         let endpoint = clean_text(input.endpoint.as_deref(), "주소", 2_048)?;

@@ -59,7 +59,7 @@ impl AppWindow {
             // The settings and log windows' titles as they were.
             AppWindow::Settings => format!("{PRODUCT} 설정"),
             AppWindow::Logs => format!("{PRODUCT} — 활동 로그"),
-            AppWindow::Guide => format!("{PRODUCT} — {}", tr("러너 연결", "Set up a runner")),
+            AppWindow::Guide => format!("{PRODUCT} — {}", tr("에이전트 연결", "Set up a runner")),
         }
     }
 

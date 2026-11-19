@@ -1011,7 +1011,7 @@ fn form_for(
         super::runners::OneshotPolicy::Unrestricted if unrestricted_allowed => Ok(runner.clone()),
         super::runners::OneshotPolicy::Unrestricted => Err(TurnFailure::new(
             reject::NATIVE_CONFIRM_REQUIRED,
-            "이 러너는 묻지 않고 파일을 바꾸고 명령을 실행합니다. 이 컴퓨터에서 허용해야 실행합니다.",
+            "이 에이전트는 묻지 않고 파일을 바꾸고 명령을 실행합니다. 이 컴퓨터에서 허용해야 실행합니다.",
         )),
     }
 }
@@ -1062,7 +1062,7 @@ impl ModelRunner for RuntimeModelRunner {
                 // started; its stored path is the one-shot one, and it is not switched silently.
                 super::sessions::RunPath::Resident(_) => Err(TurnFailure::new(
                     reject::RUNNER_CHANGED,
-                    "이 대화를 시작한 뒤 러너가 바뀌었습니다. 새 대화를 시작하세요.",
+                    "이 대화를 시작한 뒤 에이전트가 바뀌었습니다. 새 대화를 시작하세요.",
                 )),
             }
         })

@@ -659,8 +659,8 @@ impl CommandCore {
             let needs = if unrestricted { Elevation::Bypass } else { mode_needs(&mode) };
             let trigger = unrestricted.then(|| {
                 (
-                    "단발 실행 러너".to_string(),
-                    "이 러너는 묻지 않고 파일을 바꾸고 명령을 실행합니다.".to_string(),
+                    "단발 실행 에이전트".to_string(),
+                    "이 에이전트는 묻지 않고 파일을 바꾸고 명령을 실행합니다.".to_string(),
                 )
             });
             let workspace = start.as_ref().map(|s| s.workspace_id.as_str()).unwrap_or("");
@@ -943,7 +943,7 @@ impl CommandCore {
                 (instructions.is_some() && super::sessions::refuses_instructions(&runner)).then(|| {
                     (
                         reject::INSTRUCTIONS_UNSUPPORTED,
-                        "이 러너는 질문을 실행 인자로만 받아 대화 지시를 안전하게 전할 수 없습니다.".to_string(),
+                        "이 에이전트는 질문을 실행 인자로만 받아 대화 지시를 안전하게 전할 수 없습니다.".to_string(),
                     )
                 })
             }
@@ -960,12 +960,12 @@ impl CommandCore {
                     Ok(super::runners::Runner::Http(_)) => Some((
                         reject::RUNTIME,
                         format!(
-                            "HTTP 러너 대화는 기본·계획 모드와 {BYPASS_MODE} 만 쓸 수 있습니다."
+                            "HTTP 에이전트 대화는 기본·계획 모드와 {BYPASS_MODE} 만 쓸 수 있습니다."
                         ),
                     )),
                     _ => Some((
                         reject::RUNTIME,
-                        "단발 실행 CLI 러너의 대화는 모드를 바꿀 수 없습니다. 시작할 때 정한 형태로만 실행됩니다.".to_string(),
+                        "단발 실행 CLI 에이전트의 대화는 모드를 바꿀 수 없습니다. 시작할 때 정한 형태로만 실행됩니다.".to_string(),
                     )),
                 }
             }
@@ -1436,7 +1436,7 @@ fn elevation_question(
         deployment_id: deployment_id.to_string(),
         summary: summary.to_string(),
         detail: format!(
-            "요청한 곳\t{}\n대화\t{}\n러너\t{}\n작업 폴더\t{}\n모드\t{}\n{}{meaning}",
+            "요청한 곳\t{}\n대화\t{}\n에이전트\t{}\n작업 폴더\t{}\n모드\t{}\n{}{meaning}",
             origin,
             if title.is_empty() { "(제목 없음)".to_string() } else { title },
             if runner.is_empty() { "(기본)".to_string() } else { runner },
@@ -2018,7 +2018,7 @@ impl CommandBackend for RuntimeBackend {
                     if oneshot != stored_oneshot {
                         return Err(coded_rejection(
                             reject::RUNNER_CHANGED,
-                            "대화를 시작하는 사이에 러너가 바뀌었습니다. 다시 시작하세요.",
+                            "대화를 시작하는 사이에 에이전트가 바뀌었습니다. 다시 시작하세요.",
                         ));
                     }
                     // §4.2 makes these required fields of `conversation.snapshot` and no recorded
@@ -2440,7 +2440,7 @@ impl CommandBackend for RuntimeBackend {
                     let target = runner_ask::eligible(&runner).ok_or_else(|| {
                         coded_rejection(
                             reject::ASK_RUNNER_UNSUPPORTED,
-                            "이 러너는 도구 없이 실행할 수 없어 질문에 쓸 수 없습니다.",
+                            "이 에이전트는 도구 없이 실행할 수 없어 질문에 쓸 수 없습니다.",
                         )
                     })?;
                     let model = runner_ask::model_for(target, ask.model.as_deref().or(role_model.as_deref()))?;
@@ -2486,9 +2486,9 @@ impl CommandBackend for RuntimeBackend {
                     Ok(serde_json::json!({
                         "ok": result.ok,
                         "message": if result.ok {
-                            "러너가 응답했습니다."
+                            "에이전트가 응답했습니다."
                         } else {
-                            "러너가 응답하지 않았습니다. 대상 컴퓨터의 앱에서 자세한 내용을 확인하세요."
+                            "에이전트가 응답하지 않았습니다. 대상 컴퓨터의 앱에서 자세한 내용을 확인하세요."
                         },
                     }))
                 }
@@ -2863,7 +2863,7 @@ fn inline_attachments(text: &str, rows: &[super::attachments::Attachment]) -> Re
     let unsupported = |why: String| coded_rejection(reject::ATTACHMENT_UNSUPPORTED, &why);
     let total: u64 = rows.iter().map(|r| r.size).sum();
     if total > HTTP_ATTACHMENT_BYTES {
-        return Err(unsupported("HTTP 러너 대화의 첨부는 텍스트 파일 256 KiB 까지입니다.".to_string()));
+        return Err(unsupported("HTTP 에이전트 대화의 첨부는 텍스트 파일 256 KiB 까지입니다.".to_string()));
     }
     let mut out = String::new();
     for row in rows {
@@ -2871,11 +2871,11 @@ fn inline_attachments(text: &str, rows: &[super::attachments::Attachment]) -> Re
         let typed_as_text = mime.is_empty() || mime.starts_with("text/") || TEXT_TYPES.contains(&mime.as_str());
         let bytes = std::fs::read(row.path()).map_err(|_| coded_rejection(reject::ATTACHMENT_NOT_FOUND, "첨부 파일을 읽을 수 없습니다."))?;
         if bytes.len() as u64 > HTTP_ATTACHMENT_BYTES {
-            return Err(unsupported("HTTP 러너 대화의 첨부는 텍스트 파일 256 KiB 까지입니다.".to_string()));
+            return Err(unsupported("HTTP 에이전트 대화의 첨부는 텍스트 파일 256 KiB 까지입니다.".to_string()));
         }
         let content = match String::from_utf8(bytes) {
             Ok(content) if typed_as_text && !content.contains('\0') => content,
-            _ => return Err(unsupported(format!("HTTP 러너 대화에는 텍스트 파일만 첨부할 수 있습니다: {}", one_line(&row.name, 120)))),
+            _ => return Err(unsupported(format!("HTTP 에이전트 대화에는 텍스트 파일만 첨부할 수 있습니다: {}", one_line(&row.name, 120)))),
         };
         let name = one_line(&row.name, 120);
         out.push_str(&format!("[첨부 파일: {name}]\n{content}\n[첨부 파일 끝: {name}]\n\n"));
@@ -2932,7 +2932,7 @@ async fn check_roles(
     let runners = super::runners::load(ctx).await?;
     for choice in [&roles.chat, &roles.work, &roles.screen].into_iter().flatten() {
         if !runners.iter().any(|r| r.id() == choice.runner_id.as_str()) {
-            return Err(coded_rejection(reject::RUNNER_NOT_FOUND, "역할에 고른 러너를 찾을 수 없습니다."));
+            return Err(coded_rejection(reject::RUNNER_NOT_FOUND, "역할에 고른 에이전트를 찾을 수 없습니다."));
         }
         if choice.model.as_deref().is_some_and(|m| {
             m.trim().is_empty() || m.starts_with('-') || m.chars().any(char::is_control) || m.chars().count() > 128

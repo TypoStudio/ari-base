@@ -71,17 +71,20 @@ describe('bundled screen flows', () => {
   })
   it('adds two accounts of one provider, detects and tests a runner', async () => {
     const f = show('settings')
-    await click('Accounts and runners')
+    await click('AI agents')
     for (const name of ['Local one', 'Local two']) {
-      await click('Add account')
-      fill('Account name', name)
-      await click('Save account')
+      await click('Add AI agent')
+      fireEvent.click(await screen.findByRole('radio', { name: 'Manual' }))
+      fill('Display name', name)
+      await click('Save')
       await screen.findAllByText(name)
     }
     expect((await f.api.getAgentSettings()).accounts).toHaveLength(2)
-    // This is the shared AccountSettings detection control, not a parallel settings UI.
+    // The automatic way in is the shared detection list, not a parallel settings UI.
+    await click('Add AI agent')
     await click('Look again')
     await waitFor(() => expect(f.calls.some((c) => c.name === 'detectRunners')).toBe(true))
+    await click('Close')
     const tests = await screen.findAllByRole('button', { name: 'Test' })
     fireEvent.click(tests[0]!)
     await screen.findByText('Connection verified.')
@@ -89,7 +92,7 @@ describe('bundled screen flows', () => {
   })
   it('registers work folders using keys on the bundled origin', async () => {
     const f = show('settings')
-    await click('Accounts and runners')
+    await click('AI agents')
     await click('Add folder')
     fill('Folder label', 'notes')
     await click('Choose folder')
@@ -188,7 +191,7 @@ it('routes a fake tool question through the shared permission box', async () => 
 })
 it('chooses and clears the native default folder', async () => {
   const f = show('settings')
-  await click('Accounts and runners')
+  await click('AI agents')
   await click('Choose…')
   await waitFor(async () => expect((await f.api.getAgentSettings()).session.defaultFolderLabel).toBe('example'))
   await click('Clear')
@@ -224,9 +227,9 @@ it('does not offer empty accounts or a destructive reset when native integration
   const fake = createFakeApi({ lang: 'en' })
   const api = createTauriApi(fake.api.agent, pendingAgentSettings)
   render(<App api={api} lang="en" screen="settings" />)
-  await click('Accounts and runners')
+  await click('AI agents')
   await screen.findByText('Account and folder settings are not available in this build.')
-  expect(screen.queryByRole('button', { name: 'Add account' })).toBeNull()
+  expect(screen.queryByRole('button', { name: 'Add AI agent' })).toBeNull()
   await click('Storage recovery')
   expect(screen.getByText('Storage recovery is unavailable')).toBeTruthy()
   expect(screen.queryByRole('button', { name: 'Reset agent storage' })).toBeNull()

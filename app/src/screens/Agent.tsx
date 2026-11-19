@@ -67,11 +67,11 @@ export function Agent({ api }: { api: AppApi }) {
         <aside className="session-rail">
           <div className="stack conversation-start">
             <Selector
-              label={w('러너', 'Runner')}
+              label={w('에이전트', 'Runner')}
               value={runner}
               width="100%"
               options={[
-                { value: '', label: w('기본 러너', 'Default runner') },
+                { value: '', label: w('기본 에이전트', 'Default runner') },
                 ...runners.map((r) => ({ value: r.id, label: r.name })),
               ]}
               onChange={(v) => {

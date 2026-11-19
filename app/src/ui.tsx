@@ -38,7 +38,7 @@ export function errorText(error: unknown, ko: boolean) {
     OFFLINE: ['인터넷에 연결할 수 없습니다.', 'Cannot reach the internet.'],
     INVALID_UPDATE_ADDRESS: ['올바른 업데이트 주소를 입력하십시오.', 'Enter a valid update address.'],
     invalid_url: ['올바른 서버 주소를 입력하십시오.', 'Enter a valid server address.'],
-    runner_required: ['먼저 설정에서 러너를 연결하십시오.', 'Set up a runner in Settings first.'],
+    runner_required: ['먼저 설정에서 에이전트를 연결하십시오.', 'Set up a runner in Settings first.'],
     invalid_note: [
       '제목은 1~200자, 내용은 20,000자까지 쓸 수 있습니다.',
       'A title takes 1 to 200 characters and a body up to 20,000.',
