@@ -131,6 +131,7 @@ h3 {
   grid-template-columns: minmax(240px, 300px) minmax(0, 1fr);
   flex: 1;
   min-height: 0;
+  background: var(--screen-surface);
   border: 1px solid var(--screen-border);
   border-radius: var(--radius-container);
   overflow: clip;
@@ -152,6 +153,10 @@ h3 {
 .conversation > [data-testid='agent-chat-window'] {
   flex: 1;
   min-height: 0;
+}
+/* The conversation sits on the panel's surface, not on the canvas colour the chat brings. */
+.conversation .aui-chat {
+  background: var(--screen-surface);
 }
 .settings-page {
   max-width: 900px;
@@ -319,6 +324,18 @@ h3 {
   margin: auto;
   padding: var(--spacing-6);
 }
+.guide-page {
+  max-width: none;
+  min-height: 100dvh;
+  justify-content: center;
+  padding: var(--spacing-5);
+}
+.guide-page > .runner-guide {
+  padding: var(--spacing-6);
+  background: var(--screen-surface);
+  border: 1px solid var(--screen-border);
+  border-radius: var(--radius-container);
+}
 .conversation-guide {
   margin: auto;
   width: min(100%, 560px);
@@ -352,7 +369,7 @@ h3 {
   min-height: 180px;
   overflow: auto;
   padding: var(--spacing-4);
-  background: var(--screen-muted);
+  background: var(--screen-surface);
   border: 1px solid var(--screen-border);
   border-radius: var(--radius-container);
   font-family: var(--screen-mono);

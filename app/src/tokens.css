@@ -1,11 +1,19 @@
-/* Alias the existing Astryx tokens. Product screens add no independent palette or font. */
-[data-astryx-theme='neutral'] {
-  --screen-background: var(--color-background-surface);
+/* Alias the theme's own tokens. Product screens add no independent palette or font. Any Astryx theme:
+ * the canvas is the theme's body background, panels and cards its surface — so dark mode and a fork's
+ * theme keep the same arrangement (grey canvas, lighter surfaces in light mode). */
+[data-astryx-theme] {
   --screen-canvas: var(--color-background-body);
   --screen-surface: var(--color-background-surface);
+  --screen-background: var(--screen-canvas);
   --screen-muted: var(--color-background-muted);
   --screen-text: var(--color-text-primary);
   --screen-border: var(--color-border);
+  --screen-border-strong: var(--color-border-emphasized);
   --screen-font: var(--font-family-body);
   --screen-mono: var(--font-family-code);
+}
+/* Cards are surfaces on the canvas. Some themes give cards the body's colour in dark mode (neutral does),
+ * which would leave them invisible on it. */
+.bundled-app {
+  --color-background-card: var(--screen-surface);
 }
