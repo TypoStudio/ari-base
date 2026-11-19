@@ -568,6 +568,45 @@ mod http {
         );
     }
 
+    /// A conversation started with no model picked ("기본 모델") still names one in its request:
+    /// the first the agent lists. Sent empty, a proxy answers `unknown provider for model`, which
+    /// is what a user of one met. With no model listed either, nothing is sent and the turn says
+    /// what to do.
+    #[tokio::test]
+    async fn an_http_turn_with_no_model_picked_names_the_agents_first_model() {
+        let server = FakeModelServer::start().await;
+        server.push(script::text(Dialect::OpenAiChat { include_usage: false }, &["네."]));
+        let http = Http::new("openai-compat", &server).await;
+        let unpicked = StartMeta { runner_id: "rnr_http".into(), model: String::new(), ..Default::default() };
+        save_start(http.ctx.as_ref(), ORIGIN, CONV, &unpicked).expect("start record");
+        let listing = |models: &[&str]| {
+            Runner::Http(HttpRunner {
+                id: "rnr_http".into(),
+                r#type: "openai-compat".into(),
+                name: "fake".into(),
+                base_url: server.base_url(),
+                api_key: Some("k".into()),
+                models: models.iter().map(|m| m.to_string()).collect(),
+                account: None,
+            })
+        };
+
+        // Nothing listed: no request, and the turn fails with the reason.
+        http.ask("cmd_1", "안녕").await;
+        assert!(server.seen_at("/chat/completions").is_empty(), "a request with no model was sent");
+        assert_eq!(http.of("turn.ended").last().map(|e| e["outcome"].clone()), Some(serde_json::json!("failed")));
+        let said = serde_json::Value::from(http.events().into_iter().map(|(_, p)| p).collect::<Vec<_>>()).to_string();
+        assert!(said.contains("model_not_allowed"), "{said}");
+
+        // Listed: the first one is the request's model.
+        runners::save(http.ctx.as_ref(), &[listing(&["first-model", "second-model"])]).await.expect("runner");
+        http.ask("cmd_2", "안녕").await;
+        let sent = server.seen_at("/chat/completions");
+        assert_eq!(sent.len(), 1, "{:?}", http.events());
+        assert_eq!(sent[0].body["model"], "first-model");
+        assert_eq!(http.of("turn.ended").last().map(|e| e["outcome"].clone()), Some(serde_json::json!("completed")));
+    }
+
     /// `conversation.interrupt` mid-stream: the request is dropped (the server sees the connection
     /// go, which is how a local server stops generating), the turn ends `interrupted`, and the text
     /// already shown is what the history keeps.

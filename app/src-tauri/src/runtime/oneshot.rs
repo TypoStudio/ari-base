@@ -704,9 +704,21 @@ impl RuntimeModelRunner {
         let (origin, conversation) = (turn.deployment_id.as_str(), turn.conversation_id.as_str());
         let conversation_id = super::ids::ConversationId::parse(conversation)
             .map_err(|_| TurnFailure::new(reject::MODEL_ERROR, "대화 id 가 올바르지 않습니다."))?;
+        // A request names its model. A conversation with none picked takes the first the agent
+        // lists, as an ask does (`runner_ask::model_for`): sent empty, the server answers something
+        // like "unknown provider for model", which says nothing of what to do.
+        let model: &str = match turn.model.as_str() {
+            "" => runner.models.first().map(String::as_str).ok_or_else(|| {
+                TurnFailure::new(
+                    reject::MODEL_NOT_ALLOWED,
+                    "이 에이전트에 고른 모델이 없습니다. 설정의 모델 선택에서 모델을 고르거나, 대화에서 모델을 고른 뒤 다시 보내십시오.",
+                )
+            })?,
+            named => named,
+        };
         // Raced with the cancel: an interrupt does not wait out a slow probe.
         let support = tokio::select! {
-            support = toolloop::tool_support(runner, &turn.model) => support,
+            support = toolloop::tool_support(runner, model) => support,
             () = cancel.cancelled() => toolloop::ToolSupport::None,
         };
         let gate = self.tool_access();
@@ -721,7 +733,7 @@ impl RuntimeModelRunner {
             origin,
             conversation_id: &conversation_id,
             turn_id: &turn.turn_id,
-            model: &turn.model,
+            model,
             system: system_text(parts.extra_prompt.as_deref(), parts.instructions.as_deref()),
             max_output_tokens: toolloop::max_output_tokens(runner),
             offer_tools: support.offers(),
@@ -739,7 +751,7 @@ impl RuntimeModelRunner {
                 conversation_id: Some(conversation),
                 turn_id: Some(&turn.turn_id),
                 runner_id: &runner.id,
-                model: &turn.model,
+                model,
                 kind: super::usage::UsageKind::Turn,
                 input: outcome.usage.input,
                 output: outcome.usage.output,
