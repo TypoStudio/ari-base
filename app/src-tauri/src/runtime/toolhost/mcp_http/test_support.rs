@@ -1,10 +1,14 @@
-use super::{client::TokenSource, ToolError};
-use futures::future::BoxFuture;
+#[cfg(feature = "standalone")]
+use {
+    super::{client::TokenSource, ToolError},
+    futures::future::BoxFuture,
+    std::sync::atomic::Ordering,
+};
 use serde_json::{json, Value};
 use std::{
     collections::BTreeMap,
     sync::{
-        atomic::{AtomicBool, AtomicUsize, Ordering},
+        atomic::{AtomicBool, AtomicUsize},
         Arc, Mutex,
     },
     time::Duration,
@@ -20,6 +24,7 @@ pub(super) struct Tokens {
     pub count: AtomicUsize,
     pub stopped: AtomicBool,
 }
+#[cfg(feature = "standalone")]
 impl TokenSource for Tokens {
     fn token(&self) -> BoxFuture<'_, Result<String, ToolError>> {
         Box::pin(async {

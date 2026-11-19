@@ -8,7 +8,8 @@
 //! The last test installs a package built by `server/scripts/build-package.sh` and runs only when
 //! `STANDALONE_TEST_PKG` names that script's output folder (`--out`); without it, it says so and
 //! passes. It signs the archive with a throwaway key made here: no real key is involved.
-#![cfg(unix)]
+// The `standalone` module's own: nothing of it is compiled without that feature.
+#![cfg(all(unix, feature = "standalone"))]
 
 use std::path::{Path, PathBuf};
 use std::process::Command;

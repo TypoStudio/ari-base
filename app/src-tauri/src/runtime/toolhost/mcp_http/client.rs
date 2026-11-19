@@ -1,5 +1,5 @@
 use super::{
-    types::{bounded_text, protocol},
+    types::{bounded_text, project_tool, protocol},
     wire::{self, Sse, LEGACY, MAX_BODY},
     ListedTool, ToolError, ToolName, ToolOutcome, ToolSpec,
 };
@@ -366,18 +366,6 @@ fn rpc_result(reply: Value) -> Result<Value, ToolError> {
         return Err(protocol("MCP returned a protocol error"));
     }
     Ok(reply["result"].clone())
-}
-
-pub(super) fn project_tool(entry: &Value) -> Option<ListedTool> {
-    let name = ToolName::parse(entry["name"].as_str()?)?;
-    let schema = entry.get("inputSchema")?.as_object()?;
-    Some(ListedTool {
-        name,
-        description: bounded_text(entry["description"].as_str().unwrap_or(""), 2048),
-        input_schema: Value::Object(schema.clone()),
-        write: entry["annotations"]["readOnlyHint"] != true,
-        timeout: Duration::from_secs(60),
-    })
 }
 
 pub(super) fn project_outcome(result: Value) -> Result<ToolOutcome, ToolError> {

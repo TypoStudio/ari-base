@@ -41,10 +41,12 @@ fn home_never_prefills_an_inherited_or_external_address() {
     }
 }
 
+/// The home page's slice of the adapter: the picker's commands and its way to the 단독버전 page, which
+/// the page offers only in a build with that module (the two groups are granted as separate files).
 #[test]
 fn the_home_calls_exactly_what_it_is_granted() {
     let called = calls_between("listServers:", "getCapabilities:");
-    let mut granted = crate::command_names::PICKER.to_vec();
+    let mut granted = [crate::command_names::PICKER, crate::command_names::STANDALONE_ENTRY].concat();
     granted.sort();
     assert_eq!(called, granted);
 }

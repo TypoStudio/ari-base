@@ -18,7 +18,6 @@
         "agent-local",
         "default",
         "shell-picker",
-        "standalone",
         "ui-boot",
         "confirm",
         "logs",

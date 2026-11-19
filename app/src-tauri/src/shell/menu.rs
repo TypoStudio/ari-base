@@ -44,6 +44,7 @@ const MENU_PICKER: &str = "back-to-picker";
 /// The app-level items the tray also carries. Ids of their own, so the tray's handler (which sees
 /// every menu event too) does not act on them as well; both end in the same functions.
 const MENU_SETTINGS: &str = "app-settings";
+#[cfg(feature = "standalone")]
 const MENU_STANDALONE: &str = "app-standalone";
 const MENU_LOGS: &str = "app-logs";
 const MENU_UPDATE_CHECK: &str = "app-update-check";
@@ -79,6 +80,7 @@ pub fn build_menu(app: &tauri::AppHandle) -> tauri::Result<tauri::menu::Menu<tau
     let settings = MenuItemBuilder::with_id(MENU_SETTINGS, tr("설정…", "Settings…"))
         .accelerator("CmdOrCtrl+,")
         .build(app)?;
+    #[cfg(feature = "standalone")]
     let standalone = MenuItemBuilder::with_id(MENU_STANDALONE, tr("단독버전…", "Standalone…")).build(app)?;
     let logs = MenuItemBuilder::with_id(MENU_LOGS, tr("활동 로그", "Activity Log")).build(app)?;
     let update_check =
@@ -98,6 +100,7 @@ pub fn build_menu(app: &tauri::AppHandle) -> tauri::Result<tauri::menu::Menu<tau
             &P::separator(app)?,
             // Settings right under About, where every macOS app keeps it.
             &settings,
+            #[cfg(feature = "standalone")]
             &standalone,
             &logs,
             &update_check,
@@ -149,6 +152,7 @@ pub fn build_menu(app: &tauri::AppHandle) -> tauri::Result<tauri::menu::Menu<tau
     {
         file_menu.append(&P::separator(app)?)?;
         file_menu.append(&settings)?;
+        #[cfg(feature = "standalone")]
         file_menu.append(&standalone)?;
         file_menu.append(&logs)?;
         file_menu.append(&update_check)?;
@@ -374,6 +378,7 @@ fn menu_symbols() -> Vec<(&'static str, &'static str)> {
         ),
         (tr("모든 창 통합", "Merge All Windows"), "rectangle.stack"),
         (tr("설정…", "Settings…"), "gearshape"),
+        #[cfg(feature = "standalone")]
         (tr("단독버전…", "Standalone…"), "internaldrive"),
         (tr("활동 로그", "Activity Log"), "list.bullet.rectangle"),
         (tr("업데이트 확인…", "Check for Updates…"), "arrow.down.circle"),
@@ -428,6 +433,7 @@ fn on_menu_event(app: &tauri::AppHandle, event: tauri::menu::MenuEvent) {
     if event.id() == MENU_SETTINGS {
         crate::open_settings_window(app);
     }
+    #[cfg(feature = "standalone")]
     if event.id() == MENU_STANDALONE {
         crate::open_standalone_window(app);
     }

@@ -78,7 +78,21 @@ fn verify_command_list(features: &[&str]) -> Vec<&'static str> {
     let lib = std::fs::read_to_string("src/lib.rs").expect("read src/lib.rs");
     let start = lib.find("generate_handler!").expect("generate_handler! not found");
     let open = lib[start..].find('[').expect("generate_handler! bracket") + start;
-    let close = lib[open..].find(']').expect("generate_handler! bracket") + open;
+    // The list's own closing bracket, not the first `]` after it: a `#[cfg(…)]` line has one too.
+    let mut depth = 0usize;
+    let close = lib[open..]
+        .char_indices()
+        .find(|&(_, c)| {
+            match c {
+                '[' => depth += 1,
+                ']' => depth -= 1,
+                _ => {}
+            }
+            depth == 0
+        })
+        .expect("generate_handler! bracket")
+        .0
+        + open;
 
     let mut registered: Vec<String> = Vec::new();
     let mut gate: Option<String> = None;

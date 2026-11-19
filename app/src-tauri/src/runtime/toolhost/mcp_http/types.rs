@@ -41,3 +41,16 @@ pub(super) fn bounded_text(text: &str, bytes: usize) -> String {
     }
     out
 }
+
+/// One entry of a `tools/list`, as the client reads it and the handler's tests write it.
+pub(super) fn project_tool(entry: &Value) -> Option<ListedTool> {
+    let name = ToolName::parse(entry["name"].as_str()?)?;
+    let schema = entry.get("inputSchema")?.as_object()?;
+    Some(ListedTool {
+        name,
+        description: bounded_text(entry["description"].as_str().unwrap_or(""), 2048),
+        input_schema: Value::Object(schema.clone()),
+        write: entry["annotations"]["readOnlyHint"] != true,
+        timeout: Duration::from_secs(60),
+    })
+}

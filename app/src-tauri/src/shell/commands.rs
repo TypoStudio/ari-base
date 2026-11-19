@@ -95,8 +95,9 @@ pub async fn disconnect_server(
 
 /// The Standalone entry is brought up here when it is down: this is the picker reaching for it.
 #[tauri::command]
-pub async fn probe_server(app: tauri::AppHandle, url: String) -> Result<String, String> {
-    crate::standalone::ensure_for_url(&app, &url).await?;
+pub async fn probe_server(_app: tauri::AppHandle, url: String) -> Result<String, String> {
+    #[cfg(feature = "standalone")]
+    crate::standalone::ensure_for_url(&_app, &url).await?;
     servers::resolve(&url).await
 }
 

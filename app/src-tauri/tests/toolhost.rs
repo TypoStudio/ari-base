@@ -644,6 +644,7 @@ async fn a_page_without_elevation_cannot_approve_a_write_tool_through_the_real_l
 /// under `node`. The model asks for `add_note`; the prompt is approved (T2: the page's yes and
 /// this computer's); the note is then in the server's own database, and the model is given the
 /// result and answers.
+#[cfg(feature = "standalone")]
 #[tokio::test]
 async fn an_http_conversation_calls_add_note_on_the_real_server() {
     use ari_base_lib::standalone::{self, server::{ServerSpec, Supervisor}};

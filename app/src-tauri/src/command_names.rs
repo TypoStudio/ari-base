@@ -8,7 +8,8 @@
 // for, and each group is the permission list of exactly one capability — a test holds them equal:
 //
 //   APP_WINDOWS       capabilities/default.json        settings                  local pages
-//   STANDALONE_PAGE   capabilities/standalone.json     main, server-*            local pages
+//   STANDALONE_PAGE   modules/standalone/…/standalone.json        main, server-*  local pages
+//   STANDALONE_ENTRY  modules/standalone/…/standalone-entry.json  main, server-*  local pages
 //   CONFIRM          capabilities/confirm.json        confirm                   local pages
 //   LOGS             capabilities/logs.json           logs                      local pages
 //   UI_BOOT           capabilities/ui-boot.json        all of the app's pages    local pages
@@ -97,8 +98,24 @@ pub const ALL: &[&str] = &[
 /// Registered only with the `servers` module (Cargo feature, `brand.json` `modules`).
 pub const SERVERS_COMMANDS: &[&str] = &[];
 
-/// Registered only with the `standalone` module.
-pub const STANDALONE_COMMANDS: &[&str] = &[];
+/// Registered only with the `standalone` module: its page's, the picker's way to that page, the
+/// renewal a Standalone server's page asks for, and the old card's state.
+pub const STANDALONE_COMMANDS: &[&str] = &[
+    "standalone_status",
+    "standalone_install",
+    "standalone_delete_data",
+    "standalone_delete_package",
+    "standalone_start",
+    "standalone_stop",
+    "standalone_install_latest",
+    "standalone_check_update",
+    "standalone_cancel_install",
+    "standalone_open_server",
+    "standalone_reveal_data",
+    "standalone_renew_login",
+    "open_standalone_page",
+    "standalone_card_state",
+];
 
 /// The commands a build with these modules registers (`build.rs` checks `generate_handler!` against
 /// it and declares exactly these to tauri-build, so a module that is off has no permission to grant).
@@ -171,8 +188,12 @@ pub const PICKER: &[&str] = &[
     "probe_server",
     "open_server_window",
     "content_filter_error",
-    "open_standalone_page",
 ];
+
+/// The picker's way to the 단독버전 page, in the same windows and as local as [`PICKER`]. A group of
+/// its own because it exists only with the `standalone` module, whose capability files are granted at
+/// startup (`shell::module_capabilities`) rather than listed in `tauri.conf.json`.
+pub const STANDALONE_ENTRY: &[&str] = &["open_standalone_page"];
 
 /// Said once by every page of this app's own when it has started (`ui_update`).
 pub const UI_BOOT: &[&str] = &["ui_booted"];

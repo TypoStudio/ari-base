@@ -362,7 +362,9 @@ mod tests {
 
     /// S-15. What a client writes in its headers stays with the proxy: the server behind the gate
     /// sees the app's own request — its bearer, no client `Authorization`, no client
-    /// `Mcp-Session-Id`, no forwarding header.
+    /// `Mcp-Session-Id`, no forwarding header. The upstream here is the MCP client, which only a
+    /// build with the `standalone` module has; without it no host makes an HTTP request at all.
+    #[cfg(feature = "standalone")]
     #[tokio::test]
     async fn nothing_a_client_sends_as_a_header_reaches_the_server() {
         use crate::runtime::origins::{ensure_origin, TrustKind, BUNDLED_ORIGIN};

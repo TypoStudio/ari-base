@@ -9,7 +9,8 @@
 //!   a window with no server document, `about:blank` or a `blob:` is not one). Filed under the fixed
 //!   pseudo-origin `origins::BUNDLED_ORIGIN`.
 //! - **T2** — a server window on the origin of the app's own Standalone server while it is running
-//!   (`standalone::is_live_origin`), over https or loopback http.
+//!   (`standalone::is_live_origin`), over https or loopback http. Only in a build with the
+//!   `standalone` module: without it [`Trust`] has no such level and the branch is not compiled.
 //!
 //! Every other server is refused with `not_trusted` until T3. There is no registration, no manifest,
 //! no account lookup and no lease: the app made both surfaces itself. The account is
@@ -144,6 +145,7 @@ pub enum Trust {
     /// T1: the app's own bundled page, filed under `origins::BUNDLED_ORIGIN`.
     Bundled,
     /// T2: a server window on the origin of the app's own running Standalone server.
+    #[cfg(feature = "standalone")]
     Standalone,
 }
 
@@ -180,11 +182,23 @@ pub fn decide(
         return Err(Refusal::InsecureOrigin);
     }
     // The T3 seam: a `trust_kind = 'server'` lookup goes here.
+    #[cfg(feature = "standalone")]
     if own_standalone {
-        Ok(Trust::Standalone)
-    } else {
-        Err(Refusal::NotTrusted)
+        return Ok(Trust::Standalone);
     }
+    // Without the module the flag means nothing: there is no T2 to give.
+    #[cfg(not(feature = "standalone"))]
+    let _ = own_standalone;
+    Err(Refusal::NotTrusted)
+}
+
+/// Whether `origin` is the app's own Standalone server, running now (`standalone::is_live_origin`).
+/// Always `false` in a build without the module, which is what keeps [`decide`] from T2 there.
+fn own_standalone(_app: &AppHandle, _origin: &str) -> bool {
+    #[cfg(feature = "standalone")]
+    return crate::standalone::is_live_origin(_app, _origin);
+    #[cfg(not(feature = "standalone"))]
+    false
 }
 
 /// This install's device id: `dev_` and 22 base64url characters of SHA-256 over the device
@@ -223,6 +237,7 @@ pub fn attach_window(
     // stops here.
     let (kind, shown_as) = match trust {
         Trust::Bundled => (origins::TrustKind::Bundled, env!("BRAND_PRODUCT_NAME")),
+        #[cfg(feature = "standalone")]
         Trust::Standalone => (origins::TrustKind::Standalone, crate::standalone::entry_label()),
     };
     match origins::ensure_origin(ctx, &origin, kind, shown_as) {
@@ -309,7 +324,7 @@ fn trust_of(app: &AppHandle, label: &str, document: &(String, u64)) -> Result<Tr
         label,
         document,
         window_login::on_bundled_page(label),
-        crate::standalone::is_live_origin(app, &document.0),
+        own_standalone(app, &document.0),
     )
 }
 
@@ -412,7 +427,7 @@ pub async fn agent_loopback_frame(
         &label,
         &document,
         window_login::on_bundled_page(&label),
-        crate::standalone::is_live_origin(&app, &document.0),
+        own_standalone(&app, &document.0),
     );
     if let Err(refusal) = allowed {
         return refuse(refusal);
@@ -482,9 +497,16 @@ mod tests {
         assert!(!secure_origin("tauri://localhost"));
     }
 
+    /// What [`decide`] gives the facts of T2: the level itself with the `standalone` module, and
+    /// without it the refusal every other server gets.
+    #[cfg(feature = "standalone")]
+    const T2: Result<Trust, Refusal> = Ok(Trust::Standalone);
+    #[cfg(not(feature = "standalone"))]
+    const T2: Result<Trust, Refusal> = Err(Refusal::NotTrusted);
+
     /// T1 only for the pseudo-origin, on a bundled page, in a window that takes the agent; T2 only
-    /// for a server window on the running Standalone server's origin over a secure address; every
-    /// other combination is a refusal.
+    /// for a server window on the running Standalone server's origin over a secure address, and only
+    /// with the module; every other combination is a refusal.
     #[test]
     fn the_decision_is_bundled_standalone_or_a_refusal() {
         use origins::BUNDLED_ORIGIN as BUNDLED;
@@ -504,9 +526,9 @@ mod tests {
             ("t-unknown", BUNDLED, true, false, Err(Refusal::NotServerWindow)),
             ("", BUNDLED, true, false, Err(Refusal::NotServerWindow)),
             // T2.
-            ("main", OWN, false, true, Ok(Trust::Standalone)),
-            ("server-3", OWN, false, true, Ok(Trust::Standalone)),
-            ("server-3", OWN, true, true, Ok(Trust::Standalone)),
+            ("main", OWN, false, true, T2),
+            ("server-3", OWN, false, true, T2),
+            ("server-3", OWN, true, true, T2),
             ("main", OWN, false, false, Err(Refusal::NotTrusted)),
             ("settings", OWN, false, true, Err(Refusal::NotServerWindow)),
             ("ext-1", OWN, false, true, Err(Refusal::NotServerWindow)),
@@ -530,6 +552,40 @@ mod tests {
                 *expected,
                 "{label} on {origin:?}, bundled {bundled_now}, own {own}"
             );
+        }
+    }
+
+    /// Without the `standalone` module there is no T2 at all: no window, document, origin or flag
+    /// gets anything but T1 — and that only for the pseudo-origin. `Trust` has one level then, which
+    /// the match below holds at compile time.
+    #[cfg(not(feature = "standalone"))]
+    #[test]
+    fn without_the_module_nothing_but_the_bundled_origin_is_ever_trusted() {
+        let labels = ["main", "server-1", "server-3", "settings", "notes", "agent", "logs", "confirm", "ext-1", "t-x", ""];
+        let origins = [
+            "http://127.0.0.1:20000",
+            "http://localhost:5173",
+            "http://[::1]:4000",
+            "https://issue.example.com",
+            "http://10.0.0.5:4000",
+            "tauri://localhost",
+            "app://bundled/",
+            "APP://BUNDLED",
+            "null",
+            "",
+        ];
+        for label in labels {
+            for origin in origins {
+                for bundled_now in [false, true] {
+                    for own in [false, true] {
+                        let decided = decide(label, &(origin.to_string(), 7), bundled_now, own);
+                        assert!(decided.is_err(), "{label} on {origin:?}, bundled {bundled_now}, own {own}: {decided:?}");
+                    }
+                }
+            }
+        }
+        match Trust::Bundled {
+            Trust::Bundled => {}
         }
     }
 

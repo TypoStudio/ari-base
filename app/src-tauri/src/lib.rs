@@ -16,6 +16,9 @@ pub mod logbuf;
 pub mod metrics;
 pub mod runtime;
 pub mod shell;
+/// The optional `standalone` module (Cargo feature, `brand.json` `modules`): not compiled at all
+/// without it, so nothing of T2, the supervisor or the MCP client is in a default build.
+#[cfg(feature = "standalone")]
 pub mod standalone;
 pub mod state;
 pub mod storage;
@@ -240,6 +243,7 @@ pub fn open_logs_window(app: &AppHandle) {
 
 /// Shows the 단독버전 page from the menu or a link: in a window already on one of the app's own
 /// pages, or else a new one. It has no window of its own, so the first run stays in one window.
+#[cfg(feature = "standalone")]
 pub fn open_standalone_window(app: &AppHandle) {
     let handle = app.clone();
     tauri::async_runtime::spawn(async move {
@@ -494,19 +498,33 @@ pub fn run() {
             shell::agent_window::agent_window_attach,
             shell::agent_window::agent_loopback_frame,
             // IST-86-5. The Standalone server; the last one is a server window's, not the tray's.
+            #[cfg(feature = "standalone")]
             standalone::commands::standalone_status,
+            #[cfg(feature = "standalone")]
             standalone::commands::standalone_install,
+            #[cfg(feature = "standalone")]
             standalone::commands::standalone_delete_data,
+            #[cfg(feature = "standalone")]
             standalone::commands::standalone_delete_package,
+            #[cfg(feature = "standalone")]
             standalone::commands::standalone_start,
+            #[cfg(feature = "standalone")]
             standalone::commands::standalone_stop,
+            #[cfg(feature = "standalone")]
             standalone::commands::standalone_install_latest,
+            #[cfg(feature = "standalone")]
             standalone::commands::standalone_check_update,
+            #[cfg(feature = "standalone")]
             standalone::commands::standalone_cancel_install,
+            #[cfg(feature = "standalone")]
             standalone::commands::standalone_open_server,
+            #[cfg(feature = "standalone")]
             standalone::commands::standalone_reveal_data,
+            #[cfg(feature = "standalone")]
             standalone::commands::open_standalone_page,
+            #[cfg(feature = "standalone")]
             standalone::commands::standalone_card_state,
+            #[cfg(feature = "standalone")]
             standalone::commands::standalone_renew_login,
         ]))
         .setup(|app| {
@@ -521,6 +539,13 @@ pub fn run() {
                     return Ok(());
                 }
             };
+
+            // The optional modules' capabilities (`shell::module_capabilities`), before anything can
+            // open a window that would need them. Not in `tauri.conf.json`: their commands and
+            // permissions exist only in a build with the module, and only such a build grants them.
+            for capability in shell::module_capabilities() {
+                app.add_capability(capability)?;
+            }
 
             // A launch at login, or any launch with 시작할 때 창 없이 on, stays a menu-bar item: no
             // Dock icon and no app menu until a window opens. `shell::window_opening` and the last
@@ -652,19 +677,18 @@ pub fn run() {
             }
 
             match tauri::async_runtime::block_on(async {
-                let host: std::sync::Arc<dyn transport::TransportHost> = std::sync::Arc::new(
-                    transport::StorageHost::new(app.state::<SharedStorage>().slot())
-                        // RLY-5-4: what makes a session-bound request of a paused server a 503.
-                        .with_pauses(std::sync::Arc::clone(&pauses))
-                        // T2 ends with the child: a Standalone origin's sessions are served only
-                        // while it is the running server's (P2 verify T-2).
-                        .with_standalone_liveness({
-                            let handle = app.handle().clone();
-                            std::sync::Arc::new(move |origin: &str| {
-                                standalone::is_live_origin(&handle, origin)
-                            })
-                        }),
-                );
+                let host = transport::StorageHost::new(app.state::<SharedStorage>().slot())
+                    // RLY-5-4: what makes a session-bound request of a paused server a 503.
+                    .with_pauses(std::sync::Arc::clone(&pauses));
+                // T2 ends with the child: a Standalone origin's sessions are served only while it
+                // is the running server's (P2 verify T-2). Without the module the default answers
+                // no for every origin, so only the bundled one is ever live.
+                #[cfg(feature = "standalone")]
+                let host = host.with_standalone_liveness({
+                    let handle = app.handle().clone();
+                    std::sync::Arc::new(move |origin: &str| standalone::is_live_origin(&handle, origin))
+                });
+                let host: std::sync::Arc<dyn transport::TransportHost> = std::sync::Arc::new(host);
                 transport::start(
                     transport::LocalTransportConfig::default(),
                     host,
@@ -820,6 +844,7 @@ pub fn run() {
             metrics::spawn_logger();
 
             // IST-86-5. Before the windows, so a restored session can wait for its server.
+            #[cfg(feature = "standalone")]
             standalone::setup(app.handle());
 
             // IST-86-3. The windows, last: nothing above needs them, and a store that refused has
@@ -854,6 +879,7 @@ pub fn run() {
         .run(|app, event| {
             shell::on_run_event(app, &event);
             // Postgres shuts down cleanly with the app; stdin closing would do it too, but late.
+            #[cfg(feature = "standalone")]
             if let RunEvent::Exit = event {
                 standalone::stop_on_exit(app);
             }

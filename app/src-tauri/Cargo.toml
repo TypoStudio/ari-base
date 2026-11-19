@@ -161,6 +161,11 @@ minisign = "0.7"
 # Deterministic key material for the crypto rejection tests, so a failure is reproducible.
 rand_chacha = "0.3"
 
+# Drives the Standalone server's MCP host, which only that module has.
+[[example]]
+name = "live_toolloop"
+required-features = ["standalone"]
+
 [profile.release]
 codegen-units = 1
 lto = true

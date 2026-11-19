@@ -84,6 +84,21 @@ pub fn take_reopen_mark(data_dir: &Path) -> bool {
     std::fs::remove_file(data_dir.join(REOPEN_MARK)).is_ok()
 }
 
+/// The capability files of the optional modules this build carries, as text. They live in
+/// `modules/<module>/capabilities/`, outside the folder tauri-build reads, because their permissions
+/// exist only in a build with the module: `setup` grants these before any window opens, and the ACL
+/// tests add the same ones to the authority they resolve against. A module that is off is in neither.
+pub fn module_capabilities() -> Vec<&'static str> {
+    #[allow(unused_mut)]
+    let mut list = Vec::new();
+    #[cfg(feature = "standalone")]
+    list.extend([
+        include_str!("../../modules/standalone/capabilities/standalone.json"),
+        include_str!("../../modules/standalone/capabilities/standalone-entry.json"),
+    ]);
+    list
+}
+
 /// The `<scheme>://open?url=…` deep link (`brand.json` `deepLinkScheme`).
 pub const OPEN_ACTION: &str = "open";
 

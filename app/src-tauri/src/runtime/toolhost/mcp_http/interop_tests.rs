@@ -1,40 +1,49 @@
 //! Real Node server and official SDK interoperability tests (no desktop launch).
+#[cfg(feature = "standalone")]
+use super::client::{McpHttpHost, TokenSource};
+#[cfg(feature = "standalone")]
+use super::{ToolError, ToolName};
 use super::{
-    client::{project_tool, McpHttpHost, TokenSource},
     handler::{self, LaunchGate, ProtocolHeaders},
-    ToolError, ToolName, ToolOutcome, ToolSpec,
+    types::project_tool,
+    ToolOutcome, ToolSpec,
 };
-use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine};
 use futures::future::BoxFuture;
-use hmac::{Hmac, Mac};
 use http_body_util::{BodyExt, Full};
 use hyper::{body::Bytes, service::service_fn};
 use serde_json::{json, Value};
-use sha2::Sha256;
 use std::{
     convert::Infallible,
     path::PathBuf,
     process::Stdio,
-    sync::{
-        atomic::{AtomicBool, Ordering},
-        Arc, Mutex,
-    },
-    time::{Duration, SystemTime, UNIX_EPOCH},
+    sync::{Arc, Mutex},
+    time::Duration,
 };
-use tokio::{
-    io::{AsyncBufReadExt, AsyncWriteExt, BufReader},
-    process::{Child, ChildStdout, Command},
+use tokio::process::Command;
+#[cfg(feature = "standalone")]
+use {
+    base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine},
+    hmac::{Hmac, Mac},
+    sha2::Sha256,
+    std::sync::atomic::{AtomicBool, Ordering},
+    std::time::{SystemTime, UNIX_EPOCH},
+    tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader},
+    tokio::process::{Child, ChildStdout},
 };
 
 fn server_dir() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../server")
 }
+// The real server and the client against it are the `standalone` module's; the official SDK against
+// the handler (below) is the proxy's, and runs in every build.
+#[cfg(feature = "standalone")]
 struct SignedTokens {
     secret: String,
     audience: &'static str,
     alive: AtomicBool,
     issued: Mutex<Vec<Value>>,
 }
+#[cfg(feature = "standalone")]
 impl SignedTokens {
     fn sign(&self, audience: &str) -> String {
         let iat = SystemTime::now()
@@ -53,6 +62,7 @@ impl SignedTokens {
         )
     }
 }
+#[cfg(feature = "standalone")]
 impl TokenSource for SignedTokens {
     fn token(&self) -> BoxFuture<'_, Result<String, ToolError>> {
         Box::pin(async {
@@ -63,6 +73,7 @@ impl TokenSource for SignedTokens {
         })
     }
 }
+#[cfg(feature = "standalone")]
 struct RealServer {
     child: Child,
     _stdout: BufReader<ChildStdout>,
@@ -70,6 +81,7 @@ struct RealServer {
     origin: String,
     tokens: Arc<SignedTokens>,
 }
+#[cfg(feature = "standalone")]
 impl RealServer {
     async fn start() -> Self {
         let directory = tempfile::tempdir().unwrap();
@@ -138,6 +150,7 @@ impl RealServer {
     }
 }
 
+#[cfg(feature = "standalone")]
 #[tokio::test]
 async fn real_server_initialize_list_write_read_validation_and_fresh_mcp_tokens() {
     let mut server = RealServer::start().await;
@@ -224,6 +237,7 @@ async fn real_server_initialize_list_write_read_validation_and_fresh_mcp_tokens(
     assert_eq!(host.list().await, Err(ToolError::Unavailable));
 }
 
+#[cfg(feature = "standalone")]
 #[tokio::test]
 async fn real_server_refuses_a_web_audience_token_on_mcp() {
     let mut server = RealServer::start().await;
@@ -340,6 +354,7 @@ async fn official_sdk_uses_the_pure_handler_in_both_protocol_eras() {
 
 /// H1: the trait the gate calls, on the real server. The listing arrives admitted — schemas loaded
 /// into the subset, the write flag from `readOnlyHint` — and a call reaches the fixed endpoint.
+#[cfg(feature = "standalone")]
 #[tokio::test]
 async fn the_tool_host_trait_admits_the_real_list_and_calls_the_fixed_endpoint() {
     use crate::runtime::ids::ConversationId;

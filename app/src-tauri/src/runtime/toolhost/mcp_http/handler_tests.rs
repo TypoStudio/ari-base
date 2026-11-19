@@ -1,7 +1,7 @@
 use super::{
-    client::project_tool,
     handler::{self, LaunchGate, ProtocolHeaders},
     test_support::tool,
+    types::project_tool,
     wire::{LEGACY, MODERN, VERSION_KEY},
     ToolOutcome, ToolSpec,
 };

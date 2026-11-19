@@ -405,7 +405,7 @@ pub fn save_auth_token(window: tauri::WebviewWindow, token: String) -> Result<()
     };
     // Not the Standalone server's: its windows are given a token each run (`resolve_window_login`).
     if super::servers::is_confirmed_now(window.app_handle(), &origin)
-        && !crate::standalone::is_own_origin(window.app_handle(), &origin)
+        && !is_own_standalone(window.app_handle(), &origin)
     {
         super::login_vault::keep_window_login(ctx.inner().as_ref(), window.label(), &origin, &token);
         super::login_vault::keep_server_login(ctx.inner().as_ref(), &origin, &token);
@@ -420,8 +420,19 @@ pub fn save_auth_token(window: tauri::WebviewWindow, token: String) -> Result<()
 /// window has none of its own.
 #[tauri::command]
 pub fn resolve_window_login(window: tauri::WebviewWindow) -> Option<String> {
-    starting_login(window.label(), |origin| crate::standalone::token_for(&window, origin))
-        .or_else(|| resolve_for(window.label(), |origin| server_last_login(&window, origin)))
+    #[cfg(feature = "standalone")]
+    if let Some(token) = starting_login(window.label(), |origin| crate::standalone::token_for(&window, origin)) {
+        return Some(token);
+    }
+    resolve_for(window.label(), |origin| server_last_login(&window, origin))
+}
+
+/// Whether `origin` is the app's own Standalone server's. Never, without the module.
+pub(crate) fn is_own_standalone(_app: &tauri::AppHandle, _origin: &str) -> bool {
+    #[cfg(feature = "standalone")]
+    return crate::standalone::is_own_origin(_app, _origin);
+    #[cfg(not(feature = "standalone"))]
+    false
 }
 
 /// The window's own login first; only a window without one is given a starting login.
@@ -432,7 +443,7 @@ fn resolve_for(label: &str, starting: impl FnOnce(&str) -> Option<String>) -> Op
 /// `origin`'s last login, while it is a server the user chose and not the app's own.
 fn server_last_login(window: &tauri::WebviewWindow, origin: &str) -> Option<String> {
     let app = window.app_handle();
-    if !super::servers::is_confirmed_now(app, origin) || crate::standalone::is_own_origin(app, origin) {
+    if !super::servers::is_confirmed_now(app, origin) || is_own_standalone(app, origin) {
         return None;
     }
     let ctx = window.try_state::<crate::runtime::SharedRuntime>()?;

@@ -31,6 +31,7 @@ pub struct TauriRuntimeContext {
     ui: TauriNativeUi,
     /// How the context reaches the standalone's supervisor for [`RuntimeContext::tool_host`].
     /// `runtime/` names no standalone type: the accessor hands back the trait object.
+    #[cfg(feature = "standalone")]
     app: AppHandle,
 }
 
@@ -42,6 +43,7 @@ impl TauriRuntimeContext {
             storage,
             events: EventSink::new(),
             ui: TauriNativeUi { app: app.clone() },
+            #[cfg(feature = "standalone")]
             app: app.clone(),
         }
     }
@@ -77,10 +79,16 @@ impl RuntimeContext for TauriRuntimeContext {
     }
 
     /// Plan P4 §1.4: the live standalone's host, for the bundled screen and for that standalone's
-    /// own origin; none for anything else. Asked at every use.
-    fn tool_host(&self, deployment_id: &str) -> Option<Arc<dyn ToolHost>> {
-        let live = crate::standalone::live_origin(&self.app);
-        host_for(deployment_id, live.as_deref(), |origin| crate::standalone::tool_host_for(&self.app, origin))
+    /// own origin; none for anything else. Asked at every use. A build without the `standalone`
+    /// module has no such host, and so no host for any origin.
+    fn tool_host(&self, _deployment_id: &str) -> Option<Arc<dyn ToolHost>> {
+        #[cfg(feature = "standalone")]
+        {
+            let live = crate::standalone::live_origin(&self.app);
+            host_for(_deployment_id, live.as_deref(), |origin| crate::standalone::tool_host_for(&self.app, origin))
+        }
+        #[cfg(not(feature = "standalone"))]
+        None
     }
 }
 
@@ -88,6 +96,7 @@ impl RuntimeContext for TauriRuntimeContext {
 /// (`live`, `None` while it is stopped, starting or stopping): the standalone's own for the bundled
 /// screen (T1, design §5.3) and for the standalone's pages (T2); none for any other origin — a
 /// stopped standalone's included — in v1. `host_of` makes or reuses the host for the live origin.
+#[cfg(feature = "standalone")]
 fn host_for(
     origin: &str,
     live: Option<&str>,
@@ -182,7 +191,7 @@ pub fn build(app: &AppHandle, data_dir: PathBuf) -> super::SharedRuntime {
     Arc::new(TauriRuntimeContext::new(app, data_dir, storage))
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "standalone"))]
 mod tests {
     use super::*;
     use crate::runtime::origins::BUNDLED_ORIGIN;

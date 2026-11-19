@@ -61,8 +61,13 @@ const BOOT_FAILED: &str = "boot-failed";
 /// Inside the archive: the signed `api` and `build`, then the Vite output under `dist/`.
 const META_FILE: &str = "ui.json";
 const DIST_PREFIX: &str = "dist/";
-/// The entry points in `vite.config.ts`. A bundle without one of them is not a whole set of screens.
-pub(crate) const PAGES: [&str; 6] = ["/home.html", "/agent.html", "/settings.html", "/logs.html", "/standalone.html", "/confirm.html"];
+/// The entry points in `vite.config.ts` for this build's modules (`scripts/modules.mjs` `pages`). A
+/// bundle without one of them is not a whole set of screens, and one with a page of a module this
+/// build does not carry is not this build's.
+#[cfg(not(feature = "standalone"))]
+pub(crate) const PAGES: &[&str] = &["/home.html", "/agent.html", "/settings.html", "/logs.html", "/confirm.html"];
+#[cfg(feature = "standalone")]
+pub(crate) const PAGES: &[&str] = &["/home.html", "/agent.html", "/settings.html", "/logs.html", "/confirm.html", "/standalone.html"];
 
 const MAX_MANIFEST_BYTES: u64 = 64 * 1024;
 /// Far above a real bundle (about 60 KB), so a hostile manifest cannot fill the disk.
@@ -686,7 +691,7 @@ mod tests {
     }
 
     fn archive(version: UiVersion) -> Vec<u8> {
-        archive_with(version, &PAGES.map(|page| &page[1..]))
+        archive_with(version, &PAGES.iter().map(|page| &page[1..]).collect::<Vec<_>>())
     }
 
     fn place(dir: &Path, key: &Key, version: UiVersion) {
@@ -756,7 +761,7 @@ mod tests {
         let (dir, key) = (tempfile::tempdir().unwrap(), key());
         place(dir.path(), &key, UiVersion { api: 3, build: 11 });
         let (app, _) = app_over(dir.path(), &key.public);
-        for page in PAGES {
+        for page in PAGES.iter().copied() {
             let asset = app.asset_resolver().get(page[1..].to_string()).unwrap();
             assert_eq!(asset.bytes, format!("<html><body>overlay {}</body></html>", &page[1..]).as_bytes());
             let header = asset.csp_header().expect("a CSP header");
@@ -830,7 +835,7 @@ mod tests {
 
     #[test]
     fn a_bundle_without_all_its_pages_falls_back() {
-        for missing in PAGES {
+        for missing in PAGES.iter().copied() {
             let (dir, key) = (tempfile::tempdir().unwrap(), key());
             let pages: Vec<_> = PAGES.iter().filter(|page| **page != missing).map(|p| &p[1..]).collect();
             let bytes = archive_with(UiVersion { api: 3, build: 11 }, &pages);

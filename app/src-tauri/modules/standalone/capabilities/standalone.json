@@ -1,7 +1,7 @@
 {
-  "$schema": "../gen/schemas/desktop-schema.json",
+  "$schema": "../../../gen/schemas/desktop-schema.json",
   "identifier": "standalone",
-  "description": "Standalone management in the local home/server windows. The committed page must be bundled, and the caller local. Settings, confirm, logs and remote pages receive none of these commands. STANDALONE_PAGE is checked against this permission list.",
+  "description": "Standalone management in the local home/server windows. The committed page must be bundled, and the caller local. Settings, confirm, logs and remote pages receive none of these commands. STANDALONE_PAGE is checked against this permission list. The standalone module's: not in tauri.conf.json, granted at startup by shell::module_capabilities only in a build with that module.",
   "windows": [
     "main",
     "server-*"

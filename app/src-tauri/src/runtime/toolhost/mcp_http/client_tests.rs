@@ -1,5 +1,6 @@
 use super::{
-    client::{project_outcome, project_tool, McpHttpHost, TokenSource},
+    client::{project_outcome, McpHttpHost, TokenSource},
+    types::project_tool,
     test_support::*,
     wire::{self, MAX_BODY},
     ToolError, ToolName,

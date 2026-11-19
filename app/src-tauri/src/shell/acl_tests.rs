@@ -14,10 +14,14 @@ use crate::command_names as names;
 
 const SERVER: &str = "https://issue.example.com";
 
-/// Runs `test` against the app's ACL. The context owns the authority, so it has to outlive it.
+/// Runs `test` against the app's ACL. The context owns the authority, so it has to outlive it. The
+/// optional modules' capabilities go in first, as `setup` grants them.
 fn with_authority(grant: &[&str], test: impl FnOnce(&RuntimeAuthority)) {
     let mut context = crate::tauri_context();
     let authority = context.runtime_authority_mut();
+    for capability in super::module_capabilities() {
+        authority.add_capability(capability).unwrap_or_else(|e| panic!("a module capability: {e}"));
+    }
     for origin in grant {
         let url = Url::parse(origin).unwrap();
         authority
@@ -77,7 +81,8 @@ fn a_connected_servers_page_reaches_the_window_commands_and_nothing_else() {
     with_authority(&[SERVER], |authority| {
         let page = remote("https://issue.example.com/acme/issues");
         for window in ["main", "server-1", "server-12"] {
-            for command in names::CONNECTED_SERVER {
+            // `standalone_renew_login` is in the list only in a build with that module.
+            for command in names::CONNECTED_SERVER.iter().filter(|c| names::this_build().contains(c)) {
                 assert!(allowed(authority, command, window, &page), "{command} in {window}");
             }
             for command in names::ALL {
@@ -325,7 +330,8 @@ fn the_capability_files_say_what_the_groups_say() {
     let opener = include_str!("../../capabilities/bundled-opener.json");
     let default = include_str!("../../capabilities/default.json");
     let picker = include_str!("../../capabilities/shell-picker.json");
-    let standalone = include_str!("../../capabilities/standalone.json");
+    let standalone = include_str!("../../modules/standalone/capabilities/standalone.json");
+    let standalone_entry = include_str!("../../modules/standalone/capabilities/standalone-entry.json");
     let ui_boot = include_str!("../../capabilities/ui-boot.json");
     let agent_local = include_str!("../../capabilities/agent-local.json");
     assert_eq!(app_permissions(confirm), expected(names::CONFIRM));
@@ -335,6 +341,7 @@ fn the_capability_files_say_what_the_groups_say() {
     assert_eq!(app_permissions(default), expected(names::APP_WINDOWS));
     assert_eq!(app_permissions(standalone), expected(names::STANDALONE_PAGE));
     assert_eq!(app_permissions(picker), expected(names::PICKER));
+    assert_eq!(app_permissions(standalone_entry), expected(names::STANDALONE_ENTRY));
 
     let runtime = server_capability(&Url::parse(SERVER).unwrap());
     let granted: Vec<String> = runtime["permissions"]
@@ -347,7 +354,9 @@ fn the_capability_files_say_what_the_groups_say() {
         .collect();
     let mut sorted = granted.clone();
     sorted.sort();
-    assert_eq!(sorted, expected(names::CONNECTED_SERVER));
+    let this_build: Vec<&str> =
+        names::CONNECTED_SERVER.iter().copied().filter(|c| names::this_build().contains(c)).collect();
+    assert_eq!(sorted, expected(&this_build));
 
     for (file, windows) in [
         (default, vec!["settings"]),
@@ -356,6 +365,7 @@ fn the_capability_files_say_what_the_groups_say() {
         (opener, vec!["main", "server-*"]),
         (picker, vec!["main", "server-*"]),
         (standalone, vec!["main", "server-*"]),
+        (standalone_entry, vec!["main", "server-*"]),
         (ui_boot, vec!["settings", "confirm", "logs", "main", "server-*"]),
         (agent_local, vec!["main", "server-*", "settings"]),
     ] {
@@ -370,7 +380,7 @@ fn the_capability_files_say_what_the_groups_say() {
     }
     // The two local files stay local. A `remote` key is the one edit that would put the runtime
     // within reach of the web.
-    for file in [default, picker, standalone, ui_boot, agent_local, confirm, logs, opener] {
+    for file in [default, picker, standalone, standalone_entry, ui_boot, agent_local, confirm, logs, opener] {
         let value: serde_json::Value = serde_json::from_str(file).unwrap();
         assert!(value.get("remote").is_none());
     }
@@ -396,7 +406,8 @@ fn only_the_committed_documents_origin_passes_the_token_gate() {
     with_authority(&[SERVER, OTHER], |authority| {
         let on_server = Url::parse("https://issue.example.com/acme/issues").unwrap();
         let on_other = Url::parse("https://other.example.com/").unwrap();
-        for command in super::window_login::GATED_COMMANDS {
+        // `standalone_renew_login` is gated too, and exists only with its module.
+        for command in super::window_login::GATED_COMMANDS.into_iter().filter(|c| names::this_build().contains(c)) {
             let resolved = |caller: &str| {
                 authority
                     .resolve_access(command, "main", "main", &remote(caller))
@@ -511,14 +522,15 @@ fn only_the_settings_window_may_set_the_update_address() {
 /// The 단독버전 commands install and run a program on this computer. Only that page holds them, in
 /// the windows it shares with home. Settings no longer has the old standalone card, and remote
 /// pages in those same windows hold none of these commands.
+#[cfg(feature = "standalone")]
 #[test]
 fn only_the_standalone_page_holds_the_standalone_commands() {
-    assert!(names::PICKER.contains(&"open_standalone_page"));
-    for group in [names::APP_WINDOWS, names::CONNECTED_SERVER, names::STANDALONE_PAGE] {
+    assert!(names::STANDALONE_ENTRY.contains(&"open_standalone_page"));
+    for group in [names::APP_WINDOWS, names::CONNECTED_SERVER, names::STANDALONE_PAGE, names::PICKER] {
         assert!(!group.contains(&"open_standalone_page"));
     }
     for command in names::STANDALONE_PAGE {
-        for group in [names::APP_WINDOWS, names::PICKER, names::CONNECTED_SERVER] {
+        for group in [names::APP_WINDOWS, names::PICKER, names::STANDALONE_ENTRY, names::CONNECTED_SERVER] {
             assert!(!group.contains(command), "{command}");
         }
     }
@@ -560,41 +572,45 @@ fn only_a_committed_bundled_page_opens_the_standalone_commands() {
         note_commit(label, &url, is_picker_url(&url));
     };
     assert!(!on_bundled_page(label), "nothing committed yet");
+    // The 단독버전 page where this build has one, else another of the app's own pages: the gate is
+    // the same for every bundled page, and a page this build does not carry is not one.
+    let page = if cfg!(feature = "standalone") { "standalone.html" } else { "home.html" };
+    let at = |prefix: &str| format!("{prefix}{page}");
 
-    for url in ["tauri://localhost/standalone.html", "tauri://localhost/home.html"] {
+    for url in [at("tauri://localhost/"), "tauri://localhost/home.html".to_string()] {
         commit("https://issue.example.com/");
         assert!(!on_bundled_page(label), "a server is the document");
-        commit(url);
+        commit(&url);
         assert!(on_bundled_page(label), "{url}");
     }
     // WebView2 serves the bundle from `http://tauri.localhost`; anywhere else that is a network host
     // (P2 verify T-1).
-    for url in ["http://tauri.localhost/standalone.html", "http://tauri.localhost/home.html"] {
+    for url in [at("http://tauri.localhost/"), "http://tauri.localhost/home.html".to_string()] {
         commit("https://issue.example.com/");
-        commit(url);
+        commit(&url);
         assert_eq!(on_bundled_page(label), cfg!(windows), "{url}");
     }
 
     for url in [
-        "blob:https://issue.example.com/1f6c0c5e-uuid",
-        "blob:http://tauri.localhost/1f6c0c5e-uuid",
-        "about:blank",
-        "about:srcdoc",
-        "data:text/html,x",
-        "file:///etc/passwd",
-        "https://tauri.localhost/standalone.html",
-        "http://tauri.localhost:8080/standalone.html",
-        "http://tauri.localhost.evil.example/standalone.html",
-        "tauri://evil/standalone.html",
-        "https://issue.example.com/standalone.html",
+        "blob:https://issue.example.com/1f6c0c5e-uuid".to_string(),
+        "blob:http://tauri.localhost/1f6c0c5e-uuid".to_string(),
+        "about:blank".to_string(),
+        "about:srcdoc".to_string(),
+        "data:text/html,x".to_string(),
+        "file:///etc/passwd".to_string(),
+        at("https://tauri.localhost/"),
+        at("http://tauri.localhost:8080/"),
+        at("http://tauri.localhost.evil.example/"),
+        at("tauri://evil/"),
+        at("https://issue.example.com/"),
     ] {
-        commit("tauri://localhost/standalone.html");
+        commit(&at("tauri://localhost/"));
         assert!(on_bundled_page(label));
-        commit(url);
+        commit(&url);
         assert!(!on_bundled_page(label), "{url}");
     }
     assert_eq!(cfg!(debug_assertions), {
-        commit("http://localhost:1420/standalone.html");
+        commit(&at("http://localhost:1420/"));
         on_bundled_page(label)
     }, "only `yarn dev` trusts the dev server");
 
@@ -605,7 +621,7 @@ fn only_a_committed_bundled_page_opens_the_standalone_commands() {
     assert_eq!(window_token_record(label), Some(record));
     assert!(!on_bundled_page(label));
 
-    commit("tauri://localhost/standalone.html");
+    commit(&at("tauri://localhost/"));
     forget_window(label);
     assert!(!on_bundled_page(label), "labels are handed out again");
 }
@@ -673,6 +689,7 @@ fn the_groups_cover_every_command() {
             || names::UNEXPOSED.contains(c)
             || names::STANDALONE_PAGE.contains(c)
             || names::PICKER.contains(c)
+            || names::STANDALONE_ENTRY.contains(c)
             || names::UI_BOOT.contains(c)
             || names::CONNECTED_SERVER.contains(c)
             || names::AGENT_LOCAL.contains(c)
@@ -687,6 +704,7 @@ fn the_groups_cover_every_command() {
         names::UNEXPOSED,
         names::STANDALONE_PAGE,
         names::PICKER,
+        names::STANDALONE_ENTRY,
         names::UI_BOOT,
         names::CONNECTED_SERVER,
         names::AGENT_LOCAL,
@@ -765,6 +783,7 @@ fn a_bundled_page_reaches_the_agent_commands_only_as_the_committed_local_documen
             assert!(!passes_gate(command, label, &[]), "{command}: nothing resolved");
         }
         // The 단독버전 commands too: only a local caller on the bundled page (P2 verify T-1).
+        #[cfg(feature = "standalone")]
         for command in names::STANDALONE_PAGE {
             let standalone_local = resolve(command, "main", &Origin::Local);
             assert!(passes_gate(command, label, &standalone_local), "{command}: the bundled page itself");
@@ -852,7 +871,7 @@ fn bundled_recognition_accepts_only_exact_production_pages() {
 fn every_react_ipc_name_is_registered_or_an_explicit_disabled_proposal() {
     let source = super::picker_tests::ADAPTER;
     let called = super::picker_tests::invoked_commands(source);
-    let mut expected: Vec<_> = [names::PICKER, names::APP_WINDOWS, names::CONFIRM,
+    let mut expected: Vec<_> = [names::PICKER, names::STANDALONE_ENTRY, names::APP_WINDOWS, names::CONFIRM,
         names::LOGS, names::STANDALONE_PAGE, names::UI_BOOT].into_iter().flatten().copied().collect();
     expected.push("plugin:opener|open_url");
     expected.sort();
@@ -879,6 +898,40 @@ fn account_progress_listeners_are_only_granted_to_local_settings() {
             }
             for command in ["plugin:event|emit", "plugin:event|emit_to"] {
                 assert!(!allowed(authority, command, window, &Origin::Local), "{window}: {command}");
+            }
+        }
+    });
+}
+
+/// A module that is off has no handler and no permission: every one of its commands is absent from
+/// what this build registers, and resolves to nothing for every window and for a local page, a
+/// server's page and the bundle's own origin alike — with every server grant there is in place.
+#[test]
+fn an_absent_modules_commands_are_neither_registered_nor_granted() {
+    let mut off: Vec<&str> = Vec::new();
+    if !cfg!(feature = "servers") {
+        off.extend(names::SERVERS_COMMANDS);
+    }
+    if !cfg!(feature = "standalone") {
+        off.extend(names::STANDALONE_COMMANDS);
+    }
+    let built = names::this_build();
+    for command in &off {
+        assert!(!built.contains(command), "{command} is registered");
+    }
+    with_authority(&[SERVER, "http://127.0.0.1:20000"], |authority| {
+        let origins = [
+            ("local", Origin::Local),
+            ("a server", remote(SERVER)),
+            ("a loopback server", remote("http://127.0.0.1:20000/")),
+            ("the bundle's origin", remote("tauri://localhost/")),
+        ];
+        let windows = ["main", "server-1", "settings", "notes", "agent", "logs", "confirm", "ext-1", "standalone", "t-x"];
+        for command in &off {
+            for window in windows {
+                for (from, origin) in &origins {
+                    assert!(!allowed(authority, command, window, origin), "{command} in {window} from {from}");
+                }
             }
         }
     });

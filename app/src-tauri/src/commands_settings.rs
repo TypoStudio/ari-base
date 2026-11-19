@@ -377,6 +377,7 @@ pub async fn deployments_remove(
 /// Removes a server's row and everything held in memory for it, without asking. `deployments_remove`
 /// is the user's; this is the app noticing the Standalone server's address has gone (IST-86-5). A
 /// server that never was in the list is nothing to report.
+#[cfg(feature = "standalone")]
 pub(crate) async fn forget_deployment(app: &AppHandle, ctx: &SharedRuntime, deployment_id: &str) {
     if origins::remove(ctx.as_ref(), deployment_id).await.is_ok() {
         if let Some(handle) = app.try_state::<LocalTransportHandle>() {

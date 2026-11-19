@@ -15,8 +15,10 @@
 
 mod common;
 
+#[cfg(feature = "standalone")]
 use std::os::unix::fs::PermissionsExt;
 use std::sync::{Arc, Mutex, OnceLock};
+#[cfg(feature = "standalone")]
 use std::time::Duration;
 
 use common::{open_sealed, FrameSpec, Reply, TestBrowser};
@@ -34,6 +36,7 @@ use ari_base_lib::shell::agent_window::{
     self, attach_window, decide, frame_allowed, Refusal, Trust, WindowPairing,
 };
 use ari_base_lib::shell::window_login::{agent_document, note_commit, on_bundled_page};
+#[cfg(feature = "standalone")]
 use ari_base_lib::standalone::server::{ServerSpec, Status, Supervisor};
 use ari_base_lib::transport::local::{relay_from_window, LocalTransport};
 use ari_base_lib::transport::{
@@ -111,6 +114,7 @@ impl App {
 
     /// [`boot`](App::boot) with the guard told what `lib.rs` tells it: a session is served while its
     /// deployment is the bundled pseudo-origin or `supervisor`'s running origin.
+    #[cfg(feature = "standalone")]
     fn boot_live(supervisor: &Arc<Supervisor>) -> App {
         let supervisor = Arc::clone(supervisor);
         App::boot_on(InMemoryHost::new().with_standalone_liveness(Arc::new(move |origin: &str| {
@@ -204,6 +208,7 @@ impl App {
     }
 
     /// `GET /v1/capabilities` on the loopback socket itself, as a page served from `origin` sends it.
+    #[cfg(feature = "standalone")]
     async fn direct(&self, origin: &str, session: &str) -> u16 {
         let port = self.handle.transport().guard.config().port;
         common::send(port, "GET", "/v1/capabilities", &common::json_headers(origin, Some(session)), None)
@@ -257,6 +262,7 @@ fn start_frame(app: &App, pairing: &WindowPairing, browser: &TestBrowser, keys: 
 
 /// `/bin/sh` speaking the run contract: the `ready` line the current `Ready` parses, on `port`, then
 /// stdin until `stop`, which it takes a moment over so a test can see the stop under way.
+#[cfg(feature = "standalone")]
 fn fake_standalone(dir: &std::path::Path, port: u16) -> ServerSpec {
     let ready = format!(
         r#"{{"event":"ready","contract":1,"version":"0.1.0","origin":"http://127.0.0.1:{port}","port":{port},"portChanged":false,"pid":1,"dataDir":"/d","logFile":"/l"}}"#
@@ -278,6 +284,7 @@ fn fake_standalone(dir: &std::path::Path, port: u16) -> ServerSpec {
     }
 }
 
+#[cfg(feature = "standalone")]
 async fn live_standalone(dir: &std::path::Path, port: u16) -> (Arc<Supervisor>, String) {
     let supervisor = Arc::new(Supervisor::new());
     let ready = supervisor.start(fake_standalone(dir, port)).await.expect("the child is ready");
@@ -335,6 +342,7 @@ async fn a_bundled_page_attaches_at_t1_and_opens_a_session_through_the_window_re
 
 /// T2: a server window on the live Standalone child's `ready.origin` attaches, opens a session
 /// through the relay, and its `conversation.start` reaches the backend under that origin.
+#[cfg(feature = "standalone")]
 #[tokio::test]
 async fn a_window_on_the_live_standalone_origin_attaches_at_t2_and_opens_a_session_through_the_window_relay() {
     let dir = tempfile::tempdir().unwrap();
@@ -446,6 +454,7 @@ async fn an_attach_for_an_earlier_document_is_refused() {
 
 /// With the Standalone child running, any other origin is refused: an https server, and a loopback
 /// origin on another port. An approval made for one some other way still relays nothing.
+#[cfg(feature = "standalone")]
 #[tokio::test]
 async fn an_origin_that_is_not_the_standalone_child_is_refused() {
     let dir = tempfile::tempdir().unwrap();
@@ -485,6 +494,7 @@ async fn an_origin_that_is_not_the_standalone_child_is_refused() {
 
 /// The child stopping — under way, then done — refuses a new attach and the next frame of a session
 /// that was open.
+#[cfg(feature = "standalone")]
 #[tokio::test]
 async fn when_the_standalone_child_is_gone_its_window_cannot_attach_or_relay() {
     let dir = tempfile::tempdir().unwrap();
@@ -538,6 +548,7 @@ async fn when_the_standalone_child_is_gone_its_window_cannot_attach_or_relay() {
 /// directly, not only through the window relay `frame_allowed` guards. The socket refuses the open
 /// session as soon as the child stops — the guard asks the same liveness `lib.rs` wires
 /// (`transport::deployment_live`), on every request — with no `end_origin` having run.
+#[cfg(feature = "standalone")]
 #[tokio::test]
 async fn the_socket_refuses_a_standalone_session_once_the_child_stops_without_end_origin() {
     let dir = tempfile::tempdir().unwrap();
@@ -575,6 +586,7 @@ fn http_tauri_localhost_is_the_bundle_only_on_windows() {
 }
 
 /// T1 and T2 answer the page in the shape it keeps as `PairedDevice`, from the same device.
+#[cfg(feature = "standalone")]
 #[tokio::test]
 async fn the_attach_answer_has_the_same_shape_at_both_levels() {
     let dir = tempfile::tempdir().unwrap();
