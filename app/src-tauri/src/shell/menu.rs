@@ -97,8 +97,11 @@ pub fn build_menu(app: &tauri::AppHandle) -> tauri::Result<tauri::menu::Menu<tau
         .build(app)?;
     #[cfg(feature = "standalone")]
     let standalone = MenuItemBuilder::with_id(MENU_STANDALONE, tr("단독버전…", "Standalone…")).build(app)?;
-    let notes = MenuItemBuilder::with_id(MENU_NOTES, tr("메모", "Notes")).build(app)?;
-    let agent = MenuItemBuilder::with_id(MENU_AGENT, tr("대화", "Conversations")).build(app)?;
+    // The app's main window and the conversation window have shortcuts of their own: the memo window
+    // has no bar leading to the others (it is the app's own screen), so the menu is the way there.
+    let notes = MenuItemBuilder::with_id(MENU_NOTES, tr("메모", "Notes")).accelerator(NOTES_SHORTCUT).build(app)?;
+    let agent =
+        MenuItemBuilder::with_id(MENU_AGENT, tr("대화", "Conversations")).accelerator(AGENT_SHORTCUT).build(app)?;
     #[cfg(feature = "servers")]
     let servers_item = MenuItemBuilder::with_id(MENU_SERVERS, tr("서버 목록", "Servers")).build(app)?;
     let logs = MenuItemBuilder::with_id(MENU_LOGS, tr("활동 로그", "Activity Log")).build(app)?;
@@ -618,9 +621,23 @@ fn on_servers_menu_event(app: &tauri::AppHandle, event: &tauri::menu::MenuEvent)
     }
 }
 
+/// ⇧⌘M and ⇧⌘A: neither is bound anywhere else in these menus, nor by WebKit's text editing.
+const NOTES_SHORTCUT: &str = "CmdOrCtrl+Shift+M";
+const AGENT_SHORTCUT: &str = "CmdOrCtrl+Shift+A";
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Each window shortcut is bound once in this file: by its own item.
+    #[test]
+    fn the_window_shortcuts_are_bound_once() {
+        let source = include_str!("menu.rs");
+        for shortcut in [NOTES_SHORTCUT, AGENT_SHORTCUT] {
+            let literal = format!("\"{shortcut}\"");
+            assert_eq!(source.matches(&literal).count(), 1, "{shortcut}");
+        }
+    }
 
     /// The tray's handler and this one both see every menu event, so an id in both would run twice.
     #[test]
