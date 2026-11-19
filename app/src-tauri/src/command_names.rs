@@ -28,7 +28,8 @@
 // Included by build.rs with `include!`, so it must stay free of `use` statements and anything
 // that needs the crate around it.
 
-/// Every command registered in `generate_handler!`.
+/// Every command `generate_handler!` registers in some configuration. A build registers
+/// [`registered`] for its modules: these minus the commands of every optional module that is off.
 pub const ALL: &[&str] = &[
     "ui_booted",
     "settings_get",
@@ -92,6 +93,27 @@ pub const ALL: &[&str] = &[
     "open_standalone_page",
     "standalone_card_state",
 ];
+
+/// Registered only with the `servers` module (Cargo feature, `brand.json` `modules`).
+pub const SERVERS_COMMANDS: &[&str] = &[];
+
+/// Registered only with the `standalone` module.
+pub const STANDALONE_COMMANDS: &[&str] = &[];
+
+/// The commands a build with these modules registers (`build.rs` checks `generate_handler!` against
+/// it and declares exactly these to tauri-build, so a module that is off has no permission to grant).
+pub fn registered(servers: bool, standalone: bool) -> Vec<&'static str> {
+    ALL.iter()
+        .copied()
+        .filter(|c| servers || !SERVERS_COMMANDS.contains(c))
+        .filter(|c| standalone || !STANDALONE_COMMANDS.contains(c))
+        .collect()
+}
+
+/// The commands this build registers.
+pub fn this_build() -> Vec<&'static str> {
+    registered(cfg!(feature = "servers"), cfg!(feature = "standalone"))
+}
 
 /// The tray's own screens. These reach the storage, the runtime and the credential store, and none
 /// of them may ever be granted to a window that can load a remote page.

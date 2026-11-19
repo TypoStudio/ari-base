@@ -10,5 +10,6 @@
   "msiUpgradeCode": "2aeff3e4-5199-40f8-91a5-a622b74b4893",
   "updaterPubkey": "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IEQ1RTJCRkQzNjk4MjQxNzkKUldSNVFZSnAwNy9pMVNzSTR5eDc2MzdaSnhFMWNRTG04Wi85OTJWQlRHUTBKSFB5WFhkeUdxMDcK",
   "standaloneLabel": { "ko": "내 컴퓨터", "en": "My Computer" },
-  "accounts": { "managedLogin": [] }
+  "accounts": { "managedLogin": [] },
+  "modules": []
 }

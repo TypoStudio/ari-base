@@ -137,6 +137,15 @@ windows = "0.62"
 # one implementation again. Enabled for every test build by the self dev-dependency below and by
 # nothing else, so a release binary still carries neither it nor `tempfile`.
 test-support = ["dep:tempfile"]
+# The optional modules (design §3, §10 Q8). Off by default: the default app is the bundled windows and
+# the agent, with no server. `brand.json` `modules` (or the `ARI_MODULES` environment variable) names the
+# ones a product carries and `build.rs` refuses a build whose features differ — so the way to switch one
+# on is `brand.json`, and `scripts/verify.sh` / the `yarn` scripts pass the matching `--features`.
+# `servers`: the home screen's server list, server windows and tabs, and remote pages' window commands.
+servers = []
+# `standalone`: the bundled Node server the app starts as a child (`server/`, `web/`), its management
+# screen, trust level T2 and its MCP tool host. Its pages live in server windows, hence `servers`.
+standalone = ["servers"]
 
 [dev-dependencies]
 # `tauri::test`: a mock app to serve assets through, for `ui_update`. Test builds only.

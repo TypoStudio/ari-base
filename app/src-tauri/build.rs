@@ -1,44 +1,123 @@
-// Only `ALL` is read here; the groups are for the crate.
+// Only `registered` is read here; the groups are for the crate.
 #[allow(dead_code)]
 mod command_names {
     include!("src/command_names.rs");
 }
 
-/// Fails the build when `generate_handler!` and `command_names.rs` disagree.
+/// The optional modules this build carries, from the Cargo features. `scripts/modules.mjs` is the
+/// resolver every other consumer uses; `modules()` below repeats its rules so a build whose features
+/// differ from `brand.json` (or from `ARI_MODULES`) stops here instead of shipping a binary whose
+/// pages and commands disagree.
+fn enabled_features() -> Vec<&'static str> {
+    MODULES
+        .iter()
+        .map(|(name, _)| *name)
+        .filter(|name| std::env::var_os(format!("CARGO_FEATURE_{}", name.to_ascii_uppercase())).is_some())
+        .collect()
+}
+
+/// Every module, in dependency order, with the modules it needs (`scripts/modules.mjs` `MODULES`).
+const MODULES: [(&str, &[&str]); 2] = [("servers", &[]), ("standalone", &["servers"])];
+
+/// `ARI_MODULES` (`all`, `none`, or a comma list) when set, else `brand.json` `modules`.
+fn modules(brand: &serde_json::Value) -> Vec<&'static str> {
+    println!("cargo:rerun-if-env-changed=ARI_MODULES");
+    let (listed, from): (Vec<String>, &str) = match std::env::var("ARI_MODULES").ok().filter(|v| !v.trim().is_empty()) {
+        Some(v) if v.trim() == "all" => (MODULES.iter().map(|(n, _)| n.to_string()).collect(), "ARI_MODULES"),
+        Some(v) if v.trim() == "none" => (Vec::new(), "ARI_MODULES"),
+        Some(v) => (v.split(',').map(|s| s.trim().to_string()).filter(|s| !s.is_empty()).collect(), "ARI_MODULES"),
+        None => match brand.get("modules") {
+            Some(serde_json::Value::Array(items)) => (
+                items
+                    .iter()
+                    .map(|item| item.as_str().unwrap_or_else(|| panic!("brand.json: \"modules\" holds module names")).to_string())
+                    .collect(),
+                "brand.json \"modules\"",
+            ),
+            _ => panic!("brand.json: \"modules\" is missing or not a list"),
+        },
+    };
+    for name in &listed {
+        let Some((_, needs)) = MODULES.iter().find(|(n, _)| n == name) else {
+            panic!("{from}: unknown module {name:?}");
+        };
+        for need in *needs {
+            if !listed.iter().any(|l| l == need) {
+                panic!("{from}: module {name:?} needs {need:?}");
+            }
+        }
+    }
+    MODULES.iter().map(|(n, _)| *n).filter(|n| listed.iter().any(|l| l == n)).collect()
+}
+
+/// Fails the build when the Cargo features are not the modules `brand.json` (or `ARI_MODULES`) names.
+fn verify_modules(brand: &serde_json::Value) -> Vec<&'static str> {
+    let wanted = modules(brand);
+    let features = enabled_features();
+    if wanted != features {
+        let flag = if wanted.is_empty() { "no --features".to_string() } else { format!("--features {}", wanted.join(",")) };
+        panic!(
+            "the optional modules and the Cargo features disagree: brand.json/ARI_MODULES names {wanted:?}, this build has {features:?}.\n  \
+             Build with {flag} (scripts/verify.sh and the yarn scripts pass it from `node scripts/modules.mjs --features`), \
+             or set ARI_MODULES to the modules you mean to build."
+        );
+    }
+    features
+}
+
+/// The commands this build registers, checked against `generate_handler!` in lib.rs.
 ///
 /// The whole point of the shared list is that it cannot drift from the implementation. Nothing
 /// enforces that by itself — `generate_handler!` takes paths, this file takes strings — so the
 /// check is done by reading the macro's contents and comparing. A mismatch here is exactly the
-/// bug that would otherwise reach runtime as "Command X not allowed by ACL".
-fn verify_command_list() {
+/// bug that would otherwise reach runtime as "Command X not allowed by ACL". An entry may carry one
+/// `#[cfg(feature = "<module>")]` line; it counts only when that module is on, and the expected list
+/// is `command_names::registered` for the same modules — so a module that is off has neither its
+/// handlers nor, through `AppManifest::commands`, a generated permission.
+fn verify_command_list(features: &[&str]) -> Vec<&'static str> {
     let lib = std::fs::read_to_string("src/lib.rs").expect("read src/lib.rs");
     let start = lib.find("generate_handler!").expect("generate_handler! not found");
     let open = lib[start..].find('[').expect("generate_handler! bracket") + start;
     let close = lib[open..].find(']').expect("generate_handler! bracket") + open;
 
     let mut registered: Vec<String> = Vec::new();
+    let mut gate: Option<String> = None;
     for line in lib[open + 1..close].lines() {
         // Strip line comments before splitting; the macro body is commented in places.
-        let line = line.split("//").next().unwrap_or("");
+        let line = line.split("//").next().unwrap_or("").trim();
+        if let Some(attr) = line.strip_prefix("#[") {
+            let feature = attr
+                .strip_prefix("cfg(feature = \"")
+                .and_then(|rest| rest.strip_suffix("\")]"))
+                .unwrap_or_else(|| panic!("generate_handler!: only `#[cfg(feature = \"<module>\")]` is understood here, not `{line}`"));
+            gate = Some(feature.to_string());
+            continue;
+        }
         for token in line.split(',') {
             let name = token.trim().rsplit("::").next().unwrap_or("").trim();
-            if !name.is_empty() {
+            if name.is_empty() {
+                continue;
+            }
+            let on = gate.as_deref().is_none_or(|f| features.contains(&f));
+            gate = None;
+            if on {
                 registered.push(name.to_string());
             }
         }
     }
 
-    let listed: Vec<String> = command_names::ALL.iter().map(|s| s.to_string()).collect();
-    let missing: Vec<&String> = registered.iter().filter(|c| !listed.contains(c)).collect();
-    let extra: Vec<&String> = listed.iter().filter(|c| !registered.contains(c)).collect();
+    let listed = command_names::registered(features.contains(&"servers"), features.contains(&"standalone"));
+    let missing: Vec<&String> = registered.iter().filter(|c| !listed.contains(&c.as_str())).collect();
+    let extra: Vec<&&str> = listed.iter().filter(|c| !registered.iter().any(|r| r == **c)).collect();
 
     if !missing.is_empty() || !extra.is_empty() {
         panic!(
-            "src/command_names.rs is out of sync with generate_handler! in src/lib.rs\n  \
+            "src/command_names.rs is out of sync with generate_handler! in src/lib.rs (modules {features:?})\n  \
              registered but not listed (would be denied by the ACL at runtime): {missing:?}\n  \
              listed but not registered (stale): {extra:?}"
         );
     }
+    listed
 }
 
 // The windows load remote pages, and Tauri v2 ACL-checks app commands whenever the origin is not
@@ -47,13 +126,14 @@ fn verify_command_list() {
 // static capability files, and a connected server from `servers::server_capability` at runtime.
 fn main() {
     stamp_build();
-    brand();
-    verify_command_list();
+    let brand = brand();
+    let features = verify_modules(&brand);
+    let commands: &'static [&'static str] = Vec::leak(verify_command_list(&features));
     println!("cargo:rerun-if-changed=src/lib.rs");
     println!("cargo:rerun-if-changed=src/command_names.rs");
     tauri_build::try_build(
         tauri_build::Attributes::new()
-            .app_manifest(tauri_build::AppManifest::new().commands(command_names::ALL)),
+            .app_manifest(tauri_build::AppManifest::new().commands(commands)),
     )
     .expect("failed to run tauri-build");
 }
@@ -65,7 +145,7 @@ const REGENERATE: &str = "yarn gen:tauri-conf (node scripts/gen-tauri-conf.mjs) 
 /// Every value the Rust code needs goes out as a `BRAND_*` env var that the constants take through
 /// `env!`. `tauri.conf.json` is generated from the same file and checked in, so it is checked here
 /// too: a stale one would give the app one identity and its keychain, feeds and folders another.
-fn brand() {
+fn brand() -> serde_json::Value {
     let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
     let path = dir.join("../../brand.json");
     println!("cargo:rerun-if-changed={}", path.display());
@@ -166,6 +246,7 @@ fn brand() {
     ] {
         println!("cargo:rustc-env={name}={value}");
     }
+    brand
 }
 
 /// The template's own identity. Its key and repositories, not anyone else's: a fork that keeps them

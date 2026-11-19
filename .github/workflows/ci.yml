@@ -1,4 +1,6 @@
-# Builds and tests every push and pull request, on macOS only.
+# Builds and tests every push and pull request, on macOS only — in both build configurations: the
+# template's default (no optional module) and every optional module on (`ARI_MODULES=all`). Each job is
+# `scripts/verify.sh`, the same command a developer runs (`yarn verify`, `yarn verify:all-modules`).
 #
 # Windows: not built. The code has never been compiled for Windows since it was carved out of the
 # product it came from. Whoever takes Windows up starts with the `windows` crate's feature list in
@@ -23,66 +25,23 @@ env:
   YARN_VERSION: 1.22.22
 
 jobs:
-  node:
-    name: node suites and script tests (macOS)
+  verify:
+    name: verify — modules ${{ matrix.modules || 'default' }} (macOS)
     runs-on: macos-latest
-    timeout-minutes: 30
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        # '' is brand.json's own list; `all` turns every optional module on (scripts/modules.mjs).
+        modules: ['', 'all']
+    env:
+      ARI_MODULES: ${{ matrix.modules }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
 
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
-        with:
-          node-version: '22'
-
-      - name: Install yarn classic
-        run: npm install --global --ignore-scripts "yarn@$YARN_VERSION"
-
-      - name: Install dependencies
-        run: yarn --mutex network install --frozen-lockfile
-
-      # tauri.conf.json is generated from brand.json and checked in; it must not have drifted.
-      - name: Generated tauri.conf.json matches brand.json
-        run: |
-          node scripts/gen-tauri-conf.mjs
-          git diff --exit-code -- app/src-tauri/tauri.conf.json
-
-      - name: Protocol fixtures
-        run: yarn check-fixtures
-
-      - name: agent-client
-        run: yarn test:relay
-
-      - name: agent-ui
-        run: yarn workspace @ari/agent-ui test
-
-      - name: web
-        run: yarn workspace @ari/web test
-
-      - name: Bundled screen boot
-        run: node app/scripts/test-boot.mjs
-
-      - name: Standalone server
-        working-directory: server
-        run: |
-          npm ci --ignore-scripts
-          npm test
-
-      # Release scripts against a throwaway brand.json, with stubbed network and signing tools.
-      - name: Script tests
-        run: yarn test:scripts
-
-  rust:
-    name: cargo check and test (macOS)
-    runs-on: macos-latest
-    timeout-minutes: 60
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-
-      # tests/standalone_lifecycle.rs runs server/ with the `node` on PATH (22.13 or later).
+      # The standalone module's tests run server/ with the `node` on PATH (22.13 or later).
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           node-version: '22'
@@ -94,6 +53,7 @@ jobs:
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           workspaces: app/src-tauri
+          key: modules-${{ matrix.modules || 'default' }}
 
       - name: Install yarn classic
         run: npm install --global --ignore-scripts "yarn@$YARN_VERSION"
@@ -101,21 +61,10 @@ jobs:
       - name: Install dependencies
         run: yarn --mutex network install --frozen-lockfile
 
-      # build.rs refuses a tauri.conf.json that disagrees with brand.json; say so plainly first.
-      - name: Generated tauri.conf.json matches brand.json
-        run: |
-          node scripts/gen-tauri-conf.mjs
-          git diff --exit-code -- app/src-tauri/tauri.conf.json
+      - name: Install server/ test dependency (standalone module)
+        if: matrix.modules == 'all'
+        working-directory: server
+        run: npm ci --ignore-scripts
 
-      # The crate embeds the bundled screens (frontendDist ../dist) at compile time.
-      - name: Build bundled screens
-        working-directory: app
-        run: yarn vite:build
-
-      - name: cargo check --all-targets
-        working-directory: app/src-tauri
-        run: cargo check --all-targets
-
-      - name: cargo test
-        working-directory: app/src-tauri
-        run: cargo test --no-fail-fast
+      - name: Every check of this configuration
+        run: bash scripts/verify.sh
