@@ -28,8 +28,9 @@ shared `@ari/agent-ui` package. `platform/dto.ts` mirrors Rust's native projecti
 `platform/tauri.ts` names the real IPC calls, tagged by backend status. The fake
 is only for tests/gallery and never a fallback for a native failure.
 
-Only home/agent attach the shared target/session/ask stores over encrypted window
-IPC. Rust assigns `app://bundled` and enforces committed document, trust and epoch
+Home, agent and notes attach the shared target/session/ask stores over encrypted
+window IPC (`TAKES_THE_AGENT` in `mount.tsx`); notes holds them for the small chat a
+line of a note opens, and is given no `openSettings`. Rust assigns `app://bundled` and enforces committed document, trust and epoch
 checks. The six exact page paths are allow-listed by `shell/servers.rs`; old pages,
 unknown paths, query/hash input, credentials and unexpected ports are refused.
 `http://tauri.localhost` is bundled only on Windows; the Vite origin only in debug.

@@ -40,6 +40,9 @@ export function Notes({ api }: { api: AppApi }) {
   // The open note's text (the editor's root), and what the small chat is about (null: closed).
   const [text, setText] = useState<HTMLElement | null>(null)
   const [topic, setTopic] = useState<MiniChatTopic | null>(null)
+  // The notes the agent is at work on from the small chat. The open one is held still meanwhile:
+  // the agent writes the whole body, and what was typed under it would be lost, or would undo it.
+  const [working, setWorking] = useState<readonly string[]>([])
   const [query, setQuery] = useState('')
   const [searched, setSearched] = useState('')
   const list = useResource(useCallback(() => api.listNotes(searched), [api, searched]))
@@ -119,6 +122,7 @@ export function Notes({ api }: { api: AppApi }) {
     })
 
   const rows = list.value ?? []
+  const held = !!draft.note && working.includes(draft.note.id)
   return (
     <main className="notes-app">
       <aside className="notes-pane" aria-label={w('메모 목록', 'Notes')}>
@@ -174,10 +178,19 @@ export function Notes({ api }: { api: AppApi }) {
                 placeholder={w('제목', 'Title')}
                 value={draft.title}
                 maxLength={200}
+                readOnly={held}
                 onChange={(e) => draft.setTitle(e.target.value)}
               />
               <div className="actions">
-                <SaveStatus state={draft.state} />
+                {held ? (
+                  <span className="save-status" role="status">
+                    <Text type="supporting" size="sm">
+                      {w('에이전트가 이 메모를 고치는 중입니다', 'The agent is working on this note')}
+                    </Text>
+                  </span>
+                ) : (
+                  <SaveStatus state={draft.state} />
+                )}
                 <Button
                   label={draft.note.pinned ? w('고정 해제', 'Unpin') : w('고정', 'Pin')}
                   size="sm"
@@ -198,6 +211,7 @@ export function Notes({ api }: { api: AppApi }) {
               value={draft.body}
               onChange={draft.setBody}
               onRoot={setText}
+              isReadOnly={held}
             />
             <AgentLineButton
               container={text}
@@ -229,8 +243,10 @@ export function Notes({ api }: { api: AppApi }) {
         agent={api.agent}
         topic={topic}
         onClose={() => setTopic(null)}
-        // What was typed is stored first: the agent reads the note from the store.
-        beforeSend={draft.flush}
+        // What was typed is stored first: the agent reads the note from the store. If it cannot be
+        // stored, the message does not go.
+        beforeSend={draft.save}
+        onWorking={setWorking}
         formatError={(e) => errorText(e, lang === 'ko')}
       />
       <AlertDialog

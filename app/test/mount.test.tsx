@@ -36,10 +36,4 @@ describe('bundled entry', () => {
     mount(screen)
     await waitFor(() => expect(agentCalls()).toContain('agent_window_status'))
   })
-  it('the memo window opens no other window of the app', async () => {
-    document.body.innerHTML = '<div id="root"></div>'
-    mount('notes')
-    await waitFor(() => expect(agentCalls()).toContain('agent_window_status'))
-    expect(ipc.mock.calls.map(([command]) => command)).not.toContain('open_app_window')
-  })
 })

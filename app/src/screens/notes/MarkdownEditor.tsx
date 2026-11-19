@@ -54,12 +54,15 @@ export function MarkdownEditor({
   value,
   onChange,
   onRoot,
+  isReadOnly,
 }: {
   label: string
   value: string
   onChange: (v: string) => void
   /** The element holding the text's blocks, and null when it goes. A stable function. */
   onRoot?: (root: HTMLElement | null) => void
+  /** Shown but not edited: the agent is rewriting it. */
+  isReadOnly?: boolean
 }) {
   const w = useWords()
   const editor = useRef<RichTextEditorRef>(null)
@@ -82,6 +85,7 @@ export function MarkdownEditor({
           </>
         }
         width="100%"
+        isReadOnly={isReadOnly}
         onChange={() => {
           const text = editor.current?.getMarkdown()
           if (text === undefined || text === shown.current) return

@@ -10,8 +10,6 @@ import type { AppApi } from './platform/api'
 // target for account and folder settings, without conversations; logs, standalone, confirm and the
 // runner guide never attach.
 const TAKES_THE_AGENT: readonly ScreenName[] = ['agent', 'home', 'notes']
-// The memo window opens no other window of the app (it holds no `open_app_window`).
-const OPENS_SETTINGS: readonly ScreenName[] = ['agent', 'home']
 export function mount(screen: ScreenName, given?: AppApi) {
   const target = !given && screen === 'settings' ? createBundledTarget() : null
   const api: AppApi =
@@ -20,9 +18,10 @@ export function mount(screen: ScreenName, given?: AppApi) {
       createBundledAgent(
         !TAKES_THE_AGENT.includes(screen)
           ? { invoke: null }
-          : OPENS_SETTINGS.includes(screen)
-            ? { openSettings: () => api.openWindow('settings') }
-            : {},
+          : // The memo window opens no other window of the app (it holds no `open_app_window`).
+            screen === 'notes'
+            ? {}
+            : { openSettings: () => api.openWindow('settings') },
       ),
       target ? createAgentSettings(target) : pendingAgentSettings,
     )

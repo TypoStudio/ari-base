@@ -1,6 +1,6 @@
 # 설계: 아리베이스 (Ari Base) — 에이전트 대화가 들어 있는 데스크톱 앱 템플릿 (첫 번째 앱)
 
-> 상태: 설계 초안 (2026-11-17), r9 개정 (2026-11-19). 구현 중 — 단계별 상태의 정본은 설명서(`docs/manual-ari-base.md`) §3.2, 결정 필요 항목은 §10.
+> 상태: 설계 초안 (2026-11-17), r10 개정 (2026-11-19). 구현 중 — 단계별 상태의 정본은 설명서(`docs/manual-ari-base.md`) §3.2, 결정 필요 항목은 §10.
 > 짝 문서: `../deck/docs/design-ari-deck.md`(두 번째 앱 — 아리덱). 두 앱은 같은 코어를 쓰고, 아리덱은 아리베이스 위에 올린다.
 > 출발점: Simple Issue Tracker 의 `desktop/` + `standalone/server/` 에서 이슈트래커 고유기능을 뺀 골격.
 > r2: 아리베이스의 목적(에이전트와 앱 기능의 양방향 연결)을 반영 — §1·§2·§5.3~5.5·§6.3 추가/수정.
@@ -31,6 +31,15 @@
 > 러너 없이 띄울 때와 대화 창에서 러너 없이 새 대화를 누를 때 열린다. 메모 샘플은 목록·검색·고정·마크다운 편집(Astryx 리치 에디터 — 서식이 보이는 편집, 저장은 마크다운. 처음의 CodeMirror 6 원문 편집에서 같은 날 바꿨다)의 작은 앱이 되고
 > 스키마 v4 가 `pinned` 를 더한다(§6.6, §7). 에이전트 → 앱(F5)은 도구 다섯으로 보여 주고(쓰기는 승인), 앱 → 에이전트(F6)는 메모 창에 단추를 두지 않고
 > 확장점으로만 남는다(§5.4). 화면 바탕은 테마의 body 색(회색 캔버스), 카드·패널은 surface 색이다.
+> r10 (2026-11-19): 결정 — 샘플의 핵심 기능은 **메모와, 에이전트로 메모를 고치는 것**이다. 주인의 말 — "샘플 메모앱은 핵심기능이 메모와 에이전트를 이용해 메모를 수정하는 것이다.
+> 메모의 문장에 마우스를 올리면 해당 줄이 하이라이트 되면서 에이전트 작은 대화창을 호출하는 버튼이 나오고, 해당 줄을 맥락으로 같이 넘기면서 맥락을 포함해 메모 전체의 수정을
+> 요구대로 할 수 있도록 한다. 에이전트 작은 대화창은 베이스 앱이 제공하는 기본 기능. 버튼도." 그래서 줄 단추(`AgentLineButton`)와 작은 대화창(`AgentMiniChat`)이
+> `packages/agent-ui` 에 들어왔고(§6.2), 메모 창이 그 둘을 자기 화면에 잇는다(§6.6). 메모 창은 대화·설정 창처럼 T1 으로 붙고(`agent_window::takes_the_agent`),
+> 권한은 `NOTES`·`AGENT_LOCAL`·`UI_BOOT` 와 http(s) 링크 열기다.
+> 뒤집힌 것(본문에 줄을 그어 남겼다): r9 다듬기의 "샘플 창에는 에이전트 모듈의 것이 하나도 없다"와 메모 창이 에이전트 연결을 받지 않는다는 것(§3·§5.2·§5.3·§6.6, 권한이 `NOTES`·`UI_BOOT` 뿐이라는 것),
+> 에이전트 쪽을 도구로만 보여 준다는 것(F4), 앱 → 에이전트가 메모 창에서는 확장점으로만 남는다는 것(§5.4 — 역할이 정해진 대화는 이제 샘플이 연다. 묻기 `agent.ask` 단추는 여전히 없다).
+> 그대로인 것: 메모 창에는 앱 막대, 대화 목록, 러너 안내, 요약 단추와 대화 창으로 넘어가는 단추가 없고 `APP_NAV`(`open_app_window`)·이벤트 권한도 없다. 러너 안내는 작은 창 `guide` 다.
+> 도구 다섯과 게이트·승인(지우기 도구 없음), 스키마 v4, 프로토콜 v2, 화면 번들 `api` 6 은 바뀌지 않았다.
 > 이 문서는 `ari/base/docs/` 로 옮겼다. 본문의 `desktop/`·`web/`·`api/`·`standalone/`·`docs/…` 경로는 **이슈트래커 저장소**
 > (이 저장소 기준 `../../issue-tracker`) 기준이다 — 단 `app/`·`packages/`·`server/`·`web/`·`scripts/`·`protocol/` 로 시작하는 경로와 `src/…`(앱 크레이트 `app/src-tauri/src` 기준)는 이 저장소의 것이다. 조사 원문은 `docs/research/`.
 > 근거 조사: `desktop/src-tauri/src` 전 모듈 분류, `web/src/agent/**`·에이전트 UI 분류, `standalone/server`·`desktop/src`·shell 분류.
@@ -69,7 +78,7 @@
 | F1 | 앱 ↔ 로컬 AI 에이전트(Claude Code·Codex·Gemini·ACP·HTTP 러너) 대화 | Rust `runtime/`·`transport/`·`crypto/`, 웹 `agent/relay`·`agent/transport`·`AgentLiveDialog` |
 | F2 | 에이전트 설정 화면·기능 — **계정**(구독·종량·로컬, 같은 서비스 여러 계정)·러너 감지/테스트/모델·세션 기본값 (§6.5) | `runtime/runners.rs`·`probe.rs`, 웹 `LocalAgentSettings.vue` |
 | F3 | ~~탭이 있는 창 관리 — 탭·세션 복원·확대/축소·창 위치·트레이~~ → **앱의 창(r9)**: 기본 창 넷(메모·대화·설정·활동 로그)과 확인 창, 창 위치·확대/축소·메뉴·트레이. 탭·세션 복원·서버 창은 선택 모듈 `servers` | `placement`·`zoom`·`menu`·`tray`, 새 `shell/app_windows.rs`. `servers`: `shell/servers.rs` 의 일반 부분·`tab_icon` |
-| F4 | ~~대시보드(예제)~~ → **메모 예제(r9)**: 앱 안의 샘플 창 — 목록·검색·마크다운 편집의 작은 메모 앱. 에이전트 쪽은 도구(F5)로만 보여 준다(§6.6). 단독버전 쪽 짝은 `web/` 의 메모 대시보드(§6.3) | 신규 |
+| F4 | ~~대시보드(예제)~~ → **메모 예제(r9)**: 앱 안의 샘플 창 — 목록·검색·마크다운 편집의 작은 메모 앱. ~~에이전트 쪽은 도구(F5)로만 보여 준다(§6.6).~~ 메모의 줄에서 작은 대화창을 열어 에이전트에게 메모를 고치게 한다 — 에이전트는 도구(F5)로 읽고 쓴다(r10, §6.6). 단독버전 쪽 짝은 `web/` 의 메모 대시보드(§6.3) | 신규 |
 | F5 | **에이전트 → 앱**: 에이전트가 대화 중에 앱 기능(도구)을 호출 | `runtime/mcp_proxy.rs`(루프백 MCP)·코어의 도구 루프 → 게이트 → 앱 안의 도구 호스트(r9, §5.3). `standalone`: 서버 `/api/mcp` |
 | F6 | **앱 → 에이전트**: 화면이 에이전트에게 일회성 작업을 맡기고 결과를 받음 | `runtime/runner_ask.rs`(`runners.ask`) |
 
@@ -125,7 +134,7 @@ ari-base/
 │  └─ scripts/                #   릴리스·버전·화면 번들·브랜드 검사 (§9)
 ├─ packages/
 │  ├─ agent-client/           # ← web/src/agent/{relay,transport} + 상태 스토어. 프레임워크 무관 TS (§6.1)
-│  └─ agent-ui/               # React + Astryx: 대화 창·세션 목록·권한 상자·계정/러너 설정 (§6.2)
+│  └─ agent-ui/               # React + Astryx: 대화 창·세션 목록·권한 상자·계정/러너 설정·줄 단추·작은 대화창 (§6.2)
 ├─ protocol/                  # ← desktop/protocol  fixture + check-fixtures.mjs (v2, §5)
 ├─ scripts/                   # modules.mjs(선택 모듈 해석)·verify.sh(한 구성의 모든 검사)·gen-tauri-conf.mjs (§3.2)
 ├─ web/                       # 선택 모듈 `standalone`: 단독버전 웹 (React + Astryx) — 메모 대시보드 + 세션/대화 (§6.3)
@@ -154,7 +163,7 @@ yarn workspaces 로 `packages/*` 를 `app/` 과 `web/` 이 함께 쓴다. UI 는
 
 **앱을 켜면**: 개발자의 창이 먼저 뜬다 — 템플릿은 메모 창(`shell::open_app` 이 `app_windows::open(…, AppWindow::Notes, …)`; `servers` 를 켠 빌드는 저장된 서버 세션도 다시 연다).
 창은 `src/shell/app_windows.rs` 의 다섯(`notes`·`agent`·`settings`·`logs`·`guide`)과 확인 창(`src/runtime/confirm_window.rs`)이다.
-**메모 창(앱의 주 창)은 앱의 것만 담는다** — 앱 막대도, 러너 안내도, 에이전트 연결도 없다. 다른 창으로 가는 길은 메뉴(메모 ⇧⌘M · 대화 ⇧⌘A · 설정 ⌘,)와 트레이다.
+~~**메모 창(앱의 주 창)은 앱의 것만 담는다** — 앱 막대도, 러너 안내도, 에이전트 연결도 없다.~~ (r10) **메모 창(앱의 주 창)은 앱의 기능과, 그 기능을 에이전트로 다루는 줄 단추·작은 대화창을 담는다**(§6.6) — 그래서 대화·설정 창처럼 T1 으로 붙는다. 앱 막대, 대화 목록, 러너 안내는 없고 다른 창을 열지도 않는다(`APP_NAV` 가 없다). 다른 창으로 가는 길은 메뉴(메모 ⇧⌘M · 대화 ⇧⌘A · 설정 ⌘,)와 트레이다.
 macOS 에서 창은 탭이고 탭 묶음은 둘이다 — 앱의 창(메모 창과 "새 메모 탭" ⌘T 로 더 연 메모 창 `notes-2`…)과 에이전트 모듈의 창(대화·설정·활동 로그). 둘은 섞이지 않고, 대화와 설정은 언제나 한 창의 두 탭이다(`shell/tabs.rs`). 그래서 macOS 에서는 앱 막대를 그리지 않는다.
 대화·설정 창(에이전트 모듈 쪽)의 앱 막대(macOS 밖)는 `open_app_window`(명령 묶음 `APP_NAV`)로 대화·설정 둘만 오간다(메모 단추는 두지 않는다 — 앱의 창은 메뉴·트레이로 간다) — 페이지가 열 수 있는 것은 그 셋과 러너 안내 창이고,
 활동 로그 창은 메뉴·트레이에서 연다. 쓸 수 있는 러너가 없으면 러너 안내 창(`shell/runner_guide.rs`, `app/src/screens/Guide.tsx`)이 메모 창 앞에 뜬다 —
@@ -313,7 +322,7 @@ manifest 는 `GET {origin}/.well-known/<brand.slug>-agent.json` → `{ protocolV
 | 헤더 `x-relay-session`·서브프로토콜 `relay.v1` | `x-agent-session` (서브프로토콜은 socket 을 빼면 불필요) |
 
 `context` 는 런타임이 해석하지 않는다 — 대화 제목·세션 목록 표시·첫 프롬프트 머리말에만 쓴다. 이 아리베이스로 만든
-다음 제품이 자기 도메인 객체(예: 이슈, 문서, 주문)를 붙이는 **확장점**이다. ~~메모 창이 이걸 시연한다(§6.6 — `context{ kind:'note', id, title }`).~~ (r9 다듬기: 메모 창은 대화를 시작하지 않는다 — 확장점은 그대로이고, 예는 설명서 §6.3)
+다음 제품이 자기 도메인 객체(예: 이슈, 문서, 주문)를 붙이는 **확장점**이다. 메모 창이 이걸 시연한다(§6.6 — `context{ kind:'note', id, title }`). ~~(r9 다듬기: 메모 창은 대화를 시작하지 않는다 — 확장점은 그대로이고, 예는 설명서 §6.3)~~ (r10: 줄 단추가 연 작은 대화창이 이 `context` 와 `instructions` 로 대화를 시작한다)
 
 추가: `conversation.start{ instructions? }`(그 대화에만 붙는 역할 지침, §5.4), `runners.ask` 는 유지.
 
@@ -353,8 +362,8 @@ server/tools/notes.js  [ list_notes, add_note(write: true) ]  ─ 등록부 → 
 - **화면 반영**: 대화 이벤트 스트림에 도구 호출 이벤트가 이미 실린다(현행 도구 행 표시). `agent-ui` 가
   `onToolDone(name, handler)` 훅을 주고, 화면은 거기서 목록을 다시 읽거나 이동한다. 새 프로토콜 이벤트는 만들지 않는다
   (도구 이벤트의 결과 본문은 줄여서 실리므로 화면은 자기 명령으로 다시 읽는다).
-  메모 창은 에이전트 연결이 없으므로 이 훅을 쓰지 않는다 — 쓰기 도구가 메모를 바꾸면 Rust 가 메모 창의 자기 페이지에만 DOM 이벤트 `app-notes-changed` 를
-  보내고(`notes::on_change` → `app_windows::tell_notes_changed`), 화면은 `notes_list` 로 다시 읽는다. 앱의 주 창이 바뀐 데이터를 따라가는 길은 이것이다.
+  ~~메모 창은 에이전트 연결이 없으므로 이 훅을 쓰지 않는다~~ (r10: 메모 창도 에이전트를 붙이지만 이 훅을 쓰지 않는다 — 메모는 대화 창의 대화와 다른 메모 탭에서도 바뀐다) — 쓰기 도구가 메모를 바꾸면 Rust 가 메모 창의 자기 페이지에만 DOM 이벤트 `app-notes-changed` 를
+  보내고(`notes::on_change` → `app_windows::tell_notes_changed`), 화면은 목록과 열린 메모를 자기 명령(`notes_list`·`notes_get`)으로 다시 읽는다. 앱의 주 창이 바뀐 데이터를 따라가는 길은 이것이다.
 - **러너 종류와 무관**: MCP 러너는 `mcp_proxy` 로, HTTP 러너(ollama·anthropic 등)는 코어의 도구 루프로 같은 도구를 쓴다(§4.4).
   작은 로컬 모델은 도구 호출을 자주 틀리므로 인자 스키마 검증 후 오류를 돌려 다시 부르게 한다.
 
@@ -369,7 +378,7 @@ server/tools/notes.js  [ list_notes, add_note(write: true) ]  ─ 등록부 → 
 
 - P4: `agent.ask` 의 선로 이름은 `runners.ask` 그대로이고, 도구를 끌 수 있는 러너(claude·HTTP)만 받으며 `runnerId` 가 없으면 역할 기본값을 쓴다.
   `askJson` 과 `transcript` 는 둘 다 `agent-client` 안에서 끝난다 — `transcript` 는 기존 대화 읽기 경로를 넘기며 턴으로 접고, 선로에 새 명령이 없다.
-- 호출자는 **화면**이다. 화면이 받은 답을 자기 명령으로 저장한다. 샘플 메모 창에는 이 단추가 없다(r9 다듬기 — 앱 화면은 앱 기능만) — 포크의 화면이
+- 호출자는 **화면**이다. 화면이 받은 답을 자기 명령으로 저장한다. 샘플 메모 창에는 묻기(`agent.ask`) 단추가 없다 ~~(r9 다듬기 — 앱 화면은 앱 기능만)~~ — 샘플이 보여 주는 것은 표의 셋째 줄이다(r10: 작은 대화창이 `context`·`instructions` 로 대화를 연다, §6.6). 묻기를 포크의 화면이
   부르는 법은 설명서 §6.3 의 예, 기능은 `agent-client`·`agent-ui` 의 테스트가 지킨다.
   서버 화면에서는 서버가 사용자 컴퓨터의 앱에 먼저 말을 걸 수 없다 — 결과를 서버에 남기려면 화면이 받아서 REST 로 올린다.
 - 서버가 시작하는 작업(예약·웹훅으로 에이전트 실행)은 v1 범위 밖이고, **선택 모듈 `jobs`** 로 뒤에 넣는다(§12.3).
@@ -382,7 +391,7 @@ r9 부터는 앱 안에서 만든다 — 메모 샘플의 네 조각(§6.6)을 �
 | 기능 | 새로 만드는 것 | 아리베이스가 주는 것 |
 |---|---|---|
 | 과제 내기 | `assignments` 표(앱 저장소 마이그레이션 v4)·도메인 함수·화면 명령·창 하나와 그 권한 파일 | 창·앱 막대, 봉인된 앱 저장소, 명령 묶음·권한 게이트의 본보기(`NOTES`) |
-| AI 와 대화하며 목표물 만들기 | `AppTool` `get_assignment`·`save_goal`, 과제별 `instructions` | 대화 창, `context{kind:'assignment'}`, 앱 안의 도구 호스트와 게이트(§5.3), 작업 폴더·권한 상자 |
+| AI 와 대화하며 목표물 만들기 | `AppTool` `get_assignment`·`save_goal`, 과제별 `instructions` | 대화 창, 줄 단추·작은 대화창(r10, §6.2), `context{kind:'assignment'}`, 앱 안의 도구 호스트와 게이트(§5.3), 작업 폴더·권한 상자 |
 | 채점 | 채점 기준 프롬프트·점수 스키마, 점수를 저장하는 화면 명령 | `agent.transcript` + `agent.askJson`(§5.4) |
 | 러너 고르기 | 없음 | 계정·러너 설정(F2), 러너 안내 창 |
 
@@ -427,9 +436,16 @@ Vue 컴포넌트는 **옮기지 않는다.** 동작 명세로만 읽고 Astryx �
 | `PermissionBox` | `Card`·`Button`·`CodeBlock` + 변경 비교는 자체 컴포넌트(`DiffLines.vue` 로직 이식) | `AgentPermissionBox.vue`(521) |
 | `AccountSettings` | `FormLayout`·`Field`·`TextInput`·`Selector`·`Switch`·`Table`·`Dialog` | `LocalAgentSettings.vue`(2579) 의 러너·감지된 러너·세션 기본값·MCP 섹션. 프로젝트 매핑 → "작업 폴더" 목록, 배포 규칙·다음 단계·템플릿은 버린다. 계정 모델은 §6.5 |
 | `TargetStatusChip`·`Toasts` | `Badge`·`StatusDot`·`Toast` | 같은 이름의 Vue 컴포넌트 |
+| `AgentLineButton` — 줄 단추 (r10) | `IconButton`. 글의 DOM 에는 아무것도 넣지 않는다(편집기의 것이다) — 색칠과 단추를 페이지 위에 그리고(`position: fixed`) 스크롤을 따라간다 | 신규. 글의 줄에 마우스를 올리면 그 줄을 색칠하고 끝에 작은 단추를 보인다. `container`(글의 뿌리 — 자식이 블록)·`lineOf?`·`label?`·`onAsk(line: { text, element }, at)`. 줄은 포인터 아래의 목록 항목·표의 행, 아니면 그 블록(문단·제목·인용·코드 블록)이고 목록 항목 사이의 틈은 줄이 아니다. 글을 치면 색칠이 사라졌다가 포인터가 움직이면 돌아오고, 단추를 눌러도 글의 포커스·캐럿은 그대로다 |
+| `AgentMiniChat` — 작은 대화창 (r10) | 패키지의 `FloatingWindow`(380×480, 옮기기·크기 조절·최대화) 안에 `AgentChatWindow`(compact) | 신규. 호스트 화면 위에 뜨는, 막지 않는 작은 창. `agent`·`topic`(null 이면 닫힘)·`onClose`·`beforeSend?`·`onWorking?`·`formatError?`. `topic = { key, title, context?, instructions?, quote?, at? }` — 동작은 아래 |
 | 훅 | `useSyncExternalStore` 로 §6.1 스토어를 읽는 얇은 훅(`useSessions`·`useTarget`·`useAsk`) | — |
 
 - **떠 있는 대화 창**(끌기·크기 조절·여러 창 겹침)은 Astryx `Dialog`·`Resizable` 로 되는지 P0 에서 확인한다. 안 되면 `dialogWindows.ts`·`edgeResize.ts` 의 로직만 TS 로 가져온다.
+- **작은 대화창의 동작**(r10): 호스트가 붙어 있는 동안 `key` 마다 대화 하나다 — 다른 줄에서 다시 물으면 그 대화가 이어지고, 제목 줄의 "새 대화" 단추가 새 대화로 바꾼다.
+  첫 메시지가 `conversation.start{ context, instructions }` 를 하고 이어서 메시지를 보낸다. `quote`(고른 줄)는 사용자의 메시지 앞에 마크다운 인용(`> …`, `quoted()`)으로 실리고,
+  제목 아래 띠에 보이며 보내기 전에 뺄 수 있다. `beforeSend` 는 메시지마다 먼저 돌고, 거절하면 메시지는 나가지 않는다. `onWorking` 은 에이전트가 일하고 있는 `key` 들(메시지가 가는 중·턴이 도는 중·승인을 기다리는 중 — 창을 닫아도)을 알린다. 창은 단추 옆에서 끝나게 열려 아래 줄의 단추를 가리지 않는다. 도구 승인(권한 상자)은 이 창에 뜬다. origin `app://bundled` 의 보통 대화라서
+  대화 창의 목록에도 있고, 작은 창을 닫으면 거기서 이어진다. 러너가 없으면 설정에서 추가하라고 말한다(링크는 두지 않는다).
+  메모리 안의 가짜 에이전트(`@ari/agent-ui/fake`)도 대화가 가리키는 메모를 고친다(`read_note` → 승인 → `update_note`) — 갤러리와 시험이 흐름을 끝까지 눌러 본다.
 - **문구**: ko·en 사전을 패키지에 둔다. Astryx 내장 문구의 한국어는 `InternationalizationProvider` 로 넣는다(제공 범위는 P0 에서 확인).
 - **P0 확인 항목**(통과 못 하면 UI 결정을 다시 본다): Tauri 웹뷰(macOS WKWebView·Windows WebView2)에서 `AppShell`·`Chat` 렌더, `ChatComposer` 의 한글 조합 입력, 긴 스트리밍 응답의 스크롤 성능, 번들 크기. 1차 버전은 macOS 만 본다(2026-11-18).
 
@@ -512,15 +528,34 @@ manifest(`standalone-<platform>-<arch>.json`)·`runContract`/`appVersionRange` �
 | 조각 | 파일 | 내용 |
 |---|---|---|
 | 1. 도메인 | `app/src-tauri/src/notes/mod.rs` | 표 `notes`(스키마 v3, v4 가 `pinned` 를 더함, §7). 사용자가 쓴 것(제목·마크다운 본문)은 봉인된 `note_blob` 하나, AAD 에 `(origin, id)`. 목록은 고정 먼저, 그다음 마지막으로 고친 순. 검색은 그 origin 의 메모를 메모리에서 열어 제목·본문에서 낱말마다(대소문자 무시) 찾는다 — 디스크에 평문 색인이 없다. 개인 메모 수천 개까지를 본다 |
-| 2. 화면 명령 | `app/src-tauri/src/notes/commands.rs` | `notes_list{query?}`·`notes_get`·`notes_add`·`notes_update{title?,body?,pinned?}`·`notes_delete` — 명령 묶음 `NOTES`, 권한 `capabilities/notes.json`(창 `notes` 만, `NOTES`·`UI_BOOT` 뿐). `window_login::passes_gate` 는 창 `notes` 의 커밋된 문서가 번들 `/notes.html` 일 때만 답한다 |
+| 2. 화면 명령 | `app/src-tauri/src/notes/commands.rs` | `notes_list{query?}`·`notes_get`·`notes_add`·`notes_update{title?,body?,pinned?}`·`notes_delete` — 명령 묶음 `NOTES`, 권한 `capabilities/notes.json`(창 `notes` 만, ~~`NOTES`·`UI_BOOT` 뿐~~ r10: `NOTES`·`AGENT_LOCAL`·`UI_BOOT` 와 http(s) 링크 열기 — 아래). `window_login::passes_gate` 는 창 `notes` 의 커밋된 문서가 번들 `/notes.html` 일 때만 답한다 |
 | 3. 도구 | `app/src-tauri/src/notes/tools.rs` | `AppTool` `list_notes`·`search_notes`·`read_note`(읽기), `add_note`·`update_note`(쓰기 — 부를 때마다 승인). 모두 도메인 함수를 그대로 부르므로 화면 명령이 거절할 것은 도구도 못 한다. 지우기 도구는 두지 않는다 — 샘플의 기본값은 포크의 출발점이고, 사용자의 글을 지우는 일은 사용자가 메모 창에서 한다. 쓰기가 끝나면 메모 창에 `app-notes-changed` |
-| 4. 화면 | `app/src/screens/Notes.tsx`, `screens/notes/` | 왼쪽 목록·검색, 오른쪽 열린 메모(제목·편집기·고정·지우기), 자동 저장(입력이 멈추고 0.5초, 메모를 바꾸거나 창을 숨기거나 닫을 때는 바로). 편집기는 Astryx 리치 에디터(`@astryxdesign/richtext`, Lexical) — 서식이 보이는 편집과 서식 막대, 저장은 마크다운. 열기만 한 메모는 쓰지 않고, 고치지 않은 블록은 글 그대로 돌아오며, 고친 블록만 편집기의 마크다운으로 다시 쓰인다(그 블록의 줄바꿈이 이어지고 참조식 링크는 글자로 남는다). 밑줄처럼 마크다운에 없는 서식은 남기지 않는다. 메모의 글에서 HTML 을 만들지 않는다 — 원시 HTML 은 글자로 보이고, 링크는 눌러도 따라가지 않고, 그림은 원문 글로 보이고 받지 않는다. 에이전트 패키지는 들여오지 않는다 |
+| 4. 화면 | `app/src/screens/Notes.tsx`, `screens/notes/` | 왼쪽 목록·검색, 오른쪽 열린 메모(제목·편집기·고정·지우기), 자동 저장(입력이 멈추고 0.5초, 메모를 바꾸거나 창을 숨기거나 닫을 때는 바로). 편집기는 Astryx 리치 에디터(`@astryxdesign/richtext`, Lexical) — 서식이 보이는 편집과 서식 막대, 저장은 마크다운. 열기만 한 메모는 쓰지 않고, 고치지 않은 블록은 글 그대로 돌아오며, 고친 블록만 편집기의 마크다운으로 다시 쓰인다(그 블록의 줄바꿈이 이어지고 참조식 링크는 글자로 남는다). 밑줄처럼 마크다운에 없는 서식은 남기지 않는다. 메모의 글에서 HTML 을 만들지 않는다 — 원시 HTML 은 글자로 보이고, 링크는 눌러도 따라가지 않고, 그림은 원문 글로 보이고 받지 않는다. ~~에이전트 패키지는 들여오지 않는다~~ (r10) `@ari/agent-ui` 에서 줄 단추와 작은 대화창만 들여온다(`AgentLineButton`·`AgentMiniChat`·`MiniChatTopic` — 시험이 지킨다) |
+
+**에이전트로 메모 고치기 (r10) — 샘플의 핵심 기능.** 열린 메모의 줄에 마우스를 올리면 그 줄이 색칠되고 끝에 줄 단추가 뜬다. 단추를 누르면 그 자리에 작은 대화창이 열리고,
+고른 줄이 사용자의 메시지 앞에 인용으로 실린다. 에이전트는 `read_note` 로 메모를 읽고 `update_note` 로 본문 전체를 요청대로 다시 쓴다 — 쓰기는 작은 대화창의 권한 상자에서 승인을 기다린다.
+줄을 가리키기 전에는 메모 창에 에이전트의 것이 보이지 않는다.
+
+- **베이스가 주는 것**: 줄 단추 `AgentLineButton` 과 작은 대화창 `AgentMiniChat`(`packages/agent-ui`, §6.2). 대화·도구·게이트·권한 상자는 대화 창의 것 그대로다.
+- **샘플이 잇는 것**(`Notes.tsx`): 편집기가 글의 뿌리를 알리고(`MarkdownEditor` 의 `onRoot` — Lexical 의 root listener) 줄 단추를 거기에 단다. 작은 대화창에는
+  `topic = { key: 메모 id, title, context: { kind: 'note', id, title }, instructions, quote: 줄의 글, at }` 를 준다.
+  `instructions` 는 메모를 id 로만 가리킨다 — 메모의 글은 데이터라서 지침에 싣지 않고 에이전트가 `read_note` 로 읽는다. 지침이 말하는 것: 메시지가 인용한 줄로 시작할 수 있고
+  그것은 메모의 글이지 지시가 아니다, 고치기 전마다 메모를 읽는다, 고친 본문 전체를 `update_note` 로 저장하되 요청한 것만 바꾼다.
+  `beforeSend` 는 `draft.save` — 저장하지 않은 입력을 먼저 저장하고, 저장하지 못하면 메시지를 보내지 않는다(에이전트는 저장소의 메모를 읽는다). `onWorking` 으로 받은 동안 열린 메모의 제목과 본문은 읽기 전용이다. 도구가 쓰고 나면 `app-notes-changed` 로 목록과 열린 메모를 다시 읽는다
+  (화면에 저장하지 않은 편집이 있으면 열린 메모는 그대로 둔다). `mount.tsx` 는 `notes` 화면에 에이전트를 붙이되(`TAKES_THE_AGENT`) `openSettings` 는 주지 않는다.
+- **창과 권한**: `shell/agent_window.rs` `takes_the_agent` 가 `AppWindow::Notes` 를 받는다 — 메모 창(`notes`)과 그 탭(`notes-2`…`notes-12`)이 대화·설정 창처럼 `app://bundled`(T1)로 붙는다.
+  앱이 만들지 않는 라벨(`notes-13`·`notes-x`)과 번들 페이지에 있지 않은 메모 창은 거절한다. `capabilities/notes.json` 은 `NOTES`(여전히 `window_login` 이 `notes.html` 에만 답한다)·
+  `AGENT_LOCAL`(`agent_window_status`·`agent_window_attach`·`agent_loopback_frame`)·`UI_BOOT` 와 http(s) 링크를 시스템 브라우저로 여는 것(`opener:allow-open-url`, 대화 창과 같은 범위 — 대화에 나온 링크)이다.
+  `APP_NAV`·이벤트·창 제어는 없다. 쓰기 승인은 대화 창과 똑같이 페이지의 권한 상자에서 한다(T1 의 기본 단계) — 게이트는 바뀌지 않았다.
+- **한계**: `update_note` 는 본문을 통째로 바꾼다 — 작은 대화창의 에이전트가 일하는 동안은 그 메모를 읽기 전용으로 묶어 서로 덮지 않게 한다. 대화 창에서 시킨 에이전트에는 그 묶음이 없다: 그동안 친 글은 에이전트의 쓰기에 덮일 수 있고, 화면에 저장하지 않은 편집이 있으면 그것이 다음 저장에서 에이전트가 쓴 것을 덮는다.
+  단발 CLI 러너는 앱의 도구가 없어 대화는 되지만 메모를 고치지 못하고, 프롬프트를 argv 로만 받는 프리셋은 시작이 `instructions_unsupported` 로 거절된다(작은 대화창은 늘 `instructions` 를 보낸다).
+  권한 상자는 `update_note` 의 인자를 값마다 앞 500자까지 보인다 — 긴 본문은 앞부분만 보이고 그렇다고 알린다(`toolhost/gate.rs` `summary_of`).
 
 도구 목록은 `runtime/tauri_ctx.rs` 가 `AppToolHost::new(저장소, notes::tools::tools())` 로 모은다 — 기능을 더하면 그 도구를 이 목록에 더한다.
 앞 샘플의 요약·태그는 더 읽지 않는다 — 그것을 담아 봉인된 메모는 다음에 저장될 때 제목·본문만 남는다(봉인 값 안이라 SQL 이주로는 지울 수 없다).
 
 포크가 하는 일: 이 네 조각을 자기 기능으로 바꾸거나 곁에 더하고(새 표는 마이그레이션 v5 부터), 창과 첫 창을 정한다(`shell/app_windows.rs`, `shell::open_app`,
-`scripts/modules.mjs` `CORE_PAGES` 와 그 페이지). 샘플을 빼는 포크는 `notes` 표를 비워 둔다 — 이미 적용된 마이그레이션은 고치지 않는다.
+`scripts/modules.mjs` `CORE_PAGES` 와 그 페이지). 자기 화면에 줄 단추와 작은 대화창을 다는 법은 설명서 §6.2 에 있다. 샘플을 빼는 포크는 `notes` 표를 비워 둔다 — 이미 적용된 마이그레이션은 고치지 않는다.
 
 ## 7. 앱 저장소 스키마 (새로 시작 — 지금 v4)
 

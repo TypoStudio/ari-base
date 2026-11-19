@@ -229,11 +229,12 @@ export function createFakeApi(options: { lang?: 'ko' | 'en'; state?: FakeState; 
         window.dispatchEvent(new Event('app-notes-changed'))
         return { id }
       },
-      read_note: async (args) => copy(findNote(String(args.id))),
+      // As the app's own tools answer (`notes/tools.rs`): the note under `note`.
+      read_note: async (args) => ({ note: copy(findNote(String(args.id))) }),
       update_note: async (args) => {
-        const id = updateNote(String(args.id), { body: String(args.body) }).id
+        const note = copy(updateNote(String(args.id), { body: String(args.body) }))
         window.dispatchEvent(new Event('app-notes-changed'))
-        return { id }
+        return { note }
       },
     },
   })

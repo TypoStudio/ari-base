@@ -21,6 +21,8 @@ export function useDraft(api: AppApi, onSaved: (note: Note) => void) {
   const live = useRef({ note: null as Note | null, title: '', body: '' })
   const timer = useRef<ReturnType<typeof setTimeout>>(undefined)
   const writing = useRef<Promise<void>>(Promise.resolve())
+  // Why the last write did not happen, until one does.
+  const failed = useRef<unknown>(null)
   const saved = useRef(onSaved)
   saved.current = onSaved
 
@@ -46,10 +48,12 @@ export function useDraft(api: AppApi, onSaved: (note: Note) => void) {
         const stored = await api.updateNote(id, change)
         if (live.current.note?.id === id) live.current.note = stored
         setNote((n) => (n?.id === id ? stored : n))
+        failed.current = null
         setError(null)
         setState(patch() ? 'pending' : 'saved')
         saved.current(stored)
       } catch (e) {
+        failed.current = e
         setError(e)
         setState('failed')
       }
@@ -107,6 +111,11 @@ export function useDraft(api: AppApi, onSaved: (note: Note) => void) {
     setBody: (v: string) => edit('body', v),
     open,
     flush,
+    /** As `flush`, for one who goes on only if the store has it (the agent reads the note there): rejects when the write failed. */
+    save: useCallback(async () => {
+      await flush()
+      if (failed.current) throw failed.current
+    }, [flush]),
     /**
      * The stored note changed without an edit here (a tool call): take it as it is — unless another
      * note is open by now, or something was typed while it was being read; those edits are kept.

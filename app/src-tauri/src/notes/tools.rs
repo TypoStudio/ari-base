@@ -1,6 +1,6 @@
 //! The notes' agent tools (piece 3 of 4): what the agent may do with notes, as [`AppTool`]s for the
-//! in-app tool host. This is how a user works on a note with the agent: in the memo window's small chat or the conversation window,
-//! the agent reading and writing through these.
+//! in-app tool host. This is how a user works on a note with the agent: in the memo window's small
+//! chat or the conversation window, the agent reading and writing through these.
 //!
 //! Each runs the domain's own function, so a tool can do nothing the notes commands would refuse.
 //! `add_note` and `update_note` are writes: the gate asks the user before each call (`write: true`).

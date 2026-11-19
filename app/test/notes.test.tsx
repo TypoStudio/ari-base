@@ -276,6 +276,51 @@ describe('asking the agent from a line of the note', () => {
     await within(chat).findByText('The note is changed.')
   })
 
+  it('holds the note still while the agent works on it, and gives it back afterwards', async () => {
+    show('notes')
+    fireEvent.click(await row('Groceries'))
+    await waitFor(() => expect(titleField().value).toBe('Groceries'))
+    const editable = () => lexical('Body').isEditable()
+    expect(editable()).toBe(true)
+    hoverLine('Eggs')
+    fireEvent.click(screen.getByRole('button', { name: ASK }))
+    const chat = await screen.findByRole('dialog', { name: 'Chat with the agent — Groceries' })
+    await say(chat, 'Please fix this line')
+    // The approval waits: nothing can be typed under the body the agent is about to replace.
+    await within(chat).findByRole('button', { name: 'Allow once' })
+    expect(editable()).toBe(false)
+    expect(titleField().readOnly).toBe(true)
+    expect(screen.getByText(/The agent is working on this note/)).toBeTruthy()
+    // Another note is not held.
+    fireEvent.click(await row('Reading list'))
+    await waitFor(() => expect(titleField().value).toBe('Reading list'))
+    expect(editable()).toBe(true)
+    fireEvent.click(await row('Groceries'))
+    await waitFor(() => expect(titleField().value).toBe('Groceries'))
+    expect(editable()).toBe(false)
+
+    fireEvent.click(within(chat).getByRole('button', { name: 'Allow once' }))
+
+    await waitFor(() => expect(bodyField().value).toBe('- Milk\n- **Eggs**\n- Apples\n'))
+    await waitFor(() => expect(editable()).toBe(true))
+    expect(titleField().readOnly).toBe(false)
+  })
+
+  it('does not ask the agent when what was typed could not be stored', async () => {
+    const f = show('notes')
+    fireEvent.click(await row('Groceries'))
+    await waitFor(() => expect(titleField().value).toBe('Groceries'))
+    const start = vi.spyOn(f.api.agent, 'start')
+    f.api.updateNote = () => Promise.reject(new Error('storage_locked'))
+    typeAtEnd(lexical('Body'), ' and bread')
+    hoverLine('Eggs')
+    fireEvent.click(screen.getByRole('button', { name: ASK }))
+    const chat = await screen.findByRole('dialog', { name: 'Chat with the agent — Groceries' })
+    await say(chat, 'Please fix this line')
+    await within(chat).findByText(/storage_locked/)
+    expect(start).not.toHaveBeenCalled()
+  })
+
   it('leaves the note as it was when the change is refused', async () => {
     show('notes')
     fireEvent.click(await row('Groceries'))

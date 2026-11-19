@@ -17,9 +17,9 @@ function agentWithNote() {
   const note = { id: 'note_1', body: '- 우유\n- 달걀 한 판\n' }
   const update = vi.fn(async (args: Record<string, unknown>) => {
     note.body = String(args.body)
-    return { id: note.id }
+    return { note: { ...note } }
   })
-  const agent = createFakeAgent({ lang: 'ko', stepMs: 0, tools: { read_note: async () => ({ ...note }), update_note: update } })
+  const agent = createFakeAgent({ lang: 'ko', stepMs: 0, tools: { read_note: async () => ({ note: { ...note } }), update_note: update } })
   return { agent, note, update }
 }
 const say = async (text: string) => {
@@ -120,6 +120,66 @@ describe('AgentMiniChat', () => {
     await screen.findByText(/runner_required/)
     expect(within(screen.getByTestId('agent-mini-chat')).getByRole('textbox').textContent).toBe('고쳐 줘')
     expect(screen.getByTestId('mini-quote')).toBeTruthy()
+  })
+
+  test('says which subjects the agent is at work on, from the send until the turn and its approval are over — also with the window closed', async () => {
+    const { agent } = agentWithNote()
+    const onWorking = vi.fn()
+    const last = () => onWorking.mock.calls.at(-1)?.[0]
+    const view = renderUi(<AgentMiniChat agent={agent} topic={topic()} onClose={() => {}} onWorking={onWorking} />)
+    expect(last()).toEqual([])
+    await say('굵게 고쳐 줘')
+    await waitFor(() => expect(last()).toEqual(['note_1']))
+    await screen.findByRole('button', { name: '이번만 허용' })
+    // Closed while the approval waits: the subject is still being worked on.
+    view.rerender(<AgentMiniChat agent={agent} topic={null} onClose={() => {}} onWorking={onWorking} />)
+    expect(screen.queryByTestId('agent-mini-chat')).toBeNull()
+    expect(last()).toEqual(['note_1'])
+    view.rerender(<AgentMiniChat agent={agent} topic={topic({ quote: undefined })} onClose={() => {}} onWorking={onWorking} />)
+    fireEvent.click(await screen.findByRole('button', { name: '이번만 허용' }))
+    await waitFor(() => expect(last()).toEqual([]))
+  })
+
+  test('a message does not go when the host could not store what the agent is to read', async () => {
+    const { agent } = agentWithNote()
+    const start = vi.spyOn(agent, 'start')
+    renderUi(<AgentMiniChat agent={agent} topic={topic()} onClose={() => {}} beforeSend={() => Promise.reject(new Error('not_saved'))} />)
+    await say('고쳐 줘')
+    await screen.findByText(/not_saved/)
+    expect(start).not.toHaveBeenCalled()
+    expect(within(screen.getByTestId('agent-mini-chat')).getByRole('textbox').textContent).toBe('고쳐 줘')
+  })
+
+  test('a first message that starts the conversation but does not land comes back in its box, and the retry starts no second one', async () => {
+    const { agent } = agentWithNote()
+    const start = vi.spyOn(agent, 'start')
+    const send = vi.spyOn(agent, 'send').mockRejectedValueOnce(new Error('offline'))
+    renderUi(<AgentMiniChat agent={agent} topic={topic()} onClose={() => {}} />)
+    await say('고쳐 줘')
+    await waitFor(() => expect(within(screen.getByTestId('agent-mini-chat')).getByRole('textbox').textContent).toBe('고쳐 줘'))
+    expect(screen.getByTestId('mini-quote')).toBeTruthy()
+    await say('고쳐 줘')
+    await waitFor(() => expect(send).toHaveBeenCalledTimes(2))
+    expect(start).toHaveBeenCalledTimes(1)
+    expect(send.mock.calls[1]![1]).toBe('> 달걀 한 판\n\n고쳐 줘')
+  })
+
+  test('the unsent text stays with its subject through closing and asking again', () => {
+    const { agent } = agentWithNote()
+    const view = renderUi(<AgentMiniChat agent={agent} topic={topic()} onClose={() => {}} />)
+    const box = () => within(screen.getByTestId('agent-mini-chat')).getByRole('textbox')
+    box().textContent = '쓰다 만 글'
+    fireEvent.input(box())
+    view.rerender(<AgentMiniChat agent={agent} topic={null} onClose={() => {}} />)
+    view.rerender(<AgentMiniChat agent={agent} topic={topic({ quote: '우유' })} onClose={() => {}} />)
+    expect(box().textContent).toBe('쓰다 만 글')
+  })
+
+  test('opens beside the point it was asked from, ending before it', () => {
+    const { agent } = agentWithNote()
+    renderUi(<AgentMiniChat agent={agent} topic={topic({ at: { x: 900, y: 100 } })} onClose={() => {}} />)
+    const style = screen.getByTestId('floating-window').style
+    expect([style.left, style.top, style.width]).toEqual(['512px', '100px', '380px'])
   })
 
   test('closing asks the host, which takes the topic away', () => {

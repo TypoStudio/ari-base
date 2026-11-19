@@ -2,7 +2,7 @@ import { describe, expect, test, vi } from 'vitest'
 import { fireEvent, screen } from '@testing-library/react'
 import { useState } from 'react'
 import { renderUi } from '../../test/render'
-import { AgentLineButton, type AgentLine } from './AgentLineButton'
+import { AgentLineButton, lineText, type AgentLine } from './AgentLineButton'
 
 const ASK = '이 줄을 에이전트에게 요청'
 
@@ -30,6 +30,19 @@ function Text({ onAsk }: { onAsk: (line: AgentLine) => void }) {
   )
 }
 const hover = (text: string) => fireEvent.pointerMove(screen.getByText(text))
+
+describe('lineText', () => {
+  const el = (html: string) => {
+    const host = document.createElement('div')
+    host.innerHTML = html
+    return host.firstElementChild as HTMLElement
+  }
+  test('keeps the breaks inside a line, tells the cells of a row apart, and leaves a nested list out', () => {
+    expect(lineText(el('<code>foo()<br>bar()</code>'))).toBe('foo()\nbar()')
+    expect(lineText(el('<table><tbody><tr><td>a</td><td> b </td></tr></tbody></table>').querySelector('tr')!)).toBe('a | b')
+    expect(lineText(el('<li>One <b>bold</b><ul><li>Nested</li></ul></li>'))).toBe('One bold')
+  })
+})
 
 describe('AgentLineButton', () => {
   test('nothing shows until a line is hovered; then its button hands the line over', () => {
@@ -59,6 +72,13 @@ describe('AgentLineButton', () => {
     expect(onAsk.mock.calls.map((c) => c[0].text)).toEqual(['Nested', 'Two', 'One'])
   })
 
+  test('the gap between the items of a list is no line', () => {
+    renderUi(<Text onAsk={() => {}} />)
+    hover('Two')
+    fireEvent.pointerMove(screen.getByText('Two').parentElement!)
+    expect(screen.queryByTestId('agent-line')).toBeNull()
+  })
+
   test('leaving the text takes the button away, leaving for the button does not', () => {
     renderUi(<Text onAsk={() => {}} />)
     const text = screen.getByTestId('text')
@@ -67,6 +87,16 @@ describe('AgentLineButton', () => {
     expect(screen.getByRole('button', { name: ASK })).toBeTruthy()
     fireEvent.pointerLeave(text, { relatedTarget: document.body })
     expect(screen.queryByRole('button', { name: ASK })).toBeNull()
+  })
+
+  test('a line that is gone from the text is not handed over', () => {
+    const onAsk = vi.fn()
+    renderUi(<Text onAsk={onAsk} />)
+    hover('A heading')
+    screen.getByText('A heading').remove()
+    fireEvent.click(screen.getByRole('button', { name: ASK }))
+    expect(onAsk).not.toHaveBeenCalled()
+    expect(screen.queryByTestId('agent-line')).toBeNull()
   })
 
   test('typing takes the tint off the line being typed in', () => {

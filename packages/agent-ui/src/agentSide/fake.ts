@@ -129,8 +129,8 @@ export function createFakeAgent(opts: FakeAgentOptions = {}): AgentSide {
    * their message) is set in bold, or a line is added at the end when there is none to find.
    */
   async function reviseNote(id: string, noteId: string, text: string) {
-    const read = (await tools.read_note!({ id: noteId })) as { body?: unknown }
-    const body = typeof read.body === 'string' ? read.body : ''
+    const read = (await tools.read_note!({ id: noteId })) as { note?: { body?: unknown } }
+    const body = typeof read.note?.body === 'string' ? read.note.body : ''
     const line = /^> (.+)$/m.exec(text)?.[1]?.trim()
     const lines = body.split('\n')
     const at = line ? lines.findIndex((l) => l.includes(line)) : -1
