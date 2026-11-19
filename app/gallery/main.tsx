@@ -36,6 +36,7 @@ function Gallery() {
     ['logs', '로그', 'Logs'],
     ['standalone', '단독버전', 'Standalone'],
     ['confirm', '확인', 'Confirm'],
+    ['guide', '러너 안내', 'Runner guide'],
   ]
   return (
     <>

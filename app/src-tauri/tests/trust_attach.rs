@@ -47,11 +47,19 @@ use tauri::Url;
 
 const BUNDLED_PAGE: &str = "tauri://localhost/notes.html";
 /// Windows that take the agent at T1, one per test: server windows where the `servers` module is on,
-/// as these tests were written, and the app's own windows in a build without it.
+/// as these tests were written, and the app's own windows in a build without it. Only the agent and
+/// settings windows take it (the memo window is the app's own screen), so without `servers` two of
+/// the three tests share a window and take [`one_at_a_time`] to keep their commits apart.
 #[cfg(feature = "servers")]
 const T1_WINDOWS: [&str; 3] = ["server-701", "server-703", "server-704"];
 #[cfg(not(feature = "servers"))]
-const T1_WINDOWS: [&str; 3] = ["notes", "agent", "settings"];
+const T1_WINDOWS: [&str; 3] = ["agent", "settings", "agent"];
+
+/// Held by each test that commits into a `T1_WINDOWS` window.
+fn one_at_a_time() -> std::sync::MutexGuard<'static, ()> {
+    static LOCK: Mutex<()> = Mutex::new(());
+    LOCK.lock().unwrap_or_else(|e| e.into_inner())
+}
 /// What a T1 window sent to someone else's server is refused with: not trusted in a server window,
 /// and not a window that shows servers at all without that module.
 #[cfg(feature = "servers")]
@@ -316,6 +324,7 @@ async fn live_standalone(dir: &std::path::Path, port: u16) -> (Arc<Supervisor>, 
 async fn a_bundled_page_attaches_at_t1_and_opens_a_session_through_the_window_relay() {
     let app = App::boot();
     let browser = TestBrowser::new();
+    let _serial = one_at_a_time();
     let label = T1_WINDOWS[0];
     commit(label, BUNDLED_PAGE);
 
@@ -398,6 +407,7 @@ async fn a_window_on_the_live_standalone_origin_attaches_at_t2_and_opens_a_sessi
 async fn a_bundled_window_that_navigates_to_a_server_loses_its_approval() {
     let app = App::boot();
     let browser = TestBrowser::new();
+    let _serial = one_at_a_time();
     let label = T1_WINDOWS[1];
     commit(label, BUNDLED_PAGE);
     let (document, pairing) = app.attach(label, false, &browser).expect("attached at T1");
@@ -444,6 +454,7 @@ async fn a_bundled_window_that_navigates_to_a_server_loses_its_approval() {
 async fn an_attach_for_an_earlier_document_is_refused() {
     let app = App::boot();
     let browser = TestBrowser::new();
+    let _serial = one_at_a_time();
     let label = T1_WINDOWS[2];
     commit(label, BUNDLED_PAGE);
     let earlier = agent_document(label).unwrap();
@@ -626,13 +637,13 @@ async fn the_attach_answer_has_the_same_shape_at_both_levels() {
     supervisor.stop().await;
 }
 
-/// The confirmation, log and external windows take no agent, whatever page is in them — and an
+/// The memo, runner guide, confirmation, log and external windows take no agent, whatever page is in them — and an
 /// approval made for one some other way relays nothing.
 #[tokio::test]
 async fn a_bundled_page_in_a_window_that_takes_no_agent_is_refused() {
     let app = App::boot();
     let browser = TestBrowser::new();
-    for label in ["confirm", "logs", "ext-1"] {
+    for label in ["notes", "guide", "confirm", "logs", "ext-1"] {
         commit(label, BUNDLED_PAGE);
         assert!(on_bundled_page(label), "{label}");
         let document = agent_document(label).unwrap();

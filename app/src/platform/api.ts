@@ -51,15 +51,28 @@ export interface Usage {
   output: number
   costUsd?: number
 }
-/** One memo of the notes sample (`src-tauri/src/notes`). Times are ms since the epoch. */
+/** One note of the notes sample (`src-tauri/src/notes`). The body is Markdown, as written. Times are ms since the epoch. */
 export interface Note {
   id: string
   title: string
   body: string
-  summary: string | null
-  tags: string[]
+  pinned: boolean
   createdAt: number
   updatedAt: number
+}
+/** A row of the notes list: the note without its body, and the body's start as plain text. */
+export interface NoteSummary {
+  id: string
+  title: string
+  excerpt: string
+  pinned: boolean
+  createdAt: number
+  updatedAt: number
+}
+export interface NotePatch {
+  title?: string
+  body?: string
+  pinned?: boolean
 }
 /** The app's own windows a page may open (`open_app_window`). */
 export type AppWindow = 'notes' | 'agent' | 'settings' | 'guide'
@@ -146,10 +159,12 @@ export interface AppApi {
   standaloneDeletePackage(): Promise<StandaloneView>
   openLink(url: string): Promise<void>
   openWindow(window: AppWindow, options?: OpenWindowOptions): Promise<void>
-  listNotes(): Promise<Note[]>
+  /** Pinned first, then the last edited; those matching every word of `query` in title or body. */
+  listNotes(query?: string): Promise<NoteSummary[]>
+  getNote(id: string): Promise<Note>
   addNote(input: { title: string; body?: string }): Promise<Note>
+  updateNote(id: string, patch: NotePatch): Promise<Note>
   deleteNote(id: string): Promise<boolean>
-  setNoteSummary(id: string, summary: string, tags: string[]): Promise<Note>
   runnerStatus(): Promise<RunnerStatusView>
   closeRunnerGuide(): Promise<void>
 }

@@ -150,13 +150,13 @@ pub enum Trust {
     Standalone,
 }
 
-/// The windows a bundled page takes the agent in: the notes, agent and settings windows, and the
-/// server windows with that module. Not the confirmation or log window, and not an external window,
+/// The windows a bundled page takes the agent in: the agent and settings windows, and the server
+/// windows with that module. Not the app's own main window (the memo window carries nothing of the
+/// agent), not the runner guide, the confirmation or log window, and not an external window,
 /// whatever page they show.
 fn takes_the_agent(label: &str) -> bool {
     use super::app_windows::AppWindow;
-    is_server_window(label)
-        || matches!(AppWindow::from_label(label), Some(AppWindow::Notes | AppWindow::Agent | AppWindow::Settings))
+    is_server_window(label) || matches!(AppWindow::from_label(label), Some(AppWindow::Agent | AppWindow::Settings))
 }
 
 /// A window that shows servers. None without the `servers` module, so no web origin is ever a
@@ -529,8 +529,10 @@ mod tests {
         let cases: &[(&str, &str, bool, bool, Result<Trust, Refusal>)] = &[
             // T1.
             ("settings", BUNDLED, true, false, Ok(Trust::Bundled)),
-            ("notes", BUNDLED, true, false, Ok(Trust::Bundled)),
             ("agent", BUNDLED, true, true, Ok(Trust::Bundled)),
+            // The memo window and the runner guide do not take the agent.
+            ("notes", BUNDLED, true, false, Err(Refusal::NotServerWindow)),
+            ("guide", BUNDLED, true, false, Err(Refusal::NotServerWindow)),
             ("notes", BUNDLED, false, false, Err(Refusal::NotServerWindow)),
             ("agent", BUNDLED, false, true, Err(Refusal::NotServerWindow)),
             ("confirm", BUNDLED, true, false, Err(Refusal::NotServerWindow)),

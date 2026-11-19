@@ -173,6 +173,18 @@ pub async fn open_app_window(
     Ok(())
 }
 
+/// Tells the memo window's page that the notes changed other than through it (an agent's tool call):
+/// a DOM event, `app-notes-changed`, with nothing in it — the page reads the list again over its own
+/// commands. Only to that window's own page, as a signal is.
+pub fn tell_notes_changed(app: &AppHandle) {
+    let label = AppWindow::Notes.label();
+    if let Some(window) = app.get_webview_window(label) {
+        if super::window_login::on_bundled_page_at(label, &format!("/{}", AppWindow::Notes.page())) {
+            let _ = window.eval("window.dispatchEvent(new Event('app-notes-changed'))");
+        }
+    }
+}
+
 /// Opens `window`, or brings it forward if it is already there, and tells its page `signal`.
 pub fn open(app: &AppHandle, window: AppWindow, signal: Option<Signal>) {
     let label = window.label();

@@ -1,7 +1,7 @@
 {
   "$schema": "../gen/schemas/desktop-schema.json",
   "identifier": "app-nav",
-  "description": "Moving between the app's own windows (shell::app_windows::open_app_window) from the settings window's app bar. Local pages only. The notes and agent windows hold the same command in their own files. Listed in src/command_names.rs (APP_NAV); a test holds the two equal.",
+  "description": "Moving between the app's own windows (shell::app_windows::open_app_window) from the settings window's app bar. Local pages only. The agent and guide windows hold the same command in their own files. Listed in src/command_names.rs (APP_NAV); a test holds the two equal.",
   "windows": [
     "settings"
   ],

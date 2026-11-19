@@ -1,5 +1,4 @@
-import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react'
-import { useLang } from '@ari/agent-ui'
+import { createContext, useCallback, useContext, useEffect, useRef, useState, type ReactNode } from 'react'
 import { Banner } from '@astryxdesign/core/Banner'
 import { Button } from '@astryxdesign/core/Button'
 import { Heading } from '@astryxdesign/core/Heading'
@@ -7,6 +6,10 @@ import { Spinner } from '@astryxdesign/core/Spinner'
 import { Text } from '@astryxdesign/core/Text'
 /** Whether this build carries an optional module (scripts/modules.mjs). */
 export const hasModule = (name: 'servers' | 'standalone') => __MODULES__.includes(name)
+/** The screens' language, set once by `App`. The app's own: the app's screens need no agent package for it. */
+const LangContext = createContext<'ko' | 'en'>('en')
+export const LangProvider = LangContext.Provider
+export const useLang = () => useContext(LangContext)
 export const useWords = () => {
   const lang = useLang()
   return useCallback((ko: string, en: string) => (lang === 'ko' ? ko : en), [lang])

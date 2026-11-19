@@ -2,6 +2,7 @@
 // (`app-focus-conversation`, `app-show-accounts`), over the fake API.
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { describe, expect, it, vi } from 'vitest'
+import { EditorView } from '@codemirror/view'
 import { App, type ScreenName } from '../src/App'
 import { createFakeApi, type FakeState } from '../src/platform/fake'
 import { createTauriApi, type Invoke } from '../src/platform/tauri'
@@ -15,96 +16,171 @@ function show(page: ScreenName, state: FakeState = 'ready', lang: 'ko' | 'en' = 
 }
 const click = async (name: string) => fireEvent.click(await screen.findByRole('button', { name }))
 const opened = (f: ReturnType<typeof createFakeApi>) => f.calls.filter((c) => c.name === 'openWindow').map((c) => c.args)
-const noteRow = async (title: string) => (await screen.findByRole('article', { name: title })) as HTMLElement
+const row = async (title: string) => (await screen.findByRole('button', { name: new RegExp(`^(Pinned )?${title}`) })) as HTMLElement
+const rowTitles = () =>
+  [...document.querySelectorAll('.note-row .note-row-title')].map((e) => e.textContent ?? '')
+const titleField = () => screen.getByRole('textbox', { name: 'Title' }) as HTMLInputElement
+// The body is CodeMirror: written to and read through its view, as a keystroke's transaction would.
+const bodyField = () => {
+  const view = EditorView.findFromDOM(screen.getByRole('textbox', { name: 'Body (Markdown)' }))!
+  return {
+    get value() {
+      return view.state.doc.toString()
+    },
+    set value(text: string) {
+      view.dispatch({ changes: { from: 0, to: view.state.doc.length, insert: text } })
+    },
+  }
+}
+const updates = (f: ReturnType<typeof createFakeApi>) => f.calls.filter((c) => c.name === 'updateNote').map((c) => c.args)
+const type = (field: HTMLInputElement | { value: string }, value: string) =>
+  field instanceof HTMLElement ? fireEvent.change(field, { target: { value } }) : act(() => void (field.value = value))
 
 describe('notes window', () => {
-  it('lists newest first, adds a note and deletes one only after the in-page confirmation', async () => {
-    const f = show('notes')
-    await noteRow('Groceries')
-    expect(screen.getAllByRole('article').map((a) => a.getAttribute('aria-labelledby'))).toEqual(['note_2-title', 'note_1-title'])
-    fireEvent.change(screen.getByRole('textbox', { name: 'Title' }), { target: { value: '  Call the plumber  ' } })
-    fireEvent.change(screen.getByRole('textbox', { name: /Body/ }), { target: { value: 'Kitchen tap' } })
-    await click('Add note')
-    await noteRow('Call the plumber')
-    expect(screen.getAllByRole('article')[0]!.textContent).toContain('Call the plumber')
-    expect((screen.getByRole('textbox', { name: 'Title' }) as HTMLInputElement).value).toBe('')
-
-    fireEvent.click(within(await noteRow('Groceries')).getByRole('button', { name: 'Delete' }))
-    const ask = await screen.findByRole('alertdialog')
-    fireEvent.click(within(ask).getByRole('button', { name: 'Cancel' }))
-    expect(f.calls.some((c) => c.name === 'deleteNote')).toBe(false)
-    fireEvent.click(within(await noteRow('Groceries')).getByRole('button', { name: 'Delete' }))
-    fireEvent.click(within(await screen.findByRole('alertdialog')).getByRole('button', { name: 'Delete' }))
-    await waitFor(() => expect(screen.queryByRole('article', { name: 'Groceries' })).toBeNull())
-    expect(f.calls).toContainEqual({ name: 'deleteNote', args: 'note_1' })
+  it('lists pinned notes first, then the last edited, and opens the first', async () => {
+    show('notes')
+    await row('Groceries')
+    expect(rowTitles()).toEqual(['Reading list', 'Prepare next week’s talk', 'Groceries', 'Trip to Busan'])
+    await waitFor(() => expect(titleField().value).toBe('Reading list'))
+    expect(screen.getByLabelText('Pinned')).toBeTruthy()
   })
 
-  it('talks about a note: starts with its context and instructions, then opens the agent window on it', async () => {
+  it('makes a note, names it and writes its Markdown body after a pause in typing', async () => {
     const f = show('notes')
-    const start = vi.spyOn(f.api.agent, 'start')
-    fireEvent.click(within(await noteRow('Groceries')).getByRole('button', { name: 'Talk to the agent' }))
-    await waitFor(() => expect(opened(f)).toHaveLength(1))
-    expect(start).toHaveBeenCalledWith({
-      context: { kind: 'note', id: 'note_1', title: 'Groceries' },
-      instructions: expect.stringContaining('note with id note_1'),
-    })
-    const id = await start.mock.results[0]!.value
-    expect(opened(f)).toEqual([{ window: 'agent', conversationId: id }])
+    await row('Groceries')
+    await click('New note')
+    await waitFor(() => expect(titleField().value).toBe('Untitled'))
+    type(titleField(), 'Call the plumber')
+    type(bodyField(), '- [ ] kitchen tap\n- [ ] **bathroom**\n')
+    expect(screen.getByText('Edited')).toBeTruthy()
+    await waitFor(() => expect(screen.getByText('Saved')).toBeTruthy(), { timeout: 3000 })
+    const last = updates(f).at(-1) as { title?: string; body?: string }
+    expect(last).toMatchObject({ title: 'Call the plumber', body: '- [ ] kitchen tap\n- [ ] **bathroom**\n' })
+    await waitFor(() => expect(rowTitles()[1]).toBe('Call the plumber'), { timeout: 3000 })
+  })
+
+  it('keeps the last keystrokes when another note is opened at once', async () => {
+    const f = show('notes')
+    await waitFor(() => expect(titleField().value).toBe('Reading list'))
+    type(bodyField(), 'first')
+    type(bodyField(), 'first, then the last keystroke')
+    fireEvent.click(await row('Groceries'))
+    await waitFor(() => expect(titleField().value).toBe('Groceries'))
+    expect(updates(f)).toEqual([{ id: 'note_3', body: 'first, then the last keystroke' }])
+    fireEvent.click(await row('Reading list'))
+    await waitFor(() => expect(bodyField().value).toBe('first, then the last keystroke'))
+  })
+
+  it('writes at once when the window is hidden or closed, not after the pause', async () => {
+    const f = show('notes')
+    await waitFor(() => expect(titleField().value).toBe('Reading list'))
+    type(bodyField(), 'typed just before closing')
+    act(() => void window.dispatchEvent(new Event('blur')))
+    await waitFor(() => expect(updates(f)).toEqual([{ id: 'note_3', body: 'typed just before closing' }]))
+    type(bodyField(), 'and before hiding')
+    act(() => void window.dispatchEvent(new Event('pagehide')))
+    await waitFor(() => expect(updates(f)).toHaveLength(2))
+  })
+
+  it('does not write a blank title, and writes the body beside it', async () => {
+    const f = show('notes')
+    await waitFor(() => expect(titleField().value).toBe('Reading list'))
+    type(titleField(), '   ')
+    type(bodyField(), 'body only')
+    act(() => void window.dispatchEvent(new Event('blur')))
+    await waitFor(() => expect(updates(f)).toEqual([{ id: 'note_3', body: 'body only' }]))
+  })
+
+  it('pins and unpins: a pinned note goes first, and pinning is not an edit', async () => {
+    const f = show('notes')
+    fireEvent.click(await row('Trip to Busan'))
+    await waitFor(() => expect(titleField().value).toBe('Trip to Busan'))
+    await click('Pin')
+    await waitFor(() => expect(rowTitles().slice(0, 2)).toEqual(['Reading list', 'Trip to Busan']))
+    expect(updates(f)).toEqual([{ id: 'note_4', pinned: true }])
+    await click('Unpin')
+    await waitFor(() => expect(rowTitles().at(-1)).toBe('Trip to Busan'))
+  })
+
+  it('deletes a note only after the confirmation', async () => {
+    const f = show('notes')
+    fireEvent.click(await row('Groceries'))
+    await waitFor(() => expect(titleField().value).toBe('Groceries'))
+    await click('Delete')
+    fireEvent.click(within(await screen.findByRole('alertdialog')).getByRole('button', { name: 'Cancel' }))
+    expect(f.calls.some((c) => c.name === 'deleteNote')).toBe(false)
+    await click('Delete')
+    fireEvent.click(within(await screen.findByRole('alertdialog')).getByRole('button', { name: 'Delete' }))
+    await waitFor(() => expect(rowTitles()).not.toContain('Groceries'))
+    expect(f.calls).toContainEqual({ name: 'deleteNote', args: 'note_1' })
+    expect(screen.getByText('Choose a note')).toBeTruthy()
+  })
+
+  it('searches titles and bodies, and says when nothing matches', async () => {
+    show('notes')
+    await row('Groceries')
+    const search = screen.getByRole('searchbox', { name: 'Search notes' })
+    fireEvent.change(search, { target: { value: 'EGGS' } })
+    await waitFor(() => expect(rowTitles()).toEqual(['Groceries']))
+    fireEvent.change(search, { target: { value: 'nothing like this' } })
+    await screen.findByText('No matching notes')
+    fireEvent.change(search, { target: { value: '' } })
+    await waitFor(() => expect(rowTitles()).toHaveLength(4))
+  })
+
+  it('searches in Korean', async () => {
+    show('notes', 'ready', 'ko')
+    await screen.findByRole('button', { name: /장 볼 것/ })
+    fireEvent.change(screen.getByRole('searchbox', { name: '메모 검색' }), { target: { value: '숙소' } })
+    await waitFor(() => expect(rowTitles()).toEqual(['여행 계획']))
+  })
+
+  it('says there are no notes yet, and that the note opens on the right', async () => {
+    show('notes', 'empty')
+    await screen.findByText('No notes yet')
+    expect(screen.getByText('Your note opens here')).toBeTruthy()
   })
 
   it('reads the list again when the agent adds a note in any conversation', async () => {
     const f = show('notes')
-    await noteRow('Groceries')
+    await row('Groceries')
     const id = await f.api.agent.start({ context: { kind: 'note', id: 'note_1', title: 'Groceries' } })
     await act(() => f.api.agent.send(id, 'add a note'))
     await waitFor(() => expect(f.api.agent.conversation(id).getSnapshot()?.permissions).toHaveLength(1))
     const request = f.api.agent.conversation(id).getSnapshot()!.permissions[0]!
     await act(() => f.api.agent.respond(id, request.id, 'allow_once'))
-    await noteRow('Follow-up: Groceries')
+    await waitFor(() => expect(rowTitles().some((t) => t.startsWith('Follow-up'))).toBe(true))
   })
 
-  it('summarises a note with askJson and stores the answer with notes_set_summary', async () => {
+  it('takes a changed open note as it is, unless it has edits of its own', async () => {
     const f = show('notes')
-    const askJson = vi.spyOn(f.api.agent, 'askJson')
-    fireEvent.click(within(await noteRow('Prepare next week’s talk')).getByRole('button', { name: 'Summarise' }))
-    await waitFor(() => expect(f.calls.some((c) => c.name === 'setNoteSummary')).toBe(true))
-    expect(askJson).toHaveBeenCalledWith({
-      prompt: expect.stringContaining('# Prepare next week’s talk\nTen slides'),
-      schema: expect.objectContaining({ required: ['summary', 'tags'] }),
-    })
-    const saved = f.calls.find((c) => c.name === 'setNoteSummary')!.args as { id: string; summary: string; tags: string[] }
-    expect(saved.id).toBe('note_2')
-    const row = await noteRow('Prepare next week’s talk')
-    await waitFor(() => expect(row.textContent).toContain(saved.summary))
-    expect(within(row).getByRole('button', { name: 'Summarise again' })).toBeTruthy()
-    for (const tag of saved.tags) expect(within(row).getByText(tag)).toBeTruthy()
+    await waitFor(() => expect(titleField().value).toBe('Reading list'))
+    await f.api.updateNote('note_3', { body: 'changed by a tool' })
+    act(() => void window.dispatchEvent(new Event('app-notes-changed')))
+    await waitFor(() => expect(bodyField().value).toBe('changed by a tool'))
+    type(bodyField(), 'mine')
+    await f.api.updateNote('note_3', { body: 'changed again' })
+    act(() => void window.dispatchEvent(new Event('app-notes-changed')))
+    await act(async () => {})
+    expect(bodyField().value).toBe('mine')
   })
 })
 
 const guideHeading = { name: 'Set up a runner to start talking' }
 const runnerWords = /runner|러너|Claude Code|Ollama|OpenAI-compatible/i
 
-describe('the memo window carries nothing of the runner setup', () => {
+describe('the memo window carries nothing of the agent', () => {
   it.each(['ready', 'no-runner'] as const)('with %s, in English and Korean', async (state) => {
     for (const lang of ['en', 'ko'] as const) {
       const f = show('notes', state, lang)
-      await screen.findAllByRole('article')
+      await screen.findByRole('button', { name: lang === 'ko' ? '새 메모' : 'New note' })
       await act(async () => {})
-      expect(screen.queryByRole('heading', { name: /runner|러너/ })).toBeNull()
       expect(document.body.textContent).not.toMatch(runnerWords)
+      expect(document.body.textContent).not.toMatch(/agent|에이전트|Summar|요약|Conversations|대화/i)
+      expect(screen.queryByRole('navigation')).toBeNull()
       f.api.agent.dispose()
       document.body.innerHTML = ''
     }
-  })
-
-  it('without a runner, disables its own agent actions rather than explaining', async () => {
-    show('notes', 'no-runner')
-    const row = await noteRow('Groceries')
-    await waitFor(() => {
-      const talk = within(row).getByRole('button', { name: 'Talk to the agent' })
-      expect(talk.getAttribute('aria-disabled') ?? String((talk as HTMLButtonElement).disabled)).toBe('true')
-    })
-    expect(within(row).getByRole('button', { name: 'Delete' })).toBeTruthy()
   })
 })
 
@@ -187,7 +263,7 @@ describe('the agent window without a runner', () => {
 })
 
 describe('window navigation and signals', () => {
-  it.each(['notes', 'agent', 'settings'] as const)('the %s window reaches the other two through open_app_window', async (page) => {
+  it.each(['agent', 'settings'] as const)('the %s window reaches the other two through open_app_window', async (page) => {
     const f = show(page)
     const bar = await screen.findByRole('navigation', { name: 'App windows' })
     for (const name of ['Notes', 'Conversations', 'Settings']) fireEvent.click(within(bar).getByRole('button', { name }))
@@ -316,9 +392,11 @@ it('binds the window and notes commands with the contract’s argument shapes', 
   await api.openWindow('settings', { section: 'accounts' })
   await api.openWindow('notes')
   await api.listNotes()
+  await api.listNotes('  장보기 ')
+  await api.getNote('n1')
   await api.addNote({ title: 'T' })
+  await api.updateNote('n1', { body: '# x', pinned: true })
   await api.deleteNote('n1')
-  await api.setNoteSummary('n1', 'S', ['a'])
   await api.openWindow('guide')
   await api.runnerStatus()
   await api.closeRunnerGuide()
@@ -326,10 +404,12 @@ it('binds the window and notes commands with the contract’s argument shapes', 
     ['open_app_window', { window: 'agent', section: null, conversationId: 'conv_abc' }],
     ['open_app_window', { window: 'settings', section: 'accounts', conversationId: null }],
     ['open_app_window', { window: 'notes', section: null, conversationId: null }],
-    ['notes_list'],
+    ['notes_list', { query: null }],
+    ['notes_list', { query: '장보기' }],
+    ['notes_get', { id: 'n1' }],
     ['notes_add', { input: { title: 'T' } }],
+    ['notes_update', { id: 'n1', patch: { body: '# x', pinned: true } }],
     ['notes_delete', { id: 'n1' }],
-    ['notes_set_summary', { id: 'n1', summary: 'S', tags: ['a'] }],
     ['open_app_window', { window: 'guide', section: null, conversationId: null }],
     ['runner_guide_status'],
     ['runner_guide_close'],

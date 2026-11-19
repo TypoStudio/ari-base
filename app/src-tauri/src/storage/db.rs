@@ -27,7 +27,9 @@ use super::{random_bytes, StorageError};
 /// migration, written before the P4 lanes so that none of them edits this file.
 ///
 /// v3: the sample's `notes` (`crate::notes`) — added, nothing else touched.
-pub const SCHEMA_VERSION: i64 = 3;
+///
+/// v4: a note's pin (`notes.pinned`) and the index the notes list is read in — added to v3's table.
+pub const SCHEMA_VERSION: i64 = 4;
 
 /// The SQLite file's name inside the app data directory.
 pub const DB_FILE_NAME: &str = "agent.sqlite3";
@@ -117,7 +119,7 @@ pub fn migrate(conn: &Connection) -> Result<(), StorageError> {
         )));
     }
 
-    for (version, sql) in [(1, SCHEMA_V1), (2, SCHEMA_V2), (3, SCHEMA_V3)] {
+    for (version, sql) in [(1, SCHEMA_V1), (2, SCHEMA_V2), (3, SCHEMA_V3), (4, SCHEMA_V4)] {
         if current >= version {
             continue;
         }
@@ -330,6 +332,15 @@ CREATE TABLE notes (
 CREATE INDEX notes_by_time ON notes (origin, created_at_ms);
 ";
 
+/// v4 — the notes app's pin. Clear, like the two times beside it: whether a note is pinned is the
+/// order of the list, not something the user wrote. The list is read pinned first, then by last edit.
+/// What v3 sealed is not touched: a note sealed with the earlier sample's summary and tags keeps them
+/// in its blob, unread, until it is next saved (`crate::notes`).
+const SCHEMA_V4: &str = "
+ALTER TABLE notes ADD COLUMN pinned INTEGER NOT NULL DEFAULT 0;
+CREATE INDEX notes_by_edit ON notes (origin, pinned, updated_at_ms);
+";
+
 /// Associated data for one blob: the label, the table, the column and the row's primary key, each
 /// length-prefixed so the pieces cannot run together.
 ///
@@ -531,7 +542,7 @@ mod tests {
             .expect("query")
             .collect::<Result<_, _>>()
             .expect("rows");
-        assert_eq!(versions, [1, 2, 3]);
+        assert_eq!(versions, [1, 2, 3, 4]);
         let origins: i64 = conn
             .query_row("SELECT COUNT(*) FROM origins", [], |r| r.get(0))
             .expect("count");
@@ -600,8 +611,8 @@ mod tests {
         let applied: i64 = conn
             .query_row("SELECT MAX(version) FROM schema_migrations", [], |r| r.get(0))
             .expect("version");
-        assert_eq!(applied, 3);
-        assert_eq!(columns(&conn, "notes"), ["origin", "id", "created_at_ms", "updated_at_ms", "note_blob"]);
+        assert_eq!(applied, SCHEMA_VERSION);
+        assert_eq!(columns(&conn, "notes"), ["origin", "id", "created_at_ms", "updated_at_ms", "note_blob", "pinned"]);
         conn.execute(
             "INSERT INTO notes (origin, id, created_at_ms, updated_at_ms, note_blob) VALUES ('app://bundled', 'n1', 1, 1, x'00')",
             [],
@@ -610,6 +621,48 @@ mod tests {
         conn.execute("DELETE FROM origins WHERE origin = 'app://bundled'", []).expect("delete origin");
         let left: i64 = conn.query_row("SELECT COUNT(*) FROM notes", [], |r| r.get(0)).expect("count");
         assert_eq!(left, 0);
+    }
+
+    /// v4 is additive: a v3 file keeps its notes, each unpinned, and gains the pin column and the
+    /// list's index; v3's own table definition is not rewritten.
+    #[test]
+    fn a_v3_database_keeps_its_notes_and_gains_the_pin() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let path = dir.path().join(DB_FILE_NAME);
+        {
+            let conn = Connection::open(&path).expect("raw open");
+            exec(&conn, "PRAGMA foreign_keys=ON").expect("fk");
+            exec(
+                &conn,
+                "CREATE TABLE schema_migrations (version INTEGER PRIMARY KEY NOT NULL, applied_at TEXT NOT NULL)",
+            )
+            .expect("migrations table");
+            for (version, sql) in [(1, SCHEMA_V1), (2, SCHEMA_V2), (3, SCHEMA_V3)] {
+                exec(&conn, sql).expect("schema");
+                record(&conn, version).expect("record");
+            }
+            with_origins(&conn, &["app://bundled"]);
+            exec(
+                &conn,
+                "INSERT INTO notes (origin, id, created_at_ms, updated_at_ms, note_blob) VALUES ('app://bundled', 'n1', 1, 2, x'00')",
+            )
+            .expect("a v3 note");
+        }
+        let conn = open(&path).expect("open migrates");
+        let applied: i64 = conn
+            .query_row("SELECT MAX(version) FROM schema_migrations", [], |r| r.get(0))
+            .expect("version");
+        assert_eq!(applied, 4);
+        let row: (String, i64, i64, i64) = conn
+            .query_row("SELECT id, created_at_ms, updated_at_ms, pinned FROM notes", [], |r| {
+                Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?))
+            })
+            .expect("the note is there");
+        assert_eq!(row, ("n1".to_string(), 1, 2, 0));
+        let indexes: i64 = conn
+            .query_row("SELECT COUNT(*) FROM sqlite_master WHERE type = 'index' AND name IN ('notes_by_time', 'notes_by_edit')", [], |r| r.get(0))
+            .expect("indexes");
+        assert_eq!(indexes, 2);
     }
 
     /// A file written by a later build is refused rather than opened as if it were this one's.

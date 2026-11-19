@@ -1,7 +1,7 @@
 {
   "$schema": "../gen/schemas/desktop-schema.json",
   "identifier": "ui-boot",
-  "description": "The one call every page of this app makes to say it started (ui_update::ui_booted), for the settings, confirmation and log windows; the notes and agent windows hold it in their own files, and the windows that show servers in the servers module's. Local pages only: there is no `remote` key. Listed in src/command_names.rs (UI_BOOT); a test holds the two equal.",
+  "description": "The one call every page of this app makes to say it started (ui_update::ui_booted), for the settings, confirmation and log windows; the notes, agent and guide windows hold it in their own files, and the windows that show servers in the servers module's. Local pages only: there is no `remote` key. Listed in src/command_names.rs (UI_BOOT); a test holds the two equal.",
   "windows": [
     "settings",
     "confirm",

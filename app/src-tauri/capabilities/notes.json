@@ -1,19 +1,16 @@
 {
   "$schema": "../gen/schemas/desktop-schema.json",
   "identifier": "notes",
-  "description": "The notes window (the launch window, the sample feature) and nothing else: its own commands (NOTES — window_login answers them only while this window's committed document is the bundled notes.html), moving between the app's windows (APP_NAV), the agent connection as the app's own bundled page (AGENT_LOCAL, T1 — window_login answers only while the committed document is a bundled page) and saying it started (UI_BOOT). Local pages only, no core or plugin permission. A test holds this list to exactly those groups.",
+  "description": "The notes window (the launch window, the sample app) and nothing else: its own commands (NOTES — window_login answers them only while this window's committed document is the bundled notes.html) and saying it started (UI_BOOT). No agent connection and no app navigation: the app's own screen carries nothing of the agent module. Local pages only, no core or plugin permission. A test holds this list to exactly those groups.",
   "windows": [
     "notes"
   ],
   "permissions": [
     "allow-notes-list",
+    "allow-notes-get",
     "allow-notes-add",
+    "allow-notes-update",
     "allow-notes-delete",
-    "allow-notes-set-summary",
-    "allow-open-app-window",
-    "allow-agent-window-status",
-    "allow-agent-window-attach",
-    "allow-agent-loopback-frame",
     "allow-ui-booted"
   ]
 }

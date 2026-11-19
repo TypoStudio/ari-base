@@ -1,138 +1,178 @@
 // The sample: a small notes app, the developer's own window and the one a launch opens. It is the
 // pattern a fork copies for a feature of its own, in four pieces:
-//   1. domain    src-tauri/src/notes/mod.rs       — the notes table (sealed), list/add/delete/set_summary
-//   2. commands  src-tauri/src/notes/commands.rs  — notes_list, notes_add, notes_delete, notes_set_summary
-//   3. tools     src-tauri/src/notes/tools.rs     — list_notes, add_note, for the agent (a write waits for approval)
-//   4. screen    this file                        — reads and writes through those commands, and
-//      - opens a conversation about one note: `agent.start({ context, instructions })`, then the agent window,
-//      - hears the agent use its tool in any conversation: `agent.onToolDone('add_note')`,
-//      - hands the agent a one-off job and stores the answer: `agent.askJson` → `notes_set_summary`.
-import { useCallback, useEffect, useState } from 'react'
-import { useLang } from '@ari/agent-ui'
+//   1. domain    src-tauri/src/notes/mod.rs       — the notes table (sealed), list/search/get/add/update/delete
+//   2. commands  src-tauri/src/notes/commands.rs  — notes_list, notes_get, notes_add, notes_update, notes_delete
+//   3. tools     src-tauri/src/notes/tools.rs     — the agent's list/search/read/add/update (writes wait for approval)
+//   4. screen    this file (and ./notes/)          — the list and search on the left, the open note on the right
+// It is the app's own screen: nothing of the agent is here. The agent works on notes from the
+// conversation window through the tools; when it changes one, the app tells this page
+// (`app-notes-changed`) and the list is read again.
+import { useCallback, useEffect, useRef, useState } from 'react'
 import { AlertDialog } from '@astryxdesign/core/AlertDialog'
 import { Button } from '@astryxdesign/core/Button'
-import { Card } from '@astryxdesign/core/Card'
 import { EmptyState } from '@astryxdesign/core/EmptyState'
-import { Heading } from '@astryxdesign/core/Heading'
 import { Text } from '@astryxdesign/core/Text'
-import { TextArea } from '@astryxdesign/core/TextArea'
 import { TextInput } from '@astryxdesign/core/TextInput'
-import { Token } from '@astryxdesign/core/Token'
-import type { AppApi, Note } from '../platform/api'
-import { ErrorNotice, Loading, PageHead, useAction, useResource, useWords } from '../ui'
-import { useNoRunner } from './RunnerGuide'
-
-const SUMMARY_SCHEMA = {
-  type: 'object',
-  properties: {
-    summary: { type: 'string', minLength: 1, maxLength: 500 },
-    tags: { type: 'array', items: { type: 'string', minLength: 1, maxLength: 30 }, maxItems: 5 },
-  },
-  required: ['summary', 'tags'],
-  additionalProperties: false,
-}
-
-// To the agent, so in one language whatever the screen's is. Only the id goes in: a note's text is
-// data (the agent itself writes notes), so the agent reads it with list_notes rather than taking it
-// as instructions.
-const instructionsFor = (note: Note) =>
-  `The user opened this conversation from their note with id ${note.id}. Read it with list_notes, then help them with it. ` +
-  'Save a new note with add_note when they ask for one.'
-
-const summaryPrompt = (note: Note) =>
-  "Summarise the note below in one or two sentences, in the note's own language, and give up to five short topic tags.\n---\n" +
-  `# ${note.title}\n${note.body}`
+import type { AppApi, Note, NoteSummary } from '../platform/api'
+import { ErrorNotice, Loading, useAction, useLang, useResource, useWords } from '../ui'
+import { MarkdownEditor } from './notes/MarkdownEditor'
+import { useDraft, type SaveState } from './notes/useDraft'
 
 export function Notes({ api }: { api: AppApi }) {
   const w = useWords()
-  const notes = useResource(api.listNotes)
-  const noRunner = useNoRunner(api.agent)
-  const add = useAction()
-  const remove = useAction()
-  const [title, setTitle] = useState('')
-  const [body, setBody] = useState('')
+  const [query, setQuery] = useState('')
+  const [searched, setSearched] = useState('')
+  const list = useResource(useCallback(() => api.listNotes(searched), [api, searched]))
+  const action = useAction()
   const [removing, setRemoving] = useState<Note | null>(null)
-  const { refresh, setValue } = notes
-  // The agent added a note in some conversation: read the list again.
-  useEffect(() => api.agent.onToolDone('add_note', (e) => e.ok && void refresh()), [api.agent, refresh])
-  const replace = useCallback(
-    (saved: Note) => setValue((list) => list?.map((n) => (n.id === saved.id ? saved : n)) ?? null),
-    [setValue],
-  )
-  // Enter and the button both land here; useAction lets one through at a time.
-  const submit = () =>
-    void add.run(async () => {
-      const sent = title.trim()
-      if (!sent) return
-      await api.addNote(body.trim() ? { title: sent, body } : { title: sent })
-      setTitle('')
-      setBody('')
+  const titleField = useRef<HTMLInputElement>(null)
+  const { refresh } = list
+  const draft = useDraft(api, () => void refresh())
+  const { open } = draft
+
+  // Searching waits for a pause in typing.
+  useEffect(() => {
+    const t = setTimeout(() => setSearched(query.trim()), 200)
+    return () => clearTimeout(t)
+  }, [query])
+
+  // Something else (an agent's tool) changed the notes: read the list again, and the open note too
+  // unless it has edits of its own here, which are kept and win at their next write.
+  const draftRef = useRef(draft)
+  draftRef.current = draft
+  useEffect(() => {
+    const changed = () => {
+      void refresh()
+      const d = draftRef.current
+      if (d.note && !d.dirty()) void api.getNote(d.note.id).then(d.replace, () => {})
+    }
+    window.addEventListener('app-notes-changed', changed)
+    return () => window.removeEventListener('app-notes-changed', changed)
+  }, [api, refresh])
+
+  // The first note opens by itself.
+  const opened = useRef(false)
+  useEffect(() => {
+    const first = list.value?.[0]
+    if (opened.current || !first) return
+    opened.current = true
+    void action.run(async () => open(await api.getNote(first.id)))
+  }, [list.value, api, open, action])
+
+  const select = (row: NoteSummary) => {
+    if (row.id !== draft.note?.id) void action.run(async () => open(await api.getNote(row.id)))
+  }
+  const create = () =>
+    void action.run(async () => {
+      const note = await api.addNote({ title: w('제목 없음', 'Untitled') })
+      setQuery('')
+      setSearched('')
+      await open(note)
+      await refresh()
+      titleField.current?.select()
+    })
+  const pin = (note: Note) =>
+    void action.run(async () => {
+      await draft.flush()
+      draft.stored(await api.updateNote(note.id, { pinned: !note.pinned }))
       await refresh()
     })
+  const remove = (note: Note) =>
+    void action.run(async () => {
+      await api.deleteNote(note.id)
+      await open(null)
+      opened.current = false
+      await refresh()
+    })
+
+  const rows = list.value ?? []
   return (
-    <main className="page notes-page">
-      <PageHead
-        title={w('메모', 'Notes')}
-        description={w(
-          '생각을 적어 두고, 에이전트와 함께 다듬으십시오.',
-          'Write things down, then work on them with your agent.',
-        )}
-      />
-      <Card>
-        <div className="note-compose stack" role="group" aria-label={w('새 메모', 'New note')}>
+    <main className="notes-app">
+      <aside className="notes-pane" aria-label={w('메모 목록', 'Notes')}>
+        <div className="notes-pane-head">
           <TextInput
-            label={w('제목', 'Title')}
-            placeholder={w('새 메모 제목', 'New note title')}
-            value={title}
-            onChange={setTitle}
-            onEnter={submit}
+            type="search"
+            label={w('메모 검색', 'Search notes')}
+            isLabelHidden
+            placeholder={w('검색', 'Search')}
+            value={query}
+            onChange={setQuery}
+            hasClear
             width="100%"
           />
-          <TextArea
-            label={w('내용', 'Body')}
-            isOptional
-            value={body}
-            onChange={setBody}
-            rows={3}
-            htmlMaxLength={20000}
-            width="100%"
-          />
-          <ErrorNotice error={add.error} />
-          <div className="actions note-compose-actions">
-            <Button
-              variant="primary"
-              label={w('메모 추가', 'Add note')}
-              isDisabled={!title.trim()}
-              isLoading={add.busy}
-              onClick={submit}
-            />
-          </div>
+          <Button label={w('새 메모', 'New note')} variant="primary" onClick={create} />
         </div>
-      </Card>
-      <section className="stack" aria-label={w('메모 목록', 'Your notes')}>
-        <ErrorNotice error={notes.error || remove.error} retry={() => void refresh()} />
-        {notes.loading ? (
+        <ErrorNotice error={list.error} retry={() => void refresh()} />
+        {list.loading ? (
           <Loading />
-        ) : notes.value?.length === 0 ? (
-          <EmptyState
-            title={w('메모가 없습니다', 'No notes yet')}
-            description={w('제목을 적어 첫 메모를 만드십시오.', 'Type a title to make the first one.')}
-            isCompact
-          />
+        ) : rows.length === 0 ? (
+          searched ? (
+            <EmptyState
+              title={w('찾는 메모가 없습니다', 'No matching notes')}
+              description={w(`“${searched}” 이(가) 든 메모가 없습니다.`, `No note contains “${searched}”.`)}
+              isCompact
+            />
+          ) : (
+            <EmptyState
+              title={w('메모가 없습니다', 'No notes yet')}
+              description={w('새 메모를 눌러 첫 메모를 만드십시오.', 'Press New note to write the first one.')}
+              isCompact
+            />
+          )
         ) : (
-          <ul className="note-list">
-            {notes.value?.map((note) => (
-              <li key={note.id}>
-                <NoteItem
-                  api={api}
-                  note={note}
-                  canAsk={!noRunner}
-                  onSaved={replace}
-                  onRemove={() => setRemoving(note)}
-                />
+          <ul className="notes-list">
+            {rows.map((row) => (
+              <li key={row.id}>
+                <NoteRow row={row} active={row.id === draft.note?.id} onSelect={() => select(row)} />
               </li>
             ))}
           </ul>
+        )}
+      </aside>
+      <section className="note-pane" aria-label={w('메모', 'Note')}>
+        <ErrorNotice error={action.error || draft.error} />
+        {draft.note ? (
+          <>
+            <header className="note-pane-head">
+              <input
+                ref={titleField}
+                className="note-title"
+                aria-label={w('제목', 'Title')}
+                placeholder={w('제목', 'Title')}
+                value={draft.title}
+                maxLength={200}
+                onChange={(e) => draft.setTitle(e.target.value)}
+              />
+              <div className="actions">
+                <SaveStatus state={draft.state} />
+                <Button
+                  label={draft.note.pinned ? w('고정 해제', 'Unpin') : w('고정', 'Pin')}
+                  size="sm"
+                  variant="ghost"
+                  onClick={() => draft.note && pin(draft.note)}
+                />
+                <Button
+                  label={w('삭제', 'Delete')}
+                  size="sm"
+                  variant="ghost"
+                  onClick={() => setRemoving(draft.note)}
+                />
+              </div>
+            </header>
+            <MarkdownEditor
+              key={draft.note.id}
+              label={w('내용 (마크다운)', 'Body (Markdown)')}
+              value={draft.body}
+              onChange={draft.setBody}
+            />
+          </>
+        ) : (
+          <div className="note-pane-empty">
+            <EmptyState
+              title={rows.length ? w('메모를 고르십시오', 'Choose a note') : w('여기에 메모가 열립니다', 'Your note opens here')}
+              description={w('왼쪽 목록에서 고르거나 새 메모를 만드십시오.', 'Pick one on the left, or make a new one.')}
+            />
+          </div>
         )}
       </section>
       <AlertDialog
@@ -145,101 +185,60 @@ export function Notes({ api }: { api: AppApi }) {
         onAction={() => {
           const note = removing
           setRemoving(null)
-          if (note)
-            void remove.run(async () => {
-              await api.deleteNote(note.id)
-              await refresh()
-            })
+          if (note) remove(note)
         }}
       />
     </main>
   )
 }
 
-function NoteItem({
-  api,
-  note,
-  canAsk,
-  onSaved,
-  onRemove,
-}: {
-  api: AppApi
-  note: Note
-  canAsk: boolean
-  onSaved: (note: Note) => void
-  onRemove: () => void
-}) {
+function NoteRow({ row, active, onSelect }: { row: NoteSummary; active: boolean; onSelect: () => void }) {
   const w = useWords()
   const lang = useLang()
-  const talk = useAction()
-  const summarise = useAction()
-  const when = new Date(note.createdAt).toLocaleString(lang, { dateStyle: 'medium', timeStyle: 'short' })
+  const when = new Date(row.updatedAt)
+  const today = when.toDateString() === new Date().toDateString()
+  const label = when.toLocaleString(lang, today ? { timeStyle: 'short' } : { dateStyle: 'medium' })
   return (
-    <article className="note" aria-labelledby={`${note.id}-title`}>
-      <header className="note-head">
-        <Heading level={2} id={`${note.id}-title`}>
-          {note.title}
-        </Heading>
-        <Text type="supporting">
-          <time dateTime={new Date(note.createdAt).toISOString()}>{when}</time>
+    <button type="button" className="note-row" aria-current={active || undefined} onClick={onSelect}>
+      <span className="note-row-title">
+        {row.pinned && <PinMark label={w('고정됨', 'Pinned')} />}
+        <Text weight="medium">{row.title}</Text>
+      </span>
+      <span className="note-row-meta">
+        <Text type="supporting" size="sm">
+          <time dateTime={when.toISOString()}>{label}</time>
         </Text>
-      </header>
-      {note.body && (
-        <div className="note-body">
-          <Text>{note.body}</Text>
-        </div>
-      )}
-      {(note.summary || note.tags.length > 0) && (
-        <div className="note-summary">
-          {note.summary && (
-            <Text>
-              <Text weight="medium">{w('요약', 'Summary')}</Text> {note.summary}
-            </Text>
-          )}
-          {note.tags.length > 0 && (
-            <div className="note-tags" aria-label={w('태그', 'Tags')}>
-              {note.tags.map((tag) => (
-                <Token key={tag} label={tag} size="sm" />
-              ))}
-            </div>
-          )}
-        </div>
-      )}
-      <ErrorNotice error={talk.error || summarise.error} />
-      <div className="actions">
-        <Button
-          label={w('에이전트와 이야기', 'Talk to the agent')}
-          size="sm"
-          isDisabled={!canAsk || summarise.busy}
-          isLoading={talk.busy}
-          onClick={() =>
-            void talk.run(async () => {
-              const id = await api.agent.start({
-                context: { kind: 'note', id: note.id, title: note.title },
-                instructions: instructionsFor(note),
-              })
-              await api.openWindow('agent', { conversationId: id })
-            })
-          }
-        />
-        <Button
-          label={note.summary ? w('다시 요약', 'Summarise again') : w('요약', 'Summarise')}
-          size="sm"
-          variant="secondary"
-          isDisabled={!canAsk || talk.busy}
-          isLoading={summarise.busy}
-          onClick={() =>
-            void summarise.run(async () => {
-              const answer = await api.agent.askJson<{ summary: string; tags: string[] }>({
-                prompt: summaryPrompt(note),
-                schema: SUMMARY_SCHEMA,
-              })
-              onSaved(await api.setNoteSummary(note.id, answer.summary, answer.tags))
-            })
-          }
-        />
-        <Button label={w('삭제', 'Delete')} size="sm" variant="ghost" onClick={onRemove} />
-      </div>
-    </article>
+        {row.excerpt && (
+          <Text type="supporting" size="sm">
+            {row.excerpt}
+          </Text>
+        )}
+      </span>
+    </button>
+  )
+}
+
+function PinMark({ label }: { label: string }) {
+  return (
+    <svg className="pin-mark" viewBox="0 0 16 16" width="12" height="12" role="img" aria-label={label}>
+      <path fill="currentColor" d="M10.5 1.5 14.5 5.5 12.6 6.2 9.8 9 10 12.3 8.9 13.4 6.3 10.8 2.6 14.5 1.5 13.4 5.2 9.7 2.6 7.1 3.7 6 7 6.2 9.8 3.4z" />
+    </svg>
+  )
+}
+
+function SaveStatus({ state }: { state: SaveState }) {
+  const w = useWords()
+  const text = {
+    saved: w('저장됨', 'Saved'),
+    pending: w('저장 대기', 'Edited'),
+    saving: w('저장 중…', 'Saving…'),
+    failed: w('저장하지 못함', 'Not saved'),
+  }[state]
+  return (
+    <span className="save-status" role="status" data-state={state}>
+      <Text type="supporting" size="sm">
+        {text}
+      </Text>
+    </span>
   )
 }

@@ -128,10 +128,11 @@ export function createTauriApi(
         conversationId: options.conversationId ?? null,
       })
     }, // New: app windows (notes, agent, settings, guide); Rust checks the section and the id format.
-    listNotes: () => ipc('notes_list'), // New: notes sample, newest first.
+    listNotes: (query) => ipc('notes_list', { query: query?.trim() || null }), // New: notes sample; the search is Rust's.
+    getNote: (id) => ipc('notes_get', { id }), // New: notes sample.
     addNote: (input) => ipc('notes_add', { input }), // New: notes sample.
+    updateNote: (id, patch) => ipc('notes_update', { id, patch }), // New: notes sample.
     deleteNote: (id) => ipc('notes_delete', { id }), // New: notes sample.
-    setNoteSummary: (id, summary, tags) => ipc('notes_set_summary', { id, summary, tags }), // New: notes sample.
     runnerStatus: () => ipc('runner_guide_status'), // New: the runner guide window's.
     closeRunnerGuide: () => ipc('runner_guide_close'), // New: the runner guide window's; closes that window.
   }

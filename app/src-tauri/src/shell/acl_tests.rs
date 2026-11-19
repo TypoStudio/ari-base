@@ -364,9 +364,10 @@ fn the_capability_files_say_what_the_groups_say() {
     assert_eq!(app_permissions(standalone), expected(names::STANDALONE_PAGE));
     assert_eq!(app_permissions(picker), expected(names::PICKER));
     assert_eq!(app_permissions(standalone_entry), expected(names::STANDALONE_ENTRY));
-    // The notes and agent windows' files are the union of their page's groups (contract.md).
+    // The notes, agent and guide windows' files are the union of their page's groups (contract.md).
+    // The memo window's: its own commands and boot — no agent connection, no app navigation.
     let page_groups = [names::APP_NAV, names::AGENT_LOCAL, names::UI_BOOT].concat();
-    assert_eq!(app_permissions(notes), expected(&[names::NOTES, &page_groups].concat()));
+    assert_eq!(app_permissions(notes), expected(&[names::NOTES, names::UI_BOOT].concat()));
     assert_eq!(app_permissions(agent), expected(&page_groups));
     // The runner guide's: its own two, opening the settings window and boot — not the agent connection.
     assert_eq!(app_permissions(guide), expected(&[names::RUNNER_GUIDE, names::APP_NAV, names::UI_BOOT].concat()));
@@ -694,7 +695,8 @@ fn the_settings_window_notes_its_commits_but_has_no_standalone_grant() {
     let label = crate::SETTINGS_LABEL;
     assert_eq!(label, "settings");
     assert!(notes_commits(label), "on_page_load tells window_login about the settings window");
-    assert!(notes_commits("notes") && notes_commits("agent"), "and the other windows that take the agent");
+    assert!(notes_commits("notes"), "and the memo window, whose commands answer only its own page");
+    assert!(notes_commits("agent"), "and the agent window, which takes the agent");
     assert!(notes_commits("guide"), "and the runner guide, whose commands answer only its own page");
     assert_eq!(notes_commits("main") && notes_commits("server-3") && notes_commits("ext-1"), cfg!(feature = "servers"));
     assert!(!notes_commits("confirm") && !notes_commits("logs"));
@@ -1012,7 +1014,7 @@ fn an_absent_modules_commands_are_neither_registered_nor_granted() {
 fn each_app_window_reaches_exactly_its_pages_commands() {
     let page = [names::APP_NAV, names::AGENT_LOCAL, names::UI_BOOT].concat();
     let cases: [(&str, Vec<&str>); 6] = [
-        ("notes", [names::NOTES, &page].concat()),
+        ("notes", [names::NOTES, names::UI_BOOT].concat()),
         ("agent", page),
         ("guide", [names::RUNNER_GUIDE, names::APP_NAV, names::UI_BOOT].concat()),
         ("settings", [names::APP_WINDOWS, names::AGENT_LOCAL, names::APP_NAV, names::UI_BOOT].concat()),
@@ -1066,9 +1068,13 @@ fn an_app_windows_bundled_page_reaches_the_agent_commands_only_as_the_committed_
                 .unwrap_or_else(|| panic!("{command} in {window} is granted"))
         };
         for command in names::AGENT_LOCAL {
-            for window in ["notes", "agent", "settings"] {
+            for window in ["agent", "settings"] {
                 assert!(caller_is_local(&resolve(command, window)), "{command} in {window}");
                 assert!(!allowed(authority, command, window, &remote("https://issue.example.com/")), "{command} remote in {window}");
+            }
+            // The app's own screen and the runner guide hold no agent command.
+            for window in ["notes", "guide"] {
+                assert!(!allowed(authority, command, window, &Origin::Local), "{command} in {window}");
             }
         }
         let local = resolve("agent_window_attach", label);

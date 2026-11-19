@@ -1,7 +1,7 @@
 {
   "$schema": "../gen/schemas/desktop-schema.json",
   "identifier": "agent-local",
-  "description": "The agent connection for the app's own bundled page (T1) in the settings window; the notes and agent windows hold the same three commands in their own files, and the windows that show servers in the servers module's. window_login lets a local caller through only while the window's committed document is one of the app's bundled pages, and binds the call to that document's epoch. Not the confirmation, log or external windows. Listed in src/command_names.rs (AGENT_LOCAL); a test holds the two equal.",
+  "description": "The agent connection for the app's own bundled page (T1) in the settings window; the agent window holds the same three commands in its own file, and the windows that show servers in the servers module's. window_login lets a local caller through only while the window's committed document is one of the app's bundled pages, and binds the call to that document's epoch. Not the confirmation, log or external windows. Listed in src/command_names.rs (AGENT_LOCAL); a test holds the two equal.",
   "windows": [
     "settings"
   ],

@@ -6,10 +6,9 @@
 //! The bodies take no window or origin from the page: the notes are always the app's own
 //! ([`super::ORIGIN`]).
 
-use serde::Deserialize;
 use tauri::{AppHandle, Manager};
 
-use super::{NewNote, Note, NoteError};
+use super::{NewNote, Note, NoteError, NotePatch, NoteSummary};
 use crate::runtime::origins::{self, TrustKind};
 use crate::runtime::SharedRuntime;
 
@@ -19,8 +18,7 @@ fn refused(e: NoteError) -> String {
     format!("{}: {e}", e.code())
 }
 
-/// Runs `f` on the open store, after making sure the app's own origin has its row (the first note
-/// may come before the page's agent connection has made it).
+/// Runs `f` on the open store, after making sure the app's own origin has its row.
 fn with_store<T>(app: &AppHandle, f: impl FnOnce(&crate::storage::Storage) -> Result<T, NoteError>) -> Result<T, String> {
     let runtime = app
         .try_state::<SharedRuntime>()
@@ -32,30 +30,28 @@ fn with_store<T>(app: &AppHandle, f: impl FnOnce(&crate::storage::Storage) -> Re
     f(&storage).map_err(refused)
 }
 
+/// The list: every note, pinned first, then the last edited — those matching `query` when given.
 #[tauri::command]
-pub fn notes_list(app: AppHandle) -> Result<Vec<Note>, String> {
-    with_store(&app, |s| super::list(s, None))
-}
-
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct AddInput {
-    title: String,
-    #[serde(default)]
-    body: String,
+pub fn notes_list(app: AppHandle, query: Option<String>) -> Result<Vec<NoteSummary>, String> {
+    with_store(&app, |s| super::list(s, query.as_deref(), None))
 }
 
 #[tauri::command]
-pub fn notes_add(app: AppHandle, input: AddInput) -> Result<Note, String> {
-    with_store(&app, |s| super::add(s, NewNote { title: input.title, body: input.body, ..Default::default() }))
+pub fn notes_get(app: AppHandle, id: String) -> Result<Note, String> {
+    with_store(&app, |s| super::get(s, &id)?.ok_or(NoteError::NotFound))
+}
+
+#[tauri::command]
+pub fn notes_add(app: AppHandle, input: NewNote) -> Result<Note, String> {
+    with_store(&app, |s| super::add(s, input))
+}
+
+#[tauri::command]
+pub fn notes_update(app: AppHandle, id: String, patch: NotePatch) -> Result<Note, String> {
+    with_store(&app, |s| super::update(s, &id, patch))
 }
 
 #[tauri::command]
 pub fn notes_delete(app: AppHandle, id: String) -> Result<bool, String> {
     with_store(&app, |s| super::delete(s, &id))
-}
-
-#[tauri::command]
-pub fn notes_set_summary(app: AppHandle, id: String, summary: String, tags: Vec<String>) -> Result<Note, String> {
-    with_store(&app, |s| super::set_summary(s, &id, summary, tags))
 }

@@ -127,7 +127,7 @@ check "  and writes the bundle for build 2" "$(ls "$DIR/app/dist-ui" | tr '\n' '
 check "  whose manifest carries the stub signature" \
   "$(jq -r '"\(.api) \(.build) \(.file) \(.signature)"' "$DIR/app/dist-ui/ui-latest.json")" "1 2 ui-2.tar.xz stub-signature"
 check "  and whose archive holds ui.json and the screens" \
-  "$(xz -dc "$DIR/app/dist-ui/ui-2.tar.xz" | tar -tf - | sort | tr '\n' ' ')" "dist/ dist/agent.html dist/confirm.html dist/logs.html dist/notes.html dist/settings.html ui.json "
+  "$(xz -dc "$DIR/app/dist-ui/ui-2.tar.xz" | tar -tf - | sort | tr '\n' ' ')" "dist/ dist/agent.html dist/confirm.html dist/guide.html dist/logs.html dist/notes.html dist/settings.html ui.json "
 check "  and raises build in ui-version.json" "$(jq -c . "$DIR/app/ui-version.json")" '{"api":1,"build":2}'
 OUTPUT="$(ui_bundle "$DIR" STUB=ok UI_FIRST_PUBLISH=1 STUB_EXTRA_PAGE=1)"
 check "  a gallery or unknown page refuses packaging" "$?" "1"
@@ -140,7 +140,7 @@ DIR="$(make_tree '"Acme/acme-desktop"' '{"modules": ["servers", "standalone"]}')
 OUTPUT="$(ui_bundle "$DIR" STUB=ok UI_FIRST_PUBLISH=1)"
 check "with brand.json's modules on, the build succeeds" "$?" "0"
 check "  and its archive holds their pages too" \
-  "$(xz -dc "$DIR/app/dist-ui/ui-2.tar.xz" | tar -tf - | grep html | sort | tr '\n' ' ')" "dist/agent.html dist/confirm.html dist/home.html dist/logs.html dist/notes.html dist/settings.html dist/standalone.html "
+  "$(xz -dc "$DIR/app/dist-ui/ui-2.tar.xz" | tar -tf - | grep html | sort | tr '\n' ' ')" "dist/agent.html dist/confirm.html dist/guide.html dist/home.html dist/logs.html dist/notes.html dist/settings.html dist/standalone.html "
 rm -rf "$DIR"
 DIR="$(make_tree '"Acme/acme-desktop"' '{"modules": ["standalone"]}')"
 OUTPUT="$(ui_bundle "$DIR" STUB=ok UI_FIRST_PUBLISH=1)"
@@ -152,7 +152,7 @@ DIR="$(make_tree '"Acme/acme-desktop"')"
 OUTPUT="$(ui_bundle "$DIR" STUB=ok UI_FIRST_PUBLISH=1 ARI_MODULES=all)"
 check "ARI_MODULES=all over brand.json's none builds" "$?" "0"
 check "  every module's pages" \
-  "$(xz -dc "$DIR/app/dist-ui/ui-2.tar.xz" | tar -tf - | grep -c html)" "7"
+  "$(xz -dc "$DIR/app/dist-ui/ui-2.tar.xz" | tar -tf - | grep -c html)" "8"
 rm -rf "$DIR"
 
 echo "publish-github.sh"

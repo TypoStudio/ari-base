@@ -5,21 +5,21 @@
 // Declaring the app's commands in `build.rs` (`AppManifest::commands`) is what turns Tauri's ACL on
 // for them: from then on nothing reaches a command without a capability naming its `allow-<command>`
 // permission, local pages included. So each command here belongs to the group of pages it exists
-// for, and each group is the permission list of one capability — a test holds them equal (the notes
-// and agent windows' files are the union of the groups their page uses, listed in the same test):
+// for, and each group is the permission list of one capability — a test holds them equal (the notes,
+// agent and guide windows' files are the union of the groups their page uses, listed in the same test):
 //
 //   APP_WINDOWS       capabilities/default.json                   settings          local pages
 //   APP_NAV           capabilities/app-nav.json                   settings          local pages
-//                     capabilities/notes.json, agent.json         notes, agent      local pages
+//                     capabilities/agent.json, guide.json         agent, guide      local pages
 //   NOTES             capabilities/notes.json                     notes             local pages
 //   RUNNER_GUIDE      capabilities/guide.json (with APP_NAV,      guide             local pages
 //                     UI_BOOT)
 //   CONFIRM           capabilities/confirm.json                   confirm           local pages
 //   LOGS              capabilities/logs.json                      logs              local pages
 //   UI_BOOT           capabilities/ui-boot.json                   settings, confirm, logs (and
-//                     notes.json, agent.json; modules/servers/…/ui-boot.json for main, server-*)
+//                     notes.json, agent.json, guide.json; modules/servers/…/ui-boot.json: main, server-*)
 //   AGENT_LOCAL       capabilities/agent-local.json               settings          local pages
-//                     (notes.json, agent.json; modules/servers/…/agent-local.json: main, server-*)
+//                     (agent.json; modules/servers/…/agent-local.json: main, server-*)
 //   PICKER            modules/servers/…/shell-picker.json         main, server-*    local pages
 //   CONNECTED_SERVER  servers::server_capability                  main, server-*    one remote origin
 //   STANDALONE_PAGE   modules/standalone/…/standalone.json        main, server-*    local pages
@@ -92,9 +92,10 @@ pub const ALL: &[&str] = &[
     "agent_loopback_frame",
     "open_app_window",
     "notes_list",
+    "notes_get",
     "notes_add",
+    "notes_update",
     "notes_delete",
-    "notes_set_summary",
     "runner_guide_status",
     "runner_guide_close",
     "standalone_status",
@@ -232,15 +233,15 @@ pub const PICKER: &[&str] = &[
 /// startup (`shell::module_capabilities`) rather than listed in `tauri.conf.json`.
 pub const STANDALONE_ENTRY: &[&str] = &["open_standalone_page"];
 
-/// Moving between the app's own windows (`shell::app_windows`): the notes, agent and settings pages'
-/// app bar, and a note's way to its conversation. Opens or focuses one of the app's windows and
+/// Moving between the app's own windows (`shell::app_windows`): the agent and settings pages' app
+/// bar, and the runner guide's way to the settings. Opens or focuses one of the app's windows and
 /// nothing else — never a server, a URL or another page in the caller's window.
 pub const APP_NAV: &[&str] = &["open_app_window"];
 
 /// The sample feature's screen commands (`crate::notes::commands`): the memo window's page alone.
 /// `capabilities/notes.json` grants them to window `notes` only, and `window_login::passes_gate`
 /// answers them only while that window's committed document is the bundled `notes.html`.
-pub const NOTES: &[&str] = &["notes_list", "notes_add", "notes_delete", "notes_set_summary"];
+pub const NOTES: &[&str] = &["notes_list", "notes_get", "notes_add", "notes_update", "notes_delete"];
 
 /// The runner guide's page (`shell::runner_guide`): whether a runner is usable, and closing itself.
 /// `capabilities/guide.json` grants them to window `guide` only, and `window_login::passes_gate`

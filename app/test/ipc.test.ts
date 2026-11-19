@@ -1,5 +1,5 @@
 import ts from 'typescript'
-import { readFileSync, readdirSync } from 'node:fs'
+import { existsSync, readFileSync, readdirSync } from 'node:fs'
 import { resolve } from 'node:path'
 import { describe, expect, it, vi } from 'vitest'
 import { ARRIVES_LATER, createTauriApi, PLUGIN_COMMANDS, type Invoke } from '../src/platform/tauri'
@@ -73,7 +73,9 @@ describe('IPC and bundle contract', () => {
     const files = [
       'App.tsx',
       'mount.tsx',
-      ...readdirSync(resolve(root, 'app/src/screens')).map((f) => `screens/${f}`),
+      ...readdirSync(resolve(root, 'app/src/screens'), { recursive: true, encoding: 'utf8' })
+        .filter((f) => /\.tsx?$/.test(f))
+        .map((f) => `screens/${f}`),
     ]
     for (const f of files) {
       const code = readFileSync(resolve(root, 'app/src', f), 'utf8').replace(/\/\/[^\n]*/g, '')
@@ -193,9 +195,10 @@ it('cross-checks each screen API reference against its native window command gro
   for (const [screen, groups] of Object.entries({
     Home: ['PICKER', 'STANDALONE_ENTRY'], Agent: ['AGENT_LOCAL', 'APP_NAV'], Settings: ['APP_WINDOWS', 'APP_NAV'],
     Logs: ['LOGS'], Confirm: ['CONFIRM'], Standalone: ['STANDALONE_PAGE'],
-    Notes: ['NOTES', 'AGENT_LOCAL', 'APP_NAV'], RunnerGuide: ['APP_NAV'], Guide: ['RUNNER_GUIDE', 'APP_NAV'],
+    Notes: ['NOTES'], 'notes/useDraft': ['NOTES'], 'notes/MarkdownEditor': [], RunnerGuide: ['APP_NAV'], Guide: ['RUNNER_GUIDE', 'APP_NAV'],
   })) {
-    const code = readFileSync(resolve(root, `app/src/screens/${screen}.tsx`), 'utf8')
+    const file = resolve(root, `app/src/screens/${screen}`)
+    const code = readFileSync(existsSync(`${file}.tsx`) ? `${file}.tsx` : `${file}.ts`, 'utf8')
     const allowed = new Set(groups.flatMap(group))
     for (const match of code.matchAll(/\bapi\.([A-Za-z]+)/g)) {
       for (const command of methods.get(match[1]!) ?? []) expect(allowed.has(command), `${screen}: ${command}`).toBe(true)
@@ -211,4 +214,16 @@ it('keeps every pending protocol callback unavailable without a fabricated IPC c
   ])
   for (const callback of Object.values(pendingAgentSettings))
     await expect((callback as () => Promise<unknown>)()).rejects.toThrow('not available')
+})
+
+it('the memo screen imports nothing from the agent packages', () => {
+  const dir = resolve(root, 'app/src/screens')
+  const files = ['Notes.tsx', ...readdirSync(resolve(dir, 'notes')).map((f) => `notes/${f}`)]
+  expect(files.length).toBeGreaterThan(2)
+  for (const f of files) {
+    const code = readFileSync(resolve(dir, f), 'utf8')
+    const imports = [...code.matchAll(/from\s+['"]([^'"]+)['"]/g)].map((m) => m[1]!)
+    expect(imports.filter((i) => /@ari\/|agent|RunnerGuide|Guide/.test(i)), f).toEqual([])
+    expect(code, f).not.toMatch(/api\.agent|openWindow|runnerStatus/)
+  }
 })

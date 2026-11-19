@@ -140,38 +140,64 @@ export function createFakeApi(options: { lang?: 'ko' | 'en'; state?: FakeState; 
     if (!a) throw new Error('account_not_found')
     return a
   }
-  // The notes sample's store, newest first, with the same field rules as `src-tauri/src/notes`.
-  const day = 86_400_000
+  // The notes sample's store, with the same rules as `src-tauri/src/notes`: pinned first, then the
+  // last edited; search over title and body, every word, any case.
+  const minute = 60_000
   const now = Date.now()
+  const seed = (id: string, title: string, body: string, ago: number, pinned = false): Note => ({
+    id,
+    title,
+    body,
+    pinned,
+    createdAt: now - ago - 7 * minute,
+    updatedAt: now - ago,
+  })
   let notes: Note[] =
     state === 'empty'
       ? []
-      : [
-          {
-            id: 'note_2',
-            title: ko ? '다음 주 발표 준비' : 'Prepare next week’s talk',
-            body: ko ? '슬라이드 열 장, 데모 하나, 질문 받을 시간.' : 'Ten slides, one demo, time for questions.',
-            summary: null,
-            tags: [],
-            createdAt: now - day / 12,
-            updatedAt: now - day / 12,
-          },
-          {
-            id: 'note_1',
-            title: ko ? '장 볼 것' : 'Groceries',
-            body: ko ? '우유, 달걀, 사과' : 'Milk, eggs, apples',
-            summary: ko ? '이번 주에 살 식료품 세 가지입니다.' : 'Three groceries to buy this week.',
-            tags: ko ? ['장보기', '집'] : ['shopping', 'home'],
-            createdAt: now - day,
-            updatedAt: now - day,
-          },
-        ]
+      : ko
+        ? [
+            seed('note_1', '장 볼 것', '- 우유\n- 달걀\n- 사과\n', 1440 * minute),
+            seed('note_2', '다음 주 발표 준비', SAMPLE_TALK_KO, 5 * minute),
+            seed('note_3', '읽을 책', '1. 『작별하지 않는다』\n2. *The Pragmatic Programmer*\n', 300 * minute, true),
+            seed('note_4', '여행 계획', '## 부산\n\n- [x] 기차표\n- [ ] 숙소\n\n> 바다 보이는 곳이면 좋겠다.\n', 2880 * minute),
+          ]
+        : [
+            seed('note_1', 'Groceries', '- Milk\n- Eggs\n- Apples\n', 1440 * minute),
+            seed('note_2', 'Prepare next week’s talk', SAMPLE_TALK_EN, 5 * minute),
+            seed('note_3', 'Reading list', '1. *The Pragmatic Programmer*\n2. _A Philosophy of Software Design_\n', 300 * minute, true),
+            seed('note_4', 'Trip to Busan', '## Busan\n\n- [x] Train tickets\n- [ ] Hotel\n\n> Somewhere with a view of the sea.\n', 2880 * minute),
+          ]
+  const ordered = () => [...notes].sort((x, y) => Number(y.pinned) - Number(x.pinned) || y.updatedAt - x.updatedAt)
+  // As the Rust excerpt: the Markdown's marks out, one line of text.
+  const excerpt = (body: string) => {
+    const text = body
+      .split('\n')
+      .map((l) => l.trim().replace(/^[#>*+\- ]+/, '').replace(/^\[[ xX]\] /, ''))
+      .filter((l) => l && !l.startsWith('```') && !l.startsWith('~~~') && !l.startsWith('|'))
+      .join(' ')
+      .replace(/!?\[([^\]]*)\]\([^)]*\)/g, '$1')
+      .replace(/[*`~[\]]/g, '')
+      .split(/\s+/)
+      .map((word) => word.replace(/^_+|_+$/g, ''))
+      .join(' ')
+    return [...text].length > 140 ? `${[...text].slice(0, 140).join('')}…` : text
+  }
+  const summaryOf = ({ body, ...rest }: Note) => ({ ...rest, excerpt: excerpt(body) })
+  const valid = (title: string, body: string) => {
+    if (!title.trim() || [...title].length > 200 || [...body].length > 100_000) throw new Error('invalid_note')
+  }
+  const findNote = (id: string) => {
+    const note = notes.find((n) => n.id === id)
+    if (!note) throw new Error('not_found')
+    return note
+  }
   const addNote = (input: { title?: unknown; body?: unknown }): Note => {
-    const title = typeof input.title === 'string' ? input.title.trim() : ''
+    const title = typeof input.title === 'string' ? input.title : ''
     const body = typeof input.body === 'string' ? input.body : ''
-    if (!title || title.length > 200 || body.length > 20000) throw new Error('invalid_note')
+    valid(title, body)
     const at = Date.now()
-    const note: Note = { id: `note_${++serial + 100}`, title, body, summary: null, tags: [], createdAt: at, updatedAt: at }
+    const note: Note = { id: `note_${++serial + 100}`, title, body, pinned: false, createdAt: at, updatedAt: at }
     notes = [note, ...notes]
     return note
   }
@@ -182,7 +208,14 @@ export function createFakeApi(options: { lang?: 'ko' | 'en'; state?: FakeState; 
     workspaces: [{ id: 'wks_example', key: 'example', label: 'example', hasRoot: true }],
     stepMs: options.stepMs ?? 35,
     // What a runner reaches through the app's tool host: the same store as the notes window.
-    tools: { add_note: async (args) => ({ id: addNote(args).id }) },
+    // An agent's tool changed the notes: the app tells the memo window, as Rust does (`app-notes-changed`).
+    tools: {
+      add_note: async (args) => {
+        const id = addNote(args).id
+        window.dispatchEvent(new Event('app-notes-changed'))
+        return { id }
+      },
+    },
   })
   // Runners: the pretend ones, or none until `connectRunner` (a runner set up in settings).
   let connected = state !== 'no-runner'
@@ -511,26 +544,38 @@ export function createFakeApi(options: { lang?: 'ko' | 'en'; state?: FakeState; 
     openWindow: async (window, options) => {
       record('openWindow', { window, ...options })
     },
-    listNotes: async () => {
+    listNotes: async (query) => {
       check()
-      return copy(notes)
+      const words = (query ?? '').toLowerCase().split(/\s+/).filter(Boolean)
+      const hit = (n: Note) => words.every((w) => n.title.toLowerCase().includes(w) || n.body.toLowerCase().includes(w))
+      record('listNotes', query)
+      return copy(ordered().filter(hit).map(summaryOf))
+    },
+    getNote: async (id) => {
+      check()
+      return copy(findNote(id))
     },
     addNote: async (input) => {
       check()
       return copy(addNote(input))
+    },
+    updateNote: async (id, patch) => {
+      check()
+      const note = findNote(id)
+      const title = patch.title ?? note.title
+      const body = patch.body ?? note.body
+      valid(title, body)
+      const edited = title !== note.title || body !== note.body
+      Object.assign(note, { title, body, pinned: patch.pinned ?? note.pinned })
+      if (edited) note.updatedAt = Math.max(Date.now(), note.updatedAt + 1)
+      record('updateNote', { id, ...patch })
+      return copy(note)
     },
     deleteNote: async (id) => {
       const before = notes.length
       notes = notes.filter((n) => n.id !== id)
       record('deleteNote', id)
       return notes.length < before
-    },
-    setNoteSummary: async (id, summary, tags) => {
-      const note = notes.find((n) => n.id === id)
-      if (!note) throw new Error('not_found')
-      Object.assign(note, { summary, tags: [...tags], updatedAt: Date.now() })
-      record('setNoteSummary', { id, summary, tags })
-      return copy(note)
     },
     runnerStatus: async () => {
       const found = await agent.probeRunners()
@@ -556,3 +601,57 @@ export function createFakeApi(options: { lang?: 'ko' | 'en'; state?: FakeState; 
     },
   }
 }
+
+const SAMPLE_TALK_EN = `# Next week’s talk
+
+Ten slides, one demo, **time for questions**.
+
+## Outline
+
+1. Why a desktop app
+2. What the app owns
+   - its data, sealed
+   - its own windows
+3. Demo
+
+- [x] Book the room
+- [ ] Rehearse the demo
+
+| Part | Minutes |
+|:-----|-------:|
+| Talk | 20 |
+| Q&A  | 10 |
+
+\`\`\`ts
+const minutes = slides.length * 2
+\`\`\`
+
+See [the manual](https://example.com/manual) for the details.
+`
+
+const SAMPLE_TALK_KO = `# 다음 주 발표
+
+슬라이드 열 장, 데모 하나, **질문 받을 시간**.
+
+## 순서
+
+1. 왜 데스크톱 앱인가
+2. 앱이 가진 것
+   - 봉인된 데이터
+   - 자기 창
+3. 데모
+
+- [x] 발표실 예약
+- [ ] 데모 연습
+
+| 순서 | 분 |
+|:-----|---:|
+| 발표 | 20 |
+| 질문 | 10 |
+
+\`\`\`ts
+const minutes = slides.length * 2
+\`\`\`
+
+자세한 내용은 [설명서](https://example.com/manual)를 보십시오.
+`

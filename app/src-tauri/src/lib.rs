@@ -412,9 +412,10 @@ pub fn run() {
             shell::app_windows::open_app_window,
             // The sample feature (manual §6.2). Who may call them: `command_names::NOTES`.
             notes::commands::notes_list,
+            notes::commands::notes_get,
             notes::commands::notes_add,
+            notes::commands::notes_update,
             notes::commands::notes_delete,
-            notes::commands::notes_set_summary,
             // The runner guide's page (`shell::runner_guide`). Who may call them: `command_names::RUNNER_GUIDE`.
             shell::runner_guide::runner_guide_status,
             shell::runner_guide::runner_guide_close,
@@ -772,6 +773,9 @@ pub fn run() {
             // already been recorded for the tray to say so. Before the deep links, so a link that
             // launched the app waits for the session the window is about to restore.
             shell::setup(app.handle(), background);
+            // An agent's tool changed the notes: the memo window reads them again.
+            let handle = app.handle().clone();
+            notes::on_change(move || shell::app_windows::tell_notes_changed(&handle));
 
             // A link that launched the app is already waiting; `on_open_url` below only hears the
             // ones that arrive afterwards. Nothing at all when the brand has no scheme, or without
