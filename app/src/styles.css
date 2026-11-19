@@ -22,6 +22,34 @@ body {
 * {
   box-sizing: border-box;
 }
+/* An app, not a document: labels, headings and buttons are not text to select. What a person
+   reads or copies is — a conversation, a note, a log, an error, an address — and fields always are. */
+body {
+  -webkit-user-select: none;
+  user-select: none;
+}
+input,
+textarea,
+[contenteditable='true'],
+pre,
+code,
+.exact-text,
+.log-lines,
+.astryx-chat-message-list,
+.aui-toast-text,
+.astryx-markdown,
+.astryx-code-block,
+.astryx-banner,
+[role='log'],
+[role='alert'] {
+  -webkit-user-select: text;
+  user-select: text;
+}
+/* …but not the controls drawn among it (copy, expand). */
+:is(.astryx-chat-message-list, .astryx-code-block, .astryx-banner) button {
+  -webkit-user-select: none;
+  user-select: none;
+}
 button,
 input {
   font: inherit;
@@ -86,6 +114,24 @@ h3 {
 }
 .actions button {
   white-space: nowrap;
+}
+/* A dialog's buttons sit at its end, the way out (Cancel) last. The design system's own alert
+   dialog draws Cancel first; it is moved to the same place. */
+dialog .actions {
+  justify-content: flex-end;
+}
+.astryx-alert-dialog button[data-autofocus] {
+  order: 1;
+}
+/* A field with its button on the field's own line. */
+.model-add {
+  display: flex;
+  align-items: flex-end;
+  gap: var(--spacing-2);
+}
+.model-add > :first-child {
+  flex: 1;
+  min-width: 0;
 }
 /* The row's actions never shrink, so on a narrow screen they move under the name instead of hiding it. */
 .server-list .astryx-list-item {

@@ -80,10 +80,32 @@ describe('bundled screen flows', () => {
       await screen.findAllByText(name)
     }
     expect((await f.api.getAgentSettings()).accounts).toHaveLength(2)
+    // An agent's models are chosen from its row: what its server lists, and typed names.
+    fireEvent.click((await screen.findAllByRole('button', { name: 'Choose models' }))[0]!)
+    const models = await screen.findByRole('dialog', { name: 'Choose models' })
+    expect(within(models).getByText('Local one')).toBeTruthy()
+    fireEvent.click(await within(models).findByRole('checkbox', { name: 'llama3.3' }))
+    fireEvent.change(within(models).getByRole('textbox', { name: 'Add a model by name' }), { target: { value: ' my-model ' } })
+    fireEvent.click(within(models).getByRole('button', { name: 'Add' }))
+    fireEvent.click(within(models).getByRole('button', { name: 'Save' }))
+    await waitFor(() => expect(screen.queryByRole('dialog', { name: 'Choose models' })).toBeNull())
+    // In the order shown: the server's list first, then what was typed.
+    expect((await f.api.getAgentSettings()).accounts[0]!.models).toEqual(['llama3.3', 'my-model'])
+    // It opens again with what is stored checked.
+    fireEvent.click((await screen.findAllByRole('button', { name: 'Choose models' }))[0]!)
+    const again = await screen.findByRole('dialog', { name: 'Choose models' })
+    expect((within(again).getByRole('checkbox', { name: 'my-model' }) as HTMLInputElement).checked).toBe(true)
+    expect((await within(again).findByRole('checkbox', { name: 'qwen3' }) as HTMLInputElement).checked).toBe(false)
+    fireEvent.click(within(again).getByRole('button', { name: 'Cancel' }))
+    await waitFor(() => expect(screen.queryByRole('dialog', { name: 'Choose models' })).toBeNull())
     // The automatic way in is the shared detection list, not a parallel settings UI.
     await click('Add AI agent')
     await click('Look again')
     await waitFor(() => expect(f.calls.some((c) => c.name === 'detectRunners')).toBe(true))
+    // One found on this computer is added in a press, with the models it was found with.
+    await click('Add')
+    await waitFor(async () => expect((await f.api.getAgentSettings()).accounts).toHaveLength(3))
+    expect((await f.api.getAgentSettings()).accounts[2]!.models).toEqual(['demo-model'])
     await click('Close')
     const tests = await screen.findAllByRole('button', { name: 'Test' })
     fireEvent.click(tests[0]!)

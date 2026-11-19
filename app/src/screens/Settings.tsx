@@ -4,6 +4,7 @@ import { AlertDialog } from '@astryxdesign/core/AlertDialog'
 import { Banner } from '@astryxdesign/core/Banner'
 import { Button } from '@astryxdesign/core/Button'
 import { Card } from '@astryxdesign/core/Card'
+import { CheckboxList, CheckboxListItem } from '@astryxdesign/core/CheckboxList'
 import { Collapsible } from '@astryxdesign/core/Collapsible'
 import { Dialog, DialogHeader } from '@astryxdesign/core/Dialog'
 import { Heading } from '@astryxdesign/core/Heading'
@@ -216,6 +217,8 @@ function Accounts({ api }: { api: AppApi }) {
   const cancelLogin = useAction()
   const [adding, setAdding] = useState(false)
   const [pricing, setPricing] = useState<Account | null>(null)
+  // The account whose models are being chosen, from its row.
+  const [choosing, setChoosing] = useState<string | null>(null)
   // `runners.list` carries no test result, so the last answer of `testAccount` is kept here.
   const [tests, setTests] = useState<Record<string, NonNullable<Account['test']>>>({})
   const [folder, setFolder] = useState(false)
@@ -277,6 +280,7 @@ function Accounts({ api }: { api: AppApi }) {
           pickFolder: !action.busy,
         }}
         onAddAccount={() => setAdding(true)}
+        onEditModels={setChoosing}
         onEditPrices={(id) => setPricing(value?.accounts.find((a) => a.id === id) ?? null)}
         onTestAccount={(id) =>
           void change(async () => {
@@ -344,6 +348,14 @@ function Accounts({ api }: { api: AppApi }) {
           onSaved={() => void resource.refresh()}
         />
       )}
+      {choosing && value?.accounts.some((a) => a.id === choosing) && (
+        <ModelsDialog
+          account={value.accounts.find((a) => a.id === choosing)!}
+          api={api}
+          onClose={() => setChoosing(null)}
+          onSaved={() => void resource.refresh()}
+        />
+      )}
       {adding && (
         <AddAccountDialog
           api={api}
@@ -367,7 +379,6 @@ function Accounts({ api }: { api: AppApi }) {
           />
           <ErrorNotice error={action.error} />
           <div className="actions">
-            <Button label={w('취소', 'Cancel')} onClick={() => setFolder(false)} />
             <Button
               label={w('폴더 선택', 'Choose folder')}
               variant="primary"
@@ -383,6 +394,7 @@ function Accounts({ api }: { api: AppApi }) {
                 })
               }
             />
+            <Button label={w('취소', 'Cancel')} onClick={() => setFolder(false)} />
           </div>
         </div>
       </Dialog>
@@ -454,7 +466,6 @@ function PricesDialog({
         )}
         <ErrorNotice error={action.error} />
         <div className="actions">
-          <Button label={w('취소', 'Cancel')} isDisabled={action.busy} onClick={onClose} />
           <Button
             label={w('가격 저장', 'Save prices')}
             variant="primary"
@@ -472,8 +483,123 @@ function PricesDialog({
               })
             }
           />
+          <Button label={w('취소', 'Cancel')} isDisabled={action.busy} onClick={onClose} />
         </div>
       </div>
+    </Dialog>
+  )
+}
+// The models an AI agent offers to conversations. The list is what it can be asked for — its
+// server's own list, what its CLI answers, the documented aliases — plus the ones it already has
+// and any name typed here. Nothing chosen leaves the choice to the agent's own default model.
+function ModelsDialog({
+  account,
+  api,
+  onClose,
+  onSaved,
+}: {
+  account: Account
+  api: AppApi
+  onClose: () => void
+  onSaved: () => void
+}) {
+  const w = useWords()
+  const action = useAction()
+  const [chosen, setChosen] = useState<string[]>(account.models)
+  const [offered, setOffered] = useState<string[]>(account.models)
+  const [asking, setAsking] = useState(true)
+  const [typed, setTyped] = useState('')
+  const merge = (a: string[], b: string[]) => [...new Set([...a, ...b])]
+  useEffect(() => {
+    let live = true
+    // An agent that cannot be asked is not a failure here: the list stays, and a name can be typed.
+    api
+      .accountModels(account.id)
+      .then(
+        (found) => live && setOffered((old) => merge(old, found)),
+        () => {},
+      )
+      .finally(() => live && setAsking(false))
+    return () => {
+      live = false
+    }
+  }, [api, account.id])
+  const add = () => {
+    const name = typed.trim()
+    if (!name) return
+    setOffered((old) => merge(old, [name]))
+    setChosen((old) => merge(old, [name]))
+    setTyped('')
+  }
+  const close = (open: boolean) => !open && !action.busy && onClose()
+  const title = w('모델 선택', 'Choose models')
+  return (
+    <Dialog isOpen onOpenChange={close} width={480} aria-label={title}>
+      <Layout
+        header={<DialogHeader title={title} subtitle={account.label} onOpenChange={close} />}
+        footer={
+          <LayoutFooter hasDivider>
+            <div className="actions">
+              <Button
+                label={w('저장', 'Save')}
+                variant="primary"
+                isLoading={action.busy}
+                onClick={() =>
+                  void action.run(async () => {
+                    // In the order shown, so the conversation's picker lists them the same way.
+                    await api.setAccountModels(
+                      account.id,
+                      offered.filter((m) => chosen.includes(m)),
+                    )
+                    onSaved()
+                    onClose()
+                  })
+                }
+              />
+              <Button label={w('취소', 'Cancel')} isDisabled={action.busy} onClick={onClose} />
+            </div>
+          </LayoutFooter>
+        }
+        content={
+          <LayoutContent>
+            <div className="stack">
+              <Text>
+                {w(
+                  '대화에서 고를 수 있게 할 모델을 선택하십시오. 아무것도 고르지 않으면 에이전트의 기본 모델을 씁니다.',
+                  'Choose the models conversations can pick from. With none chosen, the agent’s own default model is used.',
+                )}
+              </Text>
+              {offered.length ? (
+                <CheckboxList label={w('모델', 'Models')} isLabelHidden value={chosen} onChange={setChosen} density="compact">
+                  {offered.map((m) => (
+                    <CheckboxListItem key={m} value={m} label={m} />
+                  ))}
+                </CheckboxList>
+              ) : asking ? (
+                <Loading />
+              ) : (
+                <Text type="supporting">
+                  {w(
+                    '이 에이전트는 모델 목록을 알려 주지 않습니다. 아래에 모델 이름을 직접 적으십시오.',
+                    'This agent does not list its models. Type a model name below.',
+                  )}
+                </Text>
+              )}
+              <div className="model-add">
+                <TextInput
+                  label={w('모델 이름 직접 추가', 'Add a model by name')}
+                  value={typed}
+                  onChange={setTyped}
+                  onKeyDown={(e) => e.key === 'Enter' && add()}
+                  width="100%"
+                />
+                <Button label={w('추가', 'Add')} isDisabled={!typed.trim()} onClick={add} />
+              </div>
+              <ErrorNotice error={action.error} />
+            </div>
+          </LayoutContent>
+        }
+      />
     </Dialog>
   )
 }
@@ -519,7 +645,6 @@ function AddAccountDialog({
   const title = w('AI 에이전트 추가', 'Add AI agent')
   const buttons = (
     <div className="actions">
-      <Button label={w('취소', 'Cancel')} isDisabled={action.busy} onClick={onClose} />
       <Button
         label={w('저장', 'Save')}
         variant="primary"
@@ -539,6 +664,7 @@ function AddAccountDialog({
           })
         }
       />
+      <Button label={w('취소', 'Cancel')} isDisabled={action.busy} onClick={onClose} />
     </div>
   )
   return (

@@ -603,6 +603,26 @@ pub async fn accounts_set_prices(
     Ok(crate::runtime::accounts::manage::view(&runner))
 }
 
+/// The models an account could be asked for → `["sonnet", …]` (its server's list, its CLI's answer,
+/// the documented aliases). Empty when nothing can be asked.
+#[tauri::command]
+pub async fn accounts_models(app: AppHandle, id: String) -> Result<Vec<String>, IpcError> {
+    let runtime = runtime_of(&app)?;
+    Ok(crate::runtime::accounts::manage::models(runtime.as_ref(), &id).await?)
+}
+
+/// `models: ["sonnet", …]` — the models an account offers to conversations, the whole list → its row.
+#[tauri::command]
+pub async fn accounts_set_models(
+    app: AppHandle,
+    id: String,
+    models: Vec<String>,
+) -> Result<serde_json::Value, IpcError> {
+    let runtime = runtime_of(&app)?;
+    let runner = crate::runtime::accounts::manage::set_models(runtime.as_ref(), &id, models).await?;
+    Ok(crate::runtime::accounts::manage::view(&runner))
+}
+
 /// `range: { from, to }` (milliseconds) → `[{ accountId, model, day, records, input, output,
 /// cacheRead, cacheWrite, costUsd? }]`, one row per account, model and UTC day (plan P4 §5.6).
 #[tauri::command]

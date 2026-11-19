@@ -388,6 +388,14 @@ export function createFakeApi(options: { lang?: 'ko' | 'en'; state?: FakeState; 
       account(id).prices = copy(prices)
       record('setAccountPrices', { id, prices })
     },
+    accountModels: async (id) => {
+      const a = account(id)
+      return a.provider === 'claude' ? ['fable', 'opus', 'sonnet', 'haiku'] : a.kind === 'http' ? ['qwen3', 'llama3.3'] : []
+    },
+    setAccountModels: async (id, models) => {
+      account(id).models = [...models]
+      record('setAccountModels', { id, models })
+    },
     accountUsage: async () =>
       agents.accounts.map((a) => ({
         accountId: a.id,
@@ -399,8 +407,10 @@ export function createFakeApi(options: { lang?: 'ko' | 'en'; state?: FakeState; 
     adoptRunner: async (key) => {
       const d = agents.detected.find((d) => d.key === key)
       if (!d) throw new Error('runner_not_found')
-      await api.addAccount({ provider: d.provider as 'ollama', name: d.name, endpoint: d.baseUrl })
+      const added = await api.addAccount({ provider: d.provider as 'ollama', name: d.name, endpoint: d.baseUrl })
       d.registered = true
+      account(added.id).models = d.models?.length ? [...d.models] : await api.accountModels(added.id)
+      return added.id
     },
     pickDefaultFolder: async () => {
       agents.session.defaultFolderLabel = 'example'

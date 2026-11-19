@@ -154,6 +154,9 @@ it('binds all eight native account commands with masked row mapping and exact ar
   await api.setAccountTools('rnr_local', 'on')
   const prices = { m: { inPerMTok: 1, outPerMTok: 2 } }
   await api.setAccountPrices('rnr_local', prices)
+  ipc.mockResolvedValue(['sonnet', 'opus'])
+  expect(await api.accountModels('rnr_local')).toEqual(['sonnet', 'opus'])
+  expect(await api.setAccountModels('rnr_local', ['opus'])).toBeUndefined()
   const usage = [{ accountId: 'rnr_local', model: 'm', day: '2026-11-18', records: 1, input: 10, output: 2, cacheRead: 0, cacheWrite: 0 }]
   ipc.mockResolvedValue(usage)
   expect(await api.accountUsage({ from: 0, to: 1 })).toEqual(usage)
@@ -161,7 +164,9 @@ it('binds all eight native account commands with masked row mapping and exact ar
     ['accounts_add', { input }], ['accounts_status', { id: 'rnr_local' }],
     ['accounts_sign_in', { id: 'rnr_local' }], ['accounts_cancel_sign_in', { id: 'rnr_local' }],
     ['accounts_remove', { id: 'rnr_local' }], ['accounts_set_tools', { id: 'rnr_local', tools: 'on' }],
-    ['accounts_set_prices', { id: 'rnr_local', prices }], ['accounts_usage', { range: { from: 0, to: 1 } }],
+    ['accounts_set_prices', { id: 'rnr_local', prices }],
+    ['accounts_models', { id: 'rnr_local' }], ['accounts_set_models', { id: 'rnr_local', models: ['opus'] }],
+    ['accounts_usage', { range: { from: 0, to: 1 } }],
   ])
 })
 it('subscribes to sign-in progress on the current window and returns its cleanup', async () => {

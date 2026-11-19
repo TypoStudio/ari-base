@@ -130,8 +130,13 @@ export interface AppApi {
   removeAccount(id: string): Promise<void>
   setAccountTools(id: string, tools: 'on' | 'off'): Promise<void>
   setAccountPrices(id: string, prices: Record<string, { inPerMTok: number; outPerMTok: number }>): Promise<void>
+  /** The models an account could be asked for (its server's list, its CLI's answer, known aliases). */
+  accountModels(id: string): Promise<string[]>
+  /** The models an account offers to conversations: the whole list, in this order. */
+  setAccountModels(id: string, models: string[]): Promise<void>
   accountUsage(range: { from: number; to: number }): Promise<Usage[]>
-  adoptRunner(key: string): Promise<void>
+  /** Registers a runner found on this computer; answers the new account's id. */
+  adoptRunner(key: string): Promise<string>
   pickDefaultFolder(): Promise<void>
   clearDefaultFolder(): Promise<void>
   detectRunners(): Promise<DetectedRunnerView[]>

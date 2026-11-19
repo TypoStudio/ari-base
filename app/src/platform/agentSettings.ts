@@ -77,7 +77,7 @@ export function createAgentSettings(target: SettingsTarget): AgentSettingsPort {
         c.kind === 'http'
           ? { kind: 'http', id: '', type: c.type, name: c.displayName, baseUrl: c.baseUrl, models: [...c.models] }
           : { kind: 'cli', id: '', type: c.type, name: c.displayName, binary: '', argsTemplate: [], stdinMode: 'stdin', models: [], cwdRequired: true }
-      await (await connected()).addRunner(runner)
+      return (await (await connected()).addRunner(runner)).id
     },
     async testAccount(id) {
       const result = await (await connected()).testRunner(id)

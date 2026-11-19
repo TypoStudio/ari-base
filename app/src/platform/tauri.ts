@@ -85,10 +85,26 @@ export function createTauriApi(
     removeAccount: (id) => ipc('accounts_remove', { id }),
     setAccountTools: async (id, tools) => { await ipc('accounts_set_tools', { id, tools }) },
     setAccountPrices: async (id, prices) => { await ipc('accounts_set_prices', { id, prices }) },
+    accountModels: (id) => ipc('accounts_models', { id }),
+    setAccountModels: async (id, models) => { await ipc('accounts_set_models', { id, models }) },
     accountUsage: (range) => ipc('accounts_usage', { range }),
     // Protocol v2 over the sealed target, bound in the settings window (agentSettings.ts).
     getAgentSettings: protocol.getAgentSettings, // runners.list + settings.get + workspace.list.
-    adoptRunner: protocol.adoptRunner, // runners.add for an unmanaged detected runner.
+    // runners.add for an unmanaged detected runner. A CLI is registered with no models of its own,
+    // so it is given the ones it can be asked for (its aliases, its own list) — as an HTTP server
+    // added by hand gets its server's. Not having them is no failure of the add.
+    adoptRunner: async (key) => {
+      const id = await protocol.adoptRunner(key)
+      try {
+        if (!accountView(await ipc('accounts_status', { id })).models.length) {
+          const models: string[] = await ipc('accounts_models', { id })
+          if (models.length) await ipc('accounts_set_models', { id, models })
+        }
+      } catch {
+        // The model chooser on its row is the way to set them.
+      }
+      return id
+    },
     pickDefaultFolder: protocol.pickDefaultFolder, // settings.pick-default-cwd; native folder dialog.
     clearDefaultFolder: protocol.clearDefaultFolder, // settings.pick-default-cwd{clear}; settings.put carries no path.
     detectRunners: protocol.detectRunners, // runners.probe.

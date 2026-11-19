@@ -274,6 +274,28 @@ async fn the_tools_switch_and_prices_are_set_by_the_settings_window() {
     assert_eq!(stored.account().unwrap().tools, Some(super::model::Tools::On));
 }
 
+#[tokio::test]
+async fn the_models_an_account_offers_are_chosen_in_the_settings_window() {
+    let f = fixture();
+    let local = add(&f.ctx, AddAccount { provider: "vllm".into(), name: "GPU".into(), endpoint: None, credential: None })
+        .await
+        .unwrap();
+    for bad in [vec!["".to_string()], vec!["a\nb".to_string()], vec!["m".repeat(129)], (0..201).map(|i| format!("m{i}")).collect()] {
+        assert!(matches!(set_models(f.ctx.as_ref(), local.id(), bad).await, Err(AccountError::Rejected(_))));
+    }
+    // Trimmed, in the order given, each once.
+    let chosen = vec![" qwen ".to_string(), "llama".to_string(), "qwen".to_string()];
+    let row = set_models(f.ctx.as_ref(), local.id(), chosen).await.unwrap();
+    assert_eq!(runners::masked(&row)["models"], serde_json::json!(["qwen", "llama"]));
+    let stored = runners::find(f.ctx.as_ref(), local.id()).await.unwrap();
+    assert_eq!(runners::masked(&stored)["models"], serde_json::json!(["qwen", "llama"]));
+    // An empty list is a choice too: the agent's own default.
+    let cleared = set_models(f.ctx.as_ref(), local.id(), Vec::new()).await.unwrap();
+    assert_eq!(runners::masked(&cleared)["models"], serde_json::json!([]));
+    assert!(matches!(set_models(f.ctx.as_ref(), "rnr_missing", Vec::new()).await, Err(AccountError::NotFound)));
+    assert!(matches!(models(f.ctx.as_ref(), "rnr_missing").await, Err(AccountError::NotFound | AccountError::Runner(_))));
+}
+
 /// An OpenAI-compatible server on this machine that answers nothing without its key (as an
 /// OpenAI-style proxy on `127.0.0.1:8317` does: `/v1/models` says "Missing API key"), so detection
 /// cannot list it and the settings window's "add by address and key" is the way in. Added with the

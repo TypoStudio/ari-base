@@ -71,6 +71,8 @@ pub const ALL: &[&str] = &[
     "accounts_remove",
     "accounts_set_tools",
     "accounts_set_prices",
+    "accounts_models",
+    "accounts_set_models",
     "accounts_usage",
     "app_version",
     "list_servers",
@@ -196,6 +198,8 @@ pub const APP_WINDOWS: &[&str] = &[
     "accounts_remove",
     "accounts_set_tools",
     "accounts_set_prices",
+    "accounts_models",
+    "accounts_set_models",
     "accounts_usage",
 ];
 

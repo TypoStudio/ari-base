@@ -298,7 +298,6 @@ function AccountRow({ a, editable: can, onTestAccount, onEditModels, onEditEnv, 
       ].filter(Boolean)
     : []
   const menu = [
-    ...(onEditModels ? [{ label: t('settings.models'), onClick: () => onEditModels(a.id), isDisabled: !can }] : []),
     ...(onEditEnv && a.kind === 'cli' ? [{ label: t('settings.env'), onClick: () => onEditEnv(a.id), isDisabled: !can }] : []),
     ...(onSignIn && a.billing === 'subscription' ? [{ label: t('settings.signIn'), onClick: () => onSignIn(a.id), isDisabled: !can }] : []),
     ...(onEditPrices && (a.billing === 'metered' || a.billing === 'local') ? [{ label: t('settings.prices'), onClick: () => onEditPrices(a.id), isDisabled: !can }] : []),
@@ -342,6 +341,7 @@ function AccountRow({ a, editable: can, onTestAccount, onEditModels, onEditEnv, 
       }
       endContent={
         <HStack gap={1} vAlign="center">
+          {onEditModels ? <Button label={t('settings.models')} size="sm" variant="secondary" isDisabled={!can} onClick={() => onEditModels(a.id)} /> : null}
           {onTestAccount ? <Button label={t('settings.test')} size="sm" variant="secondary" isLoading={a.test?.state === 'testing'} isDisabled={!can} onClick={() => onTestAccount(a.id)} /> : null}
           {menu.length ? <MoreMenu size="sm" alignment="end" label={t('common.more')} items={menu} /> : null}
         </HStack>
@@ -433,7 +433,6 @@ function FolderDialog({ folder, accounts, onClose, onSave }: { folder: Workspace
         ) : null}
         <TextArea label={t('settings.instructions')} description={t('settings.instructionsHint')} value={prompt} onChange={setPrompt} rows={4} width="100%" />
         <HStack gap={2} hAlign="end">
-          <Button label={t('common.cancel')} variant="secondary" onClick={onClose} />
           <Button
             label={t('common.save')}
             variant="primary"
@@ -446,6 +445,7 @@ function FolderDialog({ folder, accounts, onClose, onSave }: { folder: Workspace
               onClose()
             }}
           />
+          <Button label={t('common.cancel')} variant="secondary" onClick={onClose} />
         </HStack>
       </VStack>
     </Dialog>

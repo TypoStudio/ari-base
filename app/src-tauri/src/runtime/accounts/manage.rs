@@ -32,6 +32,11 @@ const STATUS_TIMEOUT: Duration = Duration::from_secs(20);
 const LINE_MAX: usize = 2_000;
 /// Prices one account may hold.
 const PRICES_MAX: usize = 200;
+/// How many models one account may list.
+const MODELS_MAX: usize = 200;
+/// The claude CLI's documented aliases for its latest models (`claude --help`, `--model`): it has no
+/// way to list its models, and the aliases stay right as models are released.
+const CLAUDE_ALIASES: [&str; 4] = ["fable", "opus", "sonnet", "haiku"];
 
 /// Why an account command failed. `code` is what the settings window branches on.
 #[derive(Debug)]
@@ -570,6 +575,56 @@ pub async fn set_prices(
         }
     }
     edit(ctx, id, |a| a.prices = prices).await
+}
+
+/// The models an account could be asked for, for the settings window's model chooser: what its
+/// server lists (asked with its key), what its CLI answers when it can list them, and for claude
+/// the documented aliases. Empty when nothing can be asked — the chooser takes typed names too.
+pub async fn models(ctx: &dyn RuntimeContext, id: &str) -> Result<Vec<String>, AccountError> {
+    let runner = find(ctx, id).await?;
+    Ok(match &runner {
+        Runner::Http(http) => crate::runtime::probe::http_models(http).await.unwrap_or_default(),
+        Runner::Cli(cli) => {
+            let mut list: Vec<String> = match cli.r#type.as_str() {
+                "claude" => CLAUDE_ALIASES.iter().map(|m| m.to_string()).collect(),
+                _ => Vec::new(),
+            };
+            for model in runners::models_of(ctx, id).await.unwrap_or_default() {
+                if !list.contains(&model) {
+                    list.push(model);
+                }
+            }
+            list
+        }
+    })
+}
+
+/// The models an account offers to conversations, in the order given. Replaces the whole list; an
+/// empty list leaves the choice to the agent's own default.
+pub async fn set_models(ctx: &dyn RuntimeContext, id: &str, models: Vec<String>) -> Result<Runner, AccountError> {
+    let mut list: Vec<String> = Vec::new();
+    for model in &models {
+        let model = model.trim();
+        if model.is_empty() || model.chars().count() > 128 || model.chars().any(char::is_control) {
+            return Err(AccountError::Rejected("모델 이름을 쓸 수 없습니다.".into()));
+        }
+        if !list.iter().any(|m| m == model) {
+            list.push(model.to_string());
+        }
+    }
+    if list.len() > MODELS_MAX {
+        return Err(AccountError::Rejected(format!("모델은 {MODELS_MAX}개까지 고를 수 있습니다.")));
+    }
+    let _write = runners::write_lock().await;
+    let mut stored = runners::load(ctx).await.map_err(AccountError::Failed)?;
+    let runner = stored.iter_mut().find(|r| r.id() == id).ok_or(AccountError::NotFound)?;
+    match runner {
+        Runner::Cli(c) => c.models = list,
+        Runner::Http(h) => h.models = list,
+    }
+    let updated = runner.clone();
+    runners::save(ctx, &stored).await?;
+    Ok(updated)
 }
 
 /// The projection the window shows for one account: the protocol's runner row.
