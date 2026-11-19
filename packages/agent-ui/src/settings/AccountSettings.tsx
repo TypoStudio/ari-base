@@ -345,7 +345,7 @@ function AccountRow({ a, editable: can, onTestAccount, onEditModels, onEditEnv, 
       }
       endContent={
         <HStack gap={1} vAlign="center">
-          {onEditModels ? <Button label={t('settings.models')} size="sm" variant="secondary" isDisabled={!can} onClick={() => onEditModels(a.id)} /> : null}
+          {onEditModels ? <Button label={t(a.kind === 'cli' && (a.protocol === 'stream-json' || a.protocol === 'app-server') ? 'settings.modelsAndDefaults' : 'settings.models')} size="sm" variant="secondary" isDisabled={!can} onClick={() => onEditModels(a.id)} /> : null}
           {onTestAccount ? <Button label={t('settings.test')} size="sm" variant="secondary" isLoading={a.test?.state === 'testing'} isDisabled={!can} onClick={() => onTestAccount(a.id)} /> : null}
           {menu.length ? <MoreMenu size="sm" alignment="end" label={t('common.more')} items={menu} /> : null}
         </HStack>

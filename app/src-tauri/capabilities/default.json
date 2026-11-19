@@ -44,6 +44,8 @@
     "allow-accounts-models",
     "allow-accounts-set-models",
     "allow-accounts-set-defaults",
+    "allow-accounts-env",
+    "allow-accounts-set-env",
     "allow-accounts-test",
     "allow-accounts-usage"
   ]

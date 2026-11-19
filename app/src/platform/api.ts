@@ -151,6 +151,10 @@ export interface AppApi {
   setAccountModels(id: string, models: string[]): Promise<void>
   /** Where a new conversation on a CLI account starts when nothing is picked; '' leaves it to the CLI. */
   setAccountDefaults(id: string, defaults: { effort: string; mode: string }): Promise<void>
+  /** The names of a CLI agent's environment variables. Their values are never read back. */
+  accountEnv(id: string): Promise<string[]>
+  /** Replaces a CLI agent's environment. An entry without a value keeps the stored one. */
+  setAccountEnv(id: string, env: { name: string; value?: string }[]): Promise<void>
   accountUsage(range: { from: number; to: number }): Promise<Usage[]>
   /** Registers a runner found on this computer; answers the new account's id. */
   adoptRunner(key: string): Promise<string>

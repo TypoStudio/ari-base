@@ -1361,6 +1361,55 @@ pub async fn update_runner(
     Ok(updated)
 }
 
+/// Replaces a CLI runner's environment from this computer's settings window (`accounts_set_env`) —
+/// a managed account's too, which a page may not change. An entry without a value keeps the one
+/// stored under that name, read here under the write lock. The names are judged as in any save
+/// ([`vet`]): one that hands the program other code to run, or moves its configuration, is refused;
+/// a credential is stored; anything else is shown and asked about on this computer. A managed
+/// account takes credentials only: its login is not to be sent elsewhere (review §4.4 rule 7), and
+/// the list of variables that could do that is not one that can be finished. A variable that is
+/// gone is forgotten by the credential store only once the change is saved.
+pub async fn set_env(
+    ctx: &SharedRuntime,
+    deployment_id: &str,
+    id: &str,
+    entries: Vec<(String, Option<String>)>,
+) -> Result<Runner, RunnerError> {
+    let _write = write_lock().await;
+    let mut list = load(ctx.as_ref()).await?;
+    let idx = list.iter().position(|r| r.id() == id).ok_or(RunnerError::NotFound)?;
+    let before = list[idx].clone();
+    let mut updated = before.clone();
+    let managed = updated.is_managed();
+    let Runner::Cli(cli) = &mut updated else {
+        return Err(RunnerError::Rejected("이 에이전트에는 환경변수가 없습니다.".to_string()));
+    };
+    let mut env = std::collections::HashMap::new();
+    for (name, value) in entries {
+        if managed && !plain_credential_key(&name) {
+            return Err(RunnerError::Rejected(format!(
+                "{name}: 앱이 관리하는 계정에는 API 키 모양의 변수(…_API_KEY, …_AUTH_TOKEN, …_API_TOKEN)만 둘 수 있습니다."
+            )));
+        }
+        let value = match value {
+            Some(value) => value,
+            None => cli
+                .env
+                .get(&name)
+                .filter(|stored| !stored.is_empty())
+                .cloned()
+                .ok_or_else(|| RunnerError::Rejected(format!("{name} 의 값을 적으세요.")))?,
+        };
+        env.insert(name, value);
+    }
+    cli.env = env;
+    approve_runner(ctx, deployment_id, &mut updated).await?;
+    list[idx] = updated.clone();
+    save(ctx.as_ref(), &list).await?;
+    forget_removed_secrets(ctx.as_ref(), &updated, Some(&before)).await;
+    Ok(updated)
+}
+
 pub async fn remove_runner(ctx: &dyn RuntimeContext, id: String) -> Result<(), RunnerError> {
     let _write = write_lock().await;
     // A page cannot remove a managed account (plan P4 §5.3): that signs a login out and deletes

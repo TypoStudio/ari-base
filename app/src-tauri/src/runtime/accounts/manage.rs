@@ -659,6 +659,72 @@ pub async fn set_defaults(
     Ok(updated)
 }
 
+/// The most environment variables one account holds, and the longest value.
+pub const ENV_MAX: usize = 32;
+const ENV_VALUE_MAX: usize = 8192;
+
+/// One environment variable from the settings window. Without a value it keeps the one stored
+/// under that name: the window is never shown a value, so that is how an untouched one is sent.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct EnvEntry {
+    pub name: String,
+    #[serde(default)]
+    pub value: Option<String>,
+}
+
+/// The names of the environment variables a CLI account's program is started with, sorted. Never
+/// the values.
+pub async fn env_names(ctx: &dyn RuntimeContext, id: &str) -> Result<Vec<String>, AccountError> {
+    let stored = runners::load(ctx).await.map_err(AccountError::Failed)?;
+    match stored.iter().find(|r| r.id() == id).ok_or(AccountError::NotFound)? {
+        Runner::Cli(cli) => {
+            let mut names: Vec<String> = cli.env.keys().cloned().collect();
+            names.sort();
+            Ok(names)
+        }
+        Runner::Http(_) => Ok(Vec::new()),
+    }
+}
+
+/// Replaces a CLI account's environment variables with `entries` — the whole set. A name is
+/// upper-case letters, digits and underscores: the app tells its own variables from inherited ones
+/// by the upper-case name, so `anthropic_api_key` beside an inherited `ANTHROPIC_API_KEY` would be
+/// two different keys to the program and one to the app. Which names may be set at all is the
+/// runner's rule (`runners::set_env`): a credential is stored, a variable that redirects the
+/// program or its configuration is refused, anything else is asked about on this computer.
+pub async fn set_env(ctx: &SharedRuntime, id: &str, entries: Vec<EnvEntry>) -> Result<Runner, AccountError> {
+    if entries.len() > ENV_MAX {
+        return Err(AccountError::Rejected(format!("환경변수는 {ENV_MAX}개까지 둘 수 있습니다.")));
+    }
+    let mut env: Vec<(String, Option<String>)> = Vec::new();
+    for entry in entries {
+        let name = entry.name.trim().to_string();
+        let shaped = name.len() <= 128
+            && name.chars().next().is_some_and(|c| c.is_ascii_uppercase() || c == '_')
+            && name.chars().all(|c| c.is_ascii_uppercase() || c.is_ascii_digit() || c == '_');
+        if !shaped {
+            return Err(AccountError::Rejected(
+                "환경변수 이름은 영문 대문자나 밑줄로 시작하고 영문 대문자·숫자·밑줄만 씁니다.".into(),
+            ));
+        }
+        // A value goes into the program's environment and, when it is asked about, into the
+        // confirmation's text: one line, nothing that is not printed.
+        if entry.value.as_ref().is_some_and(|v| v.is_empty() || v.chars().count() > ENV_VALUE_MAX || v.chars().any(char::is_control)) {
+            return Err(AccountError::Rejected(format!("{name} 의 값을 쓸 수 없습니다.")));
+        }
+        if env.iter().any(|(other, _)| other == &name) {
+            return Err(AccountError::Rejected(format!("{name} 이 두 번 있습니다.")));
+        }
+        env.push((name, entry.value));
+    }
+    runners::set_env(ctx, crate::runtime::origins::BUNDLED_ORIGIN, id, env).await.map_err(|e| match e {
+        // What was sent cannot be this account's environment; the text says why.
+        runners::RunnerError::Rejected(why) => AccountError::Rejected(why),
+        other => other.into(),
+    })
+}
+
 /// Runs the account's own check (its CLI's version, its server's model list) and answers what it
 /// said. This is the settings window on this computer, so the program's own words are shown —
 /// the protocol's `runners.test` gives a page only a fixed sentence.

@@ -130,12 +130,17 @@ describe('bundled screen flows', () => {
     expect(f.calls.some((c) => c.name === 'testAccount')).toBe(true)
   })
   it('sets where a CLI agent’s new conversations start: its thinking effort and permission', async () => {
+    const CLI_DIALOG = 'Models, effort and permission'
     const f = createFakeApi({ lang: 'en', state: 'empty', stepMs: 0 })
     const cli = await f.api.addAccount({ provider: 'claude', name: 'Claude' })
     render(<App api={f.api} lang="en" screen="settings" />)
     await click('AI agents')
-    await click('Choose models')
-    const models = await screen.findByRole('dialog', { name: 'Choose models' })
+    await click(CLI_DIALOG)
+    const models = await screen.findByRole('dialog', { name: CLI_DIALOG })
+    // The two defaults stand first: under a long list of models they were out of sight.
+    const effortBox = within(models).getByRole('combobox', { name: 'Default thinking effort' })
+    const firstModel = await within(models).findByRole('checkbox', { name: 'sonnet' })
+    expect(effortBox.compareDocumentPosition(firstModel) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
     // The documented aliases are offered, none chosen until picked.
     fireEvent.click(await within(models).findByRole('checkbox', { name: 'sonnet' }))
     const pick = async (label: string, option: string) => {
@@ -147,15 +152,63 @@ describe('bundled screen flows', () => {
     await pick('Default thinking effort', 'High')
     await pick('Default permission', 'Plan only')
     fireEvent.click(within(models).getByRole('button', { name: 'Save' }))
-    await waitFor(() => expect(screen.queryByRole('dialog', { name: 'Choose models' })).toBeNull())
+    await waitFor(() => expect(screen.queryByRole('dialog', { name: CLI_DIALOG })).toBeNull())
     expect(f.calls).toContainEqual({ name: 'setAccountModels', args: { id: cli.id, models: ['sonnet'] } })
     expect(f.calls).toContainEqual({ name: 'setAccountDefaults', args: { id: cli.id, effort: 'high', mode: 'plan' } })
     // Saved again without touching them, the defaults are not written again.
-    await click('Choose models')
-    const again = await screen.findByRole('dialog', { name: 'Choose models' })
+    await click(CLI_DIALOG)
+    const again = await screen.findByRole('dialog', { name: CLI_DIALOG })
     fireEvent.click(within(again).getByRole('button', { name: 'Save' }))
-    await waitFor(() => expect(screen.queryByRole('dialog', { name: 'Choose models' })).toBeNull())
+    await waitFor(() => expect(screen.queryByRole('dialog', { name: CLI_DIALOG })).toBeNull())
     expect(f.calls.filter((c) => c.name === 'setAccountDefaults')).toHaveLength(1)
+  })
+  it('edits a CLI agent’s environment variables by name, never reading a value back', async () => {
+    const f = createFakeApi({ lang: 'en', state: 'empty', stepMs: 0 })
+    const cli = await f.api.addAccount({ provider: 'claude', name: 'Claude' })
+    await f.api.setAccountEnv(cli.id, [{ name: 'ANTHROPIC_API_KEY', value: 'sk-stored' }])
+    render(<App api={f.api} lang="en" screen="settings" />)
+    await click('AI agents')
+    const open = async () => {
+      fireEvent.click((await screen.findAllByRole('button', { name: 'More' }))[0]!)
+      fireEvent.click(await screen.findByRole('menuitem', { name: 'Edit env vars' }))
+      return screen.findByRole('dialog', { name: 'Environment variables' })
+    }
+    const env = await open()
+    // The stored variable shows its name and an empty value.
+    await waitFor(() => expect((within(env).getByLabelText('Name 1') as HTMLInputElement).value).toBe('ANTHROPIC_API_KEY'))
+    expect((within(env).getByLabelText('Value 1') as HTMLInputElement).value).toBe('')
+    expect(env.textContent).not.toContain('sk-stored')
+    // Renamed, a stored variable has no value to keep: one has to be entered. The name is upper case.
+    fireEvent.change(within(env).getByLabelText('Name 1'), { target: { value: 'other_api_key' } })
+    expect((within(env).getByLabelText('Name 1') as HTMLInputElement).value).toBe('OTHER_API_KEY')
+    expect(within(env).getByRole('button', { name: 'Save' }).getAttribute('aria-disabled')).toBe('true')
+    fireEvent.change(within(env).getByLabelText('Name 1'), { target: { value: 'ANTHROPIC_API_KEY' } })
+    expect(within(env).getByRole('button', { name: 'Save' }).getAttribute('aria-disabled')).not.toBe('true')
+    // A new one needs a name and a value before it can be saved.
+    fireEvent.click(within(env).getByRole('button', { name: 'Add a variable' }))
+    const save = within(env).getByRole('button', { name: 'Save' })
+    const off = () => save.getAttribute('aria-disabled') === 'true'
+    expect(off()).toBe(true)
+    fireEvent.change(within(env).getByLabelText('Name 2'), { target: { value: 'MY_API_TOKEN' } })
+    expect(off()).toBe(true)
+    fireEvent.change(within(env).getByLabelText('Value 2'), { target: { value: 't-1' } })
+    expect(off()).toBe(false)
+    fireEvent.click(save)
+    await waitFor(() => expect(screen.queryByRole('dialog', { name: 'Environment variables' })).toBeNull())
+    // The untouched one is sent without a value, which keeps it.
+    expect(f.calls.at(-1)).toEqual({
+      name: 'setAccountEnv',
+      args: { id: cli.id, env: [{ name: 'ANTHROPIC_API_KEY', set: false }, { name: 'MY_API_TOKEN', set: true }] },
+    })
+    expect(await f.api.accountEnv(cli.id)).toEqual(['ANTHROPIC_API_KEY', 'MY_API_TOKEN'])
+    await screen.findByText(/2 env vars/)
+    // Removing one sends the rest.
+    const again = await open()
+    await waitFor(() => expect(within(again).getAllByRole('button', { name: 'Remove' })).toHaveLength(2))
+    fireEvent.click(within(again).getAllByRole('button', { name: 'Remove' })[0]!)
+    fireEvent.click(within(again).getByRole('button', { name: 'Save' }))
+    await waitFor(() => expect(screen.queryByRole('dialog', { name: 'Environment variables' })).toBeNull())
+    expect(await f.api.accountEnv(cli.id)).toEqual(['MY_API_TOKEN'])
   })
   it('registers work folders using keys on the bundled origin', async () => {
     const f = show('settings')

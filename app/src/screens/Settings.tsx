@@ -228,6 +228,7 @@ function Accounts({ api }: { api: AppApi }) {
   const [pricing, setPricing] = useState<Account | null>(null)
   // The account whose models are being chosen, from its row.
   const [choosing, setChoosing] = useState<string | null>(null)
+  const [envOf, setEnvOf] = useState<string | null>(null)
   // `runners.list` carries no test result, so the last answer of `testAccount` is kept here.
   const [tests, setTests] = useState<Record<string, NonNullable<Account['test']>>>({})
   const [folder, setFolder] = useState(false)
@@ -315,6 +316,7 @@ function Accounts({ api }: { api: AppApi }) {
         }}
         onAddAccount={() => setAdding(true)}
         onEditModels={setChoosing}
+        onEditEnv={setEnvOf}
         onEditPrices={(id) => setPricing(value?.accounts.find((a) => a.id === id) ?? null)}
         onTestAccount={(id) =>
           void change(async () => {
@@ -390,6 +392,14 @@ function Accounts({ api }: { api: AppApi }) {
           onSaved={() => void resource.refresh()}
         />
       )}
+      {envOf && value?.accounts.some((a) => a.id === envOf) && (
+        <EnvDialog
+          account={value.accounts.find((a) => a.id === envOf)!}
+          api={api}
+          onClose={() => setEnvOf(null)}
+          onSaved={() => void resource.refresh()}
+        />
+      )}
       {adding && (
         <AddAccountDialog
           api={api}
@@ -435,6 +445,130 @@ function Accounts({ api }: { api: AppApi }) {
     </div>
   )
 }
+// A CLI agent's environment variables: what its program is started with. The app reads back the
+// names and never a value, so a stored variable shows an empty value field — left empty it is kept.
+// Which names may be set is the app's rule, said under the fields and enforced where it is saved.
+function EnvDialog({
+  account,
+  api,
+  onClose,
+  onSaved,
+}: {
+  account: Account
+  api: AppApi
+  onClose: () => void
+  onSaved: () => void
+}) {
+  const w = useWords()
+  const action = useAction()
+  const names = useResource(useCallback(() => api.accountEnv(account.id), [api, account.id]))
+  const next = useRef(0)
+  // `stored` is the name a row had when it was read: its value is kept only under that name.
+  const [rows, setRows] = useState<{ key: number; name: string; value: string; stored?: string }[] | null>(null)
+  useEffect(() => {
+    if (names.value && rows === null)
+      setRows(names.value.map((name) => ({ key: next.current++, name, value: '', stored: name })))
+  }, [names.value, rows])
+  const list = rows ?? []
+  const set = (key: number, patch: { name?: string; value?: string }) =>
+    setRows((rs) => rs?.map((r) => (r.key === key ? { ...r, ...patch } : r)) ?? rs)
+  const keeps = (r: { name: string; stored?: string }) => r.stored !== undefined && r.stored === r.name.trim()
+  // A new variable needs a name and a value, and so does a stored one that was renamed.
+  const valid = list.every((r) => r.name.trim() && (r.value || keeps(r)))
+  const close = (open: boolean) => !open && !action.busy && onClose()
+  const title = w('환경변수', 'Environment variables')
+  return (
+    <Dialog isOpen onOpenChange={close} width={560} aria-label={title}>
+      <Layout
+        header={<DialogHeader title={title} subtitle={account.label} onOpenChange={close} />}
+        footer={
+          <LayoutFooter hasDivider>
+            <div className="actions">
+              <Button
+                label={w('저장', 'Save')}
+                variant="primary"
+                isDisabled={rows === null || !valid}
+                isLoading={action.busy}
+                onClick={() =>
+                  void action.run(async () => {
+                    await api.setAccountEnv(
+                      account.id,
+                      list.map((r) => ({ name: r.name.trim(), ...(r.value ? { value: r.value } : {}) })),
+                    )
+                    onSaved()
+                    onClose()
+                  })
+                }
+              />
+              <Button label={w('취소', 'Cancel')} isDisabled={action.busy} onClick={onClose} />
+            </div>
+          </LayoutFooter>
+        }
+        content={
+          <LayoutContent>
+            <div className="stack">
+              <Text>
+                {w(
+                  '이 에이전트의 프로그램을 시작할 때 넘기는 환경변수입니다. 저장된 값은 보이지 않습니다 — 값을 비워 두면 그대로 둡니다.',
+                  'The environment variables this agent’s program is started with. A stored value is not shown — leave the value empty to keep it.',
+                )}
+              </Text>
+              {names.loading && rows === null ? <Loading /> : null}
+              <ErrorNotice error={names.error} />
+              {list.map((r, i) => (
+                <div className="env-row" key={r.key}>
+                  <TextInput
+                    label={w(`이름 ${i + 1}`, `Name ${i + 1}`)}
+                    isLabelHidden
+                    placeholder={w('이름 (예: ANTHROPIC_API_KEY)', 'Name (e.g. ANTHROPIC_API_KEY)')}
+                    value={r.name}
+                    onChange={(name) => set(r.key, { name: name.toUpperCase() })}
+                    width="100%"
+                  />
+                  <TextInput
+                    label={w(`값 ${i + 1}`, `Value ${i + 1}`)}
+                    isLabelHidden
+                    type="password"
+                    placeholder={keeps(r) ? w('저장된 값 유지', 'Keep the stored value') : w('값을 적으세요', 'Enter a value')}
+                    value={r.value}
+                    onChange={(value) => set(r.key, { value })}
+                    width="100%"
+                  />
+                  <Button
+                    label={w('지우기', 'Remove')}
+                    size="sm"
+                    variant="ghost"
+                    onClick={() => setRows((rs) => rs?.filter((x) => x.key !== r.key) ?? rs)}
+                  />
+                </div>
+              ))}
+              {rows !== null && !list.length ? (
+                <Text type="supporting">{w('환경변수가 없습니다.', 'No environment variables.')}</Text>
+              ) : null}
+              <div>
+                <Button
+                  label={w('변수 추가', 'Add a variable')}
+                  size="sm"
+                  variant="secondary"
+                  isDisabled={rows === null}
+                  onClick={() => setRows((rs) => [...(rs ?? []), { key: next.current++, name: '', value: '' }])}
+                />
+              </div>
+              <Text type="supporting">
+                {w(
+                  '이름은 영문 대문자·숫자·밑줄입니다. API 키 모양의 이름(…_API_KEY, …_AUTH_TOKEN, …_API_TOKEN)은 그대로 받고, 그 밖의 이름은 저장할 때 이 컴퓨터의 확인 창에서 묻습니다(앱이 관리하는 계정은 키 모양의 이름만 받습니다). 프로그램이나 그 설정의 위치를 바꾸는 변수(PATH, NODE_OPTIONS, CLAUDE_CONFIG_DIR 등)는 받지 않습니다. 키 모양의 변수가 있는 에이전트는 종량으로 다룹니다.',
+                  'A name is upper-case letters, digits and underscores. One shaped like an API key (…_API_KEY, …_AUTH_TOKEN, …_API_TOKEN) is taken as it is; any other is asked about in this computer’s confirmation window when it is saved (an account the app manages takes key-shaped names only). Variables that change which program runs or where its settings live (PATH, NODE_OPTIONS, CLAUDE_CONFIG_DIR and the like) are not accepted. An agent holding a key-shaped variable is treated as pay-per-use.',
+                )}
+              </Text>
+              <ErrorNotice error={action.error} />
+            </div>
+          </LayoutContent>
+        }
+      />
+    </Dialog>
+  )
+}
+
 function PricesDialog({
   account,
   api,
@@ -587,7 +721,9 @@ function ModelsDialog({
     setTyped('')
   }
   const close = (open: boolean) => !open && !action.busy && onClose()
-  const title = w('모델 선택', 'Choose models')
+  // A CLI agent's dialog holds its two defaults too, first: under a long list of models they were
+  // out of sight.
+  const title = efforts.length || takesModes ? w('모델 · 사고모드 · 권한', 'Models, effort and permission') : w('모델 선택', 'Choose models')
   return (
     <Dialog isOpen onOpenChange={close} width={480} aria-label={title}>
       <Layout
@@ -620,6 +756,35 @@ function ModelsDialog({
         content={
           <LayoutContent>
             <div className="stack">
+              {efforts.length > 0 && (
+                <Selector
+                  label={w('기본 사고모드', 'Default thinking effort')}
+                  description={w(
+                    '이 에이전트로 시작하는 새 대화의 사고모드입니다. 작업 폴더에 정한 값이 있으면 그 값이 먼저입니다.',
+                    'The effort a new conversation on this agent starts with. A work folder’s own setting comes first.',
+                  )}
+                  value={effort}
+                  options={[
+                    { value: '', label: w('CLI 기본값', 'The CLI’s default') },
+                    ...efforts.map((e) => ({ value: e, label: t(`effort.${e}` as MessageKey) })),
+                  ]}
+                  onChange={setEffort}
+                  width="100%"
+                />
+              )}
+              {takesModes && (
+                <Selector
+                  label={w('기본 권한', 'Default permission')}
+                  description={w(
+                    '대화를 시작할 때 권한을 고르지 않으면 이 권한으로 시작합니다. 묻지 않는 권한은 시작할 때 이 컴퓨터에서 확인을 받습니다.',
+                    'A conversation started without a permission picked starts in this one. One that does not ask is confirmed on this computer when it starts.',
+                  )}
+                  value={mode}
+                  options={PERMISSION_MODES.map((m) => ({ value: m, label: m ? t(`mode.${m}` as MessageKey) : w('CLI 기본값', 'The CLI’s default') }))}
+                  onChange={setMode}
+                  width="100%"
+                />
+              )}
               <Text>
                 {w(
                   '대화에서 고를 수 있게 할 모델을 선택하십시오. 아무것도 고르지 않으면 에이전트의 기본 모델을 씁니다.',
@@ -663,35 +828,6 @@ function ModelsDialog({
                 />
                 <Button label={w('추가', 'Add')} isDisabled={!typed.trim()} onClick={add} />
               </div>
-              {efforts.length > 0 && (
-                <Selector
-                  label={w('기본 사고모드', 'Default thinking effort')}
-                  description={w(
-                    '이 에이전트로 시작하는 새 대화의 사고모드입니다. 작업 폴더에 정한 값이 있으면 그 값이 먼저입니다.',
-                    'The effort a new conversation on this agent starts with. A work folder’s own setting comes first.',
-                  )}
-                  value={effort}
-                  options={[
-                    { value: '', label: w('CLI 기본값', 'The CLI’s default') },
-                    ...efforts.map((e) => ({ value: e, label: t(`effort.${e}` as MessageKey) })),
-                  ]}
-                  onChange={setEffort}
-                  width="100%"
-                />
-              )}
-              {takesModes && (
-                <Selector
-                  label={w('기본 권한', 'Default permission')}
-                  description={w(
-                    '대화를 시작할 때 권한을 고르지 않으면 이 권한으로 시작합니다. 묻지 않는 권한은 시작할 때 이 컴퓨터에서 확인을 받습니다.',
-                    'A conversation started without a permission picked starts in this one. One that does not ask is confirmed on this computer when it starts.',
-                  )}
-                  value={mode}
-                  options={PERMISSION_MODES.map((m) => ({ value: m, label: m ? t(`mode.${m}` as MessageKey) : w('CLI 기본값', 'The CLI’s default') }))}
-                  onChange={setMode}
-                  width="100%"
-                />
-              )}
               <ErrorNotice error={action.error} />
             </div>
           </LayoutContent>

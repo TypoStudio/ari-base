@@ -88,6 +88,8 @@ export function createTauriApi(
     accountModels: (id) => ipc('accounts_models', { id }),
     setAccountModels: async (id, models) => { await ipc('accounts_set_models', { id, models }) },
     setAccountDefaults: async (id, { effort, mode }) => { await ipc('accounts_set_defaults', { id, effort, mode }) },
+    accountEnv: (id) => ipc('accounts_env', { id }),
+    setAccountEnv: async (id, env) => { await ipc('accounts_set_env', { id, env }) },
     // The app's own check, with what the agent's program said — `runners.test` gives a page only a
     // fixed sentence, and this window is on the computer the program runs on.
     testAccount: async (id) => {

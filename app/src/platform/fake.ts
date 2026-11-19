@@ -135,6 +135,9 @@ export function createFakeApi(options: { lang?: 'ko' | 'en'; state?: FakeState; 
   const check = () => {
     if (state === 'error') throw new Error('connection_unavailable')
   }
+  // Each CLI agent's environment: the names are read back, the values never.
+  const envs: Record<string, Record<string, string>> = {}
+  const envOf = (id: string) => (account(id).kind === 'cli' ? (envs[id] ??= {}) : {})
   const account = (id: string) => {
     const a = agents.accounts.find((a) => a.id === id)
     if (!a) throw new Error('account_not_found')
@@ -402,6 +405,20 @@ export function createFakeApi(options: { lang?: 'ko' | 'en'; state?: FakeState; 
       a.defaultEffort = defaults.effort || undefined
       a.defaultMode = defaults.mode || undefined
       record('setAccountDefaults', { id, ...defaults })
+    },
+    accountEnv: async (id) => Object.keys(envOf(id)).sort(),
+    setAccountEnv: async (id, env) => {
+      const old = envOf(id)
+      const next: Record<string, string> = {}
+      for (const e of env) {
+        const value = e.value ?? old[e.name]
+        if (value === undefined) throw Object.assign(new Error(`${e.name} needs a value`), { code: 'ACCOUNT_REJECTED' })
+        next[e.name] = value
+      }
+      envs[id] = next
+      account(id).envCount = env.length
+      // Names only: a value never leaves the app, and the record is what a test reads.
+      record('setAccountEnv', { id, env: env.map((e) => ({ name: e.name, set: e.value !== undefined })) })
     },
     accountUsage: async () =>
       agents.accounts.map((a) => ({

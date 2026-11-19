@@ -455,3 +455,90 @@ async fn a_loopback_anthropic_format_server_is_added_and_its_models_listed() {
 
     assert!(matches!(add(&ctx, input("openai-compat", None)).await, Err(AccountError::Rejected(_))));
 }
+
+/// The settings window's 환경변수: the names are read, the values never; an entry without a value
+/// keeps the stored one; the whole set is replaced; and a name that would hand the program other
+/// code or another configuration is refused here as it is anywhere.
+#[tokio::test]
+async fn a_cli_accounts_environment_is_set_by_name_and_its_values_are_never_shown() {
+    let f = fixture();
+    let work = f.add(Some("sk-test")).await.unwrap();
+    let entry = |name: &str, value: Option<&str>| EnvEntry { name: name.into(), value: value.map(Into::into) };
+    let stored_env = |id: String| {
+        let ctx = f.ctx.clone();
+        async move {
+            let list = runners::load(ctx.as_ref()).await.unwrap();
+            let Some(Runner::Cli(cli)) = list.into_iter().find(|r| r.id() == id) else { panic!("a CLI account") };
+            cli.env
+        }
+    };
+    // The key the account was added with is its one variable.
+    let before = env_names(f.ctx.as_ref(), work.id()).await.unwrap();
+    assert_eq!(before.len(), 1, "{before:?}");
+    let key = before[0].clone();
+
+    // One more, and the first kept without its value being sent.
+    let row = set_env(&f.ctx, work.id(), vec![entry(&key, None), entry(" MY_API_TOKEN ", Some("t-1"))]).await.unwrap();
+    assert_eq!(env_names(f.ctx.as_ref(), work.id()).await.unwrap(), {
+        let mut names = vec![key.clone(), "MY_API_TOKEN".to_string()];
+        names.sort();
+        names
+    });
+    let shown = runners::masked(&row).to_string();
+    assert!(!shown.contains("t-1") && !shown.contains("sk-test"), "{shown}");
+    let env = stored_env(work.id().to_string()).await;
+    assert_eq!(env.get(&key).map(String::as_str), Some("sk-test"));
+    assert_eq!(env.get("MY_API_TOKEN").map(String::as_str), Some("t-1"));
+
+    // Refused names and unusable entries change nothing. This is an account the app manages, so
+    // anything but a credential is refused outright — its login is not to be sent elsewhere, and a
+    // name like `NODE_TLS_REJECT_UNAUTHORIZED` or `CLAUDE_CODE_USE_BEDROCK` is no question to ask.
+    for bad in ["LD_PRELOAD", "PATH", "NODE_OPTIONS", "CLAUDE_CONFIG_DIR", "ANTHROPIC_BASE_URL", "FOO", "NODE_TLS_REJECT_UNAUTHORIZED", "CLAUDE_CODE_USE_BEDROCK"] {
+        let result = set_env(&f.ctx, work.id(), vec![entry(&key, None), entry(bad, Some("x"))]).await;
+        assert!(matches!(result, Err(AccountError::Rejected(_))), "{bad}: {result:?}");
+    }
+    for bad in [
+        vec![entry("1BAD", Some("x"))],
+        vec![entry("A B", Some("x"))],
+        vec![entry("A=B", Some("x"))],
+        vec![entry("", Some("x"))],
+        vec![entry("NEW_API_KEY", None)],
+        vec![entry("X_API_KEY", Some(""))],
+        vec![entry("X_API_KEY", Some("a\0b"))],
+        vec![entry("X_API_KEY", Some("a\nb"))],
+        // Lower case is another variable to the program and the same one to the app.
+        vec![entry("anthropic_api_key", Some("x"))],
+        vec![entry("My_Api_Key", Some("x"))],
+        vec![entry("X_API_KEY", Some("a")), entry("X_API_KEY", Some("b"))],
+        (0..=ENV_MAX).map(|n| entry(&format!("K{n}_API_KEY"), Some("v"))).collect(),
+    ] {
+        assert!(matches!(set_env(&f.ctx, work.id(), bad.clone()).await, Err(AccountError::Rejected(_))), "{bad:?}");
+    }
+    assert_eq!(stored_env(work.id().to_string()).await, env);
+
+    // The whole set is replaced: what is not sent is gone.
+    set_env(&f.ctx, work.id(), vec![entry("MY_API_TOKEN", None)]).await.unwrap();
+    assert_eq!(env_names(f.ctx.as_ref(), work.id()).await.unwrap(), ["MY_API_TOKEN"]);
+    assert!(matches!(set_env(&f.ctx, "rnr_missing", vec![]).await, Err(AccountError::NotFound)));
+
+    // This account's program is not an install the app found, so each change is asked about on
+    // this computer. With nobody there to answer, nothing is changed.
+    set_env(&f.ctx, work.id(), vec![entry("MY_API_TOKEN", None), entry("OTHER_API_KEY", Some("o"))]).await.unwrap();
+    let kept = stored_env(work.id().to_string()).await;
+    let unanswered = set_env(&f.ctx, work.id(), vec![entry("LAST_API_KEY", Some("l"))]).await;
+    assert!(matches!(unanswered, Err(AccountError::Runner(_))), "{unanswered:?}");
+    assert_eq!(unanswered.unwrap_err().code(), "NATIVE_CONFIRM_REQUIRED");
+    assert_eq!(stored_env(work.id().to_string()).await, kept);
+}
+
+/// An HTTP account has no program to start, so no environment.
+#[tokio::test]
+async fn an_http_account_has_no_environment_to_set() {
+    let f = fixture();
+    let local = add(&f.ctx, AddAccount { provider: "ollama".into(), name: "Local".into(), endpoint: None, credential: None })
+        .await
+        .unwrap();
+    assert!(env_names(f.ctx.as_ref(), local.id()).await.unwrap().is_empty());
+    let entry = EnvEntry { name: "X_API_KEY".into(), value: Some("v".into()) };
+    assert!(matches!(set_env(&f.ctx, local.id(), vec![entry]).await, Err(AccountError::Rejected(_))));
+}

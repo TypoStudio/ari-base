@@ -123,6 +123,13 @@ dialog .actions {
 .astryx-alert-dialog button[data-autofocus] {
   order: 1;
 }
+/* One environment variable: its name, its value, and the button that removes it. */
+.env-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr) auto;
+  align-items: center;
+  gap: var(--spacing-2);
+}
 /* A field with its button on the field's own line. */
 .model-add {
   display: flex;

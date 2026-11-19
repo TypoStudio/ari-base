@@ -636,6 +636,27 @@ pub async fn accounts_set_defaults(
     Ok(crate::runtime::accounts::manage::view(&runner))
 }
 
+/// The names of a CLI account's environment variables → `["ANTHROPIC_API_KEY", …]`. Never values.
+#[tauri::command]
+pub async fn accounts_env(app: AppHandle, id: String) -> Result<Vec<String>, IpcError> {
+    let runtime = runtime_of(&app)?;
+    Ok(crate::runtime::accounts::manage::env_names(runtime.as_ref(), &id).await?)
+}
+
+/// `env: [{ name, value? }]` — a CLI account's whole environment; an entry without a value keeps
+/// the stored one. Answers nothing: the row's projection carries the values of names that do not
+/// read like a secret, and this window shows names only.
+#[tauri::command]
+pub async fn accounts_set_env(
+    app: AppHandle,
+    id: String,
+    env: Vec<crate::runtime::accounts::manage::EnvEntry>,
+) -> Result<(), IpcError> {
+    let runtime = runtime_of(&app)?;
+    crate::runtime::accounts::manage::set_env(&runtime, &id, env).await?;
+    Ok(())
+}
+
 /// Checks that an account answers → `{ ok, detail }`, the detail being what its program said.
 #[tauri::command]
 pub async fn accounts_test(app: AppHandle, id: String) -> Result<serde_json::Value, IpcError> {
