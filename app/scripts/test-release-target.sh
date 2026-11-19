@@ -33,10 +33,11 @@ make_tree() { # <updateRepo as JSON> [<more brand.json fields as JSON object>]
   local dir repo="$1" extra="${2:-}" stub
   [ -n "$extra" ] || extra='{}'
   dir="$(mktemp -d)"
-  mkdir -p "$dir/app/scripts" "$dir/app/node_modules/.bin" "$dir/bin"
+  mkdir -p "$dir/app/scripts" "$dir/app/node_modules/.bin" "$dir/bin" "$dir/scripts"
   cp "$HERE/build-ui-bundle.sh" "$HERE/publish-github.sh" "$dir/app/scripts/"
+  cp "$HERE/../../scripts/modules.mjs" "$dir/scripts/"
   jq -n --argjson repo "$repo" --argjson extra "$extra" --arg p "$PRODUCT" --arg i "$IDENT" \
-    '{ productName: $p, slug: "acme-notes", identifier: $i, updateRepo: $repo } + $extra' > "$dir/brand.json"
+    '{ productName: $p, slug: "acme-notes", identifier: $i, updateRepo: $repo, modules: [] } + $extra' > "$dir/brand.json"
   printf '{ "api": 1, "build": 1 }\n' > "$dir/app/ui-version.json"
   : > "$dir/calls"
   for stub in curl gh tauri yarn; do
@@ -49,7 +50,7 @@ case "$stub \$1 \$2" in
     echo 404; exit 0 ;;
   "yarn -s vite:build")
     mkdir -p dist
-    for page in home agent settings logs standalone confirm; do echo '<!doctype html>' > dist/\$page.html; done
+    for page in \$(node ../scripts/modules.mjs --pages); do echo '<!doctype html>' > dist/\$page.html; done
     [ "\${STUB_EXTRA_PAGE:-}" != 1 ] || echo '<!doctype html>' > dist/gallery.html
     exit 0 ;;
   "tauri signer sign")
@@ -71,7 +72,7 @@ EOF
 
 ui_bundle() { # <tree> [env assignments...]
   local dir="$1"; shift
-  env -u UI_PUBLISH_BASE -u UI_FIRST_PUBLISH -u STUB PATH="$dir/bin:$PATH" \
+  env -u UI_PUBLISH_BASE -u UI_FIRST_PUBLISH -u STUB -u ARI_MODULES PATH="$dir/bin:$PATH" \
     TAURI_SIGNING_PRIVATE_KEY=dummy TAURI_SIGNING_PRIVATE_KEY_PASSWORD=dummy "$@" \
     bash "$dir/app/scripts/build-ui-bundle.sh" 2>&1
 }
@@ -126,12 +127,32 @@ check "  and writes the bundle for build 2" "$(ls "$DIR/app/dist-ui" | tr '\n' '
 check "  whose manifest carries the stub signature" \
   "$(jq -r '"\(.api) \(.build) \(.file) \(.signature)"' "$DIR/app/dist-ui/ui-latest.json")" "1 2 ui-2.tar.xz stub-signature"
 check "  and whose archive holds ui.json and the screens" \
-  "$(xz -dc "$DIR/app/dist-ui/ui-2.tar.xz" | tar -tf - | sort | tr '\n' ' ')" "dist/ dist/agent.html dist/confirm.html dist/home.html dist/logs.html dist/settings.html dist/standalone.html ui.json "
+  "$(xz -dc "$DIR/app/dist-ui/ui-2.tar.xz" | tar -tf - | sort | tr '\n' ' ')" "dist/ dist/agent.html dist/confirm.html dist/logs.html dist/notes.html dist/settings.html ui.json "
 check "  and raises build in ui-version.json" "$(jq -c . "$DIR/app/ui-version.json")" '{"api":1,"build":2}'
 OUTPUT="$(ui_bundle "$DIR" STUB=ok UI_FIRST_PUBLISH=1 STUB_EXTRA_PAGE=1)"
 check "  a gallery or unknown page refuses packaging" "$?" "1"
 contains "  and names the page-set error" "$OUTPUT" "Unexpected UI page set"
 contains "  and signed with the checkout's own Tauri CLI" "$(cat "$DIR/calls")" "tauri signer sign $DIR/app/dist-ui/ui-2.tar.xz"
+rm -rf "$DIR"
+
+# The page set follows the modules: brand.json's, or ARI_MODULES over them.
+DIR="$(make_tree '"Acme/acme-desktop"' '{"modules": ["servers", "standalone"]}')"
+OUTPUT="$(ui_bundle "$DIR" STUB=ok UI_FIRST_PUBLISH=1)"
+check "with brand.json's modules on, the build succeeds" "$?" "0"
+check "  and its archive holds their pages too" \
+  "$(xz -dc "$DIR/app/dist-ui/ui-2.tar.xz" | tar -tf - | grep html | sort | tr '\n' ' ')" "dist/agent.html dist/confirm.html dist/home.html dist/logs.html dist/notes.html dist/settings.html dist/standalone.html "
+rm -rf "$DIR"
+DIR="$(make_tree '"Acme/acme-desktop"' '{"modules": ["standalone"]}')"
+OUTPUT="$(ui_bundle "$DIR" STUB=ok UI_FIRST_PUBLISH=1)"
+check "modules that do not resolve refuse" "$?" "1"
+contains "  and say why" "$OUTPUT" "could not resolve the modules"
+lacks "  before building anything" "$(cat "$DIR/calls")" "yarn"
+rm -rf "$DIR"
+DIR="$(make_tree '"Acme/acme-desktop"')"
+OUTPUT="$(ui_bundle "$DIR" STUB=ok UI_FIRST_PUBLISH=1 ARI_MODULES=all)"
+check "ARI_MODULES=all over brand.json's none builds" "$?" "0"
+check "  every module's pages" \
+  "$(xz -dc "$DIR/app/dist-ui/ui-2.tar.xz" | tar -tf - | grep -c html)" "7"
 rm -rf "$DIR"
 
 echo "publish-github.sh"

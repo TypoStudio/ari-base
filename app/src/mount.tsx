@@ -5,15 +5,20 @@ import { createAgentSettings } from './platform/agentSettings'
 import { App, type ScreenName } from './App'
 import { createTauriApi, pendingAgentSettings } from './platform/tauri'
 import type { AppApi } from './platform/api'
-// The bundled document uses its own window IPC. Only home and the agent tab hold conversations.
-// Settings attaches the same sealed target for account and folder settings, without conversations;
-// logs, standalone and confirm never attach.
+// The bundled document uses its own window IPC. Notes, the agent window and home hold conversations
+// (notes starts them and asks one-off questions). Settings attaches the same sealed target for account
+// and folder settings, without conversations; logs, standalone and confirm never attach.
+const TAKES_THE_AGENT: readonly ScreenName[] = ['notes', 'agent', 'home']
 export function mount(screen: ScreenName, given?: AppApi) {
   const target = !given && screen === 'settings' ? createBundledTarget() : null
-  const api =
+  const api: AppApi =
     given ??
     createTauriApi(
-      createBundledAgent(screen === 'home' || screen === 'agent' ? {} : { invoke: null }),
+      createBundledAgent(
+        TAKES_THE_AGENT.includes(screen)
+          ? { openSettings: () => api.openWindow('settings') }
+          : { invoke: null },
+      ),
       target ? createAgentSettings(target) : pendingAgentSettings,
     )
   const lang = navigator.language.toLowerCase().startsWith('ko') ? 'ko' : 'en'

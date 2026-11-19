@@ -9,7 +9,7 @@ import { Text } from '@astryxdesign/core/Text'
 import { TextInput } from '@astryxdesign/core/TextInput'
 import { useLang } from '@ari/agent-ui'
 import type { AppApi } from '../platform/api'
-import { ErrorNotice, Loading, PageHead, useAction, useResource, useWords } from '../ui'
+import { ErrorNotice, hasModule, Loading, PageHead, useAction, useResource, useWords } from '../ui'
 export function Home({ api, onAgent }: { api: AppApi; onAgent: () => void }) {
   const w = useWords()
   const lang = useLang()
@@ -124,22 +124,24 @@ export function Home({ api, onAgent }: { api: AppApi; onAgent: () => void }) {
             </div>
           </Card>
         </section>
-        <Card>
-          <div className="stack">
-            <Badge variant="neutral" label={w('단독버전', 'Standalone')} />
-            <Heading level={2}>{__BRAND__.standaloneLabel[lang]}</Heading>
-            <Text>
-              {w(
-                '번들 서버를 설치하면 로컬 대시보드와 앱 도구를 사용할 수 있습니다.',
-                'Install the bundled server for the local dashboard and app tools.',
-              )}
-            </Text>
-            <Button
-              label={w('단독버전 관리', 'Manage standalone')}
-              onClick={() => void action.run(api.openStandalone)}
-            />
-          </div>
-        </Card>
+        {hasModule('standalone') && (
+          <Card>
+            <div className="stack">
+              <Badge variant="neutral" label={w('단독버전', 'Standalone')} />
+              <Heading level={2}>{__BRAND__.standaloneLabel[lang]}</Heading>
+              <Text>
+                {w(
+                  '번들 서버를 설치하면 로컬 대시보드와 앱 도구를 사용할 수 있습니다.',
+                  'Install the bundled server for the local dashboard and app tools.',
+                )}
+              </Text>
+              <Button
+                label={w('단독버전 관리', 'Manage standalone')}
+                onClick={() => void action.run(api.openStandalone)}
+              />
+            </div>
+          </Card>
+        )}
       </div>
     </main>
   )

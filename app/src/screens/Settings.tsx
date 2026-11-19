@@ -12,16 +12,23 @@ import { Switch } from '@astryxdesign/core/Switch'
 import { Text } from '@astryxdesign/core/Text'
 import { TextInput } from '@astryxdesign/core/TextInput'
 import type { Account, AddAccount, AppApi, DeploymentView, SettingsView } from '../platform/api'
-import { ErrorNotice, Loading, PageHead, useAction, useResource, useWords } from '../ui'
+import { ErrorNotice, hasModule, Loading, PageHead, useAction, useResource, useWords } from '../ui'
 
 type Section = 'general' | 'accounts' | 'updates' | 'storage'
 export function Settings({ api }: { api: AppApi }) {
   const w = useWords()
-  const [section, select] = useState<Section>(window.__APP_SHOW_UPDATES__ ? 'updates' : 'general')
+  const [section, select] = useState<Section>(
+    window.__APP_SHOW_ACCOUNTS__ ? 'accounts' : window.__APP_SHOW_UPDATES__ ? 'updates' : 'general',
+  )
   useEffect(() => {
     const showUpdates = () => select('updates')
+    const showAccounts = () => select('accounts')
     window.addEventListener('app-show-updates', showUpdates)
-    return () => window.removeEventListener('app-show-updates', showUpdates)
+    window.addEventListener('app-show-accounts', showAccounts)
+    return () => {
+      window.removeEventListener('app-show-updates', showUpdates)
+      window.removeEventListener('app-show-accounts', showAccounts)
+    }
   }, [])
   const sections: [Section, string][] = [
     ['general', w('일반', 'General')],
@@ -142,17 +149,21 @@ function GeneralForm({ api, initial }: { api: AppApi; initial: SettingsView }) {
               void action.run(async () => setValue({ ...value, startInTray: await api.setStartInTray(v) }))
             }
           />
-          <Switch
-            label={w('창의 로그인 유지', 'Keep window sign-ins')}
-            value={value.keepWindowLogins}
-            isDisabled={action.busy}
-            onChange={(v) =>
-              void action.run(async () => setValue({ ...value, keepWindowLogins: await api.setKeepLogins(v) }))
-            }
-          />
+          {/* Window sign-ins are the server windows' (servers module). */}
+          {hasModule('servers') && (
+            <Switch
+              label={w('창의 로그인 유지', 'Keep window sign-ins')}
+              value={value.keepWindowLogins}
+              isDisabled={action.busy}
+              onChange={(v) =>
+                void action.run(async () => setValue({ ...value, keepWindowLogins: await api.setKeepLogins(v) }))
+              }
+            />
+          )}
         </div>
       </Card>
-      <Origins api={api} />
+      {/* Without the standalone module the app's own screens are the only ones that connect. */}
+      {hasModule('standalone') && <Origins api={api} />}
       <Diagnostics api={api} />
     </div>
   )
@@ -487,7 +498,11 @@ function AddAccountDialog({ api, onClose, onAdded }: { api: AppApi; onClose: () 
     { value: 'ollama', label: 'Ollama', endpoint: 'http://localhost:11434/v1' },
     { value: 'lmstudio', label: 'LM Studio', endpoint: 'http://localhost:1234/v1' },
     { value: 'anthropic', label: 'Anthropic API', endpoint: 'https://api.anthropic.com' },
-    { value: 'openai-compat', label: w('OpenAI 호환 API', 'OpenAI-compatible API'), endpoint: '' },
+    {
+      value: 'openai-compat',
+      label: w('OpenAI 호환 서버 (주소와 API 키)', 'OpenAI-compatible server (address and API key)'),
+      endpoint: '',
+    },
     ...(['claude', 'codex', 'gemini'] as const)
       .filter((p) => __BRAND__.managedLogin.includes(p))
       .map((p) => ({ value: p, label: { claude: 'Claude Code', codex: 'Codex', gemini: 'Gemini CLI' }[p] })),
@@ -522,7 +537,22 @@ function AddAccountDialog({ api, onClose, onAdded }: { api: AppApi; onClose: () 
         <TextInput label={w('계정 이름', 'Account name')} value={name} onChange={setName} width="100%" />
         {!cli && (
           <>
-            <TextInput label={w('주소', 'Endpoint')} value={endpoint} onChange={setEndpoint} type="url" width="100%" />
+            <TextInput
+              label={w('주소', 'Endpoint')}
+              value={endpoint}
+              onChange={setEndpoint}
+              type="url"
+              placeholder={provider === 'openai-compat' ? 'http://127.0.0.1:8317/v1' : undefined}
+              description={
+                provider === 'openai-compat'
+                  ? w(
+                      '서버의 OpenAI 호환 주소입니다. 보통 /v1 로 끝납니다.',
+                      'The server’s OpenAI-compatible address, usually ending in /v1.',
+                    )
+                  : undefined
+              }
+              width="100%"
+            />
             <TextInput
               label={w('API 키', 'API key')}
               type="password"

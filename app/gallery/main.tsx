@@ -10,7 +10,7 @@ import { AgentUiI18nProvider } from '@ari/agent-ui'
 import { App, type ScreenName } from '../src/App'
 import { createFakeApi, type FakeState } from '../src/platform/fake'
 function Gallery() {
-  const [screen, setScreen] = useState<ScreenName>('home')
+  const [screen, setScreen] = useState<ScreenName>('notes')
   const [state, setState] = useState<FakeState>('ready')
   const [lang, setLang] = useState<'ko' | 'en'>('en')
   const [dark, setDark] = useState(false)
@@ -20,8 +20,16 @@ function Gallery() {
   document.documentElement.dataset.theme = dark ? 'dark' : 'light'
   document.documentElement.lang = lang
   // Navigation is in memory and exists only in this gallery, never in a shipping entry.
-  const api = useMemo(() => ({ ...fake.api, openStandalone: async () => setScreen('standalone') }), [fake])
+  const api = useMemo(
+    () => ({
+      ...fake.api,
+      openStandalone: async () => setScreen('standalone'),
+      openWindow: async (window: ScreenName) => setScreen(window),
+    }),
+    [fake],
+  )
   const names: [ScreenName, string, string][] = [
+    ['notes', '메모', 'Notes'],
     ['home', '홈', 'Home'],
     ['agent', '에이전트', 'Agent'],
     ['settings', '설정', 'Settings'],
@@ -45,7 +53,7 @@ function Gallery() {
               label={lang === 'ko' ? '상태' : 'State'}
               value={state}
               onChange={(s) => setState(s as FakeState)}
-              options={['ready', 'empty', 'error', 'storage-lost', 'installing', 'running', 'expired'].map((value) => ({
+              options={['ready', 'empty', 'no-runner', 'error', 'storage-lost', 'installing', 'running', 'expired'].map((value) => ({
                 value,
                 label: value,
               }))}

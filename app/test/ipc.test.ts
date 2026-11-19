@@ -4,6 +4,7 @@ import { resolve } from 'node:path'
 import { describe, expect, it, vi } from 'vitest'
 import { ARRIVES_LATER, createTauriApi, PLUGIN_COMMANDS, type Invoke } from '../src/platform/tauri'
 import { createFakeApi } from '../src/platform/fake'
+import { MODULES, pages } from '../../scripts/modules.mjs'
 vi.mock('@tauri-apps/api/window', () => ({ getCurrentWindow: vi.fn() }))
 const root = resolve(import.meta.dirname, '../..')
 const source = readFileSync(resolve(root, 'app/src/platform/tauri.ts'), 'utf8')
@@ -56,8 +57,10 @@ describe('IPC and bundle contract', () => {
     await api.openLink('https://example.com')
     expect(ipc).toHaveBeenCalledWith('plugin:opener|open_url', { url: 'https://example.com/', with: null })
   })
-  it('all six production pages have self-only scripts and IPC-only connections', () => {
-    for (const page of ['home', 'agent', 'settings', 'logs', 'standalone', 'confirm']) {
+  it('every production page, of every module, has self-only scripts and IPC-only connections', () => {
+    const all = pages(Object.keys(MODULES) as (keyof typeof MODULES)[])
+    expect(all.sort()).toEqual(['agent', 'confirm', 'home', 'logs', 'notes', 'settings', 'standalone'])
+    for (const page of all) {
       const html = readFileSync(resolve(root, `app/${page}.html`), 'utf8')
       expect(html).toContain("script-src 'self'")
       expect(html).toContain("img-src 'self' data:")
@@ -188,8 +191,9 @@ it('cross-checks each screen API reference against its native window command gro
   }
   visit(file)
   for (const [screen, groups] of Object.entries({
-    Home: ['PICKER'], Agent: ['AGENT_LOCAL'], Settings: ['APP_WINDOWS'],
+    Home: ['PICKER', 'STANDALONE_ENTRY'], Agent: ['AGENT_LOCAL', 'APP_NAV'], Settings: ['APP_WINDOWS', 'APP_NAV'],
     Logs: ['LOGS'], Confirm: ['CONFIRM'], Standalone: ['STANDALONE_PAGE'],
+    Notes: ['NOTES', 'AGENT_LOCAL', 'APP_NAV'], RunnerGuide: ['APP_NAV'],
   })) {
     const code = readFileSync(resolve(root, `app/src/screens/${screen}.tsx`), 'utf8')
     const allowed = new Set(groups.flatMap(group))

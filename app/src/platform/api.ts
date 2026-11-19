@@ -51,6 +51,24 @@ export interface Usage {
   output: number
   costUsd?: number
 }
+/** One memo of the notes sample (`src-tauri/src/notes`). Times are ms since the epoch. */
+export interface Note {
+  id: string
+  title: string
+  body: string
+  summary: string | null
+  tags: string[]
+  createdAt: number
+  updatedAt: number
+}
+/** The app's own windows a page may open (`open_app_window`). */
+export type AppWindow = 'notes' | 'agent' | 'settings'
+export interface OpenWindowOptions {
+  /** Settings only: the section to show. */
+  section?: 'accounts'
+  /** Agent only: the conversation to select once the list has it. */
+  conversationId?: string
+}
 export type FolderPatch = Partial<
   Pick<WorkspaceFolderView, 'defaultAccountId' | 'defaultModel' | 'defaultEffort' | 'extraPrompt'>
 >
@@ -121,4 +139,9 @@ export interface AppApi {
   standaloneDeleteData(): Promise<StandaloneView>
   standaloneDeletePackage(): Promise<StandaloneView>
   openLink(url: string): Promise<void>
+  openWindow(window: AppWindow, options?: OpenWindowOptions): Promise<void>
+  listNotes(): Promise<Note[]>
+  addNote(input: { title: string; body?: string }): Promise<Note>
+  deleteNote(id: string): Promise<boolean>
+  setNoteSummary(id: string, summary: string, tags: string[]): Promise<Note>
 }

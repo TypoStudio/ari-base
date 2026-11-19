@@ -30,9 +30,9 @@ describe('bundled entry', () => {
     expect(agentCalls().filter((c) => c === 'agent_window_status')).toHaveLength(1)
     expect(agentCalls().every((c) => ['agent_window_status', 'agent_window_attach', 'agent_loopback_frame'].includes(c))).toBe(true)
   })
-  it('the agent tab asks the app over this window IPC', async () => {
+  it.each(['agent', 'notes'] as const)('the %s window asks the app over this window IPC', async (screen) => {
     document.body.innerHTML = '<div id="root"></div>'
-    mount('agent')
+    mount(screen)
     await waitFor(() => expect(agentCalls()).toContain('agent_window_status'))
   })
 })

@@ -1,0 +1,87 @@
+// The first-run pointer: shown while this computer has no runner the app can talk through, in the
+// notes window and in the agent window's empty state. It leads to the settings' accounts section.
+import { useEffect, useState } from 'react'
+import { useStoreSnapshot, type AgentSide, type RunnerStatus } from '@ari/agent-ui'
+import { Button } from '@astryxdesign/core/Button'
+import { Card } from '@astryxdesign/core/Card'
+import { Heading } from '@astryxdesign/core/Heading'
+import { Text } from '@astryxdesign/core/Text'
+import type { AppApi } from '../platform/api'
+import { ErrorNotice, useAction, useWords } from '../ui'
+
+// Probing finds the programs on this computer and the local model servers on their usual ports. An
+// HTTP runner (no session protocol) added by address and key is not something it can find, so a
+// probe that did not see one says nothing against it.
+const usable = (r: RunnerStatus) => r.state === 'ready' || (r.state !== 'probing' && !r.protocol)
+
+/**
+ * True once the runners have been probed and none is usable. False while connecting or probing, so
+ * the guide never flashes. While it is true, coming back to the window probes again: the runner may
+ * have been set up in the settings window meanwhile.
+ */
+export function useNoRunner(agent: AgentSide): boolean {
+  const target = useStoreSnapshot(agent.target)
+  const runners = useStoreSnapshot(agent.runners)
+  const [checked, setChecked] = useState(false)
+  const direct = target.status === 'direct'
+  useEffect(() => {
+    if (!direct) return
+    let live = true
+    void agent
+      .probeRunners()
+      .catch(() => {})
+      .finally(() => live && setChecked(true))
+    return () => {
+      live = false
+    }
+  }, [agent, direct])
+  const none = checked && direct && !runners.some((r) => r.state === 'probing' || usable(r))
+  useEffect(() => {
+    if (!none) return
+    const again = () => void agent.probeRunners().catch(() => {})
+    window.addEventListener('focus', again)
+    return () => window.removeEventListener('focus', again)
+  }, [agent, none])
+  return none
+}
+
+export function RunnerGuide({ api }: { api: AppApi }) {
+  const w = useWords()
+  const action = useAction()
+  return (
+    <Card>
+      <section className="runner-guide stack" aria-labelledby="runner-guide-title">
+        <Heading level={2} id="runner-guide-title">
+          {w('대화하려면 러너를 연결하십시오', 'Set up a runner to start talking')}
+        </Heading>
+        <Text>
+          {w(
+            '러너는 실제로 대화를 맡는 AI 에이전트 프로그램이나 모델 서버입니다. Claude Code, Codex, Gemini CLI, API 키, 또는 Ollama·LM Studio 같은 로컬 모델 서버를 쓸 수 있습니다.',
+            'A runner is the AI agent program or model server that does the talking: Claude Code, Codex, Gemini CLI, an API key, or a local model server such as Ollama or LM Studio.',
+          )}
+        </Text>
+        <Text>
+          {w(
+            '설정에서 이 컴퓨터에 있는 러너를 찾거나 새로 추가하십시오.',
+            'Settings finds the ones on this computer, or lets you add one.',
+          )}
+        </Text>
+        <ErrorNotice error={action.error} />
+        <div className="actions">
+          <Button
+            variant="primary"
+            label={w('러너 연결하기', 'Set up a runner')}
+            isLoading={action.busy}
+            onClick={() => void action.run(() => api.openWindow('settings', { section: 'accounts' }))}
+          />
+        </div>
+        <Text type="supporting">
+          {w(
+            'OpenAI 호환 서버는 그곳의 계정 추가에서 주소와 API 키로 추가합니다.',
+            'An OpenAI-compatible server is added there, under Add account, by its address and API key.',
+          )}
+        </Text>
+      </section>
+    </Card>
+  )
+}

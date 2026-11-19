@@ -1,7 +1,9 @@
 // In-memory implementation. Imported only by gallery/tests; all data is deliberately fictional.
 import { createFakeAgent } from '@ari/agent-ui/fake'
+import type { AgentSide, ReadableStore, RunnerStatus } from '@ari/agent-ui'
 import type {
   AppApi,
+  Note,
   Account,
   AgentSettingsView,
   ConfirmView,
@@ -11,7 +13,16 @@ import type {
   UpdateStatusView,
 } from './api'
 import { BUNDLED_ORIGIN } from './api'
-export type FakeState = 'ready' | 'empty' | 'error' | 'storage-lost' | 'installing' | 'running' | 'expired'
+// `no-runner`: as `ready`, but no runner is set up yet (the first-run guide shows).
+export type FakeState =
+  | 'ready'
+  | 'empty'
+  | 'no-runner'
+  | 'error'
+  | 'storage-lost'
+  | 'installing'
+  | 'running'
+  | 'expired'
 export function createFakeApi(options: { lang?: 'ko' | 'en'; state?: FakeState; stepMs?: number } = {}) {
   const ko = options.lang !== 'en'
   const state = options.state ?? 'ready'
@@ -129,14 +140,74 @@ export function createFakeApi(options: { lang?: 'ko' | 'en'; state?: FakeState; 
     if (!a) throw new Error('account_not_found')
     return a
   }
-  const agent = createFakeAgent({
+  // The notes sample's store, newest first, with the same field rules as `src-tauri/src/notes`.
+  const day = 86_400_000
+  const now = Date.now()
+  let notes: Note[] =
+    state === 'empty'
+      ? []
+      : [
+          {
+            id: 'note_2',
+            title: ko ? '다음 주 발표 준비' : 'Prepare next week’s talk',
+            body: ko ? '슬라이드 열 장, 데모 하나, 질문 받을 시간.' : 'Ten slides, one demo, time for questions.',
+            summary: null,
+            tags: [],
+            createdAt: now - day / 12,
+            updatedAt: now - day / 12,
+          },
+          {
+            id: 'note_1',
+            title: ko ? '장 볼 것' : 'Groceries',
+            body: ko ? '우유, 달걀, 사과' : 'Milk, eggs, apples',
+            summary: ko ? '이번 주에 살 식료품 세 가지입니다.' : 'Three groceries to buy this week.',
+            tags: ko ? ['장보기', '집'] : ['shopping', 'home'],
+            createdAt: now - day,
+            updatedAt: now - day,
+          },
+        ]
+  const addNote = (input: { title?: unknown; body?: unknown }): Note => {
+    const title = typeof input.title === 'string' ? input.title.trim() : ''
+    const body = typeof input.body === 'string' ? input.body : ''
+    if (!title || title.length > 200 || body.length > 20000) throw new Error('invalid_note')
+    const at = Date.now()
+    const note: Note = { id: `note_${++serial + 100}`, title, body, summary: null, tags: [], createdAt: at, updatedAt: at }
+    notes = [note, ...notes]
+    return note
+  }
+  const base = createFakeAgent({
     lang: options.lang,
     inApp: true,
     seed: state !== 'empty',
     workspaces: [{ id: 'wks_example', key: 'example', label: 'example', hasRoot: true }],
     stepMs: options.stepMs ?? 35,
-    tools: { add_note: async () => ({ ok: true }) },
+    // What a runner reaches through the app's tool host: the same store as the notes window.
+    tools: { add_note: async (args) => ({ id: addNote(args).id }) },
   })
+  // Runners: the pretend ones, or none until `connectRunner` (a runner set up in settings).
+  let connected = state !== 'no-runner'
+  const runnerListeners = new Set<() => void>()
+  let runnerList: readonly RunnerStatus[] = connected ? base.runners.getSnapshot() : []
+  const setRunners = (list: readonly RunnerStatus[]) => {
+    runnerList = list
+    for (const l of [...runnerListeners]) l()
+  }
+  base.runners.subscribe(() => connected && setRunners(base.runners.getSnapshot()))
+  const runners: ReadableStore<readonly RunnerStatus[]> = {
+    subscribe: (l) => {
+      runnerListeners.add(l)
+      return () => void runnerListeners.delete(l)
+    },
+    getSnapshot: () => runnerList,
+  }
+  const agent: AgentSide = {
+    ...base,
+    runners,
+    probeRunners: async () => {
+      if (connected) await base.probeRunners()
+    },
+    openSettings: () => api.openWindow('settings'),
+  }
   const api: AppApi = {
     storageResetAvailable: true,
     origin: BUNDLED_ORIGIN,
@@ -420,6 +491,30 @@ export function createFakeApi(options: { lang?: 'ko' | 'en'; state?: FakeState; 
     openLink: async (url) => {
       record('openLink', url)
     },
+    openWindow: async (window, options) => {
+      record('openWindow', { window, ...options })
+    },
+    listNotes: async () => {
+      check()
+      return copy(notes)
+    },
+    addNote: async (input) => {
+      check()
+      return copy(addNote(input))
+    },
+    deleteNote: async (id) => {
+      const before = notes.length
+      notes = notes.filter((n) => n.id !== id)
+      record('deleteNote', id)
+      return notes.length < before
+    },
+    setNoteSummary: async (id, summary, tags) => {
+      const note = notes.find((n) => n.id === id)
+      if (!note) throw new Error('not_found')
+      Object.assign(note, { summary, tags: [...tags], updatedAt: Date.now() })
+      record('setNoteSummary', { id, summary, tags })
+      return copy(note)
+    },
   }
   return {
     api,
@@ -428,5 +523,10 @@ export function createFakeApi(options: { lang?: 'ko' | 'en'; state?: FakeState; 
       question = copy(q)
     },
     appendLog: (text: string) => logs.push({ at: Date.now(), text }),
+    /** A runner was set up in settings: the pretend runners appear. */
+    connectRunner: () => {
+      connected = true
+      setRunners(base.runners.getSnapshot())
+    },
   }
 }

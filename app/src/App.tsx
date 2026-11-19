@@ -4,7 +4,8 @@ import { Theme } from '@astryxdesign/core/theme'
 import { neutralTheme } from '@astryxdesign/theme-neutral/built'
 import { Button } from '@astryxdesign/core/Button'
 import { Text } from '@astryxdesign/core/Text'
-import type { AppApi } from './platform/api'
+import type { AppApi, AppWindow } from './platform/api'
+import { Notes } from './screens/Notes'
 import { Home } from './screens/Home'
 import { Agent } from './screens/Agent'
 import { Settings } from './screens/Settings'
@@ -12,11 +13,17 @@ import { Logs } from './screens/Logs'
 import { Standalone } from './screens/Standalone'
 import { Confirm } from './screens/Confirm'
 import { ErrorNotice } from './ui'
-export type ScreenName = 'home' | 'agent' | 'settings' | 'logs' | 'standalone' | 'confirm'
+export type ScreenName = 'notes' | 'home' | 'agent' | 'settings' | 'logs' | 'standalone' | 'confirm'
+// The app bar of the app's own windows: each opens (or brings forward) its window.
+const WINDOWS: [AppWindow, string, string][] = [
+  ['notes', '메모', 'Notes'],
+  ['agent', '대화', 'Conversations'],
+  ['settings', '설정', 'Settings'],
+]
 export function App({
   api,
   lang,
-  screen = 'home',
+  screen = 'notes',
   mode = 'system',
 }: {
   api: AppApi
@@ -50,7 +57,25 @@ export function App({
       >
         <AgentLinkPolicyProvider value={policy}>
           <div className="bundled-app">
-            {(page === 'home' || page === 'agent') && (
+            {WINDOWS.some(([id]) => id === screen) && (
+              <header className="app-bar">
+                <Text weight="semibold">{__BRAND__.productName}</Text>
+                <nav className="actions" aria-label={lang === 'ko' ? '앱 창' : 'App windows'}>
+                  {WINDOWS.map(([id, ko, en]) => (
+                    <Button
+                      key={id}
+                      label={lang === 'ko' ? ko : en}
+                      variant={id === screen ? 'secondary' : 'ghost'}
+                      size="sm"
+                      onClick={() => {
+                        if (id !== screen) void api.openWindow(id).catch(setLinkError)
+                      }}
+                    />
+                  ))}
+                </nav>
+              </header>
+            )}
+            {screen === 'home' && (
               <header className="app-bar">
                 <Text weight="semibold">{__BRAND__.productName}</Text>
                 <nav className="actions" aria-label={lang === 'ko' ? '앱 화면' : 'App screens'}>
@@ -70,7 +95,9 @@ export function App({
               </header>
             )}
             <ErrorNotice error={linkError} />
-            {page === 'home' ? (
+            {page === 'notes' ? (
+              <Notes api={api} />
+            ) : page === 'home' ? (
               <Home api={api} onAgent={() => setPage('agent')} />
             ) : page === 'agent' ? (
               <Agent api={api} />

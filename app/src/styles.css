@@ -156,6 +156,64 @@ h3 {
 .settings-page {
   max-width: 900px;
 }
+/* Notes: one reading column, the composer on top, notes as quiet rows divided by rules. */
+.notes-page {
+  max-width: 760px;
+}
+.note-compose-actions {
+  justify-content: end;
+}
+.note-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  border-top: 1px solid var(--screen-border);
+}
+.note-list > li {
+  border-bottom: 1px solid var(--screen-border);
+}
+.note {
+  padding: var(--spacing-5) 0;
+  display: flex;
+  flex-direction: column;
+  gap: var(--spacing-3);
+  min-width: 0;
+}
+.note-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: var(--spacing-4);
+  min-width: 0;
+}
+.note-head h2 {
+  font-size: var(--text-heading-3-size);
+}
+.note-head time {
+  white-space: nowrap;
+}
+.note-body {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.note-summary {
+  display: flex;
+  flex-direction: column;
+  gap: var(--spacing-2);
+  padding: var(--spacing-3) var(--spacing-4);
+  background: var(--screen-muted);
+  border-radius: var(--radius-container);
+}
+.note-tags {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--spacing-1);
+}
+.conversation-guide {
+  margin: auto;
+  width: min(100%, 560px);
+  padding: var(--spacing-6);
+}
 .settings-tabs {
   display: flex;
   gap: var(--spacing-2);
@@ -255,7 +313,8 @@ details > summary {
     padding: var(--spacing-5) var(--spacing-4);
   }
   .screen-head,
-  .home-start {
+  .home-start,
+  .note-head {
     flex-direction: column;
     align-items: stretch;
   }

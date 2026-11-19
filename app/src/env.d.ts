@@ -5,5 +5,13 @@ declare const __BRAND__: {
   managedLogin: string[]
 }
 
-// Set only by the native settings-window initialization script; never read from a URL.
-interface Window { __APP_SHOW_UPDATES__?: boolean }
+// The optional modules this build carries (scripts/modules.mjs). Read where it is used, never cached:
+// tests set it on globalThis per case.
+declare const __MODULES__: readonly ('servers' | 'standalone')[]
+
+// Set only by the native window initialization scripts; never read from a URL.
+interface Window {
+  __APP_SHOW_UPDATES__?: boolean
+  __APP_SHOW_ACCOUNTS__?: boolean
+  __APP_FOCUS_CONVERSATION__?: string
+}

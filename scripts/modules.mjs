@@ -11,7 +11,7 @@
 //   node scripts/modules.mjs --features   → the cargo argument (`--features servers,standalone`, or nothing)
 //   node scripts/modules.mjs --json       → `["servers","standalone"]`
 //   node scripts/modules.mjs --pages      → the bundled pages this build has, one per line
-import { readFileSync } from 'node:fs'
+import { readFileSync, realpathSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
@@ -60,7 +60,8 @@ export function pages(modules) {
   return [...CORE_PAGES, ...modules.flatMap((m) => MODULE_PAGES[m])]
 }
 
-if (process.argv[1] === fileURLToPath(import.meta.url)) {
+// Node runs the real file behind a symlinked path (/tmp, /var on macOS); compare the real paths.
+if (process.argv[1] && realpathSync(process.argv[1]) === fileURLToPath(import.meta.url)) {
   try {
     const modules = resolve()
     const flag = process.argv[2]

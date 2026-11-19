@@ -121,6 +121,17 @@ export function createTauriApi(
         throw new Error('invalid_link')
       await ipc('plugin:opener|open_url', { url: parsed.href, with: null })
     },
+    openWindow: async (window, options = {}) => {
+      await ipc('open_app_window', {
+        window,
+        section: options.section ?? null,
+        conversationId: options.conversationId ?? null,
+      })
+    }, // New: app windows (notes, agent, settings); Rust checks the section and the id format.
+    listNotes: () => ipc('notes_list'), // New: notes sample, newest first.
+    addNote: (input) => ipc('notes_add', { input }), // New: notes sample.
+    deleteNote: (id) => ipc('notes_delete', { id }), // New: notes sample.
+    setNoteSummary: (id, summary, tags) => ipc('notes_set_summary', { id, summary, tags }), // New: notes sample.
   }
 }
 

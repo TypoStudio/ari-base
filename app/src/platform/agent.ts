@@ -3,7 +3,9 @@ import { createAskStore, createSessionStore, createTargetStore, type Invoke, typ
 import { createStoreAgent, type AgentSide, type Lang } from '@ari/agent-ui'
 
 /** Bundled entry only. Rust binds the document to app://bundled; no page-supplied origin or server. */
-export function createBundledAgent(options: { invoke?: Invoke | null; lang?: Lang } = {}): AgentSide {
+export function createBundledAgent(
+  options: { invoke?: Invoke | null; lang?: Lang; openSettings?: () => Promise<void> } = {},
+): AgentSide {
   const ipc = options.invoke === undefined ? (isTauri() ? invoke : null) : options.invoke
   // Exists today: agent_window_status, agent_window_attach, agent_loopback_frame, through the
   // shared target store's sealed v2 transport. Rust remains the authority for origin and access.
@@ -14,7 +16,8 @@ export function createBundledAgent(options: { invoke?: Invoke | null; lang?: Lan
     ask: createAskStore(target),
     lang: options.lang ?? (navigator.language.toLowerCase().startsWith('ko') ? 'ko' : 'en'),
     inApp: ipc !== null,
-    // openSettings stays refused until the shell provides a settings-window command.
+    // `open_app_window{ window: 'settings' }`, bound by mount through the page's AppApi.
+    ...(options.openSettings ? { openSettings: options.openSettings } : {}),
   })
 }
 

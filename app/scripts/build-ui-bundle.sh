@@ -46,6 +46,10 @@ first_publish() {
   PUBLISHED=0
 }
 
+# The pages this build has: the app's own, plus those of the modules it carries (scripts/modules.mjs,
+# the resolver Vite uses too). A bundle is for apps built with the same modules.
+PAGES="$(node "$ROOT/../scripts/modules.mjs" --pages)" || die "could not resolve the modules of this build"
+
 # An unsigned bundle is refused by every app, so there is no point in producing one.
 [ -n "${TAURI_SIGNING_PRIVATE_KEY:-}" ] || die "TAURI_SIGNING_PRIVATE_KEY is not set"
 [ -n "${TAURI_SIGNING_PRIVATE_KEY_PASSWORD:-}" ] || die "TAURI_SIGNING_PRIVATE_KEY_PASSWORD is not set"
@@ -78,11 +82,11 @@ case "$STATUS" in
 esac
 [ "$BUILD" -gt "$PUBLISHED" ] || die "build $BUILD is not above the published build $PUBLISHED: bring ui-version.json up to date"
 
-# Only shipping pages enter the signed bundle; the gallery has a separate build.
+# Only this build's shipping pages enter the signed bundle; the gallery has a separate build.
 (cd "$ROOT" && yarn -s vite:build)
-node --input-type=module - "$ROOT/dist" <<'NODE'
+node --input-type=module - "$ROOT/dist" $PAGES <<'NODE'
 import { readdirSync } from 'node:fs';
-const pages = ['home.html', 'agent.html', 'settings.html', 'logs.html', 'standalone.html', 'confirm.html'].sort();
+const pages = process.argv.slice(3).map(p => `${p}.html`).sort();
 const actual = readdirSync(process.argv[2], { recursive: true }).filter(p => p.endsWith('.html')).sort();
 if (JSON.stringify(actual) !== JSON.stringify(pages)) {
   console.error('Unexpected UI page set:', actual);

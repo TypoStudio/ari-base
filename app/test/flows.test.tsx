@@ -2,6 +2,7 @@ import { act, fireEvent, render, screen, waitFor, within } from '@testing-librar
 import { describe, expect, it } from 'vitest'
 import { App, type ScreenName } from '../src/App'
 import { createFakeApi, type FakeState } from '../src/platform/fake'
+import { setModules } from './modules'
 function show(page: ScreenName, state: FakeState = 'empty') {
   const fake = createFakeApi({ lang: 'en', state, stepMs: 0 })
   render(<App api={fake.api} lang="en" screen={page} />)
@@ -13,6 +14,7 @@ const fill = (name: string, value: string) =>
 
 describe('bundled screen flows', () => {
   it('opens a probed server in a tab, forgets it, and reaches standalone', async () => {
+    setModules(['servers', 'standalone'])
     const f = show('home')
     await screen.findByText('No saved servers')
     fill('Server address', 'https://new.example/path')

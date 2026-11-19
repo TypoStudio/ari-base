@@ -1,7 +1,11 @@
 import { afterEach } from 'vitest'
 import { cleanup } from '@testing-library/react'
+import { BUILT_MODULES, setModules } from './modules'
 
-afterEach(() => cleanup())
+afterEach(() => {
+  cleanup()
+  setModules(BUILT_MODULES)
+})
 
 // happy-dom rejects an Animation's `finished` promise on cancel() even when nobody listens, and
 // Astryx's SegmentedControl cancels on unmount (same patch as packages/agent-ui/test/setup.ts).
