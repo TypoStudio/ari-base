@@ -179,8 +179,12 @@ pub fn open(app: &AppHandle, window: AppWindow, signal: Option<Signal>) {
     let group = super::servers::tab_group_for_app_window(app);
 
     if let Some(existing) = app.get_webview_window(label) {
+        // Only to the window's own page: a signal carries a conversation id, which no other document
+        // is given — and [`stays_on_its_page`] keeps any other document out of the window anyway.
         if let Some(signal) = &signal {
-            let _ = existing.eval(&signal.event);
+            if super::window_login::on_bundled_page_at(label, &format!("/{}", window.page())) {
+                let _ = existing.eval(&signal.event);
+            }
         }
         let _ = existing.unminimize();
         let _ = existing.show();
@@ -196,6 +200,11 @@ pub fn open(app: &AppHandle, window: AppWindow, signal: Option<Signal>) {
     let builder = WebviewWindowBuilder::new(app, label, WebviewUrl::App(window.page().into()))
         .initialization_script(signal.as_ref().map(|s| s.init.as_str()).unwrap_or(""))
         .title(window.title())
+        // The window shows its own page and nothing else: a link the page failed to hand to the
+        // system browser, or anything else that would load a document in place, is refused here.
+        // These windows are built without `content_filter`, so this is also what keeps a remote page
+        // (and an `xn--` host, see `content_filter.rs`) out of them.
+        .on_navigation(move |url| stays_on_its_page(window, url))
         .inner_size(width, height)
         .min_inner_size(min_width, min_height)
         .resizable(true);
@@ -234,9 +243,39 @@ pub fn open(app: &AppHandle, window: AppWindow, signal: Option<Signal>) {
     let _ = built.set_focus();
 }
 
+/// Whether `window` may load `url`: its own bundled page, exactly (`pages::is_bundled_page` — no
+/// query, fragment or credentials), and no other.
+fn stays_on_its_page(window: AppWindow, url: &tauri::Url) -> bool {
+    super::pages::is_bundled_page(url) && url.path() == format!("/{}", window.page())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Each app window keeps its own page: not another bundled page, not the page with a query, not
+    /// a remote document, not a blank or `blob:` one.
+    #[test]
+    fn an_app_window_navigates_to_its_own_page_only() {
+        let url = |s: &str| tauri::Url::parse(s).unwrap();
+        for window in AppWindow::ALL {
+            let own = format!("tauri://localhost/{}", window.page());
+            assert!(stays_on_its_page(window, &url(&own)), "{own}");
+            for other in AppWindow::ALL.iter().filter(|w| **w != window) {
+                assert!(!stays_on_its_page(window, &url(&format!("tauri://localhost/{}", other.page()))), "{:?} → {:?}", window, other);
+            }
+            for bad in [
+                format!("{own}?x=1"),
+                format!("{own}#x"),
+                format!("https://evil.example.net/{}", window.page()),
+                "https://xn--80ak6aa92e.com/".to_string(),
+                "about:blank".to_string(),
+                "blob:tauri://localhost/1f6c0c5e".to_string(),
+            ] {
+                assert!(!stays_on_its_page(window, &url(&bad)), "{bad}");
+            }
+        }
+    }
 
     #[test]
     fn a_page_may_open_the_notes_agent_and_settings_windows_and_nothing_else() {
