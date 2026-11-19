@@ -1,0 +1,26 @@
+{
+  "$schema": "../gen/schemas/desktop-schema.json",
+  "identifier": "agent",
+  "description": "The agent window (sessions and chat): APP_NAV, AGENT_LOCAL (T1, as the notes window) and UI_BOOT, plus opening http(s) links in the system browser — a conversation's links. Local pages only, no events, no window control. A test holds this list to exactly those groups.",
+  "windows": [
+    "agent"
+  ],
+  "permissions": [
+    "allow-open-app-window",
+    "allow-agent-window-status",
+    "allow-agent-window-attach",
+    "allow-agent-loopback-frame",
+    "allow-ui-booted",
+    {
+      "identifier": "opener:allow-open-url",
+      "allow": [
+        {
+          "url": "https://*"
+        },
+        {
+          "url": "http://*"
+        }
+      ]
+    }
+  ]
+}

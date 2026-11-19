@@ -40,7 +40,9 @@ use std::sync::{Mutex, OnceLock};
 use tauri::ipc::{CommandArg, CommandItem, Invoke, InvokeError};
 use tauri::utils::acl::resolved::ResolvedCommand;
 use tauri::utils::acl::ExecutionContext;
-use tauri::{Manager, Runtime, Url};
+#[cfg(feature = "servers")]
+use tauri::Manager;
+use tauri::{Runtime, Url};
 
 /// The commands answered only to the committed document: the three that hand out or accept a
 /// window's token, and the app window's agent connection (IST-86-4, `shell::agent_window`).
@@ -65,6 +67,7 @@ pub const DOCUMENT_BOUND_COMMANDS: [&str; 4] = [
 ];
 
 /// One window's login.
+#[cfg(feature = "servers")]
 #[derive(Clone, Debug, PartialEq)]
 pub struct TokenRecord {
     pub token: String,
@@ -72,6 +75,7 @@ pub struct TokenRecord {
     pub origin: String,
 }
 
+#[cfg(feature = "servers")]
 fn window_tokens() -> &'static Mutex<HashMap<String, TokenRecord>> {
     static TOKENS: OnceLock<Mutex<HashMap<String, TokenRecord>>> = OnceLock::new();
     TOKENS.get_or_init(Default::default)
@@ -128,6 +132,7 @@ pub fn current_document(label: &str) -> Option<(String, u64)> {
 }
 
 /// Remember `label`'s login.
+#[cfg(feature = "servers")]
 pub fn set_window_token(label: &str, record: TokenRecord) {
     if let Ok(mut map) = window_tokens().lock() {
         map.insert(label.to_string(), record);
@@ -136,6 +141,7 @@ pub fn set_window_token(label: &str, record: TokenRecord) {
 
 /// Forget it. Labels are reused once their window is gone, so a stale entry would hand the next
 /// window someone else's session.
+#[cfg(feature = "servers")]
 pub fn clear_window_token(label: &str) {
     if let Ok(mut map) = window_tokens().lock() {
         map.remove(label);
@@ -143,6 +149,7 @@ pub fn clear_window_token(label: &str) {
 }
 
 /// What a duplicate of this window carries over.
+#[cfg(feature = "servers")]
 pub fn window_token_record(label: &str) -> Option<TokenRecord> {
     window_tokens().lock().ok()?.get(label).cloned()
 }
@@ -167,7 +174,7 @@ pub fn note_commit(label: &str, url: &Url, is_app_page: bool) {
         }
     }
     if let Ok(mut set) = bundled_windows().lock() {
-        if super::servers::is_bundled_page(url) {
+        if super::pages::is_bundled_page(url) {
             set.insert(label.to_string());
         } else {
             set.remove(label);
@@ -175,17 +182,18 @@ pub fn note_commit(label: &str, url: &Url, is_app_page: bool) {
     }
     // Every commit is a new document, the picker's included.
     end_document(label);
-    if is_app_page {
-        return;
-    }
-    let origin = url.origin().ascii_serialization();
-    if window_token_record(label).is_some_and(|record| record.origin != origin) {
-        clear_window_token(label);
+    #[cfg(feature = "servers")]
+    if !is_app_page {
+        let origin = url.origin().ascii_serialization();
+        if window_token_record(label).is_some_and(|record| record.origin != origin) {
+            clear_window_token(label);
+        }
     }
 }
 
 /// The Standalone server moved to another port: every window's login of the old origin is now the
 /// new one's. Same server, same account, so the login stays with its window.
+#[cfg(feature = "servers")]
 pub fn move_origin(old: &str, new: &str) {
     if let Ok(mut map) = window_tokens().lock() {
         for record in map.values_mut().filter(|record| record.origin == old) {
@@ -202,6 +210,7 @@ pub fn forget_window(label: &str) {
     if let Ok(mut set) = bundled_windows().lock() {
         set.remove(label);
     }
+    #[cfg(feature = "servers")]
     clear_window_token(label);
     end_document(label);
     if let Ok(mut map) = epochs().lock() {
@@ -369,6 +378,7 @@ where
 }
 
 /// The token `label` may be handed while its committed document is on `origin`.
+#[cfg(feature = "servers")]
 fn window_login(label: &str, origin: &str) -> Option<String> {
     window_token_record(label)
         .filter(|record| record.origin == origin)
@@ -376,6 +386,7 @@ fn window_login(label: &str, origin: &str) -> Option<String> {
 }
 
 /// Files `token` under the committed document's origin, the only one the caller can speak for.
+#[cfg(feature = "servers")]
 fn save_login(label: &str, token: String) -> Result<(), String> {
     let origin = committed_origin(label).ok_or("연결된 서버가 없는 창입니다")?;
     let unchanged = window_token_record(label).is_some_and(|r| r.token == token && r.origin == origin);
@@ -388,12 +399,14 @@ fn save_login(label: &str, token: String) -> Result<(), String> {
     Ok(())
 }
 
+#[cfg(feature = "servers")]
 fn resolve_login(label: &str) -> Option<String> {
     window_login(label, &committed_origin(label)?)
 }
 
 /// Also keeps the login across a restart, and as the server's last login, when that is on and the
 /// server is one the user chose (`login_vault`, IST-86-4, IST-86-9).
+#[cfg(feature = "servers")]
 #[tauri::command]
 pub fn save_auth_token(window: tauri::WebviewWindow, token: String) -> Result<(), String> {
     save_login(window.label(), token.clone())?;
@@ -418,6 +431,7 @@ pub fn save_auth_token(window: tauri::WebviewWindow, token: String) -> Result<()
 /// to send it to, is signed a fresh token. Any other window arrives signed in because it signed in,
 /// or is a duplicate of one that did, or because its server has a last login (IST-86-9) and the
 /// window has none of its own.
+#[cfg(feature = "servers")]
 #[tauri::command]
 pub fn resolve_window_login(window: tauri::WebviewWindow) -> Option<String> {
     #[cfg(feature = "standalone")]
@@ -428,6 +442,7 @@ pub fn resolve_window_login(window: tauri::WebviewWindow) -> Option<String> {
 }
 
 /// Whether `origin` is the app's own Standalone server's. Never, without the module.
+#[cfg(feature = "servers")]
 pub(crate) fn is_own_standalone(_app: &tauri::AppHandle, _origin: &str) -> bool {
     #[cfg(feature = "standalone")]
     return crate::standalone::is_own_origin(_app, _origin);
@@ -436,11 +451,13 @@ pub(crate) fn is_own_standalone(_app: &tauri::AppHandle, _origin: &str) -> bool 
 }
 
 /// The window's own login first; only a window without one is given a starting login.
+#[cfg(feature = "servers")]
 fn resolve_for(label: &str, starting: impl FnOnce(&str) -> Option<String>) -> Option<String> {
     resolve_login(label).or_else(|| starting_login(label, starting))
 }
 
 /// `origin`'s last login, while it is a server the user chose and not the app's own.
+#[cfg(feature = "servers")]
 fn server_last_login(window: &tauri::WebviewWindow, origin: &str) -> Option<String> {
     let app = window.app_handle();
     if !super::servers::is_confirmed_now(app, origin) || is_own_standalone(app, origin) {
@@ -453,6 +470,7 @@ fn server_last_login(window: &tauri::WebviewWindow, origin: &str) -> Option<Stri
 /// The login a server window with none of its own starts with: the Standalone server's token, or
 /// the server's last login. `lookup` is asked for the committed origin only. Filed like any other
 /// window's login, so the agent connection and a duplicated tab find it where they look.
+#[cfg(feature = "servers")]
 fn starting_login(label: &str, lookup: impl FnOnce(&str) -> Option<String>) -> Option<String> {
     if !super::servers::is_server_window(label) {
         return None;
@@ -466,6 +484,7 @@ fn starting_login(label: &str, lookup: impl FnOnce(&str) -> Option<String>) -> O
 /// Signing out also ends the window's agent connection: it was made for the account that just left.
 /// And it forgets the server's last login, so new tabs there start at the login screen (IST-86-9);
 /// other tabs keep their own logins.
+#[cfg(feature = "servers")]
 #[tauri::command]
 pub fn clear_auth_token(window: tauri::WebviewWindow) {
     let origin = committed_origin(window.label());
@@ -498,6 +517,7 @@ mod tests {
     /// The window system has already moved its URL to B, because a navigation started there and has
     /// not committed. This code never looks at that URL, so what the document on A can do is decided
     /// by A alone: it cannot read B's token, and what it saves is filed under A and goes with A.
+    #[cfg(feature = "servers")]
     #[test]
     fn a_document_on_its_way_out_cannot_read_or_plant_the_next_origins_token() {
         let label = "t-provisional";
@@ -519,6 +539,7 @@ mod tests {
         forget_window(label);
     }
 
+    #[cfg(feature = "servers")]
     #[test]
     fn a_token_goes_back_only_to_the_origin_it_came_from() {
         set_window_token("t-origin", TokenRecord { token: "tok".into(), origin: A.into() });
@@ -527,6 +548,7 @@ mod tests {
         forget_window("t-origin");
     }
 
+    #[cfg(feature = "servers")]
     #[test]
     fn a_token_belongs_to_one_window() {
         set_window_token("t-one", TokenRecord { token: "one".into(), origin: A.into() });
@@ -534,6 +556,7 @@ mod tests {
         forget_window("t-one");
     }
 
+    #[cfg(feature = "servers")]
     #[test]
     fn clearing_forgets_it() {
         set_window_token("t-clear", TokenRecord { token: "tok".into(), origin: A.into() });
@@ -543,6 +566,7 @@ mod tests {
     }
 
     /// A reload and a move within the server keep the login.
+    #[cfg(feature = "servers")]
     #[test]
     fn a_commit_on_the_same_origin_keeps_the_token() {
         let label = "t-same";
@@ -555,6 +579,7 @@ mod tests {
 
     /// A duplicate is given its token before it exists, then passes through the picker on the way to
     /// the server. Neither step may lose it, or duplicating would drop the session.
+    #[cfg(feature = "servers")]
     #[test]
     fn a_window_keeps_the_token_it_was_given_through_the_picker() {
         let label = "t-duplicate";
@@ -591,15 +616,15 @@ mod tests {
     fn a_bundled_page_has_a_document_of_its_own_and_loses_it_on_the_next_commit() {
         use crate::runtime::origins::BUNDLED_ORIGIN;
         let label = "t-agent-document";
-        let app_page = |u: &str| note_commit(label, &url(u), super::super::servers::is_picker_url(&url(u)));
+        let app_page = |u: &str| note_commit(label, &url(u), super::super::pages::is_picker_url(&url(u)));
         assert_eq!(agent_document(label), None, "nothing committed yet");
 
-        app_page("tauri://localhost/home.html");
+        app_page("tauri://localhost/notes.html");
         let (origin, first) = agent_document(label).unwrap();
         assert_eq!(origin, BUNDLED_ORIGIN);
         assert_eq!(current_document(label), None, "no server document");
 
-        app_page("tauri://localhost/home.html");
+        app_page("tauri://localhost/notes.html");
         let (_, second) = agent_document(label).unwrap();
         assert_ne!(first, second, "a reload is a new document");
 
@@ -607,19 +632,20 @@ mod tests {
         assert_eq!(agent_document(label), current_document(label));
         assert_eq!(agent_document(label).unwrap().0, A, "a server's page is its own origin's");
 
-        for not_bundled in ["about:blank", "blob:http://tauri.localhost/1f6c0c5e-uuid", "data:text/html,x", "http://tauri.localhost:8080/home.html"] {
-            app_page("tauri://localhost/home.html");
+        for not_bundled in ["about:blank", "blob:http://tauri.localhost/1f6c0c5e-uuid", "data:text/html,x", "http://tauri.localhost:8080/notes.html"] {
+            app_page("tauri://localhost/notes.html");
             assert!(agent_document(label).is_some());
             app_page(not_bundled);
             assert_eq!(agent_document(label), None, "{not_bundled}");
         }
-        app_page("tauri://localhost/home.html");
+        app_page("tauri://localhost/notes.html");
         forget_window(label);
         assert_eq!(agent_document(label), None, "labels are handed out again");
     }
 
     /// The approval is bound to the account of the login it was made under, so a different login
     /// ends it; the same token saved again (every boot does) does not.
+    #[cfg(feature = "servers")]
     #[test]
     fn saving_a_different_login_ends_the_document_and_the_same_one_does_not() {
         let label = "t-relogin";
@@ -677,6 +703,7 @@ mod tests {
 
     /// The app signs a token for a window on its own server only: not for another origin, not for
     /// an external window on the same address, and not before anything has committed.
+    #[cfg(feature = "servers")]
     #[test]
     fn only_a_server_window_on_the_running_standalone_origin_is_signed_in_by_the_app() {
         let own = "http://127.0.0.1:20000";
@@ -706,6 +733,7 @@ mod tests {
         forget_window("ext-standalone-test");
     }
 
+    #[cfg(feature = "servers")]
     #[test]
     fn moving_the_port_carries_a_windows_login_with_it() {
         set_window_token("t-move", TokenRecord { token: "tok".into(), origin: "http://127.0.0.1:1".into() });
@@ -717,75 +745,82 @@ mod tests {
         forget_window("t-stay");
     }
 
+    #[cfg(feature = "servers")]
     #[test]
     fn nothing_committed_means_nothing_to_save_under() {
         assert!(save_login("t-nothing", "tok".into()).is_err());
         assert_eq!(resolve_login("t-nothing"), None);
     }
 
-    // -- A new tab starts with its server's last login (IST-86-9) --
+    /// A new tab starts with its server's last login (IST-86-9) — the `servers` module's vault.
+    #[cfg(feature = "servers")]
+    mod last_login {
+        use super::*;
 
-    use super::super::login_vault::{delete_server, load_server, save_server};
-    use crate::storage::secrets::InMemorySecretStore;
+        // -- A new tab starts with its server's last login (IST-86-9) --
 
-    const NOW: u64 = 1_800_000_000_000;
+        use crate::shell::login_vault::{delete_server, load_server, save_server};
+        use crate::storage::secrets::InMemorySecretStore;
 
-    /// Closing every tab of A leaves A's last login behind: each new tab on A starts with it, and a
-    /// new tab on B never does.
-    #[test]
-    fn every_new_tab_on_a_server_starts_with_its_last_login_and_no_other_server_gets_it() {
-        let store = InMemorySecretStore::new();
-        assert!(save_server(&store, A, "a-token", NOW));
-        let lookup = |origin: &str| load_server(&store, origin, NOW);
+        const NOW: u64 = 1_800_000_000_000;
 
-        commit("server-901", A);
-        assert_eq!(resolve_for("server-901", lookup).as_deref(), Some("a-token"));
-        assert_eq!(resolve_login("server-901").as_deref(), Some("a-token"), "filed as its own");
+        /// Closing every tab of A leaves A's last login behind: each new tab on A starts with it, and a
+        /// new tab on B never does.
+        #[test]
+        fn every_new_tab_on_a_server_starts_with_its_last_login_and_no_other_server_gets_it() {
+            let store = InMemorySecretStore::new();
+            assert!(save_server(&store, A, "a-token", NOW));
+            let lookup = |origin: &str| load_server(&store, origin, NOW);
 
-        commit("server-902", A);
-        assert_eq!(resolve_for("server-902", lookup).as_deref(), Some("a-token"), "not consumed");
+            commit("server-901", A);
+            assert_eq!(resolve_for("server-901", lookup).as_deref(), Some("a-token"));
+            assert_eq!(resolve_login("server-901").as_deref(), Some("a-token"), "filed as its own");
 
-        commit("server-903", B);
-        assert_eq!(resolve_for("server-903", lookup), None, "another server's tab");
-        assert_eq!(window_token_record("server-903"), None);
+            commit("server-902", A);
+            assert_eq!(resolve_for("server-902", lookup).as_deref(), Some("a-token"), "not consumed");
 
-        commit("ext-904", A);
-        assert_eq!(resolve_for("ext-904", lookup), None, "not an external window");
+            commit("server-903", B);
+            assert_eq!(resolve_for("server-903", lookup), None, "another server's tab");
+            assert_eq!(window_token_record("server-903"), None);
 
-        // A page that has left for B in a window that holds nothing asks for B's, never A's.
-        commit("server-901", B);
-        assert_eq!(resolve_for("server-901", lookup), None);
+            commit("ext-904", A);
+            assert_eq!(resolve_for("ext-904", lookup), None, "not an external window");
 
-        for label in ["server-901", "server-902", "server-903", "ext-904"] {
+            // A page that has left for B in a window that holds nothing asks for B's, never A's.
+            commit("server-901", B);
+            assert_eq!(resolve_for("server-901", lookup), None);
+
+            for label in ["server-901", "server-902", "server-903", "ext-904"] {
+                forget_window(label);
+            }
+        }
+
+        /// Signed in there, a duplicate, a restored tab: a window that has its own login keeps it, so tabs
+        /// can hold different accounts.
+        #[test]
+        fn a_tab_with_its_own_login_keeps_it_over_the_servers_last_one() {
+            let store = InMemorySecretStore::new();
+            save_server(&store, A, "alice", NOW);
+            let label = "server-911";
+            set_window_token(label, TokenRecord { token: "bob".into(), origin: A.into() });
+            commit(label, A);
+            assert_eq!(
+                resolve_for(label, |origin| load_server(&store, origin, NOW)).as_deref(),
+                Some("bob")
+            );
             forget_window(label);
         }
-    }
 
-    /// Signed in there, a duplicate, a restored tab: a window that has its own login keeps it, so tabs
-    /// can hold different accounts.
-    #[test]
-    fn a_tab_with_its_own_login_keeps_it_over_the_servers_last_one() {
-        let store = InMemorySecretStore::new();
-        save_server(&store, A, "alice", NOW);
-        let label = "server-911";
-        set_window_token(label, TokenRecord { token: "bob".into(), origin: A.into() });
-        commit(label, A);
-        assert_eq!(
-            resolve_for(label, |origin| load_server(&store, origin, NOW)).as_deref(),
-            Some("bob")
-        );
-        forget_window(label);
-    }
-
-    /// Signing out of A forgets A's last login, so the next new tab there starts signed out.
-    #[test]
-    fn after_signing_out_of_a_server_new_tabs_there_start_signed_out() {
-        let store = InMemorySecretStore::new();
-        save_server(&store, A, "a-token", NOW);
-        delete_server(&store, A);
-        let label = "server-921";
-        commit(label, A);
-        assert_eq!(resolve_for(label, |origin| load_server(&store, origin, NOW)), None);
-        forget_window(label);
+        /// Signing out of A forgets A's last login, so the next new tab there starts signed out.
+        #[test]
+        fn after_signing_out_of_a_server_new_tabs_there_start_signed_out() {
+            let store = InMemorySecretStore::new();
+            save_server(&store, A, "a-token", NOW);
+            delete_server(&store, A);
+            let label = "server-921";
+            commit(label, A);
+            assert_eq!(resolve_for(label, |origin| load_server(&store, origin, NOW)), None);
+            forget_window(label);
+        }
     }
 }

@@ -45,7 +45,19 @@ use ari_base_lib::transport::{
 };
 use tauri::Url;
 
-const BUNDLED_PAGE: &str = "tauri://localhost/home.html";
+const BUNDLED_PAGE: &str = "tauri://localhost/notes.html";
+/// Windows that take the agent at T1, one per test: server windows where the `servers` module is on,
+/// as these tests were written, and the app's own windows in a build without it.
+#[cfg(feature = "servers")]
+const T1_WINDOWS: [&str; 3] = ["server-701", "server-703", "server-704"];
+#[cfg(not(feature = "servers"))]
+const T1_WINDOWS: [&str; 3] = ["notes", "agent", "settings"];
+/// What a T1 window sent to someone else's server is refused with: not trusted in a server window,
+/// and not a window that shows servers at all without that module.
+#[cfg(feature = "servers")]
+const ON_ANOTHER_SERVER: Refusal = Refusal::NotTrusted;
+#[cfg(not(feature = "servers"))]
+const ON_ANOTHER_SERVER: Refusal = Refusal::NotServerWindow;
 const BROWSER_KEY: &str = "brw_trust0000000000000000";
 const CLIENT_REQUEST_ID: &str = "req_8Tdjvus_SJ8G80rLWleiEA";
 
@@ -223,7 +235,7 @@ impl App {
 
 fn commit(label: &str, url: &str) {
     let url = Url::parse(url).unwrap();
-    note_commit(label, &url, ari_base_lib::shell::servers::is_picker_url(&url));
+    note_commit(label, &url, ari_base_lib::shell::pages::is_picker_url(&url));
 }
 
 /// A sealed `conversation.start` for `pairing`, as the page sends it.
@@ -304,7 +316,7 @@ async fn live_standalone(dir: &std::path::Path, port: u16) -> (Arc<Supervisor>, 
 async fn a_bundled_page_attaches_at_t1_and_opens_a_session_through_the_window_relay() {
     let app = App::boot();
     let browser = TestBrowser::new();
-    let label = "server-701";
+    let label = T1_WINDOWS[0];
     commit(label, BUNDLED_PAGE);
 
     let (document, pairing) = app.attach(label, false, &browser).expect("attached at T1");
@@ -386,7 +398,7 @@ async fn a_window_on_the_live_standalone_origin_attaches_at_t2_and_opens_a_sessi
 async fn a_bundled_window_that_navigates_to_a_server_loses_its_approval() {
     let app = App::boot();
     let browser = TestBrowser::new();
-    let label = "server-703";
+    let label = T1_WINDOWS[1];
     commit(label, BUNDLED_PAGE);
     let (document, pairing) = app.attach(label, false, &browser).expect("attached at T1");
     let (session, _keys) =
@@ -416,9 +428,9 @@ async fn a_bundled_window_that_navigates_to_a_server_loses_its_approval() {
     // Attaching again from the server's page is not T1, and the old document cannot attach.
     let now = agent_document(label).unwrap();
     assert_eq!(now.0, "https://issue.example.com");
-    assert_eq!(decide(label, &now, on_bundled_page(label), false), Err(Refusal::NotTrusted));
+    assert_eq!(decide(label, &now, on_bundled_page(label), false), Err(ON_ANOTHER_SERVER));
     assert_eq!(decide(label, &document, on_bundled_page(label), false), Err(Refusal::NotServerWindow));
-    assert_eq!(app.attach(label, false, &TestBrowser::new()).err(), Some(Refusal::NotTrusted));
+    assert_eq!(app.attach(label, false, &TestBrowser::new()).err(), Some(ON_ANOTHER_SERVER));
     assert_eq!(
         attach_window(app.transport(), app.ctx.as_ref(), label, &document, Trust::Bundled, BROWSER_KEY, &browser.identity_jwk())
             .err(),
@@ -432,7 +444,7 @@ async fn a_bundled_window_that_navigates_to_a_server_loses_its_approval() {
 async fn an_attach_for_an_earlier_document_is_refused() {
     let app = App::boot();
     let browser = TestBrowser::new();
-    let label = "server-704";
+    let label = T1_WINDOWS[2];
     commit(label, BUNDLED_PAGE);
     let earlier = agent_document(label).unwrap();
     let trust = decide(label, &earlier, on_bundled_page(label), false).unwrap();
@@ -579,10 +591,10 @@ async fn the_socket_refuses_a_standalone_session_once_the_child_stops_without_en
 /// and Linux the bundle is `tauri://localhost` and `http://tauri.localhost` is a network host.
 #[test]
 fn http_tauri_localhost_is_the_bundle_only_on_windows() {
-    let url = Url::parse("http://tauri.localhost/home.html").unwrap();
-    let bundled = ari_base_lib::shell::servers::is_bundled_page(&url);
+    let url = Url::parse("http://tauri.localhost/notes.html").unwrap();
+    let bundled = ari_base_lib::shell::pages::is_bundled_page(&url);
     assert_eq!(bundled, cfg!(windows));
-    assert!(ari_base_lib::shell::servers::is_bundled_page(&Url::parse(BUNDLED_PAGE).unwrap()));
+    assert!(ari_base_lib::shell::pages::is_bundled_page(&Url::parse(BUNDLED_PAGE).unwrap()));
 }
 
 /// T1 and T2 answer the page in the shape it keeps as `PairedDevice`, from the same device.

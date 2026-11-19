@@ -1,0 +1,22 @@
+{
+  "$schema": "../../../gen/schemas/desktop-schema.json",
+  "identifier": "bundled-opener",
+  "description": "HTTP(S) links from the local home/agent and standalone pages. Never a remote-page grant. The servers module's: not in tauri.conf.json, granted at startup by shell::module_capabilities only in a build with that module.",
+  "windows": [
+    "main",
+    "server-*"
+  ],
+  "permissions": [
+    {
+      "identifier": "opener:allow-open-url",
+      "allow": [
+        {
+          "url": "https://*"
+        },
+        {
+          "url": "http://*"
+        }
+      ]
+    }
+  ]
+}

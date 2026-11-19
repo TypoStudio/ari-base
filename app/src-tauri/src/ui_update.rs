@@ -61,13 +61,18 @@ const BOOT_FAILED: &str = "boot-failed";
 /// Inside the archive: the signed `api` and `build`, then the Vite output under `dist/`.
 const META_FILE: &str = "ui.json";
 const DIST_PREFIX: &str = "dist/";
-/// The entry points in `vite.config.ts` for this build's modules (`scripts/modules.mjs` `pages`). A
-/// bundle without one of them is not a whole set of screens, and one with a page of a module this
-/// build does not carry is not this build's.
-#[cfg(not(feature = "standalone"))]
-pub(crate) const PAGES: &[&str] = &["/home.html", "/agent.html", "/settings.html", "/logs.html", "/confirm.html"];
+/// The entry points in `vite.config.ts` for this build's modules (`scripts/modules.mjs` `pages`, which
+/// a test holds to this list): the core pages, then `home` with `servers` and `standalone` with that
+/// module. A bundle without one of them is not a whole set of screens, and one with a page of a
+/// module this build does not carry is not this build's.
+#[cfg(not(feature = "servers"))]
+pub(crate) const PAGES: &[&str] = &["/notes.html", "/agent.html", "/settings.html", "/logs.html", "/confirm.html"];
+#[cfg(all(feature = "servers", not(feature = "standalone")))]
+pub(crate) const PAGES: &[&str] =
+    &["/notes.html", "/agent.html", "/settings.html", "/logs.html", "/confirm.html", "/home.html"];
 #[cfg(feature = "standalone")]
-pub(crate) const PAGES: &[&str] = &["/home.html", "/agent.html", "/settings.html", "/logs.html", "/confirm.html", "/standalone.html"];
+pub(crate) const PAGES: &[&str] =
+    &["/notes.html", "/agent.html", "/settings.html", "/logs.html", "/confirm.html", "/home.html", "/standalone.html"];
 
 const MAX_MANIFEST_BYTES: u64 = 64 * 1024;
 /// Far above a real bundle (about 60 KB), so a hostile manifest cannot fill the disk.
@@ -699,12 +704,12 @@ mod tests {
         store(dir, version.build, &bytes, &sign(key, &bytes)).unwrap();
     }
 
-    /// One page, to tell the embedded screens from a bundle's.
+    /// One page — the launch page, which every build has — to tell the embedded screens from a bundle's.
     struct TestEmbedded;
 
     impl Assets<MockRuntime> for TestEmbedded {
         fn get(&self, key: &AssetKey) -> Option<Cow<'_, [u8]>> {
-            (key.as_ref() == "/home.html").then_some(Cow::Borrowed(EMBEDDED_PICKER))
+            (key.as_ref() == "/notes.html").then_some(Cow::Borrowed(EMBEDDED_PICKER))
         }
         fn iter(&self) -> Box<AssetsIter<'_>> {
             Box::new(std::iter::empty())
@@ -731,7 +736,7 @@ mod tests {
     }
 
     fn served_picker(app: &tauri::App<MockRuntime>) -> Vec<u8> {
-        app.asset_resolver().get("home.html".to_string()).unwrap().bytes
+        app.asset_resolver().get("notes.html".to_string()).unwrap().bytes
     }
 
     fn assert_embedded(dir: &Path, public_key: &str) {
@@ -752,7 +757,7 @@ mod tests {
         place(dir.path(), &key, UiVersion { api: 3, build: 11 });
         let (app, build) = app_over(dir.path(), &key.public);
         assert_eq!(build, 11);
-        assert_eq!(served_picker(&app), b"<html><body>overlay home.html</body></html>");
+        assert_eq!(served_picker(&app), b"<html><body>overlay notes.html</body></html>");
         assert_eq!(app.asset_resolver().get("assets/a.js".to_string()).unwrap().bytes, b"console.log(1)");
     }
 
@@ -1313,5 +1318,29 @@ mod tests {
         let routes = HashMap::from([("/d/f".to_string(), vec![(200, vec![0u8; 11])])]);
         let (base, _) = serve(routes).await;
         assert!(Fetcher::new(&base).unwrap().get("f", 10).await.is_err());
+    }
+
+    /// `scripts/modules.mjs` is the list every other consumer builds pages from (Vite, the UI bundle
+    /// and release scripts). Read here as text, so the two cannot drift: the core pages in order, then
+    /// each module's, for the modules this build carries.
+    #[test]
+    fn the_pages_are_the_ones_scripts_modules_mjs_gives_this_build() {
+        let text = include_str!("../../../scripts/modules.mjs");
+        // The `[...]` right after `after` in `within`, as names.
+        let list = |within: &str, after: &str| -> Vec<String> {
+            let rest = &within[within.find(after).unwrap_or_else(|| panic!("{after} in modules.mjs")) + after.len()..];
+            let inside = &rest[rest.find('[').unwrap() + 1..rest.find(']').unwrap()];
+            inside.split(',').map(|p| p.trim().trim_matches('\'').to_string()).filter(|p| !p.is_empty()).collect()
+        };
+        let module_line = text.lines().find(|l| l.starts_with("export const MODULE_PAGES =")).expect("MODULE_PAGES");
+        let mut expected = list(text, "export const CORE_PAGES =");
+        if cfg!(feature = "servers") {
+            expected.extend(list(module_line, "servers:"));
+        }
+        if cfg!(feature = "standalone") {
+            expected.extend(list(module_line, "standalone:"));
+        }
+        let pages: Vec<String> = PAGES.iter().map(|p| p.trim_start_matches('/').trim_end_matches(".html").to_string()).collect();
+        assert_eq!(pages, expected);
     }
 }

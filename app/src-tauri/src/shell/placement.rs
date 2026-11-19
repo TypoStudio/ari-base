@@ -6,6 +6,7 @@
 use tauri::Manager;
 use tauri_plugin_window_state::{AppHandleExt, StateFlags};
 
+#[cfg(feature = "servers")]
 use super::servers;
 
 /// Geometry and maximised state, kept beside the other window files. Not the plugin's default name:
@@ -20,11 +21,13 @@ pub const WINDOW_STATE_FILE: &str = "window-geometry.json";
 pub fn window_placement_plugin<R: tauri::Runtime>() -> tauri::plugin::TauriPlugin<R> {
     tauri::plugin::Builder::new("window-placement")
         .on_window_ready(|window| {
-            if !servers::is_shell_window(window.label()) {
+            // The server windows only: without that module this places nothing.
+            if !super::is_shell_window(window.label()) {
                 return;
             }
             // A window that opened as a tab shares the host window's frame; sizing or moving it
             // would drag the whole tab group around, so its geometry is left to macOS.
+            #[cfg(feature = "servers")]
             if servers::opened_as_tab(window.label()) {
                 return;
             }

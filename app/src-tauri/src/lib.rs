@@ -27,7 +27,8 @@ pub mod tray;
 pub mod ui_update;
 pub mod updater;
 
-use tauri::{AppHandle, Manager, RunEvent, WebviewUrl, WebviewWindowBuilder, WindowEvent};
+use tauri::{AppHandle, Manager, RunEvent};
+#[cfg(feature = "servers")]
 use tauri_plugin_deep_link::DeepLinkExt;
 
 use crate::state::{AppState, SharedState, SharedStorage};
@@ -35,18 +36,18 @@ use crate::storage::{Storage, StorageError};
 
 /// The settings window's label.
 pub(crate) const SETTINGS_LABEL: &str = "settings";
-const SETTINGS_TITLE: &str = concat!(env!("BRAND_PRODUCT_NAME"), " 설정");
 /// The 활동 로그 window (RLY-5-19). Its own window rather than a section of 설정: it is read
 /// *while* something is wrong — usually beside the browser that is stuck — and a log living three
 /// sections down a settings page is one that gets scrolled away from the moment anything changes.
 pub(crate) const LOGS_LABEL: &str = "logs";
-const LOGS_TITLE: &str = concat!(env!("BRAND_PRODUCT_NAME"), " — 활동 로그");
 /// `brand.json` `deepLinkScheme` as `<scheme>://`, or empty when it is null — and then nothing is a
 /// deep link: no scheme is registered (`tauri.conf.json` has no `deep-link` entry), no handler is
-/// attached, and no argument is read as one.
+/// attached, and no argument is read as one. A link's one action, `open`, is the `servers` module's:
+/// without it a link is recognised (and kept out of the log) but nothing acts on it.
 const DEEP_LINK_SCHEME: &str = env!("BRAND_DEEP_LINK_PREFIX");
 
 /// The first path segment of a deep link, lowercased.
+#[cfg(feature = "servers")]
 fn deep_link_action(url: &str) -> Option<String> {
     deep_link_action_in(DEEP_LINK_SCHEME, url)
 }
@@ -101,6 +102,7 @@ fn is_deep_link_in(prefix: &str, arg: &str) -> bool {
 }
 
 /// Handles one incoming deep link. One action: `open` (IST-86-3).
+#[cfg(feature = "servers")]
 fn handle_deep_link(app: &AppHandle, url: &str) {
     let action = deep_link_action(url);
     // Scheme and action only: a link's query can carry a credential (an OAuth code did), and this
@@ -112,133 +114,23 @@ fn handle_deep_link(app: &AppHandle, url: &str) {
     }
 }
 
-/// Opens the settings window, or focuses it if it is already there. Built at runtime rather than
-/// declared in `tauri.conf.json` so the app can start with nothing on screen.
+/// Opens the settings window, or focuses it if it is already there (`shell::app_windows`).
 pub fn open_settings_window(app: &AppHandle) {
-    open_settings(app, None);
+    shell::app_windows::open(app, shell::app_windows::AppWindow::Settings, None);
 }
 
 /// The settings window on its 업데이트 section.
 pub fn open_update_settings(app: &AppHandle) {
-    open_settings(app, Some("update"));
-}
-
-/// Settings navigation stays inside the trusted page; no URL-derived state.
-fn open_settings(app: &AppHandle, section: Option<&str>) {
-    // A tab of the window the user is in. With none on screen it opens on its own.
-    #[cfg(target_os = "macos")]
-    let group = shell::servers::tab_group_for_app_window(app);
-
-    if let Some(window) = app.get_webview_window(SETTINGS_LABEL) {
-        if section == Some("update") {
-            let _ = window.eval("window.dispatchEvent(new Event('app-show-updates'))");
-        }
-        let _ = window.unminimize();
-        let _ = window.show();
-        #[cfg(target_os = "macos")]
-        if let Some(group) = group {
-            shell::servers::join_app_window_to_group(app, &window, group);
-        }
-        let _ = window.set_focus();
-        return;
-    }
-
-    let url = WebviewUrl::App("settings.html".into());
-    let builder = WebviewWindowBuilder::new(app, SETTINGS_LABEL, url)
-        .initialization_script(if section == Some("update") {
-            "window.__APP_SHOW_UPDATES__ = true;"
-        } else { "" })
-        .title(SETTINGS_TITLE)
-        // Wide enough for the side menu next to the server table's eight columns.
-        .inner_size(1100.0, 700.0)
-        .min_inner_size(820.0, 480.0)
-        .resizable(true);
-    #[cfg(target_os = "macos")]
-    let builder = match &group {
-        Some(group) => builder.tabbing_identifier(group),
-        None => builder,
-    };
-    let window = match builder.build() {
-        Ok(window) => window,
-        Err(e) => {
-            eprintln!("[relay] failed to open settings window: {e}");
-            return;
-        }
-    };
-
-    // Closing the settings window must not end the app — the tray is the app. Hiding also keeps
-    // the webview warm, so reopening is instant.
-    let handle = app.clone();
-    window.on_window_event(move |event| {
-        if let WindowEvent::CloseRequested { api, .. } = event {
-            api.prevent_close();
-            if let Some(window) = handle.get_webview_window(SETTINGS_LABEL) {
-                let _ = window.hide();
-            }
-        }
-    });
-
-    #[cfg(target_os = "macos")]
-    if group.is_some() {
-        shell::servers::join_tab_group(app, &window);
-    }
-    let _ = window.set_focus();
+    shell::app_windows::open(
+        app,
+        shell::app_windows::AppWindow::Settings,
+        Some(shell::app_windows::Signal::show_updates()),
+    );
 }
 
 /// Opens the 활동 로그 window, or focuses it if it is already there.
-///
-/// Same shape as the settings window — closing hides rather than quits, because the tray is the
-/// app — but wider than tall: these lines are long and are read in sequence.
 pub fn open_logs_window(app: &AppHandle) {
-    // A tab of the window the user is in, as with settings. With none on screen it opens on its own.
-    #[cfg(target_os = "macos")]
-    let group = shell::servers::tab_group_for_app_window(app);
-
-    if let Some(window) = app.get_webview_window(LOGS_LABEL) {
-        let _ = window.unminimize();
-        let _ = window.show();
-        #[cfg(target_os = "macos")]
-        if let Some(group) = group {
-            shell::servers::join_app_window_to_group(app, &window, group);
-        }
-        let _ = window.set_focus();
-        return;
-    }
-
-    let builder =
-        WebviewWindowBuilder::new(app, LOGS_LABEL, WebviewUrl::App("logs.html".into()))
-            .title(LOGS_TITLE)
-            .inner_size(980.0, 560.0)
-            .min_inner_size(560.0, 320.0)
-            .resizable(true);
-    #[cfg(target_os = "macos")]
-    let builder = match &group {
-        Some(group) => builder.tabbing_identifier(group),
-        None => builder,
-    };
-    let window = match builder.build() {
-        Ok(window) => window,
-        Err(e) => {
-            eprintln!("[relay] 활동 로그 창을 열지 못했습니다: {e}");
-            return;
-        }
-    };
-
-    let handle = app.clone();
-    window.on_window_event(move |event| {
-        if let WindowEvent::CloseRequested { api, .. } = event {
-            api.prevent_close();
-            if let Some(window) = handle.get_webview_window(LOGS_LABEL) {
-                let _ = window.hide();
-            }
-        }
-    });
-
-    #[cfg(target_os = "macos")]
-    if group.is_some() {
-        shell::servers::join_tab_group(app, &window);
-    }
-    let _ = window.set_focus();
+    shell::app_windows::open(app, shell::app_windows::AppWindow::Logs, None);
 }
 
 /// Shows the 단독버전 page from the menu or a link: in a window already on one of the app's own
@@ -350,7 +242,11 @@ pub fn run() {
     if !cfg!(dev) {
         ui_update::install(&mut context);
     }
-    tauri::Builder::default()
+    let builder = tauri::Builder::default();
+    // The server windows' throttled geometry save and the restore a deep link waits on.
+    #[cfg(feature = "servers")]
+    let builder = builder.manage(shell::WindowStateLastSave::new()).manage(shell::SessionRestored::new());
+    builder
         // Must be registered before every other plugin so it runs first. Unlike `desktop/` this is
         // not platform-gated: the instance that owns the tray has to stay the only one, so a second
         // launch always hands its arguments over and exits. The `deep-link` feature
@@ -387,7 +283,7 @@ pub fn run() {
             // returns. On macOS this callback already runs on a worker, so nothing changes there.
             if asked_for_a_window {
                 let app = app.clone();
-                tauri::async_runtime::spawn(async move { shell::open_main_window(&app) });
+                tauri::async_runtime::spawn(async move { shell::open_app(&app) });
             }
         }))
         .plugin(tauri_plugin_opener::init())
@@ -414,7 +310,7 @@ pub fn run() {
         .plugin(
             tauri_plugin_window_state::Builder::default()
                 .with_filename(shell::placement::WINDOW_STATE_FILE)
-                .with_filter(shell::servers::is_shell_window)
+                .with_filter(shell::is_shell_window)
                 .with_state_flags(
                     tauri_plugin_window_state::StateFlags::all()
                         & !tauri_plugin_window_state::StateFlags::SIZE
@@ -427,8 +323,6 @@ pub fn run() {
                 .build(),
         )
         .plugin(shell::placement::window_placement_plugin())
-        .manage(shell::WindowStateLastSave::new())
-        .manage(shell::SessionRestored::new())
         .on_page_load(shell::on_page_load)
         .on_window_event(shell::on_window_event)
         // Empty until `setup` reads the `deployments` table (RLY-1-6). There is no seed: an app
@@ -478,25 +372,42 @@ pub fn run() {
             commands_settings::accounts_set_prices,
             commands_settings::accounts_usage,
             // IST-86-3. The window commands. Who may call which is `command_names.rs`.
+            #[cfg(feature = "servers")]
             shell::commands::app_version,
+            #[cfg(feature = "servers")]
             shell::commands::list_servers,
+            #[cfg(feature = "servers")]
             shell::commands::remove_server,
+            #[cfg(feature = "servers")]
             shell::commands::connect_server,
+            #[cfg(feature = "servers")]
             shell::commands::probe_server,
+            #[cfg(feature = "servers")]
             shell::commands::open_server_window,
+            #[cfg(feature = "servers")]
             shell::commands::content_filter_error,
+            #[cfg(feature = "servers")]
             shell::commands::server_to_prefill,
+            #[cfg(feature = "servers")]
             shell::commands::set_window_title,
+            #[cfg(feature = "servers")]
             shell::commands::disconnect_server,
+            #[cfg(feature = "servers")]
             shell::commands::open_external_window,
+            #[cfg(feature = "servers")]
             shell::commands::toggle_tab_overview,
+            #[cfg(feature = "servers")]
             shell::window_login::save_auth_token,
+            #[cfg(feature = "servers")]
             shell::window_login::resolve_window_login,
+            #[cfg(feature = "servers")]
             shell::window_login::clear_auth_token,
             // IST-86-4. A server window's agent connection; see `shell::agent_window`.
             shell::agent_window::agent_window_status,
             shell::agent_window::agent_window_attach,
             shell::agent_window::agent_loopback_frame,
+            // Moving between the app's own windows (`shell::app_windows`).
+            shell::app_windows::open_app_window,
             // IST-86-5. The Standalone server; the last one is a server window's, not the tray's.
             #[cfg(feature = "standalone")]
             standalone::commands::standalone_status,
@@ -853,7 +764,9 @@ pub fn run() {
             shell::setup(app.handle(), background);
 
             // A link that launched the app is already waiting; `on_open_url` below only hears the
-            // ones that arrive afterwards. Nothing at all when the brand has no scheme.
+            // ones that arrive afterwards. Nothing at all when the brand has no scheme, or without
+            // the `servers` module, whose windows are what a link opens.
+            #[cfg(feature = "servers")]
             if !DEEP_LINK_SCHEME.is_empty() {
                 if let Ok(Some(urls)) = app.deep_link().get_current() {
                     for url in urls {
@@ -951,6 +864,9 @@ mod tests {
     fn every_window_label_is_covered_by_the_capability_file() {
         for (label, file) in [
             (super::SETTINGS_LABEL, include_str!("../capabilities/default.json")),
+            (super::SETTINGS_LABEL, include_str!("../capabilities/app-nav.json")),
+            ("notes", include_str!("../capabilities/notes.json")),
+            ("agent", include_str!("../capabilities/agent.json")),
             (super::LOGS_LABEL, include_str!("../capabilities/logs.json")),
             (crate::runtime::confirm_window::LABEL, include_str!("../capabilities/confirm.json")),
         ] {

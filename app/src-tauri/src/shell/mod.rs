@@ -1,36 +1,51 @@
-//! The app's windows (IST-86-3): a server picker, one window or tab per server, external pages.
-//! Ported from the old desktop shell, whose window features this app takes over (design §3.1).
+//! The app's windows. Every build has its own (`app_windows`: 메모, 대화, 설정, 활동 로그) on bundled
+//! pages; a launch, the tray's 창 열기, a Dock click and a second launch open the notes window.
 //!
-//! They live beside the tray and the agent runtime and share nothing with them. These windows load
-//! remote web code, so what reaches the rest of the app from here is decided in one place — see
-//! `crate::command_names` and `servers::server_capability`. Connecting a window to the agent is
-//! IST-86-4.
+//! The `servers` module (Cargo feature, `brand.json` `modules`) adds what IST-86-3 ported from the old
+//! desktop shell: a server picker, one window or tab per server, external pages, the saved session
+//! and deep links (`servers`, `commands`, `tab_icon`, `login_vault`). Those windows load remote web
+//! code, so what reaches the rest of the app from them is decided in one place — see
+//! `crate::command_names` and `servers::server_capability`. With the module a launch also brings the
+//! saved server windows back.
 //!
-//! Closing the last window leaves the tray running. Opening one again, from the tray or by launching
-//! the app again, brings the saved session back.
+//! Closing the last window leaves the tray running.
 
 #[cfg(test)]
 mod acl_tests;
 pub mod agent_window;
+pub mod app_windows;
+#[cfg(feature = "servers")]
 pub mod commands;
 pub mod content_filter;
+#[cfg(feature = "servers")]
 pub mod login_vault;
 pub mod menu;
 #[cfg(test)]
+mod page_tests;
+pub mod pages;
+#[cfg(all(test, feature = "servers"))]
 mod picker_tests;
 pub mod placement;
+#[cfg(feature = "servers")]
 pub mod servers;
+#[cfg(feature = "servers")]
 pub mod tab_icon;
 pub mod window_login;
 pub mod zoom;
 
 use std::path::{Path, PathBuf};
+#[cfg(feature = "servers")]
 use std::sync::atomic::{AtomicBool, Ordering};
+#[cfg(feature = "servers")]
 use std::sync::Mutex;
+#[cfg(feature = "servers")]
 use std::time::{Duration, Instant};
 
 use tauri::{AppHandle, Manager, RunEvent, WindowEvent};
+#[cfg(feature = "servers")]
 use tauri_plugin_window_state::{AppHandleExt, StateFlags};
+
+use app_windows::AppWindow;
 
 /// What a login launch passes (`tauri_plugin_autostart`). A launch the user asked for opens a window;
 /// one the OS started on their behalf stays in the tray.
@@ -91,6 +106,13 @@ pub fn take_reopen_mark(data_dir: &Path) -> bool {
 pub fn module_capabilities() -> Vec<&'static str> {
     #[allow(unused_mut)]
     let mut list = Vec::new();
+    #[cfg(feature = "servers")]
+    list.extend([
+        include_str!("../../modules/servers/capabilities/shell-picker.json"),
+        include_str!("../../modules/servers/capabilities/bundled-opener.json"),
+        include_str!("../../modules/servers/capabilities/agent-local.json"),
+        include_str!("../../modules/servers/capabilities/ui-boot.json"),
+    ]);
     #[cfg(feature = "standalone")]
     list.extend([
         include_str!("../../modules/standalone/capabilities/standalone.json"),
@@ -127,16 +149,19 @@ fn window_file(app: &AppHandle, name: &str) -> Result<PathBuf, String> {
 
 /// Server addresses the shell has connected to, most recent first.
 /// Kept outside the webview so signing out never clears the list.
+#[cfg(feature = "servers")]
 pub fn servers_path(app: &AppHandle) -> Result<PathBuf, String> {
     window_file(app, SERVERS_FILE)
 }
 
 /// Which servers were open in which windows, so a restart comes back to the same set.
+#[cfg(feature = "servers")]
 pub fn session_path(app: &AppHandle) -> Result<PathBuf, String> {
     window_file(app, SESSION_FILE)
 }
 
 /// Saved tabs waiting for their server to be confirmed.
+#[cfg(feature = "servers")]
 pub fn held_path(app: &AppHandle) -> Result<PathBuf, String> {
     window_file(app, HELD_FILE)
 }
@@ -147,14 +172,17 @@ pub fn zoom_path(app: &AppHandle) -> Result<PathBuf, String> {
 }
 
 /// Throttles the window-state save on move and resize.
+#[cfg(feature = "servers")]
 pub struct WindowStateLastSave(Mutex<Instant>);
 
+#[cfg(feature = "servers")]
 impl WindowStateLastSave {
     pub fn new() -> Self {
         WindowStateLastSave(Mutex::new(Instant::now() - Duration::from_secs(1)))
     }
 }
 
+#[cfg(feature = "servers")]
 impl Default for WindowStateLastSave {
     fn default() -> Self {
         Self::new()
@@ -163,25 +191,29 @@ impl Default for WindowStateLastSave {
 
 /// Flipped once the saved windows are back. A deep link that starts the app arrives before
 /// that, and acting on it first would leave the restore to open a second window on the same server.
+#[cfg(feature = "servers")]
 pub struct SessionRestored(tokio::sync::watch::Sender<bool>);
 
+#[cfg(feature = "servers")]
 impl SessionRestored {
     pub fn new() -> Self {
         SessionRestored(tokio::sync::watch::channel(true).0)
     }
 }
 
+#[cfg(feature = "servers")]
 impl Default for SessionRestored {
     fn default() -> Self {
         Self::new()
     }
 }
 
-/// The macOS activation policy: Regular while a shell window exists, Accessory otherwise.
+/// The macOS activation policy: Regular while one of the app's main windows is on screen — the notes
+/// and agent windows, and with `servers` a server window — Accessory otherwise.
 ///
 /// An Accessory app has no Dock icon and no menu bar, which is what a tray app wants and what makes
-/// every tab shortcut unreachable in a window app. Regular for as long as a window exists gives back
-/// the Dock icon, the menu bar and Cmd+Tab; when the last window goes, the app returns to being a
+/// every shortcut unreachable in a window app. Regular for as long as such a window is up gives back
+/// the Dock icon, the menu bar and Cmd+Tab; when the last one goes, the app returns to being a
 /// menu-bar item. The settings and log windows do not count: those are the tray's own screens, and
 /// they have always opened in Accessory mode.
 #[cfg(target_os = "macos")]
@@ -191,28 +223,49 @@ fn set_activation_policy(app: &AppHandle, policy: tauri::ActivationPolicy) {
     }
 }
 
-/// A shell window is about to exist.
+/// A main window is about to exist.
 pub fn window_opening(_app: &AppHandle) {
     #[cfg(target_os = "macos")]
     set_activation_policy(_app, tauri::ActivationPolicy::Regular);
 }
 
-/// `leaving` has gone. It may still be listed at this point, so it is left out by name.
+/// Whether `label` is one of the windows that keep the app Regular (see `set_activation_policy`).
+pub(crate) fn is_main_window(label: &str) -> bool {
+    AppWindow::from_label(label).is_some_and(AppWindow::is_main) || is_shell_window(label)
+}
+
+/// `leaving` has gone, or is hidden. It may still be listed at this point, so it is left out by name;
+/// a hidden app window is not on screen, so only visible ones count.
 fn window_gone(_app: &AppHandle, _leaving: &str) {
     #[cfg(target_os = "macos")]
-    if !_app
-        .webview_windows()
-        .keys()
-        .any(|label| servers::is_shell_window(label) && label != _leaving)
-    {
+    if !_app.webview_windows().iter().any(|(label, window)| {
+        label != _leaving
+            && is_main_window(label)
+            && (is_shell_window(label) || window.is_visible().unwrap_or(false))
+    }) {
         set_activation_policy(_app, tauri::ActivationPolicy::Accessory);
     }
+}
+
+/// An app window was closed, which hides it (`app_windows`).
+pub(crate) fn window_hidden(app: &AppHandle, label: &str) {
+    if is_main_window(label) {
+        window_gone(app, label);
+    }
+}
+
+/// A window of the `servers` module: a server window or an external one. None in a build without it.
+pub fn is_shell_window(_label: &str) -> bool {
+    #[cfg(feature = "servers")]
+    return servers::is_shell_window(_label);
+    #[cfg(not(feature = "servers"))]
+    false
 }
 
 /// Brings an app that was only a menu-bar item to the front. Without this a window opened from the
 /// tray lands behind whatever the user was in, because showing a window does not activate its app.
 #[cfg(target_os = "macos")]
-fn activate_app(app: &AppHandle) {
+pub(crate) fn activate_app(app: &AppHandle) {
     let _ = app.run_on_main_thread(|| unsafe {
         let nsapp: *mut objc2::runtime::AnyObject =
             objc2::msg_send![objc2::class!(NSApplication), sharedApplication];
@@ -221,11 +274,22 @@ fn activate_app(app: &AppHandle) {
 }
 
 /// Someone asked for the window while the content filter was still compiling.
+#[cfg(feature = "servers")]
 static OPEN_WHEN_SETTLED: AtomicBool = AtomicBool::new(false);
 
-/// Opens the app's window: the one already there, or a new main window and the saved session.
-///
-/// What the tray's 창 열기, a click on the Dock icon and a second launch all mean.
+/// What a launch, the tray's 창 열기, a click on the Dock icon and a second launch all mean: the
+/// notes window, and with `servers` the saved server windows too when none is up yet.
+pub fn open_app(app: &AppHandle) {
+    #[cfg(feature = "servers")]
+    if servers::front_server_window(app).is_none() && servers::has_saved_session(app) {
+        open_main_window(app);
+    }
+    app_windows::open(app, AppWindow::Notes, None);
+}
+
+/// Opens the server windows: the one already there, or a new main window on the picker and the saved
+/// session. What the menu's and the tray's 서버 목록 mean, and part of [`open_app`].
+#[cfg(feature = "servers")]
 pub fn open_main_window(app: &AppHandle) {
     #[cfg(target_os = "macos")]
     activate_app(app);
@@ -285,6 +349,7 @@ pub fn open_main_window(app: &AppHandle) {
 /// server window goes through, because a window opened on its own would have its saves overwrite the
 /// session with that one window. The timeout is only so a restore that never finishes cannot swallow
 /// whoever is waiting.
+#[cfg(feature = "servers")]
 pub async fn ensure_session_restored(app: &AppHandle) {
     if servers::needs_restore(app) {
         open_main_window(app);
@@ -294,6 +359,7 @@ pub async fn ensure_session_restored(app: &AppHandle) {
 }
 
 /// One `<scheme>://open?url=…` link.
+#[cfg(feature = "servers")]
 pub fn route_open_link(app: &AppHandle, link: &str) {
     let Some(target) = servers::deep_link_target(link) else {
         eprintln!("[shell] 링크에 열 주소가 없습니다");
@@ -319,10 +385,11 @@ pub fn route_open_link(app: &AppHandle, link: &str) {
 
 /// Everything the shell needs from `setup`. `background` is a launch that stays in the tray.
 pub fn setup(app: &AppHandle, background: bool) {
+    #[cfg(feature = "servers")]
     servers::remember_app_handle(app.clone());
     // Before any window is on screen, so the first paint is already at the right size.
     zoom::restore(app);
-    #[cfg(target_os = "macos")]
+    #[cfg(all(target_os = "macos", feature = "servers"))]
     {
         let ko = menu::menu_in_korean();
         let tr = |korean: &'static str, english: &'static str| if ko { korean } else { english };
@@ -342,10 +409,11 @@ pub fn setup(app: &AppHandle, background: bool) {
     }
     menu::install(app);
     if !background {
-        open_main_window(app);
+        open_app(app);
     }
     // Last: `open_main_window` above has to find it pending. A failure is said in the log here and on
-    // the picker, which still opens.
+    // the picker, which still opens. Only the server windows are built with the filter.
+    #[cfg(feature = "servers")]
     content_filter::start(app, |app| {
         if let Some(reason) = content_filter::failure() {
             eprintln!("[shell] {reason}");
@@ -356,12 +424,12 @@ pub fn setup(app: &AppHandle, background: bool) {
     });
 }
 
-/// The windows whose commits `window_login` is told about: the shell's, and the settings window,
-/// which shows the 단독버전 card once the package is installed (IST-86-5). Those commands open only
-/// for a window whose committed document is a bundled page, so without this they never would there.
-/// Not the confirmation or log window: neither holds them.
+/// The windows whose commits `window_login` is told about: the windows that take the agent — notes,
+/// agent, settings — and with `servers` the shell's. The agent commands open only for a window whose
+/// committed document is a bundled page, so without this they never would there. Not the
+/// confirmation or log window: neither holds them.
 pub(crate) fn notes_commits(label: &str) -> bool {
-    servers::is_shell_window(label) || label == crate::SETTINGS_LABEL
+    is_shell_window(label) || matches!(AppWindow::from_label(label), Some(AppWindow::Notes | AppWindow::Agent | AppWindow::Settings))
 }
 
 /// Windows start hidden and are revealed by the first page worth showing.
@@ -375,9 +443,18 @@ pub fn on_page_load(webview: &tauri::Webview, payload: &tauri::webview::PageLoad
     // document is known to have changed, as opposed to its URL, which moves ahead of it.
     let started = matches!(payload.event(), tauri::webview::PageLoadEvent::Started);
     if started {
-        window_login::note_commit(&label, payload.url(), servers::is_picker_url(payload.url()));
+        window_login::note_commit(&label, payload.url(), pages::is_picker_url(payload.url()));
     }
-    // The settings, confirmation and log windows set their own titles and visibility.
+    // The app's own windows set their own titles and visibility.
+    #[cfg(feature = "servers")]
+    on_shell_page_load(webview, payload, &label, started);
+}
+
+/// The rest of [`on_page_load`], for a server or external window.
+#[cfg(feature = "servers")]
+fn on_shell_page_load(webview: &tauri::Webview, payload: &tauri::webview::PageLoadPayload<'_>, label: &str, started: bool) {
+    let window = webview.window();
+    let label = label.to_string();
     if !servers::is_shell_window(&label) {
         return;
     }
@@ -446,6 +523,7 @@ pub fn on_page_load(webview: &tauri::Webview, payload: &tauri::webview::PageLoad
 /// a server picked on the picker was missing from `session.json` until something else saved, and a
 /// crash in between lost it. Its first server page is where it can be recorded. A no-op while the
 /// session is frozen, which covers the loads a restore brings with it.
+#[cfg(feature = "servers")]
 fn saves_session_on_load(
     label: &str,
     event: tauri::webview::PageLoadEvent,
@@ -456,7 +534,14 @@ fn saves_session_on_load(
         && !on_picker
 }
 
-pub fn on_window_event(window: &tauri::Window, event: &WindowEvent) {
+pub fn on_window_event(_window: &tauri::Window, _event: &WindowEvent) {
+    #[cfg(feature = "servers")]
+    on_shell_window_event(_window, _event);
+}
+
+/// [`on_window_event`] for a server or external window.
+#[cfg(feature = "servers")]
+fn on_shell_window_event(window: &tauri::Window, event: &WindowEvent) {
     let label = window.label();
     if !servers::is_shell_window(label) {
         return;
@@ -530,13 +615,16 @@ pub fn on_window_event(window: &tauri::Window, event: &WindowEvent) {
 }
 
 /// The shell's part of the app's run loop.
-pub fn on_run_event(app: &AppHandle, event: &RunEvent) {
+pub fn on_run_event(_app: &AppHandle, event: &RunEvent) {
+    #[cfg(feature = "servers")]
+    let app = _app;
     match event {
         // `code` is None only when the windows ran out, which leaves the tray up: the close handler
         // has already kept the session, and there is nothing left here to read it from. A code is
         // the tray's 종료 and the like; capture the session while the windows still exist and still
         // know which page each one is on — in-app navigation never went through `connect`, so the
         // entry written back then points at the server's front page.
+        #[cfg(feature = "servers")]
         RunEvent::ExitRequested { code: Some(_), .. } | RunEvent::Exit => {
             if let Err(e) = servers::save_session_blocking(app) {
                 eprintln!("[shell] 세션 저장 실패: {e}");
@@ -544,18 +632,19 @@ pub fn on_run_event(app: &AppHandle, event: &RunEvent) {
             servers::freeze_session();
         }
         // A click on the Dock icon, or launching the app again from Finder while it is a menu-bar
-        // item. With a window already up, macOS's own answer — bring it forward — is the right one.
+        // item. With a main window already up, macOS's own answer — bring it forward — is the right
+        // one; the settings or log window alone is not the app's window.
         #[cfg(target_os = "macos")]
         RunEvent::Reopen {
             has_visible_windows,
             ..
         } => {
-            let any_server_window = app
+            let any_main_window = _app
                 .webview_windows()
-                .keys()
-                .any(|label| servers::is_server_window(label));
-            if !*has_visible_windows || !any_server_window {
-                open_main_window(app);
+                .iter()
+                .any(|(label, window)| is_main_window(label) && window.is_visible().unwrap_or(false));
+            if !*has_visible_windows || !any_main_window {
+                open_app(_app);
             }
         }
         _ => {}
@@ -581,6 +670,7 @@ mod tests {
     /// `send`, in the original, updates nothing once the last receiver has gone — which is every
     /// time here, the one from `channel` being dropped on the spot. A link arriving after the
     /// restore then sat out the whole timeout.
+    #[cfg(feature = "servers")]
     #[test]
     fn the_restore_flag_holds_its_value_with_no_receiver_around() {
         let restored = SessionRestored::new();
@@ -593,6 +683,7 @@ mod tests {
 
     /// A server window that has finished loading a server page is recorded; the picker, a load
     /// still under way, and windows that are not part of the session are not.
+    #[cfg(feature = "servers")]
     #[test]
     fn a_server_page_finishing_its_load_saves_the_session() {
         use tauri::webview::PageLoadEvent::{Finished, Started};

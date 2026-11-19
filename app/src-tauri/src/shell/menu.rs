@@ -1,8 +1,13 @@
 // Ported from desktop/src-tauri/src/lib.rs @ 2e25a5d9
 //
-// The window app's menu, and what its items do.
+// The window app's menu, and what its items do. The tab, server-window and picker items are the
+// `servers` module's; every build has the app's own windows, the edit and zoom items and the window
+// controls.
 
-use super::{servers, zoom};
+#[cfg(feature = "servers")]
+use super::servers;
+use super::app_windows::AppWindow;
+use super::zoom;
 
 /// Korean menu when the OS is set to Korean, English otherwise.
 pub fn menu_in_korean() -> bool {
@@ -11,9 +16,11 @@ pub fn menu_in_korean() -> bool {
         .unwrap_or(false)
 }
 
+#[cfg(feature = "servers")]
 const MENU_NEW_WINDOW: &str = "new-server-window";
 /// Cmd+T. AppKit only offers a native new-tab affordance (the tab bar's "+") to windows that
 /// implement `newWindowForTab:`, which tao does not, so the shortcut is provided here.
+#[cfg(feature = "servers")]
 const MENU_NEW_TAB: &str = "new-tab";
 /// The Help submenu, looked up after the menu is attached so AppKit can be told which one it is.
 #[cfg(target_os = "macos")]
@@ -23,27 +30,35 @@ const MENU_RELOAD: &str = "reload";
 const MENU_ZOOM_IN: &str = "zoom-in";
 const MENU_ZOOM_OUT: &str = "zoom-out";
 const MENU_ZOOM_RESET: &str = "zoom-reset";
+#[cfg(feature = "servers")]
 const MENU_DUP_TAB: &str = "duplicate-tab";
+#[cfg(feature = "servers")]
 const MENU_DUP_WINDOW: &str = "duplicate-tab-window";
 /// Shift+Cmd+\, matching macOS's own Show All Tabs.
-#[cfg(target_os = "macos")]
+#[cfg(all(target_os = "macos", feature = "servers"))]
 const MENU_SHOW_ALL_TABS: &str = "show-all-tabs";
 /// Ctrl+Tab / Ctrl+Shift+Tab, the tab-cycling shortcuts every tabbed app has.
-#[cfg(target_os = "macos")]
+#[cfg(all(target_os = "macos", feature = "servers"))]
 const MENU_NEXT_TAB: &str = "next-tab";
-#[cfg(target_os = "macos")]
+#[cfg(all(target_os = "macos", feature = "servers"))]
 const MENU_PREV_TAB: &str = "prev-tab";
 /// Cmd+1…9. The id carries the 1-based tab number after this prefix.
-#[cfg(target_os = "macos")]
+#[cfg(all(target_os = "macos", feature = "servers"))]
 const MENU_SELECT_TAB_PREFIX: &str = "select-tab-";
 /// Gather every separate window into one window's tabs.
-#[cfg(target_os = "macos")]
+#[cfg(all(target_os = "macos", feature = "servers"))]
 const MENU_MERGE_WINDOWS: &str = "merge-all-windows";
 /// Escape hatch: a window that landed on an unreachable page has no in-page way back.
+#[cfg(feature = "servers")]
 const MENU_PICKER: &str = "back-to-picker";
 /// The app-level items the tray also carries. Ids of their own, so the tray's handler (which sees
 /// every menu event too) does not act on them as well; both end in the same functions.
 const MENU_SETTINGS: &str = "app-settings";
+const MENU_NOTES: &str = "app-notes";
+const MENU_AGENT: &str = "app-agent";
+/// Today's home: the server windows and their picker.
+#[cfg(feature = "servers")]
+const MENU_SERVERS: &str = "app-servers";
 #[cfg(feature = "standalone")]
 const MENU_STANDALONE: &str = "app-standalone";
 const MENU_LOGS: &str = "app-logs";
@@ -82,6 +97,10 @@ pub fn build_menu(app: &tauri::AppHandle) -> tauri::Result<tauri::menu::Menu<tau
         .build(app)?;
     #[cfg(feature = "standalone")]
     let standalone = MenuItemBuilder::with_id(MENU_STANDALONE, tr("단독버전…", "Standalone…")).build(app)?;
+    let notes = MenuItemBuilder::with_id(MENU_NOTES, tr("메모", "Notes")).build(app)?;
+    let agent = MenuItemBuilder::with_id(MENU_AGENT, tr("대화", "Conversations")).build(app)?;
+    #[cfg(feature = "servers")]
+    let servers_item = MenuItemBuilder::with_id(MENU_SERVERS, tr("서버 목록", "Servers")).build(app)?;
     let logs = MenuItemBuilder::with_id(MENU_LOGS, tr("활동 로그", "Activity Log")).build(app)?;
     let update_check =
         MenuItemBuilder::with_id(MENU_UPDATE_CHECK, tr("업데이트 확인…", "Check for Updates…"))
@@ -100,6 +119,10 @@ pub fn build_menu(app: &tauri::AppHandle) -> tauri::Result<tauri::menu::Menu<tau
             &P::separator(app)?,
             // Settings right under About, where every macOS app keeps it.
             &settings,
+            &notes,
+            &agent,
+            #[cfg(feature = "servers")]
+            &servers_item,
             #[cfg(feature = "standalone")]
             &standalone,
             &logs,
@@ -116,34 +139,40 @@ pub fn build_menu(app: &tauri::AppHandle) -> tauri::Result<tauri::menu::Menu<tau
 
     // Tabs are a macOS window feature; elsewhere this opens a plain window, so it is named for
     // what it actually does.
-    #[cfg(target_os = "macos")]
+    #[cfg(all(target_os = "macos", feature = "servers"))]
     let new_tab_label = tr("새 탭", "New Tab");
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(all(not(target_os = "macos"), feature = "servers"))]
     let new_tab_label = tr("새 창", "New Window");
+    #[cfg(feature = "servers")]
     let new_tab = MenuItemBuilder::with_id(MENU_NEW_TAB, new_tab_label)
         .accelerator("CmdOrCtrl+T")
         .build(app)?;
+    #[cfg(feature = "servers")]
     let new_window = MenuItemBuilder::with_id(MENU_NEW_WINDOW, tr("새 서버 창", "New Server Window"))
         .accelerator("CmdOrCtrl+Shift+N")
         .build(app)?;
-    #[cfg(target_os = "macos")]
+    #[cfg(all(target_os = "macos", feature = "servers"))]
     let (dup_tab_label, dup_window_label) = (
         tr("탭 복제", "Duplicate Tab"),
         tr("탭을 새 창으로 복제", "Duplicate Tab in New Window"),
     );
-    #[cfg(target_os = "macos")]
+    #[cfg(all(target_os = "macos", feature = "servers"))]
     let merge_windows =
         MenuItemBuilder::with_id(MENU_MERGE_WINDOWS, tr("모든 창 통합", "Merge All Windows"))
             .build(app)?;
+    #[cfg(feature = "servers")]
     let picker = MenuItemBuilder::with_id(MENU_PICKER, tr("서버 선택 화면", "Server Picker"))
         .accelerator("CmdOrCtrl+Shift+O")
         .build(app)?;
-    let file_menu = SubmenuBuilder::new(app, tr("파일", "File"))
+    let file_menu = SubmenuBuilder::new(app, tr("파일", "File"));
+    #[cfg(feature = "servers")]
+    let file_menu = file_menu
         .item(&new_tab)
         .item(&new_window)
         .separator()
         .item(&picker)
-        .separator()
+        .separator();
+    let file_menu = file_menu
         .item(&P::close_window(app, Some(tr("창 닫기", "Close Window")))?)
         .build()?;
     // Without an application menu there is nowhere else for Quit to live, and the app-level items
@@ -152,6 +181,10 @@ pub fn build_menu(app: &tauri::AppHandle) -> tauri::Result<tauri::menu::Menu<tau
     {
         file_menu.append(&P::separator(app)?)?;
         file_menu.append(&settings)?;
+        file_menu.append(&notes)?;
+        file_menu.append(&agent)?;
+        #[cfg(feature = "servers")]
+        file_menu.append(&servers_item)?;
         #[cfg(feature = "standalone")]
         file_menu.append(&standalone)?;
         file_menu.append(&logs)?;
@@ -193,22 +226,22 @@ pub fn build_menu(app: &tauri::AppHandle) -> tauri::Result<tauri::menu::Menu<tau
     let zoom_reset = MenuItemBuilder::with_id(MENU_ZOOM_RESET, tr("실제 크기", "Actual Size"))
         .accelerator("CmdOrCtrl+0")
         .build(app)?;
-    #[cfg(target_os = "macos")]
+    #[cfg(all(target_os = "macos", feature = "servers"))]
     let show_all_tabs =
         MenuItemBuilder::with_id(MENU_SHOW_ALL_TABS, tr("모든 탭 보기", "Show All Tabs"))
             .accelerator("CmdOrCtrl+Shift+Backslash")
             .build(app)?;
-    #[cfg(target_os = "macos")]
+    #[cfg(all(target_os = "macos", feature = "servers"))]
     let next_tab = MenuItemBuilder::with_id(MENU_NEXT_TAB, tr("다음 탭", "Show Next Tab"))
         .accelerator("Control+Tab")
         .build(app)?;
-    #[cfg(target_os = "macos")]
+    #[cfg(all(target_os = "macos", feature = "servers"))]
     let prev_tab = MenuItemBuilder::with_id(MENU_PREV_TAB, tr("이전 탭", "Show Previous Tab"))
         .accelerator("Control+Shift+Tab")
         .build(app)?;
     // Cmd+1…9 needs a menu item each — an accelerator only fires through the item that owns it.
     // They live in a submenu so the View menu does not grow nine entries.
-    #[cfg(target_os = "macos")]
+    #[cfg(all(target_os = "macos", feature = "servers"))]
     let tab_items = (1..=9)
         .map(|n| {
             // `tr` only takes static strings, and these labels are built per item.
@@ -222,7 +255,7 @@ pub fn build_menu(app: &tauri::AppHandle) -> tauri::Result<tauri::menu::Menu<tau
                 .build(app)
         })
         .collect::<tauri::Result<Vec<_>>>()?;
-    #[cfg(target_os = "macos")]
+    #[cfg(all(target_os = "macos", feature = "servers"))]
     let select_tab_menu = {
         let mut builder = SubmenuBuilder::new(app, tr("탭 선택", "Select Tab"));
         for item in &tab_items {
@@ -232,11 +265,11 @@ pub fn build_menu(app: &tauri::AppHandle) -> tauri::Result<tauri::menu::Menu<tau
     };
     // The duplicate commands sit with the rest of the tab commands rather than under File, and the
     // tab bar's own context menu offers them too.
-    #[cfg(target_os = "macos")]
+    #[cfg(all(target_os = "macos", feature = "servers"))]
     let dup_tab_view = MenuItemBuilder::with_id(MENU_DUP_TAB, dup_tab_label)
         .accelerator("CmdOrCtrl+D")
         .build(app)?;
-    #[cfg(target_os = "macos")]
+    #[cfg(all(target_os = "macos", feature = "servers"))]
     let dup_window_view = MenuItemBuilder::with_id(MENU_DUP_WINDOW, dup_window_label)
         .accelerator("CmdOrCtrl+Shift+D")
         .build(app)?;
@@ -253,13 +286,21 @@ pub fn build_menu(app: &tauri::AppHandle) -> tauri::Result<tauri::menu::Menu<tau
             &zoom_reset,
             &P::separator(app)?,
             &P::fullscreen(app, Some(tr("전체 화면", "Full Screen")))?,
+            #[cfg(feature = "servers")]
             &P::separator(app)?,
+            #[cfg(feature = "servers")]
             &show_all_tabs,
+            #[cfg(feature = "servers")]
             &next_tab,
+            #[cfg(feature = "servers")]
             &prev_tab,
+            #[cfg(feature = "servers")]
             &select_tab_menu,
+            #[cfg(feature = "servers")]
             &P::separator(app)?,
+            #[cfg(feature = "servers")]
             &dup_tab_view,
+            #[cfg(feature = "servers")]
             &dup_window_view,
         ],
     )?;
@@ -289,7 +330,9 @@ pub fn build_menu(app: &tauri::AppHandle) -> tauri::Result<tauri::menu::Menu<tau
             &P::minimize(app, Some(tr("최소화", "Minimize")))?,
             &P::maximize(app, Some(tr("확대/축소", "Zoom")))?,
             &P::separator(app)?,
+            #[cfg(feature = "servers")]
             &merge_windows,
+            #[cfg(feature = "servers")]
             &P::separator(app)?,
             &P::close_window(app, Some(tr("창 닫기", "Close Window")))?,
         ],
@@ -351,7 +394,7 @@ pub fn build_menu(app: &tauri::AppHandle) -> tauri::Result<tauri::menu::Menu<tau
 /// The icon for each menu item the shell declares itself, by title. AppKit puts one on everything
 /// it owns, so these keep the menus lined up. Titles come from `build_menu`, in whichever language
 /// the menu was built in.
-#[cfg(target_os = "macos")]
+#[cfg(all(target_os = "macos", feature = "servers"))]
 fn menu_symbols() -> Vec<(&'static str, &'static str)> {
     let ko = menu_in_korean();
     let tr = |korean: &'static str, english: &'static str| if ko { korean } else { english };
@@ -378,6 +421,9 @@ fn menu_symbols() -> Vec<(&'static str, &'static str)> {
         ),
         (tr("모든 창 통합", "Merge All Windows"), "rectangle.stack"),
         (tr("설정…", "Settings…"), "gearshape"),
+        (tr("메모", "Notes"), "note.text"),
+        (tr("대화", "Conversations"), "bubble.left.and.bubble.right"),
+        (tr("서버 목록", "Servers"), "server.rack"),
         #[cfg(feature = "standalone")]
         (tr("단독버전…", "Standalone…"), "internaldrive"),
         (tr("활동 로그", "Activity Log"), "list.bullet.rectangle"),
@@ -412,12 +458,16 @@ pub fn install(app: &tauri::AppHandle) {
             }
             // AppKit adds its own Show All Tabs, without a shortcut, next to the one declared
             // above. Handing over the Window submenu is what triggers it, so this runs after.
+            // The AppKit menu work lives with the tabs, in the `servers` module.
+            #[cfg(feature = "servers")]
             servers::strip_appkit_tab_menu_items();
             // And it adds them again while opening a menu, which is the only moment early
             // enough to catch — so the cleanup is hooked there too.
+            #[cfg(feature = "servers")]
             servers::install_menu_watcher();
             // The shell's own items carry no image, and AppKit's do, which leaves the two at
             // different indents in the same menu.
+            #[cfg(feature = "servers")]
             servers::apply_menu_symbols(&menu_symbols());
         }
         Err(e) => eprintln!("[shell] 메뉴를 만들 수 없습니다: {e}"),
@@ -440,9 +490,52 @@ fn on_menu_event(app: &tauri::AppHandle, event: tauri::menu::MenuEvent) {
     if event.id() == MENU_LOGS {
         crate::open_logs_window(app);
     }
+    if event.id() == MENU_NOTES {
+        super::app_windows::open(app, AppWindow::Notes, None);
+    }
+    if event.id() == MENU_AGENT {
+        super::app_windows::open(app, AppWindow::Agent, None);
+    }
+    #[cfg(feature = "servers")]
+    if event.id() == MENU_SERVERS {
+        super::open_main_window(app);
+    }
     if event.id() == MENU_UPDATE_CHECK {
         crate::updater::check_now(app);
     }
+    #[cfg(feature = "servers")]
+    on_servers_menu_event(app, &event);
+    if event.id() == MENU_ZOOM_IN {
+        zoom::step(app, zoom::Step::In);
+    }
+    if event.id() == MENU_ZOOM_OUT {
+        zoom::step(app, zoom::Step::Out);
+    }
+    if event.id() == MENU_ZOOM_RESET {
+        zoom::step(app, zoom::Step::Reset);
+    }
+    if event.id() == MENU_RELOAD {
+        if let Some(window) = focused_main_window(app) {
+            if let Err(e) = window.reload() {
+                eprintln!("[shell] 새로고침 실패: {e}");
+            }
+        }
+    }
+}
+
+/// The main window with keyboard focus — a server or external window, or the notes or agent window.
+/// None while the settings, confirmation or log window has it, which keep their own page.
+fn focused_main_window(app: &tauri::AppHandle) -> Option<tauri::WebviewWindow> {
+    use tauri::Manager;
+    app.webview_windows()
+        .into_iter()
+        .find(|(label, window)| super::is_main_window(label) && window.is_focused().unwrap_or(false))
+        .map(|(_, window)| window)
+}
+
+/// The tab, server-window and picker items (`servers` module).
+#[cfg(feature = "servers")]
+fn on_servers_menu_event(app: &tauri::AppHandle, event: &tauri::menu::MenuEvent) {
     /// The group a new tab joins: the window it was asked from, a settings tab included.
     fn focused_tab_group(app: &tauri::AppHandle) -> Option<String> {
         #[cfg(target_os = "macos")]
@@ -509,22 +602,6 @@ fn on_menu_event(app: &tauri::AppHandle, event: tauri::menu::MenuEvent) {
             }
         }
     }
-    if event.id() == MENU_ZOOM_IN {
-        zoom::step(app, zoom::Step::In);
-    }
-    if event.id() == MENU_ZOOM_OUT {
-        zoom::step(app, zoom::Step::Out);
-    }
-    if event.id() == MENU_ZOOM_RESET {
-        zoom::step(app, zoom::Step::Reset);
-    }
-    if event.id() == MENU_RELOAD {
-        if let Some(window) = servers::focused_shell_window(app) {
-            if let Err(e) = window.reload() {
-                eprintln!("[shell] 새로고침 실패: {e}");
-            }
-        }
-    }
     if event.id() == MENU_NEW_TAB || event.id() == MENU_NEW_WINDOW {
         let tabbed = event.id() == MENU_NEW_TAB;
         // A new tab belongs to the window it was asked for, not to whichever group the shell
@@ -549,17 +626,28 @@ mod tests {
     #[test]
     fn no_menu_id_is_also_a_tray_id() {
         let mine = [
+            #[cfg(feature = "servers")]
             MENU_NEW_WINDOW,
+            #[cfg(feature = "servers")]
             MENU_NEW_TAB,
             MENU_RELOAD,
             MENU_ZOOM_IN,
             MENU_ZOOM_OUT,
             MENU_ZOOM_RESET,
+            #[cfg(feature = "servers")]
             MENU_DUP_TAB,
+            #[cfg(feature = "servers")]
             MENU_DUP_WINDOW,
+            #[cfg(feature = "servers")]
             MENU_PICKER,
+            #[cfg(feature = "servers")]
+            MENU_SERVERS,
+            #[cfg(feature = "standalone")]
+            MENU_STANDALONE,
             MENU_WINDOW_SUBMENU,
             MENU_SETTINGS,
+            MENU_NOTES,
+            MENU_AGENT,
             MENU_LOGS,
             MENU_UPDATE_CHECK,
         ];

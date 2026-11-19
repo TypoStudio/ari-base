@@ -1,0 +1,15 @@
+{
+  "$schema": "../gen/schemas/desktop-schema.json",
+  "identifier": "notes",
+  "description": "The notes window (the launch window) and nothing else: its page moves between the app's windows (APP_NAV), attaches to the agent as the app's own bundled page (AGENT_LOCAL, T1 — window_login answers only while the committed document is a bundled page) and says it started (UI_BOOT). Local pages only, no core or plugin permission. A test holds this list to exactly those groups.",
+  "windows": [
+    "notes"
+  ],
+  "permissions": [
+    "allow-open-app-window",
+    "allow-agent-window-status",
+    "allow-agent-window-attach",
+    "allow-agent-loopback-frame",
+    "allow-ui-booted"
+  ]
+}

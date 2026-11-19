@@ -4,7 +4,8 @@
 //! **Who** (design §5.1, security review §4.2). Two levels, decided by [`decide`] from what the
 //! window system reported and nothing a page or a server says:
 //!
-//! - **T1** — the app's own bundled page in a server window or the settings window. The window's
+//! - **T1** — the app's own bundled page in the notes, agent or settings window, or (with the
+//!   `servers` module) a server window. The window's
 //!   committed document must be a bundled page (`window_login::on_bundled_page`, asked positively;
 //!   a window with no server document, `about:blank` or a `blob:` is not one). Filed under the fixed
 //!   pseudo-origin `origins::BUNDLED_ORIGIN`.
@@ -48,7 +49,7 @@ use crate::transport::{
 };
 
 use super::window_login::CommittedDocument;
-use super::{servers, window_login};
+use super::window_login;
 
 /// Why a window is not given the agent. The strings are the page's (`agent/relay/appWindow.ts`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -149,10 +150,22 @@ pub enum Trust {
     Standalone,
 }
 
-/// The windows a bundled page takes the agent in: the server windows and the settings window. Not
-/// the confirmation or log window, and not an external window, whatever page they show.
+/// The windows a bundled page takes the agent in: the notes, agent and settings windows, and the
+/// server windows with that module. Not the confirmation or log window, and not an external window,
+/// whatever page they show.
 fn takes_the_agent(label: &str) -> bool {
-    servers::is_server_window(label) || label == crate::SETTINGS_LABEL
+    use super::app_windows::AppWindow;
+    is_server_window(label)
+        || matches!(AppWindow::from_label(label), Some(AppWindow::Notes | AppWindow::Agent | AppWindow::Settings))
+}
+
+/// A window that shows servers. None without the `servers` module, so no web origin is ever a
+/// window's document that could be trusted.
+fn is_server_window(_label: &str) -> bool {
+    #[cfg(feature = "servers")]
+    return super::servers::is_server_window(_label);
+    #[cfg(not(feature = "servers"))]
+    false
 }
 
 /// Who may attach, from four facts the window system reported: the window, the document stamped at
@@ -175,7 +188,7 @@ pub fn decide(
             Err(Refusal::NotServerWindow)
         };
     }
-    if !servers::is_server_window(label) {
+    if !is_server_window(label) {
         return Err(Refusal::NotServerWindow);
     }
     if !secure_origin(origin) {
@@ -501,12 +514,13 @@ mod tests {
     /// without it the refusal every other server gets.
     #[cfg(feature = "standalone")]
     const T2: Result<Trust, Refusal> = Ok(Trust::Standalone);
-    #[cfg(not(feature = "standalone"))]
+    #[cfg(all(feature = "servers", not(feature = "standalone")))]
     const T2: Result<Trust, Refusal> = Err(Refusal::NotTrusted);
 
     /// T1 only for the pseudo-origin, on a bundled page, in a window that takes the agent; T2 only
     /// for a server window on the running Standalone server's origin over a secure address, and only
-    /// with the module; every other combination is a refusal.
+    /// with the module; every other combination is a refusal. The app's own windows here; the server
+    /// windows' rows below, with that module.
     #[test]
     fn the_decision_is_bundled_standalone_or_a_refusal() {
         use origins::BUNDLED_ORIGIN as BUNDLED;
@@ -514,26 +528,52 @@ mod tests {
         let doc = |origin: &str| (origin.to_string(), 7);
         let cases: &[(&str, &str, bool, bool, Result<Trust, Refusal>)] = &[
             // T1.
-            ("main", BUNDLED, true, false, Ok(Trust::Bundled)),
-            ("server-3", BUNDLED, true, false, Ok(Trust::Bundled)),
             ("settings", BUNDLED, true, false, Ok(Trust::Bundled)),
-            ("main", BUNDLED, true, true, Ok(Trust::Bundled)),
-            ("main", BUNDLED, false, false, Err(Refusal::NotServerWindow)),
-            ("main", BUNDLED, false, true, Err(Refusal::NotServerWindow)),
+            ("notes", BUNDLED, true, false, Ok(Trust::Bundled)),
+            ("agent", BUNDLED, true, true, Ok(Trust::Bundled)),
+            ("notes", BUNDLED, false, false, Err(Refusal::NotServerWindow)),
+            ("agent", BUNDLED, false, true, Err(Refusal::NotServerWindow)),
             ("confirm", BUNDLED, true, false, Err(Refusal::NotServerWindow)),
             ("logs", BUNDLED, true, false, Err(Refusal::NotServerWindow)),
             ("ext-1", BUNDLED, true, false, Err(Refusal::NotServerWindow)),
             ("t-unknown", BUNDLED, true, false, Err(Refusal::NotServerWindow)),
             ("", BUNDLED, true, false, Err(Refusal::NotServerWindow)),
+            // No app window is a server window, whatever its document.
+            ("settings", OWN, false, true, Err(Refusal::NotServerWindow)),
+            ("notes", OWN, false, true, Err(Refusal::NotServerWindow)),
+            ("agent", "https://issue.example.com", true, true, Err(Refusal::NotServerWindow)),
+            ("ext-1", OWN, false, true, Err(Refusal::NotServerWindow)),
+            ("confirm", OWN, false, true, Err(Refusal::NotServerWindow)),
+            ("logs", OWN, false, true, Err(Refusal::NotServerWindow)),
+        ];
+        for (label, origin, bundled_now, own, expected) in cases {
+            assert_eq!(
+                decide(label, &doc(origin), *bundled_now, *own),
+                *expected,
+                "{label} on {origin:?}, bundled {bundled_now}, own {own}"
+            );
+        }
+    }
+
+    /// The same decision in the windows that show servers.
+    #[cfg(feature = "servers")]
+    #[test]
+    fn the_decision_in_a_server_window_is_bundled_standalone_or_a_refusal() {
+        use origins::BUNDLED_ORIGIN as BUNDLED;
+        const OWN: &str = "http://127.0.0.1:20000";
+        let doc = |origin: &str| (origin.to_string(), 7);
+        let cases: &[(&str, &str, bool, bool, Result<Trust, Refusal>)] = &[
+            // T1.
+            ("main", BUNDLED, true, false, Ok(Trust::Bundled)),
+            ("server-3", BUNDLED, true, false, Ok(Trust::Bundled)),
+            ("main", BUNDLED, true, true, Ok(Trust::Bundled)),
+            ("main", BUNDLED, false, false, Err(Refusal::NotServerWindow)),
+            ("main", BUNDLED, false, true, Err(Refusal::NotServerWindow)),
             // T2.
             ("main", OWN, false, true, T2),
             ("server-3", OWN, false, true, T2),
             ("server-3", OWN, true, true, T2),
             ("main", OWN, false, false, Err(Refusal::NotTrusted)),
-            ("settings", OWN, false, true, Err(Refusal::NotServerWindow)),
-            ("ext-1", OWN, false, true, Err(Refusal::NotServerWindow)),
-            ("confirm", OWN, false, true, Err(Refusal::NotServerWindow)),
-            ("logs", OWN, false, true, Err(Refusal::NotServerWindow)),
             // Every other server waits for T3, whatever the other facts say.
             ("main", "https://issue.example.com", false, false, Err(Refusal::NotTrusted)),
             ("main", "https://issue.example.com", true, false, Err(Refusal::NotTrusted)),

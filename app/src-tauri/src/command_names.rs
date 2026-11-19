@@ -5,17 +5,25 @@
 // Declaring the app's commands in `build.rs` (`AppManifest::commands`) is what turns Tauri's ACL on
 // for them: from then on nothing reaches a command without a capability naming its `allow-<command>`
 // permission, local pages included. So each command here belongs to the group of pages it exists
-// for, and each group is the permission list of exactly one capability — a test holds them equal:
+// for, and each group is the permission list of one capability — a test holds them equal (the notes
+// and agent windows' files are the union of the groups their page uses, listed in the same test):
 //
-//   APP_WINDOWS       capabilities/default.json        settings                  local pages
-//   STANDALONE_PAGE   modules/standalone/…/standalone.json        main, server-*  local pages
-//   STANDALONE_ENTRY  modules/standalone/…/standalone-entry.json  main, server-*  local pages
-//   CONFIRM          capabilities/confirm.json        confirm                   local pages
-//   LOGS             capabilities/logs.json           logs                      local pages
-//   UI_BOOT           capabilities/ui-boot.json        all of the app's pages    local pages
-//   PICKER            capabilities/shell-picker.json   main, server-*            local pages
-//   CONNECTED_SERVER  servers::server_capability       main, server-*            one remote origin
-//   AGENT_LOCAL       capabilities/agent-local.json    main, server-*, settings  local pages
+//   APP_WINDOWS       capabilities/default.json                   settings          local pages
+//   APP_NAV           capabilities/app-nav.json                   settings          local pages
+//                     capabilities/notes.json, agent.json         notes, agent      local pages
+//   CONFIRM           capabilities/confirm.json                   confirm           local pages
+//   LOGS              capabilities/logs.json                      logs              local pages
+//   UI_BOOT           capabilities/ui-boot.json                   settings, confirm, logs (and
+//                     notes.json, agent.json; modules/servers/…/ui-boot.json for main, server-*)
+//   AGENT_LOCAL       capabilities/agent-local.json               settings          local pages
+//                     (notes.json, agent.json; modules/servers/…/agent-local.json: main, server-*)
+//   PICKER            modules/servers/…/shell-picker.json         main, server-*    local pages
+//   CONNECTED_SERVER  servers::server_capability                  main, server-*    one remote origin
+//   STANDALONE_PAGE   modules/standalone/…/standalone.json        main, server-*    local pages
+//   STANDALONE_ENTRY  modules/standalone/…/standalone-entry.json  main, server-*    local pages
+//
+// `modules/<module>/capabilities/` is outside the folder tauri-build reads: those files are the
+// optional modules', granted at startup only in a build with the module (`shell::module_capabilities`).
 //
 // AGENT_LOCAL is the one overlap: its three commands are also CONNECTED_SERVER's, because the app's
 // own bundled page (T1) and the live Standalone server's page (T2) both attach to the agent.
@@ -79,6 +87,7 @@ pub const ALL: &[&str] = &[
     "agent_window_status",
     "agent_window_attach",
     "agent_loopback_frame",
+    "open_app_window",
     "standalone_status",
     "standalone_install",
     "standalone_delete_data",
@@ -95,8 +104,27 @@ pub const ALL: &[&str] = &[
     "standalone_card_state",
 ];
 
-/// Registered only with the `servers` module (Cargo feature, `brand.json` `modules`).
-pub const SERVERS_COMMANDS: &[&str] = &[];
+/// Registered only with the `servers` module (Cargo feature, `brand.json` `modules`): the picker's
+/// address book and windows, what a connected server's page calls about its own window, and the
+/// window logins. `app_version`, `connect_server` and `server_to_prefill` are granted to no page
+/// (`UNEXPOSED`) but live in `shell::commands`, which is the module's.
+pub const SERVERS_COMMANDS: &[&str] = &[
+    "app_version",
+    "list_servers",
+    "remove_server",
+    "connect_server",
+    "probe_server",
+    "open_server_window",
+    "content_filter_error",
+    "server_to_prefill",
+    "set_window_title",
+    "disconnect_server",
+    "open_external_window",
+    "toggle_tab_overview",
+    "save_auth_token",
+    "resolve_window_login",
+    "clear_auth_token",
+];
 
 /// Registered only with the `standalone` module: its page's, the picker's way to that page, the
 /// renewal a Standalone server's page asks for, and the old card's state.
@@ -194,6 +222,11 @@ pub const PICKER: &[&str] = &[
 /// its own because it exists only with the `standalone` module, whose capability files are granted at
 /// startup (`shell::module_capabilities`) rather than listed in `tauri.conf.json`.
 pub const STANDALONE_ENTRY: &[&str] = &["open_standalone_page"];
+
+/// Moving between the app's own windows (`shell::app_windows`): the notes, agent and settings pages'
+/// app bar, and a note's way to its conversation. Opens or focuses one of the app's windows and
+/// nothing else — never a server, a URL or another page in the caller's window.
+pub const APP_NAV: &[&str] = &["open_app_window"];
 
 /// Said once by every page of this app's own when it has started (`ui_update`).
 pub const UI_BOOT: &[&str] = &["ui_booted"];

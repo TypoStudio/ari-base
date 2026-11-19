@@ -5,7 +5,7 @@
   "identifier": "kr.typostudio.ari-base",
   "build": {
     "frontendDist": "../dist",
-    "devUrl": "http://localhost:1420/home.html",
+    "devUrl": "http://localhost:1420/notes.html",
     "beforeDevCommand": "yarn vite:dev",
     "beforeBuildCommand": "yarn vite:build"
   },
@@ -17,11 +17,12 @@
       "capabilities": [
         "agent-local",
         "default",
-        "shell-picker",
+        "app-nav",
+        "notes",
+        "agent",
         "ui-boot",
         "confirm",
-        "logs",
-        "bundled-opener"
+        "logs"
       ]
     }
   },

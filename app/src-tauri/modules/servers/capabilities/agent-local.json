@@ -1,0 +1,14 @@
+{
+  "$schema": "../../../gen/schemas/desktop-schema.json",
+  "identifier": "servers-agent-local",
+  "description": "The agent connection for the app's own bundled page (T1) in the windows that show servers. No `remote` key: these windows also show servers, and a server's page gets the same three commands only through its own runtime grant (servers::server_capability). window_login lets a local caller through only while the window's committed document is one of the app's bundled pages, and binds the call to that document's epoch, so a bundled page framed in a server's document, or a server's frame in a bundled page, is refused. Listed in src/command_names.rs (AGENT_LOCAL); a test holds the two equal. The servers module's: not in tauri.conf.json, granted at startup by shell::module_capabilities only in a build with that module.",
+  "windows": [
+    "main",
+    "server-*"
+  ],
+  "permissions": [
+    "allow-agent-window-status",
+    "allow-agent-window-attach",
+    "allow-agent-loopback-frame"
+  ]
+}

@@ -148,7 +148,7 @@ pub fn settings_get(
         loopback_port: app.try_state::<LocalTransportHandle>().map(|h| h.port()),
         protected_store_unavailable,
         autostart: autostart_enabled(&app),
-        keep_window_logins: crate::shell::login_vault::keep_enabled(ctx),
+        keep_window_logins: keep_window_logins(ctx),
         start_in_tray: read_start_in_tray(ctx),
         update_address: crate::updater::saved_address(ctx),
         deployments: records
@@ -184,23 +184,41 @@ pub fn settings_set_autostart(app: AppHandle, enabled: bool) -> Result<bool, Ipc
     Ok(autostart_enabled(&app))
 }
 
+/// Whether server windows keep their logins (`shell::login_vault`). A build without the `servers`
+/// module has no window logins, so none are kept.
+fn keep_window_logins(_ctx: &dyn RuntimeContext) -> bool {
+    #[cfg(feature = "servers")]
+    return crate::shell::login_vault::keep_enabled(_ctx);
+    #[cfg(not(feature = "servers"))]
+    false
+}
+
 /// Whether the app's windows keep their logins across a restart (IST-86-4, U4). Turning it off
-/// deletes every kept login at once; the open windows stay signed in until they close.
+/// deletes every kept login at once; the open windows stay signed in until they close. Without the
+/// `servers` module there is nothing to keep: the answer is `false` and nothing is written.
 #[tauri::command]
 pub fn settings_set_keep_window_logins(
     runtime: State<'_, SharedRuntime>,
     enabled: bool,
 ) -> Result<bool, IpcError> {
     let ctx = runtime.inner().as_ref();
-    write_settings_key(
-        ctx,
-        crate::shell::login_vault::SETTINGS_KEY,
-        serde_json::json!({ crate::shell::login_vault::KEEP_KEY: enabled }),
-    )?;
-    if !enabled {
-        crate::shell::login_vault::forget_all(ctx);
+    #[cfg(not(feature = "servers"))]
+    {
+        let _ = (ctx, enabled);
+        Ok(false)
     }
-    Ok(crate::shell::login_vault::keep_enabled(ctx))
+    #[cfg(feature = "servers")]
+    {
+        write_settings_key(
+            ctx,
+            crate::shell::login_vault::SETTINGS_KEY,
+            serde_json::json!({ crate::shell::login_vault::KEEP_KEY: enabled }),
+        )?;
+        if !enabled {
+            crate::shell::login_vault::forget_all(ctx);
+        }
+        Ok(crate::shell::login_vault::keep_enabled(ctx))
+    }
 }
 
 /// Whether a launch starts in the tray with no window, the agent running on its own as the old relay
