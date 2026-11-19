@@ -25,6 +25,12 @@
 > 뒤집힌 것(본문에 줄을 그어 남겼다): 대화가 되는 곳이 기본으로 셋이라는 것(§1), 탭 창이 기본 창이라는 것(F3), 서버 대시보드 예제(F4·§6.3 → 앱의 메모 창 §6.6),
 > 앱 기능을 서버의 도구 등록부에 적는다는 것과 앱 자체 화면의 대화가 단독버전의 도구를 빌린다는 것(§5.3), P6·P7 의 범위(§11), Q7(예제 도메인의 자리).
 > 그대로인 것: §2 의 A(r9 에서 다시 봤다 — §2 끝), 신뢰 모델 T1~T3, 프로토콜 v2, 계정 모델, 이슈트래커를 서버 제품으로 올리는 일(§12 — `servers` 위에 선다). 전 절 반영, §10 에 Q14~Q21 추가.
+> r9 다듬기 (2026-11-19, 같은 결정 안에서): 주인의 말 — "앱화면은 완전 앱기능만 넣어라", 메모앱은 "좌측 메모 목록. 관리 기능. 검색 기능. 내부 형식은 마크다운.
+> 편집은 마크다운 편집기", "카드 말고 페이지 배경을 회색으로". 그래서 **샘플 창(앱의 주 창)에는 에이전트 모듈의 것이 하나도 없다** — 대화 시작·요약 단추,
+> 앱 막대, 러너 안내가 빠지고 메모 창은 에이전트 연결도 `APP_NAV` 도 받지 않는다(권한은 `NOTES`·`UI_BOOT` 뿐). 러너 안내는 작은 창 `guide`(§3) 하나가 되어
+> 러너 없이 띄울 때와 대화 창에서 러너 없이 새 대화를 누를 때 열린다. 메모 샘플은 목록·검색·고정·마크다운 편집(CodeMirror 6, 원문 그대로 저장)의 작은 앱이 되고
+> 스키마 v4 가 `pinned` 를 더한다(§6.6, §7). 에이전트 → 앱(F5)은 도구 다섯으로 보여 주고(쓰기는 승인), 앱 → 에이전트(F6)는 메모 창에 단추를 두지 않고
+> 확장점으로만 남는다(§5.4). 화면 바탕은 테마의 body 색(회색 캔버스), 카드·패널은 surface 색이다.
 > 이 문서는 `ari/base/docs/` 로 옮겼다. 본문의 `desktop/`·`web/`·`api/`·`standalone/`·`docs/…` 경로는 **이슈트래커 저장소**
 > (이 저장소 기준 `../../issue-tracker`) 기준이다 — 단 `app/`·`packages/`·`server/`·`web/`·`scripts/`·`protocol/` 로 시작하는 경로와 `src/…`(앱 크레이트 `app/src-tauri/src` 기준)는 이 저장소의 것이다. 조사 원문은 `docs/research/`.
 > 근거 조사: `desktop/src-tauri/src` 전 모듈 분류, `web/src/agent/**`·에이전트 UI 분류, `standalone/server`·`desktop/src`·shell 분류.
@@ -63,7 +69,7 @@
 | F1 | 앱 ↔ 로컬 AI 에이전트(Claude Code·Codex·Gemini·ACP·HTTP 러너) 대화 | Rust `runtime/`·`transport/`·`crypto/`, 웹 `agent/relay`·`agent/transport`·`AgentLiveDialog` |
 | F2 | 에이전트 설정 화면·기능 — **계정**(구독·종량·로컬, 같은 서비스 여러 계정)·러너 감지/테스트/모델·세션 기본값 (§6.5) | `runtime/runners.rs`·`probe.rs`, 웹 `LocalAgentSettings.vue` |
 | F3 | ~~탭이 있는 창 관리 — 탭·세션 복원·확대/축소·창 위치·트레이~~ → **앱의 창(r9)**: 기본 창 넷(메모·대화·설정·활동 로그)과 확인 창, 창 위치·확대/축소·메뉴·트레이. 탭·세션 복원·서버 창은 선택 모듈 `servers` | `placement`·`zoom`·`menu`·`tray`, 새 `shell/app_windows.rs`. `servers`: `shell/servers.rs` 의 일반 부분·`tab_icon` |
-| F4 | ~~대시보드(예제)~~ → **메모 예제(r9)**: 앱 안의 샘플 창. F5·F6 과 `context` 를 쓰는 법을 보여 준다(§6.6). 단독버전 쪽 짝은 `web/` 의 메모 대시보드(§6.3) | 신규 |
+| F4 | ~~대시보드(예제)~~ → **메모 예제(r9)**: 앱 안의 샘플 창 — 목록·검색·마크다운 편집의 작은 메모 앱. 에이전트 쪽은 도구(F5)로만 보여 준다(§6.6). 단독버전 쪽 짝은 `web/` 의 메모 대시보드(§6.3) | 신규 |
 | F5 | **에이전트 → 앱**: 에이전트가 대화 중에 앱 기능(도구)을 호출 | `runtime/mcp_proxy.rs`(루프백 MCP)·코어의 도구 루프 → 게이트 → 앱 안의 도구 호스트(r9, §5.3). `standalone`: 서버 `/api/mcp` |
 | F6 | **앱 → 에이전트**: 화면이 에이전트에게 일회성 작업을 맡기고 결과를 받음 | `runtime/runner_ask.rs`(`runners.ask`) |
 
@@ -147,17 +153,21 @@ yarn workspaces 로 `packages/*` 를 `app/` 과 `web/` 이 함께 쓴다. UI 는
 ```
 
 **앱을 켜면**: 개발자의 창이 먼저 뜬다 — 템플릿은 메모 창(`shell::open_app` 이 `app_windows::open(…, AppWindow::Notes, …)`; `servers` 를 켠 빌드는 저장된 서버 세션도 다시 연다).
-창은 `src/shell/app_windows.rs` 의 넷(`notes`·`agent`·`settings`·`logs`)과 확인 창(`src/runtime/confirm_window.rs`)이다. 메모·대화·설정 창의 앱 막대는
-`open_app_window`(명령 묶음 `APP_NAV`)로 서로를 연다 — 페이지가 열 수 있는 것은 그 셋뿐이고, 활동 로그 창은 메뉴·트레이에서 연다.
-쓸 수 있는 러너가 없으면 메모 창과 대화 창의 빈 화면에 첫 실행 안내(`app/src/screens/RunnerGuide.tsx`)가 뜨고 설정 창의 계정 절로 이끈다.
-번들 페이지는 `notes.html`·`agent.html`·`settings.html`·`logs.html`·`confirm.html`(+ `servers`: `home.html`, + `standalone`: `standalone.html`)이고,
+창은 `src/shell/app_windows.rs` 의 다섯(`notes`·`agent`·`settings`·`logs`·`guide`)과 확인 창(`src/runtime/confirm_window.rs`)이다.
+**메모 창(앱의 주 창)은 앱의 것만 담는다** — 앱 막대도, 러너 안내도, 에이전트 연결도 없다. 다른 창으로 가는 길은 메뉴(메모 ⇧⌘M · 대화 ⇧⌘A · 설정 ⌘,)와 트레이다.
+대화·설정 창(에이전트 모듈 쪽)의 앱 막대는 `open_app_window`(명령 묶음 `APP_NAV`)로 메모·대화·설정을 연다 — 페이지가 열 수 있는 것은 그 셋과 러너 안내 창이고,
+활동 로그 창은 메뉴·트레이에서 연다. 쓸 수 있는 러너가 없으면 러너 안내 창(`shell/runner_guide.rs`, `app/src/screens/Guide.tsx`)이 메모 창 앞에 뜬다 —
+띄울 때 한 번, 그리고 대화 창에서 러너 없이 새 대화를 누를 때. 창은 하나뿐이고 닫으면 닫힌다. 그 페이지는 러너를 쓸 수 있는지 묻기와 자기 닫기(`RUNNER_GUIDE`),
+설정 창 열기(`APP_NAV`)만 받고 에이전트 연결은 없다 — "쓸 수 있음"은 Rust 가 저장된 러너와 이 컴퓨터 탐지로 대화 창과 같은 규칙에 따라 답한다.
+대화 창의 빈 화면 안내(`RunnerGuide.tsx`)는 그대로다.
+번들 페이지는 `notes.html`·`agent.html`·`settings.html`·`logs.html`·`confirm.html`·`guide.html`(+ `servers`: `home.html`, + `standalone`: `standalone.html`)이고,
 `src/shell/pages.rs` 는 `ui_update::PAGES` 에 든 경로만 번들 화면으로 알아본다.
 
 ### 3.1 기본 앱과 선택 모듈 (r9)
 
 | 구성 | 들어 있는 것 | Rust (`app/src-tauri/src`) | 페이지 | 권한 파일 | 그 밖 |
 |---|---|---|---|---|---|
-| 기본(코어 + 샘플) | 메모·대화·설정·활동 로그 창, 확인 창, 러너·계정, 앱 안의 도구 호스트, T1 | 아래 두 줄 밖의 전부 | `notes` `agent` `settings` `logs` `confirm` | `app/src-tauri/capabilities/*` | — |
+| 기본(코어 + 샘플) | 메모·대화·설정·활동 로그·러너 안내 창, 확인 창, 러너·계정, 앱 안의 도구 호스트, T1 | 아래 두 줄 밖의 전부 | `notes` `agent` `settings` `logs` `confirm` `guide` | `app/src-tauri/capabilities/*` | — |
 | `servers` | 홈(서버 목록), 서버 창·탭·세션 복원·탭 아이콘, 창 로그인 토큰, 딥 링크 처리, 연결된 서버 페이지의 창 명령 | `shell/{servers,commands,tab_icon,login_vault}.rs`, `window_login` 의 토큰 명령, `lib.rs` 의 딥 링크 처리 | `home` | `app/src-tauri/modules/servers/capabilities/*` | — |
 | `standalone`(`servers` 필요) | 단독버전 — 앱이 자식으로 띄우는 Node 서버와 그 관리 화면, T2, 그 서버의 MCP 도구 호스트 | `standalone/**`, `runtime/toolhost/mcp_http/client.rs`(`McpHttpHost`·`TokenSource`) | `standalone` | `app/src-tauri/modules/standalone/capabilities/*` | `server/`, `web/` |
 
@@ -302,7 +312,7 @@ manifest 는 `GET {origin}/.well-known/<brand.slug>-agent.json` → `{ protocolV
 | 헤더 `x-relay-session`·서브프로토콜 `relay.v1` | `x-agent-session` (서브프로토콜은 socket 을 빼면 불필요) |
 
 `context` 는 런타임이 해석하지 않는다 — 대화 제목·세션 목록 표시·첫 프롬프트 머리말에만 쓴다. 이 아리베이스로 만든
-다음 제품이 자기 도메인 객체(예: 이슈, 문서, 주문)를 붙이는 **확장점**이다. 메모 창이 이걸 시연한다(§6.6 — `context{ kind:'note', id, title }`).
+다음 제품이 자기 도메인 객체(예: 이슈, 문서, 주문)를 붙이는 **확장점**이다. ~~메모 창이 이걸 시연한다(§6.6 — `context{ kind:'note', id, title }`).~~ (r9 다듬기: 메모 창은 대화를 시작하지 않는다 — 확장점은 그대로이고, 예는 설명서 §6.3)
 
 추가: `conversation.start{ instructions? }`(그 대화에만 붙는 역할 지침, §5.4), `runners.ask` 는 유지.
 
@@ -315,9 +325,9 @@ manifest 는 `GET {origin}/.well-known/<brand.slug>-agent.json` → `{ protocolV
 
 ```
 app/src-tauri/src/notes/
-  mod.rs       도메인 — notes 표(봉인된 note_blob): list · add · delete · set_summary
-  commands.rs  화면 명령 notes_list · notes_add · notes_delete · notes_set_summary  ◀── 메모 창 (invoke)
-  tools.rs     AppTool list_notes(읽기) · add_note(쓰기)
+  mod.rs       도메인 — notes 표(봉인된 note_blob, 평문 pinned): list(검색) · get · add · update · delete
+  commands.rs  화면 명령 notes_list · notes_get · notes_add · notes_update · notes_delete  ◀── 메모 창 (invoke)
+  tools.rs     AppTool list_notes · search_notes · read_note(읽기) · add_note · update_note(쓰기). 지우기 도구는 없다
         │ runtime/tauri_ctx.rs: AppToolHost::new(저장소, notes::tools::tools())
         ▼
   AppToolHost ◀── 게이트(toolhost/gate.rs) ◀─┬─ mcp_proxy(루프백 MCP) ◀── claude / codex / gemini 세션
@@ -341,7 +351,9 @@ server/tools/notes.js  [ list_notes, add_note(write: true) ]  ─ 등록부 → 
 - **승인**: 러너의 도구 승인 요청은 현행 권한 상자(`permissions.rs` → `PermissionBox`)로 뜬다. `write: true` 도구는 기본 "매번 묻기".
 - **화면 반영**: 대화 이벤트 스트림에 도구 호출 이벤트가 이미 실린다(현행 도구 행 표시). `agent-ui` 가
   `onToolDone(name, handler)` 훅을 주고, 화면은 거기서 목록을 다시 읽거나 이동한다. 새 프로토콜 이벤트는 만들지 않는다
-  (도구 이벤트의 결과 본문은 줄여서 실리므로 화면은 자기 명령으로 다시 읽는다 — 메모 창은 `onToolDone('add_note')` 에서 `notes_list`).
+  (도구 이벤트의 결과 본문은 줄여서 실리므로 화면은 자기 명령으로 다시 읽는다).
+  메모 창은 에이전트 연결이 없으므로 이 훅을 쓰지 않는다 — 쓰기 도구가 메모를 바꾸면 Rust 가 메모 창의 자기 페이지에만 DOM 이벤트 `app-notes-changed` 를
+  보내고(`notes::on_change` → `app_windows::tell_notes_changed`), 화면은 `notes_list` 로 다시 읽는다. 앱의 주 창이 바뀐 데이터를 따라가는 길은 이것이다.
 - **러너 종류와 무관**: MCP 러너는 `mcp_proxy` 로, HTTP 러너(ollama·anthropic 등)는 코어의 도구 루프로 같은 도구를 쓴다(§4.4).
   작은 로컬 모델은 도구 호출을 자주 틀리므로 인자 스키마 검증 후 오류를 돌려 다시 부르게 한다.
 
@@ -356,7 +368,8 @@ server/tools/notes.js  [ list_notes, add_note(write: true) ]  ─ 등록부 → 
 
 - P4: `agent.ask` 의 선로 이름은 `runners.ask` 그대로이고, 도구를 끌 수 있는 러너(claude·HTTP)만 받으며 `runnerId` 가 없으면 역할 기본값을 쓴다.
   `askJson` 과 `transcript` 는 둘 다 `agent-client` 안에서 끝난다 — `transcript` 는 기존 대화 읽기 경로를 넘기며 턴으로 접고, 선로에 새 명령이 없다.
-- 호출자는 **화면**이다. 기본 빌드에서는 화면이 받은 답을 자기 명령으로 저장한다(메모 창의 "요약" → `notes_set_summary`).
+- 호출자는 **화면**이다. 화면이 받은 답을 자기 명령으로 저장한다. 샘플 메모 창에는 이 단추가 없다(r9 다듬기 — 앱 화면은 앱 기능만) — 포크의 화면이
+  부르는 법은 설명서 §6.3 의 예, 기능은 `agent-client`·`agent-ui` 의 테스트가 지킨다.
   서버 화면에서는 서버가 사용자 컴퓨터의 앱에 먼저 말을 걸 수 없다 — 결과를 서버에 남기려면 화면이 받아서 REST 로 올린다.
 - 서버가 시작하는 작업(예약·웹훅으로 에이전트 실행)은 v1 범위 밖이고, **선택 모듈 `jobs`** 로 뒤에 넣는다(§12.3).
   이슈트래커의 개인 트리거 대기열(`triggers.rs` + 서버 작업 큐)에서 트리거·이슈를 뺀 일반형이다.
@@ -370,7 +383,7 @@ r9 부터는 앱 안에서 만든다 — 메모 샘플의 네 조각(§6.6)을 �
 | 과제 내기 | `assignments` 표(앱 저장소 마이그레이션 v4)·도메인 함수·화면 명령·창 하나와 그 권한 파일 | 창·앱 막대, 봉인된 앱 저장소, 명령 묶음·권한 게이트의 본보기(`NOTES`) |
 | AI 와 대화하며 목표물 만들기 | `AppTool` `get_assignment`·`save_goal`, 과제별 `instructions` | 대화 창, `context{kind:'assignment'}`, 앱 안의 도구 호스트와 게이트(§5.3), 작업 폴더·권한 상자 |
 | 채점 | 채점 기준 프롬프트·점수 스키마, 점수를 저장하는 화면 명령 | `agent.transcript` + `agent.askJson`(§5.4) |
-| 러너 고르기 | 없음 | 계정·러너 설정(F2), 첫 실행 안내 |
+| 러너 고르기 | 없음 | 계정·러너 설정(F2), 러너 안내 창 |
 
 출제자와 응시자가 다른 사람이면 과제와 점수는 서버에 있어야 한다 — 그때는 서버 제품을 만들고 `servers` 를 켜 그 서버의 화면을 띄운다(T3, §12.4).
 같은 기능을 서버의 서비스·라우트·도구로 짓는 법은 `standalone` 의 `server/` 가 보여 준다(§6.4).
@@ -497,18 +510,18 @@ manifest(`standalone-<platform>-<arch>.json`)·`runContract`/`appVersionRange` �
 
 | 조각 | 파일 | 내용 |
 |---|---|---|
-| 1. 도메인 | `app/src-tauri/src/notes/mod.rs` | 표 `notes`(스키마 v3, §7). 사용자가 쓴 것(제목·본문·요약·태그)은 봉인된 `note_blob` 하나, AAD 에 `(origin, id)` |
-| 2. 화면 명령 | `app/src-tauri/src/notes/commands.rs` | `notes_list`·`notes_add`·`notes_delete`·`notes_set_summary` — 명령 묶음 `NOTES`, 권한 `capabilities/notes.json`(창 `notes` 만). `window_login::passes_gate` 는 창 `notes` 의 커밋된 문서가 번들 `/notes.html` 일 때만 답한다 |
-| 3. 도구 | `app/src-tauri/src/notes/tools.rs` | `AppTool` `list_notes`(읽기)·`add_note`(쓰기 — 부를 때마다 승인). 이름·스키마·답은 `server/tools/notes.js` 와 같다 |
-| 4. 화면 | `app/src/screens/Notes.tsx` | 명령으로 읽고 쓰고, 확장점 셋을 쓴다 — 메모 하나에 대한 대화 `agent.start({ context: { kind: 'note', id, title }, instructions })` 뒤 대화 창으로(§5.2), `agent.onToolDone('add_note')` 로 목록 갱신(F5), `agent.askJson` → `notes_set_summary` 로 요약 저장(F6) |
+| 1. 도메인 | `app/src-tauri/src/notes/mod.rs` | 표 `notes`(스키마 v3, v4 가 `pinned` 를 더함, §7). 사용자가 쓴 것(제목·마크다운 본문)은 봉인된 `note_blob` 하나, AAD 에 `(origin, id)`. 목록은 고정 먼저, 그다음 마지막으로 고친 순. 검색은 그 origin 의 메모를 메모리에서 열어 제목·본문에서 낱말마다(대소문자 무시) 찾는다 — 디스크에 평문 색인이 없다. 개인 메모 수천 개까지를 본다 |
+| 2. 화면 명령 | `app/src-tauri/src/notes/commands.rs` | `notes_list{query?}`·`notes_get`·`notes_add`·`notes_update{title?,body?,pinned?}`·`notes_delete` — 명령 묶음 `NOTES`, 권한 `capabilities/notes.json`(창 `notes` 만, `NOTES`·`UI_BOOT` 뿐). `window_login::passes_gate` 는 창 `notes` 의 커밋된 문서가 번들 `/notes.html` 일 때만 답한다 |
+| 3. 도구 | `app/src-tauri/src/notes/tools.rs` | `AppTool` `list_notes`·`search_notes`·`read_note`(읽기), `add_note`·`update_note`(쓰기 — 부를 때마다 승인). 모두 도메인 함수를 그대로 부르므로 화면 명령이 거절할 것은 도구도 못 한다. 지우기 도구는 두지 않는다 — 샘플의 기본값은 포크의 출발점이고, 사용자의 글을 지우는 일은 사용자가 메모 창에서 한다. 쓰기가 끝나면 메모 창에 `app-notes-changed` |
+| 4. 화면 | `app/src/screens/Notes.tsx`, `screens/notes/` | 왼쪽 목록·검색, 오른쪽 열린 메모(제목·마크다운 편집기·미리보기·고정·지우기), 자동 저장(입력이 멈추고 0.5초, 메모를 바꾸거나 창을 숨기거나 닫을 때는 바로). 편집기는 CodeMirror 6 원문 편집 — 문서가 글 그대로라 불러와 저장해도 바뀌지 않는다(줄바꿈 CRLF 만 고친 줄에서 LF). 미리보기는 Astryx `Markdown` 컴포넌트(문자열 HTML 을 넣지 않는다, 링크는 따라가지 않고 주소만 보이고, 그림은 받지 않는다). 에이전트 패키지는 들여오지 않는다 |
 
 도구 목록은 `runtime/tauri_ctx.rs` 가 `AppToolHost::new(저장소, notes::tools::tools())` 로 모은다 — 기능을 더하면 그 도구를 이 목록에 더한다.
-첫 실행 안내(`RunnerGuide.tsx`)는 메모 창과 대화 창이 함께 쓴다.
+앞 샘플의 요약·태그는 더 읽지 않는다 — 그것을 담아 봉인된 메모는 다음에 저장될 때 제목·본문만 남는다(봉인 값 안이라 SQL 이주로는 지울 수 없다).
 
-포크가 하는 일: 이 네 조각을 자기 기능으로 바꾸거나 곁에 더하고(새 표는 마이그레이션 v4 부터), 창과 첫 창을 정한다(`shell/app_windows.rs`, `shell::open_app`,
+포크가 하는 일: 이 네 조각을 자기 기능으로 바꾸거나 곁에 더하고(새 표는 마이그레이션 v5 부터), 창과 첫 창을 정한다(`shell/app_windows.rs`, `shell::open_app`,
 `scripts/modules.mjs` `CORE_PAGES` 와 그 페이지). 샘플을 빼는 포크는 `notes` 표를 비워 둔다 — 이미 적용된 마이그레이션은 고치지 않는다.
 
-## 7. 앱 저장소 스키마 (새로 시작 — 지금 v3)
+## 7. 앱 저장소 스키마 (새로 시작 — 지금 v4)
 
 이슈트래커 v16 을 이어받지 않는다 — 번들 ID·키체인 서비스가 달라 같은 DB 를 볼 일이 없다.
 파일은 `agent.sqlite3`(`storage/db.rs` `DB_FILE_NAME`, 옛 `relay.sqlite3` 는 읽지 않는다). 마이그레이션은 덧붙이기만 한다 — 적용된 것은 고치지 않는다.
@@ -521,6 +534,7 @@ manifest(`standalone-<platform>-<arch>.json`)·`runContract`/`appVersionRange` �
 | | `workspaces` | 유일키 `(origin, key)` |
 | v2 (P4) | `model_messages`·`usage`·`secrets` | HTTP 러너가 모델과 주고받은 이력(봉인), 사용량 장부(숫자와 id 만, 봉인 없음), 봉인된 비밀(앱 전체) |
 | v3 (P9, r9) | `notes` | 샘플(§6.6). 평문 열은 id 와 시각 둘, 나머지는 봉인된 `note_blob`. 행의 origin 은 `app://bundled` |
+| v4 (r9 다듬기) | `notes.pinned`, 색인 `notes_by_edit` | 고정(평문 — 목록의 순서이지 사용자가 쓴 글이 아니다). v3 의 표 정의는 고치지 않고 덧붙인다 |
 
 `schema_migrations` 는 마이그레이션이 만든다. 설계(r1)에 있었으나 두지 않은 것: ~~`trusted_origins`(T3 승인 기록)~~ — T3 가 자기 코드와 함께 더한다(이음매는 `origins.trust_kind`),
 ~~`outbox`(EventLog 부분)~~ — 표로 두지 않았다.
@@ -576,6 +590,7 @@ identifier 만 덮음)뿐이다. 아리베이스는 정본 한 파일에서 전�
 
 r9: 화면 번들은 구성마다 다르다 — `build-ui-bundle.sh` 가 `node scripts/modules.mjs --pages` 로 그 구성의 페이지만 싣고, 앱은 `ui_update::PAGES` 와 같은 페이지 집합의 번들만 받는다.
 `app/ui-version.json` 의 `api` 를 4 → 5 로 올렸다 — 메모 명령과 `open_app_window` 를 부르는 화면은 그 명령이 없는 옛 앱이 받지 않는다.
+r9 다듬기: 5 → 6 — 페이지 `guide.html`, 명령 `runner_guide_*`·`notes_get`·`notes_update` 가 새로 생겼다.
 단독버전 패키지(`server/scripts/build-package.sh`)는 `standalone` 을 켠 포크만 만든다.
 
 ## 10. 결정 필요
