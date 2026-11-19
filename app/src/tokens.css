@@ -7,6 +7,8 @@
   --screen-background: var(--screen-canvas);
   --screen-muted: var(--color-background-muted);
   --screen-text: var(--color-text-primary);
+  /* A field's hint. The theme draws it as secondary text, which reads as something typed. */
+  --screen-placeholder: color-mix(in srgb, var(--color-text-secondary) 50%, transparent);
   --screen-border: var(--color-border);
   --screen-border-strong: var(--color-border-emphasized);
   --screen-font: var(--font-family-body);

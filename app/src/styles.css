@@ -22,6 +22,13 @@ body {
 * {
   box-sizing: border-box;
 }
+/* A hint is fainter than what was typed, in every field: an input, the rich text editor, the
+   message box. The theme's own rule gives each the secondary text colour, at a higher weight. */
+::placeholder,
+[data-lexical-editor] + [aria-hidden='true'] > [aria-hidden='true'],
+.aui-composer-input > [aria-hidden='true'] {
+  color: var(--screen-placeholder) !important;
+}
 /* An app, not a document: labels, headings and buttons are not text to select. What a person
    reads or copies is — a conversation, a note, a log, an error, an address — and fields always are. */
 body {
@@ -401,9 +408,6 @@ dialog .actions {
   font: inherit;
   outline: none;
 }
-.note-title::placeholder {
-  color: var(--color-text-secondary);
-}
 .save-status {
   flex: none;
   white-space: nowrap;
@@ -464,9 +468,10 @@ dialog .actions {
 }
 /* The text's sides are its own padding — the gutter on the left — not the scroller's: the line
    button follows the pointer across the whole row, gutter and end margin too. The design system
-   zeroes the editor's padding at a higher weight than a page's rule. Its placeholder lines up. */
+   zeroes the editor's padding at a higher weight than a page's rule. Its placeholder (the editor
+   wraps it once, and it is placed at the wrapper's corner) lines up with the first line. */
 .note-editor [data-lexical-editor],
-.note-editor [data-lexical-editor] + [aria-hidden='true'] {
+.note-editor [data-lexical-editor] + [aria-hidden='true'] > [aria-hidden='true'] {
   padding-inline: var(--note-gutter) var(--spacing-6) !important;
 }
 /* The design system holds a document's prose to a reading measure (680px) while its code and

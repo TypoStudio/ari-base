@@ -47,6 +47,29 @@ describe('notes window', () => {
     await waitFor(() => expect(rowTitles()[1]).toBe('Call the plumber'), { timeout: 3000 })
   })
 
+  it('brings Markdown files in as notes — the file’s name the title, its text the body — and opens the last', async () => {
+    const f = show('notes')
+    await row('Groceries')
+    const input = screen.getByTestId('import-input') as HTMLInputElement
+    expect(screen.getByRole('button', { name: 'Import Markdown files' })).toBeTruthy()
+    const file = (name: string, text: string) => new File([text], name, { type: 'text/markdown' })
+    fireEvent.change(input, { target: { files: [file('Plan.md', '\uFEFF# Plan\r\n\r\n- one\r\n'), file('notes.for.later.markdown', 'Later')] } })
+    await waitFor(() => expect(titleField().value).toBe('notes.for.later'))
+    await waitFor(() => expect(rowTitles()).toContain('Plan'))
+    const rows = (await f.api.listNotes()).filter((n) => ['Plan', 'notes.for.later'].includes(n.title))
+    const stored = await Promise.all(rows.map((n) => f.api.getNote(n.id)))
+    expect(stored.map((n) => [n.title, n.body]).sort()).toEqual([['Plan', '# Plan\n\n- one\n'], ['notes.for.later', 'Later']])
+    expect(bodyField().value).toContain('Later')
+  })
+
+  it('refuses a file longer than a note holds, and says which', async () => {
+    const f = show('notes')
+    await row('Groceries')
+    fireEvent.change(screen.getByTestId('import-input'), { target: { files: [new File(['x'.repeat(100_001)], 'Big.md')] } })
+    expect(await screen.findByText(/Big\.md/)).toBeTruthy()
+    expect(await f.api.listNotes()).toHaveLength(4)
+  })
+
   it('keeps the last keystrokes when another note is opened at once', async () => {
     const f = show('notes')
     await waitFor(() => expect(titleField().value).toBe('Reading list'))

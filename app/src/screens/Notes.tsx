@@ -3,7 +3,7 @@
 //   1. domain    src-tauri/src/notes/mod.rs       — the notes table (sealed), list/search/get/add/update/delete
 //   2. commands  src-tauri/src/notes/commands.rs  — notes_list, notes_get, notes_add, notes_update, notes_delete
 //   3. tools     src-tauri/src/notes/tools.rs     — the agent's list/search/read/add/update (writes wait for approval)
-//   4. screen    this file (and ./notes/)          — the list and search on the left, the open note on the right
+//   4. screen    this file (and ./notes/)          — the list, search and Markdown import on the left, the open note on the right
 // What the sample is for: notes, and an agent that changes them where the user points. Hovering a
 // line of the open note tints it and shows a button; the button opens the chat window — the small
 // chat, a window of its own — with that line in front of the user's request, and the agent reads
@@ -34,7 +34,7 @@ import { Text } from '@astryxdesign/core/Text'
 import { TextInput } from '@astryxdesign/core/TextInput'
 import type { AppApi, Note, NoteSummary, WorkspaceFolderView } from '../platform/api'
 import { ErrorNotice, Loading, useAction, useLang, useResource, useWords } from '../ui'
-import { FolderIcon, PinIcon, PinnedIcon, TrashIcon } from './notes/icons'
+import { FolderIcon, ImportIcon, PinIcon, PinnedIcon, TrashIcon } from './notes/icons'
 import { MarkdownEditor } from './notes/MarkdownEditor'
 import { useDraft, type SaveState } from './notes/useDraft'
 
@@ -55,6 +55,9 @@ const folderKey = (id: string) => `notes/${id}`
 /** The folder dialog was cancelled (or could not be put up): nothing to tell. */
 const cancelled = (e: unknown) => (e as { rejectionCode?: unknown } | null)?.rejectionCode === 'native_confirm_required'
 
+/** The store's limit on a note's body, in characters (`BODY_MAX`, src-tauri/src/notes/mod.rs). */
+const BODY_MAX = 100_000
+
 export function Notes({ api }: { api: AppApi }) {
   const w = useWords()
   // The open note's text (the editor's root): where the line button follows the pointer.
@@ -67,6 +70,7 @@ export function Notes({ api }: { api: AppApi }) {
   // A folder change that starts the note's conversation over, waiting for the user's word.
   const [startOver, setStartOver] = useState<'pick' | 'clear' | null>(null)
   const titleField = useRef<HTMLInputElement>(null)
+  const fileField = useRef<HTMLInputElement>(null)
   const { refresh } = list
   const draft = useDraft(api, () => void refresh())
   const { open } = draft
@@ -146,6 +150,26 @@ export function Notes({ api }: { api: AppApi }) {
       await open(note)
       await refresh()
       titleField.current?.select()
+    })
+  /**
+   * Brings Markdown files in, a note each: the file's name is the title, its text the body, as it
+   * is. The last one opens. The page reads the files the user chose; the app is given their text.
+   */
+  const importFiles = (files: File[]) =>
+    void action.run(async () => {
+      let last: Note | null = null
+      for (const file of files) {
+        const body = (await file.text()).replace(/^\uFEFF/, '').replace(/\r\n?/g, '\n')
+        const name = file.name.replace(/\.(md|markdown|txt)$/i, '').trim()
+        if ([...body].length > BODY_MAX)
+          throw new Error(w(`“${file.name}” 은(는) 너무 깁니다 — 메모는 ${BODY_MAX.toLocaleString()}자까지입니다.`, `“${file.name}” is too long — a note holds ${BODY_MAX.toLocaleString()} characters.`))
+        last = await api.addNote({ title: [...name].slice(0, 200).join('') || w('제목 없음', 'Untitled'), body })
+      }
+      if (!last) return
+      setQuery('')
+      setSearched('')
+      await open(last)
+      await refresh()
     })
   const pin = (note: Note) =>
     void action.run(async () => {
@@ -252,6 +276,26 @@ export function Notes({ api }: { api: AppApi }) {
             onChange={setQuery}
             hasClear
             width="100%"
+          />
+          <IconButton
+            label={w('Markdown 파일 불러오기', 'Import Markdown files')}
+            tooltip={w('Markdown 파일 불러오기', 'Import Markdown files')}
+            icon={<Icon icon={ImportIcon} />}
+            variant="ghost"
+            onClick={() => fileField.current?.click()}
+          />
+          <input
+            ref={fileField}
+            type="file"
+            accept=".md,.markdown,.txt,text/markdown,text/plain"
+            multiple
+            hidden
+            data-testid="import-input"
+            onChange={(e) => {
+              const files = Array.from(e.currentTarget.files ?? [])
+              e.currentTarget.value = ''
+              if (files.length) importFiles(files)
+            }}
           />
           <Button label={w('새 메모', 'New note')} variant="primary" onClick={create} />
         </div>
