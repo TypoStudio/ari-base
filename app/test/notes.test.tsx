@@ -291,14 +291,13 @@ describe('the agent window without a runner', () => {
 })
 
 describe('window navigation and signals', () => {
-  it.each(['agent', 'settings'] as const)('the %s window reaches the other two through open_app_window', async (page) => {
+  it.each(['agent', 'settings'] as const)('the %s window reaches the other through open_app_window, and does not list the app’s own window', async (page) => {
     const f = show(page)
     const bar = await screen.findByRole('navigation', { name: 'App windows' })
-    for (const name of ['Notes', 'Conversations', 'Settings']) fireEvent.click(within(bar).getByRole('button', { name }))
-    await waitFor(() => expect(opened(f)).toHaveLength(2))
-    expect(opened(f).map((a) => (a as { window: string }).window)).toEqual(
-      ['notes', 'agent', 'settings'].filter((w) => w !== page),
-    )
+    expect(within(bar).getAllByRole('button').map((b) => b.textContent)).toEqual(['Conversations', 'Settings'])
+    for (const name of ['Conversations', 'Settings']) fireEvent.click(within(bar).getByRole('button', { name }))
+    await waitFor(() => expect(opened(f)).toHaveLength(1))
+    expect(opened(f).map((a) => (a as { window: string }).window)).toEqual(['agent', 'settings'].filter((w) => w !== page))
   })
 
   it('the agent window opens settings for AgentSide.openSettings', async () => {

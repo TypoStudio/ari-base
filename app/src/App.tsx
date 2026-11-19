@@ -16,12 +16,11 @@ import { Guide } from './screens/Guide'
 import { ErrorNotice, LangProvider } from './ui'
 import { editorKo } from './screens/notes/editorKo'
 export type ScreenName = 'notes' | 'home' | 'agent' | 'settings' | 'logs' | 'standalone' | 'confirm' | 'guide'
-// The app bar of the agent module's windows — the conversation and settings windows — with the way
-// back to the app's main window. The memo window is the app's own screen and carries none: the
-// native menu, the tray and the runner guide reach the others from there.
+// The app bar of the agent module's windows — the conversation and settings windows — moves between
+// those two. The app's own window (the memo sample) is not listed: it is reached, like these from
+// it, through the native menu and the tray. The memo window carries no bar at all.
 const ASTRYX_KO = { 'ko-KR': editorKo }
 const WINDOWS: [AppWindow, string, string][] = [
-  ['notes', '메모', 'Notes'],
   ['agent', '대화', 'Conversations'],
   ['settings', '설정', 'Settings'],
 ]
