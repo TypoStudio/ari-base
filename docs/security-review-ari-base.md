@@ -11,10 +11,11 @@
 > **조치(2026-11-19)**: P4(도구 호스트·도구 루프·단발 러너·`agent.ask`·계정 모델)가 S-01·S-11·S-13·S-15·S-16 을 닫고 S-36 을 일부 조치했고, 계획 중에 찾은 S-40(`runners.list` 가 저장된 자격 증명 값을 페이지에 보내던 것)을 닫았다. S-22 는 macOS 한정 결정에 따라 Windows 를 대상으로 할 때의 단서로 기록했다. §4.4 의 규칙 일곱은 지켰다(규칙 5 는 고쳐서). 40건 중 **조치됨 29, 일부 조치 7, 열림 4**다 — 상 3건(조치됨 3), 중 19건(조치됨 14·일부 3·열림 2), 하 18건(조치됨 12·일부 4·열림 2).
 > **P3 검증(2026-11-19)**: 독립 검증자가 P3 의 origin 나눔·폴더 가두기·저장소를 공격해 일곱 가지를 찾았다(S-41~S-47). origin 격리·ID 검사·저장 봉인은 버텼다. S-41(F1)은 P4 가, S-42~S-46(F2~F6)은 그 뒤 조치에서 닫았고 S-47(F7)은 참고 항목으로 열어 두었다. 같은 날 S-47 의 (b)·(c)와 (a)의 해시 검사를 조치했고, JS 검토가 찾은 승인 내용의 빈틈을 S-48 로 더해 일부 조치했다. 48건 중 **조치됨 35, 일부 조치 9, 열림 4**다 — 상 3건(조치됨 3), 중 23건(조치됨 17·일부 4·열림 2), 하 22건(조치됨 15·일부 5·열림 2).
 > "열림"에는 규칙만 기록했거나 해당 단계를 기다리는 항목이 들어 있다.
+> **P9 앱 우선(2026-11-19, 설계서 r9)**: 기본 빌드에서 서버 모양의 것을 뺐다 — 선택 모듈 `servers`(서버 목록·서버 창·원격 페이지의 창 명령·딥 링크)와 `standalone`(단독버전 감독자·T2·MCP 클라이언트)은 Cargo 기능으로 컴파일되지 않고, 명령이 등록되지 않아 권한도 생기지 않으며, 그 권한 파일은 켠 빌드에서만 실행 때 더해진다(§4.7). 기본 빌드에 남은 신뢰 등급은 T1 하나다. 메모 예제가 앱 안으로 들어와 새 통제가 넷 생겼다 — 메모 창의 명령은 그 창의 그 페이지에만, 앱 안의 도구도 같은 게이트·같은 승인, 메모 글은 봉인, 호스트는 앱이 origin 으로 정한다(§4.7, §6). 기존 항목의 상태는 바뀌지 않았다. 단독버전·서버 창에만 걸린 항목(S-09·S-17·S-21·S-27·S-33·S-34 등)은 그 모듈을 켠 빌드에서만 의미가 있다.
 
 ## 1. 결론
 
-- **개발자 컴퓨터에서 앱을 띄워도 되나 — 된다.** 브랜드 전환으로 식별자·키체인·데이터 폴더·업데이트 주소가 이슈트래커와 분리됐고, 업데이터 공개키도 아리베이스 전용이 됐다. 조건은 둘이다: 앱 자체 화면과 자기 단독버전만 연결하고(다른 원격 서버를 서버 목록에 넣지 않는다), 작업 폴더로는 믿는 저장소만 등록한다.
+- **개발자 컴퓨터에서 앱을 띄워도 되나 — 된다.** 브랜드 전환으로 식별자·키체인·데이터 폴더·업데이트 주소가 이슈트래커와 분리됐고, 업데이터 공개키도 아리베이스 전용이 됐다. 조건은 둘이다: 앱 자체 화면과 자기 단독버전만 연결하고(다른 원격 서버를 서버 목록에 넣지 않는다), 작업 폴더로는 믿는 저장소만 등록한다. 기본 빌드(P9)에는 서버 목록도 단독버전도 없어 첫 조건이 저절로 지켜진다 — 선택 모듈 `servers` 를 켠 빌드에서 지킨다.
 - **지금 가장 심각한 것은 상으로 남은 두 건이다.** 둘 다 연결된 페이지(공격자 (a))가 출발점이다.
   - **권한 상자(S-01)** — 연결된 페이지가 자기 도구 요청을 스스로 승인하고 승인 자체를 끌 수 있었다. P2 가 CLI 러너의 대화에 규칙(§4.1)을 넣었다. 남은 것(MCP 도구의 `write:true`, HTTP 도구 루프, 일회성 러너)은 P4 이고, T3(원격 서버)를 붙이기 전에 끝낸다.
   - **git 옵션 주입(S-03)** — 사용자 소유 파일을 덮어쓰거나 비운다. 덮는 내용을 에이전트가 일부 정할 수 있어 셸 설정 파일을 덮으면 코드 실행에 가깝다. P1 이 git 모듈을 지우면 사라진다.
@@ -122,6 +123,7 @@
 - T2 origin 은 앱의 정적 번들과 API 만 내려준다. 사용자 콘텐츠는 다른 origin 으로 보내거나 `Content-Disposition: attachment` + `CSP: sandbox` 로 내려준다.
 - 프로토콜 ID(`commandId`·`conversationId`·`clientRequestId`·첨부 ID)는 디코드 시점에 `config::is_safe_component` 로 검사한다(P3).
 - **P2 구현**: 판정은 `shell/agent_window.rs` `decide` 하나다. T1 은 가상 origin `app://bundled`(`deployments::BUNDLED_ORIGIN`)로, `window_login::on_bundled_page` 가 참이고 창이 서버 창이나 설정 창일 때만. T2 는 서버 창의 커밋된 origin 이 실행 중인 단독버전 자식의 origin 과 정확히 같을 때만(`standalone::is_live_origin` — 멈추는 중·끝난 자식은 아니다). 나머지는 `not_trusted` 로 거절하고, 원격 서버 창도 T3 전까지는 그렇다. 창 게이트(`window_login::passes_gate`)는 에이전트 명령 셋에만 "로컬 호출자 + 번들 화면" 갈래를 더했고, 문서 도장은 `agent_document` 다. 승인은 `install_if_current` 가 epoch 에 묶고, 중계 프레임마다 `frame_allowed` 가 문서·신뢰·epoch 를 다시 본다. 전송 계층도 요청마다 배포가 살아 있는지 본다(`transport::deployment_live`). 번들 화면 판정의 `http://tauri.localhost` 는 Windows 에서만이고, 단독버전 화면 명령도 로컬 호출자일 때만 통과한다. 세 번째 줄(번들 에이전트 화면의 입력)은 화면이 생기는 P6 의 규칙이다 — 원격 페이지가 서버 창을 번들 화면으로 이동시킬 수 있으므로 그 화면이 URL·`postMessage`·`window.name` 을 입력으로 쓰면 안 된다. 네 번째 줄은 P7.
+- **P9**: T1 창은 메모·대화·설정 창(`notes`·`agent`·`settings`)이고, 서버 창은 `servers` 를 켠 빌드에만 있다. `Trust::Standalone` 은 `standalone` 을 켠 빌드에만 있어 끈 빌드의 `decide` 는 T2 를 돌려줄 수 없다(타입에 없다) — `decide` 가 어떤 창·origin·단독버전 여부에도 번들 origin 말고는 거절하는 시험이 기본 빌드에서 돈다. 메모 창의 "에이전트와 이야기"가 대화 창에 넘기는 대화 ID 는 Rust 가 형식을 검사해 초기화 스크립트·`dispatchEvent` 로 넘기고, 대화 창은 자기 목록에 있는 대화만 고른다 — URL·`postMessage`·`window.name` 은 여전히 입력이 아니다.
 
 ### 4.3 대화 화면 (S-07) — P5·P7
 - `AgentChatWindow` 는 원격 이미지를 "눌러서 불러오기" 자리표시로 그린다. 같은 origin·`blob:`·첨부 URL 만 바로 그린다.
@@ -137,7 +139,7 @@
 6. `agent.ask` 는 도구도 MCP 도 없다. 앱이 이름을 지은 0700 임시 폴더에서 돌고, 페이지의 mode 를 쓰지 않고, 모델 문자열을 검사하고, 제한할 수 없는 러너(aider `--yes`·goose·cursor-agent)는 거부한다. 240초 제한을 유지하고 프롬프트·답 크기 한도를 더한다. **지켰다**(P4) — `runners.ask` 는 claude 와 HTTP 러너만 받는다. claude 는 `--tools ""`·`--strict-mcp-config`·빈 `--mcp-config` 와 앱이 정한 모드로, 프롬프트는 stdin 으로, `<origin>/scratch/ask/` 아래 앱이 지은 0700 폴더에서 돌고 폴더는 끝나면(실패·취소도) 지운다. HTTP 묻기는 도구를 싣지 않는다. 모델 이름을 검사하고, 질문 48 KiB·답 1 MiB(넘으면 자름), origin 마다 동시 2개·분당 30개, 묻기마다 사용량 장부 한 줄. `runners_routes::{ask_refuses_a_runner_it_cannot_cut_down, an_ask_launches_claude_with_no_tools_no_servers_and_its_own_mode, an_http_ask_declares_no_tools, a_model_the_runner_does_not_list_is_refused, an_oversize_prompt_is_refused_and_an_oversize_answer_is_cut, the_third_ask_at_once_is_refused, the_thirty_first_ask_in_a_minute_is_refused_and_every_ask_is_in_the_ledger}`, `runner_ask::tests::the_scratch_folder_is_the_apps_owner_only_and_gone_afterwards`.
 7. 계정 폴더는 앱이 앱 데이터 아래에 0700 으로 만든다. 경로는 검증된 계정 ID 에서만 나오고, 내용은 고정 템플릿에서만 나오며, 작업 폴더·임시 폴더 아래에 두지 않는다. `CLAUDE_CONFIG_DIR`·`CODEX_HOME`·`HOME`·`XDG_CONFIG_HOME`·`GEMINI_*` 는 페이지가 준 러너 env 에서 거부하고 계정 모델만 설정한다. **지켰다**(P4) — `runtime/accounts/`. 구독으로 청구되는 CLI 러너는 관리 계정이든 아니든 상속한 API 키 환경변수를 받지 않는다. 테스트는 S-16 의 상태 칸과 `accounts::launch_tests::{an_inherited_api_key_is_not_handed_to_a_subscription_account, a_managed_login_is_not_pointed_at_another_host}`, `manage_tests::{the_shipped_build_offers_no_sign_in, removing_a_managed_account_signs_out_and_deletes_only_its_directory}`.
 
-### 4.5 서버 재작성 — P7
+### 4.5 서버 재작성 — P7 (선택 모듈 `standalone`)
 - **바인딩**: 기본 `127.0.0.1`. 루프백이 아닌 주소에서 `AUTH_MODE=none` 이면 시작을 거부한다. Docker 이미지는 `AUTH_MODE=token` 이 기본이고 비밀이 없으면 닫힌 쪽으로 실패한다.
 - **Host**: 정확 일치 421 검사를 유지한다. 원격 배포는 설정된 공개 호스트와 비교한다.
 - **Origin·CORS**: 단독버전은 CORS 헤더를 내지 않는다. `Origin` 헤더가 있는데 자기 origin 이 아니면 거부한다(CLI MCP 클라이언트는 `Origin` 을 보내지 않는다).
@@ -154,6 +156,16 @@
 - **벡터는 다시 만들지 않았다.** `vectors.json` 은 바이트 그대로이고, v2 봉투 사례 8개를 `vectors-v2.json` 에 더했다(`gen-v2-envelope-cases.mjs` 가 v1 을 먼저 재현한 뒤 만든다). 양쪽 구현이 두 파일을 다 재현한다.
 - 스키마 v1 의 봉인 AAD 는 `SITKRELAY-DB-v2 ‖ 표 ‖ 열 ‖ 기본 키` 다 — 한 행의 봉인 열(`start_blob`·`context_blob`, `permissions` 의 셋)을 서로 바꿔 읽을 수 없다.
 - `transport/remote.rs` 를 지우면 "로그에 키가 없다" 테스트(`tests/remote_transport.rs:1338`)가 함께 사라진다 — 대체 테스트를 둔다.
+
+### 4.7 앱 우선과 선택 모듈 — P9 (지켰다)
+- **끈 모듈은 빌드에 없다.** 모듈의 명령은 `generate_handler!` 에서 `#[cfg(feature = …)]` 로 빠지고, `build.rs` 가 tauri-build 에 넘기는 목록(`command_names::registered`)에서도 빠져 `allow-*` 권한이 생기지 않는다. 모듈의 권한 파일은 `app/src-tauri/modules/<모듈>/capabilities/` 에 있어 tauri-build 가 보지 않고, 켠 빌드만 `setup` 에서 `add_capability` 로 더한다. `build.rs` 는 Cargo 기능과 `brand.json` `modules`(또는 `ARI_MODULES`)가 다르면 멈춘다. 시험: 끈 빌드에서 모듈 명령이 모든 창·origin 에서 접근 없음이고 `this_build()` 에 없다.
+- **실행 때 더하는 권한은 등록된 명령으로 거른다.** `add_capability` 는 등록되지 않은 명령의 `allow-*` 도 받아 주므로, 원격 페이지 권한(`servers::server_capability`)은 이 빌드의 명령 목록으로 거른다.
+- **창마다 그 페이지가 부를 명령만.** 메모 창은 `NOTES`·`APP_NAV`·`AGENT_LOCAL`·`UI_BOOT`, 대화 창은 `APP_NAV`·`AGENT_LOCAL`·`UI_BOOT`·브라우저 열기, 설정 창은 지금까지의 것과 `APP_NAV`. 시험이 창마다 이 빌드의 모든 명령을 대조한다.
+- **기능의 화면 명령은 그 창의 그 페이지에만.** `notes_*` 는 `notes` 창에만 주어지고, `window_login::passes_gate` 는 그 창의 커밋된 문서가 번들 `notes.html` 이고 호출자가 로컬일 때만 답한다(다른 번들 페이지·다른 창·쿼리 붙은 주소·원격 문서는 거절).
+- **도구 호스트는 앱이 origin 으로 정한다.** `app://bundled` 는 앱 안의 도구 호스트, (`standalone`) 실행 중인 단독버전 origin 은 그 MCP 호스트, 그 밖은 없음. 프로토콜에는 호스트를 고르는 필드가 없다. 번들 화면은 더는 단독버전의 도구를 빌리지 않는다.
+- **앱 안의 도구도 같은 게이트.** `AppToolHost::call` 은 `GateToken` 이 있어야 불리고, `write: true` 도구(`add_note`)는 다른 쓰기 도구와 같이 권한 상자로 승인을 기다리며 대화마다의 승격 규칙을 따른다. 시험: 열린 질문 동안 아무것도 쓰지 않고, 거절하면 쓰지 않고, 허락하면 하나만 쓴다.
+- **앱 창은 자기 페이지만 연다.** 메모·대화·설정·로그 창은 `content_filter` 없이 만들어지므로, 창마다 `on_navigation` 이 자기 번들 페이지(정확한 경로, 쿼리·조각 없음) 말고는 거절한다. `open_app_window` 의 신호(대화 ID·절)는 그 창의 커밋된 문서가 자기 페이지일 때만 보낸다. 시험: `an_app_window_navigates_to_its_own_page_only`.
+- **기능의 데이터도 봉인 규칙을 따른다.** 메모의 사용자 글은 `notes.note_blob` 하나에만(AAD 에 표·열·`(origin, id)`), 평문 열은 ID 와 시각뿐이다. 시험: 쓰고·요약하고·지운 뒤 데이터 폴더의 어떤 파일(WAL 포함)에도 표지 문자열이 없다. 한계: 에이전트에게 보낸 메모(`list_notes` 결과·요약 프롬프트)는 러너의 몫이다 — CLI 러너는 자기 기록을 자기 폴더에 평문으로 남기고 HTTP 러너의 서버는 그 글을 받는다. 이것은 대화의 다른 글과 같다.
 
 ## 5. 저장소 위생 — 첫 커밋·공개 전
 
@@ -176,7 +188,7 @@ P1(삭제)·P2(신뢰 모델 교체)가 건드리는 영역에 있는 것들이�
 |---|---|---|
 | 문서 커밋 게이트 | `window_login.rs:237,301-339` | `acl_tests` 의 `only_the_committed_documents_origin_passes_the_token_gate` 외 3 |
 | 커밋마다 새 epoch, 창이 닫히면 문서 종료 | `window_login.rs:113,163` | `every_commit_and_the_window_closing_end_the_document`, `tests/app_window.rs` |
-| 번들 화면의 양성 판정 | `window_login.rs:254`, `servers.rs:151` | `only_a_committed_bundled_page_opens_the_standalone_commands` |
+| 번들 화면의 양성 판정 | `window_login.rs` `on_bundled_page`·`on_bundled_page_at`, `shell/pages.rs` `is_bundled_page`(P9 에 `servers.rs` 에서 옮김) | `bundled_recognition_accepts_only_exact_production_pages`, `only_a_committed_bundled_page_opens_the_standalone_commands`(`standalone`) |
 | 승인 설치·사용(epoch 로 대체) | `agent_window.rs:111,267`(`install_if_current`·`frame_allowed`), `transport/session.rs` `approve_window` | `the_relay_speaks_for_the_committed_origin_only`, `tests/trust_attach.rs` |
 | 신뢰 판정 T1·T2(그 밖은 거절) | `agent_window.rs:163`(`decide`), `window_login.rs:320`(`passes_gate`) | `the_decision_is_bundled_standalone_or_a_refusal`, `a_bundled_page_reaches_the_agent_commands_only_as_the_committed_local_document`, `tests/trust_attach.rs` |
 | 권한 상자(S-01) — 게이트 세 갈래·승격·모드 게이트·skip 플래그·거절 존중 | `permissions.rs:161-313,681`, `commands.rs:940`, `sessions.rs:1150,2500` | S-01 의 상태 칸에 적은 테스트 |
@@ -195,6 +207,11 @@ P1(삭제)·P2(신뢰 모델 교체)가 건드리는 영역에 있는 것들이�
 | 화면 번들 — 내려받을 때와 매 실행 때 서명 검사, `build` 증가·`api` 일치 | `ui_update.rs:116-118,176-185,553-567` | `a_tampered_archive_falls_back` 외 7 |
 | 단독버전 패키지 — 쓰기 전에 서명 검사, 이름·플랫폼·계약·버전 범위 | `package.rs:308-331,398-409` | `a_signature_from_another_key_is_no_install_…` 외 |
 | `tauri.conf.json` 이 `brand.json` 과 다르거나, 포크가 템플릿 값을 그대로 두면 빌드 실패 | `build.rs` `brand()`·`fork_guard()` | 빌드 자체 |
+| 끈 선택 모듈은 등록·허용되지 않음, 모듈 목록과 Cargo 기능의 일치(P9) | `build.rs` `verify_modules`·`verify_command_list`, `command_names::registered`, `modules/<모듈>/capabilities/` | `an_absent_modules_commands_are_neither_registered_nor_granted`, 빌드 자체 |
+| 끈 빌드에는 T2 가 없다(P9) | `agent_window.rs` `Trust`·`decide` | `without_the_module_nothing_but_the_bundled_origin_is_ever_trusted` |
+| 창마다 그 페이지의 명령만, 기능 명령은 그 창의 그 페이지만(P9) | `capabilities/*.json`, `window_login.rs` `passes_gate` | `each_app_window_reaches_exactly_its_pages_commands`, `the_notes_commands_answer_only_the_memo_windows_own_page` |
+| 도구 호스트는 origin 으로 앱이 정하고, 앱 안의 쓰기 도구도 승인을 기다린다(P9) | `tauri_ctx.rs` `host_for`, `toolhost/app.rs`, `toolhost/gate.rs` | `the_bundled_screen_gets_the_in_app_host`, `an_in_app_write_tool_is_held_for_approval_like_any_other` |
+| 메모 글은 봉인, 평문 사본 없음(P9) | `notes/mod.rs`, `db.rs` `SCHEMA_V3` | `a_notes_text_is_never_in_the_clear_under_the_data_directory`, `a_note_blob_moved_to_another_id_does_not_open` |
 
 P2 에서 `tests/security_local.rs` 를 비롯한 통합 테스트는 세션을 창 승인(`tests/common` 의 `approve_windows`)으로 만들도록 옮겼고 단언은 그대로다. 임대 이음매는 `auth::LeaseGate` 로 남아 `security_local::a_refused_lease_stops_a_new_turn_and_leaves_the_running_one_alone` 이 덮는다.
 

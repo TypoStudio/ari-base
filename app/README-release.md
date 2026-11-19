@@ -1,6 +1,6 @@
 # 릴리스 절차
 
-아리베이스와 그 포크가 앱·화면 번들·단독버전 패키지를 내는 절차다. 제품마다 다른 값(이름, 번들 ID, 릴리스 저장소, 업데이터 공개키)은
+아리베이스와 그 포크가 앱·화면 번들(그리고 선택 모듈 `standalone` 을 켠 제품은 단독버전 패키지)을 내는 절차다. 제품마다 다른 값(이름, 번들 ID, 릴리스 저장소, 업데이터 공개키)은
 모두 저장소 루트의 `brand.json` 에서 나오고, 아래 명령과 스크립트는 그 값을 읽는다. 이 문서에 특정 제품의 저장소나 이름은 적지 않는다 —
 명령의 `<updateRepo>`·`<standaloneRepo>` 는 `brand.json` 의 그 필드다.
 
@@ -15,13 +15,18 @@
 
 ## 0. 무엇이 어디로 가나
 
+**기본 릴리스는 앱과 화면 번들 둘뿐이다.** 기본 빌드(`brand.json` 의 `modules` 가 빈 목록)에는 단독버전이 없어 앱이 단독버전 패키지를 찾거나
+내려받지 않고, 그 패키지를 만들거나 올리지 않는다 — 아래 표의 셋째 줄과 4절은 `modules` 에 `standalone` 을 넣은 제품만의 것이다.
+앱과 화면 번들은 같은 모듈 목록으로 빌드한다(`yarn build`·`build-ui-bundle.sh` 가 `node scripts/modules.mjs` 로 같은 목록을 읽는다). 이 앱의 페이지가
+빠지거나 남는 번들은 앱이 받지 않는다(`ui_update::PAGES`).
+
 | 무엇 | 만드는 것 | 올리는 곳 | 설치된 앱이 읽는 주소 |
 |---|---|---|---|
 | 앱(설치 파일 + 업데이트 매니페스트) | `yarn tauri build` → `app/scripts/publish-github.sh` | `<updateRepo>` 의 `v<버전>` 릴리스, **Latest** | `https://github.com/<updateRepo>/releases/latest/download/latest-{{target}}.json`, 없으면 `latest.json` |
 | 화면 번들(앱에 내장된 화면만) | `app/scripts/build-ui-bundle.sh` → `publish-github.sh --ui-dir` | `<updateRepo>` 의 고정 태그 `ui` 릴리스, **Latest 아님** | `https://github.com/<updateRepo>/releases/download/ui/ui-latest.json` |
-| 단독버전 패키지 | `server/scripts/build-package.sh` → `gh release create`(4절) | `<standaloneRepo>` 의 릴리스, **Latest** | `https://github.com/<standaloneRepo>/releases/latest/download/standalone-<플랫폼>-<arch>.json` |
+| 단독버전 패키지(`standalone` 만) | `server/scripts/build-package.sh` → `gh release create`(4절) | `<standaloneRepo>` 의 릴리스, **Latest** | `https://github.com/<standaloneRepo>/releases/latest/download/standalone-<플랫폼>-<arch>.json` |
 
-주소는 앱이 빌드될 때 `brand.json` 에서 정해진다(`updater.rs` `UPDATE_BASE`·`UI_UPDATE_BASE`, `standalone/release.rs` `RELEASE_BASE`).
+주소는 앱이 빌드될 때 `brand.json` 에서 정해진다(`updater.rs` `UPDATE_BASE`·`UI_UPDATE_BASE`, `standalone` 모듈의 `standalone/release.rs` `RELEASE_BASE`).
 **저장소가 만들어지고 첫 릴리스가 올라가야 앱이 무언가를 받는다.** 태그에는 커밋이 필요하므로 저장소에 커밋이 하나는 있어야 한다.
 
 ## 1. 서명 키 — 제품마다 자기 것
@@ -137,7 +142,9 @@ TAURI_SIGNING_PRIVATE_KEY=… TAURI_SIGNING_PRIVATE_KEY_PASSWORD=… app/scripts
 새 번들의 화면이 시작을 알리지 못한 채 실행이 끝나는 일이 연속 두 번 일어나면, 앱은 그 빌드를 건너뛰고 내장 화면을 쓴다. 건너뛴 빌드는 다시
 시도하지 않으므로 고친 번들은 다음 `build` 로 낸다.
 
-## 4. 단독버전 패키지
+## 4. 단독버전 패키지 — 선택 모듈 `standalone` 을 켠 제품만
+
+기본 빌드는 이 절을 건너뛴다. `standaloneRepo` 도 그때만 쓰인다(값은 포크 검사 때문에 그래도 자기 것으로 바꾼다).
 
 앱이 내려받아 띄우는 서버(`server/`)와 Node 바이너리, 있으면 `web/dist` 를 묶은 것이다. 빌드는 macOS 에서 한다. 상세는 `server/README.md` "패키지".
 

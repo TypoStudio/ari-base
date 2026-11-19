@@ -1,16 +1,19 @@
 # 아리베이스 (Ari Base)
 
-아리베이스는 **로컬 AI 에이전트와의 대화가 들어 있는 데스크톱 앱 템플릿**이다. Tauri v2(Rust) 앱, React + Astryx 화면,
-앱이 띄우는 Node 서버(단독버전)로 이루어진다. 앱은 사용자 컴퓨터의 에이전트 러너(Claude Code·Codex·Gemini CLI 같은 CLI, API 키·ollama 같은 HTTP 러너)를
-대화로 잇고, 화면은 앱 번들 안·단독버전 서버·(나중에) 원격 서버 어디에 있든 같은 프로토콜로 앱과 말한다.
+아리베이스는 **로컬 AI 에이전트와의 대화가 들어 있는 데스크톱 앱 템플릿**이다. Tauri v2(Rust) 앱과 앱에 번들된 React + Astryx 화면으로
+이루어지고 **서버가 없다**. 앱은 사용자 컴퓨터의 에이전트 러너(Claude Code·Codex·Gemini CLI 같은 CLI, API 키·ollama 같은 HTTP 러너)를 대화로 잇는다.
+기본 창은 샘플 **메모** 창(띄우면 먼저 뜬다 — 포크가 자기 창으로 바꾸는 자리), **대화** 창, **설정** 창, 그리고 활동 로그와 확인 창이다.
+쓸 수 있는 러너가 없으면 메모 창이 러너를 잇는 안내를 보인다.
+
+서버 모양의 것 — 홈 화면의 서버 목록(`servers`)과 앱이 띄우는 Node 서버·웹(단독버전, `standalone`) — 은 **선택 모듈**로 저장소에 남고 기본 빌드에서 빠진다.
+`brand.json` 의 `modules` 로 켠다(설명서 §1.2, §5.5).
 
 제품은 이 저장소를 **포크**해 화면과 기능을 바꿔 쓴다. 제품 식별자(이름, 번들 ID, 키체인 서비스, 릴리스 저장소, 업데이터 공개키 등)는
 모두 루트의 `brand.json` 한 파일에서 나온다. 코어(`app/src-tauri`·`packages/agent-client`·`packages/agent-ui`)는 upstream 인 이 저장소에서 받는다.
 
 ## 지금 상태
 
-**전환 중이다.** 출발점 코드를 다른 제품에서 떼어 와 단계(P0~P8)별로 바꾸고 있어, 화면 일부와 프로토콜은 아직 옛 모양이고
-릴리스는 하지 않았다. 무엇이 되고 무엇이 안 되는지, 테스트 수치와 남은 사람 확인은 [사용 설명서](docs/manual-ari-base.md) §3 "지금 상태"에 있다.
+**전환 중이다.** 출발점 코드를 다른 제품에서 떼어 와 단계(P0~P9)별로 바꾸고 있고 릴리스는 하지 않았다. 무엇이 되고 무엇이 안 되는지, 테스트 수치와 남은 사람 확인은 [사용 설명서](docs/manual-ari-base.md) §3 "지금 상태"에 있다.
 앱을 띄울 때 지킬 두 조건도 그 문서 맨 위에 있다.
 
 ## 지원 플랫폼
@@ -32,16 +35,14 @@ Windows·Linux 는 대상이 아니다. Windows 조건부 코드는 남아 있�
 
 ```bash
 yarn --mutex network install --frozen-lockfile    # 루트. app, web, packages/* 를 함께 설치
-(cd server && npm ci --ignore-scripts)             # 단독버전 서버는 작업공간 밖이다
 
-yarn check-fixtures                                # 프로토콜 fixture
-yarn test:relay                                    # packages/agent-client
-yarn workspace @ari/agent-ui test
-yarn workspace @ari/web test
-(cd server && npm test)
-yarn test:scripts                                  # 릴리스 스크립트
-(cd app/src-tauri && cargo test --no-fail-fast)    # Rust
+yarn verify                                        # 기본 구성의 모든 검사(화면·패키지·스크립트·브랜드·Rust)
+
+(cd server && npm ci --ignore-scripts)             # 선택 모듈 standalone 의 서버는 작업공간 밖이다
+yarn verify:all-modules                            # 모든 선택 모듈을 켠 구성(+ server/·web/ 시험)
 ```
+
+낱개 명령은 설명서 §5.3.
 
 앱 실행·빌드 명령은 설명서 §5.4, 릴리스는 [`app/README-release.md`](app/README-release.md).
 
@@ -53,7 +54,8 @@ yarn test:scripts                                  # 릴리스 스크립트
 3. `yarn gen:tauri-conf` 로 `app/src-tauri/tauri.conf.json` 을 다시 만든다.
 4. `yarn check:brand` 로 템플릿의 이름이 남은 곳을 본다. 템플릿이 일부러 남긴 이름(프로토콜 라벨 등)은 이유와 함께
    `app/scripts/brand-accepted.tsv` 에 있고, 그 밖의 것이 하나라도 나오면 실패한다.
-5. 제품 코드는 코어 밖 — `server/`(도메인·REST·에이전트 도구), `web/`, 앱 자체 화면 — 에 넣는다. 확장점은 설명서 §6.
+5. 기능은 네 조각으로 더한다 — Rust 모듈 하나(도메인·화면 명령·에이전트 도구)와 창 하나. 샘플 메모(`app/src-tauri/src/notes/`, `app/src/screens/Notes.tsx`)가
+   그 예다(설명서 §6.2). 서버가 필요하면 `brand.json` 의 `modules` 로 선택 모듈을 켠다.
 
 ## 문서
 
@@ -70,15 +72,19 @@ MIT — [`LICENSE`](LICENSE). 배포물에 들어가는 제3자 코드의 고지
 
 ## English
 
-Ari Base is a template for desktop apps that come with conversations with local AI agents: a Tauri v2 (Rust) app, React + Astryx
-screens, and a bundled Node server. Products fork this repository and take their identity from a single file, `brand.json`.
+Ari Base is a template for desktop apps that come with conversations with local AI agents: a Tauri v2 (Rust) app with bundled
+React + Astryx screens and no server. Its default windows are a sample notes window (what a fork replaces with its own; shown at
+launch, with a guide when no agent runner is set up), the conversation window and settings, plus an activity log and a native
+confirm window. The server list and the bundled Node server with its web dashboard are optional modules, off by default
+(`brand.json` `modules`). Products fork this repository and take their identity from a single file, `brand.json`.
 
 **The project is mid-conversion** from the code it was carved out of; see section 3 of the [manual](docs/manual-ari-base.md) (Korean)
 for what works today. No release has been made. **macOS only**: releases are universal (Apple silicon and Intel) bundles; Intel
 has not been verified on hardware, and Windows has not been compiled since the code was carved out.
 
 Prerequisites: macOS with the Xcode command line tools, Node 22.18+, yarn 1.x, Rust 1.90+. Install with
-`yarn --mutex network install --frozen-lockfile` and `(cd server && npm ci --ignore-scripts)`; the test commands are listed above.
+`yarn --mutex network install --frozen-lockfile`; `yarn verify` runs every check of the default build and `yarn verify:all-modules`
+every check with all optional modules on (that one also needs `(cd server && npm ci --ignore-scripts)`).
 To start a product, fork, edit `brand.json` (your own keys and repositories — the build refuses the template's), run
 `yarn gen:tauri-conf`, and check with `yarn check:brand`.
 

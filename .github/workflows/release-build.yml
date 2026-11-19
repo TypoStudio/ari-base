@@ -77,7 +77,9 @@ jobs:
           TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
           RELAY_BUILD_ID: ci.${{ github.run_number }}.${{ github.sha }}
           ASTRYX_CHECK: ''
-        run: yarn tauri build -c src-tauri/tauri.prod.conf.json --target universal-apple-darwin
+        # `build:prod` adds the Cargo features of brand.json's `modules` (scripts/modules.mjs); build.rs
+        # refuses a build whose features differ from that list.
+        run: yarn build:prod --target universal-apple-darwin
 
       # The artifact is named after brand.json's slug, so a fork's artifacts carry its own name.
       - name: Artifact name
