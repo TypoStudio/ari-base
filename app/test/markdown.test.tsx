@@ -1,15 +1,17 @@
-// The notes' Markdown editor stores what was typed: every file of the corpus (test/markdown — the
-// constructs one at a time, and four realistic notes) is loaded into the editor and read back
-// unchanged, and an edit in one paragraph changes that paragraph alone. One known limit: CodeMirror
-// keeps lines, not line endings, so CRLF comes back as LF (the content is otherwise the same).
+// The notes' editor keeps Markdown as it was written: every file of the corpus (test/markdown — the
+// constructs one at a time, and four realistic notes) is loaded into the rich text editor and read
+// back unchanged without a write, and an edit in one paragraph changes that paragraph alone. The
+// known limit: the edited paragraph itself comes back in the editor's canonical Markdown.
 import { act, fireEvent, render, screen } from '@testing-library/react'
 import { readdirSync, readFileSync } from 'node:fs'
 import { resolve } from 'node:path'
-import { EditorView } from '@codemirror/view'
+import { $getRoot, type TextFormatType } from 'lexical'
 import { describe, expect, it, vi } from 'vitest'
 import { App } from '../src/App'
 import { createFakeApi } from '../src/platform/fake'
 import { MarkdownEditor } from '../src/screens/notes/MarkdownEditor'
+import { SAVE_AFTER_MS } from '../src/screens/notes/useDraft'
+import { bodyField, lexical } from './editor'
 vi.mock('@tauri-apps/api/window', () => ({ getCurrentWindow: vi.fn() }))
 
 const dir = resolve(import.meta.dirname, 'markdown')
@@ -18,8 +20,7 @@ const corpus = readdirSync(dir).filter((f) => f.endsWith('.md')).sort()
 function load(source: string) {
   const onChange = vi.fn<(v: string) => void>()
   render(<MarkdownEditor label="Body" value={source} onChange={onChange} />)
-  const view = EditorView.findFromDOM(screen.getByRole('textbox', { name: 'Body' }))!
-  return { view, onChange }
+  return { editor: lexical('Body'), body: bodyField('Body'), onChange }
 }
 
 describe('the Markdown round trip', () => {
@@ -31,42 +32,78 @@ describe('the Markdown round trip', () => {
     }
   })
 
-  it.each(corpus)('%s comes back as it was', (file) => {
+  it.each(corpus)('%s comes back as it was', async (file) => {
     const source = readFileSync(resolve(dir, file), 'utf8')
-    const { view, onChange } = load(source)
-    const expected = file === 'crlf.md' ? source.replaceAll('\r\n', '\n') : source
-    expect(view.state.doc.toString()).toBe(expected)
+    const { body, onChange } = load(source)
+    await act(async () => {})
+    expect(body.value).toBe(source)
     expect(onChange).not.toHaveBeenCalled()
   })
 
-  it.each(corpus.filter((f) => f.startsWith('note-')))('%s: an edit changes that paragraph alone', (file) => {
+  it.each(corpus.filter((f) => f.startsWith('note-')))('%s: an edit changes that paragraph alone', async (file) => {
     const source = readFileSync(resolve(dir, file), 'utf8')
-    const { view, onChange } = load(source)
+    const { editor, onChange } = load(source)
     const at = source.indexOf('EDITME') + 'EDITME'.length
     expect(at).toBeGreaterThan(5)
-    act(() => view.dispatch({ changes: { from: at, insert: ' x' } }))
-    expect(onChange).toHaveBeenLastCalledWith(source.slice(0, at) + ' x' + source.slice(at))
+    // The loaded document is committed first, so the edit is an update of its own.
+    await act(async () => {})
+    act(() =>
+      editor.update(
+        () => {
+          const node = $getRoot().getAllTextNodes().find((n) => n.getTextContent().includes('EDITME'))!
+          node.spliceText(node.getTextContent().indexOf('EDITME') + 'EDITME'.length, 0, ' x')
+        },
+        { discrete: true },
+      ),
+    )
+    // The edited block is written again in the editor's own Markdown — soft line breaks joined, a
+    // literal `_` escaped, a reference-style link left as escaped text — and no other block is.
+    const blocks = (text: string) => text.split(/\n{2,}/)
+    const before = blocks(source)
+    const after = blocks(onChange.mock.lastCall![0])
+    const edited = before.findIndex((b) => b.includes('EDITME'))
+    expect(after.length).toBe(before.length)
+    expect(after.filter((_, i) => i !== edited)).toEqual(before.filter((_, i) => i !== edited))
+    expect(after[edited]).toContain('EDITME x')
   })
 })
 
-describe('the preview', () => {
-  it('draws the Markdown, runs nothing, follows no link and fetches no image', async () => {
+describe('a note in the editor', () => {
+  it('is drawn as formatted text, runs nothing, fetches no image and is not written by opening', async () => {
     const f = createFakeApi({ lang: 'en', state: 'empty', stepMs: 0 })
-    const note = await f.api.addNote({
-      title: 'Preview',
-      body: '# Heading\n\n- [x] done\n\n| a | b |\n|---|---|\n| 1 | 2 |\n\n[site](https://example.com) <script>window.ran = 1</script> <img src=x onerror="window.ran = 2">\n\n![a cat](https://example.com/cat.png)\n',
-    })
+    const body =
+      '# Heading\n\n- [x] done\n\n| a | b |\n|---|---|\n| 1 | 2 |\n\n[site](https://example.com) <script>window.ran = 1</script> <img src=x onerror="window.ran = 2">\n\n![a cat](https://example.com/cat.png)\n'
+    await f.api.addNote({ title: 'Formatted', body })
     render(<App api={f.api} lang="en" screen="notes" />)
     await screen.findByRole('textbox', { name: 'Title' })
-    expect(note.id).toBeTruthy()
-    fireEvent.click(await screen.findByRole('radio', { name: 'Preview' }))
-    await screen.findByRole('heading', { name: 'Heading' })
-    expect(screen.getByRole('table')).toBeTruthy()
-    expect(document.querySelector('.note-preview script, .note-preview img, .note-preview a[href]')).toBeNull()
+    const editor = await screen.findByRole('textbox', { name: 'Body' })
+    expect(editor.querySelector('h1')?.textContent).toBe('Heading')
+    expect(editor.querySelector('table')).toBeTruthy()
+    expect(editor.querySelector('script, img, iframe, object')).toBeNull()
     expect((window as { ran?: number }).ran).toBeUndefined()
-    expect(screen.getByText('site').closest('[title]')?.getAttribute('title')).toBe('https://example.com')
-    expect(screen.getByText('[a cat]')).toBeTruthy()
-    fireEvent.click(screen.getByRole('radio', { name: 'Edit' }))
-    expect(EditorView.findFromDOM(screen.getByRole('textbox', { name: 'Body (Markdown)' }))!.state.doc.toString()).toContain('<script>')
+    expect(editor.textContent).toContain('<script>window.ran = 1</script>')
+    expect(bodyField().value).toBe(body)
+    // A click on the note's link stays in the note.
+    const link = editor.querySelector('a[href]')!
+    expect(link.textContent).toBe('site')
+    expect(fireEvent.click(link)).toBe(false)
+    // Past the autosave's pause, nothing was written.
+    await new Promise((r) => setTimeout(r, SAVE_AFTER_MS + 200))
+    expect(screen.getByText('Saved')).toBeTruthy()
+    expect(f.calls.some((c) => c.name === 'updateNote')).toBe(false)
+  })
+
+  it('keeps only the formats Markdown can write', async () => {
+    const { editor, body, onChange } = load('plain words\n')
+    await act(async () => {})
+    // As the toolbar, ⌘U or a paste would leave the text: with the format on it.
+    const format = (type: TextFormatType) =>
+      act(() => editor.update(() => void $getRoot().getAllTextNodes()[0]!.toggleFormat(type), { discrete: true }))
+    format('underline')
+    expect(editor.getEditorState().read(() => $getRoot().getAllTextNodes().some((n) => n.hasFormat('underline')))).toBe(false)
+    expect(onChange).not.toHaveBeenCalled()
+    format('bold')
+    expect(body.value).toBe('**plain words**\n')
+    expect(onChange).toHaveBeenLastCalledWith('**plain words**\n')
   })
 })

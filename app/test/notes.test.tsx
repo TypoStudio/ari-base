@@ -2,11 +2,11 @@
 // (`app-focus-conversation`, `app-show-accounts`), over the fake API.
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { describe, expect, it, vi } from 'vitest'
-import { EditorView } from '@codemirror/view'
 import { App, type ScreenName } from '../src/App'
 import { createFakeApi, type FakeState } from '../src/platform/fake'
 import { createTauriApi, type Invoke } from '../src/platform/tauri'
 import { setModules } from './modules'
+import { bodyField, lexical, typeAtEnd } from './editor'
 vi.mock('@tauri-apps/api/window', () => ({ getCurrentWindow: vi.fn() }))
 
 function show(page: ScreenName, state: FakeState = 'ready', lang: 'ko' | 'en' = 'en') {
@@ -20,18 +20,6 @@ const row = async (title: string) => (await screen.findByRole('button', { name: 
 const rowTitles = () =>
   [...document.querySelectorAll('.note-row .note-row-title')].map((e) => e.textContent ?? '')
 const titleField = () => screen.getByRole('textbox', { name: 'Title' }) as HTMLInputElement
-// The body is CodeMirror: written to and read through its view, as a keystroke's transaction would.
-const bodyField = () => {
-  const view = EditorView.findFromDOM(screen.getByRole('textbox', { name: 'Body (Markdown)' }))!
-  return {
-    get value() {
-      return view.state.doc.toString()
-    },
-    set value(text: string) {
-      view.dispatch({ changes: { from: 0, to: view.state.doc.length, insert: text } })
-    },
-  }
-}
 const updates = (f: ReturnType<typeof createFakeApi>) => f.calls.filter((c) => c.name === 'updateNote').map((c) => c.args)
 const type = (field: HTMLInputElement | { value: string }, value: string) =>
   field instanceof HTMLElement ? fireEvent.change(field, { target: { value } }) : act(() => void (field.value = value))
@@ -113,7 +101,8 @@ describe('notes window', () => {
     fireEvent.click(within(await screen.findByRole('alertdialog')).getByRole('button', { name: 'Delete' }))
     await waitFor(() => expect(rowTitles()).not.toContain('Groceries'))
     expect(f.calls).toContainEqual({ name: 'deleteNote', args: 'note_1' })
-    expect(screen.getByText('Choose a note')).toBeTruthy()
+    // The list's first note opens in its place.
+    await waitFor(() => expect(titleField().value).toBe('Reading list'))
   })
 
   it('searches titles and bodies, and says when nothing matches', async () => {
@@ -150,6 +139,45 @@ describe('notes window', () => {
     const request = f.api.agent.conversation(id).getSnapshot()!.permissions[0]!
     await act(() => f.api.agent.respond(id, request.id, 'allow_once'))
     await waitFor(() => expect(rowTitles().some((t) => t.startsWith('Follow-up'))).toBe(true))
+  })
+
+  it('keeps the editor, its text and the caret through typing and the autosave', async () => {
+    const f = show('notes')
+    await waitFor(() => expect(titleField().value).toBe('Reading list'))
+    const editor = lexical('Body')
+    const root = editor.getRootElement()
+    const before = bodyField().value
+    act(() => editor.focus())
+    typeAtEnd(editor, ' typed')
+    expect(screen.getByText('Edited')).toBeTruthy()
+    typeAtEnd(editor, ' more')
+    await waitFor(() => expect(screen.getByText('Saved')).toBeTruthy(), { timeout: 3000 })
+    const stored = (updates(f).at(-1) as { body: string }).body
+    expect(stored).toContain(' typed more')
+    expect(stored).toContain('A Philosophy of Software Design typed more')
+    expect(stored.split('\n')[0]).toBe(before.split('\n')[0])
+    // The same editor, not one made again from what was saved.
+    expect(lexical('Body')).toBe(editor)
+    expect(editor.getRootElement()).toBe(root)
+    expect(root?.isConnected).toBe(true)
+    expect(bodyField().value).toBe(stored)
+  })
+
+  it('keeps what is typed while a changed note is being read', async () => {
+    const f = show('notes')
+    await waitFor(() => expect(titleField().value).toBe('Reading list'))
+    const editor = lexical('Body')
+    const read = f.api.getNote
+    let arrive = () => {}
+    f.api.getNote = (id) => new Promise((done) => (arrive = () => done(read(id))))
+    await f.api.updateNote('note_3', { body: 'changed by a tool' })
+    act(() => void window.dispatchEvent(new Event('app-notes-changed')))
+    typeAtEnd(editor, ' mine')
+    await act(async () => arrive())
+    expect(lexical('Body')).toBe(editor)
+    expect(bodyField().value).toContain(' mine')
+    await waitFor(() => expect(screen.getByText('Saved')).toBeTruthy(), { timeout: 3000 })
+    expect((updates(f).at(-1) as { body: string }).body).toContain(' mine')
   })
 
   it('takes a changed open note as it is, unless it has edits of its own', async () => {

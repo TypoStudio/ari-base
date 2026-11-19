@@ -160,8 +160,8 @@ export function Notes({ api }: { api: AppApi }) {
               </div>
             </header>
             <MarkdownEditor
-              key={draft.note.id}
-              label={w('내용 (마크다운)', 'Body (Markdown)')}
+              key={`${draft.note.id}:${draft.revision}`}
+              label={w('내용', 'Body')}
               value={draft.body}
               onChange={draft.setBody}
             />

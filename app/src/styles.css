@@ -1,6 +1,7 @@
 @import '@astryxdesign/core/reset.css';
 @import '@astryxdesign/core/astryx.css';
 @import '@astryxdesign/theme-neutral/theme.css';
+@import '@astryxdesign/richtext/richtext.css';
 @import '@ari/agent-ui/agent-ui.css';
 @import './tokens.css';
 /* Hallmark · pre-emit critique: P4 H4 E4 S4 R5 V4
@@ -295,30 +296,46 @@ h3 {
   display: flex;
   flex-direction: column;
 }
-.note-editor-bar {
-  display: flex;
-  padding: 0 var(--spacing-6) var(--spacing-2);
-  border-bottom: 1px solid var(--screen-border);
-}
-.note-source {
+/* The rich text field fills the pane: its toolbar sits flush under the title, the text scrolls. */
+.note-editor > .astryx-field,
+.note-editor > .astryx-field > div,
+.note-editor .astryx-rich-text-editor {
   flex: 1;
   min-height: 0;
+  display: flex;
+  flex-direction: column;
 }
-.note-source .cm-editor {
-  height: 100%;
+.note-editor .astryx-rich-text-editor {
+  border: 0;
+  border-top: 1px solid var(--screen-border);
+  border-radius: 0;
+  background: transparent;
+  box-shadow: none;
+  outline: none;
 }
-.note-preview {
+.note-editor .astryx-rich-text-editor > div > .astryx-section {
+  padding-inline: var(--spacing-4);
+}
+.note-editor .astryx-rich-text-editor > div:has([data-lexical-editor]) {
   flex: 1;
   min-height: 0;
   overflow: auto;
-  padding: var(--spacing-5) var(--spacing-6);
+  display: flex;
+  flex-direction: column;
+  padding: var(--spacing-4) var(--spacing-6) var(--spacing-6);
 }
-.note-link {
-  color: var(--color-text-info);
-  text-decoration: underline dotted;
+.note-editor .astryx-rich-text-editor > div:has([data-lexical-editor]) > div {
+  flex: 1 0 auto;
+  display: flex;
+  flex-direction: column;
 }
-.note-image {
-  color: var(--color-text-secondary);
+.note-editor [data-lexical-editor] {
+  flex: 1 0 auto;
+  line-height: 1.7;
+}
+/* Markdown has no underline: the editor keeps none (MarkdownEditor.tsx), so its button is left out. */
+.note-editor [role='toolbar'] button:is([aria-label='Underline'], [aria-label='밑줄']) {
+  display: none;
 }
 .note-pane-empty {
   margin: auto;

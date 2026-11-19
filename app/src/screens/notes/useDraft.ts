@@ -15,6 +15,8 @@ export function useDraft(api: AppApi, onSaved: (note: Note) => void) {
   const [body, setBody] = useState('')
   const [state, setState] = useState<SaveState>('saved')
   const [error, setError] = useState<unknown>(null)
+  // Counts the times the body was replaced from outside: the editor is made again from the new text.
+  const [revision, setRevision] = useState(0)
   // What is on screen and what the store has, read by the writes without waiting for a render.
   const live = useRef({ note: null as Note | null, title: '', body: '' })
   const timer = useRef<ReturnType<typeof setTimeout>>(undefined)
@@ -96,6 +98,7 @@ export function useDraft(api: AppApi, onSaved: (note: Note) => void) {
     note,
     title,
     body,
+    revision,
     state,
     error,
     /** Whether there are edits the store does not have yet. */
@@ -104,8 +107,13 @@ export function useDraft(api: AppApi, onSaved: (note: Note) => void) {
     setBody: (v: string) => edit('body', v),
     open,
     flush,
-    /** The stored note changed without an edit here (a pin, or a tool call): take it as it is. */
+    /**
+     * The stored note changed without an edit here (a tool call): take it as it is — unless another
+     * note is open by now, or something was typed while it was being read; those edits are kept.
+     */
     replace: (stored: Note) => {
+      if (live.current.note?.id !== stored.id || patch()) return
+      if (stored.body !== live.current.body) setRevision((n) => n + 1)
       live.current = { note: stored, title: stored.title, body: stored.body }
       setNote(stored)
       setTitle(stored.title)

@@ -14,10 +14,12 @@ import { Standalone } from './screens/Standalone'
 import { Confirm } from './screens/Confirm'
 import { Guide } from './screens/Guide'
 import { ErrorNotice, LangProvider } from './ui'
+import { editorKo } from './screens/notes/editorKo'
 export type ScreenName = 'notes' | 'home' | 'agent' | 'settings' | 'logs' | 'standalone' | 'confirm' | 'guide'
 // The app bar of the agent module's windows — the conversation and settings windows — with the way
 // back to the app's main window. The memo window is the app's own screen and carries none: the
 // native menu, the tray and the runner guide reach the others from there.
+const ASTRYX_KO = { 'ko-KR': editorKo }
 const WINDOWS: [AppWindow, string, string][] = [
   ['notes', '메모', 'Notes'],
   ['agent', '대화', 'Conversations'],
@@ -49,6 +51,7 @@ export function App({
     <Theme theme={neutralTheme} mode={mode}>
       <AgentUiI18nProvider
         lang={lang}
+        astryxOverrides={ASTRYX_KO}
         messages={{
           'settings.mcp': lang === 'ko' ? '앱 도구' : 'App tools',
           'settings.mcpHint':
