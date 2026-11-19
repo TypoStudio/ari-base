@@ -33,6 +33,8 @@ export interface AgentComposerProps extends Omit<ComposerState, 'draft' | 'sendi
   pickers?: ReactNode
   /** In the bar, before the send button: what the agent is doing, elapsed time. */
   workIndicator?: ReactNode
+  /** The text field is `extra` CSS px taller than at rest (its minimum height), as its text takes more lines. */
+  onInputGrow?: (extra: number) => void
   /** A message from the host (e.g. offline), shown under the composer. */
   status?: { type: 'error' | 'warning'; message: string }
   /** How a rejected send's error is worded. */
@@ -48,6 +50,20 @@ export function AgentComposer(props: AgentComposerProps) {
   const [error, setError] = useState<string | null>(null)
   const fileInput = useRef<HTMLInputElement>(null)
   const input = useRef<ChatComposerInputHandle>(null)
+  const inputBox = useRef<HTMLDivElement>(null)
+  const onInputGrow = useRef(props.onInputGrow)
+  onInputGrow.current = props.onInputGrow
+  const watchesGrowth = !!props.onInputGrow
+  // The field sizes itself to its text (Astryx: 22 px a line, up to its own max height, then it
+  // scrolls); measured against its resting height, the `min-height` this package gives it.
+  useEffect(() => {
+    const box = inputBox.current
+    if (!box || !watchesGrowth || typeof ResizeObserver === 'undefined') return
+    const rest = parseFloat(getComputedStyle(box).minHeight) || 0
+    const observer = new ResizeObserver(() => onInputGrow.current?.(Math.max(0, box.offsetHeight - rest)))
+    observer.observe(box)
+    return () => observer.disconnect()
+  }, [watchesGrowth])
   const { canSend, stopMode } = composerMode({ draft, canPrompt, offline, sending, running })
   const canSendRef = useRef(canSend)
   canSendRef.current = canSend
@@ -147,6 +163,7 @@ export function AgentComposer(props: AgentComposerProps) {
         ) : null}
         <ChatComposerInput
           className="aui-composer-input"
+          ref={inputBox}
           handleRef={input}
           value={draft}
           onChange={(v) => {

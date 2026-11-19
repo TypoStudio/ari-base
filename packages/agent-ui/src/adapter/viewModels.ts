@@ -232,6 +232,7 @@ export function toSessionSummaries(state: SessionState): SessionSummary[] {
       ...(s.model ? { model: s.model } : {}),
       ...(s.permissionMode ? { permissionMode: s.permissionMode } : {}),
       ...(resumable(s, state) ? { resumable: true } : {}),
+      ...(state.lost.has(s.id) ? { lost: true } : {}),
     }
   })
 }

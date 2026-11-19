@@ -40,6 +40,8 @@ export interface SessionSummary {
   resumable?: boolean
   /** Which origin's screen started it, when that is not the current one. Shown in the meta line. */
   originLabel?: string
+  /** The app no longer has it (removed elsewhere): it is over, and a start under its id begins it anew. */
+  lost?: boolean
 }
 
 export type SessionGroupKey = 'needsReply' | 'running' | 'idle' | 'ended'

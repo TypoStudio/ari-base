@@ -666,3 +666,18 @@ async fn a_bundled_page_in_a_window_that_takes_no_agent_is_refused() {
     }
     assert!(app.deployment_row(BUNDLED_ORIGIN).is_none(), "nothing was attached");
 }
+
+/// The small chat window a line of a note opens takes the agent at T1 as the memo window does — on a
+/// bundled page, committed in its own window and no other.
+#[test]
+fn the_chat_window_takes_the_agent_on_a_bundled_page_only() {
+    let _one = one_at_a_time();
+    let label = "chat";
+    commit(label, "tauri://localhost/chat.html");
+    let document = agent_document(label).unwrap();
+    assert_eq!(document.0, BUNDLED_ORIGIN);
+    assert_eq!(decide(label, &document, true, false), Ok(Trust::Bundled));
+    assert_eq!(decide(label, &document, false, false), Err(Refusal::NotServerWindow));
+    assert_eq!(decide("chat-2", &document, true, false), Err(Refusal::NotServerWindow));
+    ari_base_lib::shell::window_login::forget_window(label);
+}

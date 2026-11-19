@@ -3,7 +3,7 @@
 아리베이스는 **로컬 AI 에이전트와의 대화가 들어 있는 데스크톱 앱 템플릿**이다. Tauri v2(Rust) 앱과 앱에 번들된 React + Astryx 화면으로
 이루어지고 **서버가 없다**. 앱은 사용자 컴퓨터의 에이전트 러너(Claude Code·Codex·Gemini CLI 같은 CLI, API 키·ollama 같은 HTTP 러너)를 대화로 잇는다.
 기본 창은 샘플 **메모** 창(띄우면 먼저 뜬다 — 목록·검색·마크다운 편집의 작은 메모 앱, 포크가 자기 창으로 바꾸는 자리), **대화** 창, **설정** 창, 그리고 활동 로그와 확인 창이다.
-앱 화면에는 앱 기능만 둔다 — 쓸 수 있는 러너가 없으면 메모 창 앞에 작은 **러너 안내** 창이 뜬다.
+앱 화면에는 앱 기능만 둔다 — 쓸 수 있는 러너가 없으면 메모 창 앞에 작은 **러너 안내** 창이 뜨고, 메모의 줄에서 에이전트를 부르면 메모 창 옆에 **작은 대화창**이 뜬다.
 
 서버 모양의 것 — 홈 화면의 서버 목록(`servers`)과 앱이 띄우는 Node 서버·웹(단독버전, `standalone`) — 은 **선택 모듈**로 저장소에 남고 기본 빌드에서 빠진다.
 `brand.json` 의 `modules` 로 켠다(설명서 §1.2, §5.5).
@@ -74,8 +74,8 @@ MIT — [`LICENSE`](LICENSE). 배포물에 들어가는 제3자 코드의 고지
 
 Ari Base is a template for desktop apps that come with conversations with local AI agents: a Tauri v2 (Rust) app with bundled
 React + Astryx screens and no server. Its default windows are a sample notes window (what a fork replaces with its own; shown at
-launch, with a guide when no agent runner is set up), the conversation window and settings, plus an activity log and a native
-confirm window. The server list and the bundled Node server with its web dashboard are optional modules, off by default
+launch, with a guide when no agent runner is set up), the conversation window and settings, plus an activity log, a native
+confirm window, and a small chat window that a line of a note opens beside the notes window. The server list and the bundled Node server with its web dashboard are optional modules, off by default
 (`brand.json` `modules`). Products fork this repository and take their identity from a single file, `brand.json`.
 
 **The project is mid-conversion** from the code it was carved out of; see section 3 of the [manual](docs/manual-ari-base.md) (Korean)

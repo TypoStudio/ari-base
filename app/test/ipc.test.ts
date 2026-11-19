@@ -59,7 +59,7 @@ describe('IPC and bundle contract', () => {
   })
   it('every production page, of every module, has self-only scripts and IPC-only connections', () => {
     const all = pages(Object.keys(MODULES) as (keyof typeof MODULES)[])
-    expect(all.sort()).toEqual(['agent', 'confirm', 'guide', 'home', 'logs', 'notes', 'settings', 'standalone'])
+    expect(all.sort()).toEqual(['agent', 'chat', 'confirm', 'guide', 'home', 'logs', 'notes', 'settings', 'standalone'])
     for (const page of all) {
       const html = readFileSync(resolve(root, `app/${page}.html`), 'utf8')
       expect(html).toContain("script-src 'self'")
@@ -207,7 +207,7 @@ it('cross-checks each screen API reference against its native window command gro
   for (const [screen, groups] of Object.entries({
     Home: ['PICKER', 'STANDALONE_ENTRY'], Agent: ['AGENT_LOCAL', 'APP_NAV'], Settings: ['APP_WINDOWS', 'APP_NAV'],
     Logs: ['LOGS'], Confirm: ['CONFIRM'], Standalone: ['STANDALONE_PAGE'],
-    Notes: ['NOTES', 'AGENT_LOCAL'], 'notes/useDraft': ['NOTES'], 'notes/MarkdownEditor': [], RunnerGuide: ['APP_NAV'], Guide: ['RUNNER_GUIDE', 'APP_NAV'],
+    Notes: ['NOTES', 'AGENT_LOCAL', 'CHAT_NAV'], Chat: ['AGENT_LOCAL', 'CHAT_WINDOW'], 'notes/useDraft': ['NOTES'], 'notes/MarkdownEditor': [], RunnerGuide: ['APP_NAV'], Guide: ['RUNNER_GUIDE', 'APP_NAV'],
   })) {
     const file = resolve(root, `app/src/screens/${screen}`)
     const code = readFileSync(existsSync(`${file}.tsx`) ? `${file}.tsx` : `${file}.ts`, 'utf8')
@@ -228,7 +228,7 @@ it('keeps every pending protocol callback unavailable without a fabricated IPC c
     await expect((callback as () => Promise<unknown>)()).rejects.toThrow('not available')
 })
 
-it('the memo screen takes the line button and the small chat from the base, and nothing else of the agent', () => {
+it('the memo screen takes the line button and the watch on the agent’s work from the base, and nothing else of the agent', () => {
   const dir = resolve(root, 'app/src/screens')
   const files = ['Notes.tsx', ...readdirSync(resolve(dir, 'notes')).map((f) => `notes/${f}`)]
   expect(files.length).toBeGreaterThan(2)
@@ -240,8 +240,11 @@ it('the memo screen takes the line button and the small chat from the base, and 
   }
   const screen = readFileSync(resolve(dir, 'Notes.tsx'), 'utf8')
   expect(/import \{([^}]+)\} from '@ari\/agent-ui'/.exec(screen)?.[1]?.split(',').map((n) => n.trim())).toEqual([
-    'AgentLineButton', 'AgentMiniChat', 'type MiniChatTopic',
+    'AgentLineButton', 'newConversationId', 'useAgentWorking', 'type AgentLine',
   ])
-  // The agent connection is handed to the small chat whole; the screen itself asks nothing of it.
-  expect([...screen.matchAll(/api\.agent\b.?/g)].map((m) => m[0])).toEqual(['api.agent}'])
+  // The agent connection is only watched (is it up, which conversations started, is the agent at work on the open
+  // note?) and read for the notes' work folders; the conversation is the chat window's.
+  expect([...new Set([...screen.matchAll(/api\.agent(\.\w+)?/g)].map((m) => m[0]))].sort()).toEqual([
+    'api.agent', 'api.agent.listWorkspaces', 'api.agent.sessions', 'api.agent.target',
+  ])
 })

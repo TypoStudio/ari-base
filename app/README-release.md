@@ -75,7 +75,7 @@ RELAY_BUILD_ID="$(date -u +%y%m%d.%H%M).$(git rev-parse --short HEAD)" \
 
 - `tauri.prod.conf.json` 이 번들과 업데이터 산출물(`.app.tar.gz` + `.sig`)을 켠다.
 - `RELAY_BUILD_ID` 는 앱이 보여 주는 버전 뒤에 붙는 빌드 식별자다. 빼면 `build.rs` 가 커밋 해시로 채운다.
-- 화면 번들은 React 페이지 여섯 개만 포함합니다. 갤러리는 별도 빌드이며 서명 번들에 넣을 수 없습니다.
+- 화면 번들은 React 페이지 일곱 개만 포함합니다. 갤러리는 별도 빌드이며 서명 번들에 넣을 수 없습니다.
 - 키 비밀번호를 빠뜨리면 번들까지 만든 뒤 서명에서만 실패하고 **옛 `.sig` 가 남아 성공처럼 보인다.** `publish-github.sh` 가 `.sig` 가 번들보다
   오래되면 멈춘다.
 

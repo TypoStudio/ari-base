@@ -229,7 +229,9 @@ export function createFakeAgent(opts: FakeAgentOptions = {}): AgentSide {
     runners,
     conversation: viewOf,
     async start(args) {
-      const id = `s${Date.now().toString(36)}${++counter}`
+      // An id that is there already is not started again: that conversation is answered.
+      if (args.conversationId && live.has(args.conversationId)) return args.conversationId
+      const id = args.conversationId ?? `s${Date.now().toString(36)}${++counter}`
       create(id, args, 'idle')
       if (args.instructions) push(id, { kind: 'notice', key: nextKey(), text: (ko ? '이 대화의 지침: ' : 'Instructions for this conversation: ') + args.instructions })
       summaries()

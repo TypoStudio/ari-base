@@ -188,8 +188,7 @@ export const ko = {
   'window.close': '닫기',
 
   'line.ask': '이 줄을 에이전트에게 요청',
-  'mini.label': '에이전트와 대화 — {title}',
-  'mini.new': '새 대화',
+  'line.askSelection': '선택한 글을 에이전트에게 요청',
   'mini.quoteRemove': '고른 줄 빼기',
   'mini.empty': '어떻게 고칠지 적으십시오. 고른 줄을 함께 보냅니다.',
   'mini.noRunner': '쓸 수 있는 AI 에이전트가 없습니다. 설정에서 추가하십시오.',
@@ -467,8 +466,7 @@ export const en: Record<MessageKey, string> = {
   'window.close': 'Close',
 
   'line.ask': 'Ask the agent about this line',
-  'mini.label': 'Chat with the agent — {title}',
-  'mini.new': 'New conversation',
+  'line.askSelection': 'Ask the agent about the selected text',
   'mini.quoteRemove': 'Leave the line out',
   'mini.empty': 'Say what to change. The line you picked goes with it.',
   'mini.noRunner': 'No AI agent is ready. Add one in Settings.',

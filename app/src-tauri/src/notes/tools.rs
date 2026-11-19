@@ -9,7 +9,7 @@
 
 use serde_json::{json, Value};
 
-use super::{NewNote, NoteError, NotePatch};
+use super::{NewNote, Note, NoteError, NotePatch};
 use crate::runtime::toolhost::app::AppTool;
 use crate::runtime::toolhost::ToolCaller;
 use crate::storage::Storage;
@@ -55,6 +55,11 @@ pub fn tools() -> Vec<AppTool> {
     ]
 }
 
+/// A note as the agent sees it: without the screen's chat id.
+fn shown(note: Note) -> Note {
+    Note { chat_id: None, ..note }
+}
+
 fn said(e: NoteError) -> String {
     e.to_string()
 }
@@ -74,14 +79,14 @@ fn search_notes(storage: &Storage, _caller: &ToolCaller<'_>, args: Value) -> Res
 
 fn read_note(storage: &Storage, _caller: &ToolCaller<'_>, args: Value) -> Result<Value, String> {
     let id = args.get("id").and_then(Value::as_str).unwrap_or_default();
-    Ok(json!({ "note": super::get(storage, id).map_err(said)?.ok_or_else(|| said(NoteError::NotFound))? }))
+    Ok(json!({ "note": shown(super::get(storage, id).map_err(said)?.ok_or_else(|| said(NoteError::NotFound))?) }))
 }
 
 fn add_note(storage: &Storage, _caller: &ToolCaller<'_>, args: Value) -> Result<Value, String> {
     let new: NewNote = serde_json::from_value(args).map_err(|e| e.to_string())?;
     let note = super::add(storage, new).map_err(said)?;
     super::changed();
-    Ok(json!({ "note": note }))
+    Ok(json!({ "note": shown(note) }))
 }
 
 fn update_note(storage: &Storage, _caller: &ToolCaller<'_>, mut args: Value) -> Result<Value, String> {
@@ -89,5 +94,5 @@ fn update_note(storage: &Storage, _caller: &ToolCaller<'_>, mut args: Value) -> 
     let patch: NotePatch = serde_json::from_value(args).map_err(|e| e.to_string())?;
     let note = super::update(storage, &id, patch).map_err(said)?;
     super::changed();
-    Ok(json!({ "note": note }))
+    Ok(json!({ "note": shown(note) }))
 }

@@ -222,7 +222,7 @@ fn the_agent_connection_is_a_server_windows_and_nothing_elses() {
 fn the_settings_windows_take_no_remote_page() {
     with_authority(&[SERVER], |authority| {
         let page = remote("https://issue.example.com/");
-        for window in ["settings", "confirm", "logs", "notes", "agent", "guide"] {
+        for window in ["settings", "confirm", "logs", "notes", "agent", "guide", "chat"] {
             for command in names::ALL {
                 assert!(!allowed(authority, command, window, &page), "{command} in {window}");
             }
@@ -344,6 +344,7 @@ fn the_capability_files_say_what_the_groups_say() {
     let notes = include_str!("../../capabilities/notes.json");
     let agent = include_str!("../../capabilities/agent.json");
     let guide = include_str!("../../capabilities/guide.json");
+    let chat = include_str!("../../capabilities/chat.json");
     let ui_boot = include_str!("../../capabilities/ui-boot.json");
     let agent_local = include_str!("../../capabilities/agent-local.json");
     // The optional modules' files, read whether or not this build carries them: they are checked in.
@@ -365,9 +366,11 @@ fn the_capability_files_say_what_the_groups_say() {
     assert_eq!(app_permissions(picker), expected(names::PICKER));
     assert_eq!(app_permissions(standalone_entry), expected(names::STANDALONE_ENTRY));
     // The notes, agent and guide windows' files are the union of their page's groups (contract.md).
-    // The memo window's: its own commands, the agent connection for its small chat, and boot — no app navigation.
+    // The memo window's: its own commands, the way to the chat window, the agent connection and boot — no app navigation.
     let page_groups = [names::APP_NAV, names::AGENT_LOCAL, names::UI_BOOT].concat();
-    assert_eq!(app_permissions(notes), expected(&[names::NOTES, names::AGENT_LOCAL, names::UI_BOOT].concat()));
+    assert_eq!(app_permissions(notes), expected(&[names::NOTES, names::CHAT_NAV, names::AGENT_LOCAL, names::UI_BOOT].concat()));
+    // The chat window's: the agent connection, its own window's height, and boot — no navigation, no notes.
+    assert_eq!(app_permissions(chat), expected(&[names::AGENT_LOCAL, names::CHAT_WINDOW, names::UI_BOOT].concat()));
     assert_eq!(app_permissions(agent), expected(&page_groups));
     // The runner guide's: its own two, opening the settings window and boot — not the agent connection.
     assert_eq!(app_permissions(guide), expected(&[names::RUNNER_GUIDE, names::APP_NAV, names::UI_BOOT].concat()));
@@ -406,6 +409,7 @@ fn the_capability_files_say_what_the_groups_say() {
         (notes, vec!["notes", "notes-*"]),
         (agent, vec!["agent"]),
         (guide, vec!["guide"]),
+        (chat, vec!["chat"]),
         (confirm, vec!["confirm"]),
         (logs, vec!["logs"]),
         (opener, vec!["main", "server-*"]),
@@ -429,7 +433,7 @@ fn the_capability_files_say_what_the_groups_say() {
     // The local files stay local. A `remote` key is the one edit that would put the runtime within
     // reach of the web.
     for file in [
-        default, app_nav, notes, agent, guide, picker, standalone, standalone_entry, ui_boot, servers_ui_boot,
+        default, app_nav, notes, agent, guide, chat, picker, standalone, standalone_entry, ui_boot, servers_ui_boot,
         agent_local, servers_agent_local, confirm, logs, opener,
     ] {
         let value: serde_json::Value = serde_json::from_str(file).unwrap();
@@ -505,7 +509,7 @@ fn only_the_apps_own_pages_may_report_boot() {
         }
         assert!(!allowed(authority, COMMAND, "ext-1", &Origin::Local));
         for url in ["https://issue.example.com/acme", "https://evil.example.net/"] {
-            for window in ["settings", "confirm", "logs", "notes", "agent", "guide", "main", "server-1", "ext-1"] {
+            for window in ["settings", "confirm", "logs", "notes", "agent", "guide", "chat", "main", "server-1", "ext-1"] {
                 assert!(!allowed(authority, COMMAND, window, &remote(url)), "{url} in {window}");
             }
         }
@@ -698,6 +702,7 @@ fn the_settings_window_notes_its_commits_but_has_no_standalone_grant() {
     assert!(notes_commits("notes"), "and the memo window, whose commands answer only its own page");
     assert!(notes_commits("agent"), "and the agent window, which takes the agent");
     assert!(notes_commits("guide"), "and the runner guide, whose commands answer only its own page");
+    assert!(notes_commits("chat"), "and the chat window, which takes the agent");
     assert_eq!(notes_commits("main") && notes_commits("server-3") && notes_commits("ext-1"), cfg!(feature = "servers"));
     assert!(!notes_commits("confirm") && !notes_commits("logs"));
 
@@ -755,6 +760,8 @@ fn the_groups_cover_every_command() {
             || names::UI_BOOT.contains(c)
             || names::APP_NAV.contains(c)
             || names::NOTES.contains(c)
+            || names::CHAT_NAV.contains(c)
+            || names::CHAT_WINDOW.contains(c)
             || names::RUNNER_GUIDE.contains(c)
             || names::CONNECTED_SERVER.contains(c)
             || names::AGENT_LOCAL.contains(c)
@@ -773,6 +780,8 @@ fn the_groups_cover_every_command() {
         names::UI_BOOT,
         names::APP_NAV,
         names::NOTES,
+        names::CHAT_NAV,
+        names::CHAT_WINDOW,
         names::RUNNER_GUIDE,
         names::CONNECTED_SERVER,
         names::AGENT_LOCAL,
@@ -902,7 +911,7 @@ fn confirm_and_logs_hold_only_their_own_commands_and_boot() {
                 assert!(!allowed(authority, command, window, &Origin::Local), "{window}: {command}");
             }
         }
-        for window in ["main", "server-1", "settings", "confirm", "logs", "notes", "agent", "guide", "ext-1"] {
+        for window in ["main", "server-1", "settings", "confirm", "logs", "notes", "agent", "guide", "chat", "ext-1"] {
             for command in names::UNEXPOSED {
                 assert!(!allowed(authority, command, window, &Origin::Local), "{window}: {command}");
                 assert!(!allowed(authority, command, window, &remote(SERVER)), "{window}: {command}");
@@ -941,7 +950,7 @@ fn every_react_ipc_name_is_registered_or_an_explicit_disabled_proposal() {
     let source = super::page_tests::ADAPTER;
     let called = super::page_tests::invoked_commands(source);
     let mut expected: Vec<_> = [names::PICKER, names::STANDALONE_ENTRY, names::APP_WINDOWS, names::APP_NAV, names::CONFIRM,
-        names::LOGS, names::STANDALONE_PAGE, names::UI_BOOT, names::NOTES, names::RUNNER_GUIDE].into_iter().flatten().copied().collect();
+        names::LOGS, names::STANDALONE_PAGE, names::UI_BOOT, names::NOTES, names::CHAT_NAV, names::CHAT_WINDOW, names::RUNNER_GUIDE].into_iter().flatten().copied().collect();
     expected.push("plugin:opener|open_url");
     expected.sort();
     assert_eq!(called, expected, "no unknown invoke and no unneeded native grant");
@@ -960,7 +969,7 @@ fn every_react_ipc_name_is_registered_or_an_explicit_disabled_proposal() {
 #[test]
 fn account_progress_listeners_are_only_granted_to_local_settings() {
     with_authority(&[SERVER], |authority| {
-        for window in ["settings", "main", "server-1", "confirm", "logs", "notes", "agent", "guide", "standalone", "ext-1"] {
+        for window in ["settings", "main", "server-1", "confirm", "logs", "notes", "agent", "guide", "chat", "standalone", "ext-1"] {
             for command in ["plugin:event|listen", "plugin:event|unlisten"] {
                 assert_eq!(allowed(authority, command, window, &Origin::Local), window == "settings", "{window}: {command}");
                 assert!(!allowed(authority, command, window, &remote(SERVER)), "{window}: {command}");
@@ -995,7 +1004,7 @@ fn an_absent_modules_commands_are_neither_registered_nor_granted() {
             ("a loopback server", remote("http://127.0.0.1:20000/")),
             ("the bundle's origin", remote("tauri://localhost/")),
         ];
-        let windows = ["main", "server-1", "settings", "notes", "agent", "guide", "logs", "confirm", "ext-1", "standalone", "t-x"];
+        let windows = ["main", "server-1", "settings", "notes", "agent", "guide", "chat", "logs", "confirm", "ext-1", "standalone", "t-x"];
         for command in &off {
             for window in windows {
                 for (from, origin) in &origins {
@@ -1009,13 +1018,14 @@ fn an_absent_modules_commands_are_neither_registered_nor_granted() {
 /// Each of the app's own windows, on a local page, reaches exactly what its page is given
 /// (contract.md) among every command this build registers — nothing more, nothing less — and a
 /// remote page in it reaches nothing. The plugin side too: the system browser for the agent,
-/// settings and memo pages, events for settings alone, and none of the commands no page should hold.
+/// settings and chat pages, events for settings alone, and none of the commands no page should hold.
 #[test]
 fn each_app_window_reaches_exactly_its_pages_commands() {
     let page = [names::APP_NAV, names::AGENT_LOCAL, names::UI_BOOT].concat();
-    let cases: [(&str, Vec<&str>); 6] = [
-        ("notes", [names::NOTES, names::AGENT_LOCAL, names::UI_BOOT].concat()),
+    let cases: [(&str, Vec<&str>); 7] = [
+        ("notes", [names::NOTES, names::CHAT_NAV, names::AGENT_LOCAL, names::UI_BOOT].concat()),
         ("agent", page),
+        ("chat", [names::AGENT_LOCAL, names::CHAT_WINDOW, names::UI_BOOT].concat()),
         ("guide", [names::RUNNER_GUIDE, names::APP_NAV, names::UI_BOOT].concat()),
         ("settings", [names::APP_WINDOWS, names::AGENT_LOCAL, names::APP_NAV, names::UI_BOOT].concat()),
         ("logs", [names::LOGS, names::UI_BOOT].concat()),
@@ -1035,7 +1045,7 @@ fn each_app_window_reaches_exactly_its_pages_commands() {
             }
             assert_eq!(
                 allowed(authority, "plugin:opener|open_url", window, &Origin::Local),
-                matches!(*window, "agent" | "settings" | "notes"),
+                matches!(*window, "agent" | "settings" | "chat"),
                 "{window}: opener"
             );
             for command in ["plugin:event|listen", "plugin:event|unlisten"] {
@@ -1068,7 +1078,7 @@ fn an_app_windows_bundled_page_reaches_the_agent_commands_only_as_the_committed_
                 .unwrap_or_else(|| panic!("{command} in {window} is granted"))
         };
         for command in names::AGENT_LOCAL {
-            for window in ["agent", "settings", "notes"] {
+            for window in ["agent", "settings", "notes", "chat"] {
                 assert!(caller_is_local(&resolve(command, window)), "{command} in {window}");
                 assert!(!allowed(authority, command, window, &remote("https://issue.example.com/")), "{command} remote in {window}");
             }
@@ -1077,6 +1087,17 @@ fn an_app_windows_bundled_page_reaches_the_agent_commands_only_as_the_committed_
         }
         // The memo window holds the agent but no app navigation.
         assert!(!allowed(authority, "open_app_window", "notes", &Origin::Local), "open_app_window in notes");
+        // The way to the chat window is the memo window's alone: no other window of the app holds it, and
+        // the chat window opens no window and reads no note.
+        for window in ["notes", "notes-2"] {
+            assert!(allowed(authority, "open_chat_window", window, &Origin::Local), "open_chat_window in {window}");
+        }
+        for window in ["agent", "settings", "logs", "confirm", "guide", "chat", "main", "server-1", "ext-1"] {
+            assert!(!allowed(authority, "open_chat_window", window, &Origin::Local), "open_chat_window in {window}");
+        }
+        for command in names::NOTES.iter().chain(names::APP_NAV).chain(names::CHAT_NAV) {
+            assert!(!allowed(authority, command, "chat", &Origin::Local), "{command} in chat");
+        }
         let local = resolve("agent_window_attach", label);
 
         commit("tauri://localhost/agent.html");
@@ -1110,7 +1131,8 @@ fn an_app_windows_bundled_page_reaches_the_agent_commands_only_as_the_committed_
     });
 }
 
-/// The sample feature's screen commands (`command_names::NOTES`) are the memo windows' page's alone:
+/// The sample feature's screen commands (`command_names::NOTES`) and the way to the chat window
+/// (`command_names::CHAT_NAV`) are the memo windows' page's alone:
 /// granted to window `notes` and the tabs beside it (`notes-2` …) only, and answered only while the
 /// calling window's committed document is the bundled `notes.html` and the caller is local — not
 /// another bundled page that window went to, not the same page in another window, not a remote
@@ -1125,10 +1147,12 @@ fn the_notes_commands_answer_only_the_memo_windows_own_page() {
         let url = Url::parse(url).unwrap();
         note_commit(label, &url, is_picker_url(&url));
     };
+    // The way to the chat window is held to the memo page exactly as the notes commands are.
+    let memo_commands: Vec<&str> = [names::NOTES, names::CHAT_NAV].concat();
     with_authority(&[], |authority| {
-        for command in names::NOTES {
+        for command in &memo_commands {
             assert!(names::this_build().contains(command), "{command} is registered in every build");
-            for window in ["agent", "settings", "logs", "confirm", "main", "server-1", "ext-1"] {
+            for window in ["agent", "settings", "logs", "confirm", "guide", "chat", "main", "server-1", "ext-1"] {
                 assert!(!allowed(authority, command, window, &Origin::Local), "{command} in {window}");
             }
             assert!(!allowed(authority, command, "notes", &remote("https://evil.example.net/")), "{command} from a remote page");
@@ -1136,35 +1160,35 @@ fn the_notes_commands_answer_only_the_memo_windows_own_page() {
         let local = authority.resolve_access("notes_add", "notes", "notes", &Origin::Local).expect("granted to the memo window");
 
         commit("notes", "tauri://localhost/notes.html");
-        for command in names::NOTES {
+        for command in &memo_commands {
             assert!(passes_gate(command, "notes", &local), "{command}: the memo page itself");
             assert!(!passes_gate(command, "notes", &[]), "{command}: nothing resolved");
         }
         for url in ["tauri://localhost/settings.html", "tauri://localhost/agent.html", "tauri://localhost/notes.html?x=1", "about:blank", "https://evil.example.net/notes.html"] {
             commit("notes", "tauri://localhost/notes.html");
             commit("notes", url);
-            for command in names::NOTES {
+            for command in &memo_commands {
                 assert!(!passes_gate(command, "notes", &local), "{command} on {url}");
             }
         }
         // The memo page in another window is not the memo window's page.
         commit("agent-notes-probe", "tauri://localhost/notes.html");
-        for command in names::NOTES {
+        for command in &memo_commands {
             assert!(!passes_gate(command, "agent-notes-probe", &local), "{command} in another window");
         }
         forget_window("agent-notes-probe");
         // A memo tab is a memo window: its own commit, its own page.
         let tab = authority.resolve_access("notes_add", "notes-2", "notes-2", &Origin::Local).expect("granted to a memo tab");
-        for command in names::NOTES {
+        for command in &memo_commands {
             assert!(!passes_gate(command, "notes-2", &tab), "{command}: the tab has committed nothing");
             assert!(!allowed(authority, command, "notes-2", &remote("https://evil.example.net/")), "{command} from a remote page");
         }
         commit("notes-2", "tauri://localhost/notes.html");
-        for command in names::NOTES {
+        for command in &memo_commands {
             assert!(passes_gate(command, "notes-2", &tab), "{command}: the memo page in its tab");
         }
         commit("notes-2", "tauri://localhost/settings.html");
-        for command in names::NOTES {
+        for command in &memo_commands {
             assert!(!passes_gate(command, "notes-2", &tab), "{command}: the tab on another page");
         }
         forget_window("notes-2");
@@ -1172,15 +1196,64 @@ fn the_notes_commands_answer_only_the_memo_windows_own_page() {
         for label in ["notes-1", "notes-13", "notes-02", "notes-x", "notes-", "notes-2-3", "notes-agent"] {
             let wide = authority.resolve_access("notes_add", label, label, &Origin::Local).unwrap_or_default();
             commit(label, "tauri://localhost/notes.html");
-            for command in names::NOTES {
+            for command in &memo_commands {
                 assert!(!passes_gate(command, label, &wide), "{command} in {label}");
             }
             forget_window(label);
         }
         commit("notes", "tauri://localhost/notes.html");
         forget_window("notes");
-        for command in names::NOTES {
+        for command in &memo_commands {
             assert!(!passes_gate(command, "notes", &local), "{command}: the window is gone");
+        }
+    });
+}
+
+/// The chat window's height (`command_names::CHAT_WINDOW`) is its page's alone, as the runner
+/// guide's commands are the guide's: granted to window `chat` only, and answered only while that
+/// window's committed document is the bundled `chat.html` and the caller is local.
+#[test]
+fn the_chat_window_command_answers_only_the_chat_windows_own_page() {
+    use super::pages::is_picker_url;
+    use super::window_login::{forget_window, note_commit, passes_gate, CHAT_PAGE};
+    assert_eq!(CHAT_PAGE, "/chat.html");
+    let commit = |label: &str, url: &str| {
+        let url = Url::parse(url).unwrap();
+        note_commit(label, &url, is_picker_url(&url));
+    };
+    with_authority(&[], |authority| {
+        for command in names::CHAT_WINDOW {
+            assert!(names::this_build().contains(command), "{command} is registered in every build");
+            for window in ["notes", "notes-2", "agent", "settings", "logs", "confirm", "guide", "main", "server-1", "ext-1"] {
+                assert!(!allowed(authority, command, window, &Origin::Local), "{command} in {window}");
+            }
+            assert!(!allowed(authority, command, "chat", &remote("https://evil.example.net/")), "{command} from a remote page");
+        }
+        let local = authority
+            .resolve_access("chat_window_grow", "chat", "chat", &Origin::Local)
+            .expect("granted to the chat window");
+
+        commit("chat", "tauri://localhost/chat.html");
+        for command in names::CHAT_WINDOW {
+            assert!(passes_gate(command, "chat", &local), "{command}: the chat page itself");
+            assert!(!passes_gate(command, "chat", &[]), "{command}: nothing resolved");
+        }
+        for url in ["tauri://localhost/notes.html", "tauri://localhost/agent.html", "tauri://localhost/chat.html#x", "about:blank", "https://evil.example.net/chat.html"] {
+            commit("chat", "tauri://localhost/chat.html");
+            commit("chat", url);
+            for command in names::CHAT_WINDOW {
+                assert!(!passes_gate(command, "chat", &local), "{command} on {url}");
+            }
+        }
+        commit("chat-probe", "tauri://localhost/chat.html");
+        for command in names::CHAT_WINDOW {
+            assert!(!passes_gate(command, "chat-probe", &local), "{command} in another window");
+        }
+        forget_window("chat-probe");
+        commit("chat", "tauri://localhost/chat.html");
+        forget_window("chat");
+        for command in names::CHAT_WINDOW {
+            assert!(!passes_gate(command, "chat", &local), "{command}: the window is gone");
         }
     });
 }
@@ -1207,7 +1280,7 @@ fn the_runner_guide_commands_answer_only_the_guide_windows_own_page() {
             }
             assert!(!allowed(authority, command, "guide", &remote("https://evil.example.net/")), "{command} from a remote page");
         }
-        for command in names::AGENT_LOCAL.iter().chain(names::NOTES) {
+        for command in names::AGENT_LOCAL.iter().chain(names::NOTES).chain(names::CHAT_NAV) {
             assert!(!allowed(authority, command, "guide", &Origin::Local), "{command} in the guide");
         }
         let local = authority

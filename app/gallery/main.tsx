@@ -25,6 +25,11 @@ function Gallery() {
       ...fake.api,
       openStandalone: async () => setScreen('standalone'),
       openWindow: async (window: ScreenName) => setScreen(window),
+      // The chat window is a screen here: the call is handed over as the app does it, then shown.
+      openChat: async (chat: Parameters<typeof fake.api.openChat>[0]) => {
+        await fake.api.openChat(chat)
+        setScreen('chat')
+      },
     }),
     [fake],
   )
@@ -37,6 +42,7 @@ function Gallery() {
     ['standalone', '단독버전', 'Standalone'],
     ['confirm', '확인', 'Confirm'],
     ['guide', '러너 안내', 'Runner guide'],
+    ['chat', '작은 대화창', 'Small chat'],
   ]
   return (
     <>

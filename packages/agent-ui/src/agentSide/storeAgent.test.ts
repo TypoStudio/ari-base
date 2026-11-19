@@ -31,6 +31,37 @@ describe('createStoreAgent', () => {
     expect(agent.sessions.getSnapshot().map((s) => s.id)).toEqual([id])
   })
 
+  it('starts under the id the caller keeps, and answers the conversation the app already has under it rather than a second one', async () => {
+    const { agent, transport } = agentOver()
+    const start = vi.spyOn(transport, 'startSession')
+    const id = await agent.start({ conversationId: 'conv_kept', context: { kind: 'note', id: '7', title: '장보기' } })
+    expect(id).toBe('conv_kept')
+    expect(start).toHaveBeenCalledWith({ conversationId: 'conv_kept', runnerId: 'rnr_claude', context: { kind: 'note', id: '7', title: '장보기' } })
+
+    // Another window started this one; the app refuses the id, and this window had not listed it.
+    transport.sessions.push({ id: 'conv_elsewhere', runnerId: 'rnr_claude', model: '', status: 'running', createdAt: 2, lastActivityAt: 2 })
+    start.mockRejectedValueOnce(Object.assign(new Error('scope'), { rejectionCode: 'scope' }))
+    expect(await agent.start({ conversationId: 'conv_elsewhere' })).toBe('conv_elsewhere')
+    expect(agent.sessions.getSnapshot().find((s) => s.id === 'conv_elsewhere')?.status).toBe('running')
+    // A refusal for an id the app does not have either is the caller's to hear.
+    start.mockRejectedValueOnce(Object.assign(new Error('scope'), { rejectionCode: 'scope' }))
+    await expect(agent.start({ conversationId: 'conv_nowhere' })).rejects.toThrow('scope')
+  })
+
+  it('reads the list again when the window takes the keyboard: a conversation started in another window is known, with its state', async () => {
+    const { agent, transport } = agentOver()
+    await settle()
+    expect(agent.sessions.getSnapshot()).toEqual([])
+    transport.sessions.push({ id: 'conv_other_window', runnerId: 'rnr_claude', model: '', status: 'running', createdAt: 3, lastActivityAt: 3 })
+
+    window.dispatchEvent(new Event('focus'))
+    await settle()
+    await settle()
+
+    expect(agent.sessions.getSnapshot().find((s) => s.id === 'conv_other_window')?.status).toBe('running')
+    agent.dispose()
+  })
+
   it('hands out one store per id, null until the conversation is known, then filled', async () => {
     const { agent, transport } = agentOver()
     const store = agent.conversation('conv_1')

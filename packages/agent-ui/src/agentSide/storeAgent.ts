@@ -5,7 +5,7 @@
 //   const agent = createStoreAgent({ target, sessions: createSessionStore(target), ask: createAskStore(target), lang })
 //
 // Everything here is mapping: state through the view-model functions, actions to store methods.
-import type { AgentSession, AgentTarget, AskStore, Candidate, ReadableStore, Runner, SessionStore, TargetState, WorkspaceFolder } from '@ari/agent-client'
+import { rejectionCodeOf, type AgentSession, type AgentTarget, type AskStore, type Candidate, type ReadableStore, type Runner, type SessionStore, type TargetState, type WorkspaceFolder } from '@ari/agent-client'
 import { translator, type Lang, type Translate } from '../i18n/I18n'
 import { conversationView, derive, sessionSummaries } from '../adapter/derive'
 import { findPermission, toRunnerOptions, toTargetView, type ConversationView } from '../adapter/viewModels'
@@ -76,11 +76,14 @@ export function createStoreAgent(deps: StoreAgentDeps): AgentSide {
     }
     wasDirect = direct
   })
-  // A window coming back to the front: the list may have grown meanwhile.
+  // A window coming back to the front, or taking the keyboard from another window of the app: the
+  // list may have grown meanwhile. A conversation started in another window (the chat window's, seen
+  // from the memo window that holds its note still) is known here from then on, with its state.
   const onVisible = () => {
     if (typeof document === 'undefined' || document.visibilityState === 'visible') void sessions.refreshList()
   }
   if (typeof document !== 'undefined') document.addEventListener('visibilitychange', onVisible)
+  if (typeof window !== 'undefined') window.addEventListener('focus', onVisible)
 
   const runners: ReadableStore<readonly RunnerStatus[]> = {
     subscribe: (l) => {
@@ -165,16 +168,31 @@ export function createStoreAgent(deps: StoreAgentDeps): AgentSide {
     async start(args: StartConversation) {
       const pick = args.runnerId ? { runnerId: args.runnerId } : await defaultRunner()
       const model = args.model || pick.model
-      const s = await sessions.start({
+      const asked = {
+        ...(args.conversationId ? { conversationId: args.conversationId } : {}),
         runnerId: pick.runnerId,
         ...(model ? { model } : {}),
         ...(args.context ? { context: args.context } : {}),
         ...(args.instructions ? { instructions: args.instructions } : {}),
         ...(args.workspaceId ? { workspaceId: args.workspaceId } : {}),
         ...(args.permissionMode ? { permissionMode: args.permissionMode } : {}),
-      })
-      // Nothing to replay for a conversation that has just begun.
-      restoring.add(s.id)
+      }
+      let s: AgentSession
+      try {
+        s = await sessions.start(asked)
+        // Nothing to replay for a conversation that has just begun.
+        restoring.add(s.id)
+      } catch (e) {
+        // An id the app already has is not started again (`scope`): the conversation is there —
+        // started in another window, or before a list this window could not read. It is read now
+        // and answered, and its transcript is restored like any other's.
+        const id = args.conversationId
+        if (!id || rejectionCodeOf(e) !== 'scope') throw e
+        await sessions.refreshList()
+        const known = sessionOf(id)
+        if (!known) throw e
+        s = known
+      }
       // The conversation exists either way. A first prompt that does not land leaves its reason in
       // the timeline (RLY-5-121), so the caller still gets the id and the page shows why.
       if (args.prompt) await sessions.send(s.id, args.prompt).catch(() => {})
@@ -241,6 +259,7 @@ export function createStoreAgent(deps: StoreAgentDeps): AgentSide {
     dispose() {
       stopTarget()
       if (typeof document !== 'undefined') document.removeEventListener('visibilitychange', onVisible)
+      if (typeof window !== 'undefined') window.removeEventListener('focus', onVisible)
       sessions.dispose()
       target.dispose?.()
     },

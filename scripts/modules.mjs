@@ -18,7 +18,7 @@ import { fileURLToPath } from 'node:url'
 /** Every module, in dependency order, with the modules it needs. */
 export const MODULES = { servers: [], standalone: ['servers'] }
 /** The app's own pages: always built. The first is the window a launch opens. */
-export const CORE_PAGES = ['notes', 'agent', 'settings', 'logs', 'confirm', 'guide']
+export const CORE_PAGES = ['notes', 'agent', 'settings', 'logs', 'confirm', 'guide', 'chat']
 /** The pages a module adds. */
 export const MODULE_PAGES = { servers: ['home'], standalone: ['standalone'] }
 

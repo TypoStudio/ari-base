@@ -83,11 +83,34 @@ describe('notes window', () => {
     const f = show('notes')
     fireEvent.click(await row('Trip to Busan'))
     await waitFor(() => expect(titleField().value).toBe('Trip to Busan'))
+    const pin = () => screen.getByRole('button', { name: 'Pin' })
+    expect(pin().getAttribute('aria-pressed')).toBe('false')
     await click('Pin')
     await waitFor(() => expect(rowTitles().slice(0, 2)).toEqual(['Reading list', 'Trip to Busan']))
     expect(updates(f)).toEqual([{ id: 'note_4', pinned: true }])
-    await click('Unpin')
+    // The same button, pressed: it unpins.
+    await waitFor(() => expect(pin().getAttribute('aria-pressed')).toBe('true'))
+    await click('Pin')
     await waitFor(() => expect(rowTitles().at(-1)).toBe('Trip to Busan'))
+    expect(pin().getAttribute('aria-pressed')).toBe('false')
+  })
+
+  it('has its pin, delete and folder as icon buttons at the end, and its save status right after the title', async () => {
+    show('notes')
+    await waitFor(() => expect(titleField().value).toBe('Reading list'))
+    const head = titleField().closest('header')!
+    const actions = head.querySelector('.actions')!
+    expect(within(actions as HTMLElement).getAllByRole('button').map((b) => b.getAttribute('aria-label'))).toEqual([
+      'Choose a work folder',
+      'Pin',
+      'Delete',
+    ])
+    // The title and its status stand together, before the buttons.
+    const heading = titleField().closest('.note-heading')!
+    expect(within(heading as HTMLElement).getByRole('status').textContent).toBe('Saved')
+    expect(heading.nextElementSibling).toBe(actions)
+    // The field is sized by a copy of its text.
+    expect(heading.querySelector('.note-title-fit')?.getAttribute('data-text')).toBe('Reading list')
   })
 
   it('deletes a note only after the confirmation', async () => {
@@ -213,90 +236,157 @@ describe('another memo tab', () => {
   })
 })
 
+// happy-dom lays nothing out: the line's elements get a row of their own (a new one at each hover),
+// and the pointer goes to its height — the line button picks a line by height.
+let rowAt = 0
+const hoverLine = (text: string) => {
+  const root = lexical('Body').getRootElement()!
+  const top = (rowAt += 100)
+  for (let el: HTMLElement | null = within(root).getByText(text); el && el !== root; el = el.parentElement)
+    el.getBoundingClientRect = () => ({ top, bottom: top + 20, left: 40, right: 600, width: 560, height: 20, x: 40, y: top, toJSON: () => ({}) })
+  fireEvent.pointerMove(root, { clientY: top + 10 })
+}
+
 const guideHeading = { name: 'Set up a runner to start talking' }
 const runnerWords = /runner|러너|에이전트|Claude Code|Ollama|OpenAI-compatible/i
 
 describe('asking the agent from a line of the note', () => {
   const ASK = 'Ask the agent about this line'
-  const hoverLine = (text: string) => fireEvent.pointerMove(within(lexical('Body').getRootElement()!).getByText(text))
+  const openNote = async (title: string) => {
+    fireEvent.click(await row(title))
+    await waitFor(() => expect(titleField().value).toBe(title))
+  }
+  const askFrom = (text: string) => {
+    hoverLine(text)
+    fireEvent.click(screen.getByRole('button', { name: ASK }))
+  }
+  const chats = (f: ReturnType<typeof createFakeApi>) =>
+    f.calls.filter((c) => c.name === 'openChat').map((c) => c.args as { id: string; title: string; context: unknown; instructions: string; quote?: string; workspaceId?: string })
   const say = async (chat: HTMLElement, text: string) => {
     const box = within(chat).getByRole('textbox')
     box.textContent = text
     fireEvent.input(box)
     fireEvent.click(await within(chat).findByRole('button', { name: 'Send' }))
   }
+  /** The memo window and the chat window side by side, as the app shows them: two pages on one app. */
+  const withChatWindow = (f: ReturnType<typeof createFakeApi>) => {
+    // A window opened before any call: nothing was handed to its page.
+    delete window.__APP_CHAT__
+    const host = document.createElement('div')
+    document.body.append(host)
+    render(<App api={f.api} lang="en" screen="chat" />, { container: host })
+    return host
+  }
 
-  it('gives the hovered line its button, which opens the small chat about the open note with that line quoted', async () => {
-    show('notes')
-    fireEvent.click(await row('Groceries'))
-    await waitFor(() => expect(titleField().value).toBe('Groceries'))
+  it('gives the hovered line its button, which opens the chat window on the note’s conversation with that line', async () => {
+    const f = show('notes')
+    await openNote('Groceries')
     expect(screen.queryByRole('button', { name: ASK })).toBeNull()
 
-    hoverLine('Eggs')
-    fireEvent.click(screen.getByRole('button', { name: ASK }))
+    askFrom('Eggs')
 
-    const chat = await screen.findByRole('dialog', { name: 'Chat with the agent — Groceries' })
-    expect(within(chat).getByTestId('mini-quote').textContent).toBe('Eggs')
-    // The note is still there to edit: the window is not modal.
-    expect(chat.getAttribute('aria-modal')).toBe('false')
-    fireEvent.click(within(chat).getByRole('button', { name: 'Close' }))
-    expect(screen.queryByRole('dialog')).toBeNull()
+    await waitFor(() => expect(chats(f)).toHaveLength(1))
+    const call = chats(f)[0]!
+    expect(call).toMatchObject({ title: 'Groceries', context: { kind: 'note', id: 'note_1', title: 'Groceries' }, quote: 'Eggs' })
+    expect(call.id).toMatch(/^conv_[A-Za-z0-9_-]{22}$/)
+    // The agent is told which note by its id; the note's text is not in its instructions.
+    expect(call.instructions).toContain('note_1')
+    expect(call.instructions).not.toMatch(/Eggs|Milk/)
+    // Nothing of the conversation is drawn in the memo window.
+    expect(screen.queryByTestId('agent-mini-chat')).toBeNull()
   })
 
-  it('stores what was typed, starts the conversation about the note, and shows the note as the agent rewrote it after the approval', async () => {
+  it('makes the conversation’s id once and keeps it with the note: every later call names the same one', async () => {
     const f = show('notes')
-    fireEvent.click(await row('Groceries'))
-    await waitFor(() => expect(titleField().value).toBe('Groceries'))
+    await openNote('Groceries')
+    askFrom('Eggs')
+    await waitFor(() => expect(chats(f)).toHaveLength(1))
+    const id = chats(f)[0]!.id
+    expect(f.calls.filter((c) => c.name === 'setNoteChat').map((c) => c.args)).toEqual([{ id: 'note_1', chatId: id }])
+
+    askFrom('Milk')
+    await waitFor(() => expect(chats(f)).toHaveLength(2))
+    // Away and back: the note read from the store still has it.
+    await openNote('Reading list')
+    await openNote('Groceries')
+    askFrom('Apples')
+    await waitFor(() => expect(chats(f)).toHaveLength(3))
+
+    expect(chats(f).map((c) => [c.id, c.quote])).toEqual([[id, 'Eggs'], [id, 'Milk'], [id, 'Apples']])
+    expect(f.calls.filter((c) => c.name === 'setNoteChat')).toHaveLength(1)
+    // Keeping it is not an edit of the note.
+    expect(updates(f)).toEqual([])
+    // Another note has a conversation of its own.
+    await openNote('Reading list')
+    askFrom('The Pragmatic Programmer')
+    await waitFor(() => expect(chats(f)).toHaveLength(4))
+    expect(chats(f)[3]!.id).not.toBe(id)
+  })
+
+  it('stores what was typed before the chat window opens, and opens nothing when it cannot be stored', async () => {
+    const f = show('notes')
+    await openNote('Groceries')
     typeAtEnd(lexical('Body'), ' and bread')
-    const start = f.api.agent.start
-    const started: Array<{ args: Parameters<typeof start>[0]; stored: unknown }> = []
-    f.api.agent.start = (args) => {
-      started.push({ args, stored: updates(f).at(-1) })
-      return start(args)
-    }
-    hoverLine('Eggs')
-    fireEvent.click(screen.getByRole('button', { name: ASK }))
-    const chat = await screen.findByRole('dialog', { name: 'Chat with the agent — Groceries' })
+    askFrom('Eggs')
+    await waitFor(() => expect(chats(f)).toHaveLength(1))
+    const order = f.calls.map((c) => c.name).filter((n) => n === 'updateNote' || n === 'openChat')
+    expect(order).toEqual(['updateNote', 'openChat'])
+    expect(updates(f)).toEqual([{ id: 'note_1', body: '- Milk\n- Eggs\n- Apples and bread\n' }])
+
+    f.api.updateNote = () => Promise.reject(new Error('storage_locked'))
+    typeAtEnd(lexical('Body'), ' and jam')
+    askFrom('Milk')
+    await screen.findByText(/storage_locked/)
+    expect(chats(f)).toHaveLength(1)
+  })
+
+  it('the chat window starts the conversation with the first message, and the memo window shows the note as the agent rewrote it after the approval', async () => {
+    const f = show('notes')
+    const chat = withChatWindow(f)
+    await openNote('Groceries')
+    askFrom('Eggs')
+    await within(chat).findByText('Groceries')
+    expect(within(chat).getByTestId('mini-quote').textContent).toBe('Eggs')
+    const id = chats(f)[0]!.id
+    // Opening the window started nothing.
+    expect(f.api.agent.sessions.getSnapshot().some((s) => s.id === id)).toBe(false)
 
     await say(chat, 'Please fix this line')
 
-    await waitFor(() => expect(started).toHaveLength(1))
-    expect(started[0]!.args.context).toEqual({ kind: 'note', id: 'note_1', title: 'Groceries' })
-    // The agent is told which note by its id; the note's text is not in its instructions.
-    expect(started[0]!.args.instructions).toContain('note_1')
-    expect(started[0]!.args.instructions).not.toMatch(/Eggs|Milk/)
-    // The edit not yet saved was written first: the agent reads the note from the store.
-    expect(started[0]!.stored).toMatchObject({ id: 'note_1', body: '- Milk\n- Eggs\n- Apples and bread\n' })
+    await waitFor(() => expect(f.api.agent.sessions.getSnapshot().some((s) => s.id === id)).toBe(true))
     // The line went in the user's own message, as a quote.
     await waitFor(() => expect(chat.querySelector('.aui-msg-user blockquote')?.textContent).toContain('Eggs'))
-
     fireEvent.click(await within(chat).findByRole('button', { name: 'Allow once' }))
 
-    await waitFor(() => expect(bodyField().value).toBe('- Milk\n- **Eggs**\n- Apples and bread\n'))
+    await waitFor(() => expect(bodyField().value).toBe('- Milk\n- **Eggs**\n- Apples\n'))
     await within(chat).findByText('The note is changed.')
+    // The same conversation takes the next line, after what was said before.
+    askFrom('Milk')
+    await waitFor(() => expect(within(chat).getByTestId('mini-quote').textContent).toBe('Milk'))
+    await say(chat, 'What about this one?')
+    await waitFor(() => expect(chat.querySelectorAll('.aui-msg-user')).toHaveLength(2))
+    expect(f.api.agent.sessions.getSnapshot().filter((s) => s.context?.id === 'note_1')).toHaveLength(1)
+    chat.remove()
   })
 
   it('holds the note still while the agent works on it, and gives it back afterwards', async () => {
-    show('notes')
-    fireEvent.click(await row('Groceries'))
-    await waitFor(() => expect(titleField().value).toBe('Groceries'))
+    const f = show('notes')
+    const chat = withChatWindow(f)
+    await openNote('Groceries')
     const editable = () => lexical('Body').isEditable()
     expect(editable()).toBe(true)
-    hoverLine('Eggs')
-    fireEvent.click(screen.getByRole('button', { name: ASK }))
-    const chat = await screen.findByRole('dialog', { name: 'Chat with the agent — Groceries' })
+    askFrom('Eggs')
+    await within(chat).findByText('Groceries')
     await say(chat, 'Please fix this line')
     // The approval waits: nothing can be typed under the body the agent is about to replace.
     await within(chat).findByRole('button', { name: 'Allow once' })
-    expect(editable()).toBe(false)
+    await waitFor(() => expect(editable()).toBe(false))
     expect(titleField().readOnly).toBe(true)
     expect(screen.getByText(/The agent is working on this note/)).toBeTruthy()
     // Another note is not held.
-    fireEvent.click(await row('Reading list'))
-    await waitFor(() => expect(titleField().value).toBe('Reading list'))
+    await openNote('Reading list')
     expect(editable()).toBe(true)
-    fireEvent.click(await row('Groceries'))
-    await waitFor(() => expect(titleField().value).toBe('Groceries'))
+    await openNote('Groceries')
     expect(editable()).toBe(false)
 
     fireEvent.click(within(chat).getByRole('button', { name: 'Allow once' }))
@@ -304,34 +394,213 @@ describe('asking the agent from a line of the note', () => {
     await waitFor(() => expect(bodyField().value).toBe('- Milk\n- **Eggs**\n- Apples\n'))
     await waitFor(() => expect(editable()).toBe(true))
     expect(titleField().readOnly).toBe(false)
-  })
-
-  it('does not ask the agent when what was typed could not be stored', async () => {
-    const f = show('notes')
-    fireEvent.click(await row('Groceries'))
-    await waitFor(() => expect(titleField().value).toBe('Groceries'))
-    const start = vi.spyOn(f.api.agent, 'start')
-    f.api.updateNote = () => Promise.reject(new Error('storage_locked'))
-    typeAtEnd(lexical('Body'), ' and bread')
-    hoverLine('Eggs')
-    fireEvent.click(screen.getByRole('button', { name: ASK }))
-    const chat = await screen.findByRole('dialog', { name: 'Chat with the agent — Groceries' })
-    await say(chat, 'Please fix this line')
-    await within(chat).findByText(/storage_locked/)
-    expect(start).not.toHaveBeenCalled()
+    chat.remove()
   })
 
   it('leaves the note as it was when the change is refused', async () => {
-    show('notes')
-    fireEvent.click(await row('Groceries'))
-    await waitFor(() => expect(titleField().value).toBe('Groceries'))
-    hoverLine('Milk')
-    fireEvent.click(screen.getByRole('button', { name: ASK }))
-    const chat = await screen.findByRole('dialog', { name: 'Chat with the agent — Groceries' })
+    const f = show('notes')
+    const chat = withChatWindow(f)
+    await openNote('Groceries')
+    askFrom('Milk')
+    await within(chat).findByText('Groceries')
     await say(chat, 'Please fix this line')
     fireEvent.click(await within(chat).findByRole('button', { name: 'Reject' }))
     await within(chat).findByText('I did not change the note.')
     expect(bodyField().value).toBe('- Milk\n- Eggs\n- Apples\n')
+    chat.remove()
+  })
+})
+
+describe('a note’s work folder', () => {
+  const FOLDER = 'Choose a work folder'
+  type Topic = { id: string; instructions: string; workspaceId?: string; quote?: string; context?: unknown }
+  const openNote = async (title: string) => {
+    fireEvent.click(await row(title))
+    await waitFor(() => expect(titleField().value).toBe(title))
+  }
+  /** The memo window over the fake, with its calls of `openChat` watched: the asks, and the turns (`retarget`). */
+  const memo = async () => {
+    const f = show('notes')
+    const openChat = vi.spyOn(f.api, 'openChat')
+    const calls = (retarget: boolean) =>
+      openChat.mock.calls.filter((c) => !!(c as unknown[])[1] === retarget).map((c) => c[0] as Topic)
+    await openNote('Groceries')
+    return { f, asks: () => calls(false), turns: () => calls(true) }
+  }
+  const askNow = async (asks: () => Topic[]) => {
+    hoverLine('Milk')
+    const before = asks().length
+    fireEvent.click(screen.getByRole('button', { name: 'Ask the agent about this line' }))
+    await waitFor(() => expect(asks()).toHaveLength(before + 1))
+    return asks().at(-1)!
+  }
+  const chatIds = (f: ReturnType<typeof createFakeApi>) =>
+    f.calls.filter((c) => c.name === 'setNoteChat').map((c) => c.args as { chatId: string; replace?: boolean })
+  const started = (f: ReturnType<typeof createFakeApi>, id: string) =>
+    act(() => f.api.agent.start({ conversationId: id, context: { kind: 'note', id: 'note_1', title: 'Groceries' } }).then(() => {}))
+  const startOver = async () => fireEvent.click(within(await screen.findByRole('alertdialog')).getByRole('button', { name: 'Start over' }))
+
+  it('is chosen in the app’s folder dialog, shows by name, and goes to the chat window with the note', async () => {
+    const { f, asks, turns } = await memo()
+    // No folder yet, and no conversation id: choosing one asks nothing and turns no chat window.
+    await click(FOLDER)
+    await screen.findByRole('button', { name: 'notes/note_1' })
+    expect(f.calls).toContainEqual({ name: 'registerFolder', args: { origin: 'app://bundled', key: 'notes/note_1' } })
+    expect(screen.queryByRole('alertdialog')).toBeNull()
+    expect(turns()).toEqual([])
+    const call = await askNow(asks)
+    const [folder] = (await f.api.agent.listWorkspaces()).filter((w) => w.key === 'notes/note_1')
+    expect(call.workspaceId).toBe(folder!.id)
+    expect(call.instructions).toMatch(/folder the user chose for this note/)
+    // Another note has no folder of its own.
+    await openNote('Reading list')
+    expect(screen.getByRole('button', { name: FOLDER })).toBeTruthy()
+  })
+
+  it('gives a note with a conversation id a new one, though this window has not seen the conversation start', async () => {
+    const { f, asks, turns } = await memo()
+    const first = await askNow(asks)
+    expect(first.workspaceId).toBeUndefined()
+    // Started in the chat window, not yet in this window's list: no question, but a new id all the same.
+    await click(FOLDER)
+    await screen.findByRole('button', { name: 'notes/note_1' })
+    expect(screen.queryByRole('alertdialog')).toBeNull()
+    await waitFor(() => expect(chatIds(f)).toHaveLength(2))
+    expect(chatIds(f)[1]).toMatchObject({ replace: true })
+    expect(chatIds(f)[1]!.chatId).not.toBe(first.id)
+    // An open chat window on the note turns to it, with its folder, and no quote.
+    await waitFor(() => expect(turns()).toHaveLength(1))
+    expect(turns()[0]).toMatchObject({ id: chatIds(f)[1]!.chatId, context: { kind: 'note', id: 'note_1' }, workspaceId: expect.stringMatching(/^wks_/) })
+    expect(turns()[0]!.quote).toBeUndefined()
+  })
+
+  it('starts the note’s conversation over, after the question, once the conversation had started', async () => {
+    const { f, asks, turns } = await memo()
+    const first = (await askNow(asks)).id
+    await started(f, first)
+    const register = vi.spyOn(f.api, 'registerFolder')
+
+    await click(FOLDER)
+    const question = await screen.findByRole('alertdialog')
+    expect(question.textContent).toMatch(/cannot go on in the new one.*stays in the conversation window’s list/)
+    fireEvent.click(within(question).getByRole('button', { name: 'Cancel' }))
+    expect(register).not.toHaveBeenCalled()
+
+    await click(FOLDER)
+    await startOver()
+    await screen.findByRole('button', { name: 'notes/note_1' })
+    await waitFor(() => expect(chatIds(f)).toHaveLength(2))
+    const second = chatIds(f)[1]!
+    expect(second).toMatchObject({ replace: true })
+    expect(second.chatId).not.toBe(first)
+    const call = await askNow(asks)
+    expect(call.id).toBe(second.chatId)
+    expect(call.workspaceId).toMatch(/^wks_/)
+
+    // Cleared, from the folder's menu: the question says the old conversation cannot go on; once
+    // more a new conversation, without a folder, and the chat window turns to it.
+    await started(f, call.id)
+    const remove = vi.spyOn(f.api, 'removeFolder')
+    await click('notes/note_1')
+    fireEvent.click(await screen.findByRole('menuitem', { name: 'Clear folder' }))
+    expect((await screen.findByRole('alertdialog')).textContent).toMatch(/can only be read/)
+    await startOver()
+    await screen.findByRole('button', { name: FOLDER })
+    expect(remove).toHaveBeenCalledWith(call.workspaceId)
+    await waitFor(() => expect(chatIds(f)).toHaveLength(3))
+    await waitFor(() => expect(turns().at(-1)?.id).toBe(chatIds(f)[2]!.chatId))
+    expect(turns().at(-1)!.workspaceId).toBeUndefined()
+    const third = await askNow(asks)
+    expect(third.id).toBe(chatIds(f)[2]!.chatId)
+    expect(third.workspaceId).toBeUndefined()
+  })
+
+  it('cannot be changed while the agent works on the note', async () => {
+    const { f, asks } = await memo()
+    const chat = document.createElement('div')
+    document.body.append(chat)
+    delete window.__APP_CHAT__
+    render(<App api={f.api} lang="en" screen="chat" />, { container: chat })
+    await askNow(asks)
+    const box = await within(chat).findByRole('textbox')
+    box.textContent = 'Please fix this line'
+    fireEvent.input(box)
+    fireEvent.click(await within(chat).findByRole('button', { name: 'Send' }))
+    // Waiting for the approval: the folder stays as it is.
+    await within(chat).findByRole('button', { name: 'Allow once' })
+    const off = () => {
+      const b = screen.getByRole('button', { name: FOLDER }) as HTMLButtonElement
+      return b.disabled || b.getAttribute('aria-disabled') === 'true'
+    }
+    await waitFor(() => expect(off()).toBe(true))
+    const register = vi.spyOn(f.api, 'registerFolder')
+    fireEvent.click(screen.getByRole('button', { name: FOLDER }))
+    await act(async () => {})
+    expect(register).not.toHaveBeenCalled()
+    fireEvent.click(within(chat).getByRole('button', { name: 'Reject' }))
+    await waitFor(() => expect(off()).toBe(false))
+    chat.remove()
+  })
+
+  it('a tab with unsaved edits asks on the conversation another tab gave the note', async () => {
+    const { f, asks } = await memo()
+    await askNow(asks)
+    // Another tab started the note over: this one heard nothing, and has typing of its own.
+    const other = 'conv_BBBBBBBBBBBBBBBBBBBBBB'
+    await f.api.setNoteChat('note_1', other, true)
+    typeAtEnd(lexical('Body'), ' and bread')
+    expect((await askNow(asks)).id).toBe(other)
+  })
+
+  it('changes nothing, and says nothing, when the folder dialog is cancelled — and leaves no empty workspace', async () => {
+    const { f } = await memo()
+    // The app makes the workspace's row before its dialog: a cancelled first choice leaves it without a folder.
+    let rows = [{ id: 'wks_empty', key: 'notes/note_1', hasRoot: false }]
+    vi.spyOn(f.api.agent, 'listWorkspaces').mockImplementation(async () => [...rows])
+    const remove = vi.spyOn(f.api, 'removeFolder').mockImplementation(async (id) => void (rows = rows.filter((r) => r.id !== id)))
+    f.api.registerFolder = () => Promise.reject(Object.assign(new Error('cancelled'), { rejectionCode: 'native_confirm_required' }))
+    await click(FOLDER)
+    await waitFor(() => expect(remove).toHaveBeenCalledWith('wks_empty'))
+    expect(screen.getByRole('button', { name: FOLDER })).toBeTruthy()
+    expect(screen.queryByText('Could not finish')).toBeNull()
+  })
+
+  it('goes with its note when the note is deleted, an empty row too', async () => {
+    const { f } = await memo()
+    await click(FOLDER)
+    await screen.findByRole('button', { name: 'notes/note_1' })
+    const remove = vi.spyOn(f.api, 'removeFolder')
+    await click('Delete')
+    fireEvent.click(within(await screen.findByRole('alertdialog')).getByRole('button', { name: 'Delete' }))
+    await waitFor(() => expect(remove).toHaveBeenCalledTimes(1))
+    expect((await f.api.agent.listWorkspaces()).some((w) => w.key === 'notes/note_1')).toBe(false)
+    // A note whose row has no folder: still removed, by its key.
+    fireEvent.click(await row('Trip to Busan'))
+    await waitFor(() => expect(titleField().value).toBe('Trip to Busan'))
+    const rows = [{ id: 'wks_empty4', key: 'notes/note_4', hasRoot: false }]
+    vi.spyOn(f.api.agent, 'listWorkspaces').mockImplementation(async () => [...rows])
+    await click('Delete')
+    fireEvent.click(within(await screen.findByRole('alertdialog')).getByRole('button', { name: 'Delete' }))
+    await waitFor(() => expect(remove).toHaveBeenCalledWith('wks_empty4'))
+  })
+})
+
+describe('the chat window', () => {
+  it('waits for a call, and shows the one its page was opened with', async () => {
+    delete window.__APP_CHAT__
+    const empty = show('chat')
+    await screen.findByText('The conversation opens here')
+    empty.api.agent.dispose()
+    document.body.innerHTML = ''
+
+    window.__APP_CHAT__ = { id: 'conv_AAAAAAAAAAAAAAAAAAAAAA', title: 'Trip to Busan', quote: 'Hotel', context: { kind: 'note', id: 'note_4' } }
+    show('chat')
+    await screen.findByText('Trip to Busan')
+    expect(screen.getByTestId('mini-quote').textContent).toBe('Hotel')
+    // Something that is not a call changes nothing.
+    act(() => void window.dispatchEvent(new CustomEvent('app-chat', { detail: { title: 'no id' } })))
+    expect(screen.getByTestId('mini-quote').textContent).toBe('Hotel')
+    delete window.__APP_CHAT__
   })
 })
 
@@ -586,6 +855,8 @@ it('binds the window and notes commands with the contract’s argument shapes', 
   await api.addNote({ title: 'T' })
   await api.updateNote('n1', { body: '# x', pinned: true })
   await api.deleteNote('n1')
+  await api.setNoteChat('n1', 'conv_x')
+  await api.setNoteChat('n1', 'conv_y', true)
   await api.openWindow('guide')
   await api.runnerStatus()
   await api.closeRunnerGuide()
@@ -599,6 +870,8 @@ it('binds the window and notes commands with the contract’s argument shapes', 
     ['notes_add', { input: { title: 'T' } }],
     ['notes_update', { id: 'n1', patch: { body: '# x', pinned: true } }],
     ['notes_delete', { id: 'n1' }],
+    ['notes_set_chat', { id: 'n1', chatId: 'conv_x', replace: false }],
+    ['notes_set_chat', { id: 'n1', chatId: 'conv_y', replace: true }],
     ['open_app_window', { window: 'guide', section: null, conversationId: null }],
     ['runner_guide_status'],
     ['runner_guide_close'],

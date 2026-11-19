@@ -30,8 +30,8 @@ describe('bundled entry', () => {
     expect(agentCalls().filter((c) => c === 'agent_window_status')).toHaveLength(1)
     expect(agentCalls().every((c) => ['agent_window_status', 'agent_window_attach', 'agent_loopback_frame'].includes(c))).toBe(true)
   })
-  // The memo window too: the small chat a line of a note opens holds a conversation.
-  it.each(['agent', 'notes'] as const)('the %s window asks the app over this window IPC', async (screen) => {
+  // The memo window too (it watches the agent's work on the open note), and the chat window, which holds the small chat.
+  it.each(['agent', 'notes', 'chat'] as const)('the %s window asks the app over this window IPC', async (screen) => {
     document.body.innerHTML = '<div id="root"></div>'
     mount(screen)
     await waitFor(() => expect(agentCalls()).toContain('agent_window_status'))

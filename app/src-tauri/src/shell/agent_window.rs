@@ -150,13 +150,13 @@ pub enum Trust {
     Standalone,
 }
 
-/// The windows a bundled page takes the agent in: the agent, settings and memo windows (the memo
-/// window holds a small chat opened from a line of a note), and the server windows with that
+/// The windows a bundled page takes the agent in: the agent, settings and chat windows (the chat
+/// window is the small chat a line of a note opens), the memo window, and the server windows with that
 /// module. Not the runner guide, the confirmation or log window, and not an external window,
 /// whatever page they show.
 fn takes_the_agent(label: &str) -> bool {
     use super::app_windows::AppWindow;
-    is_server_window(label) || matches!(AppWindow::from_label(label), Some(AppWindow::Agent | AppWindow::Settings | AppWindow::Notes))
+    is_server_window(label) || matches!(AppWindow::from_label(label), Some(AppWindow::Agent | AppWindow::Settings | AppWindow::Notes | AppWindow::Chat))
 }
 
 /// A window that shows servers. None without the `servers` module, so no web origin is ever a
@@ -530,6 +530,10 @@ mod tests {
             // T1.
             ("settings", BUNDLED, true, false, Ok(Trust::Bundled)),
             ("agent", BUNDLED, true, true, Ok(Trust::Bundled)),
+            // The small chat window a line of a note opens.
+            ("chat", BUNDLED, true, false, Ok(Trust::Bundled)),
+            ("chat", BUNDLED, false, false, Err(Refusal::NotServerWindow)),
+            ("chat", OWN, false, true, Err(Refusal::NotServerWindow)),
             // The memo window holds a small chat, and so does each further memo tab.
             ("notes", BUNDLED, true, false, Ok(Trust::Bundled)),
             ("notes-2", BUNDLED, true, false, Ok(Trust::Bundled)),

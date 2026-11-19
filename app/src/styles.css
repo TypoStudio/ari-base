@@ -343,6 +343,9 @@ dialog .actions {
   content: ' · ';
 }
 .note-pane {
+  /* The column left of the note's text where the agent's line button stands (AgentLineButton):
+     its 24px and some air. The title stands at the text's edge. */
+  --note-gutter: 40px;
   margin: var(--spacing-3) var(--spacing-3) var(--spacing-3) 0;
   background: var(--screen-surface);
   border: 1px solid var(--screen-border);
@@ -358,30 +361,63 @@ dialog .actions {
 }
 .note-pane-head {
   display: flex;
-  flex-wrap: wrap;
   align-items: center;
   gap: var(--spacing-3);
-  padding: var(--spacing-4) var(--spacing-4) var(--spacing-3) var(--spacing-6);
+  padding: var(--spacing-4) var(--spacing-4) var(--spacing-3) var(--note-gutter);
 }
-.note-title {
-  flex: 1 1 14rem;
+/* The title and, right after it, its save status; the buttons stay at the far end. */
+.note-heading {
+  flex: 1 1 auto;
   min-width: 0;
-  border: 0;
-  padding: 0;
-  background: transparent;
+  display: flex;
+  align-items: center;
+  gap: var(--spacing-3);
+}
+/* The title field is as wide as its text, up to the room there is: a hidden copy of the text sizes
+   the one grid cell both stand in (WKWebView has no `field-sizing: content`). */
+.note-title-fit {
+  display: inline-grid;
+  min-width: 0;
   color: var(--screen-text);
   font-family: var(--font-family-heading);
   font-size: var(--text-heading-2-size);
   font-weight: 600;
+}
+.note-title-fit::after {
+  content: attr(data-text) ' ';
+  grid-area: 1 / 1;
+  visibility: hidden;
+  white-space: pre;
+  overflow: hidden;
+}
+.note-title {
+  grid-area: 1 / 1;
+  min-width: 0;
+  width: 100%;
+  border: 0;
+  padding: 0;
+  background: transparent;
+  color: inherit;
+  font: inherit;
   outline: none;
 }
 .note-title::placeholder {
   color: var(--color-text-secondary);
 }
 .save-status {
+  flex: none;
   white-space: nowrap;
-  min-width: 4.5em;
-  text-align: end;
+}
+.note-pane-head > .actions {
+  flex: none;
+  flex-wrap: nowrap;
+}
+/* A chosen work folder shows its name beside its icon, cut short (the whole name is in the tooltip). */
+.note-folder {
+  max-width: 12rem;
+}
+.note-folder > span {
+  min-width: 0;
 }
 .note-editor {
   flex: 1;
@@ -415,7 +451,7 @@ dialog .actions {
   overflow: auto;
   display: flex;
   flex-direction: column;
-  padding: var(--spacing-4) var(--spacing-6) var(--spacing-6);
+  padding: var(--spacing-4) 0 var(--spacing-6);
 }
 .note-editor .astryx-rich-text-editor > div:has([data-lexical-editor]) > div {
   flex: 1 0 auto;
@@ -426,6 +462,18 @@ dialog .actions {
   flex: 1 0 auto;
   line-height: 1.7;
 }
+/* The text's sides are its own padding — the gutter on the left — not the scroller's: the line
+   button follows the pointer across the whole row, gutter and end margin too. The design system
+   zeroes the editor's padding at a higher weight than a page's rule. Its placeholder lines up. */
+.note-editor [data-lexical-editor],
+.note-editor [data-lexical-editor] + [aria-hidden='true'] {
+  padding-inline: var(--note-gutter) var(--spacing-6) !important;
+}
+/* The design system holds a document's prose to a reading measure (680px) while its code and
+   tables span the editor. A note fills its pane: every block is as wide as the pane. */
+.note-editor [data-lexical-editor] :is(p, h1, h2, h3, h4, h5, h6, blockquote, ul, ol) {
+  max-width: none;
+}
 /* Markdown has no underline: the editor keeps none (MarkdownEditor.tsx), so its button is left out. */
 .note-editor [role='toolbar'] button:is([aria-label='Underline'], [aria-label='밑줄']) {
   display: none;
@@ -433,6 +481,25 @@ dialog .actions {
 .note-pane-empty {
   margin: auto;
   padding: var(--spacing-6);
+}
+/* The chat window: a title strip, then the small chat filling the window. */
+.chat-page {
+  display: flex;
+  flex-direction: column;
+  height: 100dvh;
+  background: var(--screen-surface);
+}
+.chat-page > :not(.chat-page-head):not(.aui-mini) {
+  margin: auto;
+}
+.chat-page-head {
+  flex: none;
+  padding: var(--spacing-2) var(--spacing-4);
+  border-bottom: 1px solid var(--screen-border);
+  font-weight: var(--font-weight-semibold);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 .guide-page {
   max-width: none;

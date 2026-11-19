@@ -422,6 +422,11 @@ pub fn run() {
             notes::commands::notes_add,
             notes::commands::notes_update,
             notes::commands::notes_delete,
+            notes::commands::notes_set_chat,
+            // The memo window's way to the small chat window. Who may call it: `command_names::CHAT_NAV`.
+            shell::app_windows::open_chat_window,
+            // The chat window's page growing its window with its message box. Who may call it: `command_names::CHAT_WINDOW`.
+            shell::app_windows::chat_window_grow,
             // The runner guide's page (`shell::runner_guide`). Who may call them: `command_names::RUNNER_GUIDE`.
             shell::runner_guide::runner_guide_status,
             shell::runner_guide::runner_guide_close,
@@ -887,6 +892,7 @@ mod tests {
             (super::SETTINGS_LABEL, include_str!("../capabilities/app-nav.json")),
             ("agent", include_str!("../capabilities/agent.json")),
             ("guide", include_str!("../capabilities/guide.json")),
+            ("chat", include_str!("../capabilities/chat.json")),
             (super::LOGS_LABEL, include_str!("../capabilities/logs.json")),
             (crate::runtime::confirm_window::LABEL, include_str!("../capabilities/confirm.json")),
         ] {

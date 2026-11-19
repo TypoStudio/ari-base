@@ -18,6 +18,9 @@
 //! every note of the origin in memory and matches there, which is quick for a personal collection
 //! (thousands of notes) and is what keeps the text sealed.
 //!
+//! The conversation a note's line chat holds (`chat_id`) is sealed with the text and is the screen's
+//! alone: the agent's tools neither show nor take it.
+//!
 //! The earlier sample also sealed a summary and tags. They are not read any more: a note sealed with
 //! them keeps them in its blob until it is next saved, which writes the title and body alone.
 
@@ -58,6 +61,10 @@ pub struct Note {
     /// Markdown, exactly as written.
     pub body: String,
     pub pinned: bool,
+    /// The id of the conversation the memo window's small chat holds about this note, once it has
+    /// one. Set by the screen (`notes_set_chat`), never by the agent, and not given to it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub chat_id: Option<String>,
     pub created_at: u64,
     pub updated_at: u64,
 }
@@ -80,6 +87,8 @@ pub struct NoteSummary {
 struct Sealed {
     title: String,
     body: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    chat_id: Option<String>,
 }
 
 /// A note to add.
@@ -194,8 +203,8 @@ fn all(storage: &Storage) -> Result<Vec<Note>, NoteError> {
         .map_err(unavailable)?;
     rows.into_iter()
         .map(|(id, created, updated, pinned, blob)| {
-            let Sealed { title, body } = open(storage, &id, &blob)?;
-            Ok(Note { id, title, body, pinned, created_at: created as u64, updated_at: updated as u64 })
+            let Sealed { title, body, chat_id } = open(storage, &id, &blob)?;
+            Ok(Note { id, title, body, pinned, chat_id, created_at: created as u64, updated_at: updated as u64 })
         })
         .collect()
 }
@@ -285,8 +294,8 @@ pub fn get(storage: &Storage, id: &str) -> Result<Option<Note>, NoteError> {
         .optional()
         .map_err(unavailable)?;
     row.map(|(created, updated, pinned, blob)| {
-        let Sealed { title, body } = open(storage, id, &blob)?;
-        Ok(Note { id: id.to_string(), title, body, pinned, created_at: created as u64, updated_at: updated as u64 })
+        let Sealed { title, body, chat_id } = open(storage, id, &blob)?;
+        Ok(Note { id: id.to_string(), title, body, pinned, chat_id, created_at: created as u64, updated_at: updated as u64 })
     })
     .transpose()
 }
@@ -294,7 +303,7 @@ pub fn get(storage: &Storage, id: &str) -> Result<Option<Note>, NoteError> {
 /// Adds a note. The origin's row must exist (the commands make sure of it; a tool call comes from a
 /// conversation of that origin, which has one).
 pub fn add(storage: &Storage, new: NewNote) -> Result<Note, NoteError> {
-    let sealed = Sealed { title: new.title, body: new.body };
+    let sealed = Sealed { title: new.title, body: new.body, chat_id: None };
     check(&sealed)?;
     let id = new_id();
     let now = now_ms();
@@ -306,7 +315,7 @@ pub fn add(storage: &Storage, new: NewNote) -> Result<Note, NoteError> {
             rusqlite::params![ORIGIN, id, now as i64, blob],
         )
         .map_err(unavailable)?;
-    Ok(Note { id, title: sealed.title, body: sealed.body, pinned: false, created_at: now, updated_at: now })
+    Ok(Note { id, title: sealed.title, body: sealed.body, pinned: false, chat_id: None, created_at: now, updated_at: now })
 }
 
 /// Changes a note's title, body or pin.
@@ -314,7 +323,7 @@ pub fn update(storage: &Storage, id: &str, patch: NotePatch) -> Result<Note, Not
     let current = get(storage, id)?.ok_or(NoteError::NotFound)?;
     let edited = patch.title.as_ref().is_some_and(|t| *t != current.title)
         || patch.body.as_ref().is_some_and(|b| *b != current.body);
-    let sealed = Sealed { title: patch.title.unwrap_or(current.title), body: patch.body.unwrap_or(current.body) };
+    let sealed = Sealed { title: patch.title.unwrap_or(current.title), body: patch.body.unwrap_or(current.body), chat_id: current.chat_id };
     check(&sealed)?;
     let pinned = patch.pinned.unwrap_or(current.pinned);
     let updated_at = if edited { now_ms().max(current.updated_at + 1) } else { current.updated_at };
@@ -326,7 +335,38 @@ pub fn update(storage: &Storage, id: &str, patch: NotePatch) -> Result<Note, Not
             rusqlite::params![ORIGIN, id, blob, updated_at as i64, pinned],
         )
         .map_err(unavailable)?;
-    Ok(Note { id: id.to_string(), title: sealed.title, body: sealed.body, pinned, created_at: current.created_at, updated_at })
+    Ok(Note { id: id.to_string(), title: sealed.title, body: sealed.body, pinned, chat_id: sealed.chat_id, created_at: current.created_at, updated_at })
+}
+
+/// Keeps `chat_id`, a conversation id, with a note. Not an edit: the note's place in the list (`updated_at`)
+/// does not move. The first id a note is given stays: a second window that had not heard of it yet
+/// and brings one of its own is answered the note as it is, so the note's conversation is one.
+pub fn set_chat(storage: &Storage, id: &str, chat_id: &str) -> Result<Note, NoteError> {
+    keep_chat(storage, id, chat_id, false)
+}
+
+/// Gives a note a new conversation in place of the one it has: the screen starts the note's
+/// conversation over on purpose (its work folder changed, and a conversation's folder is fixed at
+/// its start). The earlier conversation stays the app's, only no longer the note's.
+pub fn replace_chat(storage: &Storage, id: &str, chat_id: &str) -> Result<Note, NoteError> {
+    keep_chat(storage, id, chat_id, true)
+}
+
+fn keep_chat(storage: &Storage, id: &str, chat_id: &str, replace: bool) -> Result<Note, NoteError> {
+    if !(chat_id.starts_with("conv_") && crate::runtime::ids::ConversationId::parse(chat_id).is_ok()) {
+        return Err(NoteError::Invalid("chat id must be a conversation id".into()));
+    }
+    let current = get(storage, id)?.ok_or(NoteError::NotFound)?;
+    if current.chat_id.is_some() && !replace {
+        return Ok(current);
+    }
+    let sealed = Sealed { title: current.title, body: current.body, chat_id: Some(chat_id.to_string()) };
+    let blob = seal(storage, id, &sealed)?;
+    storage
+        .conn()
+        .execute("UPDATE notes SET note_blob = ?3 WHERE origin = ?1 AND id = ?2", rusqlite::params![ORIGIN, id, blob])
+        .map_err(unavailable)?;
+    Ok(Note { id: id.to_string(), title: sealed.title, body: sealed.body, pinned: current.pinned, chat_id: sealed.chat_id, created_at: current.created_at, updated_at: current.updated_at })
 }
 
 /// Deletes a note; `false` when there was none.

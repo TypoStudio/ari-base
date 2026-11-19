@@ -748,6 +748,9 @@ mod tests {
         assert_eq!(notes(&f.ctx).iter().map(|n| n.title.as_str()).collect::<Vec<_>>(), ["kept"]);
         assert!(TOLD.load(Ordering::SeqCst) > told, "a yes tells the memo window");
         let id = notes(&f.ctx)[0].id.clone();
+        // The screen keeps a chat id with the note; the agent is never shown it.
+        const CHAT: &str = "conv_eBDSuDrJ2V6vMAmsykyHJg";
+        crate::notes::set_chat(&f.ctx.storage().expect("store"), &id, CHAT).expect("chat id");
 
         // Reads ask nobody.
         let listed = f.call_now(BUNDLED_ORIGIN, "list_notes", json!({})).await;
@@ -756,6 +759,9 @@ mod tests {
         assert!(found.ok && found.text.contains(&id), "{}", found.text);
         let read = f.call_now(BUNDLED_ORIGIN, "read_note", json!({ "id": id })).await;
         assert!(read.ok && read.text.contains("- [ ] 자료"), "{}", read.text);
+        for seen in [&listed, &found, &read] {
+            assert!(!seen.text.contains(CHAT) && !seen.text.contains("chatId"), "{}", seen.text);
+        }
         let missing = f.call_now(BUNDLED_ORIGIN, "read_note", json!({ "id": "note_0000000000000000" })).await;
         assert!(!missing.ok, "{}", missing.text);
         assert!(f.pending(BUNDLED_ORIGIN).is_empty(), "a read asks nobody");
@@ -769,13 +775,17 @@ mod tests {
         let call = f.call(BUNDLED_ORIGIN, "update_note", json!({ "id": id, "body": "new body", "pinned": true }), Cancel::new());
         let record = f.prompt(BUNDLED_ORIGIN).await;
         f.respond(BUNDLED_ORIGIN, &record, &record.request_hash, Decision::Allow).await.unwrap();
-        assert!(call.await.unwrap().ok);
+        let outcome = call.await.unwrap();
+        assert!(outcome.ok && !outcome.text.contains(CHAT) && !outcome.text.contains("chatId"), "{}", outcome.text);
         let note = crate::notes::get(&f.ctx.storage().expect("store"), &id).unwrap().unwrap();
         assert_eq!((note.title.as_str(), note.body.as_str(), note.pinned), ("kept", "new body", true));
+        assert_eq!(note.chat_id.as_deref(), Some(CHAT), "an edit by the agent keeps the screen's chat id");
         // Past the schema nothing is asked: too long a body, an unknown field, no delete tool.
         for (tool, args) in [
             ("update_note", json!({ "id": id, "body": "b".repeat(crate::notes::BODY_MAX + 1) })),
             ("update_note", json!({ "id": id, "summary": "x" })),
+            ("update_note", json!({ "id": id, "chatId": "conv_aaaaaaaaaaaaaaaaaaaaaa" })),
+            ("add_note", json!({ "title": "t", "chatId": CHAT })),
             ("delete_note", json!({ "id": id })),
         ] {
             assert!(!f.call_now(BUNDLED_ORIGIN, tool, args).await.ok, "{tool}");

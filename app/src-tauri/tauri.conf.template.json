@@ -20,6 +20,7 @@
         "app-nav",
         "notes",
         "guide",
+        "chat",
         "agent",
         "ui-boot",
         "confirm",

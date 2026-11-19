@@ -7,10 +7,10 @@ import type {
   SessionDefaultsView,
   WorkspaceFolderView,
 } from '@ari/agent-ui'
-import type { AgentSide } from '@ari/agent-ui'
+import type { AgentSide, MiniChatTopic } from '@ari/agent-ui'
 import type { ConfirmView, DeploymentView, SettingsView, UpdateStatusView, LogLine } from './dto'
 import type { StandaloneView } from './dto'
-export type { AgentSide, ConfirmView, DeploymentView, SettingsView, UpdateStatusView, LogLine, StandaloneView }
+export type { AgentSide, ConfirmView, DeploymentView, SettingsView, UpdateStatusView, LogLine, StandaloneView, WorkspaceFolderView }
 export const BUNDLED_ORIGIN = 'app://bundled' as const
 export type Dispose = () => void
 export interface ServerEntry {
@@ -72,6 +72,11 @@ export interface Note {
   title: string
   body: string
   pinned: boolean
+  /**
+   * The id of the note's conversation with the agent, once the small chat was opened for it
+   * (`setNoteChat`): the note keeps it, so its editing goes on in one conversation.
+   */
+  chatId?: string
   createdAt: number
   updatedAt: number
 }
@@ -191,6 +196,25 @@ export interface AppApi {
   addNote(input: { title: string; body?: string }): Promise<Note>
   updateNote(id: string, patch: NotePatch): Promise<Note>
   deleteNote(id: string): Promise<boolean>
+  /**
+   * Keeps the id of the note's conversation with the note. Not an edit: `updatedAt` stays. The first
+   * id stays, unless `replace`: the screen starts the note's conversation over.
+   */
+  setNoteChat(id: string, chatId: string, replace?: boolean): Promise<Note>
+  /**
+   * Opens the chat window — the small chat, in a window of its own — on the conversation `chat.id`,
+   * or turns the open one to it. The base's: any screen with a subject of its own calls it.
+   * `retarget`: the subject's conversation moved (its id or work folder changed). No window is
+   * opened, shown or focused; an open chat window takes the call only while it shows the same
+   * subject (`context` kind and id), and keeps the quote it shows.
+   */
+  openChat(chat: MiniChatTopic, retarget?: boolean): Promise<void>
+  /**
+   * The chat window's page: its message box takes `extra` CSS px more than at rest (0 to 44, two
+   * lines), and the window is to be that much taller than the page has made it so far. The app
+   * bounds it to the screen and the window's minimum height.
+   */
+  growChatWindow(extra: number): Promise<void>
   runnerStatus(): Promise<RunnerStatusView>
   closeRunnerGuide(): Promise<void>
 }

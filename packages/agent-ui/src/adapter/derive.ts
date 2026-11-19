@@ -38,9 +38,9 @@ import type { Translate } from '../i18n/I18n'
 import type { SessionSummary } from '../types'
 import { toConversationView, toSessionSummaries, type ConversationView } from './viewModels'
 
-/** The session list as rows. Re-made only when the list, the prompts or the runners change. */
+/** The session list as rows. Re-made only when the list, the prompts, the runners or the lost ones change. */
 export function sessionSummaries(store: ReadableStore<SessionState>): ReadableStore<SessionSummary[]> {
-  return derive(store, toSessionSummaries, (s) => [s.list, s.permissions, s.runners])
+  return derive(store, toSessionSummaries, (s) => [s.list, s.permissions, s.runners, s.lost])
 }
 
 /**

@@ -13,9 +13,10 @@ import { Logs } from './screens/Logs'
 import { Standalone } from './screens/Standalone'
 import { Confirm } from './screens/Confirm'
 import { Guide } from './screens/Guide'
+import { Chat } from './screens/Chat'
 import { ErrorNotice, LangProvider, hasModule } from './ui'
 import { editorKo } from './screens/notes/editorKo'
-export type ScreenName = 'notes' | 'home' | 'agent' | 'settings' | 'logs' | 'standalone' | 'confirm' | 'guide'
+export type ScreenName = 'notes' | 'home' | 'agent' | 'settings' | 'logs' | 'standalone' | 'confirm' | 'guide' | 'chat'
 // The app bar of the agent module's windows — the conversation and settings windows — moves between
 // those two. The app's own window (the memo sample) is not listed: it is reached, like these from
 // it, through the native menu and the tray. The memo window carries no bar at all.
@@ -120,6 +121,8 @@ export function App({
                 <Standalone api={api} />
               ) : page === 'guide' ? (
                 <Guide api={api} />
+              ) : page === 'chat' ? (
+                <Chat api={api} />
               ) : (
                 <Confirm api={api} />
               )}

@@ -20,6 +20,7 @@ import type {
   TurnUsage,
 } from '../relay/protocol'
 import type { TurnPage } from '../ask/transcript'
+import { b64 } from '../relay/crypto/keys'
 
 export type { HistoryCursor, ModelPrice, RoleChoice, RoleDefaults, RunnerBilling, RunnerOneshotForm, RunnerToolSupport, TurnPage, TurnUsage }
 
@@ -365,6 +366,11 @@ export interface ConversationContext {
 }
 
 export interface StartSessionArgs {
+  /**
+   * The conversation's id, for a caller that keeps one with its subject and comes back to it
+   * (`newConversationId`). Absent: a new one. The app refuses an id it already has (`scope`).
+   */
+  conversationId?: string
   runnerId: string
   model?: string
   /** Label for lists. Left out, the app uses `context.title`. */
@@ -643,4 +649,13 @@ export interface AgentTransport {
     conversationId: string | null,
     handler: AgentEventHandler<C>,
   ): Promise<Unsubscribe>
+}
+
+/**
+ * A conversation id made by the page (README §1: `conv_` + 22 base64url characters). The page
+ * proposes the id and the app confirms it, so a screen can make one before the conversation
+ * exists, keep it with what the conversation is about, and start under it later.
+ */
+export function newConversationId(): string {
+  return `conv_${b64(crypto.getRandomValues(new Uint8Array(16)))}`
 }

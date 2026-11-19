@@ -1333,6 +1333,45 @@ async fn a_removed_conversation_is_gone_from_the_list_the_reads_and_the_scope() 
     assert_eq!(rejection_of(&event).0, "scope");
 }
 
+/// There is no tombstone: a `conversation.start` naming the id of a removed conversation starts a
+/// fresh one under it. The memo window's chat keeps one id per note and may be asked for again after
+/// the conversation was removed in the agent window.
+#[tokio::test]
+async fn a_removed_conversations_id_can_be_started_again_as_a_fresh_conversation() {
+    if !Path::new("/bin/sh").exists() {
+        return;
+    }
+    let harness = boot().await;
+    let runner_id = fake_runner(&harness).await;
+    no_mcp(&harness, &runner_id).await;
+    let revision = start_conversation(&harness, &runner_id).await;
+    let event = harness
+        .conversation(1, serde_json::json!(revision), serde_json::json!({ "type": "conversation.prompt", "text": "hello" }))
+        .await;
+    assert_eq!(event["type"], "command.completed", "prompt: {event}");
+    let event = harness
+        .conversation(1, serde_json::Value::Null, serde_json::json!({ "type": "conversation.remove" }))
+        .await;
+    assert_eq!(result_of(&event)["removed"], true, "remove: {event}");
+    let listed = harness.get("/v1/conversations").await;
+    assert_eq!(listed["conversations"].as_array().map(|rows| rows.len()), Some(0));
+
+    // The same id, started again.
+    let again = start_conversation(&harness, &runner_id).await;
+    let listed = harness.get("/v1/conversations").await;
+    let rows = listed["conversations"].as_array().expect("rows");
+    assert_eq!(rows.len(), 1, "{listed}");
+    assert_eq!(rows[0]["conversationId"], CONVERSATION);
+    let reply = send(harness.port(), "GET", &format!("/v1/conversations/{CONVERSATION}"), &harness.headers(), None).await;
+    assert_eq!(reply.status, 200, "{}", reply.body);
+    // Fresh: none of the first conversation's turns are in it, and it takes a prompt of its own.
+    assert!(!reply.body.contains("hello"), "{}", reply.body);
+    let event = harness
+        .conversation(1, serde_json::json!(again), serde_json::json!({ "type": "conversation.prompt", "text": "second" }))
+        .await;
+    assert_eq!(event["type"], "command.completed", "prompt after the restart: {event}");
+}
+
 // ---------------------------------------------------------------------------
 // conversation.snapshot's pendingPermissions  (D-8)
 // ---------------------------------------------------------------------------

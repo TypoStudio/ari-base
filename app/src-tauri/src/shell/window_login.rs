@@ -47,6 +47,8 @@ use tauri::{Runtime, Url};
 /// The memo window and the one page whose document may call `command_names::NOTES`.
 pub const NOTES_WINDOW: &str = "notes";
 pub const NOTES_PAGE: &str = "/notes.html";
+/// The chat window's page, the one document that may call `command_names::CHAT_WINDOW`.
+pub const CHAT_PAGE: &str = "/chat.html";
 
 /// The commands answered only to the committed document: the three that hand out or accept a
 /// window's token, and the app window's agent connection (IST-86-4, `shell::agent_window`).
@@ -340,14 +342,21 @@ fn allowed<R: Runtime>(invoke: &Invoke<R>) -> bool {
 /// own origin; the agent commands (`command_names::AGENT_LOCAL`) also for one of the app's own pages
 /// while the window's committed document is a bundled page (T1).
 pub fn passes_gate(command: &str, label: &str, acl: &[ResolvedCommand]) -> bool {
-    if crate::command_names::NOTES.contains(&command) {
-        // The sample feature's screen commands: a memo window's own page and nothing else — not
+    if crate::command_names::NOTES.contains(&command) || crate::command_names::CHAT_NAV.contains(&command) {
+        // The sample feature's screen commands, and the way from them to the chat window: a memo
+        // window's own page and nothing else — not
         // another bundled page that window navigated to, not a frame, not a remote document. The
         // capability already holds them to the windows `notes` and `notes-*`, local callers; a memo
         // window is `notes` or one of the tabs the app made beside it.
         return super::app_windows::is_notes_window(label)
             && caller_is_local(acl)
             && on_bundled_page_at(label, NOTES_PAGE);
+    }
+    if crate::command_names::CHAT_WINDOW.contains(&command) {
+        // The same for the chat window's page and its window's height.
+        return label == super::app_windows::AppWindow::Chat.label()
+            && caller_is_local(acl)
+            && on_bundled_page_at(label, CHAT_PAGE);
     }
     if crate::command_names::RUNNER_GUIDE.contains(&command) {
         // The same for the runner guide's page and its two commands.

@@ -229,7 +229,7 @@ export class FakeAgentTransport implements AgentTransport {
   async startSession(args: StartSessionArgs): Promise<AgentSession> {
     this.take()
     const session: AgentSession = {
-      id: `conv_${this.sessions.length + 1}`,
+      id: args.conversationId ?? `conv_${this.sessions.length + 1}`,
       runnerId: args.runnerId,
       ...(args.title || args.context?.title ? { title: args.title || args.context?.title } : {}),
       ...(args.context ? { context: args.context } : {}),

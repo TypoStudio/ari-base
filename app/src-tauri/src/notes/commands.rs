@@ -60,6 +60,15 @@ pub fn notes_update(app: AppHandle, window: WebviewWindow, id: String, patch: No
     told(&window, with_store(&app, |s| super::update(s, &id, patch)))
 }
 
+/// Keeps the conversation id of the memo window's small chat with the note — or, with `replace`,
+/// puts a new one in place of the note's (the screen started its conversation over). The other memo
+/// tabs are told, as of any write, so a note opened in two of them has the one chat.
+#[tauri::command]
+pub fn notes_set_chat(app: AppHandle, window: WebviewWindow, id: String, chat_id: String, replace: Option<bool>) -> Result<Note, String> {
+    let keep = if replace == Some(true) { super::replace_chat } else { super::set_chat };
+    told(&window, with_store(&app, |s| keep(s, &id, &chat_id)))
+}
+
 #[tauri::command]
 pub fn notes_delete(app: AppHandle, window: WebviewWindow, id: String) -> Result<bool, String> {
     told(&window, with_store(&app, |s| super::delete(s, &id)))

@@ -430,7 +430,7 @@ pub fn setup(app: &AppHandle, background: bool) {
 }
 
 /// The windows whose commits `window_login` is told about: the windows that take the agent — agent,
-/// settings, memo — and with `servers` the shell's, and the runner guide, whose own
+/// settings, memo, chat — and with `servers` the shell's, and the runner guide, whose own
 /// commands answer only their committed page. The agent commands open only for a window whose committed document is a
 /// bundled page, so without this they never would there. Not the confirmation or log window:
 /// neither holds a command that asks.
@@ -438,7 +438,7 @@ pub(crate) fn notes_commits(label: &str) -> bool {
     is_shell_window(label)
         || matches!(
             AppWindow::from_label(label),
-            Some(AppWindow::Notes | AppWindow::Agent | AppWindow::Settings | AppWindow::Guide)
+            Some(AppWindow::Notes | AppWindow::Agent | AppWindow::Settings | AppWindow::Guide | AppWindow::Chat)
         )
 }
 
@@ -454,6 +454,8 @@ pub fn on_page_load(webview: &tauri::Webview, payload: &tauri::webview::PageLoad
     let started = matches!(payload.event(), tauri::webview::PageLoadEvent::Started);
     if started {
         window_login::note_commit(&label, payload.url(), pages::is_picker_url(payload.url()));
+    } else {
+        app_windows::chat_page_loaded(webview);
     }
     // The app's own windows set their own titles and visibility.
     #[cfg(feature = "servers")]

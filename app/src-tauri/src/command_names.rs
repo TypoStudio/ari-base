@@ -12,6 +12,9 @@
 //   APP_NAV           capabilities/app-nav.json                   settings          local pages
 //                     capabilities/agent.json, guide.json         agent, guide      local pages
 //   NOTES             capabilities/notes.json                     notes             local pages
+//   CHAT_NAV          capabilities/notes.json                     notes             local pages
+//   CHAT_WINDOW       capabilities/chat.json (with AGENT_LOCAL,   chat              local pages
+//                     UI_BOOT)
 //   RUNNER_GUIDE      capabilities/guide.json (with APP_NAV,      guide             local pages
 //                     UI_BOOT)
 //   CONFIRM           capabilities/confirm.json                   confirm           local pages
@@ -19,7 +22,7 @@
 //   UI_BOOT           capabilities/ui-boot.json                   settings, confirm, logs (and
 //                     notes.json, agent.json, guide.json; modules/servers/…/ui-boot.json: main, server-*)
 //   AGENT_LOCAL       capabilities/agent-local.json               settings          local pages
-//                     (agent.json, notes.json: agent, notes; modules/servers/…/agent-local.json: main, server-*)
+//                     (agent.json, notes.json, chat.json: agent, notes, chat; modules/servers/…/agent-local.json: main, server-*)
 //   PICKER            modules/servers/…/shell-picker.json         main, server-*    local pages
 //   CONNECTED_SERVER  servers::server_capability                  main, server-*    one remote origin
 //   STANDALONE_PAGE   modules/standalone/…/standalone.json        main, server-*    local pages
@@ -102,6 +105,9 @@ pub const ALL: &[&str] = &[
     "notes_add",
     "notes_update",
     "notes_delete",
+    "notes_set_chat",
+    "open_chat_window",
+    "chat_window_grow",
     "runner_guide_status",
     "runner_guide_close",
     "standalone_status",
@@ -253,7 +259,20 @@ pub const APP_NAV: &[&str] = &["open_app_window"];
 /// The sample feature's screen commands (`crate::notes::commands`): the memo window's page alone.
 /// `capabilities/notes.json` grants them to window `notes` only, and `window_login::passes_gate`
 /// answers them only while that window's committed document is the bundled `notes.html`.
-pub const NOTES: &[&str] = &["notes_list", "notes_get", "notes_add", "notes_update", "notes_delete"];
+pub const NOTES: &[&str] = &["notes_list", "notes_get", "notes_add", "notes_update", "notes_delete", "notes_set_chat"];
+
+/// Opening the small chat window from a line of a note (`shell::app_windows::open_chat_window`): the
+/// memo window's page alone, and not [`APP_NAV`] — the memo window opens no other window of the
+/// agent module. `capabilities/notes.json` grants it to the memo windows only, and
+/// `window_login::passes_gate` answers it only while the calling window's committed document is the
+/// bundled `notes.html`.
+pub const CHAT_NAV: &[&str] = &["open_chat_window"];
+
+/// The chat window's page asking its own window for a little more height as its message box grows
+/// (`shell::app_windows::chat_window_grow`, bounded there). `capabilities/chat.json` grants it to
+/// window `chat` only, and `window_login::passes_gate` answers it only while that window's
+/// committed document is the bundled `chat.html`.
+pub const CHAT_WINDOW: &[&str] = &["chat_window_grow"];
 
 /// The runner guide's page (`shell::runner_guide`): whether a runner is usable, and closing itself.
 /// `capabilities/guide.json` grants them to window `guide` only, and `window_login::passes_gate`

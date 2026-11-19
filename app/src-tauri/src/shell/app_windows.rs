@@ -1,5 +1,6 @@
 //! The app's own windows: 메모 (notes, the one a launch opens), 대화 (agent), 설정 (settings) and
-//! 활동 로그 (logs), and the runner guide (`guide`, see `runner_guide`). One of each, on a bundled page, built at runtime so the app can start with
+//! 활동 로그 (logs), the runner guide (`guide`, see `runner_guide`) and the small chat a line of a
+//! note opens (`chat`, see [`open_chat_window`]). One of each, on a bundled page, built at runtime so the app can start with
 //! nothing on screen. Asking for one that is open brings it forward; closing one hides it, because
 //! the tray is the app and a hidden webview reopens instantly.
 //!
@@ -13,11 +14,16 @@
 //! a tab of the server window the user is in, as the settings and log windows always have.
 //!
 //! What a page may ask for is `open_app_window` (`command_names::APP_NAV`): a window by name, the
-//! settings window's accounts section, or the agent window focused on one conversation. The request
+//! settings window's accounts section, or the agent window focused on one conversation. The chat
+//! window's page may ask its own window for a little more height as its message box grows
+//! ([`chat_window_grow`], `command_names::CHAT_WINDOW`). The request
 //! reaches the page as a value Rust wrote — an init script on creation, an event once it is open —
 //! never as a URL, so no page decides what another one loads.
 
-use tauri::{AppHandle, Manager, WebviewUrl, WebviewWindowBuilder, WindowEvent};
+use serde::{Deserialize, Serialize};
+use tauri::{AppHandle, Manager, WebviewUrl, WebviewWindow, WebviewWindowBuilder, WindowEvent};
+
+use crate::runtime::protocol::{ConversationContext, Instructions};
 
 const PRODUCT: &str = env!("BRAND_PRODUCT_NAME");
 
@@ -31,11 +37,14 @@ pub enum AppWindow {
     /// The runner guide: a small window of its own over the app's main window while no runner is
     /// usable (`shell::runner_guide`). Closing it closes it, rather than hiding it.
     Guide,
+    /// The small chat a line of a note opens: a window of its own that can be moved off the app's
+    /// window, one at a time, opened by the memo window (`open_chat_window`). Closing it closes it.
+    Chat,
 }
 
 impl AppWindow {
-    pub const ALL: [AppWindow; 5] =
-        [AppWindow::Notes, AppWindow::Agent, AppWindow::Settings, AppWindow::Logs, AppWindow::Guide];
+    pub const ALL: [AppWindow; 6] =
+        [AppWindow::Notes, AppWindow::Agent, AppWindow::Settings, AppWindow::Logs, AppWindow::Guide, AppWindow::Chat];
 
     pub fn label(self) -> &'static str {
         match self {
@@ -44,6 +53,7 @@ impl AppWindow {
             AppWindow::Settings => crate::SETTINGS_LABEL,
             AppWindow::Logs => crate::LOGS_LABEL,
             AppWindow::Guide => super::runner_guide::LABEL,
+            AppWindow::Chat => "chat",
         }
     }
 
@@ -55,14 +65,14 @@ impl AppWindow {
         AppWindow::ALL.into_iter().find(|w| w.label() == label)
     }
 
-    /// The tab group the window is of (macOS). The runner guide is a small window in front of the
-    /// others, never one of their tabs.
+    /// The tab group the window is of (macOS). The runner guide and the chat are small windows in
+    /// front of the others, never one of their tabs.
     #[cfg(target_os = "macos")]
     fn tab_group(self) -> Option<&'static str> {
         match self {
             AppWindow::Notes => Some(super::tabs::APP),
             AppWindow::Agent | AppWindow::Settings | AppWindow::Logs => Some(super::tabs::AGENT),
-            AppWindow::Guide => None,
+            AppWindow::Guide | AppWindow::Chat => None,
         }
     }
 
@@ -86,7 +96,7 @@ impl AppWindow {
             AppWindow::Agent => tr("대화", "Conversations"),
             AppWindow::Settings => tr("설정", "Settings"),
             AppWindow::Logs => tr("활동 로그", "Activity Log"),
-            AppWindow::Guide => "",
+            AppWindow::Guide | AppWindow::Chat => "",
         }
     }
 
@@ -104,6 +114,7 @@ impl AppWindow {
             AppWindow::Settings => format!("{PRODUCT} 설정"),
             AppWindow::Logs => format!("{PRODUCT} — 활동 로그"),
             AppWindow::Guide => format!("{PRODUCT} — {}", tr("에이전트 연결", "Set up a runner")),
+            AppWindow::Chat => format!("{PRODUCT} — {}", tr("대화", "Chat")),
         }
     }
 
@@ -118,6 +129,8 @@ impl AppWindow {
             AppWindow::Logs => ((980.0, 560.0), (560.0, 320.0)),
             // A few sentences and two buttons.
             AppWindow::Guide => ((520.0, 400.0), (440.0, 340.0)),
+            // A conversation beside the note it is about: narrow and tall.
+            AppWindow::Chat => (CHAT_SIZE, (340.0, 380.0)),
         }
     }
 
@@ -128,6 +141,9 @@ impl AppWindow {
         matches!(self, AppWindow::Notes | AppWindow::Agent)
     }
 }
+
+/// The chat window's inner size, logical.
+const CHAT_SIZE: (f64, f64) = (420.0, 600.0);
 
 /// How long a closed memo tab's page keeps running, unseen, before the window is destroyed: four
 /// times the pause after which the page writes what was typed (`SAVE_AFTER_MS`, 500).
@@ -182,6 +198,100 @@ impl Signal {
             event: format!("window.dispatchEvent(new CustomEvent('app-focus-conversation', {{ detail: {id} }}))"),
         }
     }
+
+    /// The chat window, asked to take `chat` — already checked by [`ChatRequest::parse`]. The request
+    /// is JSON, and a quote in it is free text from a note: besides what JSON escapes, `<` and the
+    /// two line separators are written as escapes, so the text is inert wherever it lands.
+    fn chat(chat: &ChatRequest) -> Signal {
+        let json = inert_json(chat);
+        Signal {
+            init: format!("window.__APP_CHAT__ = {json};"),
+            // Left on the window too: a page that is starting reads it there when it is ready to.
+            event: format!("window.__APP_CHAT__ = {json}; window.dispatchEvent(new CustomEvent('app-chat', {{ detail: window.__APP_CHAT__ }}))"),
+        }
+    }
+
+    /// The open chat window, told that `chat` is its subject's conversation now (`retarget`): an
+    /// event only, marked `retarget: true` — the page takes it only while it shows the same subject,
+    /// so it is not left on the window for a page that is starting.
+    fn chat_retarget(chat: &ChatRequest) -> String {
+        let mut value = serde_json::to_value(chat).unwrap_or(serde_json::Value::Null);
+        if let Some(object) = value.as_object_mut() {
+            object.insert("retarget".into(), true.into());
+        }
+        let json = inert_json(&value);
+        format!("window.dispatchEvent(new CustomEvent('app-chat', {{ detail: {json} }}))")
+    }
+}
+
+/// `value` as JSON that stays a value wherever it is put in script: besides what JSON escapes, `<`
+/// and the two line separators are written as escapes.
+fn inert_json(value: &impl Serialize) -> String {
+    serde_json::to_string(value)
+        .unwrap_or_else(|_| "null".into())
+        .replace('<', "\\u003c")
+        .replace('\u{2028}', "\\u2028")
+        .replace('\u{2029}', "\\u2029")
+}
+
+/// What the memo window asks the chat window to do (`open_chat_window`): the conversation to hold,
+/// which the memo app names once per note and keeps with it, and what to start it with. The chat
+/// page starts the conversation on the first message, so one note's editing goes on in one
+/// conversation.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ChatRequest {
+    /// The conversation's id, a `conv_` id.
+    pub id: String,
+    /// 1 to 512 characters, no control character.
+    pub title: String,
+    /// The `conversation.start` context. `meta` is not accepted.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub context: Option<ConversationContext>,
+    /// At most 32 KiB.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub instructions: Option<Instructions>,
+    /// The `conversation.start` work folder, a `wks_` id — one the page reads in this origin's list;
+    /// the start checks again that it is this origin's.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub workspace_id: Option<String>,
+    /// A passage of the note the chat is about: any text, at most 8 KiB.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub quote: Option<String>,
+}
+
+pub const BAD_CHAT: &str = "invalid_chat";
+pub const CHAT_QUOTE_MAX_BYTES: usize = 8 * 1024;
+
+impl ChatRequest {
+    /// The request a page sent, checked: the error says `invalid_chat` and why, and never what the
+    /// page's text was.
+    pub fn parse(value: serde_json::Value) -> Result<ChatRequest, String> {
+        let bad = |why: &str| format!("{BAD_CHAT}: {why}");
+        let chat: ChatRequest = serde_json::from_value(value).map_err(|e| bad(&e.to_string()))?;
+        if !is_conversation_id(&chat.id) {
+            return Err(bad("`id` is not a conversation id"));
+        }
+        if !(1..=crate::runtime::protocol::START_TITLE_MAX_CHARS).contains(&chat.title.chars().count())
+            || chat.title.chars().any(char::is_control)
+        {
+            return Err(bad("`title` must be 1 to 512 characters with no control character"));
+        }
+        if chat.context.as_ref().is_some_and(|c| c.meta.is_some()) {
+            return Err(bad("`context.meta` is not accepted"));
+        }
+        if chat.workspace_id.as_deref().is_some_and(|w| crate::runtime::ids::WorkspaceId::parse(w).is_err()) {
+            return Err(bad("`workspaceId` is not a workspace id"));
+        }
+        if chat.quote.as_ref().is_some_and(|q| q.len() > CHAT_QUOTE_MAX_BYTES) {
+            return Err(bad("`quote` is longer than 8 KiB"));
+        }
+        Ok(chat)
+    }
+}
+
+fn is_conversation_id(id: &str) -> bool {
+    id.starts_with("conv_") && crate::runtime::ids::ConversationId::parse(id).is_ok()
 }
 
 /// Why `open_app_window` refused. The strings are the page's.
@@ -213,7 +323,7 @@ pub fn request(
     let focus = match (window, conversation_id) {
         (_, None) => None,
         (AppWindow::Agent, Some(id))
-            if id.starts_with("conv_") && crate::runtime::ids::ConversationId::parse(id).is_ok() =>
+            if is_conversation_id(id) =>
         {
             Some(Signal::focus_conversation(id))
         }
@@ -233,6 +343,172 @@ pub async fn open_app_window(
     let (window, signal) =
         request(&window, section.as_deref(), conversation_id.as_deref()).map_err(str::to_string)?;
     open(&app, window, signal);
+    Ok(())
+}
+
+/// What [`open_chat_window`] does with a checked call.
+#[derive(Debug, PartialEq, Eq)]
+enum ChatDelivery {
+    /// Opens the chat window on the call, or points the open one at it and brings it forward.
+    Open,
+    /// Hands the call to the open window's page and nothing else: not shown, not focused.
+    Retarget,
+    /// Nothing: a retarget with no chat window — none is made for it.
+    Nothing,
+}
+
+fn chat_delivery(retarget: bool, window_is_open: bool) -> ChatDelivery {
+    match (retarget, window_is_open) {
+        (false, _) => ChatDelivery::Open,
+        (true, true) => ChatDelivery::Retarget,
+        (true, false) => ChatDelivery::Nothing,
+    }
+}
+
+/// Opens the chat window on `chat`, or points the one that is open at it, from a memo window's page
+/// (`command_names::CHAT_NAV`). Refused as `invalid_chat` before any window is touched. A new chat
+/// window opens beside the memo window that asked.
+///
+/// `retarget`: the subject's conversation changed (a note's work folder was set or changed): an open
+/// chat window is told, and takes it if it shows that subject; no window is opened, shown or
+/// focused for it. A window whose page has not committed yet is not told — it starts from the call
+/// that opened it.
+#[tauri::command]
+pub async fn open_chat_window(
+    app: AppHandle,
+    window: WebviewWindow,
+    chat: serde_json::Value,
+    retarget: Option<bool>,
+) -> Result<(), String> {
+    let chat = ChatRequest::parse(chat)?;
+    let label = AppWindow::Chat.label();
+    let open = app.get_webview_window(label);
+    match chat_delivery(retarget.unwrap_or(false), open.is_some()) {
+        ChatDelivery::Open => {
+            let at = if open.is_some() { None } else { place_beside(&window) };
+            show(&app, AppWindow::Chat, label, Some(Signal::chat(&chat)), true, at);
+        }
+        ChatDelivery::Retarget => {
+            if let Some(open) = open.filter(|_| super::window_login::on_bundled_page_at(label, &format!("/{}", AppWindow::Chat.page()))) {
+                let _ = open.eval(&Signal::chat_retarget(&chat));
+            }
+        }
+        ChatDelivery::Nothing => {}
+    }
+    Ok(())
+}
+
+/// The call a chat window could not be handed because its page was still on its way: the last one.
+fn pending_chat() -> std::sync::MutexGuard<'static, Option<String>> {
+    static PENDING: std::sync::Mutex<Option<String>> = std::sync::Mutex::new(None);
+    PENDING.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+/// The chat window's page has loaded: the call that came while it was loading is handed over now,
+/// to that page and no other document.
+pub fn chat_page_loaded(webview: &tauri::Webview) {
+    let label = AppWindow::Chat.label();
+    if webview.window().label() != label {
+        return;
+    }
+    let waiting = pending_chat().take();
+    if let Some(script) = waiting {
+        if super::window_login::on_bundled_page_at(label, &format!("/{}", AppWindow::Chat.page())) {
+            let _ = webview.eval(&script);
+        }
+    }
+}
+
+/// A rectangle in physical pixels: x, y, width, height.
+type Rect = (i64, i64, i64, i64);
+
+/// Where a window of `size` goes beside `caller`: against its right edge and level with its top,
+/// pulled back to lie within `area`, the screen's work area. Where there is no room beside it the
+/// window overlaps the caller's right side rather than leave the screen.
+fn beside((cx, cy, cw, _): Rect, (ax, ay, aw, ah): Rect, (w, h): (i64, i64)) -> (i64, i64) {
+    let x = (cx + cw).min(ax + aw - w).max(ax);
+    let y = cy.min(ay + ah - h).max(ay);
+    (x, y)
+}
+
+/// The logical position for the chat window opened from `caller`, if the caller's place is known.
+fn place_beside(caller: &WebviewWindow) -> Option<(f64, f64)> {
+    let position = caller.outer_position().ok()?;
+    let size = caller.outer_size().ok()?;
+    let monitor = caller.current_monitor().ok()??;
+    let area = monitor.work_area();
+    let scale = caller.scale_factor().ok().filter(|s| *s > 0.0)?;
+    let (x, y) = beside(
+        (position.x as i64, position.y as i64, size.width as i64, size.height as i64),
+        (area.position.x as i64, area.position.y as i64, area.size.width as i64, area.size.height as i64),
+        ((CHAT_SIZE.0 * scale) as i64, (CHAT_SIZE.1 * scale) as i64),
+    );
+    Some((x as f64 / scale, y as f64 / scale))
+}
+
+/// The most the chat page may add to its window's height: two lines of its message box, 22 px each,
+/// logical (`MINI_GROW_MAX` in `@ari/agent-ui`).
+pub const CHAT_GROW_MAX: f64 = 44.0;
+pub const BAD_GROW: &str = "invalid_grow";
+
+/// What the chat page's growth has added to the chat window's height, logical: what it takes back.
+fn chat_grown() -> std::sync::MutexGuard<'static, f64> {
+    static GROWN: std::sync::Mutex<f64> = std::sync::Mutex::new(0.0);
+    GROWN.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+/// What the chat page may ask its window to have added: 0 to [`CHAT_GROW_MAX`], nothing else.
+fn grow_asked(extra: f64) -> Result<f64, &'static str> {
+    if extra.is_finite() && (0.0..=CHAT_GROW_MAX).contains(&extra) { Ok(extra) } else { Err(BAD_GROW) }
+}
+
+/// How much the chat window's height changes, logical, for a page that wants `want` added where
+/// `grown` is added already, and what is added after it: the difference, but no lower than the
+/// screen's work area lets the bottom edge go (`room`, the window grows downwards) and no shorter
+/// than its minimum height (`above_min`). Relative to the window as it is, so a size the user gave
+/// it by hand is kept. Growth counts what it got; a shrink leaves `want` added, whatever it could
+/// give back — the rest is the user's own size, or the minimum, and is not taken from later growth.
+fn grow_step(want: f64, grown: f64, room: f64, above_min: f64) -> (f64, f64) {
+    let delta = want - grown;
+    if delta > 0.0 {
+        let delta = delta.min(room.max(0.0));
+        (delta, grown + delta)
+    } else {
+        (delta.max(-above_min.max(0.0)), want)
+    }
+}
+
+/// The chat page's message box takes `extra` logical px more than at rest, for the lines of its
+/// text (`command_names::CHAT_WINDOW`): the chat window grows by what that adds to what it added
+/// before, or gives it back — 0 to [`CHAT_GROW_MAX`], anything else refused as `invalid_grow`. On
+/// the chat window alone, whoever asks; nothing for one that is maximized or full screen, which the
+/// user sized — and what is counted as added stays, as the frame it comes back to still has it —
+/// or at the screen's bottom edge beyond what is left of it.
+#[tauri::command]
+pub fn chat_window_grow(app: AppHandle, extra: f64) -> Result<(), String> {
+    let extra = grow_asked(extra).map_err(str::to_string)?;
+    let Some(window) = app.get_webview_window(AppWindow::Chat.label()) else { return Ok(()) };
+    if window.is_maximized().unwrap_or(true) || window.is_fullscreen().unwrap_or(true) {
+        return Ok(());
+    }
+    let (Ok(scale), Ok(inner), Ok(position), Ok(outer), Ok(Some(monitor))) =
+        (window.scale_factor(), window.inner_size(), window.outer_position(), window.outer_size(), window.current_monitor())
+    else {
+        return Ok(());
+    };
+    if scale <= 0.0 {
+        return Ok(());
+    }
+    let area = monitor.work_area();
+    let bottom = position.y as f64 + outer.height as f64;
+    let room = (area.position.y as f64 + area.size.height as f64 - bottom) / scale;
+    let size = inner.to_logical::<f64>(scale);
+    let min_height = AppWindow::Chat.size().1 .1;
+    let mut grown = chat_grown();
+    let (delta, next) = grow_step(extra, *grown, room, size.height - min_height);
+    if delta == 0.0 || window.set_size(tauri::LogicalSize::new(size.width, size.height + delta)).is_ok() {
+        *grown = next;
+    }
     Ok(())
 }
 
@@ -273,7 +549,7 @@ fn group_for(app: &AppHandle, window: AppWindow, label: &str) -> Option<String> 
 
 /// Opens `window`, or brings it forward if it is already there, and tells its page `signal`.
 pub fn open(app: &AppHandle, window: AppWindow, signal: Option<Signal>) {
-    show(app, window, window.label(), signal, true);
+    show(app, window, window.label(), signal, true, None);
     // 대화 and 설정 are the two tabs of one window: the other comes in behind the one asked for.
     // Not while they are tabs of a server window, where each is opened on its own as before.
     #[cfg(target_os = "macos")]
@@ -281,7 +557,7 @@ pub fn open(app: &AppHandle, window: AppWindow, signal: Option<Signal>) {
         let on_screen =
             app.get_webview_window(other.label()).is_some_and(|w| super::tabs::on_screen(app, &w));
         if !on_screen && group_for(app, window, window.label()).as_deref() == window.tab_group() {
-            show(app, other, other.label(), None, false);
+            show(app, other, other.label(), None, false, None);
         }
     }
 }
@@ -302,14 +578,15 @@ pub fn open_notes_tab(app: &AppHandle) {
         .map(|n| format!("{first}-{n}"))
         .find(|label| app.get_webview_window(label).is_none());
     match free {
-        Some(label) if on_screen => show(app, AppWindow::Notes, &label, None, true),
+        Some(label) if on_screen => show(app, AppWindow::Notes, &label, None, true, None),
         _ => open(app, AppWindow::Notes, None),
     }
 }
 
 /// Opens the window `label` of kind `window`, or shows it if it is already there. `front` is the
 /// window that was asked for; without it the window only takes its place as a tab behind (macOS).
-fn show(app: &AppHandle, window: AppWindow, label: &str, signal: Option<Signal>, front: bool) {
+/// `at` is where a window that is built goes, logical; the window system places it otherwise.
+fn show(app: &AppHandle, window: AppWindow, label: &str, signal: Option<Signal>, front: bool, at: Option<(f64, f64)>) {
     // The app's main windows bring the app forward, as the servers' windows do: one opened from the
     // tray would otherwise land behind whatever the user was in. The settings and log windows open
     // as they always have.
@@ -334,6 +611,10 @@ fn show(app: &AppHandle, window: AppWindow, label: &str, signal: Option<Signal>,
         if let Some(signal) = &signal {
             if super::window_login::on_bundled_page_at(label, &format!("/{}", window.page())) {
                 let _ = existing.eval(&signal.event);
+            } else if window == AppWindow::Chat {
+                // A chat window that is being built: its page has not committed, so nothing can be
+                // handed to it yet. The call waits for the page ([`chat_page_loaded`]).
+                *pending_chat() = Some(signal.event.clone());
             }
         }
         // A tab first and shown second, so a hidden window comes back as the tab it was rather than
@@ -352,6 +633,13 @@ fn show(app: &AppHandle, window: AppWindow, label: &str, signal: Option<Signal>,
         return;
     }
 
+    // A chat window built anew starts from its own call (the initialization script): one left
+    // waiting for a window that is gone is not this one's.
+    if window == AppWindow::Chat {
+        pending_chat().take();
+        // Nor has its page grown it yet.
+        *chat_grown() = 0.0;
+    }
     let ((width, height), (min_width, min_height)) = window.size();
     let builder = WebviewWindowBuilder::new(app, label, WebviewUrl::App(window.page().into()))
         .initialization_script(signal.as_ref().map(|s| s.init.as_str()).unwrap_or(""))
@@ -364,6 +652,10 @@ fn show(app: &AppHandle, window: AppWindow, label: &str, signal: Option<Signal>,
         .inner_size(width, height)
         .min_inner_size(min_width, min_height)
         .resizable(true);
+    let builder = match at {
+        Some((x, y)) => builder.position(x, y),
+        None => builder,
+    };
     // A memo tab reads what its page puts in `document.title` — the open note's title.
     #[cfg(target_os = "macos")]
     let builder = if window == AppWindow::Notes {
@@ -389,9 +681,9 @@ fn show(app: &AppHandle, window: AppWindow, label: &str, signal: Option<Signal>,
     };
 
     // Closing hides rather than quits — the tray is the app — and keeps the webview warm. Not the
-    // runner guide or a further memo tab: those go, and the commit record of their page goes with
-    // them — the guide so the next time it is wanted it asks afresh, the tab because 새 탭 makes
-    // another. A memo tab is hidden first and goes a moment later: its page writes what was typed
+    // runner guide, the chat or a further memo tab: those go, and the commit record of their page goes
+    // with them — the guide and the chat so the next time one is wanted it asks afresh, the tab because
+    // 새 탭 makes another. A memo tab is hidden first and goes a moment later: its page writes what was typed
     // last when it loses the window or its pause runs out (`useDraft`), and a webview destroyed at
     // once would take that write with it.
     let handle = app.clone();
@@ -400,12 +692,12 @@ fn show(app: &AppHandle, window: AppWindow, label: &str, signal: Option<Signal>,
     built.on_window_event(move |event| {
         let label = event_label.as_str();
         if let WindowEvent::Destroyed = event {
-            if window == AppWindow::Guide || memo_tab {
+            if matches!(window, AppWindow::Guide | AppWindow::Chat) || memo_tab {
                 super::window_login::forget_window(label);
             }
             return;
         }
-        if window == AppWindow::Guide {
+        if matches!(window, AppWindow::Guide | AppWindow::Chat) {
             return;
         }
         if let WindowEvent::CloseRequested { api, .. } = event {
@@ -488,7 +780,7 @@ mod tests {
         assert_eq!(request("agent", None, None), Ok((AppWindow::Agent, None)));
         assert_eq!(request("settings", None, None), Ok((AppWindow::Settings, None)));
         assert_eq!(request("guide", None, None), Ok((AppWindow::Guide, None)));
-        for bad in ["logs", "confirm", "main", "server-1", "ext-1", "home", "standalone", "Notes", "notes.html", "", " notes", "notes\0", "../notes", "Guide", "guide.html", "runner-guide"] {
+        for bad in ["logs", "confirm", "main", "server-1", "ext-1", "home", "standalone", "Notes", "notes.html", "", " notes", "notes\0", "../notes", "Guide", "guide.html", "runner-guide", "chat", "Chat", "chat.html"] {
             assert_eq!(request(bad, None, None), Err(BAD_WINDOW), "{bad:?}");
         }
     }
@@ -555,10 +847,191 @@ mod tests {
             assert_eq!(window.tab_group(), Some(AGENT), "{window:?}");
         }
         assert_eq!(AppWindow::Guide.tab_group(), None);
+        assert_eq!(AppWindow::Chat.tab_group(), None);
         assert_eq!(AppWindow::Agent.companion(), Some(AppWindow::Settings));
         assert_eq!(AppWindow::Settings.companion(), Some(AppWindow::Agent));
-        for window in [AppWindow::Notes, AppWindow::Logs, AppWindow::Guide] {
+        for window in [AppWindow::Notes, AppWindow::Logs, AppWindow::Guide, AppWindow::Chat] {
             assert_eq!(window.companion(), None, "{window:?}");
+        }
+    }
+
+    /// The chat window is one window of its own: its own page, never a tab or a main window, and not
+    /// one `open_app_window` opens — only `open_chat_window` does.
+    #[test]
+    fn the_chat_window_is_a_small_window_of_its_own() {
+        assert_eq!(AppWindow::Chat.label(), "chat");
+        assert_eq!(AppWindow::Chat.page(), "chat.html");
+        assert_eq!(AppWindow::from_label("chat"), Some(AppWindow::Chat));
+        assert!(!AppWindow::Chat.is_main());
+        let (size, min) = AppWindow::Chat.size();
+        assert_eq!((size, min), ((420.0, 600.0), (340.0, 380.0)));
+        assert!(AppWindow::from_label("chat-2").is_none());
+        assert!(crate::shell::agent_window::decide("chat", &(crate::runtime::origins::BUNDLED_ORIGIN.into(), 1), true, false).is_ok());
+    }
+
+    const CONV: &str = "conv_eBDSuDrJ2V6vMAmsykyHJg";
+
+    fn chat_json(extra: serde_json::Value) -> serde_json::Value {
+        let mut value = serde_json::json!({ "id": CONV, "title": "장보기" });
+        value.as_object_mut().unwrap().extend(extra.as_object().unwrap().clone());
+        value
+    }
+
+    #[test]
+    fn a_chat_request_is_checked_before_anything_is_opened() {
+        let chat = ChatRequest::parse(serde_json::json!({ "id": CONV, "title": "장보기" })).unwrap();
+        assert_eq!(chat, ChatRequest { id: CONV.into(), title: "장보기".into(), context: None, instructions: None, workspace_id: None, quote: None });
+        let full = ChatRequest::parse(chat_json(serde_json::json!({
+            "context": { "kind": "note", "id": "note_0123456789abcdef", "title": "장보기" },
+            "instructions": "Edit the note.",
+            "workspaceId": "wks_oLu9IDck7nxUjxSfg4LWRQ",
+            "quote": "line one\nline two\t\"x\"",
+        })))
+        .unwrap();
+        assert_eq!(full.context.as_ref().unwrap().kind, "note");
+        assert_eq!(full.workspace_id.as_deref(), Some("wks_oLu9IDck7nxUjxSfg4LWRQ"));
+        assert_eq!(full.instructions.as_ref().unwrap().as_str(), "Edit the note.");
+        assert!(ChatRequest::parse(chat_json(serde_json::json!({ "quote": "가".repeat(2730) }))).is_ok(), "8190 bytes");
+        assert!(ChatRequest::parse(chat_json(serde_json::json!({ "instructions": "x".repeat(32 * 1024) }))).is_ok());
+
+        for (why, bad) in [
+            ("a message id", serde_json::json!({ "id": "cmd_eBDSuDrJ2V6vMAmsykyHJg", "title": "t" })),
+            ("a quoted id", serde_json::json!({ "id": "conv_a\"; alert(1); \"", "title": "t" })),
+            ("no id", serde_json::json!({ "title": "t" })),
+            ("no title", serde_json::json!({ "id": CONV })),
+            ("an empty title", serde_json::json!({ "id": CONV, "title": "" })),
+            ("a long title", serde_json::json!({ "id": CONV, "title": "가".repeat(513) })),
+            ("a control character in the title", serde_json::json!({ "id": CONV, "title": "a\nb" })),
+            ("an unknown field", chat_json(serde_json::json!({ "folder": "x" }))),
+            ("a snake-case workspace id", chat_json(serde_json::json!({ "workspace_id": "wks_a" }))),
+            ("a workspace id that is not one", chat_json(serde_json::json!({ "workspaceId": "conv_eBDSuDrJ2V6vMAmsykyHJg" }))),
+            ("a malformed workspace id", chat_json(serde_json::json!({ "workspaceId": "wks_a\"; alert(1); \"" }))),
+            ("an empty workspace id", chat_json(serde_json::json!({ "workspaceId": "" }))),
+            ("a workspace id path", chat_json(serde_json::json!({ "workspaceId": "wks_../x" }))),
+            ("a workspace id that is not text", chat_json(serde_json::json!({ "workspaceId": 1 }))),
+            ("an unknown context field", chat_json(serde_json::json!({ "context": { "kind": "note", "id": "n", "x": 1 } }))),
+            ("a bad context kind", chat_json(serde_json::json!({ "context": { "kind": "no te", "id": "n" } }))),
+            ("context meta", chat_json(serde_json::json!({ "context": { "kind": "note", "id": "n", "meta": {} } }))),
+            ("long instructions", chat_json(serde_json::json!({ "instructions": "x".repeat(32 * 1024 + 1) }))),
+            ("a long quote", chat_json(serde_json::json!({ "quote": "x".repeat(8 * 1024 + 1) }))),
+            ("a quote that is not text", chat_json(serde_json::json!({ "quote": 1 }))),
+            ("not an object", serde_json::json!("conv_x")),
+        ] {
+            let e = ChatRequest::parse(bad).unwrap_err();
+            assert!(e.starts_with("invalid_chat: "), "{why}: {e}");
+        }
+    }
+
+    /// The request goes into script as JSON: absent options are left out, and a quote with quotes,
+    /// line breaks, markup or the line separators is still only a string there.
+    #[test]
+    fn the_chat_signal_carries_the_request_as_inert_json() {
+        let plain = Signal::chat(&ChatRequest::parse(serde_json::json!({ "id": CONV, "title": "장보기" })).unwrap());
+        assert_eq!(plain.init, format!("window.__APP_CHAT__ = {{\"id\":\"{CONV}\",\"title\":\"장보기\"}};"));
+        assert_eq!(
+            plain.event,
+            format!("window.__APP_CHAT__ = {{\"id\":\"{CONV}\",\"title\":\"장보기\"}}; window.dispatchEvent(new CustomEvent('app-chat', {{ detail: window.__APP_CHAT__ }}))")
+        );
+
+        let quote = "say \"hi\"; '</script><script>alert(1)</script>'\nnext\\ \u{2028} \u{2029} end";
+        let chat = ChatRequest::parse(chat_json(serde_json::json!({
+            "quote": quote,
+            "context": { "kind": "note", "id": "note_1", "title": "<b>" },
+            "instructions": "i",
+            "workspaceId": "wks_a",
+        })))
+        .unwrap();
+        let signal = Signal::chat(&chat);
+        for text in [&signal.init, &signal.event] {
+            assert!(!text.contains('<') && !text.contains('\u{2028}') && !text.contains('\u{2029}'), "{text}");
+            assert!(!text.contains('\n'), "{text}");
+        }
+        // What the page reads back is exactly what was sent.
+        let json = signal.init.strip_prefix("window.__APP_CHAT__ = ").unwrap().strip_suffix(';').unwrap();
+        let back: serde_json::Value = serde_json::from_str(json).unwrap();
+        assert_eq!(back["quote"], quote);
+        assert_eq!(back["context"]["title"], "<b>");
+        assert_eq!(back["instructions"], "i");
+        assert_eq!(back["workspaceId"], "wks_a");
+        assert!(signal.event.starts_with(&format!("window.__APP_CHAT__ = {json}; ")));
+    }
+
+    /// A retarget never makes, shows or focuses a window: with none open nothing happens, with one
+    /// open the call is handed to its page as an event marked `retarget`, left nowhere else.
+    #[test]
+    fn a_retarget_opens_nothing_and_only_tells_an_open_chat_window() {
+        assert_eq!(chat_delivery(true, false), ChatDelivery::Nothing);
+        assert_eq!(chat_delivery(true, true), ChatDelivery::Retarget);
+        assert_eq!(chat_delivery(false, false), ChatDelivery::Open);
+        assert_eq!(chat_delivery(false, true), ChatDelivery::Open);
+
+        let chat = ChatRequest::parse(chat_json(serde_json::json!({
+            "context": { "kind": "note", "id": "note_1" },
+            "workspaceId": "wks_a",
+            "quote": "</script>\u{2028}",
+        })))
+        .unwrap();
+        let script = Signal::chat_retarget(&chat);
+        assert!(!script.contains("__APP_CHAT__"), "{script}");
+        assert!(!script.contains('<') && !script.contains('\u{2028}'), "{script}");
+        let json = script
+            .strip_prefix("window.dispatchEvent(new CustomEvent('app-chat', { detail: ")
+            .and_then(|s| s.strip_suffix(" }))"))
+            .unwrap();
+        let back: serde_json::Value = serde_json::from_str(json).unwrap();
+        assert_eq!(back["retarget"], true);
+        assert_eq!(back["id"], CONV);
+        assert_eq!(back["workspaceId"], "wks_a");
+        assert_eq!(back["quote"], "</script>\u{2028}");
+    }
+
+    #[test]
+    fn the_chat_window_goes_beside_the_memo_window_and_stays_on_screen() {
+        let area = (0, 25, 1920, 1055);
+        let size = (420, 600);
+        // Room on the right: against the memo window's right edge, level with its top.
+        assert_eq!(beside((100, 100, 960, 680), area, size), (1060, 100));
+        // No room: pulled back inside the screen's right edge.
+        assert_eq!(beside((900, 100, 1000, 680), area, size), (1500, 100));
+        // Too low: lifted so its bottom edge is on the screen.
+        assert_eq!(beside((100, 900, 960, 680), area, size), (1060, 480));
+        // Above the work area: brought down to it.
+        assert_eq!(beside((100, -50, 960, 680), area, size), (1060, 25));
+    }
+
+    /// The chat window grows with its message box by what the page adds, gives back only that, and
+    /// stops at the screen's bottom edge and at its own minimum height.
+    #[test]
+    fn the_chat_window_grows_by_what_the_page_adds_within_the_screen() {
+        // Two lines more, then one fewer, then none: the window follows.
+        assert_eq!(grow_step(44.0, 0.0, 300.0, 220.0), (44.0, 44.0));
+        assert_eq!(grow_step(22.0, 44.0, 256.0, 264.0), (-22.0, 22.0));
+        assert_eq!(grow_step(0.0, 22.0, 278.0, 242.0), (-22.0, 0.0));
+        assert_eq!(grow_step(22.0, 22.0, 278.0, 242.0), (0.0, 22.0));
+        // At the screen's bottom edge: only what is left, and nothing past it — taken back as such.
+        assert_eq!(grow_step(44.0, 0.0, 10.0, 220.0), (10.0, 10.0));
+        assert_eq!(grow_step(44.0, 0.0, 0.0, 220.0), (0.0, 0.0));
+        assert_eq!(grow_step(44.0, 0.0, -30.0, 220.0), (0.0, 0.0));
+        assert_eq!(grow_step(0.0, 10.0, 0.0, 230.0), (-10.0, 0.0));
+        // Made small by hand: never below the minimum height, and what could not be given back is
+        // not owed — the next two lines grow the window by two lines.
+        let (delta, grown) = grow_step(0.0, 44.0, 300.0, 20.0);
+        assert_eq!((delta, grown), (-20.0, 0.0));
+        assert_eq!(grow_step(44.0, grown, 300.0, 0.0), (44.0, 44.0));
+        assert_eq!(grow_step(0.0, 44.0, 300.0, -5.0), (0.0, 0.0));
+        assert_eq!(grow_step(22.0, 44.0, 300.0, 0.0), (0.0, 22.0));
+        assert_eq!(grow_step(44.0, 22.0, 300.0, 0.0), (22.0, 44.0));
+        assert_eq!(CHAT_GROW_MAX, 44.0);
+    }
+
+    /// The page asks for a small extra height and nothing else: never a size of its own choosing.
+    #[test]
+    fn the_chat_page_may_ask_for_two_lines_more_at_most() {
+        for ok in [0.0, 0.5, 22.0, 44.0] {
+            assert_eq!(grow_asked(ok), Ok(ok));
+        }
+        for bad in [-0.1, -22.0, 44.01, 45.0, 1e9, f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
+            assert_eq!(grow_asked(bad), Err(BAD_GROW), "{bad}");
         }
     }
 

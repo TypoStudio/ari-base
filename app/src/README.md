@@ -1,10 +1,14 @@
 # Bundled React screens
 
-The app uses six React 19 + Astryx pages: `home`, `agent`, `settings`, `logs`,
-`standalone`, and `confirm`. Their HTML entries live in `app/`; production sources
-live here. Home/agent navigation is in memory. No screen consumes URL query/hash,
+The default build has seven React 19 + Astryx pages: `notes`, `agent`, `settings`,
+`logs`, `confirm`, `guide`, and `chat`; the `servers` module adds `home` and
+`standalone` adds `standalone` (`scripts/modules.mjs`). Their HTML entries live in
+`app/`; production sources live here. Home/agent navigation is in memory. No screen consumes URL query/hash,
 `postMessage`, or `window.name` as input. Native settings-menu navigation uses a
-fixed initialization flag or a parameterless document event, never a URL.
+fixed initialization flag or a parameterless document event, never a URL. The chat
+window is told what its conversation is about the same way: a value Rust checked
+(`open_chat_window`) and wrote into its initialization script (`window.__APP_CHAT__`),
+or an `app-chat` event once the window is open.
 
 From the repository root:
 
@@ -28,10 +32,20 @@ shared `@ari/agent-ui` package. `platform/dto.ts` mirrors Rust's native projecti
 `platform/tauri.ts` names the real IPC calls, tagged by backend status. The fake
 is only for tests/gallery and never a fallback for a native failure.
 
-Home, agent and notes attach the shared target/session/ask stores over encrypted
-window IPC (`TAKES_THE_AGENT` in `mount.tsx`); notes holds them for the small chat a
-line of a note opens, and is given no `openSettings`. Rust assigns `app://bundled` and enforces committed document, trust and epoch
-checks. The six exact page paths are allow-listed by `shell/servers.rs`; old pages,
+Home, agent, notes and chat attach the shared target/session/ask stores over encrypted
+window IPC (`TAKES_THE_AGENT` in `mount.tsx`). Chat holds the conversation a line of a
+note opens (the small chat, in a window of its own); notes draws no conversation and
+attaches to know when the agent is at work on the open note, and to register and remove
+its notes' work folders (`workspace.register-root{ key: 'notes/<id>' }`, the app's folder
+dialog; the page neither chooses nor sends a path — the answers carry the root and the
+view model keeps its last name; the `notes/<id>` key is the page's own rule, as Rust does
+not check workspace keys per window). After a folder change it tells an open chat window
+to turn to the note's new conversation (`api.openChat(topic, true)`, a retarget: nothing
+is opened or brought forward). Neither is given `openSettings`. The chat page may
+also ask its own window for a little more height as its message box grows
+(`chat_window_grow`, 0–44 px, bounded in Rust; `capabilities/chat.json`). Rust assigns `app://bundled` and enforces committed document, trust and epoch
+checks. The build's exact page paths (`ui_update::PAGES` — seven by default, nine with
+every module) are allow-listed by `shell/pages.rs`; old pages,
 unknown paths, query/hash input, credentials and unexpected ports are refused.
 `http://tauri.localhost` is bundled only on Windows; the Vite origin only in debug.
 The Tauri CSP remains authoritative, including `frame-ancestors 'none'`.
@@ -44,7 +58,8 @@ refuses on close/timeout and waits for native teardown before the next question.
 `boot.tsx` reports only after a successful commit and effects; the production-React
 boot test covers render, child, effect, layout-effect and caught errors.
 
-UI API **4** identifies the six-page contract. API 3 Vue bundles cannot replace it.
+UI API **7** (`app/ui-version.json`) identifies the page set and the commands the
+screens call; the app takes a downloaded bundle only with the same API number.
 Packaging and Rust loading both reject missing pages or extra HTML, including
 the gallery. Signature, increasing build number and boot fallback checks remain.
 
@@ -62,8 +77,10 @@ The settings window binds the eleven protocol callbacks (settings projection,
 runner detection/test/adoption, role/session defaults, default-folder pick/clear
 and folder registration/update/removal) with `createAgentSettings` over its own
 target store: the shared sealed v2 transport and the window's existing agent
-capability, no plaintext IPC path and no conversation store. The other windows
-keep `pendingAgentSettings`, which refuses all eleven before any transport.
+capability, no plaintext IPC path and no conversation store. The notes window builds
+its own target the same way, shares it with its agent side (a window attaches once),
+and takes only `registerFolder` and `removeFolder` from it. The other windows keep
+`pendingAgentSettings`, which refuses all eleven before any transport.
 Legacy native handlers in `command_names::UNEXPOSED` have no page grant.
 
 The native menu owns opening settings; `AgentSide.openSettings` still has no shell

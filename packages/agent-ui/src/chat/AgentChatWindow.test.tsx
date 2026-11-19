@@ -124,6 +124,31 @@ describe('AgentChatWindow', () => {
     expect(onPickFolder).toHaveBeenCalledWith('w1')
   })
 
+  test('icon pickers show their icon alone and say what is chosen in their name; labelled ones show the value', async () => {
+    const runners = [{ id: 'r', name: 'Claude Code', models: ['opus', 'sonnet'], protocol: 'stream-json' as const }]
+    const onPickModel = vi.fn()
+    const props = { session: session({ effort: 'high' }), items: [], runners, folderLabel: '메모장', onSend: () => {}, onPickModel, onPickEffort: () => {}, onPickMode: () => {} }
+    const labelOf = (b: HTMLElement) => document.querySelector(`label[for="${b.id}"]`)?.textContent
+    const { unmount } = renderUi(<AgentChatWindow {...props} />)
+    expect(screen.getAllByRole('combobox').map(labelOf)).toEqual(['모델', '사고모드', '권한'])
+    expect(screen.getByRole('combobox', { name: /모델/ }).textContent).toContain('opus')
+    expect(document.querySelector('.aui-pickers')!.textContent).toContain('메모장')
+    unmount()
+
+    renderUi(<AgentChatWindow {...props} iconPickers />)
+    const boxes = screen.getAllByRole('combobox')
+    expect(boxes.map(labelOf)).toEqual(['모델: opus', '사고모드: 높음', '권한: 기본 권한'])
+    for (const b of boxes) expect(b.textContent).toBe('')
+    // Not chosen here: the runner and the folder, as icons with their names.
+    expect(screen.getByRole('img', { name: '에이전트: Claude Code' })).toBeTruthy()
+    expect(screen.getByRole('img', { name: '작업 폴더: 메모장' })).toBeTruthy()
+    // The same list as the labelled picker.
+    fireEvent.click(boxes[0]!)
+    await waitFor(() => expect(boxes[0]!.getAttribute('aria-expanded')).toBe('true'))
+    fireEvent.click(within(document.getElementById(boxes[0]!.getAttribute('aria-controls')!)!).getByRole('option', { name: 'sonnet' }))
+    expect(onPickModel).toHaveBeenCalledWith('sonnet')
+  })
+
   test('an ended, resumable session offers resume and keeps the composer disabled', () => {
     const onResume = vi.fn()
     const { container } = renderUi(<AgentChatWindow session={session({ status: 'exited', resumable: true })} items={items} onSend={() => {}} onResume={onResume} />)

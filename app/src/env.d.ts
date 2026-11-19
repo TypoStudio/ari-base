@@ -14,4 +14,6 @@ interface Window {
   __APP_SHOW_UPDATES__?: boolean
   __APP_SHOW_ACCOUNTS__?: boolean
   __APP_FOCUS_CONVERSATION__?: string
+  /** The chat window's: what the screen that opened it handed over (`open_chat_window`). */
+  __APP_CHAT__?: unknown
 }

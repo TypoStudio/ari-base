@@ -676,7 +676,7 @@ export class LocalRelayTransport implements AgentTransport {
   // ── 4. Message / control commands ──────────────────────────────────────────
 
   async startSession(args: StartSessionArgs): Promise<AgentSession> {
-    const conversationId = this.client.newId('conv_')
+    const conversationId = args.conversationId ?? this.client.newId('conv_')
     // `null` is fixed for a new conversation: there is no revision to compare against (§3.3).
     // Absent fields stay absent (`buildInnerCommand` drops `undefined`): no `workspaceId` is the app's
     // default folder, and the empty string is refused (README §3.2).

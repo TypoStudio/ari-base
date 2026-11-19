@@ -40,6 +40,8 @@ export interface AgentChatWindowProps {
   isDraft?: boolean
   /** Shown in place of the transcript while it is empty. */
   emptyState?: ReactNode
+  /** Right above the message box: what goes with the next message (the small chat's quoted line). */
+  aboveComposer?: ReactNode
   /** Controlled draft; omit to keep it inside. */
   draft?: string
   onDraftChange?: (draft: string) => void
@@ -51,6 +53,15 @@ export interface AgentChatWindowProps {
   folders?: Array<{ id: string; label: string }>
   folderId?: string
   onPickFolder?: (folderId: string) => void
+  /** The work folder's name, shown in the bar and not chosen there (no `onPickFolder`). */
+  folderLabel?: string
+  /**
+   * The bar's pickers as their icons alone (the small chat): each one's tooltip and accessible name
+   * say what it is and what is chosen, and its list is the same. Off: labelled pickers.
+   */
+  iconPickers?: boolean
+  /** The message box is `extra` CSS px taller than at rest, for the lines of its text. */
+  onComposerGrow?: (extra: number) => void
 
   onSend: (text: string) => Promise<void> | void
   onInterrupt?: () => void
@@ -231,6 +242,7 @@ export function AgentChatWindow(props: AgentChatWindowProps) {
             {blockers}
           </div>
         ) : null}
+        {props.aboveComposer}
         <AgentComposer
           key={session.id}
           draft={draft}
@@ -247,6 +259,7 @@ export function AgentChatWindow(props: AgentChatWindowProps) {
           onRemoveAttachment={props.onRemoveAttachment}
           pickers={<Pickers {...props} canPrompt={canPrompt} />}
           workIndicator={workBar}
+          onInputGrow={props.onComposerGrow}
           formatError={props.formatError}
         />
       </div>
@@ -323,13 +336,17 @@ function effortLabel(effort: string, t: ReturnType<typeof useT>): string {
   return isMessageKey(key) ? t(key) : effort
 }
 
-/** One picker of the composer bar: a small borderless selector with a leading icon. */
-function ChipPicker({ label, icon, value, options, onChange, isDisabled }: { label: string; icon: IconType; value: string; options: Array<{ value: string; label: string }>; onChange: (value: string) => void; isDisabled?: boolean }) {
-  return (
+/**
+ * One picker of the composer bar: a small borderless selector with a leading icon. `iconOnly`: the
+ * icon alone, named — tooltip and accessible name — by what it is and what is chosen.
+ */
+function ChipPicker({ label, icon, value, options, onChange, isDisabled, iconOnly }: { label: string; icon: IconType; value: string; options: Array<{ value: string; label: string }>; onChange: (value: string) => void; isDisabled?: boolean; iconOnly?: boolean }) {
+  const named = iconOnly ? `${label}: ${options.find((o) => o.value === value)?.label ?? value}` : label
+  const picker = (
     <Selector
       size="sm"
       variant="ghost"
-      label={label}
+      label={named}
       isLabelHidden
       startIcon={icon}
       value={value}
@@ -340,14 +357,35 @@ function ChipPicker({ label, icon, value, options, onChange, isDisabled }: { lab
       placement="above"
       // A long list (an API proxy lists dozens of models) is searched rather than scrolled.
       hasSearch={options.length > 12}
-      renderValue={(o) => <span className="aui-pick-label">{o.label}</span>}
+      renderValue={(o) => (iconOnly ? null : <span className="aui-pick-label">{o.label}</span>)}
     />
+  )
+  return iconOnly ? (
+    <Tooltip content={named}>
+      <span className="aui-pick-icon">{picker}</span>
+    </Tooltip>
+  ) : (
+    picker
+  )
+}
+
+/** What the bar shows and does not let change: its text, or with `iconOnly` its icon, named as a picker is. */
+function Shown({ label, icon, value, iconOnly }: { label: string; icon: IconType; value: string; iconOnly: boolean }) {
+  if (!iconOnly) return <span className="aui-composer-meta">{value}</span>
+  const named = `${label}: ${value}`
+  return (
+    <Tooltip content={named}>
+      <span className="aui-pick-icon aui-pick-shown" role="img" aria-label={named} tabIndex={0}>
+        <Icon icon={icon} size="sm" color="inherit" />
+      </span>
+    </Tooltip>
   )
 }
 
 function Pickers(props: AgentChatWindowProps & { canPrompt: boolean }) {
   const t = useT()
   const { session, runners = [], canPrompt, isDraft } = props
+  const iconOnly = !!props.iconPickers
   const runner = runners.find((r) => r.id === session.runnerId)
   const protocol = session.protocol ?? runner?.protocol ?? null
   // Before the start any runner may be chosen, or none (the saved default); afterwards only those a live session can move to.
@@ -364,17 +402,19 @@ function Pickers(props: AgentChatWindowProps & { canPrompt: boolean }) {
   return (
     <div className="aui-pickers">
       {runnerChoices.length > 1 && props.onPickRunner ? (
-        <ChipPicker label={t('chat.runner')} icon={BotIcon} value={session.runnerId} options={runnerChoices} onChange={props.onPickRunner} isDisabled={!canPrompt} />
+        <ChipPicker label={t('chat.runner')} icon={BotIcon} value={session.runnerId} options={runnerChoices} onChange={props.onPickRunner} isDisabled={!canPrompt} iconOnly={iconOnly} />
       ) : runner ? (
-        <span className="aui-composer-meta">{runner.name}</span>
+        <Shown label={t('chat.runner')} icon={BotIcon} value={runner.name} iconOnly={iconOnly} />
       ) : null}
       {canSetModel ? (
-        <ChipPicker label={t('chat.model')} icon={SparkIcon} value={session.model} options={[{ value: '', label: t('chat.modelDefault') }, ...models.map((m) => ({ value: m, label: m }))]} onChange={(v) => props.onPickModel?.(v)} />
+        <ChipPicker label={t('chat.model')} icon={SparkIcon} value={session.model} options={[{ value: '', label: t('chat.modelDefault') }, ...models.map((m) => ({ value: m, label: m }))]} onChange={(v) => props.onPickModel?.(v)} iconOnly={iconOnly} />
       ) : (
-        <span className="aui-composer-meta">{session.model || t('chat.modelDefault')}</span>
+        <Shown label={t('chat.model')} icon={SparkIcon} value={session.model || t('chat.modelDefault')} iconOnly={iconOnly} />
       )}
       {props.onPickFolder ? (
-        <ChipPicker label={t('chat.folder')} icon={FolderIcon} value={props.folderId ?? ''} options={[{ value: '', label: t('chat.folderDefault') }, ...(props.folders ?? []).map((f) => ({ value: f.id, label: f.label }))]} onChange={props.onPickFolder} />
+        <ChipPicker label={t('chat.folder')} icon={FolderIcon} value={props.folderId ?? ''} options={[{ value: '', label: t('chat.folderDefault') }, ...(props.folders ?? []).map((f) => ({ value: f.id, label: f.label }))]} onChange={props.onPickFolder} iconOnly={iconOnly} />
+      ) : props.folderLabel !== undefined ? (
+        <Shown label={t('chat.folder')} icon={FolderIcon} value={props.folderLabel} iconOnly={iconOnly} />
       ) : null}
       {efforts.length && props.onPickEffort ? (
         <ChipPicker
@@ -383,9 +423,10 @@ function Pickers(props: AgentChatWindowProps & { canPrompt: boolean }) {
           value={session.effort ?? ''}
           options={[{ value: '', label: t('chat.effortDefault') }, ...efforts.map((e) => ({ value: e, label: effortLabel(e, t) }))]}
           onChange={(v) => v !== (session.effort ?? '') && props.onPickEffort?.(v)}
+          iconOnly={iconOnly}
         />
       ) : null}
-      {canPrompt && props.onPickMode ? <ChipPicker label={t('chat.mode')} icon={ShieldIcon} value={session.permissionMode ?? ''} options={modes} onChange={props.onPickMode} /> : null}
+      {canPrompt && props.onPickMode ? <ChipPicker label={t('chat.mode')} icon={ShieldIcon} value={session.permissionMode ?? ''} options={modes} onChange={props.onPickMode} iconOnly={iconOnly} /> : null}
     </div>
   )
 }

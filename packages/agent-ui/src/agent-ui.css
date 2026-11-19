@@ -291,6 +291,12 @@ button.aui-tool-row:focus-visible { outline: 2px solid var(--color-accent); outl
 /* The pickers keep their width while the work indicator has any to give, then wrap onto a second line rather than be cut. */
 .aui-composer-bar > .aui-pickers { display: flex; align-items: center; flex-wrap: wrap; gap: 2px; flex: 0 1 auto; min-width: 0; }
 .aui-pickers > * { flex: none; max-width: 100%; }
+/* Icon pickers (the small chat): the icon alone — no value, no chevron; the tooltip names both. */
+.aui-pick-icon { display: inline-flex; align-items: center; }
+.aui-pick-icon .astryx-selector { gap: 0; }
+.aui-pick-icon .astryx-selector-indicator-icon { display: none; }
+.aui-pick-shown { padding: var(--spacing-1); color: var(--color-text-secondary); border-radius: var(--radius-inner); }
+.aui-pick-shown:focus-visible { outline: 2px solid var(--color-accent); outline-offset: 1px; }
 .aui-pick-label { display: inline-block; max-width: 9rem; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; vertical-align: bottom; font-size: var(--font-size-sm); font-weight: var(--font-weight-medium); color: var(--color-text-secondary); }
 .aui-composer-meta { display: inline-flex; align-items: center; gap: var(--spacing-1); padding-inline: var(--spacing-2); color: var(--color-text-secondary); font-size: var(--font-size-sm); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 /* The rest of the bar: empty, or the work indicator at its end. */
@@ -520,23 +526,39 @@ button.aui-tool-row:focus-visible { outline: 2px solid var(--color-accent); outl
 /* Drawn over the text at the hovered line: the tint lets the pointer through, the button takes it. */
 .aui-line {
   position: fixed; z-index: 50; box-sizing: border-box; pointer-events: none;
-  display: flex; align-items: flex-start; justify-content: flex-end;
   border-radius: var(--radius-inner);
   background: color-mix(in srgb, var(--color-accent) 8%, transparent);
 }
-.aui-line-button { pointer-events: auto; display: inline-flex; margin: -2px var(--spacing-1) 0 0; }
+.aui-line[data-selection] { background: none; }
+/* In the text's gutter (its start padding), level with the line's first row: `left` is set to the
+   gutter's middle. Its own small button — the design system's smallest is wider than a gutter. */
+.aui-line-button {
+  position: absolute; top: 1px; pointer-events: auto;
+  box-sizing: border-box; width: 24px; height: 24px; padding: 0;
+  display: inline-flex; align-items: center; justify-content: center;
+  border: 1px solid var(--color-border); border-radius: var(--radius-inner);
+  background: var(--color-background-surface, var(--color-background-card));
+  color: var(--color-text-secondary); cursor: pointer;
+}
+.aui-line-button:hover { color: var(--color-text-primary); border-color: var(--color-border-emphasized); }
+.aui-line-button:focus-visible { outline: 2px solid var(--color-accent); outline-offset: 1px; }
 
 /* ── small chat ─────────────────────────────────────────────────────────── */
-.aui-mini { flex: 1 1 auto; min-height: 0; display: flex; flex-direction: column; background: var(--color-background-surface, var(--color-background-card)); }
+.aui-mini { flex: 1 1 auto; min-height: 0; min-width: 0; display: flex; flex-direction: column; background: var(--color-background-surface, var(--color-background-card)); }
 .aui-mini > .aui-chat { flex: 1 1 auto; height: auto; }
 .aui-mini > .aui-notice { margin: var(--spacing-2) var(--spacing-3) 0; flex: none; }
 /* A conversation not started has nothing to say in its header bar. */
 .aui-mini .aui-chat[data-draft] .aui-head { display: none; }
 .aui-mini-quote {
   flex: none; display: flex; align-items: center; gap: var(--spacing-1);
-  margin: var(--spacing-2) var(--spacing-3) 0; padding-inline-start: var(--spacing-3);
+  padding-inline-start: var(--spacing-3);
   border-inline-start: 3px solid var(--color-border-emphasized);
   background: var(--color-background-muted); border-radius: var(--radius-inner);
   font-size: var(--font-size-sm); color: var(--color-text-secondary);
 }
-.aui-mini-quote-text { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+/* Up to three lines of what was pointed at, its own line breaks kept; the title has all of it. */
+.aui-mini-quote-text {
+  flex: 1 1 auto; min-width: 0; padding-block: var(--spacing-1);
+  overflow: hidden; white-space: pre-wrap; overflow-wrap: anywhere;
+  display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 3; line-clamp: 3;
+}

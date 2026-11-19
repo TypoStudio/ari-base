@@ -18,6 +18,7 @@ export {
   createSessionStore,
   asksDuringRun,
   isResumable,
+  isConversationGone,
   rejectionCodeOf,
   type OlderState,
   type SessionState,

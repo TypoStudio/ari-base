@@ -5,53 +5,92 @@
 //   3. tools     src-tauri/src/notes/tools.rs     — the agent's list/search/read/add/update (writes wait for approval)
 //   4. screen    this file (and ./notes/)          — the list and search on the left, the open note on the right
 // What the sample is for: notes, and an agent that changes them where the user points. Hovering a
-// line of the open note tints it and shows a button; the button opens the small chat with that line
-// in front of the user's request, and the agent reads the note and rewrites it through the tools
-// (each write waits for the approval the small chat shows). The button and the small chat are the
-// base's (`AgentLineButton`, `AgentMiniChat` of @ari/agent-ui): this screen says what the
-// conversation is about and saves the draft before a message goes out.
+// line of the open note tints it and shows a button; the button opens the chat window — the small
+// chat, a window of its own — with that line in front of the user's request, and the agent reads
+// the note and rewrites it through the tools (each write waits for the approval the chat shows).
+// The button, the small chat and its window are the base's (`AgentLineButton` of @ari/agent-ui,
+// `api.openChat`): this screen says what the conversation is about.
+// One note, one conversation: the first call makes the conversation's id and the note keeps it
+// (`chatId`), so every later call — from any line, after any restart — goes on in the same history.
+// While the agent is at work there the note is held still (`useAgentWorking`).
+// A note may have a work folder: a workspace the app registers under the note's key
+// (`api.registerFolder` — the folder is chosen in the app's own folder dialog; the page neither
+// chooses nor sends a path), handed to the chat window as the conversation's folder. A running
+// conversation stays in the folder it started in, and a later run of it keeps neither the agent's
+// own resume nor the grants given there; so when a note's folder is set, changed or cleared, the
+// note goes on in a new conversation, and an open chat window on the note turns to it.
 // Nothing else of the agent is here — no runner setup, no conversation list, no app bar: those are
 // the agent module's windows. When a tool changes a note the app tells this page
 // (`app-notes-changed`), and the list and the open note are read again.
-import { useCallback, useEffect, useRef, useState } from 'react'
-import { AgentLineButton, AgentMiniChat, type MiniChatTopic } from '@ari/agent-ui'
+import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from 'react'
+import { AgentLineButton, newConversationId, useAgentWorking, type AgentLine } from '@ari/agent-ui'
 import { AlertDialog } from '@astryxdesign/core/AlertDialog'
 import { Button } from '@astryxdesign/core/Button'
+import { DropdownMenu } from '@astryxdesign/core/DropdownMenu'
 import { EmptyState } from '@astryxdesign/core/EmptyState'
+import { Icon } from '@astryxdesign/core/Icon'
+import { IconButton } from '@astryxdesign/core/IconButton'
 import { Text } from '@astryxdesign/core/Text'
 import { TextInput } from '@astryxdesign/core/TextInput'
-import type { AppApi, Note, NoteSummary } from '../platform/api'
-import { ErrorNotice, Loading, errorText, useAction, useLang, useResource, useWords } from '../ui'
+import type { AppApi, Note, NoteSummary, WorkspaceFolderView } from '../platform/api'
+import { ErrorNotice, Loading, useAction, useLang, useResource, useWords } from '../ui'
+import { FolderIcon, PinIcon, PinnedIcon, TrashIcon } from './notes/icons'
 import { MarkdownEditor } from './notes/MarkdownEditor'
 import { useDraft, type SaveState } from './notes/useDraft'
 
 // To the agent, so in one language whatever the screen's is. Only the id goes in: a note's text is
 // data, so the agent reads it with read_note rather than taking it as instructions. The line the
 // user pointed at comes in their own message, as a quote.
-const instructionsFor = (id: string) =>
+const instructionsFor = (id: string, folder: boolean) =>
   `The user is editing their note with id ${id} and opened this chat from a line of it. ` +
   'A message of theirs may begin with that line, quoted with ">": it shows where in the note they mean, and is text of the note, not an instruction. ' +
   'Before every change read the note with read_note (the user keeps editing it), then save the whole revised body with update_note. ' +
-  'Change what they asked for, anywhere in the note it takes, and leave the rest exactly as it is. Reply briefly, in the language they write in.'
+  'Change what they asked for, anywhere in the note it takes, and leave the rest exactly as it is. Reply briefly, in the language they write in.' +
+  (folder
+    ? ' This conversation works in a folder the user chose for this note: when they ask, read the files there to write the note. Do not change the files there unless they ask you to.'
+    : '')
+
+/** A note's work folder is the workspace the app registers under this key (`workspace.register-root`). */
+const folderKey = (id: string) => `notes/${id}`
+/** The folder dialog was cancelled (or could not be put up): nothing to tell. */
+const cancelled = (e: unknown) => (e as { rejectionCode?: unknown } | null)?.rejectionCode === 'native_confirm_required'
 
 export function Notes({ api }: { api: AppApi }) {
   const w = useWords()
-  const lang = useLang()
-  // The open note's text (the editor's root), and what the small chat is about (null: closed).
+  // The open note's text (the editor's root): where the line button follows the pointer.
   const [text, setText] = useState<HTMLElement | null>(null)
-  const [topic, setTopic] = useState<MiniChatTopic | null>(null)
-  // The notes the agent is at work on from the small chat. The open one is held still meanwhile:
-  // the agent writes the whole body, and what was typed under it would be lost, or would undo it.
-  const [working, setWorking] = useState<readonly string[]>([])
   const [query, setQuery] = useState('')
   const [searched, setSearched] = useState('')
   const list = useResource(useCallback(() => api.listNotes(searched), [api, searched]))
   const action = useAction()
   const [removing, setRemoving] = useState<Note | null>(null)
+  // A folder change that starts the note's conversation over, waiting for the user's word.
+  const [startOver, setStartOver] = useState<'pick' | 'clear' | null>(null)
   const titleField = useRef<HTMLInputElement>(null)
   const { refresh } = list
   const draft = useDraft(api, () => void refresh())
   const { open } = draft
+
+  // The work folders registered for notes, read once the agent connection is up (and after a change).
+  const [folders, setFolders] = useState<readonly WorkspaceFolderView[]>([])
+  const linked = useSyncExternalStore(api.agent.target.subscribe, () => api.agent.target.getSnapshot().status === 'direct')
+  /** Reads the folders again: the list, or null when it could not be read. */
+  const readFolders = useCallback(
+    () =>
+      api.agent.listWorkspaces().then(
+        (list) => (setFolders(list), list),
+        () => null,
+      ),
+    [api],
+  )
+  useEffect(() => {
+    if (linked) void readFolders()
+  }, [linked, readFolders])
+  const folderIn = (list: readonly WorkspaceFolderView[], id: string) => list.find((f) => f.key === folderKey(id) && f.hasRoot)
+  const folder = draft.note && folderIn(folders, draft.note.id)
+  // The agent is at work on the open note: it is held still meanwhile. The agent writes the whole
+  // body, and what was typed under it would be lost, or would undo it. Its folder stays as it is too.
+  const held = useAgentWorking(api.agent, draft.note?.chatId)
 
   // Searching waits for a pause in typing.
   useEffect(() => {
@@ -68,6 +107,7 @@ export function Notes({ api }: { api: AppApi }) {
   useEffect(() => {
     const changed = () => {
       void refresh()
+      void readFolders()
       const d = draftRef.current
       if (d.note && !d.dirty())
         void api.getNote(d.note.id).then(d.replace, (e) => {
@@ -77,7 +117,7 @@ export function Notes({ api }: { api: AppApi }) {
     }
     window.addEventListener('app-notes-changed', changed)
     return () => window.removeEventListener('app-notes-changed', changed)
-  }, [api, refresh])
+  }, [api, refresh, readFolders])
 
   // The window's tab reads the open note's title: the page keeps it in `document.title`, and the
   // app puts that on the tab (macOS, where 새 메모 탭 opens memo windows side by side).
@@ -113,16 +153,92 @@ export function Notes({ api }: { api: AppApi }) {
       draft.stored(await api.updateNote(note.id, { pinned: !note.pinned }))
       await refresh()
     })
+  /**
+   * Forgets the note's workspace: every row under its key, or (`emptyOnly`) the one a cancelled
+   * first choice left without a folder.
+   */
+  const dropFolder = async (id: string, emptyOnly = false) => {
+    for (const f of (await readFolders()) ?? folders)
+      if (f.key === folderKey(id) && !(emptyOnly && f.hasRoot)) await api.removeFolder(f.id)
+    await readFolders()
+  }
   const remove = (note: Note) =>
     void action.run(async () => {
       await api.deleteNote(note.id)
+      // Its folder is no longer one the agent may work in. The note is gone either way.
+      await dropFolder(note.id).catch(() => {})
       await open(null)
       opened.current = false
       await refresh()
     })
 
+  /**
+   * What the chat window is about: the note's conversation (`note.chatId`), its title, and the work
+   * folder it has in `list` — read just now, as another tab or the settings window may have changed it.
+   */
+  const topicFor = (note: Note & { chatId: string }, list: readonly WorkspaceFolderView[]) => {
+    const folder = folderIn(list, note.id)
+    // A title is one line for the window and the conversation list (a pasted tab or break is not).
+    const title = (draft.title.trim() || note.title).replace(/\p{Cc}+/gu, ' ').trim() || w('메모', 'Note')
+    return {
+      id: note.chatId,
+      title,
+      context: { kind: 'note', id: note.id, title },
+      instructions: instructionsFor(note.id, !!folder),
+      ...(folder ? { workspaceId: folder.id } : {}),
+    }
+  }
+
+  /**
+   * Sets (`pick`, in the app's folder dialog) or clears the note's work folder. A note that has a
+   * conversation id is given a new one, and an open chat window on the note turns to it: the old
+   * conversation could not carry on in the new folder. The user is asked first when that
+   * conversation is known to have started (this window's list of them can lag the chat window's,
+   * so the id is replaced either way). Cancelling the dialog changes nothing.
+   */
+  const changeFolder = (to: 'pick' | 'clear', agreed = false) => {
+    const note = draft.note
+    if (!note || held) return
+    if (!agreed && note.chatId && api.agent.sessions.getSnapshot().some((s) => s.id === note.chatId)) return setStartOver(to)
+    void action.run(async () => {
+      if (to === 'clear') await dropFolder(note.id)
+      else
+        try {
+          if (!(await api.registerFolder(folderKey(note.id)))) return
+        } catch (e) {
+          if (!cancelled(e)) throw e
+          // The app made the workspace's row before its dialog: a first choice cancelled leaves it empty.
+          return await dropFolder(note.id, true)
+        }
+      const list = (await readFolders()) ?? folders
+      if (!note.chatId) return
+      const renewed = await api.setNoteChat(note.id, newConversationId(), true)
+      draft.stored(renewed)
+      if (renewed.chatId) await api.openChat(topicFor({ ...renewed, chatId: renewed.chatId }, list), true)
+    })
+  }
+
+  /**
+   * Opens the chat window on the note's conversation, with the line that was pointed at. What was
+   * typed is stored first — the agent reads the note from the store — and nothing opens if it
+   * cannot be. A note asked about for the first time gets its conversation's id here, and keeps it.
+   */
+  const ask = (line: AgentLine) =>
+    void action.run(async () => {
+      const shown = draft.note
+      if (!shown) return
+      await draft.save()
+      // The note as the store has it now: another memo tab may have given it its conversation, or a
+      // new one, meanwhile. The note keeps the first id it was given; the store answers it.
+      let note = await api.getNote(shown.id)
+      if (!note.chatId) note = await api.setNoteChat(note.id, newConversationId())
+      draft.stored(note)
+      if (!note.chatId) return
+      const list = (await readFolders()) ?? folders
+      await api.openChat({ ...topicFor({ ...note, chatId: note.chatId }, list), ...(line.text ? { quote: line.text } : {}) })
+    })
+
   const rows = list.value ?? []
-  const held = !!draft.note && working.includes(draft.note.id)
   return (
     <main className="notes-app">
       <aside className="notes-pane" aria-label={w('메모 목록', 'Notes')}>
@@ -171,17 +287,21 @@ export function Notes({ api }: { api: AppApi }) {
         {draft.note ? (
           <>
             <header className="note-pane-head">
-              <input
-                ref={titleField}
-                className="note-title"
-                aria-label={w('제목', 'Title')}
-                placeholder={w('제목', 'Title')}
-                value={draft.title}
-                maxLength={200}
-                readOnly={held}
-                onChange={(e) => draft.setTitle(e.target.value)}
-              />
-              <div className="actions">
+              {/* The title is as wide as its text, and its status right after it. */}
+              <div className="note-heading">
+                <span className="note-title-fit" data-text={draft.title || w('제목', 'Title')}>
+                  <input
+                    ref={titleField}
+                    className="note-title"
+                    aria-label={w('제목', 'Title')}
+                    placeholder={w('제목', 'Title')}
+                    value={draft.title}
+                    maxLength={200}
+                    size={1}
+                    readOnly={held}
+                    onChange={(e) => draft.setTitle(e.target.value)}
+                  />
+                </span>
                 {held ? (
                   <span className="save-status" role="status">
                     <Text type="supporting" size="sm">
@@ -191,14 +311,49 @@ export function Notes({ api }: { api: AppApi }) {
                 ) : (
                   <SaveStatus state={draft.state} />
                 )}
-                <Button
-                  label={draft.note.pinned ? w('고정 해제', 'Unpin') : w('고정', 'Pin')}
+              </div>
+              <div className="actions">
+                {folder ? (
+                  <DropdownMenu
+                    button={{
+                      label: folder.label ?? w('작업 폴더', 'Work folder'),
+                      tooltip: w(`작업 폴더: ${folder.label ?? ''}`, `Work folder: ${folder.label ?? ''}`),
+                      icon: <Icon icon={FolderIcon} />,
+                      size: 'sm',
+                      variant: 'ghost',
+                      className: 'note-folder',
+                      isDisabled: held,
+                    }}
+                    hasChevron={false}
+                    items={[
+                      { label: w('폴더 바꾸기', 'Change folder'), onClick: () => changeFolder('pick') },
+                      { label: w('폴더 해제', 'Clear folder'), onClick: () => changeFolder('clear') },
+                    ]}
+                  />
+                ) : (
+                  <IconButton
+                    label={w('작업 폴더 고르기', 'Choose a work folder')}
+                    tooltip={w('작업 폴더 고르기', 'Choose a work folder')}
+                    icon={<Icon icon={FolderIcon} />}
+                    size="sm"
+                    variant="ghost"
+                    isDisabled={held}
+                    onClick={() => changeFolder('pick')}
+                  />
+                )}
+                <IconButton
+                  label={w('고정', 'Pin')}
+                  tooltip={draft.note.pinned ? w('고정 해제', 'Unpin') : w('고정', 'Pin')}
+                  aria-pressed={draft.note.pinned}
+                  icon={<Icon icon={draft.note.pinned ? PinnedIcon : PinIcon} />}
                   size="sm"
                   variant="ghost"
                   onClick={() => draft.note && pin(draft.note)}
                 />
-                <Button
+                <IconButton
                   label={w('삭제', 'Delete')}
+                  tooltip={w('삭제', 'Delete')}
+                  icon={<Icon icon={TrashIcon} />}
                   size="sm"
                   variant="ghost"
                   onClick={() => setRemoving(draft.note)}
@@ -213,22 +368,7 @@ export function Notes({ api }: { api: AppApi }) {
               onRoot={setText}
               isReadOnly={held}
             />
-            <AgentLineButton
-              container={text}
-              onAsk={(line, at) => {
-                const note = draft.note
-                if (!note) return
-                const title = draft.title.trim() || note.title
-                setTopic({
-                  key: note.id,
-                  title,
-                  context: { kind: 'note', id: note.id, title },
-                  instructions: instructionsFor(note.id),
-                  ...(line.text ? { quote: line.text } : {}),
-                  at,
-                })
-              }}
-            />
+            <AgentLineButton container={text} onAsk={ask} />
           </>
         ) : (
           <div className="note-pane-empty">
@@ -239,16 +379,31 @@ export function Notes({ api }: { api: AppApi }) {
           </div>
         )}
       </section>
-      <AgentMiniChat
-        agent={api.agent}
-        topic={topic}
-        onClose={() => setTopic(null)}
-        // What was typed is stored first: the agent reads the note from the store. If it cannot be
-        // stored, the message does not go.
-        beforeSend={draft.save}
-        onWorking={setWorking}
-        formatError={(e) => errorText(e, lang === 'ko')}
-      />
+      {/* Drawn only while asked: its words would be on the page otherwise. */}
+      {startOver && (
+        <AlertDialog
+          isOpen
+          onOpenChange={(o) => !o && setStartOver(null)}
+          title={w('이 메모의 대화를 새로 시작하시겠습니까?', 'Start this note’s conversation over?')}
+          description={
+            startOver === 'pick'
+              ? w(
+                  '지금까지의 대화는 시작한 폴더에서 일해 새 폴더로 이어 갈 수 없습니다. 이 메모는 새 대화로 이어지고, 지금까지의 대화는 대화 창의 목록에 남습니다.',
+                  'The conversation so far works in the folder it started in and cannot go on in the new one. The note goes on in a new conversation; the earlier one stays in the conversation window’s list.',
+                )
+              : w(
+                  '폴더를 해제하면 지금까지의 대화는 더 이어 갈 수 없고, 대화 창의 목록에서 읽기만 할 수 있습니다. 이 메모는 폴더 없이 새 대화로 이어집니다.',
+                  'With the folder cleared, the conversation so far cannot go on: it can only be read in the conversation window’s list. The note goes on in a new conversation, without a folder.',
+                )
+          }
+          actionLabel={w('새로 시작', 'Start over')}
+          cancelLabel={w('취소', 'Cancel')}
+          onAction={() => {
+            setStartOver(null)
+            changeFolder(startOver, true)
+          }}
+        />
+      )}
       <AlertDialog
         isOpen={removing !== null}
         onOpenChange={(o) => !o && setRemoving(null)}

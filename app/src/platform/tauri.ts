@@ -157,6 +157,11 @@ export function createTauriApi(
     addNote: (input) => ipc('notes_add', { input }), // New: notes sample.
     updateNote: (id, patch) => ipc('notes_update', { id, patch }), // New: notes sample.
     deleteNote: (id) => ipc('notes_delete', { id }), // New: notes sample.
+    setNoteChat: (id, chatId, replace = false) => ipc('notes_set_chat', { id, chatId, replace }), // New: notes sample; Rust checks the id format.
+    openChat: async (chat, retarget = false) => {
+      await ipc('open_chat_window', { chat, retarget })
+    }, // New: the chat window; Rust checks every field and hands them to that window's page.
+    growChatWindow: (extra) => ipc('chat_window_grow', { extra }), // New: the chat window's own height; Rust bounds it.
     runnerStatus: () => ipc('runner_guide_status'), // New: the runner guide window's.
     closeRunnerGuide: () => ipc('runner_guide_close'), // New: the runner guide window's; closes that window.
   }

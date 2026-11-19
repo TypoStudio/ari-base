@@ -236,6 +236,19 @@ export class SessionStore extends Store<SessionState> {
     const transport = this.need()
     await this.ensureLive()
     const s = await transport.startSession(args)
+    // An id that was lost (removed elsewhere) and is started again is a conversation again — a new
+    // one: what was shown of the removed one (its rows, the failed send that found it gone) goes.
+    const state = this.getSnapshot()
+    if (state.lost.has(s.id)) {
+      this.restored.delete(s.id)
+      this.olderRows.delete(s.id)
+      this.set({
+        lost: withMember(state.lost, s.id, false),
+        timelines: withEntry(state.timelines, s.id, undefined),
+        olderState: withEntry(state.olderState, s.id, undefined),
+        permissions: withEntry(state.permissions, s.id, undefined),
+      })
+    }
     this.upsert(s)
     return s
   }
@@ -641,9 +654,7 @@ export class SessionStore extends Store<SessionState> {
 
   /** The app answered that it does not have this conversation: it is over, and says so. */
   private noteLost(sessionId: string, error: unknown): boolean {
-    const code = rejectionCodeOf(error)
-    const gone = (code && LOST_CODES.has(code)) || (error instanceof RelayError && error.status === 404)
-    if (!gone) return false
+    if (!isConversationGone(error)) return false
     const state = this.getSnapshot()
     this.set({ lost: withMember(state.lost, sessionId, true) })
     const s = state.sessions.get(sessionId)
@@ -666,6 +677,15 @@ function permissionStateKey(sessionId: string, requestId: unknown): string {
 
 function sameId(a: unknown, b: unknown): boolean {
   return JSON.stringify(a) === JSON.stringify(b)
+}
+
+/**
+ * The app does not have the conversation a command named: refused with `scope` / `no_conversation`,
+ * or its history read answered 404. The store marks it lost; a screen may start it again.
+ */
+export function isConversationGone(error: unknown): boolean {
+  const code = rejectionCodeOf(error)
+  return (!!code && LOST_CODES.has(code)) || (error instanceof RelayError && error.status === 404)
 }
 
 /** The app's refusal code, when the error carries one. */

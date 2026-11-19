@@ -230,9 +230,12 @@ export function createFakeApi(options: { lang?: 'ko' | 'en'; state?: FakeState; 
         return { id }
       },
       // As the app's own tools answer (`notes/tools.rs`): the note under `note`.
-      read_note: async (args) => ({ note: copy(findNote(String(args.id))) }),
+      read_note: async (args) => {
+        const { chatId: _, ...note } = findNote(String(args.id))
+        return { note: copy(note) }
+      },
       update_note: async (args) => {
-        const note = copy(updateNote(String(args.id), { body: String(args.body) }))
+        const { chatId: _, ...note } = copy(updateNote(String(args.id), { body: String(args.body) }))
         window.dispatchEvent(new Event('app-notes-changed'))
         return { note }
       },
@@ -258,6 +261,8 @@ export function createFakeApi(options: { lang?: 'ko' | 'en'; state?: FakeState; 
     ...base,
     runners,
     probeRunners: async () => (connected ? base.probeRunners() : []),
+    // The folders registered here too (`registerFolder`), as `workspace.list` answers them.
+    listWorkspaces: async () => [...(await base.listWorkspaces()), ...copy(agents.folders)],
     openSettings: () => api.openWindow('settings'),
   }
   const api: AppApi = {
@@ -616,6 +621,29 @@ export function createFakeApi(options: { lang?: 'ko' | 'en'; state?: FakeState; 
       const note = updateNote(id, patch)
       record('updateNote', { id, ...patch })
       return copy(note)
+    },
+    setNoteChat: async (id, chatId, replace) => {
+      check()
+      const note = findNote(id)
+      // The first id stays, as in the app's store, unless the screen replaces it.
+      if (replace) note.chatId = chatId
+      else note.chatId ??= chatId
+      record('setNoteChat', replace ? { id, chatId, replace } : { id, chatId })
+      return copy(note)
+    },
+    // No window to grow here.
+    growChatWindow: async () => {},
+    // As the app does it: the chat window's page is handed the call — at its start, and as an event when it is open.
+    // A retarget opens nothing: a chat page already handed a call hears it as an event marked
+    // `retarget`, and takes it only while it shows that subject.
+    openChat: async (chat, retarget = false) => {
+      record('openChat', retarget ? { ...chat, retarget: true } : chat)
+      if (retarget) {
+        if (window.__APP_CHAT__ !== undefined) window.dispatchEvent(new CustomEvent('app-chat', { detail: { ...copy(chat), retarget: true } }))
+        return
+      }
+      window.__APP_CHAT__ = copy(chat)
+      window.dispatchEvent(new CustomEvent('app-chat', { detail: copy(chat) }))
     },
     deleteNote: async (id) => {
       const before = notes.length

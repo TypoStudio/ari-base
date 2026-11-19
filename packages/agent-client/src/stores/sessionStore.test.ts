@@ -18,7 +18,7 @@ import { RelayCommandRejectedError } from '../relay/transportShared'
 import type { AgentSession } from '../transport/AgentTransport'
 import { FakeAgentTransport } from '../transport/fakeTransport'
 import { FakeTarget } from './fakeTarget'
-import { SessionStore } from './sessionStore'
+import { isConversationGone, SessionStore } from './sessionStore'
 import { MAX_ITEMS } from './timeline'
 
 const SESSION = 'conv_1'
@@ -476,6 +476,30 @@ describe('a conversation the app no longer has', () => {
 
     expect(s.getSnapshot().lost.has(SESSION)).toBe(false)
     expect(s.getSnapshot().sessions.get(SESSION)?.status).toBe('idle')
+  })
+
+  it('is a new conversation when started again under its id: nothing of the removed one is shown', async () => {
+    const s = await withSession()
+    transport.failNext = new RelayCommandRejectedError('scope', '이 대화에 대한 권한이 없습니다.', false)
+    await expect(s.send(SESSION, '안녕')).rejects.toThrow()
+    expect(s.getSnapshot().timelines.get(SESSION)?.some((i) => i.kind === 'error')).toBe(true)
+
+    await s.start({ conversationId: SESSION, runnerId: 'claude' })
+
+    expect(s.getSnapshot().lost.has(SESSION)).toBe(false)
+    expect(s.getSnapshot().timelines.get(SESSION) ?? []).toEqual([])
+    expect(s.getSnapshot().sessions.get(SESSION)?.status).toBe('idle')
+  })
+})
+
+describe('isConversationGone', () => {
+  it('is the store’s rule: scope, no_conversation, or a 404 read', () => {
+    expect(isConversationGone(new RelayCommandRejectedError('scope', 'x', false))).toBe(true)
+    expect(isConversationGone(Object.assign(new Error('x'), { rejectionCode: 'no_conversation' }))).toBe(true)
+    expect(isConversationGone(new RelayError('REFUSED', 'not found', 404))).toBe(true)
+    expect(isConversationGone(new RelayError('REFUSED', 'bad', 500))).toBe(false)
+    expect(isConversationGone(new RelayCommandRejectedError('preempted', 'x', true))).toBe(false)
+    expect(isConversationGone(new Error('offline'))).toBe(false)
   })
 })
 

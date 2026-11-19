@@ -23,6 +23,12 @@ export interface RunnerStatus extends RunnerOption {
 
 /** `conversation.start` in protocol v2 (design §5.2), and the choices a screen makes for it. */
 export interface StartConversation {
+  /**
+   * The conversation's id, for a screen that keeps one with its subject and comes back to it
+   * (`newConversationId`). Absent: a new one. An id the app already has is not started again: the
+   * call answers that conversation, as it is.
+   */
+  conversationId?: string
   /** The app object the conversation is about. Opaque to the runtime; shown as the title. */
   context?: ConversationContext
   /** Role instructions for this conversation only (design §5.4). */

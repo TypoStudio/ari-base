@@ -231,3 +231,92 @@ fn every_tool_schema_loads() {
         [("list_notes", false), ("search_notes", false), ("read_note", false), ("add_note", true), ("update_note", true)]
     );
 }
+
+const CHAT: &str = "conv_eBDSuDrJ2V6vMAmsykyHJg";
+
+/// The screen keeps the id of the note's chat with the note: sealed with the text, unchanged by an
+/// edit, a pin or a rename, and not an edit itself.
+#[test]
+fn a_note_keeps_the_id_of_its_chat() {
+    with_store(|s| {
+        let a = add(s, new("first", "body")).expect("a");
+        assert_eq!(a.chat_id, None);
+        assert!(!serde_json::to_string(&a).unwrap().contains("chatId"), "absent while there is none");
+        tick();
+        let set = set_chat(s, &a.id, CHAT).expect("set");
+        assert_eq!(set.chat_id.as_deref(), Some(CHAT));
+        assert_eq!(set.updated_at, a.updated_at, "not an edit");
+        assert_eq!((set.title.as_str(), set.body.as_str(), set.pinned), ("first", "body", false));
+        assert_eq!(get(s, &a.id).unwrap(), Some(set.clone()));
+        assert_eq!(serde_json::to_value(&set).unwrap()["chatId"], CHAT);
+        // Edits and pins carry it along.
+        let edited = update(s, &a.id, NotePatch { body: Some("new".into()), pinned: Some(true), ..Default::default() }).expect("edit");
+        assert_eq!(edited.chat_id.as_deref(), Some(CHAT));
+        assert_eq!(get(s, &a.id).unwrap().unwrap().chat_id.as_deref(), Some(CHAT));
+        assert_eq!(all(s).unwrap()[0].chat_id.as_deref(), Some(CHAT));
+        // The first id stays: another window's later one is answered the note as it is.
+        let other = "conv_aaaaaaaaaaaaaaaaaaaaaa";
+        assert_eq!(set_chat(s, &a.id, other).unwrap().chat_id.as_deref(), Some(CHAT));
+        assert_eq!(get(s, &a.id).unwrap().unwrap().chat_id.as_deref(), Some(CHAT));
+        assert_eq!(get(s, &a.id).unwrap().unwrap().body, "new");
+        // The id is sealed with the text, not in the clear.
+        let blob: Vec<u8> = s.conn().query_row("SELECT note_blob FROM notes", [], |r| r.get(0)).unwrap();
+        assert!(!blob.windows(other.len()).any(|w| w == other.as_bytes()));
+        // A summary does not carry it, and a patch cannot.
+        assert_eq!(serde_json::to_value(summary(get(s, &a.id).unwrap().unwrap())).unwrap().get("chatId"), None);
+        assert!(serde_json::from_value::<NotePatch>(serde_json::json!({ "chatId": CHAT })).is_err());
+        assert!(serde_json::from_value::<NewNote>(serde_json::json!({ "title": "t", "chatId": CHAT })).is_err());
+    });
+}
+
+/// The screen starts a note's conversation over on purpose: the new id takes the place of the first,
+/// still not as an edit, and the same rules hold for it.
+#[test]
+fn a_note_s_chat_is_replaced_only_when_the_screen_says_so() {
+    with_store(|s| {
+        let a = add(s, new("first", "body")).expect("a");
+        // A note without one is given it, as by set_chat.
+        assert_eq!(replace_chat(s, &a.id, CHAT).unwrap().chat_id.as_deref(), Some(CHAT));
+        tick();
+        let other = "conv_aaaaaaaaaaaaaaaaaaaaaa";
+        let replaced = replace_chat(s, &a.id, other).expect("replace");
+        assert_eq!(replaced.chat_id.as_deref(), Some(other));
+        assert_eq!(replaced.updated_at, a.updated_at, "not an edit");
+        assert_eq!((replaced.title.as_str(), replaced.body.as_str()), ("first", "body"));
+        assert_eq!(get(s, &a.id).unwrap().unwrap().chat_id.as_deref(), Some(other));
+        // Without the word, the id stays.
+        assert_eq!(set_chat(s, &a.id, CHAT).unwrap().chat_id.as_deref(), Some(other));
+        assert!(matches!(replace_chat(s, &a.id, "cmd_eBDSuDrJ2V6vMAmsykyHJg"), Err(NoteError::Invalid(_))));
+        assert_eq!(get(s, &a.id).unwrap().unwrap().chat_id.as_deref(), Some(other));
+        assert_eq!(replace_chat(s, "note_0000000000000000", CHAT).unwrap_err(), NoteError::NotFound);
+    });
+}
+
+#[test]
+fn only_a_conversation_id_is_kept_and_only_for_a_note_that_exists() {
+    with_store(|s| {
+        let a = add(s, new("first", "")).expect("a");
+        for bad in ["", "conv_", "cmd_eBDSuDrJ2V6vMAmsykyHJg", "note_0123456789abcdef", "conv_a b", "conv_eBDSuDrJ2V6vMAmsykyHJg\n"] {
+            assert!(matches!(set_chat(s, &a.id, bad), Err(NoteError::Invalid(_))), "{bad:?}");
+        }
+        assert_eq!(get(s, &a.id).unwrap().unwrap().chat_id, None);
+        assert_eq!(set_chat(s, "note_0000000000000000", CHAT).unwrap_err(), NoteError::NotFound);
+    });
+}
+
+/// A note sealed before there was a chat id opens without one.
+#[test]
+fn a_note_sealed_without_a_chat_id_opens_without_one() {
+    with_store(|s| {
+        let old = serde_json::json!({ "title": "old", "body": "text" });
+        let blob = s.encrypt_blob(TABLE, COLUMN, &[ORIGIN, "note_0000000000000002"], old.to_string().as_bytes()).expect("seal");
+        s.conn()
+            .execute(
+                "INSERT INTO notes (origin, id, created_at_ms, updated_at_ms, note_blob) VALUES (?1, 'note_0000000000000002', 1, 1, ?2)",
+                rusqlite::params![ORIGIN, blob],
+            )
+            .expect("insert");
+        assert_eq!(get(s, "note_0000000000000002").unwrap().unwrap().chat_id, None);
+        assert_eq!(set_chat(s, "note_0000000000000002", CHAT).unwrap().chat_id.as_deref(), Some(CHAT));
+    });
+}
