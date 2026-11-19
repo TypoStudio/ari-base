@@ -15,7 +15,7 @@ afterEach(() => {
 const agentCalls = () => ipc.mock.calls.map(([command]) => command).filter((c) => c.startsWith('agent_'))
 
 describe('bundled entry', () => {
-  it.each(['confirm', 'logs', 'standalone'] as const)('%s never attaches to the agent', async (screen) => {
+  it.each(['confirm', 'logs', 'standalone', 'guide'] as const)('%s never attaches to the agent', async (screen) => {
     document.body.innerHTML = '<div id="root"></div>'
     mount(screen)
     await waitFor(() => expect(ipc).toHaveBeenCalledWith('ui_booted'))

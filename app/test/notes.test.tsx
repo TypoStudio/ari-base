@@ -1,4 +1,4 @@
-// The notes sample, the window navigation, the first-run guide and the two window signals
+// The notes sample, the window navigation, the runner guide window and the two window signals
 // (`app-focus-conversation`, `app-show-accounts`), over the fake API.
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { describe, expect, it, vi } from 'vitest'
@@ -81,27 +81,90 @@ describe('notes window', () => {
   })
 })
 
-describe('first-run guide', () => {
-  it('shows while no runner is set up, leads to the accounts section, and goes once one is ready', async () => {
-    const f = show('notes', 'no-runner')
-    await screen.findByRole('heading', { name: 'Set up a runner to start talking' })
-    expect(screen.getByText(/OpenAI-compatible server is added there/)).toBeTruthy()
-    const talk = within(await noteRow('Groceries')).getByRole('button', { name: 'Talk to the agent' })
-    expect(talk.getAttribute('aria-disabled') ?? String((talk as HTMLButtonElement).disabled)).toBe('true')
-    await click('Set up a runner')
-    await waitFor(() => expect(opened(f)).toEqual([{ window: 'settings', section: 'accounts' }]))
-    // Set up in the settings window; coming back to this one probes again.
-    f.connectRunner()
-    act(() => void window.dispatchEvent(new Event('focus')))
-    await waitFor(() => expect(screen.queryByRole('heading', { name: 'Set up a runner to start talking' })).toBeNull())
+const guideHeading = { name: 'Set up a runner to start talking' }
+const runnerWords = /runner|러너|Claude Code|Ollama|OpenAI-compatible/i
+
+describe('the memo window carries nothing of the runner setup', () => {
+  it.each(['ready', 'no-runner'] as const)('with %s, in English and Korean', async (state) => {
+    for (const lang of ['en', 'ko'] as const) {
+      const f = show('notes', state, lang)
+      await screen.findAllByRole('article')
+      await act(async () => {})
+      expect(screen.queryByRole('heading', { name: /runner|러너/ })).toBeNull()
+      expect(document.body.textContent).not.toMatch(runnerWords)
+      f.api.agent.dispose()
+      document.body.innerHTML = ''
+    }
   })
 
-  it('is not shown with a ready runner, nor while the app is still connecting', async () => {
-    show('notes')
-    await noteRow('Groceries')
-    await act(async () => {})
-    expect(screen.queryByRole('heading', { name: 'Set up a runner to start talking' })).toBeNull()
+  it('without a runner, disables its own agent actions rather than explaining', async () => {
+    show('notes', 'no-runner')
+    const row = await noteRow('Groceries')
+    await waitFor(() => {
+      const talk = within(row).getByRole('button', { name: 'Talk to the agent' })
+      expect(talk.getAttribute('aria-disabled') ?? String((talk as HTMLButtonElement).disabled)).toBe('true')
+    })
+    expect(within(row).getByRole('button', { name: 'Delete' })).toBeTruthy()
+  })
+})
 
+describe('runner guide window', () => {
+  it('says what a runner is, leads to the accounts section and then closes', async () => {
+    const f = show('guide', 'no-runner')
+    await screen.findByRole('heading', guideHeading)
+    expect(screen.getByText(/OpenAI-compatible server is added there/)).toBeTruthy()
+    expect(screen.queryByRole('navigation', { name: 'App windows' })).toBeNull()
+    await click('Set up a runner')
+    await waitFor(() => expect(f.calls.some((c) => c.name === 'closeRunnerGuide')).toBe(true))
+    expect(opened(f)).toEqual([{ window: 'settings', section: 'accounts' }])
+  })
+
+  it('is dismissed for now with Not now', async () => {
+    const f = show('guide', 'no-runner')
+    await click('Not now')
+    await waitFor(() => expect(f.calls.filter((c) => c.name === 'closeRunnerGuide')).toHaveLength(1))
+    expect(opened(f)).toEqual([])
+  })
+
+  it('closes itself once a runner is usable: at once, or on coming back to it', async () => {
+    const ready = show('guide', 'ready')
+    await waitFor(() => expect(ready.calls.some((c) => c.name === 'closeRunnerGuide')).toBe(true))
+    document.body.innerHTML = ''
+
+    const f = show('guide', 'no-runner')
+    await screen.findByRole('heading', guideHeading)
+    await act(async () => {})
+    expect(f.calls.some((c) => c.name === 'closeRunnerGuide')).toBe(false)
+    f.connectRunner()
+    act(() => void window.dispatchEvent(new Event('focus')))
+    await waitFor(() => expect(f.calls.some((c) => c.name === 'closeRunnerGuide')).toBe(true))
+  })
+
+  it('reads in Korean', async () => {
+    show('guide', 'no-runner', 'ko')
+    await screen.findByRole('heading', { name: '대화하려면 러너를 연결하십시오' })
+    expect(screen.getByRole('button', { name: '러너 연결하기' })).toBeTruthy()
+    expect(screen.getByRole('button', { name: '나중에' })).toBeTruthy()
+  })
+})
+
+describe('the agent window without a runner', () => {
+  it('keeps its own pointer in the empty state instead of a dead composer', async () => {
+    show('agent', 'no-runner')
+    await screen.findByRole('heading', guideHeading)
+    expect(screen.queryByText('What would you like to work on?')).toBeNull()
+  })
+
+  it('opens the runner guide window when a conversation is asked for, and starts nothing', async () => {
+    const f = show('agent', 'no-runner')
+    const start = vi.spyOn(f.api.agent, 'start')
+    await screen.findByRole('heading', guideHeading)
+    await click('New conversation')
+    await waitFor(() => expect(opened(f)).toEqual([{ window: 'guide' }]))
+    expect(start).not.toHaveBeenCalled()
+  })
+
+  it('is not pointed at the guide while the app is still connecting', async () => {
     const f = createFakeApi({ lang: 'en', state: 'no-runner', stepMs: 0 })
     const direct = f.api.agent.target.getSnapshot()
     let view = { ...direct, status: 'connecting' as typeof direct.status }
@@ -111,28 +174,15 @@ describe('first-run guide', () => {
       getSnapshot: () => view,
     }
     const probe = vi.spyOn(f.api.agent, 'probeRunners')
-    document.body.innerHTML = ''
-    render(<App api={{ ...f.api, agent: { ...f.api.agent, target } }} lang="en" screen="notes" />)
-    await screen.findAllByRole('article')
+    render(<App api={{ ...f.api, agent: { ...f.api.agent, target } }} lang="en" screen="agent" />)
+    await act(async () => {})
     expect(probe).not.toHaveBeenCalled()
-    expect(screen.queryByRole('heading', { name: 'Set up a runner to start talking' })).toBeNull()
+    expect(screen.queryByRole('heading', guideHeading)).toBeNull()
     act(() => {
       view = direct
       for (const l of listeners) l()
     })
-    await screen.findByRole('heading', { name: 'Set up a runner to start talking' })
-  })
-
-  it('takes the agent window’s empty state instead of a dead composer', async () => {
-    show('agent', 'no-runner')
-    await screen.findByRole('heading', { name: 'Set up a runner to start talking' })
-    expect(screen.queryByText('What would you like to work on?')).toBeNull()
-  })
-
-  it('reads in Korean', async () => {
-    show('notes', 'no-runner', 'ko')
-    await screen.findByRole('heading', { name: '대화하려면 러너를 연결하십시오' })
-    expect(screen.getByRole('button', { name: '러너 연결하기' })).toBeTruthy()
+    await screen.findByRole('heading', guideHeading)
   })
 })
 
@@ -269,6 +319,9 @@ it('binds the window and notes commands with the contract’s argument shapes', 
   await api.addNote({ title: 'T' })
   await api.deleteNote('n1')
   await api.setNoteSummary('n1', 'S', ['a'])
+  await api.openWindow('guide')
+  await api.runnerStatus()
+  await api.closeRunnerGuide()
   expect(ipc.mock.calls).toEqual([
     ['open_app_window', { window: 'agent', section: null, conversationId: 'conv_abc' }],
     ['open_app_window', { window: 'settings', section: 'accounts', conversationId: null }],
@@ -277,5 +330,8 @@ it('binds the window and notes commands with the contract’s argument shapes', 
     ['notes_add', { input: { title: 'T' } }],
     ['notes_delete', { id: 'n1' }],
     ['notes_set_summary', { id: 'n1', summary: 'S', tags: ['a'] }],
+    ['open_app_window', { window: 'guide', section: null, conversationId: null }],
+    ['runner_guide_status'],
+    ['runner_guide_close'],
   ])
 })

@@ -7,7 +7,7 @@ import { createTauriApi, pendingAgentSettings } from './platform/tauri'
 import type { AppApi } from './platform/api'
 // The bundled document uses its own window IPC. Notes, the agent window and home hold conversations
 // (notes starts them and asks one-off questions). Settings attaches the same sealed target for account
-// and folder settings, without conversations; logs, standalone and confirm never attach.
+// and folder settings, without conversations; logs, standalone, confirm and the runner guide never attach.
 const TAKES_THE_AGENT: readonly ScreenName[] = ['notes', 'agent', 'home']
 export function mount(screen: ScreenName, given?: AppApi) {
   const target = !given && screen === 'settings' ? createBundledTarget() : null

@@ -26,6 +26,7 @@ pub mod pages;
 #[cfg(all(test, feature = "servers"))]
 mod picker_tests;
 pub mod placement;
+pub mod runner_guide;
 #[cfg(feature = "servers")]
 pub mod servers;
 #[cfg(feature = "servers")]
@@ -410,6 +411,8 @@ pub fn setup(app: &AppHandle, background: bool) {
     menu::install(app);
     if !background {
         open_app(app);
+        // In front of the main window, once probing has said no runner is usable.
+        runner_guide::at_launch(app);
     }
     // Last: `open_main_window` above has to find it pending. A failure is said in the log here and on
     // the picker, which still opens. Only the server windows are built with the filter.
@@ -425,11 +428,16 @@ pub fn setup(app: &AppHandle, background: bool) {
 }
 
 /// The windows whose commits `window_login` is told about: the windows that take the agent — notes,
-/// agent, settings — and with `servers` the shell's. The agent commands open only for a window whose
-/// committed document is a bundled page, so without this they never would there. Not the
-/// confirmation or log window: neither holds them.
+/// agent, settings — and with `servers` the shell's, and the runner guide, whose own commands answer
+/// only its committed page. The agent commands open only for a window whose committed document is a
+/// bundled page, so without this they never would there. Not the confirmation or log window:
+/// neither holds a command that asks.
 pub(crate) fn notes_commits(label: &str) -> bool {
-    is_shell_window(label) || matches!(AppWindow::from_label(label), Some(AppWindow::Notes | AppWindow::Agent | AppWindow::Settings))
+    is_shell_window(label)
+        || matches!(
+            AppWindow::from_label(label),
+            Some(AppWindow::Notes | AppWindow::Agent | AppWindow::Settings | AppWindow::Guide)
+        )
 }
 
 /// Windows start hidden and are revealed by the first page worth showing.

@@ -1,5 +1,5 @@
 // A local server that answers only that it wants a key (an API proxy on 127.0.0.1:8317): the
-// settings' detected list offers it to add with a key, and the first-run guide names it.
+// settings' detected list offers it to add with a key, and the runner guide window names it.
 import { fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { describe, expect, it, vi } from 'vitest'
 import { App, type ScreenName } from '../src/App'
@@ -67,8 +67,8 @@ describe('a detected server that needs a key', () => {
     await waitFor(() => expect(tools).toHaveBeenLastCalledWith(expect.stringMatching(/^run_/), 'off'))
   })
 
-  it('is named by the first-run guide when it is all that was found', async () => {
-    show('notes', 'no-runner', (f) => vi.spyOn(f.api.agent, 'probeRunners').mockResolvedValue([proxy]))
+  it('is named by the runner guide window when it is all that was found', async () => {
+    show('guide', 'no-runner', (f) => vi.spyOn(f.api.agent, 'probeRunners').mockResolvedValue([proxy]))
     await screen.findByRole('heading', { name: 'Set up a runner to start talking' })
     await screen.findByText(/Found Local API proxy \(127\.0\.0\.1:8317\) on this computer — it needs a key/)
   })
@@ -76,10 +76,10 @@ describe('a detected server that needs a key', () => {
   it('is not named by the guide when something else was found too', async () => {
     const ollama = { kind: 'http' as const, type: 'ollama' as const, displayName: 'Ollama', baseUrl: 'http://localhost:11434/v1', models: [] }
     let probe: ReturnType<typeof vi.fn> | undefined
-    show('notes', 'no-runner', (f) => (probe = vi.spyOn(f.api.agent, 'probeRunners').mockResolvedValue([proxy, ollama])))
+    show('guide', 'no-runner', (f) => (probe = vi.spyOn(f.api.agent, 'probeRunners').mockResolvedValue([proxy, ollama])))
     await screen.findByRole('heading', { name: 'Set up a runner to start talking' })
-    // The hook's probe and the guide's own have both answered.
-    await waitFor(() => expect(probe?.mock.results.length).toBe(2))
+    // The status has answered.
+    await waitFor(() => expect(probe?.mock.results.length).toBe(1))
     await Promise.all(probe!.mock.results.map((r) => r.value))
     expect(screen.queryByText(/it needs a key/)).toBeNull()
   })

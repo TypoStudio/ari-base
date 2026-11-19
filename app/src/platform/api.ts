@@ -62,7 +62,13 @@ export interface Note {
   updatedAt: number
 }
 /** The app's own windows a page may open (`open_app_window`). */
-export type AppWindow = 'notes' | 'agent' | 'settings'
+export type AppWindow = 'notes' | 'agent' | 'settings' | 'guide'
+/** Whether some runner can hold a conversation (`runner_guide_status`, the guide window's alone). */
+export interface RunnerStatusView {
+  usable: boolean
+  /** What probing found, when all it found is a server that wants a key. */
+  needsKey: string | null
+}
 export interface OpenWindowOptions {
   /** Settings only: the section to show. */
   section?: 'accounts'
@@ -144,4 +150,6 @@ export interface AppApi {
   addNote(input: { title: string; body?: string }): Promise<Note>
   deleteNote(id: string): Promise<boolean>
   setNoteSummary(id: string, summary: string, tags: string[]): Promise<Note>
+  runnerStatus(): Promise<RunnerStatusView>
+  closeRunnerGuide(): Promise<void>
 }

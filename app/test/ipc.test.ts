@@ -59,7 +59,7 @@ describe('IPC and bundle contract', () => {
   })
   it('every production page, of every module, has self-only scripts and IPC-only connections', () => {
     const all = pages(Object.keys(MODULES) as (keyof typeof MODULES)[])
-    expect(all.sort()).toEqual(['agent', 'confirm', 'home', 'logs', 'notes', 'settings', 'standalone'])
+    expect(all.sort()).toEqual(['agent', 'confirm', 'guide', 'home', 'logs', 'notes', 'settings', 'standalone'])
     for (const page of all) {
       const html = readFileSync(resolve(root, `app/${page}.html`), 'utf8')
       expect(html).toContain("script-src 'self'")
@@ -193,7 +193,7 @@ it('cross-checks each screen API reference against its native window command gro
   for (const [screen, groups] of Object.entries({
     Home: ['PICKER', 'STANDALONE_ENTRY'], Agent: ['AGENT_LOCAL', 'APP_NAV'], Settings: ['APP_WINDOWS', 'APP_NAV'],
     Logs: ['LOGS'], Confirm: ['CONFIRM'], Standalone: ['STANDALONE_PAGE'],
-    Notes: ['NOTES', 'AGENT_LOCAL', 'APP_NAV'], RunnerGuide: ['APP_NAV'],
+    Notes: ['NOTES', 'AGENT_LOCAL', 'APP_NAV'], RunnerGuide: ['APP_NAV'], Guide: ['RUNNER_GUIDE', 'APP_NAV'],
   })) {
     const code = readFileSync(resolve(root, `app/src/screens/${screen}.tsx`), 'utf8')
     const allowed = new Set(groups.flatMap(group))

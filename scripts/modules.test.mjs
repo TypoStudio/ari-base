@@ -33,6 +33,6 @@ test('an unknown module, a missing dependency or a malformed list is refused', (
 })
 
 test('the pages follow the modules, the launch page first', () => {
-  assert.deepEqual(pages([]), ['notes', 'agent', 'settings', 'logs', 'confirm'])
-  assert.deepEqual(pages(['servers', 'standalone']), ['notes', 'agent', 'settings', 'logs', 'confirm', 'home', 'standalone'])
+  assert.deepEqual(pages([]), ['notes', 'agent', 'settings', 'logs', 'confirm', 'guide'])
+  assert.deepEqual(pages(['servers', 'standalone']), ['notes', 'agent', 'settings', 'logs', 'confirm', 'guide', 'home', 'standalone'])
 })

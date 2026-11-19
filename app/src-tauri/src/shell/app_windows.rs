@@ -1,5 +1,5 @@
 //! The app's own windows: 메모 (notes, the one a launch opens), 대화 (agent), 설정 (settings) and
-//! 활동 로그 (logs). One of each, on a bundled page, built at runtime so the app can start with
+//! 활동 로그 (logs), and the runner guide (`guide`, see `runner_guide`). One of each, on a bundled page, built at runtime so the app can start with
 //! nothing on screen. Asking for one that is open brings it forward; closing one hides it, because
 //! the tray is the app and a hidden webview reopens instantly.
 //!
@@ -23,10 +23,14 @@ pub enum AppWindow {
     Agent,
     Settings,
     Logs,
+    /// The runner guide: a small window of its own over the app's main window while no runner is
+    /// usable (`shell::runner_guide`). Closing it closes it, rather than hiding it.
+    Guide,
 }
 
 impl AppWindow {
-    pub const ALL: [AppWindow; 4] = [AppWindow::Notes, AppWindow::Agent, AppWindow::Settings, AppWindow::Logs];
+    pub const ALL: [AppWindow; 5] =
+        [AppWindow::Notes, AppWindow::Agent, AppWindow::Settings, AppWindow::Logs, AppWindow::Guide];
 
     pub fn label(self) -> &'static str {
         match self {
@@ -34,6 +38,7 @@ impl AppWindow {
             AppWindow::Agent => "agent",
             AppWindow::Settings => crate::SETTINGS_LABEL,
             AppWindow::Logs => crate::LOGS_LABEL,
+            AppWindow::Guide => super::runner_guide::LABEL,
         }
     }
 
@@ -54,6 +59,7 @@ impl AppWindow {
             // The settings and log windows' titles as they were.
             AppWindow::Settings => format!("{PRODUCT} 설정"),
             AppWindow::Logs => format!("{PRODUCT} — 활동 로그"),
+            AppWindow::Guide => format!("{PRODUCT} — {}", tr("러너 연결", "Set up a runner")),
         }
     }
 
@@ -66,6 +72,8 @@ impl AppWindow {
             AppWindow::Settings => ((1100.0, 700.0), (820.0, 480.0)),
             // Wider than tall: log lines are long and are read in sequence.
             AppWindow::Logs => ((980.0, 560.0), (560.0, 320.0)),
+            // A few sentences and two buttons.
+            AppWindow::Guide => ((520.0, 400.0), (440.0, 340.0)),
         }
     }
 
@@ -119,7 +127,8 @@ pub const BAD_SECTION: &str = "invalid_section";
 pub const BAD_CONVERSATION: &str = "invalid_conversation";
 
 /// What a page asked for, checked: a window a page may open (not the log window, which only the menu
-/// and tray open), a section only of the settings window and only `accounts`, and a conversation only
+/// and tray open; the runner guide, which the agent window opens when a conversation is asked for
+/// with no runner to hold it), a section only of the settings window and only `accounts`, and a conversation only
 /// of the agent window and only as a `conv_` id.
 pub fn request(
     window: &str,
@@ -130,6 +139,7 @@ pub fn request(
         "notes" => AppWindow::Notes,
         "agent" => AppWindow::Agent,
         "settings" => AppWindow::Settings,
+        "guide" => AppWindow::Guide,
         _ => return Err(BAD_WINDOW),
     };
     let section = match (window, section) {
@@ -175,8 +185,9 @@ pub fn open(app: &AppHandle, window: AppWindow, signal: Option<Signal>) {
         super::activate_app(app);
     }
     // A tab of the window the user is in. With none on screen it opens on its own.
+    // Not the runner guide: it is a small window in front of the others, never one of their tabs.
     #[cfg(all(target_os = "macos", feature = "servers"))]
-    let group = super::servers::tab_group_for_app_window(app);
+    let group = (window != AppWindow::Guide).then(|| super::servers::tab_group_for_app_window(app)).flatten();
 
     if let Some(existing) = app.get_webview_window(label) {
         // Only to the window's own page: a signal carries a conversation id, which no other document
@@ -221,9 +232,17 @@ pub fn open(app: &AppHandle, window: AppWindow, signal: Option<Signal>) {
         }
     };
 
-    // Closing hides rather than quits — the tray is the app — and keeps the webview warm.
+    // Closing hides rather than quits — the tray is the app — and keeps the webview warm. Not the
+    // runner guide: it goes, so the next time it is wanted it asks afresh, and the commit record of
+    // its page goes with it.
     let handle = app.clone();
     built.on_window_event(move |event| {
+        if window == AppWindow::Guide {
+            if let WindowEvent::Destroyed = event {
+                super::window_login::forget_window(label);
+            }
+            return;
+        }
         if let WindowEvent::CloseRequested { api, .. } = event {
             api.prevent_close();
             if let Some(window) = handle.get_webview_window(label) {
@@ -278,11 +297,12 @@ mod tests {
     }
 
     #[test]
-    fn a_page_may_open_the_notes_agent_and_settings_windows_and_nothing_else() {
+    fn a_page_may_open_the_notes_agent_settings_and_guide_windows_and_nothing_else() {
         assert_eq!(request("notes", None, None), Ok((AppWindow::Notes, None)));
         assert_eq!(request("agent", None, None), Ok((AppWindow::Agent, None)));
         assert_eq!(request("settings", None, None), Ok((AppWindow::Settings, None)));
-        for bad in ["logs", "confirm", "main", "server-1", "ext-1", "home", "standalone", "Notes", "notes.html", "", " notes", "notes\0", "../notes"] {
+        assert_eq!(request("guide", None, None), Ok((AppWindow::Guide, None)));
+        for bad in ["logs", "confirm", "main", "server-1", "ext-1", "home", "standalone", "Notes", "notes.html", "", " notes", "notes\0", "../notes", "Guide", "guide.html", "runner-guide"] {
             assert_eq!(request(bad, None, None), Err(BAD_WINDOW), "{bad:?}");
         }
     }
@@ -290,7 +310,7 @@ mod tests {
     #[test]
     fn only_the_settings_window_takes_a_section_and_only_accounts() {
         assert_eq!(request("settings", Some("accounts"), None), Ok((AppWindow::Settings, Some(Signal::show_accounts()))));
-        for (window, section) in [("settings", "update"), ("settings", "Accounts"), ("settings", ""), ("notes", "accounts"), ("agent", "accounts")] {
+        for (window, section) in [("settings", "update"), ("settings", "Accounts"), ("settings", ""), ("notes", "accounts"), ("agent", "accounts"), ("guide", "accounts")] {
             assert_eq!(request(window, Some(section), None), Err(BAD_SECTION), "{window} {section:?}");
         }
     }
@@ -319,7 +339,7 @@ mod tests {
         ] {
             assert_eq!(request("agent", None, Some(bad)), Err(BAD_CONVERSATION), "{bad:?}");
         }
-        for window in ["notes", "settings"] {
+        for window in ["notes", "settings", "guide"] {
             assert_eq!(request(window, None, Some(id)), Err(BAD_CONVERSATION), "{window}");
         }
         assert_eq!(request("agent", Some("accounts"), Some(id)), Err(BAD_SECTION), "a section first");

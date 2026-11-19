@@ -19,6 +19,7 @@
         "default",
         "app-nav",
         "notes",
+        "guide",
         "agent",
         "ui-boot",
         "confirm",

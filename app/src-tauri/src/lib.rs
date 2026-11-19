@@ -415,6 +415,9 @@ pub fn run() {
             notes::commands::notes_add,
             notes::commands::notes_delete,
             notes::commands::notes_set_summary,
+            // The runner guide's page (`shell::runner_guide`). Who may call them: `command_names::RUNNER_GUIDE`.
+            shell::runner_guide::runner_guide_status,
+            shell::runner_guide::runner_guide_close,
             // IST-86-5. The Standalone server; the last one is a server window's, not the tray's.
             #[cfg(feature = "standalone")]
             standalone::commands::standalone_status,
@@ -874,6 +877,7 @@ mod tests {
             (super::SETTINGS_LABEL, include_str!("../capabilities/app-nav.json")),
             ("notes", include_str!("../capabilities/notes.json")),
             ("agent", include_str!("../capabilities/agent.json")),
+            ("guide", include_str!("../capabilities/guide.json")),
             (super::LOGS_LABEL, include_str!("../capabilities/logs.json")),
             (crate::runtime::confirm_window::LABEL, include_str!("../capabilities/confirm.json")),
         ] {

@@ -20,7 +20,7 @@ import { TextInput } from '@astryxdesign/core/TextInput'
 import { Token } from '@astryxdesign/core/Token'
 import type { AppApi, Note } from '../platform/api'
 import { ErrorNotice, Loading, PageHead, useAction, useResource, useWords } from '../ui'
-import { RunnerGuide, useNoRunner } from './RunnerGuide'
+import { useNoRunner } from './RunnerGuide'
 
 const SUMMARY_SCHEMA = {
   type: 'object',
@@ -78,7 +78,6 @@ export function Notes({ api }: { api: AppApi }) {
           'Write things down, then work on them with your agent.',
         )}
       />
-      {noRunner && <RunnerGuide api={api} />}
       <Card>
         <div className="note-compose stack" role="group" aria-label={w('새 메모', 'New note')}>
           <TextInput

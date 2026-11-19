@@ -532,6 +532,15 @@ export function createFakeApi(options: { lang?: 'ko' | 'en'; state?: FakeState; 
       record('setNoteSummary', { id, summary, tags })
       return copy(note)
     },
+    runnerStatus: async () => {
+      const found = await agent.probeRunners()
+      const first = found[0]
+      const keyed = first?.kind === 'http' && found.every((c) => c.kind === 'http' && c.needsKey)
+      return { usable: connected, needsKey: keyed ? first.displayName : null }
+    },
+    closeRunnerGuide: async () => {
+      record('closeRunnerGuide')
+    },
   }
   return {
     api,

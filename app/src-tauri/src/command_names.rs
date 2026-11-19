@@ -11,6 +11,9 @@
 //   APP_WINDOWS       capabilities/default.json                   settings          local pages
 //   APP_NAV           capabilities/app-nav.json                   settings          local pages
 //                     capabilities/notes.json, agent.json         notes, agent      local pages
+//   NOTES             capabilities/notes.json                     notes             local pages
+//   RUNNER_GUIDE      capabilities/guide.json (with APP_NAV,      guide             local pages
+//                     UI_BOOT)
 //   CONFIRM           capabilities/confirm.json                   confirm           local pages
 //   LOGS              capabilities/logs.json                      logs              local pages
 //   UI_BOOT           capabilities/ui-boot.json                   settings, confirm, logs (and
@@ -92,6 +95,8 @@ pub const ALL: &[&str] = &[
     "notes_add",
     "notes_delete",
     "notes_set_summary",
+    "runner_guide_status",
+    "runner_guide_close",
     "standalone_status",
     "standalone_install",
     "standalone_delete_data",
@@ -236,6 +241,11 @@ pub const APP_NAV: &[&str] = &["open_app_window"];
 /// `capabilities/notes.json` grants them to window `notes` only, and `window_login::passes_gate`
 /// answers them only while that window's committed document is the bundled `notes.html`.
 pub const NOTES: &[&str] = &["notes_list", "notes_add", "notes_delete", "notes_set_summary"];
+
+/// The runner guide's page (`shell::runner_guide`): whether a runner is usable, and closing itself.
+/// `capabilities/guide.json` grants them to window `guide` only, and `window_login::passes_gate`
+/// answers them only while that window's committed document is the bundled `guide.html`.
+pub const RUNNER_GUIDE: &[&str] = &["runner_guide_status", "runner_guide_close"];
 
 /// Said once by every page of this app's own when it has started (`ui_update`).
 pub const UI_BOOT: &[&str] = &["ui_booted"];

@@ -346,6 +346,11 @@ pub fn passes_gate(command: &str, label: &str, acl: &[ResolvedCommand]) -> bool 
         // capability already holds them to window `notes`, local callers.
         return label == NOTES_WINDOW && caller_is_local(acl) && on_bundled_page_at(label, NOTES_PAGE);
     }
+    if crate::command_names::RUNNER_GUIDE.contains(&command) {
+        // The same for the runner guide's page and its two commands.
+        use super::runner_guide::{LABEL, PAGE};
+        return label == LABEL && caller_is_local(acl) && on_bundled_page_at(label, PAGE);
+    }
     if crate::command_names::STANDALONE_PAGE.contains(&command) {
         // The ACL already holds these to local callers; asked here too, so a bundled-page check
         // alone never decides it (P2 verify T-1).

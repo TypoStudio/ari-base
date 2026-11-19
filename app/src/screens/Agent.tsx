@@ -115,10 +115,13 @@ export function Agent({ api }: { api: AppApi }) {
               variant="primary"
               label={w('새 대화', 'New conversation')}
               isLoading={action.busy}
-              isDisabled={target.status !== 'direct' || runners.length === 0}
+              isDisabled={target.status !== 'direct'}
               onClick={() =>
                 void action.run(async () =>
-                  select(
+                  // With no runner to hold it, the runner guide window rather than a refusal.
+                  noRunner || runners.length === 0
+                    ? api.openWindow('guide')
+                    : select(
                     await api.agent.start({
                       runnerId: runner || undefined,
                       model: model || undefined,

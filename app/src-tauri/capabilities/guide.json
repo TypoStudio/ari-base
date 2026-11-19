@@ -1,0 +1,14 @@
+{
+  "$schema": "../gen/schemas/desktop-schema.json",
+  "identifier": "guide",
+  "description": "The runner guide window (shell::runner_guide) and nothing else: whether a runner is usable and closing itself (RUNNER_GUIDE — window_login answers them only while this window's committed document is the bundled guide.html), opening the settings window's accounts section (APP_NAV) and saying it started (UI_BOOT). Not the agent connection. Local pages only, no core or plugin permission. A test holds this list to exactly those groups.",
+  "windows": [
+    "guide"
+  ],
+  "permissions": [
+    "allow-runner-guide-status",
+    "allow-runner-guide-close",
+    "allow-open-app-window",
+    "allow-ui-booted"
+  ]
+}

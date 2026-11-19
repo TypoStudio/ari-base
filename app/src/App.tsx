@@ -12,8 +12,9 @@ import { Settings } from './screens/Settings'
 import { Logs } from './screens/Logs'
 import { Standalone } from './screens/Standalone'
 import { Confirm } from './screens/Confirm'
+import { Guide } from './screens/Guide'
 import { ErrorNotice } from './ui'
-export type ScreenName = 'notes' | 'home' | 'agent' | 'settings' | 'logs' | 'standalone' | 'confirm'
+export type ScreenName = 'notes' | 'home' | 'agent' | 'settings' | 'logs' | 'standalone' | 'confirm' | 'guide'
 // The app bar of the app's own windows: each opens (or brings forward) its window.
 const WINDOWS: [AppWindow, string, string][] = [
   ['notes', '메모', 'Notes'],
@@ -107,6 +108,8 @@ export function App({
               <Logs api={api} />
             ) : page === 'standalone' ? (
               <Standalone api={api} />
+            ) : page === 'guide' ? (
+              <Guide api={api} />
             ) : (
               <Confirm api={api} />
             )}

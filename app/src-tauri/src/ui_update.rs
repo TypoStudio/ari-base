@@ -66,13 +66,13 @@ const DIST_PREFIX: &str = "dist/";
 /// module. A bundle without one of them is not a whole set of screens, and one with a page of a
 /// module this build does not carry is not this build's.
 #[cfg(not(feature = "servers"))]
-pub(crate) const PAGES: &[&str] = &["/notes.html", "/agent.html", "/settings.html", "/logs.html", "/confirm.html"];
+pub(crate) const PAGES: &[&str] = &["/notes.html", "/agent.html", "/settings.html", "/logs.html", "/confirm.html", "/guide.html"];
 #[cfg(all(feature = "servers", not(feature = "standalone")))]
 pub(crate) const PAGES: &[&str] =
-    &["/notes.html", "/agent.html", "/settings.html", "/logs.html", "/confirm.html", "/home.html"];
+    &["/notes.html", "/agent.html", "/settings.html", "/logs.html", "/confirm.html", "/guide.html", "/home.html"];
 #[cfg(feature = "standalone")]
 pub(crate) const PAGES: &[&str] =
-    &["/notes.html", "/agent.html", "/settings.html", "/logs.html", "/confirm.html", "/home.html", "/standalone.html"];
+    &["/notes.html", "/agent.html", "/settings.html", "/logs.html", "/confirm.html", "/guide.html", "/home.html", "/standalone.html"];
 
 const MAX_MANIFEST_BYTES: u64 = 64 * 1024;
 /// Far above a real bundle (about 60 KB), so a hostile manifest cannot fill the disk.

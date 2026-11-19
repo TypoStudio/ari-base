@@ -1,5 +1,6 @@
-// The first-run pointer: shown while this computer has no runner the app can talk through, in the
-// notes window and in the agent window's empty state. It leads to the settings' accounts section.
+// What a runner is and where to set one up: the runner guide window's text (`Guide.tsx`), and the
+// agent window's empty state while this computer has no runner the app can talk through. It belongs to
+// the agent module's windows, never to the app's own screen.
 import { useEffect, useState } from 'react'
 import { useStoreSnapshot, type AgentSide, type RunnerStatus } from '@ari/agent-ui'
 import { Button } from '@astryxdesign/core/Button'
@@ -45,6 +46,52 @@ export function useNoRunner(agent: AgentSide): boolean {
   return none
 }
 
+/** The sentences both places say. `keyed`: all probing found is a server that wants a key. */
+export function RunnerGuideText({ keyed }: { keyed: string | null }) {
+  const w = useWords()
+  return (
+    <>
+      <Heading level={2} id="runner-guide-title">
+        {w('대화하려면 러너를 연결하십시오', 'Set up a runner to start talking')}
+      </Heading>
+      <Text>
+        {w(
+          '러너는 실제로 대화를 맡는 AI 에이전트 프로그램이나 모델 서버입니다. Claude Code, Codex, Gemini CLI, API 키, 또는 Ollama·LM Studio 같은 로컬 모델 서버를 쓸 수 있습니다.',
+          'A runner is the AI agent program or model server that does the talking: Claude Code, Codex, Gemini CLI, an API key, or a local model server such as Ollama or LM Studio.',
+        )}
+      </Text>
+      <Text>
+        {w(
+          '설정에서 이 컴퓨터에 있는 러너를 찾거나 새로 추가하십시오.',
+          'Settings finds the ones on this computer, or lets you add one.',
+        )}
+      </Text>
+      {keyed && (
+        <Text>
+          {w(
+            `이 컴퓨터에서 ${keyed} 를 찾았습니다 — 키가 필요합니다. 설정의 계정에서 "키와 함께 추가"를 누르십시오.`,
+            `Found ${keyed} on this computer — it needs a key. In Settings, under accounts, press "Add with a key".`,
+          )}
+        </Text>
+      )}
+    </>
+  )
+}
+
+/** The OpenAI-compatible note under the buttons. */
+export function RunnerGuideFootnote() {
+  const w = useWords()
+  return (
+    <Text type="supporting">
+      {w(
+        'OpenAI 호환 서버는 그곳의 계정 추가에서 주소와 API 키로 추가합니다.',
+        'An OpenAI-compatible server is added there, under Add account, by its address and API key.',
+      )}
+    </Text>
+  )
+}
+
+/** The agent window's empty state while no runner is usable. */
 export function RunnerGuide({ api }: { api: AppApi }) {
   const w = useWords()
   const action = useAction()
@@ -66,29 +113,7 @@ export function RunnerGuide({ api }: { api: AppApi }) {
   return (
     <Card>
       <section className="runner-guide stack" aria-labelledby="runner-guide-title">
-        <Heading level={2} id="runner-guide-title">
-          {w('대화하려면 러너를 연결하십시오', 'Set up a runner to start talking')}
-        </Heading>
-        <Text>
-          {w(
-            '러너는 실제로 대화를 맡는 AI 에이전트 프로그램이나 모델 서버입니다. Claude Code, Codex, Gemini CLI, API 키, 또는 Ollama·LM Studio 같은 로컬 모델 서버를 쓸 수 있습니다.',
-            'A runner is the AI agent program or model server that does the talking: Claude Code, Codex, Gemini CLI, an API key, or a local model server such as Ollama or LM Studio.',
-          )}
-        </Text>
-        <Text>
-          {w(
-            '설정에서 이 컴퓨터에 있는 러너를 찾거나 새로 추가하십시오.',
-            'Settings finds the ones on this computer, or lets you add one.',
-          )}
-        </Text>
-        {keyed && (
-          <Text>
-            {w(
-              `이 컴퓨터에서 ${keyed} 를 찾았습니다 — 키가 필요합니다. 설정의 계정에서 "키와 함께 추가"를 누르십시오.`,
-              `Found ${keyed} on this computer — it needs a key. In Settings, under accounts, press "Add with a key".`,
-            )}
-          </Text>
-        )}
+        <RunnerGuideText keyed={keyed} />
         <ErrorNotice error={action.error} />
         <div className="actions">
           <Button
@@ -98,12 +123,7 @@ export function RunnerGuide({ api }: { api: AppApi }) {
             onClick={() => void action.run(() => api.openWindow('settings', { section: 'accounts' }))}
           />
         </div>
-        <Text type="supporting">
-          {w(
-            'OpenAI 호환 서버는 그곳의 계정 추가에서 주소와 API 키로 추가합니다.',
-            'An OpenAI-compatible server is added there, under Add account, by its address and API key.',
-          )}
-        </Text>
+        <RunnerGuideFootnote />
       </section>
     </Card>
   )
