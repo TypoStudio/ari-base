@@ -34,7 +34,7 @@
 //! on the main thread, which is also where commits are reported, so nothing can commit between
 //! `allowed` and the body. As `async` fns they ran after an await point, in that gap.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::sync::{Mutex, OnceLock};
 
 use tauri::ipc::{CommandArg, CommandItem, Invoke, InvokeError};
@@ -43,6 +43,10 @@ use tauri::utils::acl::ExecutionContext;
 #[cfg(feature = "servers")]
 use tauri::Manager;
 use tauri::{Runtime, Url};
+
+/// The memo window and the one page whose document may call `command_names::NOTES`.
+pub const NOTES_WINDOW: &str = "notes";
+pub const NOTES_PAGE: &str = "/notes.html";
 
 /// The commands answered only to the committed document: the three that hand out or accept a
 /// window's token, and the app window's agent connection (IST-86-4, `shell::agent_window`).
@@ -154,9 +158,9 @@ pub fn window_token_record(label: &str) -> Option<TokenRecord> {
     window_tokens().lock().ok()?.get(label).cloned()
 }
 
-/// Windows whose committed document is a page of the app's bundle.
-fn bundled_windows() -> &'static Mutex<HashSet<String>> {
-    static BUNDLED: OnceLock<Mutex<HashSet<String>>> = OnceLock::new();
+/// Windows whose committed document is a page of the app's bundle, with that page's path.
+fn bundled_windows() -> &'static Mutex<HashMap<String, String>> {
+    static BUNDLED: OnceLock<Mutex<HashMap<String, String>>> = OnceLock::new();
     BUNDLED.get_or_init(Default::default)
 }
 
@@ -175,7 +179,7 @@ pub fn note_commit(label: &str, url: &Url, is_app_page: bool) {
     }
     if let Ok(mut set) = bundled_windows().lock() {
         if super::pages::is_bundled_page(url) {
-            set.insert(label.to_string());
+            set.insert(label.to_string(), url.path().to_string());
         } else {
             set.remove(label);
         }
@@ -264,7 +268,14 @@ pub fn caller_is_local(acl: &[ResolvedCommand]) -> bool {
 /// else would pass it as local; `frame-ancestors` is one guard against that, and this is the other.
 /// Asked positively because "no server committed" is also true of a `blob:` or `about:blank` document.
 pub fn on_bundled_page(label: &str) -> bool {
-    bundled_windows().lock().is_ok_and(|set| set.contains(label))
+    bundled_windows().lock().is_ok_and(|set| set.contains_key(label))
+}
+
+/// Whether the window's committed document is the bundled page `path` (`/notes.html`), which a
+/// feature's screen commands require: not merely some page of the bundle. Asked positively, like
+/// [`on_bundled_page`].
+pub fn on_bundled_page_at(label: &str, path: &str) -> bool {
+    bundled_windows().lock().is_ok_and(|set| set.get(label).is_some_and(|p| p == path))
 }
 
 /// The document that passed the gate for this very call.
@@ -329,6 +340,12 @@ fn allowed<R: Runtime>(invoke: &Invoke<R>) -> bool {
 /// own origin; the agent commands (`command_names::AGENT_LOCAL`) also for one of the app's own pages
 /// while the window's committed document is a bundled page (T1).
 pub fn passes_gate(command: &str, label: &str, acl: &[ResolvedCommand]) -> bool {
+    if crate::command_names::NOTES.contains(&command) {
+        // The sample feature's screen commands: the memo window's own page and nothing else — not
+        // another bundled page that window navigated to, not a frame, not a remote document. The
+        // capability already holds them to window `notes`, local callers.
+        return label == NOTES_WINDOW && caller_is_local(acl) && on_bundled_page_at(label, NOTES_PAGE);
+    }
     if crate::command_names::STANDALONE_PAGE.contains(&command) {
         // The ACL already holds these to local callers; asked here too, so a bundled-page check
         // alone never decides it (P2 verify T-1).

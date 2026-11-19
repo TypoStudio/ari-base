@@ -22,6 +22,8 @@
 // Removed when P4 wires this module in (lanes H and L).
 #![allow(dead_code)]
 
+/// The in-app host: tools that live inside the app (the sample's are `crate::notes::tools`).
+pub mod app;
 pub mod gate;
 pub(crate) mod limits;
 pub(crate) mod mcp_http;

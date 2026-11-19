@@ -88,6 +88,10 @@ pub const ALL: &[&str] = &[
     "agent_window_attach",
     "agent_loopback_frame",
     "open_app_window",
+    "notes_list",
+    "notes_add",
+    "notes_delete",
+    "notes_set_summary",
     "standalone_status",
     "standalone_install",
     "standalone_delete_data",
@@ -227,6 +231,11 @@ pub const STANDALONE_ENTRY: &[&str] = &["open_standalone_page"];
 /// app bar, and a note's way to its conversation. Opens or focuses one of the app's windows and
 /// nothing else — never a server, a URL or another page in the caller's window.
 pub const APP_NAV: &[&str] = &["open_app_window"];
+
+/// The sample feature's screen commands (`crate::notes::commands`): the memo window's page alone.
+/// `capabilities/notes.json` grants them to window `notes` only, and `window_login::passes_gate`
+/// answers them only while that window's committed document is the bundled `notes.html`.
+pub const NOTES: &[&str] = &["notes_list", "notes_add", "notes_delete", "notes_set_summary"];
 
 /// Said once by every page of this app's own when it has started (`ui_update`).
 pub const UI_BOOT: &[&str] = &["ui_booted"];

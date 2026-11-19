@@ -14,6 +14,8 @@ pub mod http;
 /// RLY-5-6 — the four numbers design §9 gates the rollout on. In-process, counts only.
 pub mod logbuf;
 pub mod metrics;
+/// The sample feature (the memo window): domain, screen commands and agent tools — manual §6.2.
+pub mod notes;
 pub mod runtime;
 pub mod shell;
 /// The optional `standalone` module (Cargo feature, `brand.json` `modules`): not compiled at all
@@ -408,6 +410,11 @@ pub fn run() {
             shell::agent_window::agent_loopback_frame,
             // Moving between the app's own windows (`shell::app_windows`).
             shell::app_windows::open_app_window,
+            // The sample feature (manual §6.2). Who may call them: `command_names::NOTES`.
+            notes::commands::notes_list,
+            notes::commands::notes_add,
+            notes::commands::notes_delete,
+            notes::commands::notes_set_summary,
             // IST-86-5. The Standalone server; the last one is a server window's, not the tray's.
             #[cfg(feature = "standalone")]
             standalone::commands::standalone_status,

@@ -29,6 +29,9 @@ pub struct TauriRuntimeContext {
     storage: SharedStorageSlot,
     events: EventSink,
     ui: TauriNativeUi,
+    /// The in-app tool host over this store: the conversations of the app's own pages get it
+    /// (design §5.3, r9). Its tools are the features' (`notes::tools`).
+    app_tools: Arc<dyn ToolHost>,
     /// How the context reaches the standalone's supervisor for [`RuntimeContext::tool_host`].
     /// `runtime/` names no standalone type: the accessor hands back the trait object.
     #[cfg(feature = "standalone")]
@@ -40,6 +43,7 @@ impl TauriRuntimeContext {
         TauriRuntimeContext {
             data_dir,
             secrets: KeyringSecretStore::new(),
+            app_tools: super::toolhost::app::AppToolHost::new(storage.clone(), crate::notes::tools::tools()),
             storage,
             events: EventSink::new(),
             ui: TauriNativeUi { app: app.clone() },
@@ -78,36 +82,35 @@ impl RuntimeContext for TauriRuntimeContext {
         &self.ui
     }
 
-    /// Plan P4 §1.4: the live standalone's host, for the bundled screen and for that standalone's
-    /// own origin; none for anything else. Asked at every use. A build without the `standalone`
-    /// module has no such host, and so no host for any origin.
-    fn tool_host(&self, _deployment_id: &str) -> Option<Arc<dyn ToolHost>> {
+    /// Plan P4 §1.4, design §5.3 (r9): the app's own pages get the in-app host; with the
+    /// `standalone` module, the running standalone's own pages get its MCP host; nothing else gets
+    /// any. The app's decision alone, asked at every use.
+    fn tool_host(&self, deployment_id: &str) -> Option<Arc<dyn ToolHost>> {
         #[cfg(feature = "standalone")]
-        {
-            let live = crate::standalone::live_origin(&self.app);
-            host_for(_deployment_id, live.as_deref(), |origin| crate::standalone::tool_host_for(&self.app, origin))
-        }
+        let standalone = |origin: &str| {
+            let live = crate::standalone::live_origin(&self.app)?;
+            if origin == live { crate::standalone::tool_host_for(&self.app, origin) } else { None }
+        };
         #[cfg(not(feature = "standalone"))]
-        None
+        let standalone = |_: &str| None;
+        host_for(deployment_id, &self.app_tools, standalone)
     }
 }
 
-/// Which host a conversation of `origin` gets, given the origin of the standalone running now
-/// (`live`, `None` while it is stopped, starting or stopping): the standalone's own for the bundled
-/// screen (T1, design §5.3) and for the standalone's pages (T2); none for any other origin — a
-/// stopped standalone's included — in v1. `host_of` makes or reuses the host for the live origin.
-#[cfg(feature = "standalone")]
+/// Which host a conversation of `origin` gets: the in-app host `app` for the app's own pages
+/// ([`BUNDLED_ORIGIN`](super::origins::BUNDLED_ORIGIN), T1); for any other origin whatever
+/// `standalone` answers — the running standalone's MCP host for its own origin (T2) in a build with
+/// that module, none otherwise. The bundled screen no longer borrows the standalone's tools (r9):
+/// both would offer `add_note`, against two different stores.
 fn host_for(
     origin: &str,
-    live: Option<&str>,
-    host_of: impl FnOnce(&str) -> Option<Arc<dyn ToolHost>>,
+    app: &Arc<dyn ToolHost>,
+    standalone: impl FnOnce(&str) -> Option<Arc<dyn ToolHost>>,
 ) -> Option<Arc<dyn ToolHost>> {
-    let live = live?;
-    if origin == super::origins::BUNDLED_ORIGIN || origin == live {
-        host_of(live)
-    } else {
-        None
+    if origin == super::origins::BUNDLED_ORIGIN {
+        return Some(Arc::clone(app));
     }
+    standalone(origin)
 }
 
 /// OS dialogs through `tauri-plugin-dialog`.
@@ -191,7 +194,7 @@ pub fn build(app: &AppHandle, data_dir: PathBuf) -> super::SharedRuntime {
     Arc::new(TauriRuntimeContext::new(app, data_dir, storage))
 }
 
-#[cfg(all(test, feature = "standalone"))]
+#[cfg(test)]
 mod tests {
     use super::*;
     use crate::runtime::origins::BUNDLED_ORIGIN;
@@ -199,31 +202,31 @@ mod tests {
 
     const LIVE: &str = "http://127.0.0.1:23456";
 
-    fn resolve(origin: &str, live: Option<&str>) -> Option<String> {
-        let mut asked = None;
-        let host = host_for(origin, live, |for_origin| {
-            asked = Some(for_origin.to_string());
-            Some(FakeToolHost::new(Vec::new()) as Arc<dyn ToolHost>)
-        });
-        host.and(asked)
+    /// Which host `origin` gets: `"app"`, `"live"` or none, with a standalone running at `live`.
+    fn resolve(origin: &str, live: Option<&str>) -> Option<&'static str> {
+        let app: Arc<dyn ToolHost> = FakeToolHost::new(Vec::new());
+        let standalone: Arc<dyn ToolHost> = FakeToolHost::new(Vec::new());
+        let host = host_for(origin, &app, |o| (Some(o) == live).then(|| Arc::clone(&standalone)))?;
+        Some(if Arc::ptr_eq(&host, &app) { "app" } else { "live" })
     }
 
-    /// Rule 4, design §5.3. The bundled screen borrows the standalone's tools while it runs, and
-    /// gets none on the very next call once it is stopping or stopped (`live` is `None` then:
-    /// `standalone::live_origin` answers only a running server).
+    /// Design §5.3 (r9). The app's own pages get the in-app host whether or not a standalone runs;
+    /// the page names no host, so the origin it is filed under is all there is to go on.
     #[test]
-    fn the_bundled_screen_borrows_the_standalones_tools_only_while_it_runs() {
-        assert_eq!(resolve(BUNDLED_ORIGIN, Some(LIVE)).as_deref(), Some(LIVE), "the live server's host");
-        assert_eq!(resolve(LIVE, Some(LIVE)).as_deref(), Some(LIVE), "and its own pages get the same");
-        assert_eq!(resolve(BUNDLED_ORIGIN, None), None, "stopped or stopping");
-        assert_eq!(resolve(LIVE, None), None);
+    fn the_bundled_screen_gets_the_in_app_host() {
+        assert_eq!(resolve(BUNDLED_ORIGIN, None), Some("app"));
+        assert_eq!(resolve(BUNDLED_ORIGIN, Some(LIVE)), Some("app"), "it does not borrow the standalone's");
     }
 
-    /// Rule 4. Any other origin — a server (T3), another standalone origin, a stopped run's old
-    /// origin while a new one is live — gets no host in v1.
+    /// Rule 4. The running standalone's own pages get its host while it runs (a build with the
+    /// module; the default build's `standalone` answers none for every origin), and any other
+    /// origin — a server (T3), another standalone origin, a stopped run's old origin while a new
+    /// one is live — gets no host.
     #[test]
-    fn another_origin_gets_no_host() {
-        for origin in ["https://issue.example.com", "http://127.0.0.1:23457", "http://localhost:23456", "app://other", ""] {
+    fn only_the_live_standalone_gets_its_host_and_another_origin_gets_none() {
+        assert_eq!(resolve(LIVE, Some(LIVE)), Some("live"));
+        assert_eq!(resolve(LIVE, None), None, "stopped or stopping");
+        for origin in ["https://issue.example.com", "http://127.0.0.1:23457", "http://localhost:23456", "app://other", "app://bundled/", ""] {
             assert_eq!(resolve(origin, Some(LIVE)), None, "{origin}");
         }
     }

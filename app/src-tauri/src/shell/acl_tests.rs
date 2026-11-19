@@ -365,7 +365,7 @@ fn the_capability_files_say_what_the_groups_say() {
     assert_eq!(app_permissions(standalone_entry), expected(names::STANDALONE_ENTRY));
     // The notes and agent windows' files are the union of their page's groups (contract.md).
     let page_groups = [names::APP_NAV, names::AGENT_LOCAL, names::UI_BOOT].concat();
-    assert_eq!(app_permissions(notes), expected(&page_groups));
+    assert_eq!(app_permissions(notes), expected(&[names::NOTES, &page_groups].concat()));
     assert_eq!(app_permissions(agent), expected(&page_groups));
 
     #[cfg(feature = "servers")]
@@ -747,6 +747,7 @@ fn the_groups_cover_every_command() {
             || names::STANDALONE_ENTRY.contains(c)
             || names::UI_BOOT.contains(c)
             || names::APP_NAV.contains(c)
+            || names::NOTES.contains(c)
             || names::CONNECTED_SERVER.contains(c)
             || names::AGENT_LOCAL.contains(c)
     };
@@ -763,6 +764,7 @@ fn the_groups_cover_every_command() {
         names::STANDALONE_ENTRY,
         names::UI_BOOT,
         names::APP_NAV,
+        names::NOTES,
         names::CONNECTED_SERVER,
         names::AGENT_LOCAL,
     ] {
@@ -930,7 +932,7 @@ fn every_react_ipc_name_is_registered_or_an_explicit_disabled_proposal() {
     let source = super::page_tests::ADAPTER;
     let called = super::page_tests::invoked_commands(source);
     let mut expected: Vec<_> = [names::PICKER, names::STANDALONE_ENTRY, names::APP_WINDOWS, names::APP_NAV, names::CONFIRM,
-        names::LOGS, names::STANDALONE_PAGE, names::UI_BOOT].into_iter().flatten().copied().collect();
+        names::LOGS, names::STANDALONE_PAGE, names::UI_BOOT, names::NOTES].into_iter().flatten().copied().collect();
     expected.push("plugin:opener|open_url");
     expected.sort();
     assert_eq!(called, expected, "no unknown invoke and no unneeded native grant");
@@ -1003,7 +1005,7 @@ fn an_absent_modules_commands_are_neither_registered_nor_granted() {
 fn each_app_window_reaches_exactly_its_pages_commands() {
     let page = [names::APP_NAV, names::AGENT_LOCAL, names::UI_BOOT].concat();
     let cases: [(&str, Vec<&str>); 5] = [
-        ("notes", page.clone()),
+        ("notes", [names::NOTES, &page].concat()),
         ("agent", page),
         ("settings", [names::APP_WINDOWS, names::AGENT_LOCAL, names::APP_NAV, names::UI_BOOT].concat()),
         ("logs", [names::LOGS, names::UI_BOOT].concat()),
@@ -1090,6 +1092,55 @@ fn an_app_windows_bundled_page_reaches_the_agent_commands_only_as_the_committed_
         forget_window(label);
         for command in names::AGENT_LOCAL {
             assert!(!passes_gate(command, label, &local), "{command}: the window is gone");
+        }
+    });
+}
+
+/// The sample feature's screen commands (`command_names::NOTES`) are the memo window's page's alone:
+/// granted to window `notes` only, and answered only while that window's committed document is the
+/// bundled `notes.html` and the caller is local — not another bundled page that window went to,
+/// not the same page in another window, not a remote document, not nothing.
+#[test]
+fn the_notes_commands_answer_only_the_memo_windows_own_page() {
+    use super::pages::is_picker_url;
+    use super::window_login::{forget_window, note_commit, passes_gate, NOTES_PAGE, NOTES_WINDOW};
+    assert_eq!((NOTES_WINDOW, NOTES_PAGE), ("notes", "/notes.html"));
+    let commit = |label: &str, url: &str| {
+        let url = Url::parse(url).unwrap();
+        note_commit(label, &url, is_picker_url(&url));
+    };
+    with_authority(&[], |authority| {
+        for command in names::NOTES {
+            assert!(names::this_build().contains(command), "{command} is registered in every build");
+            for window in ["agent", "settings", "logs", "confirm", "main", "server-1", "ext-1"] {
+                assert!(!allowed(authority, command, window, &Origin::Local), "{command} in {window}");
+            }
+            assert!(!allowed(authority, command, "notes", &remote("https://evil.example.net/")), "{command} from a remote page");
+        }
+        let local = authority.resolve_access("notes_add", "notes", "notes", &Origin::Local).expect("granted to the memo window");
+
+        commit("notes", "tauri://localhost/notes.html");
+        for command in names::NOTES {
+            assert!(passes_gate(command, "notes", &local), "{command}: the memo page itself");
+            assert!(!passes_gate(command, "notes", &[]), "{command}: nothing resolved");
+        }
+        for url in ["tauri://localhost/settings.html", "tauri://localhost/agent.html", "tauri://localhost/notes.html?x=1", "about:blank", "https://evil.example.net/notes.html"] {
+            commit("notes", "tauri://localhost/notes.html");
+            commit("notes", url);
+            for command in names::NOTES {
+                assert!(!passes_gate(command, "notes", &local), "{command} on {url}");
+            }
+        }
+        // The memo page in another window is not the memo window's page.
+        commit("agent-notes-probe", "tauri://localhost/notes.html");
+        for command in names::NOTES {
+            assert!(!passes_gate(command, "agent-notes-probe", &local), "{command} in another window");
+        }
+        forget_window("agent-notes-probe");
+        commit("notes", "tauri://localhost/notes.html");
+        forget_window("notes");
+        for command in names::NOTES {
+            assert!(!passes_gate(command, "notes", &local), "{command}: the window is gone");
         }
     });
 }

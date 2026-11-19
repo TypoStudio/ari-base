@@ -98,6 +98,12 @@ impl InMemoryRuntimeContext {
     }
 
     /// From here on, the credential store refuses every read, write and delete.
+    /// The store's slot, for a host that works on it as the app's in-app host does
+    /// (`toolhost::app::AppToolHost`).
+    pub fn storage_slot(&self) -> SharedStorageSlot {
+        Arc::clone(&self.storage)
+    }
+
     pub fn refuse_secrets(&self) {
         self.refuse_secrets.store(true, Ordering::SeqCst);
     }

@@ -25,7 +25,9 @@ use super::{random_bytes, StorageError};
 ///
 /// v2 (plan P4 §6): the tool loop's sealed history, the usage ledger and sealed secrets — one
 /// migration, written before the P4 lanes so that none of them edits this file.
-pub const SCHEMA_VERSION: i64 = 2;
+///
+/// v3: the sample's `notes` (`crate::notes`) — added, nothing else touched.
+pub const SCHEMA_VERSION: i64 = 3;
 
 /// The SQLite file's name inside the app data directory.
 pub const DB_FILE_NAME: &str = "agent.sqlite3";
@@ -115,7 +117,7 @@ pub fn migrate(conn: &Connection) -> Result<(), StorageError> {
         )));
     }
 
-    for (version, sql) in [(1, SCHEMA_V1), (2, SCHEMA_V2)] {
+    for (version, sql) in [(1, SCHEMA_V1), (2, SCHEMA_V2), (3, SCHEMA_V3)] {
         if current >= version {
             continue;
         }
@@ -311,6 +313,23 @@ CREATE TABLE secrets (
 );
 ";
 
+/// v3 — the sample's notes (`crate::notes`, the memo window). Like every table it leads with
+/// `origin`: the notes are the app's own page's, `app://bundled`, and go with that origin's rows. What
+/// the user wrote — title, body, summary, tags — is one sealed JSON value, `note_blob`, with
+/// `(origin, id)` in its associated data; the clear columns are the id and two times. A fork that
+/// drops the sample leaves this table empty; a fork adding a domain appends its own migration.
+const SCHEMA_V3: &str = "
+CREATE TABLE notes (
+    origin        TEXT NOT NULL REFERENCES origins(origin) ON DELETE CASCADE,
+    id            TEXT NOT NULL,
+    created_at_ms INTEGER NOT NULL,
+    updated_at_ms INTEGER NOT NULL,
+    note_blob     BLOB NOT NULL,
+    PRIMARY KEY (origin, id)
+);
+CREATE INDEX notes_by_time ON notes (origin, created_at_ms);
+";
+
 /// Associated data for one blob: the label, the table, the column and the row's primary key, each
 /// length-prefixed so the pieces cannot run together.
 ///
@@ -438,6 +457,7 @@ mod tests {
             "conversations",
             "events",
             "model_messages",
+            "notes",
             "origins",
             "permissions",
             "schema_migrations",
@@ -450,7 +470,7 @@ mod tests {
         // Plan P3 §2.2: every table leads with `origin`, and the plaintext columns the restart
         // dropped or sealed are gone. `secrets` is app-wide, like the runners it holds keys for.
         for table in [
-            "attachments", "commands", "conversations", "events", "model_messages", "permissions",
+            "attachments", "commands", "conversations", "events", "model_messages", "notes", "permissions",
             "usage", "workspaces",
         ] {
             assert_eq!(columns(&conn, table)[0], "origin", "{table}");
@@ -511,7 +531,7 @@ mod tests {
             .expect("query")
             .collect::<Result<_, _>>()
             .expect("rows");
-        assert_eq!(versions, [1, 2]);
+        assert_eq!(versions, [1, 2, 3]);
         let origins: i64 = conn
             .query_row("SELECT COUNT(*) FROM origins", [], |r| r.get(0))
             .expect("count");
@@ -554,6 +574,42 @@ mod tests {
                 .expect("count");
             assert_eq!(left, 0, "{table}");
         }
+    }
+
+    /// v3 is additive: a v2 file gains `notes` on its next open, keeps its rows, and a note goes with
+    /// its origin like every other row; the user's text has no clear column.
+    #[test]
+    fn a_v2_database_gains_the_notes_table() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let path = dir.path().join(DB_FILE_NAME);
+        {
+            let conn = Connection::open(&path).expect("raw open");
+            exec(&conn, "PRAGMA foreign_keys=ON").expect("fk");
+            exec(
+                &conn,
+                "CREATE TABLE schema_migrations (version INTEGER PRIMARY KEY NOT NULL, applied_at TEXT NOT NULL)",
+            )
+            .expect("migrations table");
+            exec(&conn, SCHEMA_V1).expect("v1");
+            record(&conn, 1).expect("record v1");
+            exec(&conn, SCHEMA_V2).expect("v2");
+            record(&conn, 2).expect("record v2");
+            with_origins(&conn, &["app://bundled"]);
+        }
+        let conn = open(&path).expect("open migrates");
+        let applied: i64 = conn
+            .query_row("SELECT MAX(version) FROM schema_migrations", [], |r| r.get(0))
+            .expect("version");
+        assert_eq!(applied, 3);
+        assert_eq!(columns(&conn, "notes"), ["origin", "id", "created_at_ms", "updated_at_ms", "note_blob"]);
+        conn.execute(
+            "INSERT INTO notes (origin, id, created_at_ms, updated_at_ms, note_blob) VALUES ('app://bundled', 'n1', 1, 1, x'00')",
+            [],
+        )
+        .expect("insert note");
+        conn.execute("DELETE FROM origins WHERE origin = 'app://bundled'", []).expect("delete origin");
+        let left: i64 = conn.query_row("SELECT COUNT(*) FROM notes", [], |r| r.get(0)).expect("count");
+        assert_eq!(left, 0);
     }
 
     /// A file written by a later build is refused rather than opened as if it were this one's.

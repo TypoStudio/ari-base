@@ -712,6 +712,37 @@ mod tests {
         assert!(f.pending(BUNDLED_ORIGIN).is_empty());
     }
 
+    /// Rule 1 for the tools that live in the app (r9): the in-app host (`AppToolHost`, the sample's
+    /// `notes::tools`) gets no shortcut. `add_note` waits for its prompt with nothing written; a no
+    /// writes nothing; a yes writes the one note asked for; `list_notes` asks nobody.
+    #[tokio::test]
+    async fn an_in_app_write_tool_is_held_for_approval_like_any_other() {
+        let f = fixture(BUNDLED_ORIGIN, "default");
+        let app = crate::runtime::toolhost::app::AppToolHost::new(f.ctx.storage_slot(), crate::notes::tools::tools());
+        f.ctx.set_tool_host(BUNDLED_ORIGIN, Some(app as Arc<dyn ToolHost>));
+        let notes = |ctx: &InMemoryRuntimeContext| crate::notes::list(&ctx.storage().expect("store"), None).expect("list");
+
+        let call = f.call(BUNDLED_ORIGIN, "add_note", json!({ "title": "kept" }), Cancel::new());
+        let record = f.prompt(BUNDLED_ORIGIN).await;
+        assert_eq!(record.tool_name, "add_note");
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        assert!(notes(&f.ctx).is_empty(), "nothing is written while the prompt is open");
+        assert_eq!(f.respond(BUNDLED_ORIGIN, &record, &record.request_hash, Decision::Deny).await, Ok(true));
+        assert!(!call.await.unwrap().ok);
+        assert!(notes(&f.ctx).is_empty(), "a no writes nothing");
+
+        let call = f.call(BUNDLED_ORIGIN, "add_note", json!({ "title": "kept" }), Cancel::new());
+        let record = f.prompt(BUNDLED_ORIGIN).await;
+        assert_eq!(f.respond(BUNDLED_ORIGIN, &record, &record.request_hash, Decision::Allow).await, Ok(true));
+        let outcome = call.await.unwrap();
+        assert!(outcome.ok, "{}", outcome.text);
+        assert_eq!(notes(&f.ctx).iter().map(|n| n.title.as_str()).collect::<Vec<_>>(), ["kept"]);
+
+        let listed = f.call_now(BUNDLED_ORIGIN, "list_notes", json!({})).await;
+        assert!(listed.ok && listed.text.contains("kept"), "{}", listed.text);
+        assert!(f.pending(BUNDLED_ORIGIN).is_empty(), "a read asks nobody");
+    }
+
     /// Rule 1. On the app's own screen (T1, baseline `Approve`) the chat's button approves a write;
     /// on any other origin the page alone cannot, and nothing runs.
     #[tokio::test]
