@@ -76,7 +76,7 @@ export function createFakeApi(options: { lang?: 'ko' | 'en'; state?: FakeState; 
     detected: [],
     roles: {},
     folders: [],
-    session: { idleTimeoutMin: 30, connectMcp: true, mcpConfigured: false },
+    session: { idleTimeoutMin: 30, connectMcp: true, mcpConfigured: true },
   }
   let updates: UpdateStatusView = {
     appVersion: '0.0.0',
