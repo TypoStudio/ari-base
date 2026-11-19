@@ -133,10 +133,9 @@ describe('a conversation page', () => {
     const b = await agent.start({ context: { kind: 'note', id: '2', title: 'B' } })
     vi.spyOn(agent, 'end').mockRejectedValue(new Error('agent_not_connected'))
     renderApp(agent, `/sessions/${a}`, 'en')
+    // "End session" is a labelled button of the header bar (it used to sit in the bar's ⋯ menu).
     const strip = await screen.findByTestId('chat-strip')
-    const buttons = within(strip).getAllByRole('button')
-    fireEvent.click(buttons[buttons.length - 1]!)
-    fireEvent.click(await screen.findByRole('menuitem', { name: 'End session' }))
+    fireEvent.click(within(strip).getByRole('button', { name: 'End session' }))
     const failed = await screen.findByText(/did not finish/i)
     act(() => navigate(`/sessions/${b}`))
     await waitFor(() => expect(location.pathname).toBe(`/sessions/${b}`))

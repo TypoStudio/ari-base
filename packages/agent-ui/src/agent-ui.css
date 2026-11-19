@@ -1,12 +1,29 @@
 /*
- * @ari/agent-ui — the few pieces Astryx has no component for: the chat frame that hosts our own
- * scroller, session rows, the diff table, the floating window, a few text tones.
+ * @ari/agent-ui — the pieces Astryx has no component for, or cannot be made to look like: the chat
+ * frame (header bar, transcript, footer), message bubbles, tool rows, the composer card, the
+ * permission box, session rows, the diff table, the floating window, a few text tones.
  *
  * Plain CSS, not StyleX: `stylex.create()` needs the StyleX compiler, which neither the app nor this
  * package runs (P0 bench). Every colour, radius, shadow and spacing is a theme custom property, so
  * these pieces follow the active Astryx theme, light and dark, like the components around them.
  * Class names are prefixed `aui-` and nothing here styles an Astryx class.
+ *
+ * Tints: the accent mixed into the surface, where a design with a coloured primary would use its
+ * palest steps (selected row, user bubble, header bar, permission box). With a neutral accent they
+ * are greys; a fork's coloured theme tints them by itself.
  */
+.aui-chat, .aui-sessions, .aui-perm, .aui-composer {
+  --aui-surface: var(--color-background-surface, var(--color-background-card));
+  --aui-tint: color-mix(in srgb, var(--color-accent) 6%, var(--aui-surface));
+  --aui-tint-strong: color-mix(in srgb, var(--color-accent) 11%, var(--aui-surface));
+  --aui-tint-border: color-mix(in srgb, var(--color-accent) 20%, var(--aui-surface));
+  /* The transcript's ground: between the surface the bubbles sit on and the canvas. */
+  --aui-ground: color-mix(in srgb, var(--aui-surface) 55%, var(--color-background-body));
+  /* A quiet fill for rows on the ground (tool rows, hover). */
+  --aui-fill: color-mix(in srgb, var(--color-text-primary) 4%, var(--aui-surface));
+  /* A neutral chip's fill: see-through, so it shows on the surface, the ground and the tinted bar alike. */
+  --aui-chip: color-mix(in srgb, var(--color-text-primary) 9%, transparent);
+}
 
 /* ── text tones ─────────────────────────────────────────────────────────── */
 .aui-text-error { color: var(--color-text-error); }
@@ -55,69 +72,241 @@
 }
 .aui-md-img-gate-text { overflow-wrap: anywhere; }
 
-/* ── chat frame ─────────────────────────────────────────────────────────── */
-.aui-chat { display: flex; flex-direction: column; height: 100%; min-height: 0; background: var(--color-background-body); }
-.aui-strip {
-  display: flex;
-  align-items: center;
-  flex-wrap: wrap;
-  gap: var(--spacing-2);
-  padding: var(--spacing-2) var(--spacing-3);
-  border-block-end: 1px solid var(--color-border);
-  min-height: 44px;
-  box-sizing: border-box;
-}
-.aui-strip-spacer { flex: 1 1 auto; }
-.aui-strip-title { flex: 1 1 auto; min-width: 4em; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: var(--font-weight-semibold); }
-.aui-strip { flex-wrap: nowrap; }
-.aui-strip > :not(.aui-strip-title):not(.aui-strip-spacer) { flex: none; }
-.aui-blockers { display: flex; flex-direction: column; gap: var(--spacing-2); padding-block: var(--spacing-2) var(--spacing-4); max-width: 100%; }
-.aui-ctx {
-  font-family: var(--font-family-code);
-  font-size: var(--text-supporting-size);
+/* ── small parts: pills, badges ─────────────────────────────────────────── */
+/* A state pill with a dot (a session's state in the list, the header's status). */
+.aui-pill {
+  display: inline-flex; align-items: center; gap: 5px; flex: none;
   padding: 2px var(--spacing-2);
   border-radius: var(--radius-full);
-  background: var(--color-background-muted);
+  font-size: var(--font-size-sm); line-height: 1.4; font-weight: var(--font-weight-semibold);
+  white-space: nowrap;
+  background: var(--aui-chip); color: var(--color-text-secondary);
+}
+.aui-pill::before { content: ''; width: 6px; height: 6px; border-radius: 50%; background: currentColor; flex: none; }
+.aui-pill[data-tone='running'] { background: var(--aui-tint-border); color: var(--color-text-accent); }
+.aui-pill[data-tone='idle'] { background: var(--color-success-muted); color: var(--color-on-success-muted); }
+.aui-pill[data-tone='answer'] { background: var(--color-warning-muted); color: var(--color-on-warning-muted); }
+.aui-pill[data-tone='failed'] { background: var(--color-error-muted); color: var(--color-on-error-muted); }
+.aui-pill[data-pulsing]::before { animation: aui-pulse-dot 1.4s ease-in-out infinite; }
+@keyframes aui-pulse-dot { 50% { opacity: 0.3; } }
+/* A tiny text badge (a tool call's state, the permission box's kind). */
+.aui-badge {
+  display: inline-flex; align-items: center; flex: none;
+  padding: 1px 6px;
+  border-radius: var(--radius-full);
+  font-size: var(--font-size-xs); line-height: 1.5; font-weight: var(--font-weight-semibold);
+  white-space: nowrap;
+  background: var(--aui-chip); color: var(--color-text-secondary);
+}
+.aui-badge[data-tone='accent'] { background: var(--color-accent); color: var(--color-on-accent); }
+.aui-badge[data-tone='running'] { background: var(--aui-tint-strong); color: var(--color-text-accent); }
+.aui-badge[data-tone='success'] { background: var(--color-success-muted); color: var(--color-on-success-muted); }
+.aui-badge[data-tone='error'] { background: var(--color-error-muted); color: var(--color-on-error-muted); }
+.aui-badge[data-tone='warning'] { background: var(--color-warning-muted); color: var(--color-on-warning-muted); }
+.aui-badge[data-tone='info'] { background: var(--color-info-muted); color: var(--color-on-info-muted); }
+
+/* ── chat frame: header bar, transcript, footer ─────────────────────────── */
+.aui-chat { display: flex; flex-direction: column; height: 100%; min-height: 0; min-width: 0; background: var(--aui-surface); color: var(--color-text-primary); }
+.aui-head {
+  display: flex; align-items: center; gap: var(--spacing-2);
+  flex: none; box-sizing: border-box; min-height: 52px;
+  padding: var(--spacing-3) var(--spacing-4);
+  background: var(--aui-tint);
+  border-block-end: 1px solid var(--aui-tint-strong);
+}
+.aui-head > * { flex: none; }
+.aui-head > .aui-head-title { flex: 0 1 auto; min-width: 3em; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: var(--text-label-size); font-weight: var(--font-weight-semibold); }
+/* The chips give way before the title and the buttons do. */
+.aui-head > .aui-head-chips { display: flex; align-items: center; flex-wrap: wrap; gap: 28px var(--spacing-2); flex: 0 100 auto; min-width: 0; max-height: 28px; overflow: hidden; }
+.aui-head-chips > * { flex: none; }
+.aui-head > .aui-head-spacer { flex: 1 1 0; min-width: 0; }
+.aui-head-actions { display: flex; align-items: center; gap: var(--spacing-2); }
+.aui-ctx {
+  font-family: var(--font-family-code);
+  font-size: var(--font-size-sm);
+  padding: 2px var(--spacing-2);
+  border-radius: var(--radius-full);
+  background: var(--aui-chip);
   color: var(--color-text-secondary);
   font-variant-numeric: tabular-nums;
   white-space: nowrap;
 }
 .aui-ctx[data-level='warn'] { background: var(--color-warning-muted); color: var(--color-on-warning-muted); }
 .aui-ctx[data-level='high'] { background: var(--color-error-muted); color: var(--color-on-error-muted); }
-/* ChatLayout's dock is position: fixed while it is given a scrollRef; `contain: paint` makes this
-   frame its containing block, so the dock sits at the bottom of the frame while our scroller scrolls. */
-.aui-chat-frame { position: relative; flex: 1 1 auto; min-height: 0; display: flex; contain: paint; }
-.aui-chat-scroller { flex: 1 1 auto; min-height: 0; overflow: auto; overscroll-behavior: contain; }
-.aui-chat-scroller > .astryx-chat-layout { min-height: 100%; }
-.aui-older { display: flex; justify-content: center; align-items: center; gap: var(--spacing-2); padding: var(--spacing-2); color: var(--color-text-secondary); font-size: var(--text-supporting-size); }
-.aui-jump { position: absolute; inset-inline: 0; bottom: 152px; display: flex; justify-content: center; pointer-events: none; z-index: 3; }
-.aui-jump > * { pointer-events: auto; }
-.aui-dock { display: flex; flex-direction: column; gap: var(--spacing-2); }
-.aui-dock-extras { display: flex; flex-direction: column; gap: var(--spacing-2); max-height: 45vh; overflow: auto; }
-.aui-workbar { display: inline-flex; align-items: center; gap: var(--spacing-2); color: var(--color-text-secondary); font-size: var(--text-supporting-size); min-width: 0; }
-.aui-workbar > span:not(.aui-mono) { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 
-.aui-thinking { color: var(--color-text-secondary); font-style: italic; font-size: var(--text-supporting-size); white-space: pre-wrap; }
-.aui-thinking-label { font-style: normal; font-weight: var(--font-weight-semibold); }
-.aui-row-error, .aui-row-warning {
+.aui-chat-frame { position: relative; flex: 1 1 auto; min-height: 0; display: flex; }
+.aui-chat-scroller {
+  flex: 1 1 auto; min-height: 0; min-width: 0;
+  display: flex; flex-direction: column; gap: var(--spacing-2);
+  box-sizing: border-box;
+  padding: var(--spacing-4);
+  overflow: auto; overscroll-behavior: contain;
+  background: var(--aui-ground);
+}
+.aui-chat-scroller > * { flex: none; }
+.aui-chat[data-density='compact'] .aui-chat-scroller { padding: var(--spacing-3); }
+.aui-chat-scroller > .aui-empty { margin: auto; padding: var(--spacing-4); text-align: center; word-break: keep-all; color: var(--color-text-secondary); font-size: var(--text-supporting-size); }
+.aui-empty-title { display: block; color: var(--color-text-primary); font-size: var(--text-body-size); font-weight: var(--font-weight-medium); margin-block-end: var(--spacing-1); }
+/* Pill-shaped overlays: "older" at the top of the transcript, "jump to latest" over its bottom edge. */
+.aui-older { display: flex; justify-content: center; }
+.aui-jump { position: absolute; inset-inline: 0; bottom: var(--spacing-3); display: flex; justify-content: center; pointer-events: none; z-index: 3; }
+.aui-jump > * { pointer-events: auto; }
+.aui-float-pill {
+  display: inline-flex; align-items: center; gap: var(--spacing-1);
+  margin: 0; padding: var(--spacing-1) var(--spacing-3);
+  border: 1px solid var(--aui-tint-border); border-radius: var(--radius-full);
+  background: var(--aui-surface); color: var(--color-text-accent);
+  font: inherit; font-size: var(--font-size-sm); font-weight: var(--font-weight-semibold);
+  box-shadow: var(--shadow-low);
+}
+button.aui-float-pill { cursor: pointer; }
+button.aui-float-pill:hover { background: var(--aui-tint); }
+button.aui-float-pill:focus-visible { outline: 2px solid var(--color-accent); outline-offset: 2px; }
+.aui-older .aui-float-pill { box-shadow: none; }
+/* A small shimmer while the agent works. */
+.aui-pulse {
+  width: 80px; height: 4px; border-radius: var(--radius-full);
+  background: linear-gradient(90deg, var(--aui-tint-border), var(--color-accent), var(--aui-tint-border));
+  background-size: 200% 100%;
+  animation: aui-shimmer 1.4s linear infinite;
+  opacity: 0.55;
+}
+@keyframes aui-shimmer { from { background-position: 200% 0; } to { background-position: 0 0; } }
+@media (prefers-reduced-motion: reduce) {
+  .aui-pulse, .aui-pill[data-pulsing]::before { animation: none; }
+}
+
+.aui-foot {
+  flex: none; display: flex; flex-direction: column; gap: var(--spacing-2);
+  padding: var(--spacing-3) var(--spacing-4);
+  border-block-start: 1px solid var(--color-border);
+}
+.aui-chat[data-density='compact'] .aui-foot { padding: var(--spacing-2) var(--spacing-3); }
+/* What blocks or explains, above the composer; a tall diff scrolls inside its own share of the window. */
+.aui-foot-blockers { display: flex; flex-direction: column; gap: var(--spacing-2); flex: 0 1 auto; min-height: 0; max-height: 45vh; overflow: auto; }
+.aui-foot-blockers > * { flex: none; }
+.aui-notice {
+  display: flex; align-items: center; flex-wrap: wrap; gap: var(--spacing-1) var(--spacing-3);
+  padding: var(--spacing-1) var(--spacing-3);
+  min-height: 36px; box-sizing: border-box;
+  border-radius: var(--radius-inner);
+  font-size: var(--font-size-sm);
+  background: var(--color-background-muted); color: var(--color-text-secondary);
+}
+.aui-notice[data-tone='error'] { background: var(--color-error-muted); color: var(--color-on-error-muted); }
+.aui-notice[data-tone='warning'] { background: var(--color-warning-muted); color: var(--color-on-warning-muted); }
+.aui-notice-text { flex: 1 1 12em; min-width: 0; overflow-wrap: anywhere; }
+.aui-notice-title { font-weight: var(--font-weight-semibold); }
+.aui-notice-actions { display: flex; align-items: center; gap: var(--spacing-2); flex: none; color: var(--color-text-primary); }
+
+/* ── transcript rows ────────────────────────────────────────────────────── */
+.aui-timeline { display: flex; flex-direction: column; gap: var(--spacing-2); min-width: 0; }
+.aui-msg {
+  box-sizing: border-box; min-width: 0;
+  padding: var(--spacing-2) var(--spacing-3);
+  border: 1px solid var(--color-border);
+  border-radius: 8px;
+  font-size: var(--text-body-size); line-height: 1.55;
+  overflow-wrap: anywhere;
+}
+.aui-msg-assistant { align-self: flex-start; max-width: 92%; background: var(--aui-surface); }
+.aui-msg-user { align-self: flex-end; max-width: 85%; background: var(--aui-tint-strong); border-color: var(--aui-tint-border); }
+.aui-thinking { padding: 0 var(--spacing-2); color: var(--color-text-secondary); font-style: italic; font-size: var(--font-size-sm); line-height: 1.55; white-space: pre-wrap; overflow-wrap: anywhere; }
+.aui-thinking-label { display: block; font-style: normal; font-size: var(--font-size-xs); font-weight: var(--font-weight-semibold); letter-spacing: 0.04em; text-transform: uppercase; }
+.aui-row-error, .aui-row-warning, .aui-row-denied {
   display: flex;
   align-items: flex-start;
   gap: var(--spacing-2);
   padding: var(--spacing-2) var(--spacing-3);
-  border-radius: var(--radius-element);
+  border-radius: var(--radius-inner);
   font-size: var(--text-body-size);
 }
 .aui-row-error { background: var(--color-error-muted); color: var(--color-on-error-muted); }
 .aui-row-warning { background: var(--color-warning-muted); color: var(--color-on-warning-muted); align-items: center; }
+.aui-row-denied { background: var(--color-warning-muted); color: var(--color-on-warning-muted); align-items: baseline; flex-wrap: wrap; font-size: var(--font-size-sm); }
+.aui-row-denied > .aui-badge { background: var(--color-on-warning-muted); color: var(--aui-surface); }
+.aui-sys { align-self: center; max-width: 92%; text-align: center; color: var(--color-text-secondary); font-size: var(--font-size-sm); overflow-wrap: anywhere; }
+/* The end of a turn: a dashed line, with a word on it when the turn did not finish. */
+.aui-turn-end { display: flex; align-items: center; gap: var(--spacing-2); margin-block: var(--spacing-2); color: var(--color-text-secondary); font-size: var(--font-size-sm); }
+.aui-turn-end::before, .aui-turn-end::after { content: ''; flex: 1 1 0; border-block-start: 1px dashed var(--color-border-emphasized); }
+.aui-turn-end:empty { gap: 0; }
 .aui-sent-files { display: flex; flex-wrap: wrap; gap: var(--spacing-1); margin-block-start: var(--spacing-2); }
 .aui-sent-thumb { max-width: 160px; max-height: 120px; border-radius: var(--radius-inner); object-fit: cover; }
 .aui-sent-file { font-size: var(--text-supporting-size); padding: 1px var(--spacing-2); border-radius: var(--radius-full); background: color-mix(in srgb, currentColor 14%, transparent); }
-.aui-tool-detail { display: flex; flex-direction: column; gap: var(--spacing-1); }
-.aui-tool-detail-label { font-size: var(--text-supporting-size); color: var(--color-text-secondary); font-weight: var(--font-weight-medium); margin-block-start: var(--spacing-1); }
 
-/* ── composer attachments ───────────────────────────────────────────────── */
-.aui-composer { border-radius: var(--radius-container); transition: box-shadow var(--duration-fast) ease; }
-.aui-composer[data-drag-over] { box-shadow: 0 0 0 2px var(--color-accent); }
+/* A tool call: a filled row, its detail attached underneath when open. */
+.aui-tool { min-width: 0; }
+.aui-tool-row {
+  display: flex; align-items: center; gap: var(--spacing-2);
+  width: 100%; box-sizing: border-box; margin: 0;
+  padding: var(--spacing-1) var(--spacing-2);
+  border: 1px solid var(--color-border); border-radius: var(--radius-inner);
+  background: var(--aui-fill); color: var(--color-text-primary);
+  font: inherit; font-size: var(--font-size-sm); line-height: 1.5; text-align: start;
+}
+button.aui-tool-row { cursor: pointer; }
+button.aui-tool-row:hover { background: var(--color-background-muted); }
+button.aui-tool-row:focus-visible { outline: 2px solid var(--color-accent); outline-offset: 1px; }
+.aui-tool[data-open] > .aui-tool-row { border-end-start-radius: 0; border-end-end-radius: 0; }
+.aui-tool-caret { flex: none; display: inline-flex; width: 12px; color: var(--color-text-secondary); transition: transform var(--duration-fast) ease; }
+[aria-expanded='true'] > .aui-tool-caret { transform: rotate(90deg); }
+.aui-tool-name { flex: none; max-width: 45%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-family: var(--font-family-code); font-weight: var(--font-weight-semibold); color: var(--color-text-accent); }
+.aui-tool-hint { flex: 1 1 0; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-family: var(--font-family-code); color: var(--color-text-secondary); }
+.aui-tool-stat { flex: none; font-family: var(--font-family-code); font-variant-numeric: tabular-nums; color: var(--color-text-secondary); }
+.aui-tool-detail {
+  display: flex; flex-direction: column; gap: var(--spacing-1);
+  padding: var(--spacing-2);
+  border: 1px solid var(--color-border); border-block-start: 0;
+  border-end-start-radius: var(--radius-inner); border-end-end-radius: var(--radius-inner);
+  background: var(--aui-surface);
+}
+.aui-tool-detail-label { font-size: var(--font-size-xs); color: var(--color-text-secondary); font-weight: var(--font-weight-semibold); letter-spacing: 0.04em; text-transform: uppercase; }
+.aui-tool-detail .aui-pre { max-height: 200px; font-size: var(--font-size-sm); border: 1px solid var(--color-border); border-radius: var(--radius-inner); background: var(--aui-fill); }
+/* Two or more finished calls in a row fold into one dashed row. */
+.aui-tool-group { min-width: 0; display: flex; flex-direction: column; gap: var(--spacing-1); }
+.aui-tool-group > .aui-tool-row { background: transparent; border-style: dashed; border-color: var(--color-border-emphasized); color: var(--color-text-secondary); }
+.aui-tool-group > button.aui-tool-row:hover { background: var(--aui-fill); }
+.aui-tool-group-label { flex: 1 1 0; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.aui-tool-group-calls { display: flex; flex-direction: column; gap: var(--spacing-1); padding-inline-start: var(--spacing-3); }
+
+/* ── composer ───────────────────────────────────────────────────────────── */
+/* One flat card: attachments, the text, one bar of controls. It is also the drop zone. */
+.aui-composer-wrap { display: flex; flex-direction: column; gap: var(--spacing-1); min-width: 0; flex: none; }
+.aui-composer {
+  container-type: inline-size;
+  display: flex; flex-direction: column; gap: var(--spacing-2);
+  box-sizing: border-box; min-width: 0;
+  padding: var(--spacing-3) var(--spacing-3) var(--spacing-2);
+  border: 1px solid var(--color-border-emphasized);
+  border-radius: 12px;
+  background: var(--aui-ground);
+  transition: border-color var(--duration-fast) ease, box-shadow var(--duration-fast) ease;
+}
+.aui-composer:focus-within { border-color: var(--color-accent); box-shadow: 0 0 0 3px var(--aui-tint-strong); }
+.aui-composer[data-drag-over] { border-style: dashed; border-color: var(--color-accent); background: var(--aui-tint); }
+.aui-composer[data-disabled] { background: var(--color-background-muted); }
+.aui-composer-input { min-height: 44px; }
+.aui-composer-bar { display: flex; align-items: center; gap: var(--spacing-1); min-width: 0; }
+.aui-composer-bar > * { flex: none; }
+/* The pickers keep their width while the work indicator has any to give, then wrap onto a second line rather than be cut. */
+.aui-composer-bar > .aui-pickers { display: flex; align-items: center; flex-wrap: wrap; gap: 2px; flex: 0 1 auto; min-width: 0; }
+.aui-pickers > * { flex: none; max-width: 100%; }
+.aui-pick-label { display: inline-block; max-width: 9rem; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; vertical-align: bottom; font-size: var(--font-size-sm); font-weight: var(--font-weight-medium); color: var(--color-text-secondary); }
+.aui-composer-meta { display: inline-flex; align-items: center; gap: var(--spacing-1); padding-inline: var(--spacing-2); color: var(--color-text-secondary); font-size: var(--font-size-sm); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+/* The rest of the bar: empty, or the work indicator at its end. */
+.aui-composer-bar > .aui-workslot { display: flex; justify-content: flex-end; flex: 1 1 0; min-width: 0; }
+.aui-composer-bar > .aui-workslot:not(:empty) { min-width: 4.5rem; }
+.aui-workbar { display: inline-flex; align-items: center; gap: var(--spacing-2); min-width: 0; max-width: 100%; padding-inline: var(--spacing-1); color: var(--color-text-accent); font-size: var(--font-size-sm); }
+.aui-workbar-text { flex: 0 1 auto; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
+.aui-workbar[data-state='blocked'] { color: var(--color-text-secondary); }
+.aui-wait-dot { flex: none; width: 8px; height: 8px; border-radius: 50%; background: var(--color-warning); }
+.aui-elapsed { flex: none; padding: 1px 6px; border-radius: var(--radius-full); background: var(--aui-tint-strong); color: var(--color-text-accent); font-family: var(--font-family-code); font-size: var(--font-size-xs); font-variant-numeric: tabular-nums; }
+/* A narrow composer keeps the pickers' icons and drops their words. */
+@container (max-width: 520px) {
+  .aui-pick-label, .aui-composer-meta, .aui-workbar-text { display: none; }
+}
+.aui-composer-status { padding-inline: var(--spacing-3); color: var(--color-text-error); font-size: var(--font-size-sm); overflow-wrap: anywhere; }
+.aui-composer-status[data-type='warning'] { color: var(--color-text-warning); }
 .aui-chips { display: flex; flex-wrap: wrap; gap: var(--spacing-1); }
 .aui-chip {
   display: inline-flex;
@@ -126,15 +315,71 @@
   max-width: 260px;
   padding: 2px 2px 2px var(--spacing-2);
   border: 1px solid var(--color-border);
-  border-radius: var(--radius-element);
-  background: var(--color-background-card);
-  font-size: var(--text-supporting-size);
+  border-radius: var(--radius-inner);
+  background: var(--aui-fill);
+  font-size: var(--font-size-sm);
 }
 .aui-chip[data-state='failed'] { border-color: var(--color-border-error); }
 .aui-chip[data-state='uploading'] { color: var(--color-text-secondary); }
-.aui-chip-thumb { width: 22px; height: 22px; border-radius: var(--radius-inner); object-fit: cover; }
+.aui-chip-thumb { width: 32px; height: 32px; border-radius: var(--radius-inner); object-fit: cover; }
 .aui-chip-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
 .aui-chip-meta { font-variant-numeric: tabular-nums; color: var(--color-text-secondary); }
+
+/* ── permission box ─────────────────────────────────────────────────────── */
+.aui-perm {
+  display: flex; flex-direction: column; gap: var(--spacing-2);
+  box-sizing: border-box; min-width: 0;
+  padding: var(--spacing-2) var(--spacing-3);
+  border: 1px solid var(--aui-tint-border);
+  border-radius: var(--radius-inner);
+  background: var(--aui-tint);
+  font-size: var(--text-body-size);
+}
+.aui-perm-section { display: flex; flex-direction: column; gap: var(--spacing-2); min-width: 0; }
+.aui-perm-head { display: flex; align-items: center; flex-wrap: wrap; gap: var(--spacing-2); min-width: 0; }
+.aui-perm-title { font-weight: var(--font-weight-medium); overflow-wrap: anywhere; min-width: 0; }
+.aui-perm-tool { font-family: var(--font-family-code); font-size: var(--font-size-sm); color: var(--color-text-secondary); }
+.aui-perm-note { color: var(--color-text-secondary); font-size: var(--font-size-sm); }
+.aui-perm-error { color: var(--color-text-error); font-size: var(--font-size-sm); overflow-wrap: anywhere; }
+.aui-perm .aui-pre { max-height: min(180px, 20vh); font-size: var(--font-size-sm); border: 1px solid var(--color-border); border-radius: var(--radius-inner); background: var(--aui-surface); }
+.aui-perm-actions { display: flex; align-items: center; flex-wrap: wrap; gap: var(--spacing-2); }
+.aui-perm-actions[data-align='end'] { justify-content: flex-end; }
+.aui-perm-tabs { display: flex; align-items: center; flex-wrap: wrap; gap: var(--spacing-1); }
+.aui-perm-count { color: var(--color-text-secondary); font-size: var(--font-size-sm); margin-inline-end: var(--spacing-1); }
+.aui-perm-tab {
+  display: inline-flex; align-items: center; gap: var(--spacing-1);
+  margin: 0; padding: 2px var(--spacing-2) 2px 3px;
+  border: 1px solid var(--color-border); border-radius: var(--radius-full);
+  background: var(--aui-surface); color: var(--color-text-secondary);
+  font: inherit; font-size: var(--font-size-sm); cursor: pointer;
+  max-width: 14em;
+}
+.aui-perm-tab-label { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.aui-perm-tab:hover { background: var(--aui-fill); }
+.aui-perm-tab[aria-selected='true'] { background: var(--aui-tint-strong); border-color: var(--color-accent); color: var(--color-text-primary); font-weight: var(--font-weight-medium); }
+.aui-perm-tab:focus-visible, .aui-perm-opt:focus-visible { outline: 2px solid var(--color-accent); outline-offset: 1px; }
+.aui-perm-no {
+  flex: none; display: inline-flex; align-items: center; justify-content: center;
+  width: 16px; height: 16px; border-radius: 50%;
+  background: var(--color-background-muted); color: var(--color-text-secondary);
+  font-size: var(--font-size-xs); font-weight: var(--font-weight-semibold); font-variant-numeric: tabular-nums;
+}
+[aria-selected='true'] > .aui-perm-no, [aria-checked='true'] > .aui-perm-no { background: var(--color-accent); color: var(--color-on-accent); }
+.aui-perm-opts { display: flex; flex-direction: column; gap: var(--spacing-1); }
+.aui-perm-opt {
+  display: flex; align-items: flex-start; gap: var(--spacing-2);
+  width: 100%; box-sizing: border-box; margin: 0;
+  padding: var(--spacing-1) var(--spacing-2);
+  border: 1px solid transparent; border-radius: var(--radius-inner);
+  background: transparent; color: var(--color-text-primary);
+  font: inherit; text-align: start; cursor: pointer;
+}
+.aui-perm-opt:hover { background: var(--aui-tint-strong); }
+.aui-perm-opt[aria-checked='true'] { background: var(--aui-surface); border-color: var(--color-accent); }
+.aui-perm-opt > .aui-perm-no { width: 20px; height: 20px; margin-block-start: 1px; }
+.aui-perm-opt-text { display: flex; flex-direction: column; min-width: 0; }
+.aui-perm-opt-label { font-weight: var(--font-weight-semibold); }
+.aui-perm-opt-desc { color: var(--color-text-secondary); font-size: var(--font-size-sm); }
 
 /* ── diff ───────────────────────────────────────────────────────────────── */
 .aui-diff { overflow: auto; border: 1px solid var(--color-border); border-radius: var(--radius-element); background: var(--color-syntax-background, var(--color-background-card)); }
@@ -158,42 +403,52 @@
 .aui-diff-hunk-text { padding: 2px var(--spacing-3) !important; }
 
 /* ── session list ───────────────────────────────────────────────────────── */
-.aui-sessions { display: flex; flex-direction: column; gap: var(--spacing-3); }
+/* Two-line rows with separators; the open one is filled with the tint. */
+.aui-sessions { display: flex; flex-direction: column; min-width: 0; }
 .aui-sessions-center { display: flex; flex-direction: column; align-items: center; gap: var(--spacing-2); padding: var(--spacing-8) 0; }
-.aui-session-group-head { display: flex; align-items: center; justify-content: space-between; gap: var(--spacing-2); min-height: 32px; }
+.aui-sessions > .aui-row-error { margin: var(--spacing-2) var(--spacing-3); }
+.aui-session-group-head {
+  display: flex; align-items: center; justify-content: space-between; gap: var(--spacing-2);
+  min-height: 32px; padding-inline: var(--spacing-1) var(--spacing-2);
+  border-block-end: 1px solid var(--color-border-emphasized);
+}
+.aui-session-group[data-group='needsReply'] > .aui-session-group-head { background: var(--color-warning-muted); color: var(--color-on-warning-muted); }
 .aui-group-toggle {
   display: inline-flex; align-items: center; gap: var(--spacing-2);
-  padding: var(--spacing-1) var(--spacing-1); margin: 0; border: 0; background: none; color: inherit; font: inherit;
-  border-radius: var(--radius-element); cursor: pointer;
+  padding: var(--spacing-1) var(--spacing-2); margin: 0; border: 0; background: none; color: inherit; font: inherit;
+  border-radius: var(--radius-inner); cursor: pointer;
 }
 .aui-group-toggle:hover { background: var(--color-overlay-hover); }
 .aui-group-toggle:focus-visible { outline: 2px solid var(--color-accent); outline-offset: 1px; }
-.aui-group-toggle h3 { margin: 0; font-size: var(--text-label-size); }
-.aui-session-group[data-group='needsReply'] .aui-group-toggle h3 { color: var(--color-text-warning); }
+.aui-group-toggle h3 { margin: 0; font-size: var(--font-size-sm); font-weight: var(--font-weight-semibold); color: inherit; }
 .aui-session-rows { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; }
-.aui-session-row { display: flex; align-items: center; gap: var(--spacing-2); border-radius: var(--radius-element); padding-inline-end: var(--spacing-2); }
-.aui-session-row + .aui-session-row { box-shadow: 0 -1px 0 var(--color-border); }
-.aui-session-row:hover, .aui-session-row[data-selected] { background: var(--color-overlay-hover); }
-.aui-session-row[data-selected] { box-shadow: inset 3px 0 0 var(--color-accent); }
-.aui-session-main {
-  flex: 1 1 auto; min-width: 0;
-  display: flex; flex-direction: column; gap: 2px;
+/* A row: the title and its actions on the first line, the meta line under both. The whole row opens
+   the conversation on a click; the title is the button a keyboard lands on. */
+.aui-session-row {
+  display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; gap: var(--spacing-1) var(--spacing-2);
   padding: var(--spacing-2) var(--spacing-3);
-  margin: 0; border: 0; background: none; color: inherit; font: inherit; text-align: start; cursor: pointer;
-  border-radius: var(--radius-element);
+  border-block-end: 1px solid var(--color-border);
+  cursor: pointer;
 }
-.aui-session-main:focus-visible { outline: 2px solid var(--color-accent); outline-offset: -2px; }
-.aui-session-line1 { display: flex; align-items: center; gap: var(--spacing-2); min-width: 0; }
-.aui-session-time { flex: none; white-space: nowrap; }
-.aui-session-time * { white-space: nowrap; }
-.aui-session-title { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: var(--font-weight-medium); }
-.aui-session-line2 { display: flex; align-items: center; gap: var(--spacing-1); min-width: 0; padding-inline-start: calc(var(--spacing-2) + 10px); color: var(--color-text-secondary); font-size: var(--text-supporting-size); white-space: nowrap; overflow: hidden; }
-.aui-session-state { font-weight: var(--font-weight-medium); flex: none; }
-.aui-session-state[data-group='needsReply'] { color: var(--color-text-warning); }
-.aui-session-state[data-group='running'] { color: var(--color-text-accent); }
-.aui-session-meta { overflow: hidden; text-overflow: ellipsis; min-width: 0; }
+.aui-session-row:hover { background: var(--aui-fill); }
+.aui-session-row[data-selected] { background: var(--aui-tint-strong); }
+.aui-session-row:has(.aui-session-main:focus-visible) { outline: 2px solid var(--color-accent); outline-offset: -2px; }
+.aui-session-main {
+  min-width: 0; min-height: 24px;
+  margin: 0; padding: 0; border: 0; background: none; color: inherit; font: inherit; text-align: start; cursor: pointer;
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: var(--text-label-size); font-weight: var(--font-weight-medium);
+}
+.aui-session-main:focus-visible { outline: none; }
+/* The meta line never wraps. The time stays; who ran it gives way with an ellipsis, and where and how (folder, mode) give way first. */
+.aui-session-line2 { grid-column: 1 / -1; display: flex; align-items: center; gap: var(--spacing-1); min-width: 0; color: var(--color-text-secondary); font-size: var(--font-size-sm); white-space: nowrap; overflow: hidden; }
+.aui-session-meta { flex: 0 1 auto; overflow: hidden; text-overflow: ellipsis; min-width: 0; white-space: nowrap; }
+.aui-session-meta * { white-space: nowrap; }
+.aui-session-meta[data-kind='time'] { flex: none; }
+.aui-session-meta[data-kind='where'] { flex-shrink: 1000; }
+.aui-session-folder { font-family: var(--font-family-code); }
 .aui-session-meta::before { content: '·'; margin-inline-end: var(--spacing-1); }
-.aui-session-actions { display: inline-flex; align-items: center; gap: var(--spacing-1); flex: none; }
+.aui-session-actions { display: inline-flex; align-items: center; gap: var(--spacing-1); margin-block: -2px; cursor: default; }
+.aui-session-actions:empty { display: none; }
 
 /* ── settings ───────────────────────────────────────────────────────────── */
 .aui-folder-chip {

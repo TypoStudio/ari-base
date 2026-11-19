@@ -1,11 +1,12 @@
-// The conversation rows. Consecutive agent rows (text, thinking, tool calls) share one assistant
-// message, so a turn reads as one block; user messages are bubbles on the other side.
-import { memo, type ReactNode } from 'react'
-import { ChatMessage, ChatMessageBubble, ChatMessageList, ChatSystemMessage, ChatToolCalls, type ChatToolCallItem } from '@astryxdesign/core/Chat'
+// The conversation rows, in the look of AgentLiveDialog.vue: the agent's text in bordered bubbles on
+// the left, the user's in tinted ones on the right, thinking as unboxed italic text, a tool call as a
+// filled row with its detail attached underneath, a run of finished calls folded into one dashed row,
+// and a dashed line where a turn ends. No sender names, avatars or times.
+import { memo, useState, type ReactNode } from 'react'
 import { Button } from '@astryxdesign/core/Button'
 import { Icon } from '@astryxdesign/core/Icon'
 import { Text } from '@astryxdesign/core/Text'
-import { useT, type Translate } from '../i18n/I18n'
+import { useT, type MessageKey, type Translate } from '../i18n/I18n'
 import { AgentMarkdown, useUrlContext } from '../markdown/AgentMarkdown'
 import { imageDecision } from '../markdown/urlPolicy'
 import { diffStats, diffTexts, type DiffLine } from '../permission/diff'
@@ -17,98 +18,51 @@ type ToolItem = Extract<TimelineItem, { kind: 'tool' }>
 
 export interface ChatTimelineProps {
   items: readonly TimelineItem[]
-  /** Name over the agent's messages (the runner or account label). */
-  agentName?: string
   onResumeUnverified?: () => void
-  density?: 'compact' | 'balanced'
 }
 
-export const ChatTimeline = memo(function ChatTimeline({ items, agentName, onResumeUnverified, density = 'balanced' }: ChatTimelineProps) {
+export const ChatTimeline = memo(function ChatTimeline({ items, onResumeUnverified }: ChatTimelineProps) {
   const t = useT()
-  const rows = buildRows(items)
-  const blocks: ReactNode[] = []
-  let agentRun: ChatRow[] = []
-  const flushAgent = () => {
-    if (!agentRun.length) return
-    const run = agentRun
-    agentRun = []
-    blocks.push(
-      <ChatMessage key={`a:${firstItemKey(run[0]!)}`} sender="assistant" name={agentName}>
-        {run.map((r) => (
-          <AgentRow key={rowKey(r)} row={r} t={t} />
-        ))}
-      </ChatMessage>,
-    )
-  }
-  for (const r of rows) {
-    if (r.type === 'toolGroup' || ['assistant', 'thinking', 'tool'].includes(r.item.kind)) {
-      agentRun.push(r)
-      continue
-    }
-    flushAgent()
-    const it = r.item
-    blocks.push(<OtherRow key={it.key} item={it} t={t} onResumeUnverified={onResumeUnverified} />)
-  }
-  flushAgent()
   const streaming = items.some((i) => (i.kind === 'assistant' || i.kind === 'thinking') && i.streaming)
   return (
-    <ChatMessageList density={density} isStreaming={streaming}>
-      {blocks}
-    </ChatMessageList>
+    <div className="aui-timeline" role="log" aria-live="polite" aria-busy={streaming || undefined}>
+      {buildRows(items).map((row) =>
+        row.type === 'toolGroup' ? <ToolGroup key={row.key} row={row} t={t} /> : <Row key={row.item.key} item={row.item} t={t} onResumeUnverified={onResumeUnverified} />,
+      )}
+    </div>
   )
 })
 
-const rowKey = (r: ChatRow) => (r.type === 'toolGroup' ? r.key : r.item.key)
-/** The first underlying item's key: stays the same when that call is later folded into a group. */
-const firstItemKey = (r: ChatRow) => (r.type === 'toolGroup' ? r.calls[0]!.key : r.item.key)
-
-function AgentRow({ row, t }: { row: ChatRow; t: Translate }) {
-  if (row.type === 'toolGroup') {
-    return (
-      <ChatMessageBubble variant="ghost" width="100%">
-        <ChatToolCalls calls={row.calls.map((c) => toolCall(c, t))} label={groupLabel(row.breakdown, row.failed, t)} />
-      </ChatMessageBubble>
-    )
-  }
-  const it = row.item
-  if (it.kind === 'tool')
-    return (
-      <ChatMessageBubble variant="ghost" width="100%">
-        <ChatToolCalls calls={[toolCall(it, t)]} />
-      </ChatMessageBubble>
-    )
-  if (it.kind === 'thinking')
-    return (
-      <ChatMessageBubble variant="ghost" width="100%">
-        <div className="aui-thinking">
-          <span className="aui-thinking-label">{t('chat.thinking')}</span> {it.text}
-        </div>
-      </ChatMessageBubble>
-    )
-  if (it.kind === 'assistant')
-    return (
-      <ChatMessageBubble variant="ghost" width="100%">
-        <AgentMarkdown isStreaming={it.streaming}>{it.text}</AgentMarkdown>
-      </ChatMessageBubble>
-    )
-  return null
-}
-
-function OtherRow({ item, t, onResumeUnverified }: { item: TimelineItem; t: Translate; onResumeUnverified?: () => void }) {
+function Row({ item, t, onResumeUnverified }: { item: TimelineItem; t: Translate; onResumeUnverified?: () => void }) {
   switch (item.kind) {
     case 'user':
       return (
-        <ChatMessage sender="user">
-          <ChatMessageBubble>
-            {looksLikeMarkdown(item.text) ? <AgentMarkdown density="compact">{item.text}</AgentMarkdown> : <span className="aui-pre-wrap">{item.text}</span>}
-            {item.attachments?.length ? <SentFiles files={item.attachments} /> : null}
-          </ChatMessageBubble>
-        </ChatMessage>
+        <div className="aui-msg aui-msg-user">
+          {looksLikeMarkdown(item.text) ? <AgentMarkdown density="compact">{item.text}</AgentMarkdown> : <span className="aui-pre-wrap">{item.text}</span>}
+          {item.attachments?.length ? <SentFiles files={item.attachments} /> : null}
+        </div>
       )
+    case 'assistant':
+      return (
+        <div className="aui-msg aui-msg-assistant">
+          <AgentMarkdown isStreaming={item.streaming}>{item.text}</AgentMarkdown>
+        </div>
+      )
+    case 'thinking':
+      return (
+        <div className="aui-thinking">
+          <span className="aui-thinking-label">{t('chat.thinking')}</span>
+          {item.text}
+        </div>
+      )
+    case 'tool':
+      return <ToolRow item={item} t={t} />
     case 'turnEnd':
-      return item.outcome === 'interrupted' || item.outcome === 'failed' ? (
-        <ChatSystemMessage variant="divider">{t(item.outcome === 'interrupted' ? 'chat.turnInterrupted' : 'chat.turnFailed')}</ChatSystemMessage>
-      ) : null
+      return (
+        <div className="aui-turn-end" role="separator">
+          {item.outcome === 'interrupted' ? t('chat.turnInterrupted') : item.outcome === 'failed' ? t('chat.turnFailed') : null}
+        </div>
+      )
     case 'error':
       return (
         <div className="aui-row-error" role="alert">
@@ -118,10 +72,11 @@ function OtherRow({ item, t, onResumeUnverified }: { item: TimelineItem; t: Tran
       )
     case 'denied':
       return (
-        <ChatSystemMessage icon={<Icon icon="warning" size="sm" color="warning" />}>
-          {t('chat.denied', { tool: item.toolName })}
-          {item.text ? ` — ${item.text}` : ''}
-        </ChatSystemMessage>
+        <div className="aui-row-denied">
+          <span className="aui-badge">{t('chat.deniedBadge')}</span>
+          <span className="aui-mono">{item.toolName}</span>
+          {item.text ? <span className="aui-pre-wrap">{item.text}</span> : null}
+        </div>
       )
     case 'unverified':
       return (
@@ -132,9 +87,13 @@ function OtherRow({ item, t, onResumeUnverified }: { item: TimelineItem; t: Tran
         </div>
       )
     case 'elided':
-      return <ChatSystemMessage variant="divider">{t('chat.elided')}</ChatSystemMessage>
+      return (
+        <div className="aui-turn-end" role="separator">
+          {t('chat.elided')}
+        </div>
+      )
     case 'notice':
-      return <ChatSystemMessage>{item.text}</ChatSystemMessage>
+      return <div className="aui-sys">{item.text}</div>
     default:
       return null
   }
@@ -166,10 +125,39 @@ const KIND_KEY: Record<ToolKind, 'chat.kind.edit' | 'chat.kind.run' | 'chat.kind
   other: 'chat.kind.other',
 }
 
-function groupLabel(breakdown: Array<[ToolKind, number]>, failed: number, t: Translate): string {
-  const parts = breakdown.map(([k, n]) => t(KIND_KEY[k], { n }))
-  if (failed) parts.push(t('chat.failedCount', { n: failed }))
-  return parts.join(' · ')
+function groupLabel(breakdown: Array<[ToolKind, number]>, t: Translate): string {
+  return breakdown.map(([k, n]) => t(KIND_KEY[k], { n })).join(' · ')
+}
+
+const Caret = () => (
+  <span className="aui-tool-caret" aria-hidden>
+    <Icon icon="chevronRight" size="xsm" color="inherit" />
+  </span>
+)
+
+/** Two or more finished calls in a row: one dashed row that opens into the calls. */
+function ToolGroup({ row, t }: { row: Extract<ChatRow, { type: 'toolGroup' }>; t: Translate }) {
+  const [open, setOpen] = useState(false)
+  return (
+    <div className="aui-tool-group">
+      <button type="button" className="aui-tool-row" aria-expanded={open} onClick={() => setOpen((o) => !o)}>
+        <Caret />
+        <span className="aui-tool-group-label">{groupLabel(row.breakdown, t)}</span>
+        {row.failed ? (
+          <span className="aui-badge" data-tone="error">
+            {t('chat.failedCount', { n: row.failed })}
+          </span>
+        ) : null}
+      </button>
+      {open ? (
+        <div className="aui-tool-group-calls">
+          {row.calls.map((c) => (
+            <ToolRow key={c.key} item={c} t={t} />
+          ))}
+        </div>
+      ) : null}
+    </div>
+  )
 }
 
 // An Edit call's diff, computed once per input object: the timeline re-renders on every streamed
@@ -186,22 +174,50 @@ function editDiff(input: unknown): DiffLine[] | null {
   return lines
 }
 
-function toolCall(it: ToolItem, t: Translate): ChatToolCallItem {
-  const status = toolStatus(it)
+const STATE: Record<ReturnType<typeof toolStatus>, { tone: string; key: MessageKey }> = {
+  complete: { tone: 'success', key: 'chat.toolDone' },
+  error: { tone: 'error', key: 'chat.toolFailed' },
+  running: { tone: 'running', key: 'chat.toolRunning' },
+}
+
+/** One call: the tool's name, what it acted on, how it went; its arguments and result open underneath. */
+function ToolRow({ item: it, t }: { item: ToolItem; t: Translate }) {
+  const [open, setOpen] = useState(false)
+  const state = STATE[toolStatus(it)]
   const edit = editDiff(it.input)
   const stats = edit ? diffStats(edit) : null
   const inputText = edit ? '' : formatToolInput(it.input)
-  return {
-    key: it.key,
-    name: it.name,
-    target: toolSubject(it.input) || undefined,
-    status,
-    duration: it.durationMs !== undefined ? fmtDuration(it.durationMs) : undefined,
-    additions: stats?.additions,
-    deletions: stats?.deletions,
-    errorMessage: status === 'error' ? firstLine(it.result) : undefined,
-    resultDetail:
-      edit || inputText || it.result ? (
+  const hasDetail = !!(edit || inputText || it.result)
+  const subject = toolSubject(it.input)
+  // A call that failed says why in its row: the first line of what came back.
+  const why = toolStatus(it) === 'error' ? (it.result ?? '').split('\n').find((l) => l.trim())?.trim() : undefined
+  const line: ReactNode = (
+    <>
+      {hasDetail ? <Caret /> : null}
+      <span className="aui-tool-name">{it.name}</span>
+      <span className="aui-tool-hint">{subject}</span>
+      {why ? <span className="aui-tool-hint aui-text-error">{why}</span> : null}
+      {stats ? (
+        <span className="aui-tool-stat">
+          <span className="aui-text-success">+{stats.additions}</span> <span className="aui-text-error">−{stats.deletions}</span>
+        </span>
+      ) : null}
+      {it.durationMs !== undefined ? <span className="aui-tool-stat">{fmtDuration(it.durationMs)}</span> : null}
+      <span className="aui-badge" data-tone={state.tone}>
+        {t(state.key)}
+      </span>
+    </>
+  )
+  return (
+    <div className="aui-tool" data-open={open || undefined}>
+      {hasDetail ? (
+        <button type="button" className="aui-tool-row" aria-expanded={open} onClick={() => setOpen((o) => !o)}>
+          {line}
+        </button>
+      ) : (
+        <div className="aui-tool-row">{line}</div>
+      )}
+      {open ? (
         <div className="aui-tool-detail">
           {edit ? <DiffView lines={edit} /> : null}
           {inputText ? (
@@ -217,9 +233,9 @@ function toolCall(it: ToolItem, t: Translate): ChatToolCallItem {
             </>
           ) : null}
         </div>
-      ) : undefined,
-  }
+      ) : null}
+    </div>
+  )
 }
 
-const firstLine = (s?: string) => (s ? (s.split('\n').find((l) => l.trim()) ?? '').slice(0, 160) : undefined)
 const fmtDuration = (ms: number) => (ms < 1000 ? `${Math.round(ms)}ms` : `${(ms / 1000).toFixed(ms < 10_000 ? 1 : 0)}s`)

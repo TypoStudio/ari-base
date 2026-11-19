@@ -1,5 +1,6 @@
 // The timeline over the store's rows, not only over hand-made view models.
 import { expect, test } from 'vitest'
+import { fireEvent, screen, within } from '@testing-library/react'
 import { normalizeEvent } from '@ari/agent-client'
 import { renderUi } from '../../test/render'
 import { translator } from '../i18n/I18n'
@@ -20,4 +21,59 @@ test('an Edit call shows its +/− diff whether it comes from a view model or fr
   expect(b.container.textContent).toMatch(/\+1/)
   // The row's subject is the path, not the first formatted line.
   expect(b.container.textContent).not.toMatch(/file_path:/)
+})
+
+test('a single call is a row with its name, subject and state; its detail opens underneath', () => {
+  const call: TimelineItem = { kind: 'tool', key: 'c', name: 'Bash', input: { command: 'yarn test', timeout: 5 }, result: 'ok 12 tests', resultOk: true, durationMs: 1200 }
+  const { container, rerender } = renderUi(<ChatTimeline items={[call]} />)
+  const row = screen.getByRole('button', { name: /Bash/ })
+  expect(row.textContent).toContain('yarn test')
+  expect(row.textContent).toContain('1.2s')
+  expect(within(row).getByText('완료')).toBeTruthy()
+  expect(row.getAttribute('aria-expanded')).toBe('false')
+  expect(container.querySelector('.aui-tool-detail')).toBeNull()
+  fireEvent.click(row)
+  expect(row.getAttribute('aria-expanded')).toBe('true')
+  const detail = container.querySelector('.aui-tool-detail')!
+  // Attached to its row: the next thing in the same block.
+  expect(row.nextElementSibling).toBe(detail)
+  expect(detail.textContent).toContain('command: yarn test')
+  expect(detail.textContent).toContain('ok 12 tests')
+  // A failed call and one still running say so.
+  rerender(<ChatTimeline items={[{ ...call, resultOk: false }]} />)
+  expect(screen.getByText('실패')).toBeTruthy()
+  rerender(<ChatTimeline items={[{ ...call, result: undefined, resultOk: undefined }]} />)
+  expect(screen.getByText('실행 중')).toBeTruthy()
+})
+
+test('two or more finished calls in a row fold into one row that opens into the calls', () => {
+  const calls: TimelineItem[] = [
+    { kind: 'tool', key: 'a', name: 'Read', input: { file_path: 'a.ts' }, result: 'x', resultOk: true },
+    { kind: 'tool', key: 'b', name: 'Bash', input: { command: 'yarn test' }, result: 'boom', resultOk: false },
+  ]
+  renderUi(<ChatTimeline items={calls} />)
+  const group = screen.getByRole('button', { name: /명령 1개 실행 · 1번 읽기·검색/ })
+  expect(within(group).getByText('1개 실패')).toBeTruthy()
+  expect(screen.queryByText('yarn test')).toBeNull()
+  fireEvent.click(group)
+  expect(screen.getByRole('button', { name: /Read/ })).toBeTruthy()
+  expect(screen.getByRole('button', { name: /Bash/ }).textContent).toContain('yarn test')
+})
+
+test('messages are bubbles without a sender name, thinking is labelled, and every turn ends with a separator', () => {
+  const items: TimelineItem[] = [
+    { kind: 'user', key: 'u', text: '고쳐 주세요' },
+    { kind: 'thinking', key: 't', text: '먼저 읽어 봅니다' },
+    { kind: 'assistant', key: 'a', text: '고쳤습니다' },
+    { kind: 'turnEnd', key: 'e1', outcome: 'completed' },
+    { kind: 'turnEnd', key: 'e2', outcome: 'interrupted' },
+    { kind: 'denied', key: 'd', toolName: 'Edit', text: '허용되지 않았습니다' },
+  ]
+  const { container } = renderUi(<ChatTimeline items={items} />)
+  expect(container.querySelector('.aui-msg-user')?.textContent).toBe('고쳐 주세요')
+  expect(container.querySelector('.aui-msg-assistant')?.textContent).toBe('고쳤습니다')
+  expect(container.querySelector('.aui-thinking')?.textContent).toBe('생각 중먼저 읽어 봅니다')
+  const ends = screen.getAllByRole('separator')
+  expect(ends.map((e) => e.textContent)).toEqual(['', '중단됨'])
+  expect(screen.getByText('권한 거부').parentElement?.textContent).toBe('권한 거부Edit허용되지 않았습니다')
 })

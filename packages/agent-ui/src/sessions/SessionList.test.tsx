@@ -59,9 +59,48 @@ describe('SessionList', () => {
     expect(onOpen).toHaveBeenLastCalledWith('w')
     fireEvent.click(screen.getByRole('button', { name: '응답하기' }))
     expect(onOpen).toHaveBeenLastCalledWith('r')
+    expect(onOpen).toHaveBeenCalledTimes(2)
     fireEvent.click(screen.getByRole('button', { name: /종료됨/ }))
     fireEvent.click(within(screen.getByTestId('session-e')).getByRole('button', { name: '이어서 시작' }))
     expect(onResume).toHaveBeenCalledWith('e')
+  })
+
+  test('a row shows its state as a pill and then runner · model · time · folder · mode; the open one is marked', () => {
+    const at = Date.now() - 3 * 60_000
+    renderUi(
+      <SessionList
+        sessions={[s('m', { title: '메타 세션', status: 'running', lastActivityAt: at, runnerName: '에이전트 가', model: 'opus', folderLabel: 'my-repo', permissionMode: 'plan' })]}
+        selectedId="m"
+        onOpen={() => {}}
+      />,
+    )
+    const row = screen.getByTestId('session-m')
+    expect(row.getAttribute('data-selected')).toBe('true')
+    expect(within(row).getByRole('button', { name: '메타 세션' }).getAttribute('aria-current')).toBe('true')
+    const line = row.querySelector('.aui-session-line2')!
+    expect(line.querySelector('.aui-pill')?.textContent).toBe('작업 중')
+    const meta = [...line.querySelectorAll('.aui-session-meta')].map((m) => m.textContent)
+    expect(meta[0]).toBe('에이전트 가 · opus')
+    expect(meta[1]).toMatch(/3/)
+    expect(meta[2]).toBe('my-repo · 계획만')
+  })
+
+  test('a click anywhere on a row opens it once; the row menu acts without opening it', async () => {
+    const onOpen = vi.fn()
+    const onStop = vi.fn()
+    renderUi(<SessionList sessions={list} onOpen={onOpen} onStop={onStop} />)
+    const row = screen.getByTestId('session-w')
+    fireEvent.click(row.querySelector('.aui-session-line2')!)
+    expect(onOpen).toHaveBeenCalledTimes(1)
+    expect(onOpen).toHaveBeenLastCalledWith('w')
+    fireEvent.click(within(row).getByRole('button', { name: '작업 세션' }))
+    expect(onOpen).toHaveBeenCalledTimes(2)
+    const more = within(row).getByRole('button', { name: '더보기' })
+    fireEvent.click(more)
+    // The menu is drawn outside the row; its items' clicks still come up through the row in React.
+    fireEvent.click(within(document.getElementById(more.getAttribute('aria-controls')!)!).getByText('세션 종료'))
+    expect(onStop).toHaveBeenCalledWith('w')
+    expect(onOpen).toHaveBeenCalledTimes(2)
   })
 
   test('clearing the ended group asks first', () => {

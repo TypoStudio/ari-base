@@ -11,7 +11,8 @@ export interface DiffViewProps {
   path?: string
   /** Shown when there are no lines (binary or mode-only change). */
   empty?: ReactNode
-  maxHeight?: number
+  /** CSS max-height of the scrolling box: a number of pixels, or any CSS length. */
+  maxHeight?: number | string
 }
 
 export function DiffView({ lines, path, empty = null, maxHeight = 320 }: DiffViewProps) {
@@ -47,7 +48,7 @@ export function linesOfChange(change: PermissionChange): DiffLine[] {
   return change.kind === 'unified' ? parseUnifiedDiff(change.diff) : diffTexts(change.oldText ?? '', change.newText ?? '')
 }
 
-export function ChangeView({ change, empty }: { change: PermissionChange; empty?: ReactNode }) {
+export function ChangeView({ change, empty, maxHeight }: { change: PermissionChange; empty?: ReactNode; maxHeight?: number | string }) {
   const lines = useMemo(() => linesOfChange(change), [change])
-  return <DiffView lines={lines} path={change.path} empty={empty} />
+  return <DiffView lines={lines} path={change.path} empty={empty} maxHeight={maxHeight} />
 }

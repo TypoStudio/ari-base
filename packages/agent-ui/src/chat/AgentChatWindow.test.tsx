@@ -31,9 +31,9 @@ describe('AgentChatWindow', () => {
     expect(screen.getByTestId('work-bar').textContent).toContain('Bash 실행 중')
   })
 
-  test('pending approvals render in the conversation and answers reach the callback', async () => {
+  test('pending approvals sit in the footer above the composer, not in the transcript, and answers reach the callback', async () => {
     const onRespondPermission = vi.fn()
-    renderUi(
+    const { container } = renderUi(
       <AgentChatWindow
         session={session({ status: 'running' })}
         items={items}
@@ -43,8 +43,85 @@ describe('AgentChatWindow', () => {
       />,
     )
     expect(screen.getByTestId('work-bar').textContent).toContain('답을 기다립니다')
-    fireEvent.click(within(screen.getByTestId('permission-box')).getByRole('button', { name: '허용' }))
+    const box = screen.getByTestId('permission-box')
+    expect(screen.getByTestId('chat-scroller').contains(box)).toBe(false)
+    const foot = container.querySelector('.aui-foot')!
+    expect(foot.contains(box)).toBe(true)
+    // Above the composer: the box comes before it in the footer.
+    expect(box.compareDocumentPosition(foot.querySelector('.aui-composer')!) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+    fireEvent.click(within(box).getByRole('button', { name: '허용' }))
     await waitFor(() => expect(onRespondPermission).toHaveBeenCalledWith('p', 'ok'))
+  })
+
+  test('the header bar has labelled buttons for compact and end session, and none for a session that ended', () => {
+    const onCompact = vi.fn()
+    const onEndSession = vi.fn()
+    const { rerender } = renderUi(<AgentChatWindow session={session()} items={items} onSend={() => {}} onCompact={onCompact} onEndSession={onEndSession} />)
+    const head = screen.getByTestId('chat-strip')
+    expect(within(head).getByText('대기')).toBeTruthy()
+    fireEvent.click(within(head).getByRole('button', { name: '대화 압축' }))
+    expect(onCompact).toHaveBeenCalledTimes(1)
+    fireEvent.click(within(head).getByRole('button', { name: '세션 종료' }))
+    expect(onEndSession).toHaveBeenCalledTimes(1)
+    // Compacting waits for the turn to finish.
+    rerender(<AgentChatWindow session={session({ status: 'running' })} items={items} onSend={() => {}} onCompact={onCompact} onEndSession={onEndSession} />)
+    expect(within(screen.getByTestId('chat-strip')).getByRole('button', { name: '대화 압축' }).getAttribute('aria-disabled')).toBe('true')
+    rerender(<AgentChatWindow session={session({ status: 'exited' })} items={items} onSend={() => {}} onCompact={onCompact} onEndSession={onEndSession} />)
+    expect(within(screen.getByTestId('chat-strip')).queryByRole('button')).toBeNull()
+  })
+
+  test('the work indicator shows only while something happens', () => {
+    const { rerender } = renderUi(<AgentChatWindow session={session()} items={items} onSend={() => {}} />)
+    expect(screen.queryByTestId('work-bar')).toBeNull()
+    rerender(<AgentChatWindow session={session({ awaitingReply: true })} items={items} onSend={() => {}} />)
+    expect(screen.getByTestId('work-bar').textContent).toContain('응답을 기다리는 중')
+  })
+
+  test('a draft has every picker open, a default runner and folder, and no status or session action', async () => {
+    const onPickRunner = vi.fn()
+    const onPickFolder = vi.fn()
+    const runners = [
+      { id: 'a', name: '에이전트 가', models: ['m1'], protocol: 'stream-json' as const },
+      { id: 'http', name: '로컬 서버', models: [], protocol: null },
+    ]
+    renderUi(
+      <AgentChatWindow
+        isDraft
+        session={{ id: 'draft', title: '새 대화', status: 'idle', runnerId: '', model: '' }}
+        items={[]}
+        runners={runners}
+        emptyState="첫 메시지가 대화를 시작합니다."
+        folders={[{ id: 'w1', label: '작업물' }]}
+        folderId=""
+        onPickFolder={onPickFolder}
+        onPickRunner={onPickRunner}
+        onPickModel={() => {}}
+        onPickEffort={() => {}}
+        onPickMode={() => {}}
+        onEndSession={() => {}}
+        onSend={() => {}}
+      />,
+    )
+    expect(screen.getByText('첫 메시지가 대화를 시작합니다.')).toBeTruthy()
+    const head = screen.getByTestId('chat-strip')
+    expect(within(head).getByText('새 대화')).toBeTruthy()
+    expect(within(head).queryByText('대기')).toBeNull()
+    expect(within(head).queryByRole('button')).toBeNull()
+    // The runner's protocol is not known, so no effort is offered; the rest are.
+    expect(screen.getAllByRole('combobox').map((b) => b.getAttribute('aria-label') ?? b.textContent)).toHaveLength(4)
+    const pick = async (name: string, option: string) => {
+      const box = screen.getByRole('combobox', { name })
+      fireEvent.click(box)
+      await waitFor(() => expect(box.getAttribute('aria-expanded')).toBe('true'))
+      fireEvent.click(within(document.getElementById(box.getAttribute('aria-controls')!)!).getByRole('option', { name: option }))
+    }
+    expect(screen.getByRole('combobox', { name: '에이전트' }).textContent).toContain('기본 에이전트')
+    // Any runner may start a conversation, also one a live session could not switch to.
+    await pick('에이전트', '로컬 서버')
+    expect(onPickRunner).toHaveBeenCalledWith('http')
+    expect(screen.getByRole('combobox', { name: '작업 폴더' }).textContent).toContain('기본 작업 폴더')
+    await pick('작업 폴더', '작업물')
+    expect(onPickFolder).toHaveBeenCalledWith('w1')
   })
 
   test('an ended, resumable session offers resume and keeps the composer disabled', () => {
@@ -87,6 +164,13 @@ describe('AgentChatWindow', () => {
   test('empty conversation shows the empty state', () => {
     renderUi(<AgentChatWindow session={session()} items={[]} onSend={() => {}} />)
     expect(screen.getByText('아직 대화가 없습니다')).toBeTruthy()
+  })
+
+  test('older history is offered by a button at the top of the transcript', () => {
+    const onLoadOlder = vi.fn()
+    renderUi(<AgentChatWindow session={session({ olderHistory: true })} items={items} onSend={() => {}} onLoadOlder={onLoadOlder} />)
+    fireEvent.click(within(screen.getByTestId('chat-scroller')).getByRole('button', { name: '이전 대화 불러오기' }))
+    expect(onLoadOlder).toHaveBeenCalledTimes(1)
   })
 
   test('a near-top scroll asks for older history again after a load that changed nothing', () => {

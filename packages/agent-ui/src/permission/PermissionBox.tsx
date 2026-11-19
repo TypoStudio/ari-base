@@ -1,18 +1,13 @@
 // A tool-approval request (or the agent's questions), answered in place.
-// Behaviour of AgentPermissionBox.vue: one tab per approval and per question; a new request never
-// steals the active tab; expired and target-only requests show why instead of buttons; questions take
-// one pick each (a listed option or typed text) and several are sent together.
-import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
-import { Card } from '@astryxdesign/core/Card'
-import { Badge } from '@astryxdesign/core/Badge'
+// Behaviour and shape of AgentPermissionBox.vue: a tinted card with a small badge, the call's detail,
+// and allow / always allow / reject; one pill tab per approval and per question; a new request never
+// steals the active tab; expired and target-only requests show why instead of buttons; questions are
+// numbered option rows taking one pick each (a listed option or typed text), several sent together.
+// Unlike the Vue box, an edit is shown as a coloured diff (DiffView).
+import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent } from 'react'
 import { Button } from '@astryxdesign/core/Button'
-import { Code } from '@astryxdesign/core/Code'
-import { HStack } from '@astryxdesign/core/HStack'
-import { VStack } from '@astryxdesign/core/VStack'
-import { Text } from '@astryxdesign/core/Text'
-import { SegmentedControl, SegmentedControlItem } from '@astryxdesign/core/SegmentedControl'
-import { RadioList, RadioListItem } from '@astryxdesign/core/RadioList'
 import { TextInput } from '@astryxdesign/core/TextInput'
+import { SMALL, SMALL_DANGER } from '../buttonStyle'
 import { useT } from '../i18n/I18n'
 import type { PermissionRequestView } from '../types'
 import { ChangeView } from './DiffView'
@@ -108,65 +103,90 @@ export function PermissionBox({ requests, onRespond, now: nowProp, formatError }
   }
 
   return (
-    <Card padding={3} variant="default" elevation="low">
-      <VStack gap={3} data-testid="permission-box">
-        {slots.length > 1 ? (
-          <HStack gap={2} vAlign="center" wrap="wrap">
-            <Text type="supporting">{t('perm.waitingCount', { n: slots.length })}</Text>
-            <SegmentedControl size="sm" label={t('perm.waitingCount', { n: slots.length })} value={active.key} onChange={setActiveKey}>
-              {slots.map((s, i) => (
-                <SegmentedControlItem key={s.key} value={s.key} label={`${s.question !== undefined && answered(s) ? '✓' : i + 1} ${slotLabel(s, t('perm.toolFallback'))}`} />
-              ))}
-            </SegmentedControl>
-          </HStack>
-        ) : null}
-        {active.question === undefined ? (
-          <Approval slot={active} now={now} answering={busy} onPick={(optionId) => run(() => onRespond(active.req.id, optionId)).catch(() => {})} />
+    <div className="aui-perm" data-testid="permission-box">
+      {slots.length > 1 ? (
+        <div className="aui-perm-tabs">
+          <span className="aui-perm-count">{t('perm.waitingCount', { n: slots.length })}</span>
+          <div className="aui-perm-tabs" role="tablist" aria-label={t('perm.waitingCount', { n: slots.length })} onKeyDown={(e) => moveFocus(e, '[role="tab"]', 'ArrowLeft', 'ArrowRight')}>
+            {slots.map((s, i) => (
+              <button key={s.key} type="button" role="tab" className="aui-perm-tab" aria-selected={s.key === active.key} tabIndex={s.key === active.key ? 0 : -1} onClick={() => setActiveKey(s.key)}>
+                <span className="aui-perm-no">{s.question !== undefined && answered(s) ? '✓' : i + 1}</span>
+                <span className="aui-perm-tab-label">{slotLabel(s, t('perm.toolFallback'))}</span>
+              </button>
+            ))}
+          </div>
+        </div>
+      ) : null}
+      {active.question === undefined ? (
+        <Approval slot={active} now={now} answering={busy} onPick={(optionId) => run(() => onRespond(active.req.id, optionId)).catch(() => {})} />
+      ) : (
+        <Question
+          slot={active}
+          blocked={blockedReason(active.req, now)}
+          value={picks[pickKey(active)] ?? ''}
+          onChange={(v, viaOption) => {
+            setPicks((p) => ({ ...p, [pickKey(active)]: v }))
+            if (batch && viaOption) {
+              const next = questionSlots[questionSlots.indexOf(active) + 1]
+              if (next) setActiveKey(next.key)
+            }
+          }}
+          onEnter={() => {
+            if (!batch) return void (active.req.questions!.every((_, qi) => picks[`${active.req.id}:${qi}`]?.trim()) && sendQuestions(active.req))
+            if (questionSlots.every(answered)) return void sendAll()
+            const n = nextUnanswered()
+            if (n) setActiveKey(n.key)
+          }}
+        />
+      )}
+      {active.question !== undefined && !blockedReason(active.req, now) ? (
+        batch ? (
+          <div className="aui-perm-actions" data-align="end">
+            <span className="aui-perm-note">{t('perm.answeredCount', { done: questionSlots.filter(answered).length, total: questionSlots.length })}</span>
+            {questionSlots.indexOf(active) < questionSlots.length - 1 ? (
+              <Button label={t('perm.nextQuestion')} size="sm" style={SMALL} onClick={() => setActiveKey(questionSlots[questionSlots.indexOf(active) + 1]!.key)} />
+            ) : (
+              <Button label={t('perm.sendAll')} size="sm" variant="primary" style={SMALL} isDisabled={busy || !questionSlots.every(answered)} onClick={sendAll} />
+            )}
+          </div>
         ) : (
-          <Question
-            slot={active}
-            blocked={blockedReason(active.req, now)}
-            value={picks[pickKey(active)] ?? ''}
-            onChange={(v, viaOption) => {
-              setPicks((p) => ({ ...p, [pickKey(active)]: v }))
-              if (batch && viaOption) {
-                const next = questionSlots[questionSlots.indexOf(active) + 1]
-                if (next) setActiveKey(next.key)
-              }
-            }}
-            onEnter={() => {
-              if (!batch) return void (active.req.questions!.every((_, qi) => picks[`${active.req.id}:${qi}`]?.trim()) && sendQuestions(active.req))
-              if (questionSlots.every(answered)) return void sendAll()
-              const n = nextUnanswered()
-              if (n) setActiveKey(n.key)
-            }}
-          />
-        )}
-        {active.question !== undefined && !blockedReason(active.req, now) ? (
-          batch ? (
-            <HStack gap={2} vAlign="center" hAlign="end">
-              <Text type="supporting">{t('perm.answeredCount', { done: questionSlots.filter(answered).length, total: questionSlots.length })}</Text>
-              {questionSlots.indexOf(active) < questionSlots.length - 1 ? (
-                <Button label={t('perm.nextQuestion')} size="sm" onClick={() => setActiveKey(questionSlots[questionSlots.indexOf(active) + 1]!.key)} />
-              ) : (
-                <Button label={t('perm.sendAll')} size="sm" variant="primary" isDisabled={busy || !questionSlots.every(answered)} onClick={sendAll} />
-              )}
-            </HStack>
-          ) : (
-            <HStack hAlign="end">
-              <Button
-                label={t('perm.sendAnswer')}
-                size="sm"
-                variant="primary"
-                isDisabled={busy || !active.req.questions!.every((_, qi) => picks[`${active.req.id}:${qi}`]?.trim())}
-                onClick={() => sendQuestions(active.req)}
-              />
-            </HStack>
-          )
-        ) : null}
-        {error ? <Text color="inherit"><span className="aui-text-error">{error}</span></Text> : null}
-      </VStack>
-    </Card>
+          <div className="aui-perm-actions" data-align="end">
+            <Button
+              label={t('perm.sendAnswer')}
+              size="sm"
+              variant="primary"
+              style={SMALL}
+              isDisabled={busy || !active.req.questions!.every((_, qi) => picks[`${active.req.id}:${qi}`]?.trim())}
+              onClick={() => sendQuestions(active.req)}
+            />
+          </div>
+        )
+      ) : null}
+      {error ? <div className="aui-perm-error">{error}</div> : null}
+    </div>
+  )
+}
+
+/** Arrow keys move among a group's buttons (tabs, option rows); activating one stays a click. */
+function moveFocus(e: KeyboardEvent<HTMLElement>, selector: string, prevKey: string, nextKey: string) {
+  if (e.key !== prevKey && e.key !== nextKey) return
+  const all = [...e.currentTarget.querySelectorAll<HTMLElement>(selector)]
+  const i = all.indexOf(document.activeElement as HTMLElement)
+  if (i < 0) return
+  e.preventDefault()
+  all[(i + (e.key === nextKey ? 1 : -1) + all.length) % all.length]!.focus()
+}
+
+/** The box sits above the composer, so its diff is kept short: the buttons stay in sight without scrolling. */
+const DIFF_MAX = 'min(220px, 22vh)'
+
+/** The small pill that says a request is expired, or must be answered on the target computer. */
+function BlockedBadge({ blocked }: { blocked: 'expired' | 'native' }) {
+  const t = useT()
+  return (
+    <span className="aui-badge" data-tone={blocked === 'expired' ? undefined : 'info'}>
+      {blocked === 'expired' ? t('perm.expired') : t('perm.nativeBadge')}
+    </span>
   )
 }
 
@@ -177,22 +197,24 @@ function Approval({ slot, now, answering, onPick }: { slot: Slot; now: number; a
   const summary = inputSummary(req, change)
   const blocked = blockedReason(req, now)
   return (
-    <VStack gap={2}>
-      <HStack gap={2} vAlign="center" wrap="wrap">
-        <Badge variant="warning" label={t('perm.title')} />
-        <Text weight="semibold">{req.title || t('perm.toolFallback')}</Text>
-        {req.toolName && req.toolName !== req.title ? <Code>{req.toolName}</Code> : null}
-        {blocked ? <Badge variant={blocked === 'expired' ? 'neutral' : 'info'} label={blocked === 'expired' ? t('perm.expired') : t('perm.nativeBadge')} /> : null}
-      </HStack>
-      {change ? <ChangeView change={change} empty={<Text type="supporting">{t('perm.noChange')}</Text>} /> : null}
-      {change?.kind === 'diff' && change.wholeFile ? <Text type="supporting">{t('perm.wholeFile')}</Text> : null}
-      {change?.kind === 'diff' && change.truncated ? <Text type="supporting">{t('perm.changeTruncated')}</Text> : null}
-      {!change && req.changeOmitted ? <Text type="supporting">{t(req.changeOmitted === 'binary' ? 'perm.changeOmittedBinary' : 'perm.changeOmittedLarge')}</Text> : null}
+    <div className="aui-perm-section">
+      <div className="aui-perm-head">
+        <span className="aui-badge" data-tone="accent">
+          {t('perm.title')}
+        </span>
+        <span className="aui-perm-title">{req.title || t('perm.toolFallback')}</span>
+        {req.toolName && req.toolName !== req.title ? <span className="aui-perm-tool">{req.toolName}</span> : null}
+        {blocked ? <BlockedBadge blocked={blocked} /> : null}
+      </div>
+      {change ? <ChangeView change={change} maxHeight={DIFF_MAX} empty={<div className="aui-perm-note">{t('perm.noChange')}</div>} /> : null}
+      {change?.kind === 'diff' && change.wholeFile ? <div className="aui-perm-note">{t('perm.wholeFile')}</div> : null}
+      {change?.kind === 'diff' && change.truncated ? <div className="aui-perm-note">{t('perm.changeTruncated')}</div> : null}
+      {!change && req.changeOmitted ? <div className="aui-perm-note">{t(req.changeOmitted === 'binary' ? 'perm.changeOmittedBinary' : 'perm.changeOmittedLarge')}</div> : null}
       {summary ? <pre className="aui-pre aui-pre-short">{summary}</pre> : null}
       {blocked ? (
-        <Text type="supporting">{blocked === 'expired' ? t('perm.expiredHint') : t('perm.nativeOnly')}</Text>
+        <div className="aui-perm-note">{blocked === 'expired' ? t('perm.expiredHint') : t('perm.nativeOnly')}</div>
       ) : (
-        <HStack gap={2} wrap="wrap">
+        <div className="aui-perm-actions">
           {req.options.map((o) => {
             const tone = optionTone(o.kind)
             return (
@@ -200,18 +222,19 @@ function Approval({ slot, now, answering, onPick }: { slot: Slot; now: number; a
                 key={o.id}
                 label={o.label}
                 size="sm"
-                variant={tone === 'allow' ? 'primary' : 'secondary'}
+                variant={tone === 'allow' ? 'primary' : tone === 'reject' ? 'ghost' : 'secondary'}
+                style={tone === 'reject' ? SMALL_DANGER : SMALL}
                 isDisabled={answering}
                 onClick={() => onPick(o.id)}
                 data-option-tone={tone}
               />
             )
           })}
-        </HStack>
+        </div>
       )}
-      {!blocked && req.sendState === 'sent' ? <Text type="supporting">{t('perm.sent')}</Text> : null}
-      {!blocked && req.sendState === 'pending' ? <Text type="supporting">{t('perm.pending')}</Text> : null}
-    </VStack>
+      {!blocked && req.sendState === 'sent' ? <div className="aui-perm-note">{t('perm.sent')}</div> : null}
+      {!blocked && req.sendState === 'pending' ? <div className="aui-perm-note">{t('perm.pending')}</div> : null}
+    </div>
   )
 }
 
@@ -229,34 +252,72 @@ function Question({
   onEnter: () => void
 }) {
   const t = useT()
+  const id = useId()
   const q = slot.req.questions![slot.question!]!
   const options = q.options ?? []
   const listed = options.some((o) => o.label === value)
   const head = (
-    <HStack gap={2} vAlign="center">
-      <Badge variant="info" label={t('perm.questionTitle')} />
-      {q.header ? <Text weight="semibold">{q.header}</Text> : null}
-      {blocked ? <Badge variant={blocked === 'expired' ? 'neutral' : 'info'} label={blocked === 'expired' ? t('perm.expired') : t('perm.nativeBadge')} /> : null}
-    </HStack>
+    <div className="aui-perm-head">
+      <span className="aui-badge" data-tone="info">
+        {t('perm.questionTitle')}
+      </span>
+      {q.header ? <span className="aui-perm-title">{q.header}</span> : null}
+      {blocked ? <BlockedBadge blocked={blocked} /> : null}
+    </div>
   )
   if (blocked)
     return (
-      <VStack gap={2}>
+      <div className="aui-perm-section">
         {head}
-        <Text>{q.question}</Text>
-        <Text type="supporting">{blocked === 'expired' ? t('perm.expiredHint') : t('perm.nativeOnly')}</Text>
-      </VStack>
+        <div className="aui-pre-wrap">{q.question}</div>
+        <div className="aui-perm-note">{blocked === 'expired' ? t('perm.expiredHint') : t('perm.nativeOnly')}</div>
+      </div>
     )
+  // The row a Tab lands on: the picked one, else the first.
+  const tabStop = listed ? value : options[0]?.label
   return (
-    <VStack gap={2}>
+    <div className="aui-perm-section">
       {head}
-      <Text>{q.question}</Text>
+      <div className="aui-pre-wrap">{q.question}</div>
       {options.length ? (
-        <RadioList label={q.question} isLabelHidden value={listed ? value : ''} onChange={(v) => onChange(v, true)}>
-          {options.map((o) => (
-            <RadioListItem key={o.label} value={o.label} label={o.label} description={o.description} />
+        <div
+          className="aui-perm-opts"
+          role="radiogroup"
+          aria-label={q.question}
+          onKeyDown={(e) => {
+            // As a radio group does: the arrows move and pick. Picking this way stays on the
+            // question — only a click or Space/Enter on a row goes on to the next one.
+            const before = document.activeElement
+            moveFocus(e, '[role="radio"]', 'ArrowUp', 'ArrowDown')
+            const now = document.activeElement
+            const label = now !== before ? now?.getAttribute('aria-label') : null
+            if (label) onChange(label, false)
+          }}
+        >
+          {options.map((o, i) => (
+            <button
+              key={o.label}
+              type="button"
+              role="radio"
+              className="aui-perm-opt"
+              aria-checked={value === o.label}
+              aria-label={o.label}
+              aria-describedby={o.description ? `${id}-d${i}` : undefined}
+              tabIndex={o.label === tabStop ? 0 : -1}
+              onClick={() => onChange(o.label, true)}
+            >
+              <span className="aui-perm-no">{i + 1}</span>
+              <span className="aui-perm-opt-text">
+                <span className="aui-perm-opt-label">{o.label}</span>
+                {o.description ? (
+                  <span className="aui-perm-opt-desc" id={`${id}-d${i}`}>
+                    {o.description}
+                  </span>
+                ) : null}
+              </span>
+            </button>
           ))}
-        </RadioList>
+        </div>
       ) : null}
       <div
         onKeyDown={(e) => {
@@ -268,6 +329,6 @@ function Question({
       >
         <TextInput label={t('perm.questionFree')} value={listed ? '' : value} onChange={(v) => onChange(v, false)} placeholder={t('perm.questionFree')} isLabelHidden />
       </div>
-    </VStack>
+    </div>
   )
 }

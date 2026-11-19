@@ -1,17 +1,20 @@
-// The message box: Astryx ChatComposer, controlled, with this package's send rules on top.
+// The message box, in the shape of AgentLiveDialog.vue's composer: one flat card holding the
+// attachment chips, the text, and one bar — attach, the pickers, what the agent is doing, send.
+// The text field is Astryx's ChatComposerInput and the button its ChatSendButton, each used on its
+// own; the card and the bar are this package's.
 //  - Enter sends, Shift+Enter breaks the line; an Enter that commits an IME composition (Korean,
 //    Japanese) never sends — Astryx's input guards it and so does `blockEnter` below.
 //  - The draft is cleared when the send starts and put back if it fails, so a failed send is retried
 //    by pressing Enter again (AgentLiveDialog behaviour).
-//  - Files come in by the clip button, paste or drop; the host uploads them and reports progress.
-import { useCallback, useEffect, useRef, useState, type ClipboardEvent, type DragEvent, type KeyboardEvent, type ReactNode } from 'react'
-import { ChatComposer, ChatComposerDrawer, ChatComposerInput, ChatSendButton } from '@astryxdesign/core/Chat'
+//  - Files come in by the attach button, paste or drop; the host uploads them and reports progress.
+import { useCallback, useEffect, useRef, useState, type ClipboardEvent, type DragEvent, type KeyboardEvent, type MouseEvent, type ReactNode } from 'react'
+import { ChatComposerInput, ChatSendButton, type ChatComposerInputHandle } from '@astryxdesign/core/Chat'
 import { IconButton } from '@astryxdesign/core/IconButton'
 import { Icon } from '@astryxdesign/core/Icon'
 import { useT } from '../i18n/I18n'
 import { useUrlContext } from '../markdown/AgentMarkdown'
 import { imageDecision } from '../markdown/urlPolicy'
-import { PaperclipIcon, FileIcon } from '../icons'
+import { PlusIcon, FileIcon } from '../icons'
 import type { AttachmentChipView } from '../types'
 import { composerMode, type ComposerState } from './chatLogic'
 
@@ -26,15 +29,14 @@ export interface AgentComposerProps extends Omit<ComposerState, 'draft' | 'sendi
   canAttach?: boolean
   onAddFiles?: (files: File[]) => void
   onRemoveAttachment?: (key: string) => void
-  /** Left of the footer: runner, model, effort, permission pickers. */
-  footerActions?: ReactNode
-  /** Right of the header: what the agent is doing, elapsed time. */
-  headerContext?: ReactNode
+  /** In the bar, after the attach button: runner, model, effort, permission pickers. */
+  pickers?: ReactNode
+  /** In the bar, before the send button: what the agent is doing, elapsed time. */
+  workIndicator?: ReactNode
   /** A message from the host (e.g. offline), shown under the composer. */
   status?: { type: 'error' | 'warning'; message: string }
   /** How a rejected send's error is worded. */
   formatError?: (e: unknown) => string
-  density?: 'compact' | 'balanced'
 }
 
 const isImeEnter = (e: KeyboardEvent) => e.nativeEvent.isComposing || e.keyCode === 229
@@ -45,6 +47,7 @@ export function AgentComposer(props: AgentComposerProps) {
   const [sending, setSending] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const fileInput = useRef<HTMLInputElement>(null)
+  const input = useRef<ChatComposerInputHandle>(null)
   const { canSend, stopMode } = composerMode({ draft, canPrompt, offline, sending, running })
   const canSendRef = useRef(canSend)
   canSendRef.current = canSend
@@ -60,9 +63,9 @@ export function AgentComposer(props: AgentComposerProps) {
     }
   }, [])
 
-  const submit = useCallback(
+  const send = useCallback(
     (text: string) => {
-      // Astryx empties the box right after this returns; a refused send puts it back.
+      // The box is emptied right after this returns; a refused send puts it back.
       if (!canSendRef.current) {
         queueMicrotask(() => onDraftChange(text))
         return
@@ -84,6 +87,13 @@ export function AgentComposer(props: AgentComposerProps) {
     },
     [onDraftChange, onSend, props.formatError, t],
   )
+  // Enter in the field and the send button both end here: the trimmed text goes out, the box empties.
+  const submit = (value: string) => {
+    const text = value.trim()
+    if (!text || !canPrompt) return
+    send(text)
+    onDraftChange('')
+  }
 
   // Enter that would submit while sending is not allowed: swallow it so the draft stays as typed.
   const blockEnter = (e: KeyboardEvent<HTMLDivElement>) => {
@@ -116,42 +126,42 @@ export function AgentComposer(props: AgentComposerProps) {
         },
       }
     : {}
+  // A click on the card's empty space goes to the text, as it would in one big field.
+  const focusText = (e: MouseEvent) => {
+    if ((e.target as HTMLElement).closest('button, a, input, [role="combobox"], [role="listbox"], [role="option"], [contenteditable="true"]')) return
+    input.current?.focus()
+  }
 
   const chips = props.attachments ?? []
   const status = error ? { type: 'error' as const, message: error } : props.status
 
   return (
-    <div className="aui-composer" data-drag-over={dragOver > 0 || undefined} onPaste={onPaste} {...dropHandlers}>
-      <ChatComposer
-        value={draft}
-        onChange={(v) => {
-          if (error) setError(null)
-          onDraftChange(v)
-        }}
-        onSubmit={submit}
-        onStop={props.onInterrupt}
-        isStopShown={stopMode}
-        isDisabled={!canPrompt}
-        density={props.density}
-        placeholder={props.placeholder ?? t('chat.placeholder')}
-        status={status}
-        input={<ChatComposerInput onKeyDown={blockEnter} />}
-        sendButton={<ChatSendButton isStopShown={stopMode} isDisabled={!canSend} onStop={props.onInterrupt} />}
-        drawer={
-          chips.length ? (
-            <ChatComposerDrawer label={t('chat.attachments')}>
-              <div className="aui-chips">
-                {chips.map((c) => (
-                  <AttachmentChip key={c.key} chip={c} onRemove={props.onRemoveAttachment} />
-                ))}
-              </div>
-            </ChatComposerDrawer>
-          ) : undefined
-        }
-        headerActions={
-          props.canAttach ? (
+    <div className="aui-composer-wrap">
+      <div className="aui-composer" data-drag-over={dragOver > 0 || undefined} data-disabled={!canPrompt || undefined} onPaste={onPaste} onClick={focusText} {...dropHandlers}>
+        {chips.length ? (
+          <div className="aui-chips" role="group" aria-label={t('chat.attachments')}>
+            {chips.map((c) => (
+              <AttachmentChip key={c.key} chip={c} onRemove={props.onRemoveAttachment} />
+            ))}
+          </div>
+        ) : null}
+        <ChatComposerInput
+          className="aui-composer-input"
+          handleRef={input}
+          value={draft}
+          onChange={(v) => {
+            if (error) setError(null)
+            onDraftChange(v)
+          }}
+          onSubmit={submit}
+          onKeyDown={blockEnter}
+          placeholder={props.placeholder ?? t('chat.placeholder')}
+          isDisabled={!canPrompt}
+        />
+        <div className="aui-composer-bar">
+          {props.canAttach ? (
             <>
-              <IconButton label={t('chat.attach')} tooltip={t('chat.attach')} icon={<Icon icon={PaperclipIcon} />} size="sm" variant="ghost" isDisabled={!canPrompt} onClick={() => fileInput.current?.click()} />
+              <IconButton label={t('chat.attach')} tooltip={t('chat.attach')} icon={<Icon icon={PlusIcon} />} size="sm" variant="ghost" isDisabled={!canPrompt} onClick={() => fileInput.current?.click()} />
               <input
                 ref={fileInput}
                 type="file"
@@ -164,11 +174,17 @@ export function AgentComposer(props: AgentComposerProps) {
                 }}
               />
             </>
-          ) : undefined
-        }
-        headerContext={props.headerContext}
-        footerActions={props.footerActions}
-      />
+          ) : null}
+          {props.pickers}
+          <span className="aui-workslot">{props.workIndicator}</span>
+          <ChatSendButton isStopShown={stopMode} isDisabled={!canSend} onSend={() => submit(draft)} onStop={props.onInterrupt} />
+        </div>
+      </div>
+      {status ? (
+        <div className="aui-composer-status" data-type={status.type} role={status.type === 'error' ? 'alert' : 'status'}>
+          {status.message}
+        </div>
+      ) : null}
     </div>
   )
 }

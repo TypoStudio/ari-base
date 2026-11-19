@@ -1,5 +1,5 @@
 import { describe, expect, test, vi } from 'vitest'
-import { fireEvent, screen, waitFor } from '@testing-library/react'
+import { fireEvent, screen, waitFor, within } from '@testing-library/react'
 import { renderUi } from '../../test/render'
 import type { PermissionRequestView } from '../types'
 import { PermissionBox } from './PermissionBox'
@@ -160,6 +160,43 @@ describe('PermissionBox', () => {
     fireEvent.click(screen.getByRole('button', { name: '허용' }))
     expect(onRespond).not.toHaveBeenCalled()
     await waitFor(() => expect(screen.getByRole('button', { name: '허용' }).getAttribute('aria-disabled')).not.toBe('true'), { timeout: 1500 })
+  })
+
+  test('several requests are pill tabs: picking one shows it, and reject is the danger-toned button', () => {
+    const onRespond = vi.fn()
+    renderUi(<PermissionBox requests={[approval({ id: 'a', title: '첫 요청', toolName: 'Edit' }), approval({ id: 'b', title: '둘째 요청' })]} onRespond={onRespond} />)
+    const tabs = screen.getAllByRole('tab')
+    expect(tabs.map((t) => [t.textContent, t.getAttribute('aria-selected')])).toEqual([
+      ['1Edit', 'true'],
+      ['2Bash', 'false'],
+    ])
+    expect(screen.getByText('첫 요청')).toBeTruthy()
+    fireEvent.click(tabs[1]!)
+    expect(screen.getByText('둘째 요청')).toBeTruthy()
+    expect(screen.queryByText('첫 요청')).toBeNull()
+    expect(screen.getByRole('button', { name: '거부' }).getAttribute('data-option-tone')).toBe('reject')
+    expect(screen.getByRole('button', { name: '거부' }).style.color).toBe('var(--color-text-error)')
+    expect(screen.getByRole('button', { name: '허용' }).style.color).toBe('')
+  })
+
+  test('a question lists its options as numbered rows; the picked one is checked', () => {
+    renderUi(
+      <PermissionBox
+        requests={[{ id: 'q', options: [], questions: [{ question: '어디까지?', options: [{ label: '로그인만', description: '가장 작은 변경' }, { label: '전부' }] }] }]}
+        onRespond={() => {}}
+      />,
+    )
+    const rows = within(screen.getByRole('radiogroup', { name: '어디까지?' })).getAllByRole('radio')
+    expect(rows.map((r) => r.textContent)).toEqual(['1로그인만가장 작은 변경', '2전부'])
+    fireEvent.click(rows[1]!)
+    expect(rows.map((r) => r.getAttribute('aria-checked'))).toEqual(['false', 'true'])
+    // As a radio group: an arrow moves to the next row and picks it, one tab stop in the group.
+    rows[1]!.focus()
+    fireEvent.keyDown(rows[1]!, { key: 'ArrowUp' })
+    const again = within(screen.getByRole('radiogroup', { name: '어디까지?' })).getAllByRole('radio')
+    expect(document.activeElement).toBe(again[0])
+    expect(again.map((r) => r.getAttribute('aria-checked'))).toEqual(['true', 'false'])
+    expect(again.map((r) => r.tabIndex)).toEqual([0, -1])
   })
 
   test('a single question is sent with its own button, only once answered', async () => {

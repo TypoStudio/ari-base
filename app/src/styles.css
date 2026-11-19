@@ -35,7 +35,13 @@ pre,
 code,
 .exact-text,
 .log-lines,
-.astryx-chat-message-list,
+.aui-timeline,
+.aui-tool-detail,
+.aui-diff,
+.aui-perm-section,
+.aui-perm-error,
+.aui-notice-text,
+.aui-composer-status,
 .aui-toast-text,
 .astryx-markdown,
 .astryx-code-block,
@@ -46,9 +52,14 @@ code,
   user-select: text;
 }
 /* …but not the controls drawn among it (copy, expand). */
-:is(.astryx-chat-message-list, .astryx-code-block, .astryx-banner) button {
+:is(.aui-timeline, .aui-perm-section, .aui-notice, .astryx-code-block, .astryx-banner) button {
   -webkit-user-select: none;
   user-select: none;
+}
+/* A tool row is a button when it has detail to open; the command or path in it is content all the same. */
+.aui-timeline button :is(.aui-tool-name, .aui-tool-hint) {
+  -webkit-user-select: text;
+  user-select: text;
 }
 button,
 input {
@@ -174,28 +185,53 @@ dialog .actions {
   align-items: start;
   gap: var(--spacing-7);
 }
-.agent-page {
-  width: 100%;
-  max-width: 1400px;
-  height: calc(100dvh - 64px);
-  padding-bottom: var(--spacing-4);
-}
-.agent-layout {
-  display: grid;
-  grid-template-columns: minmax(240px, 300px) minmax(0, 1fr);
-  flex: 1;
-  min-height: 0;
-  background: var(--screen-surface);
-  border: 1px solid var(--screen-border);
-  border-radius: var(--radius-container);
-  overflow: clip;
-}
-.session-rail {
-  padding: var(--spacing-4);
-  border-right: 1px solid var(--screen-border);
+/* The conversation window: the list on the left, the open conversation filling the rest, edge to
+   edge and as tall as the window (under the app bar where there is one). */
+.bundled-app:has(> .agent-page) {
+  height: 100dvh;
   display: flex;
   flex-direction: column;
-  gap: var(--spacing-4);
+}
+.agent-page {
+  flex: 1;
+  min-height: 0;
+  display: grid;
+  grid-template-columns: 280px minmax(0, 1fr);
+  grid-template-rows: minmax(0, 1fr);
+  background: var(--screen-surface);
+}
+.session-rail {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+  border-right: 1px solid var(--screen-border);
+}
+.rail-head {
+  flex: none;
+  min-height: 52px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--spacing-2);
+  padding: var(--spacing-3) var(--spacing-3) var(--spacing-3) var(--spacing-4);
+  border-bottom: 1px solid var(--screen-border);
+}
+.rail-title {
+  margin: 0;
+  font-family: var(--font-family-heading);
+  font-size: var(--text-label-size);
+  font-weight: 600;
+  white-space: nowrap;
+}
+.rail-status {
+  flex: none;
+  padding: var(--spacing-2) var(--spacing-4);
+  border-bottom: 1px solid var(--screen-border);
+}
+.rail-list {
+  flex: 1;
+  min-height: 0;
   overflow: auto;
 }
 .conversation {
@@ -204,13 +240,17 @@ dialog .actions {
   display: flex;
   flex-direction: column;
 }
-.conversation > [data-testid='agent-chat-window'] {
-  flex: 1;
-  min-height: 0;
+.conversation > [role='alert'] {
+  flex: none;
+  margin: var(--spacing-3) var(--spacing-4) 0;
 }
-/* The conversation sits on the panel's surface, not on the canvas colour the chat brings. */
-.conversation .aui-chat {
-  background: var(--screen-surface);
+.conversation > .aui-chat {
+  flex: 1 1 0;
+  height: auto;
+}
+.conversation-empty {
+  margin: auto;
+  padding: var(--spacing-6);
 }
 .settings-page {
   max-width: 900px;
@@ -521,23 +561,7 @@ details > summary {
     grid-template-columns: minmax(0, 1fr);
   }
   .agent-page {
-    height: auto;
-  }
-  .agent-layout {
-    grid-template-columns: minmax(0, 1fr);
-  }
-  .session-rail {
-    max-height: none;
-    border-right: 0;
-    border-bottom: 1px solid var(--screen-border);
-  }
-  .session-rail > .aui-sessions {
-    max-height: 260px;
-    overflow: auto;
-  }
-  .conversation {
-    min-height: 560px;
-    height: 70dvh;
+    grid-template-columns: 232px minmax(0, 1fr);
   }
   .app-bar {
     padding-inline: var(--spacing-4);
