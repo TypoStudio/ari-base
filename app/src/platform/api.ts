@@ -25,7 +25,22 @@ export interface Account extends AccountView {
   ask?: boolean
 }
 export interface AddAccount {
-  provider: 'claude' | 'codex' | 'gemini' | 'anthropic' | 'openai-compat' | 'ollama' | 'lmstudio'
+  provider:
+    | 'claude'
+    | 'codex'
+    | 'gemini'
+    | 'anthropic'
+    | 'openai-compat'
+    | 'ollama'
+    | 'lmstudio'
+    | 'llamacpp'
+    | 'jan'
+    | 'localai'
+    | 'vllm'
+    | 'llamafile'
+    | 'koboldcpp'
+    | 'mlx-lm'
+    | 'oobabooga'
   name: string
   endpoint?: string
   credential?: string
@@ -134,6 +149,8 @@ export interface AppApi {
   accountModels(id: string): Promise<string[]>
   /** The models an account offers to conversations: the whole list, in this order. */
   setAccountModels(id: string, models: string[]): Promise<void>
+  /** Where a new conversation on a CLI account starts when nothing is picked; '' leaves it to the CLI. */
+  setAccountDefaults(id: string, defaults: { effort: string; mode: string }): Promise<void>
   accountUsage(range: { from: number; to: number }): Promise<Usage[]>
   /** Registers a runner found on this computer; answers the new account's id. */
   adoptRunner(key: string): Promise<string>

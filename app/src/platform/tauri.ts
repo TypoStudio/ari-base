@@ -87,6 +87,13 @@ export function createTauriApi(
     setAccountPrices: async (id, prices) => { await ipc('accounts_set_prices', { id, prices }) },
     accountModels: (id) => ipc('accounts_models', { id }),
     setAccountModels: async (id, models) => { await ipc('accounts_set_models', { id, models }) },
+    setAccountDefaults: async (id, { effort, mode }) => { await ipc('accounts_set_defaults', { id, effort, mode }) },
+    // The app's own check, with what the agent's program said — `runners.test` gives a page only a
+    // fixed sentence, and this window is on the computer the program runs on.
+    testAccount: async (id) => {
+      const result: { ok: boolean; detail: string } = await ipc('accounts_test', { id })
+      return { state: 'done', ok: result.ok, detail: result.detail }
+    },
     accountUsage: (range) => ipc('accounts_usage', { range }),
     // Protocol v2 over the sealed target, bound in the settings window (agentSettings.ts).
     getAgentSettings: protocol.getAgentSettings, // runners.list + settings.get + workspace.list.
@@ -108,7 +115,6 @@ export function createTauriApi(
     pickDefaultFolder: protocol.pickDefaultFolder, // settings.pick-default-cwd; native folder dialog.
     clearDefaultFolder: protocol.clearDefaultFolder, // settings.pick-default-cwd{clear}; settings.put carries no path.
     detectRunners: protocol.detectRunners, // runners.probe.
-    testAccount: protocol.testAccount, // runners.test.
     setRole: protocol.setRole, // settings.put roles, read-modify-write.
     setSession: protocol.setSession, // settings.put session, read-modify-write.
     registerFolder: protocol.registerFolder, // workspace.register-root{key}; native picker.

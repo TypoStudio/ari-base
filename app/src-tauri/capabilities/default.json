@@ -43,6 +43,8 @@
     "allow-accounts-set-prices",
     "allow-accounts-models",
     "allow-accounts-set-models",
+    "allow-accounts-set-defaults",
+    "allow-accounts-test",
     "allow-accounts-usage"
   ]
 }

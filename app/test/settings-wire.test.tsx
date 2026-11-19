@@ -40,6 +40,7 @@ function harness({ withPrices, extraPrompt }: { withPrices: boolean; extraPrompt
   const ipc = vi.fn(async (cmd: string, args?: Record<string, unknown>) => {
     if (cmd === 'accounts_status') return args!.id === 'rnr_a' ? row() : rowB()
     if (cmd === 'accounts_usage') return []
+    if (cmd === 'accounts_test') return { ok: false, detail: 'The server refused the key (401).' }
     if (cmd === 'accounts_set_prices') {
       // manage::set_prices: `a.prices = prices` — a replacement.
       for (const k of Object.keys(stored)) delete stored[k]
@@ -167,13 +168,13 @@ describe('work folder defaults over the real adapters', () => {
 })
 
 describe('account test over the real adapters', () => {
-  // runners.list carries no test result: the window keeps the answer of runners.test itself.
+  // runners.list carries no test result: the window keeps the answer of the app's own check.
   it('shows the result of "Test" (here a failure)', async () => {
-    const { transport } = harness({ withPrices: true })
+    const { ipc } = harness({ withPrices: true })
     await openAccounts()
     const item = screen.getAllByText('Paid API')[0]!.closest('li') as HTMLElement
     fireEvent.click(within(item).getByRole('button', { name: 'Test' }))
-    await waitFor(() => expect(transport.sent.some(([t]) => t === 'runners.test')).toBe(true))
+    await waitFor(() => expect(ipc.mock.calls.some(([c]) => c === 'accounts_test')).toBe(true))
     expect(await screen.findByText('The server refused the key (401).')).not.toBeNull()
   })
 })

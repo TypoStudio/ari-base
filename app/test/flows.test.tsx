@@ -74,12 +74,24 @@ describe('bundled screen flows', () => {
     await click('AI agents')
     for (const name of ['Local one', 'Local two']) {
       await click('Add AI agent')
+      // What is on this computer is looked for as the window opens.
+      await waitFor(() => expect(f.calls.some((c) => c.name === 'detectRunners')).toBe(true))
       fireEvent.click(await screen.findByRole('radio', { name: 'Manual' }))
+      // Every kind of server the app knows is offered, not only the common ones.
+      if (name === 'Local one') {
+        fireEvent.click(await screen.findByRole('combobox', { name: 'Provider' }))
+        for (const kind of ['Ollama', 'LM Studio', 'vLLM', 'KoboldCpp', 'Anthropic API']) expect(screen.getByRole('option', { name: kind })).toBeTruthy()
+        fireEvent.click(screen.getByRole('option', { name: 'Ollama' }))
+      }
       fill('Display name', name)
       await click('Save')
       await screen.findAllByText(name)
     }
     expect((await f.api.getAgentSettings()).accounts).toHaveLength(2)
+    // The first one added says where conversations begin.
+    expect(await screen.findByText('An AI agent is ready')).toBeTruthy()
+    await click('Open conversations')
+    await waitFor(() => expect(f.calls).toContainEqual({ name: 'openWindow', args: { window: 'agent' } }))
     // An agent's models are chosen from its row: what its server lists, and typed names.
     fireEvent.click((await screen.findAllByRole('button', { name: 'Choose models' }))[0]!)
     const models = await screen.findByRole('dialog', { name: 'Choose models' })
@@ -87,6 +99,11 @@ describe('bundled screen flows', () => {
     fireEvent.click(await within(models).findByRole('checkbox', { name: 'llama3.3' }))
     fireEvent.change(within(models).getByRole('textbox', { name: 'Add a model by name' }), { target: { value: ' my-model ' } })
     fireEvent.click(within(models).getByRole('button', { name: 'Add' }))
+    expect(within(models).getByText('2 chosen')).toBeTruthy()
+    // An HTTP agent has no thinking effort or permission mode of its own to set.
+    expect(within(models).queryByRole('combobox', { name: 'Default thinking effort' })).toBeNull()
+    fireEvent.click(within(models).getByRole('button', { name: 'Load models again' }))
+    await within(models).findByRole('button', { name: 'Load models again' })
     fireEvent.click(within(models).getByRole('button', { name: 'Save' }))
     await waitFor(() => expect(screen.queryByRole('dialog', { name: 'Choose models' })).toBeNull())
     // In the order shown: the server's list first, then what was typed.
@@ -111,6 +128,34 @@ describe('bundled screen flows', () => {
     fireEvent.click(tests[0]!)
     await screen.findByText('Connection verified.')
     expect(f.calls.some((c) => c.name === 'testAccount')).toBe(true)
+  })
+  it('sets where a CLI agent’s new conversations start: its thinking effort and permission', async () => {
+    const f = createFakeApi({ lang: 'en', state: 'empty', stepMs: 0 })
+    const cli = await f.api.addAccount({ provider: 'claude', name: 'Claude' })
+    render(<App api={f.api} lang="en" screen="settings" />)
+    await click('AI agents')
+    await click('Choose models')
+    const models = await screen.findByRole('dialog', { name: 'Choose models' })
+    // The documented aliases are offered, none chosen until picked.
+    fireEvent.click(await within(models).findByRole('checkbox', { name: 'sonnet' }))
+    const pick = async (label: string, option: string) => {
+      const box = within(models).getByRole('combobox', { name: label })
+      fireEvent.click(box)
+      await waitFor(() => expect(box.getAttribute('aria-expanded')).toBe('true'))
+      fireEvent.click(within(document.getElementById(box.getAttribute('aria-controls')!)!).getByRole('option', { name: option }))
+    }
+    await pick('Default thinking effort', 'High')
+    await pick('Default permission', 'Plan only')
+    fireEvent.click(within(models).getByRole('button', { name: 'Save' }))
+    await waitFor(() => expect(screen.queryByRole('dialog', { name: 'Choose models' })).toBeNull())
+    expect(f.calls).toContainEqual({ name: 'setAccountModels', args: { id: cli.id, models: ['sonnet'] } })
+    expect(f.calls).toContainEqual({ name: 'setAccountDefaults', args: { id: cli.id, effort: 'high', mode: 'plan' } })
+    // Saved again without touching them, the defaults are not written again.
+    await click('Choose models')
+    const again = await screen.findByRole('dialog', { name: 'Choose models' })
+    fireEvent.click(within(again).getByRole('button', { name: 'Save' }))
+    await waitFor(() => expect(screen.queryByRole('dialog', { name: 'Choose models' })).toBeNull())
+    expect(f.calls.filter((c) => c.name === 'setAccountDefaults')).toHaveLength(1)
   })
   it('registers work folders using keys on the bundled origin', async () => {
     const f = show('settings')

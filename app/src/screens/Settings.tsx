@@ -1,5 +1,14 @@
-import { useCallback, useEffect, useState } from 'react'
-import { AccountSettings, DetectedRunners, useLang, type DetectedRunnerView } from '@ari/agent-ui'
+import { useCallback, useEffect, useRef, useState } from 'react'
+import {
+  AccountSettings,
+  DetectedRunners,
+  effortLevelsFor,
+  PERMISSION_MODES,
+  useLang,
+  useT,
+  type DetectedRunnerView,
+  type MessageKey,
+} from '@ari/agent-ui'
 import { AlertDialog } from '@astryxdesign/core/AlertDialog'
 import { Banner } from '@astryxdesign/core/Banner'
 import { Button } from '@astryxdesign/core/Button'
@@ -260,6 +269,15 @@ function Accounts({ api }: { api: AppApi }) {
       await resource.refresh()
     })
   const value = resource.value
+  // The first AI agent added while this window is open: conversations can begin, so say where.
+  const count = value?.accounts.length
+  const before = useRef<number | undefined>(undefined)
+  const [ready, setReady] = useState(false)
+  useEffect(() => {
+    if (count === undefined) return
+    if (before.current === 0 && count > 0) setReady(true)
+    before.current = count
+  }, [count])
   if (resource.error && !value) return <ErrorNotice error={resource.error} retry={() => void resource.refresh()} />
   return (
     <div className="stack">
@@ -267,6 +285,22 @@ function Accounts({ api }: { api: AppApi }) {
         error={resource.error || action.error || cancelLogin.error || eventError}
         retry={() => void resource.refresh()}
       />
+      {ready && (
+        <Banner
+          status="success"
+          title={w('AI 에이전트를 쓸 준비가 됐습니다', 'An AI agent is ready')}
+          description={w('대화 창에서 이 에이전트와 대화할 수 있습니다.', 'You can talk to it in the conversation window.')}
+          endContent={
+            <Button
+              label={w('대화 창 열기', 'Open conversations')}
+              size="sm"
+              onClick={() => void action.run(() => api.openWindow('agent'))}
+            />
+          }
+          isDismissable
+          onDismiss={() => setReady(false)}
+        />
+      )}
       <AccountSettings
         accounts={(value?.accounts ?? []).map((a) => (tests[a.id] ? { ...a, test: tests[a.id] } : a))}
         isLoading={resource.loading}
@@ -489,9 +523,10 @@ function PricesDialog({
     </Dialog>
   )
 }
-// The models an AI agent offers to conversations. The list is what it can be asked for — its
-// server's own list, what its CLI answers, the documented aliases — plus the ones it already has
-// and any name typed here. Nothing chosen leaves the choice to the agent's own default model.
+// The models an AI agent offers to conversations, and for a CLI agent where a new conversation
+// starts (its thinking effort and permission mode). The list is what the agent can be asked for —
+// its server's own list, what its CLI answers, the documented aliases — plus the ones it already
+// has and any name typed here. Nothing chosen leaves the choice to the agent's own default model.
 function ModelsDialog({
   account,
   api,
@@ -504,31 +539,51 @@ function ModelsDialog({
   onSaved: () => void
 }) {
   const w = useWords()
+  const t = useT()
   const action = useAction()
+  // `10` after `9`, not after `1`: model names carry versions.
+  const merge = (a: string[], b: string[]) =>
+    [...new Set([...a, ...b])].sort((x, y) => x.localeCompare(y, undefined, { numeric: true, sensitivity: 'base' }))
   const [chosen, setChosen] = useState<string[]>(account.models)
-  const [offered, setOffered] = useState<string[]>(account.models)
-  const [asking, setAsking] = useState(true)
+  const [offered, setOffered] = useState<string[]>(() => merge(account.models, []))
+  const [asking, setAsking] = useState(false)
+  const [nothing, setNothing] = useState(false)
   const [typed, setTyped] = useState('')
-  const merge = (a: string[], b: string[]) => [...new Set([...a, ...b])]
-  useEffect(() => {
-    let live = true
-    // An agent that cannot be asked is not a failure here: the list stays, and a name can be typed.
+  const [effort, setEffort] = useState(account.defaultEffort ?? '')
+  const [mode, setMode] = useState(account.defaultMode ?? '')
+  const efforts = account.kind === 'cli' ? effortLevelsFor(account.protocol) : []
+  // The launch-flag protocols take these mode names; an agent that names its own has none here.
+  const takesModes = account.kind === 'cli' && (account.protocol === 'stream-json' || account.protocol === 'app-server')
+  const live = useRef(true)
+  // Asked when the window opens and again from its button. An agent that cannot be asked is not a
+  // failure: the list stays, and a name can be typed.
+  const ask = useCallback(() => {
+    setAsking(true)
     api
       .accountModels(account.id)
       .then(
-        (found) => live && setOffered((old) => merge(old, found)),
-        () => {},
+        (found) => {
+          if (!live.current) return
+          setOffered((old) => merge(old, found))
+          setNothing(!found.length)
+        },
+        () => live.current && setNothing(true),
       )
-      .finally(() => live && setAsking(false))
-    return () => {
-      live = false
-    }
+      .finally(() => live.current && setAsking(false))
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [api, account.id])
+  useEffect(() => {
+    live.current = true
+    ask()
+    return () => {
+      live.current = false
+    }
+  }, [ask])
   const add = () => {
     const name = typed.trim()
     if (!name) return
     setOffered((old) => merge(old, [name]))
-    setChosen((old) => merge(old, [name]))
+    setChosen((old) => [...new Set([...old, name])])
     setTyped('')
   }
   const close = (open: boolean) => !open && !action.busy && onClose()
@@ -551,6 +606,8 @@ function ModelsDialog({
                       account.id,
                       offered.filter((m) => chosen.includes(m)),
                     )
+                    if (effort !== (account.defaultEffort ?? '') || mode !== (account.defaultMode ?? ''))
+                      await api.setAccountDefaults(account.id, { effort, mode })
                     onSaved()
                     onClose()
                   })
@@ -577,14 +634,25 @@ function ModelsDialog({
                 </CheckboxList>
               ) : asking ? (
                 <Loading />
-              ) : (
+              ) : null}
+              {nothing && !asking && (
                 <Text type="supporting">
                   {w(
-                    '이 에이전트는 모델 목록을 알려 주지 않습니다. 아래에 모델 이름을 직접 적으십시오.',
-                    'This agent does not list its models. Type a model name below.',
+                    '이 에이전트에게서 모델 목록을 받지 못했습니다. 아래에 모델 이름을 직접 적을 수 있습니다.',
+                    'This agent gave no list of models. A model name can be typed below.',
                   )}
                 </Text>
               )}
+              <div className="model-add">
+                <Text type="supporting">{w(`선택 ${chosen.length}개`, `${chosen.length} chosen`)}</Text>
+                <Button
+                  label={asking ? w('불러오는 중…', 'Loading…') : w('모델 다시 불러오기', 'Load models again')}
+                  size="sm"
+                  variant="ghost"
+                  isDisabled={asking || action.busy}
+                  onClick={ask}
+                />
+              </div>
               <div className="model-add">
                 <TextInput
                   label={w('모델 이름 직접 추가', 'Add a model by name')}
@@ -595,6 +663,35 @@ function ModelsDialog({
                 />
                 <Button label={w('추가', 'Add')} isDisabled={!typed.trim()} onClick={add} />
               </div>
+              {efforts.length > 0 && (
+                <Selector
+                  label={w('기본 사고모드', 'Default thinking effort')}
+                  description={w(
+                    '이 에이전트로 시작하는 새 대화의 사고모드입니다. 작업 폴더에 정한 값이 있으면 그 값이 먼저입니다.',
+                    'The effort a new conversation on this agent starts with. A work folder’s own setting comes first.',
+                  )}
+                  value={effort}
+                  options={[
+                    { value: '', label: w('CLI 기본값', 'The CLI’s default') },
+                    ...efforts.map((e) => ({ value: e, label: t(`effort.${e}` as MessageKey) })),
+                  ]}
+                  onChange={setEffort}
+                  width="100%"
+                />
+              )}
+              {takesModes && (
+                <Selector
+                  label={w('기본 권한', 'Default permission')}
+                  description={w(
+                    '대화를 시작할 때 권한을 고르지 않으면 이 권한으로 시작합니다. 묻지 않는 권한은 시작할 때 이 컴퓨터에서 확인을 받습니다.',
+                    'A conversation started without a permission picked starts in this one. One that does not ask is confirmed on this computer when it starts.',
+                  )}
+                  value={mode}
+                  options={PERMISSION_MODES.map((m) => ({ value: m, label: m ? t(`mode.${m}` as MessageKey) : w('CLI 기본값', 'The CLI’s default') }))}
+                  onChange={setMode}
+                  width="100%"
+                />
+              )}
               <ErrorNotice error={action.error} />
             </div>
           </LayoutContent>
@@ -631,6 +728,14 @@ function AddAccountDialog({
   const options: { value: AddAccount['provider']; label: string; endpoint?: string }[] = [
     { value: 'ollama', label: 'Ollama', endpoint: 'http://localhost:11434/v1' },
     { value: 'lmstudio', label: 'LM Studio', endpoint: 'http://localhost:1234/v1' },
+    { value: 'llamacpp', label: 'llama.cpp (llama-server)', endpoint: 'http://localhost:8080/v1' },
+    { value: 'jan', label: 'Jan', endpoint: 'http://localhost:1337/v1' },
+    { value: 'localai', label: 'LocalAI', endpoint: 'http://localhost:8080/v1' },
+    { value: 'vllm', label: 'vLLM', endpoint: 'http://localhost:8000/v1' },
+    { value: 'llamafile', label: 'llamafile', endpoint: 'http://localhost:8080/v1' },
+    { value: 'koboldcpp', label: 'KoboldCpp', endpoint: 'http://localhost:5001/v1' },
+    { value: 'mlx-lm', label: 'MLX-LM', endpoint: 'http://localhost:8080/v1' },
+    { value: 'oobabooga', label: 'text-generation-webui', endpoint: 'http://localhost:5000/v1' },
     { value: 'anthropic', label: 'Anthropic API', endpoint: 'https://api.anthropic.com' },
     {
       value: 'openai-compat',
@@ -641,6 +746,21 @@ function AddAccountDialog({
       .filter((p) => __BRAND__.managedLogin.includes(p))
       .map((p) => ({ value: p, label: { claude: 'Claude Code', codex: 'Codex', gemini: 'Gemini CLI' }[p] })),
   ]
+  // What is on this computer is looked for when the window opens, and again from the list's button.
+  const search = () =>
+    void action.run(async () => {
+      setProbe('probing')
+      try {
+        await api.detectRunners()
+        await onAdded()
+        setProbe('done')
+      } catch (e) {
+        setProbe('failed')
+        throw e
+      }
+    })
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  useEffect(search, [])
   const close = (open: boolean) => !open && !action.busy && onClose()
   const title = w('AI 에이전트 추가', 'Add AI agent')
   const buttons = (
@@ -701,25 +821,13 @@ function AddAccountDialog({
                     detected={detected}
                     probe={{ state: probe }}
                     can={{ probe: !action.busy }}
-                    onProbe={() =>
-                      void action.run(async () => {
-                        setProbe('probing')
-                        try {
-                          await api.detectRunners()
-                          await onAdded()
-                          setProbe('done')
-                        } catch (e) {
-                          setProbe('failed')
-                          throw e
-                        }
-                      })
-                    }
+                    onProbe={search}
                     onAdopt={(key) => {
                       const d = detected.find((d) => d.key === key)
                       if (!d || action.busy) return
                       if (d.needsKey) {
-                        // Every detected HTTP type but these three speaks the OpenAI-compatible API.
-                        setProvider((['ollama', 'lmstudio', 'anthropic'].includes(d.provider) ? d.provider : 'openai-compat') as AddAccount['provider'])
+                        // A kind the form does not list speaks the OpenAI-compatible API.
+                        setProvider((options.some((o) => o.value === d.provider) ? d.provider : 'openai-compat') as AddAccount['provider'])
                         setName(d.name)
                         setEndpoint(d.baseUrl ?? '')
                         setCredential('')

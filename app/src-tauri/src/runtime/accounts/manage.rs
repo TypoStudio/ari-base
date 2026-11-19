@@ -605,7 +605,8 @@ pub async fn set_models(ctx: &dyn RuntimeContext, id: &str, models: Vec<String>)
     let mut list: Vec<String> = Vec::new();
     for model in &models {
         let model = model.trim();
-        if model.is_empty() || model.chars().count() > 128 || model.chars().any(char::is_control) {
+        // A leading `-` would be read as an option of the CLI the name is handed to (S-12).
+        if model.is_empty() || model.starts_with('-') || model.chars().count() > 128 || model.chars().any(char::is_control) {
             return Err(AccountError::Rejected("모델 이름을 쓸 수 없습니다.".into()));
         }
         if !list.iter().any(|m| m == model) {
@@ -625,6 +626,47 @@ pub async fn set_models(ctx: &dyn RuntimeContext, id: &str, models: Vec<String>)
     let updated = runner.clone();
     runners::save(ctx, &stored).await?;
     Ok(updated)
+}
+
+/// Where a new conversation on a CLI account starts when nothing is picked for it: its thinking
+/// effort and its permission mode. `None` or blank leaves it to the CLI. A bypass-type mode still
+/// passes this computer's confirmation when a conversation starts in it.
+pub async fn set_defaults(
+    ctx: &dyn RuntimeContext,
+    id: &str,
+    effort: Option<String>,
+    mode: Option<String>,
+) -> Result<Runner, AccountError> {
+    let clean = |value: Option<String>| -> Result<Option<String>, AccountError> {
+        let Some(value) = value.map(|v| v.trim().to_string()).filter(|v| !v.is_empty()) else { return Ok(None) };
+        // These become values of CLI options, as a model's name does (S-12).
+        if value.starts_with('-') || value.chars().count() > 64 || value.chars().any(char::is_control) {
+            return Err(AccountError::Rejected("기본값을 쓸 수 없습니다.".into()));
+        }
+        Ok(Some(value))
+    };
+    let (effort, mode) = (clean(effort)?, clean(mode)?);
+    let _write = runners::write_lock().await;
+    let mut stored = runners::load(ctx).await.map_err(AccountError::Failed)?;
+    let runner = stored.iter_mut().find(|r| r.id() == id).ok_or(AccountError::NotFound)?;
+    let Runner::Cli(cli) = runner else {
+        return Err(AccountError::Rejected("이 에이전트에는 기본 사고모드와 권한이 없습니다.".into()));
+    };
+    cli.default_effort = effort;
+    cli.default_mode = mode;
+    let updated = runner.clone();
+    runners::save(ctx, &stored).await?;
+    Ok(updated)
+}
+
+/// Runs the account's own check (its CLI's version, its server's model list) and answers what it
+/// said. This is the settings window on this computer, so the program's own words are shown —
+/// the protocol's `runners.test` gives a page only a fixed sentence.
+pub async fn test(ctx: &dyn RuntimeContext, id: &str) -> Result<(bool, String), AccountError> {
+    let runner = find(ctx, id).await?;
+    let result = crate::runtime::probe::test_runner(&runner).await;
+    let detail: String = result.detail.trim().chars().take(2000).collect();
+    Ok((result.ok, detail))
 }
 
 /// The projection the window shows for one account: the protocol's runner row.

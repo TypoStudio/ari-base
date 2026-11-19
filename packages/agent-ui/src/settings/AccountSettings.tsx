@@ -68,6 +68,9 @@ export interface AccountSettingsProps {
   onRemoveFolder?: (id: string) => void
 }
 
+/** The first few names of a list, and that there are more. */
+const preview = (names: string[], n: number) => names.slice(0, n).join(', ') + (names.length > n ? ' …' : '')
+
 const BILLING_VARIANT: Record<BillingKind, 'blue' | 'orange' | 'green'> = { subscription: 'blue', metered: 'orange', local: 'green' }
 
 export function AccountSettings(props: AccountSettingsProps) {
@@ -284,7 +287,7 @@ function AccountRow({ a, editable: can, onTestAccount, onEditModels, onEditEnv, 
   const priced = a.prices ? Object.keys(a.prices).length : 0
   const meta = [
     a.endpoint,
-    a.models.length ? t('settings.modelsCount', { n: a.models.length }) : t('settings.noModels'),
+    a.models.length ? `${t('settings.modelsCount', { n: a.models.length })} (${preview(a.models, 4)})` : t('settings.noModels'),
     a.kind === 'cli' && a.envCount ? t('settings.envCount', { n: a.envCount }) : null,
     a.hasCredential ? t('settings.credentialSet') : null,
     a.tools ? t(`settings.tools.${a.tools}` as MessageKey) : null,
@@ -308,6 +311,7 @@ function AccountRow({ a, editable: can, onTestAccount, onEditModels, onEditEnv, 
       label={
         <HStack gap={2} vAlign="center" wrap="wrap">
           <Text weight="semibold">{a.label}</Text>
+          <Badge variant="neutral" label={a.kind === 'cli' ? 'CLI' : 'HTTP'} />
           <Badge variant="neutral" label={a.provider} />
           {a.billing ? <Badge variant={BILLING_VARIANT[a.billing]} label={t(`billing.${a.billing}` as MessageKey)} /> : null}
           {a.managed ? <Badge variant="neutral" label={t('settings.managed')} /> : null}
@@ -375,9 +379,10 @@ export function DetectedRunners({ detected = [], probe, onProbe, onAdopt, can }:
                 <HStack gap={2} vAlign="center">
                   <Text weight="semibold">{d.name}</Text>
                   <Badge variant="neutral" label={d.kind === 'cli' ? 'CLI' : 'HTTP'} />
+                  <Badge variant="neutral" label={d.provider} />
                 </HStack>
               }
-              description={[d.version, d.baseUrl, d.needsKey ? t('settings.needsKey') : d.models?.length ? t('settings.modelsCount', { n: d.models.length }) : null].filter(Boolean).join(' · ')}
+              description={[d.version, d.baseUrl, d.needsKey ? t('settings.needsKey') : d.models?.length ? `${t('settings.modelsCount', { n: d.models.length })} (${preview(d.models, 3)})` : null].filter(Boolean).join(' · ')}
               endContent={onAdopt ? <Button label={t(d.needsKey ? 'settings.addWithKey' : 'settings.adopt')} size="sm" onClick={() => onAdopt(d.key)} /> : null}
             />
           ))}

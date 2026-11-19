@@ -101,10 +101,13 @@ describe('account and folder settings over the sealed protocol target', () => {
     expect(transport.sent).toHaveLength(1)
   })
 
-  it('tests an account with runners.test and answers the app sentence', async () => {
-    const { api, transport } = setup()
-    expect(await api.testAccount('rnr_cli')).toEqual({ state: 'done', ok: true, detail: 'The runner answered.' })
-    expect(transport.sent).toEqual([['runners.test', { runnerId: 'rnr_cli' }]])
+  it('tests an account with the app’s own check and shows what its program said', async () => {
+    const { api, transport, ipc } = setup()
+    ipc.mockResolvedValueOnce({ ok: true, detail: '2.0.0 (Claude Code)' })
+    expect(await api.testAccount('rnr_cli')).toEqual({ state: 'done', ok: true, detail: '2.0.0 (Claude Code)' })
+    expect(ipc.mock.calls).toEqual([['accounts_test', { id: 'rnr_cli' }]])
+    // Not `runners.test`: that answers a page a fixed sentence, and this window is on this computer.
+    expect(transport.sent).toEqual([])
   })
 
   it('writes roles and session defaults with settings.put, keeping what it does not change', async () => {

@@ -623,6 +623,27 @@ pub async fn accounts_set_models(
     Ok(crate::runtime::accounts::manage::view(&runner))
 }
 
+/// `effort`, `mode` — where a new conversation on a CLI account starts; blank leaves it to the CLI → its row.
+#[tauri::command]
+pub async fn accounts_set_defaults(
+    app: AppHandle,
+    id: String,
+    effort: Option<String>,
+    mode: Option<String>,
+) -> Result<serde_json::Value, IpcError> {
+    let runtime = runtime_of(&app)?;
+    let runner = crate::runtime::accounts::manage::set_defaults(runtime.as_ref(), &id, effort, mode).await?;
+    Ok(crate::runtime::accounts::manage::view(&runner))
+}
+
+/// Checks that an account answers → `{ ok, detail }`, the detail being what its program said.
+#[tauri::command]
+pub async fn accounts_test(app: AppHandle, id: String) -> Result<serde_json::Value, IpcError> {
+    let runtime = runtime_of(&app)?;
+    let (ok, detail) = crate::runtime::accounts::manage::test(runtime.as_ref(), &id).await?;
+    Ok(serde_json::json!({ "ok": ok, "detail": detail }))
+}
+
 /// `range: { from, to }` (milliseconds) → `[{ accountId, model, day, records, input, output,
 /// cacheRead, cacheWrite, costUsd? }]`, one row per account, model and UTC day (plan P4 §5.6).
 #[tauri::command]

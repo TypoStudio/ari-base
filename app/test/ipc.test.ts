@@ -157,6 +157,7 @@ it('binds all eight native account commands with masked row mapping and exact ar
   ipc.mockResolvedValue(['sonnet', 'opus'])
   expect(await api.accountModels('rnr_local')).toEqual(['sonnet', 'opus'])
   expect(await api.setAccountModels('rnr_local', ['opus'])).toBeUndefined()
+  expect(await api.setAccountDefaults('rnr_local', { effort: 'high', mode: '' })).toBeUndefined()
   const usage = [{ accountId: 'rnr_local', model: 'm', day: '2026-11-18', records: 1, input: 10, output: 2, cacheRead: 0, cacheWrite: 0 }]
   ipc.mockResolvedValue(usage)
   expect(await api.accountUsage({ from: 0, to: 1 })).toEqual(usage)
@@ -166,6 +167,7 @@ it('binds all eight native account commands with masked row mapping and exact ar
     ['accounts_remove', { id: 'rnr_local' }], ['accounts_set_tools', { id: 'rnr_local', tools: 'on' }],
     ['accounts_set_prices', { id: 'rnr_local', prices }],
     ['accounts_models', { id: 'rnr_local' }], ['accounts_set_models', { id: 'rnr_local', models: ['opus'] }],
+    ['accounts_set_defaults', { id: 'rnr_local', effort: 'high', mode: '' }],
     ['accounts_usage', { range: { from: 0, to: 1 } }],
   ])
 })

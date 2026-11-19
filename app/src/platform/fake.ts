@@ -342,6 +342,7 @@ export function createFakeApi(options: { lang?: 'ko' | 'en'; state?: FakeState; 
         hasCredential: !!input.credential,
         managed: cli,
         signedIn: !cli,
+        ...(cli ? { protocol: 'stream-json' as const } : {}),
         prices: {},
         // As the app derives it: tools are switched on only for the servers it cannot ask.
         ...(cli
@@ -395,6 +396,12 @@ export function createFakeApi(options: { lang?: 'ko' | 'en'; state?: FakeState; 
     setAccountModels: async (id, models) => {
       account(id).models = [...models]
       record('setAccountModels', { id, models })
+    },
+    setAccountDefaults: async (id, defaults) => {
+      const a = account(id)
+      a.defaultEffort = defaults.effort || undefined
+      a.defaultMode = defaults.mode || undefined
+      record('setAccountDefaults', { id, ...defaults })
     },
     accountUsage: async () =>
       agents.accounts.map((a) => ({

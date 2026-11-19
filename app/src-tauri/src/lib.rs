@@ -374,6 +374,8 @@ pub fn run() {
             commands_settings::accounts_set_prices,
             commands_settings::accounts_models,
             commands_settings::accounts_set_models,
+            commands_settings::accounts_set_defaults,
+            commands_settings::accounts_test,
             commands_settings::accounts_usage,
             // IST-86-3. The window commands. Who may call which is `command_names.rs`.
             #[cfg(feature = "servers")]

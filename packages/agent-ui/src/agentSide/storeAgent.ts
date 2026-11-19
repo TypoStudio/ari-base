@@ -122,14 +122,18 @@ export function createStoreAgent(deps: StoreAgentDeps): AgentSide {
     })
   }
 
-  async function defaultRunner(): Promise<string> {
+  /** The agent (and model) a conversation starts on when none is picked: the chat role's default
+   *  from the settings, then the older single default, then the first one listed. */
+  async function defaultRunner(): Promise<{ runnerId: string; model?: string }> {
     const transport = target.transport()
     const settings = await transport?.getSessionSettings().catch(() => null)
-    if (settings?.defaultRunnerId) return settings.defaultRunnerId
+    const chat = settings?.roles?.chat
+    if (chat?.runnerId) return { runnerId: chat.runnerId, ...(chat.model ? { model: chat.model } : {}) }
+    if (settings?.defaultRunnerId) return { runnerId: settings.defaultRunnerId }
     if (!sessions.getSnapshot().runners.length) await sessions.refreshRunners().catch(() => {})
     const first = sessions.getSnapshot().runners[0]
     if (!first) throw Object.assign(new Error('runner_required'), { rejectionCode: 'runner_required' })
-    return first.id
+    return { runnerId: first.id }
   }
 
   return {
@@ -159,10 +163,11 @@ export function createStoreAgent(deps: StoreAgentDeps): AgentSide {
     },
 
     async start(args: StartConversation) {
-      const runnerId = args.runnerId || (await defaultRunner())
+      const pick = args.runnerId ? { runnerId: args.runnerId } : await defaultRunner()
+      const model = args.model || pick.model
       const s = await sessions.start({
-        runnerId,
-        ...(args.model ? { model: args.model } : {}),
+        runnerId: pick.runnerId,
+        ...(model ? { model } : {}),
         ...(args.context ? { context: args.context } : {}),
         ...(args.instructions ? { instructions: args.instructions } : {}),
         ...(args.workspaceId ? { workspaceId: args.workspaceId } : {}),

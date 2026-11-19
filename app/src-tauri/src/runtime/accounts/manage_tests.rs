@@ -280,7 +280,7 @@ async fn the_models_an_account_offers_are_chosen_in_the_settings_window() {
     let local = add(&f.ctx, AddAccount { provider: "vllm".into(), name: "GPU".into(), endpoint: None, credential: None })
         .await
         .unwrap();
-    for bad in [vec!["".to_string()], vec!["a\nb".to_string()], vec!["m".repeat(129)], (0..201).map(|i| format!("m{i}")).collect()] {
+    for bad in [vec!["".to_string()], vec!["a\nb".to_string()], vec!["--yolo".to_string()], vec!["m".repeat(129)], (0..201).map(|i| format!("m{i}")).collect()] {
         assert!(matches!(set_models(f.ctx.as_ref(), local.id(), bad).await, Err(AccountError::Rejected(_))));
     }
     // Trimmed, in the order given, each once.
@@ -294,6 +294,36 @@ async fn the_models_an_account_offers_are_chosen_in_the_settings_window() {
     assert_eq!(runners::masked(&cleared)["models"], serde_json::json!([]));
     assert!(matches!(set_models(f.ctx.as_ref(), "rnr_missing", Vec::new()).await, Err(AccountError::NotFound)));
     assert!(matches!(models(f.ctx.as_ref(), "rnr_missing").await, Err(AccountError::NotFound | AccountError::Runner(_))));
+    // Defaults are a CLI account's; an HTTP one has none to set.
+    assert!(matches!(
+        set_defaults(f.ctx.as_ref(), local.id(), Some("high".into()), None).await,
+        Err(AccountError::Rejected(_))
+    ));
+}
+
+#[tokio::test]
+async fn a_cli_accounts_default_effort_and_mode_are_set_in_the_settings_window() {
+    let f = fixture();
+    let work = f.add(Some("sk-test")).await.unwrap();
+    let row = set_defaults(f.ctx.as_ref(), work.id(), Some(" high ".into()), Some("plan".into())).await.unwrap();
+    assert_eq!(runners::masked(&row)["defaultEffort"], "high");
+    assert_eq!(runners::masked(&row)["defaultMode"], "plan");
+    // What becomes the value of a CLI option is checked as a model's name is.
+    for bad in ["--yolo", "a\nb"] {
+        assert!(matches!(
+            set_defaults(f.ctx.as_ref(), work.id(), Some(bad.into()), None).await,
+            Err(AccountError::Rejected(_))
+        ));
+        assert!(matches!(
+            set_defaults(f.ctx.as_ref(), work.id(), None, Some(bad.into())).await,
+            Err(AccountError::Rejected(_))
+        ));
+    }
+    // Blank is "leave it to the CLI", and the rest of the account is as it was.
+    let cleared = set_defaults(f.ctx.as_ref(), work.id(), Some("".into()), None).await.unwrap();
+    assert!(runners::masked(&cleared)["defaultEffort"].is_null());
+    assert!(runners::masked(&cleared)["defaultMode"].is_null());
+    assert_eq!(dir_of(&cleared), dir_of(&work));
 }
 
 /// An OpenAI-compatible server on this machine that answers nothing without its key (as an

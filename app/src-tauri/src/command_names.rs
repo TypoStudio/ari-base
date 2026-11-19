@@ -73,6 +73,8 @@ pub const ALL: &[&str] = &[
     "accounts_set_prices",
     "accounts_models",
     "accounts_set_models",
+    "accounts_set_defaults",
+    "accounts_test",
     "accounts_usage",
     "app_version",
     "list_servers",
@@ -200,6 +202,8 @@ pub const APP_WINDOWS: &[&str] = &[
     "accounts_set_prices",
     "accounts_models",
     "accounts_set_models",
+    "accounts_set_defaults",
+    "accounts_test",
     "accounts_usage",
 ];
 
