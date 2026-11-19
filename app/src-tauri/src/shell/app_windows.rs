@@ -4,8 +4,13 @@
 //! the tray is the app and a hidden webview reopens instantly.
 //!
 //! The confirmation window is the runtime's (`runtime::confirm_window`), and the windows that show
-//! servers are the `servers` module's. With that module, an app window opens as a tab of the window
-//! the user is in, as the settings and log windows always have.
+//! servers are the `servers` module's.
+//!
+//! On macOS the windows are tabs (`tabs`), in two groups that never mix: the app's own screen — the
+//! memo window, and the further memo windows 새 탭 opens beside it (`notes-2`, …) — and the agent
+//! module's 대화 · 설정 · 활동 로그. 대화 and 설정 are always the two tabs of one window: asking for
+//! either brings the other in behind it. With the `servers` module, an app window opens instead as
+//! a tab of the server window the user is in, as the settings and log windows always have.
 //!
 //! What a page may ask for is `open_app_window` (`command_names::APP_NAV`): a window by name, the
 //! settings window's accounts section, or the agent window focused on one conversation. The request
@@ -42,8 +47,47 @@ impl AppWindow {
         }
     }
 
+    /// The window a label is. A further memo tab (`notes-2`, …) is a memo window too.
     pub fn from_label(label: &str) -> Option<AppWindow> {
+        if is_notes_window(label) {
+            return Some(AppWindow::Notes);
+        }
         AppWindow::ALL.into_iter().find(|w| w.label() == label)
+    }
+
+    /// The tab group the window is of (macOS). The runner guide is a small window in front of the
+    /// others, never one of their tabs.
+    #[cfg(target_os = "macos")]
+    fn tab_group(self) -> Option<&'static str> {
+        match self {
+            AppWindow::Notes => Some(super::tabs::APP),
+            AppWindow::Agent | AppWindow::Settings | AppWindow::Logs => Some(super::tabs::AGENT),
+            AppWindow::Guide => None,
+        }
+    }
+
+    /// 대화 and 설정 are the two tabs of one window (macOS): the other of the pair.
+    #[cfg(target_os = "macos")]
+    fn companion(self) -> Option<AppWindow> {
+        match self {
+            AppWindow::Agent => Some(AppWindow::Settings),
+            AppWindow::Settings => Some(AppWindow::Agent),
+            _ => None,
+        }
+    }
+
+    /// What the window's tab reads (macOS): the title without the product's name.
+    #[cfg(target_os = "macos")]
+    fn tab_title(self) -> &'static str {
+        let ko = super::menu::menu_in_korean();
+        let tr = |korean: &'static str, english: &'static str| if ko { korean } else { english };
+        match self {
+            AppWindow::Notes => tr("메모", "Notes"),
+            AppWindow::Agent => tr("대화", "Conversations"),
+            AppWindow::Settings => tr("설정", "Settings"),
+            AppWindow::Logs => tr("활동 로그", "Activity Log"),
+            AppWindow::Guide => "",
+        }
     }
 
     fn page(self) -> String {
@@ -83,6 +127,25 @@ impl AppWindow {
     pub fn is_main(self) -> bool {
         matches!(self, AppWindow::Notes | AppWindow::Agent)
     }
+}
+
+/// How long a closed memo tab's page keeps running, unseen, before the window is destroyed: four
+/// times the pause after which the page writes what was typed (`SAVE_AFTER_MS`, 500).
+const MEMO_TAB_CLOSES_AFTER: std::time::Duration = std::time::Duration::from_secs(2);
+
+/// The most memo windows at once: the first and its further tabs.
+pub const NOTES_WINDOWS_MAX: u32 = 12;
+
+/// Whether `label` is a memo window's: the first (`notes`), or a further tab of it — `notes-2` to
+/// `notes-12`, the only labels [`open_notes_tab`] makes. `capabilities/notes.json` grants the notes
+/// commands to `notes` and `notes-*`; this is what holds the second to the labels made here.
+pub fn is_notes_window(label: &str) -> bool {
+    label == "notes"
+        || label
+            .strip_prefix("notes-")
+            .filter(|n| !n.starts_with('0') && n.len() <= 2 && n.bytes().all(|b| b.is_ascii_digit()))
+            .and_then(|n| n.parse::<u32>().ok())
+            .is_some_and(|n| (2..=NOTES_WINDOWS_MAX).contains(&n))
 }
 
 /// What a page is told when it is opened for something: `init` runs before the page's own script
@@ -173,21 +236,80 @@ pub async fn open_app_window(
     Ok(())
 }
 
-/// Tells the memo window's page that the notes changed other than through it (an agent's tool call):
-/// a DOM event, `app-notes-changed`, with nothing in it — the page reads the list again over its own
-/// commands. Only to that window's own page, as a signal is.
-pub fn tell_notes_changed(app: &AppHandle) {
-    let label = AppWindow::Notes.label();
-    if let Some(window) = app.get_webview_window(label) {
-        if super::window_login::on_bundled_page_at(label, &format!("/{}", AppWindow::Notes.page())) {
+/// Tells the memo windows' pages that the notes changed other than through them — an agent's tool
+/// call, or a write from another memo tab (`except`, the window that made it): a DOM event,
+/// `app-notes-changed`, with nothing in it — the page reads the list again over its own commands.
+/// Only to those windows' own page, as a signal is.
+pub fn tell_notes_changed(app: &AppHandle, except: Option<&str>) {
+    let page = format!("/{}", AppWindow::Notes.page());
+    for (label, window) in app.webview_windows() {
+        if is_notes_window(&label)
+            && except != Some(label.as_str())
+            && super::window_login::on_bundled_page_at(&label, &page)
+        {
             let _ = window.eval("window.dispatchEvent(new Event('app-notes-changed'))");
         }
     }
 }
 
+/// The tab group the window `label` of kind `window` opens in (macOS): a further memo tab, the
+/// group the first memo window is in — wherever that is; with `servers`, the server window the user
+/// is in; otherwise the window's own group.
+#[cfg(target_os = "macos")]
+fn group_for(app: &AppHandle, window: AppWindow, label: &str) -> Option<String> {
+    let own = window.tab_group()?;
+    if label != window.label() {
+        if let Some(group) = app.get_webview_window(window.label()).and_then(|w| super::tabs::group_of(app, &w)) {
+            return Some(group);
+        }
+    }
+    #[cfg(feature = "servers")]
+    if let Some(group) = super::servers::tab_group_for_app_window(app) {
+        return Some(group);
+    }
+    let _ = app;
+    Some(own.to_string())
+}
+
 /// Opens `window`, or brings it forward if it is already there, and tells its page `signal`.
 pub fn open(app: &AppHandle, window: AppWindow, signal: Option<Signal>) {
-    let label = window.label();
+    show(app, window, window.label(), signal, true);
+    // 대화 and 설정 are the two tabs of one window: the other comes in behind the one asked for.
+    // Not while they are tabs of a server window, where each is opened on its own as before.
+    #[cfg(target_os = "macos")]
+    if let Some(other) = window.companion() {
+        let on_screen =
+            app.get_webview_window(other.label()).is_some_and(|w| super::tabs::on_screen(app, &w));
+        if !on_screen && group_for(app, window, window.label()).as_deref() == window.tab_group() {
+            show(app, other, other.label(), None, false);
+        }
+    }
+}
+
+/// 새 탭: another memo window beside the first — on macOS a tab of it. While the first is not on
+/// screen (never opened, or closed) the new tab is that one coming back; at [`NOTES_WINDOWS_MAX`]
+/// it is brought forward instead.
+pub fn open_notes_tab(app: &AppHandle) {
+    let first = AppWindow::Notes.label();
+    let Some(window) = app.get_webview_window(first) else {
+        return open(app, AppWindow::Notes, None);
+    };
+    #[cfg(target_os = "macos")]
+    let on_screen = super::tabs::on_screen(app, &window);
+    #[cfg(not(target_os = "macos"))]
+    let on_screen = window.is_visible().unwrap_or(false);
+    let free = (2..=NOTES_WINDOWS_MAX)
+        .map(|n| format!("{first}-{n}"))
+        .find(|label| app.get_webview_window(label).is_none());
+    match free {
+        Some(label) if on_screen => show(app, AppWindow::Notes, &label, None, true),
+        _ => open(app, AppWindow::Notes, None),
+    }
+}
+
+/// Opens the window `label` of kind `window`, or shows it if it is already there. `front` is the
+/// window that was asked for; without it the window only takes its place as a tab behind (macOS).
+fn show(app: &AppHandle, window: AppWindow, label: &str, signal: Option<Signal>, front: bool) {
     // The app's main windows bring the app forward, as the servers' windows do: one opened from the
     // tray would otherwise land behind whatever the user was in. The settings and log windows open
     // as they always have.
@@ -196,10 +318,15 @@ pub fn open(app: &AppHandle, window: AppWindow, signal: Option<Signal>) {
         #[cfg(target_os = "macos")]
         super::activate_app(app);
     }
-    // A tab of the window the user is in. With none on screen it opens on its own.
-    // Not the runner guide: it is a small window in front of the others, never one of their tabs.
-    #[cfg(all(target_os = "macos", feature = "servers"))]
-    let group = (window != AppWindow::Guide).then(|| super::servers::tab_group_for_app_window(app)).flatten();
+    #[cfg(target_os = "macos")]
+    let group = group_for(app, window, label);
+    // 대화 stands first among its tabs; every other window comes after the one it joins.
+    #[cfg(target_os = "macos")]
+    let join = |built: &tauri::WebviewWindow| {
+        if let Some(group) = &group {
+            super::tabs::join(app, built, group, window == AppWindow::Agent);
+        }
+    };
 
     if let Some(existing) = app.get_webview_window(label) {
         // Only to the window's own page: a signal carries a conversation id, which no other document
@@ -209,13 +336,19 @@ pub fn open(app: &AppHandle, window: AppWindow, signal: Option<Signal>) {
                 let _ = existing.eval(&signal.event);
             }
         }
-        let _ = existing.unminimize();
-        let _ = existing.show();
-        #[cfg(all(target_os = "macos", feature = "servers"))]
-        if let Some(group) = group {
-            super::servers::join_app_window_to_group(app, &existing, group);
+        // A tab first and shown second, so a hidden window comes back as the tab it was rather than
+        // as a window of its own for a moment. It may have been closed out of another group since
+        // it was built, and a hidden window keeps the identifier it had. One on screen stays where
+        // it is — the user may have dragged it out into a window of its own.
+        #[cfg(target_os = "macos")]
+        if !super::tabs::on_screen(app, &existing) {
+            join(&existing);
         }
-        let _ = existing.set_focus();
+        if front {
+            let _ = existing.unminimize();
+            let _ = existing.show();
+            let _ = existing.set_focus();
+        }
         return;
     }
 
@@ -231,9 +364,20 @@ pub fn open(app: &AppHandle, window: AppWindow, signal: Option<Signal>) {
         .inner_size(width, height)
         .min_inner_size(min_width, min_height)
         .resizable(true);
-    #[cfg(all(target_os = "macos", feature = "servers"))]
+    // A memo tab reads what its page puts in `document.title` — the open note's title.
+    #[cfg(target_os = "macos")]
+    let builder = if window == AppWindow::Notes {
+        let handle = app.clone();
+        builder.on_document_title_changed(move |tab, title| {
+            super::tabs::set_tab_title(&handle, &tab, &tab_text(&title, window.tab_title()));
+        })
+    } else {
+        builder
+    };
+    // A window that comes in as a tab is built unseen: it never shows as a window of its own.
+    #[cfg(target_os = "macos")]
     let builder = match &group {
-        Some(group) => builder.tabbing_identifier(group),
+        Some(group) => builder.tabbing_identifier(group).visible(false),
         None => builder,
     };
     let built = match builder.build() {
@@ -245,20 +389,35 @@ pub fn open(app: &AppHandle, window: AppWindow, signal: Option<Signal>) {
     };
 
     // Closing hides rather than quits — the tray is the app — and keeps the webview warm. Not the
-    // runner guide: it goes, so the next time it is wanted it asks afresh, and the commit record of
-    // its page goes with it.
+    // runner guide or a further memo tab: those go, and the commit record of their page goes with
+    // them — the guide so the next time it is wanted it asks afresh, the tab because 새 탭 makes
+    // another. A memo tab is hidden first and goes a moment later: its page writes what was typed
+    // last when it loses the window or its pause runs out (`useDraft`), and a webview destroyed at
+    // once would take that write with it.
     let handle = app.clone();
+    let memo_tab = label != window.label();
+    let event_label = label.to_string();
     built.on_window_event(move |event| {
-        if window == AppWindow::Guide {
-            if let WindowEvent::Destroyed = event {
+        let label = event_label.as_str();
+        if let WindowEvent::Destroyed = event {
+            if window == AppWindow::Guide || memo_tab {
                 super::window_login::forget_window(label);
             }
             return;
         }
+        if window == AppWindow::Guide {
+            return;
+        }
         if let WindowEvent::CloseRequested { api, .. } = event {
             api.prevent_close();
-            if let Some(window) = handle.get_webview_window(label) {
-                let _ = window.hide();
+            if let Some(closing) = handle.get_webview_window(label) {
+                let _ = closing.hide();
+                if memo_tab {
+                    std::thread::spawn(move || {
+                        std::thread::sleep(MEMO_TAB_CLOSES_AFTER);
+                        let _ = closing.destroy();
+                    });
+                }
             }
             super::window_hidden(&handle, label);
         }
@@ -267,11 +426,26 @@ pub fn open(app: &AppHandle, window: AppWindow, signal: Option<Signal>) {
     if window.is_main() {
         super::zoom::apply(&built);
     }
-    #[cfg(all(target_os = "macos", feature = "servers"))]
+    #[cfg(target_os = "macos")]
     if group.is_some() {
-        super::servers::join_tab_group(app, &built);
+        super::tabs::set_tab_title(app, &built, window.tab_title());
+        join(&built);
+        if front {
+            let _ = built.show();
+        }
     }
-    let _ = built.set_focus();
+    if front {
+        let _ = built.set_focus();
+    }
+}
+
+/// What a tab reads for a page's title: one line of at most sixty characters, or `otherwise` when
+/// nothing is left of it.
+#[cfg(any(target_os = "macos", test))]
+fn tab_text(title: &str, otherwise: &str) -> String {
+    let line: String = title.chars().filter(|c| !c.is_control()).take(60).collect();
+    let line = line.trim();
+    if line.is_empty() { otherwise.to_string() } else { line.to_string() }
 }
 
 /// Whether `window` may load `url`: its own bundled page, exactly (`pages::is_bundled_page` — no
@@ -355,6 +529,46 @@ mod tests {
             assert_eq!(request(window, None, Some(id)), Err(BAD_CONVERSATION), "{window}");
         }
         assert_eq!(request("agent", Some("accounts"), Some(id)), Err(BAD_SECTION), "a section first");
+    }
+
+    /// A memo tab is a memo window; nothing else that starts the same way is.
+    #[test]
+    fn the_memo_windows_are_the_first_and_its_numbered_tabs() {
+        for label in ["notes", "notes-2", "notes-9", "notes-10", "notes-12"] {
+            assert!(is_notes_window(label), "{label}");
+            assert_eq!(AppWindow::from_label(label), Some(AppWindow::Notes), "{label}");
+        }
+        for label in ["notes-1", "notes-0", "notes-13", "notes-02", "notes-", "notes-x", "notes-2x", "notes-2-3", "notes-+2", "notes2", "Notes", "notes ", "agent-2", "settings-2", ""] {
+            assert!(!is_notes_window(label), "{label:?}");
+            assert_eq!(AppWindow::from_label(label), None, "{label:?}");
+        }
+    }
+
+    /// The two tab groups: the app's own screen, and the agent module's windows — never one group.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn the_apps_screen_and_the_agent_windows_are_separate_tab_groups() {
+        use crate::shell::tabs::{AGENT, APP};
+        assert_ne!(APP, AGENT);
+        assert_eq!(AppWindow::Notes.tab_group(), Some(APP));
+        for window in [AppWindow::Agent, AppWindow::Settings, AppWindow::Logs] {
+            assert_eq!(window.tab_group(), Some(AGENT), "{window:?}");
+        }
+        assert_eq!(AppWindow::Guide.tab_group(), None);
+        assert_eq!(AppWindow::Agent.companion(), Some(AppWindow::Settings));
+        assert_eq!(AppWindow::Settings.companion(), Some(AppWindow::Agent));
+        for window in [AppWindow::Notes, AppWindow::Logs, AppWindow::Guide] {
+            assert_eq!(window.companion(), None, "{window:?}");
+        }
+    }
+
+    #[test]
+    fn a_tab_reads_one_short_line_of_the_pages_title() {
+        assert_eq!(tab_text("장보기", "메모"), "장보기");
+        assert_eq!(tab_text("  a\nb\u{0}c  ", "메모"), "abc");
+        assert_eq!(tab_text("", "메모"), "메모");
+        assert_eq!(tab_text(" \n ", "메모"), "메모");
+        assert_eq!(tab_text(&"가".repeat(200), "메모").chars().count(), 60);
     }
 
     #[test]

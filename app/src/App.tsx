@@ -13,12 +13,17 @@ import { Logs } from './screens/Logs'
 import { Standalone } from './screens/Standalone'
 import { Confirm } from './screens/Confirm'
 import { Guide } from './screens/Guide'
-import { ErrorNotice, LangProvider } from './ui'
+import { ErrorNotice, LangProvider, hasModule } from './ui'
 import { editorKo } from './screens/notes/editorKo'
 export type ScreenName = 'notes' | 'home' | 'agent' | 'settings' | 'logs' | 'standalone' | 'confirm' | 'guide'
 // The app bar of the agent module's windows — the conversation and settings windows — moves between
 // those two. The app's own window (the memo sample) is not listed: it is reached, like these from
 // it, through the native menu and the tray. The memo window carries no bar at all.
+//
+// On macOS there is no bar: the two are the native tabs of one window (`shell/app_windows.rs`), and
+// the tab bar is how one moves between them. Not with the `servers` module, where each opens as a
+// tab of the server window the user is in and the other may not be beside it.
+export const nativeTabs = () => /\bMac/.test(navigator.userAgent) && !hasModule('servers')
 const ASTRYX_KO = { 'ko-KR': editorKo }
 const WINDOWS: [AppWindow, string, string][] = [
   ['agent', '대화', 'Conversations'],
@@ -63,7 +68,7 @@ export function App({
         <AgentLinkPolicyProvider value={policy}>
           <LangProvider value={lang}>
             <div className="bundled-app">
-              {(screen === 'agent' || screen === 'settings') && (
+              {(screen === 'agent' || screen === 'settings') && !nativeTabs() && (
                 <header className="app-bar">
                   <Text weight="semibold">{__BRAND__.productName}</Text>
                   <nav className="actions" aria-label={lang === 'ko' ? '앱 창' : 'App windows'}>

@@ -31,6 +31,8 @@ pub mod runner_guide;
 pub mod servers;
 #[cfg(feature = "servers")]
 pub mod tab_icon;
+#[cfg(target_os = "macos")]
+pub mod tabs;
 pub mod window_login;
 pub mod zoom;
 
@@ -236,13 +238,13 @@ pub(crate) fn is_main_window(label: &str) -> bool {
 }
 
 /// `leaving` has gone, or is hidden. It may still be listed at this point, so it is left out by name;
-/// a hidden app window is not on screen, so only visible ones count.
+/// a hidden app window is not on screen, so only those on screen count — a tab behind another too.
 fn window_gone(_app: &AppHandle, _leaving: &str) {
     #[cfg(target_os = "macos")]
     if !_app.webview_windows().iter().any(|(label, window)| {
         label != _leaving
             && is_main_window(label)
-            && (is_shell_window(label) || window.is_visible().unwrap_or(false))
+            && (is_shell_window(label) || tabs::on_screen(_app, window))
     }) {
         set_activation_policy(_app, tauri::ActivationPolicy::Accessory);
     }

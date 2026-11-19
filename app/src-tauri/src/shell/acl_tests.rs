@@ -403,7 +403,7 @@ fn the_capability_files_say_what_the_groups_say() {
     for (file, windows) in [
         (default, vec!["settings"]),
         (app_nav, vec!["settings"]),
-        (notes, vec!["notes"]),
+        (notes, vec!["notes", "notes-*"]),
         (agent, vec!["agent"]),
         (guide, vec!["guide"]),
         (confirm, vec!["confirm"]),
@@ -1110,10 +1110,12 @@ fn an_app_windows_bundled_page_reaches_the_agent_commands_only_as_the_committed_
     });
 }
 
-/// The sample feature's screen commands (`command_names::NOTES`) are the memo window's page's alone:
-/// granted to window `notes` only, and answered only while that window's committed document is the
-/// bundled `notes.html` and the caller is local — not another bundled page that window went to,
-/// not the same page in another window, not a remote document, not nothing.
+/// The sample feature's screen commands (`command_names::NOTES`) are the memo windows' page's alone:
+/// granted to window `notes` and the tabs beside it (`notes-2` …) only, and answered only while the
+/// calling window's committed document is the bundled `notes.html` and the caller is local — not
+/// another bundled page that window went to, not the same page in another window, not a remote
+/// document, not nothing. The capability's `notes-*` is wider than the labels the app makes; the
+/// gate is what holds it to those.
 #[test]
 fn the_notes_commands_answer_only_the_memo_windows_own_page() {
     use super::pages::is_picker_url;
@@ -1151,6 +1153,30 @@ fn the_notes_commands_answer_only_the_memo_windows_own_page() {
             assert!(!passes_gate(command, "agent-notes-probe", &local), "{command} in another window");
         }
         forget_window("agent-notes-probe");
+        // A memo tab is a memo window: its own commit, its own page.
+        let tab = authority.resolve_access("notes_add", "notes-2", "notes-2", &Origin::Local).expect("granted to a memo tab");
+        for command in names::NOTES {
+            assert!(!passes_gate(command, "notes-2", &tab), "{command}: the tab has committed nothing");
+            assert!(!allowed(authority, command, "notes-2", &remote("https://evil.example.net/")), "{command} from a remote page");
+        }
+        commit("notes-2", "tauri://localhost/notes.html");
+        for command in names::NOTES {
+            assert!(passes_gate(command, "notes-2", &tab), "{command}: the memo page in its tab");
+        }
+        commit("notes-2", "tauri://localhost/settings.html");
+        for command in names::NOTES {
+            assert!(!passes_gate(command, "notes-2", &tab), "{command}: the tab on another page");
+        }
+        forget_window("notes-2");
+        // What the capability's pattern lets through and the app never makes.
+        for label in ["notes-1", "notes-13", "notes-02", "notes-x", "notes-", "notes-2-3", "notes-agent"] {
+            let wide = authority.resolve_access("notes_add", label, label, &Origin::Local).unwrap_or_default();
+            commit(label, "tauri://localhost/notes.html");
+            for command in names::NOTES {
+                assert!(!passes_gate(command, label, &wide), "{command} in {label}");
+            }
+            forget_window(label);
+        }
         commit("notes", "tauri://localhost/notes.html");
         forget_window("notes");
         for command in names::NOTES {

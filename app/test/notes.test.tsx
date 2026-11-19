@@ -194,6 +194,25 @@ describe('notes window', () => {
   })
 })
 
+describe('another memo tab', () => {
+  it('leaves an open note that was deleted elsewhere, and keeps one that only failed to read', async () => {
+    const f = show('notes')
+    await waitFor(() => expect(titleField().value).toBe('Reading list'))
+    // A read that fails for another reason changes nothing on screen.
+    const read = f.api.getNote
+    f.api.getNote = () => Promise.reject(new Error('unavailable: storage'))
+    act(() => void window.dispatchEvent(new Event('app-notes-changed')))
+    await act(async () => {})
+    expect(titleField().value).toBe('Reading list')
+    f.api.getNote = read
+    // Deleted in another tab: the pane lets go of it, so nothing is typed into a note that is gone.
+    await f.api.deleteNote('note_3')
+    act(() => void window.dispatchEvent(new Event('app-notes-changed')))
+    await screen.findByText('Choose a note')
+    expect(screen.queryByDisplayValue('Reading list')).toBeNull()
+  })
+})
+
 const guideHeading = { name: 'Set up a runner to start talking' }
 const runnerWords = /runner|러너|에이전트|Claude Code|Ollama|OpenAI-compatible/i
 
@@ -298,6 +317,29 @@ describe('window navigation and signals', () => {
     for (const name of ['Conversations', 'Settings']) fireEvent.click(within(bar).getByRole('button', { name }))
     await waitFor(() => expect(opened(f)).toHaveLength(1))
     expect(opened(f).map((a) => (a as { window: string }).window)).toEqual(['agent', 'settings'].filter((w) => w !== page))
+  })
+
+  // With the `servers` module each opens as a tab of the server window instead, and keeps its bar.
+  it.each(['agent', 'settings'] as const)('on macOS the %s window has no bar: the two are native tabs', async (page) => {
+    const agent = vi.spyOn(navigator, 'userAgent', 'get').mockReturnValue('Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15')
+    try {
+      for (const [modules, bar] of [[[], false], [['servers'], true]] as const) {
+        setModules(modules)
+        const { unmount } = render(<App api={createFakeApi({ lang: 'en', stepMs: 0 }).api} lang="en" screen={page} />)
+        // The bar is drawn with the page, so its absence is already settled.
+        expect(document.querySelector('.bundled-app')).toBeTruthy()
+        expect(screen.queryByRole('navigation', { name: 'App windows' }) !== null, `modules ${modules}`).toBe(bar)
+        unmount()
+      }
+    } finally {
+      agent.mockRestore()
+    }
+  })
+
+  it('the memo window keeps the open note’s title in document.title, for its tab', async () => {
+    const f = show('notes')
+    const first = (await f.api.listNotes(''))[0]!
+    await waitFor(() => expect(document.title).toBe(first.title))
   })
 
   it('the agent window opens settings for AgentSide.openSettings', async () => {

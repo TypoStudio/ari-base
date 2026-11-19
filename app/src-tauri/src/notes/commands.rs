@@ -1,12 +1,13 @@
 //! The notes' screen commands (piece 2 of 4): what the memo window's page calls over IPC.
 //!
 //! Who may call them is decided before any of these runs: `capabilities/notes.json` grants them to
-//! the `notes` window alone (`command_names::NOTES`), and `window_login::passes_gate` answers them
-//! only while that window's committed document is the bundled `notes.html` and the caller is local.
-//! The bodies take no window or origin from the page: the notes are always the app's own
-//! ([`super::ORIGIN`]).
+//! the memo windows alone (`command_names::NOTES` — `notes` and the tabs beside it), and
+//! `window_login::passes_gate` answers them only while the calling window's committed document is
+//! the bundled `notes.html` and the caller is local. The bodies take no origin from the page: the
+//! notes are always the app's own ([`super::ORIGIN`]). The window is Tauri's, never the page's
+//! word: a write tells the other memo tabs to read again.
 
-use tauri::{AppHandle, Manager};
+use tauri::{AppHandle, Manager, WebviewWindow};
 
 use super::{NewNote, Note, NoteError, NotePatch, NoteSummary};
 use crate::runtime::origins::{self, TrustKind};
@@ -41,17 +42,25 @@ pub fn notes_get(app: AppHandle, id: String) -> Result<Note, String> {
     with_store(&app, |s| super::get(s, &id)?.ok_or(NoteError::NotFound))
 }
 
-#[tauri::command]
-pub fn notes_add(app: AppHandle, input: NewNote) -> Result<Note, String> {
-    with_store(&app, |s| super::add(s, input))
+/// A write that went through, told to the other memo tabs: each reads the list again.
+fn told<T>(window: &WebviewWindow, result: Result<T, String>) -> Result<T, String> {
+    if result.is_ok() {
+        crate::shell::app_windows::tell_notes_changed(window.app_handle(), Some(window.label()));
+    }
+    result
 }
 
 #[tauri::command]
-pub fn notes_update(app: AppHandle, id: String, patch: NotePatch) -> Result<Note, String> {
-    with_store(&app, |s| super::update(s, &id, patch))
+pub fn notes_add(app: AppHandle, window: WebviewWindow, input: NewNote) -> Result<Note, String> {
+    told(&window, with_store(&app, |s| super::add(s, input)))
 }
 
 #[tauri::command]
-pub fn notes_delete(app: AppHandle, id: String) -> Result<bool, String> {
-    with_store(&app, |s| super::delete(s, &id))
+pub fn notes_update(app: AppHandle, window: WebviewWindow, id: String, patch: NotePatch) -> Result<Note, String> {
+    told(&window, with_store(&app, |s| super::update(s, &id, patch)))
+}
+
+#[tauri::command]
+pub fn notes_delete(app: AppHandle, window: WebviewWindow, id: String) -> Result<bool, String> {
+    told(&window, with_store(&app, |s| super::delete(s, &id)))
 }

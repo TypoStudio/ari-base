@@ -532,6 +532,8 @@ mod tests {
             ("agent", BUNDLED, true, true, Ok(Trust::Bundled)),
             // The memo window and the runner guide do not take the agent.
             ("notes", BUNDLED, true, false, Err(Refusal::NotServerWindow)),
+            // A further memo tab is a memo window: nothing of the agent there either.
+            ("notes-2", BUNDLED, true, false, Err(Refusal::NotServerWindow)),
             ("guide", BUNDLED, true, false, Err(Refusal::NotServerWindow)),
             ("notes", BUNDLED, false, false, Err(Refusal::NotServerWindow)),
             ("agent", BUNDLED, false, true, Err(Refusal::NotServerWindow)),

@@ -779,7 +779,7 @@ pub fn run() {
             shell::setup(app.handle(), background);
             // An agent's tool changed the notes: the memo window reads them again.
             let handle = app.handle().clone();
-            notes::on_change(move || shell::app_windows::tell_notes_changed(&handle));
+            notes::on_change(move || shell::app_windows::tell_notes_changed(&handle, None));
 
             // A link that launched the app is already waiting; `on_open_url` below only hears the
             // ones that arrive afterwards. Nothing at all when the brand has no scheme, or without
@@ -883,7 +883,6 @@ mod tests {
         for (label, file) in [
             (super::SETTINGS_LABEL, include_str!("../capabilities/default.json")),
             (super::SETTINGS_LABEL, include_str!("../capabilities/app-nav.json")),
-            ("notes", include_str!("../capabilities/notes.json")),
             ("agent", include_str!("../capabilities/agent.json")),
             ("guide", include_str!("../capabilities/guide.json")),
             (super::LOGS_LABEL, include_str!("../capabilities/logs.json")),
@@ -892,6 +891,9 @@ mod tests {
             let capability: serde_json::Value = serde_json::from_str(file).unwrap();
             assert_eq!(capability["windows"], serde_json::json!([label]));
         }
+        // The memo window and the tabs opened beside it (`app_windows::is_notes_window`).
+        let notes: serde_json::Value = serde_json::from_str(include_str!("../capabilities/notes.json")).unwrap();
+        assert_eq!(notes["windows"], serde_json::json!(["notes", "notes-*"]));
     }
 
     #[test]

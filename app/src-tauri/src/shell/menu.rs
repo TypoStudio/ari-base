@@ -55,6 +55,16 @@ const MENU_PICKER: &str = "back-to-picker";
 /// every menu event too) does not act on them as well; both end in the same functions.
 const MENU_SETTINGS: &str = "app-settings";
 const MENU_NOTES: &str = "app-notes";
+/// 새 메모 탭: another memo window, on macOS a tab of the one on screen (`app_windows`).
+const MENU_NOTES_TAB: &str = "app-notes-tab";
+/// 다음 탭 · 이전 탭 among the app windows' own tabs (`tabs`), on ⇧⌘] and ⇧⌘[ — the other pair
+/// every tabbed app answers. Not Ctrl+Tab: WKWebView answers that key first while the page has the
+/// keyboard, so every other press was lost; the `servers` module, whose items these are in a build
+/// with it, installs a key monitor for it.
+#[cfg(all(target_os = "macos", not(feature = "servers")))]
+const MENU_APP_NEXT_TAB: &str = "app-next-tab";
+#[cfg(all(target_os = "macos", not(feature = "servers")))]
+const MENU_APP_PREV_TAB: &str = "app-prev-tab";
 const MENU_AGENT: &str = "app-agent";
 /// Today's home: the server windows and their picker.
 #[cfg(feature = "servers")]
@@ -167,7 +177,13 @@ pub fn build_menu(app: &tauri::AppHandle) -> tauri::Result<tauri::menu::Menu<tau
     let picker = MenuItemBuilder::with_id(MENU_PICKER, tr("서버 선택 화면", "Server Picker"))
         .accelerator("CmdOrCtrl+Shift+O")
         .build(app)?;
-    let file_menu = SubmenuBuilder::new(app, tr("파일", "File"));
+    // Cmd+T is this item's in the app as it ships. With `servers` the key is that module's 새 탭,
+    // which opens a memo tab itself when it is asked from a memo window.
+    let notes_tab = MenuItemBuilder::with_id(MENU_NOTES_TAB, tr("새 메모 탭", "New Notes Tab"));
+    #[cfg(not(feature = "servers"))]
+    let notes_tab = notes_tab.accelerator("CmdOrCtrl+T");
+    let notes_tab = notes_tab.build(app)?;
+    let file_menu = SubmenuBuilder::new(app, tr("파일", "File")).item(&notes_tab).separator();
     #[cfg(feature = "servers")]
     let file_menu = file_menu
         .item(&new_tab)
@@ -276,6 +292,15 @@ pub fn build_menu(app: &tauri::AppHandle) -> tauri::Result<tauri::menu::Menu<tau
     let dup_window_view = MenuItemBuilder::with_id(MENU_DUP_WINDOW, dup_window_label)
         .accelerator("CmdOrCtrl+Shift+D")
         .build(app)?;
+    #[cfg(all(target_os = "macos", not(feature = "servers")))]
+    let (app_next_tab, app_prev_tab) = (
+        MenuItemBuilder::with_id(MENU_APP_NEXT_TAB, tr("다음 탭", "Show Next Tab"))
+            .accelerator("CmdOrCtrl+Shift+BracketRight")
+            .build(app)?,
+        MenuItemBuilder::with_id(MENU_APP_PREV_TAB, tr("이전 탭", "Show Previous Tab"))
+            .accelerator("CmdOrCtrl+Shift+BracketLeft")
+            .build(app)?,
+    );
     #[cfg(target_os = "macos")]
     let view_menu = Submenu::with_items(
         app,
@@ -289,6 +314,12 @@ pub fn build_menu(app: &tauri::AppHandle) -> tauri::Result<tauri::menu::Menu<tau
             &zoom_reset,
             &P::separator(app)?,
             &P::fullscreen(app, Some(tr("전체 화면", "Full Screen")))?,
+            #[cfg(not(feature = "servers"))]
+            &P::separator(app)?,
+            #[cfg(not(feature = "servers"))]
+            &app_next_tab,
+            #[cfg(not(feature = "servers"))]
+            &app_prev_tab,
             #[cfg(feature = "servers")]
             &P::separator(app)?,
             #[cfg(feature = "servers")]
@@ -496,6 +527,13 @@ fn on_menu_event(app: &tauri::AppHandle, event: tauri::menu::MenuEvent) {
     if event.id() == MENU_NOTES {
         super::app_windows::open(app, AppWindow::Notes, None);
     }
+    if event.id() == MENU_NOTES_TAB {
+        super::app_windows::open_notes_tab(app);
+    }
+    #[cfg(all(target_os = "macos", not(feature = "servers")))]
+    if event.id() == MENU_APP_NEXT_TAB || event.id() == MENU_APP_PREV_TAB {
+        super::tabs::select_adjacent(app, event.id() == MENU_APP_NEXT_TAB);
+    }
     if event.id() == MENU_AGENT {
         super::app_windows::open(app, AppWindow::Agent, None);
     }
@@ -605,6 +643,16 @@ fn on_servers_menu_event(app: &tauri::AppHandle, event: &tauri::menu::MenuEvent)
             }
         }
     }
+    // Asked from a memo window, 새 탭 is a memo tab: that window's tabs are the memo app's own.
+    if event.id() == MENU_NEW_TAB {
+        use tauri::Manager;
+        let in_memo = app.webview_windows().iter().any(|(label, window)| {
+            super::app_windows::is_notes_window(label) && window.is_focused().unwrap_or(false)
+        });
+        if in_memo {
+            return super::app_windows::open_notes_tab(app);
+        }
+    }
     if event.id() == MENU_NEW_TAB || event.id() == MENU_NEW_WINDOW {
         let tabbed = event.id() == MENU_NEW_TAB;
         // A new tab belongs to the window it was asked for, not to whichever group the shell
@@ -643,6 +691,11 @@ mod tests {
     #[test]
     fn no_menu_id_is_also_a_tray_id() {
         let mine = [
+            MENU_NOTES_TAB,
+            #[cfg(all(target_os = "macos", not(feature = "servers")))]
+            MENU_APP_NEXT_TAB,
+            #[cfg(all(target_os = "macos", not(feature = "servers")))]
+            MENU_APP_PREV_TAB,
             #[cfg(feature = "servers")]
             MENU_NEW_WINDOW,
             #[cfg(feature = "servers")]

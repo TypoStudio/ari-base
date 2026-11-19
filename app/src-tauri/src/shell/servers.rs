@@ -1322,28 +1322,6 @@ pub fn tab_group_for_app_window(app: &tauri::AppHandle) -> Option<String> {
         .and_then(tab_group_of)
 }
 
-/// Moves an already-open settings or 활동 로그 window into `group` as a tab. It may have been closed
-/// out of another group since it was built, and a hidden window keeps the identifier it had.
-#[cfg(target_os = "macos")]
-pub fn join_app_window_to_group(
-    app: &tauri::AppHandle,
-    window: &tauri::WebviewWindow,
-    group: String,
-) {
-    let handle = app.clone();
-    let _ = with_window(window, move |window| {
-        use objc2::runtime::AnyObject;
-        if let Ok(ns_window) = window.ns_window() {
-            let identifier = objc2_foundation::NSString::from_str(&group);
-            unsafe {
-                let _: () =
-                    objc2::msg_send![ns_window as *mut AnyObject, setTabbingIdentifier: &*identifier];
-            }
-        }
-        join_tab_group_here(&handle, window)
-    });
-}
-
 /// Whether a window is showing a tab bar — that is, whether it shares a group with another window.
 #[cfg(target_os = "macos")]
 pub fn is_tabbed(window: &tauri::WebviewWindow) -> bool {

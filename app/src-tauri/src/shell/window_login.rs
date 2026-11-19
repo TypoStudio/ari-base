@@ -341,10 +341,13 @@ fn allowed<R: Runtime>(invoke: &Invoke<R>) -> bool {
 /// while the window's committed document is a bundled page (T1).
 pub fn passes_gate(command: &str, label: &str, acl: &[ResolvedCommand]) -> bool {
     if crate::command_names::NOTES.contains(&command) {
-        // The sample feature's screen commands: the memo window's own page and nothing else — not
+        // The sample feature's screen commands: a memo window's own page and nothing else — not
         // another bundled page that window navigated to, not a frame, not a remote document. The
-        // capability already holds them to window `notes`, local callers.
-        return label == NOTES_WINDOW && caller_is_local(acl) && on_bundled_page_at(label, NOTES_PAGE);
+        // capability already holds them to the windows `notes` and `notes-*`, local callers; a memo
+        // window is `notes` or one of the tabs the app made beside it.
+        return super::app_windows::is_notes_window(label)
+            && caller_is_local(acl)
+            && on_bundled_page_at(label, NOTES_PAGE);
     }
     if crate::command_names::RUNNER_GUIDE.contains(&command) {
         // The same for the runner guide's page and its two commands.

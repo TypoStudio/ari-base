@@ -36,19 +36,32 @@ export function Notes({ api }: { api: AppApi }) {
     return () => clearTimeout(t)
   }, [query])
 
-  // Something else (an agent's tool) changed the notes: read the list again, and the open note too
-  // unless it has edits of its own here, which are kept and win at their next write.
+  // Something else (an agent's tool, another memo tab) changed the notes: read the list again, and
+  // the open note too unless it has edits of its own here, which are kept and win at their next
+  // write. A note that is gone (deleted in another tab) leaves the pane, so nothing is typed into
+  // it that could not be stored.
   const draftRef = useRef(draft)
   draftRef.current = draft
   useEffect(() => {
     const changed = () => {
       void refresh()
       const d = draftRef.current
-      if (d.note && !d.dirty()) void api.getNote(d.note.id).then(d.replace, () => {})
+      if (d.note && !d.dirty())
+        void api.getNote(d.note.id).then(d.replace, (e) => {
+          const gone = /^not_found\b/.test(e instanceof Error ? e.message : String(e))
+          if (gone && !draftRef.current.dirty()) void draftRef.current.open(null)
+        })
     }
     window.addEventListener('app-notes-changed', changed)
     return () => window.removeEventListener('app-notes-changed', changed)
   }, [api, refresh])
+
+  // The window's tab reads the open note's title: the page keeps it in `document.title`, and the
+  // app puts that on the tab (macOS, where 새 메모 탭 opens memo windows side by side).
+  const tabTitle = (draft.note && draft.title.trim()) || w('메모', 'Notes')
+  useEffect(() => {
+    document.title = tabTitle
+  }, [tabTitle])
 
   // The first note opens by itself.
   const opened = useRef(false)
