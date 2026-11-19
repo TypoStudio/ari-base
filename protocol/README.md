@@ -321,7 +321,8 @@ envCount, env?, billing, managed, tools, ask, prices, signedIn?, limited?, onesh
   러너는 `null` 이다. `runners.list` 는 그 부분집합을 `sessionRunners: [{ runnerId, protocol }]` 로도 답한다. 값은
   앱이 러너 종류에서 도출하므로 실제로 열릴 세션과 어긋날 수 없다.
 - `runners.probe` 는 이 컴퓨터에 설치된 에이전트 CLI·로컬 모델 서버를 찾는다. 응답은 `{ candidates: [{ kind, type,
-  name, available, version?, baseUrl?, models? }] }` 로 실행 파일 경로가 없다. `version` 이 경로처럼 보이면 버린다.
+  name, available, version?, baseUrl?, models?, needsKey? }] }` 로 실행 파일 경로가 없다. `version` 이 경로처럼 보이면 버린다.
+  HTTP 후보는 루프백 주소만 자격 증명 없이 묻고, 401·403 으로 답한 서버는 `needsKey: true`(모델 없음)로 알린다.
 - `runners.add`·`runners.update` 의 `runner` 는 **페이지가 말할 수 있는 것**이다 — `{ type, name, model?, baseUrl?,
   binary?, execCommand?, env?, apiKey?, defaultEffort?, defaultMode?, tools?, maxOutputTokens? }`. `tools` 는 `on`·`off`
   (생략은 유지), `maxOutputTokens` 는 모델 요청 하나의 출력 상한(앱 기본 8192)이다. `managed`·가격은 페이지가 정하지

@@ -259,6 +259,7 @@ export function createFakeAgent(opts: FakeAgentOptions = {}): AgentSide {
       runners.set(RUNNERS.map((r) => ({ ...r, state: 'probing' })))
       await pause(4)
       runners.set(RUNNERS)
+      return []
     },
     async ask({ prompt }) {
       await pause(6)

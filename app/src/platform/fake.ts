@@ -203,9 +203,7 @@ export function createFakeApi(options: { lang?: 'ko' | 'en'; state?: FakeState; 
   const agent: AgentSide = {
     ...base,
     runners,
-    probeRunners: async () => {
-      if (connected) await base.probeRunners()
-    },
+    probeRunners: async () => (connected ? base.probeRunners() : []),
     openSettings: () => api.openWindow('settings'),
   }
   const api: AppApi = {
@@ -312,6 +310,16 @@ export function createFakeApi(options: { lang?: 'ko' | 'en'; state?: FakeState; 
         managed: cli,
         signedIn: !cli,
         prices: {},
+        // As the app derives it: tools are switched on only for the servers it cannot ask.
+        ...(cli
+          ? {}
+          : {
+              tools: ['ollama', 'lmstudio'].includes(input.provider)
+                ? ('per-model' as const)
+                : input.provider === 'anthropic' && (input.endpoint ?? 'https://api.anthropic.com').startsWith('https://api.anthropic.com')
+                  ? ('always' as const)
+                  : ('none' as const),
+            }),
       }
       agents.accounts.push(a)
       record('addAccount', { provider: input.provider, name: input.name })
@@ -340,7 +348,7 @@ export function createFakeApi(options: { lang?: 'ko' | 'en'; state?: FakeState; 
       agents.accounts = agents.accounts.filter((a) => a.id !== id)
     },
     setAccountTools: async (id, tools) => {
-      account(id)
+      account(id).tools = tools === 'on' ? 'opt-in' : 'none'
       record('setAccountTools', { id, tools })
     },
     setAccountPrices: async (id, prices) => {
@@ -378,6 +386,15 @@ export function createFakeApi(options: { lang?: 'ko' | 'en'; state?: FakeState; 
           kind: 'http',
           baseUrl: 'http://localhost:11434/v1',
           models: ['demo-model'],
+        },
+        {
+          key: 'http:openai-compat:http://127.0.0.1:8317/v1',
+          name: 'Local API proxy (127.0.0.1:8317)',
+          provider: 'openai-compat',
+          kind: 'http',
+          baseUrl: 'http://127.0.0.1:8317/v1',
+          models: [],
+          needsKey: true,
         },
       ]
       record('detectRunners')

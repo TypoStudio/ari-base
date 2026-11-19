@@ -537,6 +537,10 @@ pub const HTTP_PRESETS: &[HttpPreset] = &[
     HttpPreset { r#type: "koboldcpp", display_name: "KoboldCpp", base_url: "http://localhost:5001/v1" },
     HttpPreset { r#type: "mlx-lm", display_name: "MLX-LM", base_url: "http://localhost:8080/v1" },
     HttpPreset { r#type: "oobabooga", display_name: "text-generation-webui", base_url: "http://localhost:5000/v1" },
+    // An API proxy on this machine that answers only with its key: detection reports it as found,
+    // needing a key (`probe::HttpCandidate::needs_key`). Its OpenAI-compatible endpoint; the same
+    // proxy's Anthropic-format endpoint is an `anthropic` account at `http://127.0.0.1:8317`.
+    HttpPreset { r#type: "openai-compat", display_name: "Local API proxy (127.0.0.1:8317)", base_url: "http://127.0.0.1:8317/v1" },
     // Anthropic cloud — apiKey required, prompt caching enabled.
     // Skipped by probe (probe.rs only tries localhost base_urls, not remote endpoints).
     HttpPreset { r#type: "anthropic", display_name: "Anthropic API", base_url: "https://api.anthropic.com" },
@@ -1009,7 +1013,7 @@ fn check_env(env: &std::collections::HashMap<String, String>, managed: bool) -> 
 
 /// Loopback, where a local model server lives. Anything else over plain http is either the LAN
 /// or a cloud metadata endpoint, neither of which this app should reach on a page's say-so.
-fn is_loopback_url(url: &url::Url) -> bool {
+pub(crate) fn is_loopback_url(url: &url::Url) -> bool {
     matches!(
         url.host_str(),
         Some("localhost") | Some("127.0.0.1") | Some("::1") | Some("[::1]")
@@ -1031,6 +1035,15 @@ pub fn cli_preset(r#type: &str) -> Option<&'static CliPreset> {
 
 pub fn http_preset(r#type: &str) -> Option<&'static HttpPreset> {
     HTTP_PRESETS.iter().find(|p| p.r#type == r#type)
+}
+
+/// An `anthropic` runner whose base URL is Anthropic's own API — not a server elsewhere (a proxy
+/// on this machine, say) that speaks the same format.
+pub(crate) fn anthropic_vendor(runner: &HttpRunner) -> bool {
+    runner.r#type == "anthropic"
+        && base_origin(&runner.base_url).is_some_and(|origin| {
+            http_preset("anthropic").and_then(|p| base_origin(p.base_url)).as_deref() == Some(origin.as_str())
+        })
 }
 
 /// Rewrite `runner` to what this app is willing to run, and say whether that still needs the
@@ -1530,12 +1543,13 @@ pub fn billing(runner: &Runner) -> Option<super::accounts::model::BillingKind> {
 
 /// Whether this runner's conversations use the app's tools (plan P4 §2.2): `always` (Anthropic's
 /// API, and the CLIs that take the app's MCP server), `per-model` (Ollama and LM Studio, asked per
-/// model), `opt-in` (another OpenAI-compatible server whose account switched tools on), `none`.
+/// model), `opt-in` (another server whose account switched tools on — an OpenAI-compatible one, or
+/// an Anthropic-format one that is not Anthropic's API), `none`.
 pub fn tools_of(runner: &Runner) -> &'static str {
     use super::accounts::model::Tools;
     match runner {
         Runner::Http(h) => match h.r#type.as_str() {
-            "anthropic" => "always",
+            "anthropic" if anthropic_vendor(h) => "always",
             "ollama" | "lmstudio" => "per-model",
             _ if h.account.as_ref().and_then(|a| a.tools) == Some(Tools::On) => "opt-in",
             _ => "none",
@@ -1618,6 +1632,8 @@ pub fn masked_candidates(candidates: &[super::probe::Candidate]) -> serde_json::
                 // makes the candidate worth adopting at all.
                 "baseUrl": http.base_url,
                 "models": http.models,
+                // Found, answering only that it wants a key: added with one, not adopted as is.
+                "needsKey": http.needs_key,
             }),
         })
         .collect();
@@ -2003,6 +2019,25 @@ mod tests {
             models: vec![],
             account: None,
         })
+    }
+
+    /// Plan §2.2: tools always only for Anthropic's own API. The same format at another address — a
+    /// proxy on this machine, a server the user named — follows the opt-in rule of any other server.
+    #[test]
+    fn an_anthropic_format_server_that_is_not_anthropic_has_opt_in_tools() {
+        use crate::runtime::accounts::model::{AccountOptions, Tools};
+        for vendor in ["https://api.anthropic.com", "https://api.anthropic.com/v1", "https://API.anthropic.com:443/"] {
+            assert_eq!(tools_of(&http("anthropic", vendor)), "always", "{vendor}");
+        }
+        for elsewhere in ["http://127.0.0.1:8317", "https://proxy.example.test", "not a url"] {
+            let mut runner = http("anthropic", elsewhere);
+            assert_eq!(tools_of(&runner), "none", "{elsewhere}");
+            if let Runner::Http(h) = &mut runner {
+                h.account = Some(AccountOptions { tools: Some(Tools::On), ..Default::default() });
+                assert_eq!(super::super::toolloop::tools_projection(h), "opt-in");
+            }
+            assert_eq!(tools_of(&runner), "opt-in", "{elsewhere}");
+        }
     }
 
     /// RLY-3-11 / D-5. The wire projection has to say which runners can hold a live conversation,

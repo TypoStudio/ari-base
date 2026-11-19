@@ -8,7 +8,7 @@
 // A snapshot is replaced, never mutated; `subscribe` and `getSnapshot` are called unbound. The same
 // store object is returned for the same id, also for an id not known yet: its snapshot is null and
 // fills in when the session appears (a page reloaded on /sessions/:id before the list arrives).
-import type { AskAnswer, AskArgs, ReadableStore, Transcript } from '@ari/agent-client'
+import type { AskAnswer, AskArgs, Candidate, ReadableStore, Transcript } from '@ari/agent-client'
 import type { ConversationView, TargetView } from '../adapter/viewModels'
 import type { ConversationContext, RunnerOption, SentAttachmentView, SessionSummary, WorkspaceFolderView } from '../types'
 
@@ -95,7 +95,8 @@ export interface AgentSide {
   /** This origin's workspaces, for a folder picker. */
   listWorkspaces(): Promise<WorkspaceFolderView[]>
 
-  probeRunners(): Promise<void>
+  /** Probes this computer again; answers what it found (`runners.probe`). */
+  probeRunners(): Promise<readonly Candidate[]>
   /**
    * One question, no tools, no conversation (`agent.ask`, design §5.4). Without `runnerId` the app
    * picks its role default and refuses with `runner_required` when it has none.

@@ -154,8 +154,13 @@ pub(crate) async fn add_with(
         .ok_or_else(|| AccountError::Rejected("계정 이름을 적으세요.".into()))?;
     let credential = clean_text(input.credential.as_deref(), "API 키", 8 * 1024)?;
     let runner = if let Some(preset) = runners::http_preset(&input.provider) {
-        let endpoint = clean_text(input.endpoint.as_deref(), "주소", 2_048)?
-            .unwrap_or_else(|| preset.base_url.to_string());
+        let endpoint = clean_text(input.endpoint.as_deref(), "주소", 2_048)?;
+        // `openai-compat` is any server the user names; its preset is only one such server that
+        // detection looks for, not a default address.
+        if endpoint.is_none() && preset.r#type == "openai-compat" {
+            return Err(AccountError::Rejected("서버 주소를 적으세요.".into()));
+        }
+        let endpoint = endpoint.unwrap_or_else(|| preset.base_url.to_string());
         Runner::Http(HttpRunner {
             id: uuid::Uuid::new_v4().to_string(),
             r#type: preset.r#type.to_string(),
@@ -203,6 +208,29 @@ pub(crate) async fn add_with(
     drop(_write);
     // Read back through `load`, which derives the account's directory.
     find(ctx.as_ref(), stored.id()).await
+}
+
+/// An HTTP account with no models gets the ones its server lists, asked with its key — after the
+/// add, so only an address that has passed `runners::vet` is sent the key. A server that does not
+/// answer leaves the list empty, as it was.
+pub async fn fill_models(ctx: &dyn RuntimeContext, runner: Runner) -> Runner {
+    let Runner::Http(http) = &runner else { return runner };
+    if !http.models.is_empty() {
+        return runner;
+    }
+    let models = match crate::runtime::probe::http_models(http).await {
+        Ok(models) if !models.is_empty() => models,
+        _ => return runner,
+    };
+    let _write = runners::write_lock().await;
+    let Ok(mut list) = runners::load(ctx).await else { return runner };
+    let Some(Runner::Http(stored)) = list.iter_mut().find(|r| r.id() == runner.id()) else { return runner };
+    stored.models = models;
+    let updated = Runner::Http(stored.clone());
+    match runners::save(ctx, &list).await {
+        Ok(()) => updated,
+        Err(_) => runner,
+    }
 }
 
 async fn find(ctx: &dyn RuntimeContext, id: &str) -> Result<Runner, AccountError> {

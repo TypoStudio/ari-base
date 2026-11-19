@@ -218,6 +218,7 @@ export function createStoreAgent(deps: StoreAgentDeps): AgentSide {
       try {
         const [candidates] = await Promise.all([transport.probeRunners(), sessions.refreshRunners()])
         probe.set({ state: 'done', candidates })
+        return candidates
       } catch (e) {
         probe.set({ state: 'error', detail: e instanceof Error ? e.message : String(e) })
         throw e

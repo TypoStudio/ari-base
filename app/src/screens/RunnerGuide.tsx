@@ -48,6 +48,21 @@ export function useNoRunner(agent: AgentSide): boolean {
 export function RunnerGuide({ api }: { api: AppApi }) {
   const w = useWords()
   const action = useAction()
+  // When all that probing found is a server answering only that it wants a key, the guide names it.
+  const [keyed, setKeyed] = useState<string | null>(null)
+  useEffect(() => {
+    let live = true
+    void api.agent
+      .probeRunners()
+      .then((found) => {
+        const first = found[0]
+        if (live && first && found.every((c) => c.kind === 'http' && c.needsKey)) setKeyed(first.displayName)
+      })
+      .catch(() => {})
+    return () => {
+      live = false
+    }
+  }, [api.agent])
   return (
     <Card>
       <section className="runner-guide stack" aria-labelledby="runner-guide-title">
@@ -66,6 +81,14 @@ export function RunnerGuide({ api }: { api: AppApi }) {
             'Settings finds the ones on this computer, or lets you add one.',
           )}
         </Text>
+        {keyed && (
+          <Text>
+            {w(
+              `이 컴퓨터에서 ${keyed} 를 찾았습니다 — 키가 필요합니다. 설정의 계정에서 "키와 함께 추가"를 누르십시오.`,
+              `Found ${keyed} on this computer — it needs a key. In Settings, under accounts, press "Add with a key".`,
+            )}
+          </Text>
+        )}
         <ErrorNotice error={action.error} />
         <div className="actions">
           <Button

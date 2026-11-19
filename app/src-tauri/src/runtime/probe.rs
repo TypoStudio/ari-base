@@ -43,11 +43,19 @@ pub struct HttpCandidate {
     pub display_name: String,
     pub base_url: String,
     pub models: Vec<String>,
+    /// The server answered, but only that it wants a key (401/403): found, with no models until an
+    /// account holding its key is added.
+    #[serde(default)]
+    pub needs_key: bool,
 }
 
 pub async fn probe_all() -> Vec<Candidate> {
     let cli_futures = CLI_PRESETS.iter().map(|p| async move { probe_cli(p).await });
-    let http_futures = HTTP_PRESETS.iter().map(|p| async move { probe_http(p).await });
+    // Detection reads this machine only: a preset on another host is never probed.
+    let http_futures = HTTP_PRESETS
+        .iter()
+        .filter(|p| url::Url::parse(p.base_url).is_ok_and(|u| super::runners::is_loopback_url(&u)))
+        .map(|p| async move { probe_http(p).await });
 
     let (cli_results, http_results) = futures::join!(
         join_all(cli_futures),
@@ -266,23 +274,31 @@ async fn probe_cli(p: &super::runners::CliPreset) -> Option<CliCandidate> {
     None
 }
 
+/// `GET {base}/models` with no credential and no redirect followed. A model list is a server found;
+/// 401/403 is one found that needs a key; anything else is nothing there.
 async fn probe_http(p: &super::runners::HttpPreset) -> Option<HttpCandidate> {
     let url = format!("{}/models", p.base_url.trim_end_matches('/'));
     let client = crate::http::builder()
         .timeout(PROBE_TIMEOUT)
+        .redirect(reqwest::redirect::Policy::none())
         .build()
         .ok()?;
     let res = client.get(&url).send().await.ok()?;
-    if !res.status().is_success() {
+    let status = res.status();
+    let needs_key = matches!(status, reqwest::StatusCode::UNAUTHORIZED | reqwest::StatusCode::FORBIDDEN);
+    let models = if needs_key {
+        Vec::new()
+    } else if status.is_success() {
+        parse_models(&res.json::<serde_json::Value>().await.ok()?)
+    } else {
         return None;
-    }
-    let body: serde_json::Value = res.json().await.ok()?;
-    let models = parse_models(&body);
+    };
     Some(HttpCandidate {
         r#type: p.r#type.to_string(),
         display_name: p.display_name.to_string(),
         base_url: p.base_url.to_string(),
         models,
+        needs_key,
     })
 }
 
@@ -370,62 +386,58 @@ pub async fn test_runner(runner: &Runner) -> TestResult {
                 },
             }
         }
-        Runner::Http(r) => {
-            // Anthropic's API lists models at `/v1/models` and takes its key as `x-api-key` with a
-            // version header, not as a bearer (plan P4 §5.3): the old test sent a bearer to
-            // `{base}/models` and could never succeed for an Anthropic account.
-            let anthropic = r.r#type == "anthropic";
-            let base = r.base_url.trim_end_matches('/');
-            let url = if anthropic {
-                format!("{}/v1/models", base.trim_end_matches("/v1"))
-            } else {
-                format!("{base}/models")
-            };
-            let builder = crate::http::builder().timeout(TEST_TIMEOUT);
-            let client = match builder.build() {
-                Ok(c) => c,
-                Err(e) => return TestResult { ok: false, detail: format!("client build: {e}") },
-            };
-            let mut req = client.get(&url);
-            if anthropic {
-                req = req.header("anthropic-version", ANTHROPIC_VERSION);
+        Runner::Http(r) => match http_models(r).await {
+            Ok(models) => {
+                // A proxy in front of several vendors answers with dozens of names, and the whole
+                // list belongs in the model editor, not in a one-line result. The count is the part
+                // that says the endpoint works.
+                const SHOWN: usize = 5;
+                let sample = models.iter().take(SHOWN).cloned().collect::<Vec<_>>().join(", ");
+                let detail = if models.len() > SHOWN {
+                    format!("모델 {}개 확인: {} 외 {}개", models.len(), sample, models.len() - SHOWN)
+                } else {
+                    format!("모델 {}개 확인: {}", models.len(), sample)
+                };
+                TestResult { ok: true, detail }
             }
-            if let Some(key) = &r.api_key {
-                req = if anthropic { req.header("x-api-key", key) } else { req.bearer_auth(key) };
-            }
-            match req.send().await {
-                Ok(res) => {
-                    let status = res.status();
-                    if status.is_success() {
-                        let body: serde_json::Value = res.json().await.unwrap_or_default();
-                        let models = parse_models(&body);
-                        // A proxy in front of several vendors answers with dozens of names, and
-                        // the whole list belongs in the model editor, not in a one-line result.
-                        // The count is the part that says the endpoint works.
-                        const SHOWN: usize = 5;
-                        let sample = models.iter().take(SHOWN).cloned().collect::<Vec<_>>().join(", ");
-                        let detail = if models.len() > SHOWN {
-                            format!(
-                                "모델 {}개 확인: {} 외 {}개",
-                                models.len(),
-                                sample,
-                                models.len() - SHOWN
-                            )
-                        } else {
-                            format!("모델 {}개 확인: {}", models.len(), sample)
-                        };
-                        TestResult { ok: true, detail }
-                    } else {
-                        TestResult { ok: false, detail: format!("HTTP {status}") }
-                    }
-                }
-                Err(e) => TestResult {
-                    ok: false,
-                    detail: format!("연결 실패: {e}"),
-                },
-            }
-        }
+            Err(detail) => TestResult { ok: false, detail },
+        },
     }
+}
+
+/// The models an HTTP runner's server lists, asked with the runner's key as its dialect sends it.
+///
+/// Anthropic's format lists models at `/v1/models` and takes its key as `x-api-key` with a version
+/// header, not as a bearer (plan P4 §5.3) — whatever the base URL, Anthropic's own or a proxy's.
+/// No redirect is followed: the key goes to the runner's address only, and `x-api-key` is not a
+/// header the HTTP client drops when a redirect changes host.
+pub async fn http_models(r: &super::runners::HttpRunner) -> Result<Vec<String>, String> {
+    let anthropic = r.r#type == "anthropic";
+    let base = r.base_url.trim_end_matches('/');
+    let url = if anthropic {
+        format!("{}/v1/models", base.trim_end_matches("/v1"))
+    } else {
+        format!("{base}/models")
+    };
+    let client = crate::http::builder()
+        .timeout(TEST_TIMEOUT)
+        .redirect(reqwest::redirect::Policy::none())
+        .build()
+        .map_err(|e| format!("client build: {e}"))?;
+    let mut req = client.get(&url);
+    if anthropic {
+        req = req.header("anthropic-version", ANTHROPIC_VERSION);
+    }
+    if let Some(key) = &r.api_key {
+        req = if anthropic { req.header("x-api-key", key) } else { req.bearer_auth(key) };
+    }
+    let res = req.send().await.map_err(|e| format!("연결 실패: {e}"))?;
+    let status = res.status();
+    if !status.is_success() {
+        return Err(format!("HTTP {status}"));
+    }
+    let body: serde_json::Value = res.json().await.unwrap_or_default();
+    Ok(parse_models(&body))
 }
 #[cfg(test)]
 mod tests {
@@ -495,6 +507,144 @@ mod tests {
         let request = served.await.unwrap().to_ascii_lowercase();
         assert!(request.starts_with("get /v1/models "), "{request}");
         assert!(request.contains("authorization: bearer sk-ant-test-key"), "{request}");
+    }
+
+    /// A local API proxy that answers nothing without its key: `401 {"error":"Missing API key"}`,
+    /// and a model list at `/v1/models` to the key `sk-local` sent as a bearer or as Anthropic's
+    /// `x-api-key` with `anthropic-version`. Hands back every request head it was sent.
+    async fn keyed_proxy() -> (String, std::sync::Arc<std::sync::Mutex<Vec<String>>>) {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        let seen = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let log = std::sync::Arc::clone(&seen);
+        tokio::spawn(async move {
+            loop {
+                let Ok((mut socket, _)) = listener.accept().await else { return };
+                let log = std::sync::Arc::clone(&log);
+                tokio::spawn(async move {
+                    let mut head = Vec::new();
+                    let mut buf = [0u8; 4096];
+                    while !head.windows(4).any(|w| w == b"\r\n\r\n") {
+                        match socket.read(&mut buf).await {
+                            Ok(0) | Err(_) => break,
+                            Ok(n) => head.extend_from_slice(&buf[..n]),
+                        }
+                    }
+                    let request = String::from_utf8_lossy(&head).to_ascii_lowercase();
+                    log.lock().unwrap().push(request.clone());
+                    let models = request.starts_with("get /v1/models ");
+                    let bearer = request.contains("\r\nauthorization: bearer sk-local\r\n");
+                    let anthropic = request.contains("\r\nx-api-key: sk-local\r\n")
+                        && request.contains("\r\nanthropic-version: ");
+                    let (status, body) = if models && (bearer || anthropic) {
+                        ("200 OK", r#"{"object":"list","data":[{"id":"proxy-model","object":"model"}]}"#)
+                    } else {
+                        ("401 Unauthorized", r#"{"error":"Missing API key"}"#)
+                    };
+                    let reply = format!(
+                        "HTTP/1.1 {status}\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
+                        body.len()
+                    );
+                    let _ = socket.write_all(reply.as_bytes()).await;
+                });
+            }
+        });
+        (base, seen)
+    }
+
+    fn keyed(r#type: &str, base_url: String, key: Option<&str>) -> crate::runtime::runners::HttpRunner {
+        crate::runtime::runners::HttpRunner {
+            id: "r".into(),
+            r#type: r#type.into(),
+            name: "n".into(),
+            base_url,
+            api_key: key.map(Into::into),
+            models: vec![],
+            account: None,
+        }
+    }
+
+    /// Detection finds a loopback server that wants a key — found, needing one, no models — and
+    /// sends it no credential of any kind.
+    #[tokio::test]
+    async fn a_loopback_server_that_wants_a_key_is_found_needing_one() {
+        let (base, seen) = keyed_proxy().await;
+        let base_url: &'static str = Box::leak(format!("{base}/v1").into_boxed_str());
+        let preset = crate::runtime::runners::HttpPreset { r#type: "openai-compat", display_name: "Local API proxy", base_url };
+        let found = probe_http(&preset).await.expect("found");
+        assert!(found.needs_key);
+        assert!(found.models.is_empty());
+        assert_eq!(found.base_url, base_url);
+        let masked = crate::runtime::runners::masked_candidates(&[Candidate::Http(found)]);
+        assert_eq!(masked["candidates"][0]["needsKey"], true);
+        let requests = seen.lock().unwrap().clone();
+        assert_eq!(requests.len(), 1);
+        assert!(requests[0].starts_with("get /v1/models "), "{}", requests[0]);
+        for header in ["authorization", "x-api-key", "cookie"] {
+            assert!(!requests[0].contains(header), "{header} sent: {}", requests[0]);
+        }
+        // A server answering a model list is found without that state.
+        let (open, _) = fake_models_server().await;
+        let base_url: &'static str = Box::leak(format!("{open}/v1").into_boxed_str());
+        let preset = crate::runtime::runners::HttpPreset { r#type: "ollama", display_name: "Ollama", base_url };
+        let found = probe_http(&preset).await.expect("found");
+        assert!(!found.needs_key);
+        assert_eq!(found.models.len(), 2);
+    }
+
+    /// The proxy's two endpoints with its key: the OpenAI-compatible one at `{root}/v1` with the key
+    /// as a bearer, the Anthropic-format one at the root with `x-api-key` — both list its models.
+    #[tokio::test]
+    async fn the_proxy_lists_its_models_on_both_endpoints_with_the_key() {
+        let (base, seen) = keyed_proxy().await;
+        for (r#type, base_url) in [("openai-compat", format!("{base}/v1")), ("anthropic", base.clone())] {
+            let runner = keyed(r#type, base_url.clone(), Some("sk-local"));
+            assert_eq!(http_models(&runner).await, Ok(vec!["proxy-model".to_string()]), "{}", r#type);
+            let tested = test_runner(&Runner::Http(runner)).await;
+            assert!(tested.ok && tested.detail.contains("proxy-model"), "{}", tested.detail);
+            let refused = test_runner(&Runner::Http(keyed(r#type, base_url, None))).await;
+            assert!(!refused.ok && refused.detail.contains("401"), "{}", refused.detail);
+        }
+        let requests = seen.lock().unwrap().clone();
+        assert!(requests.iter().all(|r| r.starts_with("get /v1/models ")), "{requests:?}");
+        // The Anthropic-format requests carried the key only as `x-api-key`.
+        let anthropic: Vec<_> = requests.iter().filter(|r| r.contains("anthropic-version")).collect();
+        assert_eq!(anthropic.len(), 3, "{requests:?}");
+        assert!(anthropic.iter().all(|r| !r.contains("authorization")), "{anthropic:?}");
+    }
+
+    /// An Anthropic runner at a loopback base sends its key there and nowhere else: a redirect to
+    /// another server is not followed, so that server is sent nothing.
+    #[tokio::test]
+    async fn an_anthropic_runner_at_a_loopback_base_sends_its_key_only_there() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let (elsewhere, elsewhere_seen) = keyed_proxy().await;
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        let served = tokio::spawn(async move {
+            let (mut socket, _) = listener.accept().await.unwrap();
+            let mut head = Vec::new();
+            let mut buf = [0u8; 4096];
+            while !head.windows(4).any(|w| w == b"\r\n\r\n") {
+                let n = socket.read(&mut buf).await.unwrap();
+                if n == 0 {
+                    break;
+                }
+                head.extend_from_slice(&buf[..n]);
+            }
+            let reply = format!(
+                "HTTP/1.1 307 Temporary Redirect\r\nlocation: {elsewhere}/v1/models\r\ncontent-length: 0\r\nconnection: close\r\n\r\n"
+            );
+            socket.write_all(reply.as_bytes()).await.unwrap();
+            String::from_utf8_lossy(&head).to_ascii_lowercase()
+        });
+        let tested = test_runner(&Runner::Http(keyed("anthropic", base, Some("sk-local")))).await;
+        let request = served.await.unwrap();
+        assert!(request.starts_with("get /v1/models "), "{request}");
+        assert!(request.contains("x-api-key: sk-local"), "{request}");
+        assert!(!tested.ok, "{}", tested.detail);
+        assert!(elsewhere_seen.lock().unwrap().is_empty(), "the key followed the redirect");
     }
 
     #[test]

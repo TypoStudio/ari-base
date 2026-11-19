@@ -196,6 +196,8 @@ export interface HttpCandidate {
   displayName: string
   baseUrl: string
   models: string[]
+  /** Found, but it answers only that it wants a key: added with one, not adopted as is. */
+  needsKey?: boolean
 }
 
 export type Candidate = CliCandidate | HttpCandidate

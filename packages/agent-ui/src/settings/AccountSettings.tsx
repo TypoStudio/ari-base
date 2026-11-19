@@ -53,6 +53,8 @@ export interface AccountSettingsProps {
   /** Edit the per-model prices cost is worked out from (`AccountView.prices`). Shown only when given. */
   onEditPrices?: (id: string) => void
   onRemoveAccount?: (id: string) => void
+  /** The tools switch of an HTTP account whose tools are opt-in (`tools` is `opt-in` when on, `none` when off). */
+  onToolsChange?: (id: string, on: boolean) => void
   onRoleDefaultChange?: (role: AgentRole, value: RoleDefault) => void
   onProbe?: () => void
   onAdopt?: (key: string) => void
@@ -275,8 +277,10 @@ function SettingsSection({ title, description, action, children }: { title: stri
   )
 }
 
-function AccountRow({ a, editable: can, onTestAccount, onEditModels, onEditEnv, onSignIn, onEditPrices, onRemoveAccount, onAskRemove }: AccountSettingsProps & { a: AccountView; editable: boolean; onAskRemove: () => void }) {
+function AccountRow({ a, editable: can, onTestAccount, onEditModels, onEditEnv, onSignIn, onEditPrices, onRemoveAccount, onToolsChange, onAskRemove }: AccountSettingsProps & { a: AccountView; editable: boolean; onAskRemove: () => void }) {
   const t = useT()
+  // Every HTTP account but Anthropic's API, Ollama and LM Studio gets tools by this switch alone.
+  const switchable = onToolsChange && a.kind === 'http' && (a.tools === 'opt-in' || a.tools === 'none')
   const priced = a.prices ? Object.keys(a.prices).length : 0
   const meta = [
     a.endpoint,
@@ -323,6 +327,12 @@ function AccountRow({ a, editable: can, onTestAccount, onEditModels, onEditEnv, 
               {usage.join(' · ')}
             </Text>
           ) : null}
+          {switchable ? (
+            <>
+              <Switch label={t('settings.useAppTools')} value={a.tools === 'opt-in'} isDisabled={!can} onChange={(on) => onToolsChange(a.id, on)} />
+              <Text type="supporting">{t('settings.useAppToolsHint')}</Text>
+            </>
+          ) : null}
           {a.test?.state === 'done' ? (
             <Text type="supporting" maxLines={2}>
               <span className={a.test.ok ? 'aui-text-success' : 'aui-text-error'}>{a.test.detail}</span>
@@ -366,8 +376,8 @@ function DetectedSection({ detected = [], probe, onProbe, onAdopt, can }: Accoun
                   <Badge variant="neutral" label={d.kind === 'cli' ? 'CLI' : 'HTTP'} />
                 </HStack>
               }
-              description={[d.version, d.baseUrl, d.models?.length ? t('settings.modelsCount', { n: d.models.length }) : null].filter(Boolean).join(' · ')}
-              endContent={onAdopt ? <Button label={t('settings.adopt')} size="sm" onClick={() => onAdopt(d.key)} /> : null}
+              description={[d.version, d.baseUrl, d.needsKey ? t('settings.needsKey') : d.models?.length ? t('settings.modelsCount', { n: d.models.length }) : null].filter(Boolean).join(' · ')}
+              endContent={onAdopt ? <Button label={t(d.needsKey ? 'settings.addWithKey' : 'settings.adopt')} size="sm" onClick={() => onAdopt(d.key)} /> : null}
             />
           ))}
         </List>

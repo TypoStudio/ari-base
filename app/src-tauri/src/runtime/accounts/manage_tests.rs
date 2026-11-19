@@ -273,3 +273,133 @@ async fn the_tools_switch_and_prices_are_set_by_the_settings_window() {
     assert_eq!(stored.account().unwrap().prices["qwen"], price(0.5, 1.5));
     assert_eq!(stored.account().unwrap().tools, Some(super::model::Tools::On));
 }
+
+/// An OpenAI-compatible server on this machine that answers nothing without its key (as an
+/// OpenAI-style proxy on `127.0.0.1:8317` does: `/v1/models` says "Missing API key"), so detection
+/// cannot list it and the settings window's "add by address and key" is the way in. Added with the
+/// loopback address and a key it is an ordinary HTTP account: no native question (a loopback address
+/// is as familiar as a preset's), the key sealed rather than in `runners.json`, and the account test
+/// reaches the server with the key as a bearer and reads its models. Without the key the same server
+/// refuses it.
+#[tokio::test]
+async fn a_loopback_openai_compatible_server_is_added_by_address_and_key() {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.expect("bind");
+    let port = listener.local_addr().expect("addr").port();
+    tokio::spawn(async move {
+        loop {
+            let Ok((mut stream, _)) = listener.accept().await else { return };
+            tokio::spawn(async move {
+                let mut buf = vec![0u8; 8192];
+                let n = stream.read(&mut buf).await.unwrap_or(0);
+                let request = String::from_utf8_lossy(&buf[..n]).to_ascii_lowercase();
+                let keyed = request.starts_with("get /v1/models ") && request.contains("\r\nauthorization: bearer sk-local\r\n");
+                let (status, body) = if keyed {
+                    ("200 OK", r#"{"object":"list","data":[{"id":"local-coder","object":"model"}]}"#)
+                } else {
+                    ("401 Unauthorized", r#"{"error":{"message":"Missing API key"}}"#)
+                };
+                let reply = format!(
+                    "HTTP/1.1 {status}\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
+                    body.len()
+                );
+                let _ = stream.write_all(reply.as_bytes()).await;
+            });
+        }
+    });
+
+    // No native decision is queued for this add: a question would fail the test.
+    let ctx: SharedRuntime = Arc::new(InMemoryRuntimeContext::new());
+    let endpoint = format!("http://127.0.0.1:{port}/v1");
+    let added = add(
+        &ctx,
+        AddAccount {
+            provider: "openai-compat".into(),
+            name: "Local server".into(),
+            endpoint: Some(endpoint.clone()),
+            credential: Some("sk-local".into()),
+        },
+    )
+    .await
+    .expect("a loopback OpenAI-compatible server with a key is added");
+    let row = runners::masked(&added);
+    assert_eq!((row["kind"].clone(), row["type"].clone()), ("http".into(), "openai-compat".into()));
+    let file = std::fs::read_to_string(ctx.app_file(crate::runtime::context::AppFile::Runners)).unwrap();
+    assert!(file.contains(&endpoint), "the address is kept");
+    assert!(!file.contains("sk-local"), "the key is not in runners.json");
+
+    let mut stored = runners::find(ctx.as_ref(), added.id()).await.expect("stored");
+    assert!(matches!(runners::vet(&mut stored), Ok(runners::Vetted::Preset)), "no native question for loopback");
+    let tested = crate::runtime::probe::test_runner(&stored).await;
+    assert!(tested.ok && tested.detail.contains("local-coder"), "{}", tested.detail);
+
+    let Runner::Http(mut keyless) = stored else { panic!("an HTTP runner") };
+    keyless.api_key = None;
+    let refused = crate::runtime::probe::test_runner(&Runner::Http(keyless)).await;
+    assert!(!refused.ok && refused.detail.contains("401"), "{}", refused.detail);
+}
+
+/// The proxy's other endpoint: its Anthropic-format API at the root, added as an `anthropic` account
+/// with the loopback address and the key. No native question, metered, tools only by opt-in (it is
+/// not Anthropic's API) — and after the add its models are read with the key as `x-api-key`, sent
+/// to that address only. An `openai-compat` account without an address is refused.
+#[tokio::test]
+async fn a_loopback_anthropic_format_server_is_added_and_its_models_listed() {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.expect("bind");
+    let port = listener.local_addr().expect("addr").port();
+    let seen = Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
+    let log = Arc::clone(&seen);
+    tokio::spawn(async move {
+        loop {
+            let Ok((mut stream, _)) = listener.accept().await else { return };
+            let log = Arc::clone(&log);
+            tokio::spawn(async move {
+                let mut buf = vec![0u8; 8192];
+                let n = stream.read(&mut buf).await.unwrap_or(0);
+                let request = String::from_utf8_lossy(&buf[..n]).to_ascii_lowercase();
+                log.lock().unwrap().push(request.clone());
+                let keyed = request.starts_with("get /v1/models ")
+                    && request.contains("\r\nx-api-key: sk-local\r\n")
+                    && request.contains("\r\nanthropic-version: ");
+                let (status, body) = if keyed {
+                    ("200 OK", r#"{"data":[{"id":"proxy-sonnet","type":"model"}]}"#)
+                } else {
+                    ("401 Unauthorized", r#"{"error":"Missing API key"}"#)
+                };
+                let reply = format!(
+                    "HTTP/1.1 {status}\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
+                    body.len()
+                );
+                let _ = stream.write_all(reply.as_bytes()).await;
+            });
+        }
+    });
+
+    let ctx: SharedRuntime = Arc::new(InMemoryRuntimeContext::new());
+    let endpoint = format!("http://127.0.0.1:{port}");
+    let input = |provider: &str, endpoint: Option<String>| AddAccount {
+        provider: provider.into(),
+        name: "Local proxy".into(),
+        endpoint,
+        credential: Some("sk-local".into()),
+    };
+    let added = add(&ctx, input("anthropic", Some(endpoint.clone()))).await.expect("added without a question");
+    assert!(seen.lock().unwrap().is_empty(), "the add itself sends nothing");
+    let row = runners::masked(&added);
+    assert_eq!((row["type"].clone(), row["billing"].clone(), row["tools"].clone()), ("anthropic".into(), "metered".into(), "none".into()));
+
+    let filled = fill_models(ctx.as_ref(), added).await;
+    assert_eq!(runners::masked(&filled)["models"], serde_json::json!(["proxy-sonnet"]));
+    let stored = runners::find(ctx.as_ref(), filled.id()).await.expect("stored");
+    assert_eq!(runners::masked(&stored)["models"], serde_json::json!(["proxy-sonnet"]));
+    let requests = seen.lock().unwrap().clone();
+    assert_eq!(requests.len(), 1, "{requests:?}");
+    assert!(!requests[0].contains("authorization"), "{}", requests[0]);
+    let file = std::fs::read_to_string(ctx.app_file(crate::runtime::context::AppFile::Runners)).unwrap();
+    assert!(!file.contains("sk-local"), "the key is not in runners.json");
+
+    assert!(matches!(add(&ctx, input("openai-compat", None)).await, Err(AccountError::Rejected(_))));
+}

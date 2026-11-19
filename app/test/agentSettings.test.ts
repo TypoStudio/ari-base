@@ -43,6 +43,7 @@ function setup() {
       candidates: [
         { kind: 'cli', type: 'claude', name: 'Claude Code', version: '2.0.0\nextra' },
         { kind: 'http', type: 'ollama', name: 'Ollama', baseUrl: 'http://localhost:11434/v1', models: ['llama'] },
+        { kind: 'http', type: 'openai-compat', name: 'Local API proxy', baseUrl: 'http://127.0.0.1:8317/v1', models: [], needsKey: true },
       ],
     },
     'runners.add': { ...masked, runnerId: 'rnr_new', kind: 'http', type: 'ollama' },
@@ -88,6 +89,7 @@ describe('account and folder settings over the sealed protocol target', () => {
     expect(detected).toEqual([
       { key: 'cli:claude', kind: 'cli', provider: 'claude', name: 'Claude Code', version: '2.0.0', registered: true },
       { key: 'http:ollama:http://localhost:11434/v1', kind: 'http', provider: 'ollama', name: 'Ollama', baseUrl: 'http://localhost:11434/v1', models: ['llama'], registered: false },
+      { key: 'http:openai-compat:http://127.0.0.1:8317/v1', kind: 'http', provider: 'openai-compat', name: 'Local API proxy', baseUrl: 'http://127.0.0.1:8317/v1', models: [], needsKey: true, registered: false },
     ])
     expect((await api.getAgentSettings()).detected).toEqual(detected)
     transport.sent = []

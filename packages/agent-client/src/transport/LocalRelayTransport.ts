@@ -1765,6 +1765,7 @@ function candidateOf(row: RelayRunnerCandidate): Candidate {
       // has no equivalent: its path is the machine's, so it is not sent and not shown.
       baseUrl: str(row.baseUrl),
       models: Array.isArray(row.models) ? row.models : [],
+      ...(row.needsKey === true ? { needsKey: true } : {}),
     }
   }
   return {

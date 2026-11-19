@@ -24,6 +24,33 @@ describe('AccountSettings', () => {
     expect(screen.queryByText('로컬')).toBeNull()
     expect(document.body.textContent).not.toContain('billing.undefined')
   })
+
+  it('offers the tools switch only on an HTTP account whose tools are opt-in, showing its state', () => {
+    const onToolsChange = vi.fn()
+    const http = (id: string, type: string, name: string, tools: 'always' | 'per-model' | 'opt-in' | 'none') =>
+      toAccountView({ kind: 'http', id, type, name, baseUrl: '', models: [], tools } as Parameters<typeof toAccountView>[0])
+    renderUi(
+      <AccountSettings
+        roleDefaults={{}}
+        accounts={[
+          http('rnr_off', 'openai-compat', '꺼진 프록시', 'none'),
+          http('rnr_on', 'anthropic', '켜진 프록시', 'opt-in'),
+          http('rnr_api', 'anthropic', 'API', 'always'),
+          http('rnr_ollama', 'ollama', '올라마', 'per-model'),
+          toAccountView({ kind: 'cli', id: 'rnr_cli', type: 'aider', name: '에이더', binary: '', argsTemplate: [], stdinMode: 'stdin', models: [], cwdRequired: true, tools: 'none' }),
+        ]}
+        onToolsChange={onToolsChange}
+      />,
+    )
+    const switches = screen.getAllByRole('switch', { name: '앱 도구 사용' }) as HTMLInputElement[]
+    expect(switches).toHaveLength(2)
+    expect(switches.map((s) => s.checked)).toEqual([false, true])
+    expect(screen.getAllByText(/쓰기 도구는 먼저 묻습니다/)).toHaveLength(2)
+    fireEvent.click(switches[0]!)
+    expect(onToolsChange).toHaveBeenCalledWith('rnr_off', true)
+    fireEvent.click(switches[1]!)
+    expect(onToolsChange).toHaveBeenCalledWith('rnr_on', false)
+  })
 })
 
 // `setWorkspaceDefaults`: an absent field is left as stored, `''` clears it. The edit dialog must

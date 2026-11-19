@@ -534,6 +534,7 @@ pub async fn accounts_add(
 ) -> Result<serde_json::Value, IpcError> {
     let runtime = runtime_of(&app)?;
     let runner = crate::runtime::accounts::manage::add(&runtime, input).await?;
+    let runner = crate::runtime::accounts::manage::fill_models(runtime.as_ref(), runner).await;
     Ok(crate::runtime::accounts::manage::view(&runner))
 }
 

@@ -288,6 +288,8 @@ export interface DetectedRunnerView {
   version?: string
   baseUrl?: string
   models?: string[]
+  /** Found, but it answers only that it wants a key: `onAdopt` adds it with one. */
+  needsKey?: boolean
   /** Already registered as an account. */
   registered?: boolean
 }

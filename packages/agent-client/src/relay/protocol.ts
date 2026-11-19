@@ -442,6 +442,8 @@ export interface RelayRunnerCandidate {
   /** HTTP candidates only: the preset's own address, a constant of the target app's build. */
   baseUrl?: string
   models?: string[]
+  /** HTTP candidates only: the server answered only that it wants a key (401/403), so no models. */
+  needsKey?: boolean
 }
 
 /**

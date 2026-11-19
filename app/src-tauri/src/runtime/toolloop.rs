@@ -290,12 +290,13 @@ impl DeltaSink for Shown<'_> {
 /// Whether a runner's turns are offered tools (plan §2.2).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum ToolSupport {
-    /// `anthropic`.
+    /// `anthropic` at Anthropic's API.
     Always,
     /// `ollama`, `lmstudio`: decided per model by the server's own capability answer.
     PerModel(bool),
-    /// Every other OpenAI-style server: only when the account's switch is on. A `400` to the first
-    /// request that offered tools is then `tools_unsupported`.
+    /// Every other server — OpenAI-style, or Anthropic-format at an address other than Anthropic's
+    /// (a proxy may not carry `tool_use` faithfully): only when the account's switch is on. A `400`
+    /// to the first request that offered tools is then `tools_unsupported`.
     OptIn,
     None,
 }
@@ -306,11 +307,11 @@ impl ToolSupport {
     }
 }
 
-/// Whether this runner's turns on `model` are offered tools (§2.2): Anthropic always; Ollama and
-/// LM Studio as their server says of the model; any other server only by the account's switch.
+/// Whether this runner's turns on `model` are offered tools (§2.2): Anthropic's API always; Ollama
+/// and LM Studio as their server says of the model; any other server only by the account's switch.
 pub(crate) async fn tool_support(runner: &HttpRunner, model: &str) -> ToolSupport {
     match runner.r#type.as_str() {
-        "anthropic" => ToolSupport::Always,
+        "anthropic" if super::runners::anthropic_vendor(runner) => ToolSupport::Always,
         "ollama" | "lmstudio" => ToolSupport::PerModel(super::providers::capability::model_takes_tools(runner, model).await),
         _ if runner.account.as_ref().and_then(|a| a.tools) == Some(super::accounts::model::Tools::On) => ToolSupport::OptIn,
         _ => ToolSupport::None,
@@ -322,7 +323,7 @@ pub(crate) async fn tool_support(runner: &HttpRunner, model: &str) -> ToolSuppor
 /// 쓰지 못합니다" instead of the model apologising.
 pub fn tools_projection(runner: &HttpRunner) -> &'static str {
     match runner.r#type.as_str() {
-        "anthropic" => "always",
+        "anthropic" if super::runners::anthropic_vendor(runner) => "always",
         "ollama" | "lmstudio" => "per-model",
         _ if runner.account.as_ref().and_then(|a| a.tools) == Some(super::accounts::model::Tools::On) => "opt-in",
         _ => "none",

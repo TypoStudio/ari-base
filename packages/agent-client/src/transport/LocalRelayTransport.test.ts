@@ -1930,6 +1930,15 @@ describe('LocalRelayTransport runners and settings', () => {
                 baseUrl: 'http://localhost:11434/v1',
                 models: ['qwen3:8b'],
               },
+              {
+                kind: 'http',
+                type: 'openai-compat',
+                name: 'Local API proxy (127.0.0.1:8317)',
+                available: true,
+                baseUrl: 'http://127.0.0.1:8317/v1',
+                models: [],
+                needsKey: true,
+              },
             ],
           }
         case 'runners.test':
@@ -2047,6 +2056,15 @@ describe('LocalRelayTransport runners and settings', () => {
         displayName: 'Ollama',
         baseUrl: 'http://localhost:11434/v1',
         models: ['qwen3:8b'],
+      },
+      // Found, answering only that it wants a key.
+      {
+        kind: 'http',
+        type: 'openai-compat',
+        displayName: 'Local API proxy (127.0.0.1:8317)',
+        baseUrl: 'http://127.0.0.1:8317/v1',
+        models: [],
+        needsKey: true,
       },
     ])
   })

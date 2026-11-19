@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState } from 'react'
-import { AccountSettings, useLang } from '@ari/agent-ui'
+import { AccountSettings, useLang, type DetectedRunnerView } from '@ari/agent-ui'
 import { AlertDialog } from '@astryxdesign/core/AlertDialog'
 import { Banner } from '@astryxdesign/core/Banner'
 import { Button } from '@astryxdesign/core/Button'
@@ -212,7 +212,8 @@ function Accounts({ api }: { api: AppApi }) {
   const resource = useResource(load)
   const action = useAction()
   const cancelLogin = useAction()
-  const [adding, setAdding] = useState(false)
+  // `true` is the empty form; a detected server that needs a key opens it filled in.
+  const [adding, setAdding] = useState<boolean | DetectedRunnerView>(false)
   const [pricing, setPricing] = useState<Account | null>(null)
   // `runners.list` carries no test result, so the last answer of `testAccount` is kept here.
   const [tests, setTests] = useState<Record<string, NonNullable<Account['test']>>>({})
@@ -292,6 +293,7 @@ function Accounts({ api }: { api: AppApi }) {
           })
         }
         onRemoveAccount={(id) => void change(() => api.removeAccount(id))}
+        onToolsChange={(id, on) => void change(() => api.setAccountTools(id, on ? 'on' : 'off'))}
         onSignIn={
           eventsReady && __BRAND__.managedLogin.length
             ? (id) => {
@@ -315,7 +317,11 @@ function Accounts({ api }: { api: AppApi }) {
             }
           })
         }
-        onAdopt={(id) => void change(() => api.adoptRunner(id))}
+        onAdopt={(id) => {
+          const found = value?.detected.find((d) => d.key === id)
+          if (found?.needsKey) setAdding(found)
+          else void change(() => api.adoptRunner(id))
+        }}
         onPickDefaultFolder={() => void change(api.pickDefaultFolder)}
         onClearDefaultFolder={() => void change(api.clearDefaultFolder)}
         onAddFolder={() => setFolder(true)}
@@ -359,7 +365,12 @@ function Accounts({ api }: { api: AppApi }) {
         />
       )}
       {adding && (
-        <AddAccountDialog api={api} onClose={() => setAdding(false)} onAdded={() => void resource.refresh()} />
+        <AddAccountDialog
+          api={api}
+          found={adding === true ? undefined : adding}
+          onClose={() => setAdding(false)}
+          onAdded={() => void resource.refresh()}
+        />
       )}
       <Dialog isOpen={folder} onOpenChange={setFolder} width={460} aria-label={w('작업 폴더 추가', 'Add work folder')}>
         <DialogHeader title={w('작업 폴더 추가', 'Add work folder')} onOpenChange={setFolder} />
@@ -486,12 +497,25 @@ function PricesDialog({
     </Dialog>
   )
 }
-function AddAccountDialog({ api, onClose, onAdded }: { api: AppApi; onClose: () => void; onAdded: () => void }) {
+function AddAccountDialog({
+  api,
+  found,
+  onClose,
+  onAdded,
+}: {
+  api: AppApi
+  /** A server detection found that needs a key: its type and address are filled in. */
+  found?: DetectedRunnerView
+  onClose: () => void
+  onAdded: () => void
+}) {
   const w = useWords()
   const action = useAction()
-  const [provider, setProvider] = useState<AddAccount['provider']>('ollama')
-  const [name, setName] = useState('')
-  const [endpoint, setEndpoint] = useState('http://localhost:11434/v1')
+  // Every detected HTTP type but these three speaks the OpenAI-compatible API.
+  const foundProvider = found && (['ollama', 'lmstudio', 'anthropic'].includes(found.provider) ? found.provider : 'openai-compat')
+  const [provider, setProvider] = useState<AddAccount['provider']>((foundProvider as AddAccount['provider']) ?? 'ollama')
+  const [name, setName] = useState(found?.name ?? '')
+  const [endpoint, setEndpoint] = useState(found?.baseUrl ?? 'http://localhost:11434/v1')
   const [credential, setCredential] = useState('')
   const cli = ['claude', 'codex', 'gemini'].includes(provider)
   const options: { value: AddAccount['provider']; label: string; endpoint?: string }[] = [
@@ -535,6 +559,14 @@ function AddAccountDialog({ api, onClose, onAdded }: { api: AppApi; onClose: () 
           width="100%"
         />
         <TextInput label={w('계정 이름', 'Account name')} value={name} onChange={setName} width="100%" />
+        {found?.provider === 'openai-compat' && (
+          <Text>
+            {w(
+              '이 앱은 이 서버와 OpenAI 호환 엔드포인트(/v1)와 Anthropic 엔드포인트(제공자 Anthropic API, 주소는 /v1 을 뺀 루트)로만 대화합니다.',
+              'The app talks to this server only through its OpenAI-compatible endpoint (/v1) and its Anthropic endpoint (provider Anthropic API, the root address without /v1).',
+            )}
+          </Text>
+        )}
         {!cli && (
           <>
             <TextInput

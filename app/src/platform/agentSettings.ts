@@ -156,7 +156,7 @@ function detectedOf(c: Candidate, runners: readonly Runner[]): DetectedRunnerVie
     provider: c.type,
     name: c.displayName,
     ...(version ? { version } : {}),
-    ...(c.kind === 'http' ? { baseUrl: c.baseUrl, models: [...c.models] } : {}),
+    ...(c.kind === 'http' ? { baseUrl: c.baseUrl, models: [...c.models], ...(c.needsKey ? { needsKey: true } : {}) } : {}),
     registered: runners.some((r) => r.kind === c.kind && r.type === c.type),
   }
 }
