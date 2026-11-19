@@ -49,6 +49,31 @@ const timeline = (s: SessionStore) => s.timelineOf(SESSION)
 
 // ── relay-send-failure ──────────────────────────────────────────────────────────────────────
 
+describe('a model change', () => {
+  it('shows on the session at once: a conversation with no live session reports none of its own', async () => {
+    transport.sessions = [session({ model: 'first' })]
+    const s = store()
+    await s.resume(SESSION) // the store learns of the session
+    expect(s.getSnapshot().sessions.get(SESSION)?.model).toBe('first')
+
+    await s.setModel(SESSION, 'second')
+
+    expect(transport.modelChanges).toEqual([{ sessionId: SESSION, model: 'second' }])
+    expect(s.getSnapshot().sessions.get(SESSION)?.model).toBe('second')
+  })
+
+  it('leaves the session as it was when the change is refused', async () => {
+    transport.sessions = [session({ model: 'first' })]
+    const s = store()
+    await s.resume(SESSION) // the store learns of the session
+    transport.failNext = new Error('refused')
+
+    await expect(s.setModel(SESSION, 'second')).rejects.toThrow()
+
+    expect(s.getSnapshot().sessions.get(SESSION)?.model).toBe('first')
+  })
+})
+
 describe('an opening brief that does not land', () => {
   it('leaves the reason in the conversation rather than an empty one', async () => {
     const s = store()

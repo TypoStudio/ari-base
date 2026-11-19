@@ -216,7 +216,81 @@ describe('another memo tab', () => {
 const guideHeading = { name: 'Set up a runner to start talking' }
 const runnerWords = /runner|러너|에이전트|Claude Code|Ollama|OpenAI-compatible/i
 
-describe('the memo window carries nothing of the agent', () => {
+describe('asking the agent from a line of the note', () => {
+  const ASK = 'Ask the agent about this line'
+  const hoverLine = (text: string) => fireEvent.pointerMove(within(lexical('Body').getRootElement()!).getByText(text))
+  const say = async (chat: HTMLElement, text: string) => {
+    const box = within(chat).getByRole('textbox')
+    box.textContent = text
+    fireEvent.input(box)
+    fireEvent.click(await within(chat).findByRole('button', { name: 'Send' }))
+  }
+
+  it('gives the hovered line its button, which opens the small chat about the open note with that line quoted', async () => {
+    show('notes')
+    fireEvent.click(await row('Groceries'))
+    await waitFor(() => expect(titleField().value).toBe('Groceries'))
+    expect(screen.queryByRole('button', { name: ASK })).toBeNull()
+
+    hoverLine('Eggs')
+    fireEvent.click(screen.getByRole('button', { name: ASK }))
+
+    const chat = await screen.findByRole('dialog', { name: 'Chat with the agent — Groceries' })
+    expect(within(chat).getByTestId('mini-quote').textContent).toBe('Eggs')
+    // The note is still there to edit: the window is not modal.
+    expect(chat.getAttribute('aria-modal')).toBe('false')
+    fireEvent.click(within(chat).getByRole('button', { name: 'Close' }))
+    expect(screen.queryByRole('dialog')).toBeNull()
+  })
+
+  it('stores what was typed, starts the conversation about the note, and shows the note as the agent rewrote it after the approval', async () => {
+    const f = show('notes')
+    fireEvent.click(await row('Groceries'))
+    await waitFor(() => expect(titleField().value).toBe('Groceries'))
+    typeAtEnd(lexical('Body'), ' and bread')
+    const start = f.api.agent.start
+    const started: Array<{ args: Parameters<typeof start>[0]; stored: unknown }> = []
+    f.api.agent.start = (args) => {
+      started.push({ args, stored: updates(f).at(-1) })
+      return start(args)
+    }
+    hoverLine('Eggs')
+    fireEvent.click(screen.getByRole('button', { name: ASK }))
+    const chat = await screen.findByRole('dialog', { name: 'Chat with the agent — Groceries' })
+
+    await say(chat, 'Please fix this line')
+
+    await waitFor(() => expect(started).toHaveLength(1))
+    expect(started[0]!.args.context).toEqual({ kind: 'note', id: 'note_1', title: 'Groceries' })
+    // The agent is told which note by its id; the note's text is not in its instructions.
+    expect(started[0]!.args.instructions).toContain('note_1')
+    expect(started[0]!.args.instructions).not.toMatch(/Eggs|Milk/)
+    // The edit not yet saved was written first: the agent reads the note from the store.
+    expect(started[0]!.stored).toMatchObject({ id: 'note_1', body: '- Milk\n- Eggs\n- Apples and bread\n' })
+    // The line went in the user's own message, as a quote.
+    await waitFor(() => expect(chat.querySelector('.aui-msg-user blockquote')?.textContent).toContain('Eggs'))
+
+    fireEvent.click(await within(chat).findByRole('button', { name: 'Allow once' }))
+
+    await waitFor(() => expect(bodyField().value).toBe('- Milk\n- **Eggs**\n- Apples and bread\n'))
+    await within(chat).findByText('The note is changed.')
+  })
+
+  it('leaves the note as it was when the change is refused', async () => {
+    show('notes')
+    fireEvent.click(await row('Groceries'))
+    await waitFor(() => expect(titleField().value).toBe('Groceries'))
+    hoverLine('Milk')
+    fireEvent.click(screen.getByRole('button', { name: ASK }))
+    const chat = await screen.findByRole('dialog', { name: 'Chat with the agent — Groceries' })
+    await say(chat, 'Please fix this line')
+    fireEvent.click(await within(chat).findByRole('button', { name: 'Reject' }))
+    await within(chat).findByText('I did not change the note.')
+    expect(bodyField().value).toBe('- Milk\n- Eggs\n- Apples\n')
+  })
+})
+
+describe('the memo window shows nothing of the agent until a line is pointed at', () => {
   it.each(['ready', 'no-runner'] as const)('with %s, in English and Korean', async (state) => {
     for (const lang of ['en', 'ko'] as const) {
       const f = show('notes', state, lang)

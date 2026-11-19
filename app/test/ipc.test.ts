@@ -207,7 +207,7 @@ it('cross-checks each screen API reference against its native window command gro
   for (const [screen, groups] of Object.entries({
     Home: ['PICKER', 'STANDALONE_ENTRY'], Agent: ['AGENT_LOCAL', 'APP_NAV'], Settings: ['APP_WINDOWS', 'APP_NAV'],
     Logs: ['LOGS'], Confirm: ['CONFIRM'], Standalone: ['STANDALONE_PAGE'],
-    Notes: ['NOTES'], 'notes/useDraft': ['NOTES'], 'notes/MarkdownEditor': [], RunnerGuide: ['APP_NAV'], Guide: ['RUNNER_GUIDE', 'APP_NAV'],
+    Notes: ['NOTES', 'AGENT_LOCAL'], 'notes/useDraft': ['NOTES'], 'notes/MarkdownEditor': [], RunnerGuide: ['APP_NAV'], Guide: ['RUNNER_GUIDE', 'APP_NAV'],
   })) {
     const file = resolve(root, `app/src/screens/${screen}`)
     const code = readFileSync(existsSync(`${file}.tsx`) ? `${file}.tsx` : `${file}.ts`, 'utf8')
@@ -228,14 +228,20 @@ it('keeps every pending protocol callback unavailable without a fabricated IPC c
     await expect((callback as () => Promise<unknown>)()).rejects.toThrow('not available')
 })
 
-it('the memo screen imports nothing from the agent packages', () => {
+it('the memo screen takes the line button and the small chat from the base, and nothing else of the agent', () => {
   const dir = resolve(root, 'app/src/screens')
   const files = ['Notes.tsx', ...readdirSync(resolve(dir, 'notes')).map((f) => `notes/${f}`)]
   expect(files.length).toBeGreaterThan(2)
   for (const f of files) {
     const code = readFileSync(resolve(dir, f), 'utf8')
     const imports = [...code.matchAll(/from\s+['"]([^'"]+)['"]/g)].map((m) => m[1]!)
-    expect(imports.filter((i) => /@ari\/|agent|RunnerGuide|Guide/.test(i)), f).toEqual([])
-    expect(code, f).not.toMatch(/api\.agent|openWindow|runnerStatus/)
+    expect(imports.filter((i) => /@ari\/|agent|RunnerGuide|Guide/.test(i)), f).toEqual(f === 'Notes.tsx' ? ['@ari/agent-ui'] : [])
+    expect(code, f).not.toMatch(/openWindow|runnerStatus/)
   }
+  const screen = readFileSync(resolve(dir, 'Notes.tsx'), 'utf8')
+  expect(/import \{([^}]+)\} from '@ari\/agent-ui'/.exec(screen)?.[1]?.split(',').map((n) => n.trim())).toEqual([
+    'AgentLineButton', 'AgentMiniChat', 'type MiniChatTopic',
+  ])
+  // The agent connection is handed to the small chat whole; the screen itself asks nothing of it.
+  expect([...screen.matchAll(/api\.agent\b.?/g)].map((m) => m[0])).toEqual(['api.agent}'])
 })

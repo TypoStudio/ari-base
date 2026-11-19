@@ -99,7 +99,8 @@ describe('bundled screen flows', () => {
     fireEvent.click(await within(models).findByRole('checkbox', { name: 'llama3.3' }))
     fireEvent.change(within(models).getByRole('textbox', { name: 'Add a model by name' }), { target: { value: ' my-model ' } })
     fireEvent.click(within(models).getByRole('button', { name: 'Add' }))
-    expect(within(models).getByText('2 chosen')).toBeTruthy()
+    // Of what is offered (the server's two and the typed one), the picked one and the typed one.
+    expect(within(models).getByText('2 of 3 chosen')).toBeTruthy()
     // An HTTP agent has no thinking effort or permission mode of its own to set.
     expect(within(models).queryByRole('combobox', { name: 'Default thinking effort' })).toBeNull()
     fireEvent.click(within(models).getByRole('button', { name: 'Load models again' }))
@@ -162,6 +163,35 @@ describe('bundled screen flows', () => {
     await waitFor(() => expect(screen.queryByRole('dialog', { name: CLI_DIALOG })).toBeNull())
     expect(f.calls.filter((c) => c.name === 'setAccountDefaults')).toHaveLength(1)
   })
+  it('selects and clears every model of the list at once', async () => {
+    const f = createFakeApi({ lang: 'en', state: 'empty', stepMs: 0 })
+    const cli = await f.api.addAccount({ provider: 'claude', name: 'Claude' })
+    await f.api.setAccountModels(cli.id, ['sonnet'])
+    render(<App api={f.api} lang="en" screen="settings" />)
+    await click('AI agents')
+    await click('Models, effort and permission')
+    const models = await screen.findByRole('dialog', { name: 'Models, effort and permission' })
+    const boxes = async () => (await within(models).findAllByRole('checkbox')) as HTMLInputElement[]
+    await within(models).findByRole('checkbox', { name: 'haiku' })
+    expect((await boxes()).filter((b) => b.checked).map((b) => b.getAttribute('aria-label') ?? b.name)).toHaveLength(1)
+    await within(models).findByText('1 of 4 chosen')
+    fireEvent.click(within(models).getByRole('button', { name: 'Select all' }))
+    await within(models).findByText('4 of 4 chosen')
+    expect((await boxes()).every((b) => b.checked)).toBe(true)
+    expect(within(models).getByRole('button', { name: 'Select all' }).getAttribute('aria-disabled')).toBe('true')
+    fireEvent.click(within(models).getByRole('button', { name: 'Clear all' }))
+    await within(models).findByText('0 of 4 chosen')
+    expect((await boxes()).some((b) => b.checked)).toBe(false)
+    fireEvent.click(within(models).getByRole('button', { name: 'Select all' }))
+    fireEvent.click(within(models).getByRole('button', { name: 'Save' }))
+    await waitFor(() => expect(screen.queryByRole('dialog', { name: 'Models, effort and permission' })).toBeNull())
+    // In the order shown.
+    expect(f.calls.filter((c) => c.name === 'setAccountModels').at(-1)).toEqual({
+      name: 'setAccountModels',
+      args: { id: cli.id, models: ['fable', 'haiku', 'opus', 'sonnet'] },
+    })
+  })
+
   it('edits a CLI agent’s environment variables by name, never reading a value back', async () => {
     const f = createFakeApi({ lang: 'en', state: 'empty', stepMs: 0 })
     const cli = await f.api.addAccount({ provider: 'claude', name: 'Claude' })

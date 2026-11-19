@@ -4,7 +4,7 @@
 //! **Who** (design §5.1, security review §4.2). Two levels, decided by [`decide`] from what the
 //! window system reported and nothing a page or a server says:
 //!
-//! - **T1** — the app's own bundled page in the notes, agent or settings window, or (with the
+//! - **T1** — the app's own bundled page in the memo (notes), agent or settings window, or (with the
 //!   `servers` module) a server window. The window's
 //!   committed document must be a bundled page (`window_login::on_bundled_page`, asked positively;
 //!   a window with no server document, `about:blank` or a `blob:` is not one). Filed under the fixed
@@ -150,13 +150,13 @@ pub enum Trust {
     Standalone,
 }
 
-/// The windows a bundled page takes the agent in: the agent and settings windows, and the server
-/// windows with that module. Not the app's own main window (the memo window carries nothing of the
-/// agent), not the runner guide, the confirmation or log window, and not an external window,
+/// The windows a bundled page takes the agent in: the agent, settings and memo windows (the memo
+/// window holds a small chat opened from a line of a note), and the server windows with that
+/// module. Not the runner guide, the confirmation or log window, and not an external window,
 /// whatever page they show.
 fn takes_the_agent(label: &str) -> bool {
     use super::app_windows::AppWindow;
-    is_server_window(label) || matches!(AppWindow::from_label(label), Some(AppWindow::Agent | AppWindow::Settings))
+    is_server_window(label) || matches!(AppWindow::from_label(label), Some(AppWindow::Agent | AppWindow::Settings | AppWindow::Notes))
 }
 
 /// A window that shows servers. None without the `servers` module, so no web origin is ever a
@@ -530,12 +530,17 @@ mod tests {
             // T1.
             ("settings", BUNDLED, true, false, Ok(Trust::Bundled)),
             ("agent", BUNDLED, true, true, Ok(Trust::Bundled)),
-            // The memo window and the runner guide do not take the agent.
-            ("notes", BUNDLED, true, false, Err(Refusal::NotServerWindow)),
-            // A further memo tab is a memo window: nothing of the agent there either.
-            ("notes-2", BUNDLED, true, false, Err(Refusal::NotServerWindow)),
+            // The memo window holds a small chat, and so does each further memo tab.
+            ("notes", BUNDLED, true, false, Ok(Trust::Bundled)),
+            ("notes-2", BUNDLED, true, false, Ok(Trust::Bundled)),
+            ("notes-12", BUNDLED, true, false, Ok(Trust::Bundled)),
+            // A label of the memo pattern the app never makes is no window of the app's.
+            ("notes-13", BUNDLED, true, false, Err(Refusal::NotServerWindow)),
+            ("notes-x", BUNDLED, true, false, Err(Refusal::NotServerWindow)),
+            // The runner guide does not take the agent.
             ("guide", BUNDLED, true, false, Err(Refusal::NotServerWindow)),
             ("notes", BUNDLED, false, false, Err(Refusal::NotServerWindow)),
+            ("notes-2", BUNDLED, false, false, Err(Refusal::NotServerWindow)),
             ("agent", BUNDLED, false, true, Err(Refusal::NotServerWindow)),
             ("confirm", BUNDLED, true, false, Err(Refusal::NotServerWindow)),
             ("logs", BUNDLED, true, false, Err(Refusal::NotServerWindow)),

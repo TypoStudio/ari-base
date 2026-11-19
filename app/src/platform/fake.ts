@@ -4,6 +4,7 @@ import type { AgentSide, ReadableStore, RunnerStatus } from '@ari/agent-ui'
 import type {
   AppApi,
   Note,
+  NotePatch,
   Account,
   AgentSettingsView,
   ConfirmView,
@@ -204,6 +205,16 @@ export function createFakeApi(options: { lang?: 'ko' | 'en'; state?: FakeState; 
     notes = [note, ...notes]
     return note
   }
+  const updateNote = (id: string, patch: NotePatch): Note => {
+    const note = findNote(id)
+    const title = patch.title ?? note.title
+    const body = patch.body ?? note.body
+    valid(title, body)
+    const edited = title !== note.title || body !== note.body
+    Object.assign(note, { title, body, pinned: patch.pinned ?? note.pinned })
+    if (edited) note.updatedAt = Math.max(Date.now(), note.updatedAt + 1)
+    return note
+  }
   const base = createFakeAgent({
     lang: options.lang,
     inApp: true,
@@ -215,6 +226,12 @@ export function createFakeApi(options: { lang?: 'ko' | 'en'; state?: FakeState; 
     tools: {
       add_note: async (args) => {
         const id = addNote(args).id
+        window.dispatchEvent(new Event('app-notes-changed'))
+        return { id }
+      },
+      read_note: async (args) => copy(findNote(String(args.id))),
+      update_note: async (args) => {
+        const id = updateNote(String(args.id), { body: String(args.body) }).id
         window.dispatchEvent(new Event('app-notes-changed'))
         return { id }
       },
@@ -595,13 +612,7 @@ export function createFakeApi(options: { lang?: 'ko' | 'en'; state?: FakeState; 
     },
     updateNote: async (id, patch) => {
       check()
-      const note = findNote(id)
-      const title = patch.title ?? note.title
-      const body = patch.body ?? note.body
-      valid(title, body)
-      const edited = title !== note.title || body !== note.body
-      Object.assign(note, { title, body, pinned: patch.pinned ?? note.pinned })
-      if (edited) note.updatedAt = Math.max(Date.now(), note.updatedAt + 1)
+      const note = updateNote(id, patch)
       record('updateNote', { id, ...patch })
       return copy(note)
     },

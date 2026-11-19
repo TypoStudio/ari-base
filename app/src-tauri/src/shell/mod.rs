@@ -430,7 +430,7 @@ pub fn setup(app: &AppHandle, background: bool) {
 }
 
 /// The windows whose commits `window_login` is told about: the windows that take the agent — agent,
-/// settings — and with `servers` the shell's, and the memo window and the runner guide, whose own
+/// settings, memo — and with `servers` the shell's, and the runner guide, whose own
 /// commands answer only their committed page. The agent commands open only for a window whose committed document is a
 /// bundled page, so without this they never would there. Not the confirmation or log window:
 /// neither holds a command that asks.

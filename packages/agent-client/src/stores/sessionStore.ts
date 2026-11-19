@@ -304,6 +304,10 @@ export class SessionStore extends Store<SessionState> {
 
   async setModel(sessionId: string, model: string): Promise<void> {
     await this.command(sessionId, (t) => t.setSessionModel(sessionId, model))
+    // A conversation with no live session (an HTTP agent, a one-shot CLI) reports no change of its
+    // own: the app stored the model for its next turn, so the session says so here.
+    const s = this.getSnapshot().sessions.get(sessionId)
+    if (s && s.model !== model) this.upsert({ ...s, model })
   }
 
   /** Thinking effort for the next turns (IST-111). `''` is the runner's default. */

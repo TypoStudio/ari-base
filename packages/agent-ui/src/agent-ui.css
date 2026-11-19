@@ -515,3 +515,28 @@ button.aui-tool-row:focus-visible { outline: 2px solid var(--color-accent); outl
 .aui-window-handle[data-edge='se'] { bottom: -4px; right: -4px; width: 16px; height: 16px; cursor: nwse-resize; }
 .aui-window-handle[data-edge='ne'] { top: -4px; right: -4px; width: 16px; height: 16px; cursor: nesw-resize; }
 .aui-window-handle[data-edge='sw'] { bottom: -4px; left: -4px; width: 16px; height: 16px; cursor: nesw-resize; }
+
+/* ── line button ────────────────────────────────────────────────────────── */
+/* Drawn over the text at the hovered line: the tint lets the pointer through, the button takes it. */
+.aui-line {
+  position: fixed; z-index: 50; box-sizing: border-box; pointer-events: none;
+  display: flex; align-items: flex-start; justify-content: flex-end;
+  border-radius: var(--radius-inner);
+  background: color-mix(in srgb, var(--color-accent) 8%, transparent);
+}
+.aui-line-button { pointer-events: auto; display: inline-flex; margin: -2px var(--spacing-1) 0 0; }
+
+/* ── small chat ─────────────────────────────────────────────────────────── */
+.aui-mini { flex: 1 1 auto; min-height: 0; display: flex; flex-direction: column; background: var(--color-background-surface, var(--color-background-card)); }
+.aui-mini > .aui-chat { flex: 1 1 auto; height: auto; }
+.aui-mini > .aui-notice { margin: var(--spacing-2) var(--spacing-3) 0; flex: none; }
+/* A conversation not started has nothing to say in its header bar. */
+.aui-mini .aui-chat[data-draft] .aui-head { display: none; }
+.aui-mini-quote {
+  flex: none; display: flex; align-items: center; gap: var(--spacing-1);
+  margin: var(--spacing-2) var(--spacing-3) 0; padding-inline-start: var(--spacing-3);
+  border-inline-start: 3px solid var(--color-border-emphasized);
+  background: var(--color-background-muted); border-radius: var(--radius-inner);
+  font-size: var(--font-size-sm); color: var(--color-text-secondary);
+}
+.aui-mini-quote-text { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }

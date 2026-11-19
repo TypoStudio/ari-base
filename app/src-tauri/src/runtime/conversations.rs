@@ -684,6 +684,28 @@ pub fn snapshot(
     deployment_id: &str,
     conversation_id: &str,
 ) -> Result<Option<(InnerEvent, i64)>, RuntimeError> {
+    snapshot_at(ctx, deployment_id, conversation_id, false)
+}
+
+/// [`snapshot`] taken while a command that starts no turn is being handled (`set-model`,
+/// `set-mode` on a conversation with no live session): its own `command.accepted` is the last thing
+/// in the log at that moment, and read as any other it would say a turn is on its way. The page
+/// would then show the conversation as working, with nothing to end it. Here the state is that of
+/// the turns alone.
+pub fn snapshot_between_turns(
+    ctx: &Arc<dyn RuntimeContext>,
+    deployment_id: &str,
+    conversation_id: &str,
+) -> Result<Option<(InnerEvent, i64)>, RuntimeError> {
+    snapshot_at(ctx, deployment_id, conversation_id, true)
+}
+
+fn snapshot_at(
+    ctx: &Arc<dyn RuntimeContext>,
+    deployment_id: &str,
+    conversation_id: &str,
+    between_turns: bool,
+) -> Result<Option<(InnerEvent, i64)>, RuntimeError> {
     if !exists(ctx.as_ref(), deployment_id, conversation_id)? {
         return Ok(None);
     }
@@ -721,7 +743,7 @@ pub fn snapshot(
             .rev()
             // A recorded snapshot — the bridge pushes one when the mode changes — says nothing
             // about where the turn is; a mode switch mid-turn would otherwise read as idle.
-            .find(|e| e.kind != "conversation.snapshot")
+            .find(|e| e.kind != "conversation.snapshot" && !(between_turns && e.kind == "command.accepted"))
             .map(|e| state_of(&e.kind))
             .unwrap_or_else(|| "new".to_string()),
         workspace_id: start.workspace(),

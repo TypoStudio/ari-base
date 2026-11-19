@@ -1228,6 +1228,87 @@ mod unrestricted {
         .expect("runners");
     }
 
+    /// A conversation on an HTTP runner has no live session to tell, so `set-model` is kept in its
+    /// start record — which is what each of its turns names in the request (`Oneshot` reads the
+    /// record for every turn). The page offers the model picker for such a conversation.
+    #[tokio::test]
+    async fn set_model_on_a_one_shot_conversation_is_kept_for_its_next_turn() {
+        let server = FakeModelServer::start().await;
+        let h = core("https://one.example-set-model-http.test", TrustKind::Standalone).await;
+        with_http_runner(&h, &server).await;
+        h.send("conversation.start", serde_json::json!({ "runnerId": "rnr_http", "model": "m", "mode": "" }))
+            .await
+            .expect("start");
+        let stored = || conversations::load_start(h.ctx.as_ref(), h.origin, CONV).expect("start").model;
+        assert_eq!(stored(), "m");
+        h.send("conversation.set-model", serde_json::json!({ "model": "n" })).await.expect("taken");
+        assert_eq!(stored(), "n");
+        assert_eq!(h.ctx.ui_script().requests().len(), 0, "a model is no question for this computer");
+        // The page is told of the change by a snapshot, pushed while the command is still being
+        // handled. It must not say a turn is on its way: nothing would ever end it, and the page
+        // would show a conversation that is working.
+        let pushed = EventLog::new(Arc::clone(&h.ctx) as Arc<dyn RuntimeContext>)
+            .events_after(h.origin, CONV, 1, CURSOR_START)
+            .expect("events")
+            .into_iter()
+            .filter(|e| e.kind == "conversation.snapshot")
+            .next_back()
+            .expect("a snapshot was pushed");
+        assert_eq!(pushed.payload["model"], "n");
+        assert_eq!(pushed.payload["state"], "idle", "{}", pushed.payload);
+        // The same for a mode change.
+        h.send("conversation.set-mode", serde_json::json!({ "mode": "plan" })).await.expect("a safe mode");
+        let pushed = EventLog::new(Arc::clone(&h.ctx) as Arc<dyn RuntimeContext>)
+            .events_after(h.origin, CONV, 1, CURSOR_START)
+            .expect("events")
+            .into_iter()
+            .filter(|e| e.kind == "conversation.snapshot")
+            .next_back()
+            .expect("a snapshot was pushed");
+        assert_eq!((pushed.payload["mode"].as_str(), pushed.payload["state"].as_str()), (Some("plan"), Some("idle")));
+    }
+
+    /// A conversation with no title is named by its first question — the first twenty characters —
+    /// and keeps that name through later questions. One that was given a title keeps its own.
+    #[tokio::test]
+    async fn the_first_question_names_an_untitled_conversation() {
+        let server = FakeModelServer::start().await;
+        let h = core("https://one.example-title.test", TrustKind::Standalone).await;
+        with_http_runner(&h, &server).await;
+        h.send("conversation.start", serde_json::json!({ "runnerId": "rnr_http", "model": "m", "mode": "" }))
+            .await
+            .expect("start");
+        let title = || conversations::load_start(h.ctx.as_ref(), h.origin, CONV).expect("start").shown_title();
+        assert_eq!(title(), None);
+        h.send("conversation.prompt", serde_json::json!({ "text": "이 저장소의 테스트가 왜 이렇게 느린지 찾아서 고쳐 주세요" }))
+            .await
+            .expect("prompt");
+        assert_eq!(title().as_deref(), Some("이 저장소의 테스트가 왜 이렇게 느린…"));
+        // The list and the snapshot pushed to the page say the same.
+        let listed = conversations::list(h.ctx.as_ref(), h.origin).expect("list");
+        assert_eq!(listed.iter().find(|c| c.conversation_id == CONV).and_then(|c| c.start.shown_title()).as_deref(), title().as_deref());
+        let pushed = EventLog::new(Arc::clone(&h.ctx) as Arc<dyn RuntimeContext>)
+            .events_after(h.origin, CONV, 1, CURSOR_START)
+            .expect("events")
+            .into_iter()
+            .filter(|e| e.kind == "conversation.snapshot")
+            .next_back()
+            .expect("a snapshot was pushed");
+        assert_eq!(pushed.payload["title"], "이 저장소의 테스트가 왜 이렇게 느린…");
+
+        let titled = core("https://one.example-title-given.test", TrustKind::Standalone).await;
+        with_http_runner(&titled, &server).await;
+        titled
+            .send("conversation.start", serde_json::json!({ "runnerId": "rnr_http", "model": "m", "mode": "", "title": "출시 전 점검" }))
+            .await
+            .expect("start");
+        titled.send("conversation.prompt", serde_json::json!({ "text": "목록을 만들어 주세요" })).await.expect("prompt");
+        assert_eq!(
+            conversations::load_start(titled.ctx.as_ref(), titled.origin, CONV).expect("start").shown_title().as_deref(),
+            Some("출시 전 점검")
+        );
+    }
+
     /// Plan §3.2. A one-shot conversation's `set-mode`: on an HTTP runner a safe mode is taken
     /// with no question, `bypassPermissions` is asked about and then taken, any other name is
     /// refused without a question; on a one-shot CLI every change is refused without a question.

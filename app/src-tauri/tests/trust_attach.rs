@@ -47,13 +47,13 @@ use tauri::Url;
 
 const BUNDLED_PAGE: &str = "tauri://localhost/notes.html";
 /// Windows that take the agent at T1, one per test: server windows where the `servers` module is on,
-/// as these tests were written, and the app's own windows in a build without it. Only the agent and
-/// settings windows take it (the memo window is the app's own screen), so without `servers` two of
-/// the three tests share a window and take [`one_at_a_time`] to keep their commits apart.
+/// as these tests were written, and the app's own windows in a build without it. The agent, settings
+/// and memo windows take it (the last test uses a memo tab), so without `servers` the tests take
+/// [`one_at_a_time`] to keep their commits apart.
 #[cfg(feature = "servers")]
 const T1_WINDOWS: [&str; 3] = ["server-701", "server-703", "server-704"];
 #[cfg(not(feature = "servers"))]
-const T1_WINDOWS: [&str; 3] = ["agent", "settings", "agent"];
+const T1_WINDOWS: [&str; 3] = ["agent", "settings", "notes-2"];
 
 /// Held by each test that commits into a `T1_WINDOWS` window.
 fn one_at_a_time() -> std::sync::MutexGuard<'static, ()> {
@@ -637,13 +637,13 @@ async fn the_attach_answer_has_the_same_shape_at_both_levels() {
     supervisor.stop().await;
 }
 
-/// The memo, runner guide, confirmation, log and external windows take no agent, whatever page is in them — and an
+/// The runner guide, confirmation, log and external windows take no agent, whatever page is in them — and an
 /// approval made for one some other way relays nothing.
 #[tokio::test]
 async fn a_bundled_page_in_a_window_that_takes_no_agent_is_refused() {
     let app = App::boot();
     let browser = TestBrowser::new();
-    for label in ["notes", "guide", "confirm", "logs", "ext-1"] {
+    for label in ["guide", "confirm", "logs", "ext-1"] {
         commit(label, BUNDLED_PAGE);
         assert!(on_bundled_page(label), "{label}");
         let document = agent_document(label).unwrap();

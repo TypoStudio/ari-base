@@ -192,6 +192,27 @@ describe('AgentChatWindow', () => {
   })
 
   // The app passes a runner's own effort value through; one this package has no word for is shown as itself.
+  test('a conversation with no session protocol (an HTTP agent) can change its model; ACP and app-server ones cannot', async () => {
+    const onPickModel = vi.fn()
+    const runners = [{ id: 'r', name: 'Local proxy', models: ['one', 'two'], protocol: null }]
+    const { unmount } = renderUi(
+      <AgentChatWindow session={session({ protocol: undefined, model: 'one' })} runners={runners} items={[]} onSend={() => {}} onPickModel={onPickModel} />,
+    )
+    const box = screen.getAllByRole('combobox').find((b) => b.textContent?.includes('one'))!
+    fireEvent.click(box)
+    await waitFor(() => expect(box.getAttribute('aria-expanded')).toBe('true'))
+    fireEvent.click(within(document.getElementById(box.getAttribute('aria-controls')!)!).getByRole('option', { name: 'two' }))
+    expect(onPickModel).toHaveBeenCalledWith('two')
+    unmount()
+    for (const protocol of ['acp', 'app-server'] as const) {
+      const view = renderUi(
+        <AgentChatWindow session={session({ protocol, model: 'one' })} runners={[{ ...runners[0]!, protocol }]} items={[]} onSend={() => {}} onPickModel={onPickModel} />,
+      )
+      expect(screen.queryAllByRole('combobox').some((b) => b.textContent?.includes('one'))).toBe(false)
+      view.unmount()
+    }
+  })
+
   test('an effort with no wording of its own is labelled by its value, not by a message key', async () => {
     renderUi(<AgentChatWindow session={session({ effort: 'minimal' })} items={[]} onSend={() => {}} onPickEffort={() => {}} />)
     const box = screen.getAllByRole('combobox').find((b) => b.textContent?.includes('minimal') || b.textContent?.includes('effort.'))!

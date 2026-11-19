@@ -791,6 +791,27 @@ function ModelsDialog({
                   'Choose the models conversations can pick from. With none chosen, the agent’s own default model is used.',
                 )}
               </Text>
+              {offered.length > 1 && (
+                <div className="model-add">
+                  <Text type="supporting">
+                    {w(`모델 ${offered.length}개 중 ${chosen.length}개 선택`, `${chosen.length} of ${offered.length} chosen`)}
+                  </Text>
+                  <Button
+                    label={w('전체 선택', 'Select all')}
+                    size="sm"
+                    variant="ghost"
+                    isDisabled={chosen.length === offered.length || action.busy}
+                    onClick={() => setChosen(offered)}
+                  />
+                  <Button
+                    label={w('전체 해제', 'Clear all')}
+                    size="sm"
+                    variant="ghost"
+                    isDisabled={!chosen.length || action.busy}
+                    onClick={() => setChosen([])}
+                  />
+                </div>
+              )}
               {offered.length ? (
                 <CheckboxList label={w('모델', 'Models')} isLabelHidden value={chosen} onChange={setChosen} density="compact">
                   {offered.map((m) => (
@@ -809,7 +830,7 @@ function ModelsDialog({
                 </Text>
               )}
               <div className="model-add">
-                <Text type="supporting">{w(`선택 ${chosen.length}개`, `${chosen.length} chosen`)}</Text>
+                <Text type="supporting">{offered.length > 1 ? '' : w(`선택 ${chosen.length}개`, `${chosen.length} chosen`)}</Text>
                 <Button
                   label={asking ? w('불러오는 중…', 'Loading…') : w('모델 다시 불러오기', 'Load models again')}
                   size="sm"

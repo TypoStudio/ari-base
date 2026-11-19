@@ -336,6 +336,10 @@ function ChipPicker({ label, icon, value, options, onChange, isDisabled }: { lab
       options={options}
       onChange={onChange}
       isDisabled={isDisabled}
+      // The bar is at the bottom of the window: the list opens above it, where there is room.
+      placement="above"
+      // A long list (an API proxy lists dozens of models) is searched rather than scrolled.
+      hasSearch={options.length > 12}
       renderValue={(o) => <span className="aui-pick-label">{o.label}</span>}
     />
   )
@@ -353,7 +357,10 @@ function Pickers(props: AgentChatWindowProps & { canPrompt: boolean }) {
   const models = [...new Set([...(runner?.models ?? []), ...(session.model ? [session.model] : [])])]
   const efforts = canPrompt ? [...new Set([...effortLevelsFor(protocol), ...(session.effort ? [session.effort] : [])])] : []
   const modes = session.modes?.length ? session.modes.map((m) => ({ value: m.id, label: m.name || m.id })) : PERMISSION_MODES.map((m) => ({ value: m, label: m ? t(`mode.${m}`) : t('mode.default') }))
-  const canSetModel = canPrompt && (isDraft || protocol === 'stream-json') && !!props.onPickModel
+  // A live claude session switches its model in place; a conversation with no session protocol (an
+  // HTTP agent, a one-shot CLI) names its model in every turn, so the next one takes the change.
+  // The other protocols (ACP, codex's app-server) keep the model their session was started with.
+  const canSetModel = canPrompt && (isDraft || protocol === 'stream-json' || !protocol) && !!props.onPickModel
   return (
     <div className="aui-pickers">
       {runnerChoices.length > 1 && props.onPickRunner ? (

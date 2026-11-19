@@ -33,6 +33,13 @@ function MarkdownFormatsOnly() {
   return null
 }
 
+/** Tells the screen which element holds the text's blocks — where the agent's line button follows the pointer. */
+function TextRoot({ onRoot }: { onRoot: (root: HTMLElement | null) => void }) {
+  const [editor] = useLexicalComposerContext()
+  useEffect(() => editor.registerRootListener(onRoot), [editor, onRoot])
+  return null
+}
+
 /** A click on a link in the note stays in the note. */
 const stay = (e: MouseEvent) => {
   if ((e.target as Element).closest?.('a[href]')) e.preventDefault()
@@ -42,7 +49,18 @@ const stay = (e: MouseEvent) => {
  * The editor holds its own document, made once from `value`: the screen gives it a new `key` to
  * show another text (another note, or this one after a tool changed it).
  */
-export function MarkdownEditor({ label, value, onChange }: { label: string; value: string; onChange: (v: string) => void }) {
+export function MarkdownEditor({
+  label,
+  value,
+  onChange,
+  onRoot,
+}: {
+  label: string
+  value: string
+  onChange: (v: string) => void
+  /** The element holding the text's blocks, and null when it goes. A stable function. */
+  onRoot?: (root: HTMLElement | null) => void
+}) {
   const w = useWords()
   const editor = useRef<RichTextEditorRef>(null)
   // The Markdown the document stands for: what it was made from, then what it last reported.
@@ -57,7 +75,12 @@ export function MarkdownEditor({ label, value, onChange }: { label: string; valu
         defaultValue={state}
         placeholder={w('내용을 적으십시오…', 'Write here…')}
         toolbar={<RichTextEditorToolbar hasNewTabLinks={false} />}
-        plugins={<MarkdownFormatsOnly />}
+        plugins={
+          <>
+            <MarkdownFormatsOnly />
+            {onRoot && <TextRoot onRoot={onRoot} />}
+          </>
+        }
         width="100%"
         onChange={() => {
           const text = editor.current?.getMarkdown()

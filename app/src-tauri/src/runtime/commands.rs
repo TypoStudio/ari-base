@@ -1521,6 +1521,23 @@ fn changes_state(inner: &InnerCommand) -> bool {
     )
 }
 
+/// How many characters of a question name its conversation.
+const QUESTION_TITLE_CHARS: usize = 20;
+
+/// The title a question gives its conversation: its first line that says something, on one line
+/// with single spaces, cut to [`QUESTION_TITLE_CHARS`] characters with `…` when there was more.
+/// None for a question with nothing printable in it.
+fn question_title(text: &str) -> Option<String> {
+    let line = text.lines().map(str::trim).find(|l| l.chars().any(|c| !c.is_control() && !c.is_whitespace()))?;
+    let words: Vec<&str> = line.split_whitespace().collect();
+    let plain: String = words.join(" ").chars().filter(|c| !c.is_control()).collect();
+    let mut title: String = plain.chars().take(QUESTION_TITLE_CHARS).collect();
+    if plain.chars().count() > QUESTION_TITLE_CHARS {
+        title = format!("{}…", title.trim_end());
+    }
+    Some(title).filter(|t| !t.is_empty())
+}
+
 /// Which commands start new work — the ones a pause or an inactive lease refuses (design §8).
 fn starts_a_turn(inner: &InnerCommand) -> bool {
     matches!(
@@ -1858,7 +1875,8 @@ impl RuntimeBackend {
         }
         super::conversations::save_start(self.ctx.as_ref(), deployment_id, conversation_id, &start)
             .map_err(|e| e.to_string())?;
-        match super::conversations::snapshot(&self.ctx, deployment_id, conversation_id) {
+        // The command changing the record starts no turn: see `snapshot_between_turns`.
+        match super::conversations::snapshot_between_turns(&self.ctx, deployment_id, conversation_id) {
             Ok(Some((event, _))) => {
                 if let Err(e) = super::outbox::EventLog::new(self.ctx.clone()).record(
                     deployment_id,
@@ -1872,6 +1890,31 @@ impl RuntimeBackend {
             Err(e) => eprintln!("[relay] conversation snapshot not built: {e}"),
         }
         Ok(true)
+    }
+
+    /// A conversation with no title of its own — none given at the start, none in its `context` —
+    /// is named by its first question: the opening of it ([`question_title`]). Written into the
+    /// start record, where the list and the snapshot read the title, and told to the page by a
+    /// snapshot. A failure leaves the conversation untitled; the question goes on.
+    fn title_from_question(&self, deployment_id: &str, conversation_id: &str, text: &str) {
+        let Ok(mut start) = super::conversations::load_start(self.ctx.as_ref(), deployment_id, conversation_id) else {
+            return;
+        };
+        if start.runner_id.trim().is_empty() || start.shown_title().is_some() {
+            return;
+        }
+        let Some(title) = question_title(text) else { return };
+        start.title = Some(title);
+        if let Err(e) = super::conversations::save_start(self.ctx.as_ref(), deployment_id, conversation_id, &start) {
+            eprintln!("[relay] conversation title not stored: {e}");
+            return;
+        }
+        // The ordinary snapshot: a turn is on its way, and that is what its state should say.
+        if let Ok(Some((event, _))) = super::conversations::snapshot(&self.ctx, deployment_id, conversation_id) {
+            if let Err(e) = super::outbox::EventLog::new(self.ctx.clone()).record(deployment_id, conversation_id, event) {
+                eprintln!("[relay] conversation snapshot not recorded: {e}");
+            }
+        }
     }
 
     /// `mode` when `elevation` covers it, else the default — written into the start record so every
@@ -2071,6 +2114,7 @@ impl CommandBackend for RuntimeBackend {
                             }),
                         )
                         .map_err(|e| e.to_string())?;
+                    self.title_from_question(&deployment, &conversation, &prompt.text);
                     // RLY-3-5. The browser names attachment **ids**; the runner opens **paths**.
                     // This is the one place the two meet, and it is the same shape the desktop app
                     // sent: the staged files are listed above the question so the CLI reads them
@@ -3292,6 +3336,25 @@ mod tests {
         )
         .unwrap();
         scope.remember_conversation(A, "conv_1");
+    }
+
+    #[test]
+    fn a_question_names_its_conversation_by_its_first_twenty_characters() {
+        assert_eq!(question_title("안녕").as_deref(), Some("안녕"));
+        assert_eq!(question_title("  테스트가   왜\t느린지 \n찾아 주세요").as_deref(), Some("테스트가 왜 느린지"));
+        // Twenty characters and a mark that there was more; Korean counts by character, not byte.
+        let long = "이 저장소의 테스트가 왜 이렇게 느린지 찾아서 고쳐 주세요";
+        let title = question_title(long).unwrap();
+        assert_eq!(title, "이 저장소의 테스트가 왜 이렇게 느린…");
+        assert_eq!(title.chars().count(), 21);
+        assert_eq!(question_title(&"a".repeat(20)).as_deref(), Some("a".repeat(20).as_str()));
+        assert_eq!(question_title(&"a".repeat(21)).unwrap(), format!("{}…", "a".repeat(20)));
+        // The first line that says something; nothing unprintable; nothing at all is no title.
+        assert_eq!(question_title("\n\n  \n둘째 줄부터").as_deref(), Some("둘째 줄부터"));
+        assert_eq!(question_title("a\u{0}b\u{7}c").as_deref(), Some("abc"));
+        for empty in ["", "   ", "\n\t\n", "\u{0}\u{1}"] {
+            assert_eq!(question_title(empty), None, "{empty:?}");
+        }
     }
 
     #[tokio::test]

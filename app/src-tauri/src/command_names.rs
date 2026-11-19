@@ -19,7 +19,7 @@
 //   UI_BOOT           capabilities/ui-boot.json                   settings, confirm, logs (and
 //                     notes.json, agent.json, guide.json; modules/servers/…/ui-boot.json: main, server-*)
 //   AGENT_LOCAL       capabilities/agent-local.json               settings          local pages
-//                     (agent.json; modules/servers/…/agent-local.json: main, server-*)
+//                     (agent.json, notes.json: agent, notes; modules/servers/…/agent-local.json: main, server-*)
 //   PICKER            modules/servers/…/shell-picker.json         main, server-*    local pages
 //   CONNECTED_SERVER  servers::server_capability                  main, server-*    one remote origin
 //   STANDALONE_PAGE   modules/standalone/…/standalone.json        main, server-*    local pages

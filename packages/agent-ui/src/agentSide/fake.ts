@@ -12,7 +12,10 @@ export interface FakeAgentOptions {
   lang?: 'ko' | 'en'
   /** Pause between streamed pieces. 0 in tests. */
   stepMs?: number
-  /** What the agent can call. A call to a tool that is here first asks for permission. */
+  /**
+   * What the agent can call. A call to a tool that is here first asks for permission — `add_note`,
+   * and `update_note` (after `read_note`, which does not ask) in a conversation about a note.
+   */
   tools?: Record<string, (args: Record<string, unknown>) => Promise<unknown>>
   /** Start with two finished conversations, so the dashboard has something to count. */
   seed?: boolean
@@ -49,6 +52,7 @@ const RUNNERS: RunnerStatus[] = [
 ]
 
 const wantsNote = (text: string) => /note|메모|저장|save|add|추가/i.test(text)
+const wantsEdit = (text: string) => /고쳐|고치|수정|바꿔|다듬|rewrite|revise|fix|edit|change/i.test(text)
 
 export function createFakeAgent(opts: FakeAgentOptions = {}): AgentSide {
   const ko = (opts.lang ?? 'ko') === 'ko'
@@ -117,14 +121,31 @@ export function createFakeAgent(opts: FakeAgentOptions = {}): AgentSide {
     }
   }
 
-  async function addNoteWithPermission(id: string, title: string) {
-    const args = { title, body: ko ? '대화 중에 에이전트가 남긴 메모입니다.' : 'Left by the agent during a conversation.' }
+  const addNoteWithPermission = (id: string, title: string) =>
+    callWithPermission(id, 'add_note', { title, body: ko ? '대화 중에 에이전트가 남긴 메모입니다.' : 'Left by the agent during a conversation.' })
+
+  /**
+   * The note the conversation is about, rewritten: the line the user pointed at (the quote leading
+   * their message) is set in bold, or a line is added at the end when there is none to find.
+   */
+  async function reviseNote(id: string, noteId: string, text: string) {
+    const read = (await tools.read_note!({ id: noteId })) as { body?: unknown }
+    const body = typeof read.body === 'string' ? read.body : ''
+    const line = /^> (.+)$/m.exec(text)?.[1]?.trim()
+    const lines = body.split('\n')
+    const at = line ? lines.findIndex((l) => l.includes(line)) : -1
+    if (at >= 0) lines[at] = lines[at]!.replace(line!, `**${line}**`)
+    else lines.push(ko ? '에이전트가 더한 줄입니다.' : 'A line the agent added.')
+    return callWithPermission(id, 'update_note', { id: noteId, body: lines.join('\n') })
+  }
+
+  async function callWithPermission(id: string, name: string, args: Record<string, unknown>) {
     const key = nextKey()
-    push(id, { kind: 'tool', key, name: 'add_note', input: args })
+    push(id, { kind: 'tool', key, name, input: args })
     const request: PermissionRequestView = {
       id: `perm-${key}`,
-      toolName: 'add_note',
-      title: 'add_note',
+      toolName: name,
+      title: name,
       input: args,
       options: [
         { id: 'allow_once', label: ko ? '이번만 허용' : 'Allow once', kind: 'allow_once' },
@@ -142,15 +163,15 @@ export function createFakeAgent(opts: FakeAgentOptions = {}): AgentSide {
     update(id, (v) => ({ permissions: v.permissions.filter((p) => p.id !== request.id) }))
     const started = Date.now()
     let event: ToolDone
-    if (choice !== 'allow_once') event = { sessionId: id, name: 'add_note', source: 'host', ok: false, result: 'The user rejected this call.' }
+    if (choice !== 'allow_once') event = { sessionId: id, name, source: 'host', ok: false, result: 'The user rejected this call.' }
     else {
       try {
-        event = { sessionId: id, name: 'add_note', source: 'host', ok: true, result: JSON.stringify(await tools.add_note!(args)) }
+        event = { sessionId: id, name, source: 'host', ok: true, result: JSON.stringify(await tools[name]!(args)) }
       } catch (e) {
-        event = { sessionId: id, name: 'add_note', source: 'host', ok: false, result: String(e) }
+        event = { sessionId: id, name, source: 'host', ok: false, result: String(e) }
       }
     }
-    replace(id, key, { kind: 'tool', key, name: 'add_note', input: args, result: event.result, resultOk: event.ok, durationMs: Date.now() - started })
+    replace(id, key, { kind: 'tool', key, name, input: args, result: event.result, resultOk: event.ok, durationMs: Date.now() - started })
     for (const h of [...toolHandlers]) if (h.name === event.name) h.handler(event)
     return event.ok
   }
@@ -164,8 +185,13 @@ export function createFakeAgent(opts: FakeAgentOptions = {}): AgentSide {
     void (async () => {
       await pause(3)
       update(id, () => ({ session: { awaitingReply: false } }))
-      const about = viewOf(id).getSnapshot()?.session.context?.title
-      if (wantsNote(text) && tools.add_note) {
+      const context = viewOf(id).getSnapshot()?.session.context
+      const about = context?.title
+      if (context?.kind === 'note' && wantsEdit(text) && tools.read_note && tools.update_note) {
+        await stream(id, ko ? '메모를 읽고 고치겠습니다.' : "I'll read the note and change it.")
+        const saved = !l.stopped && (await reviseNote(id, context.id, text))
+        if (!l.stopped) await stream(id, saved ? (ko ? '메모를 고쳤습니다.' : 'The note is changed.') : ko ? '메모는 고치지 않았습니다.' : 'I did not change the note.')
+      } else if (wantsNote(text) && tools.add_note) {
         await stream(id, ko ? '좋습니다. 이어서 할 일을 메모로 남기겠습니다.' : "Sure. I'll leave a follow-up note.")
         const saved = !l.stopped && (await addNoteWithPermission(id, about ? (ko ? `후속: ${about}` : `Follow-up: ${about}`) : ko ? '새 메모' : 'New note'))
         if (!l.stopped) await stream(id, saved ? (ko ? '메모를 저장했습니다.' : 'The note is saved.') : ko ? '메모는 저장하지 않았습니다.' : 'I did not save the note.')

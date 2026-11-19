@@ -365,9 +365,9 @@ fn the_capability_files_say_what_the_groups_say() {
     assert_eq!(app_permissions(picker), expected(names::PICKER));
     assert_eq!(app_permissions(standalone_entry), expected(names::STANDALONE_ENTRY));
     // The notes, agent and guide windows' files are the union of their page's groups (contract.md).
-    // The memo window's: its own commands and boot — no agent connection, no app navigation.
+    // The memo window's: its own commands, the agent connection for its small chat, and boot — no app navigation.
     let page_groups = [names::APP_NAV, names::AGENT_LOCAL, names::UI_BOOT].concat();
-    assert_eq!(app_permissions(notes), expected(&[names::NOTES, names::UI_BOOT].concat()));
+    assert_eq!(app_permissions(notes), expected(&[names::NOTES, names::AGENT_LOCAL, names::UI_BOOT].concat()));
     assert_eq!(app_permissions(agent), expected(&page_groups));
     // The runner guide's: its own two, opening the settings window and boot — not the agent connection.
     assert_eq!(app_permissions(guide), expected(&[names::RUNNER_GUIDE, names::APP_NAV, names::UI_BOOT].concat()));
@@ -1008,13 +1008,13 @@ fn an_absent_modules_commands_are_neither_registered_nor_granted() {
 
 /// Each of the app's own windows, on a local page, reaches exactly what its page is given
 /// (contract.md) among every command this build registers — nothing more, nothing less — and a
-/// remote page in it reaches nothing. The plugin side too: the system browser for the agent and
-/// settings pages, events for settings alone, and none of the commands no page should hold.
+/// remote page in it reaches nothing. The plugin side too: the system browser for the agent,
+/// settings and memo pages, events for settings alone, and none of the commands no page should hold.
 #[test]
 fn each_app_window_reaches_exactly_its_pages_commands() {
     let page = [names::APP_NAV, names::AGENT_LOCAL, names::UI_BOOT].concat();
     let cases: [(&str, Vec<&str>); 6] = [
-        ("notes", [names::NOTES, names::UI_BOOT].concat()),
+        ("notes", [names::NOTES, names::AGENT_LOCAL, names::UI_BOOT].concat()),
         ("agent", page),
         ("guide", [names::RUNNER_GUIDE, names::APP_NAV, names::UI_BOOT].concat()),
         ("settings", [names::APP_WINDOWS, names::AGENT_LOCAL, names::APP_NAV, names::UI_BOOT].concat()),
@@ -1035,7 +1035,7 @@ fn each_app_window_reaches_exactly_its_pages_commands() {
             }
             assert_eq!(
                 allowed(authority, "plugin:opener|open_url", window, &Origin::Local),
-                matches!(*window, "agent" | "settings"),
+                matches!(*window, "agent" | "settings" | "notes"),
                 "{window}: opener"
             );
             for command in ["plugin:event|listen", "plugin:event|unlisten"] {
@@ -1068,15 +1068,15 @@ fn an_app_windows_bundled_page_reaches_the_agent_commands_only_as_the_committed_
                 .unwrap_or_else(|| panic!("{command} in {window} is granted"))
         };
         for command in names::AGENT_LOCAL {
-            for window in ["agent", "settings"] {
+            for window in ["agent", "settings", "notes"] {
                 assert!(caller_is_local(&resolve(command, window)), "{command} in {window}");
                 assert!(!allowed(authority, command, window, &remote("https://issue.example.com/")), "{command} remote in {window}");
             }
-            // The app's own screen and the runner guide hold no agent command.
-            for window in ["notes", "guide"] {
-                assert!(!allowed(authority, command, window, &Origin::Local), "{command} in {window}");
-            }
+            // The runner guide holds no agent command.
+            assert!(!allowed(authority, command, "guide", &Origin::Local), "{command} in guide");
         }
+        // The memo window holds the agent but no app navigation.
+        assert!(!allowed(authority, "open_app_window", "notes", &Origin::Local), "open_app_window in notes");
         let local = resolve("agent_window_attach", label);
 
         commit("tauri://localhost/agent.html");
