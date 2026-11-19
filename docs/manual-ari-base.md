@@ -128,7 +128,7 @@
 | 봉투 벡터 | **된다** — `app/spike/crypto/vectors.json`(v1, 바이트 그대로)과 v2 봉투 사례 8개 `vectors-v2.json`. `node app/spike/crypto/gen-v2-envelope-cases.mjs --check` 가 v1 을 재현한 뒤 v2 파일을 대조한다. Rust·TS 테스트가 두 파일을 다 재현한다 | P3 |
 | agent-client 테스트 `yarn test:relay` | **된다** — 20 파일, 428 통과·건너뜀 0. 대상은 `src/{relay,transport,stores,ask}/**/*.test.ts`. 컴퓨터가 바쁘면 시간에 기대는 테스트가 가끔 하나 실패한다 — 다시 돌리면 지나간다 | P9 |
 | agent-client 타입 검사 `yarn workspace @ari/agent-client type-check` | **된다** — `tsc` 오류 0. 패키지 진입점은 `@ari/agent-client`(`src/index.ts`)와 시험용 `@ari/agent-client/testing`(`DeviceDouble`·`FakeAgentTransport`·`FakeTarget`) | P5 |
-| Rust 테스트 `cargo test --no-fail-fast` (`app/src-tauri`) | **된다** — 기본 구성 **1,069** 통과·0 실패·0 무시, 모든 모듈 구성(`ARI_MODULES=all … --features standalone`) **1,276** 통과·0 실패. 두 구성 모두 `cargo check --all-targets` 경고 0(경고는 `CARGO_TERM_COLOR=never` 로 센다). 기본 구성의 수가 적은 것은 서버 창·단독버전의 테스트가 그 모듈 뒤로 갔기 때문이다. `standalone` 의 실제 서버 시험은 `server/` 에 `npm ci --ignore-scripts` 가 되어 있어야 돈다. 앱을 띄우지 않고 macOS 에서 돌렸다 | P9 |
+| Rust 테스트 `cargo test --no-fail-fast` (`app/src-tauri`) | **된다** — 기본 구성 **1,070** 통과·0 실패·0 무시, `servers` 만 켠 구성 **1,157**, 모든 모듈 구성(`ARI_MODULES=all … --features standalone`) **1,277** 통과·0 실패. 세 구성 모두 `cargo check --all-targets` 경고 0(경고는 `CARGO_TERM_COLOR=never` 로 센다). 기본 구성의 수가 적은 것은 서버 창·단독버전의 테스트가 그 모듈 뒤로 갔기 때문이다. `standalone` 의 실제 서버 시험은 `server/` 에 `npm ci --ignore-scripts` 가 되어 있어야 돈다. 앱을 띄우지 않고 macOS 에서 돌렸다 | P9 |
 | Windows 빌드 | 확인하지 못했다 — P1·P2·P7 을 한 컴퓨터에 Windows 대상이 없었다. P1·P2 는 `#[cfg(windows)]` 블록을 건드리지 않았다. P7 통합은 Windows 전용 코드를 지웠다 — `standalone/vc_runtime_win.rs`(파일째), `standalone/vc_runtime.rs` 의 Windows 블록, `standalone/commands.rs` 의 `#[cfg(windows)]`/`#[cfg(not(windows))]` `runtime_step` 둘, `Cargo.toml` 의 `windows` 크레이트 기능 목록(지금은 기능 없이 `windows = "0.62"`, `shell/content_filter.rs` 가 `windows::core::PWSTR` 만 쓴다). `standalone/server.rs` 의 `creation_flags` 블록은 그대로다 | 다음 Windows 빌드 때 — 기능 목록부터 본다 |
 | 스크립트 테스트 | **된다** — 모듈 풀이 4, 버전 스크립트 17, 릴리스 대상·화면 페이지 집합 검사 85, 프로덕션 React 부팅 사례 6. 앱 화면 `yarn --cwd app test` 92 통과 | P9 |
 | Astryx 확인 페이지 | 별도 P0 시험대를 삭제하고 실제 React 화면과 `yarn --cwd app gallery` 로 대체했습니다. 갤러리는 프로덕션 빌드에 들어가지 않습니다 | P6 |
@@ -186,7 +186,7 @@ P6 화면 검증: `yarn --cwd app test` 49 통과, `tsc --noEmit`·프로덕션/
 | P6 | 앱 번들 화면(React) — 홈·에이전트 탭·설정(계정·러너)·로그·단독버전. 서버 없이 앱 자체 화면에서 대화 | **화면 전환·P4 연결 끝남** — 설정 창의 계정·러너·역할·폴더 설정이 실제 명령에 이어졌다. 저장소 초기화만 없다. 실제 앱 실행은 사람이 확인한다 |
 | P7 | `server/` 재작성(Postgres 없음) — 서비스·라우트·도구 등록부 `/api/mcp`, 메모 예제, 단독버전 패키지 | **서버 쪽 먼저 끝남** — 서버 재작성, 앱 쪽 통합(첫 실행 폼·VC++ 런타임 삭제, 토큰 S-17, 되돌리기 막기 S-33), 패키지 빌드·실행. 도구 연결은 P4 가 했다. 남은 것: 단독버전 창에서 한 턴 대화하는 사람 확인 |
 | P8 | 릴리스 스크립트가 `brand.json` 을 읽음. 다른 `brand.json` 으로 빌드했을 때 옛 식별자 0 건 | **끝남**(이름) — 릴리스 스크립트는 `brand.json` 을 읽고, `yarn check:brand` 는 허용 목록 밖 0 건(§3.3). 실제 서명 릴리스는 하지 않았다 |
-| P9 | 앱 우선(설계서 r9) — 메모 예제를 앱 안으로, 기본 창(메모·대화·설정 + 로그·확인)과 첫 실행 안내, 선택 모듈 `servers`·`standalone` | **끝남**(2026-11-19) — 두 구성이 각각 초록(Rust 기본 1,069·모든 모듈 1,276, 경고 0), CI 는 기본·`servers`·모든 모듈 세 구성. 러너 감지가 키가 필요한 루프백 서버를 찾는다. 실제 창 확인은 사람이 한다(§3.4) |
+| P9 | 앱 우선(설계서 r9) — 메모 예제를 앱 안으로, 기본 창(메모·대화·설정 + 로그·확인)과 첫 실행 안내, 선택 모듈 `servers`·`standalone` | **끝남**(2026-11-19) — 세 구성이 각각 초록(Rust 기본 1,070·`servers` 1,157·모든 모듈 1,277, 경고 0), CI 는 기본·`servers`·모든 모듈 세 구성. 러너 감지가 키가 필요한 루프백 서버를 찾는다. 실제 창 확인은 사람이 한다(§3.4) |
 | I1~I6 | 이슈트래커를 아리베이스 위로 — T3 서버 계약(I1), 이슈트래커 웹의 v2 경로(I2), 원격 MCP(I3), 선택 모듈 `jobs`·`git`(I4), 이슈트래커 `brand.json` 으로 배포(I5), 옛 코드 삭제(I6) | P8 뒤 |
 
 ### 3.3 식별자 — 이슈트래커에서 분리된 것과 남은 이름
