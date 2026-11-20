@@ -3,6 +3,12 @@
 > For: developers who fork this repository to build their own app. It covers what is here, how to use it, and where to put your own code.
 > Ari Base has not had its first release yet and is still changing. Where this document and the code disagree, the code is right.
 
+## At a glance
+
+- **What it is**: a desktop app template (Tauri + React) that talks to AI agents on your computer. No server.
+- **To make your app**: change `brand.json`, replace the sample `notes/` with your feature, leave `base/` alone, and keep `yarn verify` green.
+- **Read first**: §1 (seven steps). Then §6.2 when you add your feature. Everything else is reference — look things up when you need them.
+
 > ### Two rules when you run the app
 > 1. **Connect only the app's own screens and your own standalone version.** Do not add other remote servers to the server list (optional module `servers`).
 > 2. **Register only repositories you trust as work folders.** A CLI agent runs in that folder and reads the files in it.
