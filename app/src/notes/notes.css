@@ -1,0 +1,232 @@
+/* The memo sample's styles, after the base's (`base/styles.css`): imported by its screen (Notes.tsx).
+   Every page carries them — the pages share one stylesheet — so each rule names a memo class. */
+/* Notes: the list on the canvas, the open note on one surface panel beside it. */
+.notes-app {
+  display: grid;
+  grid-template-columns: minmax(240px, 320px) minmax(0, 1fr);
+  height: 100dvh;
+  background: var(--screen-canvas);
+}
+.notes-pane {
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  min-width: 0;
+}
+.notes-pane-head {
+  display: flex;
+  align-items: center;
+  gap: var(--spacing-2);
+  padding: var(--spacing-4) var(--spacing-3) var(--spacing-3) var(--spacing-4);
+}
+.notes-pane-head > :first-child {
+  flex: 1;
+  min-width: 0;
+}
+.notes-pane > [role='alert'],
+.notes-pane > .loading,
+.notes-pane > :not(.notes-pane-head):not(.notes-list) {
+  margin: 0 var(--spacing-3) 0 var(--spacing-4);
+}
+.notes-list {
+  list-style: none;
+  margin: 0;
+  padding: 0 var(--spacing-3) var(--spacing-4) var(--spacing-4);
+  overflow: auto;
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  gap: var(--spacing-1);
+}
+.note-row {
+  all: unset;
+  box-sizing: border-box;
+  width: 100%;
+  display: flex;
+  flex-direction: column;
+  gap: var(--spacing-1);
+  padding: var(--spacing-3);
+  border-radius: var(--radius-element);
+  border: 1px solid transparent;
+  cursor: default;
+  color: var(--screen-text);
+}
+.note-row:hover {
+  background: var(--color-overlay-hover);
+}
+.note-row[aria-current] {
+  background: var(--screen-surface);
+  border-color: var(--screen-border);
+}
+.note-row:focus-visible {
+  outline: 2px solid var(--color-accent);
+  outline-offset: 1px;
+}
+.note-row-title {
+  display: flex;
+  align-items: center;
+  gap: var(--spacing-1);
+  min-width: 0;
+}
+.note-row-title > * {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.pin-mark {
+  flex: none;
+  color: var(--color-text-secondary);
+}
+.note-row-meta {
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+  overflow-wrap: anywhere;
+}
+.note-row-meta > * + *::before {
+  content: ' · ';
+}
+.note-pane {
+  /* The column left of the note's text where the agent's line button stands (AgentLineButton):
+     its 24px and some air. The title stands at the text's edge. */
+  --note-gutter: 40px;
+  margin: var(--spacing-3) var(--spacing-3) var(--spacing-3) 0;
+  background: var(--screen-surface);
+  border: 1px solid var(--screen-border);
+  border-radius: var(--radius-container);
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  min-width: 0;
+  overflow: hidden;
+}
+.note-pane > [role='alert'] {
+  margin: var(--spacing-3) var(--spacing-6) 0;
+}
+.note-pane-head {
+  display: flex;
+  align-items: center;
+  gap: var(--spacing-3);
+  padding: var(--spacing-4) var(--spacing-4) var(--spacing-3) var(--note-gutter);
+}
+/* The title and, right after it, its save status; the buttons stay at the far end. */
+.note-heading {
+  flex: 1 1 auto;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  gap: var(--spacing-3);
+}
+/* The title field is as wide as its text, up to the room there is: a hidden copy of the text sizes
+   the one grid cell both stand in (WKWebView has no `field-sizing: content`). */
+.note-title-fit {
+  display: inline-grid;
+  min-width: 0;
+  color: var(--screen-text);
+  font-family: var(--font-family-heading);
+  font-size: var(--text-heading-2-size);
+  font-weight: 600;
+}
+.note-title-fit::after {
+  content: attr(data-text) ' ';
+  grid-area: 1 / 1;
+  visibility: hidden;
+  white-space: pre;
+  overflow: hidden;
+}
+.note-title {
+  grid-area: 1 / 1;
+  min-width: 0;
+  width: 100%;
+  border: 0;
+  padding: 0;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  outline: none;
+}
+.save-status {
+  flex: none;
+  white-space: nowrap;
+}
+.note-pane-head > .actions {
+  flex: none;
+  flex-wrap: nowrap;
+}
+/* A chosen work folder shows its name beside its icon, cut short (the whole name is in the tooltip). */
+.note-folder {
+  max-width: 12rem;
+}
+.note-folder > span {
+  min-width: 0;
+}
+.note-editor {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+}
+/* The rich text field fills the pane: its toolbar sits flush under the title, the text scrolls. */
+.note-editor > .astryx-field,
+.note-editor > .astryx-field > div,
+.note-editor .astryx-rich-text-editor {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+}
+.note-editor .astryx-rich-text-editor {
+  border: 0;
+  border-top: 1px solid var(--screen-border);
+  border-radius: 0;
+  background: transparent;
+  box-shadow: none;
+  outline: none;
+}
+.note-editor .astryx-rich-text-editor > div > .astryx-section {
+  padding-inline: var(--spacing-4);
+}
+.note-editor .astryx-rich-text-editor > div:has([data-lexical-editor]) {
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+  display: flex;
+  flex-direction: column;
+  padding: var(--spacing-4) 0 var(--spacing-6);
+}
+.note-editor .astryx-rich-text-editor > div:has([data-lexical-editor]) > div {
+  flex: 1 0 auto;
+  display: flex;
+  flex-direction: column;
+}
+.note-editor [data-lexical-editor] {
+  flex: 1 0 auto;
+  line-height: 1.7;
+}
+/* The text's sides are its own padding — the gutter on the left — not the scroller's: the line
+   button follows the pointer across the whole row, gutter and end margin too. The design system
+   zeroes the editor's padding at a higher weight than a page's rule. Its placeholder (the editor
+   wraps it once, and it is placed at the wrapper's corner) lines up with the first line. */
+.note-editor [data-lexical-editor],
+.note-editor [data-lexical-editor] + [aria-hidden='true'] > [aria-hidden='true'] {
+  padding-inline: var(--note-gutter) var(--spacing-6) !important;
+}
+/* The design system holds a document's prose to a reading measure (680px) while its code and
+   tables span the editor. A note fills its pane: every block is as wide as the pane. */
+.note-editor [data-lexical-editor] :is(p, h1, h2, h3, h4, h5, h6, blockquote, ul, ol) {
+  max-width: none;
+}
+/* Markdown has no underline: the editor keeps none (MarkdownEditor.tsx), so its button is left out. */
+.note-editor [role='toolbar'] button:is([aria-label='Underline'], [aria-label='밑줄']) {
+  display: none;
+}
+.note-pane-empty {
+  margin: auto;
+  padding: var(--spacing-6);
+}
+@media (max-width: 768px) {
+  .notes-app {
+    grid-template-columns: minmax(200px, 260px) minmax(0, 1fr);
+  }
+}

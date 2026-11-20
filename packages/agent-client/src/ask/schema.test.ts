@@ -1,4 +1,4 @@
-// The TypeScript twin of `server/schema.js` and the Rust `toolhost::schema`. The shared cases decide
+// The TypeScript twin of `server/base/schema.js` and the Rust `toolhost::schema`. The shared cases decide
 // what loads and what each value's first error is; the rest pins what only askJson relies on.
 
 import { readFileSync } from 'node:fs'

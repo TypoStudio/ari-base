@@ -1,4 +1,4 @@
-import '../src/styles.css'
+import '../src/base/styles.css'
 import { useEffect, useMemo, useState } from 'react'
 import { createRoot } from 'react-dom/client'
 import { Theme } from '@astryxdesign/core/theme'
@@ -7,8 +7,8 @@ import { Button } from '@astryxdesign/core/Button'
 import { Selector } from '@astryxdesign/core/Selector'
 import { Text } from '@astryxdesign/core/Text'
 import { AgentUiI18nProvider } from '@ari/agent-ui'
-import { App, type ScreenName } from '../src/App'
-import { createFakeApi, type FakeState } from '../src/platform/fake'
+import { App, type ScreenName } from '../src/base/App'
+import { createFakeApi, type FakeState } from '../src/base/platform/fake'
 function Gallery() {
   const [screen, setScreen] = useState<ScreenName>('notes')
   const [state, setState] = useState<FakeState>('ready')

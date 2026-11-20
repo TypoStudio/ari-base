@@ -1,7 +1,7 @@
 {
   "$schema": "../../../gen/schemas/desktop-schema.json",
   "identifier": "standalone-entry",
-  "description": "The picker's way to the 단독버전 page, in the windows that show servers. Local pages only, like shell-picker, whose list it was part of. The standalone module's: not in tauri.conf.json, granted at startup by shell::module_capabilities only in a build with that module. Listed in src/command_names.rs (STANDALONE_ENTRY); a test holds the two equal.",
+  "description": "The picker's way to the 단독버전 page, in the windows that show servers. Local pages only, like shell-picker, whose list it was part of. The standalone module's: not in tauri.conf.json, granted at startup by shell::module_capabilities only in a build with that module. Listed in src/base/command_names.rs (STANDALONE_ENTRY); a test holds the two equal.",
   "windows": [
     "main",
     "server-*"

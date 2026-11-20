@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Builds a signed screen bundle: the Vite output of `app/src`, which installed apps pick up at their
-# next launch without being reinstalled (`src-tauri/src/ui_update.rs`).
+# next launch without being reinstalled (`src-tauri/src/base/ui_update.rs`).
 #
 #   TAURI_SIGNING_PRIVATE_KEY=<private key> TAURI_SIGNING_PRIVATE_KEY_PASSWORD=<its password> \
 #     app/scripts/build-ui-bundle.sh

@@ -1,6 +1,6 @@
 //! The measurements design §9 gates the rollout on (RLY-5-6).
 //!
-//! `src/metrics.rs` has its own unit tests for the arithmetic — percentiles, the 200-sample window,
+//! `src/base/metrics.rs` has its own unit tests for the arithmetic — percentiles, the 200-sample window,
 //! per-deployment isolation. What those cannot check is the thing that actually breaks: **whether
 //! the hooks are wired to the code that does the work.** A registry nobody calls reports zeros
 //! forever, and every threshold in `docs/relay-rollout.md` would be met by a relay that never ran.

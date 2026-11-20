@@ -15,9 +15,9 @@ AG-UI 대응표: [`docs/public/protocol-ag-ui-mapping.md`](../docs/public/protoc
 | `protocol/fixtures/variants/*.json` | 같은 유형의 두 번째 예시(선택 필드를 비우거나 채운 모양) |
 | `protocol/fixtures/capabilities/capabilities.json` | 기능표. Rust 가 쓰고 TS 가 읽는다 |
 | `protocol/check-fixtures.mjs` | fixture 가 이 문서를 벗어나지 않았는지 검사(`yarn check-fixtures`) |
-| `protocol/schema-cases.json` | 도구 인자 스키마 부분집합의 공용 사례. `server/schema.js`·Rust `toolhost::schema`·`agent-client` 의 `ask/schema.ts` 가 함께 돌린다 |
+| `protocol/schema-cases.json` | 도구 인자 스키마 부분집합의 공용 사례. `server/base/schema.js`·Rust `toolhost::schema`·`agent-client` 의 `ask/schema.ts` 가 함께 돌린다 |
 | `app/spike/crypto/vectors.json` · `vectors-v2.json` | 봉투 바이트 벡터. v1 파일은 그대로 두고 v2 봉투 사례를 옆에 둔다(§7) |
-| `app/src-tauri/src/runtime/protocol.rs` | serde 구조체 |
+| `app/src-tauri/src/base/runtime/protocol.rs` | serde 구조체 |
 | `packages/agent-client/src/relay/protocol.ts` | TS 타입 |
 
 바이트 배치(전사본·AAD·nonce·서명 페이로드)는 §2.1 과 `app/spike/crypto/` 의 벡터가 정본이다. 여기서는 그 배치에
@@ -378,7 +378,7 @@ model? }` 이다 — `chat` 은 대화 선택기가 먼저 고르는 러너, `wo
 #### `metrics.get`
 
 응답은 **정수 필드만** 있다. 대화·명령·화면 식별자는 하나도 들어가지 않으며, 명령을 보낸 그 origin 의 수치만
-돌려준다. 필드 목록은 `app/src-tauri/src/metrics.rs` 가 정본이고 fixture 로 고정하지 않는다 — 수신자는 모든 필드를
+돌려준다. 필드 목록은 `app/src-tauri/src/base/metrics.rs` 가 정본이고 fixture 로 고정하지 않는다 — 수신자는 모든 필드를
 선택으로 읽는다.
 
 ### 3.3. `expectedRevision` 의 의미

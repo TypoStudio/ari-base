@@ -1,5 +1,5 @@
 {
-  "comment": "Written by app/src-tauri/src/capabilities.rs and read by packages/agent-client/src/transport/LocalRelayTransport.test.ts. Regenerate with RELAY_REGEN_FIXTURES=1 cargo test capabilities (in app/src-tauri).",
+  "comment": "Written by app/src-tauri/src/base/capabilities.rs and read by packages/agent-client/src/transport/LocalRelayTransport.test.ts. Regenerate with RELAY_REGEN_FIXTURES=1 cargo test capabilities (in app/src-tauri).",
   "features": {
     "accounts": "native",
     "attachments": "direct",

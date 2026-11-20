@@ -2,7 +2,10 @@
 // The server. The desktop app starts it as a child process (the standalone) and the same file
 // runs a remote deployment. This file is the run contract — environment, stdout events, stdin
 // commands, exit codes, the data folder — described in README.md; the app's side of it is
-// app/src-tauri/src/standalone/server.rs. Keep the three in step.
+// app/src-tauri/src/base/standalone/server.rs. Keep the three in step.
+//
+// It is also where the base (base/) meets the sample (notes/): the sample's REST routes, agent tools
+// and migrations are wired here. A fork swaps them for its own feature's.
 import crypto from "node:crypto";
 import fs from "node:fs";
 import http from "node:http";
@@ -11,10 +14,10 @@ import path from "node:path";
 import readline from "node:readline";
 import util from "node:util";
 import { DatabaseSync } from "node:sqlite";
-import { EXIT, StartError, loadConfig } from "./config.js";
-import { createAuth } from "./auth.js";
-import { openDatabase } from "./db.js";
-import { createApp } from "./http.js";
+import { EXIT, StartError, loadConfig } from "./base/config.js";
+import { createAuth } from "./base/auth.js";
+import { openDatabase } from "./base/db.js";
+import { createApp } from "./base/http.js";
 
 const CONTRACT = 1;
 // Below the macOS/Windows ephemeral range (49152+), so another program's outgoing connection is
@@ -184,12 +187,15 @@ async function main() {
 
   const dbFile = path.join(config.dataDir, "app.db");
   progress(fs.existsSync(dbFile) ? "data-check" : "data-init");
-  const { db, fresh, applied } = openDatabase(dbFile);
+  const { db, fresh, applied } = openDatabase(dbFile, path.join(HERE, "notes", "migrations"));
   mark("data");
 
   const auth = createAuth(config);
   if (auth.mode === "none") log("WARN", "[server] AUTH_MODE=none: every local program can use the API");
-  const onRequest = await createApp({ origin, slug, productName, version: pkg.version, auth, db, webDir: config.webDir, log });
+  // Loaded here, not at the top: a sample module that does not load is reported as any other failed
+  // start (the `error` event, server.log), rather than ending the process before it can say anything.
+  const [{ default: routes }, { default: tools }] = await Promise.all([import("./notes/routes.js"), import("./notes/tools.js")]);
+  const onRequest = await createApp({ origin, slug, productName, version: pkg.version, auth, db, webDir: config.webDir, log, routes, tools });
 
   let stopping = false;
   let server = null;

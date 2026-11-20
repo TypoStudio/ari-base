@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 // Plays the desktop app's side of the run contract (README.md) against a built Standalone package,
 // or against this checkout, and checks it end to end. The app's own side is
-// app/src-tauri/src/standalone/server.rs; test/contract.test.js covers the same contract in the
+// app/src-tauri/src/base/standalone/server.rs; test/base/contract.test.js covers the same contract in the
 // unit tests, and this script is the same steps against what a package actually ships.
 //
 //   node server/scripts/run-package.mjs --pkg <out>/stage/darwin-arm64 [--data DIR] [--keep]

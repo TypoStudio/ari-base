@@ -1,0 +1,14 @@
+/* The notes card's layout rules, after base/web.css (main.tsx). Theme custom properties only; `web-` prefix. */
+.web-note {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--spacing-3);
+  align-items: flex-start;
+  justify-content: space-between;
+  padding-block: var(--spacing-3);
+  border-top: 1px solid var(--color-border);
+}
+.web-note > :first-child { flex: 1 1 280px; min-width: 0; }
+.web-add { display: flex; gap: var(--spacing-2); align-items: center; }
+.web-add > :first-child { flex: 1 1 auto; min-width: 0; }
+.web-add > :last-child { flex: none; }

@@ -1,6 +1,6 @@
 //! The runner, settings and template group over the loopback, end to end (RLY-3-1).
 //!
-//! `src/runtime/runners.rs`'s own tests cover vetting and the store. This file covers the two
+//! `src/base/runtime/runners.rs`'s own tests cover vetting and the store. This file covers the two
 //! things they cannot, both of them about the **sealed** reply — the envelope is all there is
 //! between an answer and whatever else is listening on the loopback interface:
 //!

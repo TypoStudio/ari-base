@@ -1,0 +1,434 @@
+@import '@astryxdesign/core/reset.css';
+@import '@astryxdesign/core/astryx.css';
+@import '@astryxdesign/theme-neutral/theme.css';
+@import '@astryxdesign/richtext/richtext.css';
+@import '@ari/agent-ui/agent-ui.css';
+@import './tokens.css';
+/* Hallmark · pre-emit critique: P4 H4 E4 S4 R5 V4
+ * Existing system: Astryx neutral. Desktop utility, open workspace + quiet grouped forms.
+ * No promotional sections; restrained type and spacing follow the shared conversation UI.
+ */
+html,
+body {
+  margin: 0;
+  min-width: 0;
+  overflow-x: clip;
+}
+body {
+  background: var(--screen-background);
+  color: var(--screen-text);
+  font-family: var(--screen-font);
+}
+* {
+  box-sizing: border-box;
+}
+/* A hint is fainter than what was typed, in every field: an input, the rich text editor, the
+   message box. The theme's own rule gives each the secondary text colour, at a higher weight. */
+::placeholder,
+[data-lexical-editor] + [aria-hidden='true'] > [aria-hidden='true'],
+.aui-composer-input > [aria-hidden='true'] {
+  color: var(--screen-placeholder) !important;
+}
+/* An app, not a document: labels, headings and buttons are not text to select. What a person
+   reads or copies is — a conversation, a note, a log, an error, an address — and fields always are. */
+body {
+  -webkit-user-select: none;
+  user-select: none;
+}
+input,
+textarea,
+[contenteditable='true'],
+pre,
+code,
+.exact-text,
+.log-lines,
+.aui-timeline,
+.aui-tool-detail,
+.aui-diff,
+.aui-perm-section,
+.aui-perm-error,
+.aui-notice-text,
+.aui-composer-status,
+.aui-toast-text,
+.astryx-markdown,
+.astryx-code-block,
+.astryx-banner,
+[role='log'],
+[role='alert'] {
+  -webkit-user-select: text;
+  user-select: text;
+}
+/* …but not the controls drawn among it (copy, expand). */
+:is(.aui-timeline, .aui-perm-section, .aui-notice, .astryx-code-block, .astryx-banner) button {
+  -webkit-user-select: none;
+  user-select: none;
+}
+/* A tool row is a button when it has detail to open; the command or path in it is content all the same. */
+.aui-timeline button :is(.aui-tool-name, .aui-tool-hint) {
+  -webkit-user-select: text;
+  user-select: text;
+}
+button,
+input {
+  font: inherit;
+}
+h1,
+h2,
+h3 {
+  font-style: normal;
+  overflow-wrap: anywhere;
+  min-width: 0;
+}
+[hidden] {
+  display: none !important;
+}
+.bundled-app {
+  font-family: var(--screen-font);
+  min-height: 100dvh;
+  background: var(--screen-background);
+}
+.app-bar {
+  min-height: 64px;
+  padding: var(--spacing-3) var(--spacing-7);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  border-bottom: 1px solid var(--screen-border);
+  gap: var(--spacing-3);
+}
+.page {
+  width: min(100%, 1060px);
+  margin: 0 auto;
+  padding: var(--spacing-8) var(--spacing-7);
+  display: flex;
+  flex-direction: column;
+  gap: var(--spacing-6);
+  min-width: 0;
+}
+.screen-head {
+  display: flex;
+  align-items: start;
+  justify-content: space-between;
+  gap: var(--spacing-4);
+}
+.screen-head > div {
+  display: flex;
+  flex-direction: column;
+  gap: var(--spacing-2);
+  min-width: 0;
+}
+.stack {
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  gap: var(--spacing-4);
+  min-width: 0;
+}
+.actions {
+  display: flex;
+  align-items: center;
+  gap: var(--spacing-2);
+  flex-wrap: wrap;
+}
+.actions button {
+  white-space: nowrap;
+}
+/* A dialog's buttons sit at its end, the way out (Cancel) last. The design system's own alert
+   dialog draws Cancel first; it is moved to the same place. */
+dialog .actions {
+  justify-content: flex-end;
+}
+.astryx-alert-dialog button[data-autofocus] {
+  order: 1;
+}
+/* One environment variable: its name, its value, and the button that removes it. */
+.env-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr) auto;
+  align-items: center;
+  gap: var(--spacing-2);
+}
+/* A field with its button on the field's own line. */
+.model-add {
+  display: flex;
+  align-items: flex-end;
+  gap: var(--spacing-2);
+}
+.model-add > :first-child {
+  flex: 1;
+  min-width: 0;
+}
+/* The row's actions never shrink, so on a narrow screen they move under the name instead of hiding it. */
+.server-list .astryx-list-item {
+  flex-wrap: wrap;
+  row-gap: var(--spacing-2);
+}
+.server-list .astryx-list-item > :first-child {
+  min-width: 12rem;
+}
+.loading {
+  display: flex;
+  align-items: center;
+  gap: var(--spacing-3);
+  padding: var(--spacing-5);
+}
+.home-start {
+  padding: var(--spacing-6) 0 var(--spacing-8);
+  border-bottom: 1px solid var(--screen-border);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--spacing-6);
+}
+.home-start > div {
+  display: flex;
+  align-items: start;
+  flex-direction: column;
+  gap: var(--spacing-3);
+}
+.home-columns {
+  display: grid;
+  grid-template-columns: minmax(0, 2fr) minmax(0, 1fr);
+  align-items: start;
+  gap: var(--spacing-7);
+}
+/* The conversation window: the list on the left, the open conversation filling the rest, edge to
+   edge and as tall as the window (under the app bar where there is one). */
+.bundled-app:has(> .agent-page) {
+  height: 100dvh;
+  display: flex;
+  flex-direction: column;
+}
+.agent-page {
+  flex: 1;
+  min-height: 0;
+  display: grid;
+  grid-template-columns: 280px minmax(0, 1fr);
+  grid-template-rows: minmax(0, 1fr);
+  background: var(--screen-surface);
+}
+.session-rail {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+  border-right: 1px solid var(--screen-border);
+}
+.rail-head {
+  flex: none;
+  min-height: 52px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--spacing-2);
+  padding: var(--spacing-3) var(--spacing-3) var(--spacing-3) var(--spacing-4);
+  border-bottom: 1px solid var(--screen-border);
+}
+.rail-title {
+  margin: 0;
+  font-family: var(--font-family-heading);
+  font-size: var(--text-label-size);
+  font-weight: 600;
+  white-space: nowrap;
+}
+.rail-status {
+  flex: none;
+  padding: var(--spacing-2) var(--spacing-4);
+  border-bottom: 1px solid var(--screen-border);
+}
+.rail-list {
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+}
+.conversation {
+  min-width: 0;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+}
+.conversation > [role='alert'] {
+  flex: none;
+  margin: var(--spacing-3) var(--spacing-4) 0;
+}
+.conversation > .aui-chat {
+  flex: 1 1 0;
+  height: auto;
+}
+.conversation-empty {
+  margin: auto;
+  padding: var(--spacing-6);
+}
+.settings-page {
+  max-width: 900px;
+}
+/* The chat window: a title strip, then the small chat filling the window. */
+.chat-page {
+  display: flex;
+  flex-direction: column;
+  height: 100dvh;
+  background: var(--screen-surface);
+}
+.chat-page > :not(.chat-page-head):not(.aui-mini) {
+  margin: auto;
+}
+.chat-page-head {
+  flex: none;
+  padding: var(--spacing-2) var(--spacing-4);
+  border-bottom: 1px solid var(--screen-border);
+  font-weight: var(--font-weight-semibold);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.guide-page {
+  max-width: none;
+  min-height: 100dvh;
+  justify-content: center;
+  padding: var(--spacing-5);
+}
+.guide-page > .runner-guide {
+  padding: var(--spacing-6);
+  background: var(--screen-surface);
+  border: 1px solid var(--screen-border);
+  border-radius: var(--radius-container);
+}
+.conversation-guide {
+  margin: auto;
+  width: min(100%, 560px);
+  padding: var(--spacing-6);
+}
+.settings-tabs {
+  display: flex;
+  gap: var(--spacing-2);
+  flex-wrap: wrap;
+  padding-bottom: var(--spacing-4);
+  border-bottom: 1px solid var(--screen-border);
+}
+.settings-tabs button {
+  white-space: nowrap;
+}
+.standalone-page {
+  max-width: 860px;
+}
+.logs-page {
+  width: 100%;
+  max-width: 1500px;
+  height: 100dvh;
+}
+.log-toolbar {
+  display: flex;
+  flex-direction: column;
+  gap: var(--spacing-3);
+}
+.log-lines {
+  flex: 1;
+  min-height: 180px;
+  overflow: auto;
+  padding: var(--spacing-4);
+  background: var(--screen-surface);
+  border: 1px solid var(--screen-border);
+  border-radius: var(--radius-container);
+  font-family: var(--screen-mono);
+  font-size: var(--text-code-size);
+}
+.log-line {
+  display: grid;
+  grid-template-columns: max-content minmax(0, 1fr);
+  gap: var(--spacing-4);
+  padding: var(--spacing-2) 0;
+}
+.log-line time {
+  color: var(--color-text-secondary);
+}
+.log-line span {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.exact-text {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  tab-size: 4;
+  margin: 0;
+  font-family: var(--screen-mono);
+  font-size: var(--text-code-size);
+  line-height: 1.65;
+  color: var(--screen-text);
+}
+.confirm-page {
+  min-height: 100dvh;
+  max-width: 720px;
+  gap: var(--spacing-4);
+  padding: var(--spacing-6);
+}
+.confirm-page .screen-head h1 {
+  font-size: var(--text-heading-2-size);
+  white-space: pre-wrap;
+}
+.confirm-actions {
+  position: sticky;
+  bottom: 0;
+  display: flex;
+  justify-content: end;
+  gap: var(--spacing-3);
+  padding: var(--spacing-4) 0;
+  margin-top: auto;
+  background: var(--screen-background);
+  border-top: 1px solid var(--screen-border);
+}
+.gallery-controls {
+  padding: var(--spacing-4);
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--spacing-3);
+  align-items: center;
+  border-bottom: 1px solid var(--screen-border);
+  background: var(--screen-muted);
+}
+.gallery-viewport {
+  border-top: 1px solid var(--screen-border);
+}
+details > summary {
+  cursor: pointer;
+  padding: var(--spacing-3) 0;
+}
+@media (max-width: 768px) {
+  .page {
+    padding: var(--spacing-5) var(--spacing-4);
+  }
+  .screen-head,
+  .home-start {
+    flex-direction: column;
+    align-items: stretch;
+  }
+  .home-columns {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .agent-page {
+    grid-template-columns: 232px minmax(0, 1fr);
+  }
+  .app-bar {
+    padding-inline: var(--spacing-4);
+  }
+  .log-line {
+    grid-template-columns: minmax(0, 1fr);
+    gap: var(--spacing-1);
+  }
+}
+.diagnostic-list {
+  margin: 0;
+}
+.diagnostic-list > div {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  gap: var(--spacing-3);
+  padding: var(--spacing-2) 0;
+  border-bottom: 1px solid var(--screen-border);
+}
+.diagnostic-list dt {
+  overflow-wrap: anywhere;
+}
+.diagnostic-list dd {
+  margin: 0;
+}

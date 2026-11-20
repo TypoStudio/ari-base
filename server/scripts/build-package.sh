@@ -126,7 +126,7 @@ for ARCH in "${ARCHES[@]}"; do
   # What the server consists of, and nothing of its tests, build scripts or dev dependencies.
   # start.js reads ../brand.json, and serves ../web/dist by default.
   cp "$HERE"/*.js "$HERE/package.json" "$STAGE/server/"
-  for d in services routes tools migrations; do cp -R "$HERE/$d" "$STAGE/server/$d"; done
+  for d in base notes; do cp -R "$HERE/$d" "$STAGE/server/$d"; done
   cp "$ROOT/brand.json" "$STAGE/brand.json"
   # The repository's licence travels with the package; node/LICENSE (above) covers Node and what it bundles.
   cp "$ROOT/LICENSE" "$STAGE/LICENSE"

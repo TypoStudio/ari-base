@@ -8,7 +8,7 @@
 //!    window's own page.
 //! 3. **Tools** — [`tools`]: what the agent calls, served by the app's in-app tool host
 //!    (`runtime::toolhost::app`) and reached only through the one gate, which asks before a write.
-//! 4. **Screen** — `app/src/screens/Notes.tsx` (`notes.html`).
+//! 4. **Screen** — `app/src/notes/Notes.tsx` (`notes.html`).
 //!
 //! A note is a title and a Markdown body, stored as the user wrote them. Storage: table `notes`
 //! (schema v3, v4 added `pinned`), filed under the app's own origin [`ORIGIN`] like every other row

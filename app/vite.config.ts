@@ -43,7 +43,7 @@ export default defineConfig(({ mode }) => ({
   test: {
     include: ['test/**/*.test.{ts,tsx}'],
     environment: 'happy-dom',
-    setupFiles: ['./test/setup.ts'],
+    setupFiles: ['./test/base/setup.ts'],
     server: { deps: { inline: [/@astryxdesign\//] } },
     css: false,
     testTimeout: 20000,

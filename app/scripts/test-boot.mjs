@@ -16,7 +16,7 @@ try {
   await build({
     configFile: false, root: app, logLevel: 'error',
     define: { 'process.env.NODE_ENV': '"production"' },
-    build: { outDir, emptyOutDir: true, lib: { entry: resolve(app, 'test/boot-production.tsx'), formats: ['es'], fileName: () => 'boot.mjs' } },
+    build: { outDir, emptyOutDir: true, lib: { entry: resolve(app, 'test/base/boot-production.tsx'), formats: ['es'], fileName: () => 'boot.mjs' } },
     esbuild: { jsx: 'automatic' },
   })
   const { mountAndReportBoot, createElement: h, useEffect, useLayoutEffect, Component } = await import(pathToFileURL(join(outDir, 'boot.mjs')))

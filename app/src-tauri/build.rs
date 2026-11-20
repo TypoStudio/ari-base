@@ -1,7 +1,7 @@
 // Only `registered` is read here; the groups are for the crate.
 #[allow(dead_code)]
 mod command_names {
-    include!("src/command_names.rs");
+    include!("src/base/command_names.rs");
 }
 
 /// The optional modules this build carries, from the Cargo features. `scripts/modules.mjs` is the
@@ -126,7 +126,7 @@ fn verify_command_list(features: &[&str]) -> Vec<&'static str> {
 
     if !missing.is_empty() || !extra.is_empty() {
         panic!(
-            "src/command_names.rs is out of sync with generate_handler! in src/lib.rs (modules {features:?})\n  \
+            "src/base/command_names.rs is out of sync with generate_handler! in src/lib.rs (modules {features:?})\n  \
              registered but not listed (would be denied by the ACL at runtime): {missing:?}\n  \
              listed but not registered (stale): {extra:?}"
         );
@@ -144,7 +144,7 @@ fn main() {
     let features = verify_modules(&brand);
     let commands: &'static [&'static str] = Vec::leak(verify_command_list(&features));
     println!("cargo:rerun-if-changed=src/lib.rs");
-    println!("cargo:rerun-if-changed=src/command_names.rs");
+    println!("cargo:rerun-if-changed=src/base/command_names.rs");
     tauri_build::try_build(
         tauri_build::Attributes::new()
             .app_manifest(tauri_build::AppManifest::new().commands(commands)),

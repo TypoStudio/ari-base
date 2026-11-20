@@ -65,8 +65,8 @@ import { AgentMiniChat } from '@ari/agent-ui'
 `save`, `keepChatId`, `openChat` and `growWindow` are the host's. In the app they are the memo
 screen's `draft.save`, `api.setNoteChat` and `api.openChat` (the command `open_chat_window`, which
 checks the request in Rust and hands it to the chat window's page), and the chat page's
-`api.growChatWindow` (the command `chat_window_grow`); `app/src/screens/Notes.tsx` and
-`app/src/screens/Chat.tsx` are the working example.
+`api.growChatWindow` (the command `chat_window_grow`); `app/src/notes/Notes.tsx` and
+`app/src/base/screens/Chat.tsx` are the working example.
 
 The quote leads the user's next message as a Markdown quote (`quoted()`), shows above the message
 box until then (up to three lines; the tooltip has all of it), and can be dropped. `context`,
@@ -93,7 +93,7 @@ that one column, centred in it, whatever the line's own indent. Put the room in 
 padding, not around it: the pointer is followed over the container, so the gutter (and any end
 padding) must be part of it. A text with no gutter has its button just outside its left edge. The
 app's notes give the editor's root a start padding of `var(--note-gutter)`, 40 px
-(`app/src/styles.css`).
+(`app/src/notes/notes.css`).
 
 The line is picked by the pointer's height alone, across the container's whole width — in the
 gutter, in a list's indent, past the end of a short line. So the pointer keeps its line on the way

@@ -5,7 +5,7 @@ import { rejectionText } from '../adapter/viewModels'
 import { translator } from './I18n'
 
 // vitest runs from packages/agent-ui.
-const RS = resolve(process.cwd(), '../../app/src-tauri/src/runtime/protocol.rs')
+const RS = resolve(process.cwd(), '../../app/src-tauri/src/base/runtime/protocol.rs')
 
 test.each(['en', 'ko'] as const)('every refusal code in protocol.rs `pub mod reject` has its own %s sentence', (lang) => {
   const src = readFileSync(RS, 'utf8')

@@ -1,5 +1,5 @@
 // The JSON Schema subset tool arguments and route bodies are written in — the TypeScript twin of
-// `server/schema.js` and of the Rust `toolhost::schema` (P4 plan §1.5, §4.2): type (one name or a
+// `server/base/schema.js` and of the Rust `toolhost::schema` (P4 plan §1.5, §4.2): type (one name or a
 // list, "null" among them), properties, required, additionalProperties (must be false on objects),
 // enum, minLength, maxLength, minimum, maximum, items, maxItems, description, title. A schema using
 // anything else is refused, so a check is never silently skipped.

@@ -127,7 +127,7 @@ const WORKSPACE_KEY = /^[A-Za-z0-9][A-Za-z0-9._:/-]{0,127}$/
 const REMOVED_FIELDS = ['browserTabId', 'projectPrefix', 'issueCode', 'issueCodes']
 const START_REMOVED = ['kind', 'orgId', 'projectId', 'issueCode']
 
-// The feature table `app/src-tauri/src/capabilities.rs` writes, linted here because both sides read
+// The feature table `app/src-tauri/src/base/capabilities.rs` writes, linted here because both sides read
 // it (`LocalRelayTransport.test.ts` asserts the device double against it). It lives in a subdirectory
 // because everything directly under ./fixtures is a `{ outer, inner }` envelope example, and this is a
 // capability table.

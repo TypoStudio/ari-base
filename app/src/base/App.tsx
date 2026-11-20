@@ -1,0 +1,135 @@
+import { useMemo, useState } from 'react'
+import { AgentLinkPolicyProvider, AgentUiI18nProvider, type Lang } from '@ari/agent-ui'
+import { Theme } from '@astryxdesign/core/theme'
+import { neutralTheme } from '@astryxdesign/theme-neutral/built'
+import { Button } from '@astryxdesign/core/Button'
+import { Text } from '@astryxdesign/core/Text'
+import type { AppApi, AppWindow } from './platform/api'
+import { Notes } from '../notes/Notes'
+import { Home } from './screens/Home'
+import { Agent } from './screens/Agent'
+import { Settings } from './screens/Settings'
+import { Logs } from './screens/Logs'
+import { Standalone } from './screens/Standalone'
+import { Confirm } from './screens/Confirm'
+import { Guide } from './screens/Guide'
+import { Chat } from './screens/Chat'
+import { ErrorNotice, LangProvider, hasModule } from './ui'
+import { editorKo } from '../notes/editorKo'
+export type ScreenName = 'notes' | 'home' | 'agent' | 'settings' | 'logs' | 'standalone' | 'confirm' | 'guide' | 'chat'
+// The app bar of the agent module's windows — the conversation and settings windows — moves between
+// those two. The app's own window (the memo sample) is not listed: it is reached, like these from
+// it, through the native menu and the tray. The memo window carries no bar at all.
+//
+// On macOS there is no bar: the two are the native tabs of one window (`shell/app_windows.rs`), and
+// the tab bar is how one moves between them. Not with the `servers` module, where each opens as a
+// tab of the server window the user is in and the other may not be beside it.
+export const nativeTabs = () => /\bMac/.test(navigator.userAgent) && !hasModule('servers')
+const ASTRYX_KO = { 'ko-KR': editorKo }
+const WINDOWS: [AppWindow, string, string][] = [
+  ['agent', '대화', 'Conversations'],
+  ['settings', '설정', 'Settings'],
+]
+export function App({
+  api,
+  lang,
+  screen = 'notes',
+  mode = 'system',
+}: {
+  api: AppApi
+  lang: Lang
+  screen?: ScreenName
+  mode?: 'light' | 'dark' | 'system'
+}) {
+  const [page, setPage] = useState(screen)
+  const [linkError, setLinkError] = useState<unknown>(null)
+  const policy = useMemo(
+    () => ({
+      origin: api.origin,
+      onOpenLink: (url: string) => {
+        void api.openLink(url).catch(setLinkError)
+      },
+    }),
+    [api],
+  )
+  return (
+    <Theme theme={neutralTheme} mode={mode}>
+      <AgentUiI18nProvider
+        lang={lang}
+        astryxOverrides={ASTRYX_KO}
+        messages={{
+          'settings.mcp': lang === 'ko' ? '앱 도구' : 'App tools',
+          'settings.mcpHint':
+            lang === 'ko' ? '이 출처에서 사용할 수 있는 앱 도구입니다.' : 'App tools available to this origin.',
+          'settings.mcpChecking': lang === 'ko' ? '앱 도구를 확인하는 중입니다' : 'Checking app tools',
+          'settings.mcpReady': lang === 'ko' ? '앱 도구를 사용할 수 있습니다' : 'App tools available',
+          'settings.mcpMissing': lang === 'ko' ? '사용할 수 있는 앱 도구가 없습니다' : 'No app tools available',
+        }}
+      >
+        <AgentLinkPolicyProvider value={policy}>
+          <LangProvider value={lang}>
+            <div className="bundled-app">
+              {(screen === 'agent' || screen === 'settings') && !nativeTabs() && (
+                <header className="app-bar">
+                  <Text weight="semibold">{__BRAND__.productName}</Text>
+                  <nav className="actions" aria-label={lang === 'ko' ? '앱 창' : 'App windows'}>
+                    {WINDOWS.map(([id, ko, en]) => (
+                      <Button
+                        key={id}
+                        label={lang === 'ko' ? ko : en}
+                        variant={id === screen ? 'secondary' : 'ghost'}
+                        size="sm"
+                        onClick={() => {
+                          if (id !== screen) void api.openWindow(id).catch(setLinkError)
+                        }}
+                      />
+                    ))}
+                  </nav>
+                </header>
+              )}
+              {screen === 'home' && (
+                <header className="app-bar">
+                  <Text weight="semibold">{__BRAND__.productName}</Text>
+                  <nav className="actions" aria-label={lang === 'ko' ? '앱 화면' : 'App screens'}>
+                    <Button
+                      label={lang === 'ko' ? '홈' : 'Home'}
+                      variant={page === 'home' ? 'secondary' : 'ghost'}
+                      size="sm"
+                      onClick={() => setPage('home')}
+                    />
+                    <Button
+                      label={lang === 'ko' ? '에이전트' : 'Agent'}
+                      variant={page === 'agent' ? 'secondary' : 'ghost'}
+                      size="sm"
+                      onClick={() => setPage('agent')}
+                    />
+                  </nav>
+                </header>
+              )}
+              <ErrorNotice error={linkError} />
+              {page === 'notes' ? (
+                <Notes api={api} />
+              ) : page === 'home' ? (
+                <Home api={api} onAgent={() => setPage('agent')} />
+              ) : page === 'agent' ? (
+                <Agent api={api} />
+              ) : page === 'settings' ? (
+                <Settings api={api} />
+              ) : page === 'logs' ? (
+                <Logs api={api} />
+              ) : page === 'standalone' ? (
+                <Standalone api={api} />
+              ) : page === 'guide' ? (
+                <Guide api={api} />
+              ) : page === 'chat' ? (
+                <Chat api={api} />
+              ) : (
+                <Confirm api={api} />
+              )}
+            </div>
+          </LangProvider>
+        </AgentLinkPolicyProvider>
+      </AgentUiI18nProvider>
+    </Theme>
+  )
+}

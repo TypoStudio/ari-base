@@ -1,7 +1,7 @@
 {
   "$schema": "../../../gen/schemas/desktop-schema.json",
   "identifier": "shell-picker",
-  "description": "The server picker, this app's own page, in the windows that show servers. Local pages only: the moment such a window is on a server its page is remote and this does not apply to it — what it gets then is granted at runtime to that one origin (servers::server_capability). No core or plugin permission, because the picker calls nothing but these commands. Listed in src/command_names.rs (PICKER); a test holds the two equal. The servers module's: not in tauri.conf.json, granted at startup by shell::module_capabilities only in a build with that module.",
+  "description": "The server picker, this app's own page, in the windows that show servers. Local pages only: the moment such a window is on a server its page is remote and this does not apply to it — what it gets then is granted at runtime to that one origin (servers::server_capability). No core or plugin permission, because the picker calls nothing but these commands. Listed in src/base/command_names.rs (PICKER); a test holds the two equal. The servers module's: not in tauri.conf.json, granted at startup by shell::module_capabilities only in a build with that module.",
   "windows": [
     "main",
     "server-*"

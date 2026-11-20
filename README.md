@@ -54,8 +54,8 @@ yarn verify:all-modules                            # 모든 선택 모듈을 켠
 3. `yarn gen:tauri-conf` 로 `app/src-tauri/tauri.conf.json` 을 다시 만든다.
 4. `yarn check:brand` 로 템플릿의 이름이 남은 곳을 본다. 템플릿이 일부러 남긴 이름(프로토콜 라벨 등)은 이유와 함께
    `app/scripts/brand-accepted.tsv` 에 있고, 그 밖의 것이 하나라도 나오면 실패한다.
-5. 기능은 네 조각으로 더한다 — Rust 모듈 하나(도메인·화면 명령·에이전트 도구)와 창 하나. 샘플 메모(`app/src-tauri/src/notes/`, `app/src/screens/Notes.tsx`)가
-   그 예다(설명서 §6.2). 서버가 필요하면 `brand.json` 의 `modules` 로 선택 모듈을 켠다.
+5. 기능은 네 조각으로 더한다 — Rust 모듈 하나(도메인·화면 명령·에이전트 도구)와 창 하나. 샘플 메모(`app/src-tauri/src/notes/`, `app/src/notes/`)가
+   그 예다(설명서 §6.2). 코드베이스마다 베이스는 `base/`, 샘플은 `notes/` 아래에 있다. 서버가 필요하면 `brand.json` 의 `modules` 로 선택 모듈을 켠다.
 
 ## 문서
 

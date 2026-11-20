@@ -1596,7 +1596,7 @@ async fn a_connection_without_key_material_is_refused_and_no_plaintext_route_exi
 
     // The route table itself: every route that carries business data needs a session, and there is
     // no second, unsealed spelling of any of them. (`docs/relay-security-verification.md` records
-    // the matching grep over `src/transport` for a plaintext-session flag — there is none.)
+    // the matching grep over `src/base/transport` for a plaintext-session flag — there is none.)
     for (path, needs_session) in [
         ("/v1/health", false),
         ("/v1/connections/challenge", false),

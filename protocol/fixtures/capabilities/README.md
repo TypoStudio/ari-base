@@ -1,7 +1,7 @@
 `GET /v1/capabilities` 의 **기능표**다. 봉투 메시지가 아니므로 상위 `fixtures/` 가 아니라 이 하위 디렉터리에 둔다
 (`check-fixtures.mjs` 와 Rust 계약 테스트는 `fixtures/` 바로 아래 `*.json` 을 전부 `{ outer, inner }` 로 읽는다).
 
-**정본은 `app/src-tauri/src/capabilities.rs` 의 `capabilities()` 이고, 이 파일은 그 함수가 쓴다.**
+**정본은 `app/src-tauri/src/base/capabilities.rs` 의 `capabilities()` 이고, 이 파일은 그 함수가 쓴다.**
 재생성은 의도적으로만:
 
 ```
@@ -17,7 +17,7 @@ v2 의 행은 12개다. 표에 없는 행은 그 빌드에 그 모듈이 없다�
 
 ## 양쪽이 읽는다
 
-- Rust `src/capabilities.rs` — 위 테스트가 `capabilities()` 와 대조한다.
+- Rust `app/src-tauri/src/base/capabilities.rs` — 위 테스트가 `capabilities()` 와 대조한다.
 - TS `packages/agent-client/src/transport/LocalRelayTransport.test.ts` — 앱 대역
   (`packages/agent-client/src/relay/deviceDouble.ts`)의 `capabilitiesBody()` 를 이 표와 대조한다.
 

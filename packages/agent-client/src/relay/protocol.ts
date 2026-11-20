@@ -1,5 +1,5 @@
 // Agent protocol v2 contract, TS side. Derived from protocol/README.md (the contract); the Rust
-// twin is app/src-tauri/src/runtime/protocol.rs. Byte layouts are README §2 — this file only names
+// twin is app/src-tauri/src/base/runtime/protocol.rs. Byte layouts are README §2 — this file only names
 // the JSON fields.
 //
 // Field names are camelCase and `direction` is kebab-case, matching protocol/fixtures/*.json and the
@@ -295,7 +295,7 @@ export interface MetricsGetCommand extends CommandBase {
 }
 
 /**
- * The `metrics.get` result. Integers only — `app/src-tauri/src/metrics.rs` has no field that could
+ * The `metrics.get` result. Integers only — `app/src-tauri/src/base/metrics.rs` has no field that could
  * hold anything else. Every field is optional: the list is the app's, not a fixture's (README §3.2).
  *
  * The three `commandToFirstEvent*` values are `null` until a command has run on this deployment:

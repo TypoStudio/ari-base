@@ -26,7 +26,7 @@ import { Writer, bs } from './crypto/wire'
 import type { BrowserIdentity } from './crypto/identityStore'
 import type { PairedDevice } from './pairing'
 import { PROTOCOL_VERSION, type CommandFrame, type InnerCommand, type OuterEnvelope } from './protocol'
-// The app's own feature table, written by `app/src-tauri/src/capabilities.rs` (RLY-3-11).
+// The app's own feature table, written by `app/src-tauri/src/base/capabilities.rs` (RLY-3-11).
 //
 // This used to be a hand-written object below, and RLY-3-10 found it disagreeing with the app on six
 // keys — `runnerDiscovery`, `settings` and `quickChat` were simply absent, and `attachments`,

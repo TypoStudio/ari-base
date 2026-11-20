@@ -192,7 +192,7 @@ describe('LocalRelayTransport', () => {
    * RLY-3-10 found the device double answering a feature table that differed from the shipped app's
    * on six keys, so `expect(supports('projects')).toBe('unsupported')` passed while the real app
    * said `direct` and three transport methods threw. Both sides now read
-   * `protocol/fixtures/capabilities/capabilities.json`, which `src/capabilities.rs` writes, so
+   * `protocol/fixtures/capabilities/capabilities.json`, which `app/src-tauri/src/base/capabilities.rs` writes, so
    * a capability that is not true of the app cannot be asserted here.
    */
   it('answers the same feature table the app does, key for key', async () => {

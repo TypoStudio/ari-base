@@ -1,5 +1,5 @@
-// The example domain's REST calls (server/routes/notes.js). One function per route the page uses.
-import { api } from '../api'
+// The example domain's REST calls (server/notes/routes.js). One function per route the page uses.
+import { api } from '../base/api'
 
 export interface Note {
   id: number

@@ -1,25 +1,27 @@
 # 아리베이스 서버
 
 앱이 자식 프로세스로 띄우는 단독버전 서버이고, 같은 파일을 그대로 띄우면 원격 배포 서버가 된다.
-Node 프로세스 하나, 저장은 내장 `node:sqlite`, 실행 의존성은 없다. 설계는 `docs/design-ari-base.md` §6.4, 지킬 규칙은 `docs/security-review-ari-base.md` §4.5.
+Node 프로세스 하나, 저장은 내장 `node:sqlite`, 실행 의존성은 없다. 설계는 `docs/internal/design-ari-base.md` §6.4, 지킬 규칙은 `docs/internal/security-review-ari-base.md` §4.5.
 
 - Node 22.13 이상(`node:sqlite` 를 플래그 없이 쓰는 첫 버전). 패키지는 `package.json` 의 `standalone.nodeVersion` 을 쓴다.
 - 테스트: `npm install && npm test` (`node:test`, 2초 안팎). 개발 의존성은 상호운용 테스트용 MCP 클라이언트 하나다. `.npmrc` 가 설치 스크립트를 끈다.
 
-## 구조 — 새 기능은 파일 세 개
+## 구조 — 아리베이스는 `base/`, 메모 예제는 `notes/`
 
 | 파일 | 하는 일 |
 |---|---|
-| `services/*.js` | 도메인 함수. `ctx`(`{ db, user }`)를 받는다. 화면과 에이전트가 같은 함수를 부른다 |
-| `routes/*.js` | 화면용 REST. `{ method, path, body?, status?, handler }` 배열을 내보낸다 |
-| `tools/*.js` | 에이전트 도구(`/api/mcp`). `{ name, description, inputSchema, write?, handler }` 배열을 내보낸다 |
-| `migrations/NNN_*.sql` | 001 부터 빈 번호 없이. 몇 개까지 돌았는지는 `PRAGMA user_version` 이 기록한다 |
-| `start.js` | 실행 계약(아래) |
-| `http.js` | 모든 요청의 검사, API, 정적 파일 |
-| `mcp.js` | MCP 서버(Streamable HTTP, 상태 없음, 도구만) |
-| `auth.js` · `config.js` · `schema.js` · `db.js` | 인증 방식, 환경변수와 시작 거부, 스키마 검사, DB 와 마이그레이션 |
+| `start.js` | 실행 계약(아래). 아리베이스와 예제를 잇는 곳 — 예제의 라우트·도구·마이그레이션 폴더를 여기서 넘긴다 |
+| `base/http.js` | 모든 요청의 검사, API, 정적 파일 |
+| `base/mcp.js` | MCP 서버(Streamable HTTP, 상태 없음, 도구만) |
+| `base/auth.js` · `base/config.js` · `base/schema.js` · `base/db.js` | 인증 방식, 환경변수와 시작 거부, 스키마 검사, DB 와 마이그레이션 |
+| `notes/service.js` | 예제의 도메인 함수. `ctx`(`{ db, user }`)를 받는다. 화면과 에이전트가 같은 함수를 부른다 |
+| `notes/routes.js` | 화면용 REST. `{ method, path, body?, status?, handler }` 배열을 내보낸다 |
+| `notes/tools.js` | 에이전트 도구(`/api/mcp`). `{ name, description, inputSchema, write?, handler }` 배열을 내보낸다 |
+| `notes/migrations/NNN_*.sql` | 001 부터 빈 번호 없이. 몇 개까지 돌았는지는 `PRAGMA user_version` 이 기록한다 |
+| `test/base/` | 테스트. 예제만 보는 테스트는 `test/notes/` 에 두고, 양쪽을 함께 보는 테스트(지금은 모두 — 메모의 REST·도구로 `http.js`·`mcp.js` 를 시험한다)는 `test/base/` 에 둔다 |
 
-`routes/` 와 `tools/` 의 파일은 시작할 때 이름순으로 모두 읽는다. 스키마는 `schema.js` 의 부분집합(type(이름 하나나 목록, `"null"` 포함)·properties·required·enum·길이·범위·items)만 쓰고,
+새 기능은 파일 셋(도메인 함수·라우트·도구)과 마이그레이션이고, `start.js` 가 라우트와 도구 배열을 `createApp` 에 넘긴다.
+스키마는 `base/schema.js` 의 부분집합(type(이름 하나나 목록, `"null"` 포함)·properties·required·enum·길이·범위·items)만 쓰고,
 객체는 `additionalProperties: false` 를 적어야 한다. 그 밖의 키워드를 쓰면 시작하지 않는다 — 검사가 소리 없이 빠지지 않게 하려는 것이다.
 도구 인자는 서버가 검사하고, 틀리면 도구 오류(`isError`)로 돌려줘 모델이 다시 부르게 한다.
 
@@ -40,7 +42,7 @@ Node 프로세스 하나, 저장은 내장 `node:sqlite`, 실행 의존성은 �
 
 ## 실행 계약 (계약 1)
 
-앱 쪽 구현은 `app/src-tauri/src/standalone/server.rs` 다. 바꿀 때는 둘을 함께 바꾼다.
+앱 쪽 구현은 `app/src-tauri/src/base/standalone/server.rs` 다. 바꿀 때는 둘을 함께 바꾼다.
 
 - **stdout** — 한 줄에 JSON 이벤트 하나. 그 밖의 출력은 모두 `logs/server.log` 로 간다.
   - `progress {stage}` — `data-init`(새 DB) 또는 `data-check`, 그다음 `listen`

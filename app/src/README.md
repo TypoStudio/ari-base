@@ -3,12 +3,34 @@
 The default build has seven React 19 + Astryx pages: `notes`, `agent`, `settings`,
 `logs`, `confirm`, `guide`, and `chat`; the `servers` module adds `home` and
 `standalone` adds `standalone` (`scripts/modules.mjs`). Their HTML entries live in
-`app/`; production sources live here. Home/agent navigation is in memory. No screen consumes URL query/hash,
+`app/`; production sources live here, in two folders. Home/agent navigation is in memory. No screen consumes URL query/hash,
 `postMessage`, or `window.name` as input. Native settings-menu navigation uses a
 fixed initialization flag or a parameterless document event, never a URL. The chat
 window is told what its conversation is about the same way: a value Rust checked
 (`open_chat_window`) and wrote into its initialization script (`window.__APP_CHAT__`),
 or an `app-chat` event once the window is open.
+
+## Layout
+
+The base and the sample stand apart, so that a fork sees what it keeps and what it replaces:
+
+- `base/` — the template's own: `App.tsx` (the screen table), `mount.tsx`, `boot.tsx`, `ui.tsx`,
+  `platform/` (the screen/app boundary: `api.ts`, `tauri.ts`, `fake.ts`, `dto.ts`, …), the screens
+  in `screens/` (agent, chat, confirm, guide, home, logs, runner guide, settings, standalone),
+  one entry module per page (`agent.tsx`, `chat.tsx`, …), `styles.css`, `tokens.css`, `env.d.ts`.
+- `notes/` — the memo sample alone: the `Notes` screen, its editor (`MarkdownEditor.tsx`,
+  `useDraft.ts`, `editorKo.ts`, `icons.tsx`), its styles (`notes.css`, imported by the screen and
+  laid after the base's), its part of the boundary (`api.ts` — the `Note*` types and `NotesApi`,
+  which `AppApi` extends), and its page's entry module (`main.tsx`).
+
+`app/test/` follows the same split (`base/`, `notes/`; a test of both is the base's).
+
+The base still names the sample where a fork edits it for its own feature: the screen table
+(`ScreenName`, the `Notes` import and the editor's Korean strings in `base/App.tsx`), the notes
+window's agent wiring in `base/mount.tsx`, `AppWindow`'s `'notes'` and `AppApi extends NotesApi`
+in `base/platform/api.ts`, the notes IPC calls in `base/platform/tauri.ts`, the notes store, its
+seed and its agent tools in `base/platform/fake.ts`, the rich text editor's stylesheet and
+placeholder rule in `base/styles.css`, and the gallery's screen list.
 
 From the repository root:
 
@@ -27,13 +49,13 @@ Every HTML title and screen brand comes from `brand.json` at build time.
 
 ## Native boundary and security
 
-`platform/api.ts` is the typed screen/app interface; `AgentSide` comes from the
-shared `@ari/agent-ui` package. `platform/dto.ts` mirrors Rust's native projections.
-`platform/tauri.ts` names the real IPC calls, tagged by backend status. The fake
+`base/platform/api.ts` is the typed screen/app interface; `AgentSide` comes from the
+shared `@ari/agent-ui` package. `base/platform/dto.ts` mirrors Rust's native projections.
+`base/platform/tauri.ts` names the real IPC calls, tagged by backend status. The fake
 is only for tests/gallery and never a fallback for a native failure.
 
 Home, agent, notes and chat attach the shared target/session/ask stores over encrypted
-window IPC (`TAKES_THE_AGENT` in `mount.tsx`). Chat holds the conversation a line of a
+window IPC (`TAKES_THE_AGENT` in `base/mount.tsx`). Chat holds the conversation a line of a
 note opens (the small chat, in a window of its own); notes draws no conversation and
 attaches to know when the agent is at work on the open note, and to register and remove
 its notes' work folders (`workspace.register-root{ key: 'notes/<id>' }`, the app's folder
@@ -55,7 +77,7 @@ Settings, logs and confirm have separate capabilities. Confirm gets only
 control. It displays the exact text and ID fetched once, starts with Deny focused,
 and guards duplicate/stale answers. It never listens for close requests. Rust
 refuses on close/timeout and waits for native teardown before the next question.
-`boot.tsx` reports only after a successful commit and effects; the production-React
+`base/boot.tsx` reports only after a successful commit and effects; the production-React
 boot test covers render, child, effect, layout-effect and caught errors.
 
 UI API **7** (`app/ui-version.json`) identifies the page set and the commands the

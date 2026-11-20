@@ -51,7 +51,7 @@ export interface SendAttachments {
   shown?: SentAttachmentView[]
 }
 
-/** A JSON Schema, the subset server/schema.js accepts. */
+/** A JSON Schema, the subset server/base/schema.js accepts. */
 export type JsonSchema = Record<string, unknown>
 
 /** A call of one of the app's own tools that finished during a conversation (F5: agent → app). */

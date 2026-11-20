@@ -4,30 +4,21 @@
 //! behind it, and opens the app's windows (`shell`). Its identity — product name, bundle identifier,
 //! keychain service, deep-link scheme — comes from `brand.json` at the repo root (design §8), via
 //! `build.rs` and the generated `tauri.conf.json`.
+//!
+//! The source is in two parts: `base/` is the base, `notes/` is the sample a fork replaces. This
+//! file is where they meet (command registration, `notes::on_change`, …), and it re-exports every
+//! base module at the crate root so `crate::runtime::…` and `ari_base_lib::runtime::…` keep working.
 
-pub mod capabilities;
-pub mod command_names;
-pub mod commands_settings;
-pub mod auth;
-pub mod crypto;
-pub mod http;
-/// RLY-5-6 — the four numbers design §9 gates the rollout on. In-process, counts only.
-pub mod logbuf;
-pub mod metrics;
+pub mod base;
 /// The sample feature (the memo window): domain, screen commands and agent tools — manual §6.2.
 pub mod notes;
-pub mod runtime;
-pub mod shell;
-/// The optional `standalone` module (Cargo feature, `brand.json` `modules`): not compiled at all
-/// without it, so nothing of T2, the supervisor or the MCP client is in a default build.
+
+pub use base::{
+    auth, capabilities, command_names, commands_settings, crypto, http, logbuf, metrics, runtime, shell, state,
+    storage, transport, tray, ui_update, updater,
+};
 #[cfg(feature = "standalone")]
-pub mod standalone;
-pub mod state;
-pub mod storage;
-pub mod transport;
-pub mod tray;
-pub mod ui_update;
-pub mod updater;
+pub use base::standalone;
 
 use tauri::{AppHandle, Manager, RunEvent};
 #[cfg(feature = "servers")]

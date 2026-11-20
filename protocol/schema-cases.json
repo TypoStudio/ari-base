@@ -1,12 +1,12 @@
 {
   "about": [
     "Conformance cases for the JSON Schema subset tool arguments are written in (P4 plan §1.5).",
-    "Run by three implementations: server/schema.js (checkSchema, validate), packages/agent-client/src/ask/schema.ts (schemaProblem, validate) and app/src-tauri/src/runtime/toolhost/schema.rs (Schema::load, Schema::validate).",
+    "Run by three implementations: server/base/schema.js (checkSchema, validate), packages/agent-client/src/ask/schema.ts (schemaProblem, validate) and app/src-tauri/src/base/runtime/toolhost/schema.rs (Schema::load, Schema::validate).",
     "schemas: 'ok' says whether the schema is inside the subset. A refusal may be a returned problem or a thrown error; its wording is not compared.",
     "values: every schema here is inside the subset. Validate 'value' with root path 'root'; 'error' is the exact first error, or null for a valid value.",
     "Each value has at most one thing wrong and its object keys are in code-point order with no integer-like names: JavaScript visits object keys in insertion order (integer-like first), serde_json in sorted order, so with two errors the implementations may name different ones first.",
     "Cases whose 'gap' is true are schemas the subset rule refuses ('a check is never silently skipped') but that the JavaScript twins accepted when this file was written, because they look into 'properties' only when 'type' is exactly \"object\", take a non-object as a sub-schema, or read a keyword's value loosely. They are refused here on purpose.",
-    "All three implementations run this file and refuse every 'gap' case: server/schema.js since P4 lane S (server/test/schema-cases.test.js), packages/agent-client/src/ask/schema.ts since P4 lane C (src/ask/schema.test.ts), and app/src-tauri/src/runtime/toolhost/schema.rs (schema_tests.rs)."
+    "All three implementations run this file and refuse every 'gap' case: server/base/schema.js since P4 lane S (server/test/base/schema-cases.test.js), packages/agent-client/src/ask/schema.ts since P4 lane C (src/ask/schema.test.ts), and app/src-tauri/src/base/runtime/toolhost/schema.rs (schema_tests.rs)."
   ],
   "root": "arguments",
   "schemas": [

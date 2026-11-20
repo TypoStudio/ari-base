@@ -1,6 +1,6 @@
 //! The workspace registry over the loopback, end to end (RLY-3-2).
 //!
-//! `src/runtime/workspaces.rs`'s own tests cover the registry as a store — minting, D8, the
+//! `src/base/runtime/workspaces.rs`'s own tests cover the registry as a store — minting, D8, the
 //! merge, the picker. This file covers the one thing they cannot: **what leaves the machine.**
 //! Every assertion is made against the *sealed* plaintext, opened with the keys the browser
 //! derived, because on this transport the envelope is the only thing between the answer and
