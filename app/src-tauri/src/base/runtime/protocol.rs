@@ -301,7 +301,7 @@ pub struct TurnSummary {
     pub turn_id: String,
     pub role: String,
     pub started_at_ms: u64,
-    /// Explicit `null` while the turn is still running — see the module note on optionality.
+    /// Explicit `null` while the turn is still running — see the module documentation on optionality.
     pub ended_at_ms: Option<u64>,
     /// Every text piece of the turn joined in order — what a browser that predates `parts` shows.
     pub text: String,
@@ -521,7 +521,7 @@ pub struct SessionSettingsSpec {
 /// Declares the command structs, the tagged enum over them, and the accessors, from one table.
 ///
 /// The six §3.0 fields are written into every struct. That is the repetition rule 3 in the module
-/// note describes; it is here rather than in the source so that adding a command cannot forget one.
+/// documentation describes; it is here rather than in the source so that adding a command cannot forget one.
 macro_rules! commands {
     ($(
         $(#[$vattr:meta])*
@@ -1135,7 +1135,7 @@ events! {
 /// for a reason this build has no name for), and a browser matches on the text. Naming them here
 /// keeps the three producers — the core, the turn gate and the outbox — from drifting.
 pub mod reject {
-    /// §3.3. Note the contract's spelling: `revision_conflict`, not `revision_mismatch`.
+    /// §3.3. Mind the contract's spelling: `revision_conflict`, not `revision_mismatch`.
     pub const REVISION_CONFLICT: &str = "revision_conflict";
     /// §4.8/§5 step 9 — the command names an execution generation that is no longer current.
     pub const STALE_GENERATION: &str = "stale_generation";

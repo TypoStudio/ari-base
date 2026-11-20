@@ -1,5 +1,6 @@
-//! The app's windows. Every build has its own (`app_windows`: 메모, 대화, 설정, 활동 로그) on bundled
-//! pages; a launch, the tray's 창 열기, a Dock click and a second launch open the notes window.
+//! The app's windows. Every build has its own (`app_windows`: the app's feature's, 대화, 설정, 활동
+//! 로그) on bundled pages; a launch, the tray's 창 열기, a Dock click and a second launch open the
+//! feature's window.
 //!
 //! The `servers` module (Cargo feature, `brand.json` `modules`) adds what IST-86-3 ported from the old
 //! desktop shell: a server picker, one window or tab per server, external pages, the saved session
@@ -10,8 +11,6 @@
 //!
 //! Closing the last window leaves the tray running.
 
-#[cfg(test)]
-mod acl_tests;
 pub mod agent_window;
 pub mod app_windows;
 #[cfg(feature = "servers")]
@@ -21,7 +20,7 @@ pub mod content_filter;
 pub mod login_vault;
 pub mod menu;
 #[cfg(test)]
-mod page_tests;
+pub(crate) mod page_tests;
 pub mod pages;
 #[cfg(all(test, feature = "servers"))]
 mod picker_tests;
@@ -211,8 +210,8 @@ impl Default for SessionRestored {
     }
 }
 
-/// The macOS activation policy: Regular while one of the app's main windows is on screen — the notes
-/// and agent windows, and with `servers` a server window — Accessory otherwise.
+/// The macOS activation policy: Regular while one of the app's main windows is on screen — the
+/// feature's and agent windows, and with `servers` a server window — Accessory otherwise.
 ///
 /// An Accessory app has no Dock icon and no menu bar, which is what a tray app wants and what makes
 /// every shortcut unreachable in a window app. Regular for as long as such a window is up gives back
@@ -280,14 +279,14 @@ pub(crate) fn activate_app(app: &AppHandle) {
 #[cfg(feature = "servers")]
 static OPEN_WHEN_SETTLED: AtomicBool = AtomicBool::new(false);
 
-/// What a launch, the tray's 창 열기, a click on the Dock icon and a second launch all mean: the
-/// notes window, and with `servers` the saved server windows too when none is up yet.
+/// What a launch, the tray's 창 열기, a click on the Dock icon and a second launch all mean: the app's
+/// feature's window, and with `servers` the saved server windows too when none is up yet.
 pub fn open_app(app: &AppHandle) {
     #[cfg(feature = "servers")]
     if servers::front_server_window(app).is_none() && servers::has_saved_session(app) {
         open_main_window(app);
     }
-    app_windows::open(app, AppWindow::Notes, None);
+    app_windows::open(app, AppWindow::App, None);
 }
 
 /// Opens the server windows: the one already there, or a new main window on the picker and the saved
@@ -430,15 +429,15 @@ pub fn setup(app: &AppHandle, background: bool) {
 }
 
 /// The windows whose commits `window_login` is told about: the windows that take the agent — agent,
-/// settings, memo, chat — and with `servers` the shell's, and the runner guide, whose own
+/// settings, the feature's, chat — and with `servers` the shell's, and the runner guide, whose own
 /// commands answer only their committed page. The agent commands open only for a window whose committed document is a
 /// bundled page, so without this they never would there. Not the confirmation or log window:
 /// neither holds a command that asks.
-pub(crate) fn notes_commits(label: &str) -> bool {
+pub(crate) fn tracks_commits(label: &str) -> bool {
     is_shell_window(label)
         || matches!(
             AppWindow::from_label(label),
-            Some(AppWindow::Notes | AppWindow::Agent | AppWindow::Settings | AppWindow::Guide | AppWindow::Chat)
+            Some(AppWindow::App | AppWindow::Agent | AppWindow::Settings | AppWindow::Guide | AppWindow::Chat)
         )
 }
 
@@ -446,14 +445,14 @@ pub(crate) fn notes_commits(label: &str) -> bool {
 pub fn on_page_load(webview: &tauri::Webview, payload: &tauri::webview::PageLoadPayload<'_>) {
     let window = webview.window();
     let label = window.label().to_string();
-    if !notes_commits(&label) {
+    if !tracks_commits(&label) {
         return;
     }
     // `Started` is wry's didCommitNavigation (ContentLoading on Windows): the one moment a window's
     // document is known to have changed, as opposed to its URL, which moves ahead of it.
     let started = matches!(payload.event(), tauri::webview::PageLoadEvent::Started);
     if started {
-        window_login::note_commit(&label, payload.url(), pages::is_picker_url(payload.url()));
+        window_login::record_commit(&label, payload.url(), pages::is_picker_url(payload.url()));
     } else {
         app_windows::chat_page_loaded(webview);
     }
@@ -604,7 +603,7 @@ fn on_shell_window_event(window: &tauri::Window, event: &WindowEvent) {
     }
 
     if matches!(event, WindowEvent::Focused(true)) {
-        servers::note_focused(label);
+        servers::record_focus(label);
         // AppKit only adds its own tab commands once a tab bar exists, which happens well after
         // startup. Sweeping on focus catches them before the menu can be opened. Tabs dragged out,
         // windows merged: it also rearranges tab groups without telling anyone, and every

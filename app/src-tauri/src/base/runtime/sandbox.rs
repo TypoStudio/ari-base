@@ -208,7 +208,7 @@ pub async fn cwd_for(
         .map_err(|e| WorkspaceError::Rejected(e.message()))
 }
 
-// AIW-5-9 — cross-platform notes.
+// AIW-5-9 — across platforms.
 //
 // `canonicalize` behaves differently enough between platforms that the check above depends on it
 // in ways worth stating:

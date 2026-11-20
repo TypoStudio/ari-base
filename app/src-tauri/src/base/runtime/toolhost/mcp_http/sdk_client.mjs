@@ -14,12 +14,12 @@ for (const era of ["legacy", "modern"]) {
     await client.connect(transport);
     const listed = await client.listTools();
     assert.equal(listed.tools.length, 1);
-    assert.equal(listed.tools[0].name, "add_note");
+    assert.equal(listed.tools[0].name, "add_item");
     assert.equal(listed.tools[0].annotations.readOnlyHint, false);
-    const good = await client.callTool({ name: "add_note", arguments: { title: "allowed" } });
+    const good = await client.callTool({ name: "add_item", arguments: { title: "allowed" } });
     assert.equal(good.isError, false);
     assert.equal(good.content[0].text, "allowed");
-    const refused = await client.callTool({ name: "add_note", arguments: { title: "deny" } });
+    const refused = await client.callTool({ name: "add_item", arguments: { title: "deny" } });
     assert.equal(refused.isError, true);
     assert.equal(refused.content[0].text, "The user did not allow this call.");
     const unknown = await client.callTool({ name: "not_listed", arguments: {} });

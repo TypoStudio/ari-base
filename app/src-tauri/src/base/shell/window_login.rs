@@ -20,7 +20,7 @@
 //! **Which origin a call speaks for.** Tauri's ACL checks the document or frame that sent the call,
 //! so an iframe of another connected server passes it on its own origin, while the window belongs to
 //! its top-level document. Decisions are therefore made from the URL of the document that committed
-//! in the window, recorded in `note_commit`, and a call is refused unless it comes from that
+//! in the window, recorded in `record_commit`, and a call is refused unless it comes from that
 //! document's origin.
 //!
 //! **The Standalone server's windows** have no login screen: `resolve_window_login` signs a token for
@@ -44,9 +44,8 @@ use tauri::utils::acl::ExecutionContext;
 use tauri::Manager;
 use tauri::{Runtime, Url};
 
-/// The memo window and the one page whose document may call `command_names::NOTES`.
-pub const NOTES_WINDOW: &str = "notes";
-pub const NOTES_PAGE: &str = "/notes.html";
+use crate::feature::AppFeature;
+
 /// The chat window's page, the one document that may call `command_names::CHAT_WINDOW`.
 pub const CHAT_PAGE: &str = "/chat.html";
 
@@ -112,7 +111,7 @@ fn document_gone_hook() -> &'static OnceLock<DocumentGone> {
     &HOOK
 }
 
-/// Installs the hook `note_commit`, `forget_window` and `clear_auth_token` call. First call wins.
+/// Installs the hook `record_commit`, `forget_window` and `clear_auth_token` call. First call wins.
 pub fn on_document_gone(hook: impl Fn(&str) + Send + Sync + 'static) {
     let _ = document_gone_hook().set(Box::new(hook));
 }
@@ -171,7 +170,7 @@ fn bundled_windows() -> &'static Mutex<HashMap<String, String>> {
 /// clears nothing, and on Windows it passes through `about:blank` the same way. Arriving on any other
 /// origin than the token's clears it, because the token is the old origin's and going back there
 /// should not silently bring it back to whoever was left in charge.
-pub fn note_commit(label: &str, url: &Url, is_app_page: bool) {
+pub fn record_commit(label: &str, url: &Url, is_app_page: bool) {
     if let Ok(mut map) = committed_urls().lock() {
         if is_app_page {
             map.remove(label);
@@ -273,8 +272,8 @@ pub fn on_bundled_page(label: &str) -> bool {
     bundled_windows().lock().is_ok_and(|set| set.contains_key(label))
 }
 
-/// Whether the window's committed document is the bundled page `path` (`/notes.html`), which a
-/// feature's screen commands require: not merely some page of the bundle. Asked positively, like
+/// Whether the window's committed document is the bundled page `path` (`/chat.html`), which a page's
+/// own commands require: not merely some page of the bundle. Asked positively, like
 /// [`on_bundled_page`].
 pub fn on_bundled_page_at(label: &str, path: &str) -> bool {
     bundled_windows().lock().is_ok_and(|set| set.get(label).is_some_and(|p| p == path))
@@ -342,15 +341,20 @@ fn allowed<R: Runtime>(invoke: &Invoke<R>) -> bool {
 /// own origin; the agent commands (`command_names::AGENT_LOCAL`) also for one of the app's own pages
 /// while the window's committed document is a bundled page (T1).
 pub fn passes_gate(command: &str, label: &str, acl: &[ResolvedCommand]) -> bool {
-    if crate::command_names::NOTES.contains(&command) || crate::command_names::CHAT_NAV.contains(&command) {
-        // The sample feature's screen commands, and the way from them to the chat window: a memo
-        // window's own page and nothing else — not
-        // another bundled page that window navigated to, not a frame, not a remote document. The
-        // capability already holds them to the windows `notes` and `notes-*`, local callers; a memo
-        // window is `notes` or one of the tabs the app made beside it.
-        return super::app_windows::is_notes_window(label)
-            && caller_is_local(acl)
-            && on_bundled_page_at(label, NOTES_PAGE);
+    passes_gate_for(crate::feature::app(), command, label, acl)
+}
+
+/// [`passes_gate`] for the app's feature `feature`.
+pub fn passes_gate_for(feature: &AppFeature, command: &str, label: &str, acl: &[ResolvedCommand]) -> bool {
+    if !crate::command_names::ALL.contains(&command) || crate::command_names::CHAT_NAV.contains(&command) {
+        // Every command that is not the base's is the app's feature's — whether or not the feature
+        // listed it in `AppFeature::commands` — and so is the way from its page to the chat window:
+        // answered to one of the feature's windows' own page and nothing else — not another bundled
+        // page that window navigated to, not a frame, not a remote document. Its capability file
+        // already holds them to the windows `<label>` and `<label>-*`, local callers; a window of the
+        // feature is the first or one of the further ones the app made beside it
+        // (`AppFeature::is_window`).
+        return feature.is_window(label) && caller_is_local(acl) && on_bundled_page_at(label, &feature.page_path());
     }
     if crate::command_names::CHAT_WINDOW.contains(&command) {
         // The same for the chat window's page and its window's height.
@@ -545,7 +549,65 @@ mod tests {
     }
 
     fn commit(label: &str, u: &str) {
-        note_commit(label, &url(u), false);
+        record_commit(label, &url(u), false);
+    }
+
+    /// The app's feature's page commands, and the way to the chat window, are answered only to a
+    /// local caller in one of the feature's windows while its committed document is the feature's
+    /// own page — asked here of a made-up feature whose page is a bundled one, in labels no other
+    /// test commits in.
+    #[test]
+    fn a_features_commands_answer_only_its_windows_own_page() {
+        use tauri::utils::acl::resolved::ResolvedCommand;
+        let feature = AppFeature { label: "agent", ..crate::feature::TEST_FEATURE };
+        let local = [ResolvedCommand { context: ExecutionContext::Local, ..ResolvedCommand::default() }];
+        let remote = [ResolvedCommand {
+            context: ExecutionContext::Remote { url: "https://a.example.com".parse().unwrap() },
+            ..ResolvedCommand::default()
+        }];
+        let page = |label: &str, u: &str| record_commit(label, &url(u), super::super::pages::is_picker_url(&url(u)));
+        let gated = ["board_list", "board_add", "open_chat_window"];
+        for label in ["agent-7", "agent-8"] {
+            for command in gated {
+                assert!(!passes_gate_for(&feature, command, label, &local), "{command} before a commit");
+            }
+            page(label, "tauri://localhost/agent.html");
+            for command in gated {
+                assert!(passes_gate_for(&feature, command, label, &local), "{command} in {label}");
+                assert!(!passes_gate_for(&feature, command, label, &remote), "{command}: a remote caller");
+                assert!(!passes_gate_for(&feature, command, label, &[]), "{command}: nothing resolved");
+            }
+            for other in ["tauri://localhost/settings.html", "tauri://localhost/agent.html?x=1", "about:blank", "https://a.example.com/agent.html"] {
+                page(label, "tauri://localhost/agent.html");
+                page(label, other);
+                for command in gated {
+                    assert!(!passes_gate_for(&feature, command, label, &local), "{command} on {other}");
+                }
+            }
+            forget_window(label);
+        }
+        // Not a window of the feature, though on its page.
+        for label in ["t-gate-agent-13", "agent-13"] {
+            page(label, "tauri://localhost/agent.html");
+            for command in gated {
+                assert!(!passes_gate_for(&feature, command, label, &local), "{command} in {label}");
+            }
+            forget_window(label);
+        }
+        // A command that is not the base's is held the same way, listed or not: a feature that left
+        // one out of its list does not take the gate away from it.
+        let unlisted = AppFeature { commands: &[], ..feature };
+        page("agent-9", "tauri://localhost/agent.html");
+        assert!(passes_gate_for(&unlisted, "board_add", "agent-9", &local));
+        assert!(!passes_gate_for(&unlisted, "board_add", "agent-9", &remote));
+        page("agent-9", "tauri://localhost/settings.html");
+        assert!(!passes_gate_for(&unlisted, "board_add", "agent-9", &local));
+        forget_window("agent-9");
+        page("t-gate-x", "tauri://localhost/agent.html");
+        assert!(!passes_gate_for(&unlisted, "board_add", "t-gate-x", &local));
+        forget_window("t-gate-x");
+        // A base command is the base's to gate: one with no gate of its own passes here.
+        assert!(passes_gate_for(&feature, "settings_get", "t-gate-x", &[]));
     }
 
     /// The window system has already moved its URL to B, because a navigation started there and has
@@ -618,7 +680,7 @@ mod tests {
     fn a_window_keeps_the_token_it_was_given_through_the_picker() {
         let label = "t-duplicate";
         set_window_token(label, TokenRecord { token: "tok".into(), origin: A.into() });
-        note_commit(label, &url("tauri://localhost/home.html"), true);
+        record_commit(label, &url("tauri://localhost/home.html"), true);
         assert_eq!(committed_origin(label), None, "the picker speaks for no server");
         assert_eq!(resolve_login(label), None);
         commit(label, &format!("{A}/acme/issues"));
@@ -637,7 +699,7 @@ mod tests {
         commit(label, &format!("{A}/reloaded"));
         let (_, second) = current_document(label).unwrap();
         assert_ne!(first, second, "a reload is a new document");
-        note_commit(label, &url("tauri://localhost/home.html"), true);
+        record_commit(label, &url("tauri://localhost/home.html"), true);
         assert_eq!(current_document(label), None, "the picker is no server's document");
         commit(label, A);
         forget_window(label);
@@ -650,15 +712,15 @@ mod tests {
     fn a_bundled_page_has_a_document_of_its_own_and_loses_it_on_the_next_commit() {
         use crate::runtime::origins::BUNDLED_ORIGIN;
         let label = "t-agent-document";
-        let app_page = |u: &str| note_commit(label, &url(u), super::super::pages::is_picker_url(&url(u)));
+        let app_page = |u: &str| record_commit(label, &url(u), super::super::pages::is_picker_url(&url(u)));
         assert_eq!(agent_document(label), None, "nothing committed yet");
 
-        app_page("tauri://localhost/notes.html");
+        app_page("tauri://localhost/agent.html");
         let (origin, first) = agent_document(label).unwrap();
         assert_eq!(origin, BUNDLED_ORIGIN);
         assert_eq!(current_document(label), None, "no server document");
 
-        app_page("tauri://localhost/notes.html");
+        app_page("tauri://localhost/agent.html");
         let (_, second) = agent_document(label).unwrap();
         assert_ne!(first, second, "a reload is a new document");
 
@@ -666,13 +728,13 @@ mod tests {
         assert_eq!(agent_document(label), current_document(label));
         assert_eq!(agent_document(label).unwrap().0, A, "a server's page is its own origin's");
 
-        for not_bundled in ["about:blank", "blob:http://tauri.localhost/1f6c0c5e-uuid", "data:text/html,x", "http://tauri.localhost:8080/notes.html"] {
-            app_page("tauri://localhost/notes.html");
+        for not_bundled in ["about:blank", "blob:http://tauri.localhost/1f6c0c5e-uuid", "data:text/html,x", "http://tauri.localhost:8080/agent.html"] {
+            app_page("tauri://localhost/agent.html");
             assert!(agent_document(label).is_some());
             app_page(not_bundled);
             assert_eq!(agent_document(label), None, "{not_bundled}");
         }
-        app_page("tauri://localhost/notes.html");
+        app_page("tauri://localhost/agent.html");
         forget_window(label);
         assert_eq!(agent_document(label), None, "labels are handed out again");
     }

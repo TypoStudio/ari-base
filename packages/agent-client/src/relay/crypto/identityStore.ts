@@ -67,7 +67,7 @@ export interface BrowserIdentity {
   /**
    * ECDH P-256, **record keys only** (RLY-4-4). Passed to
    * `records.ts::unwrapRecordKey` as `RecipientBinding.agreementKeys`; never used for a session
-   * handshake, which has its own fresh pair. See the module note for why this one is persisted.
+   * handshake, which has its own fresh pair. See the module comment for why this one is persisted.
    */
   recordAgreeKeys: CryptoKeyPair
   publicRecordAgreeJwk: PublicJwk

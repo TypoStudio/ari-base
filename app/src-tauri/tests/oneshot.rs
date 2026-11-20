@@ -387,7 +387,7 @@ async fn a_registered_workspace_is_the_runners_folder_and_no_event_carries_its_p
     let workspace = ari_base_lib::runtime::workspaces::ensure(
         harness.ctx.as_ref(),
         &harness.deployment,
-        "notes",
+        "cards",
     )
     .await
     .expect("a workspace");
@@ -651,12 +651,12 @@ mod http {
         use ari_base_lib::runtime::toolhost::gate::UncheckedGate;
         use ari_base_lib::runtime::toolhost::{FakeToolHost, ToolHost};
         let server = FakeModelServer::start().await;
-        server.push(script::calls(Dialect::Ollama, "", &[("", "add_note", r#"{"title":"장보기"}"#)]));
-        server.push(script::text(Dialect::Ollama, &["메모를 남겼습니다."]));
+        server.push(script::calls(Dialect::Ollama, "", &[("", "add_item", r#"{"title":"장보기"}"#)]));
+        server.push(script::text(Dialect::Ollama, &["할 일을 남겼습니다."]));
         server.route("/api/show", Reply::status(200, r#"{"capabilities":["completion","tools"]}"#));
         let http = Http::new("ollama", &server).await;
         let schema = serde_json::json!({ "type": "object", "additionalProperties": false, "required": ["title"], "properties": { "title": { "type": "string" } } });
-        let host = FakeToolHost::new(vec![FakeToolHost::tool("add_note", true, schema)]);
+        let host = FakeToolHost::new(vec![FakeToolHost::tool("add_item", true, schema)]);
         http.ctx.set_tool_host(ORIGIN, Some(host.clone() as Arc<dyn ToolHost>));
         let shared: Arc<dyn RuntimeContext> = Arc::clone(&http.ctx) as Arc<dyn RuntimeContext>;
         let runner = RuntimeModelRunner::new(Arc::clone(&shared), http.store.clone())
@@ -667,7 +667,7 @@ mod http {
             store: http.store.clone(),
         };
 
-        http.ask("cmd_1", "장보기 메모 남겨줘").await;
+        http.ask("cmd_1", "장보기 할 일 남겨줘").await;
 
         assert_eq!(host.calls().len(), 1);
         assert_eq!(host.calls()[0].args, serde_json::json!({ "title": "장보기" }));
@@ -677,7 +677,7 @@ mod http {
             ["turn.started", "conversation.tool-call", "conversation.tool-result", "conversation.delta", "turn.ended"],
         );
         let call = &http.of("conversation.tool-call")[0];
-        assert_eq!(call["name"], "add_note");
+        assert_eq!(call["name"], "add_item");
         assert_eq!(call["source"], "host");
         assert_eq!(call["input"], serde_json::json!({ "title": "장보기" }));
         let result = &http.of("conversation.tool-result")[0];
@@ -706,7 +706,7 @@ mod http {
         server.push(script::text(Dialect::Ollama, &["또."]));
         let http = Http::new("ollama", &server).await;
         let schema = serde_json::json!({ "type": "object", "additionalProperties": false });
-        let host = FakeToolHost::new(vec![FakeToolHost::tool("add_note", true, schema)]);
+        let host = FakeToolHost::new(vec![FakeToolHost::tool("add_item", true, schema)]);
         http.ctx.set_tool_host(ORIGIN, Some(host.clone() as Arc<dyn ToolHost>));
         let shared: Arc<dyn RuntimeContext> = Arc::clone(&http.ctx) as Arc<dyn RuntimeContext>;
         let runner = RuntimeModelRunner::new(Arc::clone(&shared), http.store.clone())
@@ -751,7 +751,7 @@ mod http {
         .await
         .expect("switch on");
         let schema = serde_json::json!({ "type": "object", "additionalProperties": false });
-        http.ctx.set_tool_host(ORIGIN, Some(FakeToolHost::new(vec![FakeToolHost::tool("add_note", true, schema)]) as Arc<dyn ToolHost>));
+        http.ctx.set_tool_host(ORIGIN, Some(FakeToolHost::new(vec![FakeToolHost::tool("add_item", true, schema)]) as Arc<dyn ToolHost>));
         let shared: Arc<dyn RuntimeContext> = Arc::clone(&http.ctx) as Arc<dyn RuntimeContext>;
         let runner = RuntimeModelRunner::new(Arc::clone(&shared), http.store.clone())
             .with_tool_access(Arc::new(UncheckedGate::new(Arc::clone(&shared))));
@@ -1388,7 +1388,7 @@ mod unrestricted {
         with_http_runner(&h, &server).await;
         h.send("conversation.start", serde_json::json!({ "runnerId": "rnr_http", "model": "m", "mode": "" })).await.expect("start");
 
-        attach(&h, "att_eBDSuDrJ2V6vMAmsykyHJA", "notes.md", "text/markdown", "회의 메모: 화요일".as_bytes()).await;
+        attach(&h, "att_eBDSuDrJ2V6vMAmsykyHJA", "todo.md", "text/markdown", "회의 기록: 화요일".as_bytes()).await;
         h.send("conversation.prompt", serde_json::json!({ "text": "요약해 줘", "attachmentIds": ["att_eBDSuDrJ2V6vMAmsykyHJA"] }))
             .await
             .expect("a text attachment is taken");
@@ -1396,7 +1396,7 @@ mod unrestricted {
         let chat = server.seen_at("/api/chat");
         assert_eq!(chat.len(), 1);
         let body = chat[0].body.to_string();
-        assert!(body.contains("회의 메모: 화요일") && body.contains("notes.md") && body.contains("요약해 줘"), "{body}");
+        assert!(body.contains("회의 기록: 화요일") && body.contains("todo.md") && body.contains("요약해 줘"), "{body}");
         let data = h.ctx.dir().display().to_string();
         assert!(!body.contains(&data) && !body.contains("attachments/"), "a local path reached the request: {body}");
         for _ in 0..500 {

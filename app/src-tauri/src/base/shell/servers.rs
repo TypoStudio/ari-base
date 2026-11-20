@@ -483,7 +483,7 @@ pub fn clear_page_title(label: &str) {
 }
 
 /// Records the name `label`'s page gave itself.
-pub fn note_page_title(label: &str, title: &str) {
+pub fn record_page_title(label: &str, title: &str) {
     if let Ok(mut map) = page_titles().lock() {
         map.insert(label.to_string(), title.to_string());
     }
@@ -854,7 +854,7 @@ fn last_focused() -> &'static Mutex<Option<String>> {
     &LAST_FOCUSED
 }
 
-pub fn note_focused(label: &str) {
+pub fn record_focus(label: &str) {
     if let Ok(mut last) = last_focused().lock() {
         *last = Some(label.to_string());
     }

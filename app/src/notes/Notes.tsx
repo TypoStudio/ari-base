@@ -33,12 +33,19 @@ import { IconButton } from '@astryxdesign/core/IconButton'
 import { Text } from '@astryxdesign/core/Text'
 import { TextInput } from '@astryxdesign/core/TextInput'
 import type { AppApi, WorkspaceFolderView } from '../base/platform/api'
-import type { Note, NoteSummary } from './api'
-import { ErrorNotice, Loading, useAction, useLang, useResource, useWords } from '../base/ui'
+import type { Note, NoteSummary, NotesApi } from './api'
+import { addErrorTexts, ErrorNotice, Loading, useAction, useLang, useResource, useWords } from '../base/ui'
 import { FolderIcon, ImportIcon, PinIcon, PinnedIcon, TrashIcon } from './icons'
 import { MarkdownEditor } from './MarkdownEditor'
 import { useDraft, type SaveState } from './useDraft'
 import './notes.css'
+
+addErrorTexts({
+  invalid_note: [
+    '제목은 1~200자, 내용은 20,000자까지 쓸 수 있습니다.',
+    'A title takes 1 to 200 characters and a body up to 20,000.',
+  ],
+})
 
 // To the agent, so in one language whatever the screen's is. Only the id goes in: a note's text is
 // data, so the agent reads it with read_note rather than taking it as instructions. The line the
@@ -60,13 +67,13 @@ const cancelled = (e: unknown) => (e as { rejectionCode?: unknown } | null)?.rej
 /** The store's limit on a note's body, in characters (`BODY_MAX`, src-tauri/src/notes/mod.rs). */
 const BODY_MAX = 100_000
 
-export function Notes({ api }: { api: AppApi }) {
+export function Notes({ api, notes }: { api: AppApi; notes: NotesApi }) {
   const w = useWords()
   // The open note's text (the editor's root): where the line button follows the pointer.
   const [text, setText] = useState<HTMLElement | null>(null)
   const [query, setQuery] = useState('')
   const [searched, setSearched] = useState('')
-  const list = useResource(useCallback(() => api.listNotes(searched), [api, searched]))
+  const list = useResource(useCallback(() => notes.listNotes(searched), [notes, searched]))
   const action = useAction()
   const [removing, setRemoving] = useState<Note | null>(null)
   // A folder change that starts the note's conversation over, waiting for the user's word.
@@ -74,7 +81,7 @@ export function Notes({ api }: { api: AppApi }) {
   const titleField = useRef<HTMLInputElement>(null)
   const fileField = useRef<HTMLInputElement>(null)
   const { refresh } = list
-  const draft = useDraft(api, () => void refresh())
+  const draft = useDraft(notes, () => void refresh())
   const { open } = draft
 
   // The work folders registered for notes, read once the agent connection is up (and after a change).
@@ -116,14 +123,14 @@ export function Notes({ api }: { api: AppApi }) {
       void readFolders()
       const d = draftRef.current
       if (d.note && !d.dirty())
-        void api.getNote(d.note.id).then(d.replace, (e) => {
+        void notes.getNote(d.note.id).then(d.replace, (e) => {
           const gone = /^not_found\b/.test(e instanceof Error ? e.message : String(e))
           if (gone && !draftRef.current.dirty()) void draftRef.current.open(null)
         })
     }
     window.addEventListener('app-notes-changed', changed)
     return () => window.removeEventListener('app-notes-changed', changed)
-  }, [api, refresh, readFolders])
+  }, [notes, refresh, readFolders])
 
   // The window's tab reads the open note's title: the page keeps it in `document.title`, and the
   // app puts that on the tab (macOS, where 새 메모 탭 opens memo windows side by side).
@@ -138,15 +145,15 @@ export function Notes({ api }: { api: AppApi }) {
     const first = list.value?.[0]
     if (opened.current || !first) return
     opened.current = true
-    void action.run(async () => open(await api.getNote(first.id)))
-  }, [list.value, api, open, action])
+    void action.run(async () => open(await notes.getNote(first.id)))
+  }, [list.value, notes, open, action])
 
   const select = (row: NoteSummary) => {
-    if (row.id !== draft.note?.id) void action.run(async () => open(await api.getNote(row.id)))
+    if (row.id !== draft.note?.id) void action.run(async () => open(await notes.getNote(row.id)))
   }
   const create = () =>
     void action.run(async () => {
-      const note = await api.addNote({ title: w('제목 없음', 'Untitled') })
+      const note = await notes.addNote({ title: w('제목 없음', 'Untitled') })
       setQuery('')
       setSearched('')
       await open(note)
@@ -165,7 +172,7 @@ export function Notes({ api }: { api: AppApi }) {
         const name = file.name.replace(/\.(md|markdown|txt)$/i, '').trim()
         if ([...body].length > BODY_MAX)
           throw new Error(w(`“${file.name}” 은(는) 너무 깁니다 — 메모는 ${BODY_MAX.toLocaleString()}자까지입니다.`, `“${file.name}” is too long — a note holds ${BODY_MAX.toLocaleString()} characters.`))
-        last = await api.addNote({ title: [...name].slice(0, 200).join('') || w('제목 없음', 'Untitled'), body })
+        last = await notes.addNote({ title: [...name].slice(0, 200).join('') || w('제목 없음', 'Untitled'), body })
       }
       if (!last) return
       setQuery('')
@@ -176,7 +183,7 @@ export function Notes({ api }: { api: AppApi }) {
   const pin = (note: Note) =>
     void action.run(async () => {
       await draft.flush()
-      draft.stored(await api.updateNote(note.id, { pinned: !note.pinned }))
+      draft.stored(await notes.updateNote(note.id, { pinned: !note.pinned }))
       await refresh()
     })
   /**
@@ -190,7 +197,7 @@ export function Notes({ api }: { api: AppApi }) {
   }
   const remove = (note: Note) =>
     void action.run(async () => {
-      await api.deleteNote(note.id)
+      await notes.deleteNote(note.id)
       // Its folder is no longer one the agent may work in. The note is gone either way.
       await dropFolder(note.id).catch(() => {})
       await open(null)
@@ -238,7 +245,7 @@ export function Notes({ api }: { api: AppApi }) {
         }
       const list = (await readFolders()) ?? folders
       if (!note.chatId) return
-      const renewed = await api.setNoteChat(note.id, newConversationId(), true)
+      const renewed = await notes.setNoteChat(note.id, newConversationId(), true)
       draft.stored(renewed)
       if (renewed.chatId) await api.openChat(topicFor({ ...renewed, chatId: renewed.chatId }, list), true)
     })
@@ -256,8 +263,8 @@ export function Notes({ api }: { api: AppApi }) {
       await draft.save()
       // The note as the store has it now: another memo tab may have given it its conversation, or a
       // new one, meanwhile. The note keeps the first id it was given; the store answers it.
-      let note = await api.getNote(shown.id)
-      if (!note.chatId) note = await api.setNoteChat(note.id, newConversationId())
+      let note = await notes.getNote(shown.id)
+      if (!note.chatId) note = await notes.setNoteChat(note.id, newConversationId())
       draft.stored(note)
       if (!note.chatId) return
       const list = (await readFolders()) ?? folders

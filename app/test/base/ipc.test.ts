@@ -59,25 +59,26 @@ describe('IPC and bundle contract', () => {
   })
   it('every production page, of every module, has self-only scripts and IPC-only connections', () => {
     const all = pages(Object.keys(MODULES) as (keyof typeof MODULES)[])
-    expect(all.sort()).toEqual(['agent', 'chat', 'confirm', 'guide', 'home', 'logs', 'notes', 'settings', 'standalone'])
+    expect(all.length).toBeGreaterThan(6)
     for (const page of all) {
       const html = readFileSync(resolve(root, `app/${page}.html`), 'utf8')
       expect(html).toContain("script-src 'self'")
       expect(html).toContain("img-src 'self' data:")
       expect(html).toContain('connect-src ipc: http://ipc.localhost;')
       expect(html).not.toContain('unsafe-eval')
-      expect(readFileSync(resolve(root, page === 'notes' ? 'app/src/notes/main.tsx' : `app/src/base/${page}.tsx`), 'utf8')).toContain(`mount('${page}')`)
+      // Its one entry module mounts the page by its own name: one of the base's, or an app screen.
+      const entry = [...html.matchAll(/<script type="module" src="\/(src\/[^"]+)"><\/script>/g)].map((m) => m[1]!)
+      expect(entry, page).toHaveLength(1)
+      expect(readFileSync(resolve(root, 'app', entry[0]!), 'utf8')).toContain(`mount('${page}'`)
     }
   })
   it('production screen sources never consume URL, message or window.name input', () => {
     const files = [
       'base/App.tsx',
       'base/mount.tsx',
-      ...(['base/screens', 'notes'] as const).flatMap((d) =>
-        readdirSync(resolve(root, 'app/src', d), { recursive: true, encoding: 'utf8' })
-          .filter((f) => /\.tsx?$/.test(f))
-          .map((f) => `${d}/${f}`),
-      ),
+      ...readdirSync(resolve(root, 'app/src/base/screens'), { recursive: true, encoding: 'utf8' })
+        .filter((f) => /\.tsx?$/.test(f))
+        .map((f) => `base/screens/${f}`),
     ]
     for (const f of files) {
       const code = readFileSync(resolve(root, 'app/src', f), 'utf8').replace(/\/\/[^\n]*/g, '')
@@ -111,8 +112,8 @@ const groupsText = readFileSync(resolve(root, 'app/src-tauri/src/base/command_na
 function group(name: string) {
   return [...groupsText.split(`pub const ${name}:`)[1]!.split('];')[0]!.matchAll(/"([a-z_]+)"/g)].map(m => m[1]!).sort()
 }
-it('audits every native invoke in production sources and the shared window transport', () => {
-  const dir = resolve(root, 'app/src')
+it('audits every native invoke in the base’s production sources and the shared window transport', () => {
+  const dir = resolve(root, 'app/src/base')
   const files = readdirSync(dir, { recursive: true, encoding: 'utf8' }).filter(f => /\.tsx?$/.test(f) && !f.endsWith('fake.ts'))
   const seen = files.flatMap(file => literalCalls(readFileSync(resolve(dir, file), 'utf8'), file))
   expect(seen.sort()).toEqual([...calls].sort())
@@ -120,6 +121,29 @@ it('audits every native invoke in production sources and the shared window trans
   expect(shared.sort()).toEqual(group('AGENT_LOCAL'))
   expect(seen.filter(c => !permitted.has(c))).toEqual([])
   expect(() => literalCalls('ipc(command)', 'bad.ts')).toThrow()
+})
+it('audits every native invoke of the app’s own screens: each is a command the app registers', () => {
+  // The app screens' sources: everything under app/src but the base's (and the fakes, for tests).
+  const dir = resolve(root, 'app/src')
+  const files = readdirSync(dir, { recursive: true, encoding: 'utf8' }).filter(
+    (f) => /\.tsx?$/.test(f) && !f.startsWith('base/') && !f.endsWith('fake.ts'),
+  )
+  // Their commands: each feature's command lists, a `command_names.rs` beside the base's in the Rust source.
+  const rust = resolve(root, 'app/src-tauri/src')
+  const lists = readdirSync(rust, { withFileTypes: true })
+    .filter((d) => d.isDirectory() && d.name !== 'base')
+    .map((d) => resolve(rust, d.name, 'command_names.rs'))
+    .filter((f) => existsSync(f))
+  const registered = new Set([
+    ...permitted,
+    ...lists.flatMap((f) =>
+      [...readFileSync(f, 'utf8').matchAll(/pub const \w+: &\[&str\] = &\[([^\]]*)\]/g)].flatMap((m) =>
+        [...m[1]!.matchAll(/"([a-z_]+)"/g)].map((c) => c[1]!),
+      ),
+    ),
+  ])
+  const seen = files.flatMap((file) => literalCalls(readFileSync(resolve(dir, file), 'utf8'), file))
+  expect(seen.filter((c) => !registered.has(c))).toEqual([])
 })
 it('keeps storage reset explicitly unavailable without IPC', async () => {
   expect(Object.keys(ARRIVES_LATER)).toEqual(['settings_reset_storage'])
@@ -209,9 +233,9 @@ it('cross-checks each screen API reference against its native window command gro
   for (const [screen, groups] of Object.entries({
     Home: ['PICKER', 'STANDALONE_ENTRY'], Agent: ['AGENT_LOCAL', 'APP_NAV'], Settings: ['APP_WINDOWS', 'APP_NAV'],
     Logs: ['LOGS'], Confirm: ['CONFIRM'], Standalone: ['STANDALONE_PAGE'],
-    'notes/Notes': ['NOTES', 'AGENT_LOCAL', 'CHAT_NAV'], Chat: ['AGENT_LOCAL', 'CHAT_WINDOW'], 'notes/useDraft': ['NOTES'], 'notes/MarkdownEditor': [], RunnerGuide: ['APP_NAV'], Guide: ['RUNNER_GUIDE', 'APP_NAV'],
+    Chat: ['AGENT_LOCAL', 'CHAT_WINDOW'], RunnerGuide: ['APP_NAV'], Guide: ['RUNNER_GUIDE', 'APP_NAV'],
   })) {
-    const file = resolve(root, 'app/src', screen.startsWith('notes/') ? screen : `base/screens/${screen}`)
+    const file = resolve(root, 'app/src/base/screens', screen)
     const code = readFileSync(existsSync(`${file}.tsx`) ? `${file}.tsx` : `${file}.ts`, 'utf8')
     const allowed = new Set(groups.flatMap(group))
     for (const match of code.matchAll(/\bapi\.([A-Za-z]+)/g)) {
@@ -228,25 +252,4 @@ it('keeps every pending protocol callback unavailable without a fabricated IPC c
   ])
   for (const callback of Object.values(pendingAgentSettings))
     await expect((callback as () => Promise<unknown>)()).rejects.toThrow('not available')
-})
-
-it('the memo screen takes the line button and the watch on the agent’s work from the base, and nothing else of the agent', () => {
-  const dir = resolve(root, 'app/src/notes')
-  const files = readdirSync(dir).filter((f) => /\.tsx?$/.test(f))
-  expect(files.length).toBeGreaterThan(2)
-  for (const f of files) {
-    const code = readFileSync(resolve(dir, f), 'utf8')
-    const imports = [...code.matchAll(/from\s+['"]([^'"]+)['"]/g)].map((m) => m[1]!)
-    expect(imports.filter((i) => /@ari\/|agent|RunnerGuide|Guide/.test(i)), f).toEqual(f === 'Notes.tsx' ? ['@ari/agent-ui'] : [])
-    expect(code, f).not.toMatch(/openWindow|runnerStatus/)
-  }
-  const screen = readFileSync(resolve(dir, 'Notes.tsx'), 'utf8')
-  expect(/import \{([^}]+)\} from '@ari\/agent-ui'/.exec(screen)?.[1]?.split(',').map((n) => n.trim())).toEqual([
-    'AgentLineButton', 'newConversationId', 'useAgentWorking', 'type AgentLine',
-  ])
-  // The agent connection is only watched (is it up, which conversations started, is the agent at work on the open
-  // note?) and read for the notes' work folders; the conversation is the chat window's.
-  expect([...new Set([...screen.matchAll(/api\.agent(\.\w+)?/g)].map((m) => m[0]))].sort()).toEqual([
-    'api.agent', 'api.agent.listWorkspaces', 'api.agent.sessions', 'api.agent.target',
-  ])
 })

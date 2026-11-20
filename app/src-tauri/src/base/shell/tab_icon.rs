@@ -311,7 +311,7 @@ mod tests {
         assert!(is_supported_image(b"\n  <?xml version=\"1.0\"?><svg></svg>"));
         for other in [
             b"<!doctype html><svg></svg>".as_slice(),
-            b"<?xml version=\"1.0\"?><note/>".as_slice(),
+            b"<?xml version=\"1.0\"?><item/>".as_slice(),
             b"GIF89a".as_slice(),
             b"".as_slice(),
         ] {

@@ -152,13 +152,13 @@ export function Standalone({ api }: { api: AppApi }) {
               )}
             </div>
           </Card>
-          {!!v.release.notes.length && (
+          {!!v.release.changelog.length && (
             <section className="stack">
               <Heading level={2}>{w('변경 사항', 'What changed')}</Heading>
-              {v.release.notes.map((note) => (
-                <Card key={note.version}>
-                  <Heading level={3}>{note.version}</Heading>
-                  <pre className="exact-text">{note[lang]}</pre>
+              {v.release.changelog.map((entry) => (
+                <Card key={entry.version}>
+                  <Heading level={3}>{entry.version}</Heading>
+                  <pre className="exact-text">{entry[lang]}</pre>
                 </Card>
               ))}
             </section>

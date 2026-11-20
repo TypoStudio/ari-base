@@ -78,7 +78,7 @@ export function createStoreAgent(deps: StoreAgentDeps): AgentSide {
   })
   // A window coming back to the front, or taking the keyboard from another window of the app: the
   // list may have grown meanwhile. A conversation started in another window (the chat window's, seen
-  // from the memo window that holds its note still) is known here from then on, with its state.
+  // from a window that holds its subject still) is known here from then on, with its state.
   const onVisible = () => {
     if (typeof document === 'undefined' || document.visibilityState === 'visible') void sessions.refreshList()
   }

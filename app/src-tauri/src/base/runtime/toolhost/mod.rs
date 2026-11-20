@@ -22,7 +22,7 @@
 // Removed when P4 wires this module in (lanes H and L).
 #![allow(dead_code)]
 
-/// The in-app host: tools that live inside the app (the sample's are `crate::notes::tools`).
+/// The in-app host: tools that live inside the app (the app's feature's, `feature::AppFeature::tools`).
 pub mod app;
 pub mod gate;
 pub(crate) mod limits;
@@ -68,6 +68,12 @@ pub struct GateToken(());
 
 impl GateToken {
     pub(in crate::base::runtime::toolhost) fn new() -> GateToken {
+        GateToken(())
+    }
+
+    /// A token for a test that calls a host directly, as the gate would: test builds only.
+    #[cfg(test)]
+    pub(crate) fn for_tests() -> GateToken {
         GateToken(())
     }
 }
@@ -224,12 +230,12 @@ mod fake {
         #[tokio::test]
         async fn a_scripted_host_lists_answers_and_records() {
             let schema = json!({ "type": "object", "additionalProperties": false });
-            let host = FakeToolHost::new(vec![FakeToolHost::tool("add_note", true, schema)]);
+            let host = FakeToolHost::new(vec![FakeToolHost::tool("add_item", true, schema)]);
             let conversation: ConversationId = "conv_a".parse().expect("id");
             let caller = ToolCaller { origin: "app://bundled", conversation_id: &conversation, turn_id: "turn_a", path: CallPath::Loop };
             assert_eq!(host.list(&caller).await.expect("list").len(), 1);
-            host.script("add_note", Script::Answer(Err(ToolError::Timeout)));
-            let name = ToolName::parse("add_note").expect("name");
+            host.script("add_item", Script::Answer(Err(ToolError::Timeout)));
+            let name = ToolName::parse("add_item").expect("name");
             let token = GateToken::new();
             assert_eq!(host.call(&token, &caller, &name, json!({ "a": 1 })).await, Err(ToolError::Timeout));
             assert_eq!(host.calls()[0].args, json!({ "a": 1 }));

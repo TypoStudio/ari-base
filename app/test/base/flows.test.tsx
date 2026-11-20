@@ -244,12 +244,12 @@ describe('bundled screen flows', () => {
     const f = show('settings')
     await click('AI agents')
     await click('Add folder')
-    fill('Folder label', 'notes')
+    fill('Folder label', 'docs')
     await click('Choose folder')
     await waitFor(() =>
-      expect(f.calls).toContainEqual({ name: 'registerFolder', args: { origin: 'app://bundled', key: 'notes' } }),
+      expect(f.calls).toContainEqual({ name: 'registerFolder', args: { origin: 'app://bundled', key: 'docs' } }),
     )
-    expect((await f.api.getAgentSettings()).folders[0]?.key).toBe('notes')
+    expect((await f.api.getAgentSettings()).folders[0]?.key).toBe('docs')
   })
   it('checks updates and requires confirmation before restart', async () => {
     const f = show('settings')
@@ -321,10 +321,17 @@ describe('bundled screen flows', () => {
 })
 
 it('routes a fake tool question through the shared permission box', async () => {
-  const f = show('agent')
+  // A made-up app tool, which the pretend agent calls behind the approval.
+  const f = createFakeApi({
+    lang: 'en',
+    state: 'empty',
+    stepMs: 0,
+    agent: { tools: { save_item: async () => ({ id: 1 }) }, reply: async (turn) => void (await turn.call('save_item', { title: turn.text })) },
+  })
+  render(<App api={f.api} lang="en" screen="agent" />)
   await click('New conversation')
   const composer = await screen.findByRole('textbox')
-  composer.textContent = 'Add a note'
+  composer.textContent = 'Save this'
   fireEvent.input(composer)
   await click('Send')
   await click('Allow once')

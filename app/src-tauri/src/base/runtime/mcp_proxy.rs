@@ -134,7 +134,7 @@ pub fn begin_turn(origin: &str, session_id: &str) {
 }
 
 /// The server alias of the session's live capability, if it has one. What the bridge strips from a
-/// relayed tool name (`mcp__<alias>__add_note` → `add_note`) and the runtime matches a CLI's own
+/// relayed tool name (`mcp__<alias>__add_item` → `add_item`) and the runtime matches a CLI's own
 /// prompt against (plan P4 §1.7).
 pub fn alias_for(origin: &str, session_id: &str) -> Option<String> {
     grants()
@@ -403,7 +403,7 @@ mod tests {
                         let message: Value = serde_json::from_slice(&body).unwrap_or(Value::Null);
                         let result = match message["method"].as_str() {
                             Some("initialize") => serde_json::json!({ "protocolVersion": "2025-11-25", "capabilities": { "tools": {} }, "serverInfo": { "name": "s", "version": "1" } }),
-                            Some("tools/list") => serde_json::json!({ "tools": [{ "name": "list_notes", "inputSchema": { "type": "object", "additionalProperties": false }, "annotations": { "readOnlyHint": true } }] }),
+                            Some("tools/list") => serde_json::json!({ "tools": [{ "name": "list_items", "inputSchema": { "type": "object", "additionalProperties": false }, "annotations": { "readOnlyHint": true } }] }),
                             Some("tools/call") => serde_json::json!({ "content": [{ "type": "text", "text": "done" }] }),
                             _ => Value::Null,
                         };
@@ -446,7 +446,7 @@ mod tests {
             .header("mcp-session-id", "client-session")
             .header("x-forwarded-for", "203.0.113.9")
             .header("cookie", "client-cookie=1")
-            .body(serde_json::json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": { "name": "list_notes", "arguments": {} } }).to_string())
+            .body(serde_json::json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": { "name": "list_items", "arguments": {} } }).to_string())
             .send()
             .await
             .unwrap()

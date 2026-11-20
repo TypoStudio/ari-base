@@ -5,13 +5,32 @@
 //! object Tauri consults on every IPC call — resolved from the real `tauri.conf.json` and capability
 //! files, with the real runtime grant added on top. Only `generate_context!` is involved: no window
 //! and no webview, so nothing here needs a GUI.
+//!
+//! At the crate root rather than in the base: the ACL the app runs with is the base's capability
+//! files and the app's feature's (the memo sample's `capabilities/notes.json`) together, and so is
+//! the command list. The gate's own mechanism is tested in the base with a made-up feature
+//! (`shell::window_login`).
 
 use tauri::ipc::{Origin, RuntimeAuthority};
 use tauri::Url;
 
 #[cfg(feature = "servers")]
-use super::servers::server_capability;
+use crate::shell::servers::server_capability;
 use crate::command_names as names;
+/// The app's feature's own group: the memo sample's screen commands.
+use crate::notes::command_names::COMMANDS as NOTES;
+
+/// Every command some build registers: the base's and the feature's.
+fn all_commands() -> Vec<&'static str> {
+    names::ALL.iter().chain(NOTES).copied().collect()
+}
+
+/// The commands this build registers: the base's for its modules, and the feature's.
+fn this_build() -> Vec<&'static str> {
+    let mut commands = names::this_build();
+    commands.extend(NOTES);
+    commands
+}
 
 const SERVER: &str = "https://issue.example.com";
 
@@ -22,7 +41,7 @@ const SERVER: &str = "https://issue.example.com";
 fn with_authority(_grant: &[&str], test: impl FnOnce(&RuntimeAuthority)) {
     let mut context = crate::tauri_context();
     let authority = context.runtime_authority_mut();
-    for capability in super::module_capabilities() {
+    for capability in crate::shell::module_capabilities() {
         authority.add_capability(capability).unwrap_or_else(|e| panic!("a module capability: {e}"));
     }
     #[cfg(feature = "servers")]
@@ -87,10 +106,10 @@ fn a_connected_servers_page_reaches_the_window_commands_and_nothing_else() {
         let page = remote("https://issue.example.com/acme/issues");
         for window in ["main", "server-1", "server-12"] {
             // `standalone_renew_login` is in the list only in a build with that module.
-            for command in names::CONNECTED_SERVER.iter().filter(|c| names::this_build().contains(c)) {
+            for command in names::CONNECTED_SERVER.iter().filter(|c| this_build().contains(c)) {
                 assert!(allowed(authority, command, window, &page), "{command} in {window}");
             }
-            for command in names::ALL {
+            for command in &all_commands() {
                 if !names::CONNECTED_SERVER.contains(command) {
                     assert!(!allowed(authority, command, window, &page), "{command} in {window}");
                 }
@@ -146,7 +165,7 @@ fn the_grant_does_not_reach_any_other_origin() {
             "https://sub.issue.example.com/",
         ] {
             let page = remote(url);
-            for command in names::ALL.iter().chain(REMOTE_NEVER) {
+            for command in all_commands().iter().chain(REMOTE_NEVER) {
                 assert!(!allowed(authority, command, "main", &page), "{command} from {url}");
             }
             assert!(!allowed(authority, "plugin:event|listen", "main", &page), "{url}");
@@ -160,7 +179,7 @@ fn the_grant_does_not_reach_any_other_origin() {
 fn nothing_is_open_to_a_remote_page_before_a_connect() {
     with_authority(&[], |authority| {
         let page = remote("https://issue.example.com/");
-        for command in names::ALL.iter().chain(REMOTE_NEVER) {
+        for command in all_commands().iter().chain(REMOTE_NEVER) {
             assert!(!allowed(authority, command, "main", &page), "{command}");
         }
         assert!(!allowed(authority, "plugin:event|listen", "main", &page));
@@ -176,7 +195,7 @@ fn an_external_page_has_no_ipc() {
     with_authority(&[SERVER], |authority| {
         for url in ["https://admin.customer.example/orders", SERVER, "http://localhost:8080/orders"] {
             let page = remote(url);
-            for command in names::ALL {
+            for command in &all_commands() {
                 assert!(!allowed(authority, command, "ext-1", &page), "{command} from {url}");
             }
             for command in REMOTE_NEVER {
@@ -201,7 +220,7 @@ fn the_agent_connection_is_a_server_windows_and_nothing_elses() {
         assert!(names::CONNECTED_SERVER.contains(&command), "{command}");
         assert!(!names::PICKER.contains(&command), "{command}");
         assert!(!names::APP_WINDOWS.contains(&command), "{command}");
-        assert!(super::window_login::GATED_COMMANDS.contains(&command), "{command}");
+        assert!(crate::shell::window_login::GATED_COMMANDS.contains(&command), "{command}");
     }
     with_authority(&[SERVER], |authority| {
         let page = remote("https://issue.example.com/acme");
@@ -223,7 +242,7 @@ fn the_settings_windows_take_no_remote_page() {
     with_authority(&[SERVER], |authority| {
         let page = remote("https://issue.example.com/");
         for window in ["settings", "confirm", "logs", "notes", "agent", "guide", "chat"] {
-            for command in names::ALL {
+            for command in &all_commands() {
                 assert!(!allowed(authority, command, window, &page), "{command} in {window}");
             }
         }
@@ -254,7 +273,7 @@ fn local_pages_are_bounded_by_their_window_too() {
                 assert!(!allowed(authority, command, window, &local), "{command} in {window}");
             }
         }
-        for command in names::ALL {
+        for command in &all_commands() {
             assert!(!allowed(authority, command, "ext-1", &local), "{command} in ext-1");
         }
         // What a connected server gets stays with its pages: the picker has its own list.
@@ -294,7 +313,7 @@ fn every_kind_of_origin_makes_a_valid_grant() {
 fn no_host_the_picker_accepts_can_break_or_widen_a_grant() {
     for c in (0x21u8..0x7f).map(char::from) {
         let address = format!("https://a{c}b.example.com");
-        let Ok(normalized) = super::servers::normalize(&address) else {
+        let Ok(normalized) = crate::shell::servers::normalize(&address) else {
             continue;
         };
         let Ok(url) = Url::parse(&normalized) else {
@@ -337,23 +356,23 @@ fn the_capability_files_say_what_the_groups_say() {
         list
     }
 
-    let confirm = include_str!("../../../capabilities/confirm.json");
-    let logs = include_str!("../../../capabilities/logs.json");
-    let default = include_str!("../../../capabilities/default.json");
-    let app_nav = include_str!("../../../capabilities/app-nav.json");
-    let notes = include_str!("../../../capabilities/notes.json");
-    let agent = include_str!("../../../capabilities/agent.json");
-    let guide = include_str!("../../../capabilities/guide.json");
-    let chat = include_str!("../../../capabilities/chat.json");
-    let ui_boot = include_str!("../../../capabilities/ui-boot.json");
-    let agent_local = include_str!("../../../capabilities/agent-local.json");
+    let confirm = include_str!("../capabilities/confirm.json");
+    let logs = include_str!("../capabilities/logs.json");
+    let default = include_str!("../capabilities/default.json");
+    let app_nav = include_str!("../capabilities/app-nav.json");
+    let notes = include_str!("../capabilities/notes.json");
+    let agent = include_str!("../capabilities/agent.json");
+    let guide = include_str!("../capabilities/guide.json");
+    let chat = include_str!("../capabilities/chat.json");
+    let ui_boot = include_str!("../capabilities/ui-boot.json");
+    let agent_local = include_str!("../capabilities/agent-local.json");
     // The optional modules' files, read whether or not this build carries them: they are checked in.
-    let opener = include_str!("../../../modules/servers/capabilities/bundled-opener.json");
-    let picker = include_str!("../../../modules/servers/capabilities/shell-picker.json");
-    let servers_agent_local = include_str!("../../../modules/servers/capabilities/agent-local.json");
-    let servers_ui_boot = include_str!("../../../modules/servers/capabilities/ui-boot.json");
-    let standalone = include_str!("../../../modules/standalone/capabilities/standalone.json");
-    let standalone_entry = include_str!("../../../modules/standalone/capabilities/standalone-entry.json");
+    let opener = include_str!("../modules/servers/capabilities/bundled-opener.json");
+    let picker = include_str!("../modules/servers/capabilities/shell-picker.json");
+    let servers_agent_local = include_str!("../modules/servers/capabilities/agent-local.json");
+    let servers_ui_boot = include_str!("../modules/servers/capabilities/ui-boot.json");
+    let standalone = include_str!("../modules/standalone/capabilities/standalone.json");
+    let standalone_entry = include_str!("../modules/standalone/capabilities/standalone-entry.json");
     assert_eq!(app_permissions(confirm), expected(names::CONFIRM));
     assert_eq!(app_permissions(logs), expected(names::LOGS));
     assert_eq!(app_permissions(ui_boot), expected(names::UI_BOOT));
@@ -368,7 +387,7 @@ fn the_capability_files_say_what_the_groups_say() {
     // The notes, agent and guide windows' files are the union of their page's groups (contract.md).
     // The memo window's: its own commands, the way to the chat window, the agent connection and boot — no app navigation.
     let page_groups = [names::APP_NAV, names::AGENT_LOCAL, names::UI_BOOT].concat();
-    assert_eq!(app_permissions(notes), expected(&[names::NOTES, names::CHAT_NAV, names::AGENT_LOCAL, names::UI_BOOT].concat()));
+    assert_eq!(app_permissions(notes), expected(&[NOTES, names::CHAT_NAV, names::AGENT_LOCAL, names::UI_BOOT].concat()));
     // The chat window's: the agent connection, its own window's height, and boot — no navigation, no notes.
     assert_eq!(app_permissions(chat), expected(&[names::AGENT_LOCAL, names::CHAT_WINDOW, names::UI_BOOT].concat()));
     assert_eq!(app_permissions(agent), expected(&page_groups));
@@ -389,7 +408,7 @@ fn the_capability_files_say_what_the_groups_say() {
         let mut sorted = granted.clone();
         sorted.sort();
         let this_build: Vec<&str> =
-            names::CONNECTED_SERVER.iter().copied().filter(|c| names::this_build().contains(c)).collect();
+            names::CONNECTED_SERVER.iter().copied().filter(|c| this_build().contains(c)).collect();
         assert_eq!(sorted, expected(&this_build));
         // The remote one stays remote.
         assert_eq!(runtime["local"], false);
@@ -441,7 +460,7 @@ fn the_capability_files_say_what_the_groups_say() {
     }
     // The modules' files are granted by `setup`, never listed for tauri-build: an identifier of
     // theirs in `tauri.conf.json` would be a capability the build could not resolve without them.
-    let conf: serde_json::Value = serde_json::from_str(include_str!("../../../tauri.conf.json")).unwrap();
+    let conf: serde_json::Value = serde_json::from_str(include_str!("../tauri.conf.json")).unwrap();
     let listed = conf["app"]["security"]["capabilities"].as_array().unwrap();
     for file in [opener, picker, servers_agent_local, servers_ui_boot, standalone, standalone_entry] {
         let value: serde_json::Value = serde_json::from_str(file).unwrap();
@@ -455,13 +474,13 @@ fn the_capability_files_say_what_the_groups_say() {
 #[cfg(feature = "servers")]
 #[test]
 fn only_the_committed_documents_origin_passes_the_token_gate() {
-    use super::window_login::caller_is_on_committed_origin as passes;
+    use crate::shell::window_login::caller_is_on_committed_origin as passes;
     const OTHER: &str = "https://other.example.com";
     with_authority(&[SERVER, OTHER], |authority| {
         let on_server = Url::parse("https://issue.example.com/acme/issues").unwrap();
         let on_other = Url::parse("https://other.example.com/").unwrap();
         // `standalone_renew_login` is gated too, and exists only with its module.
-        for command in super::window_login::GATED_COMMANDS.into_iter().filter(|c| names::this_build().contains(c)) {
+        for command in crate::shell::window_login::GATED_COMMANDS.into_iter().filter(|c| this_build().contains(c)) {
             let resolved = |caller: &str| {
                 authority
                     .resolve_access(command, "main", "main", &remote(caller))
@@ -484,7 +503,7 @@ fn only_the_committed_documents_origin_passes_the_token_gate() {
 /// with nothing to say why. `app/src/base/platform/tauri.ts` names the calls in the shared typed adapter.
 #[test]
 fn the_settings_screens_call_exactly_what_they_are_granted() {
-    let called = super::page_tests::calls_between("getCapabilities:", "getAgentSettings:");
+    let called = crate::shell::page_tests::calls_between("getCapabilities:", "getAgentSettings:");
     let mut granted: Vec<&str> = names::APP_WINDOWS.to_vec();
     granted.sort();
     assert_eq!(called, granted);
@@ -516,21 +535,39 @@ fn only_the_apps_own_pages_may_report_boot() {
     });
 }
 
+/// The sample's page loads its one entry, `app/src/notes/main.tsx`, and nothing inline — the rule
+/// the base holds its own pages to (`shell::page_tests`).
+#[test]
+fn the_samples_page_has_no_inline_script() {
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
+    let html = std::fs::read_to_string(root.join(crate::feature::app().page())).unwrap();
+    assert_eq!(html.matches("<script").count(), 1);
+    assert!(html.contains("<script type=\"module\" src=\"/src/notes/main.tsx\">"));
+    for forbidden in ["<style", "style=", "onload=", "onclick="] {
+        assert!(!html.contains(forbidden), "{forbidden}");
+    }
+}
+
 /// Every production entry uses the same commit/error guard, behavior-tested with production React.
 #[test]
 fn the_react_pages_report_boot_only_through_the_guarded_mount() {
     let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../src");
-    for page in crate::ui_update::PAGES {
+    for page in crate::ui_update::pages() {
         let name = page.trim_start_matches('/').trim_end_matches(".html");
-        // The sample's entry is `app/src/notes/main.tsx`, every other page's `app/src/base/<page>.tsx`.
-        let file = if name == "notes" { "notes/main.tsx".to_string() } else { format!("base/{name}.tsx") };
+        // The sample's entry is `app/src/notes/main.tsx`, which passes the base's mount its options;
+        // every other page's is `app/src/base/<page>.tsx`.
+        let (file, call) = if name == "notes" {
+            ("notes/main.tsx".to_string(), "mount('notes'".to_string())
+        } else {
+            (format!("base/{name}.tsx"), format!("mount('{name}')"))
+        };
         let entry = std::fs::read_to_string(root.join(file)).unwrap();
-        assert!(entry.contains(&format!("mount('{name}')")), "{page}");
+        assert!(entry.contains(&call), "{page}");
         assert!(!entry.contains("ui_booted") && !entry.contains("createRoot"), "{page}");
     }
-    let mount = include_str!("../../../../src/base/mount.tsx");
+    let mount = include_str!("../../src/base/mount.tsx");
     assert!(mount.contains("mountAndReportBoot("));
-    let boot = include_str!("../../../../src/base/boot.tsx");
+    let boot = include_str!("../../src/base/boot.tsx");
     assert!(boot.contains("onUncaughtError") && boot.contains("onCaughtError"));
     assert!(boot.contains("if (!failed)"));
 }
@@ -541,15 +578,15 @@ fn the_react_pages_report_boot_only_through_the_guarded_mount() {
 #[test]
 fn no_screen_relies_on_the_browser_dialogs() {
     for (file, source) in [
-        ("App", include_str!("../../../../src/base/App.tsx")),
-        ("Home", include_str!("../../../../src/base/screens/Home.tsx")),
-        ("Agent", include_str!("../../../../src/base/screens/Agent.tsx")),
-        ("Settings", include_str!("../../../../src/base/screens/Settings.tsx")),
-        ("Confirm", include_str!("../../../../src/base/screens/Confirm.tsx")),
-        ("Logs", include_str!("../../../../src/base/screens/Logs.tsx")),
-        ("Standalone", include_str!("../../../../src/base/screens/Standalone.tsx")),
-        ("mount", include_str!("../../../../src/base/mount.tsx")),
-        ("boot", include_str!("../../../../src/base/boot.tsx")),
+        ("App", include_str!("../../src/base/App.tsx")),
+        ("Home", include_str!("../../src/base/screens/Home.tsx")),
+        ("Agent", include_str!("../../src/base/screens/Agent.tsx")),
+        ("Settings", include_str!("../../src/base/screens/Settings.tsx")),
+        ("Confirm", include_str!("../../src/base/screens/Confirm.tsx")),
+        ("Logs", include_str!("../../src/base/screens/Logs.tsx")),
+        ("Standalone", include_str!("../../src/base/screens/Standalone.tsx")),
+        ("mount", include_str!("../../src/base/mount.tsx")),
+        ("boot", include_str!("../../src/base/boot.tsx")),
     ] {
         for call in ["window.confirm(", "window.alert(", "window.prompt("] {
             assert!(!source.contains(call), "{file} uses {call}");
@@ -621,15 +658,15 @@ fn only_the_standalone_page_holds_the_standalone_commands() {
 
 /// The gate behind the ACL. The ACL goes by the sending frame, so a bundled page framed in something
 /// else would pass as local; only a window whose own committed document is a bundled page opens it.
-/// Commits go through `note_commit` as `on_page_load` calls it.
+/// Commits go through `record_commit` as `on_page_load` calls it.
 #[test]
 fn only_a_committed_bundled_page_opens_the_standalone_commands() {
-    use super::pages::is_picker_url;
-    use super::window_login::{forget_window, note_commit, on_bundled_page};
+    use crate::shell::pages::is_picker_url;
+    use crate::shell::window_login::{forget_window, record_commit, on_bundled_page};
     let label = "t-standalone-gate";
     let commit = |url: &str| {
         let url = Url::parse(url).unwrap();
-        note_commit(label, &url, is_picker_url(&url));
+        record_commit(label, &url, is_picker_url(&url));
     };
     assert!(!on_bundled_page(label), "nothing committed yet");
     // The 단독버전 page where this build has one, else another of the app's own pages: the gate is
@@ -677,7 +714,7 @@ fn only_a_committed_bundled_page_opens_the_standalone_commands() {
     // Windows opens a server window through about:blank carrying its login, which has to survive.
     #[cfg(feature = "servers")]
     {
-        use super::window_login::{set_window_token, window_token_record, TokenRecord};
+        use crate::shell::window_login::{set_window_token, window_token_record, TokenRecord};
         let record = TokenRecord { token: "t".into(), origin: "https://issue.example.com".into() };
         set_window_token(label, record.clone());
         commit("about:blank");
@@ -695,22 +732,22 @@ fn only_a_committed_bundled_page_opens_the_standalone_commands() {
 /// commands and the home entry command are now refused there even on a bundled document.
 #[test]
 fn the_settings_window_notes_its_commits_but_has_no_standalone_grant() {
-    use super::notes_commits;
-    use super::pages::is_picker_url;
-    use super::window_login::{note_commit, on_bundled_page};
+    use crate::shell::tracks_commits;
+    use crate::shell::pages::is_picker_url;
+    use crate::shell::window_login::{record_commit, on_bundled_page};
     let label = crate::SETTINGS_LABEL;
     assert_eq!(label, "settings");
-    assert!(notes_commits(label), "on_page_load tells window_login about the settings window");
-    assert!(notes_commits("notes"), "and the memo window, whose commands answer only its own page");
-    assert!(notes_commits("agent"), "and the agent window, which takes the agent");
-    assert!(notes_commits("guide"), "and the runner guide, whose commands answer only its own page");
-    assert!(notes_commits("chat"), "and the chat window, which takes the agent");
-    assert_eq!(notes_commits("main") && notes_commits("server-3") && notes_commits("ext-1"), cfg!(feature = "servers"));
-    assert!(!notes_commits("confirm") && !notes_commits("logs"));
+    assert!(tracks_commits(label), "on_page_load tells window_login about the settings window");
+    assert!(tracks_commits("notes"), "and the memo window, whose commands answer only its own page");
+    assert!(tracks_commits("agent"), "and the agent window, which takes the agent");
+    assert!(tracks_commits("guide"), "and the runner guide, whose commands answer only its own page");
+    assert!(tracks_commits("chat"), "and the chat window, which takes the agent");
+    assert_eq!(tracks_commits("main") && tracks_commits("server-3") && tracks_commits("ext-1"), cfg!(feature = "servers"));
+    assert!(!tracks_commits("confirm") && !tracks_commits("logs"));
 
     let commit = |url: &str| {
         let url = Url::parse(url).unwrap();
-        note_commit(label, &url, is_picker_url(&url));
+        record_commit(label, &url, is_picker_url(&url));
     };
     for page in ["tauri://localhost/notes.html", "tauri://localhost/settings.html"] {
         commit("about:blank");
@@ -742,7 +779,7 @@ fn the_settings_window_notes_its_commits_but_has_no_standalone_grant() {
 /// The standalone slice of the typed React adapter must exactly match its native grant.
 #[test]
 fn the_standalone_page_calls_exactly_what_it_is_granted() {
-    let called = super::page_tests::calls_between("standaloneStatus:", "openLink:");
+    let called = crate::shell::page_tests::calls_between("standaloneStatus:", "openLink:");
     let mut granted: Vec<&str> = names::STANDALONE_PAGE.to_vec();
     granted.sort();
     assert_eq!(called, granted);
@@ -761,14 +798,14 @@ fn the_groups_cover_every_command() {
             || names::STANDALONE_ENTRY.contains(c)
             || names::UI_BOOT.contains(c)
             || names::APP_NAV.contains(c)
-            || names::NOTES.contains(c)
+            || NOTES.contains(c)
             || names::CHAT_NAV.contains(c)
             || names::CHAT_WINDOW.contains(c)
             || names::RUNNER_GUIDE.contains(c)
             || names::CONNECTED_SERVER.contains(c)
             || names::AGENT_LOCAL.contains(c)
     };
-    for command in names::ALL {
+    for command in &all_commands() {
         assert!(in_a_group(command), "{command} is registered but belongs to nobody");
     }
     for group in [
@@ -781,7 +818,7 @@ fn the_groups_cover_every_command() {
         names::STANDALONE_ENTRY,
         names::UI_BOOT,
         names::APP_NAV,
-        names::NOTES,
+        NOTES,
         names::CHAT_NAV,
         names::CHAT_WINDOW,
         names::RUNNER_GUIDE,
@@ -789,15 +826,15 @@ fn the_groups_cover_every_command() {
         names::AGENT_LOCAL,
     ] {
         for command in group {
-            assert!(names::ALL.contains(command), "{command} is listed but not registered");
+            assert!(all_commands().contains(command), "{command} is listed but not registered");
         }
     }
     // The one named overlap: the agent commands of T1 are T2's, and gated and bound to the document
     // in both (`window_login::passes_gate`).
     for command in names::AGENT_LOCAL {
         assert!(names::CONNECTED_SERVER.contains(command), "{command}");
-        assert!(super::window_login::GATED_COMMANDS.contains(command), "{command}");
-        assert!(super::window_login::DOCUMENT_BOUND_COMMANDS.contains(command), "{command}");
+        assert!(crate::shell::window_login::GATED_COMMANDS.contains(command), "{command}");
+        assert!(crate::shell::window_login::DOCUMENT_BOUND_COMMANDS.contains(command), "{command}");
         for group in [names::APP_WINDOWS, names::STANDALONE_PAGE, names::PICKER, names::UI_BOOT] {
             assert!(!group.contains(command), "{command}");
         }
@@ -824,16 +861,16 @@ fn the_groups_cover_every_command() {
 /// the agent, and the gate behind the ACL lets one through only while that window's committed
 /// document is a bundled page: a local frame under a server's document, a server's frame inside a
 /// bundled page, and every other gated command from a local caller are refused. Commits go through
-/// `note_commit` as `on_page_load` calls it; the ACL entries are the ones Tauri resolves.
+/// `record_commit` as `on_page_load` calls it; the ACL entries are the ones Tauri resolves.
 #[cfg(feature = "servers")]
 #[test]
 fn a_bundled_page_reaches_the_agent_commands_only_as_the_committed_local_document() {
-    use super::pages::is_picker_url;
-    use super::window_login::{caller_is_local, forget_window, note_commit, passes_gate, GATED_COMMANDS};
+    use crate::shell::pages::is_picker_url;
+    use crate::shell::window_login::{caller_is_local, forget_window, record_commit, passes_gate, GATED_COMMANDS};
     let label = "server-t1-gate";
     let commit = |url: &str| {
         let url = Url::parse(url).unwrap();
-        note_commit(label, &url, is_picker_url(&url));
+        record_commit(label, &url, is_picker_url(&url));
     };
     with_authority(&[SERVER], |authority| {
         let resolve = |command: &str, window: &str, origin: &Origin| {
@@ -902,7 +939,7 @@ fn a_bundled_page_reaches_the_agent_commands_only_as_the_committed_local_documen
 fn confirm_and_logs_hold_only_their_own_commands_and_boot() {
     with_authority(&[SERVER], |authority| {
         for (window, group) in [("confirm", names::CONFIRM), ("logs", names::LOGS)] {
-            for command in names::ALL {
+            for command in &all_commands() {
                 assert_eq!(allowed(authority, command, window, &Origin::Local),
                     group.contains(command) || names::UI_BOOT.contains(command), "{window}: {command}");
                 assert!(!allowed(authority, command, window, &remote(SERVER)), "{window}: {command}");
@@ -925,14 +962,14 @@ fn confirm_and_logs_hold_only_their_own_commands_and_boot() {
         ("logsRecent:", "copyText:", names::LOGS),
     ] {
         let mut expected = group.to_vec(); expected.sort();
-        assert_eq!(super::page_tests::calls_between(start, end), expected);
+        assert_eq!(crate::shell::page_tests::calls_between(start, end), expected);
     }
 }
 
 #[test]
 fn bundled_recognition_accepts_only_exact_production_pages() {
-    use super::pages::is_bundled_page;
-    for page in crate::ui_update::PAGES {
+    use crate::shell::pages::is_bundled_page;
+    for page in crate::ui_update::pages() {
         let base = format!("tauri://localhost{page}");
         assert!(is_bundled_page(&Url::parse(&base).unwrap()));
         for bad in [format!("{base}?origin=evil"), format!("{base}#agent"),
@@ -949,10 +986,16 @@ fn bundled_recognition_accepts_only_exact_production_pages() {
 
 #[test]
 fn every_react_ipc_name_is_registered_or_an_explicit_disabled_proposal() {
-    let source = super::page_tests::ADAPTER;
-    let called = super::page_tests::invoked_commands(source);
+    let source = crate::shell::page_tests::ADAPTER;
+    // The sample's own calls are in its own adapter, beside its screen.
+    let sample = std::fs::read_to_string(std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../src/notes/tauri.ts"))
+        .expect("app/src/notes/tauri.ts");
+    let mut called = crate::shell::page_tests::invoked_commands(source);
+    called.extend(crate::shell::page_tests::invoked_commands(&sample));
+    called.sort();
+    called.dedup();
     let mut expected: Vec<_> = [names::PICKER, names::STANDALONE_ENTRY, names::APP_WINDOWS, names::APP_NAV, names::CONFIRM,
-        names::LOGS, names::STANDALONE_PAGE, names::UI_BOOT, names::NOTES, names::CHAT_NAV, names::CHAT_WINDOW, names::RUNNER_GUIDE].into_iter().flatten().copied().collect();
+        names::LOGS, names::STANDALONE_PAGE, names::UI_BOOT, NOTES, names::CHAT_NAV, names::CHAT_WINDOW, names::RUNNER_GUIDE].into_iter().flatten().copied().collect();
     expected.push("plugin:opener|open_url");
     expected.sort();
     assert_eq!(called, expected, "no unknown invoke and no unneeded native grant");
@@ -960,7 +1003,7 @@ fn every_react_ipc_name_is_registered_or_an_explicit_disabled_proposal() {
         assert!(!called.contains(&command), "provisional {command} must never invoke");
         assert!(source.contains(&format!("unavailableCommand('{command}')")), "{command} must fail closed explicitly");
     }
-    let shared = include_str!("../../../../../packages/agent-client/src/relay/appWindow.ts");
+    let shared = include_str!("../../../packages/agent-client/src/relay/appWindow.ts");
     assert_eq!(shared.matches("invoke<").count(), names::AGENT_LOCAL.len());
     for command in names::AGENT_LOCAL {
         assert!(shared.contains(&format!("('{command}'")), "shared window transport: {command}");
@@ -995,7 +1038,7 @@ fn an_absent_modules_commands_are_neither_registered_nor_granted() {
     if !cfg!(feature = "standalone") {
         off.extend(names::STANDALONE_COMMANDS);
     }
-    let built = names::this_build();
+    let built = this_build();
     for command in &off {
         assert!(!built.contains(command), "{command} is registered");
     }
@@ -1025,7 +1068,7 @@ fn an_absent_modules_commands_are_neither_registered_nor_granted() {
 fn each_app_window_reaches_exactly_its_pages_commands() {
     let page = [names::APP_NAV, names::AGENT_LOCAL, names::UI_BOOT].concat();
     let cases: [(&str, Vec<&str>); 7] = [
-        ("notes", [names::NOTES, names::CHAT_NAV, names::AGENT_LOCAL, names::UI_BOOT].concat()),
+        ("notes", [NOTES, names::CHAT_NAV, names::AGENT_LOCAL, names::UI_BOOT].concat()),
         ("agent", page),
         ("chat", [names::AGENT_LOCAL, names::CHAT_WINDOW, names::UI_BOOT].concat()),
         ("guide", [names::RUNNER_GUIDE, names::APP_NAV, names::UI_BOOT].concat()),
@@ -1035,7 +1078,7 @@ fn each_app_window_reaches_exactly_its_pages_commands() {
     ];
     with_authority(&[SERVER], |authority| {
         for (window, granted) in &cases {
-            for command in names::this_build() {
+            for command in this_build() {
                 assert_eq!(
                     allowed(authority, command, window, &Origin::Local),
                     granted.contains(&command),
@@ -1066,12 +1109,12 @@ fn each_app_window_reaches_exactly_its_pages_commands() {
 /// once the window is gone. A remote page in these windows resolves nothing at all.
 #[test]
 fn an_app_windows_bundled_page_reaches_the_agent_commands_only_as_the_committed_local_document() {
-    use super::pages::is_picker_url;
-    use super::window_login::{caller_is_local, forget_window, note_commit, passes_gate, GATED_COMMANDS};
+    use crate::shell::pages::is_picker_url;
+    use crate::shell::window_login::{caller_is_local, forget_window, record_commit, passes_gate, GATED_COMMANDS};
     let label = "agent";
     let commit = |url: &str| {
         let url = Url::parse(url).unwrap();
-        note_commit(label, &url, is_picker_url(&url));
+        record_commit(label, &url, is_picker_url(&url));
     };
     with_authority(&[], |authority| {
         let resolve = |command: &str, window: &str| {
@@ -1097,7 +1140,7 @@ fn an_app_windows_bundled_page_reaches_the_agent_commands_only_as_the_committed_
         for window in ["agent", "settings", "logs", "confirm", "guide", "chat", "main", "server-1", "ext-1"] {
             assert!(!allowed(authority, "open_chat_window", window, &Origin::Local), "open_chat_window in {window}");
         }
-        for command in names::NOTES.iter().chain(names::APP_NAV).chain(names::CHAT_NAV) {
+        for command in NOTES.iter().chain(names::APP_NAV).chain(names::CHAT_NAV) {
             assert!(!allowed(authority, command, "chat", &Origin::Local), "{command} in chat");
         }
         let local = resolve("agent_window_attach", label);
@@ -1133,7 +1176,7 @@ fn an_app_windows_bundled_page_reaches_the_agent_commands_only_as_the_committed_
     });
 }
 
-/// The sample feature's screen commands (`command_names::NOTES`) and the way to the chat window
+/// The sample feature's screen commands (`notes::command_names::COMMANDS`) and the way to the chat window
 /// (`command_names::CHAT_NAV`) are the memo windows' page's alone:
 /// granted to window `notes` and the tabs beside it (`notes-2` …) only, and answered only while the
 /// calling window's committed document is the bundled `notes.html` and the caller is local — not
@@ -1142,18 +1185,19 @@ fn an_app_windows_bundled_page_reaches_the_agent_commands_only_as_the_committed_
 /// gate is what holds it to those.
 #[test]
 fn the_notes_commands_answer_only_the_memo_windows_own_page() {
-    use super::pages::is_picker_url;
-    use super::window_login::{forget_window, note_commit, passes_gate, NOTES_PAGE, NOTES_WINDOW};
-    assert_eq!((NOTES_WINDOW, NOTES_PAGE), ("notes", "/notes.html"));
+    use crate::shell::pages::is_picker_url;
+    use crate::shell::window_login::{forget_window, record_commit, passes_gate};
+    let feature = crate::feature::app();
+    assert_eq!((feature.label, feature.page_path().as_str(), feature.commands), ("notes", "/notes.html", NOTES));
     let commit = |label: &str, url: &str| {
         let url = Url::parse(url).unwrap();
-        note_commit(label, &url, is_picker_url(&url));
+        record_commit(label, &url, is_picker_url(&url));
     };
     // The way to the chat window is held to the memo page exactly as the notes commands are.
-    let memo_commands: Vec<&str> = [names::NOTES, names::CHAT_NAV].concat();
+    let memo_commands: Vec<&str> = [NOTES, names::CHAT_NAV].concat();
     with_authority(&[], |authority| {
         for command in &memo_commands {
-            assert!(names::this_build().contains(command), "{command} is registered in every build");
+            assert!(this_build().contains(command), "{command} is registered in every build");
             for window in ["agent", "settings", "logs", "confirm", "guide", "chat", "main", "server-1", "ext-1"] {
                 assert!(!allowed(authority, command, window, &Origin::Local), "{command} in {window}");
             }
@@ -1216,16 +1260,16 @@ fn the_notes_commands_answer_only_the_memo_windows_own_page() {
 /// window's committed document is the bundled `chat.html` and the caller is local.
 #[test]
 fn the_chat_window_command_answers_only_the_chat_windows_own_page() {
-    use super::pages::is_picker_url;
-    use super::window_login::{forget_window, note_commit, passes_gate, CHAT_PAGE};
+    use crate::shell::pages::is_picker_url;
+    use crate::shell::window_login::{forget_window, record_commit, passes_gate, CHAT_PAGE};
     assert_eq!(CHAT_PAGE, "/chat.html");
     let commit = |label: &str, url: &str| {
         let url = Url::parse(url).unwrap();
-        note_commit(label, &url, is_picker_url(&url));
+        record_commit(label, &url, is_picker_url(&url));
     };
     with_authority(&[], |authority| {
         for command in names::CHAT_WINDOW {
-            assert!(names::this_build().contains(command), "{command} is registered in every build");
+            assert!(this_build().contains(command), "{command} is registered in every build");
             for window in ["notes", "notes-2", "agent", "settings", "logs", "confirm", "guide", "main", "server-1", "ext-1"] {
                 assert!(!allowed(authority, command, window, &Origin::Local), "{command} in {window}");
             }
@@ -1266,23 +1310,23 @@ fn the_chat_window_command_answers_only_the_chat_windows_own_page() {
 /// holds no agent command (`each_app_window_reaches_exactly_its_pages_commands`).
 #[test]
 fn the_runner_guide_commands_answer_only_the_guide_windows_own_page() {
-    use super::pages::is_picker_url;
-    use super::runner_guide::{LABEL, PAGE};
-    use super::window_login::{forget_window, note_commit, passes_gate};
+    use crate::shell::pages::is_picker_url;
+    use crate::shell::runner_guide::{LABEL, PAGE};
+    use crate::shell::window_login::{forget_window, record_commit, passes_gate};
     assert_eq!((LABEL, PAGE), ("guide", "/guide.html"));
     let commit = |label: &str, url: &str| {
         let url = Url::parse(url).unwrap();
-        note_commit(label, &url, is_picker_url(&url));
+        record_commit(label, &url, is_picker_url(&url));
     };
     with_authority(&[], |authority| {
         for command in names::RUNNER_GUIDE {
-            assert!(names::this_build().contains(command), "{command} is registered in every build");
+            assert!(this_build().contains(command), "{command} is registered in every build");
             for window in ["notes", "agent", "settings", "logs", "confirm", "main", "server-1", "ext-1"] {
                 assert!(!allowed(authority, command, window, &Origin::Local), "{command} in {window}");
             }
             assert!(!allowed(authority, command, "guide", &remote("https://evil.example.net/")), "{command} from a remote page");
         }
-        for command in names::AGENT_LOCAL.iter().chain(names::NOTES).chain(names::CHAT_NAV) {
+        for command in names::AGENT_LOCAL.iter().chain(NOTES).chain(names::CHAT_NAV) {
             assert!(!allowed(authority, command, "guide", &Origin::Local), "{command} in the guide");
         }
         let local = authority

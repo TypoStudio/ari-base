@@ -1,4 +1,4 @@
-// The small chat: the conversation about one thing of the host's (a note, a record), small enough
+// The small chat: the conversation about one thing of the host's (a document, a record), small enough
 // to sit beside it. A host opens it in a window of its own (the app's chat window) and says what
 // it is about (`topic`): the conversation's id, which the host made once for that thing and keeps
 // with it, and what the user pointed at (`quote`, from AgentLineButton).

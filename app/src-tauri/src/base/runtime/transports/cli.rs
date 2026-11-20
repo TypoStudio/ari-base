@@ -490,7 +490,7 @@ pub async fn run(
                 .duration_since(std::time::UNIX_EPOCH)
                 .map(|d| d.as_millis() as u64)
                 .unwrap_or(0);
-            crate::runtime::accounts::note_limit(&r.id, now_ms);
+            crate::runtime::accounts::record_limit(&r.id, now_ms);
         }
         return Err(failure_message(&r.name, &stderr_text));
     }

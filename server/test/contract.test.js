@@ -1,4 +1,5 @@
-// The run contract end to end, against the real start.js, spawned as the app spawns it.
+// The run contract end to end, against the real start.js, spawned as the app spawns it: the whole
+// server as start.js wires it, the sample included.
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import fs from "node:fs";
@@ -6,8 +7,9 @@ import net from "node:net";
 import path from "node:path";
 import { test } from "node:test";
 import { DatabaseSync } from "node:sqlite";
-import { verifyHs256 } from "../../base/auth.js";
-import { SECRET, START, api, request, startServer, tempDir, token } from "./helpers.js";
+import { verifyHs256 } from "../base/auth.js";
+import { SECRET, api, request, tempDir, token } from "./base/helpers.js";
+import { START, startServer } from "./helpers.js";
 
 test("first start, second instance, stop, restart, crash and EOF", async (t) => {
   // First start on an empty data folder.
@@ -37,7 +39,7 @@ test("first start, second instance, stop, restart, crash and EOF", async (t) => 
 
   // The token the app signs (Supervisor::sign_token: sub local, aud, minutes of life).
   const iat = Math.floor(Date.now() / 1000);
-  const { signHs256 } = await import("../../base/auth.js");
+  const { signHs256 } = await import("../base/auth.js");
   const appToken = signHs256({ sub: "local", aud: "web", iat, exp: iat + 15 * 60 }, SECRET);
   const added = await api(ready.port, "POST", "/api/notes", { title: "kept" }, { Authorization: `Bearer ${appToken}` });
   assert.equal(added.status, 201);
@@ -94,6 +96,17 @@ test("first start, second instance, stop, restart, crash and EOF", async (t) => 
   assert.equal((await s.next((e) => e.event === "stopped")).reason, "stdin closed");
   assert.equal((await s.exited).code, 0);
   assert.ok(s.lines.every((l) => JSON.parse(l)), "stdout carries only JSON lines, to the end");
+});
+
+// Refused by config.js (test/base/config.test.js), as the process reports it.
+test("the process itself refuses to start: error event, exit 2", async () => {
+  for (const env of [{ AUTH_MODE: "none", STANDALONE_BIND: "0.0.0.0", STANDALONE_PUBLIC_ORIGIN: "https://a.example" }, { STANDALONE_JWT_SECRET: "short" }]) {
+    const s = startServer({ env });
+    const error = await s.settled;
+    assert.equal(error.event, "error");
+    assert.equal(error.code, "CONFIG");
+    assert.equal((await s.exited).code, 2);
+  }
 });
 
 test("a port that moved is reported, a forced port in use is PORT_IN_USE", async () => {

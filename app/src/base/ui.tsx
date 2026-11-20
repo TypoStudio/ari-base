@@ -14,6 +14,35 @@ export const useWords = () => {
   const lang = useLang()
   return useCallback((ko: string, en: string) => (lang === 'ko' ? ko : en), [lang])
 }
+// What an error code says, in Korean and English. The app's own screens add theirs (`addErrorTexts`).
+const known: Record<string, [string, string]> = {
+  agent_not_connected: [
+    '에이전트 연결이 준비되지 않았습니다. 앱 통합 후 다시 시도하십시오.',
+    'The agent connection is not ready. Try again after app integration.',
+  ],
+  connection_unavailable: ['연결할 수 없습니다. 다시 시도하십시오.', 'Could not connect. Try again.'],
+  SIGNATURE_INVALID: ['패키지 서명을 확인할 수 없습니다.', 'The package signature could not be verified.'],
+  SIGNATURE_MISSING: ['서명이 없어 설치하지 않았습니다.', 'The package is unsigned and was not installed.'],
+  DOWNGRADE: [
+    '이전에 설치한 버전보다 오래된 패키지는 설치할 수 없습니다.',
+    'A package older than a previously installed version cannot be installed.',
+  ],
+  NO_RELEASE: ['배포된 패키지가 없습니다.', 'No package has been published.'],
+  OFFLINE: ['인터넷에 연결할 수 없습니다.', 'Cannot reach the internet.'],
+  INVALID_UPDATE_ADDRESS: ['올바른 업데이트 주소를 입력하십시오.', 'Enter a valid update address.'],
+  invalid_url: ['올바른 서버 주소를 입력하십시오.', 'Enter a valid server address.'],
+  runner_required: ['먼저 설정에서 에이전트를 연결하십시오.', 'Set up a runner in Settings first.'],
+  not_found: ['찾을 수 없습니다. 목록을 새로 고치십시오.', 'It is no longer there. Refresh the list.'],
+  unavailable: ['저장소를 열 수 없습니다.', 'Storage cannot open.'],
+  STORAGE_KEY_LOST: [
+    '저장소 키를 찾을 수 없습니다. 저장소 복구 항목을 확인하십시오.',
+    'The storage key is missing. See storage recovery.',
+  ],
+}
+/** Adds an app screen's error codes and what they say ([Korean, English]). */
+export function addErrorTexts(texts: Record<string, [string, string]>) {
+  Object.assign(known, texts)
+}
 export function errorText(error: unknown, ko: boolean) {
   const raw =
     error instanceof Error
@@ -22,34 +51,6 @@ export function errorText(error: unknown, ko: boolean) {
         ? String(error.message)
         : String(error)
   const code = error && typeof error === 'object' && 'code' in error ? String(error.code) : raw
-  const known: Record<string, [string, string]> = {
-    agent_not_connected: [
-      '에이전트 연결이 준비되지 않았습니다. 앱 통합 후 다시 시도하십시오.',
-      'The agent connection is not ready. Try again after app integration.',
-    ],
-    connection_unavailable: ['연결할 수 없습니다. 다시 시도하십시오.', 'Could not connect. Try again.'],
-    SIGNATURE_INVALID: ['패키지 서명을 확인할 수 없습니다.', 'The package signature could not be verified.'],
-    SIGNATURE_MISSING: ['서명이 없어 설치하지 않았습니다.', 'The package is unsigned and was not installed.'],
-    DOWNGRADE: [
-      '이전에 설치한 버전보다 오래된 패키지는 설치할 수 없습니다.',
-      'A package older than a previously installed version cannot be installed.',
-    ],
-    NO_RELEASE: ['배포된 패키지가 없습니다.', 'No package has been published.'],
-    OFFLINE: ['인터넷에 연결할 수 없습니다.', 'Cannot reach the internet.'],
-    INVALID_UPDATE_ADDRESS: ['올바른 업데이트 주소를 입력하십시오.', 'Enter a valid update address.'],
-    invalid_url: ['올바른 서버 주소를 입력하십시오.', 'Enter a valid server address.'],
-    runner_required: ['먼저 설정에서 에이전트를 연결하십시오.', 'Set up a runner in Settings first.'],
-    invalid_note: [
-      '제목은 1~200자, 내용은 20,000자까지 쓸 수 있습니다.',
-      'A title takes 1 to 200 characters and a body up to 20,000.',
-    ],
-    not_found: ['찾을 수 없습니다. 목록을 새로 고치십시오.', 'It is no longer there. Refresh the list.'],
-    unavailable: ['저장소를 열 수 없습니다.', 'Storage cannot open.'],
-    STORAGE_KEY_LOST: [
-      '저장소 키를 찾을 수 없습니다. 저장소 복구 항목을 확인하십시오.',
-      'The storage key is missing. See storage recovery.',
-    ],
-  }
   return known[code]?.[ko ? 0 : 1] ?? raw
 }
 export function PageHead({ title, description, action }: { title: string; description?: string; action?: ReactNode }) {

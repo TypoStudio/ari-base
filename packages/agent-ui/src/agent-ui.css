@@ -345,7 +345,7 @@ button.aui-tool-row:focus-visible { outline: 2px solid var(--color-accent); outl
 .aui-perm-head { display: flex; align-items: center; flex-wrap: wrap; gap: var(--spacing-2); min-width: 0; }
 .aui-perm-title { font-weight: var(--font-weight-medium); overflow-wrap: anywhere; min-width: 0; }
 .aui-perm-tool { font-family: var(--font-family-code); font-size: var(--font-size-sm); color: var(--color-text-secondary); }
-.aui-perm-note { color: var(--color-text-secondary); font-size: var(--font-size-sm); }
+.aui-perm-hint { color: var(--color-text-secondary); font-size: var(--font-size-sm); }
 .aui-perm-error { color: var(--color-text-error); font-size: var(--font-size-sm); overflow-wrap: anywhere; }
 .aui-perm .aui-pre { max-height: min(180px, 20vh); font-size: var(--font-size-sm); border: 1px solid var(--color-border); border-radius: var(--radius-inner); background: var(--aui-surface); }
 .aui-perm-actions { display: flex; align-items: center; flex-wrap: wrap; gap: var(--spacing-2); }

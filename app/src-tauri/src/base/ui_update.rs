@@ -61,18 +61,22 @@ const BOOT_FAILED: &str = "boot-failed";
 /// Inside the archive: the signed `api` and `build`, then the Vite output under `dist/`.
 const META_FILE: &str = "ui.json";
 const DIST_PREFIX: &str = "dist/";
-/// The entry points in `vite.config.ts` for this build's modules (`scripts/modules.mjs` `pages`, which
-/// a test holds to this list): the core pages, then `home` with `servers` and `standalone` with that
-/// module. A bundle without one of them is not a whole set of screens, and one with a page of a
-/// module this build does not carry is not this build's.
+/// The base's pages: the core ones, then `home` with `servers` and `standalone` with that module.
 #[cfg(not(feature = "servers"))]
-pub(crate) const PAGES: &[&str] = &["/notes.html", "/agent.html", "/settings.html", "/logs.html", "/confirm.html", "/guide.html", "/chat.html"];
+const BASE_PAGES: &[&str] = &["/agent.html", "/settings.html", "/logs.html", "/confirm.html", "/guide.html", "/chat.html"];
 #[cfg(all(feature = "servers", not(feature = "standalone")))]
-pub(crate) const PAGES: &[&str] =
-    &["/notes.html", "/agent.html", "/settings.html", "/logs.html", "/confirm.html", "/guide.html", "/chat.html", "/home.html"];
+const BASE_PAGES: &[&str] = &["/agent.html", "/settings.html", "/logs.html", "/confirm.html", "/guide.html", "/chat.html", "/home.html"];
 #[cfg(feature = "standalone")]
-pub(crate) const PAGES: &[&str] =
-    &["/notes.html", "/agent.html", "/settings.html", "/logs.html", "/confirm.html", "/guide.html", "/chat.html", "/home.html", "/standalone.html"];
+const BASE_PAGES: &[&str] =
+    &["/agent.html", "/settings.html", "/logs.html", "/confirm.html", "/guide.html", "/chat.html", "/home.html", "/standalone.html"];
+
+/// The entry points in `vite.config.ts` for this build's modules (`scripts/modules.mjs` `pages`, which
+/// a test holds to this list): the app's feature's page (`feature::AppFeature`), then the base's. A
+/// bundle without one of them is not a whole set of screens, and one with a page of a module this
+/// build does not carry is not this build's.
+pub(crate) fn pages() -> Vec<String> {
+    std::iter::once(crate::feature::app().page_path()).chain(BASE_PAGES.iter().map(|p| p.to_string())).collect()
+}
 
 const MAX_MANIFEST_BYTES: u64 = 64 * 1024;
 /// Far above a real bundle (about 60 KB), so a hostile manifest cannot fill the disk.
@@ -144,10 +148,11 @@ fn open_bundle(archive: &[u8], signature: &str, public_key: &str) -> Result<Bund
         }
     }
     let version = version.ok_or_else(|| format!("{META_FILE} 이 없습니다"))?;
-    if let Some(page) = PAGES.iter().find(|page| !files.contains_key(**page)) {
+    let pages = pages();
+    if let Some(page) = pages.iter().find(|page| !files.contains_key(page.as_str())) {
         return Err(format!("{page} 이 없습니다"));
     }
-    if let Some(page) = files.keys().find(|path| path.ends_with(".html") && !PAGES.contains(&path.as_str())) {
+    if let Some(page) = files.keys().find(|path| path.ends_with(".html") && !pages.contains(path)) {
         return Err(format!("unexpected bundled page: {page}"));
     }
     Ok(Bundle { version, files })
@@ -696,7 +701,8 @@ mod tests {
     }
 
     fn archive(version: UiVersion) -> Vec<u8> {
-        archive_with(version, &PAGES.iter().map(|page| &page[1..]).collect::<Vec<_>>())
+        let pages = pages();
+        archive_with(version, &pages.iter().map(|page| &page[1..]).collect::<Vec<_>>())
     }
 
     fn place(dir: &Path, key: &Key, version: UiVersion) {
@@ -704,12 +710,13 @@ mod tests {
         store(dir, version.build, &bytes, &sign(key, &bytes)).unwrap();
     }
 
-    /// One page — the launch page, which every build has — to tell the embedded screens from a bundle's.
+    /// One page — the launch page, the app's feature's, which every build has — to tell the embedded
+    /// screens from a bundle's.
     struct TestEmbedded;
 
     impl Assets<MockRuntime> for TestEmbedded {
         fn get(&self, key: &AssetKey) -> Option<Cow<'_, [u8]>> {
-            (key.as_ref() == "/notes.html").then_some(Cow::Borrowed(EMBEDDED_PICKER))
+            (key.as_ref() == crate::feature::app().page_path()).then_some(Cow::Borrowed(EMBEDDED_PICKER))
         }
         fn iter(&self) -> Box<AssetsIter<'_>> {
             Box::new(std::iter::empty())
@@ -736,7 +743,7 @@ mod tests {
     }
 
     fn served_picker(app: &tauri::App<MockRuntime>) -> Vec<u8> {
-        app.asset_resolver().get("notes.html".to_string()).unwrap().bytes
+        app.asset_resolver().get(crate::feature::app().page()).unwrap().bytes
     }
 
     fn assert_embedded(dir: &Path, public_key: &str) {
@@ -757,7 +764,7 @@ mod tests {
         place(dir.path(), &key, UiVersion { api: 3, build: 11 });
         let (app, build) = app_over(dir.path(), &key.public);
         assert_eq!(build, 11);
-        assert_eq!(served_picker(&app), b"<html><body>overlay notes.html</body></html>");
+        assert_eq!(served_picker(&app), format!("<html><body>overlay {}</body></html>", crate::feature::app().page()).as_bytes());
         assert_eq!(app.asset_resolver().get("assets/a.js".to_string()).unwrap().bytes, b"console.log(1)");
     }
 
@@ -766,7 +773,7 @@ mod tests {
         let (dir, key) = (tempfile::tempdir().unwrap(), key());
         place(dir.path(), &key, UiVersion { api: 3, build: 11 });
         let (app, _) = app_over(dir.path(), &key.public);
-        for page in PAGES.iter().copied() {
+        for page in pages() {
             let asset = app.asset_resolver().get(page[1..].to_string()).unwrap();
             assert_eq!(asset.bytes, format!("<html><body>overlay {}</body></html>", &page[1..]).as_bytes());
             let header = asset.csp_header().expect("a CSP header");
@@ -840,9 +847,10 @@ mod tests {
 
     #[test]
     fn a_bundle_without_all_its_pages_falls_back() {
-        for missing in PAGES.iter().copied() {
+        let all = pages();
+        for missing in &all {
             let (dir, key) = (tempfile::tempdir().unwrap(), key());
-            let pages: Vec<_> = PAGES.iter().filter(|page| **page != missing).map(|p| &p[1..]).collect();
+            let pages: Vec<_> = all.iter().filter(|page| *page != missing).map(|p| &p[1..]).collect();
             let bytes = archive_with(UiVersion { api: 3, build: 11 }, &pages);
             store(dir.path(), 11, &bytes, &sign(&key, &bytes)).unwrap();
             assert_embedded(dir.path(), &key.public);
@@ -853,7 +861,8 @@ mod tests {
     fn a_signed_gallery_or_legacy_page_is_not_a_screen_bundle() {
         for extra in ["gallery/index.html", "index.html", "picker.html", "astryx-check.html"] {
             let (dir, key) = (tempfile::tempdir().unwrap(), key());
-            let mut pages: Vec<_> = PAGES.iter().map(|p| &p[1..]).collect();
+            let all = pages();
+            let mut pages: Vec<_> = all.iter().map(|p| &p[1..]).collect();
             pages.push(extra);
             let bytes = archive_with(UiVersion { api: 3, build: 11 }, &pages);
             store(dir.path(), 11, &bytes, &sign(&key, &bytes)).unwrap();
@@ -1340,7 +1349,7 @@ mod tests {
         if cfg!(feature = "standalone") {
             expected.extend(list(module_line, "standalone:"));
         }
-        let pages: Vec<String> = PAGES.iter().map(|p| p.trim_start_matches('/').trim_end_matches(".html").to_string()).collect();
+        let pages: Vec<String> = pages().iter().map(|p| p.trim_start_matches('/').trim_end_matches(".html").to_string()).collect();
         assert_eq!(pages, expected);
     }
 }

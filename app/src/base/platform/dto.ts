@@ -50,7 +50,7 @@ export interface ConfirmView {
 
 export type AppUpdateState =
   | { state: 'notChecked' | 'latest' | 'notPublished' | 'installing' }
-  | { state: 'available'; version: string; notes: string | null; source: string }
+  | { state: 'available'; version: string; changes: string | null; source: string }
   | { state: 'failed'; error: string }
 
 export type UiUpdateState =
@@ -112,7 +112,7 @@ export interface StandaloneFailure {
   detail: string
 }
 
-export interface StandaloneNote {
+export interface StandaloneChange {
   version: string
   ko: string
   en: string
@@ -126,5 +126,5 @@ export interface StandaloneRelease {
   /** False when this app cannot run the published package. */
   compatible: boolean
   /** Newest first: what changed since the installed version, or the latest version's entry. */
-  notes: StandaloneNote[]
+  changelog: StandaloneChange[]
 }

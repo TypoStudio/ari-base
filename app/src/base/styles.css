@@ -1,7 +1,6 @@
 @import '@astryxdesign/core/reset.css';
 @import '@astryxdesign/core/astryx.css';
 @import '@astryxdesign/theme-neutral/theme.css';
-@import '@astryxdesign/richtext/richtext.css';
 @import '@ari/agent-ui/agent-ui.css';
 @import './tokens.css';
 /* Hallmark · pre-emit critique: P4 H4 E4 S4 R5 V4
@@ -22,15 +21,14 @@ body {
 * {
   box-sizing: border-box;
 }
-/* A hint is fainter than what was typed, in every field: an input, the rich text editor, the
-   message box. The theme's own rule gives each the secondary text colour, at a higher weight. */
+/* A hint is fainter than what was typed, in every field: an input, the message box. The theme's
+   own rule gives each the secondary text colour, at a higher weight. */
 ::placeholder,
-[data-lexical-editor] + [aria-hidden='true'] > [aria-hidden='true'],
 .aui-composer-input > [aria-hidden='true'] {
   color: var(--screen-placeholder) !important;
 }
 /* An app, not a document: labels, headings and buttons are not text to select. What a person
-   reads or copies is — a conversation, a note, a log, an error, an address — and fields always are. */
+   reads or copies is — a conversation, a document, a log, an error, an address — and fields always are. */
 body {
   -webkit-user-select: none;
   user-select: none;

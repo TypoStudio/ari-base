@@ -487,7 +487,7 @@ describe('LocalRelayTransport', () => {
     stopUpdates()
     await transport.dispose()
 
-    expect(events.find((e) => e.event.channel === 'tool-call')!.event).toMatchObject({ toolName: 'add_note', source: 'host' })
+    expect(events.find((e) => e.event.channel === 'tool-call')!.event).toMatchObject({ toolName: call['name'], source: 'host' })
     const usage = ended['usage'] as Record<string, number>
     expect(updates.at(-1)).toMatchObject({ contextTokens: usage['contextTokens'], contextWindow: usage['contextWindow'] })
   })
@@ -646,7 +646,7 @@ describe('LocalRelayTransport', () => {
     }
     expect(Object.keys(second!)).toEqual(Object.keys(bundled))
     expect(second!['expectedRevision']).toBeNull()
-    expect(session).toMatchObject({ title: '메모 정리', runnerId: 'rnr_8_YKxGubwT9Py97i4qTakQ' })
+    expect(session).toMatchObject({ title: snapshot['title'], runnerId: 'rnr_8_YKxGubwT9Py97i4qTakQ' })
     expect(session).not.toHaveProperty('context')
     expect(session).not.toHaveProperty('workspaceId')
   })
@@ -1072,25 +1072,25 @@ describe('LocalRelayTransport', () => {
     const transport = await transportOver(device)
     const sent = taskStub(device, () => ({
       workspaceId: WORKSPACE_ID,
-      key: 'notes',
+      key: 'docs',
       hasRoot: true,
       defaultRunnerId: null,
       defaultModel: null,
       registeredAt: '2026-11-18T00:00:00Z',
     }))
 
-    const workspace = await transport.registerWorkspaceRoot('notes')
+    const workspace = await transport.registerWorkspaceRoot('docs')
 
     const register = sent.find((c) => c['type'] === 'workspace.register-root')!
     // `{ key }` and the common fields, nothing else — the app decodes with `deny_unknown_fields`.
     expect(Object.keys(register).sort()).toEqual(
       ['clientRequestId', 'commandId', 'conversationId', 'expectedRevision', 'generation', 'issuedAtMs', 'key', 'type'].sort(),
     )
-    expect(register['key']).toBe('notes')
+    expect(register['key']).toBe('docs')
     expect(register['conversationId']).toBe(CONTROL_CONVERSATION_ID)
     expect(workspace).toEqual({
       workspaceId: WORKSPACE_ID,
-      key: 'notes',
+      key: 'docs',
       hasRoot: true,
       registeredAt: '2026-11-18T00:00:00Z',
     })
@@ -1105,7 +1105,7 @@ describe('LocalRelayTransport', () => {
       reject: { code: 'native_confirm_required', message: '폴더를 고르지 않았습니다' },
     }))
 
-    const error = await transport.registerWorkspaceRoot('notes').catch((e: unknown) => e)
+    const error = await transport.registerWorkspaceRoot('docs').catch((e: unknown) => e)
 
     expect(error).toBeInstanceOf(RelayCommandRejectedError)
     expect((error as RelayCommandRejectedError).rejectionCode).toBe('native_confirm_required')
@@ -1120,13 +1120,13 @@ describe('LocalRelayTransport', () => {
       workspaces: [
         {
           workspaceId: WORKSPACE_ID,
-          key: 'notes',
+          key: 'docs',
           defaultRunnerId: 'rnr_1',
           defaultModel: null,
           defaultEffort: 'high',
           hasRoot: true,
           registeredAt: '2026-11-18T00:00:00Z',
-          root: '/Users/me/work/notes',
+          root: '/Users/me/work/docs',
           extraPrompt: '항상 테스트를 먼저 돌린다',
         },
         {
@@ -1144,9 +1144,9 @@ describe('LocalRelayTransport', () => {
 
     expect(named).toEqual({
       workspaceId: WORKSPACE_ID,
-      key: 'notes',
+      key: 'docs',
       hasRoot: true,
-      root: '/Users/me/work/notes',
+      root: '/Users/me/work/docs',
       defaultRunnerId: 'rnr_1',
       defaultEffort: 'high',
       extraPrompt: '항상 테스트를 먼저 돌린다',
@@ -1163,7 +1163,7 @@ describe('LocalRelayTransport', () => {
   it('says a cleared default is empty and leaves out what it was not given', async () => {
     const device = await DeviceDouble.create()
     const transport = await transportOver(device)
-    const sent = taskStub(device, () => ({ workspaceId: WORKSPACE_ID, key: 'notes', hasRoot: true }))
+    const sent = taskStub(device, () => ({ workspaceId: WORKSPACE_ID, key: 'docs', hasRoot: true }))
 
     await transport.setWorkspaceDefaults(WORKSPACE_ID, { defaultRunnerId: '', defaultModel: 'claude-opus-5' })
     await transport.removeWorkspace(WORKSPACE_ID)
@@ -1245,7 +1245,7 @@ describe('LocalRelayTransport', () => {
     const transport = await transportOver(device)
     const sent = attachmentStub(device)
 
-    await transport.stageDroppedFile('notes.md', toBase64(new Uint8Array([104, 105])))
+    await transport.stageDroppedFile('readme.md', toBase64(new Uint8Array([104, 105])))
 
     expect(sent[0]?.['mimeType']).toBe('text/markdown')
     // No conversation named: the composer's bucket is the control envelope (§2.3).
@@ -1749,7 +1749,7 @@ describe('LocalRelayTransport runners and settings', () => {
       usage: { inputTokens: 120, outputTokens: 30, costUsd: 0.001, bogus: 1, contextTokens: 'many' },
     }))
 
-    const answer = await transport.ask({ prompt: '이 메모를 한 문장으로 요약하세요.', model: '', attachmentIds: [] })
+    const answer = await transport.ask({ prompt: '이 문서를 한 문장으로 요약하세요.', model: '', attachmentIds: [] })
     await transport.ask({ prompt: 'p', runnerId: 'rnr_kU3pQ1ZaH7bNmX0lTvE9Aw', model: 'sonnet', effort: 'low' })
 
     expect(answer).toEqual({ text: '요약입니다.', truncated: true, usage: { inputTokens: 120, outputTokens: 30, costUsd: 0.001 } })
@@ -1836,7 +1836,7 @@ describe('LocalRelayTransport runners and settings', () => {
 
     const [keyed, account, oneshot, lan] = await transport.listRunners()
     const settings = await transport.getSessionSettings()
-    const answer = await transport.ask({ prompt: '이 메모를 한 문장으로 요약하세요.' })
+    const answer = await transport.ask({ prompt: '이 문서를 한 문장으로 요약하세요.' })
 
     expect(keyed).toMatchObject({
       kind: 'cli', id: 'rnr_8_YKxGubwT9Py97i4qTakQ', hasApiKey: true, envCount: 2,
@@ -1895,14 +1895,18 @@ describe('LocalRelayTransport runners and settings', () => {
       ok: true,
       text,
     })
-    transport.apply(conversationId, result(cursor + 1, 'toolu_01NoteAddB', '{"id":4}') as never)
+    // The fixture's host call left open: its result arrives now.
+    const open = (snapshot['turns'] as { parts?: { kind: string; toolUseId?: string; name?: string; ok?: boolean; source?: string }[] }[])
+      .flatMap((t) => t.parts ?? [])
+      .find((p) => p.kind === 'toolCall' && p.source === 'host' && p.ok === undefined)!
+    transport.apply(conversationId, result(cursor + 1, open.toolUseId!, '{"id":4}') as never)
     transport.apply(conversationId, result(cursor + 2, 'toolu_01ReadmeC', 'readme') as never)
     sessions.dispose()
     await transport.dispose()
 
     expect(sessions.timelineOf(conversationId).filter((i) => i.kind === 'tool').map((i) => i.source)).toEqual(['host', 'host', undefined])
     expect(finished).toEqual([
-      { sessionId: conversationId, name: 'add_note', source: 'host', ok: true, result: 'id: 4' },
+      { sessionId: conversationId, name: open.name, source: 'host', ok: true, result: 'id: 4' },
       { sessionId: conversationId, name: 'Read', ok: true, result: 'readme' },
     ])
   })

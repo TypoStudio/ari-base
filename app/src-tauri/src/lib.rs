@@ -5,18 +5,29 @@
 //! keychain service, deep-link scheme — comes from `brand.json` at the repo root (design §8), via
 //! `build.rs` and the generated `tauri.conf.json`.
 //!
-//! The source is in two parts: `base/` is the base, `notes/` is the sample a fork replaces. This
-//! file is where they meet (command registration, `notes::on_change`, …), and it re-exports every
-//! base module at the crate root so `crate::runtime::…` and `ari_base_lib::runtime::…` keep working.
+//! The source is in two parts: `base/` is the base, `notes/` is the sample a fork replaces. The base
+//! never names the sample; this file is where the two meet. It hands the sample to the base
+//! ([`APP_FEATURE`]), registers the sample's commands beside the base's (the invoke handler below, with
+//! `build.rs` reading the sample's command group), and wires what the sample tells its windows. It
+//! re-exports every base module at the crate root, so `crate::runtime::…` and
+//! `ari_base_lib::runtime::…` keep working.
 
 pub mod base;
 /// The sample feature (the memo window): domain, screen commands and agent tools — manual §6.2.
 pub mod notes;
 
 pub use base::{
-    auth, capabilities, command_names, commands_settings, crypto, http, logbuf, metrics, runtime, shell, state,
-    storage, transport, tray, ui_update, updater,
+    auth, capabilities, command_names, commands_settings, crypto, feature, http, logbuf, metrics, runtime, shell,
+    state, storage, transport, tray, ui_update, updater,
 };
+
+/// The app's access control as it runs — the base's capability files and the feature's together.
+#[cfg(test)]
+mod acl_tests;
+
+/// The app's own feature, as the base takes it (`feature::AppFeature`): its window, commands, tools
+/// and schema steps. A fork puts its own feature here.
+pub static APP_FEATURE: &feature::AppFeature = &notes::FEATURE;
 #[cfg(feature = "standalone")]
 pub use base::standalone;
 
@@ -407,7 +418,8 @@ pub fn run() {
             shell::agent_window::agent_loopback_frame,
             // Moving between the app's own windows (`shell::app_windows`).
             shell::app_windows::open_app_window,
-            // The sample feature (manual §6.2). Who may call them: `command_names::NOTES`.
+            // The sample feature (manual §6.2). Who may call them: the feature's command group,
+            // `notes::command_names::COMMANDS` (`APP_FEATURE.commands`).
             notes::commands::notes_list,
             notes::commands::notes_get,
             notes::commands::notes_add,
@@ -777,7 +789,7 @@ pub fn run() {
             shell::setup(app.handle(), background);
             // An agent's tool changed the notes: the memo window reads them again.
             let handle = app.handle().clone();
-            notes::on_change(move || shell::app_windows::tell_notes_changed(&handle, None));
+            notes::on_change(move || shell::app_windows::tell_app_windows(&handle, None, notes::CHANGED_EVENT));
 
             // A link that launched the app is already waiting; `on_open_url` below only hears the
             // ones that arrive afterwards. Nothing at all when the brand has no scheme, or without
@@ -890,7 +902,7 @@ mod tests {
             let capability: serde_json::Value = serde_json::from_str(file).unwrap();
             assert_eq!(capability["windows"], serde_json::json!([label]));
         }
-        // The memo window and the tabs opened beside it (`app_windows::is_notes_window`).
+        // The memo window and the tabs opened beside it (`feature::AppFeature::is_window`).
         let notes: serde_json::Value = serde_json::from_str(include_str!("../capabilities/notes.json")).unwrap();
         assert_eq!(notes["windows"], serde_json::json!(["notes", "notes-*"]));
     }

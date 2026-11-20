@@ -6,7 +6,11 @@ import { act, fireEvent, screen, waitFor, within } from '@testing-library/react'
 import { createFakeAgent } from '../../src/base/agent/fake'
 import { api } from '../../src/base/api'
 import { addNote, listNotes } from '../../src/notes/notesApi'
-import { renderApp, signToken, startServer, type TestServer } from '../base/helpers'
+import type { Lang } from '@ari/agent-ui'
+import type { AgentSide } from '../../src/base/agent/agent'
+import { NotesCard } from '../../src/notes/NotesCard'
+import { notesReply } from '../../src/notes/fake'
+import { renderApp as renderBase, signToken, startServer, type TestServer } from '../base/helpers'
 
 let server: TestServer
 const invoked: string[] = []
@@ -31,7 +35,8 @@ afterAll(async () => {
   await server?.stop()
 })
 
-const fake = () => createFakeAgent({ stepMs: 0, tools: { add_note: (args) => addNote(args as { title: string }) } })
+const fake = () => createFakeAgent({ stepMs: 0, tools: { add_note: (args) => addNote(args as { title: string }) }, reply: notesReply() })
+const renderApp = (agent: AgentSide, at?: string, lang?: Lang) => renderBase(agent, at, lang, <NotesCard />)
 // A note's row: the first element with its title is the title itself (a tag may say it again).
 const row = (title: string) => screen.getAllByText(title)[0]!.closest('article') as HTMLElement
 

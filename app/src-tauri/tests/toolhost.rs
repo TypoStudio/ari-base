@@ -268,7 +268,7 @@ fn revision_of(event: &serde_json::Value) -> u32 {
 /// conversation started on it.
 async fn conversation_with_tools(harness: &Harness) -> (Arc<FakeToolHost>, u32) {
     let schema = serde_json::json!({ "type": "object", "properties": { "title": { "type": "string" } }, "required": ["title"], "additionalProperties": false });
-    let host = FakeToolHost::new(vec![FakeToolHost::tool("add_note", true, schema)]);
+    let host = FakeToolHost::new(vec![FakeToolHost::tool("add_item", true, schema)]);
     harness.ctx.set_tool_host(DEPLOYMENT_A, Some(host.clone() as Arc<dyn ToolHost>));
 
     let fixture = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/fake-runner.sh");
@@ -343,7 +343,7 @@ fn respond(record: &serde_json::Value, decision: &str) -> serde_json::Value {
 /// computer, a no from this computer runs nothing, and the page may still refuse.
 async fn the_page_alone_cannot_approve(harness: &Harness, host: &FakeToolHost, revision: u32) -> u32 {
     let record = prompt_of(harness).await;
-    assert_eq!(record["toolName"], "add_note", "{record}");
+    assert_eq!(record["toolName"], "add_item", "{record}");
     assert_ne!(record["native"], true, "the page gets a button; pressing it is what is checked");
 
     harness.ctx.ui_script().push_decision(NativeDecision::Denied);
@@ -388,7 +388,7 @@ async fn a_page_without_elevation_cannot_approve_a_write_tool_through_the_proxy(
             .post(&url)
             .header("content-type", "application/json")
             .body(serde_json::json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/call",
-                "params": { "name": "add_note", "arguments": { "title": "from the shell" } } }).to_string())
+                "params": { "name": "add_item", "arguments": { "title": "from the shell" } } }).to_string())
             .send()
             .await
             .expect("proxy")
@@ -412,7 +412,7 @@ async fn a_page_without_elevation_cannot_approve_a_write_tool_from_the_loop() {
     let call = tokio::spawn(async move {
         let conversation: ConversationId = CONVERSATION.parse().expect("id");
         let caller = ToolCaller { origin: DEPLOYMENT_A, conversation_id: &conversation, turn_id: "", path: CallPath::Loop };
-        gate.call(&caller, "add_note", serde_json::json!({ "title": "from the model" }), &Cancel::new()).await
+        gate.call(&caller, "add_item", serde_json::json!({ "title": "from the model" }), &Cancel::new()).await
     });
     the_page_alone_cannot_approve(&harness, &host, revision).await;
     let outcome = tokio::time::timeout(SETTLE, call).await.expect("answered").unwrap();
@@ -431,7 +431,7 @@ async fn proxy_prompt_is_cancelled(action: &str) {
     let call = tokio::spawn(async move {
         reqwest::Client::new().post(url).json(&serde_json::json!({
             "jsonrpc": "2.0", "id": 1, "method": "tools/call",
-            "params": { "name": "add_note", "arguments": { "title": "must not run" } }
+            "params": { "name": "add_item", "arguments": { "title": "must not run" } }
         })).send().await.unwrap().json::<serde_json::Value>().await.unwrap()
     });
     let pending = prompt_of(&harness).await;
@@ -497,9 +497,9 @@ async fn http_conversation(harness: &Harness, server: &FakeModelServer, host: Ar
     revision_of(&event)
 }
 
-fn note_host() -> Arc<FakeToolHost> {
+fn item_host() -> Arc<FakeToolHost> {
     let schema = serde_json::json!({ "type": "object", "properties": { "title": { "type": "string" } }, "required": ["title"], "additionalProperties": false });
-    FakeToolHost::new(vec![FakeToolHost::tool("add_note", true, schema)])
+    FakeToolHost::new(vec![FakeToolHost::tool("add_item", true, schema)])
 }
 
 fn events_of(harness: &Harness, kind: &str) -> Vec<serde_json::Value> {
@@ -533,15 +533,15 @@ async fn turn_ended(harness: &Harness) -> serde_json::Value {
 async fn an_http_conversation_holds_a_write_tool_for_approval_through_the_real_gate() {
     let harness = boot().await;
     let server = FakeModelServer::start().await;
-    server.push(script::calls(Dialect::Ollama, "", &[("", "add_note", r#"{"title":"장보기"}"#)]));
-    server.push(script::text(Dialect::Ollama, &["메모를 남겼습니다."]));
-    let host = note_host();
+    server.push(script::calls(Dialect::Ollama, "", &[("", "add_item", r#"{"title":"장보기"}"#)]));
+    server.push(script::text(Dialect::Ollama, &["할 일을 남겼습니다."]));
+    let host = item_host();
     let revision = http_conversation(&harness, &server, host.clone() as Arc<dyn ToolHost>).await;
 
-    let event = harness.conversation(1, serde_json::json!(revision), serde_json::json!({ "type": "conversation.prompt", "text": "장보기 메모" })).await;
+    let event = harness.conversation(1, serde_json::json!(revision), serde_json::json!({ "type": "conversation.prompt", "text": "장보기 할 일" })).await;
     assert_eq!(event["type"], "command.completed", "{event}");
     let record = prompt_of(&harness).await;
-    assert_eq!(record["toolName"], "add_note", "{record}");
+    assert_eq!(record["toolName"], "add_item", "{record}");
     let started = events_of(&harness, "turn.started");
     assert_eq!(record["turnId"], started[0]["turnId"], "the prompt is filed under the loop's own turn");
     tokio::time::sleep(Duration::from_millis(200)).await;
@@ -564,7 +564,7 @@ async fn an_http_conversation_holds_a_write_tool_for_approval_through_the_real_g
     assert_eq!(call["source"], "host");
     assert_eq!(events_of(&harness, "conversation.tool-result")[0]["ok"], true);
     let text: String = events_of(&harness, "conversation.delta").iter().map(|d| d["textDelta"].as_str().unwrap_or("").to_string()).collect();
-    assert!(text.contains("메모를 남겼습니다."), "{text}");
+    assert!(text.contains("할 일을 남겼습니다."), "{text}");
 }
 
 /// The loop half of the late-yes property: interrupt, stop and remove each end a call waiting on
@@ -572,11 +572,11 @@ async fn an_http_conversation_holds_a_write_tool_for_approval_through_the_real_g
 async fn loop_prompt_is_cancelled(action: &str) {
     let harness = boot().await;
     let server = FakeModelServer::start().await;
-    server.push(script::calls(Dialect::Ollama, "", &[("", "add_note", r#"{"title":"must not run"}"#)]));
+    server.push(script::calls(Dialect::Ollama, "", &[("", "add_item", r#"{"title":"must not run"}"#)]));
     server.push(script::text(Dialect::Ollama, &["(never asked)"]));
-    let host = note_host();
+    let host = item_host();
     let revision = http_conversation(&harness, &server, host.clone() as Arc<dyn ToolHost>).await;
-    let event = harness.conversation(1, serde_json::json!(revision), serde_json::json!({ "type": "conversation.prompt", "text": "메모" })).await;
+    let event = harness.conversation(1, serde_json::json!(revision), serde_json::json!({ "type": "conversation.prompt", "text": "할 일" })).await;
     assert_eq!(event["type"], "command.completed", "{event}");
     let pending = prompt_of(&harness).await;
     let body = match action {
@@ -626,11 +626,11 @@ async fn remove_cancels_a_loop_approval_before_a_late_yes() {
 async fn a_page_without_elevation_cannot_approve_a_write_tool_through_the_real_loop() {
     let harness = boot().await;
     let server = FakeModelServer::start().await;
-    server.push(script::calls(Dialect::Ollama, "", &[("", "add_note", r#"{"title":"x"}"#)]));
+    server.push(script::calls(Dialect::Ollama, "", &[("", "add_item", r#"{"title":"x"}"#)]));
     server.push(script::text(Dialect::Ollama, &["그만둡니다."]));
-    let host = note_host();
+    let host = item_host();
     let revision = http_conversation(&harness, &server, host.clone() as Arc<dyn ToolHost>).await;
-    let event = harness.conversation(1, serde_json::json!(revision), serde_json::json!({ "type": "conversation.prompt", "text": "메모" })).await;
+    let event = harness.conversation(1, serde_json::json!(revision), serde_json::json!({ "type": "conversation.prompt", "text": "할 일" })).await;
     assert_eq!(event["type"], "command.completed", "{event}");
     the_page_alone_cannot_approve(&harness, &host, revision_of(&event)).await;
     let ended = turn_ended(&harness).await;
@@ -699,9 +699,9 @@ async fn an_http_conversation_calls_add_note_on_the_real_server() {
 /// The cases both paths must refuse before a host is reached, and nothing about them is asked.
 const REFUSED_CALLS: &[(&str, &str)] = &[
     ("rm", r#"{}"#),
-    ("add_note", r#"{}"#),
-    ("add_note", r#"{"title":5}"#),
-    ("add_note", r#"{"title":"x","extra":1}"#),
+    ("add_item", r#"{}"#),
+    ("add_item", r#"{"title":5}"#),
+    ("add_item", r#"{"title":"x","extra":1}"#),
 ];
 
 /// Plan §8.3: the proxy path (a raw `tools/call` on a session's capability) and the loop path (a
@@ -732,7 +732,7 @@ async fn the_proxy_and_the_loop_refuse_the_same_calls_for_the_same_reasons() {
     // Through the loop, one turn per call (three invalid calls in a row would end a turn).
     let harness = boot().await;
     let server = FakeModelServer::start().await;
-    let host = note_host();
+    let host = item_host();
     let mut revision = http_conversation(&harness, &server, host.clone() as Arc<dyn ToolHost>).await;
     for (i, (name, args)) in REFUSED_CALLS.iter().enumerate() {
         server.push(script::calls(Dialect::Ollama, "", &[("", name, args)]));

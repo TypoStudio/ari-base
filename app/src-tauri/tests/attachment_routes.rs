@@ -330,7 +330,7 @@ async fn a_digest_that_does_not_match_deletes_the_partial() {
             "attachment.put",
             serde_json::json!({
                 "attachmentId": id,
-                "filename": "notes.txt",
+                "filename": "todo.txt",
                 "mimeType": "text/plain",
                 "byteLength": body.len(),
                 "sha256": URL_SAFE_NO_PAD.encode(Sha256::digest(b"what was promised")),
@@ -353,7 +353,7 @@ async fn a_digest_that_does_not_match_deletes_the_partial() {
             "attachment.put",
             serde_json::json!({
                 "attachmentId": id,
-                "filename": "notes.txt",
+                "filename": "todo.txt",
                 "mimeType": "text/plain",
                 "byteLength": body.len(),
                 "sha256": URL_SAFE_NO_PAD.encode(Sha256::digest(b"what was promised")),

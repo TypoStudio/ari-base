@@ -151,13 +151,7 @@ export function createTauriApi(
         section: options.section ?? null,
         conversationId: options.conversationId ?? null,
       })
-    }, // New: app windows (notes, agent, settings, guide); Rust checks the section and the id format.
-    listNotes: (query) => ipc('notes_list', { query: query?.trim() || null }), // New: notes sample; the search is Rust's.
-    getNote: (id) => ipc('notes_get', { id }), // New: notes sample.
-    addNote: (input) => ipc('notes_add', { input }), // New: notes sample.
-    updateNote: (id, patch) => ipc('notes_update', { id, patch }), // New: notes sample.
-    deleteNote: (id) => ipc('notes_delete', { id }), // New: notes sample.
-    setNoteChat: (id, chatId, replace = false) => ipc('notes_set_chat', { id, chatId, replace }), // New: notes sample; Rust checks the id format.
+    }, // New: app windows (agent, settings, guide, and the app's own); Rust checks the section and the id format.
     openChat: async (chat, retarget = false) => {
       await ipc('open_chat_window', { chat, retarget })
     }, // New: the chat window; Rust checks every field and hands them to that window's page.

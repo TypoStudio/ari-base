@@ -1,10 +1,12 @@
-//! The base: everything that is not the sample. A fork keeps this directory and replaces `notes`
-//! (the memo sample, `src/notes/`) with its own feature; the crate root (`lib.rs`) wires the two
-//! together and re-exports each module here under its old path (`crate::runtime`, …).
+//! The base: everything that is not the app's own feature. It never names the feature: the feature
+//! calls the base, and the crate root (`lib.rs`) hands the feature to the base (`feature`,
+//! `crate::APP_FEATURE`) and re-exports each module here under its old path (`crate::runtime`, …).
+//! A fork keeps this directory as it is and puts its own feature beside it.
 
 pub mod capabilities;
 pub mod command_names;
 pub mod commands_settings;
+pub mod feature;
 pub mod auth;
 pub mod crypto;
 pub mod http;

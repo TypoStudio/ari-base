@@ -1129,7 +1129,7 @@ function Updates({ api }: { api: AppApi }) {
                 <Button label={w('화면 업데이트 적용', 'Apply screen update')} onClick={() => setAsk('ui')} />
               )}
             </div>
-            {'notes' in v.app && v.app.notes && <pre className="exact-text">{v.app.notes}</pre>}
+            {'changes' in v.app && v.app.changes && <pre className="exact-text">{v.app.changes}</pre>}
           </div>
         </Card>
       ) : null}

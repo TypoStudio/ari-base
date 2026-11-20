@@ -144,7 +144,7 @@ pub struct DeploymentReport {
     /// Turns whose child is **still running** — a detached process that outlived the app. Left
     /// alone: there is nothing unverified about a turn that is still going.
     pub live_turns: Vec<String>,
-    /// `commands` rows in `accepted` with no result. Not modified — see the module note.
+    /// `commands` rows in `accepted` with no result. Not modified — see the module documentation.
     pub unverified_commands: usize,
 }
 

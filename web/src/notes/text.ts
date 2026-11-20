@@ -1,5 +1,7 @@
-// The notes card's words, Korean and English; base/text.ts takes them into its dictionaries.
-export const notesKo = {
+// The notes card's words, Korean and English, on top of the base's (it says 'action.failed' too).
+import { baseText, textHook } from '../base/text'
+
+const notesKo = {
   'notes.title': '메모',
   'notes.newTitle': '새 메모 제목',
   'notes.add': '추가',
@@ -12,7 +14,7 @@ export const notesKo = {
   'notes.unauthorized': '이 서버는 앱 창에서만 메모를 보여 줍니다.',
 }
 
-export const notesEn: Record<keyof typeof notesKo, string> = {
+const notesEn: Record<keyof typeof notesKo, string> = {
   'notes.title': 'Notes',
   'notes.newTitle': 'New note title',
   'notes.add': 'Add',
@@ -24,3 +26,7 @@ export const notesEn: Record<keyof typeof notesKo, string> = {
   'notes.loadFailed': 'Could not load the notes',
   'notes.unauthorized': 'This server shows notes in an app window only.',
 }
+
+const ko = { ...baseText.ko, ...notesKo }
+export type NotesTextKey = keyof typeof ko
+export const useNotesText = textHook<NotesTextKey>({ ko, en: { ...baseText.en, ...notesEn } })

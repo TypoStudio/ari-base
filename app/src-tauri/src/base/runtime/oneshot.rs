@@ -461,7 +461,7 @@ impl Oneshot {
         match reply {
             Some(Ok(done)) => {
                 // Whatever limit the account reported is over (plan §5.6).
-                super::accounts::note_turn_succeeded(&start.runner_id);
+                super::accounts::record_turn_succeeded(&start.runner_id);
                 ("completed", done.usage)
             }
             Some(Err(failure)) => {

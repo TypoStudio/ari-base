@@ -76,7 +76,7 @@ pub fn set_window_title(window: tauri::WebviewWindow, title: String) -> Result<(
     let origin = window_login::committed_origin(window.label()).and_then(|o| tauri::Url::parse(&o).ok());
     let shown = match &origin {
         Some(origin) => {
-            servers::note_page_title(window.label(), title);
+            servers::record_page_title(window.label(), title);
             servers::window_title(window.app_handle(), window.label(), origin)
         }
         None => title.to_string(),

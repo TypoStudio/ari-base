@@ -140,7 +140,7 @@ pub async fn events(
     let after = parse_after(query);
     let hold = parse_wait(query, transport.long_poll);
 
-    // Subscribed before the first read — see the module note on the lost wake-up.
+    // Subscribed before the first read — see the module documentation on the lost wake-up.
     let mut updates = core.ctx().events().subscribe(EventFilter::Conversation {
         deployment_id: deployment_id.clone(),
         conversation_id: conversation_id.to_string(),

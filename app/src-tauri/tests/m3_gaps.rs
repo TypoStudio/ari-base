@@ -1227,7 +1227,7 @@ async fn a_tool_call_the_cli_raises_cannot_be_approved_by_the_page_alone() {
 
 /// A resume of a session that never ran cannot invent a CLI session to resume into, and says so.
 ///
-/// The negative half of the same row: the map's note is that the only existing evidence for
+/// The negative half of the same row: the map says the only existing evidence for
 /// `conversation.resume` was a lease refusal, so the *runtime's* own refusal had nothing behind it
 /// either. A rejection that reaches the browser as `runtime_error` with the app's own sentence is
 /// what stops a resume button from looking as though it worked.
@@ -1334,7 +1334,7 @@ async fn a_removed_conversation_is_gone_from_the_list_the_reads_and_the_scope() 
 }
 
 /// There is no tombstone: a `conversation.start` naming the id of a removed conversation starts a
-/// fresh one under it. The memo window's chat keeps one id per note and may be asked for again after
+/// fresh one under it. A chat that keeps one id per thing it is about may be asked for again after
 /// the conversation was removed in the agent window.
 #[tokio::test]
 async fn a_removed_conversations_id_can_be_started_again_as_a_fresh_conversation() {
@@ -2013,7 +2013,7 @@ async fn a_conversation_s_words_are_sealed_while_it_lives_and_gone_when_it_is_re
             "model": "fake-model",
             "mode": "",
             "title": TITLE,
-            "context": { "kind": "issue", "id": "DEV-1", "title": CONTEXT, "meta": { "note": CONTEXT } },
+            "context": { "kind": "issue", "id": "DEV-1", "title": CONTEXT, "meta": { "remark": CONTEXT } },
             "instructions": INSTRUCTIONS,
         }))
         .await;
@@ -2023,7 +2023,7 @@ async fn a_conversation_s_words_are_sealed_while_it_lives_and_gone_when_it_is_re
         .conversation(1, serde_json::json!(revision), serde_json::json!({
             "type": "attachment.put",
             "attachmentId": "att_p3vSealedWordsAttachAA",
-            "filename": "note.txt",
+            "filename": "todo.txt",
             "mimeType": "text/plain",
             "byteLength": ATTACHMENT.len(),
             "sha256": URL_SAFE_NO_PAD.encode(sha2::Sha256::digest(ATTACHMENT.as_bytes())),
@@ -2052,7 +2052,7 @@ async fn a_conversation_s_words_are_sealed_while_it_lives_and_gone_when_it_is_re
     .expect("the CLI's edit request reached the conversation");
     assert_eq!(
         record["change"],
-        serde_json::json!({ "tool": "edit", "path": "notes.md", "oldText": EDIT_OLD, "newText": EDIT_NEW }),
+        serde_json::json!({ "tool": "edit", "path": "todo.md", "oldText": EDIT_OLD, "newText": EDIT_NEW }),
         "{record}"
     );
     tokio::time::sleep(Duration::from_millis(300)).await;

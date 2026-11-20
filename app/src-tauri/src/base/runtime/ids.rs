@@ -290,7 +290,7 @@ mod tests {
 
     #[test]
     fn a_workspace_key_is_the_documented_pattern() {
-        for good in ["notes", "notes/main", "org_9f3c21/DEV", "a", "A.b:c-d_e"] {
+        for good in ["cards", "cards/main", "org_9f3c21/DEV", "a", "A.b:c-d_e"] {
             assert!(WorkspaceKey::parse(good).is_ok(), "{good}");
         }
         assert!(WorkspaceKey::parse(&"a".repeat(128)).is_ok());

@@ -50,7 +50,7 @@ while IFS= read -r line; do
 
   case "$line" in
     *ask-edit*)
-      emit "{\"type\":\"control_request\",\"request_id\":\"perm-$turn\",\"request\":{\"subtype\":\"can_use_tool\",\"tool_name\":\"Edit\",\"display_name\":\"Edit\",\"input\":{\"file_path\":\"notes.md\",\"old_string\":\"EDIT-OLD-CANARY-2b9c\",\"new_string\":\"EDIT-NEW-CANARY-7d41\"}}}"
+      emit "{\"type\":\"control_request\",\"request_id\":\"perm-$turn\",\"request\":{\"subtype\":\"can_use_tool\",\"tool_name\":\"Edit\",\"display_name\":\"Edit\",\"input\":{\"file_path\":\"todo.md\",\"old_string\":\"EDIT-OLD-CANARY-2b9c\",\"new_string\":\"EDIT-NEW-CANARY-7d41\"}}}"
       while IFS= read -r answer; do
         case "$answer" in
           *'"type":"control_response"'*) break ;;

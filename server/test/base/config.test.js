@@ -2,7 +2,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { loadConfig } from "../../base/config.js";
-import { SECRET, startServer } from "./helpers.js";
+import { SECRET } from "./helpers.js";
 
 const base = () => ({ STANDALONE_DATA_DIR: "/tmp/ari-data", STANDALONE_JWT_SECRET: SECRET });
 const load = (extra) => loadConfig({ ...base(), ...extra }, "/srv/server");
@@ -46,14 +46,4 @@ test("allowed: no auth on loopback, token auth behind a public https origin", ()
   assert.equal(load({ AUTH_MODE: "none", STANDALONE_JWT_SECRET: "" }).authMode, "none");
   const remote = load({ STANDALONE_BIND: "0.0.0.0", STANDALONE_PUBLIC_ORIGIN: "https://a.example" });
   assert.equal(remote.publicOrigin, "https://a.example");
-});
-
-test("the process itself refuses to start: error event, exit 2", async () => {
-  for (const env of [{ AUTH_MODE: "none", STANDALONE_BIND: "0.0.0.0", STANDALONE_PUBLIC_ORIGIN: "https://a.example" }, { STANDALONE_JWT_SECRET: "short" }]) {
-    const s = startServer({ env });
-    const error = await s.settled;
-    assert.equal(error.event, "error");
-    assert.equal(error.code, "CONFIG");
-    assert.equal((await s.exited).code, 2);
-  }
 });

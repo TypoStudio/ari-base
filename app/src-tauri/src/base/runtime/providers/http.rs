@@ -270,13 +270,13 @@ mod tests {
     async fn a_streamed_call_is_assembled_whole() {
         for dialect in ALL {
             let server = FakeModelServer::start().await;
-            server.push(script::calls(dialect, "", &[("call_1", "add_note", r#"{"title":"x"}"#)]));
+            server.push(script::calls(dialect, "", &[("call_1", "add_item", r#"{"title":"x"}"#)]));
             let reply = HttpDialect::new(dialect, &server.base_url(), None)
                 .turn(&request(), &mut Collect::default(), &Cancel::new())
                 .await
                 .unwrap_or_else(|e| panic!("{dialect:?}: {e:?}"));
             assert_eq!(reply.calls.len(), 1, "{dialect:?}");
-            assert_eq!(reply.calls[0].name, "add_note");
+            assert_eq!(reply.calls[0].name, "add_item");
             assert_eq!(reply.calls[0].arguments.parse().expect("object")["title"], "x");
         }
     }

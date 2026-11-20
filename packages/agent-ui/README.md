@@ -24,7 +24,7 @@ import '@ari/agent-ui/agent-ui.css' // once, after Astryx's CSS
 | `newConversationId()` | A conversation id (`conv_` + 22 base64url characters), re-exported from `@ari/agent-client`. A host makes one once for its subject, keeps it with the subject, and names it at every call: one subject, one conversation. |
 | `AgentSide` | What a screen needs of the agent: stores to read (`sessions`, `runners`, `target`, `conversation(id)`) and actions (`start`, `send`, `respond`, `ask`, `askJson`, `transcript`, `onToolDone`, …). |
 | `createStoreAgent(deps)` | `AgentSide` over `@ari/agent-client`'s stores — the real one. |
-| `createFakeAgent(opts)` from `@ari/agent-ui/fake` | `AgentSide` in memory, for tests and the gallery. Kept out of the main entry. |
+| `createFakeAgent(opts)` from `@ari/agent-ui/fake` | `AgentSide` in memory, for tests and the gallery. Kept out of the main entry. It knows no host: the host hands in its part — `tools` (its functions the pretend agent may call, each behind a permission prompt), `reply` (its script for a turn: a `FakeTurn` with the user's `text` and `context`, `say(text)` to stream, `call(name, args)` to call a tool, `stopped()`) and `seed` (conversations to start with). Without `reply` it answers in words only. |
 
 Hooks over the stores (`useSessions`, `useConversation`, `useTarget`, `useAsk`, `useToasts`) and
 the view-model functions behind them are exported too; `src/index.ts` is the whole list.
@@ -63,7 +63,7 @@ import { AgentMiniChat } from '@ari/agent-ui'
 ```
 
 `save`, `keepChatId`, `openChat` and `growWindow` are the host's. In the app they are the memo
-screen's `draft.save`, `api.setNoteChat` and `api.openChat` (the command `open_chat_window`, which
+screen's `draft.save`, `notes.setNoteChat` and `api.openChat` (the command `open_chat_window`, which
 checks the request in Rust and hands it to the chat window's page), and the chat page's
 `api.growChatWindow` (the command `chat_window_grow`); `app/src/notes/Notes.tsx` and
 `app/src/base/screens/Chat.tsx` are the working example.

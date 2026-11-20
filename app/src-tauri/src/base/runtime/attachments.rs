@@ -1170,7 +1170,7 @@ mod tests {
     async fn three_chunks_make_one_file_and_the_last_one_verifies_it() {
         let ctx = ctx();
         let body: Vec<u8> = (0..3000u32).map(|i| (i % 251) as u8).collect();
-        let id = upload(&ctx, CONV, "notes.txt", "text/plain", &body, 3)
+        let id = upload(&ctx, CONV, "todo.txt", "text/plain", &body, 3)
             .await
             .expect("upload");
 
@@ -1503,7 +1503,7 @@ mod tests {
             },
         )
         .unwrap();
-        let id = upload(&ctx, CONV, "notes.txt", "text/plain", b"keep me private", 1).await.expect("upload");
+        let id = upload(&ctx, CONV, "todo.txt", "text/plain", b"keep me private", 1).await.expect("upload");
         let path = get(&ctx, A, &id).unwrap().path().to_path_buf();
         assert!(path.exists());
 
@@ -1519,7 +1519,7 @@ mod tests {
     async fn the_attachment_directories_are_owner_only() {
         use std::os::unix::fs::PermissionsExt;
         let ctx = ctx();
-        let id = upload(&ctx, CONV, "notes.txt", "text/plain", b"x", 1).await.expect("upload");
+        let id = upload(&ctx, CONV, "todo.txt", "text/plain", b"x", 1).await.expect("upload");
         let dir = get(&ctx, A, &id).unwrap().path().parent().unwrap().to_path_buf();
         assert_eq!(std::fs::metadata(&dir).unwrap().permissions().mode() & 0o777, 0o700);
     }

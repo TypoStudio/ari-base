@@ -8,7 +8,7 @@
 //
 // One level for the whole app rather than one per window — the reason to zoom is eyesight, not
 // this particular window — and it is remembered across restarts in the same `zoom.json` the old
-// desktop used. It applies to the app's main windows — notes, agent, and with `servers` the shell's;
+// desktop used. It applies to the app's main windows — the feature's, agent, and with `servers` the shell's;
 // the settings, confirmation and log windows keep 100%.
 
 use std::sync::Mutex;

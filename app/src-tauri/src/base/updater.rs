@@ -80,7 +80,7 @@ pub struct UpdateInfo {
     pub source: String,
     pub current_version: String,
     pub version: String,
-    pub notes: Option<String>,
+    pub changes: Option<String>,
 }
 
 /// What a check found.
@@ -213,7 +213,7 @@ async fn find_update<R: Runtime>(app: &AppHandle<R>) -> Result<CheckOutcome, Str
             source: base,
             current_version,
             version: update.version.clone(),
-            notes: update.body.clone(),
+            changes: update.body.clone(),
         })),
         Ok(None) => Ok(CheckOutcome::UpToDate),
         Err(e) => outcome_of_error(e),
@@ -230,7 +230,8 @@ pub enum AppUpdate {
     NotPublished,
     Available {
         version: String,
-        notes: Option<String>,
+        /// What changed, as the settings page reads it.
+        changes: Option<String>,
         source: String,
     },
     Installing,
@@ -334,7 +335,7 @@ fn app_update_of(found: &Result<CheckOutcome, String>) -> AppUpdate {
     match found {
         Ok(CheckOutcome::Available(info)) => AppUpdate::Available {
             version: info.version.clone(),
-            notes: info.notes.clone(),
+            changes: info.changes.clone(),
             source: info.source.clone(),
         },
         Ok(CheckOutcome::UpToDate) => AppUpdate::Latest,
@@ -440,8 +441,8 @@ async fn run_check<R: Runtime>(app: AppHandle<R>, prompt: bool) {
 async fn offer_app_update<R: Runtime>(app: &AppHandle<R>, info: UpdateInfo) {
     let handle = app.clone();
     let wanted = tauri::async_runtime::spawn_blocking(move || {
-        let notes = info
-            .notes
+        let changes = info
+            .changes
             .as_deref()
             .map(str::trim)
             .filter(|s| !s.is_empty())
@@ -450,7 +451,7 @@ async fn offer_app_update<R: Runtime>(app: &AppHandle<R>, info: UpdateInfo) {
         let body = format!(
             "설치된 버전 {} · {} 로 업데이트할 수 있습니다.\n받는 곳: {}{}\n\n\
              지금 설치하면 앱이 다시 시작되고 실행 중인 에이전트 세션이 모두 종료됩니다.",
-            info.current_version, info.version, info.source, notes
+            info.current_version, info.version, info.source, changes
         );
         ask(
             &handle,
@@ -696,7 +697,7 @@ mod tests {
     }
 
     fn available() -> AppUpdate {
-        AppUpdate::Available { version: "0.4.0".into(), notes: None, source: "https://x".into() }
+        AppUpdate::Available { version: "0.4.0".into(), changes: None, source: "https://x".into() }
     }
 
     #[test]

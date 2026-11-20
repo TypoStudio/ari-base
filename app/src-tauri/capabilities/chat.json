@@ -1,7 +1,7 @@
 {
   "$schema": "../gen/schemas/desktop-schema.json",
   "identifier": "chat",
-  "description": "The small chat window a line of a note opens (shell::app_windows, AppWindow::Chat) and nothing else: the agent connection (AGENT_LOCAL, T1, as the agent and settings windows), saying it started (UI_BOOT), growing its own window a little with its message box (CHAT_WINDOW — bounded in app_windows::chat_window_grow, and window_login answers it only while this window's committed document is the bundled chat.html), and opening http(s) links in the system browser — a conversation's links. No app navigation, no notes commands, no events, no other window control. Local pages only, no core or plugin permission beyond that. A test holds this list to exactly those groups.",
+  "description": "The small chat window the app's feature opens (shell::app_windows, AppWindow::Chat) and nothing else: the agent connection (AGENT_LOCAL, T1, as the agent and settings windows), saying it started (UI_BOOT), growing its own window a little with its message box (CHAT_WINDOW — bounded in app_windows::chat_window_grow, and window_login answers it only while this window's committed document is the bundled chat.html), and opening http(s) links in the system browser — a conversation's links. No app navigation, none of the feature's commands, no events, no other window control. Local pages only, no core or plugin permission beyond that. A test holds this list to exactly those groups.",
   "windows": [
     "chat"
   ],

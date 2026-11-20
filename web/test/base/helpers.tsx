@@ -1,4 +1,5 @@
-// Rendering the app at a path, and a real server/ to talk to.
+// Rendering the app at a path (with the dashboard cards a test hands it), and the real standalone
+// server (server/start.js) to talk to.
 import { spawn } from 'node:child_process'
 import crypto from 'node:crypto'
 import fs from 'node:fs'
@@ -6,14 +7,15 @@ import http from 'node:http'
 import os from 'node:os'
 import path from 'node:path'
 import readline from 'node:readline'
+import type { ReactNode } from 'react'
 import { render } from '@testing-library/react'
 import type { Lang } from '@ari/agent-ui'
 import type { AgentSide } from '../../src/base/agent/agent'
 import { App } from '../../src/base/App'
 
-export function renderApp(agent: AgentSide, at = '/', lang: Lang = 'ko') {
+export function renderApp(agent: AgentSide, at = '/', lang: Lang = 'ko', cards?: ReactNode) {
   history.replaceState(null, '', at)
-  return render(<App agent={agent} lang={lang} />)
+  return render(<App agent={agent} lang={lang} cards={cards} />)
 }
 
 export const SECRET = crypto.randomBytes(32).toString('hex')

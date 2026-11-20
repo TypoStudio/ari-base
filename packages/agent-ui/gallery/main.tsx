@@ -110,11 +110,11 @@ const SECTIONS: Array<[string, string, string]> = [
   ['windows', '떠 있는 창', 'Floating windows'],
 ]
 
-function Section({ id, title, note, children }: { id: string; title: string; note?: string; children: ReactNode }) {
+function Section({ id, title, hint, children }: { id: string; title: string; hint?: string; children: ReactNode }) {
   return (
     <section id={id} className="g-section">
       <Heading level={2}>{title}</Heading>
-      {note ? <Text type="supporting">{note}</Text> : null}
+      {hint ? <Text type="supporting">{hint}</Text> : null}
       <div className="g-section-body">{children}</div>
     </section>
   )
@@ -206,7 +206,7 @@ function ChatSection({ lang }: { lang: Lang }) {
     <Section
       id="chat"
       title={T(lang, '대화 창 — AgentChatWindow', 'Chat window — AgentChatWindow')}
-      note={T(lang, '첫 칸은 직접 입력할 수 있습니다. "실패"를 넣어 보내면 보내기가 실패하고 초안이 남습니다.', 'The first frame is live. Send a message containing "fail" to see a failed send keep the draft.')}
+      hint={T(lang, '첫 칸은 직접 입력할 수 있습니다. "실패"를 넣어 보내면 보내기가 실패하고 초안이 남습니다.', 'The first frame is live. Send a message containing "fail" to see a failed send keep the draft.')}
     >
       <div className="g-grid-2">
         <Frame label={T(lang, '입력 가능 · 대기', 'Live · idle')} testId="chat-live">
@@ -285,7 +285,7 @@ function SessionsSection({ lang }: { lang: Lang }) {
   const [list, setList] = useState(() => fx.sessions(lang))
   useEffect(() => setList(fx.sessions(lang)), [lang])
   return (
-    <Section id="sessions" title={T(lang, '세션 목록 — SessionList', 'Sessions — SessionList')} note={T(lang, '응답 필요 · 실행 중 · 대기 · 종료됨(접힘). 행을 누르면 선택됩니다.', 'Needs reply · running · idle · ended (collapsed). Click a row to select it.')}>
+    <Section id="sessions" title={T(lang, '세션 목록 — SessionList', 'Sessions — SessionList')} hint={T(lang, '응답 필요 · 실행 중 · 대기 · 종료됨(접힘). 행을 누르면 선택됩니다.', 'Needs reply · running · idle · ended (collapsed). Click a row to select it.')}>
       <div className="g-grid-sessions">
         <Frame label={T(lang, '목록', 'Populated')} height={560} testId="sessions-full">
           <div className="g-pad">
@@ -331,7 +331,7 @@ function PermissionSection({ lang }: { lang: Lang }) {
     setLog((l) => [...l.slice(-4), `${id} → ${optionId}${answers ? ` ${JSON.stringify(answers)}` : ''}`])
   }
   return (
-    <Section id="permission" title={T(lang, '권한 상자 — PermissionBox', 'Permission box — PermissionBox')} note={T(lang, '변경 비교는 Edit 호출의 old/new 로 만든 diff 입니다. 답은 아래 기록에 나옵니다.', 'The change view is a diff built from the Edit call’s old/new strings. Answers are logged below.')}>
+    <Section id="permission" title={T(lang, '권한 상자 — PermissionBox', 'Permission box — PermissionBox')} hint={T(lang, '변경 비교는 Edit 호출의 old/new 로 만든 diff 입니다. 답은 아래 기록에 나옵니다.', 'The change view is a diff built from the Edit call’s old/new strings. Answers are logged below.')}>
       <div className="g-grid-2">
         <div className="g-stack">
           <Text weight="semibold">{T(lang, '승인 두 건 (탭)', 'Two approvals (tabs)')}</Text>
@@ -359,7 +359,7 @@ function PermissionSection({ lang }: { lang: Lang }) {
 
 function MarkdownSection({ lang }: { lang: Lang }) {
   return (
-    <Section id="markdown" title={T(lang, 'Markdown 안전 (S-07) — AgentMarkdown', 'Markdown safety (S-07) — AgentMarkdown')} note={T(lang, 'http(s) 링크만 링크로, 누르면 위쪽에 onOpenLink 결과가 나옵니다. 원격 이미지는 눌러야 불러옵니다.', 'Only http(s) links are links; clicking one shows the onOpenLink result at the top. Remote images wait for a click.')}>
+    <Section id="markdown" title={T(lang, 'Markdown 안전 (S-07) — AgentMarkdown', 'Markdown safety (S-07) — AgentMarkdown')} hint={T(lang, 'http(s) 링크만 링크로, 누르면 위쪽에 onOpenLink 결과가 나옵니다. 원격 이미지는 눌러야 불러옵니다.', 'Only http(s) links are links; clicking one shows the onOpenLink result at the top. Remote images wait for a click.')}>
       <Card>
         <div data-testid="hostile-md">
           <AgentMarkdown>{fx.hostileMarkdown(lang)}</AgentMarkdown>
@@ -458,7 +458,7 @@ function WindowsSection({ lang }: { lang: Lang }) {
     <Section
       id="windows"
       title={T(lang, '떠 있는 창 — FloatingWindow', 'Floating windows — FloatingWindow')}
-      note={T(lang, '제목 막대로 끌고, 가장자리·모서리로 크기를 바꿉니다. 화면 밖으로 나가지 않습니다. 눌러서 앞으로, 두 번 눌러 크게.', 'Drag by the title bar; resize from any edge or corner; it stays on screen. Press to raise, double-click to maximize.')}
+      hint={T(lang, '제목 막대로 끌고, 가장자리·모서리로 크기를 바꿉니다. 화면 밖으로 나가지 않습니다. 눌러서 앞으로, 두 번 눌러 크게.', 'Drag by the title bar; resize from any edge or corner; it stays on screen. Press to raise, double-click to maximize.')}
     >
       <HStack gap={2} wrap="wrap">
         <Button label={T(lang, '대화 창 열기', 'Open a chat window')} variant="primary" onClick={() => stack.open(`w${++n.current}`)} data-testid="open-window" />

@@ -755,9 +755,9 @@ fn snapshot_at(
         context: start.context,
         // Assembled from the events that are actually in the log (RLY-5-60).
         //
-        // This was `Vec::new()` with a note saying nothing records `turn.started`/`turn.ended`
+        // This was `Vec::new()` with a comment saying nothing records `turn.started`/`turn.ended`
         // yet. Something does — the bridge has recorded both, and the deltas between them, since
-        // RLY-2-7 — and the note outlived its truth. The cost was a reload: the browser builds a
+        // RLY-2-7 — and the comment outlived its truth. The cost was a reload: the browser builds a
         // restored transcript out of `turns` and nothing else, so every refresh came back to an
         // empty conversation while the whole exchange sat in the table underneath.
         // Every generation, not only the current one: after a resume or a restart cleanup the
@@ -959,7 +959,7 @@ mod tests {
             "kind": "issue",
             "id": CONTEXT_CANARY,
             "title": "문맥 제목",
-            "meta": { "note": CONTEXT_CANARY },
+            "meta": { "remark": CONTEXT_CANARY },
         }))
         .expect("a valid context");
         let start = StartMeta {
@@ -1165,7 +1165,7 @@ mod tests {
     fn a_tool_call_keeps_its_source_and_an_ended_turn_its_outcome() {
         let events = vec![
             stored(0, "turn.started", serde_json::json!({ "turnId": "turn_1", "role": "assistant" })),
-            stored(1, "conversation.tool-call", serde_json::json!({ "turnId": "turn_1", "toolUseId": "tu_1", "name": "add_note", "input": {}, "source": "host" })),
+            stored(1, "conversation.tool-call", serde_json::json!({ "turnId": "turn_1", "toolUseId": "tu_1", "name": "add_item", "input": {}, "source": "host" })),
             stored(2, "conversation.tool-call", serde_json::json!({ "turnId": "turn_1", "toolUseId": "tu_2", "name": "Read", "input": {} })),
             stored(3, "turn.ended", serde_json::json!({ "turnId": "turn_1", "outcome": "interrupted", "emittedAtMs": 9 })),
             stored(4, "turn.started", serde_json::json!({ "turnId": "turn_2", "role": "assistant" })),
@@ -1444,14 +1444,14 @@ mod tests {
                 turn_id: turn.into(), channel: channel.into(), text_delta: text,
             })
         };
-        record(delta("cmd_q", "user", "메모 남겨줘".into()));
+        record(delta("cmd_q", "user", "할 일 남겨줘".into()));
         record(InnerEvent::TurnStarted(TurnStarted {
             conversation_id: "conv_1".into(), generation: 0, seq: 0, emitted_at_ms: 0,
             turn_id: "turn_a".into(), command_id: "cmd_q".into(), role: "assistant".into(), revision: 1,
         }));
         record(InnerEvent::ConversationToolCall(ConversationToolCall {
             conversation_id: "conv_1".into(), generation: 0, seq: 0, emitted_at_ms: 0,
-            turn_id: "turn_a".into(), tool_use_id: "tu_1".into(), name: "add_note".into(),
+            turn_id: "turn_a".into(), tool_use_id: "tu_1".into(), name: "add_item".into(),
             input: serde_json::json!({ "title": "x" }), input_truncated: false, source: Some("host".into()),
         }));
         // Enough of the answer that the call is on the older page and its result on the newer one.

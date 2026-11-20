@@ -164,6 +164,6 @@ mod tests {
     fn the_guide_is_an_app_window_on_its_own_bundled_page() {
         assert_eq!(AppWindow::from_label(LABEL), Some(AppWindow::Guide));
         assert!(!AppWindow::Guide.is_main(), "it does not keep the app in the Dock by itself");
-        assert!(crate::ui_update::PAGES.contains(&PAGE));
+        assert!(crate::ui_update::pages().iter().any(|p| p == PAGE));
     }
 }

@@ -146,7 +146,7 @@ const CONV = 'conv_old'
   const base = { conversationId: CONV, generation: 0, emittedAtMs: 3, turnId: 'turn_1', revision: 2 }
   const HISTORY = [
     { ...base, type: 'turn.started', seq: 0, commandId: 'cmd_1', role: 'assistant' },
-    { ...base, type: 'conversation.tool-call', seq: 1, toolUseId: 'tu_1', name: 'add_note', input: {}, source: 'host' },
+    { ...base, type: 'conversation.tool-call', seq: 1, toolUseId: 'tu_1', name: 'save_item', input: {}, source: 'host' },
     { ...base, type: 'conversation.tool-result', seq: 2, toolUseId: 'tu_1', ok: true, text: 'done' },
     { ...base, type: 'conversation.delta', seq: 3, channel: 'assistant', textDelta: 'old answer' },
     { ...base, type: 'turn.ended', seq: 4, outcome: 'completed' },

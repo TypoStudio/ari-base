@@ -12,7 +12,7 @@ const ID = 'conv_AAAAAAAAAAAAAAAAAAAAAA'
 
 describe('the chat window', () => {
   it('starts the conversation in the work folder the app handed over, and shows that folder', async () => {
-    window.__APP_CHAT__ = { id: ID, title: 'Trip to Busan', workspaceId: 'wks_example', context: { kind: 'note', id: 'note_4' } }
+    window.__APP_CHAT__ = { id: ID, title: 'Trip to Busan', workspaceId: 'wks_example', context: { kind: 'doc', id: 'doc_4' } }
     const f = createFakeApi({ lang: 'en', state: 'ready', stepMs: 0 })
     const start = vi.spyOn(f.api.agent, 'start')
     render(<App api={f.api} lang="en" screen="chat" />)
@@ -27,21 +27,21 @@ describe('the chat window', () => {
   })
 
   it('takes a retarget only for the subject it shows, keeping its quote; with no window a retarget opens nothing', async () => {
-    const note = (id: string, conv: string, more: Record<string, unknown> = {}) => ({ id: conv, title: 'Trip to Busan', context: { kind: 'note', id }, ...more })
+    const subject = (id: string, conv: string, more: Record<string, unknown> = {}) => ({ id: conv, title: 'Trip to Busan', context: { kind: 'doc', id }, ...more })
     const f = createFakeApi({ lang: 'en', state: 'ready', stepMs: 0 })
     delete window.__APP_CHAT__
-    await f.api.openChat(note('note_4', ID), true)
+    await f.api.openChat(subject('doc_4', ID), true)
     expect(window.__APP_CHAT__).toBeUndefined()
-    expect(f.calls.filter((c) => c.name === 'openChat').map((c) => c.args)).toEqual([{ ...note('note_4', ID), retarget: true }])
+    expect(f.calls.filter((c) => c.name === 'openChat').map((c) => c.args)).toEqual([{ ...subject('doc_4', ID), retarget: true }])
 
-    await f.api.openChat(note('note_4', ID, { quote: 'Hotel' }))
+    await f.api.openChat(subject('doc_4', ID, { quote: 'Hotel' }))
     const start = vi.spyOn(f.api.agent, 'start')
     render(<App api={f.api} lang="en" screen="chat" />)
     expect((await screen.findByTestId('mini-quote')).textContent).toBe('Hotel')
-    // Another note's retarget is not this window's.
-    await act(() => f.api.openChat(note('note_5', 'conv_CCCCCCCCCCCCCCCCCCCCCC', { workspaceId: 'wks_example' }), true))
-    // This note's: its new conversation and folder, and the quote stays.
-    await act(() => f.api.openChat(note('note_4', 'conv_BBBBBBBBBBBBBBBBBBBBBB', { workspaceId: 'wks_example' }), true))
+    // Another subject's retarget is not this window's.
+    await act(() => f.api.openChat(subject('doc_5', 'conv_CCCCCCCCCCCCCCCCCCCCCC', { workspaceId: 'wks_example' }), true))
+    // This subject's: its new conversation and folder, and the quote stays.
+    await act(() => f.api.openChat(subject('doc_4', 'conv_BBBBBBBBBBBBBBBBBBBBBB', { workspaceId: 'wks_example' }), true))
     await screen.findByRole('img', { name: 'Work folder: example' })
     expect(screen.getByTestId('mini-quote').textContent).toBe('Hotel')
     const box = within(screen.getByTestId('agent-mini-chat')).getByRole('textbox')

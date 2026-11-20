@@ -1,22 +1,46 @@
-// Host, Origin and Content-Type refusals, auth on every /api route, notes CRUD, the manifest, and
-// static serving with its headers and path containment.
+// Host, Origin and Content-Type refusals, auth on every /api route, a feature's REST routes (a
+// made-up one, `things`), the manifest, and static serving with its headers and path containment.
 import assert from "node:assert/strict";
 import fs from "node:fs";
 import path from "node:path";
 import { after, before, describe, test } from "node:test";
-import { api, request, startServer, tempDir, token } from "./helpers.js";
+import { HttpError } from "../../base/http.js";
+import { BRAND, api, request, serve, tempDir, token } from "./helpers.js";
 
 const CSP = "default-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' blob: data:; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'";
 const API_ROUTES = [
   ["GET", "/api/health"],
-  ["GET", "/api/notes"],
-  ["POST", "/api/notes"],
-  ["GET", "/api/notes/1"],
-  ["PATCH", "/api/notes/1"],
-  ["DELETE", "/api/notes/1"],
+  ["GET", "/api/things"],
+  ["POST", "/api/things"],
+  ["GET", "/api/things/1"],
+  ["PATCH", "/api/things/1"],
+  ["DELETE", "/api/things/1"],
   ["POST", "/api/mcp"],
   ["GET", "/api/nothing-here"],
 ];
+
+// A feature's routes as a feature writes them (README "구조"): a schema for each body, `:id` digits
+// only, null for 204, an HttpError for a refusal. Kept in a Map; the base hands `ctx` through.
+function thingRoutes() {
+  const things = new Map();
+  let last = 0;
+  const thing = { type: "object", properties: { name: { type: "string", minLength: 1, maxLength: 20 } }, required: ["name"], additionalProperties: false };
+  const found = (value) => {
+    if (!value) throw new HttpError(404, "not_found");
+    return value;
+  };
+  return [
+    { method: "GET", path: "/api/things", handler: (ctx) => ({ data: [...things.values()], sub: ctx.user.sub }) },
+    { method: "POST", path: "/api/things", body: thing, status: 201, handler: (ctx, { body }) => {
+      const t = { id: ++last, ...body };
+      things.set(t.id, t);
+      return { data: t };
+    } },
+    { method: "GET", path: "/api/things/:id", handler: (ctx, { params }) => ({ data: found(things.get(params.id)) }) },
+    { method: "PATCH", path: "/api/things/:id", body: { ...thing, required: [] }, handler: (ctx, { params, body }) => ({ data: Object.assign(found(things.get(params.id)), body) }) },
+    { method: "DELETE", path: "/api/things/:id", handler: (ctx, { params }) => found(things.delete(params.id)) && null },
+  ];
+}
 
 describe("with a web build", () => {
   let s, port, origin;
@@ -29,26 +53,26 @@ describe("with a web build", () => {
     fs.writeFileSync(path.join(web, ".env"), "SECRET=1");
     fs.writeFileSync(path.join(root, "outside.txt"), "outside the web root");
     fs.symlinkSync(path.join(root, "outside.txt"), path.join(web, "assets", "link.txt"));
-    s = startServer({ dataDir: path.join(root, "data"), env: { STANDALONE_WEB_DIR: web } });
-    ({ port, origin } = await s.settled);
+    s = await serve({ routes: thingRoutes(), webDir: web });
+    ({ port, origin } = s);
   });
   after(() => s.stop());
 
   test("only this server's Host gets an answer (421)", async () => {
     for (const host of ["localhost:" + port, "127.0.0.1", "evil.example", `127.0.0.1:${port}.evil.example`, "[::1]:" + port]) {
       assert.equal((await request(port, { host })).status, 421, host);
-      assert.equal((await request(port, { host, path: "/api/notes", headers: { Authorization: `Bearer ${token()}` } })).status, 421, host);
+      assert.equal((await request(port, { host, path: "/api/things", headers: { Authorization: `Bearer ${token()}` } })).status, 421, host);
     }
     assert.equal((await request(port)).status, 200);
   });
 
   test("another Origin is refused (403), the own one and none pass, no CORS headers", async () => {
     for (const o of ["https://evil.example", "null", `http://localhost:${port}`, `http://127.0.0.1:${port + 1}`]) {
-      const r = await api(port, "GET", "/api/notes", undefined, { Origin: o });
+      const r = await api(port, "GET", "/api/things", undefined, { Origin: o });
       assert.equal(r.status, 403, o);
       assert.equal((await request(port, { method: "OPTIONS", path: "/api/mcp", headers: { Origin: o } })).status, 403);
     }
-    const own = await api(port, "GET", "/api/notes", undefined, { Origin: origin });
+    const own = await api(port, "GET", "/api/things", undefined, { Origin: origin });
     assert.equal(own.status, 200);
     assert.ok(!Object.keys(own.headers).some((h) => h.startsWith("access-control-")), "no CORS headers");
   });
@@ -81,8 +105,8 @@ describe("with a web build", () => {
   test("the token's audience: web for REST, mcp for /api/mcp", async () => {
     const mcpOnly = { Authorization: `Bearer ${token({ aud: "mcp" })}` };
     const webOnly = { Authorization: `Bearer ${token({ aud: "web" })}` };
-    assert.equal((await api(port, "GET", "/api/notes", undefined, mcpOnly)).status, 401);
-    assert.equal((await api(port, "GET", "/api/notes", undefined, webOnly)).status, 200);
+    assert.equal((await api(port, "GET", "/api/things", undefined, mcpOnly)).status, 401);
+    assert.equal((await api(port, "GET", "/api/things", undefined, webOnly)).status, 200);
     const ping = { jsonrpc: "2.0", id: 1, method: "ping" };
     const accept = { Accept: "application/json, text/event-stream" };
     assert.equal((await api(port, "POST", "/api/mcp", ping, { ...accept, ...webOnly })).status, 401);
@@ -97,60 +121,41 @@ describe("with a web build", () => {
         assert.equal((await request(port, { method, path: p, headers, body: "{}" })).status, 415, `${method} ${p} ${type}`);
       }
     }
-    assert.equal((await api(port, "POST", "/api/notes", { title: "x" }, { "Content-Type": "application/json; charset=utf-8" })).status, 201);
+    assert.equal((await api(port, "POST", "/api/things", { name: "x" }, { "Content-Type": "application/json; charset=utf-8" })).status, 201);
   });
 
-  test("notes: create, read, list, update, delete, and their refusals", async () => {
-    const created = await api(port, "POST", "/api/notes", { title: "첫 메모", body: "본문" });
+  test("a feature's routes: params, body schemas, status, 204, HttpError, and the refusals", async () => {
+    const created = await api(port, "POST", "/api/things", { name: "첫째" });
     assert.equal(created.status, 201);
     const { id } = created.json.data;
-    assert.equal((await api(port, "GET", `/api/notes/${id}`)).json.data.title, "첫 메모");
-    assert.ok((await api(port, "GET", "/api/notes")).json.data.some((n) => n.id === id));
-    const patched = await api(port, "PATCH", `/api/notes/${id}`, { body: "고침" });
-    assert.equal(patched.json.data.body, "고침");
-    assert.equal(patched.json.data.title, "첫 메모");
-    assert.equal((await api(port, "DELETE", `/api/notes/${id}`)).status, 204);
-    assert.equal((await api(port, "GET", `/api/notes/${id}`)).status, 404);
-    assert.equal((await api(port, "DELETE", `/api/notes/${id}`)).status, 404);
-    assert.equal((await api(port, "PATCH", `/api/notes/${id}`, { body: "x" })).status, 404);
-
-    // Summary and tags: absent means null and [], a patch sets only what it names, null clears.
-    const bare = (await api(port, "POST", "/api/notes", { title: "요약 없음" })).json.data;
-    assert.equal(bare.summary, null);
-    assert.deepEqual(bare.tags, []);
-    const full = await api(port, "POST", "/api/notes", { title: "요약", summary: "짧게", tags: ["a", "나"] });
-    assert.equal(full.status, 201);
-    assert.equal(full.json.data.summary, "짧게");
-    assert.deepEqual(full.json.data.tags, ["a", "나"]);
-    const nid = full.json.data.id;
-    const retagged = (await api(port, "PATCH", `/api/notes/${nid}`, { tags: ["b"] })).json.data;
-    assert.deepEqual([retagged.summary, retagged.tags, retagged.title], ["짧게", ["b"], "요약"]);
-    assert.equal((await api(port, "PATCH", `/api/notes/${nid}`, { summary: null })).json.data.summary, null);
-    assert.equal((await api(port, "PATCH", `/api/notes/${nid}`, { summary: "다시" })).json.data.summary, "다시");
-    const read = (await api(port, "GET", `/api/notes/${nid}`)).json.data;
-    assert.deepEqual([read.summary, read.tags], ["다시", ["b"]]);
-    assert.deepEqual((await api(port, "GET", "/api/notes")).json.data.find((n) => n.id === nid).tags, ["b"]);
-    for (const patch of [{ summary: 1 }, { summary: "x".repeat(2001) }, { tags: "a" }, { tags: [""] }, { tags: [1] },
-      { tags: Array(21).fill("t") }, { tags: ["x".repeat(41)] }, { tags: null }, { title: null }]) {
-      assert.equal((await api(port, "PATCH", `/api/notes/${nid}`, patch)).status, 400, JSON.stringify(patch));
+    assert.equal((await api(port, "GET", `/api/things/${id}`)).json.data.name, "첫째");
+    const listed = (await api(port, "GET", "/api/things")).json;
+    assert.ok(listed.data.some((t) => t.id === id));
+    assert.equal(listed.sub, "local", "the handler gets the caller as ctx.user");
+    assert.equal((await api(port, "PATCH", `/api/things/${id}`, { name: "고침" })).json.data.name, "고침");
+    assert.equal((await api(port, "DELETE", `/api/things/${id}`)).status, 204);
+    assert.equal((await api(port, "GET", `/api/things/${id}`)).status, 404);
+    assert.equal((await api(port, "DELETE", `/api/things/${id}`)).status, 404);
+    assert.equal((await api(port, "PATCH", `/api/things/${id}`, { name: "x" })).status, 404);
+    for (const patch of [{ name: 1 }, { name: "" }, { name: "x".repeat(21) }, { name: null }, { other: 1 }]) {
+      assert.equal((await api(port, "PATCH", "/api/things/1", patch)).status, 400, JSON.stringify(patch));
     }
 
-    for (const body of [{}, { title: "" }, { title: 1 }, { title: "x", extra: true }, { title: "x".repeat(201) }, [], '"x"', "null"]) {
-      const r = await api(port, "POST", "/api/notes", body);
+    for (const body of [{}, { name: "" }, { name: 1 }, { name: "x", extra: true }, { name: "x".repeat(21) }, [], '"x"', "null"]) {
+      const r = await api(port, "POST", "/api/things", body);
       assert.equal(r.status, 400, JSON.stringify(body));
       assert.equal(r.json.error, "invalid");
     }
-    assert.equal((await api(port, "POST", "/api/notes", "{not json")).status, 400);
-    assert.equal((await api(port, "POST", "/api/notes", JSON.stringify({ title: "x".repeat(2 * 1024 * 1024) }))).status, 413);
-    assert.equal((await api(port, "GET", "/api/notes/abc")).status, 404);
-    assert.equal((await api(port, "PUT", "/api/notes/1", {})).status, 405);
+    assert.equal((await api(port, "POST", "/api/things", "{not json")).status, 400);
+    assert.equal((await api(port, "POST", "/api/things", JSON.stringify({ name: "x".repeat(2 * 1024 * 1024) }))).status, 413);
+    assert.equal((await api(port, "GET", "/api/things/abc")).status, 404);
+    assert.equal((await api(port, "PUT", "/api/things/1", {})).status, 405);
   });
 
   test("health and the agent manifest", async () => {
     const health = await api(port, "GET", "/api/health");
     assert.deepEqual(health.json, { ok: true, version: "0.2.0" });
-    const { slug } = JSON.parse(fs.readFileSync(path.join(import.meta.dirname, "..", "..", "..", "brand.json"), "utf8"));
-    const manifest = await request(port, { path: `/.well-known/${slug}-agent.json` });
+    const manifest = await request(port, { path: `/.well-known/${BRAND.slug}-agent.json` });
     assert.equal(manifest.status, 200);
     assert.deepEqual(manifest.json, { protocolVersions: [2], mcp: true });
   });
@@ -197,8 +202,8 @@ describe("with a web build", () => {
 describe("without a web build, and with AUTH_MODE=none on loopback", () => {
   let s, port;
   before(async () => {
-    s = startServer({ env: { AUTH_MODE: "none", STANDALONE_JWT_SECRET: "" } });
-    ({ port } = await s.settled);
+    s = await serve({ routes: thingRoutes(), authMode: "none" });
+    ({ port } = s);
   });
   after(() => s.stop());
 
@@ -206,16 +211,15 @@ describe("without a web build, and with AUTH_MODE=none on loopback", () => {
     const r = await request(port, { path: "/anything" });
     assert.equal(r.status, 200);
     assert.match(r.text, /web\/dist/);
-    const { productName } = JSON.parse(fs.readFileSync(path.join(import.meta.dirname, "..", "..", "..", "brand.json"), "utf8"));
-    assert.ok(r.text.includes(`<title>${productName}</title>`), "the title is the product's");
+    assert.ok(r.text.includes(`<title>${BRAND.productName}</title>`), "the title is the product's");
     assert.equal(r.headers["content-security-policy"], CSP);
   });
 
   test("the API needs no token, and the other checks still hold", async () => {
-    assert.equal((await request(port, { path: "/api/notes" })).status, 200);
-    assert.equal((await request(port, { path: "/api/notes", host: "localhost:" + port })).status, 421);
-    assert.equal((await request(port, { path: "/api/notes", headers: { Origin: "https://evil.example" } })).status, 403);
-    assert.equal((await request(port, { method: "POST", path: "/api/notes", body: "{}" })).status, 415);
+    assert.equal((await request(port, { path: "/api/things" })).status, 200);
+    assert.equal((await request(port, { path: "/api/things", host: "localhost:" + port })).status, 421);
+    assert.equal((await request(port, { path: "/api/things", headers: { Origin: "https://evil.example" } })).status, 403);
+    assert.equal((await request(port, { method: "POST", path: "/api/things", body: "{}" })).status, 415);
   });
 });
 

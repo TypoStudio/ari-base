@@ -119,7 +119,7 @@ impl Workspace {
 #[derive(Debug)]
 pub enum WorkspaceError {
     /// No such workspace **on this server**. Also the answer for another server's id — see the
-    /// module note on why the two are not told apart.
+    /// module documentation on why the two are not told apart.
     NotFound,
     /// The workspace exists but no folder has been chosen for it at this machine yet, or the
     /// picker could not be shown. Both mean the same thing to a browser: go to the computer.

@@ -8,19 +8,24 @@ Node 프로세스 하나, 저장은 내장 `node:sqlite`, 실행 의존성은 �
 
 ## 구조 — 아리베이스는 `base/`, 메모 예제는 `notes/`
 
+`base/` 는 예제를 모른다 — 예제(`notes/`)가 `base/` 를 부르고, 둘을 잇는 것은 `start.js` 하나다.
+포크는 `notes/` 를 지우고 자기 기능 폴더를 넣은 뒤 `start.js` 의 세 줄(라우트·도구·마이그레이션 폴더)을 고친다. `base/` 는 그대로 둔다.
+
 | 파일 | 하는 일 |
 |---|---|
-| `start.js` | 실행 계약(아래). 아리베이스와 예제를 잇는 곳 — 예제의 라우트·도구·마이그레이션 폴더를 여기서 넘긴다 |
-| `base/http.js` | 모든 요청의 검사, API, 정적 파일 |
+| `start.js` | 실행 계약(아래)과 조립 — 기능의 라우트·도구를 `createApp({ …, routes, tools })` 에, 마이그레이션 폴더를 `openDatabase(file, migrations)` 에 넘긴다 |
+| `base/http.js` | 모든 요청의 검사, API, 정적 파일. 받은 라우트·도구를 등록한다 |
 | `base/mcp.js` | MCP 서버(Streamable HTTP, 상태 없음, 도구만) |
 | `base/auth.js` · `base/config.js` · `base/schema.js` · `base/db.js` | 인증 방식, 환경변수와 시작 거부, 스키마 검사, DB 와 마이그레이션 |
 | `notes/service.js` | 예제의 도메인 함수. `ctx`(`{ db, user }`)를 받는다. 화면과 에이전트가 같은 함수를 부른다 |
 | `notes/routes.js` | 화면용 REST. `{ method, path, body?, status?, handler }` 배열을 내보낸다 |
 | `notes/tools.js` | 에이전트 도구(`/api/mcp`). `{ name, description, inputSchema, write?, handler }` 배열을 내보낸다 |
 | `notes/migrations/NNN_*.sql` | 001 부터 빈 번호 없이. 몇 개까지 돌았는지는 `PRAGMA user_version` 이 기록한다 |
-| `test/base/` | 테스트. 예제만 보는 테스트는 `test/notes/` 에 두고, 양쪽을 함께 보는 테스트(지금은 모두 — 메모의 REST·도구로 `http.js`·`mcp.js` 를 시험한다)는 `test/base/` 에 둔다 |
+| `test/base/` | 아리베이스의 테스트. 기능은 테스트 안에서 지어낸 것(`things`)을 쓰고, `helpers.js` 의 `serve({ routes, tools, db })` 가 이 프로세스 안에서 `createApp` 을 띄운다 |
+| `test/notes/` | 예제의 테스트. 같은 `serve` 에 예제의 라우트·도구·마이그레이션을 넘긴다 |
+| `test/*.test.js` | `start.js` 가 조립한 서버 전체 — 실행 계약(`contract.test.js`, 프로세스를 띄우는 `helpers.js`) |
 
-새 기능은 파일 셋(도메인 함수·라우트·도구)과 마이그레이션이고, `start.js` 가 라우트와 도구 배열을 `createApp` 에 넘긴다.
+새 기능은 파일 셋(도메인 함수·라우트·도구)과 마이그레이션이다. `start.js` 가 라우트와 도구 배열을 `createApp` 에, 마이그레이션 폴더를 `openDatabase` 에 넘긴다.
 스키마는 `base/schema.js` 의 부분집합(type(이름 하나나 목록, `"null"` 포함)·properties·required·enum·길이·범위·items)만 쓰고,
 객체는 `additionalProperties: false` 를 적어야 한다. 그 밖의 키워드를 쓰면 시작하지 않는다 — 검사가 소리 없이 빠지지 않게 하려는 것이다.
 도구 인자는 서버가 검사하고, 틀리면 도구 오류(`isError`)로 돌려줘 모델이 다시 부르게 한다.

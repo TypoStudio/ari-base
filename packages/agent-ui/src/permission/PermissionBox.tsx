@@ -142,7 +142,7 @@ export function PermissionBox({ requests, onRespond, now: nowProp, formatError }
       {active.question !== undefined && !blockedReason(active.req, now) ? (
         batch ? (
           <div className="aui-perm-actions" data-align="end">
-            <span className="aui-perm-note">{t('perm.answeredCount', { done: questionSlots.filter(answered).length, total: questionSlots.length })}</span>
+            <span className="aui-perm-hint">{t('perm.answeredCount', { done: questionSlots.filter(answered).length, total: questionSlots.length })}</span>
             {questionSlots.indexOf(active) < questionSlots.length - 1 ? (
               <Button label={t('perm.nextQuestion')} size="sm" style={SMALL} onClick={() => setActiveKey(questionSlots[questionSlots.indexOf(active) + 1]!.key)} />
             ) : (
@@ -206,13 +206,13 @@ function Approval({ slot, now, answering, onPick }: { slot: Slot; now: number; a
         {req.toolName && req.toolName !== req.title ? <span className="aui-perm-tool">{req.toolName}</span> : null}
         {blocked ? <BlockedBadge blocked={blocked} /> : null}
       </div>
-      {change ? <ChangeView change={change} maxHeight={DIFF_MAX} empty={<div className="aui-perm-note">{t('perm.noChange')}</div>} /> : null}
-      {change?.kind === 'diff' && change.wholeFile ? <div className="aui-perm-note">{t('perm.wholeFile')}</div> : null}
-      {change?.kind === 'diff' && change.truncated ? <div className="aui-perm-note">{t('perm.changeTruncated')}</div> : null}
-      {!change && req.changeOmitted ? <div className="aui-perm-note">{t(req.changeOmitted === 'binary' ? 'perm.changeOmittedBinary' : 'perm.changeOmittedLarge')}</div> : null}
+      {change ? <ChangeView change={change} maxHeight={DIFF_MAX} empty={<div className="aui-perm-hint">{t('perm.noChange')}</div>} /> : null}
+      {change?.kind === 'diff' && change.wholeFile ? <div className="aui-perm-hint">{t('perm.wholeFile')}</div> : null}
+      {change?.kind === 'diff' && change.truncated ? <div className="aui-perm-hint">{t('perm.changeTruncated')}</div> : null}
+      {!change && req.changeOmitted ? <div className="aui-perm-hint">{t(req.changeOmitted === 'binary' ? 'perm.changeOmittedBinary' : 'perm.changeOmittedLarge')}</div> : null}
       {summary ? <pre className="aui-pre aui-pre-short">{summary}</pre> : null}
       {blocked ? (
-        <div className="aui-perm-note">{blocked === 'expired' ? t('perm.expiredHint') : t('perm.nativeOnly')}</div>
+        <div className="aui-perm-hint">{blocked === 'expired' ? t('perm.expiredHint') : t('perm.nativeOnly')}</div>
       ) : (
         <div className="aui-perm-actions">
           {req.options.map((o) => {
@@ -232,8 +232,8 @@ function Approval({ slot, now, answering, onPick }: { slot: Slot; now: number; a
           })}
         </div>
       )}
-      {!blocked && req.sendState === 'sent' ? <div className="aui-perm-note">{t('perm.sent')}</div> : null}
-      {!blocked && req.sendState === 'pending' ? <div className="aui-perm-note">{t('perm.pending')}</div> : null}
+      {!blocked && req.sendState === 'sent' ? <div className="aui-perm-hint">{t('perm.sent')}</div> : null}
+      {!blocked && req.sendState === 'pending' ? <div className="aui-perm-hint">{t('perm.pending')}</div> : null}
     </div>
   )
 }
@@ -270,7 +270,7 @@ function Question({
       <div className="aui-perm-section">
         {head}
         <div className="aui-pre-wrap">{q.question}</div>
-        <div className="aui-perm-note">{blocked === 'expired' ? t('perm.expiredHint') : t('perm.nativeOnly')}</div>
+        <div className="aui-perm-hint">{blocked === 'expired' ? t('perm.expiredHint') : t('perm.nativeOnly')}</div>
       </div>
     )
   // The row a Tab lands on: the picked one, else the first.

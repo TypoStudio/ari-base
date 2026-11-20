@@ -215,7 +215,7 @@ impl From<rusqlite::Error> for DedupeError {
 #[derive(Clone)]
 pub struct Dedupe {
     ctx: Arc<dyn RuntimeContext>,
-    /// Pairs reserved by this process and not yet finished. See the module note on why this, and
+    /// Pairs reserved by this process and not yet finished. See the module documentation on why this, and
     /// not a column, is what tells a crash apart from a concurrent delivery.
     in_flight: Arc<Mutex<HashSet<(String, String)>>>,
 }
@@ -351,7 +351,7 @@ impl Dedupe {
     /// `None` is "no row" — the command never reached this app, and the browser may resend it under
     /// the same id. The three [`Duplicate`] answers mean exactly what they mean in `begin`, including
     /// the in-flight/unverified split that is decided by *this process's* token set rather than by a
-    /// column (see the module note).
+    /// column (see the module documentation).
     pub fn peek(
         &self,
         deployment_id: &str,

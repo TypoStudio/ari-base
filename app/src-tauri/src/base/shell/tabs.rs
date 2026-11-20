@@ -2,7 +2,7 @@
 //! tabbing identifier as the tabs of one window, and never mixes two identifiers — which is the
 //! whole of the separation here:
 //!
-//! - [`APP`]: the app's own screen — the memo window and its further tabs (`notes`, `notes-2`, …).
+//! - [`APP`]: the app's own screen — the app's feature's window and its further tabs (`<label>`, `<label>-2`, …).
 //! - [`AGENT`]: the agent module's windows — 대화 · 설정 · 활동 로그.
 //!
 //! A shared identifier alone tabs windows only when the system preference "Prefer tabs" says so, so

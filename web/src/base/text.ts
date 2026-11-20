@@ -1,7 +1,6 @@
 // This app's own words, Korean and English. The language is @ari/agent-ui's (AgentUiI18nProvider),
 // so the conversation screens and these pages always agree.
 import { useLang, type Lang } from '@ari/agent-ui'
-import { notesEn, notesKo } from '../notes/text'
 
 const ko = {
   'nav.dashboard': '대시보드',
@@ -18,7 +17,6 @@ const ko = {
   'runners.state.ready': '사용 가능',
   'runners.state.missing': '찾을 수 없음',
   'runners.state.error': '오류',
-  ...notesKo,
   'sessions.title': '대화',
   'sessions.filter': '보기',
   'sessions.all': '모두',
@@ -47,7 +45,6 @@ const en: Record<keyof typeof ko, string> = {
   'runners.state.ready': 'Ready',
   'runners.state.missing': 'Not found',
   'runners.state.error': 'Error',
-  ...notesEn,
   'sessions.title': 'Conversations',
   'sessions.filter': 'Show',
   'sessions.all': 'All',
@@ -62,11 +59,17 @@ const en: Record<keyof typeof ko, string> = {
 }
 
 export type TextKey = keyof typeof ko
-const DICTS: Record<Lang, Record<TextKey, string>> = { ko, en }
+/** This app's words in both languages. A feature adds its own to them (`textHook({ ko: { ...baseText.ko, ...mine }, … })`). */
+export const baseText: Record<Lang, Record<TextKey, string>> = { ko, en }
 
 export const browserLang = (): Lang => (navigator.language.toLowerCase().startsWith('ko') ? 'ko' : 'en')
 
-export function useText() {
-  const dict = DICTS[useLang()]
-  return (key: TextKey, vars: Record<string, string> = {}) => dict[key].replace(/\{(\w+)\}/g, (m, k: string) => vars[k] ?? m)
+/** A `useText` over these words, in the language of @ari/agent-ui; `{name}` in a text takes `vars.name`. */
+export function textHook<K extends string>(dicts: Record<Lang, Record<K, string>>) {
+  return function useText() {
+    const dict = dicts[useLang()]
+    return (key: K, vars: Record<string, string> = {}) => dict[key].replace(/\{(\w+)\}/g, (m, k: string) => vars[k] ?? m)
+  }
 }
+
+export const useText = textHook(baseText)

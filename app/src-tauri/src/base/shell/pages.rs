@@ -31,7 +31,7 @@ pub fn is_picker_url(url: &Url) -> bool {
 /// Whether a URL is served from this app's bundle: what the 단독버전 commands answer to. Narrower than
 /// `is_picker_url`, which takes every scheme that is not http(s), `blob:` and `about:blank` included.
 pub fn is_bundled_page(url: &Url) -> bool {
-    if !crate::ui_update::PAGES.contains(&url.path())
+    if !crate::ui_update::pages().iter().any(|page| page == url.path())
         || !url.username().is_empty() || url.password().is_some()
         || url.query().is_some() || url.fragment().is_some()
     {

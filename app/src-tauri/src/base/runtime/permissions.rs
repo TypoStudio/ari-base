@@ -1259,7 +1259,7 @@ mod tests {
     fn asked(tool: &str, input: serde_json::Value) -> RaisedPermission {
         RaisedPermission {
             tool_name: tool.into(),
-            summary: "notes.md".into(),
+            summary: "todo.md".into(),
             request: serde_json::json!({ "toolName": tool, "input": input }),
             ..raised()
         }
@@ -1270,12 +1270,12 @@ mod tests {
     #[test]
     fn an_edit_or_write_prompt_carries_its_change_on_the_event_and_in_the_snapshot() {
         let (_ctx, table) = table();
-        let edit = asked("Edit", serde_json::json!({ "file_path": "/w/notes.md", "old_string": "a", "new_string": "b" }));
+        let edit = asked("Edit", serde_json::json!({ "file_path": "/w/todo.md", "old_string": "a", "new_string": "b" }));
         let InnerEvent::PermissionRequested(event) = table.raise(A, CONV, edit).expect("raise") else { panic!() };
         let change = event.change.clone().expect("a change");
         assert_eq!(
             serde_json::to_value(&change).unwrap(),
-            serde_json::json!({ "tool": "edit", "path": "/w/notes.md", "oldText": "a", "newText": "b" })
+            serde_json::json!({ "tool": "edit", "path": "/w/todo.md", "oldText": "a", "newText": "b" })
         );
         let write = asked("Write", serde_json::json!({ "file_path": "/w/new.md", "content": "whole file" }));
         let InnerEvent::PermissionRequested(written) = table.raise(A, CONV, write).expect("raise") else { panic!() };
@@ -1313,7 +1313,7 @@ mod tests {
         assert_eq!((c.omitted, c.old_text, c.new_text), (Some(ChangeOmitted::Binary), None, None));
 
         assert!(change_of("Edit", Some(&serde_json::json!({ "file_path": "/w/f", "old_string": "a", "new_string": "b", "replace_all": true }))).is_none());
-        for tool in ["MultiEdit", "NotebookEdit", "Bash", "mcp__x__add_note"] {
+        for tool in ["MultiEdit", "NotebookEdit", "Bash", "mcp__x__add_item"] {
             assert!(change_of(tool, Some(&edit("a", "b"))).is_none(), "{tool}");
         }
         assert!(change_of("Write", Some(&serde_json::json!({ "file_path": "", "content": "x" }))).is_none());

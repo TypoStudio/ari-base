@@ -161,7 +161,7 @@ impl Bridge {
             sessions::EVENT_SESSION_EVENT => {
                 let mut produced = self.on_output(deployment_id, &conversation, &event.payload);
                 // A call to this launch's own server reads as the host's tool by its own name, on
-                // every path (plan P4 §1.7): `mcp__<alias>__add_note` → `add_note`, `source: "host"`.
+                // every path (plan P4 §1.7): `mcp__<alias>__add_item` → `add_item`, `source: "host"`.
                 if let Some(alias) = super::mcp_proxy::alias_for(deployment_id, partition) {
                     produced = host_named(produced, &alias);
                 }
@@ -1999,11 +1999,11 @@ mod tests {
         };
         let alias = "ari-1a2b3c4d";
         for (name, shown, host) in [
-            ("mcp__ari-1a2b3c4d__add_note", "add_note", true),
-            ("ari-1a2b3c4d/add_note", "add_note", true),
+            ("mcp__ari-1a2b3c4d__add_item", "add_item", true),
+            ("ari-1a2b3c4d/add_item", "add_item", true),
             ("mcp__ari-1a2b3c4d__x.y", "mcp__ari-1a2b3c4d__x.y", false),
-            ("mcp__ari-1a2b3c4dx__add_note", "mcp__ari-1a2b3c4dx__add_note", false),
-            ("mcp__other__add_note", "mcp__other__add_note", false),
+            ("mcp__ari-1a2b3c4dx__add_item", "mcp__ari-1a2b3c4dx__add_item", false),
+            ("mcp__other__add_item", "mcp__other__add_item", false),
             ("Bash", "Bash", false),
         ] {
             let [InnerEvent::ConversationToolCall(out)] = &host_named(vec![call(name)], alias)[..] else { panic!() };

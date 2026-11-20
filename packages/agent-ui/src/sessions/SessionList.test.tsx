@@ -40,13 +40,13 @@ describe('SessionList', () => {
     s('r', { title: '응답할 세션', status: 'running', pendingPermissions: 1 }),
     s('w', { title: '작업 세션', status: 'running' }),
     s('e', { title: '끝난 세션', status: 'exited', resumable: true }),
-    s('u', { title: undefined, context: { kind: 'note', id: 'n', title: '메모 제목' }, status: 'idle' }),
+    s('u', { title: undefined, context: { kind: 'doc', id: 'n', title: '문서 제목' }, status: 'idle' }),
   ]
 
   test('ended is collapsed until opened; the context title stands in for a missing one', () => {
     renderUi(<SessionList sessions={list} onOpen={() => {}} />)
     expect(screen.queryByText('끝난 세션')).toBeNull()
-    expect(screen.getByText('메모 제목')).toBeTruthy()
+    expect(screen.getByText('문서 제목')).toBeTruthy()
     fireEvent.click(screen.getByRole('button', { name: /종료됨/ }))
     expect(screen.getByText('끝난 세션')).toBeTruthy()
   })

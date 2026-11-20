@@ -32,11 +32,11 @@ describe('reduceTranscript', () => {
   it('keeps text and the calls in order, with ok only where a result was recorded', () => {
     const [t] = reduceTranscript([
       turn(2, {
-        text: '메모를 남겼습니다.',
+        text: '항목을 남겼습니다.',
         parts: [
-          { kind: 'text', text: '메모를 ' },
-          { kind: 'toolCall', toolUseId: 'tool_1', name: 'add_note', input: { title: '회의' }, ok: true },
-          { kind: 'toolCall', toolUseId: 'tool_2', name: 'list_notes', input: {}, inputTruncated: true },
+          { kind: 'text', text: '항목을 ' },
+          { kind: 'toolCall', toolUseId: 'tool_1', name: 'save_item', input: { title: '회의' }, ok: true },
+          { kind: 'toolCall', toolUseId: 'tool_2', name: 'list_items', input: {}, inputTruncated: true },
           { kind: 'text', text: '남겼습니다.' },
         ],
       }),
@@ -46,10 +46,10 @@ describe('reduceTranscript', () => {
       role: 'assistant',
       startedAtMs: 20,
       endedAtMs: 25,
-      text: '메모를 남겼습니다.',
+      text: '항목을 남겼습니다.',
       toolCalls: [
-        { name: 'add_note', input: { title: '회의' }, ok: true },
-        { name: 'list_notes', input: {}, inputTruncated: true },
+        { name: 'save_item', input: { title: '회의' }, ok: true },
+        { name: 'list_items', input: {}, inputTruncated: true },
       ],
     })
   })
@@ -84,11 +84,14 @@ describe('reduceTranscript', () => {
       readFileSync(new URL('../../../../protocol/fixtures/variants/conversation.snapshot.parts.json', import.meta.url), 'utf8'),
     ) as { inner: { turns: ConversationTurn[] } }
     const [, ended, , running] = reduceTranscript(inner.turns)
+    // The app's own tool in the fixture, whichever it is.
+    const host = inner.turns.flatMap((t) => t.parts ?? []).find((p) => p.kind === 'toolCall' && p.source === 'host')
+    const name = host?.kind === 'toolCall' ? host.name : ''
 
-    expect(ended).toMatchObject({ outcome: 'completed', toolCalls: [{ name: 'add_note', ok: true, source: 'host' }] })
+    expect(ended).toMatchObject({ outcome: 'completed', toolCalls: [{ name, ok: true, source: 'host' }] })
     expect(running).not.toHaveProperty('outcome')
     expect(running!.toolCalls).toEqual([
-      { name: 'add_note', input: { title: '우유' }, source: 'host' },
+      { name, input: { title: '우유' }, source: 'host' },
       { name: 'Read', input: { file_path: 'README.md' } },
     ])
   })

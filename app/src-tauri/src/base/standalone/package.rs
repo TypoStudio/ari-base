@@ -132,14 +132,15 @@ pub struct Manifest {
     /// What `tauri signer sign` writes to a `.sig` file. `null` for an unsigned development build.
     #[serde(default)]
     pub signature: Option<String>,
-    /// What changed, newest first. Only for showing: broken notes must not stop an install.
-    #[serde(default, deserialize_with = "lenient_notes", skip_serializing_if = "Vec::is_empty")]
-    pub notes: Vec<ReleaseNote>,
+    /// What changed, newest first. Only for showing: a broken entry must not stop an install. Named
+    /// by the manifest format, which the release scripts write.
+    #[serde(rename = "notes", default, deserialize_with = "lenient_changelog", skip_serializing_if = "Vec::is_empty")]
+    pub changelog: Vec<ChangelogEntry>,
 }
 
 /// One version's entry from `CHANGELOG.md`, in both languages. Plain text.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
-pub struct ReleaseNote {
+pub struct ChangelogEntry {
     pub version: String,
     #[serde(default)]
     pub ko: String,
@@ -147,7 +148,7 @@ pub struct ReleaseNote {
     pub en: String,
 }
 
-fn lenient_notes<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<Vec<ReleaseNote>, D::Error> {
+fn lenient_changelog<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<Vec<ChangelogEntry>, D::Error> {
     let value = serde_json::Value::deserialize(deserializer)?;
     Ok(serde_json::from_value(value).unwrap_or_default())
 }
@@ -641,7 +642,7 @@ pub(crate) mod tests {
             },
             archive: None,
             signature: None,
-            notes: vec![],
+            changelog: vec![],
         }
     }
 

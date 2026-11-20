@@ -1,12 +1,37 @@
 // /api/mcp against the official MCP client (@modelcontextprotocol/client), in the 2025 era the
-// agent CLIs use and in the 2026-07-28 revision, plus the transport refusals by hand.
+// agent CLIs use and in the 2026-07-28 revision, plus the transport refusals by hand. The tools are
+// a made-up feature's (`things`), with a REST route over the same data.
 import assert from "node:assert/strict";
 import { after, before, describe, test } from "node:test";
 import { Client, StreamableHTTPClientTransport } from "@modelcontextprotocol/client";
 import { createMcp } from "../../base/mcp.js";
-import { api, request, startServer, token } from "./helpers.js";
+import { api, request, serve, token } from "./helpers.js";
 
 const ACCEPT = "application/json, text/event-stream";
+
+// A feature's tools as a feature writes them (README "구조"), over `ctx.db`, which the base hands
+// through to tools and routes alike.
+const fields = { title: { type: "string", minLength: 1, maxLength: 200 }, tags: { type: "array", maxItems: 20, items: { type: "string", minLength: 1, maxLength: 40 } } };
+const TOOLS = [
+  {
+    name: "list_things",
+    description: "List the things, newest first.",
+    inputSchema: { type: "object", properties: { limit: { type: "integer", minimum: 1, maximum: 100 } }, additionalProperties: false },
+    handler: (ctx, { limit = 50 }) => ({ things: ctx.db.things.slice(-limit).reverse() }),
+  },
+  {
+    name: "add_thing",
+    description: "Add a thing.",
+    inputSchema: { type: "object", properties: fields, required: ["title"], additionalProperties: false },
+    write: true,
+    handler: (ctx, args) => {
+      const thing = { id: ctx.db.things.length + 1, tags: [], ...args };
+      ctx.db.things.push(thing);
+      return { thing };
+    },
+  },
+];
+const ROUTES = [{ method: "GET", path: "/api/things", handler: (ctx) => ({ data: ctx.db.things }) }];
 
 async function connect(origin, versionNegotiation) {
   const client = new Client({ name: "ari-test", version: "1.0.0" }, versionNegotiation && { versionNegotiation });
@@ -20,8 +45,8 @@ async function connect(origin, versionNegotiation) {
 describe("/api/mcp", () => {
   let s, port, origin;
   before(async () => {
-    s = startServer();
-    ({ port, origin } = await s.settled);
+    s = await serve({ routes: ROUTES, tools: TOOLS, db: { things: [] } });
+    ({ port, origin } = s);
   });
   after(() => s.stop());
 
@@ -30,23 +55,21 @@ describe("/api/mcp", () => {
       const client = await connect(origin, negotiation);
       try {
         const { tools } = await client.listTools();
-        assert.deepEqual(tools.map((t) => t.name), ["list_notes", "add_note"]);
-        assert.equal(tools.find((t) => t.name === "add_note").annotations.readOnlyHint, false);
-        assert.equal(tools.find((t) => t.name === "list_notes").annotations.readOnlyHint, true);
+        assert.deepEqual(tools.map((t) => t.name), ["list_things", "add_thing"]);
+        assert.equal(tools.find((t) => t.name === "add_thing").annotations.readOnlyHint, false);
+        assert.equal(tools.find((t) => t.name === "list_things").annotations.readOnlyHint, true);
 
         const title = `from the agent, ${era}`;
-        const added = await client.callTool({ name: "add_note", arguments: { title, body: "본문", tags: ["agent"] } });
+        const added = await client.callTool({ name: "add_thing", arguments: { title, tags: ["agent"] } });
         assert.equal(added.isError, undefined);
-        assert.equal(added.structuredContent.note.title, title);
-        assert.deepEqual(added.structuredContent.note.tags, ["agent"]);
-        assert.equal(added.structuredContent.note.summary, null);
-        // The page sees what the agent wrote (F5): the same service behind REST.
-        assert.ok((await api(port, "GET", "/api/notes")).json.data.some((n) => n.title === title));
+        assert.equal(added.structuredContent.thing.title, title);
+        assert.deepEqual(added.structuredContent.thing.tags, ["agent"]);
+        // The page sees what the agent wrote: the same ctx.db behind REST.
+        assert.ok((await api(port, "GET", "/api/things")).json.data.some((t) => t.title === title));
 
-        const listed = await client.callTool({ name: "list_notes", arguments: { limit: 1 } });
-        assert.equal(JSON.parse(listed.content[0].text).notes.length, 1);
-        assert.deepEqual(Object.keys(JSON.parse(listed.content[0].text).notes[0]),
-          ["id", "title", "body", "summary", "tags", "createdAt", "updatedAt"]);
+        const listed = await client.callTool({ name: "list_things", arguments: { limit: 1 } });
+        assert.equal(JSON.parse(listed.content[0].text).things.length, 1);
+        assert.deepEqual(Object.keys(JSON.parse(listed.content[0].text).things[0]), ["id", "tags", "title"]);
 
         for (const [args, expected] of [
           [{}, /arguments\.title is required/],
@@ -56,11 +79,11 @@ describe("/api/mcp", () => {
           [{ title: "x", tags: "a" }, /arguments\.tags must be a array/],
           [{ title: "x", tags: [1] }, /arguments\.tags\[0\] must be a string/],
         ]) {
-          const r = await client.callTool({ name: "add_note", arguments: args });
+          const r = await client.callTool({ name: "add_thing", arguments: args });
           assert.equal(r.isError, true, JSON.stringify(args));
           assert.match(r.content[0].text, expected);
         }
-        const r = await client.callTool({ name: "list_notes", arguments: { limit: 1000 } });
+        const r = await client.callTool({ name: "list_things", arguments: { limit: 1000 } });
         assert.equal(r.isError, true);
 
         await assert.rejects(client.callTool({ name: "rm_rf", arguments: {} }), /Unknown tool: rm_rf/);
@@ -83,9 +106,9 @@ describe("/api/mcp", () => {
     assert.equal((await post({ jsonrpc: "2.0", id: 1, method: "ping" }, { Origin: "https://evil.example" })).status, 403);
     assert.equal((await post({ jsonrpc: "2.0", id: 1, method: "ping" }, { "Content-Type": "text/plain" })).status, 415);
     // A notification is accepted with nothing to say.
-    const note = await post({ jsonrpc: "2.0", method: "notifications/initialized" });
-    assert.equal(note.status, 202);
-    assert.equal(note.text, "");
+    const notified = await post({ jsonrpc: "2.0", method: "notifications/initialized" });
+    assert.equal(notified.status, 202);
+    assert.equal(notified.text, "");
     // Batches, responses and non-JSON-RPC bodies.
     assert.equal((await post([{ jsonrpc: "2.0", id: 1, method: "ping" }])).status, 400);
     assert.equal((await post({ jsonrpc: "2.0", id: 1, result: {} })).status, 400);
@@ -110,8 +133,8 @@ describe("/api/mcp", () => {
 
   test("2026-07-28: version and header checks", async () => {
     const meta = (v) => ({ _meta: { "io.modelcontextprotocol/protocolVersion": v } });
-    const call = { jsonrpc: "2.0", id: 1, method: "tools/call", params: { name: "list_notes", arguments: {}, ...meta("2026-07-28") } };
-    const good = { "MCP-Protocol-Version": "2026-07-28", "Mcp-Method": "tools/call", "Mcp-Name": "list_notes" };
+    const call = { jsonrpc: "2.0", id: 1, method: "tools/call", params: { name: "list_things", arguments: {}, ...meta("2026-07-28") } };
+    const good = { "MCP-Protocol-Version": "2026-07-28", "Mcp-Method": "tools/call", "Mcp-Name": "list_things" };
     const ok = await post(call, good);
     assert.equal(ok.status, 200);
     assert.equal(ok.json.result.resultType, "complete");
@@ -124,7 +147,7 @@ describe("/api/mcp", () => {
       assert.equal(r.status, 400, drop);
       assert.equal(r.json.error.code, -32020, drop);
     }
-    assert.equal((await post(call, { ...good, "Mcp-Name": "add_note" })).json.error.code, -32020);
+    assert.equal((await post(call, { ...good, "Mcp-Name": "add_thing" })).json.error.code, -32020);
 
     const future = await post({ ...call, params: { ...call.params, ...meta("2099-01-01") } }, { ...good, "MCP-Protocol-Version": "2099-01-01" });
     assert.equal(future.status, 400);

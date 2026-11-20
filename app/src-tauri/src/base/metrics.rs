@@ -218,7 +218,7 @@ fn prune(times: &mut VecDeque<Instant>, now: Instant) {
     }
 }
 
-/// One deployment's numbers. **Numbers only** — see the module note.
+/// One deployment's numbers. **Numbers only** — see the module documentation.
 #[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Snapshot {

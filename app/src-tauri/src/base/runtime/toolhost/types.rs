@@ -137,18 +137,18 @@ mod tests {
 
     #[test]
     fn a_name_is_inside_both_vendors_rules() {
-        for good in ["add_note", "A", "list-notes", &"a".repeat(64)] {
+        for good in ["add_item", "A", "list-items", &"a".repeat(64)] {
             assert!(ToolName::parse(good).is_some(), "{good}");
         }
-        for bad in ["", "1note", "_note", "ui.show", "add note", "노트", &"a".repeat(65), "mcp__x__y\n"] {
+        for bad in ["", "1item", "_item", "ui.show", "add item", "노트", &"a".repeat(65), "mcp__x__y\n"] {
             assert!(ToolName::parse(bad).is_none(), "{bad:?}");
         }
     }
 
     #[test]
     fn a_listed_tool_is_admitted_only_inside_the_limits() {
-        let spec = ToolSpec::admit("add_note", "Adds\u{7}\na note.", &object(), true).unwrap();
-        assert_eq!(spec.description, "Addsa note.");
+        let spec = ToolSpec::admit("add_item", "Adds\u{7}\nan item.", &object(), true).unwrap();
+        assert_eq!(spec.description, "Addsan item.");
         assert_eq!(spec.timeout, Duration::from_secs(60));
         assert!(spec.write);
         let long = ToolSpec::admit("t", &"é".repeat(2000), &object(), false).unwrap();

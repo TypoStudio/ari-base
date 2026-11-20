@@ -11,10 +11,10 @@ const titles = (n: NotifyStore) => n.getSnapshot().toasts.map((t) => t.title)
 describe('agent toasts keyed by what they are about', () => {
   it('a newer card for the same subject replaces the older one across sources', () => {
     const n = store()
-    n.notice({ source: 'job', title: 'note-81 작업 시작', about: 'note-81' })
-    n.agentFinished({ source: 'job', title: 'note-81 작업 완료', visible: false, about: 'note-81' })
-    n.agentFinished({ source: 'session', title: 'note-81 에이전트 작업 완료', visible: false, about: 'note-81' })
-    expect(titles(n)).toEqual(['note-81 에이전트 작업 완료'])
+    n.notice({ source: 'job', title: 'item-81 작업 시작', about: 'item-81' })
+    n.agentFinished({ source: 'job', title: 'item-81 작업 완료', visible: false, about: 'item-81' })
+    n.agentFinished({ source: 'session', title: 'item-81 에이전트 작업 완료', visible: false, about: 'item-81' })
+    expect(titles(n)).toEqual(['item-81 에이전트 작업 완료'])
   })
 
   it('leaves other subjects and subject-less cards alone', () => {

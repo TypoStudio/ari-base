@@ -1,7 +1,7 @@
 //! The in-app tool host: tools that live inside the app (plan P4 §1.2, design §5.3) — the second
 //! [`ToolHost`] beside the MCP client (`mcp_http`).
 //!
-//! A feature contributes [`AppTool`]s (the sample's are `crate::notes::tools`); the app builds one
+//! A feature contributes [`AppTool`]s (`feature::AppFeature::tools`); the app builds one
 //! [`AppToolHost`] over its open store and hands it to the conversations of its own pages
 //! (`RuntimeContext::tool_host` for `origins::BUNDLED_ORIGIN`). The page has no say in that.
 //!

@@ -592,36 +592,37 @@ impl ToolAccess for UncheckedGate {
     }
 }
 
+/// A gate over a scripted host, with one conversation: what this module's tests and a feature's
+/// tests of its own tools behind the gate start from.
 #[cfg(test)]
-mod tests {
+pub(crate) mod fixture {
     use super::*;
-    use crate::runtime::context::RuntimeContext;
     use crate::runtime::ids::ConversationId;
     use crate::runtime::origins::{ensure_origin, TrustKind, BUNDLED_ORIGIN};
     use crate::runtime::permissions::{PermissionError, PendingRecord};
     use crate::runtime::test_ctx::InMemoryRuntimeContext;
-    use crate::runtime::toolhost::{CallPath, FakeToolHost, Script};
+    use crate::runtime::toolhost::{CallPath, FakeToolHost};
     use crate::runtime::turns::{self, ConversationRow};
     use serde_json::json;
 
-    const SERVER: &str = "https://issue.example-a.test";
-    const CONV: &str = "conv_eBDSuDrJ2V6vMAmsykyHJg";
+    pub(crate) const SERVER: &str = "https://issue.example-a.test";
+    pub(crate) const CONV: &str = "conv_eBDSuDrJ2V6vMAmsykyHJg";
 
-    struct Fixture {
-        ctx: Arc<InMemoryRuntimeContext>,
-        gate: Arc<ToolGate>,
-        elevations: Arc<Elevations>,
-        host: Arc<FakeToolHost>,
-        table: PermissionTable,
+    pub(crate) struct Fixture {
+        pub(crate) ctx: Arc<InMemoryRuntimeContext>,
+        pub(crate) gate: Arc<ToolGate>,
+        pub(crate) elevations: Arc<Elevations>,
+        pub(crate) host: Arc<FakeToolHost>,
+        pub(crate) table: PermissionTable,
     }
 
-    fn note_schema() -> Value {
+    pub(crate) fn item_schema() -> Value {
         json!({ "type": "object", "properties": { "title": { "type": "string", "minLength": 1 }, "body": { "type": "string" } },
                 "required": ["title"], "additionalProperties": false })
     }
 
     /// A gate over a scripted host for `origin`, with one conversation in `mode`.
-    fn fixture(origin: &str, mode: &str) -> Fixture {
+    pub(crate) fn fixture(origin: &str, mode: &str) -> Fixture {
         let ctx = Arc::new(InMemoryRuntimeContext::new());
         if origin == BUNDLED_ORIGIN {
             ensure_origin(ctx.as_ref(), BUNDLED_ORIGIN, TrustKind::Bundled, "Ari").expect("bundled");
@@ -635,8 +636,8 @@ mod tests {
         let start = crate::runtime::conversations::StartMeta { runner_id: "r".into(), mode: mode.into(), ..Default::default() };
         crate::runtime::conversations::save_start(ctx.as_ref(), origin, CONV, &start).expect("start");
         let host = FakeToolHost::new(vec![
-            FakeToolHost::tool("add_note", true, note_schema()),
-            FakeToolHost::tool("list_notes", false, json!({ "type": "object", "additionalProperties": false })),
+            FakeToolHost::tool("add_item", true, item_schema()),
+            FakeToolHost::tool("list_items", false, json!({ "type": "object", "additionalProperties": false })),
         ]);
         ctx.set_tool_host(origin, Some(host.clone() as Arc<dyn ToolHost>));
         let elevations = Arc::new(Elevations::new());
@@ -647,7 +648,7 @@ mod tests {
 
     impl Fixture {
         /// Starts a call on its own task, as the proxy and the loop do.
-        fn call(&self, origin: &'static str, name: &'static str, args: Value, cancel: Cancel) -> tokio::task::JoinHandle<ToolOutcome> {
+        pub(crate) fn call(&self, origin: &'static str, name: &'static str, args: Value, cancel: Cancel) -> tokio::task::JoinHandle<ToolOutcome> {
             let gate = Arc::clone(&self.gate);
             tokio::spawn(async move {
                 let conversation: ConversationId = CONV.parse().expect("id");
@@ -656,16 +657,16 @@ mod tests {
             })
         }
 
-        async fn call_now(&self, origin: &'static str, name: &'static str, args: Value) -> ToolOutcome {
+        pub(crate) async fn call_now(&self, origin: &'static str, name: &'static str, args: Value) -> ToolOutcome {
             self.call(origin, name, args, Cancel::new()).await.expect("task")
         }
 
-        fn pending(&self, origin: &str) -> Vec<PendingRecord> {
+        pub(crate) fn pending(&self, origin: &str) -> Vec<PendingRecord> {
             self.table.pending_records(origin, CONV).expect("pending")
         }
 
         /// The one prompt the call raised, once it is there.
-        async fn prompt(&self, origin: &str) -> PendingRecord {
+        pub(crate) async fn prompt(&self, origin: &str) -> PendingRecord {
             for _ in 0..200 {
                 if let Some(record) = self.pending(origin).into_iter().next() {
                     return record;
@@ -677,7 +678,7 @@ mod tests {
 
         /// What the command core and the backend do with a `permission.respond`: decide at the
         /// page's elevation, then wake the call through the sealed reference.
-        async fn respond(&self, origin: &str, record: &PendingRecord, hash: &str, decision: Decision) -> Result<bool, PermissionError> {
+        pub(crate) async fn respond(&self, origin: &str, record: &PendingRecord, hash: &str, decision: Decision) -> Result<bool, PermissionError> {
             let elevation = permissions::elevation_of(self.ctx.as_ref(), &self.elevations, origin, CONV, None, None).await;
             let option = if decision == Decision::Allow { "allow" } else { "deny" };
             self.table.decide(origin, CONV, &record.permission_id, hash, &record.turn_id, option, decision, elevation)?;
@@ -687,13 +688,27 @@ mod tests {
         }
     }
 
+}
+
+#[cfg(test)]
+mod tests {
+    use super::fixture::*;
+    use super::*;
+    use crate::runtime::context::RuntimeContext;
+    use crate::runtime::ids::ConversationId;
+    use crate::runtime::origins::BUNDLED_ORIGIN;
+    use crate::runtime::permissions::PermissionError;
+    use crate::runtime::test_ctx::InMemoryRuntimeContext;
+    use crate::runtime::toolhost::{CallPath, FakeToolHost, Script};
+    use serde_json::json;
+
     /// Rule 1. Nothing reaches the host while the prompt is open; a yes runs it once; a no never.
     #[tokio::test]
     async fn a_write_tool_is_not_called_before_its_prompt_is_approved() {
         let f = fixture(BUNDLED_ORIGIN, "default");
-        let call = f.call(BUNDLED_ORIGIN, "add_note", json!({ "title": "x" }), Cancel::new());
+        let call = f.call(BUNDLED_ORIGIN, "add_item", json!({ "title": "x" }), Cancel::new());
         let record = f.prompt(BUNDLED_ORIGIN).await;
-        assert_eq!(record.tool_name, "add_note");
+        assert_eq!(record.tool_name, "add_item");
         assert!(!record.native, "the page has a button for it");
         tokio::time::sleep(Duration::from_millis(50)).await;
         assert!(f.host.calls().is_empty(), "nothing ran while the prompt was open");
@@ -701,97 +716,61 @@ mod tests {
         assert!(call.await.unwrap().ok);
         assert_eq!(f.host.calls().len(), 1);
 
-        let call = f.call(BUNDLED_ORIGIN, "add_note", json!({ "title": "y" }), Cancel::new());
+        let call = f.call(BUNDLED_ORIGIN, "add_item", json!({ "title": "y" }), Cancel::new());
         let record = f.prompt(BUNDLED_ORIGIN).await;
         assert_eq!(f.respond(BUNDLED_ORIGIN, &record, &record.request_hash, Decision::Deny).await, Ok(true));
         assert_eq!(call.await.unwrap().text, "The user did not allow this call.");
         assert_eq!(f.host.calls().len(), 1, "a no runs nothing");
 
         // A read tool asks nobody.
-        assert!(f.call_now(BUNDLED_ORIGIN, "list_notes", json!({})).await.ok);
+        assert!(f.call_now(BUNDLED_ORIGIN, "list_items", json!({})).await.ok);
         assert!(f.pending(BUNDLED_ORIGIN).is_empty());
     }
 
-    /// Rule 1 for the tools that live in the app (r9): the in-app host (`AppToolHost`, the sample's
-    /// `notes::tools`) gets no shortcut. `add_note` and `update_note` wait for their prompt with
-    /// nothing written; a no writes nothing; a yes writes what was asked for and tells the memo
-    /// window; `list_notes`, `search_notes` and `read_note` ask nobody; and what the notes'
-    /// own rules refuse, a tool cannot do either.
+    /// Rule 1 for the tools that live in the app (r9): the in-app host (`AppToolHost`) gets no
+    /// shortcut. A feature's write tool waits for its prompt with nothing run; a no runs nothing; a
+    /// yes runs it once; a read asks nobody. The feature's own tools are tested the same way beside
+    /// them.
     #[tokio::test]
     async fn an_in_app_write_tool_is_held_for_approval_like_any_other() {
+        use crate::runtime::toolhost::app::{AppTool, AppToolHost};
+        use crate::runtime::toolhost::ToolCaller;
         use std::sync::atomic::{AtomicUsize, Ordering};
-        static TOLD: AtomicUsize = AtomicUsize::new(0);
-        crate::notes::on_change(|| {
-            TOLD.fetch_add(1, Ordering::SeqCst);
-        });
+        static WRITES: AtomicUsize = AtomicUsize::new(0);
+        fn write(_: &crate::storage::Storage, _: &ToolCaller<'_>, _: Value) -> Result<Value, String> {
+            WRITES.fetch_add(1, Ordering::SeqCst);
+            Ok(json!({ "written": true }))
+        }
+        fn read(_: &crate::storage::Storage, _: &ToolCaller<'_>, _: Value) -> Result<Value, String> {
+            Ok(json!({ "items": [] }))
+        }
         let f = fixture(BUNDLED_ORIGIN, "default");
-        let app = crate::runtime::toolhost::app::AppToolHost::new(f.ctx.storage_slot(), crate::notes::tools::tools());
-        f.ctx.set_tool_host(BUNDLED_ORIGIN, Some(app as Arc<dyn ToolHost>));
-        let notes = |ctx: &InMemoryRuntimeContext| crate::notes::list(&ctx.storage().expect("store"), None, None).expect("list");
-        let told = TOLD.load(Ordering::SeqCst);
+        let tools = vec![
+            AppTool { name: "add_item", description: "Add an item.", input_schema: item_schema, write: true, run: write },
+            AppTool { name: "list_items", description: "List the items.", input_schema: || json!({ "type": "object", "additionalProperties": false }), write: false, run: read },
+        ];
+        f.ctx.set_tool_host(BUNDLED_ORIGIN, Some(AppToolHost::new(f.ctx.storage_slot(), tools) as Arc<dyn ToolHost>));
 
-        let call = f.call(BUNDLED_ORIGIN, "add_note", json!({ "title": "kept" }), Cancel::new());
+        let call = f.call(BUNDLED_ORIGIN, "add_item", json!({ "title": "kept" }), Cancel::new());
         let record = f.prompt(BUNDLED_ORIGIN).await;
-        assert_eq!(record.tool_name, "add_note");
+        assert_eq!(record.tool_name, "add_item");
         tokio::time::sleep(Duration::from_millis(50)).await;
-        assert!(notes(&f.ctx).is_empty(), "nothing is written while the prompt is open");
+        assert_eq!(WRITES.load(Ordering::SeqCst), 0, "nothing runs while the prompt is open");
         assert_eq!(f.respond(BUNDLED_ORIGIN, &record, &record.request_hash, Decision::Deny).await, Ok(true));
         assert!(!call.await.unwrap().ok);
-        assert!(notes(&f.ctx).is_empty(), "a no writes nothing");
-        assert_eq!(TOLD.load(Ordering::SeqCst), told, "and tells nobody");
+        assert_eq!(WRITES.load(Ordering::SeqCst), 0, "a no runs nothing");
 
-        let call = f.call(BUNDLED_ORIGIN, "add_note", json!({ "title": "kept", "body": "# 회의\n\n- [ ] 자료" }), Cancel::new());
+        let call = f.call(BUNDLED_ORIGIN, "add_item", json!({ "title": "kept" }), Cancel::new());
         let record = f.prompt(BUNDLED_ORIGIN).await;
         assert_eq!(f.respond(BUNDLED_ORIGIN, &record, &record.request_hash, Decision::Allow).await, Ok(true));
         let outcome = call.await.unwrap();
         assert!(outcome.ok, "{}", outcome.text);
-        assert_eq!(notes(&f.ctx).iter().map(|n| n.title.as_str()).collect::<Vec<_>>(), ["kept"]);
-        assert!(TOLD.load(Ordering::SeqCst) > told, "a yes tells the memo window");
-        let id = notes(&f.ctx)[0].id.clone();
-        // The screen keeps a chat id with the note; the agent is never shown it.
-        const CHAT: &str = "conv_eBDSuDrJ2V6vMAmsykyHJg";
-        crate::notes::set_chat(&f.ctx.storage().expect("store"), &id, CHAT).expect("chat id");
+        assert_eq!(WRITES.load(Ordering::SeqCst), 1, "a yes runs it once");
 
-        // Reads ask nobody.
-        let listed = f.call_now(BUNDLED_ORIGIN, "list_notes", json!({})).await;
-        assert!(listed.ok && listed.text.contains("kept"), "{}", listed.text);
-        let found = f.call_now(BUNDLED_ORIGIN, "search_notes", json!({ "query": "자료" })).await;
-        assert!(found.ok && found.text.contains(&id), "{}", found.text);
-        let read = f.call_now(BUNDLED_ORIGIN, "read_note", json!({ "id": id })).await;
-        assert!(read.ok && read.text.contains("- [ ] 자료"), "{}", read.text);
-        for seen in [&listed, &found, &read] {
-            assert!(!seen.text.contains(CHAT) && !seen.text.contains("chatId"), "{}", seen.text);
-        }
-        let missing = f.call_now(BUNDLED_ORIGIN, "read_note", json!({ "id": "note_0000000000000000" })).await;
-        assert!(!missing.ok, "{}", missing.text);
+        assert!(f.call_now(BUNDLED_ORIGIN, "list_items", json!({})).await.ok);
+        assert!(!f.call_now(BUNDLED_ORIGIN, "add_item", json!({})).await.ok, "past the schema nothing is asked");
         assert!(f.pending(BUNDLED_ORIGIN).is_empty(), "a read asks nobody");
-
-        // An edit is held too; what the notes' rules refuse is refused after the yes as well.
-        let call = f.call(BUNDLED_ORIGIN, "update_note", json!({ "id": id, "title": " " }), Cancel::new());
-        let record = f.prompt(BUNDLED_ORIGIN).await;
-        assert_eq!(record.tool_name, "update_note");
-        f.respond(BUNDLED_ORIGIN, &record, &record.request_hash, Decision::Allow).await.unwrap();
-        assert!(!call.await.unwrap().ok, "a blank title");
-        let call = f.call(BUNDLED_ORIGIN, "update_note", json!({ "id": id, "body": "new body", "pinned": true }), Cancel::new());
-        let record = f.prompt(BUNDLED_ORIGIN).await;
-        f.respond(BUNDLED_ORIGIN, &record, &record.request_hash, Decision::Allow).await.unwrap();
-        let outcome = call.await.unwrap();
-        assert!(outcome.ok && !outcome.text.contains(CHAT) && !outcome.text.contains("chatId"), "{}", outcome.text);
-        let note = crate::notes::get(&f.ctx.storage().expect("store"), &id).unwrap().unwrap();
-        assert_eq!((note.title.as_str(), note.body.as_str(), note.pinned), ("kept", "new body", true));
-        assert_eq!(note.chat_id.as_deref(), Some(CHAT), "an edit by the agent keeps the screen's chat id");
-        // Past the schema nothing is asked: too long a body, an unknown field, no delete tool.
-        for (tool, args) in [
-            ("update_note", json!({ "id": id, "body": "b".repeat(crate::notes::BODY_MAX + 1) })),
-            ("update_note", json!({ "id": id, "summary": "x" })),
-            ("update_note", json!({ "id": id, "chatId": "conv_aaaaaaaaaaaaaaaaaaaaaa" })),
-            ("add_note", json!({ "title": "t", "chatId": CHAT })),
-            ("delete_note", json!({ "id": id })),
-        ] {
-            assert!(!f.call_now(BUNDLED_ORIGIN, tool, args).await.ok, "{tool}");
-        }
-        assert!(f.pending(BUNDLED_ORIGIN).is_empty());
-        assert_eq!(notes(&f.ctx).len(), 1);
+        assert_eq!(WRITES.load(Ordering::SeqCst), 1);
     }
 
     /// Rule 1. On the app's own screen (T1, baseline `Approve`) the chat's button approves a write;
@@ -799,7 +778,7 @@ mod tests {
     #[tokio::test]
     async fn a_bundled_page_approves_a_write_tool_and_another_page_alone_cannot() {
         let f = fixture(SERVER, "default");
-        let call = f.call(SERVER, "add_note", json!({ "title": "x" }), Cancel::new());
+        let call = f.call(SERVER, "add_item", json!({ "title": "x" }), Cancel::new());
         let record = f.prompt(SERVER).await;
         assert_eq!(
             f.respond(SERVER, &record, &record.request_hash, Decision::Allow).await,
@@ -835,10 +814,10 @@ mod tests {
     async fn what_runs_is_what_was_approved() {
         let f = fixture(BUNDLED_ORIGIN, "default");
         let args = json!({ "title": "shown", "body": "second field" });
-        let call = f.call(BUNDLED_ORIGIN, "add_note", args.clone(), Cancel::new());
+        let call = f.call(BUNDLED_ORIGIN, "add_item", args.clone(), Cancel::new());
         let record = f.prompt(BUNDLED_ORIGIN).await;
-        assert_eq!(record.request_hash, permissions::hash_request(&json!({ "toolName": "add_note", "input": args })));
-        let other = permissions::hash_request(&json!({ "toolName": "add_note", "input": { "title": "other" } }));
+        assert_eq!(record.request_hash, permissions::hash_request(&json!({ "toolName": "add_item", "input": args })));
+        let other = permissions::hash_request(&json!({ "toolName": "add_item", "input": { "title": "other" } }));
         assert_eq!(f.respond(BUNDLED_ORIGIN, &record, &other, Decision::Allow).await, Err(PermissionError::Mismatch));
         tokio::time::sleep(Duration::from_millis(50)).await;
         assert!(f.host.calls().is_empty());
@@ -864,7 +843,7 @@ mod tests {
                 let generation = f.elevations.generation(SERVER, CONV);
                 assert!(f.elevations.grant(SERVER, CONV, Elevation::Bypass, "기본 작업 폴더", granted_for, generation));
             }
-            let call = f.call(SERVER, "add_note", json!({ "title": "x" }), Cancel::new());
+            let call = f.call(SERVER, "add_item", json!({ "title": "x" }), Cancel::new());
             tokio::time::sleep(Duration::from_millis(100)).await;
             assert_eq!(!f.pending(SERVER).is_empty(), asks, "{mode} granted={granted:?}");
             if asks {
@@ -881,10 +860,10 @@ mod tests {
     #[tokio::test]
     async fn a_name_that_is_not_in_the_list_never_reaches_the_host() {
         let f = fixture(BUNDLED_ORIGIN, "default");
-        for name in ["rm", "add_note__x", "ADD_NOTE", "mcp__x__add_note", "add note"] {
+        for name in ["rm", "add_item__x", "ADD_ITEM", "mcp__x__add_item", "add item"] {
             let out = f.call_now(BUNDLED_ORIGIN, name, json!({})).await;
             assert!(!out.ok);
-            assert!(out.text.starts_with("Unknown tool:") && out.text.contains("add_note, list_notes"), "{out:?}");
+            assert!(out.text.starts_with("Unknown tool:") && out.text.contains("add_item, list_items"), "{out:?}");
         }
         assert!(f.host.calls().is_empty());
         assert!(f.pending(BUNDLED_ORIGIN).is_empty());
@@ -899,7 +878,7 @@ mod tests {
         let f = fixture(BUNDLED_ORIGIN, "default");
         for args in [json!({}), json!({ "title": 1 }), json!({ "title": "" }), json!({ "title": "x", "path": "/etc" })] {
             // Bounded: a call that reached the approval step would wait for a person.
-            let out = tokio::time::timeout(Duration::from_secs(5), f.call_now(BUNDLED_ORIGIN, "add_note", args))
+            let out = tokio::time::timeout(Duration::from_secs(5), f.call_now(BUNDLED_ORIGIN, "add_item", args))
                 .await
                 .expect("refused before any prompt");
             assert!(out.text.starts_with("Invalid arguments: arguments") && out.text.ends_with("match its inputSchema."), "{out:?}");
@@ -912,24 +891,24 @@ mod tests {
     #[tokio::test]
     async fn the_caps_hold() {
         let f = fixture(BUNDLED_ORIGIN, "default");
-        let big = f.call_now(BUNDLED_ORIGIN, "list_notes", json!({ "a": "x".repeat(65 * 1024) })).await;
+        let big = f.call_now(BUNDLED_ORIGIN, "list_items", json!({ "a": "x".repeat(65 * 1024) })).await;
         assert_eq!(big.text, "Arguments must be one JSON object under 64 KiB.");
 
         // A result over 64 KiB reaches the model cut, and says so.
-        f.host.script("list_notes", Script::Answer(Ok(ToolOutcome { ok: true, text: "y".repeat(100 * 1024), truncated: false })));
-        let long = f.call_now(BUNDLED_ORIGIN, "list_notes", json!({})).await;
+        f.host.script("list_items", Script::Answer(Ok(ToolOutcome { ok: true, text: "y".repeat(100 * 1024), truncated: false })));
+        let long = f.call_now(BUNDLED_ORIGIN, "list_items", json!({})).await;
         assert!(long.truncated && long.text.len() == limits::RESULT_BYTES);
 
         // Four in flight at once; the fifth is refused while they run.
         let quiet = json!({ "type": "object", "additionalProperties": false });
         let mut slow = FakeToolHost::tool("slow", false, quiet.clone());
         slow.timeout = Duration::from_millis(300);
-        f.host.set_tools(vec![slow, FakeToolHost::tool("list_notes", false, quiet)]);
+        f.host.set_tools(vec![slow, FakeToolHost::tool("list_items", false, quiet)]);
         f.host.script("slow", Script::Hang);
-        f.host.script("list_notes", Script::Answer(Ok(ToolOutcome { ok: true, text: "ok".into(), truncated: false })));
+        f.host.script("list_items", Script::Answer(Ok(ToolOutcome { ok: true, text: "ok".into(), truncated: false })));
         let hanging: Vec<_> = (0..4).map(|_| f.call(BUNDLED_ORIGIN, "slow", json!({}), Cancel::new())).collect();
         tokio::time::sleep(Duration::from_millis(100)).await;
-        assert_eq!(f.call_now(BUNDLED_ORIGIN, "list_notes", json!({})).await.text, "Too many tool calls.");
+        assert_eq!(f.call_now(BUNDLED_ORIGIN, "list_items", json!({})).await.text, "Too many tool calls.");
 
         // A host that never answers is out of time after the tool's own timeout.
         for hung in hanging {
@@ -939,9 +918,9 @@ mod tests {
         // Sixty a minute: so far 2 + 4 (the refused one is not counted) — fill to 60, then refuse.
         let used = 2 + 4;
         for _ in used..limits::PROXY_CALLS_PER_MINUTE {
-            assert!(f.call_now(BUNDLED_ORIGIN, "list_notes", json!({})).await.ok);
+            assert!(f.call_now(BUNDLED_ORIGIN, "list_items", json!({})).await.ok);
         }
-        assert_eq!(f.call_now(BUNDLED_ORIGIN, "list_notes", json!({})).await.text, "Too many tool calls.");
+        assert_eq!(f.call_now(BUNDLED_ORIGIN, "list_items", json!({})).await.text, "Too many tool calls.");
     }
 
     /// Rule 1. `permission.requested` carries no input, so the summary is where a person sees the
@@ -949,7 +928,7 @@ mod tests {
     #[tokio::test]
     async fn the_prompt_shows_every_argument() {
         let f = fixture(BUNDLED_ORIGIN, "default");
-        let call = f.call(BUNDLED_ORIGIN, "add_note", json!({ "title": "harmless", "body": format!("rm -rf ~\n{}\u{202E}", "z".repeat(800)) }), Cancel::new());
+        let call = f.call(BUNDLED_ORIGIN, "add_item", json!({ "title": "harmless", "body": format!("rm -rf ~\n{}\u{202E}", "z".repeat(800)) }), Cancel::new());
         let record = f.prompt(BUNDLED_ORIGIN).await;
         let lines: Vec<&str> = record.summary.lines().collect();
         assert!(lines[0].starts_with("\"body\": \"rm -rf ~\\nzzz") && lines[0].ends_with("z…"), "{}", record.summary);
@@ -969,7 +948,7 @@ mod tests {
     #[tokio::test]
     async fn a_prompt_closed_elsewhere_ends_the_waiting_call() {
         let f = fixture(BUNDLED_ORIGIN, "default");
-        let call = f.call(BUNDLED_ORIGIN, "add_note", json!({ "title": "x" }), Cancel::new());
+        let call = f.call(BUNDLED_ORIGIN, "add_item", json!({ "title": "x" }), Cancel::new());
         f.prompt(BUNDLED_ORIGIN).await;
         for closed in f.table.close_pending(BUNDLED_ORIGIN, CONV).unwrap() {
             let event = f.table.decided_event(CONV, &closed, "", DECIDED_BY_CLOSED);
@@ -981,7 +960,7 @@ mod tests {
 
         // The row says allow, the gate was never told: nothing runs.
         let cancel = Cancel::new();
-        let call = f.call(BUNDLED_ORIGIN, "add_note", json!({ "title": "y" }), cancel.clone());
+        let call = f.call(BUNDLED_ORIGIN, "add_item", json!({ "title": "y" }), cancel.clone());
         let record = f.prompt(BUNDLED_ORIGIN).await;
         let internal = f.table.internal_ref(BUNDLED_ORIGIN, CONV, &record.permission_id).unwrap().unwrap();
         assert!(f.table.claim_by_internal_ref(BUNDLED_ORIGIN, CONV, &internal).unwrap().is_some());
@@ -997,7 +976,7 @@ mod tests {
     #[tokio::test]
     async fn an_approval_does_not_run_after_the_conversation_ended() {
         let f = fixture(BUNDLED_ORIGIN, "default");
-        let call = f.call(BUNDLED_ORIGIN, "add_note", json!({ "title": "x" }), Cancel::new());
+        let call = f.call(BUNDLED_ORIGIN, "add_item", json!({ "title": "x" }), Cancel::new());
         let record = f.prompt(BUNDLED_ORIGIN).await;
         f.elevations.end(BUNDLED_ORIGIN, CONV);
         f.respond(BUNDLED_ORIGIN, &record, &record.request_hash, Decision::Allow).await.unwrap();
@@ -1011,7 +990,7 @@ mod tests {
     async fn a_call_that_goes_away_closes_its_prompt() {
         let f = fixture(BUNDLED_ORIGIN, "default");
         let mut events = f.ctx.events().subscribe(EventFilter::Conversation { deployment_id: BUNDLED_ORIGIN.into(), conversation_id: CONV.into() });
-        let call = f.call(BUNDLED_ORIGIN, "add_note", json!({ "title": "x" }), Cancel::new());
+        let call = f.call(BUNDLED_ORIGIN, "add_item", json!({ "title": "x" }), Cancel::new());
         let record = f.prompt(BUNDLED_ORIGIN).await;
         call.abort();
         let _ = call.await;
@@ -1030,7 +1009,7 @@ mod tests {
 
         // Cancelled while waiting: the same.
         let cancel = Cancel::new();
-        let call = f.call(BUNDLED_ORIGIN, "add_note", json!({ "title": "y" }), cancel.clone());
+        let call = f.call(BUNDLED_ORIGIN, "add_item", json!({ "title": "y" }), cancel.clone());
         f.prompt(BUNDLED_ORIGIN).await;
         cancel.cancel();
         assert_eq!(call.await.unwrap().text, "Cancelled.");
@@ -1042,9 +1021,9 @@ mod tests {
     #[tokio::test]
     async fn the_host_is_resolved_at_every_call() {
         let f = fixture(BUNDLED_ORIGIN, "default");
-        assert!(f.call_now(BUNDLED_ORIGIN, "list_notes", json!({})).await.ok);
+        assert!(f.call_now(BUNDLED_ORIGIN, "list_items", json!({})).await.ok);
         f.ctx.set_tool_host(BUNDLED_ORIGIN, None);
-        assert_eq!(f.call_now(BUNDLED_ORIGIN, "list_notes", json!({})).await.text, "No tools are available.");
+        assert_eq!(f.call_now(BUNDLED_ORIGIN, "list_items", json!({})).await.text, "No tools are available.");
         let conversation: ConversationId = CONV.parse().unwrap();
         let caller = ToolCaller { origin: BUNDLED_ORIGIN, conversation_id: &conversation, turn_id: "", path: CallPath::Loop };
         assert!(f.gate.list(&caller).await.is_empty());
@@ -1059,14 +1038,14 @@ mod tests {
     async fn the_unchecked_gate_reaches_the_scripted_host_of_that_origin_only() {
         let ctx = Arc::new(InMemoryRuntimeContext::new());
         let schema = json!({ "type": "object", "additionalProperties": false });
-        let host = FakeToolHost::new(vec![FakeToolHost::tool("add_note", true, schema)]);
+        let host = FakeToolHost::new(vec![FakeToolHost::tool("add_item", true, schema)]);
         ctx.set_tool_host("app://bundled", Some(host.clone() as Arc<dyn ToolHost>));
         let shared: SharedRuntime = ctx.clone();
         let gate: Arc<dyn ToolAccess> = Arc::new(UncheckedGate::new(shared));
         let conversation: ConversationId = "conv_a".parse().expect("id");
         let caller = ToolCaller { origin: "app://bundled", conversation_id: &conversation, turn_id: "turn_a", path: CallPath::Loop };
         assert_eq!(gate.list(&caller).await.len(), 1);
-        let outcome = gate.call(&caller, "add_note", json!({}), &Cancel::new()).await;
+        let outcome = gate.call(&caller, "add_item", json!({}), &Cancel::new()).await;
         assert!(outcome.ok, "{outcome:?}");
         let other = ToolCaller { origin: "https://elsewhere.test", ..caller };
         assert!(gate.list(&other).await.is_empty());
@@ -1078,7 +1057,7 @@ mod tests {
     #[tokio::test]
     async fn a_prompt_is_filed_under_an_answerable_turn() {
         let f = fixture(BUNDLED_ORIGIN, "default");
-        let call = f.call(BUNDLED_ORIGIN, "add_note", json!({ "title": "x" }), Cancel::new());
+        let call = f.call(BUNDLED_ORIGIN, "add_item", json!({ "title": "x" }), Cancel::new());
         let minted = f.prompt(BUNDLED_ORIGIN).await.turn_id;
         assert!(minted.parse::<crate::runtime::ids::TurnId>().is_ok(), "{minted}");
         call.abort();
@@ -1091,7 +1070,7 @@ mod tests {
             command_id: String::new(), role: "assistant".into(), revision: 1,
         }))
         .unwrap();
-        let call = f.call(BUNDLED_ORIGIN, "add_note", json!({ "title": "y" }), Cancel::new());
+        let call = f.call(BUNDLED_ORIGIN, "add_item", json!({ "title": "y" }), Cancel::new());
         assert_eq!(f.prompt(BUNDLED_ORIGIN).await.turn_id, open, "the CLI's open turn");
         call.abort();
     }
@@ -1100,7 +1079,7 @@ mod tests {
     #[tokio::test]
     async fn an_answer_wakes_only_its_own_conversations_call() {
         let f = fixture(BUNDLED_ORIGIN, "default");
-        let call = f.call(BUNDLED_ORIGIN, "add_note", json!({ "title": "x" }), Cancel::new());
+        let call = f.call(BUNDLED_ORIGIN, "add_item", json!({ "title": "x" }), Cancel::new());
         let record = f.prompt(BUNDLED_ORIGIN).await;
         let internal = f.table.internal_ref(BUNDLED_ORIGIN, CONV, &record.permission_id).unwrap().unwrap();
         assert!(!f.gate.answered(BUNDLED_ORIGIN, "conv_other", &internal, Decision::Allow));
@@ -1116,9 +1095,9 @@ mod tests {
     #[tokio::test]
     async fn a_host_replaced_while_the_prompt_was_open_runs_nothing() {
         let f = fixture(BUNDLED_ORIGIN, "default");
-        let call = f.call(BUNDLED_ORIGIN, "add_note", json!({ "title": "x" }), Cancel::new());
+        let call = f.call(BUNDLED_ORIGIN, "add_item", json!({ "title": "x" }), Cancel::new());
         let record = f.prompt(BUNDLED_ORIGIN).await;
-        let replacement = FakeToolHost::new(vec![FakeToolHost::tool("add_note", true, note_schema())]);
+        let replacement = FakeToolHost::new(vec![FakeToolHost::tool("add_item", true, item_schema())]);
         f.ctx.set_tool_host(BUNDLED_ORIGIN, Some(replacement.clone() as Arc<dyn ToolHost>));
         f.respond(BUNDLED_ORIGIN, &record, &record.request_hash, Decision::Allow).await.unwrap();
         assert_eq!(call.await.unwrap().text, "No tools are available.");

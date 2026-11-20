@@ -1,4 +1,5 @@
-// The page: providers, the shell with its side navigation, and the three routes.
+// The page: providers, the shell with its side navigation, and the three routes. `cards` are the
+// app's features on the dashboard; the entry (main.tsx) hands them in.
 import type { ReactNode } from 'react'
 import { AppShell } from '@astryxdesign/core/AppShell'
 import { Button } from '@astryxdesign/core/Button'
@@ -20,14 +21,14 @@ import { useText } from './text'
 
 const linkPolicy = { onOpenLink: openLink }
 
-export function App({ agent, lang }: { agent: AgentSide; lang: Lang }) {
+export function App({ agent, lang, cards }: { agent: AgentSide; lang: Lang; cards?: ReactNode }) {
   return (
     <Theme theme={neutralTheme}>
       <AgentUiI18nProvider lang={lang}>
         <AgentLinkPolicyProvider value={linkPolicy}>
           <LinkProvider component={RouterLink}>
             <AgentProvider agent={agent}>
-              <Shell />
+              <Shell cards={cards} />
             </AgentProvider>
           </LinkProvider>
         </AgentLinkPolicyProvider>
@@ -46,12 +47,12 @@ function sessionId(pathname: string): string | null {
   }
 }
 
-function Shell() {
+function Shell({ cards }: { cards?: ReactNode }) {
   const t = useText()
   const { pathname, query } = useLocation()
   const conversation = sessionId(pathname)
   let page: ReactNode
-  if (pathname === '/') page = <Dashboard />
+  if (pathname === '/') page = <Dashboard cards={cards} />
   else if (pathname === '/sessions') page = <Sessions filter={parseFilter(query.get('state'))} />
   // Keyed: a page's state (a failure banner) belongs to its conversation.
   else if (conversation) page = <Session key={conversation} id={conversation} />

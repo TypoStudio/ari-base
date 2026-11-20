@@ -1,27 +1,37 @@
 import { describe, expect, test, vi } from 'vitest'
 import { fireEvent, renderHook, screen, waitFor, within } from '@testing-library/react'
 import { renderUi } from '../../test/render'
-import { createFakeAgent } from '../agentSide/fake'
+import { createFakeAgent, type FakeTurn } from '../agentSide/fake'
 import { AgentMiniChat, quoted, useAgentWorking, type MiniChatTopic } from './AgentMiniChat'
 
 const ID = 'conv_AAAAAAAAAAAAAAAAAAAAAA'
 const topic = (over: Partial<MiniChatTopic> = {}): MiniChatTopic => ({
   id: ID,
   title: '장보기',
-  context: { kind: 'note', id: 'note_1', title: '장보기' },
-  instructions: 'Read the note, then change it.',
+  context: { kind: 'doc', id: 'doc_1', title: '장보기' },
+  instructions: 'Read the document, then change it.',
   quote: '달걀 한 판',
   ...over,
 })
 
-function agentWithNote() {
-  const note = { id: 'note_1', body: '- 우유\n- 달걀 한 판\n' }
+function agentWithDoc() {
+  const doc = { id: 'doc_1', body: '- 우유\n- 달걀 한 판\n' }
   const update = vi.fn(async (args: Record<string, unknown>) => {
-    note.body = String(args.body)
-    return { note: { ...note } }
+    doc.body = String(args.body)
+    return { doc: { ...doc } }
   })
-  const agent = createFakeAgent({ lang: 'ko', stepMs: 0, tools: { read_note: async () => ({ note: { ...note } }), update_note: update } })
-  return { agent, note, update }
+  // The host's script: asked to change the document, the agent sets the quoted line in bold, after
+  // the approval; anything else it only answers.
+  const reply = async (turn: FakeTurn) => {
+    if (!/고쳐|바꿔/.test(turn.text)) return turn.say('네, 듣고 있습니다.')
+    await turn.say('읽고 고치겠습니다.')
+    const line = /^> (.+)$/m.exec(turn.text)?.[1]?.trim()
+    const body = line ? doc.body.replace(line, `**${line}**`) : doc.body
+    const saved = !turn.stopped() && (await turn.call('update_doc', { id: doc.id, body }))
+    if (!turn.stopped()) await turn.say(saved ? '고쳤습니다.' : '고치지 않았습니다.')
+  }
+  const agent = createFakeAgent({ lang: 'ko', stepMs: 0, tools: { update_doc: update }, reply })
+  return { agent, doc, update }
 }
 const box = () => within(screen.getByTestId('agent-mini-chat')).getByRole('textbox')
 const say = async (text: string) => {
@@ -41,7 +51,7 @@ describe('quoted', () => {
 
 describe('AgentMiniChat', () => {
   test('nothing exists until the first message: it starts the conversation under the id the host keeps, with the quote in front', async () => {
-    const { agent } = agentWithNote()
+    const { agent } = agentWithDoc()
     const start = vi.spyOn(agent, 'start')
     const send = vi.spyOn(agent, 'send')
     renderUi(<AgentMiniChat agent={agent} topic={topic()} />)
@@ -55,14 +65,14 @@ describe('AgentMiniChat', () => {
     await say('두 판으로 바꿔 줘')
 
     await waitFor(() => expect(send).toHaveBeenCalled())
-    expect(start).toHaveBeenCalledWith({ conversationId: ID, context: { kind: 'note', id: 'note_1', title: '장보기' }, instructions: 'Read the note, then change it.' })
+    expect(start).toHaveBeenCalledWith({ conversationId: ID, context: { kind: 'doc', id: 'doc_1', title: '장보기' }, instructions: 'Read the document, then change it.' })
     expect(send.mock.calls[0]).toEqual([ID, '> 달걀 한 판\n\n두 판으로 바꿔 줘'])
     // The quote went with that message: the next one is on its own.
     await waitFor(() => expect(screen.queryByTestId('mini-quote')).toBeNull())
   })
 
   test('a call with the same id goes on with the same conversation, in order — from another line, and in a window opened anew', async () => {
-    const { agent } = agentWithNote()
+    const { agent } = agentWithDoc()
     const start = vi.spyOn(agent, 'start')
     const view = renderUi(<AgentMiniChat agent={agent} topic={topic()} />)
     await say('안녕')
@@ -83,7 +93,7 @@ describe('AgentMiniChat', () => {
   })
 
   test('another id is another conversation, and the unsent text of each stays with it', async () => {
-    const { agent } = agentWithNote()
+    const { agent } = agentWithDoc()
     const other = topic({ id: 'conv_BBBBBBBBBBBBBBBBBBBBBB', title: '여행', quote: undefined })
     const view = renderUi(<AgentMiniChat agent={agent} topic={topic()} />)
     await say('안녕')
@@ -100,7 +110,7 @@ describe('AgentMiniChat', () => {
   })
 
   test('a conversation removed elsewhere since begins again under the same id at the next message', async () => {
-    const { agent } = agentWithNote()
+    const { agent } = agentWithDoc()
     renderUi(<AgentMiniChat agent={agent} topic={topic({ quote: undefined })} />)
     await say('안녕')
     await waitFor(() => expect(bubbles()).toHaveLength(1))
@@ -110,24 +120,24 @@ describe('AgentMiniChat', () => {
     await say('다시')
 
     await waitFor(() => expect(send).toHaveBeenCalledTimes(2))
-    expect(start).toHaveBeenCalledWith({ conversationId: ID, context: { kind: 'note', id: 'note_1', title: '장보기' }, instructions: 'Read the note, then change it.' })
+    expect(start).toHaveBeenCalledWith({ conversationId: ID, context: { kind: 'doc', id: 'doc_1', title: '장보기' }, instructions: 'Read the document, then change it.' })
     expect(send.mock.calls[1]).toEqual([ID, '다시'])
   })
 
-  test('the tool the agent calls waits for the approval in this window, and the note is changed after it', async () => {
-    const { agent, note, update } = agentWithNote()
+  test('the tool the agent calls waits for the approval in this window, and the document is changed after it', async () => {
+    const { agent, doc, update } = agentWithDoc()
     renderUi(<AgentMiniChat agent={agent} topic={topic()} />)
     await say('굵게 고쳐 줘')
 
     fireEvent.click(await screen.findByRole('button', { name: '이번만 허용' }))
 
-    await waitFor(() => expect(update).toHaveBeenCalledWith({ id: 'note_1', body: '- 우유\n- **달걀 한 판**\n' }))
-    expect(note.body).toContain('**달걀 한 판**')
-    await screen.findByText('메모를 고쳤습니다.')
+    await waitFor(() => expect(update).toHaveBeenCalledWith({ id: 'doc_1', body: '- 우유\n- **달걀 한 판**\n' }))
+    expect(doc.body).toContain('**달걀 한 판**')
+    await screen.findByText('고쳤습니다.')
   })
 
   test('the quote can be left out', async () => {
-    const { agent } = agentWithNote()
+    const { agent } = agentWithDoc()
     const send = vi.spyOn(agent, 'send')
     renderUi(<AgentMiniChat agent={agent} topic={topic()} />)
     fireEvent.click(screen.getByRole('button', { name: '고른 줄 빼기' }))
@@ -136,7 +146,7 @@ describe('AgentMiniChat', () => {
   })
 
   test('a start that is refused leaves the message in the box and no conversation behind', async () => {
-    const { agent } = agentWithNote()
+    const { agent } = agentWithDoc()
     vi.spyOn(agent, 'start').mockRejectedValue(new Error('runner_required'))
     renderUi(<AgentMiniChat agent={agent} topic={topic()} />)
     await say('고쳐 줘')
@@ -146,7 +156,7 @@ describe('AgentMiniChat', () => {
   })
 
   test('a first message that starts the conversation but does not land comes back in its box, and the retry starts no second one', async () => {
-    const { agent } = agentWithNote()
+    const { agent } = agentWithDoc()
     const start = vi.spyOn(agent, 'start')
     const send = vi.spyOn(agent, 'send').mockRejectedValueOnce(new Error('offline'))
     renderUi(<AgentMiniChat agent={agent} topic={topic()} />)
@@ -176,7 +186,7 @@ describe('AgentMiniChat bar', () => {
   }
 
   test('the bar holds files, runner, model and permissions as icons, each named with its value, and the folder as an icon too', async () => {
-    const { agent } = agentWithNote()
+    const { agent } = agentWithDoc()
     renderUi(<AgentMiniChat agent={agent} topic={topic()} />)
     expect(screen.getByRole('button', { name: '파일 첨부' })).toBeTruthy()
     expect(names()).toEqual(['에이전트: 기본 에이전트', '모델: 기본 모델', '권한: 기본 권한'])
@@ -188,7 +198,7 @@ describe('AgentMiniChat bar', () => {
   })
 
   test('what is chosen before the first message starts the conversation with it', async () => {
-    const { agent } = agentWithNote()
+    const { agent } = agentWithDoc()
     const start = vi.spyOn(agent, 'start')
     const setEffort = vi.spyOn(agent, 'setEffort')
     renderUi(<AgentMiniChat agent={agent} topic={topic({ quote: undefined })} />)
@@ -201,8 +211,8 @@ describe('AgentMiniChat bar', () => {
     await waitFor(() => expect(bubbles()).toHaveLength(1))
     expect(start).toHaveBeenCalledWith({
       conversationId: ID,
-      context: { kind: 'note', id: 'note_1', title: '장보기' },
-      instructions: 'Read the note, then change it.',
+      context: { kind: 'doc', id: 'doc_1', title: '장보기' },
+      instructions: 'Read the document, then change it.',
       runnerId: 'claude',
       model: 'opus',
       permissionMode: 'plan',
@@ -211,7 +221,7 @@ describe('AgentMiniChat bar', () => {
   })
 
   test('a started conversation’s model, effort and permissions are changed on it', async () => {
-    const { agent } = agentWithNote()
+    const { agent } = agentWithDoc()
     await agent.start({ conversationId: ID, runnerId: 'claude', model: 'sonnet' })
     const setModel = vi.spyOn(agent, 'setModel')
     const setEffort = vi.spyOn(agent, 'setEffort')
@@ -229,7 +239,7 @@ describe('AgentMiniChat bar', () => {
   })
 
   test('files go with the message, uploaded into the conversation it starts; one that failed to send is not uploaded twice', async () => {
-    const { agent } = agentWithNote()
+    const { agent } = agentWithDoc()
     const stage = vi.spyOn(agent, 'stageFile')
     const send = vi.spyOn(agent, 'send').mockRejectedValueOnce(new Error('offline'))
     renderUi(<AgentMiniChat agent={agent} topic={topic({ quote: undefined })} />)
@@ -246,17 +256,17 @@ describe('AgentMiniChat bar', () => {
   })
 
   test('the host’s work folder starts the conversation — also when it begins again — and is shown by name', async () => {
-    const agent = createFakeAgent({ lang: 'ko', stepMs: 0, workspaces: [{ id: 'wks_notes', key: 'notes', label: '메모장', hasRoot: true }] })
+    const agent = createFakeAgent({ lang: 'ko', stepMs: 0, workspaces: [{ id: 'wks_docs', key: 'docs', label: '문서함', hasRoot: true }] })
     const start = vi.spyOn(agent, 'start')
-    renderUi(<AgentMiniChat agent={agent} topic={topic({ quote: undefined, workspaceId: 'wks_notes' })} />)
-    await screen.findByRole('img', { name: '작업 폴더: 메모장' })
+    renderUi(<AgentMiniChat agent={agent} topic={topic({ quote: undefined, workspaceId: 'wks_docs' })} />)
+    await screen.findByRole('img', { name: '작업 폴더: 문서함' })
     await say('안녕')
     await waitFor(() => expect(bubbles()).toHaveLength(1))
-    expect(start.mock.calls[0]![0]).toMatchObject({ conversationId: ID, workspaceId: 'wks_notes' })
+    expect(start.mock.calls[0]![0]).toMatchObject({ conversationId: ID, workspaceId: 'wks_docs' })
     vi.spyOn(agent, 'send').mockRejectedValueOnce(Object.assign(new Error('scope'), { rejectionCode: 'scope' }))
     await say('다시')
     await waitFor(() => expect(start).toHaveBeenCalledTimes(2))
-    expect(start.mock.calls[1]![0]).toMatchObject({ conversationId: ID, workspaceId: 'wks_notes' })
+    expect(start.mock.calls[1]![0]).toMatchObject({ conversationId: ID, workspaceId: 'wks_docs' })
   })
 
   test('the host is told how far the message box grew, up to two lines, and only when that changes', () => {
@@ -273,7 +283,7 @@ describe('AgentMiniChat bar', () => {
       },
     )
     try {
-      const { agent } = agentWithNote()
+      const { agent } = agentWithDoc()
       const onGrow = vi.fn()
       const { container } = renderUi(<AgentMiniChat agent={agent} topic={topic()} onGrow={onGrow} />)
       const field = container.querySelector<HTMLElement>('.aui-composer-input')!
@@ -311,8 +321,8 @@ describe('AgentMiniChat when things go wrong', () => {
     fireEvent.change(screen.getByTestId('attach-input'), { target: { files: [new File(['x'], name, { type: 'text/plain' })] } })
 
   test('a conversation the app lost shows as not started, and the next message begins it again under its id', async () => {
-    const { agent } = agentWithNote()
-    await agent.start({ conversationId: ID, context: { kind: 'note', id: 'note_1', title: '장보기' } })
+    const { agent } = agentWithDoc()
+    await agent.start({ conversationId: ID, context: { kind: 'doc', id: 'doc_1', title: '장보기' } })
     // The store marks it lost when a command finds it gone; started again, it is not.
     let lost = true
     let cache: { from: unknown; lost: boolean; rows: unknown } | null = null
@@ -338,7 +348,7 @@ describe('AgentMiniChat when things go wrong', () => {
   })
 
   test('an effort the new conversation would not take is said, and the first message goes all the same', async () => {
-    const { agent } = agentWithNote()
+    const { agent } = agentWithDoc()
     vi.spyOn(agent, 'setEffort').mockRejectedValue(new Error('effort_refused'))
     const send = vi.spyOn(agent, 'send')
     renderUi(<AgentMiniChat agent={agent} topic={topic({ quote: undefined })} />)
@@ -350,7 +360,7 @@ describe('AgentMiniChat when things go wrong', () => {
   })
 
   test('a file that does not upload with the first message is said, and the message waits in its box with it', async () => {
-    const { agent } = agentWithNote()
+    const { agent } = agentWithDoc()
     vi.spyOn(agent, 'stageFile').mockRejectedValueOnce(new Error('too_big'))
     const send = vi.spyOn(agent, 'send')
     renderUi(<AgentMiniChat agent={agent} topic={topic({ quote: undefined })} />)
@@ -366,7 +376,7 @@ describe('AgentMiniChat when things go wrong', () => {
   })
 
   test('a message that fails after the window moved to another conversation is back in its box when it returns', async () => {
-    const { agent } = agentWithNote()
+    const { agent } = agentWithDoc()
     await agent.start({ conversationId: ID })
     let fail!: (e: Error) => void
     vi.spyOn(agent, 'send').mockImplementationOnce(() => new Promise<void>((_, reject) => (fail = reject)))
@@ -381,7 +391,7 @@ describe('AgentMiniChat when things go wrong', () => {
   })
 
   test('a call that moves the same subject’s conversation keeps the quote the window shows', () => {
-    const { agent } = agentWithNote()
+    const { agent } = agentWithDoc()
     const view = renderUi(<AgentMiniChat agent={agent} topic={topic()} />)
     fireEvent.click(screen.getByRole('button', { name: '고른 줄 빼기' }))
     view.rerender(<AgentMiniChat agent={agent} topic={topic({ id: 'conv_BBBBBBBBBBBBBBBBBBBBBB', workspaceId: 'wks_a', keepQuote: true })} />)
@@ -393,10 +403,10 @@ describe('AgentMiniChat when things go wrong', () => {
 
 describe('useAgentWorking', () => {
   test('is true from the turn until its approval is answered, and false for no conversation', async () => {
-    const { agent } = agentWithNote()
+    const { agent } = agentWithDoc()
     const { result } = renderHook(({ id }: { id: string | null }) => useAgentWorking(agent, id), { initialProps: { id: ID as string | null } })
     expect(result.current).toBe(false)
-    await agent.start({ conversationId: ID, context: { kind: 'note', id: 'note_1', title: '장보기' } })
+    await agent.start({ conversationId: ID, context: { kind: 'doc', id: 'doc_1', title: '장보기' } })
     expect(result.current).toBe(false)
     await agent.send(ID, '굵게 고쳐 줘')
     await waitFor(() => expect(result.current).toBe(true))

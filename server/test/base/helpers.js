@@ -1,62 +1,39 @@
-// Starts the server the way the app's Supervisor does (standalone/server.rs `spawn`): a cleared
-// environment with the secret in it, stdout read line by line, stdin as the control channel.
-import { spawn } from "node:child_process";
+// The base served in this process with whatever routes and tools a test hands it (`serve`), tokens
+// as the app signs them, and raw HTTP requests. A feature's tests serve the base with their own
+// routes and tools; the whole server as start.js wires it is ../helpers.js.
 import crypto from "node:crypto";
 import fs from "node:fs";
 import http from "node:http";
 import os from "node:os";
 import path from "node:path";
-import readline from "node:readline";
-import { signHs256 } from "../../base/auth.js";
+import { createAuth, signHs256 } from "../../base/auth.js";
+import { createApp } from "../../base/http.js";
 
-export const START = path.join(import.meta.dirname, "..", "..", "start.js");
+const SERVER = path.join(import.meta.dirname, "..", "..");
 export const SECRET = crypto.randomBytes(32).toString("hex");
+export const BRAND = JSON.parse(fs.readFileSync(path.join(SERVER, "..", "brand.json"), "utf8"));
+export const VERSION = JSON.parse(fs.readFileSync(path.join(SERVER, "package.json"), "utf8")).version;
 
 export const tempDir = () => fs.mkdtempSync(path.join(os.tmpdir(), "ari-server-test-"));
 
-export function startServer({ dataDir = path.join(tempDir(), "data"), env = {}, control = true, start = START, cwd } = {}) {
-  const child = spawn(process.execPath, [start], {
-    cwd,
-    env: {
-      PATH: process.env.PATH,
-      HOME: process.env.HOME,
-      STANDALONE_DATA_DIR: dataDir,
-      STANDALONE_JWT_SECRET: SECRET,
-      STANDALONE_WEB_DIR: path.join(dataDir, "..", "no-web"),
-      ...(control && { STANDALONE_CONTROL: "stdin" }),
-      ...env,
-    },
-    stdio: ["pipe", "pipe", "ignore"],
+// createApp behind a loopback listener, as start.js serves it: the same origin (and so the same
+// Host and Origin checks), token auth with SECRET unless `authMode: "none"`. `webDir` defaults to
+// a folder that does not exist (the placeholder page). `log` collects what the server logs.
+export async function serve({ routes = [], tools = [], db = null, webDir = path.join(tempDir(), "no-web"), authMode = "token" } = {}) {
+  let onRequest = null;
+  const server = http.createServer((req, res) => onRequest(req, res));
+  await new Promise((resolve) => server.listen({ port: 0, host: "127.0.0.1" }, resolve));
+  const { port } = server.address();
+  const origin = `http://127.0.0.1:${port}`;
+  const logged = [];
+  const log = (...a) => logged.push(a.join(" "));
+  const auth = createAuth({ authMode, secret: SECRET });
+  onRequest = await createApp({ origin, slug: BRAND.slug, productName: BRAND.productName, version: VERSION, auth, db, webDir, log, routes, tools });
+  const stop = () => new Promise((resolve) => {
+    server.closeAllConnections();
+    server.close(resolve);
   });
-  const lines = [];
-  const events = [];
-  const waiters = [];
-  readline.createInterface({ input: child.stdout }).on("line", (line) => {
-    lines.push(line);
-    let event;
-    try {
-      event = JSON.parse(line);
-    } catch {
-      event = { event: "not-json", line };
-    }
-    events.push(event);
-    for (const w of [...waiters]) if (w.match(event)) waiters.splice(waiters.indexOf(w), 1) && w.resolve(event);
-  });
-  const exited = new Promise((resolve) => child.once("exit", (code, signal) => resolve({ code, signal })));
-  const next = (match, ms = 15000) =>
-    new Promise((resolve, reject) => {
-      const hit = events.find(match);
-      if (hit) return resolve(hit);
-      waiters.push({ match, resolve });
-      setTimeout(() => reject(new Error(`no matching event; got ${JSON.stringify(events)}`)), ms).unref();
-    });
-  const send = (msg) => child.stdin.write(JSON.stringify(msg) + "\n");
-  const settled = next((e) => e.event === "ready" || e.event === "error");
-  const stop = async () => {
-    if (child.exitCode === null && child.signalCode === null) send({ cmd: "stop" });
-    return exited;
-  };
-  return { child, dataDir, lines, events, next, send, exited, settled, stop };
+  return { port, origin, logged, stop };
 }
 
 export const token = (claims = {}, secret = SECRET) => {

@@ -1,6 +1,6 @@
 // The database: one node:sqlite file. Migrations are `NNN_name.sql` in the folder the caller names
-// (start.js: the sample's `notes/migrations/`), numbered from 001 with no gaps, and
-// `PRAGMA user_version` records how many have run.
+// (start.js, from the feature it wires), numbered from 001 with no gaps, and `PRAGMA user_version`
+// records how many have run.
 import fs from "node:fs";
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";

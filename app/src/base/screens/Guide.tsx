@@ -6,7 +6,7 @@ import { useCallback, useEffect, useState } from 'react'
 import { Button } from '@astryxdesign/core/Button'
 import type { AppApi } from '../platform/api'
 import { ErrorNotice, useAction, useWords } from '../ui'
-import { RunnerGuideFootnote, RunnerGuideText } from './RunnerGuide'
+import { RunnerGuideSmallPrint, RunnerGuideText } from './RunnerGuide'
 
 export function Guide({ api }: { api: AppApi }) {
   const w = useWords()
@@ -44,7 +44,7 @@ export function Guide({ api }: { api: AppApi }) {
           />
           <Button label={w('나중에', 'Not now')} variant="ghost" onClick={() => void action.run(api.closeRunnerGuide)} />
         </div>
-        <RunnerGuideFootnote />
+        <RunnerGuideSmallPrint />
       </section>
     </main>
   )

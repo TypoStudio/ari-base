@@ -1,22 +1,17 @@
 // The three routes, the side navigation, tiles → filtered list, and unknown paths.
-import { beforeEach, describe, expect, test, vi } from 'vitest'
+import { describe, expect, test, vi } from 'vitest'
 import { act, fireEvent, screen, waitFor, within } from '@testing-library/react'
 import { navigate } from '../../src/base/router'
 import type { ConversationView } from '../../src/base/agent/agent'
 import { createFakeAgent } from '../../src/base/agent/fake'
 import { renderApp } from './helpers'
 
-beforeEach(() => {
-  // No server here: the notes card gets an empty list.
-  vi.stubGlobal('fetch', async () => new Response('{"data":[]}', { status: 200, headers: { 'Content-Type': 'application/json' } }))
-})
-
 describe('routes', () => {
-  test('/ is the dashboard with tiles, runners and notes', async () => {
-    renderApp(createFakeAgent({ stepMs: 0, seed: true }))
+  test('/ is the dashboard with tiles, runners and the cards it is given', async () => {
+    renderApp(createFakeAgent({ stepMs: 0, seed: true }), '/', 'ko', <p>기능 카드</p>)
     expect(screen.getByRole('heading', { level: 1, name: '대시보드' })).toBeTruthy()
     expect(screen.getByRole('heading', { name: '에이전트' })).toBeTruthy()
-    expect(await screen.findByText('메모가 없습니다')).toBeTruthy()
+    expect(await screen.findByText('기능 카드')).toBeTruthy()
     // The seed has one conversation that ended today and one that ended yesterday.
     expect(screen.getByRole('link', { name: '오늘 끝남 1' })).toBeTruthy()
     expect(screen.getByRole('link', { name: '응답 필요 0' })).toBeTruthy()
@@ -60,7 +55,6 @@ describe('routes', () => {
   test('English', async () => {
     renderApp(createFakeAgent({ stepMs: 0, lang: 'en' }), '/', 'en')
     expect(screen.getByRole('heading', { level: 1, name: 'Dashboard' })).toBeTruthy()
-    expect(await screen.findByText('No notes yet')).toBeTruthy()
   })
 })
 
@@ -129,8 +123,8 @@ describe('a conversation page', () => {
   // The page is one component instance per route; a failure belongs to the conversation it was on.
   test('a failure on conversation A is not shown on conversation B', async () => {
     const agent = createFakeAgent({ stepMs: 0, lang: 'en' })
-    const a = await agent.start({ context: { kind: 'note', id: '1', title: 'A' } })
-    const b = await agent.start({ context: { kind: 'note', id: '2', title: 'B' } })
+    const a = await agent.start({ context: { kind: 'item', id: '1', title: 'A' } })
+    const b = await agent.start({ context: { kind: 'item', id: '2', title: 'B' } })
     vi.spyOn(agent, 'end').mockRejectedValue(new Error('agent_not_connected'))
     renderApp(agent, `/sessions/${a}`, 'en')
     // "End session" is a labelled button of the header bar (it used to sit in the bar's ⋯ menu).

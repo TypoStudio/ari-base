@@ -320,3 +320,103 @@ fn a_note_sealed_without_a_chat_id_opens_without_one() {
         assert_eq!(set_chat(s, "note_0000000000000002", CHAT).unwrap().chat_id.as_deref(), Some(CHAT));
     });
 }
+
+/// The memo app's tools behind the base's tool gate, as a conversation of the app's own page meets
+/// them.
+mod behind_the_gate {
+    use std::sync::Arc;
+    use std::time::Duration;
+
+    use serde_json::json;
+
+    use crate::notes::tools;
+    use super::TestContext;
+    use crate::runtime::cancel::Cancel;
+    use crate::runtime::origins::BUNDLED_ORIGIN;
+    use crate::runtime::protocol::Decision;
+    use crate::runtime::toolhost::gate::fixture::fixture;
+    use crate::runtime::toolhost::ToolHost;
+    use crate::runtime::RuntimeContext;
+
+    /// Rule 1 for the tools that live in the app (r9), with the memo app's own tools behind the base's
+    /// tool gate (`runtime::toolhost::gate`): the in-app host gets no shortcut. `add_note` and `update_note` wait for their prompt with
+    /// nothing written; a no writes nothing; a yes writes what was asked for and tells the memo
+    /// window; `list_notes`, `search_notes` and `read_note` ask nobody; and what the notes'
+    /// own rules refuse, a tool cannot do either.
+    #[tokio::test]
+    async fn an_in_app_write_tool_is_held_for_approval_like_any_other() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        static TOLD: AtomicUsize = AtomicUsize::new(0);
+        crate::notes::on_change(|| {
+            TOLD.fetch_add(1, Ordering::SeqCst);
+        });
+        let f = fixture(BUNDLED_ORIGIN, "default");
+        let app = crate::runtime::toolhost::app::AppToolHost::new(f.ctx.storage_slot(), tools::tools());
+        f.ctx.set_tool_host(BUNDLED_ORIGIN, Some(app as Arc<dyn ToolHost>));
+        let notes = |ctx: &TestContext| crate::notes::list(&ctx.storage().expect("store"), None, None).expect("list");
+        let told = TOLD.load(Ordering::SeqCst);
+
+        let call = f.call(BUNDLED_ORIGIN, "add_note", json!({ "title": "kept" }), Cancel::new());
+        let record = f.prompt(BUNDLED_ORIGIN).await;
+        assert_eq!(record.tool_name, "add_note");
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        assert!(notes(&f.ctx).is_empty(), "nothing is written while the prompt is open");
+        assert_eq!(f.respond(BUNDLED_ORIGIN, &record, &record.request_hash, Decision::Deny).await, Ok(true));
+        assert!(!call.await.unwrap().ok);
+        assert!(notes(&f.ctx).is_empty(), "a no writes nothing");
+        assert_eq!(TOLD.load(Ordering::SeqCst), told, "and tells nobody");
+
+        let call = f.call(BUNDLED_ORIGIN, "add_note", json!({ "title": "kept", "body": "# 회의\n\n- [ ] 자료" }), Cancel::new());
+        let record = f.prompt(BUNDLED_ORIGIN).await;
+        assert_eq!(f.respond(BUNDLED_ORIGIN, &record, &record.request_hash, Decision::Allow).await, Ok(true));
+        let outcome = call.await.unwrap();
+        assert!(outcome.ok, "{}", outcome.text);
+        assert_eq!(notes(&f.ctx).iter().map(|n| n.title.as_str()).collect::<Vec<_>>(), ["kept"]);
+        assert!(TOLD.load(Ordering::SeqCst) > told, "a yes tells the memo window");
+        let id = notes(&f.ctx)[0].id.clone();
+        // The screen keeps a chat id with the note; the agent is never shown it.
+        const CHAT: &str = "conv_eBDSuDrJ2V6vMAmsykyHJg";
+        crate::notes::set_chat(&f.ctx.storage().expect("store"), &id, CHAT).expect("chat id");
+
+        // Reads ask nobody.
+        let listed = f.call_now(BUNDLED_ORIGIN, "list_notes", json!({})).await;
+        assert!(listed.ok && listed.text.contains("kept"), "{}", listed.text);
+        let found = f.call_now(BUNDLED_ORIGIN, "search_notes", json!({ "query": "자료" })).await;
+        assert!(found.ok && found.text.contains(&id), "{}", found.text);
+        let read = f.call_now(BUNDLED_ORIGIN, "read_note", json!({ "id": id })).await;
+        assert!(read.ok && read.text.contains("- [ ] 자료"), "{}", read.text);
+        for seen in [&listed, &found, &read] {
+            assert!(!seen.text.contains(CHAT) && !seen.text.contains("chatId"), "{}", seen.text);
+        }
+        let missing = f.call_now(BUNDLED_ORIGIN, "read_note", json!({ "id": "note_0000000000000000" })).await;
+        assert!(!missing.ok, "{}", missing.text);
+        assert!(f.pending(BUNDLED_ORIGIN).is_empty(), "a read asks nobody");
+
+        // An edit is held too; what the notes' rules refuse is refused after the yes as well.
+        let call = f.call(BUNDLED_ORIGIN, "update_note", json!({ "id": id, "title": " " }), Cancel::new());
+        let record = f.prompt(BUNDLED_ORIGIN).await;
+        assert_eq!(record.tool_name, "update_note");
+        f.respond(BUNDLED_ORIGIN, &record, &record.request_hash, Decision::Allow).await.unwrap();
+        assert!(!call.await.unwrap().ok, "a blank title");
+        let call = f.call(BUNDLED_ORIGIN, "update_note", json!({ "id": id, "body": "new body", "pinned": true }), Cancel::new());
+        let record = f.prompt(BUNDLED_ORIGIN).await;
+        f.respond(BUNDLED_ORIGIN, &record, &record.request_hash, Decision::Allow).await.unwrap();
+        let outcome = call.await.unwrap();
+        assert!(outcome.ok && !outcome.text.contains(CHAT) && !outcome.text.contains("chatId"), "{}", outcome.text);
+        let note = crate::notes::get(&f.ctx.storage().expect("store"), &id).unwrap().unwrap();
+        assert_eq!((note.title.as_str(), note.body.as_str(), note.pinned), ("kept", "new body", true));
+        assert_eq!(note.chat_id.as_deref(), Some(CHAT), "an edit by the agent keeps the screen's chat id");
+        // Past the schema nothing is asked: too long a body, an unknown field, no delete tool.
+        for (tool, args) in [
+            ("update_note", json!({ "id": id, "body": "b".repeat(crate::notes::BODY_MAX + 1) })),
+            ("update_note", json!({ "id": id, "summary": "x" })),
+            ("update_note", json!({ "id": id, "chatId": "conv_aaaaaaaaaaaaaaaaaaaaaa" })),
+            ("add_note", json!({ "title": "t", "chatId": CHAT })),
+            ("delete_note", json!({ "id": id })),
+        ] {
+            assert!(!f.call_now(BUNDLED_ORIGIN, tool, args).await.ok, "{tool}");
+        }
+        assert!(f.pending(BUNDLED_ORIGIN).is_empty());
+        assert_eq!(notes(&f.ctx).len(), 1);
+    }
+}

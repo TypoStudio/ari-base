@@ -1,0 +1,30 @@
+index	attachments_by_conversation	attachments	CREATE INDEX attachments_by_conversation ON attachments (origin, conversation_id)
+index	conversations_by_session	conversations	CREATE INDEX conversations_by_session ON conversations (origin, session_id)
+index	notes_by_edit	notes	CREATE INDEX notes_by_edit ON notes (origin, pinned, updated_at_ms)
+index	notes_by_time	notes	CREATE INDEX notes_by_time ON notes (origin, created_at_ms)
+index	permissions_by_conversation	permissions	CREATE INDEX permissions_by_conversation ON permissions (origin, conversation_id, decision)
+index	sqlite_autoindex_attachments_1	attachments	
+index	sqlite_autoindex_commands_1	commands	
+index	sqlite_autoindex_conversations_1	conversations	
+index	sqlite_autoindex_events_1	events	
+index	sqlite_autoindex_model_messages_1	model_messages	
+index	sqlite_autoindex_notes_1	notes	
+index	sqlite_autoindex_origins_1	origins	
+index	sqlite_autoindex_permissions_1	permissions	
+index	sqlite_autoindex_secrets_1	secrets	
+index	sqlite_autoindex_workspaces_1	workspaces	
+index	usage_by_runner	usage	CREATE INDEX usage_by_runner ON usage (runner_id, at_ms)
+index	usage_by_time	usage	CREATE INDEX usage_by_time ON usage (at_ms)
+index	workspaces_by_key	workspaces	CREATE UNIQUE INDEX workspaces_by_key ON workspaces (origin, key)
+table	attachments	attachments	CREATE TABLE attachments (\n    origin          TEXT NOT NULL REFERENCES origins(origin) ON DELETE CASCADE,\n    attachment_id   TEXT NOT NULL,\n    conversation_id TEXT NOT NULL,\n    name_blob       BLOB NOT NULL,\n    mime            TEXT NOT NULL,\n    size            INTEGER NOT NULL,\n    sha256          TEXT NOT NULL,\n    received_chunks INTEGER NOT NULL DEFAULT 0,\n    chunk_count     INTEGER NOT NULL,\n    path            TEXT NOT NULL,\n    created_at      TEXT NOT NULL,\n    PRIMARY KEY (origin, attachment_id)\n)
+table	commands	commands	CREATE TABLE commands (\n    origin            TEXT NOT NULL REFERENCES origins(origin) ON DELETE CASCADE,\n    command_id        TEXT NOT NULL,\n    conversation_id   TEXT NOT NULL,\n    client_request_id TEXT,\n    received_at       TEXT NOT NULL,\n    state             TEXT NOT NULL,\n    result_blob       BLOB,\n    PRIMARY KEY (origin, command_id)\n)
+table	conversations	conversations	CREATE TABLE conversations (\n    origin          TEXT NOT NULL REFERENCES origins(origin) ON DELETE CASCADE,\n    conversation_id TEXT NOT NULL,\n    run_path        TEXT NOT NULL CHECK (run_path IN ('resident', 'oneshot')),\n    revision        INTEGER NOT NULL DEFAULT 0,\n    generation      INTEGER NOT NULL DEFAULT 0,\n    session_id      TEXT,\n    start_blob      BLOB,\n    context_blob    BLOB,\n    created_at      TEXT NOT NULL,\n    updated_at      TEXT NOT NULL,\n    PRIMARY KEY (origin, conversation_id)\n)
+table	events	events	CREATE TABLE events (\n    origin          TEXT NOT NULL REFERENCES origins(origin) ON DELETE CASCADE,\n    conversation_id TEXT NOT NULL,\n    generation      INTEGER NOT NULL,\n    seq             INTEGER NOT NULL,\n    kind            TEXT NOT NULL,\n    payload_blob    BLOB NOT NULL,\n    created_at      TEXT NOT NULL,\n    PRIMARY KEY (origin, conversation_id, generation, seq)\n)
+table	model_messages	model_messages	CREATE TABLE model_messages (\n    origin          TEXT NOT NULL REFERENCES origins(origin) ON DELETE CASCADE,\n    conversation_id TEXT NOT NULL,\n    idx             INTEGER NOT NULL,\n    body_blob       BLOB NOT NULL,\n    PRIMARY KEY (origin, conversation_id, idx)\n)
+table	notes	notes	CREATE TABLE notes (\n    origin        TEXT NOT NULL REFERENCES origins(origin) ON DELETE CASCADE,\n    id            TEXT NOT NULL,\n    created_at_ms INTEGER NOT NULL,\n    updated_at_ms INTEGER NOT NULL,\n    note_blob     BLOB NOT NULL, pinned INTEGER NOT NULL DEFAULT 0,\n    PRIMARY KEY (origin, id)\n)
+table	origins	origins	CREATE TABLE origins (\n    origin     TEXT PRIMARY KEY NOT NULL,\n    label      TEXT NOT NULL,\n    trust_kind TEXT NOT NULL CHECK (trust_kind IN ('bundled', 'standalone', 'server')),\n    added_at   TEXT NOT NULL\n)
+table	permissions	permissions	CREATE TABLE permissions (\n    origin            TEXT NOT NULL REFERENCES origins(origin) ON DELETE CASCADE,\n    permission_id     TEXT NOT NULL,\n    conversation_id   TEXT NOT NULL,\n    turn_id           TEXT NOT NULL DEFAULT '',\n    request_hash      TEXT NOT NULL,\n    options_json      TEXT NOT NULL,\n    tool_name         TEXT NOT NULL DEFAULT '',\n    summary_blob      BLOB,\n    internal_ref_blob BLOB,\n    questions_blob    BLOB,\n    native            INTEGER NOT NULL DEFAULT 0,\n    decision          TEXT,\n    option_id         TEXT,\n    expires_at_ms     INTEGER,\n    decided_at        TEXT,\n    PRIMARY KEY (origin, permission_id)\n)
+table	schema_migrations	schema_migrations	CREATE TABLE schema_migrations (\n             version    INTEGER PRIMARY KEY NOT NULL,\n             applied_at TEXT NOT NULL\n         )
+table	secrets	secrets	CREATE TABLE secrets (\n    scope      TEXT NOT NULL,\n    name       TEXT NOT NULL,\n    value_blob BLOB NOT NULL,\n    updated_at TEXT NOT NULL,\n    PRIMARY KEY (scope, name)\n)
+table	usage	usage	CREATE TABLE usage (\n    origin               TEXT NOT NULL REFERENCES origins(origin) ON DELETE CASCADE,\n    conversation_id      TEXT,\n    turn_id              TEXT,\n    runner_id            TEXT NOT NULL,\n    model                TEXT NOT NULL DEFAULT '',\n    kind                 TEXT NOT NULL CHECK (kind IN ('turn', 'ask')),\n    input                INTEGER NOT NULL DEFAULT 0,\n    output               INTEGER NOT NULL DEFAULT 0,\n    cache_read           INTEGER NOT NULL DEFAULT 0,\n    cache_write          INTEGER NOT NULL DEFAULT 0,\n    cost_reported_micros INTEGER,\n    at_ms                INTEGER NOT NULL\n)
+table	workspaces	workspaces	CREATE TABLE workspaces (\n    origin        TEXT NOT NULL REFERENCES origins(origin) ON DELETE CASCADE,\n    workspace_id  TEXT NOT NULL,\n    key           TEXT NOT NULL,\n    root_blob     BLOB,\n    meta_blob     BLOB,\n    registered_at TEXT NOT NULL,\n    PRIMARY KEY (origin, workspace_id)\n)

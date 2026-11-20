@@ -2,15 +2,14 @@
 // write at a time; switching notes, hiding the window and leaving the page write what is pending
 // first, so nothing typed is lost to a switch or a close.
 import { useCallback, useEffect, useRef, useState } from 'react'
-import type { AppApi } from '../base/platform/api'
-import type { Note, NotePatch } from './api'
+import type { Note, NotePatch, NotesApi } from './api'
 
 /** How long typing has to pause before a write. */
 export const SAVE_AFTER_MS = 500
 
 export type SaveState = 'saved' | 'pending' | 'saving' | 'failed'
 
-export function useDraft(api: AppApi, onSaved: (note: Note) => void) {
+export function useDraft(notes: NotesApi, onSaved: (note: Note) => void) {
   const [note, setNote] = useState<Note | null>(null)
   const [title, setTitle] = useState('')
   const [body, setBody] = useState('')
@@ -46,7 +45,7 @@ export function useDraft(api: AppApi, onSaved: (note: Note) => void) {
       if (!change || !id) return
       setState('saving')
       try {
-        const stored = await api.updateNote(id, change)
+        const stored = await notes.updateNote(id, change)
         if (live.current.note?.id === id) live.current.note = stored
         setNote((n) => (n?.id === id ? stored : n))
         failed.current = null
@@ -60,7 +59,7 @@ export function useDraft(api: AppApi, onSaved: (note: Note) => void) {
       }
     })
     return writing.current
-  }, [api])
+  }, [notes])
 
   const edit = (field: 'title' | 'body', value: string) => {
     live.current[field] = value

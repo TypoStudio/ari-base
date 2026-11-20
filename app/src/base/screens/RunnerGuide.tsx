@@ -78,8 +78,8 @@ export function RunnerGuideText({ keyed }: { keyed: string | null }) {
   )
 }
 
-/** The OpenAI-compatible note under the buttons. */
-export function RunnerGuideFootnote() {
+/** The OpenAI-compatible remark under the buttons. */
+export function RunnerGuideSmallPrint() {
   const w = useWords()
   return (
     <Text type="supporting">
@@ -123,7 +123,7 @@ export function RunnerGuide({ api }: { api: AppApi }) {
             onClick={() => void action.run(() => api.openWindow('settings', { section: 'accounts' }))}
           />
         </div>
-        <RunnerGuideFootnote />
+        <RunnerGuideSmallPrint />
       </section>
     </Card>
   )

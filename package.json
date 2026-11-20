@@ -15,6 +15,7 @@
     "gen:tauri-conf": "node scripts/gen-tauri-conf.mjs",
     "test:scripts": "node --test scripts/modules.test.mjs && bash app/scripts/test-bump.sh && bash app/scripts/test-release-target.sh",
     "check:brand": "bash app/scripts/check-brand-swap.sh",
+    "check:base": "bash scripts/check-base-apart.sh",
     "modules": "node scripts/modules.mjs",
     "verify": "bash scripts/verify.sh",
     "verify:all-modules": "ARI_MODULES=all bash scripts/verify.sh"

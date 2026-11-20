@@ -266,7 +266,7 @@ async fn install_latest(app: &AppHandle, state: &SharedStandalone) -> Result<Sta
         }
     }
     result.map_err(package_error)?;
-    // The manifest returned is the archive's own, which has no notes.
+    // The manifest returned is the archive's own, which has no changelog.
     if let found @ release::Checked::Found(_) = release::check(&source).await {
         *state.checked.lock().expect("standalone lock") = found;
     }

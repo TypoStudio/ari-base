@@ -1,11 +1,10 @@
-import { useMemo, useState } from 'react'
+import { useMemo, useState, type ReactNode } from 'react'
 import { AgentLinkPolicyProvider, AgentUiI18nProvider, type Lang } from '@ari/agent-ui'
 import { Theme } from '@astryxdesign/core/theme'
 import { neutralTheme } from '@astryxdesign/theme-neutral/built'
 import { Button } from '@astryxdesign/core/Button'
 import { Text } from '@astryxdesign/core/Text'
 import type { AppApi, AppWindow } from './platform/api'
-import { Notes } from '../notes/Notes'
 import { Home } from './screens/Home'
 import { Agent } from './screens/Agent'
 import { Settings } from './screens/Settings'
@@ -15,17 +14,18 @@ import { Confirm } from './screens/Confirm'
 import { Guide } from './screens/Guide'
 import { Chat } from './screens/Chat'
 import { ErrorNotice, LangProvider, hasModule } from './ui'
-import { editorKo } from '../notes/editorKo'
-export type ScreenName = 'notes' | 'home' | 'agent' | 'settings' | 'logs' | 'standalone' | 'confirm' | 'guide' | 'chat'
+/** The base's own screens. The app's own (a feature's window) comes as `children`. */
+export type ScreenName = 'home' | 'agent' | 'settings' | 'logs' | 'standalone' | 'confirm' | 'guide' | 'chat'
+/** The design system's strings an app screen adds or replaces, by locale (`AgentUiI18nProvider`). */
+export type AstryxStrings = Partial<Record<string, Record<string, string>>>
 // The app bar of the agent module's windows — the conversation and settings windows — moves between
-// those two. The app's own window (the memo sample) is not listed: it is reached, like these from
-// it, through the native menu and the tray. The memo window carries no bar at all.
+// those two. The app's own windows are not listed: they are reached, like these from them, through
+// the native menu and the tray, and carry no bar at all.
 //
 // On macOS there is no bar: the two are the native tabs of one window (`shell/app_windows.rs`), and
 // the tab bar is how one moves between them. Not with the `servers` module, where each opens as a
 // tab of the server window the user is in and the other may not be beside it.
 export const nativeTabs = () => /\bMac/.test(navigator.userAgent) && !hasModule('servers')
-const ASTRYX_KO = { 'ko-KR': editorKo }
 const WINDOWS: [AppWindow, string, string][] = [
   ['agent', '대화', 'Conversations'],
   ['settings', '설정', 'Settings'],
@@ -33,14 +33,17 @@ const WINDOWS: [AppWindow, string, string][] = [
 export function App({
   api,
   lang,
-  screen = 'notes',
+  screen,
   mode = 'system',
+  astryx,
+  children,
 }: {
   api: AppApi
   lang: Lang
-  screen?: ScreenName
   mode?: 'light' | 'dark' | 'system'
-}) {
+  /** What an app screen adds to the design system's strings. */
+  astryx?: AstryxStrings
+} & ({ screen: ScreenName; children?: undefined } | { screen?: undefined; children: ReactNode })) {
   const [page, setPage] = useState(screen)
   const [linkError, setLinkError] = useState<unknown>(null)
   const policy = useMemo(
@@ -56,7 +59,7 @@ export function App({
     <Theme theme={neutralTheme} mode={mode}>
       <AgentUiI18nProvider
         lang={lang}
-        astryxOverrides={ASTRYX_KO}
+        astryxOverrides={astryx}
         messages={{
           'settings.mcp': lang === 'ko' ? '앱 도구' : 'App tools',
           'settings.mcpHint':
@@ -107,8 +110,8 @@ export function App({
                 </header>
               )}
               <ErrorNotice error={linkError} />
-              {page === 'notes' ? (
-                <Notes api={api} />
+              {children !== undefined ? (
+                children
               ) : page === 'home' ? (
                 <Home api={api} onAgent={() => setPage('agent')} />
               ) : page === 'agent' ? (

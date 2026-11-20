@@ -54,8 +54,8 @@ fn fixture(session: &str) -> Fixture {
     conversations::set_session_id(ctx.as_ref(), BUNDLED_ORIGIN, CONV, session).expect("session");
     let schema = json!({ "type": "object", "properties": { "title": { "type": "string" } }, "required": ["title"], "additionalProperties": false });
     let host = FakeToolHost::new(vec![
-        FakeToolHost::tool("add_note", true, schema),
-        FakeToolHost::tool("list_notes", false, json!({ "type": "object", "additionalProperties": false })),
+        FakeToolHost::tool("add_item", true, schema),
+        FakeToolHost::tool("list_items", false, json!({ "type": "object", "additionalProperties": false })),
     ]);
     ctx.set_tool_host(BUNDLED_ORIGIN, Some(host.clone() as Arc<dyn ToolHost>));
     let shared: SharedRuntime = ctx.clone();
@@ -109,15 +109,15 @@ async fn a_capability_holder_gets_the_agents_prompt_and_nothing_more() {
         .iter()
         .map(|t| (t["name"].as_str().unwrap(), t["annotations"]["readOnlyHint"].as_bool().unwrap()))
         .collect();
-    assert_eq!(listed, [("add_note", false), ("list_notes", true)]);
+    assert_eq!(listed, [("add_item", false), ("list_items", true)]);
 
-    let read = json_of(post(&f.url, rpc("tools/call", json!({ "name": "list_notes", "arguments": {} }))).await).await;
+    let read = json_of(post(&f.url, rpc("tools/call", json!({ "name": "list_items", "arguments": {} }))).await).await;
     assert_eq!(read["result"]["isError"], false, "{read}");
 
     let url = f.url.clone();
-    let write = tokio::spawn(async move { post(&url, rpc("tools/call", json!({ "name": "add_note", "arguments": { "title": "from a shell" } }))).await });
+    let write = tokio::spawn(async move { post(&url, rpc("tools/call", json!({ "name": "add_item", "arguments": { "title": "from a shell" } }))).await });
     let record = f.wait_for_prompt().await;
-    assert_eq!(record.tool_name, "add_note");
+    assert_eq!(record.tool_name, "add_item");
     assert!(record.summary.contains("\"title\": \"from a shell\""), "{}", record.summary);
     tokio::time::sleep(Duration::from_millis(100)).await;
     assert!(!write.is_finished(), "the call waits for the person");
@@ -137,7 +137,7 @@ async fn a_capability_holder_gets_the_agents_prompt_and_nothing_more() {
     // Outside the list or the schema: refused before anyone is asked.
     let unknown = json_of(post(&f.url, rpc("tools/call", json!({ "name": "rm", "arguments": {} }))).await).await;
     assert!(unknown["result"]["content"][0]["text"].as_str().unwrap().starts_with("Unknown tool"), "{unknown}");
-    let invalid = json_of(post(&f.url, rpc("tools/call", json!({ "name": "add_note", "arguments": { "title": 1 } }))).await).await;
+    let invalid = json_of(post(&f.url, rpc("tools/call", json!({ "name": "add_item", "arguments": { "title": 1 } }))).await).await;
     assert!(invalid["result"]["content"][0]["text"].as_str().unwrap().starts_with("Invalid arguments"), "{invalid}");
     assert_eq!(f.host.calls().len(), 2);
     mcp_proxy::release(&f.url);
@@ -162,7 +162,7 @@ async fn only_the_tool_methods_are_served() {
     let huge = post(&f.url, format!("{{\"pad\":\"{}\"}}", "x".repeat(1024 * 1024 + 1))).await;
     assert_eq!(huge.status(), 413);
     // A notification named tools/call executes nothing.
-    let notice = post(&f.url, json!({ "jsonrpc": "2.0", "method": "tools/call", "params": { "name": "list_notes" } }).to_string()).await;
+    let notice = post(&f.url, json!({ "jsonrpc": "2.0", "method": "tools/call", "params": { "name": "list_items" } }).to_string()).await;
     assert_eq!(notice.status(), 202);
 
     let init = json_of(post(&f.url, rpc("initialize", json!({ "protocolVersion": "2025-06-18", "capabilities": {}, "clientInfo": { "name": "t", "version": "1" } }))).await).await;
@@ -179,7 +179,7 @@ async fn a_request_that_goes_away_closes_its_prompt() {
     let f = fixture("session-gone");
     let mut events = f.ctx.events().subscribe(EventFilter::Conversation { deployment_id: BUNDLED_ORIGIN.into(), conversation_id: CONV.into() });
     let url = f.url.clone();
-    let write = tokio::spawn(async move { post(&url, rpc("tools/call", json!({ "name": "add_note", "arguments": { "title": "x" } }))).await });
+    let write = tokio::spawn(async move { post(&url, rpc("tools/call", json!({ "name": "add_item", "arguments": { "title": "x" } }))).await });
     let record = f.wait_for_prompt().await;
     write.abort(); // the client hangs up
     let mut closed = false;
@@ -211,7 +211,7 @@ async fn a_session_without_a_conversation_gets_no_tools() {
     let stray = mcp_proxy::register(&ctx, BUNDLED_ORIGIN, "session-of-nobody", "ari-00000002", Arc::clone(&f.gate)).expect("register");
     let tools = json_of(post(&stray, rpc("tools/list", json!({}))).await).await;
     assert_eq!(tools["result"]["tools"], json!([]), "{tools}");
-    let call = json_of(post(&stray, rpc("tools/call", json!({ "name": "list_notes", "arguments": {} }))).await).await;
+    let call = json_of(post(&stray, rpc("tools/call", json!({ "name": "list_items", "arguments": {} }))).await).await;
     assert_eq!(call["result"]["content"][0]["text"], "No tools are available.");
     assert!(f.host.calls().is_empty());
     mcp_proxy::release(&stray);

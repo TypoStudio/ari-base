@@ -22,7 +22,7 @@
 //                           thread/tokenUsage/updated | turn/completed
 //   ← item/*/requestApproval   request — the client must answer with a decision
 //
-// Note the framing: codex omits the `"jsonrpc"` member on everything it writes, and ignores
+// Mind the framing: codex omits the `"jsonrpc"` member on everything it writes, and ignores
 // it on everything it reads. Requests are `{id, method, params}`, notifications drop the id.
 //
 // Like `acp`, this module is pure message construction and classification; the process, the

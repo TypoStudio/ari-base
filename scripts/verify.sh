@@ -47,6 +47,7 @@ fi
 step "scripts and brand"
 yarn test:scripts
 yarn check:brand
+yarn check:base
 
 step "cargo check --all-targets (warnings fail)"
 LOG="$(mktemp)"

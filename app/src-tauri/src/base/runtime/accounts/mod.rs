@@ -293,12 +293,12 @@ pub fn limited(runner_id: &str) -> bool {
 /// A CLI said the account reached a limit: `transports::cli` calls this when a failed run's stderr
 /// carries a limit line. Which line each CLI really emits is not verified against a real limit
 /// (plan §5.6); the recognition is the one the failure message already used.
-pub fn note_limit(runner_id: &str, at_ms: u64) {
+pub fn record_limit(runner_id: &str, at_ms: u64) {
     statuses().entry(runner_id.to_string()).or_default().limited_at_ms = Some(at_ms);
 }
 
 /// A turn on the account succeeded: whatever limit was reported is over.
-pub fn note_turn_succeeded(runner_id: &str) {
+pub fn record_turn_succeeded(runner_id: &str) {
     if let Some(status) = statuses().get_mut(runner_id) {
         status.limited_at_ms = None;
     }

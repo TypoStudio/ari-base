@@ -1,5 +1,10 @@
-/* The memo sample's styles, after the base's (`base/styles.css`): imported by its screen (Notes.tsx).
-   Every page carries them — the pages share one stylesheet — so each rule names a memo class. */
+/* The memo sample's styles, after the base's (`base/styles.css`): imported by its screen (Notes.tsx),
+   so only the pages that show it carry them. */
+@import '@astryxdesign/richtext/richtext.css';
+/* The rich text editor's hint is as faint as every other field's (the base's `::placeholder`). */
+[data-lexical-editor] + [aria-hidden='true'] > [aria-hidden='true'] {
+  color: var(--screen-placeholder) !important;
+}
 /* Notes: the list on the canvas, the open note on one surface panel beside it. */
 .notes-app {
   display: grid;

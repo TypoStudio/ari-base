@@ -169,7 +169,7 @@ impl EventLog {
                 .optional()?
                 .unwrap_or(0);
 
-            // §4.3 — from 0, no gaps. See the module note on the difference from `append_event`.
+            // §4.3 — from 0, no gaps. See the module documentation on the difference from `append_event`.
             let seq: i64 = conn.query_row(
                 "SELECT COALESCE(MAX(seq) + 1, 0) FROM events
                  WHERE origin = ?1 AND conversation_id = ?2 AND generation = ?3",

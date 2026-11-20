@@ -24,9 +24,9 @@ describe('createStoreAgent', () => {
     const { agent, transport } = agentOver()
     const start = vi.spyOn(transport, 'startSession')
 
-    const id = await agent.start({ context: { kind: 'note', id: '7', title: '장보기' }, instructions: 'note 7 을 list_notes 로 읽어라', prompt: '시작' })
+    const id = await agent.start({ context: { kind: 'doc', id: '7', title: '장보기' }, instructions: 'doc 7 을 read_doc 로 읽어라', prompt: '시작' })
 
-    expect(start).toHaveBeenCalledWith({ runnerId: 'rnr_claude', context: { kind: 'note', id: '7', title: '장보기' }, instructions: 'note 7 을 list_notes 로 읽어라' })
+    expect(start).toHaveBeenCalledWith({ runnerId: 'rnr_claude', context: { kind: 'doc', id: '7', title: '장보기' }, instructions: 'doc 7 을 read_doc 로 읽어라' })
     expect(transport.prompts).toEqual([{ sessionId: id, text: '시작' }])
     expect(agent.sessions.getSnapshot().map((s) => s.id)).toEqual([id])
   })
@@ -34,9 +34,9 @@ describe('createStoreAgent', () => {
   it('starts under the id the caller keeps, and answers the conversation the app already has under it rather than a second one', async () => {
     const { agent, transport } = agentOver()
     const start = vi.spyOn(transport, 'startSession')
-    const id = await agent.start({ conversationId: 'conv_kept', context: { kind: 'note', id: '7', title: '장보기' } })
+    const id = await agent.start({ conversationId: 'conv_kept', context: { kind: 'doc', id: '7', title: '장보기' } })
     expect(id).toBe('conv_kept')
-    expect(start).toHaveBeenCalledWith({ conversationId: 'conv_kept', runnerId: 'rnr_claude', context: { kind: 'note', id: '7', title: '장보기' } })
+    expect(start).toHaveBeenCalledWith({ conversationId: 'conv_kept', runnerId: 'rnr_claude', context: { kind: 'doc', id: '7', title: '장보기' } })
 
     // Another window started this one; the app refuses the id, and this window had not listed it.
     transport.sessions.push({ id: 'conv_elsewhere', runnerId: 'rnr_claude', model: '', status: 'running', createdAt: 2, lastActivityAt: 2 })
@@ -126,21 +126,21 @@ describe('createStoreAgent', () => {
     const { agent, transport, sessions } = agentOver()
     await sessions.init()
     const done: unknown[] = []
-    const off = agent.onToolDone('add_note', (e) => done.push(e))
+    const off = agent.onToolDone('save_item', (e) => done.push(e))
     const emit = (event: Record<string, unknown>) => transport.emit('session/event', 'c', { sessionId: 'c', event })
     const call = (id: string, toolName: string, source?: 'host') => {
       emit({ type: 'relay', channel: 'tool-call', toolUseId: id, toolName, input: {}, ...(source ? { source } : {}) })
       emit({ type: 'relay', channel: 'tool-result', toolUseId: id, ok: true, text: '{"id":3}' })
     }
 
-    call('t1', 'add_note', 'host')
-    call('t2', 'add_note') // a runner's own tool that happens to share the name
-    call('t3', 'mcp__ari__add_note') // the suffix rule is gone: names are the host's own
-    call('t4', 'list_notes', 'host')
+    call('t1', 'save_item', 'host')
+    call('t2', 'save_item') // a runner's own tool that happens to share the name
+    call('t3', 'mcp__ari__save_item') // the suffix rule is gone: names are the host's own
+    call('t4', 'list_items', 'host')
     off()
-    call('t5', 'add_note', 'host')
+    call('t5', 'save_item', 'host')
 
-    expect(done).toEqual([{ sessionId: 'c', name: 'add_note', source: 'host', ok: true, result: 'id: 3' }])
+    expect(done).toEqual([{ sessionId: 'c', name: 'save_item', source: 'host', ok: true, result: 'id: 3' }])
   })
 
   it('probes runners: ready with the version, missing, then an error', async () => {

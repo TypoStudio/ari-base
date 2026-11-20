@@ -4,6 +4,13 @@ mod command_names {
     include!("src/base/command_names.rs");
 }
 
+/// The app's own feature's command group: the file `lib.rs`'s `APP_FEATURE` takes its `commands`
+/// from. Like `lib.rs`, this is where the base and the feature are put together.
+const FEATURE_COMMAND_NAMES: &str = "src/notes/command_names.rs";
+mod feature_command_names {
+    include!("src/notes/command_names.rs");
+}
+
 /// The optional modules this build carries, from the Cargo features. `scripts/modules.mjs` is the
 /// resolver every other consumer uses; `modules()` below repeats its rules so a build whose features
 /// differ from `brand.json` (or from `ARI_MODULES`) stops here instead of shipping a binary whose
@@ -120,13 +127,27 @@ fn verify_command_list(features: &[&str]) -> Vec<&'static str> {
         }
     }
 
-    let listed = command_names::registered(features.contains(&"servers"), features.contains(&"standalone"));
+    let mut listed = command_names::registered(features.contains(&"servers"), features.contains(&"standalone"));
+    // The feature's commands are its page's alone (`window_login::passes_gate`): one that is also the
+    // base's would take the base command's gate away.
+    let shared: Vec<&&str> = feature_command_names::COMMANDS.iter().filter(|c| command_names::ALL.contains(c)).collect();
+    if !shared.is_empty() {
+        panic!("{FEATURE_COMMAND_NAMES} names commands of the base: {shared:?}");
+    }
+    listed.extend(feature_command_names::COMMANDS);
     let missing: Vec<&String> = registered.iter().filter(|c| !listed.contains(&c.as_str())).collect();
     let extra: Vec<&&str> = listed.iter().filter(|c| !registered.iter().any(|r| r == **c)).collect();
 
+    // What the invoke handler registers beyond the base: the feature's commands, which the base's
+    // gate holds to the feature's page whatever the feature lists, and which a test of the base holds
+    // equal to `AppFeature::commands`.
+    let beyond_base: Vec<&str> =
+        registered.iter().map(String::as_str).filter(|c| !command_names::ALL.contains(c)).collect();
+    println!("cargo:rustc-env=ARI_FEATURE_COMMANDS={}", beyond_base.join(","));
+
     if !missing.is_empty() || !extra.is_empty() {
         panic!(
-            "src/base/command_names.rs is out of sync with generate_handler! in src/lib.rs (modules {features:?})\n  \
+            "src/base/command_names.rs and {FEATURE_COMMAND_NAMES} are out of sync with generate_handler! in src/lib.rs (modules {features:?})\n  \
              registered but not listed (would be denied by the ACL at runtime): {missing:?}\n  \
              listed but not registered (stale): {extra:?}"
         );
@@ -145,6 +166,7 @@ fn main() {
     let commands: &'static [&'static str] = Vec::leak(verify_command_list(&features));
     println!("cargo:rerun-if-changed=src/lib.rs");
     println!("cargo:rerun-if-changed=src/base/command_names.rs");
+    println!("cargo:rerun-if-changed={FEATURE_COMMAND_NAMES}");
     tauri_build::try_build(
         tauri_build::Attributes::new()
             .app_manifest(tauri_build::AppManifest::new().commands(commands)),

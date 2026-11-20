@@ -90,7 +90,7 @@ pub(super) fn standard(req: &Request) -> Response {
 }
 
 pub(super) fn tool() -> Value {
-    json!({"name":"add_note", "description":"Add a note", "inputSchema":{"type":"object","additionalProperties":false}, "annotations":{"readOnlyHint":false}})
+    json!({"name":"add_item", "description":"Add an item", "inputSchema":{"type":"object","additionalProperties":false}, "annotations":{"readOnlyHint":false}})
 }
 
 pub(super) struct Server {

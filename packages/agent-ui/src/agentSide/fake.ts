@@ -7,18 +7,39 @@ import type { ChatSessionView, PermissionRequestView, SentAttachmentView, Sessio
 import type { TranscriptTurn } from '@ari/agent-client'
 import type { AgentSide, ConversationView, JsonSchema, ReadableStore, RunnerStatus, StartConversation, TargetView, ToolDone } from './agentSide'
 
+type Subject = NonNullable<StartConversation['context']>
+
+/** One turn of a conversation, as the host's script (`reply`) sees and plays it. */
+export interface FakeTurn {
+  /** What the user wrote. */
+  text: string
+  /** What the conversation is about. */
+  context?: Subject
+  /** Streams a reply. */
+  say(text: string): Promise<void>
+  /** Calls one of `tools` behind a permission prompt: true when it was allowed and succeeded. */
+  call(name: string, args: Record<string, unknown>): Promise<boolean>
+  /** The user stopped the turn. */
+  stopped(): boolean
+}
+
 export interface FakeAgentOptions {
   inApp?: boolean
   lang?: 'ko' | 'en'
   /** Pause between streamed pieces. 0 in tests. */
   stepMs?: number
-  /**
-   * What the agent can call. A call to a tool that is here first asks for permission — `add_note`,
-   * and `update_note` (after `read_note`, which does not ask) in a conversation about a note.
-   */
+  /** The host's tools the agent can call (`FakeTurn.call`, which first asks for permission). */
   tools?: Record<string, (args: Record<string, unknown>) => Promise<unknown>>
-  /** Start with two finished conversations, so the dashboard has something to count. */
-  seed?: boolean
+  /**
+   * What the agent does in a turn: the host's script over its own tools. Without one it answers in
+   * words only.
+   */
+  reply?: (turn: FakeTurn) => Promise<void>
+  /**
+   * Start with two finished conversations, so the dashboard has something to count — about these
+   * subjects, or (`true`) two of its own.
+   */
+  seed?: boolean | readonly Subject[]
   /** This origin's workspaces, for a folder picker. */
   workspaces?: WorkspaceFolderView[]
 }
@@ -51,8 +72,6 @@ const RUNNERS: RunnerStatus[] = [
   { id: 'gemini', name: 'Gemini CLI', models: [], protocol: 'acp', state: 'missing', detail: 'gemini: command not found' },
 ]
 
-const wantsNote = (text: string) => /note|메모|저장|save|add|추가/i.test(text)
-const wantsEdit = (text: string) => /고쳐|고치|수정|바꿔|다듬|rewrite|revise|fix|edit|change/i.test(text)
 
 export function createFakeAgent(opts: FakeAgentOptions = {}): AgentSide {
   const ko = (opts.lang ?? 'ko') === 'ko'
@@ -121,24 +140,6 @@ export function createFakeAgent(opts: FakeAgentOptions = {}): AgentSide {
     }
   }
 
-  const addNoteWithPermission = (id: string, title: string) =>
-    callWithPermission(id, 'add_note', { title, body: ko ? '대화 중에 에이전트가 남긴 메모입니다.' : 'Left by the agent during a conversation.' })
-
-  /**
-   * The note the conversation is about, rewritten: the line the user pointed at (the quote leading
-   * their message) is set in bold, or a line is added at the end when there is none to find.
-   */
-  async function reviseNote(id: string, noteId: string, text: string) {
-    const read = (await tools.read_note!({ id: noteId })) as { note?: { body?: unknown } }
-    const body = typeof read.note?.body === 'string' ? read.note.body : ''
-    const line = /^> (.+)$/m.exec(text)?.[1]?.trim()
-    const lines = body.split('\n')
-    const at = line ? lines.findIndex((l) => l.includes(line)) : -1
-    if (at >= 0) lines[at] = lines[at]!.replace(line!, `**${line}**`)
-    else lines.push(ko ? '에이전트가 더한 줄입니다.' : 'A line the agent added.')
-    return callWithPermission(id, 'update_note', { id: noteId, body: lines.join('\n') })
-  }
-
   async function callWithPermission(id: string, name: string, args: Record<string, unknown>) {
     const key = nextKey()
     push(id, { kind: 'tool', key, name, input: args })
@@ -186,18 +187,9 @@ export function createFakeAgent(opts: FakeAgentOptions = {}): AgentSide {
       await pause(3)
       update(id, () => ({ session: { awaitingReply: false } }))
       const context = viewOf(id).getSnapshot()?.session.context
-      const about = context?.title
-      if (context?.kind === 'note' && wantsEdit(text) && tools.read_note && tools.update_note) {
-        await stream(id, ko ? '메모를 읽고 고치겠습니다.' : "I'll read the note and change it.")
-        const saved = !l.stopped && (await reviseNote(id, context.id, text))
-        if (!l.stopped) await stream(id, saved ? (ko ? '메모를 고쳤습니다.' : 'The note is changed.') : ko ? '메모는 고치지 않았습니다.' : 'I did not change the note.')
-      } else if (wantsNote(text) && tools.add_note) {
-        await stream(id, ko ? '좋습니다. 이어서 할 일을 메모로 남기겠습니다.' : "Sure. I'll leave a follow-up note.")
-        const saved = !l.stopped && (await addNoteWithPermission(id, about ? (ko ? `후속: ${about}` : `Follow-up: ${about}`) : ko ? '새 메모' : 'New note'))
-        if (!l.stopped) await stream(id, saved ? (ko ? '메모를 저장했습니다.' : 'The note is saved.') : ko ? '메모는 저장하지 않았습니다.' : 'I did not save the note.')
-      } else {
-        await stream(id, about ? (ko ? `"${about}" 메모에 대해 말씀하셨습니다. 메모를 하나 남겨 드릴까요? "메모 남겨 줘"라고 해 주세요.` : `You asked about the note "${about}". Shall I leave a note? Say "add a note".`) : ko ? '네, 듣고 있습니다.' : "Yes, I'm listening.")
-      }
+      if (opts.reply)
+        await opts.reply({ text, context, say: (t) => stream(id, t), call: (name, args) => callWithPermission(id, name, args), stopped: () => l.stopped })
+      else await stream(id, context?.title ? (ko ? `"${context.title}"에 대해 말씀하셨습니다.` : `You asked about "${context.title}".`) : ko ? '네, 듣고 있습니다.' : "Yes, I'm listening.")
       push(id, { kind: 'turnEnd', key: nextKey(), outcome: l.stopped ? 'interrupted' : 'completed' })
       const ended = viewOf(id).getSnapshot()?.session.status === 'exited'
       update(id, () => ({ session: { status: ended ? 'exited' : 'idle', awaitingReply: false, turnStartedAt: null } }))
@@ -206,10 +198,17 @@ export function createFakeAgent(opts: FakeAgentOptions = {}): AgentSide {
 
   if (opts.seed) {
     const today = new Date().setHours(9, 0, 0, 0)
-    for (const [i, title] of [ko ? '이번 주 할 일 정리' : 'This week, sorted', ko ? '회의록 다듬기' : 'Meeting notes, tidied'].entries()) {
+    const subjects: readonly Subject[] =
+      opts.seed === true
+        ? [
+            { kind: 'topic', id: '1', title: ko ? '이번 주 할 일 정리' : 'This week, sorted' },
+            { kind: 'topic', id: '2', title: ko ? '회의록 다듬기' : 'Minutes, tidied' },
+          ]
+        : opts.seed
+    for (const [i, context] of subjects.slice(0, 2).entries()) {
       const id = `seed-${i + 1}`
-      create(id, { context: { kind: 'note', id: String(i + 1), title } }, 'exited', today - i * 86_400_000)
-      push(id, { kind: 'user', key: nextKey(), text: title }, { kind: 'assistant', key: nextKey(), text: ko ? '정리했습니다.' : 'Done.' }, { kind: 'turnEnd', key: nextKey(), outcome: 'completed' })
+      create(id, { context }, 'exited', today - i * 86_400_000)
+      push(id, { kind: 'user', key: nextKey(), text: context.title ?? '' }, { kind: 'assistant', key: nextKey(), text: ko ? '정리했습니다.' : 'Done.' }, { kind: 'turnEnd', key: nextKey(), outcome: 'completed' })
       live.get(id)!.lastActivityAt = today - i * 86_400_000
     }
     summaries()

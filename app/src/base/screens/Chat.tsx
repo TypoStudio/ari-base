@@ -71,7 +71,7 @@ export function Chat({ api }: { api: AppApi }) {
       ) : (
         <EmptyState
           title={w('여기에 대화가 열립니다', 'The conversation opens here')}
-          description={w('메모의 줄에서 에이전트를 부르십시오.', 'Ask the agent from a line of a note.')}
+          description={w('화면의 줄에서 에이전트를 부르십시오.', 'Ask the agent from a line on a screen.')}
         />
       )}
     </main>

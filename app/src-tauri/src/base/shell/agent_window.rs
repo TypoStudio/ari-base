@@ -4,8 +4,8 @@
 //! **Who** (design §5.1, security review §4.2). Two levels, decided by [`decide`] from what the
 //! window system reported and nothing a page or a server says:
 //!
-//! - **T1** — the app's own bundled page in the memo (notes), agent or settings window, or (with the
-//!   `servers` module) a server window. The window's
+//! - **T1** — the app's own bundled page in the app's feature's window, the agent, settings or chat
+//!   window, or (with the `servers` module) a server window. The window's
 //!   committed document must be a bundled page (`window_login::on_bundled_page`, asked positively;
 //!   a window with no server document, `about:blank` or a `blob:` is not one). Filed under the fixed
 //!   pseudo-origin `origins::BUNDLED_ORIGIN`.
@@ -151,12 +151,12 @@ pub enum Trust {
 }
 
 /// The windows a bundled page takes the agent in: the agent, settings and chat windows (the chat
-/// window is the small chat a line of a note opens), the memo window, and the server windows with that
-/// module. Not the runner guide, the confirmation or log window, and not an external window,
+/// window is the small chat the feature's page opens), the feature's windows, and the server windows
+/// with that module. Not the runner guide, the confirmation or log window, and not an external window,
 /// whatever page they show.
 fn takes_the_agent(label: &str) -> bool {
     use super::app_windows::AppWindow;
-    is_server_window(label) || matches!(AppWindow::from_label(label), Some(AppWindow::Agent | AppWindow::Settings | AppWindow::Notes | AppWindow::Chat))
+    is_server_window(label) || matches!(AppWindow::from_label(label), Some(AppWindow::Agent | AppWindow::Settings | AppWindow::App | AppWindow::Chat))
 }
 
 /// A window that shows servers. None without the `servers` module, so no web origin is ever a
@@ -530,21 +530,12 @@ mod tests {
             // T1.
             ("settings", BUNDLED, true, false, Ok(Trust::Bundled)),
             ("agent", BUNDLED, true, true, Ok(Trust::Bundled)),
-            // The small chat window a line of a note opens.
+            // The small chat window the feature's page opens.
             ("chat", BUNDLED, true, false, Ok(Trust::Bundled)),
             ("chat", BUNDLED, false, false, Err(Refusal::NotServerWindow)),
             ("chat", OWN, false, true, Err(Refusal::NotServerWindow)),
-            // The memo window holds a small chat, and so does each further memo tab.
-            ("notes", BUNDLED, true, false, Ok(Trust::Bundled)),
-            ("notes-2", BUNDLED, true, false, Ok(Trust::Bundled)),
-            ("notes-12", BUNDLED, true, false, Ok(Trust::Bundled)),
-            // A label of the memo pattern the app never makes is no window of the app's.
-            ("notes-13", BUNDLED, true, false, Err(Refusal::NotServerWindow)),
-            ("notes-x", BUNDLED, true, false, Err(Refusal::NotServerWindow)),
             // The runner guide does not take the agent.
             ("guide", BUNDLED, true, false, Err(Refusal::NotServerWindow)),
-            ("notes", BUNDLED, false, false, Err(Refusal::NotServerWindow)),
-            ("notes-2", BUNDLED, false, false, Err(Refusal::NotServerWindow)),
             ("agent", BUNDLED, false, true, Err(Refusal::NotServerWindow)),
             ("confirm", BUNDLED, true, false, Err(Refusal::NotServerWindow)),
             ("logs", BUNDLED, true, false, Err(Refusal::NotServerWindow)),
@@ -553,7 +544,6 @@ mod tests {
             ("", BUNDLED, true, false, Err(Refusal::NotServerWindow)),
             // No app window is a server window, whatever its document.
             ("settings", OWN, false, true, Err(Refusal::NotServerWindow)),
-            ("notes", OWN, false, true, Err(Refusal::NotServerWindow)),
             ("agent", "https://issue.example.com", true, true, Err(Refusal::NotServerWindow)),
             ("ext-1", OWN, false, true, Err(Refusal::NotServerWindow)),
             ("confirm", OWN, false, true, Err(Refusal::NotServerWindow)),
@@ -565,6 +555,18 @@ mod tests {
                 *expected,
                 "{label} on {origin:?}, bundled {bundled_now}, own {own}"
             );
+        }
+        // The feature's window holds a small chat, and so does each further one; a label of its
+        // pattern the app never makes is no window of the app's.
+        let f = crate::feature::app();
+        let windows = std::iter::once(f.label.to_string()).chain((2..=f.max_windows).map(|n| f.window_label(n)));
+        for label in windows {
+            assert_eq!(decide(&label, &doc(BUNDLED), true, false), Ok(Trust::Bundled), "{label}");
+            assert_eq!(decide(&label, &doc(BUNDLED), false, false), Err(Refusal::NotServerWindow), "{label}");
+            assert_eq!(decide(&label, &doc(OWN), false, true), Err(Refusal::NotServerWindow), "{label}");
+        }
+        for label in [f.window_label(f.max_windows + 1), format!("{}-x", f.label)] {
+            assert_eq!(decide(&label, &doc(BUNDLED), true, false), Err(Refusal::NotServerWindow), "{label}");
         }
     }
 
@@ -614,7 +616,7 @@ mod tests {
     #[cfg(not(feature = "standalone"))]
     #[test]
     fn without_the_module_nothing_but_the_bundled_origin_is_ever_trusted() {
-        let labels = ["main", "server-1", "server-3", "settings", "notes", "agent", "logs", "confirm", "ext-1", "t-x", ""];
+        let labels = ["main", "server-1", "server-3", "settings", crate::feature::app().label, "agent", "logs", "confirm", "ext-1", "t-x", ""];
         let origins = [
             "http://127.0.0.1:20000",
             "http://localhost:5173",
@@ -657,10 +659,10 @@ mod tests {
     fn an_approval_is_not_left_for_a_document_that_moved_on_meanwhile() {
         let browsers = ApprovedBrowsers::new();
         let label = "server-aw-race";
-        window_login::note_commit(label, &Url::parse(A).unwrap(), false);
+        window_login::record_commit(label, &Url::parse(A).unwrap(), false);
         let read = window_login::current_document(label).unwrap();
         // The page reloads between the checks and the install.
-        window_login::note_commit(label, &Url::parse(A).unwrap(), false);
+        window_login::record_commit(label, &Url::parse(A).unwrap(), false);
         assert_eq!(
             install_if_current(&browsers, label, read, entry("brw_old")).map(|_| ()),
             Err(Refusal::DocumentChanged)
@@ -686,12 +688,12 @@ mod tests {
     fn a_page_cannot_attach_under_a_key_id_another_window_holds() {
         let browsers = ApprovedBrowsers::new();
         let other = "server-aw-key-other";
-        window_login::note_commit(other, &Url::parse(A).unwrap(), false);
+        window_login::record_commit(other, &Url::parse(A).unwrap(), false);
         let theirs = window_login::current_document(other).unwrap();
         assert!(install_if_current(&browsers, other, theirs, entry("brw_taken")).is_ok());
 
         let label = "server-aw-key";
-        window_login::note_commit(label, &Url::parse(A).unwrap(), false);
+        window_login::record_commit(label, &Url::parse(A).unwrap(), false);
         let doc = window_login::current_document(label).unwrap();
         assert_eq!(
             install_if_current(&browsers, label, doc, entry("brw_taken")).map(|_| ()),

@@ -1,6 +1,7 @@
-// The dashboard (F4): session tiles and runners, which need the agent, and the notes card, which
-// shows how a feature of this app meets the agent in both directions.
-import { useEffect, useState } from 'react'
+// The dashboard (F4): session tiles and runners, which need the agent, and below them the cards of
+// the app's features (`cards`, from whoever composes the app), which show how a feature meets the
+// agent in both directions.
+import { useEffect, useState, type ReactNode } from 'react'
 import { Banner } from '@astryxdesign/core/Banner'
 import { Button } from '@astryxdesign/core/Button'
 import { Card } from '@astryxdesign/core/Card'
@@ -13,12 +14,11 @@ import { Text } from '@astryxdesign/core/Text'
 import { VStack } from '@astryxdesign/core/VStack'
 import type { RunnerStatus } from '../agent/agent'
 import { useAgent, useStore } from '../agent/AgentProvider'
-import { NotesCard } from '../../notes/NotesCard'
 import { OutsideNotice } from '../OutsideNotice'
 import { matchesFilter, SESSION_FILTERS } from '../sessions/filters'
 import { useText } from '../text'
 
-export function Dashboard() {
+export function Dashboard({ cards }: { cards?: ReactNode }) {
   const t = useText()
   const agent = useAgent()
   return (
@@ -32,7 +32,7 @@ export function Dashboard() {
       ) : (
         <OutsideNotice />
       )}
-      <NotesCard />
+      {cards}
     </VStack>
   )
 }
@@ -66,7 +66,7 @@ function Runners() {
   const agent = useAgent()
   const runners = useStore(agent.runners)
   const [failed, setFailed] = useState(false)
-  const reporting = (action: () => Promise<void>) => () => action().then(() => setFailed(false), () => setFailed(true))
+  const reporting = (action: () => Promise<unknown>) => () => action().then(() => setFailed(false), () => setFailed(true))
   useEffect(() => void reporting(() => agent.probeRunners())(), [agent])
   return (
     <Card>

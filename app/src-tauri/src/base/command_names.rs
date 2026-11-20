@@ -5,14 +5,13 @@
 // Declaring the app's commands in `build.rs` (`AppManifest::commands`) is what turns Tauri's ACL on
 // for them: from then on nothing reaches a command without a capability naming its `allow-<command>`
 // permission, local pages included. So each command here belongs to the group of pages it exists
-// for, and each group is the permission list of one capability — a test holds them equal (the notes,
-// agent and guide windows' files are the union of the groups their page uses, listed in the same test):
+// for, and each group is the permission list of one capability — a test holds them equal (the agent
+// and guide windows' files, and the app's feature's, are the union of the groups their page uses):
 //
 //   APP_WINDOWS       capabilities/default.json                   settings          local pages
 //   APP_NAV           capabilities/app-nav.json                   settings          local pages
 //                     capabilities/agent.json, guide.json         agent, guide      local pages
-//   NOTES             capabilities/notes.json                     notes             local pages
-//   CHAT_NAV          capabilities/notes.json                     notes             local pages
+//   CHAT_NAV          the feature's capability file               its windows       local pages
 //   CHAT_WINDOW       capabilities/chat.json (with AGENT_LOCAL,   chat              local pages
 //                     UI_BOOT)
 //   RUNNER_GUIDE      capabilities/guide.json (with APP_NAV,      guide             local pages
@@ -20,9 +19,9 @@
 //   CONFIRM           capabilities/confirm.json                   confirm           local pages
 //   LOGS              capabilities/logs.json                      logs              local pages
 //   UI_BOOT           capabilities/ui-boot.json                   settings, confirm, logs (and
-//                     notes.json, agent.json, guide.json; modules/servers/…/ui-boot.json: main, server-*)
+//                     agent.json, guide.json, the feature's; modules/servers/…/ui-boot.json: main, server-*)
 //   AGENT_LOCAL       capabilities/agent-local.json               settings          local pages
-//                     (agent.json, notes.json, chat.json: agent, notes, chat; modules/servers/…/agent-local.json: main, server-*)
+//                     (agent.json, chat.json, the feature's: agent, chat, its windows; modules/servers/…/agent-local.json: main, server-*)
 //   PICKER            modules/servers/…/shell-picker.json         main, server-*    local pages
 //   CONNECTED_SERVER  servers::server_capability                  main, server-*    one remote origin
 //   STANDALONE_PAGE   modules/standalone/…/standalone.json        main, server-*    local pages
@@ -36,15 +35,20 @@
 //
 // An external window (`ext-*`) shows a third-party page and is granted nothing.
 //
-// `build.rs` reads the `generate_handler!` list out of lib.rs and compares it with ALL below, so
-// adding a command without listing it here stops the build. A listed command nobody is granted is
-// refused at runtime.
+// The app's own feature (`feature::AppFeature`) has one more group, its page's commands, listed in
+// a file of its own beside its code and granted by its own capability file; `crate::APP_FEATURE`
+// names it, and `build.rs` includes that file too.
+//
+// `build.rs` reads the `generate_handler!` list out of lib.rs and compares it with ALL below and the
+// feature's group, so adding a command without listing it stops the build. A listed command nobody
+// is granted is refused at runtime.
 //
 // Included by build.rs with `include!`, so it must stay free of `use` statements and anything
 // that needs the crate around it.
 
-/// Every command `generate_handler!` registers in some configuration. A build registers
-/// [`registered`] for its modules: these minus the commands of every optional module that is off.
+/// Every command of the base `generate_handler!` registers in some configuration. A build registers
+/// [`registered`] for its modules — these minus the commands of every optional module that is off —
+/// and the app's feature's.
 pub const ALL: &[&str] = &[
     "ui_booted",
     "settings_get",
@@ -100,12 +104,6 @@ pub const ALL: &[&str] = &[
     "agent_window_attach",
     "agent_loopback_frame",
     "open_app_window",
-    "notes_list",
-    "notes_get",
-    "notes_add",
-    "notes_update",
-    "notes_delete",
-    "notes_set_chat",
     "open_chat_window",
     "chat_window_grow",
     "runner_guide_status",
@@ -167,8 +165,9 @@ pub const STANDALONE_COMMANDS: &[&str] = &[
     "standalone_card_state",
 ];
 
-/// The commands a build with these modules registers (`build.rs` checks `generate_handler!` against
-/// it and declares exactly these to tauri-build, so a module that is off has no permission to grant).
+/// The base commands a build with these modules registers (`build.rs` checks `generate_handler!`
+/// against it and the feature's group, and declares exactly those to tauri-build, so a module that
+/// is off has no permission to grant).
 pub fn registered(servers: bool, standalone: bool) -> Vec<&'static str> {
     ALL.iter()
         .copied()
@@ -177,7 +176,7 @@ pub fn registered(servers: bool, standalone: bool) -> Vec<&'static str> {
         .collect()
 }
 
-/// The commands this build registers.
+/// The base commands this build registers.
 pub fn this_build() -> Vec<&'static str> {
     registered(cfg!(feature = "servers"), cfg!(feature = "standalone"))
 }
@@ -256,16 +255,11 @@ pub const STANDALONE_ENTRY: &[&str] = &["open_standalone_page"];
 /// nothing else — never a server, a URL or another page in the caller's window.
 pub const APP_NAV: &[&str] = &["open_app_window"];
 
-/// The sample feature's screen commands (`crate::notes::commands`): the memo window's page alone.
-/// `capabilities/notes.json` grants them to window `notes` only, and `window_login::passes_gate`
-/// answers them only while that window's committed document is the bundled `notes.html`.
-pub const NOTES: &[&str] = &["notes_list", "notes_get", "notes_add", "notes_update", "notes_delete", "notes_set_chat"];
-
-/// Opening the small chat window from a line of a note (`shell::app_windows::open_chat_window`): the
-/// memo window's page alone, and not [`APP_NAV`] — the memo window opens no other window of the
-/// agent module. `capabilities/notes.json` grants it to the memo windows only, and
+/// Opening the small chat window from the app's feature (`shell::app_windows::open_chat_window`): the
+/// feature's page alone, and not [`APP_NAV`] — the feature's window opens no other window of the
+/// agent module. The feature's capability file grants it to the feature's windows only, and
 /// `window_login::passes_gate` answers it only while the calling window's committed document is the
-/// bundled `notes.html`.
+/// feature's bundled page.
 pub const CHAT_NAV: &[&str] = &["open_chat_window"];
 
 /// The chat window's page asking its own window for a little more height as its message box grows

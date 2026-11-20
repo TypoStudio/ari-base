@@ -367,12 +367,12 @@ mod tests {
     #[test]
     fn refusals_read_as_the_plan_and_the_server_word_them() {
         assert_eq!(
-            Refusal::InvalidArguments { name: "add_note".into(), error: "arguments.title is required".into() }.text(),
-            "Invalid arguments: arguments.title is required. Call add_note again with arguments that match its inputSchema."
+            Refusal::InvalidArguments { name: "add_item".into(), error: "arguments.title is required".into() }.text(),
+            "Invalid arguments: arguments.title is required. Call add_item again with arguments that match its inputSchema."
         );
         assert_eq!(
-            Refusal::UnknownTool { name: "rm".into(), known: vec!["add_note".into(), "list_notes".into()] }.text(),
-            "Unknown tool: rm. The tools are: add_note, list_notes."
+            Refusal::UnknownTool { name: "rm".into(), known: vec!["add_item".into(), "list_items".into()] }.text(),
+            "Unknown tool: rm. The tools are: add_item, list_items."
         );
         let long = Refusal::ArgumentsNotJson("e".repeat(5000)).text();
         assert!(long.len() < 500);

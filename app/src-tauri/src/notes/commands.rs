@@ -1,9 +1,9 @@
 //! The notes' screen commands (piece 2 of 4): what the memo window's page calls over IPC.
 //!
 //! Who may call them is decided before any of these runs: `capabilities/notes.json` grants them to
-//! the memo windows alone (`command_names::NOTES` — `notes` and the tabs beside it), and
-//! `window_login::passes_gate` answers them only while the calling window's committed document is
-//! the bundled `notes.html` and the caller is local. The bodies take no origin from the page: the
+//! the memo windows alone (`command_names::COMMANDS` — `notes` and the tabs beside it), and
+//! `window_login::passes_gate` answers them, as the app's feature's commands, only while the calling
+//! window's committed document is the bundled `notes.html` and the caller is local. The bodies take no origin from the page: the
 //! notes are always the app's own ([`super::ORIGIN`]). The window is Tauri's, never the page's
 //! word: a write tells the other memo tabs to read again.
 
@@ -45,7 +45,7 @@ pub fn notes_get(app: AppHandle, id: String) -> Result<Note, String> {
 /// A write that went through, told to the other memo tabs: each reads the list again.
 fn told<T>(window: &WebviewWindow, result: Result<T, String>) -> Result<T, String> {
     if result.is_ok() {
-        crate::shell::app_windows::tell_notes_changed(window.app_handle(), Some(window.label()));
+        crate::shell::app_windows::tell_app_windows(window.app_handle(), Some(window.label()), super::CHANGED_EVENT);
     }
     result
 }

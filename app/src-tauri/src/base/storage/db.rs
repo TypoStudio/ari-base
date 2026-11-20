@@ -17,7 +17,15 @@ use rusqlite::Connection;
 
 use super::{random_bytes, StorageError};
 
-/// Schema version this build expects. Bump it and append a migration; never edit an applied one.
+/// One schema step: its number in the store's one version sequence, and its SQL. Append a step;
+/// never edit or renumber one that has shipped.
+///
+/// The base's steps are [`BASE_MIGRATIONS`]; the app's feature brings its own
+/// (`feature::AppFeature::migrations`), numbered in the same sequence — the next free number when it
+/// is written. Every step is recorded in `schema_migrations` by its number, and an open applies, in
+/// order, each step of this build that is not recorded there, so a step numbered below one already
+/// applied still runs. Two steps with one number are refused, and so is a file that records a step
+/// this build does not have (a later build, or another app's steps).
 ///
 /// Protocol v2 restarted the chain (plan P3 §2.1): one [`SCHEMA_V1`] in a new file, and the v1–v18
 /// migrations of the earlier `relay.sqlite3` are gone with it. A database made by an earlier build is
@@ -25,11 +33,15 @@ use super::{random_bytes, StorageError};
 ///
 /// v2 (plan P4 §6): the tool loop's sealed history, the usage ledger and sealed secrets — one
 /// migration, written before the P4 lanes so that none of them edits this file.
-///
-/// v3: the sample's `notes` (`crate::notes`) — added, nothing else touched.
-///
-/// v4: a note's pin (`notes.pinned`) and the index the notes list is read in — added to v3's table.
-pub const SCHEMA_VERSION: i64 = 4;
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Migration {
+    pub version: i64,
+    pub sql: &'static str,
+}
+
+/// The base's schema steps.
+pub const BASE_MIGRATIONS: &[Migration] =
+    &[Migration { version: 1, sql: SCHEMA_V1 }, Migration { version: 2, sql: SCHEMA_V2 }];
 
 /// The SQLite file's name inside the app data directory.
 pub const DB_FILE_NAME: &str = "agent.sqlite3";
@@ -42,8 +54,14 @@ const BLOB_AAD_LABEL: &[u8] = b"SITKRELAY-DB-v2";
 /// AES-256-GCM nonce length.
 const NONCE_LEN: usize = 12;
 
-/// Opens the database, sets the pragmas, and applies any missing migrations.
+/// Opens the database, sets the pragmas, and applies any missing step of the base and the app's
+/// feature.
 pub fn open(path: &Path) -> Result<Connection, StorageError> {
+    open_with(path, crate::feature::app().migrations)
+}
+
+/// [`open`] with the feature steps `feature`.
+pub fn open_with(path: &Path, feature: &[Migration]) -> Result<Connection, StorageError> {
     // Security review S-20: created owner-only rather than by SQLite under the umask, which gives
     // its `-wal` and `-shm` the same mode. An existing file keeps its own; a failure here is left
     // for `Connection::open` to report.
@@ -79,7 +97,7 @@ pub fn open(path: &Path) -> Result<Connection, StorageError> {
     // of one process, but the WAL checkpointer counts as a writer too.
     exec(&conn, "PRAGMA busy_timeout=5000")?;
 
-    migrate(&conn)?;
+    migrate_with(&conn, feature)?;
     Ok(conn)
 }
 
@@ -90,9 +108,28 @@ fn exec(conn: &Connection, sql: &str) -> Result<(), StorageError> {
     })
 }
 
-/// Applies every migration above the recorded version. Idempotent: running it on an up-to-date
-/// database does nothing.
+/// Applies every step of the base and the app's feature that the file has not recorded. Idempotent:
+/// running it on an up-to-date database does nothing.
 pub fn migrate(conn: &Connection) -> Result<(), StorageError> {
+    migrate_with(conn, crate::feature::app().migrations)
+}
+
+/// The base's steps and `feature`'s, in order of their numbers. Two with one number are refused.
+pub fn steps(feature: &[Migration]) -> Result<Vec<Migration>, StorageError> {
+    let mut steps: Vec<Migration> = BASE_MIGRATIONS.iter().chain(feature).copied().collect();
+    steps.sort_by_key(|step| step.version);
+    if let Some(pair) = steps.windows(2).find(|pair| pair[0].version == pair[1].version) {
+        return Err(StorageError::Schema(format!("two schema steps are numbered v{}", pair[0].version)));
+    }
+    if let Some(step) = steps.iter().find(|step| step.version < 1) {
+        return Err(StorageError::Schema(format!("schema step v{} is not numbered from 1", step.version)));
+    }
+    Ok(steps)
+}
+
+/// [`migrate`] with the feature steps `feature`.
+pub fn migrate_with(conn: &Connection, feature: &[Migration]) -> Result<(), StorageError> {
+    let steps = steps(feature)?;
     exec(
         conn,
         "CREATE TABLE IF NOT EXISTS schema_migrations (
@@ -101,32 +138,28 @@ pub fn migrate(conn: &Connection) -> Result<(), StorageError> {
          )",
     )?;
 
-    let current: i64 = conn
-        .query_row(
-            "SELECT COALESCE(MAX(version), 0) FROM schema_migrations",
-            [],
-            |row| row.get(0),
-        )
+    let recorded: Vec<i64> = conn
+        .prepare("SELECT version FROM schema_migrations ORDER BY version")
+        .and_then(|mut stmt| stmt.query_map([], |row| row.get(0))?.collect::<Result<_, _>>())
         .map_err(|e| StorageError::Sqlite {
             context: "read schema version".into(),
             source: e,
         })?;
 
-    if current > SCHEMA_VERSION {
-        // A newer build wrote this file. Migrating down is not a thing we do; refusing is honest.
+    if let Some(unknown) = recorded.iter().find(|v| !steps.iter().any(|step| step.version == **v)) {
+        // A later build, or another app's steps, wrote this file. Migrating down is not a thing we
+        // do; refusing is honest.
+        let known = steps.last().map_or(0, |step| step.version);
         return Err(StorageError::Schema(format!(
-            "database is at schema v{current}, this build knows v{SCHEMA_VERSION}"
+            "database has schema v{unknown}, which this build does not have (it knows up to v{known})"
         )));
     }
 
-    for (version, sql) in [(1, SCHEMA_V1), (2, SCHEMA_V2), (3, SCHEMA_V3), (4, SCHEMA_V4)] {
-        if current >= version {
-            continue;
-        }
+    for step in steps.iter().filter(|step| !recorded.contains(&step.version)) {
         // One transaction per step: a crash halfway must not leave half a schema behind a recorded
         // version.
         exec(conn, "BEGIN IMMEDIATE")?;
-        let applied = exec(conn, sql).and_then(|()| record(conn, version));
+        let applied = exec(conn, step.sql).and_then(|()| record(conn, step.version));
         match applied {
             Ok(()) => exec(conn, "COMMIT")?,
             Err(e) => {
@@ -315,32 +348,6 @@ CREATE TABLE secrets (
 );
 ";
 
-/// v3 — the sample's notes (`crate::notes`, the memo window). Like every table it leads with
-/// `origin`: the notes are the app's own page's, `app://bundled`, and go with that origin's rows. What
-/// the user wrote — title, body, summary, tags — is one sealed JSON value, `note_blob`, with
-/// `(origin, id)` in its associated data; the clear columns are the id and two times. A fork that
-/// drops the sample leaves this table empty; a fork adding a domain appends its own migration.
-const SCHEMA_V3: &str = "
-CREATE TABLE notes (
-    origin        TEXT NOT NULL REFERENCES origins(origin) ON DELETE CASCADE,
-    id            TEXT NOT NULL,
-    created_at_ms INTEGER NOT NULL,
-    updated_at_ms INTEGER NOT NULL,
-    note_blob     BLOB NOT NULL,
-    PRIMARY KEY (origin, id)
-);
-CREATE INDEX notes_by_time ON notes (origin, created_at_ms);
-";
-
-/// v4 — the notes app's pin. Clear, like the two times beside it: whether a note is pinned is the
-/// order of the list, not something the user wrote. The list is read pinned first, then by last edit.
-/// What v3 sealed is not touched: a note sealed with the earlier sample's summary and tags keeps them
-/// in its blob, unread, until it is next saved (`crate::notes`).
-const SCHEMA_V4: &str = "
-ALTER TABLE notes ADD COLUMN pinned INTEGER NOT NULL DEFAULT 0;
-CREATE INDEX notes_by_edit ON notes (origin, pinned, updated_at_ms);
-";
-
 /// Associated data for one blob: the label, the table, the column and the row's primary key, each
 /// length-prefixed so the pieces cannot run together.
 ///
@@ -456,34 +463,55 @@ mod tests {
         names
     }
 
+    /// The base's tables, which every build has.
+    const BASE_TABLES: [&str; 11] = [
+        "attachments",
+        "commands",
+        "conversations",
+        "events",
+        "model_messages",
+        "origins",
+        "permissions",
+        "schema_migrations",
+        "secrets",
+        "usage",
+        "workspaces",
+    ];
+
+    fn versions(conn: &Connection) -> Vec<i64> {
+        conn.prepare("SELECT version FROM schema_migrations ORDER BY version")
+            .expect("prepare")
+            .query_map([], |r| r.get(0))
+            .expect("query")
+            .collect::<Result<_, _>>()
+            .expect("rows")
+    }
+
+    /// A file holding `steps` and nothing else, as an earlier build left it.
+    fn left_at(path: &Path, steps: &[Migration]) {
+        let conn = Connection::open(path).expect("raw open");
+        exec(&conn, "PRAGMA foreign_keys=ON").expect("fk");
+        exec(
+            &conn,
+            "CREATE TABLE schema_migrations (version INTEGER PRIMARY KEY NOT NULL, applied_at TEXT NOT NULL)",
+        )
+        .expect("migrations table");
+        for step in steps {
+            exec(&conn, step.sql).expect("schema");
+            record(&conn, step.version).expect("record");
+        }
+    }
+
     #[test]
     fn migration_creates_the_schema_on_an_empty_directory_and_reruns_clean() {
         let dir = tempfile::tempdir().expect("temp dir");
         let path = dir.path().join(DB_FILE_NAME);
 
-        let conn = open(&path).expect("first open");
-        let mut expected = vec![
-            "attachments",
-            "commands",
-            "conversations",
-            "events",
-            "model_messages",
-            "notes",
-            "origins",
-            "permissions",
-            "schema_migrations",
-            "secrets",
-            "usage",
-            "workspaces",
-        ];
-        expected.sort_unstable();
-        assert_eq!(table_names(&conn), expected);
+        let conn = open_with(&path, &[]).expect("first open");
+        assert_eq!(table_names(&conn), BASE_TABLES);
         // Plan P3 §2.2: every table leads with `origin`, and the plaintext columns the restart
         // dropped or sealed are gone. `secrets` is app-wide, like the runners it holds keys for.
-        for table in [
-            "attachments", "commands", "conversations", "events", "model_messages", "notes", "permissions",
-            "usage", "workspaces",
-        ] {
+        for table in ["attachments", "commands", "conversations", "events", "model_messages", "permissions", "usage", "workspaces"] {
             assert_eq!(columns(&conn, table)[0], "origin", "{table}");
         }
         assert_eq!(columns(&conn, "secrets"), ["scope", "name", "value_blob", "updated_at"]);
@@ -496,24 +524,70 @@ mod tests {
         assert!(!columns(&conn, "permissions").iter().any(|c| c == "summary" || c == "expires_at"));
         assert!(!columns(&conn, "workspaces").iter().any(|c| c == "meta_json" || c == "org_id"));
         assert!(!columns(&conn, "attachments").iter().any(|c| c == "name"));
+        assert_eq!(versions(&conn), [1, 2]);
 
-        let version: i64 = conn
-            .query_row("SELECT MAX(version) FROM schema_migrations", [], |r| {
-                r.get(0)
-            })
-            .expect("version");
-        assert_eq!(version, SCHEMA_VERSION);
-
-        // Idempotent in the same connection and across a reopen: neither adds a second v1 row.
-        migrate(&conn).expect("rerun in place");
+        // Idempotent in the same connection and across a reopen: neither adds a second row.
+        migrate_with(&conn, &[]).expect("rerun in place");
         drop(conn);
-        let conn = open(&path).expect("reopen");
-        migrate(&conn).expect("rerun after reopen");
-        let applied: i64 = conn
-            .query_row("SELECT COUNT(*) FROM schema_migrations", [], |r| r.get(0))
-            .expect("count");
-        assert_eq!(applied, SCHEMA_VERSION);
-        assert_eq!(table_names(&conn), expected);
+        let conn = open_with(&path, &[]).expect("reopen");
+        migrate_with(&conn, &[]).expect("rerun after reopen");
+        assert_eq!(versions(&conn), [1, 2]);
+        assert_eq!(table_names(&conn), BASE_TABLES);
+    }
+
+    /// A feature's steps run after the base's, in the one sequence, and are recorded like them.
+    #[test]
+    fn a_features_steps_join_the_one_sequence() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let path = dir.path().join(DB_FILE_NAME);
+        let feature = crate::feature::TEST_FEATURE.migrations;
+        let conn = open_with(&path, feature).expect("open");
+        assert_eq!(versions(&conn), [1, 2, 3]);
+        let mut tables: Vec<&str> = BASE_TABLES.to_vec();
+        tables.push("cards");
+        tables.sort_unstable();
+        assert_eq!(table_names(&conn), tables);
+        drop(conn);
+        // A base-only file gains the feature's step on its next open, and keeps its rows.
+        let dir = tempfile::tempdir().expect("temp dir");
+        let path = dir.path().join(DB_FILE_NAME);
+        left_at(&path, BASE_MIGRATIONS);
+        with_origins(&Connection::open(&path).expect("raw"), &["https://a.test"]);
+        let conn = open_with(&path, feature).expect("open migrates");
+        assert_eq!(versions(&conn), [1, 2, 3]);
+        let origins: i64 = conn.query_row("SELECT COUNT(*) FROM origins", [], |r| r.get(0)).expect("count");
+        assert_eq!(origins, 1);
+    }
+
+    /// The steps are a set, not a high-water mark: a step numbered below one the file already has is
+    /// still applied, once.
+    #[test]
+    fn a_step_below_the_highest_recorded_one_still_runs() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let path = dir.path().join(DB_FILE_NAME);
+        let late = [Migration { version: 5, sql: "CREATE TABLE late (id TEXT PRIMARY KEY NOT NULL);" }];
+        open_with(&path, &late).expect("open at v5");
+        let both = [late[0], Migration { version: 4, sql: "CREATE TABLE gap (id TEXT PRIMARY KEY NOT NULL);" }];
+        let conn = open_with(&path, &both).expect("reopen");
+        assert_eq!(versions(&conn), [1, 2, 4, 5]);
+        assert!(table_names(&conn).contains(&"gap".to_string()));
+        drop(conn);
+        assert_eq!(versions(&open_with(&path, &both).expect("again")), [1, 2, 4, 5]);
+    }
+
+    /// Two steps with one number, or a feature step numbered like the base's, are refused before the
+    /// file is touched.
+    #[test]
+    fn two_steps_with_one_number_are_refused() {
+        let twice = [Migration { version: 3, sql: "SELECT 1;" }, Migration { version: 3, sql: "SELECT 2;" }];
+        assert!(matches!(steps(&twice), Err(StorageError::Schema(_))));
+        let shadow = [Migration { version: 2, sql: "SELECT 1;" }];
+        assert!(matches!(steps(&shadow), Err(StorageError::Schema(_))));
+        assert!(matches!(steps(&[Migration { version: 0, sql: "SELECT 1;" }]), Err(StorageError::Schema(_))));
+        let dir = tempfile::tempdir().expect("temp dir");
+        let path = dir.path().join(DB_FILE_NAME);
+        assert!(matches!(open_with(&path, &twice), Err(StorageError::Schema(_))));
+        assert_eq!(steps(&[]).expect("base").iter().map(|s| s.version).collect::<Vec<_>>(), [1, 2]);
     }
 
     /// A file made by the P3 build (schema v1) gains the three v2 tables on its next open, keeps its
@@ -522,27 +596,10 @@ mod tests {
     fn a_v1_database_gains_the_v2_tables_and_keeps_its_rows() {
         let dir = tempfile::tempdir().expect("temp dir");
         let path = dir.path().join(DB_FILE_NAME);
-        {
-            let conn = Connection::open(&path).expect("raw open");
-            exec(&conn, "PRAGMA foreign_keys=ON").expect("fk");
-            exec(
-                &conn,
-                "CREATE TABLE schema_migrations (version INTEGER PRIMARY KEY NOT NULL, applied_at TEXT NOT NULL)",
-            )
-            .expect("migrations table");
-            exec(&conn, SCHEMA_V1).expect("v1");
-            record(&conn, 1).expect("record v1");
-            with_origins(&conn, &["https://a.test"]);
-        }
-        let conn = open(&path).expect("open migrates");
-        let versions: Vec<i64> = conn
-            .prepare("SELECT version FROM schema_migrations ORDER BY version")
-            .expect("prepare")
-            .query_map([], |r| r.get(0))
-            .expect("query")
-            .collect::<Result<_, _>>()
-            .expect("rows");
-        assert_eq!(versions, [1, 2, 3, 4]);
+        left_at(&path, &BASE_MIGRATIONS[..1]);
+        with_origins(&Connection::open(&path).expect("raw"), &["https://a.test"]);
+        let conn = open_with(&path, &[]).expect("open migrates");
+        assert_eq!(versions(&conn), [1, 2]);
         let origins: i64 = conn
             .query_row("SELECT COUNT(*) FROM origins", [], |r| r.get(0))
             .expect("count");
@@ -557,7 +614,7 @@ mod tests {
     #[test]
     fn the_v2_tables_hang_off_their_origin() {
         let dir = tempfile::tempdir().expect("temp dir");
-        let conn = open(&dir.path().join(DB_FILE_NAME)).expect("open");
+        let conn = open_with(&dir.path().join(DB_FILE_NAME), &[]).expect("open");
         with_origins(&conn, &["https://a.test"]);
         conn.execute(
             "INSERT INTO model_messages (origin, conversation_id, idx, body_blob)
@@ -587,103 +644,31 @@ mod tests {
         }
     }
 
-    /// v3 is additive: a v2 file gains `notes` on its next open, keeps its rows, and a note goes with
-    /// its origin like every other row; the user's text has no clear column.
+    /// A file that records a step this build does not have — written by a later build, or by a build
+    /// with other feature steps — is refused rather than opened as if it were this one's.
     #[test]
-    fn a_v2_database_gains_the_notes_table() {
+    fn a_database_with_a_step_this_build_lacks_is_refused() {
         let dir = tempfile::tempdir().expect("temp dir");
         let path = dir.path().join(DB_FILE_NAME);
-        {
-            let conn = Connection::open(&path).expect("raw open");
-            exec(&conn, "PRAGMA foreign_keys=ON").expect("fk");
-            exec(
-                &conn,
-                "CREATE TABLE schema_migrations (version INTEGER PRIMARY KEY NOT NULL, applied_at TEXT NOT NULL)",
-            )
-            .expect("migrations table");
-            exec(&conn, SCHEMA_V1).expect("v1");
-            record(&conn, 1).expect("record v1");
-            exec(&conn, SCHEMA_V2).expect("v2");
-            record(&conn, 2).expect("record v2");
-            with_origins(&conn, &["app://bundled"]);
-        }
-        let conn = open(&path).expect("open migrates");
-        let applied: i64 = conn
-            .query_row("SELECT MAX(version) FROM schema_migrations", [], |r| r.get(0))
-            .expect("version");
-        assert_eq!(applied, SCHEMA_VERSION);
-        assert_eq!(columns(&conn, "notes"), ["origin", "id", "created_at_ms", "updated_at_ms", "note_blob", "pinned"]);
-        conn.execute(
-            "INSERT INTO notes (origin, id, created_at_ms, updated_at_ms, note_blob) VALUES ('app://bundled', 'n1', 1, 1, x'00')",
-            [],
-        )
-        .expect("insert note");
-        conn.execute("DELETE FROM origins WHERE origin = 'app://bundled'", []).expect("delete origin");
-        let left: i64 = conn.query_row("SELECT COUNT(*) FROM notes", [], |r| r.get(0)).expect("count");
-        assert_eq!(left, 0);
-    }
-
-    /// v4 is additive: a v3 file keeps its notes, each unpinned, and gains the pin column and the
-    /// list's index; v3's own table definition is not rewritten.
-    #[test]
-    fn a_v3_database_keeps_its_notes_and_gains_the_pin() {
-        let dir = tempfile::tempdir().expect("temp dir");
-        let path = dir.path().join(DB_FILE_NAME);
-        {
-            let conn = Connection::open(&path).expect("raw open");
-            exec(&conn, "PRAGMA foreign_keys=ON").expect("fk");
-            exec(
-                &conn,
-                "CREATE TABLE schema_migrations (version INTEGER PRIMARY KEY NOT NULL, applied_at TEXT NOT NULL)",
-            )
-            .expect("migrations table");
-            for (version, sql) in [(1, SCHEMA_V1), (2, SCHEMA_V2), (3, SCHEMA_V3)] {
-                exec(&conn, sql).expect("schema");
-                record(&conn, version).expect("record");
-            }
-            with_origins(&conn, &["app://bundled"]);
-            exec(
-                &conn,
-                "INSERT INTO notes (origin, id, created_at_ms, updated_at_ms, note_blob) VALUES ('app://bundled', 'n1', 1, 2, x'00')",
-            )
-            .expect("a v3 note");
-        }
-        let conn = open(&path).expect("open migrates");
-        let applied: i64 = conn
-            .query_row("SELECT MAX(version) FROM schema_migrations", [], |r| r.get(0))
-            .expect("version");
-        assert_eq!(applied, 4);
-        let row: (String, i64, i64, i64) = conn
-            .query_row("SELECT id, created_at_ms, updated_at_ms, pinned FROM notes", [], |r| {
-                Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?))
-            })
-            .expect("the note is there");
-        assert_eq!(row, ("n1".to_string(), 1, 2, 0));
-        let indexes: i64 = conn
-            .query_row("SELECT COUNT(*) FROM sqlite_master WHERE type = 'index' AND name IN ('notes_by_time', 'notes_by_edit')", [], |r| r.get(0))
-            .expect("indexes");
-        assert_eq!(indexes, 2);
-    }
-
-    /// A file written by a later build is refused rather than opened as if it were this one's.
-    #[test]
-    fn a_database_from_a_newer_build_is_refused() {
-        let dir = tempfile::tempdir().expect("temp dir");
-        let path = dir.path().join(DB_FILE_NAME);
-        let conn = open(&path).expect("open");
+        let conn = open_with(&path, &[]).expect("open");
         conn.execute(
             "INSERT INTO schema_migrations (version, applied_at) VALUES (?1, datetime('now'))",
-            rusqlite::params![SCHEMA_VERSION + 1],
+            rusqlite::params![99],
         )
         .expect("a newer version");
         drop(conn);
-        assert!(matches!(open(&path), Err(StorageError::Schema(_))));
+        assert!(matches!(open_with(&path, &[]), Err(StorageError::Schema(_))));
+
+        let dir = tempfile::tempdir().expect("temp dir");
+        let path = dir.path().join(DB_FILE_NAME);
+        drop(open_with(&path, crate::feature::TEST_FEATURE.migrations).expect("with the feature"));
+        assert!(matches!(open_with(&path, &[]), Err(StorageError::Schema(_))), "the feature's step is not this build's");
     }
 
     #[test]
     fn pragmas_are_set() {
         let dir = tempfile::tempdir().expect("temp dir");
-        let conn = open(&dir.path().join(DB_FILE_NAME)).expect("open");
+        let conn = open_with(&dir.path().join(DB_FILE_NAME), &[]).expect("open");
 
         let mode: String = conn
             .query_row("PRAGMA journal_mode", [], |r| r.get(0))
@@ -783,7 +768,7 @@ mod tests {
     #[test]
     fn a_command_id_is_unique_per_origin_not_globally() {
         let dir = tempfile::tempdir().expect("temp dir");
-        let conn = open(&dir.path().join(DB_FILE_NAME)).expect("open");
+        let conn = open_with(&dir.path().join(DB_FILE_NAME), &[]).expect("open");
         with_origins(&conn, &["https://a.test", "https://b.test"]);
 
         let insert_command = |origin: &str| {
@@ -807,12 +792,12 @@ mod tests {
     #[test]
     fn a_workspace_key_is_unique_per_origin() {
         let dir = tempfile::tempdir().expect("temp dir");
-        let conn = open(&dir.path().join(DB_FILE_NAME)).expect("open");
+        let conn = open_with(&dir.path().join(DB_FILE_NAME), &[]).expect("open");
         with_origins(&conn, &["https://a.test", "https://b.test"]);
         let insert = |origin: &str, id: &str| {
             conn.execute(
                 "INSERT INTO workspaces (origin, workspace_id, key, registered_at)
-                 VALUES (?1, ?2, 'notes', '2026-09-11T00:00:00Z')",
+                 VALUES (?1, ?2, 'cards', '2026-09-11T00:00:00Z')",
                 rusqlite::params![origin, id],
             )
         };
@@ -824,7 +809,7 @@ mod tests {
     #[test]
     fn deleting_an_origin_takes_its_rows_with_it() {
         let dir = tempfile::tempdir().expect("temp dir");
-        let conn = open(&dir.path().join(DB_FILE_NAME)).expect("open");
+        let conn = open_with(&dir.path().join(DB_FILE_NAME), &[]).expect("open");
         with_origins(&conn, &["https://a.test"]);
         conn.execute(
             "INSERT INTO commands (origin, command_id, conversation_id, received_at, state)

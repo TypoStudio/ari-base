@@ -17,7 +17,7 @@ fn host(server: &Server) -> McpHttpHost {
 }
 async fn call(host: &McpHttpHost) -> Result<super::ToolOutcome, ToolError> {
     host.call(
-        &ToolName::parse("add_note").unwrap(),
+        &ToolName::parse("add_item").unwrap(),
         json!({}),
         Duration::from_secs(2),
     )
@@ -305,7 +305,7 @@ async fn timeout_includes_the_token_source_and_never_replays_a_call() {
     .await;
     let host = host(&server);
     host.list().await.unwrap();
-    let name = ToolName::parse("add_note").unwrap();
+    let name = ToolName::parse("add_item").unwrap();
     assert_eq!(
         host.call(&name, json!({}), Duration::from_millis(50)).await,
         Err(ToolError::Timeout)

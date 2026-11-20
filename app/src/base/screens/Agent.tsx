@@ -57,7 +57,7 @@ export function Agent({ api }: { api: AppApi }) {
   // Counts the times the user went somewhere: a first message that settles after that leaves the
   // window where the user took it.
   const place = useRef(0)
-  // A conversation the app asked this window to show (a note's "talk to the agent"): set by the
+  // A conversation the app asked this window to show (a subject's "talk to the agent"): set by the
   // window's initialization script, or sent to an open window. It is kept until the list has it,
   // and dropped when the user picks something else first.
   const [focus, setFocus] = useState<string | null>(() => window.__APP_FOCUS_CONVERSATION__ ?? null)

@@ -277,7 +277,7 @@ export class SessionStore extends Store<SessionState> {
       if (bubble && kept.at(-1)?.key === bubble) this.setTimeline(sessionId, kept.slice(0, -1))
       const code = rejectionCodeOf(e)
       this.push(sessionId, [{ kind: 'error', reason: 'sendFailed', text: errorText(e), ...(code ? { code } : {}) }])
-      this.noteLost(sessionId, e)
+      this.markLost(sessionId, e)
       throw e
     }
   }
@@ -361,7 +361,7 @@ export class SessionStore extends Store<SessionState> {
     } catch (e) {
       // A failed read can be tried again (the app restarting, a reattach in progress) — unless the
       // app said it does not have the conversation at all.
-      if (!this.noteLost(sessionId, e)) this.restored.delete(sessionId)
+      if (!this.markLost(sessionId, e)) this.restored.delete(sessionId)
       throw e
     }
     // Removed while the read was out: its timeline is not brought back.
@@ -485,7 +485,7 @@ export class SessionStore extends Store<SessionState> {
     try {
       await run(this.need())
     } catch (e) {
-      this.noteLost(sessionId, e)
+      this.markLost(sessionId, e)
       throw e
     }
   }
@@ -653,7 +653,7 @@ export class SessionStore extends Store<SessionState> {
   }
 
   /** The app answered that it does not have this conversation: it is over, and says so. */
-  private noteLost(sessionId: string, error: unknown): boolean {
+  private markLost(sessionId: string, error: unknown): boolean {
     if (!isConversationGone(error)) return false
     const state = this.getSnapshot()
     this.set({ lost: withMember(state.lost, sessionId, true) })

@@ -3,24 +3,38 @@
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { describe, expect, it, vi } from 'vitest'
 import { App, type ScreenName } from '../../src/base/App'
-import { createFakeApi, type FakeState } from '../../src/base/platform/fake'
+import type { FakeState } from '../../src/base/platform/fake'
 import { createTauriApi, type Invoke } from '../../src/base/platform/tauri'
 import { setModules } from '../base/modules'
+import { createFakeNotes } from '../../src/notes/fake'
+import { notesPage } from '../../src/notes/page'
+import { createTauriNotes } from '../../src/notes/tauri'
 import { bodyField, lexical, typeAtEnd } from './editor'
 vi.mock('@tauri-apps/api/window', () => ({ getCurrentWindow: vi.fn() }))
 
-function show(page: ScreenName, state: FakeState = 'ready', lang: 'ko' | 'en' = 'en') {
-  const fake = createFakeApi({ lang, state, stepMs: 0 })
-  render(<App api={fake.api} lang={lang} screen={page} />)
+type Fake = ReturnType<typeof createFakeNotes>
+/** The notes window, or one of the base's, over the sample's fake (the base's, with the notes). */
+function show(page: ScreenName | 'notes', state: FakeState = 'ready', lang: 'ko' | 'en' = 'en') {
+  const fake = createFakeNotes({ lang, state, stepMs: 0 })
+  render(<NotesApp fake={fake} lang={lang} page={page} />)
   return fake
 }
+function NotesApp({ fake, lang, page }: { fake: Fake; lang: 'ko' | 'en'; page: ScreenName | 'notes' }) {
+  if (page !== 'notes') return <App api={fake.api} lang={lang} screen={page} />
+  const notes = notesPage(fake.notes)
+  return (
+    <App api={fake.api} lang={lang} astryx={notes.astryx}>
+      {notes.render(fake.api)}
+    </App>
+  )
+}
 const click = async (name: string) => fireEvent.click(await screen.findByRole('button', { name }))
-const opened = (f: ReturnType<typeof createFakeApi>) => f.calls.filter((c) => c.name === 'openWindow').map((c) => c.args)
+const opened = (f: Fake) => f.calls.filter((c) => c.name === 'openWindow').map((c) => c.args)
 const row = async (title: string) => (await screen.findByRole('button', { name: new RegExp(`^(Pinned )?${title}`) })) as HTMLElement
 const rowTitles = () =>
   [...document.querySelectorAll('.note-row .note-row-title')].map((e) => e.textContent ?? '')
 const titleField = () => screen.getByRole('textbox', { name: 'Title' }) as HTMLInputElement
-const updates = (f: ReturnType<typeof createFakeApi>) => f.calls.filter((c) => c.name === 'updateNote').map((c) => c.args)
+const updates = (f: Fake) => f.calls.filter((c) => c.name === 'updateNote').map((c) => c.args)
 const type = (field: HTMLInputElement | { value: string }, value: string) =>
   field instanceof HTMLElement ? fireEvent.change(field, { target: { value } }) : act(() => void (field.value = value))
 
@@ -56,8 +70,8 @@ describe('notes window', () => {
     fireEvent.change(input, { target: { files: [file('Plan.md', '\uFEFF# Plan\r\n\r\n- one\r\n'), file('notes.for.later.markdown', 'Later')] } })
     await waitFor(() => expect(titleField().value).toBe('notes.for.later'))
     await waitFor(() => expect(rowTitles()).toContain('Plan'))
-    const rows = (await f.api.listNotes()).filter((n) => ['Plan', 'notes.for.later'].includes(n.title))
-    const stored = await Promise.all(rows.map((n) => f.api.getNote(n.id)))
+    const rows = (await f.notes.listNotes()).filter((n) => ['Plan', 'notes.for.later'].includes(n.title))
+    const stored = await Promise.all(rows.map((n) => f.notes.getNote(n.id)))
     expect(stored.map((n) => [n.title, n.body]).sort()).toEqual([['Plan', '# Plan\n\n- one\n'], ['notes.for.later', 'Later']])
     expect(bodyField().value).toContain('Later')
   })
@@ -67,7 +81,7 @@ describe('notes window', () => {
     await row('Groceries')
     fireEvent.change(screen.getByTestId('import-input'), { target: { files: [new File(['x'.repeat(100_001)], 'Big.md')] } })
     expect(await screen.findByText(/Big\.md/)).toBeTruthy()
-    expect(await f.api.listNotes()).toHaveLength(4)
+    expect(await f.notes.listNotes()).toHaveLength(4)
   })
 
   it('keeps the last keystrokes when another note is opened at once', async () => {
@@ -213,10 +227,10 @@ describe('notes window', () => {
     const f = show('notes')
     await waitFor(() => expect(titleField().value).toBe('Reading list'))
     const editor = lexical('Body')
-    const read = f.api.getNote
+    const read = f.notes.getNote
     let arrive = () => {}
-    f.api.getNote = (id) => new Promise((done) => (arrive = () => done(read(id))))
-    await f.api.updateNote('note_3', { body: 'changed by a tool' })
+    f.notes.getNote = (id) => new Promise((done) => (arrive = () => done(read(id))))
+    await f.notes.updateNote('note_3', { body: 'changed by a tool' })
     act(() => void window.dispatchEvent(new Event('app-notes-changed')))
     typeAtEnd(editor, ' mine')
     await act(async () => arrive())
@@ -229,11 +243,11 @@ describe('notes window', () => {
   it('takes a changed open note as it is, unless it has edits of its own', async () => {
     const f = show('notes')
     await waitFor(() => expect(titleField().value).toBe('Reading list'))
-    await f.api.updateNote('note_3', { body: 'changed by a tool' })
+    await f.notes.updateNote('note_3', { body: 'changed by a tool' })
     act(() => void window.dispatchEvent(new Event('app-notes-changed')))
     await waitFor(() => expect(bodyField().value).toBe('changed by a tool'))
     type(bodyField(), 'mine')
-    await f.api.updateNote('note_3', { body: 'changed again' })
+    await f.notes.updateNote('note_3', { body: 'changed again' })
     act(() => void window.dispatchEvent(new Event('app-notes-changed')))
     await act(async () => {})
     expect(bodyField().value).toBe('mine')
@@ -245,14 +259,14 @@ describe('another memo tab', () => {
     const f = show('notes')
     await waitFor(() => expect(titleField().value).toBe('Reading list'))
     // A read that fails for another reason changes nothing on screen.
-    const read = f.api.getNote
-    f.api.getNote = () => Promise.reject(new Error('unavailable: storage'))
+    const read = f.notes.getNote
+    f.notes.getNote = () => Promise.reject(new Error('unavailable: storage'))
     act(() => void window.dispatchEvent(new Event('app-notes-changed')))
     await act(async () => {})
     expect(titleField().value).toBe('Reading list')
-    f.api.getNote = read
+    f.notes.getNote = read
     // Deleted in another tab: the pane lets go of it, so nothing is typed into a note that is gone.
-    await f.api.deleteNote('note_3')
+    await f.notes.deleteNote('note_3')
     act(() => void window.dispatchEvent(new Event('app-notes-changed')))
     await screen.findByText('Choose a note')
     expect(screen.queryByDisplayValue('Reading list')).toBeNull()
@@ -283,7 +297,7 @@ describe('asking the agent from a line of the note', () => {
     hoverLine(text)
     fireEvent.click(screen.getByRole('button', { name: ASK }))
   }
-  const chats = (f: ReturnType<typeof createFakeApi>) =>
+  const chats = (f: Fake) =>
     f.calls.filter((c) => c.name === 'openChat').map((c) => c.args as { id: string; title: string; context: unknown; instructions: string; quote?: string; workspaceId?: string })
   const say = async (chat: HTMLElement, text: string) => {
     const box = within(chat).getByRole('textbox')
@@ -292,7 +306,7 @@ describe('asking the agent from a line of the note', () => {
     fireEvent.click(await within(chat).findByRole('button', { name: 'Send' }))
   }
   /** The memo window and the chat window side by side, as the app shows them: two pages on one app. */
-  const withChatWindow = (f: ReturnType<typeof createFakeApi>) => {
+  const withChatWindow = (f: Fake) => {
     // A window opened before any call: nothing was handed to its page.
     delete window.__APP_CHAT__
     const host = document.createElement('div')
@@ -356,7 +370,7 @@ describe('asking the agent from a line of the note', () => {
     expect(order).toEqual(['updateNote', 'openChat'])
     expect(updates(f)).toEqual([{ id: 'note_1', body: '- Milk\n- Eggs\n- Apples and bread\n' }])
 
-    f.api.updateNote = () => Promise.reject(new Error('storage_locked'))
+    f.notes.updateNote = () => Promise.reject(new Error('storage_locked'))
     typeAtEnd(lexical('Body'), ' and jam')
     askFrom('Milk')
     await screen.findByText(/storage_locked/)
@@ -457,9 +471,9 @@ describe('a note’s work folder', () => {
     await waitFor(() => expect(asks()).toHaveLength(before + 1))
     return asks().at(-1)!
   }
-  const chatIds = (f: ReturnType<typeof createFakeApi>) =>
+  const chatIds = (f: Fake) =>
     f.calls.filter((c) => c.name === 'setNoteChat').map((c) => c.args as { chatId: string; replace?: boolean })
-  const started = (f: ReturnType<typeof createFakeApi>, id: string) =>
+  const started = (f: Fake, id: string) =>
     act(() => f.api.agent.start({ conversationId: id, context: { kind: 'note', id: 'note_1', title: 'Groceries' } }).then(() => {}))
   const startOver = async () => fireEvent.click(within(await screen.findByRole('alertdialog')).getByRole('button', { name: 'Start over' }))
 
@@ -570,7 +584,7 @@ describe('a note’s work folder', () => {
     await askNow(asks)
     // Another tab started the note over: this one heard nothing, and has typing of its own.
     const other = 'conv_BBBBBBBBBBBBBBBBBBBBBB'
-    await f.api.setNoteChat('note_1', other, true)
+    await f.notes.setNoteChat('note_1', other, true)
     typeAtEnd(lexical('Body'), ' and bread')
     expect((await askNow(asks)).id).toBe(other)
   })
@@ -699,7 +713,7 @@ describe('the agent window without a runner', () => {
   })
 
   it('is not pointed at the guide while the app is still connecting', async () => {
-    const f = createFakeApi({ lang: 'en', state: 'no-runner', stepMs: 0 })
+    const f = createFakeNotes({ lang: 'en', state: 'no-runner', stepMs: 0 })
     const direct = f.api.agent.target.getSnapshot()
     let view = { ...direct, status: 'connecting' as typeof direct.status }
     const listeners = new Set<() => void>()
@@ -736,7 +750,7 @@ describe('window navigation and signals', () => {
     try {
       for (const [modules, bar] of [[[], false], [['servers'], true]] as const) {
         setModules(modules)
-        const { unmount } = render(<App api={createFakeApi({ lang: 'en', stepMs: 0 }).api} lang="en" screen={page} />)
+        const { unmount } = render(<App api={createFakeNotes({ lang: 'en', stepMs: 0 }).api} lang="en" screen={page} />)
         // The bar is drawn with the page, so its absence is already settled.
         expect(document.querySelector('.bundled-app')).toBeTruthy()
         expect(screen.queryByRole('navigation', { name: 'App windows' }) !== null, `modules ${modules}`).toBe(bar)
@@ -749,18 +763,18 @@ describe('window navigation and signals', () => {
 
   it('the memo window keeps the open note’s title in document.title, for its tab', async () => {
     const f = show('notes')
-    const first = (await f.api.listNotes(''))[0]!
+    const first = (await f.notes.listNotes(''))[0]!
     await waitFor(() => expect(document.title).toBe(first.title))
   })
 
   it('the agent window opens settings for AgentSide.openSettings', async () => {
-    const f = createFakeApi({ lang: 'en', stepMs: 0 })
+    const f = createFakeNotes({ lang: 'en', stepMs: 0 })
     await f.api.agent.openSettings()
     expect(opened(f)).toEqual([{ window: 'settings' }])
   })
 
   it('selects the conversation the app asked for, once the list has it', async () => {
-    const f = createFakeApi({ lang: 'en', state: 'empty', stepMs: 0 })
+    const f = createFakeNotes({ lang: 'en', state: 'empty', stepMs: 0 })
     // The id a note's "talk" will get: the request arrives before the conversation is listed.
     let id = ''
     const start = f.api.agent.start
@@ -866,20 +880,21 @@ describe('optional modules', () => {
 })
 
 it('binds the window and notes commands with the contract’s argument shapes', async () => {
-  const f = createFakeApi()
+  const f = createFakeNotes()
   const ipc = vi.fn<Invoke>().mockResolvedValue(null)
   const api = createTauriApi(f.api.agent, f.api, ipc as Invoke)
+  const notes = createTauriNotes(ipc as Invoke)
   await api.openWindow('agent', { conversationId: 'conv_abc' })
   await api.openWindow('settings', { section: 'accounts' })
   await api.openWindow('notes')
-  await api.listNotes()
-  await api.listNotes('  장보기 ')
-  await api.getNote('n1')
-  await api.addNote({ title: 'T' })
-  await api.updateNote('n1', { body: '# x', pinned: true })
-  await api.deleteNote('n1')
-  await api.setNoteChat('n1', 'conv_x')
-  await api.setNoteChat('n1', 'conv_y', true)
+  await notes.listNotes()
+  await notes.listNotes('  장보기 ')
+  await notes.getNote('n1')
+  await notes.addNote({ title: 'T' })
+  await notes.updateNote('n1', { body: '# x', pinned: true })
+  await notes.deleteNote('n1')
+  await notes.setNoteChat('n1', 'conv_x')
+  await notes.setNoteChat('n1', 'conv_y', true)
   await api.openWindow('guide')
   await api.runnerStatus()
   await api.closeRunnerGuide()

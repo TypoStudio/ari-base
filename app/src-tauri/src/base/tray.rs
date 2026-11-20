@@ -22,9 +22,9 @@ pub const ID_STOP_ALL: &str = "stop-all";
 /// RLY-5-5's update check, called from here because the tray is the only permanent surface.
 pub const ID_UPDATE_CHECK: &str = "update-check";
 pub const ID_SETTINGS: &str = "settings";
-/// The app's own windows, by name; 창 열기 above them is what a launch opens (the notes window, and
-/// with `servers` the saved server windows).
-pub const ID_NOTES: &str = "notes";
+/// The app's own windows, by name; 창 열기 above them is what a launch opens (the app's feature's
+/// window, and with `servers` the saved server windows). The feature's item is its window's label
+/// (`feature::AppFeature`).
 pub const ID_AGENT: &str = "agent";
 /// Today's home: the server windows and their picker (`servers` module).
 #[cfg(feature = "servers")]
@@ -116,8 +116,10 @@ fn open_window_entry() -> MenuEntry {
     item(ID_OPEN_WINDOW, TITLE_OPEN_WINDOW)
 }
 
-fn notes_entry() -> MenuEntry {
-    item(ID_NOTES, "메모")
+/// The app's feature's window, by its Korean name, as every tray item is.
+fn app_window_entry() -> MenuEntry {
+    let feature = crate::feature::app();
+    item(feature.label, feature.name.ko)
 }
 
 fn agent_entry() -> MenuEntry {
@@ -160,7 +162,7 @@ fn protected_store_entry() -> MenuEntry {
 }
 
 /// The whole tray menu as a list, in this order:
-/// 창 열기 · 메모 · 대화 · (서버 목록) · 실행 중 작업 · 전체 작업 중단 · 업데이트 확인 · 활동 로그 · 설정 ·
+/// 창 열기 · (the app's feature's window) · 대화 · (서버 목록) · 실행 중 작업 · 전체 작업 중단 · 업데이트 확인 · 활동 로그 · 설정 ·
 /// 버전 · 종료. 서버 목록 only with the `servers` module.
 /// 창 열기 comes first, as the thing most people came to the menu for, and the protected-store
 /// warning, when there is one, goes above all of it. Design §1's per-server submenus (브라우저 열기 ·
@@ -172,7 +174,7 @@ pub fn menu_entries(state: &AppState) -> Vec<MenuEntry> {
         entries.push(protected_store_entry());
     }
     entries.push(open_window_entry());
-    entries.push(notes_entry());
+    entries.push(app_window_entry());
     entries.push(agent_entry());
     #[cfg(feature = "servers")]
     entries.push(servers_entry());
@@ -198,7 +200,7 @@ fn to_item(app: &AppHandle, entry: &MenuEntry) -> tauri::Result<Box<dyn IsMenuIt
 
 fn build_menu(app: &AppHandle, state: &AppState) -> tauri::Result<tauri::menu::Menu<Wry>> {
     let open_window = to_item(app, &open_window_entry())?;
-    let notes = to_item(app, &notes_entry())?;
+    let app_window = to_item(app, &app_window_entry())?;
     let agent = to_item(app, &agent_entry())?;
     #[cfg(feature = "servers")]
     let servers = to_item(app, &servers_entry())?;
@@ -219,7 +221,7 @@ fn build_menu(app: &AppHandle, state: &AppState) -> tauri::Result<tauri::menu::M
     builder
         .items(&[
             open_window.as_ref(),
-            notes.as_ref(),
+            app_window.as_ref(),
             agent.as_ref(),
             #[cfg(feature = "servers")]
             servers.as_ref(),
@@ -413,7 +415,9 @@ fn on_menu_event(app: &AppHandle, event: tauri::menu::MenuEvent) {
         // RLY-5-5 owns the check itself; this is the one surface that can start it.
         ID_UPDATE_CHECK => crate::updater::check_now(app),
         ID_OPEN_WINDOW => crate::shell::open_app(app),
-        ID_NOTES => crate::shell::app_windows::open(app, crate::shell::app_windows::AppWindow::Notes, None),
+        feature if feature == crate::feature::app().label => {
+            crate::shell::app_windows::open(app, crate::shell::app_windows::AppWindow::App, None)
+        }
         ID_AGENT => crate::shell::app_windows::open(app, crate::shell::app_windows::AppWindow::Agent, None),
         #[cfg(feature = "servers")]
         ID_SERVERS => crate::shell::open_main_window(app),
@@ -483,7 +487,7 @@ mod tests {
             tuples(&two_servers()),
             vec![
                 ("open-window".into(), "창 열기".into(), true),
-                ("notes".into(), "메모".into(), true),
+                (crate::feature::app().label.into(), crate::feature::app().name.ko.into(), true),
                 ("agent".into(), "대화".into(), true),
                 #[cfg(feature = "servers")]
                 ("servers".into(), "서버 목록".into(), true),

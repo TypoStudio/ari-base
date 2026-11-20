@@ -8,7 +8,8 @@ import { resolve } from 'node:path'
 import { $getRoot, type TextFormatType } from 'lexical'
 import { describe, expect, it, vi } from 'vitest'
 import { App } from '../../src/base/App'
-import { createFakeApi } from '../../src/base/platform/fake'
+import { createFakeNotes } from '../../src/notes/fake'
+import { notesPage } from '../../src/notes/page'
 import { MarkdownEditor } from '../../src/notes/MarkdownEditor'
 import { SAVE_AFTER_MS } from '../../src/notes/useDraft'
 import { bodyField, lexical } from './editor'
@@ -70,11 +71,16 @@ describe('the Markdown round trip', () => {
 
 describe('a note in the editor', () => {
   it('is drawn as formatted text, runs nothing, fetches no image and is not written by opening', async () => {
-    const f = createFakeApi({ lang: 'en', state: 'empty', stepMs: 0 })
+    const f = createFakeNotes({ lang: 'en', state: 'empty', stepMs: 0 })
     const body =
       '# Heading\n\n- [x] done\n\n| a | b |\n|---|---|\n| 1 | 2 |\n\n[site](https://example.com) <script>window.ran = 1</script> <img src=x onerror="window.ran = 2">\n\n![a cat](https://example.com/cat.png)\n'
-    await f.api.addNote({ title: 'Formatted', body })
-    render(<App api={f.api} lang="en" screen="notes" />)
+    await f.notes.addNote({ title: 'Formatted', body })
+    const notes = notesPage(f.notes)
+    render(
+      <App api={f.api} lang="en" astryx={notes.astryx}>
+        {notes.render(f.api)}
+      </App>,
+    )
     await screen.findByRole('textbox', { name: 'Title' })
     const editor = await screen.findByRole('textbox', { name: 'Body' })
     expect(editor.querySelector('h1')?.textContent).toBe('Heading')

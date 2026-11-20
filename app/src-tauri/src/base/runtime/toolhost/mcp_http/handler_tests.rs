@@ -88,7 +88,7 @@ async fn list_and_call_use_only_the_bound_gate_and_refusals_are_tool_results() {
     assert_eq!(tools[0].as_object().unwrap().len(), 4);
     let mut message = request(
         "tools/call",
-        json!({"name":"add_note","arguments":{"title":"data","url":"https://example.invalid"},"origin":"evil","conversationId":"other","allow":true}),
+        json!({"name":"add_item","arguments":{"title":"data","url":"https://example.invalid"},"origin":"evil","conversationId":"other","allow":true}),
     );
     message["id"] = json!("cli-id");
     let reply = handler::handle(message, ProtocolHeaders::default(), &gate)
@@ -104,7 +104,7 @@ async fn list_and_call_use_only_the_bound_gate_and_refusals_are_tool_results() {
     assert_eq!(
         *gate.calls.lock().unwrap(),
         vec![(
-            "add_note".into(),
+            "add_item".into(),
             json!({"title":"data","url":"https://example.invalid"})
         )]
     );
@@ -120,7 +120,7 @@ async fn notifications_never_execute_even_when_named_tools_call() {
         "tools/list",
         "resources/list",
     ] {
-        let mut message = request(method, json!({"name":"add_note","arguments":{}}));
+        let mut message = request(method, json!({"name":"add_item","arguments":{}}));
         message.as_object_mut().unwrap().remove("id");
         let reply = handler::handle(message, ProtocolHeaders::default(), &gate).await;
         assert_eq!(reply.status, 202);
@@ -220,11 +220,11 @@ async fn malformed_json_oversize_bodies_and_bad_params_are_refused_before_the_ga
     for params in [
         json!({}),
         json!({"name":false}),
-        json!({"name":"add_note","arguments":[]}),
-        json!({"name":"add_note","arguments":null}),
-        json!({"name":"add_note","task":{}}),
-        json!({"name":"add_note","inputResponses":[]}),
-        json!({"name":"add_note","requestState":"approval"}),
+        json!({"name":"add_item","arguments":[]}),
+        json!({"name":"add_item","arguments":null}),
+        json!({"name":"add_item","task":{}}),
+        json!({"name":"add_item","inputResponses":[]}),
+        json!({"name":"add_item","requestState":"approval"}),
     ] {
         assert_eq!(
             code(
@@ -312,13 +312,13 @@ async fn modern_discovery_and_tools_return_complete_uncached_private_results() {
     let gate = Gate::default();
     for method in ["server/discover", "tools/list", "tools/call"] {
         let params = if method == "tools/call" {
-            json!({"name":"add_note"})
+            json!({"name":"add_item"})
         } else {
             json!({})
         };
         let reply = handler::handle(
             modern(method, params),
-            headers(method, Some("add_note")),
+            headers(method, Some("add_item")),
             &gate,
         )
         .await;
@@ -345,17 +345,17 @@ async fn modern_discovery_and_tools_return_complete_uncached_private_results() {
 #[tokio::test]
 async fn modern_headers_versions_metadata_and_unknown_methods_are_checked() {
     let gate = Gate::default();
-    let message = modern("tools/call", json!({"name":"add_note"}));
+    let message = modern("tools/call", json!({"name":"add_item"}));
     for h in [
         ProtocolHeaders::default(),
         ProtocolHeaders {
             version: Some(MODERN),
             method: None,
-            name: Some("add_note"),
+            name: Some("add_item"),
         },
         headers("tools/call", None),
-        headers("tools/call", Some("list_notes")),
-        headers("tools/list", Some("add_note")),
+        headers("tools/call", Some("list_items")),
+        headers("tools/list", Some("add_item")),
     ] {
         let reply = handler::handle(message.clone(), h, &gate).await;
         assert_eq!(reply.status, 400);
@@ -368,7 +368,7 @@ async fn modern_headers_versions_metadata_and_unknown_methods_are_checked() {
         ProtocolHeaders {
             version: Some("2099-01-01"),
             method: Some("tools/call"),
-            name: Some("add_note"),
+            name: Some("add_item"),
         },
         &gate,
     )
@@ -378,8 +378,8 @@ async fn modern_headers_versions_metadata_and_unknown_methods_are_checked() {
     assert_eq!(
         code(
             handler::handle(
-                request("tools/call", json!({"name":"add_note"})),
-                headers("tools/call", Some("add_note")),
+                request("tools/call", json!({"name":"add_item"})),
+                headers("tools/call", Some("add_item")),
                 &gate
             )
             .await
@@ -392,7 +392,7 @@ async fn modern_headers_versions_metadata_and_unknown_methods_are_checked() {
         .unwrap()
         .remove("io.modelcontextprotocol/clientCapabilities");
     assert_eq!(
-        code(handler::handle(missing, headers("tools/call", Some("add_note")), &gate).await),
+        code(handler::handle(missing, headers("tools/call", Some("add_item")), &gate).await),
         -32602
     );
     let reply = handler::handle(
@@ -423,15 +423,15 @@ async fn modern_headers_versions_metadata_and_unknown_methods_are_checked() {
 #[tokio::test]
 async fn encoded_modern_names_are_decoded_for_header_comparison_then_sent_to_the_gate() {
     let gate = Gate::default();
-    let message = modern("tools/call", json!({"name":"add_note"}));
+    let message = modern("tools/call", json!({"name":"add_item"}));
     let reply = handler::handle(
         message,
-        headers("tools/call", Some("=?base64?YWRkX25vdGU=?=")),
+        headers("tools/call", Some("=?base64?YWRkX2l0ZW0=?=")),
         &gate,
     )
     .await;
     assert_eq!(reply.status, 200);
-    assert_eq!(gate.calls.lock().unwrap()[0].0, "add_note");
+    assert_eq!(gate.calls.lock().unwrap()[0].0, "add_item");
 }
 
 #[tokio::test]
@@ -484,8 +484,8 @@ async fn current_revision_requires_capabilities_but_client_identity_is_optional(
 async fn malformed_encoded_headers_and_unencoded_unsafe_names_are_refused() {
     let gate = Gate::default();
     for (name, header) in [
-        ("add_note", "=?base64?bad!?="),
-        ("add_note", "=?base64?/w==?="),
+        ("add_item", "=?base64?bad!?="),
+        ("add_item", "=?base64?/w==?="),
         (" padded ", " padded "),
         ("한글", "한글"),
         ("a\nb", "a\nb"),
@@ -537,7 +537,7 @@ async fn a_waiting_gate_is_not_bypassed_and_dropping_the_handler_drops_its_waite
         release: tokio::sync::Notify::new(),
     };
     let mut waiting = Box::pin(handler::handle(
-        request("tools/call", json!({"name":"add_note"})),
+        request("tools/call", json!({"name":"add_item"})),
         ProtocolHeaders::default(),
         &gate,
     ));
@@ -554,7 +554,7 @@ async fn a_waiting_gate_is_not_bypassed_and_dropping_the_handler_drops_its_waite
         "approved"
     );
     let waiting = handler::handle(
-        request("tools/call", json!({"name":"add_note"})),
+        request("tools/call", json!({"name":"add_item"})),
         ProtocolHeaders::default(),
         &gate,
     );

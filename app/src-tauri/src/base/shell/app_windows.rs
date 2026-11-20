@@ -1,14 +1,14 @@
-//! The app's own windows: 메모 (notes, the one a launch opens), 대화 (agent), 설정 (settings) and
-//! 활동 로그 (logs), the runner guide (`guide`, see `runner_guide`) and the small chat a line of a
-//! note opens (`chat`, see [`open_chat_window`]). One of each, on a bundled page, built at runtime so the app can start with
-//! nothing on screen. Asking for one that is open brings it forward; closing one hides it, because
+//! The app's own windows: the app's feature's (`feature`, the one a launch opens), 대화 (agent),
+//! 설정 (settings) and 활동 로그 (logs), the runner guide (`guide`, see `runner_guide`) and the small
+//! chat the feature's page opens (`chat`, see [`open_chat_window`]). One of each, on a bundled page,
+//! built at runtime so the app can start with nothing on screen. Asking for one that is open brings it forward; closing one hides it, because
 //! the tray is the app and a hidden webview reopens instantly.
 //!
 //! The confirmation window is the runtime's (`runtime::confirm_window`), and the windows that show
 //! servers are the `servers` module's.
 //!
 //! On macOS the windows are tabs (`tabs`), in two groups that never mix: the app's own screen — the
-//! memo window, and the further memo windows 새 탭 opens beside it (`notes-2`, …) — and the agent
+//! feature's window, and the further ones 새 탭 opens beside it (`<label>-2`, …) — and the agent
 //! module's 대화 · 설정 · 활동 로그. 대화 and 설정 are always the two tabs of one window: asking for
 //! either brings the other in behind it. With the `servers` module, an app window opens instead as
 //! a tab of the server window the user is in, as the settings and log windows always have.
@@ -23,6 +23,7 @@
 use serde::{Deserialize, Serialize};
 use tauri::{AppHandle, Manager, WebviewUrl, WebviewWindow, WebviewWindowBuilder, WindowEvent};
 
+use crate::feature;
 use crate::runtime::protocol::{ConversationContext, Instructions};
 
 const PRODUCT: &str = env!("BRAND_PRODUCT_NAME");
@@ -30,25 +31,28 @@ const PRODUCT: &str = env!("BRAND_PRODUCT_NAME");
 /// One of the app's own windows. The label is the page's name.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum AppWindow {
-    Notes,
+    /// The app's feature's window (`feature::AppFeature`): the one a launch opens, and the further
+    /// ones beside it.
+    App,
     Agent,
     Settings,
     Logs,
     /// The runner guide: a small window of its own over the app's main window while no runner is
     /// usable (`shell::runner_guide`). Closing it closes it, rather than hiding it.
     Guide,
-    /// The small chat a line of a note opens: a window of its own that can be moved off the app's
-    /// window, one at a time, opened by the memo window (`open_chat_window`). Closing it closes it.
+    /// The small chat the feature's page opens: a window of its own that can be moved off the app's
+    /// window, one at a time, opened by the feature's window (`open_chat_window`). Closing it closes
+    /// it.
     Chat,
 }
 
 impl AppWindow {
     pub const ALL: [AppWindow; 6] =
-        [AppWindow::Notes, AppWindow::Agent, AppWindow::Settings, AppWindow::Logs, AppWindow::Guide, AppWindow::Chat];
+        [AppWindow::App, AppWindow::Agent, AppWindow::Settings, AppWindow::Logs, AppWindow::Guide, AppWindow::Chat];
 
     pub fn label(self) -> &'static str {
         match self {
-            AppWindow::Notes => "notes",
+            AppWindow::App => feature::app().label,
             AppWindow::Agent => "agent",
             AppWindow::Settings => crate::SETTINGS_LABEL,
             AppWindow::Logs => crate::LOGS_LABEL,
@@ -57,10 +61,10 @@ impl AppWindow {
         }
     }
 
-    /// The window a label is. A further memo tab (`notes-2`, …) is a memo window too.
+    /// The window a label is. A further window of the feature (`<label>-2`, …) is its window too.
     pub fn from_label(label: &str) -> Option<AppWindow> {
-        if is_notes_window(label) {
-            return Some(AppWindow::Notes);
+        if feature::app().is_window(label) {
+            return Some(AppWindow::App);
         }
         AppWindow::ALL.into_iter().find(|w| w.label() == label)
     }
@@ -70,7 +74,7 @@ impl AppWindow {
     #[cfg(target_os = "macos")]
     fn tab_group(self) -> Option<&'static str> {
         match self {
-            AppWindow::Notes => Some(super::tabs::APP),
+            AppWindow::App => Some(super::tabs::APP),
             AppWindow::Agent | AppWindow::Settings | AppWindow::Logs => Some(super::tabs::AGENT),
             AppWindow::Guide | AppWindow::Chat => None,
         }
@@ -92,7 +96,7 @@ impl AppWindow {
         let ko = super::menu::menu_in_korean();
         let tr = |korean: &'static str, english: &'static str| if ko { korean } else { english };
         match self {
-            AppWindow::Notes => tr("메모", "Notes"),
+            AppWindow::App => feature::app().name.get(),
             AppWindow::Agent => tr("대화", "Conversations"),
             AppWindow::Settings => tr("설정", "Settings"),
             AppWindow::Logs => tr("활동 로그", "Activity Log"),
@@ -108,7 +112,7 @@ impl AppWindow {
         let ko = super::menu::menu_in_korean();
         let tr = |korean: &'static str, english: &'static str| if ko { korean } else { english };
         match self {
-            AppWindow::Notes => format!("{PRODUCT} — {}", tr("메모", "Notes")),
+            AppWindow::App => format!("{PRODUCT} — {}", feature::app().name.get()),
             AppWindow::Agent => format!("{PRODUCT} — {}", tr("대화", "Conversations")),
             // The settings and log windows' titles as they were.
             AppWindow::Settings => format!("{PRODUCT} 설정"),
@@ -121,7 +125,7 @@ impl AppWindow {
     /// Inner size and minimum size, logical.
     fn size(self) -> ((f64, f64), (f64, f64)) {
         match self {
-            AppWindow::Notes => ((960.0, 680.0), (560.0, 420.0)),
+            AppWindow::App => (feature::app().size, feature::app().min_size),
             AppWindow::Agent => ((1100.0, 720.0), (720.0, 480.0)),
             // Wide enough for the side menu next to the server table's eight columns.
             AppWindow::Settings => ((1100.0, 700.0), (820.0, 480.0)),
@@ -129,7 +133,7 @@ impl AppWindow {
             AppWindow::Logs => ((980.0, 560.0), (560.0, 320.0)),
             // A few sentences and two buttons.
             AppWindow::Guide => ((520.0, 400.0), (440.0, 340.0)),
-            // A conversation beside the note it is about: narrow and tall.
+            // A conversation beside what it is about: narrow and tall.
             AppWindow::Chat => (CHAT_SIZE, (340.0, 380.0)),
         }
     }
@@ -138,31 +142,12 @@ impl AppWindow {
     /// a Dock icon and a menu bar (`shell::window_opening`). The settings and log windows have always
     /// opened without changing that.
     pub fn is_main(self) -> bool {
-        matches!(self, AppWindow::Notes | AppWindow::Agent)
+        matches!(self, AppWindow::App | AppWindow::Agent)
     }
 }
 
 /// The chat window's inner size, logical.
 const CHAT_SIZE: (f64, f64) = (420.0, 600.0);
-
-/// How long a closed memo tab's page keeps running, unseen, before the window is destroyed: four
-/// times the pause after which the page writes what was typed (`SAVE_AFTER_MS`, 500).
-const MEMO_TAB_CLOSES_AFTER: std::time::Duration = std::time::Duration::from_secs(2);
-
-/// The most memo windows at once: the first and its further tabs.
-pub const NOTES_WINDOWS_MAX: u32 = 12;
-
-/// Whether `label` is a memo window's: the first (`notes`), or a further tab of it — `notes-2` to
-/// `notes-12`, the only labels [`open_notes_tab`] makes. `capabilities/notes.json` grants the notes
-/// commands to `notes` and `notes-*`; this is what holds the second to the labels made here.
-pub fn is_notes_window(label: &str) -> bool {
-    label == "notes"
-        || label
-            .strip_prefix("notes-")
-            .filter(|n| !n.starts_with('0') && n.len() <= 2 && n.bytes().all(|b| b.is_ascii_digit()))
-            .and_then(|n| n.parse::<u32>().ok())
-            .is_some_and(|n| (2..=NOTES_WINDOWS_MAX).contains(&n))
-}
 
 /// What a page is told when it is opened for something: `init` runs before the page's own script
 /// on creation, `event` is dispatched to the page when the window is already open.
@@ -200,8 +185,8 @@ impl Signal {
     }
 
     /// The chat window, asked to take `chat` — already checked by [`ChatRequest::parse`]. The request
-    /// is JSON, and a quote in it is free text from a note: besides what JSON escapes, `<` and the
-    /// two line separators are written as escapes, so the text is inert wherever it lands.
+    /// is JSON, and a quote in it is free text from the feature's page: besides what JSON escapes, `<`
+    /// and the two line separators are written as escapes, so the text is inert wherever it lands.
     fn chat(chat: &ChatRequest) -> Signal {
         let json = inert_json(chat);
         Signal {
@@ -234,10 +219,10 @@ fn inert_json(value: &impl Serialize) -> String {
         .replace('\u{2029}', "\\u2029")
 }
 
-/// What the memo window asks the chat window to do (`open_chat_window`): the conversation to hold,
-/// which the memo app names once per note and keeps with it, and what to start it with. The chat
-/// page starts the conversation on the first message, so one note's editing goes on in one
-/// conversation.
+/// What the feature's window asks the chat window to do (`open_chat_window`): the conversation to
+/// hold, which the feature's page names once per thing it is about and keeps with it, and what to
+/// start it with. The chat page starts the conversation on the first message, so the work on one
+/// thing goes on in one conversation.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct ChatRequest {
@@ -255,7 +240,7 @@ pub struct ChatRequest {
     /// the start checks again that it is this origin's.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub workspace_id: Option<String>,
-    /// A passage of the note the chat is about: any text, at most 8 KiB.
+    /// A passage of what the chat is about: any text, at most 8 KiB.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub quote: Option<String>,
 }
@@ -309,10 +294,10 @@ pub fn request(
     conversation_id: Option<&str>,
 ) -> Result<(AppWindow, Option<Signal>), &'static str> {
     let window = match window {
-        "notes" => AppWindow::Notes,
         "agent" => AppWindow::Agent,
         "settings" => AppWindow::Settings,
         "guide" => AppWindow::Guide,
+        app if app == feature::app().label => AppWindow::App,
         _ => return Err(BAD_WINDOW),
     };
     let section = match (window, section) {
@@ -365,11 +350,11 @@ fn chat_delivery(retarget: bool, window_is_open: bool) -> ChatDelivery {
     }
 }
 
-/// Opens the chat window on `chat`, or points the one that is open at it, from a memo window's page
+/// Opens the chat window on `chat`, or points the one that is open at it, from the feature's page
 /// (`command_names::CHAT_NAV`). Refused as `invalid_chat` before any window is touched. A new chat
-/// window opens beside the memo window that asked.
+/// window opens beside the feature's window that asked.
 ///
-/// `retarget`: the subject's conversation changed (a note's work folder was set or changed): an open
+/// `retarget`: the subject's conversation changed (its work folder was set or changed): an open
 /// chat window is told, and takes it if it shows that subject; no window is opened, shown or
 /// focused for it. A window whose page has not committed yet is not told — it starts from the call
 /// that opened it.
@@ -512,24 +497,27 @@ pub fn chat_window_grow(app: AppHandle, extra: f64) -> Result<(), String> {
     Ok(())
 }
 
-/// Tells the memo windows' pages that the notes changed other than through them — an agent's tool
-/// call, or a write from another memo tab (`except`, the window that made it): a DOM event,
-/// `app-notes-changed`, with nothing in it — the page reads the list again over its own commands.
-/// Only to those windows' own page, as a signal is.
-pub fn tell_notes_changed(app: &AppHandle, except: Option<&str>) {
-    let page = format!("/{}", AppWindow::Notes.page());
+/// Tells the feature's windows' pages `event`, a DOM event with nothing in it — for one, that what
+/// they show changed other than through them (an agent's tool call, or a write from another of its
+/// windows: `except`, the window that made it). Only to those windows' own page, as a signal is.
+/// `event` is the feature's own name for it, a word of lowercase letters and hyphens.
+pub fn tell_app_windows(app: &AppHandle, except: Option<&str>, event: &str) {
+    if !event.bytes().all(|b| b.is_ascii_lowercase() || b == b'-') {
+        return;
+    }
+    let page = feature::app().page_path();
     for (label, window) in app.webview_windows() {
-        if is_notes_window(&label)
+        if feature::app().is_window(&label)
             && except != Some(label.as_str())
             && super::window_login::on_bundled_page_at(&label, &page)
         {
-            let _ = window.eval("window.dispatchEvent(new Event('app-notes-changed'))");
+            let _ = window.eval(format!("window.dispatchEvent(new Event('{event}'))"));
         }
     }
 }
 
-/// The tab group the window `label` of kind `window` opens in (macOS): a further memo tab, the
-/// group the first memo window is in — wherever that is; with `servers`, the server window the user
+/// The tab group the window `label` of kind `window` opens in (macOS): a further window of the
+/// feature, the group its first window is in — wherever that is; with `servers`, the server window the user
 /// is in; otherwise the window's own group.
 #[cfg(target_os = "macos")]
 fn group_for(app: &AppHandle, window: AppWindow, label: &str) -> Option<String> {
@@ -562,24 +550,24 @@ pub fn open(app: &AppHandle, window: AppWindow, signal: Option<Signal>) {
     }
 }
 
-/// 새 탭: another memo window beside the first — on macOS a tab of it. While the first is not on
-/// screen (never opened, or closed) the new tab is that one coming back; at [`NOTES_WINDOWS_MAX`]
-/// it is brought forward instead.
-pub fn open_notes_tab(app: &AppHandle) {
-    let first = AppWindow::Notes.label();
-    let Some(window) = app.get_webview_window(first) else {
-        return open(app, AppWindow::Notes, None);
+/// 새 탭: another window of the feature beside the first — on macOS a tab of it. While the first is
+/// not on screen (never opened, or closed) the new tab is that one coming back; at the feature's
+/// `max_windows` it is brought forward instead.
+pub fn open_app_tab(app: &AppHandle) {
+    let f = feature::app();
+    let Some(window) = app.get_webview_window(f.label) else {
+        return open(app, AppWindow::App, None);
     };
     #[cfg(target_os = "macos")]
     let on_screen = super::tabs::on_screen(app, &window);
     #[cfg(not(target_os = "macos"))]
     let on_screen = window.is_visible().unwrap_or(false);
-    let free = (2..=NOTES_WINDOWS_MAX)
-        .map(|n| format!("{first}-{n}"))
+    let free = (2..=f.max_windows)
+        .map(|n| f.window_label(n))
         .find(|label| app.get_webview_window(label).is_none());
     match free {
-        Some(label) if on_screen => show(app, AppWindow::Notes, &label, None, true, None),
-        _ => open(app, AppWindow::Notes, None),
+        Some(label) if on_screen => show(app, AppWindow::App, &label, None, true, None),
+        _ => open(app, AppWindow::App, None),
     }
 }
 
@@ -656,9 +644,9 @@ fn show(app: &AppHandle, window: AppWindow, label: &str, signal: Option<Signal>,
         Some((x, y)) => builder.position(x, y),
         None => builder,
     };
-    // A memo tab reads what its page puts in `document.title` — the open note's title.
+    // A tab of the feature reads what its page puts in `document.title`, if the feature says so.
     #[cfg(target_os = "macos")]
-    let builder = if window == AppWindow::Notes {
+    let builder = if window == AppWindow::App && feature::app().tab_reads_page_title {
         let handle = app.clone();
         builder.on_document_title_changed(move |tab, title| {
             super::tabs::set_tab_title(&handle, &tab, &tab_text(&title, window.tab_title()));
@@ -681,18 +669,18 @@ fn show(app: &AppHandle, window: AppWindow, label: &str, signal: Option<Signal>,
     };
 
     // Closing hides rather than quits — the tray is the app — and keeps the webview warm. Not the
-    // runner guide, the chat or a further memo tab: those go, and the commit record of their page goes
-    // with them — the guide and the chat so the next time one is wanted it asks afresh, the tab because
-    // 새 탭 makes another. A memo tab is hidden first and goes a moment later: its page writes what was typed
-    // last when it loses the window or its pause runs out (`useDraft`), and a webview destroyed at
-    // once would take that write with it.
+    // runner guide, the chat or a further tab of the feature: those go, and the commit record of their
+    // page goes with them — the guide and the chat so the next time one is wanted it asks afresh, the
+    // tab because 새 탭 makes another. A further tab is hidden first and goes a moment later (the
+    // feature's `closes_after`): its page may still write what it holds when it loses the window, and
+    // a webview destroyed at once would take that write with it.
     let handle = app.clone();
-    let memo_tab = label != window.label();
+    let further_tab = label != window.label();
     let event_label = label.to_string();
     built.on_window_event(move |event| {
         let label = event_label.as_str();
         if let WindowEvent::Destroyed = event {
-            if matches!(window, AppWindow::Guide | AppWindow::Chat) || memo_tab {
+            if matches!(window, AppWindow::Guide | AppWindow::Chat) || further_tab {
                 super::window_login::forget_window(label);
             }
             return;
@@ -704,9 +692,10 @@ fn show(app: &AppHandle, window: AppWindow, label: &str, signal: Option<Signal>,
             api.prevent_close();
             if let Some(closing) = handle.get_webview_window(label) {
                 let _ = closing.hide();
-                if memo_tab {
+                if further_tab {
+                    let after = feature::app().closes_after;
                     std::thread::spawn(move || {
-                        std::thread::sleep(MEMO_TAB_CLOSES_AFTER);
+                        std::thread::sleep(after);
                         let _ = closing.destroy();
                     });
                 }
@@ -775,20 +764,31 @@ mod tests {
     }
 
     #[test]
-    fn a_page_may_open_the_notes_agent_settings_and_guide_windows_and_nothing_else() {
-        assert_eq!(request("notes", None, None), Ok((AppWindow::Notes, None)));
+    fn a_page_may_open_the_features_agent_settings_and_guide_windows_and_nothing_else() {
+        let app = feature::app().label;
+        assert_eq!(request(app, None, None), Ok((AppWindow::App, None)));
         assert_eq!(request("agent", None, None), Ok((AppWindow::Agent, None)));
         assert_eq!(request("settings", None, None), Ok((AppWindow::Settings, None)));
         assert_eq!(request("guide", None, None), Ok((AppWindow::Guide, None)));
-        for bad in ["logs", "confirm", "main", "server-1", "ext-1", "home", "standalone", "Notes", "notes.html", "", " notes", "notes\0", "../notes", "Guide", "guide.html", "runner-guide", "chat", "Chat", "chat.html"] {
+        for bad in ["logs", "confirm", "main", "server-1", "ext-1", "home", "standalone", "", "Guide", "guide.html", "runner-guide", "chat", "Chat", "chat.html"] {
             assert_eq!(request(bad, None, None), Err(BAD_WINDOW), "{bad:?}");
+        }
+        for bad in [
+            app.to_ascii_uppercase(),
+            format!("{app}.html"),
+            format!(" {app}"),
+            format!("{app}\0"),
+            format!("../{app}"),
+            feature::app().window_label(2),
+        ] {
+            assert_eq!(request(&bad, None, None), Err(BAD_WINDOW), "{bad:?}");
         }
     }
 
     #[test]
     fn only_the_settings_window_takes_a_section_and_only_accounts() {
         assert_eq!(request("settings", Some("accounts"), None), Ok((AppWindow::Settings, Some(Signal::show_accounts()))));
-        for (window, section) in [("settings", "update"), ("settings", "Accounts"), ("settings", ""), ("notes", "accounts"), ("agent", "accounts"), ("guide", "accounts")] {
+        for (window, section) in [("settings", "update"), ("settings", "Accounts"), ("settings", ""), (feature::app().label, "accounts"), ("agent", "accounts"), ("guide", "accounts")] {
             assert_eq!(request(window, Some(section), None), Err(BAD_SECTION), "{window} {section:?}");
         }
     }
@@ -817,22 +817,24 @@ mod tests {
         ] {
             assert_eq!(request("agent", None, Some(bad)), Err(BAD_CONVERSATION), "{bad:?}");
         }
-        for window in ["notes", "settings", "guide"] {
+        for window in [feature::app().label, "settings", "guide"] {
             assert_eq!(request(window, None, Some(id)), Err(BAD_CONVERSATION), "{window}");
         }
         assert_eq!(request("agent", Some("accounts"), Some(id)), Err(BAD_SECTION), "a section first");
     }
 
-    /// A memo tab is a memo window; nothing else that starts the same way is.
+    /// A further window of the feature is its window; nothing else that starts the same way is
+    /// (`feature::AppFeature::is_window` holds the label pattern itself).
     #[test]
-    fn the_memo_windows_are_the_first_and_its_numbered_tabs() {
-        for label in ["notes", "notes-2", "notes-9", "notes-10", "notes-12"] {
-            assert!(is_notes_window(label), "{label}");
-            assert_eq!(AppWindow::from_label(label), Some(AppWindow::Notes), "{label}");
+    fn the_features_windows_are_the_first_and_its_numbered_tabs() {
+        let f = feature::app();
+        let mut labels = vec![f.label.to_string()];
+        labels.extend((2..=f.max_windows).map(|n| f.window_label(n)));
+        for label in &labels {
+            assert_eq!(AppWindow::from_label(label), Some(AppWindow::App), "{label}");
         }
-        for label in ["notes-1", "notes-0", "notes-13", "notes-02", "notes-", "notes-x", "notes-2x", "notes-2-3", "notes-+2", "notes2", "Notes", "notes ", "agent-2", "settings-2", ""] {
-            assert!(!is_notes_window(label), "{label:?}");
-            assert_eq!(AppWindow::from_label(label), None, "{label:?}");
+        for label in [f.window_label(1), f.window_label(f.max_windows + 1), format!("{}-02", f.label), format!("{}-x", f.label), format!("{}2", f.label), "agent-2".into(), "settings-2".into(), String::new()] {
+            assert_eq!(AppWindow::from_label(&label), None, "{label:?}");
         }
     }
 
@@ -842,7 +844,7 @@ mod tests {
     fn the_apps_screen_and_the_agent_windows_are_separate_tab_groups() {
         use crate::shell::tabs::{AGENT, APP};
         assert_ne!(APP, AGENT);
-        assert_eq!(AppWindow::Notes.tab_group(), Some(APP));
+        assert_eq!(AppWindow::App.tab_group(), Some(APP));
         for window in [AppWindow::Agent, AppWindow::Settings, AppWindow::Logs] {
             assert_eq!(window.tab_group(), Some(AGENT), "{window:?}");
         }
@@ -850,7 +852,7 @@ mod tests {
         assert_eq!(AppWindow::Chat.tab_group(), None);
         assert_eq!(AppWindow::Agent.companion(), Some(AppWindow::Settings));
         assert_eq!(AppWindow::Settings.companion(), Some(AppWindow::Agent));
-        for window in [AppWindow::Notes, AppWindow::Logs, AppWindow::Guide, AppWindow::Chat] {
+        for window in [AppWindow::App, AppWindow::Logs, AppWindow::Guide, AppWindow::Chat] {
             assert_eq!(window.companion(), None, "{window:?}");
         }
     }
@@ -882,15 +884,15 @@ mod tests {
         let chat = ChatRequest::parse(serde_json::json!({ "id": CONV, "title": "장보기" })).unwrap();
         assert_eq!(chat, ChatRequest { id: CONV.into(), title: "장보기".into(), context: None, instructions: None, workspace_id: None, quote: None });
         let full = ChatRequest::parse(chat_json(serde_json::json!({
-            "context": { "kind": "note", "id": "note_0123456789abcdef", "title": "장보기" },
-            "instructions": "Edit the note.",
+            "context": { "kind": "card", "id": "card_0123456789abcdef", "title": "장보기" },
+            "instructions": "Edit the card.",
             "workspaceId": "wks_oLu9IDck7nxUjxSfg4LWRQ",
             "quote": "line one\nline two\t\"x\"",
         })))
         .unwrap();
-        assert_eq!(full.context.as_ref().unwrap().kind, "note");
+        assert_eq!(full.context.as_ref().unwrap().kind, "card");
         assert_eq!(full.workspace_id.as_deref(), Some("wks_oLu9IDck7nxUjxSfg4LWRQ"));
-        assert_eq!(full.instructions.as_ref().unwrap().as_str(), "Edit the note.");
+        assert_eq!(full.instructions.as_ref().unwrap().as_str(), "Edit the card.");
         assert!(ChatRequest::parse(chat_json(serde_json::json!({ "quote": "가".repeat(2730) }))).is_ok(), "8190 bytes");
         assert!(ChatRequest::parse(chat_json(serde_json::json!({ "instructions": "x".repeat(32 * 1024) }))).is_ok());
 
@@ -909,9 +911,9 @@ mod tests {
             ("an empty workspace id", chat_json(serde_json::json!({ "workspaceId": "" }))),
             ("a workspace id path", chat_json(serde_json::json!({ "workspaceId": "wks_../x" }))),
             ("a workspace id that is not text", chat_json(serde_json::json!({ "workspaceId": 1 }))),
-            ("an unknown context field", chat_json(serde_json::json!({ "context": { "kind": "note", "id": "n", "x": 1 } }))),
+            ("an unknown context field", chat_json(serde_json::json!({ "context": { "kind": "card", "id": "n", "x": 1 } }))),
             ("a bad context kind", chat_json(serde_json::json!({ "context": { "kind": "no te", "id": "n" } }))),
-            ("context meta", chat_json(serde_json::json!({ "context": { "kind": "note", "id": "n", "meta": {} } }))),
+            ("context meta", chat_json(serde_json::json!({ "context": { "kind": "card", "id": "n", "meta": {} } }))),
             ("long instructions", chat_json(serde_json::json!({ "instructions": "x".repeat(32 * 1024 + 1) }))),
             ("a long quote", chat_json(serde_json::json!({ "quote": "x".repeat(8 * 1024 + 1) }))),
             ("a quote that is not text", chat_json(serde_json::json!({ "quote": 1 }))),
@@ -936,7 +938,7 @@ mod tests {
         let quote = "say \"hi\"; '</script><script>alert(1)</script>'\nnext\\ \u{2028} \u{2029} end";
         let chat = ChatRequest::parse(chat_json(serde_json::json!({
             "quote": quote,
-            "context": { "kind": "note", "id": "note_1", "title": "<b>" },
+            "context": { "kind": "card", "id": "card_1", "title": "<b>" },
             "instructions": "i",
             "workspaceId": "wks_a",
         })))
@@ -966,7 +968,7 @@ mod tests {
         assert_eq!(chat_delivery(false, true), ChatDelivery::Open);
 
         let chat = ChatRequest::parse(chat_json(serde_json::json!({
-            "context": { "kind": "note", "id": "note_1" },
+            "context": { "kind": "card", "id": "card_1" },
             "workspaceId": "wks_a",
             "quote": "</script>\u{2028}",
         })))
@@ -986,10 +988,10 @@ mod tests {
     }
 
     #[test]
-    fn the_chat_window_goes_beside_the_memo_window_and_stays_on_screen() {
+    fn the_chat_window_goes_beside_the_window_that_asked_and_stays_on_screen() {
         let area = (0, 25, 1920, 1055);
         let size = (420, 600);
-        // Room on the right: against the memo window's right edge, level with its top.
+        // Room on the right: against the asking window's right edge, level with its top.
         assert_eq!(beside((100, 100, 960, 680), area, size), (1060, 100));
         // No room: pulled back inside the screen's right edge.
         assert_eq!(beside((900, 100, 1000, 680), area, size), (1500, 100));
@@ -1037,11 +1039,11 @@ mod tests {
 
     #[test]
     fn a_tab_reads_one_short_line_of_the_pages_title() {
-        assert_eq!(tab_text("장보기", "메모"), "장보기");
-        assert_eq!(tab_text("  a\nb\u{0}c  ", "메모"), "abc");
-        assert_eq!(tab_text("", "메모"), "메모");
-        assert_eq!(tab_text(" \n ", "메모"), "메모");
-        assert_eq!(tab_text(&"가".repeat(200), "메모").chars().count(), 60);
+        assert_eq!(tab_text("장보기", "보드"), "장보기");
+        assert_eq!(tab_text("  a\nb\u{0}c  ", "보드"), "abc");
+        assert_eq!(tab_text("", "보드"), "보드");
+        assert_eq!(tab_text(" \n ", "보드"), "보드");
+        assert_eq!(tab_text(&"가".repeat(200), "보드").chars().count(), 60);
     }
 
     #[test]
@@ -1049,7 +1051,7 @@ mod tests {
         for window in AppWindow::ALL {
             assert_eq!(AppWindow::from_label(window.label()), Some(window));
             let page = format!("/{}", window.page());
-            assert!(crate::ui_update::PAGES.contains(&page.as_str()), "{page}");
+            assert!(crate::ui_update::pages().contains(&page), "{page}");
         }
         assert_eq!(AppWindow::from_label("confirm"), None);
         assert_eq!(AppWindow::from_label("main"), None);

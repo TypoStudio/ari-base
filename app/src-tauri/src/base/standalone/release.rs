@@ -21,7 +21,7 @@ use serde::Serialize;
 use tauri::Url;
 use tokio::io::AsyncWriteExt;
 
-use super::package::{self, Layout, Manifest, PackageError, Phase, Progress, ReleaseNote, SignatureCheck};
+use super::package::{self, Layout, Manifest, PackageError, Phase, Progress, ChangelogEntry, SignatureCheck};
 
 /// Where the packages are published.
 pub const RELEASE_BASE: &str = concat!("https://github.com/", env!("BRAND_STANDALONE_REPO"), "/releases/latest/download");
@@ -29,8 +29,8 @@ pub const RELEASE_BASE: &str = concat!("https://github.com/", env!("BRAND_STANDA
 const MAX_ARCHIVE_BYTES: u64 = 512 * 1024 * 1024;
 const MAX_MANIFEST_BYTES: usize = 64 * 1024;
 const MAX_REDIRECTS: usize = 5;
-const MAX_NOTES: usize = 20;
-const MAX_NOTE_CHARS: usize = 4000;
+const MAX_ENTRIES: usize = 20;
+const MAX_ENTRY_CHARS: usize = 4000;
 /// Directional overrides, which can make displayed text read differently from what it is.
 const BIDI_CONTROLS: [char; 9] = [
     '\u{202A}', '\u{202B}', '\u{202C}', '\u{202D}', '\u{202E}', '\u{2066}', '\u{2067}', '\u{2068}', '\u{2069}',
@@ -227,7 +227,8 @@ pub struct ReleaseInfo {
     /// The archive's size, for the download button.
     pub download_size: Option<u64>,
     pub compatible: bool,
-    pub notes: Vec<ReleaseNote>,
+    /// What changed, as the 단독버전 page reads it.
+    pub changelog: Vec<ChangelogEntry>,
 }
 
 /// Plain lines at a bounded length. The page renders text only; this is so an unsigned manifest
@@ -235,25 +236,25 @@ pub struct ReleaseInfo {
 fn clean_text(text: &str) -> String {
     text.chars()
         .filter(|c| *c == '\n' || !(c.is_control() || BIDI_CONTROLS.contains(c)))
-        .take(MAX_NOTE_CHARS)
+        .take(MAX_ENTRY_CHARS)
         .collect()
 }
 
 /// The entries that are real versions, cleaned, newest first and bounded.
-fn clean_notes(notes: &[ReleaseNote]) -> Vec<ReleaseNote> {
-    let mut kept: Vec<ReleaseNote> = notes
+fn clean_changelog(entries: &[ChangelogEntry]) -> Vec<ChangelogEntry> {
+    let mut kept: Vec<ChangelogEntry> = entries
         .iter()
-        .filter(|note| semver::Version::parse(&note.version).is_ok())
-        .take(MAX_NOTES)
-        .map(|note| ReleaseNote {
-            version: note.version.clone(),
-            ko: clean_text(&note.ko),
-            en: clean_text(&note.en),
+        .filter(|entry| semver::Version::parse(&entry.version).is_ok())
+        .take(MAX_ENTRIES)
+        .map(|entry| ChangelogEntry {
+            version: entry.version.clone(),
+            ko: clean_text(&entry.ko),
+            en: clean_text(&entry.en),
         })
-        .filter(|note| !note.ko.trim().is_empty() || !note.en.trim().is_empty())
+        .filter(|entry| !entry.ko.trim().is_empty() || !entry.en.trim().is_empty())
         .collect();
     kept.sort_by(|a, b| {
-        let version = |n: &ReleaseNote| semver::Version::parse(&n.version).ok();
+        let version = |n: &ChangelogEntry| semver::Version::parse(&n.version).ok();
         version(b).cmp(&version(a))
     });
     kept
@@ -261,20 +262,20 @@ fn clean_notes(notes: &[ReleaseNote]) -> Vec<ReleaseNote> {
 
 /// What to show: what changed since `installed` when the release is newer, otherwise the latest
 /// version's own entry.
-fn notes_to_show(notes: &[ReleaseNote], installed: Option<&str>, latest: &str) -> Vec<ReleaseNote> {
-    let cleaned = clean_notes(notes);
+fn changelog_to_show(entries: &[ChangelogEntry], installed: Option<&str>, latest: &str) -> Vec<ChangelogEntry> {
+    let cleaned = clean_changelog(entries);
     match installed.filter(|version| package::is_newer(latest, version)) {
         Some(version) => cleaned
             .into_iter()
-            .filter(|note| package::is_newer(&note.version, version) && !package::is_newer(&note.version, latest))
+            .filter(|entry| package::is_newer(&entry.version, version) && !package::is_newer(&entry.version, latest))
             .collect(),
-        None => cleaned.into_iter().filter(|note| note.version == latest).collect(),
+        None => cleaned.into_iter().filter(|entry| entry.version == latest).collect(),
     }
 }
 
 /// What `checked` means to an install at `installed`.
 pub fn release_info(checked: &Checked, installed: Option<&str>, app_version: &str) -> ReleaseInfo {
-    let without = |state| ReleaseInfo { state, latest_version: None, download_size: None, compatible: true, notes: Vec::new() };
+    let without = |state| ReleaseInfo { state, latest_version: None, download_size: None, compatible: true, changelog: Vec::new() };
     match checked {
         Checked::NotYet => without(ReleaseState::NotChecked),
         Checked::NoRelease => without(ReleaseState::NoRelease),
@@ -288,7 +289,7 @@ pub fn release_info(checked: &Checked, installed: Option<&str>, app_version: &st
             latest_version: Some(manifest.version.clone()),
             download_size: manifest.archive.as_ref().map(|archive| archive.size),
             compatible: package::check_compatible(manifest, app_version).is_ok(),
-            notes: notes_to_show(&manifest.notes, installed, &manifest.version),
+            changelog: changelog_to_show(&manifest.changelog, installed, &manifest.version),
         },
     }
 }
@@ -876,12 +877,12 @@ mod tests {
         assert_nothing_left(&run.job);
     }
 
-    fn note(version: &str) -> ReleaseNote {
-        ReleaseNote { version: version.into(), ko: format!("{version} 변경"), en: format!("{version} changes") }
+    fn entry(version: &str) -> ChangelogEntry {
+        ChangelogEntry { version: version.into(), ko: format!("{version} 변경"), en: format!("{version} changes") }
     }
 
-    fn found(version: &str, notes: Vec<ReleaseNote>) -> Checked {
-        Checked::Found(Box::new(Manifest { version: version.into(), notes, ..package_manifest() }))
+    fn found(version: &str, changelog: Vec<ChangelogEntry>) -> Checked {
+        Checked::Found(Box::new(Manifest { version: version.into(), changelog, ..package_manifest() }))
     }
 
     #[test]
@@ -910,74 +911,85 @@ mod tests {
 
     #[test]
     fn an_update_shows_what_changed_since_the_installed_version() {
-        let notes = vec![note("0.3.0"), note("0.2.0"), note("0.1.0"), note("0.0.9")];
-        let info = release_info(&found("0.3.0", notes), Some("0.1.0"), APP);
-        let versions: Vec<&str> = info.notes.iter().map(|n| n.version.as_str()).collect();
+        let entries = vec![entry("0.3.0"), entry("0.2.0"), entry("0.1.0"), entry("0.0.9")];
+        let info = release_info(&found("0.3.0", entries), Some("0.1.0"), APP);
+        let versions: Vec<&str> = info.changelog.iter().map(|n| n.version.as_str()).collect();
         assert_eq!(versions, ["0.3.0", "0.2.0"]);
     }
 
     #[test]
     fn otherwise_only_the_latest_entry_is_shown() {
-        let notes = vec![note("0.3.0"), note("0.2.0")];
-        let versions = |info: ReleaseInfo| info.notes.iter().map(|n| n.version.clone()).collect::<Vec<_>>();
-        assert_eq!(versions(release_info(&found("0.3.0", notes.clone()), Some("0.3.0"), APP)), ["0.3.0"]);
-        assert_eq!(versions(release_info(&found("0.3.0", notes), None, APP)), ["0.3.0"]);
+        let entries = vec![entry("0.3.0"), entry("0.2.0")];
+        let versions = |info: ReleaseInfo| info.changelog.iter().map(|n| n.version.clone()).collect::<Vec<_>>();
+        assert_eq!(versions(release_info(&found("0.3.0", entries.clone()), Some("0.3.0"), APP)), ["0.3.0"]);
+        assert_eq!(versions(release_info(&found("0.3.0", entries), None, APP)), ["0.3.0"]);
     }
 
     #[test]
-    fn notes_are_bounded_plain_text() {
-        let long = ReleaseNote { version: "0.3.0".into(), ko: "가".repeat(MAX_NOTE_CHARS + 50), en: "ok\u{202E}\u{1b}[31m\nline".into() };
+    fn changelog_entries_are_bounded_plain_text() {
+        let long = ChangelogEntry { version: "0.3.0".into(), ko: "가".repeat(MAX_ENTRY_CHARS + 50), en: "ok\u{202E}\u{1b}[31m\nline".into() };
         let info = release_info(&found("0.3.0", vec![long]), None, APP);
-        assert_eq!(info.notes[0].ko.chars().count(), MAX_NOTE_CHARS);
-        assert_eq!(info.notes[0].en, "ok[31m\nline", "controls go, line breaks stay");
+        assert_eq!(info.changelog[0].ko.chars().count(), MAX_ENTRY_CHARS);
+        assert_eq!(info.changelog[0].en, "ok[31m\nline", "controls go, line breaks stay");
 
-        let many: Vec<ReleaseNote> = (0..MAX_NOTES + 30).rev().map(|i| note(&format!("1.0.{i}"))).collect();
-        assert_eq!(clean_notes(&many).len(), MAX_NOTES);
+        let many: Vec<ChangelogEntry> = (0..MAX_ENTRIES + 30).rev().map(|i| entry(&format!("1.0.{i}"))).collect();
+        assert_eq!(clean_changelog(&many).len(), MAX_ENTRIES);
 
-        let odd = vec![note("not-a-version"), ReleaseNote { version: "0.3.0".into(), ko: "  ".into(), en: String::new() }];
-        assert!(clean_notes(&odd).is_empty());
+        let odd = vec![entry("not-a-version"), ChangelogEntry { version: "0.3.0".into(), ko: "  ".into(), en: String::new() }];
+        assert!(clean_changelog(&odd).is_empty());
     }
 
     #[tokio::test]
-    async fn notes_come_through_from_the_release() {
+    async fn the_changelog_comes_through_from_the_release() {
         let dir = tempfile::tempdir().unwrap();
         let key = key();
         let mut release = asset(dir.path(), "0.1.0", &key);
-        release.manifest.notes = vec![note("0.1.0")];
+        release.manifest.changelog = vec![entry("0.1.0")];
         let (base, _) = serve(routes(&release)).await;
         let checked = check(&Release::new(&base).unwrap()).await;
         let info = release_info(&checked, None, APP);
         assert_eq!(info.latest_version.as_deref(), Some("0.1.0"));
-        assert_eq!(info.notes, vec![note("0.1.0")]);
+        assert_eq!(info.changelog, vec![entry("0.1.0")]);
         assert_eq!(info.download_size, Some(release.archive.len() as u64));
     }
 
+    /// The manifest format's name for the changelog: the one key a manifest with entries has and one
+    /// without has not.
+    fn changelog_key(manifest: &Manifest) -> String {
+        let without = serde_json::to_value(Manifest { changelog: Vec::new(), ..manifest.clone() }).unwrap();
+        let with = serde_json::to_value(Manifest { changelog: vec![entry("0.1.0")], ..manifest.clone() }).unwrap();
+        let added: Vec<&String> = with.as_object().unwrap().keys().filter(|k| !without.as_object().unwrap().contains_key(*k)).collect();
+        assert_eq!(added.len(), 1, "{added:?}");
+        added[0].clone()
+    }
+
     #[tokio::test]
-    async fn a_release_without_notes_still_reads_and_installs() {
+    async fn a_release_without_a_changelog_still_reads_and_installs() {
         let dir = tempfile::tempdir().unwrap();
         let key = key();
         let release = asset(dir.path(), "0.1.0", &key);
-        assert!(!String::from_utf8(serde_json::to_vec(&release.manifest).unwrap()).unwrap().contains("notes"));
+        let written = serde_json::to_value(&release.manifest).unwrap();
+        assert!(!written.as_object().unwrap().contains_key(&changelog_key(&release.manifest)));
         let (base, _) = serve(routes(&release)).await;
-        assert!(release_info(&check(&Release::new(&base).unwrap()).await, None, APP).notes.is_empty());
+        assert!(release_info(&check(&Release::new(&base).unwrap()).await, None, APP).changelog.is_empty());
         let run = run(dir.path(), &key);
         assert_eq!(install(&base, &run.job).await.unwrap().version, "0.1.0");
     }
 
-    /// Notes are decoration: malformed ones are dropped, and the install carries on.
+    /// The changelog is decoration: a malformed one is dropped, and the install carries on.
     #[tokio::test]
-    async fn malformed_notes_do_not_stop_an_install() {
+    async fn a_malformed_changelog_does_not_stop_an_install() {
         let dir = tempfile::tempdir().unwrap();
         let key = key();
         let release = asset(dir.path(), "0.1.0", &key);
         let mut value = serde_json::to_value(&release.manifest).unwrap();
-        value["notes"] = serde_json::json!("<script>alert(1)</script>");
+        value[changelog_key(&release.manifest)] = serde_json::json!("<script>alert(1)</script>");
         let mut table = routes(&release);
         table.insert(format!("/download/{}", manifest_name()), ok(serde_json::to_vec(&value).unwrap()));
         let (base, _) = serve(table).await;
         let info = release_info(&check(&Release::new(&base).unwrap()).await, None, APP);
         assert_eq!(info.state, ReleaseState::Available);
-        assert!(info.notes.is_empty());
+        assert!(info.changelog.is_empty());
         let run = run(dir.path(), &key);
         assert_eq!(install(&base, &run.job).await.unwrap().version, "0.1.0");
     }
@@ -987,7 +999,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let key = key();
         let mut release = asset(dir.path(), "0.1.0", &key);
-        release.manifest.notes = vec![ReleaseNote { version: "0.1.0".into(), ko: "가".repeat(MAX_MANIFEST_BYTES), en: String::new() }];
+        release.manifest.changelog = vec![ChangelogEntry { version: "0.1.0".into(), ko: "가".repeat(MAX_MANIFEST_BYTES), en: String::new() }];
         let (base, _) = serve(routes(&release)).await;
         assert!(matches!(check(&Release::new(&base).unwrap()).await, Checked::Failed));
     }

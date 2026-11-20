@@ -1,5 +1,5 @@
 //! P2. Who gets this computer's agent: the trust decision (T1, T2) from a window's commit to a sealed
-//! command, through the pieces the three agent commands are made of — `window_login::note_commit` →
+//! command, through the pieces the three agent commands are made of — `window_login::record_commit` →
 //! `agent_document` → `agent_window::decide` → `attach_window` → `frame_allowed` →
 //! `transport::local::relay_from_window`. These stand in for the design's manual check until the
 //! chat screen exists (T1 in P6, T2 in P7).
@@ -35,7 +35,7 @@ use ari_base_lib::runtime::test_ctx::InMemoryRuntimeContext;
 use ari_base_lib::shell::agent_window::{
     self, attach_window, decide, frame_allowed, Refusal, Trust, WindowPairing,
 };
-use ari_base_lib::shell::window_login::{agent_document, note_commit, on_bundled_page};
+use ari_base_lib::shell::window_login::{agent_document, record_commit, on_bundled_page};
 #[cfg(feature = "standalone")]
 use ari_base_lib::standalone::server::{ServerSpec, Status, Supervisor};
 use ari_base_lib::transport::local::{relay_from_window, LocalTransport};
@@ -45,15 +45,15 @@ use ari_base_lib::transport::{
 };
 use tauri::Url;
 
-const BUNDLED_PAGE: &str = "tauri://localhost/notes.html";
+const BUNDLED_PAGE: &str = "tauri://localhost/agent.html";
 /// Windows that take the agent at T1, one per test: server windows where the `servers` module is on,
 /// as these tests were written, and the app's own windows in a build without it. The agent, settings
-/// and memo windows take it (the last test uses a memo tab), so without `servers` the tests take
-/// [`one_at_a_time`] to keep their commits apart.
+/// and chat windows take it, so without `servers` the tests take [`one_at_a_time`] to keep their
+/// commits apart.
 #[cfg(feature = "servers")]
 const T1_WINDOWS: [&str; 3] = ["server-701", "server-703", "server-704"];
 #[cfg(not(feature = "servers"))]
-const T1_WINDOWS: [&str; 3] = ["agent", "settings", "notes-2"];
+const T1_WINDOWS: [&str; 3] = ["agent", "settings", "chat"];
 
 /// Held by each test that commits into a `T1_WINDOWS` window.
 fn one_at_a_time() -> std::sync::MutexGuard<'static, ()> {
@@ -243,7 +243,7 @@ impl App {
 
 fn commit(label: &str, url: &str) {
     let url = Url::parse(url).unwrap();
-    note_commit(label, &url, ari_base_lib::shell::pages::is_picker_url(&url));
+    record_commit(label, &url, ari_base_lib::shell::pages::is_picker_url(&url));
 }
 
 /// A sealed `conversation.start` for `pairing`, as the page sends it.
@@ -602,7 +602,7 @@ async fn the_socket_refuses_a_standalone_session_once_the_child_stops_without_en
 /// and Linux the bundle is `tauri://localhost` and `http://tauri.localhost` is a network host.
 #[test]
 fn http_tauri_localhost_is_the_bundle_only_on_windows() {
-    let url = Url::parse("http://tauri.localhost/notes.html").unwrap();
+    let url = Url::parse("http://tauri.localhost/agent.html").unwrap();
     let bundled = ari_base_lib::shell::pages::is_bundled_page(&url);
     assert_eq!(bundled, cfg!(windows));
     assert!(ari_base_lib::shell::pages::is_bundled_page(&Url::parse(BUNDLED_PAGE).unwrap()));
@@ -667,8 +667,8 @@ async fn a_bundled_page_in_a_window_that_takes_no_agent_is_refused() {
     assert!(app.deployment_row(BUNDLED_ORIGIN).is_none(), "nothing was attached");
 }
 
-/// The small chat window a line of a note opens takes the agent at T1 as the memo window does — on a
-/// bundled page, committed in its own window and no other.
+/// The small chat window the app's feature opens takes the agent at T1 as the feature's window does —
+/// on a bundled page, committed in its own window and no other.
 #[test]
 fn the_chat_window_takes_the_agent_on_a_bundled_page_only() {
     let _one = one_at_a_time();

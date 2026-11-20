@@ -152,7 +152,7 @@ describe('sessions and conversations from the store', () => {
     const transport = new FakeAgentTransport()
     transport.runners = [{ kind: 'cli', id: 'rnr_c', type: 'claude', name: 'Claude Code', binary: '', argsTemplate: [], stdinMode: 'stdin', models: ['opus'], cwdRequired: false }]
     transport.sessions = [
-      { id: 'c1', runnerId: 'rnr_c', model: 'opus', status: 'running', createdAt: 2, lastActivityAt: 2, context: { kind: 'note', id: '3', title: '메모' } },
+      { id: 'c1', runnerId: 'rnr_c', model: 'opus', status: 'running', createdAt: 2, lastActivityAt: 2, context: { kind: 'doc', id: '3', title: '문서' } },
       { id: 'c0', runnerId: 'rnr_c', model: '', status: 'exited', createdAt: 1, lastActivityAt: 1, nativeSessionId: 'n' },
     ]
     const store = new SessionStore(new TestTarget(transport))
@@ -164,7 +164,7 @@ describe('sessions and conversations from the store', () => {
   it('lists rows newest first, with the runner’s name and the prompts waiting', async () => {
     const { store } = await loaded()
     expect(toSessionSummaries(store.getSnapshot())).toEqual([
-      { id: 'c1', context: { kind: 'note', id: '3', title: '메모' }, status: 'running', createdAt: 2, lastActivityAt: 2, pendingPermissions: 1, runnerName: 'Claude Code', model: 'opus' },
+      { id: 'c1', context: { kind: 'doc', id: '3', title: '문서' }, status: 'running', createdAt: 2, lastActivityAt: 2, pendingPermissions: 1, runnerName: 'Claude Code', model: 'opus' },
       { id: 'c0', status: 'exited', createdAt: 1, lastActivityAt: 1, pendingPermissions: 0, runnerName: 'Claude Code', resumable: true },
     ])
   })

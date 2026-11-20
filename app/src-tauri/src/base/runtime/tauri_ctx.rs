@@ -30,7 +30,7 @@ pub struct TauriRuntimeContext {
     events: EventSink,
     ui: TauriNativeUi,
     /// The in-app tool host over this store: the conversations of the app's own pages get it
-    /// (design §5.3, r9). Its tools are the features' (`notes::tools`).
+    /// (design §5.3, r9). Its tools are the app's feature's (`feature::AppFeature::tools`).
     app_tools: Arc<dyn ToolHost>,
     /// How the context reaches the standalone's supervisor for [`RuntimeContext::tool_host`].
     /// `runtime/` names no standalone type: the accessor hands back the trait object.
@@ -43,7 +43,7 @@ impl TauriRuntimeContext {
         TauriRuntimeContext {
             data_dir,
             secrets: KeyringSecretStore::new(),
-            app_tools: super::toolhost::app::AppToolHost::new(storage.clone(), crate::notes::tools::tools()),
+            app_tools: super::toolhost::app::AppToolHost::new(storage.clone(), (crate::feature::app().tools)()),
             storage,
             events: EventSink::new(),
             ui: TauriNativeUi { app: app.clone() },
@@ -101,7 +101,7 @@ impl RuntimeContext for TauriRuntimeContext {
 /// ([`BUNDLED_ORIGIN`](super::origins::BUNDLED_ORIGIN), T1); for any other origin whatever
 /// `standalone` answers — the running standalone's MCP host for its own origin (T2) in a build with
 /// that module, none otherwise. The bundled screen no longer borrows the standalone's tools (r9):
-/// both would offer `add_note`, against two different stores.
+/// both would offer the same writes, against two different stores.
 fn host_for(
     origin: &str,
     app: &Arc<dyn ToolHost>,

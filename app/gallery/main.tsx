@@ -8,14 +8,18 @@ import { Selector } from '@astryxdesign/core/Selector'
 import { Text } from '@astryxdesign/core/Text'
 import { AgentUiI18nProvider } from '@ari/agent-ui'
 import { App, type ScreenName } from '../src/base/App'
-import { createFakeApi, type FakeState } from '../src/base/platform/fake'
+import type { FakeState } from '../src/base/platform/fake'
+import { createFakeNotes } from '../src/notes/fake'
+import { notesPage } from '../src/notes/page'
+// Every screen: the base's, and the app's own (the memo sample), over the sample's fake.
+type Screen = ScreenName | 'notes'
 function Gallery() {
-  const [screen, setScreen] = useState<ScreenName>('notes')
+  const [screen, setScreen] = useState<Screen>('notes')
   const [state, setState] = useState<FakeState>('ready')
   const [lang, setLang] = useState<'ko' | 'en'>('en')
   const [dark, setDark] = useState(false)
   const [revision, reset] = useState(0)
-  const fake = useMemo(() => createFakeApi({ lang, state }), [lang, state, revision])
+  const fake = useMemo(() => createFakeNotes({ lang, state }), [lang, state, revision])
   useEffect(() => () => fake.api.agent.dispose(), [fake])
   document.documentElement.dataset.theme = dark ? 'dark' : 'light'
   document.documentElement.lang = lang
@@ -24,7 +28,7 @@ function Gallery() {
     () => ({
       ...fake.api,
       openStandalone: async () => setScreen('standalone'),
-      openWindow: async (window: ScreenName) => setScreen(window),
+      openWindow: async (window: string) => setScreen(window as Screen),
       // The chat window is a screen here: the call is handed over as the app does it, then shown.
       openChat: async (chat: Parameters<typeof fake.api.openChat>[0]) => {
         await fake.api.openChat(chat)
@@ -33,7 +37,8 @@ function Gallery() {
     }),
     [fake],
   )
-  const names: [ScreenName, string, string][] = [
+  const notes = useMemo(() => notesPage(fake.notes), [fake])
+  const names: [Screen, string, string][] = [
     ['notes', '메모', 'Notes'],
     ['home', '홈', 'Home'],
     ['agent', '에이전트', 'Agent'],
@@ -53,7 +58,7 @@ function Gallery() {
             <Selector
               label={lang === 'ko' ? '화면' : 'Screen'}
               value={screen}
-              onChange={(s) => setScreen(s as ScreenName)}
+              onChange={(s) => setScreen(s as Screen)}
               options={names.map(([value, ko, en]) => ({ value, label: lang === 'ko' ? ko : en }))}
             />
             <Selector
@@ -72,13 +77,13 @@ function Gallery() {
         </AgentUiI18nProvider>
       </Theme>
       <div className="gallery-viewport">
-        <App
-          key={`${screen}-${lang}-${state}-${revision}`}
-          api={api}
-          lang={lang}
-          screen={screen}
-          mode={dark ? 'dark' : 'light'}
-        />
+        {screen === 'notes' ? (
+          <App key={`${screen}-${lang}-${state}-${revision}`} api={api} lang={lang} mode={dark ? 'dark' : 'light'} astryx={notes.astryx}>
+            {notes.render(api)}
+          </App>
+        ) : (
+          <App key={`${screen}-${lang}-${state}-${revision}`} api={api} lang={lang} screen={screen} mode={dark ? 'dark' : 'light'} />
+        )}
       </div>
     </>
   )

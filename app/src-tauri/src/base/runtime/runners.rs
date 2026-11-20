@@ -2887,7 +2887,7 @@ mod tests {
         }
         // Process-wide state, keyed by an id no other test uses.
         crate::runtime::accounts::set_signed_in("rnr_Fx3vJq7KLm2Np9Rs4Tu6Ww", Some(true));
-        crate::runtime::accounts::note_limit("rnr_Fx3vJq7KLm2Np9Rs4Tu6Ww", 1789000100000);
+        crate::runtime::accounts::record_limit("rnr_Fx3vJq7KLm2Np9Rs4Tu6Ww", 1789000100000);
         let oneshot = named(cli("aider", "/opt/test/aider", &[]), "rnr_Ad3rQ9wE2rT5yU8iO1pA4s", "Aider", &[]);
         let lan = named(http("openai-compat", "http://192.168.1.20:8000/v1"), "rnr_Ln7kP2mQ5sV8xZ1cB4nM6q", "LAN vLLM", &["qwen3-coder"]);
 

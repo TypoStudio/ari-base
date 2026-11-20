@@ -103,7 +103,7 @@ impl CommandBackend for CountingBackend {
 }
 
 /// A probe that answers from a script and counts the questions. Deliberately without any method
-/// that could spawn a process — see `runtime::recovery`'s module note.
+/// that could spawn a process — see the module documentation of `runtime::recovery`.
 #[derive(Default)]
 struct FakeProbe {
     facts: Mutex<Option<SessionFacts>>,

@@ -24,17 +24,78 @@
 //! The earlier sample also sealed a summary and tags. They are not read any more: a note sealed with
 //! them keeps them in its blob until it is next saved, which writes the title and body alone.
 
+pub mod command_names;
 pub mod commands;
 pub mod tools;
 
 use std::sync::OnceLock;
+use std::time::Duration;
 
 use rusqlite::OptionalExtension;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
+use crate::feature::{AppFeature, Text};
 use crate::runtime::origins::BUNDLED_ORIGIN;
+use crate::storage::db::Migration;
 use crate::storage::Storage;
+
+/// The memo app as the base takes it (`feature::AppFeature`): the memo window `notes` on
+/// `notes.html` and its further tabs `notes-2` … `notes-12`, its screen commands, its agent tools and
+/// its table. The crate root hands it to the base (`crate::APP_FEATURE`).
+pub const FEATURE: AppFeature = AppFeature {
+    label: "notes",
+    name: Text { ko: "메모", en: "Notes" },
+    size: (960.0, 680.0),
+    min_size: (560.0, 420.0),
+    max_windows: 12,
+    // Four times the pause after which the page writes what was typed (`SAVE_AFTER_MS`, 500): a
+    // closed tab's page writes what was typed last when it loses the window (`useDraft`).
+    closes_after: Duration::from_secs(2),
+    // A memo tab reads the open note's title.
+    tab_reads_page_title: true,
+    // ⇧⌘M: bound nowhere else in the menus, nor by WebKit's text editing.
+    shortcut: "CmdOrCtrl+Shift+M",
+    symbol: "note.text",
+    new_window: Text { ko: "새 메모 탭", en: "New Notes Tab" },
+    commands: command_names::COMMANDS,
+    tools: tools::tools,
+    migrations: MIGRATIONS,
+};
+
+/// What the memo windows' pages are told when the notes changed other than through them — an agent's
+/// tool call, or a write from another memo tab: a DOM event with nothing in it; the page reads the
+/// list again over its own commands.
+pub const CHANGED_EVENT: &str = "app-notes-changed";
+
+/// The notes' schema steps, v3 and v4 of the store's one sequence (`storage::db`). Never edited or
+/// renumbered: a database on disk records them by these numbers.
+pub const MIGRATIONS: &[Migration] = &[Migration { version: 3, sql: SCHEMA_V3 }, Migration { version: 4, sql: SCHEMA_V4 }];
+
+/// v3 — the sample's notes (the memo window). Like every table it leads with `origin`: the notes are
+/// the app's own page's, `app://bundled`, and go with that origin's rows. What the user wrote —
+/// title, body, summary, tags — is one sealed JSON value, `note_blob`, with `(origin, id)` in its
+/// associated data; the clear columns are the id and two times.
+const SCHEMA_V3: &str = "
+CREATE TABLE notes (
+    origin        TEXT NOT NULL REFERENCES origins(origin) ON DELETE CASCADE,
+    id            TEXT NOT NULL,
+    created_at_ms INTEGER NOT NULL,
+    updated_at_ms INTEGER NOT NULL,
+    note_blob     BLOB NOT NULL,
+    PRIMARY KEY (origin, id)
+);
+CREATE INDEX notes_by_time ON notes (origin, created_at_ms);
+";
+
+/// v4 — the notes app's pin. Clear, like the two times beside it: whether a note is pinned is the
+/// order of the list, not something the user wrote. The list is read pinned first, then by last edit.
+/// What v3 sealed is not touched: a note sealed with the earlier sample's summary and tags keeps them
+/// in its blob, unread, until it is next saved.
+const SCHEMA_V4: &str = "
+ALTER TABLE notes ADD COLUMN pinned INTEGER NOT NULL DEFAULT 0;
+CREATE INDEX notes_by_edit ON notes (origin, pinned, updated_at_ms);
+";
 
 /// The origin the notes belong to: the app's own pages (T1).
 pub const ORIGIN: &str = BUNDLED_ORIGIN;
@@ -455,3 +516,5 @@ pub fn update_schema() -> Value {
 
 #[cfg(test)]
 mod tests;
+#[cfg(all(test, feature = "standalone"))]
+mod standalone_tools_tests;

@@ -1,0 +1,3 @@
+# Lines under the base that hold the sample's name as another word. One per line:
+# file<TAB>text the line contains<TAB>why it stays
+app/src-tauri/src/base/standalone/package.rs	#[serde(rename = "notes"	the standalone package manifest's own key for what changed in a release; the release scripts write it

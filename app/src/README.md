@@ -12,25 +12,49 @@ or an `app-chat` event once the window is open.
 
 ## Layout
 
-The base and the sample stand apart, so that a fork sees what it keeps and what it replaces:
+The base and the sample stand apart: the sample calls the base, never the reverse. Nothing under
+`base/` names the sample, so a fork deletes `notes/`, adds a folder for its own feature, and edits
+only the places that put the two together.
 
-- `base/` — the template's own: `App.tsx` (the screen table), `mount.tsx`, `boot.tsx`, `ui.tsx`,
-  `platform/` (the screen/app boundary: `api.ts`, `tauri.ts`, `fake.ts`, `dto.ts`, …), the screens
-  in `screens/` (agent, chat, confirm, guide, home, logs, runner guide, settings, standalone),
-  one entry module per page (`agent.tsx`, `chat.tsx`, …), `styles.css`, `tokens.css`, `env.d.ts`.
-- `notes/` — the memo sample alone: the `Notes` screen, its editor (`MarkdownEditor.tsx`,
-  `useDraft.ts`, `editorKo.ts`, `icons.tsx`), its styles (`notes.css`, imported by the screen and
-  laid after the base's), its part of the boundary (`api.ts` — the `Note*` types and `NotesApi`,
-  which `AppApi` extends), and its page's entry module (`main.tsx`).
+- `base/` — the template's own: `App.tsx` (the base's screens, or an app screen given as
+  `children`), `mount.tsx`, `boot.tsx`, `ui.tsx`, `platform/` (the screen/app boundary: `api.ts`,
+  `tauri.ts`, `fake.ts`, `dto.ts`, …), the screens in `screens/` (agent, chat, confirm, guide,
+  home, logs, runner guide, settings, standalone), one entry module per page (`agent.tsx`, …),
+  `styles.css`, `tokens.css`, `env.d.ts`.
+- `notes/` — the memo sample: the `Notes` screen and its editor (`MarkdownEditor.tsx`,
+  `useDraft.ts`, `editorKo.ts`, `icons.tsx`), its styles (`notes.css`, with the rich text
+  editor's), its api (`api.ts` — the `Note*` types and `NotesApi`; `tauri.ts` — its IPC over the
+  base's `Invoke`; `fake.ts` — its store, tools and the pretend agent's script over the base's
+  fake), `page.tsx` (how its window is mounted) and its page's entry module (`main.tsx`).
 
-`app/test/` follows the same split (`base/`, `notes/`; a test of both is the base's).
+`app/test/` follows the same split: `base/` tests the base alone (an app screen there is made up),
+`notes/` tests the sample and the sample with the base.
 
-The base still names the sample where a fork edits it for its own feature: the screen table
-(`ScreenName`, the `Notes` import and the editor's Korean strings in `base/App.tsx`), the notes
-window's agent wiring in `base/mount.tsx`, `AppWindow`'s `'notes'` and `AppApi extends NotesApi`
-in `base/platform/api.ts`, the notes IPC calls in `base/platform/tauri.ts`, the notes store, its
-seed and its agent tools in `base/platform/fake.ts`, the rich text editor's stylesheet and
-placeholder rule in `base/styles.css`, and the gallery's screen list.
+### How a feature plugs in
+
+A feature's page is an HTML entry in `app/` whose module mounts the feature through the base:
+
+```tsx
+// app/src/<feature>/main.tsx
+import { mount } from '../base/mount'
+mount('<page>', {
+  agent: true,          // the window attaches to the agent over its window IPC (holds or watches conversations)
+  openSettings: false,  // …and its agent screens may open the settings window
+  folders: true,        // it registers and removes work folders, over a target of its own
+  astryx: { 'ko-KR': { /* design-system strings its screen adds */ } },
+  render: (api) => <Feature api={api} data={createTauriFeature()} />,
+})
+```
+
+`mount(name, screen: AppScreen)` (`base/mount.tsx`) builds the base's `AppApi` for that window and
+draws `render(api)` inside the base's `App`; the base's own pages are `mount('<name>')`. The
+feature owns its data api: its types, a Tauri binding over the base's `Invoke`
+(`base/platform/tauri.ts`) and, for tests and the gallery, a fake built on the base's
+`createFakeApi`, which takes the feature's part of the pretend agent (`agent: { tools, reply,
+seed }` — the `@ari/agent-ui/fake` script interface). A feature's error codes are added with
+`addErrorTexts` (`base/ui.tsx`); its styles are imported by its screen and laid after the base's.
+`api.openChat` opens the base's chat window on the feature's subject. The places that name both are
+the feature's own `main.tsx` and page module, its `app/<page>.html`, and the gallery.
 
 From the repository root:
 
@@ -55,7 +79,7 @@ shared `@ari/agent-ui` package. `base/platform/dto.ts` mirrors Rust's native pro
 is only for tests/gallery and never a fallback for a native failure.
 
 Home, agent, notes and chat attach the shared target/session/ask stores over encrypted
-window IPC (`TAKES_THE_AGENT` in `base/mount.tsx`). Chat holds the conversation a line of a
+window IPC (`PAGES` in `base/mount.tsx`; the notes window by `agent: true` in its page, `notes/page.tsx`). Chat holds the conversation a line of a
 note opens (the small chat, in a window of its own); notes draws no conversation and
 attaches to know when the agent is at work on the open note, and to register and remove
 its notes' work folders (`workspace.register-root{ key: 'notes/<id>' }`, the app's folder
@@ -99,8 +123,8 @@ The settings window binds the eleven protocol callbacks (settings projection,
 runner detection/test/adoption, role/session defaults, default-folder pick/clear
 and folder registration/update/removal) with `createAgentSettings` over its own
 target store: the shared sealed v2 transport and the window's existing agent
-capability, no plaintext IPC path and no conversation store. The notes window builds
-its own target the same way, shares it with its agent side (a window attaches once),
+capability, no plaintext IPC path and no conversation store. The notes window (`folders: true`)
+builds its own target the same way, shares it with its agent side (a window attaches once),
 and takes only `registerFolder` and `removeFolder` from it. The other windows keep
 `pendingAgentSettings`, which refuses all eleven before any transport.
 Legacy native handlers in `command_names::UNEXPOSED` have no page grant.

@@ -10,8 +10,6 @@ import type {
 import type { AgentSide, MiniChatTopic } from '@ari/agent-ui'
 import type { ConfirmView, DeploymentView, SettingsView, UpdateStatusView, LogLine } from './dto'
 import type { StandaloneView } from './dto'
-// The memo sample's methods (`listNotes` … `setNoteChat`): a fork puts its own feature's here.
-import type { NotesApi } from '../../notes/api'
 export type { AgentSide, ConfirmView, DeploymentView, SettingsView, UpdateStatusView, LogLine, StandaloneView, WorkspaceFolderView }
 export const BUNDLED_ORIGIN = 'app://bundled' as const
 export type Dispose = () => void
@@ -68,8 +66,8 @@ export interface Usage {
   output: number
   costUsd?: number
 }
-/** The app's own windows a page may open (`open_app_window`). */
-export type AppWindow = 'notes' | 'agent' | 'settings' | 'guide'
+/** The windows a page may open (`open_app_window`): the base's, or an app screen's by its page name. */
+export type AppWindow = 'agent' | 'settings' | 'guide' | (string & {})
 /** Whether some runner can hold a conversation (`runner_guide_status`, the guide window's alone). */
 export interface RunnerStatusView {
   usable: boolean
@@ -85,7 +83,7 @@ export interface OpenWindowOptions {
 export type FolderPatch = Partial<
   Pick<WorkspaceFolderView, 'defaultAccountId' | 'defaultModel' | 'defaultEffort' | 'extraPrompt'>
 >
-export interface AppApi extends NotesApi {
+export interface AppApi {
   readonly storageResetAvailable: boolean
   readonly origin: typeof BUNDLED_ORIGIN
   readonly agent: AgentSide

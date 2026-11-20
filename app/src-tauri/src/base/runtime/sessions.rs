@@ -3838,7 +3838,7 @@ mod tests {
         .unwrap();
         crate::runtime::conversations::set_session_id(ctx.as_ref(), BUNDLED_ORIGIN, "conv_s", "s1").unwrap();
         let schema = serde_json::json!({ "type": "object", "additionalProperties": false });
-        let host = FakeToolHost::new(vec![FakeToolHost::tool("add_note", true, schema)]);
+        let host = FakeToolHost::new(vec![FakeToolHost::tool("add_item", true, schema)]);
         ctx.set_tool_host(BUNDLED_ORIGIN, Some(host as Arc<dyn ToolHost>));
         let shared: SharedRuntime = ctx.clone();
 
@@ -3849,19 +3849,19 @@ mod tests {
         let asks = |tool: &str| serde_json::json!({ "toolName": tool, "input": {} });
 
         // No gate wired: nothing is answered by the runtime.
-        assert!(!asks_about_own_tool(shared.as_ref(), &store, &key, &asks("mcp__ari-1a2b3c4d__add_note")).await);
+        assert!(!asks_about_own_tool(shared.as_ref(), &store, &key, &asks("mcp__ari-1a2b3c4d__add_item")).await);
         store.set_tool_gate(Arc::new(ToolGate::new(shared.clone(), Arc::new(crate::runtime::permissions::Elevations::new()))));
-        assert!(asks_about_own_tool(shared.as_ref(), &store, &key, &asks("mcp__ari-1a2b3c4d__add_note")).await);
+        assert!(asks_about_own_tool(shared.as_ref(), &store, &key, &asks("mcp__ari-1a2b3c4d__add_item")).await);
         for other in [
             "mcp__ari-1a2b3c4d__x__y",
             "mcp__ari-1a2b3c4d__not_listed",
-            "mcp__ari-1a2b3c4d__add_note__x",
-            "mcp__ari-1a2b3c4dx__add_note",
-            "mcp__ari-1a2b3c4d__x__add_note",
-            "mcp__other__add_note",
-            "mcp__ari-00000000__add_note",
-            "ari-1a2b3c4d/add_note",
-            "add_note",
+            "mcp__ari-1a2b3c4d__add_item__x",
+            "mcp__ari-1a2b3c4dx__add_item",
+            "mcp__ari-1a2b3c4d__x__add_item",
+            "mcp__other__add_item",
+            "mcp__ari-00000000__add_item",
+            "ari-1a2b3c4d/add_item",
+            "add_item",
             "Bash",
         ] {
             assert!(!asks_about_own_tool(shared.as_ref(), &store, &key, &asks(other)).await, "{other}");
@@ -3869,7 +3869,7 @@ mod tests {
         }
         // The same session with no alias (MCP off): nothing.
         store.inner.lock().await.get_mut(&key).unwrap().mcp_alias = None;
-        assert!(!asks_about_own_tool(shared.as_ref(), &store, &key, &asks("mcp__ari-1a2b3c4d__add_note")).await);
+        assert!(!asks_about_own_tool(shared.as_ref(), &store, &key, &asks("mcp__ari-1a2b3c4d__add_item")).await);
     }
 
     /// The alias is the fork's brand slug and sixteen hex digits, new at every launch, and it is what

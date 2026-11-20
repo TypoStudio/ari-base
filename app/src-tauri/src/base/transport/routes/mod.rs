@@ -65,7 +65,7 @@ pub(crate) fn context<'a>(
     Ok((session, core))
 }
 
-/// The answer for a conversation this server does not have. See the module note.
+/// The answer for a conversation this server does not have. See the module documentation.
 pub(crate) fn not_found(allowed: &Allowed) -> Rejection {
     rejection(404, "unknown-conversation", &allowed.origin)
 }

@@ -18,7 +18,6 @@ pub struct VectorFile {
     pub protocol_version: u8,
     pub suite: String,
     pub generated_by: String,
-    pub note: String,
     pub session_cases: Vec<SessionCase>,
     pub envelope_cases: Vec<EnvelopeCase>,
     pub signature_cases: Vec<SignatureCase>,

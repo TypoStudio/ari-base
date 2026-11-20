@@ -55,7 +55,10 @@ yarn verify:all-modules                            # 모든 선택 모듈을 켠
 4. `yarn check:brand` 로 템플릿의 이름이 남은 곳을 본다. 템플릿이 일부러 남긴 이름(프로토콜 라벨 등)은 이유와 함께
    `app/scripts/brand-accepted.tsv` 에 있고, 그 밖의 것이 하나라도 나오면 실패한다.
 5. 기능은 네 조각으로 더한다 — Rust 모듈 하나(도메인·화면 명령·에이전트 도구)와 창 하나. 샘플 메모(`app/src-tauri/src/notes/`, `app/src/notes/`)가
-   그 예다(설명서 §6.2). 코드베이스마다 베이스는 `base/`, 샘플은 `notes/` 아래에 있다. 서버가 필요하면 `brand.json` 의 `modules` 로 선택 모듈을 켠다.
+   그 예다(설명서 §6.2). 코드베이스마다 베이스는 `base/`, 샘플은 `notes/` 아래에 있고 베이스는 샘플을 모른다. 포크는 `notes/` 를 지우거나 복사해
+   자기 기능으로 바꾸고, Rust 의 `AppFeature` 를 채우고, 화면을 `mount(name, page)` 로 올리고, 조립하는 자리(`lib.rs`·`build.rs`·권한 파일·
+   HTML 진입점·`scripts/modules.mjs` 등 — 설명서 §6.2)만 고친다. `yarn check:base` 가 베이스에 샘플의 이름이 남지 않았는지 본다.
+   서버가 필요하면 `brand.json` 의 `modules` 로 선택 모듈을 켠다.
 
 ## 문서
 

@@ -474,7 +474,7 @@ impl CommandCore {
         };
         let control = conversation_id == CONTROL_CONVERSATION_ID;
 
-        // ---- step 9: ownership and scope. Ahead of step 8 — see the module note.
+        // ---- step 9: ownership and scope. Ahead of step 8 — see the module documentation.
         //
         // `conversation.start` names a conversation that does not exist yet (§3.2; a resend reuses
         // its command id and is answered by de-duplication). A start for an id this server already
@@ -846,7 +846,7 @@ impl CommandCore {
         );
 
         // …and where it ends. `command.accepted` is the **first event** a browser can see for this
-        // command (§4.2, and the module note above: accepted is "received and stored"), so this is
+        // command (§4.2, and the module documentation above: accepted is "received and stored"), so this is
         // the number design §9 asks for and the one `docs/relay-rollout.md` gates a stage on.
         // Recorded here rather than after execution on purpose — the gate is about the connection
         // being responsive, not about how long an agent then takes to think.
@@ -3235,8 +3235,8 @@ mod tests {
 
     /// RLY-5-62. A conversation opens in the folder its project is mapped to.
     ///
-    /// `conversation.start` passed `cwd: None` with a note saying the workspace id would be
-    /// resolved "until then". RLY-3-2 built the registry and the note outlived it, so every
+    /// `conversation.start` passed `cwd: None` with a comment saying the workspace id would be
+    /// resolved "until then". RLY-3-2 built the registry and the comment outlived it, so every
     /// conversation ran in the app's default folder — a project whose source had been registered
     /// still opened somewhere else, and the agent reported a directory nobody had chosen.
     #[tokio::test]

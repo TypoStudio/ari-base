@@ -18,8 +18,8 @@ import { VStack } from '@astryxdesign/core/VStack'
 import { ApiError } from '../base/api'
 import { useAgent } from '../base/agent/AgentProvider'
 import { navigate } from '../base/router'
-import { useText, type TextKey } from '../base/text'
 import { addNote, listNotes, saveSummary, type Note, type NoteSummary } from './notesApi'
+import { useNotesText, type NotesTextKey } from './text'
 
 const SUMMARY_SCHEMA = {
   type: 'object',
@@ -43,10 +43,10 @@ const summaryPrompt = (note: Note) =>
   `# ${note.title}\n${note.body}`
 
 export function NotesCard() {
-  const t = useText()
+  const t = useNotesText()
   const agent = useAgent()
   const [notes, setNotes] = useState<Note[] | null>(null)
-  const [error, setError] = useState<TextKey | null>(null)
+  const [error, setError] = useState<NotesTextKey | null>(null)
   const [title, setTitle] = useState('')
   const adding = useRef(false)
   const loads = useRef(0)

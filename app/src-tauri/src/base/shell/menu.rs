@@ -54,9 +54,10 @@ const MENU_PICKER: &str = "back-to-picker";
 /// The app-level items the tray also carries. Ids of their own, so the tray's handler (which sees
 /// every menu event too) does not act on them as well; both end in the same functions.
 const MENU_SETTINGS: &str = "app-settings";
-const MENU_NOTES: &str = "app-notes";
-/// 새 메모 탭: another memo window, on macOS a tab of the one on screen (`app_windows`).
-const MENU_NOTES_TAB: &str = "app-notes-tab";
+/// The app's feature's window (`feature::AppFeature`), and its 새 탭: another of its windows, on
+/// macOS a tab of the one on screen (`app_windows`).
+const MENU_APP_WINDOW: &str = "app-feature";
+const MENU_APP_WINDOW_TAB: &str = "app-feature-tab";
 /// 다음 탭 · 이전 탭 among the app windows' own tabs (`tabs`), on ⇧⌘] and ⇧⌘[ — the other pair
 /// every tabbed app answers. Not Ctrl+Tab: WKWebView answers that key first while the page has the
 /// keyboard, so every other press was lost; the `servers` module, whose items these are in a build
@@ -107,9 +108,12 @@ pub fn build_menu(app: &tauri::AppHandle) -> tauri::Result<tauri::menu::Menu<tau
         .build(app)?;
     #[cfg(feature = "standalone")]
     let standalone = MenuItemBuilder::with_id(MENU_STANDALONE, tr("단독버전…", "Standalone…")).build(app)?;
-    // The app's main window and the conversation window have shortcuts of their own: the memo window
-    // has no bar leading to the others (it is the app's own screen), so the menu is the way there.
-    let notes = MenuItemBuilder::with_id(MENU_NOTES, tr("메모", "Notes")).accelerator(NOTES_SHORTCUT).build(app)?;
+    // The app's main window and the conversation window have shortcuts of their own: the feature's
+    // window has no bar leading to the others (it is the app's own screen), so the menu is the way
+    // there.
+    let feature = crate::feature::app();
+    let app_window =
+        MenuItemBuilder::with_id(MENU_APP_WINDOW, feature.name.get()).accelerator(feature.shortcut).build(app)?;
     let agent =
         MenuItemBuilder::with_id(MENU_AGENT, tr("대화", "Conversations")).accelerator(AGENT_SHORTCUT).build(app)?;
     #[cfg(feature = "servers")]
@@ -132,7 +136,7 @@ pub fn build_menu(app: &tauri::AppHandle) -> tauri::Result<tauri::menu::Menu<tau
             &P::separator(app)?,
             // Settings right under About, where every macOS app keeps it.
             &settings,
-            &notes,
+            &app_window,
             &agent,
             #[cfg(feature = "servers")]
             &servers_item,
@@ -178,12 +182,12 @@ pub fn build_menu(app: &tauri::AppHandle) -> tauri::Result<tauri::menu::Menu<tau
         .accelerator("CmdOrCtrl+Shift+O")
         .build(app)?;
     // Cmd+T is this item's in the app as it ships. With `servers` the key is that module's 새 탭,
-    // which opens a memo tab itself when it is asked from a memo window.
-    let notes_tab = MenuItemBuilder::with_id(MENU_NOTES_TAB, tr("새 메모 탭", "New Notes Tab"));
+    // which opens a tab of the feature's window itself when it is asked from one.
+    let app_window_tab = MenuItemBuilder::with_id(MENU_APP_WINDOW_TAB, feature.new_window.get());
     #[cfg(not(feature = "servers"))]
-    let notes_tab = notes_tab.accelerator("CmdOrCtrl+T");
-    let notes_tab = notes_tab.build(app)?;
-    let file_menu = SubmenuBuilder::new(app, tr("파일", "File")).item(&notes_tab).separator();
+    let app_window_tab = app_window_tab.accelerator("CmdOrCtrl+T");
+    let app_window_tab = app_window_tab.build(app)?;
+    let file_menu = SubmenuBuilder::new(app, tr("파일", "File")).item(&app_window_tab).separator();
     #[cfg(feature = "servers")]
     let file_menu = file_menu
         .item(&new_tab)
@@ -200,7 +204,7 @@ pub fn build_menu(app: &tauri::AppHandle) -> tauri::Result<tauri::menu::Menu<tau
     {
         file_menu.append(&P::separator(app)?)?;
         file_menu.append(&settings)?;
-        file_menu.append(&notes)?;
+        file_menu.append(&app_window)?;
         file_menu.append(&agent)?;
         #[cfg(feature = "servers")]
         file_menu.append(&servers_item)?;
@@ -455,7 +459,7 @@ fn menu_symbols() -> Vec<(&'static str, &'static str)> {
         ),
         (tr("모든 창 통합", "Merge All Windows"), "rectangle.stack"),
         (tr("설정…", "Settings…"), "gearshape"),
-        (tr("메모", "Notes"), "note.text"),
+        (crate::feature::app().name.get(), crate::feature::app().symbol),
         (tr("대화", "Conversations"), "bubble.left.and.bubble.right"),
         (tr("서버 목록", "Servers"), "server.rack"),
         #[cfg(feature = "standalone")]
@@ -524,11 +528,11 @@ fn on_menu_event(app: &tauri::AppHandle, event: tauri::menu::MenuEvent) {
     if event.id() == MENU_LOGS {
         crate::open_logs_window(app);
     }
-    if event.id() == MENU_NOTES {
-        super::app_windows::open(app, AppWindow::Notes, None);
+    if event.id() == MENU_APP_WINDOW {
+        super::app_windows::open(app, AppWindow::App, None);
     }
-    if event.id() == MENU_NOTES_TAB {
-        super::app_windows::open_notes_tab(app);
+    if event.id() == MENU_APP_WINDOW_TAB {
+        super::app_windows::open_app_tab(app);
     }
     #[cfg(all(target_os = "macos", not(feature = "servers")))]
     if event.id() == MENU_APP_NEXT_TAB || event.id() == MENU_APP_PREV_TAB {
@@ -564,7 +568,8 @@ fn on_menu_event(app: &tauri::AppHandle, event: tauri::menu::MenuEvent) {
     }
 }
 
-/// The main window with keyboard focus — a server or external window, or the notes or agent window.
+/// The main window with keyboard focus — a server or external window, or the feature's or agent
+/// window.
 /// None while the settings, confirmation or log window has it, which keep their own page.
 fn focused_main_window(app: &tauri::AppHandle) -> Option<tauri::WebviewWindow> {
     use tauri::Manager;
@@ -643,14 +648,15 @@ fn on_servers_menu_event(app: &tauri::AppHandle, event: &tauri::menu::MenuEvent)
             }
         }
     }
-    // Asked from a memo window, 새 탭 is a memo tab: that window's tabs are the memo app's own.
+    // Asked from one of the feature's windows, 새 탭 is a tab of it: that window's tabs are the
+    // feature's own.
     if event.id() == MENU_NEW_TAB {
         use tauri::Manager;
-        let in_memo = app.webview_windows().iter().any(|(label, window)| {
-            super::app_windows::is_notes_window(label) && window.is_focused().unwrap_or(false)
+        let in_feature = app.webview_windows().iter().any(|(label, window)| {
+            crate::feature::app().is_window(label) && window.is_focused().unwrap_or(false)
         });
-        if in_memo {
-            return super::app_windows::open_notes_tab(app);
+        if in_feature {
+            return super::app_windows::open_app_tab(app);
         }
     }
     if event.id() == MENU_NEW_TAB || event.id() == MENU_NEW_WINDOW {
@@ -669,29 +675,31 @@ fn on_servers_menu_event(app: &tauri::AppHandle, event: &tauri::menu::MenuEvent)
     }
 }
 
-/// ⇧⌘M and ⇧⌘A: neither is bound anywhere else in these menus, nor by WebKit's text editing.
-const NOTES_SHORTCUT: &str = "CmdOrCtrl+Shift+M";
+/// ⇧⌘A: bound nowhere else in these menus, nor by WebKit's text editing. The feature's window has
+/// its own (`feature::AppFeature::shortcut`).
 const AGENT_SHORTCUT: &str = "CmdOrCtrl+Shift+A";
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    /// Each window shortcut is bound once in this file: by its own item.
+    /// Each window shortcut is bound once: the agent window's by its own item in this file, and the
+    /// feature's, which is the feature's to say, by nothing in this file.
     #[test]
     fn the_window_shortcuts_are_bound_once() {
         let source = include_str!("menu.rs");
-        for shortcut in [NOTES_SHORTCUT, AGENT_SHORTCUT] {
-            let literal = format!("\"{shortcut}\"");
-            assert_eq!(source.matches(&literal).count(), 1, "{shortcut}");
-        }
+        let literal = format!("\"{AGENT_SHORTCUT}\"");
+        assert_eq!(source.matches(&literal).count(), 1, "{AGENT_SHORTCUT}");
+        let shortcut = crate::feature::app().shortcut;
+        assert_ne!(shortcut, AGENT_SHORTCUT);
+        assert!(!source.contains(&format!("\"{shortcut}\"")), "{shortcut}");
     }
 
     /// The tray's handler and this one both see every menu event, so an id in both would run twice.
     #[test]
     fn no_menu_id_is_also_a_tray_id() {
         let mine = [
-            MENU_NOTES_TAB,
+            MENU_APP_WINDOW_TAB,
             #[cfg(all(target_os = "macos", not(feature = "servers")))]
             MENU_APP_NEXT_TAB,
             #[cfg(all(target_os = "macos", not(feature = "servers")))]
@@ -716,7 +724,7 @@ mod tests {
             MENU_STANDALONE,
             MENU_WINDOW_SUBMENU,
             MENU_SETTINGS,
-            MENU_NOTES,
+            MENU_APP_WINDOW,
             MENU_AGENT,
             MENU_LOGS,
             MENU_UPDATE_CHECK,
