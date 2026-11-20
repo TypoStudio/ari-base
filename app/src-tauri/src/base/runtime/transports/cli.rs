@@ -381,7 +381,12 @@ pub async fn run(
     // while stdin_task progresses incrementally as the child drains the buffer,
     // then drops stdin to deliver EOF. If the child exits first and stdin becomes a broken pipe,
     // that error does not affect the main flow (only the JoinHandle is dropped).
-    let stdin_bytes: Vec<u8> = composed.as_bytes().to_vec();
+    // S-36: agy takes its stdin prompt as one event line, not as text.
+    let stdin_bytes: Vec<u8> = if agy && super::agy_stream::reads_stdin_events(&args) {
+        super::agy_stream::input_line(&composed).into_bytes()
+    } else {
+        composed.as_bytes().to_vec()
+    };
     let stdin_mode = r.stdin_mode.clone();
     let stdin_handle = child.stdin.take();
     let _stdin_task: tokio::task::JoinHandle<()> = tokio::spawn(async move {
@@ -723,14 +728,15 @@ mod model_flag_tests {
         assert_eq!(replay(&[], "only"), "only");
     }
 
-    /// S-36. Where the CLI can read its prompt otherwise, the prompt is not an argument: `codex exec`
-    /// gets it on stdin, aider through an owner-only file; neither argv holds it.
+    /// S-36. Where the CLI can read its prompt otherwise, the prompt is not an argument: codex, q and
+    /// gptme get it on stdin, agy as one stdin event line, aider and plandex through an owner-only
+    /// file; no argv holds it.
     #[cfg(unix)]
     #[tokio::test]
     async fn the_prompt_is_not_an_argument_where_the_cli_can_read_it_otherwise() {
         use std::os::unix::fs::PermissionsExt;
         const PROMPT: &str = "the-secret-prompt-text";
-        for kind in ["codex", "aider"] {
+        for kind in ["codex", "aider", "antigravity", "q", "plandex", "gptme"] {
             let dir = tempfile::tempdir().expect("dir");
             let script = dir.path().join("fake.sh");
             let argv = dir.path().join("argv.log");
@@ -777,11 +783,19 @@ mod model_flag_tests {
             assert_eq!(result.text.trim(), "done");
             let argv = std::fs::read_to_string(&argv).expect("argv");
             assert!(!argv.contains(PROMPT), "{kind}: the prompt is in argv: {argv}");
+            let stdin = std::fs::read_to_string(&stdin).unwrap();
             match kind {
-                "codex" => assert_eq!(std::fs::read_to_string(&stdin).unwrap(), PROMPT, "codex reads it on stdin"),
+                "codex" | "q" | "gptme" => assert_eq!(stdin, PROMPT, "{kind} reads it on stdin"),
+                "antigravity" => {
+                    assert_eq!(stdin, super::super::agy_stream::input_line(PROMPT), "agy reads one event line");
+                    let event: serde_json::Value = serde_json::from_str(stdin.trim()).unwrap();
+                    assert_eq!(event["message"]["content"], PROMPT);
+                    assert!(argv.contains("--input-format\nstream-json\n"), "{argv}");
+                }
                 _ => {
-                    assert_eq!(std::fs::read_to_string(&file_seen).unwrap(), PROMPT, "aider reads it from the file");
+                    assert_eq!(std::fs::read_to_string(&file_seen).unwrap(), PROMPT, "{kind} reads it from the file");
                     assert!(argv.lines().any(|a| a.ends_with("/prompt.txt")), "{argv}");
+                    assert!(stdin.is_empty(), "{kind}: stdin is closed, not fed");
                 }
             }
         }

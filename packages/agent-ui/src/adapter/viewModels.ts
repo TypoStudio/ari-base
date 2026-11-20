@@ -199,6 +199,7 @@ export function toAccountView(r: Runner): AccountView {
     ...(r.limited !== undefined ? { limited: r.limited } : {}),
     ...(r.tools ? { tools: r.tools } : {}),
     ...(r.oneshot ? { oneshot: r.oneshot } : {}),
+    ...(r.promptInArgv ? { promptInArgv: true } : {}),
     ...(r.ask !== undefined ? { ask: r.ask } : {}),
   }
 }

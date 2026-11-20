@@ -406,6 +406,11 @@ export interface RelayMaskedRunner {
   limited?: boolean
   tools?: RunnerToolSupport
   oneshot?: RunnerOneshotForm
+  /**
+   * S-36 — `true` when this one-shot CLI can take its prompt only as a command-line argument, which
+   * every user of the target computer can read (`ps`). Absent otherwise, and from an app that does not say.
+   */
+  promptInArgv?: boolean
   /** Usable for `runners.ask`. */
   ask?: boolean
   /**

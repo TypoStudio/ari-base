@@ -271,6 +271,8 @@ export interface AccountView {
   tools?: AccountToolSupport
   /** A CLI without a resident session: `unrestricted` runs without asking, so each conversation needs this computer's confirmation. */
   oneshot?: 'restricted' | 'unrestricted'
+  /** Its prompt can only be a command-line argument, which other users of that computer can read (S-36). */
+  promptInArgv?: boolean
   /** Usable for `agent.ask`. */
   ask?: boolean
   /** Usage over the range the host shows (`accounts_usage`, P4 plan §5.6). Absent = not counted. */

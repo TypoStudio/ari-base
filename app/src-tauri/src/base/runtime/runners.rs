@@ -371,23 +371,28 @@ pub const CLI_PRESETS: &[CliPreset] = &[
         // Added beside `gemini` rather than replacing it: the Gemini CLI is still its own binary
         // and still installed, so a runner registered against it must keep working.
         //
-        // Verified against agy 1.1.25 — `-p` takes the prompt as an argument (`-p` with the prompt
-        // on stdin prints the help), `--output-format json` answers
-        // `{ conversation_id, status, response, … }`, and `--conversation <id>` continues that
-        // conversation (`num_turns` 2, and it quoted the earlier message back).
+        // S-36 (plan P4 §3.4): the prompt on stdin, never in argv. `--input-format stream-json`
+        // (agy 1.1.15 and later; "Headless mode", antigravity.google/docs/cli/headless) reads one
+        // `{"event":"user","message":{"content":…}}` line per turn from stdin, needs
+        // `--output-format stream-json` (which `agy_stream::stream_args` makes of `json`), and ends
+        // the session when stdin closes; `transports::cli` writes the line. Run against agy 1.5.13:
+        // the answer's `result` event carries `{ conversation_id, response }`, and
+        // `--conversation <id>` with the next line continues it (`num_turns` 2, the earlier word
+        // quoted back). The plain-text stdin form is not documented: `-p` with the prompt on stdin
+        // printed the help (1.1.25).
         r#type: "antigravity",
         display_name: "Antigravity (agy)",
         binary: "agy",
-        stdin_mode: "arg",
-        args_template: &["-p", "{{prompt}}"],
+        stdin_mode: "stdin",
+        args_template: &["--input-format", "stream-json"],
         cwd_required: true,
         native_session: Some(NativeSessionPreset {
             init_args: &["--output-format", "json"],
             resume_args: &[
                 "--conversation",
                 "{{sessionId}}",
-                "-p",
-                "{{prompt}}",
+                "--input-format",
+                "stream-json",
                 "--output-format",
                 "json",
             ],
@@ -396,6 +401,11 @@ pub const CLI_PRESETS: &[CliPreset] = &[
         }),
     },
     CliPreset {
+        // S-36: the prompt stays in argv, where another local user's `ps` reads it — Cursor's own
+        // docs (cursor.com/docs/cli/reference/parameters, …/cli/headless) name only the positional
+        // `prompt`, with no stdin or file form, and the CLI is closed source. So the runner says so:
+        // `promptInArgv` on its row (the settings window's badge), the confirm window's sentence,
+        // and `instructions_unsupported` (`sessions::prompt_only_in_argv`).
         r#type: "cursor-agent",
         display_name: "Cursor Agent",
         binary: "cursor-agent",
@@ -419,8 +429,12 @@ pub const CLI_PRESETS: &[CliPreset] = &[
         r#type: "q",
         display_name: "Amazon Q Developer",
         binary: "q",
-        stdin_mode: "arg",
-        args_template: &["chat", "{{prompt}}"],
+        // S-36: `q chat --no-interactive` with no INPUT reads the prompt from stdin when stdin is
+        // not a terminal (`ChatArgs::execute`, crates/chat-cli/src/cli/chat/mod.rs, aws/amazon-q-
+        // developer-cli v1.19.7 — the last release; the CLI continues as the closed Kiro CLI).
+        // `--no-interactive` also prints the one answer and exits, and refuses a tool that would ask.
+        stdin_mode: "stdin",
+        args_template: &["chat", "--no-interactive"],
         cwd_required: true,
         native_session: None,
     },
@@ -437,8 +451,13 @@ pub const CLI_PRESETS: &[CliPreset] = &[
         r#type: "plandex",
         display_name: "Plandex",
         binary: "plandex",
+        // S-36: the prompt by file. `plandex tell --file <path>` reads it from the file
+        // (`getTellPrompt`, app/cli/cmd/tell.go; `-f/--file` in plan_exec_helpers.go, plandex-ai/
+        // plandex cli/v2.2.1). The earlier `new <prompt>` never ran: `new` takes no arguments
+        // (`cobra.ExactArgs(0)`, app/cli/cmd/new.go). `tell` works on the folder's current plan, so
+        // the folder needs one (`plandex new`) first; without one plandex says so and exits.
         stdin_mode: "arg",
-        args_template: &["new", "{{prompt}}"],
+        args_template: &["tell", "--file", "{{prompt_file}}"],
         cwd_required: true,
         native_session: None,
     },
@@ -455,8 +474,12 @@ pub const CLI_PRESETS: &[CliPreset] = &[
         r#type: "gptme",
         display_name: "gptme",
         binary: "gptme",
-        stdin_mode: "arg",
-        args_template: &["{{prompt}}"],
+        // S-36: the prompt on stdin. gptme reads stdin when it is not a terminal and, with no prompt
+        // argument, makes it the first user message (`main` / `_read_stdin` / `inject_stdin`,
+        // gptme/cli/main.py, gptme/gptme@1de7c7c; "Automation", gptme.org/docs/automation.html).
+        // `--non-interactive` answers once and exits, as the argv form did on its own.
+        stdin_mode: "stdin",
+        args_template: &["--non-interactive"],
         cwd_required: true,
         native_session: None,
     },
@@ -1180,8 +1203,17 @@ fn describe_cli(r: &CliRunner) -> String {
     } else {
         format!("\n환경변수:\n{}", rows.join("\n"))
     };
+    // S-36: a template that spells `{{prompt}}` puts every question in argv, where any user of this
+    // computer reads it with `ps`. Said here, with the two forms that do not.
+    let argv = if r.args_template.iter().any(|a| a.contains("{{prompt}}")) {
+        "\n\n주의: 인자의 {{prompt}} 자리에 질문이 그대로 들어가, 이 컴퓨터의 다른 사용자도 실행 중인 명령(ps)에서 질문을 볼 수 있습니다. \
+         CLI 가 질문을 파일로 받으면 {{prompt}} 대신 {{prompt_file}}(본인만 읽는 파일의 경로)을, 표준 입력으로 받으면 {{prompt}} 를 빼십시오 \
+         — 그러면 질문은 표준 입력으로 갑니다."
+    } else {
+        ""
+    };
     format!(
-        "이 프로그램을 사용자 권한으로 실행합니다.\n\n이름: {}\n실행 파일: {}\n인자: {}{}\n\n\
+        "이 프로그램을 사용자 권한으로 실행합니다.\n\n이름: {}\n실행 파일: {}\n인자: {}{}{argv}\n\n\
          등록하면 이 앱이 에이전트 작업을 시작할 때마다 위 명령을 실행합니다.",
         r.name, r.binary, args, env
     )
@@ -1549,6 +1581,11 @@ pub fn masked(runner: &Runner) -> serde_json::Value {
     fields.insert("prices".into(), serde_json::json!(prices));
     if let Some(form) = oneshot_form(runner) {
         fields.insert("oneshot".into(), serde_json::json!(form));
+    }
+    // S-36: the CLI takes its prompt only as an argument, where any user of this computer reads it
+    // with `ps`. Said rather than hidden; absent for every other runner.
+    if super::sessions::refuses_instructions(runner) {
+        fields.insert("promptInArgv".into(), serde_json::json!(true));
     }
     if let Some(signed_in) = super::accounts::signed_in(runner.id()) {
         fields.insert("signedIn".into(), serde_json::json!(signed_in));
@@ -2160,6 +2197,27 @@ mod tests {
         assert!(matches!(vet(&mut r).unwrap(), Vetted::NeedsApproval { .. }));
     }
 
+    /// S-36: approving a template that puts the prompt in argv is approving that other users of
+    /// this computer can read it — the dialog says so and names the two forms that keep it out. A
+    /// template that does not spell `{{prompt}}` hears nothing of it, and its row carries no flag.
+    #[test]
+    fn a_template_with_the_prompt_in_argv_is_told_so_and_steered_to_a_file_or_stdin() {
+        let detail = |mut r: Runner| match vet(&mut r).unwrap() {
+            Vetted::NeedsApproval { detail, .. } => detail,
+            Vetted::Preset => panic!("not a preset"),
+        };
+        let argv = cli("custom", "/opt/test/my-agent", &["--ask", "{{prompt}}"]);
+        assert!(masked(&argv)["promptInArgv"] == true);
+        let said = detail(argv);
+        assert!(said.contains("ps") && said.contains("{{prompt_file}}") && said.contains("표준 입력"), "{said}");
+
+        for args in [&["--ask-file", "{{prompt_file}}"][..], &["--from-stdin"][..]] {
+            let quiet = cli("custom", "/opt/test/my-agent", args);
+            assert!(masked(&quiet).get("promptInArgv").is_none(), "{args:?}");
+            assert!(!detail(quiet).contains("ps)"), "{args:?}");
+        }
+    }
+
     #[test]
     fn a_preset_runner_is_rewritten_to_the_preset() {
         // Only meaningful where the CLI is actually installed; elsewhere the path below is not
@@ -2709,15 +2767,34 @@ mod tests {
         assert_eq!(oneshot_policy("no-such-cli"), OneshotPolicy::Unrestricted);
     }
 
-    /// S-36, plan §3.4: no preset that can take its prompt another way has it in argv.
+    /// S-36, plan §3.4: no preset that can take its prompt another way has it in argv — first turn
+    /// or resume. The one left, cursor-agent, has no documented other way, and is the one preset
+    /// whose row says so.
     #[test]
-    fn codex_and_aider_presets_never_put_the_prompt_in_argv() {
-        for t in ["codex", "aider"] {
-            let preset = CLI_PRESETS.iter().find(|p| p.r#type == t).expect(t);
-            assert!(!preset.args_template.contains(&"{{prompt}}"), "{t}");
+    fn only_a_preset_with_no_other_way_puts_the_prompt_in_argv() {
+        const ARGV_ONLY: [&str; 1] = ["cursor-agent"];
+        for preset in CLI_PRESETS {
+            let mut args: Vec<&str> = preset.args_template.to_vec();
+            if let Some(native) = &preset.native_session {
+                args.extend(native.init_args);
+                args.extend(native.resume_args);
+            }
+            let in_argv = args.iter().any(|a| a.contains("{{prompt}}"));
+            assert_eq!(in_argv, ARGV_ONLY.contains(&preset.r#type), "{}: {args:?}", preset.r#type);
+            if !in_argv && !args.contains(&"{{prompt_file}}") {
+                assert_eq!(preset.stdin_mode, "stdin", "{}: the prompt has to go somewhere", preset.r#type);
+            }
+            let runner = cli(preset.r#type, preset.binary, preset.args_template);
+            let runner = match runner {
+                Runner::Cli(mut c) => {
+                    c.stdin_mode = preset.stdin_mode.into();
+                    c.native_session = preset.native_session.as_ref().map(NativeSessionSpec::from);
+                    Runner::Cli(c)
+                }
+                other => other,
+            };
+            assert_eq!(masked(&runner).get("promptInArgv").is_some(), in_argv, "{}", preset.r#type);
         }
-        let codex = CLI_PRESETS.iter().find(|p| p.r#type == "codex").unwrap();
-        assert_eq!(codex.stdin_mode, "stdin");
     }
 
     // ---------- plan P4 §5 (lane A) ----------
@@ -2858,7 +2935,7 @@ mod tests {
 
     /// The fixture `variants/command.completed.runners-list.json` is what `masked_list` writes for
     /// the runners it describes: a keyed CLI (its credential shown as `""`), a managed account that
-    /// is signed in and limited, a CLI with no resident session, and a keyless HTTP runner off the
+    /// is signed in and limited, a CLI with no resident session whose prompt is an argument, and a keyless HTTP runner off the
     /// loopback — `local` all the same.
     #[test]
     fn the_runner_projection_fixture_is_what_masked_list_writes() {
@@ -2888,7 +2965,8 @@ mod tests {
         // Process-wide state, keyed by an id no other test uses.
         crate::runtime::accounts::set_signed_in("rnr_Fx3vJq7KLm2Np9Rs4Tu6Ww", Some(true));
         crate::runtime::accounts::record_limit("rnr_Fx3vJq7KLm2Np9Rs4Tu6Ww", 1789000100000);
-        let oneshot = named(cli("aider", "/opt/test/aider", &[]), "rnr_Ad3rQ9wE2rT5yU8iO1pA4s", "Aider", &[]);
+        // The preset that can take its prompt only in argv (S-36): its row says so.
+        let oneshot = named(cli("cursor-agent", "/opt/test/cursor-agent", &["{{prompt}}"]), "rnr_Ad3rQ9wE2rT5yU8iO1pA4s", "Cursor Agent", &[]);
         let lan = named(http("openai-compat", "http://192.168.1.20:8000/v1"), "rnr_Ln7kP2mQ5sV8xZ1cB4nM6q", "LAN vLLM", &["qwen3-coder"]);
 
         let body = masked_list(&[keyed, account, oneshot, lan]);

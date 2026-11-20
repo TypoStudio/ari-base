@@ -23,6 +23,19 @@ describe('AccountSettings', () => {
     expect(screen.getByText('묻지 않고 실행')).toBeTruthy()
     expect(screen.queryByText('로컬')).toBeNull()
     expect(document.body.textContent).not.toContain('billing.undefined')
+    expect(screen.queryByText('질문이 이 컴퓨터의 다른 사용자에게 보임')).toBeNull()
+  })
+
+  it('says when a runner’s prompt is an argument other users of the computer can read (S-36)', () => {
+    renderUi(
+      <AccountSettings
+        roleDefaults={{}}
+        accounts={[
+          toAccountView({ kind: 'cli', id: 'rnr_c', type: 'cursor-agent', name: '커서', binary: '', argsTemplate: [], stdinMode: 'stdin', models: [], cwdRequired: true, oneshot: 'unrestricted', promptInArgv: true }),
+        ]}
+      />,
+    )
+    expect(screen.getByText('질문이 이 컴퓨터의 다른 사용자에게 보임')).toBeTruthy()
   })
 
   it('offers the tools switch only on an HTTP account whose tools are opt-in, showing its state', () => {

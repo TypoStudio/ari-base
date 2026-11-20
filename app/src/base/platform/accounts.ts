@@ -20,6 +20,7 @@ export function accountView(row: RelayMaskedRunner): Account {
     limited: row.limited,
     tools: row.tools,
     oneshot: row.oneshot,
+    promptInArgv: row.promptInArgv,
     ask: row.ask,
     // Absent when the app does not send the stored prices: not the same as none, see PricesDialog.
     ...(row.prices ? { prices: structuredClone(row.prices) } : {}),

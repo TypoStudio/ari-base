@@ -1709,7 +1709,7 @@ function accountOf(row: RelayMaskedRunner): RunnerAccount {
   if (BILLINGS.includes(row.billing!)) account.billing = row.billing
   if (TOOL_SUPPORT.includes(row.tools!)) account.tools = row.tools
   if (ONESHOT_FORMS.includes(row.oneshot!)) account.oneshot = row.oneshot
-  for (const key of ['managed', 'signedIn', 'limited', 'ask'] as const) {
+  for (const key of ['managed', 'signedIn', 'limited', 'ask', 'promptInArgv'] as const) {
     if (typeof row[key] === 'boolean') account[key] = row[key]
   }
   const prices = pricesOf(row.prices)

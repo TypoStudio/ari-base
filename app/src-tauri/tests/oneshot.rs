@@ -1014,10 +1014,28 @@ mod unrestricted {
             let question = agreed.ctx.ui_script().requests()[0].clone();
             assert!(question.detail.contains("묻지 않고 파일을 바꾸고 명령을 실행"), "{}", question.detail);
             assert!(question.detail.contains("rnr_cli"), "names the runner: {}", question.detail);
+            assert!(question.detail.contains("다른 사용자도 볼 수 있습니다"), "S-36: {}", question.detail);
             assert_eq!(agreed.spawns(), 0, "a one-shot start spawns nothing");
             agreed.prompt("하나").await.expect("prompt");
             assert_eq!(agreed.spawns(), 1, "{origin}");
         }
+    }
+
+    /// S-36. The question says the prompt is visible to this computer's other users when the runner
+    /// puts it in argv (the `custom` template above), and not when it goes by stdin.
+    #[tokio::test]
+    async fn the_question_says_when_the_prompt_is_visible_to_other_users() {
+        let h = core("https://one.example-argv-said.test", TrustKind::Standalone).await;
+        let Runner::Cli(mut cli) = runners::find(h.ctx.as_ref(), "rnr_cli").await.expect("runner") else {
+            unreachable!()
+        };
+        (cli.args_template, cli.stdin_mode) = (vec![], "stdin".into());
+        runners::save(h.ctx.as_ref(), &[Runner::Cli(cli)]).await.expect("by stdin");
+        h.ctx.ui_script().push_decision(NativeDecision::Approved);
+        h.start().await.expect("start");
+        let question = h.ctx.ui_script().requests()[0].clone();
+        assert!(question.detail.contains("단발 실행 에이전트"), "{}", question.detail);
+        assert!(!question.detail.contains("다른 사용자"), "{}", question.detail);
     }
 
     /// S-11. The grant is checked before every spawn, not only at the start: after a stop, after

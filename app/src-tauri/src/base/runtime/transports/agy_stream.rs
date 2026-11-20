@@ -19,6 +19,20 @@ pub fn stream_args(mut args: Vec<String>) -> Vec<String> {
     args
 }
 
+/// Whether the command line asks agy to read its prompt from stdin as events (S-36).
+pub fn reads_stdin_events(args: &[String]) -> bool {
+    args.windows(2).any(|w| w[0] == "--input-format" && w[1] == "stream-json")
+}
+
+/// The prompt as the one stdin line `--input-format stream-json` takes ("Headless mode",
+/// antigravity.google/docs/cli/headless): a `user` event whose `content` is the text. One JSON
+/// string, so nothing in the prompt can start a second line or a second turn.
+pub fn input_line(prompt: &str) -> String {
+    let mut line = serde_json::json!({ "event": "user", "message": { "content": prompt } }).to_string();
+    line.push('\n');
+    line
+}
+
 /// Turns chunks of the event stream into text a person can follow. Chunks arrive as the file
 /// grows, so a line can be split across two; the unfinished part waits for the rest.
 #[derive(Default)]

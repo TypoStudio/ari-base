@@ -156,6 +156,8 @@ export interface RunnerAccount {
   tools?: RunnerToolSupport
   /** How a CLI runner without a resident session is launched. */
   oneshot?: RunnerOneshotForm
+  /** Its prompt can only be a command-line argument, readable by every user of that computer (S-36). */
+  promptInArgv?: boolean
   /** Usable for `agent.ask`. */
   ask?: boolean
   /** The stored prices by model. Absent when the app did not say — not the same as none (`{}`). */

@@ -1347,9 +1347,9 @@ mod tests {
 
     /// RLY-5-102. A CLI outside the resident-session allowlist (Antigravity here) answers a quick
     /// chat one process per turn, and continues its own thread by the id its first answer carried.
-    /// The script stands in for `agy`: `-p <prompt> --output-format json` answers
-    /// `{ conversation_id, response }`, and the second turn has to arrive as
-    /// `--conversation <that id> -p <prompt>`, which is the preset's `resume_args`.
+    /// The script stands in for `agy`: a prompt as one stdin event line (S-36) answers
+    /// `{ conversation_id, response }`, and the second turn has to arrive with
+    /// `--conversation <that id>`, which is the preset's `resume_args`. Neither prompt is in argv.
     #[cfg(unix)]
     #[tokio::test]
     async fn a_cli_without_a_session_protocol_answers_per_turn_and_continues_by_id() {
@@ -1366,12 +1366,14 @@ mod tests {
         }
         let dir = mem.dir().to_path_buf();
         let argv_log = dir.join("argv.log");
+        let stdin_log = dir.join("stdin.log");
         let script = dir.join("fake-agy.sh");
         std::fs::write(
             &script,
             format!(
-                "#!/bin/sh\nprintf '%s\\n' \"$*\" >> '{}'\nprintf '{{\"event\":\"result\",\"result\":{{\"conversation_id\":\"c-fake\",\"response\":\"reply %s\"}}}}\\n' \"$#\"\n",
-                argv_log.display()
+                "#!/bin/sh\nprintf '%s\\n' \"$*\" >> '{}'\ncat >> '{}'\nprintf '{{\"event\":\"result\",\"result\":{{\"conversation_id\":\"c-fake\",\"response\":\"reply %s\"}}}}\\n' \"$#\"\n",
+                argv_log.display(),
+                stdin_log.display()
             ),
         )
         .expect("write the fake CLI");
@@ -1399,7 +1401,7 @@ mod tests {
                 name: "fake agy".into(),
                 binary: script.display().to_string(),
                 args_template: preset.args_template.iter().map(|s| s.to_string()).collect(),
-                stdin_mode: "arg".into(),
+                stdin_mode: preset.stdin_mode.into(),
                 models: vec![],
                 cwd_required: true,
                 env: Default::default(),
@@ -1452,7 +1454,7 @@ mod tests {
         let argv = std::fs::read_to_string(&argv_log).expect("the CLI ran");
         let lines: Vec<&str> = argv.lines().collect();
         assert_eq!(lines.len(), 2, "one process per turn: {argv}");
-        assert!(lines[0].contains("-p 첫 질문"), "{}", lines[0]);
+        assert!(!argv.contains("질문"), "S-36: no prompt in argv: {argv}");
         assert!(
             !lines[0].contains("--conversation"),
             "a first turn opens a thread: {}",
@@ -1463,7 +1465,15 @@ mod tests {
             "the second continues it: {}",
             lines[1]
         );
-        assert!(lines[1].contains("-p 둘째 질문"), "{}", lines[1]);
+        assert!(lines.iter().all(|l| l.contains("--input-format stream-json")), "{argv}");
+        // Each turn's prompt, as the one event line agy reads from stdin.
+        let stdin = std::fs::read_to_string(&stdin_log).expect("stdin");
+        let prompts: Vec<String> = stdin
+            .lines()
+            .map(|l| serde_json::from_str::<serde_json::Value>(l).expect("one event per line"))
+            .map(|e| e["message"]["content"].as_str().unwrap_or_default().to_string())
+            .collect();
+        assert_eq!(prompts, ["첫 질문", "둘째 질문"], "{stdin}");
         // RLY-5-116 — agy is asked for its event stream, which is what carries progress.
         assert!(
             lines

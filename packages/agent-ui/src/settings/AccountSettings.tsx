@@ -318,6 +318,7 @@ function AccountRow({ a, editable: can, onTestAccount, onEditModels, onEditEnv, 
           {a.signedIn !== undefined ? <Badge variant={a.signedIn ? 'green' : 'orange'} label={t(a.signedIn ? 'settings.signedIn' : 'settings.signedOut')} /> : null}
           {a.limited ? <Badge variant="red" label={t('settings.limited')} /> : null}
           {a.oneshot === 'unrestricted' ? <Badge variant="orange" label={t('settings.unrestricted')} /> : null}
+          {a.promptInArgv ? <Badge variant="orange" label={t('settings.promptInArgv')} /> : null}
         </HStack>
       }
       description={

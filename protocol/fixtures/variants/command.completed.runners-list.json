@@ -84,13 +84,14 @@
           "kind": "cli",
           "managed": false,
           "models": [],
-          "name": "Aider",
+          "name": "Cursor Agent",
           "oneshot": "unrestricted",
           "prices": {},
+          "promptInArgv": true,
           "protocol": null,
           "runnerId": "rnr_Ad3rQ9wE2rT5yU8iO1pA4s",
           "tools": "none",
-          "type": "aider"
+          "type": "cursor-agent"
         },
         {
           "ask": true,

@@ -1846,7 +1846,8 @@ describe('LocalRelayTransport runners and settings', () => {
       billing: 'metered', managed: false, tools: 'always', ask: true,
     })
     expect(account).toMatchObject({ billing: 'subscription', managed: true, signedIn: true, limited: true })
-    expect(oneshot).toMatchObject({ protocol: null, oneshot: 'unrestricted', ask: false, tools: 'none' })
+    expect(oneshot).toMatchObject({ protocol: null, oneshot: 'unrestricted', ask: false, tools: 'none', promptInArgv: true })
+    expect(keyed).not.toHaveProperty('promptInArgv')
     // Keyless and off the loopback: `local` all the same.
     expect(lan).toMatchObject({ kind: 'http', billing: 'local', ask: true })
     expect(keyed).not.toHaveProperty('signedIn')

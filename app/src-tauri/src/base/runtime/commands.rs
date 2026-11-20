@@ -640,27 +640,36 @@ impl CommandCore {
                 super::sessions::initial_mode(self.ctx.as_ref(), &start.runner_id, &start.mode).await,
                 Some(super::conversations::StartMeta::of(start)),
                 self.unrestricted_runner(&start.runner_id).await,
+                self.prompt_in_argv(&start.runner_id).await,
             )),
-            InnerCommand::ConversationSetMode(set) => Some((set.mode.clone(), None, false)),
+            InnerCommand::ConversationSetMode(set) => Some((set.mode.clone(), None, false, false)),
             InnerCommand::ConversationPrompt(_)
                 if row.as_ref().is_some_and(|r| r.run_path == super::oneshot::RUN_PATH_ONESHOT) =>
             {
                 let start = super::conversations::load_start(self.ctx.as_ref(), deployment_id, &conversation_id)
                     .unwrap_or_default();
-                self.unrestricted_runner(&start.runner_id).await.then(|| (start.mode.clone(), None, true))
+                let argv = self.prompt_in_argv(&start.runner_id).await;
+                self.unrestricted_runner(&start.runner_id).await.then(|| (start.mode.clone(), None, true, argv))
             }
             _ => None,
         };
         // S-12: a mode the execution refuses anyway raises no question and leaves no grant.
         let mode_asked = mode_asked.filter(|_| option_values_ok(&inner).is_ok());
-        if let Some((mode, start, unrestricted)) = mode_asked {
+        if let Some((mode, start, unrestricted, argv)) = mode_asked {
             // The grant an unrestricted runner needs is its own, never a mode's (S-11).
             let key = if unrestricted { super::permissions::UNRESTRICTED_RUNNER_GRANT.to_string() } else { mode.clone() };
             let needs = if unrestricted { Elevation::Bypass } else { mode_needs(&mode) };
             let trigger = unrestricted.then(|| {
                 (
                     "단발 실행 에이전트".to_string(),
-                    "이 에이전트는 묻지 않고 파일을 바꾸고 명령을 실행합니다.".to_string(),
+                    // S-36: a prompt that can only be an argument is readable by every user of this
+                    // computer (`ps`) — said where the start and every prompt are confirmed.
+                    if argv {
+                        "이 에이전트는 묻지 않고 파일을 바꾸고 명령을 실행합니다. 질문은 실행 인자로 전해져 이 컴퓨터의 다른 사용자도 볼 수 있습니다."
+                    } else {
+                        "이 에이전트는 묻지 않고 파일을 바꾸고 명령을 실행합니다."
+                    }
+                    .to_string(),
                 )
             });
             let workspace = start.as_ref().map(|s| s.workspace_id.as_str()).unwrap_or("");
@@ -977,6 +986,13 @@ impl CommandCore {
         super::runners::find(self.ctx.as_ref(), runner_id)
             .await
             .is_ok_and(|runner| super::sessions::unrestricted_oneshot(&runner))
+    }
+
+    /// Whether the runner's one-shot CLI takes the prompt only as an argument (S-36).
+    async fn prompt_in_argv(&self, runner_id: &str) -> bool {
+        super::runners::find(self.ctx.as_ref(), runner_id)
+            .await
+            .is_ok_and(|runner| super::sessions::refuses_instructions(&runner))
     }
 
     /// What a page of `deployment_id` holds in `conversation_id` (S-01): the origin's baseline or
