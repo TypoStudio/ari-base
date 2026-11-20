@@ -97,8 +97,10 @@ describe('account and folder settings over the sealed protocol target', () => {
     expect(transport.sent).toEqual([
       ['runners.add', { runner: { type: 'ollama', name: 'Ollama', models: ['llama'], baseUrl: 'http://localhost:11434/v1' } }],
     ])
+    await api.adoptRunner('cli:claude', 'Work Claude')
+    expect(transport.sent.at(-1)).toEqual(['runners.add', { runner: expect.objectContaining({ type: 'claude', name: 'Work Claude' }) }])
     await expect(api.adoptRunner('cli:unknown')).rejects.toThrow('runner_not_found')
-    expect(transport.sent).toHaveLength(1)
+    expect(transport.sent).toHaveLength(2)
   })
 
   it('tests an account with the app’s own check and shows what its program said', async () => {
@@ -108,6 +110,17 @@ describe('account and folder settings over the sealed protocol target', () => {
     expect(ipc.mock.calls).toEqual([['accounts_test', { id: 'rnr_cli' }]])
     // Not `runners.test`: that answers a page a fixed sentence, and this window is on this computer.
     expect(transport.sent).toEqual([])
+  })
+
+  it('returns the added account without waiting for model discovery', async () => {
+    const { api, ipc } = setup()
+    ipc.mockImplementation(async (cmd) => {
+      if (cmd === 'accounts_status') return { ...masked, models: [] }
+      if (cmd === 'accounts_models') return new Promise<string[]>(() => {})
+      return undefined
+    })
+    await api.detectRunners()
+    await expect(api.adoptRunner('cli:claude', 'Work')).resolves.toBe('rnr_new')
   })
 
   it('writes roles and session defaults with settings.put, keeping what it does not change', async () => {

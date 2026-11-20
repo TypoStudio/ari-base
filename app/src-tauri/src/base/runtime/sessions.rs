@@ -1138,6 +1138,7 @@ async fn launch(
     mut meta: AgentSession,
     instructions: Option<String>,
 ) -> Result<AgentSession, String> {
+    let quota_scope = super::accounts::quota::scope(cli);
     // S-29: the directory is derived here, at every spawn — start, resume, relaunch, the
     // replacement session — from the workspace the session names, canonicalised and checked
     // against this origin's allowed set now. A workspace removed, moved, or swapped for a symlink
@@ -1300,6 +1301,7 @@ async fn launch(
         store.clone(),
         key.clone(),
         meta.protocol,
+        quota_scope,
         stdout,
     );
     if let Some(err) = stderr {
@@ -1520,6 +1522,7 @@ fn spawn_stdout_reader(
     store: SessionStore,
     key: SessionKey,
     protocol: Protocol,
+    quota_scope: String,
     stdout: tokio::process::ChildStdout,
 ) {
     tokio::spawn(async move {
@@ -1540,6 +1543,8 @@ fn spawn_stdout_reader(
             };
 
             store.touch(&key).await;
+            let quota_protocol=match protocol { Protocol::StreamJson=>"stream-json", Protocol::AppServer=>"app-server", _=>"" };
+            super::accounts::quota::observe(&quota_scope,quota_protocol,&value);
             match protocol {
                 Protocol::StreamJson => {
                     // The CLI asking us something, rather than reporting. Handled here and kept

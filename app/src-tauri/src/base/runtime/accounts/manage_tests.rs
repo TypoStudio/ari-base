@@ -61,11 +61,16 @@ fn fixture() -> Fixture {
     let mem = InMemoryRuntimeContext::new();
     // The fake binary is not an install of the CLI, so each add is a native question.
     for _ in 0..4 {
-        mem.ui_script().push_decision(crate::runtime::NativeDecision::Approved);
+        mem.ui_script()
+            .push_decision(crate::runtime::NativeDecision::Approved);
     }
     let out = tempfile::tempdir().unwrap();
     let script = fake_claude(out.path());
-    Fixture { ctx: Arc::new(mem), out, script }
+    Fixture {
+        ctx: Arc::new(mem),
+        out,
+        script,
+    }
 }
 
 impl Fixture {
@@ -73,7 +78,12 @@ impl Fixture {
         let script = self.script.display().to_string();
         add_with(
             &self.ctx,
-            AddAccount { provider: "claude".into(), name: "Work".into(), endpoint: None, credential: credential.map(Into::into) },
+            AddAccount {
+                provider: "claude".into(),
+                name: "Work".into(),
+                endpoint: None,
+                credential: credential.map(Into::into),
+            },
             &|_| true,
             &move |_| Some(script.clone()),
         )
@@ -86,8 +96,12 @@ impl Fixture {
 }
 
 fn dir_of(runner: &Runner) -> PathBuf {
-    let Runner::Cli(cli) = runner else { panic!("a CLI account") };
-    cli.account_dir.clone().expect("a managed account has a directory")
+    let Runner::Cli(cli) = runner else {
+        panic!("a CLI account")
+    };
+    cli.account_dir
+        .clone()
+        .expect("a managed account has a directory")
 }
 
 /// The template ships with no provider's sign-in switched on (owner decision; plan §5.7), and the
@@ -98,8 +112,16 @@ async fn the_shipped_build_offers_no_sign_in() {
     let f = fixture();
     for provider in ["claude", "codex", "gemini"] {
         assert!(!super::managed_login_offered(provider));
-        let input = AddAccount { provider: provider.into(), name: "n".into(), endpoint: None, credential: None };
-        assert!(matches!(add(&f.ctx, input).await, Err(AccountError::LoginNotOffered)), "{provider}");
+        let input = AddAccount {
+            provider: provider.into(),
+            name: "n".into(),
+            endpoint: None,
+            credential: None,
+        };
+        assert!(
+            matches!(add(&f.ctx, input).await, Err(AccountError::LoginNotOffered)),
+            "{provider}"
+        );
     }
     let account = f.add(None).await.expect("added with the gate open");
     let mut events = Vec::new();
@@ -119,23 +141,46 @@ async fn a_sign_in_runs_the_vendors_cli_in_the_accounts_directory_and_reads_its_
     assert_eq!(runners::masked(&account)["billing"], "subscription");
 
     let mut events = Vec::new();
-    let signed_in = sign_in_with(f.ctx.as_ref(), &id, &mut |e| events.push(e), &|_| true).await.unwrap();
+    let signed_in = sign_in_with(f.ctx.as_ref(), &id, &mut |e| events.push(e), &|_| true)
+        .await
+        .unwrap();
     assert!(signed_in);
 
     // The CLI ran with the account's directory, in a scratch folder of the app's that is gone.
     let dir = dir_of(&account);
     let login_dir = std::fs::read_to_string(f.out.path().join("login-dir")).unwrap();
     assert_eq!(login_dir.trim(), dir.display().to_string());
-    let cwd = PathBuf::from(std::fs::read_to_string(f.out.path().join("login-cwd")).unwrap().trim());
-    assert!(cwd.starts_with(f.data().join("accounts-login")), "{}", cwd.display());
+    let cwd = PathBuf::from(
+        std::fs::read_to_string(f.out.path().join("login-cwd"))
+            .unwrap()
+            .trim(),
+    );
+    assert!(
+        cwd.starts_with(f.data().join("accounts-login")),
+        "{}",
+        cwd.display()
+    );
     assert!(!cwd.exists(), "the scratch folder is removed");
-    assert!(dir.join(".credentials.json").exists(), "the login lives in the account's directory");
+    assert!(
+        dir.join(".credentials.json").exists(),
+        "the login lives in the account's directory"
+    );
 
     // Its output reached the window as text, with no control characters, and the end says so.
     let texts: Vec<&str> = events.iter().map(|e| e.text.as_str()).collect();
-    assert!(texts.iter().any(|t| t.contains("https://example.invalid/login")), "{texts:?}");
-    assert!(texts.iter().any(|t| t.contains("Paste code here")), "{texts:?}");
-    assert!(events.iter().all(|e| !e.text.contains('\u{1b}') && e.account_id == id));
+    assert!(
+        texts
+            .iter()
+            .any(|t| t.contains("https://example.invalid/login")),
+        "{texts:?}"
+    );
+    assert!(
+        texts.iter().any(|t| t.contains("Paste code here")),
+        "{texts:?}"
+    );
+    assert!(events
+        .iter()
+        .all(|e| !e.text.contains('\u{1b}') && e.account_id == id));
     assert_eq!(events.last().unwrap().state, "done");
 
     assert_eq!(super::signed_in(&id), Some(true));
@@ -145,7 +190,10 @@ async fn a_sign_in_runs_the_vendors_cli_in_the_accounts_directory_and_reads_its_
     // Status reads the CLI again: signed out on the CLI's side is signed out here.
     std::fs::remove_file(dir.join(".credentials.json")).unwrap();
     assert_eq!(status(f.ctx.as_ref(), &id).await.unwrap(), Some(false));
-    assert_eq!(runners::masked(&runners::find(f.ctx.as_ref(), &id).await.unwrap())["signedIn"], false);
+    assert_eq!(
+        runners::masked(&runners::find(f.ctx.as_ref(), &id).await.unwrap())["signedIn"],
+        false
+    );
 }
 
 #[tokio::test]
@@ -172,20 +220,33 @@ async fn a_sign_in_can_be_cancelled_and_only_one_runs_at_a_time() {
     }
     let busy = sign_in_with(f.ctx.as_ref(), second.id(), &mut |_| {}, &|_| true).await;
     assert!(matches!(busy, Err(AccountError::SignInBusy)));
-    assert!(!cancel_sign_in(second.id()), "only the running one is cancelled");
+    assert!(
+        !cancel_sign_in(second.id()),
+        "only the running one is cancelled"
+    );
 
     // Removing the account being signed in stops the sign-in and removes nothing yet.
     let started = std::time::Instant::now();
-    assert!(matches!(remove(f.ctx.as_ref(), first.id()).await, Err(AccountError::SignInBusy)));
+    assert!(matches!(
+        remove(f.ctx.as_ref(), first.id()).await,
+        Err(AccountError::SignInBusy)
+    ));
     assert!(runners::find(f.ctx.as_ref(), first.id()).await.is_ok());
-    let (answer, events) = tokio::time::timeout(std::time::Duration::from_secs(10), running).await.unwrap().unwrap();
+    let (answer, events) = tokio::time::timeout(std::time::Duration::from_secs(10), running)
+        .await
+        .unwrap()
+        .unwrap();
     assert!(!answer.unwrap());
     assert!(started.elapsed() < std::time::Duration::from_secs(10));
     assert_eq!(events.last().unwrap().state, "failed");
     assert!(!dir_of(&first).join(".credentials.json").exists());
     // The slot is free again.
     std::fs::remove_file(f.out.path().join("slow")).unwrap();
-    assert!(sign_in_with(f.ctx.as_ref(), second.id(), &mut |_| {}, &|_| true).await.unwrap());
+    assert!(
+        sign_in_with(f.ctx.as_ref(), second.id(), &mut |_| {}, &|_| true)
+            .await
+            .unwrap()
+    );
 }
 
 #[tokio::test]
@@ -195,13 +256,26 @@ async fn removing_a_managed_account_signs_out_and_deletes_only_its_directory() {
     let gone = f.add(None).await.unwrap();
     let kept = f.add(None).await.unwrap();
     for account in [&gone, &kept] {
-        assert!(sign_in_with(f.ctx.as_ref(), account.id(), &mut |_| {}, &|_| true).await.unwrap());
+        assert!(
+            sign_in_with(f.ctx.as_ref(), account.id(), &mut |_| {}, &|_| true)
+                .await
+                .unwrap()
+        );
     }
     remove(f.ctx.as_ref(), gone.id()).await.unwrap();
-    assert!(f.out.path().join("logged-out").exists(), "signed out with its CLI");
+    assert!(
+        f.out.path().join("logged-out").exists(),
+        "signed out with its CLI"
+    );
     assert!(!dir_of(&gone).exists());
-    assert!(dir_of(&kept).join(".credentials.json").exists(), "the other account is untouched");
-    assert!(matches!(runners::find(f.ctx.as_ref(), gone.id()).await, Err(runners::RunnerError::NotFound)));
+    assert!(
+        dir_of(&kept).join(".credentials.json").exists(),
+        "the other account is untouched"
+    );
+    assert!(matches!(
+        runners::find(f.ctx.as_ref(), gone.id()).await,
+        Err(runners::RunnerError::NotFound)
+    ));
     assert_eq!(super::signed_in(gone.id()), None);
 
     // The digest path replaced by a link to another folder: refused, the folder and the record kept.
@@ -209,7 +283,10 @@ async fn removing_a_managed_account_signs_out_and_deletes_only_its_directory() {
     std::fs::write(victim.path().join("keep.txt"), "x").unwrap();
     std::fs::remove_dir_all(dir_of(&kept)).unwrap();
     std::os::unix::fs::symlink(victim.path(), dir_of(&kept)).unwrap();
-    assert!(matches!(remove(f.ctx.as_ref(), kept.id()).await, Err(AccountError::DirUnavailable(_))));
+    assert!(matches!(
+        remove(f.ctx.as_ref(), kept.id()).await,
+        Err(AccountError::DirUnavailable(_))
+    ));
     assert!(victim.path().join("keep.txt").exists());
     assert!(runners::find(f.ctx.as_ref(), kept.id()).await.is_ok());
 }
@@ -223,77 +300,174 @@ async fn an_api_key_account_needs_no_sign_in() {
     let script = f.script.display().to_string();
     let account = add_with(
         &f.ctx,
-        AddAccount { provider: "claude".into(), name: "Key".into(), endpoint: None, credential: Some("sk-ant-acct".into()) },
+        AddAccount {
+            provider: "claude".into(),
+            name: "Key".into(),
+            endpoint: None,
+            credential: Some("sk-ant-acct".into()),
+        },
         &|_| false,
         &move |_| Some(script.clone()),
     )
     .await
     .expect("an API-key account is not gated");
     let row = runners::masked(&account);
-    assert_eq!((row["managed"].clone(), row["billing"].clone()), (true.into(), "metered".into()));
+    assert_eq!(
+        (row["managed"].clone(), row["billing"].clone()),
+        (true.into(), "metered".into())
+    );
     assert_eq!(row["env"]["ANTHROPIC_API_KEY"], "");
-    let file = std::fs::read_to_string(f.ctx.app_file(crate::runtime::context::AppFile::Runners)).unwrap();
+    let file =
+        std::fs::read_to_string(f.ctx.app_file(crate::runtime::context::AppFile::Runners)).unwrap();
     assert!(!file.contains("sk-ant-acct"));
-    assert_eq!(status(f.ctx.as_ref(), account.id()).await.unwrap(), Some(true));
+    assert_eq!(
+        status(f.ctx.as_ref(), account.id()).await.unwrap(),
+        Some(true)
+    );
 
     // An HTTP account: an ordinary runner holding the key.
-    let http = add(&f.ctx, AddAccount { provider: "anthropic".into(), name: "API".into(), endpoint: None, credential: Some("sk-http".into()) })
-        .await
-        .unwrap();
+    let http = add(
+        &f.ctx,
+        AddAccount {
+            provider: "anthropic".into(),
+            name: "API".into(),
+            endpoint: None,
+            credential: Some("sk-http".into()),
+        },
+    )
+    .await
+    .unwrap();
     let row = runners::masked(&http);
-    assert_eq!((row["kind"].clone(), row["billing"].clone(), row["managed"].clone()), ("http".into(), "metered".into(), false.into()));
+    assert_eq!(
+        (
+            row["kind"].clone(),
+            row["billing"].clone(),
+            row["managed"].clone()
+        ),
+        ("http".into(), "metered".into(), false.into())
+    );
 
     // Neither an unknown provider nor a CLI the app does not manage.
     for provider in ["aider", "nonsense"] {
-        let input = AddAccount { provider: provider.into(), name: "n".into(), endpoint: None, credential: Some("k".into()) };
-        assert!(matches!(add(&f.ctx, input).await, Err(AccountError::Rejected(_))), "{provider}");
+        let input = AddAccount {
+            provider: provider.into(),
+            name: "n".into(),
+            endpoint: None,
+            credential: Some("k".into()),
+        };
+        assert!(
+            matches!(add(&f.ctx, input).await, Err(AccountError::Rejected(_))),
+            "{provider}"
+        );
     }
 }
 
 #[tokio::test]
 async fn the_tools_switch_and_prices_are_set_by_the_settings_window() {
     let f = fixture();
-    let local = add(&f.ctx, AddAccount { provider: "vllm".into(), name: "GPU".into(), endpoint: None, credential: None })
+    let local = add(
+        &f.ctx,
+        AddAccount {
+            provider: "vllm".into(),
+            name: "GPU".into(),
+            endpoint: None,
+            credential: None,
+        },
+    )
+    .await
+    .unwrap();
+    assert_eq!(runners::masked(&local)["tools"], "none");
+    let on = set_tools(f.ctx.as_ref(), local.id(), super::model::Tools::On)
         .await
         .unwrap();
-    assert_eq!(runners::masked(&local)["tools"], "none");
-    let on = set_tools(f.ctx.as_ref(), local.id(), super::model::Tools::On).await.unwrap();
     assert_eq!(runners::masked(&on)["tools"], "opt-in");
 
-    let price = |i, o| super::model::Price { in_per_m_tok: i, out_per_m_tok: o };
+    let price = |i, o| super::model::Price {
+        in_per_m_tok: i,
+        out_per_m_tok: o,
+    };
     for bad in [
         [("m".to_string(), price(-1.0, 1.0))].into(),
         [("m".to_string(), price(f64::NAN, 1.0))].into(),
         [("".to_string(), price(1.0, 1.0))].into(),
     ] {
-        assert!(matches!(set_prices(f.ctx.as_ref(), local.id(), bad).await, Err(AccountError::Rejected(_))));
+        assert!(matches!(
+            set_prices(f.ctx.as_ref(), local.id(), bad).await,
+            Err(AccountError::Rejected(_))
+        ));
     }
-    set_prices(f.ctx.as_ref(), local.id(), [("qwen".to_string(), price(0.5, 1.5))].into()).await.unwrap();
+    set_prices(
+        f.ctx.as_ref(),
+        local.id(),
+        [("qwen".to_string(), price(0.5, 1.5))].into(),
+    )
+    .await
+    .unwrap();
     let stored = runners::find(f.ctx.as_ref(), local.id()).await.unwrap();
     assert_eq!(stored.account().unwrap().prices["qwen"], price(0.5, 1.5));
-    assert_eq!(stored.account().unwrap().tools, Some(super::model::Tools::On));
+    assert_eq!(
+        stored.account().unwrap().tools,
+        Some(super::model::Tools::On)
+    );
 }
 
 #[tokio::test]
 async fn the_models_an_account_offers_are_chosen_in_the_settings_window() {
     let f = fixture();
-    let local = add(&f.ctx, AddAccount { provider: "vllm".into(), name: "GPU".into(), endpoint: None, credential: None })
-        .await
-        .unwrap();
-    for bad in [vec!["".to_string()], vec!["a\nb".to_string()], vec!["--yolo".to_string()], vec!["m".repeat(129)], (0..201).map(|i| format!("m{i}")).collect()] {
-        assert!(matches!(set_models(f.ctx.as_ref(), local.id(), bad).await, Err(AccountError::Rejected(_))));
+    let local = add(
+        &f.ctx,
+        AddAccount {
+            provider: "vllm".into(),
+            name: "GPU".into(),
+            endpoint: None,
+            credential: None,
+        },
+    )
+    .await
+    .unwrap();
+    for bad in [
+        vec!["".to_string()],
+        vec!["a\nb".to_string()],
+        vec!["--yolo".to_string()],
+        vec!["m".repeat(129)],
+        (0..201).map(|i| format!("m{i}")).collect(),
+    ] {
+        assert!(matches!(
+            set_models(f.ctx.as_ref(), local.id(), bad).await,
+            Err(AccountError::Rejected(_))
+        ));
     }
     // Trimmed, in the order given, each once.
-    let chosen = vec![" qwen ".to_string(), "llama".to_string(), "qwen".to_string()];
-    let row = set_models(f.ctx.as_ref(), local.id(), chosen).await.unwrap();
-    assert_eq!(runners::masked(&row)["models"], serde_json::json!(["qwen", "llama"]));
+    let chosen = vec![
+        " qwen ".to_string(),
+        "llama".to_string(),
+        "qwen".to_string(),
+    ];
+    let row = set_models(f.ctx.as_ref(), local.id(), chosen)
+        .await
+        .unwrap();
+    assert_eq!(
+        runners::masked(&row)["models"],
+        serde_json::json!(["qwen", "llama"])
+    );
     let stored = runners::find(f.ctx.as_ref(), local.id()).await.unwrap();
-    assert_eq!(runners::masked(&stored)["models"], serde_json::json!(["qwen", "llama"]));
+    assert_eq!(
+        runners::masked(&stored)["models"],
+        serde_json::json!(["qwen", "llama"])
+    );
     // An empty list is a choice too: the agent's own default.
-    let cleared = set_models(f.ctx.as_ref(), local.id(), Vec::new()).await.unwrap();
+    let cleared = set_models(f.ctx.as_ref(), local.id(), Vec::new())
+        .await
+        .unwrap();
     assert_eq!(runners::masked(&cleared)["models"], serde_json::json!([]));
-    assert!(matches!(set_models(f.ctx.as_ref(), "rnr_missing", Vec::new()).await, Err(AccountError::NotFound)));
-    assert!(matches!(models(f.ctx.as_ref(), "rnr_missing").await, Err(AccountError::NotFound | AccountError::Runner(_))));
+    assert!(matches!(
+        set_models(f.ctx.as_ref(), "rnr_missing", Vec::new()).await,
+        Err(AccountError::NotFound)
+    ));
+    assert!(matches!(
+        models(f.ctx.as_ref(), "rnr_missing").await,
+        Err(AccountError::NotFound | AccountError::Runner(_))
+    ));
     // Defaults are a CLI account's; an HTTP one has none to set.
     assert!(matches!(
         set_defaults(f.ctx.as_ref(), local.id(), Some("high".into()), None).await,
@@ -305,7 +479,14 @@ async fn the_models_an_account_offers_are_chosen_in_the_settings_window() {
 async fn a_cli_accounts_default_effort_and_mode_are_set_in_the_settings_window() {
     let f = fixture();
     let work = f.add(Some("sk-test")).await.unwrap();
-    let row = set_defaults(f.ctx.as_ref(), work.id(), Some(" high ".into()), Some("plan".into())).await.unwrap();
+    let row = set_defaults(
+        f.ctx.as_ref(),
+        work.id(),
+        Some(" high ".into()),
+        Some("plan".into()),
+    )
+    .await
+    .unwrap();
     assert_eq!(runners::masked(&row)["defaultEffort"], "high");
     assert_eq!(runners::masked(&row)["defaultMode"], "plan");
     // What becomes the value of a CLI option is checked as a model's name is.
@@ -320,7 +501,9 @@ async fn a_cli_accounts_default_effort_and_mode_are_set_in_the_settings_window()
         ));
     }
     // Blank is "leave it to the CLI", and the rest of the account is as it was.
-    let cleared = set_defaults(f.ctx.as_ref(), work.id(), Some("".into()), None).await.unwrap();
+    let cleared = set_defaults(f.ctx.as_ref(), work.id(), Some("".into()), None)
+        .await
+        .unwrap();
     assert!(runners::masked(&cleared)["defaultEffort"].is_null());
     assert!(runners::masked(&cleared)["defaultMode"].is_null());
     assert_eq!(dir_of(&cleared), dir_of(&work));
@@ -337,20 +520,31 @@ async fn a_cli_accounts_default_effort_and_mode_are_set_in_the_settings_window()
 async fn a_loopback_openai_compatible_server_is_added_by_address_and_key() {
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.expect("bind");
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("bind");
     let port = listener.local_addr().expect("addr").port();
     tokio::spawn(async move {
         loop {
-            let Ok((mut stream, _)) = listener.accept().await else { return };
+            let Ok((mut stream, _)) = listener.accept().await else {
+                return;
+            };
             tokio::spawn(async move {
                 let mut buf = vec![0u8; 8192];
                 let n = stream.read(&mut buf).await.unwrap_or(0);
                 let request = String::from_utf8_lossy(&buf[..n]).to_ascii_lowercase();
-                let keyed = request.starts_with("get /v1/models ") && request.contains("\r\nauthorization: bearer sk-local\r\n");
+                let keyed = request.starts_with("get /v1/models ")
+                    && request.contains("\r\nauthorization: bearer sk-local\r\n");
                 let (status, body) = if keyed {
-                    ("200 OK", r#"{"object":"list","data":[{"id":"local-coder","object":"model"}]}"#)
+                    (
+                        "200 OK",
+                        r#"{"object":"list","data":[{"id":"local-coder","object":"model"}]}"#,
+                    )
                 } else {
-                    ("401 Unauthorized", r#"{"error":{"message":"Missing API key"}}"#)
+                    (
+                        "401 Unauthorized",
+                        r#"{"error":{"message":"Missing API key"}}"#,
+                    )
                 };
                 let reply = format!(
                     "HTTP/1.1 {status}\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
@@ -376,20 +570,39 @@ async fn a_loopback_openai_compatible_server_is_added_by_address_and_key() {
     .await
     .expect("a loopback OpenAI-compatible server with a key is added");
     let row = runners::masked(&added);
-    assert_eq!((row["kind"].clone(), row["type"].clone()), ("http".into(), "openai-compat".into()));
-    let file = std::fs::read_to_string(ctx.app_file(crate::runtime::context::AppFile::Runners)).unwrap();
+    assert_eq!(
+        (row["kind"].clone(), row["type"].clone()),
+        ("http".into(), "openai-compat".into())
+    );
+    let file =
+        std::fs::read_to_string(ctx.app_file(crate::runtime::context::AppFile::Runners)).unwrap();
     assert!(file.contains(&endpoint), "the address is kept");
     assert!(!file.contains("sk-local"), "the key is not in runners.json");
 
-    let mut stored = runners::find(ctx.as_ref(), added.id()).await.expect("stored");
-    assert!(matches!(runners::vet(&mut stored), Ok(runners::Vetted::Preset)), "no native question for loopback");
+    let mut stored = runners::find(ctx.as_ref(), added.id())
+        .await
+        .expect("stored");
+    assert!(
+        matches!(runners::vet(&mut stored), Ok(runners::Vetted::Preset)),
+        "no native question for loopback"
+    );
     let tested = crate::runtime::probe::test_runner(&stored).await;
-    assert!(tested.ok && tested.detail.contains("local-coder"), "{}", tested.detail);
+    assert!(
+        tested.ok && tested.detail.contains("local-coder"),
+        "{}",
+        tested.detail
+    );
 
-    let Runner::Http(mut keyless) = stored else { panic!("an HTTP runner") };
+    let Runner::Http(mut keyless) = stored else {
+        panic!("an HTTP runner")
+    };
     keyless.api_key = None;
     let refused = crate::runtime::probe::test_runner(&Runner::Http(keyless)).await;
-    assert!(!refused.ok && refused.detail.contains("401"), "{}", refused.detail);
+    assert!(
+        !refused.ok && refused.detail.contains("401"),
+        "{}",
+        refused.detail
+    );
 }
 
 /// The proxy's other endpoint: its Anthropic-format API at the root, added as an `anthropic` account
@@ -400,13 +613,17 @@ async fn a_loopback_openai_compatible_server_is_added_by_address_and_key() {
 async fn a_loopback_anthropic_format_server_is_added_and_its_models_listed() {
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.expect("bind");
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("bind");
     let port = listener.local_addr().expect("addr").port();
     let seen = Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
     let log = Arc::clone(&seen);
     tokio::spawn(async move {
         loop {
-            let Ok((mut stream, _)) = listener.accept().await else { return };
+            let Ok((mut stream, _)) = listener.accept().await else {
+                return;
+            };
             let log = Arc::clone(&log);
             tokio::spawn(async move {
                 let mut buf = vec![0u8; 8192];
@@ -417,7 +634,10 @@ async fn a_loopback_anthropic_format_server_is_added_and_its_models_listed() {
                     && request.contains("\r\nx-api-key: sk-local\r\n")
                     && request.contains("\r\nanthropic-version: ");
                 let (status, body) = if keyed {
-                    ("200 OK", r#"{"data":[{"id":"proxy-sonnet","type":"model"}]}"#)
+                    (
+                        "200 OK",
+                        r#"{"data":[{"id":"proxy-sonnet","type":"model"}]}"#,
+                    )
                 } else {
                     ("401 Unauthorized", r#"{"error":"Missing API key"}"#)
                 };
@@ -438,107 +658,198 @@ async fn a_loopback_anthropic_format_server_is_added_and_its_models_listed() {
         endpoint,
         credential: Some("sk-local".into()),
     };
-    let added = add(&ctx, input("anthropic", Some(endpoint.clone()))).await.expect("added without a question");
-    assert!(seen.lock().unwrap().is_empty(), "the add itself sends nothing");
+    let added = add(&ctx, input("anthropic", Some(endpoint.clone())))
+        .await
+        .expect("added without a question");
+    assert!(
+        seen.lock().unwrap().is_empty(),
+        "the add itself sends nothing"
+    );
     let row = runners::masked(&added);
-    assert_eq!((row["type"].clone(), row["billing"].clone(), row["tools"].clone()), ("anthropic".into(), "metered".into(), "none".into()));
+    assert_eq!(
+        (
+            row["type"].clone(),
+            row["billing"].clone(),
+            row["tools"].clone()
+        ),
+        ("anthropic".into(), "metered".into(), "none".into())
+    );
 
     let filled = fill_models(ctx.as_ref(), added).await;
-    assert_eq!(runners::masked(&filled)["models"], serde_json::json!(["proxy-sonnet"]));
-    let stored = runners::find(ctx.as_ref(), filled.id()).await.expect("stored");
-    assert_eq!(runners::masked(&stored)["models"], serde_json::json!(["proxy-sonnet"]));
+    assert_eq!(
+        runners::masked(&filled)["models"],
+        serde_json::json!(["proxy-sonnet"])
+    );
+    let stored = runners::find(ctx.as_ref(), filled.id())
+        .await
+        .expect("stored");
+    assert_eq!(
+        runners::masked(&stored)["models"],
+        serde_json::json!(["proxy-sonnet"])
+    );
     let requests = seen.lock().unwrap().clone();
     assert_eq!(requests.len(), 1, "{requests:?}");
     assert!(!requests[0].contains("authorization"), "{}", requests[0]);
-    let file = std::fs::read_to_string(ctx.app_file(crate::runtime::context::AppFile::Runners)).unwrap();
+    let file =
+        std::fs::read_to_string(ctx.app_file(crate::runtime::context::AppFile::Runners)).unwrap();
     assert!(!file.contains("sk-local"), "the key is not in runners.json");
 
-    assert!(matches!(add(&ctx, input("openai-compat", None)).await, Err(AccountError::Rejected(_))));
+    assert!(matches!(
+        add(&ctx, input("openai-compat", None)).await,
+        Err(AccountError::Rejected(_))
+    ));
 }
 
-/// The settings window's 환경변수: the names are read, the values never; an entry without a value
-/// keeps the stored one; the whole set is replaced; and a name that would hand the program other
-/// code or another configuration is refused here as it is anywhere.
+/// Explicit environment values are editable here while general account payloads stay masked.
 #[tokio::test]
-async fn a_cli_accounts_environment_is_set_by_name_and_its_values_are_never_shown() {
+async fn environment_editor_preserves_arbitrary_names_and_plaintext_values() {
     let f = fixture();
     let work = f.add(Some("sk-test")).await.unwrap();
-    let entry = |name: &str, value: Option<&str>| EnvEntry { name: name.into(), value: value.map(Into::into) };
-    let stored_env = |id: String| {
-        let ctx = f.ctx.clone();
-        async move {
-            let list = runners::load(ctx.as_ref()).await.unwrap();
-            let Some(Runner::Cli(cli)) = list.into_iter().find(|r| r.id() == id) else { panic!("a CLI account") };
-            cli.env
-        }
+    let entry = |name: &str, value: Option<&str>| EnvEntry {
+        name: name.into(),
+        value: value.map(Into::into),
     };
-    // The key the account was added with is its one variable.
-    let before = env_names(f.ctx.as_ref(), work.id()).await.unwrap();
-    assert_eq!(before.len(), 1, "{before:?}");
-    let key = before[0].clone();
-
-    // One more, and the first kept without its value being sent.
-    let row = set_env(&f.ctx, work.id(), vec![entry(&key, None), entry(" MY_API_TOKEN ", Some("t-1"))]).await.unwrap();
-    assert_eq!(env_names(f.ctx.as_ref(), work.id()).await.unwrap(), {
-        let mut names = vec![key.clone(), "MY_API_TOKEN".to_string()];
-        names.sort();
-        names
-    });
+    let row = set_env(
+        &f.ctx,
+        work.id(),
+        vec![
+            entry(" lower case ", Some("old-value")),
+            entry("NODE_OPTIONS", Some("line1\nline2")),
+            entry("ANTHROPIC_API_KEY", Some("test-secret")),
+        ],
+    )
+    .await
+    .unwrap();
     let shown = runners::masked(&row).to_string();
-    assert!(!shown.contains("t-1") && !shown.contains("sk-test"), "{shown}");
-    let env = stored_env(work.id().to_string()).await;
-    assert_eq!(env.get(&key).map(String::as_str), Some("sk-test"));
-    assert_eq!(env.get("MY_API_TOKEN").map(String::as_str), Some("t-1"));
-
-    // Refused names and unusable entries change nothing. This is an account the app manages, so
-    // anything but a credential is refused outright — its login is not to be sent elsewhere, and a
-    // name like `NODE_TLS_REJECT_UNAUTHORIZED` or `CLAUDE_CODE_USE_BEDROCK` is no question to ask.
-    for bad in ["LD_PRELOAD", "PATH", "NODE_OPTIONS", "CLAUDE_CONFIG_DIR", "ANTHROPIC_BASE_URL", "FOO", "NODE_TLS_REJECT_UNAUTHORIZED", "CLAUDE_CODE_USE_BEDROCK"] {
-        let result = set_env(&f.ctx, work.id(), vec![entry(&key, None), entry(bad, Some("x"))]).await;
-        assert!(matches!(result, Err(AccountError::Rejected(_))), "{bad}: {result:?}");
-    }
+    assert!(!shown.contains("test-secret"));
+    set_env(
+        &f.ctx,
+        work.id(),
+        vec![
+            entry(" lower case ", Some("")),
+            entry("ANTHROPIC_API_KEY", None),
+        ],
+    )
+    .await
+    .unwrap();
+    let entries = env_names(f.ctx.as_ref(), work.id()).await.unwrap();
+    assert_eq!(
+        entries
+            .iter()
+            .find(|e| e.name == " lower case ")
+            .unwrap()
+            .value
+            .as_deref(),
+        Some("")
+    );
+    assert_eq!(
+        entries
+            .iter()
+            .find(|e| e.name == "ANTHROPIC_API_KEY")
+            .unwrap()
+            .value
+            .as_deref(),
+        Some("test-secret")
+    );
     for bad in [
-        vec![entry("1BAD", Some("x"))],
-        vec![entry("A B", Some("x"))],
-        vec![entry("A=B", Some("x"))],
-        vec![entry("", Some("x"))],
-        vec![entry("NEW_API_KEY", None)],
-        vec![entry("X_API_KEY", Some(""))],
-        vec![entry("X_API_KEY", Some("a\0b"))],
-        vec![entry("X_API_KEY", Some("a\nb"))],
-        // Lower case is another variable to the program and the same one to the app.
-        vec![entry("anthropic_api_key", Some("x"))],
-        vec![entry("My_Api_Key", Some("x"))],
-        vec![entry("X_API_KEY", Some("a")), entry("X_API_KEY", Some("b"))],
-        (0..=ENV_MAX).map(|n| entry(&format!("K{n}_API_KEY"), Some("v"))).collect(),
+        entry("", Some("x")),
+        entry("A=B", Some("x")),
+        entry("A\0B", Some("x")),
+        entry("OK", Some("x\0y")),
     ] {
-        assert!(matches!(set_env(&f.ctx, work.id(), bad.clone()).await, Err(AccountError::Rejected(_))), "{bad:?}");
+        assert!(matches!(
+            set_env(&f.ctx, work.id(), vec![bad]).await,
+            Err(AccountError::Rejected(_))
+        ));
     }
-    assert_eq!(stored_env(work.id().to_string()).await, env);
+    set_env(&f.ctx, work.id(), vec![entry(" lower case ", None)])
+        .await
+        .unwrap();
+    let entries = env_names(f.ctx.as_ref(), work.id()).await.unwrap();
+    assert_eq!(entries.len(), 1);
+    assert_eq!(entries[0].value.as_deref(), Some(""));
+}
 
-    // The whole set is replaced: what is not sent is gone.
-    set_env(&f.ctx, work.id(), vec![entry("MY_API_TOKEN", None)]).await.unwrap();
-    assert_eq!(env_names(f.ctx.as_ref(), work.id()).await.unwrap(), ["MY_API_TOKEN"]);
-    assert!(matches!(set_env(&f.ctx, "rnr_missing", vec![]).await, Err(AccountError::NotFound)));
-
-    // This account's program is not an install the app found, so each change is asked about on
-    // this computer. With nobody there to answer, nothing is changed.
-    set_env(&f.ctx, work.id(), vec![entry("MY_API_TOKEN", None), entry("OTHER_API_KEY", Some("o"))]).await.unwrap();
-    let kept = stored_env(work.id().to_string()).await;
-    let unanswered = set_env(&f.ctx, work.id(), vec![entry("LAST_API_KEY", Some("l"))]).await;
-    assert!(matches!(unanswered, Err(AccountError::Runner(_))), "{unanswered:?}");
-    assert_eq!(unanswered.unwrap_err().code(), "NATIVE_CONFIRM_REQUIRED");
-    assert_eq!(stored_env(work.id().to_string()).await, kept);
+#[tokio::test]
+async fn external_configuration_is_used_for_status_and_not_logged_out_or_deleted() {
+    let f = fixture();
+    let work = f.add(None).await.unwrap();
+    let external = tempfile::tempdir().unwrap();
+    std::fs::write(external.path().join(".credentials.json"), "fake-login").unwrap();
+    std::fs::write(external.path().join("settings.json"), "custom").unwrap();
+    set_env(
+        &f.ctx,
+        work.id(),
+        vec![EnvEntry {
+            name: "CLAUDE_CONFIG_DIR".into(),
+            value: Some(external.path().display().to_string()),
+        }],
+    )
+    .await
+    .unwrap();
+    assert_eq!(status(f.ctx.as_ref(), work.id()).await.unwrap(), Some(true));
+    remove(f.ctx.as_ref(), work.id()).await.unwrap();
+    assert!(external.path().join(".credentials.json").exists());
+    assert_eq!(
+        std::fs::read_to_string(external.path().join("settings.json")).unwrap(),
+        "custom"
+    );
+    assert!(!f.out.path().join("logged-out").exists());
 }
 
 /// An HTTP account has no program to start, so no environment.
 #[tokio::test]
 async fn an_http_account_has_no_environment_to_set() {
     let f = fixture();
-    let local = add(&f.ctx, AddAccount { provider: "ollama".into(), name: "Local".into(), endpoint: None, credential: None })
+    let local = add(
+        &f.ctx,
+        AddAccount {
+            provider: "ollama".into(),
+            name: "Local".into(),
+            endpoint: None,
+            credential: None,
+        },
+    )
+    .await
+    .unwrap();
+    assert!(env_names(f.ctx.as_ref(), local.id())
+        .await
+        .unwrap()
+        .is_empty());
+    let entry = EnvEntry {
+        name: "X_API_KEY".into(),
+        value: Some("v".into()),
+    };
+    assert!(matches!(
+        set_env(&f.ctx, local.id(), vec![entry]).await,
+        Err(AccountError::Rejected(_))
+    ));
+}
+
+#[tokio::test]
+async fn duplicate_managed_cli_accounts_keep_distinct_directories_and_editable_labels() {
+    let f = fixture();
+    let first = f.add(None).await.unwrap();
+    let second = f.add(None).await.unwrap();
+    assert_ne!(first.id(), second.id());
+    let (Runner::Cli(a), Runner::Cli(b)) = (&first, &second) else {
+        panic!("CLI accounts");
+    };
+    assert_eq!(a.binary, b.binary);
+    assert_ne!(a.account_dir, b.account_dir);
+    let scope = super::quota::scope(a);
+    let renamed = set_name(f.ctx.as_ref(), first.id(), "Independent label")
         .await
         .unwrap();
-    assert!(env_names(f.ctx.as_ref(), local.id()).await.unwrap().is_empty());
-    let entry = EnvEntry { name: "X_API_KEY".into(), value: Some("v".into()) };
-    assert!(matches!(set_env(&f.ctx, local.id(), vec![entry]).await, Err(AccountError::Rejected(_))));
+    let Runner::Cli(renamed) = renamed else {
+        panic!("CLI account");
+    };
+    assert_eq!(renamed.name, "Independent label");
+    assert_eq!(renamed.account_dir, a.account_dir);
+    assert_eq!(super::quota::scope(&renamed), scope);
+    let other = runners::find(f.ctx.as_ref(), second.id()).await.unwrap();
+    assert_eq!(view(&other)["name"], "Work");
+    for bad in ["", "  ", "bad\nlabel"] {
+        assert!(set_name(f.ctx.as_ref(), first.id(), bad).await.is_err());
+    }
 }

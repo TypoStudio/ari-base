@@ -6,6 +6,7 @@
 //
 // Scrolling: our StickToBottom is the only follower, on the transcript's own scroller.
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react'
+import { Activity, Aperture, Atom, Blocks, BotMessageSquare, BotOff, BrainCircuit, Circle, CircleDot, ClipboardList, Diamond, Flame, FolderCheck, FolderClock, FolderClosed, FolderCog, FolderHeart, FolderInput, FolderKanban, FolderKey, FolderLock, FolderOpen, FolderSearch, FolderSymlink, FolderSync, FolderTree, FolderX, Gem, Hexagon, Leaf, Lightbulb, Moon, Orbit, Pencil, ShieldAlert, ShieldCheck, ShieldOff, Sparkle, Star, Sun, Triangle, Zap } from 'lucide-react'
 import { Badge } from '@astryxdesign/core/Badge'
 import { Button } from '@astryxdesign/core/Button'
 import { Icon, type IconType } from '@astryxdesign/core/Icon'
@@ -16,7 +17,7 @@ import { Tooltip } from '@astryxdesign/core/Tooltip'
 import { isMessageKey, useT, type MessageKey } from '../i18n/I18n'
 import { useStickToBottom } from '../follow/useStickToBottom'
 import { SMALL, SMALL_DANGER } from '../buttonStyle'
-import { BotIcon, ChatIcon, CompactIcon, EffortIcon, FolderIcon, OlderIcon, PowerIcon, RefreshIcon, ResumeIcon, ShieldIcon, SignInIcon, SparkIcon } from '../icons'
+import { BotIcon, CompactIcon, EffortIcon, FolderIcon, OlderIcon, PowerIcon, RefreshIcon, ResumeIcon, ShieldIcon, SignInIcon, SparkIcon } from '../icons'
 import { PermissionBox } from '../permission/PermissionBox'
 import { TargetStatusChip, isOffline } from '../status/TargetStatusChip'
 import type { AttachmentChipView, ChatSessionView, PermissionRequestView, RunnerOption, TargetMetricsView, TargetStatus, TimelineItem } from '../types'
@@ -55,10 +56,7 @@ export interface AgentChatWindowProps {
   onPickFolder?: (folderId: string) => void
   /** The work folder's name, shown in the bar and not chosen there (no `onPickFolder`). */
   folderLabel?: string
-  /**
-   * The bar's pickers as their icons alone (the small chat): each one's tooltip and accessible name
-   * say what it is and what is chosen, and its list is the same. Off: labelled pickers.
-   */
+  /** @deprecated Pickers are always icons; their tooltip and accessible name contain the value. */
   iconPickers?: boolean
   /** The message box is `extra` CSS px taller than at rest, for the lines of its text. */
   onComposerGrow?: (extra: number) => void
@@ -218,7 +216,7 @@ export function AgentChatWindow(props: AgentChatWindowProps) {
             <ChatTimeline items={items} onResumeUnverified={session.resumable ? () => void props.onResume?.() : undefined} />
           ) : (
             <div className="aui-empty">
-              <Icon icon={ChatIcon} size="lg" color="secondary" />
+              <Icon icon={BotIcon} size="lg" color="secondary" />
               {props.emptyState ?? (
                 <>
                   <span className="aui-empty-title">{t('chat.emptyTitle')}</span>
@@ -338,56 +336,55 @@ function effortLabel(effort: string, t: ReturnType<typeof useT>): string {
   return isMessageKey(key) ? t(key) : effort
 }
 
-/**
- * One picker of the composer bar: a small borderless selector with a leading icon. `iconOnly`: the
- * icon with what is chosen in short — no chevron, kept in a narrow window — and named, tooltip and
- * accessible name, by what it is and what is chosen.
- */
-function ChipPicker({ label, icon, value, options, onChange, isDisabled, iconOnly }: { label: string; icon: IconType; value: string; options: Array<{ value: string; label: string }>; onChange: (value: string) => void; isDisabled?: boolean; iconOnly?: boolean }) {
-  const named = iconOnly ? `${label}: ${options.find((o) => o.value === value)?.label ?? value}` : label
-  const picker = (
-    <Selector
-      size="sm"
-      variant="ghost"
-      label={named}
-      isLabelHidden
-      startIcon={icon}
-      value={value}
-      options={options}
-      onChange={onChange}
-      isDisabled={isDisabled}
-      // The bar is at the bottom of the window: the list opens above it, where there is room.
-      placement="above"
-      // A long list (an API proxy lists dozens of models) is searched rather than scrolled.
-      hasSearch={options.length > 12}
-      renderValue={(o) => <span className={iconOnly ? 'aui-pick-value' : 'aui-pick-label'}>{o.label}</span>}
-    />
-  )
-  return iconOnly ? (
+type Choice = { value: string; label: string; icon: ReactNode }
+
+// Dynamic names have no reliable provider metadata. Assign shapes by sorted id so every item in a
+// menu has its own symbol; unusually large menus continue with distinct dot patterns, never labels.
+const agentShapes = [BotMessageSquare, BotOff, Circle, Diamond, Triangle, Hexagon, Atom, Orbit, Aperture, Blocks]
+const modelShapes = [Sparkle, Star, Sun, Moon, Gem, Lightbulb, Atom, Orbit, Aperture, CircleDot]
+const folderShapes = [FolderClosed, FolderOpen, FolderCheck, FolderClock, FolderCog, FolderHeart, FolderInput, FolderKanban, FolderKey, FolderLock, FolderSearch, FolderSymlink, FolderSync, FolderTree, FolderX]
+const otherShapes = [Circle, Diamond, Triangle, Hexagon, Atom, Orbit, Aperture, Blocks, Gem, Moon, Star, Sun, CircleDot]
+function choicesWithIcons(options: Array<{ value: string; label: string }>, defaultIcon: IconType, shapes: IconType[] = otherShapes): Choice[] {
+  const ids = [...new Set(options.map((o) => o.value).filter(Boolean))].sort()
+  const bits = Math.max(1, Math.ceil(Math.log2(Math.max(2, ids.length - shapes.length + 1))))
+  return options.map((option) => {
+    const index = ids.indexOf(option.value)
+    if (index < 0) return { ...option, icon: <Icon icon={defaultIcon} size="sm" /> }
+    const shape = shapes[index]
+    const icon = shape ? <Icon icon={shape} size="sm" /> : (
+      <svg width="16" height="16" viewBox="0 0 16 16" aria-hidden="true">
+        <rect x="1" y="1" width="14" height="14" rx="3" fill="none" stroke="currentColor" />
+        {Array.from({ length: bits }, (_, bit) => Math.floor((index - shapes.length + 1) / 2 ** bit) % 2 === 1 && (
+          <circle key={bit} cx={3 + (bit % 4) * 3.3} cy={3 + Math.floor(bit / 4) * 3.3} r="1" fill="currentColor" />
+        ))}
+      </svg>
+    )
+    return { ...option, icon }
+  })
+}
+
+function ChipPicker({ label, value, options, onChange, isDisabled }: { label: string; value: string; options: Choice[]; onChange: (value: string) => void; isDisabled?: boolean }) {
+  const chosen = options.find((o) => o.value === value)
+  const named = `${label}: ${chosen?.label ?? value}`
+  return (
     <Tooltip content={named}>
-      <span className="aui-pick-icon">{picker}</span>
+      <span className="aui-pick-icon">
+        <Selector
+          size="sm" variant="ghost" label={named} isLabelHidden
+          startIcon={chosen?.icon} value={value} options={options} onChange={onChange}
+          isDisabled={isDisabled} placement="above" hasSearch={options.length > 12}
+          renderValue={() => null}
+        />
+      </span>
     </Tooltip>
-  ) : (
-    picker
   )
 }
 
-/** What the bar shows and does not let change: its text, or with `iconOnly` its icon and its text in short, named as a picker is. */
-function Shown({ label, icon, value, iconOnly }: { label: string; icon: IconType; value: string; iconOnly: boolean }) {
-  if (!iconOnly)
-    return (
-      <span className="aui-composer-meta">
-        <Icon icon={icon} size="sm" color="inherit" />
-        {value}
-      </span>
-    )
+function Shown({ label, icon, value }: { label: string; icon: ReactNode; value: string }) {
   const named = `${label}: ${value}`
   return (
     <Tooltip content={named}>
-      <span className="aui-pick-icon aui-pick-shown" role="img" aria-label={named} tabIndex={0}>
-        <Icon icon={icon} size="sm" color="inherit" />
-        <span className="aui-pick-value" aria-hidden>{value}</span>
-      </span>
+      <span className="aui-pick-icon aui-pick-shown" role="img" aria-label={named} tabIndex={0}>{icon}</span>
     </Tooltip>
   )
 }
@@ -395,48 +392,43 @@ function Shown({ label, icon, value, iconOnly }: { label: string; icon: IconType
 function Pickers(props: AgentChatWindowProps & { canPrompt: boolean }) {
   const t = useT()
   const { session, runners = [], canPrompt, isDraft } = props
-  const iconOnly = !!props.iconPickers
   const runner = runners.find((r) => r.id === session.runnerId)
   const protocol = session.protocol ?? runner?.protocol ?? null
-  // Before the start any runner may be chosen, or none (the saved default); afterwards only those a live session can move to.
-  const runnerChoices = isDraft
+  const runnerRows = isDraft
     ? [{ value: '', label: t('chat.runnerDefault') }, ...runners.map((r) => ({ value: r.id, label: r.name }))]
     : (runner ? runners.filter((r) => r.protocol) : [{ id: session.runnerId, name: session.runnerId, models: [] }, ...runners.filter((r) => r.protocol)]).map((r) => ({ value: r.id, label: r.name }))
+  const runnerChoices = choicesWithIcons(runnerRows, BotIcon, agentShapes)
   const models = [...new Set([...(runner?.models ?? []), ...(session.model ? [session.model] : [])])]
+  const modelChoices = choicesWithIcons([{ value: '', label: t('chat.modelDefault') }, ...models.map((m) => ({ value: m, label: m }))], SparkIcon, modelShapes)
+  const folderChoices = choicesWithIcons([{ value: '', label: t('chat.folderDefault') }, ...(props.folders ?? []).map((f) => ({ value: f.id, label: f.label }))], FolderIcon, folderShapes)
   const efforts = canPrompt ? [...new Set([...effortLevelsFor(protocol), ...(session.effort ? [session.effort] : [])])] : []
+  const effortIcons: Record<string, IconType> = { low: Leaf, medium: Activity, high: BrainCircuit, xhigh: Zap, max: Flame }
+  const effortChoices = choicesWithIcons([{ value: '', label: t('chat.effortDefault') }, ...efforts.map((e) => ({ value: e, label: effortLabel(e, t) }))], EffortIcon).map((o) => effortIcons[o.value] ? { ...o, icon: <Icon icon={effortIcons[o.value]!} size="sm" /> } : o)
+  const modeIcons: Record<string, IconType> = { plan: ClipboardList, acceptEdits: Pencil, auto: ShieldCheck, dontAsk: ShieldOff, bypassPermissions: ShieldAlert }
   const modes = session.modes?.length ? session.modes.map((m) => ({ value: m.id, label: m.name || m.id })) : PERMISSION_MODES.map((m) => ({ value: m, label: m ? t(`mode.${m}`) : t('mode.default') }))
-  // A live claude session switches its model in place; a conversation with no session protocol (an
-  // HTTP agent, a one-shot CLI) names its model in every turn, so the next one takes the change.
-  // The other protocols (ACP, codex's app-server) keep the model their session was started with.
+  const modeChoices = choicesWithIcons(modes, ShieldIcon).map((o) => modeIcons[o.value] ? { ...o, icon: <Icon icon={modeIcons[o.value]!} size="sm" /> } : o)
   const canSetModel = canPrompt && (isDraft || protocol === 'stream-json' || !protocol) && !!props.onPickModel
   return (
     <div className="aui-pickers">
       {runnerChoices.length > 1 && props.onPickRunner ? (
-        <ChipPicker label={t('chat.runner')} icon={BotIcon} value={session.runnerId} options={runnerChoices} onChange={props.onPickRunner} isDisabled={!canPrompt} iconOnly={iconOnly} />
+        <ChipPicker label={t('chat.runner')} value={session.runnerId} options={runnerChoices} onChange={props.onPickRunner} isDisabled={!canPrompt} />
       ) : runner ? (
-        <Shown label={t('chat.runner')} icon={BotIcon} value={runner.name} iconOnly={iconOnly} />
+        <Shown label={t('chat.runner')} icon={runnerChoices.find((o) => o.value === runner.id)?.icon ?? <Icon icon={BotIcon} size="sm" />} value={runner.name} />
       ) : null}
       {canSetModel ? (
-        <ChipPicker label={t('chat.model')} icon={SparkIcon} value={session.model} options={[{ value: '', label: t('chat.modelDefault') }, ...models.map((m) => ({ value: m, label: m }))]} onChange={(v) => props.onPickModel?.(v)} iconOnly={iconOnly} />
+        <ChipPicker label={t('chat.model')} value={session.model} options={modelChoices} onChange={(v) => props.onPickModel?.(v)} />
       ) : (
-        <Shown label={t('chat.model')} icon={SparkIcon} value={session.model || t('chat.modelDefault')} iconOnly={iconOnly} />
+        <Shown label={t('chat.model')} icon={modelChoices.find((o) => o.value === session.model)?.icon ?? <Icon icon={SparkIcon} size="sm" />} value={session.model || t('chat.modelDefault')} />
       )}
       {props.onPickFolder ? (
-        <ChipPicker label={t('chat.folder')} icon={FolderIcon} value={props.folderId ?? ''} options={[{ value: '', label: t('chat.folderDefault') }, ...(props.folders ?? []).map((f) => ({ value: f.id, label: f.label }))]} onChange={props.onPickFolder} iconOnly={iconOnly} />
+        <ChipPicker label={t('chat.folder')} value={props.folderId ?? ''} options={folderChoices} onChange={props.onPickFolder} />
       ) : props.folderLabel !== undefined ? (
-        <Shown label={t('chat.folder')} icon={FolderIcon} value={props.folderLabel} iconOnly={iconOnly} />
+        <Shown label={t('chat.folder')} icon={folderChoices.find((o) => o.value === props.folderId)?.icon ?? <Icon icon={props.folderLabel === t('chat.folderDefault') ? FolderIcon : FolderOpen} size="sm" />} value={props.folderLabel} />
       ) : null}
       {efforts.length && props.onPickEffort ? (
-        <ChipPicker
-          label={t('chat.effort')}
-          icon={EffortIcon}
-          value={session.effort ?? ''}
-          options={[{ value: '', label: t('chat.effortDefault') }, ...efforts.map((e) => ({ value: e, label: effortLabel(e, t) }))]}
-          onChange={(v) => v !== (session.effort ?? '') && props.onPickEffort?.(v)}
-          iconOnly={iconOnly}
-        />
+        <ChipPicker label={t('chat.effort')} value={session.effort ?? ''} options={effortChoices} onChange={(v) => v !== (session.effort ?? '') && props.onPickEffort?.(v)} />
       ) : null}
-      {canPrompt && props.onPickMode ? <ChipPicker label={t('chat.mode')} icon={ShieldIcon} value={session.permissionMode ?? ''} options={modes} onChange={props.onPickMode} iconOnly={iconOnly} /> : null}
+      {canPrompt && props.onPickMode ? <ChipPicker label={t('chat.mode')} value={session.permissionMode ?? ''} options={modeChoices} onChange={props.onPickMode} /> : null}
     </div>
   )
 }

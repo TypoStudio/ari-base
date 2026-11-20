@@ -9,6 +9,7 @@ export function createTauriNotes(ipc: Invoke = invoke): NotesApi {
     getNote: (id) => ipc('notes_get', { id }),
     addNote: (input) => ipc('notes_add', { input }),
     updateNote: (id, patch) => ipc('notes_update', { id, patch }),
+    restoreNote: (id, body) => ipc('notes_restore', { id, body }),
     deleteNote: (id) => ipc('notes_delete', { id }),
     setNoteChat: (id, chatId, replace = false) => ipc('notes_set_chat', { id, chatId, replace }), // Rust checks the id format.
   }

@@ -1,5 +1,5 @@
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 import { App, type ScreenName } from '../../src/base/App'
 import { createFakeApi, type FakeState } from '../../src/base/platform/fake'
 import { setModules } from './modules'
@@ -56,32 +56,13 @@ describe('bundled screen flows', () => {
     )
     expect(f.calls.some((c) => c.name === 'openServer')).toBe(false)
   })
-  it('saves general settings and preserves an unsaved name across tabs', async () => {
+  it('saves startup settings and preserves them across tabs', async () => {
     const f = show('settings')
-    await screen.findByRole('textbox', { name: 'Device name' })
-    fill('Device name', 'My desktop')
+    fireEvent.click(await screen.findByRole('switch', { name: 'Start at login' }))
+    await waitFor(async () => expect((await f.api.getSettings()).autostart).toBe(true))
     await click('Updates')
     await click('General')
-    expect((screen.getByRole('textbox', { name: 'Device name' }) as HTMLInputElement).value).toBe('My desktop')
-    await click('Save name')
-    await screen.findByText('Saved.')
-    expect((await f.api.getSettings()).deviceName).toBe('My desktop')
-    fireEvent.click(screen.getByRole('switch', { name: 'Start at login' }))
-    await waitFor(async () => expect((await f.api.getSettings()).autostart).toBe(true))
-  })
-  it('offers only clearing the conversation history for the app’s own screen, after asking', async () => {
-    setModules(['servers', 'standalone'])
-    const f = show('settings', 'ready')
-    await screen.findByRole('heading', { name: 'Connected screens' })
-    expect(screen.queryByRole('button', { name: 'Remove connection' })).toBeNull()
-    expect(screen.queryByRole('button', { name: 'Pause' })).toBeNull()
-    expect(screen.queryByRole('textbox', { name: 'Screen label' })).toBeNull()
-    await click('Clear conversation history')
-    const dialog = await screen.findByRole('alertdialog')
-    expect(f.calls.some((c) => c.name === 'clearOriginHistory')).toBe(false)
-    fireEvent.click(within(dialog).getByRole('button', { name: 'Clear' }))
-    await screen.findByText('Removed 0 conversation(s).')
-    expect(f.calls).toContainEqual({ name: 'clearOriginHistory', args: 'app://bundled' })
+    expect(screen.getByRole('switch', { name: 'Start at login', checked: true })).toBeTruthy()
   })
   it('offers “Start in the tray” only in a build with a tray (brand.json `tray`)', async () => {
     const brand = (globalThis as unknown as { __BRAND__: { tray: boolean } }).__BRAND__
@@ -150,15 +131,72 @@ describe('bundled screen flows', () => {
     await click('Look again')
     await waitFor(() => expect(f.calls.some((c) => c.name === 'detectRunners')).toBe(true))
     // One found on this computer is added in a press, with the models it was found with.
-    await click('Add')
+    fireEvent.click(within((await screen.findByText('Ollama')).closest('li')!).getByRole('button', { name: 'Add' }))
     await waitFor(async () => expect((await f.api.getAgentSettings()).accounts).toHaveLength(3))
     expect((await f.api.getAgentSettings()).accounts[2]!.models).toEqual(['demo-model'])
-    await click('Close')
+    await waitFor(() => expect(screen.queryByRole('dialog', { name: 'Add AI agent' })).toBeNull())
     const tests = await screen.findAllByRole('button', { name: 'Test' })
     fireEvent.click(tests[0]!)
     await screen.findByText('Connection verified.')
     expect(f.calls.some((c) => c.name === 'testAccount')).toBe(true)
   })
+  it('adds the same detected CLI twice with separate names and environments, then renames one', async () => {
+    const f = createFakeApi({ lang: 'en', state: 'empty', stepMs: 0 })
+    render(<App api={f.api} lang="en" screen="settings" />)
+    await click('AI agents')
+    for (const [name, variable] of [['Personal', 'PERSONAL_API_KEY'], ['Work', 'WORK_API_KEY']]) {
+      await click('Add AI agent')
+      const item = (await screen.findByText('Claude Code')).closest('li')!
+      fireEvent.click(within(item).getByRole('button', { name: 'Add' }))
+      expect((await screen.findByLabelText('Display name') as HTMLInputElement).value).toBe('Claude Code')
+      fill('Display name', name!)
+      fireEvent.click(within(await screen.findByRole('dialog', { name: 'Add AI agent' })).getByRole('button', { name: 'Add' }))
+      await waitFor(() => expect(screen.queryByRole('dialog', { name: 'Add AI agent' })).toBeNull())
+      const accountRow = (await screen.findAllByText(name!))[0]!.closest('li')!
+      fireEvent.click(within(accountRow).getByRole('button', { name: 'Edit env vars' }))
+      const env = await screen.findByRole('dialog', { name: 'Environment variables' })
+      await waitFor(() => expect(within(env).getByRole('button', { name: 'Add a variable' }).getAttribute('aria-disabled')).not.toBe('true'))
+      fireEvent.click(within(env).getByRole('button', { name: 'Add a variable' }))
+      fireEvent.change(within(env).getByLabelText('Name 1'), { target: { value: variable } })
+      fireEvent.change(within(env).getByLabelText('Value 1'), { target: { value: 'private' } })
+      fireEvent.click(within(env).getByRole('button', { name: 'Save' }))
+      await waitFor(() => expect(screen.queryByRole('dialog', { name: 'Environment variables' })).toBeNull())
+    }
+    const accounts = (await f.api.getAgentSettings()).accounts
+    expect(accounts.map((a) => a.label)).toEqual(['Personal', 'Work'])
+    expect(accounts[0]!.id).not.toBe(accounts[1]!.id)
+    expect((await f.api.accountEnv(accounts[0]!.id)).map((e) => e.name)).toEqual(['PERSONAL_API_KEY'])
+    expect((await f.api.accountEnv(accounts[1]!.id)).map((e) => e.name)).toEqual(['WORK_API_KEY'])
+    const first = (await screen.findAllByText('Personal'))[0]!.closest('li')!
+    fireEvent.click(within(first).getByRole('button', { name: 'Rename' }))
+    const rename = await screen.findByRole('dialog', { name: 'Rename' })
+    fireEvent.change(within(rename).getByLabelText('Display name'), { target: { value: 'Home' } })
+    fireEvent.click(within(rename).getByRole('button', { name: 'Save' }))
+    await waitFor(async () => expect((await f.api.getAgentSettings()).accounts.map((a) => a.label)).toEqual(['Home', 'Work']))
+    expect((await f.api.accountEnv(accounts[0]!.id)).map((e) => e.name)).toEqual(['PERSONAL_API_KEY'])
+  })
+
+  it('keeps the entered name and shows an error if adding a detected CLI fails', async () => {
+    const f = createFakeApi({ lang: 'en', state: 'empty', stepMs: 0 })
+    let reject!: (error: Error) => void
+    f.api.adoptRunner = vi.fn(() => new Promise<string>((_resolve, fail) => { reject = fail }))
+    render(<App api={f.api} lang="en" screen="settings" />)
+    await click('AI agents')
+    await click('Add AI agent')
+    fireEvent.click(within((await screen.findByText('Claude Code')).closest('li')!).getByRole('button', { name: 'Add' }))
+    fill('Display name', 'My Claude')
+    const dialog = await screen.findByRole('dialog', { name: 'Add AI agent' })
+    const add = within(dialog).getByRole('button', { name: 'Add' })
+    fireEvent.click(add)
+    await waitFor(() => expect(add.getAttribute('aria-disabled')).toBe('true'))
+    expect(add.getAttribute('aria-busy')).toBe('true')
+    fireEvent.click(add)
+    expect(f.api.adoptRunner).toHaveBeenCalledTimes(1)
+    await act(async () => reject(new Error('Cannot add agent')))
+    expect(await within(dialog).findByText(/Cannot add agent/)).toBeTruthy()
+    expect((within(dialog).getByLabelText('Display name') as HTMLInputElement).value).toBe('My Claude')
+  })
+
   it('sets where a CLI agent’s new conversations start: its thinking effort and permission', async () => {
     const CLI_DIALOG = 'Models, effort and permission'
     const f = createFakeApi({ lang: 'en', state: 'empty', stepMs: 0 })
@@ -221,76 +259,110 @@ describe('bundled screen flows', () => {
     })
   })
 
-  it('edits a CLI agent’s environment variables by name, never reading a value back', async () => {
+  it('shows and edits a CLI agent’s saved environment values', async () => {
     const f = createFakeApi({ lang: 'en', state: 'empty', stepMs: 0 })
     const cli = await f.api.addAccount({ provider: 'claude', name: 'Claude' })
     await f.api.setAccountEnv(cli.id, [{ name: 'ANTHROPIC_API_KEY', value: 'sk-stored' }])
     render(<App api={f.api} lang="en" screen="settings" />)
     await click('AI agents')
     const open = async () => {
-      fireEvent.click((await screen.findAllByRole('button', { name: 'More' }))[0]!)
-      fireEvent.click(await screen.findByRole('menuitem', { name: 'Edit env vars' }))
+      fireEvent.click((await screen.findAllByRole('button', { name: 'Edit env vars' }))[0]!)
       return screen.findByRole('dialog', { name: 'Environment variables' })
     }
     const env = await open()
-    // The stored variable shows its name and an empty value.
+    // The stored variable shows its name and value.
     await waitFor(() => expect((within(env).getByLabelText('Name 1') as HTMLInputElement).value).toBe('ANTHROPIC_API_KEY'))
-    expect((within(env).getByLabelText('Value 1') as HTMLInputElement).value).toBe('')
-    expect(env.textContent).not.toContain('sk-stored')
-    // Renamed, a stored variable has no value to keep: one has to be entered. The name is upper case.
+    expect((within(env).getByLabelText('Value 1') as HTMLInputElement).value).toBe('sk-stored')
+    expect((within(env).getByLabelText('Value 1') as HTMLInputElement).type).toBe('text')
+    // A renamed variable keeps its exact case; an empty value is valid.
     fireEvent.change(within(env).getByLabelText('Name 1'), { target: { value: 'other_api_key' } })
-    expect((within(env).getByLabelText('Name 1') as HTMLInputElement).value).toBe('OTHER_API_KEY')
-    expect(within(env).getByRole('button', { name: 'Save' }).getAttribute('aria-disabled')).toBe('true')
+    expect((within(env).getByLabelText('Name 1') as HTMLInputElement).value).toBe('other_api_key')
+    expect(within(env).getByRole('button', { name: 'Save' }).getAttribute('aria-disabled')).not.toBe('true')
     fireEvent.change(within(env).getByLabelText('Name 1'), { target: { value: 'ANTHROPIC_API_KEY' } })
     expect(within(env).getByRole('button', { name: 'Save' }).getAttribute('aria-disabled')).not.toBe('true')
-    // A new one needs a name and a value before it can be saved.
+    fireEvent.change(within(env).getByLabelText('Value 1'), { target: { value: 'updated-value' } })
+    // A new variable needs a name, but its value may be empty.
     fireEvent.click(within(env).getByRole('button', { name: 'Add a variable' }))
     const save = within(env).getByRole('button', { name: 'Save' })
     const off = () => save.getAttribute('aria-disabled') === 'true'
     expect(off()).toBe(true)
     fireEvent.change(within(env).getByLabelText('Name 2'), { target: { value: 'MY_API_TOKEN' } })
-    expect(off()).toBe(true)
+    expect(off()).toBe(false)
     fireEvent.change(within(env).getByLabelText('Value 2'), { target: { value: 't-1' } })
     expect(off()).toBe(false)
+    fireEvent.click(within(env).getByRole('button', { name: 'Add a variable' }))
+    fireEvent.change(within(env).getByLabelText('Name 3'), { target: { value: 'CLAUDE_CONFIG_DIR' } })
+    fireEvent.change(within(env).getByLabelText('Value 3'), { target: { value: '/example/config' } })
+    fireEvent.click(within(env).getByRole('button', { name: 'Add a variable' }))
+    fireEvent.change(within(env).getByLabelText('Name 4'), { target: { value: ' mixed Name ' } })
     fireEvent.click(save)
     await waitFor(() => expect(screen.queryByRole('dialog', { name: 'Environment variables' })).toBeNull())
-    // The untouched one is sent without a value, which keeps it.
+    // The visible values are sent for this account.
     expect(f.calls.at(-1)).toEqual({
       name: 'setAccountEnv',
-      args: { id: cli.id, env: [{ name: 'ANTHROPIC_API_KEY', set: false }, { name: 'MY_API_TOKEN', set: true }] },
+      args: { id: cli.id, env: [{ name: 'ANTHROPIC_API_KEY', set: true }, { name: 'MY_API_TOKEN', set: true }, { name: 'CLAUDE_CONFIG_DIR', set: true }, { name: ' mixed Name ', set: true }] },
     })
-    expect(await f.api.accountEnv(cli.id)).toEqual(['ANTHROPIC_API_KEY', 'MY_API_TOKEN'])
-    await screen.findByText(/2 env vars/)
+    expect((await f.api.accountEnv(cli.id)).map((e) => e.name)).toEqual([' mixed Name ', 'ANTHROPIC_API_KEY', 'CLAUDE_CONFIG_DIR', 'MY_API_TOKEN'])
+    expect((await f.api.accountEnv(cli.id)).find((e) => e.name === 'ANTHROPIC_API_KEY')?.value === 'updated-value').toBe(true)
+    await screen.findByText(/4 env vars/)
     // Removing one sends the rest.
     const again = await open()
-    await waitFor(() => expect(within(again).getAllByRole('button', { name: 'Remove' })).toHaveLength(2))
-    fireEvent.click(within(again).getAllByRole('button', { name: 'Remove' })[0]!)
+    await waitFor(() => expect(within(again).getAllByRole('button', { name: 'Remove' })).toHaveLength(4))
+    expect((within(again).getByLabelText('Value 3') as HTMLInputElement).value).toBe('/example/config')
+    fireEvent.click(within(again).getAllByRole('button', { name: 'Remove' })[1]!)
     fireEvent.click(within(again).getByRole('button', { name: 'Save' }))
     await waitFor(() => expect(screen.queryByRole('dialog', { name: 'Environment variables' })).toBeNull())
-    expect(await f.api.accountEnv(cli.id)).toEqual(['MY_API_TOKEN'])
+    expect((await f.api.accountEnv(cli.id)).map((e) => e.name)).toEqual([' mixed Name ', 'CLAUDE_CONFIG_DIR', 'MY_API_TOKEN'])
   })
-  it('registers work folders using keys on the bundled origin', async () => {
+  it('does not show global work folder controls in settings', async () => {
     const f = show('settings')
     await click('AI agents')
-    await click('Add folder')
-    fill('Folder label', 'docs')
-    await click('Choose folder')
-    await waitFor(() =>
-      expect(f.calls).toContainEqual({ name: 'registerFolder', args: { origin: 'app://bundled', key: 'docs' } }),
-    )
-    expect((await f.api.getAgentSettings()).folders[0]?.key).toBe('docs')
+    await waitFor(() => expect(screen.queryByText('Loading…')).toBeNull())
+    expect(screen.queryByRole('button', { name: 'Add folder' })).toBeNull()
+    expect(screen.queryByRole('button', { name: 'Choose…' })).toBeNull()
+    expect(f.calls.some((c) => c.name === 'registerFolder')).toBe(false)
   })
-  it('checks updates and requires confirmation before restart', async () => {
+  it('offers one update action and confirms before installing when both updates are ready', async () => {
     const f = show('settings')
     await click('Updates')
     await click('Check for updates')
-    await click('Apply screen update')
-    expect(f.calls.some((c) => c.name === 'restartUi')).toBe(false)
+    expect(screen.queryByText('App and screens')).toBeNull()
+    expect(screen.queryByText(/^Screens /)).toBeNull()
+    await screen.findByText('Update available')
+    expect(screen.getAllByRole('button', { name: 'Apply update' })).toHaveLength(1)
+    await click('Apply update')
+    expect(f.calls.some((c) => c.name === 'installAppUpdate' || c.name === 'restartUi')).toBe(false)
     await click('Cancel')
+    expect(f.calls.some((c) => c.name === 'installAppUpdate' || c.name === 'restartUi')).toBe(false)
+    await click('Apply update')
+    await click('Apply')
+    await waitFor(() => expect(f.calls.some((c) => c.name === 'installAppUpdate')).toBe(true))
     expect(f.calls.some((c) => c.name === 'restartUi')).toBe(false)
-    await click('Apply screen update')
+  })
+  it('uses the same update action to restart when only downloaded assets are ready', async () => {
+    const f = createFakeApi({ lang: 'en', state: 'empty', stepMs: 0 })
+    const getUpdates = f.api.getUpdates
+    f.api.getUpdates = async () => ({ ...(await getUpdates()), app: { state: 'latest' }, ui: { state: 'ready', build: 987654 } })
+    render(<App api={f.api} lang="en" screen="settings" />)
+    await click('Updates')
+    await screen.findByText('Ready after restart')
+    expect(screen.queryByText(/987654/)).toBeNull()
+    await click('Apply update')
+    await screen.findByText('The app will restart to apply the update. Finish your work first.')
     await click('Apply')
     await waitFor(() => expect(f.calls.some((c) => c.name === 'restartUi')).toBe(true))
+    expect(f.calls.some((c) => c.name === 'installAppUpdate')).toBe(false)
+  })
+  it('waits for the download before offering to apply a pending update', async () => {
+    const f = createFakeApi({ lang: 'en', state: 'empty', stepMs: 0 })
+    const getUpdates = f.api.getUpdates
+    f.api.getUpdates = async () => ({ ...(await getUpdates()), app: { state: 'available', version: '0.0.1', changes: null, source: 'Preview' }, ui: { state: 'downloading' } })
+    render(<App api={f.api} lang="en" screen="settings" />)
+    await click('Updates')
+    await screen.findByText('Downloading')
+    expect(screen.getByRole('button', { name: 'Apply update' }).getAttribute('aria-disabled')).toBe('true')
+    expect(screen.getByRole('button', { name: 'Check for updates' }).getAttribute('aria-disabled')).toBe('true')
+    expect(f.calls.some((c) => c.name === 'installAppUpdate' || c.name === 'restartUi')).toBe(false)
   })
   it('offers recovery even when settings cannot open and guards reset twice', async () => {
     const f = show('settings', 'error')
@@ -385,15 +457,6 @@ it('routes a fake tool question through the shared permission box', async () => 
     ).toBe(true),
   )
 })
-it('chooses and clears the native default folder', async () => {
-  const f = show('settings')
-  await click('AI agents')
-  await click('Choose…')
-  await waitFor(async () => expect((await f.api.getAgentSettings()).session.defaultFolderLabel).toBe('example'))
-  await click('Clear')
-  await waitFor(async () => expect((await f.api.getAgentSettings()).session.defaultFolderLabel).toBeUndefined())
-})
-
 it('can cancel an installation while its original request is still pending', async () => {
   const f = createFakeApi({ lang: 'en', state: 'empty' })
   let finish!: () => void
@@ -426,8 +489,7 @@ it('does not offer empty accounts or a destructive reset when native integration
   await click('AI agents')
   await screen.findByText('Account and folder settings are not available in this build.')
   expect(screen.queryByRole('button', { name: 'Add AI agent' })).toBeNull()
-  await click('Storage recovery')
-  expect(screen.getByText('Storage recovery is unavailable')).toBeTruthy()
+  expect(screen.queryByRole('button', { name: 'Storage recovery' })).toBeNull()
   expect(screen.queryByRole('button', { name: 'Reset agent storage' })).toBeNull()
 })
 

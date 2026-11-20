@@ -73,3 +73,9 @@ pub fn notes_set_chat(app: AppHandle, window: WebviewWindow, id: String, chat_id
 pub fn notes_delete(app: AppHandle, window: WebviewWindow, id: String) -> Result<bool, String> {
     told(&window, with_store(&app, |s| super::delete(s, &id)))
 }
+
+/// Only this explicit action may recreate a Markdown file removed outside the app.
+#[tauri::command]
+pub fn notes_restore(app: AppHandle, window: WebviewWindow, id: String, body: String) -> Result<Note, String> {
+    told(&window, with_store(&app, |s| super::restore(s, &id, body)))
+}

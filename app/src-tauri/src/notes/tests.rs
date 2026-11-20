@@ -431,3 +431,250 @@ mod behind_the_gate {
         assert_eq!(notes(&f.ctx).len(), 1);
     }
 }
+
+#[test]
+fn markdown_is_the_source_of_truth_and_the_database_keeps_metadata_only() {
+    with_store(|s| {
+        let note = add(s, new("title", "# 한국어\r\n\n- [ ] item\n")).unwrap();
+        let path = files::path(s, &note.id).unwrap();
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), note.body);
+        let blob: Vec<u8> = s.conn().query_row("SELECT note_blob FROM notes WHERE id = ?1", [&note.id], |r| r.get(0)).unwrap();
+        let meta: Value = serde_json::from_slice(&s.decrypt_blob(TABLE, COLUMN, &[ORIGIN, &note.id], &blob).unwrap()).unwrap();
+        assert_eq!(meta["title"], "title");
+        assert!(meta.get("body").is_none());
+        std::fs::write(&path, "external edit").unwrap();
+        assert_eq!(get(s, &note.id).unwrap().unwrap().body, "external edit");
+        assert_eq!(list(s, Some("external"), None).unwrap()[0].id, note.id);
+        assert!(!get(s, &note.id).unwrap().unwrap().file_missing);
+    });
+}
+
+#[test]
+fn deleted_files_stay_missing_until_explicit_restore_and_metadata_edits_do_not_recreate() {
+    with_store(|s| {
+        let note = add(s, new("keep me", "old body")).unwrap();
+        let path = files::path(s, &note.id).unwrap();
+        std::fs::remove_file(&path).unwrap();
+        let missing = get(s, &note.id).unwrap().unwrap();
+        assert!(missing.file_missing && missing.body.is_empty());
+        assert!(list(s, None, None).unwrap()[0].file_missing);
+        assert!(list(s, Some("keep"), None).unwrap()[0].file_missing);
+        assert_eq!(update(s, &note.id, NotePatch { body: Some(String::new()), ..Default::default() }).unwrap_err(), NoteError::FileMissing);
+        update(s, &note.id, NotePatch { title: Some("renamed".into()), pinned: Some(true), ..Default::default() }).unwrap();
+        set_chat(s, &note.id, CHAT).unwrap();
+        assert!(!path.exists());
+        let restored = restore(s, &note.id, "replacement".into()).unwrap();
+        assert!(!restored.file_missing && restored.body == "replacement");
+        assert_eq!(restored.title, "renamed");
+        assert!(restored.pinned);
+        assert_eq!(restore(s, &note.id, "do not overwrite".into()).unwrap_err(), NoteError::FileExists);
+        std::fs::remove_file(files::path(s, &note.id).unwrap()).unwrap();
+        assert!(delete(s, &note.id).unwrap());
+        assert!(get(s, &note.id).unwrap().is_none());
+    });
+}
+
+fn insert_legacy(s: &Storage, id: &str, body: &str) {
+    let legacy = json!({"title": "legacy title", "body": body, "chat_id": CHAT});
+    let blob = s.encrypt_blob(TABLE, COLUMN, &[ORIGIN, id], legacy.to_string().as_bytes()).unwrap();
+    s.conn().execute("INSERT INTO notes(origin,id,created_at_ms,updated_at_ms,note_blob) VALUES(?1,?2,1,2,?3)", rusqlite::params![ORIGIN,id,blob]).unwrap();
+}
+
+#[test]
+fn legacy_migration_is_retryable_and_preserves_conflicting_user_files() {
+    with_store(|s| {
+        let id = "note_legacy";
+        insert_legacy(s, id, "legacy body");
+        let path = files::path(s, id).unwrap();
+        std::fs::write(&path, "keep external body").unwrap();
+        assert_eq!(get(s, id).unwrap_err(), NoteError::FileExists);
+        let blob: Vec<u8> = s.conn().query_row("SELECT note_blob FROM notes WHERE id=?1", [id], |r| r.get(0)).unwrap();
+        assert_eq!(open(s, id, &blob).unwrap().body.as_deref(), Some("legacy body"));
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "keep external body");
+        // Simulate the same bytes having been published just before an interrupted DB update.
+        std::fs::write(&path, "legacy body").unwrap();
+        let migrated = get(s, id).unwrap().unwrap();
+        assert_eq!(migrated.body, "legacy body");
+        assert_eq!(migrated.chat_id.as_deref(), Some(CHAT));
+        let blob: Vec<u8> = s.conn().query_row("SELECT note_blob FROM notes WHERE id=?1", [id], |r| r.get(0)).unwrap();
+        assert!(open(s, id, &blob).unwrap().body.is_none());
+        std::fs::remove_file(files::path(s, id).unwrap()).unwrap();
+        assert!(get(s, id).unwrap().unwrap().file_missing);
+    });
+}
+
+#[test]
+fn a_failed_legacy_file_write_keeps_the_original_body_for_retry() {
+    with_store(|s| {
+        let id = "note_retry";
+        insert_legacy(s, id, "still safe");
+        std::fs::create_dir_all(s.documents_dir()).unwrap();
+        let folder = s.documents_dir().join("AriMemo");
+        std::fs::write(&folder, "not a directory").unwrap();
+        assert!(get(s, id).is_err());
+        let blob: Vec<u8> = s.conn().query_row("SELECT note_blob FROM notes WHERE id=?1", [id], |r| r.get(0)).unwrap();
+        assert_eq!(open(s, id, &blob).unwrap().body.as_deref(), Some("still safe"));
+        std::fs::remove_file(folder).unwrap();
+        assert_eq!(get(s, id).unwrap().unwrap().body, "still safe");
+    });
+}
+
+fn insert_id_file(s: &Storage, id: &str, title: &str, body: &str) -> std::path::PathBuf {
+    let metadata = json!({"title": title});
+    let blob = s.encrypt_blob(TABLE, COLUMN, &[ORIGIN,id], metadata.to_string().as_bytes()).unwrap();
+    s.conn().execute("INSERT INTO notes(origin,id,created_at_ms,updated_at_ms,note_blob) VALUES(?1,?2,1700000000000,1700000000000,?3)", rusqlite::params![ORIGIN,id,blob]).unwrap();
+    files::write(s,id,body,true).unwrap();
+    files::path(s,id).unwrap()
+}
+
+#[test]
+fn filenames_follow_the_title_and_creation_second_while_renames_keep_the_body() {
+    with_store(|s| {
+        use chrono::TimeZone;
+        let note = add(s,new("회의 기록","keep this Markdown\n")).unwrap();
+        let stamp = chrono::Local.timestamp_millis_opt(note.created_at as i64).single().unwrap().format("%Y%m%d_%H%M%S").to_string();
+        let old = files::path(s,&note.id).unwrap();
+        assert_eq!(old.file_name().unwrap().to_str().unwrap(),format!("회의 기록_{stamp}.md"));
+        update(s,&note.id,NotePatch {title:Some("새 제목".into()), ..Default::default()}).unwrap();
+        let path = files::path(s,&note.id).unwrap();
+        assert_eq!(path.file_name().unwrap().to_str().unwrap(),format!("새 제목_{stamp}.md"));
+        assert!(!old.exists());
+        assert_eq!(std::fs::read_to_string(path).unwrap(),"keep this Markdown\n");
+        assert_eq!(get(s,&note.id).unwrap().unwrap().created_at,note.created_at);
+    });
+}
+
+#[test]
+fn old_id_files_migrate_without_merging_same_title_same_second_notes() {
+    with_store(|s| {
+        let first_old = insert_id_file(s,"note_first","same title","same body");
+        let second_old = insert_id_file(s,"note_second","same title","same body");
+        let first = get(s,"note_first").unwrap().unwrap();
+        let second = get(s,"note_second").unwrap().unwrap();
+        let a = files::path(s,&first.id).unwrap();
+        let b = files::path(s,&second.id).unwrap();
+        assert_ne!(a,b);
+        assert!(b.file_name().unwrap().to_str().unwrap().ends_with("_2.md"));
+        assert!(!first_old.exists() && !second_old.exists());
+        std::fs::write(&a,"first only").unwrap();
+        assert_eq!(get(s,&second.id).unwrap().unwrap().body,"same body");
+        std::fs::remove_file(a).unwrap();
+        let third_old = insert_id_file(s,"note_third","SAME TITLE","third only");
+        get(s,"note_third").unwrap();
+        assert!(!third_old.exists());
+        assert!(get(s,&first.id).unwrap().unwrap().file_missing,"missing filename remains reserved across case differences");
+    });
+}
+
+#[test]
+fn a_rename_retries_after_database_failure_without_overwriting_a_file() {
+    with_store(|s| {
+        let note = add(s,new("before","safe body")).unwrap();
+        let old = files::path(s,&note.id).unwrap();
+        s.conn().execute_batch("CREATE TEMP TRIGGER reject_note_update BEFORE UPDATE ON notes BEGIN SELECT RAISE(ABORT,'test failure'); END;").unwrap();
+        assert!(update(s,&note.id,NotePatch {title:Some("after".into()), ..Default::default()}).is_err());
+        assert!(old.exists());
+        assert_eq!(metadata(s,&note.id).unwrap().unwrap().title,"before");
+        s.conn().execute_batch("DROP TRIGGER reject_note_update").unwrap();
+        update(s,&note.id,NotePatch {title:Some("after".into()), ..Default::default()}).unwrap();
+        let path = files::path(s,&note.id).unwrap();
+        assert!(path.file_name().unwrap().to_str().unwrap().starts_with("after_"));
+        assert!(!path.file_name().unwrap().to_str().unwrap().ends_with("_2.md"),"reuse only our published inode after a failed DB commit");
+        assert!(!old.exists());
+        assert_eq!(std::fs::read_to_string(path).unwrap(),"safe body");
+    });
+}
+
+#[test]
+fn sanitized_long_titles_and_existing_user_files_keep_distinct_safe_names() {
+    with_store(|s| {
+        insert_id_file(s,"note_slash","A/B","first");
+        insert_id_file(s,"note_colon","A:B","second");
+        get(s,"note_slash").unwrap();
+        get(s,"note_colon").unwrap();
+        assert_ne!(files::path(s,"note_slash").unwrap(),files::path(s,"note_colon").unwrap());
+        let note = add(s,new(&format!("{} /\\:*?\"<>|\n.","한".repeat(180)),"body")).unwrap();
+        let path = files::path(s,&note.id).unwrap();
+        let name = path.file_name().unwrap().to_str().unwrap();
+        assert!(name.len() <= 240);
+        assert!(!name.chars().any(|c|c.is_control() || "/\\:*?\"<>|".contains(c)));
+        let fallback = add(s,new("... ","body")).unwrap();
+        assert!(files::path(s,&fallback.id).unwrap().file_name().unwrap().to_str().unwrap().starts_with("Memo_"));
+    });
+}
+
+#[test]
+fn missing_id_files_are_not_created_by_renaming_or_migration() {
+    with_store(|s| {
+        let old = insert_id_file(s,"note_missing_name","missing","old");
+        std::fs::remove_file(&old).unwrap();
+        assert!(get(s,"note_missing_name").unwrap().unwrap().file_missing);
+        update(s,"note_missing_name",NotePatch {title:Some("new title".into()),..Default::default()}).unwrap();
+        assert!(!old.exists());
+        assert!(files::directory(s).unwrap().read_dir().unwrap().next().is_none());
+        restore(s,"note_missing_name","explicit replacement".into()).unwrap();
+        assert!(files::path(s,"note_missing_name").unwrap().file_name().unwrap().to_str().unwrap().starts_with("new title_"));
+        assert!(!old.exists());
+    });
+}
+
+#[test]
+fn missing_filenames_remain_reserved_across_unicode_normalization() {
+    with_store(|s| {
+        insert_id_file(s,"note_composed","É","first");
+        get(s,"note_composed").unwrap();
+        std::fs::remove_file(files::path(s,"note_composed").unwrap()).unwrap();
+        insert_id_file(s,"note_decomposed","e\u{301}","second");
+        get(s,"note_decomposed").unwrap();
+        assert!(get(s,"note_composed").unwrap().unwrap().file_missing);
+        assert!(files::path(s,"note_decomposed").unwrap().file_name().unwrap().to_str().unwrap().ends_with("_2.md"));
+    });
+}
+
+#[test]
+fn case_only_and_unicode_only_title_changes_never_unlink_the_only_file() {
+    with_store(|s| {
+        for (before,after) in [("CaseTitle","casetitle"),("Étitle","E\u{301}title")] {
+            let note = add(s,new(before,"only copy")).unwrap();
+            update(s,&note.id,NotePatch {title:Some(after.into()),..Default::default()}).unwrap();
+            let actual = files::path(s,&note.id).unwrap();
+            assert!(actual.is_file());
+            let loaded = get(s,&note.id).unwrap().unwrap();
+            assert_eq!(loaded.body,"only copy");
+            assert!(!loaded.file_missing);
+            assert_eq!(loaded.title,after);
+        }
+    });
+}
+
+#[test]
+fn title_rename_never_overwrites_an_unregistered_user_file() {
+    with_store(|s| {
+        use chrono::TimeZone;
+        let note = add(s,new("original","our body")).unwrap();
+        let stamp = chrono::Local.timestamp_millis_opt(note.created_at as i64).single().unwrap().format("%Y%m%d_%H%M%S").to_string();
+        let user_file = files::directory(s).unwrap().join(format!("target_{stamp}.md"));
+        std::fs::write(&user_file,"independent user file").unwrap();
+        update(s,&note.id,NotePatch {title:Some("target".into()),..Default::default()}).unwrap();
+        assert_eq!(std::fs::read_to_string(user_file).unwrap(),"independent user file");
+        assert_eq!(files::path(s,&note.id).unwrap().file_name().unwrap().to_str().unwrap(),format!("target_{stamp}_2.md"));
+        assert_eq!(get(s,&note.id).unwrap().unwrap().body,"our body");
+    });
+}
+
+#[test]
+fn id_filename_migration_retries_after_metadata_commit_failure() {
+    with_store(|s| {
+        let old = insert_id_file(s,"note_retry_filename","title","only body");
+        s.conn().execute_batch("CREATE TEMP TRIGGER reject_filename BEFORE UPDATE ON notes BEGIN SELECT RAISE(ABORT,'test failure'); END;").unwrap();
+        assert!(get(s,"note_retry_filename").is_err());
+        assert!(old.exists());
+        assert!(metadata(s,"note_retry_filename").unwrap().unwrap().file_name.is_none());
+        s.conn().execute_batch("DROP TRIGGER reject_filename").unwrap();
+        let note = get(s,"note_retry_filename").unwrap().unwrap();
+        assert_eq!(note.body,"only body");
+        assert!(!old.exists());
+        assert_eq!(files::directory(s).unwrap().read_dir().unwrap().count(),1);
+        assert!(files::path(s,&note.id).unwrap().is_file());
+    });
+}

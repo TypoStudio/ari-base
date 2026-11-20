@@ -93,6 +93,7 @@
   content: ' · ';
 }
 .note-pane {
+  container-type: inline-size;
   /* The column left of the note's text where the agent's line button stands (AgentLineButton):
      its 24px and some air. The title stands at the text's edge. */
   --note-gutter: 40px;
@@ -111,17 +112,31 @@
 }
 .note-pane-head {
   display: flex;
-  align-items: center;
+  flex-direction: column;
+  align-items: stretch;
   gap: var(--spacing-3);
   padding: var(--spacing-4) var(--spacing-4) var(--spacing-3) var(--note-gutter);
 }
-/* The title and, right after it, its save status; the buttons stay at the far end. */
-.note-heading {
-  flex: 1 1 auto;
+.note-toolbar {
+  display: grid;
+  grid-template-columns: minmax(0, max-content) minmax(0, 1fr) max-content;
+  align-items: start;
+  gap: var(--spacing-3);
+}
+.note-toolbar > .astryx-button {
+  justify-self: center;
+}
+.note-info {
   min-width: 0;
   display: flex;
   align-items: center;
-  gap: var(--spacing-3);
+  flex-wrap: wrap;
+  gap: var(--spacing-1) var(--spacing-3);
+}
+.note-tools {
+  min-width: 0;
+  display: flex;
+  justify-content: flex-end;
 }
 /* The title field is as wide as its text, up to the room there is: a hidden copy of the text sizes
    the one grid cell both stand in (WKWebView has no `field-sizing: content`). */
@@ -153,24 +168,53 @@
 }
 .save-status {
   flex: none;
-  white-space: nowrap;
-}
-.note-pane-head > .actions {
-  flex: none;
-  flex-wrap: nowrap;
+  max-width: 100%;
 }
 /* A chosen work folder shows its name beside its icon, cut short (the whole name is in the tooltip). */
 .note-folder {
-  max-width: 12rem;
+  min-width: 0;
+  max-width: 7rem;
 }
 .note-folder > span {
   min-width: 0;
+}
+@container (max-width: 420px) {
+  .note-toolbar {
+    grid-template-columns: auto minmax(0, 1fr);
+  }
+  .note-info {
+    grid-column: 1 / -1;
+  }
+  .note-toolbar > .astryx-button {
+    justify-self: start;
+  }
 }
 .note-editor {
   flex: 1;
   min-height: 0;
   display: flex;
   flex-direction: column;
+}
+.note-recovery {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: var(--spacing-3);
+  padding: var(--spacing-3) var(--spacing-4) var(--spacing-4) var(--note-gutter);
+  min-height: 0;
+  overflow: auto;
+}
+.note-recovery textarea {
+  box-sizing: border-box;
+  width: 100%;
+  min-height: 10rem;
+  resize: vertical;
+  font: inherit;
+  color: var(--screen-text);
+  background: var(--screen-surface);
+  border: 1px solid var(--screen-border);
+  border-radius: var(--radius-element);
+  padding: var(--spacing-3);
 }
 /* The rich text field fills the pane: its toolbar sits flush under the title, the text scrolls. */
 .note-editor > .astryx-field,

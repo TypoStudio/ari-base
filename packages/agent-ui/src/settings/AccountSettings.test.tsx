@@ -7,6 +7,20 @@ import { toAccountView } from '../adapter/viewModels'
 import { AccountSettings } from './AccountSettings'
 
 describe('AccountSettings', () => {
+  it('shows account actions directly in two groups and confirms removal', () => {
+    const remove = vi.fn()
+    renderUi(<AccountSettings roleDefaults={{}} accounts={[{ id: 'r', kind: 'cli', provider: 'claude', label: 'Work', models: [], billing: 'subscription', protocol: 'stream-json' }]} onEditModels={vi.fn()} onTestAccount={vi.fn()} onEditName={vi.fn()} onEditEnv={vi.fn()} onSignIn={vi.fn()} onRemoveAccount={remove} />)
+    const item = screen.getAllByText('Work')[0]!.closest('li')!
+    const rows = item.querySelectorAll('.aui-account-actions-row')
+    expect(rows).toHaveLength(2)
+    expect(within(rows[0] as HTMLElement).getAllByRole('button').map((b) => b.textContent)).toEqual(['모델 · 사고모드 · 권한', '테스트', '이름 변경'])
+    expect(within(rows[1] as HTMLElement).getAllByRole('button').map((b) => b.textContent)).toEqual(['환경변수 편집', '다시 로그인', '제거'])
+    expect(within(item).queryByRole('button', { name: '더 보기' })).toBeNull()
+    fireEvent.click(within(item).getByRole('button', { name: '제거' }))
+    expect(remove).not.toHaveBeenCalled()
+    fireEvent.click(within(screen.getByRole('alertdialog')).getByRole('button', { name: '제거' }))
+    expect(remove).toHaveBeenCalledWith('r')
+  })
   it('draws the projection’s account fields, and no billing badge for an app that does not say', () => {
     renderUi(
       <AccountSettings
@@ -68,6 +82,25 @@ describe('AccountSettings', () => {
 
 // `setWorkspaceDefaults`: an absent field is left as stored, `''` clears it. The edit dialog must
 // say which one it means — a host passes the patch on as it is.
+describe('subscription limits', () => {
+  const account = { id: 'sub', provider: 'codex', kind: 'cli' as const, label: 'Subscription', models: [], billing: 'subscription' as const }
+  it('shows only provider-reported limits and reset time instead of token and cost totals', () => {
+    const reset = Date.UTC(2026, 10, 21, 12)
+    renderUi(<AccountSettings roleDefaults={{}} accounts={[{ ...account, usage: { inputTokens: 100, outputTokens: 200, costMicros: 500 }, quota: { updatedAt: reset, windows: [{ label: '5h', usedPercent: 25, resetsAt: reset }, { label: '7d', usedPercent: 125, remainingPercent: 0 }] } }]} />)
+    expect(screen.getByText(/^사용 한도 ·/).textContent).toContain(new Date(reset).toLocaleString('ko', { dateStyle: 'medium', timeStyle: 'short' }))
+    expect(screen.getByText(/5h · 25% 사용/).textContent).toContain(new Date(reset).toLocaleString('ko', { dateStyle: 'medium', timeStyle: 'short' }))
+    expect(screen.getByText(/7d · 125% 사용 · 0% 남음/)).toBeTruthy()
+    expect(screen.getAllByRole('progressbar').map((bar) => bar.getAttribute('value'))).toEqual(['25', '100'])
+    expect(document.body.textContent).not.toContain('100 ·')
+    expect(document.body.textContent).not.toContain('비용')
+  })
+  it('shows unknown rather than zero when no valid provider data is available', () => {
+    renderUi(<AccountSettings roleDefaults={{}} accounts={[{ ...account, quota: { windows: [{ label: '5h', usedPercent: NaN }] } }]} />)
+    expect(screen.getByText('사용 한도 정보 없음')).toBeTruthy()
+    expect(screen.queryByRole('progressbar')).toBeNull()
+  })
+})
+
 describe('the work folder dialog', () => {
   const accounts = [
     toAccountView({ kind: 'http', id: 'rnr_a', type: 'ollama', name: '계정 A', baseUrl: '', models: ['m1'] }),

@@ -115,39 +115,36 @@ describe('AgentChatWindow', () => {
       await waitFor(() => expect(box.getAttribute('aria-expanded')).toBe('true'))
       fireEvent.click(within(document.getElementById(box.getAttribute('aria-controls')!)!).getByRole('option', { name: option }))
     }
-    expect(screen.getByRole('combobox', { name: '에이전트' }).textContent).toContain('기본 에이전트')
+    expect(screen.getByRole('combobox', { name: '에이전트: 기본 에이전트' }).textContent).toBe('')
     // Any runner may start a conversation, also one a live session could not switch to.
-    await pick('에이전트', '로컬 서버')
+    await pick('에이전트: 기본 에이전트', '로컬 서버')
     expect(onPickRunner).toHaveBeenCalledWith('http')
-    expect(screen.getByRole('combobox', { name: '작업 폴더' }).textContent).toContain('기본 작업 폴더')
-    await pick('작업 폴더', '작업물')
+    expect(screen.getByRole('combobox', { name: '작업 폴더: 기본 작업 폴더' }).textContent).toBe('')
+    await pick('작업 폴더: 기본 작업 폴더', '작업물')
     expect(onPickFolder).toHaveBeenCalledWith('w1')
   })
 
-  test('icon pickers show their icon alone and say what is chosen in their name; labelled ones show the value', async () => {
+  test('pickers show icons alone and use the chosen option icon', async () => {
     const runners = [{ id: 'r', name: 'Claude Code', models: ['opus', 'sonnet'], protocol: 'stream-json' as const }]
     const onPickModel = vi.fn()
     const props = { session: session({ effort: 'high' }), items: [], runners, folderLabel: '문서함', onSend: () => {}, onPickModel, onPickEffort: () => {}, onPickMode: () => {} }
-    const labelOf = (b: HTMLElement) => document.querySelector(`label[for="${b.id}"]`)?.textContent
-    const { unmount } = renderUi(<AgentChatWindow {...props} />)
-    expect(screen.getAllByRole('combobox').map(labelOf)).toEqual(['모델', '사고모드', '권한'])
-    expect(screen.getByRole('combobox', { name: /모델/ }).textContent).toContain('opus')
-    expect(document.querySelector('.aui-pickers')!.textContent).toContain('문서함')
-    unmount()
-
-    renderUi(<AgentChatWindow {...props} iconPickers />)
-    const boxes = screen.getAllByRole('combobox')
-    expect(boxes.map(labelOf)).toEqual(['모델: opus', '사고모드: 높음', '권한: 기본 권한'])
-    // Each shows what is chosen in short, so the choice is seen without hovering.
-    expect(boxes.map((b) => b.textContent)).toEqual(['opus', '높음', '기본 권한'])
-    // Not chosen here: the runner and the folder, as icons with their names.
-    expect(screen.getByRole('img', { name: '에이전트: Claude Code' })).toBeTruthy()
+    const { rerender } = renderUi(<AgentChatWindow {...props} />)
+    const box = screen.getByRole('combobox', { name: '모델: opus' })
+    expect(box.textContent).toBe('')
     expect(screen.getByRole('img', { name: '작업 폴더: 문서함' })).toBeTruthy()
-    // The same list as the labelled picker.
-    fireEvent.click(boxes[0]!)
-    await waitFor(() => expect(boxes[0]!.getAttribute('aria-expanded')).toBe('true'))
-    fireEvent.click(within(document.getElementById(boxes[0]!.getAttribute('aria-controls')!)!).getByRole('option', { name: 'sonnet' }))
+    fireEvent.click(box)
+    await waitFor(() => expect(box.getAttribute('aria-expanded')).toBe('true'))
+    const list = document.getElementById(box.getAttribute('aria-controls')!)!
+    const opus = within(list).getByRole('option', { name: 'opus' })
+    const sonnet = within(list).getByRole('option', { name: 'sonnet' })
+    const shape = (el: Element) => el.querySelector('svg')?.outerHTML
+    expect(shape(opus)).toBe(shape(box.closest('.astryx-selector')!))
+    expect(shape(sonnet)).not.toBe(shape(opus))
+    const chosenShape = shape(sonnet)
+    fireEvent.click(sonnet)
     expect(onPickModel).toHaveBeenCalledWith('sonnet')
+    rerender(<AgentChatWindow {...props} session={session({ effort: 'high', model: 'sonnet' })} />)
+    expect(shape(screen.getByRole('combobox', { name: '모델: sonnet' }).closest('.astryx-selector')!)).toBe(chosenShape)
   })
 
   test('an ended, resumable session offers resume and keeps the composer disabled', () => {
@@ -224,7 +221,7 @@ describe('AgentChatWindow', () => {
     const { unmount } = renderUi(
       <AgentChatWindow session={session({ protocol: undefined, model: 'one' })} runners={runners} items={[]} onSend={() => {}} onPickModel={onPickModel} />,
     )
-    const box = screen.getAllByRole('combobox').find((b) => b.textContent?.includes('one'))!
+    const box = screen.getByRole('combobox', { name: '모델: one' })
     fireEvent.click(box)
     await waitFor(() => expect(box.getAttribute('aria-expanded')).toBe('true'))
     fireEvent.click(within(document.getElementById(box.getAttribute('aria-controls')!)!).getByRole('option', { name: 'two' }))
@@ -234,14 +231,14 @@ describe('AgentChatWindow', () => {
       const view = renderUi(
         <AgentChatWindow session={session({ protocol, model: 'one' })} runners={[{ ...runners[0]!, protocol }]} items={[]} onSend={() => {}} onPickModel={onPickModel} />,
       )
-      expect(screen.queryAllByRole('combobox').some((b) => b.textContent?.includes('one'))).toBe(false)
+      expect(!!screen.queryByRole('combobox', { name: '모델: one' })).toBe(false)
       view.unmount()
     }
   })
 
   test('an effort with no wording of its own is labelled by its value, not by a message key', async () => {
     renderUi(<AgentChatWindow session={session({ effort: 'minimal' })} items={[]} onSend={() => {}} onPickEffort={() => {}} />)
-    const box = screen.getAllByRole('combobox').find((b) => b.textContent?.includes('minimal') || b.textContent?.includes('effort.'))!
+    const box = screen.getByRole('combobox', { name: '사고모드: minimal' })
     fireEvent.click(box)
     await waitFor(() => expect(box.getAttribute('aria-expanded')).toBe('true'))
     const list = document.getElementById(box.getAttribute('aria-controls')!)!

@@ -14,7 +14,6 @@ import { Banner } from '@astryxdesign/core/Banner'
 import { Button } from '@astryxdesign/core/Button'
 import { Card } from '@astryxdesign/core/Card'
 import { CheckboxList, CheckboxListItem } from '@astryxdesign/core/CheckboxList'
-import { Collapsible } from '@astryxdesign/core/Collapsible'
 import { Dialog, DialogHeader } from '@astryxdesign/core/Dialog'
 import { Icon, type IconType } from '@astryxdesign/core/Icon'
 import { Layout, LayoutContent, LayoutFooter } from '@astryxdesign/core/Layout'
@@ -26,17 +25,12 @@ import { TextInput } from '@astryxdesign/core/TextInput'
 import {
   Bot,
   Download,
-  FolderOpen,
   Globe,
   KeyRound,
-  Laptop,
   LifeBuoy,
   LogIn,
   MessagesSquare,
-  MonitorSmartphone,
-  Pause,
   Pencil,
-  Play,
   Plus,
   Radar,
   RefreshCw,
@@ -45,8 +39,8 @@ import {
   Settings as SettingsIcon,
   Trash2,
 } from 'lucide-react'
-import { BUNDLED_ORIGIN, type Account, type AddAccount, type AppApi, type DeploymentView, type SettingsView } from '../platform/api'
-import { ErrorNotice, hasModule, Loading, PageHead, SectionTitle, useAction, useResource, useWords } from '../ui'
+import type { Account, AddAccount, AppApi, SettingsView } from '../platform/api'
+import { ErrorNotice, Loading, PageHead, SectionTitle, useAction, useResource, useWords } from '../ui'
 
 type Section = 'general' | 'accounts' | 'updates' | 'storage'
 export function Settings({ api }: { api: AppApi }) {
@@ -68,17 +62,11 @@ export function Settings({ api }: { api: AppApi }) {
     ['general', w('일반', 'General'), SettingsIcon],
     ['accounts', w('AI 에이전트', 'AI agents'), Bot],
     ['updates', w('업데이트', 'Updates'), Download],
-    ['storage', w('저장소 복구', 'Storage recovery'), LifeBuoy],
+    ...(api.storageResetAvailable ? [['storage', w('저장소 복구', 'Storage recovery'), LifeBuoy] as [Section, string, IconType]] : []),
   ]
   return (
     <main className="page settings-page">
-      <PageHead
-        title={w('설정', 'Settings')}
-        description={w(
-          '이 컴퓨터의 모든 대화에 적용됩니다.',
-          'These settings apply to conversations on this computer.',
-        )}
-      />
+      <PageHead title={w('설정', 'Settings')} />
       <nav className="settings-tabs" aria-label={w('설정 항목', 'Settings sections')}>
         {sections.map(([id, label, icon]) => (
           <Button key={id} label={label} icon={<Icon icon={icon} />} variant={id === section ? 'primary' : 'ghost'} onClick={() => select(id)} />
@@ -89,7 +77,7 @@ export function Settings({ api }: { api: AppApi }) {
         <General api={api} />
       </div>
       <div hidden={section !== 'accounts'}>
-        <Accounts api={api} />
+        <Accounts api={api} active={section === 'accounts'} />
       </div>
       <div hidden={section !== 'updates'}>
         <Updates api={api} />
@@ -102,25 +90,16 @@ export function Settings({ api }: { api: AppApi }) {
 }
 function General({ api }: { api: AppApi }) {
   const resource = useResource(api.getSettings)
-  const w = useWords()
   return (
     <div className="stack">
       <ErrorNotice error={resource.error} retry={() => void resource.refresh()} />
       {resource.loading ? <Loading /> : resource.value ? <GeneralForm api={api} initial={resource.value} /> : null}
-      <Text type="supporting">
-        {w(
-          api.storageResetAvailable ? '저장소를 열 수 없으면 저장소 복구 항목에서 초기화할 수 있습니다.' : '이 빌드에서는 저장소를 초기화할 수 없습니다.',
-          api.storageResetAvailable ? 'If storage cannot open, use Storage recovery to reset it.' : 'Storage reset is not available in this build.',
-        )}
-      </Text>
     </div>
   )
 }
 function GeneralForm({ api, initial }: { api: AppApi; initial: SettingsView }) {
   const w = useWords()
   const [value, setValue] = useState(initial)
-  const [name, setName] = useState(initial.deviceName)
-  const [saved, setSaved] = useState(false)
   const action = useAction()
   return (
     <div className="stack">
@@ -130,45 +109,14 @@ function GeneralForm({ api, initial }: { api: AppApi; initial: SettingsView }) {
           status="warning"
           title={w('보호된 저장소를 사용할 수 없습니다', 'Protected storage is unavailable')}
           description={w(
-            '키체인을 확인하십시오. 키를 잃었다면 저장소 복구에서 초기화하십시오.',
-            'Check the keychain. If the key is lost, reset storage in Storage recovery.',
+            api.storageResetAvailable ? '키체인을 확인하십시오. 키를 잃었다면 저장소 복구에서 초기화하십시오.' : '키체인을 확인하십시오.',
+            api.storageResetAvailable ? 'Check the keychain. If the key is lost, reset storage in Storage recovery.' : 'Check the keychain.',
           )}
         />
       )}
       <Card>
         <div className="stack">
-          <SectionTitle icon={Laptop}>{w('이 컴퓨터', 'This computer')}</SectionTitle>
-          <TextInput
-            label={w('기기 이름', 'Device name')}
-            value={name}
-            onChange={(v) => {
-              setName(v)
-              setSaved(false)
-            }}
-            width="100%"
-          />
-          <div className="actions">
-            <Button
-              label={w('이름 저장', 'Save name')}
-              isDisabled={action.busy || !name.trim()}
-              onClick={() =>
-                void action.run(async () => {
-                  setName(await api.setDeviceName(name))
-                  setSaved(true)
-                })
-              }
-            />
-            {saved && <Text role="status">{w('저장했습니다.', 'Saved.')}</Text>}
-          </div>
-          <Text type="supporting">
-            {__BRAND__.productName} {value.appVersion}
-            {value.buildId ? ` · ${value.buildId}` : ''}
-          </Text>
-        </div>
-      </Card>
-      <Card>
-        <div className="stack">
-          <SectionTitle icon={Rocket}>{w('시작과 로그인', 'Startup and sign-in')}</SectionTitle>
+          <SectionTitle icon={Rocket}>{w('시작', 'Startup')}</SectionTitle>
           <Switch
             label={w('로그인 시 자동 시작', 'Start at login')}
             value={value.autostart}
@@ -186,26 +134,12 @@ function GeneralForm({ api, initial }: { api: AppApi; initial: SettingsView }) {
               }
             />
           )}
-          {/* Window sign-ins are the server windows' (servers module). */}
-          {hasModule('servers') && (
-            <Switch
-              label={w('창의 로그인 유지', 'Keep window sign-ins')}
-              value={value.keepWindowLogins}
-              isDisabled={action.busy}
-              onChange={(v) =>
-                void action.run(async () => setValue({ ...value, keepWindowLogins: await api.setKeepLogins(v) }))
-              }
-            />
-          )}
         </div>
       </Card>
-      {/* Without the standalone module the app's own screens are the only ones that connect. */}
-      {hasModule('standalone') && <Origins api={api} />}
-      <Diagnostics api={api} />
     </div>
   )
 }
-function Accounts({ api }: { api: AppApi }) {
+function Accounts({ api, active }: { api: AppApi; active: boolean }) {
   const w = useWords()
   const load = useCallback(async () => {
     const settings = await api.getAgentSettings()
@@ -215,7 +149,7 @@ function Accounts({ api }: { api: AppApi }) {
     const usage = await api.accountUsage({ from: to - 30 * 86400000, to }).catch(() => [])
     settings.accounts = await Promise.all(
       settings.accounts.map(async (account) => {
-        const status = await api.accountStatus(account.id).catch(() => account)
+        const status = await api.accountStatus(account.id).catch(() => ({ ...account, quota: undefined }))
         const rows = usage.filter((row) => row.accountId === account.id)
         // A missing usage row means unknown, not zero. A missing price means unknown cost.
         const costs = rows.map((row) => {
@@ -229,6 +163,7 @@ function Accounts({ api }: { api: AppApi }) {
         return {
           ...account,
           ...status,
+          quota: status.quota,
           ...(rows.length
             ? {
                 usage: {
@@ -247,6 +182,13 @@ function Accounts({ api }: { api: AppApi }) {
     return settings
   }, [api, w])
   const resource = useResource(load)
+  useEffect(() => {
+    if (!active) return
+    if (!resource.loading) void resource.refresh()
+    const refreshOnFocus = () => void resource.refresh()
+    window.addEventListener('focus', refreshOnFocus)
+    return () => window.removeEventListener('focus', refreshOnFocus)
+  }, [active, resource.loading, resource.refresh])
   const action = useAction()
   const cancelLogin = useAction()
   const [adding, setAdding] = useState(false)
@@ -254,10 +196,9 @@ function Accounts({ api }: { api: AppApi }) {
   // The account whose models are being chosen, from its row.
   const [choosing, setChoosing] = useState<string | null>(null)
   const [envOf, setEnvOf] = useState<string | null>(null)
+  const [renaming, setRenaming] = useState<string | null>(null)
   // `runners.list` carries no test result, so the last answer of `testAccount` is kept here.
   const [tests, setTests] = useState<Record<string, NonNullable<Account['test']>>>({})
-  const [folder, setFolder] = useState(false)
-  const [key, setKey] = useState('')
   const [login, setLogin] = useState<{ id: string; text: string; running: boolean } | null>(null)
   const [eventError, setEventError] = useState<unknown>(null)
   const [eventsReady, setEventsReady] = useState(false)
@@ -333,16 +274,14 @@ function Accounts({ api }: { api: AppApi }) {
         isLoading={resource.loading}
         roleDefaults={value?.roles ?? {}}
         session={value?.session}
-        folders={value?.folders}
         can={{
           editAccounts: !action.busy,
           editSession: !action.busy,
-          editFolders: !action.busy,
-          pickFolder: !action.busy,
         }}
         onAddAccount={() => setAdding(true)}
         onEditModels={setChoosing}
         onEditEnv={setEnvOf}
+        onEditName={setRenaming}
         onEditPrices={(id) => setPricing(value?.accounts.find((a) => a.id === id) ?? null)}
         onTestAccount={(id) =>
           void change(async () => {
@@ -368,17 +307,7 @@ function Accounts({ api }: { api: AppApi }) {
         }
         onRoleDefaultChange={(role, v) => void change(() => api.setRole(role, v))}
         onSessionChange={(patch) => void change(() => api.setSession(patch))}
-        onPickDefaultFolder={() => void change(api.pickDefaultFolder)}
-        onClearDefaultFolder={() => void change(api.clearDefaultFolder)}
-        onAddFolder={() => setFolder(true)}
-        onRepickFolder={(id) =>
-          void change(async () => {
-            const f = value?.folders.find((f) => f.id === id)
-            if (f) await api.registerFolder(f.key)
-          })
-        }
-        onFolderChange={(id, patch) => void change(() => api.updateFolder(id, patch))}
-        onRemoveFolder={(id) => void change(() => api.removeFolder(id))}
+
       />
       {login && (
         <Card>
@@ -426,6 +355,14 @@ function Accounts({ api }: { api: AppApi }) {
           onSaved={() => void resource.refresh()}
         />
       )}
+      {renaming && value?.accounts.some((a) => a.id === renaming) && (
+        <RenameAccountDialog
+          account={value.accounts.find((a) => a.id === renaming)!}
+          api={api}
+          onClose={() => setRenaming(null)}
+          onSaved={() => void resource.refresh()}
+        />
+      )}
       {adding && (
         <AddAccountDialog
           api={api}
@@ -434,47 +371,32 @@ function Accounts({ api }: { api: AppApi }) {
           onAdded={() => resource.refresh()}
         />
       )}
-      <Dialog isOpen={folder} onOpenChange={setFolder} width={460} aria-label={w('작업 폴더 추가', 'Add work folder')}>
-        <DialogHeader title={w('작업 폴더 추가', 'Add work folder')} onOpenChange={setFolder} />
-        <div className="stack">
-          <TextInput
-            label={w('폴더 이름표', 'Folder label')}
-            value={key}
-            onChange={setKey}
-            description={w(
-              '다음 단계에서 이 컴퓨터의 폴더를 선택합니다.',
-              'Next, choose a folder in the native dialog.',
-            )}
-            width="100%"
-          />
-          <ErrorNotice error={action.error} />
-          <div className="actions">
-            <Button
-              label={w('폴더 선택', 'Choose folder')}
-              icon={<Icon icon={FolderOpen} />}
-              variant="primary"
-              isDisabled={!key.trim() || action.busy}
-              onClick={() =>
-                void action.run(async () => {
-                  const f = await api.registerFolder(key.trim())
-                  if (f) {
-                    setFolder(false)
-                    setKey('')
-                    await resource.refresh()
-                  }
-                })
-              }
-            />
-            <Button label={w('취소', 'Cancel')} onClick={() => setFolder(false)} />
-          </div>
-        </div>
-      </Dialog>
+
     </div>
   )
 }
-// A CLI agent's environment variables: what its program is started with. The app reads back the
-// names and never a value, so a stored variable shows an empty value field — left empty it is kept.
-// Which names may be set is the app's rule, said under the fields and enforced where it is saved.
+function RenameAccountDialog({ account, api, onClose, onSaved }: { account: Account; api: AppApi; onClose: () => void; onSaved: () => void }) {
+  const w = useWords()
+  const action = useAction()
+  const [name, setName] = useState(account.label)
+  const title = w('이름 변경', 'Rename')
+  return <Dialog isOpen onOpenChange={(open) => !open && !action.busy && onClose()} width={460} aria-label={title}>
+    <DialogHeader title={title} onOpenChange={(open) => !open && !action.busy && onClose()} />
+    <div className="stack">
+      <TextInput label={w('표시 이름', 'Display name')} value={name} onChange={setName} width="100%" />
+      <ErrorNotice error={action.error} />
+      <div className="actions">
+        <Button label={w('저장', 'Save')} variant="primary" isDisabled={!name.trim()} isLoading={action.busy} onClick={() => void action.run(async () => {
+          await api.setAccountName(account.id, name.trim())
+          onSaved()
+          onClose()
+        })} />
+        <Button label={w('취소', 'Cancel')} isDisabled={action.busy} onClick={onClose} />
+      </div>
+    </div>
+  </Dialog>
+}
+// A CLI agent's environment variables: what its program is started with.
 function EnvDialog({
   account,
   api,
@@ -490,18 +412,15 @@ function EnvDialog({
   const action = useAction()
   const names = useResource(useCallback(() => api.accountEnv(account.id), [api, account.id]))
   const next = useRef(0)
-  // `stored` is the name a row had when it was read: its value is kept only under that name.
-  const [rows, setRows] = useState<{ key: number; name: string; value: string; stored?: string }[] | null>(null)
+  const [rows, setRows] = useState<{ key: number; name: string; value: string }[] | null>(null)
   useEffect(() => {
     if (names.value && rows === null)
-      setRows(names.value.map((name) => ({ key: next.current++, name, value: '', stored: name })))
+      setRows(names.value.map(({ name, value }) => ({ key: next.current++, name, value })))
   }, [names.value, rows])
   const list = rows ?? []
   const set = (key: number, patch: { name?: string; value?: string }) =>
     setRows((rs) => rs?.map((r) => (r.key === key ? { ...r, ...patch } : r)) ?? rs)
-  const keeps = (r: { name: string; stored?: string }) => r.stored !== undefined && r.stored === r.name.trim()
-  // A new variable needs a name and a value, and so does a stored one that was renamed.
-  const valid = list.every((r) => r.name.trim() && (r.value || keeps(r)))
+  const valid = list.every((r) => r.name.length > 0 && !/[=\0]/.test(r.name) && !r.value.includes('\0'))
   const close = (open: boolean) => !open && !action.busy && onClose()
   const title = w('환경변수', 'Environment variables')
   return (
@@ -520,7 +439,7 @@ function EnvDialog({
                   void action.run(async () => {
                     await api.setAccountEnv(
                       account.id,
-                      list.map((r) => ({ name: r.name.trim(), ...(r.value ? { value: r.value } : {}) })),
+                      list.map((r) => ({ name: r.name, value: r.value })),
                     )
                     onSaved()
                     onClose()
@@ -536,8 +455,8 @@ function EnvDialog({
             <div className="stack">
               <Text>
                 {w(
-                  '이 에이전트의 프로그램을 시작할 때 넘기는 환경변수입니다. 저장된 값은 보이지 않습니다 — 값을 비워 두면 그대로 둡니다.',
-                  'The environment variables this agent’s program is started with. A stored value is not shown — leave the value empty to keep it.',
+                  '이 에이전트를 실행할 때 적용할 환경변수입니다.',
+                  'These environment variables apply when this agent runs.',
                 )}
               </Text>
               {names.loading && rows === null ? <Loading /> : null}
@@ -549,14 +468,14 @@ function EnvDialog({
                     isLabelHidden
                     placeholder={w('이름 (예: ANTHROPIC_API_KEY)', 'Name (e.g. ANTHROPIC_API_KEY)')}
                     value={r.name}
-                    onChange={(name) => set(r.key, { name: name.toUpperCase() })}
+                    onChange={(name) => set(r.key, { name })}
                     width="100%"
                   />
                   <TextInput
                     label={w(`값 ${i + 1}`, `Value ${i + 1}`)}
                     isLabelHidden
-                    type="password"
-                    placeholder={keeps(r) ? w('저장된 값 유지', 'Keep the stored value') : w('값을 적으세요', 'Enter a value')}
+                    type="text"
+                    placeholder={w('값 (비워 둘 수 있음)', 'Value (may be empty)')}
                     value={r.value}
                     onChange={(value) => set(r.key, { value })}
                     width="100%"
@@ -583,12 +502,6 @@ function EnvDialog({
                   onClick={() => setRows((rs) => [...(rs ?? []), { key: next.current++, name: '', value: '' }])}
                 />
               </div>
-              <Text type="supporting">
-                {w(
-                  '이름은 영문 대문자·숫자·밑줄입니다. API 키 모양의 이름(…_API_KEY, …_AUTH_TOKEN, …_API_TOKEN)은 그대로 받고, 그 밖의 이름은 저장할 때 이 컴퓨터의 확인 창에서 묻습니다(앱이 관리하는 계정은 키 모양의 이름만 받습니다). 프로그램이나 그 설정의 위치를 바꾸는 변수(PATH, NODE_OPTIONS, CLAUDE_CONFIG_DIR 등)는 받지 않습니다. 키 모양의 변수가 있는 에이전트는 종량으로 다룹니다.',
-                  'A name is upper-case letters, digits and underscores. One shaped like an API key (…_API_KEY, …_AUTH_TOKEN, …_API_TOKEN) is taken as it is; any other is asked about in this computer’s confirmation window when it is saved (an account the app manages takes key-shaped names only). Variables that change which program runs or where its settings live (PATH, NODE_OPTIONS, CLAUDE_CONFIG_DIR and the like) are not accepted. An agent holding a key-shaped variable is treated as pay-per-use.',
-                )}
-              </Text>
               <ErrorNotice error={action.error} />
             </div>
           </LayoutContent>
@@ -805,8 +718,8 @@ function ModelsDialog({
                 <Selector
                   label={w('기본 권한', 'Default permission')}
                   description={w(
-                    '대화를 시작할 때 권한을 고르지 않으면 이 권한으로 시작합니다. 묻지 않는 권한은 시작할 때 이 컴퓨터에서 확인을 받습니다.',
-                    'A conversation started without a permission picked starts in this one. One that does not ask is confirmed on this computer when it starts.',
+                    '대화를 시작할 때 권한을 고르지 않으면 이 권한으로 시작합니다.',
+                    'A conversation started without a permission picked starts in this one.',
                   )}
                   value={mode}
                   options={PERMISSION_MODES.map((m) => ({ value: m, label: m ? t(`mode.${m}` as MessageKey) : w('CLI 기본값', 'The CLI’s default') }))}
@@ -911,6 +824,8 @@ function AddAccountDialog({
   const [credential, setCredential] = useState('')
   // A found server that needs a key: the form, filled in with what was found.
   const [found, setFound] = useState<DetectedRunnerView | null>(null)
+  const [foundCli, setFoundCli] = useState<DetectedRunnerView | null>(null)
+  const [adoptingKey, setAdoptingKey] = useState<string | null>(null)
   const cli = ['claude', 'codex', 'gemini'].includes(provider)
   const options: { value: AddAccount['provider']; label: string; endpoint?: string }[] = [
     { value: 'ollama', label: 'Ollama', endpoint: 'http://localhost:11434/v1' },
@@ -956,7 +871,7 @@ function AddAccountDialog({
         label={w('저장', 'Save')}
         variant="primary"
         isLoading={action.busy}
-        isDisabled={!name.trim() || (!cli && !endpoint.trim())}
+        isDisabled={action.busy || !name.trim() || (!cli && !endpoint.trim())}
         onClick={() =>
           void action.run(async () => {
             await api.addAccount({
@@ -966,7 +881,7 @@ function AddAccountDialog({
               credential: credential || undefined,
             })
             setCredential('')
-            await onAdded()
+            void onAdded()
             onClose()
           })
         }
@@ -1004,15 +919,30 @@ function AddAccountDialog({
               </SegmentedControl>
               {how === 'auto' ? (
                 <>
+                  {foundCli ? <div className="stack">
+                    <TextInput label={w('표시 이름', 'Display name')} value={name} onChange={setName} width="100%" />
+                    <div className="actions">
+                      <Button label={w('추가', 'Add')} variant="primary" isDisabled={!name.trim() || action.busy} isLoading={action.busy} onClick={() => void action.run(async () => {
+                        await api.adoptRunner(foundCli.key, name.trim())
+                        void onAdded()
+                        onClose()
+                      })} />
+                      <Button label={w('뒤로', 'Back')} isDisabled={action.busy} onClick={() => setFoundCli(null)} />
+                    </div>
+                  </div> : <>
                   <DetectedRunners
                     detected={detected}
                     probe={{ state: probe }}
-                    can={{ probe: !action.busy }}
+                    can={{ probe: !action.busy, editAccounts: !action.busy }}
+                    adoptingKey={adoptingKey}
                     onProbe={search}
                     onAdopt={(key) => {
                       const d = detected.find((d) => d.key === key)
                       if (!d || action.busy) return
-                      if (d.needsKey) {
+                      if (d.kind === 'cli') {
+                        setName(d.name)
+                        setFoundCli(d)
+                      } else if (d.needsKey) {
                         // A kind the form does not list speaks the OpenAI-compatible API.
                         setProvider((options.some((o) => o.value === d.provider) ? d.provider : 'openai-compat') as AddAccount['provider'])
                         setName(d.name)
@@ -1022,11 +952,18 @@ function AddAccountDialog({
                         setHow('manual')
                       } else
                         void action.run(async () => {
-                          await api.adoptRunner(key)
-                          await onAdded()
+                          setAdoptingKey(key)
+                          try {
+                            await api.adoptRunner(key)
+                            void onAdded()
+                            onClose()
+                          } finally {
+                            setAdoptingKey(null)
+                          }
                         })
                     }}
                   />
+                  </>}
                   <ErrorNotice error={action.error} />
                 </>
               ) : (
@@ -1108,23 +1045,24 @@ function Updates({ api }: { api: AppApi }) {
   const w = useWords()
   const lang = useLang()
   const resource = useResource(api.getUpdates, 5000)
-  const settings = useResource(api.getSettings)
   const action = useAction()
-  const [address, setAddress] = useState<string | null>(null)
-  const [ask, setAsk] = useState<'app' | 'ui' | null>(null)
+  const [ask, setAsk] = useState(false)
   const v = resource.value
-  const status = (state: string) =>
-    ({
-      notChecked: w('아직 확인하지 않았습니다', 'Not checked yet'),
-      latest: w('최신 버전입니다', 'Up to date'),
-      notPublished: w('배포된 버전이 없습니다', 'No release published'),
-      installing: w('설치 중입니다', 'Installing'),
-      downloading: w('내려받는 중입니다', 'Downloading'),
-      ready: w('다시 시작하면 적용됩니다', 'Ready after restart'),
-      skipped: w('번들 화면을 사용 중입니다', 'Using bundled screens'),
-      available: w('업데이트가 있습니다', 'Update available'),
-      failed: w('업데이트에 실패했습니다', 'Update failed'),
-    })[state] ?? state
+  const installing = v?.app.state === 'installing'
+  const downloading = v?.ui.state === 'downloading'
+  const busy = action.busy || !!v?.checking || installing || downloading
+  const canApply = v?.app.state === 'available' || v?.ui.state === 'ready'
+  const status = !v ? ''
+    : installing ? w('설치 중입니다', 'Installing')
+    : downloading ? w('내려받는 중입니다', 'Downloading')
+    : v.checking ? w('업데이트를 확인하고 있습니다', 'Checking for updates')
+    : v.app.state === 'available' ? w('업데이트가 있습니다', 'Update available')
+    : v.ui.state === 'ready' ? w('다시 시작하면 적용됩니다', 'Ready after restart')
+    : v.app.state === 'failed' || v.ui.state === 'failed' ? w('업데이트에 실패했습니다', 'Update failed')
+    : v.ui.state === 'skipped' ? w('업데이트를 적용하지 못했습니다. 다시 확인하십시오.', 'The update could not be applied. Check again.')
+    : v.app.state === 'notChecked' || v.ui.state === 'notChecked' ? w('아직 확인하지 않았습니다', 'Not checked yet')
+    : v.app.state === 'notPublished' || v.ui.state === 'notPublished' ? w('업데이트 정보를 확인할 수 없습니다', 'Update information is unavailable')
+    : w('최신 버전입니다', 'Up to date')
   return (
     <div className="stack">
       <ErrorNotice error={action.error || resource.error} />
@@ -1133,14 +1071,9 @@ function Updates({ api }: { api: AppApi }) {
       ) : v ? (
         <Card>
           <div className="stack">
-            <SectionTitle icon={Download}>{w('앱과 화면', 'App and screens')}</SectionTitle>
-            <Text>
-              {w('앱', 'App')} {v.appVersion} · {status(v.app.state)}
-              {'version' in v.app ? ` · ${v.app.version}` : ''}
-            </Text>
-            <Text>
-              {w('화면', 'Screens')} {v.uiBuild} · {status(v.ui.state)}
-            </Text>
+            <SectionTitle icon={Download}>{w('앱 업데이트', 'App update')}</SectionTitle>
+            <Text>{w('현재 버전', 'Current version')} {v.appVersion}</Text>
+            <Text role="status">{status}</Text>
             {v.checkedAt && <Text type="supporting">{new Date(v.checkedAt).toLocaleString(lang)}</Text>}
             <ErrorNotice error={v.app.state === 'failed' ? v.app.error : v.ui.state === 'failed' ? v.ui.error : null} />
             <div className="actions">
@@ -1148,6 +1081,7 @@ function Updates({ api }: { api: AppApi }) {
                 label={w('업데이트 확인', 'Check for updates')}
                 icon={<Icon icon={RefreshCw} />}
                 isLoading={action.busy || v.checking}
+                isDisabled={busy}
                 onClick={() =>
                   void action.run(async () => {
                     await api.checkUpdates()
@@ -1155,51 +1089,33 @@ function Updates({ api }: { api: AppApi }) {
                   })
                 }
               />
-              {v.app.state === 'available' && (
-                <Button label={w('앱 업데이트 설치', 'Install app update')} icon={<Icon icon={Download} />} onClick={() => setAsk('app')} />
-              )}
-              {v.ui.state === 'ready' && (
-                <Button label={w('화면 업데이트 적용', 'Apply screen update')} icon={<Icon icon={Download} />} onClick={() => setAsk('ui')} />
+              {canApply && (
+                <Button label={w('업데이트 적용', 'Apply update')} icon={<Icon icon={Download} />} isDisabled={busy} onClick={() => setAsk(true)} />
               )}
             </div>
             {'changes' in v.app && v.app.changes && <pre className="exact-text">{v.app.changes}</pre>}
           </div>
         </Card>
       ) : null}
-      <Card>
-        <div className="stack">
-          <TextInput
-            label={w('업데이트 주소', 'Update address')}
-            startIcon={Globe}
-            value={address ?? settings.value?.updateAddress ?? ''}
-            onChange={setAddress}
-            description={w(
-              '기본 배포 주소를 사용하려면 비워 두십시오.',
-              'Leave empty to use the default release source.',
-            )}
-            width="100%"
-          />
-          <Button
-            label={w('주소 저장', 'Save address')}
-            isDisabled={action.busy || address === null}
-            onClick={() => void action.run(async () => setAddress(await api.setUpdateAddress(address ?? '')))}
-          />
-        </div>
-      </Card>
       <AlertDialog
-        isOpen={ask !== null}
-        onOpenChange={(o) => !o && setAsk(null)}
+        isOpen={ask}
+        onOpenChange={setAsk}
         title={w('업데이트를 적용하시겠습니까?', 'Apply the update?')}
         description={w(
-          '열린 창이 닫히거나 앱이 다시 시작될 수 있습니다.',
-          'Open windows may close and the app may restart.',
+          '업데이트를 적용하려면 앱을 다시 시작합니다. 진행 중인 작업을 먼저 마치십시오.',
+          'The app will restart to apply the update. Finish your work first.',
         )}
         actionLabel={w('적용', 'Apply')}
         cancelLabel={w('취소', 'Cancel')}
         onAction={() => {
-          const fn = ask === 'app' ? api.installAppUpdate : api.restartUi
-          setAsk(null)
-          void action.run(fn)
+          setAsk(false)
+          void action.run(async () => {
+            if (busy || !canApply) return
+            // Restarting after installation lets startup select the latest compatible assets.
+            if (v?.app.state === 'available') await api.installAppUpdate()
+            else await api.restartUi()
+            await resource.refresh()
+          })
         }}
       />
     </div>
@@ -1268,197 +1184,5 @@ function Storage({ api }: { api: AppApi }) {
         }}
       />
     </div>
-  )
-}
-
-function Origins({ api }: { api: AppApi }) {
-  const w = useWords()
-  const resource = useResource(api.getSettings, 5000)
-  const action = useAction()
-  const [removing, setRemoving] = useState<DeploymentView | null>(null)
-  const [clearing, setClearing] = useState<DeploymentView | null>(null)
-  const [cleared, setCleared] = useState<number | null>(null)
-  return (
-    <section className="stack">
-      <SectionTitle icon={MonitorSmartphone}>{w('연결된 화면', 'Connected screens')}</SectionTitle>
-      <Text type="supporting">
-        {w(
-          '일시 정지는 새 요청을 막습니다. 실행 중인 작업은 계속됩니다.',
-          'Pausing blocks new requests. Work already running continues.',
-        )}
-      </Text>
-      <ErrorNotice error={resource.error || action.error} />
-      {resource.value?.deployments.map((row) => (
-        <OriginRow
-          key={row.deploymentId}
-          api={api}
-          row={row}
-          refresh={resource.refresh}
-          onRemove={() => setRemoving(row)}
-          onClearHistory={() => setClearing(row)}
-        />
-      ))}
-      {cleared !== null && (
-        <Text role="status">{w(`대화 ${cleared}개를 지웠습니다.`, `Removed ${cleared} conversation(s).`)}</Text>
-      )}
-      {!resource.loading && !resource.value?.deployments.length && (
-        <Text>{w('아직 연결된 화면이 없습니다.', 'No screens have connected yet.')}</Text>
-      )}
-      <AlertDialog
-        isOpen={!!removing}
-        onOpenChange={(o) => !o && setRemoving(null)}
-        title={w('이 화면의 연결 정보를 지우시겠습니까?', 'Remove this screen’s connection?')}
-        description={removing?.deploymentId ?? ''}
-        actionLabel={w('제거', 'Remove')}
-        cancelLabel={w('취소', 'Cancel')}
-        onAction={() => {
-          const row = removing
-          setRemoving(null)
-          if (row)
-            void action.run(async () => {
-              await api.removeOrigin(row.deploymentId)
-              await resource.refresh()
-            })
-        }}
-      />
-      <AlertDialog
-        isOpen={!!clearing}
-        onOpenChange={(o) => !o && setClearing(null)}
-        title={w('이 화면의 대화 기록을 지우시겠습니까?', 'Clear this screen’s conversation history?')}
-        description={w(
-          '모든 대화와 그 메시지·첨부·권한 기록이 지워집니다. 앱의 데이터와 설정은 그대로입니다. 되돌릴 수 없습니다.',
-          'Every conversation goes, with its messages, attachments and permission records. The app’s own data and settings stay. This cannot be undone.',
-        )}
-        actionLabel={w('지우기', 'Clear')}
-        cancelLabel={w('취소', 'Cancel')}
-        onAction={() => {
-          const row = clearing
-          setClearing(null)
-          if (row) void action.run(async () => setCleared(await api.clearOriginHistory(row.deploymentId)))
-        }}
-      />
-    </section>
-  )
-}
-function OriginRow({
-  api,
-  row,
-  refresh,
-  onRemove,
-  onClearHistory,
-}: {
-  api: AppApi
-  row: DeploymentView
-  refresh: () => Promise<void>
-  onRemove: () => void
-  onClearHistory: () => void
-}) {
-  const w = useWords()
-  const action = useAction()
-  const [label, setLabel] = useState<string | null>(null)
-  // The app's own screen (design §10 Q19): its rows are the app's data, not connection info, so it
-  // is neither renamed, paused nor removed — only its conversations can be cleared.
-  if (row.deploymentId === BUNDLED_ORIGIN)
-    return (
-      <Card>
-        <div className="stack">
-          <Text>{row.label}</Text>
-          <pre className="exact-text">{row.deploymentId}</pre>
-          <div className="actions">
-            <Button
-              label={w('대화 기록 지우기', 'Clear conversation history')}
-              icon={<Icon icon={Trash2} />}
-              variant="ghost"
-              onClick={onClearHistory}
-            />
-          </div>
-        </div>
-      </Card>
-    )
-  return (
-    <Card>
-      <div className="stack">
-        <TextInput label={w('화면 이름', 'Screen label')} value={label ?? row.label} onChange={setLabel} width="100%" />
-        <pre className="exact-text">{row.deploymentId}</pre>
-        <div className="actions">
-          <Button
-            label={w('이름표 저장', 'Save label')}
-            isDisabled={label === null || action.busy}
-            onClick={() =>
-              void action.run(async () => {
-                await api.setOriginLabel(row.deploymentId, label ?? row.label)
-                setLabel(null)
-                await refresh()
-              })
-            }
-          />
-          <Button
-            label={row.status === 'paused' ? w('다시 연결', 'Resume') : w('일시 정지', 'Pause')}
-            icon={<Icon icon={row.status === 'paused' ? Play : Pause} />}
-            isDisabled={action.busy}
-            onClick={() =>
-              void action.run(async () => {
-                await api.pauseOrigin(row.deploymentId, row.status !== 'paused')
-                await refresh()
-              })
-            }
-          />
-          <Button label={w('연결 정보 제거', 'Remove connection')} icon={<Icon icon={Trash2} />} variant="ghost" onClick={onRemove} />
-        </div>
-        <ErrorNotice error={action.error} />
-      </div>
-    </Card>
-  )
-}
-function Diagnostics({ api }: { api: AppApi }) {
-  const w = useWords()
-  const caps = useResource(api.getCapabilities)
-  const metrics = useResource(api.getMetrics)
-  return (
-    <Collapsible defaultIsOpen={false} trigger={w('지원 기능과 진단', 'Capabilities and diagnostics')}>
-      <div className="stack">
-        <ErrorNotice error={caps.error || metrics.error} />
-        <Button
-          label={w('진단 새로 고침', 'Refresh diagnostics')}
-          icon={<Icon icon={RefreshCw} />}
-          onClick={() => {
-            void caps.refresh()
-            void metrics.refresh()
-          }}
-        />
-        <Text>
-          {w('프로토콜 버전', 'Protocol versions')}: {caps.value?.protocolVersions.join(', ') ?? '—'}
-        </Text>
-        <dl className="diagnostic-list">
-          {Object.entries(caps.value?.features ?? {}).map(([key, value]) => (
-            <div key={key}>
-              <dt>{key}</dt>
-              <dd>
-                {value === 'direct'
-                  ? w('지원', 'Supported')
-                  : value === 'native'
-                    ? w('이 컴퓨터에서 확인', 'On this computer')
-                    : w('미지원', 'Not supported')}
-              </dd>
-            </div>
-          ))}
-        </dl>
-        {metrics.value?.deployments.map((row) => (
-          <section key={row.deploymentId}>
-            <Text>{row.deploymentId}</Text>
-            <dl className="diagnostic-list">
-              {Object.entries(row)
-                .filter(([, v]) => typeof v === 'number' || v === null)
-                .map(([key, value]) => (
-                  <div key={key}>
-                    <dt>{key}</dt>
-                    <dd>{value ?? '—'}</dd>
-                  </div>
-                ))}
-            </dl>
-          </section>
-        ))}
-      </div>
-    </Collapsible>
   )
 }

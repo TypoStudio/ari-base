@@ -45,6 +45,9 @@ impl Text {
 pub struct AppFeature {
     /// The window's label and its page's name: window `label` shows the bundled `label.html`.
     pub label: &'static str,
+    /// Optional Documents subfolder used by this feature and by bundled CLI conversations.
+    /// A feature that sets this owns the folder; legacy global working-folder choices do not apply.
+    pub documents_folder: Option<&'static str>,
     /// What the window is called.
     pub name: Text,
     /// Inner size and minimum inner size, logical.
@@ -113,6 +116,7 @@ impl AppFeature {
 #[cfg(test)]
 pub(crate) const TEST_FEATURE: AppFeature = AppFeature {
     label: "board",
+    documents_folder: None,
     name: Text { ko: "보드", en: "Board" },
     size: (800.0, 600.0),
     min_size: (400.0, 300.0),

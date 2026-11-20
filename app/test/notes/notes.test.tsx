@@ -47,6 +47,79 @@ describe('notes window', () => {
     expect(screen.getByLabelText('Pinned')).toBeTruthy()
   })
 
+  it('detects a deleted file on focus and recreates it only when requested', async () => {
+    const f = show('notes')
+    await waitFor(() => expect(titleField().value).toBe('Reading list'))
+    f.removeFile('note_3')
+    act(() => window.dispatchEvent(new Event('focus')))
+    await screen.findByText('The note file was deleted')
+    expect(screen.getByRole('button', { name: 'Open conversation' }).getAttribute('aria-disabled')).toBe('true')
+    expect(screen.queryByRole('textbox', { name: 'Body' })).toBeNull()
+    expect(f.calls.some((c) => c.name === 'restoreNote')).toBe(false)
+    fireEvent.change(screen.getByRole('textbox', { name: 'Content to recreate' }), { target: { value: 'New content' } })
+    fireEvent.click(await row('Groceries'))
+    await screen.findByText(/Check the content, then recreate the file/)
+    expect((screen.getByRole('textbox', { name: 'Content to recreate' }) as HTMLTextAreaElement).value).toBe('New content')
+    await click('Recreate file')
+    await waitFor(() => expect(bodyField().value).toBe('New content'))
+    expect(f.calls).toContainEqual({ name: 'restoreNote', args: { id: 'note_3', body: 'New content' } })
+  })
+
+  it('keeps unsaved text when the file disappears and allows deleting the note', async () => {
+    const f = show('notes')
+    await waitFor(() => expect(titleField().value).toBe('Reading list'))
+    type(bodyField(), 'Unsaved text')
+    f.removeFile('note_3')
+    act(() => window.dispatchEvent(new Event('focus')))
+    const recovery = await screen.findByRole('textbox', { name: 'Content to recreate' }) as HTMLTextAreaElement
+    expect(recovery.value).toBe('Unsaved text')
+    expect(f.calls.some((c) => c.name === 'restoreNote')).toBe(false)
+    await click('Delete')
+    fireEvent.click(within(await screen.findByRole('alertdialog')).getByRole('button', { name: 'Delete' }))
+    await waitFor(() => expect(rowTitles()).not.toContain('Reading list'))
+  })
+
+  it('keeps an unsaved title and body after explicitly recreating a missing file', async () => {
+    const f = show('notes')
+    await waitFor(() => expect(titleField().value).toBe('Reading list'))
+    type(titleField(), 'Unsaved title')
+    type(bodyField(), 'Unsaved body')
+    f.removeFile('note_3')
+    act(() => window.dispatchEvent(new Event('focus')))
+    const recovery = await screen.findByRole('textbox', { name: 'Content to recreate' }) as HTMLTextAreaElement
+    expect(recovery.value).toBe('Unsaved body')
+    await click('Recreate file')
+    await waitFor(async () => expect(await f.notes.getNote('note_3')).toMatchObject({ title: 'Unsaved title', body: 'Unsaved body', fileMissing: false }), { timeout: 3000 })
+  })
+
+  it('reads external changes on focus without replacing unsaved text', async () => {
+    const f = show('notes')
+    await waitFor(() => expect(titleField().value).toBe('Reading list'))
+    await f.notes.updateNote('note_3', { body: 'Changed elsewhere' })
+    act(() => window.dispatchEvent(new Event('focus')))
+    await waitFor(() => expect(bodyField().value).toBe('Changed elsewhere'))
+    type(bodyField(), 'My unsaved text')
+    await f.notes.updateNote('note_3', { body: 'Another external change' })
+    act(() => window.dispatchEvent(new Event('focus')))
+    await act(async () => {})
+    expect(bodyField().value).toBe('My unsaved text')
+  })
+
+  it('shows the current note information and opens its conversation without a quote', async () => {
+    const f = show('notes')
+    await waitFor(() => expect(titleField().value).toBe('Reading list'))
+    const note = await f.notes.getNote('note_3')
+    expect(screen.getByText(`Created ${new Date(note.createdAt).toLocaleDateString('en')}`)).toBeTruthy()
+    expect(screen.getByText(`Size ${new TextEncoder().encode(note.body).length} B`)).toBeTruthy()
+    type(bodyField(), '한글')
+    expect(screen.getByText('Size 6 B')).toBeTruthy()
+    await click('Open conversation')
+    await waitFor(() => expect(f.calls.some((c) => c.name === 'openChat')).toBe(true))
+    const call = f.calls.find((c) => c.name === 'openChat')?.args as { quote?: string }
+    expect(call.quote).toBeUndefined()
+    expect(updates(f).at(-1)).toMatchObject({ id: note.id, body: '한글' })
+  })
+
   it('makes a note, names it and writes its Markdown body after a pause in typing', async () => {
     const f = show('notes')
     await row('Groceries')
@@ -132,22 +205,21 @@ describe('notes window', () => {
     expect(pin().getAttribute('aria-pressed')).toBe('false')
   })
 
-  it('has its pin, delete and folder as icon buttons at the end, and its save status right after the title', async () => {
+  it('puts note information, conversation, and tools above the title', async () => {
     show('notes')
     await waitFor(() => expect(titleField().value).toBe('Reading list'))
     const head = titleField().closest('header')!
-    const actions = head.querySelector('.actions')!
+    const actions = head.querySelector('.note-tools')!
     expect(within(actions as HTMLElement).getAllByRole('button').map((b) => b.getAttribute('aria-label'))).toEqual([
-      'Choose a work folder',
       'Pin',
+      'Choose a work folder',
       'Delete',
     ])
-    // The title and its status stand together, before the buttons.
-    const heading = titleField().closest('.note-heading')!
-    expect(within(heading as HTMLElement).getByRole('status').textContent).toBe('Saved')
-    expect(heading.nextElementSibling).toBe(actions)
-    // The field is sized by a copy of its text.
-    expect(heading.querySelector('.note-title-fit')?.getAttribute('data-text')).toBe('Reading list')
+    const toolbar = head.querySelector('.note-toolbar')!
+    expect(within(toolbar.querySelector('.note-info') as HTMLElement).getByRole('status').textContent).toBe('Saved')
+    expect(within(toolbar as HTMLElement).getByRole('button', { name: 'Open conversation' })).toBeTruthy()
+    expect(toolbar.nextElementSibling?.querySelector('input')).toBe(titleField())
+    expect(titleField().closest('.note-title-fit')?.getAttribute('data-text')).toBe('Reading list')
   })
 
   it('deletes a note only after the confirmation', async () => {
@@ -641,14 +713,14 @@ describe('the chat window', () => {
   })
 })
 
-describe('the memo window shows nothing of the agent until a line is pointed at', () => {
+describe('the memo window keeps agent setup out of the editor', () => {
   it.each(['ready', 'no-runner'] as const)('with %s, in English and Korean', async (state) => {
     for (const lang of ['en', 'ko'] as const) {
       const f = show('notes', state, lang)
       await screen.findByRole('button', { name: lang === 'ko' ? '새 메모' : 'New note' })
       await act(async () => {})
       expect(document.body.textContent).not.toMatch(runnerWords)
-      expect(document.body.textContent).not.toMatch(/agent|에이전트|Summar|요약|Conversations|대화/i)
+      expect(document.body.textContent).not.toMatch(/agent|에이전트|Summar|요약/i)
       expect(screen.queryByRole('navigation')).toBeNull()
       f.api.agent.dispose()
       document.body.innerHTML = ''
@@ -861,12 +933,8 @@ describe('optional modules', () => {
     }
   })
 
-  it('with the modules on, settings and home keep their server and standalone parts', async () => {
+  it('with the modules on, home keeps its standalone entry', async () => {
     setModules(['servers', 'standalone'])
-    show('settings')
-    await screen.findByRole('switch', { name: 'Keep window sign-ins' })
-    await screen.findByRole('heading', { name: 'Connected screens' })
-    document.body.innerHTML = ''
     show('home')
     await screen.findByRole('button', { name: 'Manage standalone' })
   })

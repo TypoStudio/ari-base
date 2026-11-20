@@ -373,6 +373,7 @@ pub fn run() {
             commands_settings::accounts_cancel_sign_in,
             commands_settings::accounts_status,
             commands_settings::accounts_remove,
+            commands_settings::accounts_set_name,
             commands_settings::accounts_set_tools,
             commands_settings::accounts_set_prices,
             commands_settings::accounts_models,
@@ -427,6 +428,7 @@ pub fn run() {
             notes::commands::notes_update,
             notes::commands::notes_delete,
             notes::commands::notes_set_chat,
+            notes::commands::notes_restore,
             // The memo window's way to the small chat window. Who may call it: `command_names::CHAT_NAV`.
             shell::app_windows::open_chat_window,
             // The chat window's page growing its window with its message box. Who may call it: `command_names::CHAT_WINDOW`.
@@ -628,6 +630,8 @@ pub fn run() {
                 Err(e) => eprintln!("[relay] 지난 명령 기록 정리 실패: {e}"),
             }
 
+            // App windows use this transport through IPC. A fork serving an external browser must
+            // also provide browser approval, origin liveness and session cleanup; see the dev guide §2.3.
             match tauri::async_runtime::block_on(async {
                 let host = transport::StorageHost::new(app.state::<SharedStorage>().slot())
                     // RLY-5-4: what makes a session-bound request of a paused server a 503.

@@ -62,6 +62,10 @@ impl RuntimeContext for TauriRuntimeContext {
         &self.events
     }
 
+    fn default_cwd(&self, origin: &str) -> Option<PathBuf> {
+        default_cwd_for(self, origin, crate::feature::app().documents_folder)
+    }
+
     fn app_file(&self, f: AppFile) -> PathBuf {
         app_file_path(&self.data_dir, &f)
     }
@@ -95,6 +99,20 @@ impl RuntimeContext for TauriRuntimeContext {
         let standalone = |_: &str| None;
         host_for(deployment_id, &self.app_tools, standalone)
     }
+}
+
+/// The feature's own document folder takes precedence over obsolete global preferences only for
+/// bundled conversations. Workspace-specific roots are still resolved first by sandbox::cwd_for.
+fn default_cwd_for(ctx: &dyn RuntimeContext, origin: &str, folder: Option<&str>) -> Option<PathBuf> {
+    if origin == super::origins::BUNDLED_ORIGIN {
+        if let Some(folder) = folder {
+            let storage = ctx.storage().ok()?;
+            let path = storage.documents_dir().join(folder);
+            let _ = std::fs::create_dir_all(&path);
+            return Some(path);
+        }
+    }
+    super::context::stored_default_cwd(ctx).ok().flatten().map(PathBuf::from)
 }
 
 /// Which host a conversation of `origin` gets: the in-app host `app` for the app's own pages
@@ -199,6 +217,18 @@ mod tests {
     use super::*;
     use crate::runtime::origins::BUNDLED_ORIGIN;
     use crate::runtime::toolhost::FakeToolHost;
+
+    #[test]
+    fn the_features_document_folder_replaces_old_global_defaults_for_bundled_conversations() {
+        use crate::runtime::test_ctx::InMemoryRuntimeContext;
+        let ctx = InMemoryRuntimeContext::new();
+        ctx.write_default_cwd("/obsolete/global/default");
+        let expected = ctx.storage().unwrap().documents_dir().join("AriMemo");
+        assert_eq!(default_cwd_for(&ctx, BUNDLED_ORIGIN, Some("AriMemo")), Some(expected.clone()));
+        assert!(expected.is_dir());
+        assert_eq!(default_cwd_for(&ctx, LIVE, Some("AriMemo")), Some(PathBuf::from("/obsolete/global/default")));
+        assert_eq!(default_cwd_for(&ctx, BUNDLED_ORIGIN, None), Some(PathBuf::from("/obsolete/global/default")));
+    }
 
     const LIVE: &str = "http://127.0.0.1:23456";
 

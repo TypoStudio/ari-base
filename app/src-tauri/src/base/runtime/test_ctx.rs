@@ -28,6 +28,7 @@ use super::native::{NativeConfirm, NativeDecision, NativeUi};
 
 pub struct InMemoryRuntimeContext {
     dir: TempDir,
+    _documents: TempDir,
     secrets: InMemorySecretStore,
     storage: SharedStorageSlot,
     events: EventSink,
@@ -65,9 +66,10 @@ impl InMemoryRuntimeContext {
 
     fn build(with_storage: bool) -> Self {
         let dir = tempfile::tempdir().expect("temp dir");
+        let documents = tempfile::tempdir().expect("documents dir");
         let secrets = InMemorySecretStore::new();
         let slot: SharedStorageSlot = if with_storage {
-            let storage = Storage::open_in(dir.path(), &secrets).expect("open storage");
+            let storage = Storage::open_in(dir.path(), &secrets).expect("open storage").with_documents_dir(documents.path().to_path_buf());
             Arc::new(Mutex::new(Some(storage)))
         } else {
             Arc::new(Mutex::new(None))
@@ -76,6 +78,7 @@ impl InMemoryRuntimeContext {
         let recorder = Mutex::new(events.subscribe(EventFilter::All));
         InMemoryRuntimeContext {
             dir,
+            _documents: documents,
             secrets,
             storage: slot,
             events,

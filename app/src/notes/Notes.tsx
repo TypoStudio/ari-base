@@ -23,6 +23,7 @@
 // the agent module's windows. When a tool changes a note the app tells this page
 // (`app-notes-changed`), and the list and the open note are read again.
 import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from 'react'
+import { Bot } from 'lucide-react'
 import { AgentLineButton, newConversationId, useAgentWorking, type AgentLine } from '@ari/agent-ui'
 import { AlertDialog } from '@astryxdesign/core/AlertDialog'
 import { Button } from '@astryxdesign/core/Button'
@@ -40,11 +41,19 @@ import { MarkdownEditor } from './MarkdownEditor'
 import { useDraft, type SaveState } from './useDraft'
 import './notes.css'
 
+function formatSize(bytes: number): string {
+  if (bytes < 1024) return `${bytes} B`
+  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`
+  return `${(bytes / (1024 * 1024)).toFixed(1)} MB`
+}
+
 addErrorTexts({
   invalid_note: [
     '제목은 1~200자, 내용은 20,000자까지 쓸 수 있습니다.',
     'A title takes 1 to 200 characters and a body up to 20,000.',
   ],
+  file_missing: ['메모 파일이 삭제되었습니다. 내용을 확인한 뒤 파일을 다시 만드십시오.', 'The note file was deleted. Check the content, then recreate the file.'],
+  file_exists: ['파일이 이미 있습니다. 창을 다시 열어 내용을 확인하십시오.', 'The file already exists. Reopen the note to check its content.'],
 })
 
 // To the agent, so in one language whatever the screen's is. Only the id goes in: a note's text is
@@ -69,9 +78,11 @@ const BODY_MAX = 100_000
 
 export function Notes({ api, notes }: { api: AppApi; notes: NotesApi }) {
   const w = useWords()
+  const lang = useLang()
   // The open note's text (the editor's root): where the line button follows the pointer.
   const [text, setText] = useState<HTMLElement | null>(null)
   const [query, setQuery] = useState('')
+  const [recoveryBody, setRecoveryBody] = useState('')
   const [searched, setSearched] = useState('')
   const list = useResource(useCallback(() => notes.listNotes(searched), [notes, searched]))
   const action = useAction()
@@ -122,15 +133,22 @@ export function Notes({ api, notes }: { api: AppApi; notes: NotesApi }) {
       void refresh()
       void readFolders()
       const d = draftRef.current
-      if (d.note && !d.dirty())
+      if (d.note)
         void notes.getNote(d.note.id).then(d.replace, (e) => {
           const gone = /^not_found\b/.test(e instanceof Error ? e.message : String(e))
           if (gone && !draftRef.current.dirty()) void draftRef.current.open(null)
         })
     }
     window.addEventListener('app-notes-changed', changed)
-    return () => window.removeEventListener('app-notes-changed', changed)
+    window.addEventListener('focus', changed)
+    return () => {
+      window.removeEventListener('app-notes-changed', changed)
+      window.removeEventListener('focus', changed)
+    }
   }, [notes, refresh, readFolders])
+  useEffect(() => {
+    if (draft.note?.fileMissing) setRecoveryBody(draft.body)
+  }, [draft.note?.id, draft.note?.fileMissing])
 
   // The window's tab reads the open note's title: the page keeps it in `document.title`, and the
   // app puts that on the tab (macOS, where 새 메모 탭 opens memo windows side by side).
@@ -256,7 +274,7 @@ export function Notes({ api, notes }: { api: AppApi; notes: NotesApi }) {
    * typed is stored first — the agent reads the note from the store — and nothing opens if it
    * cannot be. A note asked about for the first time gets its conversation's id here, and keeps it.
    */
-  const ask = (line: AgentLine) =>
+  const ask = (line?: AgentLine) =>
     void action.run(async () => {
       const shown = draft.note
       if (!shown) return
@@ -268,7 +286,7 @@ export function Notes({ api, notes }: { api: AppApi; notes: NotesApi }) {
       draft.stored(note)
       if (!note.chatId) return
       const list = (await readFolders()) ?? folders
-      await api.openChat({ ...topicFor({ ...note, chatId: note.chatId }, list), ...(line.text ? { quote: line.text } : {}) })
+      await api.openChat({ ...topicFor({ ...note, chatId: note.chatId }, list), ...(line?.text ? { quote: line.text } : {}) })
     })
 
   const rows = list.value ?? []
@@ -343,79 +361,105 @@ export function Notes({ api, notes }: { api: AppApi; notes: NotesApi }) {
         {draft.note ? (
           <>
             <header className="note-pane-head">
-              {/* The title is as wide as its text, and its status right after it. */}
-              <div className="note-heading">
-                <span className="note-title-fit" data-text={draft.title || w('제목', 'Title')}>
-                  <input
-                    ref={titleField}
-                    className="note-title"
-                    aria-label={w('제목', 'Title')}
-                    placeholder={w('제목', 'Title')}
-                    value={draft.title}
-                    maxLength={200}
-                    size={1}
-                    readOnly={held}
-                    onChange={(e) => draft.setTitle(e.target.value)}
-                  />
-                </span>
-                {held ? (
-                  <span className="save-status" role="status">
-                    <Text type="supporting" size="sm">
-                      {w('에이전트가 이 메모를 고치는 중입니다', 'The agent is working on this note')}
-                    </Text>
-                  </span>
-                ) : (
-                  <SaveStatus state={draft.state} />
-                )}
-              </div>
-              <div className="actions">
-                {folder ? (
-                  <DropdownMenu
-                    button={{
-                      label: folder.label ?? w('작업 폴더', 'Work folder'),
-                      tooltip: w(`작업 폴더: ${folder.label ?? ''}`, `Work folder: ${folder.label ?? ''}`),
-                      icon: <Icon icon={FolderIcon} />,
-                      size: 'sm',
-                      variant: 'ghost',
-                      className: 'note-folder',
-                      isDisabled: held,
-                    }}
-                    hasChevron={false}
-                    items={[
-                      { label: w('폴더 바꾸기', 'Change folder'), icon: FolderOpenIcon, onClick: () => changeFolder('pick') },
-                      { label: w('폴더 해제', 'Clear folder'), icon: FolderClearIcon, onClick: () => changeFolder('clear') },
-                    ]}
-                  />
-                ) : (
+              <div className="note-toolbar">
+                <div className="note-info">
+                  {!draft.note.fileMissing && <Text type="supporting" size="sm">{w('크기', 'Size')} {formatSize(new TextEncoder().encode(draft.body).length)}</Text>}
+                  <Text type="supporting" size="sm">{w('생성일', 'Created')} {new Date(draft.note.createdAt).toLocaleDateString(lang)}</Text>
+                  {draft.note.fileMissing ? <Text type="supporting" size="sm">{w('파일 삭제됨', 'File deleted')}</Text> : held ? (
+                    <span className="save-status" role="status">
+                      <Text type="supporting" size="sm">{w('에이전트가 이 메모를 고치는 중입니다', 'The agent is working on this note')}</Text>
+                    </span>
+                  ) : <SaveStatus state={draft.state} />}
+                </div>
+                <IconButton
+                  label={w('대화 창 열기', 'Open conversation')}
+                  tooltip={w('대화 창 열기', 'Open conversation')}
+                  icon={<Icon icon={Bot} />}
+                  size="sm"
+                  variant="ghost"
+                  isDisabled={draft.note.fileMissing}
+                  onClick={() => ask()}
+                />
+                <div className="note-tools">
                   <IconButton
-                    label={w('작업 폴더 고르기', 'Choose a work folder')}
-                    tooltip={w('작업 폴더 고르기', 'Choose a work folder')}
-                    icon={<Icon icon={FolderIcon} />}
+                    label={w('고정', 'Pin')}
+                    tooltip={draft.note.pinned ? w('고정 해제', 'Unpin') : w('고정', 'Pin')}
+                    aria-pressed={draft.note.pinned}
+                    icon={<Icon icon={draft.note.pinned ? PinnedIcon : PinIcon} />}
                     size="sm"
                     variant="ghost"
-                    isDisabled={held}
-                    onClick={() => changeFolder('pick')}
+                    onClick={() => draft.note && pin(draft.note)}
                   />
-                )}
-                <IconButton
-                  label={w('고정', 'Pin')}
-                  tooltip={draft.note.pinned ? w('고정 해제', 'Unpin') : w('고정', 'Pin')}
-                  aria-pressed={draft.note.pinned}
-                  icon={<Icon icon={draft.note.pinned ? PinnedIcon : PinIcon} />}
-                  size="sm"
-                  variant="ghost"
-                  onClick={() => draft.note && pin(draft.note)}
-                />
-                <IconButton
-                  label={w('삭제', 'Delete')}
-                  tooltip={w('삭제', 'Delete')}
-                  icon={<Icon icon={TrashIcon} />}
-                  size="sm"
-                  variant="ghost"
-                  onClick={() => setRemoving(draft.note)}
-                />
+                  {folder ? (
+                    <DropdownMenu
+                      button={{
+                        label: folder.label ?? w('작업 폴더', 'Work folder'),
+                        tooltip: w(`작업 폴더: ${folder.label ?? ''}`, `Work folder: ${folder.label ?? ''}`),
+                        icon: <Icon icon={FolderIcon} />,
+                        size: 'sm',
+                        variant: 'ghost',
+                        className: 'note-folder',
+                        isDisabled: held,
+                      }}
+                      hasChevron={false}
+                      items={[
+                        { label: w('폴더 바꾸기', 'Change folder'), icon: FolderOpenIcon, onClick: () => changeFolder('pick') },
+                        { label: w('폴더 해제', 'Clear folder'), icon: FolderClearIcon, onClick: () => changeFolder('clear') },
+                      ]}
+                    />
+                  ) : (
+                    <IconButton
+                      label={w('작업 폴더 고르기', 'Choose a work folder')}
+                      tooltip={w('작업 폴더 고르기', 'Choose a work folder')}
+                      icon={<Icon icon={FolderIcon} />}
+                      size="sm"
+                      variant="ghost"
+                      isDisabled={held}
+                      onClick={() => changeFolder('pick')}
+                    />
+                  )}
+                  <IconButton
+                    label={w('삭제', 'Delete')}
+                    tooltip={w('삭제', 'Delete')}
+                    icon={<Icon icon={TrashIcon} />}
+                    size="sm"
+                    variant="ghost"
+                    style={{ color: 'var(--color-text-error)' }}
+                    onClick={() => setRemoving(draft.note)}
+                  />
+                </div>
               </div>
+              <span className="note-title-fit" data-text={draft.title || w('제목', 'Title')}>
+                <input
+                  ref={titleField}
+                  className="note-title"
+                  aria-label={w('제목', 'Title')}
+                  placeholder={w('제목', 'Title')}
+                  value={draft.title}
+                  maxLength={200}
+                  size={1}
+                  readOnly={held || draft.note.fileMissing}
+                  onChange={(e) => draft.setTitle(e.target.value)}
+                />
+              </span>
             </header>
+            {draft.note.fileMissing ? (
+              <div className="note-recovery">
+                <Text weight="semibold">{w('메모 파일이 삭제되었습니다', 'The note file was deleted')}</Text>
+                <Text type="supporting">{w('내용을 다시 작성해 파일을 만들거나 메모를 삭제하십시오. 저장하지 않은 내용이 있으면 아래에 표시됩니다.', 'Write the content and create the file again, or delete the note. Any unsaved text is shown below.')}</Text>
+                <textarea aria-label={w('다시 작성할 내용', 'Content to recreate')} value={recoveryBody} disabled={action.busy} onChange={(e) => {
+                  setRecoveryBody(e.target.value)
+                  draft.setBody(e.target.value)
+                }} />
+                <Button label={w('파일 다시 만들기', 'Recreate file')} isDisabled={held || action.busy} onClick={() => {
+                  const note = draft.note
+                  if (note) void action.run(async () => {
+                    draft.restored(await notes.restoreNote(note.id, recoveryBody))
+                    await refresh()
+                  })
+                }} />
+              </div>
+            ) : <>
             <MarkdownEditor
               key={`${draft.note.id}:${draft.revision}`}
               label={w('내용', 'Body')}
@@ -425,6 +469,7 @@ export function Notes({ api, notes }: { api: AppApi; notes: NotesApi }) {
               isReadOnly={held}
             />
             <AgentLineButton container={text} onAsk={ask} />
+            </>}
           </>
         ) : (
           <div className="note-pane-empty">
@@ -494,7 +539,7 @@ function NoteRow({ row, active, onSelect }: { row: NoteSummary; active: boolean;
         <Text type="supporting" size="sm">
           <time dateTime={when.toISOString()}>{label}</time>
         </Text>
-        {row.excerpt && (
+        {row.fileMissing ? <Text type="supporting" size="sm">{w('파일 삭제됨', 'File deleted')}</Text> : row.excerpt && (
           <Text type="supporting" size="sm">
             {row.excerpt}
           </Text>

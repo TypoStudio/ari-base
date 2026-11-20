@@ -114,6 +114,7 @@ impl From<SecretError> for StorageError {
 /// The open store: one directory, one lock, one database, one key.
 pub struct Storage {
     dir: PathBuf,
+    documents_dir: PathBuf,
     conn: Connection,
     key: [u8; STORAGE_KEY_LEN],
     install_id: String,
@@ -135,12 +136,18 @@ impl std::fmt::Debug for Storage {
 impl Storage {
     /// Opens the store under this app's data directory, using the OS credential store.
     pub fn open(app: &tauri::AppHandle) -> Result<Storage, StorageError> {
+        use tauri::Manager;
         // The subfolder, not the bundle folder itself — see rule 1 in the module comment.
         let dir = data_dir(app).map_err(|e| StorageError::Io {
             path: PathBuf::from("app_data_dir"),
             source: std::io::Error::other(e.to_string()),
         })?;
-        Storage::open_in(&dir, &KeyringSecretStore::new())
+        let documents = app.path().document_dir().map_err(|e| StorageError::Io {
+            path: PathBuf::from("document_dir"), source: std::io::Error::other(e.to_string()),
+        })?;
+        let mut storage = Storage::open_in(&dir, &KeyringSecretStore::new())?;
+        storage.documents_dir = documents;
+        Ok(storage)
     }
 
     /// The testable half: an explicit directory and an injected credential store. Tests never touch
@@ -165,6 +172,8 @@ impl Storage {
 
         Ok(Storage {
             dir: dir.to_path_buf(),
+            // Explicit-directory stores keep user documents isolated too (tests never touch home).
+            documents_dir: dir.join("documents"),
             conn,
             key,
             install_id,
@@ -174,6 +183,17 @@ impl Storage {
 
     pub fn dir(&self) -> &Path {
         &self.dir
+    }
+
+    /// Injects the user document directory when embedding or testing the store.
+    pub fn with_documents_dir(mut self, directory: PathBuf) -> Self {
+        self.documents_dir = directory;
+        self
+    }
+
+    /// The OS user document directory; explicit-directory stores use an isolated equivalent.
+    pub fn documents_dir(&self) -> &Path {
+        &self.documents_dir
     }
 
     pub fn conn(&self) -> &Connection {

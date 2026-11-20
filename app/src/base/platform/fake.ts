@@ -352,7 +352,7 @@ export function createFakeApi(
       a.defaultMode = defaults.mode || undefined
       record('setAccountDefaults', { id, ...defaults })
     },
-    accountEnv: async (id) => Object.keys(envOf(id)).sort(),
+    accountEnv: async (id) => Object.entries(envOf(id)).sort(([a], [b]) => a < b ? -1 : a > b ? 1 : 0).map(([name, value]) => ({ name, value })),
     setAccountEnv: async (id, env) => {
       const old = envOf(id)
       const next: Record<string, string> = {}
@@ -363,8 +363,12 @@ export function createFakeApi(
       }
       envs[id] = next
       account(id).envCount = env.length
-      // Names only: a value never leaves the app, and the record is what a test reads.
+      // Keep values out of the fake call log, as in the app's logs.
       record('setAccountEnv', { id, env: env.map((e) => ({ name: e.name, set: e.value !== undefined })) })
+    },
+    setAccountName: async (id, name) => {
+      account(id).label = name
+      record('setAccountName', { id, name })
     },
     accountUsage: async () =>
       agents.accounts.map((a) => ({
@@ -374,10 +378,10 @@ export function createFakeApi(
         input: 12000,
         output: 2400,
       })),
-    adoptRunner: async (key) => {
+    adoptRunner: async (key, name) => {
       const d = agents.detected.find((d) => d.key === key)
       if (!d) throw new Error('runner_not_found')
-      const added = await api.addAccount({ provider: d.provider as 'ollama', name: d.name, endpoint: d.baseUrl })
+      const added = await api.addAccount({ provider: d.provider as 'ollama', name: name?.trim() || d.name, endpoint: d.baseUrl })
       d.registered = true
       account(added.id).models = d.models?.length ? [...d.models] : await api.accountModels(added.id)
       return added.id
@@ -408,6 +412,10 @@ export function createFakeApi(
           baseUrl: 'http://127.0.0.1:8317/v1',
           models: [],
           needsKey: true,
+        },
+        {
+          key: 'cli:claude', name: 'Claude Code', provider: 'claude', kind: 'cli',
+          registered: agents.accounts.some((a) => a.kind === 'cli' && a.provider === 'claude'),
         },
       ]
       record('detectRunners')

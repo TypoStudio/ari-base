@@ -10,13 +10,12 @@
 //!    (`runtime::toolhost::app`) and reached only through the one gate, which asks before a write.
 //! 4. **Screen** — `app/src/notes/Notes.tsx` (`notes.html`).
 //!
-//! A note is a title and a Markdown body, stored as the user wrote them. Storage: table `notes`
+//! A note is a title and a Markdown body, stored as the user wrote them. Bodies are `.md` files
+//! in Documents/AriMemo; table `notes` stores metadata
 //! (schema v3, v4 added `pinned`), filed under the app's own origin [`ORIGIN`] like every other row
-//! of the bundled screens. What the user wrote is one sealed value (`note_blob`, AES-GCM under the
-//! storage key, `(origin, id)` in the associated data); the clear columns are the id, two times and
-//! the pin. There is no other copy on disk — no search index either: [`list`] with a query opens
-//! every note of the origin in memory and matches there, which is quick for a personal collection
-//! (thousands of notes) and is what keeps the text sealed.
+//! of the bundled screens. The title and conversation id remain sealed (`note_blob`); ids, times
+//! and pin are clear columns. Legacy sealed bodies migrate on read, only after their Markdown file
+//! is safely created. A missing file is a visible state and never an empty document to autosave.
 //!
 //! The conversation a note's line chat holds (`chat_id`) is sealed with the text and is the screen's
 //! alone: the agent's tools neither show nor take it.
@@ -27,6 +26,7 @@
 pub mod command_names;
 pub mod commands;
 pub mod tools;
+mod files;
 
 use std::sync::OnceLock;
 use std::time::Duration;
@@ -45,6 +45,7 @@ use crate::storage::Storage;
 /// its table. The crate root hands it to the base (`crate::APP_FEATURE`).
 pub const FEATURE: AppFeature = AppFeature {
     label: "notes",
+    documents_folder: Some("AriMemo"),
     name: Text { ko: "메모", en: "Notes" },
     size: (960.0, 680.0),
     min_size: (560.0, 420.0),
@@ -121,6 +122,7 @@ pub struct Note {
     pub title: String,
     /// Markdown, exactly as written.
     pub body: String,
+    pub file_missing: bool,
     pub pinned: bool,
     /// The id of the conversation the memo window's small chat holds about this note, once it has
     /// one. Set by the screen (`notes_set_chat`), never by the agent, and not given to it.
@@ -137,6 +139,7 @@ pub struct NoteSummary {
     pub id: String,
     pub title: String,
     pub excerpt: String,
+    pub file_missing: bool,
     pub pinned: bool,
     pub created_at: u64,
     pub updated_at: u64,
@@ -147,7 +150,10 @@ pub struct NoteSummary {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 struct Sealed {
     title: String,
-    body: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    file_name: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    body: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     chat_id: Option<String>,
 }
@@ -180,6 +186,8 @@ pub enum NoteError {
     /// A field outside its rule; the text says which.
     Invalid(String),
     NotFound,
+    FileMissing,
+    FileExists,
     /// The store is closed or refused.
     Unavailable(String),
 }
@@ -189,6 +197,8 @@ impl NoteError {
         match self {
             NoteError::Invalid(_) => "invalid_note",
             NoteError::NotFound => "not_found",
+            NoteError::FileMissing => "file_missing",
+            NoteError::FileExists => "file_exists",
             NoteError::Unavailable(_) => "unavailable",
         }
     }
@@ -199,6 +209,8 @@ impl std::fmt::Display for NoteError {
         match self {
             NoteError::Invalid(why) => write!(f, "{why}"),
             NoteError::NotFound => write!(f, "no such note"),
+            NoteError::FileMissing => write!(f, "the Markdown file was deleted; recreate it explicitly or delete the note"),
+            NoteError::FileExists => write!(f, "a Markdown file already exists; reload it before making changes"),
             NoteError::Unavailable(why) => write!(f, "the store is unavailable: {why}"),
         }
     }
@@ -221,7 +233,7 @@ fn check(sealed: &Sealed) -> Result<(), NoteError> {
         return Err(NoteError::Invalid("title must not be blank".into()));
     }
     check_len("title", &sealed.title, 1, TITLE_MAX)?;
-    check_len("body", &sealed.body, 0, BODY_MAX)
+    check_len("body", sealed.body.as_deref().unwrap_or_default(), 0, BODY_MAX)
 }
 
 fn now_ms() -> u64 {
@@ -246,6 +258,20 @@ fn open(storage: &Storage, id: &str, blob: &[u8]) -> Result<Sealed, NoteError> {
     serde_json::from_slice(&plain).map_err(unavailable)
 }
 
+fn metadata(storage: &Storage, id: &str) -> Result<Option<Sealed>, NoteError> {
+    let blob: Option<Vec<u8>> = storage.conn().query_row(
+        "SELECT note_blob FROM notes WHERE origin=?1 AND id=?2", rusqlite::params![ORIGIN,id], |row| row.get(0),
+    ).optional().map_err(unavailable)?;
+    blob.map(|blob| open(storage, id, &blob)).transpose()
+}
+
+fn reserved_names(storage: &Storage, except: &str) -> Result<std::collections::HashSet<String>, NoteError> {
+    let mut statement = storage.conn().prepare("SELECT id,note_blob FROM notes WHERE origin=?1 AND id!=?2").map_err(unavailable)?;
+    let rows = statement.query_map(rusqlite::params![ORIGIN,except], |row| Ok((row.get::<_,String>(0)?,row.get::<_,Vec<u8>>(1)?)))
+        .map_err(unavailable)?.collect::<Result<Vec<_>,_>>().map_err(unavailable)?;
+    rows.into_iter().map(|(id,blob)| Ok(open(storage, &id, &blob)?.file_name.unwrap_or_else(|| format!("{id}.md")))).collect()
+}
+
 /// Every note of the origin, opened, in the list's order: pinned first, then the last edited.
 fn all(storage: &Storage) -> Result<Vec<Note>, NoteError> {
     let mut stmt = storage
@@ -262,12 +288,34 @@ fn all(storage: &Storage) -> Result<Vec<Note>, NoteError> {
         .map_err(unavailable)?
         .collect::<Result<Vec<_>, _>>()
         .map_err(unavailable)?;
-    rows.into_iter()
-        .map(|(id, created, updated, pinned, blob)| {
-            let Sealed { title, body, chat_id } = open(storage, &id, &blob)?;
-            Ok(Note { id, title, body, pinned, chat_id, created_at: created as u64, updated_at: updated as u64 })
-        })
-        .collect()
+    rows.into_iter().map(|(id, created, updated, pinned, blob)| {
+        materialize(storage, &id, created as u64, updated as u64, pinned, &blob)
+    }).collect()
+}
+
+fn materialize(storage: &Storage, id: &str, created_at: u64, updated_at: u64, pinned: bool, blob: &[u8]) -> Result<Note, NoteError> {
+    let mut metadata = open(storage, id, blob)?;
+    let migrate = metadata.body.is_some() || metadata.file_name.is_none();
+    if let Some(legacy) = metadata.body.as_deref() {
+        match files::read(storage, id)? {
+            None => files::write(storage, id, legacy, true)?,
+            Some(existing) if existing == legacy => files::sync(storage)?,
+            Some(_) => return Err(NoteError::FileExists),
+        }
+    }
+    if migrate {
+        let old_path = files::path(storage, id)?;
+        if metadata.file_name.is_none() {
+            metadata.file_name = Some(files::link_for_title(storage, id, &metadata.title, created_at)?.unwrap_or_else(|| format!("{id}.md")));
+        }
+        // Publish and sync before removing the old body or committing the new filename.
+        metadata.body = None;
+        let migrated = seal(storage, id, &metadata)?;
+        storage.conn().execute("UPDATE notes SET note_blob = ?3 WHERE origin = ?1 AND id = ?2", rusqlite::params![ORIGIN, id, migrated]).map_err(unavailable)?;
+        if let Some(name) = &metadata.file_name { files::cleanup_link(storage, &old_path, name)?; }
+    }
+    let body = files::read(storage, id)?;
+    Ok(Note { id: id.into(), title: metadata.title, file_missing: body.is_none(), body: body.unwrap_or_default(), pinned, chat_id: metadata.chat_id, created_at, updated_at })
 }
 
 /// Whether `note` matches every word of `query`, in its title or its body, ignoring case.
@@ -321,6 +369,7 @@ fn excerpt(body: &str) -> String {
 fn summary(note: Note) -> NoteSummary {
     NoteSummary {
         excerpt: excerpt(&note.body),
+        file_missing: note.file_missing,
         id: note.id,
         title: note.title,
         pinned: note.pinned,
@@ -354,49 +403,73 @@ pub fn get(storage: &Storage, id: &str) -> Result<Option<Note>, NoteError> {
         )
         .optional()
         .map_err(unavailable)?;
-    row.map(|(created, updated, pinned, blob)| {
-        let Sealed { title, body, chat_id } = open(storage, id, &blob)?;
-        Ok(Note { id: id.to_string(), title, body, pinned, chat_id, created_at: created as u64, updated_at: updated as u64 })
-    })
-    .transpose()
+    row.map(|(created, updated, pinned, blob)| materialize(storage, id, created as u64, updated as u64, pinned, &blob)).transpose()
 }
 
 /// Adds a note. The origin's row must exist (the commands make sure of it; a tool call comes from a
 /// conversation of that origin, which has one).
 pub fn add(storage: &Storage, new: NewNote) -> Result<Note, NoteError> {
-    let sealed = Sealed { title: new.title, body: new.body, chat_id: None };
+    let mut sealed = Sealed { title: new.title, file_name: None, body: Some(new.body), chat_id: None };
     check(&sealed)?;
     let id = new_id();
     let now = now_ms();
+    let body = sealed.body.take().unwrap_or_default();
+    let name = files::create_for_title(storage, &id, &sealed.title, now, &body)?;
+    sealed.file_name = Some(name.clone());
     let blob = seal(storage, &id, &sealed)?;
-    storage
-        .conn()
-        .execute(
-            "INSERT INTO notes (origin, id, created_at_ms, updated_at_ms, note_blob) VALUES (?1, ?2, ?3, ?3, ?4)",
-            rusqlite::params![ORIGIN, id, now as i64, blob],
-        )
-        .map_err(unavailable)?;
-    Ok(Note { id, title: sealed.title, body: sealed.body, pinned: false, chat_id: None, created_at: now, updated_at: now })
+    if let Err(e) = storage.conn().execute(
+        "INSERT INTO notes (origin, id, created_at_ms, updated_at_ms, note_blob) VALUES (?1, ?2, ?3, ?3, ?4)",
+        rusqlite::params![ORIGIN, id, now as i64, blob],
+    ) {
+        let _ = files::remove_named(storage, &name);
+        return Err(unavailable(e));
+    }
+    Ok(Note { id, title: sealed.title, body, file_missing: false, pinned: false, chat_id: None, created_at: now, updated_at: now })
 }
 
-/// Changes a note's title, body or pin.
+/// Metadata edits never create a missing file. Normal body writes require an existing file.
 pub fn update(storage: &Storage, id: &str, patch: NotePatch) -> Result<Note, NoteError> {
     let current = get(storage, id)?.ok_or(NoteError::NotFound)?;
+    let stored = metadata(storage, id)?.ok_or(NoteError::NotFound)?;
+    let old_path = files::path(storage, id)?;
+    let renamed = patch.title.as_ref().is_some_and(|title| *title != current.title);
+    if current.file_missing && patch.body.is_some() { return Err(NoteError::FileMissing); }
     let edited = patch.title.as_ref().is_some_and(|t| *t != current.title)
         || patch.body.as_ref().is_some_and(|b| *b != current.body);
-    let sealed = Sealed { title: patch.title.unwrap_or(current.title), body: patch.body.unwrap_or(current.body), chat_id: current.chat_id };
+    let mut sealed = Sealed { title: patch.title.unwrap_or(current.title), file_name: stored.file_name, body: patch.body.clone(), chat_id: current.chat_id };
     check(&sealed)?;
+    let body_change = patch.body;
+    sealed.body = None;
     let pinned = patch.pinned.unwrap_or(current.pinned);
     let updated_at = if edited { now_ms().max(current.updated_at + 1) } else { current.updated_at };
+    if let Some(body) = body_change {
+        let on_disk = files::read(storage, id)?.ok_or(NoteError::FileMissing)?;
+        if on_disk != current.body { return Err(NoteError::FileExists); }
+        if body != current.body { files::write(storage, id, &body, false)?; }
+    }
+    if renamed && !current.file_missing {
+        if let Some(name) = files::link_for_title(storage, id, &sealed.title, current.created_at)? { sealed.file_name = Some(name); }
+    }
     let blob = seal(storage, id, &sealed)?;
-    storage
-        .conn()
-        .execute(
-            "UPDATE notes SET note_blob = ?3, updated_at_ms = ?4, pinned = ?5 WHERE origin = ?1 AND id = ?2",
-            rusqlite::params![ORIGIN, id, blob, updated_at as i64, pinned],
-        )
-        .map_err(unavailable)?;
-    Ok(Note { id: id.to_string(), title: sealed.title, body: sealed.body, pinned, chat_id: sealed.chat_id, created_at: current.created_at, updated_at })
+    storage.conn().execute(
+        "UPDATE notes SET note_blob = ?3, updated_at_ms = ?4, pinned = ?5 WHERE origin = ?1 AND id = ?2",
+        rusqlite::params![ORIGIN, id, blob, updated_at as i64, pinned],
+    ).map_err(unavailable)?;
+    if let Some(name) = &sealed.file_name { files::cleanup_link(storage, &old_path, name)?; }
+    get(storage, id)?.ok_or(NoteError::NotFound)
+}
+
+/// Recreates only a missing body, by an explicit user action; a file restored elsewhere wins.
+pub fn restore(storage: &Storage, id: &str, body: String) -> Result<Note, NoteError> {
+    let note = get(storage, id)?.ok_or(NoteError::NotFound)?;
+    if !note.file_missing { return Err(NoteError::FileExists); }
+    check_len("body", &body, 0, BODY_MAX)?;
+    let mut stored = metadata(storage, id)?.ok_or(NoteError::NotFound)?;
+    stored.file_name = Some(files::create_for_title(storage, id, &note.title, note.created_at, &body)?);
+    let updated = now_ms().max(note.updated_at + 1);
+    let blob = seal(storage, id, &stored)?;
+    storage.conn().execute("UPDATE notes SET updated_at_ms = ?3, note_blob=?4 WHERE origin = ?1 AND id = ?2", rusqlite::params![ORIGIN, id, updated as i64, blob]).map_err(unavailable)?;
+    get(storage, id)?.ok_or(NoteError::NotFound)
 }
 
 /// Keeps `chat_id`, a conversation id, with a note. Not an edit: the note's place in the list (`updated_at`)
@@ -421,17 +494,21 @@ fn keep_chat(storage: &Storage, id: &str, chat_id: &str, replace: bool) -> Resul
     if current.chat_id.is_some() && !replace {
         return Ok(current);
     }
-    let sealed = Sealed { title: current.title, body: current.body, chat_id: Some(chat_id.to_string()) };
+    let mut sealed = metadata(storage, id)?.ok_or(NoteError::NotFound)?;
+    sealed.chat_id = Some(chat_id.to_string());
     let blob = seal(storage, id, &sealed)?;
     storage
         .conn()
         .execute("UPDATE notes SET note_blob = ?3 WHERE origin = ?1 AND id = ?2", rusqlite::params![ORIGIN, id, blob])
         .map_err(unavailable)?;
-    Ok(Note { id: id.to_string(), title: sealed.title, body: sealed.body, pinned: current.pinned, chat_id: sealed.chat_id, created_at: current.created_at, updated_at: current.updated_at })
+    Ok(Note { chat_id: sealed.chat_id, ..current })
 }
 
 /// Deletes a note; `false` when there was none.
 pub fn delete(storage: &Storage, id: &str) -> Result<bool, NoteError> {
+    // Migrate first if needed, so deleting an unmigrated record does not strand its body.
+    if get(storage, id)?.is_none() { return Ok(false); }
+    files::remove(storage, id)?;
     let n = storage
         .conn()
         .execute("DELETE FROM notes WHERE origin = ?1 AND id = ?2", rusqlite::params![ORIGIN, id])

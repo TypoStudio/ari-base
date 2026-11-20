@@ -17,6 +17,8 @@ export interface AppAgentOptions {
 }
 
 export function createAppAgent(opts: AppAgentOptions = {}): AgentSide {
+  // A fork serving an ordinary browser must supply a browser connection path as well as a
+  // app-side approval and lifetime policy; enabling standalone alone does not provide one.
   const invoke = opts.invoke === undefined ? appInvoke() : opts.invoke
   const target = createTargetStore({ invoke })
   return createStoreAgent({

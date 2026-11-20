@@ -593,9 +593,18 @@ pub fn accounts_cancel_sign_in(id: String) -> bool {
 pub async fn accounts_status(app: AppHandle, id: String) -> Result<serde_json::Value, IpcError> {
     let runtime = runtime_of(&app)?;
     crate::runtime::accounts::manage::status(runtime.as_ref(), &id).await?;
+    crate::runtime::accounts::quota::refresh(runtime.as_ref(), &id).await;
     let runner = crate::runtime::runners::find(runtime.as_ref(), &id)
         .await
         .map_err(crate::runtime::accounts::manage::AccountError::from)?;
+    Ok(crate::runtime::accounts::manage::view(&runner))
+}
+
+/// Changes only the user-visible account label; identity, authentication and environment stay.
+#[tauri::command]
+pub async fn accounts_set_name(app: AppHandle, id: String, name: String) -> Result<serde_json::Value, IpcError> {
+    let runtime=runtime_of(&app)?;
+    let runner=crate::runtime::accounts::manage::set_name(runtime.as_ref(),&id,&name).await?;
     Ok(crate::runtime::accounts::manage::view(&runner))
 }
 
@@ -663,16 +672,15 @@ pub async fn accounts_set_defaults(
     Ok(crate::runtime::accounts::manage::view(&runner))
 }
 
-/// The names of a CLI account's environment variables → `["ANTHROPIC_API_KEY", …]`. Never values.
+/// Settings-editor environment entries, including the actual values. Other account projections remain masked.
 #[tauri::command]
-pub async fn accounts_env(app: AppHandle, id: String) -> Result<Vec<String>, IpcError> {
+pub async fn accounts_env(app: AppHandle, id: String) -> Result<Vec<crate::runtime::accounts::manage::EnvEntry>, IpcError> {
     let runtime = runtime_of(&app)?;
     Ok(crate::runtime::accounts::manage::env_names(runtime.as_ref(), &id).await?)
 }
 
 /// `env: [{ name, value? }]` — a CLI account's whole environment; an entry without a value keeps
-/// the stored one. Answers nothing: the row's projection carries the values of names that do not
-/// read like a secret, and this window shows names only.
+/// the stored one. Answers nothing; the dedicated editor reads values through `accounts_env`.
 #[tauri::command]
 pub async fn accounts_set_env(
     app: AppHandle,

@@ -80,7 +80,10 @@ export function createStoreAgent(deps: StoreAgentDeps): AgentSide {
   // list may have grown meanwhile. A conversation started in another window (the chat window's, seen
   // from a window that holds its subject still) is known here from then on, with its state.
   const onVisible = () => {
-    if (typeof document === 'undefined' || document.visibilityState === 'visible') void sessions.refreshList()
+    if (typeof document === 'undefined' || document.visibilityState === 'visible') {
+      void sessions.refreshList()
+      void sessions.refreshRunners().catch(() => {})
+    }
   }
   if (typeof document !== 'undefined') document.addEventListener('visibilitychange', onVisible)
   if (typeof window !== 'undefined') window.addEventListener('focus', onVisible)

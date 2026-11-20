@@ -193,8 +193,8 @@ it('binds all eight native account commands with masked row mapping and exact ar
   expect(await api.accountModels('rnr_local')).toEqual(['sonnet', 'opus'])
   expect(await api.setAccountModels('rnr_local', ['opus'])).toBeUndefined()
   expect(await api.setAccountDefaults('rnr_local', { effort: 'high', mode: '' })).toBeUndefined()
-  ipc.mockResolvedValue(['X_API_KEY'])
-  expect(await api.accountEnv('rnr_local')).toEqual(['X_API_KEY'])
+  ipc.mockResolvedValue([{ name: 'X_API_KEY', value: 'v' }])
+  expect(await api.accountEnv('rnr_local')).toEqual([{ name: 'X_API_KEY', value: 'v' }])
   const env = [{ name: 'X_API_KEY' }, { name: 'Y_API_KEY', value: 'v' }]
   expect(await api.setAccountEnv('rnr_local', env)).toBeUndefined()
   const usage = [{ accountId: 'rnr_local', model: 'm', day: '2026-11-18', records: 1, input: 10, output: 2, cacheRead: 0, cacheWrite: 0 }]

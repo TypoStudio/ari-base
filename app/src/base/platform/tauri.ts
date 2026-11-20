@@ -91,6 +91,7 @@ export function createTauriApi(
     setAccountDefaults: async (id, { effort, mode }) => { await ipc('accounts_set_defaults', { id, effort, mode }) },
     accountEnv: (id) => ipc('accounts_env', { id }),
     setAccountEnv: async (id, env) => { await ipc('accounts_set_env', { id, env }) },
+    setAccountName: async (id, name) => { await ipc('accounts_set_name', { id, name }) },
     // The app's own check, with what the agent's program said — `runners.test` gives a page only a
     // fixed sentence, and this window is on the computer the program runs on.
     testAccount: async (id) => {
@@ -103,16 +104,19 @@ export function createTauriApi(
     // runners.add for an unmanaged detected runner. A CLI is registered with no models of its own,
     // so it is given the ones it can be asked for (its aliases, its own list) — as an HTTP server
     // added by hand gets its server's. Not having them is no failure of the add.
-    adoptRunner: async (key) => {
-      const id = await protocol.adoptRunner(key)
-      try {
-        if (!accountView(await ipc('accounts_status', { id })).models.length) {
-          const models: string[] = await ipc('accounts_models', { id })
-          if (models.length) await ipc('accounts_set_models', { id, models })
+    adoptRunner: async (key, name) => {
+      const id = await protocol.adoptRunner(key, name)
+      void (async () => {
+        try {
+          if (!accountView(await ipc('accounts_status', { id })).models.length) {
+            const models: string[] = await ipc('accounts_models', { id })
+            if (models.length && !accountView(await ipc('accounts_status', { id })).models.length)
+              await ipc('accounts_set_models', { id, models })
+          }
+        } catch {
+          // The model chooser on its row is the way to set them.
         }
-      } catch {
-        // The model chooser on its row is the way to set them.
-      }
+      })()
       return id
     },
     pickDefaultFolder: protocol.pickDefaultFolder, // settings.pick-default-cwd; native folder dialog.

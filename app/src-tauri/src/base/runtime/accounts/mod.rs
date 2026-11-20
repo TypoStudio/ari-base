@@ -13,6 +13,7 @@ pub mod manage;
 pub mod model;
 #[cfg(unix)]
 mod private_fs;
+pub mod quota;
 #[cfg(unix)]
 pub mod templates;
 pub mod usage;
@@ -52,7 +53,9 @@ pub fn provider_of(runner_type: &str) -> Option<templates::Provider> {
 /// `<data>/accounts/<first 32 hex of SHA-256(id)>` for a managed runner (plan §5.2), or `None`
 /// when the id is not one a path may be derived from. `app_data` is the canonical data directory.
 pub fn directory_for(app_data: &Path, runner_id: &str) -> Option<PathBuf> {
-    identity::AccountId::parse(runner_id).ok().map(|id| id.directory(app_data))
+    identity::AccountId::parse(runner_id)
+        .ok()
+        .map(|id| id.directory(app_data))
 }
 
 fn is_managed(runner: &CliRunner) -> bool {
@@ -69,8 +72,7 @@ struct Pin {
     keep_if_set: bool,
 }
 
-/// What the account model does to a child's environment (plan §5.2). Applied **after** the
-/// runner's own `env` at every spawn site, so the app's values win. It does not clear the
+/// What the account model does to a child's environment (plan §5.2). Applied at every spawn site, with explicit user values applied last. It does not clear the
 /// environment: a spawn site sets things this model must keep (`PATH`, a session's `CODEX_HOME`).
 /// It removes what must not reach the child — from the app's own environment and from anything set
 /// before it — and then sets the account's configuration root.
@@ -80,6 +82,7 @@ pub struct SpawnEnv {
     subscription: bool,
     /// The runner's own variable names (upper case): a managed account keeps its own credential.
     own: Vec<String>,
+    user: HashMap<String, String>,
     pin: Option<Pin>,
 }
 
@@ -111,10 +114,25 @@ impl SpawnEnv {
         }
         // The app user's home stays (a CLI needs one); every other root, endpoint, proxy and
         // certificate variable goes, so the login is neither relocated nor sent elsewhere.
-        if matches!(upper.as_str(), "HOME" | "USERPROFILE" | "APPDATA" | "LOCALAPPDATA") {
+        if matches!(
+            upper.as_str(),
+            "HOME" | "USERPROFILE" | "APPDATA" | "LOCALAPPDATA"
+        ) {
             return false;
         }
-        environment::refused_key(key, true)
+        matches!(
+            upper.as_str(),
+            "HTTP_PROXY"
+                | "HTTPS_PROXY"
+                | "ALL_PROXY"
+                | "NO_PROXY"
+                | "NODE_EXTRA_CA_CERTS"
+                | "SSL_CERT_FILE"
+                | "SSL_CERT_DIR"
+                | "XDG_CONFIG_HOME"
+                | "XDG_DATA_HOME"
+                | "XDG_CACHE_HOME"
+        )
     }
 
     pub fn apply(&self, cmd: &mut tokio::process::Command) {
@@ -124,7 +142,12 @@ impl SpawnEnv {
             .map(|(k, v)| (k.to_os_string(), v.is_some()))
             .collect();
         let mut names: Vec<OsString> = std::env::vars_os().map(|(k, _)| k).collect();
-        names.extend(explicit.iter().filter(|(_, set)| **set).map(|(k, _)| k.clone()));
+        names.extend(
+            explicit
+                .iter()
+                .filter(|(_, set)| **set)
+                .map(|(k, _)| k.clone()),
+        );
         names.sort();
         names.dedup();
         for name in names {
@@ -138,10 +161,16 @@ impl SpawnEnv {
             }
         }
         if let Some(pin) = &self.pin {
-            let already = explicit.get(&OsString::from(&pin.key)).copied().unwrap_or(false);
+            let already = explicit
+                .get(&OsString::from(&pin.key))
+                .copied()
+                .unwrap_or(false);
             if !(pin.keep_if_set && already) {
                 cmd.env(&pin.key, &pin.value);
             }
+        } // Explicit environment choices are the final layer, including HOME/PATH/config roots.
+        for (key, value) in &self.user {
+            cmd.env(key, value);
         }
     }
 }
@@ -150,9 +179,19 @@ impl SpawnEnv {
 /// none of them from the app's environment; its own record may still set its key.
 fn inherited_vendor_variable(upper: &str) -> bool {
     const PREFIXES: &[&str] = &[
-        "ANTHROPIC_", "CLAUDE_", "CODEX_", "OPENAI_", "GEMINI_", "GOOGLE_", "VERTEX", "AWS_", "AZURE_",
+        "ANTHROPIC_",
+        "CLAUDE_",
+        "CODEX_",
+        "OPENAI_",
+        "GEMINI_",
+        "GOOGLE_",
+        "VERTEX",
+        "AWS_",
+        "AZURE_",
     ];
-    PREFIXES.iter().any(|p| upper.starts_with(p)) || upper.ends_with("_TOKEN") || upper.ends_with("_SECRET")
+    PREFIXES.iter().any(|p| upper.starts_with(p))
+        || upper.ends_with("_TOKEN")
+        || upper.ends_with("_SECRET")
 }
 
 /// The coded rejection a spawn of a managed account answers when its directory cannot be made or
@@ -168,7 +207,10 @@ fn dir_unavailable(why: &str) -> String {
 /// remove each other's template files mid-write).
 fn prepare_lock(dir: &Path) -> Arc<Mutex<()>> {
     static LOCKS: OnceLock<Mutex<HashMap<PathBuf, Arc<Mutex<()>>>>> = OnceLock::new();
-    let mut locks = LOCKS.get_or_init(Default::default).lock().expect("account locks");
+    let mut locks = LOCKS
+        .get_or_init(Default::default)
+        .lock()
+        .expect("account locks");
     Arc::clone(locks.entry(dir.to_path_buf()).or_default())
 }
 
@@ -177,9 +219,13 @@ fn prepare_lock(dir: &Path) -> Arc<Mutex<()>> {
 /// variable that points the CLI at it. Called immediately before every spawn.
 #[cfg(unix)]
 fn prepare_managed(runner: &CliRunner) -> Result<Pin, String> {
-    let provider = provider_of(&runner.r#type)
-        .ok_or_else(|| dir_unavailable("이 종류의 에이전트는 앱이 관리하는 계정을 지원하지 않습니다"))?;
-    let dir = runner.account_dir.as_deref().ok_or_else(|| dir_unavailable("폴더 경로가 없습니다"))?;
+    let provider = provider_of(&runner.r#type).ok_or_else(|| {
+        dir_unavailable("이 종류의 에이전트는 앱이 관리하는 계정을 지원하지 않습니다")
+    })?;
+    let dir = runner
+        .account_dir
+        .as_deref()
+        .ok_or_else(|| dir_unavailable("폴더 경로가 없습니다"))?;
     let id = identity::AccountId::parse(&runner.id).map_err(|_| dir_unavailable("에이전트 id"))?;
     let app_data = dir
         .parent()
@@ -197,12 +243,79 @@ fn prepare_managed(runner: &CliRunner) -> Result<Pin, String> {
         .into_iter()
         .next()
         .ok_or_else(|| dir_unavailable("설정 변수"))?;
-    Ok(Pin { key, value, keep_if_set: prepared.requires_session_home() })
+    Ok(Pin {
+        key,
+        value,
+        keep_if_set: prepared.requires_session_home(),
+    })
 }
 
 #[cfg(not(unix))]
 fn prepare_managed(_runner: &CliRunner) -> Result<Pin, String> {
     Err(dir_unavailable("이 플랫폼에서는 아직 지원하지 않습니다"))
+}
+
+pub fn has_config_override(runner: &CliRunner) -> bool {
+    config_key(&runner.r#type).is_some_and(|key| runner.env.contains_key(key))
+}
+fn config_key(kind: &str) -> Option<&'static str> {
+    match kind {
+        "claude" => Some("CLAUDE_CONFIG_DIR"),
+        "codex" => Some("CODEX_HOME"),
+        "gemini" => Some("GEMINI_CLI_HOME"),
+        _ => None,
+    }
+}
+fn resolve_config(value: &str, runner: &CliRunner) -> PathBuf {
+    let base = std::env::current_dir().unwrap_or_else(|_| std::env::temp_dir());
+    let home = runner
+        .env
+        .get("HOME")
+        .cloned()
+        .or_else(|| std::env::var("HOME").ok());
+    let path = if value == "~" {
+        home.map(PathBuf::from).unwrap_or_else(|| base.clone())
+    } else if let Some(tail) = value.strip_prefix("~/") {
+        home.map(PathBuf::from)
+            .unwrap_or_else(|| base.clone())
+            .join(tail)
+    } else {
+        PathBuf::from(value)
+    };
+    if path.is_absolute() {
+        path
+    } else {
+        base.join(path)
+    }
+}
+
+/// One effective configuration directory for launches, auth, diagnostics and quota. Relative
+/// explicit roots use the application's working directory, never a changing child-session cwd.
+pub fn effective_config_dir(runner: &CliRunner) -> Option<PathBuf> {
+    let key = config_key(&runner.r#type)?;
+    if let Some(value) = runner.env.get(key) {
+        return (!value.is_empty()).then(|| resolve_config(value, runner));
+    }
+    if is_managed(runner) && !has_config_override(runner) {
+        return runner.account_dir.clone();
+    }
+    if let Ok(value) = std::env::var(key) {
+        if !value.is_empty() {
+            return Some(resolve_config(&value, runner));
+        }
+    }
+    let home = runner
+        .env
+        .get("HOME")
+        .cloned()
+        .or_else(|| std::env::var("HOME").ok())
+        .filter(|value| !value.is_empty())
+        .map(|value| resolve_config(&value, runner))?;
+    Some(match runner.r#type.as_str() {
+        "claude" => home.join(".claude"),
+        "codex" => home.join(".codex"),
+        _ => home,
+    })
 }
 
 /// The environment the account model sets for a spawn of `runner` (plan §5.2). Called at all five
@@ -215,11 +328,38 @@ pub fn spawn_env(runner: &CliRunner) -> Result<SpawnEnv, String> {
     let billing = model::billing_kind(model::BillingInput::Cli { env_keys: &keys })
         .unwrap_or(BillingKind::Subscription);
     let managed = is_managed(runner);
+    let mut user = runner.env.clone();
+    for key in [
+        "HOME",
+        "USERPROFILE",
+        "CLAUDE_CONFIG_DIR",
+        "CODEX_HOME",
+        "GEMINI_CLI_HOME",
+    ] {
+        if let Some(value) = user.get(key).filter(|value| !value.is_empty()).cloned() {
+            user.insert(
+                key.into(),
+                resolve_config(&value, runner)
+                    .to_string_lossy()
+                    .into_owned(),
+            );
+        }
+    }
     Ok(SpawnEnv {
         managed,
         subscription: billing == BillingKind::Subscription,
-        own: runner.env.keys().map(|k| k.trim().to_ascii_uppercase()).collect(),
-        pin: if managed { Some(prepare_managed(runner)?) } else { None },
+        own: runner
+            .env
+            .keys()
+            .map(|k| k.trim().to_ascii_uppercase())
+            .collect(),
+        user,
+        // External configuration is user-owned: never rewrite templates or pin over it.
+        pin: if managed && !has_config_override(runner) {
+            Some(prepare_managed(runner)?)
+        } else {
+            None
+        },
     })
 }
 
@@ -244,21 +384,15 @@ pub fn needs_session_home(runner: &CliRunner) -> bool {
 /// The codex home whose `auth.json` a per-session home links to (`mcp::write_codex_home`): the
 /// account's directory for a managed account, else the user's own — `CODEX_HOME`, or `~/.codex`.
 pub fn codex_home(runner: &CliRunner) -> Option<PathBuf> {
-    if is_managed(runner) {
-        return runner.account_dir.clone();
-    }
-    if let Ok(v) = std::env::var("CODEX_HOME") {
-        if !v.trim().is_empty() {
-            return Some(PathBuf::from(v));
-        }
-    }
-    std::env::var("HOME").ok().map(|h| PathBuf::from(h).join(".codex"))
+    effective_config_dir(runner)
 }
 
 /// Whether the settings window offers "add account → sign in" for this runner type: `brand.json`'s
 /// `accounts.managedLogin` (plan §5.7), empty in the template.
 pub fn managed_login_offered(runner_type: &str) -> bool {
-    env!("BRAND_MANAGED_LOGIN").split(',').any(|t| !t.is_empty() && t == runner_type)
+    env!("BRAND_MANAGED_LOGIN")
+        .split(',')
+        .any(|t| !t.is_empty() && t == runner_type)
 }
 
 /// What the app last learned about an account's login and limits (plan P4 §5.3, §5.6). In memory
@@ -271,9 +405,13 @@ struct Status {
 }
 
 fn statuses() -> std::sync::MutexGuard<'static, std::collections::HashMap<String, Status>> {
-    static STATUSES: std::sync::OnceLock<std::sync::Mutex<std::collections::HashMap<String, Status>>> =
-        std::sync::OnceLock::new();
-    STATUSES.get_or_init(Default::default).lock().expect("account status lock")
+    static STATUSES: std::sync::OnceLock<
+        std::sync::Mutex<std::collections::HashMap<String, Status>>,
+    > = std::sync::OnceLock::new();
+    STATUSES
+        .get_or_init(Default::default)
+        .lock()
+        .expect("account status lock")
 }
 
 /// Whether the account's login was confirmed (`accounts_status`), or `None` when not known.
@@ -282,19 +420,27 @@ pub fn signed_in(runner_id: &str) -> Option<bool> {
 }
 
 pub fn set_signed_in(runner_id: &str, signed_in: Option<bool>) {
-    statuses().entry(runner_id.to_string()).or_default().signed_in = signed_in;
+    statuses()
+        .entry(runner_id.to_string())
+        .or_default()
+        .signed_in = signed_in;
 }
 
 /// Whether a CLI reported that this account reached a limit and no turn has succeeded since.
 pub fn limited(runner_id: &str) -> bool {
-    statuses().get(runner_id).is_some_and(|s| s.limited_at_ms.is_some())
+    statuses()
+        .get(runner_id)
+        .is_some_and(|s| s.limited_at_ms.is_some())
 }
 
 /// A CLI said the account reached a limit: `transports::cli` calls this when a failed run's stderr
 /// carries a limit line. Which line each CLI really emits is not verified against a real limit
 /// (plan §5.6); the recognition is the one the failure message already used.
 pub fn record_limit(runner_id: &str, at_ms: u64) {
-    statuses().entry(runner_id.to_string()).or_default().limited_at_ms = Some(at_ms);
+    statuses()
+        .entry(runner_id.to_string())
+        .or_default()
+        .limited_at_ms = Some(at_ms);
 }
 
 /// A turn on the account succeeded: whatever limit was reported is over.

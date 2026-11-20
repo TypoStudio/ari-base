@@ -13,6 +13,7 @@
     "allow-notes-update",
     "allow-notes-delete",
     "allow-notes-set-chat",
+    "allow-notes-restore",
     "allow-open-chat-window",
     "allow-agent-window-status",
     "allow-agent-window-attach",

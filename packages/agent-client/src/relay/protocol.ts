@@ -404,6 +404,8 @@ export interface RelayMaskedRunner {
   signedIn?: boolean
   /** The CLI reported a usage limit and no turn has succeeded since. */
   limited?: boolean
+  /** Provider-reported subscription limits; absent when the provider did not supply them. */
+  quota?: { updatedAt?: number; windows: Array<{ label: string; usedPercent?: number; remainingPercent?: number; resetsAt?: number }> }
   tools?: RunnerToolSupport
   oneshot?: RunnerOneshotForm
   /**

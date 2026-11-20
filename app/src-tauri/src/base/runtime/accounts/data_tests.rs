@@ -108,46 +108,23 @@ fn digest_is_fixed_and_contained_even_on_case_insensitive_filesystems() {
 }
 
 #[test]
-fn config_root_variables_are_refused_for_every_runner_case_and_prefix() {
-    let keys = [
-        "HOME",
-        "USERPROFILE",
-        "APPDATA",
-        "LOCALAPPDATA",
-        "CLAUDE_CONFIG_DIR",
-        "CODEX_HOME",
-        "CURSOR_CONFIG_DIR",
-        "GOOSE_PATH_ROOT",
-        "COPILOT_HOME",
-        "XDG_CONFIG_HOME",
-        "XDG_DATA_HOME",
-        "XDG_STATE_HOME",
-        "XDG_CACHE_HOME",
-        "XDG_RUNTIME_DIR",
-        "XDG_NEW_ROOT",
-        "XDG_",
-        "GEMINI_CLI_HOME",
-        "GEMINI_CONFIG_DIR",
-        "GEMINI_SYSTEM_MD",
-        "GEMINI_NEW_ROOT",
-        "GEMINI_",
-        "GEMINI_FORCE_ENCRYPTED_FILE_STORAGE",
-        "QWEN_HOME",
-        "QWEN_NEW_ROOT",
-        "QWEN_",
-        "OPENCODE_CONFIG",
-        "OPENCODE_HOME",
-        "OPENCODE_API_KEY",
-        "OPENCODE_NEW_ROOT",
-        "OPENCODE_",
-    ];
+fn user_environment_names_are_not_filtered_by_provider_or_account_kind() {
     for managed in [false, true] {
-        for key in keys {
-            for variant in variants(key) {
-                assert!(refused_key(&variant, managed), "{variant}");
-                let (clean, removed) = sanitize(&env(&[&variant]), managed);
-                assert!(clean.is_empty());
-                assert_eq!(removed, [variant]);
+        for key in [
+            "HOME",
+            "PATH",
+            "CLAUDE_CONFIG_DIR",
+            "CODEX_HOME",
+            "GEMINI_CLI_HOME",
+            "XDG_CONFIG_HOME",
+            "NODE_OPTIONS",
+            "LD_PRELOAD",
+            "ANTHROPIC_BASE_URL",
+            "CLAUDE_CODE_USE_BEDROCK",
+        ] {
+            for key in variants(key) {
+                assert!(!refused_key(&key, managed));
+                assert_eq!(sanitize(&env(&[&key]), managed).0, env(&[&key]));
             }
         }
     }
@@ -155,54 +132,34 @@ fn config_root_variables_are_refused_for_every_runner_case_and_prefix() {
 
 #[test]
 fn gemini_and_qwen_credentials_keep_the_plans_exception() {
-    for prefix in ["GEMINI", "QWEN"] {
-        for suffix in ["API_KEY", "AUTH_TOKEN", "API_TOKEN"] {
-            for key in variants(&format!("{prefix}_{suffix}")) {
-                for managed in [false, true] {
-                    assert!(!refused_key(&key, managed), "{key}");
-                }
-                assert!(credential_key(&key));
-            }
-        }
-    }
-    for near in ["GEMINI_API_KEY_FILE", "QWEN_AUTH_TOKEN_COMMAND"] {
-        assert!(refused_key(near, false));
+    for key in [
+        "GEMINI_API_KEY",
+        "GEMINI_API_KEY_FILE",
+        "QWEN_AUTH_TOKEN_COMMAND",
+        "GEMINI_CLI_HOME",
+    ] {
+        assert!(!refused_key(key, false));
     }
 }
 
 #[test]
-fn managed_endpoint_and_interception_variables_are_stripped_in_every_case() {
+fn explicit_endpoints_and_runtime_variables_are_allowed_for_managed_accounts() {
     for key in [
         "ANTHROPIC_BASE_URL",
-        "OPENAI_BASE_URL",
-        "ANY_NEW_BASE_URL",
         "HTTP_PROXY",
         "HTTPS_PROXY",
-        "ALL_PROXY",
-        "NO_PROXY",
-        "NODE_EXTRA_CA_CERTS",
-        "SSL_CERT_FILE",
-        "SSL_CERT_DIR",
-        "CODEX_CA_CERTIFICATE",
+        "NODE_OPTIONS",
+        "CODEX_HOME",
+        "GEMINI_CLI_HOME",
     ] {
-        for variant in variants(key) {
-            assert!(refused_key(&variant, true), "{variant}");
-            assert!(!refused_key(&variant, false), "{variant}");
-            let dirty = env(&[&variant]);
-            let child = child_environment(
-                &dirty,
-                &dirty,
-                BillingKind::Metered,
-                Some(&Environment::new()),
-            );
-            assert!(child.is_empty());
-        }
+        assert!(!refused_key(key, true));
+        assert_eq!(sanitize(&env(&[key]), true).0, env(&[key]));
     }
 }
 
 #[test]
 fn invalid_environment_names_and_nul_values_are_stripped() {
-    for key in ["", " HOME", "HOME ", "HOME\n", "HＯME", "A=B", "A\0B"] {
+    for key in ["", "A=B", "A\0B"] {
         assert!(refused_key(key, false));
     }
     assert!(
@@ -210,32 +167,28 @@ fn invalid_environment_names_and_nul_values_are_stripped() {
             .0
             .is_empty()
     );
-    for key in [
-        "HOMELESS",
-        "XDG",
-        "MY_CODEX_HOME",
-        "ANTHROPIC_BASE_URL_EXTRA",
-    ] {
-        assert!(!refused_key(key, false));
+    for key in [" HOME", "HOME ", "HOME\n", "HＯME", "lowercase"] {
+        assert!(!refused_key(key, true));
     }
 }
 
 #[test]
 fn subscription_accounts_never_inherit_or_receive_a_stray_api_key() {
     for key in SUBSCRIPTION_KEYS {
-        for variant in variants(key) {
-            let dirty = env(&[&variant]);
-            assert!(child_environment(&dirty, &dirty, BillingKind::Subscription, None).is_empty());
-            assert_eq!(
-                child_environment(&dirty, &dirty, BillingKind::Metered, None),
-                dirty
-            );
-        }
+        let vars = env(&[key]);
+        assert!(
+            child_environment(&vars, &Environment::new(), BillingKind::Subscription, None)
+                .is_empty()
+        );
+        assert_eq!(
+            child_environment(&Environment::new(), &vars, BillingKind::Subscription, None),
+            vars
+        );
     }
 }
 
 #[test]
-fn trusted_account_pins_win_and_unmanaged_ambient_config_survives() {
+fn explicit_user_environment_wins_over_account_defaults() {
     let dirty = env(&[
         "HOME",
         "CODEX_HOME",
@@ -245,14 +198,15 @@ fn trusted_account_pins_win_and_unmanaged_ambient_config_survives() {
     let pins = Environment::from([("CODEX_HOME".into(), "managed-account".into())]);
     assert_eq!(
         child_environment(&dirty, &dirty, BillingKind::Subscription, Some(&pins)),
-        pins
+        dirty
     );
     assert_eq!(
         child_environment(&dirty, &Environment::new(), BillingKind::Subscription, None),
         dirty
     );
-    assert!(
-        child_environment(&Environment::new(), &dirty, BillingKind::Subscription, None).is_empty()
+    assert_eq!(
+        child_environment(&Environment::new(), &dirty, BillingKind::Subscription, None),
+        dirty
     );
 }
 
@@ -297,7 +251,11 @@ fn billing_is_derived_from_transport_credentials_and_loopback() {
     }
     // A keyless server elsewhere is the user's own (owner decision, 2026-11-18): local, not an
     // error. Ported: this loop expected an error for the first three.
-    for endpoint in ["https://localhost.example", "http://192.168.1.1", "https://example.invalid"] {
+    for endpoint in [
+        "https://localhost.example",
+        "http://192.168.1.1",
+        "https://example.invalid",
+    ] {
         assert_eq!(
             billing_kind(BillingInput::Http {
                 endpoint,

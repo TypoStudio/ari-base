@@ -7,7 +7,7 @@ import { createFakeApi } from '../../src/base/platform/fake'
 import { createBundledAgent } from '../../src/base/platform/agent'
 
 const pick = async (name: string, option: string) => {
-  fireEvent.click(await screen.findByRole('combobox', { name }))
+  fireEvent.click(await screen.findByRole('combobox', { name: new RegExp(`^${name}:`) }))
   fireEvent.click(await screen.findByRole('option', { name: option }))
 }
 const click = async (name: string) => fireEvent.click(await screen.findByRole('button', { name }))
@@ -63,7 +63,7 @@ describe('shared AgentSide integration', () => {
     await click('New conversation')
     // The draft: a hint where the transcript will be, the choices at their defaults, no status and no session action.
     await screen.findByText(/Your first message starts the conversation/)
-    expect((await screen.findByRole('combobox', { name: 'Runner' })).textContent).toContain('Default runner')
+    expect((await screen.findByRole('combobox', { name: 'Runner: Default runner' })).textContent).toBe('')
     expect(screen.queryByRole('button', { name: 'End session' })).toBeNull()
     // The default runner's effort levels are not known here, so none is offered.
     expect(screen.queryByRole('combobox', { name: 'Effort' })).toBeNull()
@@ -92,7 +92,7 @@ describe('shared AgentSide integration', () => {
     expect(within(rail).queryAllByRole('combobox')).toHaveLength(0)
     await click('New conversation')
     // The draft's pickers are in the conversation pane's composer, none in the rail.
-    const runner = await screen.findByRole('combobox', { name: 'Runner' })
+    const runner = await screen.findByRole('combobox', { name: 'Runner: Default runner' })
     expect(runner.closest('.aui-composer')).toBeTruthy()
     expect(within(rail).queryAllByRole('combobox')).toHaveLength(0)
     f.api.agent.dispose()
@@ -274,7 +274,7 @@ describe('shared AgentSide integration', () => {
     expect(send).not.toHaveBeenCalled()
     expect(f.api.agent.sessions.getSnapshot()).toHaveLength(0)
     // Still the draft, with what was typed.
-    expect(screen.getByRole('combobox', { name: 'Runner' })).toBeTruthy()
+    expect(screen.getByRole('combobox', { name: 'Runner: Default runner' })).toBeTruthy()
     await waitFor(() => expect(screen.getByRole('textbox').textContent).toBe('Try this'))
     f.api.agent.dispose()
   })

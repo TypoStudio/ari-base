@@ -18,6 +18,7 @@ export function accountView(row: RelayMaskedRunner): Account {
     managed: row.managed,
     signedIn: row.signedIn,
     limited: row.limited,
+    quota: row.quota,
     tools: row.tools,
     oneshot: row.oneshot,
     promptInArgv: row.promptInArgv,

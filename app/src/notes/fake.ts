@@ -22,6 +22,7 @@ export function createFakeNotes(options: { lang?: 'ko' | 'en'; state?: FakeState
     title,
     body,
     pinned,
+    fileMissing: false,
     createdAt: now - ago - 7 * minute,
     updatedAt: now - ago,
   })
@@ -70,12 +71,13 @@ export function createFakeNotes(options: { lang?: 'ko' | 'en'; state?: FakeState
     const body = typeof input.body === 'string' ? input.body : ''
     valid(title, body)
     const at = Date.now()
-    const note: Note = { id: `note_${++serial + 100}`, title, body, pinned: false, createdAt: at, updatedAt: at }
+    const note: Note = { id: `note_${++serial + 100}`, title, body, pinned: false, fileMissing: false, createdAt: at, updatedAt: at }
     notes = [note, ...notes]
     return note
   }
   const updateNote = (id: string, patch: NotePatch): Note => {
     const note = findNote(id)
+    if (note.fileMissing && patch.body !== undefined) throw new Error('file_missing')
     const title = patch.title ?? note.title
     const body = patch.body ?? note.body
     valid(title, body)
@@ -95,6 +97,7 @@ export function createFakeNotes(options: { lang?: 'ko' | 'en'; state?: FakeState
     // As the app's own tools answer (`notes/tools.rs`): the note under `note`.
     read_note: async (args) => {
       const { chatId: _, ...note } = findNote(String(args.id))
+      if (note.fileMissing) throw new Error('file_missing')
       return { note: copy(note) }
     },
     update_note: async (args) => {
@@ -172,6 +175,16 @@ export function createFakeNotes(options: { lang?: 'ko' | 'en'; state?: FakeState
       record('updateNote', { id, ...patch })
       return copy(note)
     },
+    restoreNote: async (id, body) => {
+      const note = findNote(id)
+      if (!note.fileMissing) throw new Error('file_exists')
+      valid(note.title, body)
+      note.body = body
+      note.fileMissing = false
+      note.updatedAt = Date.now()
+      record('restoreNote', { id, body })
+      return copy(note)
+    },
     setNoteChat: async (id, chatId, replace) => {
       check()
       const note = findNote(id)
@@ -188,7 +201,11 @@ export function createFakeNotes(options: { lang?: 'ko' | 'en'; state?: FakeState
       return notes.length < before
     },
   }
-  return { ...fake, notes: notesApi }
+  return { ...fake, notes: notesApi, removeFile: (id: string) => {
+    const note = findNote(id)
+    note.fileMissing = true
+    note.body = ''
+  } }
 }
 
 const SAMPLE_TALK_EN = `# Next week’s talk

@@ -64,7 +64,9 @@ impl AccountError {
             AccountError::DirUnavailable(_) => "ACCOUNT_DIR_UNAVAILABLE",
             AccountError::Runner(RunnerError::NativeDenied) => "NATIVE_DENIED",
             AccountError::Runner(RunnerError::NativeConfirmRequired) => "NATIVE_CONFIRM_REQUIRED",
-            AccountError::Runner(RunnerError::SecretStoreUnavailable { .. }) => "SECRET_STORE_UNAVAILABLE",
+            AccountError::Runner(RunnerError::SecretStoreUnavailable { .. }) => {
+                "SECRET_STORE_UNAVAILABLE"
+            }
             AccountError::Runner(RunnerError::NotFound) => "ACCOUNT_NOT_FOUND",
             AccountError::Runner(_) | AccountError::Failed(_) => "ACCOUNT_FAILED",
         }
@@ -132,9 +134,13 @@ fn credential_variable(provider: &str) -> Option<&'static str> {
 }
 
 fn clean_text(value: Option<&str>, what: &str, max: usize) -> Result<Option<String>, AccountError> {
-    let Some(value) = value.map(str::trim).filter(|v| !v.is_empty()) else { return Ok(None) };
+    let Some(value) = value.map(str::trim).filter(|v| !v.is_empty()) else {
+        return Ok(None);
+    };
     if value.chars().count() > max || value.chars().any(char::is_control) {
-        return Err(AccountError::Rejected(format!("{what} 값을 쓸 수 없습니다.")));
+        return Err(AccountError::Rejected(format!(
+            "{what} 값을 쓸 수 없습니다."
+        )));
     }
     Ok(Some(value.to_string()))
 }
@@ -177,17 +183,22 @@ pub(crate) async fn add_with(
         })
     } else if let Some(preset) = runners::cli_preset(&input.provider) {
         let variable = credential_variable(preset.r#type).ok_or_else(|| {
-            AccountError::Rejected("앱이 관리하는 계정은 Claude Code·Codex·Gemini CLI 만 만들 수 있습니다.".into())
+            AccountError::Rejected(
+                "앱이 관리하는 계정은 Claude Code·Codex·Gemini CLI 만 만들 수 있습니다.".into(),
+            )
         })?;
         if input.endpoint.is_some() {
-            return Err(AccountError::Rejected("CLI 계정에는 주소를 지정하지 않습니다.".into()));
+            return Err(AccountError::Rejected(
+                "CLI 계정에는 주소를 지정하지 않습니다.".into(),
+            ));
         }
         // A subscription account signs in with the vendor's CLI, which ships switched off.
         if credential.is_none() && !offered(preset.r#type) {
             return Err(AccountError::LoginNotOffered);
         }
-        let binary = locate(preset.binary)
-            .ok_or_else(|| AccountError::Rejected("이 컴퓨터에서 이 CLI 를 찾지 못했습니다.".into()))?;
+        let binary = locate(preset.binary).ok_or_else(|| {
+            AccountError::Rejected("이 컴퓨터에서 이 CLI 를 찾지 못했습니다.".into())
+        })?;
         Runner::Cli(CliRunner {
             id: uuid::Uuid::new_v4().to_string(),
             r#type: preset.r#type.to_string(),
@@ -197,11 +208,17 @@ pub(crate) async fn add_with(
             stdin_mode: preset.stdin_mode.to_string(),
             models: Vec::new(),
             cwd_required: preset.cwd_required,
-            env: credential.map(|key| (variable.to_string(), key)).into_iter().collect(),
+            env: credential
+                .map(|key| (variable.to_string(), key))
+                .into_iter()
+                .collect(),
             native_session: preset.native_session.as_ref().map(Into::into),
             default_effort: None,
             default_mode: None,
-            account: Some(AccountOptions { managed: true, ..Default::default() }),
+            account: Some(AccountOptions {
+                managed: true,
+                ..Default::default()
+            }),
             account_dir: None,
         })
     } else {
@@ -219,7 +236,9 @@ pub(crate) async fn add_with(
 /// add, so only an address that has passed `runners::vet` is sent the key. A server that does not
 /// answer leaves the list empty, as it was.
 pub async fn fill_models(ctx: &dyn RuntimeContext, runner: Runner) -> Runner {
-    let Runner::Http(http) = &runner else { return runner };
+    let Runner::Http(http) = &runner else {
+        return runner;
+    };
     if !http.models.is_empty() {
         return runner;
     }
@@ -228,8 +247,12 @@ pub async fn fill_models(ctx: &dyn RuntimeContext, runner: Runner) -> Runner {
         _ => return runner,
     };
     let _write = runners::write_lock().await;
-    let Ok(mut list) = runners::load(ctx).await else { return runner };
-    let Some(Runner::Http(stored)) = list.iter_mut().find(|r| r.id() == runner.id()) else { return runner };
+    let Ok(mut list) = runners::load(ctx).await else {
+        return runner;
+    };
+    let Some(Runner::Http(stored)) = list.iter_mut().find(|r| r.id() == runner.id()) else {
+        return runner;
+    };
     stored.models = models;
     let updated = Runner::Http(stored.clone());
     match runners::save(ctx, &list).await {
@@ -246,7 +269,9 @@ async fn find(ctx: &dyn RuntimeContext, id: &str) -> Result<Runner, AccountError
 fn managed_cli(runner: Runner) -> Result<CliRunner, AccountError> {
     match runner {
         Runner::Cli(cli) if cli.account.as_ref().is_some_and(|a| a.managed) => Ok(cli),
-        _ => Err(AccountError::Rejected("앱이 관리하는 CLI 계정만 로그인할 수 있습니다.".into())),
+        _ => Err(AccountError::Rejected(
+            "앱이 관리하는 CLI 계정만 로그인할 수 있습니다.".into(),
+        )),
     }
 }
 
@@ -262,7 +287,11 @@ fn login_args(runner_type: &str) -> Option<(&'static [&'static str], &'static [&
 }
 
 /// A child of the account's CLI with the account's environment, as every spawn site builds one.
-fn account_command(cli: &CliRunner, args: &[&str], cwd: &Path) -> Result<tokio::process::Command, AccountError> {
+fn account_command(
+    cli: &CliRunner,
+    args: &[&str],
+    cwd: &Path,
+) -> Result<tokio::process::Command, AccountError> {
     let mut cmd = crate::runtime::shellenv::command_for(Path::new(&cli.binary));
     cmd.args(args)
         .current_dir(cwd)
@@ -276,7 +305,9 @@ fn account_command(cli: &CliRunner, args: &[&str], cwd: &Path) -> Result<tokio::
     for (k, v) in &cli.env {
         cmd.env(k, v);
     }
-    super::spawn_env(cli).map_err(AccountError::DirUnavailable)?.apply(&mut cmd);
+    super::spawn_env(cli)
+        .map_err(AccountError::DirUnavailable)?
+        .apply(&mut cmd);
     Ok(cmd)
 }
 
@@ -287,8 +318,11 @@ impl Scratch {
     fn new(ctx: &dyn RuntimeContext) -> Result<Scratch, AccountError> {
         let data = crate::runtime::picked::app_data_dir(ctx)
             .ok_or_else(|| AccountError::Failed("no data directory".into()))?;
-        let dir = data.join("accounts-login").join(uuid::Uuid::new_v4().to_string());
-        crate::storage::create_private_dir(&dir).map_err(|e| AccountError::Failed(e.to_string()))?;
+        let dir = data
+            .join("accounts-login")
+            .join(uuid::Uuid::new_v4().to_string());
+        crate::storage::create_private_dir(&dir)
+            .map_err(|e| AccountError::Failed(e.to_string()))?;
         Ok(Scratch(dir))
     }
 }
@@ -302,13 +336,19 @@ impl Drop for Scratch {
 /// What a window may be shown of a CLI's line: no control characters (an escape sequence cannot
 /// redraw the settings window), bounded.
 fn printable(line: &str) -> String {
-    line.chars().filter(|c| !c.is_control() || *c == '\t').take(LINE_MAX).collect()
+    line.chars()
+        .filter(|c| !c.is_control() || *c == '\t')
+        .take(LINE_MAX)
+        .collect()
 }
 
 /// The sign-in that is running, app-wide, and how to stop it.
 fn running() -> std::sync::MutexGuard<'static, Option<(String, Cancel)>> {
     static RUNNING: OnceLock<Mutex<Option<(String, Cancel)>>> = OnceLock::new();
-    RUNNING.get_or_init(Default::default).lock().expect("sign-in lock")
+    RUNNING
+        .get_or_init(Default::default)
+        .lock()
+        .expect("sign-in lock")
 }
 
 /// Signs a managed account in with its CLI (`claude auth login`, `codex login`): the account's
@@ -334,6 +374,7 @@ pub(crate) async fn sign_in_with(
         return Err(AccountError::LoginNotOffered);
     }
     let (login, _) = login_args(&cli.r#type).ok_or(AccountError::LoginNotOffered)?;
+    super::quota::invalidate(id);
     let cancel = Cancel::new();
     {
         let mut slot = running();
@@ -342,24 +383,36 @@ pub(crate) async fn sign_in_with(
         }
         *slot = Some((id.to_string(), cancel.clone()));
     }
-    struct Release;
+    struct Release(String);
     impl Drop for Release {
         fn drop(&mut self) {
             *running() = None;
+            // Sessions started during sign-in still belonged to the previous credentials.
+            super::quota::invalidate(&self.0);
         }
     }
-    let _release = Release;
+    let _release = Release(id.to_string());
 
     let scratch = Scratch::new(ctx)?;
     let mut child = account_command(&cli, login, &scratch.0)?
         .spawn()
         .map_err(|e| AccountError::Failed(format!("spawn {}: {e}", cli.binary)))?;
-    let event = |state: &'static str, text: String| SignInEvent { account_id: id.to_string(), state, text };
+    let event = |state: &'static str, text: String| SignInEvent {
+        account_id: id.to_string(),
+        state,
+        text,
+    };
 
     let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<String>();
     for stream in [
-        child.stdout.take().map(|s| Box::new(s) as Box<dyn tokio::io::AsyncRead + Send + Unpin>),
-        child.stderr.take().map(|s| Box::new(s) as Box<dyn tokio::io::AsyncRead + Send + Unpin>),
+        child
+            .stdout
+            .take()
+            .map(|s| Box::new(s) as Box<dyn tokio::io::AsyncRead + Send + Unpin>),
+        child
+            .stderr
+            .take()
+            .map(|s| Box::new(s) as Box<dyn tokio::io::AsyncRead + Send + Unpin>),
     ]
     .into_iter()
     .flatten()
@@ -433,13 +486,20 @@ pub fn cancel_sign_in(id: &str) -> bool {
 
 /// Runs one short question of the account's CLI and answers `(exit ok, stdout)`, or `None` when it
 /// could not be run or did not answer in time.
-async fn ask_cli(ctx: &dyn RuntimeContext, cli: &CliRunner, args: &[&str]) -> Result<Option<(bool, String)>, AccountError> {
+async fn ask_cli(
+    ctx: &dyn RuntimeContext,
+    cli: &CliRunner,
+    args: &[&str],
+) -> Result<Option<(bool, String)>, AccountError> {
     let scratch = Scratch::new(ctx)?;
     let mut cmd = account_command(cli, args, &scratch.0)?;
     let Ok(Ok(out)) = tokio::time::timeout(STATUS_TIMEOUT, cmd.output()).await else {
         return Ok(None);
     };
-    Ok(Some((out.status.success(), String::from_utf8_lossy(&out.stdout).into_owned())))
+    Ok(Some((
+        out.status.success(),
+        String::from_utf8_lossy(&out.stdout).into_owned(),
+    )))
 }
 
 /// Whether a managed account is signed in, read from its CLI (plan §5.3), and remembered for the
@@ -447,7 +507,9 @@ async fn ask_cli(ctx: &dyn RuntimeContext, cli: &CliRunner, args: &[&str]) -> Re
 /// CLI and configuration, which the app does not read), or a CLI that did not answer.
 pub async fn status(ctx: &dyn RuntimeContext, id: &str) -> Result<Option<bool>, AccountError> {
     let runner = find(ctx, id).await?;
-    let Runner::Cli(cli) = runner else { return Ok(None) };
+    let Runner::Cli(cli) = runner else {
+        return Ok(None);
+    };
     if !cli.account.as_ref().is_some_and(|a| a.managed) {
         return Ok(None);
     }
@@ -461,26 +523,35 @@ pub async fn status(ctx: &dyn RuntimeContext, id: &str) -> Result<Option<bool>, 
         match cli.r#type.as_str() {
             // `claude auth status --json`: exit 0 and an `authMethod`, and the directory it reports
             // (when it reports one) must be this account's.
-            "claude" => ask_cli(ctx, &cli, &["auth", "status", "--json"]).await?.map(|(ok, out)| {
-                let body: serde_json::Value = serde_json::from_str(out.trim()).unwrap_or_default();
-                let method = body["authMethod"].as_str().is_some_and(|m| !m.is_empty() && m != "none");
-                let dir_ok = match body["configDirectory"].as_str() {
-                    Some(reported) => cli.account_dir.as_deref() == Some(Path::new(reported)),
-                    None => true,
-                };
-                ok && method && dir_ok
-            }),
+            "claude" => ask_cli(ctx, &cli, &["auth", "status", "--json"])
+                .await?
+                .map(|(ok, out)| {
+                    let body: serde_json::Value =
+                        serde_json::from_str(out.trim()).unwrap_or_default();
+                    let method = body["authMethod"]
+                        .as_str()
+                        .is_some_and(|m| !m.is_empty() && m != "none");
+                    let dir_ok = match body["configDirectory"].as_str() {
+                        Some(reported) => super::effective_config_dir(&cli)
+                            .is_none_or(|expected| expected == Path::new(reported)),
+                        None => true,
+                    };
+                    ok && method && dir_ok
+                }),
             // `codex login status`: its exit codes are not documented; 0 is read as signed in.
-            "codex" => ask_cli(ctx, &cli, &["login", "status"]).await?.map(|(ok, _)| ok),
+            "codex" => ask_cli(ctx, &cli, &["login", "status"])
+                .await?
+                .map(|(ok, _)| ok),
             // Gemini CLI keeps its login in `.gemini/oauth_creds.json` (inferred; plan §5.3).
-            "gemini" => cli
-                .account_dir
-                .as_deref()
+            "gemini" => super::effective_config_dir(&cli)
                 .map(|dir| dir.join(".gemini").join("oauth_creds.json").is_file()),
             _ => None,
         }
     };
     super::set_signed_in(id, known);
+    if known == Some(false) {
+        super::quota::invalidate(id);
+    }
     Ok(known)
 }
 
@@ -498,7 +569,10 @@ pub async fn remove(ctx: &dyn RuntimeContext, id: &str) -> Result<(), AccountErr
     let runner = find(ctx, id).await?;
     if let Runner::Cli(cli) = &runner {
         if cli.account.as_ref().is_some_and(|a| a.managed) {
-            if let Some((_, logout)) = login_args(&cli.r#type) {
+            // An override belongs to the user and may be shared with another account.
+            if let Some((_, logout)) =
+                login_args(&cli.r#type).filter(|_| !super::has_config_override(cli))
+            {
                 if let Err(e) = ask_cli(ctx, cli, logout).await {
                     eprintln!("[relay] 계정 로그아웃을 건너뜁니다 ({id}): {}", e.message());
                 }
@@ -513,19 +587,51 @@ pub async fn remove(ctx: &dyn RuntimeContext, id: &str) -> Result<(), AccountErr
 
 #[cfg(unix)]
 fn remove_directory(cli: &CliRunner) -> Result<(), AccountError> {
-    let refused = || AccountError::DirUnavailable("계정 폴더를 확인할 수 없어 지우지 않았습니다.".into());
-    let Some(dir) = cli.account_dir.as_deref() else { return Ok(()) };
+    let refused =
+        || AccountError::DirUnavailable("계정 폴더를 확인할 수 없어 지우지 않았습니다.".into());
+    let Some(dir) = cli.account_dir.as_deref() else {
+        return Ok(());
+    };
     let id = super::identity::AccountId::parse(&cli.id).map_err(|_| refused())?;
-    let data = dir.parent().and_then(Path::parent).filter(|d| id.directory(d) == dir).ok_or_else(refused)?;
-    super::templates::remove(data, &id).map(|_| ()).map_err(|e| {
-        eprintln!("[relay] 계정 폴더를 지우지 않았습니다 ({}): {e}", cli.id);
-        refused()
-    })
+    let data = dir
+        .parent()
+        .and_then(Path::parent)
+        .filter(|d| id.directory(d) == dir)
+        .ok_or_else(refused)?;
+    super::templates::remove(data, &id)
+        .map(|_| ())
+        .map_err(|e| {
+            eprintln!("[relay] 계정 폴더를 지우지 않았습니다 ({}): {e}", cli.id);
+            refused()
+        })
 }
 
 #[cfg(not(unix))]
 fn remove_directory(_cli: &CliRunner) -> Result<(), AccountError> {
     Ok(())
+}
+
+/// A display label only: preserve credentials, account directory, models, defaults and live quota.
+pub async fn set_name(
+    ctx: &dyn RuntimeContext,
+    id: &str,
+    name: &str,
+) -> Result<Runner, AccountError> {
+    let name = clean_text(Some(name), "표시 이름", 200)?
+        .ok_or_else(|| AccountError::Rejected("표시 이름을 적으십시오.".into()))?;
+    let _write = runners::write_lock().await;
+    let mut list = runners::load(ctx).await.map_err(AccountError::Failed)?;
+    let runner = list
+        .iter_mut()
+        .find(|runner| runner.id() == id)
+        .ok_or(AccountError::NotFound)?;
+    match runner {
+        Runner::Cli(cli) => cli.name = name,
+        Runner::Http(http) => http.name = name,
+    }
+    let updated = runner.clone();
+    runners::save(ctx, &list).await?;
+    Ok(updated)
 }
 
 /// Changes one stored account under the write lock.
@@ -536,7 +642,10 @@ async fn edit(
 ) -> Result<Runner, AccountError> {
     let _write = runners::write_lock().await;
     let mut list = runners::load(ctx).await.map_err(AccountError::Failed)?;
-    let runner = list.iter_mut().find(|r| r.id() == id).ok_or(AccountError::NotFound)?;
+    let runner = list
+        .iter_mut()
+        .find(|r| r.id() == id)
+        .ok_or(AccountError::NotFound)?;
     let slot = match runner {
         Runner::Cli(c) => &mut c.account,
         Runner::Http(h) => &mut h.account,
@@ -551,7 +660,11 @@ async fn edit(
 
 /// The tools switch of an account (plan §2.2): read only for OpenAI-compatible servers whose
 /// support cannot be detected.
-pub async fn set_tools(ctx: &dyn RuntimeContext, id: &str, tools: Tools) -> Result<Runner, AccountError> {
+pub async fn set_tools(
+    ctx: &dyn RuntimeContext,
+    id: &str,
+    tools: Tools,
+) -> Result<Runner, AccountError> {
     edit(ctx, id, |a| a.tools = Some(tools)).await
 }
 
@@ -563,15 +676,21 @@ pub async fn set_prices(
     prices: BTreeMap<String, Price>,
 ) -> Result<Runner, AccountError> {
     if prices.len() > PRICES_MAX {
-        return Err(AccountError::Rejected(format!("가격은 {PRICES_MAX}개까지 적을 수 있습니다.")));
+        return Err(AccountError::Rejected(format!(
+            "가격은 {PRICES_MAX}개까지 적을 수 있습니다."
+        )));
     }
     for (model, price) in &prices {
-        let model_ok = !model.trim().is_empty() && model.chars().count() <= 128 && !model.chars().any(char::is_control);
+        let model_ok = !model.trim().is_empty()
+            && model.chars().count() <= 128
+            && !model.chars().any(char::is_control);
         let price_ok = [price.in_per_m_tok, price.out_per_m_tok]
             .iter()
             .all(|p| p.is_finite() && *p >= 0.0 && *p <= 1_000_000.0);
         if !model_ok || !price_ok {
-            return Err(AccountError::Rejected("모델 이름이나 가격을 쓸 수 없습니다.".into()));
+            return Err(AccountError::Rejected(
+                "모델 이름이나 가격을 쓸 수 없습니다.".into(),
+            ));
         }
     }
     edit(ctx, id, |a| a.prices = prices).await
@@ -583,7 +702,9 @@ pub async fn set_prices(
 pub async fn models(ctx: &dyn RuntimeContext, id: &str) -> Result<Vec<String>, AccountError> {
     let runner = find(ctx, id).await?;
     Ok(match &runner {
-        Runner::Http(http) => crate::runtime::probe::http_models(http).await.unwrap_or_default(),
+        Runner::Http(http) => crate::runtime::probe::http_models(http)
+            .await
+            .unwrap_or_default(),
         Runner::Cli(cli) => {
             let mut list: Vec<String> = match cli.r#type.as_str() {
                 "claude" => CLAUDE_ALIASES.iter().map(|m| m.to_string()).collect(),
@@ -601,12 +722,20 @@ pub async fn models(ctx: &dyn RuntimeContext, id: &str) -> Result<Vec<String>, A
 
 /// The models an account offers to conversations, in the order given. Replaces the whole list; an
 /// empty list leaves the choice to the agent's own default.
-pub async fn set_models(ctx: &dyn RuntimeContext, id: &str, models: Vec<String>) -> Result<Runner, AccountError> {
+pub async fn set_models(
+    ctx: &dyn RuntimeContext,
+    id: &str,
+    models: Vec<String>,
+) -> Result<Runner, AccountError> {
     let mut list: Vec<String> = Vec::new();
     for model in &models {
         let model = model.trim();
         // A leading `-` would be read as an option of the CLI the name is handed to (S-12).
-        if model.is_empty() || model.starts_with('-') || model.chars().count() > 128 || model.chars().any(char::is_control) {
+        if model.is_empty()
+            || model.starts_with('-')
+            || model.chars().count() > 128
+            || model.chars().any(char::is_control)
+        {
             return Err(AccountError::Rejected("모델 이름을 쓸 수 없습니다.".into()));
         }
         if !list.iter().any(|m| m == model) {
@@ -614,11 +743,16 @@ pub async fn set_models(ctx: &dyn RuntimeContext, id: &str, models: Vec<String>)
         }
     }
     if list.len() > MODELS_MAX {
-        return Err(AccountError::Rejected(format!("모델은 {MODELS_MAX}개까지 고를 수 있습니다.")));
+        return Err(AccountError::Rejected(format!(
+            "모델은 {MODELS_MAX}개까지 고를 수 있습니다."
+        )));
     }
     let _write = runners::write_lock().await;
     let mut stored = runners::load(ctx).await.map_err(AccountError::Failed)?;
-    let runner = stored.iter_mut().find(|r| r.id() == id).ok_or(AccountError::NotFound)?;
+    let runner = stored
+        .iter_mut()
+        .find(|r| r.id() == id)
+        .ok_or(AccountError::NotFound)?;
     match runner {
         Runner::Cli(c) => c.models = list,
         Runner::Http(h) => h.models = list,
@@ -638,9 +772,17 @@ pub async fn set_defaults(
     mode: Option<String>,
 ) -> Result<Runner, AccountError> {
     let clean = |value: Option<String>| -> Result<Option<String>, AccountError> {
-        let Some(value) = value.map(|v| v.trim().to_string()).filter(|v| !v.is_empty()) else { return Ok(None) };
+        let Some(value) = value
+            .map(|v| v.trim().to_string())
+            .filter(|v| !v.is_empty())
+        else {
+            return Ok(None);
+        };
         // These become values of CLI options, as a model's name does (S-12).
-        if value.starts_with('-') || value.chars().count() > 64 || value.chars().any(char::is_control) {
+        if value.starts_with('-')
+            || value.chars().count() > 64
+            || value.chars().any(char::is_control)
+        {
             return Err(AccountError::Rejected("기본값을 쓸 수 없습니다.".into()));
         }
         Ok(Some(value))
@@ -648,9 +790,14 @@ pub async fn set_defaults(
     let (effort, mode) = (clean(effort)?, clean(mode)?);
     let _write = runners::write_lock().await;
     let mut stored = runners::load(ctx).await.map_err(AccountError::Failed)?;
-    let runner = stored.iter_mut().find(|r| r.id() == id).ok_or(AccountError::NotFound)?;
+    let runner = stored
+        .iter_mut()
+        .find(|r| r.id() == id)
+        .ok_or(AccountError::NotFound)?;
     let Runner::Cli(cli) = runner else {
-        return Err(AccountError::Rejected("이 에이전트에는 기본 사고모드와 권한이 없습니다.".into()));
+        return Err(AccountError::Rejected(
+            "이 에이전트에는 기본 사고모드와 권한이 없습니다.".into(),
+        ));
     };
     cli.default_effort = effort;
     cli.default_mode = mode;
@@ -659,13 +806,8 @@ pub async fn set_defaults(
     Ok(updated)
 }
 
-/// The most environment variables one account holds, and the longest value.
-pub const ENV_MAX: usize = 32;
-const ENV_VALUE_MAX: usize = 8192;
-
-/// One environment variable from the settings window. Without a value it keeps the one stored
-/// under that name: the window is never shown a value, so that is how an untouched one is sent.
-#[derive(Debug, Clone, Deserialize)]
+/// One editor entry. An omitted value preserves the previously stored value.
+#[derive(Debug, Clone, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct EnvEntry {
     pub name: String,
@@ -673,56 +815,59 @@ pub struct EnvEntry {
     pub value: Option<String>,
 }
 
-/// The names of the environment variables a CLI account's program is started with, sorted. Never
-/// the values.
-pub async fn env_names(ctx: &dyn RuntimeContext, id: &str) -> Result<Vec<String>, AccountError> {
+/// Settings-only editor data. General account projections continue to mask these values.
+pub async fn env_names(ctx: &dyn RuntimeContext, id: &str) -> Result<Vec<EnvEntry>, AccountError> {
     let stored = runners::load(ctx).await.map_err(AccountError::Failed)?;
-    match stored.iter().find(|r| r.id() == id).ok_or(AccountError::NotFound)? {
+    match stored
+        .iter()
+        .find(|r| r.id() == id)
+        .ok_or(AccountError::NotFound)?
+    {
         Runner::Cli(cli) => {
-            let mut names: Vec<String> = cli.env.keys().cloned().collect();
-            names.sort();
-            Ok(names)
+            let mut entries: Vec<_> = cli
+                .env
+                .iter()
+                .map(|(name, value)| EnvEntry {
+                    name: name.clone(),
+                    value: Some(value.clone()),
+                })
+                .collect();
+            entries.sort_by(|a, b| a.name.cmp(&b.name));
+            Ok(entries)
         }
         Runner::Http(_) => Ok(Vec::new()),
     }
 }
 
-/// Replaces a CLI account's environment variables with `entries` — the whole set. A name is
-/// upper-case letters, digits and underscores: the app tells its own variables from inherited ones
-/// by the upper-case name, so `anthropic_api_key` beside an inherited `ANTHROPIC_API_KEY` would be
-/// two different keys to the program and one to the app. Which names may be set at all is the
-/// runner's rule (`runners::set_env`): a credential is stored, a variable that redirects the
-/// program or its configuration is refused, anything else is asked about on this computer.
-pub async fn set_env(ctx: &SharedRuntime, id: &str, entries: Vec<EnvEntry>) -> Result<Runner, AccountError> {
-    if entries.len() > ENV_MAX {
-        return Err(AccountError::Rejected(format!("환경변수는 {ENV_MAX}개까지 둘 수 있습니다.")));
-    }
+/// Replaces the complete user environment. Only OS-invalid names and NUL values are rejected.
+pub async fn set_env(
+    ctx: &SharedRuntime,
+    id: &str,
+    entries: Vec<EnvEntry>,
+) -> Result<Runner, AccountError> {
     let mut env: Vec<(String, Option<String>)> = Vec::new();
     for entry in entries {
-        let name = entry.name.trim().to_string();
-        let shaped = name.len() <= 128
-            && name.chars().next().is_some_and(|c| c.is_ascii_uppercase() || c == '_')
-            && name.chars().all(|c| c.is_ascii_uppercase() || c.is_ascii_digit() || c == '_');
-        if !shaped {
-            return Err(AccountError::Rejected(
-                "환경변수 이름은 영문 대문자나 밑줄로 시작하고 영문 대문자·숫자·밑줄만 씁니다.".into(),
-            ));
-        }
-        // A value goes into the program's environment and, when it is asked about, into the
-        // confirmation's text: one line, nothing that is not printed.
-        if entry.value.as_ref().is_some_and(|v| v.is_empty() || v.chars().count() > ENV_VALUE_MAX || v.chars().any(char::is_control)) {
-            return Err(AccountError::Rejected(format!("{name} 의 값을 쓸 수 없습니다.")));
+        let name = entry.name;
+        if super::environment::refused_key(&name, false)
+            || entry
+                .value
+                .as_ref()
+                .is_some_and(|value| value.contains('\0'))
+        {
+            return Err(AccountError::Rejected("환경변수 이름은 비어 있거나 =·NUL을 포함할 수 없으며 값에는 NUL을 넣을 수 없습니다.".into()));
         }
         if env.iter().any(|(other, _)| other == &name) {
             return Err(AccountError::Rejected(format!("{name} 이 두 번 있습니다.")));
         }
         env.push((name, entry.value));
     }
-    runners::set_env(ctx, crate::runtime::origins::BUNDLED_ORIGIN, id, env).await.map_err(|e| match e {
-        // What was sent cannot be this account's environment; the text says why.
-        runners::RunnerError::Rejected(why) => AccountError::Rejected(why),
-        other => other.into(),
-    })
+    runners::set_env(ctx, crate::runtime::origins::BUNDLED_ORIGIN, id, env)
+        .await
+        .map_err(|e| match e {
+            // What was sent cannot be this account's environment; the text says why.
+            runners::RunnerError::Rejected(why) => AccountError::Rejected(why),
+            other => other.into(),
+        })
 }
 
 /// Runs the account's own check (its CLI's version, its server's model list) and answers what it

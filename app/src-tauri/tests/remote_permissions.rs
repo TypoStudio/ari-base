@@ -779,10 +779,10 @@ async fn the_apps_own_page_approves_a_write_tool_without_a_second_window() {
     assert_eq!(event["code"], "native_confirm_required", "{event}");
 }
 
-/// Owner decision Q2: even the app's own page asks this computer before a mode that runs without
-/// asking — on `conversation.set-mode` and on `conversation.start`. An edit-tier mode it holds.
+/// Selecting a mode in the trusted bundled app is already the user's choice. Both a live change
+/// and a new conversation retain their elevation without a second native question.
 #[tokio::test]
-async fn a_bypass_mode_asks_this_computer_even_on_the_apps_own_page() {
+async fn bundled_modes_apply_without_a_second_native_question() {
     let h = Harness::bundled();
     h.conversation(BUNDLED_ORIGIN, CONV);
     let set_mode = |command_id: &'static str, seq: u64, mode: &'static str| {
@@ -798,29 +798,72 @@ async fn a_bypass_mode_asks_this_computer_even_on_the_apps_own_page() {
     assert_eq!(event["type"], "command.completed", "{event}");
     assert!(h.ctx.ui_script().requests().is_empty(), "an edit-tier mode is within the baseline");
 
-    let event = h.relay(&set_mode("cmd_bundledBypassNobody", 2, "bypassPermissions")).await;
-    assert_eq!(event["code"], "native_confirm_required", "{event}");
-    let asked = h.ctx.ui_script().requests();
-    assert_eq!(asked.len(), 1);
-    assert_eq!(asked[0].kind, NativeConfirmKind::Elevation { bypass: true });
-    assert_eq!(asked[0].deployment_id, BUNDLED_ORIGIN);
-
-    h.ctx.ui_script().push_decision(NativeDecision::Approved);
-    let event = h.relay(&set_mode("cmd_bundledBypassYesAA", 3, "bypassPermissions")).await;
-    assert_eq!(event["type"], "command.completed", "{event}");
+    for (id, seq, mode) in [
+        ("cmd_bundledBypassMode", 2, "bypassPermissions"),
+        ("cmd_bundledAutoModeAA", 3, "auto"),
+        ("cmd_bundledDontAskAAA", 4, "dontAsk"),
+    ] {
+        let event = h.relay(&set_mode(id, seq, mode)).await;
+        assert_eq!(event["type"], "command.completed", "{event}");
+        assert!(h.ctx.ui_script().requests().is_empty());
+    }
 
     // A start names its mode too, in a conversation of its own.
     let start = h.command_frame(
         "cmd_bundledStartBypass",
-        4,
+        5,
         OTHER_CONV,
         serde_json::json!({
             "type": "conversation.start",             "runnerId": "rnr_none", "model": "", "mode": "dontAsk",
         }),
     );
     let event = h.relay(&start).await;
-    assert_eq!(event["code"], "native_confirm_required", "{event}");
-    assert_eq!(h.ctx.ui_script().requests().len(), 3, "asked for the start as well");
+    assert_eq!(event["type"], "command.completed", "{event}");
+    assert!(h.ctx.ui_script().requests().is_empty());
+}
+
+#[tokio::test]
+async fn non_bundled_modes_still_require_native_confirmation() {
+    for kind in [TrustKind::Server, TrustKind::Standalone] {
+        let ctx = Arc::new(InMemoryRuntimeContext::new());
+        ensure_origin(ctx.as_ref(), A, kind, "External").unwrap();
+        let h = Harness::with(ctx, A);
+        h.conversation(A, CONV);
+        let frame = h.command_frame("cmd_externalAutoModeA", 1, CONV,
+            serde_json::json!({"type":"conversation.set-mode", "mode":"auto"}));
+        let event = h.relay(&frame).await;
+        assert_eq!(event["code"], "native_confirm_required", "{event}");
+        let asked = h.ctx.ui_script().requests();
+        assert_eq!(asked.len(), 1);
+        assert_eq!(asked[0].kind, NativeConfirmKind::Elevation { bypass: true });
+        h.ctx.ui_script().push_decision(NativeDecision::Approved);
+        let frame = h.command_frame("cmd_externalAutoModeB", 2, CONV,
+            serde_json::json!({"type":"conversation.set-mode", "mode":"auto"}));
+        assert_eq!(h.relay(&frame).await["type"], "command.completed");
+        assert_eq!(h.ctx.ui_script().requests().len(), 2);
+    }
+}
+
+#[tokio::test]
+async fn bundled_mode_exemption_requires_stored_trust_and_approved_scope() {
+    let h = Harness::bundled();
+    h.conversation(BUNDLED_ORIGIN, CONV);
+    // Even a frame bound to the reserved string needs the independently stored trusted kind.
+    h.ctx.storage().unwrap().conn().execute(
+        "UPDATE origins SET trust_kind='server' WHERE origin=?1", [BUNDLED_ORIGIN],
+    ).unwrap();
+    let frame = h.command_frame("cmd_untrustedBundledA", 1, CONV,
+        serde_json::json!({"type":"conversation.set-mode", "mode":"auto"}));
+    assert_eq!(h.relay(&frame).await["code"], "native_confirm_required");
+    assert_eq!(h.ctx.ui_script().requests().len(), 1);
+
+    let h = Harness::bundled();
+    h.conversation(BUNDLED_ORIGIN, CONV);
+    h.scope.revoke_browser(BUNDLED_ORIGIN, BROWSER);
+    let frame = h.command_frame("cmd_unapprovedBundleA", 1, CONV,
+        serde_json::json!({"type":"conversation.set-mode", "mode":"auto"}));
+    assert_eq!(h.relay(&frame).await["code"], "scope");
+    assert!(h.ctx.ui_script().requests().is_empty());
 }
 
 /// P2 verify P-2. The question runs outside the conversation's lane, so a stop can arrive while it

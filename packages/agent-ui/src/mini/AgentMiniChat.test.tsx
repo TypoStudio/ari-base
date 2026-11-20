@@ -196,8 +196,8 @@ describe('AgentMiniChat bar', () => {
     renderUi(<AgentMiniChat agent={agent} topic={topic()} />)
     expect(screen.getByRole('button', { name: '파일 첨부' })).toBeTruthy()
     expect(names()).toEqual(['에이전트: 기본 에이전트', '모델: 기본 모델', '권한: 기본 권한'])
-    // Each icon shows its value in short, so what is chosen is seen without hovering.
-    expect(screen.getAllByRole('combobox').map((b) => b.textContent)).toEqual(['기본 에이전트', '기본 모델', '기본 권한'])
+    // The current value is in the accessible name, not visible as text.
+    expect(screen.getAllByRole('combobox').map((b) => b.textContent)).toEqual(['', '', ''])
     expect(screen.getByRole('img', { name: '작업 폴더: 기본 작업 폴더' })).toBeTruthy()
     // A runner with a thinking effort brings that picker in.
     await pick('에이전트: 기본 에이전트', 'Claude Code')

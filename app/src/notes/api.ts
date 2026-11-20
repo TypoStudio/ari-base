@@ -6,6 +6,7 @@ export interface Note {
   title: string
   body: string
   pinned: boolean
+  fileMissing: boolean
   /**
    * The id of the note's conversation with the agent, once the small chat was opened for it
    * (`setNoteChat`): the note keeps it, so its editing goes on in one conversation.
@@ -20,6 +21,7 @@ export interface NoteSummary {
   title: string
   excerpt: string
   pinned: boolean
+  fileMissing: boolean
   createdAt: number
   updatedAt: number
 }
@@ -34,6 +36,8 @@ export interface NotesApi {
   getNote(id: string): Promise<Note>
   addNote(input: { title: string; body?: string }): Promise<Note>
   updateNote(id: string, patch: NotePatch): Promise<Note>
+  /** Re-create a missing note file only after an explicit user action. */
+  restoreNote(id: string, body: string): Promise<Note>
   deleteNote(id: string): Promise<boolean>
   /**
    * Keeps the id of the note's conversation with the note. Not an edit: `updatedAt` stays. The first

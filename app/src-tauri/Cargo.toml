@@ -79,6 +79,9 @@ reqwest = { version = "0.12", default-features = false, features = ["rustls-tls"
 # Scheme/host parsing for `mcp::reachable_base`. A hand-rolled check on a string that decides
 # where a bearer token may be sent is exactly the kind that gets a host wrong.
 url = "2"
+# Portable file identity for safe rename cleanup, and canonical filename comparison on macOS.
+same-file = "1"
+unicode-normalization = "0.1"
 # ---- RLY-2-5 loopback API server (decision D2). The RLY-0-3 spike used `tiny_http` because it had
 # no runtime to fit into and a five-crate tree was the point; this one runs inside the app, where
 # tokio is already the runtime and `tauri`/`reqwest` already pull hyper in, so these three add an

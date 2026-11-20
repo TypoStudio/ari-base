@@ -222,6 +222,19 @@ button.aui-float-pill:focus-visible { outline: 2px solid var(--color-accent); ou
   font-size: var(--text-body-size);
 }
 .aui-row-error { background: var(--color-error-muted); color: var(--color-on-error-muted); }
+.aui-quota { display: flex; flex-direction: column; gap: var(--spacing-2); }
+.aui-quota-window { display: flex; flex-direction: column; gap: var(--spacing-1); }
+.aui-quota-window progress { width: min(100%, 18rem); height: 0.4rem; accent-color: var(--color-accent); }
+.aui-accounts-list { container-type: inline-size; }
+.aui-account-row > span:has(> .aui-account-actions) { max-width: 65%; min-width: 0; }
+.aui-account-actions { display: flex; flex-direction: column; align-items: flex-end; gap: var(--spacing-1); }
+.aui-account-actions-row { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: var(--spacing-1); }
+.aui-account-actions-row:empty { display: none; }
+@container (max-width: 600px) {
+  .aui-account-row { flex-wrap: wrap; }
+  .aui-account-row > span:has(> .aui-account-actions) { flex: 0 1 100%; max-width: 100%; }
+  .aui-account-actions { width: 100%; }
+}
 .aui-row-warning { background: var(--color-warning-muted); color: var(--color-on-warning-muted); align-items: center; }
 .aui-row-denied { background: var(--color-warning-muted); color: var(--color-on-warning-muted); align-items: baseline; flex-wrap: wrap; font-size: var(--font-size-sm); }
 .aui-row-denied > .aui-badge { background: var(--color-on-warning-muted); color: var(--aui-surface); }

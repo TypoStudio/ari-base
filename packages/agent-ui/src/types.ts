@@ -267,6 +267,8 @@ export interface AccountView {
   signedIn?: boolean
   /** The provider said a limit was reached, until a turn succeeds again (P4 plan §5.6). */
   limited?: boolean
+  /** Provider-reported subscription limits. Times are milliseconds since the epoch. */
+  quota?: { updatedAt?: number; windows: Array<{ label: string; usedPercent?: number; remainingPercent?: number; resetsAt?: number }> }
   /** Whether its conversations get the app's tools. */
   tools?: AccountToolSupport
   /** A CLI without a resident session: `unrestricted` runs without asking, so each conversation needs this computer's confirmation. */

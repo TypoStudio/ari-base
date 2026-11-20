@@ -69,14 +69,14 @@ export function createAgentSettings(target: SettingsTarget): AgentSettingsPort {
       candidates = found
       return found.map((c) => detectedOf(c, runners))
     },
-    async adoptRunner(key) {
+    async adoptRunner(key, name) {
       const c = candidates.find((c) => keyOf(c) === key)
       if (!c) throw new Error('runner_not_found')
       // A preset by type: the app writes its own command line, and the masked probe has no path.
       const runner: Runner =
         c.kind === 'http'
-          ? { kind: 'http', id: '', type: c.type, name: c.displayName, baseUrl: c.baseUrl, models: [...c.models] }
-          : { kind: 'cli', id: '', type: c.type, name: c.displayName, binary: '', argsTemplate: [], stdinMode: 'stdin', models: [], cwdRequired: true }
+          ? { kind: 'http', id: '', type: c.type, name: name?.trim() || c.displayName, baseUrl: c.baseUrl, models: [...c.models] }
+          : { kind: 'cli', id: '', type: c.type, name: name?.trim() || c.displayName, binary: '', argsTemplate: [], stdinMode: 'stdin', models: [], cwdRequired: true }
       return (await (await connected()).addRunner(runner)).id
     },
     async testAccount(id) {

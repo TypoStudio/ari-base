@@ -24,7 +24,8 @@ import { Switch } from '@astryxdesign/core/Switch'
 import { Text } from '@astryxdesign/core/Text'
 import { TextArea } from '@astryxdesign/core/TextArea'
 import { VStack } from '@astryxdesign/core/VStack'
-import { useT, type MessageKey } from '../i18n/I18n'
+import { useLang, useT, type MessageKey } from '../i18n/I18n'
+import { SMALL } from '../buttonStyle'
 import {
   AppToolsIcon,
   BotIcon,
@@ -72,6 +73,7 @@ export interface AccountSettingsProps {
   onTestAccount?: (id: string) => void
   onEditModels?: (id: string) => void
   onEditEnv?: (id: string) => void
+  onEditName?: (id: string) => void
   onSignIn?: (id: string) => void
   /** Edit the per-model prices cost is worked out from (`AccountView.prices`). Shown only when given. */
   onEditPrices?: (id: string) => void
@@ -127,11 +129,13 @@ export function AccountSettings(props: AccountSettingsProps) {
             <Text type="supporting">{t('common.loading')}</Text>
           </HStack>
         ) : props.accounts.length ? (
-          <List hasDividers edge="bleed">
-            {props.accounts.map((a) => (
-              <AccountRow key={a.id} a={a} editable={can.editAccounts} {...props} onAskRemove={() => setRemoving({ kind: 'account', id: a.id, name: a.label })} />
-            ))}
-          </List>
+          <div className="aui-accounts-list">
+            <List hasDividers edge="bleed">
+              {props.accounts.map((a) => (
+                <AccountRow key={a.id} a={a} editable={can.editAccounts} {...props} onAskRemove={() => setRemoving({ kind: 'account', id: a.id, name: a.label })} />
+              ))}
+            </List>
+          </div>
         ) : (
           <EmptyState icon={<Icon icon={BotIcon} color="secondary" />} title={t('settings.noAccounts')} description={t('settings.noAccountsHint')} isCompact />
         )}
@@ -194,7 +198,7 @@ export function AccountSettings(props: AccountSettingsProps) {
                 onChange={(n) => props.onSessionChange?.({ idleTimeoutMin: Math.floor(n) })}
               />
             </div>
-            <VStack gap={1}>
+            {props.onPickDefaultFolder ? <VStack gap={1}>
               <Text weight="semibold">{t('settings.defaultFolder')}</Text>
               <Text type="supporting">{t('settings.defaultFolderHint')}</Text>
               <HStack gap={2} vAlign="center" wrap="wrap">
@@ -205,7 +209,7 @@ export function AccountSettings(props: AccountSettingsProps) {
                 <Button label={t('settings.choose')} icon={<Icon icon={FolderOpenIcon} />} size="sm" isDisabled={!can.pickFolder || !props.onPickDefaultFolder} onClick={props.onPickDefaultFolder} />
                 {props.session.defaultFolderLabel && props.onClearDefaultFolder ? <Button label={t('common.clear')} size="sm" variant="ghost" onClick={props.onClearDefaultFolder} /> : null}
               </HStack>
-            </VStack>
+            </VStack> : null}
           </VStack>
         </SettingsSection>
       ) : null}
@@ -314,8 +318,33 @@ function SettingsSection({ icon, title, description, action, children }: { icon?
   )
 }
 
-function AccountRow({ a, editable: can, onTestAccount, onEditModels, onEditEnv, onSignIn, onEditPrices, onRemoveAccount, onToolsChange, onAskRemove }: AccountSettingsProps & { a: AccountView; editable: boolean; onAskRemove: () => void }) {
+function SubscriptionQuota({ quota, lang }: { quota: AccountView['quota']; lang: string }) {
   const t = useT()
+  const percent = (n: number | undefined) => typeof n === 'number' && Number.isFinite(n) && n >= 0 ? n : undefined
+  const windows = (quota?.windows ?? []).map((window) => {
+    const used = percent(window.usedPercent)
+    const remaining = percent(window.remainingPercent)
+    const date = typeof window.resetsAt === 'number' ? new Date(window.resetsAt) : null
+    const reset = date && Number.isFinite(date.getTime()) ? date.toLocaleString(lang, { dateStyle: 'medium', timeStyle: 'short' }) : null
+    return { ...window, used, remaining, reset }
+  }).filter((window) => window.used !== undefined || window.remaining !== undefined || window.reset !== null)
+  const updated = typeof quota?.updatedAt === 'number' ? new Date(quota.updatedAt) : null
+  const asOf = updated && Number.isFinite(updated.getTime()) ? updated.toLocaleString(lang, { dateStyle: 'medium', timeStyle: 'short' }) : null
+  return <div className="aui-quota">
+    <Text type="supporting">{t('settings.quotaTitle')}{asOf ? ` · ${t('settings.quotaAsOf', { time: asOf })}` : ''}</Text>
+    {!windows.length ? <Text type="supporting">{t('settings.quotaUnknown')}</Text> : windows.map((window, i) => {
+    const parts = [window.label, window.used !== undefined ? t('settings.quotaUsed', { percent: window.used.toLocaleString(lang) }) : null, window.remaining !== undefined ? t('settings.quotaRemaining', { percent: window.remaining.toLocaleString(lang) }) : null, window.reset ? t('settings.quotaResets', { time: window.reset }) : null].filter(Boolean)
+    const used = window.used ?? (window.remaining !== undefined ? 100 - window.remaining : undefined)
+    return <div className="aui-quota-window" key={`${window.label}:${i}`}>
+      <Text type="supporting">{parts.join(' · ')}</Text>
+      {used !== undefined ? <progress max={100} value={Math.max(0, Math.min(100, used))} aria-label={parts.join(' · ')} /> : null}
+    </div>
+  })}</div>
+}
+
+function AccountRow({ a, editable: can, onTestAccount, onEditModels, onEditEnv, onEditName, onSignIn, onEditPrices, onRemoveAccount, onToolsChange, onAskRemove }: AccountSettingsProps & { a: AccountView; editable: boolean; onAskRemove: () => void }) {
+  const t = useT()
+  const lang = useLang()
   // Every HTTP account but Anthropic's API, Ollama and LM Studio gets tools by this switch alone.
   const switchable = onToolsChange && a.kind === 'http' && (a.tools === 'opt-in' || a.tools === 'none')
   const priced = a.prices ? Object.keys(a.prices).length : 0
@@ -327,19 +356,13 @@ function AccountRow({ a, editable: can, onTestAccount, onEditModels, onEditEnv, 
     a.tools ? t(`settings.tools.${a.tools}` as MessageKey) : null,
     priced ? t('settings.pricesCount', { n: priced }) : null,
   ].filter(Boolean)
-  const usage = a.usage
+  const usage = a.billing !== 'subscription' && a.usage
     ? [
         t('settings.usageTokens', { input: a.usage.inputTokens.toLocaleString(), output: a.usage.outputTokens.toLocaleString() }),
         a.usage.costMicros !== undefined ? t('settings.usageCost', { cost: (a.usage.costMicros / 1_000_000).toFixed(2) }) : null,
         a.usage.range ?? null,
       ].filter(Boolean)
     : []
-  const menu = [
-    ...(onEditEnv && a.kind === 'cli' ? [{ label: t('settings.env'), icon: EnvIcon, onClick: () => onEditEnv(a.id), isDisabled: !can }] : []),
-    ...(onSignIn && a.billing === 'subscription' ? [{ label: t('settings.signIn'), icon: SignInIcon, onClick: () => onSignIn(a.id), isDisabled: !can }] : []),
-    ...(onEditPrices && (a.billing === 'metered' || a.billing === 'local') ? [{ label: t('settings.prices'), icon: MeteredIcon, onClick: () => onEditPrices(a.id), isDisabled: !can }] : []),
-    ...(onRemoveAccount ? [{ label: t('common.remove'), icon: TrashIcon, onClick: onAskRemove, isDisabled: !can }] : []),
-  ]
   return (
     <ListItem
       label={
@@ -360,6 +383,7 @@ function AccountRow({ a, editable: can, onTestAccount, onEditModels, onEditEnv, 
           <Text type="supporting" maxLines={1}>
             {meta.join(' · ')}
           </Text>
+          {a.billing === 'subscription' ? <SubscriptionQuota quota={a.quota} lang={lang} /> : null}
           {usage.length ? (
             <Text type="supporting" maxLines={1}>
               {usage.join(' · ')}
@@ -376,23 +400,34 @@ function AccountRow({ a, editable: can, onTestAccount, onEditModels, onEditEnv, 
               <span className={a.test.ok ? 'aui-text-success' : 'aui-text-error'}>{a.test.detail}</span>
             </Text>
           ) : null}
+
         </VStack>
       }
+      align="start"
+      className="aui-account-row"
       endContent={
-        <HStack gap={1} vAlign="center">
-          {onEditModels ? <Button label={t(a.kind === 'cli' && (a.protocol === 'stream-json' || a.protocol === 'app-server') ? 'settings.modelsAndDefaults' : 'settings.models')} icon={<Icon icon={SparkIcon} />} size="sm" variant="secondary" isDisabled={!can} onClick={() => onEditModels(a.id)} /> : null}
-          {onTestAccount ? <Button label={t('settings.test')} icon={<Icon icon={TestIcon} />} size="sm" variant="secondary" isLoading={a.test?.state === 'testing'} isDisabled={!can} onClick={() => onTestAccount(a.id)} /> : null}
-          {menu.length ? <MoreMenu size="sm" alignment="end" label={t('common.more')} items={menu} /> : null}
-        </HStack>
+          <div className="aui-account-actions">
+            <div className="aui-account-actions-row">
+              {onEditModels ? <Button label={t(a.kind === 'cli' && (a.protocol === 'stream-json' || a.protocol === 'app-server') ? 'settings.modelsAndDefaults' : 'settings.models')} icon={<Icon icon={SparkIcon} />} size="sm" style={SMALL} variant="secondary" isDisabled={!can} onClick={() => onEditModels(a.id)} /> : null}
+              {onTestAccount ? <Button label={t('settings.test')} icon={<Icon icon={TestIcon} />} size="sm" style={SMALL} variant="secondary" isLoading={a.test?.state === 'testing'} isDisabled={!can} onClick={() => onTestAccount(a.id)} /> : null}
+              {onEditName ? <Button label={t('settings.renameAccount')} icon={<Icon icon={EditIcon} />} size="sm" style={SMALL} variant="secondary" isDisabled={!can} onClick={() => onEditName(a.id)} /> : null}
+            </div>
+            <div className="aui-account-actions-row">
+              {onEditEnv && a.kind === 'cli' ? <Button label={t('settings.env')} icon={<Icon icon={EnvIcon} />} size="sm" style={SMALL} variant="secondary" isDisabled={!can} onClick={() => onEditEnv(a.id)} /> : null}
+              {onSignIn && a.billing === 'subscription' ? <Button label={t('settings.signIn')} icon={<Icon icon={SignInIcon} />} size="sm" style={SMALL} variant="secondary" isDisabled={!can} onClick={() => onSignIn(a.id)} /> : null}
+              {onEditPrices && (a.billing === 'metered' || a.billing === 'local') ? <Button label={t('settings.prices')} icon={<Icon icon={MeteredIcon} />} size="sm" style={SMALL} variant="secondary" isDisabled={!can} onClick={() => onEditPrices(a.id)} /> : null}
+              {onRemoveAccount ? <Button label={t('common.remove')} icon={<Icon icon={TrashIcon} />} size="sm" style={SMALL} variant="destructive" isDisabled={!can} onClick={onAskRemove} /> : null}
+            </div>
+          </div>
       }
     />
   )
 }
 
 /** The runners found on this computer that are not registered yet, each with its way in. */
-export function DetectedRunners({ detected = [], probe, onProbe, onAdopt, can }: Pick<AccountSettingsProps, 'detected' | 'probe' | 'onProbe' | 'onAdopt' | 'can'>) {
+export function DetectedRunners({ detected = [], probe, onProbe, onAdopt, can, adoptingKey }: Pick<AccountSettingsProps, 'detected' | 'probe' | 'onProbe' | 'onAdopt' | 'can'> & { adoptingKey?: string | null }) {
   const t = useT()
-  const fresh = detected.filter((d) => !d.registered)
+  const fresh = detected.filter((d) => !d.registered || d.kind === 'cli')
   const probing = probe?.state === 'probing'
   return (
     <SettingsSection
@@ -419,7 +454,7 @@ export function DetectedRunners({ detected = [], probe, onProbe, onAdopt, can }:
                 </HStack>
               }
               description={[d.version, d.baseUrl, d.needsKey ? t('settings.needsKey') : d.models?.length ? `${t('settings.modelsCount', { n: d.models.length })} (${preview(d.models, 3)})` : null].filter(Boolean).join(' · ')}
-              endContent={onAdopt ? <Button label={t(d.needsKey ? 'settings.addWithKey' : 'settings.adopt')} icon={<Icon icon={PlusIcon} />} size="sm" onClick={() => onAdopt(d.key)} /> : null}
+              endContent={onAdopt ? <Button label={t(d.needsKey ? 'settings.addWithKey' : 'settings.adopt')} icon={<Icon icon={PlusIcon} />} size="sm" isLoading={adoptingKey === d.key} isDisabled={can?.editAccounts === false} onClick={() => onAdopt(d.key)} /> : null}
             />
           ))}
         </List>

@@ -58,7 +58,7 @@ it('is one of the app’s pages, in every build', () => {
 
 it('names only the app’s notes commands, every one a literal, all in its IPC binding', () => {
   const binding = literalCalls(read('tauri.ts'), 'tauri.ts')
-  expect(binding.sort()).toEqual(['notes_add', 'notes_delete', 'notes_get', 'notes_list', 'notes_set_chat', 'notes_update'])
+  expect(binding.sort()).toEqual(['notes_add', 'notes_delete', 'notes_get', 'notes_list', 'notes_restore', 'notes_set_chat', 'notes_update'])
   expect(binding.every((c) => group('NOTES').includes(c))).toBe(true)
   expect(sources.flatMap((f) => literalCalls(read(f), f)).sort()).toEqual(binding)
 })

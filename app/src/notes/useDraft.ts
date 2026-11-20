@@ -43,6 +43,7 @@ export function useDraft(notes: NotesApi, onSaved: (note: Note) => void) {
       const change = patch()
       const id = live.current.note?.id
       if (!change || !id) return
+      if (live.current.note?.fileMissing) return
       setState('saving')
       try {
         const stored = await notes.updateNote(id, change)
@@ -56,6 +57,13 @@ export function useDraft(notes: NotesApi, onSaved: (note: Note) => void) {
         failed.current = e
         setError(e)
         setState('failed')
+        if (/file_missing/.test(String(e))) {
+          const missing = await notes.getNote(id).catch(() => null)
+          if (missing?.fileMissing && live.current.note?.id === id) {
+            live.current.note = missing
+            setNote(missing)
+          }
+        }
       }
     })
     return writing.current
@@ -73,12 +81,14 @@ export function useDraft(notes: NotesApi, onSaved: (note: Note) => void) {
   const open = useCallback(
     async (next: Note | null) => {
       await flush()
+      if (next && live.current.note?.fileMissing && patch()) throw new Error('file_missing')
       live.current = { note: next, title: next?.title ?? '', body: next?.body ?? '' }
       setNote(next)
       setTitle(live.current.title)
       setBody(live.current.body)
       setState('saved')
       setError(null)
+      failed.current = null
     },
     [flush],
   )
@@ -114,6 +124,7 @@ export function useDraft(notes: NotesApi, onSaved: (note: Note) => void) {
     /** As `flush`, for one who goes on only if the store has it (the agent reads the note there): rejects when the write failed. */
     save: useCallback(async () => {
       await flush()
+      if (live.current.note?.fileMissing) throw new Error('file_missing')
       if (failed.current) throw failed.current
     }, [flush]),
     /**
@@ -121,7 +132,18 @@ export function useDraft(notes: NotesApi, onSaved: (note: Note) => void) {
      * note is open by now, or something was typed while it was being read; those edits are kept.
      */
     replace: (stored: Note) => {
-      if (live.current.note?.id !== stored.id || patch()) return
+      if (live.current.note?.id !== stored.id) return
+      if (stored.fileMissing) {
+        clearTimeout(timer.current)
+        if (!patch()) {
+          live.current.body = ''
+          setBody('')
+        }
+        live.current.note = stored
+        setNote(stored)
+        return
+      }
+      if (patch()) return
       if (stored.body !== live.current.body) setRevision((n) => n + 1)
       live.current = { note: stored, title: stored.title, body: stored.body }
       setNote(stored)
@@ -133,6 +155,18 @@ export function useDraft(notes: NotesApi, onSaved: (note: Note) => void) {
       if (live.current.note?.id !== stored.id) return
       live.current.note = stored
       setNote(stored)
+    },
+    restored: (stored: Note) => {
+      const title = live.current.title
+      live.current = { note: stored, title, body: stored.body }
+      setNote(stored)
+      setTitle(title)
+      setBody(stored.body)
+      setRevision((n) => n + 1)
+      failed.current = null
+      setError(null)
+      setState(title !== stored.title ? 'pending' : 'saved')
+      if (title !== stored.title) timer.current = setTimeout(() => void flush(), SAVE_AFTER_MS)
     },
   }
 }

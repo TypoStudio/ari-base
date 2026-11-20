@@ -1055,14 +1055,26 @@ impl CommandCore {
         // while it is on screen ends the elevation, and a yes after that must not grant it again
         // (P2 verify P-2).
         let generation = self.elevations.generation(deployment_id, conversation_id);
-        if self
+        // The command's browser approval and conversation ownership were checked before this
+        // point. Require the stored trust as well as the reserved origin: a payload string alone
+        // never makes an external caller bundled. Only a selected mode gets this exemption;
+        // unrestricted one-shot launches and tool approval questions still use native confirmation.
+        let bundled_mode = level == Elevation::Bypass
+            && trigger.is_none()
+            && grant_key.as_deref().is_some_and(|key| key != super::permissions::UNRESTRICTED_RUNNER_GRANT)
+            && deployment_id == super::origins::BUNDLED_ORIGIN
+            && super::origins::trust_kind_of(self.ctx.as_ref(), deployment_id)
+                == Some(super::origins::TrustKind::Bundled);
+        if !bundled_mode && self
             .elevations
             .recently_refused(deployment_id, level, self.ctx.monotonic())
         {
             return Err(denied());
         }
-        let Some(asking) = self.elevations.begin_ask(deployment_id) else {
-            return Err(denied());
+        let asking = if bundled_mode {
+            None
+        } else {
+            Some(self.elevations.begin_ask(deployment_id).ok_or_else(denied)?)
         };
         let start = match start {
             Some(start) => start,
@@ -1074,17 +1086,19 @@ impl CommandCore {
             Some(mode) => mode,
             None => super::sessions::initial_mode(self.ctx.as_ref(), &start.runner_id, &start.mode).await,
         };
-        let request = elevation_question(deployment_id, level, &start, &folder, &mode, trigger.as_ref());
-        let key = grant_key.unwrap_or(mode);
-        let ctx = Arc::clone(&self.ctx);
+        let key = grant_key.unwrap_or_else(|| mode.clone());
         // The in-flight marker travels with the question, so it is held as long as the window is
         // up even if this command is dropped, and comes back to be released after the answer is
         // recorded below.
-        let answered =
-            tokio::task::spawn_blocking(move || (ctx.ui().confirm(request), asking)).await;
-        let (decision, _asking) = match answered {
-            Ok((decision, asking)) => (decision, Some(asking)),
-            Err(_) => (NativeDecision::Unavailable, None),
+        let (decision, _asking) = if let Some(asking) = asking {
+            let request = elevation_question(deployment_id, level, &start, &folder, &mode, trigger.as_ref());
+            let ctx = Arc::clone(&self.ctx);
+            match tokio::task::spawn_blocking(move || (ctx.ui().confirm(request), asking)).await {
+                Ok((decision, asking)) => (decision, Some(asking)),
+                Err(_) => (NativeDecision::Unavailable, None),
+            }
+        } else {
+            (NativeDecision::Approved, None)
         };
         match decision {
             NativeDecision::Approved => {

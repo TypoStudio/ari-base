@@ -29,16 +29,16 @@ type Prices = Record<string, { inPerMTok: number; outPerMTok: number }>
  * `runners::masked` for an HTTP runner with a key. `withPrices` is the row once it carries the
  * account's stored `prices` (always present, `{}` when none); without it, the row as it is today.
  */
-function harness({ withPrices, extraPrompt }: { withPrices: boolean; extraPrompt?: string }) {
+function harness({ withPrices, extraPrompt, quota }: { withPrices: boolean; extraPrompt?: string; quota?: { windows: Array<{ label: string; usedPercent: number }> } }) {
   const stored: Prices = { m1: { inPerMTok: 1, outPerMTok: 2 } }
   const row = () => ({
     runnerId: 'rnr_a', kind: 'http', type: 'openai-compat', name: 'Paid API', models: ['m1', 'm2'], protocol: null,
-    hasApiKey: true, envCount: 0, billing: 'metered', managed: false, tools: 'none', ask: true,
+    hasApiKey: true, envCount: 0, billing: quota ? 'subscription' : 'metered', managed: false, tools: 'none', ask: true,
     ...(withPrices ? { prices: structuredClone(stored) } : {}),
   })
   const rowB = () => ({ ...row(), runnerId: 'rnr_b', name: 'Other API', models: ['b1'], ...(withPrices ? { prices: {} } : {}) })
   const ipc = vi.fn(async (cmd: string, args?: Record<string, unknown>) => {
-    if (cmd === 'accounts_status') return args!.id === 'rnr_a' ? row() : rowB()
+    if (cmd === 'accounts_status') return args!.id === 'rnr_a' ? { ...row(), ...(quota ? { quota } : {}) } : rowB()
     if (cmd === 'accounts_usage') return []
     if (cmd === 'accounts_test') return { ok: false, detail: 'The server refused the key (401).' }
     if (cmd === 'accounts_set_prices') {
@@ -86,8 +86,7 @@ async function openAccounts() {
 
 async function openPrices() {
   const item = screen.getAllByText('Paid API')[0]!.closest('li') as HTMLElement
-  fireEvent.click(within(item).getByRole('button', { name: 'More' }))
-  fireEvent.click((await screen.findAllByRole('menuitem', { name: 'Prices' }))[0]!)
+  fireEvent.click(within(item).getByRole('button', { name: 'Prices' }))
   return screen.findByRole('dialog')
 }
 
@@ -96,6 +95,24 @@ function enterPrice(dialog: HTMLElement, model: string, input: string, output: s
   fireEvent.change(within(dialog).getByRole('textbox', { name: 'Input price' }), { target: { value: input } })
   fireEvent.change(within(dialog).getByRole('textbox', { name: 'Output price' }), { target: { value: output } })
 }
+
+it('shows subscription limits returned by accounts_status through the real adapter', async () => {
+  harness({ withPrices: false, quota: { windows: [{ label: '5h', usedPercent: 42 }] } })
+  await openAccounts()
+  expect(await screen.findByText('5h · 42% used')).toBeTruthy()
+})
+
+it('does not retain stale limits when the status refresh returns no quota', async () => {
+  const fake = createFakeApi({ lang: 'en' })
+  const account = { id: 'sub', provider: 'codex', kind: 'cli' as const, label: 'Subscription', models: [], billing: 'subscription' as const }
+  const getSettings = fake.api.getAgentSettings
+  fake.api.getAgentSettings = async () => ({ ...(await getSettings()), accounts: [{ ...account, quota: { windows: [{ label: 'old', usedPercent: 22 }] } }] })
+  fake.api.accountStatus = async () => account
+  render(<App api={fake.api} lang="en" screen="settings" />)
+  fireEvent.click(await screen.findByRole('button', { name: 'AI agents' }))
+  await screen.findByText('Usage limit information unavailable')
+  expect(screen.queryByText(/old · 22%/)).toBeNull()
+})
 
 describe('model prices over the real adapters', () => {
   it('saving a price for one model keeps the prices already stored for the others', async () => {
@@ -127,43 +144,13 @@ describe('model prices over the real adapters', () => {
 })
 
 describe('work folder defaults over the real adapters', () => {
-  async function editFolder(option: string) {
-    const { transport } = harness({ withPrices: true })
-    await openAccounts()
-    fireEvent.click(await screen.findByRole('button', { name: 'Edit' }))
-    const dialog = await screen.findByRole('dialog')
-    fireEvent.click(within(dialog).getByRole('combobox', { name: 'Default AI agent' }))
-    fireEvent.click(await screen.findByRole('option', { name: option }))
-    fireEvent.click(within(dialog).getByRole('button', { name: 'Save' }))
-    await waitFor(() => expect(transport.sent.some(([t]) => t === 'workspace.set-defaults')).toBe(true))
-    return transport.sent.find(([t]) => t === 'workspace.set-defaults')![1]
-  }
-
-  // Rust merge_field: absent keeps what is stored, '' clears.
-  it('changing a folder to another account does not leave the old account’s model behind', async () => {
-    expect(await editFolder('Other API')).toEqual(expect.objectContaining({ defaultRunnerId: 'rnr_b', defaultModel: '' }))
-  })
-
-  it('choosing "Default AI agent" for a folder clears its stored account and model', async () => {
-    expect(await editFolder('Default AI agent')).toEqual(expect.objectContaining({ defaultRunnerId: '', defaultModel: '' }))
-  })
-
-  // On this computer the app sends the stored instructions with the list: shown, and clearable.
-  it('shows the folder’s stored instructions and clears them when the box is emptied', async () => {
-    const { transport } = harness({ withPrices: true, extraPrompt: '항상 테스트를 먼저 돌린다' })
-    await openAccounts()
-    fireEvent.click(await screen.findByRole('button', { name: 'Edit' }))
-    const dialog = await screen.findByRole('dialog')
-    const box = within(dialog).getByDisplayValue('항상 테스트를 먼저 돌린다')
-    fireEvent.change(box, { target: { value: '' } })
-    fireEvent.click(within(dialog).getByRole('button', { name: 'Save' }))
-    await waitFor(() => expect(transport.sent.some(([t]) => t === 'workspace.set-defaults')).toBe(true))
-    expect(transport.sent.find(([t]) => t === 'workspace.set-defaults')![1]).toEqual(expect.objectContaining({ extraPrompt: '' }))
-  })
-
-  it('does not wipe the folder’s instructions when the app did not send them', async () => {
-    // What goes on the wire (an `undefined` field is not sent).
-    expect(JSON.parse(JSON.stringify(await editFolder('Other API')))).not.toHaveProperty('extraPrompt')
+  it('preserves absent fields and sends explicit clears to the transport', async () => {
+    const transport = new Recording()
+    const settings = createAgentSettings({ refresh: async () => {}, transport: () => transport })
+    await settings.updateFolder('wks_a', { defaultAccountId: 'rnr_b', defaultModel: '' })
+    expect(transport.sent).toContainEqual(['workspace.set-defaults', { workspaceId: 'wks_a', defaultRunnerId: 'rnr_b', defaultModel: '' }])
+    await settings.updateFolder('wks_a', { extraPrompt: '' })
+    expect(transport.sent).toContainEqual(['workspace.set-defaults', { workspaceId: 'wks_a', extraPrompt: '' }])
   })
 })
 
