@@ -20,7 +20,8 @@ fn every_production_page_has_no_inline_script() {
     // The base's pages; the app's feature's page is the composition's to check (`acl_tests`).
     let feature = crate::feature::app().page_path();
     for page in crate::ui_update::pages().into_iter().filter(|page| *page != feature) {
-        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
+        // Each sits beside its entry, in app/src/base/.
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../src/base");
         let html = std::fs::read_to_string(root.join(&page[1..])).unwrap();
         let name = page.trim_start_matches('/').trim_end_matches(".html");
         assert_eq!(html.matches("<script").count(), 1, "{page}");

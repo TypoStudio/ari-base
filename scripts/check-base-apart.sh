@@ -4,8 +4,9 @@
 # sample — not by import, identifier, window or page name, command, tool, table, text or comment.
 # A fork replaces `notes/` and edits the composition points, and leaves the base as it is:
 #   app/src-tauri/src/lib.rs (APP_FEATURE, the command list), build.rs (the feature's command file),
-#   capabilities/<feature>.json, src/acl_tests.rs, app/<page>.html and its entry module,
-#   scripts/modules.mjs (CORE_PAGES), app/gallery/main.tsx, server/start.js, web/src/main.tsx.
+#   capabilities/<feature>.json, src/acl_tests.rs, the feature's page and entry module beside it
+#   (app/src/<feature>/<page>.html, main.tsx), scripts/modules.mjs (CORE_PAGES),
+#   app/gallery/main.tsx, server/start.js, web/src/main.tsx.
 #
 #   yarn check:base        # exits 1 and lists every line that names the sample
 #

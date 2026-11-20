@@ -539,7 +539,8 @@ fn only_the_apps_own_pages_may_report_boot() {
 /// the base holds its own pages to (`shell::page_tests`).
 #[test]
 fn the_samples_page_has_no_inline_script() {
-    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
+    // The page sits beside its entry, in the sample's folder.
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../src/notes");
     let html = std::fs::read_to_string(root.join(crate::feature::app().page())).unwrap();
     assert_eq!(html.matches("<script").count(), 1);
     assert!(html.contains("<script type=\"module\" src=\"/src/notes/main.tsx\">"));

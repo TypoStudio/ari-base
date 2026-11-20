@@ -2,8 +2,10 @@
 
 The default build has seven React 19 + Astryx pages: `notes`, `agent`, `settings`,
 `logs`, `confirm`, `guide`, and `chat`; the `servers` module adds `home` and
-`standalone` adds `standalone` (`scripts/modules.mjs`). Their HTML entries live in
-`app/`; production sources live here, in two folders. Home/agent navigation is in memory. No screen consumes URL query/hash,
+`standalone` adds `standalone` (`scripts/modules.mjs`). Each page's HTML sits beside its
+entry module, with its owner (`base/<page>.html`, `notes/notes.html`); the app still loads them
+at the root (`/<page>.html`): `vite.config.ts` builds them to `dist/<page>.html` and the dev
+server answers `/<page>.html` with the page's file. Production sources live here, in two folders. Home/agent navigation is in memory. No screen consumes URL query/hash,
 `postMessage`, or `window.name` as input. Native settings-menu navigation uses a
 fixed initialization flag or a parameterless document event, never a URL. The chat
 window is told what its conversation is about the same way: a value Rust checked
@@ -19,20 +21,21 @@ only the places that put the two together.
 - `base/` — the template's own: `App.tsx` (the base's screens, or an app screen given as
   `children`), `mount.tsx`, `boot.tsx`, `ui.tsx`, `platform/` (the screen/app boundary: `api.ts`,
   `tauri.ts`, `fake.ts`, `dto.ts`, …), the screens in `screens/` (agent, chat, confirm, guide,
-  home, logs, runner guide, settings, standalone), one entry module per page (`agent.tsx`, …),
+  home, logs, runner guide, settings, standalone), each page's HTML and entry module (`agent.html`, `agent.tsx`, …),
   `styles.css`, `tokens.css`, `env.d.ts`.
 - `notes/` — the memo sample: the `Notes` screen and its editor (`MarkdownEditor.tsx`,
   `useDraft.ts`, `editorKo.ts`, `icons.tsx`), its styles (`notes.css`, with the rich text
   editor's), its api (`api.ts` — the `Note*` types and `NotesApi`; `tauri.ts` — its IPC over the
   base's `Invoke`; `fake.ts` — its store, tools and the pretend agent's script over the base's
-  fake), `page.tsx` (how its window is mounted) and its page's entry module (`main.tsx`).
+  fake), `page.tsx` (how its window is mounted), and its page (`notes.html`) with its entry module (`main.tsx`).
 
 `app/test/` follows the same split: `base/` tests the base alone (an app screen there is made up),
 `notes/` tests the sample and the sample with the base.
 
 ### How a feature plugs in
 
-A feature's page is an HTML entry in `app/` whose module mounts the feature through the base:
+A feature's page is an HTML file in its own folder (`app/src/<feature>/<page>.html`, named in
+`scripts/modules.mjs`) whose one module mounts the feature through the base:
 
 ```tsx
 // app/src/<feature>/main.tsx
@@ -54,7 +57,7 @@ feature owns its data api: its types, a Tauri binding over the base's `Invoke`
 seed }` — the `@ari/agent-ui/fake` script interface). A feature's error codes are added with
 `addErrorTexts` (`base/ui.tsx`); its styles are imported by its screen and laid after the base's.
 `api.openChat` opens the base's chat window on the feature's subject. The places that name both are
-the feature's own `main.tsx` and page module, its `app/<page>.html`, and the gallery.
+the feature's own `<page>.html`, `main.tsx` and page module, and the gallery.
 
 From the repository root:
 

@@ -61,7 +61,16 @@ describe('IPC and bundle contract', () => {
     const all = pages(Object.keys(MODULES) as (keyof typeof MODULES)[])
     expect(all.length).toBeGreaterThan(6)
     for (const page of all) {
-      const html = readFileSync(resolve(root, `app/${page}.html`), 'utf8')
+      // Beside its owner: the base's in src/base/, an app feature's in its own folder — exactly one.
+      const own = resolve(root, `app/src/base/${page}.html`)
+      const files = existsSync(own)
+        ? [own]
+        : readdirSync(resolve(root, 'app/src'), { withFileTypes: true })
+            .filter((d) => d.isDirectory() && d.name !== 'base')
+            .map((d) => resolve(root, 'app/src', d.name, `${page}.html`))
+            .filter((f) => existsSync(f))
+      expect(files, page).toHaveLength(1)
+      const html = readFileSync(files[0]!, 'utf8')
       expect(html).toContain("script-src 'self'")
       expect(html).toContain("img-src 'self' data:")
       expect(html).toContain('connect-src ipc: http://ipc.localhost;')
