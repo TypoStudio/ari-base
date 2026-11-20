@@ -5,10 +5,11 @@ import { useEffect, useState } from 'react'
 import { useStoreSnapshot, type AgentSide, type RunnerStatus } from '@ari/agent-ui'
 import { Button } from '@astryxdesign/core/Button'
 import { Card } from '@astryxdesign/core/Card'
-import { Heading } from '@astryxdesign/core/Heading'
+import { Icon } from '@astryxdesign/core/Icon'
 import { Text } from '@astryxdesign/core/Text'
+import { Bot, Plug } from 'lucide-react'
 import type { AppApi } from '../platform/api'
-import { ErrorNotice, useAction, useWords } from '../ui'
+import { ErrorNotice, SectionTitle, useAction, useWords } from '../ui'
 
 // Probing finds the programs on this computer and the local model servers on their usual ports. An
 // HTTP runner (no session protocol) added by address and key is not something it can find, so a
@@ -51,9 +52,9 @@ export function RunnerGuideText({ keyed }: { keyed: string | null }) {
   const w = useWords()
   return (
     <>
-      <Heading level={2} id="runner-guide-title">
+      <SectionTitle icon={Bot} id="runner-guide-title">
         {w('대화하려면 에이전트를 연결하십시오', 'Set up a runner to start talking')}
-      </Heading>
+      </SectionTitle>
       <Text>
         {w(
           '에이전트는 실제로 대화를 맡는 AI 프로그램이나 모델 서버입니다. Claude Code, Codex, Gemini CLI, API 키, 또는 Ollama·LM Studio 같은 로컬 모델 서버를 쓸 수 있습니다.',
@@ -119,6 +120,7 @@ export function RunnerGuide({ api }: { api: AppApi }) {
           <Button
             variant="primary"
             label={w('에이전트 연결하기', 'Set up a runner')}
+            icon={<Icon icon={Plug} />}
             isLoading={action.busy}
             onClick={() => void action.run(() => api.openWindow('settings', { section: 'accounts' }))}
           />

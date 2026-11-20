@@ -13,7 +13,7 @@ import { Dialog, DialogHeader } from '@astryxdesign/core/Dialog'
 import { EmptyState } from '@astryxdesign/core/EmptyState'
 import { Heading } from '@astryxdesign/core/Heading'
 import { HStack } from '@astryxdesign/core/HStack'
-import { Icon } from '@astryxdesign/core/Icon'
+import { Icon, type IconType } from '@astryxdesign/core/Icon'
 import { IconButton } from '@astryxdesign/core/IconButton'
 import { List, ListItem } from '@astryxdesign/core/List'
 import { MoreMenu } from '@astryxdesign/core/MoreMenu'
@@ -25,7 +25,30 @@ import { Text } from '@astryxdesign/core/Text'
 import { TextArea } from '@astryxdesign/core/TextArea'
 import { VStack } from '@astryxdesign/core/VStack'
 import { useT, type MessageKey } from '../i18n/I18n'
-import { FolderIcon, PlusIcon, RefreshIcon } from '../icons'
+import {
+  AppToolsIcon,
+  BotIcon,
+  ChatIcon,
+  DefaultsIcon,
+  DetectIcon,
+  EditIcon,
+  EnvIcon,
+  FolderIcon,
+  FolderOpenIcon,
+  FoldersIcon,
+  LocalIcon,
+  MeteredIcon,
+  PlusIcon,
+  RefreshIcon,
+  ScreenIcon,
+  SessionIcon,
+  SignInIcon,
+  SparkIcon,
+  SubscriptionIcon,
+  TestIcon,
+  TrashIcon,
+  WorkIcon,
+} from '../icons'
 import { effortLevelsFor } from '../chat/chatLogic'
 import type { AccountView, AgentRole, BillingKind, DetectedRunnerView, RoleDefault, SessionDefaultsView, WorkspaceFolderView } from '../types'
 
@@ -72,6 +95,9 @@ export interface AccountSettingsProps {
 const preview = (names: string[], n: number) => names.slice(0, n).join(', ') + (names.length > n ? ' …' : '')
 
 const BILLING_VARIANT: Record<BillingKind, 'blue' | 'orange' | 'green'> = { subscription: 'blue', metered: 'orange', local: 'green' }
+const BILLING_ICON: Record<BillingKind, IconType> = { subscription: SubscriptionIcon, metered: MeteredIcon, local: LocalIcon }
+const ROLE_ICON: Record<AgentRole, IconType> = { chat: ChatIcon, work: WorkIcon, screen: ScreenIcon }
+
 
 export function AccountSettings(props: AccountSettingsProps) {
   const t = useT()
@@ -90,6 +116,7 @@ export function AccountSettings(props: AccountSettingsProps) {
       ) : null}
 
       <SettingsSection
+        icon={BotIcon}
         title={t('settings.accounts')}
         description={t('settings.accountsHint')}
         action={props.onAddAccount ? <Button label={t('settings.addAccount')} icon={<Icon icon={PlusIcon} />} size="sm" variant="primary" isDisabled={!can.editAccounts} onClick={props.onAddAccount} /> : null}
@@ -106,11 +133,11 @@ export function AccountSettings(props: AccountSettingsProps) {
             ))}
           </List>
         ) : (
-          <EmptyState title={t('settings.noAccounts')} description={t('settings.noAccountsHint')} isCompact />
+          <EmptyState icon={<Icon icon={BotIcon} color="secondary" />} title={t('settings.noAccounts')} description={t('settings.noAccountsHint')} isCompact />
         )}
       </SettingsSection>
 
-      <SettingsSection title={t('settings.roles')} description={t('settings.rolesHint')}>
+      <SettingsSection icon={DefaultsIcon} title={t('settings.roles')} description={t('settings.rolesHint')}>
         <div className="aui-roles-wrap">
         <div className="aui-roles">
           {roles.map((role) => {
@@ -119,7 +146,10 @@ export function AccountSettings(props: AccountSettingsProps) {
             const roleLabel = t(`settings.role.${role}` as MessageKey)
             return (
               <div key={role} className="aui-roles-row">
-                <Text weight="medium">{roleLabel}</Text>
+                <HStack gap={2} vAlign="center">
+                  <Icon icon={ROLE_ICON[role]} size="sm" color="secondary" />
+                  <Text weight="medium">{roleLabel}</Text>
+                </HStack>
                 <Selector
                   label={`${roleLabel} · ${t('settings.account')}`}
                   isLabelHidden
@@ -149,7 +179,7 @@ export function AccountSettings(props: AccountSettingsProps) {
       {can.probe && props.detected ? <DetectedRunners {...props} /> : null}
 
       {props.session ? (
-        <SettingsSection title={t('settings.session')} description={t('settings.sessionHint')}>
+        <SettingsSection icon={SessionIcon} title={t('settings.session')} description={t('settings.sessionHint')}>
           <VStack gap={4}>
             <div className="aui-field-narrow">
               <NumberInput
@@ -172,7 +202,7 @@ export function AccountSettings(props: AccountSettingsProps) {
                   <Icon icon={FolderIcon} size="sm" />
                   {props.session.defaultFolderLabel ?? t('settings.defaultFolderNone')}
                 </span>
-                <Button label={t('settings.choose')} size="sm" isDisabled={!can.pickFolder || !props.onPickDefaultFolder} onClick={props.onPickDefaultFolder} />
+                <Button label={t('settings.choose')} icon={<Icon icon={FolderOpenIcon} />} size="sm" isDisabled={!can.pickFolder || !props.onPickDefaultFolder} onClick={props.onPickDefaultFolder} />
                 {props.session.defaultFolderLabel && props.onClearDefaultFolder ? <Button label={t('common.clear')} size="sm" variant="ghost" onClick={props.onClearDefaultFolder} /> : null}
               </HStack>
             </VStack>
@@ -181,7 +211,7 @@ export function AccountSettings(props: AccountSettingsProps) {
       ) : null}
 
       {props.session ? (
-        <SettingsSection title={t('settings.mcp')} description={t('settings.mcpHint')}>
+        <SettingsSection icon={AppToolsIcon} title={t('settings.mcp')} description={t('settings.mcpHint')}>
           <VStack gap={2}>
             <Switch
               label={t('settings.connectMcp')}
@@ -201,6 +231,7 @@ export function AccountSettings(props: AccountSettingsProps) {
 
       {props.folders ? (
         <SettingsSection
+          icon={FoldersIcon}
           title={t('settings.folders')}
           description={t('settings.foldersHint')}
           action={props.onAddFolder ? <Button label={t('settings.addFolder')} icon={<Icon icon={PlusIcon} />} size="sm" isDisabled={!can.pickFolder || !can.editFolders} onClick={props.onAddFolder} /> : null}
@@ -223,14 +254,14 @@ export function AccountSettings(props: AccountSettingsProps) {
                       .join(' · ')}
                     endContent={
                       <HStack gap={1}>
-                        {props.onFolderChange ? <Button label={t('common.edit')} size="sm" variant="ghost" isDisabled={!can.editFolders} onClick={() => setEditingFolder(f)} /> : null}
+                        {props.onFolderChange ? <Button label={t('common.edit')} icon={<Icon icon={EditIcon} />} size="sm" variant="ghost" isDisabled={!can.editFolders} onClick={() => setEditingFolder(f)} /> : null}
                         <MoreMenu
                           size="sm"
                           alignment="end"
                           label={t('common.more')}
                           items={[
-                            ...(props.onRepickFolder ? [{ label: t('settings.repickFolder'), onClick: () => props.onRepickFolder?.(f.id), isDisabled: !can.pickFolder }] : []),
-                            ...(props.onRemoveFolder ? [{ label: t('common.remove'), onClick: () => setRemoving({ kind: 'folder', id: f.id, name: f.label ?? f.key }) }] : []),
+                            ...(props.onRepickFolder ? [{ label: t('settings.repickFolder'), icon: FolderOpenIcon, onClick: () => props.onRepickFolder?.(f.id), isDisabled: !can.pickFolder }] : []),
+                            ...(props.onRemoveFolder ? [{ label: t('common.remove'), icon: TrashIcon, onClick: () => setRemoving({ kind: 'folder', id: f.id, name: f.label ?? f.key }) }] : []),
                           ]}
                         />
                       </HStack>
@@ -240,7 +271,7 @@ export function AccountSettings(props: AccountSettingsProps) {
               })}
             </List>
           ) : (
-            <EmptyState title={t('settings.noFolders')} description={t('settings.noFoldersHint')} isCompact />
+            <EmptyState icon={<Icon icon={FoldersIcon} color="secondary" />} title={t('settings.noFolders')} description={t('settings.noFoldersHint')} isCompact />
           )}
         </SettingsSection>
       ) : null}
@@ -263,13 +294,16 @@ export function AccountSettings(props: AccountSettingsProps) {
   )
 }
 
-function SettingsSection({ title, description, action, children }: { title: string; description?: string; action?: ReactNode; children: ReactNode }) {
+function SettingsSection({ icon, title, description, action, children }: { icon?: IconType; title: string; description?: string; action?: ReactNode; children: ReactNode }) {
   return (
     <Card>
       <VStack gap={3}>
         <HStack gap={3} vAlign="start" hAlign="between" wrap="wrap">
           <VStack gap={1}>
-            <Heading level={3}>{title}</Heading>
+            <HStack gap={2} vAlign="center">
+              {icon ? <Icon icon={icon} color="secondary" /> : null}
+              <Heading level={3}>{title}</Heading>
+            </HStack>
             {description ? <Text type="supporting">{description}</Text> : null}
           </VStack>
           {action}
@@ -301,10 +335,10 @@ function AccountRow({ a, editable: can, onTestAccount, onEditModels, onEditEnv, 
       ].filter(Boolean)
     : []
   const menu = [
-    ...(onEditEnv && a.kind === 'cli' ? [{ label: t('settings.env'), onClick: () => onEditEnv(a.id), isDisabled: !can }] : []),
-    ...(onSignIn && a.billing === 'subscription' ? [{ label: t('settings.signIn'), onClick: () => onSignIn(a.id), isDisabled: !can }] : []),
-    ...(onEditPrices && (a.billing === 'metered' || a.billing === 'local') ? [{ label: t('settings.prices'), onClick: () => onEditPrices(a.id), isDisabled: !can }] : []),
-    ...(onRemoveAccount ? [{ label: t('common.remove'), onClick: onAskRemove, isDisabled: !can }] : []),
+    ...(onEditEnv && a.kind === 'cli' ? [{ label: t('settings.env'), icon: EnvIcon, onClick: () => onEditEnv(a.id), isDisabled: !can }] : []),
+    ...(onSignIn && a.billing === 'subscription' ? [{ label: t('settings.signIn'), icon: SignInIcon, onClick: () => onSignIn(a.id), isDisabled: !can }] : []),
+    ...(onEditPrices && (a.billing === 'metered' || a.billing === 'local') ? [{ label: t('settings.prices'), icon: MeteredIcon, onClick: () => onEditPrices(a.id), isDisabled: !can }] : []),
+    ...(onRemoveAccount ? [{ label: t('common.remove'), icon: TrashIcon, onClick: onAskRemove, isDisabled: !can }] : []),
   ]
   return (
     <ListItem
@@ -313,7 +347,7 @@ function AccountRow({ a, editable: can, onTestAccount, onEditModels, onEditEnv, 
           <Text weight="semibold">{a.label}</Text>
           <Badge variant="neutral" label={a.kind === 'cli' ? 'CLI' : 'HTTP'} />
           <Badge variant="neutral" label={a.provider} />
-          {a.billing ? <Badge variant={BILLING_VARIANT[a.billing]} label={t(`billing.${a.billing}` as MessageKey)} /> : null}
+          {a.billing ? <Badge variant={BILLING_VARIANT[a.billing]} icon={<Icon icon={BILLING_ICON[a.billing]} size="xsm" />} label={t(`billing.${a.billing}` as MessageKey)} /> : null}
           {a.managed ? <Badge variant="neutral" label={t('settings.managed')} /> : null}
           {a.signedIn !== undefined ? <Badge variant={a.signedIn ? 'green' : 'orange'} label={t(a.signedIn ? 'settings.signedIn' : 'settings.signedOut')} /> : null}
           {a.limited ? <Badge variant="red" label={t('settings.limited')} /> : null}
@@ -346,8 +380,8 @@ function AccountRow({ a, editable: can, onTestAccount, onEditModels, onEditEnv, 
       }
       endContent={
         <HStack gap={1} vAlign="center">
-          {onEditModels ? <Button label={t(a.kind === 'cli' && (a.protocol === 'stream-json' || a.protocol === 'app-server') ? 'settings.modelsAndDefaults' : 'settings.models')} size="sm" variant="secondary" isDisabled={!can} onClick={() => onEditModels(a.id)} /> : null}
-          {onTestAccount ? <Button label={t('settings.test')} size="sm" variant="secondary" isLoading={a.test?.state === 'testing'} isDisabled={!can} onClick={() => onTestAccount(a.id)} /> : null}
+          {onEditModels ? <Button label={t(a.kind === 'cli' && (a.protocol === 'stream-json' || a.protocol === 'app-server') ? 'settings.modelsAndDefaults' : 'settings.models')} icon={<Icon icon={SparkIcon} />} size="sm" variant="secondary" isDisabled={!can} onClick={() => onEditModels(a.id)} /> : null}
+          {onTestAccount ? <Button label={t('settings.test')} icon={<Icon icon={TestIcon} />} size="sm" variant="secondary" isLoading={a.test?.state === 'testing'} isDisabled={!can} onClick={() => onTestAccount(a.id)} /> : null}
           {menu.length ? <MoreMenu size="sm" alignment="end" label={t('common.more')} items={menu} /> : null}
         </HStack>
       }
@@ -362,6 +396,7 @@ export function DetectedRunners({ detected = [], probe, onProbe, onAdopt, can }:
   const probing = probe?.state === 'probing'
   return (
     <SettingsSection
+      icon={DetectIcon}
       title={t('settings.detected')}
       description={t('settings.detectedHint')}
       action={onProbe ? <IconButton label={t('settings.probe')} tooltip={t('settings.probe')} icon={<Icon icon={RefreshIcon} />} size="sm" variant="ghost" isLoading={probing} isDisabled={can?.probe === false} onClick={onProbe} /> : null}
@@ -384,7 +419,7 @@ export function DetectedRunners({ detected = [], probe, onProbe, onAdopt, can }:
                 </HStack>
               }
               description={[d.version, d.baseUrl, d.needsKey ? t('settings.needsKey') : d.models?.length ? `${t('settings.modelsCount', { n: d.models.length })} (${preview(d.models, 3)})` : null].filter(Boolean).join(' · ')}
-              endContent={onAdopt ? <Button label={t(d.needsKey ? 'settings.addWithKey' : 'settings.adopt')} size="sm" onClick={() => onAdopt(d.key)} /> : null}
+              endContent={onAdopt ? <Button label={t(d.needsKey ? 'settings.addWithKey' : 'settings.adopt')} icon={<Icon icon={PlusIcon} />} size="sm" onClick={() => onAdopt(d.key)} /> : null}
             />
           ))}
         </List>

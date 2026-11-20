@@ -38,6 +38,7 @@
     "@stylexjs/stylex": "^0.19.2",
     "@tauri-apps/api": "^2.12.4",
     "lexical": "0.52.0",
+    "lucide-react": "^1.66.0",
     "react": "^19.3.1",
     "react-dom": "^19.3.1"
   },

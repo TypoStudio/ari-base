@@ -2,7 +2,9 @@ import { useEffect, useRef, useState } from 'react'
 import { Button } from '@astryxdesign/core/Button'
 import { Card } from '@astryxdesign/core/Card'
 import { EmptyState } from '@astryxdesign/core/EmptyState'
+import { Icon } from '@astryxdesign/core/Icon'
 import { Text } from '@astryxdesign/core/Text'
+import { Check, CircleCheck, Globe, X } from 'lucide-react'
 import type { AppApi, ConfirmView } from '../platform/api'
 import { ErrorNotice, Loading, PageHead, useWords } from '../ui'
 export function validQuestion(q: ConfirmView): boolean {
@@ -86,7 +88,10 @@ export function Confirm({ api }: { api: AppApi }) {
           <PageHead title={view.summary} />
           <Card>
             <div className="stack">
-              <Text weight="semibold">{w('요청 출처', 'Request origin')}</Text>
+              <div className="section-title">
+                <Icon icon={Globe} size="sm" color="secondary" />
+                <Text weight="semibold">{w('요청 출처', 'Request origin')}</Text>
+              </div>
               <pre data-testid="confirm-origin" className="exact-text">
                 {view.deploymentId}
               </pre>
@@ -100,15 +105,17 @@ export function Confirm({ api }: { api: AppApi }) {
         </>
       ) : !error ? (
         <EmptyState
+          icon={<Icon icon={CircleCheck} color="secondary" />}
           title={w('이미 처리된 확인입니다', 'This question is closed')}
           description={w('이 창을 닫아도 됩니다.', 'You can close this window.')}
         />
       ) : null}
       <ErrorNotice error={error} />
       <footer className="confirm-actions">
-        <Button ref={deny} label={w('거부', 'Deny')} isDisabled={!view || busy} onClick={() => void answer(false)} />
+        <Button ref={deny} label={w('거부', 'Deny')} icon={<Icon icon={X} />} isDisabled={!view || busy} onClick={() => void answer(false)} />
         <Button
           label={w('허용', 'Allow')}
+          icon={<Icon icon={Check} />}
           variant="primary"
           isDisabled={!view || busy || loading}
           isLoading={busy}

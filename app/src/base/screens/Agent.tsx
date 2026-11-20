@@ -12,6 +12,8 @@ import {
 } from '@ari/agent-ui'
 import { Button } from '@astryxdesign/core/Button'
 import { EmptyState } from '@astryxdesign/core/EmptyState'
+import { Icon } from '@astryxdesign/core/Icon'
+import { MessagesSquare } from 'lucide-react'
 import type { AppApi } from '../platform/api'
 import { ErrorNotice, errorText, useAction, useLang, useResource, useWords } from '../ui'
 import { RunnerGuide, useNoRunner } from './RunnerGuide'
@@ -208,6 +210,7 @@ export function Agent({ api }: { api: AppApi }) {
         ) : (
           <div className="conversation-empty">
             <EmptyState
+              icon={<Icon icon={MessagesSquare} color="secondary" />}
               title={w('무엇을 함께 하시겠습니까?', 'What would you like to work on?')}
               description={w(
                 '새 대화를 시작하거나 목록에서 대화를 여십시오.',

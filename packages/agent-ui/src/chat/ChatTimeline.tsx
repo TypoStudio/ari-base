@@ -4,7 +4,7 @@
 // and a dashed line where a turn ends. No sender names, avatars or times.
 import { memo, useState, type ReactNode } from 'react'
 import { Button } from '@astryxdesign/core/Button'
-import { Icon } from '@astryxdesign/core/Icon'
+import { Icon, type IconType } from '@astryxdesign/core/Icon'
 import { Text } from '@astryxdesign/core/Text'
 import { useT, type MessageKey, type Translate } from '../i18n/I18n'
 import { AgentMarkdown, useUrlContext } from '../markdown/AgentMarkdown'
@@ -12,7 +12,8 @@ import { imageDecision } from '../markdown/urlPolicy'
 import { diffStats, diffTexts, type DiffLine } from '../permission/diff'
 import { DiffView } from '../permission/DiffView'
 import type { TimelineItem } from '../types'
-import { buildRows, formatToolInput, looksLikeMarkdown, toolStatus, toolSubject, type ChatRow, type ToolKind } from './chatLogic'
+import { AppToolsIcon, DeniedIcon, EditIcon, EffortIcon, FileIcon, ReadIcon, TerminalIcon, ToolIcon } from '../icons'
+import { buildRows, formatToolInput, looksLikeMarkdown, toolKindOf, toolStatus, toolSubject, type ChatRow, type ToolKind } from './chatLogic'
 
 type ToolItem = Extract<TimelineItem, { kind: 'tool' }>
 
@@ -51,7 +52,10 @@ function Row({ item, t, onResumeUnverified }: { item: TimelineItem; t: Translate
     case 'thinking':
       return (
         <div className="aui-thinking">
-          <span className="aui-thinking-label">{t('chat.thinking')}</span>
+          <span className="aui-thinking-label">
+            <Icon icon={EffortIcon} size="xsm" color="inherit" />
+            {t('chat.thinking')}
+          </span>
           {item.text}
         </div>
       )
@@ -73,7 +77,10 @@ function Row({ item, t, onResumeUnverified }: { item: TimelineItem; t: Translate
     case 'denied':
       return (
         <div className="aui-row-denied">
-          <span className="aui-badge">{t('chat.deniedBadge')}</span>
+          <span className="aui-badge">
+            <Icon icon={DeniedIcon} size="xsm" color="inherit" />
+            {t('chat.deniedBadge')}
+          </span>
           <span className="aui-mono">{item.toolName}</span>
           {item.text ? <span className="aui-pre-wrap">{item.text}</span> : null}
         </div>
@@ -109,6 +116,7 @@ function SentFiles({ files }: { files: NonNullable<Extract<TimelineItem, { kind:
           <img key={i} className="aui-sent-thumb" src={d.src} alt={f.name} title={f.name} />
         ) : (
           <span key={i} className="aui-sent-file">
+            <Icon icon={FileIcon} size="xsm" color="inherit" />
             {f.name}
           </span>
         )
@@ -129,6 +137,15 @@ function groupLabel(breakdown: Array<[ToolKind, number]>, t: Translate): string 
   return breakdown.map(([k, n]) => t(KIND_KEY[k], { n })).join(' · ')
 }
 
+const KIND_ICON: Record<ToolKind, IconType> = { edit: EditIcon, run: TerminalIcon, mcp: AppToolsIcon, read: ReadIcon, other: ToolIcon }
+
+/** What kind of tool a row is, by its glyph. */
+const KindMark = ({ icon }: { icon: IconType }) => (
+  <span className="aui-tool-kind">
+    <Icon icon={icon} size="xsm" color="inherit" />
+  </span>
+)
+
 const Caret = () => (
   <span className="aui-tool-caret" aria-hidden>
     <Icon icon="chevronRight" size="xsm" color="inherit" />
@@ -142,6 +159,7 @@ function ToolGroup({ row, t }: { row: Extract<ChatRow, { type: 'toolGroup' }>; t
     <div className="aui-tool-group">
       <button type="button" className="aui-tool-row" aria-expanded={open} onClick={() => setOpen((o) => !o)}>
         <Caret />
+        <KindMark icon={ToolIcon} />
         <span className="aui-tool-group-label">{groupLabel(row.breakdown, t)}</span>
         {row.failed ? (
           <span className="aui-badge" data-tone="error">
@@ -194,6 +212,7 @@ function ToolRow({ item: it, t }: { item: ToolItem; t: Translate }) {
   const line: ReactNode = (
     <>
       {hasDetail ? <Caret /> : null}
+      <KindMark icon={KIND_ICON[toolKindOf(it.name)]} />
       <span className="aui-tool-name">{it.name}</span>
       <span className="aui-tool-hint">{subject}</span>
       {why ? <span className="aui-tool-hint aui-text-error">{why}</span> : null}

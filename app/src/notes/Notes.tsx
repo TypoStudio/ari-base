@@ -35,7 +35,7 @@ import { TextInput } from '@astryxdesign/core/TextInput'
 import type { AppApi, WorkspaceFolderView } from '../base/platform/api'
 import type { Note, NoteSummary, NotesApi } from './api'
 import { addErrorTexts, ErrorNotice, Loading, useAction, useLang, useResource, useWords } from '../base/ui'
-import { FolderIcon, ImportIcon, PinIcon, PinnedIcon, TrashIcon } from './icons'
+import { FolderClearIcon, FolderIcon, FolderOpenIcon, ImportIcon, NoMatchIcon, NoteIcon, PinIcon, PinnedIcon, PlusIcon, SearchIcon, TrashIcon } from './icons'
 import { MarkdownEditor } from './MarkdownEditor'
 import { useDraft, type SaveState } from './useDraft'
 import './notes.css'
@@ -281,6 +281,7 @@ export function Notes({ api, notes }: { api: AppApi; notes: NotesApi }) {
             label={w('메모 검색', 'Search notes')}
             isLabelHidden
             placeholder={w('검색', 'Search')}
+            startIcon={SearchIcon}
             value={query}
             onChange={setQuery}
             hasClear
@@ -306,7 +307,7 @@ export function Notes({ api, notes }: { api: AppApi; notes: NotesApi }) {
               if (files.length) importFiles(files)
             }}
           />
-          <Button label={w('새 메모', 'New note')} variant="primary" onClick={create} />
+          <Button label={w('새 메모', 'New note')} icon={<Icon icon={PlusIcon} />} variant="primary" onClick={create} />
         </div>
         <ErrorNotice error={list.error} retry={() => void refresh()} />
         {list.loading ? (
@@ -314,12 +315,14 @@ export function Notes({ api, notes }: { api: AppApi; notes: NotesApi }) {
         ) : rows.length === 0 ? (
           searched ? (
             <EmptyState
+              icon={<Icon icon={NoMatchIcon} color="secondary" />}
               title={w('찾는 메모가 없습니다', 'No matching notes')}
               description={w(`“${searched}” 이(가) 든 메모가 없습니다.`, `No note contains “${searched}”.`)}
               isCompact
             />
           ) : (
             <EmptyState
+              icon={<Icon icon={NoteIcon} color="secondary" />}
               title={w('메모가 없습니다', 'No notes yet')}
               description={w('새 메모를 눌러 첫 메모를 만드십시오.', 'Press New note to write the first one.')}
               isCompact
@@ -379,8 +382,8 @@ export function Notes({ api, notes }: { api: AppApi; notes: NotesApi }) {
                     }}
                     hasChevron={false}
                     items={[
-                      { label: w('폴더 바꾸기', 'Change folder'), onClick: () => changeFolder('pick') },
-                      { label: w('폴더 해제', 'Clear folder'), onClick: () => changeFolder('clear') },
+                      { label: w('폴더 바꾸기', 'Change folder'), icon: FolderOpenIcon, onClick: () => changeFolder('pick') },
+                      { label: w('폴더 해제', 'Clear folder'), icon: FolderClearIcon, onClick: () => changeFolder('clear') },
                     ]}
                   />
                 ) : (
@@ -426,6 +429,7 @@ export function Notes({ api, notes }: { api: AppApi; notes: NotesApi }) {
         ) : (
           <div className="note-pane-empty">
             <EmptyState
+              icon={<Icon icon={NoteIcon} color="secondary" />}
               title={rows.length ? w('메모를 고르십시오', 'Choose a note') : w('여기에 메모가 열립니다', 'Your note opens here')}
               description={w('왼쪽 목록에서 고르거나 새 메모를 만드십시오.', 'Pick one on the left, or make a new one.')}
             />
@@ -501,11 +505,7 @@ function NoteRow({ row, active, onSelect }: { row: NoteSummary; active: boolean;
 }
 
 function PinMark({ label }: { label: string }) {
-  return (
-    <svg className="pin-mark" viewBox="0 0 16 16" width="12" height="12" role="img" aria-label={label}>
-      <path fill="currentColor" d="M10.5 1.5 14.5 5.5 12.6 6.2 9.8 9 10 12.3 8.9 13.4 6.3 10.8 2.6 14.5 1.5 13.4 5.2 9.7 2.6 7.1 3.7 6 7 6.2 9.8 3.4z" />
-    </svg>
-  )
+  return <Icon icon={PinnedIcon} size="xsm" label={label} className="pin-mark" />
 }
 
 function SaveStatus({ state }: { state: SaveState }) {

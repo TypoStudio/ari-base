@@ -21,6 +21,7 @@
     "@ari/agent-client": "0.0.0",
     "@astryxdesign/core": "0.7.16",
     "@stylexjs/stylex": "^0.19.2",
+    "lucide-react": "^1.66.0",
     "react": "^19.3.1",
     "react-dom": "^19.3.1"
   },

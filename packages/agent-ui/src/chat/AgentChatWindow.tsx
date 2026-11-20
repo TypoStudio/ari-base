@@ -16,7 +16,7 @@ import { Tooltip } from '@astryxdesign/core/Tooltip'
 import { isMessageKey, useT, type MessageKey } from '../i18n/I18n'
 import { useStickToBottom } from '../follow/useStickToBottom'
 import { SMALL, SMALL_DANGER } from '../buttonStyle'
-import { ActivityIcon, BotIcon, CompactIcon, FolderIcon, PowerIcon, ShieldIcon, SparkIcon } from '../icons'
+import { BotIcon, ChatIcon, CompactIcon, EffortIcon, FolderIcon, OlderIcon, PowerIcon, RefreshIcon, ResumeIcon, ShieldIcon, SignInIcon, SparkIcon } from '../icons'
 import { PermissionBox } from '../permission/PermissionBox'
 import { TargetStatusChip, isOffline } from '../status/TargetStatusChip'
 import type { AttachmentChipView, ChatSessionView, PermissionRequestView, RunnerOption, TargetMetricsView, TargetStatus, TimelineItem } from '../types'
@@ -152,14 +152,14 @@ export function AgentChatWindow(props: AgentChatWindowProps) {
     blockers.push(
       <Notice key="auth" tone="warning" title={t('chat.authTitle')} text={session.error || t('chat.authHint')}>
         {session.authMethods.map((m) => (
-          <AsyncButton key={m.id} label={m.name} onClick={() => props.onAuthenticate?.(m.id)} />
+          <AsyncButton key={m.id} label={m.name} icon={SignInIcon} onClick={() => props.onAuthenticate?.(m.id)} />
         ))}
       </Notice>,
     )
   else if (!alive)
     blockers.push(
       <Notice key="ended" title={session.revivesOnPrompt ? t('chat.endedRevivable') : session.resumable ? t('chat.endedResumable') : t('chat.ended')}>
-        {session.resumable && !session.revivesOnPrompt && props.onResume ? <AsyncButton label={t('chat.resume')} onClick={props.onResume} /> : null}
+        {session.resumable && !session.revivesOnPrompt && props.onResume ? <AsyncButton label={t('chat.resume')} icon={ResumeIcon} onClick={props.onResume} /> : null}
       </Notice>,
     )
   if (newDenied.length && props.onGrantMode)
@@ -209,6 +209,7 @@ export function AgentChatWindow(props: AgentChatWindowProps) {
           ) : session.olderHistory === true && props.onLoadOlder ? (
             <div className="aui-older">
               <button type="button" className="aui-float-pill" onClick={props.onLoadOlder}>
+                <Icon icon={OlderIcon} size="xsm" color="inherit" />
                 {t('chat.loadOlder')}
               </button>
             </div>
@@ -217,6 +218,7 @@ export function AgentChatWindow(props: AgentChatWindowProps) {
             <ChatTimeline items={items} onResumeUnverified={session.resumable ? () => void props.onResume?.() : undefined} />
           ) : (
             <div className="aui-empty">
+              <Icon icon={ChatIcon} size="lg" color="secondary" />
               {props.emptyState ?? (
                 <>
                   <span className="aui-empty-title">{t('chat.emptyTitle')}</span>
@@ -338,7 +340,8 @@ function effortLabel(effort: string, t: ReturnType<typeof useT>): string {
 
 /**
  * One picker of the composer bar: a small borderless selector with a leading icon. `iconOnly`: the
- * icon alone, named — tooltip and accessible name — by what it is and what is chosen.
+ * icon with what is chosen in short — no chevron, kept in a narrow window — and named, tooltip and
+ * accessible name, by what it is and what is chosen.
  */
 function ChipPicker({ label, icon, value, options, onChange, isDisabled, iconOnly }: { label: string; icon: IconType; value: string; options: Array<{ value: string; label: string }>; onChange: (value: string) => void; isDisabled?: boolean; iconOnly?: boolean }) {
   const named = iconOnly ? `${label}: ${options.find((o) => o.value === value)?.label ?? value}` : label
@@ -357,7 +360,7 @@ function ChipPicker({ label, icon, value, options, onChange, isDisabled, iconOnl
       placement="above"
       // A long list (an API proxy lists dozens of models) is searched rather than scrolled.
       hasSearch={options.length > 12}
-      renderValue={(o) => (iconOnly ? null : <span className="aui-pick-label">{o.label}</span>)}
+      renderValue={(o) => <span className={iconOnly ? 'aui-pick-value' : 'aui-pick-label'}>{o.label}</span>}
     />
   )
   return iconOnly ? (
@@ -369,14 +372,21 @@ function ChipPicker({ label, icon, value, options, onChange, isDisabled, iconOnl
   )
 }
 
-/** What the bar shows and does not let change: its text, or with `iconOnly` its icon, named as a picker is. */
+/** What the bar shows and does not let change: its text, or with `iconOnly` its icon and its text in short, named as a picker is. */
 function Shown({ label, icon, value, iconOnly }: { label: string; icon: IconType; value: string; iconOnly: boolean }) {
-  if (!iconOnly) return <span className="aui-composer-meta">{value}</span>
+  if (!iconOnly)
+    return (
+      <span className="aui-composer-meta">
+        <Icon icon={icon} size="sm" color="inherit" />
+        {value}
+      </span>
+    )
   const named = `${label}: ${value}`
   return (
     <Tooltip content={named}>
       <span className="aui-pick-icon aui-pick-shown" role="img" aria-label={named} tabIndex={0}>
         <Icon icon={icon} size="sm" color="inherit" />
+        <span className="aui-pick-value" aria-hidden>{value}</span>
       </span>
     </Tooltip>
   )
@@ -419,7 +429,7 @@ function Pickers(props: AgentChatWindowProps & { canPrompt: boolean }) {
       {efforts.length && props.onPickEffort ? (
         <ChipPicker
           label={t('chat.effort')}
-          icon={ActivityIcon}
+          icon={EffortIcon}
           value={session.effort ?? ''}
           options={[{ value: '', label: t('chat.effortDefault') }, ...efforts.map((e) => ({ value: e, label: effortLabel(e, t) }))]}
           onChange={(v) => v !== (session.effort ?? '') && props.onPickEffort?.(v)}
@@ -436,6 +446,7 @@ function Notice({ tone, title, text, isAlert, onDismiss, children }: { tone?: 'e
   const t = useT()
   return (
     <div className="aui-notice" data-tone={tone} role={isAlert ? 'alert' : 'status'}>
+      <Icon icon={tone ?? 'info'} size="sm" color="inherit" />
       <span className="aui-notice-text">
         <span className="aui-notice-title">{title}</span>
         {text ? ` ${text}` : null}
@@ -483,11 +494,12 @@ function DeniedBar({ tools, current, onGrant, onDismiss }: { tools: string[]; cu
   )
 }
 
-function AsyncButton({ label, onClick, variant = 'secondary', isDisabled }: { label: string; onClick: () => Promise<void> | void; variant?: 'primary' | 'secondary'; isDisabled?: boolean }) {
+function AsyncButton({ label, icon, onClick, variant = 'secondary', isDisabled }: { label: string; icon?: IconType; onClick: () => Promise<void> | void; variant?: 'primary' | 'secondary'; isDisabled?: boolean }) {
   const [busy, setBusy] = useState(false)
   return (
     <Button
       label={label}
+      icon={icon ? <Icon icon={icon} size="sm" /> : undefined}
       size="sm"
       variant={variant}
       style={SMALL}
@@ -509,7 +521,7 @@ function AsyncButton({ label, onClick, variant = 'secondary', isDisabled }: { la
 
 function ReconnectButton({ onReconnect }: { onReconnect: () => Promise<void> | void }) {
   const t = useT()
-  return <AsyncButton label={t('target.reconnect')} onClick={onReconnect} />
+  return <AsyncButton label={t('target.reconnect')} icon={RefreshIcon} onClick={onReconnect} />
 }
 
 function useNow(fixed: number | undefined, ticking: boolean): number {

@@ -16,15 +16,37 @@ import { Card } from '@astryxdesign/core/Card'
 import { CheckboxList, CheckboxListItem } from '@astryxdesign/core/CheckboxList'
 import { Collapsible } from '@astryxdesign/core/Collapsible'
 import { Dialog, DialogHeader } from '@astryxdesign/core/Dialog'
-import { Heading } from '@astryxdesign/core/Heading'
+import { Icon, type IconType } from '@astryxdesign/core/Icon'
 import { Layout, LayoutContent, LayoutFooter } from '@astryxdesign/core/Layout'
 import { SegmentedControl, SegmentedControlItem } from '@astryxdesign/core/SegmentedControl'
 import { Selector } from '@astryxdesign/core/Selector'
 import { Switch } from '@astryxdesign/core/Switch'
 import { Text } from '@astryxdesign/core/Text'
 import { TextInput } from '@astryxdesign/core/TextInput'
+import {
+  Bot,
+  Download,
+  FolderOpen,
+  Globe,
+  KeyRound,
+  Laptop,
+  LifeBuoy,
+  LogIn,
+  MessagesSquare,
+  MonitorSmartphone,
+  Pause,
+  Pencil,
+  Play,
+  Plus,
+  Radar,
+  RefreshCw,
+  Rocket,
+  RotateCcw,
+  Settings as SettingsIcon,
+  Trash2,
+} from 'lucide-react'
 import type { Account, AddAccount, AppApi, DeploymentView, SettingsView } from '../platform/api'
-import { ErrorNotice, hasModule, Loading, PageHead, useAction, useResource, useWords } from '../ui'
+import { ErrorNotice, hasModule, Loading, PageHead, SectionTitle, useAction, useResource, useWords } from '../ui'
 
 type Section = 'general' | 'accounts' | 'updates' | 'storage'
 export function Settings({ api }: { api: AppApi }) {
@@ -42,11 +64,11 @@ export function Settings({ api }: { api: AppApi }) {
       window.removeEventListener('app-show-accounts', showAccounts)
     }
   }, [])
-  const sections: [Section, string][] = [
-    ['general', w('일반', 'General')],
-    ['accounts', w('AI 에이전트', 'AI agents')],
-    ['updates', w('업데이트', 'Updates')],
-    ['storage', w('저장소 복구', 'Storage recovery')],
+  const sections: [Section, string, IconType][] = [
+    ['general', w('일반', 'General'), SettingsIcon],
+    ['accounts', w('AI 에이전트', 'AI agents'), Bot],
+    ['updates', w('업데이트', 'Updates'), Download],
+    ['storage', w('저장소 복구', 'Storage recovery'), LifeBuoy],
   ]
   return (
     <main className="page settings-page">
@@ -58,8 +80,8 @@ export function Settings({ api }: { api: AppApi }) {
         )}
       />
       <nav className="settings-tabs" aria-label={w('설정 항목', 'Settings sections')}>
-        {sections.map(([id, label]) => (
-          <Button key={id} label={label} variant={id === section ? 'primary' : 'ghost'} onClick={() => select(id)} />
+        {sections.map(([id, label, icon]) => (
+          <Button key={id} label={label} icon={<Icon icon={icon} />} variant={id === section ? 'primary' : 'ghost'} onClick={() => select(id)} />
         ))}
       </nav>
       {/* Keep drafts mounted when switching sections. No URL-driven state on bundled screens. */}
@@ -115,7 +137,7 @@ function GeneralForm({ api, initial }: { api: AppApi; initial: SettingsView }) {
       )}
       <Card>
         <div className="stack">
-          <Heading level={2}>{w('이 컴퓨터', 'This computer')}</Heading>
+          <SectionTitle icon={Laptop}>{w('이 컴퓨터', 'This computer')}</SectionTitle>
           <TextInput
             label={w('기기 이름', 'Device name')}
             value={name}
@@ -146,7 +168,7 @@ function GeneralForm({ api, initial }: { api: AppApi; initial: SettingsView }) {
       </Card>
       <Card>
         <div className="stack">
-          <Heading level={2}>{w('시작과 로그인', 'Startup and sign-in')}</Heading>
+          <SectionTitle icon={Rocket}>{w('시작과 로그인', 'Startup and sign-in')}</SectionTitle>
           <Switch
             label={w('로그인 시 자동 시작', 'Start at login')}
             value={value.autostart}
@@ -294,6 +316,7 @@ function Accounts({ api }: { api: AppApi }) {
           endContent={
             <Button
               label={w('대화 창 열기', 'Open conversations')}
+              icon={<Icon icon={MessagesSquare} />}
               size="sm"
               onClick={() => void action.run(() => api.openWindow('agent'))}
             />
@@ -357,7 +380,7 @@ function Accounts({ api }: { api: AppApi }) {
       {login && (
         <Card>
           <div className="stack">
-            <Heading level={3}>{w('계정 로그인', 'Account sign-in')}</Heading>
+            <SectionTitle icon={LogIn} level={3}>{w('계정 로그인', 'Account sign-in')}</SectionTitle>
             <pre className="exact-text" role="log">
               {login.text}
             </pre>
@@ -425,6 +448,7 @@ function Accounts({ api }: { api: AppApi }) {
           <div className="actions">
             <Button
               label={w('폴더 선택', 'Choose folder')}
+              icon={<Icon icon={FolderOpen} />}
               variant="primary"
               isDisabled={!key.trim() || action.busy}
               onClick={() =>
@@ -536,6 +560,7 @@ function EnvDialog({
                   />
                   <Button
                     label={w('지우기', 'Remove')}
+                    icon={<Icon icon={Trash2} />}
                     size="sm"
                     variant="ghost"
                     onClick={() => setRows((rs) => rs?.filter((x) => x.key !== r.key) ?? rs)}
@@ -548,6 +573,7 @@ function EnvDialog({
               <div>
                 <Button
                   label={w('변수 추가', 'Add a variable')}
+                  icon={<Icon icon={Plus} />}
                   size="sm"
                   variant="secondary"
                   isDisabled={rows === null}
@@ -833,6 +859,7 @@ function ModelsDialog({
                 <Text type="supporting">{offered.length > 1 ? '' : w(`선택 ${chosen.length}개`, `${chosen.length} chosen`)}</Text>
                 <Button
                   label={asking ? w('불러오는 중…', 'Loading…') : w('모델 다시 불러오기', 'Load models again')}
+                  icon={<Icon icon={RefreshCw} />}
                   size="sm"
                   variant="ghost"
                   isDisabled={asking || action.busy}
@@ -847,7 +874,7 @@ function ModelsDialog({
                   onKeyDown={(e) => e.key === 'Enter' && add()}
                   width="100%"
                 />
-                <Button label={w('추가', 'Add')} isDisabled={!typed.trim()} onClick={add} />
+                <Button label={w('추가', 'Add')} icon={<Icon icon={Plus} />} isDisabled={!typed.trim()} onClick={add} />
               </div>
               <ErrorNotice error={action.error} />
             </div>
@@ -969,8 +996,8 @@ function AddAccountDialog({
                 onChange={(v) => setHow(v as 'auto' | 'manual')}
                 size="sm"
               >
-                <SegmentedControlItem value="auto" label={w('자동 추가', 'Automatic')} />
-                <SegmentedControlItem value="manual" label={w('수동 추가', 'Manual')} />
+                <SegmentedControlItem value="auto" label={w('자동 추가', 'Automatic')} icon={<Icon icon={Radar} />} />
+                <SegmentedControlItem value="manual" label={w('수동 추가', 'Manual')} icon={<Icon icon={Pencil} />} />
               </SegmentedControl>
               {how === 'auto' ? (
                 <>
@@ -1026,6 +1053,7 @@ function AddAccountDialog({
                     <>
                       <TextInput
                         label={w('주소', 'Endpoint')}
+                        startIcon={Globe}
                         value={endpoint}
                         onChange={setEndpoint}
                         type="url"
@@ -1042,6 +1070,7 @@ function AddAccountDialog({
                       />
                       <TextInput
                         label={w('API 키', 'API key')}
+                        startIcon={KeyRound}
                         type="password"
                         value={credential}
                         onChange={setCredential}
@@ -1101,7 +1130,7 @@ function Updates({ api }: { api: AppApi }) {
       ) : v ? (
         <Card>
           <div className="stack">
-            <Heading level={2}>{w('앱과 화면', 'App and screens')}</Heading>
+            <SectionTitle icon={Download}>{w('앱과 화면', 'App and screens')}</SectionTitle>
             <Text>
               {w('앱', 'App')} {v.appVersion} · {status(v.app.state)}
               {'version' in v.app ? ` · ${v.app.version}` : ''}
@@ -1114,6 +1143,7 @@ function Updates({ api }: { api: AppApi }) {
             <div className="actions">
               <Button
                 label={w('업데이트 확인', 'Check for updates')}
+                icon={<Icon icon={RefreshCw} />}
                 isLoading={action.busy || v.checking}
                 onClick={() =>
                   void action.run(async () => {
@@ -1123,10 +1153,10 @@ function Updates({ api }: { api: AppApi }) {
                 }
               />
               {v.app.state === 'available' && (
-                <Button label={w('앱 업데이트 설치', 'Install app update')} onClick={() => setAsk('app')} />
+                <Button label={w('앱 업데이트 설치', 'Install app update')} icon={<Icon icon={Download} />} onClick={() => setAsk('app')} />
               )}
               {v.ui.state === 'ready' && (
-                <Button label={w('화면 업데이트 적용', 'Apply screen update')} onClick={() => setAsk('ui')} />
+                <Button label={w('화면 업데이트 적용', 'Apply screen update')} icon={<Icon icon={Download} />} onClick={() => setAsk('ui')} />
               )}
             </div>
             {'changes' in v.app && v.app.changes && <pre className="exact-text">{v.app.changes}</pre>}
@@ -1137,6 +1167,7 @@ function Updates({ api }: { api: AppApi }) {
         <div className="stack">
           <TextInput
             label={w('업데이트 주소', 'Update address')}
+            startIcon={Globe}
             value={address ?? settings.value?.updateAddress ?? ''}
             onChange={setAddress}
             description={w(
@@ -1186,7 +1217,7 @@ function Storage({ api }: { api: AppApi }) {
     <div className="stack">
       <Card>
         <div className="stack">
-          <Heading level={2}>{w('저장소 키를 잃은 경우', 'Lost storage key')}</Heading>
+          <SectionTitle icon={KeyRound}>{w('저장소 키를 잃은 경우', 'Lost storage key')}</SectionTitle>
           <Text>
             {w(
               '키체인에 저장소 키가 없으면 기존 대화 저장소를 열 수 없습니다. 초기화하면 암호화된 대화, 권한 기록과 저장된 비밀 값을 잃습니다. 작업 폴더의 파일은 삭제하지 않습니다.',
@@ -1202,6 +1233,7 @@ function Storage({ api }: { api: AppApi }) {
           <div className="actions">
             <Button
               label={w('에이전트 저장소 초기화', 'Reset agent storage')}
+              icon={<Icon icon={RotateCcw} />}
               isDisabled={phrase !== expected || action.busy || done}
               onClick={() => setOpen(true)}
             />
@@ -1243,7 +1275,7 @@ function Origins({ api }: { api: AppApi }) {
   const [removing, setRemoving] = useState<DeploymentView | null>(null)
   return (
     <section className="stack">
-      <Heading level={2}>{w('연결된 화면', 'Connected screens')}</Heading>
+      <SectionTitle icon={MonitorSmartphone}>{w('연결된 화면', 'Connected screens')}</SectionTitle>
       <Text type="supporting">
         {w(
           '일시 정지는 새 요청을 막습니다. 실행 중인 작업은 계속됩니다.',
@@ -1316,6 +1348,7 @@ function OriginRow({
           />
           <Button
             label={row.status === 'paused' ? w('다시 연결', 'Resume') : w('일시 정지', 'Pause')}
+            icon={<Icon icon={row.status === 'paused' ? Play : Pause} />}
             isDisabled={action.busy}
             onClick={() =>
               void action.run(async () => {
@@ -1324,7 +1357,7 @@ function OriginRow({
               })
             }
           />
-          <Button label={w('연결 정보 제거', 'Remove connection')} variant="ghost" onClick={onRemove} />
+          <Button label={w('연결 정보 제거', 'Remove connection')} icon={<Icon icon={Trash2} />} variant="ghost" onClick={onRemove} />
         </div>
         <ErrorNotice error={action.error} />
       </div>
@@ -1341,6 +1374,7 @@ function Diagnostics({ api }: { api: AppApi }) {
         <ErrorNotice error={caps.error || metrics.error} />
         <Button
           label={w('진단 새로 고침', 'Refresh diagnostics')}
+          icon={<Icon icon={RefreshCw} />}
           onClick={() => {
             void caps.refresh()
             void metrics.refresh()

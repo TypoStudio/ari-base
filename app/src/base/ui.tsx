@@ -2,6 +2,7 @@ import { createContext, useCallback, useContext, useEffect, useRef, useState, ty
 import { Banner } from '@astryxdesign/core/Banner'
 import { Button } from '@astryxdesign/core/Button'
 import { Heading } from '@astryxdesign/core/Heading'
+import { Icon, type IconType } from '@astryxdesign/core/Icon'
 import { Spinner } from '@astryxdesign/core/Spinner'
 import { Text } from '@astryxdesign/core/Text'
 /** Whether this build carries an optional module (scripts/modules.mjs). */
@@ -62,6 +63,17 @@ export function PageHead({ title, description, action }: { title: string; descri
       </div>
       {action}
     </header>
+  )
+}
+/** A card's heading after its icon. */
+export function SectionTitle({ icon, level = 2, id, children }: { icon: IconType; level?: 2 | 3; id?: string; children: ReactNode }) {
+  return (
+    <div className="section-title">
+      <Icon icon={icon} color="secondary" />
+      <Heading level={level} id={id}>
+        {children}
+      </Heading>
+    </div>
   )
 }
 export function ErrorNotice({ error, retry }: { error: unknown; retry?: () => void }) {

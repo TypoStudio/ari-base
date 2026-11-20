@@ -138,7 +138,8 @@ describe('AgentChatWindow', () => {
     renderUi(<AgentChatWindow {...props} iconPickers />)
     const boxes = screen.getAllByRole('combobox')
     expect(boxes.map(labelOf)).toEqual(['모델: opus', '사고모드: 높음', '권한: 기본 권한'])
-    for (const b of boxes) expect(b.textContent).toBe('')
+    // Each shows what is chosen in short, so the choice is seen without hovering.
+    expect(boxes.map((b) => b.textContent)).toEqual(['opus', '높음', '기본 권한'])
     // Not chosen here: the runner and the folder, as icons with their names.
     expect(screen.getByRole('img', { name: '에이전트: Claude Code' })).toBeTruthy()
     expect(screen.getByRole('img', { name: '작업 폴더: 문서함' })).toBeTruthy()

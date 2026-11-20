@@ -6,10 +6,12 @@ import { Button } from '@astryxdesign/core/Button'
 import { Card } from '@astryxdesign/core/Card'
 import { Collapsible } from '@astryxdesign/core/Collapsible'
 import { Heading } from '@astryxdesign/core/Heading'
+import { Icon } from '@astryxdesign/core/Icon'
 import { Text } from '@astryxdesign/core/Text'
 import { TextInput } from '@astryxdesign/core/TextInput'
+import { Download, ExternalLink, FileUp, FolderOpen, HardDrive, History, Play, RefreshCw, RotateCcw, Server, Square, Trash2, X } from 'lucide-react'
 import type { AppApi, StandaloneView } from '../platform/api'
-import { ErrorNotice, Loading, PageHead, useAction, useResource, useWords } from '../ui'
+import { ErrorNotice, Loading, PageHead, SectionTitle, useAction, useResource, useWords } from '../ui'
 export function Standalone({ api }: { api: AppApi }) {
   const w = useWords()
   const lang = useLang()
@@ -65,7 +67,7 @@ export function Standalone({ api }: { api: AppApi }) {
           <Card>
             <div className="stack">
               <Badge variant={running ? 'success' : 'neutral'} label={phase} />
-              <Heading level={2}>{w('단독버전 서버', 'Standalone server')}</Heading>
+              <SectionTitle icon={Server}>{w('단독버전 서버', 'Standalone server')}</SectionTitle>
               <Text>
                 {v.status.state === 'running'
                   ? v.status.origin
@@ -93,6 +95,7 @@ export function Standalone({ api }: { api: AppApi }) {
                 {!v.installed ? (
                   <Button
                     label={w('설치', 'Install')}
+                    icon={<Icon icon={Download} />}
                     variant="primary"
                     isDisabled={busy || !v.release.compatible || v.release.state === 'noRelease'}
                     onClick={() => void apply(api.standaloneInstallLatest)}
@@ -101,11 +104,13 @@ export function Standalone({ api }: { api: AppApi }) {
                   <>
                     <Button
                       label={w('열기', 'Open')}
+                      icon={<Icon icon={ExternalLink} />}
                       variant="primary"
                       onClick={() => void action.run(api.standaloneOpen)}
                     />
                     <Button
                       label={w('정지', 'Stop')}
+                      icon={<Icon icon={Square} />}
                       isDisabled={busy}
                       onClick={() => void apply(api.standaloneStop)}
                     />
@@ -113,6 +118,7 @@ export function Standalone({ api }: { api: AppApi }) {
                 ) : (
                   <Button
                     label={w('시작', 'Start')}
+                    icon={<Icon icon={Play} />}
                     variant="primary"
                     isDisabled={busy}
                     onClick={() => void apply(api.standaloneStart)}
@@ -121,6 +127,7 @@ export function Standalone({ api }: { api: AppApi }) {
                 {v.installing && (
                   <Button
                     label={w('설치 취소', 'Cancel install')}
+                    icon={<Icon icon={X} />}
                     isLoading={cancelAction.busy}
                     onClick={() =>
                       void cancelAction.run(async () => {
@@ -132,12 +139,14 @@ export function Standalone({ api }: { api: AppApi }) {
                 )}
                 <Button
                   label={w('업데이트 확인', 'Check for updates')}
+                  icon={<Icon icon={RefreshCw} />}
                   isDisabled={busy}
                   onClick={() => void apply(api.standaloneCheckUpdate)}
                 />
                 {v.installed && (v.release.state === 'update' || v.release.state === 'available') && (
                   <Button
                     label={w('업데이트 설치', 'Install update')}
+                    icon={<Icon icon={Download} />}
                     isDisabled={busy || !v.release.compatible}
                     onClick={() => void apply(api.standaloneInstallLatest)}
                   />
@@ -154,7 +163,7 @@ export function Standalone({ api }: { api: AppApi }) {
           </Card>
           {!!v.release.changelog.length && (
             <section className="stack">
-              <Heading level={2}>{w('변경 사항', 'What changed')}</Heading>
+              <SectionTitle icon={History}>{w('변경 사항', 'What changed')}</SectionTitle>
               {v.release.changelog.map((entry) => (
                 <Card key={entry.version}>
                   <Heading level={3}>{entry.version}</Heading>
@@ -164,7 +173,7 @@ export function Standalone({ api }: { api: AppApi }) {
             </section>
           )}
           <section className="stack">
-            <Heading level={2}>{w('데이터와 프로그램', 'Data and program')}</Heading>
+            <SectionTitle icon={HardDrive}>{w('데이터와 프로그램', 'Data and program')}</SectionTitle>
             <Text type="supporting">
               {w(
                 '프로그램을 제거해도 데이터는 남습니다. 데이터 초기화는 되돌릴 수 없습니다.',
@@ -174,15 +183,18 @@ export function Standalone({ api }: { api: AppApi }) {
             <div className="actions">
               <Button
                 label={w('데이터 폴더 열기', 'Show data folder')}
+                icon={<Icon icon={FolderOpen} />}
                 onClick={() => void action.run(api.standaloneReveal)}
               />
               <Button
                 label={w('데이터 초기화', 'Reset data')}
+                icon={<Icon icon={RotateCcw} />}
                 isDisabled={busy || !v.dataExists}
                 onClick={() => setRemove('data')}
               />
               <Button
                 label={w('프로그램 제거', 'Remove program')}
+                icon={<Icon icon={Trash2} />}
                 isDisabled={busy || !v.installed}
                 onClick={() => setRemove('package')}
               />
@@ -202,6 +214,7 @@ export function Standalone({ api }: { api: AppApi }) {
                 />
                 <Button
                   label={w('로컬 파일 설치', 'Install local file')}
+                  icon={<Icon icon={FileUp} />}
                   isDisabled={busy || !path.trim()}
                   onClick={() => void apply(() => api.standaloneInstallLocal(path))}
                 />

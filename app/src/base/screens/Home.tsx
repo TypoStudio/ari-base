@@ -4,12 +4,14 @@ import { Button } from '@astryxdesign/core/Button'
 import { Card } from '@astryxdesign/core/Card'
 import { EmptyState } from '@astryxdesign/core/EmptyState'
 import { Heading } from '@astryxdesign/core/Heading'
+import { Icon } from '@astryxdesign/core/Icon'
 import { List, ListItem } from '@astryxdesign/core/List'
 import { Text } from '@astryxdesign/core/Text'
 import { TextInput } from '@astryxdesign/core/TextInput'
 import { useLang } from '@ari/agent-ui'
+import { AppWindow, ExternalLink, Globe, MessagesSquare, Package, Plus, Server, Trash2 } from 'lucide-react'
 import type { AppApi } from '../platform/api'
-import { ErrorNotice, hasModule, Loading, PageHead, useAction, useResource, useWords } from '../ui'
+import { ErrorNotice, hasModule, Loading, PageHead, SectionTitle, useAction, useResource, useWords } from '../ui'
 export function Home({ api, onAgent }: { api: AppApi; onAgent: () => void }) {
   const w = useWords()
   const lang = useLang()
@@ -41,12 +43,12 @@ export function Home({ api, onAgent }: { api: AppApi; onAgent: () => void }) {
             )}
           </Text>
         </div>
-        <Button variant="primary" label={w('에이전트 열기', 'Open agent')} onClick={onAgent} />
+        <Button variant="primary" label={w('에이전트 열기', 'Open agent')} icon={<Icon icon={MessagesSquare} />} onClick={onAgent} />
       </section>
       <div className="home-columns">
         <section className="stack">
           <div>
-            <Heading level={2}>{w('서버', 'Servers')}</Heading>
+            <SectionTitle icon={Server}>{w('서버', 'Servers')}</SectionTitle>
             <Text type="supporting">
               {w(
                 '원격 서버는 탭으로 열립니다. 아직 에이전트를 사용할 수 없습니다.',
@@ -71,12 +73,14 @@ export function Home({ api, onAgent }: { api: AppApi; onAgent: () => void }) {
                         <div className="actions">
                           <Button
                             label={w('열기', 'Open')}
+                            icon={<Icon icon={ExternalLink} />}
                             size="sm"
                             isDisabled={action.busy}
                             onClick={() => void open(s.url)}
                           />
                           <Button
                             label={w('새 창', 'New window')}
+                            icon={<Icon icon={AppWindow} />}
                             variant="ghost"
                             size="sm"
                             isDisabled={action.busy}
@@ -84,6 +88,7 @@ export function Home({ api, onAgent }: { api: AppApi; onAgent: () => void }) {
                           />
                           <Button
                             label={w('목록에서 제거', 'Forget')}
+                            icon={<Icon icon={Trash2} />}
                             variant="ghost"
                             size="sm"
                             isDisabled={action.busy}
@@ -97,6 +102,7 @@ export function Home({ api, onAgent }: { api: AppApi; onAgent: () => void }) {
             </div>
           ) : !list.error ? (
             <EmptyState
+              icon={<Icon icon={Server} color="secondary" />}
               title={w('저장된 서버가 없습니다', 'No saved servers')}
               description={w('아래에 주소를 입력하여 서버를 여십시오.', 'Enter an address below to open a server.')}
               isCompact
@@ -110,12 +116,14 @@ export function Home({ api, onAgent }: { api: AppApi; onAgent: () => void }) {
                 value={url}
                 onChange={setUrl}
                 placeholder="https://server.example"
+                startIcon={Globe}
                 width="100%"
                 onEnter={() => void open(url)}
               />
               <div className="actions">
                 <Button
                   label={w('서버 추가 및 열기', 'Add and open server')}
+                  icon={<Icon icon={Plus} />}
                   isDisabled={!url.trim() || action.busy}
                   isLoading={action.busy}
                   onClick={() => void open(url)}
@@ -128,7 +136,7 @@ export function Home({ api, onAgent }: { api: AppApi; onAgent: () => void }) {
           <Card>
             <div className="stack">
               <Badge variant="neutral" label={w('단독버전', 'Standalone')} />
-              <Heading level={2}>{__BRAND__.standaloneLabel[lang]}</Heading>
+              <SectionTitle icon={Package}>{__BRAND__.standaloneLabel[lang]}</SectionTitle>
               <Text>
                 {w(
                   '번들 서버를 설치하면 로컬 대시보드와 앱 도구를 사용할 수 있습니다.',

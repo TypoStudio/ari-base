@@ -286,6 +286,16 @@ describe('bundled screen flows', () => {
     fireEvent.change(screen.getByRole('searchbox', { name: 'Search logs' }), { target: { value: '' } })
     await screen.findByText('No logs yet')
   })
+  it('marks the lines that say they are an error or a warning', async () => {
+    const f = show('logs', 'ready')
+    f.appendLog('[tauri] WARNING a plugin is slow')
+    f.appendLog("thread 'main' panicked at src/lib.rs")
+    await click('Refresh')
+    expect(await screen.findByRole('img', { name: 'Warning' })).toBeTruthy()
+    expect(screen.getAllByRole('img', { name: 'Error' })).toHaveLength(1)
+    // An ordinary line carries no mark.
+    expect(screen.getAllByRole('img')).toHaveLength(2)
+  })
   it('installs, starts, opens, stops and updates standalone', async () => {
     const f = show('standalone')
     await click('Install')

@@ -13,6 +13,7 @@ import { Spinner } from '@astryxdesign/core/Spinner'
 import { Text } from '@astryxdesign/core/Text'
 import { Timestamp } from '@astryxdesign/core/Timestamp'
 import { SMALL } from '../buttonStyle'
+import { AnswerIcon, ConversationsIcon, ResumeIcon, TrashIcon } from '../icons'
 import { useT, type MessageKey } from '../i18n/I18n'
 import type { SessionGroupKey, SessionSummary } from '../types'
 import { DEFAULT_COLLAPSED, groupSessions, isAliveSession, sessionTitle } from './groupSessions'
@@ -66,7 +67,7 @@ export function SessionList(props: SessionListProps) {
           {props.onRetry ? <Button label={t('common.retry')} size="sm" variant="ghost" onClick={props.onRetry} /> : null}
         </div>
       ) : null}
-      {!groups.length && !props.error ? <EmptyState title={t('sessions.emptyTitle')} description={t('sessions.emptyHint')} isCompact /> : null}
+      {!groups.length && !props.error ? <EmptyState icon={<Icon icon={ConversationsIcon} color="secondary" />} title={t('sessions.emptyTitle')} description={t('sessions.emptyHint')} isCompact /> : null}
       {groups.map((g) => {
         const isCollapsed = collapsed[g.key]
         return (
@@ -85,7 +86,7 @@ export function SessionList(props: SessionListProps) {
                 <Badge variant={g.key === 'needsReply' ? 'warning' : 'neutral'} label={String(g.sessions.length)} />
               </button>
               {g.key === 'ended' && props.onClearEnded && !isCollapsed ? (
-                <Button label={t('sessions.clearEnded', { n: g.sessions.length })} size="sm" variant="ghost" style={SMALL} onClick={() => setConfirm({ ids: g.sessions.map((s) => s.id), all: true })} />
+                <Button label={t('sessions.clearEnded', { n: g.sessions.length })} icon={<Icon icon={TrashIcon} size="sm" />} size="sm" variant="ghost" style={SMALL} onClick={() => setConfirm({ ids: g.sessions.map((s) => s.id), all: true })} />
               ) : null}
             </div>
             {isCollapsed ? null : (
@@ -124,8 +125,8 @@ function SessionRow({ s, group, selected, onOpen, onResume, onStop, onDelete }: 
   const who = [s.runnerName, s.model].filter(Boolean).join(' · ')
   const rest = [mode, s.originLabel].filter(Boolean).join(' · ')
   const menu = [
-    ...(isAliveSession(s) && onStop ? [{ label: t('sessions.stop'), onClick: () => onStop(s.id) }] : []),
-    ...(onDelete ? [{ label: t('sessions.delete'), onClick: () => onDelete(s.id) }] : []),
+    ...(isAliveSession(s) && onStop ? [{ label: t('sessions.stop'), icon: <Icon icon="stop" />, onClick: () => onStop(s.id) }] : []),
+    ...(onDelete ? [{ label: t('sessions.delete'), icon: TrashIcon, onClick: () => onDelete(s.id) }] : []),
   ]
   return (
     // A click anywhere on the row opens it; the title button's own click arrives here too.
@@ -136,9 +137,9 @@ function SessionRow({ s, group, selected, onOpen, onResume, onStop, onDelete }: 
       {/* The buttons act for themselves — also the menu's items, whose clicks come up through here. */}
       <span className="aui-session-actions" onClick={(e) => e.stopPropagation()}>
         {group === 'needsReply' ? (
-          <Button label={t('sessions.answer')} size="sm" variant="primary" style={SMALL} onClick={() => onOpen(s.id)} />
+          <Button label={t('sessions.answer')} icon={<Icon icon={AnswerIcon} size="sm" />} size="sm" variant="primary" style={SMALL} onClick={() => onOpen(s.id)} />
         ) : group === 'ended' && s.resumable && onResume ? (
-          <Button label={t('chat.resume')} size="sm" variant="secondary" style={SMALL} onClick={() => onResume(s.id)} />
+          <Button label={t('chat.resume')} icon={<Icon icon={ResumeIcon} size="sm" />} size="sm" variant="secondary" style={SMALL} onClick={() => onResume(s.id)} />
         ) : null}
         {menu.length ? <MoreMenu label={t('common.more')} size="sm" alignment="end" items={menu} /> : null}
       </span>

@@ -271,6 +271,7 @@ export function AgentMiniChat({ agent, topic, formatError, onGrow }: AgentMiniCh
     <div className="aui-mini" data-testid="agent-mini-chat">
       {failure?.id === id ? (
         <div className="aui-notice" data-tone="error" role="alert">
+          <Icon icon="error" size="sm" color="inherit" />
           {formatError ? formatError(failure.error) : failure.error instanceof Error ? failure.error.message : String(failure.error)}
         </div>
       ) : null}

@@ -3,9 +3,11 @@ import { useState } from 'react'
 import { Badge } from '@astryxdesign/core/Badge'
 import { Button } from '@astryxdesign/core/Button'
 import { HStack } from '@astryxdesign/core/HStack'
+import { Icon } from '@astryxdesign/core/Icon'
 import { StatusDot } from '@astryxdesign/core/StatusDot'
 import { Tooltip } from '@astryxdesign/core/Tooltip'
 import { useT } from '../i18n/I18n'
+import { RefreshIcon } from '../icons'
 import type { TargetMetricsView, TargetStatus } from '../types'
 
 // Tinted badges with a solid dot, so the dot stays visible against the badge.
@@ -44,6 +46,7 @@ export function TargetStatusChip({ status, metrics, onReconnect }: TargetStatusC
       {onReconnect && isOffline(status) ? (
         <Button
           label={t('target.reconnect')}
+          icon={<Icon icon={RefreshIcon} size="sm" />}
           size="sm"
           variant="secondary"
           isLoading={retrying}

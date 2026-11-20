@@ -3,7 +3,9 @@ import { AgentLinkPolicyProvider, AgentUiI18nProvider, type Lang } from '@ari/ag
 import { Theme } from '@astryxdesign/core/theme'
 import { neutralTheme } from '@astryxdesign/theme-neutral/built'
 import { Button } from '@astryxdesign/core/Button'
+import { Icon, type IconType } from '@astryxdesign/core/Icon'
 import { Text } from '@astryxdesign/core/Text'
+import { Bot, House, MessagesSquare, Settings as SettingsIcon } from 'lucide-react'
 import type { AppApi, AppWindow } from './platform/api'
 import { Home } from './screens/Home'
 import { Agent } from './screens/Agent'
@@ -26,9 +28,9 @@ export type AstryxStrings = Partial<Record<string, Record<string, string>>>
 // the tab bar is how one moves between them. Not with the `servers` module, where each opens as a
 // tab of the server window the user is in and the other may not be beside it.
 export const nativeTabs = () => /\bMac/.test(navigator.userAgent) && !hasModule('servers')
-const WINDOWS: [AppWindow, string, string][] = [
-  ['agent', '대화', 'Conversations'],
-  ['settings', '설정', 'Settings'],
+const WINDOWS: [AppWindow, string, string, IconType][] = [
+  ['agent', '대화', 'Conversations', MessagesSquare],
+  ['settings', '설정', 'Settings', SettingsIcon],
 ]
 export function App({
   api,
@@ -76,10 +78,11 @@ export function App({
                 <header className="app-bar">
                   <Text weight="semibold">{__BRAND__.productName}</Text>
                   <nav className="actions" aria-label={lang === 'ko' ? '앱 창' : 'App windows'}>
-                    {WINDOWS.map(([id, ko, en]) => (
+                    {WINDOWS.map(([id, ko, en, icon]) => (
                       <Button
                         key={id}
                         label={lang === 'ko' ? ko : en}
+                        icon={<Icon icon={icon} />}
                         variant={id === screen ? 'secondary' : 'ghost'}
                         size="sm"
                         onClick={() => {
@@ -96,12 +99,14 @@ export function App({
                   <nav className="actions" aria-label={lang === 'ko' ? '앱 화면' : 'App screens'}>
                     <Button
                       label={lang === 'ko' ? '홈' : 'Home'}
+                      icon={<Icon icon={House} />}
                       variant={page === 'home' ? 'secondary' : 'ghost'}
                       size="sm"
                       onClick={() => setPage('home')}
                     />
                     <Button
                       label={lang === 'ko' ? '에이전트' : 'Agent'}
+                      icon={<Icon icon={Bot} />}
                       variant={page === 'agent' ? 'secondary' : 'ghost'}
                       size="sm"
                       onClick={() => setPage('agent')}

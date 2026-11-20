@@ -6,9 +6,11 @@
 // Unlike the Vue box, an edit is shown as a coloured diff (DiffView).
 import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent } from 'react'
 import { Button } from '@astryxdesign/core/Button'
+import { Icon } from '@astryxdesign/core/Icon'
 import { TextInput } from '@astryxdesign/core/TextInput'
 import { SMALL, SMALL_DANGER } from '../buttonStyle'
 import { useT } from '../i18n/I18n'
+import { AllowIcon, AlwaysIcon, QuestionIcon, RejectIcon, SendIcon, ShieldIcon } from '../icons'
 import type { PermissionRequestView } from '../types'
 import { ChangeView } from './DiffView'
 import { blockedReason, changeOf, inputSummary, optionTone, slotLabel, slotsOf, type Slot } from './permissionLogic'
@@ -146,13 +148,14 @@ export function PermissionBox({ requests, onRespond, now: nowProp, formatError }
             {questionSlots.indexOf(active) < questionSlots.length - 1 ? (
               <Button label={t('perm.nextQuestion')} size="sm" style={SMALL} onClick={() => setActiveKey(questionSlots[questionSlots.indexOf(active) + 1]!.key)} />
             ) : (
-              <Button label={t('perm.sendAll')} size="sm" variant="primary" style={SMALL} isDisabled={busy || !questionSlots.every(answered)} onClick={sendAll} />
+              <Button label={t('perm.sendAll')} icon={<Icon icon={SendIcon} size="sm" />} size="sm" variant="primary" style={SMALL} isDisabled={busy || !questionSlots.every(answered)} onClick={sendAll} />
             )}
           </div>
         ) : (
           <div className="aui-perm-actions" data-align="end">
             <Button
               label={t('perm.sendAnswer')}
+              icon={<Icon icon={SendIcon} size="sm" />}
               size="sm"
               variant="primary"
               style={SMALL}
@@ -200,6 +203,7 @@ function Approval({ slot, now, answering, onPick }: { slot: Slot; now: number; a
     <div className="aui-perm-section">
       <div className="aui-perm-head">
         <span className="aui-badge" data-tone="accent">
+          <Icon icon={ShieldIcon} size="xsm" color="inherit" />
           {t('perm.title')}
         </span>
         <span className="aui-perm-title">{req.title || t('perm.toolFallback')}</span>
@@ -221,6 +225,7 @@ function Approval({ slot, now, answering, onPick }: { slot: Slot; now: number; a
               <Button
                 key={o.id}
                 label={o.label}
+                icon={<Icon icon={tone === 'allow' ? AllowIcon : tone === 'reject' ? RejectIcon : AlwaysIcon} size="sm" />}
                 size="sm"
                 variant={tone === 'allow' ? 'primary' : tone === 'reject' ? 'ghost' : 'secondary'}
                 style={tone === 'reject' ? SMALL_DANGER : SMALL}
@@ -259,6 +264,7 @@ function Question({
   const head = (
     <div className="aui-perm-head">
       <span className="aui-badge" data-tone="info">
+        <Icon icon={QuestionIcon} size="xsm" color="inherit" />
         {t('perm.questionTitle')}
       </span>
       {q.header ? <span className="aui-perm-title">{q.header}</span> : null}

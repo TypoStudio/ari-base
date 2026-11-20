@@ -191,12 +191,13 @@ describe('AgentMiniChat bar', () => {
     fireEvent.change(input, { target: { files: [new File(['x'], name, { type: 'text/plain' })] } })
   }
 
-  test('the bar holds files, runner, model and permissions as icons, each named with its value, and the folder as an icon too', async () => {
+  test('the bar holds files, runner, model and permissions as icons showing their value, and the folder as an icon too', async () => {
     const { agent } = agentWithDoc()
     renderUi(<AgentMiniChat agent={agent} topic={topic()} />)
     expect(screen.getByRole('button', { name: '파일 첨부' })).toBeTruthy()
     expect(names()).toEqual(['에이전트: 기본 에이전트', '모델: 기본 모델', '권한: 기본 권한'])
-    for (const box of screen.getAllByRole('combobox')) expect(box.textContent).toBe('')
+    // Each icon shows its value in short, so what is chosen is seen without hovering.
+    expect(screen.getAllByRole('combobox').map((b) => b.textContent)).toEqual(['기본 에이전트', '기본 모델', '기본 권한'])
     expect(screen.getByRole('img', { name: '작업 폴더: 기본 작업 폴더' })).toBeTruthy()
     // A runner with a thinking effort brings that picker in.
     await pick('에이전트: 기본 에이전트', 'Claude Code')

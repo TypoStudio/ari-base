@@ -4,6 +4,8 @@
 // settings window — and no agent connection: it asks the app, not the agent.
 import { useCallback, useEffect, useState } from 'react'
 import { Button } from '@astryxdesign/core/Button'
+import { Icon } from '@astryxdesign/core/Icon'
+import { Plug } from 'lucide-react'
 import type { AppApi } from '../platform/api'
 import { ErrorNotice, useAction, useWords } from '../ui'
 import { RunnerGuideSmallPrint, RunnerGuideText } from './RunnerGuide'
@@ -34,6 +36,7 @@ export function Guide({ api }: { api: AppApi }) {
           <Button
             variant="primary"
             label={w('에이전트 연결하기', 'Set up a runner')}
+            icon={<Icon icon={Plug} />}
             isLoading={action.busy}
             onClick={() =>
               void action.run(async () => {

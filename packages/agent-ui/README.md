@@ -107,7 +107,8 @@ cut at `MAX_QUOTE_CHARS` code points.
 ### The small chat's bar
 
 `AgentMiniChat` draws `AgentChatWindow` with `iconPickers`: files, runner, model, thinking effort and
-permission mode are icons whose tooltip and accessible name say what they are and what is chosen.
+permission mode are icons with their chosen value in short beside them, and a tooltip and accessible name
+that say what they are and what is chosen.
 Before the first message the choices are kept per conversation id and go into `agent.start`
 (runner, model, permission mode; a chosen effort is set with `setEffort` right after the start).
 Once the conversation exists, a pick calls `setModel`, `setEffort` or `setMode`. Files are held

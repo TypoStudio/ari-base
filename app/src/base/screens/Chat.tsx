@@ -9,6 +9,8 @@
 import { useEffect, useState } from 'react'
 import { AgentMiniChat, type MiniChatTopic } from '@ari/agent-ui'
 import { EmptyState } from '@astryxdesign/core/EmptyState'
+import { Icon } from '@astryxdesign/core/Icon'
+import { MessageSquare } from 'lucide-react'
 import type { AppApi } from '../platform/api'
 import { errorText, useLang, useWords } from '../ui'
 
@@ -70,6 +72,7 @@ export function Chat({ api }: { api: AppApi }) {
         </>
       ) : (
         <EmptyState
+          icon={<Icon icon={MessageSquare} color="secondary" />}
           title={w('여기에 대화가 열립니다', 'The conversation opens here')}
           description={w('화면의 줄에서 에이전트를 부르십시오.', 'Ask the agent from a line on a screen.')}
         />
