@@ -1,70 +1,70 @@
-# 릴리스 절차
+# Release procedure
 
-아리베이스와 그 포크가 앱·화면 번들(그리고 선택 모듈 `standalone` 을 켠 제품은 단독버전 패키지)을 내는 절차다. 제품마다 다른 값(이름, 번들 ID, 릴리스 저장소, 업데이터 공개키)은
-모두 저장소 루트의 `brand.json` 에서 나오고, 아래 명령과 스크립트는 그 값을 읽는다. 이 문서에 특정 제품의 저장소나 이름은 적지 않는다 —
-명령의 `<updateRepo>`·`<standaloneRepo>` 는 `brand.json` 의 그 필드다.
+This is how this template and its forks ship the app and the screen bundle (and, for products that turn on the optional module `standalone`, the standalone package). Every value that differs per product (name, bundle ID, release repository, updater public key)
+comes from `brand.json` at the repository root, and the commands and scripts below read it. This document names no specific product or repository.
+`<updateRepo>` and `<standaloneRepo>` in the commands are those fields of `brand.json`.
 
-> **지금은 macOS 만 낸다.** 1차 대상은 macOS 이고, 앱은 Apple silicon·Intel 을 함께 담는 유니버설 번들 하나로 낸다.
-> Windows 는 이 코드를 출발점 제품에서 떼어 낸 뒤 한 번도 컴파일하지 않았다. Windows 를 맡게 되면 먼저
-> `app/src-tauri/Cargo.toml` 의 `windows` 크레이트 기능 목록부터 본다(Windows 빌드 없이 줄였다). Windows 조건부 코드는 남아 있지만
-> 검증되지 않았고, 스크립트의 Windows 갈래(`publish-github.sh --exe`, `build-package.sh --platform windows`)도 마찬가지다.
+> **For now only macOS is released.** The first target is macOS, and the app ships as one universal bundle that holds both Apple silicon and Intel.
+> This code has never been compiled on Windows since it was cut out of the starting product. If you take on Windows, first look at
+> the `windows` crate feature list in `app/src-tauri/Cargo.toml` (it was trimmed without a Windows build). The Windows conditional code is still there
+> but unverified, and so are the Windows branches of the scripts (`publish-github.sh --exe`, `build-package.sh --platform windows`).
 >
-> **첫 릴리스 전에 남은 일** — 보안성 검토 `docs/internal/security-review-ari-base.md` S-05: 서명 대상(화면 번들의 `ui.json`)에 제품 이름이 없어
-> 같은 키로 서명된 다른 제품의 번들도 유효하고, 앱 업데이트의 버전 비교가 서명되지 않은 값으로 이뤄진다. 키를 제품마다 따로 쓰는 것(아래 1절)이
-> 앞의 문제를 막는 지금의 방어다.
+> **What is left before the first release** — security review `docs/internal/security-review-ari-base.md` S-05: the signed content (`ui.json` in the screen bundle) has no product name,
+> so a bundle of another product signed with the same key is also valid, and the app update's version comparison uses an unsigned value. Using a separate key per product (section 1 below)
+> is the current defence against the first problem.
 
-## 0. 무엇이 어디로 가나
+## 0. What goes where
 
-**기본 릴리스는 앱과 화면 번들 둘뿐이다.** 기본 빌드(`brand.json` 의 `modules` 가 빈 목록)에는 단독버전이 없어 앱이 단독버전 패키지를 찾거나
-내려받지 않고, 그 패키지를 만들거나 올리지 않는다 — 아래 표의 셋째 줄과 4절은 `modules` 에 `standalone` 을 넣은 제품만의 것이다.
-앱과 화면 번들은 같은 모듈 목록으로 빌드한다(`yarn build`·`build-ui-bundle.sh` 가 `node scripts/modules.mjs` 로 같은 목록을 읽는다). 이 앱의 페이지가
-빠지거나 남는 번들은 앱이 받지 않는다(`ui_update::PAGES`).
+**The default release is only two things: the app and the screen bundle.** The default build (`modules` in `brand.json` is an empty list) has no standalone, so the app neither looks for nor
+downloads a standalone package, and you neither build nor upload one. The third row of the table below and section 4 apply only to products that put `standalone` in `modules`.
+The app and the screen bundle are built from the same module list (`yarn build` and `build-ui-bundle.sh` read the same list through `node scripts/modules.mjs`). The app rejects a bundle
+that lacks any of this app's pages or has extra ones (`ui_update::PAGES`).
 
-| 무엇 | 만드는 것 | 올리는 곳 | 설치된 앱이 읽는 주소 |
+| What | What builds it | Where it goes | Address the installed app reads |
 |---|---|---|---|
-| 앱(설치 파일 + 업데이트 매니페스트) | `yarn tauri build` → `app/scripts/publish-github.sh` | `<updateRepo>` 의 `v<버전>` 릴리스, **Latest** | `https://github.com/<updateRepo>/releases/latest/download/latest-{{target}}.json`, 없으면 `latest.json` |
-| 화면 번들(앱에 내장된 화면만) | `app/scripts/build-ui-bundle.sh` → `publish-github.sh --ui-dir` | `<updateRepo>` 의 고정 태그 `ui` 릴리스, **Latest 아님** | `https://github.com/<updateRepo>/releases/download/ui/ui-latest.json` |
-| 단독버전 패키지(`standalone` 만) | `server/scripts/build-package.sh` → `gh release create`(4절) | `<standaloneRepo>` 의 릴리스, **Latest** | `https://github.com/<standaloneRepo>/releases/latest/download/standalone-<플랫폼>-<arch>.json` |
+| App (installer + update manifest) | `yarn tauri build` → `app/scripts/publish-github.sh` | Release `v<version>` of `<updateRepo>`, **Latest** | `https://github.com/<updateRepo>/releases/latest/download/latest-{{target}}.json`, else `latest.json` |
+| Screen bundle (only the screens built into the app) | `app/scripts/build-ui-bundle.sh` → `publish-github.sh --ui-dir` | Release with the fixed tag `ui` of `<updateRepo>`, **not Latest** | `https://github.com/<updateRepo>/releases/download/ui/ui-latest.json` |
+| Standalone package (`standalone` only) | `server/scripts/build-package.sh` → `gh release create` (section 4) | Release of `<standaloneRepo>`, **Latest** | `https://github.com/<standaloneRepo>/releases/latest/download/standalone-<platform>-<arch>.json` |
 
-주소는 앱이 빌드될 때 `brand.json` 에서 정해진다(`updater.rs` `UPDATE_BASE`·`UI_UPDATE_BASE`, `standalone` 모듈의 `standalone/release.rs` `RELEASE_BASE`).
-**저장소가 만들어지고 첫 릴리스가 올라가야 앱이 무언가를 받는다.** 태그에는 커밋이 필요하므로 저장소에 커밋이 하나는 있어야 한다.
+The addresses are fixed from `brand.json` when the app is built (`UPDATE_BASE` and `UI_UPDATE_BASE` in `updater.rs`, `RELEASE_BASE` in `standalone/release.rs` of the `standalone` module).
+**The app downloads nothing until the repository exists and the first release is uploaded.** A tag needs a commit, so the repository must have at least one commit.
 
-## 1. 서명 키 — 제품마다 자기 것
+## 1. Signing key — each product has its own
 
-업데이터 키 하나(minisign)가 그 제품의 앱 업데이트·화면 번들·단독버전 패키지를 모두 서명한다. 앱은 `brand.json` 의 `updaterPubkey` 로
-세 가지를 모두 확인한다.
+One updater key (minisign) signs the product's app updates, screen bundles and standalone packages. The app checks all three
+with `updaterPubkey` in `brand.json`.
 
-- **포크는 자기 키 쌍을 새로 만든다.** 템플릿이나 다른 제품의 키를 쓰면 그 제품이 서명한 번들을 이 제품의 설치본이 받아들인다(S-05).
-  `app/` 에서 `yarn tauri signer generate` 로 만들고, 공개키(base64 한 줄)를 `brand.json` 의 `updaterPubkey` 에 넣은 뒤 루트에서 `yarn gen:tauri-conf` 를 돌린다.
-  개인키에는 비밀번호를 건다 — `build-ui-bundle.sh` 는 비밀번호가 비어 있으면 멈춘다.
-- **빌드는 템플릿 값을 거부한다.** `identifier` 를 템플릿 값에서 바꿨는데 `keychainService`·`updateRepo`·`standaloneRepo`·`updaterPubkey`·`msiUpgradeCode`
-  중 하나라도 템플릿 값이면 `app/src-tauri/build.rs` 가 그 키 이름을 대며 멈춘다(S-06). 개발 가이드 `docs/public/dev-guide-ari-base.md` §6.1 "The product's name — `brand.json`".
-- 개인키와 그 비밀번호는 **릴리스하는 사람이 환경 변수로 준다** — `TAURI_SIGNING_PRIVATE_KEY`(키 내용), `TAURI_SIGNING_PRIVATE_KEY_PASSWORD`.
-  스크립트에는 기본값이 없고, 키를 파일이나 다른 곳에서 찾지 않는다.
+- **A fork makes a new key pair of its own.** If you use the template's key or another product's key, installs of this product accept bundles signed by that product (S-05).
+  Make it with `yarn tauri signer generate` in `app/`, put the public key (one base64 line) into `updaterPubkey` in `brand.json`, then run `yarn gen:tauri-conf` at the root.
+  Protect the private key with a password — `build-ui-bundle.sh` stops if the password is empty.
+- **The build refuses template values.** If you changed `identifier` from the template value but any of `keychainService`, `updateRepo`, `standaloneRepo`, `updaterPubkey` and `msiUpgradeCode`
+  is still a template value, `app/src-tauri/build.rs` stops and names that key (S-06). See the development guide `docs/public/dev-guide-ari-base.md` §6.1 "The product's name — `brand.json`".
+- The private key and its password are **given by the person releasing, as environment variables** — `TAURI_SIGNING_PRIVATE_KEY` (the key content) and `TAURI_SIGNING_PRIVATE_KEY_PASSWORD`.
+  The scripts have no defaults and do not look for the key in a file or anywhere else.
 
-macOS 코드 서명은 별개다. 설정(`tauri.conf.template.json` `bundle.macOS.signingIdentity: "-"`)은 임시(ad-hoc) 서명이고, Developer ID 서명·공증은
-들어 있지 않다. 내려받은 앱을 Gatekeeper 가 막지 않게 하려면 제품이 자기 Apple 인증서로 따로 설정한다.
+macOS code signing is a separate matter. The setting (`bundle.macOS.signingIdentity: "-"` in `tauri.conf.template.json`) is an ad-hoc signature, and it contains no
+Developer ID signing or notarization. To keep Gatekeeper from blocking the downloaded app, the product sets this up separately with its own Apple certificate.
 
-## 2. 앱
+## 2. App
 
-### 2.1 버전 올리기
+### 2.1 Raising the version
 
-앱 버전은 세 파일 — `app/package.json`, `app/src-tauri/Cargo.toml`, `app/src-tauri/tauri.conf.json` — 이 같아야 한다. 어긋나면 앱·설치 파일·
-업데이트 매니페스트가 말하는 버전이 서로 달라진다. 이 스크립트로만 바꾼다.
+The app version must be the same in three files — `app/package.json`, `app/src-tauri/Cargo.toml` and `app/src-tauri/tauri.conf.json`. If they differ, the versions that the app, the installer and
+the update manifest report will differ from each other. Change it only with this script.
 
 ```bash
-bash app/scripts/bump-version.sh            # 패치 +1 (세 파일 함께)
-bash app/scripts/bump-version.sh 0.4.0      # 버전 지정
-bash app/scripts/bump-version.sh --check    # 세 값 확인만 (쓰기 없음)
+bash app/scripts/bump-version.sh            # patch +1 (all three files together)
+bash app/scripts/bump-version.sh 0.4.0      # set the version
+bash app/scripts/bump-version.sh --check    # only check the three values (no writes)
 ```
 
-다음에 한 번 빌드해 `Cargo.lock` 이 따라오게 하고, 기능 커밋 위에 릴리스 커밋(`chore(release): <버전>`)을 따로 둔다.
-새 버전은 이미 낸 버전보다 커야 한다 — 앱은 매니페스트의 버전이 자기보다 클 때만 업데이트로 본다.
+Build once afterwards so `Cargo.lock` follows, and put a separate release commit (`chore(release): <version>`) on top of the feature commits.
+The new version must be higher than the versions already released — the app treats a manifest as an update only when its version is higher than its own.
 
-### 2.2 빌드 — macOS 유니버설
+### 2.2 Build — macOS universal
 
-유니버설이 표준이다. Apple silicon 만으로 내면 Intel Mac 의 다운로드와 `darwin-x86_64` 업데이트가 함께 깨진다.
-rustup 에 두 대상(`aarch64-apple-darwin`, `x86_64-apple-darwin`)이 있어야 한다.
+Universal is the standard. If you ship Apple silicon only, the download for Intel Macs and the `darwin-x86_64` update both break.
+rustup needs both targets (`aarch64-apple-darwin`, `x86_64-apple-darwin`).
 
 ```bash
 cd app
@@ -73,114 +73,114 @@ RELAY_BUILD_ID="$(date -u +%y%m%d.%H%M).$(git rev-parse --short HEAD)" \
   yarn tauri build -c src-tauri/tauri.prod.conf.json --target universal-apple-darwin
 ```
 
-- `tauri.prod.conf.json` 이 번들과 업데이터 산출물(`.app.tar.gz` + `.sig`)을 켠다.
-- `RELAY_BUILD_ID` 는 앱이 보여 주는 버전 뒤에 붙는 빌드 식별자다. 빼면 `build.rs` 가 커밋 해시로 채운다.
-- 화면 번들은 React 페이지 일곱 개만 포함합니다. 갤러리는 별도 빌드이며 서명 번들에 넣을 수 없습니다.
-- 키 비밀번호를 빠뜨리면 번들까지 만든 뒤 서명에서만 실패하고 **옛 `.sig` 가 남아 성공처럼 보인다.** `publish-github.sh` 가 `.sig` 가 번들보다
-  오래되면 멈춘다.
+- `tauri.prod.conf.json` turns on the bundle and the updater artifacts (`.app.tar.gz` + `.sig`).
+- `RELAY_BUILD_ID` is a build identifier appended to the version the app shows. If you leave it out, `build.rs` fills it with the commit hash.
+- The screen bundle contains only the seven React pages. The gallery is a separate build and cannot go into a signed bundle.
+- If you forget the key password, the build makes the bundle and then fails only at signing, and **an old `.sig` is left, so it looks like a success.** `publish-github.sh` stops if the `.sig` is
+  older than the bundle.
 
-산출물(`app/src-tauri/target/universal-apple-darwin/release/bundle/`): `dmg/<productName>_<버전>_universal.dmg`,
-`macos/<productName>.app.tar.gz` 와 `.sig`.
+Output (`app/src-tauri/target/universal-apple-darwin/release/bundle/`): `dmg/<productName>_<version>_universal.dmg`,
+`macos/<productName>.app.tar.gz` and its `.sig`.
 
-### 2.3 올리기 — `publish-github.sh`
+### 2.3 Uploading — `publish-github.sh`
 
 ```bash
 app/scripts/publish-github.sh \
-  --dmg  "app/src-tauri/target/universal-apple-darwin/release/bundle/dmg/<productName>_<버전>_universal.dmg" \
+  --dmg  "app/src-tauri/target/universal-apple-darwin/release/bundle/dmg/<productName>_<version>_universal.dmg" \
   --mac-tar "app/src-tauri/target/universal-apple-darwin/release/bundle/macos/<productName>.app.tar.gz" \
-  --notes <릴리스 노트.md> --out <스테이징 폴더> [--ui-dir app/dist-ui] [--publish]
+  --notes <release-notes.md> --out <staging folder> [--ui-dir app/dist-ui] [--publish]
 ```
 
-`--publish` 없이 돌리면 스테이징만 한다 — 이름을 바꾼 설치 파일과 매니페스트를 `<out>/v<버전>/` 에 쓰고, 실행할 `gh` 명령을 출력한다. 먼저 이렇게
-확인하고 `--publish` 를 붙여 다시 돌린다. `gh` 는 올릴 권한이 있는 계정으로 로그인돼 있어야 한다.
+Without `--publish` it only stages — it writes the renamed installer and the manifests to `<out>/v<version>/` and prints the `gh` commands it would run. Check this way first,
+then run again with `--publish`. `gh` must be logged in with an account that may upload.
 
-스크립트가 `brand.json` 에서 읽는 것과 막는 것:
+What the script reads from `brand.json`, and what it blocks:
 
-| 읽는 것 | 쓰임 |
+| What it reads | Used for |
 |---|---|
-| `updateRepo` | 올리는 저장소. 모든 `gh` 호출이 `github.com/<updateRepo>` 를 직접 적는다(`GH_HOST` 로 옮겨지지 않는다). 다른 대상을 고르는 옵션은 없다 |
-| `productName` | tauri 가 붙인 번들 이름 `<productName>.app`, `<productName>_<버전>_…` 을 찾는다. 릴리스 제목 |
-| `slug` | 올리는 자산 이름 `<slug>_<버전>_macOS_universal.dmg` 등(GitHub 가 공백을 바꾸므로 공백 없는 이름) |
-| `identifier` | `.app` 의 `Info.plist` `CFBundleIdentifier` 와 같아야 한다 |
+| `updateRepo` | The repository to upload to. Every `gh` call writes `github.com/<updateRepo>` directly (it is not moved by `GH_HOST`). There is no option to pick another target |
+| `productName` | Finds the bundle names tauri made, `<productName>.app` and `<productName>_<version>_…`. The release title |
+| `slug` | The names of the uploaded assets, such as `<slug>_<version>_macOS_universal.dmg` (a name without spaces, because GitHub changes spaces) |
+| `identifier` | Must equal `CFBundleIdentifier` in the `.app`'s `Info.plist` |
 
-- 버전은 설치 파일 이름에서 읽고, `.app` 의 `CFBundleShortVersionString` 과 같아야 한다. 태그는 `v<버전>` 만 될 수 있다.
-- 실행 파일 이름은 `Info.plist` 의 `CFBundleExecutable` 에서 읽는다 — Cargo 패키지 이름을 따르므로 포크가 패키지 이름을 바꿔도 스크립트는 고칠 것이 없다.
-  그 실행 파일이 `x86_64`·`arm64` 를 모두 담지 않으면(유니버설이 아니면) 멈춘다.
-- 다른 `brand.json` 으로 빌드한 번들(이름·번들 ID 가 다른 것)은 아무것도 스테이징하기 전에 멈춘다.
-- 매니페스트는 `latest-darwin.json`(`darwin-aarch64`·`darwin-x86_64` 가 같은 유니버설 번들을 가리킨다)과 `latest.json` 이다.
-- 릴리스는 `--latest` 로 만든다. 앱은 `releases/latest/download/` 를 읽으므로, 끝에 저장소의 Latest 가 새 태그인지 확인하고 아니면 실패로 끝난다.
-- `--exe <setup.exe>`(Windows NSIS 설치 파일과 `.sig`)는 출발점 제품의 Windows 갈래를 남겨 둔 것이다 — 검증되지 않았다. 주면 `latest-windows.json` 을
-  더 쓰고 `latest.json` 에 `windows-x86_64` 를 넣는다.
+- The version is read from the installer file name and must equal `CFBundleShortVersionString` of the `.app`. The tag can only be `v<version>`.
+- The executable name is read from `CFBundleExecutable` in `Info.plist` — it follows the Cargo package name, so if a fork renames the package, the script needs no change.
+  If that executable does not hold both `x86_64` and `arm64` (it is not universal), the script stops.
+- A bundle built with another `brand.json` (a different name or bundle ID) stops before anything is staged.
+- The manifests are `latest-darwin.json` (`darwin-aarch64` and `darwin-x86_64` point to the same universal bundle) and `latest.json`.
+- The release is made with `--latest`. The app reads `releases/latest/download/`, so at the end the script checks that the repository's Latest is the new tag, and fails if it is not.
+- `--exe <setup.exe>` (the Windows NSIS installer and its `.sig`) keeps the Windows branch of the starting product — it is unverified. If given, it also writes `latest-windows.json` and
+  adds `windows-x86_64` to `latest.json`.
 
-### 2.4 손으로 볼 것
+### 2.4 What to check by hand
 
-1. 설치 파일을 열어 앱을 옮기고 실행한다. 설정 창의 앱 버전이 방금 낸 버전인지 본다.
-2. 앞 버전을 설치한 컴퓨터에서 트레이의 업데이트 확인으로 새 버전이 잡히고, 설치 뒤 다시 시작한 앱이 새 버전인지 본다.
-3. 두 번째 확인은 Apple silicon 과 Intel Mac 에서 각각 한다 — 유니버설 번들의 Intel 쪽은 자동으로 확인되지 않는다.
+1. Open the installer, move the app and run it. Check that the app version in the settings window is the version you just released.
+2. On a computer with the previous version installed, check that the tray's update check finds the new version, and that the app restarted after installing is the new version.
+3. Do the second check on both an Apple silicon Mac and an Intel Mac — the Intel side of a universal bundle is not checked automatically.
 
-## 3. 화면 번들
+## 3. Screen bundle
 
-앱에 내장된 화면(`app/src` 의 Vite 빌드)은 앱을 다시 설치하지 않고 바꿀 수 있다. 앱은 다음 실행에서 **묻지 않고** 새 번들을 쓴다. 단독버전 서버의
-`web/` 과 원격 서버의 화면은 대상이 아니다.
+The screens built into the app (the Vite build of `app/src`) can be changed without reinstalling the app. On the next launch the app uses the new bundle **without asking**. The standalone server's
+`web/` and the screens of a remote server are not covered.
 
 ```bash
 TAURI_SIGNING_PRIVATE_KEY=… TAURI_SIGNING_PRIVATE_KEY_PASSWORD=… app/scripts/build-ui-bundle.sh
 ```
 
-- 작업 트리가 깨끗해야 한다 — 번들의 `ui.json` 에 커밋 ID 가 들어간다.
-- `app/ui-version.json` 의 `build` + 1 로 만들고, 그 값이 `<updateRepo>` 의 `ui` 릴리스에 이미 있는 `build` 보다 커야 한다. 조회가 실패하면 멈춘다.
-  아직 아무것도 올리지 않았을 때(404)만 `UI_FIRST_PUBLISH=1` 을 붙인다 — 주소를 잘못 적은 경우와 구별되지 않아서다.
-- `UI_PUBLISH_BASE` 는 `brand.json` 의 주소를 그대로 다시 적을 때만 받는다. 다른 값이면 시작하기 전에 멈춘다.
-- 결과는 `app/dist-ui/ui-<build>.tar.xz` 와 `ui-latest.json`(서명이 안에 들어 있다)이다. 성공하면 `ui-version.json` 의 `build` 를 올린다 —
-  **이 변경을 앱 릴리스를 만드는 브랜치에 커밋한다.** 빠뜨리면 다음 앱이 더 낮은 `build` 를 내장해, 예전 번들이 앱의 새 화면보다 앞선다.
-- 화면이 설치된 앱에 없는 네이티브 명령을 쓰게 되면 `ui-version.json` 의 `api` 를 손으로 올린다. 옛 앱은 그 번들을 받지 않고 앱 업데이트를 기다린다.
+- The working tree must be clean — the commit ID goes into the bundle's `ui.json`.
+- It builds with `build` in `app/ui-version.json` plus 1, and that value must be higher than the `build` already in the `ui` release of `<updateRepo>`. If the lookup fails, the script stops.
+  Add `UI_FIRST_PUBLISH=1` only when nothing has been uploaded yet (404) — because it cannot be told apart from a mistyped address.
+- `UI_PUBLISH_BASE` is accepted only when it repeats the address in `brand.json` exactly. Any other value stops the script before it starts.
+- The result is `app/dist-ui/ui-<build>.tar.xz` and `ui-latest.json` (the signature is inside). On success it raises `build` in `ui-version.json` —
+  **commit this change to the branch you make the app release from.** If you forget, the next app builds in a lower `build`, and the old bundle gets ahead of the app's new screens.
+- If a screen starts to use a native command that the installed app does not have, raise `api` in `ui-version.json` by hand. Old apps do not accept that bundle and wait for an app update.
 
-올리기는 `publish-github.sh --ui-dir app/dist-ui` 다(앱 릴리스와 함께). `ui` 릴리스가 없으면 `--latest=false` 로 만들고, 번들을 먼저, `ui-latest.json` 을
-나중에 올린다. 올리기 전에 GitHub 의 `ui-latest.json` 을 다시 읽어 `build` 가 더 크지 않으면 아무것도 올리지 않고 멈춘다.
-**`ui` 릴리스는 그 저장소의 Latest 가 되면 안 된다** — 그러면 `releases/latest/download/latest-*.json` 이 404 가 되어 앱 업데이트가 끊긴다.
+Uploading is `publish-github.sh --ui-dir app/dist-ui` (together with the app release). If there is no `ui` release, it makes one with `--latest=false`, and uploads the bundle first and
+`ui-latest.json` last. Before uploading it reads `ui-latest.json` on GitHub again, and if `build` is not higher it uploads nothing and stops.
+**The `ui` release must never become the repository's Latest** — if it does, `releases/latest/download/latest-*.json` becomes a 404 and app updates stop.
 
-새 번들의 화면이 시작을 알리지 못한 채 실행이 끝나는 일이 연속 두 번 일어나면, 앱은 그 빌드를 건너뛰고 내장 화면을 쓴다. 건너뛴 빌드는 다시
-시도하지 않으므로 고친 번들은 다음 `build` 로 낸다.
+If a new bundle's screen ends the run twice in a row without reporting that it started, the app skips that build and uses the built-in screens. A skipped build is not
+tried again, so release the fixed bundle with the next `build`.
 
-## 4. 단독버전 패키지 — 선택 모듈 `standalone` 을 켠 제품만
+## 4. Standalone package — only for products that turn on the optional module `standalone`
 
-기본 빌드는 이 절을 건너뛴다. `standaloneRepo` 도 그때만 쓰인다(값은 포크 검사 때문에 그래도 자기 것으로 바꾼다).
+The default build skips this section. `standaloneRepo` is also used only then (you still change the value to your own, because of the fork check).
 
-앱이 내려받아 띄우는 서버(`server/`)와 Node 바이너리, 있으면 `web/dist` 를 묶은 것이다. 빌드는 macOS 에서 한다. 상세는 `server/README.md` "패키지".
+It bundles the server (`server/`) that the app downloads and starts, a Node binary and, if present, `web/dist`. The build runs on macOS. Details are in `server/README.md`, "Package".
 
 ```bash
-yarn workspace @ari/web build                 # 패키지에 웹을 넣을 때
+yarn workspace @ari/web build                 # when putting the web into the package
 TAURI_SIGNING_PRIVATE_KEY=… TAURI_SIGNING_PRIVATE_KEY_PASSWORD=… \
-  server/scripts/build-package.sh --out <out>   # darwin-arm64·darwin-x64 둘
-node server/scripts/run-package.mjs --pkg <out>/stage/darwin-arm64   # 실행 계약 확인
+  server/scripts/build-package.sh --out <out>   # both darwin-arm64 and darwin-x64
+node server/scripts/run-package.mjs --pkg <out>/stage/darwin-arm64   # check the run contract
 ```
 
-- 패키지 이름과 archive 이름은 `brand.json` 의 `slug` 에서 나온다(`<slug>-standalone-<버전>-darwin-<arch>.tar.xz`). 버전은 `server/package.json`.
-- 키가 환경에 없으면 서명 없이(`signature: null`) 만들어진다. 그런 패키지는 릴리스에서 설치되지 않으므로 **올리지 않는다.**
-- 앱은 설치했던 가장 높은 버전 아래로 내려가지 않는다(S-33). 새 패키지는 이미 낸 버전보다 커야 한다.
+- The package name and the archive name come from `slug` in `brand.json` (`<slug>-standalone-<version>-darwin-<arch>.tar.xz`). The version is from `server/package.json`.
+- If the key is not in the environment, the package is made without a signature (`signature: null`). Such a package is not installed from a release, so **do not upload it.**
+- The app never goes below the highest version it has installed (S-33). A new package must be higher than the versions already released.
 
-올리는 스크립트는 없다. 둘 다 서명됐는지 확인하고, `<standaloneRepo>` 에 Latest 릴리스 하나로 두 아키텍처를 함께 올린다:
+There is no upload script. Check that both are signed, then upload both architectures to `<standaloneRepo>` as one Latest release:
 
 ```bash
-for f in <out>/standalone-darwin-*.json; do jq -e '.signature != null' "$f" >/dev/null || echo "서명 없음: $f"; done
+for f in <out>/standalone-darwin-*.json; do jq -e '.signature != null' "$f" >/dev/null || echo "not signed: $f"; done
 REPO="$(jq -r .standaloneRepo brand.json)"; VER="$(jq -r .version server/package.json)"
-gh release create "v$VER" --repo "github.com/$REPO" --latest --title "Standalone $VER" --notes-file <노트.md> \
+gh release create "v$VER" --repo "github.com/$REPO" --latest --title "Standalone $VER" --notes-file <notes.md> \
   <out>/*-standalone-"$VER"-darwin-*.tar.xz <out>/standalone-darwin-arm64.json <out>/standalone-darwin-x64.json
 ```
 
-앱은 `standalone-<플랫폼>-<arch>.json` 을 읽고, 그 안의 `archive.file` 을 같은 릴리스에서 받는다.
-`--platform windows` 갈래는 빌드만 되고 돌려 보지 않았다.
+The app reads `standalone-<platform>-<arch>.json` and downloads the `archive.file` inside it from the same release.
+The `--platform windows` branch only builds and has never been run.
 
-## 5. 라이선스와 제3자 고지
+## 5. License and third-party notices
 
-이 저장소의 라이선스는 아리베이스 라이선스 1.0 이다(루트 `LICENSE` — 2차 저작물은 자유롭게 팔 수 있고, 아리베이스 자체나 겉만 바꾼 것을 파는 것은 금지). 배포물에는 이 저장소의 코드 말고도 남의 코드가 들어가고, 그 라이선스 대부분(MIT·BSD·Apache-2.0 등)이 배포할 때
-저작권·라이선스 고지를 함께 넣으라고 요구한다. 지금 스크립트가 넣는 것과 넣지 않는 것:
+This repository's license is the template's own license, version 1.0 (`LICENSE` at the root — derivative works may be sold freely, but selling the template itself or a mere reskin of it is forbidden). A release also contains other people's code besides this repository's, and most of those licenses (MIT, BSD, Apache-2.0 and so on) require
+the copyright and license notices to be included when distributing. What the scripts include now, and what they do not:
 
-| 배포물 | 들어 있는 남의 코드 | 지금 들어가는 고지 |
+| Release | Other people's code inside | Notices included now |
 |---|---|---|
-| 단독버전 패키지 | Node 실행 파일(그 안의 V8·OpenSSL·ICU 등), `web/dist` 에 묶인 npm 의존성(React·Astryx 등) | Node 배포판의 `LICENSE`(`node/LICENSE` — Node 와 그 안의 제3자 고지를 담고 있다), 저장소의 `LICENSE` |
-| 앱(`.app`·dmg) | Rust 크레이트(Tauri 등), 번들 화면에 묶인 npm 의존성 | 없다 |
-| 화면 번들 | 번들 화면에 묶인 npm 의존성 | 없다 |
+| Standalone package | The Node executable (V8, OpenSSL, ICU and others inside it), the npm dependencies bundled into `web/dist` (React, Astryx and others) | The Node distribution's `LICENSE` (`node/LICENSE` — it holds Node's and its inner third-party notices), the repository's `LICENSE` |
+| App (`.app`, dmg) | Rust crates (Tauri and others), the npm dependencies bundled into the screens | None |
+| Screen bundle | The npm dependencies bundled into the screens | None |
 
-`web/dist`·앱·화면 번들의 의존성 고지는 아직 모으지 않는다. 공개 배포 전에 의존성 목록(`yarn.lock`, `app/src-tauri/Cargo.lock`)에서 각 라이선스의
-고지를 모아 배포물에 넣는 단계를 정한다.
+The dependency notices for `web/dist`, the app and the screen bundle are not collected yet. Before a public release, decide a step that collects the notice of each license from the dependency lists (`yarn.lock`, `app/src-tauri/Cargo.lock`)
+and puts them into the release.

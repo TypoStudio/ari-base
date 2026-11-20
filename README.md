@@ -66,7 +66,7 @@ Single commands: development guide §5.3. Running and building the app: §5.4. R
 ## Documents
 
 - [Development guide](docs/public/dev-guide-ari-base.md) — how to fork and build your own app: what is there, how to use it, and where your code goes
-- [Release procedure](app/README-release.md) (Korean)
+- [Release procedure](app/README-release.md)
 - Code comments that cite "설계서 §…" (design document) or security findings such as "S-01" refer to internal documents that are not published in this repository.
 
 ## License
@@ -75,4 +75,4 @@ Single commands: development guide §5.3. Running and building the app: §5.4. R
 You may not sell Ari Base itself, or a version of it with only cosmetic changes (name, branding, icons, configuration, the sample feature),
 as a paid product or service. This is a source-available license, not an OSI-approved open source license.
 
-Notices for third-party code shipped in releases: [release procedure §5](app/README-release.md#5-라이선스와-제3자-고지).
+Notices for third-party code shipped in releases: [release procedure §5](app/README-release.md#5-license-and-third-party-notices).
