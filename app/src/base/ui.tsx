@@ -24,8 +24,8 @@ const known: Record<string, [string, string]> = {
   SIGNATURE_INVALID: ['패키지 서명을 확인할 수 없습니다.', 'The package signature could not be verified.'],
   SIGNATURE_MISSING: ['서명이 없어 설치하지 않았습니다.', 'The package is unsigned and was not installed.'],
   DOWNGRADE: [
-    '이전에 설치한 버전보다 오래된 패키지는 설치할 수 없습니다.',
-    'A package older than a previously installed version cannot be installed.',
+    '설치했던 버전이나 이 앱이 아는 배포 버전보다 오래된 패키지는 설치할 수 없습니다.',
+    'A package older than one installed before, or than the release this app knows of, cannot be installed.',
   ],
   NO_RELEASE: ['배포된 패키지가 없습니다.', 'No package has been published.'],
   OFFLINE: ['인터넷에 연결할 수 없습니다.', 'Cannot reach the internet.'],

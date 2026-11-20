@@ -56,6 +56,13 @@ done
 
 pkg() { node -p "const p = require('$HERE/package.json'); $1"; }
 VERSION=$(pkg "p.version")
+# Security review S-33: the app refuses any package below the version it was built knowing of.
+FLOOR=$(node -p "require('$ROOT/app/standalone-floor.json').version || ''")
+if [ -n "$FLOOR" ] && node -e '
+  const [a, b] = process.argv.slice(1).map((v) => v.split(".").map(Number))
+  process.exit((a[0] - b[0] || a[1] - b[1] || a[2] - b[2]) < 0 ? 0 : 1)' "$VERSION" "$FLOOR"; then
+  echo "server/package.json version $VERSION is below app/standalone-floor.json $FLOOR: the app would refuse it" >&2; exit 1
+fi
 RUN_CONTRACT=$(pkg "p.standalone.runContract")
 APP_RANGE=$(pkg "p.standalone.appVersionRange")
 [ "$(pkg "p.standalone.nodeVersion")" = "$NODE_VERSION" ] \

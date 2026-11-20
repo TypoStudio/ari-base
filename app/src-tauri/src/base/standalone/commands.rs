@@ -248,6 +248,7 @@ async fn install_latest(app: &AppHandle, state: &SharedStandalone) -> Result<Sta
     let reporter = state.clone();
     let job = Job {
         layout: state.layout.clone(),
+        floor: release::built_in_floor(),
         app_version: env!("CARGO_PKG_VERSION").to_string(),
         public_key,
         progress: Arc::new(move |p| *reporter.progress.lock().expect("standalone lock") = Some(p)),

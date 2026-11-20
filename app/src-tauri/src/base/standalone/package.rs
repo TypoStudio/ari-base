@@ -175,7 +175,9 @@ pub enum PackageError {
     /// More than the manifest promised, or more than any package should be.
     TooLarge,
     RedirectRefused,
-    Downgrade { installed: String, offered: String },
+    /// Below `floor`: the installed version, the highest a release installed here, or the one this
+    /// app was built knowing of, whichever is highest (security review S-33).
+    Downgrade { floor: String, offered: String },
     Cancelled,
     Io(String),
 }
@@ -236,9 +238,10 @@ impl std::fmt::Display for PackageError {
             PackageError::Download(why) => write!(f, "패키지를 내려받지 못했습니다: {why}"),
             PackageError::TooLarge => write!(f, "패키지가 허용된 크기보다 큽니다"),
             PackageError::RedirectRefused => write!(f, "허용되지 않은 주소로 연결되어 내려받기를 멈췄습니다"),
-            PackageError::Downgrade { installed, offered } => {
-                write!(f, "설치된 버전({installed})보다 오래된 패키지({offered})는 설치하지 않습니다")
-            }
+            PackageError::Downgrade { floor, offered } => write!(
+                f,
+                "설치했던 버전이나 이 앱이 아는 배포 버전({floor})보다 오래된 패키지({offered})는 설치하지 않습니다"
+            ),
             PackageError::Cancelled => write!(f, "내려받기를 취소했습니다"),
             PackageError::NoSpace { needed, available } => write!(
                 f,

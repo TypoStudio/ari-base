@@ -294,9 +294,22 @@ pub fn release_info(checked: &Checked, installed: Option<&str>, app_version: &st
     }
 }
 
+/// The lowest package version this build installs, on any computer (security review S-33): the
+/// package last published when this app was built (`app/standalone-floor.json`, read by `build.rs`).
+/// Part of the signed app, so a forged manifest cannot offer an older signed package even on a
+/// first install, where `highest-version` does not exist yet. Empty before any package is published.
+const BUILT_IN_FLOOR: &str = env!("ARI_STANDALONE_FLOOR");
+
+/// [`BUILT_IN_FLOOR`], `None` when there is none.
+pub fn built_in_floor() -> Option<String> {
+    (!BUILT_IN_FLOOR.is_empty()).then(|| BUILT_IN_FLOOR.to_string())
+}
+
 /// What an install needs besides the release.
 pub struct Job {
     pub layout: Layout,
+    /// No package below this, whatever this computer has seen ([`built_in_floor`]).
+    pub floor: Option<String>,
     pub app_version: String,
     /// The updater key, as `tauri.conf.json` holds it.
     pub public_key: String,
@@ -329,10 +342,12 @@ where
     let manifest = release.manifest().await?;
     package::check_compatible(&manifest, &job.app_version)?;
     // Not below what is installed, nor below anything a release ever installed here, even if the
-    // package has since been deleted (security review S-33).
+    // package has since been deleted, nor below what was published when this app was built — the
+    // one that holds on a first install (security review S-33). Before anything is downloaded.
     let floor = [
         package::installed_manifest(&job.layout).ok().map(|m| m.version),
         job.layout.highest_installed(),
+        job.floor.clone(),
     ]
     .into_iter()
     .flatten()
@@ -340,7 +355,7 @@ where
     if let Some(floor) = floor {
         if package::is_older(&manifest.version, &floor) {
             return Err(PackageError::Downgrade {
-                installed: floor,
+                floor,
                 offered: manifest.version,
             });
         }
@@ -550,6 +565,7 @@ mod tests {
         Run {
             job: Job {
                 layout: Layout::new(root.join("standalone")),
+                floor: None,
                 app_version: APP.into(),
                 public_key: key.public.clone(),
                 progress: Arc::new(move |p| log.lock().unwrap().push(p.phase)),
@@ -864,6 +880,37 @@ mod tests {
         assert!(!run.job.layout.is_installed());
         let (base, _) = serve(routes(&asset(new_dir.path(), "0.2.0", &key))).await;
         install(&base, &run.job).await.expect("the same version again is fine");
+    }
+
+    /// Security review S-33, the first install: nothing on this computer has seen a release yet, and
+    /// the floor this app was built with still refuses an older signed package — before downloading it.
+    #[tokio::test]
+    async fn the_built_in_floor_refuses_an_older_package_on_a_first_install() {
+        let dir = tempfile::tempdir().unwrap();
+        let key = key();
+        let (old_dir, new_dir) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+        let mut run = run(dir.path(), &key);
+        run.job.floor = Some("0.2.0".into());
+
+        let (base, asked) = serve(routes(&asset(old_dir.path(), "0.1.0", &key))).await;
+        let err = install(&base, &run.job).await.unwrap_err();
+        assert_eq!(err.code(), "DOWNGRADE");
+        assert!(err.to_string().contains("0.2.0"), "{err}");
+        assert!(!asked.lock().unwrap().iter().any(|p| p.ends_with(ARCHIVE)), "the archive is not even fetched");
+        assert!(!run.job.layout.is_installed());
+        assert_eq!(run.job.layout.highest_installed(), None);
+
+        let (base, _) = serve(routes(&asset(new_dir.path(), "0.2.0", &key))).await;
+        install(&base, &run.job).await.expect("the floor itself installs");
+        let later_dir = tempfile::tempdir().unwrap();
+        let (base, _) = serve(routes(&asset(later_dir.path(), "0.10.0", &key))).await;
+        install(&base, &run.job).await.expect("compared as versions, not text");
+    }
+
+    /// `build.rs` lets only `x.y.z` or nothing through; this build's value reads as one.
+    #[test]
+    fn the_built_in_floor_is_a_version_or_nothing() {
+        assert!(built_in_floor().is_none_or(|v| semver::Version::parse(&v).is_ok()), "{BUILT_IN_FLOOR:?}");
     }
 
     #[tokio::test]

@@ -161,6 +161,7 @@ fn verify_command_list(features: &[&str]) -> Vec<&'static str> {
 // static capability files, and a connected server from `servers::server_capability` at runtime.
 fn main() {
     stamp_build();
+    standalone_floor();
     let brand = brand();
     let features = verify_modules(&brand);
     let commands: &'static [&'static str] = Vec::leak(verify_command_list(&features));
@@ -323,6 +324,31 @@ fn fork_guard(brand: &serde_json::Value, identifier: &str) {
             kept.join(", ")
         );
     }
+}
+
+/// Bakes in the lowest Standalone package version this app installs (security review S-33).
+///
+/// `standalone/highest-version` only knows what this computer has installed, so on a first install
+/// — or after the app data is gone — a forged release manifest could still offer an old signed
+/// package. This floor travels inside the signed app instead: `app/standalone-floor.json` `version`
+/// is the package last published (`app/README-release.md` §4), `null` before any. Plain `x.y.z`, as
+/// `server/package.json` versions are.
+fn standalone_floor() {
+    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../standalone-floor.json");
+    println!("cargo:rerun-if-changed={}", path.display());
+    let text = std::fs::read_to_string(&path).unwrap_or_else(|e| panic!("{}: {e}", path.display()));
+    let file: serde_json::Value = serde_json::from_str(&text).unwrap_or_else(|e| panic!("{}: {e}", path.display()));
+    let floor = match file.get("version") {
+        Some(serde_json::Value::Null) => String::new(),
+        Some(serde_json::Value::String(v))
+            if v.split('.').count() == 3
+                && v.split('.').all(|p| !p.is_empty() && p.len() <= 9 && p.chars().all(|c| c.is_ascii_digit())) =>
+        {
+            v.clone()
+        }
+        _ => panic!("{}: \"version\" is a published package version (`x.y.z`) or null", path.display()),
+    };
+    println!("cargo:rustc-env=ARI_STANDALONE_FLOOR={floor}");
 }
 
 /// Bakes in which build this is (RLY-5-81).

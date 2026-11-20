@@ -157,7 +157,8 @@ node server/scripts/run-package.mjs --pkg <out>/stage/darwin-arm64   # check the
 
 - The package name and the archive name come from `slug` in `brand.json` (`<slug>-standalone-<version>-darwin-<arch>.tar.xz`). The version is from `server/package.json`.
 - If the key is not in the environment, the package is made without a signature (`signature: null`). Such a package is not installed from a release, so **do not upload it.**
-- The app never goes below the highest version it has installed (S-33). A new package must be higher than the versions already released.
+- The app never goes below the highest version it has installed, and **never below the `version` in `app/standalone-floor.json` at the time the app was built** (S-33 —
+  this holds on a first install on this computer too). A new package must be higher than the versions already released, and `build-package.sh` stops if the version is below that floor.
 
 There is no upload script. Check that both are signed, then upload both architectures to `<standaloneRepo>` as one Latest release:
 
@@ -167,6 +168,18 @@ REPO="$(jq -r .standaloneRepo brand.json)"; VER="$(jq -r .version server/package
 gh release create "v$VER" --repo "github.com/$REPO" --latest --title "Standalone $VER" --notes-file <notes.md> \
   <out>/*-standalone-"$VER"-darwin-*.tar.xz <out>/standalone-darwin-arm64.json <out>/standalone-darwin-x64.json
 ```
+
+**One manual step after uploading — raise the floor.** Once the release is up as Latest, write that version as the floor and **commit it on the branch that makes the next app release**:
+
+```bash
+jq --arg v "$VER" '.version = $v' app/standalone-floor.json > app/standalone-floor.json.tmp && mv app/standalone-floor.json.tmp app/standalone-floor.json
+```
+
+`build.rs` puts this value into the app binary (`standalone/release.rs` `BUILT_IN_FLOOR`). It is part of the signed app, so it is a floor the app can trust without the network —
+that app will not take a signed package older than this, even on a computer installing for the first time or after the data folder was deleted. It protects only up to when that app was built:
+an app built before the floor was raised keeps the old floor. **Never write a version that has not been uploaded** — if you do, that app cannot install any package until that version becomes Latest.
+The value is `x.y.z` or `null` (no package released yet); anything else stops the build. A fork keeps it `null` until it releases the first package to its own `standaloneRepo`
+(the template's value belongs to the template's releases).
 
 The app reads `standalone-<platform>-<arch>.json` and downloads the `archive.file` inside it from the same release.
 The `--platform windows` branch only builds and has never been run.

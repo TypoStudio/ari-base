@@ -286,6 +286,11 @@ still has the Ari Base value, `build.rs` stops the build and names that key (so 
 A fork changes all five to its own values (making a new updater key pair) and runs `yarn gen:tauri-conf`.
 If Ari Base's own values change, update `TEMPLATE_VALUES` in `build.rs` by hand too.
 
+**The standalone package floor** (`standalone` module only): `app/standalone-floor.json` `version` is the standalone package last published to `standaloneRepo`, and `build.rs` bakes it into the app.
+The app never installs a package below it — not even on a computer that has never installed one — nor below the highest version it has installed there.
+It is `null` until your product publishes its first package; a fork sets it back to `null`, because the template's value belongs to the template's releases.
+Raising it after each package release is a manual step (`app/README-release.md` §4).
+
 **Names outside `brand.json`**: the Cargo package `ari-base-desktop` in `app/src-tauri/Cargo.toml` is the name of the executable inside the bundle, and the library crate `ari_base_lib` is a Rust name used only inside the build. Identifiers such as the bundle ID and the User-Agent all come from `brand.json`.
 The domain separation labels `SITKRELAY-*` of the protocol and storage, and the pages' IndexedDB name `sitk-relay`, are not changed (changing them would change all signatures, key derivations, test vectors and stored keys — `protocol/README.md` §2.1).
 `yarn check:brand` accepts such names only with the reasons written in `app/scripts/brand-accepted.tsv`.
