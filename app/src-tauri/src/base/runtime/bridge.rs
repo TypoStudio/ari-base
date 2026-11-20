@@ -417,6 +417,8 @@ impl Bridge {
             options: offered_options(&params),
             internal_ref,
             request: params,
+            // Read from the request by the table (`permissions::change_of_request`).
+            change: None,
         };
         match self.permissions.raise(deployment_id, conversation, raised) {
             Ok(event) => vec![event],

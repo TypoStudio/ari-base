@@ -1599,9 +1599,11 @@ function toolCallOf(record: RelayPendingPermission) {
 function changeBlockOf(change: unknown): Record<string, unknown> | undefined {
   if (!change || typeof change !== 'object') return undefined
   const c = change as Partial<Record<keyof RelayPermissionChange, unknown>>
-  if ((c.tool !== 'edit' && c.tool !== 'write') || typeof c.path !== 'string' || !c.path) return undefined
+  if ((c.tool !== 'edit' && c.tool !== 'write' && c.tool !== 'patch') || typeof c.path !== 'string' || !c.path) return undefined
   if (c.omitted === 'binary' || c.omitted === 'too_large') return { type: 'diff', path: c.path, omitted: c.omitted }
   if (typeof c.newText !== 'string' || (c.oldText !== undefined && typeof c.oldText !== 'string')) return undefined
+  // A patch is already a unified diff: drawn as one, not diffed again.
+  if (c.tool === 'patch') return { type: 'diff', path: c.path, unified: c.newText, ...(c.truncated === true ? { truncated: true } : {}) }
   return {
     type: 'diff',
     path: c.path,

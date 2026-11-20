@@ -1443,6 +1443,7 @@ async fn a_snapshot_carries_the_waiting_prompts_whole_and_not_only_their_ids() {
                 // Sealed and never sent (§4.2). The assertion at the bottom is that it did not travel.
                 internal_ref: serde_json::json!({ "cliRequestId": "perm-42" }),
                 request: serde_json::json!({ "toolName": "Bash", "command": "yarn build" }),
+                change: None,
                 gate: Gate::Page,
             },
         )

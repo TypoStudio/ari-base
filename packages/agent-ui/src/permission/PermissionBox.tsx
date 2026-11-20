@@ -208,7 +208,7 @@ function Approval({ slot, now, answering, onPick }: { slot: Slot; now: number; a
       </div>
       {change ? <ChangeView change={change} maxHeight={DIFF_MAX} empty={<div className="aui-perm-hint">{t('perm.noChange')}</div>} /> : null}
       {change?.kind === 'diff' && change.wholeFile ? <div className="aui-perm-hint">{t('perm.wholeFile')}</div> : null}
-      {change?.kind === 'diff' && change.truncated ? <div className="aui-perm-hint">{t('perm.changeTruncated')}</div> : null}
+      {change?.truncated ? <div className="aui-perm-hint">{t('perm.changeTruncated')}</div> : null}
       {!change && req.changeOmitted ? <div className="aui-perm-hint">{t(req.changeOmitted === 'binary' ? 'perm.changeOmittedBinary' : 'perm.changeOmittedLarge')}</div> : null}
       {summary ? <pre className="aui-pre aui-pre-short">{summary}</pre> : null}
       {blocked ? (

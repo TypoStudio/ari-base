@@ -27,7 +27,9 @@ function agentWithDoc() {
     await turn.say('읽고 고치겠습니다.')
     const line = /^> (.+)$/m.exec(turn.text)?.[1]?.trim()
     const body = line ? doc.body.replace(line, `**${line}**`) : doc.body
-    const saved = !turn.stopped() && (await turn.call('update_doc', { id: doc.id, body }))
+    // With the change the app's tool preview gives such a prompt (S-48): the whole body, before and after.
+    const change = { kind: 'diff' as const, path: '장보기', oldText: doc.body, newText: body }
+    const saved = !turn.stopped() && (await turn.call('update_doc', { id: doc.id, body }, change))
     if (!turn.stopped()) await turn.say(saved ? '고쳤습니다.' : '고치지 않았습니다.')
   }
   const agent = createFakeAgent({ lang: 'ko', stepMs: 0, tools: { update_doc: update }, reply })
@@ -129,6 +131,10 @@ describe('AgentMiniChat', () => {
     renderUi(<AgentMiniChat agent={agent} topic={topic()} />)
     await say('굵게 고쳐 줘')
 
+    // The approval shows the line that would change, before and after, not the start of an argument.
+    const diff = await screen.findByTestId('diff-view')
+    expect([...diff.querySelectorAll('.aui-diff-del .aui-diff-code')].map((e) => e.textContent)).toEqual(['- 달걀 한 판'])
+    expect([...diff.querySelectorAll('.aui-diff-add .aui-diff-code')].map((e) => e.textContent)).toEqual(['- **달걀 한 판**'])
     fireEvent.click(await screen.findByRole('button', { name: '이번만 허용' }))
 
     await waitFor(() => expect(update).toHaveBeenCalledWith({ id: 'doc_1', body: '- 우유\n- **달걀 한 판**\n' }))

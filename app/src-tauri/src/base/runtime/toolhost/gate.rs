@@ -51,7 +51,7 @@ use crate::runtime::events::{EventFilter, RuntimeEvent};
 use crate::runtime::permissions::{
     self, Elevation, Elevations, Gate, PermissionTable, RaisedPermission, DECIDED_BY_CLOSED,
 };
-use crate::runtime::protocol::{Decision, PermissionOption};
+use crate::runtime::protocol::{ChangeTool, Decision, PermissionOption};
 use crate::runtime::SharedRuntime;
 
 /// How long a host's list is reused before it is asked again.
@@ -196,7 +196,7 @@ impl ToolGate {
         // 6–7. Approval of a write — and the host is still the one the app gives this origin: a
         // prompt can wait minutes, during which the standalone may have stopped or moved.
         if spec.write && !self.runs_unasked(caller).await {
-            if let Err(refusal) = self.approve(caller, &spec, &args, cancel).await {
+            if let Err(refusal) = self.approve(&host, caller, &spec, &args, cancel).await {
                 return refusal.outcome();
             }
             if !super::resolve(self.ctx.as_ref(), caller.origin).is_some_and(|now| Arc::ptr_eq(&now, &host)) {
@@ -308,8 +308,14 @@ impl ToolGate {
     }
 
     /// Step 6–7: raises the prompt and waits for its answer; `Ok` only for a yes given while the
-    /// conversation is still the one the prompt was raised in.
-    async fn approve(&self, caller: &ToolCaller<'_>, spec: &ToolSpec, args: &Value, cancel: &Cancel) -> Result<(), Refusal> {
+    /// conversation is still the one the prompt was raised in. The prompt carries what the call
+    /// would change when the host can say ([`ToolHost::preview`]), bounded like every `change`.
+    async fn approve(&self, host: &Arc<dyn ToolHost>, caller: &ToolCaller<'_>, spec: &ToolSpec, args: &Value, cancel: &Cancel) -> Result<(), Refusal> {
+        let change = host.preview(caller, &spec.name, args).await.map(|c| {
+            let label = if c.label.trim().is_empty() { spec.name.as_str().to_string() } else { c.label };
+            let tool = if c.old_text.is_some() { ChangeTool::Edit } else { ChangeTool::Write };
+            permissions::bounded_change(tool, label, c.old_text.as_deref(), &c.new_text)
+        });
         let key = (caller.origin.to_string(), caller.conversation_id.to_string());
         let (origin, conversation) = (key.0.as_str(), key.1.as_str());
         let generation = self.elevations.generation(origin, conversation);
@@ -345,6 +351,7 @@ impl ToolGate {
             ],
             internal_ref: internal_ref(&id),
             request: serde_json::json!({ "toolName": spec.name.as_str(), "input": args }),
+            change,
             gate: Gate::Elevated,
         };
         let event = match self.permissions.raise(origin, conversation, raised) {
@@ -710,6 +717,7 @@ mod tests {
         let record = f.prompt(BUNDLED_ORIGIN).await;
         assert_eq!(record.tool_name, "add_item");
         assert!(!record.native, "the page has a button for it");
+        assert!(record.change.is_none(), "a host with no preview: the arguments alone");
         tokio::time::sleep(Duration::from_millis(50)).await;
         assert!(f.host.calls().is_empty(), "nothing ran while the prompt was open");
         assert_eq!(f.respond(BUNDLED_ORIGIN, &record, &record.request_hash, Decision::Allow).await, Ok(true));
@@ -744,16 +752,25 @@ mod tests {
         fn read(_: &crate::storage::Storage, _: &ToolCaller<'_>, _: Value) -> Result<Value, String> {
             Ok(json!({ "items": [] }))
         }
+        // S-48: what the write would change, from the store before anyone is asked.
+        fn preview(_: &crate::storage::Storage, args: &Value) -> Option<crate::runtime::toolhost::ToolChange> {
+            let title = args.get("title")?.as_str()?;
+            Some(crate::runtime::toolhost::ToolChange { label: "items".into(), old_text: Some("a\n".into()), new_text: format!("a\n{title}\n") })
+        }
         let f = fixture(BUNDLED_ORIGIN, "default");
         let tools = vec![
-            AppTool { name: "add_item", description: "Add an item.", input_schema: item_schema, write: true, run: write },
-            AppTool { name: "list_items", description: "List the items.", input_schema: || json!({ "type": "object", "additionalProperties": false }), write: false, run: read },
+            AppTool { name: "add_item", description: "Add an item.", input_schema: item_schema, write: true, run: write, preview: Some(preview) },
+            AppTool { name: "list_items", description: "List the items.", input_schema: || json!({ "type": "object", "additionalProperties": false }), write: false, run: read, preview: None },
         ];
         f.ctx.set_tool_host(BUNDLED_ORIGIN, Some(AppToolHost::new(f.ctx.storage_slot(), tools) as Arc<dyn ToolHost>));
 
         let call = f.call(BUNDLED_ORIGIN, "add_item", json!({ "title": "kept" }), Cancel::new());
         let record = f.prompt(BUNDLED_ORIGIN).await;
         assert_eq!(record.tool_name, "add_item");
+        assert_eq!(
+            serde_json::to_value(record.change.as_ref().expect("the preview's change")).unwrap(),
+            json!({ "tool": "edit", "path": "items", "oldText": "a\n", "newText": "a\nkept\n" }),
+        );
         tokio::time::sleep(Duration::from_millis(50)).await;
         assert_eq!(WRITES.load(Ordering::SeqCst), 0, "nothing runs while the prompt is open");
         assert_eq!(f.respond(BUNDLED_ORIGIN, &record, &record.request_hash, Decision::Deny).await, Ok(true));

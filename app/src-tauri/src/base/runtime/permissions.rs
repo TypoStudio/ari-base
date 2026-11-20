@@ -469,6 +469,10 @@ pub struct RaisedPermission {
     pub internal_ref: serde_json::Value,
     /// What `requestHash` is taken over — the original request as the runtime received it.
     pub request: serde_json::Value,
+    /// What the call would change, when the raiser knows it better than the request says — an app
+    /// tool's preview of its own effect (`toolhost::app::AppTool::preview`), already bounded.
+    /// `None` leaves it to [`change_of_request`].
+    pub change: Option<PermissionChange>,
     /// Who may answer this prompt — see [`Gate`]. Classified at raise by [`gate_for`].
     ///
     /// [`Gate::NativeOnly`] is RLY-4-7: design §8's last line — "대상 컴퓨터의 네이티브 확인이
@@ -558,7 +562,8 @@ impl PermissionTable {
             .get("questions")
             .filter(|q| q.is_array())
             .cloned();
-        let change = change_of(&raised.tool_name, raised.request.get("input"));
+        // The raiser's own description when it has one (an app tool's preview), else the request's.
+        let change = raised.change.clone().or_else(|| change_of_request(&raised.tool_name, &raised.request));
 
         {
             let storage = self.ctx.storage()?;
@@ -1151,21 +1156,122 @@ fn prompt_content(content: Option<serde_json::Value>) -> (Option<serde_json::Val
     }
 }
 
-/// What a Claude Code `Write` or `Edit` call would change, from the tool's input
-/// (`file_path` + `content`, or `file_path` + `old_string` + `new_string`). `None` for every other
-/// tool, for an edit with `replace_all` (one occurrence would understate it), and for input of
-/// another shape. Bounded as [`PermissionChange`] says.
+/// What a prompt's request would change, from whichever runner raised it — `None` when it says
+/// nothing that can be shown faithfully. Bounded as [`PermissionChange`] says.
+///
+/// - claude (`can_use_tool`): the tool's own input — see [`change_of`];
+/// - codex (app-server): `fileChanges`, the `changes` of the `fileChange` item the approval names,
+///   put there by the session — see [`super::codex::patch_of`];
+/// - ACP (gemini): the one `diff` block of `toolCall.content` (`path`, `oldText` — null for a new
+///   file — and `newText`). The ACP schema does not say whether the texts are the whole file or a
+///   fragment, so a block with an `oldText` is an `edit` (true either way) and one without is a
+///   `write` of a new file. A request with several blocks carries none.
+pub fn change_of_request(tool_name: &str, request: &serde_json::Value) -> Option<PermissionChange> {
+    if let Some(change) = change_of(tool_name, request.get("input")) {
+        return Some(change);
+    }
+    if let Some(changes) = request.get("fileChanges") {
+        let (path, diff) = super::codex::patch_of(changes)?;
+        return Some(bounded_change(ChangeTool::Patch, path, None, &diff));
+    }
+    let content = request.get("toolCall")?.get("content")?.as_array()?;
+    let mut diffs = content.iter().filter(|block| block.get("type").and_then(|v| v.as_str()) == Some("diff"));
+    let (Some(block), None) = (diffs.next(), diffs.next()) else {
+        return None;
+    };
+    let text = |key: &str| block.get(key).and_then(|v| v.as_str());
+    let path = text("path").filter(|p| !p.is_empty())?.to_string();
+    let new = text("newText")?;
+    Some(match text("oldText").filter(|old| !old.is_empty()) {
+        Some(old) => bounded_change(ChangeTool::Edit, path, Some(old), new),
+        None => bounded_change(ChangeTool::Write, path, None, new),
+    })
+}
+
+/// What a Claude Code `Write`, `Edit`, `MultiEdit` or `NotebookEdit` call would change, from the
+/// tool's input. `None` for every other tool, for input of another shape, and for a notebook cell
+/// being deleted (there is no text to show; the summary names the call).
+///
+/// - `Write` → `write`; `Edit` → `edit`;
+/// - `Edit` with `replace_all` → `patch` of one hunk marked `모든 곳` — a bare old/new pair would
+///   read as one occurrence;
+/// - `MultiEdit` → `patch`, one hunk per edit in order, marked `편집 k/N` (and `모든 곳`);
+/// - `NotebookEdit` → `patch` of the cell's new source, all added, its header saying which cell and
+///   that the current source is not shown — the input does not carry it, and the app does not read
+///   the notebook to find it.
+///
+/// A hunk's line numbers count from 1 within the edit, as an `edit`'s do on screen: the file's own
+/// line numbers are not in the input.
 pub fn change_of(tool_name: &str, input: Option<&serde_json::Value>) -> Option<PermissionChange> {
     let input = input?;
     let text = |key: &str| input.get(key).and_then(|v| v.as_str());
+    if tool_name == "NotebookEdit" {
+        let path = text("notebook_path").filter(|p| !p.is_empty())?.to_string();
+        let cell = text("cell_id").unwrap_or("");
+        let heading = match (text("edit_mode").unwrap_or("replace"), cell.is_empty()) {
+            ("insert", true) => "맨 앞에 넣을 새 셀".to_string(),
+            ("insert", false) => format!("셀 {cell} 다음에 넣을 새 셀"),
+            ("replace", true) => "첫 셀의 새 내용 — 지금 내용은 보이지 않습니다".to_string(),
+            ("replace", false) => format!("셀 {cell} 의 새 내용 — 지금 내용은 보이지 않습니다"),
+            _ => return None,
+        };
+        let mut diff = String::new();
+        push_hunk(&mut diff, "", text("new_source")?, &heading);
+        return Some(bounded_change(ChangeTool::Patch, path, None, &diff));
+    }
     let path = text("file_path").filter(|p| !p.is_empty())?.to_string();
-    let (tool, old, new) = match tool_name {
-        "Write" => (ChangeTool::Write, None, text("content")?),
-        "Edit" if input.get("replace_all").and_then(|v| v.as_bool()) != Some(true) => {
-            (ChangeTool::Edit, Some(text("old_string")?), text("new_string")?)
+    let every = |edit: &serde_json::Value| edit.get("replace_all").and_then(|v| v.as_bool()) == Some(true);
+    match tool_name {
+        "Write" => Some(bounded_change(ChangeTool::Write, path, None, text("content")?)),
+        "Edit" if !every(input) => {
+            Some(bounded_change(ChangeTool::Edit, path, Some(text("old_string")?), text("new_string")?))
         }
-        _ => return None,
+        "Edit" => {
+            let mut diff = String::new();
+            push_hunk(&mut diff, text("old_string")?, text("new_string")?, "모든 곳");
+            Some(bounded_change(ChangeTool::Patch, path, None, &diff))
+        }
+        "MultiEdit" => {
+            let edits = input.get("edits")?.as_array().filter(|edits| !edits.is_empty())?;
+            let mut diff = String::new();
+            for (i, edit) in edits.iter().enumerate() {
+                let side = |key: &str| edit.get(key).and_then(|v| v.as_str());
+                let mut heading = format!("편집 {}/{}", i + 1, edits.len());
+                if every(edit) {
+                    heading.push_str(" · 모든 곳");
+                }
+                push_hunk(&mut diff, side("old_string")?, side("new_string")?, &heading);
+            }
+            Some(bounded_change(ChangeTool::Patch, path, None, &diff))
+        }
+        _ => None,
+    }
+}
+
+/// Appends one hunk replacing `old` by `new`: the lines both share at the start and at the end as
+/// context, the rest removed and added, under `@@ -1,<old lines> +1,<new lines> @@ <heading>`
+/// (`0,0` for a side with no lines, as a unified diff writes it).
+pub(crate) fn push_hunk(out: &mut String, old: &str, new: &str, heading: &str) {
+    let (a, b): (Vec<&str>, Vec<&str>) = (old.lines().collect(), new.lines().collect());
+    let head = a.iter().zip(&b).take_while(|(x, y)| x == y).count();
+    let tail = a[head..].iter().rev().zip(b[head..].iter().rev()).take_while(|(x, y)| x == y).count();
+    let start = |n: usize| usize::from(n > 0);
+    out.push_str(&format!("@@ -{},{} +{},{} @@ {heading}\n", start(a.len()), a.len(), start(b.len()), b.len()));
+    let mut line = |sign: char, text: &str| {
+        out.push(sign);
+        out.push_str(text);
+        out.push('\n');
     };
+    a[..head].iter().for_each(|t| line(' ', t));
+    a[head..a.len() - tail].iter().for_each(|t| line('-', t));
+    b[head..b.len() - tail].iter().for_each(|t| line('+', t));
+    a[a.len() - tail..].iter().for_each(|t| line(' ', t));
+}
+
+/// A change with its texts bounded: each cut at [`MAX_CHANGE_TEXT_BYTES`] on a character boundary
+/// and marked `truncated`; none carried when one is over [`MAX_CHANGE_RAW_BYTES`] or holds a NUL.
+/// Every source of a change goes through it — a runner's request and an app tool's preview alike.
+pub fn bounded_change(tool: ChangeTool, path: String, old: Option<&str>, new: &str) -> PermissionChange {
     let texts = || old.into_iter().chain(Some(new));
     let omitted = if texts().any(|t| t.len() > MAX_CHANGE_RAW_BYTES) {
         Some(ChangeOmitted::TooLarge)
@@ -1175,7 +1281,7 @@ pub fn change_of(tool_name: &str, input: Option<&serde_json::Value>) -> Option<P
         None
     };
     if omitted.is_some() {
-        return Some(PermissionChange { tool, path, old_text: None, new_text: None, truncated: false, omitted });
+        return PermissionChange { tool, path, old_text: None, new_text: None, truncated: false, omitted };
     }
     let mut truncated = false;
     let mut bound = |t: &str| {
@@ -1185,7 +1291,7 @@ pub fn change_of(tool_name: &str, input: Option<&serde_json::Value>) -> Option<P
     };
     let old_text = old.map(&mut bound);
     let new_text = Some(bound(new));
-    Some(PermissionChange { tool, path, old_text, new_text, truncated, omitted: None })
+    PermissionChange { tool, path, old_text, new_text, truncated, omitted: None }
 }
 
 /// The longest prefix of `text` that is at most `max` bytes and ends on a character boundary.
@@ -1252,6 +1358,7 @@ mod tests {
             options: options(),
             internal_ref: serde_json::json!("req-42"),
             request: serde_json::json!({ "toolName": "Bash", "input": { "command": "git status" } }),
+            change: None,
             gate: Gate::Page,
         }
     }
@@ -1312,13 +1419,98 @@ mod tests {
         let c = change_of("Edit", Some(&edit("ok", "bin\0ary"))).unwrap();
         assert_eq!((c.omitted, c.old_text, c.new_text), (Some(ChangeOmitted::Binary), None, None));
 
-        assert!(change_of("Edit", Some(&serde_json::json!({ "file_path": "/w/f", "old_string": "a", "new_string": "b", "replace_all": true }))).is_none());
+        // Without `edits` / `notebook_path` these are of another shape (their own test is below).
         for tool in ["MultiEdit", "NotebookEdit", "Bash", "mcp__x__add_item"] {
             assert!(change_of(tool, Some(&edit("a", "b"))).is_none(), "{tool}");
         }
         assert!(change_of("Write", Some(&serde_json::json!({ "file_path": "", "content": "x" }))).is_none());
         assert!(change_of("Edit", Some(&serde_json::json!({ "file_path": "/w/f", "new_string": "b" }))).is_none());
         assert!(change_of("Write", None).is_none());
+    }
+
+    /// S-48: claude's other edits as a `patch` — `replace_all` marked as every occurrence, a
+    /// `MultiEdit` one hunk per edit, a notebook cell's new source with its current one said to be
+    /// unshown; a deleted cell and an edit of another shape carry nothing.
+    #[test]
+    fn claude_s_other_edits_carry_a_patch_that_says_what_it_is() {
+        let every = change_of("Edit", Some(&serde_json::json!({
+            "file_path": "/w/f", "old_string": "let a = 1;", "new_string": "let a = 2;", "replace_all": true,
+        })))
+        .unwrap();
+        assert_eq!(
+            serde_json::to_value(&every).unwrap(),
+            serde_json::json!({ "tool": "patch", "path": "/w/f", "newText": "@@ -1,1 +1,1 @@ 모든 곳\n-let a = 1;\n+let a = 2;\n" })
+        );
+
+        let multi = change_of("MultiEdit", Some(&serde_json::json!({ "file_path": "/w/f", "edits": [
+            { "old_string": "fn a() {\n    1\n}", "new_string": "fn a() {\n    2\n}" },
+            { "old_string": "x", "new_string": "y", "replace_all": true },
+            { "old_string": "", "new_string": "added" },
+        ] })))
+        .unwrap();
+        assert_eq!((multi.tool, multi.path.as_str(), multi.old_text.as_deref()), (ChangeTool::Patch, "/w/f", None));
+        assert_eq!(
+            multi.new_text.as_deref(),
+            Some(concat!(
+                "@@ -1,3 +1,3 @@ 편집 1/3\n fn a() {\n-    1\n+    2\n }\n",
+                "@@ -1,1 +1,1 @@ 편집 2/3 · 모든 곳\n-x\n+y\n",
+                "@@ -0,0 +1,1 @@ 편집 3/3\n+added\n",
+            ))
+        );
+        let broken = serde_json::json!({ "file_path": "/w/f", "edits": [{ "old_string": "a", "new_string": "b" }, { "old_string": "c" }] });
+        assert!(change_of("MultiEdit", Some(&broken)).is_none(), "one edit of another shape: nothing rather than part");
+        assert!(change_of("MultiEdit", Some(&serde_json::json!({ "file_path": "/w/f", "edits": [] }))).is_none());
+
+        let cell = |mode: &str| serde_json::json!({ "notebook_path": "/w/n.ipynb", "cell_id": "c2", "new_source": "print(1)\nprint(2)", "edit_mode": mode });
+        let replaced = change_of("NotebookEdit", Some(&cell("replace"))).unwrap();
+        assert_eq!(
+            (replaced.tool, replaced.path.as_str(), replaced.new_text.as_deref()),
+            (ChangeTool::Patch, "/w/n.ipynb", Some("@@ -0,0 +1,2 @@ 셀 c2 의 새 내용 — 지금 내용은 보이지 않습니다\n+print(1)\n+print(2)\n"))
+        );
+        let inserted = change_of("NotebookEdit", Some(&cell("insert"))).unwrap();
+        assert!(inserted.new_text.unwrap().starts_with("@@ -0,0 +1,2 @@ 셀 c2 다음에 넣을 새 셀\n"));
+        assert!(change_of("NotebookEdit", Some(&cell("delete"))).is_none());
+
+        // The same bounds as every change: a patch is one text.
+        let huge = "a".repeat(MAX_CHANGE_RAW_BYTES);
+        let big = change_of("Edit", Some(&serde_json::json!({ "file_path": "/w/f", "old_string": "a", "new_string": huge, "replace_all": true }))).unwrap();
+        assert_eq!((big.omitted, big.new_text), (Some(ChangeOmitted::TooLarge), None));
+    }
+
+    /// S-48: gemini's (ACP) one `diff` block — an `oldText` makes an `edit`, none (a new file) a
+    /// `write`; several blocks carry nothing. codex's file change — the item's `changes` the
+    /// session attached as `fileChanges` — as one patch.
+    #[test]
+    fn an_acp_diff_and_a_codex_file_change_carry_their_change() {
+        let acp = |content: serde_json::Value| {
+            serde_json::json!({ "sessionId": "s", "toolCall": { "toolCallId": "t", "title": "Edit", "kind": "edit", "content": content } })
+        };
+        let edit = change_of_request("tool", &acp(serde_json::json!([
+            { "type": "content", "content": { "type": "text", "text": "why" } },
+            { "type": "diff", "path": "/w/a.ts", "oldText": "a\nb\n", "newText": "a\nc\n" },
+        ])))
+        .unwrap();
+        assert_eq!(
+            serde_json::to_value(&edit).unwrap(),
+            serde_json::json!({ "tool": "edit", "path": "/w/a.ts", "oldText": "a\nb\n", "newText": "a\nc\n" })
+        );
+        for old in [serde_json::Value::Null, serde_json::json!("")] {
+            let new_file = change_of_request("tool", &acp(serde_json::json!([{ "type": "diff", "path": "/w/n.ts", "oldText": old, "newText": "x" }]))).unwrap();
+            assert_eq!((new_file.tool, new_file.old_text, new_file.new_text.as_deref()), (ChangeTool::Write, None, Some("x")));
+        }
+        let two = serde_json::json!({ "type": "diff", "path": "/w/a", "newText": "x" });
+        assert!(change_of_request("tool", &acp(serde_json::json!([two.clone(), two]))).is_none());
+        assert!(change_of_request("tool", &acp(serde_json::json!([{ "type": "diff", "path": "", "newText": "x" }]))).is_none());
+
+        let codex = serde_json::json!({ "toolCall": { "title": "파일 변경", "kind": "item/fileChange/requestApproval" }, "itemId": "i",
+            "fileChanges": [{ "path": "/w/a.rs", "kind": { "type": "update", "move_path": null }, "diff": "@@ -1 +1 @@\n-a\n+b\n" }] });
+        let patch = change_of_request("tool", &codex).unwrap();
+        assert_eq!(
+            serde_json::to_value(&patch).unwrap(),
+            serde_json::json!({ "tool": "patch", "path": "/w/a.rs", "newText": "--- /w/a.rs\n+++ /w/a.rs\n@@ -1 +1 @@\n-a\n+b\n" })
+        );
+        // An approval whose item was never seen carries nothing, as before.
+        assert!(change_of_request("tool", &serde_json::json!({ "toolCall": { "title": "파일 변경" }, "itemId": "i" })).is_none());
     }
 
     /// A row written before `change` (a bare `questions` array) reads back as it did.

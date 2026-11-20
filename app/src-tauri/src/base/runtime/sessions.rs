@@ -537,6 +537,10 @@ struct Entry {
     /// app-server only. Id of the turn in flight — `turn/interrupt` has to name it, and it
     /// is only ever announced in a notification.
     turn_id: Option<String>,
+    /// app-server only. The `changes` of this turn's `fileChange` items, by item id — what an
+    /// approval of one is shown with, since the approval names only the item. Taken when asked
+    /// about; cleared when the turn ends.
+    file_changes: HashMap<String, serde_json::Value>,
     /// The session's MCP proxy capability URL (`mcp_proxy`). Held here and not on `meta`, which is
     /// mirrored to a plain file on disk — the capability dies with the process. ACP needs it long
     /// after launch: it negotiates MCP inside `session/new`.
@@ -562,6 +566,7 @@ impl Entry {
             auth_methods: Vec::new(),
             open_permissions: Vec::new(),
             turn_id: None,
+            file_changes: HashMap::new(),
             mcp_url: None,
             instructions: None,
             mcp_alias: None,
@@ -1980,6 +1985,12 @@ async fn handle_app_server(
             }
         }
         codex::Incoming::Update { method, params } => {
+            if let Some((item_id, changes)) = codex::file_changes_of(&method, &params) {
+                let mut g = store.inner.lock().await;
+                if let Some(e) = g.get_mut(key) {
+                    e.file_changes.insert(item_id, changes);
+                }
+            }
             emit_session_event(
                 ctx,
                 key,
@@ -2001,8 +2012,20 @@ async fn handle_app_server(
                 emit_and_persist(ctx, store, &s).await;
             }
         }
-        codex::Incoming::ApprovalRequest { request_id, params } => {
+        codex::Incoming::ApprovalRequest { request_id, mut params } => {
+            {
+                let mut g = store.inner.lock().await;
+                if let Some(e) = g.get_mut(key) {
+                    attach_file_changes(&mut e.file_changes, &mut params);
+                }
+            }
             open_permission(ctx, store, key, request_id, params).await;
+        }
+        codex::Incoming::FileChanges { item_id, changes } => {
+            let mut g = store.inner.lock().await;
+            if let Some(e) = g.get_mut(key) {
+                e.file_changes.insert(item_id, changes);
+            }
         }
         codex::Incoming::UnsupportedRequest { request_id, method } => {
             store
@@ -2013,6 +2036,7 @@ async fn handle_app_server(
             let changed = {
                 let mut g = store.inner.lock().await;
                 g.get_mut(key).map(|e| {
+                    e.file_changes.clear();
                     e.turn_id = None;
                     e.meta.status = SessionStatus::Idle;
                     e.meta.clone()
@@ -2149,6 +2173,16 @@ fn incoming_tool_request(
 /// Records an approval request and puts it on screen. Held in the entry as well as emitted
 /// so a browser reload can put it back rather than leaving the agent blocked with nothing
 /// visible to answer.
+/// A codex file-change approval names its item (`itemId`, kept by `codex::approval_params`); the
+/// item's `changes`, seen earlier in the turn, go on the params as `fileChanges` — what the prompt's
+/// change is read from (`permissions::change_of_request`). Taken: an item is asked about once.
+fn attach_file_changes(seen: &mut HashMap<String, serde_json::Value>, params: &mut serde_json::Value) {
+    let Some(item) = params.get("itemId").and_then(|v| v.as_str()) else { return };
+    if let Some(changes) = seen.remove(item) {
+        params["fileChanges"] = changes;
+    }
+}
+
 async fn open_permission(
     ctx: &dyn super::RuntimeContext,
     store: &SessionStore,
@@ -3083,6 +3117,24 @@ mod tests {
 
     const A: &str = "https://a.example.com";
     const B: &str = "https://b.example.com";
+
+    /// S-48. A codex file-change approval gets the changes of the item it names, once; an item never
+    /// seen, or another approval, gets nothing.
+    #[test]
+    fn a_codex_file_change_approval_gets_its_item_s_changes_once() {
+        let changes = serde_json::json!([{ "path": "/w/a", "kind": { "type": "add" }, "diff": "x" }]);
+        let mut seen = HashMap::from([("fc_1".to_string(), changes.clone())]);
+        let mut asked = serde_json::json!({ "toolCall": { "title": "파일 변경" }, "itemId": "fc_1" });
+        attach_file_changes(&mut seen, &mut asked);
+        assert_eq!(asked["fileChanges"], changes);
+        assert!(seen.is_empty());
+        let mut again = serde_json::json!({ "itemId": "fc_1" });
+        attach_file_changes(&mut seen, &mut again);
+        assert!(again.get("fileChanges").is_none());
+        let mut command = serde_json::json!({ "toolCall": { "title": "ls" } });
+        attach_file_changes(&mut seen, &mut command);
+        assert!(command.get("fileChanges").is_none());
+    }
 
     /// IST-111. A conversation that names no permission mode starts in the runner's default; one
     /// that names a mode keeps it; ACP runners name their own modes and get none of ours.

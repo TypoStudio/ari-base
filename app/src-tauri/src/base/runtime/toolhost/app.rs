@@ -16,13 +16,17 @@ use std::sync::Arc;
 use futures::future::BoxFuture;
 use serde_json::Value;
 
-use super::{GateToken, ToolCaller, ToolError, ToolHost, ToolName, ToolOutcome, ToolSpec};
+use super::{GateToken, ToolCaller, ToolChange, ToolError, ToolHost, ToolName, ToolOutcome, ToolSpec};
 use crate::runtime::context::{lock_storage, SharedStorageSlot};
 use crate::storage::Storage;
 
 /// What a tool does with the store and its (already validated) arguments: a JSON answer for the
 /// model, or a sentence saying why not (the model reads it and may try again).
 pub type RunTool = fn(&Storage, &ToolCaller<'_>, Value) -> Result<Value, String>;
+
+/// What a write tool would change, from the store as it is now and the (already validated)
+/// arguments — `None` when there is nothing to show. Runs before the prompt and changes nothing.
+pub type PreviewTool = fn(&Storage, &Value) -> Option<ToolChange>;
 
 /// One tool that lives in the app.
 #[derive(Clone)]
@@ -33,6 +37,9 @@ pub struct AppTool {
     /// Changes something. Everything but a pure read is a write, and is asked about.
     pub write: bool,
     pub run: RunTool,
+    /// Shows a person what a write would change before they approve it. Without one the prompt
+    /// shows the arguments only (`gate::summary_of`, each value's start).
+    pub preview: Option<PreviewTool>,
 }
 
 /// Tools that live in the app, over its open store.
@@ -68,6 +75,15 @@ impl ToolHost for AppToolHost {
                     }
                 })
                 .collect())
+        })
+    }
+
+    fn preview<'a>(&'a self, _caller: &'a ToolCaller<'a>, name: &'a ToolName, args: &'a Value) -> BoxFuture<'a, Option<ToolChange>> {
+        Box::pin(async move {
+            let preview = self.find(name)?.preview?;
+            // As in `call`: the store's lock is never held across an await.
+            let storage = lock_storage(&self.storage).ok()?;
+            preview(&storage, args)
         })
     }
 

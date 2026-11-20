@@ -118,6 +118,13 @@ export function toPermissionView(req: PermissionRequest, sendState: 'sent' | 'pe
   for (const block of content) {
     if (block.type === 'diff' && (block.omitted === 'binary' || block.omitted === 'too_large')) {
       changeOmitted = block.omitted
+    } else if (block.type === 'diff' && typeof block.unified === 'string') {
+      change = {
+        kind: 'unified',
+        ...(typeof block.path === 'string' ? { path: block.path } : {}),
+        diff: block.unified,
+        ...(block.truncated === true ? { truncated: true } : {}),
+      }
     } else if (block.type === 'diff') {
       change = {
         kind: 'diff',

@@ -88,6 +88,40 @@ describe('PermissionBox', () => {
     expect(screen.getByText('내용이 길어 앞부분만 보입니다.')).toBeTruthy()
   })
 
+  // S-48: a MultiEdit (or replace_all, a notebook cell, codex's files) arrives as a patch, and an
+  // app tool's preview as an edit of the whole text.
+  test('a patch shows each hunk with what it is, and says when it was cut', () => {
+    const diff = '@@ -1,1 +1,1 @@ 편집 1/2\n-old\n+new\n@@ -1,1 +1,1 @@ 편집 2/2 · 모든 곳\n-x\n+y\n'
+    renderUi(
+      <PermissionBox
+        requests={[approval({ toolName: 'MultiEdit', title: 'MultiEdit', input: undefined, text: '/w/a.ts', change: { kind: 'unified', path: '/w/a.ts', diff, truncated: true } })]}
+        onRespond={() => {}}
+      />,
+    )
+    const view = screen.getByTestId('diff-view')
+    expect([...view.querySelectorAll('.aui-diff-hunk-text')].map((e) => e.textContent)).toEqual([
+      '@@ -1,1 +1,1 @@ 편집 1/2',
+      '@@ -1,1 +1,1 @@ 편집 2/2 · 모든 곳',
+    ])
+    expect([...view.querySelectorAll('.aui-diff-del .aui-diff-code')].map((e) => e.textContent)).toEqual(['old', 'x'])
+    expect([...view.querySelectorAll('.aui-diff-add .aui-diff-code')].map((e) => e.textContent)).toEqual(['new', 'y'])
+    expect(screen.getByText('내용이 길어 앞부분만 보입니다.')).toBeTruthy()
+  })
+
+  test('a record body an app tool would replace shows the lines that change, under its title', () => {
+    renderUi(
+      <PermissionBox
+        requests={[approval({ toolName: 'update_doc', title: 'update_doc', input: undefined, text: '"body": "…"', change: { kind: 'diff', path: '회의', oldText: '# 회의\n- 자료\n- 일정', newText: '# 회의\n- 자료 준비\n- 일정' } })]}
+        onRespond={() => {}}
+      />,
+    )
+    const view = screen.getByTestId('diff-view')
+    expect(within(view).getByText('회의')).toBeTruthy()
+    expect([...view.querySelectorAll('.aui-diff-del .aui-diff-code')].map((e) => e.textContent)).toEqual(['- 자료'])
+    expect([...view.querySelectorAll('.aui-diff-add .aui-diff-code')].map((e) => e.textContent)).toEqual(['- 자료 준비'])
+    expect(screen.queryByText('파일 전체를 이 내용으로 바꿉니다. 지금 내용은 보이지 않습니다.')).toBeNull()
+  })
+
   test('a change the app left out says why, and shows no diff', () => {
     renderUi(<PermissionBox requests={[approval({ toolName: 'Edit', title: 'Edit', input: undefined, text: '/w/c.bin', changeOmitted: 'binary' })]} onRespond={() => {}} />)
     expect(screen.queryByTestId('diff-view')).toBeNull()

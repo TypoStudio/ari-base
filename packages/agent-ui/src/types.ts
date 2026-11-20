@@ -178,7 +178,13 @@ export type PermissionChange =
       /** A text was cut by the app; only its start is here. */
       truncated?: boolean
     }
-  | { kind: 'unified'; path?: string; diff: string }
+  | {
+      kind: 'unified'
+      path?: string
+      diff: string
+      /** The diff was cut by the app; only its start is here. */
+      truncated?: boolean
+    }
 
 export interface PermissionRequestView {
   /** `String(requestId)` / `permissionId` — what an answer is addressed by. */

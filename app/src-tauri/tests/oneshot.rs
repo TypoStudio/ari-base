@@ -322,6 +322,7 @@ async fn an_open_question_does_not_count_against_the_model_timeout() {
                 options: vec![PermissionOption { option_id: "allow".into(), label: "허용".into() }],
                 internal_ref: serde_json::json!(1),
                 request: serde_json::json!({ "toolName": "AskUserQuestion" }),
+                change: None,
                 gate: Gate::Page,
             },
         )

@@ -133,6 +133,13 @@ describe('permission prompts', () => {
     expect(binary.change).toBeUndefined()
     expect(binary.changeOmitted).toBe('binary')
     expect(binary.text).toBe('b.ts')
+    // A patch (S-48) is already a diff.
+    expect(of({ type: 'diff', path: 'a.ts', unified: '@@ -1 +1 @@\n-a\n+b\n', truncated: true }).change).toEqual({
+      kind: 'unified',
+      path: 'a.ts',
+      diff: '@@ -1 +1 @@\n-a\n+b\n',
+      truncated: true,
+    })
   })
 })
 

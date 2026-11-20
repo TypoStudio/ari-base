@@ -727,6 +727,7 @@ fn raise(harness: &Harness) -> (String, String) {
                 ],
                 internal_ref: serde_json::json!({ "cliRequestId": 42 }),
                 request: serde_json::json!({ "toolName": "Bash", "command": "git status" }),
+                change: None,
                 gate: Gate::Page,
             },
         )

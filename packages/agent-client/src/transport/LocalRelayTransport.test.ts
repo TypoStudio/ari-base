@@ -2182,6 +2182,16 @@ describe('a permission request’s change', () => {
     expect(blocks(inner)).toContainEqual({ type: 'diff', path: inner.change.path, oldText: inner.change.oldText, newText: inner.change.newText })
   })
 
+  // S-48: several edits, every occurrence, a notebook cell, codex's files — one unified diff.
+  it('carries a patch as a unified diff, drawn as it is', () => {
+    const { inner } = JSON.parse(
+      readFileSync(new URL('../../../../protocol/fixtures/variants/permission.requested.change-patch.json', import.meta.url), 'utf8'),
+    ) as { inner: Record<string, unknown> & { change: { path: string; newText: string } } }
+    expect(blocks(inner)).toContainEqual({ type: 'diff', path: inner.change.path, unified: inner.change.newText })
+    const cut = blocks({ ...record, change: { tool: 'patch', path: '/w/a.ts', newText: '@@ -1 +1 @@\n-a\n+b\n', truncated: true } })
+    expect(cut).toContainEqual({ type: 'diff', path: '/w/a.ts', unified: '@@ -1 +1 @@\n-a\n+b\n', truncated: true })
+  })
+
   it('is left out when absent or unreadable, and the request is as before', () => {
     const before = permissionRequestOf('conv_1', record as never)
     for (const change of [undefined, null, 'x', { tool: 'edit' }, { tool: 'move', path: '/w', newText: '' }, { tool: 'edit', path: '/w', newText: 1 }]) {

@@ -811,9 +811,13 @@ export interface RelayPendingPermission {
  * send it, and then the request is drawn as before (the tool over its `summary`).
  */
 export interface RelayPermissionChange {
-  /** `edit`: replaces `oldText` by `newText` in the file. `write`: `newText` becomes the whole file. */
-  tool: 'edit' | 'write'
-  /** The file as the tool names it. */
+  /**
+   * `edit`: replaces `oldText` by `newText` in the file. `write`: `newText` becomes the whole file.
+   * `patch`: `newText` is a unified diff (`@@ -a,b +c,d @@` hunks, a header's trailing words saying
+   * what the hunk is) — several edits, every occurrence, a notebook cell, several files — no `oldText`.
+   */
+  tool: 'edit' | 'write' | 'patch'
+  /** The file as the tool names it (several, comma-separated, for a patch of several files). */
   path: string
   /** `edit` only. */
   oldText?: string

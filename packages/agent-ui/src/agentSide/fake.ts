@@ -3,7 +3,7 @@
 // in a plain browser (`@ari/agent-ui/fake`); a host's default build never imports it. It calls the
 // host's real functions through `tools` — a real runner would call the same service through /api/mcp.
 // Moved here from web/src/agent/fake.ts in P5, so the app's own screens can use it too.
-import type { ChatSessionView, PermissionRequestView, SentAttachmentView, SessionSummary, TimelineItem, WorkspaceFolderView } from '../types'
+import type { ChatSessionView, PermissionChange, PermissionRequestView, SentAttachmentView, SessionSummary, TimelineItem, WorkspaceFolderView } from '../types'
 import type { TranscriptTurn } from '@ari/agent-client'
 import type { AgentSide, ConversationView, JsonSchema, ReadableStore, RunnerStatus, StartConversation, TargetView, ToolDone } from './agentSide'
 
@@ -17,8 +17,11 @@ export interface FakeTurn {
   context?: Subject
   /** Streams a reply. */
   say(text: string): Promise<void>
-  /** Calls one of `tools` behind a permission prompt: true when it was allowed and succeeded. */
-  call(name: string, args: Record<string, unknown>): Promise<boolean>
+  /**
+   * Calls one of `tools` behind a permission prompt: true when it was allowed and succeeded. `change`
+   * is what the prompt shows the call would change, as the app's tool preview gives it.
+   */
+  call(name: string, args: Record<string, unknown>, change?: PermissionChange): Promise<boolean>
   /** The user stopped the turn. */
   stopped(): boolean
 }
@@ -140,7 +143,7 @@ export function createFakeAgent(opts: FakeAgentOptions = {}): AgentSide {
     }
   }
 
-  async function callWithPermission(id: string, name: string, args: Record<string, unknown>) {
+  async function callWithPermission(id: string, name: string, args: Record<string, unknown>, change?: PermissionChange) {
     const key = nextKey()
     push(id, { kind: 'tool', key, name, input: args })
     const request: PermissionRequestView = {
@@ -148,6 +151,7 @@ export function createFakeAgent(opts: FakeAgentOptions = {}): AgentSide {
       toolName: name,
       title: name,
       input: args,
+      ...(change ? { change } : {}),
       options: [
         { id: 'allow_once', label: ko ? '이번만 허용' : 'Allow once', kind: 'allow_once' },
         { id: 'reject_once', label: ko ? '거절' : 'Reject', kind: 'reject_once' },
@@ -188,7 +192,7 @@ export function createFakeAgent(opts: FakeAgentOptions = {}): AgentSide {
       update(id, () => ({ session: { awaitingReply: false } }))
       const context = viewOf(id).getSnapshot()?.session.context
       if (opts.reply)
-        await opts.reply({ text, context, say: (t) => stream(id, t), call: (name, args) => callWithPermission(id, name, args), stopped: () => l.stopped })
+        await opts.reply({ text, context, say: (t) => stream(id, t), call: (name, args, change) => callWithPermission(id, name, args, change), stopped: () => l.stopped })
       else await stream(id, context?.title ? (ko ? `"${context.title}"에 대해 말씀하셨습니다.` : `You asked about "${context.title}".`) : ko ? '네, 듣고 있습니다.' : "Yes, I'm listening.")
       push(id, { kind: 'turnEnd', key: nextKey(), outcome: l.stopped ? 'interrupted' : 'completed' })
       const ended = viewOf(id).getSnapshot()?.session.status === 'exited'

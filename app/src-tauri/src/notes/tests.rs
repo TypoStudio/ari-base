@@ -359,6 +359,7 @@ mod behind_the_gate {
         let call = f.call(BUNDLED_ORIGIN, "add_note", json!({ "title": "kept" }), Cancel::new());
         let record = f.prompt(BUNDLED_ORIGIN).await;
         assert_eq!(record.tool_name, "add_note");
+        assert!(record.change.is_none(), "no body: the title in the arguments says it all");
         tokio::time::sleep(Duration::from_millis(50)).await;
         assert!(notes(&f.ctx).is_empty(), "nothing is written while the prompt is open");
         assert_eq!(f.respond(BUNDLED_ORIGIN, &record, &record.request_hash, Decision::Deny).await, Ok(true));
@@ -368,6 +369,11 @@ mod behind_the_gate {
 
         let call = f.call(BUNDLED_ORIGIN, "add_note", json!({ "title": "kept", "body": "# 회의\n\n- [ ] 자료" }), Cancel::new());
         let record = f.prompt(BUNDLED_ORIGIN).await;
+        // S-48: the prompt shows the whole new body under the note's title, not an argument's start.
+        assert_eq!(
+            serde_json::to_value(record.change.as_ref().expect("a change")).unwrap(),
+            json!({ "tool": "write", "path": "kept", "newText": "# 회의\n\n- [ ] 자료" })
+        );
         assert_eq!(f.respond(BUNDLED_ORIGIN, &record, &record.request_hash, Decision::Allow).await, Ok(true));
         let outcome = call.await.unwrap();
         assert!(outcome.ok, "{}", outcome.text);
@@ -400,6 +406,11 @@ mod behind_the_gate {
         assert!(!call.await.unwrap().ok, "a blank title");
         let call = f.call(BUNDLED_ORIGIN, "update_note", json!({ "id": id, "body": "new body", "pinned": true }), Cancel::new());
         let record = f.prompt(BUNDLED_ORIGIN).await;
+        // The whole body now beside the whole body it would have: `update_note` replaces it.
+        assert_eq!(
+            serde_json::to_value(record.change.as_ref().expect("a change")).unwrap(),
+            json!({ "tool": "edit", "path": "kept", "oldText": "# 회의\n\n- [ ] 자료", "newText": "new body" })
+        );
         f.respond(BUNDLED_ORIGIN, &record, &record.request_hash, Decision::Allow).await.unwrap();
         let outcome = call.await.unwrap();
         assert!(outcome.ok && !outcome.text.contains(CHAT) && !outcome.text.contains("chatId"), "{}", outcome.text);

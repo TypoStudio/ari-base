@@ -451,12 +451,19 @@ v1 에서 지운 이벤트(`job.progress`, `attachment.shared`, `quick.proposal`
 - 이벤트 `seq` 는 `(origin, conversationId, generation)` 마다 **공백 없이** 증가한다. 런타임이 발급하고 저장한 뒤
   전송한다.
 - `permission.requested.change` — 사람이 승인하기 전에 무엇이 쓰이는지 보도록 쓰기·편집 요청에 싣는다:
-  `{ tool: "edit" | "write", path, oldText?, newText?, truncated?: true, omitted?: "binary" | "too_large" }`.
+  `{ tool: "edit" | "write" | "patch", path, oldText?, newText?, truncated?: true, omitted?: "binary" | "too_large" }`.
   `edit` 는 파일 안의 `oldText` 를 `newText` 로 바꾸고, `write` 는 `newText` 가 파일 전체가 된다(`oldText` 없음).
-  글마다 UTF-8 **64 KiB** 까지 문자 경계에서 자르고 `truncated: true` 를 단다 — 말없이 자르지 않는다. 글 하나라도
+  `patch` 는 old/new 한 쌍으로 말할 수 없는 변경이다 — `newText` 가 unified diff(`@@ -a,b +c,d @@` 덩이, 머리 뒤의
+  말은 그 덩이가 무엇인지)이고 `oldText` 는 없다. 여러 파일이면 `path` 는 쉼표로 이은 경로들이고 파일마다 그 경로 한 줄로
+  시작한다. 글마다 UTF-8 **64 KiB** 까지 문자 경계에서 자르고 `truncated: true` 를 단다 — 말없이 자르지 않는다. 글 하나라도
   **1 MiB** 를 넘으면 `omitted: "too_large"`, NUL 이 들어 있으면 `omitted: "binary"` 이고 두 경우 글은 싣지 않는다.
-  지금은 claude 의 `Write`·`Edit` 만 만든다 — `replace_all` 편집, `MultiEdit`·`NotebookEdit`, 다른 도구, 내용이
-  요청에 없는 러너(codex 의 파일 변경 승인)에는 없다. 없으면 이전처럼 `toolName` 과 `summary` 로 그린다.
+  만드는 곳: claude 의 `Write`(`write`)·`Edit`(`edit`, `replace_all` 이면 "모든 곳" 덩이 하나의 `patch`)·`MultiEdit`(편집마다
+  "편집 k/N" 덩이의 `patch`)·`NotebookEdit`(셀의 새 내용만 — 지금 내용은 요청에 없어 "보이지 않습니다"라고 쓴 `patch`, 셀
+  지우기는 없음), ACP(gemini) 요청의 `diff` 블록 하나(`oldText` 가 있으면 `edit`, null·빈 글이면 새 파일 `write`, 블록이
+  여럿이면 없음), codex 의 파일 변경 승인(승인이 가리키는 `fileChange` 항목의 `changes` 를 파일마다 덩이로 이은 `patch`),
+  앱 도구의 미리보기(도구 호스트가 승인 전에 지금 값과 바뀔 값을 주면 `edit`, 새로 만들면 `write`). 덩이의 줄 번호는
+  편집 안에서 1 부터다(파일의 줄 번호는 요청에 없다) — codex 의 diff 만 파일의 번호다. 그 밖의 도구·러너에는 없고, 없으면
+  이전처럼 `toolName` 과 `summary` 로 그린다.
   앱은 이것을 권한 행과 함께 봉인해 두고 스냅샷의 `pendingPermissions[]` 에도 같은 값을 싣는다. 이 컴퓨터의
   확인 창은 이것을 보이지 않는다.
 - `pendingPermissions[]` 는 `pendingPermissionIds[]` 와 **같은 목록을 레코드로** 담는다 — `permission.requested` 와

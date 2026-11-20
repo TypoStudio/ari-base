@@ -3,15 +3,15 @@
 //! chat or the conversation window, the agent reading and writing through these.
 //!
 //! Each runs the domain's own function, so a tool can do nothing the notes commands would refuse.
-//! `add_note` and `update_note` are writes: the gate asks the user before each call (`write: true`).
-//! The rest only read. There is no delete tool: a sample's defaults say what a fork starts from, and
+//! `add_note` and `update_note` are writes: the gate asks the user before each call (`write: true`),
+//! showing what it would change (`preview` — the body before and after; S-48). The rest only read. There is no delete tool: a sample's defaults say what a fork starts from, and
 //! removing the user's text is left to the user, in the memo window.
 
 use serde_json::{json, Value};
 
 use super::{NewNote, Note, NoteError, NotePatch};
 use crate::runtime::toolhost::app::AppTool;
-use crate::runtime::toolhost::ToolCaller;
+use crate::runtime::toolhost::{ToolCaller, ToolChange};
 use crate::storage::Storage;
 
 /// The tools this feature adds to the conversations of the app's own pages.
@@ -23,6 +23,7 @@ pub fn tools() -> Vec<AppTool> {
             input_schema: super::list_schema,
             write: false,
             run: list_notes,
+            preview: None,
         },
         AppTool {
             name: "search_notes",
@@ -30,6 +31,7 @@ pub fn tools() -> Vec<AppTool> {
             input_schema: super::search_schema,
             write: false,
             run: search_notes,
+            preview: None,
         },
         AppTool {
             name: "read_note",
@@ -37,6 +39,7 @@ pub fn tools() -> Vec<AppTool> {
             input_schema: super::read_schema,
             write: false,
             run: read_note,
+            preview: None,
         },
         AppTool {
             name: "add_note",
@@ -44,6 +47,7 @@ pub fn tools() -> Vec<AppTool> {
             input_schema: super::new_note_schema,
             write: true,
             run: add_note,
+            preview: Some(preview_add),
         },
         AppTool {
             name: "update_note",
@@ -51,6 +55,7 @@ pub fn tools() -> Vec<AppTool> {
             input_schema: super::update_schema,
             write: true,
             run: update_note,
+            preview: Some(preview_update),
         },
     ]
 }
@@ -95,4 +100,29 @@ fn update_note(storage: &Storage, _caller: &ToolCaller<'_>, mut args: Value) -> 
     let note = super::update(storage, &id, patch).map_err(said)?;
     super::changed();
     Ok(json!({ "note": shown(note) }))
+}
+
+/// What `add_note` would write, for its prompt: the new note's body under its title. Nothing to show
+/// for a note with no body — the prompt's arguments already say the title.
+fn preview_add(_storage: &Storage, args: &Value) -> Option<ToolChange> {
+    let title = args.get("title")?.as_str()?;
+    let body = args.get("body").and_then(Value::as_str).filter(|b| !b.is_empty())?;
+    Some(ToolChange { label: title.to_string(), old_text: None, new_text: body.to_string() })
+}
+
+/// What `update_note` would change, for its prompt: the note's whole body now beside the whole body
+/// it would have (the tool replaces it), under the note's title — or, with no body given, the title
+/// now beside the new one. Pinning alone shows nothing more than its argument.
+fn preview_update(storage: &Storage, args: &Value) -> Option<ToolChange> {
+    let note = super::get(storage, args.get("id")?.as_str()?).ok()??;
+    let title = args.get("title").and_then(Value::as_str);
+    let label = match title {
+        Some(new) if new != note.title => format!("{} → {new}", note.title),
+        _ => note.title.clone(),
+    };
+    match (args.get("body").and_then(Value::as_str), title) {
+        (Some(body), _) => Some(ToolChange { label, old_text: Some(note.body), new_text: body.to_string() }),
+        (None, Some(new)) => Some(ToolChange { label, old_text: Some(note.title), new_text: new.to_string() }),
+        (None, None) => None,
+    }
 }

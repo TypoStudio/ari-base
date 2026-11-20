@@ -1,0 +1,42 @@
+{
+  "outer": {
+    "protocolVersion": 2,
+    "deploymentId": "https://issue.example-a.test",
+    "keyGeneration": 0,
+    "senderId": "dev_5BsJZSPshSbKBs11uZRzuQ",
+    "targetId": "brw_19CAqY3_VUp3r-nz-R9mxA",
+    "conversationId": "conv_eBDSuDrJ2V6vMAmsykyHJg",
+    "seq": 5,
+    "expiresAtMs": 1789000060000,
+    "direction": "device-to-browser",
+    "ciphertext": "kQ2mR7tV9xZ1bD3fH5jL7nP9rT1vX3zB5dF7hJ9lN1pR3tV5xZ7bD9fH1jL3nP5rT7vX9zB1dF3hJ5lN7pR9tV1xZ3bD5fH7jL9nP1rT3vX5zB7dF9hJ1lN3pR5tV7xZ9bD1fH3jL5nP7rT9vX1zB3dF5hJ7lN9pR1tV3xZ5bD7fH9jL1nP3rT5vX7zB9dF1hJ3lN5pR7tV9xZ1bD3fH5jL7nP9rT1vX3zB5dF7hJ9"
+  },
+  "inner": {
+    "type": "permission.requested",
+    "conversationId": "conv_eBDSuDrJ2V6vMAmsykyHJg",
+    "generation": 1,
+    "seq": 134,
+    "emittedAtMs": 1789000144000,
+    "permissionId": "perm_PatchMu1tiEd1tW3ph7AOl",
+    "turnId": "turn_qfZyml9VRL9QpLdoQ0P5cQ",
+    "requestHash": "Pa7cH0kS3m9pQ2rT6vW8yA1cE4gI7kM0oR3tV5xZ8bD",
+    "toolName": "MultiEdit",
+    "summary": "src/login.ts",
+    "options": [
+      {
+        "optionId": "allow",
+        "label": "허용"
+      },
+      {
+        "optionId": "deny",
+        "label": "거부"
+      }
+    ],
+    "expiresAtMs": 0,
+    "change": {
+      "tool": "patch",
+      "path": "src/login.ts",
+      "newText": "@@ -1,1 +1,1 @@ 편집 1/2\n-if (expired) return null\n+if (expired) return refresh(session)\n@@ -1,1 +1,1 @@ 편집 2/2 · 모든 곳\n-oldName\n+newName\n"
+    }
+  }
+}

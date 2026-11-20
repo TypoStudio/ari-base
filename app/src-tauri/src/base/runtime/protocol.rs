@@ -228,7 +228,8 @@ pub struct PermissionChange {
     /// `edit` only: the text being replaced.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub old_text: Option<String>,
-    /// `edit`: the replacement; `write`: the whole new file. Absent only with `omitted`.
+    /// `edit`: the replacement; `write`: the whole new file; `patch`: a unified diff. Absent only
+    /// with `omitted`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub new_text: Option<String>,
     #[serde(default, skip_serializing_if = "is_false")]
@@ -237,12 +238,16 @@ pub struct PermissionChange {
     pub omitted: Option<ChangeOmitted>,
 }
 
-/// `edit` replaces `oldText` with `newText` inside the file; `write` makes `newText` the whole file.
+/// `edit` replaces `oldText` with `newText` inside the file; `write` makes `newText` the whole file;
+/// `patch` is a change no single old/new pair says — several edits, every occurrence, several
+/// files — written as a unified diff in `newText` (`@@ -a,b +c,d @@` hunks, a hunk header's trailing
+/// words saying what the hunk is), with no `oldText`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum ChangeTool {
     Edit,
     Write,
+    Patch,
 }
 
 /// Why a change's texts are not carried.

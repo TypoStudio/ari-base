@@ -38,7 +38,7 @@ use serde_json::Value;
 use super::ids::ConversationId;
 use super::RuntimeContext;
 
-pub use types::{ListRefusal, ToolError, ToolName, ToolOutcome, ToolSpec};
+pub use types::{ListRefusal, ToolChange, ToolError, ToolName, ToolOutcome, ToolSpec};
 
 /// Which path a call came by. For the log line; no decision reads it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -83,6 +83,13 @@ impl GateToken {
 pub trait ToolHost: Send + Sync {
     /// The tools this host offers to this caller now.
     fn list<'a>(&'a self, caller: &'a ToolCaller<'a>) -> BoxFuture<'a, Result<Vec<ToolSpec>, ToolError>>;
+
+    /// What a write call would change, for its prompt — asked by the gate after the arguments
+    /// validated and before anyone is asked; must change nothing. `None` (the default) leaves the
+    /// prompt with the arguments alone.
+    fn preview<'a>(&'a self, _caller: &'a ToolCaller<'a>, _name: &'a ToolName, _args: &'a Value) -> BoxFuture<'a, Option<ToolChange>> {
+        Box::pin(async { None })
+    }
 
     /// Runs one tool. Reached only through the gate, which has already checked the name, the
     /// arguments, the limits and the approval, and races this with the turn's cancel and the

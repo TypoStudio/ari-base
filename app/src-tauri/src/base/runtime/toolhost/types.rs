@@ -117,6 +117,18 @@ pub struct ToolOutcome {
     pub truncated: bool,
 }
 
+/// What a write tool would change, as its host describes it before the call (`ToolHost::preview`):
+/// the thing changed, its text now (`None` when the call makes it new) and its text after. Raw: the
+/// gate bounds it (`permissions::bounded_change`) before it goes on the prompt as `change` —
+/// `edit` with an `old_text`, `write` without.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ToolChange {
+    /// What the person knows the thing by — a file's path, a record's title.
+    pub label: String,
+    pub old_text: Option<String>,
+    pub new_text: String,
+}
+
 /// A host that could not answer. The gate turns each into a [`ToolOutcome`].
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ToolError {

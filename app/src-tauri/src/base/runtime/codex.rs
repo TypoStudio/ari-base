@@ -306,10 +306,79 @@ fn approval_params(method: &str, params: &Value) -> Value {
         },
         other => other.to_string(),
     };
-    json!({
+    let mut reshaped = json!({
         "options": approval_options(params),
         "toolCall": { "title": title, "kind": method },
-    })
+    });
+    // The item the approval is for: the session looks its `changes` up by this and attaches them
+    // as `fileChanges` (`sessions::handle_app_server`), which is what the prompt's change is read
+    // from (`permissions::change_of_request`). The approval itself carries no patch.
+    if method == "item/fileChange/requestApproval" {
+        if let Some(item) = params.get("itemId").filter(|v| v.is_string()) {
+            reshaped["itemId"] = item.clone();
+        }
+    }
+    reshaped
+}
+
+/// The `changes` of a `fileChange` item, by the item's id: from `item/started` and
+/// `item/completed` (`params.item`, `type: "fileChange"`) and from `item/fileChange/patchUpdated`
+/// (`params.itemId`, `params.changes`). Codex's v2 schema (`FileChangeRequestApprovalParams`)
+/// gives the approval only `itemId`; the patch is on the item, announced before it is asked about.
+pub fn file_changes_of(method: &str, params: &Value) -> Option<(String, Value)> {
+    let (id, changes) = match method {
+        "item/started" | "item/completed" => {
+            let item = params.get("item").filter(|i| i.get("type").and_then(|t| t.as_str()) == Some("fileChange"))?;
+            (item.get("id"), item.get("changes"))
+        }
+        "item/fileChange/patchUpdated" => (params.get("itemId"), params.get("changes")),
+        _ => return None,
+    };
+    let changes = changes.filter(|c| c.is_array())?;
+    Some((id?.as_str()?.to_string(), changes.clone()))
+}
+
+/// One unified diff of a `fileChange` item's `changes` (`FileUpdateChange[]`: `path`,
+/// `kind: { type: add | delete | update, move_path? }`, `diff`) and the path it is shown under.
+///
+/// Codex fills `diff` with the new file's content for `add`, the old file's for `delete`, and the
+/// unified diff (hunks only, `Moved to: …` after them for a move) for `update` — so `add` and
+/// `delete` are written as hunks here and `update` is taken as it came, under file headers. With
+/// several files each starts with a line naming it, since a reader drops the headers. `None` for
+/// no changes or a change of another shape.
+pub fn patch_of(changes: &Value) -> Option<(String, String)> {
+    let changes = changes.as_array().filter(|c| !c.is_empty())?;
+    let several = changes.len() > 1;
+    let (mut paths, mut out) = (Vec::new(), String::new());
+    for change in changes {
+        let path = change.get("path").and_then(|v| v.as_str()).filter(|p| !p.is_empty())?;
+        let kind = change.get("kind")?;
+        let diff = change.get("diff").and_then(|v| v.as_str())?;
+        if several {
+            out.push_str(path);
+            out.push('\n');
+        }
+        match kind.get("type").and_then(|v| v.as_str())? {
+            "add" => {
+                out.push_str(&format!("--- /dev/null\n+++ {path}\n"));
+                super::permissions::push_hunk(&mut out, "", diff, "새 파일");
+            }
+            "delete" => {
+                out.push_str(&format!("--- {path}\n+++ /dev/null\n"));
+                super::permissions::push_hunk(&mut out, diff, "", "지움");
+            }
+            "update" => {
+                let to = kind.get("move_path").and_then(|v| v.as_str()).unwrap_or(path);
+                out.push_str(&format!("--- {path}\n+++ {to}\n{diff}"));
+                if !diff.ends_with('\n') {
+                    out.push('\n');
+                }
+            }
+            _ => return None,
+        }
+        paths.push(path);
+    }
+    Some((paths.join(", "), out))
 }
 
 /// Notifications worth putting on the timeline. Everything else codex emits — MCP server
@@ -352,6 +421,8 @@ pub enum Incoming {
     TokenUsage { tokens: u64, window: Option<u64> },
     /// Codex is asking whether a command or file change may proceed.
     ApprovalRequest { request_id: Value, params: Value },
+    /// A `fileChange` item's patch, updated before it is applied (`item/fileChange/patchUpdated`).
+    FileChanges { item_id: String, changes: Value },
     /// Some other codex→client request that must still be answered.
     UnsupportedRequest { request_id: Value, method: String },
     /// A turn finished — the session is ready for the next one.
@@ -409,6 +480,13 @@ pub fn classify(v: &Value) -> Incoming {
         }
         if method == "turn/completed" {
             return Incoming::TurnEnded;
+        }
+        // Not for the timeline, which has the item already; only what a later approval shows.
+        if method == "item/fileChange/patchUpdated" {
+            return match file_changes_of(method, &params) {
+                Some((item_id, changes)) => Incoming::FileChanges { item_id, changes },
+                None => Incoming::Ignored,
+            };
         }
         if method == "thread/tokenUsage/updated" {
             return match token_usage(&params) {
@@ -677,6 +755,46 @@ mod tests {
             }
             _ => panic!("expected ApprovalRequest"),
         }
+    }
+
+    /// S-48. The approval names its item; the item's `changes` come on `item/started` (and again on
+    /// `item/completed` and `item/fileChange/patchUpdated`) in the shape codex 0.160.0's generated
+    /// schema gives (`FileUpdateChange`), and become one patch.
+    #[test]
+    fn a_file_change_approval_names_its_item_and_the_item_s_changes_become_one_patch() {
+        let asked = line(r#"{"id":2,"method":"item/fileChange/requestApproval","params":{"threadId":"t","turnId":"u","itemId":"fc_1","startedAtMs":1}}"#);
+        let Incoming::ApprovalRequest { params, .. } = classify(&asked) else { panic!("expected ApprovalRequest") };
+        assert_eq!(params["itemId"], "fc_1");
+        let command = line(r#"{"id":3,"method":"item/commandExecution/requestApproval","params":{"itemId":"x","command":"ls"}}"#);
+        let Incoming::ApprovalRequest { params, .. } = classify(&command) else { panic!("expected ApprovalRequest") };
+        assert!(params.get("itemId").is_none(), "only a file change is looked up");
+
+        let started = line(r#"{"method":"item/started","params":{"threadId":"t","turnId":"u","item":{"type":"fileChange","id":"fc_1","status":"inProgress","changes":[
+            {"path":"/w/new.md","kind":{"type":"add"},"diff":"one\ntwo\n"},
+            {"path":"/w/old.md","kind":{"type":"delete"},"diff":"gone\n"},
+            {"path":"/w/a.rs","kind":{"type":"update","move_path":"/w/b.rs"},"diff":"@@ -1 +1 @@\n-a\n+b\n\n\nMoved to: /w/b.rs"}
+        ]}}}"#);
+        let Incoming::Update { method, params } = classify(&started) else { panic!("expected Update") };
+        let (id, changes) = file_changes_of(&method, &params).expect("a file change item");
+        assert_eq!(id, "fc_1");
+        let (path, diff) = patch_of(&changes).expect("a patch");
+        assert_eq!(path, "/w/new.md, /w/old.md, /w/a.rs");
+        assert_eq!(
+            diff,
+            concat!(
+                "/w/new.md\n--- /dev/null\n+++ /w/new.md\n@@ -0,0 +1,2 @@ 새 파일\n+one\n+two\n",
+                "/w/old.md\n--- /w/old.md\n+++ /dev/null\n@@ -1,1 +0,0 @@ 지움\n-gone\n",
+                "/w/a.rs\n--- /w/a.rs\n+++ /w/b.rs\n@@ -1 +1 @@\n-a\n+b\n\n\nMoved to: /w/b.rs\n",
+            )
+        );
+
+        let updated = line(r#"{"method":"item/fileChange/patchUpdated","params":{"threadId":"t","turnId":"u","itemId":"fc_1","changes":[]}}"#);
+        assert!(matches!(classify(&updated), Incoming::FileChanges { item_id, .. } if item_id == "fc_1"));
+        let other = line(r#"{"method":"item/started","params":{"item":{"type":"commandExecution","id":"c"}}}"#);
+        let Incoming::Update { method, params } = classify(&other) else { panic!("expected Update") };
+        assert!(file_changes_of(&method, &params).is_none());
+        assert!(patch_of(&serde_json::json!([])).is_none());
+        assert!(patch_of(&serde_json::json!([{ "path": "/w/a", "kind": { "type": "rename" }, "diff": "" }])).is_none());
     }
 
     #[test]
