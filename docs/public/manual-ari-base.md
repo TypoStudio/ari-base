@@ -1,7 +1,7 @@
 # 아리베이스 사용 설명서
 
 > 대상: 설계서를 읽지 않은 개발자 — 이 저장소를 포크해 제품을 만들 사람, 또는 아리베이스 자체를 고칠 사람.
-> 설계서 `docs/design-ari-base.md` 는 "왜 이렇게 만드나"를, 이 문서는 "무엇이 있고, 어떻게 쓰고, 내 것을 어디에 넣나"를 다룬다.
+> 설계서 `docs/internal/design-ari-base.md` 는 "왜 이렇게 만드나"를, 이 문서는 "무엇이 있고, 어떻게 쓰고, 내 것을 어디에 넣나"를 다룬다.
 > 둘이 어긋나면 설계서가 정본이다. 이 문서는 설계 이유와 결정 이력을 되풀이하지 않고 절(§)을 가리킨다.
 >
 > **갱신 규칙**: 단계(P0~P8)가 끝날 때마다 바뀌는 내용은 **§3 지금 상태** 한 곳에만 있다. 단계가 끝나면 §3 만 고치고,
@@ -9,7 +9,7 @@
 
 > ### ⚠ 앱을 띄울 때 지킬 것 두 가지
 > 식별자는 `brand.json` 의 아리베이스 값으로 바뀌어(§3.3) 이슈트래커 설치본과 데이터 폴더·키체인·업데이트 채널·업데이터 키를 함께 쓰지 않는다.
-> 띄워도 되지만, 연결된 페이지가 도구 요청을 스스로 승인하는 문제(보안성 검토 `docs/security-review-ari-base.md` S-01)와
+> 띄워도 되지만, 연결된 페이지가 도구 요청을 스스로 승인하는 문제(보안성 검토 `docs/internal/security-review-ari-base.md` S-01)와
 > git 옵션 주입(S-03)이 아직 열려 있어 다음 둘을 지킨다.
 > 1. **앱 자체 화면과 자기 단독버전만 연결한다** — 다른 원격 서버를 서버 목록에 넣지 않는다.
 > 2. **작업 폴더로는 믿는 저장소만 등록한다.**
@@ -142,7 +142,7 @@
 
 | 항목 | 지금 | 언제 |
 |---|---|---|
-| 프로토콜 fixture 검사 `yarn check-fixtures` | **된다** — `OK 46 fixtures, 46 message types, 11 variants`(프로토콜 **v2**, 명령 33·이벤트 13). P4 는 v2 에 선택 필드·거절 코드·기능표 행(`tools`·`accounts`, `instructions` 는 `direct`)을 더했고, P9 는 `runners.probe` 답의 선택 필드 `needsKey` 를 더했다. 버전은 그대로다. 계약은 `protocol/README.md`, AG-UI 대응표는 `docs/protocol-ag-ui-mapping.md` | P4·P9 |
+| 프로토콜 fixture 검사 `yarn check-fixtures` | **된다** — `OK 46 fixtures, 46 message types, 11 variants`(프로토콜 **v2**, 명령 33·이벤트 13). P4 는 v2 에 선택 필드·거절 코드·기능표 행(`tools`·`accounts`, `instructions` 는 `direct`)을 더했고, P9 는 `runners.probe` 답의 선택 필드 `needsKey` 를 더했다. 버전은 그대로다. 계약은 `protocol/README.md`, AG-UI 대응표는 `docs/public/protocol-ag-ui-mapping.md` | P4·P9 |
 | 봉투 벡터 | **된다** — `app/spike/crypto/vectors.json`(v1, 바이트 그대로)과 v2 봉투 사례 8개 `vectors-v2.json`. `node app/spike/crypto/gen-v2-envelope-cases.mjs --check` 가 v1 을 재현한 뒤 v2 파일을 대조한다. Rust·TS 테스트가 두 파일을 다 재현한다 | P3 |
 | agent-client 테스트 `yarn test:relay` | **된다** — 20 파일, 432 통과·건너뜀 0. 대상은 `src/{relay,transport,stores,ask}/**/*.test.ts`. 컴퓨터가 바쁘면 시간에 기대는 테스트가 가끔 하나 실패한다 — 다시 돌리면 지나간다 | P9 |
 | agent-client 타입 검사 `yarn workspace @ari/agent-client type-check` | **된다** — `tsc` 오류 0. 패키지 진입점은 `@ari/agent-client`(`src/index.ts`)와 시험용 `@ari/agent-client/testing`(`DeviceDouble`·`FakeAgentTransport`·`FakeTarget`) | P5 |
@@ -901,9 +901,9 @@ await api.saveSummary(note.id, summary) // 그 기능의 화면 명령
 | 알고 싶은 것 | 설계서 절 |
 |---|---|
 | 대화 UI 를 왜 프로토콜로 잇나 | §2 |
-| Rust 모듈별로 무엇을 남기고 지우나 | §4 (원문 `docs/research/rust-core-classification.md`) |
+| Rust 모듈별로 무엇을 남기고 지우나 | §4 (원문 `docs/internal/research/rust-core-classification.md`) |
 | 신뢰 모델·프로토콜 v2·도구·작업 의뢰 | §5 |
-| agent-client·agent-ui·web·server·계정 모델 | §6 (원문 `docs/research/web-agent-ui-inventory.md`, `standalone-shell-inventory.md`) |
+| agent-client·agent-ui·web·server·계정 모델 | §6 (원문 `docs/internal/research/web-agent-ui-inventory.md`, `standalone-shell-inventory.md`) |
 | 앱 DB 스키마 v1 | §7 |
 | `brand.json` 소비자 | §8 |
 | 릴리스 도구 | §9 |

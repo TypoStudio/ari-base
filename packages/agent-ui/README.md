@@ -132,7 +132,7 @@ minimum height. Underneath it is `AgentChatWindow`'s `onComposerGrow`, which `Ag
 
 ## The full flow
 
-`docs/manual-ari-base.md` §6.2, "화면에서 에이전트 부르기" (Korean): who does what from the button
+`docs/public/manual-ari-base.md` §6.2, "화면에서 에이전트 부르기" (Korean): who does what from the button
 to the approved write, the three ways context reaches the agent, the conversation id a subject
 keeps and when to replace it, giving a subject a work folder (and which runners can read it), what
 a new feature window needs on the Rust side, the API tables, and the known limits.

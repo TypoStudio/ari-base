@@ -13,7 +13,7 @@
 
 ## 지금 상태
 
-**전환 중이다.** 출발점 코드를 다른 제품에서 떼어 와 단계(P0~P9)별로 바꾸고 있고 릴리스는 하지 않았다. 무엇이 되고 무엇이 안 되는지, 테스트 수치와 남은 사람 확인은 [사용 설명서](docs/manual-ari-base.md) §3 "지금 상태"에 있다.
+**전환 중이다.** 출발점 코드를 다른 제품에서 떼어 와 단계(P0~P9)별로 바꾸고 있고 릴리스는 하지 않았다. 무엇이 되고 무엇이 안 되는지, 테스트 수치와 남은 사람 확인은 [사용 설명서](docs/public/manual-ari-base.md) §3 "지금 상태"에 있다.
 앱을 띄울 때 지킬 두 조건도 그 문서 맨 위에 있다.
 
 ## 지원 플랫폼
@@ -59,9 +59,8 @@ yarn verify:all-modules                            # 모든 선택 모듈을 켠
 
 ## 문서
 
-- [사용 설명서](docs/manual-ari-base.md) — 무엇이 있고, 어떻게 쓰고, 내 것을 어디에 넣나
-- [설계서](docs/design-ari-base.md) — 왜 이렇게 만드나(정본)
-- [보안성 검토](docs/security-review-ari-base.md) — 발견 사항과 상태, 이후 단계가 지킬 규칙
+- [사용 설명서](docs/public/manual-ari-base.md) — 무엇이 있고, 어떻게 쓰고, 내 것을 어디에 넣나
+- 설계서·보안성 검토·출발점 코드 조사는 내부 문서다(`docs/internal/` — 저장소에 싣지 않는다). 문서와 주석이 "설계서 §…"·"S-01" 로 가리키는 것이 그 문서들이다
 - [릴리스 절차](app/README-release.md)
 
 ## 라이선스
@@ -78,7 +77,7 @@ launch, with a guide when no agent runner is set up), the conversation window an
 confirm window, and a small chat window that a line of a note opens beside the notes window. The server list and the bundled Node server with its web dashboard are optional modules, off by default
 (`brand.json` `modules`). Products fork this repository and take their identity from a single file, `brand.json`.
 
-**The project is mid-conversion** from the code it was carved out of; see section 3 of the [manual](docs/manual-ari-base.md) (Korean)
+**The project is mid-conversion** from the code it was carved out of; see section 3 of the [manual](docs/public/manual-ari-base.md) (Korean)
 for what works today. No release has been made. **macOS only**: releases are universal (Apple silicon and Intel) bundles; Intel
 has not been verified on hardware, and Windows has not been compiled since the code was carved out.
 

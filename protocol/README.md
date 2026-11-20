@@ -1,7 +1,7 @@
 # 에이전트 프로토콜 계약 v2
 
-`protocolVersion: 2` · 설계서: [`docs/design-ari-base.md`](../docs/design-ari-base.md) §5.2·§7·§11(P3)
-AG-UI 대응표: [`docs/protocol-ag-ui-mapping.md`](../docs/protocol-ag-ui-mapping.md)
+`protocolVersion: 2` · 설계서(내부 문서, 저장소에 없다): `docs/internal/design-ari-base.md` §5.2·§7·§11(P3)
+AG-UI 대응표: [`docs/public/protocol-ag-ui-mapping.md`](../docs/public/protocol-ag-ui-mapping.md)
 
 이 문서는 페이지(앱 자체 화면·단독버전 화면·나중의 인증된 원격 서버 화면)와 아리베이스 앱이 루프백 `/v1` 으로
 주고받는 메시지 계약이다. 봉투·명령·이벤트·검증 순서는 하나이고, 화면이 어디서 왔는지는 봉투의
@@ -544,7 +544,7 @@ v1 의 §6 "서버 중계 경계"는 지웠다. v2 에는 서버를 거치는 �
 - **평문으로 내려가지 않는다.** 버전 불일치·구버전 상대·네트워크 오류 어느 경우에도 업무 데이터를 암호화 없이 보내지
   않는다. 버전 낮추기 협상도 없다 — 협상 메시지는 암호화 밖에 있으므로 "상대가 v1 밖에 못 한다더라"는 주장만으로
   보호 수준을 낮추면 다운그레이드 공격이 된다. 앱은 v1 봉투를 거부한다.
-- 이 프로토콜과 AG-UI 의 대응은 [`docs/protocol-ag-ui-mapping.md`](../docs/protocol-ag-ui-mapping.md) 에 있다. 대응표일
+- 이 프로토콜과 AG-UI 의 대응은 [`docs/public/protocol-ag-ui-mapping.md`](../docs/public/protocol-ag-ui-mapping.md) 에 있다. 대응표일
   뿐 채택이 아니다.
 
 ## 8. 루프백 읽기 경로의 응답 본문

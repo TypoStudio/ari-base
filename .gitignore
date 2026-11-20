@@ -24,6 +24,9 @@ coverage/
 *.pem
 app/scripts/publish.env
 
+# 내부 설계·기획 문서 — 공개하는 문서는 docs/public/ 에만 둔다
+docs/internal/
+
 # 로컬 DB·서버 실행 파일
 *.db
 *.sqlite*

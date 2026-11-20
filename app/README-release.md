@@ -9,7 +9,7 @@
 > `app/src-tauri/Cargo.toml` 의 `windows` 크레이트 기능 목록부터 본다(Windows 빌드 없이 줄였다). Windows 조건부 코드는 남아 있지만
 > 검증되지 않았고, 스크립트의 Windows 갈래(`publish-github.sh --exe`, `build-package.sh --platform windows`)도 마찬가지다.
 >
-> **첫 릴리스 전에 남은 일** — 보안성 검토 `docs/security-review-ari-base.md` S-05: 서명 대상(화면 번들의 `ui.json`)에 제품 이름이 없어
+> **첫 릴리스 전에 남은 일** — 보안성 검토 `docs/internal/security-review-ari-base.md` S-05: 서명 대상(화면 번들의 `ui.json`)에 제품 이름이 없어
 > 같은 키로 서명된 다른 제품의 번들도 유효하고, 앱 업데이트의 버전 비교가 서명되지 않은 값으로 이뤄진다. 키를 제품마다 따로 쓰는 것(아래 1절)이
 > 앞의 문제를 막는 지금의 방어다.
 
@@ -38,7 +38,7 @@
   `app/` 에서 `yarn tauri signer generate` 로 만들고, 공개키(base64 한 줄)를 `brand.json` 의 `updaterPubkey` 에 넣은 뒤 루트에서 `yarn gen:tauri-conf` 를 돌린다.
   개인키에는 비밀번호를 건다 — `build-ui-bundle.sh` 는 비밀번호가 비어 있으면 멈춘다.
 - **빌드는 템플릿 값을 거부한다.** `identifier` 를 템플릿 값에서 바꿨는데 `keychainService`·`updateRepo`·`standaloneRepo`·`updaterPubkey`·`msiUpgradeCode`
-  중 하나라도 템플릿 값이면 `app/src-tauri/build.rs` 가 그 키 이름을 대며 멈춘다(S-06). 사용 설명서 `docs/manual-ari-base.md` §6.1.
+  중 하나라도 템플릿 값이면 `app/src-tauri/build.rs` 가 그 키 이름을 대며 멈춘다(S-06). 사용 설명서 `docs/public/manual-ari-base.md` §6.1.
 - 개인키와 그 비밀번호는 **릴리스하는 사람이 환경 변수로 준다** — `TAURI_SIGNING_PRIVATE_KEY`(키 내용), `TAURI_SIGNING_PRIVATE_KEY_PASSWORD`.
   스크립트에는 기본값이 없고, 키를 파일이나 다른 곳에서 찾지 않는다.
 
