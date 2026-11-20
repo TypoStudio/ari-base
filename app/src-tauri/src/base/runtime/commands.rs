@@ -2137,23 +2137,29 @@ impl CommandBackend for RuntimeBackend {
                     // itself (`agentAskStore`'s "[첨부 파일 …]" block). No new `sessions` entry
                     // point — `send_prompt` is the path a prompt takes, attachments or not.
                     // Resolved before the one-shot branch so a one-shot conversation gets them too.
+                    //
+                    // S-18: the stored files are sealed, so the paths are of plaintext copies made
+                    // for this turn alone (`attachments::materialize`), which go when it ends.
+                    let mut copies = None;
                     let text = match prompt.attachment_ids.as_deref() {
                         None | Some([]) => prompt.text.clone(),
                         // Plan §3.2: an HTTP model cannot open a path — text goes into the message.
                         Some(ids) if http_oneshot(self.ctx.as_ref(), &deployment, &conversation).await => {
                             let rows = super::attachments::rows_for(self.ctx.as_ref(), &deployment, &conversation, ids)
                                 .map_err(attachment_rejection)?;
-                            inline_attachments(&prompt.text, &rows)?
+                            inline_attachments(self.ctx.as_ref(), &deployment, &prompt.text, &rows)?
                         }
                         Some(ids) => {
-                            let paths = super::attachments::paths_for(
+                            let made = super::attachments::materialize(
                                 self.ctx.as_ref(),
                                 &deployment,
                                 &conversation,
                                 ids,
                             )
                             .map_err(attachment_rejection)?;
-                            with_attachments(&prompt.text, &paths)
+                            let text = with_attachments(&prompt.text, made.paths());
+                            copies = Some(made);
+                            text
                         }
                     };
                     // A one-shot conversation's turn is one model call, not a prompt handed to a
@@ -2170,7 +2176,8 @@ impl CommandBackend for RuntimeBackend {
                         // holds now is what the turn may spawn with, and the runner checks it again
                         // at the spawn.
                         let unrestricted_allowed = elevation >= Elevation::Bypass;
-                        return oneshot.prompt(
+                        // The copies live as long as the turn's task.
+                        return oneshot.prompt_keeping(
                             &deployment,
                             &conversation,
                             super::oneshot::PromptInput {
@@ -2179,20 +2186,30 @@ impl CommandBackend for RuntimeBackend {
                                 unrestricted_allowed,
                                 stop_epoch: self.sessions.stop_epoch(&deployment),
                             },
+                            copies,
                         );
                     }
                     // Held until the prompt is in, so the trigger worker cannot swap the child
                     // in between (IST-48).
                     let _held = self.sessions.lock_conversation(&deployment, &conversation).await;
                     let id = self.session_for_prompt(&deployment, &conversation, elevation).await?;
-                    super::sessions::send_prompt(
+                    // A resident session's copies are kept until its turn ends (or the session
+                    // does) — `attachments::session_turn`, from the session's status.
+                    let token = copies.map(|copies| {
+                        super::attachments::hold(self.ctx.as_ref(), &deployment, &conversation, &id, copies)
+                    });
+                    let sent = super::sessions::send_prompt(
                         self.ctx.as_ref(),
                         &self.sessions,
                         &deployment,
                         &id,
                         &text,
                     )
-                    .await?;
+                    .await;
+                    if let (Err(_), Some(token)) = (&sent, token) {
+                        super::attachments::unhold(self.ctx.as_ref(), &deployment, token);
+                    }
+                    sent?;
                     Ok(serde_json::json!({ "delivered": true }))
                 }
                 InnerCommand::ConversationInterrupt(_) => {
@@ -2505,10 +2522,13 @@ impl CommandBackend for RuntimeBackend {
                     })?;
                     let model = runner_ask::model_for(target, ask.model.as_deref().or(role_model.as_deref()))?;
                     runner_ask::attachments_fit(target, ask.attachment_ids.as_ref().map_or(0, Vec::len))?;
-                    let paths = match ask.attachment_ids.as_deref() {
-                        None | Some([]) => Vec::new(),
-                        Some(ids) => super::attachments::paths_for(self.ctx.as_ref(), &deployment, &conversation, ids)
-                            .map_err(attachment_rejection)?,
+                    // S-18: plaintext copies for this ask alone, gone when it is answered.
+                    let copies = match ask.attachment_ids.as_deref() {
+                        None | Some([]) => None,
+                        Some(ids) => Some(
+                            super::attachments::materialize(self.ctx.as_ref(), &deployment, &conversation, ids)
+                                .map_err(attachment_rejection)?,
+                        ),
                     };
                     let _permit = self.asks.admit(&deployment)?;
                     let answer = runner_ask::ask(
@@ -2518,9 +2538,11 @@ impl CommandBackend for RuntimeBackend {
                         &model,
                         ask.effort.as_deref(),
                         &ask.prompt,
-                        &paths,
+                        copies.as_ref().map_or(&[][..], |c| c.paths()),
                     )
-                    .await?;
+                    .await;
+                    drop(copies);
+                    let answer = answer?;
                     Ok(serde_json::to_value(answer).expect("an answer serialises"))
                 }
                 // Direct, with no dialog: the desktop original has none either, and a delete
@@ -2919,7 +2941,12 @@ const TEXT_TYPES: &[&str] = &[
 /// The prompt an HTTP model receives with attachments (plan P4 §3.2): each text file written into
 /// the user message under its name, 256 KiB in all; any other file is `attachment_unsupported`,
 /// and nothing of where a file lies on this disk is sent.
-fn inline_attachments(text: &str, rows: &[super::attachments::Attachment]) -> Result<String, String> {
+fn inline_attachments(
+    ctx: &dyn RuntimeContext,
+    deployment_id: &str,
+    text: &str,
+    rows: &[super::attachments::Attachment],
+) -> Result<String, String> {
     let unsupported = |why: String| coded_rejection(reject::ATTACHMENT_UNSUPPORTED, &why);
     let total: u64 = rows.iter().map(|r| r.size).sum();
     if total > HTTP_ATTACHMENT_BYTES {
@@ -2929,7 +2956,9 @@ fn inline_attachments(text: &str, rows: &[super::attachments::Attachment]) -> Re
     for row in rows {
         let mime = row.mime.split(';').next().unwrap_or("").trim().to_ascii_lowercase();
         let typed_as_text = mime.is_empty() || mime.starts_with("text/") || TEXT_TYPES.contains(&mime.as_str());
-        let bytes = std::fs::read(row.path()).map_err(|_| coded_rejection(reject::ATTACHMENT_NOT_FOUND, "첨부 파일을 읽을 수 없습니다."))?;
+        // Opened in memory (S-18): nothing of it is written in the clear for an HTTP model.
+        let bytes = super::attachments::read_whole(ctx, deployment_id, row)
+            .map_err(|_| coded_rejection(reject::ATTACHMENT_NOT_FOUND, "첨부 파일을 읽을 수 없습니다."))?;
         if bytes.len() as u64 > HTTP_ATTACHMENT_BYTES {
             return Err(unsupported("HTTP 에이전트 대화의 첨부는 텍스트 파일 256 KiB 까지입니다.".to_string()));
         }

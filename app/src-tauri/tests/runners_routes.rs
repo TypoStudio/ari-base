@@ -733,9 +733,12 @@ async fn settings_round_trip_and_keep_what_the_protocol_does_not_carry() {
     let after: serde_json::Value =
         serde_json::from_str(&std::fs::read_to_string(&path).expect("read")).expect("json");
     assert_eq!(after["device"]["name"], "내 맥", "another module's key survived");
+    // S-47: the path the protocol cannot carry survived the save — sealed, and out of the file the
+    // seed left it in.
+    assert!(after["session"].get("defaultCwd").is_none(), "{after}");
     assert_eq!(
-        after["session"]["defaultCwd"], "/Users/canary/work",
-        "the path the protocol cannot carry survived the save"
+        ari_base_lib::runtime::context::stored_default_cwd(harness.ctx.as_ref()).expect("sealed").as_deref(),
+        Some("/Users/canary/work"),
     );
     assert_eq!(after["session"]["idleTimeoutMin"], 10);
 }
@@ -762,9 +765,11 @@ async fn the_default_working_folder_is_picked_on_this_computer_and_cleared_witho
     let path = harness
         .ctx
         .app_file(ari_base_lib::runtime::context::AppFile::Settings);
-    let saved: serde_json::Value =
-        serde_json::from_str(&std::fs::read_to_string(&path).expect("read")).expect("json");
-    assert_eq!(saved["session"]["defaultCwd"], canonical.display().to_string(), "saved by the app");
+    let saved = || ari_base_lib::runtime::context::stored_default_cwd(harness.ctx.as_ref()).expect("sealed");
+    assert_eq!(saved(), Some(canonical.display().to_string()), "saved by the app");
+    // S-47: sealed, never in the settings file.
+    let file = std::fs::read_to_string(&path).expect("read");
+    assert!(!file.contains(&canonical.display().to_string()), "{file}");
 
     // Clearing needs no dialog: nothing is queued, and it still succeeds.
     let cleared = harness
@@ -772,9 +777,7 @@ async fn the_default_working_folder_is_picked_on_this_computer_and_cleared_witho
         .await;
     assert_eq!(result_of(&cleared)["hasDefaultCwd"], false, "{cleared}");
     assert!(result_of(&cleared).get("defaultCwd").is_none(), "{cleared}");
-    let saved: serde_json::Value =
-        serde_json::from_str(&std::fs::read_to_string(&path).expect("read")).expect("json");
-    assert!(saved["session"]["defaultCwd"].is_null(), "{saved}");
+    assert_eq!(saved(), None);
 
     // A cancelled dialog changes nothing and says who has to act.
     let cancelled = harness

@@ -149,14 +149,9 @@ impl InMemoryRuntimeContext {
         &self.secrets
     }
 
-    /// Writes a settings file with a `defaultCwd`, which is what `default_cwd` reads.
+    /// Sets the default folder `default_cwd` reads — its sealed row (S-47).
     pub fn write_default_cwd(&self, cwd: &str) {
-        let path = self.app_file(AppFile::Settings);
-        std::fs::write(
-            path,
-            serde_json::json!({ "session": { "defaultCwd": cwd } }).to_string(),
-        )
-        .expect("write settings");
+        super::context::store_default_cwd(self, Some(cwd)).expect("store the default folder");
     }
 
     /// Inserts the `origins` row every origin-scoped table hangs off. Events carry a foreign key to

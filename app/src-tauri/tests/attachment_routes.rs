@@ -314,7 +314,9 @@ async fn three_chunks_complete_with_a_matching_digest() {
     // And the file on disk is the file that was sent, byte for byte.
     let row = attachments::get(harness.ctx.as_ref(), DEPLOYMENT_A, &id).expect("row");
     assert!(row.complete());
-    assert_eq!(std::fs::read(row.path()).unwrap(), body);
+    // Sealed at rest (S-18): only opened, never read as it lies.
+    assert_ne!(std::fs::read(row.path()).unwrap(), body);
+    assert_eq!(attachments::read_whole(harness.ctx.as_ref(), DEPLOYMENT_A, &row).unwrap(), body);
 }
 
 #[tokio::test]
@@ -523,7 +525,12 @@ async fn a_picked_file_inside_a_registered_root_is_stored_and_one_outside_is_not
     )
     .expect("row");
     assert_ne!(row.path(), inside.as_path());
-    assert_eq!(std::fs::read(row.path()).unwrap(), b"# inside an allowed root");
+    // Sealed at rest (S-18): only opened, never read as it lies.
+    assert_ne!(std::fs::read(row.path()).unwrap(), b"# inside an allowed root");
+    assert_eq!(
+        attachments::read_whole(harness.ctx.as_ref(), DEPLOYMENT_A, &row).unwrap(),
+        b"# inside an allowed root"
+    );
 
     // The same dialog, a file nobody registered. Refused, and nothing copied.
     let elsewhere = tempfile::tempdir().expect("other dir");

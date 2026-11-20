@@ -1982,8 +1982,9 @@ fn files_holding(dir: &Path, canary: &str) -> Vec<PathBuf> {
 /// lives and after it is removed.
 ///
 /// While it lives, only the two plaintext copies the design keeps are allowed: the claude CLI's
-/// instructions file (S-36: a file rather than argv) and the attachment's bytes (S-18's remainder:
-/// the runner opens them by path). After `conversation.remove`, nothing.
+/// instructions file (S-36: a file rather than argv) and the copy of the attachment made for the
+/// turn that names it (S-18: the runner opens a path; the stored file is sealed). After
+/// `conversation.remove`, nothing.
 ///
 /// The prompt also makes the CLI ask to `Edit` a file: the change it would make travels on the
 /// permission request (`permission.requested.change`) and is sealed like the rest of the row.
@@ -2037,6 +2038,7 @@ async fn a_conversation_s_words_are_sealed_while_it_lives_and_gone_when_it_is_re
     let prompted = harness
         .conversation(1, serde_json::json!(revision_of(&put).max(revision)), serde_json::json!({
             "type": "conversation.prompt", "text": format!("{PROMPT} ask-edit"),
+            "attachmentIds": ["att_p3vSealedWordsAttachAA"],
         }))
         .await;
     assert_eq!(prompted["type"], "command.completed", "{prompted}");
@@ -2065,7 +2067,22 @@ async fn a_conversation_s_words_are_sealed_while_it_lives_and_gone_when_it_is_re
     for path in files_holding(&data, INSTRUCTIONS) {
         assert_eq!(path.file_name().and_then(|n| n.to_str()), Some("instructions.md"), "{path:?}");
     }
-    assert_eq!(files_holding(&data, ATTACHMENT).len(), 1, "the attachment's own bytes");
+    // S-18: the stored attachment is sealed; the one copy in clear is the turn's own, owner-only, in
+    // a folder of its own under the origin's `scratch/`.
+    let copies = files_holding(&data, ATTACHMENT);
+    assert_eq!(copies.len(), 1, "the turn's copy and nothing else: {copies:?}");
+    assert_eq!(copies[0].file_name().and_then(|n| n.to_str()), Some("1-todo.txt"), "{copies:?}");
+    assert_eq!(
+        copies[0].parent().and_then(Path::parent).and_then(Path::file_name).and_then(|n| n.to_str()),
+        Some("scratch"),
+        "{copies:?}"
+    );
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let mode = |p: &Path| std::fs::metadata(p).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode(&copies[0]), 0o600);
+        assert_eq!(mode(copies[0].parent().unwrap()), 0o700);
+    }
 
     let removed = harness
         .conversation(1, serde_json::Value::Null, serde_json::json!({ "type": "conversation.remove" }))

@@ -21,9 +21,9 @@
 //!
 //! ## Why the files are not in SQLite
 //!
-//! A screenshot is megabytes, the database is on the write path of every command, and the runner
-//! needs a path regardless. Keeping the bytes beside the row costs one `remove_dir_all` at cleanup
-//! time and buys a store that does not grow the file every event is appended to.
+//! A screenshot is megabytes and the database is on the write path of every command. Keeping the
+//! bytes beside the row costs one `remove_dir_all` at cleanup time and buys a store that does not
+//! grow the file every event is appended to.
 //!
 //! ## Ceilings
 //!
@@ -37,8 +37,22 @@
 //! `<data>/origins/<origin>/attachments/<sha256(conversationId)>/<sha256(attachmentId)>`, in
 //! lower-case hex (S-31). No id the page chose is a path component, and two ids that differ only
 //! in case — two rows — are two files even on a case-insensitive volume. The directories are
-//! owner-only. The bytes themselves stay plaintext: a runner opens them by path. They go with
-//! their conversation (`conversation.remove`) and, for the composer's bucket, after [`TTL_MS`].
+//! owner-only. They go with their conversation (`conversation.remove`) and, for the composer's
+//! bucket, after [`TTL_MS`].
+//!
+//! ## Sealed at rest (S-18)
+//!
+//! The stored file is a run of frames, each a big-endian `u32` length and one chunk sealed under the
+//! storage key with `(origin, attachmentId, frame index)` in its associated data — a frame moved to
+//! another file or another place in this one does not open. Nothing in the store is in the clear.
+//!
+//! A runner opens a path, so a turn that names attachments gets plaintext copies made for it alone
+//! ([`materialize`]): `0600` files in a `0700` folder of its own under the origin's `scratch/`, named
+//! by a fresh UUID — where a one-shot turn already writes its output. The copies go when the turn
+//! ends ([`TurnCopies`]' drop; a resident session's turn through [`hold`] and [`session_turn`]),
+//! when the conversation is removed, and at start-up with the rest of `scratch/`
+//! (`oneshot::sweep_scratch`). Files an earlier build stored in the clear are sealed at start-up
+//! ([`seal_plaintext_files`]).
 
 use std::path::{Path, PathBuf};
 
@@ -134,8 +148,8 @@ impl From<RuntimeError> for AttachmentError {
     }
 }
 
-/// One row, as the app holds it. The path is private to this module and to the prompt path — it is
-/// the value design §5 forbids on the wire, so it is not in [`Attachment::to_json`].
+/// One row, as the app holds it. The path is private to this module — it is the value design §5
+/// forbids on the wire, so it is not in [`Attachment::to_json`] — and the file there is sealed.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Attachment {
     pub attachment_id: String,
@@ -155,7 +169,8 @@ impl Attachment {
         self.chunk_count > 0 && self.received_chunks >= self.chunk_count
     }
 
-    /// The file on this disk. Only [`paths_for`] and this module's own reads use it.
+    /// The sealed file on this disk. Read through [`read_whole`]; a runner gets a copy
+    /// ([`materialize`]).
     pub fn path(&self) -> &Path {
         &self.path
     }
@@ -409,22 +424,13 @@ pub fn list(
     Ok(out)
 }
 
-/// The files behind a `conversation.prompt`'s `attachmentIds`, in the order the browser named them.
+/// The rows behind a `conversation.prompt`'s `attachmentIds`, in the order the browser named them.
 ///
 /// Every id has to be **this server's**, **this conversation's** and **complete**; anything else is
 /// [`AttachmentError::NotFound`], which is what keeps one conversation's id from reaching another's
-/// bytes and a half-uploaded file from reaching a runner.
-pub fn paths_for(
-    ctx: &dyn RuntimeContext,
-    deployment_id: &str,
-    conversation_id: &str,
-    ids: &[impl AsRef<str>],
-) -> Result<Vec<PathBuf>, AttachmentError> {
-    Ok(rows_for(ctx, deployment_id, conversation_id, ids)?.into_iter().map(|row| row.path).collect())
-}
-
-/// The rows behind the ids, under the same checks as [`paths_for`] — for a path that reads the
-/// bytes itself rather than handing a runner the file (an HTTP model, plan P4 §3.2).
+/// bytes and a half-uploaded file from reaching a runner. For a path that reads the bytes itself (an
+/// HTTP model, plan P4 §3.2, through [`read_whole`]); a runner that opens files gets
+/// [`materialize`]'s copies.
 pub fn rows_for(
     ctx: &dyn RuntimeContext,
     deployment_id: &str,
@@ -443,6 +449,284 @@ pub fn rows_for(
         out.push(row);
     }
     Ok(out)
+}
+
+// ---------------------------------------------------------------------------
+// Sealed bytes (S-18)
+// ---------------------------------------------------------------------------
+
+/// The "column" a file's frames are sealed under — part of each frame's associated data, beside the
+/// table and `(origin, attachmentId, frame index)`.
+const FILE_AAD: &str = "file";
+
+/// One frame: a chunk sealed for its place in its file, behind its length.
+fn seal_frame(
+    storage: &crate::storage::Storage,
+    deployment_id: &str,
+    attachment_id: &str,
+    index: u64,
+    plain: &[u8],
+) -> Result<Vec<u8>, AttachmentError> {
+    let sealed = storage
+        .encrypt_blob(ATTACHMENTS_TABLE, FILE_AAD, &[deployment_id, attachment_id, &index.to_string()], plain)
+        .map_err(|e| AttachmentError::Storage(RuntimeError::Storage(e)))?;
+    let mut out = Vec::with_capacity(4 + sealed.len());
+    out.extend_from_slice(&(sealed.len() as u32).to_be_bytes());
+    out.extend_from_slice(&sealed);
+    Ok(out)
+}
+
+/// The first frame of `bytes` and what follows it, or `None` when it is not a whole frame.
+fn split_frame(bytes: &[u8]) -> Option<(&[u8], &[u8])> {
+    let len = u32::from_be_bytes(bytes.get(..4)?.try_into().ok()?) as usize;
+    let end = 4usize.checked_add(len)?;
+    Some((bytes.get(4..end)?, &bytes[end..]))
+}
+
+fn unreadable() -> AttachmentError {
+    AttachmentError::Rejected("첨부 파일을 읽지 못했습니다.".to_string())
+}
+
+/// The plaintext of sealed `bytes`, at most `cap` bytes of it when given.
+fn open_frames(
+    storage: &crate::storage::Storage,
+    deployment_id: &str,
+    attachment_id: &str,
+    bytes: &[u8],
+    cap: Option<u64>,
+) -> Result<Vec<u8>, AttachmentError> {
+    let mut out = Vec::new();
+    let mut rest = bytes;
+    let mut index = 0u64;
+    while !rest.is_empty() && cap.is_none_or(|cap| (out.len() as u64) < cap) {
+        let (frame, after) = split_frame(rest).ok_or_else(unreadable)?;
+        let plain = storage
+            .decrypt_blob(ATTACHMENTS_TABLE, FILE_AAD, &[deployment_id, attachment_id, &index.to_string()], frame)
+            .map_err(|_| unreadable())?;
+        out.extend_from_slice(&plain);
+        rest = after;
+        index += 1;
+    }
+    if let Some(cap) = cap {
+        out.truncate(cap as usize);
+    }
+    Ok(out)
+}
+
+/// How many plaintext bytes the sealed file at `path` holds, from its frame headers alone, and how
+/// many frames. A missing file is empty.
+fn sealed_extent(path: &Path) -> std::io::Result<(u64, u64)> {
+    use std::io::{Read, Seek, SeekFrom};
+    let mut file = match std::fs::File::open(path) {
+        Ok(file) => file,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok((0, 0)),
+        Err(e) => return Err(e),
+    };
+    let (mut plain, mut frames) = (0u64, 0u64);
+    let mut header = [0u8; 4];
+    loop {
+        match file.read_exact(&mut header) {
+            Ok(()) => {}
+            Err(e) if e.kind() == std::io::ErrorKind::UnexpectedEof => return Ok((plain, frames)),
+            Err(e) => return Err(e),
+        }
+        let len = u32::from_be_bytes(header) as u64;
+        plain += len.saturating_sub(crate::storage::db::SEAL_OVERHEAD as u64);
+        frames += 1;
+        file.seek(SeekFrom::Current(len as i64))?;
+    }
+}
+
+/// Up to `cap` bytes (all of them when `None`) of one attachment, opened from its sealed file.
+pub fn read_plain(
+    ctx: &dyn RuntimeContext,
+    deployment_id: &str,
+    row: &Attachment,
+    cap: Option<u64>,
+) -> Result<Vec<u8>, AttachmentError> {
+    let bytes = std::fs::read(&row.path)
+        .map_err(|e| AttachmentError::Rejected(format!("첨부 파일을 열지 못했습니다: {e}")))?;
+    let storage = ctx.storage()?;
+    open_frames(&storage, deployment_id, &row.attachment_id, &bytes, cap)
+}
+
+/// All of one finished attachment, checked against the size and digest it was stored under — a
+/// file that lost or gained a frame, or was swapped for another, is refused rather than handed on.
+pub fn read_whole(
+    ctx: &dyn RuntimeContext,
+    deployment_id: &str,
+    row: &Attachment,
+) -> Result<Vec<u8>, AttachmentError> {
+    let bytes = read_plain(ctx, deployment_id, row, None)?;
+    if bytes.len() as u64 != row.size || URL_SAFE_NO_PAD.encode(Sha256::digest(&bytes)) != row.sha256 {
+        return Err(AttachmentError::ChecksumMismatch);
+    }
+    Ok(bytes)
+}
+
+/// The plaintext copies of one turn's attachments, in a folder of their own; dropping this removes
+/// them (S-18).
+#[derive(Debug)]
+pub struct TurnCopies {
+    dir: PathBuf,
+    paths: Vec<PathBuf>,
+}
+
+impl TurnCopies {
+    /// The copies, in the order the ids were named.
+    pub fn paths(&self) -> &[PathBuf] {
+        &self.paths
+    }
+}
+
+impl Drop for TurnCopies {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.dir);
+    }
+}
+
+/// Plaintext copies of the attachments `ids` names, for one turn of a runner that opens files by
+/// path: `<origin scratch>/<uuid v4>/<n>-<name>`, the folder `0700` and each file `0600`, made new.
+/// The ids are checked as [`rows_for`] checks them and each file as [`read_whole`] does; a failure
+/// leaves nothing behind.
+pub fn materialize(
+    ctx: &dyn RuntimeContext,
+    deployment_id: &str,
+    conversation_id: &str,
+    ids: &[impl AsRef<str>],
+) -> Result<TurnCopies, AttachmentError> {
+    let rows = rows_for(ctx, deployment_id, conversation_id, ids)?;
+    let dir = ctx
+        .origin_file(deployment_id, OriginFile::Scratch)
+        .join(uuid::Uuid::new_v4().simple().to_string());
+    let failed = |e: std::io::Error| AttachmentError::Rejected(format!("첨부 파일을 준비하지 못했습니다: {e}"));
+    crate::storage::create_private_dir(&dir).map_err(failed)?;
+    // Made before the first file, so a failure part-way removes what was written.
+    let mut copies = TurnCopies { dir, paths: Vec::with_capacity(rows.len()) };
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        // The leaf's own mode, whatever the parents were made with.
+        std::fs::set_permissions(&copies.dir, std::fs::Permissions::from_mode(0o700)).map_err(failed)?;
+    }
+    for (index, row) in rows.iter().enumerate() {
+        let bytes = read_whole(ctx, deployment_id, row)?;
+        // `safe_name` kept only a file name of plain characters, and the number in front keeps two
+        // of one name apart and none of them `.` or `..`.
+        let name = if row.name.is_empty() { "file" } else { row.name.as_str() };
+        let path = copies.dir.join(format!("{}-{name}", index + 1));
+        let mut options = std::fs::OpenOptions::new();
+        options.write(true).create_new(true);
+        #[cfg(unix)]
+        std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
+        use std::io::Write;
+        options.open(&path).and_then(|mut file| file.write_all(&bytes)).map_err(failed)?;
+        copies.paths.push(path);
+    }
+    Ok(copies)
+}
+
+// ---------------------------------------------------------------------------
+// A resident session's turn copies
+// ---------------------------------------------------------------------------
+
+/// One turn's copies, held for a resident session until its turn ends.
+struct Held {
+    token: u64,
+    conversation_id: String,
+    session_id: String,
+    /// Whether the session has been seen running since this was held: an idle report before that
+    /// (a handshake finishing while the prompt was parked) is not this turn's end.
+    running: bool,
+    _copies: TurnCopies,
+}
+
+/// The held copies, by the origin's scratch folder — one per context and origin, so two contexts in
+/// one process (the tests) never release each other's.
+fn held() -> &'static std::sync::Mutex<std::collections::HashMap<PathBuf, Vec<Held>>> {
+    static HELD: std::sync::OnceLock<std::sync::Mutex<std::collections::HashMap<PathBuf, Vec<Held>>>> =
+        std::sync::OnceLock::new();
+    HELD.get_or_init(Default::default)
+}
+
+/// Keeps `copies` until the turn of `session_id` (a resident session of `conversation_id`) that is
+/// about to be prompted ends. Answers a token for [`unhold`], for a prompt that was not sent.
+pub fn hold(
+    ctx: &dyn RuntimeContext,
+    deployment_id: &str,
+    conversation_id: &str,
+    session_id: &str,
+    copies: TurnCopies,
+) -> u64 {
+    static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+    let token = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let key = ctx.origin_file(deployment_id, OriginFile::Scratch);
+    held().lock().expect("held copies").entry(key).or_default().push(Held {
+        token,
+        conversation_id: conversation_id.to_string(),
+        session_id: session_id.to_string(),
+        running: false,
+        _copies: copies,
+    });
+    token
+}
+
+/// Lets go of what [`hold`] kept under `token`.
+pub fn unhold(ctx: &dyn RuntimeContext, deployment_id: &str, token: u64) {
+    let key = ctx.origin_file(deployment_id, OriginFile::Scratch);
+    if let Some(list) = held().lock().expect("held copies").get_mut(&key) {
+        list.retain(|h| h.token != token);
+    }
+}
+
+/// Where a resident session's turn stands, as far as its copies are concerned.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SessionTurn {
+    /// A turn is in flight.
+    Running,
+    /// The session is waiting for a prompt: a turn that was running is over.
+    Idle,
+    /// The child exited or failed: no turn of it will read anything again.
+    Gone,
+}
+
+/// A resident session's status changed (`sessions::emit_update`): its copies go when the turn they
+/// were made for is over, or with the session.
+pub fn session_turn(ctx: &dyn RuntimeContext, deployment_id: &str, session_id: &str, turn: SessionTurn) {
+    let key = ctx.origin_file(deployment_id, OriginFile::Scratch);
+    let mut all = held().lock().expect("held copies");
+    let Some(list) = all.get_mut(&key) else { return };
+    let gone: Vec<Held> = match turn {
+        SessionTurn::Running => {
+            list.iter_mut().filter(|h| h.session_id == session_id).for_each(|h| h.running = true);
+            Vec::new()
+        }
+        SessionTurn::Idle => {
+            let (gone, kept) = std::mem::take(list).into_iter().partition(|h| h.session_id == session_id && h.running);
+            *list = kept;
+            gone
+        }
+        SessionTurn::Gone => {
+            let (gone, kept) = std::mem::take(list).into_iter().partition(|h| h.session_id == session_id);
+            *list = kept;
+            gone
+        }
+    };
+    drop(all);
+    drop(gone);
+}
+
+/// Lets go of every copy held for `conversation_id` — the conversation is being removed.
+fn release_conversation(ctx: &dyn RuntimeContext, deployment_id: &str, conversation_id: &str) {
+    let key = ctx.origin_file(deployment_id, OriginFile::Scratch);
+    let gone: Vec<Held> = {
+        let mut all = held().lock().expect("held copies");
+        let Some(list) = all.get_mut(&key) else { return };
+        let (gone, kept) = std::mem::take(list).into_iter().partition(|h| h.conversation_id == conversation_id);
+        *list = kept;
+        gone
+    };
+    drop(gone);
 }
 
 // ---------------------------------------------------------------------------
@@ -521,15 +805,20 @@ pub async fn put(
 
     // Never past what was declared. A sender that under-declared `byteLength` to slip past the
     // quota is stopped here rather than at the digest, which is the check that costs nothing.
-    let written = file_len(&row.path).await;
-    if written + bytes.len() as u64 > row.size {
-        discard(ctx, deployment_id, &row).await;
+    let (written, frames) = sealed_extent(&row.path).unwrap_or((u64::MAX, 0));
+    if written.saturating_add(bytes.len() as u64) > row.size {
+        discard(ctx, deployment_id, &row);
         return Err(AttachmentError::Limit(
             "첨부 파일이 신고한 크기를 넘었습니다.".to_string(),
         ));
     }
 
-    append(&row.path, &bytes).await.map_err(|e| {
+    // Sealed before it touches the disk (S-18), as the frame after the ones already there.
+    let frame = {
+        let storage = ctx.storage()?;
+        seal_frame(&storage, deployment_id, chunk.attachment_id, frames, &bytes)?
+    };
+    append(&row.path, &frame).await.map_err(|e| {
         AttachmentError::Rejected(format!("첨부 파일을 저장하지 못했습니다: {e}"))
     })?;
 
@@ -546,11 +835,12 @@ pub async fn put(
 
     // Last chunk. The digest is of what is actually on disk, so a chunk that was silently
     // truncated, reordered by a retry, or swapped for another file's bytes fails here.
-    let digest = digest_of(&row.path).await.map_err(|e| {
-        AttachmentError::Rejected(format!("첨부 파일을 확인하지 못했습니다: {e}"))
-    })?;
-    if digest != chunk.sha256 || file_len(&row.path).await != row.size {
-        discard(ctx, deployment_id, &row).await;
+    let stored = read_plain(ctx, deployment_id, &row, None);
+    let matches = stored.as_ref().is_ok_and(|bytes| {
+        bytes.len() as u64 == row.size && URL_SAFE_NO_PAD.encode(Sha256::digest(bytes)) == chunk.sha256
+    });
+    if !matches {
+        discard(ctx, deployment_id, &row);
         return Err(AttachmentError::ChecksumMismatch);
     }
 
@@ -667,15 +957,16 @@ pub async fn remove(
     attachment_id: &str,
 ) -> Result<(), AttachmentError> {
     let row = get(ctx, deployment_id, attachment_id)?;
-    discard(ctx, deployment_id, &row).await;
+    discard(ctx, deployment_id, &row);
     Ok(())
 }
 
-/// The row and the bytes, both gone. Used by [`remove`], by a checksum failure and by the sweep.
+/// The row and the bytes, both gone. Used by [`remove`], by a checksum failure, by the sweep and by
+/// [`seal_plaintext_files`].
 ///
 /// Best effort on the filesystem half: a file that cannot be deleted is logged, because leaving
 /// the row would make the id keep answering for bytes nobody can vouch for.
-async fn discard(ctx: &dyn RuntimeContext, deployment_id: &str, row: &Attachment) {
+fn discard(ctx: &dyn RuntimeContext, deployment_id: &str, row: &Attachment) {
     if let Ok(storage) = ctx.storage() {
         if let Err(e) = storage.conn().execute(
             "DELETE FROM attachments WHERE origin = ?1 AND attachment_id = ?2",
@@ -685,7 +976,7 @@ async fn discard(ctx: &dyn RuntimeContext, deployment_id: &str, row: &Attachment
         }
     }
     if row.path.exists() {
-        if let Err(e) = tokio::fs::remove_file(&row.path).await {
+        if let Err(e) = std::fs::remove_file(&row.path) {
             eprintln!("[relay] 첨부 파일 정리 실패 ({}): {e}", row.path.display());
         }
     }
@@ -713,7 +1004,7 @@ pub async fn preview(
     let cap = max_bytes.unwrap_or(MAX_PREVIEW_BYTES).min(MAX_PREVIEW_BYTES);
 
     if is_text(&row.mime) {
-        let bytes = read_at_most(&row.path, cap + 1).await?;
+        let bytes = read_plain(ctx, deployment_id, &row, Some(cap + 1))?;
         let truncated = bytes.len() as u64 > cap;
         let kept = &bytes[..bytes.len().min(cap as usize)];
         // Lossy on purpose: a "text/*" file that is not valid UTF-8 should still show something
@@ -732,7 +1023,7 @@ pub async fn preview(
         // The field name is the contract's; the `mime` beside it says what the bytes actually are.
         let inline_limit = cap / 4 * 3;
         if row.size <= inline_limit {
-            let bytes = read_at_most(&row.path, row.size).await?;
+            let bytes = read_plain(ctx, deployment_id, &row, Some(row.size))?;
             return Ok(serde_json::json!({
                 "mime": row.mime,
                 "thumbnailPng": base64::engine::general_purpose::STANDARD.encode(bytes),
@@ -831,7 +1122,9 @@ async fn adopt(
     conversation_id: &str,
     source: &Path,
 ) -> Result<Attachment, AttachmentError> {
-    let size = file_len(source).await;
+    // Read once, at most one byte past the ceiling, so what is checked is what is stored.
+    let bytes = read_at_most(source, MAX_FILE_BYTES + 1).await?;
+    let size = bytes.len() as u64;
     check_ceilings(ctx, deployment_id, conversation_id, size)?;
 
     let name = source
@@ -841,12 +1134,12 @@ async fn adopt(
     let id = new_id();
     let path = file_path(ctx, deployment_id, conversation_id, &id);
     create_parent(&path).await?;
-    tokio::fs::copy(source, &path)
-        .await
-        .map_err(|e| AttachmentError::Rejected(format!("첨부 파일을 복사하지 못했습니다: {e}")))?;
-    let sha256 = digest_of(&path)
-        .await
-        .map_err(|e| AttachmentError::Rejected(format!("첨부 파일을 확인하지 못했습니다: {e}")))?;
+    {
+        let storage = ctx.storage()?;
+        write_sealed(&storage, deployment_id, &id, &path, &bytes)
+            .map_err(|e| AttachmentError::Rejected(format!("첨부 파일을 복사하지 못했습니다: {e}")))?;
+    }
+    let sha256 = URL_SAFE_NO_PAD.encode(Sha256::digest(&bytes));
 
     let row = Attachment {
         attachment_id: id,
@@ -886,6 +1179,8 @@ pub fn remove_conversation(
             )
             .map_err(|e| sql("remove conversation attachments", e))?;
     }
+    // A resident session's turn copies go with it too.
+    release_conversation(ctx, deployment_id, conversation_id);
     let dir = conversation_dir(ctx, deployment_id, conversation_id);
     if dir.exists() {
         std::fs::remove_dir_all(&dir)
@@ -916,10 +1211,72 @@ pub async fn sweep(ctx: &dyn RuntimeContext) {
         let expired = created_ms(&row.created_at).is_some_and(|at| now.saturating_sub(at) > TTL_MS);
         let orphaned = !conversation_exists && row.conversation_id != CONTROL_CONVERSATION;
         if expired || orphaned {
-            discard(ctx, &deployment_id, &row).await;
+            discard(ctx, &deployment_id, &row);
         }
     }
     prune_empty_dirs(ctx);
+}
+
+/// `plain` sealed into `path` as frames of at most [`MAX_CHUNK_BYTES`]: written beside it, then moved
+/// over it, so a failure leaves whatever was there before.
+fn write_sealed(
+    storage: &crate::storage::Storage,
+    deployment_id: &str,
+    attachment_id: &str,
+    path: &Path,
+    plain: &[u8],
+) -> Result<(), AttachmentError> {
+    let mut sealed = Vec::with_capacity(plain.len() + plain.len() / MAX_CHUNK_BYTES * 32 + 32);
+    for (index, chunk) in plain.chunks(MAX_CHUNK_BYTES).enumerate() {
+        sealed.extend(seal_frame(storage, deployment_id, attachment_id, index as u64, chunk)?);
+    }
+    let failed = |e: std::io::Error| AttachmentError::Rejected(e.to_string());
+    let tmp = path.with_extension("sealing");
+    std::fs::write(&tmp, &sealed).map_err(failed)?;
+    std::fs::rename(&tmp, path).map_err(|e| {
+        let _ = std::fs::remove_file(&tmp);
+        failed(e)
+    })
+}
+
+/// Seals what an earlier build stored in the clear (S-18): every attachment file whose first frame
+/// does not open is read as plaintext, checked against its row's size and digest, sealed in place
+/// and its plaintext gone. One that does not match its row, or an upload that never finished — its
+/// chunks cannot be told apart any more — is removed with its row instead. Idempotent; run at
+/// start-up before anything can read a file. Answers how many files it sealed and removed.
+pub fn seal_plaintext_files(ctx: &dyn RuntimeContext) -> Result<(usize, usize), AttachmentError> {
+    let (mut sealed, mut removed) = (0, 0);
+    for (deployment_id, row, _) in all_rows(ctx)? {
+        let Ok(bytes) = std::fs::read(&row.path) else { continue };
+        let opens = {
+            let storage = ctx.storage()?;
+            bytes.is_empty() || open_frames(&storage, &deployment_id, &row.attachment_id, &bytes, Some(1)).is_ok()
+        };
+        if opens {
+            continue;
+        }
+        let intact = row.complete()
+            && bytes.len() as u64 == row.size
+            && URL_SAFE_NO_PAD.encode(Sha256::digest(&bytes)) == row.sha256;
+        if !intact {
+            discard(ctx, &deployment_id, &row);
+            removed += 1;
+            continue;
+        }
+        let written = {
+            let storage = ctx.storage()?;
+            write_sealed(&storage, &deployment_id, &row.attachment_id, &row.path, &bytes)
+        };
+        match written {
+            Ok(()) => sealed += 1,
+            // Not left in the clear because it could not be sealed.
+            Err(_) => {
+                discard(ctx, &deployment_id, &row);
+                removed += 1;
+            }
+        }
+    }
+    Ok((sealed, removed))
 }
 
 /// §2.3's reserved conversation id. Repeated here rather than imported from the transport, because
@@ -991,10 +1348,6 @@ fn prune_empty_dirs(ctx: &dyn RuntimeContext) {
 // Small helpers
 // ---------------------------------------------------------------------------
 
-async fn file_len(path: &Path) -> u64 {
-    tokio::fs::metadata(path).await.map(|m| m.len()).unwrap_or(0)
-}
-
 async fn append(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
     use tokio::io::AsyncWriteExt;
     let mut file = tokio::fs::OpenOptions::new()
@@ -1017,22 +1370,6 @@ async fn read_at_most(path: &Path, cap: u64) -> Result<Vec<u8>, AttachmentError>
         .await
         .map_err(|e| AttachmentError::Rejected(format!("첨부 파일을 읽지 못했습니다: {e}")))?;
     Ok(out)
-}
-
-/// base64url, no padding, of the file's SHA-256 — the spelling every digest in the contract uses.
-async fn digest_of(path: &Path) -> std::io::Result<String> {
-    use tokio::io::AsyncReadExt;
-    let mut file = tokio::fs::File::open(path).await?;
-    let mut hasher = Sha256::new();
-    let mut buffer = vec![0u8; 64 * 1024];
-    loop {
-        let read = file.read(&mut buffer).await?;
-        if read == 0 {
-            break;
-        }
-        hasher.update(&buffer[..read]);
-    }
-    Ok(URL_SAFE_NO_PAD.encode(hasher.finalize()))
 }
 
 /// Only the file name, and only characters that cannot walk out of a directory — the name came
@@ -1177,7 +1514,8 @@ mod tests {
         let row = get(&ctx, A, &id).expect("row");
         assert!(row.complete());
         assert_eq!(row.size, body.len() as u64);
-        assert_eq!(std::fs::read(row.path()).unwrap(), body);
+        assert_ne!(std::fs::read(row.path()).unwrap(), body, "sealed at rest");
+        assert_eq!(read_whole(&ctx, A, &row).unwrap(), body);
     }
 
     #[tokio::test]
@@ -1205,7 +1543,7 @@ mod tests {
 
         assert!(!get(&ctx, A, &id).unwrap().complete());
         assert!(matches!(
-            paths_for(&ctx, A, CONV, &[id]),
+            materialize(&ctx, A, CONV, &[id]),
             Err(AttachmentError::NotFound)
         ));
     }
@@ -1361,10 +1699,10 @@ mod tests {
             .await
             .unwrap();
         assert!(matches!(
-            paths_for(&ctx, A, "conv_bbbbbbbbbbbbbbbbbbbbbb", &[id.clone()]),
+            materialize(&ctx, A, "conv_bbbbbbbbbbbbbbbbbbbbbb", &[id.clone()]),
             Err(AttachmentError::NotFound)
         ));
-        assert_eq!(paths_for(&ctx, A, CONV, &[id]).unwrap().len(), 1);
+        assert_eq!(materialize(&ctx, A, CONV, &[id]).unwrap().paths().len(), 1);
     }
 
     #[tokio::test]
@@ -1445,8 +1783,8 @@ mod tests {
         let first = get(&ctx, A, "att_SameNameAAAAAAAAAAAAA").expect("first row");
         let second = get(&ctx, A, "att_samenameaaaaaaaaaaaaa").expect("second row");
         assert_ne!(first.path(), second.path());
-        assert_eq!(std::fs::read(first.path()).unwrap(), b"upper");
-        assert_eq!(std::fs::read(second.path()).unwrap(), b"lower");
+        assert_eq!(read_whole(&ctx, A, &first).unwrap(), b"upper");
+        assert_eq!(read_whole(&ctx, A, &second).unwrap(), b"lower");
         for row in [&first, &second] {
             let path = row.path().to_string_lossy().into_owned();
             assert!(!path.contains("att_") && !path.contains(CONV), "an id in the path: {path}");
@@ -1522,5 +1860,153 @@ mod tests {
         let id = upload(&ctx, CONV, "todo.txt", "text/plain", b"x", 1).await.expect("upload");
         let dir = get(&ctx, A, &id).unwrap().path().parent().unwrap().to_path_buf();
         assert_eq!(std::fs::metadata(&dir).unwrap().permissions().mode() & 0o777, 0o700);
+    }
+
+    /// Every file under the context's data folder holding `canary` in clear.
+    fn holding(ctx: &InMemoryRuntimeContext, canary: &[u8]) -> Vec<PathBuf> {
+        let mut found = Vec::new();
+        let mut stack = vec![ctx.dir().to_path_buf()];
+        while let Some(dir) = stack.pop() {
+            for entry in std::fs::read_dir(&dir).into_iter().flatten().flatten() {
+                let path = entry.path();
+                if path.is_dir() {
+                    stack.push(path);
+                } else if std::fs::read(&path).unwrap_or_default().windows(canary.len()).any(|w| w == canary) {
+                    found.push(path);
+                }
+            }
+        }
+        found
+    }
+
+    /// S-18. An upload — in chunks, or a file picked on this computer — is stored sealed: its bytes
+    /// are nowhere in clear, they read back whole, and a frame moved to another attachment's file
+    /// does not open there.
+    #[tokio::test]
+    async fn the_stored_bytes_are_sealed_and_bound_to_their_attachment() {
+        const CANARY: &[u8] = b"ATTACHMENT-AT-REST-CANARY-6b0e";
+        let ctx = ctx();
+        let body: Vec<u8> = CANARY.iter().copied().cycle().take(MAX_CHUNK_BYTES + 100).collect();
+        let id = upload(&ctx, CONV, "big.txt", "text/plain", &body, 2).await.expect("upload");
+        let row = get(&ctx, A, &id).unwrap();
+        assert_eq!(holding(&ctx, CANARY), Vec::<PathBuf>::new());
+        assert_eq!(read_whole(&ctx, A, &row).unwrap(), body);
+        assert_eq!(sealed_extent(row.path()).unwrap(), (body.len() as u64, 2));
+
+        let other = upload(&ctx, CONV, "b.txt", "text/plain", b"other", 1).await.expect("upload");
+        let other = get(&ctx, A, &other).unwrap();
+        std::fs::copy(row.path(), other.path()).unwrap();
+        assert!(read_plain(&ctx, A, &other, None).is_err(), "another attachment's frames");
+        std::fs::write(row.path(), &std::fs::read(row.path()).unwrap()[..40]).unwrap();
+        assert!(read_whole(&ctx, A, &row).is_err(), "a cut file");
+    }
+
+    /// S-18. A turn's copies are plaintext, owner-only, in a folder of their own under `scratch/`, in
+    /// the order named — and gone with the value that holds them.
+    #[tokio::test]
+    async fn a_turns_copies_are_owner_only_and_go_when_dropped() {
+        let ctx = ctx();
+        let first = upload(&ctx, CONV, "a.txt", "text/plain", b"first", 1).await.unwrap();
+        let second = upload(&ctx, CONV, "a.txt", "text/plain", b"second", 1).await.unwrap();
+        let copies = materialize(&ctx, A, CONV, &[second, first]).expect("copies");
+        let paths = copies.paths().to_vec();
+        assert_eq!(paths.iter().map(|p| std::fs::read(p).unwrap()).collect::<Vec<_>>(), [b"second".to_vec(), b"first".to_vec()]);
+        let dir = paths[0].parent().unwrap().to_path_buf();
+        assert_eq!(dir.parent(), Some(ctx.origin_file(A, OriginFile::Scratch).as_path()));
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = |p: &Path| std::fs::metadata(p).unwrap().permissions().mode() & 0o777;
+            assert_eq!(mode(&dir), 0o700);
+            assert!(paths.iter().all(|p| mode(p) == 0o600));
+        }
+        drop(copies);
+        assert!(!dir.exists());
+
+        // What a crash left — no drop ran — goes with the start-up sweep of `scratch/`.
+        let id = upload(&ctx, CONV, "a.txt", "text/plain", b"left behind", 1).await.unwrap();
+        let leaked = materialize(&ctx, A, CONV, &[id]).expect("copies");
+        let dir = leaked.paths()[0].parent().unwrap().to_path_buf();
+        std::mem::forget(leaked);
+        assert!(dir.exists());
+        assert!(crate::runtime::oneshot::sweep_scratch(&ctx) >= 1);
+        assert!(!dir.exists(), "swept at start-up");
+    }
+
+    /// S-18. A resident session's copies stay through its handshake and its turn, and go when the
+    /// turn ends, when the session goes, or when the conversation is removed; another session's stay.
+    #[tokio::test]
+    async fn held_copies_go_with_the_turn_the_session_or_the_conversation() {
+        let ctx = ctx();
+        let id = upload(&ctx, CONV, "a.txt", "text/plain", b"x", 1).await.unwrap();
+        let made = || materialize(&ctx, A, CONV, std::slice::from_ref(&id)).unwrap();
+        let dir_of = |copies: &TurnCopies| copies.paths()[0].parent().unwrap().to_path_buf();
+
+        let copies = made();
+        let dir = dir_of(&copies);
+        hold(&ctx, A, CONV, "sess-1", copies);
+        let other = made();
+        let other_dir = dir_of(&other);
+        hold(&ctx, A, CONV, "sess-2", other);
+        session_turn(&ctx, A, "sess-1", SessionTurn::Idle);
+        assert!(dir.exists(), "an idle report before the turn ran is the handshake");
+        session_turn(&ctx, A, "sess-1", SessionTurn::Running);
+        assert!(dir.exists());
+        session_turn(&ctx, A, "sess-1", SessionTurn::Idle);
+        assert!(!dir.exists(), "the turn is over");
+        assert!(other_dir.exists(), "another session's turn");
+
+        let copies = made();
+        let dir = dir_of(&copies);
+        hold(&ctx, A, CONV, "sess-1", copies);
+        session_turn(&ctx, A, "sess-1", SessionTurn::Gone);
+        assert!(!dir.exists(), "the session is gone");
+
+        let copies = made();
+        let dir = dir_of(&copies);
+        let token = hold(&ctx, A, CONV, "sess-1", copies);
+        unhold(&ctx, A, token);
+        assert!(!dir.exists(), "a prompt that was not sent");
+
+        remove_conversation(&ctx, A, CONV).unwrap();
+        assert!(!other_dir.exists(), "the conversation is gone");
+    }
+
+    /// S-18. What an earlier build stored in the clear is sealed at start-up and reads back the same;
+    /// a plaintext upload that never finished is removed; a second run changes nothing.
+    #[tokio::test]
+    async fn plaintext_files_of_an_earlier_build_are_sealed_at_start_up() {
+        const CANARY: &[u8] = b"LEGACY-PLAINTEXT-CANARY-0a93";
+        let ctx = ctx();
+        let done = upload(&ctx, CONV, "a.txt", "text/plain", CANARY, 1).await.unwrap();
+        let partial = new_id();
+        put(
+            &ctx,
+            A,
+            CONV,
+            PutChunk {
+                attachment_id: &partial,
+                filename: "b.txt",
+                mime_type: "text/plain",
+                byte_length: 2 * CANARY.len() as u64,
+                sha256: &sha(&[CANARY, CANARY].concat()),
+                chunk_index: 0,
+                chunk_count: 2,
+                data: &URL_SAFE_NO_PAD.encode(CANARY),
+            },
+        )
+        .await
+        .unwrap();
+        // As the earlier build left them: the bytes themselves at the row's path.
+        for id in [&done, &partial] {
+            std::fs::write(get(&ctx, A, id).unwrap().path(), CANARY).unwrap();
+        }
+        assert_eq!(holding(&ctx, CANARY).len(), 2);
+
+        assert_eq!(seal_plaintext_files(&ctx).unwrap(), (1, 1));
+        assert_eq!(holding(&ctx, CANARY), Vec::<PathBuf>::new());
+        assert_eq!(read_whole(&ctx, A, &get(&ctx, A, &done).unwrap()).unwrap(), CANARY);
+        assert!(matches!(get(&ctx, A, &partial), Err(AttachmentError::NotFound)));
+        assert_eq!(seal_plaintext_files(&ctx).unwrap(), (0, 0), "idempotent");
     }
 }

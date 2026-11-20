@@ -255,6 +255,53 @@ async fn a_second_prompt_during_a_turn_is_refused() {
     assert!(harness.oneshot.wait_for_idle(&harness.deployment, CONV, Duration::from_secs(5)).await);
 }
 
+/// S-18. The plaintext copies of a turn's attachments live exactly as long as the turn: there while
+/// the model answers, gone once the turn ended — and a refused prompt's go at once.
+#[tokio::test]
+async fn a_turns_attachment_copies_go_when_the_turn_ends() {
+    use ari_base_lib::runtime::attachments;
+    use base64::engine::general_purpose::URL_SAFE_NO_PAD;
+    use base64::Engine;
+    use sha2::Digest;
+    let (release, gate) = tokio::sync::watch::channel(false);
+    let harness = Harness::build("https://one.example-copies.test", ScriptedModel::holding(&["답"], gate), OneshotConfig::default());
+    let body = b"COPY-LIFETIME-CANARY";
+    let id = attachments::new_id();
+    attachments::put(
+        harness.ctx.as_ref(),
+        &harness.deployment,
+        CONV,
+        attachments::PutChunk {
+            attachment_id: &id,
+            filename: "todo.txt",
+            mime_type: "text/plain",
+            byte_length: body.len() as u64,
+            sha256: &URL_SAFE_NO_PAD.encode(sha2::Sha256::digest(body)),
+            chunk_index: 0,
+            chunk_count: 1,
+            data: &URL_SAFE_NO_PAD.encode(body),
+        },
+    )
+    .await
+    .expect("upload");
+    let copies = || attachments::materialize(harness.ctx.as_ref(), &harness.deployment, CONV, std::slice::from_ref(&id)).expect("copies");
+    let input = |command: &str| PromptInput { command_id: command.into(), text: "봐 줘".into(), unrestricted_allowed: false, stop_epoch: 0 };
+
+    let kept = copies();
+    let copy = kept.paths()[0].clone();
+    assert_eq!(std::fs::read(&copy).unwrap(), body);
+    harness.oneshot.prompt_keeping(&harness.deployment, CONV, input("cmd_1"), Some(kept)).expect("accepted");
+    let refused = copies();
+    let refused_copy = refused.paths()[0].clone();
+    harness.oneshot.prompt_keeping(&harness.deployment, CONV, input("cmd_2"), Some(refused)).expect_err("a turn is in flight");
+    assert!(!refused_copy.exists(), "a refused prompt's copies");
+    assert!(copy.exists(), "the turn is still answering");
+
+    release.send(true).expect("release");
+    assert!(harness.oneshot.wait_for_idle(&harness.deployment, CONV, Duration::from_secs(5)).await);
+    assert!(!copy.exists() && !copy.parent().unwrap().exists(), "the turn is over");
+}
+
 #[tokio::test]
 async fn an_interrupt_stops_the_turn_mid_way() {
     let (release, gate) = tokio::sync::watch::channel(false);

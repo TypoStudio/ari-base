@@ -125,7 +125,11 @@ pub struct SessionSettings {
     pub connect_mcp: bool,
     /// Working directory for sessions started without one. Empty means the app's own scratch
     /// directory, which is what a conversation that only calls server tools actually needs.
-    #[serde(default)]
+    ///
+    /// Never written to the settings file: its sealed row is where it lives (S-47,
+    /// `context::stored_default_cwd`). Still read from the file, so one left there by an earlier
+    /// build parses — and is then moved out.
+    #[serde(default, skip_serializing)]
     pub default_cwd: Option<String>,
     /// Which registered runner the agent entry points reach for first. Unset means "whichever is
     /// listed first", which is what they did before — an order nobody chose.
@@ -172,15 +176,24 @@ struct SettingsFile {
 /// from having to call back into this module.
 pub async fn load_settings(ctx: &dyn super::RuntimeContext) -> Result<SessionSettings, String> {
     let path = ctx.app_file(AppFile::Settings);
-    if !path.exists() {
-        return Ok(SessionSettings::default());
-    }
-    let text = tokio::fs::read_to_string(&path)
-        .await
-        .map_err(|e| format!("read {path:?}: {e}"))?;
-    let file: SettingsFile =
-        serde_json::from_str(&text).map_err(|e| format!("parse {path:?}: {e}"))?;
-    Ok(file.session)
+    let mut settings = if path.exists() {
+        let text = tokio::fs::read_to_string(&path)
+            .await
+            .map_err(|e| format!("read {path:?}: {e}"))?;
+        let file: SettingsFile =
+            serde_json::from_str(&text).map_err(|e| format!("parse {path:?}: {e}"))?;
+        file.session
+    } else {
+        SessionSettings::default()
+    };
+    // S-47: the default folder is its sealed row's. Without the store there is none to read — and
+    // nothing runs then anyway (every command is refused).
+    settings.default_cwd = match super::context::stored_default_cwd(ctx) {
+        Ok(cwd) => cwd,
+        Err(super::RuntimeError::StorageUnavailable) => None,
+        Err(e) => return Err(format!("기본 작업 폴더를 읽지 못했습니다: {e}")),
+    };
+    Ok(settings)
 }
 
 pub async fn save_settings(
@@ -200,6 +213,9 @@ pub async fn save_settings(
             rest: serde_json::Map::new(),
         },
     };
+    // S-47: sealed, never in the file (`default_cwd` is not serialised).
+    super::context::store_default_cwd(ctx, settings.default_cwd.as_deref())
+        .map_err(|e| format!("기본 작업 폴더를 저장하지 못했습니다: {e}"))?;
     file.session = settings;
     let text =
         serde_json::to_string_pretty(&file).map_err(|e| format!("serialize settings: {e}"))?;
@@ -741,6 +757,16 @@ pub fn now_ms() -> i64 {
 /// subscriber (`runtime::events`). That is strictly narrower than the window-label addressing
 /// this replaces, and the payload still carries `server` for the page to check.
 fn emit_update(ctx: &dyn super::RuntimeContext, s: &AgentSession) {
+    // S-18: the plaintext copies of a turn's attachments go when the turn — or the session — ends.
+    let turn = match s.status {
+        SessionStatus::Running => Some(super::attachments::SessionTurn::Running),
+        SessionStatus::Idle => Some(super::attachments::SessionTurn::Idle),
+        SessionStatus::Exited | SessionStatus::Failed => Some(super::attachments::SessionTurn::Gone),
+        SessionStatus::Starting => None,
+    };
+    if let Some(turn) = turn {
+        super::attachments::session_turn(ctx, &s.deployment_id, &s.id, turn);
+    }
     let payload = match serde_json::to_value(s) {
         Ok(v) => v,
         Err(e) => {

@@ -575,6 +575,12 @@ impl PermissionTable {
             // a file path — and is sealed like the rest of the conversation.
             let summary_blob =
                 storage.encrypt_blob(PERMISSIONS_TABLE, "summary_blob", &key, raised.summary.as_bytes())?;
+            // S-47: the offered choices (their labels are the CLI's words) and the tool's name too.
+            // Neither is compared in SQL, so neither needs a clear lookup column.
+            let options_blob =
+                storage.encrypt_blob(PERMISSIONS_TABLE, "options_blob", &key, options_json.as_bytes())?;
+            let tool_name_blob =
+                storage.encrypt_blob(PERMISSIONS_TABLE, "tool_name_blob", &key, raised.tool_name.as_bytes())?;
             // The prompt's own content beside its summary, sealed in the same column (no schema
             // change): `questions` alone stays the bare array it always was; with a `change` the
             // blob is `{ questions?, change }`. See [`prompt_content`].
@@ -596,20 +602,20 @@ impl PermissionTable {
                 .conn()
                 .execute(
                     "INSERT INTO permissions
-                         (origin, conversation_id, permission_id, request_hash, options_json,
+                         (origin, conversation_id, permission_id, request_hash, options_blob,
                           decision, turn_id, internal_ref_blob, option_id,
-                          expires_at_ms, decided_at, tool_name, summary_blob, native, questions_blob)
+                          expires_at_ms, decided_at, tool_name_blob, summary_blob, native, questions_blob)
                      VALUES (?1, ?2, ?3, ?4, ?5, NULL, ?6, ?7, NULL, ?8, NULL, ?9, ?10, ?11, ?12)",
                     rusqlite::params![
                         deployment_id,
                         conversation_id,
                         permission_id,
                         request_hash,
-                        options_json,
+                        options_blob,
                         raised.turn_id,
                         blob,
                         expires_at_ms as i64,
-                        raised.tool_name,
+                        tool_name_blob,
                         summary_blob,
                         raised.gate as i64,
                         questions_blob,
@@ -681,7 +687,7 @@ impl PermissionTable {
         let mut stmt = storage
             .conn()
             .prepare(
-                "SELECT permission_id, turn_id, request_hash, tool_name, summary_blob, options_json,
+                "SELECT permission_id, turn_id, request_hash, tool_name_blob, summary_blob, options_blob,
                         native, questions_blob
                    FROM permissions
                   WHERE origin = ?1 AND conversation_id = ?2 AND decision IS NULL
@@ -692,17 +698,14 @@ impl PermissionTable {
             .query_map(
                 rusqlite::params![deployment_id, conversation_id],
                 |row| {
-                    let options: String = row.get(5)?;
+                    let sealed: (Option<Vec<u8>>, Option<Vec<u8>>) = (row.get(3)?, row.get(5)?);
                     Ok((PendingRecord {
                         permission_id: row.get(0)?,
                         turn_id: row.get(1)?,
                         request_hash: row.get(2)?,
-                        tool_name: row.get(3)?,
+                        tool_name: String::new(),
                         summary: String::new(),
-                        // A row whose `options_json` cannot be read answers with no choices rather
-                        // than failing the whole snapshot: the prompt is still worth showing, and
-                        // the answer would be refused by `decide` anyway.
-                        options: serde_json::from_str(&options).unwrap_or_default(),
+                        options: Vec::new(),
                         // Rows written before IST-22 still hold an expiry; it no longer means
                         // anything, and a stale number would draw the prompt as closed.
                         expires_at_ms: 0,
@@ -710,7 +713,7 @@ impl PermissionTable {
                         native: row.get::<_, i64>(6)? == Gate::NativeOnly as i64,
                         questions: None,
                         change: None,
-                    }, row.get::<_, Option<Vec<u8>>>(4)?, row.get::<_, Option<Vec<u8>>>(7)?))
+                    }, row.get::<_, Option<Vec<u8>>>(4)?, row.get::<_, Option<Vec<u8>>>(7)?, sealed))
                 },
             )
             .map_err(|e| sql("read pending permission records", e))?
@@ -720,13 +723,22 @@ impl PermissionTable {
         // be opened leaves the prompt as an allow/deny rather than failing the whole snapshot.
         Ok(rows
             .into_iter()
-            .map(|(mut record, summary, questions)| {
+            .map(|(mut record, summary, questions, (tool_name, options))| {
                 let key = [deployment_id, record.permission_id.as_str()];
                 let open = |column: &str, blob: Option<Vec<u8>>| {
                     blob.and_then(|blob| storage.decrypt_blob(PERMISSIONS_TABLE, column, &key, &blob).ok())
                 };
                 record.summary = open("summary_blob", summary)
                     .and_then(|bytes| String::from_utf8(bytes).ok())
+                    .unwrap_or_default();
+                record.tool_name = open("tool_name_blob", tool_name)
+                    .and_then(|bytes| String::from_utf8(bytes).ok())
+                    .unwrap_or_default();
+                // Options that cannot be opened or read answer with no choices rather than failing
+                // the whole snapshot: the prompt is still worth showing, and the answer would be
+                // refused by `decide` anyway.
+                record.options = open("options_blob", options)
+                    .and_then(|bytes| serde_json::from_slice(&bytes).ok())
                     .unwrap_or_default();
                 let content = open("questions_blob", questions)
                     .and_then(|bytes| serde_json::from_slice::<serde_json::Value>(&bytes).ok());
@@ -759,9 +771,9 @@ impl PermissionTable {
         let storage = self.ctx.storage()?;
         let conn = storage.conn();
 
-        let row: Option<(String, String, String, Option<String>, i64)> = conn
+        let row: Option<(String, String, Option<Vec<u8>>, Option<String>, i64)> = conn
             .query_row(
-                "SELECT turn_id, request_hash, options_json, decision, native
+                "SELECT turn_id, request_hash, options_blob, decision, native
                    FROM permissions
                   WHERE origin = ?1 AND conversation_id = ?2 AND permission_id = ?3",
                 rusqlite::params![deployment_id, conversation_id, permission_id],
@@ -778,7 +790,7 @@ impl PermissionTable {
             .optional()
             .map_err(|e| PermissionError::Storage(sql("read permission", e).to_string()))?;
 
-        let Some((stored_turn, stored_hash, options_json, stored_decision, gate)) = row else {
+        let Some((stored_turn, stored_hash, options_blob, stored_decision, gate)) = row else {
             return Err(PermissionError::NotFound);
         };
         if stored_decision.is_some() {
@@ -791,8 +803,7 @@ impl PermissionTable {
         if !stored_turn.is_empty() && stored_turn != turn_id {
             return Err(PermissionError::Mismatch);
         }
-        let options: Vec<PermissionOption> =
-            serde_json::from_str(&options_json).unwrap_or_default();
+        let options = open_options(&storage, deployment_id, permission_id, options_blob);
         if !options.iter().any(|o| o.option_id == option_id) {
             return Err(PermissionError::OptionUnknown);
         }
@@ -893,17 +904,16 @@ impl PermissionTable {
             }
             let (turn_id, option_id) = {
                 let storage = self.ctx.storage()?;
-                let row: (String, String) = storage
+                let row: (String, Option<Vec<u8>>) = storage
                     .conn()
                     .query_row(
-                        "SELECT turn_id, options_json FROM permissions
+                        "SELECT turn_id, options_blob FROM permissions
                           WHERE origin = ?1 AND conversation_id = ?2 AND permission_id = ?3",
                         rusqlite::params![deployment_id, conversation_id, permission_id],
                         |row| Ok((row.get(0)?, row.get(1)?)),
                     )
                     .map_err(|e| sql("read permission", e))?;
-                let options: Vec<PermissionOption> =
-                    serde_json::from_str(&row.1).unwrap_or_default();
+                let options = open_options(&storage, deployment_id, &permission_id, row.1);
                 // The app answered; which option it picked is not in the runtime's "resolved"
                 // event, so the record says only that it was answered. `allow` is the first
                 // offered option, and the decision the browser is told is what the CLI was
@@ -1122,6 +1132,21 @@ fn sql(context: &str, e: rusqlite::Error) -> RuntimeError {
         context: context.to_string(),
         source: e,
     })
+}
+
+/// A prompt's offered options, opened from `options_blob` (S-47). A blob that is missing, cannot be
+/// opened or does not parse is no options — every answer to such a prompt is `OptionUnknown`.
+fn open_options(
+    storage: &crate::storage::Storage,
+    deployment_id: &str,
+    permission_id: &str,
+    blob: Option<Vec<u8>>,
+) -> Vec<PermissionOption> {
+    blob.and_then(|blob| {
+        storage.decrypt_blob(PERMISSIONS_TABLE, "options_blob", &[deployment_id, permission_id], &blob).ok()
+    })
+    .and_then(|bytes| serde_json::from_slice(&bytes).ok())
+    .unwrap_or_default()
 }
 
 /// `perm_` + 22 base64url characters = 128 bits (§1).
@@ -1990,5 +2015,43 @@ mod tests {
         ] {
             assert_eq!(mode_needs(mode), Elevation::Bypass, "{mode:?}");
         }
+    }
+
+    /// S-47. A prompt's tool name and offered options are sealed in its row like the rest of it:
+    /// nothing under the data folder holds them in clear, and they still read back — on the
+    /// snapshot, in `decide`'s option check and in the app's own claim.
+    #[test]
+    fn a_prompts_tool_name_and_options_are_sealed_at_rest() {
+        const TOOL: &str = "TOOL-CANARY-91fe";
+        const LABEL: &str = "OPTION-LABEL-CANARY-3c6b";
+        let (ctx, table) = table();
+        let offered = vec![PermissionOption { option_id: "allow".into(), label: LABEL.into() }];
+        let raised = RaisedPermission { tool_name: TOOL.into(), options: offered.clone(), ..raised() };
+        let InnerEvent::PermissionRequested(event) = table.raise(A, CONV, raised).expect("raise") else { panic!() };
+        // The WAL copied back into the main file, so both are looked at with what they hold.
+        let _ = ctx.storage().expect("storage").conn().query_row("PRAGMA wal_checkpoint(PASSIVE)", [], |_| Ok(()));
+        for canary in [TOOL, LABEL] {
+            let mut stack = vec![ctx.dir().to_path_buf()];
+            while let Some(dir) = stack.pop() {
+                for entry in std::fs::read_dir(&dir).expect("dir").flatten() {
+                    let path = entry.path();
+                    if path.is_dir() {
+                        stack.push(path);
+                    } else {
+                        let bytes = std::fs::read(&path).unwrap_or_default();
+                        assert!(!bytes.windows(canary.len()).any(|w| w == canary.as_bytes()), "{canary} in clear in {path:?}");
+                    }
+                }
+            }
+        }
+        let records = table.pending_records(A, CONV).expect("records");
+        assert_eq!((records[0].tool_name.as_str(), &records[0].options), (TOOL, &offered));
+        assert_eq!(
+            table.decide(A, CONV, &event.permission_id, &event.request_hash, "turn_1", "deny", Decision::Deny, Elevation::None),
+            Err(PermissionError::OptionUnknown),
+            "the sealed options are what an answer is checked against"
+        );
+        let claimed = table.claim_by_internal_ref(A, CONV, &serde_json::json!("req-42")).expect("claim").expect("open");
+        assert_eq!(claimed.option_id, "allow");
     }
 }

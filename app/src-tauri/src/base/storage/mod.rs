@@ -161,7 +161,7 @@ impl Storage {
         let db_path = dir.join(db::DB_FILE_NAME);
         let key = load_or_create_storage_key(secrets, &db_path)?;
         let install_id = device::device_install_id(secrets)?;
-        let conn = db::open(&db_path)?;
+        let conn = db::open(&db_path, &key)?;
 
         Ok(Storage {
             dir: dir.to_path_buf(),

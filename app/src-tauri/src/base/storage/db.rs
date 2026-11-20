@@ -33,6 +33,9 @@ use super::{random_bytes, StorageError};
 ///
 /// v2 (plan P4 §6): the tool loop's sealed history, the usage ledger and sealed secrets — one
 /// migration, written before the P4 lanes so that none of them edits this file.
+///
+/// v5 (security review S-47): the last two plaintext columns of `permissions`, sealed. A base step
+/// may carry a Rust half ([`BASE_SEALS`]) for what its SQL cannot do without the storage key.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Migration {
     pub version: i64,
@@ -40,8 +43,18 @@ pub struct Migration {
 }
 
 /// The base's schema steps.
-pub const BASE_MIGRATIONS: &[Migration] =
-    &[Migration { version: 1, sql: SCHEMA_V1 }, Migration { version: 2, sql: SCHEMA_V2 }];
+pub const BASE_MIGRATIONS: &[Migration] = &[
+    Migration { version: 1, sql: SCHEMA_V1 },
+    Migration { version: 2, sql: SCHEMA_V2 },
+    Migration { version: 5, sql: SCHEMA_V5 },
+];
+
+/// The Rust half of a base step: what its SQL cannot do because it needs the storage key — sealing
+/// values an earlier step kept in the clear. Runs right after the step's SQL, in its transaction.
+type Seal = fn(&Connection, &[u8; 32]) -> Result<(), StorageError>;
+
+/// The base steps that have a Rust half, by number.
+const BASE_SEALS: &[(i64, Seal)] = &[(5, seal_v5)];
 
 /// The SQLite file's name inside the app data directory.
 pub const DB_FILE_NAME: &str = "agent.sqlite3";
@@ -54,14 +67,17 @@ const BLOB_AAD_LABEL: &[u8] = b"SITKRELAY-DB-v2";
 /// AES-256-GCM nonce length.
 const NONCE_LEN: usize = 12;
 
+/// What [`encrypt_blob`] adds to a value: the nonce in front and the 128-bit tag behind.
+pub const SEAL_OVERHEAD: usize = NONCE_LEN + 16;
+
 /// Opens the database, sets the pragmas, and applies any missing step of the base and the app's
-/// feature.
-pub fn open(path: &Path) -> Result<Connection, StorageError> {
-    open_with(path, crate::feature::app().migrations)
+/// feature. `key` is the storage key, for a step that seals what an earlier one kept in the clear.
+pub fn open(path: &Path, key: &[u8; 32]) -> Result<Connection, StorageError> {
+    open_with(path, crate::feature::app().migrations, key)
 }
 
 /// [`open`] with the feature steps `feature`.
-pub fn open_with(path: &Path, feature: &[Migration]) -> Result<Connection, StorageError> {
+pub fn open_with(path: &Path, feature: &[Migration], key: &[u8; 32]) -> Result<Connection, StorageError> {
     // Security review S-20: created owner-only rather than by SQLite under the umask, which gives
     // its `-wal` and `-shm` the same mode. An existing file keeps its own; a failure here is left
     // for `Connection::open` to report.
@@ -96,8 +112,11 @@ pub fn open_with(path: &Path, feature: &[Migration]) -> Result<Connection, Stora
     // A busy second writer waits rather than failing outright. The lock file keeps this to threads
     // of one process, but the WAL checkpointer counts as a writer too.
     exec(&conn, "PRAGMA busy_timeout=5000")?;
+    // S-47: a value sealed in place, a dropped column and a deleted row are overwritten with zeros
+    // rather than left readable in the file's free space.
+    exec(&conn, "PRAGMA secure_delete=ON")?;
 
-    migrate_with(&conn, feature)?;
+    migrate_with(&conn, feature, key)?;
     Ok(conn)
 }
 
@@ -110,8 +129,8 @@ fn exec(conn: &Connection, sql: &str) -> Result<(), StorageError> {
 
 /// Applies every step of the base and the app's feature that the file has not recorded. Idempotent:
 /// running it on an up-to-date database does nothing.
-pub fn migrate(conn: &Connection) -> Result<(), StorageError> {
-    migrate_with(conn, crate::feature::app().migrations)
+pub fn migrate(conn: &Connection, key: &[u8; 32]) -> Result<(), StorageError> {
+    migrate_with(conn, crate::feature::app().migrations, key)
 }
 
 /// The base's steps and `feature`'s, in order of their numbers. Two with one number are refused.
@@ -128,7 +147,7 @@ pub fn steps(feature: &[Migration]) -> Result<Vec<Migration>, StorageError> {
 }
 
 /// [`migrate`] with the feature steps `feature`.
-pub fn migrate_with(conn: &Connection, feature: &[Migration]) -> Result<(), StorageError> {
+pub fn migrate_with(conn: &Connection, feature: &[Migration], key: &[u8; 32]) -> Result<(), StorageError> {
     let steps = steps(feature)?;
     exec(
         conn,
@@ -155,11 +174,17 @@ pub fn migrate_with(conn: &Connection, feature: &[Migration]) -> Result<(), Stor
         )));
     }
 
+    let mut sealed = false;
     for step in steps.iter().filter(|step| !recorded.contains(&step.version)) {
+        // A base step's Rust half. Two steps with one number were refused above, so the number
+        // alone says this is the base's step.
+        let seal = BASE_SEALS.iter().find(|(version, _)| *version == step.version).map(|(_, seal)| *seal);
         // One transaction per step: a crash halfway must not leave half a schema behind a recorded
         // version.
         exec(conn, "BEGIN IMMEDIATE")?;
-        let applied = exec(conn, step.sql).and_then(|()| record(conn, step.version));
+        let applied = exec(conn, step.sql)
+            .and_then(|()| seal.map_or(Ok(()), |seal| seal(conn, key)))
+            .and_then(|()| record(conn, step.version));
         match applied {
             Ok(()) => exec(conn, "COMMIT")?,
             Err(e) => {
@@ -167,6 +192,13 @@ pub fn migrate_with(conn: &Connection, feature: &[Migration]) -> Result<(), Stor
                 return Err(e);
             }
         }
+        sealed |= seal.is_some();
+    }
+    if sealed {
+        // What a sealing step replaced is still in the main file until the WAL is copied back over
+        // it, and in the WAL's older frames until the WAL is truncated.
+        conn.query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |_| Ok(()))
+            .map_err(|e| StorageError::Sqlite { context: "PRAGMA wal_checkpoint".into(), source: e })?;
     }
 
     Ok(())
@@ -348,6 +380,52 @@ CREATE TABLE secrets (
 );
 ";
 
+/// v5 (security review S-47). The base's next free number when it was written; the app's feature
+/// numbers its own steps in the same sequence.
+///
+/// `permissions.options_json` (the choices offered, with their labels) and `permissions.tool_name`
+/// were the table's last plaintext columns. Both become sealed columns, `options_blob` and
+/// `tool_name_blob`, with `(origin, permission_id)` in the associated data like the table's other
+/// four. Neither is ever compared in SQL — a prompt is found by its ids and read whole — so no
+/// lookup column takes their place. The SQL adds the sealed columns; [`seal_v5`] seals what rows
+/// already hold and drops the plaintext pair.
+const SCHEMA_V5: &str = "
+ALTER TABLE permissions ADD COLUMN options_blob BLOB;
+ALTER TABLE permissions ADD COLUMN tool_name_blob BLOB;
+";
+
+/// v5's Rust half: every row's `options_json` and `tool_name` sealed into the new columns, then the
+/// two plaintext columns dropped. `secure_delete` (set in [`open_with`]) zeroes what they held.
+fn seal_v5(conn: &Connection, key: &[u8; 32]) -> Result<(), StorageError> {
+    let sqlite = |context: &str| {
+        let context = context.to_string();
+        move |source| StorageError::Sqlite { context, source }
+    };
+    let rows: Vec<(String, String, String, String)> = conn
+        .prepare("SELECT origin, permission_id, options_json, tool_name FROM permissions")
+        .and_then(|mut stmt| {
+            stmt.query_map([], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)))?
+                .collect::<Result<_, _>>()
+        })
+        .map_err(sqlite("v5: read permissions"))?;
+    for (origin, permission_id, options, tool_name) in rows {
+        let pk = [origin.as_str(), permission_id.as_str()];
+        let options_blob = encrypt_blob(key, "permissions", "options_blob", &pk, options.as_bytes())?;
+        let tool_name_blob = encrypt_blob(key, "permissions", "tool_name_blob", &pk, tool_name.as_bytes())?;
+        conn.execute(
+            "UPDATE permissions SET options_blob = ?3, tool_name_blob = ?4
+              WHERE origin = ?1 AND permission_id = ?2",
+            rusqlite::params![origin, permission_id, options_blob, tool_name_blob],
+        )
+        .map_err(sqlite("v5: seal a permission"))?;
+    }
+    exec(
+        conn,
+        "ALTER TABLE permissions DROP COLUMN options_json;
+         ALTER TABLE permissions DROP COLUMN tool_name;",
+    )
+}
+
 /// Associated data for one blob: the label, the table, the column and the row's primary key, each
 /// length-prefixed so the pieces cannot run together.
 ///
@@ -441,6 +519,9 @@ mod tests {
         [fill; 32]
     }
 
+    /// The storage key the schema tests open with.
+    const KEY: [u8; 32] = [9; 32];
+
     fn columns(conn: &Connection, table: &str) -> Vec<String> {
         let mut stmt = conn
             .prepare(&format!("PRAGMA table_info({table})"))
@@ -507,7 +588,7 @@ mod tests {
         let dir = tempfile::tempdir().expect("temp dir");
         let path = dir.path().join(DB_FILE_NAME);
 
-        let conn = open_with(&path, &[]).expect("first open");
+        let conn = open_with(&path, &[], &KEY).expect("first open");
         assert_eq!(table_names(&conn), BASE_TABLES);
         // Plan P3 §2.2: every table leads with `origin`, and the plaintext columns the restart
         // dropped or sealed are gone. `secrets` is app-wide, like the runners it holds keys for.
@@ -521,17 +602,20 @@ mod tests {
             "kind" | "project_id" | "issue_id" | "shared" | "account_user_id"
         )));
         assert!(columns(&conn, "conversations").contains(&"context_blob".to_string()));
-        assert!(!columns(&conn, "permissions").iter().any(|c| c == "summary" || c == "expires_at"));
+        assert!(!columns(&conn, "permissions").iter().any(|c| matches!(
+            c.as_str(),
+            "summary" | "expires_at" | "options_json" | "tool_name"
+        )));
         assert!(!columns(&conn, "workspaces").iter().any(|c| c == "meta_json" || c == "org_id"));
         assert!(!columns(&conn, "attachments").iter().any(|c| c == "name"));
-        assert_eq!(versions(&conn), [1, 2]);
+        assert_eq!(versions(&conn), [1, 2, 5]);
 
         // Idempotent in the same connection and across a reopen: neither adds a second row.
-        migrate_with(&conn, &[]).expect("rerun in place");
+        migrate_with(&conn, &[], &KEY).expect("rerun in place");
         drop(conn);
-        let conn = open_with(&path, &[]).expect("reopen");
-        migrate_with(&conn, &[]).expect("rerun after reopen");
-        assert_eq!(versions(&conn), [1, 2]);
+        let conn = open_with(&path, &[], &KEY).expect("reopen");
+        migrate_with(&conn, &[], &KEY).expect("rerun after reopen");
+        assert_eq!(versions(&conn), [1, 2, 5]);
         assert_eq!(table_names(&conn), BASE_TABLES);
     }
 
@@ -541,8 +625,8 @@ mod tests {
         let dir = tempfile::tempdir().expect("temp dir");
         let path = dir.path().join(DB_FILE_NAME);
         let feature = crate::feature::TEST_FEATURE.migrations;
-        let conn = open_with(&path, feature).expect("open");
-        assert_eq!(versions(&conn), [1, 2, 3]);
+        let conn = open_with(&path, feature, &KEY).expect("open");
+        assert_eq!(versions(&conn), [1, 2, 3, 5]);
         let mut tables: Vec<&str> = BASE_TABLES.to_vec();
         tables.push("cards");
         tables.sort_unstable();
@@ -551,10 +635,10 @@ mod tests {
         // A base-only file gains the feature's step on its next open, and keeps its rows.
         let dir = tempfile::tempdir().expect("temp dir");
         let path = dir.path().join(DB_FILE_NAME);
-        left_at(&path, BASE_MIGRATIONS);
+        left_at(&path, &BASE_MIGRATIONS[..2]);
         with_origins(&Connection::open(&path).expect("raw"), &["https://a.test"]);
-        let conn = open_with(&path, feature).expect("open migrates");
-        assert_eq!(versions(&conn), [1, 2, 3]);
+        let conn = open_with(&path, feature, &KEY).expect("open migrates");
+        assert_eq!(versions(&conn), [1, 2, 3, 5]);
         let origins: i64 = conn.query_row("SELECT COUNT(*) FROM origins", [], |r| r.get(0)).expect("count");
         assert_eq!(origins, 1);
     }
@@ -565,14 +649,14 @@ mod tests {
     fn a_step_below_the_highest_recorded_one_still_runs() {
         let dir = tempfile::tempdir().expect("temp dir");
         let path = dir.path().join(DB_FILE_NAME);
-        let late = [Migration { version: 5, sql: "CREATE TABLE late (id TEXT PRIMARY KEY NOT NULL);" }];
-        open_with(&path, &late).expect("open at v5");
-        let both = [late[0], Migration { version: 4, sql: "CREATE TABLE gap (id TEXT PRIMARY KEY NOT NULL);" }];
-        let conn = open_with(&path, &both).expect("reopen");
-        assert_eq!(versions(&conn), [1, 2, 4, 5]);
+        let late = [Migration { version: 7, sql: "CREATE TABLE late (id TEXT PRIMARY KEY NOT NULL);" }];
+        open_with(&path, &late, &KEY).expect("open at v7");
+        let both = [late[0], Migration { version: 6, sql: "CREATE TABLE gap (id TEXT PRIMARY KEY NOT NULL);" }];
+        let conn = open_with(&path, &both, &KEY).expect("reopen");
+        assert_eq!(versions(&conn), [1, 2, 5, 6, 7]);
         assert!(table_names(&conn).contains(&"gap".to_string()));
         drop(conn);
-        assert_eq!(versions(&open_with(&path, &both).expect("again")), [1, 2, 4, 5]);
+        assert_eq!(versions(&open_with(&path, &both, &KEY).expect("again")), [1, 2, 5, 6, 7]);
     }
 
     /// Two steps with one number, or a feature step numbered like the base's, are refused before the
@@ -586,8 +670,8 @@ mod tests {
         assert!(matches!(steps(&[Migration { version: 0, sql: "SELECT 1;" }]), Err(StorageError::Schema(_))));
         let dir = tempfile::tempdir().expect("temp dir");
         let path = dir.path().join(DB_FILE_NAME);
-        assert!(matches!(open_with(&path, &twice), Err(StorageError::Schema(_))));
-        assert_eq!(steps(&[]).expect("base").iter().map(|s| s.version).collect::<Vec<_>>(), [1, 2]);
+        assert!(matches!(open_with(&path, &twice, &KEY), Err(StorageError::Schema(_))));
+        assert_eq!(steps(&[]).expect("base").iter().map(|s| s.version).collect::<Vec<_>>(), [1, 2, 5]);
     }
 
     /// A file made by the P3 build (schema v1) gains the three v2 tables on its next open, keeps its
@@ -598,8 +682,8 @@ mod tests {
         let path = dir.path().join(DB_FILE_NAME);
         left_at(&path, &BASE_MIGRATIONS[..1]);
         with_origins(&Connection::open(&path).expect("raw"), &["https://a.test"]);
-        let conn = open_with(&path, &[]).expect("open migrates");
-        assert_eq!(versions(&conn), [1, 2]);
+        let conn = open_with(&path, &[], &KEY).expect("open migrates");
+        assert_eq!(versions(&conn), [1, 2, 5]);
         let origins: i64 = conn
             .query_row("SELECT COUNT(*) FROM origins", [], |r| r.get(0))
             .expect("count");
@@ -609,12 +693,62 @@ mod tests {
         }
     }
 
+    /// S-47. A v2 file whose permission rows hold their options and tool name in the clear opens with
+    /// both sealed under the row's own key and column, the plaintext columns gone, and neither value
+    /// left anywhere in the folder — the database, its WAL or its free pages.
+    #[test]
+    fn v5_seals_the_permissions_left_in_the_clear_by_v2() {
+        const OPTIONS: &str = r#"[{"optionId":"allow","label":"OPTIONS-CANARY-5e1a"}]"#;
+        const TOOL: &str = "TOOL-CANARY-c07d";
+        let dir = tempfile::tempdir().expect("temp dir");
+        let path = dir.path().join(DB_FILE_NAME);
+        left_at(&path, &BASE_MIGRATIONS[..2]);
+        {
+            let raw = Connection::open(&path).expect("raw");
+            with_origins(&raw, &["https://a.test"]);
+            raw.execute(
+                "INSERT INTO permissions (origin, permission_id, conversation_id, request_hash, options_json, tool_name)
+                 VALUES ('https://a.test', 'perm-1', 'conv-1', 'h', ?1, ?2)",
+                rusqlite::params![OPTIONS, TOOL],
+            )
+            .expect("a v2 row");
+        }
+        let in_clear = |canary: &str| {
+            std::fs::read_dir(dir.path())
+                .expect("dir")
+                .flatten()
+                .filter(|e| std::fs::read(e.path()).unwrap_or_default().windows(canary.len()).any(|w| w == canary.as_bytes()))
+                .map(|e| e.path())
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(in_clear(TOOL).len(), 1, "the v2 file holds it in clear before the step");
+
+        let conn = open_with(&path, &[], &KEY).expect("open migrates");
+        assert_eq!(versions(&conn), [1, 2, 5]);
+        let cols = columns(&conn, "permissions");
+        assert!(!cols.iter().any(|c| c == "options_json" || c == "tool_name"), "{cols:?}");
+        let (options, tool): (Vec<u8>, Vec<u8>) = conn
+            .query_row("SELECT options_blob, tool_name_blob FROM permissions", [], |r| Ok((r.get(0)?, r.get(1)?)))
+            .expect("the sealed pair");
+        let pk = ["https://a.test", "perm-1"];
+        assert_eq!(decrypt_blob(&KEY, "permissions", "options_blob", &pk, &options).unwrap(), OPTIONS.as_bytes());
+        assert_eq!(decrypt_blob(&KEY, "permissions", "tool_name_blob", &pk, &tool).unwrap(), TOOL.as_bytes());
+        assert!(matches!(decrypt_blob(&KEY, "permissions", "options_blob", &pk, &tool), Err(StorageError::Crypto)));
+        for canary in [TOOL, "OPTIONS-CANARY-5e1a"] {
+            assert_eq!(in_clear(canary), Vec::<std::path::PathBuf>::new(), "{canary} after the step");
+        }
+        drop(conn);
+        for canary in [TOOL, "OPTIONS-CANARY-5e1a"] {
+            assert_eq!(in_clear(canary), Vec::<std::path::PathBuf>::new(), "{canary} after close");
+        }
+    }
+
     /// The ledger's `kind` is one of two words, and removing an origin takes its history and its
     /// ledger rows with it, as it does every other row of that origin.
     #[test]
     fn the_v2_tables_hang_off_their_origin() {
         let dir = tempfile::tempdir().expect("temp dir");
-        let conn = open_with(&dir.path().join(DB_FILE_NAME), &[]).expect("open");
+        let conn = open_with(&dir.path().join(DB_FILE_NAME), &[], &KEY).expect("open");
         with_origins(&conn, &["https://a.test"]);
         conn.execute(
             "INSERT INTO model_messages (origin, conversation_id, idx, body_blob)
@@ -650,25 +784,25 @@ mod tests {
     fn a_database_with_a_step_this_build_lacks_is_refused() {
         let dir = tempfile::tempdir().expect("temp dir");
         let path = dir.path().join(DB_FILE_NAME);
-        let conn = open_with(&path, &[]).expect("open");
+        let conn = open_with(&path, &[], &KEY).expect("open");
         conn.execute(
             "INSERT INTO schema_migrations (version, applied_at) VALUES (?1, datetime('now'))",
             rusqlite::params![99],
         )
         .expect("a newer version");
         drop(conn);
-        assert!(matches!(open_with(&path, &[]), Err(StorageError::Schema(_))));
+        assert!(matches!(open_with(&path, &[], &KEY), Err(StorageError::Schema(_))));
 
         let dir = tempfile::tempdir().expect("temp dir");
         let path = dir.path().join(DB_FILE_NAME);
-        drop(open_with(&path, crate::feature::TEST_FEATURE.migrations).expect("with the feature"));
-        assert!(matches!(open_with(&path, &[]), Err(StorageError::Schema(_))), "the feature's step is not this build's");
+        drop(open_with(&path, crate::feature::TEST_FEATURE.migrations, &KEY).expect("with the feature"));
+        assert!(matches!(open_with(&path, &[], &KEY), Err(StorageError::Schema(_))), "the feature's step is not this build's");
     }
 
     #[test]
     fn pragmas_are_set() {
         let dir = tempfile::tempdir().expect("temp dir");
-        let conn = open_with(&dir.path().join(DB_FILE_NAME), &[]).expect("open");
+        let conn = open_with(&dir.path().join(DB_FILE_NAME), &[], &KEY).expect("open");
 
         let mode: String = conn
             .query_row("PRAGMA journal_mode", [], |r| r.get(0))
@@ -768,7 +902,7 @@ mod tests {
     #[test]
     fn a_command_id_is_unique_per_origin_not_globally() {
         let dir = tempfile::tempdir().expect("temp dir");
-        let conn = open_with(&dir.path().join(DB_FILE_NAME), &[]).expect("open");
+        let conn = open_with(&dir.path().join(DB_FILE_NAME), &[], &KEY).expect("open");
         with_origins(&conn, &["https://a.test", "https://b.test"]);
 
         let insert_command = |origin: &str| {
@@ -792,7 +926,7 @@ mod tests {
     #[test]
     fn a_workspace_key_is_unique_per_origin() {
         let dir = tempfile::tempdir().expect("temp dir");
-        let conn = open_with(&dir.path().join(DB_FILE_NAME), &[]).expect("open");
+        let conn = open_with(&dir.path().join(DB_FILE_NAME), &[], &KEY).expect("open");
         with_origins(&conn, &["https://a.test", "https://b.test"]);
         let insert = |origin: &str, id: &str| {
             conn.execute(
@@ -809,7 +943,7 @@ mod tests {
     #[test]
     fn deleting_an_origin_takes_its_rows_with_it() {
         let dir = tempfile::tempdir().expect("temp dir");
-        let conn = open_with(&dir.path().join(DB_FILE_NAME), &[]).expect("open");
+        let conn = open_with(&dir.path().join(DB_FILE_NAME), &[], &KEY).expect("open");
         with_origins(&conn, &["https://a.test"]);
         conn.execute(
             "INSERT INTO commands (origin, command_id, conversation_id, received_at, state)

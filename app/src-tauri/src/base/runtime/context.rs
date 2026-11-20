@@ -226,10 +226,13 @@ pub trait RuntimeContext: Send + Sync {
     /// `sessions::load_settings` today. That back-reference is the one edge that would force
     /// RLY-1-4 and RLY-1-5 to be done in sequence (inventory §3); going through the context breaks
     /// it. `deployment_id` is accepted because D8 lists the mapping side of this as server-scoped,
-    /// but the settings file itself is app-wide, so today every server gets the same answer.
+    /// but the setting itself is app-wide, so today every server gets the same answer.
+    ///
+    /// Read from its sealed row ([`stored_default_cwd`]), not the settings file (S-47). Takes the
+    /// storage lock: not for a caller that holds it.
     fn default_cwd(&self, deployment_id: &str) -> Option<PathBuf> {
         let _ = deployment_id;
-        read_default_cwd(&self.app_file(AppFile::Settings))
+        stored_default_cwd(self).ok().flatten().map(PathBuf::from)
     }
 
     /// The tool host this origin's conversations get right now (plan P4 §1.4), or none.
@@ -345,22 +348,46 @@ fn hex_upper(nibble: u8) -> char {
         .to_ascii_uppercase()
 }
 
-/// Reads `session.defaultCwd` out of the settings file.
-///
-/// The shape is the desktop app's (`{ "session": { "defaultCwd": … } }`) because that is the file
-/// RLY-1-4's ported `sessions::load_settings` reads and what "설정 가져오기" copies. A missing
-/// file, unreadable file, unparseable file or blank value all mean the same thing — the app
-/// decides — so they all answer `None`.
-pub fn read_default_cwd(settings_path: &Path) -> Option<PathBuf> {
-    let text = std::fs::read_to_string(settings_path).ok()?;
-    let value: serde_json::Value = serde_json::from_str(&text).ok()?;
-    let raw = value.get("session")?.get("defaultCwd")?.as_str()?;
-    let trimmed = raw.trim();
-    if trimmed.is_empty() {
-        None
-    } else {
-        Some(PathBuf::from(trimmed))
-    }
+/// The `secrets` row (scope `app`) that holds `session.defaultCwd` (S-47). App-wide, like the
+/// settings file it used to sit in in the clear: an absolute path names the user and their work.
+pub const DEFAULT_CWD_SECRET: &str = "settings/defaultCwd";
+
+/// `session.defaultCwd`, from its sealed row — after moving a plaintext one out of the settings file
+/// ([`seal_plaintext_default_cwd`]). `None` when there is none or it is blank: the app decides.
+pub fn stored_default_cwd<C: RuntimeContext + ?Sized>(ctx: &C) -> Result<Option<String>, RuntimeError> {
+    seal_plaintext_default_cwd(ctx)?;
+    let storage = ctx.storage()?;
+    let value = crate::storage::sealed_secrets::get(&storage, "app", DEFAULT_CWD_SECRET).map_err(StorageError::from)?;
+    Ok(value.filter(|v| !v.trim().is_empty()))
+}
+
+/// Seals `value` as `session.defaultCwd`; `None` or blank removes it.
+pub fn store_default_cwd<C: RuntimeContext + ?Sized>(ctx: &C, value: Option<&str>) -> Result<(), RuntimeError> {
+    let storage = ctx.storage()?;
+    let stored = match value.map(str::trim).filter(|v| !v.is_empty()) {
+        Some(value) => crate::storage::sealed_secrets::put(&storage, "app", DEFAULT_CWD_SECRET, value),
+        None => crate::storage::sealed_secrets::delete(&storage, "app", DEFAULT_CWD_SECRET),
+    };
+    stored.map_err(|e| RuntimeError::Storage(e.into()))
+}
+
+/// Moves a `session.defaultCwd` that a build before S-47's fix (or a copied desktop settings file —
+/// the shape is the desktop app's) left in the settings file into its sealed row, then takes it out
+/// of the file. Once: the file no longer holds it afterwards. A blank one clears the setting, as it
+/// meant. Answers whether there was one. Run at start-up and before every read.
+pub fn seal_plaintext_default_cwd<C: RuntimeContext + ?Sized>(ctx: &C) -> Result<bool, RuntimeError> {
+    let path = ctx.app_file(AppFile::Settings);
+    let Ok(text) = std::fs::read_to_string(&path) else { return Ok(false) };
+    let Ok(mut file) = serde_json::from_str::<serde_json::Value>(&text) else { return Ok(false) };
+    let Some(session) = file.get_mut("session").and_then(|s| s.as_object_mut()) else { return Ok(false) };
+    let Some(plain) = session.remove("defaultCwd") else { return Ok(false) };
+    store_default_cwd(ctx, plain.as_str())?;
+    let io = |e: std::io::Error| RuntimeError::Storage(StorageError::Io { path: path.clone(), source: e });
+    // Write-then-rename, as `sessions::save_settings` writes this file.
+    let tmp = path.with_extension("json.tmp");
+    std::fs::write(&tmp, serde_json::to_string_pretty(&file).unwrap_or_default()).map_err(io)?;
+    std::fs::rename(&tmp, &path).map_err(io)?;
+    Ok(true)
 }
 
 #[cfg(test)]
@@ -451,22 +478,34 @@ mod tests {
         );
     }
 
+    /// S-47. The default folder is a sealed row; one a settings file still holds in clear is moved
+    /// into it at the first read and taken out of the file, which keeps its other keys.
     #[test]
-    fn default_cwd_is_none_without_a_settings_file_and_some_with_one() {
-        let dir = tempfile::tempdir().expect("temp dir");
-        let path = dir.path().join("settings.json");
-        assert_eq!(read_default_cwd(&path), None, "no file at all");
+    fn default_cwd_is_sealed_and_a_plaintext_one_moves_out_of_the_settings_file() {
+        let ctx = crate::runtime::test_ctx::InMemoryRuntimeContext::new();
+        let path = ctx.app_file(AppFile::Settings);
+        assert_eq!(ctx.default_cwd("https://a.test"), None, "no file at all");
 
         std::fs::write(&path, r#"{"session":{"idleTimeoutMin":30}}"#).unwrap();
-        assert_eq!(read_default_cwd(&path), None, "file without the key");
+        assert_eq!(ctx.default_cwd("https://a.test"), None, "file without the key");
+
+        std::fs::write(&path, r#"{"session":{"idleTimeoutMin":30,"defaultCwd":"/work/CANARY-cwd"},"device":{"name":"x"}}"#).unwrap();
+        assert_eq!(ctx.default_cwd("https://a.test"), Some(PathBuf::from("/work/CANARY-cwd")), "moved, then read");
+        let text = std::fs::read_to_string(&path).unwrap();
+        assert!(!text.contains("CANARY-cwd"), "{text}");
+        let file: serde_json::Value = serde_json::from_str(&text).unwrap();
+        assert_eq!(file["session"]["idleTimeoutMin"], 30);
+        assert_eq!(file["device"]["name"], "x");
+        assert!(!seal_plaintext_default_cwd(&ctx).unwrap(), "once");
+        assert_eq!(stored_default_cwd(&ctx).unwrap().as_deref(), Some("/work/CANARY-cwd"), "still there");
 
         std::fs::write(&path, r#"{"session":{"defaultCwd":"   "}}"#).unwrap();
-        assert_eq!(read_default_cwd(&path), None, "blank means the app decides");
+        assert_eq!(ctx.default_cwd("https://a.test"), None, "blank means the app decides");
 
-        std::fs::write(&path, r#"{"session":{"defaultCwd":"/work/trees"}}"#).unwrap();
-        assert_eq!(read_default_cwd(&path), Some(PathBuf::from("/work/trees")));
-
+        store_default_cwd(&ctx, Some("/work/trees")).unwrap();
         std::fs::write(&path, "not json").unwrap();
-        assert_eq!(read_default_cwd(&path), None, "unparseable is not a panic");
+        assert_eq!(ctx.default_cwd("https://a.test"), Some(PathBuf::from("/work/trees")), "the file is not read for it");
+        store_default_cwd(&ctx, None).unwrap();
+        assert_eq!(ctx.default_cwd("https://a.test"), None);
     }
 }

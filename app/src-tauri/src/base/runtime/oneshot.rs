@@ -253,6 +253,18 @@ impl Oneshot {
         conversation_id: &str,
         input: PromptInput,
     ) -> Result<serde_json::Value, String> {
+        self.prompt_keeping(deployment_id, conversation_id, input, None)
+    }
+
+    /// [`prompt`](Self::prompt), keeping `copies` — the plaintext copies of the prompt's attachments
+    /// (S-18) — until the turn is over, however it ends; a prompt that is refused drops them now.
+    pub fn prompt_keeping(
+        self: &Arc<Self>,
+        deployment_id: &str,
+        conversation_id: &str,
+        input: PromptInput,
+        copies: Option<super::attachments::TurnCopies>,
+    ) -> Result<serde_json::Value, String> {
         let turn_id = new_turn_id();
         let cancel = {
             let mut state = self.state.lock().expect("oneshot lock");
@@ -278,6 +290,7 @@ impl Oneshot {
         tokio::spawn(async move {
             me.run_turn(&deployment, &conversation, input, &started, cancel)
                 .await;
+            drop(copies);
             if let Some(entry) = me
                 .state
                 .lock()

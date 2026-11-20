@@ -602,6 +602,19 @@ pub fn run() {
             if swept > 0 {
                 eprintln!("[relay] 남은 단발 실행 폴더 {swept}개를 지웠습니다");
             }
+            // What an earlier build kept in the clear in the data folder, sealed before anything reads
+            // it (security review S-47, S-18): the default working folder in `settings.json`, and the
+            // attachment files.
+            if let Err(e) = runtime::context::seal_plaintext_default_cwd(runtime_ref.as_ref()) {
+                eprintln!("[relay] 기본 작업 폴더를 봉인하지 못했습니다: {e}");
+            }
+            match runtime::attachments::seal_plaintext_files(runtime_ref.as_ref()) {
+                Ok((0, 0)) => {}
+                Ok((sealed, removed)) => {
+                    eprintln!("[relay] 평문 첨부 {sealed}개를 봉인하고 {removed}개를 지웠습니다")
+                }
+                Err(e) => eprintln!("[relay] 평문 첨부 봉인 실패: {e}"),
+            }
             // Records de-duplication no longer needs (P3 verification F2): a day-old control result,
             // or one whose conversation is gone, would otherwise be kept and replayable forever.
             match runtime::dedupe::prune_stale_records(runtime_ref.as_ref()) {

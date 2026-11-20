@@ -442,10 +442,14 @@ async fn a_whole_session_runs_with_no_window_and_no_browser() {
     assert_eq!(finished.native_session_id.as_deref(), Some("sess-fake-runner-1"));
     assert_eq!(finished.context_window, Some(200_000));
 
-    // ---- (c) no plaintext copy (S-18, Q5) ----
+    // ---- (c) no plaintext copy (S-18, Q5, S-47) ----
     // v1 appended the raw CLI stream and every prompt to `sessions/<id>/stream.jsonl`. Nothing reads
     // it; the parsed stream is the sealed `events` table. So neither a prompt nor the agent's text
-    // is anywhere in clear under the data directory, `index.json` included.
+    // is anywhere in clear under the data directory, `index.json` included — nor the default
+    // folder `register` wrote into `settings.json` in clear, as an earlier build did: the session
+    // started there, and reading it moved it into its sealed row (S-47).
+    let work = ctx.work().to_string_lossy().into_owned();
+    assert_eq!(ctx.default_cwd(DEPLOYMENT).map(|p| p.to_string_lossy().into_owned()), Some(work.clone()));
     let mut stack = vec![ctx.path().to_path_buf()];
     while let Some(dir) = stack.pop() {
         for entry in std::fs::read_dir(&dir).expect("read dir").flatten() {
@@ -456,7 +460,7 @@ async fn a_whole_session_runs_with_no_window_and_no_browser() {
             }
             assert_ne!(path.file_name().and_then(|n| n.to_str()), Some("stream.jsonl"), "{path:?}");
             let bytes = std::fs::read(&path).unwrap_or_default();
-            for canary in ["ask-permission", "turn 2 complete"] {
+            for canary in ["ask-permission", "turn 2 complete", work.as_str()] {
                 assert!(
                     !bytes.windows(canary.len()).any(|w| w == canary.as_bytes()),
                     "{canary:?} is in clear in {path:?}"
