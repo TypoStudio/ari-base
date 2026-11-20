@@ -1,6 +1,6 @@
 // The notes card on the real adapter (P5), against the app played by `DeviceDouble` and the real
-// server/ with token auth: the agent's add_note refreshing the list (F5), "talk" starting a
-// conversation about a note, and "summarise" over runners.ask (F6).
+// server/ with token auth: the agent's add_note at /api/mcp refreshing the list (F5), "talk" starting
+// a conversation about a note, and "summarise" over runners.ask (F6).
 import { afterAll, beforeAll, expect, test, vi } from 'vitest'
 import { fireEvent, screen, waitFor, within } from '@testing-library/react'
 import type { AgentSide } from '../../src/base/agent/agent'
@@ -31,12 +31,16 @@ test('the agent finishing add_note in a live conversation refreshes the notes (F
   // event recorded before it is read, and a call the snapshot already holds is history, which never
   // calls onToolDone. Recording earlier made this test fail whenever the read came late.
   await waitFor(() => expect(dev.snapshotReads.slice(reads)).toContain(LIVE), SLOW)
-  // What the tool does on the server, and then the events the app records for the call.
-  await addNote({ title: '에이전트가 남긴 메모' })
+  // The call as the app's tool host makes it on the server (an `mcp` token at /api/mcp), and then the
+  // events the app records for it — the same name and `source: "host"` that the app's own test of this
+  // call asserts (app/src-tauri/tests/toolhost.rs, an_http_conversation_calls_add_note_on_the_real_server;
+  // fixture variants/conversation.tool-call.host).
+  const input = { title: '에이전트가 남긴 메모' }
+  const result = await server.callTool('add_note', input)
+  expect(result.isError).toBeUndefined()
   expect(screen.queryByText('에이전트가 남긴 메모')).toBeNull()
-  // `source: "host"` — the app's tool host answered (fixture variants/conversation.tool-call.host).
-  dev.record(LIVE, { type: 'conversation.tool-call', turnId: 'turn_a', toolUseId: 'toolu_1', name: 'add_note', input: { title: '에이전트가 남긴 메모' }, source: 'host' })
-  dev.record(LIVE, { type: 'conversation.tool-result', turnId: 'turn_a', toolUseId: 'toolu_1', ok: true, text: '{"id":1}' })
+  dev.record(LIVE, { type: 'conversation.tool-call', turnId: 'turn_a', toolUseId: 'toolu_1', name: 'add_note', input, source: 'host' })
+  dev.record(LIVE, { type: 'conversation.tool-result', turnId: 'turn_a', toolUseId: 'toolu_1', ok: true, text: JSON.stringify(result.structuredContent) })
 
   expect(await screen.findByText('에이전트가 남긴 메모', {}, SLOW)).toBeTruthy()
 })

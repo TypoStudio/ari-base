@@ -686,7 +686,11 @@ async fn an_http_conversation_calls_add_note_on_the_real_server() {
     let ended = turn_ended(&harness).await;
     assert_eq!(ended["outcome"], "completed", "{ended}");
     assert_eq!(notes(), ["장보기"], "the note is in the server's database");
+    // What a page hears (F5): the web's `onToolDone('add_note')` takes a call by this bare name and `source: "host"`.
+    let call = &events_of(&harness, "conversation.tool-call")[0];
+    assert_eq!((&call["name"], &call["source"]), (&serde_json::json!("add_note"), &serde_json::json!("host")), "{call}");
     let result = &events_of(&harness, "conversation.tool-result")[0];
+    assert_eq!(result["toolUseId"], call["toolUseId"], "{result}");
     assert_eq!(result["ok"], true, "{result}");
     let text: String = events_of(&harness, "conversation.delta").iter().map(|d| d["textDelta"].as_str().unwrap_or("").to_string()).collect();
     assert!(text.contains("메모를 남겼습니다."), "{text}");

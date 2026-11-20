@@ -20,11 +20,11 @@ export function renderApp(agent: AgentSide, at = '/', lang: Lang = 'ko', cards?:
 
 export const SECRET = crypto.randomBytes(32).toString('hex')
 
-/** An HS256 token the way the app signs one for its standalone server's windows. */
-export function signToken(expiresIn = 300) {
+/** An HS256 token the way the app signs one: `web` for its standalone server's windows, `mcp` for its tool calls. */
+export function signToken(expiresIn = 300, aud: 'web' | 'mcp' = 'web') {
   const b64 = (v: unknown) => Buffer.from(JSON.stringify(v)).toString('base64url')
   const now = Math.floor(Date.now() / 1000)
-  const body = `${b64({ alg: 'HS256', typ: 'JWT' })}.${b64({ sub: 'local', aud: 'web', iat: now, exp: now + expiresIn })}`
+  const body = `${b64({ alg: 'HS256', typ: 'JWT' })}.${b64({ sub: 'local', aud, iat: now, exp: now + expiresIn })}`
   return `${body}.${crypto.createHmac('sha256', SECRET).update(body).digest('base64url')}`
 }
 
@@ -32,6 +32,8 @@ export interface TestServer {
   origin: string
   /** A fetch that sends `/api/...` to this server, for `vi.stubGlobal('fetch', …)`. */
   fetch: typeof fetch
+  /** One `tools/call` at `/api/mcp`, as the app's tool host makes it with an `mcp` token (2025 era, no handshake). */
+  callTool: (name: string, args: Record<string, unknown>) => Promise<{ isError?: boolean; structuredContent?: Record<string, unknown> }>
   stop: () => Promise<void>
 }
 
@@ -56,9 +58,20 @@ export async function startServer(): Promise<TestServer> {
     child.once('exit', (code) => reject(new Error(`server exited ${code}`)))
   })
   const exited = new Promise<void>((r) => child.once('exit', () => r()))
+  const fetch = nodeFetch(ready.port)
   return {
     origin: ready.origin,
-    fetch: nodeFetch(ready.port),
+    fetch,
+    callTool: async (name, args) => {
+      const res = await fetch('/api/mcp', {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${signToken(300, 'mcp')}`, 'Content-Type': 'application/json', Accept: 'application/json, text/event-stream' },
+        body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name, arguments: args } }),
+      })
+      const reply = (await res.json()) as { result?: { isError?: boolean; structuredContent?: Record<string, unknown> }; error?: unknown }
+      if (!res.ok || !reply.result) throw new Error(`/api/mcp ${res.status}: ${JSON.stringify(reply)}`)
+      return reply.result
+    },
     stop: async () => {
       child.stdin!.write('{"cmd":"stop"}\n')
       await exited
