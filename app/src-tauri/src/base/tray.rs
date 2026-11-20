@@ -1,5 +1,8 @@
-//! The tray/menu-bar icon and its menu. This is the app's only permanent surface: the windows come
-//! and go (IST-86-3), and the tray is what is left when the last one has closed.
+//! The tray/menu-bar icon and its menu, in a build whose `brand.json` `tray` is true ([`ENABLED`]):
+//! a product that lives in the background serving pages. There the tray is what is left when the
+//! last window has closed (IST-86-3). Without it — the template's default — the app is its windows,
+//! the Dock icon and the app menu (`shell::menu`), which has every item below but 창 열기 (the Dock
+//! icon's job), the job count and the version row.
 //!
 //! The menu holds app-level items only. What each server is doing, and pausing or disconnecting
 //! one, is the settings window's (IST-86-3), so nothing here changes after startup. The layout is
@@ -12,6 +15,10 @@ use tauri::{AppHandle, Manager, Wry};
 
 use crate::state::{AppState, SharedState};
 
+/// `brand.json` `tray`: whether the app has a tray icon at all. Without one nothing here is built, a
+/// launch always opens the window, and closing the last window leaves the app in the Dock.
+pub const ENABLED: bool = !env!("BRAND_TRAY").is_empty();
+
 /// The one tray icon, looked up by id when its icon is swapped.
 pub const TRAY_ID: &str = concat!(env!("BRAND_SLUG"), "-tray");
 
@@ -19,7 +26,7 @@ pub const TRAY_ID: &str = concat!(env!("BRAND_SLUG"), "-tray");
 pub const ID_OPEN_WINDOW: &str = "open-window";
 pub const ID_JOBS_RUNNING: &str = "jobs-running";
 pub const ID_STOP_ALL: &str = "stop-all";
-/// RLY-5-5's update check, called from here because the tray is the only permanent surface.
+/// RLY-5-5's update check, here as in the app menu.
 pub const ID_UPDATE_CHECK: &str = "update-check";
 pub const ID_SETTINGS: &str = "settings";
 /// The app's own windows, by name; 창 열기 above them is what a launch opens (the app's feature's
@@ -399,19 +406,7 @@ fn on_menu_event(app: &AppHandle, event: tauri::menu::MenuEvent) {
     let id = event.id().as_ref().to_string();
 
     match id.as_str() {
-        ID_STOP_ALL => {
-            // Design §8's separate menu item: every running session ends, and no connection
-            // is paused or signed out. Nothing is asked first — the whole point of the item is that
-            // somebody wants it to stop now.
-            let Some(lifecycle) = lifecycle(app) else {
-                eprintln!("[relay] 중단할 런타임이 없습니다");
-                return;
-            };
-            tauri::async_runtime::spawn(async move {
-                let report = lifecycle.abort_all_work().await;
-                eprintln!("[relay] 전체 작업 중단: 세션 {}", report.sessions_stopped);
-            });
-        }
+        ID_STOP_ALL => crate::shell::stop_all_work(app),
         // RLY-5-5 owns the check itself; this is the one surface that can start it.
         ID_UPDATE_CHECK => crate::updater::check_now(app),
         ID_OPEN_WINDOW => crate::shell::open_app(app),
@@ -427,15 +422,6 @@ fn on_menu_event(app: &AppHandle, event: tauri::menu::MenuEvent) {
         // The disabled read-only rows land here and do nothing.
         _ => {}
     }
-}
-
-/// The lifecycle coordinator, when this build has one (RLY-5-4).
-///
-/// `None` on a run whose credential store refused: there is no storage, no session store and nothing
-/// to stop. The caller says so rather than pretending the action happened.
-fn lifecycle(app: &AppHandle) -> Option<std::sync::Arc<crate::auth::Lifecycle>> {
-    app.try_state::<std::sync::Arc<crate::auth::Lifecycle>>()
-        .map(|state| std::sync::Arc::clone(state.inner()))
 }
 
 #[cfg(test)]

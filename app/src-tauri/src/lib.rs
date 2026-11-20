@@ -489,11 +489,13 @@ pub fn run() {
             // window closing move between the two from there on. Decided before the store opens,
             // which can sit on a keychain prompt, so the Dock icon is gone from the start. A restart
             // from an open window (`shell::mark_reopen_after_restart`) overrides the setting only.
+            // Without a tray there is no setting (`shell::start_in_tray`), and a login launch opens
+            // no window but keeps the Dock icon, which is then the way to the app.
             let reopen = shell::take_reopen_mark(&data_dir);
             let background = std::env::args().any(|arg| arg == shell::BACKGROUND_ARG)
                 || (shell::start_in_tray(&data_dir) && !reopen);
             #[cfg(target_os = "macos")]
-            if background {
+            if background && tray::ENABLED {
                 app.set_activation_policy(tauri::ActivationPolicy::Accessory);
             }
 
@@ -779,9 +781,12 @@ pub fn run() {
                 managed.0.lock().expect("state lock").device_name = name;
             }
 
-            tray::create_tray(app.handle())?;
-            // IST-14. The same store every conversation and quick chat runs in.
-            tray::spawn_busy_indicator(app.handle(), backend.sessions().clone());
+            // Only a product that asks for one (`brand.json` `tray`) has a tray icon.
+            if tray::ENABLED {
+                tray::create_tray(app.handle())?;
+                // IST-14. The same store every conversation and quick chat runs in.
+                tray::spawn_busy_indicator(app.handle(), backend.sessions().clone());
+            }
 
             // RLY-5-5. After the tray, because the tray is where the user can also ask for a check
             // and the menu should exist before the first automatic one can put a dialog up. Startup
@@ -839,10 +844,10 @@ pub fn run() {
                 standalone::stop_on_exit(app);
             }
             // Closing the last window, or hiding the settings window, leaves zero visible windows,
-            // which would otherwise end the process. Only the tray's 종료 (`app.exit`) may exit, and
-            // that carries a code.
+            // which would otherwise end the process. Quit (`app.exit`) carries a code and is let
+            // through (`shell::keeps_running`).
             if let RunEvent::ExitRequested { api, code, .. } = event {
-                if code.is_none() {
+                if shell::keeps_running(code) {
                     api.prevent_exit();
                 }
             }

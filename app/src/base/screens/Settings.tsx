@@ -175,14 +175,17 @@ function GeneralForm({ api, initial }: { api: AppApi; initial: SettingsView }) {
             isDisabled={action.busy}
             onChange={(v) => void action.run(async () => setValue({ ...value, autostart: await api.setAutostart(v) }))}
           />
-          <Switch
-            label={w('창을 열지 않고 트레이에서 시작', 'Start in the tray')}
-            value={value.startInTray}
-            isDisabled={action.busy}
-            onChange={(v) =>
-              void action.run(async () => setValue({ ...value, startInTray: await api.setStartInTray(v) }))
-            }
-          />
+          {/* Only a build with a tray (brand.json `tray`) has somewhere to start in. */}
+          {__BRAND__.tray && (
+            <Switch
+              label={w('창을 열지 않고 트레이에서 시작', 'Start in the tray')}
+              value={value.startInTray}
+              isDisabled={action.busy}
+              onChange={(v) =>
+                void action.run(async () => setValue({ ...value, startInTray: await api.setStartInTray(v) }))
+              }
+            />
+          )}
           {/* Window sign-ins are the server windows' (servers module). */}
           {hasModule('servers') && (
             <Switch

@@ -1,4 +1,4 @@
-import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { describe, expect, it } from 'vitest'
 import { App, type ScreenName } from '../../src/base/App'
 import { createFakeApi, type FakeState } from '../../src/base/platform/fake'
@@ -82,6 +82,21 @@ describe('bundled screen flows', () => {
     fireEvent.click(within(dialog).getByRole('button', { name: 'Clear' }))
     await screen.findByText('Removed 0 conversation(s).')
     expect(f.calls).toContainEqual({ name: 'clearOriginHistory', args: 'app://bundled' })
+  })
+  it('offers “Start in the tray” only in a build with a tray (brand.json `tray`)', async () => {
+    const brand = (globalThis as unknown as { __BRAND__: { tray: boolean } }).__BRAND__
+    const built = brand.tray
+    try {
+      for (const tray of [false, true]) {
+        brand.tray = tray
+        show('settings')
+        await screen.findByRole('switch', { name: 'Start at login' })
+        expect(screen.queryByRole('switch', { name: 'Start in the tray' }) !== null).toBe(tray)
+        cleanup()
+      }
+    } finally {
+      brand.tray = built
+    }
   })
   it('adds two accounts of one provider, detects and tests a runner', async () => {
     const f = show('settings')

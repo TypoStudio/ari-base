@@ -222,7 +222,8 @@ pub fn settings_set_keep_window_logins(
 }
 
 /// Whether a launch starts in the tray with no window, the agent running on its own as the old relay
-/// app did. Takes effect from the next launch; a login launch stays in the tray either way.
+/// app did. Takes effect from the next launch; a login launch stays in the tray either way. Read
+/// only in a build with a tray (`shell::start_in_tray`); the screen offers it only there.
 #[tauri::command]
 pub fn settings_set_start_in_tray(
     runtime: State<'_, SharedRuntime>,

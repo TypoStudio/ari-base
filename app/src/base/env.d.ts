@@ -3,6 +3,8 @@ declare const __BRAND__: {
   slug: string
   standaloneLabel: { ko: string; en: string }
   managedLogin: string[]
+  /** brand.json `tray`: whether the app has a tray/menu-bar icon. */
+  tray: boolean
 }
 
 // The optional modules this build carries (scripts/modules.mjs). Read where it is used, never cached:

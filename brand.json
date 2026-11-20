@@ -4,6 +4,7 @@
   "identifier": "kr.typostudio.ari-base",
   "keychainService": "ari-base",
   "deepLinkScheme": null,
+  "tray": false,
   "tabbingId": "ari-base-tab",
   "updateRepo": "TypoStudio/ari-base-desktop",
   "standaloneRepo": "TypoStudio/ari-base-standalone",

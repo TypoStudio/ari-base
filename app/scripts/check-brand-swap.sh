@@ -63,6 +63,7 @@ cat > "$COPY/brand.json" <<'JSON'
   "identifier": "org.example.probe-zeta",
   "keychainService": "probe-zeta",
   "deepLinkScheme": null,
+  "tray": false,
   "tabbingId": "probe-zeta-tab",
   "updateRepo": "probe-owner/probe-zeta-desktop",
   "standaloneRepo": "probe-owner/probe-zeta-standalone",

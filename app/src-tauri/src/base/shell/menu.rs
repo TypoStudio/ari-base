@@ -74,6 +74,14 @@ const MENU_SERVERS: &str = "app-servers";
 const MENU_STANDALONE: &str = "app-standalone";
 const MENU_LOGS: &str = "app-logs";
 const MENU_UPDATE_CHECK: &str = "app-update-check";
+/// 전체 작업 중단, here so that it exists with or without a tray (`shell::stop_all_work`).
+const MENU_STOP_ALL: &str = "app-stop-all";
+/// Quit, as an item of our own rather than `PredefinedMenuItem::quit`. That one sends AppKit's
+/// `terminate:`, which tao 0.37 answers in `applicationWillTerminate:` with `LoopDestroyed` →
+/// `RunEvent::Exit` and no `ExitRequested` at all — it works only because nothing in that path asks
+/// the app. This one calls `app.exit(0)`, whose `ExitRequested` carries a code, which
+/// `shell::keeps_running` never refuses: the same path as the tray's 종료.
+const MENU_QUIT: &str = "app-quit";
 /// Identifies the Window submenu so it can be handed to AppKit, which is what fills in the list of
 /// open windows. Without that designation the menu shows only the items declared here.
 const MENU_WINDOW_SUBMENU: &str = "window-submenu";
@@ -122,6 +130,13 @@ pub fn build_menu(app: &tauri::AppHandle) -> tauri::Result<tauri::menu::Menu<tau
     let update_check =
         MenuItemBuilder::with_id(MENU_UPDATE_CHECK, tr("업데이트 확인…", "Check for Updates…"))
             .build(app)?;
+    let stop_all = MenuItemBuilder::with_id(MENU_STOP_ALL, tr("전체 작업 중단", "Stop All Work")).build(app)?;
+    #[cfg(target_os = "macos")]
+    let quit = MenuItemBuilder::with_id(MENU_QUIT, format!("{name} {}", tr("종료", "Quit")))
+        .accelerator("CmdOrCtrl+Q")
+        .build(app)?;
+    #[cfg(not(target_os = "macos"))]
+    let quit = MenuItemBuilder::with_id(MENU_QUIT, tr("종료", "Quit")).build(app)?;
 
     // The application menu — About/Services/Hide/Quit — is a macOS convention. Windows and Linux
     // have no such menu, and those items render as dead entries there ("서비스" with nothing behind
@@ -145,12 +160,14 @@ pub fn build_menu(app: &tauri::AppHandle) -> tauri::Result<tauri::menu::Menu<tau
             &logs,
             &update_check,
             &P::separator(app)?,
+            &stop_all,
+            &P::separator(app)?,
             &P::services(app, Some(tr("서비스", "Services")))?,
             &P::separator(app)?,
             &P::hide(app, Some(&format!("{name} {}", tr("가리기", "Hide"))))?,
             &P::hide_others(app, Some(tr("다른 항목 가리기", "Hide Others")))?,
             &P::separator(app)?,
-            &P::quit(app, Some(&format!("{name} {}", tr("종료", "Quit"))))?,
+            &quit,
         ],
     )?;
 
@@ -213,7 +230,9 @@ pub fn build_menu(app: &tauri::AppHandle) -> tauri::Result<tauri::menu::Menu<tau
         file_menu.append(&logs)?;
         file_menu.append(&update_check)?;
         file_menu.append(&P::separator(app)?)?;
-        file_menu.append(&P::quit(app, Some(tr("종료", "Quit")))?)?;
+        file_menu.append(&stop_all)?;
+        file_menu.append(&P::separator(app)?)?;
+        file_menu.append(&quit)?;
     }
 
     let edit_menu = Submenu::with_items(
@@ -548,6 +567,12 @@ fn on_menu_event(app: &tauri::AppHandle, event: tauri::menu::MenuEvent) {
     if event.id() == MENU_UPDATE_CHECK {
         crate::updater::check_now(app);
     }
+    if event.id() == MENU_STOP_ALL {
+        super::stop_all_work(app);
+    }
+    if event.id() == MENU_QUIT {
+        app.exit(0);
+    }
     #[cfg(feature = "servers")]
     on_servers_menu_event(app, &event);
     if event.id() == MENU_ZOOM_IN {
@@ -695,6 +720,18 @@ mod tests {
         assert!(!source.contains(&format!("\"{shortcut}\"")), "{shortcut}");
     }
 
+    /// Quit is this file's own item, which exits through `app.exit(0)` (see `MENU_QUIT`), and never
+    /// AppKit's `terminate:`: no predefined Quit is built anywhere in the menu.
+    #[test]
+    fn quit_is_our_own_item_and_exits_with_a_code() {
+        let source = include_str!("menu.rs");
+        assert!(!source.contains(concat!("P::", "quit(")), "a predefined Quit is back");
+        assert_eq!(source.matches(concat!("MenuItemBuilder::with_id(", "MENU_QUIT")).count(), 2, "one per platform");
+        let handler = source.split("fn on_menu_event").nth(1).expect("handler");
+        assert!(handler.contains("if event.id() == MENU_QUIT {\n        app.exit(0);"), "Quit calls app.exit(0)");
+        assert!(!super::super::keeps_running(Some(0)), "and that exit is let through");
+    }
+
     /// The tray's handler and this one both see every menu event, so an id in both would run twice.
     #[test]
     fn no_menu_id_is_also_a_tray_id() {
@@ -728,6 +765,8 @@ mod tests {
             MENU_AGENT,
             MENU_LOGS,
             MENU_UPDATE_CHECK,
+            MENU_STOP_ALL,
+            MENU_QUIT,
         ];
         let state = crate::state::AppState::default();
         for entry in crate::tray::menu_entries(&state) {

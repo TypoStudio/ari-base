@@ -1,7 +1,7 @@
 [package]
 name = "ari-base-desktop"
 version = "0.3.3"
-description = "Desktop app template: app windows and a tray-resident host for local AI agents"
+description = "Desktop app template: app windows and a host for local AI agents"
 authors = ["TypoStudio"]
 license-file = "../../LICENSE"
 edition = "2021"
@@ -17,7 +17,8 @@ tauri-build = { version = "2.7.4", features = [] }
 serde_json = "1"
 
 [dependencies]
-# `tray-icon` is the whole point of this app; `image-png` lets the tray take the bundled PNG icon.
+# `tray-icon` builds the menu-bar icon of a product with `brand.json` `tray`; `image-png` lets the
+# tray take the bundled PNG icon.
 tauri = { version = "2.12.5", features = ["tray-icon", "image-png"] }
 tauri-plugin-opener = "2"
 tauri-plugin-deep-link = "2"

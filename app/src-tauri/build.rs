@@ -231,6 +231,13 @@ fn brand() -> serde_json::Value {
         _ => panic!("brand.json: \"deepLinkScheme\" is missing or malformed (a scheme without `://`, or null)"),
     };
 
+    // Whether the app has a tray/menu-bar icon (`tray::ENABLED`). Off in the template: the app is its
+    // windows and the Dock. A product that lives in the background serving pages turns it on.
+    let tray = match brand.get("tray") {
+        Some(serde_json::Value::Bool(on)) => *on,
+        _ => panic!("brand.json: \"tray\" is missing or not true/false"),
+    };
+
     // Plan P4 §5.7: the CLI types for which the settings window offers "add account → sign in".
     // Empty in the template — a provider is listed only after whoever answers for the product has
     // read that vendor's terms. Each entry is a runner type; the runtime ignores one it has no
@@ -280,6 +287,8 @@ fn brand() -> serde_json::Value {
         ("BRAND_MANAGED_LOGIN", managed_login.join(",")),
         // `<scheme>://`, empty when `deepLinkScheme` is null: then the app has no deep links.
         ("BRAND_DEEP_LINK_PREFIX", scheme.map(|s| format!("{s}://")).unwrap_or_default()),
+        // `1` with a tray, empty without.
+        ("BRAND_TRAY", if tray { "1" } else { "" }.to_string()),
     ] {
         println!("cargo:rustc-env={name}={value}");
     }

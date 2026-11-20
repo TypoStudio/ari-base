@@ -2,7 +2,7 @@
 //! 설정 (settings) and 활동 로그 (logs), the runner guide (`guide`, see `runner_guide`) and the small
 //! chat the feature's page opens (`chat`, see [`open_chat_window`]). One of each, on a bundled page,
 //! built at runtime so the app can start with nothing on screen. Asking for one that is open brings it forward; closing one hides it, because
-//! the tray is the app and a hidden webview reopens instantly.
+//! the app outlives its windows (in the Dock, or the tray) and a hidden webview reopens instantly.
 //!
 //! The confirmation window is the runtime's (`runtime::confirm_window`), and the windows that show
 //! servers are the `servers` module's.
@@ -668,7 +668,7 @@ fn show(app: &AppHandle, window: AppWindow, label: &str, signal: Option<Signal>,
         }
     };
 
-    // Closing hides rather than quits — the tray is the app — and keeps the webview warm. Not the
+    // Closing hides rather than quits — the app outlives its windows — and keeps the webview warm. Not the
     // runner guide, the chat or a further tab of the feature: those go, and the commit record of their
     // page goes with them — the guide and the chat so the next time one is wanted it asks afresh, the
     // tab because 새 탭 makes another. A further tab is hidden first and goes a moment later (the

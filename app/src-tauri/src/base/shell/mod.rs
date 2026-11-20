@@ -9,7 +9,8 @@
 //! `crate::command_names` and `servers::server_capability`. With the module a launch also brings the
 //! saved server windows back.
 //!
-//! Closing the last window leaves the tray running.
+//! Closing the last window leaves the app running: in the Dock, or with `brand.json` `tray` in the
+//! tray ([`keeps_running`]).
 
 pub mod agent_window;
 pub mod app_windows;
@@ -64,9 +65,11 @@ const REOPEN_MARK: &str = "reopen-window";
 
 /// Whether a launch should stay in the tray even without `BACKGROUND_ARG`. Asking for a window
 /// afterwards (tray, Dock, a second launch) still opens one. Takes the data folder rather than the
-/// runtime context so `setup` can decide before the store is opened.
+/// runtime context so `setup` can decide before the store is opened. Never without a tray
+/// (`tray::ENABLED`): a stored setting from such a build is ignored, and a launch opens the window.
 pub fn start_in_tray(data_dir: &Path) -> bool {
-    tray_only_in(&crate::runtime::context::app_file_path(
+    crate::tray::ENABLED
+        && tray_only_in(&crate::runtime::context::app_file_path(
         data_dir,
         &crate::runtime::context::AppFile::Settings,
     ))
@@ -217,7 +220,8 @@ impl Default for SessionRestored {
 /// every shortcut unreachable in a window app. Regular for as long as such a window is up gives back
 /// the Dock icon, the menu bar and Cmd+Tab; when the last one goes, the app returns to being a
 /// menu-bar item. The settings and log windows do not count: those are the tray's own screens, and
-/// they have always opened in Accessory mode.
+/// they have always opened in Accessory mode. Only with a tray (`tray::ENABLED`): without one the
+/// app stays Regular, because the Dock icon is then the only way back to it.
 #[cfg(target_os = "macos")]
 fn set_activation_policy(app: &AppHandle, policy: tauri::ActivationPolicy) {
     if let Err(e) = app.set_activation_policy(policy) {
@@ -240,7 +244,8 @@ pub(crate) fn is_main_window(label: &str) -> bool {
 /// a hidden app window is not on screen, so only those on screen count — a tab behind another too.
 fn window_gone(_app: &AppHandle, _leaving: &str) {
     #[cfg(target_os = "macos")]
-    if !_app.webview_windows().iter().any(|(label, window)| {
+    if crate::tray::ENABLED
+        && !_app.webview_windows().iter().any(|(label, window)| {
         label != _leaving
             && is_main_window(label)
             && (is_shell_window(label) || tabs::on_screen(_app, window))
@@ -273,6 +278,33 @@ pub(crate) fn activate_app(app: &AppHandle) {
             objc2::msg_send![objc2::class!(NSApplication), sharedApplication];
         let _: () = objc2::msg_send![nsapp, activateIgnoringOtherApps: true];
     });
+}
+
+/// 전체 작업 중단 — the app menu's and the tray's. Design §8's separate item: every running session
+/// ends, and no connection is paused or signed out. Nothing is asked first — the whole point of the
+/// item is that somebody wants it to stop now.
+pub fn stop_all_work(app: &AppHandle) {
+    // `None` on a run whose credential store refused: there is no storage, no session store and
+    // nothing to stop. Said rather than pretending the action happened.
+    let Some(lifecycle) = app
+        .try_state::<std::sync::Arc<crate::auth::Lifecycle>>()
+        .map(|state| std::sync::Arc::clone(state.inner()))
+    else {
+        eprintln!("[relay] 중단할 런타임이 없습니다");
+        return;
+    };
+    tauri::async_runtime::spawn(async move {
+        let report = lifecycle.abort_all_work().await;
+        eprintln!("[relay] 전체 작업 중단: 세션 {}", report.sessions_stopped);
+    });
+}
+
+/// Whether the app refuses an exit request (`RunEvent::ExitRequested`). Only one with no code is: the
+/// last window closing. Quit — the app menu's, ⌘Q, the tray's 종료 — calls `app.exit`, which carries a
+/// code. The app stays in the tray with one, and on macOS in the Dock without; elsewhere, with no
+/// tray, nothing would be left to come back to, so it ends.
+pub fn keeps_running(code: Option<i32>) -> bool {
+    code.is_none() && (crate::tray::ENABLED || cfg!(target_os = "macos"))
 }
 
 /// Someone asked for the window while the content filter was still compiling.
@@ -630,11 +662,11 @@ pub fn on_run_event(_app: &AppHandle, event: &RunEvent) {
     #[cfg(feature = "servers")]
     let app = _app;
     match event {
-        // `code` is None only when the windows ran out, which leaves the tray up: the close handler
-        // has already kept the session, and there is nothing left here to read it from. A code is
-        // the tray's 종료 and the like; capture the session while the windows still exist and still
-        // know which page each one is on — in-app navigation never went through `connect`, so the
-        // entry written back then points at the server's front page.
+        // `code` is None only when the windows ran out, which leaves the app up (`keeps_running`):
+        // the close handler has already kept the session, and there is nothing left here to read it
+        // from. A code is Quit; capture the session while the windows still exist and still know
+        // which page each one is on — in-app navigation never went through `connect`, so the entry
+        // written back then points at the server's front page.
         #[cfg(feature = "servers")]
         RunEvent::ExitRequested { code: Some(_), .. } | RunEvent::Exit => {
             if let Err(e) = servers::save_session_blocking(app) {
@@ -642,6 +674,10 @@ pub fn on_run_event(_app: &AppHandle, event: &RunEvent) {
             }
             servers::freeze_session();
         }
+        // The windows ran out and the app ends with them (no tray, not macOS): the close handler kept
+        // the session, and `Exit` must not write the empty list over it.
+        #[cfg(feature = "servers")]
+        RunEvent::ExitRequested { code: None, .. } if !keeps_running(None) => servers::freeze_session(),
         // A click on the Dock icon, or launching the app again from Finder while it is a menu-bar
         // item. With a main window already up, macOS's own answer — bring it forward — is the right
         // one; the settings or log window alone is not the app's window.
@@ -665,6 +701,26 @@ pub fn on_run_event(_app: &AppHandle, event: &RunEvent) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Quit carries a code and is never refused; the last window closing has none and leaves the app
+    /// up where it has somewhere to be — the tray, or the Dock on macOS.
+    #[test]
+    fn quit_always_exits_and_the_last_window_closing_does_not() {
+        assert!(!keeps_running(Some(0)), "Quit (app.exit(0))");
+        assert!(!keeps_running(Some(1)));
+        assert_eq!(keeps_running(None), crate::tray::ENABLED || cfg!(target_os = "macos"));
+    }
+
+    /// Without a tray a stored "start in the tray" is ignored: there would be nothing to start in.
+    #[test]
+    fn without_a_tray_a_launch_never_stays_in_it() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let file = crate::runtime::context::app_file_path(dir.path(), &crate::runtime::context::AppFile::Settings);
+        std::fs::create_dir_all(file.parent().expect("parent")).expect("dir");
+        std::fs::write(&file, r#"{"startup":{"trayOnly":true}}"#).expect("settings");
+        assert!(tray_only_in(&file));
+        assert_eq!(start_in_tray(dir.path()), crate::tray::ENABLED);
+    }
 
     /// Window files sit at the root of the bundle folder, where the old desktop kept them, and not
     /// with the agent's data.
