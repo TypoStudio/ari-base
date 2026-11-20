@@ -1,12 +1,12 @@
 #!/usr/bin/env bash
-# Every check of one build configuration, in one command (manual §5.3).
+# Every check of one build configuration, in one command (dev guide §5.3).
 #
 #   yarn verify                 # the modules brand.json names (the template: none)
 #   yarn verify:all-modules     # every optional module on (ARI_MODULES=all)
 #
 # The configuration is `node scripts/modules.mjs`: ARI_MODULES when set, else brand.json `modules`.
 # Cargo gets the matching `--features`; the "all modules" build uses its own target directory so the
-# two configurations do not rebuild each other. Rust compiler warnings fail the run (manual §7 rule 1).
+# two configurations do not rebuild each other. Rust compiler warnings fail the run (dev guide §7 rule 1).
 # Needs `yarn install` at the root, and `npm ci --ignore-scripts` in server/ when standalone is on.
 set -euo pipefail
 

@@ -13,7 +13,7 @@
 //! `ari_base_lib::runtime::…` keep working.
 
 pub mod base;
-/// The sample feature (the memo window): domain, screen commands and agent tools — manual §6.2.
+/// The sample feature (the memo window): domain, screen commands and agent tools — dev guide §6.2.
 pub mod notes;
 
 pub use base::{
@@ -418,7 +418,7 @@ pub fn run() {
             shell::agent_window::agent_loopback_frame,
             // Moving between the app's own windows (`shell::app_windows`).
             shell::app_windows::open_app_window,
-            // The sample feature (manual §6.2). Who may call them: the feature's command group,
+            // The sample feature (dev guide §6.2). Who may call them: the feature's command group,
             // `notes::command_names::COMMANDS` (`APP_FEATURE.commands`).
             notes::commands::notes_list,
             notes::commands::notes_get,

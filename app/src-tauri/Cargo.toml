@@ -3,7 +3,7 @@ name = "ari-base-desktop"
 version = "0.3.3"
 description = "Desktop app template: app windows and a tray-resident host for local AI agents"
 authors = ["TypoStudio"]
-license = "MIT"
+license-file = "../../LICENSE"
 edition = "2021"
 rust-version = "1.90"
 

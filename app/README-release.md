@@ -38,7 +38,7 @@
   `app/` 에서 `yarn tauri signer generate` 로 만들고, 공개키(base64 한 줄)를 `brand.json` 의 `updaterPubkey` 에 넣은 뒤 루트에서 `yarn gen:tauri-conf` 를 돌린다.
   개인키에는 비밀번호를 건다 — `build-ui-bundle.sh` 는 비밀번호가 비어 있으면 멈춘다.
 - **빌드는 템플릿 값을 거부한다.** `identifier` 를 템플릿 값에서 바꿨는데 `keychainService`·`updateRepo`·`standaloneRepo`·`updaterPubkey`·`msiUpgradeCode`
-  중 하나라도 템플릿 값이면 `app/src-tauri/build.rs` 가 그 키 이름을 대며 멈춘다(S-06). 사용 설명서 `docs/public/manual-ari-base.md` §6.1.
+  중 하나라도 템플릿 값이면 `app/src-tauri/build.rs` 가 그 키 이름을 대며 멈춘다(S-06). 개발 가이드 `docs/public/dev-guide-ari-base.md` §6.1 "The product's name — `brand.json`".
 - 개인키와 그 비밀번호는 **릴리스하는 사람이 환경 변수로 준다** — `TAURI_SIGNING_PRIVATE_KEY`(키 내용), `TAURI_SIGNING_PRIVATE_KEY_PASSWORD`.
   스크립트에는 기본값이 없고, 키를 파일이나 다른 곳에서 찾지 않는다.
 
@@ -173,7 +173,7 @@ gh release create "v$VER" --repo "github.com/$REPO" --latest --title "Standalone
 
 ## 5. 라이선스와 제3자 고지
 
-이 저장소는 MIT 다(루트 `LICENSE`). 배포물에는 이 저장소의 코드 말고도 남의 코드가 들어가고, 그 라이선스 대부분(MIT·BSD·Apache-2.0 등)이 배포할 때
+이 저장소의 라이선스는 아리베이스 라이선스 1.0 이다(루트 `LICENSE` — 2차 저작물은 자유롭게 팔 수 있고, 아리베이스 자체나 겉만 바꾼 것을 파는 것은 금지). 배포물에는 이 저장소의 코드 말고도 남의 코드가 들어가고, 그 라이선스 대부분(MIT·BSD·Apache-2.0 등)이 배포할 때
 저작권·라이선스 고지를 함께 넣으라고 요구한다. 지금 스크립트가 넣는 것과 넣지 않는 것:
 
 | 배포물 | 들어 있는 남의 코드 | 지금 들어가는 고지 |

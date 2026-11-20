@@ -90,7 +90,7 @@ fi
     -- "${TARGETS[@]}" 2>/dev/null || true) \
   | sed 's#^\./##' \
   | grep -vE "^(docs/|README\.md:|CLAUDE\.md:|brand\.json:|${SELF//./\\.}:|${ACCEPTED//./\\.}:)" > "$WORK/raw" || true
-# A reference to one of the template's documents (`docs/public/manual-ari-base.md`) names a file a fork keeps
+# A reference to one of the template's documents (`docs/public/dev-guide-ari-base.md`) names a file a fork keeps
 # under that name, not the product: a line whose only hits are such paths is not counted.
 sed -E 's#docs/[A-Za-z0-9_./-]*\.md##g' "$WORK/raw" | grep -niF -f "$WORK/patterns.final" | cut -d: -f1 > "$WORK/keep" || true
 awk 'NR == FNR { keep[$1] = 1; next } FNR in keep' "$WORK/keep" "$WORK/raw" > "$WORK/found"

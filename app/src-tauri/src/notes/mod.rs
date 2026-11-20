@@ -1,5 +1,5 @@
 //! The sample feature: notes (the memo window). A new feature is these four pieces, and this is the
-//! worked example (manual §6):
+//! worked example (dev guide §6):
 //!
 //! 1. **Domain** — this file: the rules and the storage of one small kind of thing. Everything that
 //!    reads or writes a note comes through here, so a rule written here holds for the screen and the

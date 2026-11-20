@@ -1,7 +1,7 @@
 {
   "name": "@ari/agent-ui",
   "private": true,
-  "license": "MIT",
+  "license": "SEE LICENSE IN ../../LICENSE",
   "version": "0.0.0",
   "type": "module",
   "description": "Agent conversation UI (React + Astryx): presentational components driven by props and callbacks.",

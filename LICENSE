@@ -1,4 +1,4 @@
-MIT License
+Ari Base License 1.0
 
 Copyright (c) 2026 TypoStudio
 
@@ -9,8 +9,22 @@ to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
 copies of the Software, and to permit persons to whom the Software is
 furnished to do so, subject to the following conditions:
 
-The above copyright notice and this permission notice shall be included in all
-copies or substantial portions of the Software.
+1. The above copyright notice and this permission notice shall be included in
+   all copies or substantial portions of the Software.
+
+2. You may not sell, rent, or license for a fee, or offer as part of a paid
+   product or service, the Software itself or a Trivial Variant of it.
+   A "Trivial Variant" is the Software with only changes that add no
+   substantial functionality of your own, such as changes to names, branding,
+   icons, colors, text, configuration (including `brand.json`), build settings,
+   or the bundled sample feature.
+
+3. Works that use, modify, or build on the Software and add substantial
+   functionality of your own ("Derivative Works") are not restricted by
+   condition 2. You may use, distribute, and sell Derivative Works under any
+   terms you choose, as long as condition 1 is met for the portions of the
+   Software they contain, and condition 2 continues to apply to those portions
+   on their own.
 
 THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
 IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,

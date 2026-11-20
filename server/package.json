@@ -1,7 +1,7 @@
 {
   "name": "@ari/server",
   "private": true,
-  "license": "MIT",
+  "license": "SEE LICENSE IN ../LICENSE",
   "version": "0.2.0",
   "description": "The server: the standalone server the desktop app runs, and the remote deployment target. One Node process, node:sqlite, no runtime dependencies.",
   "type": "module",

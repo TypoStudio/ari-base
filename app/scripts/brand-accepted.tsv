@@ -12,3 +12,4 @@ packages/agent-client/src/relay/crypto/identityStore	sitk-relay	The page's own I
 app/src-tauri/	ari_base_lib	The library crate's Rust name: internal to the build, not in any bundle, window or wire message.
 app/src-tauri/Cargo.	ari-base-desktop	The Cargo package name: internal to the build (the User-Agent and every identifier come from brand.json), but it is the executable's file name inside the bundle.
 app/src-tauri/build.rs	*	The fork guard (S-06) compares brand.json with the template's own values, so it has to hold them.
+LICENSE	Ari Base	The license of the template itself: a fork must keep this notice (its condition 1), so the name stays.

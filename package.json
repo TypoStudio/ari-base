@@ -1,7 +1,7 @@
 {
   "name": "@ari/workspace",
   "private": true,
-  "license": "MIT",
+  "license": "SEE LICENSE IN LICENSE",
   "workspaces": [
     "app",
     "web",

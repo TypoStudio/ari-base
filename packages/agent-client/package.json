@@ -2,7 +2,7 @@
   "name": "@ari/agent-client",
   "private": true,
   "version": "0.0.0",
-  "license": "MIT",
+  "license": "SEE LICENSE IN ../../LICENSE",
   "type": "module",
   "exports": {
     ".": "./src/index.ts",
