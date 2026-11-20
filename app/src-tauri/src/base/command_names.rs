@@ -68,6 +68,7 @@ pub const ALL: &[&str] = &[
     "settings_install_app_update",
     "settings_restart_for_ui_update",
     "deployments_remove",
+    "deployments_clear_history",
     "deployments_set_label",
     "deployments_pause",
     "runners_authenticate",
@@ -197,6 +198,7 @@ pub const APP_WINDOWS: &[&str] = &[
     "settings_install_app_update",
     "settings_restart_for_ui_update",
     "deployments_remove",
+    "deployments_clear_history",
     "deployments_set_label",
     "deployments_pause",
     // The account model's writers (plan P4 §5.3): this computer's settings window only.

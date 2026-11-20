@@ -363,6 +363,7 @@ pub fn run() {
             commands_settings::settings_install_app_update,
             commands_settings::settings_restart_for_ui_update,
             commands_settings::deployments_remove,
+            commands_settings::deployments_clear_history,
             commands_settings::deployments_set_label,
             // RLY-5-4: 연결 일시 중지, from the settings window.
             commands_settings::deployments_pause,

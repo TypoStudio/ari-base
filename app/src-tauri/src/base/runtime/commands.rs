@@ -1963,6 +1963,52 @@ impl RuntimeBackend {
             .map_err(workspace_rejection)
     }
 
+    /// Removes one conversation and what belongs to it — what `conversation.remove` does, and what
+    /// [`clear_conversations`](RuntimeBackend::clear_conversations) does for each. `Ok(false)` when the
+    /// origin has no such conversation.
+    ///
+    /// Two halves that have to happen together: the session (its child, its supervision and its
+    /// transcript directory) and the conversation record (its row, its events, its open prompts,
+    /// its attachments). A conversation with no session is the ordinary case — a one-shot
+    /// conversation never had one, and one restored from disk may have lost it — so a missing
+    /// session is not an error here.
+    pub async fn remove_conversation(&self, deployment_id: &str, conversation_id: &str) -> Result<bool, String> {
+        // A one-shot turn in flight ends with its conversation (plan P4 §2.7). Waited for, briefly,
+        // so that the turn's last history write is not made after the rows below are gone.
+        if let Some(oneshot) = self.oneshot_for(deployment_id, conversation_id)? {
+            oneshot.interrupt(deployment_id, conversation_id).await?;
+            oneshot.wait_for_idle(deployment_id, conversation_id, std::time::Duration::from_secs(2)).await;
+        }
+        if let Ok(id) = self.session_id(deployment_id, conversation_id) {
+            // Best effort on purpose: the record goes either way, and leaving a row a browser was
+            // told is gone is worse than leaving a stopped child.
+            let _ = super::sessions::remove(self.ctx.as_ref(), &self.sessions, deployment_id, &id).await;
+            self.session_ids
+                .lock()
+                .expect("session map lock")
+                .remove(&(deployment_id.to_string(), conversation_id.to_string()));
+        }
+        super::conversations::remove(self.ctx.as_ref(), deployment_id, conversation_id).map_err(|e| e.to_string())
+    }
+
+    /// The settings window's 대화 기록 지우기 (design §10 Q19): every conversation of one origin goes
+    /// the way `conversation.remove` takes one, and nothing else of the origin does — not its row,
+    /// its work folders or any table a feature keeps under it. Answers how many were removed.
+    pub async fn clear_conversations(&self, deployment_id: &str) -> Result<usize, String> {
+        let ids: Vec<String> = super::conversations::list(self.ctx.as_ref(), deployment_id)
+            .map_err(|e| e.to_string())?
+            .into_iter()
+            .map(|c| c.conversation_id)
+            .collect();
+        let mut removed = 0;
+        for id in ids {
+            if self.remove_conversation(deployment_id, &id).await? {
+                removed += 1;
+            }
+        }
+        Ok(removed)
+    }
+
     fn session_id(&self, deployment_id: &str, conversation_id: &str) -> Result<String, String> {
         let key = (deployment_id.to_string(), conversation_id.to_string());
         // The column first: the trigger worker relaunches a conversation it continues (IST-48)
@@ -2363,43 +2409,10 @@ impl CommandBackend for RuntimeBackend {
                     }
                     Ok(serde_json::json!({ "effort": effort }))
                 }
-                // RLY-3-11 — the delete the 에이전트 관리 screen had greyed out. Two halves that have
-                // to happen together: the session (its child, its supervision and its transcript
-                // directory) and the conversation record (its row, its events, its open prompts).
-                //
-                // A conversation with no session is the ordinary case — a one-shot conversation
-                // never had one, and one restored from disk may have lost it — so a missing
-                // session is not an error here. What would be an error is the row surviving, and
-                // `conversations::remove` reports whether it was there.
+                // RLY-3-11 — the delete the 에이전트 관리 screen had greyed out. What would be an
+                // error is the row surviving, and `remove_conversation` reports whether it was there.
                 InnerCommand::ConversationRemove(_) => {
-                    // A one-shot turn in flight ends with its conversation (plan P4 §2.7).
-                    // Waited for, briefly, so that the turn's last history write is not made after
-                    // the rows below are gone.
-                    if let Some(oneshot) = self.oneshot_for(&deployment, &conversation)? {
-                        oneshot.interrupt(&deployment, &conversation).await?;
-                        oneshot.wait_for_idle(&deployment, &conversation, std::time::Duration::from_secs(2)).await;
-                    }
-                    if let Ok(id) = self.session_id(&deployment, &conversation) {
-                        // Best effort on purpose: the record goes either way, and leaving a row a
-                        // browser was told is gone is worse than leaving a stopped child.
-                        let _ = super::sessions::remove(
-                            self.ctx.as_ref(),
-                            &self.sessions,
-                            &deployment,
-                            &id,
-                        )
-                        .await;
-                        self.session_ids
-                            .lock()
-                            .expect("session map lock")
-                            .remove(&(deployment.clone(), conversation.clone()));
-                    }
-                    let removed = super::conversations::remove(
-                        self.ctx.as_ref(),
-                        &deployment,
-                        &conversation,
-                    )
-                    .map_err(|e| e.to_string())?;
+                    let removed = self.remove_conversation(&deployment, &conversation).await?;
                     if !removed {
                         return Err(coded_rejection(
                             reject::NO_CONVERSATION,
@@ -3197,6 +3210,67 @@ mod tests {
 
         let refused = backend.session_for_prompt(A, "conv_1", Elevation::None).await;
         assert_eq!(refused, Err("세션이 종료되었습니다".to_string()));
+    }
+
+    /// Design §10 Q19 — 대화 기록 지우기: every conversation of the origin goes, with its events, and
+    /// nothing else does — not the origin's row, its work folders, a table a feature keeps under the
+    /// origin, or another origin's conversations.
+    #[tokio::test]
+    async fn clearing_an_origins_conversations_leaves_everything_else() {
+        const B: &str = "https://issue.example-b.test";
+        let ctx = Arc::new(InMemoryRuntimeContext::new());
+        ctx.register_deployment(A);
+        ctx.register_deployment(B);
+        let backend = RuntimeBackend::new(ctx.clone() as Arc<dyn super::super::RuntimeContext>);
+        for (origin, conversation) in [(A, "conv_1"), (A, "conv_2"), (B, "conv_3")] {
+            super::super::turns::create(
+                ctx.as_ref(),
+                &super::super::turns::ConversationRow {
+                    deployment_id: origin.into(),
+                    conversation_id: conversation.into(),
+                    run_path: "resident".into(),
+                    revision: 0,
+                    generation: 1,
+                },
+            )
+            .expect("conversation");
+            ctx.emit(
+                super::super::EventScope::Conversation {
+                    deployment_id: origin.into(),
+                    conversation_id: conversation.into(),
+                },
+                "message",
+                serde_json::json!({ "text": "hi" }),
+            );
+        }
+        let workspace = super::super::workspaces::ensure(ctx.as_ref(), A, "DEV").await.expect("workspace");
+        // A feature's table, hung off the origin the way every table is.
+        {
+            let storage = ctx.storage().expect("storage");
+            storage
+                .conn()
+                .execute_batch(&format!(
+                    "CREATE TABLE feature_rows (origin TEXT NOT NULL REFERENCES origins(origin) ON DELETE CASCADE, id TEXT NOT NULL);
+                     INSERT INTO feature_rows VALUES ('{A}', 'row_1');"
+                ))
+                .expect("feature table");
+        }
+
+        assert_eq!(backend.clear_conversations(A).await, Ok(2));
+
+        let count = |sql: &str, origin: &str| -> i64 {
+            ctx.storage().expect("storage").conn().query_row(sql, [origin], |row| row.get(0)).expect("count")
+        };
+        assert_eq!(count("SELECT COUNT(*) FROM conversations WHERE origin = ?1", A), 0);
+        assert_eq!(count("SELECT COUNT(*) FROM events WHERE origin = ?1", A), 0);
+        assert_eq!(count("SELECT COUNT(*) FROM origins WHERE origin = ?1", A), 1, "the origin stays");
+        assert_eq!(count("SELECT COUNT(*) FROM feature_rows WHERE origin = ?1", A), 1, "a feature's rows stay");
+        assert!(super::super::workspaces::resolve(ctx.as_ref(), A, &workspace.workspace_id).is_ok(), "the work folder stays");
+        assert_eq!(count("SELECT COUNT(*) FROM conversations WHERE origin = ?1", B), 1, "another origin's stays");
+        assert_eq!(count("SELECT COUNT(*) FROM events WHERE origin = ?1", B), 1);
+
+        // Nothing left is nothing to do, not an error.
+        assert_eq!(backend.clear_conversations(A).await, Ok(0));
     }
 
     /// IST-35. An ended conversation takes a model and a mode for the restart its next prompt makes.

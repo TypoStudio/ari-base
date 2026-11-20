@@ -45,7 +45,7 @@ import {
   Settings as SettingsIcon,
   Trash2,
 } from 'lucide-react'
-import type { Account, AddAccount, AppApi, DeploymentView, SettingsView } from '../platform/api'
+import { BUNDLED_ORIGIN, type Account, type AddAccount, type AppApi, type DeploymentView, type SettingsView } from '../platform/api'
 import { ErrorNotice, hasModule, Loading, PageHead, SectionTitle, useAction, useResource, useWords } from '../ui'
 
 type Section = 'general' | 'accounts' | 'updates' | 'storage'
@@ -1273,6 +1273,8 @@ function Origins({ api }: { api: AppApi }) {
   const resource = useResource(api.getSettings, 5000)
   const action = useAction()
   const [removing, setRemoving] = useState<DeploymentView | null>(null)
+  const [clearing, setClearing] = useState<DeploymentView | null>(null)
+  const [cleared, setCleared] = useState<number | null>(null)
   return (
     <section className="stack">
       <SectionTitle icon={MonitorSmartphone}>{w('연결된 화면', 'Connected screens')}</SectionTitle>
@@ -1290,8 +1292,12 @@ function Origins({ api }: { api: AppApi }) {
           row={row}
           refresh={resource.refresh}
           onRemove={() => setRemoving(row)}
+          onClearHistory={() => setClearing(row)}
         />
       ))}
+      {cleared !== null && (
+        <Text role="status">{w(`대화 ${cleared}개를 지웠습니다.`, `Removed ${cleared} conversation(s).`)}</Text>
+      )}
       {!resource.loading && !resource.value?.deployments.length && (
         <Text>{w('아직 연결된 화면이 없습니다.', 'No screens have connected yet.')}</Text>
       )}
@@ -1312,6 +1318,22 @@ function Origins({ api }: { api: AppApi }) {
             })
         }}
       />
+      <AlertDialog
+        isOpen={!!clearing}
+        onOpenChange={(o) => !o && setClearing(null)}
+        title={w('이 화면의 대화 기록을 지우시겠습니까?', 'Clear this screen’s conversation history?')}
+        description={w(
+          '모든 대화와 그 메시지·첨부·권한 기록이 지워집니다. 앱의 데이터와 설정은 그대로입니다. 되돌릴 수 없습니다.',
+          'Every conversation goes, with its messages, attachments and permission records. The app’s own data and settings stay. This cannot be undone.',
+        )}
+        actionLabel={w('지우기', 'Clear')}
+        cancelLabel={w('취소', 'Cancel')}
+        onAction={() => {
+          const row = clearing
+          setClearing(null)
+          if (row) void action.run(async () => setCleared(await api.clearOriginHistory(row.deploymentId)))
+        }}
+      />
     </section>
   )
 }
@@ -1320,15 +1342,36 @@ function OriginRow({
   row,
   refresh,
   onRemove,
+  onClearHistory,
 }: {
   api: AppApi
   row: DeploymentView
   refresh: () => Promise<void>
   onRemove: () => void
+  onClearHistory: () => void
 }) {
   const w = useWords()
   const action = useAction()
   const [label, setLabel] = useState<string | null>(null)
+  // The app's own screen (design §10 Q19): its rows are the app's data, not connection info, so it
+  // is neither renamed, paused nor removed — only its conversations can be cleared.
+  if (row.deploymentId === BUNDLED_ORIGIN)
+    return (
+      <Card>
+        <div className="stack">
+          <Text>{row.label}</Text>
+          <pre className="exact-text">{row.deploymentId}</pre>
+          <div className="actions">
+            <Button
+              label={w('대화 기록 지우기', 'Clear conversation history')}
+              icon={<Icon icon={Trash2} />}
+              variant="ghost"
+              onClick={onClearHistory}
+            />
+          </div>
+        </div>
+      </Card>
+    )
   return (
     <Card>
       <div className="stack">

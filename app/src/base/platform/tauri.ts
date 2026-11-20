@@ -71,6 +71,7 @@ export function createTauriApi(
     setUpdateAddress: (address) => ipc('settings_set_update_address', { address }), // Exists today.
     pauseOrigin: (deploymentId, paused) => ipc('deployments_pause', { deploymentId, paused }), // Changes in P3: origin-backed, wire name retained.
     removeOrigin: (deploymentId) => ipc('deployments_remove', { deploymentId }), // Changes in P3: origin-backed, wire name retained.
+    clearOriginHistory: (deploymentId) => ipc('deployments_clear_history', { deploymentId }),
     setOriginLabel: (deploymentId, label) => ipc('deployments_set_label', { deploymentId, label }), // Changes in P3: origin-backed.
     getUpdates: () => ipc('settings_update_status'), // Exists today.
     checkUpdates: () => ipc('settings_check_updates'), // Exists today.

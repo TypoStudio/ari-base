@@ -107,6 +107,8 @@ export interface AppApi {
   setUpdateAddress(address: string): Promise<string>
   pauseOrigin(origin: string, paused: boolean): Promise<DeploymentView>
   removeOrigin(origin: string): Promise<void>
+  /** Removes every conversation of the origin (and what belongs to them); answers how many. */
+  clearOriginHistory(origin: string): Promise<number>
   setOriginLabel(origin: string, label: string): Promise<DeploymentView>
   getUpdates(): Promise<UpdateStatusView>
   checkUpdates(): Promise<void>

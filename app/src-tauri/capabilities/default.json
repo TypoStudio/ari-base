@@ -32,6 +32,7 @@
     "allow-settings-install-app-update",
     "allow-settings-restart-for-ui-update",
     "allow-deployments-remove",
+    "allow-deployments-clear-history",
     "allow-deployments-set-label",
     "allow-deployments-pause",
     "allow-accounts-add",

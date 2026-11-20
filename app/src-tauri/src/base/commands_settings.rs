@@ -392,6 +392,32 @@ pub async fn deployments_remove(
     Ok(())
 }
 
+/// 대화 기록 지우기 (design §10 Q19): every conversation of one origin, with its messages,
+/// attachments, permission prompts, command records and session, and nothing else of the origin.
+/// What the settings window offers for the app's own origin, which `deployments_remove` refuses.
+/// Answers how many conversations went.
+#[tauri::command]
+pub async fn deployments_clear_history(
+    app: AppHandle,
+    runtime: State<'_, SharedRuntime>,
+    deployment_id: String,
+) -> Result<usize, IpcError> {
+    origins::get(runtime.inner().as_ref(), &deployment_id)?;
+    let backend = app
+        .try_state::<std::sync::Arc<crate::runtime::commands::RuntimeBackend>>()
+        .map(|state| std::sync::Arc::clone(state.inner()))
+        .ok_or_else(|| {
+            IpcError::new(
+                "RUNTIME_UNAVAILABLE",
+                "실행 중인 런타임이 없습니다. 보호 저장소를 열 수 없을 수 있습니다.".to_string(),
+            )
+        })?;
+    backend
+        .clear_conversations(&deployment_id)
+        .await
+        .map_err(|message| IpcError::new("STORAGE_UNAVAILABLE", message))
+}
+
 /// Removes a server's row and everything held in memory for it, without asking. `deployments_remove`
 /// is the user's; this is the app noticing the Standalone server's address has gone (IST-86-5). A
 /// server that never was in the list is nothing to report.

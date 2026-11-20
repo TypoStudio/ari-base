@@ -240,7 +240,12 @@ export function createFakeApi(
       return copy(row)
     },
     removeOrigin: async (origin) => {
+      if (origin === BUNDLED_ORIGIN) throw new Error('APP_OWN_ORIGIN')
       settings.deployments = settings.deployments.filter((d) => d.deploymentId !== origin)
+    },
+    clearOriginHistory: async (origin) => {
+      record('clearOriginHistory', origin)
+      return 0
     },
     setOriginLabel: async (origin, label) => {
       const row = settings.deployments.find((d) => d.deploymentId === origin)

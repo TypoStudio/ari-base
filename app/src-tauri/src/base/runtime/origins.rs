@@ -186,6 +186,10 @@ pub enum OriginError {
     InvalidUrl { typed: String },
     /// No row for that id. A settings window that has fallen behind a removal lands here.
     NotRegistered { deployment_id: String },
+    /// [`BUNDLED_ORIGIN`] asked to be removed (design §10 Q19). Its rows are the app's own data —
+    /// whatever a feature keeps under it goes with the row — not connection info; the settings
+    /// window clears its conversations instead.
+    AppOwn,
     /// The protected store is unavailable or the database refused (design §7.2).
     Storage { message: String },
 }
@@ -196,6 +200,7 @@ impl OriginError {
         match self {
             OriginError::InvalidUrl { .. } => "INVALID_URL",
             OriginError::NotRegistered { .. } => "NOT_REGISTERED",
+            OriginError::AppOwn => "APP_OWN_ORIGIN",
             OriginError::Storage { .. } => "STORAGE_UNAVAILABLE",
         }
     }
@@ -210,6 +215,9 @@ impl std::fmt::Display for OriginError {
             }
             OriginError::NotRegistered { deployment_id } => {
                 write!(f, "{deployment_id} 는 등록되지 않은 서버입니다")
+            }
+            OriginError::AppOwn => {
+                write!(f, "앱 자체 화면의 연결 정보는 지울 수 없습니다. 대화 기록 지우기를 쓰십시오")
             }
             OriginError::Storage { message } => write!(f, "{message}"),
         }
@@ -319,7 +327,12 @@ pub fn set_label(
 /// Best-effort past the database: a keychain or filesystem failure is logged, not returned. The
 /// row is already gone by then, so returning an error would leave the user with a server that
 /// still appears removed and a button that says it failed.
+///
+/// [`BUNDLED_ORIGIN`] is refused (`AppOwn`): the cascade would take the app's own data with it.
 pub async fn remove(ctx: &dyn RuntimeContext, deployment_id: &str) -> Result<(), OriginError> {
+    if deployment_id == BUNDLED_ORIGIN {
+        return Err(OriginError::AppOwn);
+    }
     let accounts = [LOCAL_ACCOUNT];
 
     let changed = {
@@ -618,6 +631,34 @@ mod tests {
                 deployment_id: "https://a.test".into()
             }
         );
+    }
+
+    /// Design §10 Q19: the app's own origin is not connection info. Refused before anything is
+    /// touched, so its rows — conversations and whatever a feature keeps under it — stay.
+    #[tokio::test]
+    async fn the_apps_own_origin_is_never_removed() {
+        let ctx = InMemoryRuntimeContext::new();
+        ensure_origin(&ctx, BUNDLED_ORIGIN, TrustKind::Bundled, "").expect("ensure");
+        ctx.emit(
+            super::super::EventScope::Conversation {
+                deployment_id: BUNDLED_ORIGIN.into(),
+                conversation_id: "c1".into(),
+            },
+            "message",
+            serde_json::json!({ "text": "hi" }),
+        );
+
+        let err = remove(&ctx, BUNDLED_ORIGIN).await.expect_err("refused");
+        assert_eq!(err, OriginError::AppOwn);
+        assert_eq!(err.code(), "APP_OWN_ORIGIN");
+        assert_eq!(get(&ctx, BUNDLED_ORIGIN).expect("still there").trust_kind, TrustKind::Bundled);
+        let events: i64 = ctx
+            .storage()
+            .expect("storage")
+            .conn()
+            .query_row("SELECT COUNT(*) FROM events", [], |row| row.get(0))
+            .expect("count");
+        assert_eq!(events, 1, "nothing cascaded");
     }
 
     #[tokio::test]
