@@ -1,4 +1,4 @@
-# Ari Base server
+# Standalone server
 
 This is the standalone server that the app starts as a child process. If you start the same file by itself, it becomes a remote deployment server.
 It is one Node process, storage is the built-in `node:sqlite`, and it has no runtime dependencies. For the design see `docs/internal/design-ari-base.md` §6.4, and for the rules to keep see `docs/internal/security-review-ari-base.md` §4.5.
@@ -6,7 +6,7 @@ It is one Node process, storage is the built-in `node:sqlite`, and it has no run
 - Node 22.13 or later (the first version that uses `node:sqlite` without a flag). The package uses `standalone.nodeVersion` in `package.json`.
 - Tests: `npm install && npm test` (`node:test`, about 2 seconds). The only dev dependency is one MCP client for interoperability tests. `.npmrc` turns off install scripts.
 
-## Structure — Ari Base is `base/`, the notes sample is `notes/`
+## Structure — the base is `base/`, the notes sample is `notes/`
 
 `base/` does not know the sample — the sample (`notes/`) calls `base/`, and `start.js` alone joins the two.
 A fork deletes `notes/`, adds its own feature folder, and edits three lines of `start.js` (the routes, the tools and the migration folder). `base/` stays as is.
@@ -21,7 +21,7 @@ A fork deletes `notes/`, adds its own feature folder, and edits three lines of `
 | `notes/routes.js` | REST for the screen. Exports an array of `{ method, path, body?, status?, handler }` |
 | `notes/tools.js` | Agent tools (`/api/mcp`). Exports an array of `{ name, description, inputSchema, write?, handler }` |
 | `notes/migrations/NNN_*.sql` | From 001, with no gaps in the numbers. `PRAGMA user_version` records how many have run |
-| `test/base/` | Tests of Ari Base. The feature is one made up inside the tests (`things`), and `serve({ routes, tools, db })` in `helpers.js` starts `createApp` inside this process |
+| `test/base/` | Tests of the base. The feature is one made up inside the tests (`things`), and `serve({ routes, tools, db })` in `helpers.js` starts `createApp` inside this process |
 | `test/notes/` | The sample's tests. They pass the sample's routes, tools and migrations to the same `serve` |
 | `test/*.test.js` | The whole server as `start.js` assembles it — the run contract (`contract.test.js`, and `helpers.js` which starts the process) |
 
