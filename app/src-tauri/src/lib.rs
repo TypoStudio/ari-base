@@ -920,13 +920,15 @@ mod tests {
             (super::SETTINGS_LABEL, include_str!("../capabilities/app-nav.json")),
             ("agent", include_str!("../capabilities/agent.json")),
             ("guide", include_str!("../capabilities/guide.json")),
-            ("chat", include_str!("../capabilities/chat.json")),
             (super::LOGS_LABEL, include_str!("../capabilities/logs.json")),
             (crate::runtime::confirm_window::LABEL, include_str!("../capabilities/confirm.json")),
         ] {
             let capability: serde_json::Value = serde_json::from_str(file).unwrap();
             assert_eq!(capability["windows"], serde_json::json!([label]));
         }
+        // The small chat window and the ones opened beside it (`shell::app_windows::is_chat_label`).
+        let chat: serde_json::Value = serde_json::from_str(include_str!("../capabilities/chat.json")).unwrap();
+        assert_eq!(chat["windows"], serde_json::json!(["chat", "chat-*"]));
         // The memo window and the tabs opened beside it (`feature::AppFeature::is_window`).
         let notes: serde_json::Value = serde_json::from_str(include_str!("../capabilities/notes.json")).unwrap();
         assert_eq!(notes["windows"], serde_json::json!(["notes", "notes-*"]));

@@ -941,10 +941,13 @@ async fn an_elevation_granted_in_one_conversation_is_not_held_in_another() {
     assert!(h.core.permissions().pending(A, OTHER_CONV).unwrap().contains(&other));
 }
 
+/// A connected page, not the app's own: the bundled page's mode choice raises no native question
+/// (`bundled_modes_apply_without_a_second_native_question`), so the binding is proved where the
+/// question is still asked.
 #[tokio::test]
 async fn bypass_grants_name_one_mode_and_end_on_a_safer_change() {
-    let h = Harness::bundled();
-    h.conversation(BUNDLED_ORIGIN, CONV);
+    let h = Harness::new();
+    h.conversation(A, CONV);
     for (seq, mode, approve, expected_questions) in [
         (1, "dontAsk", true, 1),
         (2, "bypassPermissions", true, 2),

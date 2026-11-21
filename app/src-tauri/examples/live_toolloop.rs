@@ -109,6 +109,8 @@ async fn main() {
     let account = (kind != "anthropic" && kind != "ollama" && kind != "lmstudio").then(|| {
         ari_base_lib::runtime::accounts::model::AccountOptions {
             managed: false,
+            default_model: None,
+            default_mode: None,
             tools: Some(ari_base_lib::runtime::accounts::model::Tools::On),
             max_output_tokens: None,
             prices: Default::default(),

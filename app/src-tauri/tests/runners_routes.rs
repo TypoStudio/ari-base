@@ -427,41 +427,65 @@ async fn a_page_cannot_change_or_remove_a_managed_account() {
     assert!(harness.ctx.ui_script().requests().is_empty(), "nothing was even asked");
 }
 
-/// Review rule 7, S-16: a page cannot store a variable that moves a CLI's configuration root,
-/// through `runners.add` or `runners.update`; `GEMINI_API_KEY` is still a credential.
+/// Environment names are the user's to choose (security review S-16, reopened): a variable that
+/// moves a CLI's configuration root is stored like any other. For a custom runner that is behind
+/// the dialog every custom runner needs, which names the variable — unanswered, nothing is stored,
+/// and adding one to a stored runner asks again. Only a name no environment can hold is refused
+/// before anyone is asked.
 #[tokio::test]
-async fn config_root_variables_are_refused_from_runners_add_and_update() {
+async fn config_root_variables_are_stored_only_behind_the_custom_runner_dialog() {
     let harness = boot().await;
-    for key in ["CLAUDE_CONFIG_DIR", "CODEX_HOME", "HOME", "XDG_CONFIG_HOME", "GEMINI_CLI_HOME"] {
+    let custom = |name: &str, env: serde_json::Value| {
+        serde_json::json!({ "type": "custom", "name": name, "execCommand": ["/bin/true"], "env": env })
+    };
+    let keys = ["CLAUDE_CONFIG_DIR", "CODEX_HOME", "HOME", "XDG_CONFIG_HOME", "GEMINI_CLI_HOME"];
+    for key in keys {
         let add = harness
-            .run(serde_json::json!({
-                "type": "runners.add",
-                "runner": { "type": "custom", "name": "x", "execCommand": ["/bin/true"], "env": { key: "/tmp/elsewhere" } },
-            }))
+            .run(serde_json::json!({ "type": "runners.add", "runner": custom("x", serde_json::json!({ key: "/tmp/elsewhere" })) }))
             .await;
-        rejection_of(&add, "runtime_error");
-        assert!(add["message"].as_str().unwrap_or_default().contains(key), "{add}");
+        rejection_of(&add, "native_confirm_required");
     }
     assert!(runners::load(harness.ctx.as_ref()).await.expect("load").is_empty());
-    assert!(harness.ctx.ui_script().requests().is_empty(), "refused, not asked about");
+    let asked = harness.ctx.ui_script().requests();
+    assert_eq!(asked.len(), keys.len(), "each one was asked about");
+    for (request, key) in asked.iter().zip(keys) {
+        assert!(request.detail.contains(&format!("{key}=")), "{request:?}");
+    }
+
+    for key in ["", "A=B"] {
+        let add = harness
+            .run(serde_json::json!({ "type": "runners.add", "runner": custom("x", serde_json::json!({ key: "x" })) }))
+            .await;
+        rejection_of(&add, "runtime_error");
+    }
+    assert_eq!(harness.ctx.ui_script().requests().len(), keys.len(), "refused, not asked about");
 
     harness.ctx.ui_script().push_decision(NativeDecision::Approved);
     let added = harness
-        .run(serde_json::json!({
-            "type": "runners.add",
-            "runner": { "type": "custom", "name": "g", "execCommand": ["/bin/true"], "env": { "GEMINI_API_KEY": CANARY_KEY } },
-        }))
+        .run(serde_json::json!({ "type": "runners.add", "runner": custom("g", serde_json::json!({ "GEMINI_API_KEY": CANARY_KEY })) }))
         .await;
     let id = result_of(&added)["runnerId"].as_str().expect("id").to_string();
-    let update = harness
-        .run(serde_json::json!({
-            "type": "runners.update",
-            "runnerId": id,
-            "runner": { "type": "custom", "name": "g", "execCommand": ["/bin/true"], "env": { "GEMINI_API_KEY": "", "CODEX_HOME": "/tmp/x" } },
-        }))
-        .await;
-    rejection_of(&update, "runtime_error");
+    let with_root = serde_json::json!({
+        "type": "runners.update",
+        "runnerId": id,
+        "runner": custom("g", serde_json::json!({ "GEMINI_API_KEY": "", "CODEX_HOME": "/tmp/x" })),
+    });
+    let unanswered = harness.run(with_root.clone()).await;
+    rejection_of(&unanswered, "native_confirm_required");
+    nothing_leaked(&unanswered);
+    let stored = |runners: Vec<runners::Runner>| match &runners[..] {
+        [runners::Runner::Cli(cli)] => cli.env.contains_key("CODEX_HOME"),
+        other => panic!("one custom runner: {other:?}"),
+    };
+    assert!(!stored(runners::load(harness.ctx.as_ref()).await.expect("load")), "nobody approved it");
+
+    harness.ctx.ui_script().push_decision(NativeDecision::Approved);
+    let update = harness.run(with_root).await;
+    assert_eq!(result_of(&update)["env"]["CODEX_HOME"], "/tmp/x", "{update}");
     nothing_leaked(&update);
+    let last = harness.ctx.ui_script().requests().pop().expect("asked");
+    assert!(last.detail.contains("CODEX_HOME="), "{last:?}");
+    assert!(stored(runners::load(harness.ctx.as_ref()).await.expect("load")));
 }
 
 /// Plan P4 §5.1: the role defaults round-trip through `settings.put` / `settings.get`, absent

@@ -122,14 +122,14 @@ reconciled with P4 before enabling anything. The reset implementation must work
 without initialized storage, ask native confirmation, stop/invalidate runtime
 work, and preserve work folders and standalone files.
 
-The settings window binds the eleven protocol callbacks (settings projection,
-runner detection/test/adoption, role/session defaults, default-folder pick/clear
+The settings window binds the twelve protocol callbacks (settings projection,
+runner detection/test/adoption, role/session/default-account defaults, default-folder pick/clear
 and folder registration/update/removal) with `createAgentSettings` over its own
 target store: the shared sealed v2 transport and the window's existing agent
 capability, no plaintext IPC path and no conversation store. The notes window (`folders: true`)
 builds its own target the same way, shares it with its agent side (a window attaches once),
 and takes only `registerFolder` and `removeFolder` from it. The other windows keep
-`pendingAgentSettings`, which refuses all eleven before any transport.
+`pendingAgentSettings`, which refuses all twelve before any transport.
 Legacy native handlers in `command_names::UNEXPOSED` have no page grant.
 
 The native menu owns opening settings; `AgentSide.openSettings` still has no shell

@@ -301,7 +301,8 @@ AG-UI 대응표: [`docs/public/protocol-ag-ui-mapping.md`](../docs/public/protoc
 #### 러너
 
 **모든 `runners.*` 응답은 같은 마스킹 투영을 지난다** — `{ runnerId, kind, type, name, models, protocol, hasApiKey,
-envCount, env?, billing, managed, tools, ask, prices, signedIn?, limited?, oneshot?, promptInArgv? }`. 실행 파일 경로·인자·base URL 은 어느
+envCount, env?, billing, managed, tools, ask, prices, defaultEffort?, defaultMode?, defaultModel?, signedIn?, limited?,
+quota?, oneshot?, promptInArgv? }`. 실행 파일 경로·인자·base URL 은 어느
 응답에도 없다. `apiKey` 는 들어오기만 하고 나가지 않는다 — OS 자격 증명 저장소로 가고 응답은 `hasApiKey: bool`
 뿐이다. CLI 러너의 환경변수(`env`)는 이름이 돌아오고, **자격 증명 모양인 키의 값은 빈 문자열**이다(빈 값은 `update`
 에서 "저장된 값 유지"다).
@@ -319,6 +320,11 @@ envCount, env?, billing, managed, tools, ask, prices, signedIn?, limited?, onesh
   `{ [model]: { inPerMTok, outPerMTok } }`(백만 토큰당 USD)이고 **늘 있다** — 없으면 `{}`. 가격을 저장하는 명령은
   맵 전체를 바꾸므로 화면은 이것을 보고 맵 전체를 보낸다. 비밀이 아니다.
 
+- 기본값 필드. `defaultEffort`(기본 사고모드)는 CLI 러너에만 있고, `defaultMode`(기본 권한 모드)는 모든 러너에 있다 —
+  둘 다 정하지 않았으면 `null`. `defaultModel?` 은 계정에 기본 모델을 정했을 때만 있다. `conversation.start` 가
+  그 값을 대지 않으면 앱이 이것으로 시작한다 — 기본 모드도 화면이 댄 모드와 같은 확인을 지난다.
+- `quota?` 는 구독으로 도는 CLI 러너가 알려 준 남은 한도 — `{ windows: [{ label, usedPercent?, remainingPercent?,
+  resetsAt? }], updatedAt }`. 아는 것이 없으면 빠진다.
 - `protocol` 은 그 러너가 상주 세션에서 말하는 프로토콜(`stream-json`·`acp`·`app-server`)이고, 단발 실행만 되는
   러너는 `null` 이다. `runners.list` 는 그 부분집합을 `sessionRunners: [{ runnerId, protocol }]` 로도 답한다. 값은
   앱이 러너 종류에서 도출하므로 실제로 열릴 세션과 어긋날 수 없다.
@@ -328,8 +334,9 @@ envCount, env?, billing, managed, tools, ask, prices, signedIn?, limited?, onesh
 - `runners.add`·`runners.update` 의 `runner` 는 **페이지가 말할 수 있는 것**이다 — `{ type, name, model?, baseUrl?,
   binary?, execCommand?, env?, apiKey?, defaultEffort?, defaultMode?, tools?, maxOutputTokens? }`. `tools` 는 `on`·`off`
   (생략은 유지), `maxOutputTokens` 는 모델 요청 하나의 출력 상한(앱 기본 8192)이다. `managed`·가격은 페이지가 정하지
-  않는다 — 설정 창(이 컴퓨터)만 쓴다. `managed` 계정의 `runners.update`·`runners.remove` 는 `account_native_only`. 프리셋 밖(`execCommand`·낯선 `baseUrl`·자격
-  증명 모양이 아닌 환경변수)이면 **이 컴퓨터의 확인 창**을 지나야 저장된다. 창을 띄울 수 없으면
+  않는다 — 설정 창(이 컴퓨터)만 쓴다. `managed` 계정의 `runners.update`·`runners.remove` 는 `account_native_only`. 프리셋 밖(`execCommand`·낯선 `baseUrl`)이면
+  **이 컴퓨터의 확인 창**을 지나야 저장된다 — 그 창은 환경변수의 이름도 보여 준다. 환경변수 이름은 사용자의
+  선택이라 이름만으로는 묻지도 거절하지도 않는다(비었거나 `=`·NUL 을 가진 이름만 `runtime_error`). 창을 띄울 수 없으면
   `native_confirm_required`, 거부하면 `native_denied`, 자격 증명 저장소가 비밀 값을 받지 않으면
   `secret_store_unavailable` 이고 **셋 다 아무것도 쓰지 않는다**. `update` 에서 `apiKey` 를 생략하거나 `env` 값을
   빈 문자열로 보내면 저장된 값을 유지한다. 없는 `runnerId` 는 `runner_not_found`.

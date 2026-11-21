@@ -242,7 +242,7 @@ it('cross-checks each screen API reference against its native window command gro
   for (const [screen, groups] of Object.entries({
     Home: ['PICKER', 'STANDALONE_ENTRY'], Agent: ['AGENT_LOCAL', 'APP_NAV'], Settings: ['APP_WINDOWS', 'APP_NAV'],
     Logs: ['LOGS'], Confirm: ['CONFIRM'], Standalone: ['STANDALONE_PAGE'],
-    Chat: ['AGENT_LOCAL', 'CHAT_WINDOW'], RunnerGuide: ['APP_NAV'], Guide: ['RUNNER_GUIDE', 'APP_NAV'],
+    Chat: ['AGENT_LOCAL', 'CHAT_WINDOW', 'SUBJECT_CHAT'], RunnerGuide: ['APP_NAV'], Guide: ['RUNNER_GUIDE', 'APP_NAV'],
   })) {
     const file = resolve(root, 'app/src/base/screens', screen)
     const code = readFileSync(existsSync(`${file}.tsx`) ? `${file}.tsx` : `${file}.ts`, 'utf8')
@@ -257,7 +257,7 @@ it('keeps every pending protocol callback unavailable without a fabricated IPC c
   const { pendingAgentSettings } = await import('../../src/base/platform/tauri')
   expect(Object.keys(pendingAgentSettings).sort()).toEqual([
     'adoptRunner', 'clearDefaultFolder', 'detectRunners', 'getAgentSettings', 'pickDefaultFolder',
-    'registerFolder', 'removeFolder', 'setRole', 'setSession', 'testAccount', 'updateFolder',
+    'registerFolder', 'removeFolder', 'setDefaultAccount', 'setRole', 'setSession', 'testAccount', 'updateFolder',
   ])
   for (const callback of Object.values(pendingAgentSettings))
     await expect((callback as () => Promise<unknown>)()).rejects.toThrow('not available')

@@ -61,7 +61,7 @@ describe('a detected server that needs a key', () => {
     await click('Save')
     const toggle = (await screen.findByRole('switch', { name: 'Use app tools' })) as HTMLInputElement
     expect(toggle.checked).toBe(false)
-    expect(screen.getByText(/Write tools still ask first/)).toBeTruthy()
+    expect(screen.getByText(/Writes require approval/)).toBeTruthy()
     fireEvent.click(toggle)
     await waitFor(() => expect(tools).toHaveBeenCalledWith(expect.stringMatching(/^run_/), 'on'))
     await waitFor(() => expect((screen.getByRole('switch', { name: 'Use app tools' }) as HTMLInputElement).checked).toBe(true))

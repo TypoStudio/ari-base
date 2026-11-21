@@ -96,6 +96,7 @@
         {
           "ask": true,
           "billing": "local",
+          "defaultMode": null,
           "envCount": 0,
           "hasApiKey": false,
           "kind": "http",
