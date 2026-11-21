@@ -13,6 +13,12 @@ import type { StandaloneView } from './dto'
 export type { AgentSide, ConfirmView, DeploymentView, SettingsView, UpdateStatusView, LogLine, StandaloneView, WorkspaceFolderView }
 export const BUNDLED_ORIGIN = 'app://bundled' as const
 export type Dispose = () => void
+export interface SubjectChat {
+  chatId?: string | null
+  title: string
+  workspaceKey: string
+  instructions: string
+}
 export interface ServerEntry {
   url: string
   lastUsedAt: number
@@ -48,6 +54,7 @@ export interface AddAccount {
 }
 export interface AgentSettingsView {
   accounts: Account[]
+  defaultAccountId?: string
   detected: DetectedRunnerView[]
   roles: Partial<Record<AgentRole, RoleDefault>>
   session: SessionDefaultsView
@@ -129,12 +136,13 @@ export interface AppApi {
   /** The models an account offers to conversations: the whole list, in this order. */
   setAccountModels(id: string, models: string[]): Promise<void>
   /** Where a new conversation on a CLI account starts when nothing is picked; '' leaves it to the CLI. */
-  setAccountDefaults(id: string, defaults: { effort: string; mode: string }): Promise<void>
+  setAccountDefaults(id: string, defaults: { effort?: string; mode?: string; model?: string }): Promise<void>
   /** The CLI agent's environment variables, shown in the local settings window. */
   accountEnv(id: string): Promise<{ name: string; value: string }[]>
   /** Replaces a CLI agent's environment. An entry without a value keeps the stored one. */
   setAccountEnv(id: string, env: { name: string; value?: string }[]): Promise<void>
   setAccountName(id: string, name: string): Promise<void>
+  setAccountCredential(id: string, credential: string): Promise<void>
   accountUsage(range: { from: number; to: number }): Promise<Usage[]>
   /** Registers a runner found on this computer; answers the new account's id. */
   adoptRunner(key: string, name?: string): Promise<string>
@@ -143,6 +151,7 @@ export interface AppApi {
   detectRunners(): Promise<DetectedRunnerView[]>
   testAccount(id: string): Promise<NonNullable<Account['test']>>
   setRole(role: AgentRole, value: RoleDefault): Promise<void>
+  setDefaultAccount(id: string): Promise<void>
   setSession(patch: Partial<Pick<SessionDefaultsView, 'idleTimeoutMin' | 'connectMcp'>>): Promise<void>
   registerFolder(key: string): Promise<WorkspaceFolderView | null>
   updateFolder(id: string, patch: FolderPatch): Promise<void>
@@ -173,6 +182,7 @@ export interface AppApi {
    * subject (`context` kind and id), and keeps the quote it shows.
    */
   openChat(chat: MiniChatTopic, retarget?: boolean): Promise<void>
+  subjectChat(subject: { kind: string; id: string }, update?: { expectedChatId?: string; chatId: string; workspaceKey: string }): Promise<SubjectChat>
   /**
    * The chat window's page: its message box takes `extra` CSS px more than at rest (0 to 44, two
    * lines), and the window is to be that much taller than the page has made it so far. The app

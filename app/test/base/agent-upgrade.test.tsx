@@ -20,6 +20,19 @@ const type = async (text: string) => {
 }
 
 describe('shared AgentSide integration', () => {
+  it('chooses a new native folder for a full conversation draft', async () => {
+    const f = createFakeApi({ lang: 'en', state: 'empty', stepMs: 0 })
+    const start = vi.spyOn(f.api.agent, 'start')
+    render(<App api={f.api} screen="agent" lang="en" />)
+    await click('New conversation')
+    await pick('Work folder', 'Choose folder…')
+    await waitFor(() => expect(f.calls.some((call) => call.name === 'registerFolder')).toBe(true))
+    const folder = (await f.api.agent.listWorkspaces()).find((w) => w.key.startsWith('conversations/'))!
+    await type('Hello')
+    await click('Send')
+    await waitFor(() => expect(start).toHaveBeenCalledWith(expect.objectContaining({ workspaceId: folder.id })))
+  })
+
   // A new conversation is a draft: its choices are made in the composer bar, and nothing reaches the
   // app until the first message — which starts the conversation with them and goes into it.
   it('starts a draft with the chosen runner, model, folder, effort and mode on its first message', async () => {
@@ -31,7 +44,9 @@ describe('shared AgentSide integration', () => {
     await click('New conversation')
     await pick('Runner', 'Codex')
     await pick('Model', 'gpt-5.5')
-    await pick('Work folder', 'example')
+    await pick('Work folder', 'Choose folder…')
+    await waitFor(() => expect(f.calls.some((call) => call.name === 'registerFolder')).toBe(true))
+    const folder = (await f.api.agent.listWorkspaces()).find((w) => w.key.startsWith('conversations/'))!
     await pick('Effort', 'High')
     await pick('Permissions', 'Plan only')
     await type('Plan the release')
@@ -41,7 +56,7 @@ describe('shared AgentSide integration', () => {
       expect(start).toHaveBeenCalledWith({
         runnerId: 'codex',
         model: 'gpt-5.5',
-        workspaceId: 'wks_example',
+        workspaceId: folder.id,
         permissionMode: 'plan',
       }),
     )
@@ -116,7 +131,9 @@ describe('shared AgentSide integration', () => {
       for (const l of listeners) l()
     })
     await click('New conversation')
-    await pick('Work folder', 'example')
+    fireEvent.click(await screen.findByRole('combobox', { name: /^Work folder:/ }))
+    expect(screen.queryByRole('option', { name: 'example' })).toBeNull()
+    expect(screen.getByRole('option', { name: 'Choose folder…' })).toBeTruthy()
     expect(list).toHaveBeenCalledTimes(2)
     f.api.agent.dispose()
   })
@@ -352,9 +369,7 @@ it('shows account status and usage and persists model prices without losing othe
   render(<App api={f.api} screen="settings" lang="en" />)
   await click('AI agents')
   await screen.findByText(/12,000/)
-  const menu = screen.getAllByRole('button', { name: /more/i })[0]!
-  fireEvent.click(menu)
-  fireEvent.click(await screen.findByText('Prices'))
+  fireEvent.click((await screen.findAllByRole('button', { name: 'Prices' }))[0]!)
   const dialog = await screen.findByRole('dialog', { name: 'Model prices' })
   fireEvent.change(within(dialog).getByRole('textbox', { name: 'Model name' }), {
     target: { value: 'second-model' },

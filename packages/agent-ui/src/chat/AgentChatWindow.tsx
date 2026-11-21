@@ -6,7 +6,7 @@
 //
 // Scrolling: our StickToBottom is the only follower, on the transcript's own scroller.
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react'
-import { Activity, Aperture, Atom, Blocks, BotMessageSquare, BotOff, BrainCircuit, Circle, CircleDot, ClipboardList, Diamond, Flame, FolderCheck, FolderClock, FolderClosed, FolderCog, FolderHeart, FolderInput, FolderKanban, FolderKey, FolderLock, FolderOpen, FolderSearch, FolderSymlink, FolderSync, FolderTree, FolderX, Gem, Hexagon, Leaf, Lightbulb, Moon, Orbit, Pencil, ShieldAlert, ShieldCheck, ShieldOff, Sparkle, Star, Sun, Triangle, Zap } from 'lucide-react'
+import { Activity, Aperture, Atom, Blocks, BrainCircuit, Circle, CircleDot, ClipboardList, Diamond, Flame, FolderCheck, FolderClock, FolderClosed, FolderCog, FolderHeart, FolderInput, FolderKanban, FolderKey, FolderLock, FolderOpen, FolderSearch, FolderSymlink, FolderSync, FolderTree, FolderX, Gem, Hexagon, Leaf, Lightbulb, Moon, Orbit, Pencil, ShieldAlert, ShieldCheck, ShieldOff, Sparkle, Star, Sun, Triangle, Zap } from 'lucide-react'
 import { Badge } from '@astryxdesign/core/Badge'
 import { Button } from '@astryxdesign/core/Button'
 import { Icon, type IconType } from '@astryxdesign/core/Icon'
@@ -39,6 +39,8 @@ export interface AgentChatWindowProps {
    * host starts it on the first `onSend`.
    */
   isDraft?: boolean
+  /** A folder change is being committed; wait before starting or sending. */
+  folderChanging?: boolean
   /** Shown in place of the transcript while it is empty. */
   emptyState?: ReactNode
   /** Right above the message box: what goes with the next message (the small chat's quoted line). */
@@ -54,6 +56,7 @@ export interface AgentChatWindowProps {
   folders?: Array<{ id: string; label: string }>
   folderId?: string
   onPickFolder?: (folderId: string) => void
+  onChooseFolder?: () => void
   /** The work folder's name, shown in the bar and not chosen there (no `onPickFolder`). */
   folderLabel?: string
   /** @deprecated Pickers are always icons; their tooltip and accessible name contain the value. */
@@ -88,7 +91,7 @@ export function AgentChatWindow(props: AgentChatWindowProps) {
   const t = useT()
   const { session, items } = props
   const scrollerRef = useRef<HTMLDivElement>(null)
-  const { attached, jumpToBottom } = useStickToBottom(scrollerRef)
+  const { attached, jumpToBottom, hold } = useStickToBottom(scrollerRef)
 
   // An uncontrolled draft belongs to its session (reset during render when the session changes).
   const [innerDraft, setInnerDraft] = useState({ sid: session.id, text: '' })
@@ -102,28 +105,39 @@ export function AgentChatWindow(props: AgentChatWindowProps) {
   const running = session.status === 'running'
   const alive = isAlive(session)
   const offline = isOffline(props.target?.status)
-  const canPrompt = canPromptSession(session)
+  const canPrompt = canPromptSession(session) && !props.folderChanging
   const permissions = props.permissions ?? []
   const blocked = running && permissions.length > 0
   const now = useNow(props.now, running)
 
   // Older history: load while near the top, and keep the view where it was as rows arrive above it.
-  const restore = useRef<number | null>(null)
+  const restore = useRef<{ sessionId: string; distance: number } | null>(null)
+  const loadOlder = () => {
+    const el = scrollerRef.current
+    if (!el || session.olderHistory !== true || !props.onLoadOlder) return
+    hold()
+    restore.current = { sessionId: session.id, distance: el.scrollHeight - el.scrollTop }
+    props.onLoadOlder()
+  }
   const onScroll = () => {
     const el = scrollerRef.current
     if (!el || session.olderHistory !== true || !props.onLoadOlder) return
     // Not guarded by `restore`: a load that settled without changing anything leaves it stale.
     if (el.scrollTop <= NEAR_TOP_PX) {
-      restore.current = el.scrollHeight - el.scrollTop
-      props.onLoadOlder()
+      loadOlder()
     }
   }
   useLayoutEffect(() => {
     const el = scrollerRef.current
-    if (!el || restore.current === null || session.olderHistory === 'loading') return
-    el.scrollTop = el.scrollHeight - restore.current
+    if (!el || restore.current === null) return
+    if (restore.current.sessionId !== session.id) {
+      restore.current = null
+      return
+    }
+    if (session.olderHistory === 'loading') return
+    el.scrollTop = el.scrollHeight - restore.current.distance
     restore.current = null
-  }, [items, session.olderHistory])
+  }, [items, session.id, session.olderHistory])
 
   // Denials raise the grant bar only when they come after the last row seen when the window opened
   // (or the bar was dismissed). Older history loaded above, and a switch to another session, raise nothing.
@@ -206,7 +220,7 @@ export function AgentChatWindow(props: AgentChatWindowProps) {
             </div>
           ) : session.olderHistory === true && props.onLoadOlder ? (
             <div className="aui-older">
-              <button type="button" className="aui-float-pill" onClick={props.onLoadOlder}>
+              <button type="button" className="aui-float-pill" onClick={loadOlder}>
                 <Icon icon={OlderIcon} size="xsm" color="inherit" />
                 {t('chat.loadOlder')}
               </button>
@@ -322,7 +336,7 @@ function ChatHead(props: AgentChatWindowProps & { showTitle: boolean }) {
             <Button label={t('chat.compact')} size="sm" variant="secondary" style={SMALL} icon={<Icon icon={CompactIcon} size="sm" />} isDisabled={session.status === 'running'} onClick={props.onCompact} />
           ) : null}
           {canEnd ? (
-            <Button label={t('chat.endSession')} size="sm" variant="secondary" icon={<Icon icon={PowerIcon} size="sm" color="inherit" />} style={SMALL_DANGER} onClick={props.onEndSession} />
+            props.density === 'compact' ? <IconButton label={t('chat.endSession')} tooltip={t('chat.endSession')} size="sm" variant="secondary" icon={<Icon icon={PowerIcon} size="sm" color="inherit" />} style={SMALL_DANGER} onClick={props.onEndSession} /> : <Button label={t('chat.endSession')} size="sm" variant="secondary" icon={<Icon icon={PowerIcon} size="sm" color="inherit" />} style={SMALL_DANGER} onClick={props.onEndSession} />
           ) : null}
         </div>
       ) : null}
@@ -340,7 +354,6 @@ type Choice = { value: string; label: string; icon: ReactNode }
 
 // Dynamic names have no reliable provider metadata. Assign shapes by sorted id so every item in a
 // menu has its own symbol; unusually large menus continue with distinct dot patterns, never labels.
-const agentShapes = [BotMessageSquare, BotOff, Circle, Diamond, Triangle, Hexagon, Atom, Orbit, Aperture, Blocks]
 const modelShapes = [Sparkle, Star, Sun, Moon, Gem, Lightbulb, Atom, Orbit, Aperture, CircleDot]
 const folderShapes = [FolderClosed, FolderOpen, FolderCheck, FolderClock, FolderCog, FolderHeart, FolderInput, FolderKanban, FolderKey, FolderLock, FolderSearch, FolderSymlink, FolderSync, FolderTree, FolderX]
 const otherShapes = [Circle, Diamond, Triangle, Hexagon, Atom, Orbit, Aperture, Blocks, Gem, Moon, Star, Sun, CircleDot]
@@ -363,6 +376,22 @@ function choicesWithIcons(options: Array<{ value: string; label: string }>, defa
   })
 }
 
+const vendorLogos = {
+  claude: new URL('./vendor-logos/claude.svg', import.meta.url).href,
+  openai: new URL('./vendor-logos/openai.svg', import.meta.url).href,
+  google: new URL('./vendor-logos/google.svg', import.meta.url).href,
+} as const
+
+function runnerIcon(runner: RunnerOption | undefined): ReactNode {
+  // HTTP types describe a protocol, not necessarily the server's provider.
+  const vendor = runner?.kind === 'cli'
+    ? ({ claude: 'claude', codex: 'openai', gemini: 'google', antigravity: 'google' } as const)[runner.provider as 'claude' | 'codex' | 'gemini' | 'antigravity']
+    : undefined
+  if (!vendor) return <Icon icon={BotIcon} size="sm" />
+  const image = `url("${vendorLogos[vendor]}")`
+  return <span aria-hidden="true" data-vendor={vendor} className="aui-vendor-icon" style={{ maskImage: image, WebkitMaskImage: image }} />
+}
+
 function ChipPicker({ label, value, options, onChange, isDisabled }: { label: string; value: string; options: Choice[]; onChange: (value: string) => void; isDisabled?: boolean }) {
   const chosen = options.find((o) => o.value === value)
   const named = `${label}: ${chosen?.label ?? value}`
@@ -371,9 +400,11 @@ function ChipPicker({ label, value, options, onChange, isDisabled }: { label: st
       <span className="aui-pick-icon">
         <Selector
           size="sm" variant="ghost" label={named} isLabelHidden
-          startIcon={chosen?.icon} value={value} options={options} onChange={onChange}
+          value={value} options={options} onChange={onChange}
           isDisabled={isDisabled} placement="above" hasSearch={options.length > 12}
-          renderValue={() => null}
+          width="var(--size-element-sm)"
+          controlStyle={{ width: 'var(--size-element-sm)', height: 'var(--size-element-sm)', padding: 0, gap: 0 }}
+          renderValue={() => <span className="aui-pick-value-icon">{chosen?.icon}</span>}
         />
       </span>
     </Tooltip>
@@ -397,10 +428,10 @@ function Pickers(props: AgentChatWindowProps & { canPrompt: boolean }) {
   const runnerRows = isDraft
     ? [{ value: '', label: t('chat.runnerDefault') }, ...runners.map((r) => ({ value: r.id, label: r.name }))]
     : (runner ? runners.filter((r) => r.protocol) : [{ id: session.runnerId, name: session.runnerId, models: [] }, ...runners.filter((r) => r.protocol)]).map((r) => ({ value: r.id, label: r.name }))
-  const runnerChoices = choicesWithIcons(runnerRows, BotIcon, agentShapes)
+  const runnerChoices = runnerRows.map((row) => ({ ...row, icon: runnerIcon(runners.find((r) => r.id === row.value)) }))
   const models = [...new Set([...(runner?.models ?? []), ...(session.model ? [session.model] : [])])]
   const modelChoices = choicesWithIcons([{ value: '', label: t('chat.modelDefault') }, ...models.map((m) => ({ value: m, label: m }))], SparkIcon, modelShapes)
-  const folderChoices = choicesWithIcons([{ value: '', label: t('chat.folderDefault') }, ...(props.folders ?? []).map((f) => ({ value: f.id, label: f.label }))], FolderIcon, folderShapes)
+  const folderChoices = choicesWithIcons([{ value: '', label: t('chat.folderDefault') }, ...(props.folders ?? []).map((f) => ({ value: f.id, label: f.label })), ...(props.onChooseFolder ? [{ value: '__choose_folder__', label: t('chat.chooseFolder') }] : [])], FolderIcon, folderShapes)
   const efforts = canPrompt ? [...new Set([...effortLevelsFor(protocol), ...(session.effort ? [session.effort] : [])])] : []
   const effortIcons: Record<string, IconType> = { low: Leaf, medium: Activity, high: BrainCircuit, xhigh: Zap, max: Flame }
   const effortChoices = choicesWithIcons([{ value: '', label: t('chat.effortDefault') }, ...efforts.map((e) => ({ value: e, label: effortLabel(e, t) }))], EffortIcon).map((o) => effortIcons[o.value] ? { ...o, icon: <Icon icon={effortIcons[o.value]!} size="sm" /> } : o)
@@ -420,8 +451,8 @@ function Pickers(props: AgentChatWindowProps & { canPrompt: boolean }) {
       ) : (
         <Shown label={t('chat.model')} icon={modelChoices.find((o) => o.value === session.model)?.icon ?? <Icon icon={SparkIcon} size="sm" />} value={session.model || t('chat.modelDefault')} />
       )}
-      {props.onPickFolder ? (
-        <ChipPicker label={t('chat.folder')} value={props.folderId ?? ''} options={folderChoices} onChange={props.onPickFolder} />
+      {props.onPickFolder || props.onChooseFolder ? (
+        <ChipPicker label={t('chat.folder')} value={props.folderId ?? ''} options={folderChoices} onChange={(id) => id === '__choose_folder__' ? props.onChooseFolder?.() : props.onPickFolder?.(id)} />
       ) : props.folderLabel !== undefined ? (
         <Shown label={t('chat.folder')} icon={folderChoices.find((o) => o.value === props.folderId)?.icon ?? <Icon icon={props.folderLabel === t('chat.folderDefault') ? FolderIcon : FolderOpen} size="sm" />} value={props.folderLabel} />
       ) : null}

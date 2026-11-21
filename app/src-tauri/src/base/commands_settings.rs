@@ -600,6 +600,14 @@ pub async fn accounts_status(app: AppHandle, id: String) -> Result<serde_json::V
     Ok(crate::runtime::accounts::manage::view(&runner))
 }
 
+/// Replaces an HTTP account's key without changing its other settings; never returns the key.
+#[tauri::command]
+pub async fn accounts_set_credential(app: AppHandle, id: String, credential: String) -> Result<serde_json::Value, IpcError> {
+    let runtime = runtime_of(&app)?;
+    let runner = crate::runtime::accounts::manage::set_credential(runtime.as_ref(), &id, &credential).await?;
+    Ok(crate::runtime::accounts::manage::view(&runner))
+}
+
 /// Changes only the user-visible account label; identity, authentication and environment stay.
 #[tauri::command]
 pub async fn accounts_set_name(app: AppHandle, id: String, name: String) -> Result<serde_json::Value, IpcError> {
@@ -659,16 +667,17 @@ pub async fn accounts_set_models(
     Ok(crate::runtime::accounts::manage::view(&runner))
 }
 
-/// `effort`, `mode` — where a new conversation on a CLI account starts; blank leaves it to the CLI → its row.
+/// Defaults for new conversations. Omitted model preserves it; blank clears it.
 #[tauri::command]
 pub async fn accounts_set_defaults(
     app: AppHandle,
     id: String,
     effort: Option<String>,
     mode: Option<String>,
+    model: Option<String>,
 ) -> Result<serde_json::Value, IpcError> {
     let runtime = runtime_of(&app)?;
-    let runner = crate::runtime::accounts::manage::set_defaults(runtime.as_ref(), &id, effort, mode).await?;
+    let runner = crate::runtime::accounts::manage::set_defaults_with_model(runtime.as_ref(), &id, effort, mode, model).await?;
     Ok(crate::runtime::accounts::manage::view(&runner))
 }
 

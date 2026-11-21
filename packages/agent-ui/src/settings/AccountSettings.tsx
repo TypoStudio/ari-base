@@ -29,8 +29,6 @@ import { SMALL } from '../buttonStyle'
 import {
   AppToolsIcon,
   BotIcon,
-  ChatIcon,
-  DefaultsIcon,
   DetectIcon,
   EditIcon,
   EnvIcon,
@@ -41,14 +39,12 @@ import {
   MeteredIcon,
   PlusIcon,
   RefreshIcon,
-  ScreenIcon,
   SessionIcon,
   SignInIcon,
   SparkIcon,
   SubscriptionIcon,
   TestIcon,
   TrashIcon,
-  WorkIcon,
 } from '../icons'
 import { effortLevelsFor } from '../chat/chatLogic'
 import type { AccountView, AgentRole, BillingKind, DetectedRunnerView, RoleDefault, SessionDefaultsView, WorkspaceFolderView } from '../types'
@@ -74,6 +70,7 @@ export interface AccountSettingsProps {
   onEditModels?: (id: string) => void
   onEditEnv?: (id: string) => void
   onEditName?: (id: string) => void
+  onEditCredential?: (id: string) => void
   onSignIn?: (id: string) => void
   /** Edit the per-model prices cost is worked out from (`AccountView.prices`). Shown only when given. */
   onEditPrices?: (id: string) => void
@@ -81,6 +78,8 @@ export interface AccountSettingsProps {
   /** The tools switch of an HTTP account whose tools are opt-in (`tools` is `opt-in` when on, `none` when off). */
   onToolsChange?: (id: string, on: boolean) => void
   onRoleDefaultChange?: (role: AgentRole, value: RoleDefault) => void
+  defaultAccountId?: string
+  onDefaultAccountChange?: (id: string) => void
   onProbe?: () => void
   onAdopt?: (key: string) => void
   onSessionChange?: (patch: Partial<Pick<SessionDefaultsView, 'idleTimeoutMin' | 'connectMcp'>>) => void
@@ -98,7 +97,6 @@ const preview = (names: string[], n: number) => names.slice(0, n).join(', ') + (
 
 const BILLING_VARIANT: Record<BillingKind, 'blue' | 'orange' | 'green'> = { subscription: 'blue', metered: 'orange', local: 'green' }
 const BILLING_ICON: Record<BillingKind, IconType> = { subscription: SubscriptionIcon, metered: MeteredIcon, local: LocalIcon }
-const ROLE_ICON: Record<AgentRole, IconType> = { chat: ChatIcon, work: WorkIcon, screen: ScreenIcon }
 
 
 export function AccountSettings(props: AccountSettingsProps) {
@@ -106,7 +104,6 @@ export function AccountSettings(props: AccountSettingsProps) {
   const can = { editAccounts: true, probe: true, editSession: true, pickFolder: true, editFolders: true, ...props.can }
   const [removing, setRemoving] = useState<{ kind: 'account' | 'folder'; id: string; name: string } | null>(null)
   const [editingFolder, setEditingFolder] = useState<WorkspaceFolderView | null>(null)
-  const roles = props.roles ?? ['chat', 'work']
 
   return (
     <VStack gap={5} data-testid="account-settings">
@@ -139,45 +136,6 @@ export function AccountSettings(props: AccountSettingsProps) {
         ) : (
           <EmptyState icon={<Icon icon={BotIcon} color="secondary" />} title={t('settings.noAccounts')} description={t('settings.noAccountsHint')} isCompact />
         )}
-      </SettingsSection>
-
-      <SettingsSection icon={DefaultsIcon} title={t('settings.roles')} description={t('settings.rolesHint')}>
-        <div className="aui-roles-wrap">
-        <div className="aui-roles">
-          {roles.map((role) => {
-            const v = props.roleDefaults[role] ?? {}
-            const account = props.accounts.find((a) => a.id === v.accountId)
-            const roleLabel = t(`settings.role.${role}` as MessageKey)
-            return (
-              <div key={role} className="aui-roles-row">
-                <HStack gap={2} vAlign="center">
-                  <Icon icon={ROLE_ICON[role]} size="sm" color="secondary" />
-                  <Text weight="medium">{roleLabel}</Text>
-                </HStack>
-                <Selector
-                  label={`${roleLabel} · ${t('settings.account')}`}
-                  isLabelHidden
-                  value={v.accountId ?? ''}
-                  placeholder={t('settings.pickAccount')}
-                  options={props.accounts.map((a) => ({ value: a.id, label: a.label, ...(a.billing ? { description: t(`billing.${a.billing}` as MessageKey) } : {}) }))}
-                  onChange={(id) => props.onRoleDefaultChange?.(role, { accountId: id, model: undefined })}
-                  isDisabled={!props.onRoleDefaultChange || !props.accounts.length}
-                  width="100%"
-                />
-                <Selector
-                  label={`${roleLabel} · ${t('settings.model')}`}
-                  isLabelHidden
-                  value={v.model ?? ''}
-                  options={[{ value: '', label: t('chat.modelDefault') }, ...(account?.models ?? []).map((m) => ({ value: m, label: m }))]}
-                  onChange={(model) => props.onRoleDefaultChange?.(role, { ...v, model: model || undefined })}
-                  isDisabled={!account || !props.onRoleDefaultChange}
-                  width="100%"
-                />
-              </div>
-            )
-          })}
-        </div>
-        </div>
       </SettingsSection>
 
       {can.probe && props.detected ? <DetectedRunners {...props} /> : null}
@@ -342,7 +300,7 @@ function SubscriptionQuota({ quota, lang }: { quota: AccountView['quota']; lang:
   })}</div>
 }
 
-function AccountRow({ a, editable: can, onTestAccount, onEditModels, onEditEnv, onEditName, onSignIn, onEditPrices, onRemoveAccount, onToolsChange, onAskRemove }: AccountSettingsProps & { a: AccountView; editable: boolean; onAskRemove: () => void }) {
+function AccountRow({ a, editable: can, onTestAccount, onEditModels, onEditEnv, onEditName, onEditCredential, onSignIn, onEditPrices, onRemoveAccount, onToolsChange, defaultAccountId, onDefaultAccountChange, roleDefaults, onAskRemove }: AccountSettingsProps & { a: AccountView; editable: boolean; onAskRemove: () => void }) {
   const t = useT()
   const lang = useLang()
   // Every HTTP account but Anthropic's API, Ollama and LM Studio gets tools by this switch alone.
@@ -368,6 +326,7 @@ function AccountRow({ a, editable: can, onTestAccount, onEditModels, onEditEnv, 
       label={
         <HStack gap={2} vAlign="center" wrap="wrap">
           <Text weight="semibold">{a.label}</Text>
+          {a.id === defaultAccountId ? <Badge variant="blue" label={t('settings.defaultAgent')} /> : null}
           <Badge variant="neutral" label={a.kind === 'cli' ? 'CLI' : 'HTTP'} />
           <Badge variant="neutral" label={a.provider} />
           {a.billing ? <Badge variant={BILLING_VARIANT[a.billing]} icon={<Icon icon={BILLING_ICON[a.billing]} size="xsm" />} label={t(`billing.${a.billing}` as MessageKey)} /> : null}
@@ -408,11 +367,13 @@ function AccountRow({ a, editable: can, onTestAccount, onEditModels, onEditEnv, 
       endContent={
           <div className="aui-account-actions">
             <div className="aui-account-actions-row">
+              {onDefaultAccountChange && (a.id !== defaultAccountId || Object.keys(roleDefaults).length > 0) ? <Button label={t('settings.makeDefaultAgent')} size="sm" style={SMALL} variant="secondary" isDisabled={!can} onClick={() => onDefaultAccountChange(a.id)} /> : null}
               {onEditModels ? <Button label={t(a.kind === 'cli' && (a.protocol === 'stream-json' || a.protocol === 'app-server') ? 'settings.modelsAndDefaults' : 'settings.models')} icon={<Icon icon={SparkIcon} />} size="sm" style={SMALL} variant="secondary" isDisabled={!can} onClick={() => onEditModels(a.id)} /> : null}
               {onTestAccount ? <Button label={t('settings.test')} icon={<Icon icon={TestIcon} />} size="sm" style={SMALL} variant="secondary" isLoading={a.test?.state === 'testing'} isDisabled={!can} onClick={() => onTestAccount(a.id)} /> : null}
               {onEditName ? <Button label={t('settings.renameAccount')} icon={<Icon icon={EditIcon} />} size="sm" style={SMALL} variant="secondary" isDisabled={!can} onClick={() => onEditName(a.id)} /> : null}
             </div>
             <div className="aui-account-actions-row">
+              {onEditCredential && a.kind === 'http' ? <Button label={t('settings.editCredential')} size="sm" style={SMALL} variant="secondary" isDisabled={!can} onClick={() => onEditCredential(a.id)} /> : null}
               {onEditEnv && a.kind === 'cli' ? <Button label={t('settings.env')} icon={<Icon icon={EnvIcon} />} size="sm" style={SMALL} variant="secondary" isDisabled={!can} onClick={() => onEditEnv(a.id)} /> : null}
               {onSignIn && a.billing === 'subscription' ? <Button label={t('settings.signIn')} icon={<Icon icon={SignInIcon} />} size="sm" style={SMALL} variant="secondary" isDisabled={!can} onClick={() => onSignIn(a.id)} /> : null}
               {onEditPrices && (a.billing === 'metered' || a.billing === 'local') ? <Button label={t('settings.prices')} icon={<Icon icon={MeteredIcon} />} size="sm" style={SMALL} variant="secondary" isDisabled={!can} onClick={() => onEditPrices(a.id)} /> : null}

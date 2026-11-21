@@ -78,6 +78,7 @@ pub const ALL: &[&str] = &[
     "accounts_status",
     "accounts_remove",
     "accounts_set_name",
+    "accounts_set_credential",
     "accounts_set_tools",
     "accounts_set_prices",
     "accounts_models",
@@ -108,6 +109,7 @@ pub const ALL: &[&str] = &[
     "open_app_window",
     "open_chat_window",
     "chat_window_grow",
+    "subject_chat",
     "runner_guide_status",
     "runner_guide_close",
     "standalone_status",
@@ -209,6 +211,7 @@ pub const APP_WINDOWS: &[&str] = &[
     "accounts_status",
     "accounts_remove",
     "accounts_set_name",
+    "accounts_set_credential",
     "accounts_set_tools",
     "accounts_set_prices",
     "accounts_models",
@@ -321,3 +324,6 @@ pub const LOGS: &[&str] = &["logs_recent", "logs_clear"];
 
 /// Legacy handlers retained for the native shell; no page is granted these commands.
 pub const UNEXPOSED: &[&str] = &["app_version", "connect_server", "server_to_prefill", "standalone_card_state", "runners_authenticate"];
+
+/// Feature conversation metadata, limited to bundled feature/agent/chat documents.
+pub const SUBJECT_CHAT: &[&str] = &["subject_chat"];

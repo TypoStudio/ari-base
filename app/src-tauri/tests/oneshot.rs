@@ -793,7 +793,7 @@ mod http {
                 base_url: server.base_url(),
                 api_key: None,
                 models: vec![],
-                account: Some(AccountOptions { managed: false, tools: Some(Tools::On), max_output_tokens: None, prices: Default::default() }),
+                account: Some(AccountOptions { managed: false, tools: Some(Tools::On), max_output_tokens: None, prices: Default::default(), ..Default::default() }),
             })],
         )
         .await

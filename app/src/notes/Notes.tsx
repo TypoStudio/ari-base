@@ -34,6 +34,7 @@ import { IconButton } from '@astryxdesign/core/IconButton'
 import { Text } from '@astryxdesign/core/Text'
 import { TextInput } from '@astryxdesign/core/TextInput'
 import type { AppApi, WorkspaceFolderView } from '../base/platform/api'
+import { changeSubjectFolder } from '../base/platform/subjectFolder'
 import type { Note, NoteSummary, NotesApi } from './api'
 import { addErrorTexts, ErrorNotice, Loading, useAction, useLang, useResource, useWords } from '../base/ui'
 import { FolderClearIcon, FolderIcon, FolderOpenIcon, ImportIcon, NoMatchIcon, NoteIcon, PinIcon, PinnedIcon, PlusIcon, SearchIcon, TrashIcon } from './icons'
@@ -70,8 +71,6 @@ const instructionsFor = (id: string, folder: boolean) =>
 
 /** A note's work folder is the workspace the app registers under this key (`workspace.register-root`). */
 const folderKey = (id: string) => `notes/${id}`
-/** The folder dialog was cancelled (or could not be put up): nothing to tell. */
-const cancelled = (e: unknown) => (e as { rejectionCode?: unknown } | null)?.rejectionCode === 'native_confirm_required'
 
 /** The store's limit on a note's body, in characters (`BODY_MAX`, src-tauri/src/notes/mod.rs). */
 const BODY_MAX = 100_000
@@ -110,8 +109,8 @@ export function Notes({ api, notes }: { api: AppApi; notes: NotesApi }) {
   useEffect(() => {
     if (linked) void readFolders()
   }, [linked, readFolders])
-  const folderIn = (list: readonly WorkspaceFolderView[], id: string) => list.find((f) => f.key === folderKey(id) && f.hasRoot)
-  const folder = draft.note && folderIn(folders, draft.note.id)
+  const folderIn = (list: readonly WorkspaceFolderView[], note: Note) => list.find((f) => f.key === (note.workspaceKey ?? folderKey(note.id)) && f.hasRoot)
+  const folder = draft.note && folderIn(folders, draft.note)
   // The agent is at work on the open note: it is held still meanwhile. The agent writes the whole
   // body, and what was typed under it would be lost, or would undo it. Its folder stays as it is too.
   const held = useAgentWorking(api.agent, draft.note?.chatId)
@@ -208,16 +207,16 @@ export function Notes({ api, notes }: { api: AppApi; notes: NotesApi }) {
    * Forgets the note's workspace: every row under its key, or (`emptyOnly`) the one a cancelled
    * first choice left without a folder.
    */
-  const dropFolder = async (id: string, emptyOnly = false) => {
+  const dropFolder = async (note: Note, emptyOnly = false) => {
     for (const f of (await readFolders()) ?? folders)
-      if (f.key === folderKey(id) && !(emptyOnly && f.hasRoot)) await api.removeFolder(f.id)
+      if (f.key === (note.workspaceKey ?? folderKey(note.id)) && !(emptyOnly && f.hasRoot)) await api.removeFolder(f.id)
     await readFolders()
   }
   const remove = (note: Note) =>
     void action.run(async () => {
       await notes.deleteNote(note.id)
       // Its folder is no longer one the agent may work in. The note is gone either way.
-      await dropFolder(note.id).catch(() => {})
+      await dropFolder(note).catch(() => {})
       await open(null)
       opened.current = false
       await refresh()
@@ -228,7 +227,7 @@ export function Notes({ api, notes }: { api: AppApi; notes: NotesApi }) {
    * folder it has in `list` — read just now, as another tab or the settings window may have changed it.
    */
   const topicFor = (note: Note & { chatId: string }, list: readonly WorkspaceFolderView[]) => {
-    const folder = folderIn(list, note.id)
+    const folder = folderIn(list, note)
     // A title is one line for the window and the conversation list (a pasted tab or break is not).
     const title = (draft.title.trim() || note.title).replace(/\p{Cc}+/gu, ' ').trim() || w('메모', 'Note')
     return {
@@ -252,20 +251,12 @@ export function Notes({ api, notes }: { api: AppApi; notes: NotesApi }) {
     if (!note || held) return
     if (!agreed && note.chatId && api.agent.sessions.getSnapshot().some((s) => s.id === note.chatId)) return setStartOver(to)
     void action.run(async () => {
-      if (to === 'clear') await dropFolder(note.id)
-      else
-        try {
-          if (!(await api.registerFolder(folderKey(note.id)))) return
-        } catch (e) {
-          if (!cancelled(e)) throw e
-          // The app made the workspace's row before its dialog: a first choice cancelled leaves it empty.
-          return await dropFolder(note.id, true)
-        }
+      const changed = await changeSubjectFolder(api, { kind: 'note', id: note.id }, note.chatId, to === 'clear' ? 'default' : 'choose', () => draftRef.current.note?.id === note.id)
+      if (!changed) return
       const list = (await readFolders()) ?? folders
-      if (!note.chatId) return
-      const renewed = await notes.setNoteChat(note.id, newConversationId(), true)
+      const renewed = await notes.getNote(note.id)
       draft.stored(renewed)
-      if (renewed.chatId) await api.openChat(topicFor({ ...renewed, chatId: renewed.chatId }, list), true)
+      if (note.chatId && renewed.chatId) await api.openChat(topicFor({ ...renewed, chatId: renewed.chatId }, list), true)
     })
   }
 

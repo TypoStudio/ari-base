@@ -374,6 +374,7 @@ pub fn run() {
             commands_settings::accounts_status,
             commands_settings::accounts_remove,
             commands_settings::accounts_set_name,
+            commands_settings::accounts_set_credential,
             commands_settings::accounts_set_tools,
             commands_settings::accounts_set_prices,
             commands_settings::accounts_models,
@@ -433,6 +434,7 @@ pub fn run() {
             shell::app_windows::open_chat_window,
             // The chat window's page growing its window with its message box. Who may call it: `command_names::CHAT_WINDOW`.
             shell::app_windows::chat_window_grow,
+            shell::app_windows::subject_chat,
             // The runner guide's page (`shell::runner_guide`). Who may call them: `command_names::RUNNER_GUIDE`.
             shell::runner_guide::runner_guide_status,
             shell::runner_guide::runner_guide_close,

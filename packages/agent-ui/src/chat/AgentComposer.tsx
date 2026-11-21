@@ -178,7 +178,7 @@ export function AgentComposer(props: AgentComposerProps) {
         <div className="aui-composer-bar">
           {props.canAttach ? (
             <>
-              <IconButton label={t('chat.attach')} tooltip={t('chat.attach')} icon={<Icon icon={PlusIcon} />} size="sm" variant="ghost" isDisabled={!canPrompt} onClick={() => fileInput.current?.click()} />
+              <IconButton label={t('chat.attach')} tooltip={t('chat.attach')} icon={<Icon icon={PlusIcon} />} size="sm" variant="ghost" style={{ width: 'var(--size-element-sm)', height: 'var(--size-element-sm)' }} isDisabled={!canPrompt} onClick={() => fileInput.current?.click()} />
               <input
                 ref={fileInput}
                 type="file"

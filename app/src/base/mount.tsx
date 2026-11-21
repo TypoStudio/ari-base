@@ -26,9 +26,9 @@ export interface AppScreen extends Page {
 // same sealed target for account and folder settings, without conversations; logs, standalone,
 // confirm and the runner guide never attach.
 const PAGES: Record<ScreenName, Page> = {
-  agent: { agent: true, openSettings: true },
+  agent: { agent: true, openSettings: true, folders: true },
   home: { agent: true, openSettings: true },
-  chat: { agent: true },
+  chat: { agent: true, folders: true },
   settings: {},
   logs: {},
   standalone: {},
@@ -50,7 +50,7 @@ export function mount(name: string, screen?: AppScreen) {
       !page.agent
         ? { invoke: null }
         : page.openSettings
-          ? { openSettings: () => api.openWindow('settings') }
+          ? { openSettings: () => api.openWindow('settings'), ...(target ? { target } : {}) }
           : // A window without `open_app_window`: no way to the settings window from it.
             { ...(target ? { target } : {}) },
     ),

@@ -353,6 +353,7 @@ export interface RelayRunnerSpec {
   defaultEffort?: string
   /** IST-111 — permission mode a new conversation starts in when none is picked. */
   defaultMode?: string
+  defaultModel?: string
   apiKey?: string
   /** P4 — tools for an OpenAI-compatible server the app cannot probe. Absent keeps what is stored. */
   tools?: 'on' | 'off'
@@ -388,6 +389,7 @@ export interface RelayMaskedRunner {
   /** IST-111 — the runner's default thinking effort and permission mode. */
   defaultEffort?: string | null
   defaultMode?: string | null
+  defaultModel?: string | null
   /** A credential is configured. Never the credential. */
   hasApiKey: boolean
   envCount: number

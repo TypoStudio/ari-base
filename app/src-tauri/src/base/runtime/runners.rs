@@ -198,7 +198,7 @@ impl Runner {
         }
     }
 
-    fn account_mut(&mut self) -> &mut Option<super::accounts::model::AccountOptions> {
+    pub(crate) fn account_mut(&mut self) -> &mut Option<super::accounts::model::AccountOptions> {
         match self {
             Runner::Cli(r) => &mut r.account,
             Runner::Http(r) => &mut r.account,
@@ -1505,6 +1505,8 @@ pub fn restore_account(incoming: &mut Runner, existing: Option<&Runner>) {
     let sent = incoming.account().cloned().unwrap_or_default();
     let merged = super::accounts::model::AccountOptions {
         managed: stored.managed,
+        default_model: stored.default_model,
+        default_mode: stored.default_mode,
         tools: sent.tools.or(stored.tools),
         max_output_tokens: sent.max_output_tokens.or(stored.max_output_tokens),
         prices: stored.prices,
@@ -1584,6 +1586,12 @@ pub fn masked(runner: &Runner) -> serde_json::Value {
     let no_prices = std::collections::BTreeMap::new();
     let prices = runner.account().map_or(&no_prices, |a| &a.prices);
     fields.insert("prices".into(), serde_json::json!(prices));
+    if let Some(model) = runner.account().and_then(|a| a.default_model.as_ref()) {
+        fields.insert("defaultModel".into(), serde_json::json!(model));
+    }
+    if matches!(runner, Runner::Http(_)) {
+        fields.insert("defaultMode".into(), serde_json::json!(runner.account().and_then(|a| a.default_mode.as_ref())));
+    }
     if let Some(form) = oneshot_form(runner) {
         fields.insert("oneshot".into(), serde_json::json!(form));
     }
@@ -1874,6 +1882,8 @@ fn spec_account(
     (spec.tools.is_some() || spec.max_output_tokens.is_some()).then(|| {
         super::accounts::model::AccountOptions {
             managed: false,
+            default_model: None,
+            default_mode: None,
             tools: spec.tools,
             max_output_tokens: spec.max_output_tokens,
             prices: Default::default(),
@@ -3374,6 +3384,8 @@ mod tests {
         let mut stored = http("vllm", "http://localhost:8000/v1");
         *stored.account_mut() = Some(AccountOptions {
             managed: false,
+            default_model: None,
+            default_mode: None,
             tools: Some(Tools::Off),
             max_output_tokens: Some(4096),
             prices: [(

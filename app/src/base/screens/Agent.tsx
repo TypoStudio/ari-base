@@ -4,19 +4,24 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import {
   AgentChatWindow,
+  newConversationId,
   SessionList,
   TargetStatusChip,
   useStoreSnapshot,
   type AttachmentChipView,
+  type ChatSessionView,
+  type ConversationContext,
   type WorkspaceFolderView,
 } from '@ari/agent-ui'
 import { Button } from '@astryxdesign/core/Button'
+import { AlertDialog } from '@astryxdesign/core/AlertDialog'
 import { EmptyState } from '@astryxdesign/core/EmptyState'
 import { Icon } from '@astryxdesign/core/Icon'
 import { MessagesSquare } from 'lucide-react'
 import type { AppApi } from '../platform/api'
 import { ErrorNotice, errorText, useAction, useLang, useResource, useWords } from '../ui'
 import { RunnerGuide, useNoRunner } from './RunnerGuide'
+import { changeSubjectFolder } from '../platform/subjectFolder'
 
 /** What a new conversation starts with. '' is the default of each. */
 interface Choices {
@@ -54,6 +59,8 @@ export function Agent({ api }: { api: AppApi }) {
   // coming back finds them as they were.
   const [draftText, setDraftText] = useState('')
   const [draftFiles, setDraftFiles] = useState<Held[]>([])
+  const [draftSubject, setDraftSubject] = useState<{ id: string; context: ConversationContext; instructions: string } | null>(null)
+  const [folderChange, setFolderChange] = useState<{ session: ChatSessionView; choice: string; draft: string } | null>(null)
   const [sendingFirst, setSendingFirst] = useState(false)
   const [unsent, setUnsent] = useState<Record<string, Unsent>>({})
   // Counts the times the user went somewhere: a first message that settles after that leaves the
@@ -94,6 +101,19 @@ export function Agent({ api }: { api: AppApi }) {
   }, [focus, sessions])
   // The real adapter answers [] until it is attached, so read the folders again when the status changes.
   const folders = useResource(useCallback(() => api.agent.listWorkspaces(), [api.agent, target.status]))
+  const changeDraftSubjectFolder = (choice: 'choose' | 'default') => {
+    const current = draftSubject
+    if (!current) return
+    void action.run(async () => {
+      const here = place.current
+      const changed = await changeSubjectFolder(api, current.context, current.id, choice, () => place.current === here)
+      if (!changed || place.current !== here) return
+      await folders.refresh()
+      if (place.current !== here) return
+      setDraftSubject({ id: changed.id, context: changed.subject, instructions: changed.instructions })
+      setChoices((old) => ({ ...old, workspace: changed.workspaceId ?? '' }))
+    })
+  }
   /**
    * The draft's first message: the conversation is started with the choices made, then the message
    * goes into it. A start that fails rejects, and the draft stays as it was. Once it has started,
@@ -108,6 +128,7 @@ export function Agent({ api }: { api: AppApi }) {
     let id: string
     try {
       id = await api.agent.start({
+        ...(draftSubject ? { conversationId: draftSubject.id, context: draftSubject.context, instructions: draftSubject.instructions } : {}),
         runnerId: picked.runner || undefined,
         model: picked.model || undefined,
         workspaceId: picked.workspace || undefined,
@@ -161,6 +182,7 @@ export function Agent({ api }: { api: AppApi }) {
                 // With no runner to hold it, the runner guide window rather than a refusal.
                 if (noRunner || runners.length === 0) return api.openWindow('guide')
                 select(null)
+                setDraftSubject(null)
                 setDrafting(true)
               })
             }
@@ -189,6 +211,15 @@ export function Agent({ api }: { api: AppApi }) {
             api={api}
             unsent={unsent[selected] ?? null}
             onRestored={() => setUnsent(({ [selected]: _, ...rest }) => rest)}
+            folders={folders.value ?? []}
+            folderChanging={action.busy}
+            onChangeFolder={(session, choice, draft) => {
+              if (draftText.trim() || draftFiles.length) {
+                void action.run(async () => { throw new Error(w('기존 새 대화 초안을 보내거나 비운 뒤 폴더를 바꾸십시오.', 'Send or clear the existing new-conversation draft before changing folders.')) })
+                return
+              }
+              setFolderChange({ session, choice, draft })
+            }}
           />
         ) : noRunner ? (
           <div className="conversation-guide">
@@ -198,13 +229,39 @@ export function Agent({ api }: { api: AppApi }) {
           <Draft
             api={api}
             choices={choices}
-            onChoose={(patch) => setChoices((old) => ({ ...old, ...patch }))}
-            folders={folders.value ?? []}
+            onChoose={(patch) => {
+              if (draftSubject && patch.workspace !== undefined && patch.workspace !== choices.workspace) {
+                if (!patch.workspace) changeDraftSubjectFolder('default')
+                return
+              }
+              setChoices((old) => ({ ...old, ...patch }))
+            }}
+            onChooseFolder={() => {
+              if (draftSubject) { changeDraftSubjectFolder('choose'); return }
+              void action.run(async () => {
+              const here = place.current
+              const key = `conversations/${newConversationId()}`
+              const chosen = await api.registerFolder(key)
+              if (!chosen) {
+                const empty = (await api.agent.listWorkspaces()).find((f) => f.key === key && !f.hasRoot)
+                if (empty) await api.removeFolder(empty.id)
+                return
+              }
+              if (place.current !== here) {
+                await api.removeFolder(chosen.id).catch(() => {})
+                return
+              }
+              await folders.refresh()
+              if (place.current !== here) return
+              setChoices((old) => ({ ...old, workspace: chosen.id }))
+              })
+            }}
+            folders={(folders.value ?? []).filter((folder) => folder.id === choices.workspace)}
             text={draftText}
             onText={setDraftText}
             files={draftFiles}
             onFiles={setDraftFiles}
-            sending={sendingFirst}
+            sending={sendingFirst || action.busy}
             onSend={sendFirst}
           />
         ) : (
@@ -220,6 +277,40 @@ export function Agent({ api }: { api: AppApi }) {
           </div>
         )}
       </section>
+      <AlertDialog isOpen={folderChange !== null} onOpenChange={(open) => !open && setFolderChange(null)}
+        title={w('새 대화에서 폴더를 바꾸시겠습니까?', 'Change the folder in a new conversation?')}
+        description={w('기존 대화는 그대로 보관됩니다.', 'The existing conversation will be kept.')}
+        actionLabel={w('계속', 'Continue')} cancelLabel={w('취소', 'Cancel')}
+        onAction={() => {
+          const pending = folderChange
+          setFolderChange(null)
+          if (!pending) return
+          void action.run(async () => {
+            const here = place.current
+            let workspace = pending.choice === '__choose_folder__' ? '' : pending.choice
+            let subject: typeof draftSubject = null
+            if (pending.session.context) {
+              const result = await changeSubjectFolder(api, pending.session.context, pending.session.id, pending.choice === '' ? 'default' : 'choose', () => place.current === here)
+              if (!result) return
+              workspace = result.workspaceId ?? ''
+              subject = { id: result.id, context: result.subject, instructions: result.instructions }
+            } else if (pending.choice === '__choose_folder__') {
+              const chosen = await api.registerFolder(`conversations/${newConversationId()}`)
+              if (!chosen) return
+              if (place.current !== here) { await api.removeFolder(chosen.id).catch(() => {}); return }
+              workspace = chosen.id
+            }
+            if (place.current !== here) return
+            await folders.refresh()
+            if (place.current !== here) return
+            select(null)
+            setChoices({ runner: pending.session.runnerId, model: pending.session.model, effort: pending.session.effort ?? '', mode: pending.session.permissionMode ?? '', workspace })
+            setDraftText(pending.draft)
+            setDraftFiles([])
+            setDraftSubject(subject)
+            setDrafting(true)
+          })
+        }} />
     </main>
   )
 }
@@ -232,6 +323,7 @@ function Draft({
   api,
   choices,
   onChoose,
+  onChooseFolder,
   folders,
   text,
   onText,
@@ -243,6 +335,7 @@ function Draft({
   api: AppApi
   choices: Choices
   onChoose: (patch: Partial<Choices>) => void
+  onChooseFolder: () => void
   folders: WorkspaceFolderView[]
   text: string
   onText: (text: string) => void
@@ -260,6 +353,7 @@ function Draft({
   return (
     <AgentChatWindow
       isDraft
+      folderChanging={sending}
       session={{
         id: 'draft',
         title: w('새 대화', 'New conversation'),
@@ -291,6 +385,7 @@ function Draft({
       folders={folders.filter((f) => f.hasRoot).map((f) => ({ id: f.id, label: f.label ?? f.key }))}
       folderId={choices.workspace}
       onPickFolder={(workspace) => onChoose({ workspace })}
+      onChooseFolder={onChooseFolder}
       onPickRunner={(id) => onChoose({ runner: id, model: '', effort: '' })}
       onPickModel={(model) => onChoose({ model })}
       onPickEffort={(effort) => onChoose({ effort })}
@@ -307,11 +402,17 @@ function Conversation({
   api,
   unsent,
   onRestored,
+  folders,
+  onChangeFolder,
+  folderChanging,
 }: {
   id: string
   api: AppApi
   unsent: Unsent | null
   onRestored: () => void
+  folders: WorkspaceFolderView[]
+  onChangeFolder: (session: ChatSessionView, choice: string, draft: string) => void
+  folderChanging: boolean
 }) {
   const w = useWords()
   const action = useAction()
@@ -389,6 +490,7 @@ function Conversation({
       <ErrorNotice error={interrupt.error || end.error || action.error || startError} />
       <AgentChatWindow
         session={view.session}
+        folderChanging={folderChanging}
         items={view.items}
         permissions={[...view.permissions]}
         runners={[...runners]}
@@ -422,6 +524,17 @@ function Conversation({
         onPickModel={(v) => void action.run(() => api.agent.setModel(id, v))}
         onPickEffort={(v) => void action.run(() => api.agent.setEffort(id, v))}
         onPickMode={(v) => void action.run(() => api.agent.setMode(id, v))}
+        folders={folders.filter((f) => f.hasRoot && f.id === view.session.workspaceId).map((f) => ({ id: f.id, label: f.label ?? f.key }))}
+        folderId={view.session.workspaceId ?? ''}
+        onPickFolder={(folder) => {
+          if (folder === (view.session.workspaceId ?? '')) return
+          if (attachments.length) { setStartError(new Error(w('첨부파일을 보내거나 제거한 뒤 폴더를 바꾸십시오.', 'Send or remove attachments before changing folders.'))); return }
+          onChangeFolder(view.session, folder, draft)
+        }}
+        onChooseFolder={() => {
+          if (attachments.length) { setStartError(new Error(w('첨부파일을 보내거나 제거한 뒤 폴더를 바꾸십시오.', 'Send or remove attachments before changing folders.'))); return }
+          onChangeFolder(view.session, '__choose_folder__', draft)
+        }}
         onGrantMode={(v) => api.agent.setMode(id, v)}
         onAuthenticate={(v) => api.agent.authenticate(id, v)}
         onReconnect={() => api.agent.reconnect()}

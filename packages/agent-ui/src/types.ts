@@ -65,6 +65,7 @@ export interface ChatSessionView {
   id: string
   title?: string
   context?: ConversationContext
+  workspaceId?: string
   status: SessionStatus
   /** A prompt was sent and its turn has not started yet. */
   awaitingReply?: boolean
@@ -93,6 +94,8 @@ export interface RunnerOption {
   id: string
   name: string
   models: string[]
+  kind?: 'cli' | 'http'
+  provider?: string
   protocol?: SessionProtocol | null
 }
 
@@ -260,6 +263,7 @@ export interface AccountView {
   protocol?: SessionProtocol | null
   defaultEffort?: string
   defaultMode?: string
+  defaultModel?: string
   test?: { state: 'testing' } | { state: 'done'; ok: boolean; detail: string }
   /** The app keeps this account's own config directory (P4 plan §5.2). */
   managed?: boolean

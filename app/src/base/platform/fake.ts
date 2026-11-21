@@ -329,6 +329,7 @@ export function createFakeApi(
     accountStatus: async (id) => copy(account(id)),
     removeAccount: async (id) => {
       agents.accounts = agents.accounts.filter((a) => a.id !== id)
+      if (agents.defaultAccountId === id) agents.defaultAccountId = undefined
     },
     setAccountTools: async (id, tools) => {
       account(id).tools = tools === 'on' ? 'opt-in' : 'none'
@@ -348,8 +349,9 @@ export function createFakeApi(
     },
     setAccountDefaults: async (id, defaults) => {
       const a = account(id)
-      a.defaultEffort = defaults.effort || undefined
-      a.defaultMode = defaults.mode || undefined
+      if (defaults.effort !== undefined) a.defaultEffort = defaults.effort || undefined
+      if (defaults.mode !== undefined) a.defaultMode = defaults.mode || undefined
+      if (defaults.model !== undefined) a.defaultModel = defaults.model || undefined
       record('setAccountDefaults', { id, ...defaults })
     },
     accountEnv: async (id) => Object.entries(envOf(id)).sort(([a], [b]) => a < b ? -1 : a > b ? 1 : 0).map(([name, value]) => ({ name, value })),
@@ -366,6 +368,7 @@ export function createFakeApi(
       // Keep values out of the fake call log, as in the app's logs.
       record('setAccountEnv', { id, env: env.map((e) => ({ name: e.name, set: e.value !== undefined })) })
     },
+    setAccountCredential: async (id, _credential) => { account(id).hasCredential = true; record('setAccountCredential', { id }) },
     setAccountName: async (id, name) => {
       account(id).label = name
       record('setAccountName', { id, name })
@@ -430,6 +433,12 @@ export function createFakeApi(
     },
     setRole: async (role, value) => {
       agents.roles[role] = copy(value)
+    },
+    setDefaultAccount: async (id) => {
+      account(id)
+      agents.defaultAccountId = id
+      agents.roles = {}
+      record('setDefaultAccount', id)
     },
     setSession: async (patch) => {
       agents.session = { ...agents.session, ...patch }
@@ -537,6 +546,7 @@ export function createFakeApi(
     // As the app does it: the chat window's page is handed the call — at its start, and as an event when it is open.
     // A retarget opens nothing: a chat page already handed a call hears it as an event marked
     // `retarget`, and takes it only while it shows that subject.
+    subjectChat: async () => { throw new Error('subject_unsupported') },
     openChat: async (chat, retarget = false) => {
       record('openChat', retarget ? { ...chat, retarget: true } : chat)
       if (retarget) {

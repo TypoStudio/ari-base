@@ -7,6 +7,17 @@ import { toAccountView } from '../adapter/viewModels'
 import { AccountSettings } from './AccountSettings'
 
 describe('AccountSettings', () => {
+  it('sets a default from the agent list', () => {
+    const choose = vi.fn()
+    renderUi(<AccountSettings roleDefaults={{}} accounts={[
+      { id: 'a', kind: 'cli', provider: 'claude', label: 'Agent A', models: [] },
+      { id: 'b', kind: 'http', provider: 'ollama', label: 'Agent B', models: [] },
+    ]} defaultAccountId="a" onDefaultAccountChange={choose} />)
+    expect(within(screen.getByText('Agent A').closest('li')!).getByText('기본 에이전트')).toBeTruthy()
+    fireEvent.click(within(screen.getByText('Agent B').closest('li')!).getByRole('button', { name: '기본으로 설정' }))
+    expect(choose).toHaveBeenCalledWith('b')
+    expect(screen.queryByText('역할별 기본값')).toBeNull()
+  })
   it('shows account actions directly in two groups and confirms removal', () => {
     const remove = vi.fn()
     renderUi(<AccountSettings roleDefaults={{}} accounts={[{ id: 'r', kind: 'cli', provider: 'claude', label: 'Work', models: [], billing: 'subscription', protocol: 'stream-json' }]} onEditModels={vi.fn()} onTestAccount={vi.fn()} onEditName={vi.fn()} onEditEnv={vi.fn()} onSignIn={vi.fn()} onRemoveAccount={remove} />)
@@ -72,7 +83,7 @@ describe('AccountSettings', () => {
     const switches = screen.getAllByRole('switch', { name: '앱 도구 사용' }) as HTMLInputElement[]
     expect(switches).toHaveLength(2)
     expect(switches.map((s) => s.checked)).toEqual([false, true])
-    expect(screen.getAllByText(/쓰기 도구는 먼저 묻습니다/)).toHaveLength(2)
+    expect(screen.getAllByText(/쓰기는 먼저 승인해야 합니다/)).toHaveLength(2)
     fireEvent.click(switches[0]!)
     expect(onToolsChange).toHaveBeenCalledWith('rnr_off', true)
     fireEvent.click(switches[1]!)

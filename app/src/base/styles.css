@@ -278,10 +278,19 @@ dialog .actions {
 }
 .chat-page-head {
   flex: none;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--spacing-2);
   padding: var(--spacing-2) var(--spacing-4);
   border-bottom: 1px solid var(--screen-border);
   font-weight: var(--font-weight-semibold);
   white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.chat-page-title {
+  min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
 }

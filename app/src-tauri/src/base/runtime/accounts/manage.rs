@@ -634,6 +634,23 @@ pub async fn set_name(
     Ok(updated)
 }
 
+/// Replace only an HTTP account's credential; the editor never reads the old key back.
+pub async fn set_credential(ctx: &dyn RuntimeContext, id: &str, credential: &str) -> Result<Runner, AccountError> {
+    let credential = clean_text(Some(credential), "API 키", 8 * 1024)?
+        .ok_or_else(|| AccountError::Rejected("새 API 키를 입력하십시오.".into()))?;
+    let _write = runners::write_lock().await;
+    let mut stored = runners::load(ctx).await.map_err(AccountError::Failed)?;
+    let runner = stored.iter_mut().find(|runner| runner.id() == id).ok_or(AccountError::NotFound)?;
+    let Runner::Http(http) = runner else {
+        return Err(AccountError::Rejected("CLI 계정의 키는 환경변수에서 변경하십시오.".into()));
+    };
+    http.api_key = Some(credential);
+    let updated = runner.clone();
+    runners::save(ctx, &stored).await?;
+    super::quota::invalidate(id);
+    Ok(updated)
+}
+
 /// Changes one stored account under the write lock.
 async fn edit(
     ctx: &dyn RuntimeContext,
@@ -771,6 +788,16 @@ pub async fn set_defaults(
     effort: Option<String>,
     mode: Option<String>,
 ) -> Result<Runner, AccountError> {
+    set_defaults_with_model(ctx, id, effort, mode, None).await
+}
+
+pub async fn set_defaults_with_model(
+    ctx: &dyn RuntimeContext,
+    id: &str,
+    effort: Option<String>,
+    mode: Option<String>,
+    model: Option<String>,
+) -> Result<Runner, AccountError> {
     let clean = |value: Option<String>| -> Result<Option<String>, AccountError> {
         let Some(value) = value
             .map(|v| v.trim().to_string())
@@ -788,19 +815,34 @@ pub async fn set_defaults(
         Ok(Some(value))
     };
     let (effort, mode) = (clean(effort)?, clean(mode)?);
+    let model = model.map(|model| {
+        let model = model.trim().to_string();
+        if !model.is_empty() && crate::runtime::ids::ModelName::parse(&model).is_err() {
+            return Err(AccountError::Rejected("기본 모델 이름을 쓸 수 없습니다.".into()));
+        }
+        Ok((!model.is_empty()).then_some(model))
+    }).transpose()?;
     let _write = runners::write_lock().await;
     let mut stored = runners::load(ctx).await.map_err(AccountError::Failed)?;
     let runner = stored
         .iter_mut()
         .find(|r| r.id() == id)
         .ok_or(AccountError::NotFound)?;
-    let Runner::Cli(cli) = runner else {
-        return Err(AccountError::Rejected(
-            "이 에이전트에는 기본 사고모드와 권한이 없습니다.".into(),
-        ));
-    };
-    cli.default_effort = effort;
-    cli.default_mode = mode;
+    match runner {
+        Runner::Cli(cli) => {
+            cli.default_effort = effort;
+            cli.default_mode = mode;
+        }
+        Runner::Http(http) => {
+            if effort.is_some() || mode.as_deref().is_some_and(|mode| !matches!(mode, "default" | "bypassPermissions")) {
+                return Err(AccountError::Rejected("HTTP 계정은 기본 권한 또는 도구 확인 생략만 지원합니다.".into()));
+            }
+            http.account.get_or_insert_with(Default::default).default_mode = mode;
+        }
+    }
+    if let Some(model) = model {
+        runner.account_mut().get_or_insert_with(Default::default).default_model = model;
+    }
     let updated = runner.clone();
     runners::save(ctx, &stored).await?;
     Ok(updated)

@@ -509,6 +509,60 @@ async fn a_cli_accounts_default_effort_and_mode_are_set_in_the_settings_window()
     assert_eq!(dir_of(&cleared), dir_of(&work));
 }
 
+#[tokio::test]
+async fn api_credential_rotation_preserves_defaults_models_and_other_accounts() {
+    let f = fixture();
+    let input = |name: &str| AddAccount { provider: "openai-compat".into(), name: name.into(), endpoint: Some("http://127.0.0.1:8317/v1".into()), credential: Some("fixture-old-key".into()) };
+    let first = add(&f.ctx, input("First")).await.unwrap();
+    let second = add(&f.ctx, input("Second")).await.unwrap();
+    let cli = f.add(Some("fixture-cli-key")).await.unwrap();
+    set_env(&f.ctx, cli.id(), vec![EnvEntry { name: "CLAUDE_CONFIG_DIR".into(), value: Some("relative/unchanged".into()) }, EnvEntry { name: "ANTHROPIC_API_KEY".into(), value: Some("fixture-cli-key".into()) }]).await.unwrap();
+    let cli_before = serde_json::to_value(runners::find(f.ctx.as_ref(), cli.id()).await.unwrap()).unwrap();
+    set_models(f.ctx.as_ref(), first.id(), vec!["fast".into(), "careful".into()]).await.unwrap();
+    set_defaults_with_model(f.ctx.as_ref(), first.id(), None, Some("bypassPermissions".into()), Some("careful".into())).await.unwrap();
+    let before = runners::find(f.ctx.as_ref(), first.id()).await.unwrap();
+    let mut expected = serde_json::to_value(&before).unwrap();
+    expected["apiKey"] = "fixture-new-key".into();
+    let row = set_credential(f.ctx.as_ref(), first.id(), "fixture-new-key").await.unwrap();
+    assert_eq!(serde_json::to_value(&row).unwrap(), expected);
+    let restored = runners::find(f.ctx.as_ref(), first.id()).await.unwrap();
+    assert_eq!(serde_json::to_value(&restored).unwrap(), expected);
+    let Runner::Http(other) = runners::find(f.ctx.as_ref(), second.id()).await.unwrap() else { panic!("HTTP") };
+    assert_eq!(other.api_key.as_deref(), Some("fixture-old-key"));
+    assert_eq!(serde_json::to_value(runners::find(f.ctx.as_ref(), cli.id()).await.unwrap()).unwrap(), cli_before);
+    assert!(!runners::masked(&restored).to_string().contains("fixture-new-key"));
+    assert!(set_credential(f.ctx.as_ref(), first.id(), "  ").await.is_err());
+    assert_eq!(serde_json::to_value(runners::find(f.ctx.as_ref(), first.id()).await.unwrap()).unwrap(), expected);
+}
+
+#[tokio::test]
+async fn http_defaults_apply_to_new_conversations_and_explicit_choices_win() {
+    use crate::runtime::commands::{BackendRequest, CommandBackend, RuntimeBackend};
+    use crate::runtime::permissions::Elevation;
+    use crate::runtime::origins::{ensure_origin, TrustKind, BUNDLED_ORIGIN};
+    use crate::runtime::turns::{self, ConversationRow};
+    let f = fixture();
+    ensure_origin(f.ctx.as_ref(), BUNDLED_ORIGIN, TrustKind::Bundled, "App").unwrap();
+    let account = add(&f.ctx, AddAccount { provider: "ollama".into(), name: "Local fixture".into(), endpoint: None, credential: None }).await.unwrap();
+    set_models(f.ctx.as_ref(), account.id(), vec!["fast".into(), "careful".into()]).await.unwrap();
+    set_defaults_with_model(f.ctx.as_ref(), account.id(), None, Some("bypassPermissions".into()), Some("careful".into())).await.unwrap();
+    let backend = RuntimeBackend::new(f.ctx.clone());
+    for (conversation, asked_model, asked_mode) in [("conv_aaaaaaaaaaaaaaaaaaaaaa", "", ""), ("conv_bbbbbbbbbbbbbbbbbbbbbb", "fast", "default")] {
+        turns::create(f.ctx.as_ref(), &ConversationRow { deployment_id: BUNDLED_ORIGIN.into(), conversation_id: conversation.into(), run_path: "oneshot".into(), revision: 0, generation: 1 }).unwrap();
+        let command = serde_json::from_value(serde_json::json!({"type":"conversation.start","commandId":"cmd_httpDefaultsAAAAAA","clientRequestId":"req_httpDefaultsAAAAAA","conversationId":conversation,"generation":1,"issuedAtMs":1,"expectedRevision":0,"runnerId":account.id(),"model":asked_model,"mode":asked_mode})).unwrap();
+        backend.run(BackendRequest { deployment_id: BUNDLED_ORIGIN.into(), command, browser_key_id: "brw_fixture".into(), local: true, elevation: Elevation::Bypass }).await.unwrap();
+        let start = crate::runtime::conversations::load_start(f.ctx.as_ref(), BUNDLED_ORIGIN, conversation).unwrap();
+        assert_eq!(start.model, if asked_model.is_empty() { "careful" } else { asked_model });
+        assert_eq!(start.mode, if asked_mode.is_empty() { "bypassPermissions" } else { asked_mode });
+    }
+    set_defaults_with_model(f.ctx.as_ref(), account.id(), None, None, Some("fast".into())).await.unwrap();
+    let previous = crate::runtime::conversations::load_start(f.ctx.as_ref(), BUNDLED_ORIGIN, "conv_aaaaaaaaaaaaaaaaaaaaaa").unwrap();
+    assert_eq!((previous.model.as_str(), previous.mode.as_str()), ("careful", "bypassPermissions"));
+    for unsupported in ["auto", "dontAsk", "acceptEdits"] {
+        assert!(set_defaults(f.ctx.as_ref(), account.id(), None, Some(unsupported.into())).await.is_err());
+    }
+}
+
 /// An OpenAI-compatible server on this machine that answers nothing without its key (as an
 /// OpenAI-style proxy on `127.0.0.1:8317` does: `/v1/models` says "Missing API key"), so detection
 /// cannot list it and the settings window's "add by address and key" is the way in. Added with the

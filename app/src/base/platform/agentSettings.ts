@@ -52,6 +52,7 @@ export function createAgentSettings(target: SettingsTarget): AgentSettingsPort {
       const folder = settings.defaultCwd ? lastSegment(settings.defaultCwd) : undefined
       return {
         accounts: runners.map(accountOf),
+        defaultAccountId: settings.roles?.chat?.runnerId ?? settings.defaultRunnerId ?? runners[0]?.id,
         detected: candidates.map((c) => detectedOf(c, runners)),
         roles,
         session: {
@@ -90,6 +91,7 @@ export function createAgentSettings(target: SettingsTarget): AgentSettingsPort {
         else delete roles[role]
         return { roles }
       }),
+    setDefaultAccount: (id) => putSession(() => ({ defaultRunnerId: id, roles: {} })),
     setSession: (patch) => putSession(() => patch),
     async pickDefaultFolder() {
       await pickDefaultCwd(await connected(), {})
@@ -129,9 +131,9 @@ function accountOf(r: Runner): Account {
     label: r.name,
     models: [...r.models],
     hasCredential: r.hasApiKey,
-    ...(r.kind === 'cli'
-      ? { envCount: r.envCount, protocol: r.protocol, defaultEffort: r.defaultEffort, defaultMode: r.defaultMode }
-      : {}),
+    defaultMode: r.defaultMode,
+    defaultModel: r.defaultModel,
+    ...(r.kind === 'cli' ? { envCount: r.envCount, protocol: r.protocol, defaultEffort: r.defaultEffort } : {}),
     billing: r.billing,
     managed: r.managed,
     signedIn: r.signedIn,

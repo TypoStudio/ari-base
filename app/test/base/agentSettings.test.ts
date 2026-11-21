@@ -67,6 +67,7 @@ describe('account and folder settings over the sealed protocol target', () => {
         limited: false, tools: 'always', oneshot: 'restricted', ask: true,
       }],
       detected: [],
+      defaultAccountId: 'rnr_cli',
       roles: { chat: { accountId: 'rnr_cli', model: 'm1' } },
       session: { idleTimeoutMin: 30, connectMcp: true, mcpConfigured: true, defaultFolderLabel: 'alpha' },
       folders: [{ id: 'wks_a', key: 'alpha', hasRoot: true, label: 'alpha', defaultAccountId: 'rnr_cli' }],
@@ -137,6 +138,12 @@ describe('account and folder settings over the sealed protocol target', () => {
       { session: { idleTimeoutMin: 5, connectMcp: true, defaultRunnerId: 'rnr_cli' } },
     ])
     expect(JSON.stringify(puts[2])).not.toContain('roles')
+  })
+
+  it('sets the default agent and clears older role choices', async () => {
+    const { api, transport } = setup()
+    await api.setDefaultAccount('rnr_cli')
+    expect(transport.sent.at(-1)).toEqual(['settings.put', { session: { idleTimeoutMin: 30, connectMcp: true, defaultRunnerId: 'rnr_cli', roles: {} } }])
   })
 
   it('picks and clears the default folder with settings.pick-default-cwd, never sending a path', async () => {

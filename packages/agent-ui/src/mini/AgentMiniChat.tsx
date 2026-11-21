@@ -55,6 +55,8 @@ export interface AgentMiniChatProps {
    * transcript's height.
    */
   onGrow?: (extra: number) => void
+  onChangeFolder?: (choice: 'choose' | 'default') => void
+  folderChanging?: boolean
 }
 
 /** The most the small chat asks its window to grow by: two lines of the message box (22 px each). */
@@ -85,7 +87,7 @@ interface Held {
   file: File
 }
 
-export function AgentMiniChat({ agent, topic, formatError, onGrow }: AgentMiniChatProps) {
+export function AgentMiniChat({ agent, topic, formatError, onGrow, onChangeFolder, folderChanging }: AgentMiniChatProps) {
   const t = useT()
   const sessions = useStoreSnapshot(agent.sessions)
   const runners = useStoreSnapshot(agent.runners)
@@ -109,12 +111,18 @@ export function AgentMiniChat({ agent, topic, formatError, onGrow }: AgentMiniCh
   // The handle each file got when it was uploaded into its conversation: a send that failed after
   // that sends the handle again rather than a second copy, which would count toward the limits.
   const handles = useRef(new Map<string, string>())
+  const handleKey = (id: string, key: string) => `${id}:${key}`
   const serial = useRef(0)
   // What the host last handed over: its quote is taken once.
   const [seen, setSeen] = useState(topic)
   if (seen !== topic) {
     setSeen(topic)
     if (!topic.keepQuote) setQuote(topic.quote ?? '')
+    else if (seen.id !== topic.id && seen.context?.kind === topic.context?.kind && seen.context?.id === topic.context?.id) {
+      setDrafts((old) => ({ ...old, [topic.id]: old[topic.id] ?? old[seen.id] ?? '' }))
+      setChoices((old) => ({ ...old, [topic.id]: old[topic.id] ?? old[seen.id] ?? NO_CHOICE }))
+      setFiles((old) => ({ ...old, [topic.id]: old[topic.id] ?? old[seen.id] ?? [] }))
+    }
   }
   const id = topic.id
   // The conversation on screen, for a send that settles after the host has called with another.
@@ -184,8 +192,8 @@ export function AgentMiniChat({ agent, topic, formatError, onGrow }: AgentMiniCh
     const stage = async () => {
       const ids: string[] = []
       for (const { key, file } of attached) {
-        if (!handles.current.has(key)) handles.current.set(key, await agent.stageFile(id, file))
-        ids.push(handles.current.get(key)!)
+        if (!handles.current.has(handleKey(id, key))) handles.current.set(handleKey(id, key), await agent.stageFile(id, file))
+        ids.push(handles.current.get(handleKey(id, key))!)
       }
       return ids
     }
@@ -201,7 +209,7 @@ export function AgentMiniChat({ agent, topic, formatError, onGrow }: AgentMiniCh
             // Removed in the conversation window since: the subject's conversation begins again,
             // under its id. What was uploaded went with the old one.
             if (!isConversationGone(e)) throw e
-            for (const { key } of attached) handles.current.delete(key)
+            for (const { key } of attached) handles.current.delete(handleKey(id, key))
             await begin()
             await post(await stage())
           }
@@ -239,7 +247,7 @@ export function AgentMiniChat({ agent, topic, formatError, onGrow }: AgentMiniCh
       setSending(id, false)
     }
     // The files and the quote went with this message — unless another line was asked about meanwhile.
-    for (const { key } of attached) handles.current.delete(key)
+    for (const { key } of attached) handles.current.delete(handleKey(id, key))
     setFiles((old) => ({ ...old, [id]: (old[id] ?? []).filter((f) => !attached.includes(f)) }))
     if (shown.current === id) setQuote((now) => (now === sent ? '' : now))
   }
@@ -261,7 +269,7 @@ export function AgentMiniChat({ agent, topic, formatError, onGrow }: AgentMiniCh
     onRemoveAttachment: (key: string) => {
       if (sending) return
       // Uploaded already, into a send that failed: that upload is not this message's any more.
-      handles.current.delete(key)
+      handles.current.delete(handleKey(id, key))
       setFiles((old) => ({ ...old, [id]: (old[id] ?? []).filter((f) => f.key !== key) }))
     },
   }
@@ -286,6 +294,10 @@ export function AgentMiniChat({ agent, topic, formatError, onGrow }: AgentMiniCh
           formatError={formatError}
           aboveComposer={pointed}
           folderLabel={folderLabel}
+          folderId={topic.workspaceId}
+          folders={chosen ? [{ id: chosen.id, label: chosen.label ?? chosen.key }] : []}
+          onChangeFolder={onChangeFolder}
+          folderChanging={folderChanging}
           onGrow={grow}
           run={run}
           {...attachments}
@@ -293,6 +305,7 @@ export function AgentMiniChat({ agent, topic, formatError, onGrow }: AgentMiniCh
       ) : (
         <AgentChatWindow
           isDraft
+          folderChanging={folderChanging}
           showTitle={false}
           density="compact"
           iconPickers
@@ -305,6 +318,10 @@ export function AgentMiniChat({ agent, topic, formatError, onGrow }: AgentMiniCh
           draft={drafts[id] ?? ''}
           onDraftChange={setDraft}
           folderLabel={folderLabel}
+          folderId={topic.workspaceId}
+          folders={chosen ? [{ id: chosen.id, label: chosen.label ?? chosen.key }] : []}
+          onPickFolder={onChangeFolder ? (folder) => { if (!folder && topic.workspaceId) onChangeFolder('default') } : undefined}
+          onChooseFolder={onChangeFolder ? () => onChangeFolder('choose') : undefined}
           onPickRunner={(runnerId) => choose({ runner: runnerId, model: '', effort: '' })}
           onPickModel={(model) => choose({ model })}
           onPickEffort={(effort) => choose({ effort })}
@@ -329,6 +346,10 @@ function MiniConversation({
   formatError,
   aboveComposer,
   folderLabel,
+  folderId,
+  folders,
+  onChangeFolder,
+  folderChanging,
   onGrow,
   run,
   canAttach,
@@ -344,6 +365,10 @@ function MiniConversation({
   formatError?: (e: unknown) => string
   aboveComposer: ReactNode
   folderLabel?: string
+  folderId?: string
+  folders: Array<{ id: string; label: string }>
+  onChangeFolder?: (choice: 'choose' | 'default') => void
+  folderChanging?: boolean
   onGrow?: (extra: number) => void
   /** Runs a command on the conversation; what fails is shown above it. */
   run: (work: Promise<unknown>) => void
@@ -360,6 +385,7 @@ function MiniConversation({
   return (
     <AgentChatWindow
       session={view.session}
+      folderChanging={folderChanging}
       items={view.items}
       permissions={[...view.permissions]}
       runners={[...runners]}
@@ -375,6 +401,10 @@ function MiniConversation({
       onAddFiles={onAddFiles}
       onRemoveAttachment={onRemoveAttachment}
       folderLabel={folderLabel}
+      folderId={folderId}
+      folders={folders}
+      onPickFolder={onChangeFolder ? (folder) => { if (!folder && folderId) onChangeFolder('default') } : undefined}
+      onChooseFolder={onChangeFolder ? () => onChangeFolder('choose') : undefined}
       onComposerGrow={onGrow}
       onSend={onSend}
       onInterrupt={() => run(agent.interrupt(id))}

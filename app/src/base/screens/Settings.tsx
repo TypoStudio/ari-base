@@ -197,6 +197,7 @@ function Accounts({ api, active }: { api: AppApi; active: boolean }) {
   const [choosing, setChoosing] = useState<string | null>(null)
   const [envOf, setEnvOf] = useState<string | null>(null)
   const [renaming, setRenaming] = useState<string | null>(null)
+  const [credentialOf, setCredentialOf] = useState<string | null>(null)
   // `runners.list` carries no test result, so the last answer of `testAccount` is kept here.
   const [tests, setTests] = useState<Record<string, NonNullable<Account['test']>>>({})
   const [login, setLogin] = useState<{ id: string; text: string; running: boolean } | null>(null)
@@ -273,6 +274,8 @@ function Accounts({ api, active }: { api: AppApi; active: boolean }) {
         accounts={(value?.accounts ?? []).map((a) => (tests[a.id] ? { ...a, test: tests[a.id] } : a))}
         isLoading={resource.loading}
         roleDefaults={value?.roles ?? {}}
+        defaultAccountId={value?.defaultAccountId ?? value?.roles.chat?.accountId ?? value?.accounts[0]?.id}
+        onDefaultAccountChange={(id) => void change(() => api.setDefaultAccount(id))}
         session={value?.session}
         can={{
           editAccounts: !action.busy,
@@ -282,6 +285,7 @@ function Accounts({ api, active }: { api: AppApi; active: boolean }) {
         onEditModels={setChoosing}
         onEditEnv={setEnvOf}
         onEditName={setRenaming}
+        onEditCredential={setCredentialOf}
         onEditPrices={(id) => setPricing(value?.accounts.find((a) => a.id === id) ?? null)}
         onTestAccount={(id) =>
           void change(async () => {
@@ -355,6 +359,9 @@ function Accounts({ api, active }: { api: AppApi; active: boolean }) {
           onSaved={() => void resource.refresh()}
         />
       )}
+      {credentialOf && value?.accounts.some((a) => a.id === credentialOf) && (
+        <CredentialDialog account={value.accounts.find((a) => a.id === credentialOf)!} api={api} onClose={() => setCredentialOf(null)} onSaved={() => void resource.refresh()} />
+      )}
       {renaming && value?.accounts.some((a) => a.id === renaming) && (
         <RenameAccountDialog
           account={value.accounts.find((a) => a.id === renaming)!}
@@ -375,6 +382,28 @@ function Accounts({ api, active }: { api: AppApi; active: boolean }) {
     </div>
   )
 }
+function CredentialDialog({ account, api, onClose, onSaved }: { account: Account; api: AppApi; onClose: () => void; onSaved: () => void }) {
+  const w = useWords()
+  const action = useAction()
+  const [credential, setCredential] = useState('')
+  const title = w('API 키 변경', 'Change API key')
+  return <Dialog isOpen onOpenChange={(open) => !open && !action.busy && onClose()} width={460} aria-label={title}>
+    <DialogHeader title={title} subtitle={account.label} onOpenChange={(open) => !open && !action.busy && onClose()} />
+    <div className="stack">
+      <TextInput label={w('새 API 키', 'New API key')} type="password" value={credential} onChange={setCredential} width="100%" />
+      <ErrorNotice error={action.error} />
+      <div className="actions">
+        <Button label={w('저장', 'Save')} variant="primary" isDisabled={!credential} isLoading={action.busy} onClick={() => void action.run(async () => {
+          await api.setAccountCredential(account.id, credential)
+          onSaved()
+          onClose()
+        })} />
+        <Button label={w('취소', 'Cancel')} isDisabled={action.busy} onClick={onClose} />
+      </div>
+    </div>
+  </Dialog>
+}
+
 function RenameAccountDialog({ account, api, onClose, onSaved }: { account: Account; api: AppApi; onClose: () => void; onSaved: () => void }) {
   const w = useWords()
   const action = useAction()
@@ -627,6 +656,8 @@ function ModelsDialog({
   const [typed, setTyped] = useState('')
   const [effort, setEffort] = useState(account.defaultEffort ?? '')
   const [mode, setMode] = useState(account.defaultMode ?? '')
+  const [defaultModel, setDefaultModel] = useState(account.defaultModel ?? '')
+  const selectedDefaultModel = chosen.includes(defaultModel) ? defaultModel : ''
   const efforts = account.kind === 'cli' ? effortLevelsFor(account.protocol) : []
   // The launch-flag protocols take these mode names; an agent that names its own has none here.
   const takesModes = account.kind === 'cli' && (account.protocol === 'stream-json' || account.protocol === 'app-server')
@@ -665,7 +696,7 @@ function ModelsDialog({
   const close = (open: boolean) => !open && !action.busy && onClose()
   // A CLI agent's dialog holds its two defaults too, first: under a long list of models they were
   // out of sight.
-  const title = efforts.length || takesModes ? w('모델 · 사고모드 · 권한', 'Models, effort and permission') : w('모델 선택', 'Choose models')
+  const title = efforts.length || takesModes || account.kind === 'http' ? w('모델 · 사고모드 · 권한', 'Models, effort and permission') : w('모델 선택', 'Choose models')
   return (
     <Dialog isOpen onOpenChange={close} width={480} aria-label={title}>
       <Layout
@@ -684,8 +715,8 @@ function ModelsDialog({
                       account.id,
                       offered.filter((m) => chosen.includes(m)),
                     )
-                    if (effort !== (account.defaultEffort ?? '') || mode !== (account.defaultMode ?? ''))
-                      await api.setAccountDefaults(account.id, { effort, mode })
+                    if (effort !== (account.defaultEffort ?? '') || mode !== (account.defaultMode ?? '') || selectedDefaultModel !== (account.defaultModel ?? ''))
+                      await api.setAccountDefaults(account.id, { effort, mode, ...(account.kind === 'http' ? { model: selectedDefaultModel } : {}) })
                     onSaved()
                     onClose()
                   })
@@ -698,6 +729,12 @@ function ModelsDialog({
         content={
           <LayoutContent>
             <div className="stack">
+              {account.kind === 'http' && (
+                <Selector label={w('기본 모델', 'Default model')} value={selectedDefaultModel} options={[
+                  { value: '', label: w('에이전트 기본값', 'Agent default') },
+                  ...offered.filter((model) => chosen.includes(model)).map((model) => ({ value: model, label: model })),
+                ]} onChange={setDefaultModel} width="100%" />
+              )}
               {efforts.length > 0 && (
                 <Selector
                   label={w('기본 사고모드', 'Default thinking effort')}
@@ -714,7 +751,7 @@ function ModelsDialog({
                   width="100%"
                 />
               )}
-              {takesModes && (
+              {(takesModes || account.kind === 'http') && (
                 <Selector
                   label={w('기본 권한', 'Default permission')}
                   description={w(
@@ -722,7 +759,7 @@ function ModelsDialog({
                     'A conversation started without a permission picked starts in this one.',
                   )}
                   value={mode}
-                  options={PERMISSION_MODES.map((m) => ({ value: m, label: m ? t(`mode.${m}` as MessageKey) : w('CLI 기본값', 'The CLI’s default') }))}
+                  options={(account.kind === 'http' ? ['', 'bypassPermissions'] : PERMISSION_MODES).map((m) => ({ value: m, label: m ? t(`mode.${m}` as MessageKey) : account.kind === 'http' ? w('쓰기 전 확인', 'Confirm writes') : w('CLI 기본값', 'The CLI’s default') }))}
                   onChange={setMode}
                   width="100%"
                 />

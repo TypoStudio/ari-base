@@ -2069,7 +2069,8 @@ impl CommandBackend for RuntimeBackend {
                     // an HTTP runner has no session at all, and spawning one for it at `start`
                     // would fail the whole command for a process it never needed.
                     let stored_oneshot = self.is_oneshot(&deployment, &conversation);
-                    let recorded = super::conversations::StartMeta::of(&start);
+                    let mut recorded = super::conversations::StartMeta::of(&start);
+                    recorded.model = super::sessions::initial_model(self.ctx.as_ref(), &start.runner_id, &start.model).await;
                     // S-29 / plan §3.4: an unknown, foreign or rootless `workspaceId` — or no
                     // workspace for an origin the default folder is not for — is refused here with
                     // its own code, instead of starting quietly in the default folder. The folder is
@@ -2110,7 +2111,7 @@ impl CommandBackend for RuntimeBackend {
                             super::sessions::StartInput {
                                 deployment_id: deployment.clone(),
                                 runner_id: start.runner_id.to_string(),
-                                model: start.model.clone(),
+                                model: recorded.model.clone(),
                                 // No absolute path crosses the protocol (design §5): the page names
                                 // a `workspaceId` and `launch` turns it into a directory, at this
                                 // spawn and every later one (S-29).

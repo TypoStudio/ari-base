@@ -4,8 +4,7 @@
 // alone can lower scrollTop (a streamed code block re-mounting at Markdown's collapse threshold), so
 // the lock was released with no user input and never re-taken. Here the lock is released only by a
 // scroll that moves up and follows user input (wheel, touch, keys, scrollbar drag) — input alone
-// does not release it (a wheel over content that fits, or inside a nested scroller, moves nothing). A scroll that ends within
-// ATTACH_PX of the bottom, from any source, takes it back, and so does a user scroll *downward* that
+// does not release it (a wheel over content that fits, or inside a nested scroller, moves nothing). A user scroll *downward* that
 // ends within REATTACH_PX (the bottom moves while an answer streams, so landing exactly on it is
 // luck). While attached, every content resize snaps to the bottom before paint.
 //
@@ -92,6 +91,12 @@ export class StickToBottom {
     this.snap()
   }
 
+  /** Keep the current view while older history is inserted above it. */
+  hold(): void {
+    this.setAttached(false)
+    this.lastTop = this.el.scrollTop
+  }
+
   /** Content changed outside a resize the observer sees (a new row on a host without ResizeObserver). */
   contentChanged(): void {
     this.snap()
@@ -114,8 +119,13 @@ export class StickToBottom {
   }
 
   private snap(): void {
+    // WebKit may deliver a resize before the scroll event for the user's wheel or drag.
+    if (this.attached && (this.dragging || this.env.now() < this.intentUntil) &&
+        this.intentDir !== 'down' && this.el.scrollTop < this.lastTop - 0.5) {
+      this.setAttached(false)
+    }
     if (this.attached && this.distance() > 0.5) this.el.scrollTop = this.el.scrollHeight - this.el.clientHeight
-    this.lastTop = this.el.scrollTop
+    if (this.attached) this.lastTop = this.el.scrollTop
   }
 
   private observeChildren(): void {
@@ -145,19 +155,20 @@ export class StickToBottom {
   private onScroll(): void {
     const top = this.el.scrollTop
     const movedUp = top < this.lastTop - 0.5
+    const movedDown = top > this.lastTop + 0.5
     this.lastTop = top
     const d = this.distance()
     const userScroll = this.dragging || this.env.now() < this.intentUntil
     const userUp = userScroll && movedUp && this.intentDir !== 'down'
     // A small user step up stays inside ATTACH_PX; it must release, not re-attach.
-    if (d <= ATTACH_PX && !userUp) {
+    if (d <= ATTACH_PX && !userUp && ((this.attached && !userScroll) || (userScroll && movedDown && this.intentDir !== 'up'))) {
       this.setAttached(true)
       return
     }
     if (userScroll) {
       // Only the user's own scroll decides: up releases, down near the bottom re-attaches.
       if (userUp) this.setAttached(false)
-      else if (d <= REATTACH_PX) {
+      else if (movedDown && this.intentDir !== 'up' && d <= REATTACH_PX) {
         this.setAttached(true)
         this.snap()
       } else if (movedUp) this.snap() // layout moved us up during a downward scroll

@@ -387,6 +387,28 @@ describe('asking the agent from a line of the note', () => {
     return host
   }
 
+  it('chooses a folder from the small chat, updates the note, and keeps the unsent draft', async () => {
+    const f = show('notes')
+    const chat = withChatWindow(f)
+    const start = vi.spyOn(f.api.agent, 'start')
+    await openNote('Groceries')
+    askFrom('Eggs')
+    const box = await within(chat).findByRole('textbox')
+    box.textContent = 'Keep this draft'
+    fireEvent.input(box)
+    fireEvent.click(await within(chat).findByRole('combobox', { name: 'Work folder: Default work folder' }))
+    fireEvent.click(await screen.findByRole('option', { name: 'Choose folder…' }))
+    await waitFor(async () => expect((await f.notes.getNote('note_1')).workspaceKey).toMatch(/^notes\/note_1\/conv_/))
+    await waitFor(() => expect(within(chat).getByRole('textbox').textContent).toBe('Keep this draft'))
+    expect(within(chat).getByTestId('mini-quote').textContent).toBe('Eggs')
+    await waitFor(() => expect(screen.getByRole('button', { name: /^notes\/note_1\/conv_/ })).toBeTruthy())
+    const key = (await f.notes.getNote('note_1')).workspaceKey
+    const folder = (await f.api.agent.listWorkspaces()).find((item) => item.key === key)!
+    fireEvent.click(within(chat).getByRole('button', { name: 'Send' }))
+    await waitFor(() => expect(start).toHaveBeenCalledWith(expect.objectContaining({ workspaceId: folder.id })))
+    chat.remove()
+  })
+
   it('gives the hovered line its button, which opens the chat window on the note’s conversation with that line', async () => {
     const f = show('notes')
     await openNote('Groceries')
@@ -520,6 +542,29 @@ describe('asking the agent from a line of the note', () => {
   })
 })
 
+  it('changes a note-linked full conversation folder through a new linked draft', async () => {
+    const f = createFakeNotes({ lang: 'en', state: 'ready', stepMs: 0 })
+    const id = 'conv_AAAAAAAAAAAAAAAAAAAAAA'
+    await f.notes.setNoteChat('note_1', id)
+    await f.api.agent.start({ conversationId: id, context: { kind: 'note', id: 'note_1', title: 'Groceries' } })
+    const start = vi.spyOn(f.api.agent, 'start')
+    render(<App api={f.api} screen="agent" lang="en" />)
+    fireEvent.click(await screen.findByTestId(`session-${id}`))
+    fireEvent.click(await screen.findByRole('combobox', { name: /^Work folder:/ }))
+    fireEvent.click(await screen.findByRole('option', { name: 'Choose folder…' }))
+    fireEvent.click(within(await screen.findByRole('alertdialog')).getByRole('button', { name: 'Continue' }))
+    await waitFor(async () => expect((await f.notes.getNote('note_1')).chatId).not.toBe(id))
+    const note = await f.notes.getNote('note_1')
+    const folder = (await f.api.agent.listWorkspaces()).find((w) => w.key === note.workspaceKey)!
+    await screen.findByText(/Your first message starts the conversation/)
+    const composer = await screen.findByRole('textbox')
+    composer.textContent = 'Continue in this folder'
+    fireEvent.input(composer)
+    await click('Send')
+    await waitFor(() => expect(start).toHaveBeenCalledWith(expect.objectContaining({ conversationId: note.chatId, workspaceId: folder.id })))
+    expect(f.api.agent.sessions.getSnapshot().some((s) => s.id === id)).toBe(true)
+  })
+
 describe('a note’s work folder', () => {
   const FOLDER = 'Choose a work folder'
   type Topic = { id: string; instructions: string; workspaceId?: string; quote?: string; context?: unknown }
@@ -553,12 +598,12 @@ describe('a note’s work folder', () => {
     const { f, asks, turns } = await memo()
     // No folder yet, and no conversation id: choosing one asks nothing and turns no chat window.
     await click(FOLDER)
-    await screen.findByRole('button', { name: 'notes/note_1' })
-    expect(f.calls).toContainEqual({ name: 'registerFolder', args: { origin: 'app://bundled', key: 'notes/note_1' } })
+    await screen.findByRole('button', { name: /^notes\/note_1\/conv_/ })
+    expect(f.calls).toContainEqual({ name: 'registerFolder', args: { origin: 'app://bundled', key: expect.stringMatching(/^notes\/note_1\/conv_/) } })
     expect(screen.queryByRole('alertdialog')).toBeNull()
     expect(turns()).toEqual([])
     const call = await askNow(asks)
-    const [folder] = (await f.api.agent.listWorkspaces()).filter((w) => w.key === 'notes/note_1')
+    const [folder] = (await f.api.agent.listWorkspaces()).filter((w) => w.key === (f.calls.find((c) => c.name === 'registerFolder')?.args as { key: string }).key)
     expect(call.workspaceId).toBe(folder!.id)
     expect(call.instructions).toMatch(/folder the user chose for this note/)
     // Another note has no folder of its own.
@@ -572,7 +617,7 @@ describe('a note’s work folder', () => {
     expect(first.workspaceId).toBeUndefined()
     // Started in the chat window, not yet in this window's list: no question, but a new id all the same.
     await click(FOLDER)
-    await screen.findByRole('button', { name: 'notes/note_1' })
+    await screen.findByRole('button', { name: /^notes\/note_1\/conv_/ })
     expect(screen.queryByRole('alertdialog')).toBeNull()
     await waitFor(() => expect(chatIds(f)).toHaveLength(2))
     expect(chatIds(f)[1]).toMatchObject({ replace: true })
@@ -597,7 +642,7 @@ describe('a note’s work folder', () => {
 
     await click(FOLDER)
     await startOver()
-    await screen.findByRole('button', { name: 'notes/note_1' })
+    await screen.findByRole('button', { name: /^notes\/note_1\/conv_/ })
     await waitFor(() => expect(chatIds(f)).toHaveLength(2))
     const second = chatIds(f)[1]!
     expect(second).toMatchObject({ replace: true })
@@ -610,12 +655,13 @@ describe('a note’s work folder', () => {
     // more a new conversation, without a folder, and the chat window turns to it.
     await started(f, call.id)
     const remove = vi.spyOn(f.api, 'removeFolder')
-    await click('notes/note_1')
+    fireEvent.click(await screen.findByRole('button', { name: /^notes\/note_1\/conv_/ }))
     fireEvent.click(await screen.findByRole('menuitem', { name: 'Clear folder' }))
     expect((await screen.findByRole('alertdialog')).textContent).toMatch(/can only be read/)
     await startOver()
     await screen.findByRole('button', { name: FOLDER })
-    expect(remove).toHaveBeenCalledWith(call.workspaceId)
+    expect(remove).not.toHaveBeenCalled()
+    expect((await f.api.agent.listWorkspaces()).some((w) => w.id === call.workspaceId)).toBe(true)
     await waitFor(() => expect(chatIds(f)).toHaveLength(3))
     await waitFor(() => expect(turns().at(-1)?.id).toBe(chatIds(f)[2]!.chatId))
     expect(turns().at(-1)!.workspaceId).toBeUndefined()
@@ -664,10 +710,10 @@ describe('a note’s work folder', () => {
   it('changes nothing, and says nothing, when the folder dialog is cancelled — and leaves no empty workspace', async () => {
     const { f } = await memo()
     // The app makes the workspace's row before its dialog: a cancelled first choice leaves it without a folder.
-    let rows = [{ id: 'wks_empty', key: 'notes/note_1', hasRoot: false }]
+    let rows: Array<{ id: string; key: string; hasRoot: boolean }> = []
     vi.spyOn(f.api.agent, 'listWorkspaces').mockImplementation(async () => [...rows])
     const remove = vi.spyOn(f.api, 'removeFolder').mockImplementation(async (id) => void (rows = rows.filter((r) => r.id !== id)))
-    f.api.registerFolder = () => Promise.reject(Object.assign(new Error('cancelled'), { rejectionCode: 'native_confirm_required' }))
+    f.api.registerFolder = (key) => { rows = [{ id: 'wks_empty', key, hasRoot: false }]; return Promise.reject(Object.assign(new Error('cancelled'), { rejectionCode: 'native_confirm_required' })) }
     await click(FOLDER)
     await waitFor(() => expect(remove).toHaveBeenCalledWith('wks_empty'))
     expect(screen.getByRole('button', { name: FOLDER })).toBeTruthy()
@@ -677,12 +723,12 @@ describe('a note’s work folder', () => {
   it('goes with its note when the note is deleted, an empty row too', async () => {
     const { f } = await memo()
     await click(FOLDER)
-    await screen.findByRole('button', { name: 'notes/note_1' })
+    await screen.findByRole('button', { name: /^notes\/note_1\/conv_/ })
     const remove = vi.spyOn(f.api, 'removeFolder')
     await click('Delete')
     fireEvent.click(within(await screen.findByRole('alertdialog')).getByRole('button', { name: 'Delete' }))
     await waitFor(() => expect(remove).toHaveBeenCalledTimes(1))
-    expect((await f.api.agent.listWorkspaces()).some((w) => w.key === 'notes/note_1')).toBe(false)
+    expect((await f.api.agent.listWorkspaces()).some((w) => w.key.startsWith('notes/note_1/'))).toBe(false)
     // A note whose row has no folder: still removed, by its key.
     fireEvent.click(await row('Trip to Busan'))
     await waitFor(() => expect(titleField().value).toBe('Trip to Busan'))

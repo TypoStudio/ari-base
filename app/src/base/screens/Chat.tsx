@@ -6,13 +6,16 @@
 // subject's conversation moved to another id or folder — comes as an event only, and is taken only
 // while the window shows that subject, with the quote it shows.
 // The window holds nothing of its own: the conversation is the app's, under that id.
-import { useEffect, useState } from 'react'
-import { AgentMiniChat, type MiniChatTopic } from '@ari/agent-ui'
+import { useEffect, useRef, useState } from 'react'
+import { AgentMiniChat, newConversationId, type MiniChatTopic } from '@ari/agent-ui'
+import { AlertDialog } from '@astryxdesign/core/AlertDialog'
+import { Button } from '@astryxdesign/core/Button'
 import { EmptyState } from '@astryxdesign/core/EmptyState'
 import { Icon } from '@astryxdesign/core/Icon'
-import { Bot } from 'lucide-react'
+import { Bot, Plus } from 'lucide-react'
 import type { AppApi } from '../platform/api'
-import { errorText, useLang, useWords } from '../ui'
+import { ErrorNotice, errorText, useAction, useLang, useWords } from '../ui'
+import { changeSubjectFolder } from '../platform/subjectFolder'
 
 const text = (v: unknown): v is string => typeof v === 'string'
 
@@ -39,11 +42,48 @@ export function Chat({ api }: { api: AppApi }) {
   const w = useWords()
   const lang = useLang()
   const [topic, setTopic] = useState(() => callOf(window.__APP_CHAT__))
+  const shown = useRef(topic)
+  shown.current = topic
+  const action = useAction()
+  const [conversationGeneration, setConversationGeneration] = useState(0)
+  const newId = useRef<string | null>(null)
+  const newSession = () => {
+    const current = shown.current
+    if (!current) return
+    void action.run(async () => {
+      const id = newConversationId()
+      newId.current = id
+      try {
+        if (current.context) {
+          const subject = { kind: current.context.kind, id: current.context.id }
+          const saved = await api.subjectChat(subject)
+          if (saved.chatId !== current.id || shown.current?.id !== current.id) throw new Error('subject_chat_changed')
+          await api.subjectChat(subject, { expectedChatId: current.id, chatId: id, workspaceKey: saved.workspaceKey })
+        }
+        if (shown.current?.id === current.id) {
+          setConversationGeneration((generation) => generation + 1)
+          setTopic({ ...current, id, quote: undefined, keepQuote: false })
+        }
+      } finally {
+        newId.current = null
+      }
+    })
+  }
+  const [folderChange, setFolderChange] = useState<'choose' | 'default' | null>(null)
+  const changeFolder = (choice: 'choose' | 'default') => {
+    const current = shown.current
+    if (!current?.context) return
+    void action.run(async () => {
+      const changed = await changeSubjectFolder(api, current.context!, current.id, choice, () => shown.current?.id === current.id && shown.current?.context?.id === current.context?.id && shown.current?.context?.kind === current.context?.kind)
+      if (changed && shown.current?.id === current.id) setTopic({ ...current, ...changed, context: changed.subject, keepQuote: true })
+    })
+  }
   useEffect(() => {
     const call = (e: Event) => {
       const detail = (e as CustomEvent<unknown>).detail
       const next = callOf(detail)
       if (!next) return
+      if ((detail as { retarget?: unknown }).retarget === true && next.id === newId.current) return
       if ((detail as { retarget?: unknown }).retarget === true) setTopic((shown) => (shown && sameSubject(shown, next) ? { ...next, keepQuote: true } : shown))
       else setTopic(next)
     }
@@ -56,18 +96,26 @@ export function Chat({ api }: { api: AppApi }) {
   }, [])
   return (
     <main className="chat-page">
+      <ErrorNotice error={action.error} />
       {topic ? (
         <>
           <header className="chat-page-head" title={topic.title}>
-            {topic.title}
+            <span className="chat-page-title">{topic.title}</span>
+            <Button label={w('새 대화', 'New conversation')} icon={<Icon icon={Plus} />} size="sm" variant="secondary" isDisabled={action.busy} onClick={newSession} />
           </header>
           <AgentMiniChat
+            key={conversationGeneration}
             agent={api.agent}
             topic={topic}
             formatError={(e) => errorText(e, lang === 'ko')}
             // The window grows with the message box, so the transcript keeps its height. A refusal
             // leaves the window as it is: the box scrolls as it would anyway.
             onGrow={(extra) => void api.growChatWindow(extra).catch(() => {})}
+            onChangeFolder={topic.context ? (choice) => {
+              if (api.agent.sessions.getSnapshot().some((s) => s.id === topic.id && !s.lost)) setFolderChange(choice)
+              else changeFolder(choice)
+            } : undefined}
+            folderChanging={action.busy}
           />
         </>
       ) : (
@@ -77,6 +125,11 @@ export function Chat({ api }: { api: AppApi }) {
           description={w('화면의 줄에서 에이전트를 부르십시오.', 'Ask the agent from a line on a screen.')}
         />
       )}
+      <AlertDialog isOpen={folderChange !== null} onOpenChange={(open) => !open && setFolderChange(null)}
+        title={w('새 대화에서 폴더를 바꾸시겠습니까?', 'Change the folder in a new conversation?')}
+        description={w('기존 대화는 그대로 보관됩니다.', 'The existing conversation will be kept.')}
+        actionLabel={w('계속', 'Continue')} cancelLabel={w('취소', 'Cancel')}
+        onAction={() => { const choice = folderChange; setFolderChange(null); if (choice) changeFolder(choice) }} />
     </main>
   )
 }

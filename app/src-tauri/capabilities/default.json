@@ -41,6 +41,7 @@
     "allow-accounts-status",
     "allow-accounts-remove",
     "allow-accounts-set-name",
+    "allow-accounts-set-credential",
     "allow-accounts-set-tools",
     "allow-accounts-set-prices",
     "allow-accounts-models",

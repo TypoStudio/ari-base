@@ -1,6 +1,6 @@
 //! The app's own windows: the app's feature's (`feature`, the one a launch opens), 대화 (agent),
 //! 설정 (settings) and 활동 로그 (logs), the runner guide (`guide`, see `runner_guide`) and the small
-//! chat the feature's page opens (`chat`, see [`open_chat_window`]). One of each, on a bundled page,
+//! chats the feature's page opens (`chat-<subject hash>`, see [`open_chat_window`]). On bundled pages,
 //! built at runtime so the app can start with nothing on screen. Asking for one that is open brings it forward; closing one hides it, because
 //! the app outlives its windows (in the Dock, or the tray) and a hidden webview reopens instantly.
 //!
@@ -41,7 +41,7 @@ pub enum AppWindow {
     /// usable (`shell::runner_guide`). Closing it closes it, rather than hiding it.
     Guide,
     /// The small chat the feature's page opens: a window of its own that can be moved off the app's
-    /// window, one at a time, opened by the feature's window (`open_chat_window`). Closing it closes
+    /// window, one per subject, opened by the feature's window (`open_chat_window`). Closing it closes
     /// it.
     Chat,
 }
@@ -66,6 +66,7 @@ impl AppWindow {
         if feature::app().is_window(label) {
             return Some(AppWindow::App);
         }
+        if is_chat_label(label) { return Some(AppWindow::Chat); }
         AppWindow::ALL.into_iter().find(|w| w.label() == label)
     }
 
@@ -219,6 +220,22 @@ fn inert_json(value: &impl Serialize) -> String {
         .replace('\u{2029}', "\\u2029")
 }
 
+/// A small conversation window is keyed by its subject; changing that subject's conversation
+/// keeps its window, while another subject gets a separate window.
+fn chat_label(chat: &ChatRequest) -> String {
+    use sha2::{Digest,Sha256};
+    let identity = match &chat.context {
+        Some(subject) => format!("subject:{}\0{}",subject.kind,subject.id),
+        None => format!("conversation:{}",chat.id),
+    };
+    let digest=Sha256::digest(identity.as_bytes());
+    format!("chat-{}",digest[..16].iter().map(|byte|format!("{byte:02x}")).collect::<String>())
+}
+
+pub fn is_chat_label(label: &str) -> bool {
+    label=="chat" || label.strip_prefix("chat-").is_some_and(|suffix|suffix.len()==32 && suffix.bytes().all(|b|b.is_ascii_digit() || (b'a'..=b'f').contains(&b)))
+}
+
 /// What the feature's window asks the chat window to do (`open_chat_window`): the conversation to
 /// hold, which the feature's page names once per thing it is about and keeps with it, and what to
 /// start it with. The chat page starts the conversation on the first message, so the work on one
@@ -366,7 +383,8 @@ pub async fn open_chat_window(
     retarget: Option<bool>,
 ) -> Result<(), String> {
     let chat = ChatRequest::parse(chat)?;
-    let label = AppWindow::Chat.label();
+    let label = chat_label(&chat);
+    let label=label.as_str();
     let open = app.get_webview_window(label);
     match chat_delivery(retarget.unwrap_or(false), open.is_some()) {
         ChatDelivery::Open => {
@@ -374,8 +392,8 @@ pub async fn open_chat_window(
             show(&app, AppWindow::Chat, label, Some(Signal::chat(&chat)), true, at);
         }
         ChatDelivery::Retarget => {
-            if let Some(open) = open.filter(|_| super::window_login::on_bundled_page_at(label, &format!("/{}", AppWindow::Chat.page()))) {
-                let _ = open.eval(&Signal::chat_retarget(&chat));
+            if let Some(open) = open {
+                deliver_chat_retarget(&open,label,&chat);
             }
         }
         ChatDelivery::Nothing => {}
@@ -383,24 +401,29 @@ pub async fn open_chat_window(
     Ok(())
 }
 
+/// Retarget the matching window only; a not-yet-loaded page receives its latest subject state.
+fn deliver_chat_retarget(window: &WebviewWindow,label:&str,chat:&ChatRequest) {
+    if super::window_login::on_bundled_page_at(label,super::window_login::CHAT_PAGE) {
+        let _=window.eval(&Signal::chat_retarget(chat));
+    } else {
+        pending_chat().insert(label.into(),Signal::chat(chat).event);
+    }
+}
+
 /// The call a chat window could not be handed because its page was still on its way: the last one.
-fn pending_chat() -> std::sync::MutexGuard<'static, Option<String>> {
-    static PENDING: std::sync::Mutex<Option<String>> = std::sync::Mutex::new(None);
+fn pending_chat() -> std::sync::MutexGuard<'static, std::collections::HashMap<String,String>> {
+    static PENDING: std::sync::LazyLock<std::sync::Mutex<std::collections::HashMap<String,String>>> = std::sync::LazyLock::new(||std::sync::Mutex::new(std::collections::HashMap::new()));
     PENDING.lock().unwrap_or_else(|e| e.into_inner())
 }
 
-/// The chat window's page has loaded: the call that came while it was loading is handed over now,
-/// to that page and no other document.
+/// Deliver only the request waiting for this particular conversation window.
 pub fn chat_page_loaded(webview: &tauri::Webview) {
-    let label = AppWindow::Chat.label();
-    if webview.window().label() != label {
-        return;
-    }
-    let waiting = pending_chat().take();
-    if let Some(script) = waiting {
-        if super::window_login::on_bundled_page_at(label, &format!("/{}", AppWindow::Chat.page())) {
-            let _ = webview.eval(&script);
-        }
+    let window=webview.window();
+    let label=window.label();
+    if !is_chat_label(label) { return; }
+    let waiting=pending_chat().remove(label);
+    if let Some(script)=waiting {
+        if super::window_login::on_bundled_page_at(label,super::window_login::CHAT_PAGE) { let _=webview.eval(&script); }
     }
 }
 
@@ -437,8 +460,8 @@ pub const CHAT_GROW_MAX: f64 = 44.0;
 pub const BAD_GROW: &str = "invalid_grow";
 
 /// What the chat page's growth has added to the chat window's height, logical: what it takes back.
-fn chat_grown() -> std::sync::MutexGuard<'static, f64> {
-    static GROWN: std::sync::Mutex<f64> = std::sync::Mutex::new(0.0);
+fn chat_grown() -> std::sync::MutexGuard<'static, std::collections::HashMap<String,f64>> {
+    static GROWN: std::sync::LazyLock<std::sync::Mutex<std::collections::HashMap<String,f64>>> = std::sync::LazyLock::new(||std::sync::Mutex::new(std::collections::HashMap::new()));
     GROWN.lock().unwrap_or_else(|e| e.into_inner())
 }
 
@@ -470,9 +493,9 @@ fn grow_step(want: f64, grown: f64, room: f64, above_min: f64) -> (f64, f64) {
 /// user sized — and what is counted as added stays, as the frame it comes back to still has it —
 /// or at the screen's bottom edge beyond what is left of it.
 #[tauri::command]
-pub fn chat_window_grow(app: AppHandle, extra: f64) -> Result<(), String> {
+pub fn chat_window_grow(window: WebviewWindow, extra: f64) -> Result<(), String> {
     let extra = grow_asked(extra).map_err(str::to_string)?;
-    let Some(window) = app.get_webview_window(AppWindow::Chat.label()) else { return Ok(()) };
+    if !is_chat_label(window.label()) { return Err(BAD_GROW.into()); }
     if window.is_maximized().unwrap_or(true) || window.is_fullscreen().unwrap_or(true) {
         return Ok(());
     }
@@ -489,7 +512,8 @@ pub fn chat_window_grow(app: AppHandle, extra: f64) -> Result<(), String> {
     let room = (area.position.y as f64 + area.size.height as f64 - bottom) / scale;
     let size = inner.to_logical::<f64>(scale);
     let min_height = AppWindow::Chat.size().1 .1;
-    let mut grown = chat_grown();
+    let mut growth = chat_grown();
+    let grown=growth.entry(window.label().to_string()).or_insert(0.0);
     let (delta, next) = grow_step(extra, *grown, room, size.height - min_height);
     if delta == 0.0 || window.set_size(tauri::LogicalSize::new(size.width, size.height + delta)).is_ok() {
         *grown = next;
@@ -602,7 +626,7 @@ fn show(app: &AppHandle, window: AppWindow, label: &str, signal: Option<Signal>,
             } else if window == AppWindow::Chat {
                 // A chat window that is being built: its page has not committed, so nothing can be
                 // handed to it yet. The call waits for the page ([`chat_page_loaded`]).
-                *pending_chat() = Some(signal.event.clone());
+                pending_chat().insert(label.into(),signal.event.clone());
             }
         }
         // A tab first and shown second, so a hidden window comes back as the tab it was rather than
@@ -624,9 +648,9 @@ fn show(app: &AppHandle, window: AppWindow, label: &str, signal: Option<Signal>,
     // A chat window built anew starts from its own call (the initialization script): one left
     // waiting for a window that is gone is not this one's.
     if window == AppWindow::Chat {
-        pending_chat().take();
+        pending_chat().remove(label);
         // Nor has its page grown it yet.
-        *chat_grown() = 0.0;
+        chat_grown().remove(label);
     }
     let ((width, height), (min_width, min_height)) = window.size();
     let builder = WebviewWindowBuilder::new(app, label, WebviewUrl::App(window.page().into()))
@@ -680,6 +704,7 @@ fn show(app: &AppHandle, window: AppWindow, label: &str, signal: Option<Signal>,
     built.on_window_event(move |event| {
         let label = event_label.as_str();
         if let WindowEvent::Destroyed = event {
+            if window == AppWindow::Chat { pending_chat().remove(label); chat_grown().remove(label); }
             if matches!(window, AppWindow::Guide | AppWindow::Chat) || further_tab {
                 super::window_login::forget_window(label);
             }
@@ -1038,6 +1063,29 @@ mod tests {
     }
 
     #[test]
+    fn chat_windows_reuse_the_subject_and_separate_other_subjects() {
+        let make=|id:&str,subject:&str|ChatRequest::parse(serde_json::json!({"id":id,"title":"Subject","context":{"kind":"record","id":subject}})).unwrap();
+        let a=make(CONV,"subject_a");
+        let changed=make("conv_new","subject_a");
+        let b=make(CONV,"subject_b");
+        assert_eq!(chat_label(&a),chat_label(&changed));
+        assert_ne!(chat_label(&a),chat_label(&b));
+        assert!(is_chat_label(&chat_label(&a)));
+        assert_eq!(AppWindow::from_label(&chat_label(&a)),Some(AppWindow::Chat));
+        for bad in ["chat-2","chat-","chat-nope","chat-AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"] { assert!(!is_chat_label(bad)); }
+        let label_a=chat_label(&a);
+        let label_b=chat_label(&b);
+        pending_chat().insert(label_a.clone(),"first".into());
+        pending_chat().insert(label_b.clone(),"second".into());
+        assert_eq!(pending_chat().remove(&label_a).as_deref(),Some("first"));
+        assert_eq!(pending_chat().remove(&label_b).as_deref(),Some("second"));
+        chat_grown().insert(label_a.clone(),22.0);
+        chat_grown().insert(label_b.clone(),44.0);
+        assert_eq!(chat_grown().remove(&label_a),Some(22.0));
+        assert_eq!(chat_grown().remove(&label_b),Some(44.0));
+    }
+
+    #[test]
     fn a_tab_reads_one_short_line_of_the_pages_title() {
         assert_eq!(tab_text("장보기", "보드"), "장보기");
         assert_eq!(tab_text("  a\nb\u{0}c  ", "보드"), "abc");
@@ -1056,4 +1104,33 @@ mod tests {
         assert_eq!(AppWindow::from_label("confirm"), None);
         assert_eq!(AppWindow::from_label("main"), None);
     }
+}
+
+/// Feature metadata bridge for the bundled conversation and feature windows only.
+#[tauri::command]
+pub fn subject_chat(app: AppHandle, subject: feature::SubjectRef, update: Option<feature::SubjectChatChange>) -> Result<feature::SubjectChat,String> {
+    let handler=feature::app().subject_chat.ok_or("subject_unsupported")?;
+    let runtime=app.try_state::<crate::runtime::SharedRuntime>().ok_or("unavailable")?;
+    let storage=runtime.storage().map_err(|_|"unavailable")?;
+    let result=handler(&storage,&subject,update.as_ref())?;
+    if update.is_some() {
+        use rusqlite::OptionalExtension;
+        let workspace_id=storage.conn().query_row(
+            "SELECT workspace_id FROM workspaces WHERE origin=?1 AND key=?2 AND root_blob IS NOT NULL",
+            rusqlite::params![crate::runtime::origins::BUNDLED_ORIGIN,result.workspace_key],|row|row.get::<_,String>(0)
+        ).optional();
+        if let (Some(id),Ok(workspace_id))=(&result.chat_id,workspace_id) {
+            if let Ok(request)=ChatRequest::parse(serde_json::json!({
+                "id":id,"title":result.title,
+                "context":{"kind":subject.kind,"id":subject.id,"title":result.title},
+                "instructions":result.instructions,"workspaceId":workspace_id
+            })) {
+            let label=chat_label(&request);
+            if let Some(open)=app.get_webview_window(&label) {
+                deliver_chat_retarget(&open,&label,&request);
+            }
+            }
+        }
+    }
+    Ok(result)
 }

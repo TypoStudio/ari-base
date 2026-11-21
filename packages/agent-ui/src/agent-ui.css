@@ -303,13 +303,15 @@ button.aui-tool-row:focus-visible { outline: 2px solid var(--color-accent); outl
 .aui-composer-bar { display: flex; align-items: center; gap: var(--spacing-1); min-width: 0; }
 .aui-composer-bar > * { flex: none; }
 /* The pickers keep their width while the work indicator has any to give, then wrap onto a second line rather than be cut. */
-.aui-composer-bar > .aui-pickers { display: flex; align-items: center; flex-wrap: wrap; gap: 2px; flex: 0 1 auto; min-width: 0; }
+.aui-composer-bar > .aui-pickers { display: flex; align-items: center; flex-wrap: wrap; gap: var(--spacing-1); flex: 0 1 auto; min-width: 0; }
 .aui-pickers > * { flex: none; max-width: 100%; }
 /* Icon pickers (the small chat): the icon and what is chosen in short — no chevron; the tooltip names both. */
-.aui-pick-icon { display: inline-flex; align-items: center; }
-.aui-pick-icon .astryx-selector { gap: 2px; }
+.aui-pick-icon { box-sizing: border-box; display: inline-flex; align-items: center; justify-content: center; flex: 0 0 var(--size-element-sm); width: var(--size-element-sm); min-width: var(--size-element-sm); max-width: var(--size-element-sm); height: var(--size-element-sm); }
+.aui-pick-value-icon { display: flex; width: 100%; align-items: center; justify-content: center; }
+.aui-vendor-icon { display: inline-block; width: 16px; height: 16px; background: currentColor; mask-position: center; mask-size: contain; mask-repeat: no-repeat; -webkit-mask-position: center; -webkit-mask-size: contain; -webkit-mask-repeat: no-repeat; }
+.aui-pick-icon .astryx-selector > button { justify-content: center; }
 .aui-pick-icon .astryx-selector-indicator-icon { display: none; }
-.aui-pick-shown { gap: 2px; padding: var(--spacing-1); color: var(--color-text-secondary); border-radius: var(--radius-inner); }
+.aui-pick-shown { box-sizing: border-box; width: var(--size-element-sm); height: var(--size-element-sm); justify-content: center; color: var(--color-text-secondary); border-radius: var(--radius-inner); }
 .aui-pick-shown:focus-visible { outline: 2px solid var(--color-accent); outline-offset: 1px; }
 .aui-pick-label { display: inline-block; max-width: 9rem; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; vertical-align: bottom; font-size: var(--font-size-sm); font-weight: var(--font-weight-medium); color: var(--color-text-secondary); }
 .aui-pick-value { display: inline-block; max-width: 6rem; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; vertical-align: bottom; font-size: var(--font-size-xs); color: var(--color-text-secondary); }

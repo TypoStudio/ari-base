@@ -414,7 +414,9 @@ pub async fn test_runner(runner: &Runner) -> TestResult {
 pub async fn http_models(r: &super::runners::HttpRunner) -> Result<Vec<String>, String> {
     let anthropic = r.r#type == "anthropic";
     let base = r.base_url.trim_end_matches('/');
-    let url = if anthropic {
+    let url = if r.r#type == "ollama" {
+        format!("{}/api/tags", base.trim_end_matches("/v1"))
+    } else if anthropic {
         format!("{}/v1/models", base.trim_end_matches("/v1"))
     } else {
         format!("{base}/models")
@@ -507,6 +509,17 @@ mod tests {
         let request = served.await.unwrap().to_ascii_lowercase();
         assert!(request.starts_with("get /v1/models "), "{request}");
         assert!(request.contains("authorization: bearer sk-ant-test-key"), "{request}");
+    }
+
+    #[tokio::test]
+    async fn ollama_models_use_native_tags_with_or_without_v1() {
+        for suffix in ["", "/v1", "/v1/"] {
+            let (base, served) = fake_models_server().await;
+            let Runner::Http(runner) = http_runner("ollama", format!("{base}{suffix}")) else { unreachable!() };
+            assert_eq!(http_models(&runner).await.unwrap().len(), 2);
+            assert!(served.await.unwrap().starts_with("GET /api/tags "));
+        }
+        assert_eq!(parse_models(&serde_json::json!({"models": [{"name": "llama3:latest"}]})), vec!["llama3:latest"]);
     }
 
     /// A local API proxy that answers nothing without its key: `401 {"error":"Missing API key"}`,

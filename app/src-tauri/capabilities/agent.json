@@ -6,6 +6,7 @@
     "agent"
   ],
   "permissions": [
+    "allow-subject-chat",
     "allow-open-app-window",
     "allow-agent-window-status",
     "allow-agent-window-attach",

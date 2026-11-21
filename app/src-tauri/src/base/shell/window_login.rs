@@ -356,9 +356,13 @@ pub fn passes_gate_for(feature: &AppFeature, command: &str, label: &str, acl: &[
         // (`AppFeature::is_window`).
         return feature.is_window(label) && caller_is_local(acl) && on_bundled_page_at(label, &feature.page_path());
     }
+    if crate::command_names::SUBJECT_CHAT.contains(&command) {
+        let page = if feature.is_window(label) { feature.page_path() } else if label == "agent" { "/agent.html".into() } else if super::app_windows::is_chat_label(label) { CHAT_PAGE.into() } else { return false; };
+        return caller_is_local(acl) && on_bundled_page_at(label, &page);
+    }
     if crate::command_names::CHAT_WINDOW.contains(&command) {
         // The same for the chat window's page and its window's height.
-        return label == super::app_windows::AppWindow::Chat.label()
+        return super::app_windows::is_chat_label(label)
             && caller_is_local(acl)
             && on_bundled_page_at(label, CHAT_PAGE);
     }
@@ -550,6 +554,21 @@ mod tests {
 
     fn commit(label: &str, u: &str) {
         record_commit(label, &url(u), false);
+    }
+
+    #[test]
+    fn subject_chat_is_bound_to_a_local_feature_document() {
+        let feature = AppFeature { label: "agent", ..crate::feature::TEST_FEATURE };
+        let label="agent-10";
+        let local=[ResolvedCommand { context: ExecutionContext::Local, ..ResolvedCommand::default() }];
+        let remote=[ResolvedCommand { context: ExecutionContext::Remote { url: "https://example.test".parse().unwrap() }, ..ResolvedCommand::default() }];
+        record_commit(label,&url("tauri://localhost/agent.html"),true);
+        assert!(passes_gate_for(&feature,"subject_chat",label,&local));
+        assert!(!passes_gate_for(&feature,"subject_chat",label,&remote));
+        assert!(!passes_gate_for(&feature,"subject_chat","settings",&local));
+        record_commit(label,&url("tauri://localhost/settings.html"),true);
+        assert!(!passes_gate_for(&feature,"subject_chat",label,&local));
+        forget_window(label);
     }
 
     /// The app's feature's page commands, and the way to the chat window, are answered only to a

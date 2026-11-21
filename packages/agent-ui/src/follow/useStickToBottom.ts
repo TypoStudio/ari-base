@@ -16,6 +16,7 @@ export function useStickToBottom(scroller: RefObject<HTMLElement | null>) {
     }
   }, [scroller])
   const jumpToBottom = useCallback(() => follower.current?.jumpToBottom(), [])
+  const hold = useCallback(() => follower.current?.hold(), [])
   const contentChanged = useCallback(() => follower.current?.contentChanged(), [])
-  return { attached, jumpToBottom, contentChanged }
+  return { attached, jumpToBottom, contentChanged, hold }
 }

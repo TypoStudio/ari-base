@@ -421,8 +421,19 @@ pub async fn initial_mode(ctx: &dyn super::RuntimeContext, runner_id: &str, aske
             let Runner::Cli(cli) = runner else { unreachable!() };
             cli.default_mode.unwrap_or_default()
         }
+        Some(Runner::Http(http)) => http.account.and_then(|account| account.default_mode).unwrap_or_default(),
         _ => String::new(),
     }
+}
+
+/// Resolve once at conversation creation, so later account edits do not change an existing chat.
+pub async fn initial_model(ctx: &dyn super::RuntimeContext, runner_id: &str, asked: &str) -> String {
+    if !asked.trim().is_empty() { return asked.to_string(); }
+    let Ok(runner) = super::runners::find(ctx, runner_id).await else { return String::new(); };
+    runner.account().and_then(|account| account.default_model.clone()).or_else(|| match &runner {
+        Runner::Http(http) => http.models.first().cloned(),
+        _ => None,
+    }).unwrap_or_default()
 }
 
 #[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq)]

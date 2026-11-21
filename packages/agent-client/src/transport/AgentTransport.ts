@@ -135,6 +135,7 @@ export interface CliRunner extends RunnerAccount {
   defaultEffort?: string
   /** Permission mode a new conversation starts in when none is picked (IST-111). Absent = CLI default. */
   defaultMode?: string
+  defaultModel?: string
   /** Resident-session protocol, as the target computer reports it — decides which efforts apply. */
   protocol?: SessionProtocol | null
 }
@@ -144,6 +145,8 @@ export interface CliRunner extends RunnerAccount {
  * derives every field, and a P3 app sends none of them.
  */
 export interface RunnerAccount {
+  defaultMode?: string
+  defaultModel?: string
   /** Who pays for its turns. */
   billing?: RunnerBilling
   /** The app made and owns its configuration directory; only this computer's settings window changes it. */

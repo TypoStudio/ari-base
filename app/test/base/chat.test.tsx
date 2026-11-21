@@ -11,12 +11,38 @@ vi.mock('@tauri-apps/api/window', () => ({ getCurrentWindow: vi.fn() }))
 const ID = 'conv_AAAAAAAAAAAAAAAAAAAAAA'
 
 describe('the chat window', () => {
+  it('starts a new conversation for the same subject and keeps its work folder', async () => {
+    window.__APP_CHAT__ = { id: ID, title: 'Trip to Busan', workspaceId: 'wks_example', context: { kind: 'doc', id: 'doc_4', title: 'Trip to Busan' }, quote: 'Old quote' }
+    const f = createFakeApi({ lang: 'en', state: 'ready', stepMs: 0 })
+    let stored = ID
+    f.api.subjectChat = vi.fn(async (_subject, update) => {
+      expect(_subject).toEqual({ kind: 'doc', id: 'doc_4' })
+      if (update) {
+        expect(update.expectedChatId).toBe(ID)
+        expect(update.workspaceKey).toBe('docs/doc_4')
+        stored = update.chatId
+      }
+      return { chatId: stored, title: 'Trip to Busan', workspaceKey: 'docs/doc_4', instructions: 'Help with the document' }
+    })
+    const start = vi.spyOn(f.api.agent, 'start')
+    render(<App api={f.api} lang="en" screen="chat" />)
+    fireEvent.click(screen.getByRole('button', { name: 'New conversation' }))
+    await waitFor(() => expect(stored).not.toBe(ID))
+    await waitFor(() => expect(screen.queryByTestId('mini-quote')).toBeNull())
+    const box = within(screen.getByTestId('agent-mini-chat')).getByRole('textbox')
+    box.textContent = 'Hello again'
+    fireEvent.input(box)
+    fireEvent.click(screen.getByRole('button', { name: 'Send' }))
+    await waitFor(() => expect(start).toHaveBeenCalledWith(expect.objectContaining({ conversationId: stored, workspaceId: 'wks_example' })))
+    delete window.__APP_CHAT__
+  })
+
   it('starts the conversation in the work folder the app handed over, and shows that folder', async () => {
     window.__APP_CHAT__ = { id: ID, title: 'Trip to Busan', workspaceId: 'wks_example', context: { kind: 'doc', id: 'doc_4' } }
     const f = createFakeApi({ lang: 'en', state: 'ready', stepMs: 0 })
     const start = vi.spyOn(f.api.agent, 'start')
     render(<App api={f.api} lang="en" screen="chat" />)
-    await screen.findByRole('img', { name: 'Work folder: example' })
+    await screen.findByRole('combobox', { name: 'Work folder: example' })
     const box = within(screen.getByTestId('agent-mini-chat')).getByRole('textbox')
     box.textContent = 'Hello'
     fireEvent.input(box)
@@ -42,7 +68,7 @@ describe('the chat window', () => {
     await act(() => f.api.openChat(subject('doc_5', 'conv_CCCCCCCCCCCCCCCCCCCCCC', { workspaceId: 'wks_example' }), true))
     // This subject's: its new conversation and folder, and the quote stays.
     await act(() => f.api.openChat(subject('doc_4', 'conv_BBBBBBBBBBBBBBBBBBBBBB', { workspaceId: 'wks_example' }), true))
-    await screen.findByRole('img', { name: 'Work folder: example' })
+    await screen.findByRole('combobox', { name: 'Work folder: example' })
     expect(screen.getByTestId('mini-quote').textContent).toBe('Hotel')
     const box = within(screen.getByTestId('agent-mini-chat')).getByRole('textbox')
     box.textContent = 'Hello'

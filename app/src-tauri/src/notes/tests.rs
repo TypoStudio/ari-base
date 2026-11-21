@@ -678,3 +678,33 @@ fn id_filename_migration_retries_after_metadata_commit_failure() {
         assert!(files::path(s,&note.id).unwrap().is_file());
     });
 }
+
+#[test]
+fn subject_chat_changes_only_the_current_link_and_keeps_legacy_workspace_fallback() {
+    with_store(|storage| {
+        let original=add(storage,new("A memo","Keep my body")).unwrap();
+        let subject=crate::feature::SubjectRef {kind:"note".into(),id:original.id.clone()};
+        let first=subject_chat(storage,&subject,None).unwrap();
+        assert_eq!(first.workspace_key,format!("notes/{}",original.id));
+        assert_eq!(first.chat_id,None);
+        let change=crate::feature::SubjectChatChange {expected_chat_id:None,chat_id:"conv_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa".into(),workspace_key:format!("notes/{}/revision-1",original.id)};
+        storage.conn().execute("INSERT INTO workspaces(origin,workspace_id,key,root_blob,registered_at) VALUES (?1,'wks_revision',?2,X'01','now')",rusqlite::params![ORIGIN,change.workspace_key]).unwrap();
+        let updated=subject_chat(storage,&subject,Some(&change)).unwrap();
+        assert!(updated.instructions.contains("works in a folder"));
+        assert_eq!(updated.workspace_key,change.workspace_key);
+        assert_eq!(updated.chat_id.as_deref(),Some(change.chat_id.as_str()));
+        assert_eq!(subject_chat(storage,&subject,Some(&change)).unwrap_err(),"subject_chat_changed");
+        let read=get(storage,&original.id).unwrap().unwrap();
+        assert_eq!((read.title,read.body,read.created_at,read.updated_at),(original.title,original.body,original.created_at,original.updated_at));
+        assert_eq!(read.workspace_key.as_deref(),Some(change.workspace_key.as_str()));
+        let second=crate::feature::SubjectChatChange {expected_chat_id:Some(change.chat_id),chat_id:"conv_bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb".into(),workspace_key:format!("notes/{}/cleared",original.id)};
+        let cleared=subject_chat(storage,&subject,Some(&second)).unwrap();
+        assert_eq!(cleared.workspace_key,second.workspace_key);
+        assert!(storage.conn().query_row("SELECT root_blob IS NOT NULL FROM workspaces WHERE origin=?1 AND key=?2",rusqlite::params![ORIGIN,change.workspace_key],|row|row.get::<_,bool>(0)).unwrap());
+        assert!(!cleared.instructions.contains("works in a folder"));
+        update(storage,&original.id,NotePatch{pinned:Some(true),..Default::default()}).unwrap();
+        assert_eq!(subject_chat(storage,&subject,None).unwrap().workspace_key,second.workspace_key);
+        assert_eq!(subject_chat(storage,&crate::feature::SubjectRef{kind:"other".into(),id:original.id},None).unwrap_err(),"subject_unsupported");
+        assert_eq!(subject_chat(storage,&crate::feature::SubjectRef{kind:"note".into(),id:"missing".into()},None).unwrap_err(),"subject_not_found");
+    });
+}

@@ -1694,6 +1694,7 @@ function runnerOf(row: RelayMaskedRunner): Runner {
     env: row.env && typeof row.env === 'object' ? { ...row.env } : {},
     defaultEffort: row.defaultEffort || undefined,
     defaultMode: row.defaultMode || undefined,
+    defaultModel: row.defaultModel || undefined,
     protocol: row.protocol ?? null,
     ...account,
   }

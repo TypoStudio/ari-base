@@ -65,7 +65,7 @@ export function App({
         messages={{
           'settings.mcp': lang === 'ko' ? '앱 도구' : 'App tools',
           'settings.mcpHint':
-            lang === 'ko' ? '이 출처에서 사용할 수 있는 앱 도구입니다.' : 'App tools available to this origin.',
+            lang === 'ko' ? 'CLI 에이전트가 메모 등 이 앱의 데이터를 검색하고 읽거나 작성·수정할 수 있게 합니다. 켜면 새 대화에 연결되며, 실제 사용 가능 여부와 쓰기 승인은 앱과 권한 설정에 따릅니다. API 에이전트는 각 에이전트의 도구 설정을 사용합니다.' : 'Lets CLI agents search, read, create, and edit app data such as notes. When enabled, tools connect to new conversations; availability and write approval depend on the app and permissions. API agents use their own tool settings.',
           'settings.mcpChecking': lang === 'ko' ? '앱 도구를 확인하는 중입니다' : 'Checking app tools',
           'settings.mcpReady': lang === 'ko' ? '앱 도구를 사용할 수 있습니다' : 'App tools available',
           'settings.mcpMissing': lang === 'ko' ? '사용할 수 있는 앱 도구가 없습니다' : 'No app tools available',

@@ -121,8 +121,8 @@ pub fn model_for(runner: AskRunner<'_>, asked: Option<&str>) -> Result<String, S
             AskRunner::Claude(_) => Ok(String::new()),
             // A request names its model; with none named, the first the runner lists.
             AskRunner::Http(http) => http
-                .models
-                .first()
+                .account.as_ref().and_then(|account| account.default_model.as_ref())
+                .or_else(|| http.models.first())
                 .filter(|m| ModelName::parse(m).is_ok())
                 .cloned()
                 .ok_or_else(|| coded_rejection(reject::MODEL_NOT_ALLOWED, "물어볼 모델을 고르세요.")),
@@ -929,6 +929,12 @@ mod tests {
         let refusal = attachments_fit(AskRunner::Http(&listed), 1).unwrap_err();
         assert!(refusal.contains(reject::ATTACHMENT_UNSUPPORTED), "{refusal}");
         assert!(attachments_fit(AskRunner::Http(&listed), 0).is_ok());
+        let mut preferred = listed.clone();
+        preferred.account = Some(crate::runtime::accounts::model::AccountOptions {
+            default_model: Some("llama".into()), ..Default::default()
+        });
+        assert_eq!(model_for(AskRunner::Http(&preferred), None).unwrap(), "llama");
+        assert_eq!(model_for(AskRunner::Http(&preferred), Some("qwen3")).unwrap(), "qwen3");
         let claude = CliRunner { r#type: "claude".into(), ..Default::default() };
         assert!(attachments_fit(AskRunner::Claude(&claude), 3).is_ok());
     }

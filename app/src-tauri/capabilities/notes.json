@@ -7,6 +7,7 @@
     "notes-*"
   ],
   "permissions": [
+    "allow-subject-chat",
     "allow-notes-list",
     "allow-notes-get",
     "allow-notes-add",

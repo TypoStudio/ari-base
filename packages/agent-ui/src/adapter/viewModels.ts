@@ -168,6 +168,8 @@ export function toRunnerOptions(state: SessionState): RunnerOption[] {
   return state.runners.map((r) => ({
     id: r.id,
     name: r.name,
+    kind: r.kind,
+    provider: r.type,
     models: [...r.models],
     protocol: r.kind === 'cli' ? (r.protocol ?? state.sessionRunners.find((s) => s.runnerId === r.id)?.protocol ?? null) : null,
   }))
@@ -192,7 +194,8 @@ export function toAccountView(r: Runner): AccountView {
     ...(r.kind === 'cli' && r.envCount !== undefined ? { envCount: r.envCount } : {}),
     ...(r.kind === 'cli' && r.protocol !== undefined ? { protocol: r.protocol } : {}),
     ...(r.kind === 'cli' && r.defaultEffort ? { defaultEffort: r.defaultEffort } : {}),
-    ...(r.kind === 'cli' && r.defaultMode ? { defaultMode: r.defaultMode } : {}),
+    ...(r.defaultMode ? { defaultMode: r.defaultMode } : {}),
+    ...(r.defaultModel ? { defaultModel: r.defaultModel } : {}),
     ...(r.billing ? { billing: r.billing } : {}),
     ...(r.managed !== undefined ? { managed: r.managed } : {}),
     ...(r.signedIn !== undefined ? { signedIn: r.signedIn } : {}),
@@ -250,6 +253,7 @@ export function toChatSessionView(state: SessionState, s: AgentSession): ChatSes
   const turnStartedAt = s.status === 'running' ? (state.turnStartedAt.get(s.id) ?? null) : null
   return {
     id: s.id,
+    ...(s.workspaceId ? { workspaceId: s.workspaceId } : {}),
     ...(s.title ? { title: s.title } : {}),
     ...(s.context ? { context: { kind: s.context.kind, id: s.context.id, ...(s.context.title ? { title: s.context.title } : {}) } } : {}),
     status: s.status,

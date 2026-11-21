@@ -21,6 +21,7 @@ export type AgentSettingsPort = Pick<
   | 'detectRunners'
   | 'testAccount'
   | 'setRole'
+  | 'setDefaultAccount'
   | 'setSession'
   | 'registerFolder'
   | 'updateFolder'
@@ -88,9 +89,10 @@ export function createTauriApi(
     setAccountPrices: async (id, prices) => { await ipc('accounts_set_prices', { id, prices }) },
     accountModels: (id) => ipc('accounts_models', { id }),
     setAccountModels: async (id, models) => { await ipc('accounts_set_models', { id, models }) },
-    setAccountDefaults: async (id, { effort, mode }) => { await ipc('accounts_set_defaults', { id, effort, mode }) },
+    setAccountDefaults: async (id, { effort, mode, model }) => { await ipc('accounts_set_defaults', { id, effort, mode, model }) },
     accountEnv: (id) => ipc('accounts_env', { id }),
     setAccountEnv: async (id, env) => { await ipc('accounts_set_env', { id, env }) },
+    setAccountCredential: async (id, credential) => { await ipc('accounts_set_credential', { id, credential }) },
     setAccountName: async (id, name) => { await ipc('accounts_set_name', { id, name }) },
     // The app's own check, with what the agent's program said — `runners.test` gives a page only a
     // fixed sentence, and this window is on the computer the program runs on.
@@ -123,6 +125,7 @@ export function createTauriApi(
     clearDefaultFolder: protocol.clearDefaultFolder, // settings.pick-default-cwd{clear}; settings.put carries no path.
     detectRunners: protocol.detectRunners, // runners.probe.
     setRole: protocol.setRole, // settings.put roles, read-modify-write.
+    setDefaultAccount: protocol.setDefaultAccount,
     setSession: protocol.setSession, // settings.put session, read-modify-write.
     registerFolder: protocol.registerFolder, // workspace.register-root{key}; native picker.
     updateFolder: protocol.updateFolder, // workspace.set-defaults, scoped by origin.
@@ -160,6 +163,7 @@ export function createTauriApi(
     openChat: async (chat, retarget = false) => {
       await ipc('open_chat_window', { chat, retarget })
     }, // New: the chat window; Rust checks every field and hands them to that window's page.
+    subjectChat: (subject, update) => ipc('subject_chat', { subject, update: update ?? null }),
     growChatWindow: (extra) => ipc('chat_window_grow', { extra }), // New: the chat window's own height; Rust bounds it.
     runnerStatus: () => ipc('runner_guide_status'), // New: the runner guide window's.
     closeRunnerGuide: () => ipc('runner_guide_close'), // New: the runner guide window's; closes that window.
@@ -176,6 +180,7 @@ export const pendingAgentSettings: AgentSettingsPort = {
   detectRunners: unavailable,
   testAccount: unavailable,
   setRole: unavailable,
+  setDefaultAccount: unavailable,
   setSession: unavailable,
   registerFolder: unavailable,
   updateFolder: unavailable,

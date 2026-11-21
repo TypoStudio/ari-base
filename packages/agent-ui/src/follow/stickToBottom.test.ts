@@ -111,7 +111,7 @@ describe('StickToBottom', () => {
     f.dispose()
   })
 
-  test('any scroll that ends at the bottom re-attaches, and jumpToBottom does too', () => {
+  test('a programmatic scroll does not re-attach; jumpToBottom does', () => {
     const s = fakeScroller()
     const f = new StickToBottom(s.el, undefined, env())
     grow(s, 0)
@@ -120,13 +120,58 @@ describe('StickToBottom', () => {
     expect(f.isAttached()).toBe(false)
     clock += INTENT_MS + 1
     scrollTo(s.el, 1495) // e.g. a button scrolled it programmatically
-    expect(f.isAttached()).toBe(true)
-    s.el.dispatchEvent(new WheelEvent('wheel', { deltaY: -100 }))
-    scrollTo(s.el, 300)
+    expect(f.isAttached()).toBe(false)
     expect(f.isAttached()).toBe(false)
     f.jumpToBottom()
     expect(f.isAttached()).toBe(true)
     expect(s.el.scrollTop).toBe(1500)
+    f.dispose()
+  })
+
+  test('repeated top scroll events in a short conversation do not reattach', () => {
+    const s = fakeScroller(600, 500)
+    const f = new StickToBottom(s.el, undefined, env())
+    grow(s, 0)
+    s.el.dispatchEvent(new WheelEvent('wheel', { deltaY: -100 }))
+    scrollTo(s.el, 0)
+    scrollTo(s.el, 0)
+    expect(f.isAttached()).toBe(false)
+    expect(s.el.scrollTop).toBe(0)
+    grow(s, 50)
+    expect(s.el.scrollTop).toBe(0)
+    f.dispose()
+  })
+
+  test('a resize delivered before the user scroll event preserves the upward movement', () => {
+    const s = fakeScroller()
+    const f = new StickToBottom(s.el, undefined, env())
+    grow(s, 0)
+    s.el.dispatchEvent(new WheelEvent('wheel', { deltaY: -60 }))
+    s.el.scrollTop = 1300
+    grow(s, 20)
+    expect(f.isAttached()).toBe(false)
+    expect(s.el.scrollTop).toBe(1300)
+    s.el.dispatchEvent(new Event('scroll'))
+    expect(s.el.scrollTop).toBe(1300)
+    f.dispose()
+  })
+
+  test('holding for a history prepend keeps the anchor and later content growth in place', () => {
+    const s = fakeScroller(600, 500)
+    const f = new StickToBottom(s.el, undefined, env())
+    grow(s, 0)
+    s.el.dispatchEvent(new WheelEvent('wheel', { deltaY: -100 }))
+    scrollTo(s.el, 0)
+    f.hold()
+    grow(s, 300)
+    scrollTo(s.el, 300) // the host restores the old viewport after prepending rows
+    expect(f.isAttached()).toBe(false)
+    grow(s, 60)
+    expect(s.el.scrollTop).toBe(300)
+    s.el.dispatchEvent(new WheelEvent('wheel', { deltaY: 100 }))
+    scrollTo(s.el, 400)
+    expect(f.isAttached()).toBe(true)
+    expect(s.el.scrollTop).toBe(460)
     f.dispose()
   })
 

@@ -13,6 +13,31 @@ const items: TimelineItem[] = [
 ]
 
 describe('AgentChatWindow', () => {
+  test('uses CLI provider logos for renamed runners and keeps unknown and HTTP runners generic', async () => {
+    const runners = [
+      { id: 'c', name: 'My work', models: [], kind: 'cli' as const, provider: 'claude' },
+      { id: 'o', name: 'My other account', models: [], kind: 'cli' as const, provider: 'codex' },
+      { id: 'g', name: 'Assistant', models: [], kind: 'cli' as const, provider: 'gemini' },
+      { id: 'a', name: 'Custom', models: [], kind: 'cli' as const, provider: 'antigravity' },
+      { id: 'p', name: 'Claude Code', models: [], kind: 'http' as const, provider: 'openai-compat' },
+      { id: 'u', name: 'Codex', models: [], kind: 'cli' as const, provider: 'unknown' },
+    ]
+    const props = { isDraft: true, items: [], runners, onSend: () => {}, onPickRunner: vi.fn() }
+    const { rerender } = renderUi(<AgentChatWindow {...props} session={session({ runnerId: 'c' })} />)
+    const box = screen.getByRole('combobox', { name: '에이전트: My work' })
+    expect(box.closest('.astryx-selector')?.querySelector('[data-vendor="claude"]')).toBeTruthy()
+    fireEvent.click(box)
+    await waitFor(() => expect(box.getAttribute('aria-expanded')).toBe('true'))
+    const list = document.getElementById(box.getAttribute('aria-controls')!)!
+    for (const [label, vendor] of [['My work', 'claude'], ['My other account', 'openai'], ['Assistant', 'google'], ['Custom', 'google']])
+      expect(within(list).getByRole('option', { name: label }).querySelector(`[data-vendor="${vendor}"]`)).toBeTruthy()
+    for (const label of ['기본 에이전트', 'Claude Code', 'Codex'])
+      expect(within(list).getByRole('option', { name: label }).querySelector('[data-vendor]')).toBeNull()
+    fireEvent.click(within(list).getByRole('option', { name: 'My other account' }))
+    expect(props.onPickRunner).toHaveBeenCalledWith('o')
+    rerender(<AgentChatWindow {...props} session={session({ runnerId: 'o' })} />)
+    expect(screen.getByRole('combobox', { name: '에이전트: My other account' }).closest('.astryx-selector')?.querySelector('[data-vendor="openai"]')).toBeTruthy()
+  })
   test('renders the conversation, a running tool in the work bar, and agent text through the safe Markdown', () => {
     const onOpenLink = vi.fn()
     // A finished message: a streaming one reveals its text over a few frames.
@@ -68,6 +93,15 @@ describe('AgentChatWindow', () => {
     expect(within(screen.getByTestId('chat-strip')).getByRole('button', { name: '대화 압축' }).getAttribute('aria-disabled')).toBe('true')
     rerender(<AgentChatWindow session={session({ status: 'exited' })} items={items} onSend={() => {}} onCompact={onCompact} onEndSession={onEndSession} />)
     expect(within(screen.getByTestId('chat-strip')).queryByRole('button')).toBeNull()
+  })
+
+  test('the compact header ends a session with an accessible icon only', () => {
+    const onEndSession = vi.fn()
+    renderUi(<AgentChatWindow session={session()} items={items} density="compact" onSend={() => {}} onEndSession={onEndSession} />)
+    const button = within(screen.getByTestId('chat-strip')).getByRole('button', { name: '세션 종료' })
+    expect(button.textContent).not.toContain('세션 종료')
+    fireEvent.click(button)
+    expect(onEndSession).toHaveBeenCalledOnce()
   })
 
   test('the work indicator shows only while something happens', () => {
@@ -212,6 +246,40 @@ describe('AgentChatWindow', () => {
     const scroller = screen.getByTestId('chat-scroller')
     fireEvent.scroll(scroller)
     expect(onLoadOlder).not.toHaveBeenCalled()
+  })
+
+  test('keeps the viewport anchored when older rows are prepended', () => {
+    const onLoadOlder = vi.fn()
+    const props = { items, onSend: () => {}, onLoadOlder }
+    const { rerender } = renderUi(<AgentChatWindow {...props} session={session({ olderHistory: true })} />)
+    const scroller = screen.getByTestId('chat-scroller')
+    let height = 600
+    Object.defineProperty(scroller, 'scrollHeight', { configurable: true, get: () => height })
+    Object.defineProperty(scroller, 'clientHeight', { configurable: true, get: () => 500 })
+    scroller.scrollTop = 0
+    fireEvent.wheel(scroller, { deltaY: -100 })
+    fireEvent.scroll(scroller)
+    expect(onLoadOlder).toHaveBeenCalledTimes(1)
+    rerender(<AgentChatWindow {...props} session={session({ olderHistory: 'loading' })} />)
+    height = 900
+    rerender(<AgentChatWindow {...props} items={[{ kind: 'user', key: 'old', text: 'Earlier' }, ...items]} session={session({ olderHistory: false })} />)
+    expect(scroller.scrollTop).toBe(300)
+  })
+
+  test('does not apply a pending history anchor to a different conversation', () => {
+    const props = { items, onSend: () => {}, onLoadOlder: vi.fn() }
+    const { rerender } = renderUi(<AgentChatWindow {...props} session={session({ olderHistory: true })} />)
+    const scroller = screen.getByTestId('chat-scroller')
+    let height = 600
+    Object.defineProperty(scroller, 'scrollHeight', { configurable: true, get: () => height })
+    Object.defineProperty(scroller, 'clientHeight', { configurable: true, get: () => 500 })
+    scroller.scrollTop = 0
+    fireEvent.scroll(scroller)
+    rerender(<AgentChatWindow {...props} session={session({ olderHistory: 'loading' })} />)
+    scroller.scrollTop = 20
+    height = 1000
+    rerender(<AgentChatWindow {...props} session={session({ id: 'other', olderHistory: false })} />)
+    expect(scroller.scrollTop).toBe(20)
   })
 
   // The app passes a runner's own effort value through; one this package has no word for is shown as itself.

@@ -40,6 +40,30 @@ impl Text {
     }
 }
 
+/// A feature object whose conversation can be assigned a new work folder.
+#[derive(Debug, Clone, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SubjectRef { pub kind: String, pub id: String }
+
+#[derive(Debug, Clone, serde::Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct SubjectChatChange {
+    pub expected_chat_id: Option<String>,
+    pub chat_id: String,
+    pub workspace_key: String,
+}
+
+#[derive(Debug, Clone, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SubjectChat {
+    pub chat_id: Option<String>,
+    pub title: String,
+    pub workspace_key: String,
+    pub instructions: String,
+}
+
+pub type SubjectChatHandler = fn(&crate::storage::Storage, &SubjectRef, Option<&SubjectChatChange>) -> Result<SubjectChat, String>;
+
 /// The app's own feature, as the base needs it. See the module documentation.
 #[derive(Clone, Copy)]
 pub struct AppFeature {
@@ -48,6 +72,8 @@ pub struct AppFeature {
     /// Optional Documents subfolder used by this feature and by bundled CLI conversations.
     /// A feature that sets this owns the folder; legacy global working-folder choices do not apply.
     pub documents_folder: Option<&'static str>,
+    /// Feature-owned metadata bridge; the base never reads feature tables directly.
+    pub subject_chat: Option<SubjectChatHandler>,
     /// What the window is called.
     pub name: Text,
     /// Inner size and minimum inner size, logical.
@@ -117,6 +143,7 @@ impl AppFeature {
 pub(crate) const TEST_FEATURE: AppFeature = AppFeature {
     label: "board",
     documents_folder: None,
+    subject_chat: None,
     name: Text { ko: "보드", en: "Board" },
     size: (800.0, 600.0),
     min_size: (400.0, 300.0),

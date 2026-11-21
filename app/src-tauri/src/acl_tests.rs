@@ -386,10 +386,10 @@ fn the_capability_files_say_what_the_groups_say() {
     assert_eq!(app_permissions(standalone_entry), expected(names::STANDALONE_ENTRY));
     // The notes, agent and guide windows' files are the union of their page's groups (contract.md).
     // The memo window's: its own commands, the way to the chat window, the agent connection and boot — no app navigation.
-    let page_groups = [names::APP_NAV, names::AGENT_LOCAL, names::UI_BOOT].concat();
-    assert_eq!(app_permissions(notes), expected(&[NOTES, names::CHAT_NAV, names::AGENT_LOCAL, names::UI_BOOT].concat()));
+    let page_groups = [names::APP_NAV, names::AGENT_LOCAL, names::UI_BOOT, names::SUBJECT_CHAT].concat();
+    assert_eq!(app_permissions(notes), expected(&[NOTES, names::CHAT_NAV, names::AGENT_LOCAL, names::UI_BOOT, names::SUBJECT_CHAT].concat()));
     // The chat window's: the agent connection, its own window's height, and boot — no navigation, no notes.
-    assert_eq!(app_permissions(chat), expected(&[names::AGENT_LOCAL, names::CHAT_WINDOW, names::UI_BOOT].concat()));
+    assert_eq!(app_permissions(chat), expected(&[names::AGENT_LOCAL, names::CHAT_WINDOW, names::UI_BOOT, names::SUBJECT_CHAT].concat()));
     assert_eq!(app_permissions(agent), expected(&page_groups));
     // The runner guide's: its own two, opening the settings window and boot — not the agent connection.
     assert_eq!(app_permissions(guide), expected(&[names::RUNNER_GUIDE, names::APP_NAV, names::UI_BOOT].concat()));
@@ -428,7 +428,7 @@ fn the_capability_files_say_what_the_groups_say() {
         (notes, vec!["notes", "notes-*"]),
         (agent, vec!["agent"]),
         (guide, vec!["guide"]),
-        (chat, vec!["chat"]),
+        (chat, vec!["chat", "chat-*"]),
         (confirm, vec!["confirm"]),
         (logs, vec!["logs"]),
         (opener, vec!["main", "server-*"]),
@@ -801,6 +801,7 @@ fn the_groups_cover_every_command() {
             || names::APP_NAV.contains(c)
             || NOTES.contains(c)
             || names::CHAT_NAV.contains(c)
+            || names::SUBJECT_CHAT.contains(c)
             || names::CHAT_WINDOW.contains(c)
             || names::RUNNER_GUIDE.contains(c)
             || names::CONNECTED_SERVER.contains(c)
@@ -822,6 +823,7 @@ fn the_groups_cover_every_command() {
         NOTES,
         names::CHAT_NAV,
         names::CHAT_WINDOW,
+        names::SUBJECT_CHAT,
         names::RUNNER_GUIDE,
         names::CONNECTED_SERVER,
         names::AGENT_LOCAL,
@@ -996,7 +998,7 @@ fn every_react_ipc_name_is_registered_or_an_explicit_disabled_proposal() {
     called.sort();
     called.dedup();
     let mut expected: Vec<_> = [names::PICKER, names::STANDALONE_ENTRY, names::APP_WINDOWS, names::APP_NAV, names::CONFIRM,
-        names::LOGS, names::STANDALONE_PAGE, names::UI_BOOT, NOTES, names::CHAT_NAV, names::CHAT_WINDOW, names::RUNNER_GUIDE].into_iter().flatten().copied().collect();
+        names::LOGS, names::STANDALONE_PAGE, names::UI_BOOT, NOTES, names::CHAT_NAV, names::CHAT_WINDOW, names::SUBJECT_CHAT, names::RUNNER_GUIDE].into_iter().flatten().copied().collect();
     expected.push("plugin:opener|open_url");
     expected.sort();
     assert_eq!(called, expected, "no unknown invoke and no unneeded native grant");
@@ -1067,11 +1069,11 @@ fn an_absent_modules_commands_are_neither_registered_nor_granted() {
 /// settings and chat pages, events for settings alone, and none of the commands no page should hold.
 #[test]
 fn each_app_window_reaches_exactly_its_pages_commands() {
-    let page = [names::APP_NAV, names::AGENT_LOCAL, names::UI_BOOT].concat();
+    let page = [names::APP_NAV, names::AGENT_LOCAL, names::UI_BOOT, names::SUBJECT_CHAT].concat();
     let cases: [(&str, Vec<&str>); 7] = [
-        ("notes", [NOTES, names::CHAT_NAV, names::AGENT_LOCAL, names::UI_BOOT].concat()),
+        ("notes", [NOTES, names::CHAT_NAV, names::AGENT_LOCAL, names::UI_BOOT, names::SUBJECT_CHAT].concat()),
         ("agent", page),
-        ("chat", [names::AGENT_LOCAL, names::CHAT_WINDOW, names::UI_BOOT].concat()),
+        ("chat", [names::AGENT_LOCAL, names::CHAT_WINDOW, names::UI_BOOT, names::SUBJECT_CHAT].concat()),
         ("guide", [names::RUNNER_GUIDE, names::APP_NAV, names::UI_BOOT].concat()),
         ("settings", [names::APP_WINDOWS, names::AGENT_LOCAL, names::APP_NAV, names::UI_BOOT].concat()),
         ("logs", [names::LOGS, names::UI_BOOT].concat()),
@@ -1292,6 +1294,17 @@ fn the_chat_window_command_answers_only_the_chat_windows_own_page() {
                 assert!(!passes_gate(command, "chat", &local), "{command} on {url}");
             }
         }
+        let multi="chat-0123456789abcdef0123456789abcdef";
+        let multi_local=authority.resolve_access("chat_window_grow",multi,multi,&Origin::Local).expect("topic chat grant");
+        commit(multi,"tauri://localhost/chat.html");
+        for command in names::CHAT_WINDOW.iter().chain(names::SUBJECT_CHAT) {
+            assert!(allowed(authority,command,multi,&Origin::Local));
+            assert!(passes_gate(command,multi,&multi_local));
+            assert!(!allowed(authority,command,multi,&remote("https://evil.example.net/")));
+        }
+        commit(multi,"tauri://localhost/agent.html");
+        assert!(!passes_gate("chat_window_grow",multi,&multi_local));
+        forget_window(multi);
         commit("chat-probe", "tauri://localhost/chat.html");
         for command in names::CHAT_WINDOW {
             assert!(!passes_gate(command, "chat-probe", &local), "{command} in another window");

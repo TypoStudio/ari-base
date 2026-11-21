@@ -14,6 +14,7 @@ export function accountView(row: RelayMaskedRunner): Account {
     protocol: row.protocol,
     defaultEffort: row.defaultEffort ?? undefined,
     defaultMode: row.defaultMode ?? undefined,
+    defaultModel: row.defaultModel ?? undefined,
     billing: row.billing,
     managed: row.managed,
     signedIn: row.signedIn,

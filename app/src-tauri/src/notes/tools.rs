@@ -62,7 +62,7 @@ pub fn tools() -> Vec<AppTool> {
 
 /// A note as the agent sees it: without the screen's chat id.
 fn shown(note: Note) -> Note {
-    Note { chat_id: None, ..note }
+    Note { chat_id: None, workspace_key: None, ..note }
 }
 
 fn said(e: NoteError) -> String {

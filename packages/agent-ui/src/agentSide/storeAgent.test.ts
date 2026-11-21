@@ -153,8 +153,8 @@ describe('createStoreAgent', () => {
     await probing
 
     expect(agent.runners.getSnapshot()).toEqual([
-      { id: 'rnr_claude', name: 'Claude Code', models: ['opus'], protocol: null, state: 'ready', version: '2.1.325 (Claude Code)' },
-      { id: 'rnr_ollama', name: 'Ollama', models: ['qwen'], protocol: null, state: 'missing' },
+      { id: 'rnr_claude', name: 'Claude Code', kind: 'cli', provider: 'claude', models: ['opus'], protocol: null, state: 'ready', version: '2.1.325 (Claude Code)' },
+      { id: 'rnr_ollama', name: 'Ollama', kind: 'http', provider: 'ollama', models: ['qwen'], protocol: null, state: 'missing' },
     ])
 
     vi.spyOn(transport, 'probeRunners').mockRejectedValue(new Error('probe failed'))

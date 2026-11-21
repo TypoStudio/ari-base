@@ -96,12 +96,12 @@ export function createFakeNotes(options: { lang?: 'ko' | 'en'; state?: FakeState
     },
     // As the app's own tools answer (`notes/tools.rs`): the note under `note`.
     read_note: async (args) => {
-      const { chatId: _, ...note } = findNote(String(args.id))
+      const { chatId: _, workspaceKey: __, ...note } = findNote(String(args.id))
       if (note.fileMissing) throw new Error('file_missing')
       return { note: copy(note) }
     },
     update_note: async (args) => {
-      const { chatId: _, ...note } = copy(updateNote(String(args.id), { body: String(args.body) }))
+      const { chatId: _, workspaceKey: __, ...note } = copy(updateNote(String(args.id), { body: String(args.body) }))
       window.dispatchEvent(new Event('app-notes-changed'))
       return { note }
     },
@@ -200,6 +200,17 @@ export function createFakeNotes(options: { lang?: 'ko' | 'en'; state?: FakeState
       record('deleteNote', id)
       return notes.length < before
     },
+  }
+  fake.api.subjectChat = async (subject, update) => {
+    if (subject.kind !== 'note') throw new Error('subject_unsupported')
+    const note = findNote(subject.id)
+    if (update) {
+      if (note.chatId !== update.expectedChatId) throw new Error('subject_chat_changed')
+      await notesApi.setNoteChat(note.id, update.chatId, !!note.chatId)
+      note.workspaceKey = update.workspaceKey
+      window.dispatchEvent(new Event('app-notes-changed'))
+    }
+    return { chatId: note.chatId, title: note.title, workspaceKey: note.workspaceKey ?? `notes/${note.id}`, instructions: `Note ${note.id}` }
   }
   return { ...fake, notes: notesApi, removeFile: (id: string) => {
     const note = findNote(id)

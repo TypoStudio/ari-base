@@ -12,6 +12,7 @@ export interface Note {
    * (`setNoteChat`): the note keeps it, so its editing goes on in one conversation.
    */
   chatId?: string
+  workspaceKey?: string
   createdAt: number
   updatedAt: number
 }
