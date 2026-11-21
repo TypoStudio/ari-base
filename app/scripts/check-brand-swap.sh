@@ -7,8 +7,8 @@
 # Copies the working tree (tracked and unignored files) into a temporary directory, replaces brand.json
 # there with a probe product's, regenerates what is generated from it (`scripts/gen-tauri-conf.mjs`),
 # and greps the copy for
-#   - this template's identifiers: every string value of the real brand.json, plus the spellings
-#     derived from them (`slug` with `_`, `productName` without spaces), and
+#   - this template's identifiers: every string value of the real brand.json but the module names,
+#     plus the spellings derived from them (`slug` with `_`, `productName` without spaces), and
 #   - the names of the product this code was copied from.
 # Every hit is something a fork would ship under someone else's name. With <path> arguments only those
 # paths (relative to the repository root) are searched. The real tree is never written to.
@@ -44,7 +44,9 @@ git -C "$ROOT" ls-files -z --cached --others --exclude-standard \
   | tar -C "$ROOT" --null -T - -cf - | tar -C "$COPY" -xf -
 
 # The patterns come from the real brand.json before the probe replaces it.
-jq -r '.. | strings | select(length > 0)' "$ROOT/brand.json" > "$WORK/patterns"
+# `modules` names this template's optional modules (`scripts/modules.mjs`), the same in every fork;
+# they are not identifiers.
+jq -r 'del(.modules) | .. | strings | select(length > 0)' "$ROOT/brand.json" > "$WORK/patterns"
 jq -r '.slug | gsub("-"; "_")' "$ROOT/brand.json" >> "$WORK/patterns"
 jq -r '.productName | gsub(" "; "")' "$ROOT/brand.json" >> "$WORK/patterns"
 # The source product's names (CLAUDE.md "출발점 코드"): its product name, package and crate names,
