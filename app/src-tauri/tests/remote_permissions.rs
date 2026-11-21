@@ -41,7 +41,7 @@ use ari_base_lib::runtime::context::RuntimeContext;
 use ari_base_lib::runtime::origins::{ensure_origin, TrustKind, BUNDLED_ORIGIN};
 use ari_base_lib::runtime::native::{NativeConfirmKind, NativeDecision};
 use ari_base_lib::runtime::outbox::CURSOR_START;
-use ari_base_lib::runtime::permissions::{Gate, RaisedPermission};
+use ari_base_lib::runtime::permissions::{Elevation, Gate, RaisedPermission};
 use ari_base_lib::runtime::protocol::{InnerEvent, PermissionOption};
 use ari_base_lib::runtime::test_ctx::InMemoryRuntimeContext;
 use ari_base_lib::runtime::turns::{self, ConversationRow};
@@ -64,15 +64,18 @@ const GENERATION: u32 = 1;
 ///
 /// The real one maps the opaque id back to the CLI's own request id, which `bridge.rs` covers. Here
 /// the subject is what happens *before* execution — every check in design §8 — so the backend only
-/// has to not be the reason something failed.
+/// has to not be the reason something failed. It keeps the elevation each command was handed.
 #[derive(Default)]
-struct OkBackend;
+struct OkBackend {
+    handed: Arc<std::sync::Mutex<Vec<Elevation>>>,
+}
 
 impl CommandBackend for OkBackend {
     fn run<'a>(
         &'a self,
-        _request: BackendRequest,
+        request: BackendRequest,
     ) -> BackendFuture<'a, Result<serde_json::Value, String>> {
+        self.handed.lock().unwrap().push(request.elevation);
         Box::pin(async move { Ok(serde_json::json!({ "ok": true })) })
     }
 }
@@ -87,6 +90,8 @@ struct Harness {
     /// The browser's own copy of the session keys — what the frames are sealed with.
     keys: SessionKeys,
     identity: SigningKey,
+    /// The elevation each command that reached the backend was handed (`BackendRequest::elevation`).
+    handed: Arc<std::sync::Mutex<Vec<Elevation>>>,
 }
 
 impl Harness {
@@ -106,6 +111,8 @@ impl Harness {
 
     fn with(ctx: Arc<InMemoryRuntimeContext>, deployment: &str) -> Harness {
         let scope = Arc::new(InMemoryScope::new());
+        let backend = OkBackend::default();
+        let handed = Arc::clone(&backend.handed);
         scope.approve_browser(A, BROWSER);
         scope.approve_browser(B, BROWSER);
         scope.approve_browser(deployment, BROWSER);
@@ -113,7 +120,7 @@ impl Harness {
         let core = CommandCore::new(
             ctx.clone() as Arc<dyn RuntimeContext>,
             scope.clone() as Arc<dyn ScopeCheck>,
-            Arc::new(OkBackend) as Arc<dyn CommandBackend>,
+            Arc::new(backend) as Arc<dyn CommandBackend>,
         );
 
         // Built by hand rather than through the handshake — `transport_local.rs` is where the
@@ -153,6 +160,7 @@ impl Harness {
             session,
             keys,
             identity,
+            handed,
         }
     }
 
@@ -819,6 +827,42 @@ async fn bundled_modes_apply_without_a_second_native_question() {
     );
     let event = h.relay(&start).await;
     assert_eq!(event["type"], "command.completed", "{event}");
+    assert!(h.ctx.ui_script().requests().is_empty());
+}
+
+/// The bundled page's mode choice asks nothing, but the elevation it hands on is still bound to the
+/// one mode chosen and ends when a safer mode is chosen — as `bypass_grants_name_one_mode_and_end_on_a_safer_change`
+/// proves where the question is asked.
+#[tokio::test]
+async fn bundled_bypass_grants_name_one_mode_and_end_on_a_safer_change() {
+    let h = Harness::bundled();
+    h.conversation(BUNDLED_ORIGIN, CONV);
+    // What the conversation's grant would give a command under `mode`.
+    let held_for = |mode: &'static str| {
+        ari_base_lib::runtime::permissions::elevation_of(
+            h.ctx.as_ref(),
+            h.core.elevations(),
+            BUNDLED_ORIGIN,
+            CONV,
+            None,
+            Some(mode),
+        )
+    };
+    for (seq, mode, other, expected) in [
+        (1, "bypassPermissions", "auto", Elevation::Bypass),
+        (2, "auto", "bypassPermissions", Elevation::Bypass),
+        (3, "plan", "auto", Elevation::Approve),
+    ] {
+        let id = format!("cmd_bundledBound{seq:0>9}");
+        let frame = h.command_frame(&id, seq, CONV, serde_json::json!({"type":"conversation.set-mode", "mode":mode}));
+        let event = h.relay(&frame).await;
+        assert_eq!(event["type"], "command.completed", "{event}");
+        // What the backend was actually handed with this mode change.
+        assert_eq!(h.handed.lock().unwrap().last().copied(), Some(expected), "mode {mode}");
+        assert_eq!(held_for(other).await, Elevation::Approve, "nothing granted for {mode} stands for {other}");
+    }
+    assert_eq!(h.handed.lock().unwrap().len(), 3);
+    assert!(!h.core.elevations().holds(BUNDLED_ORIGIN, CONV), "a safer mode ends the grant");
     assert!(h.ctx.ui_script().requests().is_empty());
 }
 

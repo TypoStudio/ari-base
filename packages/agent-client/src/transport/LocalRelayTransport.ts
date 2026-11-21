@@ -390,8 +390,7 @@ export class LocalRelayTransport implements AgentTransport {
    * `runners.add` / `runners.update` (RLY-3-1).
    *
    * These can be *started* from here and they finish on the target computer: anything outside the
-   * shipped presets — a custom command line, an environment variable that is not credential
-   * shaped, an unfamiliar base URL — puts a dialog up over there, and design §8 forbids satisfying
+   * shipped presets — a custom command line, an unfamiliar base URL — puts a dialog up over there, and design §8 forbids satisfying
    * it from this side. The three ways that ends are three rejection codes, and
    * `agentErrorMessage` turns each into its own sentence:
    * `native_confirm_required` (nobody could be asked), `native_denied` (asked and refused),

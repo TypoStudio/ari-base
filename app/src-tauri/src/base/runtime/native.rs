@@ -25,11 +25,8 @@ use std::path::PathBuf;
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum NativeConfirmKind {
     /// A runner wants to run a command line this app has not seen approved before
-    /// (`runners::vet` returns `Ask`). `desktop-trust-model.md` keeps this at the machine.
+    /// (`runners::vet` returns `NeedsApproval`). `desktop-trust-model.md` keeps this at the machine.
     RunnerExecCommand,
-    /// A runner definition carries environment variables, which can carry secrets into a child
-    /// process. Approved separately from the command line because the risk is different.
-    RunnerEnvVars,
     /// A page asks to approve tools in one conversation (S-01). `bypass` is the larger ask: setting
     /// a mode that runs without asking. After a yes the page holds it in that conversation until
     /// the app quits, the conversation stops, or 전체 작업 중단.

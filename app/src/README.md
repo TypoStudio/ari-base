@@ -56,7 +56,7 @@ feature owns its data api: its types, a Tauri binding over the base's `Invoke`
 `createFakeApi`, which takes the feature's part of the pretend agent (`agent: { tools, reply,
 seed }` — the `@ari/agent-ui/fake` script interface). A feature's error codes are added with
 `addErrorTexts` (`base/ui.tsx`); its styles are imported by its screen and laid after the base's.
-`api.openChat` opens the base's chat window on the feature's subject. The places that name both are
+`api.openChat` opens the base's chat window on the feature's subject (one window per subject). The places that name both are
 the feature's own `<page>.html`, `main.tsx` and page module, and the gallery.
 
 From the repository root:
@@ -88,7 +88,7 @@ attaches to know when the agent is at work on the open note, and to register and
 its notes' work folders (`workspace.register-root{ key: 'notes/<id>' }`, the app's folder
 dialog; the page neither chooses nor sends a path — the answers carry the root and the
 view model keeps its last name; the `notes/<id>` key is the page's own rule, as Rust does
-not check workspace keys per window). After a folder change it tells an open chat window
+not check workspace keys per window). After a folder change it tells the note's open chat window
 to turn to the note's new conversation (`api.openChat(topic, true)`, a retarget: nothing
 is opened or brought forward). Neither is given `openSettings`. The chat page may
 also ask its own window for a little more height as its message box grows

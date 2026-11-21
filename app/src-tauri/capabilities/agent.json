@@ -1,7 +1,7 @@
 {
   "$schema": "../gen/schemas/desktop-schema.json",
   "identifier": "agent",
-  "description": "The agent window (sessions and chat): APP_NAV, AGENT_LOCAL (T1, as the settings window) and UI_BOOT, plus opening http(s) links in the system browser — a conversation's links. Local pages only, no events, no window control. A test holds this list to exactly those groups.",
+  "description": "The agent window (sessions and chat): APP_NAV, AGENT_LOCAL (T1, as the settings window), SUBJECT_CHAT (reading and changing any subject's conversation id and work-folder key, only while its committed document is the bundled agent.html) and UI_BOOT, plus opening http(s) links in the system browser — a conversation's links. Local pages only, no events, no window control. A test holds this list to exactly those groups.",
   "windows": [
     "agent"
   ],

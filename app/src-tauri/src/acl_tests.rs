@@ -1259,8 +1259,8 @@ fn the_notes_commands_answer_only_the_memo_windows_own_page() {
 }
 
 /// The chat window's height (`command_names::CHAT_WINDOW`) is its page's alone, as the runner
-/// guide's commands are the guide's: granted to window `chat` only, and answered only while that
-/// window's committed document is the bundled `chat.html` and the caller is local.
+/// guide's commands are the guide's: granted to the chat windows (`chat`, `chat-*`) only, and answered
+/// only while that window's committed document is the bundled `chat.html` and the caller is local.
 #[test]
 fn the_chat_window_command_answers_only_the_chat_windows_own_page() {
     use crate::shell::pages::is_picker_url;

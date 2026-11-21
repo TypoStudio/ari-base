@@ -399,9 +399,8 @@ pub struct RunnerSpec {
     /// [`NativeConfirmKind::RunnerExecCommand`](super::native::NativeConfirmKind) question.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub exec_command: Option<Vec<String>>,
-    /// Child-process environment. Credential-shaped keys are stored as secrets; anything else is
-    /// a [`NativeConfirmKind::RunnerEnvVars`](super::native::NativeConfirmKind) question, and the
-    /// keys that redirect execution are refused outright.
+    /// Child-process environment. Values are stored as secrets. Names and values are the user's
+    /// choice; only an empty name, a name with `=` or NUL, and a value with NUL are refused.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub env: Option<std::collections::BTreeMap<String, String>>,
     /// An HTTP runner's credential. Written to the credential store; never echoed back.

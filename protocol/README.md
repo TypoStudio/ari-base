@@ -322,9 +322,12 @@ quota?, oneshot?, promptInArgv? }`. 실행 파일 경로·인자·base URL 은 �
 
 - 기본값 필드. `defaultEffort`(기본 사고모드)는 CLI 러너에만 있고, `defaultMode`(기본 권한 모드)는 모든 러너에 있다 —
   둘 다 정하지 않았으면 `null`. `defaultModel?` 은 계정에 기본 모델을 정했을 때만 있다. `conversation.start` 가
-  그 값을 대지 않으면 앱이 이것으로 시작한다 — 기본 모드도 화면이 댄 모드와 같은 확인을 지난다.
+  `model`·`mode` 를 비워 보내면 앱이 이 값으로 시작한다(`defaultModel` 이 없는 HTTP 러너는 `models` 의 첫 모델로, `sessions::initial_model`) — 기본 모드는 `stream-json`·`app-server` CLI 러너와 HTTP
+  러너에서만 쓰이고(그 밖의 CLI 는 빈 모드로 시작한다), 화면이 댄 모드와 같은 확인을 지난다. 사고모드는
+  `conversation.start` 에 없다 — 워크스페이스의 `defaultEffort` 가 먼저이고 없으면 러너의 것이며, 그 러너의
+  프로토콜이 받지 않는 값은 버린다.
 - `quota?` 는 구독으로 도는 CLI 러너가 알려 준 남은 한도 — `{ windows: [{ label, usedPercent?, remainingPercent?,
-  resetsAt? }], updatedAt }`. 아는 것이 없으면 빠진다.
+  resetsAt? }], updatedAt }`(두 시각은 epoch 밀리초). 아는 것이 없으면 빠진다.
 - `protocol` 은 그 러너가 상주 세션에서 말하는 프로토콜(`stream-json`·`acp`·`app-server`)이고, 단발 실행만 되는
   러너는 `null` 이다. `runners.list` 는 그 부분집합을 `sessionRunners: [{ runnerId, protocol }]` 로도 답한다. 값은
   앱이 러너 종류에서 도출하므로 실제로 열릴 세션과 어긋날 수 없다.
@@ -336,7 +339,7 @@ quota?, oneshot?, promptInArgv? }`. 실행 파일 경로·인자·base URL 은 �
   (생략은 유지), `maxOutputTokens` 는 모델 요청 하나의 출력 상한(앱 기본 8192)이다. `managed`·가격은 페이지가 정하지
   않는다 — 설정 창(이 컴퓨터)만 쓴다. `managed` 계정의 `runners.update`·`runners.remove` 는 `account_native_only`. 프리셋 밖(`execCommand`·낯선 `baseUrl`)이면
   **이 컴퓨터의 확인 창**을 지나야 저장된다 — 그 창은 환경변수의 이름도 보여 준다. 환경변수 이름은 사용자의
-  선택이라 이름만으로는 묻지도 거절하지도 않는다(비었거나 `=`·NUL 을 가진 이름만 `runtime_error`). 창을 띄울 수 없으면
+  선택이라 이름만으로는 묻지도 거절하지도 않는다(비었거나 `=`·NUL 을 가진 이름, NUL 을 가진 값만 `runtime_error`). 창을 띄울 수 없으면
   `native_confirm_required`, 거부하면 `native_denied`, 자격 증명 저장소가 비밀 값을 받지 않으면
   `secret_store_unavailable` 이고 **셋 다 아무것도 쓰지 않는다**. `update` 에서 `apiKey` 를 생략하거나 `env` 값을
   빈 문자열로 보내면 저장된 값을 유지한다. 없는 `runnerId` 는 `runner_not_found`.

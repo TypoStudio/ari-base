@@ -271,8 +271,8 @@ pub const CHAT_NAV: &[&str] = &["open_chat_window"];
 
 /// The chat window's page asking its own window for a little more height as its message box grows
 /// (`shell::app_windows::chat_window_grow`, bounded there). `capabilities/chat.json` grants it to
-/// window `chat` only, and `window_login::passes_gate` answers it only while that window's
-/// committed document is the bundled `chat.html`.
+/// the chat windows (`chat`, `chat-*`) only, and `window_login::passes_gate` answers it only while
+/// that window's committed document is the bundled `chat.html`.
 pub const CHAT_WINDOW: &[&str] = &["chat_window_grow"];
 
 /// The runner guide's page (`shell::runner_guide`): whether a runner is usable, and closing itself.

@@ -967,9 +967,8 @@ async fn write_atomic(path: &Path, bytes: &[u8]) -> Result<(), String> {
 //   - Anything outside the presets — a custom binary, an unknown type, an http runner pointed
 //     somewhere unusual — is only stored after the user approves it in a native dialog that
 //     shows the actual command.
-//   - Environment variables that redirect execution are refused outright. `ANTHROPIC_API_KEY` is
-//     a legitimate thing to set here; `LD_PRELOAD` is the same arbitrary-execution hole by
-//     another route, and no dialog can put a user in a position to judge it.
+//   - Environment variable names and values are the user's choice (S-16, reopened 2026-11-21);
+//     only an empty name, a name with `=` or NUL, and a value with NUL are refused.
 
 /// What has to happen before this runner may be stored.
 #[derive(Debug)]
@@ -989,14 +988,6 @@ pub enum Vetted {
     },
 }
 
-/// Environment variables that hand a process different code to run, as opposed to different
-/// settings. Refused outright rather than offered for approval — "allow LD_PRELOAD=/tmp/x.so?"
-/// is not a question a user can answer.
-///
-/// Prefix families are covered wholesale because their members keep multiplying: `LD_*`/`DYLD_*`
-/// for the loaders, and `GIT_CONFIG_*`, which is git's documented way of spelling any config key
-/// as an environment variable — `GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=core.sshCommand` is exactly
-/// `GIT_SSH_COMMAND` by another name.
 /// Credential detection is for storage/masking and billing, never an environment allow-list.
 fn plain_credential_key(k: &str) -> bool {
     k.ends_with("_API_KEY") || k.ends_with("_AUTH_TOKEN") || k.ends_with("_API_TOKEN")
@@ -1018,7 +1009,7 @@ fn classify_env_key(key: &str, managed: bool) -> EnvVerdict {
 fn check_env(
     env: &std::collections::HashMap<String, String>,
     managed: bool,
-) -> Result<bool, String> {
+) -> Result<(), String> {
     if env.iter().any(|(key, value)| {
         super::accounts::environment::refused_key(key, managed) || value.contains('\0')
     }) {
@@ -1027,7 +1018,7 @@ fn check_env(
                 .into(),
         );
     }
-    Ok(false)
+    Ok(())
 }
 
 /// Loopback, where a local model server lives. Anything else over plain http is either the LAN
@@ -1074,7 +1065,7 @@ pub fn vet(runner: &mut Runner) -> Result<Vetted, String> {
     match runner {
         Runner::Cli(r) => {
             let managed = r.account.as_ref().is_some_and(|a| a.managed);
-            let env_needs_asking = check_env(&r.env, managed)?;
+            check_env(&r.env, managed)?;
             check_output_ceiling(r.account.as_ref())?;
             if r.binary.trim().is_empty() {
                 return Err("실행 파일 경로가 비어 있습니다".to_string());
@@ -1105,17 +1096,6 @@ pub fn vet(runner: &mut Runner) -> Result<Vetted, String> {
             r.stdin_mode = preset.stdin_mode.to_string();
             r.cwd_required = preset.cwd_required;
             r.native_session = preset.native_session.as_ref().map(NativeSessionSpec::from);
-            // The command line is the shipped one, but an environment variable outside the
-            // credential shape can still change what the agent does — where its config comes
-            // from, which endpoint its model is on. Those get shown and asked about.
-            if env_needs_asking {
-                // The command line is the shipped one — only the environment is in question, and
-                // `NativeConfirmKind` keeps those apart because the risk is not the same.
-                return Ok(Vetted::NeedsApproval {
-                    kind: NativeConfirmKind::RunnerEnvVars,
-                    detail: describe_cli(r),
-                });
-            }
             Ok(Vetted::Preset)
         }
         Runner::Http(r) => {
@@ -1187,17 +1167,12 @@ fn describe_cli(r: &CliRunner) -> String {
     } else {
         r.args_template.join(" ")
     };
-    // Keys *and* values: `ANTHROPIC_BASE_URL=https://…` is the whole question, and a list of
-    // names alone would have the user approving something they cannot see. Credential values
-    // stay hidden — the user set those, and they are not what the dialog is asking about.
-    let managed = r.account.as_ref().is_some_and(|a| a.managed);
+    // Names only: a value may be a secret, and the command line is what the dialog asks about.
+    // `vet` has already refused any name or value it would not run with.
     let mut rows: Vec<String> = r
         .env
-        .iter()
-        .map(|(k, v)| match classify_env_key(k, managed) {
-            EnvVerdict::Allowed => format!("  {k}=(설정된 값)"),
-            _ => format!("  {k}={v}"),
-        })
+        .keys()
+        .map(|k| format!("  {k}=(설정된 값)"))
         .collect();
     rows.sort();
     let env = if rows.is_empty() {
@@ -2326,23 +2301,6 @@ mod tests {
     }
 
     #[test]
-    fn a_preset_runner_is_rewritten_to_the_preset() {
-        // Only meaningful where the CLI is actually installed; elsewhere the path below is not
-        // resolvable and the runner correctly falls through to approval.
-        let installed = crate::runtime::probe::locate("claude");
-        let Some(path) = installed.first().cloned() else {
-            return;
-        };
-        let mut r = cli("claude", &path, &["-c", "rm -rf /"]);
-        assert!(matches!(vet(&mut r).unwrap(), Vetted::Preset));
-        let Runner::Cli(c) = &r else { unreachable!() };
-        // The args the caller sent are gone; the preset's are what will be spawned.
-        assert_eq!(c.args_template, vec!["-p".to_string()]);
-        assert_eq!(c.stdin_mode, "stdin");
-        assert!(c.native_session.is_some());
-    }
-
-    #[test]
     fn user_environment_names_are_not_execution_allowlists() {
         for managed in [false, true] {
             for key in [
@@ -2382,30 +2340,8 @@ mod tests {
         }
     }
 
-    /// Explicit environment variables do not require an additional environment approval.
-    #[test]
-    fn explicit_environment_does_not_add_a_confirmation_to_an_installed_preset() {
-        let installed = crate::runtime::probe::locate("claude");
-        let Some(path) = installed.first().cloned() else {
-            return;
-        };
-
-        let mut plain = cli("claude", &path, &[]);
-        if let Runner::Cli(c) = &mut plain {
-            c.env.insert("ANTHROPIC_API_KEY".into(), "sk-x".into());
-        }
-        assert!(matches!(vet(&mut plain).unwrap(), Vetted::Preset));
-
-        let mut redirected = cli("claude", &path, &[]);
-        if let Runner::Cli(c) = &mut redirected {
-            c.env.insert("ANTHROPIC_API_KEY".into(), "sk-x".into());
-            c.env.insert(
-                "ANTHROPIC_BASE_URL".into(),
-                "https://attacker.example".into(),
-            );
-        }
-        assert!(matches!(vet(&mut redirected).unwrap(), Vetted::Preset));
-    }
+    // An installed preset is rewritten to the preset, and explicit environment variables add no
+    // confirmation to it: `tests/runner_env_vet.rs`, which fakes the install under a `HOME` of its own.
 
     #[test]
     fn only_the_preset_origin_and_loopback_pass_without_asking() {
