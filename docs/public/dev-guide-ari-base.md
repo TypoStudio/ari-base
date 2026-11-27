@@ -260,6 +260,19 @@ When you use the commands that start the app, follow the two rules at the top.
 A module that is off is not in the build: its lines in `generate_handler!` (`#[cfg(feature = …)]`) drop out. They also drop out of the command list that `build.rs` passes to tauri-build, so their permissions
 are never created. Its capability files (`app/src-tauri/modules/<module>/capabilities/`) are not compiled, and its pages are not built.
 
+### 5.6 Build output and disk space
+
+Rust build output goes to `app/src-tauri/target/`, and it only grows: Cargo never removes old output.
+
+- Each configuration has its own folder — the default in `target/debug`, and `yarn verify:all-modules` in `target/modules-<names>`, so that the two do not rebuild each other.
+- The app crate is compiled several times: as a library in three forms, once more for the tests, and every file in `tests/` is linked as a program of its own.
+- Every change of code, Cargo features or compiler version adds new files beside the old ones.
+
+To keep it smaller, development and test builds carry little debug information (`[profile.dev]` in `app/src-tauri/Cargo.toml`): line numbers for the app crate, none for the dependencies.
+A panic backtrace still names the file and line, but a debugger shows no variable values. For a debugging session, build with `CARGO_PROFILE_DEV_DEBUG=true` — that restores full debug information for the app crate only. Release builds are not affected.
+
+To clear it, run `cargo clean` in `app/src-tauri/`. It removes the output of every configuration, and the next build compiles everything again. `app/dist` and `web/dist` are emptied by each build and need no cleaning.
+
 ---
 
 ## 6. Forking to build a product

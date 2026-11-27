@@ -170,6 +170,16 @@ rand_chacha = "0.3"
 name = "live_toolloop"
 required-features = ["standalone"]
 
+# Less debug information in development and test builds, to keep `target/` small: line numbers
+# for this crate (panic backtraces still name the file and line), none for the dependencies. A
+# debugger shows no variable values under this; `CARGO_PROFILE_DEV_DEBUG=true` restores full debug
+# information for this crate in one build (dev guide §5.6).
+[profile.dev]
+debug = "line-tables-only"
+
+[profile.dev.package."*"]
+debug = false
+
 [profile.release]
 codegen-units = 1
 lto = true
