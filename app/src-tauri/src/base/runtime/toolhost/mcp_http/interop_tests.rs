@@ -19,8 +19,9 @@ use std::{
 };
 use tokio::process::Command;
 
-fn server_dir() -> PathBuf {
-    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../server")
+/// The SDK is the app workspace's own dev dependency (root `yarn install`), not the server slot's.
+fn app_package() -> PathBuf {
+    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../package.json")
 }
 
 
@@ -94,7 +95,7 @@ async fn official_sdk_uses_the_pure_handler_in_both_protocol_eras() {
             PathBuf::from(env!("CARGO_MANIFEST_DIR"))
                 .join("src/base/runtime/toolhost/mcp_http/sdk_client.mjs"),
         )
-        .env("MCP_TEST_PACKAGE", server_dir().join("package.json"))
+        .env("MCP_TEST_PACKAGE", app_package())
         .env("MCP_TEST_URL", origin)
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())

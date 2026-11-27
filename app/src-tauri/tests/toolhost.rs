@@ -648,6 +648,10 @@ async fn a_page_without_elevation_cannot_approve_a_write_tool_through_the_real_l
 #[tokio::test]
 async fn an_http_conversation_calls_add_note_on_the_real_server() {
     use ari_base_lib::standalone::{self, server::{ServerSpec, Supervisor}};
+    if !Path::new(env!("CARGO_MANIFEST_DIR")).join("../../server/base").is_dir() {
+        eprintln!("skipped: server/ is this product's own, not the sample this test drives; test your package against the run contract (docs/public/standalone-run-contract.md)");
+        return;
+    }
     let node = std::env::var_os("PATH")
         .and_then(|paths| std::env::split_paths(&paths).map(|dir| dir.join("node")).find(|p| p.is_file()))
         .expect("node on PATH (server/ needs Node 22.13 or later)");

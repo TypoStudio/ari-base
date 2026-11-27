@@ -13,6 +13,9 @@
 #   - the names of the product this code was copied from.
 # Every hit is something a fork would ship under someone else's name. With <path> arguments only those
 # paths (relative to the repository root) are searched. The real tree is never written to.
+# A product with folders of its own (a replaced server/ or web/, say) passes the paths upstream owns,
+# e.g. `bash app/scripts/check-brand-swap.sh app packages protocol scripts`: its own folders are its
+# own business.
 #
 # Not searched, because they describe this template rather than build it — a fork rewrites them:
 # docs/, the root README.md and CLAUDE.md, and references elsewhere to a file under docs/. Also

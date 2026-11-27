@@ -7,6 +7,7 @@
 
 - **What it is**: a desktop app template (Tauri + React) that talks to AI agents on your computer. The default build needs no separate web service.
 - **To make your app**: change `brand.json`, replace the sample `notes/` with your feature, leave `base/` alone, and keep `yarn verify` green.
+- **Your own server or web** (`standalone`): replace `server/` or `web/` whole and keep the run contract (§6.4). Take upstream's updates with `scripts/merge-upstream.sh` (§6.5).
 - **Read first**: §1 (seven steps). Then §6.2 when you add your feature. Everything else is reference — look things up when you need them.
 
 > ### Two rules when you run the app
@@ -135,7 +136,7 @@ The direction is one way — Ari Base is the upstream.
 | Envelope protocol | The message format between screens and the app runtime: an outside (plaintext metadata) + an inside (encrypted commands and events). Definitions and examples are in `protocol/` |
 | fixture | `protocol/fixtures/*.json` — an example of one message. The Rust and TS implementations read the same files to check that they agree |
 | Standalone version | The optional module `standalone` — a built-in server (`server/`) that the app starts as a child process, and its screens (`web/`). Not in the default build |
-| Run contract | (`standalone`) The agreement between the app and the standalone server — stdout JSON events (`progress/ready/error/stopped`), stdin `stop`, exit codes, lock files and so on. `server/README.md`, section "Run contract (contract 1)" |
+| Run contract | (`standalone`) The agreement between the app and the standalone server — stdout JSON events (`progress/ready/error/stopped`), stdin `stop`, exit codes, lock files and so on. `docs/public/standalone-run-contract.md` |
 | Runner | The agent program or API that actually runs a conversation. This is the word used in the code and in this document; **on screen it is "agent"** ("AI agent" in Settings). There are **MCP runners** (claude, codex and gemini CLIs — they get tools over MCP) and **HTTP runners** (API keys, ollama and so on — the core's tool loop calls the tools) |
 | origin | A web origin, `scheme://host:port`. The unit of trust and of storage |
 | T1, T2, T3 | Screen trust levels — T1 the app's own screens (§2.1), T2 your own standalone version (§2.3, `standalone`), T3 remote servers (not attached to the agent yet) |
@@ -157,7 +158,7 @@ Do not call it a "mini-app" or a "template app".
 | Path | What | Module |
 |---|---|---|
 | `brand.json` | Product identifiers and the optional modules to turn on (§6.1) — Rust constants, `tauri.conf.json`, the screens and the release scripts read from here | core |
-| `scripts/` | `modules.mjs` (the one place that resolves the optional module list — `ARI_MODULES` overrides it) and its test; `verify.sh` (all the checks of one configuration, §5.3); `gen-tauri-conf.mjs` (generates `tauri.conf.json`); `check-base-apart.sh` (checks that the base knows nothing of the sample, §6.2) | core |
+| `scripts/` | `modules.mjs` (the one place that resolves the optional module list — `ARI_MODULES` overrides it) and its test; `verify.sh` (all the checks of one configuration, §5.3); `gen-tauri-conf.mjs` (generates `tauri.conf.json`); `check-base-apart.sh` (checks that the base knows nothing of the sample, §6.2); `merge-upstream.sh` (takes upstream's updates into a fork, §6.5) | core |
 | `app/` | The Tauri v2 app. `package.json`, the Vite config (the pages follow the modules), the gallery (`gallery/`). The HTML of a bundled screen sits next to its owner — the base's in `src/base/<page>.html`, a feature's in `src/<feature>/<page>.html`. The address the app opens is still `/<page>.html` (the Vite config puts the file at the root in builds, and answers with that file in the dev server) | core |
 | `app/src-tauri/src/` | The Rust crate. The base is `base/`: the runtime `runtime/` (runners, sessions, the command core, the tool host and gate), transport and crypto `transport/` and `crypto/`, storage `storage/`, windows `shell/`, the updater, and `feature.rs`, where a feature plugs in. The sample feature is `notes/`. What joins the two is `lib.rs` (`APP_FEATURE`) and the assembly-level test `acl_tests.rs`. Integration tests are in `app/src-tauri/tests/` | core |
 | `app/src-tauri/src/notes/` | The sample feature's three Rust pieces — domain, commands, tools — plus the `FEATURE` (`AppFeature`) it hands to the base, the command names `command_names.rs`, the schema steps `MIGRATIONS`, and tests (§6.2) | core (sample) |
@@ -205,8 +206,8 @@ yarn --mutex network install --frozen-lockfile   # Root. Installs the dependenci
 The root `.yarnrc` has `ignore-scripts true`, so the dependencies' install scripts (`postinstall` and so on) do not run — no dependency needs them.
 It does not affect running `yarn <script>`. `--frozen-lockfile` stops the install if anything differs from `yarn.lock`. Install without this flag only when you change dependencies, and update `yarn.lock` along with them.
 
-`server/` (optional module `standalone`) is not in the workspaces. It has no runtime dependencies; only one MCP client, used by the tests, is installed separately — run `npm ci --ignore-scripts` in `server/`.
-The Rust MCP interoperability tests of the configuration with `standalone` on use it too. The default configuration does not need it.
+`server/` (optional module `standalone`) is not in the workspaces. It has no runtime dependencies; only one MCP client, used by its tests, is installed separately — run `npm ci --ignore-scripts` in `server/`.
+The Rust MCP interoperability test uses its own copy of that client, a devDependency of `app` that the root install brings in.
 
 ### 5.3 Tests
 
@@ -222,13 +223,13 @@ Individual commands:
 | What | Command | Notes |
 |---|---|---|
 | Protocol fixture check | `yarn check-fixtures` (= `node protocol/check-fixtures.mjs`) | No dependencies. Checks only the shape, to see whether a fixture has drifted from the contract |
-| Base/sample split | `yarn check:base` (= `bash scripts/check-base-apart.sh`) | Lists every line in the base (the `base/` folders, `packages/*/src`, the capability files other than the sample's) where a sample name appears, and fails. Exceptions, with reasons, are in `scripts/base-apart-accepted.tsv` (§6.2) |
+| Base/sample split | `yarn check:base` (= `bash scripts/check-base-apart.sh`) | Lists every line in the base (the `base/` folders, `packages/*/src`, the capability files other than the sample's) where a sample name appears, and fails. Exceptions, with reasons, are in `scripts/base-apart-accepted.tsv` (§6.2). A slot without its base folder (`server/base`, `web/src/base`) is the product's own and is skipped (§6.4) |
 | Brand check | `yarn check:brand` (= `bash app/scripts/check-brand-swap.sh`) | Copies the working tree to a temporary folder, changes `brand.json` to another product's values, and finds where the current `brand.json` values (and spellings derived from them) remain. Names kept on purpose are listed, with reasons, in `app/scripts/brand-accepted.tsv` (§6.1). It does not look at `docs/`, `README.md` or `CLAUDE.md` |
 | Screen tests, type check | `yarn --cwd app test`, `yarn --cwd app type-check` | Tests are in `app/test/base/` and `app/test/notes/` |
 | agent-client tests | `yarn test:relay` (= `vitest run` in `packages/agent-client`) | Covers `src/{relay,transport,stores,ask}/**/*.test.ts`. Fixtures are read from the root `protocol/fixtures`. When the computer is busy, a timing-dependent test sometimes fails — it passes when run again |
 | agent-client type check | `yarn workspace @ari/agent-client type-check` (= `tsc --noEmit`) | |
 | agent-ui tests | `yarn workspace @ari/agent-ui test` | |
-| Rust unit and integration tests | `cd app/src-tauri && cargo test --no-fail-fast` (all modules: `ARI_MODULES=all cargo test --no-fail-fast --features standalone`) | **Zero compiler warnings** (§7). Tests that belong to a module run only in configurations with that module on. The tests read `../../protocol/fixtures` and `../spike/crypto/vectors.json`. They do not touch the keychain or the app data folder — the test binaries use an in-memory secret store and temporary folders (`test-support` in `app/src-tauri/Cargo.toml`). The real-server tests of `standalone` run only after `npm ci --ignore-scripts` has been done in `server/` |
+| Rust unit and integration tests | `cd app/src-tauri && cargo test --no-fail-fast` (all modules: `ARI_MODULES=all cargo test --no-fail-fast --features standalone`) | **Zero compiler warnings** (§7). Tests that belong to a module run only in configurations with that module on. The tests read `../../protocol/fixtures` and `../spike/crypto/vectors.json`. They do not touch the keychain or the app data folder — the test binaries use an in-memory secret store and temporary folders (`test-support` in `app/src-tauri/Cargo.toml`). The real-server tests of `standalone` start `server/start.js` with the `node` on `PATH` (22.13 or later) and need no install in `server/` — only `npm test` in `server/` does |
 | Optional module list | `yarn modules` (= `node scripts/modules.mjs`, `--features`, `--pages`, `--json`) | `ARI_MODULES` (`all`, `none`, a comma list) overrides `brand.json`. Its test is `node --test scripts/modules.test.mjs` (included in `yarn test:scripts`) |
 | Bundled-screen boot test | `node app/scripts/test-boot.mjs` | With production React, checks a normal render, a render failure, a child failure, an effect failure, a layout effect failure, and a failure caught by a boundary |
 | Version match check | `bash app/scripts/bump-version.sh --check` | Only checks that the three versions in `app/package.json`, `Cargo.toml` and `tauri.conf.json` are the same (writes nothing) |
@@ -278,7 +279,7 @@ To clear it, run `cargo clean` in `app/src-tauri/`. It removes the output of eve
 ## 6. Forking to build a product
 
 A product is a **fork** with the Ari Base repository as its upstream. Keep the difference between the fork and upstream to just these: `brand.json`, the list of optional modules to turn on,
-and product code outside the core (in each codebase, your own feature folder that replaced `notes/`, and the assembly points — §6.2). If the core (the `base/` folders, `packages/agent-client`, `packages/agent-ui`) needs a change,
+and product code outside the core (in each codebase, your own feature folder that replaced `notes/`, and the assembly points — §6.2) — or, with the `standalone` module, a `server/` or `web/` of your own in place of the sample's (§6.4). If the core (the `base/` folders, `packages/agent-client`, `packages/agent-ui`) needs a change,
 make it upstream, in a general form with no product words.
 
 ### 6.1 The product's name — `brand.json`
@@ -818,6 +819,51 @@ const { summary } = await api.agent.askJson<{ summary: string }>({
 await api.saveSummary(note.id, summary) // that feature's screen command
 ```
 
+### 6.4 Replacing `server/` and `web/` with your own (`standalone`)
+
+The `server/` and `web/` slots hold a sample. A product with a server or web of its own, in any language or framework, may replace a whole slot. The app does not change; keep these:
+
+- **The rule: no base folder, the slot is yours.** `server/` is yours when `server/base` does not exist, `web/` when `web/src/base` does not exist. There is no switch: delete the sample with its base folder. Then `yarn check:base` skips that slot and says so, and the Rust tests that start the sample server (`tests/standalone_lifecycle.rs`, and the real-server test in `tests/toolhost.rs`) print why and pass. `app/src-tauri/src/notes/standalone_tools_tests.rs` starts the sample server too; it goes with the sample's `notes/`.
+- **The run contract.** Your server and its package follow [`standalone-run-contract.md`](standalone-run-contract.md). Write your own package builder (the sample's is `server/scripts/build-package.sh`), and check what it builds with the app's test that document names (its §7).
+- **The test commands.** `yarn verify` with `standalone` on runs `(cd server && npm test)` and `yarn --cwd web test`. Both slots are reached by folder, not by package name: `server/` must answer `npm test` and `web/` must answer `yarn test`.
+- **`web/` is a yarn workspace of the root `package.json`.** Keep your web a workspace, and `yarn install` rewrites `yarn.lock` for its dependencies; or take `web` out of `workspaces` and install it on its own.
+- **The web needs only `packages/agent-client`** — the protocol client, transport and stores, with no framework. `packages/agent-ui` and React are the sample's choice.
+- **The brand check takes paths.** `yarn check:brand` searches the whole tree, your own folders included. Pass it the paths upstream owns: `bash app/scripts/check-brand-swap.sh app packages protocol scripts`.
+
+### 6.5 Taking updates from upstream
+
+```bash
+git remote add upstream <Ari Base repository URL>   # once
+git fetch upstream
+bash scripts/merge-upstream.sh                      # merges upstream/main; or name a branch or tag
+```
+
+A plain `git merge` brings upstream's sample back into what you replaced: a modify/delete conflict for every upstream edit to a file you deleted, and every file upstream adds under `server/` or `web/` merged in silently — a new `server/base/…` would even make the slot the sample's again (§6.4).
+
+List what you own in `fork-owned.txt` at the repository root, one path per line, files or folders (a line starting with `#` is a comment; a `#` after a path is not). Upstream does not have this file. After the merge, `merge-upstream.sh` puts every listed path back to exactly what your `HEAD` had, then lists what is still conflicted (exit 1) or nothing (exit 0). It never commits: look at the result, then `git commit`, or `git merge --abort` to back out.
+
+```text
+# fork-owned.txt
+server/
+web/
+README.md
+CLAUDE.md
+.github/
+```
+
+- **Root files you rewrite** — `README.md`, `CLAUDE.md`, `.github/` — belong in the list, so upstream's edits to them stay out.
+- **Do not list `LICENSE`.** The license requires its notice in every copy. Keep upstream's file, and put the terms for your own code in a file of its own.
+- **`yarn.lock`**: after a merge that touched it (or any `package.json`), run `yarn install` and commit the lockfile it writes, rather than merging the lockfile by hand.
+
+**The first merge into a repository you already have.** A product that started on its own shares no history with upstream, and has no copy of the script yet:
+
+1. `git remote add upstream <Ari Base repository URL>`, then `git fetch upstream`.
+2. Move your own server and web to the slot names `server/` and `web/`, and commit.
+3. Write `fork-owned.txt` — at least `server/`, `web/` and the root files you rewrite.
+4. Bring the script in: `mkdir -p scripts && git show upstream/main:scripts/merge-upstream.sh > scripts/merge-upstream.sh`. Commit it with `fork-owned.txt` — an uncommitted copy blocks the merge, because upstream adds the same file.
+5. `bash scripts/merge-upstream.sh --allow-unrelated-histories`.
+6. Resolve what it lists (root files both sides have and you did not list, such as `package.json` or `.gitignore`, come out as add/add conflicts), `git add` each, check `git diff --cached`, and `git commit`. Later merges need no flag.
+
 ---
 
 ## 7. Rules when changing code
@@ -842,4 +888,5 @@ await api.saveSummary(note.id, summary) // that feature's screen command
 | The structure of the bundled screens, how a feature plugs into the screens, the native boundary | `app/src/README.md` |
 | The conversation UI package — its parts, the line button and the mini chat window | `packages/agent-ui/README.md` |
 | The release procedure — signing keys; uploading the app, the screen bundle and the standalone package; third-party notices | `app/README-release.md` |
-| The standalone server — structure, environment variables, run contract, API, packaging (`standalone`) | `server/README.md` |
+| The standalone run contract — process, events, tokens, package manifest (`standalone`) | `docs/public/standalone-run-contract.md` |
+| The sample standalone server — structure, environment variables, API, packaging (`standalone`) | `server/README.md` |

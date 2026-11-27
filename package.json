@@ -8,12 +8,12 @@
     "packages/*"
   ],
   "scripts": {
-    "build:web": "yarn workspace @ari/web build",
-    "test:web": "yarn workspace @ari/web test",
+    "build:web": "yarn --cwd web build",
+    "test:web": "yarn --cwd web test",
     "test:relay": "yarn workspace @ari/agent-client test:relay",
     "check-fixtures": "node protocol/check-fixtures.mjs",
     "gen:tauri-conf": "node scripts/gen-tauri-conf.mjs",
-    "test:scripts": "node --test scripts/modules.test.mjs && bash app/scripts/test-bump.sh && bash app/scripts/test-release-target.sh",
+    "test:scripts": "node --test scripts/modules.test.mjs && bash app/scripts/test-bump.sh && bash app/scripts/test-release-target.sh && bash scripts/test-merge-upstream.sh",
     "check:brand": "bash app/scripts/check-brand-swap.sh",
     "check:base": "bash scripts/check-base-apart.sh",
     "modules": "node scripts/modules.mjs",

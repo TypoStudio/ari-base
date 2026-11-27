@@ -8,6 +8,8 @@
 # Cargo gets the matching `--features`; the "all modules" build uses its own target directory so the
 # two configurations do not rebuild each other. Rust compiler warnings fail the run (dev guide §7 rule 1).
 # Needs `yarn install` at the root, and `npm ci --ignore-scripts` in server/ when standalone is on.
+# The server/ and web/ slots are reached by folder, not by package name: whatever a product puts
+# there, server/ answers `npm test` and web/ answers `yarn test`.
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -41,7 +43,7 @@ yarn workspace @ari/agent-ui test
 if has standalone; then
   step "standalone module: server and web"
   (cd server && npm test)
-  yarn workspace @ari/web test
+  yarn --cwd web test
 fi
 
 step "scripts and brand"

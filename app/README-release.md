@@ -146,10 +146,10 @@ tried again, so release the fixed bundle with the next `build`.
 
 The default build skips this section. `standaloneRepo` is also used only then (you still change the value to your own, because of the fork check).
 
-It bundles the server (`server/`) that the app downloads and starts, a Node binary and, if present, `web/dist`. The build runs on macOS. Details are in `server/README.md`, "Package".
+It bundles the server (`server/`) that the app downloads and starts, a Node binary and, if present, `web/dist`. The build runs on macOS. Details are in `server/README.md`, "Package", and the package format in `docs/public/standalone-run-contract.md` §7.
 
 ```bash
-yarn workspace @ari/web build                 # when putting the web into the package
+yarn --cwd web build                          # when putting the web into the package
 TAURI_SIGNING_PRIVATE_KEY=… TAURI_SIGNING_PRIVATE_KEY_PASSWORD=… \
   server/scripts/build-package.sh --out <out>   # both darwin-arm64 and darwin-x64
 node server/scripts/run-package.mjs --pkg <out>/stage/darwin-arm64   # check the run contract

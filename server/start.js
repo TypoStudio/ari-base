@@ -1,8 +1,8 @@
 #!/usr/bin/env node
 // The server. The desktop app starts it as a child process (the standalone) and the same file
 // runs a remote deployment. This file is the run contract — environment, stdout events, stdin
-// commands, exit codes, the data folder — described in README.md; the app's side of it is
-// app/src-tauri/src/base/standalone/server.rs. Keep the three in step.
+// commands, exit codes, the data folder — described in docs/public/standalone-run-contract.md; the
+// app's side of it is app/src-tauri/src/base/standalone/server.rs. Keep the three in step.
 //
 // It is also where the base (base/) meets the sample (notes/): the sample's REST routes, agent tools
 // and migrations are wired here. A fork swaps them for its own feature's.

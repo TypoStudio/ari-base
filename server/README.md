@@ -47,18 +47,7 @@ The product slug is read from `brand.json` at the repository root.
 
 ## Run contract (contract 1)
 
-The app-side implementation is `app/src-tauri/src/base/standalone/server.rs`. When you change one, change both.
-
-- **stdout** — one JSON event per line. All other output goes to `logs/server.log`.
-  - `progress {stage}` — `data-init` (new DB) or `data-check`, then `listen`
-  - `ready {contract, version, origin, port, portChanged, previousPort?, pid, dataDir, logFile, freshDatabase, migrationsApplied, node, timingsMs}` — there is no account. The token's `sub` is always `local`
-  - `error {code, message}` — start failure. It exits soon after
-  - `stopped {reason, stopMs}`
-  - `command-error {id?, message}` — the answer to an unknown stdin command
-- **stdin** — one JSON command per line. There is only one: `{"cmd":"stop"}`. EOF means the app is gone, and the server stops too.
-- **Exit codes** — 0 normal, 1 start failure (`BOOT_FAILED`, `DATA_TOO_NEW`), 2 configuration (`CONFIG`), 3 `LOCKED`, 4 `PORT_IN_USE`.
-- **Data folder** — `app.db`, `server.json` (`port`), `server.lock` (`{ pid, startedAt }` of the server that holds the folder now, replaced as a whole), `server.lock.db` (the SQLite exclusive lock that holds the folder — the kernel releases it when the process ends, so no one has to judge a leftover lock. Do not delete it), `logs/server.log` (rotated to `.1` at start when it is over 5MB). Files are 0600, the folder is 0700.
-- SIGTERM, SIGINT and SIGHUP are also normal exits. If it cannot stop within 25 seconds, it ends itself.
+The contract between the app and this server — environment, stdout events, stdin commands, exit codes, the data folder, tokens, the package manifest — is [`docs/public/standalone-run-contract.md`](../docs/public/standalone-run-contract.md).
 
 ## API
 
@@ -95,6 +84,7 @@ under two names (`<slug>-standalone-<version>-<platform>-<arch>.json`, and the f
 It does not build the web here — without `web/dist` the server's guide page shows, and with it `scripts/check-package-web.mjs` checks that it calls no outside resources.
 It signs only when `TAURI_SIGNING_PRIVATE_KEY` is present, calling the repository's Tauri CLI by path. Without it, `signature: null`, and it installs only as a file install in a debug build.
 
+The manifest's fields and what the app checks on install are in [`docs/public/standalone-run-contract.md`](../docs/public/standalone-run-contract.md) §7.
 `node scripts/run-package.mjs --pkg <out>/stage/<platform>-<arch>` runs the app-side run contract against the package as it is (without `--pkg`, it runs this folder).
 `STANDALONE_TEST_PKG=<out> cargo test --test standalone_lifecycle` checks the app-side install and signature with a throwaway key.
 

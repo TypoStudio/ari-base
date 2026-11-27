@@ -34,6 +34,16 @@ fn node() -> PathBuf {
     found
 }
 
+/// Whether `server/` is a fork's own (no `server/base`): the two tests that start it drive this
+/// repository's sample server, so they stand down there with a word on stderr.
+fn sample_server_replaced() -> bool {
+    let replaced = !Path::new(env!("CARGO_MANIFEST_DIR")).join("../../server/base").is_dir();
+    if replaced {
+        eprintln!("skipped: server/ is this product's own, not the sample this test drives; test your package against the run contract (docs/public/standalone-run-contract.md)");
+    }
+    replaced
+}
+
 fn spec(data: &Path) -> ServerSpec {
     let server = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../server/start.js");
     ServerSpec {
@@ -98,6 +108,9 @@ async fn wait_for_crash(sup: &Supervisor) {
 /// LOCKED, crash and restart (with a new secret), stop, moved port, PORT_IN_USE.
 #[tokio::test(flavor = "multi_thread")]
 async fn the_app_side_of_the_run_contract() {
+    if sample_server_replaced() {
+        return;
+    }
     // A space, because the real data folder is under "Application Support".
     let tmp = tempfile::tempdir_in("/tmp").unwrap();
     let data = tmp.path().join("Application Support/standalone/data");
@@ -184,6 +197,9 @@ async fn the_app_side_of_the_run_contract() {
 /// contract's name, before anything listens.
 #[tokio::test(flavor = "multi_thread")]
 async fn data_from_a_newer_server_is_refused() {
+    if sample_server_replaced() {
+        return;
+    }
     let tmp = tempfile::tempdir_in("/tmp").unwrap();
     let data = tmp.path().join("data");
     let sup = Arc::new(Supervisor::new());

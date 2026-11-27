@@ -12,6 +12,9 @@
 #
 # A word that only looks like the sample's name ("note that …") is reworded. A name fixed by a file
 # format the base does not own is listed, with its reason, in scripts/base-apart-accepted.tsv.
+#
+# A fork may replace the server/ or web/ slot with its own: a slot without its base folder
+# (server/base, web/src/base) is the product's own, and its two folders here are skipped.
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -21,13 +24,12 @@ BASE=(
   app/src/base
   app/test/base
   app/src-tauri/src/base
-  server/base
-  server/test/base
-  web/src/base
-  web/test/base
   packages/agent-client/src
   packages/agent-ui/src
 )
+OWN=()
+if [ -d server/base ]; then BASE+=(server/base server/test/base); else OWN+=(server/); fi
+if [ -d web/src/base ]; then BASE+=(web/src/base web/test/base); else OWN+=(web/); fi
 for d in "${BASE[@]}"; do [ -d "$d" ] || { echo "check-base-apart: no such folder: $d" >&2; exit 2; }; done
 # The base's capability files: every one but the sample's own.
 while IFS= read -r f; do BASE+=("$f"); done < <(find app/src-tauri/capabilities app/src-tauri/modules -name '*.json' ! -name 'notes.json' | sort)
@@ -55,4 +57,9 @@ if [ -n "$HITS" ]; then
   echo "The sample calls the base, never the reverse: hand it in at a composition point instead." >&2
   exit 1
 fi
-echo "check-base-apart: the base does not name the sample (${#BASE[@]} folders and files)"
+SKIPPED=""
+case ${#OWN[@]} in
+  1) SKIPPED=" (${OWN[0]} is this product's own: skipped)" ;;
+  2) SKIPPED=" (${OWN[0]} and ${OWN[1]} are this product's own: skipped)" ;;
+esac
+echo "check-base-apart: the base does not name the sample (${#BASE[@]} folders and files)$SKIPPED"

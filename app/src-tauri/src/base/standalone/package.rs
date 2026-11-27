@@ -25,7 +25,7 @@ use base64::Engine;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
-/// The run contract this build implements (`standalone/server/README.md`).
+/// The run contract this build implements (`docs/public/standalone-run-contract.md`).
 pub const RUN_CONTRACT: u64 = 1;
 const PACKAGE_NAME: &str = concat!(env!("BRAND_SLUG"), "-standalone");
 /// Free space wanted beyond the unpacked size, so a full disk is said up front and the database

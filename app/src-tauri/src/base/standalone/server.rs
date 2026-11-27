@@ -1,5 +1,5 @@
-//! The Standalone server process: the app's side of the run contract in `server/README.md`, with no
-//! Tauri in it so it can be driven by a test.
+//! The Standalone server process: the app's side of the run contract in
+//! `docs/public/standalone-run-contract.md`, with no Tauri in it so it can be driven by a test.
 //!
 //! The child gets a cleared environment and its secret through it (never argv). stdout carries one
 //! JSON event per line, stdin is the control channel, and losing the app closes stdin, which the
@@ -29,7 +29,7 @@ use tokio::sync::{mpsc, oneshot, watch};
 /// How long a token lasts. A page renews on a 401 (`standalone_renew_login`), so this only bounds
 /// how long a token that got out stays good.
 const TOKEN_TTL_SECS: u64 = 15 * 60;
-/// README: wait for the server to stop for this long, then it may be killed.
+/// The run contract: wait for the server to stop for this long, then it may be killed.
 const STOP_TIMEOUT: Duration = Duration::from_secs(30);
 /// Migrations on a large database are the slow case; a first run takes seconds.
 const START_TIMEOUT: Duration = Duration::from_secs(180);
