@@ -1934,10 +1934,7 @@ pub(crate) async fn ask_codex_value(
     #[cfg(unix)]
     cmd.process_group(0);
     #[cfg(target_os = "windows")]
-    {
-        use std::os::windows::process::CommandExt;
-        cmd.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
-    }
+    cmd.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
     // The same environment a session of this runner would get, so a runner pointed at its own
     // `CODEX_HOME` answers from that account rather than from the default one.
     super::shellenv::apply(&mut cmd, &cli.env);
@@ -2008,10 +2005,7 @@ pub(crate) async fn ask_agy_models(cli: &CliRunner) -> Vec<String> {
     #[cfg(unix)]
     cmd.process_group(0);
     #[cfg(target_os = "windows")]
-    {
-        use std::os::windows::process::CommandExt;
-        cmd.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
-    }
+    cmd.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
     // The runner's own environment, so a runner pointed at another install answers for that one.
     super::shellenv::apply(&mut cmd, &cli.env);
     for (k, v) in &cli.env {

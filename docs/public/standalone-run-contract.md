@@ -33,7 +33,7 @@ One JSON object per line with an `event` field. The app ignores lines that are n
 |---|---|---|
 | `progress` | `stage` | Shows the stage while starting. The sample sends `data-init` (new database) or `data-check`, then `listen` |
 | `ready` | Required: `contract` (number), `version`, `origin`, `port`, `pid`, `dataDir`. Optional: `portChanged` (default false), `previousPort`, `logFile`. More fields are ignored | **app**: only the first `ready` while starting counts; a `ready` event whose fields do not parse, or an `origin` other than `http://127.0.0.1:<port>`, fails the start (`BOOT_FAILED`) and kills the process. With `portChanged`, what pointed at `previousPort` is moved to the new origin. The app does not compare `contract` (the manifest's number is what is checked) |
-| `error` | `code`, `message` | If the process then exits before `ready`, the start fails with this `code` (default `BOOT_FAILED`). The app words `LOCKED`, `PORT_IN_USE` and `DATA_TOO_NEW` itself (`mod.rs` `failure_text`) |
+| `error` | `code`, `message` | If the process then exits before `ready`, the start fails with this `code` (default `BOOT_FAILED`). The app words `LOCKED`, `PORT_IN_USE` and `DATA_TOO_NEW` itself (`mod.rs` `failure_text`). The first `https://` address in `message` is offered on the Standalone page as a button — the way to point at something the computer is missing |
 | `stopped` | `reason`, `stopMs` | Not read. The sample sends it last |
 | `command-error` | `id?`, `message` | Not read. The sample's answer to a stdin line it does not understand |
 

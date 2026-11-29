@@ -158,7 +158,7 @@ Do not call it a "mini-app" or a "template app".
 | Path | What | Module |
 |---|---|---|
 | `brand.json` | Product identifiers and the optional modules to turn on (§6.1) — Rust constants, `tauri.conf.json`, the screens and the release scripts read from here | core |
-| `scripts/` | `modules.mjs` (the one place that resolves the optional module list — `ARI_MODULES` overrides it) and its test; `verify.sh` (all the checks of one configuration, §5.3); `gen-tauri-conf.mjs` (generates `tauri.conf.json`); `check-base-apart.sh` (checks that the base knows nothing of the sample, §6.2); `merge-upstream.sh` (takes upstream's updates into a fork, §6.5) | core |
+| `scripts/` | `modules.mjs` (the one place that resolves the optional module list — `ARI_MODULES` overrides it) and its test; `tauri.mjs` (runs the tauri CLI with those modules' `--features`, for `yarn dev`/`yarn build` — no shell substitution, so it works under Windows' cmd.exe too); `verify.sh` (all the checks of one configuration, §5.3); `gen-tauri-conf.mjs` (generates `tauri.conf.json`); `check-base-apart.sh` (checks that the base knows nothing of the sample, §6.2); `merge-upstream.sh` (takes upstream's updates into a fork, §6.5) | core |
 | `app/` | The Tauri v2 app. `package.json`, the Vite config (the pages follow the modules), the gallery (`gallery/`). The HTML of a bundled screen sits next to its owner — the base's in `src/base/<page>.html`, a feature's in `src/<feature>/<page>.html`. The address the app opens is still `/<page>.html` (the Vite config puts the file at the root in builds, and answers with that file in the dev server) | core |
 | `app/src-tauri/src/` | The Rust crate. The base is `base/`: the runtime `runtime/` (runners, sessions, the command core, the tool host and gate), transport and crypto `transport/` and `crypto/`, storage `storage/`, windows `shell/`, the updater, and `feature.rs`, where a feature plugs in. The sample feature is `notes/`. What joins the two is `lib.rs` (`APP_FEATURE`) and the assembly-level test `acl_tests.rs`. Integration tests are in `app/src-tauri/tests/` | core |
 | `app/src-tauri/src/notes/` | The sample feature's three Rust pieces — domain, commands, tools — plus the `FEATURE` (`AppFeature`) it hands to the base, the command names `command_names.rs`, the schema steps `MIGRATIONS`, and tests (§6.2) | core (sample) |
@@ -254,7 +254,7 @@ When you use the commands that start the app, follow the two rules at the top.
 ### 5.5 Turning on optional modules
 
 1. Write the names in `modules` in `brand.json` — `["servers"]` or `["servers", "standalone"]`.
-2. Use `yarn dev`, `yarn build` and `yarn verify` as usual — the scripts add the Cargo features with `node scripts/modules.mjs --features`, and Vite picks the pages from the same list.
+2. Use `yarn dev`, `yarn build` and `yarn verify` as usual — the scripts add the Cargo features from `scripts/modules.mjs` (`yarn dev`/`yarn build` through `scripts/tauri.mjs`), and Vite picks the pages from the same list.
 3. When you call `cargo` directly, match the features (`--features servers,standalone`). If the Cargo features and the list in `brand.json` (or `ARI_MODULES`) differ, `build.rs`
    stops the build and names the right flag — so that the screens and the commands never ship in different configurations.
 

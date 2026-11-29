@@ -230,6 +230,13 @@ it('subscribes to sign-in progress on the current window and returns its cleanup
   getWindow.mockReset()
 })
 it('cross-checks each screen API reference against its native window command groups', () => {
+  // Plugin commands a screen may call beyond its groups. The Standalone page opens the link a failed
+  // start names: `bundled-opener` (the servers module's, which standalone needs) grants the opener to
+  // the local pages of the windows that page is shown in.
+  const PLUGINS: Record<string, string[]> = { Standalone: ['plugin:opener|open_url'] }
+  const opener = JSON.parse(readFileSync(resolve(root, 'app/src-tauri/modules/servers/capabilities/bundled-opener.json'), 'utf8'))
+  expect(opener.windows).toEqual(['main', 'server-*'])
+  expect(opener.permissions.map((p: { identifier: string }) => p.identifier)).toEqual(['opener:allow-open-url'])
   const file = ts.createSourceFile('tauri.ts', source, ts.ScriptTarget.Latest, true)
   const methods = new Map<string, string[]>()
   const visit = (node: ts.Node) => {
@@ -246,7 +253,7 @@ it('cross-checks each screen API reference against its native window command gro
   })) {
     const file = resolve(root, 'app/src/base/screens', screen)
     const code = readFileSync(existsSync(`${file}.tsx`) ? `${file}.tsx` : `${file}.ts`, 'utf8')
-    const allowed = new Set(groups.flatMap(group))
+    const allowed = new Set([...groups.flatMap(group), ...(PLUGINS[screen] ?? [])])
     for (const match of code.matchAll(/\bapi\.([A-Za-z]+)/g)) {
       for (const command of methods.get(match[1]!) ?? []) expect(allowed.has(command), `${screen}: ${command}`).toBe(true)
     }

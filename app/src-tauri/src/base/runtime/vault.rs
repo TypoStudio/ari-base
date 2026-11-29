@@ -17,8 +17,6 @@
 // should be moved there and this copy deleted.
 // TODO(RLY-2-7): fold `restrict` into `runtime::config` once that module exists.
 
-#[cfg(windows)]
-use std::os::windows::process::CommandExt;
 use std::path::Path;
 
 use crate::storage::secrets::{SecretError, SecretScope};

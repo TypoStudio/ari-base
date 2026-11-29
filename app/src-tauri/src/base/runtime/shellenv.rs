@@ -50,7 +50,9 @@ pub fn login_path() -> Option<&'static str> {
 
 /// Markers around the value, so startup chatter from an rc file — version notices, greetings,
 /// anything a plugin prints — is discarded instead of being parsed as part of PATH.
+#[cfg(unix)]
 const OPEN: &str = "<<IT_PATH:";
+#[cfg(unix)]
 const CLOSE: &str = ":IT_PATH>>";
 
 /// Giving up beats freezing: an rc file that blocks would otherwise hang the first probe,
@@ -59,6 +61,7 @@ const CLOSE: &str = ":IT_PATH>>";
 /// Generous because the shell being probed is the user's real one, with every plugin and version
 /// manager it loads — measured at ~1.5s idle on a normal setup, and several times that while the
 /// machine is busy. The old 5s was close enough to that to lose the race under load.
+#[cfg(unix)]
 const RESOLVE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(20);
 
 #[cfg(unix)]

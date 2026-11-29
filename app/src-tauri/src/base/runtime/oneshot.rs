@@ -1098,9 +1098,12 @@ impl ModelRunner for RuntimeModelRunner {
 mod tests {
     use super::*;
 
-    /// A turn's output, collected: the text, and nothing else is expected of a CLI turn.
+    /// A turn's output, collected: the text, and nothing else is expected of a CLI turn. The tests
+    /// that run a turn spawn a shell script, so they and their helpers are unix-only.
+    #[cfg(unix)]
     #[derive(Default)]
     struct Collect(Mutex<String>);
+    #[cfg(unix)]
     impl TurnOutput for Collect {
         fn delta(&self, text: &str) {
             self.0.lock().unwrap().push_str(text);
@@ -1189,6 +1192,7 @@ mod tests {
     }
 
     /// Files under the origin's scratch folder holding `canary`.
+    #[cfg(unix)]
     fn scratch_holding(ctx: &super::super::SharedRuntime, canary: &str) -> Vec<std::path::PathBuf> {
         let mut stack = vec![ctx.origin_file("https://issue.example-a.test", super::super::context::OriginFile::Scratch)];
         let mut found = Vec::new();
@@ -1348,6 +1352,7 @@ mod tests {
         }
     }
 
+    #[cfg(unix)]
     impl RuntimeModelRunner {
         /// The test's view of a turn: its text, or why it failed.
         async fn answer(&self, turn: ModelTurn) -> Result<String, String> {

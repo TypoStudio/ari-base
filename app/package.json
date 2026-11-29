@@ -7,9 +7,9 @@
   "description": "The desktop app (Tauri v2): app windows and a tray-resident host for local AI agents.",
   "scripts": {
     "tauri": "tauri",
-    "dev": "tauri dev $(node ../scripts/modules.mjs --features)",
-    "build": "tauri build $(node ../scripts/modules.mjs --features)",
-    "build:prod": "tauri build -c src-tauri/tauri.prod.conf.json $(node ../scripts/modules.mjs --features)",
+    "dev": "node ../scripts/tauri.mjs dev",
+    "build": "node ../scripts/tauri.mjs build",
+    "build:prod": "node ../scripts/tauri.mjs build -c src-tauri/tauri.prod.conf.json",
     "vite:dev": "vite",
     "vite:build": "vite build",
     "type-check": "tsc --noEmit",

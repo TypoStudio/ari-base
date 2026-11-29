@@ -170,10 +170,38 @@ fn main() {
     println!("cargo:rerun-if-changed={FEATURE_COMMAND_NAMES}");
     tauri_build::try_build(
         tauri_build::Attributes::new()
+            .windows_attributes(windows_attributes())
             .app_manifest(tauri_build::AppManifest::new().commands(commands)),
     )
     .expect("failed to run tauri-build");
 }
+
+/// Windows (MSVC): the application manifest, linked into every executable of this package.
+///
+/// It asks for Common Controls v6, the only version with the `TaskDialogIndirect` the dialog plugin
+/// imports. tauri-build links its copy into the binaries alone, so the unit-test executable, which
+/// imports it too, failed to start (`STATUS_ENTRYPOINT_NOT_FOUND`). The same manifest as
+/// tauri-build's default, given to the linker for every target instead.
+fn windows_attributes() -> tauri_build::WindowsAttributes {
+    if std::env::var("CARGO_CFG_TARGET_ENV").as_deref() != Ok("msvc") {
+        return tauri_build::WindowsAttributes::new();
+    }
+    let manifest = std::path::PathBuf::from(std::env::var("OUT_DIR").expect("OUT_DIR")).join("app.manifest");
+    std::fs::write(&manifest, WINDOWS_MANIFEST).expect("write the Windows application manifest");
+    println!("cargo:rustc-link-arg=/MANIFEST:EMBED");
+    println!("cargo:rustc-link-arg=/MANIFESTINPUT:{}", manifest.display());
+    tauri_build::WindowsAttributes::new_without_app_manifest()
+}
+
+const WINDOWS_MANIFEST: &str = r#"<assembly xmlns="urn:schemas-microsoft-com:asm.v1" manifestVersion="1.0">
+  <dependency>
+    <dependentAssembly>
+      <assemblyIdentity type="win32" name="Microsoft.Windows.Common-Controls" version="6.0.0.0"
+        processorArchitecture="*" publicKeyToken="6595b64144ccf1df" language="*" />
+    </dependentAssembly>
+  </dependency>
+</assembly>
+"#;
 
 const REGENERATE: &str = "yarn gen:tauri-conf (node scripts/gen-tauri-conf.mjs) at the repo root";
 

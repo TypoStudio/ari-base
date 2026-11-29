@@ -102,9 +102,41 @@ pub async fn send(
     if let Some(body) = body {
         head.push_str(&format!("Content-Length: {}\r\n", body.len()));
     }
+    // Windows throws away what it has received once the reset below arrives, and a big body is still
+    // being written when it does, so the 413 was lost there. A body over the default cap goes the way
+    // curl sends one instead: `Expect: 100-continue`, the head alone, the body after the go-ahead.
+    let expect = cfg!(windows) && body.is_some_and(|b| b.len() > ari_base_lib::transport::DEFAULT_MAX_BODY_BYTES);
+    if expect {
+        head.push_str("Expect: 100-continue\r\n");
+    }
     head.push_str("\r\n");
 
     let mut raw = head.into_bytes();
+    let mut stream = stream;
+    let mut answered = Vec::new();
+    if expect {
+        stream.write_all(&raw).await.expect("write the head");
+        raw.clear();
+        let mut chunk = [0u8; 8192];
+        while !answered.windows(4).any(|w| w == b"\r\n\r\n") {
+            match stream.read(&mut chunk).await {
+                Ok(0) | Err(_) => break,
+                Ok(read) => answered.extend_from_slice(&chunk[..read]),
+            }
+        }
+        if !answered.starts_with(b"HTTP/1.1 100") {
+            // The answer came instead of the go-ahead: the body is never sent.
+            loop {
+                match stream.read(&mut chunk).await {
+                    Ok(0) | Err(_) => break,
+                    Ok(read) => answered.extend_from_slice(&chunk[..read]),
+                }
+            }
+            return parse(&answered);
+        }
+        let end = answered.windows(4).position(|w| w == b"\r\n\r\n").expect("a whole go-ahead") + 4;
+        answered.drain(..end);
+    }
     if let Some(body) = body {
         raw.extend_from_slice(body);
     }
@@ -113,7 +145,8 @@ pub async fn send(
     // body finishes arriving, and a server that closes with unread bytes still in its receive queue
     // makes the kernel send RST — which discards whatever is sitting in this side's receive buffer.
     // Reading while writing is what keeps that 413 from being lost, and a reset arriving after a
-    // complete response is a normal end of message rather than a failure.
+    // complete response is a normal end of message rather than a failure (Windows reports that
+    // reset as an abort, WSAECONNABORTED, once its own send has failed).
     //
     // The write half is deliberately never shut down: hyper's `http1::Builder::half_close` defaults
     // to false, so a client FIN before the response is read makes it drop the connection. No
@@ -123,13 +156,16 @@ pub async fn send(
         let _ = writer.write_all(&raw).await;
     };
     let reading = async {
-        let mut buffer = Vec::new();
+        let mut buffer = answered;
         let mut chunk = [0u8; 8192];
         loop {
             match reader.read(&mut chunk).await {
                 Ok(0) => break,
                 Ok(read) => buffer.extend_from_slice(&chunk[..read]),
-                Err(e) if e.kind() == std::io::ErrorKind::ConnectionReset && !buffer.is_empty() => {
+                Err(e)
+                    if matches!(e.kind(), std::io::ErrorKind::ConnectionReset | std::io::ErrorKind::ConnectionAborted)
+                        && !buffer.is_empty() =>
+                {
                     break
                 }
                 Err(e) => panic!("read the response: {e}"),

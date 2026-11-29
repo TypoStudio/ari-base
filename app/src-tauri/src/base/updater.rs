@@ -771,12 +771,16 @@ mod tests {
     fn app_at(address: &str) -> tauri::App<MockRuntime> {
         // The plugin refuses to build under such a path, which would fail these checks before any
         // request and look just like the timeout they are about.
-        let exe = std::env::current_exe().unwrap();
-        assert_eq!(
-            exe.canonicalize().unwrap(),
-            exe,
-            "the test binary's path has a symlink in it; on macOS use /private/tmp, not /tmp, for CARGO_TARGET_DIR"
-        );
+        // Unix only: Windows canonicalizes to a `\\?\` path, which is no symlink.
+        #[cfg(unix)]
+        {
+            let exe = std::env::current_exe().unwrap();
+            assert_eq!(
+                exe.canonicalize().unwrap(),
+                exe,
+                "the test binary's path has a symlink in it; on macOS use /private/tmp, not /tmp, for CARGO_TARGET_DIR"
+            );
+        }
         let runtime = InMemoryRuntimeContext::new();
         crate::commands_settings::save_update_address(&runtime, address).unwrap();
         let shared: SharedRuntime = Arc::new(runtime);

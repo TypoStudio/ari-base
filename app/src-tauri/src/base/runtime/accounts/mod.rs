@@ -33,6 +33,7 @@ mod manage_tests;
 use std::collections::HashMap;
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
+#[cfg(unix)]
 use std::sync::{Arc, Mutex, OnceLock};
 
 use super::runners::CliRunner;
@@ -205,6 +206,7 @@ fn dir_unavailable(why: &str) -> String {
 
 /// One preparation of an account directory at a time (two launches of one account would otherwise
 /// remove each other's template files mid-write).
+#[cfg(unix)]
 fn prepare_lock(dir: &Path) -> Arc<Mutex<()>> {
     static LOCKS: OnceLock<Mutex<HashMap<PathBuf, Arc<Mutex<()>>>>> = OnceLock::new();
     let mut locks = LOCKS

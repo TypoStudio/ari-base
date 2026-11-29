@@ -50,6 +50,10 @@ export function Standalone({ api }: { api: AppApi }) {
       : v?.lastFailure
         ? { code: v.lastFailure.code, message: v.lastFailure.detail }
         : null
+  // A package that cannot start for want of something on this computer names where to get it with an
+  // https address in its message (the run contract's `error` event), offered here as a button.
+  const failureText = typeof failure === 'string' ? failure : failure?.message
+  const link = failureText?.match(/https:\/\/[^\s"'<>]+/)?.[0].replace(/[.,;:!?)\]]+$/, '')
   return (
     <main className="page standalone-page">
       <PageHead
@@ -60,6 +64,15 @@ export function Standalone({ api }: { api: AppApi }) {
         error={action.error || cancelAction.error || resource.error || failure}
         retry={() => void resource.refresh()}
       />
+      {link ? (
+        <div className="actions">
+          <Button
+            label={w('안내 링크 열기', 'Open the link')}
+            icon={<Icon icon={ExternalLink} />}
+            onClick={() => void action.run(() => api.openLink(link))}
+          />
+        </div>
+      ) : null}
       {resource.loading ? (
         <Loading />
       ) : v ? (

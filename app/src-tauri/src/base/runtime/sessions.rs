@@ -1485,10 +1485,7 @@ fn spawn_child(
     #[cfg(unix)]
     cmd.process_group(0);
     #[cfg(target_os = "windows")]
-    {
-        use std::os::windows::process::CommandExt;
-        cmd.creation_flags(0x0800_0000); // CREATE_NO_WINDOW — prevent console window flash
-    }
+    cmd.creation_flags(0x0800_0000); // CREATE_NO_WINDOW — prevent console window flash
     if let Some(c) = cwd {
         cmd.current_dir(c);
     }

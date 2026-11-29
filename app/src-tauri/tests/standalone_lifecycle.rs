@@ -9,7 +9,7 @@
 //! `STANDALONE_TEST_PKG` names that script's output folder (`--out`); without it, it says so and
 //! passes. It signs the archive with a throwaway key made here: no real key is involved.
 // The `standalone` module's own: nothing of it is compiled without that feature.
-#![cfg(all(unix, feature = "standalone"))]
+#![cfg(feature = "standalone")]
 
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -22,10 +22,22 @@ use ari_base_lib::standalone::package::{self, Layout, Manifest, SignatureCheck};
 use ari_base_lib::standalone::release;
 use ari_base_lib::standalone::server::{Audience, ServerSpec, Status, Supervisor};
 
+const NODE: &str = if cfg!(windows) { "node.exe" } else { "node" };
+
+/// A throwaway folder for a server's data: under `/tmp` on unix, as these tests always put it, and in
+/// the user's temp folder on Windows, which has no `/tmp`.
+fn scratch() -> tempfile::TempDir {
+    if cfg!(unix) {
+        tempfile::tempdir_in("/tmp").unwrap()
+    } else {
+        tempfile::tempdir().unwrap()
+    }
+}
+
 /// The `node` the server runs under, as a package's own would be: an absolute path.
 fn node() -> PathBuf {
     let found = std::env::var_os("PATH")
-        .and_then(|paths| std::env::split_paths(&paths).map(|dir| dir.join("node")).find(|p| p.is_file()))
+        .and_then(|paths| std::env::split_paths(&paths).map(|dir| dir.join(NODE)).find(|p| p.is_file()))
         .expect("these tests run server/ with the node on PATH; install Node 22.13 or later");
     let version = Command::new(&found).arg("--version").output().expect("node --version");
     let version = String::from_utf8_lossy(&version.stdout);
@@ -112,7 +124,7 @@ async fn the_app_side_of_the_run_contract() {
         return;
     }
     // A space, because the real data folder is under "Application Support".
-    let tmp = tempfile::tempdir_in("/tmp").unwrap();
+    let tmp = scratch();
     let data = tmp.path().join("Application Support/standalone/data");
     std::fs::create_dir_all(data.parent().unwrap()).unwrap();
 
@@ -200,7 +212,7 @@ async fn data_from_a_newer_server_is_refused() {
     if sample_server_replaced() {
         return;
     }
-    let tmp = tempfile::tempdir_in("/tmp").unwrap();
+    let tmp = scratch();
     let data = tmp.path().join("data");
     let sup = Arc::new(Supervisor::new());
     sup.start(spec(&data)).await.expect("first start");
@@ -251,7 +263,7 @@ async fn a_built_package_verifies_installs_and_runs() {
     let required = SignatureCheck::Required { public_key: &public_key };
     package::verify_archive(&archive, &manifest, app, required, &|_| {}).expect("signed with the key the app holds");
 
-    let tmp = tempfile::tempdir_in("/tmp").unwrap();
+    let tmp = scratch();
     let layout = Layout::new(tmp.path().join("standalone"));
     let (archive2, manifest2, layout2) = (archive.clone(), manifest.clone(), layout.clone());
     let installed = tokio::task::spawn_blocking(move || package::replace_package(&archive2, &manifest2, &layout2, &|_| {}))

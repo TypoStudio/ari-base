@@ -436,6 +436,20 @@ describe('bundled screen flows', () => {
     fireEvent.click(within(dialog).getByRole('button', { name: 'Continue' }))
     await waitFor(() => expect(f.calls.some((c) => c.name === 'standaloneDeleteData')).toBe(true))
   })
+  it('offers the https address a failed start names as a link', async () => {
+    const f = createFakeApi({ lang: 'en', state: 'error', stepMs: 0 })
+    const url = 'https://aka.ms/vs/17/release/vc_redist.x64.exe'
+    const api = {
+      ...f.api,
+      standaloneStatus: async () => ({
+        ...(await f.api.standaloneStatus()),
+        status: { state: 'failed' as const, code: 'PG_DLL_MISSING', message: `Download it from ${url}, then start again.` },
+      }),
+    }
+    render(<App api={api} lang="en" screen="standalone" />)
+    await click('Open the link')
+    await waitFor(() => expect(f.calls).toContainEqual({ name: 'openLink', args: url }))
+  })
   it('renders Korean screens with the build-time product name', async () => {
     const f = createFakeApi({ lang: 'ko', state: 'empty' })
     render(<App api={f.api} lang="ko" screen="home" />)
