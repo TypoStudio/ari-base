@@ -81,7 +81,7 @@ test('renaming the app feature in brand.json renames its page, dev start page an
   const real = JSON.parse(readFileSync(join(root, 'brand.json'), 'utf8'))
   const before = JSON.parse(readFileSync(join(root, 'app/src-tauri/tauri.conf.json'), 'utf8'))
   const renamed = 'probe-feature'
-  writeFileSync(join(tree, 'brand.json'), JSON.stringify({ ...real, appFeature: renamed, modules: [] }))
+  writeFileSync(join(tree, 'brand.json'), JSON.stringify({ ...real, appFeature: renamed, modules: [], launch: 'feature' }))
   const env = { ...process.env, ARI_MODULES: '' }
   const run = (script, ...args) => execFileSync(process.execPath, [join(tree, script), ...args], { env, encoding: 'utf8' })
 
@@ -99,7 +99,7 @@ test('renaming the app feature in brand.json renames its page, dev start page an
   assert.deepEqual(run('scripts/modules.mjs', '--pages').trim().split('\n'), [renamed, 'agent', 'settings', 'logs', 'confirm', 'guide', 'chat'])
 
   // A name the base has is refused before anything is written.
-  writeFileSync(join(tree, 'brand.json'), JSON.stringify({ ...real, appFeature: 'settings', modules: [] }))
+  writeFileSync(join(tree, 'brand.json'), JSON.stringify({ ...real, appFeature: 'settings', modules: [], launch: 'feature' }))
   const refused = spawnSync(process.execPath, [join(tree, 'scripts/gen-tauri-conf.mjs')], { env, encoding: 'utf8' })
   assert.equal(refused.status, 1)
   assert.match(refused.stderr, /"appFeature": "settings" is a page, window or tray item of the base/)
