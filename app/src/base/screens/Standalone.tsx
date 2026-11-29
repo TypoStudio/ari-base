@@ -164,6 +164,15 @@ export function Standalone({ api }: { api: AppApi }) {
                     onClick={() => void apply(api.standaloneInstallLatest)}
                   />
                 )}
+                {v.installed && (
+                  <Button
+                    label={w('단독버전 제거', 'Remove Standalone')}
+                    icon={<Icon icon={Trash2} />}
+                    variant="ghost"
+                    isDisabled={busy}
+                    onClick={() => setRemove('package')}
+                  />
+                )}
               </div>
               {v.release.state === 'noRelease' && (
                 <Text>{w('아직 배포된 패키지가 없습니다.', 'No package has been published yet.')}</Text>
@@ -186,11 +195,11 @@ export function Standalone({ api }: { api: AppApi }) {
             </section>
           )}
           <section className="stack">
-            <SectionTitle icon={HardDrive}>{w('데이터와 프로그램', 'Data and program')}</SectionTitle>
+            <SectionTitle icon={HardDrive}>{w('데이터 관리', 'Data')}</SectionTitle>
             <Text type="supporting">
               {w(
-                '프로그램을 제거해도 데이터는 남습니다. 데이터 초기화는 되돌릴 수 없습니다.',
-                'Removing the program keeps your data. Resetting data cannot be undone.',
+                '단독버전을 제거해도 데이터는 남습니다. 데이터 초기화는 되돌릴 수 없습니다.',
+                'Removing Standalone keeps your data. Resetting data cannot be undone.',
               )}
             </Text>
             <div className="actions">
@@ -204,12 +213,6 @@ export function Standalone({ api }: { api: AppApi }) {
                 icon={<Icon icon={RotateCcw} />}
                 isDisabled={busy || !v.dataExists}
                 onClick={() => setRemove('data')}
-              />
-              <Button
-                label={w('프로그램 제거', 'Remove program')}
-                icon={<Icon icon={Trash2} />}
-                isDisabled={busy || !v.installed}
-                onClick={() => setRemove('package')}
               />
             </div>
           </section>
@@ -242,14 +245,14 @@ export function Standalone({ api }: { api: AppApi }) {
         title={
           remove === 'data'
             ? w('모든 서버 데이터를 지우시겠습니까?', 'Delete all server data?')
-            : w('서버 프로그램을 제거하시겠습니까?', 'Remove the server program?')
+            : w('단독버전을 제거하시겠습니까?', 'Remove Standalone?')
         }
         description={
           remove === 'data'
             ? w('서버가 정지되고 데이터가 영구 삭제됩니다.', 'The server stops and its data is permanently deleted.')
             : w(
-                '데이터는 보관되며 다시 설치하면 사용할 수 있습니다.',
-                'Your data stays and will be available after reinstalling.',
+                '이 컴퓨터에서 단독버전 서버를 지웁니다. 데이터는 보관되며 다시 설치하면 사용할 수 있습니다.',
+                'The Standalone server is removed from this computer. Your data stays and will be available after reinstalling.',
               )
         }
         actionLabel={w('계속', 'Continue')}

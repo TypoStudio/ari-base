@@ -456,6 +456,19 @@ describe('bundled screen flows', () => {
     fireEvent.click(within(dialog).getByRole('button', { name: 'Continue' }))
     await waitFor(() => expect(f.calls.some((c) => c.name === 'standaloneDeleteData')).toBe(true))
   })
+  it('removes Standalone from its server section and keeps data actions apart', async () => {
+    const f = show('standalone', 'ready')
+    await screen.findByRole('heading', { name: 'Data' })
+    expect(screen.queryByText(/program/i)).toBeNull()
+    await click('Remove Standalone')
+    const dialog = await screen.findByRole('alertdialog')
+    within(dialog).getByText('Remove Standalone?')
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Continue' }))
+    await waitFor(() => expect(f.calls.some((c) => c.name === 'standaloneDeletePackage')).toBe(true))
+    expect(f.calls.some((c) => c.name === 'standaloneDeleteData')).toBe(false)
+    await screen.findByText('Not installed')
+    expect(screen.queryByRole('button', { name: 'Remove Standalone' })).toBeNull()
+  })
   it('offers the https address a failed start names as a link', async () => {
     const f = createFakeApi({ lang: 'en', state: 'error', stepMs: 0 })
     const url = 'https://aka.ms/vs/17/release/vc_redist.x64.exe'
