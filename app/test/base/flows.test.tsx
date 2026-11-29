@@ -27,6 +27,26 @@ describe('bundled screen flows', () => {
     await click('Manage standalone')
     expect(f.calls.some((c) => c.name === 'openStandalone')).toBe(true)
   })
+  it('offers the agent on the picker unless brand.json "pickerAgent" leaves it out', async () => {
+    show('home')
+    await screen.findByText('No saved servers')
+    expect(screen.getByRole('heading', { name: 'Talk to your agent' })).toBeTruthy()
+    expect(screen.getByRole('button', { name: 'Agent' })).toBeTruthy()
+    cleanup()
+    const brand = __BRAND__
+    ;(globalThis as { __BRAND__?: unknown }).__BRAND__ = { ...brand, pickerAgent: false }
+    try {
+      show('home')
+      await screen.findByText('No saved servers')
+      expect(screen.queryByRole('heading', { name: 'Talk to your agent' })).toBeNull()
+      expect(screen.queryByRole('button', { name: 'Open agent' })).toBeNull()
+      expect(screen.queryByRole('button', { name: 'Agent' })).toBeNull()
+      // The servers are all still there.
+      expect(screen.getByRole('textbox', { name: 'Server address' })).toBeTruthy()
+    } finally {
+      ;(globalThis as { __BRAND__?: unknown }).__BRAND__ = brand
+    }
+  })
   it('keeps a bad server address and shows an error without opening anything', async () => {
     const f = show('home')
     fill('Server address', 'javascript:alert(1)')

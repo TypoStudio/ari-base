@@ -7,7 +7,7 @@ import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { test } from 'node:test'
 import { fileURLToPath } from 'node:url'
-import { appFeature, featureProblem, fromEnv, normalize, pages, resolve } from './modules.mjs'
+import { appFeature, featureProblem, fromEnv, normalize, pages, resolve, serverChoices } from './modules.mjs'
 
 const root = join(dirname(fileURLToPath(import.meta.url)), '..')
 const brandAt = (fields) => {
@@ -35,6 +35,17 @@ test('an unknown module, a missing dependency or a malformed list is refused', (
   assert.throws(() => normalize(['standalone'], 'x'), /needs "servers"/)
   assert.throws(() => resolve({}, brandWith(undefined)), /"modules" is missing/)
   assert.throws(() => resolve({}, brandWith('servers')), /"modules" is missing/)
+})
+
+test('brand.json "launch" and "pickerAgent": the feature and the agent entry by default, servers only with the module', () => {
+  assert.deepEqual(serverChoices([], brandAt({})), { launch: 'feature', pickerAgent: true })
+  assert.deepEqual(serverChoices(['servers'], brandAt({ launch: 'servers', pickerAgent: false })), { launch: 'servers', pickerAgent: false })
+  assert.deepEqual(serverChoices(['servers'], brandAt({ launch: 'feature' })), { launch: 'feature', pickerAgent: true })
+  assert.throws(() => serverChoices([], brandAt({ launch: 'servers' })), /need the "servers" module/)
+  assert.throws(() => serverChoices(['servers'], brandAt({ launch: 'home' })), /"launch": "home" is not/)
+  assert.throws(() => serverChoices(['servers'], brandAt({ pickerAgent: 'no' })), /"pickerAgent": "no" is not true or false/)
+  // The template's own brand.json launches into its feature.
+  assert.equal(serverChoices(resolve({}), join(root, 'brand.json')).launch, 'feature')
 })
 
 test('the pages follow the modules, the app feature\'s (the launch page) first', () => {

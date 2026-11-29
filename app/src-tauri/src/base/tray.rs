@@ -124,8 +124,7 @@ fn open_window_entry() -> MenuEntry {
 }
 
 /// The app's feature's window, by its Korean name, as every tray item is.
-fn app_window_entry() -> MenuEntry {
-    let feature = crate::feature::app();
+fn app_window_entry(feature: &crate::feature::AppFeature) -> MenuEntry {
     item(feature.label, feature.name.ko)
 }
 
@@ -176,12 +175,20 @@ fn protected_store_entry() -> MenuEntry {
 /// 연결 상태 · 연결 일시 중지) are gone: the settings window lists every server with its status,
 /// pause and 연결 해제, and the app's own window is how a server is opened.
 pub fn menu_entries(state: &AppState) -> Vec<MenuEntry> {
+    entries_for(state, crate::feature::app())
+}
+
+/// [`menu_entries`] for `feature`: its window's row only when it is in the menus
+/// (`AppFeature::in_menus`).
+fn entries_for(state: &AppState, feature: &crate::feature::AppFeature) -> Vec<MenuEntry> {
     let mut entries = Vec::new();
     if state.protected_store_unavailable {
         entries.push(protected_store_entry());
     }
     entries.push(open_window_entry());
-    entries.push(app_window_entry());
+    if feature.in_menus {
+        entries.push(app_window_entry(feature));
+    }
     entries.push(agent_entry());
     #[cfg(feature = "servers")]
     entries.push(servers_entry());
@@ -207,7 +214,7 @@ fn to_item(app: &AppHandle, entry: &MenuEntry) -> tauri::Result<Box<dyn IsMenuIt
 
 fn build_menu(app: &AppHandle, state: &AppState) -> tauri::Result<tauri::menu::Menu<Wry>> {
     let open_window = to_item(app, &open_window_entry())?;
-    let app_window = to_item(app, &app_window_entry())?;
+    let app_window = to_item(app, &app_window_entry(crate::feature::app()))?;
     let agent = to_item(app, &agent_entry())?;
     #[cfg(feature = "servers")]
     let servers = to_item(app, &servers_entry())?;
@@ -225,14 +232,15 @@ fn build_menu(app: &AppHandle, state: &AppState) -> tauri::Result<tauri::menu::M
         builder = builder.items(&[warning.as_ref()]).separator();
     }
     // The order `menu_entries` fixes, which is what the layout test reads.
+    let mut windows = vec![open_window.as_ref()];
+    if crate::feature::app().in_menus {
+        windows.push(app_window.as_ref());
+    }
+    windows.push(agent.as_ref());
+    #[cfg(feature = "servers")]
+    windows.push(servers.as_ref());
     builder
-        .items(&[
-            open_window.as_ref(),
-            app_window.as_ref(),
-            agent.as_ref(),
-            #[cfg(feature = "servers")]
-            servers.as_ref(),
-        ])
+        .items(&windows)
         .separator()
         .items(&[jobs.as_ref(), stop_all.as_ref()])
         .separator()
@@ -487,6 +495,18 @@ mod tests {
                 ("quit".into(), "종료".into(), true),
             ]
         );
+    }
+
+    /// A feature kept out of the menus has no row; the rest stay in their order.
+    #[test]
+    fn a_feature_out_of_the_menus_has_no_tray_row() {
+        let hidden = crate::feature::AppFeature { in_menus: false, ..crate::feature::TEST_FEATURE };
+        let shown = crate::feature::AppFeature { in_menus: true, ..crate::feature::TEST_FEATURE };
+        let ids = |f| entries_for(&two_servers(), f).into_iter().map(|e| e.id).collect::<Vec<_>>();
+        let mut without = ids(&shown);
+        without.retain(|id| id != "board");
+        assert_eq!(ids(&shown)[1], "board");
+        assert_eq!(ids(&hidden), without);
     }
 
     /// IST-86-3. The servers are the settings window's to list, pause and remove; the tray does

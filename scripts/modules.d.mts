@@ -9,3 +9,4 @@ export function resolve(env?: Record<string, string | undefined>, brandPath?: st
 export function featureProblem(name: unknown): string | null
 export function appFeature(brandPath?: string): string
 export function pages(modules: readonly Module[], feature?: string): string[]
+export function serverChoices(modules: readonly Module[], brandPath?: string): { launch: 'feature' | 'servers'; pickerAgent: boolean }

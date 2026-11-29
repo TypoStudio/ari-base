@@ -51,8 +51,9 @@ git -C "$ROOT" ls-files -z --cached --others --exclude-standard \
 # `modules` names this template's optional modules (`scripts/modules.mjs`), the same in every fork,
 # `accounts.managedLogin` names runner types such as "claude" (`app/src-tauri/build.rs`), and
 # `appFeature` names the feature the tree carries (its folders, window and page), which a fork keeps
-# or renames with its feature; none is an identifier.
-jq -r 'del(.modules, .accounts.managedLogin, .appFeature) | .. | strings | select(length > 0)' "$ROOT/brand.json" > "$WORK/patterns"
+# or renames with its feature, and `launch` is one of two words (`scripts/modules.mjs`
+# `serverChoices`); none is an identifier.
+jq -r 'del(.modules, .accounts.managedLogin, .appFeature, .launch) | .. | strings | select(length > 0)' "$ROOT/brand.json" > "$WORK/patterns"
 jq -r '.slug | gsub("-"; "_")' "$ROOT/brand.json" >> "$WORK/patterns"
 jq -r '.productName | gsub(" "; "")' "$ROOT/brand.json" >> "$WORK/patterns"
 # The source product's names (CLAUDE.md "출발점 코드"): its product name, package and crate names,

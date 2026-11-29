@@ -86,6 +86,26 @@ export function appFeature(brandPath = join(root, 'brand.json')) {
   return name
 }
 
+/**
+ * The product's choices about the server windows, from brand.json (both keys optional):
+ * - `launch`: what opening the app opens — `"feature"` (the app feature's window; the default) or
+ *   `"servers"` (the server windows: the saved session, or the picker), which needs the `servers`
+ *   module. `app/src-tauri/build.rs` holds the crate to the same rule.
+ * - `pickerAgent`: whether the server picker offers the agent's conversations (its "Talk to your
+ *   agent" entry and its Agent tab) — `true` by default.
+ * Throws on a malformed value, and on `launch: "servers"` without the module.
+ */
+export function serverChoices(modules, brandPath = join(root, 'brand.json')) {
+  const brand = JSON.parse(readFileSync(brandPath, 'utf8'))
+  const launch = brand.launch ?? 'feature'
+  if (launch !== 'feature' && launch !== 'servers') throw new Error(`brand.json "launch": ${JSON.stringify(brand.launch)} is not "feature" or "servers"`)
+  if (launch === 'servers' && !modules.includes('servers'))
+    throw new Error('brand.json "launch": "servers" opens the server windows, which need the "servers" module (brand.json "modules", or ARI_MODULES)')
+  const pickerAgent = brand.pickerAgent ?? true
+  if (typeof pickerAgent !== 'boolean') throw new Error(`brand.json "pickerAgent": ${JSON.stringify(brand.pickerAgent)} is not true or false`)
+  return { launch, pickerAgent }
+}
+
 /** The bundled pages a build with `modules` has, the app feature's (the launch page) first. */
 export function pages(modules, feature = appFeature()) {
   return [feature, ...BASE_PAGES, ...modules.flatMap((m) => MODULE_PAGES[m])]
@@ -95,6 +115,7 @@ export function pages(modules, feature = appFeature()) {
 if (process.argv[1] && realpathSync(process.argv[1]) === fileURLToPath(import.meta.url)) {
   try {
     const modules = resolve()
+    serverChoices(modules)
     const flag = process.argv[2]
     if (flag === '--features') console.log(modules.length ? `--features ${modules.join(',')}` : '')
     else if (flag === '--json') console.log(JSON.stringify(modules))

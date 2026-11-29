@@ -4,10 +4,12 @@
 //!
 //! What the base does with it:
 //! - **Its window** (`shell::app_windows::AppWindow::App`): window `label` on the bundled page
-//!   `label.html`, the one a launch opens first, with further windows `label-2` … `label-<max_windows>`
-//!   beside it (on macOS tabs of it, in the app's own tab group). Its name is the window's title after
+//!   `label.html`, the one a launch opens first (unless brand.json `launch` is `servers`), with
+//!   further windows `label-2` … `label-<max_windows>` beside it (on macOS tabs of it, in the app's
+//!   own tab group). Its name is the window's title after
 //!   the product's name, its tab's title, its menu item (with `shortcut` and `symbol`) and, in Korean,
-//!   its tray item; `new_window` is the menu item that opens a further window (⌘T).
+//!   its tray item; `new_window` is the menu item that opens a further window (⌘T). `in_menus` false
+//!   leaves both menu items and the tray item out.
 //! - **Its commands**: every registered command that is not the base's is the feature's, and is
 //!   answered only to a local caller in one of its windows while that window's committed document is
 //!   its page (`shell::window_login::passes_gate`) — listed in `commands` or not. `commands` is the
@@ -91,6 +93,10 @@ pub struct AppFeature {
     pub symbol: &'static str,
     /// The menu item that opens a further window.
     pub new_window: Text,
+    /// Whether the app menu and the tray offer the window: its item, and the item that opens a
+    /// further window. A product whose launch opens the server windows (brand.json `launch`) may
+    /// leave them out when nothing in the feature's window is worth going back to.
+    pub in_menus: bool,
     /// The page's own commands: exactly what the app registers beyond the base's (a test holds them
     /// equal). The gate holds every command that is not the base's to the feature's page anyway.
     pub commands: &'static [&'static str],
@@ -180,6 +186,7 @@ pub(crate) const TEST_FEATURE: AppFeature = AppFeature {
     shortcut: "CmdOrCtrl+Shift+B",
     symbol: "square.grid.2x2",
     new_window: Text { ko: "새 보드 탭", en: "New Board Tab" },
+    in_menus: true,
     commands: &["board_list", "board_add"],
     tools: Vec::new,
     migrations: &[Migration { version: 3, sql: "CREATE TABLE cards (origin TEXT NOT NULL, id TEXT NOT NULL, PRIMARY KEY (origin, id));" }],

@@ -40,7 +40,8 @@ const PAGES: Record<ScreenName, Page> = {
 export function mount(name: ScreenName): ReturnType<typeof mountAndReportBoot>
 export function mount(name: string, page: AppScreen): ReturnType<typeof mountAndReportBoot>
 export function mount(name: string, screen?: AppScreen) {
-  const page: Page = screen ?? PAGES[name as ScreenName]
+  // A picker that offers no conversations (brand.json `pickerAgent`) does not attach to the agent.
+  const page: Page = screen ?? (name === 'home' && !__BRAND__.pickerAgent ? {} : PAGES[name as ScreenName])
   const accountSettings = !screen && name === 'settings'
   // A window attaches once: one that registers work folders does it over its agent's own target.
   const target = accountSettings || page.folders ? createBundledTarget() : null

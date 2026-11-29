@@ -170,6 +170,10 @@ pub fn build_menu(app: &tauri::AppHandle) -> tauri::Result<tauri::menu::Menu<tau
             &quit,
         ],
     )?;
+    #[cfg(target_os = "macos")]
+    if !feature.in_menus {
+        app_menu.remove(&app_window)?;
+    }
 
     // Tabs are a macOS window feature; elsewhere this opens a plain window, so it is named for
     // what it actually does.
@@ -204,7 +208,9 @@ pub fn build_menu(app: &tauri::AppHandle) -> tauri::Result<tauri::menu::Menu<tau
     #[cfg(not(feature = "servers"))]
     let app_window_tab = app_window_tab.accelerator("CmdOrCtrl+T");
     let app_window_tab = app_window_tab.build(app)?;
-    let file_menu = SubmenuBuilder::new(app, tr("파일", "File")).item(&app_window_tab).separator();
+    let file_menu = SubmenuBuilder::new(app, tr("파일", "File"));
+    // A feature kept out of the menus (`AppFeature::in_menus`) has neither item.
+    let file_menu = if feature.in_menus { file_menu.item(&app_window_tab).separator() } else { file_menu };
     #[cfg(feature = "servers")]
     let file_menu = file_menu
         .item(&new_tab)
@@ -221,7 +227,9 @@ pub fn build_menu(app: &tauri::AppHandle) -> tauri::Result<tauri::menu::Menu<tau
     {
         file_menu.append(&P::separator(app)?)?;
         file_menu.append(&settings)?;
-        file_menu.append(&app_window)?;
+        if feature.in_menus {
+            file_menu.append(&app_window)?;
+        }
         file_menu.append(&agent)?;
         #[cfg(feature = "servers")]
         file_menu.append(&servers_item)?;

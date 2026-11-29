@@ -164,6 +164,7 @@ fn main() {
     standalone_floor();
     let brand = brand();
     let features = verify_modules(&brand);
+    launch(&brand, &features);
     let commands: &'static [&'static str] = Vec::leak(verify_command_list(&features));
     println!("cargo:rerun-if-changed=src/lib.rs");
     println!("cargo:rerun-if-changed=src/base/command_names.rs");
@@ -174,6 +175,25 @@ fn main() {
             .app_manifest(tauri_build::AppManifest::new().commands(commands)),
     )
     .expect("failed to run tauri-build");
+}
+
+/// What opening the app opens (`shell::open_app`): brand.json `launch`, `"feature"` (the app feature's
+/// window — the default, also when the key is absent) or `"servers"` (the server windows: the saved
+/// session, or the picker), which needs the `servers` module (`scripts/modules.mjs` `launchOf` says
+/// the same). Goes to the crate as `BRAND_LAUNCH_SERVERS`, `1` or empty.
+fn launch(brand: &serde_json::Value, modules: &[&str]) {
+    let servers = match brand.get("launch") {
+        None => false,
+        Some(serde_json::Value::String(v)) if v == "feature" => false,
+        Some(serde_json::Value::String(v)) if v == "servers" => true,
+        Some(other) => panic!("brand.json: \"launch\" is {other}, not \"feature\" or \"servers\""),
+    };
+    if servers && !modules.contains(&"servers") {
+        panic!(
+            "brand.json: \"launch\": \"servers\" opens the server windows, which need the `servers` module (brand.json \"modules\", or ARI_MODULES)"
+        );
+    }
+    println!("cargo:rustc-env=BRAND_LAUNCH_SERVERS={}", if servers { "1" } else { "" });
 }
 
 /// Windows (MSVC): the application manifest, linked into every executable of this package.

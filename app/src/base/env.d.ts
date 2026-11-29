@@ -5,6 +5,8 @@ declare const __BRAND__: {
   managedLogin: string[]
   /** brand.json `tray`: whether the app has a tray/menu-bar icon. */
   tray: boolean
+  /** brand.json `pickerAgent`: whether the server picker offers the agent's conversations. */
+  pickerAgent: boolean
 }
 
 // The optional modules this build carries (scripts/modules.mjs). Read where it is used, never cached:

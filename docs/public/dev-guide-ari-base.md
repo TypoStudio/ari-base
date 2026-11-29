@@ -84,7 +84,7 @@ The app's own screens have trust level **T1** and attach with the virtual origin
 
 | Module | What | What turning it on adds |
 |---|---|---|
-| `servers` | The server list on the home screen, server windows and tabs | The home window (`home.html`), opening remote servers as tabs (remote server screens cannot use the agent), deep links |
+| `servers` | The server list on the home screen, server windows and tabs | The home window (`home.html`), opening remote servers as tabs (remote server screens cannot use the agent), deep links. With `launch: "servers"` in `brand.json` (§6.1), opening the app opens the server windows instead of the feature's window; with `pickerAgent: false`, the home screen does not offer the agent's conversations |
 | `standalone` | **Standalone version** — a Node server (`server/`) that the app starts as a child process, and its web UI (`web/`). Needs `servers` | The standalone management screen, trust level **T2** (the origin of your own running standalone version), that server's tools (MCP), packaging tools |
 
 `modules` in `brand.json` lists the modules to turn on (§6.1), and that list decides the Cargo features, the screen build and the capability files together (§5.5). **A module that is off is not in the build**:
@@ -301,10 +301,12 @@ make it upstream, in a general form with no product words.
 | `accounts.managedLogin` | The CLI types for which the settings window offers "Add AI agent → Manual → sign in". Add a type only after checking the provider's terms | `[]` |
 | `appFeature` | The app feature's name: its window label (`AppFeature.label`, with further windows `<name>-2`…), its page `<name>.html` and its capability file `capabilities/<name>.json`. Lowercase letters and inner hyphens, and none of the base's pages, windows or tray items. Renaming the feature starts here (§6.2 "Renaming the feature") | `notes` |
 | `modules` | The optional modules to turn on (§2.3) — `servers`, `standalone` (needs `servers`). An empty list is the default app | `[]` |
+| `launch` (optional) | What opening the app means — a launch, a Dock click with no main window on screen, a second launch, the tray's "Open Window", the restart after an update. `"feature"`: the feature's window (with `servers`, also the saved server windows when none is up). `"servers"`: the server windows only — the one on screen, else the saved session, else the picker (`home`). Needs the `servers` module (`build.rs` and `scripts/modules.mjs` refuse it otherwise). The feature's window still exists and is opened from the menu unless its `AppFeature.in_menus` is `false` (§6.2) | `"feature"` (absent) |
+| `pickerAgent` (optional) | `servers` only: whether the picker (`home`) offers the agent's conversations — its "Talk to your agent" section and its Home/Agent bar. With `false`, the picker is the server list alone and does not attach to the agent; conversations stay in the Conversations window and the menu | `true` (absent) |
 
 Where this file is read (Rust paths are relative to `app/src-tauri/src/base/`):
 - Rust constants — `build.rs` reads it and passes `BRAND_*` environment variables, and the code takes them with `env!`: keychain `storage/secrets.rs` `KEYCHAIN_SERVICE`, update addresses `updater.rs` `UPDATE_BASE` and `UI_UPDATE_BASE`,
-  tab group `shell/servers.rs` `TABBING_IDENTIFIER`, standalone `standalone/release.rs` `RELEASE_BASE` and `standalone/package.rs` `PACKAGE_NAME`, deep links `app/src-tauri/src/lib.rs` `DEEP_LINK_SCHEME`, tray `tray.rs` `ENABLED`.
+  tab group `shell/servers.rs` `TABBING_IDENTIFIER`, standalone `standalone/release.rs` `RELEASE_BASE` and `standalone/package.rs` `PACKAGE_NAME`, deep links `app/src-tauri/src/lib.rs` `DEEP_LINK_SCHEME`, tray `tray.rs` `ENABLED`, launch `shell/mod.rs` `LAUNCH_SERVERS`.
 - `app/src-tauri/tauri.conf.json` — made by `yarn gen:tauri-conf` (`identifier`, `plugins.updater.pubkey`, `bundle.windows.wix.upgradeCode`, `plugins.deep-link` only when there is a deep link, and `appFeature` in `build.devUrl` and the capability list).
 - The page list — `scripts/modules.mjs` (`appFeature` first, then the base's `BASE_PAGES`), which the Vite inputs, the screen bundle and release scripts and `ui_update::PAGES` follow. `build.rs` passes `appFeature` to the crate, which refuses to compile unless `APP_FEATURE.label` is the same.
 - Screens — `define` (`__BRAND__`) in `app/vite.config.ts`, and the `%PRODUCT_NAME%` substitution in the HTML.
@@ -358,13 +360,14 @@ The base reads it with `feature::app()` and never uses the feature's name. One o
 
 | Field | Notes value | What the base does with it |
 |---|---|---|
-| `label` | `"notes"` | Window label and page name — window `notes` shows the bundled `notes.html`. It is the window that opens first at launch. It must be `brand.json` `appFeature` (the crate does not compile otherwise). The base's window labels (`agent`, `settings`, `logs`, `confirm`, `guide`, `chat`, `main`, `home`, `standalone`) cannot be used (a test enforces this) |
+| `label` | `"notes"` | Window label and page name — window `notes` shows the bundled `notes.html`. It is the window that opens first at launch (unless `brand.json` `launch` is `"servers"`). It must be `brand.json` `appFeature` (the crate does not compile otherwise). The base's window labels (`agent`, `settings`, `logs`, `confirm`, `guide`, `chat`, `main`, `home`, `standalone`) cannot be used (a test enforces this) |
 | `name`, `new_window` | `메모`/`Notes`, `새 메모 탭`/`New Notes Tab` | Window title (after the product name), tab title, menu item, tray item (Korean); the menu item for opening another window (⌘T) |
 | `size`, `min_size` | 960×680, 560×420 | Window size and minimum size |
 | `max_windows` | 12 | The first window plus the extra windows (`notes-2`…`notes-12`; on macOS, in the same tab group). `is_window` treats only labels the app makes as the feature's windows |
 | `closes_after` | 2 seconds | The time a closed (extra) window's page has to write what is left — after that, the window is removed |
 | `tab_reads_page_title` | true | The tab reads the page's `document.title` (macOS) |
 | `shortcut`, `symbol` | `CmdOrCtrl+Shift+M`, `note.text` | The menu item's shortcut and SF Symbol |
+| `in_menus` | true | Whether the app menu and the tray offer the window (its item and the "new window" item). `false` leaves them out — for a product that launches into its servers (`brand.json` `launch`) and has nothing in the feature's window to go back to |
 | `commands` | `notes::command_names::COMMANDS` | The feature page's commands — answered only when the caller is local, the window is the feature's window, and that window's committed document is the feature's page (`shell/window_login.rs` `passes_gate_for`). `CHAT_NAV`, which opens the mini chat window, goes the same way |
 | `tools` | `notes::tools::tools` | Tools for the in-app tool host — conversations from the app's own screens get them through one gate |
 | `migrations` | `notes::MIGRATIONS` | Schema steps on the store's one numbered line (below) |

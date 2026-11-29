@@ -60,6 +60,7 @@ pub const FEATURE: AppFeature = AppFeature {
     shortcut: "CmdOrCtrl+Shift+M",
     symbol: "note.text",
     new_window: Text { ko: "새 메모 탭", en: "New Notes Tab" },
+    in_menus: true,
     commands: command_names::COMMANDS,
     tools: tools::tools,
     migrations: MIGRATIONS,

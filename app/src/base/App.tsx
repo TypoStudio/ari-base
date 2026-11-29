@@ -93,7 +93,8 @@ export function App({
                   </nav>
                 </header>
               )}
-              {screen === 'home' && (
+              {/* The picker's way to the agent's conversations, unless the product leaves it out (brand.json `pickerAgent`). */}
+              {screen === 'home' && __BRAND__.pickerAgent && (
                 <header className="app-bar">
                   <Text weight="semibold">{__BRAND__.productName}</Text>
                   <nav className="actions" aria-label={lang === 'ko' ? '앱 화면' : 'App screens'}>

@@ -32,19 +32,21 @@ export function Home({ api, onAgent }: { api: AppApi; onAgent: () => void }) {
         title={__BRAND__.productName}
         description={w('이 컴퓨터에서 시작하십시오.', 'Start on this computer.')}
       />
-      <section className="home-start">
-        <div>
-          <Badge variant="success" label={w('서버 없이 사용', 'No server needed')} />
-          <Heading level={2}>{w('에이전트와 대화하기', 'Talk to your agent')}</Heading>
-          <Text>
-            {w(
-              '계정과 작업 폴더를 골라 이 앱에서 바로 대화할 수 있습니다.',
-              'Your conversations and work folders are here in the app.',
-            )}
-          </Text>
-        </div>
-        <Button variant="primary" label={w('에이전트 열기', 'Open agent')} icon={<Icon icon={MessagesSquare} />} onClick={onAgent} />
-      </section>
+      {__BRAND__.pickerAgent && (
+        <section className="home-start">
+          <div>
+            <Badge variant="success" label={w('서버 없이 사용', 'No server needed')} />
+            <Heading level={2}>{w('에이전트와 대화하기', 'Talk to your agent')}</Heading>
+            <Text>
+              {w(
+                '계정과 작업 폴더를 골라 이 앱에서 바로 대화할 수 있습니다.',
+                'Your conversations and work folders are here in the app.',
+              )}
+            </Text>
+          </div>
+          <Button variant="primary" label={w('에이전트 열기', 'Open agent')} icon={<Icon icon={MessagesSquare} />} onClick={onAgent} />
+        </section>
+      )}
       <div className="home-columns">
         <section className="stack">
           <div>

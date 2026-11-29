@@ -311,14 +311,39 @@ pub fn keeps_running(code: Option<i32>) -> bool {
 #[cfg(feature = "servers")]
 static OPEN_WHEN_SETTLED: AtomicBool = AtomicBool::new(false);
 
+/// brand.json `launch` is `"servers"`: opening the app opens the server windows alone (`build.rs`
+/// refuses it without the `servers` module).
+#[cfg(feature = "servers")]
+const LAUNCH_SERVERS: bool = !env!("BRAND_LAUNCH_SERVERS").is_empty();
+
 /// What a launch, the tray's 창 열기, a click on the Dock icon and a second launch all mean: the app's
-/// feature's window, and with `servers` the saved server windows too when none is up yet.
+/// feature's window, and with `servers` the saved server windows too when none is up yet — or, when
+/// the product launches into its servers (brand.json `launch`), the server windows alone: the one up,
+/// else the saved session, else the picker.
 pub fn open_app(app: &AppHandle) {
     #[cfg(feature = "servers")]
-    if servers::front_server_window(app).is_none() && servers::has_saved_session(app) {
-        open_main_window(app);
+    {
+        let (servers, feature) =
+            opens(LAUNCH_SERVERS, || servers::front_server_window(app).is_none() && servers::has_saved_session(app));
+        if servers {
+            open_main_window(app);
+        }
+        if !feature {
+            return;
+        }
     }
     app_windows::open(app, AppWindow::App, None);
+}
+
+/// What [`open_app`] opens: (the server windows, the feature's window). `restore` says whether a saved
+/// session is waiting with no server window up; it is read only when the feature's window opens.
+#[cfg(feature = "servers")]
+fn opens(launch_servers: bool, restore: impl FnOnce() -> bool) -> (bool, bool) {
+    if launch_servers {
+        (true, false)
+    } else {
+        (restore(), true)
+    }
 }
 
 /// Opens the server windows: the one already there, or a new main window on the picker and the saved
@@ -701,6 +726,16 @@ pub fn on_run_event(_app: &AppHandle, event: &RunEvent) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A product that launches into its servers opens them alone, whatever is up; otherwise the
+    /// feature's window, with the saved server windows when they are waiting.
+    #[cfg(feature = "servers")]
+    #[test]
+    fn opening_the_app_follows_the_launch_choice() {
+        assert_eq!(opens(true, || panic!("not read")), (true, false));
+        assert_eq!(opens(false, || true), (true, true));
+        assert_eq!(opens(false, || false), (false, true));
+    }
 
     /// Quit carries a code and is never refused; the last window closing has none and leaves the app
     /// up where it has somewhere to be — the tray, or the Dock on macOS.

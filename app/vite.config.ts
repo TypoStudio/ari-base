@@ -3,20 +3,21 @@ import { fileURLToPath } from 'node:url'
 import { defineConfig } from 'vitest/config'
 import react from '@vitejs/plugin-react'
 import type { Plugin } from 'vite'
-import { MODULES, pages, resolve, type Module } from '../scripts/modules.mjs'
+import { MODULES, pages, resolve, serverChoices, type Module } from '../scripts/modules.mjs'
 
 const root = fileURLToPath(new URL('.', import.meta.url))
 const raw = JSON.parse(readFileSync(new URL('../brand.json', import.meta.url), 'utf8'))
+// The optional modules of this build (`ARI_MODULES`, else brand.json `modules`): the pages Vite
+// builds and `__MODULES__`, which the screens read to leave out what a module would add.
+const modules = resolve()
 const brand = {
   productName: raw.productName,
   slug: raw.slug,
   standaloneLabel: raw.standaloneLabel,
   managedLogin: raw.accounts?.managedLogin ?? [],
   tray: raw.tray === true,
+  pickerAgent: serverChoices(modules).pickerAgent,
 }
-// The optional modules of this build (`ARI_MODULES`, else brand.json `modules`): the pages Vite
-// builds and `__MODULES__`, which the screens read to leave out what a module would add.
-const modules = resolve()
 // Each page sits beside its owner: the base's in `src/base/<page>.html`, an app feature's in the one
 // `src/<feature>/<page>.html`. The app loads them at the root all the same (`/<page>.html`): the
 // build writes them there, and the dev server answers that path with the page's file.
