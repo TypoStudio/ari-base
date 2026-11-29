@@ -26,7 +26,7 @@ Run commands from the repository root (except where noted). For now the only tar
    Then move the pointer over a line of a note and press the line button that appears. That is the flow a fork puts on its own screens (§2.1).
 4. **Rename.** Change `brand.json` to your product's values (§6.1 — including the keychain service, the two release repositories, a new MSI upgrade code, and the public key of a new updater key pair).
    Regenerate `app/src-tauri/tauri.conf.json` with `yarn gen:tauri-conf`, and use `yarn check:brand` to find places where the template's names remain.
-5. **Replace the feature.** In every codebase, `notes/` is the sample feature and `base/` is the base. Delete `notes/`, or copy it and turn it into your own feature. Fill in the Rust `AppFeature`,
+5. **Replace the feature.** In every codebase, `notes/` is the sample feature and `base/` is the base. Delete `notes/`, or copy it and turn it into your own feature. Give it its name in `brand.json` `appFeature` (§6.1), fill in the Rust `AppFeature`,
    mount the screen with `mount(name, page)`, and change only the assembly points. Leave `base/` as it is (§6.2). To let the agent reach your feature, add tools.
    To call the agent from a screen, add the line button and the mini chat window (§6.2 "Calling the agent from a screen").
 6. **Check.** `yarn verify` must be green (§5.3). One of its steps, `yarn check:base`, checks that no feature names got into `base/`.
@@ -299,12 +299,14 @@ make it upstream, in a general form with no product words.
 | `updaterPubkey` | The minisign public key (base64) that checks the signatures of updates and screen bundles. **Each product has its own key pair** — how to make one is in `app/README-release.md` | Ari Base's own key |
 | `standaloneLabel` | Display name of the standalone tab (ko, en). Shown only with the `standalone` module | `내 컴퓨터` / `My Computer` |
 | `accounts.managedLogin` | The CLI types for which the settings window offers "Add AI agent → Manual → sign in". Add a type only after checking the provider's terms | `[]` |
+| `appFeature` | The app feature's name: its window label (`AppFeature.label`, with further windows `<name>-2`…), its page `<name>.html` and its capability file `capabilities/<name>.json`. Lowercase letters and inner hyphens, and none of the base's pages, windows or tray items. Renaming the feature starts here (§6.2 "Renaming the feature") | `notes` |
 | `modules` | The optional modules to turn on (§2.3) — `servers`, `standalone` (needs `servers`). An empty list is the default app | `[]` |
 
 Where this file is read (Rust paths are relative to `app/src-tauri/src/base/`):
 - Rust constants — `build.rs` reads it and passes `BRAND_*` environment variables, and the code takes them with `env!`: keychain `storage/secrets.rs` `KEYCHAIN_SERVICE`, update addresses `updater.rs` `UPDATE_BASE` and `UI_UPDATE_BASE`,
   tab group `shell/servers.rs` `TABBING_IDENTIFIER`, standalone `standalone/release.rs` `RELEASE_BASE` and `standalone/package.rs` `PACKAGE_NAME`, deep links `app/src-tauri/src/lib.rs` `DEEP_LINK_SCHEME`, tray `tray.rs` `ENABLED`.
-- `app/src-tauri/tauri.conf.json` — made by `yarn gen:tauri-conf` (`identifier`, `plugins.updater.pubkey`, `bundle.windows.wix.upgradeCode`, and `plugins.deep-link` only when there is a deep link).
+- `app/src-tauri/tauri.conf.json` — made by `yarn gen:tauri-conf` (`identifier`, `plugins.updater.pubkey`, `bundle.windows.wix.upgradeCode`, `plugins.deep-link` only when there is a deep link, and `appFeature` in `build.devUrl` and the capability list).
+- The page list — `scripts/modules.mjs` (`appFeature` first, then the base's `BASE_PAGES`), which the Vite inputs, the screen bundle and release scripts and `ui_update::PAGES` follow. `build.rs` passes `appFeature` to the crate, which refuses to compile unless `APP_FEATURE.label` is the same.
 - Screens — `define` (`__BRAND__`) in `app/vite.config.ts`, and the `%PRODUCT_NAME%` substitution in the HTML.
 - Release scripts (`updateRepo`, via `jq`), `server/start.js` (`slug` in the manifest path), `server/scripts/build-package.sh` (package and archive names).
 
@@ -335,7 +337,7 @@ Today that file has one line (the key `notes` in the standalone package manifest
 
 What a fork does:
 1. In every codebase, delete `notes/`, or copy it and turn it into your own feature's folder.
-2. In Rust, fill in your feature's `AppFeature` (below), and point `APP_FEATURE` in `lib.rs` at it.
+2. In Rust, fill in your feature's `AppFeature` (below), and point `APP_FEATURE` in `lib.rs` at it. Its `label` is the name you give the feature in `brand.json` `appFeature` ("Renaming the feature" below).
 3. For the screen, mount your page with `mount(name, page)` (see "Screens" below).
 4. With `standalone` on, pass your routes, tools and migration folder to `server/start.js`, and your cards to `web/src/main.tsx` (§6.3).
 5. Change only the "Assembly points" below, and leave `base/` as it is. If the base needs a change, make it upstream, in a general form with no product words (the start of §6).
@@ -356,7 +358,7 @@ The base reads it with `feature::app()` and never uses the feature's name. One o
 
 | Field | Notes value | What the base does with it |
 |---|---|---|
-| `label` | `"notes"` | Window label and page name — window `notes` shows the bundled `notes.html`. It is the window that opens first at launch. The base's window labels (`agent`, `settings`, `logs`, `confirm`, `guide`, `chat`, `main`, `home`, `standalone`) cannot be used (a test enforces this) |
+| `label` | `"notes"` | Window label and page name — window `notes` shows the bundled `notes.html`. It is the window that opens first at launch. It must be `brand.json` `appFeature` (the crate does not compile otherwise). The base's window labels (`agent`, `settings`, `logs`, `confirm`, `guide`, `chat`, `main`, `home`, `standalone`) cannot be used (a test enforces this) |
 | `name`, `new_window` | `메모`/`Notes`, `새 메모 탭`/`New Notes Tab` | Window title (after the product name), tab title, menu item, tray item (Korean); the menu item for opening another window (⌘T) |
 | `size`, `min_size` | 960×680, 560×420 | Window size and minimum size |
 | `max_windows` | 12 | The first window plus the extra windows (`notes-2`…`notes-12`; on macOS, in the same tab group). `is_window` treats only labels the app makes as the feature's windows |
@@ -372,10 +374,15 @@ The base reads it with `feature::app()` and never uses the feature's name. One o
 - `app/src-tauri/build.rs` — the feature's command-name file (`FEATURE_COMMAND_NAMES`, currently `src/notes/command_names.rs`).
 - `app/src-tauri/capabilities/<feature>.json` — the permissions given to the feature's windows (`notes`, `notes-*`): its own commands, `CHAT_NAV` (open the mini chat window), `AGENT_LOCAL` (agent connection), `SUBJECT_CHAT` (`subject_chat` — reads and changes any subject's conversation id and work-folder key; it is not bound to the window's own subject), `UI_BOOT`. The base's capability files contain no feature.
 - `app/src-tauri/src/acl_tests.rs` — tests that check the capability files against the command groups and gates, together with the feature (assembly level). Tests of the feature alone sit beside the feature (`src/notes/tests.rs`), and the whole store's schema is tested in `tests/app_schema.rs`.
-- The feature's page and the entry module beside it (`app/src/notes/notes.html`, `main.tsx`). Page names are in `CORE_PAGES` in `scripts/modules.mjs`, and the Vite config looks for a file with that name in `src/base/`, and, if it is not there, in `src/<feature>/`.
-- `scripts/modules.mjs` `CORE_PAGES` — the default build's pages (the Vite inputs and `ui_update::PAGES` follow it).
+- The feature's page and the entry module beside it (`app/src/notes/notes.html`, `main.tsx`). The page's name is `brand.json` `appFeature`, and the Vite config looks for a file with that name in `src/base/`, and, if it is not there, in `src/<feature>/`.
 - `app/gallery/main.tsx` — puts the feature's screen in the gallery with mock data.
 - (`standalone`) `server/start.js` — the feature's routes, tools and migration folder. `web/src/main.tsx` — the feature's cards (`cards`) and the mock agent's script.
+
+**Renaming the feature.** The feature's name is one value, `brand.json` `appFeature` (§6.1). Nothing in `scripts/`, `app/scripts/`, the `tauri.conf.json` template or `base/` names the feature — the page list, the dev start page, the capability list and the release scripts take it from `brand.json`. To call the feature `tracker`:
+1. `brand.json`: `"appFeature": "tracker"`, then `yarn gen:tauri-conf`.
+2. Your feature's folders and the assembly points above: `AppFeature.label: "tracker"`; the page `app/src/<feature>/tracker.html` and `mount('tracker', …)` in the `main.tsx` beside it; the capability file `capabilities/tracker.json` with `"identifier": "tracker"` and `"windows": ["tracker", "tracker-*"]`; and whatever your `acl_tests.rs` and `app/gallery/main.tsx` say about it.
+
+The build names what is left: `build.rs` stops when `tauri.conf.json` was not regenerated or the capability file does not match, and the crate does not compile while `APP_FEATURE.label` differs from `appFeature`. `node scripts/modules.mjs --pages` shows the page list.
 
 **Screens — `mount(name, page)`.** A base page is mounted with `mount('<name>')`, and a feature page with `mount('<page>', page)` (`app/src/base/mount.tsx`). `page` is an `AppScreen`:
 `agent` (the window attaches to the agent over window IPC — to watch conversations or hold them), `openSettings` (the window's agent screens may open the settings window), `folders` (registers and removes work folders over its own target — only `registerFolder` and `removeFolder`),

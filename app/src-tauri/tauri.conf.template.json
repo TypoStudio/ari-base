@@ -5,7 +5,7 @@
   "identifier": "(brand.json identifier)",
   "build": {
     "frontendDist": "../dist",
-    "devUrl": "http://localhost:1420/notes.html",
+    "devUrl": "http://localhost:1420/(brand.json appFeature).html",
     "beforeDevCommand": "yarn vite:dev",
     "beforeBuildCommand": "yarn vite:build"
   },
@@ -18,7 +18,7 @@
         "agent-local",
         "default",
         "app-nav",
-        "notes",
+        "(brand.json appFeature)",
         "guide",
         "chat",
         "agent",

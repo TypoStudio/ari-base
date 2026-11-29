@@ -11,16 +11,30 @@
 //   node scripts/modules.mjs --features   → the cargo argument (`--features servers,standalone`, or nothing)
 //   node scripts/modules.mjs --json       → `["servers","standalone"]`
 //   node scripts/modules.mjs --pages      → the bundled pages this build has, one per line
+//   node scripts/modules.mjs --app-feature → the app feature's name (brand.json `appFeature`)
+//
+// The app feature's name — its window label, its page `<name>.html` and its capability file
+// `capabilities/<name>.json` — is brand.json `appFeature`: a fork renames its feature there, and every
+// consumer here, `scripts/gen-tauri-conf.mjs` and `app/src-tauri/build.rs` follow.
 import { readFileSync, realpathSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
 /** Every module, in dependency order, with the modules it needs. */
 export const MODULES = { servers: [], standalone: ['servers'] }
-/** The app's own pages: always built. The first is the window a launch opens. */
-export const CORE_PAGES = ['notes', 'agent', 'settings', 'logs', 'confirm', 'guide', 'chat']
+/** The base's pages: always built, after the app feature's page (the window a launch opens). */
+export const BASE_PAGES = ['agent', 'settings', 'logs', 'confirm', 'guide', 'chat']
 /** The pages a module adds. */
 export const MODULE_PAGES = { servers: ['home'], standalone: ['standalone'] }
+/**
+ * Names the app feature cannot take: the base's pages and windows, every module's (a fork may turn
+ * one on), and the tray's item ids, which the tray tells apart from the feature's by value. The
+ * crate's test of `AppFeature.label` (`base/feature.rs`) holds the same rule.
+ */
+const TAKEN = [
+  ...BASE_PAGES, ...Object.values(MODULE_PAGES).flat(), 'main', 'server', 'servers', 'ext',
+  'open-window', 'jobs-running', 'stop-all', 'update-check', 'quit', 'version', 'protected-store',
+]
 
 const root = join(dirname(fileURLToPath(import.meta.url)), '..')
 
@@ -55,9 +69,26 @@ export function resolve(env = process.env, brandPath = join(root, 'brand.json'))
   return normalize(brand.modules, 'brand.json "modules"')
 }
 
-/** The bundled pages a build with `modules` has, launch page first. */
-export function pages(modules) {
-  return [...CORE_PAGES, ...modules.flatMap((m) => MODULE_PAGES[m])]
+/** Why `name` cannot be the app feature's name, or `null`: lowercase letters and inner hyphens only
+ *  (`<name>-2` … are its further windows), and none of the base's. */
+export function featureProblem(name) {
+  if (typeof name !== 'string' || !/^[a-z]+(-[a-z]+)*$/.test(name)) return `${JSON.stringify(name)} is not a page name (lowercase letters and inner hyphens)`
+  if (TAKEN.includes(name)) return `"${name}" is a page, window or tray item of the base`
+  if (name.startsWith('server-') || name.startsWith('ext-')) return `"${name}" falls in a window pattern of the base`
+  return null
+}
+
+/** The app feature's name: brand.json `appFeature`. Throws when it is missing or cannot be one. */
+export function appFeature(brandPath = join(root, 'brand.json')) {
+  const name = JSON.parse(readFileSync(brandPath, 'utf8')).appFeature
+  const problem = featureProblem(name)
+  if (problem) throw new Error(`brand.json "appFeature": ${problem}`)
+  return name
+}
+
+/** The bundled pages a build with `modules` has, the app feature's (the launch page) first. */
+export function pages(modules, feature = appFeature()) {
+  return [feature, ...BASE_PAGES, ...modules.flatMap((m) => MODULE_PAGES[m])]
 }
 
 // Node runs the real file behind a symlinked path (/tmp, /var on macOS); compare the real paths.
@@ -68,6 +99,7 @@ if (process.argv[1] && realpathSync(process.argv[1]) === fileURLToPath(import.me
     if (flag === '--features') console.log(modules.length ? `--features ${modules.join(',')}` : '')
     else if (flag === '--json') console.log(JSON.stringify(modules))
     else if (flag === '--pages') console.log(pages(modules).join('\n'))
+    else if (flag === '--app-feature') console.log(appFeature())
     else console.log(modules.join(','))
   } catch (e) {
     console.error(`error: ${e.message}`)

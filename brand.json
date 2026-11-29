@@ -12,5 +12,6 @@
   "updaterPubkey": "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IEQ1RTJCRkQzNjk4MjQxNzkKUldSNVFZSnAwNy9pMVNzSTR5eDc2MzdaSnhFMWNRTG04Wi85OTJWQlRHUTBKSFB5WFhkeUdxMDcK",
   "standaloneLabel": { "ko": "내 컴퓨터", "en": "My Computer" },
   "accounts": { "managedLogin": [] },
+  "appFeature": "notes",
   "modules": []
 }

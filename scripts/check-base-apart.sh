@@ -5,8 +5,8 @@
 # A fork replaces `notes/` and edits the composition points, and leaves the base as it is:
 #   app/src-tauri/src/lib.rs (APP_FEATURE, the command list), build.rs (the feature's command file),
 #   capabilities/<feature>.json, src/acl_tests.rs, the feature's page and entry module beside it
-#   (app/src/<feature>/<page>.html, main.tsx), scripts/modules.mjs (CORE_PAGES),
-#   app/gallery/main.tsx, server/start.js, web/src/main.tsx.
+#   (app/src/<feature>/<page>.html, main.tsx), app/gallery/main.tsx, server/start.js,
+#   web/src/main.tsx. The feature's name (window, page, capability file) is brand.json `appFeature`.
 #
 #   yarn check:base        # exits 1 and lists every line that names the sample
 #
@@ -31,8 +31,9 @@ OWN=()
 if [ -d server/base ]; then BASE+=(server/base server/test/base); else OWN+=(server/); fi
 if [ -d web/src/base ]; then BASE+=(web/src/base web/test/base); else OWN+=(web/); fi
 for d in "${BASE[@]}"; do [ -d "$d" ] || { echo "check-base-apart: no such folder: $d" >&2; exit 2; }; done
-# The base's capability files: every one but the sample's own.
-while IFS= read -r f; do BASE+=("$f"); done < <(find app/src-tauri/capabilities app/src-tauri/modules -name '*.json' ! -name 'notes.json' | sort)
+# The base's capability files: every one but the app feature's own (brand.json `appFeature`).
+FEATURE="$(node scripts/modules.mjs --app-feature)" || exit 2
+while IFS= read -r f; do BASE+=("$f"); done < <(find app/src-tauri/capabilities app/src-tauri/modules -name '*.json' ! -name "$FEATURE.json" | sort)
 
 # The sample's name in any form — note, notes, Notes…, openNotes, NOTES_…, memo, 메모 — but not a
 # longer word that only contains it (NotebookEdit, denoted, useMemo, InMemory).

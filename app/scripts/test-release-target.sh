@@ -4,7 +4,7 @@
 # `slug`, and refuse bundles built under another brand.json.
 #
 # Every case runs a copy of the script in a throwaway tree with its own brand.json (a product called
-# "Acme Notes"), and with `curl`, `gh`, `git`, `lipo`, `yarn` and the Tauri CLI replaced by stubs that
+# "Acme Notes", whose feature is "ledger"), and with `curl`, `gh`, `git`, `lipo`, `yarn` and the Tauri CLI replaced by stubs that
 # only record their arguments, so nothing here touches the network, the real tree, a signing key or a
 # release — not even the `--publish` cases.
 #
@@ -37,7 +37,7 @@ make_tree() { # <updateRepo as JSON> [<more brand.json fields as JSON object>]
   cp "$HERE/build-ui-bundle.sh" "$HERE/publish-github.sh" "$dir/app/scripts/"
   cp "$HERE/../../scripts/modules.mjs" "$dir/scripts/"
   jq -n --argjson repo "$repo" --argjson extra "$extra" --arg p "$PRODUCT" --arg i "$IDENT" \
-    '{ productName: $p, slug: "acme-notes", identifier: $i, updateRepo: $repo, modules: [] } + $extra' > "$dir/brand.json"
+    '{ productName: $p, slug: "acme-notes", identifier: $i, updateRepo: $repo, appFeature: "ledger", modules: [] } + $extra' > "$dir/brand.json"
   printf '{ "api": 1, "build": 1 }\n' > "$dir/app/ui-version.json"
   : > "$dir/calls"
   for stub in curl gh tauri yarn; do
@@ -127,7 +127,7 @@ check "  and writes the bundle for build 2" "$(ls "$DIR/app/dist-ui" | tr '\n' '
 check "  whose manifest carries the stub signature" \
   "$(jq -r '"\(.api) \(.build) \(.file) \(.signature)"' "$DIR/app/dist-ui/ui-latest.json")" "1 2 ui-2.tar.xz stub-signature"
 check "  and whose archive holds ui.json and the screens" \
-  "$(xz -dc "$DIR/app/dist-ui/ui-2.tar.xz" | tar -tf - | sort | tr '\n' ' ')" "dist/ dist/agent.html dist/chat.html dist/confirm.html dist/guide.html dist/logs.html dist/notes.html dist/settings.html ui.json "
+  "$(xz -dc "$DIR/app/dist-ui/ui-2.tar.xz" | tar -tf - | sort | tr '\n' ' ')" "dist/ dist/agent.html dist/chat.html dist/confirm.html dist/guide.html dist/ledger.html dist/logs.html dist/settings.html ui.json "
 check "  and raises build in ui-version.json" "$(jq -c . "$DIR/app/ui-version.json")" '{"api":1,"build":2}'
 OUTPUT="$(ui_bundle "$DIR" STUB=ok UI_FIRST_PUBLISH=1 STUB_EXTRA_PAGE=1)"
 check "  a gallery or unknown page refuses packaging" "$?" "1"
@@ -140,7 +140,7 @@ DIR="$(make_tree '"Acme/acme-desktop"' '{"modules": ["servers", "standalone"]}')
 OUTPUT="$(ui_bundle "$DIR" STUB=ok UI_FIRST_PUBLISH=1)"
 check "with brand.json's modules on, the build succeeds" "$?" "0"
 check "  and its archive holds their pages too" \
-  "$(xz -dc "$DIR/app/dist-ui/ui-2.tar.xz" | tar -tf - | grep html | sort | tr '\n' ' ')" "dist/agent.html dist/chat.html dist/confirm.html dist/guide.html dist/home.html dist/logs.html dist/notes.html dist/settings.html dist/standalone.html "
+  "$(xz -dc "$DIR/app/dist-ui/ui-2.tar.xz" | tar -tf - | grep html | sort | tr '\n' ' ')" "dist/agent.html dist/chat.html dist/confirm.html dist/guide.html dist/home.html dist/ledger.html dist/logs.html dist/settings.html dist/standalone.html "
 rm -rf "$DIR"
 DIR="$(make_tree '"Acme/acme-desktop"' '{"modules": ["standalone"]}')"
 OUTPUT="$(ui_bundle "$DIR" STUB=ok UI_FIRST_PUBLISH=1)"

@@ -58,9 +58,10 @@ Single commands: development guide §5.3. Running and building the app: §5.4. R
    are listed with reasons in `app/scripts/brand-accepted.tsv`; anything else fails the check.
 5. Add features in four pieces: one Rust module (domain, screen commands, agent tools) and one window. The sample notes feature
    (`app/src-tauri/src/notes/`, `app/src/notes/`) is the example (development guide §6.2). In every codebase the base lives under `base/`
-   and the sample under `notes/`, and the base does not know the sample. Delete `notes/` or copy it into your own feature, fill in the Rust
-   `AppFeature`, mount your screen with `mount(name, page)`, and change only the assembly points (`lib.rs`, `build.rs`, capability files,
-   HTML entry points, `scripts/modules.mjs` and so on — development guide §6.2). `yarn check:base` checks that no sample name is left in the base.
+   and the sample under `notes/`, and the base does not know the sample. Delete `notes/` or copy it into your own feature, name it in
+   `brand.json` `appFeature` (its window, page and capability file), fill in the Rust `AppFeature`, mount your screen with
+   `mount(name, page)`, and change only the assembly points (`lib.rs`, `build.rs`, capability files, HTML entry points and so on —
+   development guide §6.2). `yarn check:base` checks that no sample name is left in the base.
    If you need a server, turn on an optional module with `modules` in `brand.json` (§2.3, §5.5).
 
 ## Documents

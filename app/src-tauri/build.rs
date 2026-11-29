@@ -219,6 +219,12 @@ fn brand() -> serde_json::Value {
         lens == [8, 4, 4, 4, 12] && v.chars().all(|c| c == '-' || c.is_ascii_hexdigit())
     });
     let pubkey = get("updaterPubkey", any);
+    // The app feature's window label, page and capability file (`scripts/modules.mjs` `appFeature`,
+    // which also keeps it off the base's names; the crate holds `APP_FEATURE.label` to it).
+    let app_feature = get("appFeature", |v| {
+        v.split('-').all(|p| !p.is_empty() && p.chars().all(|c| c.is_ascii_lowercase()))
+    });
+    feature_capability(dir, &app_feature);
     fork_guard(&brand, &identifier);
     let scheme = match brand.get("deepLinkScheme") {
         Some(serde_json::Value::Null) => None,
@@ -258,12 +264,34 @@ fn brand() -> serde_json::Value {
     let conf: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(&conf_path).expect("read tauri.conf.json"))
         .expect("tauri.conf.json is not JSON");
     let deep_link = scheme.as_ref().map(|s| serde_json::json!({ "desktop": { "schemes": [s] } }));
+    // The template's placeholder for the app feature, filled in as the generator fills it.
+    let template_path = dir.join("tauri.conf.template.json");
+    println!("cargo:rerun-if-changed={}", template_path.display());
+    let template: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(&template_path).expect("read tauri.conf.template.json"))
+            .expect("tauri.conf.template.json is not JSON");
+    let fill = |value: Option<&serde_json::Value>| -> Option<serde_json::Value> {
+        let fill_str = |v: &serde_json::Value| match v.as_str() {
+            Some(s) => s.replace("(brand.json appFeature)", &app_feature).into(),
+            None => v.clone(),
+        };
+        value.map(|v| match v.as_array() {
+            Some(items) => items.iter().map(fill_str).collect(),
+            None => fill_str(v),
+        })
+    };
     let generated = [
         ("productName", conf.get("productName").cloned(), Some(product_name.clone().into())),
         ("identifier", conf.get("identifier").cloned(), Some(identifier.into())),
         ("bundle.windows.wix.upgradeCode", conf.pointer("/bundle/windows/wix/upgradeCode").cloned(), Some(upgrade_code.into())),
         ("plugins.updater.pubkey", conf.pointer("/plugins/updater/pubkey").cloned(), Some(pubkey.into())),
         ("plugins.deep-link", conf.pointer("/plugins/deep-link").cloned(), deep_link),
+        ("build.devUrl", conf.pointer("/build/devUrl").cloned(), fill(template.pointer("/build/devUrl"))),
+        (
+            "app.security.capabilities",
+            conf.pointer("/app/security/capabilities").cloned(),
+            fill(template.pointer("/app/security/capabilities")),
+        ),
     ];
     for (field, has, want) in generated {
         if has != want {
@@ -289,10 +317,31 @@ fn brand() -> serde_json::Value {
         ("BRAND_DEEP_LINK_PREFIX", scheme.map(|s| format!("{s}://")).unwrap_or_default()),
         // `1` with a tray, empty without.
         ("BRAND_TRAY", if tray { "1" } else { "" }.to_string()),
+        // `crate::APP_FEATURE.label` must be this (`base/feature.rs`).
+        ("BRAND_APP_FEATURE", app_feature),
     ] {
         println!("cargo:rustc-env={name}={value}");
     }
     brand
+}
+
+/// Fails the build unless the feature's capability file is `capabilities/<appFeature>.json`, named
+/// after it and granted to its windows (`<appFeature>`, `<appFeature>-*`): the generated
+/// `tauri.conf.json` lists it by that identifier, and the base opens the feature's windows under
+/// those labels. Said here, before tauri-build reports a missing identifier without the fix.
+fn feature_capability(dir: &std::path::Path, feature: &str) {
+    let path = dir.join(format!("capabilities/{feature}.json"));
+    println!("cargo:rerun-if-changed={}", path.display());
+    let file: Option<serde_json::Value> = std::fs::read_to_string(&path).ok().and_then(|t| serde_json::from_str(&t).ok());
+    let want = serde_json::json!([feature, format!("{feature}-*")]);
+    let ok = file.as_ref().is_some_and(|f| f["identifier"] == feature && f["windows"] == want);
+    if !ok {
+        panic!(
+            "brand.json \"appFeature\" is {feature:?}, but app/src-tauri/capabilities/{feature}.json is missing or not the \
+             feature's: it needs \"identifier\": {feature:?} and \"windows\": {want}. Rename the feature's capability \
+             file and those two values with it (and AppFeature.label, the feature's page app/src/<feature>/{feature}.html)."
+        );
+    }
 }
 
 /// The template's own identity. Its key and repositories, not anyone else's: a fork that keeps them

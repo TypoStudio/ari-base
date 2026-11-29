@@ -8,6 +8,7 @@
 import { existsSync, readFileSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { appFeature } from './modules.mjs';
 
 const root = join(dirname(fileURLToPath(import.meta.url)), '..');
 const dir = join(root, 'app/src-tauri');
@@ -23,7 +24,20 @@ const need = (key, ok = (v) => typeof v === 'string' && v !== '') => {
   return brand[key];
 };
 
+let feature;
+try {
+  feature = appFeature(join(root, 'brand.json'));
+} catch (e) {
+  console.error(e.message);
+  process.exit(1);
+}
+
+// The app feature's page is the dev server's start page, and its capability file is the feature's
+// own (`capabilities/<appFeature>.json`): the template holds the placeholder in both.
+const FEATURE = '(brand.json appFeature)';
 const conf = read(join(dir, 'tauri.conf.template.json'));
+conf.build.devUrl = conf.build.devUrl.replace(FEATURE, feature);
+conf.app.security.capabilities = conf.app.security.capabilities.map((id) => (id === FEATURE ? feature : id));
 conf.productName = need('productName');
 conf.version = existsSync(out) ? read(out).version : read(join(root, 'app/package.json')).version;
 conf.identifier = need('identifier');

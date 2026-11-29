@@ -7,8 +7,8 @@
 # Copies the working tree (tracked and unignored files) into a temporary directory, replaces brand.json
 # there with a probe product's, regenerates what is generated from it (`scripts/gen-tauri-conf.mjs`),
 # and greps the copy for
-#   - this template's identifiers: every string value of the real brand.json but the module names
-#     and the managed-login runner types, plus the spellings derived from them (`slug` with `_`,
+#   - this template's identifiers: every string value of the real brand.json but the module names,
+#     the managed-login runner types and the app feature's name, plus the spellings derived from them (`slug` with `_`,
 #     `productName` without spaces), and
 #   - the names of the product this code was copied from.
 # Every hit is something a fork would ship under someone else's name. With <path> arguments only those
@@ -49,9 +49,10 @@ git -C "$ROOT" ls-files -z --cached --others --exclude-standard \
 
 # The patterns come from the real brand.json before the probe replaces it.
 # `modules` names this template's optional modules (`scripts/modules.mjs`), the same in every fork,
-# and `accounts.managedLogin` names runner types such as "claude" (`app/src-tauri/build.rs`); neither
-# is an identifier.
-jq -r 'del(.modules, .accounts.managedLogin) | .. | strings | select(length > 0)' "$ROOT/brand.json" > "$WORK/patterns"
+# `accounts.managedLogin` names runner types such as "claude" (`app/src-tauri/build.rs`), and
+# `appFeature` names the feature the tree carries (its folders, window and page), which a fork keeps
+# or renames with its feature; none is an identifier.
+jq -r 'del(.modules, .accounts.managedLogin, .appFeature) | .. | strings | select(length > 0)' "$ROOT/brand.json" > "$WORK/patterns"
 jq -r '.slug | gsub("-"; "_")' "$ROOT/brand.json" >> "$WORK/patterns"
 jq -r '.productName | gsub(" "; "")' "$ROOT/brand.json" >> "$WORK/patterns"
 # The source product's names (CLAUDE.md "출발점 코드"): its product name, package and crate names,
@@ -81,6 +82,9 @@ cat > "$COPY/brand.json" <<'JSON'
   "modules": []
 }
 JSON
+# The probe builds the tree's own feature.
+jq --arg f "$(jq -r '.appFeature' "$ROOT/brand.json")" '.appFeature = $f' "$COPY/brand.json" > "$WORK/probe.json"
+mv "$WORK/probe.json" "$COPY/brand.json"
 node "$COPY/scripts/gen-tauri-conf.mjs" >/dev/null || fail "scripts/gen-tauri-conf.mjs failed on the probe brand.json"
 jq -e '.identifier == "org.example.probe-zeta" and .productName == "Probe Zeta"' \
   "$COPY/app/src-tauri/tauri.conf.json" >/dev/null || fail "the regenerated tauri.conf.json does not carry the probe's identity"

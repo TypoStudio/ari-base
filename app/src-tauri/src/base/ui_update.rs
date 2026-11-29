@@ -1330,8 +1330,9 @@ mod tests {
     }
 
     /// `scripts/modules.mjs` is the list every other consumer builds pages from (Vite, the UI bundle
-    /// and release scripts). Read here as text, so the two cannot drift: the core pages in order, then
-    /// each module's, for the modules this build carries.
+    /// and release scripts). Read here as text, so the two cannot drift: the app feature's page (its
+    /// brand.json `appFeature`, which the crate holds `AppFeature.label` to), the base's pages in
+    /// order, then each module's, for the modules this build carries.
     #[test]
     fn the_pages_are_the_ones_scripts_modules_mjs_gives_this_build() {
         let text = include_str!("../../../../scripts/modules.mjs");
@@ -1342,7 +1343,8 @@ mod tests {
             inside.split(',').map(|p| p.trim().trim_matches('\'').to_string()).filter(|p| !p.is_empty()).collect()
         };
         let module_line = text.lines().find(|l| l.starts_with("export const MODULE_PAGES =")).expect("MODULE_PAGES");
-        let mut expected = list(text, "export const CORE_PAGES =");
+        let mut expected = vec![env!("BRAND_APP_FEATURE").to_string()];
+        expected.extend(list(text, "export const BASE_PAGES ="));
         if cfg!(feature = "servers") {
             expected.extend(list(module_line, "servers:"));
         }

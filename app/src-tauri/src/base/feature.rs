@@ -106,6 +106,33 @@ pub fn app() -> &'static AppFeature {
     crate::APP_FEATURE
 }
 
+/// The feature's label is brand.json `appFeature`, which the page set (`scripts/modules.mjs`), the
+/// generated `tauri.conf.json` (the dev start page and the feature's capability) and the release
+/// scripts take it from. Checked when the crate compiles, so the two cannot drift.
+const _: () = assert!(
+    same(crate::APP_FEATURE.label, env!("BRAND_APP_FEATURE")),
+    concat!(
+        "crate::APP_FEATURE.label is not brand.json \"appFeature\" (\"",
+        env!("BRAND_APP_FEATURE"),
+        "\"): set the feature's AppFeature.label to it, or brand.json \"appFeature\" to the label and run yarn gen:tauri-conf"
+    )
+);
+
+const fn same(a: &str, b: &str) -> bool {
+    let (a, b) = (a.as_bytes(), b.as_bytes());
+    if a.len() != b.len() {
+        return false;
+    }
+    let mut i = 0;
+    while i < a.len() {
+        if a[i] != b[i] {
+            return false;
+        }
+        i += 1;
+    }
+    true
+}
+
 impl AppFeature {
     /// The window's page: `label.html`.
     pub fn page(&self) -> String {

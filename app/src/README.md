@@ -2,7 +2,8 @@
 
 The default build has seven React 19 + Astryx pages: `notes`, `agent`, `settings`,
 `logs`, `confirm`, `guide`, and `chat`; the `servers` module adds `home` and
-`standalone` adds `standalone` (`scripts/modules.mjs`). Each page's HTML sits beside its
+`standalone` adds `standalone` (`scripts/modules.mjs`). The first is the app feature's, named by
+`brand.json` `appFeature`. Each page's HTML sits beside its
 entry module, with its owner (`base/<page>.html`, `notes/notes.html`); the app still loads them
 at the root (`/<page>.html`): `vite.config.ts` builds them to `dist/<page>.html` and the dev
 server answers `/<page>.html` with the page's file. Production sources live here, in two folders. Home/agent navigation is in memory. No screen consumes URL query/hash,
