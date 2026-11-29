@@ -9,7 +9,7 @@ declare const __BRAND__: {
 
 // The optional modules this build carries (scripts/modules.mjs). Read where it is used, never cached:
 // tests set it on globalThis per case.
-declare const __MODULES__: readonly ('servers' | 'standalone')[]
+declare const __MODULES__: readonly ('servers' | 'standalone' | 'localmodel')[]
 
 // Set only by the native window initialization scripts; never read from a URL.
 interface Window {

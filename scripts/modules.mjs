@@ -16,11 +16,11 @@ import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
 /** Every module, in dependency order, with the modules it needs. */
-export const MODULES = { servers: [], standalone: ['servers'] }
+export const MODULES = { servers: [], standalone: ['servers'], localmodel: [] }
 /** The app's own pages: always built. The first is the window a launch opens. */
 export const CORE_PAGES = ['notes', 'agent', 'settings', 'logs', 'confirm', 'guide', 'chat']
 /** The pages a module adds. */
-export const MODULE_PAGES = { servers: ['home'], standalone: ['standalone'] }
+export const MODULE_PAGES = { servers: ['home'], standalone: ['standalone'], localmodel: [] }
 
 const root = join(dirname(fileURLToPath(import.meta.url)), '..')
 

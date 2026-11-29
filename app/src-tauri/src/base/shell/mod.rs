@@ -123,6 +123,8 @@ pub fn module_capabilities() -> Vec<&'static str> {
         include_str!("../../../modules/standalone/capabilities/standalone.json"),
         include_str!("../../../modules/standalone/capabilities/standalone-entry.json"),
     ]);
+    #[cfg(feature = "localmodel")]
+    list.push(include_str!("../../../modules/localmodel/capabilities/localmodel.json"));
     list
 }
 

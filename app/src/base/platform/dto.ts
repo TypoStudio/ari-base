@@ -128,3 +128,29 @@ export interface StandaloneRelease {
   /** Newest first: what changed since the installed version, or the latest version's entry. */
   changelog: StandaloneChange[]
 }
+
+/** The built-in model (`localmodel_status`): what this computer can run, and where the download is. */
+export interface LocalModelStatus {
+  supported: boolean
+  /** Why this computer cannot run it. */
+  reason: string | null
+  ramBytes: number
+  freeDiskBytes: number | null
+  engine: { tag: string; license: string; installed: boolean }
+  models: {
+    id: string
+    label: string
+    bytes: number
+    minRamBytes: number
+    license: string
+    page: string
+    fits: boolean
+    recommended: boolean
+  }[]
+  /** The installed model's id. */
+  installed: string | null
+  phase:
+    | { state: 'unsupported' | 'absent' | 'ready' | 'starting' | 'running' }
+    | { state: 'downloading'; what: 'engine' | 'model'; received: number; total: number }
+    | { state: 'failed'; message: string }
+}

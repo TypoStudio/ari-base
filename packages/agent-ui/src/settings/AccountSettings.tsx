@@ -304,7 +304,7 @@ function AccountRow({ a, editable: can, onTestAccount, onEditModels, onEditEnv, 
   const t = useT()
   const lang = useLang()
   // Every HTTP account but Anthropic's API, Ollama and LM Studio gets tools by this switch alone.
-  const switchable = onToolsChange && a.kind === 'http' && (a.tools === 'opt-in' || a.tools === 'none')
+  const switchable = onToolsChange && !a.fixed && a.kind === 'http' && (a.tools === 'opt-in' || a.tools === 'none')
   const priced = a.prices ? Object.keys(a.prices).length : 0
   const meta = [
     a.endpoint,
@@ -330,7 +330,7 @@ function AccountRow({ a, editable: can, onTestAccount, onEditModels, onEditEnv, 
           <Badge variant="neutral" label={a.kind === 'cli' ? 'CLI' : 'HTTP'} />
           <Badge variant="neutral" label={a.provider} />
           {a.billing ? <Badge variant={BILLING_VARIANT[a.billing]} icon={<Icon icon={BILLING_ICON[a.billing]} size="xsm" />} label={t(`billing.${a.billing}` as MessageKey)} /> : null}
-          {a.managed ? <Badge variant="neutral" label={t('settings.managed')} /> : null}
+          {a.managed || a.fixed ? <Badge variant="neutral" label={t('settings.managed')} /> : null}
           {a.signedIn !== undefined ? <Badge variant={a.signedIn ? 'green' : 'orange'} label={t(a.signedIn ? 'settings.signedIn' : 'settings.signedOut')} /> : null}
           {a.limited ? <Badge variant="red" label={t('settings.limited')} /> : null}
           {a.oneshot === 'unrestricted' ? <Badge variant="orange" label={t('settings.unrestricted')} /> : null}
@@ -368,16 +368,16 @@ function AccountRow({ a, editable: can, onTestAccount, onEditModels, onEditEnv, 
           <div className="aui-account-actions">
             <div className="aui-account-actions-row">
               {onDefaultAccountChange && (a.id !== defaultAccountId || Object.keys(roleDefaults).length > 0) ? <Button label={t('settings.makeDefaultAgent')} size="sm" style={SMALL} variant="secondary" isDisabled={!can} onClick={() => onDefaultAccountChange(a.id)} /> : null}
-              {onEditModels ? <Button label={t(a.kind === 'cli' && (a.protocol === 'stream-json' || a.protocol === 'app-server') ? 'settings.modelsAndDefaults' : 'settings.models')} icon={<Icon icon={SparkIcon} />} size="sm" style={SMALL} variant="secondary" isDisabled={!can} onClick={() => onEditModels(a.id)} /> : null}
+              {!a.fixed && onEditModels ? <Button label={t(a.kind === 'cli' && (a.protocol === 'stream-json' || a.protocol === 'app-server') ? 'settings.modelsAndDefaults' : 'settings.models')} icon={<Icon icon={SparkIcon} />} size="sm" style={SMALL} variant="secondary" isDisabled={!can} onClick={() => onEditModels(a.id)} /> : null}
               {onTestAccount ? <Button label={t('settings.test')} icon={<Icon icon={TestIcon} />} size="sm" style={SMALL} variant="secondary" isLoading={a.test?.state === 'testing'} isDisabled={!can} onClick={() => onTestAccount(a.id)} /> : null}
-              {onEditName ? <Button label={t('settings.renameAccount')} icon={<Icon icon={EditIcon} />} size="sm" style={SMALL} variant="secondary" isDisabled={!can} onClick={() => onEditName(a.id)} /> : null}
+              {!a.fixed && onEditName ? <Button label={t('settings.renameAccount')} icon={<Icon icon={EditIcon} />} size="sm" style={SMALL} variant="secondary" isDisabled={!can} onClick={() => onEditName(a.id)} /> : null}
             </div>
             <div className="aui-account-actions-row">
-              {onEditCredential && a.kind === 'http' ? <Button label={t('settings.editCredential')} size="sm" style={SMALL} variant="secondary" isDisabled={!can} onClick={() => onEditCredential(a.id)} /> : null}
+              {!a.fixed && onEditCredential && a.kind === 'http' ? <Button label={t('settings.editCredential')} size="sm" style={SMALL} variant="secondary" isDisabled={!can} onClick={() => onEditCredential(a.id)} /> : null}
               {onEditEnv && a.kind === 'cli' ? <Button label={t('settings.env')} icon={<Icon icon={EnvIcon} />} size="sm" style={SMALL} variant="secondary" isDisabled={!can} onClick={() => onEditEnv(a.id)} /> : null}
               {onSignIn && a.billing === 'subscription' ? <Button label={t('settings.signIn')} icon={<Icon icon={SignInIcon} />} size="sm" style={SMALL} variant="secondary" isDisabled={!can} onClick={() => onSignIn(a.id)} /> : null}
-              {onEditPrices && (a.billing === 'metered' || a.billing === 'local') ? <Button label={t('settings.prices')} icon={<Icon icon={MeteredIcon} />} size="sm" style={SMALL} variant="secondary" isDisabled={!can} onClick={() => onEditPrices(a.id)} /> : null}
-              {onRemoveAccount ? <Button label={t('common.remove')} icon={<Icon icon={TrashIcon} />} size="sm" style={SMALL} variant="destructive" isDisabled={!can} onClick={onAskRemove} /> : null}
+              {!a.fixed && onEditPrices && (a.billing === 'metered' || a.billing === 'local') ? <Button label={t('settings.prices')} icon={<Icon icon={MeteredIcon} />} size="sm" style={SMALL} variant="secondary" isDisabled={!can} onClick={() => onEditPrices(a.id)} /> : null}
+              {!a.fixed && onRemoveAccount ? <Button label={t('common.remove')} icon={<Icon icon={TrashIcon} />} size="sm" style={SMALL} variant="destructive" isDisabled={!can} onClick={onAskRemove} /> : null}
             </div>
           </div>
       }

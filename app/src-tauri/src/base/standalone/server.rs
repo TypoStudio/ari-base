@@ -34,12 +34,6 @@ const STOP_TIMEOUT: Duration = Duration::from_secs(30);
 /// Migrations on a large database are the slow case; a first run takes seconds.
 const START_TIMEOUT: Duration = Duration::from_secs(180);
 
-/// What the child needs from this process's environment. Everything else is left behind, so no
-/// shell-exported variable reaches the server.
-pub(super) const INHERITED_ENV: [&str; 9] = [
-    "PATH", "HOME", "TMPDIR", "LANG", "USER", "LOGNAME", "SystemRoot", "TEMP", "USERPROFILE",
-];
-
 /// How to run one server.
 #[derive(Clone)]
 pub struct ServerSpec {
@@ -270,7 +264,7 @@ impl Supervisor {
         command
             .arg(&spec.script)
             .env_clear()
-            .envs(INHERITED_ENV.iter().filter_map(|k| Some((*k, std::env::var_os(k)?))))
+            .envs(crate::runtime::transports::util::INHERITED_ENV.iter().filter_map(|k| Some((*k, std::env::var_os(k)?))))
             .env("STANDALONE_DATA_DIR", &spec.data_dir)
             .env("STANDALONE_JWT_SECRET", &secret)
             .env("STANDALONE_CONTROL", "stdin")

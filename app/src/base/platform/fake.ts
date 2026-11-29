@@ -6,12 +6,14 @@ import type {
   Account,
   AgentSettingsView,
   ConfirmView,
+  LocalModelStatus,
   SettingsView,
   SignInEvent,
   StandaloneView,
   UpdateStatusView,
 } from './api'
 import { BUNDLED_ORIGIN } from './api'
+import { hasModule } from '../ui'
 // `no-runner`: as `ready`, but no runner is set up yet (the first-run guide shows).
 export type FakeState =
   | 'ready'
@@ -116,6 +118,32 @@ export function createFakeApi(
     deleting: false,
     lastFailure: null,
     release: { state: 'available', latestVersion: '0.0.1', downloadSize: null, compatible: true, changelog: [] },
+  }
+  // The built-in model: `installing` is mid-download, `running` is serving, `error` has failed,
+  // `ready` has it installed, the rest have none. Tests drive it with `setLocalModel`.
+  const gib = 1024 ** 3
+  const localModelModels = [
+    { id: 'gemma-4-e2b', label: 'Gemma 4 E2B', bytes: 3.1 * gib, minRamBytes: 8 * gib, fits: true, recommended: false },
+    { id: 'gemma-4-e4b', label: 'Gemma 4 E4B', bytes: 5.1 * gib, minRamBytes: 16 * gib, fits: true, recommended: true },
+  ].map((m) => ({ ...m, license: 'Apache-2.0', page: `https://huggingface.co/example/${m.id}` }))
+  let localModel: LocalModelStatus = {
+    supported: true,
+    reason: null,
+    ramBytes: 16 * gib,
+    freeDiskBytes: 200 * gib,
+    engine: { tag: 'b12844', license: 'MIT', installed: state === 'ready' || state === 'running' || state === 'error' },
+    models: localModelModels,
+    installed: ['ready', 'running', 'error'].includes(state) ? 'gemma-4-e4b' : null,
+    phase:
+      state === 'installing'
+        ? { state: 'downloading', what: 'model', received: 2 * gib, total: 5.1 * gib }
+        : state === 'running'
+          ? { state: 'running' }
+          : state === 'error'
+            ? { state: 'failed', message: ko ? '서버를 시작하지 못했습니다.' : 'The server could not start.' }
+            : state === 'ready'
+              ? { state: 'ready' }
+              : { state: 'absent' },
   }
   let question: ConfirmView | null =
     state === 'expired' || state === 'empty'
@@ -535,6 +563,28 @@ export function createFakeApi(
       record('standaloneDeletePackage')
       return copy(standalone)
     },
+    localModelStatus: async () => copy(localModel),
+    localModelDownload: async (id) => {
+      record('localModelDownload', id)
+      if (!localModel.models.some((m) => m.id === id)) throw { code: 'UNKNOWN_MODEL', message: 'unknown' }
+      localModel = { ...localModel, phase: { state: 'downloading', what: 'engine', received: 0, total: 1 } }
+      return copy(localModel)
+    },
+    localModelCancel: async () => {
+      record('localModelCancel')
+      localModel = { ...localModel, phase: { state: 'absent' } }
+      return copy(localModel)
+    },
+    localModelRemove: async () => {
+      record('localModelRemove')
+      localModel = { ...localModel, installed: null, phase: { state: 'absent' } }
+      return copy(localModel)
+    },
+    localModelStop: async () => {
+      record('localModelStop')
+      localModel = { ...localModel, phase: { state: 'ready' } }
+      return copy(localModel)
+    },
     openLink: async (url) => {
       record('openLink', url)
     },
@@ -560,7 +610,12 @@ export function createFakeApi(
       const found = await agent.probeRunners()
       const first = found[0]
       const keyed = first?.kind === 'http' && found.every((c) => c.kind === 'http' && c.needsKey)
-      return { usable: connected, needsKey: keyed ? first.displayName : null }
+      const offer = localModel.models.find((m) => m.recommended && m.fits)
+      return {
+        usable: connected,
+        needsKey: keyed ? first.displayName : null,
+        ...(hasModule('localmodel') && offer && !localModel.installed ? { builtInModel: { label: offer.label, bytes: offer.bytes } } : {}),
+      }
     },
     closeRunnerGuide: async () => {
       record('closeRunnerGuide')
@@ -571,6 +626,9 @@ export function createFakeApi(
     calls,
     record,
     check,
+    setLocalModel: (patch: Partial<LocalModelStatus>) => {
+      localModel = { ...localModel, ...copy(patch) }
+    },
     replaceQuestion: (q: ConfirmView | null) => {
       question = copy(q)
     },

@@ -287,6 +287,10 @@ pub struct HttpRunner {
     /// The account fields of plan P4 §5.1, as on [`CliRunner::account`].
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub account: Option<super::accounts::model::AccountOptions>,
+    /// The Unix socket a server the app runs answers on, set by `managed_http::live` for one call
+    /// and nowhere else: never read from a page, never stored, never projected.
+    #[serde(skip)]
+    pub socket: Option<std::path::PathBuf>,
 }
 
 fn default_stdin_mode() -> String {
@@ -1062,6 +1066,14 @@ pub(crate) fn anthropic_vendor(runner: &HttpRunner) -> bool {
 /// Rewrite `runner` to what this app is willing to run, and say whether that still needs the
 /// user's word for it.
 pub fn vet(runner: &mut Runner) -> Result<Vetted, String> {
+    // A managed type's record is written by the module that runs its server, never from a page.
+    let kind = match runner {
+        Runner::Cli(r) => &r.r#type,
+        Runner::Http(r) => &r.r#type,
+    };
+    if super::managed_http::source(kind).is_some() {
+        return Err(format!("{kind} 에이전트는 앱이 직접 관리합니다"));
+    }
     match runner {
         Runner::Cli(r) => {
             let managed = r.account.as_ref().is_some_and(|a| a.managed);
@@ -1320,8 +1332,9 @@ pub async fn update_runner(
         .iter()
         .position(|r| r.id() == id)
         .ok_or(RunnerError::NotFound)?;
-    // A page cannot change a managed account (plan P4 §5.3); the settings window does that.
-    if list[idx].is_managed() {
+    // A page cannot change a managed account (plan P4 §5.3); the settings window does that. Nor
+    // a runner whose server the app runs (`managed_http`): only its module writes that record.
+    if list[idx].is_managed() || super::managed_http::is_managed(&list[idx]) {
         return Err(RunnerError::NativeOnly);
     }
     let mut updated = runner;
@@ -1415,8 +1428,10 @@ pub async fn set_env(
 pub async fn remove_runner(ctx: &dyn RuntimeContext, id: String) -> Result<(), RunnerError> {
     let _write = write_lock().await;
     // A page cannot remove a managed account (plan P4 §5.3): that signs a login out and deletes
-    // its directory, which the settings window's `accounts_remove` does.
-    if find(ctx, &id).await?.is_managed() {
+    // its directory, which the settings window's `accounts_remove` does. Nor a runner whose server
+    // the app runs (`managed_http`): its module removes that record, with the files behind it.
+    let found = find(ctx, &id).await?;
+    if found.is_managed() || super::managed_http::is_managed(&found) {
         return Err(RunnerError::NativeOnly);
     }
     remove_runner_locked(ctx, &id).await.map(|_| ())
@@ -1633,14 +1648,8 @@ pub fn billing(runner: &Runner) -> Option<super::accounts::model::BillingKind> {
 /// model), `opt-in` (another server whose account switched tools on — an OpenAI-compatible one, or
 /// an Anthropic-format one that is not Anthropic's API), `none`.
 pub fn tools_of(runner: &Runner) -> &'static str {
-    use super::accounts::model::Tools;
     match runner {
-        Runner::Http(h) => match h.r#type.as_str() {
-            "anthropic" if anthropic_vendor(h) => "always",
-            "ollama" | "lmstudio" => "per-model",
-            _ if h.account.as_ref().and_then(|a| a.tools) == Some(Tools::On) => "opt-in",
-            _ => "none",
-        },
+        Runner::Http(h) => super::toolloop::tools_projection(h),
         Runner::Cli(c) => match c.r#type.as_str() {
             "claude" | "codex" | "gemini" => "always",
             _ => "none",
@@ -1786,6 +1795,7 @@ pub fn from_spec(spec: &super::protocol::RunnerSpec, id: Option<&str>) -> Runner
             api_key: Some(spec.api_key.clone().unwrap_or_else(|| REDACTED.to_string())),
             models,
             account: spec_account(spec),
+            socket: None,
         });
     }
 
@@ -2150,6 +2160,7 @@ mod tests {
             api_key: None,
             models: vec![],
             account: None,
+            socket: None,
         })
     }
 
@@ -2655,6 +2666,7 @@ mod tests {
             api_key: Some(secret.into()),
             models: vec![],
             account: None,
+            socket: None,
         })
     }
 

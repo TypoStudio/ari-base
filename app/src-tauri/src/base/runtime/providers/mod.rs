@@ -321,7 +321,11 @@ pub(crate) async fn complete(
     impl DeltaSink for Nowhere {
         fn text(&mut self, _delta: &str) {}
     }
-    http::HttpDialect::of_runner(runner).turn(req, &mut Nowhere, cancel).await
+    let runner = tokio::select! {
+        live = super::managed_http::live(runner) => live.map_err(ModelError::Transport)?,
+        () = cancel.cancelled() => return Err(ModelError::Cancelled),
+    };
+    http::HttpDialect::of_runner(&runner).turn(req, &mut Nowhere, cancel).await
 }
 
 /// Plan §2.4: a server's call id is echoed back to it only if it is `^[A-Za-z0-9_.:-]{1,128}$`.

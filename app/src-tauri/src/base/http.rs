@@ -23,6 +23,17 @@ pub fn builder() -> reqwest::ClientBuilder {
     reqwest::Client::builder().user_agent(user_agent())
 }
 
+/// `builder` sending every request over the Unix socket `socket`, when there is one: a server the
+/// app runs itself (`runtime::managed_http`). No proxy is consulted for it — reqwest ignores the
+/// proxy settings once a socket is set, and they are switched off here as well.
+pub fn over_socket(builder: reqwest::ClientBuilder, socket: Option<&std::path::Path>) -> reqwest::ClientBuilder {
+    match socket {
+        #[cfg(unix)]
+        Some(socket) => builder.no_proxy().unix_socket(socket),
+        _ => builder,
+    }
+}
+
 /// A client for the call sites that have no error path for a failed build.
 ///
 /// `build` only fails when the TLS backend cannot be initialised, which is a broken build rather

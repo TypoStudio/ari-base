@@ -115,6 +115,7 @@ dependencies = [
  "chrono",
  "ecdsa",
  "elliptic-curve",
+ "flate2",
  "fs2",
  "futures",
  "hkdf 0.12.4",

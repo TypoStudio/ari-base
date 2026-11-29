@@ -31,6 +31,8 @@ pub(crate) struct HttpDialect {
     api_key: Option<String>,
     /// How long the server may send nothing — before the answer's head, and between chunks.
     silence: Duration,
+    /// The Unix socket of a server the app runs (`managed_http`); `base_url` then only names paths.
+    socket: Option<std::path::PathBuf>,
 }
 
 /// The dialect a runner of this type speaks — `sessions::run_path_of`'s answer, the one place it is
@@ -50,11 +52,14 @@ impl HttpDialect {
             base_url: base_url.to_string(),
             api_key: api_key.filter(|k| !k.is_empty()).map(str::to_string),
             silence: limits::MODEL_SILENCE,
+            socket: None,
         }
     }
 
     pub(crate) fn of_runner(runner: &HttpRunner) -> HttpDialect {
-        HttpDialect::new(dialect_of(runner), &runner.base_url, runner.api_key.as_deref())
+        let mut http = HttpDialect::new(dialect_of(runner), &runner.base_url, runner.api_key.as_deref());
+        http.socket = runner.socket.clone();
+        http
     }
 
     /// For tests: a shorter model silence than [`limits::MODEL_SILENCE`].
@@ -97,11 +102,12 @@ impl HttpDialect {
         if cancel.is_cancelled() {
             return Err(ModelError::Cancelled);
         }
-        let client = crate::http::builder()
-            .connect_timeout(CONNECT_TIMEOUT)
-            .redirect(reqwest::redirect::Policy::none())
-            .build()
-            .map_err(|e| ModelError::Transport(e.to_string()))?;
+        let client = crate::http::over_socket(
+            crate::http::builder().connect_timeout(CONNECT_TIMEOUT).redirect(reqwest::redirect::Policy::none()),
+            self.socket.as_deref(),
+        )
+        .build()
+        .map_err(|e| ModelError::Transport(e.to_string()))?;
         let sent = self.request(&client, req).send();
         let mut response = tokio::select! {
             biased;

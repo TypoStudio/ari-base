@@ -19,9 +19,15 @@ test('brand.json decides when ARI_MODULES is unset', () => {
 })
 
 test('ARI_MODULES overrides brand.json', () => {
-  assert.deepEqual(resolve({ ARI_MODULES: 'all' }, brandWith([])), ['servers', 'standalone'])
+  assert.deepEqual(resolve({ ARI_MODULES: 'all' }, brandWith([])), ['servers', 'standalone', 'localmodel'])
   assert.deepEqual(resolve({ ARI_MODULES: 'none' }, brandWith(['servers'])), [])
   assert.deepEqual(resolve({ ARI_MODULES: 'servers' }, brandWith([])), ['servers'])
+})
+
+test('localmodel needs no other module and goes with the others', () => {
+  assert.deepEqual(fromEnv('localmodel'), ['localmodel'])
+  assert.deepEqual(resolve({}, brandWith(['localmodel', 'servers'])), ['servers', 'localmodel'])
+  assert.deepEqual(pages(['localmodel']), pages([]))
 })
 
 test('an unknown module, a missing dependency or a malformed list is refused', () => {

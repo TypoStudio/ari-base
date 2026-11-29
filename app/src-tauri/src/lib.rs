@@ -17,7 +17,7 @@ pub mod base;
 pub mod notes;
 
 pub use base::{
-    auth, capabilities, command_names, commands_settings, crypto, feature, http, logbuf, metrics, runtime, shell,
+    auth, capabilities, command_names, commands_settings, crypto, download, feature, http, logbuf, metrics, runtime, shell,
     state, storage, transport, tray, ui_update, updater,
 };
 
@@ -30,6 +30,8 @@ mod acl_tests;
 pub static APP_FEATURE: &feature::AppFeature = &notes::FEATURE;
 #[cfg(feature = "standalone")]
 pub use base::standalone;
+#[cfg(feature = "localmodel")]
+pub use base::localmodel;
 
 use tauri::{AppHandle, Manager, RunEvent};
 #[cfg(feature = "servers")]
@@ -467,6 +469,16 @@ pub fn run() {
             standalone::commands::standalone_card_state,
             #[cfg(feature = "standalone")]
             standalone::commands::standalone_renew_login,
+            #[cfg(feature = "localmodel")]
+            localmodel::commands::localmodel_status,
+            #[cfg(feature = "localmodel")]
+            localmodel::commands::localmodel_download,
+            #[cfg(feature = "localmodel")]
+            localmodel::commands::localmodel_cancel,
+            #[cfg(feature = "localmodel")]
+            localmodel::commands::localmodel_remove,
+            #[cfg(feature = "localmodel")]
+            localmodel::commands::localmodel_stop,
         ]))
         .setup(|app| {
             // Resolved before the store so a failure here is reported once rather than twice;
@@ -807,6 +819,10 @@ pub fn run() {
             // IST-86-5. Before the windows, so a restored session can wait for its server.
             #[cfg(feature = "standalone")]
             standalone::setup(app.handle());
+            // Before the windows: a server a run that died left is ended, and the runner type is
+            // known before any conversation can call it.
+            #[cfg(feature = "localmodel")]
+            localmodel::setup(app.handle());
 
             // IST-86-3. The windows, last: nothing above needs them, and a store that refused has
             // already been recorded for the tray to say so. Before the deep links, so a link that
@@ -848,6 +864,10 @@ pub fn run() {
             #[cfg(feature = "standalone")]
             if let RunEvent::Exit = event {
                 standalone::stop_on_exit(app);
+            }
+            #[cfg(feature = "localmodel")]
+            if let RunEvent::Exit = event {
+                localmodel::stop_on_exit(app);
             }
             // Closing the last window, or hiding the settings window, leaves zero visible windows,
             // which would otherwise end the process. Quit (`app.exit`) carries a code and is let

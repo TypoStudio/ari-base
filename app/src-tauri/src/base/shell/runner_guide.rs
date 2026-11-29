@@ -31,6 +31,18 @@ pub struct RunnerStatus {
     /// The name of what probing found, when all it found is a server answering only that it wants a
     /// key (a local API proxy): the guide names it. A preset's display name, never an address.
     pub needs_key: Option<String>,
+    /// A built-in model the settings window can download here: only in a build with the `localmodel`
+    /// module, on a machine it supports, while none is installed (`localmodel::offer`).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub built_in_model: Option<BuiltInModel>,
+}
+
+/// The built-in model the guide may point to: the one the settings window would recommend.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BuiltInModel {
+    pub label: String,
+    pub bytes: u64,
 }
 
 /// Whether `runner` can be used without asking the probe: an HTTP runner (probing finds only the
@@ -91,7 +103,11 @@ pub fn at_launch(app: &AppHandle) {
 pub async fn runner_guide_status(app: AppHandle) -> Result<RunnerStatus, String> {
     let stored = stored_runners(&app).await?;
     let found = probe::probe_all().await;
-    Ok(RunnerStatus { usable: any_usable(&stored, &found), needs_key: needs_key(&found) })
+    #[cfg(feature = "localmodel")]
+    let built_in_model = crate::localmodel::offer(&app).map(|m| BuiltInModel { label: m.label.into(), bytes: m.bytes });
+    #[cfg(not(feature = "localmodel"))]
+    let built_in_model = None;
+    Ok(RunnerStatus { usable: any_usable(&stored, &found), needs_key: needs_key(&found), built_in_model })
 }
 
 /// Closes the guide: its 나중에 button, and after it has led to the settings window. Acts on the
@@ -153,10 +169,15 @@ mod tests {
 
     #[test]
     fn the_status_is_camel_case_and_carries_no_address() {
-        let status = RunnerStatus { usable: false, needs_key: Some("Local API proxy".into()) };
+        let status = RunnerStatus { usable: false, needs_key: Some("Local API proxy".into()), built_in_model: None };
         assert_eq!(
             serde_json::to_value(&status).unwrap(),
             serde_json::json!({ "usable": false, "needsKey": "Local API proxy" })
+        );
+        let offered = RunnerStatus { built_in_model: Some(BuiltInModel { label: "Gemma 4 E4B".into(), bytes: 5_154_941_280 }), ..status };
+        assert_eq!(
+            serde_json::to_value(&offered).unwrap(),
+            serde_json::json!({ "usable": false, "needsKey": "Local API proxy", "builtInModel": { "label": "Gemma 4 E4B", "bytes": 5_154_941_280u64 } })
         );
     }
 

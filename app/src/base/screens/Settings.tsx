@@ -40,7 +40,8 @@ import {
   Trash2,
 } from 'lucide-react'
 import type { Account, AddAccount, AppApi, SettingsView } from '../platform/api'
-import { ErrorNotice, Loading, PageHead, SectionTitle, useAction, useResource, useWords } from '../ui'
+import { ErrorNotice, hasModule, Loading, PageHead, SectionTitle, useAction, useResource, useWords } from '../ui'
+import { LocalModel } from './LocalModel'
 
 type Section = 'general' | 'accounts' | 'updates' | 'storage'
 export function Settings({ api }: { api: AppApi }) {
@@ -270,6 +271,7 @@ function Accounts({ api, active }: { api: AppApi; active: boolean }) {
           onDismiss={() => setReady(false)}
         />
       )}
+      {hasModule('localmodel') && <LocalModel api={api} onChanged={() => void resource.refresh()} />}
       <AccountSettings
         accounts={(value?.accounts ?? []).map((a) => (tests[a.id] ? { ...a, test: tests[a.id] } : a))}
         isLoading={resource.loading}

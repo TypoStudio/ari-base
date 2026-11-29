@@ -6,7 +6,7 @@ import { Icon, type IconType } from '@astryxdesign/core/Icon'
 import { Spinner } from '@astryxdesign/core/Spinner'
 import { Text } from '@astryxdesign/core/Text'
 /** Whether this build carries an optional module (scripts/modules.mjs). */
-export const hasModule = (name: 'servers' | 'standalone') => __MODULES__.includes(name)
+export const hasModule = (name: 'servers' | 'standalone' | 'localmodel') => __MODULES__.includes(name)
 /** The screens' language, set once by `App`. The app's own: the app's screens need no agent package for it. */
 const LangContext = createContext<'ko' | 'en'>('en')
 export const LangProvider = LangContext.Provider
@@ -35,6 +35,12 @@ const known: Record<string, [string, string]> = {
   runner_required: ['먼저 설정에서 에이전트를 연결하십시오.', 'Set up a runner in Settings first.'],
   not_found: ['찾을 수 없습니다. 목록을 새로 고치십시오.', 'It is no longer there. Refresh the list.'],
   unavailable: ['저장소를 열 수 없습니다.', 'Storage cannot open.'],
+  UNSUPPORTED: ['이 컴퓨터에서는 내장 모델을 쓸 수 없습니다.', 'The built-in model cannot run on this computer.'],
+  UNKNOWN_MODEL: ['알 수 없는 모델입니다. 목록을 새로 고치십시오.', 'Unknown model. Refresh the list.'],
+  TOO_LARGE: ['이 모델은 이 컴퓨터의 RAM 에 비해 너무 큽니다.', 'This model is too large for this computer’s RAM.'],
+  NO_SPACE: ['디스크 공간이 모자랍니다. 공간을 비운 뒤 다시 시도하십시오.', 'Not enough disk space. Free some up and try again.'],
+  BUSY: ['다른 작업이 진행 중입니다. 잠시 뒤 다시 시도하십시오.', 'Something else is in progress. Try again in a moment.'],
+  FAILED: ['작업을 마치지 못했습니다. 다시 시도하십시오.', 'It could not be finished. Try again.'],
   STORAGE_KEY_LOST: [
     '저장소 키를 찾을 수 없습니다. 저장소 복구 항목을 확인하십시오.',
     'The storage key is missing. See storage recovery.',

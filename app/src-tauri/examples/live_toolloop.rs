@@ -118,7 +118,7 @@ async fn main() {
     });
     runners::save(
         ctx.as_ref(),
-        &[Runner::Http(HttpRunner { id: "rnr_live".into(), r#type: kind.clone(), name: "live".into(), base_url, api_key, models: vec![], account })],
+        &[Runner::Http(HttpRunner { id: "rnr_live".into(), r#type: kind.clone(), name: "live".into(), base_url, api_key, models: vec![], account, socket: None })],
     )
     .await
     .expect("runner");

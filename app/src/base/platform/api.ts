@@ -9,8 +9,8 @@ import type {
 } from '@ari/agent-ui'
 import type { AgentSide, MiniChatTopic } from '@ari/agent-ui'
 import type { ConfirmView, DeploymentView, SettingsView, UpdateStatusView, LogLine } from './dto'
-import type { StandaloneView } from './dto'
-export type { AgentSide, ConfirmView, DeploymentView, SettingsView, UpdateStatusView, LogLine, StandaloneView, WorkspaceFolderView }
+import type { LocalModelStatus, StandaloneView } from './dto'
+export type { AgentSide, ConfirmView, DeploymentView, SettingsView, UpdateStatusView, LogLine, StandaloneView, LocalModelStatus, WorkspaceFolderView }
 export const BUNDLED_ORIGIN = 'app://bundled' as const
 export type Dispose = () => void
 export interface SubjectChat {
@@ -80,6 +80,8 @@ export interface RunnerStatusView {
   usable: boolean
   /** What probing found, when all it found is a server that wants a key. */
   needsKey: string | null
+  /** The built-in model the settings window could download here (the localmodel module). */
+  builtInModel?: { label: string; bytes: number }
 }
 export interface OpenWindowOptions {
   /** Settings only: the section to show. */
@@ -172,6 +174,12 @@ export interface AppApi {
   standaloneReveal(): Promise<void>
   standaloneDeleteData(): Promise<StandaloneView>
   standaloneDeletePackage(): Promise<StandaloneView>
+  /** The localmodel module's (settings window only): each answers the status after it. */
+  localModelStatus(): Promise<LocalModelStatus>
+  localModelDownload(id: string): Promise<LocalModelStatus>
+  localModelCancel(): Promise<LocalModelStatus>
+  localModelRemove(): Promise<LocalModelStatus>
+  localModelStop(): Promise<LocalModelStatus>
   openLink(url: string): Promise<void>
   openWindow(window: AppWindow, options?: OpenWindowOptions): Promise<void>
   /**
