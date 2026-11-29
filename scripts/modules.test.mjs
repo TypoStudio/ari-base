@@ -44,8 +44,8 @@ test('brand.json "launch" and "pickerAgent": the feature and the agent entry by 
   assert.throws(() => serverChoices([], brandAt({ launch: 'servers' })), /need the "servers" module/)
   assert.throws(() => serverChoices(['servers'], brandAt({ launch: 'home' })), /"launch": "home" is not/)
   assert.throws(() => serverChoices(['servers'], brandAt({ pickerAgent: 'no' })), /"pickerAgent": "no" is not true or false/)
-  // The template's own brand.json launches into its feature.
-  assert.equal(serverChoices(resolve({}), join(root, 'brand.json')).launch, 'feature')
+  // This tree's own brand.json passes with its own modules.
+  assert.ok(['feature', 'servers'].includes(serverChoices(resolve({}), join(root, 'brand.json')).launch))
 })
 
 test('the pages follow the modules, the app feature\'s (the launch page) first', () => {

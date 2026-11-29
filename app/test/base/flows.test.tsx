@@ -28,14 +28,17 @@ describe('bundled screen flows', () => {
     expect(f.calls.some((c) => c.name === 'openStandalone')).toBe(true)
   })
   it('offers the agent on the picker unless brand.json "pickerAgent" leaves it out', async () => {
-    show('home')
-    await screen.findByText('No saved servers')
-    expect(screen.getByRole('heading', { name: 'Talk to your agent' })).toBeTruthy()
-    expect(screen.getByRole('button', { name: 'Agent' })).toBeTruthy()
-    cleanup()
     const brand = __BRAND__
-    ;(globalThis as { __BRAND__?: unknown }).__BRAND__ = { ...brand, pickerAgent: false }
+    const withPickerAgent = (pickerAgent: boolean) =>
+      ((globalThis as { __BRAND__?: unknown }).__BRAND__ = { ...brand, pickerAgent })
     try {
+      withPickerAgent(true)
+      show('home')
+      await screen.findByText('No saved servers')
+      expect(screen.getByRole('heading', { name: 'Talk to your agent' })).toBeTruthy()
+      expect(screen.getByRole('button', { name: 'Agent' })).toBeTruthy()
+      cleanup()
+      withPickerAgent(false)
       show('home')
       await screen.findByText('No saved servers')
       expect(screen.queryByRole('heading', { name: 'Talk to your agent' })).toBeNull()
