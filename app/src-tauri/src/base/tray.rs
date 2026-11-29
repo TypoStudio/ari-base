@@ -477,23 +477,29 @@ mod tests {
 
     #[test]
     fn menu_entries_lists_the_app_level_items_in_order() {
+        let mut feature_row = vec![(crate::feature::app().label.into(), crate::feature::app().name.ko.into(), true)];
+        // A feature out of the menus has no row (`a_feature_out_of_the_menus_has_no_tray_row`).
+        feature_row.retain(|_| crate::feature::app().in_menus);
         assert_eq!(
             tuples(&two_servers()),
-            vec![
-                ("open-window".into(), "창 열기".into(), true),
-                (crate::feature::app().label.into(), crate::feature::app().name.ko.into(), true),
-                ("agent".into(), "대화".into(), true),
-                #[cfg(feature = "servers")]
-                ("servers".into(), "서버 목록".into(), true),
-                ("jobs-running".into(), "실행 중 작업 0건".into(), false),
-                ("stop-all".into(), "전체 작업 중단".into(), true),
-                ("update-check".into(), "업데이트 확인".into(), true),
-                ("logs".into(), "활동 로그".into(), true),
-                ("settings".into(), "설정".into(), true),
-                // RLY-5-81. A label, so it is disabled; its text is whichever build this is.
-                ("version".into(), version_label(), false),
-                ("quit".into(), "종료".into(), true),
+            [
+                vec![("open-window".into(), "창 열기".into(), true)],
+                feature_row,
+                vec![
+                    ("agent".into(), "대화".into(), true),
+                    #[cfg(feature = "servers")]
+                    ("servers".into(), "서버 목록".into(), true),
+                    ("jobs-running".into(), "실행 중 작업 0건".into(), false),
+                    ("stop-all".into(), "전체 작업 중단".into(), true),
+                    ("update-check".into(), "업데이트 확인".into(), true),
+                    ("logs".into(), "활동 로그".into(), true),
+                    ("settings".into(), "설정".into(), true),
+                    // RLY-5-81. A label, so it is disabled; its text is whichever build this is.
+                    ("version".into(), version_label(), false),
+                    ("quit".into(), "종료".into(), true),
+                ],
             ]
+            .concat()
         );
     }
 
