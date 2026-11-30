@@ -2,6 +2,7 @@ import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testi
 import { describe, expect, it, vi } from 'vitest'
 import { App, type ScreenName } from '../../src/base/App'
 import { createFakeApi, type FakeState } from '../../src/base/platform/fake'
+import type { StandaloneView } from '../../src/base/platform/api'
 import { setModules } from './modules'
 function show(page: ScreenName, state: FakeState = 'empty') {
   const fake = createFakeApi({ lang: 'en', state, stepMs: 0 })
@@ -485,6 +486,75 @@ describe('bundled screen flows', () => {
     render(<App api={api} lang="en" screen="standalone" />)
     await click('Open the link')
     await waitFor(() => expect(f.calls).toContainEqual({ name: 'openLink', args: url }))
+  })
+  it('shows every phase of the work while it is under way, with why the buttons wait', async () => {
+    const installing = 'The server starts by itself once installed.'
+    const starting = 'You can open it once the server is ready.'
+    const cases: [Partial<StandaloneView>, string, number | null, string | null, string][] = [
+      [{ installing: true, progress: null }, 'Preparing the install', null, null, installing],
+      [
+        { installing: true, progress: { phase: 'downloading', done: 24_600_000, total: 61_500_000 } },
+        'Downloading',
+        40,
+        '24.6 MB / 61.5 MB',
+        installing,
+      ],
+      [{ installing: true, progress: { phase: 'verifying', done: 61, total: 61 } }, 'Verifying signature', 100, null, installing],
+      [{ installing: true, progress: { phase: 'unpacking', done: 1, total: 4 } }, 'Unpacking', 25, null, installing],
+      [
+        { installed: true, status: { state: 'starting', stage: 'data-init', label: { ko: '데이터 준비 중…', en: 'Preparing the data…' } } },
+        'Starting the server',
+        null,
+        'Preparing the data…',
+        starting,
+      ],
+      [
+        { installed: true, status: { state: 'starting', stage: 'seed', label: { ko: '초기 데이터 추가 중…' } } },
+        'Starting the server',
+        null,
+        '초기 데이터 추가 중…',
+        starting,
+      ],
+      [
+        { installed: true, status: { state: 'starting', stage: 'not-named' } },
+        'Starting the server',
+        null,
+        'The first start takes a little longer.',
+        starting,
+      ],
+      [{ installed: true, status: { state: 'starting' } }, 'Starting the server', null, 'The first start takes a little longer.', starting],
+      [{ installed: true, status: { state: 'stopping' } }, 'Stopping', null, null, 'Wait for the server to stop.'],
+      [{ installed: true, deleting: true }, 'Deleting', null, null, 'Wait for the deletion to finish.'],
+    ]
+    for (const [view, title, percent, detail, wait] of cases) {
+      const f = createFakeApi({ lang: 'en', state: 'empty', stepMs: 0 })
+      const api = { ...f.api, standaloneStatus: async () => ({ ...(await f.api.standaloneStatus()), ...view }) }
+      render(<App api={api} lang="en" screen="standalone" />)
+      const bar = await screen.findByRole('progressbar', { name: title })
+      expect(bar.getAttribute('aria-valuenow'), title).toBe(percent === null ? null : String(percent))
+      if (detail) screen.getByText(detail)
+      screen.getByText(wait)
+      for (const button of ['Install', 'Start', 'Check for updates']) {
+        const found = screen.queryByRole('button', { name: button })
+        if (found) expect(found.hasAttribute('disabled') || found.getAttribute('aria-disabled') === 'true', button).toBe(true)
+      }
+      cleanup()
+    }
+  })
+  it('shows the server’s Korean words on a Korean page', async () => {
+    const f = createFakeApi({ lang: 'ko', state: 'starting', stepMs: 0 })
+    render(<App api={f.api} lang="ko" screen="standalone" />)
+    await screen.findByRole('progressbar', { name: '서버를 시작하는 중입니다' })
+    screen.getByText('데이터 준비 중…')
+    screen.getByText('서버가 준비되면 열 수 있습니다.')
+  })
+  it('shows nothing under way once the server is up or has failed', async () => {
+    for (const state of ['running', 'error', 'ready'] as const) {
+      show('standalone', state)
+      await screen.findByRole('heading', { name: 'Standalone server' })
+      expect(screen.queryByRole('progressbar'), state).toBeNull()
+      cleanup()
+    }
   })
   it('renders Korean screens with the build-time product name', async () => {
     const f = createFakeApi({ lang: 'ko', state: 'empty' })

@@ -20,6 +20,7 @@ export type FakeState =
   | 'error'
   | 'storage-lost'
   | 'installing'
+  | 'starting'
   | 'running'
   | 'expired'
 export function createFakeApi(
@@ -95,20 +96,22 @@ export function createFakeApi(
     ui: { state: 'notChecked' },
   }
   let standalone: StandaloneView = {
-    installed: ['ready', 'running', 'error'].includes(state),
+    installed: ['ready', 'starting', 'running', 'error'].includes(state),
     version: '0.0.0',
     status:
       state === 'running'
         ? { state: 'running', origin: 'http://127.0.0.1:23456', version: '0.0.0' }
-        : state === 'error'
-          ? {
-              state: 'failed',
-              code: 'OFFLINE',
-              message: ko ? '서버를 시작하지 못했습니다.' : 'The server could not start.',
-            }
-          : { state: 'stopped' },
+        : state === 'starting'
+          ? { state: 'starting', stage: 'data-init', label: { ko: '데이터 준비 중…', en: 'Preparing the data…' } }
+          : state === 'error'
+            ? {
+                state: 'failed',
+                code: 'OFFLINE',
+                message: ko ? '서버를 시작하지 못했습니다.' : 'The server could not start.',
+              }
+            : { state: 'stopped' },
     installing: state === 'installing',
-    progress: state === 'installing' ? { phase: 'downloading', done: 40, total: 100 } : null,
+    progress: state === 'installing' ? { phase: 'downloading', done: 24_600_000, total: 61_500_000 } : null,
     packageDir: 'standalone/package',
     dataDir: 'standalone/data',
     dataExists: true,

@@ -471,11 +471,11 @@ mod tests {
         let running_on = |port: u16| Status::Running { origin: format!("http://127.0.0.1:{port}"), version: "0.1.0".into() };
         let mut running = None;
         let mut step = |now: Status| origin_left(&mut running, &now);
-        assert_eq!(step(Status::Starting { stage: None }), None);
+        assert_eq!(step(Status::Starting { stage: None, label: None }), None);
         assert_eq!(step(running_on(23456)), None);
         assert_eq!(step(running_on(23456)), None, "the same run, seen again");
         assert_eq!(step(Status::Crashed { message: String::new() }), Some("http://127.0.0.1:23456".into()));
-        assert_eq!(step(Status::Starting { stage: None }), None);
+        assert_eq!(step(Status::Starting { stage: None, label: None }), None);
         assert_eq!(step(running_on(23456)), None);
         assert_eq!(step(Status::Stopping), Some("http://127.0.0.1:23456".into()));
         assert_eq!(step(running_on(23456)), None);

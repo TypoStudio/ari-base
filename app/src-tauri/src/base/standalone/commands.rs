@@ -450,8 +450,8 @@ mod tests {
         assert_eq!(card_state(false, false, false, &Status::Stopped), "notInstalled");
         assert_eq!(card_state(false, true, false, &Status::Stopped), "installing");
         assert_eq!(card_state(true, true, false, &running), "installing", "an update in progress");
-        assert_eq!(card_state(true, false, false, &Status::Starting { stage: None }), "starting", "the first start itself");
-        let staged = Status::Starting { stage: Some("data-init".into()) };
+        assert_eq!(card_state(true, false, false, &Status::Starting { stage: None, label: None }), "starting", "the first start itself");
+        let staged = Status::Starting { stage: Some("data-init".into()), label: None };
         assert_eq!(card_state(true, false, false, &staged), "starting", "a stage changes nothing here");
         assert_eq!(card_state(true, false, false, &Status::Stopping), "stopping");
         assert_eq!(card_state(true, false, false, &running), "running");

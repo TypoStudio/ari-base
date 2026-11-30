@@ -65,7 +65,7 @@ function Gallery() {
               label={lang === 'ko' ? '상태' : 'State'}
               value={state}
               onChange={(s) => setState(s as FakeState)}
-              options={['ready', 'empty', 'no-runner', 'error', 'storage-lost', 'installing', 'running', 'expired'].map((value) => ({
+              options={['ready', 'empty', 'no-runner', 'error', 'storage-lost', 'installing', 'starting', 'running', 'expired'].map((value) => ({
                 value,
                 label: value,
               }))}

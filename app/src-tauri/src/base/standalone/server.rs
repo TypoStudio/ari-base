@@ -73,11 +73,13 @@ pub struct Ready {
 #[serde(tag = "state", rename_all = "camelCase")]
 pub enum Status {
     Stopped,
-    /// `stage` is the server's latest `progress` line, for the page to name what it is doing. None
-    /// until the first one.
+    /// `stage` is the server's latest `progress` line, for the page to name what it is doing, and
+    /// `label` the words that line gave for it. None until the first one, or when it gave none.
     Starting {
         #[serde(skip_serializing_if = "Option::is_none")]
         stage: Option<String>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        label: Option<StageLabel>,
     },
     #[serde(rename_all = "camelCase")]
     Running { origin: String, version: String },
@@ -86,6 +88,33 @@ pub enum Status {
     Failed { code: String, message: String },
     /// It was running and went away by itself.
     Crashed { message: String },
+}
+
+/// What a `progress` line calls its stage, in the page's languages (run contract §2). The app
+/// cannot know a server's stages, so the server names them; a language it leaves out falls back to
+/// the other on the page, and a stage with no words at all to the page's own general text.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct StageLabel {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub ko: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub en: Option<String>,
+}
+
+/// Longer than any status line needs; a label past it is cut, not refused.
+const LABEL_MAX_CHARS: usize = 120;
+
+impl StageLabel {
+    /// The `label` of a `progress` event: `{ "ko"?: string, "en"?: string }`. Anything else in it,
+    /// and a label with neither, is no label.
+    fn of(event: &Value) -> Option<StageLabel> {
+        let words = |lang: &str| {
+            let text = event.get("label")?.get(lang)?.as_str()?.trim();
+            (!text.is_empty()).then(|| text.chars().take(LABEL_MAX_CHARS).collect::<String>())
+        };
+        let label = StageLabel { ko: words("ko"), en: words("en") };
+        (label.ko.is_some() || label.en.is_some()).then_some(label)
+    }
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -235,7 +264,7 @@ impl Supervisor {
     /// Spawns the server and waits for its `ready` line. The caller keeps this to one at a time.
     pub async fn start(self: &Arc<Self>, spec: ServerSpec) -> Result<Ready, StartError> {
         self.stopping.store(false, Ordering::SeqCst);
-        self.status.send_replace(Status::Starting { stage: None });
+        self.status.send_replace(Status::Starting { stage: None, label: None });
         let (settled_tx, settled_rx) = oneshot::channel();
         if let Err(error) = self.spawn(spec, settled_tx) {
             self.status.send_replace(Status::Failed {
@@ -351,9 +380,11 @@ impl Supervisor {
             Some("progress") => {
                 // Only while starting: a stop already under way is not undone by a late line.
                 let stage = event.get("stage").and_then(Value::as_str).map(str::to_string);
+                let label = StageLabel::of(&event);
                 self.status.send_if_modified(|status| match status {
-                    Status::Starting { stage: current } if *current != stage => {
+                    Status::Starting { stage: current, label: said } if *current != stage || *said != label => {
                         *current = stage;
+                        *said = label;
                         true
                     }
                     _ => false,
@@ -628,7 +659,7 @@ done
         let starting = Arc::clone(&sup);
         let start = tokio::spawn(async move { starting.start(spec).await });
 
-        let stage = |s: &Status| matches!(s, Status::Starting { stage: Some(stage) } if stage == "db-start");
+        let stage = |s: &Status| matches!(s, Status::Starting { stage: Some(stage), .. } if stage == "db-start");
         tokio::time::timeout(Duration::from_secs(5), changed.wait_for(stage)).await.unwrap().unwrap();
         assert_eq!(
             serde_json::to_value(sup.status()).unwrap(),
@@ -640,6 +671,40 @@ done
         start.await.unwrap().unwrap();
         assert!(matches!(sup.status(), Status::Running { .. }), "ready replaces the stage");
         sup.stop().await;
+    }
+
+    /// The server names its own stages (run contract §2): the page shows those words, and the
+    /// next line's, or nothing of a line that gave none.
+    #[test]
+    fn a_stage_carries_the_servers_own_words_to_the_page() {
+        let sup = Supervisor::new();
+        sup.status.send_replace(Status::Starting { stage: None, label: None });
+        let say = |line: &str| {
+            sup.on_line(line, &mut None, &mut None);
+            serde_json::to_value(sup.status()).unwrap()
+        };
+        assert_eq!(
+            say(r#"{"event":"progress","stage":"db-init","label":{"ko":"데이터베이스 준비 중…","en":"Preparing the database…"}}"#),
+            json!({ "state": "starting", "stage": "db-init", "label": { "ko": "데이터베이스 준비 중…", "en": "Preparing the database…" } }),
+            "what the page polls"
+        );
+        assert_eq!(
+            say(r#"{"event":"progress","stage":"listen","label":{"en":"  Starting  ","fr":"Démarrage"}}"#),
+            json!({ "state": "starting", "stage": "listen", "label": { "en": "Starting" } }),
+            "one language is enough; others are not kept"
+        );
+        assert_eq!(
+            say(r#"{"event":"progress","stage":"seed"}"#),
+            json!({ "state": "starting", "stage": "seed" }),
+            "a stage without words does not keep the last stage's"
+        );
+        for junk in [r#""Starting""#, r#"{"ko":"","en":7}"#, r#"null"#, r#"["Starting"]"#] {
+            let line = format!(r#"{{"event":"progress","stage":"seed","label":{junk}}}"#);
+            assert_eq!(say(&line), json!({ "state": "starting", "stage": "seed" }), "{junk} is no label");
+        }
+        let long = "가".repeat(LABEL_MAX_CHARS + 50);
+        let said = say(&format!(r#"{{"event":"progress","stage":"seed","label":{{"ko":"{long}"}}}}"#));
+        assert_eq!(said["label"]["ko"].as_str().unwrap().chars().count(), LABEL_MAX_CHARS, "cut, not refused");
     }
 
     /// A server that says nothing until `ready`: the page has only its general message to show.
@@ -654,7 +719,7 @@ done
 
         let is_starting = |s: &Status| matches!(s, Status::Starting { .. });
         tokio::time::timeout(Duration::from_secs(5), changed.wait_for(is_starting)).await.unwrap().unwrap();
-        assert_eq!(sup.status(), Status::Starting { stage: None });
+        assert_eq!(sup.status(), Status::Starting { stage: None, label: None });
         assert_eq!(
             serde_json::to_value(sup.status()).unwrap(),
             json!({ "state": "starting" }),
@@ -683,7 +748,7 @@ done
         let start = tokio::spawn(async move { starting.start(spec).await });
         let is_starting = |s: &Status| matches!(s, Status::Starting { .. });
         tokio::time::timeout(Duration::from_secs(5), changed.wait_for(is_starting)).await.unwrap().unwrap();
-        assert_eq!(sup.status(), Status::Starting { stage: None });
+        assert_eq!(sup.status(), Status::Starting { stage: None, label: None });
         sup.send(json!({ "cmd": "go on" })).await.unwrap();
         start.await.unwrap().unwrap();
         sup.stop().await;

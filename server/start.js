@@ -36,7 +36,14 @@ const mark = (name) => (timings[name] = Math.round(performance.now() - t0));
 // stdout carries only one-line JSON events for the app; everything else goes to the log file.
 const writeStdout = process.stdout.write.bind(process.stdout);
 const emit = (event, fields = {}) => writeStdout(JSON.stringify({ event, ...fields }) + "\n");
-const progress = (stage) => emit("progress", { stage });
+// What the server is doing on its way to `ready`, in its own words for the app's page (run contract
+// §2): the app cannot know a server's stages.
+const STAGES = {
+  "data-init": { ko: "데이터 준비 중…", en: "Preparing the data…" },
+  "data-check": { ko: "데이터 확인 중…", en: "Checking the data…" },
+  listen: { ko: "서버 시작 중…", en: "Starting the server…" },
+};
+const progress = (stage) => emit("progress", { stage, label: STAGES[stage] });
 
 let logStream = null;
 function log(level, ...args) {

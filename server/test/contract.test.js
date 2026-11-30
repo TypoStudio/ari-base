@@ -17,6 +17,9 @@ test("first start, second instance, stop, restart, crash and EOF", async (t) => 
   let ready = await s.settled;
   assert.equal(ready.event, "ready", JSON.stringify(ready));
   assert.deepEqual(s.events.filter((e) => e.event === "progress").map((e) => e.stage), ["data-init", "listen"]);
+  for (const e of s.events.filter((e) => e.event === "progress")) {
+    assert.ok(typeof e.label?.ko === "string" && typeof e.label?.en === "string", `${e.stage} names itself`);
+  }
   assert.ok(s.lines.every((l) => JSON.parse(l)), "stdout carries only JSON lines");
   // The fields the app's `Ready` requires (standalone/server.rs), and the origin it insists on.
   assert.equal(ready.contract, 1);

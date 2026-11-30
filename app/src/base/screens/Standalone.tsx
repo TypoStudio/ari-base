@@ -7,6 +7,8 @@ import { Card } from '@astryxdesign/core/Card'
 import { Collapsible } from '@astryxdesign/core/Collapsible'
 import { Heading } from '@astryxdesign/core/Heading'
 import { Icon } from '@astryxdesign/core/Icon'
+import { ProgressBar } from '@astryxdesign/core/ProgressBar'
+import { Spinner } from '@astryxdesign/core/Spinner'
 import { Text } from '@astryxdesign/core/Text'
 import { TextInput } from '@astryxdesign/core/TextInput'
 import { Download, ExternalLink, FileUp, FolderOpen, HardDrive, History, Play, RefreshCw, RotateCcw, Server, Square, Trash2, X } from 'lucide-react'
@@ -20,15 +22,20 @@ export function Standalone({ api }: { api: AppApi }) {
   const cancelAction = useAction()
   const [remove, setRemove] = useState<'data' | 'package' | null>(null)
   const [path, setPath] = useState('')
+  // The button whose request is still out, to spin while the app answers.
+  const [pressed, setPressed] = useState<string | null>(null)
   const v = resource.value
-  const apply = (fn: () => Promise<StandaloneView>) =>
+  const apply = (key: string, fn: () => Promise<StandaloneView>) =>
     action.run(async () => {
+      setPressed(key)
       resource.setValue(await fn())
       await resource.refresh()
     })
   const busy =
     action.busy || !!v?.installing || !!v?.deleting || v?.status.state === 'starting' || v?.status.state === 'stopping'
   const running = v?.status.state === 'running'
+  const spins = (key: string) => action.busy && pressed === key
+  const work = v ? workOf(v, w, lang) : null
   const phase = v?.deleting
     ? w('삭제 중입니다', 'Deleting')
     : v?.installing
@@ -81,28 +88,29 @@ export function Standalone({ api }: { api: AppApi }) {
             <div className="stack">
               <Badge variant={running ? 'success' : 'neutral'} label={phase} />
               <SectionTitle icon={Server}>{w('단독버전 서버', 'Standalone server')}</SectionTitle>
-              <Text>
-                {v.status.state === 'running'
-                  ? v.status.origin
-                  : w(
-                      '설치 후 바로 시작할 수 있습니다. 별도의 계정이나 데이터베이스는 필요하지 않습니다.',
-                      'Install it, then start. No separate account or database is needed.',
-                    )}
-              </Text>
+              {v.status.state === 'running' ? (
+                <Text>{v.status.origin}</Text>
+              ) : !v.installed && !work ? (
+                <Text>
+                  {w(
+                    '설치 후 바로 시작할 수 있습니다. 별도의 계정이나 데이터베이스는 필요하지 않습니다.',
+                    'Install it, then start. No separate account or database is needed.',
+                  )}
+                </Text>
+              ) : null}
               <Text type="supporting">
                 {w('설치 버전', 'Installed version')}: {v.installed ? v.version : '—'}
               </Text>
-              {v.progress ? (
-                <Text role="status">
-                  {
-                    {
-                      downloading: w('내려받는 중입니다', 'Downloading'),
-                      verifying: w('서명을 확인하는 중입니다', 'Verifying signature'),
-                      unpacking: w('압축을 푸는 중입니다', 'Unpacking'),
-                    }[v.progress.phase]
-                  }{' '}
-                  · {v.progress.total > 0 ? `${Math.floor((v.progress.done / v.progress.total) * 100)}%` : '…'}
-                </Text>
+              {work ? (
+                <div className="stack standalone-work" role="status">
+                  <ProgressBar
+                    label={work.title}
+                    value={work.percent ?? undefined}
+                    isIndeterminate={work.percent === null}
+                    hasValueLabel={work.percent !== null}
+                  />
+                  {work.detail ? <Text type="supporting">{work.detail}</Text> : null}
+                </div>
               ) : null}
               <div className="actions">
                 {!v.installed ? (
@@ -111,7 +119,8 @@ export function Standalone({ api }: { api: AppApi }) {
                     icon={<Icon icon={Download} />}
                     variant="primary"
                     isDisabled={busy || !v.release.compatible || v.release.state === 'noRelease'}
-                    onClick={() => void apply(api.standaloneInstallLatest)}
+                    isLoading={spins('install')}
+                    onClick={() => void apply('install', api.standaloneInstallLatest)}
                   />
                 ) : running ? (
                   <>
@@ -125,7 +134,8 @@ export function Standalone({ api }: { api: AppApi }) {
                       label={w('정지', 'Stop')}
                       icon={<Icon icon={Square} />}
                       isDisabled={busy}
-                      onClick={() => void apply(api.standaloneStop)}
+                      isLoading={spins('stop')}
+                      onClick={() => void apply('stop', api.standaloneStop)}
                     />
                   </>
                 ) : (
@@ -134,7 +144,8 @@ export function Standalone({ api }: { api: AppApi }) {
                     icon={<Icon icon={Play} />}
                     variant="primary"
                     isDisabled={busy}
-                    onClick={() => void apply(api.standaloneStart)}
+                    isLoading={spins('start')}
+                    onClick={() => void apply('start', api.standaloneStart)}
                   />
                 )}
                 {v.installing && (
@@ -154,14 +165,16 @@ export function Standalone({ api }: { api: AppApi }) {
                   label={w('업데이트 확인', 'Check for updates')}
                   icon={<Icon icon={RefreshCw} />}
                   isDisabled={busy}
-                  onClick={() => void apply(api.standaloneCheckUpdate)}
+                  isLoading={spins('check')}
+                  onClick={() => void apply('check', api.standaloneCheckUpdate)}
                 />
                 {v.installed && (v.release.state === 'update' || v.release.state === 'available') && (
                   <Button
                     label={w('업데이트 설치', 'Install update')}
                     icon={<Icon icon={Download} />}
                     isDisabled={busy || !v.release.compatible}
-                    onClick={() => void apply(api.standaloneInstallLatest)}
+                    isLoading={spins('update')}
+                    onClick={() => void apply('update', api.standaloneInstallLatest)}
                   />
                 )}
                 {v.installed && (
@@ -174,6 +187,12 @@ export function Standalone({ api }: { api: AppApi }) {
                   />
                 )}
               </div>
+              {work ? (
+                <div className="standalone-wait">
+                  <Spinner size="sm" />
+                  <Text type="supporting">{work.wait}</Text>
+                </div>
+              ) : null}
               {v.release.state === 'noRelease' && (
                 <Text>{w('아직 배포된 패키지가 없습니다.', 'No package has been published yet.')}</Text>
               )}
@@ -232,7 +251,8 @@ export function Standalone({ api }: { api: AppApi }) {
                   label={w('로컬 파일 설치', 'Install local file')}
                   icon={<Icon icon={FileUp} />}
                   isDisabled={busy || !path.trim()}
-                  onClick={() => void apply(() => api.standaloneInstallLocal(path))}
+                  isLoading={spins('local')}
+                  onClick={() => void apply('local', () => api.standaloneInstallLocal(path))}
                 />
               </div>
             </Collapsible>
@@ -260,9 +280,62 @@ export function Standalone({ api }: { api: AppApi }) {
         onAction={() => {
           const fn = remove === 'data' ? api.standaloneDeleteData : api.standaloneDeletePackage
           setRemove(null)
-          void apply(fn)
+          void apply(remove ?? 'data', fn)
         }}
       />
     </main>
   )
+}
+
+/** What the app is doing for this page, while it does it: the page never looks idle meanwhile. */
+interface Work {
+  title: string
+  /** 0–100, or null when there is nothing to count. */
+  percent: number | null
+  detail?: string
+  /** Why the buttons wait, and what comes next. */
+  wait: string
+}
+const mb = (bytes: number) => `${(bytes / 1_000_000).toFixed(1)} MB`
+function workOf(v: StandaloneView, w: (ko: string, en: string) => string, lang: 'ko' | 'en'): Work | null {
+  const p = v.progress
+  const percent = p && p.total > 0 ? Math.min(100, Math.floor((p.done / p.total) * 100)) : null
+  if (v.deleting) {
+    return {
+      title: w('삭제하는 중입니다', 'Deleting'),
+      percent: null,
+      wait: w('삭제가 끝날 때까지 기다리십시오.', 'Wait for the deletion to finish.'),
+    }
+  }
+  if (v.installing) {
+    const wait = w('설치가 끝나면 서버가 자동으로 시작됩니다.', 'The server starts by itself once installed.')
+    // Before the first byte (asking the release) and after the last (putting the package in place).
+    if (!p) return { title: w('설치를 준비하는 중입니다', 'Preparing the install'), percent: null, wait }
+    const title = {
+      downloading: w('내려받는 중입니다', 'Downloading'),
+      verifying: w('서명을 확인하는 중입니다', 'Verifying signature'),
+      unpacking: w('압축을 푸는 중입니다', 'Unpacking'),
+    }[p.phase]
+    const detail = p.phase === 'downloading' && p.total > 0 ? `${mb(p.done)} / ${mb(p.total)}` : undefined
+    return { title, percent, detail, wait }
+  }
+  if (v.status.state === 'starting') {
+    // The server's own words for its stage: the base cannot know a product's stages.
+    const label = v.status.label
+    return {
+      title: w('서버를 시작하는 중입니다', 'Starting the server'),
+      percent: null,
+      detail:
+        label?.[lang] ?? label?.en ?? label?.ko ?? w('처음 시작할 때는 조금 더 걸립니다.', 'The first start takes a little longer.'),
+      wait: w('서버가 준비되면 열 수 있습니다.', 'You can open it once the server is ready.'),
+    }
+  }
+  if (v.status.state === 'stopping') {
+    return {
+      title: w('정지하는 중입니다', 'Stopping'),
+      percent: null,
+      wait: w('정지가 끝날 때까지 기다리십시오.', 'Wait for the server to stop.'),
+    }
+  }
+  return null
 }

@@ -74,8 +74,11 @@ export interface UpdateStatusView {
 
 export type StandaloneStatus =
   | { state: 'stopped' }
-  /** `stage` is the server's latest step. Absent until the first, and always with package 0.1.0. */
-  | { state: 'starting'; stage?: string }
+  /**
+   * `stage` is the server's latest step, `label` its words for it (run contract §2). Absent until
+   * the first, and always with a package that reports none; `label` only when the server gave one.
+   */
+  | { state: 'starting'; stage?: string; label?: { ko?: string; en?: string } }
   | { state: 'running'; origin: string; version: string }
   | { state: 'stopping' }
   | { state: 'failed'; code: string; message: string }

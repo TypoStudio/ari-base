@@ -423,18 +423,45 @@ fn verify_signature(signature: Option<&str>, archive: &Path, public_key: &str) -
         .map_err(|e| PackageError::Signature(e.to_string()))
 }
 
-fn unpack(archive: &Path, dest: &Path, unpacked: u64, progress: &dyn Fn(Progress)) -> Result<(), PackageError> {
+/// Counts the archive's bytes as the decoder reads them, so the unpack moves with the work instead
+/// of standing still through a large entry.
+struct Counted<'a, R> {
+    inner: R,
+    done: u64,
+    reported: u64,
+    total: u64,
+    progress: &'a dyn Fn(Progress),
+}
+
+/// How much of the archive is read between two reports.
+const REPORT_EVERY: u64 = 256 * 1024;
+
+impl<R: Read> Read for Counted<'_, R> {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        let n = self.inner.read(buf)?;
+        self.done += n as u64;
+        if self.done - self.reported >= REPORT_EVERY {
+            self.reported = self.done;
+            (self.progress)(Progress { phase: Phase::Unpacking, done: self.done, total: self.total });
+        }
+        Ok(n)
+    }
+}
+
+fn unpack(archive: &Path, dest: &Path, progress: &dyn Fn(Progress)) -> Result<(), PackageError> {
     fs::create_dir_all(dest).map_err(io_err)?;
-    let reader = BufReader::with_capacity(1 << 20, File::open(archive).map_err(io_err)?);
+    let file = File::open(archive).map_err(io_err)?;
+    let total = file.metadata().map_err(io_err)?.len();
+    progress(Progress { phase: Phase::Unpacking, done: 0, total });
+    let counted = Counted { inner: file, done: 0, reported: 0, total, progress };
+    let reader = BufReader::with_capacity(1 << 20, counted);
     let mut tar = tar::Archive::new(xz2::read::XzDecoder::new(reader));
     tar.set_preserve_permissions(true);
     tar.set_preserve_mtime(true);
     // Never: a quarantine attribute in the archive would stop the bundled node from launching.
     tar.set_unpack_xattrs(false);
-    let mut done = 0u64;
     for entry in tar.entries().map_err(io_err)? {
         let mut entry = entry.map_err(io_err)?;
-        let size = entry.size();
         // `unpack_in` refuses a path that leaves `dest`, by answering false.
         if !entry.unpack_in(dest).map_err(io_err)? {
             return Err(PackageError::Io(format!(
@@ -442,13 +469,9 @@ fn unpack(archive: &Path, dest: &Path, unpacked: u64, progress: &dyn Fn(Progress
                 entry.path().map(|p| p.display().to_string()).unwrap_or_default()
             )));
         }
-        done += size;
-        progress(Progress {
-            phase: Phase::Unpacking,
-            done,
-            total: unpacked,
-        });
     }
+    // The decoder stops at the end of the stream, which may be before a read that comes back empty.
+    progress(Progress { phase: Phase::Unpacking, done: total, total });
     Ok(())
 }
 
@@ -530,7 +553,7 @@ pub fn replace_package(
     // A previous attempt that died halfway left these.
     remove_if_present(&layout.staging())?;
     remove_if_present(&layout.retired())?;
-    if let Err(e) = unpack(archive, &layout.staging(), info.unpacked_size, progress) {
+    if let Err(e) = unpack(archive, &layout.staging(), progress) {
         let _ = remove_if_present(&layout.staging());
         return Err(e);
     }
@@ -723,6 +746,25 @@ pub(crate) mod tests {
         let seen = seen.into_inner();
         assert!(seen.contains(&Phase::Verifying) && seen.contains(&Phase::Unpacking));
         assert!(!layout.staging().exists());
+    }
+
+    /// The unpack counts the archive as it is read: from nothing, never backwards, to all of it.
+    #[test]
+    fn the_unpack_reports_the_archive_read_so_far() {
+        let dir = tempfile::tempdir().unwrap();
+        let (archive, manifest_path) = write_package(dir.path(), &manifest());
+        let size = fs::metadata(&archive).unwrap().len();
+        let seen = std::cell::RefCell::new(Vec::new());
+        install(&archive, &manifest_path, &layout(dir.path()), APP, &|p| {
+            if p.phase == Phase::Unpacking {
+                seen.borrow_mut().push((p.done, p.total));
+            }
+        })
+        .unwrap();
+        let seen = seen.into_inner();
+        assert_eq!(seen.first(), Some(&(0, size)), "shown before the first byte");
+        assert_eq!(seen.last(), Some(&(size, size)), "and finished at the end");
+        assert!(seen.windows(2).all(|w| w[0].0 <= w[1].0));
     }
 
     #[test]
