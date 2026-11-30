@@ -41,7 +41,7 @@ use crate::runtime::{RuntimeContext, SharedRuntime};
 use catalog::{Model, ENGINE, MODELS};
 use install::{InstallError, Layout};
 use machine::{Choice, Machine};
-use selection::{Chosen, HubPin, Kind, Selection, Stamp};
+use selection::{Chosen, HubPin, Kind, Paused, Selection, Stamp};
 use server::{Spec, State, Supervisor};
 
 /// This module's runner type.
@@ -118,6 +118,8 @@ pub struct Status {
     pub selected: Option<SelectedView>,
     /// The one file in the module's `models/` folder.
     pub downloaded: Option<DownloadedView>,
+    /// A download stopped part-way, while no download runs.
+    pub paused: Option<PausedView>,
     pub phase: Phase,
 }
 
@@ -165,6 +167,18 @@ pub struct DownloadedView {
     pub bytes: u64,
 }
 
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PausedView {
+    /// What `localmodel_download` takes to go on: the catalog id, or the hub id.
+    pub id: String,
+    pub label: String,
+    /// The bytes its `.part` holds.
+    pub received: u64,
+    pub total: u64,
+    pub kind: Kind,
+}
+
 /// One file a job fetches, owned so the job's task can hold it.
 struct Fetch {
     url: String,
@@ -178,10 +192,12 @@ impl Fetch {
     }
 }
 
-/// What a download makes the selection, and the file it fetches for it.
+/// What a download makes the selection, the file it fetches for it and, for a hub file, that
+/// file's name in its repository.
 pub struct Target {
     selection: Selection,
     fetch: Fetch,
+    remote: Option<String>,
 }
 
 fn refused(code: &str, message: &str) -> IpcError {
@@ -257,6 +273,18 @@ impl LocalModel {
         }
     }
 
+    /// What `file`'s `.part` in `models/` holds: one `stat`.
+    /// The kept bytes of a download of `total` bytes. A part longer than that is not kept: the
+    /// download deletes it and starts over, so it counts as nothing here.
+    fn part_bytes(&self, file: Option<&str>, total: u64) -> u64 {
+        let part = |f: &str| crate::download::part_of(&self.layout.models_dir().join(f));
+        file.and_then(|f| std::fs::symlink_metadata(part(f)).ok())
+            .filter(std::fs::Metadata::is_file)
+            .map(|md| md.len())
+            .filter(|len| *len <= total)
+            .unwrap_or(0)
+    }
+
     pub fn status(&self, machine: &Machine) -> Status {
         let reason = machine::unsupported(machine);
         let recommended = match machine::recommend(MODELS, machine) {
@@ -280,10 +308,17 @@ impl LocalModel {
         });
         let engine_installed = self.layout.engine_installed();
         let ready = engine_installed && selected.as_ref().is_some_and(|s| !s.missing);
-        let (progress, failure) = {
+        let (progress, failure, downloading) = {
             let job = self.job();
-            (job.progress, job.failure.clone())
+            (job.progress, job.failure.clone(), job.busy && !job.trial)
         };
+        let paused = chosen.paused.filter(|_| !downloading).map(|p| PausedView {
+            id: p.id(),
+            received: self.part_bytes(p.target.file.as_deref(), p.target.bytes),
+            total: p.target.bytes,
+            label: p.target.label,
+            kind: p.target.kind,
+        });
         // A download that failed does not hide a server that works.
         let phase = match (reason, progress, self.supervisor.state(), failure) {
             (Some(_), ..) => Phase::Unsupported,
@@ -316,12 +351,14 @@ impl LocalModel {
                 .collect(),
             selected,
             downloaded: chosen.downloaded.map(|d| DownloadedView { id: d.alias, label: d.label, bytes: d.bytes }),
+            paused,
             phase,
         }
     }
 
-    /// Whether `id` — a catalog id, or a hub id of the last fetch — may be downloaded; what it
-    /// becomes when it may.
+    /// Whether `id` — a catalog id, a hub id of the last fetch, or the paused download's — may be
+    /// downloaded; what it becomes when it may. A paused hub download goes on from its record, with
+    /// no list fetched.
     pub fn check_download(&self, id: &str, machine: &Machine, free_disk: Option<u64>) -> Result<Target, IpcError> {
         unsupported(machine)?;
         let unknown = || refused("UNKNOWN_MODEL", "모르는 모델입니다. 목록을 다시 받으십시오.");
@@ -330,7 +367,11 @@ impl LocalModel {
             if !machine::fits(model, machine) {
                 return Err(too_large());
             }
-            Target { selection: Selection::pinned(model), fetch: Fetch { url: model.url(), bytes: model.bytes, sha256: model.sha256.into() } }
+            Target { selection: Selection::pinned(model), fetch: Fetch { url: model.url(), bytes: model.bytes, sha256: model.sha256.into() }, remote: None }
+        } else if let Some(Paused { target, remote: Some(remote) }) = self.chosen().paused.clone().filter(|p| p.id() == id) {
+            let pin = target.hub.clone().ok_or_else(unknown)?;
+            let fetch = Fetch { url: hub::file_url(&pin.repo, &pin.commit, &remote), bytes: target.bytes, sha256: pin.sha256 };
+            Target { selection: target, fetch, remote: Some(remote) }
         } else if id.starts_with("h_") {
             let hub = self.hub();
             let m = hub.get(id).ok_or_else(unknown)?;
@@ -348,14 +389,14 @@ impl LocalModel {
                 hub: Some(HubPin { repo: m.repo.clone(), commit: m.commit.clone(), sha256: m.sha256.clone(), license: m.license.clone() }),
                 source: m.repo.clone(),
             };
-            Target { selection, fetch: Fetch { url: hub::file_url(&m.repo, &m.commit, &m.file), bytes: m.bytes, sha256: m.sha256.clone() } }
+            Target { selection, fetch: Fetch { url: hub::file_url(&m.repo, &m.commit, &m.file), bytes: m.bytes, sha256: m.sha256.clone() }, remote: Some(m.file.clone()) }
         } else {
             return Err(unknown());
         };
         let there = target.selection.file.as_ref().is_some_and(|f| {
             std::fs::symlink_metadata(self.layout.models_dir().join(f)).is_ok_and(|md| md.is_file() && md.len() == target.fetch.bytes)
         });
-        let model_bytes = if there { 0 } else { target.fetch.bytes };
+        let model_bytes = if there { 0 } else { target.fetch.bytes - self.part_bytes(target.selection.file.as_deref(), target.fetch.bytes) };
         let engine_bytes = if self.layout.engine_installed() { 0 } else { ENGINE.bytes };
         if free_disk.is_some_and(|free| free < model_bytes + engine_bytes + SPARE_DISK) {
             return Err(refused("NO_SPACE", "디스크 공간이 모자랍니다."));
@@ -400,6 +441,7 @@ impl LocalModel {
         self.update(|c| {
             c.selected = Some(target.clone());
             c.downloaded = Some(target.clone());
+            c.paused = None;
         })
         .map_err(InstallError::Failed)?;
         install::keep_only(&self.layout, name).map_err(InstallError::Failed)?;
@@ -410,13 +452,21 @@ impl LocalModel {
     /// from `status`.
     pub fn start_download(self: &Arc<Self>, ctx: SharedRuntime, target: Target) -> Result<(), IpcError> {
         let engine = Fetch { url: ENGINE.url.into(), bytes: ENGINE.bytes, sha256: ENGINE.sha256.into() };
-        self.start_job(ctx, target.selection, engine, target.fetch)
+        self.start_job(ctx, target, engine)
     }
 
-    fn start_job(self: &Arc<Self>, ctx: SharedRuntime, target: Selection, engine: Fetch, file: Fetch) -> Result<(), IpcError> {
-        // What is fetched first: an engine already in place is not fetched again.
+    /// The download is recorded as `paused` first, so a pause (`cancel`) or a quit leaves it to go
+    /// on from its `.part`; another model's paused download is discarded, its `.part` with it. A
+    /// pause in the engine step keeps the model's record (at what its `.part` holds, maybe nothing)
+    /// and the engine archive's own `.part`, which the next run goes on from. A failure keeps the
+    /// record only while the model's `.part` is there to go on from.
+    fn start_job(self: &Arc<Self>, ctx: SharedRuntime, target: Target, engine: Fetch) -> Result<(), IpcError> {
+        let Target { selection: target, fetch: file, remote } = target;
+        let name = target.file.clone();
+        // What is fetched first: an engine already in place is not fetched again; a model's kept
+        // bytes show at once.
         let first = if self.layout.engine_installed() {
-            Progress { what: What::Model, received: 0, total: file.bytes }
+            Progress { what: What::Model, received: self.part_bytes(name.as_deref(), file.bytes), total: file.bytes }
         } else {
             Progress { what: What::Engine, received: 0, total: engine.bytes }
         };
@@ -424,11 +474,39 @@ impl LocalModel {
         let this = Arc::clone(self);
         tauri::async_runtime::spawn(async move {
             let mut claimed = Claimed { state: &this, failure: None };
-            if let Err(InstallError::Failed(message)) = this.download(ctx.as_ref(), &target, &engine, &file).await {
+            let paused = Paused { target: target.clone(), remote };
+            let recorded = this.forget_paused(name.as_deref()).and_then(|()| this.update(|c| c.paused = Some(paused)));
+            let done = match recorded {
+                Ok(()) => this.download(ctx.as_ref(), &target, &engine, &file).await,
+                Err(message) => Err(InstallError::Failed(message)),
+            };
+            if let Err(InstallError::Failed(message)) = done {
+                if this.part_bytes(name.as_deref(), file.bytes) == 0 {
+                    let _ = this.update(|c| c.paused = None);
+                }
                 claimed.failure = Some(message);
             }
         });
         Ok(())
+    }
+
+    /// Deletes the paused download's `.part` unless it is `keep`'s.
+    fn forget_paused(&self, keep: Option<&str>) -> Result<(), String> {
+        let Some(file) = self.chosen().paused.clone().and_then(|p| p.target.file).filter(|f| keep != Some(f.as_str())) else {
+            return Ok(());
+        };
+        match std::fs::remove_file(crate::download::part_of(&self.layout.models_dir().join(file))) {
+            Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(e.to_string()),
+            _ => Ok(()),
+        }
+    }
+
+    /// `localmodel_discard`'s work: deletes the paused download's `.part` and its record. Refused
+    /// while a job runs.
+    pub fn discard(&self) -> Result<(), IpcError> {
+        self.claim(None, false)?;
+        let _claimed = Claimed { state: self, failure: None };
+        self.forget_paused(None).and_then(|()| self.update(|c| c.paused = None)).map_err(|e| refused("FAILED", &e))
     }
 
     /// What `use` of `id` would select: a found file of the last scan (or a pick) that runs here,
@@ -1033,6 +1111,62 @@ mod tests {
         base
     }
 
+    fn pinned(model: &Model, fetch: Fetch) -> Target {
+        Target { selection: Selection::pinned(model), fetch, remote: None }
+    }
+
+    /// An engine that is never asked for: the test's engine is in place.
+    fn unused() -> Fetch {
+        Fetch { url: "http://127.0.0.1:9/never".into(), bytes: 1, sha256: "0".repeat(64) }
+    }
+
+    /// Serves `body`, a `Range: bytes=<n>-` from `n` with a 206; after offset `stall`, when given,
+    /// it sends nothing more. Each request's range start is logged.
+    async fn serve_ranges(body: Vec<u8>, stall: Option<usize>) -> (String, Arc<Mutex<Vec<Option<usize>>>>) {
+        let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
+        let base = format!("http://127.0.0.1:{}", listener.local_addr().unwrap().port());
+        let log = Arc::new(Mutex::new(Vec::new()));
+        let seen = Arc::clone(&log);
+        tokio::spawn(async move {
+            while let Ok((mut socket, _)) = listener.accept().await {
+                let (body, seen) = (body.clone(), Arc::clone(&seen));
+                tokio::spawn(async move {
+                    let mut head = Vec::new();
+                    let mut buf = [0u8; 2048];
+                    while !head.windows(4).any(|w| w == b"\r\n\r\n") {
+                        match socket.read(&mut buf).await {
+                            Ok(0) | Err(_) => return,
+                            Ok(n) => head.extend_from_slice(&buf[..n]),
+                        }
+                    }
+                    let head = String::from_utf8_lossy(&head).to_ascii_lowercase();
+                    let start = head.lines().find_map(|l| l.strip_prefix("range: bytes=")?.strip_suffix('-')?.parse::<usize>().ok());
+                    seen.lock().unwrap().push(start);
+                    let from = start.unwrap_or(0);
+                    let reply = match start {
+                        Some(n) => format!("HTTP/1.1 206 Partial Content\r\nContent-Range: bytes {n}-{}/{}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", body.len() - 1, body.len(), body.len() - n),
+                        None => format!("HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", body.len()),
+                    };
+                    let _ = socket.write_all(reply.as_bytes()).await;
+                    let _ = socket.write_all(&body[from..stall.unwrap_or(body.len()).max(from)]).await;
+                    if stall.is_some() {
+                        tokio::time::sleep(Duration::from_secs(30)).await;
+                    }
+                });
+            }
+        });
+        (base, log)
+    }
+
+    /// Bytes a hash notices out of place.
+    fn varied(len: usize) -> Vec<u8> {
+        (0..len).map(|i| (i % 251) as u8).collect()
+    }
+
+    fn part_of(state: &LocalModel, file: &str) -> std::path::PathBuf {
+        crate::download::part_of(&state.layout.models_dir().join(file))
+    }
+
     fn fetch_of(base: &str, body: &[u8]) -> Fetch {
         Fetch { url: format!("{base}/f"), bytes: body.len() as u64, sha256: Sha256::digest(body).iter().map(|b| format!("{b:02x}")).collect() }
     }
@@ -1073,19 +1207,22 @@ mod tests {
         let body = vec![7u8; 300_000];
         let stalled = fetch_of(&serve(body.clone(), Some(100_000)).await, &body);
 
-        state.start_job(ctx.clone(), Selection::pinned(&MODELS[0]), engine, stalled).unwrap();
+        state.start_job(ctx.clone(), pinned(&MODELS[0], stalled), engine).unwrap();
         assert!(matches!(state.status(&mac(16)).phase, Phase::Downloading { what: What::Engine, .. }));
         assert_eq!(state.claim(None, false).unwrap_err().code, "BUSY");
         phase_becomes(&state, |p| matches!(p, Phase::Downloading { what: What::Model, received: 100_000, total: 300_000 })).await;
         assert!(state.layout.engine_installed());
+        assert!(state.status(&mac(16)).paused.is_none(), "not while it runs");
         state.cancel();
         assert_eq!(phase_becomes(&state, |p| !matches!(p, Phase::Downloading { .. })).await, Phase::Absent, "a cancel is no failure");
+        idle(&state).await;
+        assert_eq!(state.status(&mac(16)).paused.map(|p| (p.id, p.received)), Some(("gemma-4-e2b".to_string(), 100_000)), "paused");
         assert!(runners::load(ctx.as_ref()).await.unwrap().is_empty());
 
         // The engine is in: the next job starts with the model.
         let whole = fetch_of(&serve(body.clone(), None).await, &body);
         let unused = Fetch { url: "http://127.0.0.1:9/never".into(), bytes: 1, sha256: "0".repeat(64) };
-        state.start_job(ctx.clone(), Selection::pinned(&MODELS[0]), unused, whole).unwrap();
+        state.start_job(ctx.clone(), pinned(&MODELS[0], whole), unused).unwrap();
         assert!(matches!(state.status(&mac(16)).phase, Phase::Downloading { what: What::Model, total: 300_000, .. }));
         phase_becomes(&state, |p| !matches!(p, Phase::Downloading { .. })).await;
         assert_eq!(std::fs::read(state.layout.model_file(&MODELS[0])).unwrap(), body);
@@ -1094,12 +1231,124 @@ mod tests {
         let status = state.status(&mac(16));
         assert_eq!((status.selected.map(|s| s.id), status.downloaded.map(|d| d.id)), (Some("gemma-4-e2b".to_string()), Some("gemma-4-e2b".to_string())));
         assert_eq!(selection::load(&state.layout).selected.map(|s| s.alias), Some("gemma-4-e2b".to_string()), "saved");
+        assert!(state.status(&mac(16)).paused.is_none() && selection::load(&state.layout).paused.is_none(), "done, not paused");
 
         state.remove(ctx.as_ref()).await.unwrap();
         assert!(!state.layout.model_file(&MODELS[0]).exists());
         assert!(runners::load(ctx.as_ref()).await.unwrap().is_empty());
         assert!(state.layout.engine_installed(), "the engine stays");
         assert!(state.status(&mac(16)).selected.is_none());
+    }
+
+    /// A pause keeps the bytes and survives a restart; the download goes on from them — shown at
+    /// once, asked of the server with `Range` — and ends with the right file; then nothing is paused.
+    #[tokio::test]
+    async fn a_paused_download_goes_on_from_its_bytes_after_a_restart() {
+        let dir = tempfile::tempdir().unwrap();
+        let state = installed(dir.path(), None);
+        let ctx: SharedRuntime = Arc::new(InMemoryRuntimeContext::new());
+        let body = varied(300_000);
+        let (stalled, _) = serve_ranges(body.clone(), Some(120_000)).await;
+        state.start_job(ctx.clone(), pinned(&MODELS[0], fetch_of(&stalled, &body)), unused()).unwrap();
+        phase_becomes(&state, |p| matches!(p, Phase::Downloading { received: 120_000, .. })).await;
+        state.cancel();
+        idle(&state).await;
+        let shown = serde_json::to_value(state.status(&mac(16)).paused).unwrap();
+        assert_eq!(shown, serde_json::json!({ "id": "gemma-4-e2b", "label": "Gemma 4 E2B", "received": 120_000, "total": MODELS[0].bytes, "kind": "pinned" }));
+
+        let reopened = Arc::new(LocalModel::new(Layout::new(dir.path().to_path_buf())));
+        assert_eq!(reopened.status(&mac(16)).paused.map(|p| p.received), Some(120_000), "after a restart");
+        let mut target = reopened.check_download("gemma-4-e2b", &mac(16), Some(100 * GIB)).unwrap();
+        let (whole, log) = serve_ranges(body.clone(), None).await;
+        target.fetch = fetch_of(&whole, &body);
+        reopened.start_job(ctx.clone(), target, unused()).unwrap();
+        assert!(matches!(reopened.status(&mac(16)).phase, Phase::Downloading { what: What::Model, received: 120_000, .. }), "the kept bytes, at once");
+        idle(&reopened).await;
+        assert_eq!(*log.lock().unwrap(), [Some(120_000)], "asked from where it stopped");
+        assert_eq!(std::fs::read(reopened.layout.model_file(&MODELS[0])).unwrap(), body);
+        let status = reopened.status(&mac(16));
+        assert_eq!((status.paused.is_none(), status.selected.map(|s| s.id)), (true, Some("gemma-4-e2b".to_string())));
+        assert!(!part_of(&reopened, MODELS[0].file).exists());
+    }
+
+    /// A paused hub download is known after a restart by its record alone — no list fetched; a
+    /// download of another model discards it; a discard deletes the bytes and the record, and is
+    /// refused while a job runs.
+    #[tokio::test]
+    async fn a_paused_hub_download_outlives_a_restart_and_goes_with_another_download_or_a_discard() {
+        let dir = tempfile::tempdir().unwrap();
+        let state = installed(dir.path(), None);
+        let ctx: SharedRuntime = Arc::new(InMemoryRuntimeContext::new());
+        let body = varied(200_000);
+        let model = hub_model("ggml-org/M-GGUF", &body);
+        let (id, file) = (model.id.clone(), selection::hub_file(&model.sha256));
+        state.hub().models.push(model.clone());
+        let mut target = state.check_download(&id, &mac(16), Some(100 * GIB)).unwrap();
+        target.fetch.url = format!("{}/f", serve_ranges(body.clone(), Some(50_000)).await.0);
+        state.start_job(ctx.clone(), target, unused()).unwrap();
+        phase_becomes(&state, |p| matches!(p, Phase::Downloading { received: 50_000, .. })).await;
+        state.cancel();
+        idle(&state).await;
+
+        let reopened = Arc::new(LocalModel::new(Layout::new(dir.path().to_path_buf())));
+        assert!(reopened.hub().models.is_empty());
+        let paused = reopened.status(&mac(16)).paused.unwrap();
+        assert_eq!((paused.id.as_str(), paused.label.as_str(), paused.received, paused.total, paused.kind), (id.as_str(), "M", 50_000, 200_000, Kind::Hub));
+        let target = reopened.check_download(&id, &mac(16), Some(100 * GIB)).unwrap();
+        assert_eq!((target.fetch.url, target.fetch.sha256, target.selection.file), (hub::file_url(&model.repo, &model.commit, &model.file), model.sha256.clone(), Some(file.clone())));
+
+        // Another model: the paused one goes once that one starts.
+        let other = varied(1000);
+        let (whole, _) = serve_ranges(other.clone(), None).await;
+        reopened.start_job(ctx.clone(), pinned(&MODELS[0], fetch_of(&whole, &other)), unused()).unwrap();
+        idle(&reopened).await;
+        assert!(!part_of(&reopened, &file).exists() && reopened.status(&mac(16)).paused.is_none());
+        assert!(selection::load(&reopened.layout).paused.is_none());
+
+        // Paused again, then discarded.
+        let (stalled, _) = serve_ranges(body.clone(), Some(50_000)).await;
+        reopened.hub().models.push(model);
+        let mut target = reopened.check_download(&id, &mac(16), Some(100 * GIB)).unwrap();
+        target.fetch.url = format!("{stalled}/f");
+        reopened.start_job(ctx.clone(), target, unused()).unwrap();
+        phase_becomes(&reopened, |p| matches!(p, Phase::Downloading { received: 50_000, .. })).await;
+        assert_eq!(reopened.discard().unwrap_err().code, "BUSY", "not while it runs");
+        reopened.cancel();
+        idle(&reopened).await;
+        assert!(part_of(&reopened, &file).exists());
+        reopened.discard().unwrap();
+        assert!(!part_of(&reopened, &file).exists() && reopened.status(&mac(16)).paused.is_none());
+        assert!(selection::load(&reopened.layout).paused.is_none());
+        assert_eq!(reopened.status(&mac(16)).selected.map(|s| s.id), Some("gemma-4-e2b".to_string()), "the selection stays");
+    }
+
+    /// A pause in the engine step: the model's download is paused at what it holds — nothing yet —
+    /// and the engine archive's `.part` stays; the next run goes on with both.
+    #[tokio::test]
+    async fn a_pause_in_the_engine_step_is_a_paused_download_too() {
+        let dir = tempfile::tempdir().unwrap();
+        let state = Arc::new(LocalModel::new(Layout::new(dir.path().to_path_buf())));
+        let ctx: SharedRuntime = Arc::new(InMemoryRuntimeContext::new());
+        let archive = engine_archive();
+        let half = archive.len() / 2;
+        let (stalled, _) = serve_ranges(archive.clone(), Some(half)).await;
+        let body = varied(1000);
+        let (model, _) = serve_ranges(body.clone(), None).await;
+        state.start_job(ctx.clone(), pinned(&MODELS[0], fetch_of(&model, &body)), fetch_of(&stalled, &archive)).unwrap();
+        phase_becomes(&state, |p| matches!(p, Phase::Downloading { what: What::Engine, received, .. } if *received == half as u64)).await;
+        state.cancel();
+        idle(&state).await;
+        let status = state.status(&mac(16));
+        assert_eq!((status.phase, status.paused.map(|p| (p.id, p.received))), (Phase::Absent, Some(("gemma-4-e2b".to_string(), 0))));
+        let engine_part = dir.path().join("downloads").join(format!("{}.tar.gz.part", ENGINE.dir));
+        assert_eq!(std::fs::metadata(&engine_part).unwrap().len(), half as u64);
+
+        let (whole, log) = serve_ranges(archive.clone(), None).await;
+        state.start_job(ctx.clone(), pinned(&MODELS[0], fetch_of(&model, &body)), fetch_of(&whole, &archive)).unwrap();
+        idle(&state).await;
+        assert_eq!(*log.lock().unwrap(), [Some(half)]);
+        assert!(state.layout.engine_installed() && state.status(&mac(16)).paused.is_none());
+        assert_eq!(std::fs::read(state.layout.model_file(&MODELS[0])).unwrap(), body);
     }
 
     /// A GGUF header of a plain chat model, as another program would keep it.
@@ -1250,12 +1499,14 @@ mod tests {
 
     fn hub_model(repo: &str, body: &[u8]) -> hub::HubModel {
         let sha256: String = Sha256::digest(body).iter().map(|b| format!("{b:02x}")).collect();
+        // Another file of the repository, another name — and so another id, as in the list.
+        let file = format!("M-{}-Q4_K_M.gguf", &sha256[..8]);
         hub::HubModel {
-            id: format!("h_{}", &sha256[..16]),
+            id: hub::id_of(repo, &"c".repeat(40), &file),
             repo: repo.into(),
             publisher: "ggml-org",
             commit: "c".repeat(40),
-            file: "M-Q4_K_M.gguf".into(),
+            file,
             bytes: body.len() as u64,
             sha256,
             license: "mit".into(),
@@ -1271,11 +1522,10 @@ mod tests {
     async fn download_hub(state: &Arc<LocalModel>, ctx: &SharedRuntime, model: hub::HubModel, body: &[u8]) {
         let id = model.id.clone();
         state.hub().models.push(model);
-        let Target { selection, mut fetch } = state.check_download(&id, &mac(16), Some(100 * GIB)).unwrap();
-        assert_eq!((selection.kind, selection.file.as_deref().map(selection::is_hub_file)), (Kind::Hub, Some(true)));
-        fetch.url = format!("{}/f", serve(body.to_vec(), None).await);
-        let unused = Fetch { url: "http://127.0.0.1:9/never".into(), bytes: 1, sha256: "0".repeat(64) };
-        state.start_job(ctx.clone(), selection, unused, fetch).unwrap();
+        let mut target = state.check_download(&id, &mac(16), Some(100 * GIB)).unwrap();
+        assert_eq!((target.selection.kind, target.selection.file.as_deref().map(selection::is_hub_file)), (Kind::Hub, Some(true)));
+        target.fetch.url = format!("{}/f", serve(body.to_vec(), None).await);
+        state.start_job(ctx.clone(), target, unused()).unwrap();
         idle(state).await;
     }
 
@@ -1386,7 +1636,7 @@ mod tests {
         let part = state.layout.models_dir().join(format!("{}.part", MODELS[2].file));
         std::fs::write(&part, "half").unwrap();
         let e4b = Selection::pinned(&MODELS[1]);
-        selection::save(&state.layout, &Chosen { selected: Some(e4b.clone()), downloaded: Some(e4b) }).unwrap();
+        selection::save(&state.layout, &Chosen { selected: Some(e4b.clone()), downloaded: Some(e4b), paused: None }).unwrap();
         write_record(&ctx, MODELS[0].id, MODELS[0].label).await.unwrap();
         let reopened = LocalModel::new(Layout::new(root));
         reopened.reconcile(&ctx).await.unwrap();
@@ -1416,6 +1666,47 @@ mod tests {
         assert_eq!(unsafe { libc::mkfifo(c.as_ptr(), 0o600) }, 0);
         let answer = tokio::time::timeout(Duration::from_secs(3), state.resolve()).await.expect("no wait on a FIFO");
         assert_eq!(answer.err().as_deref(), Some(GONE));
+    }
+
+    /// By hand, with the network: the real download of the smallest pinned model, paused after about
+    /// 50 MB, gone on with, paused again 50 MB on, then discarded — never the whole file. The fake
+    /// engine stands in, so only the model is fetched.
+    /// `ARI_MODULES=localmodel cargo test --features localmodel --lib
+    /// localmodel::tests::the_real_download_pauses_and_resumes -- --ignored --nocapture`.
+    #[tokio::test]
+    #[ignore]
+    async fn the_real_download_pauses_and_resumes() {
+        let dir = tempfile::tempdir().unwrap();
+        let state = installed(dir.path(), None);
+        let ctx: SharedRuntime = Arc::new(InMemoryRuntimeContext::new());
+        let here = machine::this();
+        let step: u64 = 50 << 20;
+        let mut kept = 0;
+        for round in 1..=2 {
+            let target = state.check_download("gemma-4-e2b", &here, machine::free_disk(dir.path())).unwrap();
+            let started = std::time::Instant::now();
+            state.start_download(ctx.clone(), target).unwrap();
+            let mut lowest = u64::MAX;
+            loop {
+                let Phase::Downloading { what: What::Model, received, .. } = state.status(&here).phase else { panic!("{:?}", state.status(&here).phase) };
+                lowest = lowest.min(received);
+                if received >= kept + step {
+                    break;
+                }
+                assert!(started.elapsed() < Duration::from_secs(600), "too slow");
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+            state.cancel();
+            idle(&state).await;
+            let paused = state.status(&here).paused.unwrap();
+            let part = std::fs::metadata(part_of(&state, MODELS[0].file)).unwrap().len();
+            println!("round {round}: from {kept}, lowest shown {lowest}, paused at {} of {} (.part {part}) after {:?}", paused.received, paused.total, started.elapsed());
+            assert_eq!(paused.received, part);
+            assert!(lowest >= kept, "the server answered 206: what was kept was not fetched again");
+            kept = paused.received;
+        }
+        state.discard().unwrap();
+        assert!(!part_of(&state, MODELS[0].file).exists() && state.status(&here).paused.is_none());
     }
 
     /// By hand, against the real engine and a real model, run as a picked file:

@@ -263,7 +263,7 @@ pub fn pin_shaped(repo: &str, commit: &str, sha256: &str, license: &str) -> bool
 }
 
 /// `h_<16 hex>` of the repository, commit and file: the same file has the same id in every fetch.
-fn id_of(repo: &str, commit: &str, file: &str) -> String {
+pub fn id_of(repo: &str, commit: &str, file: &str) -> String {
     use sha2::{Digest, Sha256};
     let digest = Sha256::digest(format!("{repo}\n{commit}\n{file}").as_bytes());
     format!("h_{}", digest[..8].iter().map(|b| format!("{b:02x}")).collect::<String>())
@@ -301,6 +301,11 @@ fn file_rank(name: &str) -> Option<usize> {
     }
     let upper = name.to_ascii_uppercase();
     QUANTS.iter().position(|q| has_token(&upper, q))
+}
+
+/// Whether `name`, read back from `state.json`, is a file name the list would have taken.
+pub fn file_shaped(name: &str) -> bool {
+    file_rank(name).is_some()
 }
 
 fn label(name: &str) -> String {

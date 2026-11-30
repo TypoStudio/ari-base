@@ -44,7 +44,7 @@ describe('AccountSettings', () => {
     )
     expect(screen.getAllByText('에이더').length).toBeGreaterThan(0)
     expect(screen.getAllByText('종량').length).toBeGreaterThan(0)
-    expect(screen.getByText(/도구 사용 불가/)).toBeTruthy()
+    expect(screen.getByText(/대화만 가능/)).toBeTruthy()
     expect(screen.getByText('묻지 않고 실행')).toBeTruthy()
     expect(screen.queryByText('로컬')).toBeNull()
     expect(document.body.textContent).not.toContain('billing.undefined')

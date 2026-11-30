@@ -23,6 +23,9 @@ const need = (key, ok = (v) => typeof v === 'string' && v !== '') => {
   return brand[key];
 };
 
+need('copyright');
+need('repoUrl', (v) => v === null || (typeof v === 'string' && /^https:\/\/[^\s@]+$/.test(v)));
+
 const conf = read(join(dir, 'tauri.conf.template.json'));
 conf.productName = need('productName');
 conf.version = existsSync(out) ? read(out).version : read(join(root, 'app/package.json')).version;

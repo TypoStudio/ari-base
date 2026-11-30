@@ -139,6 +139,7 @@ export function createFakeApi(
       ? { kind: 'pinned', id: 'gemma-4-e4b', label: 'Gemma 4 E4B', bytes: 5.1 * gib, ctx: 32768, tools: 'yes', source: 'pinned', missing: false }
       : null,
     downloaded: ['ready', 'running', 'error'].includes(state) ? { id: 'gemma-4-e4b', label: 'Gemma 4 E4B', bytes: 5.1 * gib } : null,
+    paused: null,
     phase:
       state === 'installing'
         ? { state: 'downloading', what: 'model', received: 2 * gib, total: 5.1 * gib }
@@ -162,6 +163,8 @@ export function createFakeApi(
     { id: 'h_phi', label: 'Phi 5 Mini', repo: 'example/Phi-5-mini-GGUF', publisher: 'example', bytes: 2.2 * gib, license: 'MIT', page: 'https://huggingface.co/example/Phi-5-mini-GGUF', updated: '2026-10-20', quant: 'Q5_K_M', toolsHint: null },
   ]
   let hubMode: 'ok' | 'empty' | 'offline' = 'ok'
+  // Which model the download under way is of: a pause keeps it as `paused`.
+  let downloadingId = 'gemma-4-e4b'
   let hub: LocalModelHub = { fetchedAt: null, failure: null, skipped: 0, entries: [] }
   let question: ConfirmView | null =
     state === 'expired' || state === 'empty'
@@ -584,13 +587,31 @@ export function createFakeApi(
     localModelStatus: async () => copy(localModel),
     localModelDownload: async (id) => {
       record('localModelDownload', id)
-      if (!localModel.models.some((m) => m.id === id) && !hubSeed.some((h) => h.id === id)) throw { code: 'UNKNOWN_MODEL', message: 'unknown' }
-      localModel = { ...localModel, phase: { state: 'downloading', what: 'engine', received: 0, total: 1 } }
+      const paused = localModel.paused
+      if (!localModel.models.some((m) => m.id === id) && !hubSeed.some((h) => h.id === id) && paused?.id !== id) throw { code: 'UNKNOWN_MODEL', message: 'unknown' }
+      downloadingId = id
+      // Another model's paused download is discarded; the same one goes on from what it kept.
+      const phase = paused?.id === id
+        ? { state: 'downloading' as const, what: 'model' as const, received: paused.received, total: paused.total }
+        : { state: 'downloading' as const, what: 'engine' as const, received: 0, total: 1 }
+      localModel = { ...localModel, paused: null, phase }
       return copy(localModel)
     },
     localModelCancel: async () => {
       record('localModelCancel')
-      localModel = { ...localModel, phase: { state: 'absent' } }
+      const p = localModel.phase
+      const entry = [...localModel.models, ...hubSeed].find((m) => m.id === downloadingId)
+      const paused =
+        p.state === 'downloading' && entry
+          ? { id: entry.id, label: entry.label, received: p.what === 'model' ? p.received : 0, total: entry.bytes, kind: downloadingId.startsWith('h_') ? ('hub' as const) : ('pinned' as const) }
+          : localModel.paused
+      localModel = { ...localModel, paused, phase: { state: 'absent' } }
+      return copy(localModel)
+    },
+    localModelDiscard: async () => {
+      record('localModelDiscard')
+      if (localModel.phase.state === 'downloading') throw { code: 'BUSY', message: 'busy' }
+      localModel = { ...localModel, paused: null }
       return copy(localModel)
     },
     localModelRemove: async () => {

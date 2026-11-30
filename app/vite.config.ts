@@ -13,6 +13,8 @@ const brand = {
   standaloneLabel: raw.standaloneLabel,
   managedLogin: raw.accounts?.managedLogin ?? [],
   tray: raw.tray === true,
+  copyright: raw.copyright,
+  repoUrl: raw.repoUrl ?? null,
 }
 // The optional modules of this build (`ARI_MODULES`, else brand.json `modules`): the pages Vite
 // builds and `__MODULES__`, which the screens read to leave out what a module would add.

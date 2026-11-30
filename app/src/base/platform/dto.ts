@@ -162,6 +162,8 @@ export interface LocalModelStatus {
   } | null
   /** The one file this app keeps in its own folder. */
   downloaded: { id: string; label: string; bytes: number } | null
+  /** A download stopped part-way (kept across restarts), while none runs: `localModelDownload(id)` goes on from `received`. */
+  paused: { id: string; label: string; received: number; total: number; kind: 'pinned' | 'hub' } | null
   phase:
     | { state: 'unsupported' | 'absent' | 'ready' | 'starting' | 'running' }
     | { state: 'downloading'; what: 'engine' | 'model'; received: number; total: number }

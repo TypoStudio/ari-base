@@ -148,7 +148,8 @@ export function createTauriApi(
     standaloneDeletePackage: () => ipc('standalone_delete_package'), // Exists today.
     localModelStatus: () => ipc('localmodel_status'), // New: the localmodel module's; the settings window's.
     localModelDownload: (id) => ipc('localmodel_download', { id }), // New: a click is the consent to the download.
-    localModelCancel: () => ipc('localmodel_cancel'), // New.
+    localModelCancel: () => ipc('localmodel_cancel'), // New: pauses; what came is kept.
+    localModelDiscard: () => ipc('localmodel_discard'), // New: deletes what a paused download kept.
     localModelRemove: () => ipc('localmodel_remove'), // New: deletes the model file and the runner.
     localModelStop: () => ipc('localmodel_stop'), // New.
     localModelFound: (rescan) => ipc('localmodel_found', { rescan }), // New: only a click scans.

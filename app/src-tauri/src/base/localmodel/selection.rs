@@ -151,6 +151,39 @@ impl Selection {
     }
 }
 
+/// A download under way or stopped part-way (`localmodel_cancel`), kept so it goes on after a
+/// restart without the live list: what it makes the selection and, for a hub file, its name in the
+/// repository (with the pin, all its address and check need).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Paused {
+    pub target: Selection,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub remote: Option<String>,
+}
+
+impl Paused {
+    /// The id a page knows it by: the catalog id, or the hub id of its repository, commit and file.
+    pub fn id(&self) -> String {
+        match (&self.target.hub, &self.remote) {
+            (Some(pin), Some(remote)) => hub::id_of(&pin.repo, &pin.commit, remote),
+            _ => self.target.alias.clone(),
+        }
+    }
+
+    /// `self` as `state.json` may hold it: a pinned or hub selection of the module's shape, a hub
+    /// one with a file name the list would have taken.
+    fn checked(self) -> Option<Paused> {
+        let target = self.target.checked()?;
+        let shaped = match target.kind {
+            Kind::Pinned => self.remote.is_none(),
+            Kind::Hub => self.remote.as_deref().is_some_and(hub::file_shaped),
+            Kind::Found => false,
+        };
+        shaped.then_some(Paused { target, remote: self.remote })
+    }
+}
+
 /// What `state.json` holds.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct Chosen {
@@ -158,6 +191,10 @@ pub struct Chosen {
     pub selected: Option<Selection>,
     /// The one file in `models/`, which may not be the one selected.
     pub downloaded: Option<Selection>,
+    /// The download whose `.part` is in `models/`, once one started and until it is done or
+    /// discarded.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub paused: Option<Paused>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -211,8 +248,12 @@ pub fn load(layout: &Layout) -> Chosen {
         let read = (md.is_file() && md.len() <= MAX_STATE_BYTES).then(|| std::fs::read(&path).ok()).flatten();
         match read.and_then(|bytes| serde_json::from_slice::<Saved>(&bytes).ok()).filter(|s| s.version == VERSION) {
             Some(saved) => {
-                let Chosen { selected, downloaded } = saved.chosen;
-                return Chosen { selected: selected.and_then(Selection::checked), downloaded: downloaded.and_then(Selection::checked).filter(Selection::is_ours) };
+                let Chosen { selected, downloaded, paused } = saved.chosen;
+                return Chosen {
+                    selected: selected.and_then(Selection::checked),
+                    downloaded: downloaded.and_then(Selection::checked).filter(Selection::is_ours),
+                    paused: paused.and_then(Paused::checked),
+                };
             }
             None => eprintln!("[localmodel] state.json 을 읽지 못해 아무 모델도 고르지 않은 것으로 봅니다"),
         }
@@ -221,7 +262,7 @@ pub fn load(layout: &Layout) -> Chosen {
     match layout.installed_model() {
         Some(model) => {
             let selection = Selection::pinned(model);
-            Chosen { selected: Some(selection.clone()), downloaded: Some(selection) }
+            Chosen { selected: Some(selection.clone()), downloaded: Some(selection), paused: None }
         }
         None => Chosen::default(),
     }
@@ -272,7 +313,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let layout = Layout::new(dir.path().join("localmodel"));
         assert_eq!(load(&layout), Chosen::default());
-        let chosen = Chosen { selected: Some(found()), downloaded: Some(Selection::pinned(&MODELS[1])) };
+        let chosen = Chosen { selected: Some(found()), downloaded: Some(Selection::pinned(&MODELS[1])), paused: Some(Paused { target: hub(), remote: Some("Qwen3-4B-Q4_K_M.gguf".into()) }) };
         save(&layout, &chosen).unwrap();
         assert_eq!(load(&layout), chosen);
         let path = layout.root().join(STATE_FILE);
@@ -323,7 +364,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let layout = Layout::new(dir.path().join("localmodel"));
         let kept = |s: Selection| {
-            save(&layout, &Chosen { selected: Some(s), downloaded: None }).unwrap();
+            save(&layout, &Chosen { selected: Some(s), downloaded: None, paused: None }).unwrap();
             load(&layout).selected
         };
         assert!(kept(found()).is_some() && kept(hub()).is_some() && kept(Selection::pinned(&MODELS[0])).is_some());
@@ -360,8 +401,36 @@ mod tests {
         let long = kept(Selection { label: format!("\u{202e}{}", "a".repeat(500)), ..found() }).unwrap();
         assert!(long.label.starts_with("⟨U+202E⟩") && long.label.chars().count() == MAX_LABEL, "{}", long.label);
         // A downloaded entry is the module's own file.
-        save(&layout, &Chosen { selected: None, downloaded: Some(found()) }).unwrap();
+        save(&layout, &Chosen { selected: None, downloaded: Some(found()), paused: None }).unwrap();
         assert_eq!(load(&layout).downloaded, None);
+    }
+
+    /// A paused download read back: a pinned one by its catalog id, a hub one by the id of its
+    /// repository, commit and file; one not of the module's shape is dropped.
+    #[test]
+    fn a_tampered_paused_record_is_dropped() {
+        let dir = tempfile::tempdir().unwrap();
+        let layout = Layout::new(dir.path().join("localmodel"));
+        let kept = |p: Paused| {
+            save(&layout, &Chosen { paused: Some(p), ..Chosen::default() }).unwrap();
+            load(&layout).paused
+        };
+        let remote = Some("Qwen3-4B-Q4_K_M.gguf".to_string());
+        let good = Paused { target: hub(), remote: remote.clone() };
+        assert_eq!(kept(good.clone()).map(|p| p.id()), Some(hub::id_of("ggml-org/Qwen3-4B-GGUF", &"c".repeat(40), "Qwen3-4B-Q4_K_M.gguf")));
+        assert_eq!(kept(Paused { target: Selection::pinned(&MODELS[0]), remote: None }).map(|p| p.id()), Some("gemma-4-e2b".to_string()));
+        let cases: Vec<(&str, Paused)> = vec![
+            ("a hub file with no name", Paused { remote: None, ..good.clone() }),
+            ("a hub file name with a path", Paused { remote: Some("../x/Qwen3-4B-Q4_K_M.gguf".into()), ..good.clone() }),
+            ("a hub file name that is no GGUF", Paused { remote: Some("Qwen3-4B-Q4_K_M.bin".into()), ..good.clone() }),
+            ("a pinned model with a remote name", Paused { target: Selection::pinned(&MODELS[0]), remote: remote.clone() }),
+            ("a pinned model of another size", Paused { target: Selection { bytes: 1, ..Selection::pinned(&MODELS[0]) }, remote: None }),
+            ("a found file", Paused { target: found(), remote: None }),
+            ("a hub selection out of shape", Paused { target: Selection { file: Some("hub-../../x.gguf".into()), ..hub() }, remote }),
+        ];
+        for (what, paused) in cases {
+            assert_eq!(kept(paused), None, "{what}");
+        }
     }
 
     #[test]

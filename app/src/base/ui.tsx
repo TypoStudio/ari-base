@@ -37,23 +37,53 @@ const known: Record<string, [string, string]> = {
   unavailable: ['저장소를 열 수 없습니다.', 'Storage cannot open.'],
   UNSUPPORTED: ['이 컴퓨터에서는 내장 모델을 쓸 수 없습니다.', 'The built-in model cannot run on this computer.'],
   UNKNOWN_MODEL: ['알 수 없는 모델입니다. 목록을 새로 고치십시오.', 'Unknown model. Refresh the list.'],
-  TOO_LARGE: ['이 모델은 이 컴퓨터의 RAM 에 비해 너무 큽니다.', 'This model is too large for this computer’s RAM.'],
+  TOO_LARGE: [
+    '이 모델은 이 컴퓨터에는 너무 큽니다.',
+    'This model is too large for this computer.',
+  ],
   NO_SPACE: ['디스크 공간이 모자랍니다. 공간을 비운 뒤 다시 시도하십시오.', 'Not enough disk space. Free some up and try again.'],
   BUSY: [
     '다른 작업이 진행 중이거나 창이 이미 열려 있습니다. 잠시 뒤 다시 시도하십시오.',
     'Something else is in progress, or a dialog is already open. Try again in a moment.',
   ],
-  UNUSABLE: ['이 모델은 쓸 수 없습니다. 파일이 바뀌었거나 이 앱의 실행 엔진이 읽지 못합니다.', 'This model cannot be used. The file changed or the engine cannot read it.'],
-  NOT_GGUF: ['GGUF 모델 파일이 아닙니다.', 'That is not a GGUF model file.'],
+  UNUSABLE: [
+    '이 모델은 쓸 수 없습니다. 파일이 바뀌었거나 이 앱이 읽지 못하는 모델입니다.',
+    'This model cannot be used. The file changed, or this app cannot read it.',
+  ],
+  NOT_GGUF: [
+    'AI 모델 파일이 아닙니다.',
+    'That is not an AI model file.',
+  ],
   ONE_FILE: ['파일을 하나만 고르십시오.', 'Pick exactly one file.'],
   OWN_FOLDER: ['이 앱의 폴더 안에 있는 파일은 고를 수 없습니다.', 'A file inside this app’s own folder cannot be picked.'],
-  OLLAMA_TENSORS: ['Ollama 전용 형식입니다. Ollama 를 켜 두면 러너로 이미 잡힙니다.', 'Ollama’s own format. With Ollama running, it is already found as a runner.'],
-  PROJECTOR: ['이미지 보조 파일입니다.', 'That is an image helper file.'],
-  ADAPTER: ['어댑터 파일입니다.', 'That is an adapter file.'],
-  EMBEDDING: ['임베딩 모델입니다.', 'That is an embedding model.'],
-  SPLIT: ['여러 조각으로 나뉜 파일입니다.', 'That file is split in parts.'],
-  NO_TEMPLATE: ['대화 형식이 없는 모델입니다 — 대화에 쓸 수 없습니다.', 'A model without a chat format cannot be used for chat.'],
-  SMALL_CONTEXT: ['한 번에 읽을 수 있는 글이 너무 짧은 모델입니다.', 'That model reads too little text at once.'],
+  OLLAMA_TENSORS: [
+    'Ollama 전용 형식이라 여기서는 쓸 수 없습니다. Ollama 를 켜 두면 AI 에이전트 목록에 나타납니다.',
+    'This is Ollama’s own format, so it cannot be used here. With Ollama running, it appears in the AI agent list.',
+  ],
+  PROJECTOR: [
+    '이미지를 읽는 보조 파일이라 혼자서는 쓸 수 없습니다.',
+    'A helper file for reading images; it cannot be used on its own.',
+  ],
+  ADAPTER: [
+    '다른 모델에 덧붙이는 파일이라 혼자서는 쓸 수 없습니다.',
+    'An add-on for another model; it cannot be used on its own.',
+  ],
+  EMBEDDING: [
+    '글을 비교하는 용도의 모델이라 대화에는 쓸 수 없습니다.',
+    'Made for comparing texts, so it cannot be used for chat.',
+  ],
+  SPLIT: [
+    '여러 조각으로 나뉜 파일이라 쓸 수 없습니다.',
+    'A file split in parts; it cannot be used.',
+  ],
+  NO_TEMPLATE: [
+    '대화에 쓸 수 없는 모델입니다.',
+    'That model cannot be used for chat.',
+  ],
+  SMALL_CONTEXT: [
+    '한 번에 읽을 수 있는 글이 너무 짧은 모델입니다.',
+    'That model can read too little text at once.',
+  ],
   FAILED: ['작업을 마치지 못했습니다. 다시 시도하십시오.', 'It could not be finished. Try again.'],
   STORAGE_KEY_LOST: [
     '저장소 키를 찾을 수 없습니다. 저장소 복구 항목을 확인하십시오.',

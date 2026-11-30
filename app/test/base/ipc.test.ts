@@ -246,7 +246,8 @@ it('cross-checks each screen API reference against its native window command gro
   })) {
     const file = resolve(root, 'app/src/base/screens', screen)
     const code = readFileSync(existsSync(`${file}.tsx`) ? `${file}.tsx` : `${file}.ts`, 'utf8')
-    const allowed = new Set(groups.flatMap(group))
+    // The settings window's capability (default.json) also opens http(s) links: the About block's GitHub button.
+    const allowed = new Set([...groups.flatMap(group), ...(screen === 'Settings' ? ['plugin:opener|open_url'] : [])])
     for (const match of code.matchAll(/\bapi\.([A-Za-z]+)/g)) {
       for (const command of methods.get(match[1]!) ?? []) expect(allowed.has(command), `${screen}: ${command}`).toBe(true)
     }

@@ -178,7 +178,7 @@ pub async fn fetch(
         return Err(DownloadError::Refused);
     }
     let path = part_of(dest);
-    let mut part = match resume_from(&path, pin, cancel).await {
+    let mut part = match resume_from(&path, pin, cancel, progress).await {
         Ok(part) => part,
         Err(Failure::Again(e) | Failure::Stop(e)) => return Err(e),
     };
@@ -218,9 +218,10 @@ async fn open_part(part: &Path) -> std::io::Result<tokio::fs::File> {
     options.open(part).await
 }
 
-/// What a `.part` left by an earlier run holds, run through the hasher once. One longer than the
-/// pin is not this file, and goes.
-async fn resume_from(path: &Path, pin: &Pin<'_>, cancel: &AtomicBool) -> Result<Part, Failure> {
+/// What a `.part` left by an earlier run holds, run through the hasher once — its length is
+/// reported first, so a resume shows what it kept while the hash is taken. One longer than the pin
+/// is not this file, and goes.
+async fn resume_from(path: &Path, pin: &Pin<'_>, cancel: &AtomicBool, progress: &mut (dyn FnMut(u64, u64) + Send)) -> Result<Part, Failure> {
     let mut part = Part::empty();
     let length = match tokio::fs::metadata(path).await {
         Ok(meta) => meta.len(),
@@ -231,6 +232,7 @@ async fn resume_from(path: &Path, pin: &Pin<'_>, cancel: &AtomicBool) -> Result<
         tokio::fs::remove_file(path).await.map_err(io)?;
         return Ok(part);
     }
+    progress(length, pin.bytes);
     if pin.sha256.is_some() {
         let mut file = tokio::fs::File::open(path).await.map_err(io)?;
         let mut buf = vec![0u8; 1 << 20];

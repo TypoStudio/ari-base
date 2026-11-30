@@ -177,7 +177,10 @@ export interface AppApi {
   /** The localmodel module's (settings window only): each answers the status after it. */
   localModelStatus(): Promise<LocalModelStatus>
   localModelDownload(id: string): Promise<LocalModelStatus>
+  /** Pauses the download: what came is kept (`paused`), and downloading the same id again goes on from it. */
   localModelCancel(): Promise<LocalModelStatus>
+  /** Deletes what a paused download kept; refused (`BUSY`) while a download runs. */
+  localModelDiscard(): Promise<LocalModelStatus>
   localModelRemove(): Promise<LocalModelStatus>
   localModelStop(): Promise<LocalModelStatus>
   /** Model files other tools keep here; `rescan: false` returns the last list and never scans. */

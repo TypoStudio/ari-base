@@ -87,7 +87,7 @@ The app's own screens have trust level **T1** and attach with the virtual origin
 |---|---|---|
 | `servers` | The server list on the home screen, server windows and tabs | The home window (`home.html`), opening remote servers as tabs (remote server screens cannot use the agent), deep links |
 | `standalone` | **Standalone version** — a Node server (`server/`) that the app starts as a child process, and its web UI (`web/`). Needs `servers` | The standalone management screen, trust level **T2** (the origin of your own running standalone version), that server's tools (MCP), packaging tools |
-| `localmodel` | **Built-in local model** — one model server the app runs itself, so a person with no subscription CLI and no Ollama can still chat and use the app's tools. Needs no other module | A "built-in model" card in the settings window (three tabs: recommended, this computer, Hugging Face) and an offer in the runner guide window, one runner of type `localmodel`, and nine commands — `localmodel_status`, `_download`, `_cancel`, `_remove`, `_stop`, `_found`, `_pick_file`, `_use` and `_hub` (the settings window only) |
+| `localmodel` | **Built-in local model** — one model server the app runs itself, so a person with no subscription CLI and no Ollama can still chat and use the app's tools. Needs no other module | A "built-in model" card in the settings window (three tabs: recommended, this computer, Hugging Face) and an offer in the runner guide window, one runner of type `localmodel`, and ten commands — `localmodel_status`, `_download`, `_cancel` (pause), `_discard`, `_remove`, `_stop`, `_found`, `_pick_file`, `_use` and `_hub` (the settings window only) |
 
 `modules` in `brand.json` lists the modules to turn on (§6.1), and that list decides the Cargo features, the screen build and the capability files together (§5.5). **A module that is off is not in the build**:
 its commands are not registered, its permissions are not granted, its screens are not built, there is no T2 decision, and there is no code that starts a child server.
@@ -100,7 +100,7 @@ its commands are not registered, its permissions are not granted, its screens ar
 | **Found** | A GGUF other tools keep — Ollama's store, LM Studio, the Hugging Face cache, llama.cpp's cache (default folders only, scanned on a click) — or one file picked in the system dialog. Run where it is; never copied, changed or deleted, and "remove" only forgets it | GGUF header and size only; no hash |
 | **Hub** | A list fetched from Hugging Face's API on a click: GGUF chat models (with a chat template) from the publishers in an allowlist in `hub.rs`, one single-file 4-bit quantisation per repository, only those that fit this computer, most popular lately first. Downloaded at the commit the list names | Size and LFS SHA-256 as Hugging Face reports them |
 
-The engine is `llama-server` from llama.cpp release `b12844` (MIT, about 17 MB, from `ggml-org/llama.cpp` on GitHub), pinned in `catalog.rs`. Model downloads resume after a break and can be cancelled. The pages only ever hold opaque ids; paths and URLs are built in Rust.
+The engine is `llama-server` from llama.cpp release `b12844` (MIT, about 17 MB, from `ggml-org/llama.cpp` on GitHub), pinned in `catalog.rs`. Model downloads resume after a break; a download can be paused (`_cancel`) and continued later — after a restart too, a Hugging Face one without loading the list again — or its kept bytes discarded (`_discard`). The pages only ever hold opaque ids; paths and URLs are built in Rust.
 
 **Fit rule** (found and hub files): `file + 0.08 GiB × context/1024 + 1.5 GiB ≤ 0.7 × RAM`, tried at context 16384 and then 8192; a model whose own context is under 4096 is refused. Newer Ollama models are stored as tensor layers, not GGUF; they are listed as Ollama's own format and cannot run here.
 
@@ -182,7 +182,7 @@ Do not call it a "mini-app" or a "template app".
 | `app/src-tauri/modules/<module>/capabilities/` | The optional modules' capability files. Added at run time, only in builds with that module on (`add_capability`) | `servers`, `standalone`, `localmodel` |
 | `app/src-tauri/src/base/shell/servers.rs` etc. | Server list, server windows, tabs, deep links | `servers` |
 | `app/src-tauri/src/base/standalone/` | The standalone supervisor, packaging and release; the MCP client in `runtime/toolhost/mcp_http` | `standalone` |
-| `app/src-tauri/src/base/localmodel/` | The pinned catalog (`catalog.rs`), what fits this computer (`machine.rs`), other tools' models (`found.rs`), the Hugging Face list (`hub.rs`), GGUF headers (`gguf.rs`), the selection (`selection.rs`), engine and model install (`install.rs`), the sandboxed socket server (`server.rs`), the nine commands (`commands.rs`). The shared pieces are in core: `base/download.rs` (resumable, pinned download — `standalone/release.rs` uses it too) and `runtime/managed_http.rs` | `localmodel` |
+| `app/src-tauri/src/base/localmodel/` | The pinned catalog (`catalog.rs`), what fits this computer (`machine.rs`), other tools' models (`found.rs`), the Hugging Face list (`hub.rs`), GGUF headers (`gguf.rs`), the selection (`selection.rs`), engine and model install (`install.rs`), the sandboxed socket server (`server.rs`), the ten commands (`commands.rs`). The shared pieces are in core: `base/download.rs` (resumable, pinned download — `standalone/release.rs` uses it too) and `runtime/managed_http.rs` | `localmodel` |
 | `app/src/` | React + Astryx screens. The base is `base/` (an entry module per window, screens `screens/`, native adapters `platform/`, `styles.css`, `tokens.css`). The sample notes are `notes/` (entry module `main.tsx`, `page.tsx`, screens, `api.ts`, `tauri.ts`, `fake.ts`, `notes.css`). The gallery is `app/gallery/`; tests are in `app/test/base/` and `app/test/notes/` | core |
 | `app/scripts/` | Version bumping, screen bundle and release (the page list follows the modules), the boot test, the brand-swap check | core |
 | `app/spike/` | Crypto test vectors (`crypto/vectors.json`) and the experiment code that made them | core |
@@ -310,6 +310,8 @@ make it upstream, in a general form with no product words.
 | `keychainService` | OS keychain service name | `ari-base` |
 | `deepLinkScheme` | Deep link scheme. With `null`, no scheme is registered with the OS, and no argument is read as a link | `null` |
 | `tray` | Whether the app has a tray (menu-bar) icon. `false`: the app is its windows, the Dock icon and the app menu — closing the last window keeps it running in the Dock, a Dock click opens the window again, ⌘Q quits, and a launch always opens the window (a login launch stays in the Dock without one). `true`, for a product that lives in the background: the menu-bar icon and its menu (Open Window, the windows, Stop All Work, Check for Updates, Activity Log, Settings, the version, Quit), the Settings switch "Start in the tray", and closing the last window leaves only the menu-bar icon. "Stop All Work" is in the app menu either way | `false` |
+| `copyright` | The copyright line, shown as is in Settings → General → About. The license and terms texts shown there are the files `LICENSE` (with its Korean translation `LICENSE.ko.md` shown first) and `TERMS.md` at the repository root: replace `TERMS.md` with your own, and keep the license files as section 6.5 says | `© 2026 TypoStudio` |
+| `repoUrl` | An https address for the About block's "GitHub" button, or `null` for no button | `https://github.com/TypoStudio/ari-base` |
 | `tabbingId` | macOS window tab group ID | `ari-base-tab` |
 | `updateRepo` | The GitHub repository that app and screen bundle updates come from | `TypoStudio/ari-base-desktop` |
 | `standaloneRepo` | The release repository for the standalone package | `TypoStudio/ari-base-standalone` |
@@ -918,6 +920,9 @@ ARI_MODULES=localmodel cargo test --features localmodel --lib \
 # fetches the live list from Hugging Face (about 40 anonymous calls)
 ARI_MODULES=localmodel cargo test --features localmodel --lib \
   localmodel::hub::tests::the_real_list -- --ignored --nocapture
+# pauses and resumes the smallest pinned model twice (about 100 MB), then discards it
+ARI_MODULES=localmodel cargo test --features localmodel --lib \
+  localmodel::tests::the_real_download_pauses_and_resumes -- --ignored --nocapture
 ```
 
 Two more need a model file and the unpacked engine folder on disk — `ARI_LOCALMODEL_GGUF=/path/to/model.gguf ARI_LOCALMODEL_ENGINE_DIR=/path/to/unpacked-engine-folder` in front of the same command. `localmodel::tests::a_found_file_runs_in_place` runs a picked file in place and checks the file is left unchanged; `localmodel::server::tests::a_real_engine_answers_a_streamed_turn_with_a_tool` checks a streamed turn returns a tool call and that the sandbox is in force (`ARI_LOCALMODEL_ID` names the catalog entry, default `gemma-4-e2b`).

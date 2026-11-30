@@ -476,6 +476,8 @@ pub fn run() {
             #[cfg(feature = "localmodel")]
             localmodel::commands::localmodel_cancel,
             #[cfg(feature = "localmodel")]
+            localmodel::commands::localmodel_discard,
+            #[cfg(feature = "localmodel")]
             localmodel::commands::localmodel_remove,
             #[cfg(feature = "localmodel")]
             localmodel::commands::localmodel_stop,

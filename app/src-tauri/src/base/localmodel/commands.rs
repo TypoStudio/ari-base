@@ -1,4 +1,4 @@
-//! The built-in model's nine commands (`command_names::LOCALMODEL_COMMANDS`), the settings window's
+//! The built-in model's ten commands (`command_names::LOCALMODEL_COMMANDS`), the settings window's
 //! bundled page's alone: the capability grants them to window `settings`, and
 //! `window_login::passes_gate` lets them through only while that window's committed document is
 //! `settings.html`. A page sends ids only — a catalog id, or an `f_…`/`h_…` id this module minted —
@@ -54,11 +54,21 @@ pub fn localmodel_download(app: AppHandle, id: String) -> Result<Status, IpcErro
     Ok(state.status(&here))
 }
 
-/// Stops the download. What came is kept for the next try.
+/// Pauses the download: it stops, and what came is kept — `paused` in the status once the job has
+/// ended, across a restart too. `localmodel_download` of its id goes on from there.
 #[tauri::command]
 pub fn localmodel_cancel(app: AppHandle) -> Result<Status, IpcError> {
     let state = state_of(&app)?;
     state.cancel();
+    Ok(state.status(&machine::this()))
+}
+
+/// Deletes a paused download's kept bytes and its record; the next download of it starts over.
+/// Refused while a job runs.
+#[tauri::command]
+pub fn localmodel_discard(app: AppHandle) -> Result<Status, IpcError> {
+    let state = state_of(&app)?;
+    state.discard()?;
     Ok(state.status(&machine::this()))
 }
 

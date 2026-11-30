@@ -5,6 +5,10 @@ declare const __BRAND__: {
   managedLogin: string[]
   /** brand.json `tray`: whether the app has a tray/menu-bar icon. */
   tray: boolean
+  /** brand.json `copyright`: the line shown as is in Settings → General → About. */
+  copyright: string
+  /** brand.json `repoUrl`: the https address of the code; `null` shows no link. */
+  repoUrl: string | null
 }
 
 // The optional modules this build carries (scripts/modules.mjs). Read where it is used, never cached:

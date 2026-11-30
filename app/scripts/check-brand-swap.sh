@@ -71,6 +71,8 @@ cat > "$COPY/brand.json" <<'JSON'
   "keychainService": "probe-zeta",
   "deepLinkScheme": null,
   "tray": false,
+  "copyright": "© 2026 Probe Owner",
+  "repoUrl": "https://github.com/probe-owner/probe-zeta",
   "tabbingId": "probe-zeta-tab",
   "updateRepo": "probe-owner/probe-zeta-desktop",
   "standaloneRepo": "probe-owner/probe-zeta-standalone",
