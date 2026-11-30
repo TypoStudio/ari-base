@@ -314,7 +314,7 @@ static OPEN_WHEN_SETTLED: AtomicBool = AtomicBool::new(false);
 /// brand.json `launch` is `"servers"`: opening the app opens the server windows alone (`build.rs`
 /// refuses it without the `servers` module).
 #[cfg(feature = "servers")]
-const LAUNCH_SERVERS: bool = !env!("BRAND_LAUNCH_SERVERS").is_empty();
+pub(crate) const LAUNCH_SERVERS: bool = !env!("BRAND_LAUNCH_SERVERS").is_empty();
 
 /// What a launch, the tray's 창 열기, a click on the Dock icon and a second launch all mean: the app's
 /// feature's window, and with `servers` the saved server windows too when none is up yet — or, when
@@ -347,7 +347,8 @@ fn opens(launch_servers: bool, restore: impl FnOnce() -> bool) -> (bool, bool) {
 }
 
 /// Opens the server windows: the one already there, or a new main window on the picker and the saved
-/// session. What the menu's and the tray's 서버 목록 mean, and part of [`open_app`].
+/// session. What the tray's 서버 목록 means, the menu's 서버 선택 화면 asked from no server window,
+/// and part of [`open_app`].
 #[cfg(feature = "servers")]
 pub fn open_main_window(app: &AppHandle) {
     #[cfg(target_os = "macos")]

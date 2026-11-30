@@ -33,7 +33,8 @@ pub const ID_SETTINGS: &str = "settings";
 /// window, and with `servers` the saved server windows). The feature's item is its window's label
 /// (`feature::AppFeature`).
 pub const ID_AGENT: &str = "agent";
-/// Today's home: the server windows and their picker (`servers` module).
+/// Today's home: the server windows and their picker (`servers` module). Not when a launch opens
+/// the server windows alone (`brand.json` `launch`): 창 열기 is then the same thing.
 #[cfg(feature = "servers")]
 pub const ID_SERVERS: &str = "servers";
 /// RLY-5-16 — opens the 활동 로그 window. Its own item because the log is looked for when something
@@ -169,7 +170,7 @@ fn protected_store_entry() -> MenuEntry {
 
 /// The whole tray menu as a list, in this order:
 /// 창 열기 · (the app's feature's window) · 대화 · (서버 목록) · 실행 중 작업 · 전체 작업 중단 · 업데이트 확인 · 활동 로그 · 설정 ·
-/// 버전 · 종료. 서버 목록 only with the `servers` module.
+/// 버전 · 종료. 서버 목록 only with the `servers` module, and not when a launch opens the servers.
 /// 창 열기 comes first, as the thing most people came to the menu for, and the protected-store
 /// warning, when there is one, goes above all of it. Design §1's per-server submenus (브라우저 열기 ·
 /// 연결 상태 · 연결 일시 중지) are gone: the settings window lists every server with its status,
@@ -191,7 +192,9 @@ fn entries_for(state: &AppState, feature: &crate::feature::AppFeature) -> Vec<Me
     }
     entries.push(agent_entry());
     #[cfg(feature = "servers")]
-    entries.push(servers_entry());
+    if !crate::shell::LAUNCH_SERVERS {
+        entries.push(servers_entry());
+    }
     entries.push(jobs_entry());
     entries.push(stop_all_entry());
     entries.push(update_check_entry());
@@ -238,7 +241,9 @@ fn build_menu(app: &AppHandle, state: &AppState) -> tauri::Result<tauri::menu::M
     }
     windows.push(agent.as_ref());
     #[cfg(feature = "servers")]
-    windows.push(servers.as_ref());
+    if !crate::shell::LAUNCH_SERVERS {
+        windows.push(servers.as_ref());
+    }
     builder
         .items(&windows)
         .separator()
@@ -480,6 +485,13 @@ mod tests {
         let mut feature_row = vec![(crate::feature::app().label.into(), crate::feature::app().name.ko.into(), true)];
         // A feature out of the menus has no row (`a_feature_out_of_the_menus_has_no_tray_row`).
         feature_row.retain(|_| crate::feature::app().in_menus);
+        // 서버 목록 is 창 열기 itself when a launch opens the servers.
+        #[allow(unused_mut)]
+        let mut servers_row: Vec<(String, String, bool)> = vec![];
+        #[cfg(feature = "servers")]
+        if !crate::shell::LAUNCH_SERVERS {
+            servers_row.push(("servers".into(), "서버 목록".into(), true));
+        }
         assert_eq!(
             tuples(&two_servers()),
             [
@@ -487,8 +499,9 @@ mod tests {
                 feature_row,
                 vec![
                     ("agent".into(), "대화".into(), true),
-                    #[cfg(feature = "servers")]
-                    ("servers".into(), "서버 목록".into(), true),
+                ],
+                servers_row,
+                vec![
                     ("jobs-running".into(), "실행 중 작업 0건".into(), false),
                     ("stop-all".into(), "전체 작업 중단".into(), true),
                     ("update-check".into(), "업데이트 확인".into(), true),

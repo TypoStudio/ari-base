@@ -48,7 +48,10 @@ const MENU_SELECT_TAB_PREFIX: &str = "select-tab-";
 /// Gather every separate window into one window's tabs.
 #[cfg(all(target_os = "macos", feature = "servers"))]
 const MENU_MERGE_WINDOWS: &str = "merge-all-windows";
-/// Escape hatch: a window that landed on an unreachable page has no in-page way back.
+/// Escape hatch: a window that landed on an unreachable page has no in-page way back. Asked from a
+/// window that is not a server window (settings, Standalone, …) or from none, it brings the server
+/// windows up instead (`open_main_window`): the one menu item for "the servers", so the menu has no
+/// separate 서버 목록 beside it.
 #[cfg(feature = "servers")]
 const MENU_PICKER: &str = "back-to-picker";
 /// The app-level items the tray also carries. Ids of their own, so the tray's handler (which sees
@@ -67,9 +70,6 @@ const MENU_APP_NEXT_TAB: &str = "app-next-tab";
 #[cfg(all(target_os = "macos", not(feature = "servers")))]
 const MENU_APP_PREV_TAB: &str = "app-prev-tab";
 const MENU_AGENT: &str = "app-agent";
-/// Today's home: the server windows and their picker.
-#[cfg(feature = "servers")]
-const MENU_SERVERS: &str = "app-servers";
 #[cfg(feature = "standalone")]
 const MENU_STANDALONE: &str = "app-standalone";
 const MENU_LOGS: &str = "app-logs";
@@ -124,8 +124,6 @@ pub fn build_menu(app: &tauri::AppHandle) -> tauri::Result<tauri::menu::Menu<tau
         MenuItemBuilder::with_id(MENU_APP_WINDOW, feature.name.get()).accelerator(feature.shortcut).build(app)?;
     let agent =
         MenuItemBuilder::with_id(MENU_AGENT, tr("대화", "Conversations")).accelerator(AGENT_SHORTCUT).build(app)?;
-    #[cfg(feature = "servers")]
-    let servers_item = MenuItemBuilder::with_id(MENU_SERVERS, tr("서버 목록", "Servers")).build(app)?;
     let logs = MenuItemBuilder::with_id(MENU_LOGS, tr("활동 로그", "Activity Log")).build(app)?;
     let update_check =
         MenuItemBuilder::with_id(MENU_UPDATE_CHECK, tr("업데이트 확인…", "Check for Updates…"))
@@ -153,8 +151,6 @@ pub fn build_menu(app: &tauri::AppHandle) -> tauri::Result<tauri::menu::Menu<tau
             &settings,
             &app_window,
             &agent,
-            #[cfg(feature = "servers")]
-            &servers_item,
             #[cfg(feature = "standalone")]
             &standalone,
             &logs,
@@ -176,7 +172,7 @@ pub fn build_menu(app: &tauri::AppHandle) -> tauri::Result<tauri::menu::Menu<tau
     }
 
     // Tabs are a macOS window feature; elsewhere this opens a plain window, so it is named for
-    // what it actually does.
+    // what it actually does — and is the only new-window item there: 새 서버 창 would be the same.
     #[cfg(all(target_os = "macos", feature = "servers"))]
     let new_tab_label = tr("새 탭", "New Tab");
     #[cfg(all(not(target_os = "macos"), feature = "servers"))]
@@ -185,7 +181,7 @@ pub fn build_menu(app: &tauri::AppHandle) -> tauri::Result<tauri::menu::Menu<tau
     let new_tab = MenuItemBuilder::with_id(MENU_NEW_TAB, new_tab_label)
         .accelerator("CmdOrCtrl+T")
         .build(app)?;
-    #[cfg(feature = "servers")]
+    #[cfg(all(target_os = "macos", feature = "servers"))]
     let new_window = MenuItemBuilder::with_id(MENU_NEW_WINDOW, tr("새 서버 창", "New Server Window"))
         .accelerator("CmdOrCtrl+Shift+N")
         .build(app)?;
@@ -212,9 +208,11 @@ pub fn build_menu(app: &tauri::AppHandle) -> tauri::Result<tauri::menu::Menu<tau
     // A feature kept out of the menus (`AppFeature::in_menus`) has neither item.
     let file_menu = if feature.in_menus { file_menu.item(&app_window_tab).separator() } else { file_menu };
     #[cfg(feature = "servers")]
+    let file_menu = file_menu.item(&new_tab);
+    #[cfg(all(target_os = "macos", feature = "servers"))]
+    let file_menu = file_menu.item(&new_window);
+    #[cfg(feature = "servers")]
     let file_menu = file_menu
-        .item(&new_tab)
-        .item(&new_window)
         .separator()
         .item(&picker)
         .separator();
@@ -231,8 +229,6 @@ pub fn build_menu(app: &tauri::AppHandle) -> tauri::Result<tauri::menu::Menu<tau
             file_menu.append(&app_window)?;
         }
         file_menu.append(&agent)?;
-        #[cfg(feature = "servers")]
-        file_menu.append(&servers_item)?;
         #[cfg(feature = "standalone")]
         file_menu.append(&standalone)?;
         file_menu.append(&logs)?;
@@ -568,10 +564,6 @@ fn on_menu_event(app: &tauri::AppHandle, event: tauri::menu::MenuEvent) {
     if event.id() == MENU_AGENT {
         super::app_windows::open(app, AppWindow::Agent, None);
     }
-    #[cfg(feature = "servers")]
-    if event.id() == MENU_SERVERS {
-        super::open_main_window(app);
-    }
     if event.id() == MENU_UPDATE_CHECK {
         crate::updater::check_now(app);
     }
@@ -627,15 +619,17 @@ fn on_servers_menu_event(app: &tauri::AppHandle, event: &tauri::menu::MenuEvent)
     if event.id() == MENU_PICKER {
         // An external-link window has no server session, so there is nothing to disconnect from —
         // it is left alone.
-        if let Some(window) = servers::focused_shell_window(app)
-            .filter(|w| !servers::is_external_window(w.label()))
-        {
-            let app = app.clone();
-            tauri::async_runtime::spawn(async move {
-                if let Err(e) = servers::disconnect(&app, &window).await {
-                    eprintln!("[shell] 선택 화면 복귀 실패: {e}");
-                }
-            });
+        match servers::focused_shell_window(app) {
+            Some(window) if servers::is_external_window(window.label()) => {}
+            Some(window) => {
+                let app = app.clone();
+                tauri::async_runtime::spawn(async move {
+                    if let Err(e) = servers::disconnect(&app, &window).await {
+                        eprintln!("[shell] 선택 화면 복귀 실패: {e}");
+                    }
+                });
+            }
+            None => super::open_main_window(app),
         }
     }
     if event.id() == MENU_DUP_TAB || event.id() == MENU_DUP_WINDOW {
@@ -740,6 +734,24 @@ mod tests {
         assert!(!super::super::keeps_running(Some(0)), "and that exit is let through");
     }
 
+    /// One item per destination: off macOS 새 창 is the only new-window item (새 서버 창 there opened
+    /// the same window), and 서버 선택 화면 is the menu's one way to the servers on every platform —
+    /// asked from a window that is not a server window it opens them — with no 서버 목록 beside it.
+    #[test]
+    fn the_menu_has_one_item_per_destination() {
+        let source = include_str!("menu.rs");
+        let build = source.split("pub fn build_menu").nth(1).expect("build_menu");
+        let build = build.split("\nfn ").next().expect("its body");
+        assert!(!build.contains(concat!("\"서버 ", "목록\"")), "no 서버 목록 item");
+        let new_window = concat!("let new_window = MenuItemBuilder::with_id(", "MENU_NEW_WINDOW");
+        assert_eq!(build.matches(new_window).count(), 1);
+        let before = build.split(new_window).next().expect("before it").trim_end();
+        assert!(before.ends_with(r#"#[cfg(all(target_os = "macos", feature = "servers"))]"#), "새 서버 창 is macOS only");
+        let handler = source.split("if event.id() == MENU_PICKER {").nth(1).expect("picker handler");
+        let handler = handler.split("\n    }\n").next().expect("its body");
+        assert!(handler.contains("None => super::open_main_window(app)"), "from no server window, the servers");
+    }
+
     /// The tray's handler and this one both see every menu event, so an id in both would run twice.
     #[test]
     fn no_menu_id_is_also_a_tray_id() {
@@ -763,8 +775,6 @@ mod tests {
             MENU_DUP_WINDOW,
             #[cfg(feature = "servers")]
             MENU_PICKER,
-            #[cfg(feature = "servers")]
-            MENU_SERVERS,
             #[cfg(feature = "standalone")]
             MENU_STANDALONE,
             MENU_WINDOW_SUBMENU,
