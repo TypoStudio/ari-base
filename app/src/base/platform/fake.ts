@@ -6,6 +6,8 @@ import type {
   Account,
   AgentSettingsView,
   ConfirmView,
+  LocalModelFound,
+  LocalModelHub,
   LocalModelStatus,
   SettingsView,
   SignInEvent,
@@ -133,7 +135,10 @@ export function createFakeApi(
     freeDiskBytes: 200 * gib,
     engine: { tag: 'b12844', license: 'MIT', installed: state === 'ready' || state === 'running' || state === 'error' },
     models: localModelModels,
-    installed: ['ready', 'running', 'error'].includes(state) ? 'gemma-4-e4b' : null,
+    selected: ['ready', 'running', 'error'].includes(state)
+      ? { kind: 'pinned', id: 'gemma-4-e4b', label: 'Gemma 4 E4B', bytes: 5.1 * gib, ctx: 32768, tools: 'yes', source: 'pinned', missing: false }
+      : null,
+    downloaded: ['ready', 'running', 'error'].includes(state) ? { id: 'gemma-4-e4b', label: 'Gemma 4 E4B', bytes: 5.1 * gib } : null,
     phase:
       state === 'installing'
         ? { state: 'downloading', what: 'model', received: 2 * gib, total: 5.1 * gib }
@@ -145,6 +150,19 @@ export function createFakeApi(
               ? { state: 'ready' }
               : { state: 'absent' },
   }
+  // Found models and the Hugging Face list: nothing is listed until a call asks for it (`rescan`/`refresh`).
+  const foundSeed: LocalModelFound['entries'] = [
+    { id: 'f_llama', label: 'Llama 3.2 3B', source: 'lmstudio', bytes: 2 * gib, usable: true, reason: null, ctx: 8192, quant: 'Q4_K_M' },
+    { id: 'f_blob', label: 'qwen2.5:7b', source: 'ollama', bytes: 4.7 * gib, usable: false, reason: 'ollama_tensors', ctx: null, quant: null },
+  ]
+  let found: LocalModelFound = { scanned: false, entries: [] }
+  let foundSeen: LocalModelFound['entries'] = foundSeed
+  const hubSeed: LocalModelHub['entries'] = [
+    { id: 'h_qwen', label: 'Qwen3 4B', repo: 'example/Qwen3-4B-GGUF', publisher: 'example', bytes: 2.5 * gib, license: 'Apache-2.0', page: 'https://huggingface.co/example/Qwen3-4B-GGUF', updated: '2026-11-01', quant: 'Q4_K_M', toolsHint: true },
+    { id: 'h_phi', label: 'Phi 5 Mini', repo: 'example/Phi-5-mini-GGUF', publisher: 'example', bytes: 2.2 * gib, license: 'MIT', page: 'https://huggingface.co/example/Phi-5-mini-GGUF', updated: '2026-10-20', quant: 'Q5_K_M', toolsHint: null },
+  ]
+  let hubMode: 'ok' | 'empty' | 'offline' = 'ok'
+  let hub: LocalModelHub = { fetchedAt: null, failure: null, skipped: 0, entries: [] }
   let question: ConfirmView | null =
     state === 'expired' || state === 'empty'
       ? null
@@ -566,7 +584,7 @@ export function createFakeApi(
     localModelStatus: async () => copy(localModel),
     localModelDownload: async (id) => {
       record('localModelDownload', id)
-      if (!localModel.models.some((m) => m.id === id)) throw { code: 'UNKNOWN_MODEL', message: 'unknown' }
+      if (!localModel.models.some((m) => m.id === id) && !hubSeed.some((h) => h.id === id)) throw { code: 'UNKNOWN_MODEL', message: 'unknown' }
       localModel = { ...localModel, phase: { state: 'downloading', what: 'engine', received: 0, total: 1 } }
       return copy(localModel)
     },
@@ -577,8 +595,51 @@ export function createFakeApi(
     },
     localModelRemove: async () => {
       record('localModelRemove')
-      localModel = { ...localModel, installed: null, phase: { state: 'absent' } }
+      localModel = {
+        ...localModel,
+        selected: null,
+        downloaded: localModel.selected?.kind === 'found' ? localModel.downloaded : null,
+        phase: { state: 'absent' },
+      }
       return copy(localModel)
+    },
+    localModelFound: async (rescan) => {
+      record('localModelFound', rescan)
+      if (rescan) found = { scanned: true, entries: foundSeen }
+      return copy(found)
+    },
+    localModelPickFile: async () => {
+      record('localModelPickFile')
+      const picked = { id: 'f_picked', label: 'my-model', source: 'picked' as const, bytes: 1 * gib, usable: true, reason: null, ctx: 4096, quant: 'Q8_0' }
+      found = { scanned: true, entries: [...found.entries.filter((e) => e.id !== picked.id), picked] }
+      return copy(found)
+    },
+    localModelUse: async (id) => {
+      record('localModelUse', id)
+      const own = localModel.downloaded
+      if (own && own.id === id) {
+        localModel = { ...localModel, selected: { kind: 'pinned', id, label: own.label, bytes: own.bytes, ctx: 32768, tools: 'yes', source: 'pinned', missing: false }, phase: { state: 'ready' } }
+        return copy(localModel)
+      }
+      const entry = found.entries.find((e) => e.id === id)
+      if (!entry) throw { code: 'UNKNOWN_MODEL', message: 'unknown' }
+      if (!entry.usable) throw { code: 'UNUSABLE', message: 'unusable' }
+      localModel = {
+        ...localModel,
+        selected: { kind: 'found', id, label: entry.label, bytes: entry.bytes, ctx: entry.ctx ?? 0, tools: 'unknown', source: entry.source, missing: false },
+        phase: { state: 'ready' },
+      }
+      return copy(localModel)
+    },
+    localModelHub: async (refresh) => {
+      record('localModelHub', refresh)
+      if (refresh) {
+        hub =
+          hubMode === 'offline'
+            ? { fetchedAt: null, failure: 'Cannot reach huggingface.co.', skipped: 0, entries: [] }
+            : { fetchedAt: Date.now(), failure: null, skipped: 0, entries: hubMode === 'ok' ? hubSeed : [] }
+      }
+      return copy(hub)
     },
     localModelStop: async () => {
       record('localModelStop')
@@ -614,7 +675,7 @@ export function createFakeApi(
       return {
         usable: connected,
         needsKey: keyed ? first.displayName : null,
-        ...(hasModule('localmodel') && offer && !localModel.installed ? { builtInModel: { label: offer.label, bytes: offer.bytes } } : {}),
+        ...(hasModule('localmodel') && offer && !localModel.selected ? { builtInModel: { label: offer.label, bytes: offer.bytes } } : {}),
       }
     },
     closeRunnerGuide: async () => {
@@ -628,6 +689,13 @@ export function createFakeApi(
     check,
     setLocalModel: (patch: Partial<LocalModelStatus>) => {
       localModel = { ...localModel, ...copy(patch) }
+    },
+    setLocalModelFound: (entries: LocalModelFound['entries'], scanned = true) => {
+      foundSeen = copy(entries)
+      found = { scanned, entries: scanned ? copy(entries) : [] }
+    },
+    setLocalModelHub: (mode: 'ok' | 'empty' | 'offline') => {
+      hubMode = mode
     },
     replaceQuestion: (q: ConfirmView | null) => {
       question = copy(q)

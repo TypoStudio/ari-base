@@ -17,6 +17,7 @@ import { Icon, type IconType } from '@astryxdesign/core/Icon'
 import { IconButton } from '@astryxdesign/core/IconButton'
 import { List, ListItem } from '@astryxdesign/core/List'
 import { MoreMenu } from '@astryxdesign/core/MoreMenu'
+import type { DropdownMenuOption } from '@astryxdesign/core/DropdownMenu'
 import { NumberInput } from '@astryxdesign/core/NumberInput'
 import { Selector } from '@astryxdesign/core/Selector'
 import { Spinner } from '@astryxdesign/core/Spinner'
@@ -35,19 +36,16 @@ import {
   FolderIcon,
   FolderOpenIcon,
   FoldersIcon,
-  LocalIcon,
   MeteredIcon,
   PlusIcon,
   RefreshIcon,
   SessionIcon,
   SignInIcon,
-  SparkIcon,
-  SubscriptionIcon,
   TestIcon,
   TrashIcon,
 } from '../icons'
 import { effortLevelsFor } from '../chat/chatLogic'
-import type { AccountView, AgentRole, BillingKind, DetectedRunnerView, RoleDefault, SessionDefaultsView, WorkspaceFolderView } from '../types'
+import type { AccountView, AgentRole, DetectedRunnerView, RoleDefault, SessionDefaultsView, WorkspaceFolderView } from '../types'
 
 export interface AccountSettingsProps {
   accounts: AccountView[]
@@ -95,8 +93,6 @@ export interface AccountSettingsProps {
 /** The first few names of a list, and that there are more. */
 const preview = (names: string[], n: number) => names.slice(0, n).join(', ') + (names.length > n ? ' …' : '')
 
-const BILLING_VARIANT: Record<BillingKind, 'blue' | 'orange' | 'green'> = { subscription: 'blue', metered: 'orange', local: 'green' }
-const BILLING_ICON: Record<BillingKind, IconType> = { subscription: SubscriptionIcon, metered: MeteredIcon, local: LocalIcon }
 
 
 export function AccountSettings(props: AccountSettingsProps) {
@@ -126,13 +122,11 @@ export function AccountSettings(props: AccountSettingsProps) {
             <Text type="supporting">{t('common.loading')}</Text>
           </HStack>
         ) : props.accounts.length ? (
-          <div className="aui-accounts-list">
-            <List hasDividers edge="bleed">
-              {props.accounts.map((a) => (
-                <AccountRow key={a.id} a={a} editable={can.editAccounts} {...props} onAskRemove={() => setRemoving({ kind: 'account', id: a.id, name: a.label })} />
-              ))}
-            </List>
-          </div>
+          <ul className="aui-list" style={{ listStyle: 'none', margin: 0, padding: 0 }}>
+            {props.accounts.map((a) => (
+              <AccountRow key={a.id} a={a} editable={can.editAccounts} {...props} onAskRemove={() => setRemoving({ kind: 'account', id: a.id, name: a.label })} />
+            ))}
+          </ul>
         ) : (
           <EmptyState icon={<Icon icon={BotIcon} color="secondary" />} title={t('settings.noAccounts')} description={t('settings.noAccountsHint')} isCompact />
         )}
@@ -288,9 +282,11 @@ function SubscriptionQuota({ quota, lang }: { quota: AccountView['quota']; lang:
   }).filter((window) => window.used !== undefined || window.remaining !== undefined || window.reset !== null)
   const updated = typeof quota?.updatedAt === 'number' ? new Date(quota.updatedAt) : null
   const asOf = updated && Number.isFinite(updated.getTime()) ? updated.toLocaleString(lang, { dateStyle: 'medium', timeStyle: 'short' }) : null
+  // No usage-limit data: nothing is drawn, rather than a title over a line saying so.
+  if (!windows.length) return null
   return <div className="aui-quota">
     <Text type="supporting">{t('settings.quotaTitle')}{asOf ? ` · ${t('settings.quotaAsOf', { time: asOf })}` : ''}</Text>
-    {!windows.length ? <Text type="supporting">{t('settings.quotaUnknown')}</Text> : windows.map((window, i) => {
+    {windows.map((window, i) => {
     const parts = [window.label, window.used !== undefined ? t('settings.quotaUsed', { percent: window.used.toLocaleString(lang) }) : null, window.remaining !== undefined ? t('settings.quotaRemaining', { percent: window.remaining.toLocaleString(lang) }) : null, window.reset ? t('settings.quotaResets', { time: window.reset }) : null].filter(Boolean)
     const used = window.used ?? (window.remaining !== undefined ? 100 - window.remaining : undefined)
     return <div className="aui-quota-window" key={`${window.label}:${i}`}>
@@ -306,6 +302,8 @@ function AccountRow({ a, editable: can, onTestAccount, onEditModels, onEditEnv, 
   // Every HTTP account but Anthropic's API, Ollama and LM Studio gets tools by this switch alone.
   const switchable = onToolsChange && !a.fixed && a.kind === 'http' && (a.tools === 'opt-in' || a.tools === 'none')
   const priced = a.prices ? Object.keys(a.prices).length : 0
+  // What it is, in one quiet line: kind, provider, who pays; the app's own care of it last.
+  const kind = [a.kind === 'cli' ? 'CLI' : 'HTTP', a.provider, a.billing ? t(`billing.${a.billing}` as MessageKey) : null, a.managed || a.fixed ? t('settings.managed') : null].filter(Boolean) as string[]
   const meta = [
     a.endpoint,
     a.models.length ? `${t('settings.modelsCount', { n: a.models.length })} (${preview(a.models, 4)})` : t('settings.noModels'),
@@ -321,109 +319,124 @@ function AccountRow({ a, editable: can, onTestAccount, onEditModels, onEditEnv, 
         a.usage.range ?? null,
       ].filter(Boolean)
     : []
+  // One state badge: a reached limit outranks a missing sign-in, which outranks being signed in.
+  const state = a.limited
+    ? <Badge variant="red" label={t('settings.limited')} />
+    : a.signedIn === undefined
+      ? null
+      : <Badge variant={a.signedIn ? 'green' : 'orange'} label={t(a.signedIn ? 'settings.signedIn' : 'settings.signedOut')} />
+  const modelsLabel = t(a.kind === 'cli' && (a.protocol === 'stream-json' || a.protocol === 'app-server') ? 'settings.modelsAndDefaults' : 'settings.models')
+  const items: DropdownMenuOption[] = [
+    ...(onDefaultAccountChange && (a.id !== defaultAccountId || Object.keys(roleDefaults).length > 0) ? [{ label: t('settings.makeDefaultAgent'), onClick: () => onDefaultAccountChange(a.id), isDisabled: !can }] : []),
+    ...(!a.fixed && onEditName ? [{ label: t('settings.renameAccount'), icon: EditIcon, onClick: () => onEditName(a.id), isDisabled: !can }] : []),
+    ...(onEditEnv && a.kind === 'cli' ? [{ label: t('settings.env'), icon: EnvIcon, onClick: () => onEditEnv(a.id), isDisabled: !can }] : []),
+    ...(!a.fixed && onEditCredential && a.kind === 'http' ? [{ label: t('settings.editCredential'), onClick: () => onEditCredential(a.id), isDisabled: !can }] : []),
+    ...(!a.fixed && onEditPrices && (a.billing === 'metered' || a.billing === 'local') ? [{ label: t('settings.prices'), icon: MeteredIcon, onClick: () => onEditPrices(a.id), isDisabled: !can }] : []),
+    ...(onSignIn && a.billing === 'subscription' ? [{ label: t('settings.signIn'), icon: SignInIcon, onClick: () => onSignIn(a.id), isDisabled: !can }] : []),
+    ...(!a.fixed && onRemoveAccount ? [{ type: 'divider' as const }, { label: t('common.remove'), icon: TrashIcon, variant: 'destructive' as const, onClick: onAskRemove, isDisabled: !can }] : []),
+  ]
+  const warnings = [a.oneshot === 'unrestricted' ? t('settings.unrestricted') : null, a.promptInArgv ? t('settings.promptInArgv') : null].filter(Boolean) as string[]
   return (
-    <ListItem
-      label={
-        <HStack gap={2} vAlign="center" wrap="wrap">
+    <li className="aui-item" role="group" aria-label={a.label}>
+      <div className="aui-item-main">
+        <div className="aui-item-title">
           <Text weight="semibold">{a.label}</Text>
           {a.id === defaultAccountId ? <Badge variant="blue" label={t('settings.defaultAgent')} /> : null}
-          <Badge variant="neutral" label={a.kind === 'cli' ? 'CLI' : 'HTTP'} />
-          <Badge variant="neutral" label={a.provider} />
-          {a.billing ? <Badge variant={BILLING_VARIANT[a.billing]} icon={<Icon icon={BILLING_ICON[a.billing]} size="xsm" />} label={t(`billing.${a.billing}` as MessageKey)} /> : null}
-          {a.managed || a.fixed ? <Badge variant="neutral" label={t('settings.managed')} /> : null}
-          {a.signedIn !== undefined ? <Badge variant={a.signedIn ? 'green' : 'orange'} label={t(a.signedIn ? 'settings.signedIn' : 'settings.signedOut')} /> : null}
-          {a.limited ? <Badge variant="red" label={t('settings.limited')} /> : null}
-          {a.oneshot === 'unrestricted' ? <Badge variant="orange" label={t('settings.unrestricted')} /> : null}
-          {a.promptInArgv ? <Badge variant="orange" label={t('settings.promptInArgv')} /> : null}
-        </HStack>
-      }
-      description={
-        <VStack gap={0.5}>
+        </div>
+        <div className="aui-item-meta">
+          {kind.map((k, i) => <span key={i}>{k}</span>)}
+        </div>
+        <Text type="supporting" maxLines={1}>
+          {meta.join(' · ')}
+        </Text>
+        {a.billing === 'subscription' ? <SubscriptionQuota quota={a.quota} lang={lang} /> : null}
+        {usage.length ? (
           <Text type="supporting" maxLines={1}>
-            {meta.join(' · ')}
+            {usage.join(' · ')}
           </Text>
-          {a.billing === 'subscription' ? <SubscriptionQuota quota={a.quota} lang={lang} /> : null}
-          {usage.length ? (
-            <Text type="supporting" maxLines={1}>
-              {usage.join(' · ')}
-            </Text>
-          ) : null}
-          {switchable ? (
-            <>
-              <Switch label={t('settings.useAppTools')} value={a.tools === 'opt-in'} isDisabled={!can} onChange={(on) => onToolsChange(a.id, on)} />
-              <Text type="supporting">{t('settings.useAppToolsHint')}</Text>
-            </>
-          ) : null}
-          {a.test?.state === 'done' ? (
-            <Text type="supporting" maxLines={2}>
-              <span className={a.test.ok ? 'aui-text-success' : 'aui-text-error'}>{a.test.detail}</span>
-            </Text>
-          ) : null}
-
-        </VStack>
-      }
-      align="start"
-      className="aui-account-row"
-      endContent={
-          <div className="aui-account-actions">
-            <div className="aui-account-actions-row">
-              {onDefaultAccountChange && (a.id !== defaultAccountId || Object.keys(roleDefaults).length > 0) ? <Button label={t('settings.makeDefaultAgent')} size="sm" style={SMALL} variant="secondary" isDisabled={!can} onClick={() => onDefaultAccountChange(a.id)} /> : null}
-              {!a.fixed && onEditModels ? <Button label={t(a.kind === 'cli' && (a.protocol === 'stream-json' || a.protocol === 'app-server') ? 'settings.modelsAndDefaults' : 'settings.models')} icon={<Icon icon={SparkIcon} />} size="sm" style={SMALL} variant="secondary" isDisabled={!can} onClick={() => onEditModels(a.id)} /> : null}
-              {onTestAccount ? <Button label={t('settings.test')} icon={<Icon icon={TestIcon} />} size="sm" style={SMALL} variant="secondary" isLoading={a.test?.state === 'testing'} isDisabled={!can} onClick={() => onTestAccount(a.id)} /> : null}
-              {!a.fixed && onEditName ? <Button label={t('settings.renameAccount')} icon={<Icon icon={EditIcon} />} size="sm" style={SMALL} variant="secondary" isDisabled={!can} onClick={() => onEditName(a.id)} /> : null}
-            </div>
-            <div className="aui-account-actions-row">
-              {!a.fixed && onEditCredential && a.kind === 'http' ? <Button label={t('settings.editCredential')} size="sm" style={SMALL} variant="secondary" isDisabled={!can} onClick={() => onEditCredential(a.id)} /> : null}
-              {onEditEnv && a.kind === 'cli' ? <Button label={t('settings.env')} icon={<Icon icon={EnvIcon} />} size="sm" style={SMALL} variant="secondary" isDisabled={!can} onClick={() => onEditEnv(a.id)} /> : null}
-              {onSignIn && a.billing === 'subscription' ? <Button label={t('settings.signIn')} icon={<Icon icon={SignInIcon} />} size="sm" style={SMALL} variant="secondary" isDisabled={!can} onClick={() => onSignIn(a.id)} /> : null}
-              {!a.fixed && onEditPrices && (a.billing === 'metered' || a.billing === 'local') ? <Button label={t('settings.prices')} icon={<Icon icon={MeteredIcon} />} size="sm" style={SMALL} variant="secondary" isDisabled={!can} onClick={() => onEditPrices(a.id)} /> : null}
-              {!a.fixed && onRemoveAccount ? <Button label={t('common.remove')} icon={<Icon icon={TrashIcon} />} size="sm" style={SMALL} variant="destructive" isDisabled={!can} onClick={onAskRemove} /> : null}
-            </div>
+        ) : null}
+        {switchable ? (
+          <>
+            <Switch label={t('settings.useAppTools')} value={a.tools === 'opt-in'} isDisabled={!can} onChange={(on) => onToolsChange(a.id, on)} />
+            <Text type="supporting">{t('settings.useAppToolsHint')}</Text>
+          </>
+        ) : null}
+        {a.test?.state === 'done' ? (
+          <Text type="supporting" maxLines={2}>
+            <span className={a.test.ok ? 'aui-text-success' : 'aui-text-error'}>{a.test.detail}</span>
+          </Text>
+        ) : null}
+        {warnings.length ? (
+          <div className="aui-item-warn">
+            {warnings.map((w) => <Badge key={w} variant="orange" label={w} />)}
           </div>
-      }
-    />
+        ) : null}
+      </div>
+      <div className="aui-item-side">
+        <div className="aui-cell aui-cell-state">{state}</div>
+        <div className="aui-cell aui-cell-act">
+          {!a.fixed && onEditModels ? <Button label={modelsLabel} size="sm" style={SMALL} variant="secondary" isDisabled={!can} onClick={() => onEditModels(a.id)} /> : null}
+        </div>
+        {onTestAccount ? <Button label={t('settings.test')} icon={<Icon icon={TestIcon} />} size="sm" style={SMALL} variant="ghost" isLoading={a.test?.state === 'testing'} isDisabled={!can} onClick={() => onTestAccount(a.id)} /> : null}
+        {items.length ? <MoreMenu size="sm" alignment="end" label={t('common.more')} items={items} /> : null}
+      </div>
+    </li>
   )
 }
 
 /** The runners found on this computer that are not registered yet, each with its way in. */
-export function DetectedRunners({ detected = [], probe, onProbe, onAdopt, can, adoptingKey }: Pick<AccountSettingsProps, 'detected' | 'probe' | 'onProbe' | 'onAdopt' | 'can'> & { adoptingKey?: string | null }) {
+export function DetectedRunners({ detected = [], probe, onProbe, onAdopt, can, adoptingKey, plain }: Pick<AccountSettingsProps, 'detected' | 'probe' | 'onProbe' | 'onAdopt' | 'can'> & { adoptingKey?: string | null; plain?: boolean }) {
   const t = useT()
   const fresh = detected.filter((d) => !d.registered || d.kind === 'cli')
   const probing = probe?.state === 'probing'
-  return (
-    <SettingsSection
-      icon={DetectIcon}
-      title={t('settings.detected')}
-      description={t('settings.detectedHint')}
-      action={onProbe ? <IconButton label={t('settings.probe')} tooltip={t('settings.probe')} icon={<Icon icon={RefreshIcon} />} size="sm" variant="ghost" isLoading={probing} isDisabled={can?.probe === false} onClick={onProbe} /> : null}
-    >
-      {probing && !fresh.length ? (
-        <HStack gap={2} vAlign="center">
-          <Spinner size="sm" />
-          <Text type="supporting">{t('settings.probing')}</Text>
+  const probeButton = onProbe ? <IconButton label={t('settings.probe')} tooltip={t('settings.probe')} icon={<Icon icon={RefreshIcon} />} size="sm" variant="ghost" isLoading={probing} isDisabled={can?.probe === false} onClick={onProbe} /> : null
+  const body = probing && !fresh.length ? (
+    <HStack gap={2} vAlign="center">
+      <Spinner size="sm" />
+      <Text type="supporting">{t('settings.probing')}</Text>
+    </HStack>
+  ) : fresh.length ? (
+    <ul className="aui-list" style={{ listStyle: 'none', margin: 0, padding: 0 }}>
+      {fresh.map((d) => (
+        <li key={d.key} className="aui-item" role="group" aria-label={d.name}>
+          <div className="aui-item-main">
+            <Text weight="semibold">{d.name}</Text>
+            <div className="aui-item-meta">
+              {[d.kind === 'cli' ? 'CLI' : 'HTTP', d.provider, d.version].filter(Boolean).map((k) => <span key={k}>{k}</span>)}
+            </div>
+            <Text type="supporting" maxLines={1}>
+              {[d.baseUrl, d.needsKey ? t('settings.needsKey') : d.models?.length ? `${t('settings.modelsCount', { n: d.models.length })} (${preview(d.models, 3)})` : null].filter(Boolean).join(' · ')}
+            </Text>
+          </div>
+          {onAdopt ? (
+            <div className="aui-item-side">
+              <div className="aui-cell aui-cell-act">
+                <Button label={t(d.needsKey ? 'settings.addWithKey' : 'settings.adopt')} icon={<Icon icon={PlusIcon} />} size="sm" style={SMALL} variant="secondary" isLoading={adoptingKey === d.key} isDisabled={can?.editAccounts === false} onClick={() => onAdopt(d.key)} />
+              </div>
+            </div>
+          ) : null}
+        </li>
+      ))}
+    </ul>
+  ) : probe?.state === 'failed' ? null : detected.length ? (
+    <Text type="supporting">{t('settings.allRegistered')}</Text>
+  ) : (
+    <Text type="supporting">{t('settings.noneDetected')}</Text>
+  )
+  // Inside the add dialog the found runners are the dialog's own list, not a card within it.
+  if (plain)
+    return (
+      <VStack gap={2}>
+        <HStack gap={2} vAlign="center" hAlign="between">
+          <Text type="supporting">{t('settings.detectedHint')}</Text>
+          {probeButton}
         </HStack>
-      ) : fresh.length ? (
-        <List hasDividers edge="bleed">
-          {fresh.map((d) => (
-            <ListItem
-              key={d.key}
-              label={
-                <HStack gap={2} vAlign="center">
-                  <Text weight="semibold">{d.name}</Text>
-                  <Badge variant="neutral" label={d.kind === 'cli' ? 'CLI' : 'HTTP'} />
-                  <Badge variant="neutral" label={d.provider} />
-                </HStack>
-              }
-              description={[d.version, d.baseUrl, d.needsKey ? t('settings.needsKey') : d.models?.length ? `${t('settings.modelsCount', { n: d.models.length })} (${preview(d.models, 3)})` : null].filter(Boolean).join(' · ')}
-              endContent={onAdopt ? <Button label={t(d.needsKey ? 'settings.addWithKey' : 'settings.adopt')} icon={<Icon icon={PlusIcon} />} size="sm" isLoading={adoptingKey === d.key} isDisabled={can?.editAccounts === false} onClick={() => onAdopt(d.key)} /> : null}
-            />
-          ))}
-        </List>
-      ) : probe?.state === 'failed' ? null : detected.length ? (
-        <Text type="supporting">{t('settings.allRegistered')}</Text>
-      ) : (
-        <Text type="supporting">{t('settings.noneDetected')}</Text>
-      )}
+        {body}
+      </VStack>
+    )
+  return (
+    <SettingsSection icon={DetectIcon} title={t('settings.detected')} description={t('settings.detectedHint')} action={probeButton}>
+      {body}
     </SettingsSection>
   )
 }

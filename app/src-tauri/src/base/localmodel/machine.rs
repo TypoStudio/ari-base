@@ -51,6 +51,28 @@ pub fn recommend<'a>(models: &'a [Model], machine: &Machine) -> Choice<'a> {
     }
 }
 
+/// Under this, the app's instructions and tool definitions do not leave a turn room: a found model
+/// whose own context is smaller is not offered, nor a hub one.
+pub const MIN_CONTEXT: u64 = 4096;
+
+/// The contexts a GGUF that is not in the catalog is tried at, largest first.
+const FIT_CONTEXTS: [u64; 2] = [16384, 8192];
+
+/// The context a GGUF of `file_bytes` that is not in the catalog (a found or hub model) runs with on
+/// a computer of `ram_bytes`: the first of [`FIT_CONTEXTS`] — capped at the model's own
+/// `context_length` when it is known — at which the file, its KV cache (0.08 GiB per 1024 tokens)
+/// and 1.5 GiB for the rest come to at most 70 % of RAM. `None` when none does. Integer arithmetic,
+/// everything times 100: `100·S + C·8 MiB + 150 GiB ≤ 70·RAM`. Catalog entries keep their `min_ram`
+/// and `ctx_size`.
+pub fn fit_ctx(file_bytes: u64, ram_bytes: u64, model_ctx: Option<u64>) -> Option<u32> {
+    let budget = 70 * ram_bytes as u128;
+    FIT_CONTEXTS
+        .into_iter()
+        .map(|c| model_ctx.filter(|m| *m > 0).map_or(c, |m| c.min(m)))
+        .find(|&c| 100 * file_bytes as u128 + c as u128 * (8 << 20) + 150 * (1u128 << 30) <= budget)
+        .map(|c| c as u32)
+}
+
 /// This computer.
 pub fn this() -> Machine {
     Machine { macos: cfg!(target_os = "macos"), arm64: sysctl("hw.optional.arm64") == Some(1), ram: sysctl("hw.memsize").unwrap_or(0) }
@@ -131,6 +153,25 @@ mod tests {
         let other = Machine { macos: false, ..mac(64) };
         assert!(matches!(recommend(MODELS, &other), Choice::Unsupported(r) if r.contains("macOS")));
         assert_eq!(unsupported(&mac(8)), None);
+    }
+
+    /// At 16 GiB: `100·S + 16384·8 MiB + 150 GiB ≤ 70·16 GiB` holds up to S = 842 GiB / 100, and at
+    /// 8192 up to 906 GiB / 100; a byte more falls to the next context, and then to none.
+    #[test]
+    fn a_file_fits_at_the_largest_context_its_size_leaves_room_for() {
+        let ram = 16 * GIB;
+        let at_16k = 842 * GIB / 100;
+        let at_8k = 906 * GIB / 100;
+        assert_eq!(fit_ctx(at_16k, ram, None), Some(16384));
+        assert_eq!(fit_ctx(at_16k + 1, ram, None), Some(8192));
+        assert_eq!(fit_ctx(at_8k, ram, None), Some(8192));
+        assert_eq!(fit_ctx(at_8k + 1, ram, None), None);
+        assert_eq!(fit_ctx(GIB, ram, Some(4096)), Some(4096), "capped at the model's own context");
+        assert_eq!(fit_ctx(GIB, ram, Some(0)), Some(16384), "a context of 0 is no context");
+        assert_eq!(fit_ctx(at_8k, ram, Some(10000)), Some(8192), "the cap applies to every try");
+        assert_eq!(fit_ctx(u64::MAX, u64::MAX, None), None, "no overflow");
+        assert_eq!(fit_ctx(GIB, u64::MAX, Some(u64::MAX)), Some(16384));
+        assert_eq!(fit_ctx(1, 0, None), None);
     }
 
     #[test]

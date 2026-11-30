@@ -970,6 +970,7 @@ function AddAccountDialog({
                     </div>
                   </div> : <>
                   <DetectedRunners
+                    plain
                     detected={detected}
                     probe={{ state: probe }}
                     can={{ probe: !action.busy, editAccounts: !action.busy }}

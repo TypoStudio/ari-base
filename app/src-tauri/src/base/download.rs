@@ -87,7 +87,7 @@ pub fn part_of(dest: &Path) -> PathBuf {
 }
 
 /// https, or — in a debug build only — plain http to this computer.
-fn may_go(url: &Url) -> bool {
+pub(crate) fn may_go(url: &Url) -> bool {
     url.scheme() == "https"
         || (cfg!(debug_assertions) && url.scheme() == "http" && crate::runtime::runners::is_loopback_url(url))
 }

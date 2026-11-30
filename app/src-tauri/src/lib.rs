@@ -479,6 +479,14 @@ pub fn run() {
             localmodel::commands::localmodel_remove,
             #[cfg(feature = "localmodel")]
             localmodel::commands::localmodel_stop,
+            #[cfg(feature = "localmodel")]
+            localmodel::commands::localmodel_found,
+            #[cfg(feature = "localmodel")]
+            localmodel::commands::localmodel_pick_file,
+            #[cfg(feature = "localmodel")]
+            localmodel::commands::localmodel_use,
+            #[cfg(feature = "localmodel")]
+            localmodel::commands::localmodel_hub,
         ]))
         .setup(|app| {
             // Resolved before the store so a failure here is reported once rather than twice;

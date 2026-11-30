@@ -9,8 +9,8 @@ import type {
 } from '@ari/agent-ui'
 import type { AgentSide, MiniChatTopic } from '@ari/agent-ui'
 import type { ConfirmView, DeploymentView, SettingsView, UpdateStatusView, LogLine } from './dto'
-import type { LocalModelStatus, StandaloneView } from './dto'
-export type { AgentSide, ConfirmView, DeploymentView, SettingsView, UpdateStatusView, LogLine, StandaloneView, LocalModelStatus, WorkspaceFolderView }
+import type { LocalModelFound, LocalModelHub, LocalModelStatus, StandaloneView } from './dto'
+export type { AgentSide, ConfirmView, DeploymentView, SettingsView, UpdateStatusView, LogLine, StandaloneView, LocalModelStatus, LocalModelFound, LocalModelHub, WorkspaceFolderView }
 export const BUNDLED_ORIGIN = 'app://bundled' as const
 export type Dispose = () => void
 export interface SubjectChat {
@@ -180,6 +180,14 @@ export interface AppApi {
   localModelCancel(): Promise<LocalModelStatus>
   localModelRemove(): Promise<LocalModelStatus>
   localModelStop(): Promise<LocalModelStatus>
+  /** Model files other tools keep here; `rescan: false` returns the last list and never scans. */
+  localModelFound(rescan: boolean): Promise<LocalModelFound>
+  /** Opens the native file dialog; the list is unchanged when it is cancelled. */
+  localModelPickFile(): Promise<LocalModelFound>
+  /** Tries a found model (poll the status). */
+  localModelUse(id: string): Promise<LocalModelStatus>
+  /** Hugging Face's recent models; `refresh: false` returns the cache and never uses the network. */
+  localModelHub(refresh: boolean): Promise<LocalModelHub>
   openLink(url: string): Promise<void>
   openWindow(window: AppWindow, options?: OpenWindowOptions): Promise<void>
   /**

@@ -1,14 +1,18 @@
-//! The built-in model's five commands (`command_names::LOCALMODEL_COMMANDS`), the settings window's
+//! The built-in model's nine commands (`command_names::LOCALMODEL_COMMANDS`), the settings window's
 //! bundled page's alone: the capability grants them to window `settings`, and
 //! `window_login::passes_gate` lets them through only while that window's committed document is
-//! `settings.html`. Each answers the state after it (`Status`); progress is read by calling
-//! `localmodel_status` again — there are no events.
+//! `settings.html`. A page sends ids only — a catalog id, or an `f_…`/`h_…` id this module minted —
+//! never a path or URL. Progress is read by calling `localmodel_status` again — there are no events.
+//! Scanning (`localmodel_found`) and fetching (`localmodel_hub`) happen only when asked with
+//! `rescan`/`refresh`; `false` answers what is kept.
 
 use tauri::{AppHandle, Manager};
 
 use crate::commands_settings::IpcError;
 use crate::runtime::SharedRuntime;
 
+use super::found::FoundList;
+use super::hub::HubList;
 use super::{machine, SharedLocalModel, Status};
 
 fn state_of(app: &AppHandle) -> Result<SharedLocalModel, IpcError> {
@@ -23,20 +27,30 @@ fn runtime_of(app: &AppHandle) -> Result<SharedRuntime, IpcError> {
         .ok_or_else(|| IpcError::new("UNAVAILABLE", "에이전트 저장소를 열지 못했습니다.".to_string()))
 }
 
+/// This computer, refused when the module cannot run on it.
+fn supported() -> Result<machine::Machine, IpcError> {
+    let here = machine::this();
+    match machine::unsupported(&here) {
+        Some(reason) => Err(IpcError::new("UNSUPPORTED", reason.to_string())),
+        None => Ok(here),
+    }
+}
+
 #[tauri::command]
 pub fn localmodel_status(app: AppHandle) -> Result<Status, IpcError> {
     Ok(state_of(&app)?.status(&machine::this()))
 }
 
-/// Downloads the engine (when missing) and model `id` in the background. Refused on a computer
-/// that is not supported, for a model it does not know or that does not fit in RAM, when the disk
-/// has less than what is needed plus 1 GiB, and while another download or removal runs.
+/// Downloads the engine (when missing) and model `id` — a catalog id, or a hub id of the last
+/// fetch — in the background, and selects it. Refused on a computer that is not supported, for a
+/// model it does not know or that does not fit in RAM, when the disk has less than what is needed
+/// plus 1 GiB, and while another job runs.
 #[tauri::command]
 pub fn localmodel_download(app: AppHandle, id: String) -> Result<Status, IpcError> {
     let (state, ctx) = (state_of(&app)?, runtime_of(&app)?);
     let here = machine::this();
-    let model = state.check_download(&id, &here, machine::free_disk(state.layout.root()))?;
-    state.start_download(ctx, model)?;
+    let target = state.check_download(&id, &here, machine::free_disk(state.layout.root()))?;
+    state.start_download(ctx, target)?;
     Ok(state.status(&here))
 }
 
@@ -48,7 +62,8 @@ pub fn localmodel_cancel(app: AppHandle) -> Result<Status, IpcError> {
     Ok(state.status(&machine::this()))
 }
 
-/// Stops the server and removes the model file and the runner record.
+/// Stops the server and removes the runner record and the selection: the module's own file is
+/// deleted, a found one only forgotten.
 #[tauri::command]
 pub async fn localmodel_remove(app: AppHandle) -> Result<Status, IpcError> {
     let (state, ctx) = (state_of(&app)?, runtime_of(&app)?);
@@ -56,11 +71,48 @@ pub async fn localmodel_remove(app: AppHandle) -> Result<Status, IpcError> {
     Ok(state.status(&machine::this()))
 }
 
-/// Stops the server and clears a failure, the server's or the last download's: the next
-/// conversation starts it again.
+/// Stops the server and clears a failure, the server's or the last job's: the next conversation
+/// starts it again.
 #[tauri::command]
 pub async fn localmodel_stop(app: AppHandle) -> Result<Status, IpcError> {
     let state = state_of(&app)?;
     state.stop().await;
     Ok(state.status(&machine::this()))
+}
+
+/// The GGUF files other programs keep here: scanned again when `rescan`, else as last scanned.
+#[tauri::command]
+pub async fn localmodel_found(app: AppHandle, rescan: bool) -> Result<FoundList, IpcError> {
+    let state = state_of(&app)?;
+    if !rescan {
+        return Ok(state.found_list());
+    }
+    state.rescan(supported()?.ram).await
+}
+
+/// The file dialog of this computer, for one GGUF to run where it is. The list as it was when the
+/// dialog is cancelled.
+#[tauri::command]
+pub async fn localmodel_pick_file(app: AppHandle) -> Result<FoundList, IpcError> {
+    let (state, ctx) = (state_of(&app)?, runtime_of(&app)?);
+    state.pick_file(ctx, supported()?.ram).await
+}
+
+/// Starts a found model (or the downloaded file) in the background and selects it once it runs.
+#[tauri::command]
+pub fn localmodel_use(app: AppHandle, id: String) -> Result<Status, IpcError> {
+    let (state, ctx) = (state_of(&app)?, runtime_of(&app)?);
+    let here = machine::this();
+    let candidate = state.candidate(&id, &here)?;
+    state.start_use(ctx, candidate)?;
+    Ok(state.status(&here))
+}
+
+/// The live list from Hugging Face: fetched again when `refresh` (at most once a minute), else as
+/// last fetched — `false` never touches the network.
+#[tauri::command]
+pub async fn localmodel_hub(app: AppHandle, refresh: bool) -> Result<HubList, IpcError> {
+    let state = state_of(&app)?;
+    let here = if refresh { supported()? } else { machine::this() };
+    Ok(state.hub_list(refresh, here.ram).await)
 }

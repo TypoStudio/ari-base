@@ -1,22 +1,32 @@
-//! The optional `localmodel` module: a local model server the app downloads after the user asks,
-//! runs with a key of its own each launch on a Unix socket only this user can reach, and offers as
-//! an HTTP runner through `runtime::managed_http`. Off by default; it needs no other module.
+//! The optional `localmodel` module: a local model server the app runs with a key of its own each
+//! launch on a Unix socket only this user can reach, offered as an HTTP runner through
+//! `runtime::managed_http`. Off by default; it needs no other module.
 //!
-//! When the settings window downloads a model (`commands`), the engine and the model are put under
-//! the app data folder (`install`) and this module writes the one runner record of type
-//! `localmodel` — the placeholder address and no key. When a conversation calls that runner,
-//! `managed_http::live` asks [`LocalModel`] for where it answers, which starts the server
-//! (`server`). This module is the only way such a record comes and goes: the pages' runner commands
-//! and the settings window's account commands can neither add, change nor remove one.
+//! One model is selected at a time (`selection`), of three kinds: a catalog entry (`catalog`) or a
+//! Hugging Face file from the live list (`hub`), downloaded into the module's folder (`install`),
+//! or a GGUF another program keeps on this computer or the user picked (`found`), run where it is.
+//! The settings window asks (`commands`); when a model is selected this module writes the one
+//! runner record of type `localmodel` — the placeholder address, no key, the selection's alias as
+//! its one model. When a conversation calls that runner, `managed_http::live` asks [`LocalModel`]
+//! for where it answers, which starts the server (`server`). This module is the only way such a
+//! record comes and goes: the pages' runner commands and the settings window's account commands
+//! can neither add, change nor remove one.
+//!
+//! A found model is selected only once it ran: `use` starts it, and only a healthy server makes it
+//! the selection (a trial); one that fails leaves the previous selection as it was.
 
 pub mod catalog;
 pub mod commands;
+pub mod found;
+pub mod gguf;
+pub mod hub;
 pub mod install;
 pub mod machine;
+pub mod selection;
 pub mod server;
 
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, MutexGuard};
 
 use futures::future::BoxFuture;
 use serde::Serialize;
@@ -26,17 +36,21 @@ use crate::commands_settings::IpcError;
 use crate::download::Pin;
 use crate::runtime::managed_http::{self, Endpoint, ManagedHttp, PLACEHOLDER_BASE_URL};
 use crate::runtime::runners::{self, HttpRunner, Runner};
-use crate::runtime::RuntimeContext;
+use crate::runtime::{RuntimeContext, SharedRuntime};
 
 use catalog::{Model, ENGINE, MODELS};
 use install::{InstallError, Layout};
 use machine::{Choice, Machine};
+use selection::{Chosen, HubPin, Kind, Selection, Stamp};
 use server::{Spec, State, Supervisor};
 
 /// This module's runner type.
 pub const RUNNER_TYPE: &str = "localmodel";
 /// What must still be free on the disk once a download is done.
 const SPARE_DISK: u64 = 1 << 30;
+const SWAPPING: &str = "내장 모델을 바꾸는 중입니다. 잠시 뒤에 다시 하십시오.";
+const GONE: &str = "모델 파일이 없어졌거나 바뀌었습니다 — 다시 찾으십시오.";
+const PICK_TITLE: &str = "내장 모델로 쓸 GGUF 파일 선택";
 
 pub type SharedLocalModel = Arc<LocalModel>;
 
@@ -45,15 +59,22 @@ pub struct LocalModel {
     supervisor: Arc<Supervisor>,
     job: Mutex<Job>,
     cancel: AtomicBool,
+    chosen: Mutex<Chosen>,
+    found: Mutex<found::Cache>,
+    hub: Mutex<hub::Cache>,
+    /// One fetch of the live list at a time.
+    hub_fetch: tokio::sync::Mutex<()>,
 }
 
-/// One download (or removal) at a time.
+/// One download, removal or trial at a time.
 #[derive(Default)]
 struct Job {
     busy: bool,
     progress: Option<Progress>,
-    /// Why the last download failed, until the next one or a stop.
+    /// Why the last download or trial failed, until the next one or a stop.
     failure: Option<String>,
+    /// A candidate is being started (`use`): no turn starts the server meanwhile.
+    trial: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -94,8 +115,9 @@ pub struct Status {
     pub free_disk_bytes: Option<u64>,
     pub engine: EngineView,
     pub models: Vec<ModelView>,
-    /// The installed model's id.
-    pub installed: Option<&'static str>,
+    pub selected: Option<SelectedView>,
+    /// The one file in the module's `models/` folder.
+    pub downloaded: Option<DownloadedView>,
     pub phase: Phase,
 }
 
@@ -120,7 +142,30 @@ pub struct ModelView {
     pub recommended: bool,
 }
 
-/// One file a job fetches: the catalog's pin, owned so the job's task can hold it.
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SelectedView {
+    pub kind: Kind,
+    pub id: String,
+    pub label: String,
+    pub bytes: u64,
+    pub ctx: u32,
+    /// `yes`, `no`, or `unknown` until its server said.
+    pub tools: &'static str,
+    pub source: String,
+    /// Its file is not there as it was chosen.
+    pub missing: bool,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DownloadedView {
+    pub id: String,
+    pub label: String,
+    pub bytes: u64,
+}
+
+/// One file a job fetches, owned so the job's task can hold it.
 struct Fetch {
     url: String,
     bytes: u64,
@@ -133,8 +178,22 @@ impl Fetch {
     }
 }
 
+/// What a download makes the selection, and the file it fetches for it.
+pub struct Target {
+    selection: Selection,
+    fetch: Fetch,
+}
+
 fn refused(code: &str, message: &str) -> IpcError {
     IpcError::new(code, message.to_string())
+}
+
+fn unsupported(machine: &Machine) -> Result<(), IpcError> {
+    machine::unsupported(machine).map_or(Ok(()), |reason| Err(refused("UNSUPPORTED", reason)))
+}
+
+fn now_ms() -> u64 {
+    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_millis() as u64)
 }
 
 /// Gives the job back however its task ends — a panic included.
@@ -145,17 +204,57 @@ struct Claimed<'a> {
 
 impl Drop for Claimed<'_> {
     fn drop(&mut self) {
-        *self.state.job() = Job { busy: false, progress: None, failure: self.failure.take() };
+        *self.state.job() = Job { failure: self.failure.take(), ..Job::default() };
     }
 }
 
 impl LocalModel {
     pub fn new(layout: Layout) -> Self {
-        LocalModel { layout, supervisor: Arc::new(Supervisor::new()), job: Mutex::default(), cancel: AtomicBool::new(false) }
+        let chosen = selection::load(&layout);
+        LocalModel {
+            layout,
+            supervisor: Arc::new(Supervisor::new()),
+            job: Mutex::default(),
+            cancel: AtomicBool::new(false),
+            chosen: Mutex::new(chosen),
+            found: Mutex::default(),
+            hub: Mutex::default(),
+            hub_fetch: tokio::sync::Mutex::new(()),
+        }
     }
 
-    fn job(&self) -> std::sync::MutexGuard<'_, Job> {
+    fn job(&self) -> MutexGuard<'_, Job> {
         self.job.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    fn chosen(&self) -> MutexGuard<'_, Chosen> {
+        self.chosen.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    fn found(&self) -> MutexGuard<'_, found::Cache> {
+        self.found.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    fn hub(&self) -> MutexGuard<'_, hub::Cache> {
+        self.hub.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// Changes the selection state and saves it.
+    fn update(&self, change: impl FnOnce(&mut Chosen)) -> Result<(), String> {
+        let mut chosen = self.chosen();
+        change(&mut chosen);
+        selection::save(&self.layout, &chosen)
+    }
+
+    /// Whether `s`'s file is not there as it was chosen: one `stat`.
+    fn missing(&self, s: &Selection) -> bool {
+        match (s.kind, &s.path, &s.file) {
+            (Kind::Found, Some(path), _) => !std::fs::metadata(path).is_ok_and(|md| md.is_file() && Some(Stamp::of(&md)) == s.stamp),
+            (Kind::Pinned | Kind::Hub, _, Some(file)) => {
+                !std::fs::symlink_metadata(self.layout.models_dir().join(file)).is_ok_and(|md| md.is_file() && md.len() == s.bytes)
+            }
+            _ => true,
+        }
     }
 
     pub fn status(&self, machine: &Machine) -> Status {
@@ -164,8 +263,23 @@ impl LocalModel {
             Choice::Pick(model) => Some(model.id),
             _ => None,
         };
-        let installed = self.layout.installed_model();
+        let chosen = self.chosen().clone();
+        let selected = chosen.selected.as_ref().map(|s| SelectedView {
+            kind: s.kind,
+            id: s.alias.clone(),
+            label: s.label.clone(),
+            bytes: s.bytes,
+            ctx: s.ctx,
+            tools: match s.takes_tools() {
+                Some(true) => "yes",
+                Some(false) => "no",
+                None => "unknown",
+            },
+            source: s.source.clone(),
+            missing: self.missing(s),
+        });
         let engine_installed = self.layout.engine_installed();
+        let ready = engine_installed && selected.as_ref().is_some_and(|s| !s.missing);
         let (progress, failure) = {
             let job = self.job();
             (job.progress, job.failure.clone())
@@ -178,7 +292,7 @@ impl LocalModel {
             (_, _, State::Starting, _) => Phase::Starting,
             (_, _, State::Running, _) => Phase::Running,
             (_, _, _, Some(message)) => Phase::Failed { message },
-            _ if installed.is_some() && engine_installed => Phase::Ready,
+            _ if ready => Phase::Ready,
             _ => Phase::Absent,
         };
         Status {
@@ -200,106 +314,225 @@ impl LocalModel {
                     recommended: recommended == Some(m.id),
                 })
                 .collect(),
-            installed: installed.map(|m| m.id),
+            selected,
+            downloaded: chosen.downloaded.map(|d| DownloadedView { id: d.alias, label: d.label, bytes: d.bytes }),
             phase,
         }
     }
 
-    /// Whether `id` may be downloaded; the model when it may.
-    pub fn check_download(&self, id: &str, machine: &Machine, free_disk: Option<u64>) -> Result<&'static Model, IpcError> {
-        if let Some(reason) = machine::unsupported(machine) {
-            return Err(refused("UNSUPPORTED", reason));
-        }
-        let model = catalog::model(id).ok_or_else(|| refused("UNKNOWN_MODEL", "모르는 모델입니다."))?;
-        if !machine::fits(model, machine) {
-            return Err(refused("TOO_LARGE", "이 컴퓨터의 RAM 으로는 이 모델을 돌리기 어렵습니다."));
-        }
-        let model_bytes = if self.layout.installed_model().is_some_and(|m| m.id == model.id) { 0 } else { model.bytes };
+    /// Whether `id` — a catalog id, or a hub id of the last fetch — may be downloaded; what it
+    /// becomes when it may.
+    pub fn check_download(&self, id: &str, machine: &Machine, free_disk: Option<u64>) -> Result<Target, IpcError> {
+        unsupported(machine)?;
+        let unknown = || refused("UNKNOWN_MODEL", "모르는 모델입니다. 목록을 다시 받으십시오.");
+        let too_large = || refused("TOO_LARGE", "이 컴퓨터의 RAM 으로는 이 모델을 돌리기 어렵습니다.");
+        let target = if let Some(model) = catalog::model(id) {
+            if !machine::fits(model, machine) {
+                return Err(too_large());
+            }
+            Target { selection: Selection::pinned(model), fetch: Fetch { url: model.url(), bytes: model.bytes, sha256: model.sha256.into() } }
+        } else if id.starts_with("h_") {
+            let hub = self.hub();
+            let m = hub.get(id).ok_or_else(unknown)?;
+            let ctx = machine::fit_ctx(m.bytes, machine.ram, m.model_ctx).ok_or_else(too_large)?;
+            let selection = Selection {
+                kind: Kind::Hub,
+                alias: selection::hub_alias(&m.repo, &m.sha256),
+                label: m.label.clone(),
+                path: None,
+                file: Some(selection::hub_file(&m.sha256)),
+                bytes: m.bytes,
+                ctx,
+                tools: None,
+                stamp: None,
+                hub: Some(HubPin { repo: m.repo.clone(), commit: m.commit.clone(), sha256: m.sha256.clone(), license: m.license.clone() }),
+                source: m.repo.clone(),
+            };
+            Target { selection, fetch: Fetch { url: hub::file_url(&m.repo, &m.commit, &m.file), bytes: m.bytes, sha256: m.sha256.clone() } }
+        } else {
+            return Err(unknown());
+        };
+        let there = target.selection.file.as_ref().is_some_and(|f| {
+            std::fs::symlink_metadata(self.layout.models_dir().join(f)).is_ok_and(|md| md.is_file() && md.len() == target.fetch.bytes)
+        });
+        let model_bytes = if there { 0 } else { target.fetch.bytes };
         let engine_bytes = if self.layout.engine_installed() { 0 } else { ENGINE.bytes };
         if free_disk.is_some_and(|free| free < model_bytes + engine_bytes + SPARE_DISK) {
             return Err(refused("NO_SPACE", "디스크 공간이 모자랍니다."));
         }
-        Ok(model)
+        Ok(target)
     }
 
-    /// Takes the job, unless a download or removal holds it. A [`Claimed`] gives it back.
-    fn claim(&self, progress: Option<Progress>) -> Result<(), IpcError> {
+    /// Takes the job, unless a download, removal or trial holds it — for a trial when `trial`, so
+    /// no turn starts the server from that moment on. A [`Claimed`] gives it back.
+    fn claim(&self, progress: Option<Progress>, trial: bool) -> Result<(), IpcError> {
         let mut job = self.job();
         if job.busy {
-            return Err(refused("BUSY", "내려받거나 지우는 중입니다."));
+            return Err(refused("BUSY", "내려받거나 지우거나 모델을 바꾸는 중입니다."));
         }
-        *job = Job { busy: true, progress, failure: None };
+        *job = Job { busy: true, progress, trial, failure: None };
         self.cancel.store(false, Ordering::SeqCst);
         Ok(())
     }
 
-    /// The engine, then the model. Once the model is checked, a different model's server is
-    /// stopped and nothing starts (`Supervisor::block`) while the other files go and the runner
-    /// record is written for this one.
-    async fn download(&self, ctx: &dyn RuntimeContext, model: &'static Model, engine: &Fetch, file: &Fetch) -> Result<(), InstallError> {
-        let client = crate::download::client()?;
-        let report = |what: What| {
-            move |received: u64, total: u64| {
-                if let Some(progress) = self.job().progress.as_mut() {
-                    *progress = Progress { what, received, total };
-                }
+    fn report(&self, what: What) -> impl FnMut(u64, u64) + Send + '_ {
+        move |received: u64, total: u64| {
+            if let Some(progress) = self.job().progress.as_mut() {
+                *progress = Progress { what, received, total };
             }
-        };
-        install::engine(&client, &engine.pin(), &self.layout, &self.cancel, &mut report(What::Engine)).await?;
-        let before = self.layout.installed_model().map(|m| m.id);
-        install::model(&client, &file.pin(), &self.layout, model.file, &self.cancel, &mut report(What::Model)).await?;
+        }
+    }
+
+    /// The engine, then the model. Once the model is checked, another model's server is stopped
+    /// and nothing starts (`Supervisor::block`) while the selection is saved, the other files go and
+    /// the runner record is written — in that order, so a crash between leaves a state `reconcile`
+    /// completes at the next launch.
+    async fn download(&self, ctx: &dyn RuntimeContext, target: &Selection, engine: &Fetch, file: &Fetch) -> Result<(), InstallError> {
+        let client = crate::download::client()?;
+        install::engine(&client, &engine.pin(), &self.layout, &self.cancel, &mut self.report(What::Engine)).await?;
+        let name = target.file.as_deref().ok_or_else(|| InstallError::Failed("파일 이름이 없습니다".into()))?;
+        let before = self.chosen().selected.as_ref().map(|s| s.alias.clone());
+        install::model(&client, &file.pin(), &self.layout, name, &self.cancel, &mut self.report(What::Model)).await?;
         let _block = match before {
-            Some(id) if id == model.id => None,
+            Some(alias) if alias == target.alias => None,
             _ => Some(self.supervisor.block().await),
         };
-        install::keep_only(&self.layout, model.file).map_err(InstallError::Failed)?;
-        write_record(ctx, model).await.map_err(InstallError::Failed)
+        self.update(|c| {
+            c.selected = Some(target.clone());
+            c.downloaded = Some(target.clone());
+        })
+        .map_err(InstallError::Failed)?;
+        install::keep_only(&self.layout, name).map_err(InstallError::Failed)?;
+        write_record(ctx, &target.alias, &target.label).await.map_err(InstallError::Failed)
     }
 
     /// `localmodel_download`'s work: takes the job and downloads in the background. Progress is read
     /// from `status`.
-    pub fn start_download(self: &Arc<Self>, ctx: crate::runtime::SharedRuntime, model: &'static Model) -> Result<(), IpcError> {
+    pub fn start_download(self: &Arc<Self>, ctx: SharedRuntime, target: Target) -> Result<(), IpcError> {
         let engine = Fetch { url: ENGINE.url.into(), bytes: ENGINE.bytes, sha256: ENGINE.sha256.into() };
-        let file = Fetch { url: model.url(), bytes: model.bytes, sha256: model.sha256.into() };
-        self.start_job(ctx, model, engine, file)
+        self.start_job(ctx, target.selection, engine, target.fetch)
     }
 
-    fn start_job(self: &Arc<Self>, ctx: crate::runtime::SharedRuntime, model: &'static Model, engine: Fetch, file: Fetch) -> Result<(), IpcError> {
+    fn start_job(self: &Arc<Self>, ctx: SharedRuntime, target: Selection, engine: Fetch, file: Fetch) -> Result<(), IpcError> {
         // What is fetched first: an engine already in place is not fetched again.
         let first = if self.layout.engine_installed() {
             Progress { what: What::Model, received: 0, total: file.bytes }
         } else {
             Progress { what: What::Engine, received: 0, total: engine.bytes }
         };
-        self.claim(Some(first))?;
+        self.claim(Some(first), false)?;
         let this = Arc::clone(self);
         tauri::async_runtime::spawn(async move {
             let mut claimed = Claimed { state: &this, failure: None };
-            if let Err(InstallError::Failed(message)) = this.download(ctx.as_ref(), model, &engine, &file).await {
+            if let Err(InstallError::Failed(message)) = this.download(ctx.as_ref(), &target, &engine, &file).await {
                 claimed.failure = Some(message);
             }
         });
         Ok(())
     }
 
+    /// What `use` of `id` would select: a found file of the last scan (or a pick) that runs here,
+    /// or the file in `models/`.
+    pub fn candidate(&self, id: &str, machine: &Machine) -> Result<Selection, IpcError> {
+        unsupported(machine)?;
+        let unknown = || refused("UNKNOWN_MODEL", "모르는 모델입니다. 다시 찾으십시오.");
+        if !id.starts_with("f_") {
+            return self.chosen().downloaded.clone().filter(|d| d.alias == id).ok_or_else(unknown);
+        }
+        let cache = self.found();
+        let found = cache.get(id).ok_or_else(unknown)?;
+        let Some(ctx) = found.ctx.filter(|_| found.reason.is_none()) else {
+            return Err(refused("UNUSABLE", "이 파일은 내장 모델로 쓸 수 없습니다."));
+        };
+        Ok(Selection {
+            kind: Kind::Found,
+            alias: selection::found_alias(&found.path),
+            label: found.label.clone(),
+            path: Some(found.path.clone()),
+            file: None,
+            bytes: found.bytes,
+            ctx,
+            tools: None,
+            stamp: Some(found.stamp),
+            hub: None,
+            source: found.source.name().into(),
+        })
+    }
+
+    /// `localmodel_use`'s work: takes the job, fetches the engine when it is missing, and starts
+    /// `candidate` in the background. Only a healthy server makes it the selection.
+    pub fn start_use(self: &Arc<Self>, ctx: SharedRuntime, candidate: Selection) -> Result<(), IpcError> {
+        let engine_missing = !self.layout.engine_installed();
+        self.claim(engine_missing.then_some(Progress { what: What::Engine, received: 0, total: ENGINE.bytes }), true)?;
+        let this = Arc::clone(self);
+        tauri::async_runtime::spawn(async move {
+            let mut claimed = Claimed { state: &this, failure: None };
+            let engine = async {
+                if engine_missing {
+                    let client = crate::download::client()?;
+                    install::engine(&client, &ENGINE.pin(), &this.layout, &this.cancel, &mut this.report(What::Engine)).await?;
+                    this.job().progress = None;
+                }
+                Ok::<(), InstallError>(())
+            };
+            claimed.failure = match engine.await {
+                Ok(()) => this.trial(ctx.as_ref(), candidate).await.err(),
+                Err(InstallError::Failed(message)) => Some(message),
+                Err(InstallError::Cancelled) => None,
+            };
+        });
+        Ok(())
+    }
+
+    /// Starts `candidate` in place of whatever runs. Healthy: its record and selection are written
+    /// and it keeps running. Not: it is stopped, and the previous selection stays.
+    async fn trial(&self, ctx: &dyn RuntimeContext, mut candidate: Selection) -> Result<(), String> {
+        let spec = self.spec(&candidate).await?;
+        self.supervisor.stop().await;
+        let started = self.supervisor.ensure(&spec).await;
+        candidate.tools = self.supervisor.loaded().filter(|(alias, _)| *alias == candidate.alias).map(|(_, tools)| tools);
+        let kept = match started {
+            Ok(_) if candidate.tools.is_none() => Err("서버를 띄우지 못했습니다".to_string()),
+            Ok(_) => write_record(ctx, &candidate.alias, &candidate.label).await,
+            Err(message) => Err(message),
+        };
+        if let Err(message) = kept {
+            self.supervisor.stop().await;
+            return Err(message);
+        }
+        self.update(|c| {
+            if candidate.is_ours() {
+                c.downloaded = Some(candidate.clone());
+            }
+            c.selected = Some(candidate);
+        })
+    }
+
     pub fn cancel(&self) {
         self.cancel.store(true, Ordering::SeqCst);
     }
 
-    /// Stops the server and removes the model file and the runner record. The engine stays.
+    /// Stops the server and removes the runner record and the selection: a file of the module's
+    /// own is deleted, a found one is only forgotten. The engine stays.
     pub async fn remove(&self, ctx: &dyn RuntimeContext) -> Result<(), IpcError> {
-        self.claim(None)?;
+        self.claim(None, false)?;
         let _claimed = Claimed { state: self, failure: None };
         let _block = self.supervisor.block().await;
         let result = async {
-            install::remove_models(&self.layout)?;
+            let found = self.chosen().selected.as_ref().is_some_and(|s| !s.is_ours());
+            if found {
+                self.update(|c| c.selected = None)?;
+            } else {
+                install::remove_models(&self.layout)?;
+                self.update(|c| *c = Chosen::default())?;
+            }
             remove_record(ctx).await
         }
         .await;
         result.map_err(|e| refused("FAILED", &e))
     }
 
-    /// Stops the server and clears a failure — the server's, and the last download's.
+    /// Stops the server and clears a failure — the server's, and the last job's.
     pub async fn stop(&self) {
         self.supervisor.stop().await;
         let mut job = self.job();
@@ -308,33 +541,179 @@ impl LocalModel {
         }
     }
 
-    fn spec(&self) -> Result<Spec, String> {
-        let model = self.layout.installed_model().ok_or("내장 모델이 설치되어 있지 않습니다")?;
-        if !self.layout.engine_installed() {
+    /// The found list as it is: no scan.
+    pub fn found_list(&self) -> found::FoundList {
+        self.found().list()
+    }
+
+    /// Scans the stores again (in a blocking task) for a computer of `ram` bytes.
+    pub async fn rescan(&self, ram: u64) -> Result<found::FoundList, IpcError> {
+        self.rescan_in(found::home(), ram).await
+    }
+
+    async fn rescan_in(&self, home: Option<std::path::PathBuf>, ram: u64) -> Result<found::FoundList, IpcError> {
+        let mut headers = std::mem::take(&mut self.found().headers);
+        let own = self.layout.root().canonicalize().ok();
+        let scanned = tokio::task::spawn_blocking(move || {
+            let entries = home.map(|home| found::scan(&home, own.as_deref(), ram, &mut headers)).unwrap_or_default();
+            (entries, headers)
+        })
+        .await;
+        let (entries, headers) = scanned.map_err(|_| refused("FAILED", "찾지 못했습니다."))?;
+        let mut cache = self.found();
+        *cache = found::Cache { scanned: true, entries, picked: std::mem::take(&mut cache.picked), headers };
+        Ok(cache.list())
+    }
+
+    /// The file dialog, from a blocking task: one GGUF that runs here, outside the module's folder,
+    /// added to the found list. A cancel leaves the list as it was.
+    pub async fn pick_file(&self, ctx: SharedRuntime, ram: u64) -> Result<found::FoundList, IpcError> {
+        let own = self.layout.root().canonicalize().ok();
+        let picked = tokio::task::spawn_blocking(move || {
+            let Some(_slot) = crate::runtime::picked::open_dialog(ctx.as_ref()) else {
+                return Err(refused("BUSY", "다른 선택 창이 열려 있습니다."));
+            };
+            match &ctx.ui().pick_files(PICK_TITLE)[..] {
+                [] => Ok(None),
+                [one] => found::pick(one, own.as_deref(), ram, &mut found::Headers::new()).map(Some).map_err(|code| refused(code, pick_refusal(code))),
+                _ => Err(refused("ONE_FILE", "파일을 하나만 고르십시오.")),
+            }
+        })
+        .await
+        .map_err(|_| refused("FAILED", "파일을 고르지 못했습니다."))??;
+        let mut cache = self.found();
+        if let Some(found) = picked {
+            cache.picked.retain(|f| f.path != found.path);
+            cache.picked.insert(0, found);
+        }
+        Ok(cache.list())
+    }
+
+    /// The live list for a computer of `ram` bytes; fetched again first when `refresh` asks and
+    /// the last fetch is a minute old.
+    pub async fn hub_list(&self, refresh: bool, ram: u64) -> hub::HubList {
+        self.hub_list_from(hub::API, refresh, ram).await
+    }
+
+    async fn hub_list_from(&self, base: &str, refresh: bool, ram: u64) -> hub::HubList {
+        if refresh {
+            let _one = self.hub_fetch.lock().await;
+            if self.hub().due() {
+                let attempted = Some(std::time::Instant::now());
+                self.hub().attempted = attempted;
+                let fetched = hub::fetch(base, ram).await;
+                let mut cache = self.hub();
+                cache.fetched_at = Some(now_ms());
+                cache.failure = fetched.failure;
+                // A failed refresh keeps what the last one listed (and its ids, still valid).
+                if cache.failure.is_none() {
+                    cache.skipped = fetched.skipped;
+                    cache.models = fetched.models;
+                }
+            }
+        }
+        self.hub().list(ram)
+    }
+
+    /// [`Self::spec_for`], off the async runtime: it opens and reads the model file.
+    async fn spec(&self, sel: &Selection) -> Result<Spec, String> {
+        let (layout, sel) = (self.layout.clone(), sel.clone());
+        tokio::task::spawn_blocking(move || Self::spec_for(&layout, &sel)).await.map_err(|_| GONE.to_string())?
+    }
+
+    /// How `sel` is launched — after the checks of its kind: a catalog file of its name and size,
+    /// a hub file of the module's at its recorded size, a found file still the regular file it was
+    /// (same inode, size and time, opened without following a link or waiting on a FIFO) with a
+    /// GGUF magic.
+    fn spec_for(layout: &Layout, sel: &Selection) -> Result<Spec, String> {
+        if !layout.engine_installed() {
             return Err("내장 모델의 엔진이 설치되어 있지 않습니다".into());
         }
+        let home = found::home().ok_or("홈 폴더를 찾지 못해 내장 모델을 가두지 못합니다")?;
+        let model = match sel.kind {
+            Kind::Pinned | Kind::Hub => {
+                let file = sel.file.as_deref().ok_or(GONE)?;
+                let named = match sel.kind {
+                    Kind::Pinned => catalog::model(&sel.alias).is_some_and(|m| m.file == file && m.bytes == sel.bytes),
+                    _ => selection::is_hub_file(file),
+                };
+                let path = layout.models_dir().join(file);
+                if !named || !std::fs::symlink_metadata(&path).is_ok_and(|md| md.is_file() && md.len() == sel.bytes) {
+                    return Err(GONE.into());
+                }
+                path
+            }
+            Kind::Found => {
+                let path = sel.path.as_ref().ok_or(GONE)?;
+                let opened = (path.canonicalize().ok().as_ref() == Some(path)).then(|| gguf::open_regular(path).ok()).flatten();
+                let same = opened.is_some_and(|(mut file, md)| Some(Stamp::of(&md)) == sel.stamp && gguf::looks_like(&mut file));
+                if !same {
+                    return Err(GONE.into());
+                }
+                path.clone()
+            }
+        };
         Ok(Spec {
-            program: self.layout.engine_bin(),
-            dir: self.layout.engine_home(),
-            model: self.layout.model_file(model),
-            alias: model.id.into(),
-            ctx_size: model.ctx_size,
-            pidfile: self.layout.pidfile(),
-            run_dir: self.layout.root().to_path_buf(),
+            program: layout.engine_bin(),
+            dir: layout.engine_home(),
+            model,
+            alias: sel.alias.clone(),
+            ctx_size: sel.ctx,
+            pidfile: layout.pidfile(),
+            run_dir: layout.run_dir(),
+            home,
         })
+    }
+
+    /// What the running server said of tools, into the selection.
+    fn learn(&self, alias: &str) {
+        let Some((loaded, tools)) = self.supervisor.loaded().filter(|(a, _)| a == alias) else { return };
+        if self.chosen().selected.as_ref().is_some_and(|s| s.alias == loaded && s.tools == Some(tools)) {
+            return;
+        }
+        let saved = self.update(|c| {
+            for s in [&mut c.selected, &mut c.downloaded].into_iter().flatten().filter(|s| s.alias == loaded) {
+                s.tools = Some(tools);
+            }
+        });
+        if let Err(e) = saved {
+            eprintln!("[localmodel] {e}");
+        }
+    }
+}
+
+fn pick_refusal(code: &str) -> &'static str {
+    match code {
+        "OWN_FOLDER" => "이 앱이 내려받은 파일은 고를 수 없습니다.",
+        "SPLIT" => "여러 조각으로 나뉜 모델은 쓸 수 없습니다.",
+        "PROJECTOR" | "ADAPTER" | "EMBEDDING" => "대화 모델이 아닙니다.",
+        "TOO_LARGE" => "이 컴퓨터의 RAM 으로는 이 모델을 돌리기 어렵습니다.",
+        _ => "GGUF 모델 파일이 아닙니다.",
     }
 }
 
 impl ManagedHttp for LocalModel {
     fn resolve(&self) -> BoxFuture<'_, Result<Endpoint, String>> {
         Box::pin(async move {
-            let spec = self.spec()?;
-            self.supervisor.ensure(&spec).await
+            if self.job().trial {
+                return Err(SWAPPING.into());
+            }
+            let selected = self.chosen().selected.clone().ok_or("내장 모델이 설치되어 있지 않습니다")?;
+            let spec = self.spec(&selected).await?;
+            let up = self.supervisor.ensure(&spec).await?;
+            self.learn(&selected.alias);
+            Ok(up)
         })
     }
 
-    fn takes_tools(&self, model: &str) -> bool {
-        catalog::model(model).is_some_and(|m| m.tools)
+    /// What is loaded decides — the running server's answer, else the selection's — not the model
+    /// name a turn sends: a conversation that names another model is still served by this one.
+    fn takes_tools(&self, _model: &str) -> bool {
+        let Some(selected) = self.chosen().selected.clone() else { return false };
+        match self.supervisor.loaded() {
+            Some((alias, tools)) if alias == selected.alias => tools,
+            _ => selected.takes_tools().unwrap_or(false),
+        }
     }
 }
 
@@ -342,17 +721,17 @@ fn is_ours(runner: &Runner) -> bool {
     matches!(runner, Runner::Http(h) if h.r#type == RUNNER_TYPE)
 }
 
-/// Writes this type's one record for `model`, keeping the id and place of one already there.
-async fn write_record(ctx: &dyn RuntimeContext, model: &Model) -> Result<(), String> {
+/// Writes this type's one record for model `alias`, keeping the id and place of one already there.
+async fn write_record(ctx: &dyn RuntimeContext, alias: &str, label: &str) -> Result<(), String> {
     let _write = runners::write_lock().await;
     let mut list = runners::load(ctx).await?;
     let at = list.iter().position(is_ours);
     let mut record = Runner::Http(HttpRunner {
         id: at.map(|i| list[i].id().to_string()).unwrap_or_default(),
         r#type: RUNNER_TYPE.into(),
-        name: model.label.into(),
+        name: label.into(),
         base_url: PLACEHOLDER_BASE_URL.into(),
-        models: vec![model.id.into()],
+        models: vec![alias.into()],
         ..Default::default()
     });
     record.ensure_id();
@@ -375,7 +754,33 @@ async fn remove_record(ctx: &dyn RuntimeContext) -> Result<(), String> {
     Ok(())
 }
 
-/// At launch: ends a server a run that died left, registers the runner type, and keeps the state.
+impl LocalModel {
+    /// Makes the runner record and `models/` agree with the selection, as a launch finds them after
+    /// a crash or a damaged `state.json`: a record only while a model is selected, naming it; in
+    /// `models/`, no finished file but the downloaded one (a `.part` stays for its download to
+    /// resume; the next finished download clears it).
+    pub async fn reconcile(&self, ctx: &dyn RuntimeContext) -> Result<(), String> {
+        let chosen = self.chosen().clone();
+        if let Some(file) = chosen.downloaded.as_ref().and_then(|d| d.file.as_deref()) {
+            for entry in std::fs::read_dir(self.layout.models_dir()).into_iter().flatten().flatten() {
+                let name = entry.file_name();
+                if name != file && !name.to_string_lossy().ends_with(".part") {
+                    std::fs::remove_file(entry.path()).map_err(|e| e.to_string())?;
+                }
+            }
+        }
+        let Some(selected) = chosen.selected else { return remove_record(ctx).await };
+        let list = runners::load(ctx).await?;
+        let ours: Vec<&Runner> = list.iter().filter(|r| is_ours(r)).collect();
+        match &ours[..] {
+            [Runner::Http(one)] if one.models == [selected.alias.clone()] && one.name == selected.label => Ok(()),
+            _ => write_record(ctx, &selected.alias, &selected.label).await,
+        }
+    }
+}
+
+/// At launch: ends a server a run that died left, registers the runner type, keeps the state, and
+/// brings the runner record in line with the selection.
 pub fn setup(app: &AppHandle) {
     let root = match app.path().app_data_dir() {
         Ok(dir) => dir.join("localmodel"),
@@ -387,6 +792,14 @@ pub fn setup(app: &AppHandle) {
     let state: SharedLocalModel = Arc::new(LocalModel::new(Layout::new(root)));
     server::cleanup_orphan(&state.layout.pidfile(), &state.layout.engine_bin());
     managed_http::register(RUNNER_TYPE, state.clone());
+    if let Some(ctx) = app.try_state::<SharedRuntime>().map(|c| c.inner().clone()) {
+        let state = state.clone();
+        tauri::async_runtime::spawn(async move {
+            if let Err(e) = state.reconcile(ctx.as_ref()).await {
+                eprintln!("[localmodel] 러너 기록을 선택과 맞추지 못했습니다: {e}");
+            }
+        });
+    }
     app.manage(state);
 }
 
@@ -397,16 +810,17 @@ pub fn stop_on_exit(app: &AppHandle) {
     }
 }
 
-/// The built-in model the runner guide may offer: on a supported computer with none installed, the
-/// one that fits in RAM.
+/// The built-in model the runner guide may offer: on a supported computer with none selected, the
+/// catalog entry that fits in RAM.
 pub fn offer(app: &AppHandle) -> Option<&'static Model> {
     let state = app.try_state::<SharedLocalModel>()?;
-    offer_for(&machine::this(), state.layout.installed_model().is_some())
+    let selected = state.chosen().selected.is_some();
+    offer_for(&machine::this(), selected)
 }
 
-fn offer_for(machine: &Machine, installed: bool) -> Option<&'static Model> {
+fn offer_for(machine: &Machine, selected: bool) -> Option<&'static Model> {
     match machine::recommend(MODELS, machine) {
-        Choice::Pick(model) if !installed => Some(model),
+        Choice::Pick(model) if !selected => Some(model),
         _ => None,
     }
 }
@@ -418,6 +832,7 @@ mod tests {
     use sha2::{Digest, Sha256};
     use std::os::unix::fs::PermissionsExt;
     use std::time::Duration;
+    use std::io::Write;
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
     const GIB: u64 = 1 << 30;
@@ -431,7 +846,7 @@ mod tests {
     fn installed(root: &std::path::Path, model: Option<&Model>) -> Arc<LocalModel> {
         let layout = Layout::new(root.to_path_buf());
         std::fs::create_dir_all(layout.engine_home()).unwrap();
-        std::fs::write(layout.engine_bin(), server::tests::FAKE).unwrap();
+        std::fs::write(layout.engine_bin(), server::tests::fake_bytes()).unwrap();
         std::fs::set_permissions(layout.engine_bin(), std::fs::Permissions::from_mode(0o700)).unwrap();
         if let Some(model) = model {
             std::fs::create_dir_all(layout.model_file(model).parent().unwrap()).unwrap();
@@ -441,7 +856,7 @@ mod tests {
     }
 
     fn fail_job(state: &LocalModel, message: &str) {
-        state.claim(None).unwrap();
+        state.claim(None, false).unwrap();
         drop(Claimed { state, failure: Some(message.into()) });
     }
 
@@ -453,7 +868,8 @@ mod tests {
         assert_eq!(status["supported"], true);
         assert_eq!(status["reason"], serde_json::Value::Null);
         assert_eq!(status["phase"], serde_json::json!({ "state": "absent" }));
-        assert_eq!(status["installed"], serde_json::Value::Null);
+        assert_eq!(status["selected"], serde_json::Value::Null);
+        assert!(status.get("installed").is_none(), "the field is gone");
         assert_eq!(status["engine"], serde_json::json!({ "tag": "b12844", "license": "MIT", "installed": false }));
         assert!(status["freeDiskBytes"].as_u64().is_some_and(|b| b > 0));
         let models = status["models"].as_array().unwrap();
@@ -472,7 +888,7 @@ mod tests {
         assert_eq!(intel.phase, Phase::Unsupported);
         assert!(intel.reason.is_some() && intel.models.iter().all(|m| !m.recommended));
 
-        state.claim(Some(Progress { what: What::Model, received: 5, total: 10 })).unwrap();
+        state.claim(Some(Progress { what: What::Model, received: 5, total: 10 }), false).unwrap();
         assert_eq!(
             serde_json::to_value(state.status(&mac(16)).phase).unwrap(),
             serde_json::json!({ "state": "downloading", "what": "model", "received": 5, "total": 10 })
@@ -487,7 +903,7 @@ mod tests {
     fn a_download_is_refused_before_anything_is_fetched() {
         let dir = tempfile::tempdir().unwrap();
         let state = LocalModel::new(Layout::new(dir.path().join("localmodel")));
-        let code = |r: Result<&Model, IpcError>| r.map(|m| m.id).map_err(|e| e.code);
+        let code = |r: Result<Target, IpcError>| r.map(|t| t.selection.alias).map_err(|e| e.code);
         let plenty = Some(100 * GIB);
         assert_eq!(code(state.check_download("gemma-4-e4b", &Machine { macos: false, ..mac(64) }, plenty)), Err("UNSUPPORTED".into()));
         assert_eq!(code(state.check_download("gemma-5", &mac(64), plenty)), Err("UNKNOWN_MODEL".into()));
@@ -496,10 +912,11 @@ mod tests {
         let e4b = catalog::model("gemma-4-e4b").unwrap();
         let needed = e4b.bytes + ENGINE.bytes + GIB;
         assert_eq!(code(state.check_download("gemma-4-e4b", &mac(16), Some(needed - 1))), Err("NO_SPACE".into()));
-        assert_eq!(code(state.check_download("gemma-4-e4b", &mac(16), Some(needed))), Ok("gemma-4-e4b"));
+        assert_eq!(code(state.check_download("gemma-4-e4b", &mac(16), Some(needed))), Ok("gemma-4-e4b".into()));
+        assert_eq!(code(state.check_download("h_0011223344556677", &mac(16), plenty)), Err("UNKNOWN_MODEL".into()), "a stale hub id");
 
-        state.claim(None).unwrap();
-        assert_eq!(state.claim(None).unwrap_err().code, "BUSY", "one download or removal at a time");
+        state.claim(None, false).unwrap();
+        assert_eq!(state.claim(None, false).unwrap_err().code, "BUSY", "one download or removal at a time");
     }
 
     #[tokio::test]
@@ -508,13 +925,13 @@ mod tests {
         let other = Runner::Http(HttpRunner { id: "rnr_other".into(), r#type: "ollama".into(), name: "o".into(), base_url: "http://127.0.0.1:11434/v1".into(), ..Default::default() });
         runners::save(&ctx, std::slice::from_ref(&other)).await.unwrap();
 
-        write_record(&ctx, &MODELS[0]).await.unwrap();
+        write_record(&ctx, MODELS[0].id, MODELS[0].label).await.unwrap();
         let list = runners::load(&ctx).await.unwrap();
         let [_, Runner::Http(first)] = &list[..] else { panic!("{list:?}") };
         assert_eq!((first.r#type.as_str(), first.name.as_str(), first.base_url.as_str()), (RUNNER_TYPE, "Gemma 4 E2B", PLACEHOLDER_BASE_URL));
         assert_eq!((first.api_key.as_deref(), &first.models[..]), (None, &["gemma-4-e2b".to_string()][..]));
 
-        write_record(&ctx, &MODELS[1]).await.unwrap();
+        write_record(&ctx, MODELS[1].id, MODELS[1].label).await.unwrap();
         let list = runners::load(&ctx).await.unwrap();
         let [_, Runner::Http(second)] = &list[..] else { panic!("{list:?}") };
         assert_eq!((second.id.as_str(), second.models[0].as_str()), (first.id.as_str(), "gemma-4-e4b"), "the same record, now the other model");
@@ -562,14 +979,14 @@ mod tests {
         assert_eq!(reply.text, "네.");
 
         let live = managed_http::live(&record).await.unwrap();
-        assert_eq!(live.socket.as_deref(), Some(dir.path().join("l.sock").as_path()));
+        assert_eq!(live.socket.as_deref(), Some(dir.path().join("run/l.sock").as_path()));
         let bare = crate::http::over_socket(crate::http::builder(), live.socket.as_deref()).build().unwrap();
         let answer = bare.get(format!("{}/models", live.base_url)).send().await.unwrap();
         assert_eq!(answer.status(), 401, "without the key nothing but /health answers");
 
+        assert!(state.takes_tools("gemma-4-e2b") && state.takes_tools("other"), "what is loaded decides, not the name a turn sends");
         state.stop().await;
         assert_eq!(state.status(&mac(16)).phase, Phase::Ready);
-        assert!(state.takes_tools("gemma-4-e2b") && !state.takes_tools("other"));
     }
 
     #[test]
@@ -625,9 +1042,10 @@ mod tests {
         let mut builder = tar::Builder::new(flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::fast()));
         let mut header = tar::Header::new_gnu();
         header.set_mode(0o755);
-        header.set_size(server::tests::FAKE.len() as u64);
+        let fake = server::tests::fake_bytes();
+        header.set_size(fake.len() as u64);
         header.set_cksum();
-        builder.append_data(&mut header, format!("{}/{}", ENGINE.dir, ENGINE.binary), server::tests::FAKE.as_bytes()).unwrap();
+        builder.append_data(&mut header, format!("{}/{}", ENGINE.dir, ENGINE.binary), &fake[..]).unwrap();
         builder.into_inner().unwrap().finish().unwrap()
     }
 
@@ -655,9 +1073,9 @@ mod tests {
         let body = vec![7u8; 300_000];
         let stalled = fetch_of(&serve(body.clone(), Some(100_000)).await, &body);
 
-        state.start_job(ctx.clone(), &MODELS[0], engine, stalled).unwrap();
+        state.start_job(ctx.clone(), Selection::pinned(&MODELS[0]), engine, stalled).unwrap();
         assert!(matches!(state.status(&mac(16)).phase, Phase::Downloading { what: What::Engine, .. }));
-        assert_eq!(state.claim(None).unwrap_err().code, "BUSY");
+        assert_eq!(state.claim(None, false).unwrap_err().code, "BUSY");
         phase_becomes(&state, |p| matches!(p, Phase::Downloading { what: What::Model, received: 100_000, total: 300_000 })).await;
         assert!(state.layout.engine_installed());
         state.cancel();
@@ -667,16 +1085,437 @@ mod tests {
         // The engine is in: the next job starts with the model.
         let whole = fetch_of(&serve(body.clone(), None).await, &body);
         let unused = Fetch { url: "http://127.0.0.1:9/never".into(), bytes: 1, sha256: "0".repeat(64) };
-        state.start_job(ctx.clone(), &MODELS[0], unused, whole).unwrap();
+        state.start_job(ctx.clone(), Selection::pinned(&MODELS[0]), unused, whole).unwrap();
         assert!(matches!(state.status(&mac(16)).phase, Phase::Downloading { what: What::Model, total: 300_000, .. }));
         phase_becomes(&state, |p| !matches!(p, Phase::Downloading { .. })).await;
         assert_eq!(std::fs::read(state.layout.model_file(&MODELS[0])).unwrap(), body);
         let list = runners::load(ctx.as_ref()).await.unwrap();
         assert!(matches!(&list[..], [Runner::Http(h)] if h.r#type == RUNNER_TYPE && h.models == ["gemma-4-e2b"]));
+        let status = state.status(&mac(16));
+        assert_eq!((status.selected.map(|s| s.id), status.downloaded.map(|d| d.id)), (Some("gemma-4-e2b".to_string()), Some("gemma-4-e2b".to_string())));
+        assert_eq!(selection::load(&state.layout).selected.map(|s| s.alias), Some("gemma-4-e2b".to_string()), "saved");
 
         state.remove(ctx.as_ref()).await.unwrap();
         assert!(!state.layout.model_file(&MODELS[0]).exists());
         assert!(runners::load(ctx.as_ref()).await.unwrap().is_empty());
         assert!(state.layout.engine_installed(), "the engine stays");
+        assert!(state.status(&mac(16)).selected.is_none());
+    }
+
+    /// A GGUF header of a plain chat model, as another program would keep it.
+    fn a_gguf(dir: &std::path::Path, name: &str) -> std::path::PathBuf {
+        let path = dir.join(name);
+        std::fs::write(&path, gguf::tests::write_gguf(&gguf::tests::model_kvs(8192))).unwrap();
+        path.canonicalize().unwrap()
+    }
+
+    /// A context whose file dialog answers `files` once.
+    fn picking(files: Vec<std::path::PathBuf>) -> SharedRuntime {
+        let mem = InMemoryRuntimeContext::new();
+        mem.ui_script().push_files(files);
+        Arc::new(mem)
+    }
+
+    async fn idle(state: &LocalModel) {
+        for _ in 0..400 {
+            if !state.job().busy {
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(25)).await;
+        }
+        panic!("still busy: {:?}", state.status(&mac(16)).phase);
+    }
+
+    fn file_as_it_was(path: &std::path::Path) -> (u64, std::time::SystemTime) {
+        let md = std::fs::metadata(path).unwrap();
+        (md.len(), md.modified().unwrap())
+    }
+
+    /// A picked file: listed with no path, started as a trial (no turn starts the server
+    /// meanwhile), selected once healthy with what its server said of tools, run where it is, and
+    /// only forgotten on removal.
+    #[tokio::test]
+    async fn a_picked_file_runs_in_place_once_healthy_and_removal_only_forgets_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let state = installed(&dir.path().join("lm"), None);
+        let store = tempfile::tempdir().unwrap();
+        let file = a_gguf(store.path(), "Some-Model-Q4_K_M.gguf");
+        let before = file_as_it_was(&file);
+        let ctx = picking(vec![file.clone()]);
+
+        let list = state.pick_file(ctx.clone(), 16 * GIB).await.unwrap();
+        let shown = serde_json::to_value(&list).unwrap();
+        assert_eq!(
+            shown["entries"][0],
+            serde_json::json!({ "id": list.entries[0].id, "label": "Some-Model-Q4_K_M", "source": "picked", "bytes": before.0,
+                "usable": true, "reason": null, "ctx": 8192, "quant": "Q4_K_M" })
+        );
+        assert!(!shown.to_string().contains(store.path().to_str().unwrap()));
+        assert_eq!(state.pick_file(ctx.clone(), 16 * GIB).await.unwrap().entries.len(), 1, "a cancelled dialog changes nothing");
+
+        let candidate = state.candidate(&list.entries[0].id, &mac(16)).unwrap();
+        assert_eq!(state.candidate("f_0000000000000000", &mac(16)).unwrap_err().code, "UNKNOWN_MODEL");
+        state.start_use(ctx.clone(), candidate).unwrap();
+        assert_eq!(state.claim(None, false).unwrap_err().code, "BUSY");
+        assert_eq!(state.resolve().await.err().as_deref(), Some(SWAPPING), "no turn while it is tried");
+        idle(&state).await;
+
+        let status = serde_json::to_value(state.status(&mac(16))).unwrap();
+        assert_eq!(status["phase"], serde_json::json!({ "state": "running" }));
+        let alias = status["selected"]["id"].as_str().unwrap().to_string();
+        assert!(alias.starts_with("local-some-model-q4_k_m-"), "{alias}");
+        assert_eq!(
+            status["selected"],
+            serde_json::json!({ "kind": "found", "id": alias, "label": "Some-Model-Q4_K_M", "bytes": before.0, "ctx": 8192,
+                "tools": "yes", "source": "picked", "missing": false })
+        );
+        assert_eq!(status["downloaded"], serde_json::Value::Null);
+        assert!(!status.to_string().contains(store.path().to_str().unwrap()), "no path in what a page reads");
+        let seen = std::fs::read_to_string(state.layout.run_dir().join("seen")).unwrap();
+        assert!(seen.contains(&format!("--model {}", file.display())), "run where it is: {seen}");
+        let list = runners::load(ctx.as_ref()).await.unwrap();
+        assert!(matches!(&list[..], [Runner::Http(h)] if h.models == [alias.clone()] && h.name == "Some-Model-Q4_K_M"));
+        assert!(state.takes_tools("anything"));
+
+        state.remove(ctx.as_ref()).await.unwrap();
+        assert!(state.status(&mac(16)).selected.is_none() && runners::load(ctx.as_ref()).await.unwrap().is_empty());
+        assert_eq!(file_as_it_was(&file), before, "not touched");
+    }
+
+    /// A trial that fails leaves the selection it had; a found model whose server takes no tools
+    /// gets none, whatever model a conversation names; a found file that changed is not run.
+    #[tokio::test]
+    async fn a_failed_trial_keeps_the_selection_and_a_changed_file_is_not_run() {
+        let dir = tempfile::tempdir().unwrap();
+        let state = installed(&dir.path().join("lm"), Some(&MODELS[0]));
+        let store = tempfile::tempdir().unwrap();
+        let file = a_gguf(store.path(), "m.gguf");
+        let ctx = picking(vec![file.clone()]);
+        let id = state.pick_file(ctx.clone(), 16 * GIB).await.unwrap().entries[0].id.clone();
+        let candidate = state.candidate(&id, &mac(16)).unwrap();
+
+        std::fs::OpenOptions::new().append(true).open(&file).unwrap().write_all(b"x").unwrap();
+        state.start_use(ctx.clone(), candidate.clone()).unwrap();
+        idle(&state).await;
+        let status = state.status(&mac(16));
+        assert_eq!(status.phase, Phase::Failed { message: GONE.into() });
+        assert_eq!(status.selected.map(|s| s.id), Some("gemma-4-e2b".to_string()), "the previous selection stays");
+        assert!(state.takes_tools("gemma-4-e2b"));
+
+        std::fs::write(&file, gguf::tests::write_gguf(&gguf::tests::model_kvs(8192))).unwrap();
+        let ctx = picking(vec![file.clone()]);
+        let id = state.pick_file(ctx.clone(), 16 * GIB).await.unwrap().entries[0].id.clone();
+        std::fs::write(state.layout.engine_home().join("no-tools"), "").unwrap();
+        state.start_use(ctx.clone(), state.candidate(&id, &mac(16)).unwrap()).unwrap();
+        idle(&state).await;
+        let status = state.status(&mac(16));
+        assert_eq!((status.phase, status.selected.as_ref().map(|s| s.tools)), (Phase::Running, Some("no")));
+        assert!(!state.takes_tools("gemma-4-e2b"), "a stale conversation naming a model with tools gets none");
+        assert_eq!(status.downloaded.map(|d| d.id), Some("gemma-4-e2b".to_string()), "the downloaded file stays");
+        state.stop().await;
+        assert!(!state.takes_tools("gemma-4-e2b"), "learned, and kept");
+        assert_eq!(selection::load(&state.layout).selected.and_then(|s| s.tools), Some(false));
+
+        let later = std::time::SystemTime::now() + Duration::from_secs(5);
+        std::fs::File::options().write(true).open(&file).unwrap().set_modified(later).unwrap();
+        assert!(state.status(&mac(16)).selected.unwrap().missing);
+        assert_eq!(state.resolve().await.err().as_deref(), Some(GONE));
+
+        // The downloaded file is a candidate too.
+        state.start_use(ctx.clone(), state.candidate("gemma-4-e2b", &mac(16)).unwrap()).unwrap();
+        idle(&state).await;
+        assert_eq!(state.status(&mac(16)).selected.map(|s| (s.id, s.tools)), Some(("gemma-4-e2b".to_string(), "no")));
+        state.stop().await;
+    }
+
+    #[tokio::test]
+    async fn the_dialog_takes_one_gguf_from_outside_the_modules_folder() {
+        let dir = tempfile::tempdir().unwrap();
+        let state = installed(&dir.path().join("lm"), Some(&MODELS[0]));
+        let store = tempfile::tempdir().unwrap();
+        let (a, b) = (a_gguf(store.path(), "a.gguf"), a_gguf(store.path(), "b.gguf"));
+        std::fs::write(store.path().join("c.gguf"), "text").unwrap();
+        let code = |files: Vec<std::path::PathBuf>| {
+            let state = state.clone();
+            async move { state.pick_file(picking(files), 16 * GIB).await.err().map(|e| e.code) }
+        };
+        assert_eq!(code(vec![a.clone(), b]).await.as_deref(), Some("ONE_FILE"));
+        assert_eq!(code(vec![store.path().join("c.gguf")]).await.as_deref(), Some("NOT_GGUF"));
+        assert_eq!(code(vec![state.layout.model_file(&MODELS[0])]).await.as_deref(), Some("OWN_FOLDER"));
+        assert_eq!(code(vec![a.clone()]).await, None);
+        assert_eq!(code(vec![a]).await, None);
+        assert_eq!(state.found_list().entries.len(), 1, "the same file once");
+        assert!(!state.found_list().scanned, "a pick is no scan");
+    }
+
+    fn hub_model(repo: &str, body: &[u8]) -> hub::HubModel {
+        let sha256: String = Sha256::digest(body).iter().map(|b| format!("{b:02x}")).collect();
+        hub::HubModel {
+            id: format!("h_{}", &sha256[..16]),
+            repo: repo.into(),
+            publisher: "ggml-org",
+            commit: "c".repeat(40),
+            file: "M-Q4_K_M.gguf".into(),
+            bytes: body.len() as u64,
+            sha256,
+            license: "mit".into(),
+            label: "M".into(),
+            updated: String::new(),
+            quant: "Q4_K_M",
+            tools_hint: Some(true),
+            model_ctx: Some(32768),
+        }
+    }
+
+    /// A hub model downloaded through its id from a test server in place of Hugging Face.
+    async fn download_hub(state: &Arc<LocalModel>, ctx: &SharedRuntime, model: hub::HubModel, body: &[u8]) {
+        let id = model.id.clone();
+        state.hub().models.push(model);
+        let Target { selection, mut fetch } = state.check_download(&id, &mac(16), Some(100 * GIB)).unwrap();
+        assert_eq!((selection.kind, selection.file.as_deref().map(selection::is_hub_file)), (Kind::Hub, Some(true)));
+        fetch.url = format!("{}/f", serve(body.to_vec(), None).await);
+        let unused = Fetch { url: "http://127.0.0.1:9/never".into(), bytes: 1, sha256: "0".repeat(64) };
+        state.start_job(ctx.clone(), selection, unused, fetch).unwrap();
+        idle(state).await;
+    }
+
+    fn models_left(state: &LocalModel) -> Vec<String> {
+        let mut names: Vec<String> = std::fs::read_dir(state.layout.models_dir()).unwrap().map(|e| e.unwrap().file_name().to_string_lossy().into_owned()).collect();
+        names.sort();
+        names
+    }
+
+    /// A hub download, end to end, while a found model runs: the found server is stopped, the
+    /// selection switches, the module's earlier file goes and the found one stays. Another file of
+    /// the same repository is another model: its own alias, and the server is started on it.
+    #[tokio::test]
+    async fn a_hub_download_replaces_what_runs_and_each_file_is_its_own_model() {
+        let dir = tempfile::tempdir().unwrap();
+        let state = installed(&dir.path().join("lm"), None);
+        let store = tempfile::tempdir().unwrap();
+        let file = a_gguf(store.path(), "Found-Q4_K_M.gguf");
+        let before = file_as_it_was(&file);
+        let ctx = picking(vec![file.clone()]);
+        let id = state.pick_file(ctx.clone(), 16 * GIB).await.unwrap().entries[0].id.clone();
+        state.start_use(ctx.clone(), state.candidate(&id, &mac(16)).unwrap()).unwrap();
+        idle(&state).await;
+        assert_eq!(state.status(&mac(16)).phase, Phase::Running);
+        std::fs::create_dir_all(state.layout.models_dir()).unwrap();
+        std::fs::write(state.layout.models_dir().join("earlier.gguf"), "x").unwrap();
+
+        let (a, b) = (vec![1u8; 4000], vec![2u8; 5000]);
+        download_hub(&state, &ctx, hub_model("ggml-org/M-GGUF", &a), &a).await;
+        let status = state.status(&mac(16));
+        assert_eq!(status.phase, Phase::Ready, "the found model's server was stopped");
+        let first = status.selected.unwrap();
+        assert_eq!((first.kind, first.source.as_str(), first.tools), (Kind::Hub, "ggml-org/M-GGUF", "unknown"));
+        assert_eq!(status.downloaded.map(|d| d.id), Some(first.id.clone()));
+        let file_a = selection::hub_file(&hub_model("", &a).sha256);
+        assert_eq!(models_left(&state), [file_a.clone()]);
+        assert_eq!(file_as_it_was(&file), before, "the found file is not the module's");
+        assert!(LocalModel::spec_for(&state.layout, &state.chosen().selected.clone().unwrap()).is_ok());
+        state.resolve().await.unwrap();
+        let list = runners::load(ctx.as_ref()).await.unwrap();
+        assert!(matches!(&list[..], [Runner::Http(h)] if h.models == [first.id.clone()]));
+
+        download_hub(&state, &ctx, hub_model("ggml-org/M-GGUF", &b), &b).await;
+        let second = state.status(&mac(16)).selected.unwrap();
+        assert_ne!(second.id, first.id, "same repository, another file, another alias");
+        let file_b = selection::hub_file(&hub_model("", &b).sha256);
+        assert_eq!(models_left(&state), [file_b.clone()]);
+        assert_eq!(state.status(&mac(16)).phase, Phase::Ready, "A's server did not outlive its file");
+        state.resolve().await.unwrap();
+        let seen = std::fs::read_to_string(state.layout.run_dir().join("seen")).unwrap();
+        assert!(seen.contains(&file_b) && !seen.contains(&file_a), "{seen}");
+        state.stop().await;
+    }
+
+    /// A refresh that fails keeps the list and its ids; one within the minute is not made.
+    #[tokio::test]
+    async fn a_failed_refresh_keeps_the_list() {
+        let state = LocalModel::new(Layout::new(tempfile::tempdir().unwrap().path().join("lm")));
+        let model = hub_model("ggml-org/M-GGUF", b"m");
+        state.hub().models.push(model.clone());
+        let base = serve(b"not json".to_vec(), None).await;
+        let list = state.hub_list_from(&base, true, 16 * GIB).await;
+        assert!(list.failure.is_some() && list.fetched_at.is_some());
+        assert_eq!(list.entries.iter().map(|e| e.id.as_str()).collect::<Vec<_>>(), [model.id.as_str()]);
+        assert!(state.check_download(&model.id, &mac(16), Some(100 * GIB)).is_ok(), "the id still downloads");
+        let at = state.hub().attempted;
+        state.hub_list_from("http://127.0.0.1:9", true, 16 * GIB).await;
+        assert_eq!(state.hub().attempted, at, "at most once a minute");
+        assert!(state.hub_list_from("http://127.0.0.1:9", false, 16 * GIB).await.failure.is_some(), "false only reads");
+    }
+
+    #[tokio::test]
+    async fn a_scan_and_a_pick_at_once_both_land() {
+        let dir = tempfile::tempdir().unwrap();
+        let state = installed(&dir.path().join("lm"), None);
+        let home = tempfile::tempdir().unwrap();
+        let store = home.path().join(".lmstudio/models/p/r");
+        std::fs::create_dir_all(&store).unwrap();
+        a_gguf(&store, "Scanned-Q4_K_M.gguf");
+        let picked = a_gguf(home.path(), "Picked-Q4_K_M.gguf");
+        let (scanned, chosen) = tokio::join!(state.rescan_in(Some(home.path().to_path_buf()), 16 * GIB), state.pick_file(picking(vec![picked]), 16 * GIB));
+        scanned.unwrap();
+        chosen.unwrap();
+        let list = state.found_list();
+        let labels: Vec<&str> = list.entries.iter().map(|e| e.label.as_str()).collect();
+        assert_eq!((list.scanned, labels), (true, vec!["Picked-Q4_K_M", "Scanned-Q4_K_M"]));
+    }
+
+    /// A damaged `state.json` selects nothing, and the record that named a model goes; a crash in
+    /// the middle of a swap (the new selection saved, the old file and record still there) is
+    /// completed.
+    #[tokio::test]
+    async fn the_record_and_files_are_brought_in_line_with_the_selection_at_launch() {
+        let ctx = InMemoryRuntimeContext::new();
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("lm");
+        let state = installed(&root, Some(&MODELS[0]));
+        write_record(&ctx, MODELS[0].id, MODELS[0].label).await.unwrap();
+        std::fs::write(root.join("state.json"), "{ not json").unwrap();
+        let reopened = LocalModel::new(Layout::new(root.clone()));
+        assert!(reopened.status(&mac(16)).selected.is_none());
+        reopened.reconcile(&ctx).await.unwrap();
+        assert!(runners::load(&ctx).await.unwrap().is_empty());
+        assert!(state.layout.model_file(&MODELS[0]).exists(), "a damaged state deletes no download");
+
+        // The swap to E4B saved, then the app died: E2B's file and record are still there.
+        std::fs::File::create(state.layout.model_file(&MODELS[1])).unwrap().set_len(MODELS[1].bytes).unwrap();
+        let part = state.layout.models_dir().join(format!("{}.part", MODELS[2].file));
+        std::fs::write(&part, "half").unwrap();
+        let e4b = Selection::pinned(&MODELS[1]);
+        selection::save(&state.layout, &Chosen { selected: Some(e4b.clone()), downloaded: Some(e4b) }).unwrap();
+        write_record(&ctx, MODELS[0].id, MODELS[0].label).await.unwrap();
+        let reopened = LocalModel::new(Layout::new(root));
+        reopened.reconcile(&ctx).await.unwrap();
+        let list = runners::load(&ctx).await.unwrap();
+        assert!(matches!(&list[..], [Runner::Http(h)] if h.models == ["gemma-4-e4b"] && h.name == "Gemma 4 E4B"));
+        assert_eq!(models_left(&reopened), [format!("{}.part", MODELS[2].file), MODELS[1].file.to_string()], "a download to resume stays");
+        reopened.reconcile(&ctx).await.unwrap();
+        let masked = |l: &[Runner]| l.iter().map(runners::masked).collect::<Vec<_>>();
+        assert_eq!(masked(&runners::load(&ctx).await.unwrap()), masked(&list), "nothing to change the second time");
+    }
+
+    /// A FIFO put where the selected found file was: the launch says it is gone, at once.
+    #[tokio::test]
+    async fn a_fifo_in_place_of_a_found_file_does_not_hang_a_turn() {
+        let dir = tempfile::tempdir().unwrap();
+        let state = installed(&dir.path().join("lm"), None);
+        let store = tempfile::tempdir().unwrap();
+        let file = a_gguf(store.path(), "m.gguf");
+        let ctx = picking(vec![file.clone()]);
+        let id = state.pick_file(ctx.clone(), 16 * GIB).await.unwrap().entries[0].id.clone();
+        state.start_use(ctx.clone(), state.candidate(&id, &mac(16)).unwrap()).unwrap();
+        idle(&state).await;
+        state.stop().await;
+        std::fs::remove_file(&file).unwrap();
+        let c = std::ffi::CString::new(file.as_os_str().as_encoded_bytes()).unwrap();
+        // SAFETY: a NUL-terminated path.
+        assert_eq!(unsafe { libc::mkfifo(c.as_ptr(), 0o600) }, 0);
+        let answer = tokio::time::timeout(Duration::from_secs(3), state.resolve()).await.expect("no wait on a FIFO");
+        assert_eq!(answer.err().as_deref(), Some(GONE));
+    }
+
+    /// By hand, against the real engine and a real model, run as a picked file:
+    /// `ARI_MODULES=localmodel ARI_LOCALMODEL_GGUF=/path/to.gguf ARI_LOCALMODEL_ENGINE_DIR=/path/to/llama-b12844
+    /// cargo test --features localmodel --lib localmodel::tests::a_found_file_runs_in_place -- --ignored --nocapture`.
+    #[tokio::test]
+    #[ignore]
+    async fn a_found_file_runs_in_place() {
+        use crate::runtime::providers::{self, Message, ModelRequest, ToolChoice};
+        use crate::runtime::toolhost::ToolSpec;
+        let gguf = std::path::PathBuf::from(std::env::var("ARI_LOCALMODEL_GGUF").expect("ARI_LOCALMODEL_GGUF")).canonicalize().unwrap();
+        let engine = std::env::var("ARI_LOCALMODEL_ENGINE_DIR").expect("ARI_LOCALMODEL_ENGINE_DIR");
+        let dir = tempfile::tempdir().unwrap();
+        let layout = Layout::new(dir.path().join("lm"));
+        std::fs::create_dir_all(layout.engine_home().parent().unwrap()).unwrap();
+        std::os::unix::fs::symlink(&engine, layout.engine_home()).unwrap();
+        let state = Arc::new(LocalModel::new(layout));
+        struct Stop(Arc<Supervisor>);
+        impl Drop for Stop {
+            fn drop(&mut self) {
+                if let Some(pid) = server::tests::pid_of(&self.0) {
+                    crate::runtime::transports::util::kill_process_group(pid);
+                }
+            }
+        }
+        let _stop = Stop(Arc::clone(&state.supervisor));
+        let before = file_as_it_was(&gguf);
+        let ctx = picking(vec![gguf.clone()]);
+        let here = machine::this();
+        let list = state.pick_file(ctx.clone(), here.ram).await.unwrap();
+        println!("picked: {:?}", serde_json::to_string(&list).unwrap());
+        let started = std::time::Instant::now();
+        state.start_use(ctx.clone(), state.candidate(&list.entries[0].id, &here).unwrap()).unwrap();
+        while state.job().busy {
+            assert!(started.elapsed() < Duration::from_secs(180), "{:?}", state.status(&here).phase);
+            tokio::time::sleep(Duration::from_millis(200)).await;
+        }
+        let status = state.status(&here);
+        println!("after {:?}: {:?} selected {:?}", started.elapsed(), status.phase, status.selected);
+        assert_eq!(status.phase, Phase::Running);
+        let selected = state.chosen().selected.clone().unwrap();
+        assert_eq!(selected.tools, Some(true), "/props: the template takes tools");
+
+        let pid = server::tests::pid_of(&state.supervisor).unwrap();
+        let (sandboxed, tcp, binary) = server::tests::confinement(pid);
+        println!("sandboxed {sandboxed}, TCP {tcp:?}, binary {binary:?}");
+        assert!(sandboxed && tcp.is_empty());
+        let pidfile = state.layout.pidfile();
+        assert!(binary.zip(state.layout.engine_bin().canonicalize().ok()).is_some_and(|(a, b)| a == b), "what cleanup_orphan matches");
+        assert_eq!(std::fs::read_to_string(&pidfile).unwrap().trim(), pid.to_string());
+        let metal: Vec<String> = state.supervisor.tail_lines().into_iter().filter(|l| ["Metal", "MTL", "GPU", "offload"].iter().any(|w| l.contains(w))).collect();
+        println!("GPU lines in the tail: {metal:#?}");
+        let engine = state.layout.engine_bin().canonicalize().unwrap();
+        let run = state.layout.run_dir().canonicalize().unwrap();
+        let devices = std::process::Command::new("/usr/bin/sandbox-exec")
+            .args(["-D", &format!("RUN={}", run.display()), "-D", &format!("SOCKETS={}", run.display())])
+            .args(["-D", &format!("ENGINE={}", engine.display()), "-D", &format!("HOME={}", found::home().unwrap().display())])
+            .args(["-p", server::SANDBOX_PROFILE])
+            .arg(&engine)
+            .arg("--list-devices")
+            .env("MTL_SHADER_CACHE_READ_ONLY", "1")
+            .current_dir(state.layout.engine_home())
+            .output()
+            .unwrap();
+        let devices = format!("{}{}", String::from_utf8_lossy(&devices.stdout), String::from_utf8_lossy(&devices.stderr));
+        println!("under the profile: {}", devices.trim());
+        assert!(devices.contains("MTL0"), "Metal is there under the profile");
+
+        managed_http::register("test-localmodel-found", state.clone());
+        let record = HttpRunner {
+            id: "rnr_found".into(),
+            r#type: "test-localmodel-found".into(),
+            name: selected.label.clone(),
+            base_url: PLACEHOLDER_BASE_URL.into(),
+            models: vec![selected.alias.clone()],
+            ..Default::default()
+        };
+        let tool = ToolSpec::admit(
+            "get_weather",
+            "Current weather for a city.",
+            &serde_json::json!({ "type": "object", "properties": { "city": { "type": "string" } }, "required": ["city"], "additionalProperties": false }),
+            false,
+        )
+        .unwrap();
+        let ask = |model: &str, tools: Vec<ToolSpec>| ModelRequest {
+            model: model.into(),
+            system: Some(providers::system_text(None, None)),
+            messages: vec![Message::User("What is the weather in Seoul right now? Use the get_weather tool.".into())],
+            tools,
+            choice: ToolChoice::Auto,
+            max_output_tokens: 256,
+        };
+        let reply = providers::complete(&record, &ask(&selected.alias, vec![tool]), &crate::runtime::cancel::Cancel::new()).await.expect("a reply");
+        println!("tool turn: text {:?} calls {:?}", reply.text, reply.calls);
+        assert!(!reply.calls.is_empty(), "the tool was called");
+        let other = providers::complete(&record, &ask("not-the-alias", vec![]), &crate::runtime::cancel::Cancel::new()).await;
+        println!("a model name other than --alias: {:?}", other.as_ref().map(|r| r.text.chars().take(80).collect::<String>()).map_err(|e| format!("{e:?}")));
+
+        state.remove(ctx.as_ref()).await.unwrap();
+        assert!(state.chosen().selected.is_none());
+        assert_eq!(file_as_it_was(&gguf), before, "the file is where it was, as it was");
     }
 }

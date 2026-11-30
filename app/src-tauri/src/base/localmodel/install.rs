@@ -5,14 +5,17 @@
 //! localmodel/                     0700
 //!   downloads/<archive>.tar.gz    the engine archive while it downloads; gone once unpacked
 //!   engine/<tag>/<top folder>/    the unpacked engine, LICENSE and all; moved in whole once unpacked
-//!   models/<file>                 the one installed model
+//!   models/<file>                 the one downloaded model: a catalog file, or `hub-<16 hex>.gguf`
+//!   state.json                    which model is selected (`selection`)
 //!   server.pid                    the running server's pid (`server::cleanup_orphan`)
-//!   l.sock                        its socket, while it runs (`server`)
+//!   run/                          the server's own folder: its socket while it runs, its TMPDIR —
+//!                                 the one place it may write (`server::SANDBOX_PROFILE`)
 //! ```
 //!
-//! Size and SHA-256 are matched against the catalog as the files download (`download::fetch`). At
-//! launch, as for the Standalone package (S-33), only what the catalog names is run — the pinned
-//! tag's folder and the model file of the pinned name and size; the hash is not taken again.
+//! Size and SHA-256 are matched against the catalog — or, for a hub file, against what Hugging
+//! Face's API reported for a fixed commit — as the files download (`download::fetch`). At launch,
+//! as for the Standalone package (S-33), only the pinned tag's engine folder runs, with the model
+//! file of the recorded name and size; the hash is not taken again.
 //!
 //! The archive is checked entry by entry as it is unpacked: regular files, folders and symbolic
 //! links only, all under its one top folder, no absolute path and no `..`, a link only to a name
@@ -34,6 +37,7 @@ use super::catalog::{Model, ENGINE, MODELS};
 const MAX_UNPACKED_BYTES: u64 = 512 << 20;
 
 /// The module's folder.
+#[derive(Clone)]
 pub struct Layout {
     root: PathBuf,
 }
@@ -60,16 +64,23 @@ impl Layout {
         self.engine_home().join(ENGINE.binary)
     }
 
-    fn models(&self) -> PathBuf {
+    /// The one model file the module downloaded (a catalog or hub one) goes here.
+    pub fn models_dir(&self) -> PathBuf {
         self.root.join("models")
     }
 
     pub fn model_file(&self, model: &Model) -> PathBuf {
-        self.models().join(model.file)
+        self.models_dir().join(model.file)
     }
 
     fn downloads(&self) -> PathBuf {
         self.root.join("downloads")
+    }
+
+    /// The running server's own folder: its socket and temporary files, and the only place under
+    /// the module's folder it may write.
+    pub fn run_dir(&self) -> PathBuf {
+        self.root.join("run")
     }
 
     pub fn pidfile(&self) -> PathBuf {
@@ -255,7 +266,7 @@ pub async fn model(
     cancel: &AtomicBool,
     progress: &mut (dyn FnMut(u64, u64) + Send),
 ) -> Result<(), InstallError> {
-    let models = layout.models();
+    let models = layout.models_dir();
     create_private_dir(&models).map_err(failed)?;
     let dest = models.join(file);
     if !fs::symlink_metadata(&dest).is_ok_and(|md| md.is_file() && md.len() == pin.bytes) {
@@ -266,7 +277,7 @@ pub async fn model(
 
 /// Removes every model file but `file`, other models' `.part`s included: one model is installed.
 pub fn keep_only(layout: &Layout, file: &str) -> Result<(), String> {
-    for entry in fs::read_dir(layout.models()).map_err(|e| e.to_string())? {
+    for entry in fs::read_dir(layout.models_dir()).map_err(|e| e.to_string())? {
         let entry = entry.map_err(|e| e.to_string())?;
         if entry.file_name() != file {
             fs::remove_file(entry.path()).map_err(|e| e.to_string())?;
@@ -277,7 +288,7 @@ pub fn keep_only(layout: &Layout, file: &str) -> Result<(), String> {
 
 /// Removes every model file. The engine stays.
 pub fn remove_models(layout: &Layout) -> Result<(), String> {
-    remove_dir_if_present(&layout.models())
+    remove_dir_if_present(&layout.models_dir())
 }
 
 #[cfg(test)]
@@ -492,30 +503,30 @@ mod tests {
         let (base_a, base_b) = (serve(a.clone()).await, serve(b.clone()).await);
         let pin_a = Pin { url: &format!("{base_a}/a"), bytes: 1000, sha256: Some(&sha(&a)) };
         model(&client, &pin_a, &layout, "a.gguf", &never, &mut |_, _| {}).await.unwrap();
-        assert_eq!(fs::read(layout.models().join("a.gguf")).unwrap(), a);
-        assert_eq!(mode(&layout.models().join("a.gguf")), 0o600);
+        assert_eq!(fs::read(layout.models_dir().join("a.gguf")).unwrap(), a);
+        assert_eq!(mode(&layout.models_dir().join("a.gguf")), 0o600);
 
         // A wrong file leaves the installed one where it is.
         let wrong = Pin { url: &format!("{base_b}/b"), bytes: 2000, sha256: Some(&"0".repeat(64)) };
         assert!(model(&client, &wrong, &layout, "b.gguf", &never, &mut |_, _| {}).await.is_err());
-        assert!(layout.models().join("a.gguf").exists());
+        assert!(layout.models_dir().join("a.gguf").exists());
 
         let pin_b = Pin { url: &format!("{base_b}/b"), bytes: 2000, sha256: Some(&sha(&b)) };
         model(&client, &pin_b, &layout, "b.gguf", &never, &mut |_, _| {}).await.unwrap();
-        assert!(layout.models().join("a.gguf").exists(), "until the module swaps");
+        assert!(layout.models_dir().join("a.gguf").exists(), "until the module swaps");
         keep_only(&layout, "b.gguf").unwrap();
-        let left: Vec<_> = fs::read_dir(layout.models()).unwrap().map(|e| e.unwrap().file_name()).collect();
+        let left: Vec<_> = fs::read_dir(layout.models_dir()).unwrap().map(|e| e.unwrap().file_name()).collect();
         assert_eq!(left, vec![std::ffi::OsString::from("b.gguf")]);
 
         remove_models(&layout).unwrap();
-        assert!(!layout.models().exists());
+        assert!(!layout.models_dir().exists());
     }
 
     #[test]
     fn only_a_catalog_file_at_its_pinned_size_is_installed() {
         let dir = tempfile::tempdir().unwrap();
         let layout = Layout::new(dir.path().to_path_buf());
-        fs::create_dir(layout.models()).unwrap();
+        fs::create_dir(layout.models_dir()).unwrap();
         let e2b = &MODELS[0];
         let file = File::create(layout.model_file(e2b)).unwrap();
         file.set_len(e2b.bytes - 1).unwrap();

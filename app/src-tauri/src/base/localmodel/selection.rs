@@ -1,0 +1,380 @@
+//! Which model the module runs — one at a time — and which file sits in its own `models/` folder,
+//! kept in `localmodel/state.json` (0600, written whole to a temporary name and renamed).
+//!
+//! Three kinds: `pinned` (a catalog entry, downloaded), `hub` (a Hugging Face file fetched on a
+//! click, downloaded against the size and SHA-256 the API gave for a fixed commit) and `found` (a
+//! GGUF another program keeps on this computer, or the user picked, run where it is: never copied,
+//! changed or deleted). The path of a found file is kept here and nowhere a page can read it.
+
+use std::path::{Path, PathBuf};
+
+use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
+
+use super::catalog::{self, Model};
+use super::install::Layout;
+use super::{hub, machine};
+
+const STATE_FILE: &str = "state.json";
+const VERSION: u32 = 1;
+const MAX_SLUG: usize = 64;
+const MAX_LABEL: usize = 120;
+/// More than any state the module writes.
+const MAX_STATE_BYTES: u64 = 64 << 10;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum Kind {
+    Pinned,
+    Found,
+    Hub,
+}
+
+/// What a found file was when it was chosen: a launch runs it only while it still is.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub struct Stamp {
+    /// Not the device: an external volume mounted again may get another number.
+    pub ino: u64,
+    pub size: u64,
+    pub mtime: i64,
+    pub mtime_nsec: i64,
+}
+
+impl Stamp {
+    pub fn of(md: &std::fs::Metadata) -> Stamp {
+        use std::os::unix::fs::MetadataExt;
+        Stamp { ino: md.ino(), size: md.len(), mtime: md.mtime(), mtime_nsec: md.mtime_nsec() }
+    }
+}
+
+/// Where a hub file came from, as the API said at fetch time.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct HubPin {
+    pub repo: String,
+    pub commit: String,
+    pub sha256: String,
+    pub license: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Selection {
+    pub kind: Kind,
+    /// The server's `--alias` and the runner's one model name.
+    pub alias: String,
+    pub label: String,
+    /// Found: the canonical path of the file, where it is.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub path: Option<PathBuf>,
+    /// Pinned and hub: the file's name in `models/`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub file: Option<String>,
+    pub bytes: u64,
+    pub ctx: u32,
+    /// Whether the loaded model takes tools, as its server said (`/props`). `None` until it ran.
+    #[serde(default)]
+    pub tools: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stamp: Option<Stamp>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub hub: Option<HubPin>,
+    /// Found: which program's store it is in (`ollama`, `lmstudio`, `huggingface`, `llamacpp`,
+    /// `picked`); hub: the repository; pinned: `pinned`.
+    pub source: String,
+}
+
+impl Selection {
+    pub fn pinned(model: &Model) -> Selection {
+        Selection {
+            kind: Kind::Pinned,
+            alias: model.id.into(),
+            label: model.label.into(),
+            path: None,
+            file: Some(model.file.into()),
+            bytes: model.bytes,
+            ctx: model.ctx_size,
+            tools: None,
+            stamp: None,
+            hub: None,
+            source: "pinned".into(),
+        }
+    }
+
+    /// Whether the file is in the module's own folder (it is deleted on removal).
+    pub fn is_ours(&self) -> bool {
+        self.kind != Kind::Found
+    }
+
+    /// `self` as `state.json` may hold it, or `None`: a file can be edited by hand or damaged, and a
+    /// selection that is not exactly the shape the module writes is dropped, not half used. The
+    /// label is cleaned as text shown to a person.
+    fn checked(mut self) -> Option<Selection> {
+        let alias_shaped = (1..=96).contains(&self.alias.len())
+            && self.alias.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || matches!(b, b'.' | b'_' | b'-'))
+            && self.alias.as_bytes()[0].is_ascii_alphanumeric();
+        let ctx_shaped = (machine::MIN_CONTEXT..=16384).contains(&(self.ctx as u64));
+        let kind_shaped = match self.kind {
+            Kind::Pinned => {
+                let model = catalog::model(&self.alias)?;
+                self.file.as_deref() == Some(model.file) && self.bytes == model.bytes && self.source == "pinned" && self.path.is_none() && self.hub.is_none()
+            }
+            Kind::Hub => {
+                let pin = self.hub.as_ref()?;
+                hub::pin_shaped(&pin.repo, &pin.commit, &pin.sha256, &pin.license)
+                    && self.alias == hub_alias(&pin.repo, &pin.sha256)
+                    && self.file.as_deref() == Some(hub_file(&pin.sha256).as_str())
+                    && self.source == pin.repo
+                    && self.path.is_none()
+            }
+            Kind::Found => {
+                let path = self.path.as_deref()?;
+                let mut parts = path.components();
+                path.is_absolute()
+                    && !path.as_os_str().as_encoded_bytes().contains(&0)
+                    && parts.next() == Some(std::path::Component::RootDir)
+                    && parts.all(|c| matches!(c, std::path::Component::Normal(_)))
+                    && self.alias.starts_with("local-")
+                    && self.stamp.is_some()
+                    && self.file.is_none()
+                    && self.hub.is_none()
+                    && ["ollama", "lmstudio", "huggingface", "llamacpp", "picked"].contains(&self.source.as_str())
+            }
+        };
+        self.label = crate::runtime::confirm_window::visible(&self.label).chars().take(MAX_LABEL).collect();
+        (alias_shaped && ctx_shaped && kind_shaped && self.bytes > 0 && !self.label.trim().is_empty()).then_some(self)
+    }
+
+    /// Whether the model takes tools: what its server said, else a catalog entry's own value.
+    pub fn takes_tools(&self) -> Option<bool> {
+        self.tools.or_else(|| (self.kind == Kind::Pinned).then(|| catalog::model(&self.alias).is_some_and(|m| m.tools)))
+    }
+}
+
+/// What `state.json` holds.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct Chosen {
+    /// The model that runs.
+    pub selected: Option<Selection>,
+    /// The one file in `models/`, which may not be the one selected.
+    pub downloaded: Option<Selection>,
+}
+
+#[derive(Serialize, Deserialize)]
+struct Saved {
+    version: u32,
+    #[serde(flatten)]
+    chosen: Chosen,
+}
+
+/// `[a-z0-9._-]`, starting with a letter or digit, at most 64 characters; `model` when nothing is
+/// left.
+pub fn slug(text: &str) -> String {
+    let mapped: String = text
+        .chars()
+        .map(|c| c.to_ascii_lowercase())
+        .map(|c| if c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-') { c } else { '-' })
+        .skip_while(|c| !c.is_ascii_alphanumeric())
+        .take(MAX_SLUG)
+        .collect();
+    if mapped.is_empty() { "model".into() } else { mapped }
+}
+
+/// `hf-<slug of the repository>-<8 hex of the file's SHA-256>`: one alias a file, so another file
+/// of the same repository is another model.
+pub fn hub_alias(repo: &str, sha256: &str) -> String {
+    format!("hf-{}-{}", slug(repo), &sha256[..8])
+}
+
+/// The name a hub download gets in `models/`: `hub-<16 hex of its SHA-256>.gguf`.
+pub fn hub_file(sha256: &str) -> String {
+    format!("hub-{}.gguf", &sha256[..16])
+}
+
+pub fn is_hub_file(name: &str) -> bool {
+    name.strip_prefix("hub-").and_then(|n| n.strip_suffix(".gguf")).is_some_and(|hex| hex.len() == 16 && hex.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b)))
+}
+
+/// `local-<slug of the file's stem>-<8 hex of the SHA-256 of its canonical path>`.
+pub fn found_alias(path: &Path) -> String {
+    let stem = path.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
+    let digest = Sha256::digest(path.as_os_str().as_encoded_bytes());
+    let hex: String = digest[..4].iter().map(|b| format!("{b:02x}")).collect();
+    format!("local-{}-{hex}", slug(&stem))
+}
+
+/// The state: `state.json` when there is one, else what an install from before it implies — a
+/// catalog file in `models/` — and nothing else is touched.
+pub fn load(layout: &Layout) -> Chosen {
+    let path = layout.root().join(STATE_FILE);
+    if let Ok(md) = std::fs::symlink_metadata(&path) {
+        let read = (md.is_file() && md.len() <= MAX_STATE_BYTES).then(|| std::fs::read(&path).ok()).flatten();
+        match read.and_then(|bytes| serde_json::from_slice::<Saved>(&bytes).ok()).filter(|s| s.version == VERSION) {
+            Some(saved) => {
+                let Chosen { selected, downloaded } = saved.chosen;
+                return Chosen { selected: selected.and_then(Selection::checked), downloaded: downloaded.and_then(Selection::checked).filter(Selection::is_ours) };
+            }
+            None => eprintln!("[localmodel] state.json 을 읽지 못해 아무 모델도 고르지 않은 것으로 봅니다"),
+        }
+        return Chosen::default();
+    }
+    match layout.installed_model() {
+        Some(model) => {
+            let selection = Selection::pinned(model);
+            Chosen { selected: Some(selection.clone()), downloaded: Some(selection) }
+        }
+        None => Chosen::default(),
+    }
+}
+
+pub fn save(layout: &Layout, chosen: &Chosen) -> Result<(), String> {
+    use std::io::Write;
+    use std::os::unix::fs::OpenOptionsExt;
+    crate::storage::create_private_dir(layout.root()).map_err(|e| e.to_string())?;
+    let bytes = serde_json::to_vec_pretty(&Saved { version: VERSION, chosen: chosen.clone() }).map_err(|e| e.to_string())?;
+    let temp = layout.root().join(format!(".{STATE_FILE}.{}", uuid::Uuid::new_v4()));
+    let written = std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(0o600)
+        .open(&temp)
+        .and_then(|mut f| f.write_all(&bytes).and_then(|()| f.sync_all()))
+        .and_then(|()| std::fs::rename(&temp, layout.root().join(STATE_FILE)));
+    if written.is_err() {
+        let _ = std::fs::remove_file(&temp);
+    }
+    written.map_err(|e| format!("내장 모델의 상태를 저장하지 못했습니다: {e}"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::localmodel::catalog::MODELS;
+    use std::os::unix::fs::PermissionsExt;
+
+    #[test]
+    fn slugs_and_aliases_keep_to_their_alphabet() {
+        assert_eq!(slug("ggml-org/Qwen3-4B-GGUF"), "ggml-org-qwen3-4b-gguf");
+        assert_eq!(slug("..-_Gemma 3 · 4B"), "gemma-3---4b");
+        assert_eq!(slug("\u{202e}evil"), "evil");
+        assert_eq!(slug("--"), "model");
+        assert_eq!(slug(&"a".repeat(100)).len(), 64);
+        assert_eq!(hub_alias("unsloth/Qwen3-4B-GGUF", &"0123456789abcdef".repeat(4)), "hf-unsloth-qwen3-4b-gguf-01234567");
+        assert_eq!(hub_file(&"0123456789abcdef".repeat(4)), "hub-0123456789abcdef.gguf");
+        assert!(is_hub_file("hub-0123456789abcdef.gguf") && !is_hub_file("hub-0123456789ABCDEF.gguf") && !is_hub_file("hub-../x.gguf"));
+        let alias = found_alias(Path::new("/Users/x/.lmstudio/models/a/b/Gemma-3-4B-Q4_K_M.gguf"));
+        assert!(alias.starts_with("local-gemma-3-4b-q4_k_m-") && alias.len() == "local-gemma-3-4b-q4_k_m-".len() + 8, "{alias}");
+        assert_ne!(alias, found_alias(Path::new("/Users/x/other/Gemma-3-4B-Q4_K_M.gguf")), "another place, another alias");
+    }
+
+    #[test]
+    fn the_state_is_saved_owner_only_and_read_back() {
+        let dir = tempfile::tempdir().unwrap();
+        let layout = Layout::new(dir.path().join("localmodel"));
+        assert_eq!(load(&layout), Chosen::default());
+        let chosen = Chosen { selected: Some(found()), downloaded: Some(Selection::pinned(&MODELS[1])) };
+        save(&layout, &chosen).unwrap();
+        assert_eq!(load(&layout), chosen);
+        let path = layout.root().join(STATE_FILE);
+        assert_eq!(std::fs::metadata(&path).unwrap().permissions().mode() & 0o777, 0o600);
+        assert_eq!(std::fs::read_dir(layout.root()).unwrap().count(), 1, "no temporary file left");
+
+        std::fs::write(&path, r#"{"version":99}"#).unwrap();
+        assert_eq!(load(&layout), Chosen::default(), "another version is not read");
+    }
+
+    fn found() -> Selection {
+        Selection {
+            kind: Kind::Found,
+            alias: found_alias(Path::new("/tmp/x.gguf")),
+            label: "x".into(),
+            path: Some("/tmp/x.gguf".into()),
+            file: None,
+            bytes: 3,
+            ctx: 8192,
+            tools: Some(false),
+            stamp: Some(Stamp { ino: 2, size: 3, mtime: 4, mtime_nsec: 5 }),
+            hub: None,
+            source: "picked".into(),
+        }
+    }
+
+    fn hub() -> Selection {
+        let sha = "ab".repeat(32);
+        Selection {
+            kind: Kind::Hub,
+            alias: hub_alias("ggml-org/Qwen3-4B-GGUF", &sha),
+            label: "Qwen3-4B".into(),
+            path: None,
+            file: Some(hub_file(&sha)),
+            bytes: 1 << 30,
+            ctx: 16384,
+            tools: None,
+            stamp: None,
+            hub: Some(HubPin { repo: "ggml-org/Qwen3-4B-GGUF".into(), commit: "c".repeat(40), sha256: sha, license: "apache-2.0".into() }),
+            source: "ggml-org/Qwen3-4B-GGUF".into(),
+        }
+    }
+
+    /// A `state.json` edited by hand or damaged: a selection not exactly of the module's shape is
+    /// dropped whole; a label is cleaned.
+    #[test]
+    fn a_tampered_state_is_dropped_not_half_used() {
+        let dir = tempfile::tempdir().unwrap();
+        let layout = Layout::new(dir.path().join("localmodel"));
+        let kept = |s: Selection| {
+            save(&layout, &Chosen { selected: Some(s), downloaded: None }).unwrap();
+            load(&layout).selected
+        };
+        assert!(kept(found()).is_some() && kept(hub()).is_some() && kept(Selection::pinned(&MODELS[0])).is_some());
+        let cases: Vec<(&str, Selection)> = vec![
+            ("an alias starting with -", Selection { alias: "-local-x".into(), ..found() }),
+            ("an alias in capitals", Selection { alias: "local-X".into(), ..found() }),
+            ("a relative path", Selection { path: Some("tmp/x.gguf".into()), ..found() }),
+            ("a path with ..", Selection { path: Some("/tmp/../etc/x.gguf".into()), ..found() }),
+            ("a path with NUL", Selection { path: Some("/tmp/x\0y.gguf".into()), ..found() }),
+            ("a found model with a file of ours", Selection { file: Some("a.gguf".into()), ..found() }),
+            ("no stamp", Selection { stamp: None, ..found() }),
+            ("another source", Selection { source: "elsewhere".into(), ..found() }),
+            ("a context of 0", Selection { ctx: 0, ..found() }),
+            ("a huge context", Selection { ctx: 1 << 20, ..found() }),
+            ("a pinned file of another name", Selection { file: Some("../x.gguf".into()), ..Selection::pinned(&MODELS[0]) }),
+            ("a pinned model of another size", Selection { bytes: 1, ..Selection::pinned(&MODELS[0]) }),
+            ("an unknown pinned id", Selection { alias: "gemma-9".into(), ..Selection::pinned(&MODELS[0]) }),
+            ("a hub file of another name", Selection { file: Some("hub-../../x.gguf".into()), ..hub() }),
+            ("a hub repository off the list", {
+                let mut h = hub();
+                h.hub.as_mut().unwrap().repo = "evil/Qwen3-4B-GGUF".into();
+                h
+            }),
+            ("a hub hash out of shape", {
+                let mut h = hub();
+                h.hub.as_mut().unwrap().sha256 = "ZZ".repeat(32);
+                h
+            }),
+            ("a blank label", Selection { label: " ".into(), ..found() }),
+        ];
+        for (what, selection) in cases {
+            assert_eq!(kept(selection), None, "{what}");
+        }
+        let long = kept(Selection { label: format!("\u{202e}{}", "a".repeat(500)), ..found() }).unwrap();
+        assert!(long.label.starts_with("⟨U+202E⟩") && long.label.chars().count() == MAX_LABEL, "{}", long.label);
+        // A downloaded entry is the module's own file.
+        save(&layout, &Chosen { selected: None, downloaded: Some(found()) }).unwrap();
+        assert_eq!(load(&layout).downloaded, None);
+    }
+
+    #[test]
+    fn an_install_from_before_the_state_file_is_the_pinned_selection() {
+        let dir = tempfile::tempdir().unwrap();
+        let layout = Layout::new(dir.path().to_path_buf());
+        let e2b = &MODELS[0];
+        std::fs::create_dir_all(layout.model_file(e2b).parent().unwrap()).unwrap();
+        std::fs::File::create(layout.model_file(e2b)).unwrap().set_len(e2b.bytes).unwrap();
+        let chosen = load(&layout);
+        assert_eq!(chosen.selected.as_ref().map(|s| (s.kind, s.alias.as_str())), Some((Kind::Pinned, "gemma-4-e2b")));
+        assert_eq!(chosen.downloaded, chosen.selected);
+        assert!(!layout.root().join(STATE_FILE).exists(), "nothing is written by reading");
+        assert_eq!(chosen.selected.unwrap().takes_tools(), Some(true), "the catalog's value until the server says");
+    }
+}

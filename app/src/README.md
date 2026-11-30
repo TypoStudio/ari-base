@@ -107,7 +107,7 @@ refuses on close/timeout and waits for native teardown before the next question.
 `base/boot.tsx` reports only after a successful commit and effects; the production-React
 boot test covers render, child, effect, layout-effect and caught errors.
 
-UI API **8** (`app/ui-version.json`) identifies the page set and the commands the
+UI API **9** (`app/ui-version.json`) identifies the page set and the commands the
 screens call; the app takes a downloaded bundle only with the same API number.
 Packaging and Rust loading both reject missing pages or extra HTML, including
 the gallery. Signature, increasing build number and boot fallback checks remain.

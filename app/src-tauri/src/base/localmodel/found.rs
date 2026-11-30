@@ -1,0 +1,683 @@
+//! GGUF files other programs already keep on this computer — Ollama, LM Studio, the Hugging Face
+//! cache, llama.cpp's cache — or one the user picks, offered to run where they are. Nothing here
+//! copies, changes or deletes them; only their headers are read (`gguf`).
+//!
+//! Scanning happens on a click only (`localmodel_found { rescan: true }`), in a blocking task; the
+//! list is kept for the session and headers by what each file was ([`Stamp`]). Only the default
+//! folders of [`SOURCES`] are looked in, at fixed depths, at most [`MAX_EXAMINED`] files examined
+//! and [`MAX_LISTED`] listed, directory links not followed. A file link is followed only to a
+//! regular file inside that store's own folder; the module's own folder is skipped; one file found
+//! twice (a hard link, two stores) is listed once, by the store first in the table. What another
+//! program wrote is untrusted: an Ollama manifest is read to at most [`MAX_MANIFEST`], and a blob
+//! is named only from a digest of the one shape `sha256:<64 hex>`.
+//!
+//! A page gets ids (`f_<16 hex>`, new at each scan), labels, sizes and reasons — never a path.
+
+use std::collections::{HashMap, HashSet};
+use std::fs::File;
+use std::io::Read;
+use std::path::{Path, PathBuf};
+
+use serde::{Deserialize, Serialize};
+
+use super::gguf::{self, Header};
+use super::machine;
+use super::selection::Stamp;
+
+const MAX_EXAMINED: usize = 500;
+const MAX_LISTED: usize = 200;
+/// Directory entries looked at in one scan, whatever they are.
+const MAX_ENTRIES_SEEN: usize = 20_000;
+const MAX_MANIFEST: u64 = 4 << 20;
+const MAX_LABEL: usize = 120;
+
+const OLLAMA_LAYER: &str = "application/vnd.ollama.image.";
+const OLLAMA_LIST: &str = "application/vnd.ollama.manifest.list.v2+json";
+
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Source {
+    Ollama,
+    Lmstudio,
+    Huggingface,
+    Llamacpp,
+    Picked,
+}
+
+impl Source {
+    pub fn name(self) -> &'static str {
+        match self {
+            Source::Ollama => "ollama",
+            Source::Lmstudio => "lmstudio",
+            Source::Huggingface => "huggingface",
+            Source::Llamacpp => "llamacpp",
+            Source::Picked => "picked",
+        }
+    }
+}
+
+/// Why a file is listed but cannot be used.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Reason {
+    NotGguf,
+    /// An Ollama model kept as one tensor per layer (safetensors), or a list whose GGUF was never pulled.
+    OllamaTensors,
+    Projector,
+    Adapter,
+    Embedding,
+    Split,
+    /// No `tokenizer.chat_template`: the server is run with `--jinja` and could not chat with it.
+    NoTemplate,
+    /// Its own context is under `machine::MIN_CONTEXT`: the app's instructions and tools do not fit.
+    SmallContext,
+    TooLarge,
+}
+
+impl Reason {
+    /// The error code a refused pick answers with.
+    pub fn code(self) -> &'static str {
+        match self {
+            Reason::NotGguf => "NOT_GGUF",
+            Reason::OllamaTensors => "OLLAMA_TENSORS",
+            Reason::Projector => "PROJECTOR",
+            Reason::Adapter => "ADAPTER",
+            Reason::Embedding => "EMBEDDING",
+            Reason::Split => "SPLIT",
+            Reason::NoTemplate => "NO_TEMPLATE",
+            Reason::SmallContext => "SMALL_CONTEXT",
+            Reason::TooLarge => "TOO_LARGE",
+        }
+    }
+}
+
+enum Walk {
+    Ollama,
+    /// `*.gguf` exactly this many levels below the folder.
+    Files(usize),
+    /// `models--<org>--<repo>/snapshots/<commit>/` and one folder below it.
+    HfCache,
+}
+
+struct Store {
+    source: Source,
+    /// Under the home folder.
+    root: &'static str,
+    walk: Walk,
+}
+
+/// Where each program keeps its models by default, in the order a file found twice is credited.
+const SOURCES: &[Store] = &[
+    Store { source: Source::Ollama, root: ".ollama/models", walk: Walk::Ollama },
+    Store { source: Source::Lmstudio, root: ".lmstudio/models", walk: Walk::Files(3) },
+    Store { source: Source::Lmstudio, root: ".cache/lm-studio/models", walk: Walk::Files(3) },
+    Store { source: Source::Huggingface, root: ".cache/huggingface/hub", walk: Walk::HfCache },
+    Store { source: Source::Llamacpp, root: "Library/Caches/llama.cpp", walk: Walk::Files(1) },
+];
+
+/// One file found, with what a page is never sent: its path.
+#[derive(Debug, Clone)]
+pub struct Found {
+    pub id: String,
+    pub label: String,
+    pub source: Source,
+    /// Canonical.
+    pub path: PathBuf,
+    pub stamp: Stamp,
+    pub bytes: u64,
+    pub reason: Option<Reason>,
+    pub ctx: Option<u32>,
+    pub quant: Option<&'static str>,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FoundEntry {
+    pub id: String,
+    pub label: String,
+    pub source: Source,
+    pub bytes: u64,
+    pub usable: bool,
+    pub reason: Option<Reason>,
+    pub ctx: Option<u32>,
+    pub quant: Option<&'static str>,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FoundList {
+    pub scanned: bool,
+    pub entries: Vec<FoundEntry>,
+}
+
+/// Headers read this session, by the file's device and what it was.
+pub type Headers = HashMap<(u64, Stamp), Option<Header>>;
+
+/// What the session knows: the last scan, the files picked, the headers read.
+#[derive(Default)]
+pub struct Cache {
+    pub scanned: bool,
+    pub entries: Vec<Found>,
+    pub picked: Vec<Found>,
+    pub headers: Headers,
+}
+
+impl Cache {
+    pub fn list(&self) -> FoundList {
+        let entries = self
+            .picked
+            .iter()
+            .chain(&self.entries)
+            .map(|f| FoundEntry {
+                id: f.id.clone(),
+                label: f.label.clone(),
+                source: f.source,
+                bytes: f.bytes,
+                usable: f.reason.is_none(),
+                reason: f.reason,
+                ctx: f.ctx,
+                quant: f.quant,
+            })
+            .collect();
+        FoundList { scanned: self.scanned, entries }
+    }
+
+    pub fn get(&self, id: &str) -> Option<&Found> {
+        self.picked.iter().chain(&self.entries).find(|f| f.id == id)
+    }
+}
+
+/// Text another program wrote, as a person may be shown it: invisible characters written out, cut short.
+fn label(text: &str) -> String {
+    crate::runtime::confirm_window::visible(text).chars().take(MAX_LABEL).collect()
+}
+
+fn new_id() -> String {
+    format!("f_{}", super::server::random_hex(8))
+}
+
+/// `-00001-of-00003`, the name llama.cpp gives the parts of a split file.
+pub fn split_name(name: &str) -> bool {
+    let digits = |w: &[u8]| w.iter().all(u8::is_ascii_digit);
+    name.as_bytes().windows(15).any(|w| w[0] == b'-' && digits(&w[1..6]) && &w[6..10] == b"-of-" && digits(&w[10..15]))
+}
+
+fn is_gguf_name(name: &str) -> bool {
+    name.len() > 5 && name.as_bytes()[name.len() - 5..].eq_ignore_ascii_case(b".gguf")
+}
+
+/// Why a GGUF of this header, name and size cannot run here; or the context it runs at.
+fn classify(header: Option<&Header>, name: &str, bytes: u64, ram: u64) -> Result<u32, Reason> {
+    let header = header.ok_or(Reason::NotGguf)?;
+    let lower = |s: &Option<String>| s.as_deref().unwrap_or("").to_ascii_lowercase();
+    let (kind, arch, title, name) = (lower(&header.kind), lower(&header.architecture), lower(&header.name), name.to_ascii_lowercase());
+    if header.split_count.is_some_and(|n| n > 1) || split_name(&name) {
+        return Err(Reason::Split);
+    }
+    if matches!(kind.as_str(), "mmproj" | "projector") || arch == "clip" {
+        return Err(Reason::Projector);
+    }
+    if kind == "adapter" {
+        return Err(Reason::Adapter);
+    }
+    // `clip` is a projector, above; any other architecture that is not chat is said as this one.
+    if gguf::NOT_CHAT_ARCHS.contains(&arch.as_str()) || [&name, &title].iter().any(|s| s.contains("embed") || s.contains("rerank")) {
+        return Err(Reason::Embedding);
+    }
+    if !header.chat_template {
+        return Err(Reason::NoTemplate);
+    }
+    if header.context_length.is_some_and(|c| c < machine::MIN_CONTEXT) {
+        return Err(Reason::SmallContext);
+    }
+    machine::fit_ctx(bytes, ram, header.context_length).ok_or(Reason::TooLarge)
+}
+
+/// Paths `depths` levels below `root` whose names `file_ok` takes, not following directory links;
+/// `dir_ok(level, name)` says which folders at each level are gone into.
+fn walk(
+    root: &Path,
+    depths: std::ops::RangeInclusive<usize>,
+    dir_ok: &dyn Fn(usize, &str) -> bool,
+    file_ok: &dyn Fn(&str) -> bool,
+    seen: &mut usize,
+) -> Vec<PathBuf> {
+    let mut out = Vec::new();
+    let mut queue = vec![(root.to_path_buf(), 1usize)];
+    while let Some((dir, level)) = queue.pop() {
+        let Ok(entries) = std::fs::read_dir(&dir) else { continue };
+        let mut names: Vec<_> = entries.flatten().take(MAX_ENTRIES_SEEN.saturating_sub(*seen)).collect();
+        *seen += names.len();
+        names.sort_by_key(|e| e.file_name());
+        for entry in names {
+            let (Ok(kind), Some(name)) = (entry.file_type(), entry.file_name().to_str().map(str::to_string)) else { continue };
+            if kind.is_dir() {
+                if level < *depths.end() && dir_ok(level, &name) {
+                    queue.push((entry.path(), level + 1));
+                }
+            } else if depths.contains(&level) && file_ok(&name) {
+                out.push(entry.path());
+            }
+        }
+    }
+    out
+}
+
+/// The regular file `path` leads to inside `root` (canonical), opened (`gguf::open_regular`): its
+/// real path, the handle everything is read through, and what it is.
+fn inside(path: &Path, root: &Path) -> Option<(PathBuf, File, std::fs::Metadata)> {
+    let real = path.canonicalize().ok().filter(|real| real.starts_with(root))?;
+    let (file, md) = gguf::open_regular(&real).ok()?;
+    Some((real, file, md))
+}
+
+fn read_bounded(file: &File, cap: u64) -> Option<Vec<u8>> {
+    let mut bytes = Vec::new();
+    file.take(cap + 1).read_to_end(&mut bytes).ok()?;
+    (bytes.len() as u64 <= cap).then_some(bytes)
+}
+
+/// The header of an opened file, read once per file this session.
+fn header_of(headers: &mut Headers, file: &File, md: &std::fs::Metadata) -> Option<Header> {
+    use std::os::unix::fs::MetadataExt;
+    headers.entry((md.dev(), Stamp::of(md))).or_insert_with(|| gguf::read_from(file).ok()).clone()
+}
+
+#[derive(Deserialize)]
+struct Manifest {
+    #[serde(rename = "mediaType", default)]
+    media_type: String,
+    #[serde(default)]
+    layers: Vec<Layer>,
+    #[serde(default)]
+    manifests: Vec<Child>,
+}
+
+#[derive(Deserialize)]
+struct Layer {
+    #[serde(rename = "mediaType", default)]
+    media_type: String,
+    #[serde(default)]
+    digest: String,
+    #[serde(default)]
+    size: u64,
+}
+
+#[derive(Deserialize)]
+struct Child {
+    #[serde(default)]
+    digest: String,
+    #[serde(default)]
+    format: String,
+}
+
+/// `blobs/sha256-<hex>` for `sha256:<64 lowercase hex>`, nothing for any other digest.
+fn blob_path(root: &Path, digest: &str) -> Option<PathBuf> {
+    let hex = digest.strip_prefix("sha256:")?;
+    (hex.len() == 64 && hex.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))).then(|| root.join("blobs").join(format!("sha256-{hex}")))
+}
+
+struct Scan<'a> {
+    ram: u64,
+    own: Option<&'a Path>,
+    headers: &'a mut Headers,
+    examined: usize,
+    seen: usize,
+    inodes: HashSet<(u64, u64)>,
+    out: Vec<Found>,
+}
+
+impl Scan<'_> {
+    /// One more file looked at, while the budget lasts.
+    fn examine(&mut self) -> bool {
+        self.examined += 1;
+        self.examined <= MAX_EXAMINED
+    }
+
+    /// The GGUF opened at `real` (canonical, a regular file), listed once.
+    fn push_gguf(&mut self, source: Source, (real, file, md): (PathBuf, File, std::fs::Metadata), name: &str, shown: &str) {
+        use std::os::unix::fs::MetadataExt;
+        if self.own.is_some_and(|own| real.starts_with(own)) || !self.inodes.insert((md.dev(), md.ino())) {
+            return;
+        }
+        let stamp = Stamp::of(&md);
+        let header = header_of(self.headers, &file, &md);
+        let fit = classify(header.as_ref(), name, md.len(), self.ram);
+        self.out.push(Found {
+            id: new_id(),
+            label: label(shown),
+            source,
+            path: real,
+            stamp,
+            bytes: md.len(),
+            reason: fit.err(),
+            ctx: fit.ok(),
+            quant: header.as_ref().and_then(Header::quant),
+        });
+    }
+
+    fn file(&mut self, source: Source, root: &Path, path: &Path) {
+        if !self.examine() {
+            return;
+        }
+        let Some(opened) = inside(path, root) else { return };
+        let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+        let stem = name[..name.len() - 5].to_string();
+        self.push_gguf(source, opened, &name, &stem);
+    }
+
+    /// An entry Ollama cannot hand over as one GGUF: listed, never run.
+    fn push_unusable(&mut self, real: PathBuf, md: &std::fs::Metadata, shown: &str, bytes: u64, reason: Reason) {
+        self.out.push(Found {
+            id: new_id(),
+            label: label(shown),
+            source: Source::Ollama,
+            path: real,
+            stamp: Stamp::of(md),
+            bytes,
+            reason: Some(reason),
+            ctx: None,
+            quant: None,
+        });
+    }
+
+    fn manifest(&self, root: &Path, path: &Path) -> Option<(PathBuf, std::fs::Metadata, Manifest)> {
+        let (real, file, md) = inside(path, root)?;
+        let manifest = serde_json::from_slice(&read_bounded(&file, MAX_MANIFEST)?).ok()?;
+        Some((real, md, manifest))
+    }
+
+    /// `manifests-v2/<host>/<namespace>/<model>/<tag>` (links into `blobs/`, each a list naming a
+    /// manifest per runner) and the older `manifests/…` (the manifest itself); one entry a tag.
+    fn ollama(&mut self, root: &Path) {
+        let mut tags = HashSet::new();
+        for tree in ["manifests-v2", "manifests"] {
+            let top = root.join(tree);
+            for path in walk(&top, 4..=4, &|_, _| true, &|_| true, &mut self.seen) {
+                let parts: Vec<String> = path.strip_prefix(&top).map(|p| p.iter().map(|c| c.to_string_lossy().into_owned()).collect()).unwrap_or_default();
+                let [host, namespace, model, tag] = &parts[..] else { continue };
+                let host = if host == "registry.ollama.ai" { "ollama.com" } else { host.as_str() };
+                if !tags.insert((host.to_string(), namespace.clone(), model.clone(), tag.clone())) || !self.examine() {
+                    continue;
+                }
+                let shown = if namespace == "library" { format!("{model}:{tag}") } else { format!("{namespace}/{model}:{tag}") };
+                self.ollama_tag(root, &path, &shown);
+            }
+        }
+    }
+
+    fn ollama_tag(&mut self, root: &Path, path: &Path, shown: &str) {
+        let Some((real, md, mut manifest)) = self.manifest(root, path) else { return };
+        if manifest.media_type == OLLAMA_LIST {
+            let Some(child) = manifest.manifests.iter().find(|m| m.format == "gguf") else {
+                return self.push_unusable(real, &md, shown, 0, Reason::OllamaTensors);
+            };
+            let Some(blob) = blob_path(root, &child.digest) else { return };
+            if std::fs::symlink_metadata(&blob).is_err() {
+                // Listed, but only another runner's form was pulled.
+                return self.push_unusable(real, &md, shown, 0, Reason::OllamaTensors);
+            }
+            let Some((_, _, inner)) = self.manifest(root, &blob) else { return };
+            manifest = inner;
+        }
+        let is = |l: &&Layer, kind: &str| l.media_type.strip_prefix(OLLAMA_LAYER) == Some(kind);
+        let models: Vec<&Layer> = manifest.layers.iter().filter(|l| is(l, "model")).collect();
+        let total = manifest.layers.iter().fold(0u64, |sum, l| sum.saturating_add(l.size));
+        if manifest.layers.iter().any(|l| is(&l, "tensor")) {
+            return self.push_unusable(real, &md, shown, total, Reason::OllamaTensors);
+        }
+        match &models[..] {
+            [] => self.push_unusable(real, &md, shown, total, Reason::NotGguf),
+            [one] => {
+                let Some(opened) = blob_path(root, &one.digest).and_then(|b| inside(&b, root)) else { return };
+                self.push_gguf(Source::Ollama, opened, shown, shown);
+            }
+            _ => self.push_unusable(real, &md, shown, total, Reason::Split),
+        }
+    }
+}
+
+/// Every store under `home`, for a computer of `ram` bytes; files under `own` (the module's folder)
+/// are skipped.
+pub fn scan(home: &Path, own: Option<&Path>, ram: u64, headers: &mut Headers) -> Vec<Found> {
+    let mut scan = Scan { ram, own, headers, examined: 0, seen: 0, inodes: HashSet::new(), out: Vec::new() };
+    for store in SOURCES {
+        let Ok(root) = home.join(store.root).canonicalize() else { continue };
+        let paths = match store.walk {
+            Walk::Ollama => {
+                scan.ollama(&root);
+                continue;
+            }
+            Walk::Files(depth) => walk(&root, depth..=depth, &|_, _| true, &is_gguf_name, &mut scan.seen),
+            Walk::HfCache => {
+                let dir_ok = |level: usize, name: &str| match level {
+                    1 => name.starts_with("models--"),
+                    2 => name == "snapshots",
+                    _ => true,
+                };
+                walk(&root, 4..=5, &dir_ok, &is_gguf_name, &mut scan.seen)
+            }
+        };
+        for path in paths {
+            scan.file(store.source, &root, &path);
+        }
+    }
+    let mut out = scan.out;
+    out.truncate(MAX_LISTED);
+    out
+}
+
+/// The one file the user picked: a GGUF that runs here, not under `own`. The refusal is a code.
+pub fn pick(path: &Path, own: Option<&Path>, ram: u64, headers: &mut Headers) -> Result<Found, &'static str> {
+    let real = path.canonicalize().map_err(|_| Reason::NotGguf.code())?;
+    if own.is_some_and(|own| real.starts_with(own)) {
+        return Err("OWN_FOLDER");
+    }
+    let (file, md) = gguf::open_regular(&real).map_err(|_| Reason::NotGguf.code())?;
+    let stamp = Stamp::of(&md);
+    let header = header_of(headers, &file, &md);
+    let name = real.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+    let ctx = classify(header.as_ref(), &name, md.len(), ram).map_err(Reason::code)?;
+    let stem = real.file_stem().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+    Ok(Found {
+        id: new_id(),
+        label: label(&stem),
+        source: Source::Picked,
+        path: real,
+        stamp,
+        bytes: md.len(),
+        reason: None,
+        ctx: Some(ctx),
+        quant: header.as_ref().and_then(Header::quant),
+    })
+}
+
+/// The home folder, canonical.
+pub fn home() -> Option<PathBuf> {
+    #[allow(deprecated)]
+    std::env::home_dir().and_then(|h| h.canonicalize().ok())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::localmodel::gguf::tests::{model_kvs, write_gguf, V};
+    use std::os::unix::fs::symlink;
+
+    const GIB: u64 = 1 << 30;
+
+    fn put(path: &Path, bytes: &[u8]) {
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, bytes).unwrap();
+    }
+
+    fn link(target: &Path, at: &Path) {
+        std::fs::create_dir_all(at.parent().unwrap()).unwrap();
+        symlink(target, at).unwrap();
+    }
+
+    fn hex(c: char) -> String {
+        c.to_string().repeat(64)
+    }
+
+    fn layers(items: &[(&str, &str, u64)]) -> Vec<u8> {
+        let layers: Vec<_> = items
+            .iter()
+            .map(|(kind, digest, size)| serde_json::json!({ "mediaType": format!("{OLLAMA_LAYER}{kind}"), "digest": digest, "size": size }))
+            .collect();
+        serde_json::to_vec(&serde_json::json!({ "schemaVersion": 2, "layers": layers })).unwrap()
+    }
+
+    fn gguf() -> Vec<u8> {
+        write_gguf(&model_kvs(8192))
+    }
+
+    /// A home folder with every store in it: what each holds is in the test below.
+    fn fake_home() -> tempfile::TempDir {
+        let home = tempfile::tempdir().unwrap();
+        let h = home.path();
+        let ollama = h.join(".ollama/models");
+        let blob = |hex: &str| ollama.join("blobs").join(format!("sha256-{hex}"));
+        let legacy = |name: &str| ollama.join("manifests/registry.ollama.ai/library").join(name);
+        let v2 = |name: &str| ollama.join("manifests-v2/ollama.com/library").join(name);
+        // One GGUF layer: runs.
+        put(&blob(&hex('a')), &gguf());
+        put(&legacy("tiny/latest"), &layers(&[("model", &format!("sha256:{}", hex('a')), 300), ("template", &format!("sha256:{}", hex('e')), 10)]));
+        // A layer a tensor, and its v2 list whose GGUF child was never pulled: one entry.
+        put(&legacy("qwen3.5/4b"), &layers(&[("tensor", &format!("sha256:{}", hex('b')), 1000), ("tensor", &format!("sha256:{}", hex('c')), 2000)]));
+        let list = |child: &str| {
+            serde_json::to_vec(&serde_json::json!({ "mediaType": OLLAMA_LIST, "manifests": [
+                { "digest": format!("sha256:{child}"), "runner": "llamacpp", "format": "gguf" },
+                { "digest": format!("sha256:{}", hex('9')), "runner": "mlx", "format": "safetensors" },
+            ] }))
+            .unwrap()
+        };
+        put(&blob(&hex('1')), &list(&hex('2')));
+        link(Path::new(&format!("../../../../blobs/sha256-{}", hex('1'))), &v2("qwen3.5/4b"));
+        // A v2 list whose GGUF child is here.
+        put(&blob(&hex('3')), &list(&hex('4')));
+        put(&blob(&hex('4')), &layers(&[("model", &format!("sha256:{}", hex('5')), 300)]));
+        put(&blob(&hex('5')), &gguf());
+        link(Path::new(&format!("../../../../blobs/sha256-{}", hex('3'))), &v2("small/q4"));
+        // A digest of another shape, a 5 MB manifest, a link out of the store: nothing.
+        put(&legacy("bad/x"), &layers(&[("model", "sha256:../../../../etc/passwd", 1)]));
+        put(&legacy("huge/x"), &vec![b' '; 5 << 20]);
+        put(&h.join("outside/m"), &layers(&[("model", &format!("sha256:{}", hex('a')), 1)]));
+        link(&h.join("outside/m"), &v2("escape/x"));
+
+        let lms = h.join(".lmstudio/models/pub/repo");
+        put(&lms.join("Model-Q4_K_M.gguf"), &gguf());
+        put(&lms.join("mmproj-model-f16.gguf"), &write_gguf(&[("general.architecture", V::Str("clip")), ("general.type", V::Str("mmproj"))]));
+        put(&lms.join("Big-00001-of-00002.gguf"), &gguf());
+        put(&lms.join("junk.gguf"), b"not a gguf at all");
+        put(&lms.join("lora-x.gguf"), &write_gguf(&[("general.architecture", V::Str("llama")), ("general.type", V::Str("adapter"))]));
+        put(&lms.join("NoTpl-Q4_K_M.gguf"), &write_gguf(&model_kvs(8192)[..4]));
+        put(&lms.join("Short-Q4_K_M.gguf"), &write_gguf(&model_kvs(2048)));
+        // A FIFO is neither waited on nor listed.
+        let fifo = std::ffi::CString::new(lms.join("Pipe-Q4_K_M.gguf").as_os_str().as_encoded_bytes()).unwrap();
+        // SAFETY: a NUL-terminated path.
+        assert_eq!(unsafe { libc::mkfifo(fifo.as_ptr(), 0o600) }, 0);
+        let huge = lms.join("Huge-Q4_K_M.gguf");
+        put(&huge, &gguf());
+        std::fs::File::options().write(true).open(&huge).unwrap().set_len(100 * GIB).unwrap();
+        // Ours: skipped.
+        put(&h.join(".lmstudio/models/pub/ours/Mine.gguf"), &gguf());
+        // A deeper file is not looked at.
+        put(&h.join(".lmstudio/models/pub/repo/deeper/Deep.gguf"), &gguf());
+
+        let hf = h.join(".cache/huggingface/hub/models--org--emb");
+        put(&hf.join("blobs/0123"), &write_gguf(&[("general.architecture", V::Str("bert")), ("general.name", V::Str("bge"))]));
+        link(Path::new("../../blobs/0123"), &hf.join(format!("snapshots/{}/emb-f16.gguf", "c".repeat(40))));
+
+        let cache = h.join("Library/Caches/llama.cpp");
+        std::fs::create_dir_all(&cache).unwrap();
+        // A hard link of LM Studio's file: one file, credited to LM Studio.
+        std::fs::hard_link(lms.join("Model-Q4_K_M.gguf"), cache.join("pub_repo_Model-Q4_K_M.gguf")).unwrap();
+        put(&h.join("elsewhere/Out.gguf"), &gguf());
+        link(&h.join("elsewhere/Out.gguf"), &cache.join("Out.gguf"));
+        home
+    }
+
+    #[test]
+    fn every_store_is_read_and_what_cannot_run_says_why() {
+        let home = fake_home();
+        let root = home.path().canonicalize().unwrap();
+        let own = root.join(".lmstudio/models/pub/ours");
+        let mut headers = Headers::new();
+        let found = scan(&root, Some(&own), 16 * GIB, &mut headers);
+        let mut seen: Vec<(String, &str, Option<Reason>)> = found.iter().map(|f| (f.label.clone(), f.source.name(), f.reason)).collect();
+        seen.sort_by(|a, b| a.0.cmp(&b.0));
+        let want = |label: &str, source: &'static str, reason: Option<Reason>| (label.to_string(), source, reason);
+        assert_eq!(
+            seen,
+            vec![
+                want("Big-00001-of-00002", "lmstudio", Some(Reason::Split)),
+                want("Huge-Q4_K_M", "lmstudio", Some(Reason::TooLarge)),
+                want("Model-Q4_K_M", "lmstudio", None),
+                want("NoTpl-Q4_K_M", "lmstudio", Some(Reason::NoTemplate)),
+                want("Short-Q4_K_M", "lmstudio", Some(Reason::SmallContext)),
+                want("emb-f16", "huggingface", Some(Reason::Embedding)),
+                want("junk", "lmstudio", Some(Reason::NotGguf)),
+                want("lora-x", "lmstudio", Some(Reason::Adapter)),
+                want("mmproj-model-f16", "lmstudio", Some(Reason::Projector)),
+                want("qwen3.5:4b", "ollama", Some(Reason::OllamaTensors)),
+                want("small:q4", "ollama", None),
+                want("tiny:latest", "ollama", None),
+            ]
+        );
+        let tiny = found.iter().find(|f| f.label == "tiny:latest").unwrap();
+        assert_eq!(tiny.path, root.join(format!(".ollama/models/blobs/sha256-{}", hex('a'))), "the blob, where it is");
+        assert_eq!((tiny.ctx, tiny.quant), (Some(8192), Some("Q4_K_M")));
+        assert!(found.iter().all(|f| f.id.starts_with("f_") && f.id.len() == 18));
+        let tensors = found.iter().find(|f| f.label == "qwen3.5:4b").unwrap();
+        assert_eq!(tensors.bytes, 0, "the list's entry, not the older manifest's");
+
+        // Headers are kept by what each file was: a scan again reads none.
+        let read = headers.len();
+        let again = scan(&root, Some(&own), 16 * GIB, &mut headers);
+        assert_eq!((again.len(), headers.len()), (found.len(), read));
+        assert!(again.iter().zip(&found).all(|(a, b)| a.id != b.id), "new ids each scan");
+        let shown = serde_json::to_string(&Cache { scanned: true, entries: found, ..Cache::default() }.list()).unwrap();
+        assert!(!shown.contains(root.to_str().unwrap()) && !shown.contains("sha256-"), "{shown}");
+    }
+
+    #[test]
+    fn a_picked_file_is_checked_like_a_found_one() {
+        let home = fake_home();
+        let root = home.path().canonicalize().unwrap();
+        let lms = root.join(".lmstudio/models/pub/repo");
+        let pick = |p: &Path, own: Option<&Path>| super::pick(p, own, 16 * GIB, &mut Headers::new()).map(|f| (f.label, f.source, f.ctx));
+        assert_eq!(pick(&lms.join("Model-Q4_K_M.gguf"), None), Ok(("Model-Q4_K_M".into(), Source::Picked, Some(8192))));
+        assert_eq!(pick(&lms.join("junk.gguf"), None), Err("NOT_GGUF"));
+        assert_eq!(pick(&lms.join("mmproj-model-f16.gguf"), None), Err("PROJECTOR"));
+        assert_eq!(pick(&lms.join("Big-00001-of-00002.gguf"), None), Err("SPLIT"));
+        assert_eq!(pick(&lms.join("Huge-Q4_K_M.gguf"), None), Err("TOO_LARGE"));
+        assert_eq!(pick(&lms.join("NoTpl-Q4_K_M.gguf"), None), Err("NO_TEMPLATE"));
+        assert_eq!(pick(&lms.join("Short-Q4_K_M.gguf"), None), Err("SMALL_CONTEXT"));
+        assert_eq!(pick(&lms.join("Pipe-Q4_K_M.gguf"), None), Err("NOT_GGUF"), "a FIFO, at once");
+        assert_eq!(pick(&lms, None), Err("NOT_GGUF"), "a folder");
+        assert_eq!(pick(&lms.join("Model-Q4_K_M.gguf"), Some(&lms)), Err("OWN_FOLDER"));
+        let blob = root.join(format!(".ollama/models/blobs/sha256-{}", hex('a')));
+        assert!(pick(&blob, None).is_ok(), "a GGUF needs no .gguf name");
+    }
+
+    /// By hand, on this computer: `ARI_MODULES=localmodel cargo test --features localmodel --lib
+    /// localmodel::found::tests::the_real_stores -- --ignored --nocapture`.
+    #[test]
+    #[ignore]
+    fn the_real_stores() {
+        let home = home().expect("a home folder");
+        let ram = machine::this().ram;
+        let found = scan(&home, None, ram, &mut Headers::new());
+        for f in &found {
+            println!("{:<40} {:<12} {:?} ctx {:?} {:?}", f.label, f.source.name(), f.reason, f.ctx, f.quant);
+        }
+        let shown = serde_json::to_string(&Cache { scanned: true, entries: found.clone(), ..Cache::default() }.list()).unwrap();
+        assert!(!shown.contains(home.to_str().unwrap()), "no path in what a page reads");
+        for f in &found {
+            assert_eq!(f.reason.is_none(), f.ctx.is_some(), "{}: usable exactly when it has a context", f.label);
+            assert!(f.path.starts_with(&home) && f.path.is_absolute());
+        }
+    }
+}

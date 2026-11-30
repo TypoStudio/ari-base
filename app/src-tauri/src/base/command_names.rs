@@ -132,6 +132,10 @@ pub const ALL: &[&str] = &[
     "localmodel_cancel",
     "localmodel_remove",
     "localmodel_stop",
+    "localmodel_found",
+    "localmodel_pick_file",
+    "localmodel_use",
+    "localmodel_hub",
 ];
 
 /// Registered only with the `servers` module (Cargo feature, `brand.json` `modules`): the picker's
@@ -176,9 +180,9 @@ pub const STANDALONE_COMMANDS: &[&str] = &[
 ];
 
 /// Registered only with the `localmodel` module, and the settings window's page alone: the built-in
-/// model's state, its download and its server. They download and run a program on this computer, so
-/// they are a capability of their own (`modules/localmodel/capabilities/localmodel.json`, window
-/// `settings`), and `window_login::passes_gate` answers them only while that window's committed
+/// model's state, its download, the models found on this computer or listed by Hugging Face, and its
+/// server. They download and run a program on this computer, so they are a capability of their own
+/// (`modules/localmodel/capabilities/localmodel.json`, window `settings`), and `window_login::passes_gate` answers them only while that window's committed
 /// document is the bundled `settings.html` and the caller is local.
 pub const LOCALMODEL_COMMANDS: &[&str] = &[
     "localmodel_status",
@@ -186,6 +190,10 @@ pub const LOCALMODEL_COMMANDS: &[&str] = &[
     "localmodel_cancel",
     "localmodel_remove",
     "localmodel_stop",
+    "localmodel_found",
+    "localmodel_pick_file",
+    "localmodel_use",
+    "localmodel_hub",
 ];
 
 /// The base commands a build with these modules registers (`build.rs` checks `generate_handler!`
