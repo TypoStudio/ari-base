@@ -621,10 +621,74 @@ pub async fn agent_window_enroll(
     if !enroll_request_fits(&request) {
         return refuse(Refusal::BadRequest);
     }
-    server
+    // One registration of an origin at a time, and none for a while after the feature refused one
+    // (security review L3): a page cannot keep a confirmation window of the feature's up, or
+    // hammer its server, by calling again and again.
+    let ticket = match enroll_gate().begin(&document.0, std::time::Instant::now()) {
+        Ok(ticket) => ticket,
+        Err(code) => return refuse(Refusal::Refused(code)),
+    };
+    let answer = server
         .enroll(ServerWindow { app: &app, label: &label, document: &document }, request)
-        .await
-        .or_else(|code| refuse(Refusal::Refused(code)))
+        .await;
+    if answer.is_err() {
+        enroll_gate().refused(&document.0, std::time::Instant::now());
+    }
+    drop(ticket);
+    answer.or_else(|code| refuse(Refusal::Refused(code)))
+}
+
+/// How long an origin's registration is not tried again after the feature refused one.
+pub const ENROLL_COOLDOWN: std::time::Duration = std::time::Duration::from_secs(10);
+
+/// `agent_window_enroll`'s limit per origin: one in flight, and [`ENROLL_COOLDOWN`] after a
+/// refusal. The page's request is parsed by the IPC layer before any command sees it; what the base
+/// bounds is what it hands on ([`ENROLL_REQUEST_LIMIT`]) and how often.
+#[derive(Default)]
+pub struct EnrollGate {
+    state: std::sync::Mutex<(std::collections::HashSet<String>, std::collections::HashMap<String, std::time::Instant>)>,
+}
+
+/// One origin's registration in flight; dropping it lets the origin register again.
+pub struct EnrollTicket<'a> {
+    gate: &'a EnrollGate,
+    origin: String,
+}
+
+impl Drop for EnrollTicket<'_> {
+    fn drop(&mut self) {
+        if let Ok(mut s) = self.gate.state.lock() {
+            s.0.remove(&self.origin);
+        }
+    }
+}
+
+impl EnrollGate {
+    /// `Err("enroll_busy")` while one of the origin's is in flight, `Err("enroll_cooling_down")`
+    /// inside the cooldown after a refusal; a lock that cannot be taken refuses (fail closed).
+    pub fn begin(&self, origin: &str, now: std::time::Instant) -> Result<EnrollTicket<'_>, &'static str> {
+        let mut s = self.state.lock().map_err(|_| "enroll_busy")?;
+        if s.1.get(origin).is_some_and(|at| now.saturating_duration_since(*at) < ENROLL_COOLDOWN) {
+            return Err("enroll_cooling_down");
+        }
+        if !s.0.insert(origin.to_string()) {
+            return Err("enroll_busy");
+        }
+        Ok(EnrollTicket { gate: self, origin: origin.to_string() })
+    }
+
+    /// The feature refused the origin's registration at `now`.
+    pub fn refused(&self, origin: &str, now: std::time::Instant) {
+        if let Ok(mut s) = self.state.lock() {
+            s.1.insert(origin.to_string(), now);
+        }
+    }
+}
+
+#[cfg(feature = "servers")]
+fn enroll_gate() -> &'static EnrollGate {
+    static GATE: std::sync::OnceLock<EnrollGate> = std::sync::OnceLock::new();
+    GATE.get_or_init(EnrollGate::default)
 }
 
 /// Whether a page's enrolment request is the shape the base hands on: a JSON object, no larger than
@@ -712,6 +776,22 @@ pub fn end_origin_on(transport: &transport::local::LocalTransport, origin: &str)
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Security review L3: one registration per origin at a time, and none inside the cooldown
+    /// after a refusal; another origin is not held up.
+    #[test]
+    fn an_origins_registration_is_one_at_a_time_and_cools_down_after_a_refusal() {
+        let gate = EnrollGate::default();
+        let t0 = std::time::Instant::now();
+        let first = gate.begin("https://a.example.com", t0).expect("free");
+        assert_eq!(gate.begin("https://a.example.com", t0).err(), Some("enroll_busy"));
+        assert!(gate.begin("https://b.example.com", t0).is_ok(), "another origin");
+        drop(first);
+        assert!(gate.begin("https://a.example.com", t0).is_ok(), "released");
+        gate.refused("https://a.example.com", t0);
+        assert_eq!(gate.begin("https://a.example.com", t0 + std::time::Duration::from_secs(1)).err(), Some("enroll_cooling_down"));
+        assert!(gate.begin("https://a.example.com", t0 + ENROLL_COOLDOWN).is_ok());
+    }
     use p256::ecdsa::SigningKey;
     use p256::SecretKey;
     use rand_core::OsRng;
