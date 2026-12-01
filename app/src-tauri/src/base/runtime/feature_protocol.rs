@@ -114,11 +114,13 @@ pub trait FeatureProtocol: Send + Sync {
     /// Whether the feature runs conversations started with this `context.kind` itself.
     ///
     /// Such a conversation is still the base's: `conversation.start` creates its row (run path
-    /// `oneshot::RUN_PATH_FEATURE`) and records its start arguments, account and context, and every
-    /// gate runs as for any other — S-01 included. What the base does not do is launch a runner for
-    /// it: its `conversation.start`, `prompt`, `interrupt`, `stop` and `resume` go to
+    /// `oneshot::RUN_PATH_ONESHOT`, the column's CHECK allowing no other) and records its start
+    /// arguments, account and context with the mark `conversations::StartMeta::run_by_feature`, and
+    /// every gate runs as for any other — S-01 included. What the base does not do is launch a runner
+    /// for it: its `conversation.start`, `prompt`, `interrupt`, `stop` and `resume` go to
     /// [`run_conversation`](Self::run_conversation) instead, after the base has recorded what it
-    /// records for any conversation (the question, the attachments made readable). `false` by
+    /// records for any conversation (the question, the attachments made readable); its
+    /// `conversation.remove` sends [`ConversationCall::Stop`] first, then removes the row. `false` by
     /// default: nothing is claimed.
     fn claims_context_kind(&self, _kind: &str) -> bool {
         false
@@ -513,6 +515,7 @@ pub(crate) mod test_feature {
         /// Answers which call reached it and what it was given — what the claimed-conversation
         /// tests read.
         fn run_conversation(&self, _ctx: Arc<dyn RuntimeContext>, request: FeatureConversationRequest) -> BackendFuture<'static, Result<Value, String>> {
+            CALLS.lock().unwrap().push((request.command_id.clone(), format!("{:?}", request.call)));
             Box::pin(async move {
                 Ok(serde_json::json!({
                     "call": format!("{:?}", request.call),
@@ -525,6 +528,9 @@ pub(crate) mod test_feature {
     }
 
     pub(crate) const BOARD: Board = Board;
+
+    /// Every `(commandId, call)` the test feature's `run_conversation` was handed, by any test.
+    pub(crate) static CALLS: std::sync::Mutex<Vec<(String, String)>> = std::sync::Mutex::new(Vec::new());
 }
 
 /// Checks a feature's fixtures against its table, for the base's test feature and a product's alike

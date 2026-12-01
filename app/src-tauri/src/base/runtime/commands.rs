@@ -2836,6 +2836,22 @@ impl CommandBackend for RuntimeBackend {
                 // RLY-3-11 — the delete the 에이전트 관리 screen had greyed out. What would be an
                 // error is the row surviving, and `remove_conversation` reports whether it was there.
                 InnerCommand::ConversationRemove(_) => {
+                    // A conversation the app's feature runs is stopped by the feature first (second
+                    // security review L4): the base launched nothing for it, so ending its sessions
+                    // below would leave whatever the feature launched running until stop-all-work.
+                    if self.is_feature_run(&deployment, &conversation) {
+                        if let Some(feature) = feature.filter(|f| self.claimed_by(*f, &deployment, &conversation)) {
+                            if let Err(e) = feature
+                                .run_conversation(
+                                    Arc::clone(&self.ctx),
+                                    claimed_call(super::feature_protocol::ConversationCall::Stop, None),
+                                )
+                                .await
+                            {
+                                eprintln!("[relay] the feature did not stop the conversation it runs before removal: {e}");
+                            }
+                        }
+                    }
                     let removed = self.remove_conversation(&deployment, &conversation).await?;
                     if !removed {
                         return Err(coded_rejection(
@@ -4511,11 +4527,28 @@ mod tests {
 
         assert_eq!(backend.run(board_request(board_stop("cmd_3"), Some(&BOARD))).await.expect("stopped")["call"], "Stop");
 
+
         // Without the feature: refused, not handed to a runner.
         let refused = backend.run(board_request(board_stop("cmd_4"), None)).await.unwrap_err();
         assert!(refused.contains(reject::RUNTIME), "{refused}");
         let refused = backend.run(board_request(prompt("cmd_5", Some(1)), None)).await.unwrap_err();
         assert!(refused.contains(reject::RUNTIME), "{refused}");
         assert!(backend.session_for(A, "conv_1").is_none());
+
+        // A removal: the feature stops what it launched first (second security review L4).
+        let remove: InnerCommand = serde_json::from_value(serde_json::json!({
+            "type": "conversation.remove", "commandId": "cmd_rmclaimedrmclaimedrmc", "clientRequestId": "req_1",
+            "conversationId": "conv_1", "generation": 1, "issuedAtMs": 1, "expectedRevision": null,
+        }))
+        .expect("a remove");
+        // (This backend has no one-shot coordinator, so the removal of the row itself fails here.)
+        let _ = backend.run(board_request(remove, Some(&BOARD))).await;
+        assert!(
+            crate::runtime::feature_protocol::test_feature::CALLS
+                .lock()
+                .unwrap()
+                .contains(&("cmd_rmclaimedrmclaimedrmc".to_string(), "Stop".to_string())),
+            "the feature heard the removal as a stop"
+        );
     }
 }
