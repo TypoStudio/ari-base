@@ -73,6 +73,11 @@ pub struct StartMeta {
     /// (`shell::server_trust`). `None` for a conversation started before it was recorded.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub principal: Option<String>,
+    /// The app's feature runs this conversation itself (`FeatureProtocol::claims_context_kind`):
+    /// the base never launches a runner or a one-shot turn for it, and a build whose feature does
+    /// not claim it refuses its commands. Written with the row, in the same `INSERT`.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub run_by_feature: bool,
 }
 
 /// What `conversations.context_blob` holds: the page's own `context` and `instructions`.
@@ -101,6 +106,7 @@ impl StartMeta {
             context: start.context.clone(),
             instructions: start.instructions.clone(),
             principal: None,
+            run_by_feature: false,
         }
     }
 
@@ -991,6 +997,7 @@ mod tests {
             context: None,
             instructions: None,
             principal: None,
+            run_by_feature: false,
         }
     }
 

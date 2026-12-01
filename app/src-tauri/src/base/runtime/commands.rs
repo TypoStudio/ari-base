@@ -421,6 +421,12 @@ impl CommandCore {
         self
     }
 
+    /// Whether the app's feature runs a conversation started with `start`'s context itself.
+    fn feature_claims(&self, start: &super::protocol::ConversationStart) -> bool {
+        self.feature_protocol()
+            .is_some_and(|f| start.context.as_ref().is_some_and(|c| f.claims_context_kind(&c.kind)))
+    }
+
     /// The feature protocol commands are decoded and run with (`transport::envelope::run_command`).
     pub fn feature_protocol(&self) -> Option<&'static dyn FeatureProtocol> {
         self.feature.map(|(_, protocol)| protocol)
@@ -873,8 +879,17 @@ impl CommandCore {
                 &ConversationRow {
                     deployment_id: deployment_id.to_string(),
                     conversation_id: conversation_id.clone(),
-                    // Plan P3 §1.7 — the run path, chosen once from the runner.
-                    run_path: super::oneshot::run_path(self.ctx.as_ref(), &start.runner_id).await.into(),
+                    // Plan P3 §1.7 — the run path, chosen once from the runner. A conversation the app's
+                    // feature runs itself is answered turn by turn whatever its runner, so it takes
+                    // the one-shot rules at the gate and a session behind it is joined for its process
+                    // only (`bridge`); what keeps the base from running it is the start record's mark
+                    // (`StartMeta::run_by_feature`, written in this same INSERT), not this column, whose
+                    // CHECK (schema v1) allows `resident` and `oneshot` only.
+                    run_path: if self.feature_claims(start) {
+                        super::oneshot::RUN_PATH_ONESHOT.into()
+                    } else {
+                        super::oneshot::run_path(self.ctx.as_ref(), &start.runner_id).await.into()
+                    },
                     revision: 0,
                     generation: start.generation.max(1),
                 },
@@ -1178,6 +1193,7 @@ impl CommandCore {
     ) -> super::conversations::StartMeta {
         super::conversations::StartMeta {
             principal: self.scope.principal(deployment_id, browser_key_id),
+            run_by_feature: self.feature_claims(start),
             ..super::conversations::StartMeta::of(start)
         }
     }
@@ -1964,6 +1980,22 @@ impl RuntimeBackend {
             .is_some_and(|row| row.run_path == super::oneshot::RUN_PATH_ONESHOT)
     }
 
+    /// Whether the conversation was started as one the app's feature runs (`StartMeta::run_by_feature`).
+    /// An unreadable start record answers yes — refused rather than run by the base (fail closed).
+    fn is_feature_run(&self, deployment_id: &str, conversation_id: &str) -> bool {
+        super::conversations::load_start(self.ctx.as_ref(), deployment_id, conversation_id)
+            .map_or(true, |start| start.run_by_feature)
+    }
+
+    /// Whether `feature` runs this conversation: the kind its start recorded is one the feature
+    /// claims. An unreadable start record is not claimed.
+    fn claimed_by(&self, feature: &dyn FeatureProtocol, deployment_id: &str, conversation_id: &str) -> bool {
+        super::conversations::load_start(self.ctx.as_ref(), deployment_id, conversation_id)
+            .ok()
+            .and_then(|start| start.context)
+            .is_some_and(|context| feature.claims_context_kind(&context.kind))
+    }
+
     /// The coordinator for a one-shot conversation, or `None` when this one holds a session.
     fn oneshot_for(
         &self,
@@ -2336,9 +2368,83 @@ impl CommandBackend for RuntimeBackend {
             let principal = request.principal;
             // Uploads sent on the control conversation are kept per account (security review M1).
             let bucket = super::attachments::bucket_of(&conversation, principal.as_deref());
+            let feature = request.feature;
             option_values_ok(&request.command)?;
+            // A conversation the app's feature runs itself: none of its commands reaches a runner
+            // here. `conversation.start` decides it from its own `context`, every later command
+            // from the mark the start recorded (`StartMeta::run_by_feature`) and its context.
+            let claimed = match &request.command {
+                InnerCommand::ConversationStart(start) => {
+                    feature.filter(|f| start.context.as_ref().is_some_and(|c| f.claims_context_kind(&c.kind)))
+                }
+                InnerCommand::ConversationPrompt(_)
+                | InnerCommand::ConversationInterrupt(_)
+                | InnerCommand::ConversationStop(_)
+                | InnerCommand::ConversationResume(_)
+                    if self.is_feature_run(&deployment, &conversation) =>
+                {
+                    // Filed as the feature's, so never the base's to run: a build whose feature no
+                    // longer claims it refuses rather than launch a runner nobody asked for.
+                    Some(feature.filter(|f| self.claimed_by(*f, &deployment, &conversation)).ok_or_else(|| {
+                        coded_rejection(reject::RUNTIME, "이 대화는 이 앱의 기능이 실행하는 대화인데 그 기능이 없습니다.")
+                    })?)
+                }
+                _ => None,
+            };
+            let claimed_call = |call: super::feature_protocol::ConversationCall,
+                                attachments: Option<super::attachments::TurnCopies>| {
+                super::feature_protocol::FeatureConversationRequest {
+                    deployment_id: deployment.clone(),
+                    conversation_id: conversation.clone(),
+                    command_id: command_id.clone(),
+                    call,
+                    principal: principal.clone(),
+                    elevation,
+                    attachments: attachments.map(Arc::new),
+                }
+            };
 
             match request.command {
+                InnerCommand::ConversationStart(start) if claimed.is_some() => {
+                    // What `conversation.start` records for any conversation — the start record with
+                    // its account, the context — and no launch.
+                    let mut recorded = super::conversations::StartMeta::of(&start);
+                    recorded.principal = principal.clone();
+                    recorded.run_by_feature = true;
+                    recorded.model = super::sessions::initial_model(self.ctx.as_ref(), &start.runner_id, &start.model).await;
+                    let project_effort = super::workspaces::resolve(self.ctx.as_ref(), &deployment, &recorded.workspace_id)
+                        .ok()
+                        .and_then(|w| w.default_effort);
+                    let effort =
+                        super::sessions::initial_effort(self.ctx.as_ref(), &start.runner_id, project_effort.as_deref()).await;
+                    let mode = mode_within(
+                        &super::sessions::initial_mode(self.ctx.as_ref(), &start.runner_id, &start.mode).await,
+                        elevation,
+                    );
+                    super::conversations::save_start(
+                        self.ctx.as_ref(),
+                        &deployment,
+                        &conversation,
+                        &super::conversations::StartMeta { mode, effort, ..recorded.clone() },
+                    )
+                    .map_err(|e| e.to_string())?;
+                    super::conversations::save_context(self.ctx.as_ref(), &deployment, &conversation, &recorded)
+                        .map_err(|e| e.to_string())?;
+                    claimed
+                        .expect("claimed")
+                        .run_conversation(Arc::clone(&self.ctx), claimed_call(super::feature_protocol::ConversationCall::Start, None))
+                        .await
+                }
+                InnerCommand::ConversationInterrupt(_) | InnerCommand::ConversationStop(_) | InnerCommand::ConversationResume(_)
+                    if claimed.is_some() =>
+                {
+                    let call = match request.command {
+                        InnerCommand::ConversationInterrupt(_) => super::feature_protocol::ConversationCall::Interrupt,
+                        InnerCommand::ConversationStop(_) => super::feature_protocol::ConversationCall::Stop,
+                        _ => super::feature_protocol::ConversationCall::Resume,
+                    };
+                    claimed.expect("claimed").run_conversation(Arc::clone(&self.ctx), claimed_call(call, None)).await
+                }
                 InnerCommand::ConversationStart(start) => {
                     // Plan P3 §1.7. A one-shot conversation starts no child here: each prompt is one
                     // model call, made by the coordinator when the prompt arrives. A conversation on
@@ -2500,6 +2606,15 @@ impl CommandBackend for RuntimeBackend {
                             text
                         }
                     };
+                    // The feature's own turn, with the question as a runner should read it.
+                    if let Some(feature) = claimed {
+                        return feature
+                            .run_conversation(
+                                Arc::clone(&self.ctx),
+                                claimed_call(super::feature_protocol::ConversationCall::Prompt { text }, copies),
+                            )
+                            .await;
+                    }
                     // A one-shot conversation's turn is one model call, not a prompt handed to a
                     // resident CLI — so it is routed before the session lookup, which a one-shot
                     // conversation does not have an answer for.
@@ -3503,6 +3618,7 @@ mod tests {
                 context: None,
                 instructions: None,
                 principal: None,
+                run_by_feature: false,
             },
         )
         .expect("start meta");
@@ -3608,6 +3724,7 @@ mod tests {
                     context: None,
                     instructions: None,
                     principal: Some("account-a".into()),
+                    run_by_feature: false,
                 },
             )
             .expect("start meta");
@@ -4249,5 +4366,103 @@ mod tests {
         );
         assert!(core.handle(A, card_list("cmd_4"), meta()).await.rejected_code().is_none());
         assert!(ctx.ui_script().requests().is_empty(), "refused before anything was asked");
+    }
+
+    // ---- a conversation the app's feature runs itself ----
+
+    fn board_start(command_id: &str) -> IncomingCommand {
+        IncomingCommand::decode(
+            serde_json::json!({
+                "type": "conversation.start", "commandId": command_id, "clientRequestId": "req_1",
+                "conversationId": "conv_1", "generation": 1, "issuedAtMs": 1, "expectedRevision": null,
+                "runnerId": "r_cli", "model": "", "mode": "",
+                "context": { "kind": "board", "id": "board-1" },
+            }),
+            Some(&BOARD),
+        )
+        .expect("a start")
+    }
+
+    fn board_request(command: InnerCommand, feature: Option<&'static dyn FeatureProtocol>) -> BackendRequest {
+        BackendRequest {
+            deployment_id: A.into(),
+            command,
+            browser_key_id: BROWSER.into(),
+            local: false,
+            elevation: Elevation::None,
+            feature,
+            principal: Some("u_alice".into()),
+        }
+    }
+
+    fn board_stop(command_id: &str) -> InnerCommand {
+        serde_json::from_value(serde_json::json!({
+            "type": "conversation.stop", "commandId": command_id, "clientRequestId": "req_1",
+            "conversationId": "conv_1", "generation": 1, "issuedAtMs": 1, "expectedRevision": null,
+            "reason": "user",
+        }))
+        .expect("a stop")
+    }
+
+    /// The core files a claimed start turn by turn whatever its runner, and marks it as the
+    /// feature's in the same write (`StartMeta::run_by_feature`): the run path alone would let a
+    /// build without the feature run it as a one-shot conversation.
+    #[tokio::test]
+    async fn a_claimed_start_is_marked_as_the_features_with_its_row() {
+        let ctx = Arc::new(InMemoryRuntimeContext::new());
+        ctx.register_deployment(A);
+        let (core, _scope) = board_core(&ctx);
+        let outcome = core.handle(A, board_start("cmd_1"), meta()).await;
+        assert!(outcome.rejected_code().is_none(), "{:?}", outcome.response);
+        let row = turns::read(ctx.as_ref(), A, "conv_1").unwrap().expect("the row");
+        assert_eq!(row.run_path, super::super::oneshot::RUN_PATH_ONESHOT, "it takes the one-shot rules at the gate");
+        let recorded = super::super::conversations::load_start(ctx.as_ref(), A, "conv_1").unwrap();
+        assert!(recorded.run_by_feature, "marked as the feature's with the row");
+    }
+
+    /// The backend: a claimed start records what any start records — the account, the context — and
+    /// launches nothing; a prompt records the user's line and reaches the feature with the text and
+    /// the page's elevation; stop reaches it too. A conversation filed as the feature's in a build
+    /// whose feature does not claim it is refused, never run by the base.
+    #[tokio::test]
+    async fn a_claimed_conversations_commands_reach_the_feature_and_launch_nothing() {
+        let ctx = Arc::new(InMemoryRuntimeContext::new());
+        ctx.register_deployment(A);
+        let backend = RuntimeBackend::new(ctx.clone() as Arc<dyn RuntimeContext>);
+        turns::create(
+            ctx.as_ref(),
+            &ConversationRow {
+                deployment_id: A.into(),
+                conversation_id: "conv_1".into(),
+                run_path: super::super::oneshot::RUN_PATH_ONESHOT.into(),
+                revision: 0,
+                generation: 1,
+            },
+        )
+        .unwrap();
+        let IncomingCommand::Base(start) = board_start("cmd_1") else { unreachable!() };
+        let started = backend.run(board_request(start, Some(&BOARD))).await.expect("started");
+        assert_eq!(started["call"], "Start");
+        assert!(backend.session_for(A, "conv_1").is_none(), "no runner was launched");
+        let recorded = super::super::conversations::load_start(ctx.as_ref(), A, "conv_1").unwrap();
+        assert_eq!(recorded.principal.as_deref(), Some("u_alice"));
+        assert_eq!(recorded.context.as_ref().map(|c| c.kind.as_str()), Some("board"));
+
+        let answered = backend.run(board_request(prompt("cmd_2", Some(1)), Some(&BOARD))).await.expect("prompted");
+        assert!(answered["call"].as_str().unwrap().starts_with("Prompt"), "{answered}");
+        assert_eq!((answered["principal"].as_str(), answered["elevation"].as_str()), (Some("u_alice"), Some("None")));
+        let events = EventLog::new(ctx.clone() as Arc<dyn RuntimeContext>)
+            .events_after(A, "conv_1", 1, crate::runtime::outbox::CURSOR_START)
+            .unwrap();
+        assert!(events.iter().any(|e| e.kind == "conversation.delta"), "the question is written down");
+
+        assert_eq!(backend.run(board_request(board_stop("cmd_3"), Some(&BOARD))).await.expect("stopped")["call"], "Stop");
+
+        // Without the feature: refused, not handed to a runner.
+        let refused = backend.run(board_request(board_stop("cmd_4"), None)).await.unwrap_err();
+        assert!(refused.contains(reject::RUNTIME), "{refused}");
+        let refused = backend.run(board_request(prompt("cmd_5", Some(1)), None)).await.unwrap_err();
+        assert!(refused.contains(reject::RUNTIME), "{refused}");
+        assert!(backend.session_for(A, "conv_1").is_none());
     }
 }

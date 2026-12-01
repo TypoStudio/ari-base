@@ -1428,6 +1428,7 @@ async fn a_snapshot_carries_the_waiting_prompts_whole_and_not_only_their_ids() {
             context: None,
             instructions: None,
             principal: None,
+            run_by_feature: false,
         },
     )
     .expect("save the start");

@@ -314,6 +314,7 @@ impl App {
                 context: None,
                 instructions: None,
                 principal: None,
+                run_by_feature: false,
             },
         )
         .expect("save start");

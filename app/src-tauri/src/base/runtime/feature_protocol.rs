@@ -111,6 +111,31 @@ pub trait FeatureProtocol: Send + Sync {
         self.commands().iter().find(|spec| spec.type_name == type_name)
     }
 
+    /// Whether the feature runs conversations started with this `context.kind` itself.
+    ///
+    /// Such a conversation is still the base's: `conversation.start` creates its row (run path
+    /// `oneshot::RUN_PATH_FEATURE`) and records its start arguments, account and context, and every
+    /// gate runs as for any other — S-01 included. What the base does not do is launch a runner for
+    /// it: its `conversation.start`, `prompt`, `interrupt`, `stop` and `resume` go to
+    /// [`run_conversation`](Self::run_conversation) instead, after the base has recorded what it
+    /// records for any conversation (the question, the attachments made readable). `false` by
+    /// default: nothing is claimed.
+    fn claims_context_kind(&self, _kind: &str) -> bool {
+        false
+    }
+
+    /// Runs one of a claimed conversation's commands. Answers the `command.completed.result` body,
+    /// as [`run`](Self::run) does. A feature that launches a runner for it does so under
+    /// [`FeatureConversationRequest::elevation`] (`oneshot::launch_form` for an unrestricted one)
+    /// and records the turn's events itself (`outbox::EventLog`).
+    fn run_conversation(
+        &self,
+        _ctx: Arc<dyn RuntimeContext>,
+        request: FeatureConversationRequest,
+    ) -> BackendFuture<'static, Result<Value, String>> {
+        Box::pin(async move { Err(format!("{} is not a conversation this feature runs", request.conversation_id)) })
+    }
+
     /// Work the feature is running outside any conversation turn right now — work it took on itself
     /// — counted on the tray's "running" row and in its busy indicator. `0` by default.
     fn running_work(&self) -> usize {
@@ -128,6 +153,37 @@ pub trait FeatureProtocol: Send + Sync {
     /// what the model reads, which has already been decided. Called on the call's own task; a
     /// feature that needs to do more than look spawns its own.
     fn after_tool_call(&self, _ctx: Arc<dyn RuntimeContext>, _call: ToolCallSeen) {}
+}
+
+/// One of a claimed conversation's commands, as [`FeatureProtocol::run_conversation`] gets it.
+#[derive(Debug, Clone)]
+pub struct FeatureConversationRequest {
+    pub deployment_id: String,
+    pub conversation_id: String,
+    /// The command's own id — a prompt's turn is named after it.
+    pub command_id: String,
+    pub call: ConversationCall,
+    /// The account the sending page acts as (`ScopeCheck::principal`), when the origin has accounts.
+    pub principal: Option<String>,
+    /// What the sending page holds in this conversation (S-01) — what a runner the feature launches
+    /// for it may run as.
+    pub elevation: Elevation,
+    /// A prompt's attachments, made readable for its turn: the files go when the last holder drops
+    /// this, so the feature keeps it for as long as its turn reads them (S-18).
+    pub attachments: Option<Arc<super::attachments::TurnCopies>>,
+}
+
+/// Which base command reached a claimed conversation.
+#[derive(Debug, Clone, PartialEq)]
+pub enum ConversationCall {
+    /// The row, start record and context are written; nothing was launched.
+    Start,
+    /// The question as a runner should read it: attachments already listed above it (or inlined for
+    /// an HTTP runner). The base has recorded the typed text as the user's line.
+    Prompt { text: String },
+    Interrupt,
+    Stop,
+    Resume,
 }
 
 /// A tool call [`FeatureProtocol::after_tool_call`] hears about.
@@ -445,6 +501,24 @@ pub(crate) mod test_feature {
                     "type": command.type_name,
                     "elevation": format!("{:?}", request.elevation),
                     "trust": format!("{:?}", request.trust),
+                }))
+            })
+        }
+
+        /// A conversation started with `context.kind` `board` is the board's.
+        fn claims_context_kind(&self, kind: &str) -> bool {
+            kind == "board"
+        }
+
+        /// Answers which call reached it and what it was given — what the claimed-conversation
+        /// tests read.
+        fn run_conversation(&self, _ctx: Arc<dyn RuntimeContext>, request: FeatureConversationRequest) -> BackendFuture<'static, Result<Value, String>> {
+            Box::pin(async move {
+                Ok(serde_json::json!({
+                    "call": format!("{:?}", request.call),
+                    "principal": request.principal,
+                    "elevation": format!("{:?}", request.elevation),
+                    "attachments": request.attachments.as_ref().map_or(0, |a| a.paths().len()),
                 }))
             })
         }

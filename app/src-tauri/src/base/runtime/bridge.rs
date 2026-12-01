@@ -1119,6 +1119,7 @@ mod tests {
                 context: None,
                 instructions: None,
                 principal: None,
+                run_by_feature: false,
             },
         )
         .expect("start record");
