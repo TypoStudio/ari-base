@@ -335,3 +335,28 @@ async fn a_grant_one_account_got_is_asked_again_for_the_other_account() {
     ari_base_lib::shell::agent_window::end_principal_on(app.handle.transport(), ORIGIN, "account-a");
     assert_eq!((held("account-a"), held("account-b")), (Elevation::None, Elevation::Bypass));
 }
+
+/// One account's refusal quiets that account only: the other account of the same origin is still
+/// asked, and its question is not held up by the first one's (security review L7).
+#[tokio::test(flavor = "multi_thread")]
+async fn one_accounts_refusal_does_not_quiet_the_other_account() {
+    use ari_base_lib::runtime::native::NativeDecision;
+    let (app, a, b) = two_accounts().await;
+    let start = |page: &Page, conversation: &str, command_id: &str| {
+        let inner = command("conversation.start", conversation, command_id, None, serde_json::json!({
+            "runnerId": "rnr_claude", "model": "sonnet", "mode": "bypassPermissions",
+        }));
+        (format!("/v1/conversations/{conversation}/commands"), app.frame(page, conversation, command_id, &inner))
+    };
+    app.ctx.ui_script().push_decision(NativeDecision::Denied);
+    let (path, body) = start(&b, "conv_quietBfirstquietBfirst", "cmd_quietBfirstquietBfirs");
+    assert_eq!(open_sealed(&b.keys, &app.send(&b, "POST", path, Some(body)).await)["code"], "native_denied");
+    let (path, body) = start(&b, "conv_quietBagainquietBagai", "cmd_quietBagainquietBagai");
+    assert_eq!(open_sealed(&b.keys, &app.send(&b, "POST", path, Some(body)).await)["code"], "native_denied");
+    assert_eq!(app.ctx.ui_script().requests().len(), 1, "B's refusal quiets B");
+
+    app.ctx.ui_script().push_decision(NativeDecision::Approved);
+    let (path, body) = start(&a, "conv_quietAfirstquietAfirst", "cmd_quietAfirstquietAfirs");
+    assert_eq!(open_sealed(&a.keys, &app.send(&a, "POST", path, Some(body)).await)["type"], "command.completed");
+    assert_eq!(app.ctx.ui_script().requests().len(), 2, "A is asked: B's no is not A's");
+}

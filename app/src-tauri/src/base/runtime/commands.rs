@@ -1219,11 +1219,11 @@ impl CommandCore {
         let generation = self.elevations.grant_generation(deployment_id, &account, &start.runner_id, conversation_id);
         if self
             .elevations
-            .recently_refused(deployment_id, level, self.ctx.monotonic())
+            .recently_refused(deployment_id, &account, level, self.ctx.monotonic())
         {
             return Err(denied());
         }
-        let asking = self.elevations.begin_ask(deployment_id).ok_or_else(denied)?;
+        let asking = self.elevations.begin_ask(deployment_id, &account).ok_or_else(denied)?;
         let folder = self.folder_shown(deployment_id, &start.workspace_id).await;
         let mode = match mode {
             Some(mode) => mode,
@@ -1259,7 +1259,7 @@ impl CommandCore {
             }
             NativeDecision::Denied => {
                 self.elevations
-                    .refuse(deployment_id, level, self.ctx.monotonic());
+                    .refuse(deployment_id, &account, level, self.ctx.monotonic());
                 Err(denied())
             }
             NativeDecision::Unavailable => Err((

@@ -415,7 +415,7 @@ All three are strings that the app passes to the runner as they are. A value tha
 | Every other name — `bypassPermissions`, `dontAsk`, `auto`, and **a name the app does not know** | This computer's confirmation window. The app's own screens — the bundled page (`app://bundled`) and the running standalone's — are accepted without a window |
 
 - The spelling decides the grade. A wrong name such as `accept-edits` is treated as the bottom row.
-- If the confirmation window refuses, the same request from that origin gets `native_denied` for 60 seconds without a window.
+- If the confirmation window refuses, the same request from that origin — from the same account of it (§8) — gets `native_denied` for 60 seconds without a window. One question of an account is on screen at a time.
 - **What a yes covers.** A yes is held for the conversation's **runner**, in the working folder and under the mode the window
   named, for the **account** the conversation was started as (§8), on that origin — not for one conversation: another
   conversation of the same account with the same runner, folder and mode is not asked again. Another account's window on the
