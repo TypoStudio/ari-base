@@ -194,6 +194,18 @@ describe('the target store in an app window', () => {
     expect(s.getSnapshot().appWindowReason).toBe('not_trusted')
   })
 
+  it('says a T3 window needs its account connected first', async () => {
+    const connector = vi.fn(async (): Promise<PairedDevice> => {
+      throw new AppWindowError('needs_enrollment')
+    })
+    const s = store({ invoke: noIpc, prober: async () => ({ state: 'needs_enrollment', level: 'server' }), connector })
+
+    await s.refresh()
+
+    expect(s.getSnapshot().appWindow).toBe('yes')
+    expect(s.getSnapshot().appWindowReason).toBe('needs_enrollment')
+  })
+
   it('stops trying once disposed', async () => {
     vi.useFakeTimers({ toFake: ['setTimeout', 'Date'] })
     const connector = vi.fn(async (): Promise<PairedDevice> => {

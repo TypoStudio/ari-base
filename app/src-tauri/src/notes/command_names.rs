@@ -8,3 +8,7 @@
 
 /// The memo window's page's own commands.
 pub const COMMANDS: &[&str] = &["notes_list", "notes_get", "notes_add", "notes_update", "notes_delete", "notes_set_chat", "notes_restore"];
+
+/// Commands the feature gives the windows of servers (`AppFeature::server_commands`), registered only
+/// with the `servers` module. The sample has none.
+pub const SERVER_COMMANDS: &[&str] = &[];

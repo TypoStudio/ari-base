@@ -1,4 +1,4 @@
-#[cfg(feature = "standalone")]
+#[cfg(any(feature = "standalone", feature = "servers"))]
 use {
     super::{client::TokenSource, ToolError},
     futures::future::BoxFuture,
@@ -24,7 +24,7 @@ pub(super) struct Tokens {
     pub count: AtomicUsize,
     pub stopped: AtomicBool,
 }
-#[cfg(feature = "standalone")]
+#[cfg(any(feature = "standalone", feature = "servers"))]
 impl TokenSource for Tokens {
     fn token(&self) -> BoxFuture<'_, Result<String, ToolError>> {
         Box::pin(async {

@@ -1,6 +1,5 @@
-// IST-86-4. The app window's road to this computer's agent: the probe, the attach, and the IPC relay
-// carrying the same sealed frames a browser sends to the port. The registration-order case went with
-// the registration (P2: the app decides by origin and never answers `needs_enrollment`).
+// The app window's road to this computer's agent: the probe, the attach, a T3 window's enrolment,
+// and the IPC relay carrying the same sealed frames a browser sends to the port.
 
 import { describe, expect, it } from 'vitest'
 
@@ -8,7 +7,9 @@ import {
   AppWindowError,
   appWindowFetch,
   connectAppWindow,
+  enrollAppWindow,
   probeAppWindow,
+  retryAppWindow,
   type Invoke,
 } from './appWindow'
 import { RelayClient } from './client'
@@ -79,8 +80,15 @@ describe('connectAppWindow', () => {
     expect(calls.map((c) => c.cmd)).toEqual(['agent_window_status'])
   })
 
-  it('reads an answer the app no longer gives (an old registration request) as unknown, and attaches nothing', async () => {
-    const { invoke, calls } = shell({ agent_window_status: () => ({ state: 'needs_enrollment' }) })
+  it('stops at a T3 window whose account is not connected yet, and attaches nothing', async () => {
+    const { invoke, calls } = shell({ agent_window_status: () => ({ state: 'needs_enrollment', level: 'server' }) })
+    const failure = await connectAppWindow({ invoke, identity: createEphemeralIdentity }).catch((e: unknown) => e)
+    expect((failure as AppWindowError).reason).toBe('needs_enrollment')
+    expect(calls.map((c) => c.cmd)).toEqual(['agent_window_status'])
+  })
+
+  it('reads a state it does not know as unknown, and attaches nothing', async () => {
+    const { invoke, calls } = shell({ agent_window_status: () => ({ state: 'pending' }) })
     const failure = await connectAppWindow({ invoke, identity: createEphemeralIdentity }).catch((e: unknown) => e)
     expect((failure as AppWindowError).reason).toBe('unknown')
     expect(calls.map((c) => c.cmd)).toEqual(['agent_window_status'])
@@ -95,6 +103,32 @@ describe('connectAppWindow', () => {
     })
     const failure = await connectAppWindow({ invoke, identity: createEphemeralIdentity }).catch((e: unknown) => e)
     expect((failure as AppWindowError).reason).toBe('document_changed')
+  })
+})
+
+describe('enrollAppWindow and retryAppWindow', () => {
+  it('hands the request to the app as one object and answers what it answers', async () => {
+    const { invoke, calls } = shell({ agent_window_enroll: () => ({ registered: 'reg_1' }) })
+    expect(await enrollAppWindow(invoke, { registration: 'r_1', key: 'k' })).toEqual({ registered: 'reg_1' })
+    expect(calls).toEqual([{ cmd: 'agent_window_enroll', args: { request: { registration: 'r_1', key: 'k' } } }])
+  })
+
+  it('reads a refusal as the app’s reason, and the feature’s own code as unknown', async () => {
+    for (const [thrown, reason] of [['bad_request', 'bad_request'], ['declined_by_the_server', 'unknown']] as const) {
+      const { invoke } = shell({
+        agent_window_enroll: () => {
+          throw thrown
+        },
+      })
+      const failure = await enrollAppWindow(invoke, {}).catch((e: unknown) => e)
+      expect((failure as AppWindowError).reason).toBe(reason)
+    }
+  })
+
+  it('answers whether a retry changed anything, and false without the command', async () => {
+    expect(await retryAppWindow(shell({ agent_window_retry: () => true }).invoke)).toBe(true)
+    expect(await retryAppWindow(shell({ agent_window_retry: () => false }).invoke)).toBe(false)
+    expect(await retryAppWindow(shell({}).invoke)).toBe(false)
   })
 })
 

@@ -77,6 +77,8 @@ const CLIENT_REQUEST_ID: &str = "req_8Tdjvus_SJ8G80rLWleiEA";
 #[derive(Default)]
 struct RecordingBackend {
     ran: Mutex<Vec<(String, String)>>,
+    /// The account each command's sending key acts as (`BackendRequest::principal`).
+    principals: Mutex<Vec<Option<String>>>,
 }
 
 impl RecordingBackend {
@@ -94,6 +96,7 @@ impl CommandBackend for RecordingBackend {
                 request.deployment_id.clone(),
                 request.command.type_name().to_string(),
             ));
+            self.principals.lock().unwrap().push(request.principal.clone());
             Ok(serde_json::json!({ "ran": request.command.type_name() }))
         })
     }
@@ -186,13 +189,14 @@ impl App {
         browser: &TestBrowser,
     ) -> Result<((String, u64), WindowPairing), Refusal> {
         let document = agent_document(label).ok_or(Refusal::NotServerWindow)?;
-        let trust = decide(label, &document, on_bundled_page(label), own_standalone)?;
+        let trust = decide(label, &document, on_bundled_page(label), own_standalone, false)?;
         let pairing = attach_window(
             self.transport(),
             self.ctx.as_ref(),
             label,
             &document,
             trust,
+            None,
             BROWSER_KEY,
             &browser.identity_jwk(),
         )?;
@@ -210,7 +214,7 @@ impl App {
         session: &str,
         body: Option<String>,
     ) -> Result<Reply, Refusal> {
-        frame_allowed(self.transport(), label, document, on_bundled_page(label), own_standalone)?;
+        frame_allowed(self.transport(), label, document, on_bundled_page(label), own_standalone, None)?;
         let reply = relay_from_window(
             Arc::clone(self.handle.transport()),
             &document.0,
@@ -337,7 +341,7 @@ async fn a_bundled_page_attaches_at_t1_and_opens_a_session_through_the_window_re
     let row = app.deployment_row(BUNDLED_ORIGIN).expect("the pseudo-origin has its row");
     assert_eq!(row.label, env!("BRAND_PRODUCT_NAME"));
 
-    frame_allowed(app.transport(), label, &document, on_bundled_page(label), false).expect("frames may go");
+    frame_allowed(app.transport(), label, &document, on_bundled_page(label), false, None).expect("frames may go");
     let (session, keys) = common::open_session_over_relay(
         &app.handle,
         &browser,
@@ -438,11 +442,11 @@ async fn a_bundled_window_that_navigates_to_a_server_loses_its_approval() {
     // Attaching again from the server's page is not T1, and the old document cannot attach.
     let now = agent_document(label).unwrap();
     assert_eq!(now.0, "https://issue.example.com");
-    assert_eq!(decide(label, &now, on_bundled_page(label), false), Err(ON_ANOTHER_SERVER));
-    assert_eq!(decide(label, &document, on_bundled_page(label), false), Err(Refusal::NotServerWindow));
+    assert_eq!(decide(label, &now, on_bundled_page(label), false, false), Err(ON_ANOTHER_SERVER));
+    assert_eq!(decide(label, &document, on_bundled_page(label), false, false), Err(Refusal::NotServerWindow));
     assert_eq!(app.attach(label, false, &TestBrowser::new()).err(), Some(ON_ANOTHER_SERVER));
     assert_eq!(
-        attach_window(app.transport(), app.ctx.as_ref(), label, &document, Trust::Bundled, BROWSER_KEY, &browser.identity_jwk())
+        attach_window(app.transport(), app.ctx.as_ref(), label, &document, Trust::Bundled, None, BROWSER_KEY, &browser.identity_jwk())
             .err(),
         Some(Refusal::DocumentChanged)
     );
@@ -458,19 +462,19 @@ async fn an_attach_for_an_earlier_document_is_refused() {
     let label = T1_WINDOWS[2];
     commit(label, BUNDLED_PAGE);
     let earlier = agent_document(label).unwrap();
-    let trust = decide(label, &earlier, on_bundled_page(label), false).unwrap();
+    let trust = decide(label, &earlier, on_bundled_page(label), false, false).unwrap();
     commit(label, BUNDLED_PAGE);
     assert_ne!(agent_document(label), Some(earlier.clone()), "a reload is a new document");
 
     assert_eq!(
-        attach_window(app.transport(), app.ctx.as_ref(), label, &earlier, trust, BROWSER_KEY, &browser.identity_jwk())
+        attach_window(app.transport(), app.ctx.as_ref(), label, &earlier, trust, None, BROWSER_KEY, &browser.identity_jwk())
             .err(),
         Some(Refusal::DocumentChanged)
     );
     assert!(app.browsers.window_approval(label).is_none(), "nothing installed");
     assert_eq!(app.browsers.window_count(), 0);
     assert_eq!(
-        frame_allowed(app.transport(), label, &earlier, on_bundled_page(label), false),
+        frame_allowed(app.transport(), label, &earlier, on_bundled_page(label), false, None),
         Err(Refusal::DocumentChanged)
     );
 }
@@ -495,7 +499,7 @@ async fn an_origin_that_is_not_the_standalone_child_is_refused() {
         assert_ne!(document.0, origin);
         let own = supervisor.is_live_origin(&document.0);
         assert!(!own, "{url}");
-        assert_eq!(decide(label, &document, on_bundled_page(label), own), Err(Refusal::NotTrusted), "{url}");
+        assert_eq!(decide(label, &document, on_bundled_page(label), own, false), Err(Refusal::NotTrusted), "{url}");
         assert_eq!(app.attach(label, own, &browser).err(), Some(Refusal::NotTrusted), "{url}");
         assert!(app.deployment_row(&document.0).is_none(), "{url}: no row");
 
@@ -507,7 +511,7 @@ async fn an_origin_that_is_not_the_standalone_child_is_refused() {
             })
             .unwrap();
         assert_eq!(
-            frame_allowed(app.transport(), label, &document, on_bundled_page(label), own),
+            frame_allowed(app.transport(), label, &document, on_bundled_page(label), own, None),
             Err(Refusal::NotTrusted),
             "{url}: checked on every frame"
         );
@@ -547,7 +551,7 @@ async fn when_the_standalone_child_is_gone_its_window_cannot_attach_or_relay() {
     assert!(supervisor.is_origin(&origin), "the process is still there");
     let own = supervisor.is_live_origin(&origin);
     assert!(!own);
-    assert_eq!(decide(label, &document, on_bundled_page(label), own), Err(Refusal::NotTrusted));
+    assert_eq!(decide(label, &document, on_bundled_page(label), own, false), Err(Refusal::NotTrusted));
     assert_eq!(
         app.frame(label, &document, own, "GET", "/v1/capabilities", &session, None).await.err(),
         Some(Refusal::NotTrusted)
@@ -595,7 +599,7 @@ async fn the_socket_refuses_a_standalone_session_once_the_child_stops_without_en
     assert!(app.browsers.window_approval(label).is_some(), "nothing called end_origin");
     assert_eq!(app.direct(&origin, &session).await, 403, "the direct socket refuses too");
     // The app's own page is not a Standalone origin and keeps its sessions.
-    assert!(ari_base_lib::transport::deployment_live(BUNDLED_ORIGIN, &|_: &str| false));
+    assert!(ari_base_lib::transport::deployment_live(BUNDLED_ORIGIN, &|_: &str| false, &|_: &str| false));
 }
 
 /// P2 verify T-1. `http://tauri.localhost` is where WebView2 (Windows) serves the bundle; on macOS
@@ -648,7 +652,7 @@ async fn a_bundled_page_in_a_window_that_takes_no_agent_is_refused() {
         assert!(on_bundled_page(label), "{label}");
         let document = agent_document(label).unwrap();
         assert_eq!(document.0, BUNDLED_ORIGIN);
-        assert_eq!(decide(label, &document, true, false), Err(Refusal::NotServerWindow), "{label}");
+        assert_eq!(decide(label, &document, true, false, false), Err(Refusal::NotServerWindow), "{label}");
         assert_eq!(app.attach(label, false, &browser).err(), Some(Refusal::NotServerWindow), "{label}");
 
         app.browsers
@@ -659,7 +663,7 @@ async fn a_bundled_page_in_a_window_that_takes_no_agent_is_refused() {
             })
             .unwrap();
         assert_eq!(
-            frame_allowed(app.transport(), label, &document, true, false),
+            frame_allowed(app.transport(), label, &document, true, false, None),
             Err(Refusal::NotServerWindow),
             "{label}: checked on every frame"
         );
@@ -676,8 +680,188 @@ fn the_chat_window_takes_the_agent_on_a_bundled_page_only() {
     commit(label, "tauri://localhost/chat.html");
     let document = agent_document(label).unwrap();
     assert_eq!(document.0, BUNDLED_ORIGIN);
-    assert_eq!(decide(label, &document, true, false), Ok(Trust::Bundled));
-    assert_eq!(decide(label, &document, false, false), Err(Refusal::NotServerWindow));
-    assert_eq!(decide("chat-2", &document, true, false), Err(Refusal::NotServerWindow));
+    assert_eq!(decide(label, &document, true, false, false), Ok(Trust::Bundled));
+    assert_eq!(decide(label, &document, false, false, false), Err(Refusal::NotServerWindow));
+    assert_eq!(decide("chat-2", &document, true, false, false), Err(Refusal::NotServerWindow));
     ari_base_lib::shell::window_login::forget_window(label);
+}
+
+
+// ---------------------------------------------------------------------------
+// T3: a server the app's feature trusts, through a fake provider
+// ---------------------------------------------------------------------------
+
+/// The app's feature's rules for other servers (`shell::server_trust::ServerTrust`), reduced to the
+/// part the base asks on every frame and every command: which `(origin, account)` connections stand.
+/// The network half (`status`, `attach`, `enroll`, `retry`) is the provider's own and is not run here.
+#[cfg(feature = "servers")]
+mod fake_servers {
+    use std::collections::HashSet;
+    use std::sync::{Arc, Mutex};
+
+    use ari_base_lib::runtime::toolhost::ToolHost;
+    use ari_base_lib::shell::server_trust::{Answer, ServerGrant, ServerStep, ServerTrust, ServerWindow};
+    use tauri::AppHandle;
+
+    #[derive(Default)]
+    pub struct FakeServers {
+        pub held: Mutex<HashSet<(String, String)>>,
+    }
+
+    impl FakeServers {
+        pub fn hold(&self, origin: &str, principal: &str) {
+            self.held.lock().unwrap().insert((origin.into(), principal.into()));
+        }
+        pub fn drop_connection(&self, origin: &str, principal: &str) {
+            self.held.lock().unwrap().remove(&(origin.to_string(), principal.to_string()));
+        }
+        fn manages(&self, origin: &str) -> bool {
+            self.held.lock().unwrap().iter().any(|(o, _)| o == origin)
+        }
+    }
+
+    impl ServerTrust for FakeServers {
+        fn status<'a>(&'a self, _window: ServerWindow<'a>) -> Answer<'a, ServerStep> {
+            Box::pin(async { Err("not_in_this_test") })
+        }
+        fn attach<'a>(&'a self, _window: ServerWindow<'a>) -> Answer<'a, ServerGrant> {
+            Box::pin(async { Err("not_in_this_test") })
+        }
+        fn enroll<'a>(&'a self, _window: ServerWindow<'a>, _request: serde_json::Value) -> Answer<'a, serde_json::Value> {
+            Box::pin(async { Err("not_in_this_test") })
+        }
+        fn retry<'a>(&'a self, _window: ServerWindow<'a>) -> Answer<'a, bool> {
+            Box::pin(async { Ok(false) })
+        }
+        fn holds(&self, origin: &str, principal: &str) -> bool {
+            self.held.lock().unwrap().contains(&(origin.to_string(), principal.to_string()))
+        }
+        fn live(&self, origin: &str) -> bool {
+            self.manages(origin)
+        }
+        fn active(&self, origin: &str, principal: Option<&str>) -> bool {
+            !self.manages(origin) || principal.is_some_and(|p| self.holds(origin, p))
+        }
+        fn tool_host(&self, _app: &AppHandle, _origin: &str) -> Option<Arc<dyn ToolHost>> {
+            None
+        }
+        fn origin_removed(&self, _app: &AppHandle, _origin: &str) {}
+    }
+}
+
+/// T3: a server window on a secure origin is trusted only on the feature's word that it holds the
+/// window's account's connection; it attaches as that account, with the device id the server knows,
+/// and every frame asks again — when the connection ends, the next frame is refused, and ending the
+/// account's windows takes their approval.
+#[cfg(feature = "servers")]
+#[tokio::test]
+async fn a_server_window_the_feature_holds_attaches_as_its_account_until_the_connection_ends() {
+    use ari_base_lib::shell::server_trust::{ServerGrant, ServerTrust};
+    let _one = one_at_a_time();
+    const ORIGIN: &str = "https://servers.example.com";
+    const ACCOUNT: &str = "account-a";
+    let app = App::boot();
+    let servers = fake_servers::FakeServers::default();
+    let browser = TestBrowser::new();
+    let label = "server-751";
+    commit(label, &format!("{ORIGIN}/workspace"));
+    let document = agent_document(label).expect("a server document");
+
+    // Not held: refused, at attach and on a frame.
+    assert_eq!(decide(label, &document, false, false, false), Err(Refusal::NotTrusted));
+    assert_eq!(
+        frame_allowed(app.transport(), label, &document, false, false, Some(&servers as &dyn ServerTrust)),
+        Err(Refusal::NotTrusted)
+    );
+
+    // Held: T3, and only with the grant that names the account.
+    servers.hold(ORIGIN, ACCOUNT);
+    assert_eq!(decide(label, &document, false, false, true), Ok(Trust::Server));
+    assert_eq!(
+        attach_window(app.transport(), app.ctx.as_ref(), label, &document, Trust::Server, None, BROWSER_KEY, &browser.identity_jwk()).err(),
+        Some(Refusal::NotTrusted),
+        "T3 without the feature's grant"
+    );
+    let grant = ServerGrant { device_id: "dev_serverIssuedDeviceId00".into(), principal: ACCOUNT.into() };
+    let pairing = attach_window(app.transport(), app.ctx.as_ref(), label, &document, Trust::Server, Some(&grant), BROWSER_KEY, &browser.identity_jwk())
+        .expect("attached at T3");
+    assert_eq!(pairing.device_id, grant.device_id, "the device id the server knows");
+    let approval = app.browsers.window_approval(label).expect("approved");
+    assert_eq!(approval.entry.principal, ACCOUNT);
+    assert_eq!(app.deployment_row(ORIGIN).map(|r| r.trust_kind), Some(origins::TrustKind::Server));
+
+    // A session and a start, recorded as the window's account.
+    let (session, keys) = common::open_session_over_relay(&app.handle, &browser, ORIGIN, BROWSER_KEY, &pairing.pairing_id).await;
+    frame_allowed(app.transport(), label, &document, false, false, Some(&servers)).expect("held: frames may go");
+    let reply = relay_from_window(
+        Arc::clone(app.handle.transport()),
+        ORIGIN,
+        "POST",
+        "/v1/conversations/conv_serverWindowServerWin/commands",
+        &[
+            (SESSION_HEADER.to_string(), session.clone()),
+            ("Content-Type".to_string(), "application/json".to_string()),
+        ],
+        Some(start_frame(&app, &pairing, &browser, &keys, "conv_serverWindowServerWin")),
+    )
+    .await
+    .expect("relayed");
+    let reply = Reply { status: reply.status, headers: Vec::new(), body: reply.body };
+    assert_eq!(open_sealed(&keys, &reply)["type"], "command.completed");
+    assert_eq!(*app.backend.principals.lock().unwrap(), vec![Some(ACCOUNT.to_string())]);
+
+    // The connection ends: the next frame is refused, and the account's windows go.
+    servers.drop_connection(ORIGIN, ACCOUNT);
+    assert_eq!(frame_allowed(app.transport(), label, &document, false, false, Some(&servers)), Err(Refusal::NotTrusted));
+    agent_window::end_principal_on(app.transport(), ORIGIN, ACCOUNT);
+    assert!(app.browsers.window_approval(label).is_none());
+    ari_base_lib::shell::window_login::forget_window(label);
+}
+
+/// A grant is for a T3 window only: a bundled window handed one is refused, and so is T1 for a
+/// window that is not on a bundled page.
+#[cfg(feature = "servers")]
+#[tokio::test]
+async fn a_grant_belongs_to_a_t3_window_only() {
+    use ari_base_lib::shell::server_trust::ServerGrant;
+    let _one = one_at_a_time();
+    let app = App::boot();
+    let browser = TestBrowser::new();
+    let label = T1_WINDOWS[0];
+    commit(label, BUNDLED_PAGE);
+    let document = agent_document(label).unwrap();
+    let grant = ServerGrant { device_id: "dev_serverIssuedDeviceId00".into(), principal: "account-a".into() };
+    assert_eq!(
+        attach_window(app.transport(), app.ctx.as_ref(), label, &document, Trust::Bundled, Some(&grant), BROWSER_KEY, &browser.identity_jwk()).err(),
+        Some(Refusal::NotTrusted)
+    );
+    assert!(app.browsers.window_approval(label).is_none(), "nothing installed");
+    let pairing = attach_window(app.transport(), app.ctx.as_ref(), label, &document, Trust::Bundled, None, BROWSER_KEY, &browser.identity_jwk())
+        .expect("T1 as the app's own account");
+    assert_eq!(app.browsers.window_approval(label).unwrap().entry.principal, origins::LOCAL_ACCOUNT);
+    assert_ne!(pairing.device_id, grant.device_id);
+    ari_base_lib::shell::window_login::forget_window(label);
+}
+
+/// The lease gate a feature with servers installs (`ServerLeaseGate`): new work on a server it
+/// manages needs that account's own connection, and an origin it does not manage is not its to stop.
+/// The guard serves an origin the feature holds a connection to, and the app's own origin always.
+#[cfg(feature = "servers")]
+#[test]
+fn the_features_lease_answers_per_account_and_the_guard_serves_what_it_holds() {
+    use ari_base_lib::auth::LeaseGate;
+    use ari_base_lib::shell::server_trust::{ServerLeaseGate, ServerTrust};
+    const ORIGIN: &str = "https://servers.example.com";
+    let servers: &'static fake_servers::FakeServers = Box::leak(Box::default());
+    servers.hold(ORIGIN, "account-a");
+    let gate = ServerLeaseGate(servers);
+    assert!(gate.is_active(ORIGIN, Some("account-a")));
+    assert!(!gate.is_active(ORIGIN, Some("account-b")), "another account's connection does not count");
+    assert!(!gate.is_active(ORIGIN, None));
+    assert!(gate.is_active(BUNDLED_ORIGIN, Some(origins::LOCAL_ACCOUNT)), "not the feature's origin");
+
+    let live = |origin: &str| ari_base_lib::transport::deployment_live(origin, &|_: &str| false, &|o: &str| servers.live(o));
+    assert!(live(ORIGIN));
+    assert!(live(BUNDLED_ORIGIN));
+    assert!(!live("https://other.example.com"));
 }

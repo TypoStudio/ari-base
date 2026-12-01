@@ -185,3 +185,45 @@ async fn ending_an_origin_closes_its_windows_and_their_sessions() {
     .expect("relayed");
     assert_ne!(reply.status, 200);
 }
+
+/// T3: two accounts of one server, each in its own window. One account's connection ending
+/// (the server revoked it, or the page disconnected it) closes that account's windows and sessions,
+/// and the other account's keep working.
+#[tokio::test]
+async fn ending_one_account_leaves_the_other_accounts_windows() {
+    let (handle, browsers) = boot();
+    let (alice, bob) = (TestBrowser::new(), TestBrowser::new());
+    let as_account = |browser: &TestBrowser, key: &str, account: &str| {
+        let mut entry = browser.approval(DEPLOYMENT_A, key, PAIRING_ID, DEVICE_ID);
+        entry.principal = account.to_string();
+        entry
+    };
+    browsers
+        .approve_window(WindowApproval { label: "main".into(), epoch: 1, entry: as_account(&alice, BROWSER_KEY_ID, "alice@a.test") })
+        .expect("alice's window");
+    const BOB_KEY: &str = "brw_window0000000000000B";
+    browsers
+        .approve_window(WindowApproval { label: "server-2".into(), epoch: 1, entry: as_account(&bob, BOB_KEY, "bob@a.test") })
+        .expect("bob's window");
+    let (alices, _) = open_session(handle.port(), &alice, DEPLOYMENT_A, BROWSER_KEY_ID, PAIRING_ID).await;
+    let (bobs, _) = open_session(handle.port(), &bob, DEPLOYMENT_A, BOB_KEY, PAIRING_ID).await;
+    let transport = Arc::clone(handle.transport());
+    assert_eq!(transport.sessions.session_count(), 2);
+
+    ari_base_lib::shell::agent_window::end_principal_on(&transport, DEPLOYMENT_A, "alice@a.test");
+
+    assert!(browsers.window_approval("main").is_none());
+    assert_eq!(browsers.window_approval("server-2").map(|w| w.entry.principal), Some("bob@a.test".to_string()));
+    assert_eq!(transport.sessions.session_count(), 1);
+    let ask = |session: String| {
+        let transport = Arc::clone(&transport);
+        async move {
+            relay_from_window(transport, DEPLOYMENT_A, "GET", "/v1/capabilities", &session_header(&session), None)
+                .await
+                .expect("relayed")
+                .status
+        }
+    };
+    assert_ne!(ask(alices).await, 200);
+    assert_eq!(ask(bobs).await, 200);
+}

@@ -1016,9 +1016,15 @@ fn every_react_ipc_name_is_registered_or_an_explicit_disabled_proposal() {
         assert!(source.contains(&format!("unavailableCommand('{command}')")), "{command} must fail closed explicitly");
     }
     let shared = include_str!("../../../packages/agent-client/src/relay/appWindow.ts");
-    assert_eq!(shared.matches("invoke<").count(), names::AGENT_LOCAL.len());
-    for command in names::AGENT_LOCAL {
+    // The window's agent connection, and a T3 server window's two ways to connect its account
+    // (server-window commands, `CONNECTED_SERVER`, registered only with the `servers` module).
+    let t3 = ["agent_window_enroll", "agent_window_retry"];
+    assert_eq!(shared.matches("invoke<").count(), names::AGENT_LOCAL.len() + t3.len());
+    for command in names::AGENT_LOCAL.iter().chain(&t3) {
         assert!(shared.contains(&format!("('{command}'")), "shared window transport: {command}");
+    }
+    for command in t3 {
+        assert!(names::CONNECTED_SERVER.contains(&command) && names::SERVERS_COMMANDS.contains(&command), "{command}");
     }
 }
 

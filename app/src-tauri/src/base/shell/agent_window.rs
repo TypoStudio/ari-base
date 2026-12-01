@@ -13,9 +13,15 @@
 //!   (`standalone::is_live_origin`), over https or loopback http. Only in a build with the
 //!   `standalone` module: without it [`Trust`] has no such level and the branch is not compiled.
 //!
-//! Every other server is refused with `not_trusted` until T3. There is no registration, no manifest,
-//! no account lookup and no lease: the app made both surfaces itself. The account is
-//! `origins::LOCAL_ACCOUNT`, the device id is this install's own ([`local_device_id`]).
+//! For T1 and T2 there is no registration, no manifest, no account lookup and no lease: the app made
+//! both surfaces itself. The account is `origins::LOCAL_ACCOUNT`, the device id is this install's
+//! own ([`local_device_id`]).
+//!
+//! - **T3** — any other server window, over https or loopback http, only as the app's feature says
+//!   (`feature::AppFeature::server_trust`, `shell::server_trust`): its rules decide whether the
+//!   window's account is connected, connect it (`agent_window_enroll`, after asking the person here),
+//!   and name the account and the device id the window attaches as. Without a provider every other
+//!   server is refused with `not_trusted`.
 //!
 //! **The approval** is the public key the committed document made, in memory, bound to the window
 //! label, that document's epoch and its origin (`ApprovedBrowsers::approve_window`). Everything the
@@ -48,6 +54,7 @@ use crate::transport::{
     WindowApprovalRefused,
 };
 
+use super::server_trust::{ServerGrant, ServerStep, ServerTrust, ServerWindow};
 use super::window_login::CommittedDocument;
 use super::window_login;
 
@@ -67,9 +74,14 @@ pub enum Refusal {
     NotAttached,
     /// A key that is not a P-256 point, or an id that is not one.
     BadKey,
-    /// A server window on an origin that is not the app's own running Standalone server (T2). Every
-    /// other server waits for T3.
+    /// An enrolment request that is not a JSON object, or is larger than the base hands on
+    /// (`agent_window_enroll`).
+    BadRequest,
+    /// A server window on an origin that is not the app's own running Standalone server (T2), in an
+    /// app whose feature trusts no other server (T3).
     NotTrusted,
+    /// The feature's own reason for a server window it does not (yet) trust (`shell::server_trust`).
+    Refused(&'static str),
 }
 
 impl Refusal {
@@ -81,7 +93,9 @@ impl Refusal {
             Refusal::DocumentChanged => "document_changed",
             Refusal::NotAttached => "not_attached",
             Refusal::BadKey => "bad_key",
+            Refusal::BadRequest => "bad_request",
             Refusal::NotTrusted => "not_trusted",
+            Refusal::Refused(code) => code,
         }
     }
 }
@@ -148,6 +162,9 @@ pub enum Trust {
     /// T2: a server window on the origin of the app's own running Standalone server.
     #[cfg(feature = "standalone")]
     Standalone,
+    /// T3: a server window whose account's connection the feature holds (`shell::server_trust`).
+    #[cfg(feature = "servers")]
+    Server,
 }
 
 /// The windows a bundled page takes the agent in: the agent, settings and chat windows (the chat
@@ -168,10 +185,12 @@ fn is_server_window(_label: &str) -> bool {
     false
 }
 
-/// Who may attach, from four facts the window system reported: the window, the document stamped at
-/// the gate (`window_login::agent_document`), whether that window's committed document is a bundled
-/// page now (`window_login::on_bundled_page`), and whether the origin is the app's own Standalone
-/// server, running now (`standalone::is_live_origin`). Anything this does not name is refused.
+/// Who may attach, from five facts the window system and the feature reported: the window, the
+/// document stamped at the gate (`window_login::agent_document`), whether that window's committed
+/// document is a bundled page now (`window_login::on_bundled_page`), whether the origin is the app's
+/// own Standalone server, running now (`standalone::is_live_origin`), and whether the feature holds
+/// a connection of the window's account to that server (`ServerTrust::holds`). Anything this does
+/// not name is refused.
 ///
 /// The caller has already required `window_login::agent_document(label) == Some(document)`.
 pub fn decide(
@@ -179,6 +198,7 @@ pub fn decide(
     document: &(String, u64),
     bundled_now: bool,
     own_standalone: bool,
+    server_holds: bool,
 ) -> Result<Trust, Refusal> {
     let origin = document.0.as_str();
     if origin == origins::BUNDLED_ORIGIN {
@@ -194,7 +214,6 @@ pub fn decide(
     if !secure_origin(origin) {
         return Err(Refusal::InsecureOrigin);
     }
-    // The T3 seam: a `trust_kind = 'server'` lookup goes here.
     #[cfg(feature = "standalone")]
     if own_standalone {
         return Ok(Trust::Standalone);
@@ -202,7 +221,32 @@ pub fn decide(
     // Without the module the flag means nothing: there is no T2 to give.
     #[cfg(not(feature = "standalone"))]
     let _ = own_standalone;
+    // T3: only for a window that is a server window (above), so the flag means nothing without the
+    // `servers` module.
+    #[cfg(feature = "servers")]
+    if server_holds {
+        return Ok(Trust::Server);
+    }
+    #[cfg(not(feature = "servers"))]
+    let _ = server_holds;
     Err(Refusal::NotTrusted)
+}
+
+/// The app's feature's rules for other servers' windows, if it has any.
+fn provider() -> Option<&'static dyn ServerTrust> {
+    crate::feature::app().server_trust
+}
+
+/// Whether the feature holds the connection the window `label`'s current approval was made for: the
+/// per-frame half of T3, from memory.
+fn server_holds(server: Option<&dyn ServerTrust>, transport: &transport::local::LocalTransport, label: &str, origin: &str) -> bool {
+    let Some(server) = server else {
+        return false;
+    };
+    transport
+        .browsers
+        .window_approval(label)
+        .is_some_and(|w| w.entry.deployment_id == origin && server.holds(origin, &w.entry.principal))
 }
 
 /// Whether `origin` is the app's own Standalone server, running now (`standalone::is_live_origin`).
@@ -224,13 +268,17 @@ pub fn local_device_id(device_public: &PublicJwk) -> Option<String> {
 
 /// Approves the key `document` made in `label`, at the level `decide` gave it, and answers what the
 /// page connects with. The document must still be the window's (`window_login::agent_document`),
-/// before and after the approval goes in (`install_if_current`).
+/// before and after the approval goes in (`install_if_current`). `grant` is what the feature
+/// established for a T3 window — its account and the device id its server knows — and nothing for
+/// T1 and T2, which take this install's own.
+#[allow(clippy::too_many_arguments)]
 pub fn attach_window(
     transport: &transport::local::LocalTransport,
     ctx: &dyn RuntimeContext,
     label: &str,
     document: &(String, u64),
     trust: Trust,
+    grant: Option<&ServerGrant>,
     browser_key_id: &str,
     browser_public_key: &PublicJwk,
 ) -> Result<WindowPairing, Refusal> {
@@ -242,7 +290,13 @@ pub fn attach_window(
     }
     let public = jwk_to_public(browser_public_key).map_err(|_| Refusal::BadKey)?;
     let device_public_jwk = transport.device_public_jwk().ok_or(Refusal::Unavailable)?;
-    let device_id = local_device_id(&device_public_jwk).ok_or(Refusal::Unavailable)?;
+    let (device_id, principal) = match grant {
+        Some(grant) => (grant.device_id.clone(), grant.principal.clone()),
+        None => (
+            local_device_id(&device_public_jwk).ok_or(Refusal::Unavailable)?,
+            origins::LOCAL_ACCOUNT.to_string(),
+        ),
+    };
     let origin = document.0.clone();
 
     // The row conversations and commands hang off. `ensure_origin` takes the pseudo-origin only as
@@ -252,7 +306,19 @@ pub fn attach_window(
         Trust::Bundled => (origins::TrustKind::Bundled, env!("BRAND_PRODUCT_NAME")),
         #[cfg(feature = "standalone")]
         Trust::Standalone => (origins::TrustKind::Standalone, crate::standalone::entry_label()),
+        // The host is the name the user picked it by; they may rename it in the settings window.
+        #[cfg(feature = "servers")]
+        Trust::Server => (origins::TrustKind::Server, ""),
     };
+    // A T3 window attaches as its grant's account, and the others as the app's own: one without the
+    // other is a caller that did not ask the feature, or a feature that answered for another window.
+    #[cfg(feature = "servers")]
+    let consistent = matches!(trust, Trust::Server) == grant.is_some();
+    #[cfg(not(feature = "servers"))]
+    let consistent = grant.is_none();
+    if !consistent {
+        return Err(Refusal::NotTrusted);
+    }
     match origins::ensure_origin(ctx, &origin, kind, shown_as) {
         Ok(_) => {}
         Err(origins::OriginError::InvalidUrl { .. }) => return Err(Refusal::NotTrusted),
@@ -269,8 +335,7 @@ pub fn attach_window(
         identity_public: p256::ecdsa::VerifyingKey::from(&public),
         pairing_id: pairing_id.clone(),
         device_id: device_id.clone(),
-        // The app made both surfaces itself, so the window acts as the app's own account.
-        principal: origins::LOCAL_ACCOUNT.to_string(),
+        principal,
     };
     if let Some(replaced) = install_if_current(&transport.browsers, label, document.clone(), entry)? {
         transport
@@ -290,7 +355,8 @@ pub fn attach_window(
 
 /// Whether one relayed frame from `label` may go through, asked again on every frame: the stamped
 /// document is still the window's, it would still be given the agent now (for T1 the window is still
-/// on a bundled page, for T2 the origin is still the running Standalone server's), and the window's
+/// on a bundled page, for T2 the origin is still the running Standalone server's, for T3 the feature
+/// `server` still holds the connection of the account the window attached as), and the window's
 /// approval is this document's — its origin and its epoch.
 pub fn frame_allowed(
     transport: &transport::local::LocalTransport,
@@ -298,11 +364,13 @@ pub fn frame_allowed(
     document: &(String, u64),
     bundled_now: bool,
     own_standalone: bool,
+    server: Option<&dyn ServerTrust>,
 ) -> Result<(), Refusal> {
     if window_login::agent_document(label).as_ref() != Some(document) {
         return Err(Refusal::DocumentChanged);
     }
-    decide(label, document, bundled_now, own_standalone)?;
+    let holds = server_holds(server, transport, label, &document.0);
+    decide(label, document, bundled_now, own_standalone, holds)?;
     let attached = transport
         .browsers
         .window_approval(label)
@@ -330,7 +398,8 @@ fn loopback(app: &AppHandle) -> Result<Arc<transport::local::LocalTransport>, Re
 }
 
 /// [`decide`] on what the window system says about `label` now, for the document stamped at the
-/// gate — which must still be the window's.
+/// gate — which must still be the window's. T1 and T2 only: a T3 window comes back `NotTrusted`, and
+/// the callers ask the feature ([`by_the_feature`]).
 fn trust_of(app: &AppHandle, label: &str, document: &(String, u64)) -> Result<Trust, Refusal> {
     if window_login::agent_document(label).as_ref() != Some(document) {
         return Err(Refusal::DocumentChanged);
@@ -340,15 +409,42 @@ fn trust_of(app: &AppHandle, label: &str, document: &(String, u64)) -> Result<Tr
         document,
         window_login::on_bundled_page(label),
         own_standalone(app, &document.0),
+        false,
     )
+}
+
+/// The feature that decides a window [`trust_of`] refused `not_trusted` — a server window on a
+/// secure origin that is not the app's own — or that refusal when there is none.
+fn by_the_feature(refused: Refusal) -> Result<&'static dyn ServerTrust, Refusal> {
+    match (refused, provider()) {
+        (Refusal::NotTrusted, Some(server)) => Ok(server),
+        _ => Err(refused),
+    }
 }
 
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AgentWindowStatus {
-    /// `ready` (attach) or `unavailable` (see `reason`).
+    /// `ready` (attach), `needs_enrollment` (a T3 window whose account this computer is not
+    /// connected to yet: `agent_window_enroll` first) or `unavailable` (see `reason`).
     pub state: &'static str,
     pub reason: Option<&'static str>,
+    /// How far the window is trusted when it may attach: `bundled` (T1), `standalone` (T2) or
+    /// `server` (T3, the feature's) — what a page needs to offer only the actions its level has.
+    pub level: Option<&'static str>,
+}
+
+impl Trust {
+    /// The level's name, as `agent_window_status` reports it.
+    pub fn level(self) -> &'static str {
+        match self {
+            Trust::Bundled => "bundled",
+            #[cfg(feature = "standalone")]
+            Trust::Standalone => "standalone",
+            #[cfg(feature = "servers")]
+            Trust::Server => "server",
+        }
+    }
 }
 
 /// Whether this window may have the agent.
@@ -358,14 +454,34 @@ pub async fn agent_window_status(
     window: tauri::WebviewWindow,
     document: CommittedDocument,
 ) -> Result<AgentWindowStatus, String> {
-    let answer = trust_of(&app, window.label(), &document.pair())
-        .and_then(|_| runtime(&app))
-        .and_then(|_| loopback(&app));
+    let label = window.label();
+    let document = document.pair();
+    let state = match trust_of(&app, label, &document) {
+        Ok(trust) => Ok(("ready", trust.level())),
+        Err(refused) => match by_the_feature(refused) {
+            Ok(server) => server
+                .status(ServerWindow { app: &app, label, document: &document })
+                .await
+                .map(|step| match step {
+                    ServerStep::Attach => "ready",
+                    ServerStep::Enroll => "needs_enrollment",
+                })
+                .map_err(Refusal::Refused)
+                .and_then(|state| Ok((state, server_trust_level()?.level()))),
+            Err(refusal) => Err(refusal),
+        },
+    };
+    let answer = state.and_then(|state| {
+        runtime(&app)?;
+        loopback(&app)?;
+        Ok(state)
+    });
     Ok(match answer {
-        Ok(_) => AgentWindowStatus { state: "ready", reason: None },
+        Ok((state, level)) => AgentWindowStatus { state, reason: None, level: Some(level) },
         Err(refusal) => AgentWindowStatus {
             state: "unavailable",
             reason: Some(refusal.code()),
+            level: None,
         },
     })
 }
@@ -401,7 +517,18 @@ pub async fn agent_window_attach(
 ) -> Result<WindowPairing, String> {
     let label = window.label().to_string();
     let document = document.pair();
-    let attached = trust_of(&app, &label, &document).and_then(|trust| {
+    let decided = match trust_of(&app, &label, &document) {
+        Ok(trust) => Ok((trust, None)),
+        Err(refused) => match by_the_feature(refused) {
+            Ok(server) => server
+                .attach(ServerWindow { app: &app, label: &label, document: &document })
+                .await
+                .map_err(Refusal::Refused)
+                .and_then(|grant| Ok((server_trust_level()?, Some(grant)))),
+            Err(refusal) => Err(refusal),
+        },
+    };
+    let attached = decided.and_then(|(trust, grant)| {
         let ctx = runtime(&app)?;
         let transport = loopback(&app)?;
         let pairing = attach_window(
@@ -410,6 +537,7 @@ pub async fn agent_window_attach(
             &label,
             &document,
             trust,
+            grant.as_ref(),
             &browser_key_id,
             &browser_public_key,
         )?;
@@ -443,11 +571,87 @@ pub async fn agent_loopback_frame(
         &document,
         window_login::on_bundled_page(&label),
         own_standalone(&app, &document.0),
+        provider(),
     );
     if let Err(refusal) = allowed {
         return refuse(refusal);
     }
     transport::local::relay_from_window(transport, &document.0, &method, &path, &headers, body).await
+}
+
+/// The level a window the feature granted attaches at: T3, which exists only with the `servers`
+/// module — and without it no window ever reaches the feature (`decide` refuses it first).
+fn server_trust_level() -> Result<Trust, Refusal> {
+    #[cfg(feature = "servers")]
+    return Ok(Trust::Server);
+    #[cfg(not(feature = "servers"))]
+    Err(Refusal::NotTrusted)
+}
+
+/// The most a page may hand the feature to connect its account with (`agent_window_enroll`), as
+/// JSON. A registration needs a few ids and a public key; the base reads none of it.
+pub const ENROLL_REQUEST_LIMIT: usize = 16 * 1024;
+
+/// Connects this computer to the account of a T3 window, with what the window's page sends for the
+/// feature's own registration: one JSON object of at most [`ENROLL_REQUEST_LIMIT`] bytes, which the
+/// base does not read and the feature checks field by field (the page is a remote one). Answers
+/// what the feature answers. Only for a window the feature decides ([`by_the_feature`]): T1 and T2
+/// have nothing to register, and are refused `not_trusted` here.
+#[cfg(feature = "servers")]
+#[tauri::command]
+pub async fn agent_window_enroll(
+    app: AppHandle,
+    window: tauri::WebviewWindow,
+    document: CommittedDocument,
+    request: serde_json::Value,
+) -> Result<serde_json::Value, String> {
+    let label = window.label().to_string();
+    let document = document.pair();
+    let server = match trust_of(&app, &label, &document) {
+        Ok(_) => Err(Refusal::NotTrusted),
+        Err(refused) => by_the_feature(refused),
+    };
+    let server = match server {
+        Ok(server) => server,
+        Err(refusal) => return refuse(refusal),
+    };
+    if !enroll_request_fits(&request) {
+        return refuse(Refusal::BadRequest);
+    }
+    server
+        .enroll(ServerWindow { app: &app, label: &label, document: &document }, request)
+        .await
+        .or_else(|code| refuse(Refusal::Refused(code)))
+}
+
+/// Whether a page's enrolment request is the shape the base hands on: a JSON object, no larger than
+/// [`ENROLL_REQUEST_LIMIT`] once written.
+pub fn enroll_request_fits(request: &serde_json::Value) -> bool {
+    request.is_object() && serde_json::to_vec(request).is_ok_and(|bytes| bytes.len() <= ENROLL_REQUEST_LIMIT)
+}
+
+/// The page's own "connect again" (a person's click): the feature may ask the person again, or turn
+/// a connection it ended back on. Answers whether anything changed. Nothing for T1 and T2.
+#[cfg(feature = "servers")]
+#[tauri::command]
+pub async fn agent_window_retry(
+    app: AppHandle,
+    window: tauri::WebviewWindow,
+    document: CommittedDocument,
+) -> Result<bool, String> {
+    let label = window.label().to_string();
+    let document = document.pair();
+    let server = match trust_of(&app, &label, &document) {
+        Ok(_) => return Ok(false),
+        Err(refused) => by_the_feature(refused),
+    };
+    let Ok(server) = server else {
+        return Ok(false);
+    };
+    Ok(server
+        .retry(ServerWindow { app: &app, label: &label, document: &document })
+        .await
+        .unwrap_or(false))
 }
 
 // ---------------------------------------------------------------------------
@@ -469,6 +673,16 @@ pub fn end_window(transport: &transport::local::LocalTransport, label: &str) {
 pub fn end_origin(app: &AppHandle, origin: &str) {
     if let Ok(transport) = loopback(app) {
         end_origin_on(&transport, origin);
+    }
+}
+
+/// Drops the window approvals of one account on one origin, and their sessions: that account's
+/// connection ended (T3). The origin's other accounts keep theirs.
+pub fn end_principal_on(transport: &transport::local::LocalTransport, origin: &str, principal: &str) {
+    for entry in transport.browsers.revoke_windows_of(origin, principal) {
+        transport
+            .sessions
+            .revoke_browser(&entry.deployment_id, &entry.browser_key_id);
     }
 }
 
@@ -554,7 +768,7 @@ mod tests {
         ];
         for (label, origin, bundled_now, own, expected) in cases {
             assert_eq!(
-                decide(label, &doc(origin), *bundled_now, *own),
+                decide(label, &doc(origin), *bundled_now, *own, false),
                 *expected,
                 "{label} on {origin:?}, bundled {bundled_now}, own {own}"
             );
@@ -564,12 +778,12 @@ mod tests {
         let f = crate::feature::app();
         let windows = std::iter::once(f.label.to_string()).chain((2..=f.max_windows).map(|n| f.window_label(n)));
         for label in windows {
-            assert_eq!(decide(&label, &doc(BUNDLED), true, false), Ok(Trust::Bundled), "{label}");
-            assert_eq!(decide(&label, &doc(BUNDLED), false, false), Err(Refusal::NotServerWindow), "{label}");
-            assert_eq!(decide(&label, &doc(OWN), false, true), Err(Refusal::NotServerWindow), "{label}");
+            assert_eq!(decide(&label, &doc(BUNDLED), true, false, false), Ok(Trust::Bundled), "{label}");
+            assert_eq!(decide(&label, &doc(BUNDLED), false, false, false), Err(Refusal::NotServerWindow), "{label}");
+            assert_eq!(decide(&label, &doc(OWN), false, true, false), Err(Refusal::NotServerWindow), "{label}");
         }
         for label in [f.window_label(f.max_windows + 1), format!("{}-x", f.label)] {
-            assert_eq!(decide(&label, &doc(BUNDLED), true, false), Err(Refusal::NotServerWindow), "{label}");
+            assert_eq!(decide(&label, &doc(BUNDLED), true, false, false), Err(Refusal::NotServerWindow), "{label}");
         }
     }
 
@@ -592,7 +806,8 @@ mod tests {
             ("server-3", OWN, false, true, T2),
             ("server-3", OWN, true, true, T2),
             ("main", OWN, false, false, Err(Refusal::NotTrusted)),
-            // Every other server waits for T3, whatever the other facts say.
+            // Every other server is the feature's (T3): refused until it holds the window's
+            // connection, whatever the other facts say.
             ("main", "https://issue.example.com", false, false, Err(Refusal::NotTrusted)),
             ("main", "https://issue.example.com", true, false, Err(Refusal::NotTrusted)),
             ("main", "http://127.0.0.1:20001", false, false, Err(Refusal::NotTrusted)),
@@ -606,11 +821,44 @@ mod tests {
         ];
         for (label, origin, bundled_now, own, expected) in cases {
             assert_eq!(
-                decide(label, &doc(origin), *bundled_now, *own),
+                decide(label, &doc(origin), *bundled_now, *own, false),
                 *expected,
                 "{label} on {origin:?}, bundled {bundled_now}, own {own}"
             );
         }
+    }
+
+    /// T3: the feature's word that it holds the window's connection makes a server window on a
+    /// secure origin trusted — and nothing else: not an insecure origin, not an app window, not the
+    /// bundled pseudo-origin in a window that is no longer on a bundled page. The app's own Standalone
+    /// stays T2 whatever the feature says.
+    #[cfg(feature = "servers")]
+    #[test]
+    fn the_features_word_trusts_a_secure_server_window_and_nothing_else() {
+        use origins::BUNDLED_ORIGIN as BUNDLED;
+        let doc = |origin: &str| (origin.to_string(), 7);
+        let cases: &[(&str, &str, bool, bool, Result<Trust, Refusal>)] = &[
+            ("main", "https://issue.example.com", false, false, Ok(Trust::Server)),
+            ("server-4", "http://localhost:5173", false, false, Ok(Trust::Server)),
+            ("server-4", "http://127.0.0.1:4000", false, false, Ok(Trust::Server)),
+            ("main", "http://10.0.0.5:4000", false, false, Err(Refusal::InsecureOrigin)),
+            ("main", "http://issue.local", false, false, Err(Refusal::InsecureOrigin)),
+            ("main", "tauri://localhost", false, false, Err(Refusal::InsecureOrigin)),
+            ("settings", "https://issue.example.com", false, false, Err(Refusal::NotServerWindow)),
+            ("agent", "https://issue.example.com", false, false, Err(Refusal::NotServerWindow)),
+            ("ext-1", "https://issue.example.com", false, false, Err(Refusal::NotServerWindow)),
+            ("main", BUNDLED, false, false, Err(Refusal::NotServerWindow)),
+            ("main", BUNDLED, true, false, Ok(Trust::Bundled)),
+        ];
+        for (label, origin, bundled_now, own, expected) in cases {
+            assert_eq!(
+                decide(label, &doc(origin), *bundled_now, *own, true),
+                *expected,
+                "{label} on {origin:?}, bundled {bundled_now}, own {own}"
+            );
+        }
+        #[cfg(feature = "standalone")]
+        assert_eq!(decide("main", &doc("http://127.0.0.1:20000"), false, true, true), Ok(Trust::Standalone));
     }
 
     /// Without the `standalone` module there is no T2 at all: no window, document, origin or flag
@@ -636,15 +884,46 @@ mod tests {
             for origin in origins {
                 for bundled_now in [false, true] {
                     for own in [false, true] {
-                        let decided = decide(label, &(origin.to_string(), 7), bundled_now, own);
+                        let decided = decide(label, &(origin.to_string(), 7), bundled_now, own, false);
                         assert!(decided.is_err(), "{label} on {origin:?}, bundled {bundled_now}, own {own}: {decided:?}");
                     }
                 }
             }
         }
+        #[cfg(not(feature = "servers"))]
         match Trust::Bundled {
             Trust::Bundled => {}
         }
+    }
+
+    /// Without the `servers` module there is no server window, so no word of the app's feature makes
+    /// any window trusted (T3): `Trust::Server` does not exist in that build.
+    #[cfg(not(feature = "servers"))]
+    #[test]
+    fn without_server_windows_the_features_word_trusts_nothing() {
+        for origin in ["https://issue.example.com", "http://127.0.0.1:4000", "http://localhost:5173"] {
+            for label in ["main", "server-1", "agent", "settings", crate::feature::app().label] {
+                for bundled_now in [false, true] {
+                    for own in [false, true] {
+                        let decided = decide(label, &(origin.to_string(), 7), bundled_now, own, true);
+                        assert!(decided.is_err(), "{label} on {origin}: {decided:?}");
+                    }
+                }
+            }
+        }
+    }
+
+    /// What `agent_window_enroll` hands the feature: a JSON object, no larger than the limit.
+    #[test]
+    fn an_enrolment_request_is_one_bounded_object() {
+        assert!(enroll_request_fits(&serde_json::json!({ "registration": "r_1", "key": { "kty": "EC" } })));
+        assert!(enroll_request_fits(&serde_json::json!({})));
+        for not_an_object in [serde_json::json!([]), serde_json::json!("r_1"), serde_json::json!(7), serde_json::Value::Null] {
+            assert!(!enroll_request_fits(&not_an_object), "{not_an_object}");
+        }
+        let just = "x".repeat(ENROLL_REQUEST_LIMIT - r#"{"a":""}"#.len());
+        assert!(enroll_request_fits(&serde_json::json!({ "a": just })));
+        assert!(!enroll_request_fits(&serde_json::json!({ "a": format!("{just}x") })));
     }
 
     #[test]
@@ -710,8 +989,8 @@ mod tests {
 
     #[test]
     fn the_reason_codes_are_the_ones_the_page_knows() {
-        // `packages/agent-client/src/relay/appWindow.ts` maps these; it reads `not_trusted` as
-        // `unknown` until P5 adds it.
+        // `APP_WINDOW_REASONS` in `packages/agent-client/src/relay/appWindow.ts` lists the base's; a
+        // feature's own code (`Refused`) reads `unknown` there.
         let codes: Vec<&str> = [
             Refusal::NotServerWindow,
             Refusal::InsecureOrigin,
@@ -719,7 +998,9 @@ mod tests {
             Refusal::DocumentChanged,
             Refusal::NotAttached,
             Refusal::BadKey,
+            Refusal::BadRequest,
             Refusal::NotTrusted,
+            Refusal::Refused("needs_enrollment"),
         ]
         .iter()
         .map(|r| r.code())

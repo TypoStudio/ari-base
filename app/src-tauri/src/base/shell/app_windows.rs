@@ -893,7 +893,7 @@ mod tests {
         let (size, min) = AppWindow::Chat.size();
         assert_eq!((size, min), ((420.0, 600.0), (340.0, 380.0)));
         assert!(AppWindow::from_label("chat-2").is_none());
-        assert!(crate::shell::agent_window::decide("chat", &(crate::runtime::origins::BUNDLED_ORIGIN.into(), 1), true, false).is_ok());
+        assert!(crate::shell::agent_window::decide("chat", &(crate::runtime::origins::BUNDLED_ORIGIN.into(), 1), true, false, false).is_ok());
     }
 
     const CONV: &str = "conv_eBDSuDrJ2V6vMAmsykyHJg";

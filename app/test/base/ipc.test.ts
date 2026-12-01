@@ -127,7 +127,14 @@ it('audits every native invoke in the base’s production sources and the shared
   const seen = files.flatMap(file => literalCalls(readFileSync(resolve(dir, file), 'utf8'), file))
   expect(seen.sort()).toEqual([...calls].sort())
   const shared = literalCalls(readFileSync(resolve(root, 'packages/agent-client/src/relay/appWindow.ts'), 'utf8'), 'appWindow.ts')
-  expect(shared.sort()).toEqual(group('AGENT_LOCAL'))
+  // The window's agent connection, and a T3 server window's two ways to connect its account — a
+  // server window's commands (`CONNECTED_SERVER`), registered only with the `servers` module.
+  const t3 = ['agent_window_enroll', 'agent_window_retry']
+  expect(shared.sort()).toEqual([...group('AGENT_LOCAL'), ...t3].sort())
+  for (const command of t3) {
+    expect(group('CONNECTED_SERVER')).toContain(command)
+    expect(group('SERVERS_COMMANDS')).toContain(command)
+  }
   expect(seen.filter(c => !permitted.has(c))).toEqual([])
   expect(() => literalCalls('ipc(command)', 'bad.ts')).toThrow()
 })

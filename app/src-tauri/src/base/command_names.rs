@@ -107,6 +107,8 @@ pub const ALL: &[&str] = &[
     "agent_window_status",
     "agent_window_attach",
     "agent_loopback_frame",
+    "agent_window_enroll",
+    "agent_window_retry",
     "open_app_window",
     "open_chat_window",
     "chat_window_grow",
@@ -159,6 +161,9 @@ pub const SERVERS_COMMANDS: &[&str] = &[
     "save_auth_token",
     "resolve_window_login",
     "clear_auth_token",
+    // T3: connecting a server window's account, as the app's feature decides (`shell::server_trust`).
+    "agent_window_enroll",
+    "agent_window_retry",
 ];
 
 /// Registered only with the `standalone` module: its page's, the picker's way to that page, the
@@ -314,9 +319,12 @@ pub const RUNNER_GUIDE: &[&str] = &["runner_guide_status", "runner_guide_close"]
 pub const UI_BOOT: &[&str] = &["ui_booted"];
 
 /// What a page of a server the user connected to may call. Each acts on the calling window alone.
-/// The three `agent_*` commands are the app window's agent connection: they hand out public values
-/// only and are answered to the window's committed document alone (`window_login::GATED_COMMANDS`);
-/// `shell::agent_window` refuses every server but the app's own Standalone one until T3.
+/// The `agent_*` commands are the app window's agent connection: they hand out public values only
+/// and are answered to the window's committed document alone (`window_login::GATED_COMMANDS`);
+/// `shell::agent_window` refuses every server but the app's own Standalone one unless the app's
+/// feature trusts it (T3, `shell::server_trust`) — `agent_window_enroll` and `agent_window_retry`
+/// are that feature's way to connect the window's account. The feature's own server-window commands
+/// (`feature::AppFeature::server_commands`) are granted beside these by the same capability.
 pub const CONNECTED_SERVER: &[&str] = &[
     "set_window_title",
     "disconnect_server",
@@ -328,6 +336,8 @@ pub const CONNECTED_SERVER: &[&str] = &[
     "agent_window_status",
     "agent_window_attach",
     "agent_loopback_frame",
+    "agent_window_enroll",
+    "agent_window_retry",
     "standalone_renew_login",
 ];
 

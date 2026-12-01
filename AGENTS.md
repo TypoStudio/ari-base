@@ -26,7 +26,7 @@
 
 1. `brand.json`: `"appFeature": "<name>"` (lowercase letters and inner hyphens), then `yarn gen:tauri-conf`.
 2. A complete `AppFeature` (`app/src-tauri/src/base/feature.rs`) — every window, command, tool and step field, including `documents_folder` and `subject_chat`, then `..AppFeature::NONE` for the optional seams; `label` is `<name>`. Copy `FEATURE` in `app/src-tauri/src/notes/mod.rs`.
-3. Command names: `COMMANDS` in `app/src-tauri/src/<feature>/command_names.rs` (no `use` lines — `build.rs` includes the file), and that path in `build.rs`.
+3. Command names: `COMMANDS` and `SERVER_COMMANDS` (empty unless your feature gives server windows commands) in `app/src-tauri/src/<feature>/command_names.rs` (no `use` lines — `build.rs` includes the file), and that path in `build.rs`.
 4. The same commands in `generate_handler!` in `lib.rs`; `build.rs` stops the build if the two lists differ.
 5. `capabilities/<name>.json`: `"identifier": "<name>"`, `"windows": ["<name>", "<name>-*"]`, and one permission per command — `allow-` + the command name with `_` → `-`. Start from `capabilities/notes.json`.
 6. The page `app/src/<feature>/<name>.html` and `mount('<name>', page)` in the `main.tsx` beside it.

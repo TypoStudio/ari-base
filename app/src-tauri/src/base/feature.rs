@@ -22,11 +22,15 @@
 //! - **Its protocol** (optional): commands, events and capability rows of its own, every name
 //!   `label.<name>` (`runtime::feature_protocol`, protocol/README.md §3.8, §4.5). Its commands pass
 //!   the same gates as the base's; the base's own table does not change.
+//! - **Its servers** (optional, `servers` module): its rules for the windows of other servers, which
+//!   the base otherwise refuses `not_trusted` (`server_trust`, `shell::server_trust`, T3), and the
+//!   commands it gives a server window's committed document on its own origin (`server_commands`).
 
 use std::time::Duration;
 
 use crate::runtime::feature_protocol::FeatureProtocol;
 use crate::runtime::toolhost::app::AppTool;
+use crate::shell::server_trust::ServerTrust;
 use crate::storage::db::Migration;
 
 /// A text in the app's two languages: Korean when the OS is set to Korean, English otherwise.
@@ -112,6 +116,14 @@ pub struct AppFeature {
     /// The feature's own protocol commands, events and capability rows, or none. Every name starts
     /// with `label` and a dot (a test holds it to that, `runtime::feature_protocol::validate`).
     pub protocol: Option<&'static dyn FeatureProtocol>,
+    /// The feature's rules for the windows of other servers, or none: then every server but the
+    /// app's own Standalone is refused `not_trusted` (`shell::server_trust`, T3).
+    pub server_trust: Option<&'static dyn ServerTrust>,
+    /// Commands the feature gives the server windows (`servers` module): answered only to a server
+    /// window's committed document on its own origin, which they act for, and granted with the
+    /// connected server's capability (`shell::servers::server_capability`). Never a window of the
+    /// feature's own, never an external window. Distinct from `commands`, and from the base's.
+    pub server_commands: &'static [&'static str],
 }
 
 /// The feature this app is built with.
@@ -170,6 +182,8 @@ impl AppFeature {
         tools: Vec::new,
         migrations: &[],
         protocol: None,
+        server_trust: None,
+        server_commands: &[],
     };
 
     /// The window's page: `label.html`.
@@ -223,6 +237,8 @@ pub(crate) const TEST_FEATURE: AppFeature = AppFeature {
     tools: Vec::new,
     migrations: &[Migration { version: 3, sql: "CREATE TABLE cards (origin TEXT NOT NULL, id TEXT NOT NULL, PRIMARY KEY (origin, id));" }],
     protocol: Some(&crate::runtime::feature_protocol::test_feature::BOARD),
+    server_trust: None,
+    server_commands: &[],
 };
 
 #[cfg(test)]
@@ -306,11 +322,17 @@ mod tests {
     fn the_features_commands_are_what_the_build_registered_beyond_the_base() {
         let mut registered: Vec<&str> = env!("ARI_FEATURE_COMMANDS").split(',').filter(|c| !c.is_empty()).collect();
         let mut declared = app().commands.to_vec();
+        if cfg!(feature = "servers") {
+            declared.extend(app().server_commands);
+        }
         registered.sort_unstable();
         declared.sort_unstable();
         assert_eq!(registered, declared);
         for command in declared {
             assert!(!crate::command_names::ALL.contains(&command), "{command} is the base's");
+        }
+        for command in app().server_commands {
+            assert!(!app().commands.contains(command), "{command} is the feature page's too");
         }
     }
 

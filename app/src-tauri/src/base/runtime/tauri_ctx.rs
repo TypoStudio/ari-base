@@ -87,8 +87,9 @@ impl RuntimeContext for TauriRuntimeContext {
     }
 
     /// Plan P4 §1.4, design §5.3 (r9): the app's own pages get the in-app host; with the
-    /// `standalone` module, the running standalone's own pages get its MCP host; nothing else gets
-    /// any. The app's decision alone, asked at every use.
+    /// `standalone` module, the running standalone's own pages get its MCP host; a server the app's
+    /// feature trusts (T3) gets whatever the feature answers (`ServerTrust::tool_host`); nothing else
+    /// gets any. The app's decision alone, asked at every use.
     fn tool_host(&self, deployment_id: &str) -> Option<Arc<dyn ToolHost>> {
         #[cfg(feature = "standalone")]
         let standalone = |origin: &str| {
@@ -97,7 +98,12 @@ impl RuntimeContext for TauriRuntimeContext {
         };
         #[cfg(not(feature = "standalone"))]
         let standalone = |_: &str| None;
-        host_for(deployment_id, &self.app_tools, standalone)
+        let server = |origin: &str| {
+            crate::feature::app()
+                .server_trust
+                .and_then(|server| server.tool_host(&self.ui.app, origin))
+        };
+        host_for(deployment_id, &self.app_tools, |origin| standalone(origin).or_else(|| server(origin)))
     }
 }
 

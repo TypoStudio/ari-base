@@ -27,6 +27,7 @@ pub mod pages;
 mod picker_tests;
 pub mod placement;
 pub mod runner_guide;
+pub mod server_trust;
 #[cfg(feature = "servers")]
 pub mod servers;
 #[cfg(feature = "servers")]

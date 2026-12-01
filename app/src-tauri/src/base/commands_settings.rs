@@ -389,6 +389,10 @@ pub async fn deployments_remove(
         crate::shell::agent_window::end_origin_on(transport, &deployment_id);
         transport.sessions.revoke_deployment(&deployment_id);
     }
+    // What the app's feature holds for that server beyond the rows (T3, `shell::server_trust`).
+    if let Some(server) = crate::feature::app().server_trust {
+        server.origin_removed(&app, &deployment_id);
+    }
     refresh(&app, ctx.as_ref())?;
     Ok(())
 }

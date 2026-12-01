@@ -135,6 +135,17 @@ fn verify_command_list(features: &[&str]) -> Vec<&'static str> {
         panic!("{FEATURE_COMMAND_NAMES} names commands of the base: {shared:?}");
     }
     listed.extend(feature_command_names::COMMANDS);
+    // The feature's server-window commands, which exist only with the module that has server windows.
+    let shared: Vec<&&str> = feature_command_names::SERVER_COMMANDS
+        .iter()
+        .filter(|c| command_names::ALL.contains(c) || feature_command_names::COMMANDS.contains(c))
+        .collect();
+    if !shared.is_empty() {
+        panic!("{FEATURE_COMMAND_NAMES} SERVER_COMMANDS names commands of the base or of COMMANDS: {shared:?}");
+    }
+    if features.contains(&"servers") {
+        listed.extend(feature_command_names::SERVER_COMMANDS);
+    }
     let missing: Vec<&String> = registered.iter().filter(|c| !listed.contains(&c.as_str())).collect();
     let extra: Vec<&&str> = listed.iter().filter(|c| !registered.iter().any(|r| r == **c)).collect();
 

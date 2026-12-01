@@ -53,23 +53,27 @@ pub const SETTINGS_PAGE: &str = "/settings.html";
 
 /// The commands answered only to the committed document: the three that hand out or accept a
 /// window's token, and the app window's agent connection (IST-86-4, `shell::agent_window`).
-pub const GATED_COMMANDS: [&str; 7] = [
+pub const GATED_COMMANDS: [&str; 9] = [
     "save_auth_token",
     "resolve_window_login",
     "clear_auth_token",
     "agent_window_status",
     "agent_window_attach",
     "agent_loopback_frame",
+    "agent_window_enroll",
+    "agent_window_retry",
     "standalone_renew_login",
 ];
 
 /// The gated commands that run on a tokio task: everything after the gate is later than the gate, so
 /// the document it let through is captured there and handed to the body as [`CommittedDocument`]
 /// rather than read again once a commit may have happened. Each of these takes that argument.
-pub const DOCUMENT_BOUND_COMMANDS: [&str; 4] = [
+pub const DOCUMENT_BOUND_COMMANDS: [&str; 6] = [
     "agent_window_status",
     "agent_window_attach",
     "agent_loopback_frame",
+    "agent_window_enroll",
+    "agent_window_retry",
     "standalone_renew_login",
 ];
 
@@ -348,6 +352,11 @@ pub fn passes_gate(command: &str, label: &str, acl: &[ResolvedCommand]) -> bool 
 
 /// [`passes_gate`] for the app's feature `feature`.
 pub fn passes_gate_for(feature: &AppFeature, command: &str, label: &str, acl: &[ResolvedCommand]) -> bool {
+    if feature.server_commands.contains(&command) && !crate::command_names::ALL.contains(&command) {
+        // The feature's server-window commands: like the gated ones below, answered only to the
+        // committed server document's own origin, and only in a window that shows servers.
+        return is_server_window(label) && caller_is_on_committed_origin(acl, committed_url(label).as_ref());
+    }
     if !crate::command_names::ALL.contains(&command) || crate::command_names::CHAT_NAV.contains(&command) {
         // Every command that is not the base's is the app's feature's — whether or not the feature
         // listed it in `AppFeature::commands` — and so is the way from its page to the chat window:
@@ -405,7 +414,7 @@ where
             return true;
         }
         let command = invoke.message.command();
-        if DOCUMENT_BOUND_COMMANDS.contains(&command) {
+        if DOCUMENT_BOUND_COMMANDS.contains(&command) || is_feature_server_command(command) {
             // In the same turn as the gate above, on the thread commits are reported on.
             let label = invoke.message.webview_ref().label();
             let document = if crate::command_names::AGENT_LOCAL.contains(&command) {
@@ -423,6 +432,20 @@ where
         }
         handler(invoke)
     }
+}
+
+/// Whether `command` is one of the feature's server-window commands, which take the committed
+/// document the gate let through (`CommittedDocument`) like the document-bound ones.
+fn is_feature_server_command(command: &str) -> bool {
+    crate::feature::app().server_commands.contains(&command) && !crate::command_names::ALL.contains(&command)
+}
+
+/// A window that shows servers; none without the `servers` module.
+fn is_server_window(_label: &str) -> bool {
+    #[cfg(feature = "servers")]
+    return super::servers::is_server_window(_label);
+    #[cfg(not(feature = "servers"))]
+    false
 }
 
 /// The token `label` may be handed while its committed document is on `origin`.

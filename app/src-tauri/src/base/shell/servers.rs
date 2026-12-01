@@ -1139,6 +1139,17 @@ pub fn server_capability(url: &Url) -> serde_json::Value {
             .filter(|c| registered.contains(c))
             .map(|c| serde_json::Value::from(command_names::permission_of(c))),
     );
+    // The feature's own server-window commands (`feature::AppFeature::server_commands`), held to the
+    // committed document's origin by `window_login::passes_gate` as the gated ones above are — and,
+    // like them, only those this build registered (`build.rs` names them in `ARI_FEATURE_COMMANDS`).
+    let registered_by_the_feature: Vec<&str> = env!("ARI_FEATURE_COMMANDS").split(',').collect();
+    permissions.extend(
+        crate::feature::app()
+            .server_commands
+            .iter()
+            .filter(|c| registered_by_the_feature.contains(c))
+            .map(|c| serde_json::Value::from(command_names::permission_of(c))),
+    );
 
     serde_json::json!({
         "identifier": format!("server-{}", origin.replace([':', '/', '.', '[', ']'], "-")),

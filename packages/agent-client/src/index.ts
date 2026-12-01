@@ -6,7 +6,7 @@
 export * from './transport/index'
 export { RelayError, type RelayFailureCode } from './relay/client'
 export { RelayCommandRejectedError } from './relay/transportShared'
-export { APP_WINDOW_REASONS, AppWindowError, type AppWindowReason, type AppWindowStatus, type Invoke } from './relay/appWindow'
+export { APP_WINDOW_REASONS, AppWindowError, enrollAppWindow, retryAppWindow, type AppWindowReason, type AppWindowStatus, type Invoke } from './relay/appWindow'
 export type { PairedDevice } from './relay/pairing'
 export { PROTOCOL_VERSION, isFeatureEvent, type FeatureCommand, type FeatureEvent, type RelayMaskedRunner } from './relay/protocol'
 

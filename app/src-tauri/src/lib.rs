@@ -421,6 +421,11 @@ pub fn run() {
             shell::agent_window::agent_window_status,
             shell::agent_window::agent_window_attach,
             shell::agent_window::agent_loopback_frame,
+            // T3: connecting a server window's account, as the app's feature decides (`shell::server_trust`).
+            #[cfg(feature = "servers")]
+            shell::agent_window::agent_window_enroll,
+            #[cfg(feature = "servers")]
+            shell::agent_window::agent_window_retry,
             // Moving between the app's own windows (`shell::app_windows`).
             shell::app_windows::open_app_window,
             // The sample feature (dev guide §6.2). Who may call them: the feature's command group,
@@ -668,6 +673,12 @@ pub fn run() {
                     let handle = app.handle().clone();
                     std::sync::Arc::new(move |origin: &str| standalone::is_live_origin(&handle, origin))
                 });
+                // T3: an origin the app's feature holds a connection to is served too
+                // (`shell::server_trust::ServerTrust::live`). A feature without one serves none.
+                let host = match feature::app().server_trust {
+                    Some(server) => host.with_server_liveness(std::sync::Arc::new(move |origin: &str| server.live(origin))),
+                    None => host,
+                };
                 let host: std::sync::Arc<dyn transport::TransportHost> = std::sync::Arc::new(host);
                 transport::start(
                     transport::LocalTransportConfig::default(),
@@ -697,6 +708,11 @@ pub fn run() {
                         core_scope.clone() as std::sync::Arc<dyn runtime::commands::ScopeCheck>,
                         backend.clone() as std::sync::Arc<dyn runtime::commands::CommandBackend>,
                     );
+                    // T3: a server whose connection lapsed refuses new work with `lease_inactive`;
+                    // the app's own origins are not the feature's and always pass.
+                    if let Some(server) = feature::app().server_trust {
+                        core = core.with_lease_gate(std::sync::Arc::new(shell::server_trust::ServerLeaseGate(server)));
+                    }
                     // RLY-5-4: the same table the guard answers 503 from, so a paused server refuses
                     // a new turn with `command.rejected{paused}` instead of accepting one the
                     // browser could never see the result of.

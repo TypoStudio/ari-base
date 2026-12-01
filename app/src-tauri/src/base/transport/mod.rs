@@ -162,9 +162,16 @@ pub type StandaloneLiveness = Arc<dyn Fn(&str) -> bool + Send + Sync>;
 
 /// The one rule [`TransportHost::deployment_live`] answers with: the app's own bundled page (T1) is
 /// always this app's, and any other origin only while it is the running Standalone server's (T2,
-/// `standalone::is_live_origin`). Every other origin has no session to serve until T3.
-pub fn deployment_live(deployment_id: &str, standalone_live: &dyn Fn(&str) -> bool) -> bool {
-    deployment_id == crate::runtime::origins::BUNDLED_ORIGIN || standalone_live(deployment_id)
+/// `standalone::is_live_origin`) or one the app's feature holds a connection to (T3,
+/// `shell::server_trust::ServerTrust::live`). Every other origin has no session to serve.
+pub fn deployment_live(
+    deployment_id: &str,
+    standalone_live: &dyn Fn(&str) -> bool,
+    server_live: &dyn Fn(&str) -> bool,
+) -> bool {
+    deployment_id == crate::runtime::origins::BUNDLED_ORIGIN
+        || standalone_live(deployment_id)
+        || server_live(deployment_id)
 }
 
 /// Wall clock helper, so the two hosts agree on what "now" means.
@@ -186,6 +193,7 @@ pub struct StorageHost {
     slot: Arc<Mutex<Option<Storage>>>,
     pauses: Arc<PausedDeployments>,
     standalone_live: StandaloneLiveness,
+    server_live: StandaloneLiveness,
 }
 
 impl StorageHost {
@@ -196,12 +204,21 @@ impl StorageHost {
             // Until `lib.rs` says how to ask, no origin is the Standalone server's: an unwired host
             // serves the bundled page only (fail closed).
             standalone_live: Arc::new(|_: &str| false),
+            // The same until the app's feature says which servers it holds (T3).
+            server_live: Arc::new(|_: &str| false),
         }
     }
 
     /// How to ask whether an origin is the running Standalone server's (`standalone::is_live_origin`).
     pub fn with_standalone_liveness(mut self, standalone_live: StandaloneLiveness) -> StorageHost {
         self.standalone_live = standalone_live;
+        self
+    }
+
+    /// How to ask whether the app's feature holds a connection to an origin (T3,
+    /// `shell::server_trust::ServerTrust::live`).
+    pub fn with_server_liveness(mut self, server_live: StandaloneLiveness) -> StorageHost {
+        self.server_live = server_live;
         self
     }
 
@@ -224,7 +241,7 @@ impl TransportHost for StorageHost {
     }
 
     fn deployment_live(&self, deployment_id: &str) -> bool {
-        deployment_live(deployment_id, self.standalone_live.as_ref())
+        deployment_live(deployment_id, self.standalone_live.as_ref(), self.server_live.as_ref())
     }
 
     fn storage_ready(&self) -> bool {
@@ -363,7 +380,7 @@ impl TransportHost for InMemoryHost {
     fn deployment_live(&self, deployment_id: &str) -> bool {
         self.standalone_live
             .as_ref()
-            .is_none_or(|live| deployment_live(deployment_id, live.as_ref()))
+            .is_none_or(|live| deployment_live(deployment_id, live.as_ref(), &|_: &str| false))
     }
 
     fn is_paused(&self, deployment_id: &str) -> bool {
