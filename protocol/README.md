@@ -385,7 +385,7 @@ and if the user refuses it answers `native_denied`. Because they belong to a com
 | `conversation.prompt` | `{ delivered: true }` for a resident session, `{ accepted: true, turnId }` for the one-shot path |
 | `conversation.interrupt` | `{ interrupted }` — `false` if no turn is running on the one-shot path |
 | `conversation.stop` | `{ stopped: true }` |
-| `conversation.resume` | `{ state }` — only this value has a **capital first letter**: `"Starting"`, `"Idle"`, `"Running"`, `"Exited"`, `"Failed"` |
+| `conversation.resume` | `{ state }` — the state of the session that came up, in the same lowercase words as a resident session's `state` in the snapshot (§4.4): `"starting"`, `"idle"`, `"running"`, `"exited"`, `"failed"`. A session that has just come up is `"idle"` |
 | `conversation.set-model` · `set-mode` · `set-effort` | `{ model }` · `{ mode }` · `{ effort }` — the value received (for `effort`, the value with leading and trailing whitespace trimmed) |
 | `conversation.remove` | `{ removed: true }` |
 | `permission.respond` | `{ decision }` |

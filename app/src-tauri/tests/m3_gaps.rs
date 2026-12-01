@@ -598,8 +598,9 @@ async fn a_mode_change_a_stop_and_a_resume_all_reach_the_session() {
         )
         .await;
     let state = result_of(&event)["state"].as_str().unwrap_or_default().to_string();
+    // In the lowercase words the list above gives for a session (`"exited"`), not the Rust names.
     assert!(
-        matches!(state.as_str(), "Starting" | "Idle" | "Running"),
+        matches!(state.as_str(), "starting" | "idle" | "running"),
         "a resume answers the state it reached, got {state}: {event}"
     );
 }

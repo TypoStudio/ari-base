@@ -343,7 +343,7 @@ describe('LocalRelayTransport', () => {
     expect(JSON.parse(transcript.split('\n')[0]!)).toMatchObject({
       type: 'relay',
       channel: 'user',
-      streamId: 'turn_mdsi2P_sA4ZrpT79sGWunw:user',
+      streamId: 'cmd_zGXqvyeSkOnjFVYyQRmpxw:user',
     })
 
     // The fixture's `historyBefore` is where the older pages start, and each answer's `before`

@@ -204,18 +204,22 @@ export function Notes({ api, notes }: { api: AppApi; notes: NotesApi }) {
       await refresh()
     })
   /**
-   * Forgets the note's workspace: every row under its key, or (`emptyOnly`) the one a cancelled
-   * first choice left without a folder.
+   * Forgets the note's workspaces: every row under its key — the one it has now, and those its
+   * earlier conversations keep (`<key>/…`, one for each folder change) — or (`emptyOnly`) the one
+   * a cancelled first choice left without a folder.
    */
   const dropFolder = async (note: Note, emptyOnly = false) => {
+    const base = folderKey(note.id)
+    const current = note.workspaceKey ?? base
+    const own = (key: string) => key === current || (!emptyOnly && (key === base || key.startsWith(`${base}/`)))
     for (const f of (await readFolders()) ?? folders)
-      if (f.key === (note.workspaceKey ?? folderKey(note.id)) && !(emptyOnly && f.hasRoot)) await api.removeFolder(f.id)
+      if (own(f.key) && !(emptyOnly && f.hasRoot)) await api.removeFolder(f.id)
     await readFolders()
   }
   const remove = (note: Note) =>
     void action.run(async () => {
       await notes.deleteNote(note.id)
-      // Its folder is no longer one the agent may work in. The note is gone either way.
+      // Its folders are no longer ones the agent may work in. The note is gone either way.
       await dropFolder(note).catch(() => {})
       await open(null)
       opened.current = false
@@ -481,12 +485,12 @@ export function Notes({ api, notes }: { api: AppApi; notes: NotesApi }) {
           description={
             startOver === 'pick'
               ? w(
-                  '지금까지의 대화는 시작한 폴더에서 일해 새 폴더로 이어 갈 수 없습니다. 이 메모는 새 대화로 이어지고, 지금까지의 대화는 대화 창의 목록에 남습니다.',
-                  'The conversation so far works in the folder it started in and cannot go on in the new one. The note goes on in a new conversation; the earlier one stays in the conversation window’s list.',
+                  '대화는 다른 폴더로 옮길 수 없어, 이 메모는 고르신 폴더에서 새 대화로 이어집니다. 지금까지의 대화는 대화 창의 목록에 남고, 거기에서 전과 같이 이어 갈 수 있습니다.',
+                  'A conversation cannot move to another folder, so the note goes on in a new conversation, in the folder you choose. The conversation so far stays in the conversation window’s list, and can be continued there as before.',
                 )
               : w(
-                  '폴더를 해제하면 지금까지의 대화는 더 이어 갈 수 없고, 대화 창의 목록에서 읽기만 할 수 있습니다. 이 메모는 폴더 없이 새 대화로 이어집니다.',
-                  'With the folder cleared, the conversation so far cannot go on: it can only be read in the conversation window’s list. The note goes on in a new conversation, without a folder.',
+                  '폴더를 해제하면 이 메모는 폴더 없이 새 대화로 이어집니다. 지금까지의 대화는 대화 창의 목록에 남고, 거기에서 원래 폴더로 이어 갈 수 있습니다.',
+                  'With the folder cleared, the note goes on in a new conversation, without a folder. The conversation so far stays in the conversation window’s list, and can be continued there in its own folder.',
                 )
           }
           actionLabel={w('새로 시작', 'Start over')}

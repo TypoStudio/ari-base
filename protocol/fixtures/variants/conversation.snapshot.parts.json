@@ -26,7 +26,7 @@
     "title": "장보기 메모",
     "turns": [
       {
-        "turnId": "turn_Uq1wE4rT7yU0iO3pA6sD9f",
+        "turnId": "cmd_Uq1wE4rT7yU0iO3pA6sD9f",
         "role": "user",
         "startedAtMs": 1789000001000,
         "endedAtMs": 1789000001000,
@@ -57,7 +57,7 @@
         "outcome": "completed"
       },
       {
-        "turnId": "turn_Uq2nM5bV8cX1zL4kJ7hG0f",
+        "turnId": "cmd_Uq2nM5bV8cX1zL4kJ7hG0f",
         "role": "user",
         "startedAtMs": 1789000060000,
         "endedAtMs": 1789000060000,

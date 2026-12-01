@@ -2326,7 +2326,9 @@ impl CommandBackend for RuntimeBackend {
                     )
                     .await?;
                     let _ = resume;
-                    Ok(serde_json::json!({ "state": format!("{:?}", session.status) }))
+                    // The word `conversation_state` gives the list for a live session:
+                    // `SessionStatus` serialises lowercase.
+                    Ok(serde_json::json!({ "state": session.status }))
                 }
                 InnerCommand::ConversationSetModel(set) => {
                     let model = set.model.trim().to_string();
@@ -3622,5 +3624,76 @@ mod tests {
             reason: "user_requested".into(),
         });
         assert!(core.handle(A, stop, meta()).await.rejected_code().is_none());
+    }
+
+    fn resume(command_id: &str, generation: u32) -> InnerCommand {
+        InnerCommand::ConversationResume(ConversationResume {
+            command_id: command_id.parse().unwrap(),
+            client_request_id: "req_resume".parse().unwrap(),
+            conversation_id: "conv_1".parse().unwrap(),
+            generation,
+            issued_at_ms: 1,
+            expected_revision: None,
+            runner_id: "claude".parse().unwrap(),
+            resume_from_event_seq: 0,
+        })
+    }
+
+    /// Protocol §4.4: a resume opens the generation it names, and from then on a command that
+    /// still names the one before it is for a process that is gone.
+    #[tokio::test]
+    async fn a_resume_that_ran_makes_commands_of_the_generation_before_it_stale() {
+        let ctx = Arc::new(InMemoryRuntimeContext::new());
+        ctx.register_deployment(A);
+        let (core, scope) = core(&ctx);
+        conversation(&ctx, &scope);
+
+        let outcome = core.handle(A, resume("cmd_resume", 2), meta()).await;
+        let InnerEvent::CommandCompleted(done) = &outcome.response else {
+            panic!("completed: {:?}", outcome.response);
+        };
+        assert_eq!(done.generation, 2, "its completion is the new generation's");
+        assert_eq!(turns::read(ctx.as_ref(), A, "conv_1").unwrap().unwrap().generation, 2);
+
+        // `prompt` names generation 1.
+        let outcome = core.handle(A, prompt("cmd_1", None), meta()).await;
+        assert_eq!(outcome.rejected_code(), Some(reject::STALE_GENERATION));
+    }
+
+    /// Protocol §4.4: the generation moves before a resume runs and never goes back (§1 — a page's
+    /// cursor is `(generation, seq)` and a poller ignores a page from a lower generation), so one
+    /// that is then refused has still opened it. The page is told by the refusal itself: its
+    /// `command.rejected` is recorded in, and carries, the generation the conversation is in now.
+    #[tokio::test]
+    async fn a_refused_resume_has_still_opened_its_generation_and_its_rejection_carries_it() {
+        struct Refusing;
+        impl CommandBackend for Refusing {
+            fn run<'a>(
+                &'a self,
+                _request: BackendRequest,
+            ) -> BackendFuture<'a, Result<serde_json::Value, String>> {
+                Box::pin(async { Err("이미 실행 중인 세션입니다".to_string()) })
+            }
+        }
+
+        let ctx = Arc::new(InMemoryRuntimeContext::new());
+        ctx.register_deployment(A);
+        let scope = Arc::new(InMemoryScope::new());
+        scope.approve_browser(A, BROWSER);
+        let core = CommandCore::new(
+            ctx.clone() as Arc<dyn RuntimeContext>,
+            scope.clone() as Arc<dyn ScopeCheck>,
+            Arc::new(Refusing),
+        );
+        conversation(&ctx, &scope);
+
+        let outcome = core.handle(A, resume("cmd_resume", 2), meta()).await;
+        assert_eq!(outcome.rejected_code(), Some(reject::RUNTIME));
+        assert_eq!(outcome.response.common().generation, 2, "the refusal names the generation");
+        assert_eq!(turns::read(ctx.as_ref(), A, "conv_1").unwrap().unwrap().generation, 2);
+
+        // `prompt` names generation 1: stale until the page takes the value above.
+        let outcome = core.handle(A, prompt("cmd_1", None), meta()).await;
+        assert_eq!(outcome.rejected_code(), Some(reject::STALE_GENERATION));
     }
 }

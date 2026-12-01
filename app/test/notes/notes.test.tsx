@@ -636,7 +636,7 @@ describe('a note’s work folder', () => {
 
     await click(FOLDER)
     const question = await screen.findByRole('alertdialog')
-    expect(question.textContent).toMatch(/cannot go on in the new one.*stays in the conversation window’s list/)
+    expect(question.textContent).toMatch(/in the folder you choose.*stays in the conversation window’s list, and can be continued there as before/)
     fireEvent.click(within(question).getByRole('button', { name: 'Cancel' }))
     expect(register).not.toHaveBeenCalled()
 
@@ -651,13 +651,14 @@ describe('a note’s work folder', () => {
     expect(call.id).toBe(second.chatId)
     expect(call.workspaceId).toMatch(/^wks_/)
 
-    // Cleared, from the folder's menu: the question says the old conversation cannot go on; once
-    // more a new conversation, without a folder, and the chat window turns to it.
+    // Cleared, from the folder's menu: the question says the old conversation goes on in its own
+    // folder (its registration stays); once more a new conversation, without a folder, and the chat
+    // window turns to it.
     await started(f, call.id)
     const remove = vi.spyOn(f.api, 'removeFolder')
     fireEvent.click(await screen.findByRole('button', { name: /^notes\/note_1\/conv_/ }))
     fireEvent.click(await screen.findByRole('menuitem', { name: 'Clear folder' }))
-    expect((await screen.findByRole('alertdialog')).textContent).toMatch(/can only be read/)
+    expect((await screen.findByRole('alertdialog')).textContent).toMatch(/without a folder.*can be continued there in its own folder/)
     await startOver()
     await screen.findByRole('button', { name: FOLDER })
     expect(remove).not.toHaveBeenCalled()
@@ -737,6 +738,34 @@ describe('a note’s work folder', () => {
     await click('Delete')
     fireEvent.click(within(await screen.findByRole('alertdialog')).getByRole('button', { name: 'Delete' }))
     await waitFor(() => expect(remove).toHaveBeenCalledWith('wks_empty4'))
+  })
+
+  it('takes every folder it ever had when the note is deleted, and no other note’s', async () => {
+    const { f, turns } = await memo()
+    const keys = async () => (await f.api.agent.listWorkspaces()).map((w) => w.key)
+    const before = await keys()
+    // Not this note's: another note's folders, and those of a note whose id begins with this one's.
+    const others = ['notes/note_12', 'notes/note_12/conv_AAAAAAAAAAAAAAAAAAAAAA', 'notes/note_2/conv_BBBBBBBBBBBBBBBBBBBBBB']
+    // This note's too: a row under its bare key, as a note that never changed folders has.
+    for (const key of [...others, 'notes/note_1']) await f.api.registerFolder(key)
+    const own = async () => (await keys()).filter((k) => k.startsWith('notes/note_1/'))
+    const shown = async () => screen.findByRole('button', { name: new RegExp(`^${(await own()).at(-1)}`) })
+    // Chosen, then changed twice: every change registers a key of its own, and the earlier ones stay.
+    await click(FOLDER)
+    await waitFor(async () => expect(await own()).toHaveLength(1))
+    for (const n of [2, 3]) {
+      await act(async () => {})
+      fireEvent.click(await shown())
+      fireEvent.click(await screen.findByRole('menuitem', { name: 'Change folder' }))
+      await waitFor(async () => expect(await own()).toHaveLength(n))
+      await waitFor(() => expect(turns()).toHaveLength(n - 1))
+    }
+    await act(async () => {})
+    await shown()
+    await click('Delete')
+    fireEvent.click(within(await screen.findByRole('alertdialog')).getByRole('button', { name: 'Delete' }))
+    await waitFor(async () => expect(await keys()).not.toContain('notes/note_1'))
+    expect(await keys()).toEqual([...before, ...others])
   })
 })
 

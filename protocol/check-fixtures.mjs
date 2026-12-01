@@ -164,14 +164,17 @@ function checkOrigin(file, value) {
   if (url.origin !== value) fail(file, `deploymentId is not a bare origin: ${value}`)
 }
 
-function checkId(file, where, key, value) {
-  const prefix = ID_PREFIXES[key]
-  if (!prefix) return
+// `userTurn`: the id belongs to a turn of role `user`, which is called by the `cmd_` id of the
+// prompt that made it (README §1, §4.4) — so its `turnId` may be a `cmd_` id.
+function checkId(file, where, key, value, userTurn = false) {
+  const named = ID_PREFIXES[key]
+  if (!named) return
   const values = Array.isArray(value) ? value : [value]
   for (const v of values) {
     if (v === null || v === undefined) continue
     if (key === 'conversationId' && v === CONTROL_CONVERSATION) continue
     if (typeof v !== 'string') return fail(file, `${where}.${key} must be a string id`)
+    const prefix = key === 'turnId' && userTurn && v.startsWith('cmd_') ? 'cmd_' : named
     if (!v.startsWith(prefix)) return fail(file, `${where}.${key} must start with "${prefix}": ${v}`)
     if (!ID_BODY.test(v.slice(prefix.length))) {
       fail(file, `${where}.${key} must be "${prefix}" + 22 base64url chars: ${v}`)
@@ -187,7 +190,7 @@ function walkIds(file, where, node) {
   }
   if (!isPlainObject(node)) return
   for (const [key, value] of Object.entries(node)) {
-    checkId(file, where, key, value)
+    checkId(file, where, key, value, node.role === 'user')
     walkIds(file, `${where}.${key}`, value)
   }
 }

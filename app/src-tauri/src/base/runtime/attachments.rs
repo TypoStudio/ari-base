@@ -37,8 +37,8 @@
 //! `<data>/origins/<origin>/attachments/<sha256(conversationId)>/<sha256(attachmentId)>`, in
 //! lower-case hex (S-31). No id the page chose is a path component, and two ids that differ only
 //! in case — two rows — are two files even on a case-insensitive volume. The directories are
-//! owner-only. They go with their conversation (`conversation.remove`) and, for the composer's
-//! bucket, after [`TTL_MS`].
+//! owner-only. They go with their conversation (`conversation.remove`), and every file — a
+//! conversation's or the composer's bucket's — goes at the first start after it is [`TTL_MS`] old.
 //!
 //! ## Sealed at rest (S-18)
 //!
@@ -1192,9 +1192,11 @@ pub fn remove_conversation(
 /// Deletes attachments whose conversation is gone, and anything past [`TTL_MS`].
 ///
 /// Two reasons rather than one. A conversation that was removed takes its files with it — the id
-/// that referred to them cannot be used again. But the composer's bucket is the control
-/// conversation (`"-"`), which is never removed, so age is what bounds that one: a file dropped
-/// into a composer the user then closed has nothing else to end it.
+/// that referred to them cannot be used again. And age ends every file, whichever conversation it
+/// belongs to: nothing else deletes an attachment once its prompt is delivered (a turn works from
+/// its own copy), so age is what frees the per-conversation and per-origin ceilings
+/// (`check_ceilings`) for a conversation that lives on — and what ends a file dropped into a
+/// composer (the control conversation, `"-"`, which is never removed) that the user then closed.
 ///
 /// Run at startup rather than on a timer. The window a stale file is alive for is already a day;
 /// a background tick would add a thread to shorten it by minutes.
