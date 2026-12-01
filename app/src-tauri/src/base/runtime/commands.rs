@@ -1076,6 +1076,15 @@ impl CommandCore {
             )
             .await;
 
+        // And again once the runner is written (second security review L2): a question that went
+        // up between the end above and the write read a generation the end had already moved
+        // past, so its yes would grant the runner as edited — what the window never showed.
+        match inner.base() {
+            Some(InnerCommand::RunnersUpdate(update)) => self.elevations.end_runner(update.runner_id.as_str()),
+            Some(InnerCommand::RunnersRemove(remove)) => self.elevations.end_runner(remove.runner_id.as_str()),
+            _ => {}
+        }
+
         let result = match outcome {
             Executed::Ok(value) => CommandResult::Completed {
                 outcome: "ok".into(),
@@ -4315,6 +4324,44 @@ mod tests {
         core.handle(A, remove, meta()).await;
         assert_eq!(core.elevations.level(&gone), Elevation::None);
         assert_eq!(core.elevations.level(&kept), Elevation::Bypass);
+    }
+
+    /// Second security review L2: a question answered while `runners.update` is writing the runner
+    /// read its generation after the first end, so its yes would grant the edited runner; the end
+    /// after the write takes it back.
+    #[tokio::test]
+    async fn a_yes_given_while_the_runner_is_written_grants_nothing() {
+        use super::super::permissions::GrantKey;
+        struct GrantsMeanwhile(std::sync::OnceLock<Arc<Elevations>>);
+        impl CommandBackend for GrantsMeanwhile {
+            fn run<'a>(&'a self, _request: BackendRequest) -> BackendFuture<'a, Result<serde_json::Value, String>> {
+                Box::pin(async move {
+                    let elevations = self.0.get().expect("elevations");
+                    let grant = GrantKey::new(A, None, "rnr_edited", "/w", "bypassPermissions");
+                    let generation = elevations.grant_generation(A, &grant.account, &grant.runner_id, "conv_1");
+                    assert!(elevations.grant(&grant, "conv_1", Elevation::Bypass, generation), "a yes during the write");
+                    Ok(serde_json::json!({}))
+                })
+            }
+        }
+        let ctx = Arc::new(InMemoryRuntimeContext::new());
+        ctx.register_deployment(A);
+        let scope = Arc::new(InMemoryScope::new());
+        scope.approve_browser(A, BROWSER);
+        let backend = Arc::new(GrantsMeanwhile(std::sync::OnceLock::new()));
+        let core = CommandCore::new(ctx.clone() as Arc<dyn RuntimeContext>, scope as Arc<dyn ScopeCheck>, backend.clone());
+        backend.0.set(Arc::clone(core.elevations())).ok();
+        let update: InnerCommand = serde_json::from_value(serde_json::json!({
+            "type": "runners.update", "runnerId": "rnr_edited", "commandId": "cmd_1",
+            "runner": { "type": "ollama", "name": "x", "models": ["m"], "baseUrl": "http://localhost:11434/v1" },
+            "clientRequestId": "req_1", "conversationId": "-", "generation": 0, "issuedAtMs": 1, "expectedRevision": null,
+        }))
+        .expect("runners.update");
+        core.handle(A, update, meta()).await;
+        assert_eq!(
+            core.elevations.level(&GrantKey::new(A, None, "rnr_edited", "/w", "bypassPermissions")),
+            Elevation::None
+        );
     }
 
     /// The revision and the conversation's ownership gate a feature command as they gate a base one.
