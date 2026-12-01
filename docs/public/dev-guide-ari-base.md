@@ -425,7 +425,7 @@ fn add_note(storage: &Storage, _caller: &ToolCaller<'_>, args: Value) -> Result<
 }
 ```
 
-- `run` gets the open store, who is asking (`ToolCaller`: `origin`, `conversation_id`, `turn_id`, `path`) and arguments the gate has already checked against the schema. `Ok` is the JSON the model reads; `Err` is a sentence the model reads and may act on.
+- `run` gets the open store, who is asking (`ToolCaller`: `origin`, `conversation_id`, `turn_id`, `path`, and `principal` — the account the conversation runs as, read by the gate from the conversation's start record; a host that acts as a server account uses this one, never the origin's "current" account) and arguments the gate has already checked against the schema. `Ok` is the JSON the model reads; `Err` is a sentence the model reads and may act on.
 - **The schema's root must be `"type": "object"`.** A tool whose root is anything else is not offered to any runner, and nothing fails: one log line names it. The same goes for a name outside `^[A-Za-z][A-Za-z0-9_-]{0,63}$`, a schema over 16 KiB, and a schema the gate's checker cannot load.
 - `write: true` for everything but a pure read: the gate asks in the permission box before each call. `preview` (optional) shows what the call would change (§6.2 limits).
 - **A write tool tells the windows itself.** The base does not know what a tool changed: the tool calls the feature's own hook after a write (notes: `super::changed()`, which runs what `lib.rs` set with `notes::on_change` — `tell_app_windows(…, notes::CHANGED_EVENT)`). Leave the call out and the screen keeps showing the old data.

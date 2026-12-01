@@ -177,6 +177,8 @@ impl ToolGate {
     /// The tools offered to this caller: the host's list, admitted and capped at 64 (plan §2.5).
     /// Empty when the origin has no host or the host cannot list.
     pub async fn list(&self, caller: &ToolCaller<'_>) -> Vec<ToolSpec> {
+        let account = conversation_account(self.ctx.as_ref(), caller);
+        let caller = &ToolCaller { principal: account.as_deref(), ..*caller };
         match super::resolve(self.ctx.as_ref(), caller.origin) {
             Some(host) => self.listed(&host, caller, false).await,
             None => Vec::new(),
@@ -185,6 +187,9 @@ impl ToolGate {
 
     /// Runs one call, or says why not. Never `Err`: every refusal is a result the model can read.
     pub async fn call(&self, caller: &ToolCaller<'_>, name: &str, args: Value, cancel: &Cancel) -> ToolOutcome {
+        // 0. The account is the conversation's, from its start record — not the path's.
+        let account = conversation_account(self.ctx.as_ref(), caller);
+        let caller = &ToolCaller { principal: account.as_deref(), ..*caller };
         // 1. The host the app gives this origin now.
         let Some(host) = super::resolve(self.ctx.as_ref(), caller.origin) else {
             return Refusal::NoTools.outcome();
@@ -238,6 +243,7 @@ impl ToolGate {
                         crate::runtime::feature_protocol::ToolCallSeen {
                             origin: caller.origin.to_string(),
                             conversation_id: caller.conversation_id.as_str().to_string(),
+                            principal: account.clone(),
                             tool: spec.name.as_str().to_string(),
                             arguments,
                             ok: outcome.ok,
@@ -580,6 +586,16 @@ impl ToolAccess for ToolGate {
 }
 
 /// **Tests only.** Lists and calls the resolved host with no check at all — no list membership, no
+
+/// The account `caller`'s conversation runs as, from its start record (`StartMeta::principal`, the
+/// gate's step 0). `None` for the app's own account and for a record that cannot be read.
+fn conversation_account(ctx: &dyn crate::runtime::context::RuntimeContext, caller: &ToolCaller<'_>) -> Option<String> {
+    crate::runtime::conversations::load_start(ctx, caller.origin, caller.conversation_id.as_str())
+        .ok()
+        .and_then(|start| start.principal)
+        .filter(|p| !p.is_empty())
+}
+
 /// schema, no limits, no approval. For testing what drives the gate (the loop) apart from the gate.
 #[cfg(any(test, feature = "test-support"))]
 pub struct UncheckedGate {
@@ -688,7 +704,7 @@ pub(crate) mod fixture {
             let gate = Arc::clone(&self.gate);
             tokio::spawn(async move {
                 let conversation: ConversationId = CONV.parse().expect("id");
-                let caller = ToolCaller { origin, conversation_id: &conversation, turn_id: "", path: CallPath::Proxy };
+                let caller = ToolCaller { origin, conversation_id: &conversation, turn_id: "", path: CallPath::Proxy, principal: None };
                 gate.call(&caller, name, args, &cancel).await
             })
         }
@@ -843,6 +859,15 @@ mod tests {
         let shared: SharedRuntime = f.ctx.clone();
         let gate = ToolGate::new(shared, Arc::clone(&f.elevations)).with_feature_protocol(Some(listening));
         f.gate = Arc::new(gate);
+        // The conversation's account (security review L6): the host and the feature are handed the
+        // start record's, whatever the path passed.
+        let start = crate::runtime::conversations::StartMeta {
+            runner_id: "r".into(),
+            mode: "default".into(),
+            principal: Some("account-a".into()),
+            ..Default::default()
+        };
+        crate::runtime::conversations::save_start(f.ctx.as_ref(), BUNDLED_ORIGIN, CONV, &start).expect("start");
 
         let answered = f.call_now(BUNDLED_ORIGIN, "list_items", json!({})).await;
         assert!(answered.ok);
@@ -855,6 +880,8 @@ mod tests {
         assert_eq!(heard[0].arguments, json!({}));
         assert!(heard[0].ok);
         assert_eq!(heard[0].text, answered.text, "the host's own answer, which the model also read");
+        assert_eq!(heard[0].principal.as_deref(), Some("account-a"), "the conversation's account");
+        assert_eq!(f.host.calls()[0].principal.as_deref(), Some("account-a"), "and the host's");
     }
 
     /// Rule 1. On the app's own screen (T1, baseline `Approve`) the chat's button approves a write;
@@ -1110,7 +1137,7 @@ mod tests {
         f.ctx.set_tool_host(BUNDLED_ORIGIN, None);
         assert_eq!(f.call_now(BUNDLED_ORIGIN, "list_items", json!({})).await.text, "No tools are available.");
         let conversation: ConversationId = CONV.parse().unwrap();
-        let caller = ToolCaller { origin: BUNDLED_ORIGIN, conversation_id: &conversation, turn_id: "", path: CallPath::Loop };
+        let caller = ToolCaller { origin: BUNDLED_ORIGIN, conversation_id: &conversation, turn_id: "", path: CallPath::Loop, principal: None };
         assert!(f.gate.list(&caller).await.is_empty());
         let other = ToolCaller { origin: SERVER, ..caller };
         assert!(f.gate.list(&other).await.is_empty());
@@ -1128,7 +1155,7 @@ mod tests {
         let shared: SharedRuntime = ctx.clone();
         let gate: Arc<dyn ToolAccess> = Arc::new(UncheckedGate::new(shared));
         let conversation: ConversationId = "conv_a".parse().expect("id");
-        let caller = ToolCaller { origin: "app://bundled", conversation_id: &conversation, turn_id: "turn_a", path: CallPath::Loop };
+        let caller = ToolCaller { origin: "app://bundled", conversation_id: &conversation, turn_id: "turn_a", path: CallPath::Loop, principal: None };
         assert_eq!(gate.list(&caller).await.len(), 1);
         let outcome = gate.call(&caller, "add_item", json!({}), &Cancel::new()).await;
         assert!(outcome.ok, "{outcome:?}");

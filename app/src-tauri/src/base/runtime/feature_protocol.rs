@@ -135,6 +135,8 @@ pub trait FeatureProtocol: Send + Sync {
 pub struct ToolCallSeen {
     pub origin: String,
     pub conversation_id: String,
+    /// The account the conversation runs as (`ToolCaller::principal`), as the gate read it.
+    pub principal: Option<String>,
     /// The host's own name for the tool.
     pub tool: String,
     pub arguments: Value,

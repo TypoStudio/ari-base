@@ -2128,6 +2128,7 @@ async fn asks_about_own_tool(
         conversation_id: &conversation,
         turn_id: "",
         path: super::toolhost::CallPath::Proxy,
+        principal: None,
     };
     let listed = gate.list(&caller).await;
     own_listed_tool(tool, &alias, listed.iter().map(|t| t.name.as_str()))

@@ -98,7 +98,7 @@ pub(crate) async fn run(
     events: &mut dyn LoopEvents,
     cancel: &Cancel,
 ) -> LoopOutcome {
-    let caller = ToolCaller { origin: turn.origin, conversation_id: turn.conversation_id, turn_id: turn.turn_id, path: CallPath::Loop };
+    let caller = ToolCaller { origin: turn.origin, conversation_id: turn.conversation_id, turn_id: turn.turn_id, path: CallPath::Loop, principal: None };
     let mut offered: Vec<ToolSpec> = if turn.offer_tools { gate.list(&caller).await } else { Vec::new() };
     offered.truncate(limits::TOOLS_OFFERED);
 

@@ -296,7 +296,7 @@ impl LaunchGate for Bound {
             let Some(conversation) = self.conversation() else {
                 return Vec::new();
             };
-            let caller = ToolCaller { origin: &self.0.origin, conversation_id: &conversation, turn_id: "", path: CallPath::Proxy };
+            let caller = ToolCaller { origin: &self.0.origin, conversation_id: &conversation, turn_id: "", path: CallPath::Proxy, principal: None };
             self.0.gate.list(&caller).await
         })
     }
@@ -306,7 +306,7 @@ impl LaunchGate for Bound {
             let Some(conversation) = self.conversation() else {
                 return Refusal::NoTools.outcome();
             };
-            let caller = ToolCaller { origin: &self.0.origin, conversation_id: &conversation, turn_id: "", path: CallPath::Proxy };
+            let caller = ToolCaller { origin: &self.0.origin, conversation_id: &conversation, turn_id: "", path: CallPath::Proxy, principal: None };
             self.0.gate.call(&caller, name, arguments, &self.0.cancel).await
         })
     }

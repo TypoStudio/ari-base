@@ -137,7 +137,7 @@ async fn real_server_initialize_list_write_read_validation_and_fresh_mcp_tokens(
     let mut server = RealServer::start().await;
     let host = mcp_host(&server.origin, server.tokens.clone()).unwrap();
     let conversation: ConversationId = "conv_a".parse().unwrap();
-    let caller = ToolCaller { origin: "app://bundled", conversation_id: &conversation, turn_id: "", path: CallPath::Loop };
+    let caller = ToolCaller { origin: "app://bundled", conversation_id: &conversation, turn_id: "", path: CallPath::Loop, principal: None };
     let token = GateToken::for_tests();
     let tools = host.list(&caller).await.unwrap();
     assert_eq!(
@@ -215,7 +215,7 @@ async fn real_server_refuses_a_web_audience_token_on_mcp() {
     });
     let host = mcp_host(&server.origin, wrong).unwrap();
     let conversation: ConversationId = "conv_a".parse().unwrap();
-    let caller = ToolCaller { origin: "app://bundled", conversation_id: &conversation, turn_id: "", path: CallPath::Loop };
+    let caller = ToolCaller { origin: "app://bundled", conversation_id: &conversation, turn_id: "", path: CallPath::Loop, principal: None };
     assert_eq!(host.list(&caller).await, Err(ToolError::Unavailable));
     server.stop().await;
 }
@@ -228,7 +228,7 @@ async fn the_tool_host_trait_admits_the_real_list_and_calls_the_fixed_endpoint()
     let mut server = RealServer::start().await;
     let host: Arc<dyn ToolHost> = mcp_host(&server.origin, server.tokens.clone()).unwrap();
     let conversation: ConversationId = "conv_a".parse().unwrap();
-    let caller = ToolCaller { origin: "app://bundled", conversation_id: &conversation, turn_id: "", path: CallPath::Loop };
+    let caller = ToolCaller { origin: "app://bundled", conversation_id: &conversation, turn_id: "", path: CallPath::Loop, principal: None };
     let tools = host.list(&caller).await.unwrap();
     let flags: Vec<(&str, bool)> = tools.iter().map(|t| (t.name.as_str(), t.write)).collect();
     assert_eq!(flags, [("list_notes", false), ("add_note", true)]);
