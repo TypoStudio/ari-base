@@ -110,6 +110,38 @@ pub trait FeatureProtocol: Send + Sync {
     fn spec(&self, type_name: &str) -> Option<&FeatureCommandSpec> {
         self.commands().iter().find(|spec| spec.type_name == type_name)
     }
+
+    /// Work the feature is running outside any conversation turn right now — work it took on itself
+    /// — counted on the tray's "running" row and in its busy indicator. `0` by default.
+    fn running_work(&self) -> usize {
+        0
+    }
+
+    /// 전체 작업 중단 (stop all work): ends the work [`running_work`](Self::running_work) counts,
+    /// beside the sessions the base stops. Answers how many it ended.
+    fn stop_all_work(&self) -> BackendFuture<'static, usize> {
+        Box::pin(async { 0 })
+    }
+
+    /// Hears one tool call a conversation made through its origin's tool host, after the host
+    /// answered (`toolhost::gate`). For follow-up work the feature owes the result — never to change
+    /// what the model reads, which has already been decided. Called on the call's own task; a
+    /// feature that needs to do more than look spawns its own.
+    fn after_tool_call(&self, _ctx: Arc<dyn RuntimeContext>, _call: ToolCallSeen) {}
+}
+
+/// A tool call [`FeatureProtocol::after_tool_call`] hears about.
+#[derive(Debug, Clone)]
+pub struct ToolCallSeen {
+    pub origin: String,
+    pub conversation_id: String,
+    /// The host's own name for the tool.
+    pub tool: String,
+    pub arguments: Value,
+    /// Whether the host answered the call as done, and its answer as the host gave it (before the
+    /// gate bounds what the model reads).
+    pub ok: bool,
+    pub text: String,
 }
 
 /// Names the table, so a value that carries a feature's protocol (`commands::BackendRequest`) can
@@ -133,6 +165,10 @@ pub struct FeatureRequest {
     pub browser_key_id: String,
     /// Whether a browser on this computer asked (`commands::CommandMeta::local`).
     pub local: bool,
+    /// The account the sending page acts as (`ScopeCheck::principal`) — what a control command
+    /// about one account's own things (its work, its queue) is scoped by. `None` for a scope that
+    /// records no accounts.
+    pub principal: Option<String>,
     /// What the sending page holds in the command's conversation (S-01) when it runs.
     pub elevation: Elevation,
     /// Whether the origin takes new work right now: not paused and its lease active. The gate

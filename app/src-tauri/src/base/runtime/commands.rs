@@ -1424,6 +1424,7 @@ impl CommandCore {
             command: command.clone(),
             browser_key_id: browser_key_id.to_string(),
             local,
+            principal: self.scope.principal(deployment_id, browser_key_id),
             elevation,
             new_work_allowed: !self.pauses.is_paused(deployment_id)
                 && self
@@ -1704,7 +1705,7 @@ fn elevation_question(
 /// `text` on one line for the question: control characters dropped, runs of whitespace made one
 /// space (the window splits rows on a tab or two spaces), invisible format characters (bidi
 /// controls, zero-width, BOM, tags) removed outright, and at most `max` characters.
-fn one_line(text: &str, max: usize) -> String {
+pub fn one_line(text: &str, max: usize) -> String {
     let cleaned: String = text
         .chars()
         .filter(|c| !is_format_char(*c))
@@ -1974,8 +1975,9 @@ impl RuntimeBackend {
     }
 
     /// Records the join in both places. The row is the truth; the map is the copy that costs no
-    /// query on the hot path.
-    fn join(&self, deployment_id: &str, conversation_id: &str, session_id: &str) {
+    /// query on the hot path. Public for a feature that opens a session for a conversation of its
+    /// own making (work it took from a queue) and binds the two the same way.
+    pub fn join(&self, deployment_id: &str, conversation_id: &str, session_id: &str) {
         self.session_ids.lock().expect("session map lock").insert(
             (deployment_id.to_string(), conversation_id.to_string()),
             session_id.to_string(),

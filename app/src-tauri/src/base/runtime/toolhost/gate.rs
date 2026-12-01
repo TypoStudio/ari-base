@@ -79,6 +79,9 @@ pub struct ToolGate {
     waiting: Mutex<HashMap<String, Waiter>>,
     /// Per `(origin, conversation)`: the rate window and what is open now.
     usage: Mutex<HashMap<(String, String), Usage>>,
+    /// The app feature's protocol, told of every answered call (`FeatureProtocol::after_tool_call`).
+    /// The app's own by default.
+    feature: Option<&'static dyn crate::runtime::feature_protocol::FeatureProtocol>,
 }
 
 struct Waiter {
@@ -158,7 +161,17 @@ impl ToolGate {
             lists: Mutex::new(HashMap::new()),
             waiting: Mutex::new(HashMap::new()),
             usage: Mutex::new(HashMap::new()),
+            feature: crate::feature::app().protocol,
         }
+    }
+
+    /// Puts another feature's protocol in place of the app's — for a test of the seam.
+    pub fn with_feature_protocol(
+        mut self,
+        feature: Option<&'static dyn crate::runtime::feature_protocol::FeatureProtocol>,
+    ) -> ToolGate {
+        self.feature = feature;
+        self
     }
 
     /// The tools offered to this caller: the host's list, admitted and capped at 64 (plan §2.5).
@@ -205,6 +218,7 @@ impl ToolGate {
         }
         // 8. The call itself, within the tool's time and the turn's cancel.
         let token = GateToken::new();
+        let heard = self.feature.map(|feature| (feature, args.clone()));
         let run = tokio::time::timeout(spec.timeout, host.call(&token, caller, &spec.name, args));
         let answer = tokio::select! {
             biased;
@@ -216,6 +230,21 @@ impl ToolGate {
             Ok(Err(error)) => host_failed(&error),
             // 9. What the model receives.
             Ok(Ok(outcome)) => {
+                // The app's feature hears what the host answered, after the fact: it cannot change
+                // what the model reads.
+                if let Some((feature, arguments)) = heard {
+                    feature.after_tool_call(
+                        Arc::clone(&self.ctx),
+                        crate::runtime::feature_protocol::ToolCallSeen {
+                            origin: caller.origin.to_string(),
+                            conversation_id: caller.conversation_id.as_str().to_string(),
+                            tool: spec.name.as_str().to_string(),
+                            arguments,
+                            ok: outcome.ok,
+                            text: outcome.text.clone(),
+                        },
+                    );
+                }
                 let mut bounded = limits::bound_result(outcome.ok, &outcome.text);
                 bounded.truncated |= outcome.truncated;
                 bounded
@@ -788,6 +817,44 @@ mod tests {
         assert!(!f.call_now(BUNDLED_ORIGIN, "add_item", json!({})).await.ok, "past the schema nothing is asked");
         assert!(f.pending(BUNDLED_ORIGIN).is_empty(), "a read asks nobody");
         assert_eq!(WRITES.load(Ordering::SeqCst), 1);
+    }
+
+    /// The app feature hears each answered call — its origin, conversation, tool, arguments and the
+    /// host's answer — after the host answered, and nothing about a call the gate refused or a host
+    /// that failed. What it hears changes nothing the model reads.
+    #[tokio::test]
+    async fn the_feature_hears_each_answered_call_after_the_host() {
+        use crate::runtime::feature_protocol::{FeatureCommandSpec, FeatureProtocol, FeatureRequest, ToolCallSeen};
+        use std::sync::Mutex as StdMutex;
+        struct Listening(StdMutex<Vec<ToolCallSeen>>);
+        impl FeatureProtocol for Listening {
+            fn commands(&self) -> &[FeatureCommandSpec] {
+                &[]
+            }
+            fn run(&self, _ctx: Arc<dyn RuntimeContext>, _request: FeatureRequest) -> crate::runtime::commands::BackendFuture<'static, Result<Value, String>> {
+                Box::pin(async { Err("no commands".to_string()) })
+            }
+            fn after_tool_call(&self, _ctx: Arc<dyn RuntimeContext>, call: ToolCallSeen) {
+                self.0.lock().unwrap().push(call);
+            }
+        }
+        let listening: &'static Listening = Box::leak(Box::new(Listening(StdMutex::new(Vec::new()))));
+        let mut f = fixture(BUNDLED_ORIGIN, "default");
+        let shared: SharedRuntime = f.ctx.clone();
+        let gate = ToolGate::new(shared, Arc::clone(&f.elevations)).with_feature_protocol(Some(listening));
+        f.gate = Arc::new(gate);
+
+        let answered = f.call_now(BUNDLED_ORIGIN, "list_items", json!({})).await;
+        assert!(answered.ok);
+        assert!(!f.call_now(BUNDLED_ORIGIN, "no_such_tool", json!({})).await.ok);
+        assert!(!f.call_now(BUNDLED_ORIGIN, "add_item", json!({})).await.ok, "refused by the schema");
+
+        let heard = listening.0.lock().unwrap().clone();
+        assert_eq!(heard.len(), 1, "only the call the host answered: {heard:?}");
+        assert_eq!((heard[0].origin.as_str(), heard[0].conversation_id.as_str(), heard[0].tool.as_str()), (BUNDLED_ORIGIN, CONV, "list_items"));
+        assert_eq!(heard[0].arguments, json!({}));
+        assert!(heard[0].ok);
+        assert_eq!(heard[0].text, answered.text, "the host's own answer, which the model also read");
     }
 
     /// Rule 1. On the app's own screen (T1, baseline `Approve`) the chat's button approves a write;

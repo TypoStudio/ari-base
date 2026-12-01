@@ -77,6 +77,22 @@ impl Workspace {
         self.root.is_some()
     }
 
+    /// A workspace that was never stored, for a unit test of code that reads one.
+    #[cfg(test)]
+    pub fn for_test(key: &str, root: Option<PathBuf>, default_runner_id: Option<&str>, default_model: Option<&str>) -> Workspace {
+        Workspace {
+            workspace_id: format!("wks_{}", key.replace(['/', ' '], "_")),
+            deployment_id: "https://test.invalid".into(),
+            key: key.into(),
+            root,
+            default_runner_id: default_runner_id.map(str::to_string),
+            default_model: default_model.map(str::to_string),
+            extra_prompt: None,
+            default_effort: None,
+            registered_at: String::new(),
+        }
+    }
+
     /// One entry of `workspace.list` (§3.2), for a browser that is **not** on this computer.
     ///
     /// No `root` and no `extraPrompt`: the first is the remote absolute path design §5 withholds,

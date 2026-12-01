@@ -383,7 +383,11 @@ pub async fn deployments_remove(
     let ctx = runtime.inner().clone();
     origins::remove(ctx.as_ref(), &deployment_id).await?;
     // The row's cascade took the stored rows. What is in memory goes now, not at the next start:
-    // an attached window or an open browser session would keep working.
+    // an attached window or an open browser session would keep working, and so would what this
+    // computer granted the origin's pages (S-01).
+    if let Some(lifecycle) = app.try_state::<std::sync::Arc<crate::auth::Lifecycle>>() {
+        lifecycle.origin_removed(&deployment_id);
+    }
     if let Some(handle) = app.try_state::<LocalTransportHandle>() {
         let transport = handle.transport();
         crate::shell::agent_window::end_origin_on(transport, &deployment_id);
@@ -429,6 +433,9 @@ pub async fn deployments_clear_history(
 #[cfg(feature = "standalone")]
 pub(crate) async fn forget_deployment(app: &AppHandle, ctx: &SharedRuntime, deployment_id: &str) {
     if origins::remove(ctx.as_ref(), deployment_id).await.is_ok() {
+        if let Some(lifecycle) = app.try_state::<std::sync::Arc<crate::auth::Lifecycle>>() {
+            lifecycle.origin_removed(deployment_id);
+        }
         if let Some(handle) = app.try_state::<LocalTransportHandle>() {
             crate::shell::agent_window::end_origin_on(handle.transport(), deployment_id);
             handle.transport().sessions.revoke_deployment(deployment_id);

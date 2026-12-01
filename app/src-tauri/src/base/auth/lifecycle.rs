@@ -140,6 +140,13 @@ impl Lifecycle {
         *self.elevations.lock().expect("lifecycle lock") = Some(elevations);
     }
 
+    /// S-01: what this computer granted to an origin's pages ends when the origin is removed.
+    pub fn origin_removed(&self, deployment_id: &str) {
+        if let Some(elevations) = self.elevations.lock().expect("lifecycle lock").as_ref() {
+            elevations.end_origin(deployment_id);
+        }
+    }
+
     /// The pause table, for the guard and the command core to be built from.
     pub fn pauses(&self) -> &Arc<PausedDeployments> {
         &self.pauses
@@ -388,6 +395,25 @@ mod tests {
         h.lifecycle.abort_all_work().await;
         assert_eq!(elevations.level(A, "conv_a", "/w", "default"), Elevation::None);
         assert_eq!(elevations.level(B, "conv_b", "/w", "default"), Elevation::None);
+    }
+
+    /// S-01: removing an origin ends its grants and no other origin's — and a question of it that was
+    /// on screen while it was removed grants nothing when answered.
+    #[tokio::test]
+    async fn removing_an_origin_ends_its_elevations() {
+        use crate::runtime::permissions::{Elevation, Elevations};
+        let h = harness(FakeSessions::with_session(A, "s1"));
+        let elevations = Arc::new(Elevations::new());
+        assert!(elevations.grant(A, "conv_a", Elevation::Approve, "/w", "default", elevations.generation(A, "conv_a")));
+        assert!(elevations.grant(B, "conv_b", Elevation::Approve, "/w", "default", elevations.generation(B, "conv_b")));
+        let asked_before = elevations.generation(A, "conv_c");
+        h.lifecycle.set_elevations(Arc::clone(&elevations));
+
+        h.lifecycle.origin_removed(A);
+        assert_eq!(elevations.level(A, "conv_a", "/w", "default"), Elevation::None);
+        assert_eq!(elevations.level(B, "conv_b", "/w", "default"), Elevation::Approve);
+        assert!(!elevations.grant(A, "conv_c", Elevation::Approve, "/w", "default", asked_before), "a yes to a question asked before");
+        assert!(elevations.grant(A, "conv_c", Elevation::Approve, "/w", "default", elevations.generation(A, "conv_c")), "a new question may grant");
     }
 
     /// 전체 작업 중단 stops work everywhere and changes no connection status — it is the separate

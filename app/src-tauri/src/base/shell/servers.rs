@@ -1689,6 +1689,36 @@ pub async fn open_deep_link(app: &tauri::AppHandle, target: &str) -> Result<(), 
     Ok(())
 }
 
+/// Show `target` without moving a page the user is working in, in answer to a link someone else's
+/// page may have made: a server window already on that address's origin and path, or the picker,
+/// takes it; otherwise it opens in a new tab beside the front window. Only confirmed servers, as
+/// for [`open_deep_link`]. Answers the label of the window it is shown in.
+pub async fn open_link_beside(app: &tauri::AppHandle, target: &str) -> Result<String, String> {
+    let (normalized, origin) = link_target(app, target).await?;
+    let path = Url::parse(&normalized).map(|u| u.path().to_string()).unwrap_or_default();
+    let reusable = shell_windows(app)
+        .into_iter()
+        .filter(|w| is_server_window(w.label()))
+        .find(|w| loaded_url(w).is_some_and(|u| u.origin().ascii_serialization() == origin && u.path() == path))
+        .or_else(|| app.get_webview_window(MAIN_LABEL).filter(|w| link_may_replace(loaded_url(w).as_ref())));
+    let window = match reusable {
+        Some(window) => {
+            connect(app, &window, &normalized).await?;
+            window
+        }
+        None => {
+            let group = front_server_window(app).and_then(|w| tab_group_of(&w));
+            let label = open_window(app, Some(normalized), group.is_some(), group).await?;
+            app.get_webview_window(&label)
+                .ok_or_else(|| format!("창을 찾을 수 없습니다: {label}"))?
+        }
+    };
+    let _ = window.show();
+    let _ = window.unminimize();
+    let _ = window.set_focus();
+    Ok(window.label().to_string())
+}
+
 /// The server a window is showing, or None while it is on the picker.
 pub fn window_origin(window: &tauri::WebviewWindow) -> Option<String> {
     loaded_url(window)

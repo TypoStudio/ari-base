@@ -298,7 +298,12 @@ pub fn stop_all_work(app: &AppHandle) {
     };
     tauri::async_runtime::spawn(async move {
         let report = lifecycle.abort_all_work().await;
-        eprintln!("[relay] 전체 작업 중단: 세션 {}", report.sessions_stopped);
+        // The work the app's feature runs outside any conversation turn.
+        let feature_work = match crate::feature::app().protocol {
+            Some(feature) => feature.stop_all_work().await,
+            None => 0,
+        };
+        eprintln!("[relay] 전체 작업 중단: 세션 {}, 작업 {feature_work}", report.sessions_stopped);
     });
 }
 

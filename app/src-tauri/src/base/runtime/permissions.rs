@@ -207,6 +207,8 @@ struct ElevationState {
     granted: HashMap<(String, String), (Elevation, String, String)>,
     /// How many times each conversation's elevation was ended, and every one's at once.
     ended: HashMap<(String, String), u64>,
+    /// How many times every elevation of one deployment was ended at once (its origin removed).
+    ended_origin: HashMap<String, u64>,
     ended_all: u64,
     /// The last refusal per deployment: the level that was refused and when.
     refused: HashMap<String, (Elevation, Instant)>,
@@ -226,6 +228,15 @@ impl Drop for Asking {
         if let Ok(mut s) = self.table.state.lock() {
             s.asking.remove(&self.deployment_id);
         }
+    }
+}
+
+impl ElevationState {
+    /// How many times `(deployment_id, conversation_id)`'s elevation was ended, by any of the ways.
+    fn generation(&self, deployment_id: &str, conversation_id: &str) -> u64 {
+        self.ended_all
+            + self.ended_origin.get(deployment_id).copied().unwrap_or(0)
+            + self.ended.get(&key(deployment_id, conversation_id)).copied().unwrap_or(0)
     }
 }
 
@@ -260,9 +271,7 @@ impl Elevations {
     /// [`end_all`](Elevations::end_all)). Read before the question goes up and handed back to
     /// [`grant`](Elevations::grant).
     pub fn generation(&self, deployment_id: &str, conversation_id: &str) -> u64 {
-        self.state.lock().map_or(u64::MAX, |s| {
-            s.ended_all + s.ended.get(&key(deployment_id, conversation_id)).copied().unwrap_or(0)
-        })
+        self.state.lock().map_or(u64::MAX, |s| s.generation(deployment_id, conversation_id))
     }
 
     /// Records a yes for `folder`, unless the conversation's elevation was ended since `generation`
@@ -280,10 +289,10 @@ impl Elevations {
         let Ok(mut s) = self.state.lock() else {
             return false;
         };
-        let key = key(deployment_id, conversation_id);
-        if s.ended_all + s.ended.get(&key).copied().unwrap_or(0) != generation {
+        if s.generation(deployment_id, conversation_id) != generation {
             return false;
         }
+        let key = key(deployment_id, conversation_id);
         let held = match s.granted.get(&key) {
             Some((held, granted_in, granted_mode)) if granted_in == folder && granted_mode == mode => (*held).max(level),
             _ => level,
@@ -332,6 +341,15 @@ impl Elevations {
             let key = key(deployment_id, conversation_id);
             s.granted.remove(&key);
             *s.ended.entry(key).or_insert(0) += 1;
+        }
+    }
+
+    /// Ends every elevation of one deployment — its origin was removed (`Lifecycle::origin_removed`).
+    /// A question of it still on screen grants nothing when answered. Its refusal stays.
+    pub fn end_origin(&self, deployment_id: &str) {
+        if let Ok(mut s) = self.state.lock() {
+            s.granted.retain(|(deployment, _), _| deployment != deployment_id);
+            *s.ended_origin.entry(deployment_id.to_string()).or_insert(0) += 1;
         }
     }
 
