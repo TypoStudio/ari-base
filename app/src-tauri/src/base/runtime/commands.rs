@@ -2381,6 +2381,28 @@ impl CommandBackend for RuntimeBackend {
             let command_id = request.command.common().command_id.to_string();
             let elevation = request.elevation;
             let principal = request.principal;
+            // A start runs as the account its row was filed under, in the same write that created
+            // it (`turns::create_started`) — not as whatever the sending key's approval says now
+            // (second security review L5): an approval revoked while the start was on its way
+            // would otherwise record no account, and the conversation would be the app's own. A
+            // different account now is a failed start.
+            let principal = match &request.command {
+                InnerCommand::ConversationStart(_) => {
+                    let filed = super::conversations::load_start(self.ctx.as_ref(), &deployment, &conversation)
+                        .map_err(|e| e.to_string())?
+                        .principal;
+                    if super::permissions::account_of(filed.as_deref())
+                        != super::permissions::account_of(principal.as_deref())
+                    {
+                        return Err(coded_rejection(
+                            reject::RUNTIME,
+                            "대화를 시작하는 사이에 이 화면의 계정 승인이 바뀌었습니다. 다시 시작하세요.",
+                        ));
+                    }
+                    filed
+                }
+                _ => principal,
+            };
             // Uploads sent on the control conversation are kept per account (security review M1).
             let bucket = super::attachments::bucket_of(&conversation, principal.as_deref());
             let feature = request.feature;
@@ -4509,6 +4531,22 @@ mod tests {
             },
         )
         .unwrap();
+        // The row's start record names its account, as the core files it (`turns::create_started`).
+        let filed = super::super::conversations::StartMeta { principal: Some("u_alice".into()), ..Default::default() };
+        super::super::conversations::save_start(ctx.as_ref(), A, "conv_1", &filed).unwrap();
+        // Second security review L5: a start whose key acts as another account by now fails, and
+        // the record keeps the account it was filed under.
+        let IncomingCommand::Base(start) = board_start("cmd_0") else { unreachable!() };
+        let moved = BackendRequest { principal: Some("u_bob".into()), ..board_request(start, Some(&BOARD)) };
+        let refused = backend.run(moved).await.unwrap_err();
+        assert!(refused.contains(reject::RUNTIME), "{refused}");
+        let IncomingCommand::Base(start) = board_start("cmd_0") else { unreachable!() };
+        let revoked = BackendRequest { principal: None, ..board_request(start, Some(&BOARD)) };
+        assert!(backend.run(revoked).await.is_err(), "an approval gone by now is not the app's own account");
+        assert_eq!(
+            super::super::conversations::load_start(ctx.as_ref(), A, "conv_1").unwrap().principal.as_deref(),
+            Some("u_alice")
+        );
         let IncomingCommand::Base(start) = board_start("cmd_1") else { unreachable!() };
         let started = backend.run(board_request(start, Some(&BOARD))).await.expect("started");
         assert_eq!(started["call"], "Start");
