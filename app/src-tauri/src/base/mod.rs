@@ -9,9 +9,14 @@ pub mod commands_settings;
 pub mod feature;
 pub mod auth;
 pub mod crypto;
+pub mod download;
 pub mod http;
 /// RLY-5-6 — the four numbers design §9 gates the rollout on. In-process, counts only.
 pub mod logbuf;
+/// The optional `localmodel` module (Cargo feature, `brand.json` `modules`): not compiled at all
+/// without it.
+#[cfg(feature = "localmodel")]
+pub mod localmodel;
 pub mod metrics;
 pub mod runtime;
 pub mod shell;

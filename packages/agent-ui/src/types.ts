@@ -267,6 +267,8 @@ export interface AccountView {
   test?: { state: 'testing' } | { state: 'done'; ok: boolean; detail: string }
   /** The app keeps this account's own config directory (P4 plan §5.2). */
   managed?: boolean
+  /** The app keeps this account whole: the list offers no edit, rename, models, key, prices, tools or remove. */
+  fixed?: boolean
   /** Signed in to the provider; absent = not known (shown only when set). */
   signedIn?: boolean
   /** The provider said a limit was reached, until a turn succeeds again (P4 plan §5.6). */

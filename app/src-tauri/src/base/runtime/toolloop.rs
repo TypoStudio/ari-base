@@ -310,6 +310,9 @@ impl ToolSupport {
 /// Whether this runner's turns on `model` are offered tools (§2.2): Anthropic's API always; Ollama
 /// and LM Studio as their server says of the model; any other server only by the account's switch.
 pub(crate) async fn tool_support(runner: &HttpRunner, model: &str) -> ToolSupport {
+    if let Some(source) = super::managed_http::source(&runner.r#type) {
+        return ToolSupport::PerModel(source.takes_tools(model));
+    }
     match runner.r#type.as_str() {
         "anthropic" if super::runners::anthropic_vendor(runner) => ToolSupport::Always,
         "ollama" | "lmstudio" => ToolSupport::PerModel(super::providers::capability::model_takes_tools(runner, model).await),
@@ -323,6 +326,7 @@ pub(crate) async fn tool_support(runner: &HttpRunner, model: &str) -> ToolSuppor
 /// 쓰지 못합니다" instead of the model apologising.
 pub fn tools_projection(runner: &HttpRunner) -> &'static str {
     match runner.r#type.as_str() {
+        kind if super::managed_http::source(kind).is_some() => "per-model",
         "anthropic" if super::runners::anthropic_vendor(runner) => "always",
         "ollama" | "lmstudio" => "per-model",
         _ if runner.account.as_ref().and_then(|a| a.tools) == Some(super::accounts::model::Tools::On) => "opt-in",

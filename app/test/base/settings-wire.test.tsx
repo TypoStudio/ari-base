@@ -2,6 +2,7 @@
 // and the sealed transport answering the way the Rust side does: masked rows, `accounts_set_prices`
 // replacing the whole map, `workspace.set-defaults` keeping an absent field and clearing an empty one.
 // The fake API is richer than the wire, so these properties are checked here and not over it.
+import { chooseFromRowMenu } from './rowMenu'
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { describe, expect, it, vi } from 'vitest'
 import { LocalRelayTransport } from '@ari/agent-client'
@@ -86,7 +87,7 @@ async function openAccounts() {
 
 async function openPrices() {
   const item = screen.getAllByText('Paid API')[0]!.closest('li') as HTMLElement
-  fireEvent.click(within(item).getByRole('button', { name: 'Prices' }))
+  await chooseFromRowMenu('Prices', item)
   return screen.findByRole('dialog')
 }
 
@@ -110,8 +111,9 @@ it('does not retain stale limits when the status refresh returns no quota', asyn
   fake.api.accountStatus = async () => account
   render(<App api={fake.api} lang="en" screen="settings" />)
   fireEvent.click(await screen.findByRole('button', { name: 'AI agents' }))
-  await screen.findByText('Usage limit information unavailable')
-  expect(screen.queryByText(/old · 22%/)).toBeNull()
+  await screen.findAllByText('Subscription')
+  await waitFor(() => expect(screen.queryByText(/old · 22%/)).toBeNull())
+  expect(screen.queryByText(/Usage limit/)).toBeNull()
 })
 
 describe('model prices over the real adapters', () => {

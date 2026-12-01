@@ -115,6 +115,7 @@ mod tests {
             api_key: None,
             models: vec![],
             account: None,
+            socket: None,
         }
     }
 

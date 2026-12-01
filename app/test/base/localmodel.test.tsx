@@ -1,0 +1,412 @@
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
+import { describe, expect, it, vi } from 'vitest'
+import { App, type ScreenName } from '../../src/base/App'
+import type { LocalModelStatus } from '../../src/base/platform/dto'
+import { createFakeApi, type FakeState } from '../../src/base/platform/fake'
+import { accountView } from '../../src/base/platform/accounts'
+import { errorText } from '../../src/base/ui'
+import { AccountSettings, AgentUiI18nProvider } from '@ari/agent-ui'
+import { setModules } from './modules'
+
+function show(page: ScreenName, state: FakeState = 'empty', modules: ('localmodel')[] = ['localmodel']) {
+  setModules(modules)
+  const fake = createFakeApi({ lang: 'en', state, stepMs: 0 })
+  render(<App api={fake.api} lang="en" screen={page} />)
+  return fake
+}
+const settings = async (state: FakeState, patch?: Partial<LocalModelStatus>) => {
+  setModules(['localmodel'])
+  const f = createFakeApi({ lang: 'en', state, stepMs: 0 })
+  if (patch) f.setLocalModel(patch)
+  const status = vi.fn(f.api.localModelStatus)
+  render(<App api={{ ...f.api, localModelStatus: status }} lang="en" screen="settings" />)
+  fireEvent.click(await screen.findByRole('button', { name: 'AI agents' }))
+  return Object.assign(f, { status })
+}
+const card = async () => within((await screen.findByText('Built-in model')).closest('.stack') as HTMLElement)
+
+describe('built-in model settings section', () => {
+  it('is absent when the module is off', async () => {
+    const f = show('settings', 'empty', [])
+    fireEvent.click(await screen.findByRole('button', { name: 'AI agents' }))
+    await screen.findByText('AI agents', { selector: 'h2, h3' }).catch(() => {})
+    expect(screen.queryByText('Built-in model')).toBeNull()
+    expect(f.calls).toEqual([])
+  })
+  it('shows the size before the click, then downloads the chosen model', async () => {
+    const f = await settings('empty')
+    await screen.findByText('Built-in model')
+    const row = within(await screen.findByRole('group', { name: 'Gemma 4 E4B' }))
+    const button = row.getByRole('button', { name: 'Download' })
+    expect(row.getByText('Size')).toBeTruthy()
+    expect(row.getByText('5.5 GB')).toBeTruthy()
+    expect(row.queryByText(/licen[cs]e|Apache/i)).toBeNull()
+    expect(screen.getByText(/Free disk: 214\.7 GB/)).toBeTruthy()
+    fireEvent.click(screen.getByText('Licenses'))
+    expect(await screen.findByText('llama.cpp — MIT')).toBeTruthy()
+    fireEvent.click(screen.getByRole('button', { name: 'Gemma 4 E4B — Apache-2.0' }))
+    await waitFor(() => expect(f.calls).toContainEqual({ name: 'openLink', args: expect.stringContaining('huggingface') }))
+    fireEvent.click(button)
+    await screen.findByRole('button', { name: 'Pause' })
+    expect(f.calls).toContainEqual({ name: 'localModelDownload', args: 'gemma-4-e4b' })
+  })
+  it('says why when the computer is unsupported, with no buttons', async () => {
+    const f = show('settings', 'empty')
+    f.setLocalModel({ supported: false, reason: 'Needs Apple Silicon.', phase: { state: 'unsupported' } })
+    cleanup()
+    render(<App api={f.api} lang="en" screen="settings" />)
+    fireEvent.click(await screen.findByRole('button', { name: 'AI agents' }))
+    await screen.findByText('Needs Apple Silicon.')
+    expect(screen.queryByRole('button', { name: /Download/ })).toBeNull()
+  })
+  it('shows progress while downloading, polls only then, and pauses', async () => {
+    const f = await settings('installing')
+    await screen.findByText('Downloading the model')
+    expect(screen.getByText('39%')).toBeTruthy()
+    expect(screen.getByText(/2\.1 GB \/ 5\.5 GB/)).toBeTruthy()
+    const status = f.status
+    status.mockClear()
+    await waitFor(() => expect(status.mock.calls.length).toBeGreaterThanOrEqual(1), { timeout: 2500 })
+    expect(screen.queryByRole('button', { name: 'Cancel' })).toBeNull()
+    fireEvent.click(screen.getByRole('button', { name: 'Pause' }))
+    await screen.findByText('Download paused', { exact: false })
+    expect(screen.getByText(/2\.1 GB \/ 5\.5 GB received/)).toBeTruthy()
+    await act(async () => void (await new Promise((r) => setTimeout(r, 50)))) // the one read when polling stops
+    status.mockClear()
+    await act(async () => void (await new Promise((r) => setTimeout(r, 1300))))
+    expect(status).not.toHaveBeenCalled()
+    expect(f.calls.map((c) => c.name)).toContain('localModelCancel')
+  })
+  it('stops a running model and asks before removing it', async () => {
+    const f = await settings('running')
+    await screen.findAllByText('Gemma 4 E4B')
+    expect(screen.getByText('Running')).toBeTruthy()
+    fireEvent.click((await card()).getByRole('button', { name: 'Stop' }))
+    await screen.findByText('Ready')
+    expect(f.calls.map((c) => c.name)).toContain('localModelStop')
+    fireEvent.click((await card()).getByRole('button', { name: 'Remove' }))
+    await screen.findByText('Remove the built-in model?')
+    expect(screen.getByText(/The model file is deleted/)).toBeTruthy()
+    expect(f.calls.map((c) => c.name)).not.toContain('localModelRemove')
+    fireEvent.click(within(screen.getByRole('alertdialog')).getByRole('button', { name: 'Cancel' }))
+    expect(f.calls.map((c) => c.name)).not.toContain('localModelRemove')
+    fireEvent.click((await card()).getByRole('button', { name: 'Remove' }))
+    await screen.findByText('Remove the built-in model?')
+    fireEvent.click(within(screen.getByRole('alertdialog')).getByRole('button', { name: 'Remove' }))
+    await waitFor(() => expect(f.calls.map((c) => c.name)).toContain('localModelRemove'))
+    await screen.findAllByRole('button', { name: /^Download/ })
+  })
+  it('shows a failure with a way to retry and to remove', async () => {
+    const f = await settings('ready', { phase: { state: 'failed', message: 'The server could not start.' } })
+    await screen.findByText('The server could not start.')
+    expect((await card()).getByRole('button', { name: 'Remove' })).toBeTruthy()
+    fireEvent.click((await card()).getByRole('button', { name: 'Start again' }))
+    await waitFor(() => expect(f.calls.map((c) => c.name)).toContain('localModelStop'))
+  })
+  it('offers a smaller model only when more than one fits', async () => {
+    const f = show('settings', 'empty')
+    const status = await f.api.localModelStatus()
+    f.setLocalModel({ models: status.models.map((m, i) => ({ ...m, fits: i === 1 })) as LocalModelStatus['models'] })
+    cleanup()
+    render(<App api={f.api} lang="en" screen="settings" />)
+    fireEvent.click(await screen.findByRole('button', { name: 'AI agents' }))
+    await screen.findByRole('button', { name: 'Download' })
+    expect(screen.getAllByRole('button', { name: 'Download' })).toHaveLength(1)
+    expect(screen.getByText('Too large')).toBeTruthy()
+  })
+  it('maps its error codes to short messages', () => {
+    for (const code of ['UNSUPPORTED', 'UNKNOWN_MODEL', 'TOO_LARGE', 'NO_SPACE', 'BUSY', 'FAILED', 'UNUSABLE', 'NOT_GGUF']) {
+      const text = errorText({ code, message: 'raw detail' }, false)
+      expect(text).not.toBe('raw detail')
+      expect(errorText({ code, message: 'raw detail' }, true)).not.toBe(text)
+    }
+  })
+})
+
+describe('a paused download', () => {
+  const e4b = { id: 'gemma-4-e4b', label: 'Gemma 4 E4B', received: 3.1e9, total: 14.4e9, kind: 'pinned' } as const
+  it('shows what it kept, says Resume in its row, polls nothing, and resumes by its id', async () => {
+    const f = await settings('empty', { paused: e4b })
+    await screen.findByText('Download paused · 3.1 GB / 14.4 GB received')
+    expect(screen.getByText('21%')).toBeTruthy()
+    expect(screen.getByText(/pause it and continue later, even after quitting the app/)).toBeTruthy()
+    expect(within(screen.getByRole('group', { name: 'Gemma 4 E4B' })).getByRole('button', { name: 'Resume' })).toBeTruthy()
+    expect(f.calls.map((c) => c.name).filter((n) => n.startsWith('localModel')).every((n) => n === 'localModelFound' || n === 'localModelHub')).toBe(true)
+    f.status.mockClear()
+    await act(async () => void (await new Promise((r) => setTimeout(r, 1300))))
+    expect(f.status).not.toHaveBeenCalled()
+    fireEvent.click(screen.getAllByRole('button', { name: 'Resume' })[0]!)
+    await screen.findByRole('button', { name: 'Pause' })
+    expect(f.calls).toContainEqual({ name: 'localModelDownload', args: 'gemma-4-e4b' })
+    expect(screen.queryByRole('alertdialog')).toBeNull()
+    expect(screen.getByText(/3\.1 GB \/ 14\.4 GB/)).toBeTruthy()
+  })
+  it('asks before discarding it', async () => {
+    const f = await settings('empty', { paused: e4b })
+    fireEvent.click(await screen.findByRole('button', { name: 'Discard' }))
+    await screen.findByText('Discard the paused download?')
+    expect(screen.getByText(/frees the disk space/)).toBeTruthy()
+    fireEvent.click(within(screen.getByRole('alertdialog')).getByRole('button', { name: 'Cancel' }))
+    expect(names(f)).not.toContain('localModelDiscard')
+    fireEvent.click(screen.getByRole('button', { name: 'Discard' }))
+    fireEvent.click(within(await screen.findByRole('alertdialog')).getByRole('button', { name: 'Discard' }))
+    await waitFor(() => expect(names(f)).toContain('localModelDiscard'))
+    await waitFor(() => expect(screen.queryByText(/Download paused/)).toBeNull())
+  })
+  it('asks before downloading another model, which discards it', async () => {
+    const f = await settings('empty', { paused: e4b })
+    fireEvent.click(within(await screen.findByRole('group', { name: 'Gemma 4 E2B' })).getByRole('button', { name: 'Download' }))
+    await screen.findByText('Download another model?')
+    expect(screen.getByText('The paused download of Gemma 4 E4B is discarded.')).toBeTruthy()
+    expect(names(f)).not.toContain('localModelDownload')
+    fireEvent.click(within(screen.getByRole('alertdialog')).getByRole('button', { name: 'Download' }))
+    await waitFor(() => expect(f.calls).toContainEqual({ name: 'localModelDownload', args: 'gemma-4-e2b' }))
+  })
+  it('says Resume in the Hugging Face row of a paused hub download', async () => {
+    await open(await settings('empty', { paused: { id: 'h_qwen', label: 'Qwen3 4B', received: 1e9, total: 2.7e9, kind: 'hub' } }))
+    goTab('More models')
+    fireEvent.click(screen.getByRole('button', { name: 'Load the list' }))
+    expect(within(await screen.findByRole('group', { name: 'Qwen3 4B' })).getByRole('button', { name: 'Resume' })).toBeTruthy()
+  })
+})
+
+const open = async (f: Awaited<ReturnType<typeof settings>>) => {
+  await screen.findByText('Built-in model')
+  await screen.findByText('Already on this computer')
+  return f
+}
+// One group of the model card shows at a time: switch to the one a test works in.
+const goTab = (name: 'Recommended' | 'Already on this computer' | 'More models') => fireEvent.click(screen.getAllByText(name)[0]!)
+const names = (f: { calls: { name: string }[] }) => f.calls.map((c) => c.name)
+const usable = { id: 'f_a', label: 'Llama 3.2 3B', source: 'lmstudio', bytes: 2e9, usable: true, reason: null, ctx: 8192, quant: 'Q4_K_M' } as const
+const tensors = { id: 'f_b', label: 'qwen2.5:7b', source: 'ollama', bytes: 4.7e9, usable: false, reason: 'ollama_tensors', ctx: null, quant: null } as const
+const selected = (kind: 'pinned' | 'found' | 'hub', patch: object = {}) => ({
+  kind, id: 'x', label: 'Some model', bytes: 2e9, ctx: 4096, tools: 'unknown' as const, source: 'ollama', missing: false, ...patch,
+})
+
+describe('found and hub models', () => {
+  it('shows three groups and never scans or fetches on open', async () => {
+    const f = await open(await settings('empty'))
+    expect(screen.getAllByText('Recommended').length).toBeGreaterThan(0)
+    expect(screen.getByText('Already on this computer')).toBeTruthy()
+    expect(screen.getByText('More models')).toBeTruthy()
+    expect(screen.queryByRole('button', { name: 'Search' })).toBeNull()
+    goTab('Already on this computer')
+    expect(screen.getByRole('button', { name: 'Search' })).toBeTruthy()
+    expect(screen.queryByRole('button', { name: 'Load the list' })).toBeNull()
+    goTab('More models')
+    expect(screen.getByRole('button', { name: 'Load the list' })).toBeTruthy()
+    expect(f.calls.filter((c) => c.name === 'localModelFound' || c.name === 'localModelHub').every((c) => c.args === false)).toBe(true)
+    expect(screen.queryByText('Llama 3.2 3B')).toBeNull()
+  })
+  it('lists found models on "Search"; an unusable row has its reason and no button', async () => {
+    const f = await open(await settings('empty'))
+    f.setLocalModelFound([usable, tensors])
+    goTab('Already on this computer')
+    fireEvent.click(screen.getByRole('button', { name: 'Search' }))
+    await screen.findByText('Llama 3.2 3B')
+    expect(f.calls).toContainEqual({ name: 'localModelFound', args: true })
+    expect(screen.getByText(/Ollama’s own format/)).toBeTruthy()
+    expect(screen.getAllByRole('button', { name: 'Use' })).toHaveLength(1)
+    expect(screen.getByRole('button', { name: 'Search again' })).toBeTruthy()
+  })
+  it('says when nothing was found', async () => {
+    const f = await open(await settings('empty'))
+    f.setLocalModelFound([])
+    goTab('Already on this computer')
+    fireEvent.click(screen.getByRole('button', { name: 'Search' }))
+    await screen.findByText('No models found')
+  })
+  it('"Use" sends only the id and shows the model as current', async () => {
+    const f = await open(await settings('empty'))
+    f.setLocalModelFound([usable])
+    goTab('Already on this computer')
+    fireEvent.click(screen.getByRole('button', { name: 'Search' }))
+    fireEvent.click(await screen.findByRole('button', { name: 'Use' }))
+    await screen.findByText('LM Studio', { exact: false })
+    expect(f.calls).toContainEqual({ name: 'localModelUse', args: 'f_a' })
+    expect(screen.queryByText('Not known yet')).toBeNull()
+  })
+  it('"Pick a file…" asks Rust and shows the new row', async () => {
+    const f = await open(await settings('empty'))
+    goTab('Already on this computer')
+    fireEvent.click(screen.getByRole('button', { name: 'Pick a file…' }))
+    await screen.findByText('my-model')
+    expect(names(f)).toContain('localModelPickFile')
+  })
+  it('loads the Hugging Face list on click, with size first, and downloads by id', async () => {
+    const f = await open(await settings('empty'))
+    expect(screen.queryByText('Qwen3 4B')).toBeNull()
+    goTab('More models')
+    fireEvent.click(screen.getByRole('button', { name: 'Load the list' }))
+    await screen.findByText('Qwen3 4B')
+    expect(f.calls).toContainEqual({ name: 'localModelHub', args: true })
+    expect(screen.getByText(/well-known publishers/)).toBeTruthy()
+    expect(screen.getByText('May work with the app’s features')).toBeTruthy()
+    expect(within(screen.getByRole('group', { name: 'Qwen3 4B' })).getByText('2.7 GB')).toBeTruthy()
+    fireEvent.click(within(screen.getByRole('group', { name: 'Qwen3 4B' })).getByRole('button', { name: 'Download' }))
+    await screen.findByRole('button', { name: 'Pause' })
+    expect(f.calls).toContainEqual({ name: 'localModelDownload', args: 'h_qwen' })
+  })
+  it('shows empty and offline states of the Hugging Face list', async () => {
+    const f = await open(await settings('empty'))
+    f.setLocalModelHub('empty')
+    goTab('More models')
+    fireEvent.click(screen.getByRole('button', { name: 'Load the list' }))
+    await screen.findByText('No new model fits this computer')
+    f.setLocalModelHub('offline')
+    fireEvent.click(screen.getByRole('button', { name: 'Refresh' }))
+    await screen.findByText('Cannot reach huggingface.co.')
+    expect(screen.getByRole('button', { name: 'Try again' })).toBeTruthy()
+  })
+  it('asks before replacing the downloaded model', async () => {
+    const f = await open(await settings('ready'))
+    goTab('More models')
+    fireEvent.click(screen.getByRole('button', { name: 'Load the list' }))
+    fireEvent.click(within(await screen.findByRole('group', { name: 'Qwen3 4B' })).getByRole('button', { name: 'Download' }))
+    await screen.findByText('Replace the downloaded model?')
+    expect(names(f)).not.toContain('localModelDownload')
+    fireEvent.click(within(screen.getByRole('alertdialog')).getByRole('button', { name: 'Download' }))
+    await waitFor(() => expect(f.calls).toContainEqual({ name: 'localModelDownload', args: 'h_qwen' }))
+  })
+  it('words the removal by kind', async () => {
+    await open(await settings('ready', { selected: selected('found') }))
+    fireEvent.click((await card()).getByRole('button', { name: 'Forget' }))
+    await screen.findByText('Forget this model?')
+    expect(screen.getByText(/the file stays where it is/)).toBeTruthy()
+    cleanup()
+    await open(await settings('ready', { selected: selected('hub', { source: 'huggingface' }) }))
+    fireEvent.click((await card()).getByRole('button', { name: 'Remove' }))
+    await screen.findByText(/The model file is deleted/)
+  })
+  it('shows the tools badge per value', async () => {
+    for (const [tools, text] of [['yes', 'Works with the app’s features'], ['no', 'Chat only'], ['unknown', null]] as const) {
+      cleanup()
+      await settings('ready', { selected: selected('found', { tools }) })
+      if (text) await screen.findAllByText(text)
+      else {
+        await screen.findByText('Some model')
+        expect(screen.queryByText(/Chat only|Works with the app/)).toBeNull()
+      }
+    }
+  })
+  it('describes each model by size, with a code hint', async () => {
+    const f = await open(await settings('empty'))
+    f.setLocalModelFound([
+      { ...usable, id: 'f_s', label: 'Tiny', bytes: 2e9 },
+      { ...usable, id: 'f_m', label: 'Mid', bytes: 7e9 },
+      { ...usable, id: 'f_l', label: 'Large', bytes: 14e9 },
+      { ...usable, id: 'f_x', label: 'Huge', bytes: 30e9 },
+      { ...usable, id: 'f_c', label: 'Qwen Coder 7B', bytes: 5e9 },
+    ])
+    goTab('Already on this computer')
+    fireEvent.click(screen.getByRole('button', { name: 'Search' }))
+    await screen.findByText('Tiny')
+    // A headline and one sentence per size tier; the code hint rides on the headline.
+    for (const [headline, detail] of [
+      ['Light and fast', /Good for short questions/],
+      ['A balanced choice', /multi-step requests/],
+      ['Smarter, but slower', /complex writing and hard requests/],
+      ['The strongest · very slow', /For the hardest work/],
+      ['For everyday tasks · for coding', /light everyday work/],
+    ] as const) {
+      expect(screen.getAllByText(headline).length).toBeGreaterThan(0)
+      expect(screen.getAllByText(detail).length).toBeGreaterThan(0)
+    }
+    expect(screen.getByText(/general guidance based on model size/)).toBeTruthy()
+  })
+  it('keeps licenses out of rows and lists the listed models in a disclosure', async () => {
+    const f = await open(await settings('empty'))
+    f.setLocalModelFound([usable])
+    goTab('Already on this computer')
+    fireEvent.click(screen.getByRole('button', { name: 'Search' }))
+    await screen.findByText('Llama 3.2 3B')
+    goTab('More models')
+    fireEvent.click(screen.getByRole('button', { name: 'Load the list' }))
+    await screen.findByText('Qwen3 4B')
+    for (const row of screen.getAllByRole('group')) expect(within(row).queryByText(/Apache|MIT/)).toBeNull()
+    fireEvent.click(screen.getByText('Licenses'))
+    await screen.findByText(/terms of use set by/)
+    expect(screen.queryByRole('button', { name: /Llama 3\.2 3B —/ })).toBeNull()
+    fireEvent.click(screen.getByRole('button', { name: 'Qwen3 4B — Apache-2.0' }))
+    await waitFor(() => expect(f.calls).toContainEqual({ name: 'openLink', args: expect.stringContaining('Qwen3-4B') }))
+  })
+  it('stays quiet when the mount-time cache reads fail', async () => {
+    setModules(['localmodel'])
+    const f = createFakeApi({ lang: 'en', state: 'empty', stepMs: 0 })
+    const fail = async () => {
+      throw { code: 'FAILED', message: 'x' }
+    }
+    render(<App api={{ ...f.api, localModelFound: fail, localModelHub: fail }} lang="en" screen="settings" />)
+    fireEvent.click(await screen.findByRole('button', { name: 'AI agents' }))
+    await screen.findByText('Already on this computer')
+    expect(screen.queryByText('Could not finish')).toBeNull()
+  })
+  it('offers "Use" on a file this app downloaded earlier while another model is selected', async () => {
+    const f = await settings('ready', { selected: selected('found', { id: 'f_a' }) })
+    const row = within(await screen.findByRole('group', { name: 'Gemma 4 E4B' }))
+    expect(row.queryByRole('button', { name: 'Download' })).toBeNull()
+    fireEvent.click(row.getByRole('button', { name: 'Use' }))
+    await waitFor(() => expect(f.calls).toContainEqual({ name: 'localModelUse', args: 'gemma-4-e4b' }))
+  })
+  it('says a missing file is gone and offers to forget it', async () => {
+    await settings('ready', { selected: selected('found', { missing: true }) })
+    await screen.findByText(/gone or has changed/)
+    expect((await card()).getByRole('button', { name: 'Forget' })).toBeTruthy()
+  })
+  it('disables row actions while a trial is starting', async () => {
+    await settings('ready', { phase: { state: 'starting' } })
+    await screen.findByText('Starting')
+    goTab('Already on this computer')
+    expect((screen.getByRole('button', { name: 'Search' }) as HTMLButtonElement).getAttribute('aria-disabled')).toBe('true')
+    goTab('More models')
+    expect((screen.getByRole('button', { name: 'Load the list' }) as HTMLButtonElement).getAttribute('aria-disabled')).toBe('true')
+  })
+})
+
+describe('runner guide offer', () => {
+  it('shows the built-in model only when the status carries it', async () => {
+    const f = show('guide', 'no-runner')
+    await screen.findByRole('button', { name: 'Get the built-in model · 5.5 GB' })
+    expect(screen.getByText(/built-in model that runs on this computer/)).toBeTruthy()
+    fireEvent.click(screen.getByRole('button', { name: 'Get the built-in model · 5.5 GB' }))
+    await waitFor(() => expect(f.calls).toContainEqual({ name: 'openWindow', args: { window: 'settings', section: 'accounts' } }))
+  })
+  it('shows no offer without the field', async () => {
+    show('guide', 'no-runner', [])
+    await screen.findByRole('button', { name: 'Set up a runner' })
+    expect(screen.queryByRole('button', { name: /built-in model/ })).toBeNull()
+  })
+})
+
+describe('accounts list', () => {
+  it('offers no edit on the built-in model runner, and still does on others', () => {
+    const row = (type: string, runnerId: string) =>
+      accountView({
+        runnerId, kind: 'http', type, name: `${type} runner`, models: ['m'], protocol: null, hasApiKey: false,
+        envCount: 0, billing: 'local', managed: false, tools: 'none', ask: true,
+      } as never)
+    const noop = () => {}
+    render(
+      <AgentUiI18nProvider lang="en">
+        <AccountSettings
+          accounts={[row('localmodel', 'rnr_a'), row('ollama', 'rnr_b')]}
+          roleDefaults={{}}
+          can={{ editAccounts: true }}
+          onEditModels={noop}
+          onEditName={noop}
+          onEditCredential={noop}
+          onEditPrices={noop}
+          onRemoveAccount={noop}
+        />
+      </AgentUiI18nProvider>,
+    )
+    // The built-in row has no overflow entries but "make default" none here; the other has Rename and Remove.
+    const menus = screen.getAllByRole('button', { name: 'More' })
+    expect(menus).toHaveLength(1)
+    fireEvent.click(menus[0]!)
+    expect(screen.getAllByRole('menuitem', { name: 'Remove' })).toHaveLength(1)
+    expect(screen.getAllByRole('menuitem', { name: 'Rename' })).toHaveLength(1)
+    expect(screen.getAllByText('Managed by the app')).toHaveLength(1)
+  })
+})

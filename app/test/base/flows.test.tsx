@@ -1,3 +1,4 @@
+import { chooseFromRowMenu } from './rowMenu'
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { describe, expect, it, vi } from 'vitest'
 import { App, type ScreenName } from '../../src/base/App'
@@ -148,7 +149,7 @@ describe('bundled screen flows', () => {
     // In the order shown: the server's list first, then what was typed.
     expect((await f.api.getAgentSettings()).accounts[0]!.models).toEqual(['llama3.3', 'my-model'])
     expect((await f.api.getAgentSettings()).accounts[0]).toMatchObject({ defaultModel: 'my-model', defaultMode: 'bypassPermissions' })
-    fireEvent.click((await screen.findAllByRole('button', { name: 'Change API key' }))[0]!)
+    await chooseFromRowMenu('Change API key')
     const credentialDialog = await screen.findByRole('dialog', { name: 'Change API key' })
     fireEvent.change(within(credentialDialog).getByLabelText('New API key'), { target: { value: 'test-secret' } })
     fireEvent.click(within(credentialDialog).getByRole('button', { name: 'Save' }))
@@ -191,7 +192,7 @@ describe('bundled screen flows', () => {
       fireEvent.click(within(await screen.findByRole('dialog', { name: 'Add AI agent' })).getByRole('button', { name: 'Add' }))
       await waitFor(() => expect(screen.queryByRole('dialog', { name: 'Add AI agent' })).toBeNull())
       const accountRow = (await screen.findAllByText(name!))[0]!.closest('li')!
-      fireEvent.click(within(accountRow).getByRole('button', { name: 'Edit env vars' }))
+      await chooseFromRowMenu('Edit env vars', accountRow)
       const env = await screen.findByRole('dialog', { name: 'Environment variables' })
       await waitFor(() => expect(within(env).getByRole('button', { name: 'Add a variable' }).getAttribute('aria-disabled')).not.toBe('true'))
       fireEvent.click(within(env).getByRole('button', { name: 'Add a variable' }))
@@ -206,7 +207,7 @@ describe('bundled screen flows', () => {
     expect((await f.api.accountEnv(accounts[0]!.id)).map((e) => e.name)).toEqual(['PERSONAL_API_KEY'])
     expect((await f.api.accountEnv(accounts[1]!.id)).map((e) => e.name)).toEqual(['WORK_API_KEY'])
     const first = (await screen.findAllByText('Personal'))[0]!.closest('li')!
-    fireEvent.click(within(first).getByRole('button', { name: 'Rename' }))
+    await chooseFromRowMenu('Rename', first)
     const rename = await screen.findByRole('dialog', { name: 'Rename' })
     fireEvent.change(within(rename).getByLabelText('Display name'), { target: { value: 'Home' } })
     fireEvent.click(within(rename).getByRole('button', { name: 'Save' }))
@@ -304,7 +305,7 @@ describe('bundled screen flows', () => {
     render(<App api={f.api} lang="en" screen="settings" />)
     await click('AI agents')
     const open = async () => {
-      fireEvent.click((await screen.findAllByRole('button', { name: 'Edit env vars' }))[0]!)
+      await chooseFromRowMenu('Edit env vars')
       return screen.findByRole('dialog', { name: 'Environment variables' })
     }
     const env = await open()

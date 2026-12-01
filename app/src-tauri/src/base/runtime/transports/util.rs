@@ -23,6 +23,12 @@ pub const HARD_TIMEOUT: Duration = Duration::from_secs(4 * 60 * 60);
 /// 256 MiB is far past a real transcript and well short of filling a volume.
 pub const MAX_OUTPUT_BYTES: u64 = 256 * 1024 * 1024;
 
+/// What a server the app starts as a child (not an agent) needs from this process's environment.
+/// The caller clears the rest (`env_clear`), so no shell-exported variable reaches the server.
+pub const INHERITED_ENV: [&str; 9] = [
+    "PATH", "HOME", "TMPDIR", "LANG", "USER", "LOGNAME", "SystemRoot", "TEMP", "USERPROFILE",
+];
+
 /// Terminates a child and everything it started.
 ///
 /// An agent CLI launches its own MCP servers as children. Killing only the agent leaves those

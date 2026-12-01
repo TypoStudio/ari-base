@@ -307,6 +307,7 @@ mod tests {
                     .collect(),
                 ..Default::default()
             }),
+            socket: None,
         })
     }
 

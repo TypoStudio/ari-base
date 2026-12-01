@@ -17,6 +17,8 @@ export function accountView(row: RelayMaskedRunner): Account {
     defaultModel: row.defaultModel ?? undefined,
     billing: row.billing,
     managed: row.managed,
+    // The built-in model's runner: the app keeps it (the localmodel module); the list offers it no edits.
+    ...(row.type === 'localmodel' ? { fixed: true } : {}),
     signedIn: row.signedIn,
     limited: row.limited,
     quota: row.quota,

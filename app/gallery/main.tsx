@@ -14,9 +14,9 @@ import { notesPage } from '../src/notes/page'
 // Every screen: the base's, and the app's own (the memo sample), over the sample's fake.
 type Screen = ScreenName | 'notes'
 function Gallery() {
-  const [screen, setScreen] = useState<Screen>('notes')
-  const [state, setState] = useState<FakeState>('ready')
-  const [lang, setLang] = useState<'ko' | 'en'>('en')
+  const [screen, setScreen] = useState<Screen>((new URLSearchParams(location.search).get('screen') as Screen | null) ?? 'notes')
+  const [state, setState] = useState<FakeState>((new URLSearchParams(location.search).get('state') as FakeState | null) ?? 'ready')
+  const [lang, setLang] = useState<'ko' | 'en'>(new URLSearchParams(location.search).get('lang') === 'ko' ? 'ko' : 'en')
   const [dark, setDark] = useState(false)
   const [revision, reset] = useState(0)
   const fake = useMemo(() => createFakeNotes({ lang, state }), [lang, state, revision])
@@ -27,6 +27,31 @@ function Gallery() {
   const api = useMemo(
     () => ({
       ...fake.api,
+      // `?rich` : several accounts of different kinds, the app's built-in model row and found runners.
+      ...(new URLSearchParams(location.search).has('rich')
+        ? {
+            getAgentSettings: async () => {
+              const v = await fake.api.getAgentSettings()
+              const ko = lang === 'ko'
+              return {
+                ...v,
+                defaultAccountId: 'a_claude',
+                accounts: [
+                  { id: 'a_claude', provider: 'claude', kind: 'cli' as const, label: 'Claude Code', billing: 'subscription' as const, endpoint: 'claude', models: ['sonnet', 'opus'], managed: true, signedIn: true, protocol: 'stream-json' as const, envCount: 1 },
+                  { id: 'a_codex', provider: 'codex', kind: 'cli' as const, label: ko ? '코덱스 (회사)' : 'Codex (work)', billing: 'subscription' as const, endpoint: 'codex', models: [], signedIn: false, oneshot: 'unrestricted' as const, promptInArgv: true },
+                  { id: 'a_ollama', provider: 'ollama', kind: 'http' as const, label: 'Ollama', billing: 'local' as const, endpoint: 'http://localhost:11434/v1', models: ['llama3.2', 'qwen2.5', 'gemma3', 'phi4', 'mistral'], tools: 'per-model' as const },
+                  { id: 'a_api', provider: 'openai-compat', kind: 'http' as const, label: ko ? '개발용 계정' : 'Development account', billing: 'metered' as const, endpoint: 'https://api.example/v1', models: ['example-model'], hasCredential: true, tools: 'opt-in' as const, usage: { inputTokens: 12000, outputTokens: 2400, costMicros: 1_200_000 } },
+                  { id: 'a_builtin', provider: 'llamacpp', kind: 'http' as const, label: 'Gemma 4 E4B', billing: 'local' as const, endpoint: 'unix socket', models: ['gemma-4-e4b'], fixed: true, tools: 'always' as const },
+                ],
+                detected: [
+                  { key: 'ollama2', name: 'LM Studio', provider: 'lmstudio', kind: 'http' as const, baseUrl: 'http://localhost:1234/v1', models: ['demo-model'] },
+                  { key: 'proxy', name: 'Local API proxy (127.0.0.1:8317)', provider: 'openai-compat', kind: 'http' as const, baseUrl: 'http://127.0.0.1:8317/v1', models: [], needsKey: true },
+                  { key: 'cli:gemini', name: 'Gemini CLI', provider: 'gemini', kind: 'cli' as const, version: '0.9.1' },
+                ],
+              }
+            },
+          }
+        : {}),
       openStandalone: async () => setScreen('standalone'),
       openWindow: async (window: string) => setScreen(window as Screen),
       // The chat window is a screen here: the call is handed over as the app does it, then shown.

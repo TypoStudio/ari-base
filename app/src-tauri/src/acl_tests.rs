@@ -373,6 +373,7 @@ fn the_capability_files_say_what_the_groups_say() {
     let servers_ui_boot = include_str!("../modules/servers/capabilities/ui-boot.json");
     let standalone = include_str!("../modules/standalone/capabilities/standalone.json");
     let standalone_entry = include_str!("../modules/standalone/capabilities/standalone-entry.json");
+    let localmodel = include_str!("../modules/localmodel/capabilities/localmodel.json");
     assert_eq!(app_permissions(confirm), expected(names::CONFIRM));
     assert_eq!(app_permissions(logs), expected(names::LOGS));
     assert_eq!(app_permissions(ui_boot), expected(names::UI_BOOT));
@@ -384,6 +385,7 @@ fn the_capability_files_say_what_the_groups_say() {
     assert_eq!(app_permissions(standalone), expected(names::STANDALONE_PAGE));
     assert_eq!(app_permissions(picker), expected(names::PICKER));
     assert_eq!(app_permissions(standalone_entry), expected(names::STANDALONE_ENTRY));
+    assert_eq!(app_permissions(localmodel), expected(names::LOCALMODEL_COMMANDS));
     // The notes, agent and guide windows' files are the union of their page's groups (contract.md).
     // The memo window's: its own commands, the way to the chat window, the agent connection and boot — no app navigation.
     let page_groups = [names::APP_NAV, names::AGENT_LOCAL, names::UI_BOOT, names::SUBJECT_CHAT].concat();
@@ -780,7 +782,11 @@ fn the_settings_window_notes_its_commits_but_has_no_standalone_grant() {
 /// The standalone slice of the typed React adapter must exactly match its native grant.
 #[test]
 fn the_standalone_page_calls_exactly_what_it_is_granted() {
-    let called = crate::shell::page_tests::calls_between("standaloneStatus:", "openLink:");
+    // The built-in model's calls sit in the same stretch of the adapter; they are the settings page's.
+    let called: Vec<&str> = crate::shell::page_tests::calls_between("standaloneStatus:", "openLink:")
+        .into_iter()
+        .filter(|c| !names::LOCALMODEL_COMMANDS.contains(c))
+        .collect();
     let mut granted: Vec<&str> = names::STANDALONE_PAGE.to_vec();
     granted.sort();
     assert_eq!(called, granted);
@@ -806,6 +812,7 @@ fn the_groups_cover_every_command() {
             || names::RUNNER_GUIDE.contains(c)
             || names::CONNECTED_SERVER.contains(c)
             || names::AGENT_LOCAL.contains(c)
+            || names::LOCALMODEL_COMMANDS.contains(c)
     };
     for command in &all_commands() {
         assert!(in_a_group(command), "{command} is registered but belongs to nobody");
@@ -827,6 +834,7 @@ fn the_groups_cover_every_command() {
         names::RUNNER_GUIDE,
         names::CONNECTED_SERVER,
         names::AGENT_LOCAL,
+        names::LOCALMODEL_COMMANDS,
     ] {
         for command in group {
             assert!(all_commands().contains(command), "{command} is listed but not registered");
@@ -998,7 +1006,8 @@ fn every_react_ipc_name_is_registered_or_an_explicit_disabled_proposal() {
     called.sort();
     called.dedup();
     let mut expected: Vec<_> = [names::PICKER, names::STANDALONE_ENTRY, names::APP_WINDOWS, names::APP_NAV, names::CONFIRM,
-        names::LOGS, names::STANDALONE_PAGE, names::UI_BOOT, NOTES, names::CHAT_NAV, names::CHAT_WINDOW, names::SUBJECT_CHAT, names::RUNNER_GUIDE].into_iter().flatten().copied().collect();
+        names::LOGS, names::STANDALONE_PAGE, names::UI_BOOT, NOTES, names::CHAT_NAV, names::CHAT_WINDOW, names::SUBJECT_CHAT, names::RUNNER_GUIDE,
+        names::LOCALMODEL_COMMANDS].into_iter().flatten().copied().collect();
     expected.push("plugin:opener|open_url");
     expected.sort();
     assert_eq!(called, expected, "no unknown invoke and no unneeded native grant");
@@ -1041,6 +1050,9 @@ fn an_absent_modules_commands_are_neither_registered_nor_granted() {
     if !cfg!(feature = "standalone") {
         off.extend(names::STANDALONE_COMMANDS);
     }
+    if !cfg!(feature = "localmodel") {
+        off.extend(names::LOCALMODEL_COMMANDS);
+    }
     let built = this_build();
     for command in &off {
         assert!(!built.contains(command), "{command} is registered");
@@ -1075,7 +1087,8 @@ fn each_app_window_reaches_exactly_its_pages_commands() {
         ("agent", page),
         ("chat", [names::AGENT_LOCAL, names::CHAT_WINDOW, names::UI_BOOT, names::SUBJECT_CHAT].concat()),
         ("guide", [names::RUNNER_GUIDE, names::APP_NAV, names::UI_BOOT].concat()),
-        ("settings", [names::APP_WINDOWS, names::AGENT_LOCAL, names::APP_NAV, names::UI_BOOT].concat()),
+        // The built-in model's commands too, in a build that registers them.
+        ("settings", [names::APP_WINDOWS, names::AGENT_LOCAL, names::APP_NAV, names::UI_BOOT, names::LOCALMODEL_COMMANDS].concat()),
         ("logs", [names::LOGS, names::UI_BOOT].concat()),
         ("confirm", [names::CONFIRM, names::UI_BOOT].concat()),
     ];
@@ -1368,6 +1381,59 @@ fn the_runner_guide_commands_answer_only_the_guide_windows_own_page() {
         forget_window("guide");
         for command in names::RUNNER_GUIDE {
             assert!(!passes_gate(command, "guide", &local), "{command}: the window is gone");
+        }
+    });
+}
+
+/// The built-in model's commands (`command_names::LOCALMODEL_COMMANDS`) are the settings window's page's
+/// alone: granted to window `settings` only, local callers only, and answered only while that window's
+/// committed document is the bundled `settings.html` — they download and run a program on this computer.
+#[cfg(feature = "localmodel")]
+#[test]
+fn the_localmodel_commands_answer_only_the_settings_windows_own_page() {
+    use crate::shell::pages::is_picker_url;
+    use crate::shell::window_login::{forget_window, record_commit, passes_gate, SETTINGS_PAGE};
+    assert_eq!((crate::SETTINGS_LABEL, SETTINGS_PAGE), ("settings", "/settings.html"));
+    let commit = |label: &str, url: &str| {
+        let url = Url::parse(url).unwrap();
+        record_commit(label, &url, is_picker_url(&url));
+    };
+    with_authority(&[SERVER], |authority| {
+        for command in names::LOCALMODEL_COMMANDS {
+            assert!(this_build().contains(command), "{command} is registered with the module");
+            assert!(allowed(authority, command, "settings", &Origin::Local), "{command} in settings");
+            for window in ["notes", "notes-2", "agent", "chat", "logs", "confirm", "guide", "main", "server-1", "ext-1"] {
+                assert!(!allowed(authority, command, window, &Origin::Local), "{command} in {window}");
+            }
+            for url in [SERVER, "https://evil.example.net/", "http://127.0.0.1:20000/", "tauri://localhost/settings.html"] {
+                assert!(!allowed(authority, command, "settings", &remote(url)), "{command} from {url}");
+            }
+        }
+        let local = authority
+            .resolve_access("localmodel_status", "settings", "settings", &Origin::Local)
+            .expect("granted to the settings window");
+
+        commit("settings", "tauri://localhost/settings.html");
+        for command in names::LOCALMODEL_COMMANDS {
+            assert!(passes_gate(command, "settings", &local), "{command}: the settings page itself");
+            assert!(!passes_gate(command, "settings", &[]), "{command}: nothing resolved");
+        }
+        for url in ["tauri://localhost/agent.html", "tauri://localhost/settings.html#x", "about:blank", "https://evil.example.net/settings.html"] {
+            commit("settings", "tauri://localhost/settings.html");
+            commit("settings", url);
+            for command in names::LOCALMODEL_COMMANDS {
+                assert!(!passes_gate(command, "settings", &local), "{command} on {url}");
+            }
+        }
+        commit("settings-probe", "tauri://localhost/settings.html");
+        for command in names::LOCALMODEL_COMMANDS {
+            assert!(!passes_gate(command, "settings-probe", &local), "{command} in another window");
+        }
+        forget_window("settings-probe");
+        commit("settings", "tauri://localhost/settings.html");
+        forget_window("settings");
+        for command in names::LOCALMODEL_COMMANDS {
+            assert!(!passes_gate(command, "settings", &local), "{command}: the window is gone");
         }
     });
 }

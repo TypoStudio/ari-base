@@ -7,11 +7,15 @@ declare const __BRAND__: {
   tray: boolean
   /** brand.json `pickerAgent`: whether the server picker offers the agent's conversations. */
   pickerAgent: boolean
+  /** brand.json `copyright`: the line shown as is in Settings → General → About. */
+  copyright: string
+  /** brand.json `repoUrl`: the https address of the code; `null` shows no link. */
+  repoUrl: string | null
 }
 
 // The optional modules this build carries (scripts/modules.mjs). Read where it is used, never cached:
 // tests set it on globalThis per case.
-declare const __MODULES__: readonly ('servers' | 'standalone')[]
+declare const __MODULES__: readonly ('servers' | 'standalone' | 'localmodel')[]
 
 // Set only by the native window initialization scripts; never read from a URL.
 interface Window {

@@ -19,7 +19,7 @@ Change both sides together.
 | Point | Who | Where |
 |---|---|---|
 | The command is `<entry.node> <entry.script>`, both paths inside the installed package. An entry that is empty or has anything but plain path components (`..`, `/`, `.`) is refused | app | `package::entry_path`, `mod.rs` `build_spec` |
-| The environment is cleared. Only `PATH`, `HOME`, `TMPDIR`, `LANG`, `USER`, `LOGNAME` (and on Windows `SystemRoot`, `TEMP`, `USERPROFILE`) are passed on | app | `server::INHERITED_ENV` |
+| The environment is cleared. Only `PATH`, `HOME`, `TMPDIR`, `LANG`, `USER`, `LOGNAME` (and on Windows `SystemRoot`, `TEMP`, `USERPROFILE`) are passed on | app | `runtime::transports::util::INHERITED_ENV` |
 | Added: `STANDALONE_DATA_DIR` (absolute data folder), `STANDALONE_JWT_SECRET` (64 hex characters, never in argv), `STANDALONE_CONTROL=stdin`, and `STANDALONE_PORT` only when a port is forced (tests) | app | `Supervisor::spawn` |
 | stdin and stdout are pipes; **stderr is discarded** — the server writes its own log | app | `Supervisor::spawn` |
 | Without `ready` within 180 seconds the app kills the server: `BOOT_FAILED` | app | `START_TIMEOUT` |

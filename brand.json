@@ -5,6 +5,8 @@
   "keychainService": "ari-base",
   "deepLinkScheme": null,
   "tray": false,
+  "copyright": "© 2026 TypoStudio",
+  "repoUrl": "https://github.com/TypoStudio/ari-base",
   "tabbingId": "ari-base-tab",
   "updateRepo": "TypoStudio/ari-base-desktop",
   "standaloneRepo": "TypoStudio/ari-base-standalone",

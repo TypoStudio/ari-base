@@ -9,8 +9,8 @@ import type {
 } from '@ari/agent-ui'
 import type { AgentSide, MiniChatTopic } from '@ari/agent-ui'
 import type { ConfirmView, DeploymentView, SettingsView, UpdateStatusView, LogLine } from './dto'
-import type { StandaloneView } from './dto'
-export type { AgentSide, ConfirmView, DeploymentView, SettingsView, UpdateStatusView, LogLine, StandaloneView, WorkspaceFolderView }
+import type { LocalModelFound, LocalModelHub, LocalModelStatus, StandaloneView } from './dto'
+export type { AgentSide, ConfirmView, DeploymentView, SettingsView, UpdateStatusView, LogLine, StandaloneView, LocalModelStatus, LocalModelFound, LocalModelHub, WorkspaceFolderView }
 export const BUNDLED_ORIGIN = 'app://bundled' as const
 export type Dispose = () => void
 export interface SubjectChat {
@@ -80,6 +80,8 @@ export interface RunnerStatusView {
   usable: boolean
   /** What probing found, when all it found is a server that wants a key. */
   needsKey: string | null
+  /** The built-in model the settings window could download here (the localmodel module). */
+  builtInModel?: { label: string; bytes: number }
 }
 export interface OpenWindowOptions {
   /** Settings only: the section to show. */
@@ -172,6 +174,23 @@ export interface AppApi {
   standaloneReveal(): Promise<void>
   standaloneDeleteData(): Promise<StandaloneView>
   standaloneDeletePackage(): Promise<StandaloneView>
+  /** The localmodel module's (settings window only): each answers the status after it. */
+  localModelStatus(): Promise<LocalModelStatus>
+  localModelDownload(id: string): Promise<LocalModelStatus>
+  /** Pauses the download: what came is kept (`paused`), and downloading the same id again goes on from it. */
+  localModelCancel(): Promise<LocalModelStatus>
+  /** Deletes what a paused download kept; refused (`BUSY`) while a download runs. */
+  localModelDiscard(): Promise<LocalModelStatus>
+  localModelRemove(): Promise<LocalModelStatus>
+  localModelStop(): Promise<LocalModelStatus>
+  /** Model files other tools keep here; `rescan: false` returns the last list and never scans. */
+  localModelFound(rescan: boolean): Promise<LocalModelFound>
+  /** Opens the native file dialog; the list is unchanged when it is cancelled. */
+  localModelPickFile(): Promise<LocalModelFound>
+  /** Tries a found model (poll the status). */
+  localModelUse(id: string): Promise<LocalModelStatus>
+  /** Hugging Face's recent models; `refresh: false` returns the cache and never uses the network. */
+  localModelHub(refresh: boolean): Promise<LocalModelHub>
   openLink(url: string): Promise<void>
   openWindow(window: AppWindow, options?: OpenWindowOptions): Promise<void>
   /**

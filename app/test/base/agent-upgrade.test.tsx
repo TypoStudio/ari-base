@@ -1,3 +1,4 @@
+import { chooseFromRowMenu } from './rowMenu'
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { describe, expect, it, vi } from 'vitest'
 import { derive } from '@ari/agent-ui'
@@ -369,7 +370,7 @@ it('shows account status and usage and persists model prices without losing othe
   render(<App api={f.api} screen="settings" lang="en" />)
   await click('AI agents')
   await screen.findByText(/12,000/)
-  fireEvent.click((await screen.findAllByRole('button', { name: 'Prices' }))[0]!)
+  await chooseFromRowMenu('Prices')
   const dialog = await screen.findByRole('dialog', { name: 'Model prices' })
   fireEvent.change(within(dialog).getByRole('textbox', { name: 'Model name' }), {
     target: { value: 'second-model' },

@@ -26,6 +26,7 @@
 //   CONNECTED_SERVER  servers::server_capability                  main, server-*    one remote origin
 //   STANDALONE_PAGE   modules/standalone/…/standalone.json        main, server-*    local pages
 //   STANDALONE_ENTRY  modules/standalone/…/standalone-entry.json  main, server-*    local pages
+//   LOCALMODEL_COMMANDS modules/localmodel/…/localmodel.json      settings          local pages
 //
 // `modules/<module>/capabilities/` is outside the folder tauri-build reads: those files are the
 // optional modules', granted at startup only in a build with the module (`shell::module_capabilities`).
@@ -126,6 +127,16 @@ pub const ALL: &[&str] = &[
     "standalone_renew_login",
     "open_standalone_page",
     "standalone_card_state",
+    "localmodel_status",
+    "localmodel_download",
+    "localmodel_cancel",
+    "localmodel_discard",
+    "localmodel_remove",
+    "localmodel_stop",
+    "localmodel_found",
+    "localmodel_pick_file",
+    "localmodel_use",
+    "localmodel_hub",
 ];
 
 /// Registered only with the `servers` module (Cargo feature, `brand.json` `modules`): the picker's
@@ -169,20 +180,39 @@ pub const STANDALONE_COMMANDS: &[&str] = &[
     "standalone_card_state",
 ];
 
+/// Registered only with the `localmodel` module, and the settings window's page alone: the built-in
+/// model's state, its download, the models found on this computer or listed by Hugging Face, and its
+/// server. They download and run a program on this computer, so they are a capability of their own
+/// (`modules/localmodel/capabilities/localmodel.json`, window `settings`), and `window_login::passes_gate` answers them only while that window's committed
+/// document is the bundled `settings.html` and the caller is local.
+pub const LOCALMODEL_COMMANDS: &[&str] = &[
+    "localmodel_status",
+    "localmodel_download",
+    "localmodel_cancel",
+    "localmodel_discard",
+    "localmodel_remove",
+    "localmodel_stop",
+    "localmodel_found",
+    "localmodel_pick_file",
+    "localmodel_use",
+    "localmodel_hub",
+];
+
 /// The base commands a build with these modules registers (`build.rs` checks `generate_handler!`
 /// against it and the feature's group, and declares exactly those to tauri-build, so a module that
 /// is off has no permission to grant).
-pub fn registered(servers: bool, standalone: bool) -> Vec<&'static str> {
+pub fn registered(servers: bool, standalone: bool, localmodel: bool) -> Vec<&'static str> {
     ALL.iter()
         .copied()
         .filter(|c| servers || !SERVERS_COMMANDS.contains(c))
         .filter(|c| standalone || !STANDALONE_COMMANDS.contains(c))
+        .filter(|c| localmodel || !LOCALMODEL_COMMANDS.contains(c))
         .collect()
 }
 
 /// The base commands this build registers.
 pub fn this_build() -> Vec<&'static str> {
-    registered(cfg!(feature = "servers"), cfg!(feature = "standalone"))
+    registered(cfg!(feature = "servers"), cfg!(feature = "standalone"), cfg!(feature = "localmodel"))
 }
 
 /// The tray's own screens. These reach the storage, the runtime and the credential store, and none

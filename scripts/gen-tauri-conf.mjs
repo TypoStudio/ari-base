@@ -24,6 +24,9 @@ const need = (key, ok = (v) => typeof v === 'string' && v !== '') => {
   return brand[key];
 };
 
+need('copyright');
+need('repoUrl', (v) => v === null || (typeof v === 'string' && /^https:\/\/[^\s@]+$/.test(v)));
+
 let feature;
 try {
   feature = appFeature(join(root, 'brand.json'));

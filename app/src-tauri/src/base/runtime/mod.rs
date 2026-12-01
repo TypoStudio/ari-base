@@ -74,6 +74,8 @@ pub mod recovery;
 pub mod toolhost;
 /// The tool-calling dialects of the HTTP runners (plan P4 §2.2).
 pub mod providers;
+/// HTTP runners whose address and key are known only when called — a server a module starts.
+pub mod managed_http;
 /// One turn's cancellation, raced by the dialects, the gate and the loop (plan P4 §2.7).
 pub mod cancel;
 /// A conversation's `instructions`, as each path applies them (plan P4 §4.4).

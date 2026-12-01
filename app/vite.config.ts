@@ -17,6 +17,8 @@ const brand = {
   managedLogin: raw.accounts?.managedLogin ?? [],
   tray: raw.tray === true,
   pickerAgent: serverChoices(modules).pickerAgent,
+  copyright: raw.copyright,
+  repoUrl: raw.repoUrl ?? null,
 }
 // Each page sits beside its owner: the base's in `src/base/<page>.html`, an app feature's in the one
 // `src/<feature>/<page>.html`. The app loads them at the root all the same (`/<page>.html`): the

@@ -14,20 +14,20 @@ describe('AccountSettings', () => {
       { id: 'b', kind: 'http', provider: 'ollama', label: 'Agent B', models: [] },
     ]} defaultAccountId="a" onDefaultAccountChange={choose} />)
     expect(within(screen.getByText('Agent A').closest('li')!).getByText('기본 에이전트')).toBeTruthy()
-    fireEvent.click(within(screen.getByText('Agent B').closest('li')!).getByRole('button', { name: '기본으로 설정' }))
+    // "Make default" is an entry of the row's overflow menu.
+    fireEvent.click(within(screen.getByText('Agent B').closest('li')!).getByRole('button', { name: '더보기' }))
+    fireEvent.click(screen.getByRole('menuitem', { name: '기본으로 설정' }))
     expect(choose).toHaveBeenCalledWith('b')
     expect(screen.queryByText('역할별 기본값')).toBeNull()
   })
-  it('shows account actions directly in two groups and confirms removal', () => {
+  it('shows the model button and test beside the row, the rest in the overflow menu, and confirms removal', () => {
     const remove = vi.fn()
     renderUi(<AccountSettings roleDefaults={{}} accounts={[{ id: 'r', kind: 'cli', provider: 'claude', label: 'Work', models: [], billing: 'subscription', protocol: 'stream-json' }]} onEditModels={vi.fn()} onTestAccount={vi.fn()} onEditName={vi.fn()} onEditEnv={vi.fn()} onSignIn={vi.fn()} onRemoveAccount={remove} />)
     const item = screen.getAllByText('Work')[0]!.closest('li')!
-    const rows = item.querySelectorAll('.aui-account-actions-row')
-    expect(rows).toHaveLength(2)
-    expect(within(rows[0] as HTMLElement).getAllByRole('button').map((b) => b.textContent)).toEqual(['모델 · 사고모드 · 권한', '테스트', '이름 변경'])
-    expect(within(rows[1] as HTMLElement).getAllByRole('button').map((b) => b.textContent)).toEqual(['환경변수 편집', '다시 로그인', '제거'])
-    expect(within(item).queryByRole('button', { name: '더 보기' })).toBeNull()
-    fireEvent.click(within(item).getByRole('button', { name: '제거' }))
+    expect(within(item).getAllByRole('button').map((b) => b.textContent || b.getAttribute('aria-label'))).toEqual(['모델 · 사고모드 · 권한', '테스트', '더보기'])
+    fireEvent.click(within(item).getByRole('button', { name: '더보기' }))
+    expect(screen.getAllByRole('menuitem').map((m) => m.textContent)).toEqual(['이름 변경', '환경변수 편집', '다시 로그인', '제거'])
+    fireEvent.click(screen.getByRole('menuitem', { name: '제거' }))
     expect(remove).not.toHaveBeenCalled()
     fireEvent.click(within(screen.getByRole('alertdialog')).getByRole('button', { name: '제거' }))
     expect(remove).toHaveBeenCalledWith('r')
@@ -44,7 +44,7 @@ describe('AccountSettings', () => {
     )
     expect(screen.getAllByText('에이더').length).toBeGreaterThan(0)
     expect(screen.getAllByText('종량').length).toBeGreaterThan(0)
-    expect(screen.getByText(/도구 없음/)).toBeTruthy()
+    expect(screen.getByText(/대화만 가능/)).toBeTruthy()
     expect(screen.getByText('묻지 않고 실행')).toBeTruthy()
     expect(screen.queryByText('로컬')).toBeNull()
     expect(document.body.textContent).not.toContain('billing.undefined')
@@ -107,7 +107,7 @@ describe('subscription limits', () => {
   })
   it('shows unknown rather than zero when no valid provider data is available', () => {
     renderUi(<AccountSettings roleDefaults={{}} accounts={[{ ...account, quota: { windows: [{ label: '5h', usedPercent: NaN }] } }]} />)
-    expect(screen.getByText('사용 한도 정보 없음')).toBeTruthy()
+    expect(screen.queryByText(/사용 한도/)).toBeNull()
     expect(screen.queryByRole('progressbar')).toBeNull()
   })
 })

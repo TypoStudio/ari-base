@@ -510,6 +510,7 @@ mod http {
                     api_key: Some("k".into()),
                     models: vec![],
                     account: None,
+                    socket: None,
                 })],
             )
             .await
@@ -616,6 +617,51 @@ mod http {
         );
     }
 
+    /// A runner whose server the app runs (`managed_http`): the turn goes to the address and key its
+    /// source gives at that moment, its model is offered tools only as the source says, and the
+    /// stored record — and what a page is shown of it — keeps neither.
+    #[tokio::test]
+    async fn a_managed_runners_turn_goes_to_the_live_address_with_its_key() {
+        use ari_base_lib::runtime::managed_http::{self, Endpoint, ManagedHttp};
+        struct Live(String);
+        impl ManagedHttp for Live {
+            fn resolve(&self) -> futures::future::BoxFuture<'_, Result<Endpoint, String>> {
+                Box::pin(async { Ok(Endpoint { base_url: self.0.clone(), api_key: Some("live-key-123".into()), socket: None }) })
+            }
+            fn takes_tools(&self, _model: &str) -> bool {
+                false
+            }
+        }
+        let server = FakeModelServer::start().await;
+        server.push(script::text(Dialect::OpenAiChat { include_usage: false }, &["네."]));
+        managed_http::register("test-managed-turn", Arc::new(Live(server.base_url())));
+        let http = Http::new("test-managed-turn", &server).await;
+        let record = Runner::Http(HttpRunner {
+            id: "rnr_http".into(),
+            r#type: "test-managed-turn".into(),
+            name: "local".into(),
+            base_url: managed_http::PLACEHOLDER_BASE_URL.into(),
+            api_key: None,
+            models: vec![],
+            account: None,
+            socket: None,
+        });
+        runners::save(http.ctx.as_ref(), std::slice::from_ref(&record)).await.expect("the module's record");
+
+        http.ask("cmd_1", "안녕").await;
+        assert_eq!(http.shown(), "네.", "{:?}", http.events());
+        let sent = server.seen_at("/chat/completions");
+        assert_eq!(sent.len(), 1);
+        assert_eq!(sent[0].header("authorization").as_deref(), Some("Bearer live-key-123"));
+        assert!(sent[0].body.get("tools").is_none(), "{}", sent[0].body);
+
+        let stored = runners::load(http.ctx.as_ref()).await.expect("runners");
+        assert!(matches!(&stored[..], [Runner::Http(h)] if h.api_key.is_none() && h.base_url == managed_http::PLACEHOLDER_BASE_URL));
+        assert_eq!(runners::billing(&stored[0]).map(|b| serde_json::json!(b)), Some(serde_json::json!("local")));
+        let shown = runners::masked_list(&stored).to_string();
+        assert!(!shown.contains("live-key-123") && !shown.contains(&server.base_url()), "{shown}");
+    }
+
     /// A conversation started with no model picked ("기본 모델") still names one in its request:
     /// the first the agent lists. Sent empty, a proxy answers `unknown provider for model`, which
     /// is what a user of one met. With no model listed either, nothing is sent and the turn says
@@ -636,6 +682,7 @@ mod http {
                 api_key: Some("k".into()),
                 models: models.iter().map(|m| m.to_string()).collect(),
                 account: None,
+                socket: None,
             })
         };
 
@@ -794,6 +841,7 @@ mod http {
                 api_key: None,
                 models: vec![],
                 account: Some(AccountOptions { managed: false, tools: Some(Tools::On), max_output_tokens: None, prices: Default::default(), ..Default::default() }),
+                socket: None,
             })],
         )
         .await
@@ -1136,6 +1184,7 @@ mod unrestricted {
                 api_key: None,
                 models: vec![],
                 account: None,
+                socket: None,
             })],
         )
         .await
@@ -1167,6 +1216,7 @@ mod unrestricted {
                 api_key: None,
                 models: vec![],
                 account: None,
+                socket: None,
             })],
         )
         .await
@@ -1287,6 +1337,7 @@ mod unrestricted {
                     api_key: None,
                     models: vec!["m".into()],
                     account: None,
+                    socket: None,
                 }),
             ],
         )

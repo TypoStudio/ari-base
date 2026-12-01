@@ -13,13 +13,14 @@
 
 use std::future::Future;
 use std::path::Path;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::AtomicBool;
 use std::sync::Arc;
 use std::time::Duration;
 
 use serde::Serialize;
 use tauri::Url;
-use tokio::io::AsyncWriteExt;
+
+use crate::download::{self, DownloadError};
 
 use super::package::{self, Layout, Manifest, PackageError, Phase, Progress, ChangelogEntry, SignatureCheck};
 
@@ -119,7 +120,7 @@ impl Release {
     /// GitHub's download host answers 502/503/504 in bursts, so those are asked again a few times.
     async fn get(&self, file: &str) -> Result<reqwest::Response, PackageError> {
         let url = format!("{}/{file}", self.base);
-        let mut delays = RETRY_DELAYS.iter();
+        let mut delays = download::RETRY_DELAYS.iter();
         loop {
             let response = self.client.get(&url).send().await.map_err(network_error)?;
             let status = response.status();
@@ -146,7 +147,8 @@ impl Release {
         serde_json::from_slice(&body).map_err(|e| PackageError::Unreadable(e.to_string()))
     }
 
-    /// Streams the manifest's archive to `dest`, stopping as soon as it is more than promised.
+    /// Streams the manifest's archive to `dest` (`download::fetch`), stopping as soon as it is more
+    /// than promised. The signature and checksum are `package::verify_archive`'s.
     async fn download(&self, manifest: &Manifest, dest: &Path, job: &Job) -> Result<(), PackageError> {
         let info = manifest
             .archive
@@ -158,32 +160,19 @@ impl Release {
         if info.size > MAX_ARCHIVE_BYTES {
             return Err(PackageError::TooLarge);
         }
-        let mut response = self.get(&info.file).await?;
-        if response.content_length().is_some_and(|length| length > info.size) {
-            return Err(PackageError::TooLarge);
-        }
-        let mut file = tokio::fs::File::create(dest)
-            .await
-            .map_err(|e| PackageError::Download(e.to_string()))?;
-        let mut done = 0u64;
-        while let Some(chunk) = response.chunk().await.map_err(network_error)? {
-            if job.cancel.load(Ordering::SeqCst) {
-                return Err(PackageError::Cancelled);
-            }
-            done += chunk.len() as u64;
-            if done > info.size {
-                return Err(PackageError::TooLarge);
-            }
-            file.write_all(&chunk)
-                .await
-                .map_err(|e| PackageError::Download(e.to_string()))?;
-            (job.progress)(Progress {
-                phase: Phase::Downloading,
-                done,
-                total: info.size,
-            });
-        }
-        file.flush().await.map_err(|e| PackageError::Download(e.to_string()))
+        // Never resumed: a `.part` a crashed run left may be another release's archive.
+        let _ = tokio::fs::remove_file(download::part_of(dest)).await;
+        let pin = download::Pin { url: &format!("{}/{}", self.base, info.file), bytes: info.size, sha256: None };
+        let mut progress = |done, total| (job.progress)(Progress { phase: Phase::Downloading, done, total });
+        download::fetch(&self.client, &pin, dest, &job.cancel, &mut progress).await.map_err(|e| match e {
+            DownloadError::Cancelled => PackageError::Cancelled,
+            DownloadError::Refused => PackageError::RedirectRefused,
+            DownloadError::Offline(e) => PackageError::Offline(e),
+            DownloadError::Status(404) => PackageError::NoRelease,
+            DownloadError::TooLarge => PackageError::TooLarge,
+            DownloadError::SizeMismatch { expected, actual } => PackageError::SizeMismatch { expected, actual },
+            other => PackageError::Download(other.to_string()),
+        })
     }
 }
 
@@ -327,6 +316,7 @@ where
     let temp = job.layout.download();
     let result = fetch_and_replace(release, job, &temp, before_swap).await;
     let _ = tokio::fs::remove_file(&temp).await;
+    let _ = tokio::fs::remove_file(download::part_of(&temp)).await;
     result
 }
 
@@ -395,11 +385,6 @@ where
     Ok(installed)
 }
 
-#[cfg(not(test))]
-const RETRY_DELAYS: [Duration; 3] = [Duration::from_secs(2), Duration::from_secs(5), Duration::from_secs(10)];
-#[cfg(test)]
-const RETRY_DELAYS: [Duration; 3] = [Duration::from_millis(1); 3];
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -407,6 +392,7 @@ mod tests {
     use base64::engine::general_purpose::STANDARD;
     use base64::Engine;
     use std::collections::HashMap;
+    use std::sync::atomic::Ordering;
     use std::sync::Mutex;
     use tokio::io::AsyncReadExt;
 
@@ -599,6 +585,19 @@ mod tests {
         for phase in [Phase::Downloading, Phase::Verifying, Phase::Unpacking] {
             assert!(phases.contains(&phase), "{phase:?}");
         }
+    }
+
+    /// A `.part` left by a run that crashed is not resumed: it may be another release's.
+    #[tokio::test]
+    async fn a_stale_part_is_not_resumed() {
+        let dir = tempfile::tempdir().unwrap();
+        let key = key();
+        let (base, _) = serve(routes(&asset(dir.path(), "0.1.0", &key))).await;
+        let run = run(dir.path(), &key);
+        std::fs::create_dir_all(run.job.layout.root()).unwrap();
+        std::fs::write(download::part_of(&run.job.layout.download()), b"another release's first bytes").unwrap();
+        assert_eq!(install(&base, &run.job).await.unwrap().version, "0.1.0");
+        assert!(!download::part_of(&run.job.layout.download()).exists());
     }
 
     #[tokio::test]

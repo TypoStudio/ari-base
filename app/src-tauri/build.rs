@@ -24,7 +24,7 @@ fn enabled_features() -> Vec<&'static str> {
 }
 
 /// Every module, in dependency order, with the modules it needs (`scripts/modules.mjs` `MODULES`).
-const MODULES: [(&str, &[&str]); 2] = [("servers", &[]), ("standalone", &["servers"])];
+const MODULES: [(&str, &[&str]); 3] = [("servers", &[]), ("standalone", &["servers"]), ("localmodel", &[])];
 
 /// `ARI_MODULES` (`all`, `none`, or a comma list) when set, else `brand.json` `modules`.
 fn modules(brand: &serde_json::Value) -> Vec<&'static str> {
@@ -127,7 +127,7 @@ fn verify_command_list(features: &[&str]) -> Vec<&'static str> {
         }
     }
 
-    let mut listed = command_names::registered(features.contains(&"servers"), features.contains(&"standalone"));
+    let mut listed = command_names::registered(features.contains(&"servers"), features.contains(&"standalone"), features.contains(&"localmodel"));
     // The feature's commands are its page's alone (`window_login::passes_gate`): one that is also the
     // base's would take the base command's gate away.
     let shared: Vec<&&str> = feature_command_names::COMMANDS.iter().filter(|c| command_names::ALL.contains(c)).collect();

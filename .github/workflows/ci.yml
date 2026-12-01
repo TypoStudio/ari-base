@@ -1,6 +1,7 @@
 # Builds and tests every push and pull request, on macOS only — in every build configuration: the
-# template's default (no optional module), `servers` alone, and every optional module on (`ARI_MODULES=all`). Each job is
-# `scripts/verify.sh`, the same command a developer runs (`yarn verify`, `yarn verify:all-modules`).
+# template's default (no optional module), `servers` alone, `localmodel` alone, and every optional module on
+# (`ARI_MODULES=all`). Each job is `scripts/verify.sh`, the same command a developer runs (`yarn verify`,
+# `yarn verify:all-modules`).
 #
 # Windows: not built. The code has never been compiled for Windows since it was carved out of the
 # product it came from. Whoever takes Windows up starts with the `windows` crate's feature list in
@@ -32,9 +33,10 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        # '' is brand.json's own list; `servers` is the one valid partial set (standalone needs servers);
-        # `all` turns every optional module on (scripts/modules.mjs).
-        modules: ['', 'servers', 'all']
+        # '' is brand.json's own list; `servers` and `localmodel` are the valid partial sets (standalone
+        # needs servers; localmodel needs no other module); `all` turns every optional module on
+        # (scripts/modules.mjs).
+        modules: ['', 'servers', 'localmodel', 'all']
     env:
       ARI_MODULES: ${{ matrix.modules }}
     steps:

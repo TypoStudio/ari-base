@@ -146,6 +146,16 @@ export function createTauriApi(
     standaloneReveal: () => ipc('standalone_reveal_data'), // Exists today.
     standaloneDeleteData: () => ipc('standalone_delete_data'), // Exists today.
     standaloneDeletePackage: () => ipc('standalone_delete_package'), // Exists today.
+    localModelStatus: () => ipc('localmodel_status'), // New: the localmodel module's; the settings window's.
+    localModelDownload: (id) => ipc('localmodel_download', { id }), // New: a click is the consent to the download.
+    localModelCancel: () => ipc('localmodel_cancel'), // New: pauses; what came is kept.
+    localModelDiscard: () => ipc('localmodel_discard'), // New: deletes what a paused download kept.
+    localModelRemove: () => ipc('localmodel_remove'), // New: deletes the model file and the runner.
+    localModelStop: () => ipc('localmodel_stop'), // New.
+    localModelFound: (rescan) => ipc('localmodel_found', { rescan }), // New: only a click scans.
+    localModelPickFile: () => ipc('localmodel_pick_file'), // New: the file dialog is the app's; no path comes back.
+    localModelUse: (id) => ipc('localmodel_use', { id }), // New.
+    localModelHub: (refresh) => ipc('localmodel_hub', { refresh }), // New: only a click uses the network.
     openLink: async (url) => {
       // Exists today: opener plugin; requires http(s)-scoped capability on agent page.
       const parsed = new URL(url)

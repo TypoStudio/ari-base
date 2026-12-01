@@ -222,18 +222,39 @@ button.aui-float-pill:focus-visible { outline: 2px solid var(--color-accent); ou
   font-size: var(--text-body-size);
 }
 .aui-row-error { background: var(--color-error-muted); color: var(--color-on-error-muted); }
-.aui-quota { display: flex; flex-direction: column; gap: var(--spacing-2); }
+.aui-quota { display: flex; flex-direction: column; gap: var(--spacing-1); }
 .aui-quota-window { display: flex; flex-direction: column; gap: var(--spacing-1); }
 .aui-quota-window progress { width: min(100%, 18rem); height: 0.4rem; accent-color: var(--color-accent); }
-.aui-accounts-list { container-type: inline-size; }
-.aui-account-row > span:has(> .aui-account-actions) { max-width: 65%; min-width: 0; }
-.aui-account-actions { display: flex; flex-direction: column; align-items: flex-end; gap: var(--spacing-1); }
-.aui-account-actions-row { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: var(--spacing-1); }
-.aui-account-actions-row:empty { display: none; }
-@container (max-width: 600px) {
-  .aui-account-row { flex-wrap: wrap; }
-  .aui-account-row > span:has(> .aui-account-actions) { flex: 0 1 100%; max-width: 100%; }
-  .aui-account-actions { width: 100%; }
+/* One list grammar for the agent list and the built-in model card: a row is a main column (name,
+   a muted line or two) and a side of fixed-width cells, so state, fact and action line up from row to
+   row. Rows are separated by a hairline, never boxed. */
+.aui-list { container-type: inline-size; display: flex; flex-direction: column; }
+.aui-item {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: start;
+  column-gap: var(--spacing-4);
+  padding: var(--spacing-3) 0;
+}
+.aui-item + .aui-item { border-top: 1px solid var(--color-border); }
+.aui-item-main { display: flex; flex-direction: column; gap: var(--spacing-1); min-width: 0; }
+.aui-item-title { display: flex; align-items: center; flex-wrap: wrap; gap: var(--spacing-2); min-width: 0; }
+.aui-item-meta { display: flex; flex-wrap: wrap; align-items: baseline; color: var(--color-text-secondary); font-size: var(--font-size-sm); min-width: 0; }
+.aui-item-meta > span + span::before { content: '·'; padding: 0 var(--spacing-1); }
+.aui-item-side { display: flex; align-items: center; justify-content: flex-end; gap: var(--spacing-2); }
+.aui-cell { display: flex; align-items: center; justify-content: flex-end; }
+.aui-cell-state { min-width: 6.5rem; }
+.aui-cell-fact { min-width: 4.5rem; flex-direction: column; align-items: flex-end; gap: 0; font-size: var(--font-size-sm); color: var(--color-text-secondary); }
+.aui-cell-fact > span:last-child { color: var(--color-text-primary); }
+.aui-cell-act { min-width: 5.5rem; }
+.aui-item-dim .aui-item-title > :first-child { color: var(--color-text-secondary); font-weight: var(--font-weight-regular, 400); }
+.aui-item-warn { display: flex; flex-wrap: wrap; align-items: center; gap: var(--spacing-2); }
+@container (max-width: 560px) {
+  .aui-item { grid-template-columns: minmax(0, 1fr); row-gap: var(--spacing-2); }
+  .aui-item-side { justify-content: flex-start; flex-wrap: wrap; }
+  .aui-cell { justify-content: flex-start; }
+  .aui-cell-state, .aui-cell-fact, .aui-cell-act { min-width: 0; }
+  .aui-cell-fact { flex-direction: row; align-items: baseline; gap: var(--spacing-1); }
 }
 .aui-row-warning { background: var(--color-warning-muted); color: var(--color-on-warning-muted); align-items: center; }
 .aui-row-denied { background: var(--color-warning-muted); color: var(--color-on-warning-muted); align-items: baseline; flex-wrap: wrap; font-size: var(--font-size-sm); }

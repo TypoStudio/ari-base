@@ -21,11 +21,11 @@ import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
 /** Every module, in dependency order, with the modules it needs. */
-export const MODULES = { servers: [], standalone: ['servers'] }
+export const MODULES = { servers: [], standalone: ['servers'], localmodel: [] }
 /** The base's pages: always built, after the app feature's page (the window a launch opens). */
 export const BASE_PAGES = ['agent', 'settings', 'logs', 'confirm', 'guide', 'chat']
 /** The pages a module adds. */
-export const MODULE_PAGES = { servers: ['home'], standalone: ['standalone'] }
+export const MODULE_PAGES = { servers: ['home'], standalone: ['standalone'], localmodel: [] }
 /**
  * Names the app feature cannot take: the base's pages and windows, every module's (a fork may turn
  * one on), and the tray's item ids, which the tray tells apart from the feature's by value. The

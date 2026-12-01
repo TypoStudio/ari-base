@@ -180,6 +180,7 @@ pub(crate) async fn add_with(
             api_key: credential,
             models: Vec::new(),
             account: None,
+            socket: None,
         })
     } else if let Some(preset) = runners::cli_preset(&input.provider) {
         let variable = credential_variable(preset.r#type).ok_or_else(|| {
@@ -567,6 +568,7 @@ pub async fn remove(ctx: &dyn RuntimeContext, id: &str) -> Result<(), AccountErr
     }
     let _write = runners::write_lock().await;
     let runner = find(ctx, id).await?;
+    not_app_run(&runner)?;
     if let Runner::Cli(cli) = &runner {
         if cli.account.as_ref().is_some_and(|a| a.managed) {
             // An override belongs to the user and may be shared with another account.
@@ -611,6 +613,15 @@ fn remove_directory(_cli: &CliRunner) -> Result<(), AccountError> {
     Ok(())
 }
 
+/// A runner whose server the app runs (`managed_http`): its module alone adds, changes and removes
+/// its record, which says what is sent to that server.
+fn not_app_run(runner: &Runner) -> Result<(), AccountError> {
+    if crate::runtime::managed_http::is_managed(runner) {
+        return Err(AccountError::Rejected("앱이 관리하는 에이전트라 여기서 바꾸거나 지울 수 없습니다.".into()));
+    }
+    Ok(())
+}
+
 /// A display label only: preserve credentials, account directory, models, defaults and live quota.
 pub async fn set_name(
     ctx: &dyn RuntimeContext,
@@ -625,6 +636,7 @@ pub async fn set_name(
         .iter_mut()
         .find(|runner| runner.id() == id)
         .ok_or(AccountError::NotFound)?;
+    not_app_run(runner)?;
     match runner {
         Runner::Cli(cli) => cli.name = name,
         Runner::Http(http) => http.name = name,
@@ -641,6 +653,8 @@ pub async fn set_credential(ctx: &dyn RuntimeContext, id: &str, credential: &str
     let _write = runners::write_lock().await;
     let mut stored = runners::load(ctx).await.map_err(AccountError::Failed)?;
     let runner = stored.iter_mut().find(|runner| runner.id() == id).ok_or(AccountError::NotFound)?;
+    // The key of a server the app runs is made at each launch and never stored.
+    not_app_run(runner)?;
     let Runner::Http(http) = runner else {
         return Err(AccountError::Rejected("CLI 계정의 키는 환경변수에서 변경하십시오.".into()));
     };
@@ -682,6 +696,7 @@ pub async fn set_tools(
     id: &str,
     tools: Tools,
 ) -> Result<Runner, AccountError> {
+    not_app_run(&find(ctx, id).await?)?;
     edit(ctx, id, |a| a.tools = Some(tools)).await
 }
 
@@ -719,6 +734,8 @@ pub async fn set_prices(
 pub async fn models(ctx: &dyn RuntimeContext, id: &str) -> Result<Vec<String>, AccountError> {
     let runner = find(ctx, id).await?;
     Ok(match &runner {
+        // What the module installed; asking would start its server just to hear the same name.
+        Runner::Http(http) if crate::runtime::managed_http::is_managed(&runner) => http.models.clone(),
         Runner::Http(http) => crate::runtime::probe::http_models(http)
             .await
             .unwrap_or_default(),
@@ -770,6 +787,7 @@ pub async fn set_models(
         .iter_mut()
         .find(|r| r.id() == id)
         .ok_or(AccountError::NotFound)?;
+    not_app_run(runner)?;
     match runner {
         Runner::Cli(c) => c.models = list,
         Runner::Http(h) => h.models = list,

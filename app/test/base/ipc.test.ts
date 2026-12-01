@@ -233,7 +233,8 @@ it('cross-checks each screen API reference against its native window command gro
   // Plugin commands a screen may call beyond its groups. The Standalone page opens the link a failed
   // start names: `bundled-opener` (the servers module's, which standalone needs) grants the opener to
   // the local pages of the windows that page is shown in.
-  const PLUGINS: Record<string, string[]> = { Standalone: ['plugin:opener|open_url'] }
+  // The settings window's capability (default.json) also opens http(s) links: the About block's GitHub button.
+  const PLUGINS: Record<string, string[]> = { Standalone: ['plugin:opener|open_url'], Settings: ['plugin:opener|open_url'] }
   const opener = JSON.parse(readFileSync(resolve(root, 'app/src-tauri/modules/servers/capabilities/bundled-opener.json'), 'utf8'))
   expect(opener.windows).toEqual(['main', 'server-*'])
   expect(opener.permissions.map((p: { identifier: string }) => p.identifier)).toEqual(['opener:allow-open-url'])

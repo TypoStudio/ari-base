@@ -1,0 +1,20 @@
+{
+  "$schema": "../../../gen/schemas/desktop-schema.json",
+  "identifier": "localmodel",
+  "description": "The built-in model in the settings window: its state, its download (paused, continued, discarded), the models found here or listed by Hugging Face, and its server. Local pages only, and the committed page must be the bundled settings.html (window_login::passes_gate). The localmodel module's: not in tauri.conf.json, granted at startup by shell::module_capabilities only in a build with that module. Listed in src/base/command_names.rs (LOCALMODEL_COMMANDS); a test holds the two equal.",
+  "windows": [
+    "settings"
+  ],
+  "permissions": [
+    "allow-localmodel-status",
+    "allow-localmodel-download",
+    "allow-localmodel-cancel",
+    "allow-localmodel-discard",
+    "allow-localmodel-remove",
+    "allow-localmodel-stop",
+    "allow-localmodel-found",
+    "allow-localmodel-pick-file",
+    "allow-localmodel-use",
+    "allow-localmodel-hub"
+  ]
+}

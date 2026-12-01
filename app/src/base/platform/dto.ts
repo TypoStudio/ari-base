@@ -131,3 +131,80 @@ export interface StandaloneRelease {
   /** Newest first: what changed since the installed version, or the latest version's entry. */
   changelog: StandaloneChange[]
 }
+
+export type LocalModelTools = 'yes' | 'no' | 'unknown'
+
+/** The built-in model (`localmodel_status`): what this computer can run, and where the download is. */
+export interface LocalModelStatus {
+  supported: boolean
+  /** Why this computer cannot run it. */
+  reason: string | null
+  ramBytes: number
+  freeDiskBytes: number | null
+  engine: { tag: string; license: string; installed: boolean }
+  models: {
+    id: string
+    label: string
+    bytes: number
+    minRamBytes: number
+    license: string
+    page: string
+    fits: boolean
+    recommended: boolean
+  }[]
+  /** The model in use. `missing`: its file is gone or changed. */
+  selected: {
+    kind: 'pinned' | 'found' | 'hub'
+    id: string
+    label: string
+    bytes: number
+    ctx: number
+    tools: LocalModelTools
+    source: string
+    missing: boolean
+  } | null
+  /** The one file this app keeps in its own folder. */
+  downloaded: { id: string; label: string; bytes: number } | null
+  /** A download stopped part-way (kept across restarts), while none runs: `localModelDownload(id)` goes on from `received`. */
+  paused: { id: string; label: string; received: number; total: number; kind: 'pinned' | 'hub' } | null
+  phase:
+    | { state: 'unsupported' | 'absent' | 'ready' | 'starting' | 'running' }
+    | { state: 'downloading'; what: 'engine' | 'model'; received: number; total: number }
+    | { state: 'failed'; message: string }
+}
+
+/** A model file other tools keep on this computer (`localmodel_found`), used in place. */
+export interface LocalModelFoundEntry {
+  id: string
+  label: string
+  source: 'ollama' | 'lmstudio' | 'huggingface' | 'llamacpp' | 'picked'
+  bytes: number
+  usable: boolean
+  reason: null | 'not_gguf' | 'ollama_tensors' | 'projector' | 'adapter' | 'embedding' | 'split' | 'too_large' | 'no_template' | 'small_context'
+  ctx: number | null
+  quant: string | null
+}
+export interface LocalModelFound {
+  scanned: boolean
+  entries: LocalModelFoundEntry[]
+}
+
+/** A recent chat model on Hugging Face that fits this computer (`localmodel_hub`). */
+export interface LocalModelHubEntry {
+  id: string
+  label: string
+  repo: string
+  publisher: string
+  bytes: number
+  license: string
+  page: string
+  updated: string
+  quant: string
+  toolsHint: boolean | null
+}
+export interface LocalModelHub {
+  fetchedAt: number | null
+  failure: string | null
+  skipped: number
+  entries: LocalModelHubEntry[]
+}

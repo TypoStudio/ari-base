@@ -1,0 +1,697 @@
+//! The live list: GGUF chat models on Hugging Face from a few publishers, fetched only on a
+//! click (`localmodel_hub { refresh: true }`, at most once a minute), most popular lately first,
+//! and only chat models (a chat template, an architecture that chats, at least
+//! [`MIN_FILE_BYTES`], no draft) that fit this computer. A model picked from it is downloaded like
+//! a catalog one (`download::fetch`), against the size and LFS SHA-256 the API reported for a
+//! fixed commit at fetch time.
+//!
+//! Everything the API answers is untrusted: bodies are capped while they stream, every field that
+//! goes into a URL, a file name or the screen is validated against a narrow shape first, and a URL
+//! is only ever built here from those validated pieces. Calls are anonymous (no cookie, no token),
+//! redirects are not followed, and a publisher or repository whose call fails is skipped and
+//! counted. A page gets ids (`h_<16 hex>`, new at each fetch) — never a URL.
+
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::time::{Duration, Instant};
+
+use futures::StreamExt;
+use serde::de::DeserializeOwned;
+use serde::{Deserialize, Serialize};
+
+use super::machine;
+
+// ---------------------------------------------------------------------------
+// What is asked of Hugging Face, of whom, and what is kept
+// ---------------------------------------------------------------------------
+
+pub const API: &str = "https://huggingface.co";
+/// Whose repositories are listed, in the order a model two of them publish is credited.
+const PUBLISHERS: &[&str] = &["ggml-org", "google", "lmstudio-community", "unsloth", "bartowski", "LiquidAI"];
+/// Most new chat GGUFs are tagged the second.
+const PIPELINES: &[&str] = &["text-generation", "image-text-to-text"];
+/// `filter=gguf`, not `library=gguf` (which the API ignores); `full=true` brings `sha`, `gated`,
+/// `trendingScore`, `tags` and `siblings` (names only). Trending: popular lately, not merely new.
+fn list_path(publisher: &str) -> String {
+    format!("/api/models?author={publisher}&filter=gguf&sort=trendingScore&direction=-1&limit=20&full=true")
+}
+/// One repository at one commit, with each file's size and LFS SHA-256 (and, on GGUF
+/// repositories, a `gguf` summary).
+fn detail_path(repo: &str, commit: &str) -> String {
+    format!("/api/models/{repo}/revision/{commit}?blobs=true")
+}
+/// Where a file of a commit is downloaded from (it redirects to a CDN that honours `Range`).
+pub fn file_url(repo: &str, commit: &str, file: &str) -> String {
+    format!("{API}/{repo}/resolve/{commit}/{file}")
+}
+pub fn page(repo: &str) -> String {
+    format!("{API}/{repo}")
+}
+/// The quantisations a file is chosen from, best first.
+const QUANTS: &[&str] = &["Q4_K_M", "UD-Q4_K_XL", "Q4_0", "Q4_K_S", "IQ4_XS"];
+/// Files (and, `draft`, repositories) that are not a chat model by themselves.
+const DROPPED: &[&str] = &["mmproj", "imatrix", "mtp-", "embed", "rerank", "lora", "draft"];
+/// Smaller is a draft model for speculative decoding, of no use on its own.
+const MIN_FILE_BYTES: u64 = 6 * (1 << 30) / 10;
+const MAX_LISTED: usize = 30;
+const MAX_DETAILS: usize = 48;
+const MAX_FILE_BYTES: u64 = 64 << 30;
+const CONNECT_TIMEOUT: Duration = Duration::from_secs(5);
+const REQUEST_TIMEOUT: Duration = Duration::from_secs(10);
+const OVERALL: Duration = Duration::from_secs(45);
+const IN_FLIGHT: usize = 4;
+const MAX_BODY: usize = 2 << 20;
+/// The anonymous limit is 500 calls in 5 minutes per address; one refresh makes at most 54.
+pub const MIN_REFRESH: Duration = Duration::from_secs(60);
+
+// ---------------------------------------------------------------------------
+
+/// One model of the list, with what a page is never sent: the commit, file and hash.
+#[derive(Debug, Clone)]
+pub struct HubModel {
+    pub id: String,
+    pub repo: String,
+    pub publisher: &'static str,
+    pub commit: String,
+    pub file: String,
+    pub bytes: u64,
+    pub sha256: String,
+    pub license: String,
+    pub label: String,
+    pub updated: String,
+    pub quant: &'static str,
+    pub tools_hint: Option<bool>,
+    /// The model's own context length, when the API said.
+    pub model_ctx: Option<u64>,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct HubEntry {
+    pub id: String,
+    pub label: String,
+    pub repo: String,
+    pub publisher: &'static str,
+    pub bytes: u64,
+    pub license: String,
+    pub page: String,
+    pub updated: String,
+    pub quant: &'static str,
+    pub tools_hint: Option<bool>,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct HubList {
+    pub fetched_at: Option<u64>,
+    pub failure: Option<String>,
+    pub skipped: usize,
+    pub entries: Vec<HubEntry>,
+}
+
+/// The last fetch, for the session.
+#[derive(Default)]
+pub struct Cache {
+    pub fetched_at: Option<u64>,
+    pub attempted: Option<Instant>,
+    pub failure: Option<String>,
+    pub skipped: usize,
+    pub models: Vec<HubModel>,
+}
+
+impl Cache {
+    /// Whether a refresh asked for now is honoured.
+    pub fn due(&self) -> bool {
+        self.attempted.is_none_or(|at| at.elapsed() >= MIN_REFRESH)
+    }
+
+    /// The models that fit a computer of `ram` bytes.
+    pub fn list(&self, ram: u64) -> HubList {
+        let entries = self
+            .models
+            .iter()
+            .filter(|m| machine::fit_ctx(m.bytes, ram, m.model_ctx).is_some())
+            .map(|m| HubEntry {
+                id: m.id.clone(),
+                label: m.label.clone(),
+                repo: m.repo.clone(),
+                publisher: m.publisher,
+                bytes: m.bytes,
+                license: m.license.clone(),
+                page: page(&m.repo),
+                updated: m.updated.clone(),
+                quant: m.quant,
+                tools_hint: m.tools_hint,
+            })
+            .collect();
+        HubList { fetched_at: self.fetched_at, failure: self.failure.clone(), skipped: self.skipped, entries }
+    }
+
+    pub fn get(&self, id: &str) -> Option<&HubModel> {
+        self.models.iter().find(|m| m.id == id)
+    }
+}
+
+/// One fetch's result.
+pub struct Fetched {
+    pub models: Vec<HubModel>,
+    pub skipped: usize,
+    /// HTTP calls made.
+    pub calls: usize,
+    pub failure: Option<String>,
+}
+
+#[derive(Deserialize)]
+struct ListItem {
+    id: String,
+    #[serde(default)]
+    author: Option<String>,
+    #[serde(default)]
+    sha: Option<String>,
+    #[serde(default)]
+    gated: serde_json::Value,
+    #[serde(default)]
+    private: Option<bool>,
+    #[serde(default)]
+    disabled: Option<bool>,
+    #[serde(rename = "trendingScore", default)]
+    trending_score: Option<f64>,
+    #[serde(rename = "createdAt", default)]
+    created_at: Option<String>,
+    #[serde(rename = "lastModified", default)]
+    last_modified: Option<String>,
+    #[serde(default)]
+    pipeline_tag: Option<String>,
+    #[serde(default)]
+    tags: Vec<String>,
+    #[serde(default)]
+    siblings: Vec<Sibling>,
+}
+
+#[derive(Deserialize)]
+struct Sibling {
+    rfilename: String,
+    #[serde(default)]
+    size: Option<u64>,
+    #[serde(default)]
+    lfs: Option<Lfs>,
+}
+
+#[derive(Deserialize)]
+struct Lfs {
+    sha256: String,
+    size: u64,
+}
+
+#[derive(Deserialize)]
+struct Detail {
+    #[serde(default)]
+    sha: Option<String>,
+    #[serde(default)]
+    siblings: Vec<Sibling>,
+    #[serde(default)]
+    gguf: serde_json::Value,
+}
+
+/// A repository kept from a list, before its detail is asked for.
+struct Repo {
+    repo: String,
+    name: String,
+    publisher: &'static str,
+    priority: usize,
+    commit: String,
+    base: Option<String>,
+    trending: f64,
+    created: String,
+    updated: String,
+    license: String,
+}
+
+fn lower_hex(s: &str, len: usize) -> bool {
+    s.len() == len && s.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+}
+
+fn name_like(s: &str, max: usize) -> bool {
+    (1..=max).contains(&s.len())
+        && s.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-'))
+        && s.as_bytes()[0].is_ascii_alphanumeric()
+        && !s.contains("..")
+}
+
+/// `owner/name` with the owner on [`PUBLISHERS`]: the owner and the name.
+fn split_repo(id: &str) -> Option<(&'static str, &str)> {
+    let (owner, name) = id.split_once('/')?;
+    let publisher = PUBLISHERS.iter().find(|p| **p == owner)?;
+    name_like(name, 96).then_some((publisher, name))
+}
+
+/// A date as the API writes it (`2026-11-20T09:15:00.000Z`), or nothing.
+fn date(s: Option<String>) -> String {
+    s.filter(|s| s.len() <= 40 && s.bytes().all(|b| b.is_ascii_digit() || matches!(b, b'T' | b':' | b'.' | b'Z' | b'+' | b'-'))).unwrap_or_default()
+}
+
+fn license_shaped(l: &str) -> bool {
+    (1..=40).contains(&l.len()) && l.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-'))
+}
+
+fn license_of(tags: &[String]) -> String {
+    tags.iter().find_map(|t| t.strip_prefix("license:")).filter(|l| license_shaped(l)).unwrap_or("unknown").to_string()
+}
+
+/// Whether a hub pin read back from `state.json` has the shape this module gives one.
+pub fn pin_shaped(repo: &str, commit: &str, sha256: &str, license: &str) -> bool {
+    split_repo(repo).is_some() && lower_hex(commit, 40) && lower_hex(sha256, 64) && license_shaped(license)
+}
+
+/// `h_<16 hex>` of the repository, commit and file: the same file has the same id in every fetch.
+pub fn id_of(repo: &str, commit: &str, file: &str) -> String {
+    use sha2::{Digest, Sha256};
+    let digest = Sha256::digest(format!("{repo}\n{commit}\n{file}").as_bytes());
+    format!("h_{}", digest[..8].iter().map(|b| format!("{b:02x}")).collect::<String>())
+}
+
+/// The model a repository quantises: the `base_model:quantized:` target, else the plain
+/// `base_model:` one.
+fn base_of(tags: &[String]) -> Option<String> {
+    let valid = |s: &str| s.split_once('/').is_some_and(|(o, n)| name_like(o, 96) && name_like(n, 96));
+    let quantized = tags.iter().filter_map(|t| t.strip_prefix("base_model:quantized:")).find(|s| valid(s));
+    let plain = tags.iter().filter_map(|t| t.strip_prefix("base_model:")).find(|s| !s.contains(':') && valid(s));
+    quantized.or(plain).map(str::to_ascii_lowercase)
+}
+
+/// Whether `token` is in `name` (upper case) as a part of its own: after `-`, `_` or `.` and
+/// before `.` or `-`.
+fn has_token(name: &str, token: &str) -> bool {
+    name.match_indices(token).any(|(at, _)| {
+        let before = name[..at].bytes().last();
+        let after = name[at + token.len()..].bytes().next();
+        matches!(before, Some(b'-' | b'_' | b'.')) && matches!(after, Some(b'.' | b'-'))
+    })
+}
+
+/// Where a file name stands in [`QUANTS`]; `None` for a name that is not a top-level chat GGUF of
+/// one of them.
+fn file_rank(name: &str) -> Option<usize> {
+    let stem = name.strip_suffix(".gguf").or_else(|| name.strip_suffix(".GGUF"))?;
+    let shaped = (1..=128).contains(&stem.len())
+        && stem.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'+' | b'-'))
+        && !stem.starts_with('.');
+    let lower = name.to_ascii_lowercase();
+    if !shaped || DROPPED.iter().any(|d| lower.contains(d)) || super::found::split_name(&lower) {
+        return None;
+    }
+    let upper = name.to_ascii_uppercase();
+    QUANTS.iter().position(|q| has_token(&upper, q))
+}
+
+/// Whether `name`, read back from `state.json`, is a file name the list would have taken.
+pub fn file_shaped(name: &str) -> bool {
+    file_rank(name).is_some()
+}
+
+fn label(name: &str) -> String {
+    let len = name.len();
+    let shown = if len > 5 && name[len - 5..].eq_ignore_ascii_case("-gguf") { &name[..len - 5] } else { name };
+    crate::runtime::confirm_window::visible(shown)
+}
+
+/// A list item worth asking about: on a publisher's list under its own name, at a commit, open,
+/// a chat model, with a file of one of [`QUANTS`].
+fn candidate(item: ListItem, priority: usize) -> Option<Repo> {
+    let (publisher, name) = split_repo(&item.id)?;
+    let open = item.gated == serde_json::Value::Bool(false) && item.private == Some(false) && item.disabled != Some(true);
+    let commit = item.sha.filter(|s| lower_hex(s, 40))?;
+    let chat = item.pipeline_tag.as_deref().is_some_and(|p| PIPELINES.contains(&p));
+    let has_file = item.siblings.iter().any(|s| file_rank(&s.rfilename).is_some());
+    let draft = name.to_ascii_lowercase().contains("draft");
+    if publisher != PUBLISHERS[priority] || item.author.as_deref() != Some(publisher) || !open || !chat || !has_file || draft {
+        return None;
+    }
+    Some(Repo {
+        name: name.to_string(),
+        repo: item.id.clone(),
+        publisher,
+        priority,
+        commit,
+        base: base_of(&item.tags),
+        trending: item.trending_score.filter(|t| t.is_finite()).unwrap_or(0.0),
+        created: date(item.created_at),
+        updated: date(item.last_modified),
+        license: license_of(&item.tags),
+    })
+}
+
+/// One repository per base model, the publisher first in [`PUBLISHERS`] (then the more trending);
+/// the most trending first, then the newest.
+fn dedupe(mut repos: Vec<Repo>) -> Vec<Repo> {
+    let order = |a: &Repo, b: &Repo| b.trending.total_cmp(&a.trending).then(b.created.cmp(&a.created));
+    repos.sort_by(|a, b| a.priority.cmp(&b.priority).then(order(a, b)));
+    let mut bases = std::collections::HashSet::new();
+    repos.retain(|r| r.base.as_ref().is_none_or(|b| bases.insert(b.clone())));
+    repos.sort_by(order);
+    repos
+}
+
+/// The model of `repo` from its detail: `Ok(None)` when it is not a chat model on its own (no
+/// `gguf` summary, no chat template, an architecture of [`gguf::NOT_CHAT_ARCHS`], a file under
+/// [`MIN_FILE_BYTES`], a context under `machine::MIN_CONTEXT`) or does not fit `ram`.
+fn model_of(repo: &Repo, detail: Detail, ram: u64) -> Result<Option<HubModel>, String> {
+    if detail.sha.as_deref().is_some_and(|s| s != repo.commit) {
+        return Err("another commit".into());
+    }
+    let template = detail.gguf.get("chat_template").and_then(serde_json::Value::as_str).filter(|t| !t.trim().is_empty());
+    let arch = detail.gguf.get("architecture").and_then(serde_json::Value::as_str).unwrap_or("").to_ascii_lowercase();
+    let Some(template) = template.filter(|_| detail.gguf.is_object() && !super::gguf::NOT_CHAT_ARCHS.contains(&arch.as_str())) else {
+        return Ok(None);
+    };
+    let (rank, file) = detail
+        .siblings
+        .iter()
+        .filter_map(|s| Some((file_rank(&s.rfilename)?, s)))
+        .min_by(|(ra, a), (rb, b)| ra.cmp(rb).then(a.size.unwrap_or(u64::MAX).cmp(&b.size.unwrap_or(u64::MAX))).then(a.rfilename.cmp(&b.rfilename)))
+        .ok_or("no file")?;
+    let (bytes, lfs) = file.size.zip(file.lfs.as_ref()).ok_or("no size")?;
+    if !(1..=MAX_FILE_BYTES).contains(&bytes) || lfs.size != bytes || !lower_hex(&lfs.sha256, 64) {
+        return Err("a size or hash out of shape".into());
+    }
+    let model_ctx = detail.gguf.get("context_length").and_then(serde_json::Value::as_u64);
+    let small_context = model_ctx.is_some_and(|c| c < machine::MIN_CONTEXT);
+    if bytes < MIN_FILE_BYTES || small_context || machine::fit_ctx(bytes, ram, model_ctx).is_none() {
+        return Ok(None);
+    }
+    Ok(Some(HubModel {
+        id: id_of(&repo.repo, &repo.commit, &file.rfilename),
+        repo: repo.repo.clone(),
+        publisher: repo.publisher,
+        commit: repo.commit.clone(),
+        file: file.rfilename.clone(),
+        bytes,
+        sha256: lfs.sha256.clone(),
+        license: repo.license.clone(),
+        label: label(&repo.name),
+        updated: repo.updated.clone(),
+        quant: QUANTS[rank],
+        tools_hint: Some(template.contains("tools")),
+        model_ctx,
+    }))
+}
+
+/// No redirect is followed, so every request goes to an address built from `base`, which
+/// `download::may_go` has passed.
+fn client() -> reqwest::Result<reqwest::Client> {
+    crate::http::builder().redirect(reqwest::redirect::Policy::none()).connect_timeout(CONNECT_TIMEOUT).timeout(REQUEST_TIMEOUT).build()
+}
+
+/// One GET: a 2xx whose body, at most [`MAX_BODY`], is the JSON of `T` — before `deadline`.
+async fn get_json<T: DeserializeOwned>(client: &reqwest::Client, url: String, deadline: Instant, calls: &AtomicUsize) -> Result<T, String> {
+    let left = deadline.saturating_duration_since(Instant::now());
+    if left.is_zero() {
+        return Err("시간이 다 되었습니다".into());
+    }
+    calls.fetch_add(1, Ordering::SeqCst);
+    let call = async {
+        let mut response = client.get(&url).send().await.map_err(|e| e.without_url().to_string())?;
+        let status = response.status();
+        if !status.is_success() {
+            return Err(format!("HTTP {}", status.as_u16()));
+        }
+        let mut body = Vec::new();
+        while let Some(chunk) = response.chunk().await.map_err(|e| e.without_url().to_string())? {
+            if body.len() + chunk.len() > MAX_BODY {
+                return Err("답이 너무 큽니다".into());
+            }
+            body.extend_from_slice(&chunk);
+        }
+        serde_json::from_slice(&body).map_err(|_| "JSON 이 아닌 답입니다".to_string())
+    };
+    tokio::time::timeout(left, call).await.unwrap_or_else(|_| Err("시간이 다 되었습니다".into()))
+}
+
+/// The list from `base` (the API's address; a test server in the tests) for a computer of `ram`
+/// bytes: newest first, until [`MAX_LISTED`] fit or [`MAX_DETAILS`] repositories were asked about.
+pub async fn fetch(base: &str, ram: u64) -> Fetched {
+    let failed = |message: String| Fetched { models: Vec::new(), skipped: 0, calls: 0, failure: Some(message) };
+    if !url::Url::parse(base).is_ok_and(|u| crate::download::may_go(&u)) {
+        return failed("https 가 아닌 주소로는 묻지 않습니다".into());
+    }
+    let Ok(client) = client() else { return failed("HTTP 클라이언트를 만들지 못했습니다".into()) };
+    let deadline = Instant::now() + OVERALL;
+    let calls = AtomicUsize::new(0);
+    let asks: Vec<_> = PUBLISHERS.iter().map(|publisher| get_json::<Vec<ListItem>>(&client, format!("{base}{}", list_path(publisher)), deadline, &calls)).collect();
+    let lists: Vec<Result<Vec<ListItem>, String>> = futures::stream::iter(asks).buffered(IN_FLIGHT).collect().await;
+    let (mut skipped, mut first_error, mut repos) = (0, None, Vec::new());
+    for (priority, list) in lists.into_iter().enumerate() {
+        match list {
+            Ok(items) => repos.extend(items.into_iter().filter_map(|item| candidate(item, priority))),
+            Err(e) => {
+                skipped += 1;
+                first_error.get_or_insert(e);
+            }
+        }
+    }
+    if skipped == PUBLISHERS.len() {
+        let why = first_error.unwrap_or_default();
+        return Fetched { calls: calls.into_inner(), ..failed(format!("Hugging Face 에서 목록을 받지 못했습니다: {why}")) };
+    }
+    let repos = dedupe(repos);
+    let mut models = Vec::new();
+    for chunk in repos.chunks(IN_FLIGHT).take(MAX_DETAILS.div_ceil(IN_FLIGHT)) {
+        if models.len() >= MAX_LISTED {
+            break;
+        }
+        let details = futures::future::join_all(chunk.iter().map(|r| get_json::<Detail>(&client, format!("{base}{}", detail_path(&r.repo, &r.commit)), deadline, &calls))).await;
+        for (repo, detail) in chunk.iter().zip(details) {
+            match detail.and_then(|d| model_of(repo, d, ram)) {
+                Ok(Some(model)) => models.push(model),
+                Ok(None) => {}
+                Err(_) => skipped += 1,
+            }
+        }
+    }
+    models.truncate(MAX_LISTED);
+    Fetched { models, skipped, calls: calls.into_inner(), failure: None }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::{json, Value};
+    use std::sync::{Arc, Mutex};
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    const GIB: u64 = 1 << 30;
+
+    /// A server answering each path (query included) from the table: `(status, extra headers, body)`;
+    /// 404 for the rest. The paths asked are logged.
+    async fn serve(routes: Vec<(String, (u16, String, Vec<u8>))>) -> (String, Arc<Mutex<Vec<String>>>) {
+        let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
+        let base = format!("http://127.0.0.1:{}", listener.local_addr().unwrap().port());
+        let routes = Arc::new(routes);
+        let asked = Arc::new(Mutex::new(Vec::new()));
+        let log = asked.clone();
+        tokio::spawn(async move {
+            while let Ok((mut socket, _)) = listener.accept().await {
+                let (routes, log) = (routes.clone(), log.clone());
+                tokio::spawn(async move {
+                    let mut head = Vec::new();
+                    let mut buf = [0u8; 4096];
+                    while !head.windows(4).any(|w| w == b"\r\n\r\n") {
+                        match socket.read(&mut buf).await {
+                            Ok(0) | Err(_) => return,
+                            Ok(n) => head.extend_from_slice(&buf[..n]),
+                        }
+                    }
+                    let text = String::from_utf8_lossy(&head).into_owned();
+                    let path = text.split_whitespace().nth(1).unwrap_or("").to_string();
+                    log.lock().unwrap().push(path.clone());
+                    let (status, headers, body) = routes.iter().find(|(p, _)| *p == path).map(|(_, a)| a.clone()).unwrap_or((404, String::new(), b"{}".to_vec()));
+                    let reply = format!("HTTP/1.1 {status} X\r\nContent-Length: {}\r\nConnection: close\r\n{headers}\r\n", body.len());
+                    let _ = socket.write_all(reply.as_bytes()).await;
+                    let _ = socket.write_all(&body).await;
+                });
+            }
+        });
+        (base, asked)
+    }
+
+    fn ok(v: Value) -> (u16, String, Vec<u8>) {
+        (200, String::new(), serde_json::to_vec(&v).unwrap())
+    }
+
+    fn sha(c: char) -> String {
+        c.to_string().repeat(40)
+    }
+
+    /// A list item as `full=true` gives it.
+    fn item(id: &str, commit: &str, created: &str, pipeline: &str, tags: &[&str], files: &[&str]) -> Value {
+        json!({
+            "id": id, "author": id.split('/').next().unwrap(), "sha": commit, "gated": false, "private": false,
+            "createdAt": created, "lastModified": created, "pipeline_tag": pipeline, "tags": tags,
+            "siblings": files.iter().map(|f| json!({ "rfilename": f })).collect::<Vec<_>>(),
+        })
+    }
+
+    /// A detail with these files: `(name, size, lfs size, lfs sha256)`.
+    fn detail(commit: &str, files: &[(&str, Value, Value, &str)], template: &str) -> Value {
+        json!({
+            "id": "x", "sha": commit,
+            "siblings": files.iter().map(|(n, size, lfs, h)| json!({ "rfilename": n, "size": size, "lfs": { "sha256": h, "size": lfs } })).collect::<Vec<_>>(),
+            "gguf": { "context_length": 32768, "chat_template": template, "architecture": "llama" },
+        })
+    }
+
+    fn at(repo: &str, commit: &str) -> String {
+        detail_path(repo, commit)
+    }
+
+    fn trending(mut item: Value, score: f64) -> Value {
+        item["trendingScore"] = json!(score);
+        item
+    }
+
+    #[tokio::test]
+    async fn the_list_keeps_what_passes_every_check_and_counts_what_failed() {
+        let h = "e".repeat(64);
+        let g3 = json!(3 * GIB);
+        let routes = vec![
+            (list_path("ggml-org"), ok(Value::Array(vec![
+                trending(item("ggml-org/Alpha-4B-GGUF", &sha('a'), "2026-11-20T00:00:00.000Z", "text-generation",
+                    &["license:mit", "base_model:acme/Alpha-4B", "base_model:quantized:acme/Alpha-4B"],
+                    &["Alpha-4B-Q8_0.gguf", "Alpha-4B-Q4_K_M.gguf", "mmproj-Alpha-f16.gguf", "README.md"]), 50.0),
+                { let mut gated = item("ggml-org/Gated-GGUF", &sha('b'), "2026-11-21T00:00:00.000Z", "text-generation", &[], &["g-Q4_K_M.gguf"]); gated["gated"] = json!("manual"); gated },
+                { let mut other = item("ggml-org/Theirs-GGUF", &sha('b'), "2026-11-21T00:00:00.000Z", "text-generation", &[], &["t-Q4_K_M.gguf"]); other["author"] = json!("google"); other },
+                item("ggml-org/Embed-GGUF", &sha('b'), "2026-11-21T00:00:00.000Z", "feature-extraction", &[], &["e-Q4_K_M.gguf"]),
+            ]))),
+            (at("ggml-org/Alpha-4B-GGUF", &sha('a')), ok(detail(&sha('a'), &[
+                ("Alpha-4B-Q8_0.gguf", json!(5 * GIB), json!(5 * GIB), &h),
+                ("Alpha-4B-Q4_K_M.gguf", g3.clone(), g3.clone(), &h),
+            ], "{% if tools %}{{ tools }}{% endif %}"))),
+            (list_path("google"), ok(Value::Array(vec![
+                // The same base model as ggml-org's, newer: ggml-org's is kept.
+                trending(item("google/alpha-4b-gguf", &sha('c'), "2026-11-25T00:00:00.000Z", "text-generation", &["base_model:quantized:Acme/Alpha-4B"], &["a-q4_0.gguf"]), 99.0),
+                // As trending as LFM-Good, and newer: before it.
+                trending(item("google/Beta-1B-GGUF", &sha('d'), "2026-11-22T00:00:00.000Z", "image-text-to-text", &["license:gemma"],
+                    &["beta-1b-q4_0.gguf", "beta-1b-UD-Q4_K_XL.gguf", "beta-1b-00001-of-00002-Q4_K_M.gguf", "beta-1b-draft-Q4_K_M.gguf"]), 40.0),
+            ]))),
+            (at("google/Beta-1B-GGUF", &sha('d')), ok(detail(&sha('d'), &[
+                ("beta-1b-q4_0.gguf", json!(GIB), json!(GIB), &h),
+                ("beta-1b-UD-Q4_K_XL.gguf", json!(6 * GIB), json!(6 * GIB), &h),
+            ], "plain"))),
+            (list_path("lmstudio-community"), (302, "Location: http://evil.example/list\r\n".into(), Vec::new())),
+            (list_path("unsloth"), (200, String::new(), b"<html>not json</html>".to_vec())),
+            (list_path("bartowski"), (200, String::new(), [b"[".as_slice(), &b"0,".repeat(5 << 20), b"0]"].concat())),
+            (list_path("LiquidAI"), ok(Value::Array(vec![
+                item("LiquidAI/../x", &sha('1'), "2026-11-23T00:00:00.000Z", "text-generation", &[], &["x-Q4_K_M.gguf"]),
+                { let mut evil = item("evil/LFM", &sha('1'), "2026-11-23T00:00:00.000Z", "text-generation", &[], &["x-Q4_K_M.gguf"]); evil["author"] = json!("LiquidAI"); evil },
+                item("LiquidAI/LFM-Names", &sha('1'), "2026-11-23T00:00:00.000Z", "text-generation", &[],
+                    &["../x-Q4_K_M.gguf", "a/b-Q4_K_M.gguf", "a\\b-Q4_K_M.gguf", "x\u{202e}-Q4_K_M.gguf", ".hidden-Q4_K_M.gguf"]),
+                item("LiquidAI/LFM-Big", &sha('2'), "2026-11-23T00:00:00.000Z", "text-generation", &[], &["big-Q4_K_M.gguf"]),
+                item("LiquidAI/LFM-Mismatch", &sha('3'), "2026-11-23T00:00:00.000Z", "text-generation", &[], &["m-Q4_K_M.gguf"]),
+                item("LiquidAI/LFM-Hex", &sha('4'), "2026-11-23T00:00:00.000Z", "text-generation", &[], &["h-Q4_K_M.gguf"]),
+                item("LiquidAI/LFM-Short-Sha", "abc", "2026-11-23T00:00:00.000Z", "text-generation", &[], &["s-Q4_K_M.gguf"]),
+                trending(item("LiquidAI/LFM-Good-GGUF", &sha('5'), "2026-11-19T00:00:00.000Z", "text-generation", &["license:lfm1.0"], &["LFM-Good-Q4_0.gguf"]), 40.0),
+                // Not chat models on their own: never listed, never counted as failures.
+                item("LiquidAI/LFM-Draft-GGUF", &sha('6'), "2026-11-23T00:00:00.000Z", "text-generation", &[], &["d-Q4_K_M.gguf"]),
+                item("LiquidAI/LFM-NoGguf", &sha('7'), "2026-11-23T00:00:00.000Z", "text-generation", &[], &["n-Q4_K_M.gguf"]),
+                item("LiquidAI/LFM-NoTemplate", &sha('8'), "2026-11-23T00:00:00.000Z", "text-generation", &[], &["t-Q4_K_M.gguf"]),
+                item("LiquidAI/LFM-Image", &sha('9'), "2026-11-23T00:00:00.000Z", "text-generation", &[], &["i-Q4_K_M.gguf"]),
+                item("LiquidAI/LFM-Tiny-DSpark", &sha('0'), "2026-11-23T00:00:00.000Z", "text-generation", &[], &["s-Q4_K_M.gguf"]),
+                item("LiquidAI/LFM-Short", &sha('f'), "2026-11-23T00:00:00.000Z", "text-generation", &[], &["c-Q4_K_M.gguf"]),
+            ]))),
+            (at("LiquidAI/LFM-NoGguf", &sha('7')), ok({ let mut d = detail(&sha('7'), &[("n-Q4_K_M.gguf", json!(GIB), json!(GIB), &h)], "x"); d.as_object_mut().unwrap().remove("gguf"); d })),
+            (at("LiquidAI/LFM-NoTemplate", &sha('8')), ok(detail(&sha('8'), &[("t-Q4_K_M.gguf", json!(GIB), json!(GIB), &h)], " "))),
+            (at("LiquidAI/LFM-Image", &sha('9')), ok({ let mut d = detail(&sha('9'), &[("i-Q4_K_M.gguf", json!(GIB), json!(GIB), &h)], "x"); d["gguf"]["architecture"] = json!("Flux"); d })),
+            (at("LiquidAI/LFM-Short", &sha('f')), ok({ let mut d = detail(&sha('f'), &[("c-Q4_K_M.gguf", json!(GIB), json!(GIB), &h)], "x"); d["gguf"]["context_length"] = json!(2048); d })),
+            (at("LiquidAI/LFM-Tiny-DSpark", &sha('0')), ok(detail(&sha('0'), &[("s-Q4_K_M.gguf", json!(MIN_FILE_BYTES - 1), json!(MIN_FILE_BYTES - 1), &h)], "x"))),
+            (at("LiquidAI/LFM-Big", &sha('2')), ok(detail(&sha('2'), &[("big-Q4_K_M.gguf", json!(1u64 << 63), json!(1u64 << 63), &h)], "x"))),
+            (at("LiquidAI/LFM-Mismatch", &sha('3')), ok(detail(&sha('3'), &[("m-Q4_K_M.gguf", json!(GIB), json!(GIB + 1), &h)], "x"))),
+            (at("LiquidAI/LFM-Hex", &sha('4')), ok(detail(&sha('4'), &[("h-Q4_K_M.gguf", json!(GIB), json!(GIB), "XYZ")], "x"))),
+            (at("LiquidAI/LFM-Good-GGUF", &sha('5')), ok({ let mut d = detail(&sha('5'), &[("LFM-Good-Q4_0.gguf", json!(MIN_FILE_BYTES), json!(MIN_FILE_BYTES), &h)], "{{ messages }}"); d["gguf"].as_object_mut().unwrap().remove("context_length"); d })),
+        ];
+        let (base, asked) = serve(routes).await;
+        let fetched = fetch(&base, 32 * GIB).await;
+        assert_eq!(fetched.failure, None);
+        let got: Vec<(&str, &str, &str, &str, u64, Option<bool>)> =
+            fetched.models.iter().map(|m| (m.repo.as_str(), m.file.as_str(), m.quant, m.license.as_str(), m.bytes, m.tools_hint)).collect();
+        assert_eq!(
+            got,
+            vec![
+                ("ggml-org/Alpha-4B-GGUF", "Alpha-4B-Q4_K_M.gguf", "Q4_K_M", "mit", 3 * GIB, Some(true)),
+                ("google/Beta-1B-GGUF", "beta-1b-UD-Q4_K_XL.gguf", "UD-Q4_K_XL", "gemma", 6 * GIB, Some(false)),
+                ("LiquidAI/LFM-Good-GGUF", "LFM-Good-Q4_0.gguf", "Q4_0", "lfm1.0", MIN_FILE_BYTES, Some(false)),
+            ],
+            "the most trending first, then the newest"
+        );
+        assert_eq!(fetched.skipped, 3 + 3, "three publishers, three repositories");
+        assert_eq!(fetched.calls, 6 + 11, "six lists, eleven details (not the draft repository's)");
+        assert!(asked.lock().unwrap().iter().all(|p| !p.contains("Draft")));
+        assert!(asked.lock().unwrap().iter().filter(|p| p.starts_with("/api/models?")).all(|p| p.contains("sort=trendingScore&direction=-1")));
+        assert!(asked.lock().unwrap().iter().all(|p| !p.contains("evil") && !p.contains("..")), "{:?}", asked.lock().unwrap());
+        let alpha = &fetched.models[0];
+        assert_eq!(alpha.label, "Alpha-4B");
+        assert_eq!((alpha.commit.as_str(), alpha.sha256.as_str(), alpha.model_ctx), (sha('a').as_str(), h.as_str(), Some(32768)));
+        assert_eq!(file_url(&alpha.repo, &alpha.commit, &alpha.file), format!("https://huggingface.co/ggml-org/Alpha-4B-GGUF/resolve/{}/Alpha-4B-Q4_K_M.gguf", sha('a')));
+        assert!(fetched.models.iter().all(|m| m.id.starts_with("h_") && m.id.len() == 18));
+        let again = fetch(&base, 32 * GIB).await;
+        assert_eq!(again.models.iter().map(|m| &m.id).collect::<Vec<_>>(), fetched.models.iter().map(|m| &m.id).collect::<Vec<_>>(), "the same ids each fetch");
+
+        let cache = Cache { fetched_at: Some(1), models: fetched.models, skipped: fetched.skipped, ..Cache::default() };
+        let small: Vec<String> = cache.list(8 * GIB).entries.into_iter().map(|e| e.repo).collect();
+        assert_eq!(small, ["ggml-org/Alpha-4B-GGUF", "LiquidAI/LFM-Good-GGUF"], "a 6 GiB file does not fit 8 GiB");
+        let shown = serde_json::to_value(cache.list(32 * GIB)).unwrap();
+        assert_eq!(shown["entries"][0]["page"], "https://huggingface.co/ggml-org/Alpha-4B-GGUF");
+        assert_eq!(shown["entries"][0]["toolsHint"], true);
+        let text = shown.to_string();
+        assert!(!text.contains(&sha('a')) && !text.contains(&h) && !text.contains("resolve"), "no commit, hash or URL: {text}");
+    }
+
+    #[tokio::test]
+    async fn nothing_answering_is_a_readable_failure_and_an_empty_list() {
+        let (base, _) = serve(Vec::new()).await;
+        let fetched = fetch(&base, 32 * GIB).await;
+        assert!(fetched.models.is_empty());
+        assert!(fetched.failure.as_deref().is_some_and(|f| f.contains("HTTP 404")), "{:?}", fetched.failure);
+        assert!(fetch("http://example.invalid", 32 * GIB).await.failure.is_some(), "plain http elsewhere is not asked");
+    }
+
+    #[test]
+    fn a_file_is_chosen_by_its_quantisation_then_size_then_name() {
+        assert_eq!(file_rank("Qwen3-4B-Q4_K_M.gguf"), Some(0));
+        assert_eq!(file_rank("Qwen3-4B-UD-Q4_K_XL.gguf"), Some(1));
+        assert_eq!(file_rank("gemma-4-E2B_q4_0-it.gguf"), Some(2));
+        assert_eq!(file_rank("x-IQ4_XS.gguf"), Some(4));
+        assert_eq!(file_rank("x-Q4_K_XL.gguf"), None, "only the listed quantisations");
+        assert_eq!(file_rank("x-F16.gguf"), None);
+        assert_eq!(file_rank("x-IQ4_K_S.gguf"), None, "Q4_K_S inside another name is not it");
+        assert_eq!(file_rank("x-Q4_K_M-00001-of-00003.gguf"), None);
+        assert_eq!(file_rank("x-Q4_K_M.imatrix.gguf"), None);
+        assert_eq!(file_rank("mtp-x-Q4_K_M.gguf"), None);
+        assert_eq!(file_rank("x-Draft-Q4_K_M.gguf"), None);
+        assert_eq!(file_rank(&format!("{}-Q4_K_M.gguf", "a".repeat(130))), None, "too long a name");
+        assert_eq!(license_of(&["license:apache-2.0".into()]), "apache-2.0");
+        assert_eq!(license_of(&["license:<script>".into()]), "unknown");
+        assert_eq!(base_of(&["base_model:Org/M".into(), "base_model:quantized:Org/M-it".into()]).as_deref(), Some("org/m-it"));
+        assert_eq!(split_repo("ggml-org/a/b"), None);
+        assert_eq!(split_repo("ggml-org/.x"), None);
+    }
+
+    /// By hand, with the network: `ARI_MODULES=localmodel cargo test --features localmodel --lib
+    /// localmodel::hub::tests::the_real_list -- --ignored --nocapture`.
+    #[tokio::test]
+    #[ignore]
+    async fn the_real_list() {
+        let started = Instant::now();
+        let fetched = fetch(API, 32 * GIB).await;
+        println!("{} calls, {} skipped, {:?}, failure {:?}", fetched.calls, fetched.skipped, started.elapsed(), fetched.failure);
+        let cache = Cache { models: fetched.models, ..Cache::default() };
+        for ram in [8, 16, 32] {
+            let list = cache.list(ram * GIB);
+            println!("\n{ram} GiB: {} entries", list.entries.len());
+            for e in list.entries.into_iter().take(12) {
+                println!("  {:<44} {:<18} {:>6.2} GiB {:<10} {:<14} tools {:?}", e.label, e.publisher, e.bytes as f64 / GIB as f64, e.quant, e.license, e.tools_hint);
+            }
+        }
+        assert!(fetched.failure.is_none());
+        let all = cache.list(32 * GIB).entries;
+        assert!(all.iter().all(|e| e.bytes >= MIN_FILE_BYTES && !e.label.to_ascii_lowercase().contains("flux") && !e.label.contains("DSpark")), "no image or draft model");
+    }
+}

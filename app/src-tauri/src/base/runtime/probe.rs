@@ -412,6 +412,8 @@ pub async fn test_runner(runner: &Runner) -> TestResult {
 /// No redirect is followed: the key goes to the runner's address only, and `x-api-key` is not a
 /// header the HTTP client drops when a redirect changes host.
 pub async fn http_models(r: &super::runners::HttpRunner) -> Result<Vec<String>, String> {
+    let live = super::managed_http::live(r).await?;
+    let r: &super::runners::HttpRunner = &live;
     let anthropic = r.r#type == "anthropic";
     let base = r.base_url.trim_end_matches('/');
     let url = if r.r#type == "ollama" {
@@ -421,11 +423,12 @@ pub async fn http_models(r: &super::runners::HttpRunner) -> Result<Vec<String>, 
     } else {
         format!("{base}/models")
     };
-    let client = crate::http::builder()
-        .timeout(TEST_TIMEOUT)
-        .redirect(reqwest::redirect::Policy::none())
-        .build()
-        .map_err(|e| format!("client build: {e}"))?;
+    let client = crate::http::over_socket(
+        crate::http::builder().timeout(TEST_TIMEOUT).redirect(reqwest::redirect::Policy::none()),
+        r.socket.as_deref(),
+    )
+    .build()
+    .map_err(|e| format!("client build: {e}"))?;
     let mut req = client.get(&url);
     if anthropic {
         req = req.header("anthropic-version", ANTHROPIC_VERSION);
@@ -485,6 +488,7 @@ mod tests {
             api_key: Some("sk-ant-test-key".into()),
             models: vec![],
             account: None,
+            socket: None,
         })
     }
 
@@ -575,6 +579,7 @@ mod tests {
             api_key: key.map(Into::into),
             models: vec![],
             account: None,
+            socket: None,
         }
     }
 
