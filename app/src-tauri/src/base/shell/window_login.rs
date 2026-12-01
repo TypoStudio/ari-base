@@ -354,8 +354,13 @@ pub fn passes_gate(command: &str, label: &str, acl: &[ResolvedCommand]) -> bool 
 pub fn passes_gate_for(feature: &AppFeature, command: &str, label: &str, acl: &[ResolvedCommand]) -> bool {
     if feature.server_commands.contains(&command) && !crate::command_names::ALL.contains(&command) {
         // The feature's server-window commands: like the gated ones below, answered only to the
-        // committed server document's own origin, and only in a window that shows servers.
-        return is_server_window(label) && caller_is_on_committed_origin(acl, committed_url(label).as_ref());
+        // committed server document's own origin, and only in a window that shows servers — and
+        // only on a secure origin whose server the feature holds a connection to now (security
+        // review M2): a plain-http server on the network, or one the feature does not trust, gets
+        // none of them however its page got into a server window.
+        return is_server_window(label)
+            && caller_is_on_committed_origin(acl, committed_url(label).as_ref())
+            && committed_origin(label).is_some_and(|origin| feature_server_live(feature, &origin));
     }
     if !crate::command_names::ALL.contains(&command) || crate::command_names::CHAT_NAV.contains(&command) {
         // Every command that is not the base's is the app's feature's — whether or not the feature
@@ -441,6 +446,13 @@ fn is_feature_server_command(command: &str) -> bool {
 }
 
 /// A window that shows servers; none without the `servers` module.
+/// Whether `origin` may get the feature's server-window commands: a secure origin
+/// (`agent_window::secure_origin`) whose server the feature holds a connection to now
+/// (`ServerTrust::live`). Asked at every call, from memory.
+fn feature_server_live(feature: &AppFeature, origin: &str) -> bool {
+    super::agent_window::secure_origin(origin) && feature.server_trust.is_some_and(|trust| trust.live(origin))
+}
+
 fn is_server_window(_label: &str) -> bool {
     #[cfg(feature = "servers")]
     return super::servers::is_server_window(_label);
@@ -583,6 +595,51 @@ mod tests {
 
     fn commit(label: &str, u: &str) {
         record_commit(label, &url(u), false);
+    }
+
+    /// Security review M2: a feature's server-window command is answered only to a server window's
+    /// committed document on a secure origin whose server the feature holds now — not on plain http
+    /// on the network, not on a server it does not hold, and not once that connection ended.
+    #[cfg(feature = "servers")]
+    #[test]
+    fn a_features_server_command_needs_a_secure_origin_the_feature_holds() {
+        use super::super::server_trust::{Answer, ServerGrant, ServerStep, ServerTrust, ServerWindow};
+        use std::sync::atomic::{AtomicBool, Ordering};
+        struct Holds(AtomicBool);
+        impl ServerTrust for Holds {
+            fn status<'a>(&'a self, _w: ServerWindow<'a>) -> Answer<'a, ServerStep> { Box::pin(async { Err("no") }) }
+            fn attach<'a>(&'a self, _w: ServerWindow<'a>) -> Answer<'a, ServerGrant> { Box::pin(async { Err("no") }) }
+            fn enroll<'a>(&'a self, _w: ServerWindow<'a>, _r: serde_json::Value) -> Answer<'a, serde_json::Value> { Box::pin(async { Err("no") }) }
+            fn retry<'a>(&'a self, _w: ServerWindow<'a>) -> Answer<'a, bool> { Box::pin(async { Ok(false) }) }
+            fn holds(&self, _o: &str, _p: &str) -> bool { false }
+            fn live(&self, origin: &str) -> bool {
+                self.0.load(Ordering::SeqCst) && (origin == A || origin == "http://192.168.0.7:8080")
+            }
+            fn active(&self, _o: &str, _p: Option<&str>) -> bool { true }
+            fn tool_host(&self, _a: &tauri::AppHandle, _o: &str) -> Option<std::sync::Arc<dyn crate::runtime::toolhost::ToolHost>> { None }
+            fn origin_removed(&self, _a: &tauri::AppHandle, _o: &str) {}
+        }
+        static HOLDS: Holds = Holds(AtomicBool::new(true));
+        let feature = AppFeature {
+            server_commands: &["fake_server_command"],
+            server_trust: Some(&HOLDS),
+            ..crate::feature::TEST_FEATURE
+        };
+        let remote = |origin: &str| [ResolvedCommand { context: ExecutionContext::Remote { url: origin.parse().unwrap() }, ..ResolvedCommand::default() }];
+        let asks = |label: &str, origin: &str| passes_gate_for(&feature, "fake_server_command", label, &remote(&format!("{origin}/*")));
+
+        let label = "server-931";
+        commit(label, &format!("{A}/workspace"));
+        assert!(asks(label, A), "held, secure, the committed origin");
+        assert!(!asks(label, B), "another origin than the committed one");
+        HOLDS.0.store(false, Ordering::SeqCst);
+        assert!(!asks(label, A), "the connection ended");
+        HOLDS.0.store(true, Ordering::SeqCst);
+        commit(label, &format!("{B}/workspace"));
+        assert!(!asks(label, B), "a server the feature does not hold");
+        commit(label, "http://192.168.0.7:8080/workspace");
+        assert!(!asks(label, "http://192.168.0.7:8080"), "plain http on the network, even held");
+        forget_window(label);
     }
 
     #[test]
