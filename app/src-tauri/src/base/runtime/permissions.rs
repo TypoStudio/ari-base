@@ -225,7 +225,21 @@ pub struct GrantKey {
     pub key: String,
 }
 
+/// The key space of the grants a feature's own question remembers ([`NativeAsk::ask`]): a control
+/// character first, like [`UNRESTRICTED_RUNNER_GRANT`], so no mode a page sets can name one, and a
+/// prefix of its own, so neither a mode nor the unrestricted key is one.
+pub const FEATURE_GRANT_PREFIX: &str = "\u{0}feature:";
+
 impl GrantKey {
+    /// This grant with its key in the feature's own space ([`FEATURE_GRANT_PREFIX`]) — as it is
+    /// already when the key starts with the prefix.
+    pub fn in_feature_space(self) -> GrantKey {
+        if self.key.starts_with(FEATURE_GRANT_PREFIX) {
+            return self;
+        }
+        GrantKey { key: format!("{FEATURE_GRANT_PREFIX}{}", self.key), ..self }
+    }
+
     /// `principal` is read with [`account_of`]: none, or empty, is the app's own account.
     pub fn new(deployment_id: &str, principal: Option<&str>, runner_id: &str, folder: &str, key: &str) -> GrantKey {
         GrantKey {
@@ -534,7 +548,9 @@ impl NativeAsk {
     /// already. With `remember`, a yes is recorded as that grant — and a grant held for it answers
     /// without a question — as a conversation's yes is; without, a yes answers this one ask.
     /// `remember` must be for `deployment_id` and that account: it is held, and ends, like a
-    /// conversation's grant. `Ok` is a yes; the error is the `command.rejected` code and sentence —
+    /// conversation's grant — under the feature's own key ([`GrantKey::in_feature_space`]), so no
+    /// conversation's mode or unrestricted-runner lookup ever finds it, and at most at `Approve`
+    /// (`level` is capped). The question goes up with the base's rows first ([`framed`](Self::framed)). `Ok` is a yes; the error is the `command.rejected` code and sentence —
     /// `native_denied` for a no, a refusal of that account still cooling down or a question of it
     /// already on screen, `native_confirm_required` when nobody could answer, when `remember` is for
     /// another origin or account, or when its grant ended while the question was up.
@@ -548,6 +564,11 @@ impl NativeAsk {
     ) -> Result<(), (&'static str, String)> {
         let denied = || (reject::NATIVE_DENIED, "이 컴퓨터에서 허용하지 않았습니다.".to_string());
         let account = account_of(principal);
+        // What a feature asks for is the feature's own (second security review L3): its grant is
+        // held under its own key space — never a mode or `UNRESTRICTED_RUNNER_GRANT` a conversation
+        // looks up — and at most `Approve`, so nothing the base reads can take it for a bypass.
+        let level = level.min(Elevation::Approve);
+        let remember = remember.map(GrantKey::in_feature_space);
         if remember.as_ref().is_some_and(|grant| grant.deployment_id != deployment_id || grant.account != account) {
             return Err((reject::NATIVE_CONFIRM_REQUIRED, "다른 출처나 계정의 허용은 기억하지 않습니다.".to_string()));
         }
@@ -563,6 +584,7 @@ impl NativeAsk {
             .as_ref()
             .map(|g| self.elevations.grant_generation(deployment_id, &g.account, &g.runner_id, ""));
         let asking = self.elevations.begin_ask(deployment_id, account).ok_or_else(denied)?;
+        let question = self.framed(deployment_id, account, remember.as_ref(), question).await;
         let ctx = Arc::clone(&self.ctx);
         // The in-flight marker travels with the question, so it is held while the window is up even
         // if the command that asked is dropped.
@@ -590,6 +612,38 @@ impl NativeAsk {
                 reject::NATIVE_CONFIRM_REQUIRED,
                 "이 컴퓨터에서 확인해야 합니다. 확인할 수 있는 사람이 없습니다.".to_string(),
             )),
+        }
+    }
+
+    /// The feature's question with the base's own rows first (second security review L3): the
+    /// origin it is on behalf of, the account when it is a server's, and — for a grant to remember —
+    /// the runner, the folder and the key it is held under. The feature's text follows; the rows the
+    /// person reads first are not the feature's to word.
+    async fn framed(
+        &self,
+        deployment_id: &str,
+        account: &str,
+        remember: Option<&GrantKey>,
+        question: super::native::NativeConfirm,
+    ) -> super::native::NativeConfirm {
+        use super::commands::one_line;
+        let mut rows = format!("요청한 곳\t{}\n", one_line(deployment_id, 120));
+        if account != super::origins::LOCAL_ACCOUNT {
+            rows.push_str(&format!("계정\t{}\n", one_line(account, 120)));
+        }
+        if let Some(grant) = remember {
+            let runner = runner_shown(self.ctx.as_ref(), &grant.runner_id).await;
+            rows.push_str(&format!(
+                "에이전트\t{}\n작업 폴더\t{}\n허용 항목\t{}\n",
+                if runner.trim().is_empty() { "(없음)".to_string() } else { one_line(&runner, 120) },
+                one_line(&grant.folder, 240),
+                one_line(grant.key.trim_start_matches(FEATURE_GRANT_PREFIX), 120),
+            ));
+        }
+        super::native::NativeConfirm {
+            deployment_id: deployment_id.to_string(),
+            detail: format!("{rows}{}", question.detail),
+            ..question
         }
     }
 }
@@ -2406,6 +2460,40 @@ mod tests {
             reject::NATIVE_DENIED
         );
         asked(5);
+    }
+
+    /// Second security review L3: what a feature's question remembers is held in the feature's own
+    /// key space and at most at `Approve` — a mode's or the unrestricted runner's key it names is not
+    /// what a conversation looks up — and the question opens with the base's rows: origin, account,
+    /// runner, folder and the key, whatever the feature wrote.
+    #[tokio::test]
+    async fn a_features_grant_is_its_own_key_at_most_approve_under_the_bases_rows() {
+        use crate::runtime::native::{NativeConfirm, NativeConfirmKind, NativeDecision};
+        use crate::runtime::origins::ensure_origin;
+        let ctx = Arc::new(InMemoryRuntimeContext::new());
+        ensure_origin(ctx.as_ref(), A, TrustKind::Server, "A").unwrap();
+        let table = Arc::new(Elevations::new());
+        let ask = NativeAsk::new(ctx.clone(), Arc::clone(&table));
+        let question = NativeConfirm {
+            kind: NativeConfirmKind::Elevation { bypass: true },
+            deployment_id: B.into(),
+            summary: "s".into(),
+            detail: "요청한 곳\t다른 곳\n".into(),
+        };
+        for key in ["bypassPermissions", UNRESTRICTED_RUNNER_GRANT] {
+            let named = GrantKey::new(A, Some("alice"), "rnr_a", "/w", key);
+            ctx.ui_script().push_decision(NativeDecision::Approved);
+            assert!(ask.ask(A, Some("alice"), Elevation::Bypass, Some(named.clone()), question.clone()).await.is_ok());
+            assert_eq!(table.level(&named), Elevation::None, "{key:?} is not what the feature got");
+            assert_eq!(table.level(&named.clone().in_feature_space()), Elevation::Approve, "{key:?}");
+        }
+        let asked = &ctx.ui_script().requests()[0];
+        assert_eq!(asked.deployment_id, A, "the origin is the base's");
+        assert!(
+            asked.detail.starts_with("요청한 곳\thttps://issue.example-a.test\n계정\talice\n에이전트\trnr_a\n작업 폴더\t/w\n허용 항목\tbypassPermissions\n요청한 곳\t다른 곳"),
+            "{}",
+            asked.detail
+        );
     }
 
     /// Second security review L1: a yes for a server account whose connection no longer stands
