@@ -1033,12 +1033,13 @@ impl ari_base_lib::transport::FeatureRoutes for Echo {
 #[tokio::test]
 async fn a_feature_route_and_a_stored_approval_follow_the_guards_rules() {
     let browser = TestBrowser::new();
-    let stored: &'static OneStored = Box::leak(Box::new(OneStored(std::sync::Mutex::new(Some(browser.approval(
-        DEPLOYMENT_A,
-        BROWSER_KEY_ID,
-        PAIRING_ID,
-        DEVICE_ID,
-    ))))));
+    // A stored approval acts as a server account, never the app's own (second security review M-A).
+    let stored: &'static OneStored = Box::leak(Box::new(OneStored(std::sync::Mutex::new(Some(
+        ari_base_lib::transport::ApprovedBrowser {
+            principal: "u_alice".into(),
+            ..browser.approval(DEPLOYMENT_A, BROWSER_KEY_ID, PAIRING_ID, DEVICE_ID)
+        },
+    )))));
     let browsers = Arc::new(ApprovedBrowsers::with_stored(stored));
     let harness = serve(browser, browsers, ready());
     let port = harness.port();

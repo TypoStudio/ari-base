@@ -84,6 +84,15 @@ pub const BUNDLED_ORIGIN: &str = "app://bundled";
 /// The one account of T1 and T2. Both surfaces are the app's own; T3 brings real accounts.
 pub const LOCAL_ACCOUNT: &str = "local";
 
+/// Whether an approval made anywhere but the app's own windows may act as `principal`: not empty,
+/// not blank, and not the app's own account ([`LOCAL_ACCOUNT`]), which owns every conversation that
+/// records no account and holds the app's own screens' baseline (`permissions::baseline`). A T3
+/// grant (`shell::agent_window`) and a stored browser approval (`transport::StoredBrowsers`) are
+/// both held to it.
+pub fn server_principal_ok(principal: &str) -> bool {
+    !principal.trim().is_empty() && principal != LOCAL_ACCOUNT
+}
+
 /// How far an origin is trusted (`origins.trust_kind`, design §5.1).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]

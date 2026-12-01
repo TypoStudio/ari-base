@@ -798,7 +798,8 @@ impl CommandCore {
             let stored = super::conversations::load_start(self.ctx.as_ref(), deployment_id, &conversation_id).unwrap_or_default();
             let described = start.as_ref().unwrap_or(&stored);
             let folder = self.folder_shown(deployment_id, &described.workspace_id).await;
-            let baseline = super::permissions::baseline(self.ctx.as_ref(), deployment_id);
+            let baseline =
+                super::permissions::baseline(self.ctx.as_ref(), deployment_id, described.principal.as_deref());
             let held = self.elevations.level(&super::permissions::GrantKey::new(
                 deployment_id,
                 described.principal.as_deref(),

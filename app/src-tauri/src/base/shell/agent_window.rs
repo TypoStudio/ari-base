@@ -725,12 +725,8 @@ pub async fn agent_window_retry(
 // Endings
 // ---------------------------------------------------------------------------
 
-/// Whether a feature's T3 grant names an account a window may act as: not empty, not blank, and not
-/// the app's own account (`origins::LOCAL_ACCOUNT`), which owns every conversation that records no
-/// account.
-pub fn server_principal_ok(principal: &str) -> bool {
-    !principal.trim().is_empty() && principal != origins::LOCAL_ACCOUNT
-}
+/// Whether a feature's T3 grant names an account a window may act as (`origins::server_principal_ok`).
+pub use crate::runtime::origins::server_principal_ok;
 
 /// Drops `label`'s approval and closes its sessions. What `window_login::on_document_gone` calls.
 pub fn end_window(transport: &transport::local::LocalTransport, label: &str) {

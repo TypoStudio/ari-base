@@ -161,7 +161,18 @@ pub enum Elevation {
 /// app itself; bypass-type modes and unrestricted one-shot runners (S-11) run there unasked. Every
 /// other origin starts at `None` and is asked natively, once per runner ([`Elevations`]). An origin
 /// with no readable kind is `None` (fail closed).
-pub fn baseline(ctx: &dyn RuntimeContext, deployment_id: &str) -> Elevation {
+///
+/// `principal` is the account the asking page — or the conversation — acts as ([`account_of`]). Only
+/// the app's own account (`origins::LOCAL_ACCOUNT`) holds the baseline: it is what the app's own
+/// windows act as, and nothing else can act as it — a T3 grant and a stored browser approval both
+/// name a real server account (`origins::server_principal_ok`). So a browser approved outside an app
+/// window (`transport::StoredBrowsers`, S-69) on the Standalone origin starts at `None` like any
+/// server's page (second security review M-A), and so do the conversations it starts, whose record
+/// names its account.
+pub fn baseline(ctx: &dyn RuntimeContext, deployment_id: &str, principal: Option<&str>) -> Elevation {
+    if account_of(principal) != super::origins::LOCAL_ACCOUNT {
+        return Elevation::None;
+    }
     match super::origins::trust_kind_of(ctx, deployment_id) {
         Some(TrustKind::Bundled) if deployment_id == super::origins::BUNDLED_ORIGIN => Elevation::Bypass,
         Some(TrustKind::Standalone) if ctx.standalone_live(deployment_id) => Elevation::Bypass,
@@ -453,14 +464,14 @@ pub async fn elevation_of(
     start: Option<&super::conversations::StartMeta>,
     mode: Option<&str>,
 ) -> Elevation {
-    let baseline = baseline(ctx, deployment_id);
-    if baseline == Elevation::Bypass || !elevations.holds(deployment_id) {
-        return baseline;
-    }
     let start = match start {
         Some(start) => start.clone(),
         None => super::conversations::load_start(ctx, deployment_id, conversation_id).unwrap_or_default(),
     };
+    let baseline = baseline(ctx, deployment_id, start.principal.as_deref());
+    if baseline == Elevation::Bypass || !elevations.holds(deployment_id) {
+        return baseline;
+    }
     let mode = match mode {
         Some(mode) => mode.to_string(),
         None => super::sessions::initial_mode(ctx, &start.runner_id, &start.mode).await,
@@ -520,7 +531,7 @@ impl NativeAsk {
         if remember.as_ref().is_some_and(|grant| grant.deployment_id != deployment_id || grant.account != account) {
             return Err((reject::NATIVE_CONFIRM_REQUIRED, "다른 출처나 계정의 허용은 기억하지 않습니다.".to_string()));
         }
-        if baseline(self.ctx.as_ref(), deployment_id) >= level
+        if baseline(self.ctx.as_ref(), deployment_id, principal) >= level
             || remember.as_ref().is_some_and(|grant| self.elevations.level(grant) >= level)
         {
             return Ok(());
@@ -2155,19 +2166,26 @@ mod tests {
     /// origin only while it is the running server's — and every other origin nothing.
     #[test]
     fn only_the_apps_own_screens_start_at_bypass() {
-        use crate::runtime::origins::{ensure_origin, BUNDLED_ORIGIN};
+        use crate::runtime::origins::{ensure_origin, BUNDLED_ORIGIN, LOCAL_ACCOUNT};
         let ctx = InMemoryRuntimeContext::new();
         ensure_origin(&ctx, BUNDLED_ORIGIN, TrustKind::Bundled, "app").unwrap();
         ensure_origin(&ctx, A, TrustKind::Server, "A").unwrap();
         ensure_origin(&ctx, B, TrustKind::Standalone, "B").unwrap();
-        assert_eq!(baseline(&ctx, BUNDLED_ORIGIN), Elevation::Bypass);
-        assert_eq!(baseline(&ctx, A), Elevation::None);
-        assert_eq!(baseline(&ctx, B), Elevation::None, "a Standalone origin whose server is not running");
+        assert_eq!(baseline(&ctx, BUNDLED_ORIGIN, None), Elevation::Bypass);
+        assert_eq!(baseline(&ctx, A, None), Elevation::None);
+        assert_eq!(baseline(&ctx, B, None), Elevation::None, "a Standalone origin whose server is not running");
         ctx.set_standalone_live(B, true);
-        assert_eq!(baseline(&ctx, B), Elevation::Bypass);
+        assert_eq!(baseline(&ctx, B, None), Elevation::Bypass);
         ctx.set_standalone_live(A, true);
-        assert_eq!(baseline(&ctx, A), Elevation::None, "liveness does not make a server origin the app's");
-        assert_eq!(baseline(&ctx, "https://never.example.test"), Elevation::None, "no row");
+        assert_eq!(baseline(&ctx, A, None), Elevation::None, "liveness does not make a server origin the app's");
+        assert_eq!(baseline(&ctx, "https://never.example.test", None), Elevation::None, "no row");
+        // Only the app's own account holds it (second security review M-A): a page acting as a
+        // server account — a browser approved outside an app window, say — starts at nothing on
+        // the app's own origins too.
+        assert_eq!(baseline(&ctx, BUNDLED_ORIGIN, Some(LOCAL_ACCOUNT)), Elevation::Bypass);
+        assert_eq!(baseline(&ctx, BUNDLED_ORIGIN, Some("alice")), Elevation::None);
+        assert_eq!(baseline(&ctx, B, Some("alice")), Elevation::None, "a live Standalone origin, another account");
+        assert_eq!(baseline(&ctx, B, Some("")), Elevation::Bypass, "an empty account is the app's own");
     }
 
     /// P2 verify P-1, P-2. A grant is for the folder the question named and holds nowhere else. A
@@ -2323,14 +2341,21 @@ mod tests {
         };
 
         for origin in [BUNDLED_ORIGIN, B] {
-            assert!(ask.ask(origin, Some("alice"), Elevation::Bypass, grant(origin, "alice", "rnr_a"), question(origin)).await.is_ok());
+            assert!(ask.ask(origin, None, Elevation::Bypass, grant(origin, "", "rnr_a"), question(origin)).await.is_ok());
         }
         assert!(ctx.ui_script().requests().is_empty(), "the app's own screens are not asked");
+        // A server account on the app's own origin — a browser approved outside an app window — is
+        // not the app's own screen (second security review M-A).
+        assert_eq!(
+            ask.ask(B, Some("alice"), Elevation::Bypass, grant(B, "alice", "rnr_a"), question(B)).await.unwrap_err().0,
+            reject::NATIVE_CONFIRM_REQUIRED
+        );
+        assert_eq!(ctx.ui_script().requests().len(), 1, "asked");
 
         ctx.ui_script().push_decision(NativeDecision::Approved);
         assert!(ask.ask(A, Some("alice"), Elevation::Bypass, grant(A, "alice", "rnr_a"), question(A)).await.is_ok());
         assert!(ask.ask(A, Some("alice"), Elevation::Bypass, grant(A, "alice", "rnr_a"), question(A)).await.is_ok());
-        assert_eq!(ctx.ui_script().requests().len(), 1, "held for alice's runner");
+        assert_eq!(ctx.ui_script().requests().len(), 2, "held for alice's runner");
         let asked = |n| assert_eq!(ctx.ui_script().requests().len(), n);
         for (who, runner, why) in [("alice", "rnr_b", "another runner"), ("bob", "rnr_a", "another account")] {
             assert_eq!(
@@ -2339,19 +2364,19 @@ mod tests {
                 "{why} is asked about"
             );
         }
-        asked(3);
+        asked(4);
         assert_eq!(
             ask.ask(A, Some("alice"), Elevation::Bypass, grant(B, "alice", "rnr_a"), question(A)).await.unwrap_err().0,
             reject::NATIVE_CONFIRM_REQUIRED,
             "a grant for another origin"
         );
-        asked(3);
+        asked(4);
         assert_eq!(
             ask.ask(A, Some("bob"), Elevation::Bypass, grant(A, "alice", "rnr_a"), question(A)).await.unwrap_err().0,
             reject::NATIVE_CONFIRM_REQUIRED,
             "a grant for another account than the asking page's"
         );
-        asked(3);
+        asked(4);
 
         table.end_account(A, Some("alice"));
         ctx.ui_script().push_decision(NativeDecision::Denied);
@@ -2359,7 +2384,7 @@ mod tests {
             ask.ask(A, Some("alice"), Elevation::Bypass, grant(A, "alice", "rnr_a"), question(A)).await.unwrap_err().0,
             reject::NATIVE_DENIED
         );
-        asked(4);
+        asked(5);
     }
 
     #[test]
