@@ -25,8 +25,9 @@ pub async fn remove_server(
     url: String,
 ) -> Result<Vec<servers::ServerEntry>, String> {
     let list = servers::remove(&app, &url).await?;
-    // The server is no longer one the user chose, so its windows lose the agent (IST-86-4). Its
-    // registration stays: ending that is the settings window's 연결 해제 (U8).
+    // The server is no longer one the user chose, so its windows lose the agent (IST-86-4) and what
+    // this computer granted its pages ends (S-01). Its registration stays: ending that is the
+    // settings window's 연결 해제 (U8).
     if let Ok(origin) = servers::origin_of(&url) {
         if !servers::is_confirmed_origin(&list, &origin) {
             super::agent_window::end_origin(&app, &origin);

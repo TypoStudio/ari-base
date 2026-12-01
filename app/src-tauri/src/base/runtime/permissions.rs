@@ -477,13 +477,33 @@ pub async fn elevation_of(
         None => super::sessions::initial_mode(ctx, &start.runner_id, &start.mode).await,
     };
     let folder = folder_shown(ctx, deployment_id, &start.workspace_id).await;
-    baseline.max(elevations.level(&GrantKey::new(
-        deployment_id,
-        start.principal.as_deref(),
-        &start.runner_id,
-        &folder,
-        &mode,
-    )))
+    baseline.max(held(
+        ctx,
+        elevations,
+        &GrantKey::new(deployment_id, start.principal.as_deref(), &start.runner_id, &folder, &mode),
+    ))
+}
+
+/// What this computer granted `grant` (S-01), held to its account's connection (second security
+/// review L1): a server account's grant counts only while `RuntimeContext::account_live` says its
+/// connection stands, and is ended the first time it is found otherwise — so it does not come back
+/// with a later connection of that account, whether or not the feature told the base the first one
+/// ended (`shell::agent_window::end_principal_on`). The app's own account is always connected.
+pub fn held(ctx: &dyn RuntimeContext, elevations: &Elevations, grant: &GrantKey) -> Elevation {
+    if !ctx.account_live(&grant.deployment_id, &grant.account) {
+        elevations.end_account(&grant.deployment_id, Some(&grant.account));
+        return Elevation::None;
+    }
+    elevations.level(grant)
+}
+
+/// Ends `account`'s grants on `deployment_id` if its connection no longer stands — read just before
+/// a yes is recorded, so a yes given after the connection ended grants nothing (the generation the
+/// question read is gone).
+pub fn end_account_unless_live(ctx: &dyn RuntimeContext, elevations: &Elevations, deployment_id: &str, account: &str) {
+    if !ctx.account_live(deployment_id, account) {
+        elevations.end_account(deployment_id, Some(account));
+    }
 }
 
 /// A native question a feature command puts to this computer (S-01), under the same safeguards as
@@ -532,7 +552,7 @@ impl NativeAsk {
             return Err((reject::NATIVE_CONFIRM_REQUIRED, "다른 출처나 계정의 허용은 기억하지 않습니다.".to_string()));
         }
         if baseline(self.ctx.as_ref(), deployment_id, principal) >= level
-            || remember.as_ref().is_some_and(|grant| self.elevations.level(grant) >= level)
+            || remember.as_ref().is_some_and(|grant| held(self.ctx.as_ref(), &self.elevations, grant) >= level)
         {
             return Ok(());
         }
@@ -553,6 +573,7 @@ impl NativeAsk {
         })
         .await
         .unwrap_or(super::native::NativeDecision::Unavailable);
+        end_account_unless_live(self.ctx.as_ref(), &self.elevations, deployment_id, account);
         match decision {
             super::native::NativeDecision::Approved => match (remember, generation) {
                 (Some(grant), Some(generation)) if !self.elevations.grant(&grant, "", level, generation) => Err((
@@ -2385,6 +2406,41 @@ mod tests {
             reject::NATIVE_DENIED
         );
         asked(5);
+    }
+
+    /// Second security review L1: a yes for a server account whose connection no longer stands
+    /// grants nothing, and a grant it held is ended — not merely hidden — when it is next looked at.
+    #[tokio::test]
+    async fn a_grant_of_an_account_whose_connection_ended_is_neither_kept_nor_used() {
+        use crate::runtime::native::{NativeConfirm, NativeConfirmKind, NativeDecision};
+        use crate::runtime::origins::ensure_origin;
+        let ctx = Arc::new(InMemoryRuntimeContext::new());
+        ensure_origin(ctx.as_ref(), A, TrustKind::Server, "A").unwrap();
+        let table = Arc::new(Elevations::new());
+        let ask = NativeAsk::new(ctx.clone(), Arc::clone(&table));
+        let question = NativeConfirm {
+            kind: NativeConfirmKind::Elevation { bypass: false },
+            deployment_id: A.into(),
+            summary: "s".into(),
+            detail: "d".into(),
+        };
+        let grant = GrantKey::new(A, Some("alice"), "rnr_a", "/w", "\u{0}feature:x");
+
+        ctx.set_account_live(A, "alice", false);
+        ctx.ui_script().push_decision(NativeDecision::Approved);
+        assert_eq!(
+            ask.ask(A, Some("alice"), Elevation::Approve, Some(grant.clone()), question.clone()).await.unwrap_err().0,
+            reject::NATIVE_CONFIRM_REQUIRED
+        );
+        assert_eq!(table.level(&grant), Elevation::None, "not recorded");
+
+        ctx.set_account_live(A, "alice", true);
+        assert!(granted(&table, &grant, "", Elevation::Approve));
+        assert_eq!(held(ctx.as_ref(), &table, &grant), Elevation::Approve);
+        ctx.set_account_live(A, "alice", false);
+        assert_eq!(held(ctx.as_ref(), &table, &grant), Elevation::None);
+        ctx.set_account_live(A, "alice", true);
+        assert_eq!(held(ctx.as_ref(), &table, &grant), Elevation::None, "it does not come back with the connection");
     }
 
     #[test]

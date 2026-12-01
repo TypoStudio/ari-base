@@ -800,13 +800,17 @@ impl CommandCore {
             let folder = self.folder_shown(deployment_id, &described.workspace_id).await;
             let baseline =
                 super::permissions::baseline(self.ctx.as_ref(), deployment_id, described.principal.as_deref());
-            let held = self.elevations.level(&super::permissions::GrantKey::new(
-                deployment_id,
-                described.principal.as_deref(),
-                &described.runner_id,
-                &folder,
-                &key,
-            ));
+            let held = super::permissions::held(
+                self.ctx.as_ref(),
+                &self.elevations,
+                &super::permissions::GrantKey::new(
+                    deployment_id,
+                    described.principal.as_deref(),
+                    &described.runner_id,
+                    &folder,
+                    &key,
+                ),
+            );
             // A mode change to one nothing is granted for ends what the conversation has in
             // flight, even when the new mode needs no question. The runner's grants stay.
             if matches!(inner.base(), Some(InnerCommand::ConversationSetMode(_))) && held == Elevation::None {
@@ -1272,6 +1276,7 @@ impl CommandCore {
             Ok((decision, asking)) => (decision, Some(asking)),
             Err(_) => (NativeDecision::Unavailable, None),
         };
+        super::permissions::end_account_unless_live(self.ctx.as_ref(), &self.elevations, deployment_id, &account);
         match decision {
             NativeDecision::Approved => {
                 if self.elevations.grant(&grant, conversation_id, level, generation) {

@@ -738,8 +738,8 @@ pub fn end_window(transport: &transport::local::LocalTransport, label: &str) {
     }
 }
 
-/// Drops every window approval on one server: it was removed from the picker (U8 — the
-/// registration itself stays; removing it is the settings window's).
+/// Drops every window approval on one server, and ends its grants: it was removed from the picker
+/// (U8 — the registration itself stays; removing it is the settings window's).
 pub fn end_origin(app: &AppHandle, origin: &str) {
     if let Ok(transport) = loopback(app) {
         end_origin_on(&transport, origin);
@@ -760,8 +760,13 @@ pub fn end_principal_on(transport: &transport::local::LocalTransport, origin: &s
     }
 }
 
-/// [`end_origin`] on a transport in hand: every window approval of `origin` and its sessions.
+/// [`end_origin`] on a transport in hand: every window approval of `origin` and its sessions, and
+/// what this computer granted the origin's pages (S-01, `Elevations::end_origin`) — the person took
+/// the server off the list, or removed it (second security review L1).
 pub fn end_origin_on(transport: &transport::local::LocalTransport, origin: &str) {
+    if let Some(core) = transport.core() {
+        core.elevations().end_origin(origin);
+    }
     for entry in transport.browsers.revoke_windows_for(origin) {
         transport
             .sessions

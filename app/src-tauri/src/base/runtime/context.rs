@@ -255,6 +255,17 @@ pub trait RuntimeContext: Send + Sync {
         false
     }
 
+    /// Whether `account`'s connection to `deployment_id` still stands: the app's own account
+    /// (`origins::LOCAL_ACCOUNT`) always, a server account only while the app's feature holds it
+    /// (`ServerTrust::holds`, T3). What a grant of a server account is held to at every use
+    /// (`permissions::elevation_of`, second security review L1), so the end of the connection ends
+    /// the grant whether or not the feature told the base. Only the app's own account by default: a
+    /// context with no servers has no other connected account.
+    fn account_live(&self, deployment_id: &str, account: &str) -> bool {
+        let _ = deployment_id;
+        account == super::origins::LOCAL_ACCOUNT
+    }
+
     /// The tracker credential of one account connected to that server (IST-75).
     ///
     /// Server- and account-scoped: the credential store entry is

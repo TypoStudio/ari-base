@@ -84,6 +84,15 @@ pub trait ServerTrust: Send + Sync {
     fn retry<'a>(&'a self, window: ServerWindow<'a>) -> Answer<'a, bool>;
 
     /// Every relayed frame: whether `principal`'s connection to `origin` still stands. From memory.
+    ///
+    /// Also what a server account's S-01 grants are held to: the base asks it before it honours or
+    /// records one (`RuntimeContext::account_live`, `permissions::held`), and ends that account's
+    /// grants the first time it answers no. **The provider's duty**: when an account's connection
+    /// ends — the server revoked it, the person disconnected it, a sign-out — answer no from then
+    /// on and call `shell::agent_window::end_principal_on(transport, origin, principal)` at once,
+    /// which closes that account's windows and sessions and ends its grants and any question it has
+    /// on screen. Without the call, a connection that ends and comes back before anything asked
+    /// would keep the old grants.
     fn holds(&self, origin: &str, principal: &str) -> bool;
 
     /// Whether any connection to `origin` stands — the guard's question on every request
@@ -98,7 +107,10 @@ pub trait ServerTrust: Send + Sync {
     /// The tools of `origin`'s conversations, or none (`runtime::RuntimeContext::tool_host`).
     fn tool_host(&self, app: &AppHandle, origin: &str) -> Option<Arc<dyn ToolHost>>;
 
-    /// The person removed `origin` from the app (`origins::remove`, the settings window).
+    /// The person removed `origin` from the app (`origins::remove`, the settings window). The base has
+    /// already ended the origin's windows, sessions and grants; taking a server off the picker's list
+    /// ends its windows and grants too (`agent_window::end_origin_on`) but keeps the registration, and
+    /// does not call this.
     fn origin_removed(&self, app: &AppHandle, origin: &str);
 }
 

@@ -53,6 +53,9 @@ pub struct InMemoryRuntimeContext {
     /// What [`standalone_live`](RuntimeContext::standalone_live) answers yes for. Empty: no
     /// Standalone server is running, so a `standalone` origin is not the app's own (T2).
     live_standalone: Mutex<std::collections::HashSet<String>>,
+    /// The (origin, account) pairs whose connection [`account_live`](RuntimeContext::account_live)
+    /// answers ended. Empty: every account a test names is connected.
+    ended_accounts: Mutex<std::collections::HashSet<(String, String)>>,
 }
 
 impl InMemoryRuntimeContext {
@@ -91,6 +94,7 @@ impl InMemoryRuntimeContext {
             refuse_secrets: std::sync::atomic::AtomicBool::new(false),
             tool_hosts: Mutex::new(std::collections::HashMap::new()),
             live_standalone: Mutex::new(std::collections::HashSet::new()),
+            ended_accounts: Mutex::new(std::collections::HashSet::new()),
         }
     }
 
@@ -112,6 +116,18 @@ impl InMemoryRuntimeContext {
             origins.insert(deployment_id.to_string());
         } else {
             origins.remove(deployment_id);
+        }
+    }
+
+    /// Scripts [`account_live`](RuntimeContext::account_live) for one server account: `false` once
+    /// its connection ended, `true` again when it is connected anew.
+    pub fn set_account_live(&self, deployment_id: &str, account: &str, live: bool) {
+        let mut ended = self.ended_accounts.lock().expect("ended accounts");
+        let key = (deployment_id.to_string(), account.to_string());
+        if live {
+            ended.remove(&key);
+        } else {
+            ended.insert(key);
         }
     }
 
@@ -232,6 +248,14 @@ impl RuntimeContext for InMemoryRuntimeContext {
 
     fn standalone_live(&self, deployment_id: &str) -> bool {
         self.live_standalone.lock().expect("live standalone").contains(deployment_id)
+    }
+
+    fn account_live(&self, deployment_id: &str, account: &str) -> bool {
+        !self
+            .ended_accounts
+            .lock()
+            .expect("ended accounts")
+            .contains(&(deployment_id.to_string(), account.to_string()))
     }
 
     fn now_ms(&self) -> u64 {

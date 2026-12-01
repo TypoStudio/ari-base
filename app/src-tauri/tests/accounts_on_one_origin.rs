@@ -345,6 +345,50 @@ async fn a_grant_one_account_got_is_asked_again_for_the_other_account() {
     assert_eq!((held("account-a"), held("account-b")), (Elevation::None, Elevation::Bypass));
 }
 
+/// Second security review L1: a server account's grant is held to its connection by the base
+/// itself — once the connection no longer stands the grant is not used, and it does not come back
+/// with a later connection, though nobody called `end_principal_on`. Taking the server off the
+/// picker's list (`end_origin_on`) ends every grant of the origin.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_grant_ends_with_its_accounts_connection_and_with_the_servers_removal() {
+    use ari_base_lib::runtime::native::NativeDecision;
+    use ari_base_lib::runtime::permissions::{Elevation, GrantKey};
+    let (app, a, b) = two_accounts().await;
+    let start = |page: &Page, conversation: &str, command_id: &str| {
+        let inner = command("conversation.start", conversation, command_id, None, serde_json::json!({
+            "runnerId": "rnr_claude", "model": "sonnet", "mode": "bypassPermissions",
+        }));
+        (format!("/v1/conversations/{conversation}/commands"), app.frame(page, conversation, command_id, &inner))
+    };
+    let held = |account: &str| {
+        app.core.elevations().level(&GrantKey::new(ORIGIN, Some(account), "rnr_claude", "기본 작업 폴더", "bypassPermissions"))
+    };
+
+    app.ctx.ui_script().push_decision(NativeDecision::Approved);
+    let (path, body) = start(&a, "conv_liveAfirstliveAfirstli", "cmd_liveAfirstliveAfirstl");
+    assert_eq!(open_sealed(&a.keys, &app.send(&a, "POST", path, Some(body)).await)["type"], "command.completed");
+    assert_eq!(held("account-a"), Elevation::Bypass);
+
+    // A's connection ends and comes back; the feature never said so.
+    app.ctx.set_account_live(ORIGIN, "account-a", false);
+    app.ctx.set_account_live(ORIGIN, "account-a", true);
+    assert_eq!(held("account-a"), Elevation::Bypass, "nothing has looked yet");
+    app.ctx.set_account_live(ORIGIN, "account-a", false);
+    let (path, body) = start(&a, "conv_liveAsecondliveAsecon", "cmd_liveAsecondliveAsecon");
+    let event = open_sealed(&a.keys, &app.send(&a, "POST", path, Some(body)).await);
+    assert_eq!(event["code"], "native_confirm_required", "not used once the connection is gone: {event}");
+    assert_eq!(app.ctx.ui_script().requests().len(), 2);
+    app.ctx.set_account_live(ORIGIN, "account-a", true);
+    assert_eq!(held("account-a"), Elevation::None, "and ended, not just hidden");
+
+    app.ctx.ui_script().push_decision(NativeDecision::Approved);
+    let (path, body) = start(&b, "conv_liveBfirstliveBfirstli", "cmd_liveBfirstliveBfirstl");
+    assert_eq!(open_sealed(&b.keys, &app.send(&b, "POST", path, Some(body)).await)["type"], "command.completed");
+    assert_eq!(held("account-b"), Elevation::Bypass);
+    ari_base_lib::shell::agent_window::end_origin_on(app.handle.transport(), ORIGIN);
+    assert_eq!(held("account-b"), Elevation::None, "the server was taken off the list");
+}
+
 /// One account's refusal quiets that account only: the other account of the same origin is still
 /// asked, and its question is not held up by the first one's (security review L7).
 #[tokio::test(flavor = "multi_thread")]
