@@ -2208,6 +2208,17 @@ impl RuntimeBackend {
         within
     }
 
+    /// `Ok` when `workspace_id` is this origin's and a page acting as `principal` manages it
+    /// (`Workspace::managed_by`); another account's workspace is refused exactly like a missing one.
+    fn managed_workspace(&self, deployment_id: &str, workspace_id: &str, principal: Option<&str>) -> Result<(), String> {
+        let workspace = super::workspaces::resolve(self.ctx.as_ref(), deployment_id, workspace_id).map_err(workspace_rejection)?;
+        if workspace.managed_by(principal) {
+            Ok(())
+        } else {
+            Err(workspace_rejection(super::workspaces::WorkspaceError::NotFound))
+        }
+    }
+
     async fn workspace_root(
         &self,
         deployment_id: &str,
@@ -2302,6 +2313,8 @@ impl CommandBackend for RuntimeBackend {
             let command_id = request.command.common().command_id.to_string();
             let elevation = request.elevation;
             let principal = request.principal;
+            // Uploads sent on the control conversation are kept per account (security review M1).
+            let bucket = super::attachments::bucket_of(&conversation, principal.as_deref());
             option_values_ok(&request.command)?;
 
             match request.command {
@@ -2799,7 +2812,7 @@ impl CommandBackend for RuntimeBackend {
                     let copies = match ask.attachment_ids.as_deref() {
                         None | Some([]) => None,
                         Some(ids) => Some(
-                            super::attachments::materialize(self.ctx.as_ref(), &deployment, &conversation, ids)
+                            super::attachments::materialize(self.ctx.as_ref(), &deployment, &bucket, ids)
                                 .map_err(attachment_rejection)?,
                         ),
                     };
@@ -2952,6 +2965,7 @@ impl CommandBackend for RuntimeBackend {
                     }))
                 }
                 InnerCommand::WorkspaceSetDefaults(set) => {
+                    self.managed_workspace(&deployment, &set.workspace_id, principal.as_deref())?;
                     let updated = super::workspaces::set_defaults(
                         self.ctx.as_ref(),
                         &deployment,
@@ -2961,6 +2975,7 @@ impl CommandBackend for RuntimeBackend {
                             default_model: set.default_model.clone(),
                             extra_prompt: set.extra_prompt.clone(),
                             default_effort: set.default_effort.clone(),
+                            owner: None,
                         },
                     )
                     .await
@@ -2975,14 +2990,19 @@ impl CommandBackend for RuntimeBackend {
                     // row; the folder still comes from the dialog below, so nothing here grants a
                     // path. (The key rides in the old `project_prefix` column until the schema
                     // restart.)
-                    let workspace_id = super::workspaces::ensure(
+                    let workspace = super::workspaces::ensure_as(
                         self.ctx.as_ref(),
                         &deployment,
                         register.key.as_str(),
+                        principal.as_deref(),
                     )
                     .await
-                    .map_err(workspace_rejection)?
-                    .workspace_id;
+                    .map_err(workspace_rejection)?;
+                    // Another account's key answers like a missing one (security review M1).
+                    if !workspace.managed_by(principal.as_deref()) {
+                        return Err(workspace_rejection(super::workspaces::WorkspaceError::NotFound));
+                    }
+                    let workspace_id = workspace.workspace_id;
                     let updated = super::workspaces::register_root(
                         self.ctx.as_ref(),
                         &deployment,
@@ -2996,6 +3016,7 @@ impl CommandBackend for RuntimeBackend {
                     Ok(updated.to_json_for(request.local))
                 }
                 InnerCommand::WorkspaceRemove(remove) => {
+                    self.managed_workspace(&deployment, &remove.workspace_id, principal.as_deref())?;
                     super::workspaces::remove(self.ctx.as_ref(), &deployment, &remove.workspace_id)
                         .await
                         .map_err(workspace_rejection)?;
@@ -3010,6 +3031,9 @@ impl CommandBackend for RuntimeBackend {
                 // unregistered workspace is `native_confirm_required` and another server's is
                 // `workspace_not_found`. The path is in neither the request nor the answer.
                 InnerCommand::WorkspaceCliSessions(list) => {
+                    // The folder's CLI history holds what every conversation run there said: only
+                    // the account that manages the folder reads it (security review M1).
+                    self.managed_workspace(&deployment, &list.workspace_id, principal.as_deref())?;
                     let root = self.workspace_root(&deployment, &list.workspace_id).await?;
                     let limit = (list.limit.unwrap_or(DEFAULT_CLI_SESSIONS) as usize)
                         .clamp(1, MAX_CLI_SESSIONS);
@@ -3027,7 +3051,7 @@ impl CommandBackend for RuntimeBackend {
                     let outcome = super::attachments::put(
                         self.ctx.as_ref(),
                         &deployment,
-                        &conversation,
+                        &bucket,
                         super::attachments::PutChunk {
                             attachment_id: &put.attachment_id,
                             filename: &put.filename,
@@ -3045,21 +3069,22 @@ impl CommandBackend for RuntimeBackend {
                 }
                 InnerCommand::AttachmentList(_) => {
                     let list =
-                        super::attachments::list(self.ctx.as_ref(), &deployment, &conversation)
+                        super::attachments::list(self.ctx.as_ref(), &deployment, &bucket)
                             .map_err(attachment_rejection)?;
                     Ok(serde_json::json!({
                         "attachments": list.iter().map(|a| a.to_json()).collect::<Vec<_>>(),
                     }))
                 }
-                InnerCommand::AttachmentPreview(get) => super::attachments::preview(
-                    self.ctx.as_ref(),
-                    &deployment,
-                    &get.attachment_id,
-                    get.max_bytes,
-                )
-                .await
-                .map_err(attachment_rejection),
+                InnerCommand::AttachmentPreview(get) => {
+                    super::attachments::reachable_by(self.ctx.as_ref(), &deployment, &get.attachment_id, principal.as_deref())
+                        .map_err(attachment_rejection)?;
+                    super::attachments::preview(self.ctx.as_ref(), &deployment, &get.attachment_id, get.max_bytes)
+                        .await
+                        .map_err(attachment_rejection)
+                }
                 InnerCommand::AttachmentRemove(remove) => {
+                    super::attachments::reachable_by(self.ctx.as_ref(), &deployment, &remove.attachment_id, principal.as_deref())
+                        .map_err(attachment_rejection)?;
                     super::attachments::remove(self.ctx.as_ref(), &deployment, &remove.attachment_id)
                         .await
                         .map_err(attachment_rejection)?;
@@ -3070,7 +3095,7 @@ impl CommandBackend for RuntimeBackend {
                 // the browser shows as 대상 컴퓨터에서 파일 선택 필요.
                 InnerCommand::AttachmentPick(_) => {
                     let picked =
-                        super::attachments::pick(self.ctx.as_ref(), &deployment, &conversation)
+                        super::attachments::pick(self.ctx.as_ref(), &deployment, &bucket)
                             .await
                             .map_err(attachment_rejection)?;
                     Ok(serde_json::json!({
@@ -3607,6 +3632,75 @@ mod tests {
             run("conv_2", ("model", "sonnet")).await,
             Err("세션이 종료되었습니다".to_string())
         );
+    }
+
+    /// Security review M1: what a page reaches by id or on the control conversation is its own
+    /// account's. Account B does not list A's composer uploads, cannot preview or remove A's
+    /// attachment, and cannot remove, re-target, change or read the CLI history of A's work folder —
+    /// each refused like a missing one — while A can. A conversation's own attachments stay its
+    /// account's through the conversation (`ScopeCheck::visible_to`).
+    #[tokio::test]
+    async fn another_accounts_attachments_and_work_folders_answer_like_missing_ones() {
+        use base64::Engine as _;
+        use sha2::Digest as _;
+        let ctx = Arc::new(InMemoryRuntimeContext::new());
+        ctx.register_deployment(A);
+        let backend = RuntimeBackend::new(ctx.clone() as Arc<dyn super::super::RuntimeContext>);
+        let run = |who: &str, conversation: &str, fields: serde_json::Value| {
+            let mut command = serde_json::json!({
+                "commandId": "cmd_a", "clientRequestId": "req_a", "conversationId": conversation,
+                "generation": 1, "issuedAtMs": 1, "expectedRevision": null,
+            });
+            command.as_object_mut().unwrap().extend(fields.as_object().unwrap().clone());
+            backend.run(BackendRequest {
+                deployment_id: A.into(),
+                command: serde_json::from_value(command).expect("command"),
+                browser_key_id: "bk_1".into(),
+                local: false,
+                elevation: Elevation::None,
+                feature: None,
+                principal: Some(who.to_string()),
+            })
+        };
+        let bytes = b"hello";
+        let put = serde_json::json!({
+            "type": "attachment.put", "attachmentId": "att_aliceAliceAliceAlice0", "filename": "a.txt",
+            "mimeType": "text/plain", "byteLength": bytes.len(),
+            "sha256": base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(sha2::Sha256::digest(bytes)),
+            "chunkIndex": 0, "chunkCount": 1,
+            "data": base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(bytes),
+        });
+        run("alice", "-", put).await.expect("alice uploads to her composer");
+        let listed = |value: serde_json::Value| value["attachments"].as_array().map_or(0, Vec::len);
+        assert_eq!(listed(run("alice", "-", serde_json::json!({ "type": "attachment.list" })).await.unwrap()), 1);
+        assert_eq!(listed(run("bob", "-", serde_json::json!({ "type": "attachment.list" })).await.unwrap()), 0);
+        let preview = serde_json::json!({ "type": "attachment.preview", "attachmentId": "att_aliceAliceAliceAlice0" });
+        let missing = serde_json::json!({ "type": "attachment.preview", "attachmentId": "att_missingMissingMissin" });
+        let theirs = run("bob", "-", preview.clone()).await.unwrap_err();
+        assert_eq!(theirs, run("bob", "-", missing).await.unwrap_err(), "like a missing one");
+        let remove = serde_json::json!({ "type": "attachment.remove", "attachmentId": "att_aliceAliceAliceAlice0" });
+        assert_eq!(run("bob", "-", remove.clone()).await.unwrap_err(), theirs);
+        assert!(run("alice", "-", preview).await.is_ok(), "alice reads her own");
+
+        // A work folder alice named first.
+        ctx.ui_script().push_folder(Some(std::env::temp_dir()));
+        let registered = run("alice", "-", serde_json::json!({ "type": "workspace.register-root", "key": "notes/1" })).await;
+        let workspace = super::super::workspaces::load_all(ctx.as_ref(), A).expect("list").pop().expect("named");
+        assert_eq!(workspace.owner.as_deref(), Some("alice"), "{registered:?}");
+        let id = workspace.workspace_id.clone();
+        let not_found = run("bob", "-", serde_json::json!({ "type": "workspace.remove", "workspaceId": "wks_missingMissingMissin" }))
+            .await
+            .unwrap_err();
+        for fields in [
+            serde_json::json!({ "type": "workspace.remove", "workspaceId": id }),
+            serde_json::json!({ "type": "workspace.cli-sessions", "workspaceId": id }),
+            serde_json::json!({ "type": "workspace.set-defaults", "workspaceId": id, "defaultModel": "x" }),
+            serde_json::json!({ "type": "workspace.register-root", "key": "notes/1" }),
+        ] {
+            assert_eq!(run("bob", "-", fields.clone()).await.unwrap_err(), not_found, "{fields}");
+        }
+        assert!(super::super::workspaces::resolve(ctx.as_ref(), A, &id).is_ok(), "still there");
+        assert!(run("alice", "-", serde_json::json!({ "type": "workspace.remove", "workspaceId": id })).await.is_ok());
     }
 
     /// RLY-5-62. A conversation opens in the folder its project is mapped to.

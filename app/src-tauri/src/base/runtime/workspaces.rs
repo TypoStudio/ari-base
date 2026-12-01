@@ -64,6 +64,8 @@ pub struct Workspace {
     pub extra_prompt: Option<String>,
     /// Thinking effort a conversation started here begins at (IST-111). Wins over the runner's.
     pub default_effort: Option<String>,
+    /// The account that named this key first ([`Defaults::owner`]); `None` for the app's own.
+    pub owner: Option<String>,
     pub registered_at: String,
 }
 
@@ -89,8 +91,17 @@ impl Workspace {
             default_model: default_model.map(str::to_string),
             extra_prompt: None,
             default_effort: None,
+            owner: None,
             registered_at: String::new(),
         }
+    }
+
+    /// Whether a page acting as `principal` may change this workspace — its defaults, its root, its
+    /// removal — and read the CLI history in its folder (security review M1): the account that
+    /// named it first, or — for one that records none — the app's own account. Every account of
+    /// the origin may still start conversations in it (S-55).
+    pub fn managed_by(&self, principal: Option<&str>) -> bool {
+        super::permissions::account_of(self.owner.as_deref()) == super::permissions::account_of(principal)
     }
 
     /// One entry of `workspace.list` (§3.2), for a browser that is **not** on this computer.
@@ -207,6 +218,11 @@ pub struct Defaults {
     /// See [`Workspace::default_effort`].
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub default_effort: Option<String>,
+    /// The account that named the key first, kept with the defaults so no schema step is needed;
+    /// none for the app's own account and for rows from before. Not the page's to set: written only
+    /// by [`ensure_as`] and kept by [`set_defaults`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub owner: Option<String>,
 }
 
 // ---------------------------------------------------------------------------
@@ -259,13 +275,29 @@ pub async fn ensure(
     deployment_id: &str,
     key: &str,
 ) -> Result<Workspace, WorkspaceError> {
+    ensure_as(ctx, deployment_id, key, None).await
+}
+
+/// [`ensure`] for a page acting as `principal`: a new workspace records that account as its owner
+/// ([`Workspace::managed_by`]). An existing one is answered as it is — the caller checks who
+/// manages it.
+pub async fn ensure_as(
+    ctx: &dyn RuntimeContext,
+    deployment_id: &str,
+    key: &str,
+    principal: Option<&str>,
+) -> Result<Workspace, WorkspaceError> {
     if key.trim().is_empty() {
         return Err(WorkspaceError::Rejected("key는 필수입니다".to_string()));
     }
     if let Some(existing) = find(ctx, deployment_id, key)? {
         return Ok(existing);
     }
-    insert(ctx, deployment_id, key, None, &Defaults::default())?;
+    let owner = match super::permissions::account_of(principal) {
+        super::origins::LOCAL_ACCOUNT => None,
+        account => Some(account.to_string()),
+    };
+    insert(ctx, deployment_id, key, None, &Defaults { owner, ..Defaults::default() })?;
     find(ctx, deployment_id, key)?.ok_or(WorkspaceError::NotFound)
 }
 
@@ -294,6 +326,7 @@ pub async fn set_defaults(
         default_model: merge_field(&defaults.default_model, &current.default_model),
         extra_prompt: merge_field(&defaults.extra_prompt, &current.extra_prompt),
         default_effort: merge_field(&defaults.default_effort, &current.default_effort),
+        owner: current.owner.clone(),
     };
     write_meta(ctx, deployment_id, workspace_id, &merged)?;
     resolve(ctx, deployment_id, workspace_id)
@@ -525,6 +558,7 @@ fn read_row(deployment_id: &str, row: &rusqlite::Row<'_>) -> rusqlite::Result<Se
             default_model: None,
             extra_prompt: None,
             default_effort: None,
+            owner: None,
             registered_at: row.get(4)?,
         },
         row.get(2)?,
@@ -562,6 +596,7 @@ fn open_row(
     workspace.default_model = defaults.default_model;
     workspace.extra_prompt = defaults.extra_prompt;
     workspace.default_effort = defaults.default_effort;
+    workspace.owner = defaults.owner;
     workspace
 }
 
@@ -715,6 +750,7 @@ mod tests {
                 default_model: Some("sonnet".into()),
                 extra_prompt: None,
                 default_effort: None,
+                owner: None,
             },
         )
         .await

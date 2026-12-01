@@ -1211,7 +1211,7 @@ pub async fn sweep(ctx: &dyn RuntimeContext) {
     let now = ctx.now_ms();
     for (deployment_id, row, conversation_exists) in rows {
         let expired = created_ms(&row.created_at).is_some_and(|at| now.saturating_sub(at) > TTL_MS);
-        let orphaned = !conversation_exists && row.conversation_id != CONTROL_CONVERSATION;
+        let orphaned = !conversation_exists && !is_control_bucket(&row.conversation_id);
         if expired || orphaned {
             discard(ctx, &deployment_id, &row);
         }
@@ -1284,6 +1284,50 @@ pub fn seal_plaintext_files(ctx: &dyn RuntimeContext) -> Result<(usize, usize), 
 /// §2.3's reserved conversation id. Repeated here rather than imported from the transport, because
 /// this module is runtime-side and the transport's copy is about envelopes.
 const CONTROL_CONVERSATION: &str = "-";
+
+/// Where an upload sent on `conversation_id` is kept: a conversation's own id, or — for the control
+/// conversation (`"-"`, the composer before a conversation exists, and `runners.ask`) — a bucket of
+/// the sending account's (security review M1): `"-"` for the app's own account, as before, and
+/// `"-<account>"` for a server account. Conversation ids are `conv_…`, so no bucket is one.
+pub fn bucket_of(conversation_id: &str, principal: Option<&str>) -> String {
+    if conversation_id != CONTROL_CONVERSATION {
+        return conversation_id.to_string();
+    }
+    match super::permissions::account_of(principal) {
+        super::origins::LOCAL_ACCOUNT => CONTROL_CONVERSATION.to_string(),
+        account => format!("{CONTROL_CONVERSATION}{account}"),
+    }
+}
+
+/// Whether `conversation_id` names a control bucket ([`bucket_of`]) rather than a conversation.
+pub fn is_control_bucket(conversation_id: &str) -> bool {
+    conversation_id.starts_with(CONTROL_CONVERSATION)
+}
+
+/// Whether a page acting as `principal` may reach attachment `attachment_id` by its id alone
+/// (`attachment.preview`, `attachment.remove`): it is in that account's control bucket, or in a
+/// conversation that account may see (`conversations::visible_to`). Another account's attachment
+/// answers like a missing one.
+pub fn reachable_by(
+    ctx: &dyn RuntimeContext,
+    deployment_id: &str,
+    attachment_id: &str,
+    principal: Option<&str>,
+) -> Result<(), AttachmentError> {
+    let row = get(ctx, deployment_id, attachment_id)?;
+    let reachable = if is_control_bucket(&row.conversation_id) {
+        row.conversation_id == bucket_of(CONTROL_CONVERSATION, principal)
+    } else {
+        super::conversations::visible_to(
+            ctx,
+            deployment_id,
+            &row.conversation_id,
+            super::permissions::account_of(principal),
+        )
+        .unwrap_or(false)
+    };
+    if reachable { Ok(()) } else { Err(AttachmentError::NotFound) }
+}
 
 type SweepRow = (String, Attachment, bool);
 
@@ -1455,6 +1499,20 @@ fn created_ms(created_at: &str) -> Option<u64> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Security review M1: the control conversation's uploads are kept per account — the app's own
+    /// account keeps `"-"`, a server account its own bucket — and no bucket is a conversation, so
+    /// the sweep never takes one for an orphan.
+    #[test]
+    fn a_control_upload_is_kept_in_its_accounts_bucket() {
+        use crate::runtime::origins::LOCAL_ACCOUNT;
+        assert_eq!(bucket_of("-", None), "-");
+        assert_eq!(bucket_of("-", Some(LOCAL_ACCOUNT)), "-");
+        assert_eq!(bucket_of("-", Some("alice")), "-alice");
+        assert_ne!(bucket_of("-", Some("alice")), bucket_of("-", Some("bob")));
+        assert_eq!(bucket_of("conv_x", Some("alice")), "conv_x", "a conversation keeps its own id");
+        assert!(is_control_bucket("-") && is_control_bucket("-alice") && !is_control_bucket("conv_x"));
+    }
     use crate::runtime::test_ctx::InMemoryRuntimeContext;
 
     const A: &str = "https://issue.example-a.test";
