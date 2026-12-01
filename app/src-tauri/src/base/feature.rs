@@ -131,6 +131,17 @@ pub fn app() -> &'static AppFeature {
     crate::APP_FEATURE
 }
 
+/// The feature's rules for other servers' windows (T3) — in a build with the `servers` module only.
+/// Every place that wires them (the guard's liveness, the lease gate, the tool host, the window
+/// attach) asks here, so a build without server windows never serves a server origin however the
+/// feature is filled in (security review L5).
+pub fn server_trust() -> Option<&'static dyn crate::shell::server_trust::ServerTrust> {
+    #[cfg(feature = "servers")]
+    return app().server_trust;
+    #[cfg(not(feature = "servers"))]
+    None
+}
+
 /// The feature's label is brand.json `appFeature`, which the page set (`scripts/modules.mjs`), the
 /// generated `tauri.conf.json` (the dev start page and the feature's capability) and the release
 /// scripts take it from. Checked when the crate compiles, so the two cannot drift.

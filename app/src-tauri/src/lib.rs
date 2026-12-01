@@ -675,7 +675,7 @@ pub fn run() {
                 });
                 // T3: an origin the app's feature holds a connection to is served too
                 // (`shell::server_trust::ServerTrust::live`). A feature without one serves none.
-                let host = match feature::app().server_trust {
+                let host = match feature::server_trust() {
                     Some(server) => host.with_server_liveness(std::sync::Arc::new(move |origin: &str| server.live(origin))),
                     None => host,
                 };
@@ -710,7 +710,7 @@ pub fn run() {
                     );
                     // T3: a server whose connection lapsed refuses new work with `lease_inactive`;
                     // the app's own origins are not the feature's and always pass.
-                    if let Some(server) = feature::app().server_trust {
+                    if let Some(server) = feature::server_trust() {
                         core = core.with_lease_gate(std::sync::Arc::new(shell::server_trust::ServerLeaseGate(server)));
                     }
                     // RLY-5-4: the same table the guard answers 503 from, so a paused server refuses

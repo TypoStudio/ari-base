@@ -104,9 +104,7 @@ impl RuntimeContext for TauriRuntimeContext {
         #[cfg(not(feature = "standalone"))]
         let standalone = |_: &str| None;
         let server = |origin: &str| {
-            crate::feature::app()
-                .server_trust
-                .and_then(|server| server.tool_host(&self.ui.app, origin))
+            crate::feature::server_trust().and_then(|server| server.tool_host(&self.ui.app, origin))
         };
         host_for(deployment_id, &self.app_tools, |origin| standalone(origin).or_else(|| server(origin)))
     }

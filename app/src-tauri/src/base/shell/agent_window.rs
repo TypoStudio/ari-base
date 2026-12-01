@@ -234,7 +234,7 @@ pub fn decide(
 
 /// The app's feature's rules for other servers' windows, if it has any.
 fn provider() -> Option<&'static dyn ServerTrust> {
-    crate::feature::app().server_trust
+    crate::feature::server_trust()
 }
 
 /// Whether the feature holds the connection the window `label`'s current approval was made for: the

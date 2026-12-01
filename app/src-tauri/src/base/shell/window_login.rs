@@ -450,7 +450,12 @@ fn is_feature_server_command(command: &str) -> bool {
 /// (`agent_window::secure_origin`) whose server the feature holds a connection to now
 /// (`ServerTrust::live`). Asked at every call, from memory.
 fn feature_server_live(feature: &AppFeature, origin: &str) -> bool {
-    super::agent_window::secure_origin(origin) && feature.server_trust.is_some_and(|trust| trust.live(origin))
+    #[cfg(not(feature = "servers"))]
+    let _ = (feature, origin);
+    #[cfg(not(feature = "servers"))]
+    return false;
+    #[cfg(feature = "servers")]
+    return super::agent_window::secure_origin(origin) && feature.server_trust.is_some_and(|trust| trust.live(origin));
 }
 
 fn is_server_window(_label: &str) -> bool {
