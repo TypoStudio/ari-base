@@ -186,7 +186,7 @@ impl ScriptedLease {
 }
 
 impl LeaseGate for ScriptedLease {
-    fn is_active(&self, _deployment_id: &str) -> bool {
+    fn is_active(&self, _deployment_id: &str, _principal: Option<&str>) -> bool {
         self.active.load(Ordering::SeqCst)
     }
 }
@@ -444,6 +444,7 @@ impl App {
                 title: Some("토큰 만료 재로그인".into()),
                 context: None,
                 instructions: None,
+                principal: None,
             },
         )
         .expect("save the start arguments");

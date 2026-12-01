@@ -150,6 +150,10 @@ pub struct ApprovedBrowser {
     /// This install's own device id (`shell::agent_window::local_device_id`). The `senderId` of
     /// every sealed response.
     pub device_id: String,
+    /// The account the window acts as: `origins::LOCAL_ACCOUNT` for the app's own surfaces (T1, T2).
+    /// Recorded on every conversation the window starts; a conversation is seen and driven only by
+    /// windows of its own account (`runtime::conversations::visible_to`).
+    pub principal: String,
 }
 
 /// The approvals the transport checks `/v1/connections/open` against, and the list of deployment
@@ -280,6 +284,21 @@ impl ApprovedBrowsers {
         let mut dropped = Vec::new();
         windows.retain(|_, w| {
             let hit = w.entry.deployment_id == deployment_id;
+            if hit {
+                dropped.push(w.entry.clone());
+            }
+            !hit
+        });
+        dropped
+    }
+
+    /// Drops every window approval of one account on one origin: that account's connection ended,
+    /// and the origin's other accounts keep theirs.
+    pub fn revoke_windows_of(&self, deployment_id: &str, principal: &str) -> Vec<ApprovedBrowser> {
+        let mut windows = self.windows.lock().expect("window approvals lock");
+        let mut dropped = Vec::new();
+        windows.retain(|_, w| {
+            let hit = w.entry.deployment_id == deployment_id && w.entry.principal == principal;
             if hit {
                 dropped.push(w.entry.clone());
             }
@@ -1070,6 +1089,7 @@ mod tests {
                     identity_public: *browser.identity.verifying_key(),
                     pairing_id: "pair_eBDSuDrJ2V6vMAmsykyHJg".into(),
                     device_id: "dev_5BsJZSPshSbKBs11uZRzuQ".into(),
+                    principal: crate::runtime::origins::LOCAL_ACCOUNT.into(),
                 },
             })
             .expect("approve the window");
@@ -1551,6 +1571,7 @@ mod window_approval_tests {
             identity_public: *signing.verifying_key(),
             pairing_id: "win_x".into(),
             device_id: device.into(),
+            principal: crate::runtime::origins::LOCAL_ACCOUNT.into(),
         }
     }
 

@@ -67,6 +67,12 @@ pub struct StartMeta {
     /// `conversation.start.instructions`, beside `context`. Applied by each run path (`runtime::instructions`, plan P4 §4.4).
     #[serde(skip)]
     pub instructions: Option<super::protocol::Instructions>,
+    /// The account the page that started it acts as (`transport::ApprovedBrowser::principal`) — not
+    /// a `conversation.start` argument: the approval of the key that sent it says so. What the
+    /// conversation's tools act as on a server that has several accounts connected
+    /// (`shell::server_trust`). `None` for a conversation started before it was recorded.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub principal: Option<String>,
 }
 
 /// What `conversations.context_blob` holds: the page's own `context` and `instructions`.
@@ -94,6 +100,7 @@ impl StartMeta {
             title: start.title.clone(),
             context: start.context.clone(),
             instructions: start.instructions.clone(),
+            principal: None,
         }
     }
 
@@ -438,6 +445,31 @@ pub fn exists(
         .optional()
         .map_err(|e| storage_error("conversation exists", e))?;
     Ok(found.is_some())
+}
+
+/// Whether a conversation recorded under `owner` is seen by a page acting as `principal`.
+///
+/// A conversation with an owner is seen by that account only. One with none — started before the
+/// account was recorded, when every window acted as the app's own account — is seen by the app's
+/// own account only (`origins::LOCAL_ACCOUNT`), so a server account never inherits it.
+pub fn seen_by(owner: Option<&str>, principal: &str) -> bool {
+    owner.filter(|o| !o.is_empty()).unwrap_or(super::origins::LOCAL_ACCOUNT) == principal
+}
+
+/// Whether this server has `conversation_id` **and** a page acting as `principal` may see it
+/// ([`seen_by`]). `false` for both a missing and a foreign conversation — the caller answers the two
+/// alike.
+pub fn visible_to(
+    ctx: &dyn RuntimeContext,
+    deployment_id: &str,
+    conversation_id: &str,
+    principal: &str,
+) -> Result<bool, RuntimeError> {
+    if !exists(ctx, deployment_id, conversation_id)? {
+        return Ok(false);
+    }
+    let start = load_start(ctx, deployment_id, conversation_id)?;
+    Ok(seen_by(start.principal.as_deref(), principal))
 }
 
 /// Forgets one conversation: its row, its recorded events and its permission prompts (RLY-3-11).
@@ -951,6 +983,7 @@ mod tests {
             title: Some("토큰 만료".into()),
             context: None,
             instructions: None,
+            principal: None,
         }
     }
 
@@ -1216,6 +1249,31 @@ mod tests {
         conversation(&ctx, A, "conv_1");
         save_start(ctx.as_ref(), A, "conv_1", &start()).expect("save");
         assert_eq!(load_start(ctx.as_ref(), A, "conv_1").expect("load"), start());
+    }
+
+    /// An owned conversation is its owner's only; one with no owner is the app's own
+    /// account's only; a missing one is no one's.
+    #[test]
+    fn a_conversation_is_visible_to_its_own_account_only() {
+        use super::super::origins::LOCAL_ACCOUNT;
+        let ctx = ctx();
+        conversation(&ctx, A, "conv_owned");
+        save_start(ctx.as_ref(), A, "conv_owned", &StartMeta { principal: Some("alice".into()), ..start() }).unwrap();
+        conversation(&ctx, A, "conv_legacy");
+        save_start(ctx.as_ref(), A, "conv_legacy", &StartMeta { principal: None, ..start() }).unwrap();
+        conversation(&ctx, A, "conv_bare");
+
+        let sees = |conversation: &str, principal: &str| visible_to(ctx.as_ref(), A, conversation, principal).unwrap();
+        assert!(sees("conv_owned", "alice"));
+        assert!(!sees("conv_owned", "bob"));
+        assert!(!sees("conv_owned", LOCAL_ACCOUNT));
+        for legacy in ["conv_legacy", "conv_bare"] {
+            assert!(sees(legacy, LOCAL_ACCOUNT), "{legacy}");
+            assert!(!sees(legacy, "alice"), "{legacy}");
+        }
+        assert!(!sees("conv_missing", "alice"));
+        assert!(!sees("conv_missing", LOCAL_ACCOUNT));
+        assert!(!seen_by(Some(""), "alice") && seen_by(Some(""), LOCAL_ACCOUNT), "an empty owner is no owner");
     }
 
     #[test]

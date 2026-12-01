@@ -1118,6 +1118,7 @@ mod tests {
                 title: None,
                 context: None,
                 instructions: None,
+                principal: None,
             },
         )
         .expect("start record");

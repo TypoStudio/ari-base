@@ -45,7 +45,7 @@ use std::time::Duration;
 
 use super::super::guard::Allowed;
 use super::super::local::{sealed_response, LocalTransport};
-use super::{context, not_found, Handled};
+use super::{context, not_found, visible, Handled};
 use crate::runtime::conversations as store;
 use crate::runtime::events::EventFilter;
 use crate::runtime::outbox::{is_base_kind, StoredEvent, CURSOR_START};
@@ -67,6 +67,14 @@ pub async fn list(transport: &LocalTransport, allowed: &Allowed) -> Handled {
 
     let mut records = store::list(core.ctx().as_ref(), &session.deployment_id)
         .map_err(|e| store_error(allowed, e))?;
+    // Only the conversations of the account this session's key acts as — the rule
+    // `ScopeCheck::visible_to` applies per conversation, read off the start records already loaded.
+    let principal = core.scope().principal(&session.deployment_id, &session.browser_key_id);
+    records.retain(|r| {
+        principal
+            .as_deref()
+            .is_some_and(|p| store::seen_by(r.start.principal.as_deref(), p))
+    });
     // The live half. A conversation whose child is running says so from the session store; one
     // whose child is gone keeps what the transcript implies.
     for record in &mut records {
@@ -102,6 +110,9 @@ pub async fn snapshot(
     conversation_id: &str,
 ) -> Handled {
     let (session, core) = context(transport, allowed)?;
+    if !visible(core, session, conversation_id) {
+        return Err(not_found(allowed));
+    }
     let (mut event, cursor) = store::snapshot(core.ctx(), &session.deployment_id, conversation_id)
         .map_err(|e| store_error(allowed, e))?
         .ok_or_else(|| not_found(allowed))?;
@@ -139,8 +150,11 @@ pub async fn events(
 ) -> Handled {
     let (session, core) = context(transport, allowed)?;
     let deployment_id = session.deployment_id.clone();
-    // Ownership first, so a conversation of another server is 404 before anything is read and
-    // before a subscription is taken out on a partition that is not this session's.
+    // Ownership first, so a conversation of another server, or of another account on this one, is
+    // 404 before anything is read and before a subscription is taken out on it.
+    if !visible(core, session, conversation_id) {
+        return Err(not_found(allowed));
+    }
     let row = crate::runtime::turns::read(core.ctx().as_ref(), &deployment_id, conversation_id)
         .map_err(|e| store_error(allowed, e))?
         .ok_or_else(|| not_found(allowed))?;
@@ -229,6 +243,9 @@ pub fn history(
     query: Option<&str>,
 ) -> Handled {
     let (session, core) = context(transport, allowed)?;
+    if !visible(core, session, conversation_id) {
+        return Err(not_found(allowed));
+    }
     let (turns, before) = store::history(
         core.ctx(),
         &session.deployment_id,

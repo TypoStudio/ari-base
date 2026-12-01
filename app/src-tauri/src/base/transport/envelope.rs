@@ -343,6 +343,20 @@ pub async fn run_command(
                 // unless someone changes one without the other.
                 return Err(EnvelopeError::Frame(FrameError::AlreadySeen));
             };
+            if core.hidden_from(&session.deployment_id, &frame.envelope.conversation_id, &session.browser_key_id) {
+                // Another account's command: the step-9 refusal, not its record.
+                return serde_json::to_value(
+                    core.reject_unrecorded(
+                        &frame.binding.command_id,
+                        &frame.binding.client_request_id,
+                        &frame.envelope.conversation_id,
+                        crate::runtime::protocol::reject::SCOPE,
+                        "이 대화에 대한 권한이 없습니다.".into(),
+                    )
+                    .response,
+                )
+                .map_err(|_| EnvelopeError::Seal);
+            }
             core.answer_duplicate(
                 &frame.binding.command_id,
                 &frame.binding.client_request_id,

@@ -550,7 +550,7 @@ async fn http_defaults_apply_to_new_conversations_and_explicit_choices_win() {
     for (conversation, asked_model, asked_mode) in [("conv_aaaaaaaaaaaaaaaaaaaaaa", "", ""), ("conv_bbbbbbbbbbbbbbbbbbbbbb", "fast", "default")] {
         turns::create(f.ctx.as_ref(), &ConversationRow { deployment_id: BUNDLED_ORIGIN.into(), conversation_id: conversation.into(), run_path: "oneshot".into(), revision: 0, generation: 1 }).unwrap();
         let command = serde_json::from_value(serde_json::json!({"type":"conversation.start","commandId":"cmd_httpDefaultsAAAAAA","clientRequestId":"req_httpDefaultsAAAAAA","conversationId":conversation,"generation":1,"issuedAtMs":1,"expectedRevision":0,"runnerId":account.id(),"model":asked_model,"mode":asked_mode})).unwrap();
-        backend.run(BackendRequest { deployment_id: BUNDLED_ORIGIN.into(), command, browser_key_id: "brw_fixture".into(), local: true, elevation: Elevation::Bypass, feature: None }).await.unwrap();
+        backend.run(BackendRequest { deployment_id: BUNDLED_ORIGIN.into(), command, browser_key_id: "brw_fixture".into(), local: true, elevation: Elevation::Bypass, feature: None, principal: None }).await.unwrap();
         let start = crate::runtime::conversations::load_start(f.ctx.as_ref(), BUNDLED_ORIGIN, conversation).unwrap();
         assert_eq!(start.model, if asked_model.is_empty() { "careful" } else { asked_model });
         assert_eq!(start.mode, if asked_mode.is_empty() { "bypassPermissions" } else { asked_mode });

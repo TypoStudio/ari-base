@@ -1419,6 +1419,7 @@ async fn a_snapshot_carries_the_waiting_prompts_whole_and_not_only_their_ids() {
             title: Some("DEV-1284 로그인 만료 처리".into()),
             context: None,
             instructions: None,
+            principal: None,
         },
     )
     .expect("save the start");

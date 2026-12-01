@@ -233,6 +233,7 @@ impl Harness {
                 title: Some("토큰 만료 재로그인".into()),
                 context: None,
                 instructions: None,
+                principal: None,
             },
         )
         .expect("save start");

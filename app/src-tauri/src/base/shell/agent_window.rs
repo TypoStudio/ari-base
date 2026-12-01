@@ -269,6 +269,8 @@ pub fn attach_window(
         identity_public: p256::ecdsa::VerifyingKey::from(&public),
         pairing_id: pairing_id.clone(),
         device_id: device_id.clone(),
+        // The app made both surfaces itself, so the window acts as the app's own account.
+        principal: origins::LOCAL_ACCOUNT.to_string(),
     };
     if let Some(replaced) = install_if_current(&transport.browsers, label, document.clone(), entry)? {
         transport
@@ -495,6 +497,7 @@ mod tests {
             identity_public: *SigningKey::from(&SecretKey::random(&mut OsRng)).verifying_key(),
             pairing_id: random_pairing_id(),
             device_id: "dev_1".into(),
+            principal: origins::LOCAL_ACCOUNT.into(),
         }
     }
 

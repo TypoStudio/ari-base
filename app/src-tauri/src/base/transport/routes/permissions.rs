@@ -26,9 +26,8 @@ use hyper::body::Bytes;
 use super::super::envelope::{self, PathExpectation};
 use super::super::guard::Allowed;
 use super::super::local::{parse_json, rejection, sealed_response, LocalTransport};
-use super::{context, not_found, Handled};
+use super::{context, not_found, visible, Handled};
 use crate::crypto::frame::Frame;
-use crate::runtime::conversations;
 
 pub async fn respond(
     transport: &LocalTransport,
@@ -52,9 +51,8 @@ pub async fn respond(
     // never a decrypted refusal that would confirm the id names something. Unlike `/…/commands`
     // this route can afford the check — `conversation.start` is the one request that legitimately
     // names a conversation with no row yet, and it is not this one.
-    if !conversations::exists(core.ctx().as_ref(), &session.deployment_id, conversation_id)
-        .unwrap_or(false)
-    {
+    // Another account's conversation on this server answers the same.
+    if !visible(core, session, conversation_id) {
         return Err(not_found(allowed));
     }
 

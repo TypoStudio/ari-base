@@ -313,6 +313,7 @@ impl App {
                 title: Some("이슈 작업".into()),
                 context: None,
                 instructions: None,
+                principal: None,
             },
         )
         .expect("save start");

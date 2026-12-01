@@ -70,5 +70,13 @@ pub(crate) fn not_found(allowed: &Allowed) -> Rejection {
     rejection(404, "unknown-conversation", &allowed.origin)
 }
 
+/// Whether this session may see `conversation_id`: the core's own step-9 answer, so a read
+/// and a command can never disagree about whose conversation it is. Another account's conversation
+/// on the same server is answered [`not_found`], exactly like one that does not exist.
+pub(crate) fn visible(core: &CommandCore, session: &Session, conversation_id: &str) -> bool {
+    core.scope()
+        .visible_to(&session.deployment_id, conversation_id, &session.browser_key_id)
+}
+
 /// A convenience alias so the route signatures read the same as `local.rs`'s.
 pub(crate) type Handled = Result<Response<Full<Bytes>>, Rejection>;

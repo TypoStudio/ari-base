@@ -107,6 +107,24 @@ pub trait ScopeCheck: Send + Sync {
     fn window(&self, _deployment_id: &str, _browser_key_id: &str) -> Option<String> {
         None
     }
+
+    /// The account an approved browser key acts as (`transport::ApprovedBrowser::principal`), which
+    /// a conversation it starts is recorded under. `None` — the default — for a scope that does not
+    /// know, which records none.
+    fn principal(&self, _deployment_id: &str, _browser_key_id: &str) -> Option<String> {
+        None
+    }
+
+    /// Whether `browser_key_id` may see and drive `conversation_id`: the conversation is this
+    /// origin's **and** it runs as the account that key acts as. Several accounts on one origin
+    /// share the conversation partition while each conversation's tools act as its own account, so
+    /// a page of one account reading or prompting another's would act with the other's access. A
+    /// conversation that is not visible answers exactly as one that does not exist.
+    ///
+    /// The default — for a scope that records no accounts — is ownership alone.
+    fn visible_to(&self, deployment_id: &str, conversation_id: &str, _browser_key_id: &str) -> bool {
+        self.owns_conversation(deployment_id, conversation_id)
+    }
 }
 
 /// The in-memory implementation, for a test that wants to state both halves by hand.
@@ -215,6 +233,19 @@ impl ScopeCheck for RegistryScope {
     fn window(&self, deployment_id: &str, browser_key_id: &str) -> Option<String> {
         self.browsers.window_of(deployment_id, browser_key_id)
     }
+
+    fn principal(&self, deployment_id: &str, browser_key_id: &str) -> Option<String> {
+        self.browsers.find(deployment_id, browser_key_id).map(|entry| entry.principal)
+    }
+
+    fn visible_to(&self, deployment_id: &str, conversation_id: &str, browser_key_id: &str) -> bool {
+        // A key with no approval acts as no one, and an unreadable store answers "not yours", for
+        // the reason `owns_conversation` gives.
+        self.principal(deployment_id, browser_key_id).is_some_and(|principal| {
+            super::conversations::visible_to(self.ctx.as_ref(), deployment_id, conversation_id, &principal)
+                .unwrap_or(false)
+        })
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -241,6 +272,9 @@ pub struct BackendRequest {
     /// The core's feature protocol (README §3.8), for the arms that answer about the whole table
     /// (`capabilities.get`).
     pub feature: Option<&'static dyn FeatureProtocol>,
+    /// The account the sending browser key acts as (`ScopeCheck::principal`), for the start arm to
+    /// record on the conversation (`StartMeta::principal`).
+    pub principal: Option<String>,
 }
 
 /// Where a gated, de-duplicated command actually runs.
@@ -473,6 +507,15 @@ impl CommandCore {
             .begin(deployment_id, &command_id, &conversation_id, &client_request_id)
         {
             Ok(Begin::Fresh(token)) => token,
+            Ok(Begin::Duplicate(_)) if self.hidden_from(deployment_id, &conversation_id, &meta.browser_key_id) => {
+                return self.reject_unrecorded(
+                    &command_id,
+                    &client_request_id,
+                    &conversation_id,
+                    reject::SCOPE,
+                    "이 대화에 대한 권한이 없습니다.".into(),
+                )
+            }
             Ok(Begin::Duplicate(duplicate)) => {
                 return self.answer_duplicate(&command_id, &client_request_id, &conversation_id, duplicate)
             }
@@ -545,7 +588,7 @@ impl CommandCore {
             || (is_start && self.scope.owns_conversation(deployment_id, &conversation_id))
             || (!control
                 && !is_start
-                && !self.scope.owns_conversation(deployment_id, &conversation_id))
+                && !self.scope.visible_to(deployment_id, &conversation_id, &meta.browser_key_id))
         {
             return self
                 .finish(
@@ -590,7 +633,11 @@ impl CommandCore {
         // predicate as the pause check above, so `conversation.resume` — auto-resume — is covered
         // without naming it twice. Reads, stops and interrupts stay open: the way out of a refusal
         // is to look and to stop.
-        if starts_work(&inner) && !self.lease_gate.is_active(deployment_id) {
+        if starts_work(&inner)
+            && !self
+                .lease_gate
+                .is_active(deployment_id, self.scope.principal(deployment_id, &meta.browser_key_id).as_deref())
+        {
             return self
                 .finish(
                     token,
@@ -1343,6 +1390,7 @@ impl CommandCore {
                 local,
                 elevation,
                 feature: self.feature_protocol(),
+                principal: self.scope.principal(deployment_id, browser_key_id),
             })
             .await;
         executed(result)
@@ -1377,7 +1425,10 @@ impl CommandCore {
             browser_key_id: browser_key_id.to_string(),
             local,
             elevation,
-            new_work_allowed: !self.pauses.is_paused(deployment_id) && self.lease_gate.is_active(deployment_id),
+            new_work_allowed: !self.pauses.is_paused(deployment_id)
+                && self
+                    .lease_gate
+                    .is_active(deployment_id, self.scope.principal(deployment_id, browser_key_id).as_deref()),
             window: self.scope.window(deployment_id, browser_key_id),
         };
         executed(feature.run(Arc::clone(&self.ctx), request).await)
@@ -1430,6 +1481,17 @@ impl CommandCore {
             eprintln!("[relay] command result not recorded: {e}");
         }
         CommandOutcome { response, seq }
+    }
+
+    /// Whether `conversation_id` is a conversation of this origin that `browser_key_id` may **not**
+    /// see — for the answers given from a command's record rather than through step 9: a resend and
+    /// `GET /v1/commands/:id`. Either would otherwise hand one account the recorded outcome of
+    /// another's command. The control conversation belongs to no account, and a conversation that
+    /// does not exist holds nothing to hide (a refused start's record).
+    pub fn hidden_from(&self, deployment_id: &str, conversation_id: &str, browser_key_id: &str) -> bool {
+        conversation_id != CONTROL_CONVERSATION_ID
+            && self.scope.owns_conversation(deployment_id, conversation_id)
+            && !self.scope.visible_to(deployment_id, conversation_id, browser_key_id)
     }
 
     /// §3.4 — a repeat is answered from the record, and nothing runs.
@@ -1487,7 +1549,7 @@ impl CommandCore {
     }
 
     /// A refusal with no row behind it — the store is closed, or the origin has no row.
-    fn reject_unrecorded(
+    pub fn reject_unrecorded(
         &self,
         command_id: &str,
         client_request_id: &str,
@@ -2223,6 +2285,7 @@ impl CommandBackend for RuntimeBackend {
             // `commandId`, and the one-shot coordinator records it on the turn's events.
             let command_id = request.command.common().command_id.to_string();
             let elevation = request.elevation;
+            let principal = request.principal;
             option_values_ok(&request.command)?;
 
             match request.command {
@@ -2233,6 +2296,7 @@ impl CommandBackend for RuntimeBackend {
                     // would fail the whole command for a process it never needed.
                     let stored_oneshot = self.is_oneshot(&deployment, &conversation);
                     let mut recorded = super::conversations::StartMeta::of(&start);
+                    recorded.principal = principal.clone();
                     recorded.model = super::sessions::initial_model(self.ctx.as_ref(), &start.runner_id, &start.model).await;
                     // S-29 / plan §3.4: an unknown, foreign or rootless `workspaceId` — or no
                     // workspace for an origin the default folder is not for — is refused here with
@@ -3376,6 +3440,7 @@ mod tests {
                 title: None,
                 context: None,
                 instructions: None,
+                principal: None,
             },
         )
         .expect("start meta");
@@ -3480,6 +3545,7 @@ mod tests {
                     title: None,
                     context: None,
                     instructions: None,
+                    principal: Some("account-a".into()),
                 },
             )
             .expect("start meta");
@@ -3500,6 +3566,7 @@ mod tests {
                 // `acceptEdits` below is an edit-tier mode (S-01).
                 elevation: Elevation::Approve,
                 feature: None,
+                principal: None,
             })
         };
 
@@ -3507,6 +3574,7 @@ mod tests {
         run("conv_1", ("mode", "acceptEdits")).await.expect("mode kept");
         let start = super::super::conversations::load_start(ctx.as_ref(), A, "conv_1").expect("start");
         assert_eq!((start.model.as_str(), start.mode.as_str()), ("sonnet", "acceptEdits"));
+        assert_eq!(start.principal.as_deref(), Some("account-a"), "a later write keeps whose conversation it is");
 
         // Pushed as a snapshot, which is what moves the pickers in every tab.
         let shared: Arc<dyn super::super::RuntimeContext> = ctx.clone();
@@ -3730,7 +3798,7 @@ mod tests {
     async fn an_inactive_lease_refuses_new_turns_and_auto_resume_but_not_a_stop() {
         struct Dead;
         impl LeaseGate for Dead {
-            fn is_active(&self, _deployment_id: &str) -> bool {
+            fn is_active(&self, _deployment_id: &str, _principal: Option<&str>) -> bool {
                 false
             }
         }
@@ -3998,7 +4066,7 @@ mod tests {
     async fn a_pause_and_a_dead_lease_refuse_feature_work_but_not_a_feature_read() {
         struct Dead;
         impl LeaseGate for Dead {
-            fn is_active(&self, _deployment_id: &str) -> bool {
+            fn is_active(&self, _deployment_id: &str, _principal: Option<&str>) -> bool {
                 false
             }
         }
