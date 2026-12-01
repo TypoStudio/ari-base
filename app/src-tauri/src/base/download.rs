@@ -343,7 +343,8 @@ async fn finish(path: &Path, pin: &Pin<'_>, part: &Part) -> Result<(), Failure> 
             return Err(Failure::Stop(DownloadError::ChecksumMismatch { expected: expected.to_string(), actual }));
         }
     }
-    let file = tokio::fs::File::open(path).await.map_err(io)?;
+    // Opened for writing: Windows refuses to flush a handle that was opened read-only.
+    let file = tokio::fs::OpenOptions::new().write(true).open(path).await.map_err(io)?;
     file.sync_all().await.map_err(io)
 }
 

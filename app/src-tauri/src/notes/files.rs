@@ -194,6 +194,8 @@ pub(super) fn sync(storage: &Storage) -> Result<(), NoteError> {
     }
     // Opening directories with File::open is unsupported on Windows. File contents are synced in
     // write(); its native publication operations remain available there.
+    #[cfg(not(unix))]
+    let _ = storage;
     Ok(())
 }
 
