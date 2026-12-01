@@ -3,7 +3,7 @@
 import { readFileSync } from 'node:fs'
 import { describe, expect, it } from 'vitest'
 
-import { RelayClient, RelayError } from './client'
+import { acceptInboundSeq, INBOUND_SEQ_WINDOW, RelayClient, RelayError } from './client'
 import { DeviceDouble } from './deviceDouble'
 import { isFeatureEvent, type ConversationPromptCommand, type OuterEnvelope } from './protocol'
 import { unb64 } from './crypto/keys'
@@ -261,6 +261,72 @@ describe('RelayClient', () => {
     )
     // The untouched envelope opens, so the refusal is about the version.
     await expect(client.openEvent(envelope)).resolves.toMatchObject({ type: 'runtime.error' })
+  })
+
+  // S-32: the app checks the `seq` of every frame it receives; the page checks the `seq` of every
+  // envelope it opens. An envelope opened once does not open again under the same session.
+  it('refuses an envelope it has already opened', async () => {
+    const device = await DeviceDouble.create()
+    const client = new RelayClient(device.pairing, device.clientDeps())
+    await client.ensureSession()
+    const envelope = await device.sealEvent(CONVERSATION, runtimeError(device))
+
+    await expect(client.openEvent(envelope)).resolves.toMatchObject({ type: 'runtime.error' })
+    await expect(client.openEvent(envelope)).rejects.toThrow(/already opened/)
+  })
+
+  // Answers come back on separate requests, so two envelopes sealed one after the other may arrive
+  // in the other order: both open.
+  it('opens envelopes that arrive out of order', async () => {
+    const device = await DeviceDouble.create()
+    const client = new RelayClient(device.pairing, device.clientDeps())
+    await client.ensureSession()
+    const first = await device.sealEvent(CONVERSATION, runtimeError(device))
+    const second = await device.sealEvent(CONVERSATION, runtimeError(device))
+
+    await expect(client.openEvent(second)).resolves.toMatchObject({ type: 'runtime.error' })
+    await expect(client.openEvent(first)).resolves.toMatchObject({ type: 'runtime.error' })
+    await expect(client.openEvent(first)).rejects.toThrow(/already opened/)
+  })
+
+  // A forged `seq` fails the AEAD before it is recorded, so it cannot push the window forward and
+  // turn every genuine envelope after it into a "replay".
+  it('does not let an envelope that fails to open move the window', async () => {
+    const device = await DeviceDouble.create()
+    const client = new RelayClient(device.pairing, device.clientDeps())
+    await client.ensureSession()
+    const envelope = await device.sealEvent(CONVERSATION, runtimeError(device))
+
+    await expect(client.openEvent({ ...envelope, seq: Number.MAX_SAFE_INTEGER })).rejects.toThrow(/AEAD/)
+    await expect(client.openEvent(envelope)).resolves.toMatchObject({ type: 'runtime.error' })
+  })
+
+  // A new session has new keys, and its envelopes are numbered from 0 again.
+  it('starts the window over with a new session', async () => {
+    const device = await DeviceDouble.create()
+    const client = new RelayClient(device.pairing, device.clientDeps())
+    await client.ensureSession()
+    await expect(client.openEvent(await device.sealEvent(CONVERSATION, runtimeError(device)))).resolves.toBeTruthy()
+    await client.reopen()
+    const again = await device.sealEvent(CONVERSATION, runtimeError(device))
+    expect(again.seq).toBe(0)
+    await expect(client.openEvent(again)).resolves.toMatchObject({ type: 'runtime.error' })
+  })
+
+  it('keeps a window of inbound seqs below the highest', () => {
+    const inbound = { highest: -1n, seen: new Set<bigint>() }
+    const window = BigInt(INBOUND_SEQ_WINDOW)
+    acceptInboundSeq(inbound, 0n)
+    acceptInboundSeq(inbound, window + 5n)
+    expect(inbound.highest).toBe(window + 5n)
+    // Inside the window and not seen: opens. At or past its lower edge: refused.
+    acceptInboundSeq(inbound, 6n)
+    expect(() => acceptInboundSeq(inbound, 5n)).toThrow(/already opened/)
+    expect(() => acceptInboundSeq(inbound, 1n)).toThrow(/already opened/)
+    expect(() => acceptInboundSeq(inbound, 6n)).toThrow(/already opened/)
+    // What fell out of the window is not kept.
+    expect(inbound.seen.has(0n)).toBe(false)
+    expect(inbound.seen.size).toBe(2)
   })
 
   it('refuses an envelope that claims the browser-to-device direction', async () => {

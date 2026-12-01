@@ -162,6 +162,8 @@ Even with several conversations, the outer `seq` of one session shares **one cou
 - A resend is **sealed again with a new `seq`** and keeps the `commandId` (§3.5). `POST`ing the same bytes again gives 403.
 - A frame that does not pass validation does not move the counter (§5).
 
+**In the other direction the page checks the app's outer `seq`.** The app numbers its `device-to-browser` envelopes with one counter per session, but they come back on separate requests (several long polls, commands) and may arrive out of order. So the page does not demand growth; it refuses an envelope whose `seq` it has already opened under that session, or one more than 1024 below the highest it has opened — a replay. It checks **after** the AEAD, so an envelope nobody sealed cannot move what it has seen. A new session starts again from nothing (`RelayClient` in `packages/agent-client`, `acceptInboundSeq`).
+
 ### 3.2. The command list (33)
 
 The `Confirmation` column — `direct`: provided by the transport layer as is · `native at run time`: the command arrives directly, but the app must go through a confirmation window or a picker window of this computer before it runs (§3.4). If the window cannot be shown or is cancelled, the answer is `command.rejected { code: "native_confirm_required" }`; if the user refuses, `native_denied`.
