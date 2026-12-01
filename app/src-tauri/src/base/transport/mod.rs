@@ -155,7 +155,27 @@ pub trait TransportHost: Send + Sync {
     /// of an origin that is no longer trusted is refused on its next request even before anything
     /// revoked it. No default: every host says which rule it answers with.
     fn deployment_live(&self, deployment_id: &str) -> bool;
+
+    /// Whether a session acting as `principal` (`ApprovedBrowser::principal`) on a live
+    /// `deployment_id` is still served: the app's own account always, a server account only while
+    /// the app's feature holds that account's connection (`ServerTrust::holds`, security review L2).
+    /// Asked by the guard on every session-bound request, so a window approval's session is held to
+    /// its account on the socket as well as through the window relay. Defaulted to yes for a host
+    /// whose tests are about something else; the app's host answers with [`account_live`].
+    fn account_live(&self, deployment_id: &str, principal: &str) -> bool {
+        let _ = (deployment_id, principal);
+        true
+    }
 }
+
+/// The rule [`TransportHost::account_live`] answers with in the app: the app's own account
+/// (`origins::LOCAL_ACCOUNT` — T1, T2) always, any other only while `server_holds` says so.
+pub fn account_live(deployment_id: &str, principal: &str, server_holds: &dyn Fn(&str, &str) -> bool) -> bool {
+    principal == crate::runtime::origins::LOCAL_ACCOUNT || server_holds(deployment_id, principal)
+}
+
+/// Answers whether the app's feature holds one account's connection to an origin (T3).
+pub type AccountLiveness = Arc<dyn Fn(&str, &str) -> bool + Send + Sync>;
 
 /// Answers whether the Standalone server this app runs is live on an origin right now.
 pub type StandaloneLiveness = Arc<dyn Fn(&str) -> bool + Send + Sync>;
@@ -194,6 +214,7 @@ pub struct StorageHost {
     pauses: Arc<PausedDeployments>,
     standalone_live: StandaloneLiveness,
     server_live: StandaloneLiveness,
+    server_holds: AccountLiveness,
 }
 
 impl StorageHost {
@@ -206,7 +227,16 @@ impl StorageHost {
             standalone_live: Arc::new(|_: &str| false),
             // The same until the app's feature says which servers it holds (T3).
             server_live: Arc::new(|_: &str| false),
+            // No server account is held until the feature says so.
+            server_holds: Arc::new(|_: &str, _: &str| false),
         }
+    }
+
+    /// How to ask whether the app's feature holds one account's connection to an origin (T3,
+    /// `shell::server_trust::ServerTrust::holds`).
+    pub fn with_account_liveness(mut self, server_holds: AccountLiveness) -> StorageHost {
+        self.server_holds = server_holds;
+        self
     }
 
     /// How to ask whether an origin is the running Standalone server's (`standalone::is_live_origin`).
@@ -242,6 +272,10 @@ impl TransportHost for StorageHost {
 
     fn deployment_live(&self, deployment_id: &str) -> bool {
         deployment_live(deployment_id, self.standalone_live.as_ref(), self.server_live.as_ref())
+    }
+
+    fn account_live(&self, deployment_id: &str, principal: &str) -> bool {
+        account_live(deployment_id, principal, self.server_holds.as_ref())
     }
 
     fn storage_ready(&self) -> bool {
@@ -312,6 +346,9 @@ pub struct InMemoryHost {
     /// attaches (the T3 seam) and their subject is something else; a test about liveness sets the
     /// rule the app runs with [`with_standalone_liveness`](InMemoryHost::with_standalone_liveness).
     standalone_live: Option<StandaloneLiveness>,
+    /// `None`: every account is live. A test about the per-account rule sets it with
+    /// [`with_account_liveness`](InMemoryHost::with_account_liveness).
+    server_holds: Option<AccountLiveness>,
 }
 
 impl InMemoryHost {
@@ -324,7 +361,14 @@ impl InMemoryHost {
             seen: Mutex::new(HashSet::new()),
             pauses: Arc::new(PausedDeployments::new()),
             standalone_live: None,
+            server_holds: None,
         }
+    }
+
+    /// Answers [`TransportHost::account_live`] with the app's rule, [`account_live`].
+    pub fn with_account_liveness(mut self, server_holds: AccountLiveness) -> InMemoryHost {
+        self.server_holds = Some(server_holds);
+        self
     }
 
     /// Answers [`TransportHost::deployment_live`] with the app's rule, [`deployment_live`].
@@ -381,6 +425,12 @@ impl TransportHost for InMemoryHost {
         self.standalone_live
             .as_ref()
             .is_none_or(|live| deployment_live(deployment_id, live.as_ref(), &|_: &str| false))
+    }
+
+    fn account_live(&self, deployment_id: &str, principal: &str) -> bool {
+        self.server_holds
+            .as_ref()
+            .is_none_or(|holds| account_live(deployment_id, principal, holds.as_ref()))
     }
 
     fn is_paused(&self, deployment_id: &str) -> bool {

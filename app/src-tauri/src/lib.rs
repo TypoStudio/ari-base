@@ -676,7 +676,13 @@ pub fn run() {
                 // T3: an origin the app's feature holds a connection to is served too
                 // (`shell::server_trust::ServerTrust::live`). A feature without one serves none.
                 let host = match feature::server_trust() {
-                    Some(server) => host.with_server_liveness(std::sync::Arc::new(move |origin: &str| server.live(origin))),
+                    Some(server) => host
+                        .with_server_liveness(std::sync::Arc::new(move |origin: &str| server.live(origin)))
+                        // And each account's sessions only while its own connection stands
+                        // (security review L2), on the socket as through the window relay.
+                        .with_account_liveness(std::sync::Arc::new(move |origin: &str, principal: &str| {
+                            server.holds(origin, principal)
+                        })),
                     None => host,
                 };
                 let host: std::sync::Arc<dyn transport::TransportHost> = std::sync::Arc::new(host);

@@ -134,6 +134,10 @@ fn command(kind: &str, conversation: &str, command_id: &str, revision: Option<u3
 /// The app with two windows on one origin, each approved for a different account, and a session
 /// open in each.
 async fn two_accounts() -> (App, Page, Page) {
+    two_accounts_on(InMemoryHost::new()).await
+}
+
+async fn two_accounts_on(host: InMemoryHost) -> (App, Page, Page) {
     let ctx = Arc::new(InMemoryRuntimeContext::new());
     let browsers = Arc::new(ApprovedBrowsers::new());
     let backend = Arc::new(RecordingBackend { ctx: Arc::clone(&ctx), ran: Mutex::default(), fail_start: Default::default() });
@@ -145,7 +149,7 @@ async fn two_accounts() -> (App, Page, Page) {
     ));
     let handle = ari_base_lib::transport::start(
         LocalTransportConfig { port: 0, bind_v6: false, long_poll_ms: 300, ..LocalTransportConfig::default() },
-        Arc::new(InMemoryHost::new()) as Arc<dyn TransportHost>,
+        Arc::new(host) as Arc<dyn TransportHost>,
         Arc::clone(&browsers),
     )
     .expect("start the loopback transport");
@@ -405,4 +409,24 @@ async fn a_resend_under_another_conversation_does_not_read_the_record() {
     let event = open_sealed(&b.keys, &reply);
     assert_eq!((event["type"].as_str(), event["code"].as_str()), (Some("command.rejected"), Some("scope")), "{event}");
     assert_eq!(app.ran().len(), 1, "nothing ran again");
+}
+
+/// Security review L2: a window approval's session is served only while its account's connection
+/// stands — asked by the guard on every request, so it holds on the loopback socket as well as
+/// through the window relay. The other account's sessions keep working.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_session_ends_with_its_accounts_connection() {
+    let held = Arc::new(Mutex::new(std::collections::HashSet::from(["account-a".to_string(), "account-b".to_string()])));
+    let holds = Arc::clone(&held);
+    let host = InMemoryHost::new().with_account_liveness(Arc::new(move |origin: &str, principal: &str| {
+        origin == ORIGIN && holds.lock().unwrap().contains(principal)
+    }));
+    let (app, a, b) = two_accounts_on(host).await;
+    for page in [&a, &b] {
+        assert_eq!(app.send(page, "GET", "/v1/conversations".into(), None).await.status, 200);
+    }
+    held.lock().unwrap().remove("account-b");
+    assert_eq!(app.send(&a, "GET", "/v1/conversations".into(), None).await.status, 200, "A's connection stands");
+    let theirs = app.send(&b, "GET", "/v1/conversations".into(), None).await;
+    assert_eq!(theirs.status, 403, "{}", theirs.body);
 }

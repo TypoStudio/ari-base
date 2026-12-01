@@ -504,18 +504,22 @@ impl Guard {
                     // approval (a new commit, the window closing) take effect on the next request
                     // instead of whenever the session happens to idle out, and it needs nobody to
                     // remember to close anything.
-                    if browsers
-                        .find(&session.deployment_id, &session.browser_key_id)
-                        .is_none()
-                    {
+                    let Some(approved) = browsers.find(&session.deployment_id, &session.browser_key_id) else {
                         return reject(403, "browser-key-revoked", Some(origin));
-                    }
+                    };
                     // So is whether this app still answers that deployment at all — a Standalone
                     // origin only while its child runs — so a stopped child's session ends on its
                     // next request, here and through the window relay alike, whether or not
                     // anything has revoked it yet (P2 verify T-2).
                     if !host.deployment_live(&session.deployment_id) {
                         return reject(403, "deployment-not-live", Some(origin));
+                    }
+                    // And the account the approval names, while its own connection stands (T3,
+                    // security review L2): the window relay asks this per frame
+                    // (`agent_window::frame_allowed`), and a session that came through a window
+                    // must not outlive its account on the socket either.
+                    if !host.account_live(&session.deployment_id, &approved.principal) {
+                        return reject(403, "account-not-live", Some(origin));
                     }
                     Some(session)
                 }
