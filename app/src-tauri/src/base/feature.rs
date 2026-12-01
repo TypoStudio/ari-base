@@ -124,6 +124,13 @@ pub struct AppFeature {
     /// connected server's capability (`shell::servers::server_capability`). Never a window of the
     /// feature's own, never an external window. Distinct from `commands`, and from the base's.
     pub server_commands: &'static [&'static str],
+    /// Called after the event log records an event of any conversation (`outbox::EventLog`), outside
+    /// the storage lock, with the numbers the row was given — for a feature that copies some
+    /// conversations' events elsewhere (sharing a conversation, say). Must be cheap for the
+    /// conversations it does not copy, and cannot fail the event: the record is already written. It
+    /// sees every event of every origin and account, like `after_tool_call` sees every call (S-71).
+    /// `None` by default: nothing is told.
+    pub event_recorded: Option<crate::runtime::outbox::EventRecordedHook>,
     /// Browser keys the feature approved **outside an app window** and keeps across restarts
     /// (`transport::StoredBrowsers`), read beside the window approvals on every request. `None` by
     /// default: window approvals only. Reopens design Q9 in part — the product decides how a key
@@ -200,6 +207,7 @@ impl AppFeature {
         protocol: None,
         server_trust: None,
         server_commands: &[],
+        event_recorded: None,
         stored_browsers: None,
     };
 
@@ -256,6 +264,7 @@ pub(crate) const TEST_FEATURE: AppFeature = AppFeature {
     protocol: Some(&crate::runtime::feature_protocol::test_feature::BOARD),
     server_trust: None,
     server_commands: &[],
+    event_recorded: None,
     stored_browsers: None,
 };
 

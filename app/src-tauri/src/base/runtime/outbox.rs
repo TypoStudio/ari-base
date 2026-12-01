@@ -65,6 +65,19 @@ pub fn is_base_kind(kind: &str) -> bool {
     InnerEvent::type_names().contains(&kind)
 }
 
+/// One event the log just recorded, as the app feature's `event_recorded` hook is told it
+/// (`feature::AppFeature::event_recorded`): where it is, the numbers its row was given, and the
+/// payload as stored.
+#[derive(Debug, Clone, Copy)]
+pub struct RecordedEvent<'a> {
+    pub deployment_id: &'a str,
+    pub conversation_id: &'a str,
+    pub generation: u32,
+    pub seq: u64,
+    pub kind: &'a str,
+    pub payload: &'a serde_json::Value,
+}
+
 /// The cursor value meaning "before the first event". §4.3's `?after=` is a `u64` starting at 0, so
 /// "nothing yet" needs a value below it.
 pub const CURSOR_START: i64 = -1;
@@ -182,11 +195,22 @@ impl From<rusqlite::Error> for OutboxError {
 #[derive(Clone)]
 pub struct EventLog {
     ctx: Arc<dyn RuntimeContext>,
+    /// The app feature's `event_recorded` hook (`feature::AppFeature::event_recorded`).
+    event_recorded: Option<EventRecordedHook>,
 }
+
+/// The shape of `feature::AppFeature::event_recorded`.
+pub type EventRecordedHook = fn(&dyn RuntimeContext, &RecordedEvent<'_>);
 
 impl EventLog {
     pub fn new(ctx: Arc<dyn RuntimeContext>) -> EventLog {
-        EventLog { ctx }
+        EventLog { ctx, event_recorded: crate::feature::app().event_recorded }
+    }
+
+    /// The same log telling `hook` instead of the app feature's — for a test of the hook.
+    pub fn with_event_recorded(mut self, hook: Option<EventRecordedHook>) -> EventLog {
+        self.event_recorded = hook;
+        self
     }
 
     /// Records one event and hands it to every subscriber.
@@ -314,6 +338,15 @@ impl EventLog {
 
             (seq as u64, generation as u32, payload)
         };
+
+        // The app feature's hook, outside the storage lock too: it may read the store, and its
+        // failures are its own — the event is recorded either way.
+        if let Some(recorded) = self.event_recorded {
+            recorded(
+                self.ctx.as_ref(),
+                &RecordedEvent { deployment_id, conversation_id, generation, seq, kind, payload: &payload },
+            );
+        }
 
         // Outside the storage lock: a subscriber's channel must never be able to block a database
         // guard. Same shape `RuntimeContext::emit` publishes, so a subscriber cannot tell which
@@ -643,6 +676,49 @@ mod tests {
     }
 
     // ---------- the event record ----------
+
+    /// The app feature's `event_recorded` hook hears each recorded event once, after it is written
+    /// (the row is there to read), with the numbers its row was given; none is told by default.
+    #[test]
+    fn the_feature_hears_each_recorded_event_after_it_is_written() {
+        use std::sync::Mutex as StdMutex;
+        static HEARD: StdMutex<Vec<(String, String, u32, u64, String, bool)>> = StdMutex::new(Vec::new());
+        fn hook(ctx: &dyn RuntimeContext, event: &RecordedEvent<'_>) {
+            let stored = ctx.storage().is_ok_and(|storage| {
+                storage
+                    .conn()
+                    .query_row(
+                        "SELECT COUNT(*) FROM events WHERE origin = ?1 AND conversation_id = ?2 AND seq = ?3",
+                        rusqlite::params![event.deployment_id, event.conversation_id, event.seq as i64],
+                        |row| row.get::<_, i64>(0),
+                    )
+                    .is_ok_and(|n| n == 1)
+            });
+            HEARD.lock().unwrap().push((
+                event.deployment_id.to_string(),
+                event.conversation_id.to_string(),
+                event.generation,
+                event.seq,
+                event.kind.to_string(),
+                stored,
+            ));
+        }
+        let ctx = fixture(&[A]);
+        conversation(&ctx, A, 1);
+        let log = EventLog::new(ctx.clone() as Arc<dyn RuntimeContext>);
+        assert!(log.event_recorded.is_none(), "the test feature has no hook");
+        log.record(A, "conv_1", delta("unheard")).unwrap();
+        let log = log.with_event_recorded(Some(hook));
+        log.record(A, "conv_1", delta("heard")).unwrap();
+        log.record(A, "conv_1", delta("heard too")).unwrap();
+        assert_eq!(
+            *HEARD.lock().unwrap(),
+            vec![
+                (A.to_string(), "conv_1".to_string(), 1, 1, "conversation.delta".to_string(), true),
+                (A.to_string(), "conv_1".to_string(), 1, 2, "conversation.delta".to_string(), true),
+            ]
+        );
+    }
 
     #[test]
     fn recorded_events_carry_a_gapless_sequence_from_zero_inside_the_payload() {
