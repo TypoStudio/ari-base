@@ -191,12 +191,12 @@ fn a_notes_text_is_never_in_the_clear_under_the_data_directory() {
     }
     assert!(files.iter().any(|f| f.file_name().is_some_and(|n| n == crate::storage::db::DB_FILE_NAME)), "{files:?}");
     for file in &files {
-        // The WAL's shared-memory index holds page numbers, not content, and Windows keeps part of
-        // it locked while the storage is open.
-        if cfg!(windows) && file.to_string_lossy().ends_with("-shm") {
+        // The storage's lock file holds no content, and Windows lets nobody else read it while the
+        // storage is open.
+        if cfg!(windows) && file.file_name().is_some_and(|n| n == crate::storage::lock::LOCK_FILE_NAME) {
             continue;
         }
-        let bytes = std::fs::read(file).expect("read");
+        let bytes = std::fs::read(file).unwrap_or_else(|e| panic!("read {}: {e}", file.display()));
         for marker in markers {
             assert!(!bytes.windows(marker.len()).any(|w| w == marker.as_bytes()), "{marker} in {}", file.display());
         }
