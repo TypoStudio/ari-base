@@ -3705,7 +3705,7 @@ mod tests {
 
         // A work folder alice named first.
         ctx.ui_script().push_folder(Some(std::env::temp_dir()));
-        let registered = run("alice", "-", serde_json::json!({ "type": "workspace.register-root", "key": "notes/1" })).await;
+        let registered = run("alice", "-", serde_json::json!({ "type": "workspace.register-root", "key": "board/1" })).await;
         let workspace = super::super::workspaces::load_all(ctx.as_ref(), A).expect("list").pop().expect("named");
         assert_eq!(workspace.owner.as_deref(), Some("alice"), "{registered:?}");
         let id = workspace.workspace_id.clone();
@@ -3716,7 +3716,7 @@ mod tests {
             serde_json::json!({ "type": "workspace.remove", "workspaceId": id }),
             serde_json::json!({ "type": "workspace.cli-sessions", "workspaceId": id }),
             serde_json::json!({ "type": "workspace.set-defaults", "workspaceId": id, "defaultModel": "x" }),
-            serde_json::json!({ "type": "workspace.register-root", "key": "notes/1" }),
+            serde_json::json!({ "type": "workspace.register-root", "key": "board/1" }),
         ] {
             assert_eq!(run("bob", "-", fields.clone()).await.unwrap_err(), not_found, "{fields}");
         }
