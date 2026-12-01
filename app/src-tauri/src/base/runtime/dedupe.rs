@@ -311,6 +311,22 @@ impl Dedupe {
         }))
     }
 
+    /// The conversation a recorded command was sent on — the row's, not a resend's claim. `None`
+    /// when there is no row or it cannot be read.
+    pub fn stored_conversation(&self, deployment_id: &str, command_id: &str) -> Option<String> {
+        let storage = self.ctx.storage().ok()?;
+        storage
+            .conn()
+            .query_row(
+                "SELECT conversation_id FROM commands WHERE origin = ?1 AND command_id = ?2",
+                rusqlite::params![deployment_id, command_id],
+                |row| row.get(0),
+            )
+            .optional()
+            .ok()
+            .flatten()
+    }
+
     /// Records the outcome and releases the token. After this, a resend gets
     /// [`Duplicate::Recorded`].
     ///

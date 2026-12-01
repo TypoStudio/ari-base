@@ -507,7 +507,7 @@ impl CommandCore {
             .begin(deployment_id, &command_id, &conversation_id, &client_request_id)
         {
             Ok(Begin::Fresh(token)) => token,
-            Ok(Begin::Duplicate(_)) if self.hidden_from(deployment_id, &conversation_id, &meta.browser_key_id) => {
+            Ok(Begin::Duplicate(_)) if self.resend_hidden(deployment_id, &command_id, &conversation_id, &meta.browser_key_id) => {
                 return self.reject_unrecorded(
                     &command_id,
                     &client_request_id,
@@ -1497,6 +1497,20 @@ impl CommandCore {
         conversation_id != CONTROL_CONVERSATION_ID
             && self.scope.owns_conversation(deployment_id, conversation_id)
             && !self.scope.visible_to(deployment_id, conversation_id, browser_key_id)
+    }
+
+    /// Whether a resend of `command_id` must be answered with the step-9 refusal instead of its
+    /// record: judged by the conversation the **recorded** command was sent on
+    /// (`Dedupe::stored_conversation`), not by the resend's envelope (security review L1). A resend
+    /// that names another conversation than the record's is not the same command — refused, so a
+    /// page cannot read the record of a command sent on another account's conversation by naming a
+    /// conversation of its own; one that names the record's is refused when that conversation is
+    /// hidden from the sender.
+    pub fn resend_hidden(&self, deployment_id: &str, command_id: &str, conversation_id: &str, browser_key_id: &str) -> bool {
+        match self.dedupe.stored_conversation(deployment_id, command_id) {
+            Some(stored) if stored != conversation_id => true,
+            _ => self.hidden_from(deployment_id, conversation_id, browser_key_id),
+        }
     }
 
     /// §3.4 — a repeat is answered from the record, and nothing runs.

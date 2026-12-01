@@ -343,7 +343,7 @@ pub async fn run_command(
                 // unless someone changes one without the other.
                 return Err(EnvelopeError::Frame(FrameError::AlreadySeen));
             };
-            if core.hidden_from(&session.deployment_id, &frame.envelope.conversation_id, &session.browser_key_id) {
+            if core.resend_hidden(&session.deployment_id, &frame.binding.command_id, &frame.envelope.conversation_id, &session.browser_key_id) {
                 // Another account's command: the step-9 refusal, not its record.
                 return serde_json::to_value(
                     core.reject_unrecorded(

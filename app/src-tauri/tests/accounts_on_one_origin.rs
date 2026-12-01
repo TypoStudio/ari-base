@@ -385,3 +385,24 @@ async fn a_conversation_is_its_accounts_from_the_moment_its_row_exists() {
     assert!(conversations::visible_to(app.ctx.as_ref(), ORIGIN, CONVERSATION, "account-a").unwrap());
     assert!(!conversations::visible_to(app.ctx.as_ref(), ORIGIN, CONVERSATION, LOCAL_ACCOUNT).unwrap());
 }
+
+/// Security review L1: a resend is judged by the conversation its command was recorded on, not by
+/// the resend's envelope — B naming a conversation of its own (or none that exists) with A's
+/// command id gets the step-9 refusal, never A's record.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_resend_under_another_conversation_does_not_read_the_record() {
+    let (app, a, b) = two_accounts().await;
+    let start = command("conversation.start", CONVERSATION, START, None, serde_json::json!({
+        "runnerId": "rnr_claude", "model": "sonnet", "mode": "default",
+    }));
+    let reply = app.send(&a, "POST", format!("/v1/conversations/{CONVERSATION}/commands"), Some(app.frame(&a, CONVERSATION, START, &start))).await;
+    assert_eq!(open_sealed(&a.keys, &reply)["type"], "command.completed");
+
+    let elsewhere = command("conversation.start", MISSING, START, None, serde_json::json!({
+        "runnerId": "rnr_claude", "model": "sonnet", "mode": "default",
+    }));
+    let reply = app.send(&b, "POST", format!("/v1/conversations/{MISSING}/commands"), Some(app.frame(&b, MISSING, START, &elsewhere))).await;
+    let event = open_sealed(&b.keys, &reply);
+    assert_eq!((event["type"].as_str(), event["code"].as_str()), (Some("command.rejected"), Some("scope")), "{event}");
+    assert_eq!(app.ran().len(), 1, "nothing ran again");
+}
