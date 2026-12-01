@@ -109,23 +109,32 @@ pub fn take_reopen_mark(data_dir: &Path) -> bool {
 /// `modules/<module>/capabilities/`, outside the folder tauri-build reads, because their permissions
 /// exist only in a build with the module: `setup` grants these before any window opens, and the ACL
 /// tests add the same ones to the authority they resolve against. A module that is off is in neither.
-pub fn module_capabilities() -> Vec<&'static str> {
+pub fn module_capabilities() -> Vec<String> {
     #[allow(unused_mut)]
-    let mut list = Vec::new();
+    let mut list: Vec<String> = Vec::new();
     #[cfg(feature = "servers")]
-    list.extend([
-        include_str!("../../../modules/servers/capabilities/shell-picker.json"),
-        include_str!("../../../modules/servers/capabilities/bundled-opener.json"),
-        include_str!("../../../modules/servers/capabilities/agent-local.json"),
-        include_str!("../../../modules/servers/capabilities/ui-boot.json"),
-    ]);
+    list.extend(
+        [
+            include_str!("../../../modules/servers/capabilities/shell-picker.json"),
+            include_str!("../../../modules/servers/capabilities/bundled-opener.json"),
+            include_str!("../../../modules/servers/capabilities/agent-local.json"),
+            include_str!("../../../modules/servers/capabilities/ui-boot.json"),
+        ]
+        .map(str::to_string),
+    );
+    // The app feature's external-window commands, when it has any (none by default: S-27).
+    #[cfg(feature = "servers")]
+    list.extend(servers::external_capability().map(|capability| capability.to_string()));
     #[cfg(feature = "standalone")]
-    list.extend([
-        include_str!("../../../modules/standalone/capabilities/standalone.json"),
-        include_str!("../../../modules/standalone/capabilities/standalone-entry.json"),
-    ]);
+    list.extend(
+        [
+            include_str!("../../../modules/standalone/capabilities/standalone.json"),
+            include_str!("../../../modules/standalone/capabilities/standalone-entry.json"),
+        ]
+        .map(str::to_string),
+    );
     #[cfg(feature = "localmodel")]
-    list.push(include_str!("../../../modules/localmodel/capabilities/localmodel.json"));
+    list.push(include_str!("../../../modules/localmodel/capabilities/localmodel.json").to_string());
     list
 }
 

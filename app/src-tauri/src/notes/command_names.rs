@@ -12,3 +12,6 @@ pub const COMMANDS: &[&str] = &["notes_list", "notes_get", "notes_add", "notes_u
 /// Commands the feature gives the windows of servers (`AppFeature::server_commands`), registered only
 /// with the `servers` module. The sample has none.
 pub const SERVER_COMMANDS: &[&str] = &[];
+
+/// What a third-party page in an external window may call (`AppFeature::external_commands`): none.
+pub const EXTERNAL_COMMANDS: &[&str] = &[];

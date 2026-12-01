@@ -1115,6 +1115,32 @@ fn origin_pattern(url: &Url) -> String {
 ///   site widget's notice was the one that did, and it went in P1 (security review S-27).
 /// - `opener:allow-open-url`: the system browser, for http(s) and mail links. No paths.
 /// - The app commands in `command_names::CONNECTED_SERVER`, all about the caller's own window.
+/// The capability of the app feature's external-window commands (`feature::AppFeature::external_commands`),
+/// or none when it has none — then an external window keeps no IPC at all (S-27). Remote pages of
+/// any site, in external windows only, and only the commands this build registered (S-57). Granted
+/// once at startup (`shell::module_capabilities`); the gate holds each call to the window's
+/// committed document and its own origin (`window_login::passes_gate_for`).
+pub fn external_capability() -> Option<serde_json::Value> {
+    let registered_by_the_feature: Vec<&str> = env!("ARI_FEATURE_COMMANDS").split(',').collect();
+    let permissions: Vec<serde_json::Value> = crate::feature::app()
+        .external_commands
+        .iter()
+        .filter(|c| registered_by_the_feature.contains(c) && !command_names::ALL.contains(c))
+        .map(|c| serde_json::Value::from(command_names::permission_of(c)))
+        .collect();
+    if permissions.is_empty() {
+        return None;
+    }
+    Some(serde_json::json!({
+        "identifier": "external-feature",
+        "description": "The app feature's commands for a page in an external window",
+        "windows": [format!("{EXTERNAL_WINDOW_PREFIX}*")],
+        "local": false,
+        "remote": { "urls": ["https://*:*", "http://*:*"] },
+        "permissions": permissions
+    }))
+}
+
 pub fn server_capability(url: &Url) -> serde_json::Value {
     let origin = url.origin().ascii_serialization();
     let pattern = origin_pattern(url);

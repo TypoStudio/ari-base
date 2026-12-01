@@ -124,6 +124,14 @@ pub struct AppFeature {
     /// connected server's capability (`shell::servers::server_capability`). Never a window of the
     /// feature's own, never an external window. Distinct from `commands`, and from the base's.
     pub server_commands: &'static [&'static str],
+    /// Commands the feature gives a **third-party page** in an external window (`ext-*`, `servers`
+    /// module) — a site widget handing something to the app, say. Empty by default, and then an
+    /// external window has no IPC at all (security review S-27). A command here is answered only to
+    /// the external window's committed document, from its own origin, and granted with
+    /// `shell::servers::external_capability` — to **every** site such a window shows: the feature
+    /// treats every argument as a stranger's (S-72). Also `EXTERNAL_COMMANDS` in the feature's
+    /// command-name file, registered under `#[cfg(feature = "servers")]`.
+    pub external_commands: &'static [&'static str],
     /// Called after the event log records an event of any conversation (`outbox::EventLog`), outside
     /// the storage lock, with the numbers the row was given — for a feature that copies some
     /// conversations' events elsewhere (sharing a conversation, say). Must be cheap for the
@@ -207,6 +215,7 @@ impl AppFeature {
         protocol: None,
         server_trust: None,
         server_commands: &[],
+        external_commands: &[],
         event_recorded: None,
         stored_browsers: None,
     };
@@ -264,6 +273,7 @@ pub(crate) const TEST_FEATURE: AppFeature = AppFeature {
     protocol: Some(&crate::runtime::feature_protocol::test_feature::BOARD),
     server_trust: None,
     server_commands: &[],
+    external_commands: &[],
     event_recorded: None,
     stored_browsers: None,
 };

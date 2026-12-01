@@ -146,6 +146,21 @@ fn verify_command_list(features: &[&str]) -> Vec<&'static str> {
     if features.contains(&"servers") {
         listed.extend(feature_command_names::SERVER_COMMANDS);
     }
+    // The feature's external-window commands, the same way: none of another group's.
+    let shared: Vec<&&str> = feature_command_names::EXTERNAL_COMMANDS
+        .iter()
+        .filter(|c| {
+            command_names::ALL.contains(c)
+                || feature_command_names::COMMANDS.contains(c)
+                || feature_command_names::SERVER_COMMANDS.contains(c)
+        })
+        .collect();
+    if !shared.is_empty() {
+        panic!("{FEATURE_COMMAND_NAMES} EXTERNAL_COMMANDS names commands of the base, COMMANDS or SERVER_COMMANDS: {shared:?}");
+    }
+    if features.contains(&"servers") {
+        listed.extend(feature_command_names::EXTERNAL_COMMANDS);
+    }
     let missing: Vec<&String> = registered.iter().filter(|c| !listed.contains(&c.as_str())).collect();
     let extra: Vec<&&str> = listed.iter().filter(|c| !registered.iter().any(|r| r == **c)).collect();
 

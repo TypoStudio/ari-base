@@ -362,6 +362,11 @@ pub fn passes_gate_for(feature: &AppFeature, command: &str, label: &str, acl: &[
             && caller_is_on_committed_origin(acl, committed_url(label).as_ref())
             && committed_origin(label).is_some_and(|origin| feature_server_live(feature, &origin));
     }
+    if feature.external_commands.contains(&command) && !crate::command_names::ALL.contains(&command) {
+        // The feature's external-window commands: answered only to an external window holding a
+        // committed document, from that document's own origin — which may be any site (S-72).
+        return is_external_window(label) && caller_is_on_committed_origin(acl, committed_url(label).as_ref());
+    }
     if !crate::command_names::ALL.contains(&command) || crate::command_names::CHAT_NAV.contains(&command) {
         // Every command that is not the base's is the app's feature's — whether or not the feature
         // listed it in `AppFeature::commands` — and so is the way from its page to the chat window:
@@ -442,10 +447,19 @@ where
 /// Whether `command` is one of the feature's server-window commands, which take the committed
 /// document the gate let through (`CommittedDocument`) like the document-bound ones.
 fn is_feature_server_command(command: &str) -> bool {
-    crate::feature::app().server_commands.contains(&command) && !crate::command_names::ALL.contains(&command)
+    let feature = crate::feature::app();
+    (feature.server_commands.contains(&command) || feature.external_commands.contains(&command))
+        && !crate::command_names::ALL.contains(&command)
 }
 
-/// A window that shows servers; none without the `servers` module.
+/// A window that shows an external page; none without the `servers` module.
+fn is_external_window(_label: &str) -> bool {
+    #[cfg(feature = "servers")]
+    return super::servers::is_external_window(_label);
+    #[cfg(not(feature = "servers"))]
+    false
+}
+
 /// Whether `origin` may get the feature's server-window commands: a secure origin
 /// (`agent_window::secure_origin`) whose server the feature holds a connection to now
 /// (`ServerTrust::live`). Asked at every call, from memory.
@@ -458,6 +472,7 @@ fn feature_server_live(feature: &AppFeature, origin: &str) -> bool {
     return super::agent_window::secure_origin(origin) && feature.server_trust.is_some_and(|trust| trust.live(origin));
 }
 
+/// A window that shows servers; none without the `servers` module.
 fn is_server_window(_label: &str) -> bool {
     #[cfg(feature = "servers")]
     return super::servers::is_server_window(_label);
@@ -600,6 +615,27 @@ mod tests {
 
     fn commit(label: &str, u: &str) {
         record_commit(label, &url(u), false);
+    }
+
+    /// A feature's external-window command is answered only to an external window holding a
+    /// committed document, from that document's own origin — not a server window, not the feature's
+    /// own window, not another origin than the committed one. And none is granted by default.
+    #[cfg(feature = "servers")]
+    #[test]
+    fn a_features_external_commands_answer_only_an_external_windows_own_document() {
+        let feature = AppFeature { external_commands: &["board_peek"], ..crate::feature::TEST_FEATURE };
+        let remote = |origin: &str| [ResolvedCommand { context: ExecutionContext::Remote { url: format!("{origin}/*").parse().unwrap() }, ..ResolvedCommand::default() }];
+        let site = "https://widget.example.org";
+        let label = "ext-931";
+        commit(label, &format!("{site}/page"));
+        assert!(passes_gate_for(&feature, "board_peek", label, &remote(site)));
+        assert!(!passes_gate_for(&feature, "board_peek", label, &remote(B)), "another origin than the committed one");
+        commit("server-932", &format!("{site}/page"));
+        assert!(!passes_gate_for(&feature, "board_peek", "server-932", &remote(site)), "a server window");
+        assert!(!passes_gate_for(&feature, "board_peek", "ext-933", &remote(site)), "nothing committed");
+        assert!(crate::shell::servers::external_capability().is_none(), "the sample gives external windows nothing");
+        forget_window(label);
+        forget_window("server-932");
     }
 
     /// Security review M2: a feature's server-window command is answered only to a server window's
