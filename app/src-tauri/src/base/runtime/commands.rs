@@ -353,7 +353,7 @@ pub struct CommandCore {
     /// delivery: design §8's "첫 응답만 적용" is a race between two commands, and settling it
     /// anywhere but in front of the execution would let both of them run.
     permissions: PermissionTable,
-    /// S-01. What this computer granted per conversation. One table per core, which is one per
+    /// S-01. What this computer granted per runner of an origin. One table per core, which is one per
     /// process; the tray's 전체 작업 중단 reaches it through `Lifecycle::set_elevations`.
     elevations: Arc<Elevations>,
     /// Plan P4 §1.5. The one gate between conversations and their tool host, built over this
@@ -749,7 +749,7 @@ impl CommandCore {
         let mode_asked = match inner.base() {
             Some(InnerCommand::ConversationStart(start)) => Some((
                 super::sessions::initial_mode(self.ctx.as_ref(), &start.runner_id, &start.mode).await,
-                Some(super::conversations::StartMeta::of(start)),
+                Some(self.started_as(deployment_id, &meta.browser_key_id, start)),
                 self.unrestricted_runner(&start.runner_id).await,
                 self.prompt_in_argv(&start.runner_id).await,
             )),
@@ -783,14 +783,19 @@ impl CommandCore {
                     .to_string(),
                 )
             });
-            let workspace = start.as_ref().map(|s| s.workspace_id.as_str()).unwrap_or("");
             let stored = super::conversations::load_start(self.ctx.as_ref(), deployment_id, &conversation_id).unwrap_or_default();
-            let workspace = if start.is_some() { workspace } else { &stored.workspace_id };
-            let folder = self.folder_shown(deployment_id, workspace).await;
-            let baseline = super::origins::trust_kind_of(self.ctx.as_ref(), deployment_id)
-                .map(super::permissions::baseline).unwrap_or(Elevation::None);
-            let held = self.elevations.level(deployment_id, &conversation_id, &folder, &key);
-            // A mode change ends the previous grant, even when the new mode needs no question.
+            let described = start.as_ref().unwrap_or(&stored);
+            let folder = self.folder_shown(deployment_id, &described.workspace_id).await;
+            let baseline = super::permissions::baseline(self.ctx.as_ref(), deployment_id);
+            let held = self.elevations.level(&super::permissions::GrantKey::new(
+                deployment_id,
+                described.principal.as_deref(),
+                &described.runner_id,
+                &folder,
+                &key,
+            ));
+            // A mode change to one nothing is granted for ends what the conversation has in
+            // flight, even when the new mode needs no question. The runner's grants stay.
             if matches!(inner.base(), Some(InnerCommand::ConversationSetMode(_))) && held == Elevation::None {
                 self.elevations.end(deployment_id, &conversation_id);
             }
@@ -1021,12 +1026,15 @@ impl CommandCore {
             );
         }
 
-        // S-01: a stopped or removed conversation's elevation ends with it.
-        if matches!(
-            inner.base(),
-            Some(InnerCommand::ConversationStop(_) | InnerCommand::ConversationRemove(_))
-        ) {
-            self.elevations.end(deployment_id, &conversation_id);
+        // S-01: a question a stopped or removed conversation has on screen grants nothing. A grant
+        // names a runner as it was when asked: an edit or removal of the runner ends its grants.
+        match inner.base() {
+            Some(InnerCommand::ConversationStop(_) | InnerCommand::ConversationRemove(_)) => {
+                self.elevations.end(deployment_id, &conversation_id);
+            }
+            Some(InnerCommand::RunnersUpdate(update)) => self.elevations.end_runner(update.runner_id.as_str()),
+            Some(InnerCommand::RunnersRemove(remove)) => self.elevations.end_runner(remove.runner_id.as_str()),
+            _ => {}
         }
 
         // ---- execution.
@@ -1137,29 +1145,32 @@ impl CommandCore {
             .is_ok_and(|runner| super::sessions::refuses_instructions(&runner))
     }
 
-    /// What a page of `deployment_id` holds in `conversation_id` (S-01): the origin's baseline or
-    /// what this computer granted, whichever is higher. An origin whose trust kind cannot be read
-    /// has no baseline (fail closed).
-    ///
-    /// A grant counts only while the conversation still works in the folder its question named (P2
-    /// verify P-1): the folder of `workspace_id` when given (a `conversation.start`, whose record
-    /// does not exist yet), else of the start record's workspace, resolved now.
+    /// What a page of `deployment_id` holds in `conversation_id` (S-01) —
+    /// [`permissions::elevation_of`](super::permissions::elevation_of).
     async fn elevation_of(
         &self,
         deployment_id: &str,
         conversation_id: &str,
-        workspace_id: Option<&str>,
+        start: Option<&super::conversations::StartMeta>,
         mode: Option<&str>,
     ) -> Elevation {
-        super::permissions::elevation_of(
-            self.ctx.as_ref(),
-            &self.elevations,
-            deployment_id,
-            conversation_id,
-            workspace_id,
-            mode,
-        )
-        .await
+        super::permissions::elevation_of(self.ctx.as_ref(), &self.elevations, deployment_id, conversation_id, start, mode)
+            .await
+    }
+
+    /// What a `conversation.start` will record (`StartMeta::of`), with the account the sending key
+    /// acts as — the one the start arm records (`BackendRequest::principal`), and so the one its
+    /// grants are asked and looked up for (S-01) before the record exists.
+    fn started_as(
+        &self,
+        deployment_id: &str,
+        browser_key_id: &str,
+        start: &super::protocol::ConversationStart,
+    ) -> super::conversations::StartMeta {
+        super::conversations::StartMeta {
+            principal: self.scope.principal(deployment_id, browser_key_id),
+            ..super::conversations::StartMeta::of(start)
+        }
     }
 
     /// The working folder of `workspace_id` as the elevation question shows it, and as a grant is
@@ -1168,7 +1179,10 @@ impl CommandCore {
         super::permissions::folder_shown(self.ctx.as_ref(), deployment_id, workspace_id).await
     }
 
-    /// Asks this computer to raise `conversation_id` to `level` (S-01), and records the answer.
+    /// Asks this computer to raise `conversation_id`'s runner to `level` (S-01), and records the
+    /// answer as that runner's grant on this origin ([`GrantKey`](super::permissions::GrantKey)).
+    /// Only an origin whose baseline is below `level` gets here: the app's own screens are never
+    /// asked ([`baseline`](super::permissions::baseline)).
     ///
     /// The question goes to the native confirm window on a blocking worker; nothing here holds a
     /// lane lock, so a stop or an interrupt of the same conversation still passes while it is up.
@@ -1193,66 +1207,53 @@ impl CommandCore {
                 "이 컴퓨터에서 허용하지 않았습니다.".to_string(),
             )
         };
-        // Read before the question goes up: a stop or remove of this conversation (or 전체 작업 중단)
-        // while it is on screen ends the elevation, and a yes after that must not grant it again
-        // (P2 verify P-2).
-        let generation = self.elevations.generation(deployment_id, conversation_id);
-        // The command's browser approval and conversation ownership were checked before this
-        // point. Require the stored trust as well as the reserved origin: a payload string alone
-        // never makes an external caller bundled. Only a selected mode gets this exemption;
-        // unrestricted one-shot launches and tool approval questions still use native confirmation.
-        let bundled_mode = level == Elevation::Bypass
-            && trigger.is_none()
-            && grant_key.as_deref().is_some_and(|key| key != super::permissions::UNRESTRICTED_RUNNER_GRANT)
-            && deployment_id == super::origins::BUNDLED_ORIGIN
-            && super::origins::trust_kind_of(self.ctx.as_ref(), deployment_id)
-                == Some(super::origins::TrustKind::Bundled);
-        if !bundled_mode && self
-            .elevations
-            .recently_refused(deployment_id, level, self.ctx.monotonic())
-        {
-            return Err(denied());
-        }
-        let asking = if bundled_mode {
-            None
-        } else {
-            Some(self.elevations.begin_ask(deployment_id).ok_or_else(denied)?)
-        };
         let start = match start {
             Some(start) => start,
             None => super::conversations::load_start(self.ctx.as_ref(), deployment_id, conversation_id)
                 .unwrap_or_default(),
         };
+        let account = super::permissions::account_of(start.principal.as_deref()).to_string();
+        // Read before the question goes up, with nothing awaited before it: a stop or remove of
+        // this conversation, the end of its account or its runner's edit (or 전체 작업 중단) while it
+        // is on screen, and a yes after that must not grant it again (P2 verify P-2).
+        let generation = self.elevations.grant_generation(deployment_id, &account, &start.runner_id, conversation_id);
+        if self
+            .elevations
+            .recently_refused(deployment_id, level, self.ctx.monotonic())
+        {
+            return Err(denied());
+        }
+        let asking = self.elevations.begin_ask(deployment_id).ok_or_else(denied)?;
         let folder = self.folder_shown(deployment_id, &start.workspace_id).await;
         let mode = match mode {
             Some(mode) => mode,
             None => super::sessions::initial_mode(self.ctx.as_ref(), &start.runner_id, &start.mode).await,
         };
-        let key = grant_key.unwrap_or_else(|| mode.clone());
+        let grant = super::permissions::GrantKey::new(
+            deployment_id,
+            Some(&account),
+            &start.runner_id,
+            &folder,
+            &grant_key.unwrap_or_else(|| mode.clone()),
+        );
+        let runner = super::permissions::runner_shown(self.ctx.as_ref(), &start.runner_id).await;
         // The in-flight marker travels with the question, so it is held as long as the window is
         // up even if this command is dropped, and comes back to be released after the answer is
         // recorded below.
-        let (decision, _asking) = if let Some(asking) = asking {
-            let request = elevation_question(deployment_id, level, &start, &folder, &mode, trigger.as_ref());
-            let ctx = Arc::clone(&self.ctx);
-            match tokio::task::spawn_blocking(move || (ctx.ui().confirm(request), asking)).await {
-                Ok((decision, asking)) => (decision, Some(asking)),
-                Err(_) => (NativeDecision::Unavailable, None),
-            }
-        } else {
-            (NativeDecision::Approved, None)
+        let request = elevation_question(deployment_id, level, &start, &account, &runner, &folder, &mode, trigger.as_ref());
+        let ctx = Arc::clone(&self.ctx);
+        let (decision, _asking) = match tokio::task::spawn_blocking(move || (ctx.ui().confirm(request), asking)).await {
+            Ok((decision, asking)) => (decision, Some(asking)),
+            Err(_) => (NativeDecision::Unavailable, None),
         };
         match decision {
             NativeDecision::Approved => {
-                if self
-                    .elevations
-                    .grant(deployment_id, conversation_id, level, &folder, &key, generation)
-                {
+                if self.elevations.grant(&grant, conversation_id, level, generation) {
                     Ok(())
                 } else {
                     Err((
                         reject::NATIVE_CONFIRM_REQUIRED,
-                        "허용하기 전에 이 대화가 중지되어 허용을 적용하지 않았습니다.".to_string(),
+                        "허용하기 전에 이 대화가 중지되었거나 허용이 끝나 적용하지 않았습니다.".to_string(),
                     ))
                 }
             }
@@ -1352,11 +1353,10 @@ impl CommandCore {
         browser_key_id: &str,
         local: bool,
     ) -> Executed {
-        // A start launches in the folder it names; every other command in the start record's.
-        let workspace = match inner {
-            InnerCommand::ConversationStart(start) => {
-                Some(start.workspace_id.as_ref().map(|w| w.as_str()).unwrap_or_default())
-            }
+        // A start launches its runner in the folder it names; every other command the start
+        // record's.
+        let started = match inner {
+            InnerCommand::ConversationStart(start) => Some(self.started_as(deployment_id, browser_key_id, start)),
             _ => None,
         };
         let mode = match inner {
@@ -1379,7 +1379,7 @@ impl CommandCore {
             _ => None,
         };
         let elevation = self
-            .elevation_of(deployment_id, inner.common().conversation_id, workspace, mode.as_deref())
+            .elevation_of(deployment_id, inner.common().conversation_id, started.as_ref(), mode.as_deref())
             .await;
         let result = self
             .backend
@@ -1431,6 +1431,7 @@ impl CommandCore {
                     .lease_gate
                     .is_active(deployment_id, self.scope.principal(deployment_id, browser_key_id).as_deref()),
             window: self.scope.window(deployment_id, browser_key_id),
+            native: super::permissions::NativeAsk::new(Arc::clone(&self.ctx), Arc::clone(&self.elevations)),
         };
         executed(feature.run(Arc::clone(&self.ctx), request).await)
     }
@@ -1653,29 +1654,38 @@ fn elevation_question(
     deployment_id: &str,
     level: Elevation,
     start: &super::conversations::StartMeta,
+    account: &str,
+    runner: &str,
     folder: &str,
     mode: &str,
     trigger: Option<&(String, String)>,
 ) -> NativeConfirm {
     let bypass = level >= Elevation::Bypass;
     let title = one_line(start.title.as_deref().unwrap_or(""), 120);
-    let runner = one_line(&start.runner_id, 120);
-    // The grant is keyed by origin and conversation, not by document: every screen of the origin
-    // holds it, so the sentence names the origin.
+    let runner = one_line(runner, 120);
+    // The grant is keyed by origin, account and runner, not by document or conversation: every
+    // screen of the origin that acts as this account holds it, for every conversation of this agent
+    // in this folder, so the sentence names the origin — and the account, when the origin has
+    // accounts of its own — and says so.
     let origin = one_line(deployment_id, 120);
+    let account = (account != super::origins::LOCAL_ACCOUNT).then(|| one_line(account, 120));
+    let screens = match &account {
+        Some(account) => format!("{origin} 에서 계정 {account} 로 연 모든 화면"),
+        None => format!("{origin} 의 모든 화면"),
+    };
     let (summary, meaning) = if bypass {
         (
-            "이 대화를 확인 없이 실행하도록 할까요?",
+            "이 에이전트를 확인 없이 실행하도록 할까요?",
             format!(
-                "허용하면 앱을 끝낼 때까지 {origin} 의 모든 화면이 이 대화를 아래에 표시된 모드로 실행하고, 이 대화의 도구 사용(파일 쓰기·명령 실행)도 승인할 수 있습니다."
+                "허용하면 앱을 끝낼 때까지 {screens}이 이 작업 폴더에서 이 에이전트의 대화(새 대화 포함)를 아래에 표시된 모드로 실행하고, 그 대화의 도구 사용(파일 쓰기·명령 실행)도 승인할 수 있습니다."
             ),
         )
     } else {
         (
-            "이 대화의 도구 승인을 이 출처의 화면에 맡길까요?",
+            "이 에이전트의 도구 승인을 이 출처의 화면에 맡길까요?",
             format!(
-                "허용하면 앱을 끝낼 때까지 {origin} 의 모든 화면이 이 대화의 도구 사용(파일 쓰기·\
-                 명령 실행)을 승인할 수 있습니다."
+                "허용하면 앱을 끝낼 때까지 {screens}이 이 작업 폴더에서 이 에이전트의 대화(새 대화 포함)의 \
+                 도구 사용(파일 쓰기·명령 실행)을 승인할 수 있습니다."
             ),
         )
     };
@@ -1684,8 +1694,9 @@ fn elevation_question(
         deployment_id: deployment_id.to_string(),
         summary: summary.to_string(),
         detail: format!(
-            "요청한 곳\t{}\n대화\t{}\n에이전트\t{}\n작업 폴더\t{}\n모드\t{}\n{}{meaning}",
+            "요청한 곳\t{}\n{}대화\t{}\n에이전트\t{}\n작업 폴더\t{}\n모드\t{}\n{}{meaning}",
             origin,
+            account.as_ref().map(|a| format!("계정\t{a}\n")).unwrap_or_default(),
             if title.is_empty() { "(제목 없음)".to_string() } else { title },
             if runner.is_empty() { "(기본)".to_string() } else { runner },
             one_line(folder, 240),
@@ -4023,9 +4034,9 @@ mod tests {
         assert!(matches!(core.handle(A, card_move("cmd_1", Some(3)), meta()).await.response, InnerEvent::CommandCompleted(_)));
         let ran = kinds(&core).iter().filter(|k| *k == MOVED).count();
 
-        // The gate passed under the grant; then it ends (a stop, a mode change) before the lane runs it.
+        // The gate passed under the grant; then it ends (전체 작업 중단) before the lane runs it.
         let IncomingCommand::Feature(queued) = card_move("cmd_2", Some(4)) else { unreachable!() };
-        core.elevations.end(A, "conv_1");
+        core.elevations.end_all();
         let Executed::Rejected { code, retryable, .. } = core.call_feature(A, &queued, "bk_1", false).await else {
             panic!("ran without the grant");
         };
@@ -4036,6 +4047,32 @@ mod tests {
         // A command whose class needs no grant runs without one.
         let IncomingCommand::Feature(list) = card_list("cmd_3") else { unreachable!() };
         assert!(matches!(core.call_feature(A, &list, "bk_1", false).await, Executed::Ok(_)));
+    }
+
+    /// S-01: a grant names a runner as it was when asked, so `runners.remove` ends its grants on
+    /// every origin and leaves another runner's alone.
+    #[tokio::test]
+    async fn removing_a_runner_ends_its_grants() {
+        use super::super::permissions::GrantKey;
+        let ctx = Arc::new(InMemoryRuntimeContext::new());
+        ctx.register_deployment(A);
+        let (core, _scope) = core(&ctx);
+        let (gone, kept) = (
+            GrantKey::new(A, None, "rnr_gone", "/w", "bypassPermissions"),
+            GrantKey::new(A, None, "rnr_kept", "/w", "bypassPermissions"),
+        );
+        for grant in [&gone, &kept] {
+            let generation = core.elevations.grant_generation(A, &grant.account, &grant.runner_id, "conv_1");
+            assert!(core.elevations.grant(grant, "conv_1", Elevation::Bypass, generation));
+        }
+        let remove: InnerCommand = serde_json::from_value(serde_json::json!({
+            "type": "runners.remove", "runnerId": "rnr_gone", "commandId": "cmd_1", "clientRequestId": "req_1",
+            "conversationId": "-", "generation": 0, "issuedAtMs": 1, "expectedRevision": null,
+        }))
+        .expect("runners.remove");
+        core.handle(A, remove, meta()).await;
+        assert_eq!(core.elevations.level(&gone), Elevation::None);
+        assert_eq!(core.elevations.level(&kept), Elevation::Bypass);
     }
 
     /// The revision and the conversation's ownership gate a feature command as they gate a base one.

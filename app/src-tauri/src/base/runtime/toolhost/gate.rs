@@ -925,7 +925,8 @@ mod tests {
             let f = fixture(SERVER, mode);
             if let Some(granted_for) = granted {
                 let generation = f.elevations.generation(SERVER, CONV);
-                assert!(f.elevations.grant(SERVER, CONV, Elevation::Bypass, "기본 작업 폴더", granted_for, generation));
+                let grant = permissions::GrantKey::new(SERVER, None, "r", "기본 작업 폴더", granted_for);
+                assert!(f.elevations.grant(&grant, CONV, Elevation::Bypass, generation));
             }
             let call = f.call(SERVER, "add_item", json!({ "title": "x" }), Cancel::new());
             tokio::time::sleep(Duration::from_millis(100)).await;

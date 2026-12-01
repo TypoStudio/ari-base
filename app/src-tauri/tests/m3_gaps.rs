@@ -115,6 +115,7 @@ fn write_cli_history(root: &Path, session_id: &str, first_message: &str) {
 struct Harness {
     handle: LocalTransportHandle,
     ctx: Arc<InMemoryRuntimeContext>,
+    core: Arc<CommandCore>,
     backend: Arc<RuntimeBackend>,
     browser: TestBrowser,
     session_id: String,
@@ -264,7 +265,7 @@ async fn boot() -> Harness {
     )
     .expect("start the loopback transport");
     common::install_device_identity(&handle);
-    assert!(handle.attach_core(core));
+    assert!(handle.attach_core(Arc::clone(&core)));
 
     let (session_id, keys) =
         common::open_session(handle.port(), &browser, DEPLOYMENT_A, BROWSER_KEY_ID, PAIRING_ID)
@@ -272,6 +273,7 @@ async fn boot() -> Harness {
     Harness {
         handle,
         ctx,
+        core,
         backend,
         browser,
         session_id,
@@ -822,9 +824,10 @@ fn mode_flag(args: &[String]) -> Option<&str> {
         .map(String::as_str)
 }
 
-/// S-01. An elevation lives in memory only. Once it is gone — here a stop ends it, as an app restart
-/// or 전체 작업 중단 would — a stored bypass mode is relaunched as the default mode, with no skip
-/// flag and no dialog at prompt time, and the start record says so.
+/// S-01. An elevation lives in memory only. Once it is gone — here 전체 작업 중단 after a stop ends
+/// it, as an app restart would; the stop alone leaves the runner's grant — a stored bypass mode is
+/// relaunched as the default mode, with no skip flag and no dialog at prompt time, and the start
+/// record says so.
 #[tokio::test]
 async fn a_stored_bypass_mode_is_relaunched_as_default_when_the_elevation_is_gone() {
     if !Path::new("/bin/sh").exists() {
@@ -856,6 +859,7 @@ async fn a_stored_bypass_mode_is_relaunched_as_default_when_the_elevation_is_gon
         .await;
     assert_eq!(result_of(&event)["stopped"], true, "{event}");
     revision = revision_of(&event);
+    harness.core.elevations().end_all();
     tokio::time::timeout(SETTLE, async {
         loop {
             let listed = harness.get("/v1/conversations").await;
@@ -967,8 +971,8 @@ async fn wait_until_ended(harness: &Harness, conversation: &str) {
 /// `expectedRevision` is `null` because there is nothing to compare; a resend reuses its command id
 /// and is answered by de-duplication), so a second start of an id that already exists is refused:
 /// it cannot move the grant to another folder, at the bypass level or at the approve level, and
-/// leaves the start record and the running child alone. The elevation then ends with the stop, and a
-/// resume relaunches in the default mode with no skip flag and no dialog.
+/// leaves the start record and the running child alone. The elevation then ends (a stop and
+/// 전체 작업 중단), and a resume relaunches in the default mode with no skip flag and no dialog.
 #[tokio::test]
 async fn a_second_start_of_an_elevated_conversation_is_refused_and_moves_nothing() {
     if !Path::new("/bin/sh").exists() {
@@ -1011,7 +1015,8 @@ async fn a_second_start_of_an_elevated_conversation_is_refused_and_moves_nothing
     assert_eq!(start.workspace_id, ws_a, "the start record is the first start's");
     assert_eq!(start.mode, "bypassPermissions");
 
-    // ---- a turn (so there is a CLI session to resume), a stop that ends the elevation, a resume.
+    // ---- a turn (so there is a CLI session to resume), a stop, 전체 작업 중단 that ends the
+    // elevation, a resume.
     let event = harness
         .conversation(1, serde_json::json!(revision), serde_json::json!({ "type": "conversation.prompt", "text": "hello" }))
         .await;
@@ -1024,6 +1029,7 @@ async fn a_second_start_of_an_elevated_conversation_is_refused_and_moves_nothing
     assert_eq!(result_of(&event)["stopped"], true, "{event}");
     revision = revision_of(&event);
     wait_until_ended(&harness, CONVERSATION).await;
+    harness.core.elevations().end_all();
     std::fs::remove_file(&argv_log).ok();
     let event = harness
         .conversation(
@@ -1139,6 +1145,8 @@ async fn stopping_a_conversation_ends_its_resident_child() {
     })
     .await
     .expect("the stop ended the resident child");
+    // A stop leaves the runner's grant; 전체 작업 중단 ends it.
+    harness.core.elevations().end_all();
 
     // The next prompt — its mode clamped now that the elevation is gone — relaunches it on the
     // same thread.

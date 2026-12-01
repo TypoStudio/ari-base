@@ -50,6 +50,9 @@ pub struct InMemoryRuntimeContext {
     /// What [`tool_host`](RuntimeContext::tool_host) answers, per origin (plan P4 §1.4). Empty: no
     /// origin has a host, as in the app with no standalone running.
     tool_hosts: Mutex<std::collections::HashMap<String, Arc<dyn crate::runtime::toolhost::ToolHost>>>,
+    /// What [`standalone_live`](RuntimeContext::standalone_live) answers yes for. Empty: no
+    /// Standalone server is running, so a `standalone` origin is not the app's own (T2).
+    live_standalone: Mutex<std::collections::HashSet<String>>,
 }
 
 impl InMemoryRuntimeContext {
@@ -87,6 +90,7 @@ impl InMemoryRuntimeContext {
             clock_offset_ms: AtomicI64::new(0),
             refuse_secrets: std::sync::atomic::AtomicBool::new(false),
             tool_hosts: Mutex::new(std::collections::HashMap::new()),
+            live_standalone: Mutex::new(std::collections::HashSet::new()),
         }
     }
 
@@ -98,6 +102,17 @@ impl InMemoryRuntimeContext {
             Some(host) => hosts.insert(deployment_id.to_string(), host),
             None => hosts.remove(deployment_id),
         };
+    }
+
+    /// Scripts [`standalone_live`](RuntimeContext::standalone_live) for one origin: `true` while it
+    /// is the running Standalone server's, `false` once that server stopped.
+    pub fn set_standalone_live(&self, deployment_id: &str, live: bool) {
+        let mut origins = self.live_standalone.lock().expect("live standalone");
+        if live {
+            origins.insert(deployment_id.to_string());
+        } else {
+            origins.remove(deployment_id);
+        }
     }
 
     /// From here on, the credential store refuses every read, write and delete.
@@ -213,6 +228,10 @@ impl RuntimeContext for InMemoryRuntimeContext {
 
     fn tool_host(&self, deployment_id: &str) -> Option<Arc<dyn crate::runtime::toolhost::ToolHost>> {
         self.tool_hosts.lock().expect("tool hosts").get(deployment_id).cloned()
+    }
+
+    fn standalone_live(&self, deployment_id: &str) -> bool {
+        self.live_standalone.lock().expect("live standalone").contains(deployment_id)
     }
 
     fn now_ms(&self) -> u64 {

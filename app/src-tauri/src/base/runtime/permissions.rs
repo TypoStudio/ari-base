@@ -152,15 +152,20 @@ pub enum Elevation {
     Bypass,
 }
 
-/// What a page holds before this computer has granted it anything (S-01, owner decision Q2).
+/// What a page holds before this computer has granted it anything (S-01, owner decision
+/// 2026-12-01).
 ///
-/// The app's own bundled page (T1) approves tools with the buttons in its chat, so it starts at
-/// `Approve`; every other origin starts at `None`. Bypass-type modes are asked natively at every
-/// level. An origin with no readable kind is the caller's `None` (fail closed).
-pub fn baseline(kind: TrustKind) -> Elevation {
-    match kind {
-        TrustKind::Bundled => Elevation::Approve,
-        TrustKind::Standalone | TrustKind::Server => Elevation::None,
+/// The app's own screens hold `Bypass`: the bundled page (T1), and the running Standalone server's
+/// (T2) — only while it is live (`standalone_live`), as attaching a window to it already requires.
+/// The app made both ends of either, so a native question would ask the person whether to trust the
+/// app itself; bypass-type modes and unrestricted one-shot runners (S-11) run there unasked. Every
+/// other origin starts at `None` and is asked natively, once per runner ([`Elevations`]). An origin
+/// with no readable kind is `None` (fail closed).
+pub fn baseline(ctx: &dyn RuntimeContext, deployment_id: &str) -> Elevation {
+    match super::origins::trust_kind_of(ctx, deployment_id) {
+        Some(TrustKind::Bundled) if deployment_id == super::origins::BUNDLED_ORIGIN => Elevation::Bypass,
+        Some(TrustKind::Standalone) if ctx.standalone_live(deployment_id) => Elevation::Bypass,
+        _ => Elevation::None,
     }
 }
 
@@ -186,16 +191,56 @@ pub fn mode_needs(mode: &str) -> Elevation {
 /// cannot keep the confirm window up.
 pub const REFUSAL_COOLDOWN: Duration = Duration::from_secs(60);
 
-/// The elevations this computer granted, per `(deployment, conversation)` (S-01, owner decision
-/// Q1). In memory only: never written and never read from storage, so every grant ends with the
-/// process — and earlier with [`end`](Elevations::end) or [`end_all`](Elevations::end_all).
+/// The account a grant is held for: the one a conversation was started as (`StartMeta::principal`),
+/// or the app's own (`origins::LOCAL_ACCOUNT`) for a conversation that records none — the same
+/// reading `conversations::seen_by` gives, so a grant follows exactly who may see the conversation.
+pub fn account_of(principal: Option<&str>) -> &str {
+    principal.filter(|p| !p.is_empty()).unwrap_or(super::origins::LOCAL_ACCOUNT)
+}
+
+/// What one grant is for (S-01, owner decision 2026-12-01): a runner, on one origin, for one
+/// account of it, in the working folder the question named, under one grant key — the mode the
+/// question named, or [`UNRESTRICTED_RUNNER_GRANT`]. Not a conversation: a new conversation of the
+/// same account with the same runner in the same folder and mode is not asked again. The account is
+/// part of the key, so a yes one account's page got is never used by another account's window on the
+/// same origin — its conversations are its own (`StartMeta::principal`), and so are its grants.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct GrantKey {
+    pub deployment_id: String,
+    /// [`account_of`] the conversation's (or the asking page's) principal.
+    pub account: String,
+    pub runner_id: String,
+    pub folder: String,
+    pub key: String,
+}
+
+impl GrantKey {
+    /// `principal` is read with [`account_of`]: none, or empty, is the app's own account.
+    pub fn new(deployment_id: &str, principal: Option<&str>, runner_id: &str, folder: &str, key: &str) -> GrantKey {
+        GrantKey {
+            deployment_id: deployment_id.to_string(),
+            account: account_of(principal).to_string(),
+            runner_id: runner_id.to_string(),
+            folder: folder.to_string(),
+            key: key.to_string(),
+        }
+    }
+}
+
+/// The elevations this computer granted, per [`GrantKey`] (S-01). In memory only: never written
+/// and never read from storage, so every grant ends with the process — and earlier with
+/// 전체 작업 중단 ([`end_all`](Elevations::end_all)), the origin's removal
+/// ([`end_origin`](Elevations::end_origin)), the end of the account's connection
+/// ([`end_account`](Elevations::end_account)) or an edit or removal of the runner
+/// ([`end_runner`](Elevations::end_runner)).
 ///
-/// A grant is for the working folder the question named, and holds only while the conversation
-/// still resolves to it (P2 verify P-1). One whose conversation was ended while the question was
-/// on screen is not recorded (P2 verify P-2): see [`generation`](Elevations::generation).
+/// A grant is for the working folder the question named, and holds only while a conversation still
+/// resolves to it (P2 verify P-1). A yes given after the asking conversation was stopped or removed,
+/// or after any of the ends above, while the question was on screen is not recorded (P2 verify P-2):
+/// see [`grant_generation`](Elevations::grant_generation).
 ///
 /// Refusals and the question in flight are per deployment: a page cannot get a fresh window by
-/// opening a fresh conversation.
+/// opening a fresh conversation, nor by acting as another account of the same origin.
 #[derive(Default)]
 pub struct Elevations {
     state: Mutex<ElevationState>,
@@ -203,12 +248,15 @@ pub struct Elevations {
 
 #[derive(Default)]
 struct ElevationState {
-    /// The level and the working folder the question named.
-    granted: HashMap<(String, String), (Elevation, String, String)>,
-    /// How many times each conversation's elevation was ended, and every one's at once.
+    granted: HashMap<GrantKey, Elevation>,
+    /// How many times each conversation was stopped or removed.
     ended: HashMap<(String, String), u64>,
-    /// How many times every elevation of one deployment was ended at once (its origin removed).
+    /// How many times every grant of one deployment was ended at once (its origin removed).
     ended_origin: HashMap<String, u64>,
+    /// How many times every grant of one account of a deployment was ended (its connection ended).
+    ended_account: HashMap<(String, String), u64>,
+    /// How many times every grant of one runner was ended (it was edited or removed).
+    ended_runner: HashMap<String, u64>,
     ended_all: u64,
     /// The last refusal per deployment: the level that was refused and when.
     refused: HashMap<String, (Elevation, Instant)>,
@@ -232,11 +280,20 @@ impl Drop for Asking {
 }
 
 impl ElevationState {
-    /// How many times `(deployment_id, conversation_id)`'s elevation was ended, by any of the ways.
+    /// How many times `(deployment_id, conversation_id)` was ended, by any of the ways that reach a
+    /// conversation: its own stop or remove, its origin's removal, 전체 작업 중단.
     fn generation(&self, deployment_id: &str, conversation_id: &str) -> u64 {
         self.ended_all
             + self.ended_origin.get(deployment_id).copied().unwrap_or(0)
             + self.ended.get(&key(deployment_id, conversation_id)).copied().unwrap_or(0)
+    }
+
+    /// [`generation`](ElevationState::generation), and the ends of the account and the runner a
+    /// question asks for.
+    fn grant_generation(&self, deployment_id: &str, account: &str, runner_id: &str, conversation_id: &str) -> u64 {
+        self.generation(deployment_id, conversation_id)
+            + self.ended_account.get(&key(deployment_id, account)).copied().unwrap_or(0)
+            + self.ended_runner.get(runner_id).copied().unwrap_or(0)
     }
 }
 
@@ -245,59 +302,51 @@ impl Elevations {
         Elevations::default()
     }
 
-    /// What this computer granted in one conversation while it works in `folder`. `None` when
-    /// nothing was, or when the grant named another folder.
-    pub fn level(&self, deployment_id: &str, conversation_id: &str, folder: &str, mode: &str) -> Elevation {
+    /// What this computer granted for `grant`. `None` when nothing was.
+    pub fn level(&self, grant: &GrantKey) -> Elevation {
         self.state
             .lock()
             .ok()
-            .and_then(|s| {
-                s.granted
-                    .get(&key(deployment_id, conversation_id))
-                    .filter(|(_, granted_in, granted_mode)| granted_in == folder && granted_mode == mode)
-                    .map(|(level, _, _)| *level)
-            })
+            .and_then(|s| s.granted.get(grant).copied())
             .unwrap_or(Elevation::None)
     }
 
-    /// Whether anything is granted in one conversation, in any folder.
-    pub fn holds(&self, deployment_id: &str, conversation_id: &str) -> bool {
+    /// Whether anything is granted on `deployment_id`, for any account or runner.
+    pub fn holds(&self, deployment_id: &str) -> bool {
         self.state
             .lock()
-            .is_ok_and(|s| s.granted.contains_key(&key(deployment_id, conversation_id)))
+            .is_ok_and(|s| s.granted.keys().any(|g| g.deployment_id == deployment_id))
     }
 
-    /// Changes whenever the conversation's elevation is ended ([`end`](Elevations::end),
-    /// [`end_all`](Elevations::end_all)). Read before the question goes up and handed back to
-    /// [`grant`](Elevations::grant).
+    /// Changes whenever the conversation is stopped or removed ([`end`](Elevations::end)), its
+    /// origin is removed or every elevation ends. What a tool call waiting on its prompt compares
+    /// (`toolhost::gate`): an answer after that runs nothing.
     pub fn generation(&self, deployment_id: &str, conversation_id: &str) -> u64 {
         self.state.lock().map_or(u64::MAX, |s| s.generation(deployment_id, conversation_id))
     }
 
-    /// Records a yes for `folder`, unless the conversation's elevation was ended since `generation`
-    /// was read — then nothing, and `false`. A grant never lowers what the conversation already
-    /// holds in the same folder; one for another folder replaces it.
-    pub fn grant(
-        &self,
-        deployment_id: &str,
-        conversation_id: &str,
-        level: Elevation,
-        folder: &str,
-        mode: &str,
-        generation: u64,
-    ) -> bool {
+    /// [`generation`](Elevations::generation), and also changes when the account's connection ends
+    /// or the runner is edited. Read before an elevation question goes up and handed back to
+    /// [`grant`](Elevations::grant) with the key that question was for. A question that belongs to
+    /// no conversation passes `""`.
+    pub fn grant_generation(&self, deployment_id: &str, account: &str, runner_id: &str, conversation_id: &str) -> u64 {
+        self.state
+            .lock()
+            .map_or(u64::MAX, |s| s.grant_generation(deployment_id, account, runner_id, conversation_id))
+    }
+
+    /// Records a yes for `grant`, asked in `conversation_id`, unless its
+    /// [`grant_generation`](Elevations::grant_generation) moved since `generation` was read — then
+    /// nothing, and `false`. A grant never lowers what is held.
+    pub fn grant(&self, grant: &GrantKey, conversation_id: &str, level: Elevation, generation: u64) -> bool {
         let Ok(mut s) = self.state.lock() else {
             return false;
         };
-        if s.generation(deployment_id, conversation_id) != generation {
+        if s.grant_generation(&grant.deployment_id, &grant.account, &grant.runner_id, conversation_id) != generation {
             return false;
         }
-        let key = key(deployment_id, conversation_id);
-        let held = match s.granted.get(&key) {
-            Some((held, granted_in, granted_mode)) if granted_in == folder && granted_mode == mode => (*held).max(level),
-            _ => level,
-        };
-        s.granted.insert(key, (held, folder.to_string(), mode.to_string()));
+        let held = s.granted.get(grant).copied().unwrap_or(Elevation::None).max(level);
+        s.granted.insert(grant.clone(), held);
         true
     }
 
@@ -334,22 +383,43 @@ impl Elevations {
         })
     }
 
-    /// Ends one conversation's elevation: `conversation.stop` and `conversation.remove`. The
-    /// deployment's refusal stays: a stop is the page's to send.
+    /// A conversation was stopped or removed (`conversation.stop`, `conversation.remove`), or its
+    /// mode changed to one nothing is granted for: a yes to a question it has on screen grants
+    /// nothing. What was granted for its runner stays — it is the runner's, not the conversation's.
+    /// The deployment's refusal stays too: a stop is the page's to send.
     pub fn end(&self, deployment_id: &str, conversation_id: &str) {
         if let Ok(mut s) = self.state.lock() {
-            let key = key(deployment_id, conversation_id);
-            s.granted.remove(&key);
-            *s.ended.entry(key).or_insert(0) += 1;
+            *s.ended.entry(key(deployment_id, conversation_id)).or_insert(0) += 1;
         }
     }
 
-    /// Ends every elevation of one deployment — its origin was removed (`Lifecycle::origin_removed`).
+    /// Ends every grant of one deployment — its origin was removed (`Lifecycle::origin_removed`).
     /// A question of it still on screen grants nothing when answered. Its refusal stays.
     pub fn end_origin(&self, deployment_id: &str) {
         if let Ok(mut s) = self.state.lock() {
-            s.granted.retain(|(deployment, _), _| deployment != deployment_id);
+            s.granted.retain(|g, _| g.deployment_id != deployment_id);
             *s.ended_origin.entry(deployment_id.to_string()).or_insert(0) += 1;
+        }
+    }
+
+    /// Ends every grant of one account of a deployment — that account's connection ended
+    /// (`shell::agent_window::end_principal_on`). The origin's other accounts keep theirs; a
+    /// question of this account still on screen grants nothing. The origin's refusal stays.
+    pub fn end_account(&self, deployment_id: &str, principal: Option<&str>) {
+        let account = account_of(principal).to_string();
+        if let Ok(mut s) = self.state.lock() {
+            s.granted.retain(|g, _| !(g.deployment_id == deployment_id && g.account == account));
+            *s.ended_account.entry(key(deployment_id, &account)).or_insert(0) += 1;
+        }
+    }
+
+    /// Ends every grant of one runner, on every origin and account: it was edited or removed, so it
+    /// is no longer the runner the question named. A question about it still on screen grants
+    /// nothing.
+    pub fn end_runner(&self, runner_id: &str) {
+        if let Ok(mut s) = self.state.lock() {
+            s.granted.retain(|g, _| g.runner_id != runner_id);
+            *s.ended_runner.entry(runner_id.to_string()).or_insert(0) += 1;
         }
     }
 
@@ -364,41 +434,129 @@ impl Elevations {
     }
 }
 
-/// What a page of `deployment_id` holds in `conversation_id` (S-01): the origin's baseline or what
-/// this computer granted, whichever is higher. An origin whose trust kind cannot be read has no
-/// baseline (fail closed). Read afresh at every use and never cached, by the command core and the
-/// tool gate alike (plan P4 §1.9: whichever P-1 fix holds for one holds for the other).
+/// What a page of `deployment_id` holds in `conversation_id` (S-01): the origin's [`baseline`] or
+/// what this computer granted the conversation's account and runner, whichever is higher. Read
+/// afresh at every use and never cached, by the command core and the tool gate alike (plan P4 §1.9:
+/// whichever P-1 fix holds for one holds for the other).
 ///
 /// A grant counts only while the conversation still works in the folder its question named (P2
-/// verify P-1): the folder of `workspace_id` when given (a `conversation.start`, whose record does
-/// not exist yet), else of the start record's workspace, resolved now.
+/// verify P-1). `start` describes a conversation whose record does not exist yet (a
+/// `conversation.start` — its `principal` the asking page's); otherwise the account, the runner
+/// and the folder come from the start record, resolved now. `mode` is the grant key to look up,
+/// else the conversation's mode.
 pub async fn elevation_of(
     ctx: &dyn RuntimeContext,
     elevations: &Elevations,
     deployment_id: &str,
     conversation_id: &str,
-    workspace_id: Option<&str>,
+    start: Option<&super::conversations::StartMeta>,
     mode: Option<&str>,
 ) -> Elevation {
-    let baseline = super::origins::trust_kind_of(ctx, deployment_id)
-        .map(baseline)
-        .unwrap_or(Elevation::None);
-    if !elevations.holds(deployment_id, conversation_id) {
+    let baseline = baseline(ctx, deployment_id);
+    if baseline == Elevation::Bypass || !elevations.holds(deployment_id) {
         return baseline;
     }
-    let start = super::conversations::load_start(ctx, deployment_id, conversation_id).unwrap_or_default();
+    let start = match start {
+        Some(start) => start.clone(),
+        None => super::conversations::load_start(ctx, deployment_id, conversation_id).unwrap_or_default(),
+    };
     let mode = match mode {
         Some(mode) => mode.to_string(),
         None => super::sessions::initial_mode(ctx, &start.runner_id, &start.mode).await,
     };
-    let workspace = match workspace_id {
-        Some(workspace) => workspace.to_string(),
-        None => super::conversations::load_start(ctx, deployment_id, conversation_id)
-            .unwrap_or_default()
-            .workspace_id,
-    };
-    let folder = folder_shown(ctx, deployment_id, &workspace).await;
-    baseline.max(elevations.level(deployment_id, conversation_id, &folder, &mode))
+    let folder = folder_shown(ctx, deployment_id, &start.workspace_id).await;
+    baseline.max(elevations.level(&GrantKey::new(
+        deployment_id,
+        start.principal.as_deref(),
+        &start.runner_id,
+        &folder,
+        &mode,
+    )))
+}
+
+/// A native question a feature command puts to this computer (S-01), under the same safeguards as
+/// the base's own elevation questions: a refusal quiets the deployment for [`REFUSAL_COOLDOWN`], and
+/// while one question of the deployment is on screen another is refused without a window. Both are
+/// shared with the conversations' questions, so a page cannot get a second window by switching
+/// between a conversation and a feature command. The app's own screens are not asked
+/// ([`baseline`]).
+#[derive(Clone)]
+pub struct NativeAsk {
+    ctx: Arc<dyn RuntimeContext>,
+    elevations: Arc<Elevations>,
+}
+
+impl std::fmt::Debug for NativeAsk {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("NativeAsk").finish_non_exhaustive()
+    }
+}
+
+impl NativeAsk {
+    pub fn new(ctx: Arc<dyn RuntimeContext>, elevations: Arc<Elevations>) -> NativeAsk {
+        NativeAsk { ctx, elevations }
+    }
+
+    /// Puts `question` up for `level` on `deployment_id`'s behalf, unless the origin's baseline
+    /// covers `level` already. With `remember`, a yes is recorded as that grant — and a grant held
+    /// for it answers without a question — as a conversation's yes is; without, a yes answers this
+    /// one ask. `remember` must be for `deployment_id` and name the account the asking page acts as
+    /// (`FeatureRequest::principal`): it is held, and ends, like a conversation's grant. `Ok` is a
+    /// yes; the error is the `command.rejected` code and sentence — `native_denied` for a no, a
+    /// refusal still cooling down or a question already on screen, `native_confirm_required` when
+    /// nobody could answer, when `remember` is for another origin, or when its grant ended while the
+    /// question was up.
+    pub async fn ask(
+        &self,
+        deployment_id: &str,
+        level: Elevation,
+        remember: Option<GrantKey>,
+        question: super::native::NativeConfirm,
+    ) -> Result<(), (&'static str, String)> {
+        let denied = || (reject::NATIVE_DENIED, "이 컴퓨터에서 허용하지 않았습니다.".to_string());
+        if remember.as_ref().is_some_and(|grant| grant.deployment_id != deployment_id) {
+            return Err((reject::NATIVE_CONFIRM_REQUIRED, "다른 출처의 허용은 기억하지 않습니다.".to_string()));
+        }
+        if baseline(self.ctx.as_ref(), deployment_id) >= level
+            || remember.as_ref().is_some_and(|grant| self.elevations.level(grant) >= level)
+        {
+            return Ok(());
+        }
+        if self.elevations.recently_refused(deployment_id, level, self.ctx.monotonic()) {
+            return Err(denied());
+        }
+        let generation = remember
+            .as_ref()
+            .map(|g| self.elevations.grant_generation(deployment_id, &g.account, &g.runner_id, ""));
+        let asking = self.elevations.begin_ask(deployment_id).ok_or_else(denied)?;
+        let ctx = Arc::clone(&self.ctx);
+        // The in-flight marker travels with the question, so it is held while the window is up even
+        // if the command that asked is dropped.
+        let decision = tokio::task::spawn_blocking(move || {
+            let decision = ctx.ui().confirm(question);
+            drop(asking);
+            decision
+        })
+        .await
+        .unwrap_or(super::native::NativeDecision::Unavailable);
+        match decision {
+            super::native::NativeDecision::Approved => match (remember, generation) {
+                (Some(grant), Some(generation)) if !self.elevations.grant(&grant, "", level, generation) => Err((
+                    reject::NATIVE_CONFIRM_REQUIRED,
+                    "허용하기 전에 이 컴퓨터의 허용이 끝나 적용하지 않았습니다.".to_string(),
+                )),
+                _ => Ok(()),
+            },
+            super::native::NativeDecision::Denied => {
+                self.elevations.refuse(deployment_id, level, self.ctx.monotonic());
+                Err(denied())
+            }
+            super::native::NativeDecision::Unavailable => Err((
+                reject::NATIVE_CONFIRM_REQUIRED,
+                "이 컴퓨터에서 확인해야 합니다. 확인할 수 있는 사람이 없습니다.".to_string(),
+            )),
+        }
+    }
 }
 
 /// The working folder of `workspace_id` as the elevation question shows it, and as a grant is
@@ -411,6 +569,17 @@ pub async fn folder_shown(ctx: &dyn RuntimeContext, deployment_id: &str, workspa
         .await
         .map(|p| p.display().to_string())
         .unwrap_or_else(|_| "알 수 없음".to_string())
+}
+
+/// The runner as an elevation question shows it: its name, else its id — a page-chosen id alone
+/// tells the person at this computer nothing. Empty when the conversation names no runner.
+pub async fn runner_shown(ctx: &dyn RuntimeContext, runner_id: &str) -> String {
+    let name = match super::runners::find(ctx, runner_id).await {
+        Ok(super::runners::Runner::Cli(cli)) => cli.name,
+        Ok(super::runners::Runner::Http(http)) => http.name,
+        Err(_) => String::new(),
+    };
+    if name.trim().is_empty() { runner_id.to_string() } else { name }
 }
 
 fn key(deployment_id: &str, conversation_id: &str) -> (String, String) {
@@ -1903,71 +2072,139 @@ mod tests {
         );
     }
 
-    /// S-01, owner decision Q1: an elevation is held per `(deployment, conversation)` and nowhere
-    /// else, and ends with a stop or remove (`end`) and with 전체 작업 중단 (`end_all`). The core-level
-    /// half is `tests/remote_permissions.rs::an_elevation_granted_in_one_conversation_is_not_held_in_another`.
-    #[test]
-    fn an_elevation_belongs_to_one_conversation_and_ends_with_it() {
-        const DIR: &str = "/work/docs";
-        let table = Elevations::new();
-        let grant = |d, c, level| assert!(table.grant(d, c, level, DIR, "default", table.generation(d, c)));
-        assert_eq!(table.level(A, CONV, DIR, "default"), Elevation::None);
-
-        grant(A, CONV, Elevation::Approve);
-        assert_eq!(table.level(A, CONV, DIR, "default"), Elevation::Approve);
-        assert_eq!(table.level(A, "conv_other", DIR, "default"), Elevation::None, "another conversation");
-        assert_eq!(table.level(B, CONV, DIR, "default"), Elevation::None, "the same id on another origin");
-
-        // A grant never lowers what is held.
-        grant(A, CONV, Elevation::Bypass);
-        grant(A, CONV, Elevation::Approve);
-        assert_eq!(table.level(A, CONV, DIR, "default"), Elevation::Bypass);
-
-        grant(A, "conv_other", Elevation::Approve);
-        table.end(A, CONV);
-        assert_eq!(table.level(A, CONV, DIR, "default"), Elevation::None);
-        assert!(!table.holds(A, CONV));
-        assert_eq!(table.level(A, "conv_other", DIR, "default"), Elevation::Approve, "ending one ends one");
-
-        grant(B, CONV, Elevation::Approve);
-        table.end_all();
-        assert_eq!(table.level(A, "conv_other", DIR, "default"), Elevation::None);
-        assert_eq!(table.level(B, CONV, DIR, "default"), Elevation::None);
-
-        // The baseline is one match on the trust kind (owner decision Q2).
-        assert_eq!(baseline(TrustKind::Bundled), Elevation::Approve);
-        assert_eq!(baseline(TrustKind::Standalone), Elevation::None);
-        assert_eq!(baseline(TrustKind::Server), Elevation::None);
+    /// A yes recorded the way the command core records one: the generation read for the key's
+    /// account and runner, then the grant.
+    fn granted(table: &Elevations, grant: &GrantKey, conversation: &str, level: Elevation) -> bool {
+        let generation = table.grant_generation(&grant.deployment_id, &grant.account, &grant.runner_id, conversation);
+        table.grant(grant, conversation, level, generation)
     }
 
-    /// P2 verify P-1, P-2. A grant is for the folder the question named and holds nowhere else; one
-    /// for another folder replaces it. A yes that comes after the conversation was ended — by its
-    /// stop or remove, or by 전체 작업 중단 — while the question was up grants nothing.
+    /// S-01, owner decision 2026-12-01: a grant is held per (origin, account, runner, folder, grant
+    /// key), for every conversation of that account, and nowhere else. A conversation's stop or
+    /// remove (`end`) leaves it; the origin's removal, the account's end, the runner's edit and
+    /// 전체 작업 중단 end it. The core-level half is
+    /// `tests/remote_permissions.rs::a_server_grant_is_the_runners_on_that_origin`.
+    #[test]
+    fn a_grant_belongs_to_a_runner_of_one_account_of_one_origin() {
+        const DIR: &str = "/work/docs";
+        let table = Elevations::new();
+        let of = |d: &str, r: &str| GrantKey::new(d, None, r, DIR, "default");
+        let grant = |d, c, r, level| assert!(granted(&table, &of(d, r), c, level));
+        assert_eq!(table.level(&of(A, "rnr_a")), Elevation::None);
+
+        grant(A, CONV, "rnr_a", Elevation::Approve);
+        assert_eq!(table.level(&of(A, "rnr_a")), Elevation::Approve);
+        assert_eq!(table.level(&of(A, "rnr_b")), Elevation::None, "another runner");
+        assert_eq!(table.level(&of(B, "rnr_a")), Elevation::None, "the same runner on another origin");
+        assert!(table.holds(A) && !table.holds(B));
+
+        // A grant never lowers what is held.
+        grant(A, CONV, "rnr_a", Elevation::Bypass);
+        grant(A, "conv_other", "rnr_a", Elevation::Approve);
+        assert_eq!(table.level(&of(A, "rnr_a")), Elevation::Bypass);
+
+        // A stop or remove of a conversation is not the runner's end.
+        table.end(A, CONV);
+        assert_eq!(table.level(&of(A, "rnr_a")), Elevation::Bypass);
+
+        grant(A, CONV, "rnr_b", Elevation::Approve);
+        table.end_runner("rnr_a");
+        assert_eq!(table.level(&of(A, "rnr_a")), Elevation::None, "an edited runner is not the one asked about");
+        assert_eq!(table.level(&of(A, "rnr_b")), Elevation::Approve);
+
+        grant(B, CONV, "rnr_b", Elevation::Approve);
+        table.end_origin(A);
+        assert_eq!(table.level(&of(A, "rnr_b")), Elevation::None, "a removed origin holds nothing");
+        assert_eq!(table.level(&of(B, "rnr_b")), Elevation::Approve);
+
+        grant(A, CONV, "rnr_b", Elevation::Approve);
+        table.end_all();
+        assert_eq!(table.level(&of(A, "rnr_b")), Elevation::None);
+        assert_eq!(table.level(&of(B, "rnr_b")), Elevation::None);
+    }
+
+    /// Two accounts of one origin: a yes one account got is not the other's, ending one account
+    /// leaves the other's, and no account and the app's own account are the same key.
+    #[test]
+    fn a_grant_is_one_accounts_and_ends_with_that_account() {
+        use crate::runtime::origins::LOCAL_ACCOUNT;
+        let table = Elevations::new();
+        let of = |who: Option<&str>| GrantKey::new(A, who, "rnr_a", "/w", "bypassPermissions");
+        assert!(granted(&table, &of(Some("alice")), CONV, Elevation::Bypass));
+        assert_eq!(table.level(&of(Some("alice"))), Elevation::Bypass);
+        assert_eq!(table.level(&of(Some("bob"))), Elevation::None, "another account of the same origin");
+        assert_eq!(table.level(&of(None)), Elevation::None, "the app's own account");
+        assert_eq!(of(None), of(Some("")), "an empty account is no account");
+        assert_eq!(of(None), of(Some(LOCAL_ACCOUNT)));
+
+        assert!(granted(&table, &of(Some("bob")), "conv_bob", Elevation::Approve));
+        table.end_account(A, Some("alice"));
+        assert_eq!(table.level(&of(Some("alice"))), Elevation::None, "alice's connection ended");
+        assert_eq!(table.level(&of(Some("bob"))), Elevation::Approve, "bob's stays");
+        table.end_account(B, Some("bob"));
+        assert_eq!(table.level(&of(Some("bob"))), Elevation::Approve, "the same account name on another origin");
+    }
+
+    /// The baseline: the app's own screens hold `Bypass` — the bundled page, and a Standalone
+    /// origin only while it is the running server's — and every other origin nothing.
+    #[test]
+    fn only_the_apps_own_screens_start_at_bypass() {
+        use crate::runtime::origins::{ensure_origin, BUNDLED_ORIGIN};
+        let ctx = InMemoryRuntimeContext::new();
+        ensure_origin(&ctx, BUNDLED_ORIGIN, TrustKind::Bundled, "app").unwrap();
+        ensure_origin(&ctx, A, TrustKind::Server, "A").unwrap();
+        ensure_origin(&ctx, B, TrustKind::Standalone, "B").unwrap();
+        assert_eq!(baseline(&ctx, BUNDLED_ORIGIN), Elevation::Bypass);
+        assert_eq!(baseline(&ctx, A), Elevation::None);
+        assert_eq!(baseline(&ctx, B), Elevation::None, "a Standalone origin whose server is not running");
+        ctx.set_standalone_live(B, true);
+        assert_eq!(baseline(&ctx, B), Elevation::Bypass);
+        ctx.set_standalone_live(A, true);
+        assert_eq!(baseline(&ctx, A), Elevation::None, "liveness does not make a server origin the app's");
+        assert_eq!(baseline(&ctx, "https://never.example.test"), Elevation::None, "no row");
+    }
+
+    /// P2 verify P-1, P-2. A grant is for the folder the question named and holds nowhere else. A
+    /// yes that comes after the asking conversation was ended — by its stop or remove, the origin's
+    /// removal, the account's end, the runner's edit or 전체 작업 중단 — while the question was up
+    /// grants nothing.
     #[test]
     fn a_grant_is_for_one_folder_and_not_after_its_conversation_ended() {
         let table = Elevations::new();
-        assert!(table.grant(A, CONV, Elevation::Bypass, "/work/docs", "default", table.generation(A, CONV)));
-        assert_eq!(table.level(A, CONV, "/work/docs", "default"), Elevation::Bypass);
-        assert_eq!(table.level(A, CONV, "/work/secret", "default"), Elevation::None, "another folder");
-        assert!(table.holds(A, CONV));
-        assert!(table.grant(A, CONV, Elevation::Approve, "/work/secret", "default", table.generation(A, CONV)));
-        assert_eq!(table.level(A, CONV, "/work/secret", "default"), Elevation::Approve, "replaced, not raised");
-        assert_eq!(table.level(A, CONV, "/work/docs", "default"), Elevation::None);
+        let docs = GrantKey::new(A, Some("alice"), "rnr_a", "/work/docs", "default");
+        let secret = GrantKey::new(A, Some("alice"), "rnr_a", "/work/secret", "default");
+        assert!(granted(&table, &docs, CONV, Elevation::Bypass));
+        assert_eq!(table.level(&docs), Elevation::Bypass);
+        assert_eq!(table.level(&secret), Elevation::None, "another folder");
+        assert_eq!(
+            table.level(&GrantKey::new(A, Some("alice"), "rnr_a", "/work/docs", "plan")),
+            Elevation::None,
+            "another mode"
+        );
 
+        let table = Elevations::new();
+        let asked = |t: &Elevations| t.grant_generation(A, "alice", "rnr_a", CONV);
         for end in [
             &(|t: &Elevations| t.end(A, CONV)) as &dyn Fn(&Elevations),
+            &|t: &Elevations| t.end_origin(A),
+            &|t: &Elevations| t.end_account(A, Some("alice")),
+            &|t: &Elevations| t.end_runner("rnr_a"),
             &|t: &Elevations| t.end_all(),
         ] {
-            let asked_at = table.generation(A, CONV);
+            let asked_at = asked(&table);
             end(&table); // while the question is on screen
-            assert!(!table.grant(A, CONV, Elevation::Bypass, "/work/docs", "default", asked_at));
-            assert!(!table.holds(A, CONV), "nothing granted");
+            assert!(!table.grant(&docs, CONV, Elevation::Bypass, asked_at));
+            assert!(!table.holds(A), "nothing granted");
         }
-        // Another conversation's stop changes nothing for this one's question.
-        let asked_at = table.generation(A, CONV);
+        // Another conversation's stop, another origin's removal, another account's end and another
+        // runner's edit change nothing for this one's question.
+        let asked_at = asked(&table);
         table.end(A, "conv_other");
         table.end(B, CONV);
-        assert!(table.grant(A, CONV, Elevation::Approve, "/work/docs", "default", asked_at));
+        table.end_origin(B);
+        table.end_account(A, Some("bob"));
+        table.end_runner("rnr_b");
+        assert!(table.grant(&docs, CONV, Elevation::Approve, asked_at));
     }
 
     /// A refusal quiets the whole origin for [`REFUSAL_COOLDOWN`], not just the conversation it was
@@ -1989,9 +2226,10 @@ mod tests {
         assert!(!table.recently_refused(B, Elevation::Approve, soon));
         assert!(table.recently_refused(B, Elevation::Bypass, soon));
 
-        // Neither a yes in one conversation nor a stop lifts it: a page cannot stop a conversation,
+        // Neither a yes for one runner nor a stop lifts it: a page cannot stop a conversation,
         // start a new one and be asked again. 전체 작업 중단 at this computer does.
-        assert!(table.grant(B, CONV, Elevation::Approve, "/w", "default", table.generation(B, CONV)));
+        let grant = GrantKey::new(B, None, "rnr_a", "/w", "default");
+        assert!(granted(&table, &grant, CONV, Elevation::Approve));
         table.end(B, CONV);
         assert!(table.recently_refused(B, Elevation::Bypass, soon));
         table.end_all();
@@ -2017,6 +2255,96 @@ mod tests {
         }));
         assert!(unwound.is_err());
         assert!(table.begin_ask(A).is_some(), "released by the panic");
+    }
+
+    /// A feature's question goes through the same table: one on screen per origin, and a no quiets
+    /// the origin — for a conversation's question too — without another window.
+    #[tokio::test]
+    async fn a_features_question_shares_the_cooldown_and_the_one_window() {
+        use crate::runtime::native::{NativeConfirm, NativeConfirmKind, NativeDecision};
+        let ctx = Arc::new(InMemoryRuntimeContext::new());
+        let table = Arc::new(Elevations::new());
+        let ask = NativeAsk::new(ctx.clone(), Arc::clone(&table));
+        let question = || NativeConfirm {
+            kind: NativeConfirmKind::Elevation { bypass: true },
+            deployment_id: A.into(),
+            summary: "s".into(),
+            detail: "d".into(),
+        };
+
+        let on_screen = table.begin_ask(A).expect("free");
+        assert_eq!(ask.ask(A, Elevation::Bypass, None, question()).await.unwrap_err().0, reject::NATIVE_DENIED);
+        drop(on_screen);
+        assert!(ctx.ui_script().requests().is_empty(), "no window while another is up");
+
+        ctx.ui_script().push_decision(NativeDecision::Approved);
+        assert!(ask.ask(A, Elevation::Bypass, None, question()).await.is_ok());
+        ctx.ui_script().push_decision(NativeDecision::Denied);
+        assert_eq!(ask.ask(A, Elevation::Bypass, None, question()).await.unwrap_err().0, reject::NATIVE_DENIED);
+        for _ in 0..5 {
+            assert_eq!(ask.ask(A, Elevation::Bypass, None, question()).await.unwrap_err().0, reject::NATIVE_DENIED);
+        }
+        assert_eq!(ctx.ui_script().requests().len(), 2, "the refusal is not asked again at once");
+        assert!(table.recently_refused(A, Elevation::Bypass, ctx.monotonic()), "for the conversations too");
+        assert_eq!(ask.ask(B, Elevation::Bypass, None, question()).await.unwrap_err().0, reject::NATIVE_CONFIRM_REQUIRED);
+    }
+
+    /// A feature's question with a grant to remember: asked once per account, runner and folder on
+    /// a server origin, never on the app's own screens, again for another account, and again once
+    /// the grant ended. A grant for another origin is not remembered.
+    #[tokio::test]
+    async fn a_features_question_is_remembered_per_account_and_runner_and_skipped_for_the_apps_own_screens() {
+        use crate::runtime::native::{NativeConfirm, NativeConfirmKind, NativeDecision};
+        use crate::runtime::origins::{ensure_origin, BUNDLED_ORIGIN};
+        let ctx = Arc::new(InMemoryRuntimeContext::new());
+        ensure_origin(ctx.as_ref(), BUNDLED_ORIGIN, TrustKind::Bundled, "app").unwrap();
+        ensure_origin(ctx.as_ref(), A, TrustKind::Server, "A").unwrap();
+        ensure_origin(ctx.as_ref(), B, TrustKind::Standalone, "B").unwrap();
+        ctx.set_standalone_live(B, true);
+        let table = Arc::new(Elevations::new());
+        let ask = NativeAsk::new(ctx.clone(), Arc::clone(&table));
+        let question = |origin: &str| NativeConfirm {
+            kind: NativeConfirmKind::Elevation { bypass: true },
+            deployment_id: origin.into(),
+            summary: "s".into(),
+            detail: "d".into(),
+        };
+        let grant = |origin: &str, who: &str, runner: &str| {
+            Some(GrantKey::new(origin, Some(who), runner, "/w", UNRESTRICTED_RUNNER_GRANT))
+        };
+
+        for origin in [BUNDLED_ORIGIN, B] {
+            assert!(ask.ask(origin, Elevation::Bypass, grant(origin, "alice", "rnr_a"), question(origin)).await.is_ok());
+        }
+        assert!(ctx.ui_script().requests().is_empty(), "the app's own screens are not asked");
+
+        ctx.ui_script().push_decision(NativeDecision::Approved);
+        assert!(ask.ask(A, Elevation::Bypass, grant(A, "alice", "rnr_a"), question(A)).await.is_ok());
+        assert!(ask.ask(A, Elevation::Bypass, grant(A, "alice", "rnr_a"), question(A)).await.is_ok());
+        assert_eq!(ctx.ui_script().requests().len(), 1, "held for alice's runner");
+        let asked = |n| assert_eq!(ctx.ui_script().requests().len(), n);
+        for (who, runner, why) in [("alice", "rnr_b", "another runner"), ("bob", "rnr_a", "another account")] {
+            assert_eq!(
+                ask.ask(A, Elevation::Bypass, grant(A, who, runner), question(A)).await.unwrap_err().0,
+                reject::NATIVE_CONFIRM_REQUIRED,
+                "{why} is asked about"
+            );
+        }
+        asked(3);
+        assert_eq!(
+            ask.ask(A, Elevation::Bypass, grant(B, "alice", "rnr_a"), question(A)).await.unwrap_err().0,
+            reject::NATIVE_CONFIRM_REQUIRED,
+            "a grant for another origin"
+        );
+        asked(3);
+
+        table.end_account(A, Some("alice"));
+        ctx.ui_script().push_decision(NativeDecision::Denied);
+        assert_eq!(
+            ask.ask(A, Elevation::Bypass, grant(A, "alice", "rnr_a"), question(A)).await.unwrap_err().0,
+            reject::NATIVE_DENIED
+        );
+        asked(4);
     }
 
     #[test]

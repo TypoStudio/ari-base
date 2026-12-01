@@ -385,35 +385,38 @@ mod tests {
     /// S-01: 전체 작업 중단 also ends every elevation this computer granted to a page.
     #[tokio::test]
     async fn aborting_all_work_ends_every_elevation() {
-        use crate::runtime::permissions::{Elevation, Elevations};
+        use crate::runtime::permissions::{Elevation, Elevations, GrantKey};
         let h = harness(FakeSessions::with_session(A, "s1"));
         let elevations = Arc::new(Elevations::new());
-        assert!(elevations.grant(A, "conv_a", Elevation::Bypass, "/w", "default", elevations.generation(A, "conv_a")));
-        assert!(elevations.grant(B, "conv_b", Elevation::Approve, "/w", "default", elevations.generation(B, "conv_b")));
+        let (a, b) = (GrantKey::new(A, None, "rnr_a", "/w", "default"), GrantKey::new(B, None, "rnr_b", "/w", "default"));
+        assert!(elevations.grant(&a, "conv_a", Elevation::Bypass, elevations.grant_generation(A, &a.account, "rnr_a", "conv_a")));
+        assert!(elevations.grant(&b, "conv_b", Elevation::Approve, elevations.grant_generation(B, &b.account, "rnr_b", "conv_b")));
         h.lifecycle.set_elevations(Arc::clone(&elevations));
 
         h.lifecycle.abort_all_work().await;
-        assert_eq!(elevations.level(A, "conv_a", "/w", "default"), Elevation::None);
-        assert_eq!(elevations.level(B, "conv_b", "/w", "default"), Elevation::None);
+        assert_eq!(elevations.level(&a), Elevation::None);
+        assert_eq!(elevations.level(&b), Elevation::None);
     }
 
     /// S-01: removing an origin ends its grants and no other origin's — and a question of it that was
     /// on screen while it was removed grants nothing when answered.
     #[tokio::test]
     async fn removing_an_origin_ends_its_elevations() {
-        use crate::runtime::permissions::{Elevation, Elevations};
+        use crate::runtime::permissions::{Elevation, Elevations, GrantKey};
         let h = harness(FakeSessions::with_session(A, "s1"));
         let elevations = Arc::new(Elevations::new());
-        assert!(elevations.grant(A, "conv_a", Elevation::Approve, "/w", "default", elevations.generation(A, "conv_a")));
-        assert!(elevations.grant(B, "conv_b", Elevation::Approve, "/w", "default", elevations.generation(B, "conv_b")));
-        let asked_before = elevations.generation(A, "conv_c");
+        let of = |d: &str| GrantKey::new(d, None, "rnr", "/w", "default");
+        let generation = |d: &str, c: &str| elevations.grant_generation(d, &of(d).account, "rnr", c);
+        assert!(elevations.grant(&of(A), "conv_a", Elevation::Approve, generation(A, "conv_a")));
+        assert!(elevations.grant(&of(B), "conv_b", Elevation::Approve, generation(B, "conv_b")));
+        let asked_before = generation(A, "conv_c");
         h.lifecycle.set_elevations(Arc::clone(&elevations));
 
         h.lifecycle.origin_removed(A);
-        assert_eq!(elevations.level(A, "conv_a", "/w", "default"), Elevation::None);
-        assert_eq!(elevations.level(B, "conv_b", "/w", "default"), Elevation::Approve);
-        assert!(!elevations.grant(A, "conv_c", Elevation::Approve, "/w", "default", asked_before), "a yes to a question asked before");
-        assert!(elevations.grant(A, "conv_c", Elevation::Approve, "/w", "default", elevations.generation(A, "conv_c")), "a new question may grant");
+        assert_eq!(elevations.level(&of(A)), Elevation::None);
+        assert_eq!(elevations.level(&of(B)), Elevation::Approve);
+        assert!(!elevations.grant(&of(A), "conv_c", Elevation::Approve, asked_before), "a yes to a question asked before");
+        assert!(elevations.grant(&of(A), "conv_c", Elevation::Approve, generation(A, "conv_c")), "a new question may grant");
     }
 
     /// 전체 작업 중단 stops work everywhere and changes no connection status — it is the separate

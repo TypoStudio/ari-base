@@ -86,6 +86,11 @@ impl RuntimeContext for TauriRuntimeContext {
         &self.ui
     }
 
+    #[cfg(feature = "standalone")]
+    fn standalone_live(&self, deployment_id: &str) -> bool {
+        crate::standalone::is_live_origin(&self.app, deployment_id)
+    }
+
     /// Plan P4 §1.4, design §5.3 (r9): the app's own pages get the in-app host; with the
     /// `standalone` module, the running standalone's own pages get its MCP host; a server the app's
     /// feature trusts (T3) gets whatever the feature answers (`ServerTrust::tool_host`); nothing else

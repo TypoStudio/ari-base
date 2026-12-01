@@ -246,6 +246,15 @@ pub trait RuntimeContext: Send + Sync {
         None
     }
 
+    /// Whether `deployment_id` is the origin of the Standalone server this app runs right now, and
+    /// not stopping (T2, `standalone::is_live_origin`). What lets a Standalone origin hold the app's
+    /// own screens' baseline (`permissions::baseline`). `false` by default: a context that runs no
+    /// such server has no live T2 origin.
+    fn standalone_live(&self, deployment_id: &str) -> bool {
+        let _ = deployment_id;
+        false
+    }
+
     /// The tracker credential of one account connected to that server (IST-75).
     ///
     /// Server- and account-scoped: the credential store entry is

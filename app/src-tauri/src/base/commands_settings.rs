@@ -562,6 +562,16 @@ fn runtime_of(app: &AppHandle) -> Result<SharedRuntime, IpcError> {
         })
 }
 
+/// S-01: what this computer granted for a runner names the runner as it was when asked, so an
+/// edit here — of what it runs with or as — ends its grants on every origin, as `runners.update`
+/// and `runners.remove` do (`Elevations::end_runner`). Its name, prices and model list are not
+/// what it runs as.
+fn runner_changed(app: &AppHandle, id: &str) {
+    if let Some(core) = app.try_state::<LocalTransportHandle>().and_then(|h| h.transport().core().cloned()) {
+        core.elevations().end_runner(id);
+    }
+}
+
 /// Adds an account: `{ provider, name, endpoint?, credential? }` → the account's runner row (the
 /// protocol's projection: billing derived, no secret). A CLI provider is a managed account with
 /// its own directory; without a credential it needs the provider's sign-in, which ships off.
@@ -590,7 +600,9 @@ pub async fn accounts_sign_in(
     let mut sink = move |event: crate::runtime::accounts::manage::SignInEvent| {
         let _ = window.emit_to(tauri::EventTarget::labeled(label.clone()), ACCOUNT_SIGN_IN_EVENT, event);
     };
-    Ok(crate::runtime::accounts::manage::sign_in(runtime.as_ref(), &id, &mut sink).await?)
+    let signed_in = crate::runtime::accounts::manage::sign_in(runtime.as_ref(), &id, &mut sink).await?;
+    runner_changed(&app, &id);
+    Ok(signed_in)
 }
 
 /// Stops the running sign-in of that account. Answers whether one was running.
@@ -616,6 +628,7 @@ pub async fn accounts_status(app: AppHandle, id: String) -> Result<serde_json::V
 pub async fn accounts_set_credential(app: AppHandle, id: String, credential: String) -> Result<serde_json::Value, IpcError> {
     let runtime = runtime_of(&app)?;
     let runner = crate::runtime::accounts::manage::set_credential(runtime.as_ref(), &id, &credential).await?;
+    runner_changed(&app, &id);
     Ok(crate::runtime::accounts::manage::view(&runner))
 }
 
@@ -631,7 +644,9 @@ pub async fn accounts_set_name(app: AppHandle, id: String, name: String) -> Resu
 #[tauri::command]
 pub async fn accounts_remove(app: AppHandle, id: String) -> Result<(), IpcError> {
     let runtime = runtime_of(&app)?;
-    Ok(crate::runtime::accounts::manage::remove(runtime.as_ref(), &id).await?)
+    crate::runtime::accounts::manage::remove(runtime.as_ref(), &id).await?;
+    runner_changed(&app, &id);
+    Ok(())
 }
 
 /// `tools: "on" | "off"` for an account → its row.
@@ -643,6 +658,7 @@ pub async fn accounts_set_tools(
 ) -> Result<serde_json::Value, IpcError> {
     let runtime = runtime_of(&app)?;
     let runner = crate::runtime::accounts::manage::set_tools(runtime.as_ref(), &id, tools).await?;
+    runner_changed(&app, &id);
     Ok(crate::runtime::accounts::manage::view(&runner))
 }
 
@@ -689,6 +705,7 @@ pub async fn accounts_set_defaults(
 ) -> Result<serde_json::Value, IpcError> {
     let runtime = runtime_of(&app)?;
     let runner = crate::runtime::accounts::manage::set_defaults_with_model(runtime.as_ref(), &id, effort, mode, model).await?;
+    runner_changed(&app, &id);
     Ok(crate::runtime::accounts::manage::view(&runner))
 }
 
@@ -709,6 +726,7 @@ pub async fn accounts_set_env(
 ) -> Result<(), IpcError> {
     let runtime = runtime_of(&app)?;
     crate::runtime::accounts::manage::set_env(&runtime, &id, env).await?;
+    runner_changed(&app, &id);
     Ok(())
 }
 

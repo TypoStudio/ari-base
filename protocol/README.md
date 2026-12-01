@@ -411,11 +411,18 @@ All three are strings that the app passes to the runner as they are. A value tha
 | `mode` | What the page must have |
 |---|---|
 | `""` · `default` · `plan` | Nothing |
-| `acceptEdits` · `autoEdit` | The write approval of that conversation. The app's own screen (`app://bundled`) starts with it; any other origin goes through this computer's confirmation window (§3.4) |
-| Every other name — `bypassPermissions`, `dontAsk`, `auto`, and **a name the app does not know** | This computer's confirmation window. Only a mode chosen in the app's own screen is accepted without a window |
+| `acceptEdits` · `autoEdit` | The write approval for that conversation's runner. The app's own screens start with it; any other origin goes through this computer's confirmation window (§3.4) |
+| Every other name — `bypassPermissions`, `dontAsk`, `auto`, and **a name the app does not know** | This computer's confirmation window. The app's own screens — the bundled page (`app://bundled`) and the running standalone's — are accepted without a window |
 
 - The spelling decides the grade. A wrong name such as `accept-edits` is treated as the bottom row.
 - If the confirmation window refuses, the same request from that origin gets `native_denied` for 60 seconds without a window.
+- **What a yes covers.** A yes is held for the conversation's **runner**, in the working folder and under the mode the window
+  named, for the **account** the conversation was started as (§8), on that origin — not for one conversation: another
+  conversation of the same account with the same runner, folder and mode is not asked again. Another account's window on the
+  same origin is asked for itself. It is held in memory until the app quits, and ends earlier with the tray's stop-all-work,
+  the origin's removal, the end of that account's connection, or an edit or removal of the runner. A conversation's stop or
+  removal ends no grant; it only makes a yes to a question that conversation still has on screen grant nothing. The same
+  holds for an unrestricted one-shot runner's start and prompts, under a grant of its own that no mode stands for.
 - For a conversation on the one-shot path, `set-mode` is narrow: an HTTP runner accepts only `""`, `default`, `plan` and `bypassPermissions`, and a one-shot CLI runner
   accepts nothing (`runtime_error`).
 - A mode that can be accepted only by bringing the session up again changes only when the session is resting (`idle`). Otherwise the code is `runtime_error` with
@@ -447,12 +454,12 @@ The feature of a product that forks the app (`AppFeature`) can add its own comma
   | Bound to a conversation | `conversationId` is a conversation of this origin. Otherwise it is the control envelope `"-"`. An envelope that does not match the class is refused at decode |
   | Starts work | A pause (`paused`) and an inactive lease (`lease_inactive`) refuse it. If bound to a conversation, it waits behind that conversation's turn |
   | Changes state | Accepting it raises the conversation's `revision` (§3.3). `expectedRevision` is compared first. Bound commands only |
-  | Needs elevation | From a page without that conversation's tool approval (S-01), the app asks this computer first (`native_denied`, `native_confirm_required`). It looks once more just before it runs; if the approval ended while the command waited, it is refused with `native_confirm_required`. Bound commands only |
+  | Needs elevation | From a page without that conversation's tool approval (S-01), the app asks this computer first (`native_denied`, `native_confirm_required`). The app's own screens hold it from the start and are not asked. It looks once more just before it runs; if the approval ended while the command waited, it is refused with `native_confirm_required`. Bound commands only |
 
 - **The same gates**: envelope, signature, deduplication (§3.5), ownership (`scope`), generation, `command.accepted` and `command.completed`/`rejected` are the same as for a base command. Only the run is the feature's.
 - An app feature command the app does not know (a build without that feature, a name not in its table) is the same 403 `frame-inner-schema` as an unknown base type. A page sends one only when the feature table has the app feature's row and the name is in `commands` of `capabilities.get`.
 - The app feature's **feature table rows** go into `features` beside the base rows, under keys `<feature label>.<name>`. If the app feature adds no rows and no commands, `features` and `commands` are exactly the base's.
-- **There is one elevation, the conversation's.** The approval an app feature command asks for and gets is the same as that conversation's tool approval (S-01, `Approve`) — approving an app feature command also approves that conversation's write tools, and an approval got for a tool lets app feature commands run without asking. It ends at the same moments (the conversation stops or is removed, the mode changes). There is no approval for app feature commands alone.
+- **There is one elevation, the conversation's.** The approval an app feature command asks for and gets is the same as that conversation's tool approval (S-01, `Approve`) — approving an app feature command also approves that conversation's write tools, and an approval got for a tool lets app feature commands run without asking. It is held for the same thing (the conversation's account, runner, folder and mode — §3.7) and ends at the same moments. There is no approval for app feature commands alone.
 - A product keeps the table of its feature's commands in its own folder, with its own contract document, fixtures and checker.
 
 ---

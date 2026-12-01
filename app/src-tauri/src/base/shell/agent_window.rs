@@ -676,9 +676,13 @@ pub fn end_origin(app: &AppHandle, origin: &str) {
     }
 }
 
-/// Drops the window approvals of one account on one origin, and their sessions: that account's
-/// connection ended (T3). The origin's other accounts keep theirs.
+/// Drops the window approvals of one account on one origin, and their sessions, and ends what this
+/// computer granted that account there (S-01, `Elevations::end_account`): that account's connection
+/// ended (T3). The origin's other accounts keep theirs.
 pub fn end_principal_on(transport: &transport::local::LocalTransport, origin: &str, principal: &str) {
+    if let Some(core) = transport.core() {
+        core.elevations().end_account(origin, Some(principal));
+    }
     for entry in transport.browsers.revoke_windows_of(origin, principal) {
         transport
             .sessions

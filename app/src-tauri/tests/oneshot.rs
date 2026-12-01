@@ -1088,8 +1088,9 @@ mod unrestricted {
         }
     }
 
-    /// S-11. No child before this computer says yes; a no starts nothing — and the bundled screen,
-    /// which approves ordinary tools by itself, is asked too.
+    /// S-11. No child before this computer says yes; a no starts nothing. The app's own screens —
+    /// the bundled page and the running Standalone server's — are not asked (owner decision
+    /// 2026-12-01).
     #[tokio::test]
     async fn an_unrestricted_runner_starts_nothing_until_this_computer_agrees() {
         let refused = core("https://one.example-unrestricted-no.test", TrustKind::Standalone).await;
@@ -1098,21 +1099,29 @@ mod unrestricted {
         assert_eq!(refused.bypass_questions(), 1);
         assert_eq!(refused.spawns(), 0);
 
+        // A Standalone origin whose server is not running is asked like any server.
+        let agreed = core("https://one.example-unrestricted-yes.test", TrustKind::Standalone).await;
+        agreed.ctx.ui_script().push_decision(NativeDecision::Approved);
+        agreed.start().await.expect("started after the native yes");
+        assert_eq!(agreed.bypass_questions(), 1, "the question was asked");
+        let question = agreed.ctx.ui_script().requests()[0].clone();
+        assert!(question.detail.contains("묻지 않고 파일을 바꾸고 명령을 실행"), "{}", question.detail);
+        assert!(question.detail.contains("에이전트\tfake"), "names the runner by its name: {}", question.detail);
+        assert!(question.detail.contains("다른 사용자도 볼 수 있습니다"), "S-36: {}", question.detail);
+        assert_eq!(agreed.spawns(), 0, "a one-shot start spawns nothing");
+        agreed.prompt("하나").await.expect("prompt");
+        assert_eq!(agreed.spawns(), 1);
+
         for (origin, kind) in [
-            ("https://one.example-unrestricted-yes.test", TrustKind::Standalone),
+            ("https://one.example-unrestricted-own.test", TrustKind::Standalone),
             ("app://bundled", TrustKind::Bundled),
         ] {
-            let agreed = core(origin, kind).await;
-            agreed.ctx.ui_script().push_decision(NativeDecision::Approved);
-            agreed.start().await.expect("started after the native yes");
-            assert_eq!(agreed.bypass_questions(), 1, "{origin}: the question was asked");
-            let question = agreed.ctx.ui_script().requests()[0].clone();
-            assert!(question.detail.contains("묻지 않고 파일을 바꾸고 명령을 실행"), "{}", question.detail);
-            assert!(question.detail.contains("rnr_cli"), "names the runner: {}", question.detail);
-            assert!(question.detail.contains("다른 사용자도 볼 수 있습니다"), "S-36: {}", question.detail);
-            assert_eq!(agreed.spawns(), 0, "a one-shot start spawns nothing");
-            agreed.prompt("하나").await.expect("prompt");
-            assert_eq!(agreed.spawns(), 1, "{origin}");
+            let own = core(origin, kind).await;
+            own.ctx.set_standalone_live(origin, true);
+            own.start().await.expect("started without a question");
+            own.prompt("하나").await.expect("prompt");
+            assert_eq!(own.bypass_questions(), 0, "{origin}: the app's own screen is not asked");
+            assert_eq!(own.spawns(), 1, "{origin}");
         }
     }
 
@@ -1133,22 +1142,23 @@ mod unrestricted {
         assert!(!question.detail.contains("다른 사용자"), "{}", question.detail);
     }
 
-    /// S-11. The grant is checked before every spawn, not only at the start: after a stop, after
-    /// 전체 작업 중단, after a restart, and after the runner was edited into an unrestricted type under
-    /// the same run path, the next prompt spawns nothing until this computer agrees again.
+    /// S-11. The grant is checked before every spawn, not only at the start: after 전체 작업 중단,
+    /// after a restart, and after the runner was edited into an unrestricted type under the same
+    /// run path, the next prompt spawns nothing until this computer agrees again. A stop is not one
+    /// of those: the grant is the runner's, not the conversation's (owner decision 2026-12-01).
     #[tokio::test]
     async fn an_unrestricted_runner_is_asked_about_again_once_its_grant_is_gone() {
-        // After `conversation.stop`.
+        // After `conversation.stop`: still held.
         let h = core("https://one.example-again-stop.test", TrustKind::Standalone).await;
         h.ctx.ui_script().push_decision(NativeDecision::Approved);
         h.start().await.expect("start");
         h.prompt("하나").await.expect("first prompt");
         assert_eq!(h.spawns(), 1);
         h.send("conversation.stop", serde_json::json!({ "reason": "user" })).await.expect("stop");
-        h.ctx.ui_script().push_decision(NativeDecision::Denied);
-        assert_eq!(h.prompt("둘").await.unwrap_err(), "native_denied");
-        assert_eq!(h.spawns(), 1, "nothing spawned after the grant ended");
-        assert_eq!(h.bypass_questions(), 2, "asked again");
+        h.prompt("둘").await.expect("the runner's grant outlives the stop");
+        // `spawns` counts argv lines, and the second turn's argv carries the first one too.
+        assert!(h.spawns() > 1, "spawned again");
+        assert_eq!(h.bypass_questions(), 1, "not asked again");
 
         // After 전체 작업 중단 (every grant ends), then a yes.
         let h = core("https://one.example-again-abort.test", TrustKind::Standalone).await;

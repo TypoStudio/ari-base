@@ -69,6 +69,7 @@ struct Page {
 
 struct App {
     ctx: Arc<InMemoryRuntimeContext>,
+    core: Arc<CommandCore>,
     handle: LocalTransportHandle,
     backend: Arc<RecordingBackend>,
 }
@@ -144,7 +145,7 @@ async fn two_accounts() -> (App, Page, Page) {
     )
     .expect("start the loopback transport");
     common::install_device_identity(&handle);
-    assert!(handle.attach_core(core));
+    assert!(handle.attach_core(Arc::clone(&core)));
     origins::ensure_origin(ctx.as_ref(), ORIGIN, origins::TrustKind::Server, "").expect("the origin's row");
 
     let mut pages = Vec::new();
@@ -161,7 +162,7 @@ async fn two_accounts() -> (App, Page, Page) {
     }
     let b = pages.pop().unwrap();
     let a = pages.pop().unwrap();
-    (App { ctx, handle, backend }, a, b)
+    (App { ctx, core, handle, backend }, a, b)
 }
 
 /// Account B's window cannot list, read, follow, prompt, interrupt or answer a prompt of account
@@ -287,4 +288,50 @@ async fn a_conversation_without_an_account_is_the_apps_own_accounts_only() {
     assert_eq!(reply.status, 404, "{}", reply.body);
     assert!(conversations::visible_to(ctx.as_ref(), ORIGIN, CONVERSATION, LOCAL_ACCOUNT).unwrap());
     assert!(!conversations::visible_to(ctx.as_ref(), ORIGIN, CONVERSATION, "account-a").unwrap());
+}
+
+/// S-01, owner decision 2026-12-01: a server origin's yes is held for the runner of the account that
+/// got it — another conversation of that account is not asked again, the other account's window on
+/// the same origin is (same runner, folder and mode), and the grant ends with the account's
+/// connection while the other account's stays.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_grant_one_account_got_is_asked_again_for_the_other_account() {
+    use ari_base_lib::runtime::native::NativeDecision;
+    use ari_base_lib::runtime::permissions::{Elevation, GrantKey};
+    let (app, a, b) = two_accounts().await;
+    let start = |page: &Page, conversation: &str, command_id: &str| {
+        let inner = command("conversation.start", conversation, command_id, None, serde_json::json!({
+            "runnerId": "rnr_claude", "model": "sonnet", "mode": "bypassPermissions",
+        }));
+        (format!("/v1/conversations/{conversation}/commands"), app.frame(page, conversation, command_id, &inner))
+    };
+    let asked = || app.ctx.ui_script().requests();
+
+    app.ctx.ui_script().push_decision(NativeDecision::Approved);
+    let (path, body) = start(&a, "conv_grantAfirstgrantAfirst", "cmd_grantAfirstgrantAfirs");
+    assert_eq!(open_sealed(&a.keys, &app.send(&a, "POST", path, Some(body)).await)["type"], "command.completed");
+    assert_eq!(asked().len(), 1);
+    assert!(asked()[0].detail.contains("계정\taccount-a"), "the question names the account: {}", asked()[0].detail);
+
+    let (path, body) = start(&a, "conv_grantAsecondgrantAsec", "cmd_grantAsecondgrantAsec");
+    assert_eq!(open_sealed(&a.keys, &app.send(&a, "POST", path, Some(body)).await)["type"], "command.completed");
+    assert_eq!(asked().len(), 1, "A's second conversation of the same runner is not asked again");
+
+    // B: the same runner, folder and mode on the same origin — asked, nobody answers, refused.
+    let (path, body) = start(&b, "conv_grantBfirstgrantBfirst", "cmd_grantBfirstgrantBfirs");
+    let event = open_sealed(&b.keys, &app.send(&b, "POST", path, Some(body)).await);
+    assert_eq!(event["code"], "native_confirm_required", "{event}");
+    assert_eq!(asked().len(), 2, "B is asked for itself");
+    assert!(asked()[1].detail.contains("계정\taccount-b"), "{}", asked()[1].detail);
+
+    // B gets its own yes; then A's connection ends, and only A's grant with it.
+    app.ctx.ui_script().push_decision(NativeDecision::Approved);
+    let (path, body) = start(&b, "conv_grantBsecondgrantBsec", "cmd_grantBsecondgrantBsec");
+    assert_eq!(open_sealed(&b.keys, &app.send(&b, "POST", path, Some(body)).await)["type"], "command.completed");
+    let held = |account: &str| {
+        app.core.elevations().level(&GrantKey::new(ORIGIN, Some(account), "rnr_claude", "기본 작업 폴더", "bypassPermissions"))
+    };
+    assert_eq!((held("account-a"), held("account-b")), (Elevation::Bypass, Elevation::Bypass));
+    ari_base_lib::shell::agent_window::end_principal_on(app.handle.transport(), ORIGIN, "account-a");
+    assert_eq!((held("account-a"), held("account-b")), (Elevation::None, Elevation::Bypass));
 }

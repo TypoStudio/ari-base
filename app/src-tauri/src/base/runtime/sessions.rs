@@ -3870,8 +3870,8 @@ mod tests {
         assert_eq!(codex::turn_start(5, "t", "x", "", None)["params"]["approvalPolicy"], "on-request");
     }
 
-    /// P2 verify P-5. An elevation is held per conversation and ends with it, so a "항상 허용" answer
-    /// may reach no further than this conversation's CLI session. claude's rules are kept to
+    /// P2 verify P-5. An elevation is this computer's to grant and ends with the app run at the
+    /// latest, so a "항상 허용" answer may reach no further than this conversation's CLI session. claude's rules are kept to
     /// `destination: session` (`always_allow_is_kept_to_this_session`); codex's only always-option is
     /// `acceptForSession`, codex's own session scope; an ACP `allow_always` is the agent's to
     /// interpret (it may write its settings), so it goes as the offered `allow_once` instead, and as

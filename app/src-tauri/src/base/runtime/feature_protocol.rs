@@ -178,6 +178,12 @@ pub struct FeatureRequest {
     /// The app window whose approval the sending key is (`ScopeCheck::window`), or none — a key that
     /// is no app window's. For a command whose answer belongs to one window and nobody else.
     pub window: Option<String>,
+    /// How a command that needs this computer's yes asks for it (S-01): through the core's own
+    /// elevation table, so its refusal cooldown and its one question at a time cover the feature's
+    /// questions as well, and a grant it asks to remember is keyed and ended as a conversation's
+    /// (by origin, account, runner, folder and key — pass [`principal`](FeatureRequest::principal)
+    /// as the key's account).
+    pub native: super::permissions::NativeAsk,
 }
 
 /// Why a feature's table cannot be handed to the base. Checked by a test of the app's feature
