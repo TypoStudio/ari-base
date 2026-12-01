@@ -368,15 +368,21 @@ pub struct CommandCore {
 }
 
 /// A feature's label and protocol as a core takes them. A table `validate` refuses is a build that
-/// must not run, so a debug build stops here rather than serve it.
+/// must not run: a debug build stops here, and a release build serves no feature protocol at all
+/// rather than one whose names could be read under two labels or shadow a base type (security
+/// review L4) — its commands are then unknown types.
 fn checked_feature(
     feature: Option<(&'static str, &'static dyn FeatureProtocol)>,
 ) -> Option<(&'static str, &'static dyn FeatureProtocol)> {
-    if let Some((label, protocol)) = feature {
-        let valid = super::feature_protocol::validate(label, protocol);
-        debug_assert!(valid.is_ok(), "{valid:?}");
+    let (label, protocol) = feature?;
+    match super::feature_protocol::validate(label, protocol) {
+        Ok(()) => Some((label, protocol)),
+        Err(e) => {
+            debug_assert!(false, "{e}");
+            eprintln!("[relay] 앱 기능의 프로토콜 표가 올바르지 않아 쓰지 않습니다: {e}");
+            None
+        }
     }
-    feature
 }
 
 impl CommandCore {
@@ -1429,6 +1435,7 @@ impl CommandCore {
             local,
             principal: self.scope.principal(deployment_id, browser_key_id),
             elevation,
+            trust: super::origins::trust_kind_of(self.ctx.as_ref(), deployment_id),
             new_work_allowed: !self.pauses.is_paused(deployment_id)
                 && self
                     .lease_gate
@@ -4103,6 +4110,7 @@ mod tests {
         assert_eq!(done.revision, 4, "§3.3 — the class says it changes state");
         assert_eq!(done.result["type"], MOVE);
         assert_eq!(done.result["elevation"], "Approve", "it ran with the grant it was asked for");
+        assert_eq!(done.result["trust"], "Some(Standalone)", "the feature is told the origin's stored trust");
         assert_eq!(kinds(&core), vec!["command.accepted", MOVED, "command.completed"]);
 
         let again = core.handle(A, card_move("cmd_1", Some(3)), meta()).await;

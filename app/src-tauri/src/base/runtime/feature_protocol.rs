@@ -171,6 +171,12 @@ pub struct FeatureRequest {
     pub principal: Option<String>,
     /// What the sending page holds in the command's conversation (S-01) when it runs.
     pub elevation: Elevation,
+    /// The trust kind stored for the sending origin (`origins::trust_kind_of`): `Bundled` for the
+    /// app's own page, `Standalone`, `Server`; `None` when it cannot be read. A control command that
+    /// must not be a remote page's — one that changes the app itself rather than one conversation —
+    /// checks it here (security review L4): `needs_elevation` is a conversation's, and a control
+    /// command has none.
+    pub trust: Option<super::origins::TrustKind>,
     /// Whether the origin takes new work right now: not paused and its lease active. The gate
     /// already refused a `starts_work` command when this is false; a read whose own fields ask for
     /// more than a read (a refresh over the network, say) checks it here.
@@ -433,7 +439,11 @@ pub(crate) mod test_feature {
                         .record_feature(&Board, &request.deployment_id, &command.conversation_id, MOVED, command.fields.clone())
                         .map_err(|e| e.to_string())?;
                 }
-                Ok(serde_json::json!({ "type": command.type_name, "elevation": format!("{:?}", request.elevation) }))
+                Ok(serde_json::json!({
+                    "type": command.type_name,
+                    "elevation": format!("{:?}", request.elevation),
+                    "trust": format!("{:?}", request.trust),
+                }))
             })
         }
     }
