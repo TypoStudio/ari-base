@@ -35,8 +35,8 @@ only the places that put the two together.
 
 ### How a feature plugs in
 
-A feature's page is an HTML file in its own folder (`app/src/<feature>/<page>.html`, named in
-`scripts/modules.mjs`) whose one module mounts the feature through the base:
+A feature's page is an HTML file in its own folder (`app/src/<feature>/<page>.html`, named by
+`brand.json` `appFeature`) whose one module mounts the feature through the base:
 
 ```tsx
 // app/src/<feature>/main.tsx
@@ -72,7 +72,8 @@ yarn --cwd app gallery
 
 The gallery is served at `http://localhost:5187/gallery/`. Its fake, sources and
 output are excluded from the production build and the signed UI bundle. The
-production Vite server uses port 1420 and the native home is `/home.html`.
+Vite dev server uses port 1420, and the app starts on the feature's page (`/<appFeature>.html`);
+`/home.html` exists only with the `servers` module.
 Every HTML title and screen brand comes from `brand.json` at build time.
 
 ## Native boundary and security
@@ -86,9 +87,10 @@ Home, agent, notes and chat attach the shared target/session/ask stores over enc
 window IPC (`PAGES` in `base/mount.tsx`; the notes window by `agent: true` in its page, `notes/page.tsx`). Chat holds the conversation a line of a
 note opens (the small chat, in a window of its own); notes draws no conversation and
 attaches to know when the agent is at work on the open note, and to register and remove
-its notes' work folders (`workspace.register-root{ key: 'notes/<id>' }`, the app's folder
+its notes' work folders (`workspace.register-root{ key }`, the app's folder
 dialog; the page neither chooses nor sends a path — the answers carry the root and the
-view model keeps its last name; the `notes/<id>` key is the page's own rule, as Rust does
+view model keeps its last name; the key is kept with the note and renewed at each folder
+change by `changeSubjectFolder` in `base/platform/subjectFolder.ts`, as Rust does
 not check workspace keys per window). After a folder change it tells the note's open chat window
 to turn to the note's new conversation (`api.openChat(topic, true)`, a retarget: nothing
 is opened or brought forward). Neither is given `openSettings`. The chat page may
@@ -115,11 +117,10 @@ the gallery. Signature, increasing build number and boot fallback checks remain.
 
 ## Pending integration
 
-Account/reset commands are deliberately disabled, even if a later merge registers
-a matching name. `ARRIVES_LATER` lists the eight `accounts_*` commands and
-`settings_reset_storage`. They reject with an explicit unavailable error before
-IPC; `accounts-sign-in` is not subscribed. Their DTOs/event spelling must be
-reconciled with P4 before enabling anything. The reset implementation must work
+The storage reset command is deliberately disabled, even if a later merge registers
+a matching name. `ARRIVES_LATER` (`base/platform/tauri.ts`) lists one command,
+`settings_reset_storage`, which rejects with an explicit unavailable error before IPC; the
+`accounts_*` commands are real IPC. The reset implementation must work
 without initialized storage, ask native confirmation, stop/invalidate runtime
 work, and preserve work folders and standalone files.
 
@@ -127,14 +128,14 @@ The settings window binds the twelve protocol callbacks (settings projection,
 runner detection/test/adoption, role/session/default-account defaults, default-folder pick/clear
 and folder registration/update/removal) with `createAgentSettings` over its own
 target store: the shared sealed v2 transport and the window's existing agent
-capability, no plaintext IPC path and no conversation store. The notes window (`folders: true`)
-builds its own target the same way, shares it with its agent side (a window attaches once),
-and takes only `registerFolder` and `removeFolder` from it. The other windows keep
-`pendingAgentSettings`, which refuses all twelve before any transport.
+capability, no plaintext IPC path and no conversation store. A page with `folders: true`
+(the agent and chat pages, and the notes page) builds its own target the same way, shares it
+with its agent side (a window attaches once), and takes only `registerFolder` and `removeFolder`
+from it. The other windows keep `pendingAgentSettings`, which refuses all twelve before any transport.
 Legacy native handlers in `command_names::UNEXPOSED` have no page grant.
 
-The native menu owns opening settings; `AgentSide.openSettings` still has no shell
-command. Session deletion/compaction, actual account login, runner execution,
+The native menu opens settings; `mount` binds `AgentSide.openSettings` to `open_app_window`
+only for a page with `openSettings` (agent, home). Session deletion/compaction, actual account login, runner execution,
 attachment staging, storage reset and signed update behavior require integration
 and the first human launch. Browser QA cannot validate WKWebView/Tauri ACLs.
 

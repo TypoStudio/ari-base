@@ -1,96 +1,74 @@
-# 에이전트 프로토콜 계약 v2
+# Agent protocol contract v2
 
-`protocolVersion: 2` · 설계서(내부 문서, 저장소에 없다): `docs/internal/design-ari-base.md` §5.2·§7·§11(P3)
-AG-UI 대응표: [`docs/public/protocol-ag-ui-mapping.md`](../docs/public/protocol-ag-ui-mapping.md)
+`protocolVersion: 2` · design document (internal document, not in the repository): `docs/internal/design-ari-base.md` §5.2·§7·§11(P3)
+AG-UI mapping table: [`docs/public/protocol-ag-ui-mapping.md`](../docs/public/protocol-ag-ui-mapping.md)
 
-이 문서는 페이지(앱 자체 화면·단독버전 화면·나중의 인증된 원격 서버 화면)와 아리베이스 앱이 루프백 `/v1` 으로
-주고받는 메시지 계약이다. 봉투·명령·이벤트·검증 순서는 하나이고, 화면이 어디서 왔는지는 봉투의
-`deploymentId`(그 페이지의 origin)가 말한다.
+This document is the message contract that a page (the app's own screen, a standalone screen, or a later authenticated remote server screen) and the app exchange over loopback `/v1`. The envelope, the commands, the events and the validation order are the same for all of them. Where the screen comes from is told by the envelope's `deploymentId` (the page's origin).
 
-구현 산출물은 이 문서에서 파생된다.
+**You rarely need to implement this document yourself.** A page inside an app window uses `@ari/agent-client` (connection and store) and `@ari/agent-ui` (screens), and those packages do the connection opening, the envelope, the sequence numbers and the resending. Only a client that does not use those packages is built to this document. Who can connect and how a connection is opened: §8.1. The response to a command: §3.6. The flow of one conversation: §4.4. HTTP failures: §8.2.
 
-| 산출물 | 역할 |
+The implementation artifacts are derived from this document.
+
+| Artifact | Role |
 |---|---|
-| `protocol/fixtures/*.json` | 양쪽 구현이 공유하는 스키마 예시. 명령 33개·이벤트 13개, 유형당 한 파일 |
-| `protocol/fixtures/variants/*.json` | 같은 유형의 두 번째 예시(선택 필드를 비우거나 채운 모양) |
-| `protocol/fixtures/capabilities/capabilities.json` | 기능표. Rust 가 쓰고 TS 가 읽는다 |
-| `protocol/check-fixtures.mjs` | fixture 가 이 문서를 벗어나지 않았는지 검사(`yarn check-fixtures`) |
-| `protocol/schema-cases.json` | 도구 인자 스키마 부분집합의 공용 사례. `server/base/schema.js`·Rust `toolhost::schema`·`agent-client` 의 `ask/schema.ts` 가 함께 돌린다 |
-| `app/spike/crypto/vectors.json` · `vectors-v2.json` | 봉투 바이트 벡터. v1 파일은 그대로 두고 v2 봉투 사례를 옆에 둔다(§7) |
-| `app/src-tauri/src/base/runtime/protocol.rs` | serde 구조체 |
-| `packages/agent-client/src/relay/protocol.ts` | TS 타입 |
+| `protocol/fixtures/*.json` | Schema examples shared by both implementations. 33 commands and 13 events, one file per type |
+| `protocol/fixtures/variants/*.json` | A second example of the same type (with the optional fields left empty or filled) |
+| `protocol/fixtures/capabilities/capabilities.json` | The feature table. Rust writes it and TS reads it |
+| `protocol/check-fixtures.mjs` | Checks that the fixtures have not drifted from this document (`yarn check-fixtures`) |
+| `protocol/schema-cases.json` | Shared cases for the subset of the tool-argument schema. `server/base/schema.js`, Rust `toolhost::schema` and `ask/schema.ts` of `agent-client` all run them |
+| `app/spike/crypto/vectors.json` · `vectors-v2.json` | Envelope byte vectors. The v1 file is left as it is and the v2 envelope cases sit next to it (§7) |
+| `app/src-tauri/src/base/runtime/protocol.rs` | serde structs |
+| `packages/agent-client/src/relay/protocol.ts` | TS types |
 
-바이트 배치(전사본·AAD·nonce·서명 페이로드)는 §2.1 과 `app/spike/crypto/` 의 벡터가 정본이다. 여기서는 그 배치에
-들어가는 필드의 의미·발급자·검증 순서를 정한다.
+The byte layout (transcript, AAD, nonce, signature payload) is defined by §2.1 and the vectors in `app/spike/crypto/`. This document fixes the meaning, the issuer and the validation order of the fields that go into that layout.
 
-**v1 에서 바뀐 것.** 명령 60개 → 33개, 이벤트 19개 → 13개. `conversation.start` 는 `kind·orgId·projectId·issueCode`
-를 잃고 `context?`·`instructions?` 를 얻었으며 `workspaceId` 가 선택이 되었다. `workspace.register-root` 는
-`{ key }` 하나만 받는다. 세션 헤더는 `X-Agent-Session`, 이벤트 소켓(`/v1/ws`)과 서버 중계 경로는 없다. 기록 키·공유·
-트리거·빠른대화·템플릿·git·작업(job)·초안 명령은 지웠다 — 돌아오는 모듈은 자기 명령과 기능표 행을 더한다.
+**What changed from v1.** Commands 60 → 33, events 19 → 13. `conversation.start` lost `kind·orgId·projectId·issueCode` and gained `context?` and `instructions?`, and `workspaceId` became optional. `workspace.register-root` accepts only `{ key }`. The session header is `X-Agent-Session`; there is no event socket (`/v1/ws`) and no server relay path. The history-key, sharing, trigger, quick-conversation, template, git, job and draft commands are removed. A module that comes back adds its own commands and feature table rows.
 
-**P4 에서 더한 것(버전은 2 그대로, §7).** 선택 필드와 기능표 행만 더했다 — `runners.ask` 의 `runnerId` 가 선택이
-되고 응답에 `truncated?`·`usage?`, `conversation.tool-call.source?`, 스냅샷 턴의 `outcome?` 과 그 호출의 `source?`,
-`turn.ended.usage` 의 키 목록, 러너 투영의 계정 필드, `runner` 의 `tools?`·`maxOutputTokens?`, `settings.session.roles?`,
-기능표의 `tools`·`accounts` 행과 `instructions` 의 `direct`, 거부 코드 11개. 페이지는 기능표 행과 `commands` 목록으로
-이전 앱을 알아본다.
+**What P4 added (the version stays 2, §7).** Only optional fields and feature table rows were added: `runnerId` of `runners.ask` became optional and the response gained `truncated?` and `usage?`; `conversation.tool-call.source?`; `outcome?` on snapshot turns and `source?` on their calls; the key list of `turn.ended.usage`; the account fields of the runner projection; `tools?` and `maxOutputTokens?` of `runner`; `settings.session.roles?`; the `tools` and `accounts` rows of the feature table and `direct` of `instructions`; 11 rejection codes. A page recognizes an older app by the feature table rows and the `commands` list.
 
 ---
 
-## 1. 식별자
+## 1. Identifiers
 
-### 공통 형식
+### Common format
 
-- 앱·페이지가 발급하는 개체 ID 는 **`<prefix>_` + 22자 base64url** 이다. 22자는 128비트 난수를 패딩 없이 인코딩한
-  길이다(`base64url(randomBytes(16))`). 예: `cmd_zGXqvyeSkOnjFVYyQRmpxw`. `check-fixtures.mjs` 는 fixture 의 ID 에
-  이 발급 규칙을 그대로 요구한다.
-- **수신 규칙은 조금 넓다**: 접두사 + `[A-Za-z0-9_-]` 1~64자. 접두사가 다르거나, 비었거나, 65자 이상이거나,
-  그 밖의 문자(`/`·`.`·`%`·제어 문자·비 ASCII)가 있으면 **디코드 단계에서 거부**한다. 앱은 ID 를 검증하는 타입으로
-  읽으므로 잘못된 ID 는 경로 파서·프레임·안쪽 메시지 어느 곳에서든 저장소에 닿기 전에 떨어진다(§5).
-  타입을 문자열로 뭉개면 `conversationId` 자리에 `attachmentId` 가 들어가도 스키마 검사를 통과해 버린다.
-- `runnerId`·`turnId` 는 접두사를 요구하지 않는다 — `[A-Za-z0-9_-]` 1~128자. 둘 다 앱이 조회에만 쓰고, 러너
-  ID 는 계정 모델(P4)이 자기 접두사를 쓸 수 있어야 한다. 사용자 턴은 그 턴을 만든 명령의 `cmd_` ID 로 불린다.
-- `deploymentId` 만 예외로 origin 문자열이고, `generation`·`seq`·`revision`·`keyGeneration`·`expiresAtMs` 는 ID 가
-  아니라 정수다.
-- **페이지가 고른 ID 는 경로 구성요소가 되지 않는다.** 첨부 파일은 ID 의 다이제스트로, 세션 디렉터리는 앱이 만든
-  UUID 로 이름 짓는다.
-- JSON 직렬화 규약은 `app/spike/crypto/vectors.json` 과 같다 — 키는 camelCase, `direction` 은 kebab-case 문자열,
-  u32·u64 는 JSON number(모두 `Number.MAX_SAFE_INTEGER` 이하로 유지).
+- An object ID issued by the app or a page is **`<prefix>_` + 22 base64url characters**. 22 characters is the length of a 128-bit random number encoded without padding (`base64url(randomBytes(16))`). Example: `cmd_zGXqvyeSkOnjFVYyQRmpxw`. `check-fixtures.mjs` requires exactly this issuing rule of the IDs in the fixtures.
+- **The receiving rule is slightly wider**: the prefix + 1 to 64 characters of `[A-Za-z0-9_-]`. An ID with a different prefix, an empty one, one of 65 or more characters, or one with any other character (`/`, `.`, `%`, control characters, non-ASCII) is **refused at the decode step**. The app reads an ID as a validating type, so a wrong ID is dropped before it reaches storage, whether in the path parser, the frame or the inner message (§5). If the type were flattened to a string, an `attachmentId` in the place of `conversationId` would pass the schema check.
+- `runnerId` and `turnId` do not require a prefix — `[A-Za-z0-9_-]`, 1 to 128 characters. The app uses both only for lookup, and the runner ID must let the account model (P4) use its own prefix. A user turn is called by the `cmd_` ID of the command that made it.
+- Only `deploymentId` is an exception, an origin string. `generation`, `seq`, `revision`, `keyGeneration` and `expiresAtMs` are integers, not IDs.
+- **An ID chosen by a page never becomes a path component.** An attachment file is named by the digest of its ID, and a session directory by a UUID that the app makes.
+- The JSON serialization rules are the same as in `app/spike/crypto/vectors.json` — keys are camelCase, `direction` is a kebab-case string, u32 and u64 are JSON numbers (all kept at or below `Number.MAX_SAFE_INTEGER`).
 
-### 유일성의 범위 — 전부 origin 아래에서만 유일하다
+### Scope of uniqueness — everything is unique only under an origin
 
-앱 하나가 여러 화면(앱 자체 화면, 단독버전 창, 나중의 원격 서버)과 동시에 이야기하고, **화면마다 독립적으로 ID 를
-발급**한다. 따라서 아래 표의 "유일성" 열이 origin 아래라고 적힌 ID 는 두 origin 에서 같은 값이 나올 수 있다.
-저장소 키·중복 제거 키·메모리 맵의 키는 **항상 `(origin, <id>)` 튜플**이다. 단독 문자열을 키로 쓰면 화면 사이에
-데이터가 섞인다. 다른 origin 의 ID 는 "없다"와 같은 답을 받는다(구분해 주면 탐색이 된다).
+One app talks with several screens at the same time (the app's own screen, a standalone window, a later remote server), and **each screen issues IDs independently**. So an ID whose "Uniqueness" column in the table below says "under origin" can have the same value in two origins. A key in storage, a key for de-duplication and a key of an in-memory map are **always an `(origin, <id>)` tuple**. Using a bare string as the key mixes data between screens. An ID of another origin gets the same answer as "not found" (telling them apart would allow probing).
 
-### 표
+### Table
 
-| 식별자 | 발급자 | 유일성 | 형식 | 수명 |
+| Identifier | Issuer | Uniqueness | Format | Lifetime |
 |---|---|---|---|---|
-| `deploymentId` | 앱이 그 창의 페이지 origin 에서 정한다 | 전역. 이 값 자체가 다른 모든 ID 의 네임스페이스다 | 정규 origin(scheme+host+port, 경로·질의·조각 없음) — `http://127.0.0.1:23456`. 앱에 번들된 화면은 예약값 **`app://bundled`** | origin 이 바뀌면 새 네임스페이스. 이전 origin 의 워크스페이스·대화는 보이지 않는다 |
-| `conversationId` | 페이지가 `conversation.start` 로 제안하고 **앱이 확정** | origin 아래 | `conv_` + 본문. 대화에 묶이지 않는 제어 봉투는 예약값 `"-"` (§2.3) | 대화 기록이 남아 있는 동안. 실행 세대가 바뀌어도 유지 |
-| `commandId` | 페이지 | origin 아래. **중복 제거 키가 `(origin, commandId)`** | `cmd_` + 본문 | 명령 기록 보존 기간. 재전송은 같은 값을 다시 써야 한다 |
-| `clientRequestId` | 페이지(탭)가 요청마다 | origin 아래 | `req_` + 본문 | 요청 1건. 재전송해도 **바뀌지 않는다** |
-| `permissionId` | **앱 런타임**. CLI 원본 요청 ID 와 무관한 불투명 값 | origin 아래 | `perm_` + 본문 | 권한 요청 만료까지. 첫 응답만 적용 |
-| `attachmentId` | 페이지(`attachment.put`) 또는 앱(`attachment.pick`) | origin 아래 | `att_` + 본문 | 소유 대화가 지워질 때까지 |
-| `workspaceId` | **앱**이 `workspace.register-root` 에서 | origin 아래 | `wks_` + 본문 | `workspace.remove` 까지 |
-| `runnerId` | 앱(러너 등록) | 앱 전체(러너는 이 컴퓨터의 설정) | `[A-Za-z0-9_-]` 1~128자 | 러너가 지워질 때까지 |
-| `turnId` | 앱 런타임 | 대화 아래 | `[A-Za-z0-9_-]` 1~128자 | 대화와 같다 |
-| `generation` | **앱 런타임**. 대화의 CLI 프로세스를 새로 띄울 때마다 +1 | `(origin, conversationId)` 아래 단조 증가 | u32, 0부터 | 대화 수명 전체 |
-| `seq` | 문맥에 따라 둘이다 — §3.1 | 바깥: `(세션 키, direction)` · 안쪽 이벤트: `(origin, conversationId, generation)` | u64, 0부터 | 바깥은 세션마다, 안쪽은 세대마다 0부터 |
-| `expectedRevision` | 페이지가 자기가 본 마지막 `revision` 을 싣는다 | 대화의 `revision` 은 `(origin, conversationId)` 아래 단조 증가 | u32 또는 `null` | 명령 1건 |
-| `expiresAtMs` | 발신자 | — | u64, Unix epoch 밀리초 | 명령은 짧게(제안 30초), 이벤트는 전달 여유(제안 60초) |
-| `keyGeneration` | 페이지가 핸드셰이크에서 제안하고 **앱이 단조성을 강제** | `(origin, senderId)` 아래 단조 증가 | u32, 0부터 | 세션 재협상 때 교체 |
+| `deploymentId` | The app sets it from the page origin of that window | Global. This value is itself the namespace of all other IDs | A canonical origin (scheme+host+port, no path, query or fragment) — `http://127.0.0.1:23456`. A screen bundled in the app has the reserved value **`app://bundled`** | When the origin changes it is a new namespace. The workspaces and conversations of the previous origin are not visible |
+| `conversationId` | The page proposes it with `conversation.start` and **the app confirms** | Under origin | `conv_` + body. A control envelope that is not tied to a conversation has the reserved value `"-"` (§2.3) | As long as the conversation record remains. It stays when the generation changes |
+| `commandId` | Page | Under origin. **The de-duplication key is `(origin, commandId)`** | `cmd_` + body | The retention period of the command record. A resend must use the same value again |
+| `clientRequestId` | The page (tab), per request | Under origin | `req_` + body | One request. It **does not change** when resent |
+| `permissionId` | **The app runtime**. An opaque value unrelated to the CLI's original request ID | Under origin | `perm_` + body | Until it is decided or closed (there is no expiry time, §4.4). Only the first response applies |
+| `attachmentId` | The page (`attachment.put`) or the app (`attachment.pick`) | Under origin | `att_` + body | Until the owning conversation is removed. And the app removes an attachment made more than **24 hours** ago when it starts — those of the control conversation (`-`) and those of conversations alike |
+| `workspaceId` | **The app**, in `workspace.register-root` | Under origin | `wks_` + body | Until `workspace.remove` |
+| `runnerId` | The app (runner registration) | The whole app (a runner is a setting of this computer) | `[A-Za-z0-9_-]`, 1 to 128 characters | Until the runner is removed |
+| `turnId` | The app runtime | Under conversation | `[A-Za-z0-9_-]`, 1 to 128 characters | Same as the conversation |
+| `generation` | The page **proposes** it in `conversation.start` and `conversation.resume` and the app confirms it. The only time the app raises it by itself is restart recovery (§4.4) | Monotonically increasing under `(origin, conversationId)` — it never goes down | u32. 1 and up for a conversation, `0` for a control envelope | The whole life of the conversation |
+| `seq` | Two things depending on context — §3.1 | Outer: `(session key, direction)` · inner event: `(origin, conversationId, generation)` | u64, from 0 | Outer: from 0 for each session; inner: from 0 for each generation |
+| `expectedRevision` | The page puts in the last `revision` it saw | The `revision` of a conversation increases monotonically under `(origin, conversationId)` | u32 or `null` | One command |
+| `expiresAtMs` | Sender | — | u64, Unix epoch milliseconds | Short for a command (30 seconds suggested), a delivery margin for an event (60 seconds suggested) |
+| `keyGeneration` | The page proposes it in the handshake and **the app enforces monotonicity** | Monotonically increasing under `(origin, senderId)` | u32, from 0 | Replaced when the session is renegotiated |
 
-`senderId`·`targetId` 는 각각 페이지 쪽 `brw_…`, 앱 쪽 `dev_…` 이고(방향이 바뀌면 자리를 바꾼다), 핸드셰이크 전사본의
-`pairingId` 와 함께 원격 서버 연결(T3)을 위한 이음매로 남겨 둔 모양이다. 셋 다 인증 수단이 아니다 — 명령의 신원은
-서명과 세션 키다.
+`senderId` and `targetId` are `brw_…` on the page side and `dev_…` on the app side (the places swap when the direction changes). Together with the `pairingId` of the handshake transcript they are shapes left as a seam for the remote server connection (T3). None of the three is a means of authentication — the identity of a command is the signature and the session key.
 
 ---
 
-## 2. 봉투
+## 2. The envelope
 
-### 2.1. 바깥 JSON
+### 2.1. The outer JSON
 
 ```jsonc
 {
@@ -103,29 +81,24 @@ AG-UI 대응표: [`docs/public/protocol-ag-ui-mapping.md`](../docs/public/protoc
   "seq": 1,
   "expiresAtMs": 1789000030000,
   "direction": "browser-to-device",
-  "ciphertext": "j5_3EIpE…",      // base64url, AES-256-GCM 의 ct‖16B tag
-  "signature": "1xFehXpK…"        // base64url, 86자. 명령에만 있고 이벤트에는 없다
+  "ciphertext": "j5_3EIpE…",      // base64url, ct‖16B tag of AES-256-GCM
+  "signature": "1xFehXpK…"        // base64url, 86 characters. Only on commands, not on events
 }
 ```
 
-- **`deploymentId` 는 페이지의 origin 이다.** 앱에 번들된 화면은 `app://bundled`. 필드 이름은 v1 그대로다 — 벡터의
-  헤더가 이 이름을 쓰고, 값의 뜻만 "배포 서버"에서 "화면의 origin"으로 바뀌었다.
-- 앞의 **9개 필드가 곧 AAD 필드**다.
+- **`deploymentId` is the page's origin.** A screen bundled in the app has `app://bundled`. The field name is the same as in v1 — the header of the vectors uses this name, and only the meaning of the value changed, from "deployment server" to "the screen's origin".
+- **The first 9 fields are the AAD fields.**
   `AAD = "SITKRELAY-AAD-v1" ‖ u8(protocolVersion) ‖ lp(deploymentId) ‖ u32(keyGeneration) ‖ lp(senderId) ‖
-  lp(targetId) ‖ lp(conversationId) ‖ u64(seq) ‖ u64(expiresAtMs) ‖ u32(direction)` — `lp` 는 u16 빅엔디언 길이 +
-  UTF-8 바이트, 정수는 모두 빅엔디언. JSON 의 키 순서는 의미가 없다 — AAD 는 JSON 이 아니라 이 바이트 배치에서
-  다시 만든다.
-- `nonce = u32(direction) ‖ u64(seq)`. `direction` 은 `"device-to-browser"`(1) · `"browser-to-device"`(2).
-- 라벨 `SITKRELAY-*` 는 바꾸지 않는다. v2 가 바꾸는 바이트는 `u8(protocolVersion)` 하나다.
-- `ciphertext` 와 `signature` 는 AAD 에 들어가지 않는다. `ciphertext` 는 AEAD 자체가 보호하고, `signature` 는
-  `SHA-256(ciphertext)` 을 덮는다.
-- 바깥 필드는 아무도 바꿀 수 없다. 9개 전부가 AAD 이므로 한 글자라도 고치면 AEAD 가 열리지 않는다.
-- 안쪽 평문은 JSON "inner message" 이고 UTF-8 로 직렬화한 뒤 그대로 AEAD 에 넣는다. 키는 핸드셰이크가 유도한
-  방향별 세션 키다.
+  lp(targetId) ‖ lp(conversationId) ‖ u64(seq) ‖ u64(expiresAtMs) ‖ u32(direction)` — `lp` is a u16 big-endian length + UTF-8 bytes, and all integers are big-endian. The key order of the JSON has no meaning — the AAD is rebuilt from this byte layout, not from the JSON.
+- `nonce = u32(direction) ‖ u64(seq)`. `direction` is `"device-to-browser"` (1) · `"browser-to-device"` (2).
+- The labels `SITKRELAY-*` are not changed. The one byte that v2 changes is `u8(protocolVersion)`.
+- `ciphertext` and `signature` are not part of the AAD. The AEAD itself protects `ciphertext`, and `signature` covers `SHA-256(ciphertext)`.
+- No one can change an outer field. All 9 are AAD, so changing even one character makes the AEAD fail to open.
+- The inner plaintext is a JSON "inner message". It is serialized as UTF-8 and put into the AEAD as it is. The key is the per-direction session key derived by the handshake.
 
-### 2.2. 명령 프레임 — 서명 바인딩은 봉투 밖에 있다
+### 2.2. The command frame — the signature binding is outside the envelope
 
-명령 서명은 복호화 **전에** 검증해야 하므로(§5), 서명이 덮는 값 중 봉투에 없는 것들은 전송 프레임에 함께 실린다.
+A command signature must be verified **before** decryption (§5), so the values that the signature covers and that are not in the envelope travel in the transport frame.
 
 ```jsonc
 // POST /v1/conversations/:conversationId/commands
@@ -140,480 +113,674 @@ AG-UI 대응표: [`docs/public/protocol-ag-ui-mapping.md`](../docs/public/protoc
 }
 ```
 
-- 서명 페이로드의 나머지 필드(`deploymentId`·`conversationId`·`seq`·`expiresAtMs`)는 **봉투에서 읽는다**.
-  `CommandBinding` = 프레임의 4개 + 봉투의 4개.
-- 프레임의 4개 값은 **안쪽 평문에도 똑같이 들어 있다**. 복호화 후 대조해서 다르면 거부한다.
-- `binding.commandId`·`binding.clientRequestId`·`envelope.conversationId` 는 중복 제거가 안쪽 메시지를 열기 **전에**
-  저장소 키로 쓰므로(§5 5단계), 앱은 프레임 본문을 파싱할 때 §1 의 수신 규칙으로 이미 거른다.
-- fixture 는 프레임을 생략하고 `{ outer, inner }` 만 담는다.
-- 이벤트에는 프레임도 서명도 없다. 이벤트의 발신자 인증은 방향별 세션 키가 한다.
+- The remaining fields of the signature payload (`deploymentId`, `conversationId`, `seq`, `expiresAtMs`) are **read from the envelope**. `CommandBinding` = the 4 of the frame + the 4 of the envelope.
+- The 4 values of the frame are **also in the inner plaintext, the same**. After decryption they are compared, and a mismatch is refused.
+- De-duplication uses `binding.commandId`, `binding.clientRequestId` and `envelope.conversationId` as storage keys **before** the inner message is opened (§5 step 5), so the app already filters them with the receiving rule of §1 when it parses the frame body.
+- A fixture omits the frame and holds only `{ outer, inner }`.
+- An event has no frame and no signature. The per-direction session key authenticates the sender of an event.
 
-### 2.3. 대화에 묶이지 않는 봉투
+### 2.3. An envelope not tied to a conversation
 
-`conversationId` 는 AAD 필드라 생략할 수 없다. 기능·러너·설정·워크스페이스·첨부 목록처럼 대화 밖의 명령은 예약값
-**`"-"`** 를 쓴다. 접두사 규칙의 유일한 예외이며, 길이 접두 문자열로 AAD 에 그대로 결합되므로 제어 봉투와 대화
-봉투는 서로 섞이지 않는다.
+`conversationId` is an AAD field, so it cannot be omitted. A command outside a conversation, such as the feature, runner, settings, workspace and attachment lists, uses the reserved value **`"-"`**. It is the only exception to the prefix rule, and it is bound into the AAD as a length-prefixed string, so a control envelope and a conversation envelope never mix. A control command is sent with `POST /v1/conversations/-/commands`, with `generation` `0` and `expectedRevision` `null`.
 
 ---
 
-## 3. 안쪽 명령 메시지
+## 3. Inner command messages
 
-### 3.0. 공통 필드
+### 3.0. Common fields
 
-모든 명령의 `inner` 는 아래를 반드시 갖는다.
+The `inner` of every command must have the following.
 
-| 필드 | 의미 |
+| Field | Meaning |
 |---|---|
-| `type` | §3.2 목록의 문자열 |
-| `commandId` | `(origin, commandId)` 중복 제거 키 |
-| `clientRequestId` | 요청 상관 키. 재전송해도 유지 |
-| `conversationId` | 바깥 값과 같아야 한다 |
-| `generation` | 대상 실행 세대. 제어 명령은 `0` |
-| `issuedAtMs` | 발신 시각 |
-| `expectedRevision` | u32 또는 `null` (§3.3) |
+| `type` | A string from the list in §3.2 |
+| `commandId` | The `(origin, commandId)` de-duplication key |
+| `clientRequestId` | The request correlation key. Kept when resent |
+| `conversationId` | Must equal the outer value |
+| `generation` | The target run generation — carry the value read from the snapshot as it is (§4.4). `0` for a control command |
+| `issuedAtMs` | Time of sending |
+| `expectedRevision` | u32 or `null` (§3.3) |
 
-### 3.1. `seq` 두 개를 섞지 말 것
+### 3.1. Do not mix the two `seq`s
 
-같은 이름이지만 다른 카운터다. 하나로 합치면 **nonce 재사용**이 난다.
+They have the same name but are different counters. Merging them into one causes **nonce reuse**.
 
-| | 바깥 `outer.seq` | 안쪽 이벤트 `inner.seq` |
+| | Outer `outer.seq` | Inner event `inner.seq` |
 |---|---|---|
-| 범위 | `(세션 키, direction)` | `(origin, conversationId, generation)` |
-| 역할 | AEAD nonce 의 뒤 8바이트 + 재전송 방지 순번 | 런타임 이벤트 순서·커서 |
-| 공백 | 허용(전송 단위) | **불허**. 공백은 유실이므로 스냅샷을 다시 읽는다 |
-| 초기화 | `keyGeneration` 이 바뀔 때 0 | `generation` 이 바뀔 때 0 |
-| 명령에도 있나 | 있다 | 없다 |
+| Scope | `(session key, direction)` | `(origin, conversationId, generation)` |
+| Role | The last 8 bytes of the AEAD nonce + the sequence number that prevents replay | Runtime event order and cursor |
+| Gaps | Allowed (a unit of transport) | **Not allowed**. A gap is a loss, so the snapshot is read again |
+| Reset | 0 when `keyGeneration` changes | 0 when `generation` changes |
+| Present in commands too | Yes | No |
 
-대화가 여럿이어도 한 세션의 바깥 `seq` 는 **하나의 카운터**를 공유한다.
+Even with several conversations, the outer `seq` of one session shares **one counter**.
 
-### 3.2. 명령 목록 (33)
+**The outer `seq` must grow in the order frames reach the app.** The app checks that a frame's `seq` is greater than the largest value already accepted in that session **before** the signature and de-duplication. If it is smaller or equal, or if another frame with the same `seq` is being processed, the answer is an empty 403 (§8.2).
 
-`확인` 열 — `직접`: 전송 계층이 그대로 제공 · `실행 중 네이티브`: 명령은 직접 오지만 앱이 이 컴퓨터의 확인 창이나
-선택 창을 거쳐야 실행한다(§3.4). 창을 띄울 수 없거나 취소되면 `command.rejected { code: "native_confirm_required" }`,
-사용자가 거절하면 `native_denied`.
+- Send frames in `seq` order. Sealing and signing are asynchronous, so frames made together can go out in reversed order. Therefore put everything from assigning the `seq` to starting the transmission in one line (a single queue). A frame with a lower `seq` that arrives **after** a frame with a higher `seq` has **finished** is refused — this does not happen if you wait for the response to the previous frame.
+- A resend is **sealed again with a new `seq`** and keeps the `commandId` (§3.5). `POST`ing the same bytes again gives 403.
+- A frame that does not pass validation does not move the counter (§5).
 
-| `type` | 필드(공통 필드 밖) | `expectedRevision` | 확인 |
+### 3.2. The command list (33)
+
+The `Confirmation` column — `direct`: provided by the transport layer as is · `native at run time`: the command arrives directly, but the app must go through a confirmation window or a picker window of this computer before it runs (§3.4). If the window cannot be shown or is cancelled, the answer is `command.rejected { code: "native_confirm_required" }`; if the user refuses, `native_denied`.
+
+| `type` | Fields (besides the common fields) | `expectedRevision` | Confirmation |
 |---|---|---|---|
-| `conversation.start` | `runnerId`, `model`, `mode` · 선택 `workspaceId`·`title`·`context`·`instructions` | `null` 고정 | 직접 |
-| `conversation.prompt` | `text` · 선택 `attachmentIds[]` | 필수 | 직접 |
-| `conversation.interrupt` | `turnId`, `reason` | 필수 | 직접 |
-| `conversation.stop` | `reason` | 필수 | 직접 |
-| `conversation.resume` | `runnerId`, `resumeFromEventSeq` | 필수 | 직접 |
-| `conversation.set-model` | `model` | 필수 | 직접 |
-| `conversation.set-mode` | `mode` | 필수 | 직접(권한을 넓히는 모드는 실행 중 네이티브) |
-| `conversation.set-effort` | `effort`(빈 문자열 = 러너 기본값) | 필수 | 직접 |
-| `conversation.remove` | 없음 — 봉투의 `conversationId` 가 대상 | `null` | 직접 |
-| `permission.respond` | `permissionId`, `turnId`, `requestHash`, `decision`(`allow`\|`deny`), `optionId` · 선택 `answers` | `null` 고정(§3.3) | 직접(쓰기·실행 승인은 실행 중 네이티브) |
-| `workspace.list` | 없음 | `null` (읽기) | 직접 |
-| `workspace.set-defaults` | `workspaceId` · 선택 `defaultRunnerId`·`defaultModel`·`extraPrompt`·`defaultEffort` | `null` | 직접 |
-| `workspace.register-root` | `key` | `null` | 실행 중 네이티브(폴더 선택 창) |
-| `workspace.remove` | `workspaceId` | `null` | 직접 |
-| `workspace.cli-sessions` | `workspaceId` · 선택 `limit` | `null` (읽기) | 직접 |
-| `attachment.put` | `attachmentId`, `filename`, `mimeType`, `byteLength`, `sha256`, `chunkIndex`, `chunkCount`, `data` | `null` | 직접 |
-| `attachment.list` | 없음 | `null` (읽기) | 직접 |
-| `attachment.preview` | `attachmentId` · 선택 `maxBytes` | `null` (읽기) | 직접 |
-| `attachment.remove` | `attachmentId` | `null` | 직접 |
-| `attachment.pick` | 없음 | `null` | 실행 중 네이티브(파일 선택 창) |
-| `capabilities.get` | 없음 — 응답은 `GET /v1/capabilities` 의 본문에서 `deploymentId`·`deviceId` 를 빼고 `commands`(이 표의 33개 이름)를 더한 것 | `null` (읽기) | 직접 |
-| `metrics.get` | 없음 | `null` (읽기) | 직접 |
-| `runners.list` | 선택 `includeUnavailable` | `null` (읽기) | 직접 |
-| `runners.probe` | 없음 | `null` (읽기) | 직접 |
-| `runners.add` | `runner` | `null` | 프리셋 밖이면 실행 중 네이티브 |
-| `runners.update` | `runnerId`, `runner` | `null` | 프리셋 밖이면 실행 중 네이티브 |
-| `runners.remove` | `runnerId` | `null` | 직접 |
-| `runners.test` | `runnerId` | `null` (읽기) | 직접 |
-| `runners.models` | `runnerId` | `null` (읽기) | 직접 |
-| `runners.ask` | `prompt` · 선택 `runnerId`·`model`·`attachmentIds[]`·`effort` | `null` | 직접 |
-| `settings.get` | 없음 | `null` (읽기) | 직접 |
-| `settings.put` | `session` | `null` | 직접 |
-| `settings.pick-default-cwd` | 선택 `clear` | `null` | 실행 중 네이티브(폴더 선택 창) |
+| `conversation.start` | `runnerId`, `model`, `mode` · optional `workspaceId`·`title`·`context`·`instructions` | fixed `null` | direct |
+| `conversation.prompt` | `text` · optional `attachmentIds[]` | required | direct |
+| `conversation.interrupt` | `turnId`, `reason` | required | direct |
+| `conversation.stop` | `reason` | required | direct |
+| `conversation.resume` | `runnerId`, `resumeFromEventSeq` | required | direct |
+| `conversation.set-model` | `model` | required | direct |
+| `conversation.set-mode` | `mode` | required | direct (a mode that widens permission is native at run time) |
+| `conversation.set-effort` | `effort` (empty string = the runner's default) | required | direct |
+| `conversation.remove` | none — the envelope's `conversationId` is the target | `null` | direct |
+| `permission.respond` | `permissionId`, `turnId`, `requestHash`, `decision` (`allow`\|`deny`), `optionId` · optional `answers` | fixed `null` (§3.3) | direct (write and execute approvals are native at run time) |
+| `workspace.list` | none | `null` (read) | direct |
+| `workspace.set-defaults` | `workspaceId` · optional `defaultRunnerId`·`defaultModel`·`extraPrompt`·`defaultEffort` | `null` | direct |
+| `workspace.register-root` | `key` | `null` | native at run time (folder picker window) |
+| `workspace.remove` | `workspaceId` | `null` | direct |
+| `workspace.cli-sessions` | `workspaceId` · optional `limit` | `null` (read) | direct |
+| `attachment.put` | `attachmentId`, `filename`, `mimeType`, `byteLength`, `sha256`, `chunkIndex`, `chunkCount`, `data` | `null` | direct |
+| `attachment.list` | none | `null` (read) | direct |
+| `attachment.preview` | `attachmentId` · optional `maxBytes` | `null` (read) | direct |
+| `attachment.remove` | `attachmentId` | `null` | direct |
+| `attachment.pick` | none | `null` | native at run time (file picker window) |
+| `capabilities.get` | none — the response is the body of `GET /v1/capabilities` without `deploymentId` and `deviceId`, plus `commands` (the 33 names of this table) | `null` (read) | direct |
+| `metrics.get` | none | `null` (read) | direct |
+| `runners.list` | optional `includeUnavailable` | `null` (read) | direct |
+| `runners.probe` | none | `null` (read) | direct |
+| `runners.add` | `runner` | `null` | native at run time if outside the presets |
+| `runners.update` | `runnerId`, `runner` | `null` | native at run time if outside the presets |
+| `runners.remove` | `runnerId` | `null` | direct |
+| `runners.test` | `runnerId` | `null` (read) | direct |
+| `runners.models` | `runnerId` | `null` (read) | direct |
+| `runners.ask` | `prompt` · optional `runnerId`·`model`·`attachmentIds[]`·`effort` | `null` | direct |
+| `settings.get` | none | `null` (read) | direct |
+| `settings.put` | `session` | `null` | direct |
+| `settings.pick-default-cwd` | optional `clear` | `null` | native at run time (folder picker window) |
 
-목록에 없는 `type` 은 안쪽 메시지 디코드에서 거부된다. v1 에서 지운 27개 명령(`conversation.share`, `job.*`,
-`workspace.git-*`, `workspace.run-task`·`create-branch`·`propose-file-change`·`pick-folder`, `attachment.put-remote`,
-`trigger.*`, `templates.*`, `draft.take`, `quick.*`, `browser.register-agreement`)도 같다.
+A `type` that is not in the list is refused at inner message decode. The same holds for the 27 commands removed from v1 (`conversation.share`, `job.*`, `workspace.git-*`, `workspace.run-task`·`create-branch`·`propose-file-change`·`pick-folder`, `attachment.put-remote`, `trigger.*`, `templates.*`, `draft.take`, `quick.*`, `browser.register-agreement`).
 
 #### `conversation.start`
 
 ```jsonc
 { "type": "conversation.start", …§3.0…,
   "runnerId": "rnr_8_YKxGubwT9Py97i4qTakQ", "model": "claude-opus-5", "mode": "plan",
-  "workspaceId": "wks_Dv9-WBNZPiULBKiZyhDXkQ",           // 선택
-  "title": "로그인 만료 처리",                            // 선택
-  "context": { "kind": "issue", "id": "DEV-1284",          // 선택
+  "workspaceId": "wks_Dv9-WBNZPiULBKiZyhDXkQ",           // optional
+  "title": "로그인 만료 처리",                            // optional
+  "context": { "kind": "issue", "id": "DEV-1284",          // optional
                "title": "로그인 만료 처리", "meta": { "priority": "high" } },
-  "instructions": "답은 한국어로 한다."                    // 선택
+  "instructions": "답은 한국어로 한다."                    // optional
 }
 ```
 
-수신자는 아래를 **디코드 단계에서** 검사하고, 어긋나면 아무것도 저장하지 않고 거부한다.
+The receiver checks the following **at the decode step**, and if anything is off it stores nothing and refuses.
 
-- `workspaceId?` — 없으면 앱의 기본 작업 폴더다. 기본 폴더는 앱 자체 화면(`app://bundled`)과 단독버전 origin 만
-  쓸 수 있고, 그 밖의 origin 은 등록한 워크스페이스를 지목해야 한다. **빈 문자열은 받지 않는다.** 모르는 ID·다른
-  origin 의 ID 는 `workspace_not_found`, 루트가 아직 등록되지 않은 워크스페이스는 `native_confirm_required` 로
-  거부하고 **기본 폴더로 조용히 내려가지 않는다**.
-- `context?` — `{ kind, id, title?, meta? }`, 다른 키는 없다. `kind` 는 `[A-Za-z0-9_.:-]` 1~64자, `id` 는 1~256자,
-  `title` 은 512자 이하, `id`·`title` 에는 제어 문자가 없다. `meta` 는 직렬화해서 8 KiB 이하인 JSON 객체다.
-  앱은 이 객체를 **해석하지 않는다** — 봉인해 저장하고 스냅샷과 목록에 그대로 돌려줄 뿐, 경로·저장소 키·로그 줄·
-  실행 인자 어디에도 넣지 않는다. 앱 위의 제품(포크)이 "이 대화가 무엇에 관한 것인가"를 적는 자리다(예: 이슈).
-- `instructions?` — 32 KiB 이하의 문자열. 그 대화에만 붙는 역할 지침이다. 앱은 봉인해 저장하고 러너마다 정해진
-  방법으로 적용한다(시스템 문장·파일·첫 프롬프트 앞의 고정 틀). 실행 인자로만 넘길 수 있는 러너에는 적용하지 않고
-  `instructions_unsupported` 로 거부한다 — 지침 없이 조용히 시작하지 않는다. 기능표의 `instructions` 행은 `direct`
-  이고, P3 앱은 `unsupported` 로 답한다.
-- `title?` — 목록과 스냅샷의 제목. 없으면 `context.title` 을 쓴다. `context.title` 과 같이 512자(코드 포인트) 이하,
-  제어 문자 없음. 이 컴퓨터의 확인 창에 옮길 때는 보이지 않는 서식 문자(양방향 제어·폭 없는 문자 등)도 지운다.
-- `runnerId` 가 상주 세션 프로토콜(`stream-json`·`acp`·`app-server`)을 말하는 러너면 상주 세션으로, 아니면 프롬프트마다
-  모델을 한 번 부르는 단발 경로로 돈다. 앱이 `conversation.start` 때 러너로 한 번 정한다 — 페이지가 고르지 않는다.
+- `workspaceId?` — if absent, it is the app's default work folder. Only the app's own screen (`app://bundled`) and the standalone origin can use the default folder; any other origin must point at a workspace it registered. **An empty string is not accepted.** An unknown ID or an ID of another origin is refused with `workspace_not_found`, and a workspace whose root is not yet registered is refused with `native_confirm_required`; **it never falls back to the default folder silently**.
+- `context?` — `{ kind, id, title?, meta? }`, no other keys. `kind` is 1 to 64 characters of `[A-Za-z0-9_.:-]`, `id` is 1 to 256 characters, `title` is at most 512 characters, and `id` and `title` have no control characters. `meta` is a JSON object that is at most 8 KiB when serialized. The app **does not interpret** this object — it seals it, stores it, and returns it as it is in snapshots and lists. It puts it into no path, storage key, log line or execution argument. It is the place where a product on top of the app (a fork) records "what this conversation is about" (for example, an issue).
+- `instructions?` — a string of at most 32 KiB. A role instruction that attaches to that conversation only. The app seals and stores it and applies it in the way set for each runner (a system sentence, a file, a fixed frame before the first prompt). For a runner that can take it only as an execution argument, it is not applied and the command is refused with `instructions_unsupported` — it does not start silently without the instruction. The `instructions` row of the feature table is `direct`, and the P3 app answers `unsupported`.
+- `title?` — the title in lists and snapshots. If absent, `context.title` is used. Like `context.title`, at most 512 characters (code points), no control characters. When it is carried to the confirmation window of this computer, invisible format characters (bidirectional controls, zero-width characters and the like) are removed as well.
+- If `runnerId` is a runner that speaks a resident session protocol (`stream-json`, `acp`, `app-server`), the conversation runs as a resident session; otherwise it runs on the one-shot path that calls the model once per prompt. The app decides this once from the runner at `conversation.start` — the page does not choose.
 
-#### `workspace.*` — 작업 폴더는 `(origin, key)` 로 등록한다
+#### `workspace.*` — a work folder is registered by `(origin, key)`
 
-- `workspace.register-root { key }` 가 작업 폴더를 허락하는 **유일한 길**이다. 경로 인자는 없다. 이 컴퓨터의 폴더
-  선택 창이 유일한 입력이고, 창의 제목은 **앱이 정한다** — `"<origin 이름> — 작업 폴더 선택 (<key>)"`. origin 이름은
-  앱이 그 창을 열 때 붙인 것이고 페이지가 정할 수 없다. 폴더·파일 선택 창은 한 번에 하나만 열리며, 이미 열려 있으면
-  `native_confirm_required` 다.
-- `key` 는 `^[A-Za-z0-9][A-Za-z0-9._:/-]{0,127}$` 이고 바이트 단위로 비교한다. 저장소 키이고 창 제목에 보일 뿐
-  경로 구성요소가 되지 않는다. 포크는 자기 식별자를 넣는다(예: `<조직>/<프로젝트>`). 같은 origin 의 같은 `key` 는
-  같은 워크스페이스다 — 다시 부르면 창을 거친 뒤 그 워크스페이스의 루트를 바꾸고, 새 `key` 는 새 행을 만든다. 응답은
-  `workspace.list` 의 항목 하나다.
-- 고를 수 없는 폴더가 있다: 홈 디렉터리와 그 조상(다른 철자의 같은 디렉터리 포함 — 파일 신원으로 비교한다), 홈의
-  표준 사용자 폴더, 볼륨 루트, 홈 바로 아래의 점 디렉터리(`.ssh`·`.aws`·`.config` 등)와 그 아래, `~/Library`, 앱의 데이터
-  디렉터리, 시스템 디렉터리. 고르면 `command.rejected { code: "runtime_error" }` 와 앱이 쓴 이유 문장이고 아무것도 저장하지 않는다.
-- **워크스페이스는 등록한 origin 의 것이다.** 다른 origin 은 `workspace.list` 에서 그것을 보지 못하고, 그 ID 를
-  대면 `workspace_not_found` 다. 같은 폴더를 다른 origin 에서 쓰려면 그 origin 에서 다시 골라야 한다.
-- 실행 디렉터리는 **실행할 때마다** 다시 정한다. 앱은 대화를 띄우거나 이어 띄울 때마다 그 origin 의 워크스페이스
-  루트를 정규화하고 그 origin 의 허용 루트 안인지 확인한 뒤 그 경로를 넘긴다. 등록 뒤 루트가 심볼릭 링크로 바뀌어
-  허용 밖을 가리키면 실행하지 않는다.
-- `workspace.list` 응답은 `{ workspaces: [ { workspaceId, key, defaultRunnerId, defaultModel, defaultEffort, hasRoot,
-  registeredAt } ] }` 이다(§8). 이 컴퓨터의 화면에는 고른 폴더 `root` 를 더한다 — 그 폴더를 고른 사용자에게 보여
-  주는 것은 유출이 아니다. 저장된 `extraPrompt` 도 이 컴퓨터의 화면에만 더한다(설정 창이 보이고 지울 수 있게).
-  중계된 응답과 `GET /v1/workspaces` 에는 둘 다 없다.
-- `workspace.cli-sessions` 는 CLI 가 디스크에 이미 가진 대화를 **워크스페이스 단위로** 답한다 —
-  `{ sessions: [ { sessionId, title, modifiedAt } ] }`. 디렉터리는 위의 실행 디렉터리 규칙으로 정하고, 경로는 요청에도
-  응답에도 없다. `limit` 은 앱이 100건에서 자른다.
+- `workspace.register-root { key }` is the **only way** to allow a work folder. There is no path argument. The folder picker window of this computer is the only input, and the window title is **set by the app** — `"<origin name> — 작업 폴더 선택 (<key>)"` (Choose work folder). The origin name is what the app attached when it opened that window; the page cannot set it. Only one folder or file picker window is open at a time; if one is already open, the answer is `native_confirm_required`.
+- `key` matches `^[A-Za-z0-9][A-Za-z0-9._:/-]{0,127}$` and is compared byte by byte. It is a storage key and is only shown in the window title; it never becomes a path component. A fork puts in its own identifier (for example `<organization>/<project>`). The same `key` of the same origin is the same workspace — calling it again goes through the window and then changes the root of that workspace, and a new `key` makes a new row. The response is one item of `workspace.list`.
+- Some folders cannot be chosen: the home directory and its ancestors (including the same directory under a different spelling — compared by file identity), the standard user folders of the home, a volume root, a dot directory directly under the home (`.ssh`, `.aws`, `.config` and so on) and everything under it, `~/Library`, the app's data directory, and system directories. Choosing one gives `command.rejected { code: "runtime_error" }` with a reason sentence written by the app, and nothing is stored.
+- **A workspace belongs to the origin that registered it.** Another origin does not see it in `workspace.list`, and naming its ID gives `workspace_not_found`. To use the same folder from another origin, that origin must choose it again.
+- The execution directory is decided again **at every run**. Each time the app starts or restarts a conversation, it normalizes the workspace root of that origin, checks that it is inside that origin's allowed roots, and then passes that path. If after registration the root has become a symbolic link that points outside the allowed area, it does not run.
+- The `workspace.list` response is `{ workspaces: [ { workspaceId, key, defaultRunnerId, defaultModel, defaultEffort, hasRoot, registeredAt } ] }` (§8). For the screens of this computer, the chosen folder `root` is added — showing it to the user who chose that folder is not a leak. The stored `extraPrompt` is also added only for the screens of this computer (so that the settings window shows it and can clear it). Neither is in a relayed response or in `GET /v1/workspaces`.
+- `workspace.cli-sessions` answers the conversations the CLI already has on disk, **per workspace** — `{ sessions: [ { sessionId, title, modifiedAt } ] }`. The directory is decided by the execution directory rule above, and there is no path in the request or the response. The app cuts `limit` at 100 entries.
 
-#### 대화 삭제
+#### Removing a conversation
 
-`conversation.remove` 는 **필드가 없다.** 지울 대화는 봉투의 `conversationId` 이므로 다른 `conversation.*` 명령과
-똑같은 소유권 검사를 지난다. 응답은 `{ removed: true }` 이고, 앱은 대화 레코드(행·이벤트·대기 중 권한)·세션(자식
-프로세스·대화기록 디렉터리)·그 대화의 첨부 파일을 함께 지운다. 없는 대화는 `command.rejected { code:
-"no_conversation" }`. 그 대화의 끝난 명령 기록(§3.5)도 함께 지우지만, `conversation.remove` 자신의 중복 제거
-레코드는 **남긴다** — 재전송이 기록된 성공으로 답해야 한다.
+`conversation.remove` has **no fields.** The conversation to remove is the envelope's `conversationId`, so it goes through the same ownership check as the other `conversation.*` commands. The response is `{ removed: true }`, and the app removes together the conversation record (rows, events, pending permissions), the session (child process, transcript directory) and the attachment files of that conversation. A conversation that does not exist gives `command.rejected { code: "no_conversation" }`. The finished command records of that conversation (§3.5) are removed too, but the de-duplication record of `conversation.remove` itself is **kept** — a resend must be answered with the recorded success.
 
-#### 러너
+#### Runners
 
-**모든 `runners.*` 응답은 같은 마스킹 투영을 지난다** — `{ runnerId, kind, type, name, models, protocol, hasApiKey,
+**Every `runners.*` response passes through the same masking projection** — `{ runnerId, kind, type, name, models, protocol, hasApiKey,
 envCount, env?, billing, managed, tools, ask, prices, defaultEffort?, defaultMode?, defaultModel?, signedIn?, limited?,
-quota?, oneshot?, promptInArgv? }`. 실행 파일 경로·인자·base URL 은 어느
-응답에도 없다. `apiKey` 는 들어오기만 하고 나가지 않는다 — OS 자격 증명 저장소로 가고 응답은 `hasApiKey: bool`
-뿐이다. CLI 러너의 환경변수(`env`)는 이름이 돌아오고, **자격 증명 모양인 키의 값은 빈 문자열**이다(빈 값은 `update`
-에서 "저장된 값 유지"다).
+quota?, oneshot?, promptInArgv? }`. The executable path, the arguments and the base URL appear in no
+response. `apiKey` only comes in and never goes out — it goes to the OS credential store, and the response has only
+`hasApiKey: bool`. For a CLI runner's environment variables (`env`), the names come back, and **the value of a key that looks like a credential is an empty string** (an empty value in `update`
+means "keep the stored value").
 
-- 계정 필드(러너 하나가 계정 하나다). `billing` 은 `subscription`·`metered`·`local` 중 하나로 **앱이 도출**한다 —
-  키 없는 HTTP 러너는 주소가 루프백이든 아니든 `local`, 키가 있는 HTTP 러너나 자격 증명 모양의 환경변수를 가진 CLI 러너는 `metered`,
-  그 밖의 CLI 러너는 `subscription`(CLI 자신의 로그인). `managed` 는 앱이 만든 설정 폴더를 쓰는 계정인지,
-  `signedIn?` 은 그 로그인이 확인됐는지, `limited?` 는 CLI 가 한도에 닿았다고 알린 뒤 아직 성공한 턴이 없는지다.
-  `tools` 는 이 러너의 대화가 앱의 도구를 쓰는지 — `always`·`per-model`(모델마다 앱이 확인)·`opt-in`(계정의
-  `tools: "on"` 일 때만)·`none`. `oneshot?` 은 상주 세션이 없는 CLI 러너가 도는 형태로, `restricted` 는 쓰기·실행
-  도구가 없는 고정 인자, `unrestricted` 는 묻지 않고 실행하는 형태라 대화마다 이 컴퓨터의 확인 창을 거친다.
-  `promptInArgv?` 는 그 CLI 가 질문을 실행 인자로만 받는지다(S-36) — 그렇다면 `true` 이고, 이 컴퓨터의 다른 사용자가
-  `ps` 로 질문을 읽을 수 있다. 그런 러너는 `instructions` 를 받지 않는다(`instructions_unsupported`). 아니면 빠진다.
-  `ask` 는 `runners.ask` 에 쓸 수 있는 러너인지다. `prices` 는 사용자가 넣은 모델별 가격
-  `{ [model]: { inPerMTok, outPerMTok } }`(백만 토큰당 USD)이고 **늘 있다** — 없으면 `{}`. 가격을 저장하는 명령은
-  맵 전체를 바꾸므로 화면은 이것을 보고 맵 전체를 보낸다. 비밀이 아니다.
+- Account fields (one runner is one account). `billing` is one of `subscription`, `metered` and `local`, and **the app derives it** —
+  an HTTP runner without a key is `local`, whether or not the address is loopback; an HTTP runner with a key, or a CLI runner that has an environment variable that looks like a credential, is `metered`;
+  any other CLI runner is `subscription` (the CLI's own login). `managed` says whether the account uses a settings folder the app created,
+  `signedIn?` says whether that login was confirmed, and `limited?` says whether the CLI reported that it hit a limit and no turn has succeeded since.
+  `tools` says whether this runner's conversations use the app's tools — `always`, `per-model` (the app checks for each model), `opt-in` (only when the account has
+  `tools: "on"`) or `none`. `oneshot?` is the form in which a CLI runner without a resident session runs: `restricted` is a fixed set of arguments without write or execute
+  tools, and `unrestricted` is a form that runs without asking, so each conversation goes through this computer's confirmation window.
+  `promptInArgv?` says whether the CLI accepts the question only as an execution argument (S-36) — if so it is `true`, and another user of this computer
+  can read the question with `ps`. Such a runner does not accept `instructions` (`instructions_unsupported`). Otherwise the field is absent.
+  `ask` says whether the runner can be used for `runners.ask`. `prices` is the per-model price the user entered
+  `{ [model]: { inPerMTok, outPerMTok } }` (USD per million tokens) and is **always present** — `{}` when there is none. The command that saves prices
+  replaces the whole map, so the screen reads this and sends the whole map. It is not a secret.
 
-- 기본값 필드. `defaultEffort`(기본 사고모드)는 CLI 러너에만 있고, `defaultMode`(기본 권한 모드)는 모든 러너에 있다 —
-  둘 다 정하지 않았으면 `null`. `defaultModel?` 은 계정에 기본 모델을 정했을 때만 있다. `conversation.start` 가
-  `model`·`mode` 를 비워 보내면 앱이 이 값으로 시작한다(`defaultModel` 이 없는 HTTP 러너는 `models` 의 첫 모델로, `sessions::initial_model`) — 기본 모드는 `stream-json`·`app-server` CLI 러너와 HTTP
-  러너에서만 쓰이고(그 밖의 CLI 는 빈 모드로 시작한다), 화면이 댄 모드와 같은 확인을 지난다. 사고모드는
-  `conversation.start` 에 없다 — 워크스페이스의 `defaultEffort` 가 먼저이고 없으면 러너의 것이며, 그 러너의
-  프로토콜이 받지 않는 값은 버린다.
-- `quota?` 는 구독으로 도는 CLI 러너가 알려 준 남은 한도 — `{ windows: [{ label, usedPercent?, remainingPercent?,
-  resetsAt? }], updatedAt }`(두 시각은 epoch 밀리초). 아는 것이 없으면 빠진다.
-- `protocol` 은 그 러너가 상주 세션에서 말하는 프로토콜(`stream-json`·`acp`·`app-server`)이고, 단발 실행만 되는
-  러너는 `null` 이다. `runners.list` 는 그 부분집합을 `sessionRunners: [{ runnerId, protocol }]` 로도 답한다. 값은
-  앱이 러너 종류에서 도출하므로 실제로 열릴 세션과 어긋날 수 없다.
-- `runners.probe` 는 이 컴퓨터에 설치된 에이전트 CLI·로컬 모델 서버를 찾는다. 응답은 `{ candidates: [{ kind, type,
-  name, available, version?, baseUrl?, models?, needsKey? }] }` 로 실행 파일 경로가 없다. `version` 이 경로처럼 보이면 버린다.
-  HTTP 후보는 루프백 주소만 자격 증명 없이 묻고, 401·403 으로 답한 서버는 `needsKey: true`(모델 없음)로 알린다.
-- `runners.add`·`runners.update` 의 `runner` 는 **페이지가 말할 수 있는 것**이다 — `{ type, name, model?, baseUrl?,
-  binary?, execCommand?, env?, apiKey?, defaultEffort?, defaultMode?, tools?, maxOutputTokens? }`. `tools` 는 `on`·`off`
-  (생략은 유지), `maxOutputTokens` 는 모델 요청 하나의 출력 상한(앱 기본 8192)이다. `managed`·가격은 페이지가 정하지
-  않는다 — 설정 창(이 컴퓨터)만 쓴다. `managed` 계정의 `runners.update`·`runners.remove` 는 `account_native_only`. 프리셋 밖(`execCommand`·낯선 `baseUrl`)이면
-  **이 컴퓨터의 확인 창**을 지나야 저장된다 — 그 창은 환경변수의 이름도 보여 준다. 환경변수 이름은 사용자의
-  선택이라 이름만으로는 묻지도 거절하지도 않는다(비었거나 `=`·NUL 을 가진 이름, NUL 을 가진 값만 `runtime_error`). 창을 띄울 수 없으면
-  `native_confirm_required`, 거부하면 `native_denied`, 자격 증명 저장소가 비밀 값을 받지 않으면
-  `secret_store_unavailable` 이고 **셋 다 아무것도 쓰지 않는다**. `update` 에서 `apiKey` 를 생략하거나 `env` 값을
-  빈 문자열로 보내면 저장된 값을 유지한다. 없는 `runnerId` 는 `runner_not_found`.
-- `runners.test` 의 응답은 `{ ok, message }` 이고 `message` 는 **앱이 쓴 문장**이다.
-- `runners.models` 의 응답은 `{ models }`.
-- `runners.ask` 는 대화 없이 한 번 묻고 답을 받는다 — 도구 없이, 전용 임시 폴더에서 한 번 실행하고, 240초 제한,
-  끝나면 폴더를 지운다. 응답은 `{ text, truncated?, usage? }` — 답은 1 MiB 에서 자르고 `truncated: true` 를 단다.
-  `runnerId` 를 생략하면 역할 기본값(`roles.work`, 없으면 `roles.chat`, 없으면 `defaultRunnerId`)을 쓰고, 셋 다
-  없으면 `runner_required`. "도구 없음"을 보장할 수 없는 러너는 `ask_runner_unsupported`, 러너가 나열하지 않은
-  모델이나 모델 이름이 아닌 값은 `model_not_allowed`, 48 KiB 를 넘는 `prompt` 는 `ask_too_large`, origin 마다 동시
-  2개·분당 30개를 넘으면 `ask_busy`(재시도 가능). `attachmentIds[]` 는 그 origin 의 첨부여야 한다.
+- Default fields. `defaultEffort` (the default thinking effort) exists only on CLI runners, and `defaultMode` (the default permission mode) exists on every runner —
+  both are `null` if not set. `defaultModel?` is present only when a default model was set on the account. When `conversation.start` sends
+  `model` and `mode` empty, the app starts with these values (an HTTP runner without `defaultModel` starts with the first model in `models`, `sessions::initial_model`). The default mode is used only by `stream-json` and `app-server` CLI runners and by HTTP
+  runners (any other CLI starts with an empty mode), and it goes through the same confirmation as a mode the screen supplied. Thinking effort is
+  not in `conversation.start` — the workspace's `defaultEffort` comes first and the runner's own comes after it; a value that the runner's
+  protocol does not accept is dropped.
+- `quota?` is the remaining limit reported by a CLI runner that runs on a subscription — `{ windows: [{ label, usedPercent?, remainingPercent?,
+  resetsAt? }], updatedAt }` (both times are epoch milliseconds). It is absent when nothing is known.
+- `protocol` is the protocol that the runner speaks in a resident session (`stream-json`, `acp` or `app-server`), and it is `null` for a runner
+  that runs only one-shot. `runners.list` also answers that subset as `sessionRunners: [{ runnerId, protocol }]`. The value is
+  derived by the app from the runner kind, so it cannot differ from the session that is actually opened.
+- `runners.probe` finds the agent CLIs and local model servers installed on this computer. The response is `{ candidates: [{ kind, type,
+  name, available, version?, baseUrl?, models?, needsKey? }] }` and has no executable path. If `version` looks like a path, it is dropped.
+  For an HTTP candidate, only loopback addresses are queried, and without credentials; a server that answers 401 or 403 is reported as `needsKey: true` (no models).
+- The `runner` in `runners.add` and `runners.update` is **what a page may say** — `{ type, name, model?, models?,
+  baseUrl?, binary?, execCommand?, env?, apiKey?, defaultEffort?, defaultMode?, tools?, maxOutputTokens? }`. Any other key
+  is refused (§7). `models` is the list of models that the runner offers (in the order in which they are chosen), and an empty array means "clear all" — `model`
+  (one model) is read only when `models` is absent. `tools` is `on` or `off`
+  (omitting it keeps the current value), and `maxOutputTokens` is the output limit of one model request (the app default is 8192). The page does not set `managed` or the prices
+  — only the settings window (on this computer) writes them. `runners.update` and `runners.remove` on a `managed` account give `account_native_only`. If it is outside the presets (`execCommand`, an unfamiliar `baseUrl`), it is saved only after it passes
+  **this computer's confirmation window** — that window also shows the names of the environment variables. An environment variable name is the user's
+  choice, so the name alone is neither asked about nor rejected (only a name that is empty or has `=` or NUL, and a value that has NUL, give `runtime_error`). If the window cannot be shown, the code is
+  `native_confirm_required`; if the user refuses, `native_denied`; if the credential store does not accept the secret value,
+  `secret_store_unavailable` — and **all three write nothing**. In `update`, omitting `apiKey` or sending an `env` value as
+  an empty string keeps the stored value. A `runnerId` that does not exist gives `runner_not_found`.
+- The response of `runners.test` is `{ ok, message }`, and `message` is **a sentence the app wrote**.
+- The response of `runners.models` is `{ models }`.
+- `runners.ask` asks once and receives an answer, without a conversation — it runs once with no tools, in a dedicated temporary folder, with a 240-second limit,
+  and deletes the folder when it ends. The response is `{ text, truncated?, usage? }` — the answer is cut at 1 MiB and marked `truncated: true`.
+  If `runnerId` is omitted, the role default is used (`roles.work`, else `roles.chat`, else `defaultRunnerId`), and if all three are
+  absent the code is `runner_required`. A runner that cannot guarantee "no tools" gives `ask_runner_unsupported`; a model that the runner does not list,
+  or a value that is not a model name, gives `model_not_allowed`; a `prompt` over 48 KiB gives `ask_too_large`; and more than 2 concurrent
+  or 30 per minute for each origin gives `ask_busy` (retryable). `attachmentIds[]` must be that origin's attachments, and they cannot be
+  attached for an HTTP runner (`attachment_unsupported`). `effort` is `low`, `medium` or `high`, and any other value is ignored.
 
-#### 설정
+#### Settings
 
-`settings.get`·`settings.put` 은 **앱 공용**이다 — 이 설정은 화면이 아니라 이 컴퓨터의 에이전트에 대한 것이다.
-모양은 `{ session: { idleTimeoutMin, connectMcp, defaultRunnerId?, roles? }, hasDefaultCwd, mcp: { configured } }` 이고
-`put` 은 읽고-고치고-쓰면서 모르는 값을 보존한다. `roles` 는 `{ chat?, work?, screen? }` 이고 각 값은 `{ runnerId,
-model? }` 이다 — `chat` 은 대화 선택기가 먼저 고르는 러너, `work` 는 러너를 지목하지 않은 `runners.ask` 의 러너,
-`screen` 은 포크의 화면이 쓰는 러너다. `put` 에서 `roles` 를 생략하면 저장된 값을 유지한다. `get` 의 응답은 `session.roles` 를
-정해졌을 때만 싣는다 — 고른 역할이 없으면 키가 없다. `mcp.configured` 는
-"지금 이 origin 에 도구 호스트가 있다"이다(`connectMcp` 는 사용자의 선택이고, 이것은 앱이 실제로 줄 수 있는지다). `settings.pick-default-cwd` 가 기본 작업 폴더를 정하는 창이다. 인자는 `clear?` 하나뿐이고,
-`clear: true` 는 창 없이 앱의 기본 폴더로 되돌린다. 응답은 `settings.get` 과 같은 모양이고, 이 컴퓨터의 화면에는
-`defaultCwd` 경로를 함께 준다.
+`settings.get` and `settings.put` are **app-wide** — these settings concern this computer's agent, not a screen.
+The shape is `{ session: { idleTimeoutMin, connectMcp, defaultRunnerId?, roles? }, hasDefaultCwd, mcp: { configured } }`, and
+`put` reads, changes and writes, preserving values it does not know. `roles` is `{ chat?, work?, screen? }` and each value is `{ runnerId,
+model? }` — `chat` is the runner that the conversation picker chooses first, `work` is the runner of a `runners.ask` that names no runner,
+and `screen` is the runner that a fork's screen uses. If `put` omits `roles`, the stored value is kept. The `get` response includes `session.roles` only
+when it is set — if no role is chosen, the key is absent. `mcp.configured` means
+"a tool host exists for this origin now" (`connectMcp` is the user's choice; this says whether the app can actually provide one). `settings.pick-default-cwd` is the window that sets the default work folder. Its only argument is `clear?`,
+and `clear: true` returns to the app's default folder without a window. The response has the same shape as `settings.get`, and for this computer's own screens it also gives
+the `defaultCwd` path.
 
-#### 첨부
+#### Attachments
 
-`attachment.*` 는 **첨부 ID 로만** 말한다 — 요청에도 응답에도 절대 경로가 없다. 소유 대화는 봉투의
-`conversationId` 이며, 대화가 아직 없는 작성창의 첨부는 제어 대화(`-`)가 그 자리를 맡는다. 첨부 명령은 턴이 아니므로
-대화 레인에 줄 서지 않는다.
+`attachment.*` speaks **only in attachment IDs** — there is no absolute path in a request or a response. The owning conversation is the envelope's
+`conversationId`, and for an attachment in a compose box where no conversation exists yet, the control conversation (`-`) takes that place. An attachment command is not a turn, so
+it does not queue in the conversation lane.
 
-- `attachment.put` 은 청크 업로드다. `data` 는 그 청크의 바이트(base64url), `sha256` 은 **파일 전체**의 것이라 매
-  청크에 같은 값이 실린다 — 32바이트 SHA-256 의 패딩 없는 base64url, 정확히 43자(`^[A-Za-z0-9_-]{42}[AEIMQUYcgkosw048]$`)이고
-  디코드에서 검사한다. 청크는 순서대로 와야 하며(`chunkIndex` = 지금까지 받은 개수), 마지막 청크에서 해시가 맞으면
-  `{ attachmentId, complete: true }`, 아니면 `command.rejected { code: "attachment_checksum_mismatch" }` 와 함께
-  부분 파일을 지운다. 중간 청크의 응답은 `{ attachmentId, complete: false, receivedChunks }` 다.
-- 한도는 대화당 **파일 10개 · 파일당 25 MiB · 합계 100 MiB**, origin 당 **파일 200개 · 합계 500 MiB**, 청크당
-  256 KiB 다. 넘으면 `command.rejected { code: "attachment_limit" }` 이고 **한 바이트도 쓰지 않는다**. 청크 크기는
-  복호 **후에** 검사한다.
-- `attachment.list` 응답은 `{ attachments: [ { attachmentId, name, mime, size, complete } ] }` — 경로도 해시도 없다.
-- `attachment.preview` 응답은 텍스트면 `{ mime, text, truncated }`, 인라인 가능한 이미지면 `{ mime, thumbnailPng,
-  truncated }`, 그 밖에는 `{ mime, previewable: false, truncated }` 다. 최대 64 KiB.
-- `attachment.pick` 은 이 컴퓨터에 이미 있는 파일을 고른다. 입력은 파일 선택 창뿐이고, 고른 파일은 **그 origin 의**
-  허용 루트 안에 있을 때만 복사된다. 응답은 `attachment.list` 와 같은 모양이다.
-- 없는 ID·다른 origin 의 ID·다른 대화의 ID·업로드가 끝나지 않은 ID 는 모두 `attachment_not_found` 다.
-- `conversation.prompt` 의 `attachmentIds[]` 는 이 ID 들이다. 앱이 ID 를 자기 저장소의 경로로 바꿔 러너에게 넘기며,
-  그 경로는 이 컴퓨터를 벗어나지 않는다.
+- `attachment.put` is a chunked upload. `data` is the bytes of that chunk (base64url), and `sha256` is the hash of the **whole file**, so every
+  chunk carries the same value — the unpadded base64url of a 32-byte SHA-256, exactly 43 characters (`^[A-Za-z0-9_-]{42}[AEIMQUYcgkosw048]$`),
+  checked at decode. Chunks must arrive in order (`chunkIndex` = the number received so far); at the last chunk, if the hash matches the answer is
+  `{ attachmentId, complete: true }`, and if not the app sends `command.rejected { code: "attachment_checksum_mismatch" }` and
+  deletes the partial file. The response for a middle chunk is `{ attachmentId, complete: false, receivedChunks }`.
+- The limits are **10 files per conversation, 25 MiB per file, 100 MiB in total** per conversation; **200 files and 500 MiB in total** per origin; and
+  256 KiB per chunk. Going over gives `command.rejected { code: "attachment_limit" }` and **not one byte is written**. The chunk size is
+  checked **after** decryption.
+- The `attachment.list` response is `{ attachments: [ { attachmentId, name, mime, size, complete } ] }` — no path and no hash.
+- The `attachment.preview` response is `{ mime, text, truncated }` for text, `{ mime, thumbnailPng,
+  truncated }` for an image that can be inlined, and `{ mime, previewable: false, truncated }` otherwise. The maximum is 64 KiB. `thumbnailPng` is **standard base64
+  with padding** (the other byte fields in this document are base64url). The app does not re-encode images, so the format of the bytes is told by
+  `mime`, not by the name.
+- `attachment.pick` picks a file that already exists on this computer. The only input is the file-selection window, and the chosen file is copied only if it is inside **that origin's**
+  allowed roots. The response has the same shape as `attachment.list`.
+- An ID that does not exist, an ID of another origin, an ID of another conversation, and an ID whose upload has not finished are all `attachment_not_found`.
+- The `attachmentIds[]` of `conversation.prompt` are these IDs. The app turns an ID into a path in its own storage and passes it to the runner, and
+  that path does not leave this computer. A conversation with an HTTP runner cannot open paths, so the app puts **only text files, up to 256 KiB combined in one message,**
+  into the message — any other format, or a larger attachment, gives `attachment_unsupported`.
 
 #### `metrics.get`
 
-응답은 **정수 필드만** 있다. 대화·명령·화면 식별자는 하나도 들어가지 않으며, 명령을 보낸 그 origin 의 수치만
-돌려준다. 필드 목록은 `app/src-tauri/src/base/metrics.rs` 가 정본이고 fixture 로 고정하지 않는다 — 수신자는 모든 필드를
-선택으로 읽는다.
+The response has **integer fields only**. No conversation, command or screen identifier is included, and it returns only the figures of the origin that sent
+the command. The field list is defined by `app/src-tauri/src/base/metrics.rs` and is not pinned by a fixture — the receiver reads every field
+as optional.
 
-### 3.3. `expectedRevision` 의 의미
+### 3.3. The meaning of `expectedRevision`
 
-대화는 `revision` 을 갖는다. 상태를 바꾸는 명령이 **수락될 때마다** +1 하고 `command.accepted` · `turn.*` 이벤트가
-새 값을 알린다.
+A conversation has a `revision`. It increases by 1 **each time a command that changes state is accepted**, and the `command.accepted` and `turn.*` events
+report the new value.
 
-- 페이지는 자기가 마지막으로 본 `revision` 을 `expectedRevision` 에 싣는다.
-- 앱은 수락 직전에 현재 `revision` 과 비교한다. 다르면 **실행하지 않고** `command.rejected { code:
-  "revision_conflict", currentRevision }` 을 보낸다. 페이지는 스냅샷을 다시 읽고 **새 `commandId`** 로 보낸다.
-- `null` 은 무조건 실행이다. 상태를 바꾸는 대화 명령에서 `null` 을 쓰지 않는다.
-- `permission.respond` 만 예외로 `null` 이다. 권한 응답은 **첫 응답만 적용** 규칙으로 경쟁을 해소한다. 두 번째 응답은
-  `permission_already_decided` 이고, 결정 상태는 `permission.decided` 로 모든 탭에 전달된다.
+- The page puts the last `revision` it saw in `expectedRevision`.
+- The app compares it with the current `revision` just before acceptance. If they differ, the app **does not execute** and sends `command.rejected { code:
+  "revision_conflict", currentRevision }`. The page reads the snapshot again and sends the command with a **new `commandId`**.
+- `null` means execute unconditionally. A conversation command that changes state does not use `null`.
+- Only `permission.respond` is the exception and uses `null`. A permission response resolves races with the rule that **only the first response applies**. The second response is
+  `permission_already_decided`, and the decided state is delivered to all tabs by `permission.decided`.
 
-### 3.4. 실행 중 네이티브 확인
+### 3.4. Native confirmation during a run
 
-명령 자체는 직접 오지만 실행하려면 이 컴퓨터의 사용자가 답해야 하는 것들이 있다 — 폴더·파일 선택 창, 프리셋 밖 러너
-저장, 쓰기·실행 도구의 승인, 권한을 넓히는 모드. 앱은 창을 띄워 묻고, 띄울 수 없으면 `native_confirm_required`,
-거절되면 `native_denied` 로 답한다. 명령에 귀속되므로 `command.rejected` 로 나가고 중복 제거·재전송 규칙이 그대로
-적용된다. 실행 도중(예: 대화가 고른 러너가 로그인되어 있지 않다)이면 `runtime.error { code:
-"native_confirm_required" }` 다. 페이지는 "이 컴퓨터의 앱에서 확인이 필요합니다"만 표시하고 우회 경로를 제공하지
-않는다. `native_confirm_required` 는 **물어볼 사람이 없었다**, `native_denied` 는 **물었고 거절당했다**는 서로 다른
-사실이다.
+Some things arrive as a direct command but need an answer from the user of this computer before they can run — folder and file selection windows, saving a runner that is outside the presets,
+approval of write and execute tools, and modes that widen permission. The app shows a window and asks; if it cannot show one it answers `native_confirm_required`,
+and if the user refuses it answers `native_denied`. Because they belong to a command, they go out as `command.rejected`, and the deduplication and resend rules apply unchanged. If it happens in the middle of a run (for example, the runner the conversation chose is not logged in), it is `runtime.error { code:
+"native_confirm_required" }`. The page shows only "이 컴퓨터의 앱에서 확인이 필요합니다" (Confirmation is needed in the app on this computer) and provides no way around it. `native_confirm_required` means **there was nobody to ask**, and `native_denied` means **the user was asked and refused** — they are different facts.
 
-### 3.5. 멱등성 — `(origin, commandId)`
+### 3.5. Idempotency — `(origin, commandId)`
 
-- 앱은 명령을 **영속 저장한 뒤 수락**하고, 그 다음에 실행한다. 중복 제거 저장소는 재시작 후에도 남는다.
-- 같은 `(origin, commandId)` 가 다시 오면 **다시 실행하지 않고 기록된 결과를 반환**한다 — `command.accepted
-  { duplicate: true }` 또는 이미 끝났다면 기록된 `command.completed` / `command.rejected`.
-- 재전송은 **반드시 같은 `commandId`** 를 쓴다. 세션이 재협상돼 `keyGeneration`·`outer.seq` 가 달라져도 `commandId`
-  가 같으면 한 번만 실행된다.
-- 탭 구분은 `clientRequestId` 가 한다 — 결과를 요청한 탭으로 되돌리는 용도이고, **중복 제거에 쓰지 않는다.**
-- 명령 기록 보존 기간: 대화의 명령 기록은 그 대화가 있는 동안, 제어 봉투(`"-"`)의 명령 기록과 이벤트, 지워진
-  대화에 남은 기록은 **24시간**이다(앱이 시작할 때 지운다). 그 뒤 같은 `commandId` 는 새 명령으로 받는다.
+- The app **persists the command and then accepts it**, and only then executes it. The deduplication store remains after a restart.
+- If the same `(origin, commandId)` arrives again, the app **does not execute it again and returns the recorded result** — `command.accepted
+  { duplicate: true }`, or, if it has already finished, the recorded `command.completed` or `command.rejected`.
+- A resend **must use the same `commandId`**. Even if the session was renegotiated and `keyGeneration` and `outer.seq` changed, a command with the same `commandId`
+  runs only once.
+- Tabs are told apart by `clientRequestId` — it is for returning the result to the tab that requested it, and **it is not used for deduplication.**
+- Retention period of command records: a conversation's command records last as long as that conversation exists; the command records and events of the control envelope (`"-"`) and the records left in deleted
+  conversations last **24 hours** (the app deletes them when it starts). After that, the same `commandId` is accepted as a new command.
 
----
+### 3.6. Responses — when and what comes back
 
-## 4. 안쪽 이벤트 메시지
+- The response to a `POST` is the command's **finished state** — `command.completed` (`outcome` is always `"ok"`) or `command.rejected`.
+  The app holds the response until the execution ends: while this computer's confirmation window or selection window is showing, and for `runners.ask` up to 240 seconds.
+  `command.accepted` comes back as the response only when a `commandId` that is still running is sent again (`duplicate: true`).
+- `conversation.prompt` **ends when it is handed to the runner.** The answer and the end of the turn arrive as events (§4.4).
+- The `revision` in the response is the next command's `expectedRevision`. The commands that raise `revision` are the eight `conversation.start`, `prompt`,
+  `interrupt`, `stop`, `resume`, `set-model`, `set-mode` and `set-effort`.
+- A conversation command's `command.accepted`, `command.completed` and `command.rejected` are also recorded in that conversation's event stream (§8).
 
-### 4.1. 공통 필드
-
-`type` · `conversationId`(바깥과 동일) · `generation` · `seq` · `emittedAtMs`.
-
-### 4.2. 목록 (13)
-
-| `type` | 주요 필드 | 비고 |
-|---|---|---|
-| `conversation.snapshot` | `revision`, `state`, `runnerId`, `model`, `mode`, `title`, `turns[]`, `pendingPermissionIds[]`, `pendingPermissions[]`, `truncatedBeforeSeq` · 선택 `workspaceId`·`context`·`historyBefore`·`effort` | 커서 시작점. `seq` 는 이 스냅샷이 반영한 마지막 이벤트 번호. `workspaceId` 는 시작할 때 고른 것(없으면 기본 폴더), `context` 는 `conversation.start` 에 실려 온 객체 그대로다. `title` 은 `start.title`, 없으면 `context.title`. `turns[]` 는 `turnId`, `role`, `startedAtMs`, `endedAtMs`, `text` · 선택 `parts[]`·`outcome` — `parts[]` 는 턴을 만들어진 순서대로 `{ kind: "text", text }` 와 `{ kind: "toolCall", toolUseId, name, input, inputTruncated?, ok?, source? }` 로 나눈 것. `ok` 는 결과가 기록된 호출에만 있고 결과 본문은 싣지 않는다. `source` 는 기록된 `conversation.tool-call.source` 그대로다(앱의 도구 호스트가 답한 호출만 `host`). `outcome` 은 그 턴의 `turn.ended.outcome` 이고 턴이 도는 동안에는 없다 |
-| `conversation.delta` | `turnId`, `channel`, `textDelta` | 출력 증분. 묶어서 보낼 수 있다 |
-| `conversation.tool-call` | `turnId`, `toolUseId`, `name`, `input` · 선택 `inputTruncated`·`source` | 도구 호출과 그 인자. `source: "host"` 는 앱의 도구 호스트가 답한 호출이고 `name` 은 어느 러너에서나 호스트의 도구 이름이다. 러너 자신의 도구에는 `source` 가 없다 |
-| `conversation.tool-result` | `turnId`, `toolUseId`, `ok`, `text` · 선택 `truncated` | 그 호출의 결과. `toolUseId` 로 짝을 짓는다 |
-| `turn.started` | `turnId`, `commandId`, `role`, `revision` | 어느 명령이 이 턴을 만들었는지 |
-| `turn.ended` | `turnId`, `commandId`, `outcome`, `revision` · 선택 `usage` | `outcome`: `completed`\|`interrupted`\|`failed`\|`unknown`. `usage` 의 키는 모두 선택이다 — `contextTokens`·`contextWindow`(상주 세션의 맥락 크기), `inputTokens`·`outputTokens`·`cacheReadTokens`·`cacheWriteTokens`(이 턴의 토큰, 도구 루프는 단계의 합), `costUsd`(러너가 알려 준 비용). 다른 키는 없다 |
-| `turn.unverified` | `turnId`, `reason` · 선택 `nativeSessionFound` | 앱이 CLI 시작과 완료 기록 사이에 죽어 **중단·확인 불가**인 턴. `reason` 은 현재 `app_restart` 뿐. 프롬프트 자동 재실행은 하지 않는다. `nativeSessionFound: true` 면 페이지는 **수동** 이어하기를 제안할 수 있다 |
-| `permission.requested` | `permissionId`, `turnId`, `requestHash`, `toolName`, `summary`, `options[]`, `expiresAtMs` · 선택 `native`, `questions`, `change` | CLI 원본 요청 ID 는 앱 내부에만 둔다. `change` 는 쓰기·편집 도구가 바꿀 내용이다(아래). `questions` 는 질문·보기 배열이고 페이지는 `permission.respond.answers`(질문 → 고른 보기)로 답한다. `native: true` 는 **이 컴퓨터에서만 답할 수 있는 요청**이다 — 페이지는 승인 버튼을 그리지 않고, 앱은 `permission.respond` 를 `native_confirm_required` 로 거부한다. 거짓일 때는 필드를 싣지 않는다 |
-| `permission.decided` | `permissionId`, `turnId`, `decision`, `optionId`, `decidedBy`, `commandId` | 다른 탭에 결정 상태 전파 |
-| `command.accepted` | `commandId`, `clientRequestId`, `revision`, `duplicate` | **수락이지 실행 완료가 아니다** |
-| `command.rejected` | `commandId`, `clientRequestId`, `code`, `message`, `currentRevision`, `retryable` | |
-| `command.completed` | `commandId`, `clientRequestId`, `outcome`, `revision`, `result` | 읽기 명령의 응답 본문도 여기 실린다 |
-| `runtime.error` | `code`, `message`, `fatal` · 선택 `commandId` | 특정 명령에 귀속되지 않는 실패 포함 |
-
-v1 에서 지운 이벤트(`job.progress`, `attachment.shared`, `quick.proposal`, `quick.navigate`, `quick.tool-result`,
-`quick.decided`)는 더 이상 나오지 않는다.
-
-페이지의 "전달됨" 표시는 `command.accepted` 가 아니라 HTTP 200 이고, `command.accepted` 는 "앱이 받아서 저장했다",
-`command.completed` 는 "실행이 끝났다"이다. 셋을 같은 UI 상태로 합치지 않는다.
-
-### 4.3. 순번과 스냅샷·커서
-
-- 이벤트 `seq` 는 `(origin, conversationId, generation)` 마다 **공백 없이** 증가한다. 런타임이 발급하고 저장한 뒤
-  전송한다.
-- `permission.requested.change` — 사람이 승인하기 전에 무엇이 쓰이는지 보도록 쓰기·편집 요청에 싣는다:
-  `{ tool: "edit" | "write" | "patch", path, oldText?, newText?, truncated?: true, omitted?: "binary" | "too_large" }`.
-  `edit` 는 파일 안의 `oldText` 를 `newText` 로 바꾸고, `write` 는 `newText` 가 파일 전체가 된다(`oldText` 없음).
-  `patch` 는 old/new 한 쌍으로 말할 수 없는 변경이다 — `newText` 가 unified diff(`@@ -a,b +c,d @@` 덩이, 머리 뒤의
-  말은 그 덩이가 무엇인지)이고 `oldText` 는 없다. 여러 파일이면 `path` 는 쉼표로 이은 경로들이고 파일마다 그 경로 한 줄로
-  시작한다. 글마다 UTF-8 **64 KiB** 까지 문자 경계에서 자르고 `truncated: true` 를 단다 — 말없이 자르지 않는다. 글 하나라도
-  **1 MiB** 를 넘으면 `omitted: "too_large"`, NUL 이 들어 있으면 `omitted: "binary"` 이고 두 경우 글은 싣지 않는다.
-  만드는 곳: claude 의 `Write`(`write`)·`Edit`(`edit`, `replace_all` 이면 "모든 곳" 덩이 하나의 `patch`)·`MultiEdit`(편집마다
-  "편집 k/N" 덩이의 `patch`)·`NotebookEdit`(셀의 새 내용만 — 지금 내용은 요청에 없어 "보이지 않습니다"라고 쓴 `patch`, 셀
-  지우기는 없음), ACP(gemini) 요청의 `diff` 블록 하나(`oldText` 가 있으면 `edit`, null·빈 글이면 새 파일 `write`, 블록이
-  여럿이면 없음), codex 의 파일 변경 승인(승인이 가리키는 `fileChange` 항목의 `changes` 를 파일마다 덩이로 이은 `patch`),
-  앱 도구의 미리보기(도구 호스트가 승인 전에 지금 값과 바뀔 값을 주면 `edit`, 새로 만들면 `write`). 덩이의 줄 번호는
-  편집 안에서 1 부터다(파일의 줄 번호는 요청에 없다) — codex 의 diff 만 파일의 번호다. 그 밖의 도구·러너에는 없고, 없으면
-  이전처럼 `toolName` 과 `summary` 로 그린다.
-  앱은 이것을 권한 행과 함께 봉인해 두고 스냅샷의 `pendingPermissions[]` 에도 같은 값을 싣는다. 이 컴퓨터의
-  확인 창은 이것을 보이지 않는다.
-- `pendingPermissions[]` 는 `pendingPermissionIds[]` 와 **같은 목록을 레코드로** 담는다 — `permission.requested` 와
-  같은 필드(선택 `native`·`questions`·`change` 포함). 권한이 올라간 뒤에 연 탭도 대기 중 권한을 그릴 수 있어야 한다.
-- 초기 로딩은 **스냅샷과 커서를 함께** 읽는다. `conversation.snapshot` 의 `seq` 가 곧 커서이고, 구독은
-  `GET /…/events?after=<seq>` 로 그 다음부터 받는다.
-- 받은 `seq` 에 공백이 생기면 유실이다. 재구독이 아니라 **스냅샷부터 다시 읽는다.**
-- `generation` 이 바뀌면 `seq` 는 다시 시작한다. 커서는 `(generation, seq)` 쌍으로 비교한다.
-- 보관 기간이 지나 앞부분이 잘린 대화는 스냅샷의 `truncatedBeforeSeq` 로 누락 구간을 표시한다.
-- `turns[]` 는 **모든 세대를 통틀어** 마지막 200개 이벤트로 만든다. 그보다 앞에 기록이 남아 있으면
-  `historyBefore: { generation, seq }` 가 `turns[]` 를 만든 첫 이벤트를 가리키고, 페이지는 그 앞 구간을
-  `GET /…/history?generation=&seq=` 로 한 페이지씩 읽는다. 처음까지 다 실렸으면 필드가 없다.
-- 한 턴이 페이지 경계에 걸리면 두 페이지에 같은 `turnId` 의 반쪽으로 나뉘어 오고, 페이지가 둘을 잇는다. 다만 호출의
-  결과와 턴의 끝은 경계에서 갈라지지 않는다 — 이전 페이지의 호출·턴이 더 뒤에 기록된 결과·끝을 가지면, 앱은 그
-  페이지를 만들 때 그것도 함께 접어 그 반쪽에 `ok`·`endedAtMs`·`outcome` 을 싣는다. 사이에 있는 글은 옮기지 않는다.
-
----
-
-## 5. 검증 순서 (수신자)
-
-수신자(앱·페이지 양쪽)는 **아래 순서 그대로** 검사한다. 순서가 곧 보안 속성이다.
-
-| # | 검사 | 실패 시 |
-|---|---|---|
-| 0 | (앱) 경로의 `:conversationId`·`:commandId`·`:permissionId` 와 프레임의 `binding.commandId`·`binding.clientRequestId`·`envelope.conversationId` 가 §1 의 수신 규칙에 맞는가 | 경로는 404, 프레임은 400. 어떤 행도 만들지 않고 바깥 `seq` 도 쓰지 않는다 |
-| 1 | `protocolVersion` 이 내가 지원하는 값인가 | 거부. 협상 없이 평문으로 내려가지 않는다(§7) |
-| 2 | `deploymentId` 가 **이 연결 세션에 묶인 origin** 과 같은가 | 거부. 요청 `Origin` 도 그 origin 과 정확히 같아야 한다 |
-| 3 | (명령만) `signature` 가 `CommandBinding` + `SHA-256(ciphertext)` 에 대해 검증되는가 | 거부 |
-| 4 | `expiresAtMs` 가 아직 지나지 않았는가 (단조 시계 + 여유 시간) | 거부 |
-| 5 | (명령만) `(origin, commandId)` 가 이미 처리됐는가 | **거부가 아니라** 기록된 결과 반환 |
-| 6a | `direction` 이 **수신자 자신의 역할**과 같은가 (앱은 `browser-to-device` 만, 페이지는 `device-to-browser` 만) | 거부 |
-| 6 | AEAD 로 `ciphertext` 를 연다 (키 = `keyGeneration`·`direction`, nonce = `direction‖seq`, AAD = 바깥 9필드) | 거부 |
-| 7 | 안쪽 JSON 이 `type` 별 스키마에 맞는가(ID 의 수신 규칙, `context`·`instructions` 의 한도 포함). 프레임/바깥의 `commandId`·`clientRequestId`·`conversationId`·`generation` 과 안쪽 값이 일치하는가 | 거부 |
-| 8 | `expectedRevision` 이 현재 `revision` 과 맞는가 | `command.rejected { code: "revision_conflict" }` |
-| 9 | 범위: 대화·워크스페이스·첨부·권한이 **이 origin 의 것**인가, 작업 폴더가 이 origin 의 허용 루트 안인가, `generation` 일치 | 거부 |
-
-### 6a — 방향은 발신자가 정하지 않는다
-
-키는 방향별로 2개이고 양쪽이 **둘 다** 갖고 있다. 6번에서 키를 `envelope.direction` 으로 고르면 **발신자가 어느 키로
-열릴지 고르는** 셈이 되고, 상대는 자기가 송신에 쓰는 키로 봉인된 프레임을 열게 된다. nonce 는 `u32(direction) ‖
-u64(seq)` 이고 양쪽 송신 카운터는 서로 독립이므로 그때 `(k, tag‖seq)` 하나가 서로 다른 두 평문에 쓰인다 — GCM 에서는
-평문 XOR 노출과 태그 위조다. 그래서 수신자는 **자기 역할을 고정**한다. 앱은 `crypto::frame::verify_and_open` 에
-`Direction::BrowserToDevice` 를 넘기고, 페이지는 `client.ts` 의 `openInner` 에서 `device-to-browser` 가 아닌 봉투를
-거부한다.
-
-### 상태 변경은 검증 뒤에
-
-바깥 `seq` 카운터는 세션 상태다. 3번(서명)을 통과하지 못한 프레임이 그 값을 옮기면, 위조된 `seq = u64::MAX` 한 건으로
-이후 모든 프레임이 `<= previous` 가 되어 세션이 영구히 막힌다. 그래서 라우트는 `peek_inbound_seq` 로 **묻고**,
-`verify_and_open` 이 `Ok` 를 돌려준 뒤에만 `commit_inbound_seq` 로 **확정**한다. 0번에서 떨어진 프레임도 이 카운터에
-닿지 않는다.
-
-### 서명이 복호화보다 앞인 이유
-
-서명 페이로드가 **평문이 아니라 `SHA-256(ciphertext)`** 을 덮기 때문에, 서명 검증에 복호화가 필요 없다.
-
-1. **위조 봉투가 AEAD 에 닿지 않는다.** 다른 대화의 암호문을 옮겨 붙인 봉투는 서명 단계에서 끝난다.
-2. **비용이 싼 검사가 먼저다.**
-3. **거부 사유가 정확해진다.** 서명 뒤에 복호화가 실패하면 위조가 아니라 키 세대 불일치이므로 재협상으로 대응할 수 있다.
-
-만료(4)와 중복 제거(5)가 복호화(6)보다 앞인 것도 같은 이유다 — 둘 다 서명이 덮는 값만 보면 된다.
-
----
-
-## 6. (지움)
-
-v1 의 §6 "서버 중계 경계"는 지웠다. v2 에는 서버를 거치는 경로가 없다 — 원격 서버 화면(T3)은 같은 봉투를 루프백
-대신 인증된 연결로 나르며, 그 계약은 그 단계가 이 문서에 더한다. 절 번호는 다른 문서의 참조를 위해 남긴다.
-
----
-
-## 7. 버전 규칙
-
-- **바이트 배치가 바뀌면 `protocolVersion` 을 올린다.** 전사본·AAD·nonce·서명 페이로드의 필드 추가·삭제·순서 변경·
-  타입 변경이 여기 해당한다.
-- `type` 추가·삭제, 필수 필드 추가, 기존 필드의 의미 변경도 올린다. v1 → v2 가 이 경우다: 명령·이벤트를 지우고
-  `conversation.start`·`workspace.register-root` 의 필드를 바꿨다. 바이트 배치는 그대로이고 AAD 의 버전 바이트만 달라진다.
-- 안쪽 메시지에 **선택 필드를 더하는 것**은 버전을 올리지 않는다. 수신자는 모르는 필드를 무시한다.
-- **벡터.** `app/spike/crypto/vectors.json` 은 v1 그대로 두고(바이트 단위로 바뀌지 않는다), 그 봉투 사례 8개를 v2
-  헤더로 다시 만든 것이 `vectors-v2.json` 이다. `node app/spike/crypto/gen-v2-envelope-cases.mjs` 가 먼저 v1 사례를
-  재현하고(어긋나면 실패) 그다음 v2 파일을 쓴다. `--check` 는 쓰지 않고 비교만 한다. 양쪽 구현은 두 파일 모두를 재현한다.
-- 양쪽은 지원 버전을 **목록으로 광고**한다 — 앱은 `capabilities.get`·`GET /v1/capabilities` 의
-  `protocolVersions: [2]`, 단독버전 서버는 `/.well-known/<slug>-agent.json` 의 `protocolVersions: [2]`.
-- 페이지와 앱은 **교집합의 최대값**을 고른다. 교집합이 비면 **연결하지 않는다.** 이유와 각자의 버전을 화면에 표시한다.
-- **평문으로 내려가지 않는다.** 버전 불일치·구버전 상대·네트워크 오류 어느 경우에도 업무 데이터를 암호화 없이 보내지
-  않는다. 버전 낮추기 협상도 없다 — 협상 메시지는 암호화 밖에 있으므로 "상대가 v1 밖에 못 한다더라"는 주장만으로
-  보호 수준을 낮추면 다운그레이드 공격이 된다. 앱은 v1 봉투를 거부한다.
-- 이 프로토콜과 AG-UI 의 대응은 [`docs/public/protocol-ag-ui-mapping.md`](../docs/public/protocol-ag-ui-mapping.md) 에 있다. 대응표일
-  뿐 채택이 아니다.
-
-## 8. 루프백 읽기 경로의 응답 본문
-
-읽기 경로(`GET`)의 응답은 **봉투 하나**이고, 그 평문은 이벤트가 아니라 결과 객체다. 쓰기 경로(`POST`)의 응답 평문은
-§4 의 `command.*` 이벤트 그대로다. 세션에 묶인 모든 요청은 **`X-Agent-Session`** 헤더를 가진다.
-
-| 경로 | 평문 |
+| Command | `command.completed.result` |
 |---|---|
-| `GET /v1/capabilities` | `{ protocolVersions: [2], appVersion, features: { <feature>: "direct" \| "native" \| "unsupported" }, deploymentId, deviceId }` — `features` 는 `fixtures/capabilities/capabilities.json` 의 14행 — P4 가 `tools`(`direct`)·`accounts`(`native`)를 더했다 |
-| `GET /v1/workspaces` | `{ workspaces: [ { workspaceId, key, defaultRunnerId, defaultModel, defaultEffort, hasRoot, registeredAt, root? } ] }` — `workspace.list` 과 같은 본문. 그 origin 의 워크스페이스만. `root` 는 이 컴퓨터의 화면에만 |
-| `GET /v1/conversations` | `{ conversations: [ { conversationId, revision, generation, updatedAt, lastSeq, runnerId, model, mode, title, state, workspaceId?, effort?, context? } ] }` — 그 origin 의 대화만. `lastSeq` 는 `state` 가 반영한 현재 세대의 마지막 이벤트 번호(없으면 `-1`)로, 기록을 다시 읽는 페이지가 이미 반영된 이벤트를 가른다. `effort` 는 `conversation.set-effort` 로 고른 값이 있을 때만, `title` 은 스냅샷과 같다(없으면 `null`) |
-| `GET /v1/conversations/:id` | `{ snapshot: <conversation.snapshot 이벤트>, cursor }` — `cursor: -1` 은 기록 없음 |
-| `GET /v1/conversations/:id/events?after=<seq>[&wait=<초>]` | `{ events: [ <이벤트>… ], cursor, generation }` — 최대 25초 롱폴, 없으면 `events: []`. `after` 생략 또는 `-1` 은 처음부터. `wait` 는 기다림을 줄인다 — `0` 은 즉시 답, 생략·해석 불가는 25초, 25초보다 길게는 안 된다 |
-| `GET /v1/conversations/:id/history?generation=<g>&seq=<s>` | `{ turns: [ <turns[] 와 같은 모양>… ], before }` — `(g, s)` 앞의 200개 이벤트로 만든 턴. `before` 는 그다음 페이지의 커서, 처음에 닿으면 `null` |
-| `POST /v1/conversations/:id/commands` | 기록된 `command.accepted \| rejected \| completed` |
-| `POST /v1/conversations/:id/attachments` | 위와 같음. **`attachment.put` 전용 경로** — 본문 상한만 1 MiB 이고 다른 명령이 오면 거부한다 |
-| `POST /v1/conversations/:id/permissions/:permissionId/respond` | 위와 같음 |
-| `GET /v1/commands/:commandId` | `{ commandId, state: "unknown" \| "accepted" \| "done" \| "unverified", conversationId?, event }` — 그 명령이 어떻게 됐는지. `event` 는 기록된 `command.completed \| rejected` 이고, 결과가 아직 없으면 `null` |
+| `conversation.start` | `{ state }` — `"running"` for a resident session, `"idle"` for the one-shot path. The conversation's actual state is the snapshot's `state` |
+| `conversation.prompt` | `{ delivered: true }` for a resident session, `{ accepted: true, turnId }` for the one-shot path |
+| `conversation.interrupt` | `{ interrupted }` — `false` if no turn is running on the one-shot path |
+| `conversation.stop` | `{ stopped: true }` |
+| `conversation.resume` | `{ state }` — only this value has a **capital first letter**: `"Starting"`, `"Idle"`, `"Running"`, `"Exited"`, `"Failed"` |
+| `conversation.set-model` · `set-mode` · `set-effort` | `{ model }` · `{ mode }` · `{ effort }` — the value received (for `effort`, the value with leading and trailing whitespace trimmed) |
+| `conversation.remove` | `{ removed: true }` |
+| `permission.respond` | `{ decision }` |
 
-이벤트 소켓(`GET /v1/ws`)은 없다. 대화가 여럿이면 롱폴을 붙잡을 대화(지켜보는 창·실행 중·방금 명령을 보낸 대화)를
-3개 이하로 두고 나머지는 `wait=0` 으로 묻는다 — 브라우저는 루프백에 HTTP/1.1 연결을 6개만 연다.
+The `result` of every other command is given in each item of §3.2 and in the table of §8.
 
-`GET /v1/commands/:commandId` 는 **수신 확인이 유실됐을 때만** 쓴다 — 명령 상태를 먼저 조회하고, 재전송하더라도 같은
-명령 ID 를 쓴다. 이 경로는 **아무것도 예약하지 않는다.** §5 5단계의 `(origin, commandId)` 예약은 진짜 전달만 하고,
-조회가 행을 만들면 뒤이어 도착한 진짜 전달이 그 행 때문에 `unverified_after_restart` 로 거부된다. `accepted`(이 앱이
-지금 실행 중)에는 결과가 없으므로 `event` 는 `null` 이다.
+**Fields that must be present but that the app does not read.** `runnerId` and `resumeFromEventSeq` of `conversation.resume`, `turnId` and `reason` of `conversation.interrupt`,
+and `reason` of `conversation.stop`. If they are missing, decoding refuses the command (§7), so send a value in the correct format.
+`interrupt` stops the turn that is running in that conversation now, whatever the `turnId` is, and `resume` brings that conversation's session up again
+(`runnerId` cannot change the runner).
 
-업로드 경로가 따로 있는 이유는 **본문 상한**뿐이다. 명령의 `type` 은 암호문 안에 있어서 본문을 읽기 전에는 알 수
-없으므로, `/commands` 의 상한(64 KiB)을 올리면 모든 명령의 상한을 올리는 것이 된다. 프레임·서명·중복 제거·소유권
-검사는 `/commands` 와 완전히 같다.
+### 3.7. The values of `mode`, `effort` and `model`
 
-다른 origin 의 대화 ID 는 `GET` 세 경로에서 404, `POST …/commands` 에서는 기록 가능한 `command.rejected { code:
-"scope" }` 다(`conversation.start` 가 아직 없는 대화 ID 를 정당하게 쓰기 때문에 사전 404 를 둘 수 없다). 경로의 ID 가
-§1 의 수신 규칙에 맞지 않으면 404 다.
+All three are strings that the app passes to the runner as they are. A value that starts with `-` or has a control character is refused with `runtime_error`
+(the same holds for `model`, `models[]`, `defaultEffort` and `defaultMode` of `runners.add` and `runners.update`, for `defaultModel` and
+`defaultEffort` of `workspace.set-defaults`, and for `model` and `effort` of `runners.ask`) — these values become option values of the CLI.
 
-거부 코드(v2 에서 앱이 쓰는 것): `revision_conflict` · `stale_generation` · `scope` · `unverified_after_restart` ·
-`storage_unavailable` · `no_conversation` · `preempted` · `lease_inactive` · `paused` ·
-`permission_already_decided` · `permission_not_found` · `permission_request_mismatch` · `permission_option_unknown` ·
-`workspace_not_found` · `native_confirm_required` · `native_denied` · `secret_store_unavailable` · `runner_not_found` ·
-`attachment_limit` · `attachment_checksum_mismatch` · `attachment_not_found` · `model_error` · `runtime_error` ·
-(P4) `ask_runner_unsupported` · `ask_busy` · `ask_too_large` · `runner_required` · `model_not_allowed` ·
-`runner_changed` · `tools_unsupported` · `attachment_unsupported` · `account_dir_unavailable` ·
-`instructions_unsupported` · `account_native_only`.
+**`mode`** — the app sorts names into grades only. Whether the runner knows the name is the runner's business.
 
-- `secret_store_unavailable` 은 보호 저장소가 비밀 값을 받지 않아 **아무것도 쓰지 않았다**는 뜻이다(평문 대체 없음).
-- `lease_inactive` 는 지금 내는 곳이 없다 — 임대 검사 이음매를 지키는 테스트가 쓰고, 원격 서버 연결(T3)이 다시 쓴다.
-- `model_error` 는 단발 경로의 모델 호출이 실패했다는 뜻이다(v1 의 `quick_model_error`).
-- `runner_changed` 는 대화를 시작한 뒤 러너가 고쳐져 저장된 실행 경로(상주·단발)와 맞지 않게 된 것이다 — 앱은 경로를
-  조용히 바꾸지 않는다. `tools_unsupported` 는 `tools: "on"` 인 계정의 서버가 도구 선언을 거절했다는 뜻이다.
-- `storage_full` 은 지웠다 — 내던 곳이 중계 서버로 보낼 봉투의 대기열(outbox)이었고 v2 에는 그 대기열이 없다.
-- v1 의 `not_routed_yet`·`permission_expired`·`draft_not_found`·`task_not_allowed`·`branch_name_invalid`·
-  `path_outside_workspace`·`job_not_found`·`target_mismatch` 와 `quick_*` 코드는 더 이상 나오지 않는다.
+| `mode` | What the page must have |
+|---|---|
+| `""` · `default` · `plan` | Nothing |
+| `acceptEdits` · `autoEdit` | The write approval of that conversation. The app's own screen (`app://bundled`) starts with it; any other origin goes through this computer's confirmation window (§3.4) |
+| Every other name — `bypassPermissions`, `dontAsk`, `auto`, and **a name the app does not know** | This computer's confirmation window. Only a mode chosen in the app's own screen is accepted without a window |
+
+- The spelling decides the grade. A wrong name such as `accept-edits` is treated as the bottom row.
+- If the confirmation window refuses, the same request from that origin gets `native_denied` for 60 seconds without a window.
+- For a conversation on the one-shot path, `set-mode` is narrow: an HTTP runner accepts only `""`, `default`, `plan` and `bypassPermissions`, and a one-shot CLI runner
+  accepts nothing (`runtime_error`).
+- A mode that can be accepted only by bringing the session up again changes only when the session is resting (`idle`). Otherwise the code is `runtime_error` with
+  `retryable: true` — send it with a new `commandId` after the turn ends.
+
+**`effort`** — decided by the runner's `protocol` (§3.2, Runners). An empty string is the runner's default.
+
+| `protocol` | Values of `conversation.set-effort` |
+|---|---|
+| `stream-json` | `low` · `medium` · `high` · `xhigh` · `max` |
+| `app-server` | `low` · `medium` · `high` · `xhigh` |
+| `acp` | None — if the session is alive, `runtime_error` |
+
+The app passes the value of `set-effort` on without checking it against this list. The list is used only to filter the default (`defaultEffort`).
+
+**`model`** — `conversation.set-model` is accepted in a live session only by a `stream-json` runner (any other protocol gives
+`runtime_error`). If there is no session, the app stores it as the value for the next run.
+
+---
+
+## 4. Inner event messages
+
+### 4.1. Common fields
+
+`type` · `conversationId` (the same as the outer one) · `generation` · `seq` · `emittedAtMs`.
+
+### 4.2. The list (13)
+
+| `type` | Main fields | Notes |
+|---|---|---|
+| `conversation.snapshot` | `revision`, `state`, `runnerId`, `model`, `mode`, `title`, `turns[]`, `pendingPermissionIds[]`, `pendingPermissions[]`, `truncatedBeforeSeq` · optional `workspaceId`, `context`, `historyBefore`, `effort` | The start point of the cursor. `seq` is the number of the last event that this snapshot reflects. `workspaceId` is the one chosen at start (the default folder if none), and `context` is exactly the object that came in `conversation.start`. `title` is `start.title`, or `context.title` if there is none. `turns[]` holds `turnId`, `role`, `startedAtMs`, `endedAtMs`, `text` · optional `parts[]`, `outcome` — `parts[]` splits the turn, in the order it was made, into `{ kind: "text", text }` and `{ kind: "toolCall", toolUseId, name, input, inputTruncated?, ok?, source? }`. `ok` is present only on a call whose result was recorded, and the result body is not included. `source` is exactly the recorded `conversation.tool-call.source` (only a call that the app's tool host answered has `host`). `outcome` is that turn's `turn.ended.outcome` and is absent while the turn is running |
+| `conversation.delta` | `turnId`, `channel`, `textDelta` | An output increment. Deltas may be sent batched. `channel` is `user`, `assistant`, `thought` or `system` (§4.4) |
+| `conversation.tool-call` | `turnId`, `toolUseId`, `name`, `input` · optional `inputTruncated`, `source` | A tool call and its arguments. `source: "host"` is a call that the app's tool host answered, and its `name` is the host's tool name on every runner. A runner's own tools have no `source` |
+| `conversation.tool-result` | `turnId`, `toolUseId`, `ok`, `text` · optional `truncated` | The result of that call. It is paired by `toolUseId` |
+| `turn.started` | `turnId`, `commandId`, `role`, `revision` | Which command made this turn. `role` is always `assistant` — the user's text has no such event (§4.4) |
+| `turn.ended` | `turnId`, `commandId`, `outcome`, `revision` · optional `usage` | `outcome`: `completed`\|`interrupted`\|`failed`\|`unknown`. Only the one-shot path emits `interrupted` — a turn of a resident session ends with one of `completed`, `failed` and `unknown` even when it was stopped (§4.4). Every key of `usage` is optional — `contextTokens` and `contextWindow` (the context size of a resident session), `inputTokens`, `outputTokens`, `cacheReadTokens` and `cacheWriteTokens` (the tokens of this turn; for a tool loop, the sum of the steps), and `costUsd` (the cost the runner reported). There are no other keys |
+| `turn.unverified` | `turnId`, `reason` · optional `nativeSessionFound` | A turn that is **interrupted and cannot be confirmed** because the app died between the CLI's start and the record of its completion. `reason` is currently only `app_restart`. The prompt is not re-run automatically. If `nativeSessionFound: true`, the page may offer a **manual** resume |
+| `permission.requested` | `permissionId`, `turnId`, `requestHash`, `toolName`, `summary`, `options[]`, `expiresAtMs` · optional `native`, `questions`, `change` | The CLI's original request ID stays inside the app. `expiresAtMs` is **always `0`**, and `0` means "no expiry" — the request stays open until it is decided or closed (§4.4). `options[]` has only `{ optionId, label }`. `change` is what a write or edit tool will change (below). `questions` is an array of questions and choices, and the page answers with `permission.respond.answers` (question → chosen choice). `native: true` is a **request that can be answered only on this computer** — the page does not draw an approve button, and the app refuses `permission.respond` with `native_confirm_required`. When it is false the field is not included |
+| `permission.decided` | `permissionId`, `turnId`, `decision`, `optionId`, `decidedBy`, `commandId` | Spreads the decided state to the other tabs. `decidedBy` is the key ID of the page that answered (`brw_…`), `"app"` if it was answered on this computer, and `"closed"` if the app closed it because nobody was left to answer — for the latter two, `commandId` is an empty string (§4.4) |
+| `command.accepted` | `commandId`, `clientRequestId`, `revision`, `duplicate` | **It is acceptance, not completion of execution** |
+| `command.rejected` | `commandId`, `clientRequestId`, `code`, `message`, `currentRevision`, `retryable` | |
+| `command.completed` | `commandId`, `clientRequestId`, `outcome`, `revision`, `result` | The response body of a read command is carried here too |
+| `runtime.error` | `code`, `message`, `fatal` · optional `commandId` | Includes failures that are not attributed to a particular command |
+
+The events removed in v1 (`job.progress`, `attachment.shared`, `quick.proposal`, `quick.navigate`, `quick.tool-result`,
+`quick.decided`) are no longer emitted.
+
+The page's "delivered" mark is HTTP 200, not `command.accepted`; `command.accepted` means "the app received and stored it",
+and `command.completed` means "the execution has finished". Do not merge the three into one UI state.
+
+### 4.3. Sequence numbers, snapshots and cursors
+
+- The event `seq` increases **with no gaps** for each `(origin, conversationId, generation)`. The runtime issues it, stores it and then
+  sends it.
+- `permission.requested.change` — it is attached to a write or edit request so that a person can see what will be written before approving:
+  `{ tool: "edit" | "write" | "patch", path, oldText?, newText?, truncated?: true, omitted?: "binary" | "too_large" }`.
+  `edit` replaces `oldText` in the file with `newText`, and for `write`, `newText` becomes the whole file (no `oldText`).
+  `patch` is a change that cannot be said as one old/new pair — `newText` is a unified diff (`@@ -a,b +c,d @@` hunks; the text after the header
+  says what the hunk is) and there is no `oldText`. With several files, `path` is the paths joined with commas, and each file starts with one line
+  of its path. Each text is cut at a character boundary at **64 KiB** of UTF-8 and marked `truncated: true` — it is never cut silently. If even one text
+  is over **1 MiB**, the field is `omitted: "too_large"`; if it contains NUL, `omitted: "binary"`; and in both cases the text is not included.
+  Where it is made: claude's `Write` (`write`), `Edit` (`edit`; with `replace_all`, a `patch` of one "all places" hunk), `MultiEdit` (a `patch` of one
+  "편집 k/N" (edit k/N) hunk per edit), and `NotebookEdit` (only the new content of the cell — the current content is not in the request, so a `patch` that says "보이지 않습니다" (cannot be shown); there is no cell
+  deletion); one `diff` block of an ACP (gemini) request (`edit` if `oldText` is present, a new-file `write` if it is null or an empty string, and none if there are
+  several blocks); codex's file-change approval (a `patch` that joins, as one hunk per file, the `changes` of the `fileChange` item that the approval points to);
+  and the preview of an app tool (`edit` if the tool host gives the current value and the new value before approval, `write` if it creates something new). The line numbers of a hunk
+  start at 1 inside the edit (the request has no line numbers of the file) — only codex's diff has the file's numbers. Other tools and runners have none, and when it is absent
+  the page draws with `toolName` and `summary` as before.
+  The app seals this together with the permission row and puts the same value in the snapshot's `pendingPermissions[]`. This computer's
+  confirmation window does not show it.
+- `pendingPermissions[]` holds **the same list as `pendingPermissionIds[]`, as records** — the same fields as `permission.requested`
+  (including the optional `native`, `questions` and `change`). A tab opened after the permission was raised must also be able to draw the waiting permission.
+- The initial load reads **the snapshot and the cursor together**. The `seq` of `conversation.snapshot` is the cursor, and the subscription
+  receives what follows it with `GET /…/events?after=<seq>`.
+- A gap in the received `seq` means loss. **Read from the snapshot again** instead of resubscribing.
+- When `generation` changes, `seq` starts again. Cursors are compared as `(generation, seq)` pairs.
+- For a conversation whose front part was cut off after the retention period, the snapshot's `truncatedBeforeSeq` marks the missing range.
+- `turns[]` is built from the last 200 events **across all generations**. If records remain before that,
+  `historyBefore: { generation, seq }` points to the first event that `turns[]` was built from, and the page reads the range before it
+  one page at a time with `GET /…/history?generation=&seq=`. If everything up to the beginning is included, the field is absent.
+- If a turn crosses a page boundary, it comes as two halves with the same `turnId` on two pages, and the page joins them. But the result of a call
+  and the end of a turn are not split at the boundary — if a call or turn on the earlier page has a result or end recorded later, the app
+  folds that in too when it builds that page, and puts `ok`, `endedAtMs` and `outcome` on that half. It does not move the text that lies between.
+
+### 4.4. The flow of one conversation
+
+**Order.** `conversation.start` (response: §3.6) → read the snapshot to get `generation`, `revision` and the cursor → hold on to `events?after=` →
+`conversation.prompt` → receive the answer as events → `turn.ended`.
+
+**Generation (`generation`).**
+
+- The `generation` of `conversation.start` is not checked. A conversation is created with generation `max(the value sent, 1)` — even if you send `0`, it is 1.
+- After the start, **read the snapshot's `generation`** and send that value. The responses of the list (`GET /v1/conversations`) and of `events` also give
+  the current value.
+- Every conversation command other than `start` and `resume` must **exactly equal** the current generation — including `permission.respond` and that conversation's
+  `attachment.*`. If it differs, the code is `stale_generation`.
+- `conversation.resume` sends the generation it opens. If it is lower than the current value the code is `stale_generation`; otherwise the app sets the generation to
+  `max(current value, value sent)` — to open a new generation, send `current value + 1`. The generation is moved before execution, so even if `resume` is
+  refused, it may already have moved. Read the snapshot again after the response.
+- The app raises it by itself in one case: after a restarted app records `turn.unverified` for a turn whose end it could not confirm, it adds 1.
+
+**Turns.**
+
+| What | Event |
+|---|---|
+| The user's text | One `conversation.delta { channel: "user", turnId: <the commandId of that prompt>, textDelta: <the text sent> }`. There is no `turn.started` or `turn.ended` |
+| Start of the answer | `turn.started { turnId, commandId: <the commandId of that prompt>, role: "assistant" }` |
+| The answer | `conversation.delta` (`assistant`, `thought`, `system`), `conversation.tool-call` and `conversation.tool-result` — they carry the answer's `turnId`. A `permission.requested` may come between them |
+| End of the answer | `turn.ended { outcome }` |
+
+- `channel`: `user` is the user's text, `assistant` is the answer, `thought` is a fragment of thinking (currently only an `acp` runner emits it), and `system` is
+  a line that the CLI printed that is not JSON (diagnostic output).
+- `outcome`: for a resident session, `completed` when the session returns to the resting state (also for a stopped turn), `failed` if it fails, and
+  `unknown` if the process disappears. The one-shot path gives `completed` or `failed`, and `interrupted` if it is stopped.
+- Output that a resident session emits outside a turn comes as a `conversation.delta` whose `turnId` is an empty string.
+- For a failed turn, a `runtime.error { code, message, commandId }` comes before `turn.ended` (one-shot path).
+- A conversation on the one-shot path has one turn at a time. A `conversation.prompt` that arrives before the previous turn ends is `preempted`.
+
+**State (`state`).** The `state` in the snapshot and the list is one of the following. If a live session exists, its value wins.
+
+| Value | Where it comes from |
+|---|---|
+| `starting` · `idle` · `running` · `exited` · `failed` | That conversation's resident session |
+| `new` · `running` · `awaiting_permission` · `failed` · `idle` | When there is no session, the last event of the record: none → `new`, `command.accepted`, `turn.started`, `conversation.delta` → `running`, `permission.requested` → `awaiting_permission`, `runtime.error` → `failed`, anything else → `idle` |
+| `unknown` | In the list only — the state could not be read |
+
+**Permission requests.**
+
+- A request does not expire (`expiresAtMs: 0`). Someone answers it (`permission.decided`), or the app closes it when nobody is left to answer —
+  when the session becomes `idle`, `exited` or `failed`, all open requests of that conversation are closed with `permission.decided { decision: "deny", optionId: "",
+  decidedBy: "closed", commandId: "" }`.
+- `permission.respond` returns `permissionId`, `requestHash` and `turnId` exactly as received in the request, and `optionId` must be one
+  in `options[]`. `options[]` has no kind, and **`decision` is not checked against `optionId`** —
+  the page says allow or deny with `decision`. If a deny choice is picked, send `decision: "deny"`.
+- Approval of a write or execute tool (`decision: "allow"`) needs that conversation's write approval (the same as the middle row of §3.7) — if there is none,
+  the app shows this computer's confirmation window. A denial works everywhere.
+
+---
+
+## 5. Validation order (receiver)
+
+The receiver (both the app and the page) checks **in exactly the order below**. The order is itself a security property.
+
+| # | Check | On failure |
+|---|---|---|
+| 0 | (app) Do the path's `:conversationId`, `:commandId` and `:permissionId` and the frame's `binding.commandId`, `binding.clientRequestId` and `envelope.conversationId` follow the receiving rules of §1? | 404 for a path, 400 for a frame. No row is created and the outer `seq` is not used |
+| 1 | Is `protocolVersion` a value I support? | Refusal. It never falls back to plaintext without negotiation (§7) |
+| 2 | Is `deploymentId` the same as the **origin bound to this connection session**? | Refusal. The request's `Origin` must also be exactly the same as that origin |
+| 3 | (commands only) Does `signature` verify against `CommandBinding` + `SHA-256(ciphertext)`? | Refusal |
+| 4 | Has `expiresAtMs` not yet passed? (monotonic clock + margin) | Refusal |
+| 5 | (commands only) Has `(origin, commandId)` already been processed? | **Not a refusal** — the recorded result is returned |
+| 6a | Is `direction` the same as the **receiver's own role**? (the app accepts only `browser-to-device`, the page only `device-to-browser`) | Refusal |
+| 6 | Open `ciphertext` with AEAD (key = `keyGeneration` and `direction`, nonce = `direction‖seq`, AAD = the 9 outer fields) | Refusal |
+| 7 | Does the inner JSON match the schema for its `type` (including the receiving rules for IDs and the limits of `context` and `instructions`)? Do the frame/outer `commandId`, `clientRequestId`, `conversationId` and `generation` match the inner values? | Refusal |
+| 8 | Does `expectedRevision` match the current `revision`? | `command.rejected { code: "revision_conflict" }` |
+| 9 | Scope: do the conversation, workspace, attachment and permission **belong to this origin**; is the work folder inside this origin's allowed roots; does `generation` match | Refusal |
+
+### 6a — The sender does not choose the direction
+
+There are 2 keys, one per direction, and both sides hold **both**. If step 6 picked the key by `envelope.direction`, **the sender would choose
+which key opens the frame**, and the other side would end up opening a frame sealed with the key that it uses for sending. The nonce is `u32(direction) ‖
+u64(seq)` and the two send counters are independent of each other, so in that case one `(k, tag‖seq)` would be used for two different plaintexts — with GCM that is
+exposure of the plaintext XOR and forgery of the tag. So the receiver **fixes its own role**. The app passes `Direction::BrowserToDevice` to `crypto::frame::verify_and_open`, and the page
+rejects any envelope that is not `device-to-browser` in `openInner` of `client.ts`.
+
+### State changes come after validation
+
+The outer `seq` counter is session state. If a frame that did not pass step 3 (signature) could move that value, one forged `seq = u64::MAX` would make
+every later frame `<= previous`, and the session would be blocked permanently. So the route **reserves** that value with `reserve_inbound_seq` (it refuses it if the value is at most
+a value already accepted, or if another frame holds it) and **commits** it with `SeqReservation::commit` only after `verify_and_open` returns `Ok` and the execution
+has ended. A frame that fails validation gives back the value it reserved. A frame that fails at step 0 does not touch this counter either.
+
+### How the app signals a refusal
+
+The app answers step 0 with a 404 for a path and a 400 for a frame, and answers the outer `seq` check and steps 1 to 7 (except 5) with a **403 with no body** — it does not say
+which check failed (§8.2). Step 7 includes unknown fields and values over a limit (`instructions`, `context` and so on).
+Only steps 8 and 9 are answered with a sealed `command.rejected` (`revision_conflict`, `scope`, `stale_generation`, `no_conversation`).
+
+### Why the signature comes before decryption
+
+Because the signature payload covers **`SHA-256(ciphertext)`, not the plaintext**, verifying the signature does not need decryption.
+
+1. **A forged envelope never reaches AEAD.** An envelope made by moving the ciphertext of another conversation ends at the signature step.
+2. **The cheaper check comes first.**
+3. **The reason for a refusal becomes exact.** If decryption fails after the signature passed, it is a key generation mismatch and not a forgery, so renegotiation can be the response.
+
+Expiry (4) and deduplication (5) come before decryption (6) for the same reason — both need to look only at values the signature covers.
+
+---
+
+## 6. (removed)
+
+Section 6 of v1, "The server relay boundary", was removed. In v2 there is no path through a server — the remote server screen (T3) carries the same envelope
+over an authenticated connection instead of loopback, and the contract for that is added to this document by that phase. The section number is kept so that
+references from other documents still work.
+
+---
+
+## 7. Version rules
+
+- **If the byte layout changes, raise `protocolVersion`.** Adding, deleting, reordering or retyping a field of the transcript, the AAD, the nonce or the signature payload
+  falls under this.
+- Adding or deleting a `type`, adding a required field, and changing the meaning of an existing field also raise it. v1 → v2 was this case: commands and events were deleted
+  and the fields of `conversation.start` and `workspace.register-root` were changed. The byte layout stays the same and only the version byte of the AAD differs.
+- **Adding an optional field** to an inner message does not raise the version. The receiving side's rule differs by direction.
+  - **Events and response bodies (app → page)**: the page ignores fields it does not know.
+  - **Commands (page → app)**: the app **refuses if there is even one unknown field** — for an inner command and for objects inside it such as `runner` and `context`, it is a
+    403 with no body; for a frame (`binding`, `envelope`) and a handshake body, it is a 400. Which field caused it cannot be
+    read (§8.2). Before sending a new optional field, first check with `features` and `commands` of `capabilities.get` whether the app knows it.
+- **Vectors.** `app/spike/crypto/vectors.json` is left as v1 (it does not change byte for byte), and `vectors-v2.json` is those 8 envelope cases rebuilt with the v2
+  header. `node app/spike/crypto/gen-v2-envelope-cases.mjs` first reproduces the v1 cases (it fails if they differ) and then writes the v2 file. `--check` does not write and only compares. Both implementations reproduce both files.
+- Both sides **advertise the versions they support as a list** — the app with `protocolVersions: [2]` of `capabilities.get` and `GET /v1/capabilities`, and the standalone server with `protocolVersions: [2]` of
+  `/.well-known/<slug>-agent.json`.
+- The page and the app choose **the maximum of the intersection**. If the intersection is empty, **they do not connect.** The screen shows the reason and each side's version.
+- **It never falls back to plaintext.** In no case — version mismatch, an old peer, a network error — is business data sent without encryption. There is no downgrade negotiation either — the negotiation message is
+  outside the encryption, so lowering the protection level on the mere claim that "the other side can only do v1" would be a downgrade attack. The app refuses a v1 envelope.
+- The mapping between this protocol and AG-UI is in [`docs/public/protocol-ag-ui-mapping.md`](../docs/public/protocol-ag-ui-mapping.md). It is a mapping table
+  only, not an adoption.
+
+## 8. Response bodies of the loopback read path
+
+The response of a read path (`GET`) is **one envelope**, and its plaintext is a result object, not an event. The plaintext of a write path (`POST`) response is the `command.*` event from §4, unchanged. Every request bound to a session carries the **`X-Agent-Session`** header. Only the three paths that open a session (`/v1/health`, `/v1/connections/challenge`, `/v1/connections/open`) exchange plain JSON without a session (§8.1). Status codes of failed requests are in §8.2.
+
+| Path | Plaintext |
+|---|---|
+| `GET /v1/capabilities` | `{ protocolVersions: [2], appVersion, features: { <feature>: "direct" \| "native" \| "unsupported" }, deploymentId, deviceId }` — `features` holds the 14 rows of `fixtures/capabilities/capabilities.json`; names and meanings are in §8.3 |
+| `GET /v1/workspaces` | `{ workspaces: [ { workspaceId, key, defaultRunnerId, defaultModel, defaultEffort, hasRoot, registeredAt, root? } ] }` — the same body as `workspace.list`. Only the workspaces of that origin. `root` appears only on this computer's screen |
+| `GET /v1/conversations` | `{ conversations: [ { conversationId, revision, generation, updatedAt, lastSeq, runnerId, model, mode, title, state, workspaceId?, effort?, context? } ] }` — only the conversations of that origin. `lastSeq` is the number of the last event of the current generation that `state` reflects (`-1` if there is none); a page that rereads the record uses it to tell which events are already reflected. `effort` is present only when a value was chosen with `conversation.set-effort`; `title` is the same as in the snapshot (`null` if there is none) |
+| `GET /v1/conversations/:id` | `{ snapshot: <conversation.snapshot event>, cursor }` — `cursor: -1` means no record |
+| `GET /v1/conversations/:id/events?after=<seq>[&wait=<seconds>]` | `{ events: [ <event>… ], cursor, generation }` — long poll of up to 25 seconds; `events: []` if there are none. If `after` is omitted or `-1`, reads from the beginning. `wait` shortens the wait — `0` answers at once; omitted or unparsable means 25 seconds; it never goes beyond 25 seconds. At most **500 events** at a time — if there are more, ask again with the returned `cursor`. Only events of the current generation are returned — if the `generation` in the response differs from the cursor's, read again from the snapshot |
+| `GET /v1/conversations/:id/history?generation=<g>&seq=<s>` | `{ turns: [ <same shape as turns[]>… ], before }` — turns built from the 200 events before `(g, s)`. `before` is the cursor of the next page; `null` when the start is reached |
+| `POST /v1/conversations/:id/commands` | The recorded `command.accepted \| rejected \| completed` |
+| `POST /v1/conversations/:id/attachments` | Same as above. **A path only for `attachment.put`** — only the body limit is 1 MiB, and any other command is refused |
+| `POST /v1/conversations/:id/permissions/:permissionId/respond` | Same as above |
+| `GET /v1/commands/:commandId` | `{ commandId, state: "unknown" \| "accepted" \| "done" \| "unverified", conversationId?, event }` — what became of that command. `event` is the recorded `command.completed \| rejected`, and `null` if there is no result yet |
+
+There is no event socket (`GET /v1/ws`). When there are several conversations, keep the conversations that hold a long poll (a conversation a window is watching, a running one, or one that just sent a command) to 3 or fewer, and ask about the rest with `wait=0` — a browser opens only 6 HTTP/1.1 connections to the loopback.
+
+Use `GET /v1/commands/:commandId` **only when an acknowledgement of receipt was lost** — look up the command state first, and if you resend, use the same command ID. This path **reserves nothing.** The `(origin, commandId)` reservation in step 5 of §5 is made only by a real delivery; if a lookup created a row, a real delivery that arrived afterwards would be refused as `unverified_after_restart` because of that row. For `accepted` (this app is running it now) there is no result yet, so `event` is `null`.
+
+The only reason for the separate upload path is the **body limit**. The `type` of a command is inside the ciphertext, so it cannot be known before the body is read; raising the limit of `/commands` (64 KiB) would raise the limit of every command. Frame, signature, deduplication and ownership checks are exactly the same as for `/commands`.
+
+A conversation ID of another origin gives 404 on the three `GET` paths. On `POST …/commands` it gives a recordable `command.rejected { code: "scope" }` (a prior 404 cannot be used, because `conversation.start` legitimately uses a conversation ID that does not exist yet). If the ID in the path does not match the receiving rule of §1, the answer is 404.
+
+Rejection codes (those the app uses in v2): `revision_conflict` · `stale_generation` · `scope` · `unverified_after_restart` · `storage_unavailable` · `no_conversation` · `preempted` · `lease_inactive` · `paused` · `permission_already_decided` · `permission_not_found` · `permission_request_mismatch` · `permission_option_unknown` · `workspace_not_found` · `native_confirm_required` · `native_denied` · `secret_store_unavailable` · `runner_not_found` · `attachment_limit` · `attachment_checksum_mismatch` · `attachment_not_found` · `model_error` · `runtime_error` · (P4) `ask_runner_unsupported` · `ask_busy` · `ask_too_large` · `runner_required` · `model_not_allowed` · `runner_changed` · `tools_unsupported` · `attachment_unsupported` · `account_dir_unavailable` · `instructions_unsupported` · `account_native_only`.
+
+- `secret_store_unavailable` means the protected storage did not accept the secret value, so **nothing was written** (there is no plaintext fallback).
+- `lease_inactive` has no sender now — the test that guards the lease-check seam uses it, and the remote server connection (T3) will use it again.
+- `model_error` means the model call of the one-shot path failed (`quick_model_error` in v1).
+- `runner_changed` means that after the conversation started, the runner was edited and no longer matches the stored execution path (resident or one-shot) — the app does not change the path silently. `tools_unsupported` means the server of an account with `tools: "on"` rejected the tool declaration.
+- `storage_full` was removed — its sender was the outbox (queue) of envelopes to send to a relay server, and v2 has no such queue.
+- The v1 codes `not_routed_yet`, `permission_expired`, `draft_not_found`, `task_not_allowed`, `branch_name_invalid`, `path_outside_workspace`, `job_not_found`, `target_mismatch` and the `quick_*` codes are no longer produced.
+
+`command.rejected` is the **recorded result** of that `commandId` — sending the same ID again returns the same rejection. To try again, use a new `commandId`. `retryable: true` means "sending the same thing again later may work", and it is set only on: `revision_conflict` · `paused` · `lease_inactive` · `ask_busy` · `storage_unavailable` that happened before acceptance · `runtime_error` where the mode could not be changed because the session was not idle (§3.7). Everything else is `false`.
+
+| Code | Meaning | What to do next |
+|---|---|---|
+| `stale_generation` | The command's `generation` is not the current generation of that conversation — the conversation was started again | Reread the snapshot to get `generation` and `revision`, and if it is still needed, send it with a new `commandId` (§4.4) |
+| `scope` | The conversation is not of this origin · the page's key approval is missing · **`conversation.start` was sent with an existing conversation ID**. The three are not told apart | Do not send again. Start a new conversation with a new `conv_` ID |
+| `no_conversation` | A `conversation.*` command sent to a conversation that was never started or was removed | Reread the list. To continue, start with `conversation.start` |
+| `storage_unavailable` | The app's protected storage is closed, so it could not read or write | Send again after a while. If it continues, tell the user to check the app on this computer |
+| `preempted` | A queued command was displaced by `interrupt` or `stop` and **was not executed**. On the one-shot path, also a `prompt` that arrived before the previous turn ended | If it is still needed, send it with a new `commandId` after `turn.ended` |
+| `paused` | The user paused this origin's connection. Only commands that open a new turn (`start`, `prompt`, `resume`) are refused | Send after the user reconnects. Session requests of a paused origin also fail with HTTP 503 (§8.2) |
+| `permission_not_found` | That conversation has no request with that `permissionId` (the same answer for one of another conversation or another origin), or the tool call that was waiting for the answer has already ended | Remove that request from the screen. The source of truth for open requests is `pendingPermissions[]` in the snapshot |
+| `permission_request_mismatch` | The `requestHash` or `turnId` sent back differs from the request's | Reread that request from the snapshot and answer with the values exactly as received |
+| `permission_option_unknown` | The `optionId` is not in that request's `options[]` | Answer with an offered `optionId` |
+| `attachment_unsupported` | An attachment that runner cannot accept — `runners.ask` of an HTTP runner, a non-text file in an HTTP conversation, or attachments totalling more than 256 KiB | Remove or shrink the attachment and send again |
+| `account_dir_unavailable` | The settings folder of the managed account could not be created or checked, so the runner was not started | The page cannot fix it. Tell the user to check the account in the settings window on this computer |
+
+### 8.1. Opening a connection
+
+**Who can connect.** A session opens only with **a key created by a document inside an app window**. When a window attaches, the app approves that document's public key; the approval is only in memory and valid only while that document lives. Only the app's own screen (`app://bundled`) and the screen of the running standalone of its own can attach. A page in an ordinary browser or a process outside the app has no way to be approved, and gets 403 at `challenge`.
+
+**Normally you do not do this yourself.** `createTargetStore` of `@ari/agent-client` does all of the following. If you build it yourself, follow this order.
+
+1. IPC `agent_window_status` → `{ state: "ready" | "unavailable", reason? }`. If it is not `ready`, stop.
+2. Inside the document, create an ECDSA P-256 key pair and choose a `brw_` ID. Use it only while the document lives and do not store it.
+3. IPC `agent_window_attach { browserKeyId, browserPublicKey }` → `{ deploymentId, deviceId, loopbackPort, devicePublicJwk, browserKeyId, pairingId }`. The key is a `{ kty: "EC", crv: "P-256", x, y }` JWK.
+4. Send later `/v1` requests with IPC `agent_loopback_frame { path, method, headers, body }` → `{ status, contentType, body }`. `method` is `GET` or `POST`, `body` is JSON text, `headers` is an array of `[name, value]` pairs, and only `content-type` and `x-agent-session` are read. The app fills in `Origin` and `Host`. The same paths are also open on `127.0.0.1:<loopbackPort>` (default 27411), but a page in an app window does not use the socket.
+5. Open the session with `POST /v1/connections/challenge` and `POST /v1/connections/open` (below).
+6. Put the received `sessionId` in the `X-Agent-Session` header. The outer `seq` counts from 0 on both sides.
+
+| Path | Request | Response (plain JSON) |
+|---|---|---|
+| `GET /v1/health` | — | `{ ok: true, knowsYou }` — `knowsYou` tells whether a window is approved for this origin |
+| `POST /v1/connections/challenge` | `{ deploymentId, browserKeyId, browserAgreePublicJwk, keyGeneration }` | `{ challengeId, serverNonce, deviceAgreePublicJwk, expiresAtMs, deviceSignature }` |
+| `POST /v1/connections/open` | `{ challengeId, browserSignature }` | `{ sessionId, deploymentId, deviceId, keyGeneration, idleTimeoutMs }` |
+
+- `browserAgreePublicJwk` is a new ECDH P-256 public key used only for this handshake. `deploymentId` must be the same as the request's `Origin`.
+- `keyGeneration` must be **greater** than the value with which a session was last opened for that `(origin, browserKeyId)` (`0` the first time). Otherwise the answer is 409.
+- A challenge can be used once, for 2 minutes. `serverNonce` is 32 bytes in base64url.
+- The two signatures attach only the role differently to the same transcript. ECDSA P-256 / SHA-256, base64url of 64-byte `r ‖ s` (not DER).
+
+  ```
+  T(role) = "SITKRELAY-CONNECT-v1" ‖ role ‖ lp(deploymentId) ‖ lp(challengeId) ‖ lp(browserKeyId)
+            ‖ lp(serverNonce bytes) ‖ lp(browserAgree SEC1) ‖ lp(deviceAgree SEC1) ‖ u32(keyGeneration)
+  role    = ":device" (deviceSignature) | ":browser" (browserSignature)   — joined directly to the label, without a length prefix
+  SEC1    = uncompressed point, 65 bytes (0x04 ‖ X ‖ Y)
+  ```
+
+  The page **first verifies** `deviceSignature` with `T(":device")` and the `devicePublicJwk` from step 3, and if it does not match, it does not call `open`. Then it signs `T(":browser")` with the key from step 2 and sends the result as `browserSignature`.
+- There is one session key per direction, 32 bytes (the AES-256-GCM key of §2.1).
+
+  ```
+  ikm  = X coordinate (32 bytes) of ECDH(browserAgree private key, deviceAgree public key)
+  salt = SHA-256("SITKRELAY-HS-v1" ‖ lp(deploymentId) ‖ lp(deviceAgree SEC1) ‖ lp(browserAgree SEC1)
+                 ‖ lp(pairingId) ‖ u32(keyGeneration))
+  key  = HKDF-SHA256(ikm, salt, info, 32)
+  info = "SITKRELAY-KEY-v1:device-to-browser" | "SITKRELAY-KEY-v1:browser-to-device"
+  ```
+
+  `pairingId` comes from the response of step 3. Note that the order of the two public keys differs in the two transcripts.
+- The command signature (§2.2) is made with the key from step 2. ECDSA P-256 / SHA-256, 64-byte `r ‖ s`.
+
+  ```
+  "SITKRELAY-SIG-v1" ‖ lp(deploymentId) ‖ lp(commandId) ‖ lp(clientRequestId) ‖ lp(conversationId)
+  ‖ lp(targetDeviceId) ‖ u32(generation) ‖ u64(seq) ‖ u64(expiresAtMs) ‖ lp(SHA-256(ciphertext))
+  ```
+
+- A session ends after **15 minutes** without requests (`idleTimeoutMs`). A request after that gets 401, and a new session is opened again from step 5 with a larger `keyGeneration`. When the document changes or the window closes, both the approval and the session end — then start from step 3.
+
+The encoding of `lp` and integers is the same as in §2.1, and the source of truth at byte level is the vectors in `app/spike/crypto/`.
+
+### 8.2. HTTP failures
+
+The body of a refusal is **always empty** — the status code is the whole answer. A sealed `command.rejected` is not a failure but a 200.
+
+| Status | When | What to do |
+|---|---|---|
+| 400 | The body is not the JSON shape of that path — frame or handshake body, including unknown keys | Fix what was sent |
+| 401 | The session header is missing, the session is unknown, or it ended after 15 minutes idle | Reopen the session **once** (§8.1) and send again — reseal the command with the new key and a new `seq`, keeping the `commandId`. If 401 comes again, stop and reattach the window |
+| 403 | `Host` is not this listener · `Origin` is missing, `null`, or differs from the session's origin · the approval is gone · the conversation ID of the path and the envelope differ · the outer `seq` did not advance (§3.1) · one of steps 1–7 of §5 — signature, expiry, decryption, unknown `type` or field, a value over a limit (for example `instructions` over 32 KiB) · the key, signature or challenge of the handshake does not match | It cannot be told which. Do not send it again as it is — fix what was sent or reattach the window |
+| 404 | A path that does not exist · an ID in the path that does not match the receiving rule of §1 · a conversation of another origin on a `GET` | — |
+| 405 | The method is not one of that path | — |
+| 409 | Handshake only — an already used challenge, or a `keyGeneration` that did not advance | Start again from `challenge` with a larger `keyGeneration` |
+| 413 | The body is over the limit — **64 KiB**, only `…/attachments` **1 MiB** | Shrink or split it (an attachment chunk is up to 256 KiB) |
+| 415 | The `Content-Type` of a `POST` with a body is not `application/json` | — |
+| 429 | Requests are too frequent — per session (per origin before a session), up to 120 at once, refilling at 30 per second | Send again after a while |
+| 503 | The user paused that origin's connection · the app's protected storage is closed · (handshake) the app has no device key | Wait and send again. `GET /v1/health` still answers in the meantime |
+
+### 8.3. Feature table
+
+The values of `features` are `direct` (the page does it directly) · `native` (the page starts it and it ends in a window on this computer) · `unsupported` (this build does not have it). A name that is not in the table means that build does not have that module. `direct` means "the app implemented it", not "this page may use it" — permission is checked separately for each command.
+
+| Name | What |
+|---|---|
+| `session` | Conversation — start, prompt, interrupt, stop, start again, record |
+| `sessionDelete` | `conversation.remove` |
+| `runners` | List and check runners (`runners.*`) |
+| `runnerSecrets` | A runner's environment variables and stored secrets. The values never leave this computer |
+| `runnerDiscovery` | `runners.probe` |
+| `runnerAsk` | `runners.ask` |
+| `workspaces` | `workspace.*` |
+| `settings` | `settings.get`, `settings.put` |
+| `folderPick` | Folder picker window (`workspace.register-root`, `settings.pick-default-cwd`) |
+| `attachments` | `attachment.put`, `list`, `preview`, `remove` |
+| `filePick` | File picker window (`attachment.pick`) |
+| `instructions` | Applies `conversation.start.instructions` to the runner |
+| `tools` | The app's tool host — the app decides which conversation receives it |
+| `accounts` | Managed accounts (settings folder, login, usage). Only the settings window on this computer does it |
+
+**What differs per runner** is read not from the feature table but from that runner's entry in `runners.list` (§3.2 Runner).
+
+| Field | What it determines |
+|---|---|
+| `protocol` | `stream-json`, `acp` or `app-server` means a resident session; `null` means the one-shot path. The values of `effort` and whether `set-model` is possible during a session (§3.7) |
+| `tools` | Whether conversations of that runner use the app's tools — `always`, `per-model`, `opt-in`, `none` |
+| `ask` | Whether it can be used for `runners.ask` |
+| `oneshot` | The execution form of a one-shot CLI — if `unrestricted`, a confirmation window on this computer at the start and at every prompt |
+| `promptInArgv` | If `true`, it does not accept `instructions` (`instructions_unsupported`) |
+| `kind` | `cli` or `http`. An `http` runner accepts a conversation's attachments only as text (§3.2 Attachment) and accepts no attachments for `runners.ask` |

@@ -20,6 +20,6 @@
     "generation": 1,
     "issuedAtMs": 1789000074000,
     "expectedRevision": 13,
-    "mode": "accept-edits"
+    "mode": "acceptEdits"
   }
 }

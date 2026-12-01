@@ -15,11 +15,11 @@ import '@ari/agent-ui/agent-ui.css' // once, after Astryx's CSS
 
 | Export | What it is |
 |---|---|
-| `AgentChatWindow` | One conversation: header bar, transcript, permission box, composer. `aboveComposer` puts something right above the message box; `folderLabel` shows a work folder in the bar without letting it be changed; `iconPickers` draws the bar's pickers as icons alone (the value is in each one's tooltip and accessible name); `onComposerGrow(extra)` says how many CSS px taller than at rest the message box is. |
+| `AgentChatWindow` | One conversation: header bar, transcript, permission box, composer. `aboveComposer` puts something right above the message box; `folderLabel` shows a work folder in the bar without letting it be changed (`onPickFolder` and `onChooseFolder` make it a picker); the bar's pickers are always icons alone, the value in each one's tooltip and accessible name (`iconPickers` is deprecated and changes nothing); `onComposerGrow(extra)` says how many CSS px taller than at rest the message box is. |
 | `SessionList` | The list of conversations, grouped by state (needs an answer · running · idle · ended). |
 | `PermissionBox`, `AccountSettings`, `TargetStatusChip`, `Toasts` | The approval box, the account and runner settings, the connection chip, notices. |
 | `AgentLineButton` | The way into the agent from a text: hovering a line tints it and shows a button in the text's left gutter, level with the line; selecting text shows the same button level with the selection's first row. `onAsk(line)` says what was pointed at (`AgentLine = { text, element, selected }`, `text` at most `MAX_QUOTE_CHARS`). Nothing is put into the text's DOM. The gutter is the host's — see below. |
-| `AgentMiniChat` | The small chat: the conversation about one thing of the host's, as the content of a window. `topic = { id, title, context?, instructions?, workspaceId?, quote?, keepQuote? }` (`MiniChatTopic`). The conversation starts with the first message; one the store marks `lost` (removed in the conversation window) shows as not started, and the next message starts it again under the same id. Its bar has files, runner, model, thinking effort and permission mode as icons, and shows the work folder. `onGrow(extra)` asks the host's window to grow with the message box, up to 44 px (two lines). |
+| `AgentMiniChat` | The small chat: the conversation about one thing of the host's, as the content of a window. `topic = { id, title, context?, instructions?, workspaceId?, quote?, keepQuote? }` (`MiniChatTopic`). The conversation starts with the first message; one the store marks `lost` (removed in the conversation window) shows as not started, and the next message starts it again under the same id. Its bar has files, runner, model, work folder, thinking effort and permission mode as icons. `onGrow(extra)` asks the host's window to grow with the message box, up to 44 px (two lines). `onChangeFolder(choice: 'choose' \| 'default')` makes the work folder a picker — the host changes the folder and hands in a new `topic`; `folderChanging` holds sending while it does. |
 | `useAgentWorking(agent, id)` | Whether the agent is at work in that conversation (a turn running or starting, or an approval waiting) — for a host that holds still what the agent is about to rewrite. |
 | `newConversationId()` | A conversation id (`conv_` + 22 base64url characters), re-exported from `@ari/agent-client`. A host makes one once for its subject, keeps it with the subject, and names it at every call: one subject, one conversation. |
 | `AgentSide` | What a screen needs of the agent: stores to read (`sessions`, `runners`, `target`, `conversation(id)`) and actions (`start`, `send`, `respond`, `ask`, `askJson`, `transcript`, `onToolDone`, …). |
@@ -27,7 +27,15 @@ import '@ari/agent-ui/agent-ui.css' // once, after Astryx's CSS
 | `createFakeAgent(opts)` from `@ari/agent-ui/fake` | `AgentSide` in memory, for tests and the gallery. Kept out of the main entry. It knows no host: the host hands in its part — `tools` (its functions the pretend agent may call, each behind a permission prompt), `reply` (its script for a turn: a `FakeTurn` with the user's `text` and `context`, `say(text)` to stream, `call(name, args)` to call a tool, `stopped()`) and `seed` (conversations to start with). Without `reply` it answers in words only. |
 
 Hooks over the stores (`useSessions`, `useConversation`, `useTarget`, `useAsk`, `useToasts`) and
-the view-model functions behind them are exported too; `src/index.ts` is the whole list.
+the view-model functions behind them are exported too; `src/index.ts` is the whole list. Those
+hooks take `@ari/agent-client` stores (`SessionStore`, `TargetStore`, …), not `AgentSide`. A screen
+that holds an `AgentSide` reads its stores with `useStoreSnapshot`:
+
+```tsx
+const id = await agent.start({ conversationId, context, instructions }) // → the conversation's id
+await agent.send(id, text)
+const view = useStoreSnapshot(useMemo(() => agent.conversation(id), [agent, id])) // { session, items, permissions } | null
+```
 
 ## Ask the agent from a line
 
@@ -72,18 +80,20 @@ The quote leads the user's next message as a Markdown quote (`quoted()`), shows 
 box until then (up to three lines; the tooltip has all of it), and can be dropped. `context`,
 `instructions` and `workspaceId` go once, with `conversation.start`, at the first message.
 
-A conversation works in the folder it started in. A host that sets, changes or clears the folder
-of a subject that has a conversation id gives the subject a new id (the memo asks first when its
-own session list knows the conversation started). After a change the earlier conversation stays
-in the conversation window's list; after a clear its workspace is gone and it can only be read.
-The host then tells an open chat window with `openChat(topic, true)` — a *retarget*: nothing is
-opened or brought forward, and the window takes the call only while it shows the same subject
-(`context.kind` and `id`), keeping the quote it shows (the page sets `keepQuote`). A retarget that
-reaches a chat window still loading is dropped. A CLI runner works in that folder with its own
-file tools; an HTTP runner gets only the app's tools and cannot read it. Keying the folder to the
-subject (`notes/<id>`) is the host page's own rule: the app does not check workspace keys per
-window. The page neither chooses nor sends a path; the answers it gets carry the root, which the
-view model trims to its last name.
+A conversation works in the folder it started in. So a folder change gives the subject a new
+conversation id and a new workspace key together; the earlier conversation stays in the
+conversation window's list, and the folder registered under the earlier key stays registered.
+The app does this in one place for every window, `changeSubjectFolder`
+(`app/src/base/platform/subjectFolder.ts`), which keeps the id and key with the subject through the
+feature's `subject_chat` handler. The host then tells an open chat window with
+`openChat(topic, true)` — a *retarget*: nothing is opened or brought forward, and the window takes
+the call only while it shows the same subject (`context.kind` and `id`), keeping the quote it shows
+(the page sets `keepQuote`). A retarget that reaches a chat window whose page has not loaded yet
+is held (the last one) and handed over when it has. A CLI runner works in that folder with its own
+file tools; an HTTP runner gets only the app's tools and cannot read it. Keying a folder to a
+subject is the feature's own rule: the app does not check workspace keys per window. The page
+neither chooses nor sends a path; the answers it gets carry the root, which the view model trims
+to its last name.
 
 ### The gutter, and what picks a line
 
@@ -106,9 +116,9 @@ cut at `MAX_QUOTE_CHARS` code points.
 
 ### The small chat's bar
 
-`AgentMiniChat` draws `AgentChatWindow` with `iconPickers`: files, runner, model, thinking effort and
-permission mode are icons with their chosen value in short beside them, and a tooltip and accessible name
-that say what they are and what is chosen.
+`AgentMiniChat` draws `AgentChatWindow`, whose pickers are icons alone: files, runner, model, work
+folder, thinking effort and permission mode, each with a tooltip and accessible name that say what
+it is and what is chosen.
 Before the first message the choices are kept per conversation id and go into `agent.start`
 (runner, model, permission mode; a chosen effort is set with `setEffort` right after the start).
 Once the conversation exists, a pick calls `setModel`, `setEffort` or `setMode`. Files are held
@@ -118,9 +128,11 @@ anyway; a file: the text stays in the box), and a send that fails puts its text 
 conversation's box. A conversation found gone while sending (`isConversationGone` from
 `@ari/agent-client`: `scope`, `no_conversation` or a 404) is started again under its id and the
 message sent.
-The work folder is the host's choice (`topic.workspaceId`) and only shown: its name from the
-started conversation, or from `listWorkspaces()` before that; "default work folder" when the topic
-names none.
+The work folder is the host's choice (`topic.workspaceId`): its name comes from the started
+conversation, or from `listWorkspaces()` before that; "default work folder" when the topic names
+none. It is only shown unless the host passes `onChangeFolder`; then it is a picker, and a pick
+calls `onChangeFolder('choose')` (a folder to be chosen) or `onChangeFolder('default')` (back to
+the default folder).
 
 ### Growing with the message box
 
@@ -136,4 +148,5 @@ minimum height. Underneath it is `AgentChatWindow`'s `onComposerGrow`, which `Ag
 `docs/public/dev-guide-ari-base.md` §6.2, "Calling the agent from a screen": who does what from the button
 to the approved write, the three ways context reaches the agent, the conversation id a subject
 keeps and when to replace it, giving a subject a work folder (and which runners can read it), what
-a new feature window needs on the Rust side, the API tables, and the known limits.
+a new feature window needs on the Rust side, the API tables, and the known limits. §6.3 there,
+"A conversation in your own screen": holding a conversation in a page of your own.

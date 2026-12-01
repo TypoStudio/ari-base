@@ -1,8 +1,8 @@
-각 파일은 에이전트 프로토콜 v2 메시지 1건의 스키마 예시다 — `outer` 는 평문으로 오가는 봉투 메타데이터(= AAD 필드), `inner` 는 읽기 편하도록 **평문으로 적어 둔** 봉투 속 메시지이며 실제 암호문 샘플이 아니다. 필드 의미는 [`../README.md`](../README.md).
+Each file is a schema example of one agent protocol v2 message — `outer` is the envelope metadata that travels in plaintext (= the AAD fields), and `inner` is the message inside the envelope **written in plaintext** for readability; it is not a real ciphertext sample. For the meaning of the fields, see [`../README.md`](../README.md).
 
-Rust `app/src-tauri/src/base/runtime/protocol.rs` 와 TS `packages/agent-client/src/relay/protocol.ts` 의 테스트는 이 디렉터리의 **모든 파일을 빠짐없이 파싱**해야 하며, 새 메시지 유형을 더하면 fixture 도 같이 추가한다. 최상위는 유형당 한 파일 — 명령 33개, 이벤트 13개.
+The tests of Rust `app/src-tauri/src/base/runtime/protocol.rs` and TS `packages/agent-client/src/relay/protocol.ts` must **parse every file in this directory without exception**, and when a new message type is added, a fixture is added with it. The top level has one file per type — 33 commands, 13 events.
 
-`variants/` 는 최상위에 이미 fixture 가 있는 유형의 **두 번째 예시**(선택 필드를 비우거나 채운 모양)다. 최상위는 유형당 한 파일이고
-읽는 쪽이 모두 그것을 세므로 여기에 둔다. 이름은 `<type>.<보여 주는 것>.json`, 검사기와 Rust 왕복 테스트가 읽는다.
+`variants/` holds a **second example** (a shape with the optional fields emptied or filled) of a type that already has a fixture at the top level. The top level has one file per type and
+the readers count them all, so the variants are kept here. The name is `<type>.<what it shows>.json`; the checker and the Rust round-trip test read them.
 
-검사: `yarn check-fixtures` (= `node protocol/check-fixtures.mjs`)
+Check: `yarn check-fixtures` (= `node protocol/check-fixtures.mjs`)

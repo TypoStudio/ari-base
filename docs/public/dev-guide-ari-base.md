@@ -2,6 +2,7 @@
 
 > For: developers who fork this repository to build their own app. It covers what is here, how to use it, and where to put your own code.
 > Ari Base has not had its first release yet and is still changing. Where this document and the code disagree, the code is right.
+> A coding agent starts at `AGENTS.md` in the repository root: the read order, the feature checklist and the must-nots on one page, each pointing back here.
 
 ## At a glance
 
@@ -19,7 +20,7 @@
 
 ## 1. Your first fork: making your own app
 
-Run commands from the repository root (except where noted). For now the only target is **macOS**. The Windows and Linux conditional code is still there, but it has not been verified, and on Windows it has not even been compiled.
+Run commands from the repository root (except where noted). For now the only target is **macOS**. The Windows and Linux conditional code is still there. On Windows x64 the app builds and its tests run, but no person has checked the app there; Linux has not been verified at all.
 
 1. **Fork and clone.** Make a fork with Ari Base as its upstream, and clone it. Prerequisites are in §5.1.
 2. **Install.** `yarn --mutex network install --frozen-lockfile` (§5.2).
@@ -30,7 +31,7 @@ Run commands from the repository root (except where noted). For now the only tar
 5. **Replace the feature.** In every codebase, `notes/` is the sample feature and `base/` is the base. Delete `notes/`, or copy it and turn it into your own feature. Give it its name in `brand.json` `appFeature` (§6.1), fill in the Rust `AppFeature`,
    mount the screen with `mount(name, page)`, and change only the assembly points. Leave `base/` as it is (§6.2). To let the agent reach your feature, add tools.
    To call the agent from a screen, add the line button and the mini chat window (§6.2 "Calling the agent from a screen").
-6. **Check.** `yarn verify` must be green (§5.3). One of its steps, `yarn check:base`, checks that no feature names got into `base/`.
+6. **Check.** `yarn verify` must be green (§5.3). One of its steps, `yarn check:base`, checks that the sample's names did not get into `base/` — to have it look for your feature's names too, edit `NAME` in `scripts/check-base-apart.sh` (§6.2).
 7. **If needed**, turn on optional modules (§5.5). When you ship your product, follow `app/README-release.md`.
 
 ---
@@ -48,13 +49,13 @@ and the default build needs no separate web service. A product **forks** this re
 | **Conversations** (`agent`) | On the left, the conversation list ("New conversation" at the top; grouped by state — Needs reply, Running, Idle, Ended). The rest is the open conversation: a header bar (title, state, "End session"), the transcript, and below them the permission box and the composer (streaming, attachments, stop, resume). "New conversation" opens a draft: in the row under the composer you choose the agent, model, work folder, effort and permissions, and when you send the first message the conversation starts with those choices. | The menu item "Conversations" (⇧⌘A), the tray (with `tray` on). On macOS, a tab in one window with Settings |
 | **Settings** (`settings`) | Accounts and runners (detect, add, test), role and session defaults, updates | The menu (⌘,), the tray (with `tray` on), the runner guide window. On macOS, a tab in one window with Conversations |
 | **Runner guide** (`guide`) | A small window shown when no runner is usable: two or three sentences on what a runner is, "Set up a runner" (the "AI agents" section of Settings), and "Not now" | When the app starts with no runner (in front of the notes window); when you press "New conversation" in the conversations window with no runner |
-| **Mini chat window** (`chat-…`) | A conversation about one thing on the screen (one note): a title row, the transcript, the quote just above the input (up to three lines), and the permission box and composer (attachment, agent, model, effort and permissions as icons; the work folder is shown). As the input gets longer, the window grows with it, up to two lines. It is a narrow, tall (420×600) free-standing window, so you can move it outside the app's windows, and it is not a tab. There is one per note, and closing it removes it (the conversation stays) | The notes window's line button — it opens to the right of the notes window. If you call it again for a note whose window is open, that window stays where it is and comes forward; another note opens a window of its own. It is not in the menu or the tray |
+| **Mini chat window** (`chat-…`) | A conversation about one thing on the screen (one note): a title row, the transcript, the quote just above the input (up to three lines), and the permission box and composer (attachment, agent, model, work folder, effort and permissions as icons). The title row has a "New conversation" button, and the work folder icon changes the subject's folder — both go through the feature (§6.2). As the input gets longer, the window grows with it, up to two lines. It is a narrow, tall (420×600) free-standing window, so you can move it outside the app's windows, and it is not a tab. There is one per note, and closing it removes it (the conversation stays) | The notes window's line button, or the "Open conversation" button in its header — it opens to the right of the notes window. If you call it again for a note whose window is open, that window stays where it is and comes forward; another note opens a window of its own. It is not in the menu or the tray |
 | **Activity log** (`logs`) | A record of agent calls and of what the app did | The menu, the tray (with `tray` on) |
 | **Confirm window** (`confirm`) | Questions that can be answered only on this computer (approving writes and runs, bypass-type modes) | The runtime opens it |
 
-**In the notes window, the agent shows up only as the line button.** When you move the pointer over a line of a note, that line is highlighted and a button appears in the margin left of the text, at the height of that line. When you select text, the same button appears at the height of the selection's first line. Press the button, and the mini chat window (window `chat-…`) opens beside the notes window.
+**In the notes window, the agent shows up as the line button and one header button.** The header's "Open conversation" button opens the note's mini chat window with no quote. When you move the pointer over a line of a note, that line is highlighted and a button appears in the margin left of the text, at the height of that line. When you select text, the same button appears at the height of the selection's first line. Press the button, and the mini chat window (window `chat-…`) opens beside the notes window.
 The chosen line (or the selected text) shows above the message input. Then it goes in front of your message as a quote, and the agent edits the whole note as you asked (you approve writes in that window's permission box). While the agent works, that note is read-only. Both the line button and the mini chat window come from the base (§6.2).
-**One note has one conversation.** Whichever line you call it from, and even if you close and reopen the mini chat window or restart the app, the note's conversation continues in time order. That conversation is also in the conversations window's list; to start over, delete it there. The notes window (in a fork, the product's main window) has no app bar, no conversation list and no runner setup guide —
+**One note has one conversation.** Whichever line you call it from, and even if you close and reopen the mini chat window or restart the app, the note's conversation continues in time order. That conversation is also in the conversations window's list; to start over, press "New conversation" in the mini chat window (the earlier conversation stays in that list). The notes window (in a fork, the product's main window) has no app bar, no conversation list and no runner setup guide —
 those live in the agent module's windows (Conversations, Settings, Runner guide). You switch between Conversations and Settings as two tabs of one window
 (macOS — see below), and you open the notes window from the menu and the Dock icon (and the tray, with `tray` on). **If no runner is usable**, the runner guide window opens in front of the notes window at launch (one at a time; it does not block). It opens again when you press "New conversation"
 in the conversations window with no runner, and it closes by itself once a runner is usable. The conversations window shows the same guide when it is empty.
@@ -234,7 +235,7 @@ Each configuration has one command that runs all of its checks — CI also runs 
 |---|---|---|
 | Default (`modules` in `brand.json`; none in the template) | `yarn verify` | `tauri.conf.json` generation matches; screen tests, type check, build and boot test; fixtures; agent-client tests and type check; agent-ui tests; script tests; the brand check; the base/sample split check; `cargo check --all-targets` (fails on any warning); `cargo test --no-fail-fast` |
 | One module (`ARI_MODULES=localmodel`) | `ARI_MODULES=localmodel bash scripts/verify.sh` | All of the default checks with `--features localmodel` (in a separate Cargo target folder). CI runs it too, next to `servers` alone and all modules |
-| All modules (`ARI_MODULES=all`) | `yarn verify:all-modules` | All of the above with `--features servers,standalone` (in a separate Cargo target folder), plus `npm test` in `server/` and the `web/` tests |
+| All modules (`ARI_MODULES=all`) | `yarn verify:all-modules` | All of the above with `--features servers,standalone,localmodel` (in a separate Cargo target folder), plus `npm test` in `server/` and the `web/` tests |
 
 Individual commands:
 
@@ -247,7 +248,7 @@ Individual commands:
 | agent-client tests | `yarn test:relay` (= `vitest run` in `packages/agent-client`) | Covers `src/{relay,transport,stores,ask}/**/*.test.ts`. Fixtures are read from the root `protocol/fixtures`. When the computer is busy, a timing-dependent test sometimes fails — it passes when run again |
 | agent-client type check | `yarn workspace @ari/agent-client type-check` (= `tsc --noEmit`) | |
 | agent-ui tests | `yarn workspace @ari/agent-ui test` | |
-| Rust unit and integration tests | `cd app/src-tauri && cargo test --no-fail-fast` (all modules: `ARI_MODULES=all cargo test --no-fail-fast --features standalone`) | **Zero compiler warnings** (§7). Tests that belong to a module run only in configurations with that module on. The tests read `../../protocol/fixtures` and `../spike/crypto/vectors.json`. They do not touch the keychain or the app data folder — the test binaries use an in-memory secret store and temporary folders (`test-support` in `app/src-tauri/Cargo.toml`). The real-server tests of `standalone` start `server/start.js` with the `node` on `PATH` (22.13 or later) and need no install in `server/` — only `npm test` in `server/` does |
+| Rust unit and integration tests | `cd app/src-tauri && cargo test --no-fail-fast` (all modules: `ARI_MODULES=all cargo test --no-fail-fast --features servers,standalone,localmodel` — `build.rs` stops unless the features are exactly the module list; `ARI_MODULES=all node scripts/modules.mjs --features` prints the flag) | **Zero compiler warnings** (§7). Tests that belong to a module run only in configurations with that module on. The tests read `../../protocol/fixtures` and `../spike/crypto/vectors.json`. They do not touch the keychain or the app data folder — the test binaries use an in-memory secret store and temporary folders (`test-support` in `app/src-tauri/Cargo.toml`). The real-server tests of `standalone` start `server/start.js` with the `node` on `PATH` (22.13 or later) and need no install in `server/` — only `npm test` in `server/` does |
 | Optional module list | `yarn modules` (= `node scripts/modules.mjs`, `--features`, `--pages`, `--json`) | `ARI_MODULES` (`all`, `none`, a comma list) overrides `brand.json`. Its test is `node --test scripts/modules.test.mjs` (included in `yarn test:scripts`) |
 | Bundled-screen boot test | `node app/scripts/test-boot.mjs` | With production React, checks a normal render, a render failure, a child failure, an effect failure, a layout effect failure, and a failure caught by a boundary |
 | Version match check | `bash app/scripts/bump-version.sh --check` | Only checks that the three versions in `app/package.json`, `Cargo.toml` and `tauri.conf.json` are the same (writes nothing) |
@@ -320,7 +321,7 @@ make it upstream, in a general form with no product words.
 | `standaloneLabel` | Display name of the standalone tab (ko, en). Shown only with the `standalone` module | `내 컴퓨터` / `My Computer` |
 | `accounts.managedLogin` | The CLI types for which the settings window offers "Add AI agent → Manual → sign in". Add a type only after checking the provider's terms | `[]` |
 | `appFeature` | The app feature's name: its window label (`AppFeature.label`, with further windows `<name>-2`…), its page `<name>.html` and its capability file `capabilities/<name>.json`. Lowercase letters and inner hyphens, and none of the base's pages, windows or tray items. Renaming the feature starts here (§6.2 "Renaming the feature") | `notes` |
-| `modules` | The optional modules to turn on (§2.3) — `servers`, `standalone` (needs `servers`). An empty list is the default app | `[]` |
+| `modules` | The optional modules to turn on (§2.3) — `servers`, `standalone` (needs `servers`), `localmodel`. An empty list is the default app | `[]` |
 | `launch` (optional) | What opening the app means — a launch, a Dock click with no main window on screen, a second launch, the tray's "Open Window", the restart after an update. `"feature"`: the feature's window (with `servers`, also the saved server windows when none is up). `"servers"`: the server windows only — the one on screen, else the saved session, else the picker (`home`). Needs the `servers` module (`build.rs` and `scripts/modules.mjs` refuse it otherwise). The feature's window still exists and is opened from the menu unless its `AppFeature.in_menus` is `false` (§6.2) | `"feature"` (absent) |
 | `pickerAgent` (optional) | `servers` only: whether the picker (`home`) offers the agent's conversations — its "Talk to your agent" section and its Home/Agent bar. With `false`, the picker is the server list alone and does not attach to the agent; conversations stay in the Conversations window and the menu | `true` (absent) |
 
@@ -355,7 +356,7 @@ Rust `app/src-tauri/src/notes/`, screens `app/src/notes/` (tests `app/test/notes
 no `packages/*/src`, and no base capability file contains a sample name — not in imports, identifiers, windows and pages, commands, tools, table names, text or comments. The feature is handed to the base at the assembly points (below).
 `yarn check:base` (`scripts/check-base-apart.sh`, one step of `yarn verify`) enforces this. It lists every line in those folders and files where a sample name appears (forms of `note`, `notes`, `Notes`, `NOTES`, `memo`, `메모`; longer words that contain them, such as `NotebookEdit` and `useMemo`, do not count),
 and fails. Words that only look like the name ("note that …") get rewritten. A name fixed by a file format that the base does not define goes, with a reason, in `scripts/base-apart-accepted.tsv`.
-Today that file has one line (the key `notes` in the standalone package manifest, which the release script writes). For an entry whose matching line is gone, the check stops and asks you to delete the entry. The names the check looks for are the sample's (`NAME` in the script).
+Today that file has one line (the key `notes` in the standalone package manifest, which the release script writes). For an entry whose matching line is gone, the check stops and asks you to delete the entry. The names the check looks for are the sample's, hard-coded in `NAME` in the script: **your own feature's name is not checked until you put it there.** A fork replaces (or extends) the `NAME` pattern with the forms of its feature's words, and clears `scripts/base-apart-accepted.tsv` of lines that no longer match. The capability file the check leaves out follows `brand.json` `appFeature` by itself.
 
 What a fork does:
 1. In every codebase, delete `notes/`, or copy it and turn it into your own feature's folder.
@@ -365,13 +366,13 @@ What a fork does:
 5. Change only the "Assembly points" below, and leave `base/` as it is. If the base needs a change, make it upstream, in a general form with no product words (the start of §6).
 
 **Rule: a window holds its feature, plus the line button that calls the agent from that feature.** The app screen (④) reads and writes its own data with its own commands. Conversations with the agent happen in the
-mini chat window (window `chat-…` — the base's window) that the line button opens (see "Calling the agent from a screen" below). Runner settings, the conversation list and the runner guide belong to the agent module's windows (Conversations, Settings, Runner guide).
+mini chat window (window `chat-…` — the base's window) that the line button opens (see "Calling the agent from a screen" below; to hold one in your own page instead, §6.3 "A conversation in your own screen"). Runner settings, the conversation list and the runner guide belong to the agent module's windows (Conversations, Settings, Runner guide).
 The agent reaches the feature through the ③ tools, and the screen reads the result again with its own commands.
 
 | Piece | Notes file | What it does |
 |---|---|---|
 | ① Domain | `app/src-tauri/src/notes/mod.rs` | Rules and storage — `list` (with search), `get`, `add`, `update`, `delete`. Both the screen and the agent call these functions, so the rules are written here, in one place. Metadata is in the app store `agent.sqlite3` (`notes::MIGRATIONS` — v3, v4): the title and conversation id are sealed in `note_blob`, while the id, times and pin are columns. The body is an ordinary Markdown file in `Documents/AriMemo`, named `<safe title>_YYYYMMDD_HHMMSS.md` using the local creation time (a collision gets a suffix such as `_2`). A title change safely renames the file while keeping its creation time; existing ID-named files move on first read, and missing files are not recreated. The note API returns the body and `fileMissing`, not an absolute path. Search reads the files in memory. On read, a legacy sealed body is moved to a safely created file before the database copy is removed. A missing file is marked as deleted: ordinary saves do not recreate it, and the user can explicitly recreate it or delete the note. The `FEATURE` in the same file is the `AppFeature` handed to the base |
-| ② Screen commands | `app/src-tauri/src/notes/commands.rs`, name list `notes/command_names.rs` (`COMMANDS`) | The Tauri commands the window calls over IPC — `notes_list{query?}`, `notes_get`, `notes_add`, `notes_update`, `notes_delete`, `notes_set_chat{id, chatId, replace?}` (keeps the conversation id with the note — `replace` only when starting the note's conversation over). They do not take the window or the origin from the page. The name list is the feature's command group — `build.rs` reads that file and checks it against `generate_handler!`, and stops the build if a name clashes with a base command. Writes tell the other notes tabs (`tell_app_windows(…, CHANGED_EVENT)`) |
+| ② Screen commands | `app/src-tauri/src/notes/commands.rs`, name list `notes/command_names.rs` (`COMMANDS`) | The Tauri commands the window calls over IPC — `notes_list{query?}`, `notes_get`, `notes_add`, `notes_update`, `notes_delete`, `notes_set_chat{id, chatId, replace?}` (keeps the conversation id with the note — `replace` only when starting the note's conversation over), `notes_restore{id, body}` (creates a missing Markdown file again). They do not take the window or the origin from the page. The name list is the feature's command group — `build.rs` reads that file and checks it against `generate_handler!`, and stops the build if a name clashes with a base command. Writes tell the other notes tabs (`tell_app_windows(…, CHANGED_EVENT)`) |
 | ③ Tools | `app/src-tauri/src/notes/tools.rs` | The tools the agent calls — `list_notes`, `search_notes`, `read_note` (read), `add_note`, `update_note` (write). The feature provides a list of `AppTool { name, description, input_schema, write, run, preview }` as `AppFeature.tools`, and the base loads them into the in-app tool host (`runtime/toolhost/app.rs`). For `write: true`, the gate asks in the permission box every time; `preview` (optional) shows in that box what the call would change, before and after (`add_note`, `update_note` — §6.2 limits). There is no delete tool. Tool answers do not contain the screen's conversation id. When a write finishes, `notes::on_change` reports it, and `lib.rs` sends it to the feature's windows as `app-notes-changed` (`notes::CHANGED_EVENT`) |
 | ④ Window | `app/src/notes/` — the screen `Notes.tsx` and the editor; `page.tsx` (`notesPage` — how that window attaches to the agent, and how it draws); the command types `api.ts` (`Note*`, `NotesApi`); `tauri.ts` (`createTauriNotes` — `notes_*` on top of the base's `Invoke`); `fake.ts` (`createFakeNotes` — notes for the gallery and tests, and the mock agent's script); the styles `notes.css`; the entry module `main.tsx` and the page beside it, `notes.html` | List and search on the left; title and editor on the right (the Astryx rich-text editor — saved as Markdown); icon buttons in the header (work folder, pin, delete — the icons are in `app/src/notes/icons.tsx`); autosave. On `app-notes-changed` (a tool changed a note) it reads the list and the open note again. It adds the line button and calls the mini chat window (`api.openChat`). It imports only four things from `@ari/agent-ui` — `AgentLineButton`, `newConversationId`, `useAgentWorking` and `AgentLine` — and it does not draw conversations (a test enforces this). The screen receives the base's `AppApi` (`api`) and its own `NotesApi` (`notes`) separately. The mini chat window's page is the base's `app/src/base/screens/Chat.tsx` (+ `app/src/base/chat.html`, `app/src/base/chat.tsx`) |
 
@@ -381,6 +382,8 @@ The base reads it with `feature::app()` and never uses the feature's name. One o
 | Field | Notes value | What the base does with it |
 |---|---|---|
 | `label` | `"notes"` | Window label and page name — window `notes` shows the bundled `notes.html`. It is the window that opens first at launch (unless `brand.json` `launch` is `"servers"`). It must be `brand.json` `appFeature` (the crate does not compile otherwise). The base's window labels (`agent`, `settings`, `logs`, `confirm`, `guide`, `chat`, `main`, `home`, `standalone`) cannot be used (a test enforces this) |
+| `documents_folder` | `Some("AriMemo")` | A subfolder of the OS Documents folder. With `Some`, a conversation from the app's own screens that names no work folder runs there (the base creates the folder), and the default work folder set in Settings does not apply to it. With `None`, such a conversation runs in that default work folder. The sample keeps its note files in the same folder |
+| `subject_chat` | `Some(subject_chat)` | The feature's side of "one subject, one conversation" (`SubjectChatHandler`, below). The base's command `subject_chat` calls it for the mini chat window's "New conversation" button and for every work-folder change of a conversation that has a `context`. With `None` that command answers `subject_unsupported`, and those two controls only show that error |
 | `name`, `new_window` | `메모`/`Notes`, `새 메모 탭`/`New Notes Tab` | Window title (after the product name), tab title, menu item, tray item (Korean); the menu item for opening another window (⌘T) |
 | `size`, `min_size` | 960×680, 560×420 | Window size and minimum size |
 | `max_windows` | 12 | The first window plus the extra windows (`notes-2`…`notes-12`; on macOS, in the same tab group). `is_window` treats only labels the app makes as the feature's windows |
@@ -392,10 +395,80 @@ The base reads it with `feature::app()` and never uses the feature's name. One o
 | `tools` | `notes::tools::tools` | Tools for the in-app tool host — conversations from the app's own screens get them through one gate |
 | `migrations` | `notes::MIGRATIONS` | Schema steps on the store's one numbered line (below) |
 
+Every field is required: `AppFeature` has no default, so a literal that leaves one out does not compile. Copy `FEATURE` in `app/src-tauri/src/notes/mod.rs` and change the values.
+
+**Tools — `AppTool`** (`runtime/toolhost/app.rs`). `AppFeature.tools` returns the list; each tool is a name, a description, a schema function and two plain functions.
+
+```rust
+pub type RunTool = fn(&Storage, &ToolCaller<'_>, Value) -> Result<Value, String>;
+pub type PreviewTool = fn(&Storage, &Value) -> Option<ToolChange>;
+
+// app/src-tauri/src/notes/tools.rs and mod.rs
+AppTool { name: "add_note", description: "…", input_schema: super::new_note_schema, write: true, run: add_note, preview: Some(preview_add) }
+
+pub fn read_schema() -> Value {
+    json!({ "type": "object", "properties": { "id": id_schema() }, "required": ["id"], "additionalProperties": false })
+}
+
+fn add_note(storage: &Storage, _caller: &ToolCaller<'_>, args: Value) -> Result<Value, String> {
+    let new: NewNote = serde_json::from_value(args).map_err(|e| e.to_string())?;
+    let note = super::add(storage, new).map_err(said)?;
+    super::changed(); // the feature's own hook: lib.rs turns it into the windows' event
+    Ok(json!({ "note": shown(note) }))
+}
+```
+
+- `run` gets the open store, who is asking (`ToolCaller`: `origin`, `conversation_id`, `turn_id`, `path`) and arguments the gate has already checked against the schema. `Ok` is the JSON the model reads; `Err` is a sentence the model reads and may act on.
+- **The schema's root must be `"type": "object"`.** A tool whose root is anything else is not offered to any runner, and nothing fails: one log line names it. The same goes for a name outside `^[A-Za-z][A-Za-z0-9_-]{0,63}$`, a schema over 16 KiB, and a schema the gate's checker cannot load.
+- `write: true` for everything but a pure read: the gate asks in the permission box before each call. `preview` (optional) shows what the call would change (§6.2 limits).
+- **A write tool tells the windows itself.** The base does not know what a tool changed: the tool calls the feature's own hook after a write (notes: `super::changed()`, which runs what `lib.rs` set with `notes::on_change` — `tell_app_windows(…, notes::CHANGED_EVENT)`). Leave the call out and the screen keeps showing the old data.
+- `tell_app_windows(app, except, event)` drops, without an error, an event name that is not lowercase ASCII letters and `-` (no digits, no `_`, no `:`).
+
+**`subject_chat` — the conversation id and work-folder key a subject keeps** (`feature.rs`; the sample's handler is `subject_chat` in `app/src-tauri/src/notes/mod.rs`).
+
+```rust
+pub struct SubjectRef { pub kind: String, pub id: String }              // `kind` and `id` of your `context`
+pub struct SubjectChatChange {                                          // JSON: expectedChatId, chatId, workspaceKey
+    pub expected_chat_id: Option<String>,
+    pub chat_id: String,
+    pub workspace_key: String,
+}
+pub struct SubjectChat {                                                // JSON: chatId, title, workspaceKey, instructions
+    pub chat_id: Option<String>,
+    pub title: String,
+    pub workspace_key: String,
+    pub instructions: String,
+}
+pub type SubjectChatHandler = fn(&crate::storage::Storage, &SubjectRef, Option<&SubjectChatChange>) -> Result<SubjectChat, String>;
+```
+
+- **Read** (no change): answer the conversation id the record keeps (`None` if it has none), its title on one line, its work-folder key (a default when it keeps none — notes: `notes/<note id>`), and the `instructions` a conversation about it starts with.
+- **Change**: compare and swap. Refuse with `subject_chat_changed` unless the kept id equals `expected_chat_id`; check that `chat_id` is a conversation id and the key is sane; keep both with the record; tell your windows; then answer as for a read.
+- Refuse a `kind` that is not yours with `subject_unsupported`, and a missing record with `subject_not_found`. The `Err` string reaches the page as it is.
+- After a change the base turns that subject's open mini chat window to the answered conversation, with the answered `title` and `instructions` — keep the title to 1–512 characters with no control characters, or that step is skipped.
+- Callers: the page method `api.subjectChat(subject, update?)` (command `subject_chat`, group `SUBJECT_CHAT`) — answered to the feature's windows, the conversations window and the mini chat windows, each only on its own bundled page. It is not bound to the calling window's own subject.
+
 **Assembly points — where a fork makes changes.** These are the only places that call both the base and the feature (the same list is at the top of `scripts/check-base-apart.sh`).
 - `app/src-tauri/src/lib.rs` — `pub mod notes;`, `APP_FEATURE`, the feature's commands in `generate_handler!`, and the line that tells windows what a tool changed (`notes::on_change(… tell_app_windows(…, notes::CHANGED_EVENT))`).
-- `app/src-tauri/build.rs` — the feature's command-name file (`FEATURE_COMMAND_NAMES`, currently `src/notes/command_names.rs`).
-- `app/src-tauri/capabilities/<feature>.json` — the permissions given to the feature's windows (`notes`, `notes-*`): its own commands, `CHAT_NAV` (open the mini chat window), `AGENT_LOCAL` (agent connection), `SUBJECT_CHAT` (`subject_chat` — reads and changes any subject's conversation id and work-folder key; it is not bound to the window's own subject), `UI_BOOT`. The base's capability files contain no feature.
+- `app/src-tauri/build.rs` — the feature's command-name file, named twice: `FEATURE_COMMAND_NAMES` and the `include!` under it (currently `src/notes/command_names.rs`).
+- `app/src-tauri/capabilities/<feature>.json` — the permissions given to the feature's windows (`notes`, `notes-*`): its own commands, `CHAT_NAV` (open the mini chat window), `AGENT_LOCAL` (agent connection), `SUBJECT_CHAT` (`subject_chat` — reads and changes any subject's conversation id and work-folder key; it is not bound to the window's own subject), `UI_BOOT`. The base's capability files contain no feature. A permission id is `allow-` + the command name with `_` turned into `-` (`permission_of` in `command_names.rs`: `notes_set_chat` → `allow-notes-set-chat`). Copy `capabilities/notes.json` (below without its `$schema` and `description`) and replace only the feature's own commands:
+
+  ```json
+  {
+    "identifier": "notes",
+    "windows": ["notes", "notes-*"],
+    "permissions": [
+      "allow-subject-chat",
+      "allow-notes-list", "allow-notes-get", "allow-notes-add", "allow-notes-update",
+      "allow-notes-delete", "allow-notes-set-chat", "allow-notes-restore",
+      "allow-open-chat-window",
+      "allow-agent-window-status", "allow-agent-window-attach", "allow-agent-loopback-frame",
+      "allow-ui-booted"
+    ]
+  }
+  ```
+
+  A command that is registered but not granted here fails at run time with "not allowed by ACL"; `acl_tests.rs` holds the file to exactly those groups.
 - `app/src-tauri/src/acl_tests.rs` — tests that check the capability files against the command groups and gates, together with the feature (assembly level). Tests of the feature alone sit beside the feature (`src/notes/tests.rs`), and the whole store's schema is tested in `tests/app_schema.rs`.
 - The feature's page and the entry module beside it (`app/src/notes/notes.html`, `main.tsx`). The page's name is `brand.json` `appFeature`, and the Vite config looks for a file with that name in `src/base/`, and, if it is not there, in `src/<feature>/`.
 - `app/gallery/main.tsx` — puts the feature's screen in the gallery with mock data.
@@ -444,7 +517,7 @@ A page cannot choose its tool host.
 "Point at something on the screen → it goes to the agent as context → the agent edits that feature's data." The base supplies the parts of this flow:
 the line button `AgentLineButton`; the mini chat window's content `AgentMiniChat` and the window `chat-…` that shows it (command `open_chat_window`); `useAgentWorking`, which tells whether the agent is working;
 and `newConversationId`, which makes a conversation id. A fork's screen does three things: it says what the conversation is about (`context`, `instructions`); it keeps one conversation id with each subject;
-and it holds the subject still while the agent edits it. It can do one more thing: give a subject a work folder ((f) in 4 below). And it puts the line button's margin on the text's root ((b) in 4). The model to follow is `app/src/notes/Notes.tsx`, and all the code below comes from that sample.
+and it holds the subject still while the agent edits it. It can do one more thing: give a subject a work folder ((f) in 4 below). And on the Rust side it answers `AppFeature.subject_chat` for its `context.kind` ("`subject_chat`" above) — the mini chat window's "New conversation" button and every folder change call it, and fail with `subject_unsupported` without it. And it puts the line button's margin on the text's root ((b) in 4). The model to follow is `app/src/notes/Notes.tsx`, and all the code below comes from that sample.
 
 **1. At a glance**
 
@@ -505,13 +578,11 @@ and it holds the subject still while the agent edits it. It can do one more thin
   The list is also read again when the window comes to the front or gets keyboard focus. This is how the notes window learns about a conversation started in the mini chat window (so that `useAgentWorking` sees it).
 - **After the conversation is deleted** — if you delete that conversation in the conversations window, the next message starts a new conversation with the same id (the app does not block deleted ids — `a_removed_conversations_id_can_be_started_again_as_a_fresh_conversation` in `tests/m3_gaps.rs`). The id kept in the record does not need to change.
   The mini chat window shows a conversation that the store has marked as lost (`SessionSummary.lost` — the app refused with `scope` or `no_conversation`, or reading the transcript returned 404; `isConversationGone` in agent-client) as not started. The next message calls `conversation.start` with the same id, and the store clears the deleted conversation's transcript (`SessionStore.start`). If it finds out during sending that the conversation is gone, it also starts again with the same id and sends.
-- **To start over on purpose** — delete that conversation in the conversations window. The mini chat window has no "New conversation" button.
-- **When to replace the id** — a conversation works in the folder it started in. Later runs cannot carry over the agent's own resume, or the permissions given there. So to change the work folder, the screen makes a new id and keeps it with the subject.
-  Notes **always** does this when it sets, changes or clears the work folder of a note that has an id: after changing the folder, it calls `notes.setNoteChat(id, newConversationId(), true)` (`replace`).
-  It asks first only when this window's conversation list knows that the conversation has started ("Start this note’s conversation over?"). This window's list can lag behind the mini chat window's, so the id is replaced even when it did not ask.
-  There are two prompt texts. Change: the conversation so far cannot continue in the new folder, and stays in the conversations window's list. Clear: the conversation so far cannot continue, and can only be read in the conversations window's list (its work folder is gone). The earlier conversation is not deleted.
-  After keeping the new id, it turns the open mini chat window — `api.openChat(topic, true)` (`retarget`; see the table in 5 below). This does not open the window or bring it forward. The window switches to the new conversation only when it is showing the same subject (`kind` and `id` of `context`), and the quote it was showing stays.
-  `setNoteChat` called without `replace` does not change an existing id. Even if two notes tabs call it for the first time at the same moment, the one kept first stays, and the later one just gets that note back. So when calling, read the note from the store again (`notes.getNote`) and use its id.
+- **To start over on purpose** — the "New conversation" button in the mini chat window's title row (`app/src/base/screens/Chat.tsx`). It makes a new id and, for a topic with a `context`, keeps it with the subject through `api.subjectChat(subject, { expectedChatId, chatId, workspaceKey })` — so the feature must answer `AppFeature.subject_chat` for that `context.kind`, or the button shows `subject_unsupported`. The earlier conversation stays in the conversations window's list.
+- **When the id is replaced** — a conversation works in the folder it started in. Later runs cannot carry over the agent's own resume, or the permissions given there. So every work-folder change gives the subject a new id and a new work-folder key together, in one `subject_chat` change ((f) in 4 below). The base's `changeSubjectFolder` does it for the notes window, the mini chat window and the conversations window alike.
+  The notes window asks first only when its conversation list knows that the conversation has started ("Start this note’s conversation over?"). That list can lag behind the mini chat window's, so the id is replaced even when it did not ask. The earlier conversation is not deleted.
+  After the change the notes window reads the note again and turns the open mini chat window — `api.openChat(topic, true)` (`retarget`; see the table in 5 below). This does not open the window or bring it forward. The window switches to the new conversation only when it is showing the same subject (`kind` and `id` of `context`), and the quote it was showing stays. (The `subject_chat` command sends the same retarget from Rust.)
+- **Two tabs, one id** — `setNoteChat` called without `replace` does not change an existing id. Even if two notes tabs call it for the first time at the same moment, the one kept first stays, and the later one just gets that note back. So when calling, read the note from the store again (`notes.getNote`) and use its id. A `subject_chat` change is guarded the same way by `expectedChatId` (`subject_chat_changed`).
 
 **4. Putting it on your own screen**
 
@@ -575,7 +646,7 @@ The title is the window name and a line in the conversation list, so control cha
  * folder it has in `list` — read just now, as another tab or the settings window may have changed it.
  */
 const topicFor = (note: Note & { chatId: string }, list: readonly WorkspaceFolderView[]) => {
-  const folder = folderIn(list, note.id)
+  const folder = folderIn(list, note)
   // A title is one line for the window and the conversation list (a pasted tab or break is not).
   const title = (draft.title.trim() || note.title).replace(/\p{Cc}+/gu, ' ').trim() || w('메모', 'Note')
   return {
@@ -587,7 +658,7 @@ const topicFor = (note: Note & { chatId: string }, list: readonly WorkspaceFolde
   }
 }
 
-const ask = (line: AgentLine) =>
+const ask = (line?: AgentLine) =>
   void action.run(async () => {
     const shown = draft.note
     if (!shown) return
@@ -599,9 +670,11 @@ const ask = (line: AgentLine) =>
     draft.stored(note)
     if (!note.chatId) return
     const list = (await readFolders()) ?? folders
-    await api.openChat({ ...topicFor({ ...note, chatId: note.chatId }, list), ...(line.text ? { quote: line.text } : {}) })
+    await api.openChat({ ...topicFor({ ...note, chatId: note.chatId }, list), ...(line?.text ? { quote: line.text } : {}) })
   })
 ```
+
+The line button calls `ask(line)`; the header's "Open conversation" button calls `ask()` — the same conversation, with no quote.
 
 (d) **Hold it still while the agent works.** If the agent's write tool replaces the whole record (`update_note` writes the whole body), text typed on the screen in the meantime is overwritten, or it overwrites what the agent wrote.
 `useAgentWorking` is true while a turn runs in that conversation, while the conversation is starting, or while an approval is waiting. This window does not draw the conversation — it watches it over the agent connection.
@@ -629,21 +702,34 @@ const instructionsFor = (id: string, folder: boolean) =>
     : '')
 ```
 
+Your `subject_chat` handler answers the same text as `SubjectChat.instructions`: a conversation started over from the mini chat window or the conversations window (a folder change there) starts with the handler's text, not the page's. Keep the two the same (notes writes it in both `Notes.tsx` and `notes/mod.rs`).
+
 The folder sentence in the instructions is only an instruction. Changing files in the folder is done by the CLI agent's own tools, and those go through the permission box, just as in a conversation in the conversations window.
 
-(f) **Give it a work folder (optional).** Each subject can have a work folder. A note conversation’s CLI agent uses that folder when specified; otherwise it uses the OS Documents/AriMemo folder, where note bodies are stored. There is no new mechanism: register the existing work folder (`workspace.register-root{ key }`) under the subject's key.
-- **Key** — text that points at that one subject within the origin. Notes uses `notes/<note id>`. When you register, the app's folder picker opens, and the chosen folder is registered under that key — the page neither chooses nor sends the path.
-  The answers to `workspace.list` and `register-root` that a local page receives carry the root, but the view model (`WorkspaceFolderView`) keeps only the last name. So the screen deals only with the work folder's id (`wks_…`), its key, its name, and whether it has a root.
-  Tying a key to one subject is **the screen's rule** — the app (Rust) does not separate keys by window (the same as for the settings window of the same origin).
-  If the picker is closed, `registerFolder` rejects (`native_confirm_required`) or returns `null`. The app makes the key's row before it opens the picker, so cancelling the first choice leaves an empty row with no root — notes deletes it (`dropFolder(id, true)`).
-- **Find** — in `api.agent.listWorkspaces()` (`workspace.list`, only that origin's folders), the one with the same key that has a root. Read it again after the agent connection attaches, after a change, and on every call.
-- **Pass** — when calling, `workspaceId: folder.id`. The mini chat window carries it in the first message's `conversation.start`, and the app checks again that it is a folder of that origin with a root (if not, it refuses; it does not fall back to the default). The folder's name shows in the mini chat window's bar.
-- **Change, clear** — a conversation works in the folder it started in. If there is an id, keep a new id as in "When to replace the id" in 3 above (asking if needed), and turn the open mini chat window. Clearing deletes every registration under that key (`removeFolder` — `workspace.remove`). Neither is done while the agent is working (the button is off).
-- **Delete** — when the subject is deleted, the folder registration under its key is deleted too. Even if that fails, the subject stays deleted and the registration remains.
-- **What the window needs** — `folders: true` on the feature's page ("Screens" above). `registerFolder` and `removeFolder` are settings functions (`createAgentSettings`). `mount` makes the window's target (`createBundledTarget()`), shares it with the agent side (`createBundledAgent({ target })`) (so the window attaches once), and passes on only those two (`app/src/base/mount.tsx`). There is no new Tauri permission: they are protocol commands over the T1 connection attached through `AGENT_LOCAL`.
+(f) **Give it a work folder (optional).** Each subject can have a work folder. A CLI agent's conversation runs in that folder when the call names one; otherwise it runs in the feature's `AppFeature.documents_folder` (notes: the OS Documents/AriMemo folder, where note bodies are stored). There is no new mechanism: a folder is registered (`workspace.register-root{ key }`) under a key the subject keeps.
+- **Key** — text that points at one folder choice of one subject within the origin. The record keeps its current key (notes: `workspaceKey` in the sealed `note_blob`, written only by the `subject_chat` handler); until the first change it is the handler's default (notes: `notes/<note id>`). Every change makes a new key — the current key without a trailing `/conv_…`, then `/` and a fresh token in conversation-id format (`notes/<note id>/conv_…`; the token is not the conversation's id).
+  When a key is registered, the app's folder picker opens, and the chosen folder is registered under that key — the page neither chooses nor sends the path. The answers to `workspace.list` and `register-root` that a local page receives carry the root, but the view model (`WorkspaceFolderView`) keeps only the last name. So the screen deals only with the work folder's id (`wks_…`), its key, its name, and whether it has a root.
+  Tying a key to one subject is **the feature's rule** — the app (Rust) does not separate keys by window.
+- **Change** — call the base's `changeSubjectFolder` (`app/src/base/platform/subjectFolder.ts`); do not write this sequence yourself.
+
+  ```ts
+  changeSubjectFolder(api: AppApi, subject: ConversationContext, currentId: string | undefined,
+    choice: 'choose' | 'default', stillCurrent: () => boolean)
+  // → { id, subject, title, instructions, workspaceId } | null
+  ```
+
+  It reads `api.subjectChat(subject)` and throws `subject_chat_changed` if the kept id is not `currentId` or `stillCurrent()` is false; makes a new conversation id and a new key; with `'choose'`, opens the picker (`api.registerFolder(key)`) — a closed picker removes the empty row it left and answers `null`, with nothing changed; with `'default'`, registers nothing, so the new conversation runs in the default folder; then keeps the id and the key together (`api.subjectChat(subject, { expectedChatId: currentId, chatId, workspaceKey })`).
+  A subject that had no conversation id gets one here too.
+- **The earlier folder stays registered** under the earlier key, after a change and after a clear alike: nothing is removed, and the earlier conversation keeps the folder it started in.
+- **Find** — in `api.agent.listWorkspaces()` (`workspace.list`, only that origin's folders), the one whose key is the record's current key and that has a root. Read it again after the agent connection attaches, after a change, and on every call.
+- **Pass** — when calling, `workspaceId: folder.id`. The mini chat window carries it in the first message's `conversation.start`, and the app checks again that it is a folder of that origin with a root (if not, it refuses; it does not fall back to the default).
+- **Not while the agent works** — the notes window's folder button and menu are off while `held` is true.
+- **Delete** — when the subject is deleted, notes removes the registration under its current key (`dropFolder` → `api.removeFolder`). Registrations under earlier keys remain. Even if the removal fails, the subject stays deleted.
+- **What the window needs** — `folders: true` on the feature's page ("Screens" above), `SUBJECT_CHAT` in its capability file, and the feature's `AppFeature.subject_chat`. `registerFolder` and `removeFolder` are settings functions (`createAgentSettings`). `mount` makes the window's target (`createBundledTarget()`), shares it with the agent side (`createBundledAgent({ target })`) (so the window attaches once), and passes on only those two (`app/src/base/mount.tsx`). They are protocol commands over the T1 connection attached through `AGENT_LOCAL`.
 - **Which agents read it** — CLI agents (claude, codex, ACP, one-shot CLIs) run with that folder as their working directory and read it with their own file tools. **HTTP agents (Anthropic, OpenAI-compatible, Ollama and so on — the core's tool loop) get only the app's tools, so they cannot read the folder.** An HTTP conversation in notes has only the five notes tools. The app provides no tool that reads files in the folder.
 
 ```tsx
+// app/src/notes/Notes.tsx (comments shortened)
 /** A note's work folder is the workspace the app registers under this key (`workspace.register-root`). */
 const folderKey = (id: string) => `notes/${id}`
 
@@ -662,40 +748,22 @@ const readFolders = useCallback(
 useEffect(() => {
   if (linked) void readFolders()
 }, [linked, readFolders])
-const folderIn = (list: readonly WorkspaceFolderView[], id: string) => list.find((f) => f.key === folderKey(id) && f.hasRoot)
+const folderIn = (list: readonly WorkspaceFolderView[], note: Note) => list.find((f) => f.key === (note.workspaceKey ?? folderKey(note.id)) && f.hasRoot)
 
-/**
- * Forgets the note's workspace: every row under its key, or (`emptyOnly`) the one a cancelled
- * first choice left without a folder.
- */
-const dropFolder = async (id: string, emptyOnly = false) => {
-  for (const f of (await readFolders()) ?? folders)
-    if (f.key === folderKey(id) && !(emptyOnly && f.hasRoot)) await api.removeFolder(f.id)
-  await readFolders()
-}
-
-/** Sets (`pick`) or clears the note's work folder (the folder button and its menu; off while `held`). */
+/** Sets (`pick`, in the app's folder dialog) or clears the note's work folder (off while `held`). */
 const changeFolder = (to: 'pick' | 'clear', agreed = false) => {
   const note = draft.note
   if (!note || held) return
   // Asked first when this window's list knows the conversation started; the id is replaced either way.
   if (!agreed && note.chatId && api.agent.sessions.getSnapshot().some((s) => s.id === note.chatId)) return setStartOver(to)
   void action.run(async () => {
-    if (to === 'clear') await dropFolder(note.id)
-    else
-      try {
-        if (!(await api.registerFolder(folderKey(note.id)))) return
-      } catch (e) {
-        if (!cancelled(e)) throw e
-        // The app made the workspace's row before its dialog: a first choice cancelled leaves it empty.
-        return await dropFolder(note.id, true)
-      }
+    const changed = await changeSubjectFolder(api, { kind: 'note', id: note.id }, note.chatId, to === 'clear' ? 'default' : 'choose', () => draftRef.current.note?.id === note.id)
+    if (!changed) return
     const list = (await readFolders()) ?? folders
-    if (!note.chatId) return
-    const renewed = await notes.setNoteChat(note.id, newConversationId(), true)
+    const renewed = await notes.getNote(note.id)
     draft.stored(renewed)
     // An open chat window on this note turns to the new conversation; nothing is opened or brought forward.
-    if (renewed.chatId) await api.openChat(topicFor({ ...renewed, chatId: renewed.chatId }, list), true)
+    if (note.chatId && renewed.chatId) await api.openChat(topicFor({ ...renewed, chatId: renewed.chatId }, list), true)
   })
 }
 ```
@@ -720,17 +788,24 @@ A feature is one window (and its numbered windows). There is no way to open the 
 | Permission to open the mini chat window | The feature's `capabilities/<feature>.json` | `CHAT_NAV` (`allow-open-chat-window`) |
 | The gate for feature commands and `open_chat_window` | `shell/window_login.rs` `passes_gate_for` — the base decides with `AppFeature` | Feature commands and `CHAT_NAV` go the same way — answered only when the caller is local, the window is the feature's window (`is_window` — only labels the app makes), and that window's committed document is the feature's bundled page (`notes.html`) (below) |
 | Agent connection (when you use `useAgentWorking`) | `AGENT_LOCAL` in the capability file, `agent: true` on the page | The base's `takes_the_agent` (`shell/agent_window.rs`) accepts `AppWindow::App`. The notes page does not set `openSettings` |
-| Work folders ((f) in 4, when used) | `folders: true` on the page | With an agent connection, no permission is added |
+| "New conversation" and folder changes | `AppFeature.subject_chat`, and `SUBJECT_CHAT` (`allow-subject-chat`) in the capability file | `subject_chat` in `notes/mod.rs`, for `kind: "note"`. Without the handler the command answers `subject_unsupported` |
+| Work folders ((f) in 4, when used) | `folders: true` on the page | Protocol commands over the agent connection; the id and key are kept through `subject_chat` |
 | Recording the window's committed document | The base — `shell/mod.rs` `tracks_commits` accepts `AppWindow::App` | Both the gate and the agent connection look at this record |
 | Telling the screen what a tool changed | Domain module → `lib.rs` → `shell/app_windows.rs` `tell_app_windows(app, except, event)` | `notes::on_change` → `tell_app_windows(…, None, notes::CHANGED_EVENT)` (`app-notes-changed`). It goes only to the feature page in the feature's windows, as a DOM event with no content |
 | Tests that guard these lists | Change them together | The assembly-level `src/acl_tests.rs` (`the_capability_files_say_what_the_groups_say`, `each_app_window_reaches_exactly_its_pages_commands`, `the_notes_commands_answer_only_the_memo_windows_own_page` and others), the feature's `src/notes/tests.rs`, `tests/trust_attach.rs`, the base's `feature.rs` and `shell/agent_window.rs` tests (with a made-up feature, `TEST_FEATURE`), and the screen → command table in `app/test/notes/ipc.test.ts` |
 
 ```rust
-// app/src-tauri/src/base/shell/window_login.rs — passes_gate_for
-if feature.commands.contains(&command) || crate::command_names::CHAT_NAV.contains(&command) {
+// app/src-tauri/src/base/shell/window_login.rs — passes_gate_for (comments left out)
+if !crate::command_names::ALL.contains(&command) || crate::command_names::CHAT_NAV.contains(&command) {
     return feature.is_window(label) && caller_is_local(acl) && on_bundled_page_at(label, &feature.page_path());
 }
+if crate::command_names::SUBJECT_CHAT.contains(&command) {
+    let page = if feature.is_window(label) { feature.page_path() } else if label == "agent" { "/agent.html".into() } else if super::app_windows::is_chat_label(label) { CHAT_PAGE.into() } else { return false; };
+    return caller_is_local(acl) && on_bundled_page_at(label, &page);
+}
 ```
+
+Every registered command that is not one of the base's (`command_names::ALL`) counts as the feature's, whether or not `AppFeature.commands` lists it.
 
 **5. API tables**
 
@@ -762,7 +837,7 @@ The button hides while you type, and follows scrolling that moves the text. Pres
 | `title` | `string` (required) | 1–512 characters, no control characters | The mini chat window's title row and window name |
 | `context` | `{ kind, id, title? }` | The protocol's format; `meta` is refused | `context` of `conversation.start` — used only with the first message |
 | `instructions` | `string` | Up to 32 KiB | `instructions` of `conversation.start` — used only with the first message |
-| `workspaceId` | `string` | Work folder id format (`wks_…`). Whether it belongs to that origin is checked again by `conversation.start` | `workspaceId` of `conversation.start` — used only with the first message. Without it, the conversation is the same as one started without `workspaceId`. The mini chat window only shows the folder's name |
+| `workspaceId` | `string` | Work folder id format (`wks_…`). Whether it belongs to that origin is checked again by `conversation.start` | `workspaceId` of `conversation.start` — used only with the first message. Without it, the conversation is the same as one started without `workspaceId`. The mini chat window shows the folder as an icon (its name in the tooltip) |
 | `quote` | `string` | Up to 8 KiB | The pointed-at text — shown above the input (up to three lines; all of it in the tooltip) and carried as a quote in front of the next message |
 | `keepQuote` | `boolean` | — (not in the command — the mini chat window's page adds it when it receives a retarget) | When true, this call's `quote` is not taken, and the quote being shown stays |
 
@@ -776,13 +851,15 @@ Unknown fields are refused. A refusal is `invalid_chat: <reason>`, and it does n
 | `topic` | `MiniChatTopic` | What the conversation is about. A new object is a new call: it takes the object's `quote`, and if `id` is different, it shows that conversation |
 | `formatError` | `(e: unknown) => string` (optional) | Turns an error into the screen's words |
 | `onGrow` | `(extra: number) => void` (optional) | The input is `extra` CSS px taller than at rest (0–44, two lines) — reported only when it changes. If the window grows by that much, the transcript keeps its height. The app's `chat.html` passes it to `api.growChatWindow(extra)` and drops refusals |
+| `onChangeFolder` | `(choice: 'choose' \| 'default') => void` (optional) | With it, the bar's work folder icon is a picker: "choose a folder" calls it with `'choose'`, and picking the default folder while the topic has a `workspaceId` calls it with `'default'`. The host changes the folder and hands in a new `topic` (the app's `chat.html`: `changeSubjectFolder`, only for a topic with a `context`). Without it, the folder is only shown |
+| `folderChanging` | `boolean` (optional) | A folder change is being committed: sending and starting wait until it is false |
 
 Unsent text, choices made in the bar, and attached files are kept separately for each conversation id. `quoted(quote, text)` builds the outgoing message (`> ` before each line of the quote, a blank line, then the written text).
-The bar is drawn with `iconPickers` of `AgentChatWindow`: attachment, agent, model, effort and permissions are icons, each with its chosen value in short beside it (cut with "…" when long), and their tooltips and accessible names read "<what>: <chosen value>". Before the conversation starts, the chosen agent, model and permissions go in `agent.start`, and effort is applied with `setEffort` right after the start. In a conversation that has started, choosing calls `setModel`, `setEffort` or `setMode`.
-Attached files are uploaded when the message is sent (`stageFile`), and only once, even if sending fails and is retried. The work folder is only shown, with `folderLabel` (the screen chooses it — (f) in 4).
+The bar's pickers are icons alone: attachment, agent, model, work folder, effort and permissions, each with a tooltip and an accessible name that read "<what>: <chosen value>" (`AgentChatWindow` always draws them so; its `iconPickers` prop is deprecated and changes nothing). Before the conversation starts, the chosen agent, model and permissions go in `agent.start`, and effort is applied with `setEffort` right after the start. In a conversation that has started, choosing calls `setModel`, `setEffort` or `setMode`.
+Attached files are uploaded when the message is sent (`stageFile`), and only once, even if sending fails and is retried. The work folder's name comes from the started conversation, or from `listWorkspaces()` before that; it can be changed there only when the host passes `onChangeFolder`.
 If effort cannot be applied for the first message, the window says so, and the message is still sent. If an attachment cannot be uploaded, the window says so and leaves the text in the input. Text that could not be sent goes back to that conversation's input (even if another call came in meanwhile). If a choice fails in a conversation that has started, the window says so too.
 A conversation the store has marked as lost (`SessionSummary.lost`; deleted in the conversations window) shows as not started, and the next message starts it again with the same id (3 above).
-Props added to `AgentChatWindow`: `iconPickers` (the bar's pickers as icons with their chosen value in short), `folderLabel` (shows the work folder without letting you choose it), `onComposerGrow(extra)` (how many px taller than at rest the input is — `AgentComposer`'s `onInputGrow` measures it with a `ResizeObserver`).
+Props of `AgentChatWindow` it uses: `folderLabel` (shows the work folder without letting you choose it), `onPickFolder`/`onChooseFolder` (make it a picker), `folderChanging`, `onComposerGrow(extra)` (how many px taller than at rest the input is — `AgentComposer`'s `onInputGrow` measures it with a `ResizeObserver`).
 
 Others
 
@@ -794,6 +871,8 @@ Others
 | `notes.setNoteChat(id, chatId, replace?)` | `(string, string, boolean?) => Promise<Note>` | The sample's `NotesApi` (`app/src/notes/api.ts`) — command `notes_set_chat { id, chatId, replace }` (a feature command). Keeps the conversation id in the note's sealed value — `updatedAt` stays, and the other notes tabs are told. It comes back as `Note.chatId`. If the note already has one, it is not changed, and the note is returned. It is changed only with `replace: true` (when starting the note's conversation over) |
 | `notes.restoreNote(id, body)` | `(string, string) => Promise<Note>` | Explicitly creates a missing Markdown file. It refuses to overwrite a file that already exists; ordinary updates do not recreate missing files. |
 | `api.growChatWindow(extra)` | `(number) => Promise<void>` | Command `chat_window_grow { extra }` (group `CHAT_WINDOW`; only the mini chat window's `chat.html`). Outside 0–44, `invalid_grow`. Changes the height of its own window by the difference from what the app has added so far. It stops at the bottom edge of the screen and at the window's minimum height, and does nothing when the window is maximized or full screen |
+| `api.subjectChat(subject, update?)` | `({ kind, id }, { expectedChatId?, chatId, workspaceKey }?) => Promise<SubjectChat>` | Command `subject_chat { subject, update }` (group `SUBJECT_CHAT`) → the feature's `AppFeature.subject_chat`. Without `update` it reads `{ chatId?, title, workspaceKey, instructions }`; with it, it keeps a new conversation id and work-folder key if the kept id is still `expectedChatId` (`subject_chat_changed` otherwise). `subject_unsupported` when the feature has no handler, or not for that `kind` |
+| `changeSubjectFolder(api, subject, currentId, choice, stillCurrent)` | `(AppApi, ConversationContext, string \| undefined, 'choose' \| 'default', () => boolean) => Promise<{ id, subject, title, instructions, workspaceId? } \| null>` | `app/src/base/platform/subjectFolder.ts` — gives a subject a new conversation id and a new work-folder key, with a folder chosen in the app's picker (`'choose'`) or none (`'default'`). `null` when the picker was closed or the screen moved on ((f) in 4) |
 | `api.registerFolder(key)`, `api.removeFolder(id)` | `(string) => Promise<WorkspaceFolderView \| null>`, `(string) => Promise<void>` | `workspace.register-root{ key }` (the app's folder picker), `workspace.remove`. A feature page with `folders: true` gets these two ((f) in 4) |
 
 **6. Rules and limits**
@@ -812,8 +891,8 @@ Limits:
 - An approval lists each tool argument value only up to its first 500 characters (and says that it was cut). What a write will change is shown separately, before and after (`permission.requested.change`), when the tool can say it: `update_note` shows the note's whole body now beside the body it will have (or the old and new title), and `add_note` shows the new body — each text up to 64 KiB (marked when cut), and nothing over 1 MiB or with a NUL. For your own write tool, give `AppTool.preview` (`fn(&Storage, &Value) -> Option<ToolChange>`: a label, the text now — `None` when the tool makes something new — and the text after). It runs before the prompt and must change nothing. A tool without one shows only its arguments. For runners: claude's `Write`, `Edit` (also `replace_all`), `MultiEdit` and `NotebookEdit` (the cell's new source only; its current source is not in the request), gemini's (ACP) `diff`, and codex's file-change approvals (the patch of the item it names).
 - One-shot CLI runners have no app tools, so they can talk but cannot edit. A runner that takes the prompt only in argv (the cursor-agent preset, or a template with `{{prompt}}`) is refused at the start with `instructions_unsupported`.
 - HTTP runners cannot read the work folder — they get only the app's tools ((f) in 4). Work folders are for CLI runners.
-- The screen deletes a deleted subject's work folder registration. If that fails, the registration remains.
-- After a folder is cleared, the earlier conversation has no work folder and cannot continue — it can only be read in the conversations window.
+- The screen removes a deleted subject's work folder registration under its current key only. Registrations under earlier keys remain (each folder change makes a new key), and so does the current one if the removal fails.
+- For a conversation that has a `context`, "New conversation" in the mini chat window and the folder controls in the mini chat window and the conversations window need the feature's `AppFeature.subject_chat`. Without it they fail with `subject_unsupported`.
 - A retarget sent to a mini chat window whose page has not committed yet is held (the last one only) and handed to the page once it loads, as an ordinary call. One that arrives after the page committed but before it listens is lost: the window keeps showing the old id's conversation, and changes at the next call.
 - If the notes window does not know that the conversation has started (its list lags), it replaces the id without asking.
 - In a build with the `servers` module on, when focus is in the mini chat window, tab commands may target that window, as they do the runner guide window. Whether the macOS setting "Prefer tabs when opening documents: Always" attaches windows with no tab group name (the runner guide window, the mini chat window) as tabs has not been checked.
@@ -822,9 +901,9 @@ Limits:
 
 | What to add | Where | How to use it |
 |---|---|---|
-| Attaching a domain to a conversation | On a screen, `conversation.start({ context: { kind, id, title?, meta? }, instructions })`. In a feature window, `api.openChat` does it through the mini chat window (§6.2) | `context` is used only for the title, the session list and the header of the first prompt. `instructions` is that conversation's first instructions |
+| Attaching a domain to a conversation | On a screen attached to the agent, `api.agent.start({ context: { kind, id, title? }, instructions })` ("A conversation in your own screen" below). In a feature window, `api.openChat` does it through the mini chat window (§6.2) | `context` is used only for the title, the session list and the header of the first prompt. `instructions` is that conversation's first instructions. The protocol's `context.meta` is not in `@ari/agent-ui`'s `ConversationContext`, and `open_chat_window` refuses it |
 | Reflecting tool results on the screen | A screen attached to the agent uses `onToolDone(name, handler)` of `agent-ui`. The notes window uses the DOM event `app-notes-changed` that Rust sends (it also arrives for changes made by conversations in the conversations window, or by other notes tabs) | Read the list again, or move the screen |
-| Giving the agent a task | `agent.ask({ prompt, attachments?, runnerId?, model? })` → text, `agent.askJson({ prompt, schema })` → validated JSON, `agent.transcript(conversationId)` | The caller is a screen attached to the agent (example below). The screen saves the result with its own commands. The sample notes window has no such button |
+| Giving the agent a task | `api.agent.ask({ prompt, runnerId?, model?, attachmentIds?, effort? })` → `{ text, truncated?, usage? }`; `api.agent.askJson<T>({ prompt, schema })` → `T` (JSON checked against the schema); `api.agent.transcript(conversationId, { maxTurns? })` → `{ turns, truncated }` | The caller is a screen attached to the agent (example below). `effort` is `'low'`, `'medium'` or `'high'`; `truncated` on an answer means the app cut it at 1 MiB. A transcript holds the newest `maxTurns` turns (default 500), oldest first — each `{ turnId, role, startedAtMs, endedAtMs?, text, toolCalls, outcome? }`, with tool calls by name, input and `ok`, never a tool's result text; its `truncated` means older turns exist. The screen saves the result with its own commands. The sample notes window has no such button |
 | Windows | Your own feature folder in `app/src/` (like `app/src/notes/`; React + Astryx + `packages/agent-ui`) | Agent and account settings are per computer, so they live only in the settings window (T1) |
 | Server screens and server tools (`standalone`) | Model your feature folder on the sample's `server/notes/` (`service.js`, `routes.js`, `tools.js`, `migrations/`). `server/start.js` passes the routes and tools to `createApp({ …, routes, tools })` and the migration folder to `openDatabase(file, migrations)` (`server/base/` stays as is — `server/README.md`). For screens, model cards on `web/src/notes/`; `web/src/main.tsx` passes them to the base's `App` as `cards`. Strings are built on the base's `baseText` and `textHook` | When building a server product. Tool registry `{ name, description, inputSchema, write?, handler(ctx, args) }` → `POST /api/mcp` |
 | Remote deployment auth (`standalone`) | `server/base/auth.js`, `AUTH_MODE=none\|token` | Ari Base provides only the extension point. The login UI is up to the product |
@@ -848,6 +927,35 @@ const { summary } = await api.agent.askJson<{ summary: string }>({
 })
 await api.saveSummary(note.id, summary) // that feature's screen command
 ```
+
+**A conversation in your own screen.** The sample keeps conversations in the mini chat window, and its own screen test holds the notes screen to that. Nothing in the base requires it: the `api.agent` of a feature page with `agent: true` is the same `AgentSide` the base's windows use, and a conversation started from it is a conversation of `app://bundled` — the in-app tools, the same gate, the same list in the conversations window.
+
+The shortest way is the base's small chat, drawn in your page instead of in the window `chat-…` (no `open_chat_window`; `MiniChatTopic` and its rules are in §6.2, 5). It fills a flex column that has a height.
+
+```tsx
+import { AgentMiniChat } from '@ari/agent-ui'
+
+<AgentMiniChat agent={api.agent} topic={{ id: record.chatId, title, context: { kind: 'record', id: record.id, title }, instructions }} />
+```
+
+To draw it yourself, drive `AgentSide` (`packages/agent-ui/src/agentSide/agentSide.ts`) and read its stores:
+
+```tsx
+import { useMemo } from 'react'
+import { useStoreSnapshot } from '@ari/agent-ui'
+
+// start({ conversationId?, context?, instructions?, prompt?, runnerId?, model?, workspaceId?, permissionMode? }) → the conversation's id
+const id = await api.agent.start({ conversationId: record.chatId, context: { kind: 'record', id: record.id, title }, instructions })
+await api.agent.send(id, text)
+await api.agent.respond(id, requestId, optionId) // an entry of view.permissions: its `id`, and the `id` of one of its `options`
+
+// { session, items, permissions } | null — the props `AgentChatWindow` takes
+const view = useStoreSnapshot(useMemo(() => api.agent.conversation(id), [api.agent, id]))
+```
+
+- `start` with an id the app already has does not start a second conversation; it answers that one.
+- `useConversation`, `useSessions` and the other hooks in `adapter/hooks.ts` take `@ari/agent-client` stores (`SessionStore`…), not `AgentSide`. With `AgentSide`, use `useStoreSnapshot` on `api.agent.sessions`, `.runners`, `.target` and `.conversation(id)`, as `app/src/base/screens/Agent.tsx` does.
+- **Capability groups for that window**: the feature's own commands, `AGENT_LOCAL` and `UI_BOOT`. Add `SUBJECT_CHAT` if the page calls `api.subjectChat` or passes `onChangeFolder`, and `CHAT_NAV` only if it also opens the mini chat window. Links in the transcript open through the opener plugin: without the `opener:allow-open-url` entry that `capabilities/chat.json` has, a pressed link is refused. Update the feature's file and its `acl_tests.rs` assertions together.
 
 ### 6.4 Replacing `server/` and `web/` with your own (`standalone`)
 
@@ -944,7 +1052,7 @@ Two more need a model file and the unpacked engine folder on disk — `ARI_LOCAL
 1. **The crate always compiles, with zero warnings.** Commit only while `yarn verify` (and `yarn verify:all-modules` too, if you touched modules) is green — `verify` fails on any warning.
 2. **Change the protocol in four places in the same commit** — Rust `app/src-tauri/src/base/runtime/protocol.rs` (it refuses unknown fields), TS `packages/agent-client/src/relay/protocol.ts`,
    `protocol/fixtures/`, and `protocol/check-fixtures.mjs`. Update the contract document `protocol/README.md` along with them.
-3. **The base knows nothing of features.** Feature names do not go into the `base/` folders, `packages/*/src` or the base's capability files — hand the feature over at the assembly points (§6.2, `yarn check:base`).
+3. **The base knows nothing of features.** Feature names do not go into the `base/` folders, `packages/*/src` or the base's capability files — hand the feature over at the assembly points (§6.2). `yarn check:base` finds only the names in its `NAME` pattern, which are the sample's until a fork edits `scripts/check-base-apart.sh`.
 4. **Follow the two rules at the top when you run the app** — connect only the app's own screens and your own standalone version, and register only repositories you trust as work folders.
 5. The app version must be the same in three places — `app/package.json`, `app/src-tauri/Cargo.toml` and `app/src-tauri/tauri.conf.json`. Change it only with `bump-version.sh`.
 6. Never edit or renumber a shipped schema step; only add new ones (§6.2 "Schema step numbers").
@@ -956,6 +1064,7 @@ Two more need a model file and the unpacked engine folder on disk — `ARI_LOCAL
 
 | What you want to know | Document |
 |---|---|
+| Where a coding agent starts — read order, feature checklist, must-nots | `AGENTS.md` |
 | The protocol v2 contract — identifiers, the envelope, command and event lists, validation order, version rules | `protocol/README.md` |
 | How the protocol maps to AG-UI events | `docs/public/protocol-ag-ui-mapping.md` |
 | The structure of the bundled screens, how a feature plugs into the screens, the native boundary | `app/src/README.md` |

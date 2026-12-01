@@ -1,47 +1,143 @@
 # CLAUDE.md — ari-base
 
-**아리베이스(Ari Base)** — 로컬 AI 에이전트와의 대화가 들어 있는 데스크톱 앱 템플릿(Tauri v2 + Rust, React + Astryx). 서버가 없다 — 서버 모양의 것은 선택 모듈이다.
-다른 제품이 이 저장소를 포크해 화면과 기능을 바꿔 쓴다. 아리덱(`../deck`)과 이슈트래커 앱이 첫 사용자다.
+**Ari Base** is a desktop app template with conversations with local AI agents built in (Tauri v2 + Rust, React + Astryx). It has no server; anything server-shaped is an optional module. Products fork this repository and replace the screens and features — Ari Deck (`../deck`) and the issue tracker app are the first. This file is the owner's working instructions; a fork's coding agent starts from `AGENTS.md` at the root (being written).
 
-## 지금 상태
-- **P9 앱 우선 끝남**(2026-11-19, 설계서 r9) — 기본 앱은 서버 없이 메모(샘플)·대화·설정 창(+ 활동 로그·확인 창)으로 뜨고, 띄우면 메모 창이 먼저, 러너가 없으면 작은 러너 안내 창(`guide`), 메모의 줄에서 에이전트를 부르면 작은 대화창(창 `chat-…`). macOS 에서 창은 탭 — 묶음은 둘(앱의 창: 메모와 "새 메모 탭" ⌘T 의 `notes-2`…, 에이전트 모듈의 창: 대화·설정·활동 로그)이고 섞이지 않으며, 대화·설정은 언제나 한 창의 두 탭(`shell/tabs.rs`). **샘플의 핵심 기능은 메모와, 에이전트로 메모를 고치는 것**(설계서 r10·r11·r12) — 메모의 줄에 마우스를 올리면 글 왼쪽 여백에 줄 단추가 뜨고(글을 선택해도 뜬다. 여백은 호스트가 글의 뿌리에 주는 안쪽 여백 — 메모는 `--note-gutter` 40px, 모든 단추가 그 한 열에 서고 줄은 포인터의 높이만으로 고른다), 누르면 그 줄(또는 선택한 글)을 인용으로 실은 작은 대화창(창 `chat-<32자 16진>` — 메모 창 옆에 뜨는 따로 선 창, 대상(메모)마다 하나 — 대상이 없으면 대화 아이디마다, `shell/app_windows.rs` `chat_label`)이 열려 에이전트가 메모 전체를 요청대로 고친다(쓰기는 그 창의 권한 상자에서 승인). 인용은 메시지 입력란 바로 위에 보인다. **메모 하나에 대화 하나**: 화면이 처음 부를 때 대화 이력 아이디(`newConversationId()`)를 만들어 메모의 봉인 값에 두고(`chatId`, `notes_set_chat`) 부를 때마다 그 아이디를 대므로, 어느 줄에서 불러도·앱을 다시 띄워도 같은 대화가 시간 순으로 이어진다. **메모마다 작업 폴더**(r12): 메모 머리의 폴더 단추 → `workspace.register-root{ key: 'notes/<메모 id>' }`(앱의 폴더 선택 창, 경로는 페이지가 고르지도 보내지도 않는다; 키를 메모로 묶는 것은 페이지의 규칙 — Rust 는 창마다 키를 가리지 않는다) → 작은 대화창에 `workspaceId` → `conversation.start`. 대화는 시작한 폴더에서 일하므로 아이디가 있는 메모의 폴더를 정하거나 바꾸거나 풀면 늘 새 아이디(`notes_set_chat` 의 `replace`, 시작된 줄 알면 먼저 묻는다)와 열린 작은 대화창의 retarget(`api.openChat(topic, true)` — 창을 열거나 앞으로 가져오지 않는다), 에이전트가 일하는 동안 폴더 단추는 꺼지고, 메모를 지우면 그 키의 폴더 등록도 지운다. 대화 창에서 지운 대화는 작은 대화창이 시작 안 한 것으로 보고 같은 아이디로 다시 시작한다(`SessionSummary.lost`). 그 폴더는 CLI 러너만 읽는다 — HTTP 러너는 메모 도구만 받는다(설계서 §10 Q22). 작은 대화창은 첨부·러너·모델·사고모드·권한을 아이콘으로 갖고 입력란을 따라 창이 자란다(`chat_window_grow`, 0~44px). 줄 단추·작은 대화창·그 창은 베이스가 준다(`@ari/agent-ui` 의 `AgentLineButton`·`AgentMiniChat`·`useAgentWorking`, 명령 `open_chat_window` — 요청은 Rust 가 검사해 초기화 스크립트·이벤트로 넘긴다). 권한: 메모 창은 자기 명령(`notes::command_names::COMMANDS`)·`CHAT_NAV`·`AGENT_LOCAL`·`SUBJECT_CHAT`(`subject_chat` — 어느 대상의 대화 아이디·작업 폴더 키든 읽고 바꾼다, 창의 대상에 묶이지 않는다 — 작은 대화창·대화 창도 받는다)·`UI_BOOT`(링크 열기 없음 — 에이전트 연결은 에이전트가 일하는 동안 메모를 읽기 전용으로 두는 것과, 자기 대상으로 `registerFolder`·`removeFolder` 만), 작은 대화창은 `AGENT_LOCAL`·`CHAT_WINDOW`·`SUBJECT_CHAT`·`UI_BOOT` 와 링크 열기. 메모 창에 앱 막대·대화 목록·러너 안내·요약 단추·`APP_NAV` 는 없다(r9 다듬기에서 남은 것). 자기 화면에 다는 법은 개발 가이드 §6.2 "Calling the agent from a screen" 의 안내. 메모 예제는 앱 안 — 목록·검색·고정·Markdown 파일 불러오기(파일마다 메모 하나, 이름이 제목)·마크다운 편집(Astryx 리치 에디터 `@astryxdesign/richtext`(Lexical) — 서식이 보이는 편집, 저장은 마크다운)의 작은 앱, 봉인된 `notes` 표(스키마 v4 — `pinned`), `notes_*` 명령(메모 창의 `notes.html` 에만), 앱 안의 도구 호스트 `AppToolHost`(`list_notes`·`search_notes`·`read_note`·`add_note`·`update_note`, 쓰기는 같은 게이트·같은 승인, 지우기 도구 없음). 호스트는 앱이 origin 으로 정한다. 선택 모듈 `servers`·`standalone`(`standalone` 은 `servers` 필요)·`localmodel`(이 컴퓨터에서만 도는 내장 로컬 모델 — 모델은 눌러서 내려받는 핀·이미 받아 둔 것(찾은 것)·Hugging Face 의 맞는 목록(허브) 셋 중 하나, 서버는 샌드박스 안, Apple Silicon 의 macOS 만, 다른 모듈이 필요 없다 — 설계서 r15·r16)은 `brand.json` `modules` → Cargo 기능, 모듈 권한 파일은 `app/src-tauri/modules/<모듈>/capabilities/`(켠 빌드만 실행 때 더함), 끈 모듈의 명령·권한·화면·T2 는 빌드에 없다. 앱 창은 자기 페이지만 연다. 러너 감지는 루프백의 키가 필요한 서버(로컬 API 프록시 `127.0.0.1:8317`)를 "찾음 — 키가 필요합니다"로 내고, 비벤더 Anthropic 기본 주소는 도구를 계정 스위치로 켠다. 화면 번들 api 10. 화면 바탕은 회색 캔버스(테마 body), 카드·패널은 surface. 검사는 `yarn verify`(기본)·`yarn verify:all-modules`·`ARI_MODULES=localmodel bash scripts/verify.sh`, CI 는 기본·`servers`·`localmodel`·모든 모듈 네 구성. 열린 결정은 설계서 §10 Q14~Q31.
-- **P4 끝남**(2026-11-19) — 도구 호스트 `ToolHost` 와 게이트 하나: `mcp_proxy` 는 전달을 그만두고 MCP 를 직접 끝내고, HTTP 러너의 새 도구 루프(Anthropic·OpenAI 호환·Ollama 방언)도 같은 게이트(목록·스키마·한도·쓰기 승인)를 거친다. 단발 러너도 대화한다 — 묻지 못하는 단발 CLI 는 시작과 프롬프트마다 이 컴퓨터의 확인 창. `instructions` 는 경로마다 적용(argv 로만 받는 러너는 `instructions_unsupported`), `agent.ask` 는 `runners.ask`(claude·HTTP 만, `askJson`·`transcript` 는 agent-client). 계정 모델: 러너 기록 위의 계정(과금은 끌어냄), 관리 계정의 0700 설정 폴더, 비밀은 봉인된 `secrets` 행, `usage` 장부, 설정 창의 `accounts_*` 명령 열넷(모델 읽기·고르기 `accounts_models`·`accounts_set_models`, 기본 사고모드·권한 `accounts_set_defaults`, 환경변수 이름 읽기·바꾸기 `accounts_env`·`accounts_set_env`, 실제 결과를 보이는 `accounts_test` 포함). P6 설정 창이 실제 명령에 이어졌다(저장소 초기화만 없음). 결정: 1차는 macOS 만, `brand.json` `accounts.managedLogin` 은 비움(구독 로그인 꺼짐), 물려받은 API 키는 구독으로 청구되는 모든 CLI 러너의 환경에서 지움, Anthropic 프롬프트 캐시는 요청하지 않음. 수치는 옛 상태 기록 `docs/internal/archive/status-ari-base-2026-11-20-full.md`.
-- P3 — 프로토콜 v2 가 앱이 말하는 유일한 프로토콜이다: 명령 33·이벤트 13(P4 는 선택 필드·거절 코드·기능표 행만 더함), `conversation.start{ context?, instructions?, workspaceId? }`, `workspace.register-root{ key }`, 헤더 `x-agent-session`, 페이지가 정하는 id 는 디코드에서 형식을 검사한다. 저장소는 `agent.sqlite3`(베이스의 스키마 단계는 v1·v2·v5 — 샘플이 v3·v4 를 쓰고 번호는 한 줄로 이어진다, 모든 표가 `origin` 으로 시작, 봉인 AAD 에 열 이름). 작업 폴더는 `(origin, key)` 로 그 origin 만 쓰고 실행할 때마다 다시 판정하며, 기본 폴더는 앱 자체 화면·단독버전만 쓴다. 대화의 실행 경로(상주·단발)는 러너가 정한다. AG-UI 대응표는 `docs/public/protocol-ag-ui-mapping.md`.
-- P2 — 신뢰 모델 T1(번들 화면, 가상 origin `app://bundled`)·T2(실행 중인 자기 단독버전의 origin), 그 밖은 `not_trusted`(T3 는 이음매만). 권한 상자(S-01)는 모든 대화 경로에 있다 — 쓰기·실행 승인과 bypass 계열 모드는 이 컴퓨터의 확인 창을 거치고(앱 자체 화면에서 고른 모드는 2026-11-21 부터 거치지 않는다), bypass 허락은 확인 창이 보여 준 모드 하나에 묶인다.
-- 사람이 하는 확인은 2026-11-20 에 1차로 끝났다(다시 확인할 때의 점검표로 남긴다): 앱의 첫 실행(한글 입력·WKWebView·빌드된 화면의 CSP·설정 창과 폴더 선택 창·확인 창, 창에서 대화를 보며 승인 누르기), 로그인한 CLI, 유료 API 키, 내려받은 로컬 모델 — 상태 문서 §2. 단독버전 창에서 한 턴 대화하는 확인은 남았다. 지금은 macOS 만 본다.
-- 보안성 검토: P1 이 S-03·S-27, P2 가 S-10·S-30, P3 이 S-14·S-28·S-29·S-31·S-35, P4 가 S-01·S-11·S-13·S-15·S-16·S-40·S-41 을(S-16 은 2026-11-21 에 다시 열었다 — 러너 환경변수 이름은 사용자의 선택), P3 검증 조치가 S-42~S-46 을 닫았고 2026-11-20 에 S-18(첨부 원본 봉인, 턴마다의 사본)·S-33(앱에 넣은 단독버전 하한 `app/standalone-floor.json`)·S-36(질문을 stdin·파일로, cursor-agent·`{{prompt}}` 템플릿만 인자 — 화면이 알린다)·S-47(권한 표 두 열·`defaultCwd` 봉인, 스키마 v5)·S-48(모든 쓰기 승인에 `change`, `tool: patch` 추가, 앱 도구는 `AppTool.preview`)을 조치했다 — 각 행의 "남은 것"은 보안성 검토 §3. 앱은 띄워도 되지만 두 조건(앱 자체 화면·자기 단독버전만 연결, 믿는 저장소만 작업 폴더)을 지킨다. 릴리스는 하지 않는다.
-- P3 검증의 발견을 닫았다(2026-11-19): 지운 대화의 명령 기록을 함께 지우고 하루 지난 제어 기록을 시작 때 지운다(보존 기간은 `protocol/README.md` §3.5), CLI 기록은 기록 줄의 `cwd` 가 작업 폴더와 같은 것만, 홈을 품은 폴더(`/System/Volumes/Data`)와 `/private/etc` 를 거절, 기본·임시 작업 폴더도 링크로 바뀌면 거절, 첨부 한도는 세기와 넣기를 한 잠금 안에서.
-- P8 의 이름 정리가 끝났다: 라이브러리 크레이트는 `ari_base_lib`, 딥 링크는 `brand.json` 의 `deepLinkScheme` 을 따르고 null 이면 아무것도 하지 않는다, `yarn check:brand` 는 이유를 적은 허용 목록(`app/scripts/brand-accepted.tsv` — `SITKRELAY-*` 라벨, 크레이트·Cargo 패키지 이름, 포크 방지 값 등) 밖의 이름 0 건. P5 는 끝났고 P7 은 기계로 할 수 있는 것이 끝났다(2026-11-20 — 남은 것은 단독버전 창에서 실제 러너로 한 턴, 상태 문서 §2 의 13). 다음은 설계서 §11·§12 — 상태 문서 맨 위 "한눈에".
-- 단계마다 끝나면 로컬 커밋을 하나 남긴다. 저장소는 지금 GitHub(`TypoStudio/ari-base`, 2026-11-20 올림)에 비공개이고 다 만든 뒤 공개한다. 라이선스는 아리베이스 라이선스 1.0 이다 — 고객사 이름·로컬 경로·서명 키 보관 정보를 쓰지 않는다.
+## At a glance
 
-## 먼저 읽을 것
-문서는 둘로 나눠 둔다: 공개하는 것은 `docs/public/`(저장소에 싣는다), 내부 설계·기획 문서는 `docs/internal/`(`.gitignore` — 저장소에 싣지 않고 이 컴퓨터에만 둔다). 새 문서도 이 가름을 따른다.
-- `docs/internal/design-ari-base.md` — 설계서(정본). 결정 이력은 머리말 r2~r12, 남은 결정은 §10, 작업 순서는 §11, 이슈트래커를 올리는 일은 §12.
-- `docs/public/dev-guide-ari-base.md` — 개발 가이드(공개, 영어). 포크해서 자기 앱을 만드는 법 — 무엇이 있고, 어떻게 쓰고, 내 것을 어디에 넣나. 단계·이력·시험 수는 싣지 않는다.
-- `docs/internal/status-ari-base.md` — 지금 상태(내부, 짧게). 한눈에·단계(§1)·사람 확인 점검표(§2)·알고 쓰는 한계(§3). 줄 수·시험 수·식별자 이력 같은 옛 기록은 `docs/internal/archive/status-ari-base-2026-11-20-full.md`. 단계가 끝날 때마다 이 문서를 고친다.
-- `docs/internal/security-review-ari-base.md` — 보안성 검토. 발견 사항과 상태(§3), 이후 단계가 지킬 규칙(§4), 없애면 안 되는 통제(§6).
-- `docs/internal/research/*.md` — 출발점 코드 조사 원문 세 편(모듈별 유지·일반화·삭제 분류, 줄 수, 결합 지점).
-- `../deck/docs/design-ari-deck.md` — 아리덱 설계서. 코어에 무엇이 필요한지(도구 호스트·계정 모델)를 볼 때.
+- **App**: Tauri + the agent conversation module + bundled screens. Seven pages: the feature's (`notes`, the sample) and the base's `agent`, `settings`, `logs`, `confirm`, `guide`, `chat`.
+- **Built, all on `main`**: phases P0–P9, root-fork support (I0), the feature name in `brand.json` (U1), `launch`/`pickerAgent`, the standalone progress display, the optional module `localmodel`.
+- **State**: not released; the repository is private until it is finished. Human checks left: status document §2 items 13 and 14. Next: design document §11 and §12 (I1–I6).
+- **Verify**: `yarn verify`, `yarn verify:all-modules`, `ARI_MODULES=localmodel bash scripts/verify.sh`. Zero Rust warnings. CI runs default, `servers`, `localmodel` and all modules, on macOS.
+- **Target**: macOS only for the first version. Windows and Linux code stays; CI does not build it.
+- **Never** name the sample in `base/`, `packages/*/src` or a base capability file (`yarn check:base`).
+- **Never** edit the issue tracker repository. It is read-only.
+- **Never** release, and never write customer names, local paths or where signing keys are kept.
+- **Running the app**: connect only the app's own screens and your own standalone; register only trusted repositories as work folders.
+- When a step is done, leave one local commit and update the status document.
 
-## 출발점 코드
-이슈트래커 저장소(이 저장소 기준 `../../issue-tracker`)의 `desktop/`·`standalone/server/`·`web/src/agent/`·`desktop/protocol/`.
-설계서와 조사 문서의 `desktop/…`·`web/…` 경로는 그 저장소 기준이다. 그 저장소는 읽기만 한다 — 이 작업으로 고치지 않는다.
+## Documents
 
-## 정해진 것 (설계서가 정본, 여기는 요약)
-- 순서: 코어 → 아리베이스 → 아리덱.
-- **앱 우선(r9, 2026-11-19 결정)**: 기본 앱은 Tauri + 에이전트 대화 모듈 + 번들 화면, 서버 없음. 기본 창은 메모(샘플 — 개발자의 창, 실행하면 먼저 뜬다)·대화·설정 셋과 활동 로그·확인 창. 쓸 수 있는 러너가 없으면 안내를 보인다.
-- 메모 예제는 앱 안에 있다 — 봉인된 `notes` 표(스키마 v4), 화면 명령, 앱 안의 도구 호스트 `AppToolHost`. 새 기능 = 도메인·명령·도구(`app/src-tauri/src/notes/`) + 창 하나(`app/src/notes/`). 창에는 그 기능과, 그 기능을 에이전트로 넘기는 줄 단추(베이스 제공, r10)를 둔다 — 대화는 줄 단추가 여는 작은 대화창(창 `chat-…`, 베이스 제공, r11)에서 하고, 다루는 것 하나마다 대화 이력 아이디 하나를 그것과 함께 둔다. 대화 목록·러너 설정·러너 안내는 에이전트 모듈의 창(대화·설정·러너 안내)에 둔다.
-- **베이스는 샘플을 모른다**(설계서 r13): 베이스의 소스는 `base/`, 메모 샘플은 `notes/` 아래 — 앱 화면(`app/src/`)·Rust(`app/src-tauri/src/`)·서버(`server/`)·웹(`web/src/`)과 그 테스트 모두. 의존은 `notes/` → `base/` 한 방향이고, `base/` 폴더와 `packages/*/src`·베이스의 권한 파일 어디에도 샘플의 이름(가져오기·식별자·창·페이지·명령·도구·표·글·주석)이 없다 — `yarn check:base`(`yarn verify` 의 한 단계, 예외는 `scripts/base-apart-accepted.tsv`)가 지킨다. 기능은 `AppFeature`(`base/feature.rs`) 하나로 건네고, 둘을 함께 부르는 것은 조립하는 자리뿐이다: `app/src-tauri/src/lib.rs`(`APP_FEATURE`·명령 목록·바뀜 알림)·`build.rs`·`capabilities/<기능>.json`·`src/acl_tests.rs`·기능의 페이지와 그 곁의 진입 모듈(`app/src/<기능>/<페이지>.html`·`main.tsx` 의 `mount(name, page)` — 베이스의 페이지는 `app/src/base/<페이지>.html`, 앱이 여는 주소는 그대로 `/<페이지>.html`)·`scripts/modules.mjs`·`app/gallery/main.tsx`·`server/start.js`·`web/src/main.tsx`. 문서에서 `shell/tabs.rs`·`runtime/dedupe.rs:6` 처럼 줄여 쓴 Rust 경로는 `app/src-tauri/src/base/` 기준이다.
-- 선택 모듈 `servers`(서버 목록·서버 창·탭)·`standalone`(단독버전 서버·웹·T2, `servers` 필요)·`localmodel`(내장 로컬 모델 — 엔진·모델을 사람이 눌러 내려받거나 이미 받아 둔 것을 골라, 샌드박스 안의 유닉스 소켓으로만 돌린다, 둘 다 필요 없다)은 저장소에 남고 기본 빌드에서 빠진다 — `brand.json` `modules` → Cargo 기능, 끈 모듈의 명령·권한·화면은 빌드에 없다. 구성마다 `yarn verify`·`yarn verify:all-modules`·`ARI_MODULES=localmodel bash scripts/verify.sh` 로 초록을 유지한다.
-- 대화는 기본으로 앱 자체 화면(T1)에서, `standalone` 을 켜면 단독버전 화면(T2)에서도, (나중에) 인증된 원격 서버 화면에서도 — 모두 **기존 봉투 프로토콜**로. AG-UI 는 넣지 않고 대응표만.
-- UI 는 Astryx(React 19). P0 에서 Tauri 웹뷰·한글 입력을 확인한다. Vue 컴포넌트는 옮기지 않고 스토어 로직과 테스트만 옮긴다.
-- 상태 스토어는 프레임워크 무관 TS 로 `packages/agent-client` 에.
-- 도구는 `ToolHost` 하나로(MCP 러너는 `mcp_proxy`, HTTP 러너는 코어의 도구 루프), 게이트 하나를 거친다. 앱 자체 화면의 대화는 앱 안의 도구 호스트를 받는다 — 호스트는 앱이 origin 으로 정한다.
-- 에이전트 설정은 계정 모델(구독·종량·로컬, 같은 서비스 여러 계정).
-- 단독버전 서버(`standalone`)는 Postgres 없이 Node + `node:sqlite`.
-- 제품 식별자는 `brand.json` 하나에서 나온다.
-- 라이선스는 아리베이스 라이선스 1.0(2026-11-20 결정, MIT 에서 바꿈) — MIT 조건에 더해, 아리베이스 자체나 겉만 바꾼 것(이름·브랜드·아이콘·설정·`brand.json`·샘플)을 돈 받고 팔거나 유료 제품·서비스로 내는 것은 금지. 자기 기능을 더한 2차 저작물은 어떤 조건으로든 팔 수 있다. OSI 오픈소스는 아니다.
-- 1차 버전은 macOS 만 대상으로 한다(2026-11-18 결정). Windows·Linux 조건부 코드는 지우지 않되 검증하지 않는다 — Windows 는 떼어 낸 뒤 한 번도 컴파일하지 않았다.
+Public documents: `docs/public/` (English, in the repository). Internal documents: `docs/internal/` (English, not in the repository — `.gitignore`). New documents follow this split, and every document opens with a short "At a glance".
 
-## 용어
-아리베이스(이 앱) · 아리덱(플랫폼 앱) · 아리앱(아리덱 위의 앱) · AriUI(아리앱의 화면 문서 형식). "미니앱"·"템플릿 앱"이라고 쓰지 않는다.
+| Document | Path | Use |
+|---|---|---|
+| Design document (canonical) | `docs/internal/design-ari-base.md` | Decisions r2–r16, open decisions §10, order of work §11, the issue tracker on Ari Base §12 |
+| Developer guide | `docs/public/dev-guide-ari-base.md` | How a fork builds its app. No phases, history or test counts |
+| Status document | `docs/internal/status-ari-base.md` | Phases §1, human-check list §2, known limits §3. Old records: `docs/internal/archive/` |
+| Security review | `docs/internal/security-review-ari-base.md` | Findings §3, rules to keep §4, controls that must stay §6 |
+| Protocol contract | `protocol/README.md` | Protocol v2. AG-UI mapping: `docs/public/protocol-ag-ui-mapping.md` |
+| Research | `docs/internal/research/*.md` | Three surveys of the starting-point code |
+| Ari Deck design | `../deck/docs/internal/design-ari-deck.md` | What the core must give Ari Deck (tool host, account model) |
+
+## The base does not know the sample
+
+- Everywhere — app screens `app/src/`, Rust `app/src-tauri/src/`, server `server/`, web `web/src/`, and their tests — the base is `base/` and the notes sample is `notes/`. Dependencies go one way, `notes/` → `base/`.
+- No `base/` folder, `packages/*/src` or base capability file names the sample — in code, text or comments. `yarn check:base` (a step of `yarn verify`) checks; exceptions: `scripts/base-apart-accepted.tsv`.
+- A feature reaches the base as one `AppFeature` value (`base/feature.rs`). A new feature = domain, commands, tools (`app/src-tauri/src/notes/`) + one window (`app/src/notes/`).
+- Short Rust paths in documents (`shell/tabs.rs`) are relative to `app/src-tauri/src/base/`.
+- State stores are framework-agnostic TS in `packages/agent-client`; the conversation UI is `packages/agent-ui` (Astryx, React 19). Vue components are not ported — only store logic and tests.
+- The core takes no product words (issue, project, organization, trigger).
+
+Assembly points — the only places that name both the base and the feature:
+
+- `app/src-tauri/src/lib.rs` (`APP_FEATURE`, the command list, the change notice), `build.rs`, `capabilities/<feature>.json`, `src/acl_tests.rs`
+- the feature's page and its entry module: `app/src/<feature>/<page>.html`, `main.tsx` with `mount(name, page)`. Base pages are `app/src/base/<page>.html`; the app opens `/<page>.html` either way
+- `app/gallery/main.tsx`, `server/start.js`, `web/src/main.tsx`
+
+`scripts/modules.mjs` resolves the module list and reads the feature's name from `brand.json`.
+
+## `brand.json`
+
+Every product identifier comes from this file. After a change run `yarn gen:tauri-conf`. `yarn check:brand` finds leftover names; accepted ones, with reasons, are in `app/scripts/brand-accepted.tsv` (`SITKRELAY-*` labels, crate names).
+
+| Key | Rule |
+|---|---|
+| `appFeature` | The feature's name: window label, page `<name>.html`, `capabilities/<name>.json`. The crate does not compile unless `APP_FEATURE.label` matches |
+| `modules` | Optional modules → Cargo features of the same name. `build.rs` refuses a mismatch. `ARI_MODULES` (`all`, `none`, a list) overrides |
+| `launch` | `"feature"` (default) or `"servers"`: opening the app opens only the server windows. Needs `servers` |
+| `pickerAgent` | `false`: the server picker offers no conversations and does not attach to the agent |
+| `tray` | `false` by default: no tray icon |
+| `deepLinkScheme` | `null`: nothing is registered or read |
+| `accounts.managedLogin` | Empty: subscription sign-in is off |
+
+`AppFeature.in_menus: false` drops the feature window's menu and tray items. The library crate is `ari_base_lib`. The screen bundle `api` is 10 (`app/ui-version.json`).
+
+## Windows and tabs
+
+- Launch opens the notes window. With no usable runner, the runner guide window (`guide`) opens in front of it.
+- Windows: notes (sample — the developer's window), conversations (`agent`), settings, activity log (`logs`), confirmation window (`confirm`), runner guide, mini chat window (`chat-…`).
+- On macOS windows are tabs, in two groups that never mix (`shell/tabs.rs`): the app's windows (`notes`, and `notes-2`… from "New Notes Tab", ⌘T) and the agent module's windows (conversations, settings, activity log). Conversations and settings are always two tabs of one window.
+- The feature's window has no app bar, conversation list, runner guide or `APP_NAV`; those belong to the agent module's windows.
+- An app window opens only its own page. The screen background is the grey canvas (theme body); cards and panels are surfaces.
+
+## The notes sample: editing a note with the agent
+
+- **Notes**: list, search, pin, Markdown file import (one note per file; the name is the title), rich-text editing saved as Markdown (`@astryxdesign/richtext`).
+- **Storage**: table `notes` (schema v3; v4 adds `pinned`) seals the title and conversation id. The body is a plain Markdown file in the OS Documents folder `AriMemo`.
+- **Commands**: seven `notes_*` (`notes::command_names::COMMANDS`), answered only to `notes.html` in a notes window.
+- **Tools**: the in-app tool host `AppToolHost` serves `list_notes`, `search_notes`, `read_note`, `add_note`, `update_note`. Writes pass the same gate and approval. No delete tool.
+- **Line button**: hovering a line, or selecting text, shows a button in the left margin (`--note-gutter` 40px, one column; the line is chosen by pointer height alone).
+- **Mini chat window**: the button opens window `chat-<32 hex>` beside the notes window — one per subject (`shell/app_windows.rs` `chat_label`) — with the line or selection quoted above the input. The agent edits the whole note; the write is approved in that window's permission box. The window grows with its input (`chat_window_grow`, 0–44px).
+- **One conversation per note**: the screen makes the id (`newConversationId()`), keeps it with the note (`chatId`, `notes_set_chat`) and passes it on every call, so any line, and a restart, continue the same conversation.
+- **A work folder per note**: the folder button calls `workspace.register-root{ key }` (default key `notes/<note id>`). The app's folder picker chooses; the page never sends a path. Binding a key to a note is the page's rule — Rust does not separate keys by window. Only CLI runners read the folder; HTTP runners get only the notes tools (Q22).
+- Setting, changing or clearing the folder of a note that has a conversation always makes a new id (`replace`; the screen asks first if the conversation has started) and retargets an open mini chat window (`api.openChat(topic, true)`) without opening or raising it.
+- While the agent works, the note is read-only and the folder button is off. Deleting a note removes its folder registration. A conversation deleted in the conversations window starts again with the same id (`SessionSummary.lost`).
+- The base supplies `AgentLineButton`, `AgentMiniChat`, `useAgentWorking` (`@ari/agent-ui`) and command `open_chat_window` (Rust checks the request). Adding them to a screen: developer guide §6.2, "Calling the agent from a screen".
+
+## Capability groups per window
+
+Groups are in `base/command_names.rs`; a test holds each capability file equal to its groups.
+
+| Window | Groups |
+|---|---|
+| `settings` | `APP_WINDOWS` (settings, `accounts_*`), `APP_NAV`, `AGENT_LOCAL`, `UI_BOOT`; `LOCALMODEL_COMMANDS` with `localmodel` |
+| `agent` | `APP_NAV`, `AGENT_LOCAL`, `SUBJECT_CHAT`, `UI_BOOT`, link opening |
+| feature (`notes`, `notes-*`) | Its own commands, `CHAT_NAV`, `AGENT_LOCAL`, `SUBJECT_CHAT`, `UI_BOOT`. No link opening |
+| `chat`, `chat-*` | `AGENT_LOCAL`, `CHAT_WINDOW`, `SUBJECT_CHAT`, `UI_BOOT`, link opening |
+| `guide` | `RUNNER_GUIDE`, `APP_NAV`, `UI_BOOT` |
+| `confirm`, `logs` | `CONFIRM`, `LOGS`; both `UI_BOOT` |
+| `main`, `server-*` (`servers`) | `PICKER`, `AGENT_LOCAL`, `UI_BOOT`; `STANDALONE_PAGE`, `STANDALONE_ENTRY` with `standalone`; `CONNECTED_SERVER` for one connected origin |
+
+- `SUBJECT_CHAT` (`subject_chat`) reads and changes any subject's conversation id and work-folder key; it is not bound to the window's subject.
+- The notes window uses its agent connection only to keep the note read-only while the agent works, and for `registerFolder` and `removeFolder` on its own subject.
+
+## Optional modules
+
+They stay in the repository and are off in the default build. A module that is off has no commands, permissions, screens or T2 in the build. Module capability files are in `app/src-tauri/modules/<module>/capabilities/`, added at run time only in a build with the module.
+
+- `servers` — server list, server windows, tabs.
+- `standalone` (needs `servers`) — the standalone server (`server/`, Node + `node:sqlite`, no Postgres) and its web (`web/`). Its screen always shows what it is doing, with a progress bar; the run contract's `progress` has an optional `label {ko?, en?}`.
+- `localmodel` (needs neither) — a built-in local model that runs only on this computer. The model is pinned (downloaded on a click), found (already on this computer) or hub (a fitting list from Hugging Face). The server runs in a sandbox. macOS on Apple Silicon only. Ten `localmodel_*` commands, settings window only (design document r15, r16).
+
+## Agent runtime
+
+- **Protocol v2** is the only protocol the app speaks: 33 commands, 13 events. `conversation.start{ context?, instructions?, workspaceId? }`, `workspace.register-root{ key }`, header `x-agent-session`. Ids a page chooses are format-checked at decode. AG-UI is mapped, not adopted.
+- **Storage**: `agent.sqlite3`. Every table starts with `origin`; a sealed value's AAD includes the column name. Schema steps are one numbered line — base v1, v2, v5; sample v3, v4. Never edit or renumber a shipped step.
+- **Work folders**: `(origin, key)`, used by that origin only, judged again at every run. Refused: a folder that contains home (`/System/Volumes/Data`), `/private/etc`, a folder that became a link. The default folder is for the app's own screens and the standalone only.
+- **Trust model**: T1 — bundled screens, virtual origin `app://bundled`. T2 — the origin of the app's own running standalone. Anything else is `not_trusted`; T3 is only a seam.
+- **Permission box (S-01)**: on every conversation path. Write and run approvals and bypass-type modes go through this computer's confirmation window, and a bypass permit is bound to the one mode that window showed. A mode chosen on the app's own screens skips it.
+- **Tools**: one `ToolHost`, one gate (list, schema, limits, write approval). MCP runners use `mcp_proxy`, which terminates MCP itself; HTTP runners use the core's tool loop (Anthropic, OpenAI-compatible, Ollama). The app picks the host by origin; its own screens get the in-app host.
+- **Runners**: the runner decides resident or one-shot. A one-shot CLI that cannot ask goes through the confirmation window at start and at every prompt. `instructions` is applied per path; a runner that takes the prompt only in argv answers `instructions_unsupported`. `agent.ask` is `runners.ask` (claude and HTTP only).
+- **Account model**: an account sits on a runner record (subscription, metered, local; several per service); billing is derived. A managed account has a 0700 config folder; secrets are sealed `secrets` rows; usage is the `usage` ledger. The settings window uses sixteen `accounts_*` commands; storage reset is not available. Inherited API keys are removed from the environment of CLI runners billed by subscription. Anthropic prompt caching is not requested.
+- **Detection**: a loopback server that needs a key (the local API proxy, `127.0.0.1:8317`) shows as "found — needs a key". A non-vendor Anthropic address gets tools by the account switch.
+
+## Security
+
+- The state of each finding is in the security review ("At a glance", §3). Keep its §4 rules; never remove a §6 control.
+- Open, all medium or low: S-04, S-05, S-16 (reopened — a runner's environment variable names are the user's choice), S-25, S-32, S-37, S-38. Accepted for `localmodel`: S-49–S-53.
+- Fixed with a limit left: S-18, S-33 (`app/standalone-floor.json`, raised by hand), S-36 (cursor-agent and `{{prompt}}` templates take the prompt in argv — the screen says so), S-47, S-48.
+
+## Decisions in force
+
+- Order: the core → Ari Base → Ari Deck. App first (r9): the default app has no server and the sample lives inside the app.
+- The issue tracker repository is the root fork of Ari Base (r14).
+- License: Ari Base License 1.0 — MIT terms, except that Ari Base itself, or a copy changed only on the surface (name, brand, icon, settings, `brand.json`, sample), may not be sold. A derivative with its own features may be sold on any terms. Not OSI open source.
+- Windows x64 builds again (`scripts/tauri.mjs`, the app manifest linked in `build.rs`), but Windows is not a target.
+
+## Starting-point code
+
+The issue tracker repository (`../../issue-tracker` from here): `desktop/`, `desktop/protocol/`, `web/src/agent/` and its standalone server. `desktop/…` and `web/…` paths in the design document and the research documents are relative to that repository.
+
+## Terminology
+
+Ari Base (this app) · Ari Deck (the platform app) · Ari app (an app on Ari Deck) · AriUI (an Ari app's screen document format). Never write "mini app" or "template app".
