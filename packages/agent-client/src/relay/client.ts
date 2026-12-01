@@ -54,9 +54,11 @@ import {
   PROTOCOL_VERSION,
   ProtocolError,
   isEventType,
+  isFeatureType,
   type CommandBindingFrame,
   type CommandFrame,
   type ConversationContext,
+  type FeatureCommand,
   type ConversationTurn,
   type HistoryCursor,
   type InnerCommand,
@@ -153,6 +155,11 @@ export interface CapabilitiesBody {
   protocolVersions: number[]
   appVersion?: string
   features: Record<string, string>
+  /**
+   * Every command type this app decodes — the base's and its feature's (README §3.8). Absent from an
+   * app that predates it.
+   */
+  commands?: string[]
   deploymentId?: string
   deviceId?: string
 }
@@ -284,6 +291,17 @@ async function verifyDeviceSignature(
   }
 }
 
+/** What a client is told about the app it talks to, beyond the protocol itself. */
+export interface RelayClientOptions {
+  /**
+   * The app feature's label (README §3.8, §4.5). The events route is asked for that feature's events
+   * (`&feature=<prefix>`), and events named `<featurePrefix>.<name>` are handed on rather than refused
+   * as unknown: they are the feature's, and `isFeatureEvent` narrows them. Without it, the client
+   * knows the base's types only, and the app sends it no other.
+   */
+  featurePrefix?: string
+}
+
 /** An open loopback session. Dropped whole on re-negotiation — the counter goes with the keys. */
 interface OpenSession {
   id: string
@@ -324,11 +342,16 @@ export class RelayClient {
   /** Set once the app has refused a re-opened session. The store shows `다시 인증 필요`. */
   private reauthRequired = false
 
+  /** The feature prefix events are read with (`RelayClientOptions`). */
+  readonly featurePrefix: string | undefined
+
   constructor(
     readonly pairing: PairedDevice,
     deps: Partial<RelayClientDeps> = {},
+    options: RelayClientOptions = {},
   ) {
     this.deps = { ...defaultDeps(), ...deps }
+    this.featurePrefix = options.featurePrefix
   }
 
   get deploymentId(): string {
@@ -483,7 +506,7 @@ export class RelayClient {
    * decrypting (README §2.2). They are passed in rather than derived here because a resend after a
    * re-negotiation has to keep the same `commandId` — §3.4 — even though the ciphertext changes.
    */
-  async sealCommand(inner: InnerCommand, binding: CommandBindingFrame): Promise<CommandFrame> {
+  async sealCommand(inner: InnerCommand | FeatureCommand, binding: CommandBindingFrame): Promise<CommandFrame> {
     return (await this.sealUnder(inner, binding)).frame
   }
 
@@ -493,7 +516,7 @@ export class RelayClient {
    * sends a frame sealed under the old keys with the new session's id (S-19's remainder).
    */
   private async sealUnder(
-    inner: InnerCommand,
+    inner: InnerCommand | FeatureCommand,
     binding: CommandBindingFrame,
   ): Promise<{ frame: CommandFrame; session: OpenSession }> {
     const session = await this.currentSession()
@@ -561,7 +584,7 @@ export class RelayClient {
    */
   async openEvent(frame: OuterEnvelope | { envelope: OuterEnvelope }): Promise<InnerEvent> {
     const envelope = 'envelope' in frame ? frame.envelope : frame
-    return assertEvent(await this.openInner(envelope), envelope.conversationId)
+    return assertEvent(await this.openInner(envelope), envelope.conversationId, this.featurePrefix)
   }
 
   /**
@@ -646,10 +669,14 @@ export class RelayClient {
       throw new RelayError('PROTOCOL', 'capabilities answered no feature table')
     }
     const versions = body['protocolVersions']
+    const commands = body['commands']
     return {
       protocolVersions: Array.isArray(versions) ? (versions as number[]) : [PROTOCOL_VERSION],
       appVersion: typeof body['appVersion'] === 'string' ? body['appVersion'] : undefined,
       features: features as Record<string, string>,
+      commands: Array.isArray(commands)
+        ? commands.filter((name): name is string => typeof name === 'string')
+        : undefined,
       deploymentId: typeof body['deploymentId'] === 'string' ? body['deploymentId'] : undefined,
       deviceId: typeof body['deviceId'] === 'string' ? body['deviceId'] : undefined,
     }
@@ -730,6 +757,9 @@ export class RelayClient {
    * omitted) reads from the start.
    *
    * `wait` shortens the hold, `0` being "answer now" (RLY-5-125); absent is the app's full hold.
+   *
+   * With `featurePrefix`, the request names it (`&feature=<prefix>`) and the app adds that feature's
+   * events to the page (README §4.5). Without it the app leaves them out and moves the cursor past them.
    */
   async getEvents(
     conversationId: string,
@@ -737,7 +767,8 @@ export class RelayClient {
     options: { wait?: number } = {},
   ): Promise<EventPage> {
     const wait = options.wait === undefined ? '' : `&wait=${options.wait}`
-    const path = `/v1/conversations/${encodeURIComponent(conversationId)}/events?after=${afterSeq}${wait}`
+    const feature = this.featurePrefix ? `&feature=${encodeURIComponent(this.featurePrefix)}` : ''
+    const path = `/v1/conversations/${encodeURIComponent(conversationId)}/events?after=${afterSeq}${wait}${feature}`
     const envelope = await this.withSession<OuterEnvelope>((session) =>
       this.deps.fetch(this.url(path), { method: 'GET', headers: sessionHeaders(session) }),
     )
@@ -753,7 +784,7 @@ export class RelayClient {
     }
     // Checked one by one against the conversation the request named: the envelope no longer binds
     // an event to a conversation, so this is the only place that pairing is still verified.
-    const events = rows.map((row) => assertEvent(row, conversationId))
+    const events = rows.map((row) => assertEvent(row, conversationId, this.featurePrefix))
     const generation = typeof body['generation'] === 'number' ? (body['generation'] as number) : 0
     return { events, cursor: asCursor(body['cursor']), generation }
   }
@@ -764,7 +795,7 @@ export class RelayClient {
    * key is `(deploymentId, commandId)` — §3.4. That is the whole reason this takes the inner
    * message instead of a body.
    */
-  async sendCommand(inner: InnerCommand, binding: CommandBindingFrame): Promise<InnerEvent> {
+  async sendCommand(inner: InnerCommand | FeatureCommand, binding: CommandBindingFrame): Promise<InnerEvent> {
     return this.postCommand(
       `/v1/conversations/${encodeURIComponent(inner.conversationId)}/commands`,
       inner,
@@ -824,7 +855,7 @@ export class RelayClient {
 
   private async postCommand(
     path: string,
-    inner: InnerCommand,
+    inner: InnerCommand | FeatureCommand,
     binding: CommandBindingFrame,
   ): Promise<InnerEvent> {
     const envelope = await this.withSession<OuterEnvelope>(async () => {
@@ -933,7 +964,6 @@ function sessionHeaders(session: OpenSession): Record<string, string> {
   return { 'X-Agent-Session': session.id }
 }
 
-/** README §5 step 7: an inner message this build cannot name is not handled as if it were. */
 /** A sealed read route's plaintext, which README §8 says is always an object. */
 function asObject(inner: unknown, route: string): Record<string, unknown> {
   if (!inner || typeof inner !== 'object' || Array.isArray(inner)) {
@@ -947,13 +977,18 @@ function asCursor(value: unknown): number {
   return typeof value === 'number' && Number.isFinite(value) ? value : -1
 }
 
-function assertEvent(inner: unknown, conversationId: string): InnerEvent {
+/**
+ * README §5 step 7: an inner message this build cannot name is not handled as if it were. A feature's
+ * event under `featurePrefix` is named (README §4.5); it is returned in the same slot, and the caller
+ * that asked for the prefix tells it apart with `isFeatureEvent`.
+ */
+function assertEvent(inner: unknown, conversationId: string, featurePrefix?: string): InnerEvent {
   if (!inner || typeof inner !== 'object' || Array.isArray(inner)) {
     throw new RelayError('PROTOCOL', 'inner message is not an object')
   }
   const record = inner as Record<string, unknown>
   const type = record['type']
-  if (typeof type !== 'string' || !isEventType(type)) {
+  if (typeof type !== 'string' || !(isEventType(type) || isFeatureType(type, featurePrefix))) {
     throw new RelayError('PROTOCOL', `unknown inner event type "${String(type)}"`)
   }
   if (record['conversationId'] !== conversationId) {

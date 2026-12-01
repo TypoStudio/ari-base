@@ -288,6 +288,16 @@ impl ApprovedBrowsers {
         dropped
     }
 
+    /// The label of the window whose approval `browser_key_id` is on `deployment_id`, if any.
+    pub fn window_of(&self, deployment_id: &str, browser_key_id: &str) -> Option<String> {
+        self.windows
+            .lock()
+            .expect("window approvals lock")
+            .values()
+            .find(|w| w.entry.deployment_id == deployment_id && w.entry.browser_key_id == browser_key_id)
+            .map(|w| w.label.clone())
+    }
+
     /// `label`'s approval and the epoch it was made in.
     pub fn window_approval(&self, label: &str) -> Option<WindowApproval> {
         self.windows

@@ -40,6 +40,8 @@ pub mod vault;
 // ---- RLY-2-6: 명령·이벤트 코어 ----
 pub mod commands;
 pub mod dedupe;
+/// The commands, events and capability rows an app feature adds (protocol/README.md §3.8, §4.5).
+pub mod feature_protocol;
 pub mod outbox;
 /// Ids that validate themselves at decode (plan P3 §1.8).
 pub mod ids;

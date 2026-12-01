@@ -24,6 +24,7 @@ use crate::crypto::session::Direction;
 use crate::crypto::PROTOCOL_VERSION;
 use crate::runtime::commands::{CommandCore, CommandMeta};
 use crate::runtime::dedupe::Begin;
+use crate::runtime::feature_protocol::IncomingCommand;
 use crate::runtime::ids::ConversationId;
 use crate::runtime::protocol::InnerCommand;
 
@@ -48,9 +49,9 @@ pub enum EnvelopeError {
     InnerNotJson,
     /// Step 7: a value the signature covers disagrees with the same value inside the plaintext.
     InnerMismatch { field: &'static str },
-    /// Step 7: the plaintext is JSON, but not a message the §3.2 table describes — an unknown
-    /// `type`, a missing required field, or a field this app does not understand
-    /// (`deny_unknown_fields`, see `runtime::protocol`).
+    /// Step 7: the plaintext is JSON, but not a message the §3.2 table — or the app feature's own
+    /// table (§3.8) — describes: an unknown `type`, a missing required field, or a field this app
+    /// does not understand (`deny_unknown_fields`, see `runtime::protocol`).
     InnerSchema,
     /// Sealing an outbound envelope failed, or the session's outbound counter is exhausted.
     Seal,
@@ -308,7 +309,7 @@ pub async fn run_command(
 
     let outcome = match opened {
         Ok(value) => {
-            let inner: InnerCommand = match serde_json::from_value(value) {
+            let inner = match IncomingCommand::decode(value, core.feature_protocol()) {
                 Ok(inner) => inner,
                 Err(e) => {
                     eprintln!("{}", schema_rejection_line(&e));
@@ -362,17 +363,17 @@ pub async fn run_command(
 
 /// The path half of §5 step 7, for a route whose URL names more than the conversation.
 fn check_path_binding(
-    inner: &InnerCommand,
+    inner: &IncomingCommand,
     path: PathExpectation<'_>,
 ) -> Result<(), EnvelopeError> {
-    if path.attachment_upload && !matches!(inner, InnerCommand::AttachmentPut(_)) {
+    if path.attachment_upload && !matches!(inner.base(), Some(InnerCommand::AttachmentPut(_))) {
         return Err(EnvelopeError::InnerMismatch { field: "type" });
     }
     let Some(expected) = path.permission_id else {
         return Ok(());
     };
-    match inner {
-        InnerCommand::PermissionRespond(respond) if respond.permission_id == expected => Ok(()),
+    match inner.base() {
+        Some(InnerCommand::PermissionRespond(respond)) if respond.permission_id == expected => Ok(()),
         // Also the case where the URL says "answer this prompt" and the frame carries some other
         // command entirely: that is a mismatch too, and the same refusal.
         _ => Err(EnvelopeError::InnerMismatch {
@@ -402,7 +403,7 @@ pub fn open_sealed(
 /// The log line for an inner message that failed its schema. serde's text repeats a field name the
 /// page chose, so it is escaped: a line break in it cannot start a forged line in the 활동 로그
 /// (P3 verification F7(c)).
-fn schema_rejection_line(e: &serde_json::Error) -> String {
+fn schema_rejection_line(e: &impl std::fmt::Display) -> String {
     format!("[relay] inner command rejected by schema: {}", e.to_string().escape_debug())
 }
 

@@ -50,6 +50,7 @@ use crate::auth::{AlwaysActive, LeaseGate};
 use crate::transport::PausedDeployments;
 
 use super::context::RuntimeContext;
+use super::feature_protocol::{FeatureCommand, FeatureProtocol, FeatureRequest, IncomingCommand};
 use super::dedupe::{Begin, CommandResult, CommandToken, Dedupe, DedupeError, Duplicate, RecordedResult};
 use super::outbox::{EventLog, Recorded};
 use super::native::{NativeConfirm, NativeConfirmKind, NativeDecision};
@@ -99,6 +100,13 @@ pub trait ScopeCheck: Send + Sync {
 
     /// Records a conversation this app just started, so later commands for it pass.
     fn remember_conversation(&self, deployment_id: &str, conversation_id: &str);
+
+    /// The app window whose approval `browser_key_id` is on `deployment_id`
+    /// (`transport::ApprovedBrowsers::window_of`). `None` — the default — for a key that is no app
+    /// window's, or a scope that does not know.
+    fn window(&self, _deployment_id: &str, _browser_key_id: &str) -> Option<String> {
+        None
+    }
 }
 
 /// The in-memory implementation, for a test that wants to state both halves by hand.
@@ -203,6 +211,10 @@ impl ScopeCheck for RegistryScope {
     }
 
     fn remember_conversation(&self, _deployment_id: &str, _conversation_id: &str) {}
+
+    fn window(&self, deployment_id: &str, browser_key_id: &str) -> Option<String> {
+        self.browsers.window_of(deployment_id, browser_key_id)
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -226,6 +238,9 @@ pub struct BackendRequest {
     /// baseline or what this computer granted. Every launch takes its mode and the CLI's skip flag
     /// from this, so a stored mode above it is launched as the default.
     pub elevation: Elevation,
+    /// The core's feature protocol (README §3.8), for the arms that answer about the whole table
+    /// (`capabilities.get`).
+    pub feature: Option<&'static dyn FeatureProtocol>,
 }
 
 /// Where a gated, de-duplicated command actually runs.
@@ -312,6 +327,22 @@ pub struct CommandCore {
     /// store carries the same instance to the MCP proxy and the one-shot runner
     /// (`SessionStore::set_tool_gate`, wired in `lib.rs`).
     tool_gate: Arc<super::toolhost::gate::ToolGate>,
+    /// The app feature's label and protocol (`AppFeature.label`, `.protocol`): the commands decode
+    /// reads beside the base's, what runs them, and the label a reader names to be handed the
+    /// feature's events (README §4.5). The app's own by default.
+    feature: Option<(&'static str, &'static dyn FeatureProtocol)>,
+}
+
+/// A feature's label and protocol as a core takes them. A table `validate` refuses is a build that
+/// must not run, so a debug build stops here rather than serve it.
+fn checked_feature(
+    feature: Option<(&'static str, &'static dyn FeatureProtocol)>,
+) -> Option<(&'static str, &'static dyn FeatureProtocol)> {
+    if let Some((label, protocol)) = feature {
+        let valid = super::feature_protocol::validate(label, protocol);
+        debug_assert!(valid.is_ok(), "{valid:?}");
+    }
+    feature
 }
 
 impl CommandCore {
@@ -333,7 +364,32 @@ impl CommandCore {
             backend,
             lease_gate: Arc::new(AlwaysActive),
             pauses: Arc::new(PausedDeployments::new()),
+            feature: checked_feature({
+                let app = crate::feature::app();
+                app.protocol.map(|protocol| (app.label, protocol))
+            }),
         }
+    }
+
+    /// Puts another feature's label and protocol in place of the app's — for a test of the seam
+    /// with a feature of its own.
+    pub fn with_feature_protocol(
+        mut self,
+        feature: Option<(&'static str, &'static dyn FeatureProtocol)>,
+    ) -> CommandCore {
+        self.feature = checked_feature(feature);
+        self
+    }
+
+    /// The feature protocol commands are decoded and run with (`transport::envelope::run_command`).
+    pub fn feature_protocol(&self) -> Option<&'static dyn FeatureProtocol> {
+        self.feature.map(|(_, protocol)| protocol)
+    }
+
+    /// The feature's label, when it has a protocol: what a reader names (`?feature=`) to be handed
+    /// the feature's events (README §4.5).
+    pub fn feature_label(&self) -> Option<&'static str> {
+        self.feature.map(|(label, _)| label)
     }
 
     /// Attaches a gate on new work (RLY-2-11). The T3 seam: nothing in the app calls it at T1/T2,
@@ -396,9 +452,10 @@ impl CommandCore {
     pub async fn handle(
         &self,
         deployment_id: &str,
-        inner: InnerCommand,
+        inner: impl Into<IncomingCommand>,
         meta: CommandMeta,
     ) -> CommandOutcome {
+        let inner = inner.into();
         let (command_id, client_request_id, conversation_id) = {
             let common = inner.common();
             (
@@ -443,18 +500,21 @@ impl CommandCore {
     pub async fn handle_prepared(
         &self,
         deployment_id: &str,
-        inner: InnerCommand,
+        inner: impl Into<IncomingCommand>,
         meta: CommandMeta,
         token: CommandToken,
     ) -> CommandOutcome {
-        self.run_gated(deployment_id, inner, meta, token).await
+        self.run_gated(deployment_id, inner.into(), meta, token).await
     }
 
     /// Everything after the pair is reserved. Split out so that every exit finishes the token.
+    ///
+    /// A feature command (`IncomingCommand::Feature`) passes every gate a base command passes, in the
+    /// same order; where the gate asks about the command, its declared `CommandClass` answers.
     async fn run_gated(
         &self,
         deployment_id: &str,
-        inner: InnerCommand,
+        inner: IncomingCommand,
         meta: CommandMeta,
         token: CommandToken,
     ) -> CommandOutcome {
@@ -480,7 +540,7 @@ impl CommandCore {
         // its command id and is answered by de-duplication). A start for an id this server already
         // has is refused the same way: it would bypass the visibility check, and re-run the
         // conversation in another folder under an elevation granted for the first (P2 verify P-1).
-        let is_start = matches!(inner, InnerCommand::ConversationStart(_));
+        let is_start = matches!(inner.base(), Some(InnerCommand::ConversationStart(_)));
         if !self.scope.browser_approved(deployment_id, &meta.browser_key_id)
             || (is_start && self.scope.owns_conversation(deployment_id, &conversation_id))
             || (!control
@@ -506,7 +566,7 @@ impl CommandCore {
         // user's own decision and should be the reason they are told about; gated on the same
         // `starts_a_turn` predicate, so a stop or an interrupt still reaches a paused server — that
         // is the separate menu item's business and the way out of a pause.
-        if starts_a_turn(&inner) && self.pauses.is_paused(deployment_id) {
+        if starts_work(&inner) && self.pauses.is_paused(deployment_id) {
             return self
                 .finish(
                     token,
@@ -530,7 +590,7 @@ impl CommandCore {
         // predicate as the pause check above, so `conversation.resume` — auto-resume — is covered
         // without naming it twice. Reads, stops and interrupts stay open: the way out of a refusal
         // is to look and to stop.
-        if starts_a_turn(&inner) && !self.lease_gate.is_active(deployment_id) {
+        if starts_work(&inner) && !self.lease_gate.is_active(deployment_id) {
             return self
                 .finish(
                     token,
@@ -620,7 +680,11 @@ impl CommandCore {
         // edited into such a type under the same run path.
         // Plan §3.2 and §4.4: what a one-shot conversation refuses is refused before this computer
         // is asked anything — a question about something that will not run is not put up.
-        if let Some((code, message)) = self.refused_before_asking(deployment_id, &conversation_id, &inner, row.as_ref()).await {
+        let refused = match inner.base() {
+            Some(base) => self.refused_before_asking(deployment_id, &conversation_id, base, row.as_ref()).await,
+            None => None,
+        };
+        if let Some((code, message)) = refused {
             return self
                 .finish(
                     token,
@@ -635,15 +699,15 @@ impl CommandCore {
                 .await;
         }
 
-        let mode_asked = match &inner {
-            InnerCommand::ConversationStart(start) => Some((
+        let mode_asked = match inner.base() {
+            Some(InnerCommand::ConversationStart(start)) => Some((
                 super::sessions::initial_mode(self.ctx.as_ref(), &start.runner_id, &start.mode).await,
                 Some(super::conversations::StartMeta::of(start)),
                 self.unrestricted_runner(&start.runner_id).await,
                 self.prompt_in_argv(&start.runner_id).await,
             )),
-            InnerCommand::ConversationSetMode(set) => Some((set.mode.clone(), None, false, false)),
-            InnerCommand::ConversationPrompt(_)
+            Some(InnerCommand::ConversationSetMode(set)) => Some((set.mode.clone(), None, false, false)),
+            Some(InnerCommand::ConversationPrompt(_))
                 if row.as_ref().is_some_and(|r| r.run_path == super::oneshot::RUN_PATH_ONESHOT) =>
             {
                 let start = super::conversations::load_start(self.ctx.as_ref(), deployment_id, &conversation_id)
@@ -654,7 +718,7 @@ impl CommandCore {
             _ => None,
         };
         // S-12: a mode the execution refuses anyway raises no question and leaves no grant.
-        let mode_asked = mode_asked.filter(|_| option_values_ok(&inner).is_ok());
+        let mode_asked = mode_asked.filter(|_| inner.base().is_some_and(|base| option_values_ok(base).is_ok()));
         if let Some((mode, start, unrestricted, argv)) = mode_asked {
             // The grant an unrestricted runner needs is its own, never a mode's (S-11).
             let key = if unrestricted { super::permissions::UNRESTRICTED_RUNNER_GRANT.to_string() } else { mode.clone() };
@@ -680,12 +744,39 @@ impl CommandCore {
                 .map(super::permissions::baseline).unwrap_or(Elevation::None);
             let held = self.elevations.level(deployment_id, &conversation_id, &folder, &key);
             // A mode change ends the previous grant, even when the new mode needs no question.
-            if matches!(inner, InnerCommand::ConversationSetMode(_)) && held == Elevation::None {
+            if matches!(inner.base(), Some(InnerCommand::ConversationSetMode(_))) && held == Elevation::None {
                 self.elevations.end(deployment_id, &conversation_id);
             }
             if needs > baseline.max(held) {
                 if let Err((code, message)) =
                     self.ask_elevation(deployment_id, &conversation_id, needs, start, Some(mode), Some(key), trigger).await
+                {
+                    return self
+                        .finish(
+                            token,
+                            deployment_id,
+                            &conversation_id,
+                            CommandResult::rejected(code, message).with_revision(current_revision),
+                            &command_id,
+                            &client_request_id,
+                            current_revision,
+                            true,
+                        )
+                        .await;
+                }
+            }
+        }
+
+        // ---- S-01 for a feature command that declared it needs the conversation's approval: the
+        // same question an approval of a write tool asks, from a page that does not hold it yet.
+        if let IncomingCommand::Feature(feature) = &inner {
+            if feature.class.needs_elevation
+                && self.elevation_of(deployment_id, &conversation_id, None, None).await < Elevation::Approve
+            {
+                let asked_about = (feature.type_name.to_string(), "이 화면이 보낸 기능 명령".to_string());
+                if let Err((code, message)) = self
+                    .ask_elevation(deployment_id, &conversation_id, Elevation::Approve, None, None, None, Some(asked_about))
+                    .await
                 {
                     return self
                         .finish(
@@ -716,7 +807,7 @@ impl CommandCore {
         // The row starts at revision 0 and the acceptance below bumps it to 1 (§3.3, "수락될 때마다
         // +1"), which is the same value the old order reached by creating it at 1 and skipping the
         // bump — stated once now instead of twice.
-        let row = if let InnerCommand::ConversationStart(start) = &inner {
+        let row = if let Some(InnerCommand::ConversationStart(start)) = inner.base() {
             let created = turns::create(
                 self.ctx.as_ref(),
                 &ConversationRow {
@@ -759,8 +850,8 @@ impl CommandCore {
         // ahead of the acceptance on purpose: a refused answer produces one `command.rejected` and
         // no acceptance, exactly like a revision conflict, and a claimed one cannot be claimed
         // again by the command that follows it.
-        let claimed = match &inner {
-            InnerCommand::PermissionRespond(respond) => {
+        let claimed = match inner.base() {
+            Some(InnerCommand::PermissionRespond(respond)) => {
                 let decide = |elevation| {
                     self.permissions.decide(
                         deployment_id,
@@ -832,7 +923,11 @@ impl CommandCore {
 
         // ---- accepted. §3.3: a state-changing command bumps the revision as it is accepted, and
         // `command.accepted` carries the new value.
-        let revision = if changes_state(&inner) && !control && row.is_some() {
+        let moves_revision = match &inner {
+            IncomingCommand::Base(base) => changes_state(base),
+            IncomingCommand::Feature(feature) => feature.class.changes_state,
+        };
+        let revision = if moves_revision && !control && row.is_some() {
             turns::bump_revision(self.ctx.as_ref(), deployment_id, &conversation_id)
                 .unwrap_or(current_revision)
         } else {
@@ -881,8 +976,8 @@ impl CommandCore {
 
         // S-01: a stopped or removed conversation's elevation ends with it.
         if matches!(
-            inner,
-            InnerCommand::ConversationStop(_) | InnerCommand::ConversationRemove(_)
+            inner.base(),
+            Some(InnerCommand::ConversationStop(_) | InnerCommand::ConversationRemove(_))
         ) {
             self.elevations.end(deployment_id, &conversation_id);
         }
@@ -1130,11 +1225,29 @@ impl CommandCore {
     async fn execute(
         &self,
         deployment_id: &str,
-        inner: &InnerCommand,
+        inner: &IncomingCommand,
         browser_key_id: &str,
         // Whether the asker is a browser on this computer — see `CommandMeta::local`.
         local: bool,
     ) -> Executed {
+        let inner = match inner {
+            IncomingCommand::Base(base) => base,
+            // A feature command waits on its conversation's lane only when it starts work there:
+            // a read or a control command must not queue behind a running turn.
+            IncomingCommand::Feature(feature) => {
+                if !(feature.class.conversation_bound && feature.class.starts_work) {
+                    return self.call_feature(deployment_id, feature, browser_key_id, local).await;
+                }
+                let lane = self.lanes.lane(&LaneKey::new(deployment_id, &feature.conversation_id));
+                return match lane
+                    .run(feature.command_id.as_str(), || self.call_feature(deployment_id, feature, browser_key_id, local))
+                    .await
+                {
+                    Turn::Ran(executed) => executed,
+                    Turn::Preempted => Executed::Preempted,
+                };
+            }
+        };
         let conversation_id = inner.common().conversation_id.to_string();
         let command_id = inner.common().command_id.to_string();
 
@@ -1221,7 +1334,7 @@ impl CommandCore {
         let elevation = self
             .elevation_of(deployment_id, inner.common().conversation_id, workspace, mode.as_deref())
             .await;
-        match self
+        let result = self
             .backend
             .run(BackendRequest {
                 deployment_id: deployment_id.to_string(),
@@ -1229,25 +1342,45 @@ impl CommandCore {
                 browser_key_id: browser_key_id.to_string(),
                 local,
                 elevation,
+                feature: self.feature_protocol(),
             })
-            .await
-        {
-            Ok(value) => Executed::Ok(value),
-            Err(message) => {
-                let (retryable, message) = match message.strip_prefix(RETRYABLE_REJECTION) {
-                    Some(rest) => (true, rest.to_string()),
-                    None => (false, message),
-                };
-                match split_coded(&message) {
-                    Some((code, text)) => Executed::Rejected {
-                        code: code.to_string(),
-                        message: text.to_string(),
-                        retryable,
-                    },
-                    None => Executed::Failed(message),
-                }
-            }
+            .await;
+        executed(result)
+    }
+
+    /// Runs a feature command with the app feature's protocol. The elevation is the conversation's
+    /// as it stands, read as `call_backend` reads it for a base command.
+    async fn call_feature(
+        &self,
+        deployment_id: &str,
+        command: &FeatureCommand,
+        browser_key_id: &str,
+        local: bool,
+    ) -> Executed {
+        let Some(feature) = self.feature_protocol() else {
+            // Unreachable: decode reads the same protocol, so without one no feature command exists.
+            return Executed::Failed(format!("{} has no feature to run it", command.type_name));
+        };
+        let elevation = self.elevation_of(deployment_id, &command.conversation_id, None, None).await;
+        // S-01 again at run time: the grant the gate saw may have ended (a stop, a mode change)
+        // while the command waited in its lane.
+        if command.class.needs_elevation && elevation < Elevation::Approve {
+            return Executed::Rejected {
+                code: reject::NATIVE_CONFIRM_REQUIRED.to_string(),
+                message: format!("{}: the conversation's approval ended before it ran", command.type_name),
+                retryable: false,
+            };
         }
+        let request = FeatureRequest {
+            deployment_id: deployment_id.to_string(),
+            command: command.clone(),
+            browser_key_id: browser_key_id.to_string(),
+            local,
+            elevation,
+            new_work_allowed: !self.pauses.is_paused(deployment_id) && self.lease_gate.is_active(deployment_id),
+            window: self.scope.window(deployment_id, browser_key_id),
+        };
+        executed(feature.run(Arc::clone(&self.ctx), request).await)
     }
 
     // ---- recording ----
@@ -1394,6 +1527,28 @@ impl CommandCore {
             Err(e) => {
                 eprintln!("[relay] command event not recorded: {e}");
                 None
+            }
+        }
+    }
+}
+
+/// A backend's or a feature's answer as the core records it: a value completes the command, an
+/// error is `runtime_error` unless it names its own code ([`coded_rejection`]).
+fn executed(result: Result<serde_json::Value, String>) -> Executed {
+    match result {
+        Ok(value) => Executed::Ok(value),
+        Err(message) => {
+            let (retryable, message) = match message.strip_prefix(RETRYABLE_REJECTION) {
+                Some(rest) => (true, rest.to_string()),
+                None => (false, message),
+            };
+            match split_coded(&message) {
+                Some((code, text)) => Executed::Rejected {
+                    code: code.to_string(),
+                    message: text.to_string(),
+                    retryable,
+                },
+                None => Executed::Failed(message),
             }
         }
     }
@@ -1568,7 +1723,15 @@ fn question_title(text: &str) -> Option<String> {
     Some(title).filter(|t| !t.is_empty())
 }
 
-/// Which commands start new work — the ones a pause or an inactive lease refuses (design §8).
+/// Which commands start new work — the ones a pause or an inactive lease refuses. A
+/// feature command says so itself (`CommandClass::starts_work`).
+fn starts_work(inner: &IncomingCommand) -> bool {
+    match inner {
+        IncomingCommand::Base(base) => starts_a_turn(base),
+        IncomingCommand::Feature(feature) => feature.class.starts_work,
+    }
+}
+
 fn starts_a_turn(inner: &InnerCommand) -> bool {
     matches!(
         inner,
@@ -1578,10 +1741,10 @@ fn starts_a_turn(inner: &InnerCommand) -> bool {
     )
 }
 
-fn generation_rule(inner: &InnerCommand, control: bool) -> GenerationRule {
-    if control || matches!(inner, InnerCommand::ConversationStart(_)) {
+fn generation_rule(inner: &IncomingCommand, control: bool) -> GenerationRule {
+    if control || matches!(inner.base(), Some(InnerCommand::ConversationStart(_))) {
         GenerationRule::Ignore
-    } else if matches!(inner, InnerCommand::ConversationResume(_)) {
+    } else if matches!(inner.base(), Some(InnerCommand::ConversationResume(_))) {
         GenerationRule::AtLeast
     } else {
         GenerationRule::Exact
@@ -2685,17 +2848,9 @@ impl CommandBackend for RuntimeBackend {
                 // browser gates its UI on, plus the protocol versions §7 has both sides advertise.
                 // The same body `GET /v1/capabilities` seals, minus the two fields only a session
                 // knows (`deploymentId`, `deviceId`).
-                InnerCommand::CapabilitiesGet(_) => {
-                    let mut body = serde_json::to_value(crate::capabilities::capabilities())
-                        .map_err(|e| e.to_string())?;
-                    if let Some(object) = body.as_object_mut() {
-                        object.insert(
-                            "commands".into(),
-                            serde_json::json!(InnerCommand::type_names()),
-                        );
-                    }
-                    Ok(body)
-                }
+                // `commands` and the feature's rows come from `capabilities::answer`, which the
+                // route reads too, over the core's own feature protocol.
+                InnerCommand::CapabilitiesGet(_) => Ok(crate::capabilities::answer(request.feature)),
                 // RLY-5-6. The numbers for **this** server only. `deployment` is the id the frame
                 // was opened under, not a claim from the payload — the command has no arguments
                 // precisely so there is nothing to claim — so one browser cannot read another
@@ -3344,6 +3499,7 @@ mod tests {
                 local: true,
                 // `acceptEdits` below is an edit-tier mode (S-01).
                 elevation: Elevation::Approve,
+                feature: None,
             })
         };
 
@@ -3695,5 +3851,177 @@ mod tests {
         // `prompt` names generation 1: stale until the page takes the value above.
         let outcome = core.handle(A, prompt("cmd_1", None), meta()).await;
         assert_eq!(outcome.rejected_code(), Some(reject::STALE_GENERATION));
+    }
+
+    // ---- the feature seam (protocol/README.md §3.8, §4.5) ----
+
+    use crate::runtime::feature_protocol::test_feature::{BOARD, LIST, MOVE, MOVED};
+    use crate::runtime::native::NativeDecision;
+
+    /// A core that decodes and runs the base's test feature (`board`), with the base's fake backend.
+    fn board_core(ctx: &Arc<InMemoryRuntimeContext>) -> (CommandCore, Arc<InMemoryScope>) {
+        let (core, scope) = core(ctx);
+        (core.with_feature_protocol(Some((crate::feature::TEST_FEATURE.label, &BOARD))), scope)
+    }
+
+    /// `board.card.move` on `conv_1`, as the page sends it.
+    fn card_move(command_id: &str, expected_revision: Option<u32>) -> IncomingCommand {
+        IncomingCommand::decode(
+            serde_json::json!({
+                "type": MOVE, "commandId": command_id, "clientRequestId": "req_1", "conversationId": "conv_1",
+                "generation": 1, "issuedAtMs": 1, "expectedRevision": expected_revision,
+                "cardId": "card-7", "column": "done",
+            }),
+            Some(&BOARD),
+        )
+        .expect("a board move")
+    }
+
+    /// `board.card.list` on the control envelope.
+    fn card_list(command_id: &str) -> IncomingCommand {
+        IncomingCommand::decode(
+            serde_json::json!({
+                "type": LIST, "commandId": command_id, "clientRequestId": "req_1", "conversationId": "-",
+                "generation": 0, "issuedAtMs": 1, "expectedRevision": null,
+            }),
+            Some(&BOARD),
+        )
+        .expect("a board list")
+    }
+
+    /// Every event of `conv_1`, a feature's included (the snapshot's tail is the base's only).
+    fn kinds(core: &CommandCore) -> Vec<String> {
+        let events = core.events().events_after(A, "conv_1", 1, crate::runtime::outbox::CURSOR_START).unwrap();
+        events.iter().map(|e| e.kind.clone()).collect()
+    }
+
+    /// A feature command is accepted, moves the revision its class says it moves, runs in the
+    /// feature (which records its own event), and completes — the same three facts a base command
+    /// leaves. A resend is answered from the record and runs nothing.
+    #[tokio::test]
+    async fn a_feature_command_is_accepted_run_by_the_feature_and_completed_like_a_base_one() {
+        let ctx = Arc::new(InMemoryRuntimeContext::new());
+        ctx.register_deployment(A);
+        let (core, scope) = board_core(&ctx);
+        conversation(&ctx, &scope);
+        ctx.ui_script().push_decision(NativeDecision::Approved);
+
+        let outcome = core.handle(A, card_move("cmd_1", Some(3)), meta()).await;
+        let InnerEvent::CommandCompleted(done) = &outcome.response else { panic!("{:?}", outcome.response) };
+        assert_eq!(done.revision, 4, "§3.3 — the class says it changes state");
+        assert_eq!(done.result["type"], MOVE);
+        assert_eq!(done.result["elevation"], "Approve", "it ran with the grant it was asked for");
+        assert_eq!(kinds(&core), vec!["command.accepted", MOVED, "command.completed"]);
+
+        let again = core.handle(A, card_move("cmd_1", Some(3)), meta()).await;
+        assert!(matches!(again.response, InnerEvent::CommandCompleted(_)) && again.seq.is_none(), "replayed, not rerun");
+        assert_eq!(kinds(&core).len(), 3);
+        assert_eq!(ctx.ui_script().requests().len(), 1, "one question for the grant, none for the resend");
+    }
+
+    /// S-01 by class: from a page with no grant, a command that needs the conversation's approval asks
+    /// this computer first; a refusal records no acceptance and runs nothing.
+    #[tokio::test]
+    async fn a_feature_command_that_needs_elevation_asks_first_and_a_refusal_runs_nothing() {
+        let ctx = Arc::new(InMemoryRuntimeContext::new());
+        ctx.register_deployment(A);
+        let (core, scope) = board_core(&ctx);
+        conversation(&ctx, &scope);
+        ctx.ui_script().push_decision(NativeDecision::Denied);
+
+        let outcome = core.handle(A, card_move("cmd_1", Some(3)), meta()).await;
+        assert_eq!(outcome.rejected_code(), Some(reject::NATIVE_DENIED));
+        assert_eq!(ctx.ui_script().requests().len(), 1);
+        assert!(ctx.ui_script().requests()[0].detail.contains(MOVE), "the question names the command");
+        assert_eq!(kinds(&core), vec!["command.rejected"], "not accepted, not run");
+
+        // A command whose class does not ask is not asked about.
+        let list = core.handle(A, card_list("cmd_2"), meta()).await;
+        assert!(matches!(list.response, InnerEvent::CommandCompleted(_)));
+        assert_eq!(ctx.ui_script().requests().len(), 1);
+    }
+
+    /// S-01 at run time: a command that needs the approval and finds it ended while it waited in
+    /// its lane is refused there, and the feature does not run it.
+    #[tokio::test]
+    async fn a_feature_command_whose_grant_ended_while_queued_is_refused_at_run_time() {
+        let ctx = Arc::new(InMemoryRuntimeContext::new());
+        ctx.register_deployment(A);
+        let (core, scope) = board_core(&ctx);
+        conversation(&ctx, &scope);
+        ctx.ui_script().push_decision(NativeDecision::Approved);
+        assert!(matches!(core.handle(A, card_move("cmd_1", Some(3)), meta()).await.response, InnerEvent::CommandCompleted(_)));
+        let ran = kinds(&core).iter().filter(|k| *k == MOVED).count();
+
+        // The gate passed under the grant; then it ends (a stop, a mode change) before the lane runs it.
+        let IncomingCommand::Feature(queued) = card_move("cmd_2", Some(4)) else { unreachable!() };
+        core.elevations.end(A, "conv_1");
+        let Executed::Rejected { code, retryable, .. } = core.call_feature(A, &queued, "bk_1", false).await else {
+            panic!("ran without the grant");
+        };
+        assert_eq!(code, reject::NATIVE_CONFIRM_REQUIRED);
+        assert!(!retryable);
+        assert_eq!(kinds(&core).iter().filter(|k| *k == MOVED).count(), ran, "the feature ran nothing");
+
+        // A command whose class needs no grant runs without one.
+        let IncomingCommand::Feature(list) = card_list("cmd_3") else { unreachable!() };
+        assert!(matches!(core.call_feature(A, &list, "bk_1", false).await, Executed::Ok(_)));
+    }
+
+    /// The revision and the conversation's ownership gate a feature command as they gate a base one.
+    #[tokio::test]
+    async fn a_feature_command_passes_the_revision_and_scope_gates() {
+        let ctx = Arc::new(InMemoryRuntimeContext::new());
+        ctx.register_deployment(A);
+        let (core, scope) = board_core(&ctx);
+        conversation(&ctx, &scope);
+
+        let stale = core.handle(A, card_move("cmd_1", Some(2)), meta()).await;
+        assert_eq!(stale.rejected_code(), Some(reject::REVISION_CONFLICT));
+
+        let stranger = CommandMeta { browser_key_id: "brw_someoneelse______".into(), device_id: "dev_x".into(), local: false };
+        assert_eq!(core.handle(A, card_list("cmd_2"), stranger.clone()).await.rejected_code(), Some(reject::SCOPE));
+        assert_eq!(core.handle(A, card_move("cmd_3", Some(3)), stranger).await.rejected_code(), Some(reject::SCOPE));
+
+        // A conversation this origin does not own is the same refusal, and leaves no row behind.
+        let IncomingCommand::Feature(mut foreign) = card_move("cmd_4", Some(3)) else { unreachable!() };
+        foreign.conversation_id = "conv_2".parse().unwrap();
+        let outcome = core.handle(A, IncomingCommand::Feature(foreign), meta()).await;
+        assert_eq!(outcome.rejected_code(), Some(reject::SCOPE));
+        assert!(core.events().events_after(A, "conv_2", 0, crate::runtime::outbox::CURSOR_START).unwrap().is_empty());
+        assert!(ctx.ui_script().requests().is_empty(), "nothing was asked for a refused command");
+    }
+
+    /// A pause and an inactive lease refuse a feature command that starts work, and let a read
+    /// through — the same line the base draws between a prompt and a stop.
+    #[tokio::test]
+    async fn a_pause_and_a_dead_lease_refuse_feature_work_but_not_a_feature_read() {
+        struct Dead;
+        impl LeaseGate for Dead {
+            fn is_active(&self, _deployment_id: &str) -> bool {
+                false
+            }
+        }
+        let ctx = Arc::new(InMemoryRuntimeContext::new());
+        ctx.register_deployment(A);
+        let pauses = Arc::new(PausedDeployments::new());
+        let (core, scope) = board_core(&ctx);
+        let core = core.with_pause_gate(pauses.clone());
+        conversation(&ctx, &scope);
+
+        pauses.set(A, true);
+        assert_eq!(core.handle(A, card_move("cmd_1", Some(3)), meta()).await.rejected_code(), Some(reject::PAUSED));
+        assert!(core.handle(A, card_list("cmd_2"), meta()).await.rejected_code().is_none());
+        pauses.set(A, false);
+
+        let (core, scope) = board_core(&ctx);
+        scope.remember_conversation(A, "conv_1");
+        let core = core.with_lease_gate(Arc::new(Dead));
+        assert_eq!(
+            core.handle(A, card_move("cmd_3", Some(3)), meta()).await.rejected_code(),
+            Some(reject::LEASE_INACTIVE)
+        );
+        assert!(core.handle(A, card_list("cmd_4"), meta()).await.rejected_code().is_none());
+        assert!(ctx.ui_script().requests().is_empty(), "refused before anything was asked");
     }
 }

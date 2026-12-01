@@ -938,6 +938,26 @@ export type InnerEvent =
 
 export type InnerMessage = InnerCommand | InnerEvent
 
+// --- feature messages (README §3.8, §4.5) -----------------------------------------------------
+
+/**
+ * A command an app feature adds to the protocol (README §3.8): `type` is `<prefix>.<name>`, where
+ * `<prefix>` is the feature's label, with the common fields of §3.0 and the feature's own fields. The
+ * app decodes it against the feature's own table and refuses anything that table does not name.
+ */
+export interface FeatureCommand extends CommandBase {
+  type: string
+  [field: string]: unknown
+}
+
+/** An event an app feature records in a conversation (README §4.5): the fields of §4.1 and its own. */
+export interface FeatureEvent extends EventBase {
+  type: string
+  [field: string]: unknown
+}
+
+export type FeatureMessage = FeatureCommand | FeatureEvent
+
 /** README §3.2 — the 33 commands, in the table's order. */
 export const COMMAND_TYPES = [
   'conversation.start',
@@ -1003,6 +1023,29 @@ export function isEventType(type: string): type is InnerEvent['type'] {
   return EVENT_TYPE_SET.has(type)
 }
 
+/**
+ * Whether `type` is a feature's message under `featurePrefix` (README §3.8, §4.5): `<prefix>.<name>`
+ * with a non-empty name, and never a type of the base's tables — a name the base has is the base's.
+ * Without a prefix nothing is a feature's.
+ */
+export function isFeatureType(type: string, featurePrefix: string | undefined): boolean {
+  if (!featurePrefix) return false
+  return (
+    type.length > featurePrefix.length + 1 &&
+    type.startsWith(`${featurePrefix}.`) &&
+    !COMMAND_TYPE_SET.has(type) &&
+    !EVENT_TYPE_SET.has(type)
+  )
+}
+
+/** Narrows an event to a feature's (README §4.5), for a client built with that feature's prefix. */
+export function isFeatureEvent(
+  event: { type: string },
+  featurePrefix: string | undefined,
+): event is FeatureEvent {
+  return isFeatureType(event.type, featurePrefix)
+}
+
 export class ProtocolError extends Error {}
 
 const OUTER_AAD_FIELDS = [
@@ -1023,13 +1066,30 @@ function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value)
 }
 
+/** What a reader that knows one app feature passes: that feature's label (README §3.8). */
+export interface FeatureOptions {
+  featurePrefix: string
+}
+
 /**
  * Narrows a `{ outer, inner }` fixture (protocol/fixtures/*.json) to the typed contract.
  * Throws on anything the contract does not name — an unknown `inner.type` above all, because a
  * message this build cannot interpret must not be handled as if it were understood (README §7:
  * no silent downgrade).
+ *
+ * With `featurePrefix`, a feature's message (`<prefix>.<name>`, README §3.8, §4.5) is read too. Its
+ * kind comes from the direction — a command travels browser-to-device and carries `commandId`, an
+ * event travels device-to-browser and carries `seq` — because the name alone does not say.
  */
-export function parseFixture(json: unknown): { outer: OuterEnvelope; inner: InnerMessage } {
+export function parseFixture(json: unknown): { outer: OuterEnvelope; inner: InnerMessage }
+export function parseFixture(
+  json: unknown,
+  options: FeatureOptions,
+): { outer: OuterEnvelope; inner: InnerMessage | FeatureMessage }
+export function parseFixture(
+  json: unknown,
+  options?: FeatureOptions,
+): { outer: OuterEnvelope; inner: InnerMessage | FeatureMessage } {
   if (!isRecord(json)) throw new ProtocolError('fixture must be an object')
   const { outer, inner } = json
   if (!isRecord(outer)) throw new ProtocolError('fixture.outer must be an object')
@@ -1045,8 +1105,15 @@ export function parseFixture(json: unknown): { outer: OuterEnvelope; inner: Inne
 
   const type = inner['type']
   if (typeof type !== 'string') throw new ProtocolError('inner.type must be a string')
-  const command = isCommandType(type)
-  if (!command && !isEventType(type)) throw new ProtocolError(`unknown inner.type "${type}"`)
+  const feature = isFeatureType(type, options?.featurePrefix)
+  const command = isCommandType(type) || (feature && outer['direction'] === 'browser-to-device')
+  if (!command && !isEventType(type) && !feature) throw new ProtocolError(`unknown inner.type "${type}"`)
+  if (feature && command && typeof inner['commandId'] !== 'string') {
+    throw new ProtocolError(`feature command "${type}" is missing commandId`)
+  }
+  if (feature && !command && typeof inner['seq'] !== 'number') {
+    throw new ProtocolError(`feature event "${type}" is missing seq`)
+  }
 
   if (inner['conversationId'] !== outer['conversationId']) {
     throw new ProtocolError('inner.conversationId must equal outer.conversationId')
@@ -1058,5 +1125,8 @@ export function parseFixture(json: unknown): { outer: OuterEnvelope; inner: Inne
     throw new ProtocolError(`event "${type}" must be device-to-browser`)
   }
 
-  return { outer: outer as unknown as OuterEnvelope, inner: inner as unknown as InnerMessage }
+  return {
+    outer: outer as unknown as OuterEnvelope,
+    inner: inner as unknown as InnerMessage | FeatureMessage,
+  }
 }

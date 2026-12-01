@@ -349,6 +349,31 @@ async fn capabilities_answers_the_whole_feature_table_and_this_sessions_identity
     // And the two fields only a session knows (D8).
     assert_eq!(body["deploymentId"], DEPLOYMENT_A);
     assert_eq!(body["deviceId"], DEVICE_ID);
+    // The command list `capabilities.get` carries, from the same function (README §3.8).
+    assert_eq!(body["commands"], capabilities::answer(ari_base_lib::feature::app().protocol)["commands"]);
+}
+
+/// README §3.8: a name under the app feature's label that its table does not have is refused at the
+/// schema step like any unknown type — the uniform 403, and no row behind it.
+#[tokio::test]
+async fn a_feature_command_the_feature_does_not_have_is_refused_like_an_unknown_type() {
+    let harness = boot().await;
+    let type_name = format!("{}.not-a-command", ari_base_lib::feature::app().label);
+    let frame = harness.frame(
+        "cmd_featureprobe",
+        serde_json::json!({
+            "type": type_name,
+            "commandId": "cmd_featureprobe",
+            "clientRequestId": CLIENT_REQUEST_ID,
+            "conversationId": "-",
+            "generation": 0,
+            "issuedAtMs": 1,
+            "expectedRevision": null,
+        }),
+    );
+    let reply = harness.post_frame("/v1/conversations/-/commands", &frame).await;
+    assert_eq!(reply.status, 403, "{}", reply.body);
+    assert_eq!(harness.opened(&harness.get("/v1/commands/cmd_featureprobe").await)["state"], "unknown");
 }
 
 // ---------------------------------------------------------------------------

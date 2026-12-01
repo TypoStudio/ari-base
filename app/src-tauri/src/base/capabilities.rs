@@ -18,6 +18,9 @@
 //! `unsupported`. P4 added `tools` and `accounts` and flipped `instructions` to `direct`; the rows
 //! were written with the contract (P4 lane S) and the behaviour behind them by the lanes after it.
 //!
+//! An app feature adds its own rows, keyed `<label>.<name>` (protocol/README.md §3.8), beside these —
+//! [`answer`] puts them in. A build whose feature adds none answers exactly the base table.
+//!
 //! What this is **not**: a permission check. Answering `Direct` says the app implements the
 //! capability, not that the asking page may use it. Authorisation is the transport's business.
 
@@ -156,9 +159,65 @@ pub fn capabilities() -> Capabilities {
     }
 }
 
+/// The body `capabilities.get` answers and `GET /v1/capabilities` seals (that route adds the two
+/// fields only a session knows): [`capabilities`], `feature`'s rows added to `features`, and
+/// `commands` — every command type this build decodes, the base's 33 in table order and then the
+/// feature's. With no feature rows, `features` is the base table exactly.
+pub fn answer(feature: Option<&dyn crate::runtime::feature_protocol::FeatureProtocol>) -> serde_json::Value {
+    let mut body = serde_json::to_value(capabilities()).unwrap_or(serde_json::Value::Null);
+    let mut commands: Vec<&str> = crate::runtime::protocol::InnerCommand::type_names().to_vec();
+    if let Some(object) = body.as_object_mut() {
+        if let (Some(feature), Some(features)) = (feature, object.get_mut("features").and_then(|f| f.as_object_mut())) {
+            for (row, support) in feature.capabilities() {
+                features.insert((*row).to_string(), serde_json::json!(support));
+            }
+            commands.extend(feature.commands().iter().map(|spec| spec.type_name));
+        }
+        object.insert("commands".into(), serde_json::json!(commands));
+    }
+    body
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// 0.3.7 wire compatibility: a feature that adds nothing changes nothing. The app's own feature
+    /// answers the base table, row for row the fixture's, and the base's 33 commands.
+    #[test]
+    fn a_feature_that_adds_nothing_answers_the_base_table() {
+        let app = answer(crate::feature::app().protocol);
+        let feature_adds_nothing = crate::feature::app()
+            .protocol
+            .is_none_or(|p| p.commands().is_empty() && p.capabilities().is_empty());
+        if feature_adds_nothing {
+            assert_eq!(app, answer(None));
+        }
+        let base = answer(None);
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../protocol/fixtures/capabilities/capabilities.json");
+        let fixture: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap();
+        assert_eq!(base["features"], fixture["features"]);
+        assert_eq!(base["commands"], serde_json::json!(crate::runtime::protocol::InnerCommand::type_names()));
+        assert_eq!(base["commands"].as_array().unwrap().len(), 33);
+    }
+
+    /// A feature's rows and commands join the base's, under their own names.
+    #[test]
+    fn a_features_rows_and_commands_join_the_base_table() {
+        use crate::runtime::feature_protocol::test_feature::{BOARD, LIST, MOVE};
+        let body = answer(Some(&BOARD));
+        let base = answer(None);
+        let features = body["features"].as_object().unwrap();
+        assert_eq!(features.len(), Feature::ALL.len() + 1);
+        assert_eq!(features["board.cards"], "direct");
+        for (key, value) in base["features"].as_object().unwrap() {
+            assert_eq!(&features[key], value, "{key} is the base's");
+        }
+        let commands: Vec<&str> = body["commands"].as_array().unwrap().iter().map(|c| c.as_str().unwrap()).collect();
+        assert_eq!(&commands[..33], crate::runtime::protocol::InnerCommand::type_names());
+        assert_eq!(&commands[33..], &[MOVE, LIST]);
+    }
 
     #[test]
     fn every_feature_has_an_entry_and_the_json_keys_match_the_browser_union() {

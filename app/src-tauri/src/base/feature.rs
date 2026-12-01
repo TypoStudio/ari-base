@@ -19,9 +19,13 @@
 //!   by number alone (`storage::db`). A product that drops or renumbers a feature's steps changes its
 //!   identifier, and so its data folder.
 //! - **Its tools**: the in-app tool host of the app's own conversations, behind the one tool gate.
+//! - **Its protocol** (optional): commands, events and capability rows of its own, every name
+//!   `label.<name>` (`runtime::feature_protocol`, protocol/README.md §3.8, §4.5). Its commands pass
+//!   the same gates as the base's; the base's own table does not change.
 
 use std::time::Duration;
 
+use crate::runtime::feature_protocol::FeatureProtocol;
 use crate::runtime::toolhost::app::AppTool;
 use crate::storage::db::Migration;
 
@@ -105,6 +109,9 @@ pub struct AppFeature {
     /// The schema steps, in the store's one version sequence. A step's number never changes once it
     /// has run on an install.
     pub migrations: &'static [Migration],
+    /// The feature's own protocol commands, events and capability rows, or none. Every name starts
+    /// with `label` and a dot (a test holds it to that, `runtime::feature_protocol::validate`).
+    pub protocol: Option<&'static dyn FeatureProtocol>,
 }
 
 /// The feature this app is built with.
@@ -140,6 +147,31 @@ const fn same(a: &str, b: &str) -> bool {
 }
 
 impl AppFeature {
+    /// Every field at its "nothing" value: no label, no commands, tools or steps, and every optional
+    /// seam (`protocol`, …) off. A feature writes its own window, commands, tools and steps and ends
+    /// its literal with `..AppFeature::NONE`, so a seam the base adds later arrives switched off
+    /// instead of breaking the literal. The empty label never reaches a build: the crate does not
+    /// compile unless `label` is brand.json `appFeature` (below).
+    pub const NONE: AppFeature = AppFeature {
+        label: "",
+        documents_folder: None,
+        subject_chat: None,
+        name: Text { ko: "", en: "" },
+        size: (800.0, 600.0),
+        min_size: (400.0, 300.0),
+        max_windows: 1,
+        closes_after: Duration::from_secs(1),
+        tab_reads_page_title: false,
+        shortcut: "",
+        symbol: "",
+        new_window: Text { ko: "", en: "" },
+        in_menus: true,
+        commands: &[],
+        tools: Vec::new,
+        migrations: &[],
+        protocol: None,
+    };
+
     /// The window's page: `label.html`.
     pub fn page(&self) -> String {
         format!("{}.html", self.label)
@@ -190,6 +222,7 @@ pub(crate) const TEST_FEATURE: AppFeature = AppFeature {
     commands: &["board_list", "board_add"],
     tools: Vec::new,
     migrations: &[Migration { version: 3, sql: "CREATE TABLE cards (origin TEXT NOT NULL, id TEXT NOT NULL, PRIMARY KEY (origin, id));" }],
+    protocol: Some(&crate::runtime::feature_protocol::test_feature::BOARD),
 };
 
 #[cfg(test)]
@@ -287,6 +320,17 @@ mod tests {
     fn the_apps_feature_steps_fit_the_base() {
         let steps = crate::storage::db::steps(app().migrations).expect("the feature's steps");
         assert_eq!(steps.len(), crate::storage::db::BASE_MIGRATIONS.len() + app().migrations.len());
+    }
+
+    /// The app's feature's protocol, when it has one, names everything under its label and declares
+    /// classes the core can hold it to.
+    #[test]
+    fn the_apps_feature_protocol_is_named_under_its_label() {
+        for f in [app(), &TEST_FEATURE] {
+            if let Some(protocol) = f.protocol {
+                assert_eq!(crate::runtime::feature_protocol::validate(f.label, protocol), Ok(()), "{}", f.label);
+            }
+        }
     }
 
     /// The app's feature has a window label that is a page name and none of the base's.

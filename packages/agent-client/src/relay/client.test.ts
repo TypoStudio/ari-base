@@ -1,10 +1,11 @@
 // The sealed command path, end to end against a device that runs the real crypto (RLY-2-9).
 
+import { readFileSync } from 'node:fs'
 import { describe, expect, it } from 'vitest'
 
 import { RelayClient, RelayError } from './client'
 import { DeviceDouble } from './deviceDouble'
-import type { ConversationPromptCommand, OuterEnvelope } from './protocol'
+import { isFeatureEvent, type ConversationPromptCommand, type OuterEnvelope } from './protocol'
 import { unb64 } from './crypto/keys'
 import { open as openAead } from './crypto/envelope'
 import { keyForDirection, type SessionKeys } from './crypto/session'
@@ -391,6 +392,8 @@ describe('RelayClient read routes (README §8)', () => {
         protocolVersions: [2],
         appVersion: '0.3.1',
         features: { session: 'direct', folderPick: 'native' },
+        // README §3.8 — the names this app decodes; anything but a string is dropped.
+        commands: ['capabilities.get', 7, 'board.card.list'],
         deploymentId: device.deploymentId,
         deviceId: device.deviceId,
       }),
@@ -402,6 +405,7 @@ describe('RelayClient read routes (README §8)', () => {
       protocolVersions: [2],
       appVersion: '0.3.1',
       features: { session: 'direct', folderPick: 'native' },
+      commands: ['capabilities.get', 'board.card.list'],
       deploymentId: device.deploymentId,
       deviceId: device.deviceId,
     })
@@ -518,6 +522,66 @@ describe('RelayClient read routes (README §8)', () => {
     // The envelope no longer binds an event to a conversation, so the per-event check is the only
     // thing left standing between a mislabelled page and a timeline it does not belong to.
     await expect(client.getEvents(CONVERSATION, -1)).rejects.toThrow(/does not match/)
+  })
+
+  // README §4.5 — the app adds a feature's events to a page only for a client that names the feature,
+  // and moves the cursor past them either way. The double answers as the app does, from the fixture the
+  // app's own route test reads (`protocol/fixtures/feature/pages/events-after.json`).
+  it("asks for a feature's events only with that feature's prefix, and an old client's cursor still moves", async () => {
+    const fixture = JSON.parse(
+      readFileSync(new URL('../../../../protocol/fixtures/feature/pages/events-after.json', import.meta.url), 'utf8'),
+    ) as {
+      label: string
+      after: number
+      plain: { events: unknown[]; cursor: number; generation: number }
+      optedIn: { events: unknown[]; cursor: number; generation: number }
+    }
+    const read = async (options: { featurePrefix?: string }) => {
+      const device = await DeviceDouble.create()
+      const client = new RelayClient(device.pairing, device.clientDeps(), options)
+      await client.ensureSession()
+      const asked: (string | null)[] = []
+      device.stub(`GET /v1/conversations/${CONVERSATION}/events`, async ({ query }) => {
+        asked.push(query.get('feature'))
+        const page = query.get('feature') === fixture.label ? fixture.optedIn : fixture.plain
+        return { body: await device.sealEventPage(CONVERSATION, page.events, page.cursor, page.generation) }
+      })
+      return { client, page: await client.getEvents(CONVERSATION, fixture.after), asked }
+    }
+
+    // Built before the feature (or for another one): no feature event, and the cursor is past it.
+    for (const options of [{}, { featurePrefix: 'cards' }]) {
+      const { page, asked } = await read(options)
+      expect(page.events.map((e) => e.type)).toEqual(['conversation.delta'])
+      expect(page.cursor).toBe(fixture.plain.cursor)
+      expect(asked).toEqual([options.featurePrefix ?? null])
+    }
+
+    // Built with the feature's prefix: it asks, and the feature's event is handed on and narrowed.
+    const { client, page, asked } = await read({ featurePrefix: fixture.label })
+    expect(asked).toEqual([fixture.label])
+    expect(page.events.map((e) => e.type)).toEqual(['conversation.delta', 'board.card.moved'])
+    expect(page.cursor).toBe(fixture.optedIn.cursor)
+    const feature = page.events[1]!
+    expect(isFeatureEvent(feature, client.featurePrefix)).toBe(true)
+    expect(isFeatureEvent(page.events[0]!, client.featurePrefix)).toBe(false)
+    if (isFeatureEvent(feature, client.featurePrefix)) expect(feature['cardId']).toBe('card-7')
+  })
+
+  // A page that does carry an unnamed type is still refused: the client never handles what it cannot name.
+  it('still refuses a feature event it was not built to read', async () => {
+    const moved = (
+      JSON.parse(
+        readFileSync(new URL('../../../../protocol/fixtures/feature/board.card.moved.json', import.meta.url), 'utf8'),
+      ) as { inner: Record<string, unknown> }
+    ).inner
+    const device = await DeviceDouble.create()
+    const plain = new RelayClient(device.pairing, device.clientDeps())
+    await plain.ensureSession()
+    device.stub(`GET /v1/conversations/${CONVERSATION}/events`, async () => ({
+      body: await device.sealEventPage(CONVERSATION, [deltaEvent(3), moved], 121, 1),
+    }))
+    await expect(plain.getEvents(CONVERSATION, 2)).rejects.toThrow(/unknown inner event type/)
   })
 })
 

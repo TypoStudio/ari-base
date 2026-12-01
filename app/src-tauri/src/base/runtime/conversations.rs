@@ -737,6 +737,8 @@ fn snapshot_at(
         seq: cursor.max(0) as u64,
         emitted_at_ms: ctx.now_ms(),
         revision: snapshot.revision,
+        // `recent` is the base's events only (`EventLog::snapshot`): a feature's event after a
+        // failure or a pending question leaves the state where the base left it (README §4.5).
         state: snapshot
             .recent
             .iter()
@@ -861,7 +863,8 @@ fn turns_of_page(
     Ok(turns_of(&events))
 }
 
-/// The `kind` of the newest event of a conversation's current generation.
+/// The `kind` of the newest base event of a conversation's current generation. An app feature's
+/// events (README §4.5) are passed over: they say nothing about where the turn is.
 ///
 /// `kind` is a plain column, so this costs one indexed row read and no decryption — which is why
 /// the list can afford it per conversation and why it does not go through `EventLog::snapshot`.
@@ -874,11 +877,15 @@ fn last_event_kind(
     let kind: Option<String> = storage
         .conn()
         .query_row(
-            "SELECT kind FROM events
-              WHERE origin = ?1 AND conversation_id = ?2
-                AND generation = (SELECT generation FROM conversations
-                                   WHERE origin = ?1 AND conversation_id = ?2)
-              ORDER BY seq DESC LIMIT 1",
+            &format!(
+                "SELECT kind FROM events
+                  WHERE origin = ?1 AND conversation_id = ?2
+                    AND generation = (SELECT generation FROM conversations
+                                       WHERE origin = ?1 AND conversation_id = ?2)
+                    AND kind IN ({})
+                  ORDER BY seq DESC LIMIT 1",
+                super::outbox::base_kinds_sql()
+            ),
             rusqlite::params![deployment_id, conversation_id],
             |row| row.get(0),
         )
@@ -1294,6 +1301,43 @@ mod tests {
         assert_eq!(s.state, "new");
         assert!(s.truncated_before_seq.is_none());
         assert!(s.history_before.is_none(), "nothing older to page in");
+    }
+
+    /// README §4.5 — an app feature's events say nothing about where the turn is. After a failure or
+    /// a pending question, a feature event leaves the state the base's events give, in the snapshot
+    /// and in the list, as a restart reads it; and a run of them uses up none of the snapshot's
+    /// window of turns.
+    #[test]
+    fn a_feature_event_moves_neither_the_state_nor_the_turns() {
+        use crate::runtime::feature_protocol::test_feature::{BOARD, MOVED};
+        let base_event = |file: &str| -> InnerEvent {
+            let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../protocol/fixtures").join(file);
+            let mut inner = serde_json::from_str::<serde_json::Value>(&std::fs::read_to_string(path).unwrap()).unwrap()["inner"].clone();
+            inner["conversationId"] = "conv_1".into();
+            serde_json::from_value(inner).expect("a base event")
+        };
+        for (file, state) in [("runtime.error.json", "failed"), ("permission.requested.json", "awaiting_permission")] {
+            let ctx = ctx();
+            conversation(&ctx, A, "conv_1");
+            save_start(ctx.as_ref(), A, "conv_1", &start()).expect("save");
+            let shared: Arc<dyn RuntimeContext> = ctx.clone();
+            let log = EventLog::new(Arc::clone(&shared));
+            log.record(A, "conv_1", base_event("turn.started.json")).expect("record");
+            log.record(A, "conv_1", base_event("conversation.delta.json")).expect("record");
+            log.record(A, "conv_1", base_event(file)).expect("record");
+            for _ in 0..=SNAPSHOT_EVENTS {
+                log.record_feature(&BOARD, A, "conv_1", MOVED, serde_json::Map::new()).expect("feature event");
+            }
+
+            let (event, cursor) = snapshot(&shared, A, "conv_1").expect("snapshot").expect("some");
+            let InnerEvent::ConversationSnapshot(s) = &event else { panic!("a snapshot event") };
+            assert_eq!(s.state, state, "{file}");
+            assert_eq!(s.turns.len(), 1, "{file}: the turn is still in the window");
+            assert_eq!(cursor, SNAPSHOT_EVENTS as i64 + 3, "{file}: the cursor is past the feature's events");
+            assert!(s.truncated_before_seq.is_none(), "{file}: no base event was cut");
+            let listed = list(ctx.as_ref(), A).expect("list");
+            assert_eq!(listed[0].state.as_deref(), Some(state), "{file}");
+        }
     }
 
     /// A restart cleanup (or a resume) moves the conversation to a new generation, and the new

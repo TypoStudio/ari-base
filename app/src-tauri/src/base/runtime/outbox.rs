@@ -44,6 +44,27 @@ use super::events::RuntimeEvent;
 use super::protocol::{HistoryCursor, InnerEvent};
 use crate::storage::{StorageError, EVENTS_TABLE};
 
+/// The base's event types as an SQL list (`'conversation.snapshot', …`), for the reads that must not
+/// see an app feature's events (README §4.5): a conversation's state, its turns, and the `?after=`
+/// page of a reader that did not ask for them. The names are the base's own constants, so quoting
+/// them is safe.
+pub(crate) fn base_kinds_sql() -> &'static str {
+    static LIST: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+    LIST.get_or_init(|| {
+        InnerEvent::type_names()
+            .iter()
+            .inspect(|name| debug_assert!(!name.contains('\'')))
+            .map(|name| format!("'{name}'"))
+            .collect::<Vec<_>>()
+            .join(", ")
+    })
+}
+
+/// Whether `kind` is one of the base's event types rather than an app feature's (README §4.5).
+pub fn is_base_kind(kind: &str) -> bool {
+    InnerEvent::type_names().contains(&kind)
+}
+
 /// The cursor value meaning "before the first event". §4.3's `?after=` is a `u64` starting at 0, so
 /// "nothing yet" needs a value below it.
 pub const CURSOR_START: i64 = -1;
@@ -59,6 +80,35 @@ pub struct Recorded {
     pub generation: u32,
     pub event: InnerEvent,
 }
+
+/// What [`EventLog::record_feature`] wrote: the numbers it assigned.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct FeatureRecorded {
+    pub seq: u64,
+    pub generation: u32,
+}
+
+/// Why a feature event was not recorded.
+#[derive(Debug)]
+pub enum FeatureEventError {
+    /// The feature does not declare this type (`FeatureProtocol::events`).
+    NotDeclared(String),
+    /// The control envelope, or a conversation with no row.
+    NoConversation,
+    Store(OutboxError),
+}
+
+impl std::fmt::Display for FeatureEventError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            FeatureEventError::NotDeclared(type_name) => write!(f, "the feature does not declare the event {type_name:?}"),
+            FeatureEventError::NoConversation => write!(f, "a feature event needs a conversation with a row"),
+            FeatureEventError::Store(e) => write!(f, "{e}"),
+        }
+    }
+}
+
+impl std::error::Error for FeatureEventError {}
 
 /// One recorded event, as a reader gets it back.
 #[derive(Debug, Clone, PartialEq)]
@@ -79,7 +129,8 @@ pub struct ConversationSnapshot {
     pub run_path: String,
     pub revision: u32,
     pub generation: u32,
-    /// The tail of the transcript, oldest first.
+    /// The tail of the transcript, oldest first — the base's events only: an app feature's events
+    /// (README §4.5) say nothing about the conversation's state and take no place in the tail.
     pub recent: Vec<StoredEvent>,
     /// The first sequence number **not** in `recent`, when the tail was cut short. §4.3's
     /// `truncatedBeforeSeq`.
@@ -149,8 +200,68 @@ impl EventLog {
         conversation_id: &str,
         mut event: InnerEvent,
     ) -> Result<Recorded, OutboxError> {
-        let emitted_at_ms = self.ctx.now_ms();
         let kind = event.type_name().to_string();
+        let appended = self.append(deployment_id, conversation_id, &kind, false, |generation, seq, emitted_at_ms| {
+            event.stamp(generation, seq, emitted_at_ms);
+            serde_json::to_value(&event).unwrap_or(serde_json::Value::Null)
+        })?;
+        // `append` answers `None` only when it was asked to require a conversation row.
+        let (seq, generation) = appended.unwrap_or_default();
+        Ok(Recorded {
+            seq,
+            generation,
+            event,
+        })
+    }
+
+    /// Records one of the app feature's events (protocol/README.md §4.5) and hands it to every
+    /// subscriber, numbered in the same sequence as the base's events.
+    ///
+    /// `fields` are the event's own; `type`, `conversationId`, `generation`, `seq` and `emittedAtMs`
+    /// are the log's, and a field of `fields` with one of those names is overwritten. Only a type
+    /// `feature` declares (`FeatureProtocol::events`), and only in a conversation with a row: the
+    /// control envelope `-` has no event feed, and a feature must not open a partition the base's
+    /// ownership check never saw.
+    pub fn record_feature(
+        &self,
+        feature: &dyn super::feature_protocol::FeatureProtocol,
+        deployment_id: &str,
+        conversation_id: &str,
+        type_name: &str,
+        mut fields: serde_json::Map<String, serde_json::Value>,
+    ) -> Result<FeatureRecorded, FeatureEventError> {
+        if !feature.events().contains(&type_name) {
+            return Err(FeatureEventError::NotDeclared(type_name.to_string()));
+        }
+        if conversation_id == super::protocol::CONTROL_CONVERSATION_ID {
+            return Err(FeatureEventError::NoConversation);
+        }
+        let appended = self
+            .append(deployment_id, conversation_id, type_name, true, |generation, seq, emitted_at_ms| {
+                fields.insert("type".into(), type_name.into());
+                fields.insert("conversationId".into(), conversation_id.into());
+                fields.insert("generation".into(), generation.into());
+                fields.insert("seq".into(), seq.into());
+                fields.insert("emittedAtMs".into(), emitted_at_ms.into());
+                serde_json::Value::Object(fields)
+            })
+            .map_err(FeatureEventError::Store)?;
+        let (seq, generation) = appended.ok_or(FeatureEventError::NoConversation)?;
+        Ok(FeatureRecorded { seq, generation })
+    }
+
+    /// The one writer behind [`record`](Self::record) and [`record_feature`](Self::record_feature):
+    /// takes the next number in the conversation's current generation, has `stamp` build the payload
+    /// with it, inserts, and publishes. `None` when `require_row` and the conversation has no row.
+    fn append(
+        &self,
+        deployment_id: &str,
+        conversation_id: &str,
+        kind: &str,
+        require_row: bool,
+        stamp: impl FnOnce(u32, u64, u64) -> serde_json::Value,
+    ) -> Result<Option<(u64, u32)>, OutboxError> {
+        let emitted_at_ms = self.ctx.now_ms();
 
         let (seq, generation, payload) = {
             // One guard across the read and the insert. `Storage` is not `Sync` and lives behind a
@@ -159,15 +270,18 @@ impl EventLog {
             let storage = self.ctx.storage()?;
             let conn = storage.conn();
 
-            let generation: i64 = conn
+            let generation: Option<i64> = conn
                 .query_row(
                     "SELECT generation FROM conversations
                      WHERE origin = ?1 AND conversation_id = ?2",
                     rusqlite::params![deployment_id, conversation_id],
                     |row| row.get(0),
                 )
-                .optional()?
-                .unwrap_or(0);
+                .optional()?;
+            if require_row && generation.is_none() {
+                return Ok(None);
+            }
+            let generation = generation.unwrap_or(0);
 
             // §4.3 — from 0, no gaps. See the module documentation on the difference from `append_event`.
             let seq: i64 = conn.query_row(
@@ -177,8 +291,7 @@ impl EventLog {
                 |row| row.get(0),
             )?;
 
-            event.stamp(generation as u32, seq as u64, emitted_at_ms);
-            let payload = serde_json::to_value(&event).unwrap_or(serde_json::Value::Null);
+            let payload = stamp(generation as u32, seq as u64, emitted_at_ms);
             let bytes = serde_json::to_vec(&payload).unwrap_or_else(|_| b"null".to_vec());
 
             let blob = storage.encrypt_blob(
@@ -210,15 +323,11 @@ impl EventLog {
                 deployment_id: deployment_id.to_string(),
                 conversation_id: conversation_id.to_string(),
             },
-            name: kind,
+            name: kind.to_string(),
             payload,
             seq: Some(seq as i64),
         });
-        Ok(Recorded {
-            seq,
-            generation,
-            event,
-        })
+        Ok(Some((seq, generation)))
     }
 
     /// Events of the conversation's current generation after `after_seq`, oldest first.
@@ -324,6 +433,9 @@ impl EventLog {
     /// IST-26 — the dialog pages backwards with the returned cursor, so a long conversation can be
     /// read to its first message. One more row than asked is read to tell "the page ended" from
     /// "the transcript ended" without a second query.
+    ///
+    /// The base's events only: the transcript is turns, and an app feature's events (README §4.5)
+    /// must not use up a page's `last_n`.
     pub fn history_page(
         &self,
         deployment_id: &str,
@@ -332,12 +444,14 @@ impl EventLog {
         last_n: usize,
     ) -> Result<(Vec<StoredEvent>, Option<HistoryCursor>), OutboxError> {
         let storage = self.ctx.storage()?;
-        let mut stmt = storage.conn().prepare(
+        let mut stmt = storage.conn().prepare(&format!(
             "SELECT generation, seq, kind, payload_blob FROM events
              WHERE origin = ?1 AND conversation_id = ?2
                AND (?3 IS NULL OR generation < ?3 OR (generation = ?3 AND seq < ?4))
+               AND kind IN ({})
              ORDER BY generation DESC, seq DESC LIMIT ?5",
-        )?;
+            base_kinds_sql()
+        ))?;
         let mut rows = stmt
             .query_map(
                 rusqlite::params![
@@ -418,19 +532,30 @@ impl EventLog {
             conversation.unwrap_or_else(|| ("unknown".to_string(), 0, 0));
 
         // Newest `last_n` first, then reversed: `ORDER BY seq DESC LIMIT n` is the only way to take
-        // a tail without reading the whole transcript.
-        let mut stmt = conn.prepare(
+        // a tail without reading the whole transcript. The base's events only (README §4.5), and one
+        // more than asked, to tell a cut tail from a whole one.
+        let mut stmt = conn.prepare(&format!(
             "SELECT seq, kind, payload_blob FROM events
-             WHERE origin = ?1 AND conversation_id = ?2 AND generation = ?3
+             WHERE origin = ?1 AND conversation_id = ?2 AND generation = ?3 AND kind IN ({})
              ORDER BY seq DESC LIMIT ?4",
-        )?;
+            base_kinds_sql()
+        ))?;
         let mut rows = stmt
             .query_map(
-                rusqlite::params![deployment_id, conversation_id, generation, last_n as i64],
+                rusqlite::params![deployment_id, conversation_id, generation, last_n as i64 + 1],
                 |row| Ok((row.get::<_, i64>(0)?, row.get::<_, String>(1)?, row.get::<_, Vec<u8>>(2)?)),
             )?
             .collect::<Result<Vec<_>, _>>()?;
+        let cut = rows.len() > last_n;
+        rows.truncate(last_n);
         rows.reverse();
+        // The cursor is the generation's last event of any kind, a feature's included: a reader
+        // continues after it, and must not be handed back events this snapshot already passed.
+        let last_seq: Option<i64> = conn.query_row(
+            "SELECT MAX(seq) FROM events WHERE origin = ?1 AND conversation_id = ?2 AND generation = ?3",
+            rusqlite::params![deployment_id, conversation_id, generation],
+            |row| row.get(0),
+        )?;
 
         let mut recent = Vec::with_capacity(rows.len());
         for (seq, event_kind, blob) in rows {
@@ -454,8 +579,8 @@ impl EventLog {
 
         // §4.3 — the cut is marked rather than left to be inferred from a `seq` that does not start
         // at 0.
-        let truncated_before_seq = recent.first().map(|e| e.seq).filter(|first| *first > 0);
-        let cursor = recent.last().map(|e| e.seq as i64).unwrap_or(CURSOR_START);
+        let truncated_before_seq = recent.first().map(|e| e.seq).filter(|_| cut);
+        let cursor = last_seq.unwrap_or(CURSOR_START);
 
         Ok((
             ConversationSnapshot {
@@ -537,6 +662,49 @@ mod tests {
             assert_eq!(event.payload["seq"].as_u64(), Some(event.seq));
             assert_eq!(event.payload["generation"].as_u64(), Some(1));
         }
+    }
+
+    /// A feature's event (README §4.5) takes the next number of the conversation's one sequence, is
+    /// read back like any other, and is refused outside a declared type or a conversation row.
+    #[test]
+    fn a_feature_event_joins_the_conversations_sequence_and_needs_its_row() {
+        use crate::runtime::feature_protocol::test_feature::{BOARD, MOVED};
+        let ctx = fixture(&[A]);
+        conversation(&ctx, A, 1);
+        let log = EventLog::new(ctx.clone() as Arc<dyn RuntimeContext>);
+        let mut sub = ctx.events().subscribe(EventFilter::Deployment(A.into()));
+
+        log.record(A, "conv_1", delta("before")).unwrap();
+        let fields = serde_json::json!({ "cardId": "card-7", "column": "done", "seq": 99 });
+        let recorded = log
+            .record_feature(&BOARD, A, "conv_1", MOVED, fields.as_object().unwrap().clone())
+            .expect("recorded");
+        assert_eq!(recorded, FeatureRecorded { seq: 1, generation: 1 });
+        assert_eq!(log.record(A, "conv_1", delta("after")).unwrap().seq, 2, "one sequence, no gap");
+
+        let events = log.events_after(A, "conv_1", 1, CURSOR_START).unwrap();
+        assert_eq!(events[1].kind, MOVED);
+        let payload = &events[1].payload;
+        assert_eq!(payload["type"], MOVED);
+        assert_eq!(payload["conversationId"], "conv_1");
+        assert_eq!(payload["seq"], 1, "the log's number, not the feature's");
+        assert_eq!(payload["generation"], 1);
+        assert_eq!(payload["cardId"], "card-7");
+        assert!(payload["emittedAtMs"].as_u64().is_some());
+        sub.try_recv().expect("the delta");
+        assert_eq!(sub.try_recv().expect("the feature event").name, MOVED);
+
+        let none = serde_json::Map::new();
+        assert!(matches!(
+            log.record_feature(&BOARD, A, "conv_1", "board.card.burned", none.clone()),
+            Err(FeatureEventError::NotDeclared(_))
+        ));
+        assert!(matches!(log.record_feature(&BOARD, A, "-", MOVED, none.clone()), Err(FeatureEventError::NoConversation)));
+        assert!(matches!(
+            log.record_feature(&BOARD, A, "conv_unknown", MOVED, none),
+            Err(FeatureEventError::NoConversation)
+        ));
+        assert!(log.events_after(A, "conv_unknown", 0, CURSOR_START).unwrap().is_empty(), "no partition opened");
     }
 
     #[test]

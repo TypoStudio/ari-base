@@ -5,4 +5,6 @@ The tests of Rust `app/src-tauri/src/base/runtime/protocol.rs` and TS `packages/
 `variants/` holds a **second example** (a shape with the optional fields emptied or filled) of a type that already has a fixture at the top level. The top level has one file per type and
 the readers count them all, so the variants are kept here. The name is `<type>.<what it shows>.json`; the checker and the Rust round-trip test read them.
 
+`feature/` holds examples of the **app feature commands and events** an app feature adds (`../README.md` §3.8, §4.5) — those of the base tests' fake feature (`board`), named `<type>.json`. They do not count toward the 33 and 13 of the top level. `feature/pages/` holds examples of `/events` pages, not envelopes — how the same record is put into a page that did not ask for the app feature and one that did (§4.5).
+
 Check: `yarn check-fixtures` (= `node protocol/check-fixtures.mjs`)

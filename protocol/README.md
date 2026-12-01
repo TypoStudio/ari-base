@@ -14,6 +14,7 @@ The implementation artifacts are derived from this document.
 | `protocol/fixtures/*.json` | Schema examples shared by both implementations. 33 commands and 13 events, one file per type |
 | `protocol/fixtures/variants/*.json` | A second example of the same type (with the optional fields left empty or filled) |
 | `protocol/fixtures/capabilities/capabilities.json` | The feature table. Rust writes it and TS reads it |
+| `protocol/fixtures/feature/*.json` | Examples of app feature commands and events (§3.8, §4.5), from the base tests' fake feature (`board`). `feature/pages/` shows how an `/events` page includes or leaves out app feature events (§4.5) |
 | `protocol/check-fixtures.mjs` | Checks that the fixtures have not drifted from this document (`yarn check-fixtures`) |
 | `protocol/schema-cases.json` | Shared cases for the subset of the tool-argument schema. `server/base/schema.js`, Rust `toolhost::schema` and `ask/schema.ts` of `agent-client` all run them |
 | `app/spike/crypto/vectors.json` · `vectors-v2.json` | Envelope byte vectors. The v1 file is left as it is and the v2 envelope cases sit next to it (§7) |
@@ -187,7 +188,7 @@ The `Confirmation` column — `direct`: provided by the transport layer as is ·
 | `attachment.preview` | `attachmentId` · optional `maxBytes` | `null` (read) | direct |
 | `attachment.remove` | `attachmentId` | `null` | direct |
 | `attachment.pick` | none | `null` | native at run time (file picker window) |
-| `capabilities.get` | none — the response is the body of `GET /v1/capabilities` without `deploymentId` and `deviceId`, plus `commands` (the 33 names of this table) | `null` (read) | direct |
+| `capabilities.get` | none — the response is the body of `GET /v1/capabilities` without `deploymentId` and `deviceId`. `commands` holds the 33 names of this table, followed by the app feature's commands (§3.8) | `null` (read) | direct |
 | `metrics.get` | none | `null` (read) | direct |
 | `runners.list` | optional `includeUnavailable` | `null` (read) | direct |
 | `runners.probe` | none | `null` (read) | direct |
@@ -431,6 +432,27 @@ The app passes the value of `set-effort` on without checking it against this lis
 **`model`** — `conversation.set-model` is accepted in a live session only by a `stream-json` runner (any other protocol gives
 `runtime_error`). If there is no session, the app stores it as the value for the next run.
 
+### 3.8. App feature commands
+
+The feature of a product that forks the app (`AppFeature`) can add its own commands. The table of 33 above stays as it is; the app feature's commands are a second table beside it.
+
+- The **name** is `<feature label>.<name>` (for the label `board`, `board.card.move`). The name part is ASCII letters, digits, `.` and `-`, with no empty piece. It cannot equal a name of the base table (even if the label is `conversation`, `conversation.start` is the base's).
+- The **fields** are the common fields of §3.0 plus the app feature's fields. The common fields are checked in the same format as for a base command; the app feature's fields are checked by the feature at decode — an unknown field is refused, like the base's `deny_unknown_fields`.
+- **Class** — the feature declares four facts for each command, and the app applies the gates it applies to base commands by type according to them.
+
+  | Class | Meaning |
+  |---|---|
+  | Bound to a conversation | `conversationId` is a conversation of this origin. Otherwise it is the control envelope `"-"`. An envelope that does not match the class is refused at decode |
+  | Starts work | A pause (`paused`) and an inactive lease (`lease_inactive`) refuse it. If bound to a conversation, it waits behind that conversation's turn |
+  | Changes state | Accepting it raises the conversation's `revision` (§3.3). `expectedRevision` is compared first. Bound commands only |
+  | Needs elevation | From a page without that conversation's tool approval (S-01), the app asks this computer first (`native_denied`, `native_confirm_required`). It looks once more just before it runs; if the approval ended while the command waited, it is refused with `native_confirm_required`. Bound commands only |
+
+- **The same gates**: envelope, signature, deduplication (§3.5), ownership (`scope`), generation, `command.accepted` and `command.completed`/`rejected` are the same as for a base command. Only the run is the feature's.
+- An app feature command the app does not know (a build without that feature, a name not in its table) is the same 403 `frame-inner-schema` as an unknown base type. A page sends one only when the feature table has the app feature's row and the name is in `commands` of `capabilities.get`.
+- The app feature's **feature table rows** go into `features` beside the base rows, under keys `<feature label>.<name>`. If the app feature adds no rows and no commands, `features` and `commands` are exactly the base's.
+- **There is one elevation, the conversation's.** The approval an app feature command asks for and gets is the same as that conversation's tool approval (S-01, `Approve`) — approving an app feature command also approves that conversation's write tools, and an approval got for a tool lets app feature commands run without asking. It ends at the same moments (the conversation stops or is removed, the mode changes). There is no approval for app feature commands alone.
+- A product keeps the table of its feature's commands in its own folder, with its own contract document, fixtures and checker.
+
 ---
 
 ## 4. Inner event messages
@@ -550,6 +572,16 @@ and `command.completed` means "the execution has finished". Do not merge the thr
 - Approval of a write or execute tool (`decision: "allow"`) needs that conversation's write approval (the same as the middle row of §3.7) — if there is none,
   the app shows this computer's confirmation window. A denial works everywhere.
 
+### 4.5. App feature events
+
+The app feature can leave its own events in a conversation's record (the same feature and the same prefix as its commands in §3.8).
+
+- `type` is `<feature label>.<name>`, and only names the feature declared are recorded. The fields are the common fields of §4.1 plus the feature's fields — the app's record sets the common fields, and they overwrite a feature field of the same name.
+- `seq` is the same sequence of that conversation (§4.3 — no gaps, one line with the base events).
+- They are recorded **only for a conversation that has a conversation row**. The control envelope `"-"` has no event feed — the result of a control command comes back in the response's `command.completed` and from `GET /v1/commands/:id`.
+- **They go only to a page that asks for them.** `GET /v1/conversations/:id/events` puts app feature events into the same page as the base events only when `&feature=<feature label>` equals the app feature's label. Without it, or with another value, the page holds base events only — a page built before that feature would stop its whole feed at one unknown type. Either way `cursor` is the last event read (an app feature event left out included), so a poll moves on even when only app feature events pile up (example `fixtures/feature/pages/events-after.json`). `RelayClient` of `packages/agent-client` sends this value when it has a `featurePrefix`.
+- No other read path has app feature events. The snapshot's `turns[]` and `state`, the `state` of the conversation list and `/history` read base events only, and app feature events do not take room in the snapshot window (the number of events that hold turns). The snapshot's `cursor` is the last number, app feature events included. The response to a command and `GET /v1/commands/:id` are the base's `command.*`.
+
 ---
 
 ## 5. Validation order (receiver)
@@ -622,6 +654,7 @@ references from other documents still work.
   - **Commands (page → app)**: the app **refuses if there is even one unknown field** — for an inner command and for objects inside it such as `runner` and `context`, it is a
     403 with no body; for a frame (`binding`, `envelope`) and a handshake body, it is a 400. Which field caused it cannot be
     read (§8.2). Before sending a new optional field, first check with `features` and `commands` of `capabilities.get` whether the app knows it.
+- **Adding or removing app feature commands and events (§3.8, §4.5)** does not raise the base's `protocolVersion`. The feature table rows and the `commands` list of `capabilities.get` tell the page.
 - **Vectors.** `app/spike/crypto/vectors.json` is left as v1 (it does not change byte for byte), and `vectors-v2.json` is those 8 envelope cases rebuilt with the v2
   header. `node app/spike/crypto/gen-v2-envelope-cases.mjs` first reproduces the v1 cases (it fails if they differ) and then writes the v2 file. `--check` does not write and only compares. Both implementations reproduce both files.
 - Both sides **advertise the versions they support as a list** — the app with `protocolVersions: [2]` of `capabilities.get` and `GET /v1/capabilities`, and the standalone server with `protocolVersions: [2]` of
@@ -638,11 +671,11 @@ The response of a read path (`GET`) is **one envelope**, and its plaintext is a 
 
 | Path | Plaintext |
 |---|---|
-| `GET /v1/capabilities` | `{ protocolVersions: [2], appVersion, features: { <feature>: "direct" \| "native" \| "unsupported" }, deploymentId, deviceId }` — `features` holds the 14 rows of `fixtures/capabilities/capabilities.json`; names and meanings are in §8.3 |
+| `GET /v1/capabilities` | `{ protocolVersions: [2], appVersion, features: { <feature>: "direct" \| "native" \| "unsupported" }, commands, deploymentId, deviceId }` — `features` holds the 14 rows of `fixtures/capabilities/capabilities.json` (names and meanings are in §8.3) plus the app feature's rows (§3.8); `commands` is the same as in `capabilities.get` |
 | `GET /v1/workspaces` | `{ workspaces: [ { workspaceId, key, defaultRunnerId, defaultModel, defaultEffort, hasRoot, registeredAt, root? } ] }` — the same body as `workspace.list`. Only the workspaces of that origin. `root` appears only on this computer's screen |
 | `GET /v1/conversations` | `{ conversations: [ { conversationId, revision, generation, updatedAt, lastSeq, runnerId, model, mode, title, state, workspaceId?, effort?, context? } ] }` — only the conversations of that origin. `lastSeq` is the number of the last event of the current generation that `state` reflects (`-1` if there is none); a page that rereads the record uses it to tell which events are already reflected. `effort` is present only when a value was chosen with `conversation.set-effort`; `title` is the same as in the snapshot (`null` if there is none) |
 | `GET /v1/conversations/:id` | `{ snapshot: <conversation.snapshot event>, cursor }` — `cursor: -1` means no record |
-| `GET /v1/conversations/:id/events?after=<seq>[&wait=<seconds>]` | `{ events: [ <event>… ], cursor, generation }` — long poll of up to 25 seconds; `events: []` if there are none. If `after` is omitted or `-1`, reads from the beginning. `wait` shortens the wait — `0` answers at once; omitted or unparsable means 25 seconds; it never goes beyond 25 seconds. At most **500 events** at a time — if there are more, ask again with the returned `cursor`. Only events of the current generation are returned — if the `generation` in the response differs from the cursor's, read again from the snapshot |
+| `GET /v1/conversations/:id/events?after=<seq>[&wait=<seconds>][&feature=<label>]` | `{ events: [ <event>… ], cursor, generation }` — long poll of up to 25 seconds; `events: []` if there are none. If `after` is omitted or `-1`, reads from the beginning. `wait` shortens the wait — `0` answers at once; omitted or unparsable means 25 seconds; it never goes beyond 25 seconds. At most **500 events** at a time — if there are more, ask again with the returned `cursor`. Only events of the current generation are returned — if the `generation` in the response differs from the cursor's, read again from the snapshot. If `feature` is the app feature's label, its events are included too (§4.5); `cursor` passes app feature events that were left out |
 | `GET /v1/conversations/:id/history?generation=<g>&seq=<s>` | `{ turns: [ <same shape as turns[]>… ], before }` — turns built from the 200 events before `(g, s)`. `before` is the cursor of the next page; `null` when the start is reached |
 | `POST /v1/conversations/:id/commands` | The recorded `command.accepted \| rejected \| completed` |
 | `POST /v1/conversations/:id/attachments` | Same as above. **A path only for `attachment.put`** — only the body limit is 1 MiB, and any other command is refused |
@@ -755,7 +788,7 @@ The body of a refusal is **always empty** — the status code is the whole answe
 
 ### 8.3. Feature table
 
-The values of `features` are `direct` (the page does it directly) · `native` (the page starts it and it ends in a window on this computer) · `unsupported` (this build does not have it). A name that is not in the table means that build does not have that module. `direct` means "the app implemented it", not "this page may use it" — permission is checked separately for each command.
+The values of `features` are `direct` (the page does it directly) · `native` (the page starts it and it ends in a window on this computer) · `unsupported` (this build does not have it). A name that is not in the table means that build does not have that module. An app feature's rows are keyed `<feature label>.<name>` (§3.8). `direct` means "the app implemented it", not "this page may use it" — permission is checked separately for each command.
 
 | Name | What |
 |---|---|

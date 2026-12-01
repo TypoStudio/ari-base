@@ -141,6 +141,15 @@ const SUPPORT_VALUES = ['direct', 'native', 'unsupported']
 // A variant is named `<type>.<what it shows>.json` and does not count toward coverage.
 const VARIANTS = join(FIXTURES, 'variants')
 
+// README §3.8, §4.5 — a feature's own messages, `<label>.<name>`. The examples belong to the base's made-up
+// test feature (`TEST_FEATURE` in app/src-tauri/src/base/feature.rs, label `board`), and sit in their own
+// subdirectory because the top level is the base's tables, one file per type. A product's own feature
+// messages are checked by that product's own script beside its own fixtures.
+const FEATURE_FIXTURES = join(FIXTURES, 'feature')
+const FEATURE_PREFIX = 'board'
+const FEATURE_COMMAND_TYPES = ['board.card.move', 'board.card.list']
+const FEATURE_EVENT_TYPES = ['board.card.moved']
+
 const errors = []
 const fail = (file, msg) => errors.push(`${file}: ${msg}`)
 
@@ -452,6 +461,94 @@ for (const file of variants) {
 for (const type of COMMAND_TYPES) {
   if (!seenTypes.has(type)) errors.push(`fixtures/: no fixture for command type "${type}"`)
 }
+
+// One feature message: the envelope checks, then the common fields its direction calls for. The base's
+// field rules (context, register-root…) are about the base's types and do not apply.
+function checkFeatureFixture(file, path) {
+  let doc
+  try {
+    doc = JSON.parse(readFileSync(path, 'utf8'))
+  } catch (e) {
+    return fail(file, `invalid JSON: ${e.message}`)
+  }
+  if (!isPlainObject(doc) || Object.keys(doc).sort().join(',') !== 'inner,outer') {
+    return fail(file, 'fixture must be exactly { "outer": {...}, "inner": {...} }')
+  }
+  const { outer, inner } = doc
+  checkOuter(file, outer)
+  if (!isPlainObject(inner)) return fail(file, 'inner must be an object')
+  const type = inner.type
+  if (typeof type !== 'string' || !type.startsWith(`${FEATURE_PREFIX}.`) || type.length <= FEATURE_PREFIX.length + 1) {
+    return fail(file, `inner.type must be "${FEATURE_PREFIX}.<name>": ${type}`)
+  }
+  if (COMMAND_TYPES.includes(type) || EVENT_TYPES.includes(type)) fail(file, `${type} is a base type, not a feature's`)
+  const isCommand = FEATURE_COMMAND_TYPES.includes(type)
+  if (!isCommand && !FEATURE_EVENT_TYPES.includes(type)) return fail(file, `inner.type "${type}" is not a listed feature type`)
+  if (basename(file) !== `${type}.json`) fail(file, `file name must match inner.type (${type}.json)`)
+  if (inner.conversationId !== outer.conversationId) fail(file, 'inner.conversationId must equal outer.conversationId')
+  if (!isNonNegativeInt(inner.generation)) fail(file, 'inner.generation must be a non-negative integer')
+  if (isCommand) {
+    if (outer.direction !== 'browser-to-device') fail(file, 'commands must be browser-to-device')
+    if (!('signature' in outer)) fail(file, 'commands must carry outer.signature')
+    for (const key of COMMON_COMMAND_KEYS) if (!(key in inner)) fail(file, `command is missing "${key}"`)
+    if (inner.expectedRevision !== null && !isNonNegativeInt(inner.expectedRevision)) {
+      fail(file, 'inner.expectedRevision must be null or a non-negative integer')
+    }
+  } else {
+    if (outer.direction !== 'device-to-browser') fail(file, 'events must be device-to-browser')
+    if ('signature' in outer) fail(file, 'events must not carry outer.signature')
+    // §4.5 — a feature event is recorded in a conversation that has a row, never in the control envelope.
+    if (inner.conversationId === CONTROL_CONVERSATION) fail(file, 'a feature event belongs to a conversation, not to "-"')
+    if (!isNonNegativeInt(inner.seq)) fail(file, 'inner.seq must be a non-negative integer')
+    if (!isNonNegativeInt(inner.emittedAtMs)) fail(file, 'inner.emittedAtMs must be a non-negative integer')
+  }
+  walkRemoved(file, 'inner', inner)
+  walkIds(file, 'inner', inner)
+  return type
+}
+
+const featureFiles = readdirSync(FEATURE_FIXTURES).filter((f) => f.endsWith('.json')).sort()
+const featureTypes = new Set(featureFiles.map((f) => checkFeatureFixture(`feature/${f}`, join(FEATURE_FIXTURES, f))))
+for (const type of [...FEATURE_COMMAND_TYPES, ...FEATURE_EVENT_TYPES]) {
+  if (!featureTypes.has(type)) errors.push(`fixtures/feature/: no fixture for "${type}"`)
+}
+// README §4.5 — what `/events` makes of one record: the base's events only for a page that did not name the
+// feature, the feature's too for one that did, and a cursor past the last event read either way.
+const FEATURE_PAGES = join(FEATURE_FIXTURES, 'pages')
+const pageFiles = readdirSync(FEATURE_PAGES).filter((f) => f.endsWith('.json')).sort()
+for (const f of pageFiles) {
+  const file = `feature/pages/${f}`
+  let doc
+  try {
+    doc = JSON.parse(readFileSync(join(FEATURE_PAGES, f), 'utf8'))
+  } catch (e) {
+    fail(file, `invalid JSON: ${e.message}`)
+    continue
+  }
+  if (!isPlainObject(doc) || Object.keys(doc).sort().join(',') !== 'after,generation,label,log,optedIn,plain') {
+    fail(file, 'must be exactly { label, after, generation, log, plain, optedIn }')
+    continue
+  }
+  if (doc.label !== FEATURE_PREFIX) fail(file, `label must be "${FEATURE_PREFIX}"`)
+  if (!Array.isArray(doc.log) || doc.log.length === 0) {
+    fail(file, 'log must be a non-empty list of events')
+    continue
+  }
+  for (const event of doc.log) {
+    if (!EVENT_TYPES.includes(event.type) && !FEATURE_EVENT_TYPES.includes(event.type)) fail(file, `log has unknown type "${event.type}"`)
+    if (event.generation !== doc.generation) fail(file, `log event ${event.seq} is not of generation ${doc.generation}`)
+  }
+  const cursor = doc.log[doc.log.length - 1].seq
+  const expect = (name, shown) => {
+    const page = doc[name]
+    const want = { events: doc.log.filter((e) => shown(e.type)), cursor, generation: doc.generation }
+    if (JSON.stringify(page) !== JSON.stringify(want)) fail(file, `${name} is not the log as §4.5 pages it`)
+  }
+  expect('plain', (type) => EVENT_TYPES.includes(type))
+  expect('optedIn', (type) => EVENT_TYPES.includes(type) || type.startsWith(`${doc.label}.`))
+  if (!doc.log.some((e) => FEATURE_EVENT_TYPES.includes(e.type))) fail(file, 'log must hold a feature event')
+}
+
 // The feature table, from its own subdirectory.
 try {
   const doc = JSON.parse(readFileSync(CAPABILITIES, 'utf8'))
@@ -469,4 +566,4 @@ if (errors.length) {
   for (const e of errors) console.error(`  - ${e}`)
   process.exit(1)
 }
-console.log(`OK ${files.length} fixtures, ${seenTypes.size} message types, ${variants.length} variants`)
+console.log(`OK ${files.length} fixtures, ${seenTypes.size} message types, ${variants.length} variants, ${featureFiles.length} feature fixtures, ${pageFiles.length} feature pages`)

@@ -10,7 +10,8 @@
 //! page cannot ask "what is my device id on origin B" over a session opened for origin A.
 //!
 //! `capabilities.get` (§3.2) answers with the same table through the command path, minus those two
-//! fields; the two are built from one function so they cannot disagree.
+//! fields; the two are built from one function (`capabilities::answer` — the base table, the app
+//! feature's rows, and `commands`) so they cannot disagree.
 
 use super::super::envelope::CONTROL_CONVERSATION_ID;
 use super::super::guard::Allowed;
@@ -20,8 +21,7 @@ use super::Handled;
 pub fn get(transport: &LocalTransport, allowed: &Allowed) -> Handled {
     let session = super::super::local::require_session(allowed)?;
 
-    let mut body = serde_json::to_value(crate::capabilities::capabilities())
-        .unwrap_or(serde_json::Value::Null);
+    let mut body = crate::capabilities::answer(crate::feature::app().protocol);
     if let Some(object) = body.as_object_mut() {
         object.insert(
             "deploymentId".into(),

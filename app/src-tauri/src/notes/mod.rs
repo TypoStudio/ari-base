@@ -64,6 +64,8 @@ pub const FEATURE: AppFeature = AppFeature {
     commands: command_names::COMMANDS,
     tools: tools::tools,
     migrations: MIGRATIONS,
+    // The optional seams — its own protocol commands and events — are off.
+    ..AppFeature::NONE
 };
 
 /// What the memo windows' pages are told when the notes changed other than through them — an agent's
