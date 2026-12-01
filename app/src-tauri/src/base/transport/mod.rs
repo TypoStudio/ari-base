@@ -47,7 +47,7 @@ pub use local::{
     DEFAULT_PORT,
 };
 pub use session::{
-    ApprovedBrowser, ApprovedBrowsers, Session, SessionRegistry, WindowApproval, WindowApprovalRefused,
+    ApprovedBrowser, ApprovedBrowsers, Session, SessionRegistry, StoredBrowsers, WindowApproval, WindowApprovalRefused,
 };
 
 /// Which servers the user paused, shared between the tray, the guard and the command core

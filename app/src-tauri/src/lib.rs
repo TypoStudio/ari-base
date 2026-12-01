@@ -550,7 +550,12 @@ pub fn run() {
             // and the chosen port is known by the time this line returns.
             // The app windows' approvals (IST-86-4). Empty at start: an approval belongs to one
             // document of one window and none outlives the run.
-            let browsers = std::sync::Arc::new(transport::ApprovedBrowsers::new());
+            // Window approvals, and the app feature's stored ones beside them if it keeps any
+            // (`AppFeature::stored_browsers`; none by default).
+            let browsers = std::sync::Arc::new(match feature::app().stored_browsers {
+                Some(stored) => transport::ApprovedBrowsers::with_stored(stored),
+                None => transport::ApprovedBrowsers::new(),
+            });
             // The command core's §5 step 9 check (RLY-2-6), reading the **same** registry the
             // handshake does (RLY-2-7). It used to be a second list filled from the same query,
             // which is how the two come to disagree: a key revoked at runtime left one of them

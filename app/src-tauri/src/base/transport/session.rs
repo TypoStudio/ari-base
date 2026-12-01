@@ -159,17 +159,39 @@ pub struct ApprovedBrowser {
 /// The approvals the transport checks `/v1/connections/open` against, and the list of deployment
 /// origins the guard will answer a pre-session request from.
 ///
-/// Window approvals only (IST-86-4, P2): one per app window, for the key the document committed in
-/// it made, held in memory only.
+/// Window approvals (IST-86-4, P2): one per app window, for the key the document committed in it
+/// made, held in memory only. Beside them, the approvals an app feature keeps across restarts, if it
+/// keeps any ([`StoredBrowsers`], `AppFeature::stored_browsers`) — every lookup reads both. Without
+/// one (the default), there are window approvals only, as before.
 #[derive(Default)]
 pub struct ApprovedBrowsers {
     windows: Mutex<HashMap<String, WindowApproval>>,
+    stored: Option<&'static dyn StoredBrowsers>,
+}
+
+/// Browser keys an app feature approved **outside an app window** and keeps across restarts — a
+/// browser elsewhere on this computer that the person approved in a native window, say. The feature
+/// decides who is in it; the transport only reads it, on every request, so a key the feature drops
+/// is refused on its next request. A key it answers is held to every rule a window's key is: the
+/// origin must be the approval's deployment and live (`TransportHost::deployment_live`), its
+/// account's connection must stand (`TransportHost::account_live`), and its sessions act as the
+/// approval's `principal`. Reopens design Q9 (security review S-69): a product that supplies one
+/// owns how a key gets in.
+pub trait StoredBrowsers: Send + Sync {
+    /// The live approval of `browser_key_id` on `deployment_id`, if there is one.
+    fn find(&self, deployment_id: &str, browser_key_id: &str) -> Option<ApprovedBrowser>;
+    /// Whether any live approval is on `deployment_id`.
+    fn knows_deployment(&self, deployment_id: &str) -> bool;
+    /// The deployments with a live approval.
+    fn deployments(&self) -> Vec<String> {
+        Vec::new()
+    }
 }
 
 /// Why [`ApprovedBrowsers::approve_window`] would not install an approval.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum WindowApprovalRefused {
-    /// Another window of that server already holds this key id.
+    /// Another window of that server, or a stored approval, already holds this key id.
     KeyInUse,
     /// The window holds the approval of a later document.
     Superseded,
@@ -190,6 +212,11 @@ impl ApprovedBrowsers {
         ApprovedBrowsers::default()
     }
 
+    /// The registry with an app feature's stored approvals beside the windows'.
+    pub fn with_stored(stored: &'static dyn StoredBrowsers) -> ApprovedBrowsers {
+        ApprovedBrowsers { stored: Some(stored), ..ApprovedBrowsers::default() }
+    }
+
     pub fn find(&self, deployment_id: &str, browser_key_id: &str) -> Option<ApprovedBrowser> {
         self.windows
             .lock()
@@ -199,16 +226,20 @@ impl ApprovedBrowsers {
                 w.entry.deployment_id == deployment_id && w.entry.browser_key_id == browser_key_id
             })
             .map(|w| w.entry.clone())
+            .or_else(|| self.stored.and_then(|stored| stored.find(deployment_id, browser_key_id)))
+            // A stored approval answers only for the key and origin it was asked about.
+            .filter(|entry| entry.deployment_id == deployment_id && entry.browser_key_id == browser_key_id)
     }
 
     /// Whether any browser is approved for this deployment. The guard's pre-session allow-list:
-    /// an origin no window has attached for never reaches a handler.
+    /// an origin nobody approved a key for never reaches a handler.
     pub fn knows_deployment(&self, deployment_id: &str) -> bool {
         self.windows
             .lock()
             .expect("window approvals lock")
             .values()
             .any(|w| w.entry.deployment_id == deployment_id)
+            || self.stored.is_some_and(|stored| stored.knows_deployment(deployment_id))
     }
 
     pub fn deployments(&self) -> Vec<String> {
@@ -219,9 +250,36 @@ impl ApprovedBrowsers {
             .values()
             .map(|w| w.entry.deployment_id.clone())
             .collect();
+        out.extend(self.stored.map(|stored| stored.deployments()).unwrap_or_default());
         out.sort_unstable();
         out.dedup();
         out
+    }
+
+    /// Whether an app window's approval answers for `browser_key_id` on `deployment_id` — what a
+    /// feature checks before it stores an approval of its own for that key id, the converse of the
+    /// stored-key check in [`approve_window`](Self::approve_window).
+    pub fn window_holds(&self, deployment_id: &str, browser_key_id: &str) -> bool {
+        self.windows
+            .lock()
+            .expect("window approvals lock")
+            .values()
+            .any(|w| w.entry.deployment_id == deployment_id && w.entry.browser_key_id == browser_key_id)
+    }
+
+    /// Runs `admit` unless a window holds `browser_key_id` on `deployment_id`, answering `None`
+    /// then. `admit` runs under the window lock, which [`approve_window`](Self::approve_window)
+    /// holds while it reads the stored approvals: a feature that stores an approval in `admit` and
+    /// a window claiming the same key id cannot both succeed.
+    pub fn unless_window_holds<R>(&self, deployment_id: &str, browser_key_id: &str, admit: impl FnOnce() -> R) -> Option<R> {
+        let windows = self.windows.lock().expect("window approvals lock");
+        if windows
+            .values()
+            .any(|w| w.entry.deployment_id == deployment_id && w.entry.browser_key_id == browser_key_id)
+        {
+            return None;
+        }
+        Some(admit())
     }
 
     // ---- app windows (IST-86-4) ----
@@ -250,7 +308,12 @@ impl ApprovedBrowsers {
         };
         let taken = windows
             .values()
-            .any(|w| w.label != approval.label && same_key(&w.entry));
+            .any(|w| w.label != approval.label && same_key(&w.entry))
+            || self.stored.is_some_and(|stored| {
+                stored
+                    .find(&approval.entry.deployment_id, &approval.entry.browser_key_id)
+                    .is_some_and(|entry| same_key(&entry))
+            });
         if taken {
             return Err(WindowApprovalRefused::KeyInUse);
         }
@@ -1562,6 +1625,46 @@ mod window_approval_tests {
     use super::*;
 
     const A: &str = "https://a.example.com";
+
+    /// One stored approval, whatever it is asked — so the registry's own filter is what is tested.
+    struct Careless(std::sync::Mutex<Option<ApprovedBrowser>>);
+
+    impl StoredBrowsers for Careless {
+        fn find(&self, _deployment_id: &str, _browser_key_id: &str) -> Option<ApprovedBrowser> {
+            self.0.lock().unwrap().clone()
+        }
+        fn knows_deployment(&self, deployment_id: &str) -> bool {
+            self.0.lock().unwrap().as_ref().is_some_and(|b| b.deployment_id == deployment_id)
+        }
+        fn deployments(&self) -> Vec<String> {
+            self.0.lock().unwrap().iter().map(|b| b.deployment_id.clone()).collect()
+        }
+    }
+
+    /// An app feature's stored approval is read beside the windows' — found, known, listed — only
+    /// for the key and origin it is, however the feature answers; a window cannot claim a stored
+    /// key id, nor a feature store one a window holds; dropping it ends it at once. Without one,
+    /// there are window approvals only (the default).
+    #[test]
+    fn a_stored_approval_is_read_beside_the_windows_and_cannot_share_their_keys() {
+        let stored: &'static Careless = Box::leak(Box::new(Careless(std::sync::Mutex::new(Some(entry("brw_s", "dev_s"))))));
+        let browsers = ApprovedBrowsers::with_stored(stored);
+        assert!(browsers.knows_deployment(A));
+        assert_eq!(browsers.deployments(), vec![A.to_string()]);
+        assert_eq!(browsers.find(A, "brw_s").map(|e| e.device_id).as_deref(), Some("dev_s"));
+        assert!(browsers.find(A, "brw_other").is_none(), "only for the key it is");
+        assert!(browsers.find("https://b.example.com", "brw_s").is_none(), "only for its origin");
+
+        assert_eq!(browsers.approve_window(window("server-1", "brw_s", "dev_1")).err(), Some(WindowApprovalRefused::KeyInUse));
+        browsers.approve_window(window("server-1", "brw_w", "dev_1")).unwrap();
+        assert!(browsers.window_holds(A, "brw_w") && !browsers.window_holds(A, "brw_s"));
+        assert_eq!(browsers.unless_window_holds(A, "brw_w", || "stored"), None);
+        assert_eq!(browsers.unless_window_holds(A, "brw_new", || "stored"), Some("stored"));
+
+        *stored.0.lock().unwrap() = None;
+        assert!(browsers.find(A, "brw_s").is_none(), "dropped: refused at once");
+        assert!(ApprovedBrowsers::new().find(A, "brw_s").is_none(), "no stored approvals by default");
+    }
 
     fn entry(key: &str, device: &str) -> ApprovedBrowser {
         let signing = SigningKey::from(&SecretKey::random(&mut OsRng));

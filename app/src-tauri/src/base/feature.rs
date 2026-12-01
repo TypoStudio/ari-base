@@ -124,6 +124,11 @@ pub struct AppFeature {
     /// connected server's capability (`shell::servers::server_capability`). Never a window of the
     /// feature's own, never an external window. Distinct from `commands`, and from the base's.
     pub server_commands: &'static [&'static str],
+    /// Browser keys the feature approved **outside an app window** and keeps across restarts
+    /// (`transport::StoredBrowsers`), read beside the window approvals on every request. `None` by
+    /// default: window approvals only. Reopens design Q9 in part — the product decides how a key
+    /// gets in, and must have this computer's person confirm it (security review S-69).
+    pub stored_browsers: Option<&'static dyn crate::transport::StoredBrowsers>,
 }
 
 /// The feature this app is built with.
@@ -195,6 +200,7 @@ impl AppFeature {
         protocol: None,
         server_trust: None,
         server_commands: &[],
+        stored_browsers: None,
     };
 
     /// The window's page: `label.html`.
@@ -250,6 +256,7 @@ pub(crate) const TEST_FEATURE: AppFeature = AppFeature {
     protocol: Some(&crate::runtime::feature_protocol::test_feature::BOARD),
     server_trust: None,
     server_commands: &[],
+    stored_browsers: None,
 };
 
 #[cfg(test)]
