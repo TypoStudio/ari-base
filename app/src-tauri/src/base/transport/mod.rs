@@ -44,7 +44,7 @@ pub use guard::{
 };
 pub use local::{
     start, FeatureRouteAnswer, FeatureRouteRequest, FeatureRoutes, LocalTransport, LocalTransportConfig,
-    LocalTransportHandle, LocalTransportInfo, DEFAULT_PORT,
+    LocalTransportHandle, LocalTransportInfo, RelayRefused, DEFAULT_PORT,
 };
 pub use session::{
     ApprovedBrowser, ApprovedBrowsers, Session, SessionRegistry, StoredBrowsers, WindowApproval, WindowApprovalRefused,

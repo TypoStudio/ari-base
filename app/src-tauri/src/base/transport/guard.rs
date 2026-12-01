@@ -587,11 +587,15 @@ impl Guard {
         // 5. Pre-session origins must be a deployment an app window attached for. `/v1/health` is
         //    the documented exception — see `origin_is_wellformed`. (The preflight exemption for
         //    `/v1/pairings/complete` went with the route in P2.)
-        //    So is the *preflight* of a route the app feature installed: such a route can be the
-        //    call a page makes while the approval it asks about is still being recorded (a first
-        //    approval outside an app window), and a refused preflight turns the answer into an
-        //    opaque network error. The request itself is still judged here.
-        let preflight_of_feature = *method == Method::OPTIONS && matches!(route, Route::Feature { .. });
+        //    So is the *preflight* of a route the app feature installed **and marked**
+        //    (`FeatureRoutes::preflight_before_approval`): such a route can be the call a page makes
+        //    while the approval it asks about is still being recorded (a first approval outside an
+        //    app window), and a refused preflight turns the answer into an opaque network error.
+        //    Unmarked, a route's preflight is refused here like any other — it would tell every
+        //    website the route exists. The request itself is still judged here.
+        let preflight_of_feature = *method == Method::OPTIONS
+            && matches!(&route, Route::Feature { path }
+                if self.feature_routes.get().is_some_and(|routes| routes.preflight_before_approval(path)));
         if session.is_none()
             && route != Route::Health
             && !preflight_of_feature

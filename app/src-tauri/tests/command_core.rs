@@ -781,3 +781,122 @@ async fn a_sealed_frame_runs_through_the_core_and_a_resend_replays_the_record() 
     assert_eq!(second, first, "§3.4 — 기록된 결과를 그대로 돌려준다");
     assert_eq!(h.backend.calls(), 1, "the CLI is still told once");
 }
+
+/// Second security review L8: a frame an app feature relays from elsewhere is held to the guard's
+/// per-request rules before the core runs it — the origin still served, the sender's key still
+/// approved there, its account still connected — and then runs as a loopback frame does.
+#[tokio::test]
+async fn a_relayed_frame_is_held_to_the_guards_per_request_rules() {
+    use std::sync::atomic::AtomicBool;
+    use p256::ecdsa::SigningKey;
+    use p256::SecretKey;
+    use rand_core::OsRng;
+    use ari_base_lib::crypto::envelope::EnvelopeHeader;
+    use ari_base_lib::crypto::frame::seal_command;
+    use ari_base_lib::crypto::identity::CommandBinding;
+    use ari_base_lib::crypto::session::{derive_session_keys, Direction, HandshakeContext};
+    use ari_base_lib::crypto::PROTOCOL_VERSION;
+    use ari_base_lib::transport::envelope::PathExpectation;
+    use ari_base_lib::transport::{
+        ApprovedBrowser, ApprovedBrowsers, InMemoryHost, LocalTransportConfig, RelayRefused, Session, TransportHost,
+        WindowApproval,
+    };
+
+    let h = harness();
+    h.conversation(A, CONV, 3, 1);
+    let core = Arc::new(CommandCore::new(
+        h.ctx.clone() as Arc<dyn RuntimeContext>,
+        h.scope.clone() as Arc<dyn ScopeCheck>,
+        h.backend.clone() as Arc<dyn CommandBackend>,
+    ));
+    let connected = Arc::new(AtomicBool::new(true));
+    let host = {
+        let connected = Arc::clone(&connected);
+        InMemoryHost::new().with_account_liveness(Arc::new(move |_: &str, principal: &str| {
+            principal == "u_a" && connected.load(Ordering::SeqCst)
+        }))
+    };
+    let browsers = Arc::new(ApprovedBrowsers::new());
+    let handle = ari_base_lib::transport::start(
+        LocalTransportConfig { port: 0, bind_v6: false, ..LocalTransportConfig::default() },
+        Arc::new(host) as Arc<dyn TransportHost>,
+        Arc::clone(&browsers),
+    )
+    .expect("start the loopback transport");
+    assert!(handle.attach_core(Arc::clone(&core)));
+    let transport = handle.transport();
+
+    let device = SecretKey::random(&mut OsRng);
+    let browser = SecretKey::random(&mut OsRng);
+    let context = HandshakeContext {
+        deployment_id: A,
+        device_public: &device.public_key(),
+        browser_public: &browser.public_key(),
+        pairing_id: "pair_eBDSuDrJ2V6vMAmsykyHJg",
+        key_generation: 0,
+    };
+    let keys = derive_session_keys(&browser, &device.public_key(), &context).expect("derive");
+    let signing = SigningKey::from(&browser);
+    let session = Session {
+        id: "ses_relayed".into(),
+        deployment_id: A.into(),
+        browser_key_id: BROWSER.into(),
+        device_id: DEVICE.into(),
+        key_generation: 0,
+        browser_identity: *signing.verifying_key(),
+        keys,
+    };
+    let now = transport.host.now_ms();
+    let expires_at_ms = now + 30_000;
+    let command_id = "cmd_rELAyedrELAyedrELAyw";
+    let header = EnvelopeHeader {
+        protocol_version: PROTOCOL_VERSION,
+        deployment_id: A.into(),
+        key_generation: 0,
+        sender_id: BROWSER.into(),
+        target_id: DEVICE.into(),
+        conversation_id: CONV.into(),
+        seq: 1,
+        expires_at_ms,
+        direction: Direction::BrowserToDevice,
+    };
+    let binding = CommandBinding {
+        deployment_id: A.into(),
+        command_id: command_id.into(),
+        client_request_id: format!("req_{command_id}"),
+        conversation_id: CONV.into(),
+        target_device_id: DEVICE.into(),
+        generation: 1,
+        seq: 1,
+        expires_at_ms,
+    };
+    let inner = serde_json::to_vec(&prompt(command_id, CONV, 1, Some(3))).expect("inner");
+    let frame = seal_command(&header, &binding, &session.keys.browser_to_device, &signing, &inner).expect("seal");
+
+    let refused = transport.run_relayed(&frame, &session, PathExpectation::default()).await;
+    assert!(matches!(refused, Err(RelayRefused::BrowserKeyRevoked)), "no approval: {refused:?}");
+
+    browsers
+        .approve_window(WindowApproval {
+            label: "server-901".into(),
+            epoch: 1,
+            entry: ApprovedBrowser {
+                deployment_id: A.into(),
+                browser_key_id: BROWSER.into(),
+                identity_public: *signing.verifying_key(),
+                pairing_id: "pair_eBDSuDrJ2V6vMAmsykyHJg".into(),
+                device_id: DEVICE.into(),
+                principal: "u_a".into(),
+            },
+        })
+        .expect("approved");
+    connected.store(false, Ordering::SeqCst);
+    let refused = transport.run_relayed(&frame, &session, PathExpectation::default()).await;
+    assert!(matches!(refused, Err(RelayRefused::AccountNotLive)), "{refused:?}");
+    assert_eq!(h.backend.calls(), 0, "nothing ran");
+
+    connected.store(true, Ordering::SeqCst);
+    let ran = transport.run_relayed(&frame, &session, PathExpectation::default()).await.expect("runs");
+    assert_eq!(ran["type"], "command.completed", "{ran}");
+    assert_eq!(h.backend.calls(), 1);
+}

@@ -115,14 +115,41 @@ pub struct FeatureRouteAnswer {
 /// installs routes (`LocalTransport::set_feature_routes`); the base installs none. Each request
 /// reaches it only after the guard's checks — `Host`, `Origin`, the pre-session allow-list (the
 /// origin is a deployment with an approved key, and live), rate, method `POST`, JSON, size, the
-/// store — except that a known route's **preflight** is answered before the allow-list. What a
-/// route may answer without a session is the feature's decision: a page that is not an app window
-/// has to be able to ask this computer something before it holds a session. Reopens design Q9
-/// (security review S-70).
+/// store — except that the **preflight** of a route that says so
+/// ([`preflight_before_approval`](Self::preflight_before_approval)) is answered before the
+/// allow-list. What a route may answer without a session is the feature's decision: a page that is
+/// not an app window has to be able to ask this computer something before it holds a session.
+/// Reopens design Q9 (security review S-70).
 pub trait FeatureRoutes: Send + Sync {
     /// Whether `path` (after `/v1/feature/`) is one of the feature's routes. Every other is a 404.
     fn knows(&self, path: &str) -> bool;
     fn handle(&self, request: FeatureRouteRequest<'_>) -> FeatureRouteAnswer;
+    /// Whether the CORS preflight of `path` is answered to an origin nobody approved a key for yet —
+    /// the call a page makes while the approval it asks about is still being recorded, whose refusal
+    /// it must be able to read. Such a preflight tells any website that the app runs and has this
+    /// route. `false` by default: a route's preflight is held to the pre-session allow-list like
+    /// every other request (second security review L8).
+    fn preflight_before_approval(&self, path: &str) -> bool {
+        let _ = path;
+        false
+    }
+}
+
+/// Why [`LocalTransport::run_relayed`] did not run a frame: a per-request rule of the guard, or the
+/// envelope itself.
+#[derive(Debug)]
+pub enum RelayRefused {
+    /// The app is still starting: no command core yet.
+    NoCore,
+    /// `deployment-not-live` on the loopback.
+    DeploymentNotLive,
+    /// `browser-key-revoked`.
+    BrowserKeyRevoked,
+    /// `account-not-live`.
+    AccountNotLive,
+    /// `rate-limited`.
+    RateLimited,
+    Envelope(EnvelopeError),
 }
 
 /// Everything a request is served from.
@@ -159,10 +186,42 @@ impl LocalTransport {
         self.core.get()
     }
 
-    /// The attached command core, for an app feature that relays frames it received elsewhere into
-    /// `envelope::run_command` — the same decoder and gates a loopback frame gets.
+    /// The attached command core, for an app feature that reads what the core holds (its scope, its
+    /// dedupe) while relaying frames it received elsewhere. Run a relayed frame with
+    /// [`run_relayed`](Self::run_relayed), not `envelope::run_command` on this core: only the former
+    /// holds the frame to the guard's per-request rules (security review S-70).
     pub fn command_core(&self) -> Option<Arc<CommandCore>> {
         self.core.get().cloned()
+    }
+
+    /// Runs a frame an app feature received elsewhere — a server's relay, say — through the command
+    /// core, under the rules the guard holds every session-bound loopback request to (second security
+    /// review L8): the session's origin is still served (`TransportHost::deployment_live`), the
+    /// sender's key still has an approval there, that approval's account still connected
+    /// (`TransportHost::account_live`), and the session within its rate. Then the same decoder and
+    /// gates a loopback frame gets (`envelope::run_command` — signature, `seq`, scope, ...).
+    pub async fn run_relayed(
+        &self,
+        frame: &Frame,
+        session: &Session,
+        path: envelope::PathExpectation<'_>,
+    ) -> Result<serde_json::Value, RelayRefused> {
+        let core = self.core.get().ok_or(RelayRefused::NoCore)?;
+        if !self.host.deployment_live(&session.deployment_id) {
+            return Err(RelayRefused::DeploymentNotLive);
+        }
+        let approved = self
+            .browsers
+            .find(&session.deployment_id, &session.browser_key_id)
+            .ok_or(RelayRefused::BrowserKeyRevoked)?;
+        if !self.host.account_live(&session.deployment_id, &approved.principal) {
+            return Err(RelayRefused::AccountNotLive);
+        }
+        let now_ms = self.host.now_ms();
+        if !self.guard.rate().take(&format!("relayed:{}", session.id), now_ms) {
+            return Err(RelayRefused::RateLimited);
+        }
+        envelope::run_command(frame, session, now_ms, core, path).await.map_err(RelayRefused::Envelope)
     }
 
     /// Installs the app feature's `/v1/feature/` routes ([`FeatureRoutes`]). Once; a second call is

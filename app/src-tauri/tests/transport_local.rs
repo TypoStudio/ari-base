@@ -1012,6 +1012,11 @@ struct Echo;
 
 impl ari_base_lib::transport::FeatureRoutes for Echo {
     fn knows(&self, path: &str) -> bool {
+        path == "approvals/finish" || path == "approvals/status"
+    }
+
+    /// Only the route a page calls while its approval is being recorded (second security review L8).
+    fn preflight_before_approval(&self, path: &str) -> bool {
         path == "approvals/finish"
     }
 
@@ -1027,9 +1032,10 @@ impl ari_base_lib::transport::FeatureRoutes for Echo {
 
 /// Before the feature installs routes, `/v1/feature/…` is an unknown path for everyone — preflight
 /// included. After: a stored approval opens a session like a window's and is re-read on every
-/// request; a route answers pre-session only to an origin with an approval, while its preflight
-/// answers any origin so a page still being approved can read the refusal; a path the feature does
-/// not have is a 404; the base's old `/v1/pairings/complete` stays gone.
+/// request; a route answers pre-session only to an origin with an approval, while the preflight of a
+/// route that asks for it answers any origin so a page still being approved can read the refusal
+/// (another route's preflight is held to the allow-list); a path the feature does not have is a
+/// 404; the base's old `/v1/pairings/complete` stays gone.
 #[tokio::test]
 async fn a_feature_route_and_a_stored_approval_follow_the_guards_rules() {
     let browser = TestBrowser::new();
@@ -1066,6 +1072,13 @@ async fn a_feature_route_and_a_stored_approval_follow_the_guards_rules() {
     let reply = send(port, "OPTIONS", "/v1/feature/approvals/finish", &preflight(DEPLOYMENT_B), None).await;
     assert_eq!(reply.status, 204);
     assert_eq!(reply.header("access-control-allow-origin"), Some(DEPLOYMENT_B));
+    // A route that did not ask for it: its preflight is refused to an origin nobody approved, like
+    // any other request — it would tell every website the route exists.
+    let reply = send(port, "OPTIONS", "/v1/feature/approvals/status", &preflight(DEPLOYMENT_B), None).await;
+    assert_eq!(reply.status, 403);
+    assert!(reply.header("access-control-allow-origin").is_none());
+    let reply = send(port, "OPTIONS", "/v1/feature/approvals/status", &preflight(DEPLOYMENT_A), None).await;
+    assert_eq!(reply.status, 204, "an approved origin's preflight");
     let reply = send(port, "POST", "/v1/feature/approvals/other", &json_headers(DEPLOYMENT_A, None), Some(body)).await;
     assert_eq!(reply.status, 404);
     let reply = send(port, "POST", "/v1/pairings/complete", &json_headers(DEPLOYMENT_A, None), Some(body)).await;
