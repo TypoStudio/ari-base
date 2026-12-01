@@ -412,7 +412,7 @@ All three are strings that the app passes to the runner as they are. A value tha
 |---|---|
 | `""` · `default` · `plan` | Nothing |
 | `acceptEdits` · `autoEdit` | The write approval for that conversation's runner. The app's own screens start with it; any other origin goes through this computer's confirmation window (§3.4) |
-| Every other name — `bypassPermissions`, `dontAsk`, `auto`, and **a name the app does not know** | This computer's confirmation window. The app's own screens — the bundled page (`app://bundled`) and the running standalone's — are accepted without a window |
+| Every other name — `bypassPermissions`, `dontAsk`, `auto`, and **a name the app does not know** | This computer's confirmation window. The app's own screens — the bundled page (`app://bundled`) and the running standalone's, in the app's own windows (the app's own account, §8) — are accepted without a window; a browser approved outside an app window is not one of them |
 
 - The spelling decides the grade. A wrong name such as `accept-edits` is treated as the bottom row.
 - If the confirmation window refuses, the same request from that origin — from the same account of it (§8) — gets `native_denied` for 60 seconds without a window. One question of an account is on screen at a time.
@@ -420,7 +420,8 @@ All three are strings that the app passes to the runner as they are. A value tha
   named, for the **account** the conversation was started as (§8), on that origin — not for one conversation: another
   conversation of the same account with the same runner, folder and mode is not asked again. Another account's window on the
   same origin is asked for itself. It is held in memory until the app quits, and ends earlier with the tray's stop-all-work,
-  the origin's removal, the end of that account's connection, or an edit or removal of the runner. A conversation's stop or
+  the origin's removal (from the app, or from the server list), the end of that account's connection (the app checks it
+  each time it would use the yes), or an edit or removal of the runner. A conversation's stop or
   removal ends no grant; it only makes a yes to a question that conversation still has on screen grant nothing. The same
   holds for an unrestricted one-shot runner's start and prompts, under a grant of its own that no mode stands for.
 - For a conversation on the one-shot path, `set-mode` is narrow: an HTTP runner accepts only `""`, `default`, `plan` and `bypassPermissions`, and a one-shot CLI runner
