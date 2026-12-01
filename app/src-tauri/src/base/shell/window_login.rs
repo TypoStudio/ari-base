@@ -362,7 +362,10 @@ pub fn passes_gate_for(feature: &AppFeature, command: &str, label: &str, acl: &[
             && caller_is_on_committed_origin(acl, committed_url(label).as_ref())
             && committed_origin(label).is_some_and(|origin| feature_server_live(feature, &origin));
     }
-    if feature.external_commands.contains(&command) && !crate::command_names::ALL.contains(&command) {
+    if feature.external_commands.contains(&command)
+        && !crate::command_names::ALL.contains(&command)
+        && !feature.commands.contains(&command)
+    {
         // The feature's external-window commands: answered only to an external window holding a
         // committed document, from that document's own origin — which may be any site (S-72).
         return is_external_window(label) && caller_is_on_committed_origin(acl, committed_url(label).as_ref());
@@ -634,6 +637,10 @@ mod tests {
         assert!(!passes_gate_for(&feature, "board_peek", "server-932", &remote(site)), "a server window");
         assert!(!passes_gate_for(&feature, "board_peek", "ext-933", &remote(site)), "nothing committed");
         assert!(crate::shell::servers::external_capability().is_none(), "the sample gives external windows nothing");
+        // A command of the feature's own page listed as an external one by mistake stays its page's
+        // (second security review L7).
+        let mistaken = AppFeature { commands: &["board_peek"], ..feature };
+        assert!(!passes_gate_for(&mistaken, "board_peek", label, &remote(site)));
         forget_window(label);
         forget_window("server-932");
     }

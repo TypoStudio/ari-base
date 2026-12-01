@@ -161,6 +161,11 @@ fn verify_command_list(features: &[&str]) -> Vec<&'static str> {
     if features.contains(&"servers") {
         listed.extend(feature_command_names::EXTERNAL_COMMANDS);
     }
+    // The external-window commands on their own: the only ones `servers::external_capability` may
+    // grant to an `ext-*` window (second security review L7), whatever `AppFeature::external_commands`
+    // says — a test holds the two equal.
+    let external: &[&str] = if features.contains(&"servers") { feature_command_names::EXTERNAL_COMMANDS } else { &[] };
+    println!("cargo:rustc-env=ARI_FEATURE_EXTERNAL_COMMANDS={}", external.join(","));
     let missing: Vec<&String> = registered.iter().filter(|c| !listed.contains(&c.as_str())).collect();
     let extra: Vec<&&str> = listed.iter().filter(|c| !registered.iter().any(|r| r == **c)).collect();
 

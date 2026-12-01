@@ -1121,11 +1121,14 @@ fn origin_pattern(url: &Url) -> String {
 /// once at startup (`shell::module_capabilities`); the gate holds each call to the window's
 /// committed document and its own origin (`window_login::passes_gate_for`).
 pub fn external_capability() -> Option<serde_json::Value> {
-    let registered_by_the_feature: Vec<&str> = env!("ARI_FEATURE_COMMANDS").split(',').collect();
+    // Only the command-name file's `EXTERNAL_COMMANDS` this build registered (`build.rs`) — never a
+    // command of the feature's own page or of the server windows, even if `AppFeature` lists one
+    // there by mistake (second security review L7).
+    let registered_for_external: Vec<&str> = env!("ARI_FEATURE_EXTERNAL_COMMANDS").split(',').collect();
     let permissions: Vec<serde_json::Value> = crate::feature::app()
         .external_commands
         .iter()
-        .filter(|c| registered_by_the_feature.contains(c) && !command_names::ALL.contains(c))
+        .filter(|c| registered_for_external.contains(c) && !command_names::ALL.contains(c))
         .map(|c| serde_json::Value::from(command_names::permission_of(c)))
         .collect();
     if permissions.is_empty() {

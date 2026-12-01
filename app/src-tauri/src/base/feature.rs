@@ -361,6 +361,7 @@ mod tests {
         let mut declared = app().commands.to_vec();
         if cfg!(feature = "servers") {
             declared.extend(app().server_commands);
+            declared.extend(app().external_commands);
         }
         registered.sort_unstable();
         declared.sort_unstable();
@@ -370,6 +371,25 @@ mod tests {
         }
         for command in app().server_commands {
             assert!(!app().commands.contains(command), "{command} is the feature page's too");
+        }
+    }
+
+    /// Second security review L7: `AppFeature::external_commands` is exactly the command-name file's
+    /// `EXTERNAL_COMMANDS` in a `servers` build (and nothing is granted to external windows without
+    /// one), and none of them is a command of the feature's page or of the server windows.
+    #[test]
+    fn the_features_external_commands_are_the_ones_its_command_name_file_registers() {
+        let mut registered: Vec<&str> =
+            env!("ARI_FEATURE_EXTERNAL_COMMANDS").split(',').filter(|c| !c.is_empty()).collect();
+        let mut declared = if cfg!(feature = "servers") { app().external_commands.to_vec() } else { Vec::new() };
+        registered.sort_unstable();
+        declared.sort_unstable();
+        assert_eq!(registered, declared);
+        for command in app().external_commands {
+            assert!(
+                !app().commands.contains(command) && !app().server_commands.contains(command),
+                "{command} is another group's too"
+            );
         }
     }
 
