@@ -1,6 +1,7 @@
 import licenseOriginal from '../../../../LICENSE?raw'
 import licenseKorean from '../../../../LICENSE.ko.md?raw'
-import termsText from '../../../../TERMS.md?raw'
+import termsOriginal from '../../../../TERMS.md?raw'
+import termsKorean from '../../../../TERMS.ko.md?raw'
 import { useCallback, useEffect, useRef, useState } from 'react'
 import {
   AccountSettings,
@@ -145,8 +146,9 @@ function GeneralForm({ api, initial }: { api: AppApi; initial: SettingsView }) {
     </div>
   )
 }
-// The translation first, then the original it defers to — the same order as the terms file.
+// The translation first, then the original it defers to — for the license and the terms alike.
 const licenseText = `${licenseKorean.trim()}\n\n---\n\n${licenseOriginal}`
+const termsText = `${termsKorean.trim()}\n\n---\n\n${termsOriginal}`
 // Legal files are hard-wrapped for a terminal. The lines of a paragraph are joined so the dialog
 // wraps them at its own width; a line that starts a list item stays on its own line.
 function reflow(text: string): string {
