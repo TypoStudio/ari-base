@@ -127,6 +127,11 @@ pub enum Route {
     /// through a conversation would mean answering a question the caller cannot always frame: a
     /// control command's conversation is the reserved `"-"` (§2.3).
     CommandStatus { command_id: String },
+    /// `POST /v1/feature/<path>` — a route of the app's feature (`local::FeatureRoutes`), named by
+    /// the rest of the path. Only when the feature installed routes and knows this one; every other
+    /// such path is a 404 like any unknown path. Answered without a session only where the feature
+    /// says so.
+    Feature { path: String },
 }
 
 /// What the guard has to know about a route before it lets a request reach it.
@@ -155,6 +160,9 @@ pub fn resolve_route(path: &str) -> Option<(Route, RouteSpec)> {
         json_body,
     };
 
+    if let Some(rest) = feature_route(path) {
+        return Some((Route::Feature { path: rest }, spec(Method::POST, false, true, true)));
+    }
     match path {
         "/v1/health" => Some((Route::Health, spec(Method::GET, false, false, false))),
         "/v1/capabilities" => Some((Route::Capabilities, spec(Method::GET, true, true, false))),
@@ -176,6 +184,17 @@ pub fn resolve_route(path: &str) -> Option<(Route, RouteSpec)> {
                 })
             }),
     }
+}
+
+/// The rest of a `/v1/feature/…` path: one or more segments of lowercase letters, digits and `-`,
+/// so a feature's routes cannot be spelled two ways or escape their prefix.
+fn feature_route(path: &str) -> Option<String> {
+    let rest = path.strip_prefix("/v1/feature/")?;
+    let well_formed = !rest.is_empty()
+        && rest.split('/').all(|segment| {
+            !segment.is_empty() && segment.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
+        });
+    well_formed.then(|| rest.to_string())
 }
 
 /// `GET /v1/commands/:commandId` (RLY-5-1).
@@ -434,12 +453,25 @@ pub enum Decision {
 pub struct Guard {
     config: GuardConfig,
     rate: RateLimiter,
+    /// The app feature's `/v1/feature/` routes, once installed (`LocalTransport::set_feature_routes`).
+    /// Unset — the default — every such path is a 404, as before the seam.
+    feature_routes: std::sync::OnceLock<std::sync::Arc<dyn super::local::FeatureRoutes>>,
 }
 
 impl Guard {
     pub fn new(config: GuardConfig) -> Guard {
         let rate = RateLimiter::new(config.rate);
-        Guard { config, rate }
+        Guard { config, rate, feature_routes: std::sync::OnceLock::new() }
+    }
+
+    /// Installs the app feature's routes. Once; a second call is ignored.
+    pub(crate) fn set_feature_routes(&self, routes: std::sync::Arc<dyn super::local::FeatureRoutes>) {
+        let _ = self.feature_routes.set(routes);
+    }
+
+    /// The app feature's routes, when it installed any.
+    pub(crate) fn feature_routes(&self) -> Option<&std::sync::Arc<dyn super::local::FeatureRoutes>> {
+        self.feature_routes.get()
     }
 
     pub fn config(&self) -> &GuardConfig {
@@ -488,6 +520,13 @@ impl Guard {
             // nothing about its surface, not even "that path is not here".
             None => return reject(404, "unknown-route", None),
         };
+        // A feature path the feature does not have — or every one, when it installed no routes — is
+        // an unknown path, answered as one.
+        if let Route::Feature { path } = &route {
+            if !self.feature_routes.get().is_some_and(|routes| routes.knows(path)) {
+                return reject(404, "unknown-route", None);
+            }
+        }
 
         // 4. The session, and the binding that is the whole point of D8.
         let session = match header(headers, SESSION_HEADER) {
@@ -548,8 +587,14 @@ impl Guard {
         // 5. Pre-session origins must be a deployment an app window attached for. `/v1/health` is
         //    the documented exception — see `origin_is_wellformed`. (The preflight exemption for
         //    `/v1/pairings/complete` went with the route in P2.)
+        //    So is the *preflight* of a route the app feature installed: such a route can be the
+        //    call a page makes while the approval it asks about is still being recorded (a first
+        //    approval outside an app window), and a refused preflight turns the answer into an
+        //    opaque network error. The request itself is still judged here.
+        let preflight_of_feature = *method == Method::OPTIONS && matches!(route, Route::Feature { .. });
         if session.is_none()
             && route != Route::Health
+            && !preflight_of_feature
             && (!browsers.knows_deployment(&origin) || !host.deployment_live(&origin))
         {
             return reject(403, "origin-rejected", None);
@@ -702,6 +747,32 @@ fn rejection_line(method: &Method, path: &str, headers: &HeaderMap, rejection: &
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A `/v1/feature/` path resolves only to a well-formed one, and the guard answers it — and its
+    /// preflight — like an unknown path until the app feature installs routes that know it.
+    #[test]
+    fn a_feature_path_is_unknown_until_the_feature_installs_it() {
+        struct One;
+        impl super::super::local::FeatureRoutes for One {
+            fn knows(&self, path: &str) -> bool {
+                path == "approvals/finish"
+            }
+            fn handle(&self, _request: super::super::local::FeatureRouteRequest<'_>) -> super::super::local::FeatureRouteAnswer {
+                unreachable!("not reached in this test")
+            }
+        }
+        for bad in ["/v1/feature/", "/v1/feature//finish", "/v1/feature/Approvals/finish", "/v1/feature/a/../b", "/v1/feature/a/", "/v1/feature/a_b"] {
+            assert!(resolve_route(bad).is_none(), "{bad}");
+        }
+        assert_eq!(
+            resolve_route("/v1/feature/approvals/finish").map(|(route, _)| route),
+            Some(Route::Feature { path: "approvals/finish".into() })
+        );
+        let guard = Guard::new(GuardConfig::new(4100));
+        assert!(guard.feature_routes().is_none(), "none by default");
+        guard.set_feature_routes(std::sync::Arc::new(One));
+        assert!(guard.feature_routes().is_some_and(|r| r.knows("approvals/finish") && !r.knows("approvals/other")));
+    }
 
     fn list(entries: &[&str]) -> Vec<String> {
         entries.iter().map(|e| normalize_allow_entry(e)).collect()

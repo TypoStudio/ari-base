@@ -985,3 +985,97 @@ async fn without_the_protected_store_only_health_answers() {
         assert!(reply.body.is_empty());
     }
 }
+
+// ---------------------------------------------------------------------------
+// An app feature's stored approvals and loopback routes (security review S-69, S-70)
+// ---------------------------------------------------------------------------
+
+/// A feature's persistent approvals: one approval that can be dropped.
+struct OneStored(std::sync::Mutex<Option<ari_base_lib::transport::ApprovedBrowser>>);
+
+impl ari_base_lib::transport::StoredBrowsers for OneStored {
+    fn find(&self, deployment_id: &str, browser_key_id: &str) -> Option<ari_base_lib::transport::ApprovedBrowser> {
+        self.0
+            .lock()
+            .unwrap()
+            .clone()
+            .filter(|b| b.deployment_id == deployment_id && b.browser_key_id == browser_key_id)
+    }
+
+    fn knows_deployment(&self, deployment_id: &str) -> bool {
+        self.0.lock().unwrap().as_ref().is_some_and(|b| b.deployment_id == deployment_id)
+    }
+}
+
+/// A feature route answering who asked and whether it had a session.
+struct Echo;
+
+impl ari_base_lib::transport::FeatureRoutes for Echo {
+    fn knows(&self, path: &str) -> bool {
+        path == "approvals/finish"
+    }
+
+    fn handle(&self, request: ari_base_lib::transport::FeatureRouteRequest<'_>) -> ari_base_lib::transport::FeatureRouteAnswer {
+        ari_base_lib::transport::FeatureRouteAnswer {
+            status: 200,
+            body: Some(serde_json::json!({ "origin": request.origin, "session": request.session.is_some() })),
+            reason: "",
+            echo: true,
+        }
+    }
+}
+
+/// Before the feature installs routes, `/v1/feature/…` is an unknown path for everyone — preflight
+/// included. After: a stored approval opens a session like a window's and is re-read on every
+/// request; a route answers pre-session only to an origin with an approval, while its preflight
+/// answers any origin so a page still being approved can read the refusal; a path the feature does
+/// not have is a 404; the base's old `/v1/pairings/complete` stays gone.
+#[tokio::test]
+async fn a_feature_route_and_a_stored_approval_follow_the_guards_rules() {
+    let browser = TestBrowser::new();
+    let stored: &'static OneStored = Box::leak(Box::new(OneStored(std::sync::Mutex::new(Some(browser.approval(
+        DEPLOYMENT_A,
+        BROWSER_KEY_ID,
+        PAIRING_ID,
+        DEVICE_ID,
+    ))))));
+    let browsers = Arc::new(ApprovedBrowsers::with_stored(stored));
+    let harness = serve(browser, browsers, ready());
+    let port = harness.port();
+    let body = br#"{}"#;
+    let preflight = |origin: &'static str| {
+        [("Origin", origin), ("Access-Control-Request-Method", "POST")]
+    };
+
+    // No routes installed: the default app's answer.
+    for origin in [DEPLOYMENT_A, DEPLOYMENT_B] {
+        let reply = send(port, "POST", "/v1/feature/approvals/finish", &json_headers(origin, None), Some(body)).await;
+        assert_eq!(reply.status, 404, "{origin}");
+        let reply = send(port, "OPTIONS", "/v1/feature/approvals/finish", &preflight(origin), None).await;
+        assert_eq!(reply.status, 404, "{origin}: no preflight exemption without routes");
+        assert!(reply.header("access-control-allow-origin").is_none());
+    }
+
+    harness.handle.transport().set_feature_routes(Arc::new(Echo));
+    let reply = send(port, "POST", "/v1/feature/approvals/finish", &json_headers(DEPLOYMENT_A, None), Some(body)).await;
+    assert_eq!(reply.status, 200);
+    assert!(reply.body.contains(r#""session":false"#));
+    let reply = send(port, "POST", "/v1/feature/approvals/finish", &json_headers(DEPLOYMENT_B, None), Some(body)).await;
+    assert_eq!(reply.status, 403);
+    let reply = send(port, "OPTIONS", "/v1/feature/approvals/finish", &preflight(DEPLOYMENT_B), None).await;
+    assert_eq!(reply.status, 204);
+    assert_eq!(reply.header("access-control-allow-origin"), Some(DEPLOYMENT_B));
+    let reply = send(port, "POST", "/v1/feature/approvals/other", &json_headers(DEPLOYMENT_A, None), Some(body)).await;
+    assert_eq!(reply.status, 404);
+    let reply = send(port, "POST", "/v1/pairings/complete", &json_headers(DEPLOYMENT_A, None), Some(body)).await;
+    assert_eq!(reply.status, 404);
+
+    // A session opens on the stored approval, and ends on the next request once it is dropped.
+    let (session_id, _) = open_session(&harness, DEPLOYMENT_A).await;
+    let headers = [("Origin", DEPLOYMENT_A), (SESSION_HEADER, session_id.as_str())];
+    assert_eq!(send(port, "GET", "/v1/capabilities", &headers, None).await.status, 200);
+    *stored.0.lock().unwrap() = None;
+    let reply = send(port, "GET", "/v1/capabilities", &headers, None).await;
+    assert_eq!(reply.status, 403);
+    assert!(reply.body.is_empty());
+}

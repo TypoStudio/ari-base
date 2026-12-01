@@ -88,6 +88,43 @@ impl LocalTransportInfo {
     }
 }
 
+/// One request to an app feature's route (`POST /v1/feature/<path>`), after every guard check.
+pub struct FeatureRouteRequest<'a> {
+    /// The rest of the path after `/v1/feature/`.
+    pub path: &'a str,
+    /// The page origin the guard admitted: the deployment the request is for (D8).
+    pub origin: &'a str,
+    /// The session, when the request carried one. A route that needs one refuses without it.
+    pub session: Option<&'a Session>,
+    pub body: &'a [u8],
+    /// This machine's long-term identity public key, when the credential store gave one.
+    pub device_public_jwk: Option<PublicJwk>,
+}
+
+/// A feature route's answer. `body` is JSON for a 2xx; a refusal carries none, and `reason` is the
+/// log's word for it. `echo` says whether the page may read a refusal (CORS echo) — only a refusal
+/// that tells it nothing about which keys are approved.
+pub struct FeatureRouteAnswer {
+    pub status: u16,
+    pub body: Option<serde_json::Value>,
+    pub reason: &'static str,
+    pub echo: bool,
+}
+
+/// An app feature's loopback routes (`/v1/feature/<path>`) — a seam that is off unless the app
+/// installs routes (`LocalTransport::set_feature_routes`); the base installs none. Each request
+/// reaches it only after the guard's checks — `Host`, `Origin`, the pre-session allow-list (the
+/// origin is a deployment with an approved key, and live), rate, method `POST`, JSON, size, the
+/// store — except that a known route's **preflight** is answered before the allow-list. What a
+/// route may answer without a session is the feature's decision: a page that is not an app window
+/// has to be able to ask this computer something before it holds a session. Reopens design Q9
+/// (security review S-70).
+pub trait FeatureRoutes: Send + Sync {
+    /// Whether `path` (after `/v1/feature/`) is one of the feature's routes. Every other is a 404.
+    fn knows(&self, path: &str) -> bool;
+    fn handle(&self, request: FeatureRouteRequest<'_>) -> FeatureRouteAnswer;
+}
+
 /// Everything a request is served from.
 pub struct LocalTransport {
     pub host: Arc<dyn TransportHost>,
@@ -120,6 +157,18 @@ impl LocalTransport {
     /// `RuntimeContext`, one schema, one event log.
     pub(crate) fn core(&self) -> Option<&Arc<CommandCore>> {
         self.core.get()
+    }
+
+    /// The attached command core, for an app feature that relays frames it received elsewhere into
+    /// `envelope::run_command` — the same decoder and gates a loopback frame gets.
+    pub fn command_core(&self) -> Option<Arc<CommandCore>> {
+        self.core.get().cloned()
+    }
+
+    /// Installs the app feature's `/v1/feature/` routes ([`FeatureRoutes`]). Once; a second call is
+    /// ignored. Never called by the base: without it every such path is a 404.
+    pub fn set_feature_routes(&self, routes: Arc<dyn FeatureRoutes>) {
+        self.guard.set_feature_routes(routes);
     }
 
     /// Publishes this machine's identity public key. Idempotent; called once at startup.
@@ -413,6 +462,7 @@ where
             let command_id = command_id.clone();
             routes::commands::status(&transport, &allowed, &command_id)
         }
+        Route::Feature { path } => feature_route(&transport, &allowed, path, &body_bytes),
         Route::Workspaces => routes::workspaces::list(&transport, &allowed).await,
         Route::Conversations => routes::conversations::list(&transport, &allowed).await,
         Route::Conversation { conversation_id } => {
@@ -468,6 +518,33 @@ where
 }
 
 pub(crate) type Handled = Result<Response<Full<Bytes>>, Rejection>;
+
+/// `POST /v1/feature/<path>`: the feature's answer, or a 404 with no echo for a path it does not
+/// have — the same answer an unknown `/v1` path gets.
+fn feature_route(transport: &LocalTransport, allowed: &Allowed, path: &str, body: &Bytes) -> Handled {
+    let Some(routes) = transport.guard.feature_routes().filter(|routes| routes.knows(path)) else {
+        return Err(Rejection { status: 404, reason: "unknown-route", origin: None });
+    };
+    let answer = routes.handle(FeatureRouteRequest {
+        path,
+        origin: &allowed.origin,
+        session: allowed.session.as_ref(),
+        body,
+        device_public_jwk: transport.device_public_jwk(),
+    });
+    match (answer.status, answer.body) {
+        (200..=299, Some(body)) => Ok(json_response(
+            StatusCode::from_u16(answer.status).unwrap_or(StatusCode::OK),
+            &allowed.origin,
+            &body,
+        )),
+        (status, _) => Err(Rejection {
+            status: if (200..=299).contains(&status) { 500 } else { status },
+            reason: answer.reason,
+            origin: answer.echo.then(|| allowed.origin.clone()),
+        }),
+    }
+}
 
 fn challenge(transport: &LocalTransport, allowed: &Allowed, body: &Bytes) -> Handled {
     let request: ChallengeRequest = parse_json(body, allowed)?;

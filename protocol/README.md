@@ -676,7 +676,7 @@ references from other documents still work.
 
 ## 8. Response bodies of the loopback read path
 
-The response of a read path (`GET`) is **one envelope**, and its plaintext is a result object, not an event. The plaintext of a write path (`POST`) response is the `command.*` event from §4, unchanged. Every request bound to a session carries the **`X-Agent-Session`** header. Only the three paths that open a session (`/v1/health`, `/v1/connections/challenge`, `/v1/connections/open`) exchange plain JSON without a session (§8.1). Status codes of failed requests are in §8.2.
+The response of a read path (`GET`) is **one envelope**, and its plaintext is a result object, not an event. The plaintext of a write path (`POST`) response is the `command.*` event from §4, unchanged. Every request bound to a session carries the **`X-Agent-Session`** header. Only the three paths that open a session (`/v1/health`, `/v1/connections/challenge`, `/v1/connections/open`) exchange plain JSON without a session (§8.1). Status codes of failed requests are in §8.2. An app feature may install routes of its own under **`POST /v1/feature/<path>`** (path segments of lowercase letters, digits and `-`): what they answer, and whether they need a session, is the feature's and is written in its own contract. Every guard rule applies to them, except that a route the feature installed answers its CORS preflight before the pre-session allow-list. Without installed routes — Ari Base installs none — every `/v1/feature/…` path, preflight included, is an unknown path.
 
 | Path | Plaintext |
 |---|---|

@@ -43,8 +43,8 @@ pub use guard::{
     Guard, GuardConfig, RateConfig, Route, ATTACHMENT_MAX_BODY_BYTES, DEFAULT_MAX_BODY_BYTES,
 };
 pub use local::{
-    start, LocalTransport, LocalTransportConfig, LocalTransportHandle, LocalTransportInfo,
-    DEFAULT_PORT,
+    start, FeatureRouteAnswer, FeatureRouteRequest, FeatureRoutes, LocalTransport, LocalTransportConfig,
+    LocalTransportHandle, LocalTransportInfo, DEFAULT_PORT,
 };
 pub use session::{
     ApprovedBrowser, ApprovedBrowsers, Session, SessionRegistry, StoredBrowsers, WindowApproval, WindowApprovalRefused,
