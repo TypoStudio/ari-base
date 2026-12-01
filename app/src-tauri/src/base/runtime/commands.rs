@@ -860,7 +860,9 @@ impl CommandCore {
         // +1"), which is the same value the old order reached by creating it at 1 and skipping the
         // bump — stated once now instead of twice.
         let row = if let Some(InnerCommand::ConversationStart(start)) = inner.base() {
-            let created = turns::create(
+            // The account is recorded with the row, in one write (security review M3): from here
+            // on the conversation is its account's whatever happens to the run.
+            let created = turns::create_started(
                 self.ctx.as_ref(),
                 &ConversationRow {
                     deployment_id: deployment_id.to_string(),
@@ -870,6 +872,7 @@ impl CommandCore {
                     revision: 0,
                     generation: start.generation.max(1),
                 },
+                &self.started_as(deployment_id, &meta.browser_key_id, start),
             );
             if let Err(e) = created {
                 return self

@@ -818,6 +818,32 @@ async fn a_server_window_the_feature_holds_attaches_as_its_account_until_the_con
     ari_base_lib::shell::window_login::forget_window(label);
 }
 
+/// A feature's grant that names no account, a blank one, or the app's own (`LOCAL_ACCOUNT`) is
+/// refused: such a window would read every conversation that records no account as its own
+/// (security review M3).
+#[cfg(feature = "servers")]
+#[tokio::test]
+async fn a_grant_must_name_a_server_account() {
+    use ari_base_lib::shell::server_trust::ServerGrant;
+    let _one = one_at_a_time();
+    const ORIGIN: &str = "https://servers-local.example.com";
+    let app = App::boot();
+    let browser = TestBrowser::new();
+    let label = "server-752";
+    commit(label, &format!("{ORIGIN}/workspace"));
+    let document = agent_document(label).expect("a server document");
+    for principal in ["", "  ", origins::LOCAL_ACCOUNT] {
+        let grant = ServerGrant { device_id: "dev_serverIssuedDeviceId00".into(), principal: principal.into() };
+        assert_eq!(
+            attach_window(app.transport(), app.ctx.as_ref(), label, &document, Trust::Server, Some(&grant), BROWSER_KEY, &browser.identity_jwk()).err(),
+            Some(Refusal::NotTrusted),
+            "{principal:?}"
+        );
+    }
+    assert!(app.browsers.window_approval(label).is_none());
+    ari_base_lib::shell::window_login::forget_window(label);
+}
+
 /// A grant is for a T3 window only: a bundled window handed one is refused, and so is T1 for a
 /// window that is not on a bundled page.
 #[cfg(feature = "servers")]

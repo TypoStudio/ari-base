@@ -42,12 +42,17 @@ const CLIENT_REQUEST_ID: &str = "req_8Tdjvus_SJ8G80rLWleiEA";
 struct RecordingBackend {
     ctx: Arc<InMemoryRuntimeContext>,
     ran: Mutex<Vec<(String, Option<String>)>>,
+    /// Fail every start before it records anything — as a spawn that fails does.
+    fail_start: std::sync::atomic::AtomicBool,
 }
 
 impl CommandBackend for RecordingBackend {
     fn run<'a>(&'a self, request: BackendRequest) -> BackendFuture<'a, Result<serde_json::Value, String>> {
         Box::pin(async move {
             if let InnerCommand::ConversationStart(start) = &request.command {
+                if self.fail_start.load(std::sync::atomic::Ordering::SeqCst) {
+                    return Err("the runner did not start".to_string());
+                }
                 let mut meta = StartMeta::of(start);
                 meta.principal = request.principal.clone();
                 conversations::save_start(self.ctx.as_ref(), &request.deployment_id, start.conversation_id.as_str(), &meta)
@@ -131,7 +136,7 @@ fn command(kind: &str, conversation: &str, command_id: &str, revision: Option<u3
 async fn two_accounts() -> (App, Page, Page) {
     let ctx = Arc::new(InMemoryRuntimeContext::new());
     let browsers = Arc::new(ApprovedBrowsers::new());
-    let backend = Arc::new(RecordingBackend { ctx: Arc::clone(&ctx), ran: Mutex::default() });
+    let backend = Arc::new(RecordingBackend { ctx: Arc::clone(&ctx), ran: Mutex::default(), fail_start: Default::default() });
     let scope = Arc::new(RegistryScope::new(ctx.clone() as Arc<dyn RuntimeContext>, Arc::clone(&browsers)));
     let core = Arc::new(CommandCore::new(
         ctx.clone() as Arc<dyn RuntimeContext>,
@@ -359,4 +364,24 @@ async fn one_accounts_refusal_does_not_quiet_the_other_account() {
     let (path, body) = start(&a, "conv_quietAfirstquietAfirst", "cmd_quietAfirstquietAfirs");
     assert_eq!(open_sealed(&a.keys, &app.send(&a, "POST", path, Some(body)).await)["type"], "command.completed");
     assert_eq!(app.ctx.ui_script().requests().len(), 2, "A is asked: B's no is not A's");
+}
+
+/// The account is recorded with the conversation's row, before anything runs (security review M3):
+/// a start whose run fails leaves a conversation of the account that started it — never one the
+/// app's own account would read as its own.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_conversation_is_its_accounts_from_the_moment_its_row_exists() {
+    let (app, a, _b) = two_accounts().await;
+    app.backend.fail_start.store(true, std::sync::atomic::Ordering::SeqCst);
+    let start = command("conversation.start", CONVERSATION, START, None, serde_json::json!({
+        "runnerId": "rnr_claude", "model": "sonnet", "mode": "default",
+    }));
+    let reply = app.send(&a, "POST", format!("/v1/conversations/{CONVERSATION}/commands"), Some(app.frame(&a, CONVERSATION, START, &start))).await;
+    assert_eq!(open_sealed(&a.keys, &reply)["type"], "command.rejected");
+    assert_eq!(
+        conversations::load_start(app.ctx.as_ref(), ORIGIN, CONVERSATION).unwrap().principal.as_deref(),
+        Some("account-a")
+    );
+    assert!(conversations::visible_to(app.ctx.as_ref(), ORIGIN, CONVERSATION, "account-a").unwrap());
+    assert!(!conversations::visible_to(app.ctx.as_ref(), ORIGIN, CONVERSATION, LOCAL_ACCOUNT).unwrap());
 }

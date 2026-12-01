@@ -197,14 +197,8 @@ pub fn save_start(
     conversation_id: &str,
     start: &StartMeta,
 ) -> Result<(), RuntimeError> {
+    let blob = seal_start(ctx, deployment_id, conversation_id, start)?;
     let storage = ctx.storage()?;
-    let bytes = serde_json::to_vec(start).unwrap_or_else(|_| b"{}".to_vec());
-    let blob = storage.encrypt_blob(
-        CONVERSATIONS_TABLE,
-        "start_blob",
-        &[deployment_id, conversation_id],
-        &bytes,
-    )?;
     storage
         .conn()
         .execute(
@@ -214,6 +208,19 @@ pub fn save_start(
         )
         .map_err(|e| storage_error("save conversation start", e))?;
     Ok(())
+}
+
+/// `start` sealed as `conversations.start_blob` holds it (AAD: table, column, origin, id).
+pub(crate) fn seal_start(
+    ctx: &dyn RuntimeContext,
+    deployment_id: &str,
+    conversation_id: &str,
+    start: &StartMeta,
+) -> Result<Vec<u8>, RuntimeError> {
+    let bytes = serde_json::to_vec(start).unwrap_or_else(|_| b"{}".to_vec());
+    Ok(ctx
+        .storage()?
+        .encrypt_blob(CONVERSATIONS_TABLE, "start_blob", &[deployment_id, conversation_id], &bytes)?)
 }
 
 /// Seals the page's `context` and `instructions` into `context_blob`, once, at the start. `NULL`

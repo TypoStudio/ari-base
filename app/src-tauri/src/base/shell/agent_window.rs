@@ -291,6 +291,9 @@ pub fn attach_window(
     let public = jwk_to_public(browser_public_key).map_err(|_| Refusal::BadKey)?;
     let device_public_jwk = transport.device_public_jwk().ok_or(Refusal::Unavailable)?;
     let (device_id, principal) = match grant {
+        // A server account named like no account, or like the app's own, would read the app's own
+        // conversations (`conversations::seen_by`) and hold its grants (security review M3).
+        Some(grant) if !server_principal_ok(&grant.principal) => return Err(Refusal::NotTrusted),
         Some(grant) => (grant.device_id.clone(), grant.principal.clone()),
         None => (
             local_device_id(&device_public_jwk).ok_or(Refusal::Unavailable)?,
@@ -657,6 +660,13 @@ pub async fn agent_window_retry(
 // ---------------------------------------------------------------------------
 // Endings
 // ---------------------------------------------------------------------------
+
+/// Whether a feature's T3 grant names an account a window may act as: not empty, not blank, and not
+/// the app's own account (`origins::LOCAL_ACCOUNT`), which owns every conversation that records no
+/// account.
+pub fn server_principal_ok(principal: &str) -> bool {
+    !principal.trim().is_empty() && principal != origins::LOCAL_ACCOUNT
+}
 
 /// Drops `label`'s approval and closes its sessions. What `window_login::on_document_gone` calls.
 pub fn end_window(transport: &transport::local::LocalTransport, label: &str) {
