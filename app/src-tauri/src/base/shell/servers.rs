@@ -1932,8 +1932,8 @@ fn build_shell_window_here(
         };
         builder = builder.tabbing_identifier(&identifier);
     }
-    // macOS has one menu bar for the app (`menu::install`). Elsewhere a menu belongs to a window, and
-    // only the shell's want this one: the settings and confirmation windows stay as they were.
+    // macOS has one menu bar for the app (`menu::install`). Elsewhere a menu belongs to a window; the
+    // other windows get the app-wide one `menu::install` sets, and the shell's are given theirs here.
     #[cfg(not(target_os = "macos"))]
     {
         let _ = group;

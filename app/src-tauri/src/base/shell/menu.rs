@@ -494,10 +494,21 @@ fn menu_symbols() -> Vec<(&'static str, &'static str)> {
 
 /// Attach the menu and start answering it.
 ///
-/// macOS has one menu bar for the whole app. Elsewhere `set_menu` would put this menu on every
-/// window, the settings and confirmation windows included, so `servers::build_shell_window` gives it
-/// to the shell's windows instead.
+/// macOS has one menu bar for the whole app. Elsewhere a menu belongs to a window: `set_menu` makes
+/// this one the app-wide menu, which Tauri puts on every window that has none of its own — the
+/// existing ones and every one opened later (the feature's, the agent module's, the guide, the
+/// confirmation and mini chat windows). The shell's windows (`servers::build_shell_window`) carry
+/// their own copy.
 pub fn install(app: &tauri::AppHandle) {
+    #[cfg(not(target_os = "macos"))]
+    match build_menu(app) {
+        Ok(menu) => {
+            if let Err(e) = app.set_menu(menu) {
+                eprintln!("[shell] 메뉴를 붙이지 못했습니다: {e}");
+            }
+        }
+        Err(e) => eprintln!("[shell] 메뉴를 만들 수 없습니다: {e}"),
+    }
     #[cfg(target_os = "macos")]
     match build_menu(app) {
         Ok(menu) => {
