@@ -369,7 +369,7 @@ pub fn passes_gate_for(feature: &AppFeature, command: &str, label: &str, acl: &[
             && on_bundled_page_at(label, CHAT_PAGE);
     }
     if crate::command_names::RUNNER_GUIDE.contains(&command) {
-        // The same for the runner guide's page and its two commands.
+        // The same for the runner guide's page and its commands.
         use super::runner_guide::{LABEL, PAGE};
         return label == LABEL && caller_is_local(acl) && on_bundled_page_at(label, PAGE);
     }

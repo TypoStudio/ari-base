@@ -164,8 +164,16 @@ fn claude_desktop_path() -> Option<std::path::PathBuf> {
         );
     }
     #[cfg(target_os = "windows")]
-    if let Some(appdata) = std::env::var_os("APPDATA") {
-        roots.push(std::path::Path::new(&appdata).join("Claude").join("claude-code"));
+    {
+        if let Some(appdata) = std::env::var_os("APPDATA") {
+            roots.push(std::path::Path::new(&appdata).join("Claude").join("claude-code"));
+        }
+        // The Microsoft Store (MSIX) package, which is how Claude Desktop installs on Windows now:
+        // its `%APPDATA%` is redirected into the package's own folder, so its copy is never in the
+        // `%APPDATA%\Claude` above. The folder is the package family name, `Claude_<publisher id>`.
+        if let Some(local) = std::env::var_os("LOCALAPPDATA") {
+            roots.extend(msix_claude_code_roots(&std::path::Path::new(&local).join("Packages")));
+        }
     }
     #[cfg(target_os = "linux")]
     if let Some(home) = std::env::var_os("HOME") {
@@ -173,6 +181,28 @@ fn claude_desktop_path() -> Option<std::path::PathBuf> {
     }
 
     roots.into_iter().find_map(|root| newest_bundled_claude(&root))
+}
+
+/// `<packages>\\Claude_*\\LocalCache\\Roaming\\Claude\\claude-code`, for each Claude Desktop
+/// package folder under `packages` that has one.
+#[cfg_attr(not(any(test, target_os = "windows")), allow(dead_code))]
+fn msix_claude_code_roots(packages: &std::path::Path) -> Vec<std::path::PathBuf> {
+    let Ok(entries) = std::fs::read_dir(packages) else { return Vec::new() };
+    let mut roots: Vec<std::path::PathBuf> = entries
+        .flatten()
+        .filter(|e| e.file_name().to_str().is_some_and(is_claude_desktop_package))
+        .map(|e| e.path().join("LocalCache").join("Roaming").join("Claude").join("claude-code"))
+        .filter(|p| p.is_dir())
+        .collect();
+    roots.sort();
+    roots
+}
+
+/// A package family name (`<name>_<publisher id>`) whose name is Claude's, with or without a
+/// publisher prefix (`Claude_…`, `Anthropic.Claude_…`). Not `ClaudeX_…`, not `Microsoft.Copilot_…`.
+#[cfg_attr(not(any(test, target_os = "windows")), allow(dead_code))]
+fn is_claude_desktop_package(family: &str) -> bool {
+    family.split_once('_').is_some_and(|(name, _)| name == "Claude" || name.ends_with(".Claude"))
 }
 
 /// The executable inside the newest version directory under `root`.
@@ -251,6 +281,11 @@ async fn run_version(binary_path: &str) -> Option<VersionRun> {
 /// `.cmd` shims on VMs can take seconds), so such candidates are kept.
 fn is_not_claude_code(run: Option<&VersionRun>) -> bool {
     matches!(run, Some(r) if !r.stdout.is_empty() && !r.stdout.contains("Claude Code"))
+}
+
+/// The Claude Code CLI as [`probe_all`] finds it, without probing the rest.
+pub async fn probe_claude_code() -> Option<CliCandidate> {
+    probe_cli(super::runners::cli_preset("claude")?).await
 }
 
 async fn probe_cli(p: &super::runners::CliPreset) -> Option<CliCandidate> {
@@ -663,6 +698,20 @@ mod tests {
         assert!(request.contains("x-api-key: sk-local"), "{request}");
         assert!(!tested.ok, "{}", tested.detail);
         assert!(elsewhere_seen.lock().unwrap().is_empty(), "the key followed the redirect");
+    }
+
+    #[test]
+    fn claude_desktops_store_package_is_searched_for_its_copy_of_claude_code() {
+        let packages = tempfile::tempdir().unwrap();
+        let root = |name: &str| packages.path().join(name).join("LocalCache/Roaming/Claude/claude-code");
+        std::fs::create_dir_all(root("Claude_pzs8sxrjxfjjc")).unwrap();
+        std::fs::create_dir_all(packages.path().join("Claude_nocode/LocalCache/Roaming/Claude")).unwrap();
+        std::fs::create_dir_all(root("Microsoft.Copilot_8wekyb3d8bbwe")).unwrap();
+        assert_eq!(msix_claude_code_roots(packages.path()), vec![root("Claude_pzs8sxrjxfjjc")]);
+        assert!(msix_claude_code_roots(&packages.path().join("missing")).is_empty());
+        assert!(is_claude_desktop_package("Anthropic.Claude_abc"));
+        assert!(!is_claude_desktop_package("ClaudeHelper_abc"));
+        assert!(!is_claude_desktop_package("Claude"));
     }
 
     #[test]

@@ -306,6 +306,10 @@ dialog .actions {
   border: 1px solid var(--screen-border);
   border-radius: var(--radius-container);
 }
+.guide-page .claude-code-setup {
+  padding-top: var(--spacing-4);
+  border-top: 1px solid var(--screen-border);
+}
 .conversation-guide {
   margin: auto;
   width: min(100%, 560px);

@@ -63,6 +63,12 @@ export function RunnerGuideText({ keyed }: { keyed: string | null }) {
       </Text>
       <Text>
         {w(
+          'Claude 데스크톱 앱이나 Windows 의 Copilot 같은 채팅 앱은 다른 앱이 대화를 맡길 수 없어 여기서 쓸 수 없습니다. Claude 계정이 있으면 Claude Code 를 설치해 쓰십시오.',
+          'Chat apps such as the Claude desktop app or Copilot in Windows take no conversation from another app, so they cannot be used here. With a Claude account, install Claude Code.',
+        )}
+      </Text>
+      <Text>
+        {w(
           '설정에서 이 컴퓨터에 있는 에이전트를 찾거나 새로 추가하십시오.',
           'Settings finds the ones on this computer, or lets you add one.',
         )}

@@ -82,6 +82,17 @@ export interface RunnerStatusView {
   needsKey: string | null
   /** The built-in model the settings window could download here (the localmodel module). */
   builtInModel?: { label: string; bytes: number }
+  /** Claude Code on this computer (`shell::claude_code_setup`). */
+  claudeCode: ClaudeCodeView
+}
+/**
+ * Claude Code as the runner guide shows it: found here or not, whether the guide may install it and
+ * open its sign-in (macOS and Windows), and the documented command to install it by hand.
+ */
+export interface ClaudeCodeView {
+  found: boolean
+  installable: boolean
+  command: string
 }
 export interface OpenWindowOptions {
   /** Settings only: the section to show. */
@@ -210,4 +221,11 @@ export interface AppApi {
   growChatWindow(extra: number): Promise<void>
   runnerStatus(): Promise<RunnerStatusView>
   closeRunnerGuide(): Promise<void>
+  /**
+   * The runner guide's: runs Claude Code's own installer (fixed in Rust) and answers what the guide
+   * shows of it after. Rejects with a code: `busy`, `unsupported`, `failed`, `timed_out`.
+   */
+  installClaudeCode(): Promise<ClaudeCodeView>
+  /** The runner guide's: opens a terminal window with Claude Code's own sign-in. Rejects `not_found`… */
+  signInClaudeCode(): Promise<void>
 }

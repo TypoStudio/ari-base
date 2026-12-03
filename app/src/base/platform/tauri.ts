@@ -177,6 +177,8 @@ export function createTauriApi(
     growChatWindow: (extra) => ipc('chat_window_grow', { extra }), // New: the chat window's own height; Rust bounds it.
     runnerStatus: () => ipc('runner_guide_status'), // New: the runner guide window's.
     closeRunnerGuide: () => ipc('runner_guide_close'), // New: the runner guide window's; closes that window.
+    installClaudeCode: () => ipc('runner_guide_install_claude_code'), // New: the runner guide window's; what runs is fixed in Rust.
+    signInClaudeCode: () => ipc('runner_guide_sign_in_claude_code'), // New: the runner guide window's; a terminal with the CLI's own sign-in.
   }
 }
 

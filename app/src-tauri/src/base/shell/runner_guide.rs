@@ -10,11 +10,16 @@
 //! [`crate::command_names::UI_BOOT`] and nothing else: not the agent connection. So "usable" is
 //! answered here, from the stored runners and a probe of this computer, by the same rule the agent
 //! window applies to `runners.list` and `runners.probe` (`useNoRunner` in the screens).
+//!
+//! It also sets up Claude Code for a person who has none ([`super::claude_code_setup`]): the AI
+//! apps people already have (Claude Desktop, Windows' Copilot) are chat apps no other program can
+//! hand a conversation to, so the guide offers the agent they can sign in to with the same account.
 
 use serde::Serialize;
 use tauri::{AppHandle, Manager};
 
 use super::app_windows::{self, AppWindow};
+use super::claude_code_setup::{self, ClaudeCodeView};
 use crate::runtime::probe::{self, Candidate};
 use crate::runtime::runners::{self, Runner};
 
@@ -35,6 +40,9 @@ pub struct RunnerStatus {
     /// module, on a machine it supports, while none is installed (`localmodel::offer`).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub built_in_model: Option<BuiltInModel>,
+    /// Whether Claude Code is found here, whether the guide may install it, and the command to do
+    /// it by hand.
+    pub claude_code: ClaudeCodeView,
 }
 
 /// The built-in model the guide may point to: the one the settings window would recommend.
@@ -107,7 +115,27 @@ pub async fn runner_guide_status(app: AppHandle) -> Result<RunnerStatus, String>
     let built_in_model = crate::localmodel::offer(&app).map(|m| BuiltInModel { label: m.label.into(), bytes: m.bytes });
     #[cfg(not(feature = "localmodel"))]
     let built_in_model = None;
-    Ok(RunnerStatus { usable: any_usable(&stored, &found), needs_key: needs_key(&found), built_in_model })
+    let claude_code = claude_code_setup::view(has_claude_code(&found));
+    Ok(RunnerStatus { usable: any_usable(&stored, &found), needs_key: needs_key(&found), built_in_model, claude_code })
+}
+
+/// Whether probing found the Claude Code CLI.
+pub fn has_claude_code(found: &[Candidate]) -> bool {
+    found.iter().any(|c| matches!(c, Candidate::Cli(f) if f.r#type == "claude"))
+}
+
+/// Runs Claude Code's own installer (`claude_code_setup::install`) and answers what the guide shows
+/// of it after. What runs is fixed in Rust; the page sends nothing. An error is a code the page
+/// words (`claude_code_setup::codes`).
+#[tauri::command]
+pub async fn runner_guide_install_claude_code() -> Result<ClaudeCodeView, String> {
+    claude_code_setup::install().await.map_err(String::from)
+}
+
+/// Opens a terminal window with Claude Code's own sign-in for the person to finish there.
+#[tauri::command]
+pub async fn runner_guide_sign_in_claude_code() -> Result<(), String> {
+    claude_code_setup::open_sign_in().await.map_err(String::from)
 }
 
 /// Closes the guide: its 나중에 button, and after it has led to the settings window. Acts on the
@@ -169,16 +197,25 @@ mod tests {
 
     #[test]
     fn the_status_is_camel_case_and_carries_no_address() {
-        let status = RunnerStatus { usable: false, needs_key: Some("Local API proxy".into()), built_in_model: None };
+        let claude_code = ClaudeCodeView { found: false, installable: true, command: "irm https://claude.ai/install.ps1 | iex" };
+        let claude_code_json = serde_json::json!({ "found": false, "installable": true, "command": "irm https://claude.ai/install.ps1 | iex" });
+        let status = RunnerStatus { usable: false, needs_key: Some("Local API proxy".into()), built_in_model: None, claude_code };
         assert_eq!(
             serde_json::to_value(&status).unwrap(),
-            serde_json::json!({ "usable": false, "needsKey": "Local API proxy" })
+            serde_json::json!({ "usable": false, "needsKey": "Local API proxy", "claudeCode": claude_code_json })
         );
         let offered = RunnerStatus { built_in_model: Some(BuiltInModel { label: "Gemma 4 E4B".into(), bytes: 5_154_941_280 }), ..status };
         assert_eq!(
             serde_json::to_value(&offered).unwrap(),
-            serde_json::json!({ "usable": false, "needsKey": "Local API proxy", "builtInModel": { "label": "Gemma 4 E4B", "bytes": 5_154_941_280u64 } })
+            serde_json::json!({ "usable": false, "needsKey": "Local API proxy", "builtInModel": { "label": "Gemma 4 E4B", "bytes": 5_154_941_280u64 }, "claudeCode": claude_code_json })
         );
+    }
+
+    #[test]
+    fn claude_code_is_found_only_as_the_claude_cli() {
+        assert!(has_claude_code(&[found_http("Ollama", false), found_cli("claude")]));
+        assert!(!has_claude_code(&[found_cli("codex"), found_http("claude", false)]));
+        assert!(!has_claude_code(&[]));
     }
 
     #[test]

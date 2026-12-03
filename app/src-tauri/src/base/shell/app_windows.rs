@@ -132,8 +132,8 @@ impl AppWindow {
             AppWindow::Settings => ((1100.0, 700.0), (820.0, 480.0)),
             // Wider than tall: log lines are long and are read in sequence.
             AppWindow::Logs => ((980.0, 560.0), (560.0, 320.0)),
-            // A few sentences and two buttons.
-            AppWindow::Guide => ((520.0, 400.0), (440.0, 340.0)),
+            // A few sentences, Claude Code's install or sign-in with its command, and two buttons.
+            AppWindow::Guide => ((560.0, 640.0), (440.0, 400.0)),
             // A conversation beside what it is about: narrow and tall.
             AppWindow::Chat => (CHAT_SIZE, (340.0, 380.0)),
         }
