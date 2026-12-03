@@ -113,6 +113,8 @@ pub const ALL: &[&str] = &[
     "subject_chat",
     "runner_guide_status",
     "runner_guide_close",
+    "runner_guide_install_claude_code",
+    "runner_guide_sign_in_claude_code",
     "standalone_status",
     "standalone_install",
     "standalone_delete_data",
@@ -305,10 +307,16 @@ pub const CHAT_NAV: &[&str] = &["open_chat_window"];
 /// that window's committed document is the bundled `chat.html`.
 pub const CHAT_WINDOW: &[&str] = &["chat_window_grow"];
 
-/// The runner guide's page (`shell::runner_guide`): whether a runner is usable, and closing itself.
+/// The runner guide's page (`shell::runner_guide`): whether a runner is usable, closing itself, and
+/// setting up Claude Code (`shell::claude_code_setup`: its installer, a window for its sign-in).
 /// `capabilities/guide.json` grants them to window `guide` only, and `window_login::passes_gate`
 /// answers them only while that window's committed document is the bundled `guide.html`.
-pub const RUNNER_GUIDE: &[&str] = &["runner_guide_status", "runner_guide_close"];
+pub const RUNNER_GUIDE: &[&str] = &[
+    "runner_guide_status",
+    "runner_guide_close",
+    "runner_guide_install_claude_code",
+    "runner_guide_sign_in_claude_code",
+];
 
 /// Said once by every page of this app's own when it has started (`ui_update`).
 pub const UI_BOOT: &[&str] = &["ui_booted"];

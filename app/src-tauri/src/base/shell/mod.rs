@@ -26,6 +26,7 @@ pub mod pages;
 #[cfg(all(test, feature = "servers"))]
 mod picker_tests;
 pub mod placement;
+pub mod claude_code_setup;
 pub mod runner_guide;
 #[cfg(feature = "servers")]
 pub mod servers;

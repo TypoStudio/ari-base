@@ -213,6 +213,9 @@ export function createFakeApi(
   })
   // Runners: the pretend ones, or none until `connectRunner` (a runner set up in settings).
   let connected = state !== 'no-runner'
+  // Claude Code on the pretend computer: there with a runner, installed by the guide without one.
+  let claudeCodeFound = connected
+  const claudeCodeView = () => ({ found: claudeCodeFound, installable: true, command: 'curl -fsSL https://claude.ai/install.sh | bash' })
   const runnerListeners = new Set<() => void>()
   let runnerList: readonly RunnerStatus[] = connected ? base.runners.getSnapshot() : []
   const setRunners = (list: readonly RunnerStatus[]) => {
@@ -700,10 +703,21 @@ export function createFakeApi(
         usable: connected,
         needsKey: keyed ? first.displayName : null,
         ...(hasModule('localmodel') && offer && !localModel.selected ? { builtInModel: { label: offer.label, bytes: offer.bytes } } : {}),
+        claudeCode: claudeCodeView(),
       }
     },
     closeRunnerGuide: async () => {
       record('closeRunnerGuide')
+    },
+    installClaudeCode: async () => {
+      record('installClaudeCode')
+      await new Promise((done) => setTimeout(done, 1200))
+      claudeCodeFound = true
+      return claudeCodeView()
+    },
+    signInClaudeCode: async () => {
+      record('signInClaudeCode')
+      if (!claudeCodeFound) throw new Error('not_found')
     },
   }
   return {

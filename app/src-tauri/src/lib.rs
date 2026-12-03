@@ -440,6 +440,8 @@ pub fn run() {
             // The runner guide's page (`shell::runner_guide`). Who may call them: `command_names::RUNNER_GUIDE`.
             shell::runner_guide::runner_guide_status,
             shell::runner_guide::runner_guide_close,
+            shell::runner_guide::runner_guide_install_claude_code,
+            shell::runner_guide::runner_guide_sign_in_claude_code,
             // IST-86-5. The Standalone server; the last one is a server window's, not the tray's.
             #[cfg(feature = "standalone")]
             standalone::commands::standalone_status,
