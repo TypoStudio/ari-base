@@ -1,4 +1,4 @@
-// The built-in model's section of the settings window (the localmodel module): what this computer
+// The built-in model's section of the settings window: what this computer
 // can run, the download the user agrees to by one click, and the model once it is installed.
 import { useEffect, useRef, useState, type ReactNode } from 'react'
 import { AlertDialog } from '@astryxdesign/core/AlertDialog'

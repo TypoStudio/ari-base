@@ -8,7 +8,7 @@
 
 - **What it is**: a desktop app template (Tauri + React) that talks to AI agents on your computer. The default build needs no separate web service.
 - **To make your app**: change `brand.json`, replace the sample `notes/` with your feature, leave `base/` alone, and keep `yarn verify` green.
-- **A built-in local model** (`localmodel`, optional, Apple Silicon Mac and Windows x64): nothing is bundled; after a click the app downloads a pinned engine and one model, or runs a GGUF other tools already keep (§2.3). Maintainers update its lists by §6.6.
+- **A built-in local model** (`localmodel`, in every build; Apple Silicon Mac and Windows x64): nothing is bundled; after a click the app downloads a pinned engine and one model, or runs a GGUF other tools already keep (§2.3). Maintainers update its lists by §6.6.
 - **Your own server or web** (`standalone`): replace `server/` or `web/` whole and keep the run contract (§6.4). Take upstream's updates with `scripts/merge-upstream.sh` (§6.5).
 - **Read first**: §1 (seven steps). Then §6.2 when you add your feature. Everything else is reference — look things up when you need them.
 
@@ -88,10 +88,13 @@ The app's own screens have trust level **T1** and attach with the virtual origin
 |---|---|---|
 | `servers` | The server list on the home screen, server windows and tabs | The home window (`home.html`), opening remote servers as tabs (remote server screens cannot use the agent), deep links. With `launch: "servers"` in `brand.json` (§6.1), opening the app opens the server windows instead of the feature's window (and the tray drops "서버 목록" (Servers), which would open the same thing as "창 열기"); with `pickerAgent: false`, the home screen does not offer the agent's conversations. Menu: File → "New Tab" (⌘T) and "New Server Window" (⇧⌘N) on macOS, one "New Window" (Ctrl+T) elsewhere, and "Server Picker" (⇧⌘O) — which takes a server window back to the picker and, from any other window, brings the server windows up |
 | `standalone` | **Standalone version** — a Node server (`server/`) that the app starts as a child process, and its web UI (`web/`). Needs `servers` | The standalone management screen, trust level **T2** (the origin of your own running standalone version), that server's tools (MCP), packaging tools |
-| `localmodel` | **Built-in local model** — one model server the app runs itself, so a person with no subscription CLI and no Ollama can still chat and use the app's tools. Needs no other module | A "built-in model" card in the settings window (three tabs: recommended, this computer, Hugging Face) and an offer in the runner guide window, one runner of type `localmodel`, and ten commands — `localmodel_status`, `_download`, `_cancel` (pause), `_discard`, `_remove`, `_stop`, `_found`, `_pick_file`, `_use` and `_hub` (the settings window only) |
 
 `modules` in `brand.json` lists the modules to turn on (§6.1), and that list decides the Cargo features, the screen build and the capability files together (§5.5). **A module that is off is not in the build**:
 its commands are not registered, its permissions are not granted, its screens are not built, there is no T2 decision, and there is no code that starts a child server.
+
+#### The built-in model (`localmodel`) — in every build
+
+`localmodel` is not an optional module: it is compiled into every build and its "built-in model" card always shows in the settings window (three tabs: recommended, this computer, Hugging Face), with an offer in the runner guide window, one runner of type `localmodel`, and ten commands — `localmodel_status`, `_download`, `_cancel` (pause), `_discard`, `_remove`, `_stop`, `_found`, `_pick_file`, `_use` and `_hub` (the settings window only). It is one model server the app runs itself, so a person with no subscription CLI and no Ollama can still chat and use the app's tools. Its capability file (`app/src-tauri/modules/localmodel/capabilities/localmodel.json`) is always granted at startup. Naming `localmodel` in `modules` or in `ARI_MODULES` is accepted and ignored (`RETIRED` in `scripts/modules.mjs` and `build.rs`), and `--features localmodel` is accepted and adds nothing.
 
 **Three kinds of model, one active at a time.** Nothing is bundled in the repository or the installer, and nothing is fetched until a person clicks.
 
@@ -107,7 +110,7 @@ The engine is `llama-server` from llama.cpp release `b12844` (MIT, about 17 MB, 
 
 **Running it.** The server listens only on a Unix socket in a folder only this user can open (no TCP port), with a key chosen at each launch. It runs under `sandbox-exec` with a constant profile and does not start without it: no outbound connection, no IP bind, no fork, no exec but the engine, writes only in its own folders, and no reads of credential folders such as `~/.ssh`. It starts on the first turn and stops when the app quits or the stop button is pressed. Whether a model takes the app's tools is learned from the running server. Supported on **macOS with Apple Silicon** and on **Windows x64**; elsewhere the card says it is not supported.
 
-**On Windows.** The engine is llama.cpp's Vulkan build of the same tag (a `.zip`; the module adds llama.cpp's licence beside it, which the zip leaves out). It puts the model on any GPU with a Vulkan driver (NVIDIA, AMD, Intel) and runs on the CPU when there is none; no CUDA download. There is no Unix socket the HTTP client can use and no `sandbox-exec`, so the server listens on `127.0.0.1` at a port free a moment before, with the same per-launch key; before the key is first sent, and each time a running server is handed out again, the module checks that the child's pid alone listens on that port, and otherwise does not use it. The server runs in a Job Object: it ends with the app however the app ends, it cannot start another process, and it cannot reach the clipboard, the desktop or other programs' windows. Its environment is cleared as on macOS and it opens no console window. What the macOS sandbox adds — no outbound connection, writes only in its own folders, no reads of credential folders — the Windows build does not have. The recommendation counts installed RAM, as a Mac does. To turn the module on, see §5.5 (`"modules": ["localmodel"]`).
+**On Windows.** The engine is llama.cpp's Vulkan build of the same tag (a `.zip`; the module adds llama.cpp's licence beside it, which the zip leaves out). It puts the model on any GPU with a Vulkan driver (NVIDIA, AMD, Intel) and runs on the CPU when there is none; no CUDA download. There is no Unix socket the HTTP client can use and no `sandbox-exec`, so the server listens on `127.0.0.1` at a port free a moment before, with the same per-launch key; before the key is first sent, and each time a running server is handed out again, the module checks that the child's pid alone listens on that port, and otherwise does not use it. The server runs in a Job Object: it ends with the app however the app ends, it cannot start another process, and it cannot reach the clipboard, the desktop or other programs' windows. Its environment is cleared as on macOS and it opens no console window. What the macOS sandbox adds — no outbound connection, writes only in its own folders, no reads of credential folders — the Windows build does not have. The recommendation counts installed RAM, as a Mac does.
 
 #### Desktop windows and local web services
 
@@ -126,7 +129,7 @@ An ordinary browser cannot currently use agent conversations, even with `standal
 | App → agent — a screen hands the agent a one-off task (`agent.ask`, `askJson`) | Product identifiers and the modules to turn on — `brand.json` |
 | Storage (sealed SQLite), automatic updates, signing and release tools | |
 | Sample — one notes app (list, search, Markdown editing), and calling the agent from a line of a note to edit the note (line button, mini chat window). For asking, only the extension point (§6.3) | |
-| Optional modules — the server list (`servers`), a standalone server skeleton (`standalone`), a built-in local model (`localmodel`) | |
+| Optional modules — the server list (`servers`), a standalone server skeleton (`standalone`), a built-in local model (`localmodel`, in every build) | |
 
 An example — an "AI-assisted development test" app (it sets assignments, candidates build a target while talking with AI, and the results are graded):
 
@@ -166,7 +169,7 @@ The direction is one way — Ari Base is the upstream.
 | Line button | A button (`AgentLineButton`) that appears when you move the pointer over a line of text: in the margin left of the text (the inner padding the host gives the text's root), at that line's height. It also appears when you select text. Pressing it opens a mini chat window about that line (or the selected text) |
 | Mini chat window | A small conversation about one thing on the screen (one note) (`AgentMiniChat`). It appears in the app's free-standing window (window `chat-…`, `chat.html`) — beside the window that called it, one per subject (one note). It is an ordinary conversation, so it is also in the conversations window's list |
 | Conversation id | The id (`conv_…`) of the conversation the mini chat window continues. The screen makes one (`newConversationId`) once per subject (one note), keeps it with that subject, and passes it on every call — so that subject's conversation continues as one (§6.2) |
-| Optional module | An extra feature turned on with `modules` in `brand.json` — `servers`, `standalone`, `localmodel` (Cargo features with the same names). A module that is off is not in the build (§2.3) |
+| Optional module | An extra feature turned on with `modules` in `brand.json` — `servers`, `standalone` (Cargo features with the same names). A module that is off is not in the build (§2.3). `localmodel` is not one: it is in every build |
 
 Do not call it a "mini-app" or a "template app".
 
@@ -182,10 +185,10 @@ Do not call it a "mini-app" or a "template app".
 | `app/src-tauri/src/` | The Rust crate. The base is `base/`: the runtime `runtime/` (runners, sessions, the command core, the tool host and gate), transport and crypto `transport/` and `crypto/`, storage `storage/`, windows `shell/`, the updater, and `feature.rs`, where a feature plugs in. The sample feature is `notes/`. What joins the two is `lib.rs` (`APP_FEATURE`) and the assembly-level test `acl_tests.rs`. Integration tests are in `app/src-tauri/tests/` | core |
 | `app/src-tauri/src/notes/` | The sample feature's three Rust pieces — domain, commands, tools — plus the `FEATURE` (`AppFeature`) it hands to the base, the command names `command_names.rs`, the schema steps `MIGRATIONS`, and tests (§6.2) | core (sample) |
 | `app/src-tauri/capabilities/` | A capability file for each default window — only the commands that window's page calls | core |
-| `app/src-tauri/modules/<module>/capabilities/` | The optional modules' capability files. Added at run time, only in builds with that module on (`add_capability`) | `servers`, `standalone`, `localmodel` |
+| `app/src-tauri/modules/<module>/capabilities/` | The capability files of the modules. Added at run time, only in builds with that module on (`add_capability`); `localmodel/capabilities/localmodel.json` is always granted | `servers`, `standalone`; `localmodel` (always) |
 | `app/src-tauri/src/base/shell/servers.rs` etc. | Server list, server windows, tabs, deep links | `servers` |
 | `app/src-tauri/src/base/standalone/` | The standalone supervisor, packaging and release; the MCP client in `runtime/toolhost/mcp_http` | `standalone` |
-| `app/src-tauri/src/base/localmodel/` | The pinned catalog (`catalog.rs`), what fits this computer (`machine.rs`), other tools' models (`found.rs`), the Hugging Face list (`hub.rs`), GGUF headers (`gguf.rs`), the selection (`selection.rs`), engine and model install (`install.rs`), the sandboxed socket server (`server.rs`), the ten commands (`commands.rs`). The shared pieces are in core: `base/download.rs` (resumable, pinned download — `standalone/release.rs` uses it too) and `runtime/managed_http.rs` | `localmodel` |
+| `app/src-tauri/src/base/localmodel/` | The pinned catalog (`catalog.rs`), what fits this computer (`machine.rs`), other tools' models (`found.rs`), the Hugging Face list (`hub.rs`), GGUF headers (`gguf.rs`), the selection (`selection.rs`), engine and model install (`install.rs`), the sandboxed socket server (`server.rs`), the ten commands (`commands.rs`). The shared pieces are in core: `base/download.rs` (resumable, pinned download — `standalone/release.rs` uses it too) and `runtime/managed_http.rs` | core |
 | `app/src/` | React + Astryx screens. The base is `base/` (an entry module per window, screens `screens/`, native adapters `platform/`, `styles.css`, `tokens.css`). The sample notes are `notes/` (entry module `main.tsx`, `page.tsx`, screens, `api.ts`, `tauri.ts`, `fake.ts`, `notes.css`). The gallery is `app/gallery/`; tests are in `app/test/base/` and `app/test/notes/` | core |
 | `app/scripts/` | Version bumping, screen bundle and release (the page list follows the modules), the boot test, the brand-swap check | core |
 | `app/spike/` | Crypto test vectors (`crypto/vectors.json`) and the experiment code that made them | core |
@@ -236,8 +239,7 @@ Each configuration has one command that runs all of its checks — CI also runs 
 | Configuration | Command | What runs |
 |---|---|---|
 | Default (`modules` in `brand.json`; none in the template) | `yarn verify` | `tauri.conf.json` generation matches; screen tests, type check, build and boot test; fixtures; agent-client tests and type check; agent-ui tests; script tests; the brand check; the base/sample split check; `cargo check --all-targets` (fails on any warning); `cargo test --no-fail-fast` |
-| One module (`ARI_MODULES=localmodel`) | `ARI_MODULES=localmodel bash scripts/verify.sh` | All of the default checks with `--features localmodel` (in a separate Cargo target folder). CI runs it too, next to `servers` alone and all modules |
-| All modules (`ARI_MODULES=all`) | `yarn verify:all-modules` | All of the above with `--features servers,standalone,localmodel` (in a separate Cargo target folder), plus `npm test` in `server/` and the `web/` tests |
+| All modules (`ARI_MODULES=all`) | `yarn verify:all-modules` | All of the above with `--features servers,standalone` (in a separate Cargo target folder), plus `npm test` in `server/` and the `web/` tests |
 
 Individual commands:
 
@@ -250,7 +252,7 @@ Individual commands:
 | agent-client tests | `yarn test:relay` (= `vitest run` in `packages/agent-client`) | Covers `src/{relay,transport,stores,ask}/**/*.test.ts`. Fixtures are read from the root `protocol/fixtures`. When the computer is busy, a timing-dependent test sometimes fails — it passes when run again |
 | agent-client type check | `yarn workspace @ari/agent-client type-check` (= `tsc --noEmit`) | |
 | agent-ui tests | `yarn workspace @ari/agent-ui test` | |
-| Rust unit and integration tests | `cd app/src-tauri && cargo test --no-fail-fast` (all modules: `ARI_MODULES=all cargo test --no-fail-fast --features servers,standalone,localmodel` — `build.rs` stops unless the features are exactly the module list; `ARI_MODULES=all node scripts/modules.mjs --features` prints the flag) | **Zero compiler warnings** (§7). Tests that belong to a module run only in configurations with that module on. The tests read `../../protocol/fixtures` and `../spike/crypto/vectors.json`. They do not touch the keychain or the app data folder — the test binaries use an in-memory secret store and temporary folders (`test-support` in `app/src-tauri/Cargo.toml`). The real-server tests of `standalone` start `server/start.js` with the `node` on `PATH` (22.13 or later) and need no install in `server/` — only `npm test` in `server/` does |
+| Rust unit and integration tests | `cd app/src-tauri && cargo test --no-fail-fast` (all modules: `ARI_MODULES=all cargo test --no-fail-fast --features servers,standalone` — `build.rs` stops unless the features are exactly the module list; `ARI_MODULES=all node scripts/modules.mjs --features` prints the flag) | **Zero compiler warnings** (§7). Tests that belong to a module run only in configurations with that module on. The tests read `../../protocol/fixtures` and `../spike/crypto/vectors.json`. They do not touch the keychain or the app data folder — the test binaries use an in-memory secret store and temporary folders (`test-support` in `app/src-tauri/Cargo.toml`). The real-server tests of `standalone` start `server/start.js` with the `node` on `PATH` (22.13 or later) and need no install in `server/` — only `npm test` in `server/` does |
 | Optional module list | `yarn modules` (= `node scripts/modules.mjs`, `--features`, `--pages`, `--json`) | `ARI_MODULES` (`all`, `none`, a comma list) overrides `brand.json`. Its test is `node --test scripts/modules.test.mjs` (included in `yarn test:scripts`) |
 | Bundled-screen boot test | `node app/scripts/test-boot.mjs` | With production React, checks a normal render, a render failure, a child failure, an effect failure, a layout effect failure, and a failure caught by a boundary |
 | Version match check | `bash app/scripts/bump-version.sh --check` | Only checks that the three versions in `app/package.json`, `Cargo.toml` and `tauri.conf.json` are the same (writes nothing) |
@@ -274,7 +276,7 @@ When you use the commands that start the app, follow the two rules at the top.
 
 ### 5.5 Turning on optional modules
 
-1. Write the names in `modules` in `brand.json` — `["servers"]`, `["servers", "standalone"]` or `["localmodel"]` (`localmodel` needs no other module).
+1. Write the names in `modules` in `brand.json` — `["servers"]` or `["servers", "standalone"]` (`standalone` needs `servers`). `localmodel` is in every build; naming it is accepted and ignored.
 2. Use `yarn dev`, `yarn build` and `yarn verify` as usual — the scripts add the Cargo features from `scripts/modules.mjs` (`yarn dev`/`yarn build` through `scripts/tauri.mjs`), and Vite picks the pages from the same list.
 3. When you call `cargo` directly, match the features (`--features servers,standalone`). If the Cargo features and the list in `brand.json` (or `ARI_MODULES`) differ, `build.rs`
    stops the build and names the right flag — so that the screens and the commands never ship in different configurations.
@@ -323,7 +325,7 @@ make it upstream, in a general form with no product words.
 | `standaloneLabel` | Display name of the standalone tab (ko, en). Shown only with the `standalone` module | `내 컴퓨터` / `My Computer` |
 | `accounts.managedLogin` | The CLI types for which the settings window offers "Add AI agent → Manual → sign in". Add a type only after checking the provider's terms | `[]` |
 | `appFeature` | The app feature's name: its window label (`AppFeature.label`, with further windows `<name>-2`…), its page `<name>.html` and its capability file `capabilities/<name>.json`. Lowercase letters and inner hyphens, and none of the base's pages, windows or tray items. Renaming the feature starts here (§6.2 "Renaming the feature") | `notes` |
-| `modules` | The optional modules to turn on (§2.3) — `servers`, `standalone` (needs `servers`), `localmodel`. An empty list is the default app | `[]` |
+| `modules` | The optional modules to turn on (§2.3) — `servers`, `standalone` (needs `servers`); `localmodel` is in every build and is accepted and ignored. An empty list is the default app | `[]` |
 | `launch` (optional) | What opening the app means — a launch, a Dock click with no main window on screen, a second launch, the tray's "Open Window", the restart after an update. `"feature"`: the feature's window (with `servers`, also the saved server windows when none is up). `"servers"`: the server windows only — the one on screen, else the saved session, else the picker (`home`). Needs the `servers` module (`build.rs` and `scripts/modules.mjs` refuse it otherwise). The feature's window still exists and is opened from the menu unless its `AppFeature.in_menus` is `false` (§6.2) | `"feature"` (absent) |
 | `pickerAgent` (optional) | `servers` only: whether the picker (`home`) offers the agent's conversations — its "Talk to your agent" section and its Home/Agent bar. With `false`, the picker is the server list alone and does not attach to the agent; conversations stay in the Conversations window and the menu | `true` (absent) |
 
@@ -1006,7 +1008,7 @@ CLAUDE.md
 
 ---
 
-### 6.6 The `localmodel` module — updating its lists, and your own managed runner
+### 6.6 The built-in model (`localmodel`) — updating its lists, and your own managed runner
 
 **Updating the model catalog.** The engine and the four pinned models are pinned in `app/src-tauri/src/base/localmodel/catalog.rs`: the `ENGINE` (tag, archive URL, `bytes`, `sha256`) and each entry of `MODELS` (Hugging Face `repo`, `commit`, `file`, `bytes`, `sha256`, the RAM it asks for `min_ram`, `ctx_size`). To change one:
 
@@ -1014,7 +1016,7 @@ CLAUDE.md
 2. Get `bytes` and `sha256` from the source, not from a download you made yourself:
    - Engine: `gh api repos/ggml-org/llama.cpp/releases/tags/<tag> --jq '.assets[] | select(.name=="<archive name>") | {name,size,digest}'` — the `digest` is `sha256:<hex>`.
    - Model: `curl -s "https://huggingface.co/api/models/<repo>/revision/<commit>?blobs=true"` — for the file, `size` is `bytes` and `lfs.sha256` is `sha256`.
-3. Run `ARI_MODULES=localmodel bash scripts/verify.sh`. Its catalog tests check that every pin is https with a size and a SHA-256.
+3. Run `yarn verify`. Its catalog tests check that every pin is https with a size and a SHA-256.
 4. Run the real-world tests by hand, from `app/src-tauri`. They are `#[ignore]`d because they need the network, a model or your own disk.
 
 **Where the other lists live.** All under `app/src-tauri/src/base/localmodel/`:
@@ -1027,21 +1029,21 @@ CLAUDE.md
 | What fits this computer | `machine.rs` — `fit_ctx` |
 | What the engine may do | `server.rs` — `SANDBOX_PROFILE` |
 
-**Real-world tests.** Each prints what it finds. `ARI_MODULES=localmodel` is needed because `build.rs` checks the Cargo feature against the module list.
+**Real-world tests.** Each prints what it finds.
 
 ```bash
 cd app/src-tauri
 # downloads the pinned engine, unpacks it, runs `llama-server --version`
-ARI_MODULES=localmodel cargo test --features localmodel --lib \
+cargo test --lib \
   localmodel::install::tests::the_real_engine_installs -- --ignored --nocapture
 # scans this computer's real model stores
-ARI_MODULES=localmodel cargo test --features localmodel --lib \
+cargo test --lib \
   localmodel::found::tests::the_real_stores -- --ignored --nocapture
 # fetches the live list from Hugging Face (about 40 anonymous calls)
-ARI_MODULES=localmodel cargo test --features localmodel --lib \
+cargo test --lib \
   localmodel::hub::tests::the_real_list -- --ignored --nocapture
 # pauses and resumes the smallest pinned model twice (about 100 MB), then discards it
-ARI_MODULES=localmodel cargo test --features localmodel --lib \
+cargo test --lib \
   localmodel::tests::the_real_download_pauses_and_resumes -- --ignored --nocapture
 ```
 

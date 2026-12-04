@@ -1050,9 +1050,6 @@ fn an_absent_modules_commands_are_neither_registered_nor_granted() {
     if !cfg!(feature = "standalone") {
         off.extend(names::STANDALONE_COMMANDS);
     }
-    if !cfg!(feature = "localmodel") {
-        off.extend(names::LOCALMODEL_COMMANDS);
-    }
     let built = this_build();
     for command in &off {
         assert!(!built.contains(command), "{command} is registered");
@@ -1388,7 +1385,6 @@ fn the_runner_guide_commands_answer_only_the_guide_windows_own_page() {
 /// The built-in model's commands (`command_names::LOCALMODEL_COMMANDS`) are the settings window's page's
 /// alone: granted to window `settings` only, local callers only, and answered only while that window's
 /// committed document is the bundled `settings.html` — they download and run a program on this computer.
-#[cfg(feature = "localmodel")]
 #[test]
 fn the_localmodel_commands_answer_only_the_settings_windows_own_page() {
     use crate::shell::pages::is_picker_url;

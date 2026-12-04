@@ -6,7 +6,7 @@ import { Icon, type IconType } from '@astryxdesign/core/Icon'
 import { Spinner } from '@astryxdesign/core/Spinner'
 import { Text } from '@astryxdesign/core/Text'
 /** Whether this build carries an optional module (scripts/modules.mjs). */
-export const hasModule = (name: 'servers' | 'standalone' | 'localmodel') => __MODULES__.includes(name)
+export const hasModule = (name: 'servers' | 'standalone') => __MODULES__.includes(name)
 /** The screens' language, set once by `App`. The app's own: the app's screens need no agent package for it. */
 const LangContext = createContext<'ko' | 'en'>('en')
 export const LangProvider = LangContext.Provider

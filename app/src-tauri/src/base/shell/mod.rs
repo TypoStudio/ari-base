@@ -109,6 +109,7 @@ pub fn take_reopen_mark(data_dir: &Path) -> bool {
 /// `modules/<module>/capabilities/`, outside the folder tauri-build reads, because their permissions
 /// exist only in a build with the module: `setup` grants these before any window opens, and the ACL
 /// tests add the same ones to the authority they resolve against. A module that is off is in neither.
+/// The built-in model's file (`modules/localmodel/`) is in every build: it is no longer optional.
 pub fn module_capabilities() -> Vec<&'static str> {
     #[allow(unused_mut)]
     let mut list = Vec::new();
@@ -124,7 +125,6 @@ pub fn module_capabilities() -> Vec<&'static str> {
         include_str!("../../../modules/standalone/capabilities/standalone.json"),
         include_str!("../../../modules/standalone/capabilities/standalone-entry.json"),
     ]);
-    #[cfg(feature = "localmodel")]
     list.push(include_str!("../../../modules/localmodel/capabilities/localmodel.json"));
     list
 }

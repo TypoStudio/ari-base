@@ -8,14 +8,12 @@ import { errorText } from '../../src/base/ui'
 import { AccountSettings, AgentUiI18nProvider } from '@ari/agent-ui'
 import { setModules } from './modules'
 
-function show(page: ScreenName, state: FakeState = 'empty', modules: ('localmodel')[] = ['localmodel']) {
-  setModules(modules)
+function show(page: ScreenName, state: FakeState = 'empty') {
   const fake = createFakeApi({ lang: 'en', state, stepMs: 0 })
   render(<App api={fake.api} lang="en" screen={page} />)
   return fake
 }
 const settings = async (state: FakeState, patch?: Partial<LocalModelStatus>) => {
-  setModules(['localmodel'])
   const f = createFakeApi({ lang: 'en', state, stepMs: 0 })
   if (patch) f.setLocalModel(patch)
   const status = vi.fn(f.api.localModelStatus)
@@ -26,12 +24,11 @@ const settings = async (state: FakeState, patch?: Partial<LocalModelStatus>) => 
 const card = async () => within((await screen.findByText('Built-in model')).closest('.stack') as HTMLElement)
 
 describe('built-in model settings section', () => {
-  it('is absent when the module is off', async () => {
-    const f = show('settings', 'empty', [])
+  it('is there with no module turned on', async () => {
+    setModules([])
+    show('settings', 'empty')
     fireEvent.click(await screen.findByRole('button', { name: 'AI agents' }))
-    await screen.findByText('AI agents', { selector: 'h2, h3' }).catch(() => {})
-    expect(screen.queryByText('Built-in model')).toBeNull()
-    expect(f.calls).toEqual([])
+    expect(await screen.findByText('Built-in model')).toBeTruthy()
   })
   it('shows the size before the click, then downloads the chosen model', async () => {
     const f = await settings('empty')
@@ -332,8 +329,7 @@ describe('found and hub models', () => {
     await waitFor(() => expect(f.calls).toContainEqual({ name: 'openLink', args: expect.stringContaining('Qwen3-4B') }))
   })
   it('stays quiet when the mount-time cache reads fail', async () => {
-    setModules(['localmodel'])
-    const f = createFakeApi({ lang: 'en', state: 'empty', stepMs: 0 })
+      const f = createFakeApi({ lang: 'en', state: 'empty', stepMs: 0 })
     const fail = async () => {
       throw { code: 'FAILED', message: 'x' }
     }
@@ -373,7 +369,9 @@ describe('runner guide offer', () => {
     await waitFor(() => expect(f.calls).toContainEqual({ name: 'openWindow', args: { window: 'settings', section: 'accounts' } }))
   })
   it('shows no offer without the field', async () => {
-    show('guide', 'no-runner', [])
+    const f = createFakeApi({ lang: 'en', state: 'no-runner', stepMs: 0 })
+    const runnerStatus = async () => ({ ...(await f.api.runnerStatus()), builtInModel: undefined })
+    render(<App api={{ ...f.api, runnerStatus }} lang="en" screen="guide" />)
     await screen.findByRole('button', { name: 'Set up a runner' })
     expect(screen.queryByRole('button', { name: /built-in model/ })).toBeNull()
   })

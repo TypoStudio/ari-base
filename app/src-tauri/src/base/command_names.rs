@@ -30,6 +30,8 @@
 //
 // `modules/<module>/capabilities/` is outside the folder tauri-build reads: those files are the
 // optional modules', granted at startup only in a build with the module (`shell::module_capabilities`).
+// `modules/localmodel/` is the one exception: the built-in model is in every build now, and its file is
+// granted at startup always.
 //
 // AGENT_LOCAL is the one overlap: its three commands are also CONNECTED_SERVER's, because the app's
 // own bundled page (T1) and the live Standalone server's page (T2) both attach to the agent.
@@ -182,7 +184,7 @@ pub const STANDALONE_COMMANDS: &[&str] = &[
     "standalone_card_state",
 ];
 
-/// Registered only with the `localmodel` module, and the settings window's page alone: the built-in
+/// The settings window's page alone: the built-in
 /// model's state, its download, the models found on this computer or listed by Hugging Face, and its
 /// server. They download and run a program on this computer, so they are a capability of their own
 /// (`modules/localmodel/capabilities/localmodel.json`, window `settings`), and `window_login::passes_gate` answers them only while that window's committed
@@ -203,18 +205,17 @@ pub const LOCALMODEL_COMMANDS: &[&str] = &[
 /// The base commands a build with these modules registers (`build.rs` checks `generate_handler!`
 /// against it and the feature's group, and declares exactly those to tauri-build, so a module that
 /// is off has no permission to grant).
-pub fn registered(servers: bool, standalone: bool, localmodel: bool) -> Vec<&'static str> {
+pub fn registered(servers: bool, standalone: bool) -> Vec<&'static str> {
     ALL.iter()
         .copied()
         .filter(|c| servers || !SERVERS_COMMANDS.contains(c))
         .filter(|c| standalone || !STANDALONE_COMMANDS.contains(c))
-        .filter(|c| localmodel || !LOCALMODEL_COMMANDS.contains(c))
         .collect()
 }
 
 /// The base commands this build registers.
 pub fn this_build() -> Vec<&'static str> {
-    registered(cfg!(feature = "servers"), cfg!(feature = "standalone"), cfg!(feature = "localmodel"))
+    registered(cfg!(feature = "servers"), cfg!(feature = "standalone"))
 }
 
 /// The tray's own screens. These reach the storage, the runtime and the credential store, and none

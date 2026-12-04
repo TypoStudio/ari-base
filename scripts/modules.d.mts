@@ -1,5 +1,5 @@
 // Types for modules.mjs, for the TypeScript that imports it (app/vite.config.ts).
-export type Module = 'servers' | 'standalone' | 'localmodel'
+export type Module = 'servers' | 'standalone'
 export const MODULES: Record<Module, Module[]>
 export const BASE_PAGES: string[]
 export const MODULE_PAGES: Record<Module, string[]>

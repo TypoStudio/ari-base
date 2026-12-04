@@ -45,7 +45,7 @@ import {
   Trash2,
 } from 'lucide-react'
 import type { Account, AddAccount, AppApi, SettingsView } from '../platform/api'
-import { ErrorNotice, hasModule, Loading, PageHead, SectionTitle, useAction, useResource, useWords } from '../ui'
+import { ErrorNotice, Loading, PageHead, SectionTitle, useAction, useResource, useWords } from '../ui'
 import { LocalModel } from './LocalModel'
 
 type Section = 'general' | 'accounts' | 'updates' | 'storage'
@@ -381,7 +381,7 @@ function Accounts({ api, active }: { api: AppApi; active: boolean }) {
         }
         onRoleDefaultChange={(role, v) => void change(() => api.setRole(role, v))}
         onSessionChange={(patch) => void change(() => api.setSession(patch))}
-        afterAccounts={hasModule('localmodel') ? <LocalModel api={api} onChanged={() => void resource.refresh()} /> : undefined}
+        afterAccounts={<LocalModel api={api} onChanged={() => void resource.refresh()} />}
 
       />
       {login && (

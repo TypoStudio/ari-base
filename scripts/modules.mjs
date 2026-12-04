@@ -21,11 +21,16 @@ import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
 /** Every module, in dependency order, with the modules it needs. */
-export const MODULES = { servers: [], standalone: ['servers'], localmodel: [] }
+export const MODULES = { servers: [], standalone: ['servers'] }
+/**
+ * Former modules, now in every build: still accepted where a module is named (brand.json, ARI_MODULES)
+ * and dropped there. `app/src-tauri/build.rs` `RETIRED` holds the same list.
+ */
+export const RETIRED = ['localmodel']
 /** The base's pages: always built, after the app feature's page (the window a launch opens). */
 export const BASE_PAGES = ['agent', 'settings', 'logs', 'confirm', 'guide', 'chat']
 /** The pages a module adds. */
-export const MODULE_PAGES = { servers: ['home'], standalone: ['standalone'], localmodel: [] }
+export const MODULE_PAGES = { servers: ['home'], standalone: ['standalone'] }
 /**
  * Names the app feature cannot take: the base's pages and windows, every module's (a fork may turn
  * one on), and the tray's item ids, which the tray tells apart from the feature's by value. The
@@ -40,6 +45,7 @@ const root = join(dirname(fileURLToPath(import.meta.url)), '..')
 
 /** Checks a module list and puts it in canonical order. Throws on an unknown name or a missing dependency. */
 export function normalize(list, from) {
+  list = list.filter((name) => !RETIRED.includes(name))
   for (const name of list) {
     if (!Object.hasOwn(MODULES, name)) throw new Error(`${from}: unknown module "${name}" (known: ${Object.keys(MODULES).join(', ')})`)
     for (const need of MODULES[name]) {

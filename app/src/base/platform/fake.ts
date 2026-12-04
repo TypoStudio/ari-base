@@ -15,7 +15,6 @@ import type {
   UpdateStatusView,
 } from './api'
 import { BUNDLED_ORIGIN } from './api'
-import { hasModule } from '../ui'
 // `no-runner`: as `ready`, but no runner is set up yet (the first-run guide shows).
 export type FakeState =
   | 'ready'
@@ -702,7 +701,7 @@ export function createFakeApi(
       return {
         usable: connected,
         needsKey: keyed ? first.displayName : null,
-        ...(hasModule('localmodel') && offer && !localModel.selected ? { builtInModel: { label: offer.label, bytes: offer.bytes } } : {}),
+        ...(offer && !localModel.selected ? { builtInModel: { label: offer.label, bytes: offer.bytes } } : {}),
         claudeCode: claudeCodeView(),
       }
     },

@@ -5,9 +5,9 @@
 ## At a glance
 
 - **App**: Tauri + the agent conversation module + bundled screens. Seven pages: the feature's (`notes`, the sample) and the base's `agent`, `settings`, `logs`, `confirm`, `guide`, `chat`.
-- **Built, all on `main`**: phases P0–P9, root-fork support (I0), the feature name in `brand.json` (U1), `launch`/`pickerAgent`, the standalone progress display, the optional module `localmodel`.
+- **Built, all on `main`**: phases P0–P9, root-fork support (I0), the feature name in `brand.json` (U1), `launch`/`pickerAgent`, the standalone progress display, the built-in local model `localmodel` (in every build).
 - **State**: not released; the repository is private until it is finished. Human checks left: status document §2 items 13 and 14. Next: design document §11 and §12 (I1–I6).
-- **Verify**: `yarn verify`, `yarn verify:all-modules`, `ARI_MODULES=localmodel bash scripts/verify.sh`. Zero Rust warnings. CI runs default, `servers`, `localmodel` and all modules, on macOS.
+- **Verify**: `yarn verify`, `yarn verify:all-modules`. Zero Rust warnings. CI runs default, `servers` and all modules, on macOS.
 - **Target**: macOS only for the first version. Windows and Linux code stays; CI does not build it.
 - **Never** name the sample in `base/`, `packages/*/src` or a base capability file (`yarn check:base`).
 - **Never** edit the issue tracker repository. It is read-only.
@@ -53,7 +53,7 @@ Every product identifier comes from this file. After a change run `yarn gen:taur
 | Key | Rule |
 |---|---|
 | `appFeature` | The feature's name: window label, page `<name>.html`, `capabilities/<name>.json`. The crate does not compile unless `APP_FEATURE.label` matches |
-| `modules` | Optional modules → Cargo features of the same name. `build.rs` refuses a mismatch. `ARI_MODULES` (`all`, `none`, a list) overrides |
+| `modules` | Optional modules (`servers`, `standalone`) → Cargo features of the same name. `build.rs` refuses a mismatch. `ARI_MODULES` (`all`, `none`, a list) overrides. `localmodel` is in every build; naming it is accepted and ignored |
 | `launch` | `"feature"` (default) or `"servers"`: opening the app opens only the server windows. Needs `servers` |
 | `pickerAgent` | `false`: the server picker offers no conversations and does not attach to the agent |
 | `tray` | `false` by default: no tray icon |
@@ -90,7 +90,7 @@ Groups are in `base/command_names.rs`; a test holds each capability file equal t
 
 | Window | Groups |
 |---|---|
-| `settings` | `APP_WINDOWS` (settings, `accounts_*`), `APP_NAV`, `AGENT_LOCAL`, `UI_BOOT`; `LOCALMODEL_COMMANDS` with `localmodel` |
+| `settings` | `APP_WINDOWS` (settings, `accounts_*`), `APP_NAV`, `AGENT_LOCAL`, `UI_BOOT`; `LOCALMODEL_COMMANDS` (always) |
 | `agent` | `APP_NAV`, `AGENT_LOCAL`, `SUBJECT_CHAT`, `UI_BOOT`, link opening |
 | feature (`notes`, `notes-*`) | Its own commands, `CHAT_NAV`, `AGENT_LOCAL`, `SUBJECT_CHAT`, `UI_BOOT`. No link opening |
 | `chat`, `chat-*` | `AGENT_LOCAL`, `CHAT_WINDOW`, `SUBJECT_CHAT`, `UI_BOOT`, link opening |
@@ -107,7 +107,10 @@ They stay in the repository and are off in the default build. A module that is o
 
 - `servers` — server list, server windows, tabs.
 - `standalone` (needs `servers`) — the standalone server (`server/`, Node + `node:sqlite`, no Postgres) and its web (`web/`). Its screen always shows what it is doing, with a progress bar; the run contract's `progress` has an optional `label {ko?, en?}`.
-- `localmodel` (needs neither) — a built-in local model that runs only on this computer. The model is pinned (downloaded on a click), found (already on this computer) or hub (a fitting list from Hugging Face). The server runs in a sandbox (macOS) or a Job Object on a checked loopback port (Windows). macOS on Apple Silicon and Windows x64 (Vulkan engine: GPU when there is one, else CPU). Ten `localmodel_*` commands, settings window only (design document r15, r16).
+
+## Built-in model (`localmodel`, in every build)
+
+- A built-in local model that runs only on this computer. The model is pinned (downloaded on a click), found (already on this computer) or hub (a fitting list from Hugging Face). The server runs in a sandbox (macOS) or a Job Object on a checked loopback port (Windows). macOS on Apple Silicon and Windows x64 (Vulkan engine: GPU when there is one, else CPU). Ten `localmodel_*` commands, settings window only (design document r15, r16). Not a module: no `cfg`, the commands are always registered, and its capability file (`modules/localmodel/capabilities/localmodel.json`, the one non-optional file in `modules/`) is always granted at startup. Naming it in `modules`/`ARI_MODULES` is accepted and ignored (`RETIRED`); the `localmodel` Cargo feature is empty, kept so an old `--features localmodel` is not refused. Real-engine tests need no flags: `cargo test --lib localmodel::install::tests::the_real_engine_installs -- --ignored --nocapture`.
 
 ## Agent runtime
 

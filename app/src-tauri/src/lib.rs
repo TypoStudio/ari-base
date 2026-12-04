@@ -30,7 +30,6 @@ mod acl_tests;
 pub static APP_FEATURE: &feature::AppFeature = &notes::FEATURE;
 #[cfg(feature = "standalone")]
 pub use base::standalone;
-#[cfg(feature = "localmodel")]
 pub use base::localmodel;
 
 use tauri::{AppHandle, Manager, RunEvent};
@@ -471,25 +470,15 @@ pub fn run() {
             standalone::commands::standalone_card_state,
             #[cfg(feature = "standalone")]
             standalone::commands::standalone_renew_login,
-            #[cfg(feature = "localmodel")]
             localmodel::commands::localmodel_status,
-            #[cfg(feature = "localmodel")]
             localmodel::commands::localmodel_download,
-            #[cfg(feature = "localmodel")]
             localmodel::commands::localmodel_cancel,
-            #[cfg(feature = "localmodel")]
             localmodel::commands::localmodel_discard,
-            #[cfg(feature = "localmodel")]
             localmodel::commands::localmodel_remove,
-            #[cfg(feature = "localmodel")]
             localmodel::commands::localmodel_stop,
-            #[cfg(feature = "localmodel")]
             localmodel::commands::localmodel_found,
-            #[cfg(feature = "localmodel")]
             localmodel::commands::localmodel_pick_file,
-            #[cfg(feature = "localmodel")]
             localmodel::commands::localmodel_use,
-            #[cfg(feature = "localmodel")]
             localmodel::commands::localmodel_hub,
         ]))
         .setup(|app| {
@@ -833,7 +822,6 @@ pub fn run() {
             standalone::setup(app.handle());
             // Before the windows: a server a run that died left is ended, and the runner type is
             // known before any conversation can call it.
-            #[cfg(feature = "localmodel")]
             localmodel::setup(app.handle());
 
             // IST-86-3. The windows, last: nothing above needs them, and a store that refused has
@@ -877,7 +865,6 @@ pub fn run() {
             if let RunEvent::Exit = event {
                 standalone::stop_on_exit(app);
             }
-            #[cfg(feature = "localmodel")]
             if let RunEvent::Exit = event {
                 localmodel::stop_on_exit(app);
             }

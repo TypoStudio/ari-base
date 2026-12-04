@@ -111,10 +111,7 @@ pub fn at_launch(app: &AppHandle) {
 pub async fn runner_guide_status(app: AppHandle) -> Result<RunnerStatus, String> {
     let stored = stored_runners(&app).await?;
     let found = probe::probe_all().await;
-    #[cfg(feature = "localmodel")]
     let built_in_model = crate::localmodel::offer(&app).map(|m| BuiltInModel { label: m.label.into(), bytes: m.bytes });
-    #[cfg(not(feature = "localmodel"))]
-    let built_in_model = None;
     let claude_code = claude_code_setup::view(has_claude_code(&found));
     Ok(RunnerStatus { usable: any_usable(&stored, &found), needs_key: needs_key(&found), built_in_model, claude_code })
 }
