@@ -103,6 +103,9 @@ pub const SANDBOX_PROFILE: &str = concat!(
     " (subpath (string-append (param \"HOME\") \"/Library/Keychains\"))",
     " (literal (string-append (param \"HOME\") \"/.cache/huggingface/token\")))",
 );
+/// What llama.cpp prints when a GPU backend cannot allocate the model or its cache (Vulkan, and
+/// the generic buffer failure of every backend).
+const OUT_OF_DEVICE_MEMORY: [&str; 2] = ["ErrorOutOfDeviceMemory", "failed to allocate"];
 const PROPS_TIMEOUT: Duration = Duration::from_secs(2);
 const MAX_PROPS: usize = 4 << 20;
 
@@ -214,6 +217,9 @@ struct Inner {
     /// The launch under way: the epoch it began in, its number, and its answer.
     launching: Option<(u64, u64, Launch)>,
     launches: u64,
+    /// The model file whose GPU launch ran out of device memory this app run: it starts on the CPU
+    /// from then on, without trying the GPU again first.
+    cpu_only: Option<PathBuf>,
 }
 
 /// The `llama-server` under this app: one at most.
@@ -350,6 +356,7 @@ impl Supervisor {
                 blocked: 0,
                 launching: None,
                 launches: 0,
+                cpu_only: None,
             }),
             tail: Arc::new(Mutex::new(VecDeque::new())),
             health_timeout: HEALTH_TIMEOUT,
@@ -444,11 +451,21 @@ impl Supervisor {
             }
             inner.state = State::Starting;
         }
-        self.tail.lock().unwrap_or_else(|e| e.into_inner()).clear();
-        let why = match self.start(spec, epoch).await {
-            Ok(Some(up)) => return Ok(up),
-            Ok(None) => return stopped(),
-            Err(why) => why,
+        let mut cpu = self.lock().cpu_only.as_ref() == Some(&spec.model);
+        let why = loop {
+            self.tail.lock().unwrap_or_else(|e| e.into_inner()).clear();
+            match self.start(spec, epoch, cpu).await {
+                Ok(Some(up)) => return Ok(up),
+                Ok(None) => return stopped(),
+                // A GPU without room for the model (an integrated one sharing a small RAM, say):
+                // once more on the CPU, and the CPU for this file from then on.
+                Err(_) if !cpu && self.out_of_device_memory() => {
+                    eprintln!("[localmodel] GPU 메모리가 모자라 CPU 로 다시 띄웁니다");
+                    cpu = true;
+                    self.lock().cpu_only = Some(spec.model.clone());
+                }
+                Err(why) => break why,
+            }
         };
         let message = self.with_tail(&why);
         let mut inner = self.lock();
@@ -459,11 +476,18 @@ impl Supervisor {
         Err(message)
     }
 
+    /// Whether the last launch's output says a GPU had no room for the model or its cache.
+    fn out_of_device_memory(&self) -> bool {
+        let tail = self.tail.lock().unwrap_or_else(|e| e.into_inner());
+        tail.iter().any(|l| OUT_OF_DEVICE_MEMORY.iter().any(|w| l.contains(w)))
+    }
+
     /// Spawns the child and waits for it to be healthy. `Ok(None)` when a stop came meanwhile.
-    async fn start(self: &Arc<Self>, spec: &Spec, epoch: u64) -> Result<Option<Endpoint>, String> {
+    /// `cpu`: the model stays off every GPU.
+    async fn start(self: &Arc<Self>, spec: &Spec, epoch: u64, cpu: bool) -> Result<Option<Endpoint>, String> {
         crate::storage::create_private_dir(&spec.run_dir).map_err(|e| format!("실행 폴더를 만들지 못했습니다: {e}"))?;
         let addr = place(&spec.run_dir)?;
-        let Some((serial, mut exited)) = self.spawn(spec, &addr, epoch)? else {
+        let Some((serial, mut exited)) = self.spawn(spec, &addr, epoch, cpu)? else {
             addr.remove();
             return Ok(None);
         };
@@ -503,9 +527,12 @@ impl Supervisor {
 
     /// Spawns the child and watches it. Its launch number and what turns `true` when it is gone;
     /// `None` when a stop came before it could be registered (it is killed at once).
-    fn spawn(self: &Arc<Self>, spec: &Spec, addr: &Addr, epoch: u64) -> Result<Option<(u64, watch::Receiver<bool>)>, String> {
+    fn spawn(self: &Arc<Self>, spec: &Spec, addr: &Addr, epoch: u64, cpu: bool) -> Result<Option<(u64, watch::Receiver<bool>)>, String> {
         let key = random_hex(32);
         let mut command = command(spec, addr, &key)?;
+        if cpu {
+            command.args(["--device", "none"]);
+        }
         command
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
@@ -1319,7 +1346,7 @@ int main(int argc, char **argv) {
         assert!(launched.err().unwrap().contains("멈췄습니다"));
         assert_eq!(sup.state(), State::Stopped);
         std::fs::create_dir(&spec.run_dir).unwrap();
-        let started = sup.spawn(&spec, &spec.run_dir.join("l.sock"), None, epoch).unwrap();
+        let started = sup.spawn(&spec, &Addr::Socket { path: spec.run_dir.join("l.sock"), temp_dir: None }, epoch, false).unwrap();
         assert!(started.is_none() && pid_of(&sup).is_none(), "spawned, then killed at once");
     }
 
