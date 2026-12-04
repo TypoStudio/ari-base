@@ -1,5 +1,6 @@
 //! The optional `localmodel` module: a local model server the app runs with a key of its own each
-//! launch on a Unix socket only this user can reach, offered as an HTTP runner through
+//! launch — on a Unix socket only this user can reach, or on Windows on a loopback port checked to
+//! be the server's own (`server`) — offered as an HTTP runner through
 //! `runtime::managed_http`. Off by default; it needs no other module.
 //!
 //! One model is selected at a time (`selection`), of three kinds: a catalog entry (`catalog`) or a
@@ -24,6 +25,8 @@ pub mod install;
 pub mod machine;
 pub mod selection;
 pub mod server;
+#[cfg(windows)]
+mod win;
 
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
@@ -916,7 +919,7 @@ mod tests {
     const GIB: u64 = 1 << 30;
 
     fn mac(ram_gib: u64) -> Machine {
-        Machine { macos: true, arm64: true, ram: ram_gib * GIB }
+        Machine { macos: true, arm64: true, windows: false, x64: false, ram: ram_gib * GIB }
     }
 
     /// The module's folder with the fake engine where the real one goes and, when `model` is given,

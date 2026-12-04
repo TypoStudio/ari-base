@@ -69,9 +69,21 @@ pub type Refused = String;
 /// Opens `path` to read, only when what is opened is a regular file: not through a final link, and
 /// without blocking — a FIFO put where a file was is refused, not waited on. Everything after reads
 /// through this handle and takes what the file is from it, never from the path again.
+/// On Windows a final link (a symbolic link or junction) is opened as itself, so it is no regular
+/// file; there is no FIFO to wait on.
 pub fn open_regular(path: &Path) -> std::io::Result<(File, std::fs::Metadata)> {
-    use std::os::unix::fs::OpenOptionsExt;
-    let file = std::fs::OpenOptions::new().read(true).custom_flags(libc::O_NONBLOCK | libc::O_NOFOLLOW).open(path)?;
+    #[cfg(unix)]
+    let file = {
+        use std::os::unix::fs::OpenOptionsExt;
+        std::fs::OpenOptions::new().read(true).custom_flags(libc::O_NONBLOCK | libc::O_NOFOLLOW).open(path)?
+    };
+    #[cfg(windows)]
+    let file = {
+        use std::os::windows::fs::OpenOptionsExt;
+        /// `FILE_FLAG_OPEN_REPARSE_POINT`.
+        const OPEN_REPARSE_POINT: u32 = 0x0020_0000;
+        std::fs::OpenOptions::new().read(true).custom_flags(OPEN_REPARSE_POINT).open(path)?
+    };
     let md = file.metadata()?;
     if !md.is_file() {
         return Err(std::io::Error::new(std::io::ErrorKind::InvalidInput, "not a regular file"));
@@ -425,6 +437,7 @@ pub(crate) mod tests {
     }
 
     /// A FIFO where a file was is refused at once, not waited on; so is a link or a folder.
+    #[cfg(unix)]
     #[test]
     fn only_a_regular_file_is_opened_and_a_fifo_does_not_block() {
         let dir = tempfile::tempdir().unwrap();

@@ -41,9 +41,25 @@ pub struct Stamp {
 }
 
 impl Stamp {
+    #[cfg(unix)]
     pub fn of(md: &std::fs::Metadata) -> Stamp {
         use std::os::unix::fs::MetadataExt;
         Stamp { ino: md.ino(), size: md.len(), mtime: md.mtime(), mtime_nsec: md.mtime_nsec() }
+    }
+
+    /// On Windows the file index is not in `Metadata` (unstable in std): `ino` is the creation
+    /// time instead, which a file replaced by another under the same name does not keep, and the
+    /// last-write time is in 100 ns ticks since 1601.
+    #[cfg(windows)]
+    pub fn of(md: &std::fs::Metadata) -> Stamp {
+        use std::os::windows::fs::MetadataExt;
+        let written = md.last_write_time();
+        Stamp {
+            ino: md.creation_time(),
+            size: md.len(),
+            mtime: (written / 10_000_000) as i64,
+            mtime_nsec: (written % 10_000_000) as i64 * 100,
+        }
     }
 }
 
@@ -129,7 +145,11 @@ impl Selection {
             }
             Kind::Found => {
                 let path = self.path.as_deref()?;
-                let mut parts = path.components();
+                let mut parts = path.components().peekable();
+                // On Windows a drive first (`C:` or, canonical, `\\?\C:`).
+                let _drive = parts.next_if(|c| {
+                    matches!(c, std::path::Component::Prefix(p) if matches!(p.kind(), std::path::Prefix::Disk(_) | std::path::Prefix::VerbatimDisk(_)))
+                });
                 path.is_absolute()
                     && !path.as_os_str().as_encoded_bytes().contains(&0)
                     && parts.next() == Some(std::path::Component::RootDir)
@@ -270,14 +290,14 @@ pub fn load(layout: &Layout) -> Chosen {
 
 pub fn save(layout: &Layout, chosen: &Chosen) -> Result<(), String> {
     use std::io::Write;
-    use std::os::unix::fs::OpenOptionsExt;
     crate::storage::create_private_dir(layout.root()).map_err(|e| e.to_string())?;
     let bytes = serde_json::to_vec_pretty(&Saved { version: VERSION, chosen: chosen.clone() }).map_err(|e| e.to_string())?;
     let temp = layout.root().join(format!(".{STATE_FILE}.{}", uuid::Uuid::new_v4()));
-    let written = std::fs::OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .mode(0o600)
+    let mut options = std::fs::OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
+    let written = options
         .open(&temp)
         .and_then(|mut f| f.write_all(&bytes).and_then(|()| f.sync_all()))
         .and_then(|()| std::fs::rename(&temp, layout.root().join(STATE_FILE)));
@@ -291,7 +311,6 @@ pub fn save(layout: &Layout, chosen: &Chosen) -> Result<(), String> {
 mod tests {
     use super::*;
     use crate::localmodel::catalog::MODELS;
-    use std::os::unix::fs::PermissionsExt;
 
     #[test]
     fn slugs_and_aliases_keep_to_their_alphabet() {
@@ -317,19 +336,23 @@ mod tests {
         save(&layout, &chosen).unwrap();
         assert_eq!(load(&layout), chosen);
         let path = layout.root().join(STATE_FILE);
-        assert_eq!(std::fs::metadata(&path).unwrap().permissions().mode() & 0o777, 0o600);
+        #[cfg(unix)]
+        assert_eq!(std::os::unix::fs::PermissionsExt::mode(&std::fs::metadata(&path).unwrap().permissions()) & 0o777, 0o600);
         assert_eq!(std::fs::read_dir(layout.root()).unwrap().count(), 1, "no temporary file left");
 
         std::fs::write(&path, r#"{"version":99}"#).unwrap();
         assert_eq!(load(&layout), Chosen::default(), "another version is not read");
     }
 
+    /// A found file's path: absolute on this platform.
+    const ABSOLUTE: &str = if cfg!(windows) { r"\\?\C:\tmp\x.gguf" } else { "/tmp/x.gguf" };
+
     fn found() -> Selection {
         Selection {
             kind: Kind::Found,
-            alias: found_alias(Path::new("/tmp/x.gguf")),
+            alias: found_alias(Path::new(ABSOLUTE)),
             label: "x".into(),
-            path: Some("/tmp/x.gguf".into()),
+            path: Some(ABSOLUTE.into()),
             file: None,
             bytes: 3,
             ctx: 8192,

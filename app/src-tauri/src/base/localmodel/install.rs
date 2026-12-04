@@ -3,7 +3,7 @@
 //!
 //! ```text
 //! localmodel/                     0700
-//!   downloads/<archive>.tar.gz    the engine archive while it downloads; gone once unpacked
+//!   downloads/<archive>.tar.gz    the engine archive while it downloads (`.zip` on Windows); gone once unpacked
 //!   engine/<tag>/<top folder>/    the unpacked engine, LICENSE and all; moved in whole once unpacked
 //!   models/<file>                 the one downloaded model: a catalog file, or `hub-<16 hex>.gguf`
 //!   state.json                    which model is selected (`selection`)
@@ -22,6 +22,11 @@
 //! in its own folder, and a cap on the unpacked size. Modes are not the archive's — folders 0700,
 //! files 0600, 0700 for a file that had an execute bit — and no extended attribute is carried over,
 //! so no quarantine flag comes in with it.
+//!
+//! On Windows the engine is a `.zip` with no top folder, unpacked into `<top folder>` by the same
+//! rules: regular files and folders only (no link of any kind), relative names without `..`, a
+//! drive or a root, and the same cap. The folder's access is the app data folder's, which is this
+//! user's; no zone mark is written, so no "downloaded from the internet" flag comes in either.
 
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, BufReader};
@@ -31,10 +36,13 @@ use std::sync::atomic::AtomicBool;
 use crate::download::{self, DownloadError, Pin};
 use crate::storage::create_private_dir;
 
-use super::catalog::{Model, ENGINE, MODELS};
+use super::catalog::{Model, Packing, ENGINE, MODELS};
 
 /// The most the engine may unpack to. The real archive is far smaller.
 const MAX_UNPACKED_BYTES: u64 = 512 << 20;
+/// llama.cpp's licence at the pinned tag. Its Windows zip leaves it out; the module puts it beside
+/// the binaries, as the macOS archive has it.
+const ENGINE_LICENSE: &str = include_str!("llama-cpp-LICENSE");
 
 /// The module's folder.
 #[derive(Clone)]
@@ -136,7 +144,7 @@ pub async fn engine(
     }
     create_private_dir(&layout.downloads()).map_err(failed)?;
     create_private_dir(&layout.engines()).map_err(failed)?;
-    let archive = layout.downloads().join(format!("{}.tar.gz", ENGINE.dir));
+    let archive = layout.downloads().join(format!("{}.{}", ENGINE.dir, ENGINE.packing.extension()));
     download::fetch(client, pin, &archive, cancel, progress).await?;
     let engines = layout.engines();
     let from = archive.clone();
@@ -151,7 +159,17 @@ fn place(archive: &Path, engines: &Path) -> Result<(), String> {
     let staging = engines.join(".staging");
     remove_dir_if_present(&staging)?;
     create_private_dir(&staging).map_err(|e| e.to_string())?;
-    let result = unpack(archive, &staging, ENGINE.dir, MAX_UNPACKED_BYTES).and_then(|()| {
+    let unpacked = match ENGINE.packing {
+        Packing::TarGz => unpack(archive, &staging, ENGINE.dir, MAX_UNPACKED_BYTES),
+        Packing::Zip => unpack_zip(archive, &staging.join(ENGINE.dir), MAX_UNPACKED_BYTES).and_then(|()| {
+            let license = staging.join(ENGINE.dir).join("LICENSE");
+            if is_file(&license) {
+                return Ok(());
+            }
+            new_file(&license, false).and_then(|mut f| io::Write::write_all(&mut f, ENGINE_LICENSE.as_bytes())).map_err(|e| e.to_string())
+        }),
+    };
+    let result = unpacked.and_then(|()| {
         if !is_file(&staging.join(ENGINE.dir).join(ENGINE.binary)) {
             return Err(format!("엔진 묶음에 {} 가 없습니다", ENGINE.binary));
         }
@@ -208,7 +226,6 @@ fn sibling_name(target: &Path) -> bool {
 
 /// Unpacks `archive` (.tar.gz) into `into`. Every entry has to be under `top/`.
 fn unpack(archive: &Path, into: &Path, top: &str, cap: u64) -> Result<(), String> {
-    use std::os::unix::fs::OpenOptionsExt;
     let err = |e: io::Error| e.to_string();
     let reader = BufReader::with_capacity(1 << 20, File::open(archive).map_err(err)?);
     let mut tar = tar::Archive::new(flate2::read::GzDecoder::new(reader));
@@ -236,24 +253,100 @@ fn unpack(archive: &Path, into: &Path, top: &str, cap: u64) -> Result<(), String
             }
             let exec = entry.header().mode().map_err(err)? & 0o111 != 0;
             // `create_new`: no name twice, and no writing through a link put there before.
-            let mut out = OpenOptions::new()
-                .write(true)
-                .create_new(true)
-                .mode(if exec { 0o700 } else { 0o600 })
-                .open(&dest)
-                .map_err(err)?;
+            let mut out = new_file(&dest, exec).map_err(err)?;
             io::copy(&mut entry, &mut out).map_err(err)?;
         } else if kind.is_symlink() {
             let target = entry.link_name().map_err(err)?.ok_or_else(|| refused(&path))?.into_owned();
             if !sibling_name(&target) {
                 return Err(refused(&path));
             }
-            std::os::unix::fs::symlink(&target, &dest).map_err(err)?;
+            symlink(&target, &dest).map_err(err)?;
         } else {
             return Err(refused(&path));
         }
     }
     Ok(())
+}
+
+/// `create_new`: no name twice, and no writing through a link put there before. Owner-only on Unix.
+fn new_file(dest: &Path, exec: bool) -> io::Result<File> {
+    let mut options = OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    std::os::unix::fs::OpenOptionsExt::mode(&mut options, if exec { 0o700 } else { 0o600 });
+    #[cfg(not(unix))]
+    let _ = exec;
+    options.open(dest)
+}
+
+#[cfg(unix)]
+fn symlink(target: &Path, dest: &Path) -> io::Result<()> {
+    std::os::unix::fs::symlink(target, dest)
+}
+
+/// No engine archive this module takes for Windows has a link.
+#[cfg(not(unix))]
+fn symlink(_target: &Path, dest: &Path) -> io::Result<()> {
+    Err(io::Error::new(io::ErrorKind::InvalidData, refused(dest)))
+}
+
+/// Unpacks `archive` (.zip) into the folder `into`, which it makes: its entries are the folder's
+/// contents (the zip has no top folder of its own).
+#[cfg(windows)]
+fn unpack_zip(archive: &Path, into: &Path, cap: u64) -> Result<(), String> {
+    let err = |e: io::Error| e.to_string();
+    let mut zip = zip::ZipArchive::new(BufReader::with_capacity(1 << 20, File::open(archive).map_err(err)?)).map_err(|e| e.to_string())?;
+    create_private_dir(into).map_err(err)?;
+    let mut total = 0u64;
+    for i in 0..zip.len() {
+        let mut entry = zip.by_index(i).map_err(|e| e.to_string())?;
+        let raw = entry.name().map_err(|e| e.to_string())?.into_owned();
+        let shown = Path::new(&raw);
+        let dest = into.join(relative(&raw).ok_or_else(|| refused(shown))?);
+        if entry.is_symlink() {
+            return Err(refused(shown));
+        }
+        if entry.is_dir() {
+            create_private_dir(&dest).map_err(err)?;
+            continue;
+        }
+        if let Some(parent) = dest.parent() {
+            create_private_dir(parent).map_err(err)?;
+        }
+        total += entry.size();
+        if total > cap {
+            return Err("엔진 묶음이 풀면 너무 큽니다".to_string());
+        }
+        let size = entry.size();
+        let mut out = new_file(&dest, false).map_err(err)?;
+        // What the entry says it is is checked as it is read: no more than its size comes out.
+        let copied = io::copy(&mut io::Read::take(&mut entry, size + 1), &mut out).map_err(err)?;
+        if copied != size {
+            return Err(refused(shown));
+        }
+    }
+    Ok(())
+}
+
+#[cfg(not(windows))]
+fn unpack_zip(_archive: &Path, _into: &Path, _cap: u64) -> Result<(), String> {
+    Err("이 운영체제의 엔진 묶음은 zip 이 아닙니다".to_string())
+}
+
+/// A zip entry's name as a path under the folder it unpacks into: `/` or `\` separated, each part
+/// a plain name — no drive, no root, no `..`, no `:` (an alternate data stream). `.` is skipped.
+#[cfg_attr(not(windows), allow(dead_code))]
+fn relative(name: &str) -> Option<PathBuf> {
+    let mut out = PathBuf::new();
+    for part in name.split(['/', '\\']) {
+        match part {
+            "" | "." => continue,
+            ".." => return None,
+            p if p.contains(':') || p.ends_with([' ', '.']) => return None,
+            p => out.push(p),
+        }
+    }
+    (!out.as_os_str().is_empty() && !name.starts_with(['/', '\\'])).then_some(out)
 }
 
 /// Downloads a model to `models/<file>`, unless it is there already at its pinned size. Other
@@ -295,7 +388,6 @@ pub fn remove_models(layout: &Layout) -> Result<(), String> {
 mod tests {
     use super::*;
     use sha2::{Digest, Sha256};
-    use std::os::unix::fs::PermissionsExt;
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
     /// A download server answering `body` to every request, one a connection.
@@ -329,6 +421,7 @@ mod tests {
 
     /// One entry of a hand-built archive. The name and link are written raw, so a shape `tar`'s own
     /// builder refuses (absolute, `..`) can be made.
+    #[cfg_attr(windows, allow(dead_code))]
     enum Item<'a> {
         Dir(&'a str),
         File(&'a str, &'a [u8], u32),
@@ -371,7 +464,8 @@ mod tests {
 
     const TOP: &str = "llama-b12844";
 
-    fn good() -> Vec<u8> {
+    #[cfg_attr(windows, allow(dead_code))]
+    fn good_tar() -> Vec<u8> {
         tar_gz(&[
             Item::Dir("llama-b12844/"),
             Item::File("llama-b12844/llama-server", b"#!/bin/sh\n", 0o755),
@@ -387,16 +481,116 @@ mod tests {
         path
     }
 
+    #[cfg(unix)]
     fn mode(path: &Path) -> u32 {
+        use std::os::unix::fs::PermissionsExt;
         fs::symlink_metadata(path).unwrap().permissions().mode() & 0o777
     }
 
+    /// This platform's engine archive.
+    #[cfg(not(windows))]
+    fn good() -> Vec<u8> {
+        good_tar()
+    }
+
+    /// An archive with no engine binary in it.
+    #[cfg(not(windows))]
+    fn without_the_engine() -> Vec<u8> {
+        tar_gz(&[Item::File("llama-b12844/LICENSE", b"MIT", 0o644)])
+    }
+
+    #[cfg(windows)]
+    enum Z<'a> {
+        File(&'a str, &'a [u8]),
+        Dir(&'a str),
+        Link(&'a str),
+    }
+
+    /// A zip of these entries, names written as they are: stored and deflated in turn.
+    #[cfg(windows)]
+    fn zip_of(items: &[Z]) -> Vec<u8> {
+        use std::io::Write;
+        let mut zip = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
+        let stored = zip::write::SimpleFileOptions::default().compression_method(zip::CompressionMethod::Stored);
+        let deflated = zip::write::SimpleFileOptions::default().compression_method(zip::CompressionMethod::Deflated);
+        for (i, item) in items.iter().enumerate() {
+            match item {
+                Z::File(name, bytes) => {
+                    zip.start_file(*name, if i % 2 == 0 { stored } else { deflated }).unwrap();
+                    zip.write_all(bytes).unwrap();
+                }
+                Z::Dir(name) => zip.add_directory(*name, stored).unwrap(),
+                Z::Link(name) => zip.add_symlink(*name, "llama-server.exe", stored).unwrap(),
+            }
+        }
+        zip.finish().unwrap().into_inner()
+    }
+
+    /// This platform's engine archive: no top folder, no licence.
+    #[cfg(windows)]
+    fn good() -> Vec<u8> {
+        zip_of(&[Z::File("llama-server.exe", b"MZ"), Z::Dir("sub/"), Z::File("sub/ggml.dll", &[7u8; 5000]), Z::File("ggml-base.dll", b"lib")])
+    }
+
+    #[cfg(windows)]
+    fn without_the_engine() -> Vec<u8> {
+        zip_of(&[Z::File("ggml.dll", b"lib")])
+    }
+
+    #[cfg(windows)]
     #[test]
+    fn a_good_zip_unpacks_into_its_folder() {
+        let dir = tempfile::tempdir().unwrap();
+        let into = dir.path().join("into").join(TOP);
+        unpack_zip(&write(dir.path(), &good()), &into, 1 << 20).unwrap();
+        assert_eq!(fs::read(into.join("llama-server.exe")).unwrap(), b"MZ");
+        assert_eq!(fs::read(into.join("sub/ggml.dll")).unwrap(), vec![7u8; 5000]);
+        assert_eq!(fs::read(into.join("ggml-base.dll")).unwrap(), b"lib");
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn every_zip_shape_outside_the_rules_is_refused() {
+        let cases: Vec<(&str, Vec<u8>)> = vec![
+            ("dot-dot", zip_of(&[Z::File("../x", b"x")])),
+            ("dot-dot inside", zip_of(&[Z::File("a/../../x", b"x")])),
+            ("backslash dot-dot", zip_of(&[Z::File(r"a\..\..\x", b"x")])),
+            ("absolute", zip_of(&[Z::File("/x", b"x")])),
+            ("drive", zip_of(&[Z::File("C:/x", b"x")])),
+            ("alternate stream", zip_of(&[Z::File("llama-server.exe:evil", b"x")])),
+            ("trailing dot", zip_of(&[Z::File("x.", b"x")])),
+            ("link", zip_of(&[Z::Link("l.dll")])),
+            ("a name twice", zip_of(&[Z::File("a", b"x"), Z::File("./a", b"y")])),
+        ];
+        for (what, bytes) in cases {
+            let dir = tempfile::tempdir().unwrap();
+            let into = dir.path().join("into").join(TOP);
+            assert!(unpack_zip(&write(dir.path(), &bytes), &into, 1 << 20).is_err(), "{what}");
+            assert!(!dir.path().join("x").exists() && !dir.path().join("into/x").exists(), "{what}");
+        }
+        let big = zip_of(&[Z::File("a", &[0u8; 4096]), Z::File("b", &[0u8; 4096])]);
+        let dir = tempfile::tempdir().unwrap();
+        let err = unpack_zip(&write(dir.path(), &big), &dir.path().join("into"), 6000).unwrap_err();
+        assert!(err.contains("너무 큽니다"), "{err}");
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn the_names_a_zip_may_hold() {
+        assert_eq!(relative(r"a/b\c.dll"), Some(PathBuf::from("a").join("b").join("c.dll")));
+        assert_eq!(relative("./a"), Some(PathBuf::from("a")));
+        for bad in ["", ".", "/", "../a", "a/..", r"\a", "C:a", "a:b", "a.", "a "] {
+            assert_eq!(relative(bad), None, "{bad:?}");
+        }
+    }
+
+    #[test]
+    #[cfg(unix)]
     fn a_good_archive_unpacks_with_its_link_and_owner_only_modes() {
         let dir = tempfile::tempdir().unwrap();
         let into = dir.path().join("into");
         fs::create_dir(&into).unwrap();
-        unpack(&write(dir.path(), &good()), &into, TOP, 1 << 20).unwrap();
+        unpack(&write(dir.path(), &good_tar()), &into, TOP, 1 << 20).unwrap();
         let home = into.join(TOP);
         assert_eq!(fs::read_link(home.join("libllama.1.dylib")).unwrap(), Path::new("libllama.1.1.0.dylib"));
         assert_eq!(fs::read(home.join("libllama.1.dylib")).unwrap(), b"lib", "the link resolves beside it");
@@ -454,6 +648,7 @@ mod tests {
         assert!(layout.engine_home().join("LICENSE").is_file());
         assert!(!layout.engines().join(".staging").exists());
         assert_eq!(fs::read_dir(layout.downloads()).unwrap().count(), 0, "the archive goes once it is unpacked");
+        #[cfg(unix)]
         assert_eq!(mode(layout.root()), 0o700);
 
         // Installed is reused: nothing is asked of the network.
@@ -478,7 +673,7 @@ mod tests {
     async fn an_archive_without_the_engine_or_with_a_wrong_hash_installs_nothing() {
         let dir = tempfile::tempdir().unwrap();
         let layout = Layout::new(dir.path().join("localmodel"));
-        let empty = tar_gz(&[Item::File("llama-b12844/LICENSE", b"MIT", 0o644)]);
+        let empty = without_the_engine();
         let base = serve(empty.clone()).await;
         let err = install_engine(&layout, &format!("{base}/e.tar.gz"), &empty).await.unwrap_err();
         assert!(matches!(&err, InstallError::Failed(m) if m.contains("llama-server")), "{err:?}");
@@ -504,6 +699,7 @@ mod tests {
         let pin_a = Pin { url: &format!("{base_a}/a"), bytes: 1000, sha256: Some(&sha(&a)) };
         model(&client, &pin_a, &layout, "a.gguf", &never, &mut |_, _| {}).await.unwrap();
         assert_eq!(fs::read(layout.models_dir().join("a.gguf")).unwrap(), a);
+        #[cfg(unix)]
         assert_eq!(mode(&layout.models_dir().join("a.gguf")), 0o600);
 
         // A wrong file leaves the installed one where it is.
@@ -554,7 +750,7 @@ mod tests {
             .arg("--version")
             .current_dir(&home)
             .env_clear()
-            .env("PATH", "/usr/bin:/bin")
+            .envs(["PATH", "SystemRoot"].iter().filter_map(|k| Some((k, std::env::var_os(k)?))))
             .output()
             .unwrap();
         println!("{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));

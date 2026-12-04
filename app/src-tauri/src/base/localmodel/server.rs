@@ -27,6 +27,17 @@
 //! itself with the engine, so the pid, the process group and the binary `cleanup_orphan` looks for
 //! are the engine's. A launch that cannot be confined does not run. Once healthy, the server is asked what its chat template supports (`/props`): the
 //! run's `tools` is what decides whether turns are offered the app's tools.
+//!
+//! On Windows there is neither a Unix socket the HTTP client can reach nor `sandbox-exec`. The
+//! server listens on `127.0.0.1` at a port free a moment before, and before the key is first sent
+//! — and again each time a running server is handed out — the port's listeners are looked up: only
+//! the child's own pid may hold it, or the server is not used. It runs in a Job Object
+//! (`win::Job`) that ends it with the app however the app ends, lets it start no other process and
+//! keeps it from the clipboard, the desktop and other programs' windows. Its environment is cleared
+//! the same way, `TMP`/`TEMP` are `run_dir`, and no console window opens. What `sandbox-exec` adds
+//! on macOS — no outbound connection, writes only in its own folders, no reads of credential
+//! folders — Windows does not give it here: that is the platform's limit, written down in the
+//! developer guide.
 
 use std::collections::VecDeque;
 use std::path::{Path, PathBuf};
@@ -41,18 +52,27 @@ use tokio::sync::watch;
 use crate::runtime::managed_http::Endpoint;
 use crate::runtime::transports::util::{kill_process_group, INHERITED_ENV};
 
+#[cfg(windows)]
+use super::win;
+
 const HEALTH_TIMEOUT: Duration = Duration::from_secs(120);
 const HEALTH_EVERY: Duration = Duration::from_millis(250);
 const CRASH_WINDOW: Duration = Duration::from_secs(60);
 const TAIL_LINES: usize = 50;
 /// How much of one output line a failure message carries.
 const TAIL_LINE_CHARS: usize = 300;
+#[cfg(unix)]
 const SOCKET_NAME: &str = "l.sock";
 /// `sun_path` is 104 bytes on macOS; this leaves room for its terminating NUL and then some.
+#[cfg(unix)]
 const MAX_SOCKET_PATH: usize = 100;
 /// The host part of every URL sent over the socket. Nothing resolves it.
 const SOCKET_BASE: &str = "http://localhost/v1";
+#[cfg(unix)]
 const SANDBOX_EXEC: &str = "/usr/bin/sandbox-exec";
+/// `CREATE_NO_WINDOW`: the engine is a console program.
+#[cfg(windows)]
+const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 /// What the engine may do. `RUN` and `SOCKETS` are the launch's folders, `ENGINE` the engine binary,
 /// `HOME` the user's home folder (each canonical, passed with `-D`). Its own Unix socket, reads but
 /// of credentials, Metal and the rest as usual.
@@ -116,13 +136,57 @@ pub enum State {
     Failed(String),
 }
 
+/// Where a launch listens.
+#[derive(Clone, Debug)]
+enum Addr {
+    /// A Unix socket, and the private folder under the temp folder it is in when it is not in
+    /// `run_dir`.
+    #[cfg_attr(windows, allow(dead_code))]
+    Socket { path: PathBuf, temp_dir: Option<PathBuf> },
+    /// A port on `127.0.0.1` (Windows).
+    #[cfg_attr(unix, allow(dead_code))]
+    Tcp(u16),
+}
+
+impl Addr {
+    /// The `/v1` base URL.
+    fn base(&self) -> String {
+        match self {
+            Addr::Socket { .. } => SOCKET_BASE.to_string(),
+            Addr::Tcp(port) => format!("http://127.0.0.1:{port}/v1"),
+        }
+    }
+
+    fn url(&self, path: &str) -> String {
+        self.base().replace("/v1", path)
+    }
+
+    fn socket(&self) -> Option<&Path> {
+        match self {
+            Addr::Socket { path, .. } => Some(path),
+            Addr::Tcp(_) => None,
+        }
+    }
+
+    /// A client for it. Never through a proxy: the server is on this computer.
+    fn client(&self, timeout: Duration) -> reqwest::Result<reqwest::Client> {
+        crate::http::over_socket(crate::http::builder().no_proxy().timeout(timeout), self.socket()).build()
+    }
+
+    /// The socket file and its folder under the temp folder, if any. Nothing for a port.
+    fn remove(&self) {
+        if let Addr::Socket { path, temp_dir } = self {
+            remove_socket(path, temp_dir.as_deref());
+        }
+    }
+}
+
 struct Run {
     /// Which launch this is, so a late exit of one cannot touch the next.
     serial: u64,
     pid: u32,
-    socket: PathBuf,
-    /// The private folder under the temp folder the socket is in, when it is not in `run_dir`.
-    temp_dir: Option<PathBuf>,
+    addr: Addr,
+    job: Holder,
     key: String,
     alias: String,
     /// What it loaded, so another file or context under the same alias is no reuse.
@@ -175,6 +239,7 @@ pub(super) fn random_hex(n: usize) -> String {
 
 /// Where a launch's socket goes: in `run_dir` when that path fits `sun_path`, else in a new private
 /// folder `temp/ari-lm-<nonce>` (answered second, for the launch to make and remove).
+#[cfg(unix)]
 fn socket_place(run_dir: &Path, temp: &Path, nonce: &str) -> Result<(PathBuf, Option<PathBuf>), String> {
     let here = run_dir.join(SOCKET_NAME);
     if here.as_os_str().len() <= MAX_SOCKET_PATH {
@@ -188,8 +253,63 @@ fn socket_place(run_dir: &Path, temp: &Path, nonce: &str) -> Result<(PathBuf, Op
     Err("내장 모델 서버의 소켓 경로가 너무 깁니다.".to_string())
 }
 
+/// Where a launch listens and what made it so (made here, removed by `Addr::remove`).
+#[cfg(unix)]
+fn place(run_dir: &Path) -> Result<Addr, String> {
+    let (path, temp_dir) = socket_place(run_dir, &std::env::temp_dir(), &random_hex(8))?;
+    if let Some(dir) = &temp_dir {
+        use std::os::unix::fs::DirBuilderExt;
+        std::fs::DirBuilder::new().mode(0o700).create(dir).map_err(|e| format!("소켓 폴더를 만들지 못했습니다: {e}"))?;
+    }
+    // The server leaves its socket file behind when it exits.
+    let _ = std::fs::remove_file(&path);
+    Ok(Addr::Socket { path, temp_dir })
+}
+
+/// A loopback port nothing listened on a moment ago. Another program could take it meanwhile; the
+/// launch finds that out (`is_ours`) before the key goes anywhere.
+#[cfg(windows)]
+fn place(_run_dir: &Path) -> Result<Addr, String> {
+    let free = std::net::TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0)).and_then(|l| l.local_addr());
+    free.map(|a| Addr::Tcp(a.port())).map_err(|e| format!("내장 모델 서버의 포트를 고르지 못했습니다: {e}"))
+}
+
+/// Whether what answers at `run`'s address is `run`'s own process: always for a socket in a folder
+/// only this user can open; for a port, when every IPv4 listener on it is the child.
+fn is_ours(run: &Run) -> bool {
+    match run.addr {
+        Addr::Socket { .. } => true,
+        #[cfg(windows)]
+        Addr::Tcp(port) => {
+            win::listeners(port).is_some_and(|l| !l.is_empty() && l.iter().all(|(ip, pid)| ip.is_loopback() && *pid == run.pid))
+        }
+        #[cfg(not(windows))]
+        Addr::Tcp(_) => false,
+    }
+}
+
 fn endpoint(run: &Run) -> Endpoint {
-    Endpoint { base_url: SOCKET_BASE.to_string(), api_key: Some(run.key.clone()), socket: Some(run.socket.clone()) }
+    Endpoint { base_url: run.addr.base(), api_key: Some(run.key.clone()), socket: run.addr.socket().map(Path::to_path_buf) }
+}
+
+/// What holds a launch's process besides its pid: on Windows its Job Object, which ending ends it.
+#[cfg(windows)]
+type Holder = Arc<win::Job>;
+#[cfg(not(windows))]
+type Holder = ();
+
+/// Ends a launch's process and anything it started: its group, or on Windows its job, which holds
+/// it and nothing else.
+#[cfg(not(windows))]
+fn end(pid: u32, _job: &Holder) {
+    if pid != 0 {
+        kill_process_group(pid);
+    }
+}
+
+#[cfg(windows)]
+fn end(_pid: u32, job: &Holder) {
+    job.terminate();
 }
 
 fn remove_socket(socket: &Path, temp_dir: Option<&Path>) {
@@ -251,7 +371,7 @@ impl Supervisor {
     }
 
     /// The last lines of output, for a test to look at.
-    #[cfg(test)]
+    #[cfg(all(test, any(target_os = "macos", windows)))]
     pub(crate) fn tail_lines(&self) -> Vec<String> {
         self.tail.lock().unwrap_or_else(|e| e.into_inner()).iter().cloned().collect()
     }
@@ -262,7 +382,7 @@ impl Supervisor {
         if tail.is_empty() {
             return message.to_string();
         }
-        let home = std::env::var("HOME").ok();
+        let home = std::env::home_dir().map(|h| h.display().to_string());
         let lines: Vec<String> = tail.iter().map(|l| shown_line(l, home.as_deref())).collect();
         format!("{message}\n\n{}", lines.join("\n"))
     }
@@ -282,7 +402,8 @@ impl Supervisor {
             let loaded = |run: &Run| run.alias == spec.alias && run.model == spec.model && run.ctx_size == spec.ctx_size;
             match (current, &inner.state, &inner.run) {
                 (Some(launch), ..) => launch,
-                (None, State::Running, Some(run)) if loaded(run) => return Ok(endpoint(run)),
+                // A port taken over by another program is no reuse: it is launched again.
+                (None, State::Running, Some(run)) if loaded(run) && is_ours(run) => return Ok(endpoint(run)),
                 (None, State::Failed(message), _) => return Err(message.clone()),
                 (None, ..) => {
                     let (tx, rx) = watch::channel(None);
@@ -341,24 +462,23 @@ impl Supervisor {
     /// Spawns the child and waits for it to be healthy. `Ok(None)` when a stop came meanwhile.
     async fn start(self: &Arc<Self>, spec: &Spec, epoch: u64) -> Result<Option<Endpoint>, String> {
         crate::storage::create_private_dir(&spec.run_dir).map_err(|e| format!("실행 폴더를 만들지 못했습니다: {e}"))?;
-        let (socket, temp_dir) = socket_place(&spec.run_dir, &std::env::temp_dir(), &random_hex(8))?;
-        if let Some(dir) = &temp_dir {
-            use std::os::unix::fs::DirBuilderExt;
-            std::fs::DirBuilder::new().mode(0o700).create(dir).map_err(|e| format!("소켓 폴더를 만들지 못했습니다: {e}"))?;
-        }
-        // The server leaves its socket file behind when it exits.
-        let _ = std::fs::remove_file(&socket);
-        let Some((serial, mut exited)) = self.spawn(spec, &socket, temp_dir.clone(), epoch)? else {
-            remove_socket(&socket, temp_dir.as_deref());
+        let addr = place(&spec.run_dir)?;
+        let Some((serial, mut exited)) = self.spawn(spec, &addr, epoch)? else {
+            addr.remove();
             return Ok(None);
         };
-        let health = wait_healthy(&socket, &mut exited, self.health_timeout).await;
+        let mut health = wait_healthy(&addr, &mut exited, self.health_timeout).await;
+        // Before the key is sent: the port is the child's.
+        let ours = self.lock().run.as_ref().filter(|r| r.serial == serial).is_some_and(is_ours);
+        if health.is_ok() && !ours {
+            health = Err(Health::Taken);
+        }
         if health.is_err() {
             self.kill_current().await;
         }
         let key = self.lock().run.as_ref().filter(|r| r.serial == serial).map(|r| r.key.clone());
         let tools = match (&health, key) {
-            (Ok(()), Some(key)) => takes_tools(&socket, &key).await,
+            (Ok(()), Some(key)) => takes_tools(&addr, &key).await,
             _ => false,
         };
         let mut inner = self.lock();
@@ -377,62 +497,41 @@ impl Supervisor {
             },
             Err(Health::Exited) => Err("서버가 시작 중에 종료되었습니다".to_string()),
             Err(Health::Timeout) => Err("서버가 제한 시간 안에 시작하지 못했습니다".to_string()),
+            Err(Health::Taken) => Err("다른 프로그램이 내장 모델 서버의 포트를 쓰고 있어 서버를 쓰지 않습니다".to_string()),
         }
     }
 
     /// Spawns the child and watches it. Its launch number and what turns `true` when it is gone;
     /// `None` when a stop came before it could be registered (it is killed at once).
-    fn spawn(
-        self: &Arc<Self>,
-        spec: &Spec,
-        socket: &Path,
-        temp_dir: Option<PathBuf>,
-        epoch: u64,
-    ) -> Result<Option<(u64, watch::Receiver<bool>)>, String> {
-        // `sandbox-exec` would start and then fail to find it: said here, before anything runs. The
-        // profile's paths are the real ones: the sandbox matches resolved paths.
-        let canonical = |p: &Path| p.canonicalize().map_err(|e| format!("서버를 실행하지 못했습니다: {}: {e}", p.display()));
-        let engine = canonical(&spec.program)?;
-        if !std::fs::metadata(&engine).is_ok_and(|md| md.is_file()) {
-            return Err(format!("서버를 실행하지 못했습니다: {} 가 파일이 아닙니다", spec.program.display()));
-        }
-        let run_dir = canonical(&spec.run_dir)?;
-        let sockets = canonical(socket.parent().unwrap_or(&spec.run_dir))?;
-        let home = canonical(&spec.home)?;
+    fn spawn(self: &Arc<Self>, spec: &Spec, addr: &Addr, epoch: u64) -> Result<Option<(u64, watch::Receiver<bool>)>, String> {
         let key = random_hex(32);
-        let mut command = Command::new(SANDBOX_EXEC);
+        let mut command = command(spec, addr, &key)?;
         command
-            .arg("-D")
-            .arg(param("RUN", &run_dir))
-            .arg("-D")
-            .arg(param("SOCKETS", &sockets))
-            .arg("-D")
-            .arg(param("ENGINE", &engine))
-            .arg("-D")
-            .arg(param("HOME", &home))
-            .args(["-p", SANDBOX_PROFILE])
-            .arg(&engine)
-            .arg("--model")
-            .arg(&spec.model)
-            .arg("--host")
-            .arg(socket)
-            .args(["--alias", &spec.alias, "--jinja", "--ctx-size", &spec.ctx_size.to_string(), "--parallel", "1", "--no-ui"])
-            .current_dir(&spec.dir)
-            .env_clear()
-            .envs(INHERITED_ENV.iter().filter_map(|k| Some((*k, std::env::var_os(k)?))))
-            .env("TMPDIR", &run_dir)
-            .env("MTL_SHADER_CACHE_READ_ONLY", "1")
-            .env("LLAMA_API_KEY", &key)
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
             // Should the task watching it be dropped with its runtime (its owner ending abnormally),
             // the child goes too.
             .kill_on_drop(true);
-        #[cfg(unix)]
-        command.process_group(0);
         let mut child = command.spawn().map_err(|e| format!("서버를 실행하지 못했습니다: {e}"))?;
         let pid = child.id().unwrap_or(0);
+        // In its job before it has loaded anything; one that cannot be put there does not run.
+        #[cfg(windows)]
+        let job = {
+            let job = win::Job::new().and_then(|job| match child.raw_handle() {
+                Some(handle) => job.assign(handle).map(|()| job),
+                None => Err("서버가 시작하자마자 종료되었습니다".to_string()),
+            });
+            match job {
+                Ok(job) => Arc::new(job),
+                Err(e) => {
+                    let _ = child.start_kill();
+                    return Err(e);
+                }
+            }
+        };
+        #[cfg(not(windows))]
+        let job: Holder = ();
         let mut readers = Vec::new();
         for out in [child.stdout.take().map(|o| Box::new(o) as Box<dyn AsyncRead + Send + Unpin>), child.stderr.take().map(|e| Box::new(e) as _)]
             .into_iter()
@@ -460,8 +559,8 @@ impl Supervisor {
                 inner.run = Some(Run {
                     serial: inner.serial,
                     pid,
-                    socket: socket.to_path_buf(),
-                    temp_dir,
+                    addr: addr.clone(),
+                    job,
                     key,
                     alias: spec.alias.clone(),
                     model: spec.model.clone(),
@@ -471,8 +570,8 @@ impl Supervisor {
                     killed: false,
                 });
                 write_pidfile(&spec.pidfile, pid);
-            } else if pid != 0 {
-                kill_process_group(pid);
+            } else {
+                end(pid, &job);
             }
             current.then_some(inner.serial)
         };
@@ -492,13 +591,84 @@ impl Supervisor {
         });
         Ok(serial.map(|serial| (serial, exited)))
     }
+}
 
+/// The engine's command line under `sandbox-exec`, listening on its socket.
+#[cfg(unix)]
+fn command(spec: &Spec, addr: &Addr, key: &str) -> Result<Command, String> {
+    let socket = addr.socket().ok_or("내장 모델 서버는 소켓에서만 띄웁니다")?;
+    // `sandbox-exec` would start and then fail to find it: said here, before anything runs. The
+    // profile's paths are the real ones: the sandbox matches resolved paths.
+    let canonical = |p: &Path| p.canonicalize().map_err(|e| format!("서버를 실행하지 못했습니다: {}: {e}", p.display()));
+    let engine = canonical(&spec.program)?;
+    if !std::fs::metadata(&engine).is_ok_and(|md| md.is_file()) {
+        return Err(format!("서버를 실행하지 못했습니다: {} 가 파일이 아닙니다", spec.program.display()));
+    }
+    let run_dir = canonical(&spec.run_dir)?;
+    let sockets = canonical(socket.parent().unwrap_or(&spec.run_dir))?;
+    let home = canonical(&spec.home)?;
+    let mut command = Command::new(SANDBOX_EXEC);
+    command
+        .arg("-D")
+        .arg(param("RUN", &run_dir))
+        .arg("-D")
+        .arg(param("SOCKETS", &sockets))
+        .arg("-D")
+        .arg(param("ENGINE", &engine))
+        .arg("-D")
+        .arg(param("HOME", &home))
+        .args(["-p", SANDBOX_PROFILE])
+        .arg(&engine)
+        .arg("--model")
+        .arg(&spec.model)
+        .arg("--host")
+        .arg(socket)
+        .args(["--alias", &spec.alias, "--jinja", "--ctx-size", &spec.ctx_size.to_string(), "--parallel", "1", "--no-ui"])
+        .current_dir(&spec.dir)
+        .env_clear()
+        .envs(INHERITED_ENV.iter().filter_map(|k| Some((*k, std::env::var_os(k)?))))
+        .env("TMPDIR", &run_dir)
+        .env("MTL_SHADER_CACHE_READ_ONLY", "1")
+        .env("LLAMA_API_KEY", key);
+    command.process_group(0);
+    Ok(command)
+}
+
+/// The engine itself on `127.0.0.1` at its port, in no console window; `spawn` puts it in its job.
+/// Paths go without the `\\?\` prefix `canonicalize` gives them.
+#[cfg(windows)]
+fn command(spec: &Spec, addr: &Addr, key: &str) -> Result<Command, String> {
+    let Addr::Tcp(port) = addr else {
+        return Err("Windows 에서 내장 모델 서버는 루프백 포트에서만 띄웁니다".to_string());
+    };
+    let engine = spec.program.canonicalize().map_err(|e| format!("서버를 실행하지 못했습니다: {}: {e}", spec.program.display()))?;
+    if !std::fs::metadata(&engine).is_ok_and(|md| md.is_file()) {
+        return Err(format!("서버를 실행하지 못했습니다: {} 가 파일이 아닙니다", spec.program.display()));
+    }
+    let run_dir = win::plain(&spec.run_dir.canonicalize().map_err(|e| format!("서버를 실행하지 못했습니다: {}: {e}", spec.run_dir.display()))?);
+    let mut command = Command::new(win::plain(&engine));
+    command
+        .arg("--model")
+        .arg(win::plain(&spec.model))
+        .args(["--host", "127.0.0.1", "--port", &port.to_string()])
+        .args(["--alias", &spec.alias, "--jinja", "--ctx-size", &spec.ctx_size.to_string(), "--parallel", "1", "--no-ui"])
+        .current_dir(win::plain(&spec.dir))
+        .env_clear()
+        .envs(INHERITED_ENV.iter().filter_map(|k| Some((*k, std::env::var_os(k)?))))
+        .env("TMP", &run_dir)
+        .env("TEMP", &run_dir)
+        .env("LLAMA_API_KEY", key)
+        .creation_flags(CREATE_NO_WINDOW);
+    Ok(command)
+}
+
+impl Supervisor {
     fn on_exit(&self, serial: u64) {
         let mut inner = self.lock();
         let Some(run) = inner.run.take_if(|r| r.serial == serial) else {
             return;
         };
-        remove_socket(&run.socket, run.temp_dir.as_deref());
+        run.addr.remove();
         match inner.state {
             // Ended by the app: a stop, or a launch replacing it.
             State::Running if run.killed => inner.state = State::Stopped,
@@ -520,15 +690,14 @@ impl Supervisor {
 
     /// Kills the running child's group, if there is one, and waits for it to be gone.
     async fn kill_current(&self) {
-        let Some((pid, mut exited)) = self.lock().run.as_mut().map(|r| {
+        // Ended under the lock: a signal or a job's end, neither of which waits.
+        let Some(mut exited) = self.lock().run.as_mut().map(|r| {
             r.killed = true;
-            (r.pid, r.exited.clone())
+            end(r.pid, &r.job);
+            r.exited.clone()
         }) else {
             return;
         };
-        if pid != 0 {
-            kill_process_group(pid);
-        }
         let _ = tokio::time::timeout(Duration::from_secs(5), exited.wait_for(|gone| *gone)).await;
     }
 
@@ -556,14 +725,14 @@ impl Supervisor {
 enum Health {
     Exited,
     Timeout,
+    /// Healthy, but its port is not the child's alone.
+    Taken,
 }
 
-/// Until `/health` answers 200 over `socket` (503 while loading) — or at once, if the child exits.
-async fn wait_healthy(socket: &Path, exited: &mut watch::Receiver<bool>, limit: Duration) -> Result<(), Health> {
-    let client = crate::http::over_socket(crate::http::builder().timeout(Duration::from_secs(2)), Some(socket))
-        .build()
-        .map_err(|_| Health::Exited)?;
-    let url = SOCKET_BASE.replace("/v1", "/health");
+/// Until `/health` answers 200 at `addr` (503 while loading) — or at once, if the child exits.
+async fn wait_healthy(addr: &Addr, exited: &mut watch::Receiver<bool>, limit: Duration) -> Result<(), Health> {
+    let client = addr.client(Duration::from_secs(2)).map_err(|_| Health::Exited)?;
+    let url = addr.url("/health");
     let poll = async {
         loop {
             if *exited.borrow() {
@@ -582,6 +751,7 @@ async fn wait_healthy(socket: &Path, exited: &mut watch::Receiver<bool>, limit: 
 }
 
 /// `NAME=value` for `sandbox-exec -D`.
+#[cfg(unix)]
 fn param(name: &str, path: &Path) -> std::ffi::OsString {
     let mut out = std::ffi::OsString::from(format!("{name}="));
     out.push(path);
@@ -590,11 +760,11 @@ fn param(name: &str, path: &Path) -> std::ffi::OsString {
 
 /// What `/props` says of the chat template: tools only when it takes both tool definitions and
 /// tool calls. Anything else — no answer in 2 s, more than 4 MiB, no such field — is no tools.
-async fn takes_tools(socket: &Path, key: &str) -> bool {
-    let Ok(client) = crate::http::over_socket(crate::http::builder().timeout(PROPS_TIMEOUT), Some(socket)).build() else {
+async fn takes_tools(addr: &Addr, key: &str) -> bool {
+    let Ok(client) = addr.client(PROPS_TIMEOUT) else {
         return false;
     };
-    let Ok(mut response) = client.get(SOCKET_BASE.replace("/v1", "/props")).bearer_auth(key).send().await else {
+    let Ok(mut response) = client.get(addr.url("/props")).bearer_auth(key).send().await else {
         return false;
     };
     if !response.status().is_success() {
@@ -650,7 +820,12 @@ fn executable_of(pid: u32) -> Option<PathBuf> {
     (n > 0).then(|| PathBuf::from(std::ffi::OsStr::from_bytes(&buf[..n as usize])))
 }
 
-#[cfg(not(target_os = "macos"))]
+#[cfg(windows)]
+fn executable_of(pid: u32) -> Option<PathBuf> {
+    win::executable_of(pid)
+}
+
+#[cfg(not(any(target_os = "macos", windows)))]
 fn executable_of(_pid: u32) -> Option<PathBuf> {
     None
 }
@@ -1302,5 +1477,107 @@ int main(int argc, char **argv) {
         let reply = reply.expect("a reply");
         println!("text: {:?}\nstop: {:?}\ncalls: {:?}", reply.text, reply.stop, reply.calls);
         println!("tool call came back: {}", !reply.calls.is_empty());
+    }
+}
+
+#[cfg(all(test, windows))]
+mod windows_tests {
+    use super::*;
+
+    fn run_on(port: u16, pid: u32) -> Run {
+        Run {
+            serial: 1,
+            pid,
+            addr: Addr::Tcp(port),
+            job: Arc::new(win::Job::new().unwrap()),
+            key: "k".into(),
+            alias: "a".into(),
+            model: PathBuf::from("m.gguf"),
+            ctx_size: 4096,
+            tools: false,
+            exited: watch::channel(false).1,
+            killed: false,
+        }
+    }
+
+    #[test]
+    fn a_port_is_ours_only_while_the_child_alone_listens_on_it() {
+        let listener = std::net::TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0)).unwrap();
+        let port = listener.local_addr().unwrap().port();
+        assert!(is_ours(&run_on(port, std::process::id())));
+        assert!(!is_ours(&run_on(port, std::process::id() + 4)), "another process holds it");
+        drop(listener);
+        assert!(!is_ours(&run_on(port, std::process::id())), "nobody listens");
+    }
+
+    #[test]
+    fn a_launch_picks_a_loopback_port() {
+        let Addr::Tcp(port) = place(Path::new("unused")).unwrap() else { panic!("a port") };
+        assert!(port > 0);
+        let addr = Addr::Tcp(port);
+        assert_eq!(addr.base(), format!("http://127.0.0.1:{port}/v1"));
+        assert_eq!(addr.url("/health"), format!("http://127.0.0.1:{port}/health"));
+        assert!(addr.socket().is_none());
+    }
+
+    /// By hand, with a real engine and model:
+    /// `ARI_MODULES=localmodel ARI_LOCALMODEL_GGUF=C:\path\to.gguf ARI_LOCALMODEL_ENGINE_DIR=C:\path\to\llama-b12844
+    /// cargo test --features localmodel --lib localmodel::server::windows_tests -- --ignored --nocapture`.
+    #[tokio::test]
+    #[ignore]
+    async fn a_real_engine_answers_on_its_own_port_with_its_key_and_ends_with_its_job() {
+        let engine = PathBuf::from(std::env::var("ARI_LOCALMODEL_ENGINE_DIR").expect("ARI_LOCALMODEL_ENGINE_DIR"));
+        let model = PathBuf::from(std::env::var("ARI_LOCALMODEL_GGUF").expect("ARI_LOCALMODEL_GGUF"));
+        let dir = tempfile::tempdir().unwrap();
+        let spec = Spec {
+            program: engine.join("llama-server.exe"),
+            dir: engine.clone(),
+            model: model.canonicalize().unwrap(),
+            alias: "test-model".into(),
+            ctx_size: 4096,
+            pidfile: dir.path().join("server.pid"),
+            home: std::env::home_dir().unwrap(),
+            run_dir: dir.path().join("run"),
+        };
+        let sup = Arc::new(Supervisor::new());
+        let up = sup.ensure(&spec).await.unwrap_or_else(|e| panic!("{e}"));
+        let started = Instant::now();
+        let port: u16 = up.base_url.trim_start_matches("http://127.0.0.1:").trim_end_matches("/v1").parse().unwrap();
+        let pid = sup.lock().run.as_ref().unwrap().pid;
+        assert!(up.socket.is_none());
+        assert_eq!(win::listeners(port).unwrap(), vec![(std::net::Ipv4Addr::LOCALHOST, pid)]);
+        assert!(std::fs::read_to_string(&spec.pidfile).unwrap().trim() == pid.to_string());
+        println!("loaded: {:?}", sup.loaded());
+        // Where it put the model: the GPU through Vulkan when there is one, else the CPU.
+        let devices: Vec<String> =
+            sup.tail_lines().into_iter().filter(|l| ["Vulkan", "offload", "CPU", "device"].iter().any(|w| l.contains(w))).collect();
+        println!("{}", devices.join("\n"));
+
+        let client = crate::http::builder().no_proxy().build().unwrap();
+        let bare = client.get(format!("{}/models", up.base_url)).send().await.unwrap();
+        assert_eq!(bare.status(), reqwest::StatusCode::UNAUTHORIZED, "no key, no answer");
+        let key = up.api_key.clone().unwrap();
+        let models = client.get(format!("{}/models", up.base_url)).bearer_auth(&key).send().await.unwrap();
+        assert!(models.text().await.unwrap().contains("test-model"));
+        let reply = client
+            .post(format!("{}/chat/completions", up.base_url))
+            .bearer_auth(&key)
+            .json(&serde_json::json!({ "model": "test-model", "max_tokens": 24, "messages": [{ "role": "user", "content": "Say hello in one word." }] }))
+            .send()
+            .await
+            .unwrap();
+        assert!(reply.status().is_success());
+        let reply: serde_json::Value = reply.json().await.unwrap();
+        println!("reply in {:?}: {}", started.elapsed(), reply["choices"][0]["message"]["content"]);
+
+        // The same server is handed out again while it is ours.
+        assert_eq!(sup.ensure(&spec).await.unwrap().base_url, up.base_url);
+
+        // Its job lets it start nothing: the child is the only process in it, and ending the job ends it.
+        sup.stop().await;
+        assert_eq!(sup.state(), State::Stopped);
+        assert!(win::executable_of(pid).is_none(), "gone");
+        assert_eq!(win::listeners(port).unwrap(), vec![]);
+        assert!(!spec.pidfile.exists());
     }
 }

@@ -1,7 +1,7 @@
 //! Whether this computer can run the built-in model, and which model to recommend.
 //!
-//! The engine is a macOS arm64 build, so any other computer is "not supported". The model
-//! recommended is the largest that fits in RAM.
+//! The engine is a macOS arm64 build or a Windows x64 one (`catalog::ENGINE`), so any other computer
+//! is "not supported". The model recommended is the largest that fits in RAM.
 
 use std::path::Path;
 
@@ -13,6 +13,9 @@ pub struct Machine {
     pub macos: bool,
     /// Apple Silicon.
     pub arm64: bool,
+    pub windows: bool,
+    /// A Windows build for x64, the one the Windows engine is pinned for.
+    pub x64: bool,
     /// All of its RAM, in bytes.
     pub ram: u64,
 }
@@ -27,8 +30,10 @@ pub enum Choice<'a> {
 
 /// Why this computer is not supported; `None` when it is.
 pub fn unsupported(machine: &Machine) -> Option<&'static str> {
-    if !machine.macos {
-        Some("내장 모델은 macOS 에서만 쓸 수 있습니다.")
+    if machine.windows {
+        (!machine.x64).then_some("내장 모델은 Windows 에서는 x64 PC 에서만 쓸 수 있습니다.")
+    } else if !machine.macos {
+        Some("내장 모델은 macOS 와 Windows 에서만 쓸 수 있습니다.")
     } else if !machine.arm64 {
         Some("내장 모델은 Apple Silicon Mac 에서만 쓸 수 있습니다.")
     } else {
@@ -74,8 +79,22 @@ pub fn fit_ctx(file_bytes: u64, ram_bytes: u64, model_ctx: Option<u64>) -> Optio
 }
 
 /// This computer.
+#[cfg(not(windows))]
 pub fn this() -> Machine {
-    Machine { macos: cfg!(target_os = "macos"), arm64: sysctl("hw.optional.arm64") == Some(1), ram: sysctl("hw.memsize").unwrap_or(0) }
+    Machine {
+        macos: cfg!(target_os = "macos"),
+        arm64: sysctl("hw.optional.arm64") == Some(1),
+        windows: false,
+        x64: false,
+        ram: sysctl("hw.memsize").unwrap_or(0),
+    }
+}
+
+/// This computer. `x64` is this build's: the engine is pinned for the build, and an x64 build that
+/// runs emulated on an Arm PC runs an emulated x64 engine as well.
+#[cfg(windows)]
+pub fn this() -> Machine {
+    Machine { macos: false, arm64: false, windows: true, x64: cfg!(target_arch = "x86_64"), ram: super::win::installed_ram() }
 }
 
 /// One integer from `sysctlbyname`: a 4-byte value (`hw.optional.arm64`) or an 8-byte one.
@@ -91,7 +110,7 @@ fn sysctl(name: &str) -> Option<u64> {
     (rc == 0).then_some(value)
 }
 
-#[cfg(not(target_os = "macos"))]
+#[cfg(not(any(target_os = "macos", windows)))]
 fn sysctl(_name: &str) -> Option<u64> {
     None
 }
@@ -111,7 +130,12 @@ pub fn free_disk(path: &Path) -> Option<u64> {
     Some(stat.f_bavail as u64 * stat.f_frsize as u64)
 }
 
-#[cfg(not(unix))]
+#[cfg(windows)]
+pub fn free_disk(path: &Path) -> Option<u64> {
+    super::win::free_disk(path)
+}
+
+#[cfg(not(any(unix, windows)))]
 pub fn free_disk(_path: &Path) -> Option<u64> {
     None
 }
@@ -124,7 +148,11 @@ mod tests {
     const GIB: u64 = 1 << 30;
 
     fn mac(ram_gib: u64) -> Machine {
-        Machine { macos: true, arm64: true, ram: ram_gib * GIB }
+        Machine { macos: true, arm64: true, windows: false, x64: false, ram: ram_gib * GIB }
+    }
+
+    fn pc(ram_gib: u64) -> Machine {
+        Machine { macos: false, arm64: false, windows: true, x64: true, ram: ram_gib * GIB }
     }
 
     fn picked(machine: &Machine) -> Option<&'static str> {
@@ -147,12 +175,16 @@ mod tests {
     }
 
     #[test]
-    fn only_an_apple_silicon_mac_is_supported() {
+    fn only_an_apple_silicon_mac_and_an_x64_pc_are_supported() {
         let intel = Machine { arm64: false, ..mac(64) };
         assert!(matches!(recommend(MODELS, &intel), Choice::Unsupported(r) if r.contains("Apple Silicon")));
         let other = Machine { macos: false, ..mac(64) };
         assert!(matches!(recommend(MODELS, &other), Choice::Unsupported(r) if r.contains("macOS")));
         assert_eq!(unsupported(&mac(8)), None);
+        assert_eq!(unsupported(&pc(8)), None);
+        assert_eq!(picked(&pc(16)), Some("gemma-4-e4b"));
+        let arm = Machine { x64: false, ..pc(64) };
+        assert!(matches!(recommend(MODELS, &arm), Choice::Unsupported(r) if r.contains("x64")));
     }
 
     /// At 16 GiB: `100·S + 16384·8 MiB + 150 GiB ≤ 70·16 GiB` holds up to S = 842 GiB / 100, and at
@@ -178,6 +210,10 @@ mod tests {
     fn this_machine_is_read() {
         let here = this();
         assert_eq!(here.macos, cfg!(target_os = "macos"));
+        assert_eq!(here.windows, cfg!(windows));
+        if here.windows {
+            assert!(here.ram >= 4 * GIB, "{here:?}");
+        }
         if here.macos {
             assert!(here.ram >= 4 * GIB, "{here:?}");
             // Not the other way: an x86_64 build under Rosetta is on Apple Silicon too.

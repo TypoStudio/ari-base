@@ -280,8 +280,18 @@ fn read_bounded(file: &File, cap: u64) -> Option<Vec<u8>> {
 
 /// The header of an opened file, read once per file this session.
 fn header_of(headers: &mut Headers, file: &File, md: &std::fs::Metadata) -> Option<Header> {
-    use std::os::unix::fs::MetadataExt;
-    headers.entry((md.dev(), Stamp::of(md))).or_insert_with(|| gguf::read_from(file).ok()).clone()
+    headers.entry((device(md), Stamp::of(md))).or_insert_with(|| gguf::read_from(file).ok()).clone()
+}
+
+#[cfg(unix)]
+fn device(md: &std::fs::Metadata) -> u64 {
+    std::os::unix::fs::MetadataExt::dev(md)
+}
+
+/// Not in `Metadata` on Windows (unstable in std); the stamp's creation time stands for the file.
+#[cfg(not(unix))]
+fn device(_md: &std::fs::Metadata) -> u64 {
+    0
 }
 
 #[derive(Deserialize)]
@@ -337,8 +347,7 @@ impl Scan<'_> {
 
     /// The GGUF opened at `real` (canonical, a regular file), listed once.
     fn push_gguf(&mut self, source: Source, (real, file, md): (PathBuf, File, std::fs::Metadata), name: &str, shown: &str) {
-        use std::os::unix::fs::MetadataExt;
-        if self.own.is_some_and(|own| real.starts_with(own)) || !self.inodes.insert((md.dev(), md.ino())) {
+        if self.own.is_some_and(|own| real.starts_with(own)) || !self.inodes.insert((device(&md), Stamp::of(&md).ino)) {
             return;
         }
         let stamp = Stamp::of(&md);
@@ -499,7 +508,9 @@ pub fn home() -> Option<PathBuf> {
     std::env::home_dir().and_then(|h| h.canonicalize().ok())
 }
 
-#[cfg(test)]
+/// Unix only: the stores are laid out with links and a FIFO, which Windows makes only with
+/// developer mode on.
+#[cfg(all(test, unix))]
 mod tests {
     use super::*;
     use crate::localmodel::gguf::tests::{model_kvs, write_gguf, V};

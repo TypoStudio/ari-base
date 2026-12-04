@@ -160,6 +160,7 @@ dependencies = [
  "which",
  "windows 0.62.2",
  "xz2",
+ "zip",
 ]
 
 [[package]]
@@ -6891,6 +6892,7 @@ checksum = "08687262e7c0f1284b259686f322805a8adaa8ef4d7210e76448950b3f083bf7"
 dependencies = [
  "constant_time_eq",
  "crc32fast",
+ "flate2",
  "getrandom 0.4.3",
  "indexmap 2.14.2",
  "libc",

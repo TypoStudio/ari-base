@@ -1,7 +1,8 @@
 //! What the app downloads — one engine and four models — with every address, size and SHA-256
 //! pinned here and nowhere else.
 //!
-//! The engine is llama.cpp release `b12844`'s macOS arm64 build (MIT); the models are Google's
+//! The engine is llama.cpp release `b12844` (MIT): its macOS arm64 build, or on Windows x64 its Vulkan
+//! build, which offloads to any GPU with a Vulkan driver and runs on the CPU otherwise. The models are Google's
 //! Gemma 4 QAT Q4_0 GGUFs (Apache-2.0). A model's address names a commit of its repository, so no
 //! other file of the same name can come instead.
 
@@ -9,11 +10,22 @@ use crate::download::Pin;
 
 const GIB: u64 = 1 << 30;
 
+/// How the engine archive is packed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Packing {
+    /// `.tar.gz` with one top folder, `dir`.
+    TarGz,
+    /// `.zip` with no top folder: its files go into `dir`.
+    Zip,
+}
+
 /// llama.cpp's `llama-server` build.
 pub struct Engine {
     pub tag: &'static str,
-    /// The archive's one top folder.
+    /// The folder the engine lives in: the archive's one top folder (`TarGz`), or the one it is
+    /// unpacked into (`Zip`).
     pub dir: &'static str,
+    pub packing: Packing,
     pub binary: &'static str,
     pub url: &'static str,
     pub bytes: u64,
@@ -27,13 +39,40 @@ impl Engine {
     }
 }
 
+impl Packing {
+    /// What the archive's file name ends in.
+    pub fn extension(self) -> &'static str {
+        match self {
+            Packing::TarGz => "tar.gz",
+            Packing::Zip => "zip",
+        }
+    }
+}
+
+#[cfg(not(windows))]
 pub const ENGINE: Engine = Engine {
     tag: "b12844",
     dir: "llama-b12844",
+    packing: Packing::TarGz,
     binary: "llama-server",
     url: "https://github.com/ggml-org/llama.cpp/releases/download/b12844/llama-b12844-bin-macos-arm64.tar.gz",
     bytes: 16_960_994,
     sha256: "755d6a9a449aa6463641030a78b1f2be038a02688ac343f4637188f263738cae",
+    license: "MIT",
+};
+
+/// The Vulkan build: one engine for NVIDIA, AMD and Intel GPUs alike, falling back to the CPU
+/// (`-ngl auto` and `--fit` are its defaults). The CUDA builds are ten times the size, and their
+/// runtime is a second download.
+#[cfg(windows)]
+pub const ENGINE: Engine = Engine {
+    tag: "b12844",
+    dir: "llama-b12844",
+    packing: Packing::Zip,
+    binary: "llama-server.exe",
+    url: "https://github.com/ggml-org/llama.cpp/releases/download/b12844/llama-b12844-bin-win-vulkan-x64.zip",
+    bytes: 39_399_634,
+    sha256: "d8d16d9d2ab25972aaf0f5d71303b85e834ed3f5065c0bf62a9f546ff3102285",
     license: "MIT",
 };
 

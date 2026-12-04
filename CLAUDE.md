@@ -107,7 +107,7 @@ They stay in the repository and are off in the default build. A module that is o
 
 - `servers` — server list, server windows, tabs.
 - `standalone` (needs `servers`) — the standalone server (`server/`, Node + `node:sqlite`, no Postgres) and its web (`web/`). Its screen always shows what it is doing, with a progress bar; the run contract's `progress` has an optional `label {ko?, en?}`.
-- `localmodel` (needs neither) — a built-in local model that runs only on this computer. The model is pinned (downloaded on a click), found (already on this computer) or hub (a fitting list from Hugging Face). The server runs in a sandbox. macOS on Apple Silicon only. Ten `localmodel_*` commands, settings window only (design document r15, r16).
+- `localmodel` (needs neither) — a built-in local model that runs only on this computer. The model is pinned (downloaded on a click), found (already on this computer) or hub (a fitting list from Hugging Face). The server runs in a sandbox (macOS) or a Job Object on a checked loopback port (Windows). macOS on Apple Silicon and Windows x64 (Vulkan engine: GPU when there is one, else CPU). Ten `localmodel_*` commands, settings window only (design document r15, r16).
 
 ## Agent runtime
 
