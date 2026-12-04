@@ -107,12 +107,24 @@ fn default_cwd_for(ctx: &dyn RuntimeContext, origin: &str, folder: Option<&str>)
     if origin == super::origins::BUNDLED_ORIGIN {
         if let Some(folder) = folder {
             let storage = ctx.storage().ok()?;
-            let path = storage.documents_dir().join(folder);
+            let path = feature_folder(storage.documents_dir(), folder);
             let _ = std::fs::create_dir_all(&path);
             return Some(path);
         }
     }
     super::context::stored_default_cwd(ctx).ok().flatten().map(PathBuf::from)
+}
+
+/// `folder` inside the documents folder, in the form `sandbox::allowed_roots` keeps a default in:
+/// the one `canonicalize` answers. On Windows that is the `\\?\` form, which the plain documents
+/// path never equals, so the default would always be dropped. Only the documents folder is made
+/// canonical, so the feature's own folder turned into a link is still refused there (S-29).
+fn feature_folder(documents: &std::path::Path, folder: &str) -> PathBuf {
+    #[cfg(windows)]
+    if let Ok(canonical) = documents.canonicalize() {
+        return canonical.join(folder);
+    }
+    documents.join(folder)
 }
 
 /// Which host a conversation of `origin` gets: the in-app host `app` for the app's own pages
@@ -223,9 +235,12 @@ mod tests {
         use crate::runtime::test_ctx::InMemoryRuntimeContext;
         let ctx = InMemoryRuntimeContext::new();
         ctx.write_default_cwd("/obsolete/global/default");
-        let expected = ctx.storage().unwrap().documents_dir().join("AriMemo");
+        let expected = feature_folder(ctx.storage().unwrap().documents_dir(), "AriMemo");
         assert_eq!(default_cwd_for(&ctx, BUNDLED_ORIGIN, Some("AriMemo")), Some(expected.clone()));
         assert!(expected.is_dir());
+        // What `sandbox::allowed_roots` asks of a default before it grants it.
+        #[cfg(windows)]
+        assert_eq!(expected.canonicalize().unwrap(), expected);
         assert_eq!(default_cwd_for(&ctx, LIVE, Some("AriMemo")), Some(PathBuf::from("/obsolete/global/default")));
         assert_eq!(default_cwd_for(&ctx, BUNDLED_ORIGIN, None), Some(PathBuf::from("/obsolete/global/default")));
     }
