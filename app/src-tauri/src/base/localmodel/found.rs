@@ -6,7 +6,7 @@
 //! list is kept for the session and headers by what each file was ([`Stamp`]). Only the default
 //! folders of [`SOURCES`] are looked in, at fixed depths, at most [`MAX_EXAMINED`] files examined
 //! and [`MAX_LISTED`] listed, directory links not followed. A file link is followed only to a
-//! regular file inside that store's own folder; the module's own folder is skipped; one file found
+//! regular file inside that store's own folder; the module's folders are skipped; one file found
 //! twice (a hard link, two stores) is listed once, by the store first in the table. What another
 //! program wrote is untrusted: an Ollama manifest is read to at most [`MAX_MANIFEST`], and a blob
 //! is named only from a digest of the one shape `sha256:<64 hex>`.
@@ -330,7 +330,7 @@ fn blob_path(root: &Path, digest: &str) -> Option<PathBuf> {
 
 struct Scan<'a> {
     ram: u64,
-    own: Option<&'a Path>,
+    own: &'a [PathBuf],
     headers: &'a mut Headers,
     examined: usize,
     seen: usize,
@@ -347,7 +347,7 @@ impl Scan<'_> {
 
     /// The GGUF opened at `real` (canonical, a regular file), listed once.
     fn push_gguf(&mut self, source: Source, (real, file, md): (PathBuf, File, std::fs::Metadata), name: &str, shown: &str) {
-        if self.own.is_some_and(|own| real.starts_with(own)) || !self.inodes.insert((device(&md), Stamp::of(&md).ino)) {
+        if self.own.iter().any(|own| real.starts_with(own)) || !self.inodes.insert((device(&md), Stamp::of(&md).ino)) {
             return;
         }
         let stamp = Stamp::of(&md);
@@ -447,9 +447,9 @@ impl Scan<'_> {
     }
 }
 
-/// Every store under `home`, for a computer of `ram` bytes; files under `own` (the module's folder)
-/// are skipped.
-pub fn scan(home: &Path, own: Option<&Path>, ram: u64, headers: &mut Headers) -> Vec<Found> {
+/// Every store under `home`, for a computer of `ram` bytes; files under `own` (the module's folders,
+/// canonical) are skipped.
+pub fn scan(home: &Path, own: &[PathBuf], ram: u64, headers: &mut Headers) -> Vec<Found> {
     let mut scan = Scan { ram, own, headers, examined: 0, seen: 0, inodes: HashSet::new(), out: Vec::new() };
     for store in SOURCES {
         let Ok(root) = home.join(store.root).canonicalize() else { continue };
@@ -478,9 +478,9 @@ pub fn scan(home: &Path, own: Option<&Path>, ram: u64, headers: &mut Headers) ->
 }
 
 /// The one file the user picked: a GGUF that runs here, not under `own`. The refusal is a code.
-pub fn pick(path: &Path, own: Option<&Path>, ram: u64, headers: &mut Headers) -> Result<Found, &'static str> {
+pub fn pick(path: &Path, own: &[PathBuf], ram: u64, headers: &mut Headers) -> Result<Found, &'static str> {
     let real = path.canonicalize().map_err(|_| Reason::NotGguf.code())?;
-    if own.is_some_and(|own| real.starts_with(own)) {
+    if own.iter().any(|own| real.starts_with(own)) {
         return Err("OWN_FOLDER");
     }
     let (file, md) = gguf::open_regular(&real).map_err(|_| Reason::NotGguf.code())?;
@@ -616,7 +616,7 @@ mod tests {
         let root = home.path().canonicalize().unwrap();
         let own = root.join(".lmstudio/models/pub/ours");
         let mut headers = Headers::new();
-        let found = scan(&root, Some(&own), 16 * GIB, &mut headers);
+        let found = scan(&root, std::slice::from_ref(&own), 16 * GIB, &mut headers);
         let mut seen: Vec<(String, &str, Option<Reason>)> = found.iter().map(|f| (f.label.clone(), f.source.name(), f.reason)).collect();
         seen.sort_by(|a, b| a.0.cmp(&b.0));
         let want = |label: &str, source: &'static str, reason: Option<Reason>| (label.to_string(), source, reason);
@@ -646,7 +646,7 @@ mod tests {
 
         // Headers are kept by what each file was: a scan again reads none.
         let read = headers.len();
-        let again = scan(&root, Some(&own), 16 * GIB, &mut headers);
+        let again = scan(&root, std::slice::from_ref(&own), 16 * GIB, &mut headers);
         assert_eq!((again.len(), headers.len()), (found.len(), read));
         assert!(again.iter().zip(&found).all(|(a, b)| a.id != b.id), "new ids each scan");
         let shown = serde_json::to_string(&Cache { scanned: true, entries: found, ..Cache::default() }.list()).unwrap();
@@ -658,19 +658,19 @@ mod tests {
         let home = fake_home();
         let root = home.path().canonicalize().unwrap();
         let lms = root.join(".lmstudio/models/pub/repo");
-        let pick = |p: &Path, own: Option<&Path>| super::pick(p, own, 16 * GIB, &mut Headers::new()).map(|f| (f.label, f.source, f.ctx));
-        assert_eq!(pick(&lms.join("Model-Q4_K_M.gguf"), None), Ok(("Model-Q4_K_M".into(), Source::Picked, Some(8192))));
-        assert_eq!(pick(&lms.join("junk.gguf"), None), Err("NOT_GGUF"));
-        assert_eq!(pick(&lms.join("mmproj-model-f16.gguf"), None), Err("PROJECTOR"));
-        assert_eq!(pick(&lms.join("Big-00001-of-00002.gguf"), None), Err("SPLIT"));
-        assert_eq!(pick(&lms.join("Huge-Q4_K_M.gguf"), None), Err("TOO_LARGE"));
-        assert_eq!(pick(&lms.join("NoTpl-Q4_K_M.gguf"), None), Err("NO_TEMPLATE"));
-        assert_eq!(pick(&lms.join("Short-Q4_K_M.gguf"), None), Err("SMALL_CONTEXT"));
-        assert_eq!(pick(&lms.join("Pipe-Q4_K_M.gguf"), None), Err("NOT_GGUF"), "a FIFO, at once");
-        assert_eq!(pick(&lms, None), Err("NOT_GGUF"), "a folder");
-        assert_eq!(pick(&lms.join("Model-Q4_K_M.gguf"), Some(&lms)), Err("OWN_FOLDER"));
+        let pick = |p: &Path, own: &[PathBuf]| super::pick(p, own, 16 * GIB, &mut Headers::new()).map(|f| (f.label, f.source, f.ctx));
+        assert_eq!(pick(&lms.join("Model-Q4_K_M.gguf"), &[]), Ok(("Model-Q4_K_M".into(), Source::Picked, Some(8192))));
+        assert_eq!(pick(&lms.join("junk.gguf"), &[]), Err("NOT_GGUF"));
+        assert_eq!(pick(&lms.join("mmproj-model-f16.gguf"), &[]), Err("PROJECTOR"));
+        assert_eq!(pick(&lms.join("Big-00001-of-00002.gguf"), &[]), Err("SPLIT"));
+        assert_eq!(pick(&lms.join("Huge-Q4_K_M.gguf"), &[]), Err("TOO_LARGE"));
+        assert_eq!(pick(&lms.join("NoTpl-Q4_K_M.gguf"), &[]), Err("NO_TEMPLATE"));
+        assert_eq!(pick(&lms.join("Short-Q4_K_M.gguf"), &[]), Err("SMALL_CONTEXT"));
+        assert_eq!(pick(&lms.join("Pipe-Q4_K_M.gguf"), &[]), Err("NOT_GGUF"), "a FIFO, at once");
+        assert_eq!(pick(&lms, &[]), Err("NOT_GGUF"), "a folder");
+        assert_eq!(pick(&lms.join("Model-Q4_K_M.gguf"), std::slice::from_ref(&lms)), Err("OWN_FOLDER"));
         let blob = root.join(format!(".ollama/models/blobs/sha256-{}", hex('a')));
-        assert!(pick(&blob, None).is_ok(), "a GGUF needs no .gguf name");
+        assert!(pick(&blob, &[]).is_ok(), "a GGUF needs no .gguf name");
     }
 
     /// By hand, on this computer: `ARI_MODULES=localmodel cargo test --features localmodel --lib
@@ -680,7 +680,7 @@ mod tests {
     fn the_real_stores() {
         let home = home().expect("a home folder");
         let ram = machine::this().ram;
-        let found = scan(&home, None, ram, &mut Headers::new());
+        let found = scan(&home, &[], ram, &mut Headers::new());
         for f in &found {
             println!("{:<40} {:<12} {:?} ctx {:?} {:?}", f.label, f.source.name(), f.reason, f.ctx, f.quant);
         }

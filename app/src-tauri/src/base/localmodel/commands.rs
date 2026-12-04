@@ -49,7 +49,7 @@ pub fn localmodel_status(app: AppHandle) -> Result<Status, IpcError> {
 pub fn localmodel_download(app: AppHandle, id: String) -> Result<Status, IpcError> {
     let (state, ctx) = (state_of(&app)?, runtime_of(&app)?);
     let here = machine::this();
-    let target = state.check_download(&id, &here, machine::free_disk(state.layout.root()))?;
+    let target = state.check_download(&id, &here, machine::free_disk(state.layout.shared_root()))?;
     state.start_download(ctx, target)?;
     Ok(state.status(&here))
 }

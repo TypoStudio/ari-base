@@ -1,5 +1,5 @@
-//! Which model the module runs — one at a time — and which file sits in its own `models/` folder,
-//! kept in `localmodel/state.json` (0600, written whole to a temporary name and renamed).
+//! Which model the module runs — one at a time — and which file this app downloaded into the shared
+//! `models/` folder, kept in this app's `localmodel/state.json` (0600, written whole to a temporary name and renamed).
 //!
 //! Three kinds: `pinned` (a catalog entry, downloaded), `hub` (a Hugging Face file fetched on a
 //! click, downloaded against the size and SHA-256 the API gave for a fixed commit) and `found` (a
@@ -12,10 +12,10 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
 use super::catalog::{self, Model};
-use super::install::Layout;
+use super::install::{self, Layout};
 use super::{hub, machine};
 
-const STATE_FILE: &str = "state.json";
+pub(crate) const STATE_FILE: &str = "state.json";
 const VERSION: u32 = 1;
 const MAX_SLUG: usize = 64;
 const MAX_LABEL: usize = 120;
@@ -217,6 +217,15 @@ pub struct Chosen {
     pub paused: Option<Paused>,
 }
 
+impl Chosen {
+    /// The shared model files this app uses — the selected one, the downloaded one and the one a
+    /// paused download makes — which its marker lists so no other app deletes them.
+    pub fn shared_files(&self) -> Vec<&str> {
+        let paused = self.paused.as_ref().map(|p| &p.target);
+        [self.selected.as_ref(), self.downloaded.as_ref(), paused].into_iter().flatten().filter(|s| s.is_ours()).filter_map(|s| s.file.as_deref()).collect()
+    }
+}
+
 #[derive(Serialize, Deserialize)]
 struct Saved {
     version: u32,
@@ -304,7 +313,12 @@ pub fn save(layout: &Layout, chosen: &Chosen) -> Result<(), String> {
     if written.is_err() {
         let _ = std::fs::remove_file(&temp);
     }
-    written.map_err(|e| format!("내장 모델의 상태를 저장하지 못했습니다: {e}"))
+    written.map_err(|e| format!("내장 모델의 상태를 저장하지 못했습니다: {e}"))?;
+    // The marker follows the state; one that could not be written leaves the state as saved.
+    if let Err(e) = install::write_marker(layout, &chosen.shared_files()) {
+        eprintln!("[localmodel] {e}");
+    }
+    Ok(())
 }
 
 #[cfg(test)]
@@ -330,7 +344,7 @@ mod tests {
     #[test]
     fn the_state_is_saved_owner_only_and_read_back() {
         let dir = tempfile::tempdir().unwrap();
-        let layout = Layout::new(dir.path().join("localmodel"));
+        let layout = Layout::in_dir(dir.path());
         assert_eq!(load(&layout), Chosen::default());
         let chosen = Chosen { selected: Some(found()), downloaded: Some(Selection::pinned(&MODELS[1])), paused: Some(Paused { target: hub(), remote: Some("Qwen3-4B-Q4_K_M.gguf".into()) }) };
         save(&layout, &chosen).unwrap();
@@ -385,7 +399,7 @@ mod tests {
     #[test]
     fn a_tampered_state_is_dropped_not_half_used() {
         let dir = tempfile::tempdir().unwrap();
-        let layout = Layout::new(dir.path().join("localmodel"));
+        let layout = Layout::in_dir(dir.path());
         let kept = |s: Selection| {
             save(&layout, &Chosen { selected: Some(s), downloaded: None, paused: None }).unwrap();
             load(&layout).selected
@@ -433,7 +447,7 @@ mod tests {
     #[test]
     fn a_tampered_paused_record_is_dropped() {
         let dir = tempfile::tempdir().unwrap();
-        let layout = Layout::new(dir.path().join("localmodel"));
+        let layout = Layout::in_dir(dir.path());
         let kept = |p: Paused| {
             save(&layout, &Chosen { paused: Some(p), ..Chosen::default() }).unwrap();
             load(&layout).paused
@@ -459,14 +473,18 @@ mod tests {
     #[test]
     fn an_install_from_before_the_state_file_is_the_pinned_selection() {
         let dir = tempfile::tempdir().unwrap();
-        let layout = Layout::new(dir.path().to_path_buf());
+        let layout = Layout::in_dir(dir.path());
         let e2b = &MODELS[0];
-        std::fs::create_dir_all(layout.model_file(e2b).parent().unwrap()).unwrap();
-        std::fs::File::create(layout.model_file(e2b)).unwrap().set_len(e2b.bytes).unwrap();
+        let old = layout.root().join("models").join(e2b.file);
+        std::fs::create_dir_all(old.parent().unwrap()).unwrap();
+        std::fs::File::create(&old).unwrap().set_len(e2b.bytes).unwrap();
         let chosen = load(&layout);
         assert_eq!(chosen.selected.as_ref().map(|s| (s.kind, s.alias.as_str())), Some((Kind::Pinned, "gemma-4-e2b")));
         assert_eq!(chosen.downloaded, chosen.selected);
         assert!(!layout.root().join(STATE_FILE).exists(), "nothing is written by reading");
+        std::fs::create_dir_all(layout.models_dir()).unwrap();
+        std::fs::rename(&old, layout.model_file(e2b)).unwrap();
+        assert_eq!(load(&layout), Chosen::default(), "a file in the shared folder implies nothing: another app may have put it there");
         assert_eq!(chosen.selected.unwrap().takes_tools(), Some(true), "the catalog's value until the server says");
     }
 }

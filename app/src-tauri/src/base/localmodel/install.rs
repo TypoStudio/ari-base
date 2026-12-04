@@ -1,16 +1,25 @@
-//! Putting the engine and a model on this computer, under the app data folder in a folder only
-//! this user can open:
+//! Putting the engine and a model on this computer, in two folders only this user can open. The
+//! engine and the model files are shared by every Ari app of this user (this template and the apps
+//! made from it, each with its own identifier), so a model one app downloaded is not downloaded again:
 //!
 //! ```text
-//! localmodel/                     0700
-//!   downloads/<archive>.tar.gz    the engine archive while it downloads (`.zip` on Windows); gone once unpacked
+//! <user data folder>/Ari/localmodel/  0700, shared (`SHARED_FOLDER`)
 //!   engine/<tag>/<top folder>/    the unpacked engine, LICENSE and all; moved in whole once unpacked
-//!   models/<file>                 the one downloaded model: a catalog file, or `hub-<16 hex>.gguf`
+//!   models/<file>                 downloaded models: catalog files, or `hub-<16 hex>.gguf`
+//!   users/<app id>.json           the model files each app uses; a file another app lists is not deleted
+//!
+//! <app data folder>/localmodel/   0700, this app's own
+//!   downloads/<archive>.tar.gz    the engine archive while it downloads (`.zip` on Windows); gone once unpacked
+//!   downloads/<file>.part         a model while it downloads; moved into the shared `models/` once checked
 //!   state.json                    which model is selected (`selection`)
 //!   server.pid                    the running server's pid (`server::cleanup_orphan`)
 //!   run/                          the server's own folder: its socket while it runs, its TMPDIR —
 //!                                 the one place it may write (`server::SANDBOX_PROFILE`)
 //! ```
+//!
+//! Each app keeps one downloaded model, but deletes a shared file only when no other app's
+//! `users/` marker names it, and goes on when a file cannot be deleted (on Windows, one another
+//! app's server has open). An unreadable marker deletes nothing.
 //!
 //! Size and SHA-256 are matched against the catalog — or, for a hub file, against what Hugging
 //! Face's API reported for a fixed commit — as the files download (`download::fetch`). At launch,
@@ -28,10 +37,13 @@
 //! drive or a root, and the same cap. The folder's access is the app data folder's, which is this
 //! user's; no zone mark is written, so no "downloaded from the internet" flag comes in either.
 
+use std::collections::HashSet;
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, BufReader};
 use std::path::{Component, Path, PathBuf};
 use std::sync::atomic::AtomicBool;
+
+use serde::{Deserialize, Serialize};
 
 use crate::download::{self, DownloadError, Pin};
 use crate::storage::create_private_dir;
@@ -43,24 +55,47 @@ const MAX_UNPACKED_BYTES: u64 = 512 << 20;
 /// llama.cpp's licence at the pinned tag. Its Windows zip leaves it out; the module puts it beside
 /// the binaries, as the macOS archive has it.
 const ENGINE_LICENSE: &str = include_str!("llama-cpp-LICENSE");
+/// The shared folder, under the OS's per-user data folder: `%APPDATA%\Ari\localmodel` on
+/// Windows, `~/Library/Application Support/Ari/localmodel` on macOS, `~/.local/share/Ari/localmodel`
+/// on Linux.
+pub const SHARED_FOLDER: [&str; 2] = ["Ari", "localmodel"];
+/// More than any marker an app writes.
+const MAX_MARKER_BYTES: u64 = 64 << 10;
+const MARKER_VERSION: u32 = 1;
 
-/// The module's folder.
+/// The module's two folders — the shared one (engine, models, markers) and this app's own (state,
+/// partial downloads, the server's run folder) — and the app's identifier, which names its marker.
 #[derive(Clone)]
 pub struct Layout {
-    root: PathBuf,
+    shared: PathBuf,
+    own: PathBuf,
+    app: String,
 }
 
 impl Layout {
-    pub fn new(root: PathBuf) -> Self {
-        Layout { root }
+    /// `shared`: the folder every Ari app uses; `own`: this app's; `app`: its identifier.
+    pub fn new(shared: PathBuf, own: PathBuf, app: &str) -> Self {
+        Layout { shared, own, app: marker_name(app) }
     }
 
+    /// Both folders under `dir`, for an app called `test.app`.
+    #[cfg(test)]
+    pub fn in_dir(dir: &Path) -> Self {
+        Layout::new(dir.join("shared"), dir.join("app"), "test.app")
+    }
+
+    /// This app's folder.
     pub fn root(&self) -> &Path {
-        &self.root
+        &self.own
+    }
+
+    /// The folder every Ari app shares.
+    pub fn shared_root(&self) -> &Path {
+        &self.shared
     }
 
     fn engines(&self) -> PathBuf {
-        self.root.join("engine")
+        self.shared.join("engine")
     }
 
     /// Where the engine runs: `llama-server` with its libraries and LICENSE beside it.
@@ -72,42 +107,299 @@ impl Layout {
         self.engine_home().join(ENGINE.binary)
     }
 
-    /// The one model file the module downloaded (a catalog or hub one) goes here.
+    /// Downloaded model files (catalog and hub ones), shared by every Ari app.
     pub fn models_dir(&self) -> PathBuf {
-        self.root.join("models")
+        self.shared.join("models")
     }
 
     pub fn model_file(&self, model: &Model) -> PathBuf {
         self.models_dir().join(model.file)
     }
 
-    fn downloads(&self) -> PathBuf {
-        self.root.join("downloads")
+    /// The apps' markers: `<app id>.json`, the model files each uses.
+    fn users_dir(&self) -> PathBuf {
+        self.shared.join("users")
+    }
+
+    fn marker(&self) -> PathBuf {
+        self.users_dir().join(format!("{}.json", self.app))
+    }
+
+    /// This app's downloads while they come: the engine archive, and a model before it moves to
+    /// the shared `models/`.
+    pub fn downloads(&self) -> PathBuf {
+        self.own.join("downloads")
+    }
+
+    /// Where model `file`'s download keeps its bytes until they are all there and checked.
+    pub fn partial(&self, file: &str) -> PathBuf {
+        download::part_of(&self.downloads().join(file))
     }
 
     /// The running server's own folder: its socket and temporary files, and the only place under
-    /// the module's folder it may write.
+    /// the module's folders it may write.
     pub fn run_dir(&self) -> PathBuf {
-        self.root.join("run")
+        self.own.join("run")
     }
 
     pub fn pidfile(&self) -> PathBuf {
-        self.root.join("server.pid")
+        self.own.join("server.pid")
     }
 
     pub fn engine_installed(&self) -> bool {
         is_file(&self.engine_bin())
     }
 
-    /// The installed model: a catalog file of the catalog's size.
+    /// The engine binary in this app's own folder from before the shared one, when it is there: a
+    /// server a run that died left may still run it.
+    pub fn old_engine_bin(&self) -> Option<PathBuf> {
+        Some(self.own.join("engine").join(ENGINE.tag).join(ENGINE.dir).join(ENGINE.binary)).filter(|p| is_file(p))
+    }
+
+    /// The model folder of this app's own from before the shared folder; [`migrate`] empties it.
+    fn old_models_dir(&self) -> PathBuf {
+        self.own.join("models")
+    }
+
+    /// A catalog file of the catalog's size in this app's old `models/`: what an install from
+    /// before `state.json` implies. A file in the shared folder implies nothing — another app may
+    /// have put it there.
     pub fn installed_model(&self) -> Option<&'static Model> {
-        MODELS.iter().find(|m| fs::symlink_metadata(self.model_file(m)).is_ok_and(|md| md.is_file() && md.len() == m.bytes))
+        MODELS.iter().find(|m| has_size(&self.old_models_dir().join(m.file), m.bytes))
     }
 }
 
 /// A regular file, not a link.
 fn is_file(path: &Path) -> bool {
     fs::symlink_metadata(path).is_ok_and(|md| md.is_file())
+}
+
+/// A regular file of `bytes` bytes.
+fn has_size(path: &Path, bytes: u64) -> bool {
+    fs::symlink_metadata(path).is_ok_and(|md| md.is_file() && md.len() == bytes)
+}
+
+/// An app identifier as a file name: `[A-Za-z0-9._-]`, anything else `_`, no leading dot, at most
+/// 128 characters; `app` when nothing is left.
+fn marker_name(id: &str) -> String {
+    let name: String = id
+        .chars()
+        .map(|c| if c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-') { c } else { '_' })
+        .skip_while(|c| *c == '.')
+        .take(128)
+        .collect();
+    if name.is_empty() { "app".into() } else { name }
+}
+
+/// What a marker holds.
+#[derive(Serialize, Deserialize)]
+struct Marker {
+    version: u32,
+    models: Vec<String>,
+}
+
+/// Writes this app's marker: the shared model files it uses (`files`). Written whole to a
+/// temporary name and renamed.
+pub fn write_marker(layout: &Layout, files: &[&str]) -> Result<(), String> {
+    use std::io::Write;
+    let users = layout.users_dir();
+    create_private_dir(&users).map_err(|e| e.to_string())?;
+    let mut models: Vec<String> = files.iter().map(|f| f.to_string()).collect();
+    models.sort();
+    models.dedup();
+    let bytes = serde_json::to_vec_pretty(&Marker { version: MARKER_VERSION, models }).map_err(|e| e.to_string())?;
+    let temp = users.join(format!(".{}.{}", layout.app, uuid::Uuid::new_v4()));
+    let written = new_file(&temp, false)
+        .and_then(|mut f| f.write_all(&bytes).and_then(|()| f.sync_all()))
+        .and_then(|()| fs::rename(&temp, layout.marker()));
+    if written.is_err() {
+        let _ = fs::remove_file(&temp);
+    }
+    written.map_err(|e| format!("내장 모델의 사용 표시를 쓰지 못했습니다: {e}"))
+}
+
+/// The model files other apps' markers name; `None` when one cannot be read, so nothing is deleted.
+fn used_by_others(layout: &Layout) -> Option<HashSet<String>> {
+    let mut used = HashSet::new();
+    let entries = match fs::read_dir(layout.users_dir()) {
+        Ok(entries) => entries,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Some(used),
+        Err(_) => return None,
+    };
+    let own = format!("{}.json", layout.app);
+    for entry in entries {
+        let name = entry.ok()?.file_name().to_string_lossy().into_owned();
+        // A marker being written, or not a marker.
+        if name.starts_with('.') || !name.ends_with(".json") || name == own {
+            continue;
+        }
+        let path = layout.users_dir().join(&name);
+        let md = fs::symlink_metadata(&path).ok()?;
+        if !md.is_file() || md.len() > MAX_MARKER_BYTES {
+            return None;
+        }
+        let marker: Marker = serde_json::from_slice(&fs::read(&path).ok()?).ok()?;
+        if marker.version != MARKER_VERSION {
+            return None;
+        }
+        used.extend(marker.models);
+    }
+    Some(used)
+}
+
+/// A model file name in the shared `models/`: not a temporary or partial file.
+fn is_model_name(name: &str) -> bool {
+    !name.starts_with('.') && !name.ends_with(".part")
+}
+
+/// Deletes the shared model files `doomed` picks, but none another app's marker names, and none
+/// when a marker cannot be read. A file that cannot be deleted stays (on Windows, one a server has
+/// open), and the rest go on.
+fn remove_unused(layout: &Layout, doomed: impl Fn(&str) -> bool) -> Result<(), String> {
+    let entries = match fs::read_dir(layout.models_dir()) {
+        Ok(entries) => entries,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(()),
+        Err(e) => return Err(e.to_string()),
+    };
+    let names: Vec<String> = entries.flatten().map(|e| e.file_name().to_string_lossy().into_owned()).filter(|n| is_model_name(n) && doomed(n)).collect();
+    if names.is_empty() {
+        return Ok(());
+    }
+    let Some(used) = used_by_others(layout) else {
+        eprintln!("[localmodel] 다른 앱의 사용 표시를 읽지 못해 모델 파일을 지우지 않습니다");
+        return Ok(());
+    };
+    for name in names.iter().filter(|n| !used.contains(*n)) {
+        if let Err(e) = fs::remove_file(layout.models_dir().join(name)) {
+            eprintln!("[localmodel] 모델 파일 {name} 을 지우지 못했습니다: {e}");
+        }
+    }
+    Ok(())
+}
+
+/// Moves `from` to `to`: a rename, else (another volume) a copy under a temporary name, renamed,
+/// and `from` deleted.
+fn move_file(from: &Path, to: &Path) -> io::Result<()> {
+    if fs::rename(from, to).is_ok() {
+        return Ok(());
+    }
+    let name = to.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+    let temp = to.with_file_name(format!(".{name}.{}", uuid::Uuid::new_v4()));
+    let copied = (|| {
+        let mut out = new_file(&temp, false)?;
+        io::copy(&mut File::open(from)?, &mut out)?;
+        out.sync_all()?;
+        drop(out);
+        fs::rename(&temp, to)
+    })();
+    if copied.is_err() {
+        let _ = fs::remove_file(&temp);
+    }
+    copied?;
+    fs::remove_file(from)
+}
+
+/// Moves a folder `from` to `to`: a rename, else a copy of its tree and `from` deleted.
+fn move_dir(from: &Path, to: &Path) -> io::Result<()> {
+    if fs::rename(from, to).is_ok() {
+        return Ok(());
+    }
+    let temp = to.with_file_name(format!(".move-{}", uuid::Uuid::new_v4()));
+    let copied = copy_tree(from, &temp).and_then(|()| fs::rename(&temp, to));
+    if copied.is_err() {
+        let _ = fs::remove_dir_all(&temp);
+    }
+    copied?;
+    fs::remove_dir_all(from)
+}
+
+fn copy_tree(from: &Path, to: &Path) -> io::Result<()> {
+    create_private_dir(to)?;
+    for entry in fs::read_dir(from)? {
+        let entry = entry?;
+        let kind = entry.file_type()?;
+        let dest = to.join(entry.file_name());
+        if kind.is_dir() {
+            copy_tree(&entry.path(), &dest)?;
+        } else if kind.is_symlink() {
+            symlink(&fs::read_link(entry.path())?, &dest)?;
+        } else {
+            #[cfg(unix)]
+            let exec = std::os::unix::fs::PermissionsExt::mode(&entry.metadata()?.permissions()) & 0o111 != 0;
+            #[cfg(not(unix))]
+            let exec = false;
+            io::copy(&mut File::open(entry.path())?, &mut new_file(&dest, exec)?)?;
+        }
+    }
+    Ok(())
+}
+
+/// At launch, before the state is read: what this app kept in its own folder before the shared
+/// one moves there — model files the shared folder lacks (one it has already is dropped), the
+/// pinned tag's engine, and a model's `.part` into `downloads/` — and the emptied folders go. A
+/// `state.json` is written first when only an install from before it implies the selection. Best
+/// effort: a step that fails is logged and the launch goes on.
+pub fn migrate(layout: &Layout) {
+    let log = |what: &str, e: &dyn std::fmt::Display| eprintln!("[localmodel] {what}: {e}");
+    let old_models = layout.old_models_dir();
+    if old_models.is_dir() {
+        let chosen = super::selection::load(layout);
+        if !layout.root().join(super::selection::STATE_FILE).exists() && chosen != super::selection::Chosen::default() {
+            if let Err(e) = super::selection::save(layout, &chosen) {
+                log("예전 설치의 선택을 저장하지 못했습니다", &e);
+            }
+        }
+        // The marker first, so no other app deletes a file as it arrives.
+        if let Err(e) = write_marker(layout, &chosen.shared_files()) {
+            log("사용 표시", &e);
+        }
+        for entry in fs::read_dir(&old_models).into_iter().flatten().flatten() {
+            let name = entry.file_name().to_string_lossy().into_owned();
+            let from = entry.path();
+            if !entry.file_type().is_ok_and(|t| t.is_file()) {
+                continue;
+            }
+            let moved = if let Some(file) = name.strip_suffix(".part") {
+                let to = layout.partial(file);
+                create_private_dir(&layout.downloads()).and_then(|()| if to.exists() { fs::remove_file(&from) } else { move_file(&from, &to) })
+            } else if name.starts_with('.') {
+                fs::remove_file(&from)
+            } else {
+                let to = layout.models_dir().join(&name);
+                let size = entry.metadata().map(|md| md.len()).unwrap_or(0);
+                create_private_dir(&layout.models_dir()).and_then(|()| match fs::symlink_metadata(&to) {
+                    Ok(md) if md.is_file() && md.len() == size => fs::remove_file(&from),
+                    Ok(_) => Err(io::Error::other("공유 폴더에 크기가 다른 같은 이름의 파일이 있습니다")),
+                    Err(_) => move_file(&from, &to),
+                })
+            };
+            if let Err(e) = moved {
+                log(&format!("예전 모델 파일 {name} 을 옮기지 못했습니다"), &e);
+            }
+        }
+        let _ = fs::remove_dir(&old_models);
+    }
+    let old_engines = layout.root().join("engine");
+    if old_engines.is_dir() {
+        let old = old_engines.join(ENGINE.tag);
+        let placed = if layout.engine_installed() || !is_file(&old.join(ENGINE.dir).join(ENGINE.binary)) {
+            Ok(())
+        } else {
+            let target = layout.engines().join(ENGINE.tag);
+            create_private_dir(&layout.engines())
+                .and_then(|()| remove_dir_if_present(&target).map_err(io::Error::other))
+                .and_then(|()| move_dir(&old, &target))
+        };
+        match placed {
+            // Engines of other tags were only ever this app's.
+            Ok(()) => {
+                if let Err(e) = fs::remove_dir_all(&old_engines) {
+                    log("예전 엔진 폴더를 지우지 못했습니다", &e);
+                }
+            }
+            Err(e) => log("예전 엔진을 옮기지 못했습니다", &e),
+        }
+    }
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -130,8 +422,8 @@ fn failed(e: impl std::fmt::Display) -> InstallError {
     InstallError::Failed(e.to_string())
 }
 
-/// Downloads the engine into `engine/<tag>/`; nothing when it is there already. Engines of other
-/// tags go once this one is in.
+/// Downloads the engine into the shared `engine/<tag>/`; nothing when it is there already. Engines
+/// of other tags stay: another Ari app may pin another tag.
 pub async fn engine(
     client: &reqwest::Client,
     pin: &Pin<'_>,
@@ -153,12 +445,14 @@ pub async fn engine(
     placed.map_err(InstallError::Failed)
 }
 
-/// Unpacks the archive into `engine/.staging` and, when it holds the engine, renames that to
-/// `engine/<tag>`.
+/// Unpacks the archive into `engine/.staging-<uuid>` (one per attempt: another app may be
+/// unpacking too) and, when it holds the engine, renames that to `engine/<tag>` — unless another
+/// app put the engine there meanwhile, when this copy goes.
 fn place(archive: &Path, engines: &Path) -> Result<(), String> {
-    let staging = engines.join(".staging");
-    remove_dir_if_present(&staging)?;
+    let staging = engines.join(format!(".staging-{}", uuid::Uuid::new_v4()));
     create_private_dir(&staging).map_err(|e| e.to_string())?;
+    let target = engines.join(ENGINE.tag);
+    let there = || is_file(&target.join(ENGINE.dir).join(ENGINE.binary));
     let unpacked = match ENGINE.packing {
         Packing::TarGz => unpack(archive, &staging, ENGINE.dir, MAX_UNPACKED_BYTES),
         Packing::Zip => unpack_zip(archive, &staging.join(ENGINE.dir), MAX_UNPACKED_BYTES).and_then(|()| {
@@ -173,21 +467,19 @@ fn place(archive: &Path, engines: &Path) -> Result<(), String> {
         if !is_file(&staging.join(ENGINE.dir).join(ENGINE.binary)) {
             return Err(format!("엔진 묶음에 {} 가 없습니다", ENGINE.binary));
         }
-        // A folder of that name without the binary (half removed by hand, say) goes.
-        let target = engines.join(ENGINE.tag);
-        remove_dir_if_present(&target)?;
-        fs::rename(&staging, &target).map_err(|e| e.to_string())
-    });
-    if result.is_err() {
-        let _ = fs::remove_dir_all(&staging);
-        return result;
-    }
-    for entry in fs::read_dir(engines).map_err(|e| e.to_string())?.flatten() {
-        if entry.file_name() != ENGINE.tag {
-            let _ = fs::remove_dir_all(entry.path());
+        if there() {
+            return Ok(());
         }
-    }
-    Ok(())
+        // A folder of that name without the binary (half removed by hand, say) goes.
+        remove_dir_if_present(&target)?;
+        match fs::rename(&staging, &target) {
+            Err(_) if there() => Ok(()),
+            moved => moved.map_err(|e| e.to_string()),
+        }
+    });
+    // Gone already when it was renamed into place.
+    let _ = fs::remove_dir_all(&staging);
+    result
 }
 
 fn remove_dir_if_present(path: &Path) -> Result<(), String> {
@@ -349,7 +641,9 @@ fn relative(name: &str) -> Option<PathBuf> {
     (!out.as_os_str().is_empty() && !name.starts_with(['/', '\\'])).then_some(out)
 }
 
-/// Downloads a model to `models/<file>`, unless it is there already at its pinned size. Other
+/// Puts a model at the shared `models/<file>`: nothing to fetch when it is there already at its
+/// pinned size (another Ari app has it), and this app's partial download of it goes. Else it is
+/// downloaded into this app's `downloads/` (resuming a `.part`) and, once checked, moved in. Other
 /// model files stay until [`keep_only`].
 pub async fn model(
     client: &reqwest::Client,
@@ -359,29 +653,30 @@ pub async fn model(
     cancel: &AtomicBool,
     progress: &mut (dyn FnMut(u64, u64) + Send),
 ) -> Result<(), InstallError> {
-    let models = layout.models_dir();
-    create_private_dir(&models).map_err(failed)?;
-    let dest = models.join(file);
-    if !fs::symlink_metadata(&dest).is_ok_and(|md| md.is_file() && md.len() == pin.bytes) {
-        download::fetch(client, pin, &dest, cancel, progress).await?;
+    let dest = layout.models_dir().join(file);
+    let staged = layout.downloads().join(file);
+    if has_size(&dest, pin.bytes) {
+        let _ = fs::remove_file(layout.partial(file));
+        let _ = fs::remove_file(&staged);
+        return Ok(());
     }
-    Ok(())
+    create_private_dir(&layout.downloads()).map_err(failed)?;
+    // A file checked and renamed from its `.part` by an earlier run that stopped before the move.
+    if !has_size(&staged, pin.bytes) {
+        download::fetch(client, pin, &staged, cancel, progress).await?;
+    }
+    create_private_dir(&layout.models_dir()).map_err(failed)?;
+    tokio::task::spawn_blocking(move || move_file(&staged, &dest)).await.map_err(failed)?.map_err(failed)
 }
 
-/// Removes every model file but `file`, other models' `.part`s included: one model is installed.
+/// Removes every shared model file but `file` that no other app uses: this app keeps one model.
 pub fn keep_only(layout: &Layout, file: &str) -> Result<(), String> {
-    for entry in fs::read_dir(layout.models_dir()).map_err(|e| e.to_string())? {
-        let entry = entry.map_err(|e| e.to_string())?;
-        if entry.file_name() != file {
-            fs::remove_file(entry.path()).map_err(|e| e.to_string())?;
-        }
-    }
-    Ok(())
+    remove_unused(layout, |name| name != file)
 }
 
-/// Removes every model file. The engine stays.
+/// Removes every shared model file no other app uses. The engine stays.
 pub fn remove_models(layout: &Layout) -> Result<(), String> {
-    remove_dir_if_present(&layout.models_dir())
+    remove_unused(layout, |_| true)
 }
 
 #[cfg(test)]
@@ -637,16 +932,22 @@ mod tests {
         engine(&download::client().unwrap(), &pin, layout, &AtomicBool::new(false), &mut |_, _| {}).await
     }
 
+    /// No unpacking folder is left in the shared `engine/`.
+    fn no_staging(layout: &Layout) -> bool {
+        fs::read_dir(layout.engines()).into_iter().flatten().flatten().all(|e| !e.file_name().to_string_lossy().starts_with(".staging"))
+    }
+
     #[tokio::test]
     async fn the_engine_is_downloaded_checked_and_moved_in_whole() {
         let dir = tempfile::tempdir().unwrap();
-        let layout = Layout::new(dir.path().join("localmodel"));
+        let layout = Layout::in_dir(dir.path());
         let archive = good();
         let base = serve(archive.clone()).await;
         install_engine(&layout, &format!("{base}/e.tar.gz"), &archive).await.unwrap();
         assert!(layout.engine_installed());
         assert!(layout.engine_home().join("LICENSE").is_file());
-        assert!(!layout.engines().join(".staging").exists());
+        assert!(layout.engine_home().starts_with(layout.shared_root()), "in the shared folder");
+        assert!(no_staging(&layout));
         assert_eq!(fs::read_dir(layout.downloads()).unwrap().count(), 0, "the archive goes once it is unpacked");
         #[cfg(unix)]
         assert_eq!(mode(layout.root()), 0o700);
@@ -655,30 +956,46 @@ mod tests {
         install_engine(&layout, "http://127.0.0.1:9/never", &archive).await.unwrap();
     }
 
+    /// Another Ari app may pin another tag: its engine stays.
     #[tokio::test]
-    async fn an_engine_of_another_tag_goes_once_this_one_is_in() {
+    async fn an_engine_of_another_tag_is_left_alone() {
         let dir = tempfile::tempdir().unwrap();
-        let layout = Layout::new(dir.path().join("localmodel"));
+        let layout = Layout::in_dir(dir.path());
         let old = layout.engines().join("b1");
         fs::create_dir_all(old.join("llama-b1")).unwrap();
         fs::write(old.join("llama-b1/llama-server"), "old").unwrap();
         let archive = good();
         let base = serve(archive.clone()).await;
         install_engine(&layout, &format!("{base}/e.tar.gz"), &archive).await.unwrap();
-        let left: Vec<_> = fs::read_dir(layout.engines()).unwrap().map(|e| e.unwrap().file_name()).collect();
-        assert_eq!(left, vec![std::ffi::OsString::from(ENGINE.tag)]);
+        let mut left: Vec<_> = fs::read_dir(layout.engines()).unwrap().map(|e| e.unwrap().file_name()).collect();
+        left.sort();
+        assert_eq!(left, vec![std::ffi::OsString::from("b1"), std::ffi::OsString::from(ENGINE.tag)]);
+        assert_eq!(fs::read(old.join("llama-b1/llama-server")).unwrap(), b"old");
+    }
+
+    /// Another app put the engine in while this one downloaded: this copy goes, and that one stays.
+    #[test]
+    fn an_engine_another_app_put_in_meanwhile_is_kept() {
+        let dir = tempfile::tempdir().unwrap();
+        let layout = Layout::in_dir(dir.path());
+        fs::create_dir_all(layout.engine_home()).unwrap();
+        fs::write(layout.engine_bin(), "theirs").unwrap();
+        let archive = write(dir.path(), &good());
+        place(&archive, &layout.engines()).unwrap();
+        assert_eq!(fs::read(layout.engine_bin()).unwrap(), b"theirs");
+        assert!(no_staging(&layout));
     }
 
     #[tokio::test]
     async fn an_archive_without_the_engine_or_with_a_wrong_hash_installs_nothing() {
         let dir = tempfile::tempdir().unwrap();
-        let layout = Layout::new(dir.path().join("localmodel"));
+        let layout = Layout::in_dir(dir.path());
         let empty = without_the_engine();
         let base = serve(empty.clone()).await;
         let err = install_engine(&layout, &format!("{base}/e.tar.gz"), &empty).await.unwrap_err();
         assert!(matches!(&err, InstallError::Failed(m) if m.contains("llama-server")), "{err:?}");
         assert!(!layout.engine_installed() && !layout.engines().join(ENGINE.tag).exists());
-        assert!(!layout.engines().join(".staging").exists());
+        assert!(no_staging(&layout));
 
         let archive = good();
         let base = serve(archive.clone()).await;
@@ -691,7 +1008,7 @@ mod tests {
     #[tokio::test]
     async fn a_new_model_replaces_the_old_one_only_once_it_is_verified() {
         let dir = tempfile::tempdir().unwrap();
-        let layout = Layout::new(dir.path().join("localmodel"));
+        let layout = Layout::in_dir(dir.path());
         let client = download::client().unwrap();
         let never = AtomicBool::new(false);
         let (a, b) = (vec![1u8; 1000], vec![2u8; 2000]);
@@ -699,6 +1016,7 @@ mod tests {
         let pin_a = Pin { url: &format!("{base_a}/a"), bytes: 1000, sha256: Some(&sha(&a)) };
         model(&client, &pin_a, &layout, "a.gguf", &never, &mut |_, _| {}).await.unwrap();
         assert_eq!(fs::read(layout.models_dir().join("a.gguf")).unwrap(), a);
+        assert_eq!(fs::read_dir(layout.downloads()).unwrap().count(), 0, "moved out of this app's downloads");
         #[cfg(unix)]
         assert_eq!(mode(&layout.models_dir().join("a.gguf")), 0o600);
 
@@ -706,6 +1024,7 @@ mod tests {
         let wrong = Pin { url: &format!("{base_b}/b"), bytes: 2000, sha256: Some(&"0".repeat(64)) };
         assert!(model(&client, &wrong, &layout, "b.gguf", &never, &mut |_, _| {}).await.is_err());
         assert!(layout.models_dir().join("a.gguf").exists());
+        assert!(!layout.models_dir().join("b.gguf").exists() && !layout.models_dir().join("b.gguf.part").exists());
 
         let pin_b = Pin { url: &format!("{base_b}/b"), bytes: 2000, sha256: Some(&sha(&b)) };
         model(&client, &pin_b, &layout, "b.gguf", &never, &mut |_, _| {}).await.unwrap();
@@ -715,16 +1034,109 @@ mod tests {
         assert_eq!(left, vec![std::ffi::OsString::from("b.gguf")]);
 
         remove_models(&layout).unwrap();
-        assert!(!layout.models_dir().exists());
+        assert_eq!(fs::read_dir(layout.models_dir()).unwrap().count(), 0);
+    }
+
+    /// A file another Ari app downloaded is used as it is: nothing is fetched, and this app's
+    /// partial download of it goes.
+    #[tokio::test]
+    async fn a_model_in_the_shared_folder_is_not_downloaded_again() {
+        let dir = tempfile::tempdir().unwrap();
+        let layout = Layout::in_dir(dir.path());
+        fs::create_dir_all(layout.models_dir()).unwrap();
+        fs::write(layout.models_dir().join("a.gguf"), [1u8; 1000]).unwrap();
+        fs::create_dir_all(layout.downloads()).unwrap();
+        fs::write(layout.partial("a.gguf"), [1u8; 10]).unwrap();
+        let pin = Pin { url: "http://127.0.0.1:9/never", bytes: 1000, sha256: Some(&"0".repeat(64)) };
+        model(&download::client().unwrap(), &pin, &layout, "a.gguf", &AtomicBool::new(false), &mut |_, _| {}).await.unwrap();
+        assert_eq!(fs::read(layout.models_dir().join("a.gguf")).unwrap(), vec![1u8; 1000]);
+        assert!(!layout.partial("a.gguf").exists());
+    }
+
+    fn put(layout: &Layout, names: &[&str]) {
+        fs::create_dir_all(layout.models_dir()).unwrap();
+        for name in names {
+            fs::write(layout.models_dir().join(name), "m").unwrap();
+        }
+    }
+
+    fn left(layout: &Layout) -> Vec<String> {
+        let mut names: Vec<String> = fs::read_dir(layout.models_dir()).unwrap().map(|e| e.unwrap().file_name().to_string_lossy().into_owned()).collect();
+        names.sort();
+        names
+    }
+
+    /// A shared file another app's marker names is not deleted; this app's own marker protects
+    /// nothing from itself; an unreadable marker deletes nothing.
+    #[test]
+    fn a_file_another_app_uses_survives_keep_only_and_remove_models() {
+        let dir = tempfile::tempdir().unwrap();
+        let ours = Layout::in_dir(dir.path());
+        let theirs = Layout::new(ours.shared_root().to_path_buf(), dir.path().join("deck"), "com.example.deck");
+        write_marker(&theirs, &["theirs.gguf"]).unwrap();
+        write_marker(&ours, &["mine.gguf", "old.gguf"]).unwrap();
+        put(&ours, &["mine.gguf", "old.gguf", "theirs.gguf", "orphan.gguf"]);
+
+        keep_only(&ours, "mine.gguf").unwrap();
+        assert_eq!(left(&ours), ["mine.gguf", "theirs.gguf"]);
+        remove_models(&ours).unwrap();
+        assert_eq!(left(&ours), ["theirs.gguf"]);
+        remove_models(&theirs).unwrap();
+        assert_eq!(left(&ours), Vec::<String>::new(), "no other app uses it");
+
+        put(&ours, &["mine.gguf"]);
+        fs::write(ours.users_dir().join("broken.json"), "{ not json").unwrap();
+        remove_models(&ours).unwrap();
+        assert_eq!(left(&ours), ["mine.gguf"], "an unreadable marker deletes nothing");
+    }
+
+    #[test]
+    fn an_app_identifier_is_a_plain_file_name() {
+        assert_eq!(marker_name("org.example.app-1"), "org.example.app-1");
+        assert_eq!(marker_name("../a/b:c"), "_a_b_c");
+        assert_eq!(marker_name(".."), "app");
+        assert_eq!(marker_name(&"a".repeat(300)).len(), 128);
+    }
+
+    /// What this app kept in its own folder before the shared one moves there; a file the shared
+    /// folder has already is dropped; the emptied folders go.
+    #[test]
+    fn migration_moves_an_old_model_and_the_engine_into_the_shared_folder() {
+        let dir = tempfile::tempdir().unwrap();
+        let layout = Layout::in_dir(dir.path());
+        let old_models = layout.root().join("models");
+        fs::create_dir_all(&old_models).unwrap();
+        fs::write(old_models.join("a.gguf"), "aaa").unwrap();
+        fs::write(old_models.join("b.gguf"), "bbb").unwrap();
+        fs::write(old_models.join("c.gguf.part"), "cc").unwrap();
+        put(&layout, &["b.gguf"]);
+        fs::write(layout.models_dir().join("b.gguf"), "BBB").unwrap();
+        let old_engine = layout.root().join("engine").join(ENGINE.tag).join(ENGINE.dir);
+        fs::create_dir_all(&old_engine).unwrap();
+        fs::write(old_engine.join(ENGINE.binary), "engine").unwrap();
+        fs::create_dir_all(layout.root().join("engine").join("b1")).unwrap();
+
+        migrate(&layout);
+        assert_eq!(left(&layout), ["a.gguf", "b.gguf"]);
+        assert_eq!(fs::read(layout.models_dir().join("a.gguf")).unwrap(), b"aaa");
+        assert_eq!(fs::read(layout.models_dir().join("b.gguf")).unwrap(), b"BBB", "the shared one stays");
+        assert_eq!(fs::read(layout.partial("c.gguf")).unwrap(), b"cc", "a partial download is this app's");
+        assert!(!old_models.exists() && !layout.root().join("engine").exists());
+        assert_eq!(fs::read(layout.engine_bin()).unwrap(), b"engine");
+        assert!(!layout.root().join("state.json").exists(), "no catalog file: nothing implied");
+
+        migrate(&layout);
+        assert_eq!(left(&layout), ["a.gguf", "b.gguf"], "a second launch changes nothing");
     }
 
     #[test]
     fn only_a_catalog_file_at_its_pinned_size_is_installed() {
         let dir = tempfile::tempdir().unwrap();
-        let layout = Layout::new(dir.path().to_path_buf());
-        fs::create_dir(layout.models_dir()).unwrap();
+        let layout = Layout::in_dir(dir.path());
+        let old = layout.root().join("models");
+        fs::create_dir_all(&old).unwrap();
         let e2b = &MODELS[0];
-        let file = File::create(layout.model_file(e2b)).unwrap();
+        let file = File::create(old.join(e2b.file)).unwrap();
         file.set_len(e2b.bytes - 1).unwrap();
         assert!(layout.installed_model().is_none());
         file.set_len(e2b.bytes).unwrap();
@@ -737,7 +1149,7 @@ mod tests {
     #[ignore]
     async fn the_real_engine_installs() {
         let dir = tempfile::tempdir().unwrap();
-        let layout = Layout::new(dir.path().join("localmodel"));
+        let layout = Layout::in_dir(dir.path());
         engine(&download::client().unwrap(), &ENGINE.pin(), &layout, &AtomicBool::new(false), &mut |_, _| {})
             .await
             .unwrap();

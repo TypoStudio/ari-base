@@ -459,8 +459,8 @@ export function LocalModel({ api, onChanged }: { api: AppApi; onChanged?: () => 
         description={
           ours
             ? w(
-                '모델 파일을 지웁니다. 다시 쓰려면 다시 내려받아야 합니다.',
-                'The model file is deleted. You would have to download it again.',
+                '다른 Ari 앱이 쓰지 않으면 모델 파일을 지웁니다. 다시 쓰려면 다시 내려받아야 합니다.',
+                'The model file is deleted unless another Ari app uses it. You would have to download it again.',
               )
             : w(
                 '이 앱에서만 잊습니다 — 파일은 그대로 둡니다.',
@@ -497,8 +497,8 @@ export function LocalModel({ api, onChanged }: { api: AppApi; onChanged?: () => 
           drops(replacing) && w(`받다 만 ${paused?.label ?? ''} 내려받기는 지워집니다.`, `The paused download of ${paused?.label ?? ''} is discarded.`),
           replaces(replacing) &&
             w(
-              `이 앱은 내려받은 모델을 하나만 둡니다. ${v?.downloaded?.label ?? ''} 파일이 지워지고 새 모델을 내려받습니다.`,
-              `This app keeps one downloaded model. ${v?.downloaded?.label ?? ''} is deleted and the new one is downloaded.`,
+              `이 앱은 내려받은 모델을 하나만 둡니다. 다른 Ari 앱이 쓰지 않으면 ${v?.downloaded?.label ?? ''} 파일이 지워지고, 새 모델을 내려받습니다.`,
+              `This app keeps one downloaded model. ${v?.downloaded?.label ?? ''} is deleted unless another Ari app uses it, and the new one is downloaded.`,
             ),
         ]
           .filter(Boolean)

@@ -4,7 +4,8 @@
 //! `runtime::managed_http`. Off by default; it needs no other module.
 //!
 //! One model is selected at a time (`selection`), of three kinds: a catalog entry (`catalog`) or a
-//! Hugging Face file from the live list (`hub`), downloaded into the module's folder (`install`),
+//! Hugging Face file from the live list (`hub`), downloaded into the folder every Ari app of this
+//! user shares (`install`),
 //! or a GGUF another program keeps on this computer or the user picked (`found`), run where it is.
 //! The settings window asks (`commands`); when a model is selected this module writes the one
 //! runner record of type `localmodel` — the placeholder address, no key, the selection's alias as
@@ -119,7 +120,7 @@ pub struct Status {
     pub engine: EngineView,
     pub models: Vec<ModelView>,
     pub selected: Option<SelectedView>,
-    /// The one file in the module's `models/` folder.
+    /// This app's one downloaded file, in the shared `models/` folder.
     pub downloaded: Option<DownloadedView>,
     /// A download stopped part-way, while no download runs.
     pub paused: Option<PausedView>,
@@ -276,12 +277,11 @@ impl LocalModel {
         }
     }
 
-    /// What `file`'s `.part` in `models/` holds: one `stat`.
+    /// What `file`'s `.part` in this app's `downloads/` holds: one `stat`.
     /// The kept bytes of a download of `total` bytes. A part longer than that is not kept: the
     /// download deletes it and starts over, so it counts as nothing here.
     fn part_bytes(&self, file: Option<&str>, total: u64) -> u64 {
-        let part = |f: &str| crate::download::part_of(&self.layout.models_dir().join(f));
-        file.and_then(|f| std::fs::symlink_metadata(part(f)).ok())
+        file.and_then(|f| std::fs::symlink_metadata(self.layout.partial(f)).ok())
             .filter(std::fs::Metadata::is_file)
             .map(|md| md.len())
             .filter(|len| *len <= total)
@@ -337,7 +337,7 @@ impl LocalModel {
             supported: reason.is_none(),
             reason,
             ram_bytes: machine.ram,
-            free_disk_bytes: machine::free_disk(self.layout.root()),
+            free_disk_bytes: machine::free_disk(self.layout.shared_root()),
             engine: EngineView { tag: ENGINE.tag, license: ENGINE.license, installed: engine_installed },
             models: MODELS
                 .iter()
@@ -498,7 +498,7 @@ impl LocalModel {
         let Some(file) = self.chosen().paused.clone().and_then(|p| p.target.file).filter(|f| keep != Some(f.as_str())) else {
             return Ok(());
         };
-        match std::fs::remove_file(crate::download::part_of(&self.layout.models_dir().join(file))) {
+        match std::fs::remove_file(self.layout.partial(&file)) {
             Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(e.to_string()),
             _ => Ok(()),
         }
@@ -593,8 +593,8 @@ impl LocalModel {
         self.cancel.store(true, Ordering::SeqCst);
     }
 
-    /// Stops the server and removes the runner record and the selection: a file of the module's
-    /// own is deleted, a found one is only forgotten. The engine stays.
+    /// Stops the server and removes the runner record and the selection: a downloaded file is
+    /// deleted unless another Ari app uses it, a found one is only forgotten. The engine stays.
     pub async fn remove(&self, ctx: &dyn RuntimeContext) -> Result<(), IpcError> {
         self.claim(None, false)?;
         let _claimed = Claimed { state: self, failure: None };
@@ -632,11 +632,17 @@ impl LocalModel {
         self.rescan_in(found::home(), ram).await
     }
 
+    /// The module's two folders, canonical: neither is scanned nor picked from — a downloaded
+    /// model shows in its own row.
+    fn own_folders(&self) -> Vec<std::path::PathBuf> {
+        [self.layout.root(), self.layout.shared_root()].iter().filter_map(|p| p.canonicalize().ok()).collect()
+    }
+
     async fn rescan_in(&self, home: Option<std::path::PathBuf>, ram: u64) -> Result<found::FoundList, IpcError> {
         let mut headers = std::mem::take(&mut self.found().headers);
-        let own = self.layout.root().canonicalize().ok();
+        let own = self.own_folders();
         let scanned = tokio::task::spawn_blocking(move || {
-            let entries = home.map(|home| found::scan(&home, own.as_deref(), ram, &mut headers)).unwrap_or_default();
+            let entries = home.map(|home| found::scan(&home, &own, ram, &mut headers)).unwrap_or_default();
             (entries, headers)
         })
         .await;
@@ -646,17 +652,17 @@ impl LocalModel {
         Ok(cache.list())
     }
 
-    /// The file dialog, from a blocking task: one GGUF that runs here, outside the module's folder,
-    /// added to the found list. A cancel leaves the list as it was.
+    /// The file dialog, from a blocking task: one GGUF that runs here, outside the module's
+    /// folders, added to the found list. A cancel leaves the list as it was.
     pub async fn pick_file(&self, ctx: SharedRuntime, ram: u64) -> Result<found::FoundList, IpcError> {
-        let own = self.layout.root().canonicalize().ok();
+        let own = self.own_folders();
         let picked = tokio::task::spawn_blocking(move || {
             let Some(_slot) = crate::runtime::picked::open_dialog(ctx.as_ref()) else {
                 return Err(refused("BUSY", "다른 선택 창이 열려 있습니다."));
             };
             match &ctx.ui().pick_files(PICK_TITLE)[..] {
                 [] => Ok(None),
-                [one] => found::pick(one, own.as_deref(), ram, &mut found::Headers::new()).map(Some).map_err(|code| refused(code, pick_refusal(code))),
+                [one] => found::pick(one, &own, ram, &mut found::Headers::new()).map(Some).map_err(|code| refused(code, pick_refusal(code))),
                 _ => Err(refused("ONE_FILE", "파일을 하나만 고르십시오.")),
             }
         })
@@ -765,7 +771,7 @@ impl LocalModel {
 
 fn pick_refusal(code: &str) -> &'static str {
     match code {
-        "OWN_FOLDER" => "이 앱이 내려받은 파일은 고를 수 없습니다.",
+        "OWN_FOLDER" => "Ari 앱이 내려받은 파일은 고를 수 없습니다.",
         "SPLIT" => "여러 조각으로 나뉜 모델은 쓸 수 없습니다.",
         "PROJECTOR" | "ADAPTER" | "EMBEDDING" => "대화 모델이 아닙니다.",
         "TOO_LARGE" => "이 컴퓨터의 RAM 으로는 이 모델을 돌리기 어렵습니다.",
@@ -836,19 +842,18 @@ async fn remove_record(ctx: &dyn RuntimeContext) -> Result<(), String> {
 }
 
 impl LocalModel {
-    /// Makes the runner record and `models/` agree with the selection, as a launch finds them after
-    /// a crash or a damaged `state.json`: a record only while a model is selected, naming it; in
-    /// `models/`, no finished file but the downloaded one (a `.part` stays for its download to
-    /// resume; the next finished download clears it).
+    /// Makes this app's marker, the runner record and the shared `models/` agree with the
+    /// selection, as a launch finds them after a crash or a damaged `state.json`: the marker names
+    /// the files the state does; a record only while a model is selected, naming it; in `models/`,
+    /// no file but the downloaded one, unless another Ari app uses it (a `.part` in `downloads/`
+    /// stays for its download to resume; the next finished download clears it).
     pub async fn reconcile(&self, ctx: &dyn RuntimeContext) -> Result<(), String> {
         let chosen = self.chosen().clone();
+        if let Err(e) = install::write_marker(&self.layout, &chosen.shared_files()) {
+            eprintln!("[localmodel] {e}");
+        }
         if let Some(file) = chosen.downloaded.as_ref().and_then(|d| d.file.as_deref()) {
-            for entry in std::fs::read_dir(self.layout.models_dir()).into_iter().flatten().flatten() {
-                let name = entry.file_name();
-                if name != file && !name.to_string_lossy().ends_with(".part") {
-                    std::fs::remove_file(entry.path()).map_err(|e| e.to_string())?;
-                }
-            }
+            install::keep_only(&self.layout, file)?;
         }
         let Some(selected) = chosen.selected else { return remove_record(ctx).await };
         let list = runners::load(ctx).await?;
@@ -860,18 +865,22 @@ impl LocalModel {
     }
 }
 
-/// At launch: ends a server a run that died left, registers the runner type, keeps the state, and
-/// brings the runner record in line with the selection.
+/// At launch: moves what this app kept in its own folder into the shared one, ends a server a run
+/// that died left, registers the runner type, keeps the state, and brings the runner record in
+/// line with the selection.
 pub fn setup(app: &AppHandle) {
-    let root = match app.path().app_data_dir() {
-        Ok(dir) => dir.join("localmodel"),
-        Err(e) => {
+    let (own, shared) = match (app.path().app_data_dir(), app.path().data_dir()) {
+        (Ok(own), Ok(data)) => (own.join("localmodel"), install::SHARED_FOLDER.iter().fold(data, |dir, name| dir.join(name))),
+        (Err(e), _) | (_, Err(e)) => {
             eprintln!("[localmodel] 앱 데이터 폴더를 찾지 못했습니다: {e}");
             return;
         }
     };
-    let state: SharedLocalModel = Arc::new(LocalModel::new(Layout::new(root)));
-    server::cleanup_orphan(&state.layout.pidfile(), &state.layout.engine_bin());
+    let layout = Layout::new(shared, own, &app.config().identifier);
+    // Before the engine may move: a server left from an earlier run may run the old one.
+    server::cleanup_orphan(&layout.pidfile(), &layout.old_engine_bin().unwrap_or_else(|| layout.engine_bin()));
+    install::migrate(&layout);
+    let state: SharedLocalModel = Arc::new(LocalModel::new(layout));
     managed_http::register(RUNNER_TYPE, state.clone());
     if let Some(ctx) = app.try_state::<SharedRuntime>().map(|c| c.inner().clone()) {
         let state = state.clone();
@@ -925,7 +934,7 @@ mod tests {
     /// The module's folder with the fake engine where the real one goes and, when `model` is given,
     /// a sparse file of that entry's pinned size.
     fn installed(root: &std::path::Path, model: Option<&Model>) -> Arc<LocalModel> {
-        let layout = Layout::new(root.to_path_buf());
+        let layout = Layout::in_dir(root);
         std::fs::create_dir_all(layout.engine_home()).unwrap();
         std::fs::write(layout.engine_bin(), server::tests::fake_bytes()).unwrap();
         std::fs::set_permissions(layout.engine_bin(), std::fs::Permissions::from_mode(0o700)).unwrap();
@@ -944,7 +953,7 @@ mod tests {
     #[test]
     fn the_status_says_what_fits_what_is_recommended_and_where_it_stands() {
         let dir = tempfile::tempdir().unwrap();
-        let state = LocalModel::new(Layout::new(dir.path().join("localmodel")));
+        let state = LocalModel::new(Layout::in_dir(dir.path()));
         let status = serde_json::to_value(state.status(&mac(16))).unwrap();
         assert_eq!(status["supported"], true);
         assert_eq!(status["reason"], serde_json::Value::Null);
@@ -983,7 +992,7 @@ mod tests {
     #[test]
     fn a_download_is_refused_before_anything_is_fetched() {
         let dir = tempfile::tempdir().unwrap();
-        let state = LocalModel::new(Layout::new(dir.path().join("localmodel")));
+        let state = LocalModel::new(Layout::in_dir(dir.path()));
         let code = |r: Result<Target, IpcError>| r.map(|t| t.selection.alias).map_err(|e| e.code);
         let plenty = Some(100 * GIB);
         assert_eq!(code(state.check_download("gemma-4-e4b", &Machine { macos: false, ..mac(64) }, plenty)), Err("UNSUPPORTED".into()));
@@ -1167,7 +1176,7 @@ mod tests {
     }
 
     fn part_of(state: &LocalModel, file: &str) -> std::path::PathBuf {
-        crate::download::part_of(&state.layout.models_dir().join(file))
+        state.layout.partial(file)
     }
 
     fn fetch_of(base: &str, body: &[u8]) -> Fetch {
@@ -1203,7 +1212,7 @@ mod tests {
     #[tokio::test]
     async fn a_download_job_runs_its_phases_can_be_cancelled_and_its_result_removed() {
         let dir = tempfile::tempdir().unwrap();
-        let state = Arc::new(LocalModel::new(Layout::new(dir.path().join("localmodel"))));
+        let state = Arc::new(LocalModel::new(Layout::in_dir(dir.path())));
         let ctx: crate::runtime::SharedRuntime = Arc::new(InMemoryRuntimeContext::new());
         let archive = engine_archive();
         let engine = fetch_of(&serve(archive.clone(), None).await, &archive);
@@ -1259,7 +1268,7 @@ mod tests {
         let shown = serde_json::to_value(state.status(&mac(16)).paused).unwrap();
         assert_eq!(shown, serde_json::json!({ "id": "gemma-4-e2b", "label": "Gemma 4 E2B", "received": 120_000, "total": MODELS[0].bytes, "kind": "pinned" }));
 
-        let reopened = Arc::new(LocalModel::new(Layout::new(dir.path().to_path_buf())));
+        let reopened = Arc::new(LocalModel::new(Layout::in_dir(dir.path())));
         assert_eq!(reopened.status(&mac(16)).paused.map(|p| p.received), Some(120_000), "after a restart");
         let mut target = reopened.check_download("gemma-4-e2b", &mac(16), Some(100 * GIB)).unwrap();
         let (whole, log) = serve_ranges(body.clone(), None).await;
@@ -1293,7 +1302,7 @@ mod tests {
         state.cancel();
         idle(&state).await;
 
-        let reopened = Arc::new(LocalModel::new(Layout::new(dir.path().to_path_buf())));
+        let reopened = Arc::new(LocalModel::new(Layout::in_dir(dir.path())));
         assert!(reopened.hub().models.is_empty());
         let paused = reopened.status(&mac(16)).paused.unwrap();
         assert_eq!((paused.id.as_str(), paused.label.as_str(), paused.received, paused.total, paused.kind), (id.as_str(), "M", 50_000, 200_000, Kind::Hub));
@@ -1330,7 +1339,7 @@ mod tests {
     #[tokio::test]
     async fn a_pause_in_the_engine_step_is_a_paused_download_too() {
         let dir = tempfile::tempdir().unwrap();
-        let state = Arc::new(LocalModel::new(Layout::new(dir.path().to_path_buf())));
+        let state = Arc::new(LocalModel::new(Layout::in_dir(dir.path())));
         let ctx: SharedRuntime = Arc::new(InMemoryRuntimeContext::new());
         let archive = engine_archive();
         let half = archive.len() / 2;
@@ -1343,7 +1352,7 @@ mod tests {
         idle(&state).await;
         let status = state.status(&mac(16));
         assert_eq!((status.phase, status.paused.map(|p| (p.id, p.received))), (Phase::Absent, Some(("gemma-4-e2b".to_string(), 0))));
-        let engine_part = dir.path().join("downloads").join(format!("{}.tar.gz.part", ENGINE.dir));
+        let engine_part = state.layout.downloads().join(format!("{}.tar.gz.part", ENGINE.dir));
         assert_eq!(std::fs::metadata(&engine_part).unwrap().len(), half as u64);
 
         let (whole, log) = serve_ranges(archive.clone(), None).await;
@@ -1586,7 +1595,7 @@ mod tests {
     /// A refresh that fails keeps the list and its ids; one within the minute is not made.
     #[tokio::test]
     async fn a_failed_refresh_keeps_the_list() {
-        let state = LocalModel::new(Layout::new(tempfile::tempdir().unwrap().path().join("lm")));
+        let state = LocalModel::new(Layout::in_dir(&tempfile::tempdir().unwrap().path().join("lm")));
         let model = hub_model("ggml-org/M-GGUF", b"m");
         state.hub().models.push(model.clone());
         let base = serve(b"not json".to_vec(), None).await;
@@ -1627,8 +1636,8 @@ mod tests {
         let root = dir.path().join("lm");
         let state = installed(&root, Some(&MODELS[0]));
         write_record(&ctx, MODELS[0].id, MODELS[0].label).await.unwrap();
-        std::fs::write(root.join("state.json"), "{ not json").unwrap();
-        let reopened = LocalModel::new(Layout::new(root.clone()));
+        std::fs::write(state.layout.root().join("state.json"), "{ not json").unwrap();
+        let reopened = LocalModel::new(Layout::in_dir(&root));
         assert!(reopened.status(&mac(16)).selected.is_none());
         reopened.reconcile(&ctx).await.unwrap();
         assert!(runners::load(&ctx).await.unwrap().is_empty());
@@ -1636,16 +1645,18 @@ mod tests {
 
         // The swap to E4B saved, then the app died: E2B's file and record are still there.
         std::fs::File::create(state.layout.model_file(&MODELS[1])).unwrap().set_len(MODELS[1].bytes).unwrap();
-        let part = state.layout.models_dir().join(format!("{}.part", MODELS[2].file));
+        let part = state.layout.partial(MODELS[2].file);
+        std::fs::create_dir_all(state.layout.downloads()).unwrap();
         std::fs::write(&part, "half").unwrap();
         let e4b = Selection::pinned(&MODELS[1]);
         selection::save(&state.layout, &Chosen { selected: Some(e4b.clone()), downloaded: Some(e4b), paused: None }).unwrap();
         write_record(&ctx, MODELS[0].id, MODELS[0].label).await.unwrap();
-        let reopened = LocalModel::new(Layout::new(root));
+        let reopened = LocalModel::new(Layout::in_dir(&root));
         reopened.reconcile(&ctx).await.unwrap();
         let list = runners::load(&ctx).await.unwrap();
         assert!(matches!(&list[..], [Runner::Http(h)] if h.models == ["gemma-4-e4b"] && h.name == "Gemma 4 E4B"));
-        assert_eq!(models_left(&reopened), [format!("{}.part", MODELS[2].file), MODELS[1].file.to_string()], "a download to resume stays");
+        assert_eq!(models_left(&reopened), [MODELS[1].file.to_string()]);
+        assert!(part.exists(), "a download to resume stays");
         reopened.reconcile(&ctx).await.unwrap();
         let masked = |l: &[Runner]| l.iter().map(runners::masked).collect::<Vec<_>>();
         assert_eq!(masked(&runners::load(&ctx).await.unwrap()), masked(&list), "nothing to change the second time");
@@ -1723,7 +1734,7 @@ mod tests {
         let gguf = std::path::PathBuf::from(std::env::var("ARI_LOCALMODEL_GGUF").expect("ARI_LOCALMODEL_GGUF")).canonicalize().unwrap();
         let engine = std::env::var("ARI_LOCALMODEL_ENGINE_DIR").expect("ARI_LOCALMODEL_ENGINE_DIR");
         let dir = tempfile::tempdir().unwrap();
-        let layout = Layout::new(dir.path().join("lm"));
+        let layout = Layout::in_dir(&dir.path().join("lm"));
         std::fs::create_dir_all(layout.engine_home().parent().unwrap()).unwrap();
         std::os::unix::fs::symlink(&engine, layout.engine_home()).unwrap();
         let state = Arc::new(LocalModel::new(layout));
@@ -1811,5 +1822,49 @@ mod tests {
         state.remove(ctx.as_ref()).await.unwrap();
         assert!(state.chosen().selected.is_none());
         assert_eq!(file_as_it_was(&gguf), before, "the file is where it was, as it was");
+    }
+}
+
+/// What runs on every platform: the launch's cleanup of the shared folder.
+#[cfg(test)]
+mod shared_tests {
+    use super::*;
+    use crate::runtime::test_ctx::InMemoryRuntimeContext;
+
+    /// At launch the shared `models/` is brought in line with this app's state — but a file
+    /// another Ari app's marker names stays — and this app's marker names its downloaded file.
+    #[tokio::test]
+    async fn the_launch_cleanup_spares_a_file_another_app_uses() {
+        let dir = tempfile::tempdir().unwrap();
+        let layout = Layout::in_dir(dir.path());
+        let theirs = Layout::new(layout.shared_root().to_path_buf(), dir.path().join("deck"), "com.example.deck");
+        install::write_marker(&theirs, &["theirs.gguf"]).unwrap();
+        std::fs::create_dir_all(layout.models_dir()).unwrap();
+        for name in [MODELS[1].file, "theirs.gguf", "orphan.gguf"] {
+            std::fs::write(layout.models_dir().join(name), "m").unwrap();
+        }
+        let e4b = Selection::pinned(&MODELS[1]);
+        selection::save(&layout, &Chosen { selected: Some(e4b.clone()), downloaded: Some(e4b), paused: None }).unwrap();
+        let ctx = InMemoryRuntimeContext::new();
+        let state = LocalModel::new(layout);
+        state.reconcile(&ctx).await.unwrap();
+        let mut left: Vec<String> = std::fs::read_dir(state.layout.models_dir()).unwrap().map(|e| e.unwrap().file_name().to_string_lossy().into_owned()).collect();
+        left.sort();
+        let mut want = vec![MODELS[1].file.to_string(), "theirs.gguf".to_string()];
+        want.sort();
+        assert_eq!(left, want);
+        let marker = std::fs::read_to_string(state.layout.shared_root().join("users").join("test.app.json")).unwrap();
+        assert!(marker.contains(MODELS[1].file) && !marker.contains("theirs.gguf"), "{marker}");
+        let list = runners::load(&ctx).await.unwrap();
+        assert!(matches!(&list[..], [Runner::Http(h)] if h.models == [MODELS[1].id]));
+    }
+
+    /// A paused download's file is named too, so no other app deletes it while it is fetched or
+    /// once another app's copy is used in its place.
+    #[test]
+    fn the_marker_names_the_selected_downloaded_and_paused_files() {
+        let (e2b, e4b) = (Selection::pinned(&MODELS[0]), Selection::pinned(&MODELS[1]));
+        let chosen = Chosen { selected: Some(e2b.clone()), downloaded: Some(e2b), paused: Some(selection::Paused { target: e4b, remote: None }) };
+        assert_eq!(chosen.shared_files(), [MODELS[0].file, MODELS[0].file, MODELS[1].file]);
     }
 }
