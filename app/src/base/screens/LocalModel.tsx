@@ -151,39 +151,195 @@ export function LocalModel({ api, onChanged }: { api: AppApi; onChanged?: () => 
       />
     ) : null
 
+  const usable = !!v && v.supported && phase !== 'unsupported'
+  // The lists to choose from: in the open while nothing is chosen, folded away once a model is.
+  const picker = v && (
+    <div className="stack">
+      <SegmentedControl label={w('모델 고르기', 'Choose a model')} value={tab} onChange={(t) => setTab(t as typeof tab)} size="sm" style={SMALL}>
+        <SegmentedControlItem value="recommended" label={w('추천', 'Recommended')} />
+        <SegmentedControlItem value="local" label={w('이미 받은 모델', 'Already on this computer')} />
+        <SegmentedControlItem value="hub" label={w('더 많은 모델', 'More models')} />
+      </SegmentedControl>
+
+      {tab === 'recommended' && (
+        <>
+          <Text type="supporting">
+            {w('추천은 이 컴퓨터에서 무리 없이 돌아가는 가장 큰 모델입니다. 잘 모르겠으면 추천을 받으십시오.', 'The recommended one is the largest that runs comfortably on this computer. If you are not sure, pick it.')}
+            {` ${w('내려받는 데 디스크 공간과 몇 분이 걸립니다. 도중에 일시중지했다가 나중에 이어받을 수 있고, 앱을 껐다 켜도 이어집니다.', 'Downloading takes disk space and a few minutes. You can pause it and continue later, even after quitting the app.')}`}
+            {v.freeDiskBytes != null && ` ${w('남은 디스크', 'Free disk')}: ${gb(v.freeDiskBytes)}`}
+          </Text>
+          <div className="aui-list">
+            {v.models.map((m) => (
+              <Row
+                key={m.id}
+                name={m.label}
+                badge={m.recommended && m.fits ? <Badge variant="blue" label={w('추천', 'Recommended')} /> : null}
+                bytes={m.bytes}
+                remark={!m.fits && w('너무 큼', 'Too large')}
+                action={m.fits && (sel?.id === m.id ? inUse : getButton(m.id, m.recommended))}
+              />
+            ))}
+          </div>
+        </>
+      )}
+
+      {tab === 'local' && (
+        <>
+          <div className="lm-tab-head">
+            <Text type="supporting">
+              {w('이 컴퓨터에 이미 있는 AI 모델을 찾아 그대로 씁니다. 다시 내려받지 않아도 됩니다.', 'Finds AI models already on this computer and uses them as they are. No new download is needed.')}
+            </Text>
+            <div className="actions">
+              <Button
+                label={found?.scanned ? w('다시 찾기', 'Search again') : w('찾기', 'Search')}
+                icon={<Icon icon={Search} />}
+                size="sm" style={SMALL}
+                isDisabled={locked}
+                onClick={() => void scan()}
+              />
+              <Button
+                label={w('파일 고르기…', 'Pick a file…')}
+                icon={<Icon icon={FolderOpen} />}
+                size="sm" style={SMALL}
+                isDisabled={locked}
+                onClick={() => void pick()}
+              />
+            </div>
+          </div>
+          {loadingList === 'found' && <Loading />}
+          {found?.scanned && found.entries.length === 0 && loadingList !== 'found' && (
+            <Text type="supporting">{w('찾은 모델이 없습니다', 'No models found')}</Text>
+          )}
+          {found && found.entries.length > 0 && (
+            <div className="aui-list">
+              {found.entries.map((m) => (
+                <Row
+                  key={m.id}
+                  name={m.label}
+                  byline={sourceName('found', m.source)}
+                  hint={m.quant}
+                  bytes={m.bytes}
+                  remark={!m.usable && m.reason && (unusable[m.reason] ?? m.reason)}
+                  action={m.usable && (sel?.id === m.id ? inUse : reuse(m.id))}
+                />
+              ))}
+            </div>
+          )}
+        </>
+      )}
+
+      {tab === 'hub' && (
+        <>
+          <div className="lm-tab-head">
+            <Text type="supporting">
+              {w(
+                'Hugging Face 에서 가져옵니다. 널리 알려진 게시자의 모델만 보이고, 내려받는 동안 파일이 맞는지 확인합니다. 이 앱에서 직접 써 본 모델은 아닙니다.',
+                'These come from Hugging Face. Only models from well-known publishers are listed, and each file is checked while it downloads. This app has not tried them itself.',
+              )}
+            </Text>
+            <div className="actions">
+              <Button
+                label={hub?.failure ? w('다시 시도', 'Try again') : hubLoaded ? w('새로 고침', 'Refresh') : w('목록 불러오기', 'Load the list')}
+                icon={<Icon icon={Globe} />}
+                size="sm" style={SMALL}
+                isDisabled={locked}
+                onClick={() => void fetchHub()}
+              />
+            </div>
+          </div>
+          {loadingList === 'hub' && <Loading />}
+          {hub?.failure && loadingList !== 'hub' && <Text role="status">{hub.failure}</Text>}
+          {hubLoaded && !hub?.failure && hub.entries.length === 0 && loadingList !== 'hub' && (
+            <Text type="supporting">{w('이 컴퓨터에 맞는 새 모델이 없습니다', 'No new model fits this computer')}</Text>
+          )}
+          {hub && hub.entries.length > 0 && (
+            <div className="aui-list">
+              {hub.entries.map((m) => (
+                <Row
+                  key={m.id}
+                  name={m.label}
+                  badge={toolsBadge(m.toolsHint === true ? 'hint' : 'unknown')}
+                  byline={m.publisher}
+                  hint={m.quant}
+                  bytes={m.bytes}
+                  action={sel?.id === m.id ? inUse : getButton(m.id)}
+                />
+              ))}
+            </div>
+          )}
+        </>
+      )}
+
+      <Text type="supporting">
+        {w('설명은 모델 크기를 기준으로 한 일반적인 안내입니다.', 'The descriptions are general guidance based on model size.')}
+      </Text>
+      <Collapsible defaultIsOpen={false} trigger={w('라이선스', 'Licenses')}>
+        <div className="stack">
+          <Text type="supporting">
+            {w(
+              '모델과 엔진을 만든 곳이 정한 사용 조건입니다. 내려받기 전에 확인할 수 있습니다.',
+              'The terms of use set by whoever made the model and the engine. You can read them before downloading.',
+            )}
+          </Text>
+          <Text type="supporting">{`llama.cpp — ${v.engine.license}`}</Text>
+          {[...v.models, ...(hub?.entries ?? [])].map((m) => (
+            <Button
+              key={m.id}
+              label={`${m.label} — ${m.license}`}
+              variant="ghost"
+              size="sm" style={SMALL}
+              onClick={() => void action.run(() => api.openLink(m.page))}
+            />
+          ))}
+        </div>
+      </Collapsible>
+    </div>
+  )
+  const progress = (received: number, total: number) => (
+    <ProgressBar
+      label={w('내려받기 진행', 'Download progress')}
+      isLabelHidden
+      value={received}
+      max={Math.max(total, 1)}
+      formatValueLabel={(value, max) => `${Math.floor((value / max) * 100)}%`}
+      hasValueLabel
+    />
+  )
+
   return (
     <Card>
       <div className="stack">
-        <SectionTitle icon={Cpu}>{w('내장 모델', 'Built-in model')}</SectionTitle>
+        <div className="lm-head">
+          <SectionTitle icon={Cpu} level={3}>{w('내장 모델', 'Built-in model')}</SectionTitle>
+          <Text type="supporting">
+            {w(
+              '인터넷 없이 이 컴퓨터 안에서 도는 AI 입니다. 한 번 내려받으면 계속 쓸 수 있고, 대화 내용이 밖으로 나가지 않습니다. 받은 모델은 위 AI 에이전트 목록에 나타납니다.',
+              'An AI that runs inside this computer, with no internet needed once it is downloaded. What you say never leaves this computer. A downloaded model appears in the AI agent list above.',
+            )}
+          </Text>
+        </div>
         <ErrorNotice
           error={action.error || resource.error || (v?.phase.state === 'failed' ? { message: v.phase.message } : null)}
           retry={() => void resource.refresh()}
         />
         {resource.loading ? (
           <Loading />
+        ) : v && !usable ? (
+          <Text>{v.reason ?? w('이 컴퓨터에서는 쓸 수 없습니다.', 'Not available on this computer.')}</Text>
         ) : v ? (
           <>
-            {!v.supported || phase === 'unsupported' ? (
-              <Text>{v.reason ?? w('이 컴퓨터에서는 쓸 수 없습니다.', 'Not available on this computer.')}</Text>
-            ) : v.phase.state === 'downloading' ? (
-              <>
-                <Text role="status">
+            {v.phase.state === 'downloading' && (
+              <div className="lm-block">
+                <Text role="status" weight="semibold">
                   {v.phase.what === 'engine'
                     ? w('AI 를 돌리는 프로그램을 내려받는 중입니다', 'Downloading the program that runs the AI')
                     : w('모델을 내려받는 중입니다', 'Downloading the model')}
                 </Text>
-                <ProgressBar
-                  label={w('내려받기 진행', 'Download progress')}
-                  isLabelHidden
-                  value={v.phase.received}
-                  max={Math.max(v.phase.total, 1)}
-                  formatValueLabel={(value, max) => `${Math.floor((value / max) * 100)}%`}
-                  hasValueLabel
-                />
-                <Text type="supporting">
-                  {gb(v.phase.received)} / {v.phase.total > 0 ? gb(v.phase.total) : '…'}
-                </Text>
-                <div className="actions">
+                {progress(v.phase.received, v.phase.total)}
+                <div className="lm-block-foot">
+                  <Text type="supporting">
+                    {gb(v.phase.received)} / {v.phase.total > 0 ? gb(v.phase.total) : '…'}
+                  </Text>
                   <Button
                     label={w('일시중지', 'Pause')}
                     icon={<Icon icon={Pause} />}
@@ -191,257 +347,108 @@ export function LocalModel({ api, onChanged }: { api: AppApi; onChanged?: () => 
                     onClick={() => void apply(api.localModelCancel)}
                   />
                 </div>
-              </>
-            ) : null}
-            {v.supported && phase !== 'unsupported' && phase !== 'downloading' && (
-              <>
-                {paused && (
-                  <>
-                    <Text weight="semibold">{paused.label}</Text>
-                    <Text role="status">
-                      {w('내려받기를 멈췄습니다', 'Download paused')} · {w(`${gb(paused.received)} / ${gb(paused.total)} 받음`, `${gb(paused.received)} / ${gb(paused.total)} received`)}
-                    </Text>
-                    <ProgressBar
-                      label={w('내려받기 진행', 'Download progress')}
-                      isLabelHidden
-                      value={paused.received}
-                      max={Math.max(paused.total, 1)}
-                      formatValueLabel={(value, max) => `${Math.floor((value / max) * 100)}%`}
-                      hasValueLabel
-                    />
-                    <div className="actions">
-                      {resume(paused.id, true)}
-                      <Button
-                        label={w('받던 것 지우기', 'Discard')}
-                        variant="ghost"
-                        size="sm" style={SMALL}
-                        isDisabled={locked}
-                        onClick={() => setDiscarding(true)}
-                      />
-                    </div>
-                  </>
-                )}
-                {(sel || orphan || v.phase.state === 'failed') && (
-                  <div className="aui-list">
-                    {sel && (
-                      <div className="aui-item">
-                        <div className="aui-item-main">
-                          <div className="aui-item-title">
-                            <Text weight="semibold">{sel.label}</Text>
-                            {stateBadge}
-                            {toolsBadge(sel.tools)}
-                          </div>
-                          <Text type="supporting">
-                            {gb(sel.bytes)} · {sourceName(sel.kind, sel.source)}
-                          </Text>
-                          {!sel.missing && (v.phase.state === 'ready' || v.phase.state === 'running') && (
-                            <Text>
-                              {w('AI 에이전트 목록에 나타나며, 대화에서 골라 쓸 수 있습니다.', 'It appears in the AI agent list, and you can choose it in a conversation.')}
-                            </Text>
-                          )}
-                          {sel.missing && (
-                            <Text role="status">
-                              {w(
-                                '파일이 없어졌거나 바뀌었습니다. 이 앱에서 잊고 다른 모델을 고르십시오.',
-                                'The file is gone or has changed. Forget it here and pick another model.',
-                              )}
-                            </Text>
-                          )}
-                        </div>
-                        <div className="aui-item-side">
-                          {v.phase.state === 'failed' && (
-                            <Button
-                              label={w('다시 시작', 'Start again')}
-                              icon={<Icon icon={RotateCcw} />}
-                              size="sm" style={SMALL}
-                              variant="primary"
-                              isDisabled={action.busy}
-                              onClick={() => void apply(api.localModelStop)}
-                            />
-                          )}
-                          {v.phase.state === 'running' && (
-                            <Button
-                              label={w('중지', 'Stop')}
-                              icon={<Icon icon={Square} />}
-                              size="sm" style={SMALL}
-                              isDisabled={action.busy}
-                              onClick={() => void apply(api.localModelStop)}
-                            />
-                          )}
-                          {remove}
-                        </div>
-                      </div>
-                    )}
-                    {!sel && v.phase.state === 'failed' && (
-                      <div className="aui-item">
-                        <div className="aui-item-main" />
-                        <div className="aui-item-side">{remove}</div>
-                      </div>
-                    )}
-                    {orphan && (
-                      <div className="aui-item" role="group" aria-label={orphan.label}>
-                        <div className="aui-item-main">
-                          <Text weight="semibold">{orphan.label}</Text>
-                          <Text type="supporting">{w('내려받아 둔 모델', 'Downloaded earlier')}</Text>
-                        </div>
-                        <div className="aui-item-side">
-                          <div className="aui-cell aui-cell-fact">
-                            <span>{w('용량', 'Size')}</span>
-                            <span>{gb(orphan.bytes)}</span>
-                          </div>
-                          <div className="aui-cell aui-cell-act">{reuse(orphan.id)}</div>
-                        </div>
-                      </div>
-                    )}
-                  </div>
-                )}
-                <Text>
-                  {w(
-                    '인터넷 없이 이 컴퓨터 안에서 도는 AI 입니다. 한 번 내려받으면 계속 쓸 수 있고, 대화 내용이 밖으로 나가지 않습니다. 잘 모르겠으면 ‘추천’이 붙은 것을 받으십시오.',
-                    'An AI that runs inside this computer, with no internet needed once it is downloaded. What you say never leaves this computer. If you are not sure, pick the one marked ‘Recommended’.',
-                  )}
-                </Text>
-                <SegmentedControl label={w('모델 고르기', 'Choose a model')} value={tab} onChange={(t) => setTab(t as typeof tab)} size="sm" style={SMALL}>
-                  <SegmentedControlItem value="recommended" label={w('추천', 'Recommended')} />
-                  <SegmentedControlItem value="local" label={w('이미 받은 모델', 'Already on this computer')} />
-                  <SegmentedControlItem value="hub" label={w('더 많은 모델', 'More models')} />
-                </SegmentedControl>
-
-                {tab === 'recommended' && (
-                  <>
-                    <Text type="supporting">
-                      {w('추천은 이 컴퓨터에서 무리 없이 돌아가는 가장 큰 모델입니다.', 'The recommended one is the largest that runs comfortably on this computer.')}
-                      {` ${w('내려받는 데 디스크 공간과 몇 분이 걸립니다. 도중에 일시중지했다가 나중에 이어받을 수 있고, 앱을 껐다 켜도 이어집니다.', 'Downloading takes disk space and a few minutes. You can pause it and continue later, even after quitting the app.')}`}
-                      {v.freeDiskBytes != null && ` ${w('남은 디스크', 'Free disk')}: ${gb(v.freeDiskBytes)}`}
-                    </Text>
-                    <div className="aui-list">
-                      {v.models.map((m) => (
-                        <Row
-                          key={m.id}
-                          name={m.label}
-                          badge={m.recommended && m.fits ? <Badge variant="blue" label={w('추천', 'Recommended')} /> : null}
-                          bytes={m.bytes}
-                          remark={!m.fits && w('너무 큼', 'Too large')}
-                          action={m.fits && (sel?.id === m.id ? inUse : getButton(m.id, m.recommended))}
-                        />
-                      ))}
-                    </div>
-                  </>
-                )}
-
-                {tab === 'local' && (
-                  <>
-                    <Text type="supporting">
-                      {w('이 컴퓨터에 이미 있는 AI 모델을 찾아 그대로 씁니다. 다시 내려받지 않아도 됩니다.', 'Finds AI models already on this computer and uses them as they are. No new download is needed.')}
-                    </Text>
-                    <div className="actions">
-                      <Button
-                        label={found?.scanned ? w('다시 찾기', 'Search again') : w('찾기', 'Search')}
-                        icon={<Icon icon={Search} />}
-                        size="sm" style={SMALL}
-                        isDisabled={locked}
-                        onClick={() => void scan()}
-                      />
-                      <Button
-                        label={w('파일 고르기…', 'Pick a file…')}
-                        icon={<Icon icon={FolderOpen} />}
-                        size="sm" style={SMALL}
-                        isDisabled={locked}
-                        onClick={() => void pick()}
-                      />
-                    </div>
-                    {loadingList === 'found' && <Loading />}
-                    {found?.scanned && found.entries.length === 0 && loadingList !== 'found' && (
-                      <Text type="supporting">{w('찾은 모델이 없습니다', 'No models found')}</Text>
-                    )}
-                    {found && found.entries.length > 0 && (
-                      <div className="aui-list">
-                        {found.entries.map((m) => (
-                          <Row
-                            key={m.id}
-                            name={m.label}
-                            byline={sourceName('found', m.source)}
-                            hint={m.quant}
-                            bytes={m.bytes}
-                            remark={!m.usable && m.reason && (unusable[m.reason] ?? m.reason)}
-                            action={m.usable && (sel?.id === m.id ? inUse : reuse(m.id))}
-                          />
-                        ))}
-                      </div>
-                    )}
-                  </>
-                )}
-
-                {tab === 'hub' && (
-                  <>
-                    <Text type="supporting">
-                      {w(
-                        'Hugging Face 에서 가져옵니다. 널리 알려진 게시자의 모델만 보이고, 내려받는 동안 파일이 맞는지 확인합니다. 이 앱에서 직접 써 본 모델은 아닙니다.',
-                        'These come from Hugging Face. Only models from well-known publishers are listed, and each file is checked while it downloads. This app has not tried them itself.',
-                      )}
-                    </Text>
-                    <div className="actions">
-                      <Button
-                        label={hub?.failure ? w('다시 시도', 'Try again') : hubLoaded ? w('새로 고침', 'Refresh') : w('목록 불러오기', 'Load the list')}
-                        icon={<Icon icon={Globe} />}
-                        size="sm" style={SMALL}
-                        isDisabled={locked}
-                        onClick={() => void fetchHub()}
-                      />
-                    </div>
-                    {loadingList === 'hub' && <Loading />}
-                    {hub?.failure && loadingList !== 'hub' && <Text role="status">{hub.failure}</Text>}
-                    {hubLoaded && !hub?.failure && hub.entries.length === 0 && loadingList !== 'hub' && (
-                      <Text type="supporting">{w('이 컴퓨터에 맞는 새 모델이 없습니다', 'No new model fits this computer')}</Text>
-                    )}
-                    {hub && hub.entries.length > 0 && (
-                      <>
-                        <div className="aui-list">
-                          {hub.entries.map((m) => (
-                            <Row
-                              key={m.id}
-                              name={m.label}
-                              badge={toolsBadge(m.toolsHint === true ? 'hint' : 'unknown')}
-                              byline={m.publisher}
-                              hint={m.quant}
-                              bytes={m.bytes}
-                              action={sel?.id === m.id ? inUse : getButton(m.id)}
-                            />
-                          ))}
-                        </div>
-                      </>
-                    )}
-                  </>
-                )}
-
-                <Text type="supporting">
-                  {w(
-                    '설명은 모델 크기를 기준으로 한 일반적인 안내입니다.',
-                    'The descriptions are general guidance based on model size.',
-                  )}
-                </Text>
-                <Collapsible defaultIsOpen={false} trigger={w('라이선스', 'Licenses')}>
-                  <div className="stack">
-                    <Text type="supporting">
-                      {w(
-                        '모델과 엔진을 만든 곳이 정한 사용 조건입니다. 내려받기 전에 확인할 수 있습니다.',
-                        'The terms of use set by whoever made the model and the engine. You can read them before downloading.',
-                      )}
-                    </Text>
-                    <Text type="supporting">{`llama.cpp — ${v.engine.license}`}</Text>
-                    {[...v.models, ...(hub?.entries ?? [])].map((m) => (
-                      <Button
-                        key={m.id}
-                        label={`${m.label} — ${m.license}`}
-                        variant="ghost"
-                        size="sm" style={SMALL}
-                        onClick={() => void action.run(() => api.openLink(m.page))}
-                      />
-                    ))}
-                  </div>
-                </Collapsible>
-              </>
+              </div>
             )}
+            {phase !== 'downloading' && paused && (
+              <div className="lm-block">
+                <Text weight="semibold">{paused.label}</Text>
+                {progress(paused.received, paused.total)}
+                <div className="lm-block-foot">
+                  <Text role="status" type="supporting">
+                    {w('내려받기를 멈췄습니다', 'Download paused')} · {w(`${gb(paused.received)} / ${gb(paused.total)} 받음`, `${gb(paused.received)} / ${gb(paused.total)} received`)}
+                  </Text>
+                  <div className="actions">
+                    <Button
+                      label={w('받던 것 지우기', 'Discard')}
+                      variant="ghost"
+                      size="sm" style={SMALL}
+                      isDisabled={locked}
+                      onClick={() => setDiscarding(true)}
+                    />
+                    {resume(paused.id, true)}
+                  </div>
+                </div>
+              </div>
+            )}
+            {(sel || orphan || v.phase.state === 'failed') && (
+              <div className="aui-list lm-current">
+                {sel && (
+                  <div className="aui-item">
+                    <div className="aui-item-main">
+                      <div className="aui-item-title">
+                        <Text weight="semibold">{sel.label}</Text>
+                        {stateBadge}
+                        {toolsBadge(sel.tools)}
+                      </div>
+                      <div className="aui-item-meta">
+                        <span>{gb(sel.bytes)}</span>
+                        <span>{sourceName(sel.kind, sel.source)}</span>
+                      </div>
+                      {sel.missing && (
+                        <Text role="status">
+                          {w(
+                            '파일이 없어졌거나 바뀌었습니다. 이 앱에서 잊고 다른 모델을 고르십시오.',
+                            'The file is gone or has changed. Forget it here and pick another model.',
+                          )}
+                        </Text>
+                      )}
+                    </div>
+                    <div className="aui-item-side">
+                      {v.phase.state === 'failed' && (
+                        <Button
+                          label={w('다시 시작', 'Start again')}
+                          icon={<Icon icon={RotateCcw} />}
+                          size="sm" style={SMALL}
+                          variant="primary"
+                          isDisabled={action.busy}
+                          onClick={() => void apply(api.localModelStop)}
+                        />
+                      )}
+                      {v.phase.state === 'running' && (
+                        <Button
+                          label={w('중지', 'Stop')}
+                          icon={<Icon icon={Square} />}
+                          size="sm" style={SMALL}
+                          isDisabled={action.busy}
+                          onClick={() => void apply(api.localModelStop)}
+                        />
+                      )}
+                      {remove}
+                    </div>
+                  </div>
+                )}
+                {!sel && v.phase.state === 'failed' && (
+                  <div className="aui-item">
+                    <div className="aui-item-main" />
+                    <div className="aui-item-side">{remove}</div>
+                  </div>
+                )}
+                {orphan && (
+                  <div className="aui-item" role="group" aria-label={orphan.label}>
+                    <div className="aui-item-main">
+                      <Text weight="semibold">{orphan.label}</Text>
+                      <div className="aui-item-meta">
+                        <span>{w('내려받아 둔 모델', 'Downloaded earlier')}</span>
+                        <span>
+                          <span>{w('용량', 'Size')}</span> <span>{gb(orphan.bytes)}</span>
+                        </span>
+                      </div>
+                    </div>
+                    <div className="aui-item-side">
+                      <div className="aui-cell aui-cell-act">{reuse(orphan.id)}</div>
+                    </div>
+                  </div>
+                )}
+              </div>
+            )}
+            {phase !== 'downloading' &&
+              (sel ? (
+                <Collapsible defaultIsOpen={false} trigger={w('다른 모델 고르기', 'Choose another model')}>
+                  {picker}
+                </Collapsible>
+              ) : (
+                picker
+              ))}
           </>
         ) : null}
       </div>

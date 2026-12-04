@@ -340,7 +340,6 @@ function Accounts({ api, active }: { api: AppApi; active: boolean }) {
           onDismiss={() => setReady(false)}
         />
       )}
-      {hasModule('localmodel') && <LocalModel api={api} onChanged={() => void resource.refresh()} />}
       <AccountSettings
         accounts={(value?.accounts ?? []).map((a) => (tests[a.id] ? { ...a, test: tests[a.id] } : a))}
         isLoading={resource.loading}
@@ -382,6 +381,7 @@ function Accounts({ api, active }: { api: AppApi; active: boolean }) {
         }
         onRoleDefaultChange={(role, v) => void change(() => api.setRole(role, v))}
         onSessionChange={(patch) => void change(() => api.setSession(patch))}
+        afterAccounts={hasModule('localmodel') ? <LocalModel api={api} onChanged={() => void resource.refresh()} /> : undefined}
 
       />
       {login && (

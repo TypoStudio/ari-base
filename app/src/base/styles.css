@@ -121,6 +121,43 @@ h3 {
   gap: var(--spacing-2);
   min-width: 0;
 }
+/* The built-in model's card (localmodel): its title over one line of what it is, a tab's sentence
+   beside its buttons, and a download's progress as one framed block. */
+.lm-head {
+  display: flex;
+  flex-direction: column;
+  gap: var(--spacing-1);
+  min-width: 0;
+}
+.lm-tab-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--spacing-4);
+  flex-wrap: wrap;
+}
+.lm-tab-head > :first-child {
+  flex: 1 1 20rem;
+  min-width: 0;
+}
+.lm-block {
+  display: flex;
+  flex-direction: column;
+  gap: var(--spacing-2);
+  padding: var(--spacing-3);
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-container);
+}
+.lm-block-foot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--spacing-2);
+  flex-wrap: wrap;
+}
+.lm-current .aui-item:first-child {
+  padding-top: 0;
+}
 .stack {
   display: flex;
   flex-direction: column;

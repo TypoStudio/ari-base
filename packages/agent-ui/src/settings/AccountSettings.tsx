@@ -88,6 +88,8 @@ export interface AccountSettingsProps {
   /** A field absent from `patch` is left as stored; `''` clears it (`setWorkspaceDefaults`). */
   onFolderChange?: (id: string, patch: Partial<Pick<WorkspaceFolderView, 'defaultAccountId' | 'defaultModel' | 'defaultEffort' | 'extraPrompt'>>) => void
   onRemoveFolder?: (id: string) => void
+  /** Drawn right under the account list: another way to add an agent, such as a built-in model. */
+  afterAccounts?: ReactNode
 }
 
 /** The first few names of a list, and that there are more. */
@@ -131,6 +133,8 @@ export function AccountSettings(props: AccountSettingsProps) {
           <EmptyState icon={<Icon icon={BotIcon} color="secondary" />} title={t('settings.noAccounts')} description={t('settings.noAccountsHint')} isCompact />
         )}
       </SettingsSection>
+
+      {props.afterAccounts}
 
       {can.probe && props.detected ? <DetectedRunners {...props} /> : null}
 
