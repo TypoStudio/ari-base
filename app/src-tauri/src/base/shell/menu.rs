@@ -149,16 +149,19 @@ pub fn build_menu(app: &tauri::AppHandle) -> tauri::Result<tauri::menu::Menu<tau
         true,
         &[
             &P::about(app, Some(&format!("{name} {}", tr("정보", "Info"))), Some(about))?,
+            // Check for Updates with About, where macOS apps keep it.
+            &update_check,
             &P::separator(app)?,
-            // Settings right under About, where every macOS app keeps it.
+            // Then the app's setup: Settings, where every macOS app keeps it, and the guide.
             &settings,
             &guide,
+            &P::separator(app)?,
+            // The windows the app opens.
             &app_window,
             &agent,
             #[cfg(feature = "standalone")]
             &standalone,
             &logs,
-            &update_check,
             &P::separator(app)?,
             &stop_all,
             &P::separator(app)?,
@@ -208,41 +211,50 @@ pub fn build_menu(app: &tauri::AppHandle) -> tauri::Result<tauri::menu::Menu<tau
     #[cfg(not(feature = "servers"))]
     let app_window_tab = app_window_tab.accelerator("CmdOrCtrl+T");
     let app_window_tab = app_window_tab.build(app)?;
-    let file_menu = SubmenuBuilder::new(app, tr("파일", "File"));
+    let close_window = P::close_window(app, Some(tr("창 닫기", "Close Window")))?;
+    // The File menu in groups, a separator between two groups and none around an empty one:
+    // what opens a new window, then — off macOS, where there is no application menu — the windows
+    // the app opens, its setup and Stop All Work, and last, Close Window (with Quit off macOS),
+    // where Windows apps keep them. Check for Updates goes to Help there (below).
+    type Group<'a> = Vec<&'a dyn tauri::menu::IsMenuItem<tauri::Wry>>;
+    let mut new_items: Group = Vec::new();
     // A feature kept out of the menus (`AppFeature::in_menus`) has neither item.
-    let file_menu = if feature.in_menus { file_menu.item(&app_window_tab).separator() } else { file_menu };
+    if feature.in_menus {
+        new_items.push(&app_window_tab);
+    }
     #[cfg(feature = "servers")]
-    let file_menu = file_menu.item(&new_tab);
+    new_items.push(&new_tab);
     #[cfg(all(target_os = "macos", feature = "servers"))]
-    let file_menu = file_menu.item(&new_window);
+    new_items.push(&new_window);
     #[cfg(feature = "servers")]
-    let file_menu = file_menu
-        .separator()
-        .item(&picker)
-        .separator();
-    let file_menu = file_menu
-        .item(&P::close_window(app, Some(tr("창 닫기", "Close Window")))?)
-        .build()?;
-    // Without an application menu there is nowhere else for Quit to live, and the app-level items
-    // go with it.
+    new_items.push(&picker);
+    #[cfg(not(target_os = "macos"))]
+    let mut windows: Group = Vec::new();
     #[cfg(not(target_os = "macos"))]
     {
-        file_menu.append(&P::separator(app)?)?;
-        file_menu.append(&settings)?;
-        file_menu.append(&guide)?;
         if feature.in_menus {
-            file_menu.append(&app_window)?;
+            windows.push(&app_window);
         }
-        file_menu.append(&agent)?;
+        windows.push(&agent);
         #[cfg(feature = "standalone")]
-        file_menu.append(&standalone)?;
-        file_menu.append(&logs)?;
-        file_menu.append(&update_check)?;
-        file_menu.append(&P::separator(app)?)?;
-        file_menu.append(&stop_all)?;
-        file_menu.append(&P::separator(app)?)?;
-        file_menu.append(&quit)?;
+        windows.push(&standalone);
+        windows.push(&logs);
     }
+    #[cfg(not(target_os = "macos"))]
+    let groups: [Group; 5] =
+        [new_items, windows, vec![&settings, &guide], vec![&stop_all], vec![&close_window, &quit]];
+    #[cfg(target_os = "macos")]
+    let groups: [Group; 2] = [new_items, vec![&close_window]];
+    let mut file_menu = SubmenuBuilder::new(app, tr("파일", "File"));
+    for (i, group) in groups.iter().filter(|g| !g.is_empty()).enumerate() {
+        if i > 0 {
+            file_menu = file_menu.separator();
+        }
+        for item in group {
+            file_menu = file_menu.item(*item);
+        }
+    }
+    let file_menu = file_menu.build()?;
 
     let edit_menu = Submenu::with_items(
         app,
@@ -439,12 +451,13 @@ pub fn build_menu(app: &tauri::AppHandle) -> tauri::Result<tauri::menu::Menu<tau
     #[cfg(not(target_os = "macos"))]
     {
         // No application menu on these platforms, so About lives under Help — otherwise there is
-        // nowhere to see which version is running.
+        // nowhere to see which version is running — with Check for Updates above it, where Windows
+        // apps keep both.
         let help_menu = Submenu::with_items(
             app,
             tr("도움말", "Help"),
             true,
-            &[&P::about(
+            &[&update_check, &P::separator(app)?, &P::about(
                 app,
                 Some(&format!("{} {}", app.package_info().name, tr("정보", "Info"))),
                 Some(about),
@@ -776,7 +789,7 @@ mod tests {
     fn the_guide_item_follows_settings_and_opens_the_guide() {
         let source = include_str!("menu.rs").replace("\r\n", "\n");
         assert!(source.contains("            &settings,\n            &guide,\n"), "macOS app menu");
-        assert!(source.contains("file_menu.append(&settings)?;\n        file_menu.append(&guide)?;"), "file menu");
+        assert!(source.contains("vec![&settings, &guide],"), "file menu");
         let handler = source.split("fn on_menu_event").nth(1).expect("handler");
         assert!(handler.contains("if event.id() == MENU_GUIDE {\n        super::app_windows::open(app, AppWindow::Guide, None);"));
     }
