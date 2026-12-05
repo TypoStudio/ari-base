@@ -10,6 +10,7 @@ import type {
   LocalModelHub,
   LocalModelStatus,
   SettingsView,
+  SetupOffer,
   SignInEvent,
   StandaloneView,
   UpdateStatusView,
@@ -212,9 +213,14 @@ export function createFakeApi(
   })
   // Runners: the pretend ones, or none until `connectRunner` (a runner set up in settings).
   let connected = state !== 'no-runner'
-  // Claude Code on the pretend computer: there with a runner, installed by the guide without one.
-  let claudeCodeFound = connected
-  const claudeCodeView = () => ({ found: claudeCodeFound, installable: true, command: 'curl -fsSL https://claude.ai/install.sh | bash' })
+  // The guide window's part: what it offers (what probing finds, unless a test or the gallery sets
+  // the list) and what a press on one answers.
+  const setup: { offers?: SetupOffer[]; useFoundError?: unknown } = {}
+  // Claude Code on the pretend computer: there when probing finds it, or once the guide window has
+  // installed it.
+  let claudeCodeInstalled = false
+  const claudeCodeView = (found: boolean) => ({ found, installable: true, command: 'curl -fsSL https://claude.ai/install.sh | bash' })
+  const claudeCodeHere = async () => claudeCodeInstalled || (await agent.probeRunners()).some((c) => c.kind === 'cli' && c.type === 'claude')
   const runnerListeners = new Set<() => void>()
   let runnerList: readonly RunnerStatus[] = connected ? base.runners.getSnapshot() : []
   const setRunners = (list: readonly RunnerStatus[]) => {
@@ -693,30 +699,54 @@ export function createFakeApi(
       window.__APP_CHAT__ = copy(chat)
       window.dispatchEvent(new CustomEvent('app-chat', { detail: copy(chat) }))
     },
-    runnerStatus: async () => {
-      const found = await agent.probeRunners()
-      const first = found[0]
-      const keyed = first?.kind === 'http' && found.every((c) => c.kind === 'http' && c.needsKey)
-      const offer = localModel.models.find((m) => m.recommended && m.fits)
-      return {
-        usable: connected,
-        needsKey: keyed ? first.displayName : null,
-        ...(offer && !localModel.selected ? { builtInModel: { label: offer.label, bytes: offer.bytes } } : {}),
-        claudeCode: claudeCodeView(),
-      }
-    },
     closeRunnerGuide: async () => {
       record('closeRunnerGuide')
+    },
+    // As `agent_setup` does: what probing found, servers before programs; a server with no model
+    // (and no key to ask for) is not offered.
+    setupStatus: async () => {
+      const found = await agent.probeRunners()
+      const offers: SetupOffer[] =
+        setup.offers ??
+        found
+          .filter((c) => c.kind === 'cli' || c.models.length > 0 || c.needsKey)
+          .map((c) => ({
+            key: `${c.kind === 'cli' ? 'cli' : 'server'}:${c.type}`,
+            kind: c.kind === 'cli' ? ('cli' as const) : ('server' as const),
+            name: c.displayName,
+            models: c.kind === 'http' ? c.models.length : 0,
+            modelNames: c.kind === 'http' ? c.models.slice(0, 8) : [],
+            needsKey: c.kind === 'http' && !!c.needsKey,
+            usedBefore: false,
+          }))
+          .sort((a, b) => Number(a.kind !== 'server') - Number(b.kind !== 'server'))
+      const claudeCode = claudeCodeInstalled || offers.some((o) => o.key === 'cli:claude')
+      return copy({ usable: connected, offers, claudeCodeFound: claudeCode, claudeCode: claudeCodeView(claudeCode) })
+    },
+    useFound: async (key) => {
+      record('useFound', key)
+      if (setup.useFoundError) throw setup.useFoundError
+      connected = true
+      setRunners(base.runners.getSnapshot())
+    },
+    useBuiltInModel: async () => {
+      record('useBuiltInModel')
+      if (!localModel.selected || localModel.selected.missing) throw { code: 'NOT_FOUND', message: 'no built-in model is selected' }
+      connected = true
+      setRunners(base.runners.getSnapshot())
+    },
+    openInstallPage: async (page) => {
+      record('openInstallPage', page)
     },
     installClaudeCode: async () => {
       record('installClaudeCode')
       await new Promise((done) => setTimeout(done, 1200))
-      claudeCodeFound = true
-      return claudeCodeView()
+      claudeCodeInstalled = true
+      return claudeCodeView(true)
     },
     signInClaudeCode: async () => {
       record('signInClaudeCode')
-      if (!claudeCodeFound) throw new Error('not_found')
+      if (!(await claudeCodeHere())) throw new Error('not_found')
     },
   }
   return {
@@ -738,6 +768,8 @@ export function createFakeApi(
       question = copy(q)
     },
     appendLog: (text: string) => logs.push({ at: Date.now(), text }),
+    /** The guide window's offers and answers, for a test or the gallery to set. */
+    setup,
     /** A runner was set up in settings: the pretend runners appear. */
     connectRunner: () => {
       connected = true

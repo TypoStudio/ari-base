@@ -95,7 +95,7 @@ it('the memo screen takes the line button and the watch on the agent’s work fr
     const code = read(f)
     const imports = [...code.matchAll(/from\s+['"]([^'"]+)['"]/g)].map((m) => m[1]!)
     expect(imports.filter((i) => /@ari\/|agent|RunnerGuide|Guide/.test(i)), f).toEqual(f === 'Notes.tsx' ? ['@ari/agent-ui'] : [])
-    expect(code, f).not.toMatch(/openWindow|runnerStatus/)
+    expect(code, f).not.toMatch(/openWindow|setupStatus|useFound|useBuiltInModel/)
   }
   const screen = read('Notes.tsx')
   expect(/import \{([^}]+)\} from '@ari\/agent-ui'/.exec(screen)?.[1]?.split(',').map((n) => n.trim())).toEqual([

@@ -1,5 +1,5 @@
 // A local server that answers only that it wants a key (an API proxy on 127.0.0.1:8317): the
-// settings' detected list offers it to add with a key, and the runner guide window names it.
+// settings' detected list offers it to add with a key, and the guide window lists it as needing one.
 import { fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { describe, expect, it, vi } from 'vitest'
 import { App, type ScreenName } from '../../src/base/App'
@@ -69,20 +69,24 @@ describe('a detected server that needs a key', () => {
     await waitFor(() => expect(tools).toHaveBeenLastCalledWith(expect.stringMatching(/^run_/), 'off'))
   })
 
-  it('is named by the runner guide window when it is all that was found', async () => {
-    show('guide', 'no-runner', (f) => vi.spyOn(f.api.agent, 'probeRunners').mockResolvedValue([proxy]))
-    await screen.findByRole('heading', { name: 'Set up a runner to start talking' })
-    await screen.findByText(/Found Local API proxy \(127\.0\.0\.1:8317\) on this computer — it needs a key/)
+  it('is listed by the guide window as needing a key, which leads to the settings window', async () => {
+    const f = show('guide', 'no-runner', (f) => vi.spyOn(f.api.agent, 'probeRunners').mockResolvedValue([proxy]))
+    await screen.findByText(proxy.displayName)
+    expect(screen.getByText('Needs a key to use')).toBeTruthy()
+    expect(screen.queryByRole('button', { name: 'Use this' })).toBeNull()
+    await click('Add its key in Settings')
+    await waitFor(() => expect(f.calls.some((c) => c.name === 'closeRunnerGuide')).toBe(true))
+    expect(f.calls.filter((c) => c.name === 'openWindow').map((c) => c.args)).toEqual([{ window: 'settings', section: 'accounts' }])
+    expect(f.calls.some((c) => c.name === 'useFound')).toBe(false)
   })
 
-  it('is not named by the guide when something else was found too', async () => {
-    const ollama = { kind: 'http' as const, type: 'ollama' as const, displayName: 'Ollama', baseUrl: 'http://localhost:11434/v1', models: [] }
-    let probe: ReturnType<typeof vi.fn> | undefined
-    show('guide', 'no-runner', (f) => (probe = vi.spyOn(f.api.agent, 'probeRunners').mockResolvedValue([proxy, ollama])))
-    await screen.findByRole('heading', { name: 'Set up a runner to start talking' })
-    // The status has answered.
-    await waitFor(() => expect(probe?.mock.results.length).toBe(1))
-    await Promise.all(probe!.mock.results.map((r) => r.value))
-    expect(screen.queryByText(/it needs a key/)).toBeNull()
+  it('is listed beside a server that can be used at once', async () => {
+    const ollama = { kind: 'http' as const, type: 'ollama' as const, displayName: 'Ollama', baseUrl: 'http://localhost:11434/v1', models: ['llama3'] }
+    show('guide', 'no-runner', (f) => vi.spyOn(f.api.agent, 'probeRunners').mockResolvedValue([proxy, ollama]))
+    // The row's name (the "Use this" button's tooltip may say it too).
+    await screen.findByText('Ollama', { selector: 'strong' })
+    expect(screen.getByText('AI server on this computer · 1 model: llama3')).toBeTruthy()
+    expect(screen.getAllByRole('button', { name: 'Use this' })).toHaveLength(1)
+    expect(screen.getByRole('button', { name: 'Add its key in Settings' })).toBeTruthy()
   })
 })

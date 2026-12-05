@@ -19,7 +19,17 @@ function Gallery() {
   const [lang, setLang] = useState<'ko' | 'en'>(new URLSearchParams(location.search).get('lang') === 'ko' ? 'ko' : 'en')
   const [dark, setDark] = useState(false)
   const [revision, reset] = useState(0)
-  const fake = useMemo(() => createFakeNotes({ lang, state }), [lang, state, revision])
+  const fake = useMemo(() => {
+    const f = createFakeNotes({ lang, state })
+    // `?offers`: the guide window lists what it found on this computer (one used before, one that needs a key).
+    if (new URLSearchParams(location.search).has('offers'))
+      f.setup.offers = [
+        { key: 'server:ollama', kind: 'server', name: 'Ollama', models: 3, modelNames: ['llama3.2', 'qwen2.5'], needsKey: false, usedBefore: true },
+        { key: 'server:openai-compat', kind: 'server', name: 'Local API proxy', models: 0, modelNames: [], needsKey: true, usedBefore: false },
+        { key: 'cli:codex', kind: 'cli', name: 'Codex', version: '0.40.0', models: 0, modelNames: [], needsKey: false, usedBefore: false },
+      ]
+    return f
+  }, [lang, state, revision])
   useEffect(() => () => fake.api.agent.dispose(), [fake])
   document.documentElement.dataset.theme = dark ? 'dark' : 'light'
   document.documentElement.lang = lang
@@ -71,7 +81,7 @@ function Gallery() {
     ['logs', '로그', 'Logs'],
     ['standalone', '단독버전', 'Standalone'],
     ['confirm', '확인', 'Confirm'],
-    ['guide', '러너 안내', 'Runner guide'],
+    ['guide', 'AI 에이전트 준비', 'AI agent setup'],
     ['chat', '작은 대화창', 'Small chat'],
   ]
   return (

@@ -804,14 +804,14 @@ describe('the memo window keeps agent setup out of the editor', () => {
 })
 
 describe('runner guide window', () => {
-  it('says what a runner is, leads to the accounts section and then closes', async () => {
-    const f = show('guide', 'no-runner')
-    await screen.findByRole('heading', guideHeading)
-    expect(screen.getByText(/OpenAI-compatible server is added there/)).toBeTruthy()
+  const setupHeading = { name: 'Set up an AI agent' }
+
+  it('offers the built-in model first, and has no app bar', async () => {
+    show('guide', 'no-runner')
+    await screen.findByRole('heading', setupHeading)
     expect(screen.queryByRole('navigation', { name: 'App windows' })).toBeNull()
-    await click('Set up a runner')
-    await waitFor(() => expect(f.calls.some((c) => c.name === 'closeRunnerGuide')).toBe(true))
-    expect(opened(f)).toEqual([{ window: 'settings', section: 'accounts' }])
+    await screen.findByRole('button', { name: 'Get the built-in model · 5.5 GB' })
+    expect(screen.getByRole('heading', { name: 'Sign in and use' })).toBeTruthy()
   })
 
   it('is dismissed for now with Not now', async () => {
@@ -821,13 +821,15 @@ describe('runner guide window', () => {
     expect(opened(f)).toEqual([])
   })
 
-  it('closes itself once a runner is usable: at once, or on coming back to it', async () => {
+  it('closes itself once a runner becomes usable on coming back to it, and stays when opened while one is', async () => {
     const ready = show('guide', 'ready')
-    await waitFor(() => expect(ready.calls.some((c) => c.name === 'closeRunnerGuide')).toBe(true))
+    await screen.findByRole('heading', setupHeading)
+    await act(async () => {})
+    expect(ready.calls.some((c) => c.name === 'closeRunnerGuide')).toBe(false)
     document.body.innerHTML = ''
 
     const f = show('guide', 'no-runner')
-    await screen.findByRole('heading', guideHeading)
+    await screen.findByRole('heading', setupHeading)
     await act(async () => {})
     expect(f.calls.some((c) => c.name === 'closeRunnerGuide')).toBe(false)
     f.connectRunner()
@@ -837,8 +839,8 @@ describe('runner guide window', () => {
 
   it('reads in Korean', async () => {
     show('guide', 'no-runner', 'ko')
-    await screen.findByRole('heading', { name: '대화하려면 에이전트를 연결하십시오' })
-    expect(screen.getByRole('button', { name: '에이전트 연결하기' })).toBeTruthy()
+    await screen.findByRole('heading', { name: 'AI 에이전트 준비하기' })
+    await screen.findByRole('button', { name: '내장 모델 받기 · 5.5 GB' })
     expect(screen.getByRole('button', { name: '나중에' })).toBeTruthy()
   })
 })
@@ -1039,7 +1041,7 @@ it('binds the window and notes commands with the contract’s argument shapes', 
   await notes.setNoteChat('n1', 'conv_x')
   await notes.setNoteChat('n1', 'conv_y', true)
   await api.openWindow('guide')
-  await api.runnerStatus()
+  await api.setupStatus()
   await api.closeRunnerGuide()
   expect(ipc.mock.calls).toEqual([
     ['open_app_window', { window: 'agent', section: null, conversationId: 'conv_abc' }],
@@ -1054,7 +1056,7 @@ it('binds the window and notes commands with the contract’s argument shapes', 
     ['notes_set_chat', { id: 'n1', chatId: 'conv_x', replace: false }],
     ['notes_set_chat', { id: 'n1', chatId: 'conv_y', replace: true }],
     ['open_app_window', { window: 'guide', section: null, conversationId: null }],
-    ['runner_guide_status'],
+    ['setup_status'],
     ['runner_guide_close'],
   ])
 })

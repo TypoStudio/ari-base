@@ -360,22 +360,7 @@ describe('found and hub models', () => {
   })
 })
 
-describe('runner guide offer', () => {
-  it('shows the built-in model only when the status carries it', async () => {
-    const f = show('guide', 'no-runner')
-    await screen.findByRole('button', { name: 'Get the built-in model · 5.5 GB' })
-    expect(screen.getByText(/built-in model that runs on this computer/)).toBeTruthy()
-    fireEvent.click(screen.getByRole('button', { name: 'Get the built-in model · 5.5 GB' }))
-    await waitFor(() => expect(f.calls).toContainEqual({ name: 'openWindow', args: { window: 'settings', section: 'accounts' } }))
-  })
-  it('shows no offer without the field', async () => {
-    const f = createFakeApi({ lang: 'en', state: 'no-runner', stepMs: 0 })
-    const runnerStatus = async () => ({ ...(await f.api.runnerStatus()), builtInModel: undefined })
-    render(<App api={{ ...f.api, runnerStatus }} lang="en" screen="guide" />)
-    await screen.findByRole('button', { name: 'Set up a runner' })
-    expect(screen.queryByRole('button', { name: /built-in model/ })).toBeNull()
-  })
-})
+// The guide window's built-in model card (the same `localmodel_*` status) is tested in `agentSetup.test.tsx`.
 
 describe('accounts list', () => {
   it('offers no edit on the built-in model runner, and still does on others', () => {

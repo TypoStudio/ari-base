@@ -175,8 +175,12 @@ export function createTauriApi(
     }, // New: the chat window; Rust checks every field and hands them to that window's page.
     subjectChat: (subject, update) => ipc('subject_chat', { subject, update: update ?? null }),
     growChatWindow: (extra) => ipc('chat_window_grow', { extra }), // New: the chat window's own height; Rust bounds it.
-    runnerStatus: () => ipc('runner_guide_status'), // New: the runner guide window's.
     closeRunnerGuide: () => ipc('runner_guide_close'), // New: the runner guide window's; closes that window.
+    // The guide window's (`agent_setup`): Rust probes again for `useFound`, never trusting the key's target.
+    setupStatus: () => ipc('setup_status'),
+    useFound: async (key) => { await ipc('setup_use_found', { key }) },
+    useBuiltInModel: async () => { await ipc('setup_use_built_in') },
+    openInstallPage: async (page) => { await ipc('setup_open_install_page', { page }) }, // Rust holds the address.
     installClaudeCode: () => ipc('runner_guide_install_claude_code'), // New: the runner guide window's; what runs is fixed in Rust.
     signInClaudeCode: () => ipc('runner_guide_sign_in_claude_code'), // New: the runner guide window's; a terminal with the CLI's own sign-in.
   }

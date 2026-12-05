@@ -75,18 +75,34 @@ export interface Usage {
 }
 /** The windows a page may open (`open_app_window`): the base's, or an app screen's by its page name. */
 export type AppWindow = 'agent' | 'settings' | 'guide' | (string & {})
-/** Whether some runner can hold a conversation (`runner_guide_status`, the guide window's alone). */
-export interface RunnerStatusView {
+/** Something on this computer the guide window can put to use with one press (`agent_setup`). */
+export interface SetupOffer {
+  /** Handed back to `useFound`. */
+  key: string
+  /** An agent program, or a local model server. */
+  kind: 'cli' | 'server'
+  name: string
+  version?: string
+  /** A server's model count. */
+  models: number
+  /** A server's model names (the first few that may be shown). */
+  modelNames: string[]
+  /** A server that answers only with a key: added in Settings, with one. */
+  needsKey: boolean
+  usedBefore: boolean
+}
+/** What the guide window shows (`setup_status`, the guide window's alone). */
+export interface SetupStatusView {
+  /** Some runner can hold a conversation now. */
   usable: boolean
-  /** What probing found, when all it found is a server that wants a key. */
-  needsKey: string | null
-  /** The built-in model the settings window could download here (the localmodel module). */
-  builtInModel?: { label: string; bytes: number }
-  /** Claude Code on this computer (`shell::claude_code_setup`). */
+  offers: SetupOffer[]
+  /** Claude Code is on this computer (then it is among `offers`). */
+  claudeCodeFound: boolean
+  /** Claude Code as the window's install and sign-in show it (`shell::claude_code_setup`). */
   claudeCode: ClaudeCodeView
 }
 /**
- * Claude Code as the runner guide shows it: found here or not, whether the guide may install it and
+ * Claude Code as the guide window shows it: found here or not, whether the window may install it and
  * open its sign-in (macOS and Windows), and the documented command to install it by hand.
  */
 export interface ClaudeCodeView {
@@ -185,7 +201,10 @@ export interface AppApi {
   standaloneReveal(): Promise<void>
   standaloneDeleteData(): Promise<StandaloneView>
   standaloneDeletePackage(): Promise<StandaloneView>
-  /** The localmodel module's (settings window only): each answers the status after it. */
+  /**
+   * The built-in model's (the settings window; the guide window also has status, download, cancel
+   * and use): each answers the status after it.
+   */
   localModelStatus(): Promise<LocalModelStatus>
   localModelDownload(id: string): Promise<LocalModelStatus>
   /** Pauses the download: what came is kept (`paused`), and downloading the same id again goes on from it. */
@@ -219,8 +238,15 @@ export interface AppApi {
    * bounds it to the screen and the window's minimum height.
    */
   growChatWindow(extra: number): Promise<void>
-  runnerStatus(): Promise<RunnerStatusView>
   closeRunnerGuide(): Promise<void>
+  /** The guide window: whether some runner is usable, what was found here, and Claude Code. */
+  setupStatus(): Promise<SetupStatusView>
+  /** The guide window: registers what was found under `key`, picks its model and makes it the default. */
+  useFound(key: string): Promise<void>
+  /** The guide window: makes the built-in model's runner the default; rejects `NOT_FOUND` when none is selected. */
+  useBuiltInModel(): Promise<void>
+  /** The guide window: a vendor's install page, in the browser (Rust holds the address). */
+  openInstallPage(page: 'claude-code'): Promise<void>
   /**
    * The runner guide's: runs Claude Code's own installer (fixed in Rust) and answers what the guide
    * shows of it after. Rejects with a code: `busy`, `unsupported`, `failed`, `timed_out`.

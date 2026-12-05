@@ -1,6 +1,6 @@
-// What a runner is and where to set one up: the runner guide window's text (`Guide.tsx`), and the
-// agent window's empty state while this computer has no runner the app can talk through. It belongs to
-// the agent module's windows, never to the app's own screen.
+// What a runner is and where to set one up: the agent window's empty state while this computer has
+// no runner the app can talk through. It belongs to the agent module's windows, never to the app's
+// own screen. (The guide window, `Guide.tsx`, sets one up.)
 import { useEffect, useState } from 'react'
 import { useStoreSnapshot, type AgentSide, type RunnerStatus } from '@ari/agent-ui'
 import { Button } from '@astryxdesign/core/Button'
@@ -47,8 +47,8 @@ export function useNoRunner(agent: AgentSide): boolean {
   return none
 }
 
-/** The sentences both places say. `keyed`: all probing found is a server that wants a key. */
-export function RunnerGuideText({ keyed }: { keyed: string | null }) {
+/** What a runner is and where to set one up. `keyed`: all probing found is a server that wants a key. */
+function RunnerGuideText({ keyed }: { keyed: string | null }) {
   const w = useWords()
   return (
     <>
@@ -86,7 +86,7 @@ export function RunnerGuideText({ keyed }: { keyed: string | null }) {
 }
 
 /** The OpenAI-compatible remark under the buttons. */
-export function RunnerGuideSmallPrint() {
+function RunnerGuideSmallPrint() {
   const w = useWords()
   return (
     <Text type="supporting">
