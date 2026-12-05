@@ -1381,6 +1381,25 @@ fn the_runner_guide_commands_answer_only_the_guide_windows_own_page() {
         for command in names::RUNNER_GUIDE {
             assert!(!passes_gate(command, "guide", &local), "{command}: the window is gone");
         }
+
+        // The setup window answers its part on its own page only — and never the rest.
+        let guide = authority
+            .resolve_access("localmodel_status", "guide", "guide", &Origin::Local)
+            .expect("granted to the guide window");
+        commit("guide", "tauri://localhost/guide.html");
+        for command in names::LOCALMODEL_COMMANDS {
+            assert_eq!(passes_gate(command, "guide", &guide), names::LOCALMODEL_GUIDE.contains(command), "{command}: the guide page");
+            assert!(!passes_gate(command, "guide", &[]), "{command}: nothing resolved");
+        }
+        commit("guide", "tauri://localhost/settings.html");
+        for command in names::LOCALMODEL_GUIDE {
+            assert!(!passes_gate(command, "guide", &guide), "{command}: the settings page in the guide window");
+        }
+        commit("guide", "tauri://localhost/guide.html");
+        forget_window("guide");
+        for command in names::LOCALMODEL_GUIDE {
+            assert!(!passes_gate(command, "guide", &guide), "{command}: the guide window is gone");
+        }
     });
 }
 
@@ -1435,25 +1454,6 @@ fn the_localmodel_commands_answer_only_the_settings_windows_own_page() {
         forget_window("settings");
         for command in names::LOCALMODEL_COMMANDS {
             assert!(!passes_gate(command, "settings", &local), "{command}: the window is gone");
-        }
-
-        // The setup window answers its part on its own page only — and never the rest.
-        let guide = authority
-            .resolve_access("localmodel_status", "guide", "guide", &Origin::Local)
-            .expect("granted to the guide window");
-        commit("guide", "tauri://localhost/guide.html");
-        for command in names::LOCALMODEL_COMMANDS {
-            assert_eq!(passes_gate(command, "guide", &guide), names::LOCALMODEL_GUIDE.contains(command), "{command}: the guide page");
-            assert!(!passes_gate(command, "guide", &[]), "{command}: nothing resolved");
-        }
-        commit("guide", "tauri://localhost/settings.html");
-        for command in names::LOCALMODEL_GUIDE {
-            assert!(!passes_gate(command, "guide", &guide), "{command}: the settings page in the guide window");
-        }
-        commit("guide", "tauri://localhost/guide.html");
-        forget_window("guide");
-        for command in names::LOCALMODEL_GUIDE {
-            assert!(!passes_gate(command, "guide", &guide), "{command}: the guide window is gone");
         }
     });
 }
