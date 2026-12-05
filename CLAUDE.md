@@ -7,7 +7,7 @@
 - **App**: Tauri + the agent conversation module + bundled screens. Seven pages: the feature's (`notes`, the sample) and the base's `agent`, `settings`, `logs`, `confirm`, `guide`, `chat`.
 - **Built, all on `main`**: phases P0–P9, root-fork support (I0), the feature name in `brand.json` (U1), `launch`/`pickerAgent`, the standalone progress display, the built-in local model `localmodel` (in every build).
 - **State**: not released; the repository is private until it is finished. Human checks left: status document §2 items 13 and 14. Next: design document §11 and §12 (I1–I6).
-- **Verify**: `yarn verify`, `yarn verify:all-modules`. Zero Rust warnings. CI runs default, `servers` and all modules, on macOS.
+- **Verify**: `yarn verify`, `yarn verify:all-modules`. Zero Rust warnings. CI (run by hand only, never on push or pull request) runs default, `servers` and all modules, on macOS.
 - **Target**: macOS only for the first version. Windows and Linux code stays; CI does not build it.
 - **Never** name the sample in `base/`, `packages/*/src` or a base capability file (`yarn check:base`).
 - **Never** edit the issue tracker repository. It is read-only.
