@@ -1737,7 +1737,7 @@ pub fn masked_candidates(candidates: &[super::probe::Candidate]) -> serde_json::
 }
 
 /// A version banner with no filesystem path in it, or `None`.
-fn safe_version(raw: &str) -> Option<&str> {
+pub(crate) fn safe_version(raw: &str) -> Option<&str> {
     let line = raw.lines().next()?.trim();
     if line.is_empty() || line.contains('/') || line.contains('\\') {
         return None;

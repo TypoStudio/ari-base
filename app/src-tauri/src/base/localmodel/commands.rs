@@ -1,7 +1,9 @@
 //! The built-in model's ten commands (`command_names::LOCALMODEL_COMMANDS`), the settings window's
-//! bundled page's alone: the capability grants them to window `settings`, and
+//! bundled page's: the capability grants them to window `settings`, and
 //! `window_login::passes_gate` lets them through only while that window's committed document is
-//! `settings.html`. A page sends ids only — a catalog id, or an `f_…`/`h_…` id this module minted —
+//! `settings.html`. Four of them (`command_names::LOCALMODEL_GUIDE`: status, download, pause, use)
+//! are also the setup window's card's, granted to window `guide` and answered only to its bundled
+//! `guide.html`. A page sends ids only — a catalog id, or an `f_…`/`h_…` id this module minted —
 //! never a path or URL. Progress is read by calling `localmodel_status` again — there are no events.
 //! Scanning (`localmodel_found`) and fetching (`localmodel_hub`) happen only when asked with
 //! `rescan`/`refresh`; `false` answers what is kept.

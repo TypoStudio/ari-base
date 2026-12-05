@@ -48,7 +48,8 @@ use crate::feature::AppFeature;
 
 /// The chat window's page, the one document that may call `command_names::CHAT_WINDOW`.
 pub const CHAT_PAGE: &str = "/chat.html";
-/// The settings window's page: the one document `command_names::LOCALMODEL_COMMANDS` answer.
+/// The settings window's page: the document `command_names::LOCALMODEL_COMMANDS` answer (and the setup
+/// window's page, `runner_guide::PAGE`, the part of them in `LOCALMODEL_GUIDE`).
 pub const SETTINGS_PAGE: &str = "/settings.html";
 
 /// The commands answered only to the committed document: the three that hand out or accept a
@@ -374,8 +375,17 @@ pub fn passes_gate_for(feature: &AppFeature, command: &str, label: &str, acl: &[
         return label == LABEL && caller_is_local(acl) && on_bundled_page_at(label, PAGE);
     }
     if crate::command_names::LOCALMODEL_COMMANDS.contains(&command) {
-        // The same for the settings window's page and the built-in model.
-        return label == crate::SETTINGS_LABEL && caller_is_local(acl) && on_bundled_page_at(label, SETTINGS_PAGE);
+        // The same for the settings window's page and the built-in model — and for the setup
+        // window's page and the part of it its card uses (`LOCALMODEL_GUIDE`).
+        use super::runner_guide::{LABEL, PAGE};
+        let page = if label == crate::SETTINGS_LABEL {
+            SETTINGS_PAGE
+        } else if label == LABEL && crate::command_names::LOCALMODEL_GUIDE.contains(&command) {
+            PAGE
+        } else {
+            return false;
+        };
+        return caller_is_local(acl) && on_bundled_page_at(label, page);
     }
     if crate::command_names::STANDALONE_PAGE.contains(&command) {
         // The ACL already holds these to local callers; asked here too, so a bundled-page check

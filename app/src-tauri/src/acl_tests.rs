@@ -393,8 +393,10 @@ fn the_capability_files_say_what_the_groups_say() {
     // The chat window's: the agent connection, its own window's height, and boot — no navigation, no notes.
     assert_eq!(app_permissions(chat), expected(&[names::AGENT_LOCAL, names::CHAT_WINDOW, names::UI_BOOT, names::SUBJECT_CHAT].concat()));
     assert_eq!(app_permissions(agent), expected(&page_groups));
-    // The runner guide's: its own two, opening the settings window and boot — not the agent connection.
-    assert_eq!(app_permissions(guide), expected(&[names::RUNNER_GUIDE, names::APP_NAV, names::UI_BOOT].concat()));
+    // The runner guide's: its own, the built-in model's card, opening the settings window and boot —
+    // not the agent connection.
+    assert_eq!(app_permissions(guide), expected(&[names::RUNNER_GUIDE, names::LOCALMODEL_GUIDE, names::APP_NAV, names::UI_BOOT].concat()));
+    assert!(names::LOCALMODEL_GUIDE.iter().all(|c| names::LOCALMODEL_COMMANDS.contains(c)), "a part of the built-in model's commands");
 
     #[cfg(feature = "servers")]
     {
@@ -1083,7 +1085,7 @@ fn each_app_window_reaches_exactly_its_pages_commands() {
         ("notes", [NOTES, names::CHAT_NAV, names::AGENT_LOCAL, names::UI_BOOT, names::SUBJECT_CHAT].concat()),
         ("agent", page),
         ("chat", [names::AGENT_LOCAL, names::CHAT_WINDOW, names::UI_BOOT, names::SUBJECT_CHAT].concat()),
-        ("guide", [names::RUNNER_GUIDE, names::APP_NAV, names::UI_BOOT].concat()),
+        ("guide", [names::RUNNER_GUIDE, names::LOCALMODEL_GUIDE, names::APP_NAV, names::UI_BOOT].concat()),
         // The built-in model's commands too, in a build that registers them.
         ("settings", [names::APP_WINDOWS, names::AGENT_LOCAL, names::APP_NAV, names::UI_BOOT, names::LOCALMODEL_COMMANDS].concat()),
         ("logs", [names::LOGS, names::UI_BOOT].concat()),
@@ -1354,7 +1356,7 @@ fn the_runner_guide_commands_answer_only_the_guide_windows_own_page() {
             assert!(!allowed(authority, command, "guide", &Origin::Local), "{command} in the guide");
         }
         let local = authority
-            .resolve_access("runner_guide_status", "guide", "guide", &Origin::Local)
+            .resolve_access("setup_status", "guide", "guide", &Origin::Local)
             .expect("granted to the guide window");
 
         commit("guide", "tauri://localhost/guide.html");
@@ -1398,9 +1400,12 @@ fn the_localmodel_commands_answer_only_the_settings_windows_own_page() {
         for command in names::LOCALMODEL_COMMANDS {
             assert!(this_build().contains(command), "{command} is registered with the module");
             assert!(allowed(authority, command, "settings", &Origin::Local), "{command} in settings");
-            for window in ["notes", "notes-2", "agent", "chat", "logs", "confirm", "guide", "main", "server-1", "ext-1"] {
+            for window in ["notes", "notes-2", "agent", "chat", "logs", "confirm", "main", "server-1", "ext-1"] {
                 assert!(!allowed(authority, command, window, &Origin::Local), "{command} in {window}");
             }
+            // The setup window's card: its part, and nothing else.
+            assert_eq!(allowed(authority, command, "guide", &Origin::Local), names::LOCALMODEL_GUIDE.contains(command), "{command} in guide");
+            assert!(!allowed(authority, command, "guide", &remote("https://evil.example.net/")), "{command} in guide from a remote page");
             for url in [SERVER, "https://evil.example.net/", "http://127.0.0.1:20000/", "tauri://localhost/settings.html"] {
                 assert!(!allowed(authority, command, "settings", &remote(url)), "{command} from {url}");
             }
@@ -1430,6 +1435,25 @@ fn the_localmodel_commands_answer_only_the_settings_windows_own_page() {
         forget_window("settings");
         for command in names::LOCALMODEL_COMMANDS {
             assert!(!passes_gate(command, "settings", &local), "{command}: the window is gone");
+        }
+
+        // The setup window answers its part on its own page only — and never the rest.
+        let guide = authority
+            .resolve_access("localmodel_status", "guide", "guide", &Origin::Local)
+            .expect("granted to the guide window");
+        commit("guide", "tauri://localhost/guide.html");
+        for command in names::LOCALMODEL_COMMANDS {
+            assert_eq!(passes_gate(command, "guide", &guide), names::LOCALMODEL_GUIDE.contains(command), "{command}: the guide page");
+            assert!(!passes_gate(command, "guide", &[]), "{command}: nothing resolved");
+        }
+        commit("guide", "tauri://localhost/settings.html");
+        for command in names::LOCALMODEL_GUIDE {
+            assert!(!passes_gate(command, "guide", &guide), "{command}: the settings page in the guide window");
+        }
+        commit("guide", "tauri://localhost/guide.html");
+        forget_window("guide");
+        for command in names::LOCALMODEL_GUIDE {
+            assert!(!passes_gate(command, "guide", &guide), "{command}: the guide window is gone");
         }
     });
 }

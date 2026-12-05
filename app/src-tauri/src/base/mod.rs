@@ -3,6 +3,7 @@
 //! `crate::APP_FEATURE`) and re-exports each module here under its old path (`crate::runtime`, …).
 //! A fork keeps this directory as it is and puts its own feature beside it.
 
+pub mod agent_setup;
 pub mod capabilities;
 pub mod command_names;
 pub mod commands_settings;

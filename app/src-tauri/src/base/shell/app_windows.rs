@@ -118,7 +118,7 @@ impl AppWindow {
             // The settings and log windows' titles as they were.
             AppWindow::Settings => format!("{PRODUCT} 설정"),
             AppWindow::Logs => format!("{PRODUCT} — 활동 로그"),
-            AppWindow::Guide => format!("{PRODUCT} — {}", tr("에이전트 연결", "Set up a runner")),
+            AppWindow::Guide => format!("{PRODUCT} — {}", tr("AI 에이전트 준비", "Set up an AI agent")),
             AppWindow::Chat => format!("{PRODUCT} — {}", tr("대화", "Chat")),
         }
     }
@@ -132,8 +132,9 @@ impl AppWindow {
             AppWindow::Settings => ((1100.0, 700.0), (820.0, 480.0)),
             // Wider than tall: log lines are long and are read in sequence.
             AppWindow::Logs => ((980.0, 560.0), (560.0, 320.0)),
-            // A few sentences, Claude Code's install or sign-in with its command, and two buttons.
-            AppWindow::Guide => ((560.0, 640.0), (440.0, 400.0)),
+            // The built-in model, what was found, and Claude Code's install or sign-in with its command,
+            // one card under another.
+            AppWindow::Guide => ((600.0, 720.0), (480.0, 480.0)),
             // A conversation beside what it is about: narrow and tall.
             AppWindow::Chat => (CHAT_SIZE, (340.0, 380.0)),
         }

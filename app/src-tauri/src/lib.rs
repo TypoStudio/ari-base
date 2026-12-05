@@ -17,7 +17,7 @@ pub mod base;
 pub mod notes;
 
 pub use base::{
-    auth, capabilities, command_names, commands_settings, crypto, download, feature, http, logbuf, metrics, runtime, shell,
+    agent_setup, auth, capabilities, command_names, commands_settings, crypto, download, feature, http, logbuf, metrics, runtime, shell,
     state, storage, transport, tray, ui_update, updater,
 };
 
@@ -437,8 +437,12 @@ pub fn run() {
             shell::app_windows::chat_window_grow,
             shell::app_windows::subject_chat,
             // The runner guide's page (`shell::runner_guide`). Who may call them: `command_names::RUNNER_GUIDE`.
-            shell::runner_guide::runner_guide_status,
             shell::runner_guide::runner_guide_close,
+            // The setup window's (`agent_setup`), the same page's.
+            agent_setup::commands::setup_status,
+            agent_setup::commands::setup_use_found,
+            agent_setup::commands::setup_use_built_in,
+            agent_setup::commands::setup_open_install_page,
             shell::runner_guide::runner_guide_install_claude_code,
             shell::runner_guide::runner_guide_sign_in_claude_code,
             // IST-86-5. The Standalone server; the last one is a server window's, not the tray's.

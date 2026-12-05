@@ -1,21 +1,24 @@
-//! The runner guide: a small window of its own that says what a runner is and leads to the settings'
-//! accounts section, while this computer has no runner the app can hold a conversation through.
+//! The runner guide, the setup window: a small window of its own that says what an AI agent is for
+//! and sets one up — the app's built-in model (`crate::localmodel`, its card first), what this
+//! computer already has with one press (`crate::agent_setup`), or Claude Code and its sign-in —
+//! while this computer has no runner the app can hold a conversation through. The settings window
+//! opens it again on request ("Set up an AI agent…").
 //!
 //! It is the template's, not the app's: the app's main window (the sample, or a fork's own screen)
 //! carries nothing of it. It opens in front of the main window at a launch that finds no usable
 //! runner, and when the agent window is asked for a conversation with none (`open_app_window`). One
 //! at a time — it is one labelled window — and closing it closes it.
 //!
-//! Its page holds [`crate::command_names::RUNNER_GUIDE`], [`crate::command_names::APP_NAV`] and
-//! [`crate::command_names::UI_BOOT`] and nothing else: not the agent connection. So "usable" is
-//! answered here, from the stored runners and a probe of this computer, by the same rule the agent
-//! window applies to `runners.list` and `runners.probe` (`useNoRunner` in the screens).
+//! Its page holds [`crate::command_names::RUNNER_GUIDE`], [`crate::command_names::LOCALMODEL_GUIDE`],
+//! [`crate::command_names::APP_NAV`] and [`crate::command_names::UI_BOOT`] and nothing else: not the
+//! agent connection. So "usable" is answered by the app (`agent_setup::commands::setup_status`), from
+//! the stored runners and a probe of this computer, by the same rule the agent window applies to
+//! `runners.list` and `runners.probe` (`useNoRunner` in the screens).
 //!
 //! It also sets up Claude Code for a person who has none ([`super::claude_code_setup`]): the AI
 //! apps people already have (Claude Desktop, Windows' Copilot) are chat apps no other program can
 //! hand a conversation to, so the guide offers the agent they can sign in to with the same account.
 
-use serde::Serialize;
 use tauri::{AppHandle, Manager};
 
 use super::app_windows::{self, AppWindow};
@@ -26,32 +29,6 @@ use crate::runtime::runners::{self, Runner};
 /// The window, and the one page whose document may call `command_names::RUNNER_GUIDE`.
 pub const LABEL: &str = "guide";
 pub const PAGE: &str = "/guide.html";
-
-/// What the guide's page is told.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct RunnerStatus {
-    /// Some runner can hold a conversation.
-    pub usable: bool,
-    /// The name of what probing found, when all it found is a server answering only that it wants a
-    /// key (a local API proxy): the guide names it. A preset's display name, never an address.
-    pub needs_key: Option<String>,
-    /// A built-in model the settings window can download here: only in a build with the `localmodel`
-    /// module, on a machine it supports, while none is installed (`localmodel::offer`).
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub built_in_model: Option<BuiltInModel>,
-    /// Whether Claude Code is found here, whether the guide may install it, and the command to do
-    /// it by hand.
-    pub claude_code: ClaudeCodeView,
-}
-
-/// The built-in model the guide may point to: the one the settings window would recommend.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct BuiltInModel {
-    pub label: String,
-    pub bytes: u64,
-}
 
 /// Whether `runner` can be used without asking the probe: an HTTP runner (probing finds only the
 /// presets on their usual ports, so one added by address and key is not something it could vouch
@@ -71,15 +48,6 @@ pub fn any_usable(runners: &[Runner], found: &[Candidate]) -> bool {
             || matches!(runner, Runner::Cli(cli)
                 if found.iter().any(|c| matches!(c, Candidate::Cli(f) if f.r#type == cli.r#type)))
     })
-}
-
-/// The name the guide gives when everything probing found is a server that wants a key.
-pub fn needs_key(found: &[Candidate]) -> Option<String> {
-    let all_keyed = !found.is_empty() && found.iter().all(|c| matches!(c, Candidate::Http(h) if h.needs_key));
-    match found.first() {
-        Some(Candidate::Http(h)) if all_keyed => Some(h.display_name.clone()),
-        _ => None,
-    }
 }
 
 async fn stored_runners(app: &AppHandle) -> Result<Vec<Runner>, String> {
@@ -106,17 +74,7 @@ pub fn at_launch(app: &AppHandle) {
     });
 }
 
-/// Whether a runner is usable now, for the guide's page (`command_names::RUNNER_GUIDE`).
-#[tauri::command]
-pub async fn runner_guide_status(app: AppHandle) -> Result<RunnerStatus, String> {
-    let stored = stored_runners(&app).await?;
-    let found = probe::probe_all().await;
-    let built_in_model = crate::localmodel::offer(&app).map(|m| BuiltInModel { label: m.label.into(), bytes: m.bytes });
-    let claude_code = claude_code_setup::view(has_claude_code(&found));
-    Ok(RunnerStatus { usable: any_usable(&stored, &found), needs_key: needs_key(&found), built_in_model, claude_code })
-}
-
-/// Whether probing found the Claude Code CLI.
+/// Whether probing found the Claude Code CLI (what the setup window says of it).
 pub fn has_claude_code(found: &[Candidate]) -> bool {
     found.iter().any(|c| matches!(c, Candidate::Cli(f) if f.r#type == "claude"))
 }
@@ -135,7 +93,7 @@ pub async fn runner_guide_sign_in_claude_code() -> Result<(), String> {
     claude_code_setup::open_sign_in().await.map_err(String::from)
 }
 
-/// Closes the guide: its 나중에 button, and after it has led to the settings window. Acts on the
+/// Closes the guide: its 나중에 button, and once an agent is set up. Acts on the
 /// guide window alone, whoever asks — and only its page may (`command_names::RUNNER_GUIDE`).
 #[tauri::command]
 pub fn runner_guide_close(app: AppHandle) {
@@ -181,31 +139,6 @@ mod tests {
         assert!(any_usable(&[http("ollama")], &[]));
         assert!(any_usable(&[cli("aider")], &[]), "a one-shot CLI");
         assert!(!any_usable(&[cli("claude")], &[found_http("claude", false)]), "a CLI is found as a CLI");
-    }
-
-    #[test]
-    fn a_server_that_wants_a_key_is_named_only_when_it_is_all_that_was_found() {
-        assert_eq!(needs_key(&[]), None);
-        assert_eq!(needs_key(&[found_http("Local API proxy", true)]), Some("Local API proxy".into()));
-        assert_eq!(needs_key(&[found_http("Local API proxy", true), found_http("Ollama", false)]), None);
-        assert_eq!(needs_key(&[found_http("Local API proxy", true), found_cli("claude")]), None);
-        assert_eq!(needs_key(&[found_http("Ollama", false)]), None);
-    }
-
-    #[test]
-    fn the_status_is_camel_case_and_carries_no_address() {
-        let claude_code = ClaudeCodeView { found: false, installable: true, command: "irm https://claude.ai/install.ps1 | iex" };
-        let claude_code_json = serde_json::json!({ "found": false, "installable": true, "command": "irm https://claude.ai/install.ps1 | iex" });
-        let status = RunnerStatus { usable: false, needs_key: Some("Local API proxy".into()), built_in_model: None, claude_code };
-        assert_eq!(
-            serde_json::to_value(&status).unwrap(),
-            serde_json::json!({ "usable": false, "needsKey": "Local API proxy", "claudeCode": claude_code_json })
-        );
-        let offered = RunnerStatus { built_in_model: Some(BuiltInModel { label: "Gemma 4 E4B".into(), bytes: 5_154_941_280 }), ..status };
-        assert_eq!(
-            serde_json::to_value(&offered).unwrap(),
-            serde_json::json!({ "usable": false, "needsKey": "Local API proxy", "builtInModel": { "label": "Gemma 4 E4B", "bytes": 5_154_941_280u64 }, "claudeCode": claude_code_json })
-        );
     }
 
     #[test]

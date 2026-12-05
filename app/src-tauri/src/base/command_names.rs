@@ -15,7 +15,7 @@
 //   CHAT_WINDOW       capabilities/chat.json (with AGENT_LOCAL,   chat              local pages
 //                     UI_BOOT)
 //   RUNNER_GUIDE      capabilities/guide.json (with APP_NAV,      guide             local pages
-//                     UI_BOOT)
+//                     LOCALMODEL_GUIDE, UI_BOOT)
 //   CONFIRM           capabilities/confirm.json                   confirm           local pages
 //   LOGS              capabilities/logs.json                      logs              local pages
 //   UI_BOOT           capabilities/ui-boot.json                   settings, confirm, logs (and
@@ -27,6 +27,8 @@
 //   STANDALONE_PAGE   modules/standalone/…/standalone.json        main, server-*    local pages
 //   STANDALONE_ENTRY  modules/standalone/…/standalone-entry.json  main, server-*    local pages
 //   LOCALMODEL_COMMANDS modules/localmodel/…/localmodel.json      settings          local pages
+//   LOCALMODEL_GUIDE  capabilities/guide.json (a part of          guide             local pages
+//                     LOCALMODEL_COMMANDS)
 //
 // `modules/<module>/capabilities/` is outside the folder tauri-build reads: those files are the
 // optional modules', granted at startup only in a build with the module (`shell::module_capabilities`).
@@ -113,8 +115,11 @@ pub const ALL: &[&str] = &[
     "open_chat_window",
     "chat_window_grow",
     "subject_chat",
-    "runner_guide_status",
     "runner_guide_close",
+    "setup_status",
+    "setup_use_found",
+    "setup_use_built_in",
+    "setup_open_install_page",
     "runner_guide_install_claude_code",
     "runner_guide_sign_in_claude_code",
     "standalone_status",
@@ -308,16 +313,29 @@ pub const CHAT_NAV: &[&str] = &["open_chat_window"];
 /// that window's committed document is the bundled `chat.html`.
 pub const CHAT_WINDOW: &[&str] = &["chat_window_grow"];
 
-/// The runner guide's page (`shell::runner_guide`): whether a runner is usable, closing itself, and
-/// setting up Claude Code (`shell::claude_code_setup`: its installer, a window for its sign-in).
-/// `capabilities/guide.json` grants them to window `guide` only, and `window_login::passes_gate`
-/// answers them only while that window's committed document is the bundled `guide.html`.
+/// The runner guide's page, the setup window (`shell::runner_guide`, `agent_setup`): closing itself,
+/// what is usable and found, using what was found, making the built-in model the default, a
+/// vendor's install page in the browser, and setting up Claude Code (`shell::claude_code_setup`: its
+/// installer, a window for its sign-in). `capabilities/guide.json` grants them to window `guide`
+/// only, and `window_login::passes_gate` answers them only while that window's committed document is
+/// the bundled `guide.html`.
 pub const RUNNER_GUIDE: &[&str] = &[
-    "runner_guide_status",
     "runner_guide_close",
+    "setup_status",
+    "setup_use_found",
+    "setup_use_built_in",
+    "setup_open_install_page",
     "runner_guide_install_claude_code",
     "runner_guide_sign_in_claude_code",
 ];
+
+/// The part of the built-in model (`LOCALMODEL_COMMANDS`) the setup window's card uses: its state,
+/// downloading the recommended model (and continuing a paused download), pausing it, and using the
+/// file this app already downloaded. Not scanning, the Hugging Face list, the file dialog, removing
+/// or stopping — those stay the settings window's. `capabilities/guide.json` grants them to window
+/// `guide` too, and `window_login::passes_gate` answers them there only while its committed document
+/// is the bundled `guide.html`.
+pub const LOCALMODEL_GUIDE: &[&str] = &["localmodel_status", "localmodel_download", "localmodel_cancel", "localmodel_use"];
 
 /// Said once by every page of this app's own when it has started (`ui_update`).
 pub const UI_BOOT: &[&str] = &["ui_booted"];

@@ -42,7 +42,7 @@ use crate::runtime::managed_http::{self, Endpoint, ManagedHttp, PLACEHOLDER_BASE
 use crate::runtime::runners::{self, HttpRunner, Runner};
 use crate::runtime::{RuntimeContext, SharedRuntime};
 
-use catalog::{Model, ENGINE, MODELS};
+use catalog::{ENGINE, MODELS};
 use install::{InstallError, Layout};
 use machine::{Choice, Machine};
 use selection::{Chosen, HubPin, Kind, Paused, Selection, Stamp};
@@ -900,24 +900,10 @@ pub fn stop_on_exit(app: &AppHandle) {
     }
 }
 
-/// The built-in model the runner guide may offer: on a supported computer with none selected, the
-/// catalog entry that fits in RAM.
-pub fn offer(app: &AppHandle) -> Option<&'static Model> {
-    let state = app.try_state::<SharedLocalModel>()?;
-    let selected = state.chosen().selected.is_some();
-    offer_for(&machine::this(), selected)
-}
-
-fn offer_for(machine: &Machine, selected: bool) -> Option<&'static Model> {
-    match machine::recommend(MODELS, machine) {
-        Choice::Pick(model) if !selected => Some(model),
-        _ => None,
-    }
-}
-
 #[cfg(all(test, target_os = "macos"))]
 mod tests {
     use super::*;
+    use super::catalog::Model;
     use crate::runtime::test_ctx::InMemoryRuntimeContext;
     use sha2::{Digest, Sha256};
     use std::os::unix::fs::PermissionsExt;
@@ -1085,14 +1071,6 @@ mod tests {
         let state = installed(dir.path(), None);
         let err = futures::executor::block_on(state.resolve()).err().unwrap();
         assert!(err.contains("설치되어 있지 않습니다"), "{err}");
-    }
-
-    #[test]
-    fn the_guide_is_offered_the_recommended_model_only_while_none_is_installed() {
-        assert_eq!(offer_for(&mac(16), false).map(|m| m.id), Some("gemma-4-e4b"));
-        assert!(offer_for(&mac(16), true).is_none());
-        assert!(offer_for(&mac(4), false).is_none(), "nothing fits");
-        assert!(offer_for(&Machine { arm64: false, ..mac(64) }, false).is_none());
     }
 
     /// Serves `body` to every request; after `stall` bytes, when given, it sends nothing more.

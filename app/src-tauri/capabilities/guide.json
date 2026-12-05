@@ -1,15 +1,22 @@
 {
   "$schema": "../gen/schemas/desktop-schema.json",
   "identifier": "guide",
-  "description": "The runner guide window (shell::runner_guide) and nothing else: whether a runner is usable, closing itself, and installing Claude Code and opening its sign-in (RUNNER_GUIDE — window_login answers them only while this window's committed document is the bundled guide.html), opening the settings window's accounts section (APP_NAV) and saying it started (UI_BOOT). Not the agent connection. Local pages only, no core or plugin permission. A test holds this list to exactly those groups.",
+  "description": "The runner guide, the setup window (shell::runner_guide, agent_setup), and nothing else: closing itself, what is usable and found, using it, making the built-in model the default, a vendor's install page, and installing Claude Code and opening its sign-in (RUNNER_GUIDE); the built-in model's state, download, pause and using its downloaded file (LOCALMODEL_GUIDE) — window_login answers both only while this window's committed document is the bundled guide.html; opening the settings window's accounts section (APP_NAV) and saying it started (UI_BOOT). Not the agent connection. Local pages only, no core or plugin permission. A test holds this list to exactly those groups.",
   "windows": [
     "guide"
   ],
   "permissions": [
-    "allow-runner-guide-status",
     "allow-runner-guide-close",
+    "allow-setup-status",
+    "allow-setup-use-found",
+    "allow-setup-use-built-in",
+    "allow-setup-open-install-page",
     "allow-runner-guide-install-claude-code",
     "allow-runner-guide-sign-in-claude-code",
+    "allow-localmodel-status",
+    "allow-localmodel-download",
+    "allow-localmodel-cancel",
+    "allow-localmodel-use",
     "allow-open-app-window",
     "allow-ui-booted"
   ]
