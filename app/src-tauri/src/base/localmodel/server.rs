@@ -460,7 +460,7 @@ impl Supervisor {
                 // A GPU without room for the model (an integrated one sharing a small RAM, say):
                 // once more on the CPU, and the CPU for this file from then on.
                 Err(_) if !cpu && self.out_of_device_memory() => {
-                    eprintln!("[localmodel] GPU 메모리가 모자라 CPU 로 다시 띄웁니다");
+                    eprintln!("[localmodel] GPU 의 VRAM 이 모자라 CPU 로 다시 띄웁니다");
                     cpu = true;
                     self.lock().cpu_only = Some(spec.model.clone());
                 }
