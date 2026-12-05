@@ -64,7 +64,7 @@ Every product identifier comes from this file. After a change run `yarn gen:taur
 
 ## Windows and tabs
 
-- Launch opens the notes window. With no usable runner, the runner guide window (`guide`) opens in front of it.
+- Launch opens the notes window. With no usable runner, the runner guide window (`guide`, "Set up an AI agent") opens in front of it: cards for the built-in model (first, downloads in place), agents already on this computer (one press: register, pick a model, make default — `base/agent_setup/`), and Claude Code's install and sign-in. Settings opens it again ("Set up an AI agent…").
 - Windows: notes (sample — the developer's window), conversations (`agent`), settings, activity log (`logs`), confirmation window (`confirm`), runner guide, mini chat window (`chat-…`).
 - On macOS windows are tabs, in two groups that never mix (`shell/tabs.rs`): the app's windows (`notes`, and `notes-2`… from "New Notes Tab", ⌘T) and the agent module's windows (conversations, settings, activity log). Conversations and settings are always two tabs of one window.
 - The feature's window has no app bar, conversation list, runner guide or `APP_NAV`; those belong to the agent module's windows.
@@ -94,7 +94,7 @@ Groups are in `base/command_names.rs`; a test holds each capability file equal t
 | `agent` | `APP_NAV`, `AGENT_LOCAL`, `SUBJECT_CHAT`, `UI_BOOT`, link opening |
 | feature (`notes`, `notes-*`) | Its own commands, `CHAT_NAV`, `AGENT_LOCAL`, `SUBJECT_CHAT`, `UI_BOOT`. No link opening |
 | `chat`, `chat-*` | `AGENT_LOCAL`, `CHAT_WINDOW`, `SUBJECT_CHAT`, `UI_BOOT`, link opening |
-| `guide` | `RUNNER_GUIDE`, `APP_NAV`, `UI_BOOT` |
+| `guide` | `RUNNER_GUIDE`, `LOCALMODEL_GUIDE` (four of `LOCALMODEL_COMMANDS`), `APP_NAV`, `UI_BOOT` |
 | `confirm`, `logs` | `CONFIRM`, `LOGS`; both `UI_BOOT` |
 | `main`, `server-*` (`servers`) | `PICKER`, `AGENT_LOCAL`, `UI_BOOT`; `STANDALONE_PAGE`, `STANDALONE_ENTRY` with `standalone`; `CONNECTED_SERVER` for one connected origin |
 
@@ -110,7 +110,7 @@ They stay in the repository and are off in the default build. A module that is o
 
 ## Built-in model (`localmodel`, in every build)
 
-- A built-in local model that runs only on this computer. The model is pinned (downloaded on a click), found (already on this computer) or hub (a fitting list from Hugging Face). The server runs in a sandbox (macOS) or a Job Object on a checked loopback port (Windows). macOS on Apple Silicon and Windows x64 (Vulkan engine: GPU when there is one, else CPU). Ten `localmodel_*` commands, settings window only (design document r15, r16). Not a module: no `cfg`, the commands are always registered, and its capability file (`modules/localmodel/capabilities/localmodel.json`, the one non-optional file in `modules/`) is always granted at startup. Naming it in `modules`/`ARI_MODULES` is accepted and ignored (`RETIRED`); the `localmodel` Cargo feature is empty, kept so an old `--features localmodel` is not refused. The engine and models live in a per-user folder every Ari app shares (`<OS data folder>/Ari/localmodel`, e.g. `%APPDATA%\Ari\localmodel`); partial downloads, `state.json` and `run/` stay per app in `<app data>/localmodel`. Each app lists the model files it uses in `users/<identifier>.json`, and deletes a shared file only when no other app lists it (none at all if a list is unreadable). Real-engine tests need no flags: `cargo test --lib localmodel::install::tests::the_real_engine_installs -- --ignored --nocapture`.
+- A built-in local model that runs only on this computer. The model is pinned (downloaded on a click), found (already on this computer) or hub (a fitting list from Hugging Face). The server runs in a sandbox (macOS) or a Job Object on a checked loopback port (Windows). macOS on Apple Silicon and Windows x64 (Vulkan engine: GPU when there is one, else CPU). Ten `localmodel_*` commands for the settings window; four of them (`LOCALMODEL_GUIDE`: status, download, pause, use) also for the runner guide's first card (design document r15, r16). Not a module: no `cfg`, the commands are always registered, and its capability file (`modules/localmodel/capabilities/localmodel.json`, the one non-optional file in `modules/`) is always granted at startup. Naming it in `modules`/`ARI_MODULES` is accepted and ignored (`RETIRED`); the `localmodel` Cargo feature is empty, kept so an old `--features localmodel` is not refused. The engine and models live in a per-user folder every Ari app shares (`<OS data folder>/Ari/localmodel`, e.g. `%APPDATA%\Ari\localmodel`); partial downloads, `state.json` and `run/` stay per app in `<app data>/localmodel`. Each app lists the model files it uses in `users/<identifier>.json`, and deletes a shared file only when no other app lists it (none at all if a list is unreadable). Real-engine tests need no flags: `cargo test --lib localmodel::install::tests::the_real_engine_installs -- --ignored --nocapture`.
 
 ## Agent runtime
 
