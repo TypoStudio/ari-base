@@ -384,7 +384,6 @@ function Accounts({ api, active }: { api: AppApi; active: boolean }) {
         afterAccounts={<LocalModel api={api} onChanged={() => void resource.refresh()} />}
 
       />
-      <AgentSetupCard api={api} />
       {login && (
         <Card>
           <div className="stack">
@@ -452,33 +451,6 @@ function Accounts({ api, active }: { api: AppApi; active: boolean }) {
       )}
 
     </div>
-  )
-}
-/** The way back to the guide window, which sets up an AI agent with one press. */
-function AgentSetupCard({ api }: { api: AppApi }) {
-  const w = useWords()
-  const action = useAction()
-  return (
-    <Card>
-      <div className="stack">
-        <SectionTitle icon={Bot} level={3}>{w('AI 에이전트 준비', 'Setting up an AI agent')}</SectionTitle>
-        <Text type="supporting">
-          {w(
-            '이 컴퓨터에서만 도는 내장 모델을 받거나, 이 컴퓨터에 이미 있는 AI 를 바로 쓰거나, 로그인해서 쓸 AI 를 준비합니다.',
-            'Get the built-in model that runs only on this computer, use an AI already on this computer, or set up one you sign in to.',
-          )}
-        </Text>
-        <ErrorNotice error={action.error} />
-        <div className="actions">
-          <Button
-            label={w('AI 에이전트 준비하기…', 'Set up an AI agent…')}
-            icon={<Icon icon={Plus} />}
-            isDisabled={action.busy}
-            onClick={() => void action.run(() => api.openWindow('guide'))}
-          />
-        </div>
-      </div>
-    </Card>
   )
 }
 function CredentialDialog({ account, api, onClose, onSaved }: { account: Account; api: AppApi; onClose: () => void; onSaved: () => void }) {

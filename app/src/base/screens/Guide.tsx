@@ -144,7 +144,7 @@ export function Guide({ api }: { api: AppApi }) {
                     ) : (
                       <Button
                         variant="primary"
-                        label={w('이것 쓰기', 'Use this')}
+                        label={w('사용하기', 'Use this')}
                         tooltip={offer.name}
                         isDisabled={busy}
                         onClick={() => useThis(offer)}
@@ -167,7 +167,7 @@ export function Guide({ api }: { api: AppApi }) {
               <>
                 <Text>
                   {w(
-                    '이 컴퓨터에 Claude Code 가 있습니다. 처음 쓴다면 로그인부터 하고, 위 목록에서 Claude Code 옆의 "이것 쓰기"를 누르십시오.',
+                    '이 컴퓨터에 Claude Code 가 있습니다. 처음 쓴다면 로그인부터 하고, 위 목록에서 Claude Code 옆의 "사용하기"를 누르십시오.',
                     'Claude Code is on this computer. If it is new, sign in first, then press “Use this” next to it above.',
                   )}
                 </Text>
@@ -342,7 +342,7 @@ function BuiltInModelCard({ api, action, otherBusy }: { api: AppApi; action: Ret
           <Text>{w('이 컴퓨터에 받아 둔 내장 모델로 바로 대화할 수 있습니다.', 'The built-in model is on this computer, ready to talk.')}</Text>
           {caveat}
           <div className="actions">
-            <Button variant="primary" label={w('이것 쓰기', 'Use this')} tooltip={sel.label} isDisabled={disabled} onClick={useBuiltIn} />
+            <Button variant="primary" label={w('사용하기', 'Use this')} tooltip={sel.label} isDisabled={disabled} onClick={useBuiltIn} />
           </div>
         </>
       )
@@ -585,7 +585,7 @@ function ClaudeCodeSetup({ api, view, onChange }: { api: AppApi; view: ClaudeCod
             {signInOpened && (
               <Text>
                 {w(
-                  '열린 창에서 브라우저로 로그인을 마친 뒤, 위 목록에서 Claude Code 옆의 "이것 쓰기"를 누르십시오.',
+                  '열린 창에서 브라우저로 로그인을 마친 뒤, 위 목록에서 Claude Code 옆의 "사용하기"를 누르십시오.',
                   'Finish signing in through the browser in the window that opened, then press “Use this” next to Claude Code above.',
                 )}
               </Text>

@@ -69,6 +69,8 @@ const MENU_APP_WINDOW_TAB: &str = "app-feature-tab";
 const MENU_APP_NEXT_TAB: &str = "app-next-tab";
 #[cfg(all(target_os = "macos", not(feature = "servers")))]
 const MENU_APP_PREV_TAB: &str = "app-prev-tab";
+/// AI 에이전트 준비…, right after 설정…: opens the guide window, which sets up an agent.
+const MENU_GUIDE: &str = "app-guide";
 const MENU_AGENT: &str = "app-agent";
 #[cfg(feature = "standalone")]
 const MENU_STANDALONE: &str = "app-standalone";
@@ -114,6 +116,7 @@ pub fn build_menu(app: &tauri::AppHandle) -> tauri::Result<tauri::menu::Menu<tau
     let settings = MenuItemBuilder::with_id(MENU_SETTINGS, tr("설정…", "Settings…"))
         .accelerator("CmdOrCtrl+,")
         .build(app)?;
+    let guide = MenuItemBuilder::with_id(MENU_GUIDE, tr("AI 에이전트 준비…", "Set Up an AI Agent…")).build(app)?;
     #[cfg(feature = "standalone")]
     let standalone = MenuItemBuilder::with_id(MENU_STANDALONE, tr("단독버전…", "Standalone…")).build(app)?;
     // The app's main window and the conversation window have shortcuts of their own: the feature's
@@ -149,6 +152,7 @@ pub fn build_menu(app: &tauri::AppHandle) -> tauri::Result<tauri::menu::Menu<tau
             &P::separator(app)?,
             // Settings right under About, where every macOS app keeps it.
             &settings,
+            &guide,
             &app_window,
             &agent,
             #[cfg(feature = "standalone")]
@@ -225,6 +229,7 @@ pub fn build_menu(app: &tauri::AppHandle) -> tauri::Result<tauri::menu::Menu<tau
     {
         file_menu.append(&P::separator(app)?)?;
         file_menu.append(&settings)?;
+        file_menu.append(&guide)?;
         if feature.in_menus {
             file_menu.append(&app_window)?;
         }
@@ -555,6 +560,9 @@ fn on_menu_event(app: &tauri::AppHandle, event: tauri::menu::MenuEvent) {
     if event.id() == MENU_SETTINGS {
         crate::open_settings_window(app);
     }
+    if event.id() == MENU_GUIDE {
+        super::app_windows::open(app, AppWindow::Guide, None);
+    }
     #[cfg(feature = "standalone")]
     if event.id() == MENU_STANDALONE {
         crate::open_standalone_window(app);
@@ -737,7 +745,7 @@ mod tests {
     /// AppKit's `terminate:`: no predefined Quit is built anywhere in the menu.
     #[test]
     fn quit_is_our_own_item_and_exits_with_a_code() {
-        let source = include_str!("menu.rs");
+        let source = include_str!("menu.rs").replace("\r\n", "\n");
         assert!(!source.contains(concat!("P::", "quit(")), "a predefined Quit is back");
         assert_eq!(source.matches(concat!("MenuItemBuilder::with_id(", "MENU_QUIT")).count(), 2, "one per platform");
         let handler = source.split("fn on_menu_event").nth(1).expect("handler");
@@ -761,6 +769,16 @@ mod tests {
         let handler = source.split("if event.id() == MENU_PICKER {").nth(1).expect("picker handler");
         let handler = handler.split("\n    }\n").next().expect("its body");
         assert!(handler.contains("None => super::open_main_window(app)"), "from no server window, the servers");
+    }
+
+    /// AI 에이전트 준비… sits right after 설정… in both menus and opens the guide window.
+    #[test]
+    fn the_guide_item_follows_settings_and_opens_the_guide() {
+        let source = include_str!("menu.rs").replace("\r\n", "\n");
+        assert!(source.contains("            &settings,\n            &guide,\n"), "macOS app menu");
+        assert!(source.contains("file_menu.append(&settings)?;\n        file_menu.append(&guide)?;"), "file menu");
+        let handler = source.split("fn on_menu_event").nth(1).expect("handler");
+        assert!(handler.contains("if event.id() == MENU_GUIDE {\n        super::app_windows::open(app, AppWindow::Guide, None);"));
     }
 
     /// The tray's handler and this one both see every menu event, so an id in both would run twice.
@@ -790,6 +808,7 @@ mod tests {
             MENU_STANDALONE,
             MENU_WINDOW_SUBMENU,
             MENU_SETTINGS,
+            MENU_GUIDE,
             MENU_APP_WINDOW,
             MENU_AGENT,
             MENU_LOGS,

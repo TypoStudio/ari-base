@@ -110,7 +110,7 @@ describe('what is already on this computer', () => {
       before: (f) => (f.setup.offers = [{ key: 'server:openai-compat', kind: 'server', name: 'Proxy', models: 0, modelNames: [], needsKey: true, usedBefore: false }]),
     })
     await screen.findByText('키가 있어야 쓸 수 있습니다')
-    expect(screen.queryByRole('button', { name: '이것 쓰기' })).toBeNull()
+    expect(screen.queryByRole('button', { name: '사용하기' })).toBeNull()
     await click('설정에서 키 넣기')
     await waitFor(() => expect(named(f, 'closeRunnerGuide')).toHaveLength(1))
     expect(named(f, 'openWindow').map((c) => c.args)).toEqual([{ window: 'settings', section: 'accounts' }])
@@ -315,7 +315,7 @@ describe('run only on my computer', () => {
     const heading = await screen.findByRole('heading', { name: '내 컴퓨터에서만 돌리기' })
     const c = within(heading.closest('.stack') as HTMLElement)
     await c.findByText('준비됨')
-    expect(c.getByRole('button', { name: '이것 쓰기' })).toBeTruthy()
+    expect(c.getByRole('button', { name: '사용하기' })).toBeTruthy()
   })
 
   it('estimates time left only from five seconds of the rate it has had', () => {
@@ -324,23 +324,6 @@ describe('run only on my computer', () => {
     // 10 MB/s for 10 s; 2.9 GB left: about five minutes.
     expect(minutesLeft({ what: 'model', at, done: 0 }, { what: 'model', at: at + 10_000, done: 1e8, total: 3e9 })).toBe(5)
     expect(minutesLeft({ what: 'engine', at, done: 0 }, { what: 'model', at: at + 10_000, done: 1e8, total: 3e9 })).toBeNull()
-  })
-})
-
-describe('the settings window', () => {
-  it('opens the guide window again', async () => {
-    const f = show('settings', { state: 'ready' })
-    await click('AI agents')
-    await screen.findByRole('heading', { name: 'Setting up an AI agent' })
-    await click('Set up an AI agent…')
-    await waitFor(() => expect(named(f, 'openWindow').map((c) => c.args)).toContainEqual({ window: 'guide' }))
-  })
-
-  it('reads in Korean', async () => {
-    show('settings', { state: 'ready', lang: 'ko' })
-    await click('AI 에이전트')
-    await screen.findByRole('heading', { name: 'AI 에이전트 준비' })
-    expect(screen.getByRole('button', { name: 'AI 에이전트 준비하기…' })).toBeTruthy()
   })
 })
 
