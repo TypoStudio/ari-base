@@ -266,7 +266,7 @@ Individual commands:
 | agent-client tests | `yarn test:relay` (= `vitest run` in `packages/agent-client`) | Covers `src/{relay,transport,stores,ask}/**/*.test.ts`. Fixtures are read from the root `protocol/fixtures`. When the computer is busy, a timing-dependent test sometimes fails — it passes when run again |
 | agent-client type check | `yarn workspace @ari/agent-client type-check` (= `tsc --noEmit`) | |
 | agent-ui tests | `yarn workspace @ari/agent-ui test` | |
-| Rust unit and integration tests | `cd app/src-tauri && cargo test --no-fail-fast` (all modules: `ARI_MODULES=all cargo test --no-fail-fast --features servers,standalone` — `build.rs` stops unless the features are exactly the module list; `ARI_MODULES=all node scripts/modules.mjs --features` prints the flag) | **Zero compiler warnings** (§7). The integration tests build as one binary: `tests/integration.rs` lists the files as modules, so a new `tests/*.rs` goes there (or, if it sets something process-wide such as `HOME`, gets its own `[[test]]` in `Cargo.toml`); one file's tests: `cargo test --test integration <file>::`. Tests that belong to a module run only in configurations with that module on. The tests read `../../protocol/fixtures` and `../spike/crypto/vectors.json`. They do not touch the keychain or the app data folder — the test binaries use an in-memory secret store and temporary folders (`test-support` in `app/src-tauri/Cargo.toml`). The real-server tests of `standalone` start `server/start.js` with the `node` on `PATH` (22.13 or later) and need no install in `server/` — only `npm test` in `server/` does |
+| Rust unit and integration tests | `cd app/src-tauri && cargo test --no-fail-fast` (all modules: `ARI_MODULES=all cargo test --no-fail-fast --features servers,standalone` — `build.rs` stops unless the features are exactly the module list; `ARI_MODULES=all node scripts/modules.mjs --features` prints the flag) | **Zero compiler warnings** (§7). The integration tests build as one binary (§5.6): a new `tests/*.rs` of yours goes in `tests/integration/local.rs`; one file's tests: `cargo test --test integration <file>::`. Tests that belong to a module run only in configurations with that module on. The tests read `../../protocol/fixtures` and `../spike/crypto/vectors.json`. They do not touch the keychain or the app data folder — the test binaries use an in-memory secret store and temporary folders (`test-support` in `app/src-tauri/Cargo.toml`). The real-server tests of `standalone` start `server/start.js` with the `node` on `PATH` (22.13 or later) and need no install in `server/` — only `npm test` in `server/` does |
 | Optional module list | `yarn modules` (= `node scripts/modules.mjs`, `--features`, `--pages`, `--json`) | `ARI_MODULES` (`all`, `none`, a comma list) overrides `brand.json`. Its test is `node --test scripts/modules.test.mjs` (included in `yarn test:scripts`) |
 | Bundled-screen boot test | `node app/scripts/test-boot.mjs` | With production React, checks a normal render, a render failure, a child failure, an effect failure, a layout effect failure, and a failure caught by a boundary |
 | Version match check | `bash app/scripts/bump-version.sh --check` | Only checks that the three versions in `app/package.json`, `Cargo.toml` and `tauri.conf.json` are the same (writes nothing) |
@@ -303,10 +303,14 @@ are never created. Its capability files (`app/src-tauri/modules/<module>/capabil
 Rust build output goes to `app/src-tauri/target/`, and it only grows: Cargo never removes old output.
 
 - Each configuration has its own folder — the default in `target/debug`, and `yarn verify:all-modules` in `target/modules-<names>`, so that the two do not rebuild each other.
-- The app crate is compiled several times: as a library in three forms, once more for the tests, and every file in `tests/` is linked as a program of its own.
+- The app crate is compiled several times: as the library, as the app, and once more for the tests.
 - Every change of code, Cargo features or compiler version adds new files beside the old ones.
 
-To keep it smaller, development and test builds carry little debug information (`[profile.dev]` in `app/src-tauri/Cargo.toml`): line numbers for the app crate, none for the dependencies.
+To keep it smaller, `app/src-tauri/Cargo.toml` holds three settings. A product keeps them (§6.5); `cargo test` fails (`the_build_settings_stay`) when one is gone.
+
+- `crate-type = ["rlib"]`: the library is built only in the form the desktop app links. Tauri's template also builds a static library and a dylib for iOS and Android — about 500 MB more per build of the crate.
+- `autotests = false` and one `[[test]]` named `integration`: the files in `tests/` are modules of one test binary, so the library is linked once rather than once per file (about 100 MB each). Ari Base's files are listed in `tests/integration.rs`, a product's own in `tests/integration/local.rs`. A file that sets something process-wide (`HOME`, a global hook) gets a `[[test]]` of its own instead. A file no target builds fails `every_test_file_is_built`.
+- `[profile.dev]`: development and test builds carry little debug information — line numbers for the app crate, none for the dependencies.
 A panic backtrace still names the file and line, but a debugger shows no variable values. For a debugging session, build with `CARGO_PROFILE_DEV_DEBUG=true` — that restores full debug information for the app crate only. Release builds are not affected.
 
 To clear it, run `cargo clean` in `app/src-tauri/`. It removes the output of every configuration, and the next build compiles everything again. `app/dist` and `web/dist` are emptied by each build and need no cleaning.
@@ -1009,6 +1013,7 @@ CLAUDE.md
 
 - **Root files you rewrite** — `README.md`, `CLAUDE.md`, `.github/` — belong in the list, so upstream's edits to them stay out.
 - **Do not list `LICENSE`.** The license requires its notice in every copy. Keep upstream's file, and put the terms for your own code in a file of its own.
+- **Do not list `app/src-tauri/Cargo.toml` or `app/src-tauri/tests/integration.rs`.** They carry upstream's build settings (§5.6). Merge `Cargo.toml` and resolve its conflicts by hand instead; keep your test files in `tests/integration/local.rs`, which upstream never changes. If you list either one anyway, `merge-upstream.sh` warns when upstream changed it and prints the `git diff` that shows how.
 - **`yarn.lock`**: after a merge that touched it (or any `package.json`), run `yarn install` and commit the lockfile it writes, rather than merging the lockfile by hand.
 
 **The first merge into a repository you already have.** A product that started on its own shares no history with upstream, and has no copy of the script yet:

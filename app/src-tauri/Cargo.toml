@@ -17,9 +17,11 @@ name = "ari_base_lib"
 crate-type = ["rlib"]
 
 # Integration tests. Each `tests/*.rs` used to be its own binary linking the whole library (~100 MB
-# apiece in a debug build); `tests/integration.rs` gathers them into one. Three stay apart because
-# they set something process-wide (`HOME`, the document-gone hook) that the others must not see.
-# One file's tests: `cargo test --test integration <file>::`.
+# apiece in a debug build); `tests/integration.rs` gathers them into one — Ari Base's files there,
+# a product's own in `tests/integration/local.rs`. Three stay apart because they set something
+# process-wide (`HOME`, the document-gone hook) that the others must not see. One file's tests:
+# `cargo test --test integration <file>::`. A product keeps these settings and `crate-type` above
+# (developer guide §5.6); `the_build_settings_stay` fails without them.
 [[test]]
 name = "integration"
 path = "tests/integration.rs"

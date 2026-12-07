@@ -15,6 +15,8 @@ SCRIPT="$HERE/merge-upstream.sh"
 TMP="$(mktemp -d)"
 trap '/bin/rm -rf "$TMP"' EXIT
 export GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1
+# Git's messages are matched below: in English, whatever the user's locale.
+export LC_ALL=C LANG=C
 
 PASS=0
 FAIL=0
@@ -143,6 +145,23 @@ run "$P" --allow-unrelated-histories --other
 check "any other flag is a usage error (exit 2)" "$RC" "2"
 run "$P" --no-ff
 check "a flag other than --allow-unrelated-histories is a usage error (exit 2)" "$RC" "2"
+
+echo "a fork that keeps upstream's build settings file as its own"
+D="$TMP/build"; make_repos "$D" with-list no-clash; F="$D/fork"; U="$D/up"
+put "$F/app/src-tauri/Cargo.toml" "the fork's manifest"
+printf 'app/src-tauri/\n' >> "$F/fork-owned.txt"
+g "$F" add -A; g "$F" commit -qm "fork: its own manifest"
+put "$U/app/src-tauri/Cargo.toml" "upstream's manifest, new build settings"
+g "$U" add -A; g "$U" commit -qm "upstream: build settings"
+g "$F" fetch -q upstream
+run "$F"
+contains "warns that upstream's build settings did not come in" "$OUT" "app/src-tauri/Cargo.toml is the fork's own (app/src-tauri)"
+contains "and says how to see them" "$OUT" "git diff HEAD upstream/main -- app/src-tauri/Cargo.toml"
+check "the fork's manifest is kept" "$(cat "$F/app/src-tauri/Cargo.toml")" "the fork's manifest"
+g "$F" merge --abort
+D="$TMP/build-unlisted"; make_repos "$D" with-list no-clash; F="$D/fork"
+run "$F"
+check "no warning when the fork owns neither file" "$(printf '%s' "$OUT" | grep -c warning)" "0"
 
 echo "preconditions"
 D="$TMP/dirty"; make_repos "$D" with-list no-clash; F="$D/fork"

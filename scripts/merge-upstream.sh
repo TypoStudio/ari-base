@@ -84,6 +84,21 @@ for path in ${OWNED[@]+"${OWNED[@]}"}; do
   echo "merge-upstream: kept the fork's own: $path"
 done
 
+# Upstream's build settings live in files a fork may have listed as its own. Kept, they keep the
+# fork's old settings: say so, with the command that shows what upstream changed in them.
+for file in app/src-tauri/Cargo.toml app/src-tauri/tests/integration.rs; do
+  for path in ${OWNED[@]+"${OWNED[@]}"}; do
+    case "$file/" in
+      "$path"/*)
+        if ! git diff --quiet HEAD "$REF" -- "$file" 2>/dev/null; then
+          echo "merge-upstream: warning: $file is the fork's own ($path), so upstream's build settings in it did not come in"
+          echo "  see what upstream changed: git diff HEAD $REF -- $file"
+        fi
+        break ;;
+    esac
+  done
+done
+
 CONFLICTED="$(git diff --name-only --diff-filter=U)"
 echo
 if [ -n "$CONFLICTED" ]; then
