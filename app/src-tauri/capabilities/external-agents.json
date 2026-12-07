@@ -1,0 +1,14 @@
+{
+  "$schema": "../gen/schemas/desktop-schema.json",
+  "identifier": "external-agents",
+  "description": "Agents on this computer using the app's tools, in the settings window: the setting, and registering the app in each agent or removing it. They run another program's CLI and edit another program's settings file. Local pages only, and the committed page must be the bundled settings.html (window_login::passes_gate). Listed in src/base/command_names.rs (EXTERNAL_AGENTS); a test holds the two equal.",
+  "windows": [
+    "settings"
+  ],
+  "permissions": [
+    "allow-external-agents-status",
+    "allow-external-agents-set-enabled",
+    "allow-external-agents-register",
+    "allow-external-agents-unregister"
+  ]
+}

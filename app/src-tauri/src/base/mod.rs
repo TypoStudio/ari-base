@@ -11,6 +11,9 @@ pub mod feature;
 pub mod auth;
 pub mod crypto;
 pub mod download;
+/// Agents on this computer that the app did not launch use the feature's tools over MCP: the
+/// setting, the endpoint, and the app's own binary as their stdio server (`--mcp`).
+pub mod external;
 pub mod http;
 /// RLY-5-6 — the four numbers design §9 gates the rollout on. In-process, counts only.
 pub mod logbuf;

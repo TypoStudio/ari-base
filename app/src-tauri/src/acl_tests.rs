@@ -374,6 +374,7 @@ fn the_capability_files_say_what_the_groups_say() {
     let standalone = include_str!("../modules/standalone/capabilities/standalone.json");
     let standalone_entry = include_str!("../modules/standalone/capabilities/standalone-entry.json");
     let localmodel = include_str!("../modules/localmodel/capabilities/localmodel.json");
+    let external_agents = include_str!("../capabilities/external-agents.json");
     assert_eq!(app_permissions(confirm), expected(names::CONFIRM));
     assert_eq!(app_permissions(logs), expected(names::LOGS));
     assert_eq!(app_permissions(ui_boot), expected(names::UI_BOOT));
@@ -386,6 +387,7 @@ fn the_capability_files_say_what_the_groups_say() {
     assert_eq!(app_permissions(picker), expected(names::PICKER));
     assert_eq!(app_permissions(standalone_entry), expected(names::STANDALONE_ENTRY));
     assert_eq!(app_permissions(localmodel), expected(names::LOCALMODEL_COMMANDS));
+    assert_eq!(app_permissions(external_agents), expected(names::EXTERNAL_AGENTS));
     // The notes, agent and guide windows' files are the union of their page's groups (contract.md).
     // The memo window's: its own commands, the way to the chat window, the agent connection and boot — no app navigation.
     let page_groups = [names::APP_NAV, names::AGENT_LOCAL, names::UI_BOOT, names::SUBJECT_CHAT].concat();
@@ -815,6 +817,7 @@ fn the_groups_cover_every_command() {
             || names::CONNECTED_SERVER.contains(c)
             || names::AGENT_LOCAL.contains(c)
             || names::LOCALMODEL_COMMANDS.contains(c)
+            || names::EXTERNAL_AGENTS.contains(c)
     };
     for command in &all_commands() {
         assert!(in_a_group(command), "{command} is registered but belongs to nobody");
@@ -837,6 +840,7 @@ fn the_groups_cover_every_command() {
         names::CONNECTED_SERVER,
         names::AGENT_LOCAL,
         names::LOCALMODEL_COMMANDS,
+        names::EXTERNAL_AGENTS,
     ] {
         for command in group {
             assert!(all_commands().contains(command), "{command} is listed but not registered");
@@ -1009,7 +1013,7 @@ fn every_react_ipc_name_is_registered_or_an_explicit_disabled_proposal() {
     called.dedup();
     let mut expected: Vec<_> = [names::PICKER, names::STANDALONE_ENTRY, names::APP_WINDOWS, names::APP_NAV, names::CONFIRM,
         names::LOGS, names::STANDALONE_PAGE, names::UI_BOOT, NOTES, names::CHAT_NAV, names::CHAT_WINDOW, names::SUBJECT_CHAT, names::RUNNER_GUIDE,
-        names::LOCALMODEL_COMMANDS].into_iter().flatten().copied().collect();
+        names::LOCALMODEL_COMMANDS, names::EXTERNAL_AGENTS].into_iter().flatten().copied().collect();
     expected.push("plugin:opener|open_url");
     expected.sort();
     assert_eq!(called, expected, "no unknown invoke and no unneeded native grant");
@@ -1087,7 +1091,7 @@ fn each_app_window_reaches_exactly_its_pages_commands() {
         ("chat", [names::AGENT_LOCAL, names::CHAT_WINDOW, names::UI_BOOT, names::SUBJECT_CHAT].concat()),
         ("guide", [names::RUNNER_GUIDE, names::LOCALMODEL_GUIDE, names::APP_NAV, names::UI_BOOT].concat()),
         // The built-in model's commands too, in a build that registers them.
-        ("settings", [names::APP_WINDOWS, names::AGENT_LOCAL, names::APP_NAV, names::UI_BOOT, names::LOCALMODEL_COMMANDS].concat()),
+        ("settings", [names::APP_WINDOWS, names::AGENT_LOCAL, names::APP_NAV, names::UI_BOOT, names::LOCALMODEL_COMMANDS, names::EXTERNAL_AGENTS].concat()),
         ("logs", [names::LOGS, names::UI_BOOT].concat()),
         ("confirm", [names::CONFIRM, names::UI_BOOT].concat()),
     ];
@@ -1403,7 +1407,39 @@ fn the_runner_guide_commands_answer_only_the_guide_windows_own_page() {
     });
 }
 
-/// The built-in model's commands (`command_names::LOCALMODEL_COMMANDS`) are the settings window's page's
+/// The commands for agents on this computer (`command_names::EXTERNAL_AGENTS`) are the settings
+/// window's page's alone: granted to window `settings` only, local callers only, and answered only
+/// while that window's committed document is the bundled `settings.html` — they run another
+/// program's CLI and edit another program's settings file.
+#[test]
+fn the_external_agent_commands_answer_only_the_settings_windows_own_page() {
+    with_authority(&[SERVER], |authority| {
+        for command in names::EXTERNAL_AGENTS {
+            assert!(this_build().contains(command), "{command} is registered in every build");
+            assert!(allowed(authority, command, "settings", &Origin::Local), "{command} in settings");
+            for window in ["notes", "notes-2", "agent", "guide", "chat", "chat-1", "logs", "confirm", "main", "server-1", "ext-1"] {
+                assert!(!allowed(authority, command, window, &Origin::Local), "{command} in {window}");
+            }
+            for url in [SERVER, "https://evil.example.net/", "http://127.0.0.1:20000/", "tauri://localhost/settings.html"] {
+                assert!(!allowed(authority, command, "settings", &remote(url)), "{command} from {url}");
+            }
+        }
+        // Which document may call them is held with the built-in model's, in the one test that
+        // commits documents in window `settings` (`the_localmodel_commands_answer_only_the_settings_windows_own_page`).
+    });
+}
+
+/// The settings page's slice of the typed adapter for agents on this computer calls exactly its group.
+#[test]
+fn the_external_agents_card_calls_exactly_what_it_is_granted() {
+    let called = crate::shell::page_tests::calls_between("externalAgentsStatus:", "pendingAgentSettings");
+    let mut granted: Vec<&str> = names::EXTERNAL_AGENTS.to_vec();
+    granted.sort();
+    assert_eq!(called, granted);
+}
+
+/// The built-in model's commands (`command_names::LOCALMODEL_COMMANDS`), and the ones for agents on this
+/// computer (`EXTERNAL_AGENTS`), are the settings window's page's
 /// alone: granted to window `settings` only, local callers only, and answered only while that window's
 /// committed document is the bundled `settings.html` — they download and run a program on this computer.
 #[test]
@@ -1432,27 +1468,30 @@ fn the_localmodel_commands_answer_only_the_settings_windows_own_page() {
         let local = authority
             .resolve_access("localmodel_status", "settings", "settings", &Origin::Local)
             .expect("granted to the settings window");
+        // The commands for agents on this computer (`EXTERNAL_AGENTS`) are bound to the same page
+        // the same way, and held here: this is the one test that commits documents in `settings`.
+        let settings_page: Vec<&str> = [names::LOCALMODEL_COMMANDS, names::EXTERNAL_AGENTS].concat();
 
         commit("settings", "tauri://localhost/settings.html");
-        for command in names::LOCALMODEL_COMMANDS {
+        for command in &settings_page {
             assert!(passes_gate(command, "settings", &local), "{command}: the settings page itself");
             assert!(!passes_gate(command, "settings", &[]), "{command}: nothing resolved");
         }
         for url in ["tauri://localhost/agent.html", "tauri://localhost/settings.html#x", "about:blank", "https://evil.example.net/settings.html"] {
             commit("settings", "tauri://localhost/settings.html");
             commit("settings", url);
-            for command in names::LOCALMODEL_COMMANDS {
+            for command in &settings_page {
                 assert!(!passes_gate(command, "settings", &local), "{command} on {url}");
             }
         }
         commit("settings-probe", "tauri://localhost/settings.html");
-        for command in names::LOCALMODEL_COMMANDS {
+        for command in &settings_page {
             assert!(!passes_gate(command, "settings-probe", &local), "{command} in another window");
         }
         forget_window("settings-probe");
         commit("settings", "tauri://localhost/settings.html");
         forget_window("settings");
-        for command in names::LOCALMODEL_COMMANDS {
+        for command in &settings_page {
             assert!(!passes_gate(command, "settings", &local), "{command}: the window is gone");
         }
     });

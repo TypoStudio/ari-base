@@ -13,9 +13,13 @@
 //! 6. approval of a write tool: an ordinary prompt through [`PermissionTable::raise`] as
 //!    [`Gate::Elevated`], so who may approve is `PermissionTable::decide`'s answer and nobody
 //!    else's (review §4.1: no second gate). Skipped only when the conversation's mode is exactly
-//!    `bypassPermissions` **and** this computer granted [`Elevation::Bypass`] (owner question Q2);
+//!    `bypassPermissions` **and** this computer granted [`Elevation::Bypass`] (owner question Q2).
+//!    For [`EXTERNAL_ORIGIN`] — agents on this computer the app did not launch, which have no
+//!    conversation and no permission box — the question is this computer's confirmation window
+//!    instead (`approve_here`), never skipped;
 //! 7. after a yes, the conversation still exists and its elevation was not ended since the prompt
-//!    went up ([`Elevations::generation`], P2 verify P-2);
+//!    went up ([`Elevations::generation`], P2 verify P-2) — not for [`EXTERNAL_ORIGIN`], which has
+//!    none: its grant's cancel ends a pending call when the setting is turned off;
 //! 8. the host's call within the tool's timeout, raced with `cancel`;
 //! 9. the result cut to 64 KiB.
 //!
@@ -46,8 +50,10 @@ use tokio::sync::oneshot;
 
 use super::limits::{self, Refusal};
 use super::{GateToken, ToolCaller, ToolError, ToolHost, ToolName, ToolOutcome, ToolSpec};
+use crate::base::external::EXTERNAL_ORIGIN;
 use crate::runtime::cancel::Cancel;
 use crate::runtime::events::{EventFilter, RuntimeEvent};
+use crate::runtime::native::{NativeConfirm, NativeConfirmKind, NativeDecision};
 use crate::runtime::permissions::{
     self, Elevation, Elevations, Gate, PermissionTable, RaisedPermission, DECIDED_BY_CLOSED,
 };
@@ -103,6 +109,19 @@ struct InFlight<'a> {
 impl Drop for InFlight<'_> {
     fn drop(&mut self) {
         self.gate.with_usage(&self.key, |u| u.in_flight = u.in_flight.saturating_sub(1));
+    }
+}
+
+/// One open question of [`ToolGate::approve_here`]'s: gives its place among the open prompts back
+/// however the call ends. There is no row to close — the question is in the confirmation window.
+struct OpenQuestion<'a> {
+    gate: &'a ToolGate,
+    key: (String, String),
+}
+
+impl Drop for OpenQuestion<'_> {
+    fn drop(&mut self) {
+        self.gate.with_usage(&self.key, |u| u.open_prompts = u.open_prompts.saturating_sub(1));
     }
 }
 
@@ -194,9 +213,16 @@ impl ToolGate {
             return Refusal::InvalidArguments { name: spec.name.as_str().to_string(), error }.outcome();
         }
         // 6–7. Approval of a write — and the host is still the one the app gives this origin: a
-        // prompt can wait minutes, during which the standalone may have stopped or moved.
-        if spec.write && !self.runs_unasked(caller).await {
-            if let Err(refusal) = self.approve(&host, caller, &spec, &args, cancel).await {
+        // prompt can wait minutes, during which the standalone may have stopped or moved. An
+        // external agent's write is asked in the confirmation window, always.
+        let external = caller.origin == EXTERNAL_ORIGIN;
+        if spec.write && (external || !self.runs_unasked(caller).await) {
+            let approved = if external {
+                self.approve_here(&host, caller, &spec, &args, cancel).await
+            } else {
+                self.approve(&host, caller, &spec, &args, cancel).await
+            };
+            if let Err(refusal) = approved {
                 return refusal.outcome();
             }
             if !super::resolve(self.ctx.as_ref(), caller.origin).is_some_and(|now| Arc::ptr_eq(&now, &host)) {
@@ -390,6 +416,40 @@ impl ToolGate {
         Ok(())
     }
 
+    /// Step 6 for [`EXTERNAL_ORIGIN`]: one write call, asked in this computer's confirmation window
+    /// — the tool, every argument ([`summary_of`]) and what it would change when the host can say.
+    /// `Ok` only for [`NativeDecision::Approved`]; a no, nobody to ask, the grant ending (`cancel`)
+    /// or the caller going away runs nothing. Counted among the open prompts like any other, so the
+    /// four-at-once cap holds for all external agents together; the window itself shows one
+    /// question at a time (`confirm_window`).
+    ///
+    /// The question runs on a blocking thread (`NativeUi` blocks). When the call is cancelled or
+    /// dropped, that thread still waits for the window, and whatever the person answers then decides
+    /// nothing: the future that would have run the tool is gone.
+    async fn approve_here(&self, host: &Arc<dyn ToolHost>, caller: &ToolCaller<'_>, spec: &ToolSpec, args: &Value, cancel: &Cancel) -> Result<(), Refusal> {
+        let key = (caller.origin.to_string(), caller.conversation_id.to_string());
+        if !self.with_usage(&key, |u| {
+            let free = u.open_prompts < limits::PROXY_OPEN_PROMPTS;
+            if free {
+                u.open_prompts += 1;
+            }
+            free
+        }) {
+            return Err(Refusal::TooManyCalls);
+        }
+        let _open = OpenQuestion { gate: self, key };
+        let change = host.preview(caller, &spec.name, args).await;
+        let question = external_write_question(spec, args, change);
+        let ctx = Arc::clone(&self.ctx);
+        let asked = tokio::task::spawn_blocking(move || ctx.ui().confirm(question));
+        let decision = tokio::select! {
+            biased;
+            () = cancel.cancelled() => return Err(Refusal::Cancelled),
+            decision = asked => decision.unwrap_or(NativeDecision::Unavailable),
+        };
+        if decision.is_approved() { Ok(()) } else { Err(Refusal::NotAllowed) }
+    }
+
     /// The turn a prompt is filed under. `permission.respond` must name a valid turn id, so a prompt
     /// with none could never be answered: the caller's turn, else the turn open in the
     /// conversation now (a CLI's, as the bridge recorded it — the proxy cannot know it), else a new
@@ -511,6 +571,35 @@ pub(crate) fn summary_of(args: &Value) -> String {
         lines.push("… 긴 값은 앞부분만 보입니다. 나머지를 확인할 수 없으면 거부하십시오.".to_string());
     }
     lines.join("\n")
+}
+
+/// The confirmation window's question for one external agent's write: what the tool is, every
+/// argument, and — when the host can say ([`ToolHost::preview`]) — the text before and after, each
+/// clipped. The window writes out every invisible character (`confirm_window::visible`).
+fn external_write_question(spec: &ToolSpec, args: &Value, change: Option<super::ToolChange>) -> NativeConfirm {
+    const CHANGE_CHARS: usize = 2000;
+    let product = env!("BRAND_PRODUCT_NAME");
+    let mut detail = format!(
+        "요청한 곳\t이 컴퓨터에서 실행 중인 에이전트 ({product}가 실행하지 않은 것)\n도구\t{}\n\n{}",
+        spec.name.as_str(),
+        summary_of(args),
+    );
+    if let Some(change) = change {
+        let label = if change.label.trim().is_empty() { spec.name.as_str().to_string() } else { change.label };
+        detail.push_str(&format!("\n\n바뀌는 것\t{label}"));
+        if let Some(old) = change.old_text {
+            let (old, cut) = clip_chars(&old, CHANGE_CHARS);
+            detail.push_str(&format!("\n\n— 지금{}\n{old}", if cut { " (앞부분)" } else { "" }));
+        }
+        let (new, cut) = clip_chars(&change.new_text, CHANGE_CHARS);
+        detail.push_str(&format!("\n\n— 바뀐 뒤{}\n{new}", if cut { " (앞부분)" } else { "" }));
+    }
+    NativeConfirm {
+        kind: NativeConfirmKind::ExternalAgent { write: true },
+        deployment_id: EXTERNAL_ORIGIN.to_string(),
+        summary: format!("이 컴퓨터의 에이전트가 {product}의 데이터를 바꾸려고 합니다. 허용할까요?"),
+        detail,
+    }
 }
 
 fn clip_chars(text: &str, chars: usize) -> (String, bool) {
@@ -1119,5 +1208,107 @@ mod tests {
         f.respond(BUNDLED_ORIGIN, &record, &record.request_hash, Decision::Allow).await.unwrap();
         assert_eq!(call.await.unwrap().text, "No tools are available.");
         assert!(f.host.calls().is_empty() && replacement.calls().is_empty());
+    }
+
+    /// A gate over a scripted host for agents on this computer (`base::external`): no origin row,
+    /// no conversation — there is none for them.
+    fn external_fixture() -> (Arc<InMemoryRuntimeContext>, Arc<ToolGate>, Arc<FakeToolHost>) {
+        let ctx = Arc::new(InMemoryRuntimeContext::new());
+        let host = FakeToolHost::new(vec![
+            FakeToolHost::tool("add_item", true, item_schema()),
+            FakeToolHost::tool("list_items", false, json!({ "type": "object", "additionalProperties": false })),
+        ]);
+        ctx.set_tool_host(EXTERNAL_ORIGIN, Some(host.clone() as Arc<dyn ToolHost>));
+        let shared: SharedRuntime = ctx.clone();
+        let gate = Arc::new(ToolGate::new(shared, Arc::new(Elevations::new())));
+        (ctx, gate, host)
+    }
+
+    fn external_call(gate: &Arc<ToolGate>, name: &'static str, args: Value, cancel: Cancel) -> tokio::task::JoinHandle<ToolOutcome> {
+        let gate = Arc::clone(gate);
+        tokio::spawn(async move {
+            let conversation: ConversationId = "conv_externalAgentsTest".parse().expect("id");
+            let caller = ToolCaller { origin: EXTERNAL_ORIGIN, conversation_id: &conversation, turn_id: "", path: CallPath::Proxy };
+            gate.call(&caller, name, args, &cancel).await
+        })
+    }
+
+    /// External agents: every write is asked in this computer's confirmation window — the tool,
+    /// every argument — and only a yes runs it; a no or nobody to ask runs nothing; a read asks
+    /// nobody. No conversation exists, and none is needed.
+    #[tokio::test]
+    async fn an_external_agents_write_is_asked_in_the_confirmation_window() {
+        let (ctx, gate, host) = external_fixture();
+        let ui = ctx.ui_script();
+
+        assert!(external_call(&gate, "list_items", json!({}), Cancel::new()).await.unwrap().ok);
+        assert!(ui.requests().is_empty(), "a read asks nobody");
+
+        ui.push_decision(NativeDecision::Denied);
+        let outcome = external_call(&gate, "add_item", json!({ "title": "x", "body": "line" }), Cancel::new()).await.unwrap();
+        assert_eq!(outcome.text, "The user did not allow this call.");
+        // Nothing queued: nobody to ask, which is no yes either.
+        let outcome = external_call(&gate, "add_item", json!({ "title": "x" }), Cancel::new()).await.unwrap();
+        assert!(!outcome.ok);
+        assert!(host.calls().iter().all(|c| c.name != "add_item"), "a no runs nothing");
+
+        ui.push_decision(NativeDecision::Approved);
+        let outcome = external_call(&gate, "add_item", json!({ "title": "kept" }), Cancel::new()).await.unwrap();
+        assert!(outcome.ok, "{}", outcome.text);
+        let writes: Vec<_> = host.calls().into_iter().filter(|c| c.name == "add_item").collect();
+        assert_eq!(writes.len(), 1, "a yes runs it once");
+        assert_eq!(writes[0].args, json!({ "title": "kept" }), "what runs is what was shown");
+
+        let asked = ui.requests();
+        assert_eq!(asked.len(), 3);
+        for question in &asked {
+            assert_eq!(question.kind, NativeConfirmKind::ExternalAgent { write: true });
+            assert_eq!(question.deployment_id, EXTERNAL_ORIGIN);
+            assert!(question.detail.contains("add_item"), "{}", question.detail);
+        }
+        assert!(asked[0].detail.contains("\"body\": \"line\""), "every argument: {}", asked[0].detail);
+
+        // Past the schema nothing is asked.
+        assert!(!external_call(&gate, "add_item", json!({}), Cancel::new()).await.unwrap().ok);
+        assert_eq!(ui.requests().len(), 3);
+    }
+
+    /// A write waiting in the window ends when its grant is cancelled (the setting turned off), and a
+    /// late yes then runs nothing.
+    #[tokio::test]
+    async fn an_external_write_cancelled_while_asked_runs_nothing() {
+        let (ctx, gate, host) = external_fixture();
+        let ui = ctx.ui_script();
+        ui.hold();
+        let cancel = Cancel::new();
+        let call = external_call(&gate, "add_item", json!({ "title": "x" }), cancel.clone());
+        for _ in 0..200 {
+            if !ui.requests().is_empty() {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        assert_eq!(ui.requests().len(), 1, "the question is up");
+        cancel.cancel();
+        assert_eq!(call.await.unwrap().text, "Cancelled.");
+        ui.push_decision(NativeDecision::Approved);
+        ui.release();
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        assert!(host.calls().is_empty());
+    }
+
+    /// The external branch changes nothing for any other origin: a write there is the permission
+    /// box's, and this computer's window is never asked.
+    #[tokio::test]
+    async fn other_origins_never_ask_the_confirmation_window_for_a_write() {
+        for origin in [BUNDLED_ORIGIN, SERVER] {
+            let f = fixture(origin, "default");
+            let call = f.call(origin, "add_item", json!({ "title": "x" }), Cancel::new());
+            let record = f.prompt(origin).await;
+            assert_eq!(record.tool_name, "add_item");
+            call.abort();
+            let _ = call.await;
+            assert!(f.ctx.ui_script().requests().is_empty(), "{origin}");
+        }
     }
 }

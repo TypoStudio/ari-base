@@ -87,7 +87,8 @@ impl RuntimeContext for TauriRuntimeContext {
     }
 
     /// Plan P4 §1.4, design §5.3 (r9): the app's own pages get the in-app host; with the
-    /// `standalone` module, the running standalone's own pages get its MCP host; nothing else gets
+    /// `standalone` module, the running standalone's own pages get its MCP host; agents on this
+    /// computer (`base::external`) get the in-app host while that setting is on; nothing else gets
     /// any. The app's decision alone, asked at every use.
     fn tool_host(&self, deployment_id: &str) -> Option<Arc<dyn ToolHost>> {
         #[cfg(feature = "standalone")]
@@ -97,7 +98,7 @@ impl RuntimeContext for TauriRuntimeContext {
         };
         #[cfg(not(feature = "standalone"))]
         let standalone = |_: &str| None;
-        host_for(deployment_id, &self.app_tools, standalone)
+        host_for(deployment_id, &self.app_tools, || crate::base::external::enabled(self), standalone)
     }
 }
 
@@ -128,17 +129,24 @@ fn feature_folder(documents: &std::path::Path, folder: &str) -> PathBuf {
 }
 
 /// Which host a conversation of `origin` gets: the in-app host `app` for the app's own pages
-/// ([`BUNDLED_ORIGIN`](super::origins::BUNDLED_ORIGIN), T1); for any other origin whatever
-/// `standalone` answers — the running standalone's MCP host for its own origin (T2) in a build with
-/// that module, none otherwise. The bundled screen no longer borrows the standalone's tools (r9):
-/// both would offer the same writes, against two different stores.
+/// ([`BUNDLED_ORIGIN`](super::origins::BUNDLED_ORIGIN), T1); the same host for agents on this
+/// computer ([`EXTERNAL_ORIGIN`](crate::base::external::EXTERNAL_ORIGIN)) only while `external_on`
+/// says the setting is on — asked at every use, so turning it off takes the tools from the next
+/// request; for any other origin whatever `standalone` answers — the running standalone's MCP host
+/// for its own origin (T2) in a build with that module, none otherwise. The bundled screen no longer
+/// borrows the standalone's tools (r9): both would offer the same writes, against two different
+/// stores. Nor does the external origin: it is never asked about.
 fn host_for(
     origin: &str,
     app: &Arc<dyn ToolHost>,
+    external_on: impl FnOnce() -> bool,
     standalone: impl FnOnce(&str) -> Option<Arc<dyn ToolHost>>,
 ) -> Option<Arc<dyn ToolHost>> {
     if origin == super::origins::BUNDLED_ORIGIN {
         return Some(Arc::clone(app));
+    }
+    if origin == crate::base::external::EXTERNAL_ORIGIN {
+        return external_on().then(|| Arc::clone(app));
     }
     standalone(origin)
 }
@@ -247,12 +255,46 @@ mod tests {
 
     const LIVE: &str = "http://127.0.0.1:23456";
 
-    /// Which host `origin` gets: `"app"`, `"live"` or none, with a standalone running at `live`.
+    /// Which host `origin` gets: `"app"`, `"live"` or none, with a standalone running at `live`
+    /// and the external agents setting off.
     fn resolve(origin: &str, live: Option<&str>) -> Option<&'static str> {
+        resolve_with(origin, live, false)
+    }
+
+    fn resolve_with(origin: &str, live: Option<&str>, external_on: bool) -> Option<&'static str> {
         let app: Arc<dyn ToolHost> = FakeToolHost::new(Vec::new());
         let standalone: Arc<dyn ToolHost> = FakeToolHost::new(Vec::new());
-        let host = host_for(origin, &app, |o| (Some(o) == live).then(|| Arc::clone(&standalone)))?;
+        let host = host_for(origin, &app, || external_on, |o| (Some(o) == live).then(|| Arc::clone(&standalone)))?;
         Some(if Arc::ptr_eq(&host, &app) { "app" } else { "live" })
+    }
+
+    /// Agents on this computer get the in-app host while the setting is on, and no host otherwise;
+    /// never the standalone's, even when it answers for every origin. The setting changes nothing
+    /// for any other origin.
+    #[test]
+    fn external_agents_get_the_in_app_host_only_while_the_setting_is_on() {
+        use crate::base::external::{self, EXTERNAL_ORIGIN};
+        assert_eq!(resolve_with(EXTERNAL_ORIGIN, None, true), Some("app"));
+        assert_eq!(resolve_with(EXTERNAL_ORIGIN, None, false), None);
+        assert_eq!(resolve_with(EXTERNAL_ORIGIN, Some(EXTERNAL_ORIGIN), false), None, "not the standalone's either");
+        assert_eq!(resolve_with(EXTERNAL_ORIGIN, Some(EXTERNAL_ORIGIN), true), Some("app"));
+        for on in [false, true] {
+            assert_eq!(resolve_with(BUNDLED_ORIGIN, None, on), Some("app"));
+            assert_eq!(resolve_with(LIVE, Some(LIVE), on), Some("live"));
+            assert_eq!(resolve_with("https://issue.example.com", Some(LIVE), on), None);
+            assert_eq!(resolve_with("app://external-agents/", None, on), None, "only the exact origin");
+        }
+
+        // What the app passes: the stored preference, read at every use.
+        use crate::runtime::test_ctx::InMemoryRuntimeContext;
+        let ctx = InMemoryRuntimeContext::new();
+        let app: Arc<dyn ToolHost> = FakeToolHost::new(Vec::new());
+        let ask = |ctx: &InMemoryRuntimeContext| host_for(EXTERNAL_ORIGIN, &app, || external::enabled(ctx), |_| None).is_some();
+        assert!(!ask(&ctx), "off by default");
+        external::store_enabled(&ctx, true).unwrap();
+        assert!(ask(&ctx));
+        external::store_enabled(&ctx, false).unwrap();
+        assert!(!ask(&ctx), "turning it off takes the tools from the next request");
     }
 
     /// Design §5.3 (r9). The app's own pages get the in-app host whether or not a standalone runs;

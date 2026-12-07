@@ -46,6 +46,7 @@ import {
 } from 'lucide-react'
 import type { Account, AddAccount, AppApi, SettingsView } from '../platform/api'
 import { ErrorNotice, Loading, PageHead, SectionTitle, useAction, useResource, useWords } from '../ui'
+import { ExternalAgents } from './ExternalAgents'
 import { LocalModel } from './LocalModel'
 
 type Section = 'general' | 'accounts' | 'updates' | 'storage'
@@ -384,6 +385,7 @@ function Accounts({ api, active }: { api: AppApi; active: boolean }) {
         afterAccounts={<LocalModel api={api} onChanged={() => void resource.refresh()} />}
 
       />
+      <ExternalAgents api={api} active={active} />
       {login && (
         <Card>
           <div className="stack">

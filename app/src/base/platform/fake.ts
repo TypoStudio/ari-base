@@ -6,6 +6,7 @@ import type {
   Account,
   AgentSettingsView,
   ConfirmView,
+  ExternalAgentsView,
   LocalModelFound,
   LocalModelHub,
   LocalModelStatus,
@@ -191,6 +192,17 @@ export function createFakeApi(
   const signInListeners = new Set<(event: SignInEvent) => void>()
   const calls: { name: string; args?: unknown }[] = []
   const record = (name: string, args?: unknown) => calls.push({ name, args })
+  // Agents on this computer: off, with Claude Code and Codex here (Codex registered from an older
+  // copy of the app) and the other two not. Tests drive it with `setExternalAgents`.
+  let external: ExternalAgentsView = {
+    enabled: false,
+    agents: [
+      { agent: 'claude-code', name: 'Claude Code', status: 'not_registered' },
+      { agent: 'codex', name: 'Codex', status: 'registered_elsewhere' },
+      { agent: 'gemini', name: 'Gemini CLI', status: 'not_installed' },
+      { agent: 'claude-desktop', name: 'Claude Desktop', status: 'not_installed' },
+    ],
+  }
   const check = () => {
     if (state === 'error') throw new Error('connection_unavailable')
   }
@@ -748,6 +760,27 @@ export function createFakeApi(
       record('signInClaudeCode')
       if (!(await claudeCodeHere())) throw new Error('not_found')
     },
+    externalAgentsStatus: async () => copy(external),
+    externalAgentsSetEnabled: async (on) => {
+      record('externalAgentsSetEnabled', on)
+      external.enabled = on
+      return copy(external)
+    },
+    externalAgentsRegister: async (agent) => {
+      record('externalAgentsRegister', agent)
+      if (!external.enabled) throw { code: 'EXTERNAL_OFF', message: 'off' }
+      const row = external.agents.find((a) => a.agent === agent)
+      if (!row || row.status === 'not_installed') throw { code: 'AGENT_NOT_INSTALLED', message: agent }
+      row.status = 'registered'
+      return copy(external)
+    },
+    externalAgentsUnregister: async (agent) => {
+      record('externalAgentsUnregister', agent)
+      const row = external.agents.find((a) => a.agent === agent)
+      if (!row || row.status === 'not_installed') throw { code: 'AGENT_NOT_INSTALLED', message: agent }
+      row.status = 'not_registered'
+      return copy(external)
+    },
   }
   return {
     api,
@@ -763,6 +796,9 @@ export function createFakeApi(
     },
     setLocalModelHub: (mode: 'ok' | 'empty' | 'offline') => {
       hubMode = mode
+    },
+    setExternalAgents: (view: ExternalAgentsView) => {
+      external = copy(view)
     },
     replaceQuestion: (q: ConfirmView | null) => {
       question = copy(q)

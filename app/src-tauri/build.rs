@@ -335,7 +335,7 @@ fn brand() -> serde_json::Value {
     };
     let generated = [
         ("productName", conf.get("productName").cloned(), Some(product_name.clone().into())),
-        ("identifier", conf.get("identifier").cloned(), Some(identifier.into())),
+        ("identifier", conf.get("identifier").cloned(), Some(identifier.clone().into())),
         ("bundle.windows.wix.upgradeCode", conf.pointer("/bundle/windows/wix/upgradeCode").cloned(), Some(upgrade_code.into())),
         ("plugins.updater.pubkey", conf.pointer("/plugins/updater/pubkey").cloned(), Some(pubkey.into())),
         ("plugins.deep-link", conf.pointer("/plugins/deep-link").cloned(), deep_link),
@@ -360,6 +360,9 @@ fn brand() -> serde_json::Value {
         ("BRAND_SCRATCH_DIR", product_name.replace(' ', "")),
         ("BRAND_PRODUCT_NAME", product_name),
         ("BRAND_SLUG", slug),
+        // The bundle identifier: the folder under the OS data folder that `app_data_dir()` names,
+        // which the app's own binary in `--mcp` mode reads without a Tauri app (`base/external`).
+        ("BRAND_IDENTIFIER", identifier),
         ("BRAND_KEYCHAIN_SERVICE", keychain_service),
         ("BRAND_TABBING_ID", tabbing_id),
         ("BRAND_UPDATE_REPO", update_repo),

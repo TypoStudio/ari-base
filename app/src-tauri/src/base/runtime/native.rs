@@ -31,6 +31,10 @@ pub enum NativeConfirmKind {
     /// a mode that runs without asking. After a yes the page holds it in that conversation until
     /// the app quits, the conversation stops, or 전체 작업 중단.
     Elevation { bypass: bool },
+    /// An agent on this computer that the app did not launch uses the feature's tools
+    /// (`base::external`). `write: false` is the first-use question (until the app quits);
+    /// `write: true` approves one write call — there is no conversation to hold a permission box.
+    ExternalAgent { write: bool },
 }
 
 /// One confirmation to put in front of the user.

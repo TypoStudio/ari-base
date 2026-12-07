@@ -90,7 +90,7 @@ Groups are in `base/command_names.rs`; a test holds each capability file equal t
 
 | Window | Groups |
 |---|---|
-| `settings` | `APP_WINDOWS` (settings, `accounts_*`), `APP_NAV`, `AGENT_LOCAL`, `UI_BOOT`; `LOCALMODEL_COMMANDS` (always) |
+| `settings` | `APP_WINDOWS` (settings, `accounts_*`), `APP_NAV`, `AGENT_LOCAL`, `UI_BOOT`; `LOCALMODEL_COMMANDS`, `EXTERNAL_AGENTS` (always) |
 | `agent` | `APP_NAV`, `AGENT_LOCAL`, `SUBJECT_CHAT`, `UI_BOOT`, link opening |
 | feature (`notes`, `notes-*`) | Its own commands, `CHAT_NAV`, `AGENT_LOCAL`, `SUBJECT_CHAT`, `UI_BOOT`. No link opening |
 | `chat`, `chat-*` | `AGENT_LOCAL`, `CHAT_WINDOW`, `SUBJECT_CHAT`, `UI_BOOT`, link opening |
@@ -111,6 +111,11 @@ They stay in the repository and are off in the default build. A module that is o
 ## Built-in model (`localmodel`, in every build)
 
 - A built-in local model that runs only on this computer. The model is pinned (downloaded on a click), found (already on this computer) or hub (a fitting list from Hugging Face). The server runs in a sandbox (macOS) or a Job Object on a checked loopback port (Windows). macOS on Apple Silicon and Windows x64 (Vulkan engine: GPU when there is one, else CPU). Ten `localmodel_*` commands for the settings window; four of them (`LOCALMODEL_GUIDE`: status, download, pause, use) also for the runner guide's first card (design document r15, r16). Not a module: no `cfg`, the commands are always registered, and its capability file (`modules/localmodel/capabilities/localmodel.json`, the one non-optional file in `modules/`) is always granted at startup. Naming it in `modules`/`ARI_MODULES` is accepted and ignored (`RETIRED`); the `localmodel` Cargo feature is empty, kept so an old `--features localmodel` is not refused. The engine and models live in a per-user folder every Ari app shares (`<OS data folder>/Ari/localmodel`, e.g. `%APPDATA%\Ari\localmodel`); partial downloads, `state.json` and `run/` stay per app in `<app data>/localmodel`. Each app lists the model files it uses in `users/<identifier>.json`, and deletes a shared file only when no other app lists it (none at all if a list is unreadable). Real-engine tests need no flags: `cargo test --lib localmodel::install::tests::the_real_engine_installs -- --ignored --nocapture`.
+
+## Agents on this computer (`base/external/`)
+
+- Off by default (`settings.json` `externalAgents.enabled`). When on, agents the app did not launch (Claude Code, Codex, Gemini CLI, Claude Desktop) get the feature's tools over MCP: the app's own binary with `--mcp` is their stdio server and carries messages to an external grant on the MCP proxy (`<app data>/external-agents/endpoint.json`, 0600). The settings card "이 컴퓨터의 에이전트" registers it in each agent (`external_agents_*`, settings page only).
+- Origin `app://external-agents`: not T1/T2, gets only the in-app host and only while on. First use per app run and every write are asked in the confirmation window (`ToolGate::approve_here` — same gate). Under a session the app itself launched, the shim offers no tools.
 
 ## Agent runtime
 

@@ -85,6 +85,27 @@ const known: Record<string, [string, string]> = {
     'That model can read too little text at once.',
   ],
   FAILED: ['작업을 마치지 못했습니다. 다시 시도하십시오.', 'It could not be finished. Try again.'],
+  EXTERNAL_OFF: [
+    '먼저 이 컴퓨터의 에이전트가 기능을 쓰게 하는 설정을 켜십시오.',
+    'First turn on the setting that lets agents on this computer use the features.',
+  ],
+  AGENT_NOT_INSTALLED: [
+    '이 컴퓨터에서 그 에이전트를 찾을 수 없습니다. 목록을 새로 고치십시오.',
+    'That agent is not on this computer any more. Refresh the list.',
+  ],
+  AGENT_CONFIG_INVALID: [
+    '그 에이전트의 설정 파일을 읽을 수 없어 건드리지 않았습니다. 그 앱에서 설정을 고친 뒤 다시 시도하십시오.',
+    'That agent’s settings file could not be read, so it was left as it is. Fix it in that app, then try again.',
+  ],
+  AGENT_TIMED_OUT: [
+    '에이전트가 너무 오래 답하지 않았습니다. 잠시 뒤 다시 시도하십시오.',
+    'The agent took too long to answer. Try again in a moment.',
+  ],
+  AGENT_FAILED: [
+    '에이전트의 설정을 바꾸지 못했습니다. 자세한 내용은 활동 로그에 있습니다.',
+    'The agent’s settings could not be changed. The activity log has the details.',
+  ],
+  UNKNOWN_AGENT: ['알 수 없는 에이전트입니다.', 'Unknown agent.'],
   STORAGE_KEY_LOST: [
     '저장소 키를 찾을 수 없습니다. 저장소 복구 항목을 확인하십시오.',
     'The storage key is missing. See storage recovery.',

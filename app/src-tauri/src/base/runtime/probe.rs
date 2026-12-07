@@ -285,7 +285,13 @@ fn is_not_claude_code(run: Option<&VersionRun>) -> bool {
 
 /// The Claude Code CLI as [`probe_all`] finds it, without probing the rest.
 pub async fn probe_claude_code() -> Option<CliCandidate> {
-    probe_cli(super::runners::cli_preset("claude")?).await
+    probe_preset("claude").await
+}
+
+/// The CLI agent of preset type `type` as [`probe_all`] finds it, without probing the rest; `None`
+/// for a type this build has no preset for.
+pub async fn probe_preset(r#type: &str) -> Option<CliCandidate> {
+    probe_cli(super::runners::cli_preset(r#type)?).await
 }
 
 async fn probe_cli(p: &super::runners::CliPreset) -> Option<CliCandidate> {
