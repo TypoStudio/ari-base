@@ -141,7 +141,7 @@ minisign-verify = "0.2"
 flate2 = "1"
 # The OS data folder, resolved exactly as Tauri's `app_data_dir()` does (the same crate and version
 # tauri uses), for the app's own binary in `--mcp` mode, which runs without a Tauri app
-# (`base/external/endpoint.rs`).
+# (`base/external/endpoint.rs`); and the Documents and applications folders (`base/user_folders.rs`).
 dirs = "7"
 
 [target.'cfg(unix)'.dependencies]
