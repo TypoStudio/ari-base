@@ -131,3 +131,24 @@ describe('AgentComposer', () => {
     expect(onAddFiles).toHaveBeenCalledTimes(1)
   })
 })
+
+test('a paragraph the editor would make (WebKit: Return through the input method) becomes a line break', () => {
+  const exec = vi.fn(() => true)
+  const had = Object.getOwnPropertyDescriptor(document, 'execCommand')
+  Object.defineProperty(document, 'execCommand', { configurable: true, value: exec })
+  try {
+    const { container } = renderUi(<Harness />)
+    const editable = container.querySelector('[contenteditable]')!
+    const paragraph = new InputEvent('beforeinput', { inputType: 'insertParagraph', cancelable: true, bubbles: true })
+    editable.dispatchEvent(paragraph)
+    expect(paragraph.defaultPrevented).toBe(true)
+    expect(exec).toHaveBeenCalledWith('insertLineBreak')
+    const text = new InputEvent('beforeinput', { inputType: 'insertText', data: 'a', cancelable: true, bubbles: true })
+    editable.dispatchEvent(text)
+    expect(text.defaultPrevented).toBe(false)
+    expect(exec).toHaveBeenCalledTimes(1)
+  } finally {
+    if (had) Object.defineProperty(document, 'execCommand', had)
+    else Reflect.deleteProperty(document, 'execCommand')
+  }
+})

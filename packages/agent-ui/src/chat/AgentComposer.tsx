@@ -4,6 +4,10 @@
 // own; the card and the bar are this package's.
 //  - Enter sends, Shift+Enter breaks the line; an Enter that commits an IME composition (Korean,
 //    Japanese) never sends — Astryx's input guards it and so does `blockEnter` below.
+//  - A new line is always a line break (`<br>`), never a paragraph: the field reads its text back
+//    from its DOM and only a `<br>` counts as a newline there. WebKit (the macOS app's webview) makes
+//    a paragraph (`<div>`) when the Return comes through the input method — Shift+Enter right after
+//    a Korean syllable — and those lines were joined into one when sent (`keepLineBreaks`).
 //  - The draft is cleared when the send starts and put back if it fails, so a failed send is retried
 //    by pressing Enter again (AgentLiveDialog behaviour).
 //  - Files come in by the attach button, paste or drop; the host uploads them and reports progress.
@@ -43,6 +47,19 @@ export interface AgentComposerProps extends Omit<ComposerState, 'draft' | 'sendi
 
 const isImeEnter = (e: KeyboardEvent) => e.nativeEvent.isComposing || e.keyCode === 229
 
+/** Turns every paragraph the field's editor would make into a line break. Returns the undo. */
+export function keepLineBreaks(box: HTMLElement | null): (() => void) | undefined {
+  const editable = box?.matches('[contenteditable]') ? box : box?.querySelector<HTMLElement>('[contenteditable]')
+  if (!editable) return undefined
+  const onBeforeInput = (e: Event) => {
+    if ((e as InputEvent).inputType !== 'insertParagraph') return
+    e.preventDefault()
+    editable.ownerDocument.execCommand('insertLineBreak')
+  }
+  editable.addEventListener('beforeinput', onBeforeInput)
+  return () => editable.removeEventListener('beforeinput', onBeforeInput)
+}
+
 export function AgentComposer(props: AgentComposerProps) {
   const t = useT()
   const { draft, onDraftChange, onSend, canPrompt, offline, running } = props
@@ -64,6 +81,7 @@ export function AgentComposer(props: AgentComposerProps) {
     observer.observe(box)
     return () => observer.disconnect()
   }, [watchesGrowth])
+  useEffect(() => keepLineBreaks(inputBox.current), [])
   const { canSend, stopMode } = composerMode({ draft, canPrompt, offline, sending, running })
   const canSendRef = useRef(canSend)
   canSendRef.current = canSend
