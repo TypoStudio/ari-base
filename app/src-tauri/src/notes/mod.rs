@@ -35,17 +35,21 @@ use rusqlite::OptionalExtension;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
-use crate::feature::{AppFeature, Text};
+use crate::feature::{AppFeature, FeatureFolder, Text};
 use crate::runtime::origins::BUNDLED_ORIGIN;
 use crate::storage::db::Migration;
 use crate::storage::Storage;
+
+/// The memo app's own folder in Documents (`user_folders`): its note files, and where its
+/// conversations run when they name no work folder.
+pub const FOLDER: &str = "AriMemo";
 
 /// The memo app as the base takes it (`feature::AppFeature`): the memo window `notes` on
 /// `notes.html` and its further tabs `notes-2` … `notes-12`, its screen commands, its agent tools and
 /// its table. The crate root hands it to the base (`crate::APP_FEATURE`).
 pub const FEATURE: AppFeature = AppFeature {
     label: "notes",
-    documents_folder: Some("AriMemo"),
+    folder: Some(FeatureFolder::documents(FOLDER)),
     subject_chat: Some(subject_chat),
     name: Text { ko: "메모", en: "Notes" },
     size: (960.0, 680.0),

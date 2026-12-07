@@ -32,3 +32,5 @@ pub mod transport;
 pub mod tray;
 pub mod ui_update;
 pub mod updater;
+/// Where the folders the person sees go: apps in the applications folder, the rest in Documents.
+pub mod user_folders;

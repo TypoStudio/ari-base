@@ -79,20 +79,32 @@ fn is_within(candidate: &Path, root: &Path) -> bool {
     candidate == root || candidate.starts_with(root)
 }
 
+/// The scratch folder's name: the product's name without spaces (`build.rs`).
+pub const SCRATCH_DIR: &str = env!("BRAND_SCRATCH_DIR");
+
 /// Working directory for agent conversations that are not tied to a workspace.
 ///
-/// Kept in the home directory rather than buried in the app data directory: the user can open it,
-/// drop a file in it, or point a terminal at it. Its own empty folder rather than the home directory
-/// itself — an agent started in `~` can read whatever its own tools reach. App-wide.
+/// Kept in the Documents folder (`user_folders`) rather than buried in the app data directory: the
+/// user can open it, drop a file in it, or point a terminal at it. Its own empty folder rather than
+/// Documents itself — an agent started there can read whatever its own tools reach. App-wide. An
+/// earlier build kept it in the home folder; [`move_scratch_out_of_home`] moves that one.
 pub fn scratch_workspace_dir() -> Option<PathBuf> {
-    // Canonical home, so the folder's own path is canonical unless it was replaced by a link (F5).
-    #[allow(deprecated)]
-    let base = std::env::home_dir()?.canonicalize().ok()?;
-    let dir = base.join(env!("BRAND_SCRATCH_DIR"));
+    let documents = crate::user_folders::documents_dir()?;
+    let _ = std::fs::create_dir_all(&documents);
+    // Canonical Documents, so the folder's own path is canonical unless it was replaced by a link (F5).
+    let base = documents.canonicalize().ok()?;
+    let dir = base.join(SCRATCH_DIR);
     if !dir.exists() && std::fs::create_dir_all(&dir).is_err() {
         return None;
     }
     Some(dir)
+}
+
+/// The scratch folder an earlier build made in the home folder, moved to where it is now kept
+/// (`user_folders::relocate`). Once, at startup, before any conversation can start in it.
+pub fn move_scratch_out_of_home() {
+    let (Some(old), Some(documents)) = (crate::user_folders::in_home(SCRATCH_DIR), crate::user_folders::documents_dir()) else { return };
+    crate::user_folders::relocate_logged(&old, &documents.join(SCRATCH_DIR));
 }
 
 /// Whether `origin` may use the app's default folder (Q2): its own screens only.
@@ -117,8 +129,8 @@ pub async fn allowed_roots(ctx: &dyn RuntimeContext, origin: &str) -> Vec<PathBu
         .filter(|stored| resolve(stored).ok().as_deref() == Some(stored.as_path()))
         .collect();
     // The default folders by the same rule (P3 verification F5): the configured default was stored
-    // canonical (`picked::accept_root`) and the scratch folder is built from the canonical home, so
-    // either one swapped for a symlink grants nothing.
+    // canonical (`picked::accept_root`) and the scratch folder is built from the canonical Documents
+    // folder, so either one swapped for a symlink grants nothing.
     if default_folder_allowed(ctx, origin) {
         roots.extend(
             default_roots(ctx, origin)

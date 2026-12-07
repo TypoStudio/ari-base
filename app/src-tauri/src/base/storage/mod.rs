@@ -115,6 +115,7 @@ impl From<SecretError> for StorageError {
 pub struct Storage {
     dir: PathBuf,
     documents_dir: PathBuf,
+    apps_dir: PathBuf,
     conn: Connection,
     key: [u8; STORAGE_KEY_LEN],
     install_id: String,
@@ -145,8 +146,12 @@ impl Storage {
         let documents = app.path().document_dir().map_err(|e| StorageError::Io {
             path: PathBuf::from("document_dir"), source: std::io::Error::other(e.to_string()),
         })?;
+        let apps = crate::user_folders::apps_dir().ok_or_else(|| StorageError::Io {
+            path: PathBuf::from("apps_dir"), source: std::io::Error::other("no applications folder"),
+        })?;
         let mut storage = Storage::open_in(&dir, &KeyringSecretStore::new())?;
         storage.documents_dir = documents;
+        storage.apps_dir = apps;
         Ok(storage)
     }
 
@@ -172,8 +177,10 @@ impl Storage {
 
         Ok(Storage {
             dir: dir.to_path_buf(),
-            // Explicit-directory stores keep user documents isolated too (tests never touch home).
+            // Explicit-directory stores keep user documents and apps isolated too (tests never
+            // touch home).
             documents_dir: dir.join("documents"),
+            apps_dir: dir.join("applications"),
             conn,
             key,
             install_id,
@@ -194,6 +201,26 @@ impl Storage {
     /// The OS user document directory; explicit-directory stores use an isolated equivalent.
     pub fn documents_dir(&self) -> &Path {
         &self.documents_dir
+    }
+
+    /// Injects the person's applications folder when embedding or testing the store.
+    pub fn with_apps_dir(mut self, directory: PathBuf) -> Self {
+        self.apps_dir = directory;
+        self
+    }
+
+    /// The person's applications folder (`user_folders::apps_dir`); explicit-directory stores use
+    /// an isolated equivalent.
+    pub fn apps_dir(&self) -> &Path {
+        &self.apps_dir
+    }
+
+    /// The folder for `place` (`user_folders`): [`Self::documents_dir`] or [`Self::apps_dir`].
+    pub fn user_dir(&self, place: crate::user_folders::Place) -> &Path {
+        match place {
+            crate::user_folders::Place::Documents => &self.documents_dir,
+            crate::user_folders::Place::Apps => &self.apps_dir,
+        }
     }
 
     pub fn conn(&self) -> &Connection {

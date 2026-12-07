@@ -66,14 +66,36 @@ pub struct SubjectChat {
 
 pub type SubjectChatHandler = fn(&crate::storage::Storage, &SubjectRef, Option<&SubjectChatChange>) -> Result<SubjectChat, String>;
 
+/// A feature's own folder: `name` in the place `user_folders` gives that kind of folder — the
+/// applications folder for the apps a feature makes, the Documents folder for everything else.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct FeatureFolder {
+    pub place: crate::user_folders::Place,
+    pub name: &'static str,
+}
+
+impl FeatureFolder {
+    /// `name` in the Documents folder.
+    pub const fn documents(name: &'static str) -> FeatureFolder {
+        FeatureFolder { place: crate::user_folders::Place::Documents, name }
+    }
+
+    /// `name` in the applications folder: for a folder of apps the feature makes.
+    pub const fn apps(name: &'static str) -> FeatureFolder {
+        FeatureFolder { place: crate::user_folders::Place::Apps, name }
+    }
+}
+
 /// The app's own feature, as the base needs it. See the module documentation.
 #[derive(Clone, Copy)]
 pub struct AppFeature {
     /// The window's label and its page's name: window `label` shows the bundled `label.html`.
     pub label: &'static str,
-    /// Optional Documents subfolder used by this feature and by bundled CLI conversations.
-    /// A feature that sets this owns the folder; legacy global working-folder choices do not apply.
-    pub documents_folder: Option<&'static str>,
+    /// The feature's own folder, which the person sees: where a conversation from the app's own
+    /// screens that names no work folder runs (the base creates it), and where the feature keeps
+    /// the files the person opens. A feature that sets this owns the folder; the default work
+    /// folder set in Settings does not apply to those conversations.
+    pub folder: Option<FeatureFolder>,
     /// Feature-owned metadata bridge; the base never reads feature tables directly.
     pub subject_chat: Option<SubjectChatHandler>,
     /// What the window is called.
@@ -175,7 +197,7 @@ impl AppFeature {
 #[cfg(test)]
 pub(crate) const TEST_FEATURE: AppFeature = AppFeature {
     label: "board",
-    documents_folder: None,
+    folder: None,
     subject_chat: None,
     name: Text { ko: "보드", en: "Board" },
     size: (800.0, 600.0),

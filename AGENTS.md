@@ -25,7 +25,7 @@
 ## Feature checklist, in order
 
 1. `brand.json`: `"appFeature": "<name>"` (lowercase letters and inner hyphens), then `yarn gen:tauri-conf`.
-2. A complete `AppFeature` (`app/src-tauri/src/base/feature.rs`) — every field, including `documents_folder` and `subject_chat`; `label` is `<name>`. Copy `FEATURE` in `app/src-tauri/src/notes/mod.rs`.
+2. A complete `AppFeature` (`app/src-tauri/src/base/feature.rs`) — every field, including `folder` and `subject_chat`; `label` is `<name>`. Copy `FEATURE` in `app/src-tauri/src/notes/mod.rs`.
 3. Command names: `COMMANDS` in `app/src-tauri/src/<feature>/command_names.rs` (no `use` lines — `build.rs` includes the file), and that path in `build.rs`.
 4. The same commands in `generate_handler!` in `lib.rs`; `build.rs` stops the build if the two lists differ.
 5. `capabilities/<name>.json`: `"identifier": "<name>"`, `"windows": ["<name>", "<name>-*"]`, and one permission per command — `allow-` + the command name with `_` → `-`. Start from `capabilities/notes.json`.

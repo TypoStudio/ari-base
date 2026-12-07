@@ -4,7 +4,7 @@ use std::path::PathBuf;
 use super::{unavailable, NoteError, Storage, BODY_MAX};
 
 pub(super) fn directory(storage: &Storage) -> Result<PathBuf, NoteError> {
-    let path = storage.documents_dir().join("AriMemo");
+    let path = storage.documents_dir().join(super::FOLDER);
     std::fs::create_dir_all(&path).map_err(unavailable)?;
     let meta = std::fs::symlink_metadata(&path).map_err(unavailable)?;
     if !meta.is_dir() || meta.file_type().is_symlink() {

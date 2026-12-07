@@ -11,6 +11,7 @@ use std::sync::Arc;
 use tauri::{AppHandle, Manager};
 use tauri_plugin_dialog::{DialogExt, MessageDialogButtons, MessageDialogKind};
 
+use crate::feature::FeatureFolder;
 use crate::storage::secrets::{KeyringSecretStore, SecretStore};
 
 use super::context::{
@@ -63,7 +64,7 @@ impl RuntimeContext for TauriRuntimeContext {
     }
 
     fn default_cwd(&self, origin: &str) -> Option<PathBuf> {
-        default_cwd_for(self, origin, crate::feature::app().documents_folder)
+        default_cwd_for(self, origin, crate::feature::app().folder)
     }
 
     fn app_file(&self, f: AppFile) -> PathBuf {
@@ -102,30 +103,32 @@ impl RuntimeContext for TauriRuntimeContext {
     }
 }
 
-/// The feature's own document folder takes precedence over obsolete global preferences only for
-/// bundled conversations. Workspace-specific roots are still resolved first by sandbox::cwd_for.
-fn default_cwd_for(ctx: &dyn RuntimeContext, origin: &str, folder: Option<&str>) -> Option<PathBuf> {
+/// The feature's own folder takes precedence over obsolete global preferences only for bundled
+/// conversations. Workspace-specific roots are still resolved first by sandbox::cwd_for.
+fn default_cwd_for(ctx: &dyn RuntimeContext, origin: &str, folder: Option<FeatureFolder>) -> Option<PathBuf> {
     if origin == super::origins::BUNDLED_ORIGIN {
         if let Some(folder) = folder {
             let storage = ctx.storage().ok()?;
-            let path = feature_folder(storage.documents_dir(), folder);
-            let _ = std::fs::create_dir_all(&path);
-            return Some(path);
+            let parent = storage.user_dir(folder.place);
+            // Made first, so the place it is in exists when `feature_folder` makes it canonical.
+            let _ = std::fs::create_dir_all(parent.join(folder.name));
+            return Some(feature_folder(parent, folder.name));
         }
     }
     super::context::stored_default_cwd(ctx).ok().flatten().map(PathBuf::from)
 }
 
-/// `folder` inside the documents folder, in the form `sandbox::allowed_roots` keeps a default in:
-/// the one `canonicalize` answers. On Windows that is the `\\?\` form, which the plain documents
-/// path never equals, so the default would always be dropped. Only the documents folder is made
-/// canonical, so the feature's own folder turned into a link is still refused there (S-29).
-fn feature_folder(documents: &std::path::Path, folder: &str) -> PathBuf {
+/// `folder` inside `parent` (the Documents or the applications folder), in the form
+/// `sandbox::allowed_roots` keeps a default in: the one `canonicalize` answers. On Windows that is
+/// the `\\?\` form, which the plain path never equals, so the default would always be dropped. Only
+/// `parent` is made canonical, so the feature's own folder turned into a link is still refused
+/// there (S-29).
+fn feature_folder(parent: &std::path::Path, folder: &str) -> PathBuf {
     #[cfg(windows)]
-    if let Ok(canonical) = documents.canonicalize() {
+    if let Ok(canonical) = parent.canonicalize() {
         return canonical.join(folder);
     }
-    documents.join(folder)
+    parent.join(folder)
 }
 
 /// Which host a conversation of `origin` gets: the in-app host `app` for the app's own pages
@@ -239,17 +242,22 @@ mod tests {
     use crate::runtime::toolhost::FakeToolHost;
 
     #[test]
-    fn the_features_document_folder_replaces_old_global_defaults_for_bundled_conversations() {
+    fn the_features_own_folder_replaces_old_global_defaults_for_bundled_conversations() {
         use crate::runtime::test_ctx::InMemoryRuntimeContext;
         let ctx = InMemoryRuntimeContext::new();
         ctx.write_default_cwd("/obsolete/global/default");
-        let expected = feature_folder(ctx.storage().unwrap().documents_dir(), "AriMemo");
-        assert_eq!(default_cwd_for(&ctx, BUNDLED_ORIGIN, Some("AriMemo")), Some(expected.clone()));
-        assert!(expected.is_dir());
-        // What `sandbox::allowed_roots` asks of a default before it grants it.
-        #[cfg(windows)]
-        assert_eq!(expected.canonicalize().unwrap(), expected);
-        assert_eq!(default_cwd_for(&ctx, LIVE, Some("AriMemo")), Some(PathBuf::from("/obsolete/global/default")));
+        let (documents, apps) = (FeatureFolder::documents("Board Files"), FeatureFolder::apps("Board Apps"));
+        let in_documents = feature_folder(ctx.storage().unwrap().documents_dir(), "Board Files");
+        let in_apps = feature_folder(ctx.storage().unwrap().apps_dir(), "Board Apps");
+        assert_ne!(in_documents.parent(), in_apps.parent());
+        for (folder, expected) in [(documents, &in_documents), (apps, &in_apps)] {
+            assert_eq!(default_cwd_for(&ctx, BUNDLED_ORIGIN, Some(folder)).as_ref(), Some(expected));
+            assert!(expected.is_dir());
+            // What `sandbox::allowed_roots` asks of a default before it grants it.
+            #[cfg(windows)]
+            assert_eq!(&expected.canonicalize().unwrap(), expected);
+            assert_eq!(default_cwd_for(&ctx, LIVE, Some(folder)), Some(PathBuf::from("/obsolete/global/default")));
+        }
         assert_eq!(default_cwd_for(&ctx, BUNDLED_ORIGIN, None), Some(PathBuf::from("/obsolete/global/default")));
     }
 

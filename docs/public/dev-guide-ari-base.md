@@ -82,6 +82,18 @@ The app's own screens have trust level **T1** and attach with the virtual origin
 | Storage | One `agent.sqlite3`. Every table starts with `origin`, and a sealed column's AAD includes the table, the column and the primary key. The key that opens it is in the OS keychain. If the database exists but the keychain has no key, it is not opened (the log says why; to recover, delete the file). A feature adds its own tables as schema steps (§6.2). The default work folder setting and other protected runtime data are sealed at rest. Note bodies are an exception: they are ordinary Markdown files in the OS Documents/AriMemo folder; note titles and conversation ids remain sealed in the database. Attachment files are sealed too: a runner that opens files by path gets plaintext copies for that one turn — `0600` files in a `0700` folder under the origin's `scratch/`, removed when the turn ends, when the conversation is removed, and at startup. What an earlier build left in the clear (the default work folder, attachment files, two `permissions` columns) is sealed at startup | `storage/db.rs`·`runtime/attachments.rs` |
 | Windows | Window positions, zoom, tray, menu, macOS tabs; automatic updates of the app and the screen bundle | `shell/`·`tray.rs`·`updater.rs`·`ui_update.rs` |
 
+#### Where folders go
+
+One rule, the same on macOS, Windows and Linux (`base/user_folders.rs`). Nothing goes directly in the home folder.
+
+| What | Where | Example |
+|---|---|---|
+| Apps the person runs — a feature that makes apps puts them here (`FeatureFolder::apps`) | The person's applications folder: `~/Applications` (macOS, Linux), `%LOCALAPPDATA%\Programs` (Windows) | `~/Applications/<Product> Apps` |
+| Every other folder the person opens — the feature's own folder (`FeatureFolder::documents`), the conversations' scratch folder | The OS Documents folder | `~/Documents/AriMemo`, `~/Documents/<ProductName without spaces>` |
+| What only the app reads — the store, keys, window files, models, installed packages | The app's data folder (`storage::data_dir`) | `~/Library/Application Support/<identifier>`, `%APPDATA%\<identifier>` |
+
+A folder an earlier build made in the home folder is moved at startup (`user_folders::relocate`): an empty one is removed, a full one is renamed to its new place unless something is already there. `~/Applications` itself, like `~/Documents`, cannot be a work folder; a folder inside it can.
+
 #### The runner guide window — setting up an agent
 
 The runner guide window (`guide`, page `app/src/base/screens/Guide.tsx`) is the base's, the same in every Ari app; a fork does not replace it. Its Rust side is `base/shell/runner_guide.rs` (opening it, "usable", Claude Code's install and sign-in) and `base/agent_setup/` (what was found, one-press use, the built-in model made the default). Its page holds three groups and nothing else — no agent connection:
@@ -413,7 +425,7 @@ The base reads it with `feature::app()` and never uses the feature's name. One o
 | Field | Notes value | What the base does with it |
 |---|---|---|
 | `label` | `"notes"` | Window label and page name — window `notes` shows the bundled `notes.html`. It is the window that opens first at launch (unless `brand.json` `launch` is `"servers"`). It must be `brand.json` `appFeature` (the crate does not compile otherwise). The base's window labels (`agent`, `settings`, `logs`, `confirm`, `guide`, `chat`, `main`, `home`, `standalone`) cannot be used (a test enforces this) |
-| `documents_folder` | `Some("AriMemo")` | A subfolder of the OS Documents folder. With `Some`, a conversation from the app's own screens that names no work folder runs there (the base creates the folder), and the default work folder set in Settings does not apply to it. With `None`, such a conversation runs in that default work folder. The sample keeps its note files in the same folder |
+| `folder` | `Some(FeatureFolder::documents("AriMemo"))` | The feature's own folder, which the person sees (§2.2, "Where folders go"). `FeatureFolder::documents(name)` is a subfolder of the OS Documents folder; `FeatureFolder::apps(name)` is a subfolder of the person's applications folder, for a feature that makes apps. With `Some`, a conversation from the app's own screens that names no work folder runs there (the base creates the folder), and the default work folder set in Settings does not apply to it. With `None`, such a conversation runs in that default work folder. The sample keeps its note files in the same folder |
 | `subject_chat` | `Some(subject_chat)` | The feature's side of "one subject, one conversation" (`SubjectChatHandler`, below). The base's command `subject_chat` calls it for the mini chat window's "New conversation" button and for every work-folder change of a conversation that has a `context`. With `None` that command answers `subject_unsupported`, and those two controls only show that error |
 | `name`, `new_window` | `메모`/`Notes`, `새 메모 탭`/`New Notes Tab` | Window title (after the product name), tab title, menu item, tray item (Korean); the menu item for opening another window (⌘T) |
 | `size`, `min_size` | 960×680, 560×420 | Window size and minimum size |
@@ -737,7 +749,7 @@ Your `subject_chat` handler answers the same text as `SubjectChat.instructions`:
 
 The folder sentence in the instructions is only an instruction. Changing files in the folder is done by the CLI agent's own tools, and those go through the permission box, just as in a conversation in the conversations window.
 
-(f) **Give it a work folder (optional).** Each subject can have a work folder. A CLI agent's conversation runs in that folder when the call names one; otherwise it runs in the feature's `AppFeature.documents_folder` (notes: the OS Documents/AriMemo folder, where note bodies are stored). There is no new mechanism: a folder is registered (`workspace.register-root{ key }`) under a key the subject keeps.
+(f) **Give it a work folder (optional).** Each subject can have a work folder. A CLI agent's conversation runs in that folder when the call names one; otherwise it runs in the feature's `AppFeature.folder` (notes: the OS Documents/AriMemo folder, where note bodies are stored). There is no new mechanism: a folder is registered (`workspace.register-root{ key }`) under a key the subject keeps.
 - **Key** — text that points at one folder choice of one subject within the origin. The record keeps its current key (notes: `workspaceKey` in the sealed `note_blob`, written only by the `subject_chat` handler); until the first change it is the handler's default (notes: `notes/<note id>`). Every change makes a new key — the current key without a trailing `/conv_…`, then `/` and a fresh token in conversation-id format (`notes/<note id>/conv_…`; the token is not the conversation's id).
   When a key is registered, the app's folder picker opens, and the chosen folder is registered under that key — the page neither chooses nor sends the path. The answers to `workspace.list` and `register-root` that a local page receives carry the root, but the view model (`WorkspaceFolderView`) keeps only the last name. So the screen deals only with the work folder's id (`wks_…`), its key, its name, and whether it has a root.
   Tying a key to one subject is **the feature's rule** — the app (Rust) does not separate keys by window.

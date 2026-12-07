@@ -18,7 +18,7 @@ pub mod notes;
 
 pub use base::{
     agent_setup, auth, capabilities, command_names, commands_settings, crypto, download, external, feature, http, logbuf, metrics, runtime, shell,
-    state, storage, transport, tray, ui_update, updater,
+    state, storage, transport, tray, ui_update, updater, user_folders,
 };
 
 /// The app's access control as it runs — the base's capability files and the feature's together.
@@ -531,6 +531,11 @@ pub fn run() {
             if background && tray::ENABLED {
                 app.set_activation_policy(tauri::ActivationPolicy::Accessory);
             }
+
+            // The folders the person sees go in Documents or the applications folder
+            // (`user_folders`): the scratch folder an earlier build made in the home folder is
+            // moved before any conversation can start in it.
+            runtime::sandbox::move_scratch_out_of_home();
 
             // Before the tray, so the menu is built once already knowing whether the store is
             // usable rather than being rebuilt a moment later.

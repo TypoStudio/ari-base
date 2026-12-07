@@ -140,7 +140,7 @@ pub enum Refusal {
 }
 
 /// Standard folders a repository lives *under*, never at.
-const USER_FOLDERS: [&str; 7] = ["Desktop", "Documents", "Downloads", "Library", "Pictures", "Movies", "Music"];
+const USER_FOLDERS: [&str; 8] = ["Desktop", "Documents", "Downloads", "Library", "Pictures", "Movies", "Music", "Applications"];
 
 /// System directories refused as a whole. Exactly these: a temporary directory under `/private`
 /// is a legitimate place to work.
@@ -366,7 +366,7 @@ mod tests {
     fn the_standard_user_folders_are_refused() {
         #[allow(deprecated)]
         let Some(home) = std::env::home_dir().and_then(|h| h.canonicalize().ok()) else { return };
-        for name in ["Desktop", "Documents", "Downloads"] {
+        for name in ["Desktop", "Documents", "Downloads", "Applications"] {
             let p = home.join(name);
             if !p.is_dir() {
                 continue;
@@ -377,6 +377,10 @@ mod tests {
         }
         // A repository under one of them is fine — it is the folder itself that is too broad.
         assert_eq!(refusal_with(&home.join("Documents").join("my-repo"), Some(&home), None), None);
+        // The applications folder too (`user_folders::apps_dir`): the folder of an app made there is
+        // fine, the folder of every app is not.
+        assert_eq!(refusal_with(&home.join("Applications"), Some(&home), None), Some(Refusal::UserFolder));
+        assert_eq!(refusal_with(&home.join("Applications").join("Some Apps").join("one"), Some(&home), None), None);
     }
 
     /// Security review S-14, with a home directory of the test's own so nothing real is touched.
