@@ -1,7 +1,7 @@
 import { describe, expect, test } from 'vitest'
 import type { TimelineItem } from '../types'
 import { suggestedMode } from './AgentChatWindow'
-import { buildRows, compactTokens, contextLevel, effortLevelsFor, elapsed, formatToolInput, lastActivity, looksLikeMarkdown, toolSubject } from './chatLogic'
+import { buildRows, compactTokens, contextLevel, effortLevelsFor, elapsed, formatToolInput, lastActivity, toolSubject } from './chatLogic'
 
 const tool = (key: string, name: string, done = true, ok = true): TimelineItem => ({ kind: 'tool', key, name, input: {}, ...(done ? { result: 'r', resultOk: ok } : {}) })
 
@@ -45,11 +45,6 @@ describe('status helpers', () => {
     expect(lastActivity([tool('a', 'Bash', false)])).toEqual({ kind: 'tool', name: 'Bash' })
     expect(lastActivity([{ kind: 'thinking', key: 't', text: '' }])).toEqual({ kind: 'thinking' })
     expect(lastActivity([tool('a', 'Bash')])).toBeNull()
-  })
-  test('markdown sniffing for user messages', () => {
-    expect(looksLikeMarkdown('그냥 문장입니다.')).toBe(false)
-    expect(looksLikeMarkdown('- 하나\n- 둘')).toBe(true)
-    expect(looksLikeMarkdown('see [doc](https://x.y)')).toBe(true)
   })
   test('suggested mode after denials', () => {
     expect(suggestedMode(['Edit', 'Write'], '')).toBe('acceptEdits')

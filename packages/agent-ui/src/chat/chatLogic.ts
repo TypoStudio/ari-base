@@ -177,16 +177,3 @@ export function lastActivity(items: readonly TimelineItem[]): { kind: 'tool'; na
   }
   return null
 }
-
-/** Signs that a user message was written as Markdown (jiraMarkup `hasMarkdownSyntax`). */
-export function looksLikeMarkdown(text: string): boolean {
-  return (
-    /^#{1,6}\s/m.test(text) ||
-    /^\s*([-*+]|\d+\.)\s/m.test(text) ||
-    /^>\s/m.test(text) ||
-    text.includes('```') ||
-    /\[[^\]]+\]\([^)]+\)/.test(text) ||
-    /\*\*[^*]+\*\*/.test(text) ||
-    /^\|.+\|\s*\n\|[\s:|-]+\|/m.test(text)
-  )
-}

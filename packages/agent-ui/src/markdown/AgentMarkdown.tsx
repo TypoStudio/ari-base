@@ -4,6 +4,7 @@ import { createContext, memo, useContext, useMemo, useState, type ReactNode } fr
 import { Markdown, type MarkdownComponents } from '@astryxdesign/core/Markdown'
 import { Button } from '@astryxdesign/core/Button'
 import { useT } from '../i18n/I18n'
+import { withHardBreaks } from './hardBreaks'
 import { imageDecision, safeLinkHref, type UrlPolicyContext } from './urlPolicy'
 
 export interface AgentLinkPolicy {
@@ -101,15 +102,18 @@ export interface AgentMarkdownProps {
   children: string
   isStreaming?: boolean
   density?: 'default' | 'compact'
+  /** Every newline is a line break, as typed (a person's own message), instead of Markdown's soft break. */
+  hardBreaks?: boolean
   /** Code-fence renderer only; links, images and headings are never overridable. */
   code?: MarkdownComponents['code']
 }
 
-export const AgentMarkdown = memo(function AgentMarkdown({ children, isStreaming, density, code }: AgentMarkdownProps) {
+export const AgentMarkdown = memo(function AgentMarkdown({ children, isStreaming, density, hardBreaks, code }: AgentMarkdownProps) {
   const components = useMemo(() => (code ? { ...SAFE_COMPONENTS, code } : SAFE_COMPONENTS), [code])
+  const text = useMemo(() => (hardBreaks ? withHardBreaks(children) : children), [children, hardBreaks])
   return (
     <Markdown isStreaming={isStreaming} density={density} components={components} autolink="gfm" contentWidth="100%">
-      {children}
+      {text}
     </Markdown>
   )
 })

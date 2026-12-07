@@ -42,6 +42,7 @@ export {
   Reply as AnswerIcon,
   History as OlderIcon, // load older history
   Check as AllowIcon,
+  Copy as CopyIcon, // copy a message
   CheckCheck as AlwaysIcon,
   X as RejectIcon,
   Send as SendIcon,

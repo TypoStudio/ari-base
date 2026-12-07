@@ -1,6 +1,6 @@
 // The timeline over the store's rows, not only over hand-made view models.
-import { expect, test } from 'vitest'
-import { fireEvent, screen, within } from '@testing-library/react'
+import { expect, test, vi } from 'vitest'
+import { act, fireEvent, screen, within } from '@testing-library/react'
 import { normalizeEvent } from '@ari/agent-client'
 import { renderUi } from '../../test/render'
 import { translator } from '../i18n/I18n'
@@ -76,4 +76,45 @@ test('messages are bubbles without a sender name, thinking is labelled, and ever
   const ends = screen.getAllByRole('separator')
   expect(ends.map((e) => e.textContent)).toEqual(['', '중단됨'])
   expect(screen.getByText('권한 거부').parentElement?.textContent).toBe('권한 거부Edit허용되지 않았습니다')
+})
+
+test('a person’s message keeps every line break they typed and is drawn as Markdown', () => {
+  const items: TimelineItem[] = [{ kind: 'user', key: 'u', text: '첫 줄\n둘째 줄\n\n**굵게** 와 `코드`\n- 하나\n- 둘' }]
+  const { container } = renderUi(<ChatTimeline items={items} />)
+  const bubble = container.querySelector('.aui-msg-user')!
+  expect(bubble.querySelectorAll('br').length).toBeGreaterThanOrEqual(1)
+  expect(bubble.querySelector('strong')?.textContent).toBe('굵게')
+  expect(bubble.querySelector('code')?.textContent).toBe('코드')
+  expect(bubble.querySelectorAll('li')).toHaveLength(2)
+})
+
+test('the copy button puts the rendered message on the clipboard as HTML, with the Markdown as plain text', async () => {
+  const written: Array<Record<string, Blob>> = []
+  const writeText = vi.fn(async () => {})
+  class FakeItem {
+    constructor(readonly parts: Record<string, Blob>) {}
+  }
+  vi.stubGlobal('ClipboardItem', FakeItem)
+  Object.defineProperty(navigator, 'clipboard', { configurable: true, value: { write: async (items: FakeItem[]) => void written.push(items[0]!.parts), writeText } })
+  try {
+    const text = '**굵게**\n다음 줄'
+    renderUi(<ChatTimeline items={[{ kind: 'assistant', key: 'a', text }, { kind: 'user', key: 'u', text: '- 하나' }]} />)
+    const buttons = screen.getAllByRole('button', { name: '복사' })
+    expect(buttons).toHaveLength(2)
+    await act(async () => fireEvent.click(buttons[0]!))
+    const html = await written[0]!['text/html']!.text()
+    expect(html).toContain('<strong>굵게</strong>')
+    expect(html).not.toMatch(/class=|style=/)
+    expect(await written[0]!['text/plain']!.text()).toBe(text)
+    expect(screen.getByRole('button', { name: '복사됨' })).toBeTruthy()
+    expect(writeText).not.toHaveBeenCalled()
+  } finally {
+    vi.unstubAllGlobals()
+    Reflect.deleteProperty(navigator, 'clipboard')
+  }
+})
+
+test('a streaming answer has no copy button until it is finished', () => {
+  renderUi(<ChatTimeline items={[{ kind: 'assistant', key: 'a', text: '쓰는 중', streaming: true }]} />)
+  expect(screen.queryByRole('button', { name: '복사' })).toBeNull()
 })

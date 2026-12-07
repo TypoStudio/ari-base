@@ -2,8 +2,9 @@
 // the left, the user's in tinted ones on the right, thinking as unboxed italic text, a tool call as a
 // filled row with its detail attached underneath, a run of finished calls folded into one dashed row,
 // and a dashed line where a turn ends. No sender names, avatars or times.
-import { memo, useState, type ReactNode } from 'react'
+import { memo, useEffect, useRef, useState, type ReactNode, type RefObject } from 'react'
 import { Button } from '@astryxdesign/core/Button'
+import { IconButton } from '@astryxdesign/core/IconButton'
 import { Icon, type IconType } from '@astryxdesign/core/Icon'
 import { Text } from '@astryxdesign/core/Text'
 import { useT, type MessageKey, type Translate } from '../i18n/I18n'
@@ -12,8 +13,9 @@ import { imageDecision } from '../markdown/urlPolicy'
 import { diffStats, diffTexts, type DiffLine } from '../permission/diff'
 import { DiffView } from '../permission/DiffView'
 import type { TimelineItem } from '../types'
-import { AppToolsIcon, DeniedIcon, EditIcon, EffortIcon, FileIcon, ReadIcon, TerminalIcon, ToolIcon } from '../icons'
-import { buildRows, formatToolInput, looksLikeMarkdown, toolKindOf, toolStatus, toolSubject, type ChatRow, type ToolKind } from './chatLogic'
+import { AllowIcon, AppToolsIcon, CopyIcon, DeniedIcon, EditIcon, EffortIcon, FileIcon, ReadIcon, TerminalIcon, ToolIcon } from '../icons'
+import { copyMessage } from './copyMessage'
+import { buildRows, formatToolInput, toolKindOf, toolStatus, toolSubject, type ChatRow, type ToolKind } from './chatLogic'
 
 type ToolItem = Extract<TimelineItem, { kind: 'tool' }>
 
@@ -37,17 +39,19 @@ export const ChatTimeline = memo(function ChatTimeline({ items, onResumeUnverifi
 function Row({ item, t, onResumeUnverified }: { item: TimelineItem; t: Translate; onResumeUnverified?: () => void }) {
   switch (item.kind) {
     case 'user':
+      // What the person typed, as Markdown, with every line break they made kept.
       return (
-        <div className="aui-msg aui-msg-user">
-          {looksLikeMarkdown(item.text) ? <AgentMarkdown density="compact">{item.text}</AgentMarkdown> : <span className="aui-pre-wrap">{item.text}</span>}
-          {item.attachments?.length ? <SentFiles files={item.attachments} /> : null}
-        </div>
+        <Message side="user" text={item.text} t={t} after={item.attachments?.length ? <SentFiles files={item.attachments} /> : null}>
+          <AgentMarkdown density="compact" hardBreaks>
+            {item.text}
+          </AgentMarkdown>
+        </Message>
       )
     case 'assistant':
       return (
-        <div className="aui-msg aui-msg-assistant">
+        <Message side="assistant" text={item.text} t={t} copyable={!item.streaming}>
           <AgentMarkdown isStreaming={item.streaming}>{item.text}</AgentMarkdown>
-        </div>
+        </Message>
       )
     case 'thinking':
       return (
@@ -104,6 +108,52 @@ function Row({ item, t, onResumeUnverified }: { item: TimelineItem; t: Translate
     default:
       return null
   }
+}
+
+/**
+ * One bubble, with a copy button beside it (shown on hover or focus) that copies the message as it is
+ * rendered — rich text, with the Markdown source as the plain-text fallback.
+ */
+function Message({ side, text, t, after, copyable = true, children }: { side: 'user' | 'assistant'; text: string; t: Translate; after?: ReactNode; copyable?: boolean; children: ReactNode }) {
+  const body = useRef<HTMLDivElement>(null)
+  const copy = copyable && text.trim() ? <CopyButton text={text} body={body} t={t} /> : null
+  return (
+    <div className={`aui-msg-row aui-msg-row-${side}`}>
+      {side === 'user' ? copy : null}
+      <div className={`aui-msg aui-msg-${side}`}>
+        <div ref={body}>{children}</div>
+        {after}
+      </div>
+      {side === 'assistant' ? copy : null}
+    </div>
+  )
+}
+
+function CopyButton({ text, body, t }: { text: string; body: RefObject<HTMLDivElement | null>; t: Translate }) {
+  const [state, setState] = useState<'idle' | 'copied' | 'failed'>('idle')
+  useEffect(() => {
+    if (state === 'idle') return
+    const id = setTimeout(() => setState('idle'), 1500)
+    return () => clearTimeout(id)
+  }, [state])
+  const label = state === 'copied' ? t('chat.copied') : state === 'failed' ? t('chat.copyFailed') : t('chat.copy')
+  return (
+    <span className="aui-msg-actions" data-state={state === 'idle' ? undefined : state}>
+      <IconButton
+        label={label}
+        tooltip={label}
+        size="sm"
+        variant="ghost"
+        icon={<Icon icon={state === 'copied' ? AllowIcon : CopyIcon} size="xsm" color="inherit" />}
+        onClick={() => {
+          copyMessage(body.current, text).then(
+            () => setState('copied'),
+            () => setState('failed'),
+          )
+        }}
+      />
+    </span>
+  )
 }
 
 function SentFiles({ files }: { files: NonNullable<Extract<TimelineItem, { kind: 'user' }>['attachments']> }) {
