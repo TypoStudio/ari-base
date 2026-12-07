@@ -17,7 +17,7 @@ pub mod base;
 pub mod notes;
 
 pub use base::{
-    agent_setup, auth, capabilities, command_names, commands_settings, crypto, download, feature, http, logbuf, metrics, runtime, shell,
+    agent_setup, auth, capabilities, command_names, commands_settings, crypto, download, external, feature, http, logbuf, metrics, runtime, shell,
     state, storage, transport, tray, ui_update, updater,
 };
 
@@ -230,6 +230,13 @@ fn is_bundle_path(path: &str) -> bool {
 }
 
 pub fn run() {
+    // `<binary> --mcp`: an agent on this computer runs the app's binary as its MCP server over stdio
+    // (`external::shim`). Before everything else — no Tauri, no window, no single-instance hand-over
+    // (which would give the running app this argv), and nothing that takes stderr or writes to
+    // stdout, which carries only JSON-RPC from here.
+    if std::env::args().nth(1).as_deref() == Some(external::SHIM_ARG) {
+        std::process::exit(external::shim::run());
+    }
     // Before anything writes a line: from here on every `[relay] …` message is also kept in memory
     // for the settings window's 활동 로그 (RLY-5-16). Started from Finder this process has no
     // terminal, so without it the account of what happened is lost.
@@ -484,6 +491,11 @@ pub fn run() {
             localmodel::commands::localmodel_pick_file,
             localmodel::commands::localmodel_use,
             localmodel::commands::localmodel_hub,
+            // Agents on this computer using the feature's tools. Who may call them: `command_names::EXTERNAL_AGENTS`.
+            base::external::commands::external_agents_status,
+            base::external::commands::external_agents_set_enabled,
+            base::external::commands::external_agents_register,
+            base::external::commands::external_agents_unregister,
         ]))
         .setup(|app| {
             // Resolved before the store so a failure here is reported once rather than twice;
@@ -827,6 +839,9 @@ pub fn run() {
             // Before the windows: a server a run that died left is ended, and the runner type is
             // known before any conversation can call it.
             localmodel::setup(app.handle());
+            // Agents on this computer (`external`): the endpoint opens when that setting is on. After
+            // the command core is attached, whose tool gate its grant answers from.
+            external::start(app.handle());
 
             // IST-86-3. The windows, last: nothing above needs them, and a store that refused has
             // already been recorded for the tray to say so. Before the deep links, so a link that
@@ -941,6 +956,7 @@ mod tests {
         for (label, file) in [
             (super::SETTINGS_LABEL, include_str!("../capabilities/default.json")),
             (super::SETTINGS_LABEL, include_str!("../capabilities/app-nav.json")),
+            (super::SETTINGS_LABEL, include_str!("../capabilities/external-agents.json")),
             ("agent", include_str!("../capabilities/agent.json")),
             ("guide", include_str!("../capabilities/guide.json")),
             (super::LOGS_LABEL, include_str!("../capabilities/logs.json")),

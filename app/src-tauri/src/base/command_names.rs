@@ -29,6 +29,7 @@
 //   LOCALMODEL_COMMANDS modules/localmodel/…/localmodel.json      settings          local pages
 //   LOCALMODEL_GUIDE  capabilities/guide.json (a part of          guide             local pages
 //                     LOCALMODEL_COMMANDS)
+//   EXTERNAL_AGENTS   capabilities/external-agents.json           settings          local pages
 //
 // `modules/<module>/capabilities/` is outside the folder tauri-build reads: those files are the
 // optional modules', granted at startup only in a build with the module (`shell::module_capabilities`).
@@ -146,6 +147,10 @@ pub const ALL: &[&str] = &[
     "localmodel_pick_file",
     "localmodel_use",
     "localmodel_hub",
+    "external_agents_status",
+    "external_agents_set_enabled",
+    "external_agents_register",
+    "external_agents_unregister",
 ];
 
 /// Registered only with the `servers` module (Cargo feature, `brand.json` `modules`): the picker's
@@ -205,6 +210,19 @@ pub const LOCALMODEL_COMMANDS: &[&str] = &[
     "localmodel_pick_file",
     "localmodel_use",
     "localmodel_hub",
+];
+
+/// The settings window's page alone: agents on this computer using the app's feature's tools
+/// (`external::commands`) — the setting, and putting the app into an agent's settings or taking it
+/// out. They run another program's CLI and edit another program's settings file, so they are a
+/// capability of their own (`capabilities/external-agents.json`, window `settings`), and
+/// `window_login::passes_gate` answers them only while that window's committed document is the
+/// bundled `settings.html` and the caller is local.
+pub const EXTERNAL_AGENTS: &[&str] = &[
+    "external_agents_status",
+    "external_agents_set_enabled",
+    "external_agents_register",
+    "external_agents_unregister",
 ];
 
 /// The base commands a build with these modules registers (`build.rs` checks `generate_handler!`

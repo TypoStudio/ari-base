@@ -70,7 +70,7 @@ tauri-plugin-window-state = "2"
 sys-locale = "0.3"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
-tokio = { version = "1", features = ["rt-multi-thread", "macros", "sync", "time", "net", "io-util", "fs", "process"] }
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "sync", "time", "net", "io-util", "io-std", "fs", "process"] }
 # Local store (RLY-1-2, decision D4). `bundled` compiles SQLite in, so the app does not depend on
 # whichever version the OS ships; SQLCipher is deliberately not used — the key stays in the OS
 # credential store and only the work columns are encrypted.
@@ -139,6 +139,10 @@ semver = "1"
 minisign-verify = "0.2"
 # The built-in model's engine archive is a `.tar.gz` on macOS; `flate2` is already in the tree through `png`.
 flate2 = "1"
+# The OS data folder, resolved exactly as Tauri's `app_data_dir()` does (the same crate and version
+# tauri uses), for the app's own binary in `--mcp` mode, which runs without a Tauri app
+# (`base/external/endpoint.rs`).
+dirs = "7"
 
 [target.'cfg(unix)'.dependencies]
 # Killing an agent's whole process group. Killing only the child leaves the MCP servers it

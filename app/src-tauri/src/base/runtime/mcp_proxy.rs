@@ -18,10 +18,20 @@
 //!
 //! A session does not know its conversation when it is launched, so a grant names the session, and
 //! each request finds the conversation through `conversations.session_id` at that moment.
+//!
+//! **The external grant** (`base::external`) is the second kind: one per app run while the setting
+//! "let agents on this computer use the tools" is on, for agents the app did not launch. It names
+//! no session; its calls are filed under [`EXTERNAL_ORIGIN`] and one fixed conversation id made
+//! with the grant (never stored), so the gate's rate and concurrency limits count all external
+//! agents together. Before its first `tools/list` or `tools/call` is served, this computer's
+//! confirmation window asks once whether agents may use the tools until the app quits; a no (or
+//! nobody to ask) refuses that request, and a later one asks again. Its writes are approved in the
+//! same window by the gate itself (`gate::ToolGate::call`).
 
 use std::collections::HashMap;
 use std::convert::Infallible;
 use std::net::{Ipv4Addr, SocketAddr};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
@@ -39,6 +49,8 @@ use tokio::net::TcpListener;
 
 use super::cancel::Cancel;
 use super::ids::ConversationId;
+use super::native::{NativeConfirm, NativeConfirmKind, NativeDecision};
+use crate::base::external::EXTERNAL_ORIGIN;
 use super::toolhost::gate::ToolGate;
 use super::toolhost::limits::{Refusal, PROXY_BODY_BYTES};
 use super::toolhost::mcp_http::handler::{self, LaunchGate, ProtocolHeaders};
@@ -56,11 +68,41 @@ type ProxyBody = UnsyncBoxBody<Bytes, std::io::Error>;
 struct Grant {
     ctx: SharedRuntime,
     origin: String,
-    session_id: String,
-    /// The server name this launch's config gives the proxy (`mcp::server_alias`).
+    holder: Holder,
+    /// The server name this launch's config gives the proxy (`mcp::server_alias`). Empty for the
+    /// external grant, whose tool names no session's CLI prompt is matched against.
     alias: String,
     gate: Arc<ToolGate>,
     cancel: Cancel,
+}
+
+/// Who a grant was made for.
+#[derive(Clone)]
+enum Holder {
+    /// One agent session the app launched, by its session id.
+    Session(String),
+    /// Agents on this computer the app did not launch (`base::external`).
+    External(Arc<External>),
+}
+
+/// The external grant's own state: its conversation id, and whether this computer admitted it.
+struct External {
+    conversation: ConversationId,
+    /// Held while the question is on screen, so concurrent first requests wait for one answer.
+    admitted: tokio::sync::Mutex<bool>,
+    /// How many questions were answered. A request that waited behind a refused question takes that
+    /// answer instead of asking again at once.
+    answered: AtomicU64,
+}
+
+impl Grant {
+    fn is_session(&self, origin: &str, session_id: &str) -> bool {
+        self.origin == origin && matches!(&self.holder, Holder::Session(held) if held == session_id)
+    }
+
+    fn is_external(&self) -> bool {
+        matches!(self.holder, Holder::External(_))
+    }
 }
 
 fn grants() -> &'static Mutex<HashMap<String, Grant>> {
@@ -80,12 +122,10 @@ pub fn register(
     gate: Arc<ToolGate>,
 ) -> Result<String, String> {
     let port = port()?;
-    let mut secret = [0u8; 32];
-    OsRng.fill_bytes(&mut secret);
-    let capability = URL_SAFE_NO_PAD.encode(secret);
+    let capability = random_token();
     let mut g = grants().lock().expect("mcp grants");
     g.retain(|_, grant| {
-        let keep = grant.origin != origin || grant.session_id != session_id;
+        let keep = !grant.is_session(origin, session_id);
         if !keep { grant.cancel.cancel(); }
         keep
     });
@@ -94,13 +134,76 @@ pub fn register(
         Grant {
             ctx: SharedRuntime::clone(ctx),
             origin: origin.to_string(),
-            session_id: session_id.to_string(),
+            holder: Holder::Session(session_id.to_string()),
             alias: alias.to_string(),
             gate,
             cancel: Cancel::new(),
         },
     );
     Ok(format!("http://127.0.0.1:{port}{PREFIX}{capability}"))
+}
+
+/// 32 random bytes, base64url: a capability, or the body of the external grant's conversation id.
+fn random_token() -> String {
+    let mut secret = [0u8; 32];
+    OsRng.fill_bytes(&mut secret);
+    URL_SAFE_NO_PAD.encode(secret)
+}
+
+/// Registers the external grant (`base::external`) and returns its URL: a fresh capability and a
+/// fresh conversation id, not admitted yet. Replaces an external grant already open — whose pending
+/// calls and question end unanswered.
+pub fn register_external(ctx: &SharedRuntime, gate: Arc<ToolGate>) -> Result<String, String> {
+    let port = port()?;
+    let capability = random_token();
+    let conversation: ConversationId = format!("conv_{}", &random_token()[..22])
+        .parse()
+        .map_err(|_| "external conversation id".to_string())?;
+    let mut g = grants().lock().expect("mcp grants");
+    g.retain(|_, grant| {
+        let keep = !grant.is_external();
+        if !keep { grant.cancel.cancel(); }
+        keep
+    });
+    g.insert(
+        capability.clone(),
+        Grant {
+            ctx: SharedRuntime::clone(ctx),
+            origin: EXTERNAL_ORIGIN.to_string(),
+            holder: Holder::External(Arc::new(External {
+                conversation,
+                admitted: tokio::sync::Mutex::new(false),
+                answered: AtomicU64::new(0),
+            })),
+            alias: String::new(),
+            gate,
+            cancel: Cancel::new(),
+        },
+    );
+    Ok(format!("http://127.0.0.1:{port}{PREFIX}{capability}"))
+}
+
+/// The open external grant's URL, if there is one.
+pub fn external_url() -> Option<String> {
+    let capability = grants()
+        .lock()
+        .ok()?
+        .iter()
+        .find(|(_, grant)| grant.is_external())
+        .map(|(capability, _)| capability.clone())?;
+    // Bound already: the grant was registered on it.
+    let port = port().ok()?;
+    Some(format!("http://127.0.0.1:{port}{PREFIX}{capability}"))
+}
+
+/// Revokes the external grant. A call waiting on its approval, or a request waiting on the first-use
+/// question, ends refused.
+pub fn release_external() {
+    grants().lock().expect("mcp grants").retain(|_, grant| {
+        let keep = !grant.is_external();
+        if !keep { grant.cancel.cancel(); }
+        keep
+    });
 }
 
 /// Revokes the capability `url` names. Called when the child it was written for exits.
@@ -119,14 +222,14 @@ pub fn release(url: &str) {
 /// End pending proxy calls immediately; a late approval cannot run a write.
 pub fn cancel_session(origin: &str, session_id: &str) {
     for grant in grants().lock().expect("mcp grants").values() {
-        if grant.origin == origin && grant.session_id == session_id { grant.cancel.cancel(); }
+        if grant.is_session(origin, session_id) { grant.cancel.cancel(); }
     }
 }
 
 /// A new prompt gets a new cancellation generation. Already-running requests keep the old one.
 pub fn begin_turn(origin: &str, session_id: &str) {
     for grant in grants().lock().expect("mcp grants").values_mut() {
-        if grant.origin == origin && grant.session_id == session_id {
+        if grant.is_session(origin, session_id) {
             grant.cancel.cancel();
             grant.cancel = Cancel::new();
         }
@@ -141,7 +244,7 @@ pub fn alias_for(origin: &str, session_id: &str) -> Option<String> {
         .lock()
         .ok()?
         .values()
-        .find(|grant| grant.origin == origin && grant.session_id == session_id)
+        .find(|grant| grant.is_session(origin, session_id))
         .map(|grant| grant.alias.clone())
 }
 
@@ -256,6 +359,12 @@ async fn handle(request: Request<Incoming>, port: u16) -> Result<Response<ProxyB
         Ok(collected) => collected.to_bytes(),
         Err(_) => return Ok(rpc_error(StatusCode::PAYLOAD_TOO_LARGE, "Request too large")),
     };
+    // The external grant serves nothing before this computer has admitted it.
+    if let Holder::External(external) = &grant.holder {
+        if let Err(refused) = admit_external(&grant, external, &body).await {
+            return Ok(refused);
+        }
+    }
     let header = |name: &str| parts.headers.get(name).and_then(|v| v.to_str().ok());
     let headers = ProtocolHeaders {
         version: header("mcp-protocol-version"),
@@ -283,11 +392,112 @@ struct Bound(Grant);
 impl Bound {
     fn conversation(&self) -> Option<ConversationId> {
         let grant = &self.0;
-        super::conversations::conversation_of_session(grant.ctx.as_ref(), &grant.origin, &grant.session_id)
-            .ok()
-            .flatten()
-            .and_then(|id| id.parse().ok())
+        match &grant.holder {
+            Holder::Session(session_id) => {
+                super::conversations::conversation_of_session(grant.ctx.as_ref(), &grant.origin, session_id)
+                    .ok()
+                    .flatten()
+                    .and_then(|id| id.parse().ok())
+            }
+            Holder::External(external) => Some(external.conversation.clone()),
+        }
     }
+}
+
+/// `Ok` when the request may go on to the handler: it is not a `tools/list` or `tools/call` (those
+/// are the only methods that reach the tools; the handler answers or refuses the rest), or this
+/// computer has admitted the grant — now, if it is asked and says yes. `Err` is the reply that
+/// refuses it.
+///
+/// One question at a time per grant: a request that arrives while the question is up waits for
+/// its answer, and takes a no as its own rather than raising a second question straight after.
+/// Nothing is asked while the origin has no tools (the setting is off): the handler then answers
+/// an empty list, or a refusal, without anyone being bothered.
+async fn admit_external(grant: &Grant, external: &External, body: &[u8]) -> Result<(), Response<ProxyBody>> {
+    let Ok(message) = serde_json::from_slice::<Value>(body) else { return Ok(()) };
+    let (Some(method), Some(id)) = (message.get("method").and_then(Value::as_str), message.get("id")) else {
+        return Ok(());
+    };
+    if !matches!(method, "tools/list" | "tools/call") {
+        return Ok(());
+    }
+    let refused = || {
+        external_refusal(
+            id,
+            "The person at this computer has not allowed agents to use this app's tools. \
+             They can allow it in the window the app shows; then try again.",
+        )
+    };
+    let seen = external.answered.load(Ordering::SeqCst);
+    let mut admitted = tokio::select! {
+        biased;
+        () = grant.cancel.cancelled() => return Err(refused()),
+        admitted = external.admitted.lock() => admitted,
+    };
+    if *admitted {
+        return Ok(());
+    }
+    if external.answered.load(Ordering::SeqCst) != seen {
+        return Err(refused());
+    }
+    let caller = ToolCaller { origin: &grant.origin, conversation_id: &external.conversation, turn_id: "", path: CallPath::Proxy };
+    let tools = grant.gate.list(&caller).await;
+    if tools.is_empty() {
+        return Ok(());
+    }
+    let question = admission_question(&tools);
+    let ctx = SharedRuntime::clone(&grant.ctx);
+    // Blocking: the confirmation window answers on the thread that asked (`NativeUi`).
+    let asked = tokio::task::spawn_blocking(move || ctx.ui().confirm(question));
+    let decision = tokio::select! {
+        biased;
+        () = grant.cancel.cancelled() => NativeDecision::Unavailable,
+        decision = asked => decision.unwrap_or(NativeDecision::Unavailable),
+    };
+    external.answered.fetch_add(1, Ordering::SeqCst);
+    if decision.is_approved() {
+        *admitted = true;
+        Ok(())
+    } else {
+        Err(refused())
+    }
+}
+
+/// The first-use question: who is asking, what the tools are, and how long a yes lasts.
+fn admission_question(tools: &[ToolSpec]) -> NativeConfirm {
+    let product = env!("BRAND_PRODUCT_NAME");
+    let feature = crate::feature::app().name.ko;
+    let reads: Vec<&str> = tools.iter().filter(|t| !t.write).map(|t| t.name.as_str()).collect();
+    let writes: Vec<&str> = tools.iter().filter(|t| t.write).map(|t| t.name.as_str()).collect();
+    let list = |names: &[&str]| if names.is_empty() { "(없음)".to_string() } else { names.join(", ") };
+    NativeConfirm {
+        kind: NativeConfirmKind::ExternalAgent { write: false },
+        deployment_id: EXTERNAL_ORIGIN.to_string(),
+        summary: format!("이 컴퓨터의 에이전트가 {product}의 도구를 쓰려고 합니다. 앱을 끝낼 때까지 허용할까요?"),
+        detail: format!(
+            "요청한 곳\t이 컴퓨터에서 실행 중인 에이전트 (Claude Code, Codex, Gemini CLI, Claude Desktop 등)\n\
+             읽는 도구\t{}\n바꾸는 도구\t{}\n\n\
+             허용하면 앱을 끝낼 때까지 이 컴퓨터의 에이전트가 {product}의 {feature}을(를) 읽을 수 있습니다. \
+             바꾸는 도구는 쓸 때마다 이 창에서 따로 묻습니다. 설정에서 이 기능을 끄면 바로 멈춥니다.",
+            list(&reads),
+            list(&writes),
+        ),
+    }
+}
+
+/// A JSON-RPC error answering request `id`, which the shim hands to the agent as it is.
+fn external_refusal(id: &Value, message: &str) -> Response<ProxyBody> {
+    let body = serde_json::json!({
+        "jsonrpc": "2.0",
+        "id": id,
+        "error": { "code": -32001, "message": message },
+    })
+    .to_string();
+    Response::builder()
+        .status(StatusCode::FORBIDDEN)
+        .header(CONTENT_TYPE, "application/json")
+        .body(full(body))
+        .expect("static response")
 }
 
 impl LaunchGate for Bound {
@@ -358,6 +568,69 @@ mod tests {
         h.insert(ORIGIN, "https://evil.example".parse().unwrap());
         assert!(!request_allowed(&h, 4100));
         assert!(!request_allowed(&HeaderMap::new(), 4100));
+    }
+
+    /// The external grant (`base::external`): nothing but `initialize` and the like is served before
+    /// this computer admits it; a no refuses that request with an error the agent can show, and the
+    /// next request asks again; a yes lasts for the grant, writes still asked one by one by the gate.
+    /// Releasing it ends its URL.
+    #[tokio::test]
+    async fn the_external_grant_is_admitted_once_in_the_confirmation_window() {
+        use crate::runtime::native::NativeDecision;
+        use crate::runtime::permissions::Elevations;
+        use crate::runtime::test_ctx::InMemoryRuntimeContext;
+        use crate::runtime::toolhost::{FakeToolHost, ToolHost};
+
+        let ctx = Arc::new(InMemoryRuntimeContext::new());
+        let host = FakeToolHost::new(vec![
+            FakeToolHost::tool("list_items", false, serde_json::json!({ "type": "object", "additionalProperties": false })),
+            FakeToolHost::tool("add_item", true, serde_json::json!({ "type": "object", "additionalProperties": false })),
+        ]);
+        ctx.set_tool_host(EXTERNAL_ORIGIN, Some(host.clone() as Arc<dyn ToolHost>));
+        let shared: SharedRuntime = ctx.clone();
+        let gate = Arc::new(ToolGate::new(shared.clone(), Arc::new(Elevations::new())));
+        let url = register_external(&shared, gate).unwrap();
+        assert_eq!(external_url().as_deref(), Some(url.as_str()));
+        assert_eq!(alias_for(EXTERNAL_ORIGIN, ""), None, "no session's");
+        let post = |message: Value| {
+            let url = url.clone();
+            async move {
+                let response = crate::http::client().post(&url).header("content-type", "application/json").body(message.to_string()).send().await.unwrap();
+                (response.status().as_u16(), response.json::<Value>().await.unwrap_or(Value::Null))
+            }
+        };
+        let list = serde_json::json!({ "jsonrpc": "2.0", "id": 2, "method": "tools/list" });
+        let ui = ctx.ui_script();
+
+        let (_, reply) = post(serde_json::json!({ "jsonrpc": "2.0", "id": 1, "method": "initialize",
+            "params": { "protocolVersion": "2025-06-18", "capabilities": {}, "clientInfo": { "name": "agent", "version": "1" } } })).await;
+        assert_eq!(reply["result"]["protocolVersion"], "2025-06-18");
+        assert!(ui.requests().is_empty(), "initialize asks nobody");
+
+        ui.push_decision(NativeDecision::Denied);
+        let (status, reply) = post(list.clone()).await;
+        assert_eq!(status, 403);
+        assert_eq!(reply["id"], 2);
+        assert!(reply["error"]["message"].as_str().unwrap().contains("not allowed"), "{reply}");
+        assert_eq!(host.lists(), 1, "listed for the question only");
+        let asked = ui.requests();
+        assert_eq!(asked.len(), 1);
+        assert_eq!(asked[0].kind, NativeConfirmKind::ExternalAgent { write: false });
+        assert_eq!(asked[0].deployment_id, EXTERNAL_ORIGIN);
+        assert!(asked[0].detail.contains("list_items") && asked[0].detail.contains("add_item"), "{}", asked[0].detail);
+
+        ui.push_decision(NativeDecision::Approved);
+        let (_, reply) = post(list.clone()).await;
+        assert_eq!(reply["result"]["tools"].as_array().map(Vec::len), Some(2), "{reply}");
+        assert_eq!(ui.requests().len(), 2, "asked again after a no");
+        let (_, reply) = post(serde_json::json!({ "jsonrpc": "2.0", "id": 3, "method": "tools/call", "params": { "name": "list_items", "arguments": {} } })).await;
+        assert_eq!(reply["result"]["isError"], false, "{reply}");
+        assert_eq!(ui.requests().len(), 2, "admitted until the grant ends");
+
+        release_external();
+        assert_eq!(external_url(), None);
+        let (status, _) = post(list).await;
+        assert_eq!(status, 404);
     }
 
     /// S-15. What a client writes in its headers stays with the proxy: the server behind the gate

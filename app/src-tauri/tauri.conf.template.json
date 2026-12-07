@@ -18,6 +18,7 @@
         "agent-local",
         "default",
         "app-nav",
+        "external-agents",
         "(brand.json appFeature)",
         "guide",
         "chat",

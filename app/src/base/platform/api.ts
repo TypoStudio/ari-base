@@ -110,6 +110,23 @@ export interface ClaudeCodeView {
   installable: boolean
   command: string
 }
+/** An agent on this computer the app can put its tools into (`external_agents_*`, the settings window's). */
+export type ExternalAgentKey = 'claude-code' | 'codex' | 'gemini' | 'claude-desktop'
+/** What that agent's own settings say about this app. */
+export type ExternalAgentStatus = 'not_installed' | 'not_registered' | 'registered' | 'registered_elsewhere'
+export interface ExternalAgentView {
+  agent: ExternalAgentKey
+  /** The vendor's product name. */
+  name: string
+  status: ExternalAgentStatus
+}
+/** The settings window's card for agents on this computer. No path. */
+export interface ExternalAgentsView {
+  /** Agents on this computer may use the app's tools (off by default). */
+  enabled: boolean
+  /** Every agent the app knows, in order, installed or not. */
+  agents: ExternalAgentView[]
+}
 export interface OpenWindowOptions {
   /** Settings only: the section to show. */
   section?: 'accounts'
@@ -254,4 +271,12 @@ export interface AppApi {
   installClaudeCode(): Promise<ClaudeCodeView>
   /** The runner guide's: opens a terminal window with Claude Code's own sign-in. Rejects `not_found`… */
   signInClaudeCode(): Promise<void>
+  /** The settings window's: the setting for agents on this computer, and each agent's status. */
+  externalAgentsStatus(): Promise<ExternalAgentsView>
+  /** Turns it on or off; registrations stay as they are. */
+  externalAgentsSetEnabled(on: boolean): Promise<ExternalAgentsView>
+  /** Puts this app into the agent's settings (or updates an entry pointing elsewhere). Only while on. */
+  externalAgentsRegister(agent: ExternalAgentKey): Promise<ExternalAgentsView>
+  /** Takes this app out of the agent's settings. */
+  externalAgentsUnregister(agent: ExternalAgentKey): Promise<ExternalAgentsView>
 }
