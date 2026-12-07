@@ -102,7 +102,7 @@ A fork that replaces `server/` writes its own builder that produces the same fil
 
 ```bash
 cd app/src-tauri
-STANDALONE_TEST_PKG=<builder output folder> cargo test --features servers,standalone --test standalone_lifecycle
+STANDALONE_TEST_PKG=<builder output folder> cargo test --features servers,standalone --test integration standalone_lifecycle::
 ```
 
 That test verifies, installs and starts the package (it needs the fixed-name manifest in that folder) and calls `GET /api/health`.

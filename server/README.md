@@ -86,7 +86,7 @@ It signs only when `TAURI_SIGNING_PRIVATE_KEY` is present, calling the repositor
 
 The manifest's fields and what the app checks on install are in [`docs/public/standalone-run-contract.md`](../docs/public/standalone-run-contract.md) §7.
 `node scripts/run-package.mjs --pkg <out>/stage/<platform>-<arch>` runs the app-side run contract against the package as it is (without `--pkg`, it runs this folder).
-`STANDALONE_TEST_PKG=<out> cargo test --test standalone_lifecycle` checks the app-side install and signature with a throwaway key.
+`STANDALONE_TEST_PKG=<out> cargo test --test integration standalone_lifecycle::` checks the app-side install and signature with a throwaway key.
 
 ## What is left on the app side
 

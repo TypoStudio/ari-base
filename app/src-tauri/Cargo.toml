@@ -6,10 +6,35 @@ authors = ["TypoStudio"]
 license-file = "../../LICENSE"
 edition = "2021"
 rust-version = "1.90"
+# The integration tests are listed below, not found one binary per file (see `[[test]]`).
+autotests = false
 
 [lib]
 name = "ari_base_lib"
-crate-type = ["staticlib", "cdylib", "rlib"]
+# Only the Rust library the desktop binary links. The Tauri template's `staticlib` and `cdylib` are
+# for iOS and Android; on a desktop build they only added a ~500 MB static library and a dylib to
+# every build of the crate.
+crate-type = ["rlib"]
+
+# Integration tests. Each `tests/*.rs` used to be its own binary linking the whole library (~100 MB
+# apiece in a debug build); `tests/integration.rs` gathers them into one. Three stay apart because
+# they set something process-wide (`HOME`, the document-gone hook) that the others must not see.
+# One file's tests: `cargo test --test integration <file>::`.
+[[test]]
+name = "integration"
+path = "tests/integration.rs"
+
+[[test]]
+name = "m3_gaps"
+path = "tests/m3_gaps.rs"
+
+[[test]]
+name = "runner_env_vet"
+path = "tests/runner_env_vet.rs"
+
+[[test]]
+name = "trust_attach"
+path = "tests/trust_attach.rs"
 
 [build-dependencies]
 tauri-build = { version = "2.7.4", features = [] }
