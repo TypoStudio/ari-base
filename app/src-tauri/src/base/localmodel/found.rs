@@ -3,8 +3,10 @@
 //! copies, changes or deletes them; only their headers are read (`gguf`).
 //!
 //! Scanning happens on a click only (`localmodel_found { rescan: true }`), in a blocking task; the
-//! list is kept for the session and headers by what each file was ([`Stamp`]). Only the default
-//! folders of [`SOURCES`] are looked in, at fixed depths, at most [`MAX_EXAMINED`] files examined
+//! list is kept for the session and headers by what each file was ([`Stamp`]). Only each program's
+//! model folders are looked in — the defaults of [`SOURCES`] and any the person moved them to
+//! ([`places`]: the program's own setting, or an environment variable such as `OLLAMA_MODELS` or
+//! `HF_HOME`, as this app, launchd or the login shell has it) — at fixed depths, at most [`MAX_EXAMINED`] files examined
 //! and [`MAX_LISTED`] listed, directory links not followed. A file link is followed only to a
 //! regular file inside that store's own folder; the module's folders are skipped; one file found
 //! twice (a hard link, two stores) is listed once, by the store first in the table. What another
@@ -92,6 +94,7 @@ impl Reason {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 enum Walk {
     Ollama,
     /// `*.gguf` exactly this many levels below the folder.
@@ -115,6 +118,135 @@ const SOURCES: &[Store] = &[
     Store { source: Source::Huggingface, root: ".cache/huggingface/hub", walk: Walk::HfCache },
     Store { source: Source::Llamacpp, root: "Library/Caches/llama.cpp", walk: Walk::Files(1) },
 ];
+
+/// Variables that move a program's models, read by [`env`].
+pub const ENV_NAMES: &[&str] = &["OLLAMA_MODELS", "HF_HUB_CACHE", "HUGGINGFACE_HUB_CACHE", "HF_HOME", "XDG_CACHE_HOME", "LLAMA_CACHE"];
+/// The most a program's own settings file is read to.
+const MAX_SETTINGS: u64 = 1 << 20;
+
+/// Values of [`ENV_NAMES`], each as every place that has one gives it.
+pub type Env = HashMap<String, Vec<String>>;
+
+/// [`ENV_NAMES`] as this app's environment, launchd's (macOS: what `launchctl setenv` gave the
+/// Ollama app) and the login shell's have them. Blocking: it can start a shell.
+pub fn env() -> Env {
+    let mut env = Env::new();
+    let mut add = |name: &str, value: String| {
+        let values = env.entry(name.to_string()).or_default();
+        if !value.trim().is_empty() && !values.contains(&value) {
+            values.push(value);
+        }
+    };
+    for name in ENV_NAMES {
+        if let Ok(value) = std::env::var(name) {
+            add(name, value);
+        }
+        #[cfg(target_os = "macos")]
+        if let Ok(out) = std::process::Command::new("/bin/launchctl").args(["getenv", name]).output() {
+            add(name, String::from_utf8_lossy(&out.stdout).trim_end_matches('\n').to_string());
+        }
+    }
+    for (name, value) in crate::runtime::shellenv::login_vars(ENV_NAMES) {
+        add(&name, value);
+    }
+    env
+}
+
+/// A folder one program keeps its models in, and how it is laid out.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Place {
+    source: Source,
+    root: PathBuf,
+    walk: Walk,
+}
+
+/// `~/…` as the home folder; an absolute path as it is; anything else, nothing.
+fn absolute(home: &Path, text: &str) -> Option<PathBuf> {
+    let text = text.trim();
+    let path = match text.strip_prefix("~/") {
+        Some(rest) => home.join(rest),
+        None if text == "~" => home.to_path_buf(),
+        None => PathBuf::from(text),
+    };
+    path.is_absolute().then_some(path)
+}
+
+/// A small text file another program wrote, read to at most [`MAX_SETTINGS`].
+fn small_text(path: &Path) -> Option<String> {
+    let (file, _) = gguf::open_regular(path).ok()?;
+    String::from_utf8(read_bounded(&file, MAX_SETTINGS)?).ok()
+}
+
+/// The models folder the Ollama app was told to use (its settings, `Model location`), if any.
+fn ollama_app_models(home: &Path) -> Option<String> {
+    #[cfg(target_os = "macos")]
+    let db = home.join("Library/Application Support/Ollama/db.sqlite");
+    #[cfg(target_os = "windows")]
+    let db = home.join("AppData/Local/Ollama/db.sqlite");
+    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
+    let db = home.join(".ollama/db.sqlite");
+    if !db.is_file() {
+        return None;
+    }
+    let flags = rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY | rusqlite::OpenFlags::SQLITE_OPEN_NO_MUTEX;
+    let conn = rusqlite::Connection::open_with_flags(&db, flags).ok()?;
+    let _ = conn.busy_timeout(std::time::Duration::from_millis(500));
+    conn.query_row("SELECT models FROM settings WHERE id = 1", [], |row| row.get::<_, String>(0)).ok()
+}
+
+/// LM Studio's own folders: `~/.lmstudio-home-pointer` (the folder it was moved to), then the two
+/// defaults. Each may name, in its `settings.json`, a models folder of its own (`downloadsFolder`).
+fn lmstudio_models(home: &Path) -> Vec<PathBuf> {
+    let mut homes: Vec<PathBuf> = Vec::new();
+    if let Some(pointer) = small_text(&home.join(".lmstudio-home-pointer")).and_then(|t| absolute(home, t.lines().next().unwrap_or(""))) {
+        homes.push(pointer);
+    }
+    homes.push(home.join(".lmstudio"));
+    homes.push(home.join(".cache/lm-studio"));
+    let mut out = Vec::new();
+    for dir in homes {
+        out.push(dir.join("models"));
+        let moved = small_text(&dir.join("settings.json"))
+            .and_then(|t| serde_json::from_str::<serde_json::Value>(&t).ok())
+            .and_then(|v| v.get("downloadsFolder").and_then(|d| d.as_str()).and_then(|d| absolute(home, d)));
+        out.extend(moved);
+    }
+    out
+}
+
+/// Every folder to look in, canonical and each once (by the first program that names it): the
+/// defaults first, then where the person moved them.
+pub fn places(home: &Path, env: &Env) -> Vec<Place> {
+    let values = |name: &str| env.get(name).cloned().unwrap_or_default();
+    let mut wanted: Vec<(Source, PathBuf, Walk)> = SOURCES.iter().map(|s| (s.source, home.join(s.root), s.walk)).collect();
+    // Ollama: `OLLAMA_MODELS`, then the app's own setting.
+    for v in values("OLLAMA_MODELS").into_iter().chain(ollama_app_models(home)) {
+        wanted.extend(absolute(home, &v).map(|p| (Source::Ollama, p, Walk::Ollama)));
+    }
+    for p in lmstudio_models(home) {
+        wanted.push((Source::Lmstudio, p, Walk::Files(3)));
+    }
+    // The Hugging Face cache: `HF_HUB_CACHE` (and its old name), else `HF_HOME/hub`, else
+    // `XDG_CACHE_HOME/huggingface/hub`.
+    let hub = values("HF_HUB_CACHE")
+        .into_iter()
+        .chain(values("HUGGINGFACE_HUB_CACHE"))
+        .filter_map(|v| absolute(home, &v))
+        .chain(values("HF_HOME").into_iter().filter_map(|v| absolute(home, &v)).map(|p| p.join("hub")))
+        .chain(values("XDG_CACHE_HOME").into_iter().filter_map(|v| absolute(home, &v)).map(|p| p.join("huggingface/hub")));
+    wanted.extend(hub.map(|p| (Source::Huggingface, p, Walk::HfCache)));
+    for v in values("LLAMA_CACHE") {
+        wanted.extend(absolute(home, &v).map(|p| (Source::Llamacpp, p, Walk::Files(1))));
+    }
+    let mut seen = HashSet::new();
+    wanted
+        .into_iter()
+        .filter_map(|(source, root, walk)| {
+            let root = root.canonicalize().ok().filter(|r| r.is_dir())?;
+            seen.insert((root.clone(), walk)).then_some(Place { source, root, walk })
+        })
+        .collect()
+}
 
 /// One file found, with what a page is never sent: its path.
 #[derive(Debug, Clone)]
@@ -447,13 +579,13 @@ impl Scan<'_> {
     }
 }
 
-/// Every store under `home`, for a computer of `ram` bytes; files under `own` (the module's folders,
-/// canonical) are skipped.
-pub fn scan(home: &Path, own: &[PathBuf], ram: u64, headers: &mut Headers) -> Vec<Found> {
+/// Every place of [`places`], for a computer of `ram` bytes; files under `own` (the module's
+/// folders, canonical) are skipped.
+pub fn scan(places: &[Place], own: &[PathBuf], ram: u64, headers: &mut Headers) -> Vec<Found> {
     let mut scan = Scan { ram, own, headers, examined: 0, seen: 0, inodes: HashSet::new(), out: Vec::new() };
-    for store in SOURCES {
-        let Ok(root) = home.join(store.root).canonicalize() else { continue };
-        let paths = match store.walk {
+    for place in places {
+        let root = place.root.clone();
+        let paths = match place.walk {
             Walk::Ollama => {
                 scan.ollama(&root);
                 continue;
@@ -469,7 +601,7 @@ pub fn scan(home: &Path, own: &[PathBuf], ram: u64, headers: &mut Headers) -> Ve
             }
         };
         for path in paths {
-            scan.file(store.source, &root, &path);
+            scan.file(place.source, &root, &path);
         }
     }
     let mut out = scan.out;
@@ -616,7 +748,7 @@ mod tests {
         let root = home.path().canonicalize().unwrap();
         let own = root.join(".lmstudio/models/pub/ours");
         let mut headers = Headers::new();
-        let found = scan(&root, std::slice::from_ref(&own), 16 * GIB, &mut headers);
+        let found = scan(&places(&root, &Env::new()), std::slice::from_ref(&own), 16 * GIB, &mut headers);
         let mut seen: Vec<(String, &str, Option<Reason>)> = found.iter().map(|f| (f.label.clone(), f.source.name(), f.reason)).collect();
         seen.sort_by(|a, b| a.0.cmp(&b.0));
         let want = |label: &str, source: &'static str, reason: Option<Reason>| (label.to_string(), source, reason);
@@ -646,11 +778,73 @@ mod tests {
 
         // Headers are kept by what each file was: a scan again reads none.
         let read = headers.len();
-        let again = scan(&root, std::slice::from_ref(&own), 16 * GIB, &mut headers);
+        let again = scan(&places(&root, &Env::new()), std::slice::from_ref(&own), 16 * GIB, &mut headers);
         assert_eq!((again.len(), headers.len()), (found.len(), read));
         assert!(again.iter().zip(&found).all(|(a, b)| a.id != b.id), "new ids each scan");
         let shown = serde_json::to_string(&Cache { scanned: true, entries: found, ..Cache::default() }.list()).unwrap();
         assert!(!shown.contains(root.to_str().unwrap()) && !shown.contains("sha256-"), "{shown}");
+    }
+
+    /// Each program's folder where the person moved it: the variables, the Ollama app's setting,
+    /// LM Studio's pointer and its own setting. A folder named twice is looked in once.
+    #[test]
+    fn moved_folders_are_read_too() {
+        let home = tempfile::tempdir().unwrap();
+        let elsewhere = tempfile::tempdir().unwrap();
+        let (h, e) = (home.path().canonicalize().unwrap(), elsewhere.path().canonicalize().unwrap());
+        // OLLAMA_MODELS, and the app's own `Model location`.
+        for (dir, name, c) in [("ollama-env", "envmodel", 'a'), ("ollama-app", "appmodel", 'b')] {
+            let root = e.join(dir);
+            put(&root.join(format!("blobs/sha256-{}", hex(c))), &gguf());
+            put(&root.join(format!("manifests/registry.ollama.ai/library/{name}/latest")), &layers(&[("model", &format!("sha256:{}", hex(c)), 300)]));
+        }
+        #[cfg(target_os = "macos")]
+        let db = h.join("Library/Application Support/Ollama/db.sqlite");
+        #[cfg(not(target_os = "macos"))]
+        let db = h.join(".ollama/db.sqlite");
+        std::fs::create_dir_all(db.parent().unwrap()).unwrap();
+        let conn = rusqlite::Connection::open(&db).unwrap();
+        conn.execute_batch("CREATE TABLE settings (id INTEGER PRIMARY KEY, models TEXT NOT NULL DEFAULT '')").unwrap();
+        conn.execute("INSERT INTO settings (id, models) VALUES (1, ?1)", [e.join("ollama-app").to_str().unwrap()]).unwrap();
+        drop(conn);
+        // LM Studio moved by its pointer, and a models folder set in its settings.
+        put(&h.join(".lmstudio-home-pointer"), e.join("lms-home").to_str().unwrap().as_bytes());
+        put(&e.join("lms-home/models/pub/repo/Pointed-Q4_K_M.gguf"), &gguf());
+        put(&h.join(".lmstudio/settings.json"), serde_json::json!({ "downloadsFolder": e.join("lms-dl") }).to_string().as_bytes());
+        put(&e.join("lms-dl/pub/repo/Downloaded-Q4_K_M.gguf"), &gguf());
+        // HF_HOME and LLAMA_CACHE; HF_HUB_CACHE naming the same folder adds nothing.
+        let hf = e.join("hf/hub/models--org--m");
+        put(&hf.join("blobs/01"), &gguf());
+        link(Path::new("../../blobs/01"), &hf.join(format!("snapshots/{}/Hf-Q4_K_M.gguf", "c".repeat(40))));
+        put(&e.join("llama/Cached-Q4_K_M.gguf"), &gguf());
+
+        let env: Env = [
+            ("OLLAMA_MODELS", vec![e.join("ollama-env").display().to_string()]),
+            ("HF_HOME", vec![e.join("hf").display().to_string()]),
+            ("HF_HUB_CACHE", vec![e.join("hf/hub").display().to_string(), "relative/ignored".into()]),
+            ("LLAMA_CACHE", vec![e.join("llama").display().to_string()]),
+        ]
+        .into_iter()
+        .map(|(k, v)| (k.to_string(), v))
+        .collect();
+        let places = places(&h, &env);
+        assert_eq!(places.iter().filter(|p| p.root == e.join("hf/hub")).count(), 1, "{places:?}");
+        let mut seen: Vec<(String, &str)> = scan(&places, &[], 16 * GIB, &mut Headers::new())
+            .into_iter()
+            .map(|f| { assert!(f.reason.is_none(), "{}: {:?}", f.label, f.reason); (f.label, f.source.name()) })
+            .collect();
+        seen.sort();
+        assert_eq!(
+            seen,
+            vec![
+                ("Cached-Q4_K_M".into(), "llamacpp"),
+                ("Downloaded-Q4_K_M".into(), "lmstudio"),
+                ("Hf-Q4_K_M".into(), "huggingface"),
+                ("Pointed-Q4_K_M".into(), "lmstudio"),
+                ("appmodel:latest".into(), "ollama"),
+                ("envmodel:latest".into(), "ollama"),
+            ]
+        );
     }
 
     #[test]
@@ -680,7 +874,11 @@ mod tests {
     fn the_real_stores() {
         let home = home().expect("a home folder");
         let ram = machine::this().ram;
-        let found = scan(&home, &[], ram, &mut Headers::new());
+        let places = places(&home, &env());
+        for p in &places {
+            println!("{:<12} {}", p.source.name(), p.root.display());
+        }
+        let found = scan(&places, &[], ram, &mut Headers::new());
         for f in &found {
             println!("{:<40} {:<12} {:?} ctx {:?} {:?}", f.label, f.source.name(), f.reason, f.ctx, f.quant);
         }
@@ -688,7 +886,7 @@ mod tests {
         assert!(!shown.contains(home.to_str().unwrap()), "no path in what a page reads");
         for f in &found {
             assert_eq!(f.reason.is_none(), f.ctx.is_some(), "{}: usable exactly when it has a context", f.label);
-            assert!(f.path.starts_with(&home) && f.path.is_absolute());
+            assert!(f.path.is_absolute());
         }
     }
 }

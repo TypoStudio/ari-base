@@ -642,7 +642,9 @@ impl LocalModel {
         let mut headers = std::mem::take(&mut self.found().headers);
         let own = self.own_folders();
         let scanned = tokio::task::spawn_blocking(move || {
-            let entries = home.map(|home| found::scan(&home, &own, ram, &mut headers)).unwrap_or_default();
+            let entries = home
+                .map(|home| found::scan(&found::places(&home, &found::env()), &own, ram, &mut headers))
+                .unwrap_or_default();
             (entries, headers)
         })
         .await;

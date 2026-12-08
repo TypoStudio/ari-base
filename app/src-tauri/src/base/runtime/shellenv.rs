@@ -74,8 +74,15 @@ fn resolve() -> Option<String> {
     // one this module exists to escape — the failure it was meant to fix, unfixed.
     // printf avoids the trailing newline that echo would add.
     let script = format!("printf %s%s%s '{OPEN}' \"$PATH\" '{CLOSE}'");
-    let mut child = std::process::Command::new(&shell)
-        .args(["-l", "-i", "-c", &script])
+    extract(&run_login_shell(&shell, &script)?)
+}
+
+/// What `script` prints in the user's interactive login shell, or None when it did not finish in
+/// time.
+#[cfg(unix)]
+fn run_login_shell(shell: &str, script: &str) -> Option<String> {
+    let mut child = std::process::Command::new(shell)
+        .args(["-l", "-i", "-c", script])
         // No terminal is attached, so an rc file that reads from stdin must see EOF rather
         // than wait. stderr is dropped: job-control warnings from `-i` are expected noise.
         .stdin(std::process::Stdio::null())
@@ -100,8 +107,57 @@ fn resolve() -> Option<String> {
         }
     };
     let _ = child.wait();
+    Some(out)
+}
 
-    extract(&out)
+/// Markers around each variable [`login_vars`] reads.
+#[cfg(unix)]
+const VAR_OPEN: &str = "<<IT_VAR:";
+#[cfg(unix)]
+const VAR_CLOSE: &str = ":IT_VAR>>";
+
+/// The values the user's login shell gives `names` (each a plain variable name), leaving out the
+/// unset and the empty. Not cached: a caller asks rarely (a click), and the answer may have changed.
+#[cfg(unix)]
+pub fn login_vars(names: &[&str]) -> std::collections::HashMap<String, String> {
+    let names: Vec<&str> = names
+        .iter()
+        .copied()
+        .filter(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_'))
+        .collect();
+    let Some(shell) = std::env::var("SHELL").ok().filter(|s| !s.is_empty()) else { return Default::default() };
+    if names.is_empty() {
+        return Default::default();
+    }
+    // `NAME=value` between markers, one pair a name; printf's `%s` keeps the value as it is.
+    let script: String = names
+        .iter()
+        .map(|n| format!("printf '%s%s=%s%s' '{VAR_OPEN}' '{n}' \"${{{n}-}}\" '{VAR_CLOSE}';"))
+        .collect();
+    run_login_shell(&shell, &script).map(|out| extract_vars(&out, &names)).unwrap_or_default()
+}
+
+#[cfg(not(unix))]
+pub fn login_vars(_names: &[&str]) -> std::collections::HashMap<String, String> {
+    Default::default()
+}
+
+/// The marked `NAME=value` pairs of `names` in a shell's output, empty values left out.
+#[cfg(unix)]
+fn extract_vars(out: &str, names: &[&str]) -> std::collections::HashMap<String, String> {
+    let mut vars = std::collections::HashMap::new();
+    let mut rest = out;
+    while let Some(start) = rest.find(VAR_OPEN) {
+        let after = &rest[start + VAR_OPEN.len()..];
+        let Some(end) = after.find(VAR_CLOSE) else { break };
+        if let Some((name, value)) = after[..end].split_once('=') {
+            if names.contains(&name) && !value.trim().is_empty() {
+                vars.entry(name.to_string()).or_insert_with(|| value.to_string());
+            }
+        }
+        rest = &after[end + VAR_CLOSE.len()..];
+    }
+    vars
 }
 
 /// Pulls the marked value out of the shell's output.
@@ -241,6 +297,18 @@ mod tests {
 
     fn wrap(path: &str) -> String {
         format!("{OPEN}{path}{CLOSE}")
+    }
+
+    #[test]
+    fn reads_each_marked_variable_and_nothing_else() {
+        let out = format!(
+            "banner\n{VAR_OPEN}OLLAMA_MODELS=/Volumes/x/ollama{VAR_CLOSE}{VAR_OPEN}HF_HOME={VAR_CLOSE}{VAR_OPEN}OTHER=/x{VAR_CLOSE}{VAR_OPEN}LLAMA_CACHE=/a=b{VAR_CLOSE}"
+        );
+        let vars = extract_vars(&out, &["OLLAMA_MODELS", "HF_HOME", "LLAMA_CACHE"]);
+        assert_eq!(vars.get("OLLAMA_MODELS").map(String::as_str), Some("/Volumes/x/ollama"));
+        assert_eq!(vars.get("LLAMA_CACHE").map(String::as_str), Some("/a=b"));
+        assert!(!vars.contains_key("HF_HOME"), "empty is unset");
+        assert!(!vars.contains_key("OTHER"), "only what was asked for");
     }
 
     #[test]
