@@ -42,9 +42,14 @@ export function LocalModel({ api, onChanged }: { api: AppApi; onChanged?: () => 
     if (before.current && before.current !== phase) onChanged?.()
     before.current = phase
   }, [phase, onChanged])
+  // An addition, a removal or a new default changes the runner's models with no change of phase.
   const apply = (fn: () => Promise<LocalModelStatus>) =>
     action.run(async () => {
-      resource.setValue(await fn())
+      const next = await fn()
+      const ids = (s: LocalModelStatus | null | undefined) => (s?.added ?? []).map((a) => a.id).join(' ')
+      const changed = ids(next) !== ids(resource.value)
+      resource.setValue(next)
+      if (changed) onChanged?.()
     })
   // What an earlier click already loaded; nothing here scans or uses the network.
   useEffect(() => {

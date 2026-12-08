@@ -236,7 +236,7 @@ export interface AppApi {
   localModelFound(rescan: boolean): Promise<LocalModelFound>
   /** Opens the native file dialog; the list is unchanged when it is cancelled. */
   localModelPickFile(): Promise<LocalModelFound>
-  /** Tries a found model and adds it once it runs (poll the status); for a model added already, makes it the default and starts it. */
+  /** Adds a found model as the default without starting it (the status returned shows it; poll only while its engine downloads); for a model added already, makes it the default. A conversation starts a server. */
   localModelUse(id: string): Promise<LocalModelStatus>
   /** Hugging Face's recent models; `refresh: false` returns the cache and never uses the network. */
   localModelHub(refresh: boolean): Promise<LocalModelHub>

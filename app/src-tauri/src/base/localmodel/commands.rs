@@ -111,14 +111,14 @@ pub async fn localmodel_pick_file(app: AppHandle) -> Result<FoundList, IpcError>
     state.pick_file(ctx, supported()?.ram).await
 }
 
-/// Starts a found model in the background and adds it as the default once it runs; for a model
-/// added already, makes it the default and starts it.
+/// Adds a found model as the default — at once, or after fetching its engine in the background —
+/// without starting it; for a model added already, makes it the default. A turn starts a server.
 #[tauri::command]
-pub fn localmodel_use(app: AppHandle, id: String) -> Result<Status, IpcError> {
+pub async fn localmodel_use(app: AppHandle, id: String) -> Result<Status, IpcError> {
     let (state, ctx) = (state_of(&app)?, runtime_of(&app)?);
     let here = machine::this();
     let candidate = state.candidate(&id, &here)?;
-    state.start_use(ctx, candidate)?;
+    state.start_use(ctx, candidate).await?;
     Ok(state.status(&here))
 }
 

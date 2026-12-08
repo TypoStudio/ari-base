@@ -682,11 +682,18 @@ impl LocalModel {
         })
     }
 
-    /// `localmodel_use`'s work: takes the job, fetches the engine when it is missing, and adds
-    /// `candidate` in the background. No server starts here: a turn starts it.
-    pub fn start_use(self: &Arc<Self>, ctx: SharedRuntime, candidate: Selection) -> Result<(), IpcError> {
+    /// `localmodel_use`'s work: takes the job and adds `candidate` — at once when its engine is in
+    /// place, so the status returned shows it; else in the background, after fetching the engine
+    /// (a download the status shows). No server starts here: a turn starts it.
+    pub async fn start_use(self: &Arc<Self>, ctx: SharedRuntime, candidate: Selection) -> Result<(), IpcError> {
         let engine = catalog::engine(candidate.engine()).ok_or_else(|| refused("UNSUPPORTED", "이 컴퓨터에서는 이 모델을 돌리는 엔진을 쓸 수 없습니다."))?;
         let engine_missing = !self.layout.engine_installed_of(engine);
+        if !engine_missing {
+            self.claim(None, true)?;
+            let mut claimed = Claimed { state: self, failure: None };
+            claimed.failure = self.adopt(ctx.as_ref(), candidate).await.err();
+            return Ok(());
+        }
         self.claim(engine_missing.then_some(Progress { what: What::Engine, received: 0, total: engine.bytes }), true)?;
         let this = Arc::clone(self);
         tauri::async_runtime::spawn(async move {
@@ -1607,9 +1614,7 @@ mod tests {
 
         let candidate = state.candidate(&list.entries[0].id, &mac(16)).unwrap();
         assert_eq!(state.candidate("f_0000000000000000", &mac(16)).unwrap_err().code, "UNKNOWN_MODEL");
-        state.start_use(ctx.clone(), candidate).unwrap();
-        assert_eq!(state.claim(None, false).unwrap_err().code, "BUSY");
-        idle(&state).await;
+        state.start_use(ctx.clone(), candidate).await.unwrap();
         let status = serde_json::to_value(state.status(&mac(16))).unwrap();
         assert_eq!(status["phase"], serde_json::json!({ "state": "ready" }), "adding starts nothing");
         assert_eq!((&status["selected"]["server"], &status["selected"]["tools"]), (&serde_json::json!("stopped"), &serde_json::json!("unknown")));
@@ -1653,7 +1658,7 @@ mod tests {
         let candidate = state.candidate(&id, &mac(16)).unwrap();
 
         std::fs::OpenOptions::new().append(true).open(&file).unwrap().write_all(b"x").unwrap();
-        state.start_use(ctx.clone(), candidate.clone()).unwrap();
+        state.start_use(ctx.clone(), candidate.clone()).await.unwrap();
         idle(&state).await;
         let status = state.status(&mac(16));
         assert_eq!(status.phase, Phase::Failed { message: GONE.into() });
@@ -1664,7 +1669,7 @@ mod tests {
         let ctx = picking(vec![file.clone()]);
         let id = state.pick_file(ctx.clone(), 16 * GIB).await.unwrap().entries[0].id.clone();
         std::fs::write(state.layout.engine_home().join("no-tools"), "").unwrap();
-        state.start_use(ctx.clone(), state.candidate(&id, &mac(16)).unwrap()).unwrap();
+        state.start_use(ctx.clone(), state.candidate(&id, &mac(16)).unwrap()).await.unwrap();
         idle(&state).await;
         let status = state.status(&mac(16));
         assert_eq!((status.phase, status.selected.as_ref().map(|s| s.tools)), (Phase::Ready, Some("unknown")), "added, not started");
@@ -1685,7 +1690,7 @@ mod tests {
         assert_eq!(state.resolve(&found).await.err().as_deref(), Some(GONE));
 
         // A model added already: made the default, and not started.
-        state.start_use(ctx.clone(), state.candidate("gemma-4-e2b", &mac(16)).unwrap()).unwrap();
+        state.start_use(ctx.clone(), state.candidate("gemma-4-e2b", &mac(16)).unwrap()).await.unwrap();
         idle(&state).await;
         let status = state.status(&mac(16));
         assert_eq!(status.selected.map(|s| (s.id, s.server)), Some(("gemma-4-e2b".to_string(), "stopped")));
@@ -1695,7 +1700,7 @@ mod tests {
         let id = state.pick_file(picking(vec![file.clone()]), 16 * GIB).await.unwrap().entries[0].id.clone();
         let again = state.candidate(&id, &mac(16)).unwrap();
         assert_eq!(again.alias, found);
-        state.start_use(ctx.clone(), again).unwrap();
+        state.start_use(ctx.clone(), again).await.unwrap();
         idle(&state).await;
         assert_ne!(state.status(&mac(16)).selected.map(|s| s.tools), Some("no"), "a changed file is learned again");
         state.stop(None).await;
@@ -1772,7 +1777,7 @@ mod tests {
         let before = file_as_it_was(&file);
         let ctx = picking(vec![file.clone()]);
         let id = state.pick_file(ctx.clone(), 16 * GIB).await.unwrap().entries[0].id.clone();
-        state.start_use(ctx.clone(), state.candidate(&id, &mac(16)).unwrap()).unwrap();
+        state.start_use(ctx.clone(), state.candidate(&id, &mac(16)).unwrap()).await.unwrap();
         idle(&state).await;
         let found = state.aliases()[0].clone();
         state.resolve(&found).await.unwrap();
@@ -1910,7 +1915,7 @@ mod tests {
         let file = a_gguf(store.path(), "m.gguf");
         let ctx = picking(vec![file.clone()]);
         let id = state.pick_file(ctx.clone(), 16 * GIB).await.unwrap().entries[0].id.clone();
-        state.start_use(ctx.clone(), state.candidate(&id, &mac(16)).unwrap()).unwrap();
+        state.start_use(ctx.clone(), state.candidate(&id, &mac(16)).unwrap()).await.unwrap();
         idle(&state).await;
         state.stop(None).await;
         let alias = state.aliases()[0].clone();
@@ -1992,7 +1997,7 @@ mod tests {
         let list = state.pick_file(ctx.clone(), here.ram).await.unwrap();
         println!("picked: {:?}", serde_json::to_string(&list).unwrap());
         let started = std::time::Instant::now();
-        state.start_use(ctx.clone(), state.candidate(&list.entries[0].id, &here).unwrap()).unwrap();
+        state.start_use(ctx.clone(), state.candidate(&list.entries[0].id, &here).unwrap()).await.unwrap();
         while state.job().busy {
             assert!(started.elapsed() < Duration::from_secs(180), "{:?}", state.status(&here).phase);
             tokio::time::sleep(Duration::from_millis(200)).await;
