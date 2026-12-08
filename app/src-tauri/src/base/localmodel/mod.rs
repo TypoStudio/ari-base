@@ -15,9 +15,10 @@
 //! runner commands and the settings window's account commands can neither add, change nor remove
 //! one.
 //!
-//! A found model is added only once it ran: `use` starts it, and only a healthy server adds it (a
-//! trial); one that fails leaves the list as it was. `use` of a model already added makes it the
-//! default and starts it.
+//! Adding a model starts nothing: `use` checks a found file (still the file it was, the engine in
+//! place) and adds it as the default, and a download adds what it fetched. `use` of a model
+//! already added makes it the default. A model's server starts only when a conversation's turn
+//! first names it.
 //!
 //! Every added model has a server of its own (a [`Supervisor`] each, with its own run folder, pid
 //! file and address: `install::Layout::slot_dir`), so several run at once — two sizes of one family,
@@ -73,7 +74,7 @@ pub type SharedLocalModel = Arc<LocalModel>;
 
 pub struct LocalModel {
     layout: Layout,
-    /// A server each model, by alias: the added models' and a candidate's under trial.
+    /// A server each model, by alias: those a turn asked for.
     servers: Mutex<HashMap<String, Slot>>,
     /// One start at a time, so two never make room for themselves from the same free RAM.
     starting: tokio::sync::Mutex<()>,
@@ -97,15 +98,15 @@ struct Slot {
     used: Instant,
 }
 
-/// One download, removal or trial at a time.
+/// One download, removal or addition at a time.
 #[derive(Default)]
 struct Job {
     busy: bool,
     progress: Option<Progress>,
-    /// Why the last download or trial failed, until the next one or a stop.
+    /// Why the last download or addition failed, until the next one or a stop.
     failure: Option<String>,
-    /// A candidate is being started (`use`), not downloaded.
-    trial: bool,
+    /// A candidate is being added (`use`), not downloaded.
+    adding: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -447,7 +448,7 @@ impl LocalModel {
             && selected.as_ref().is_some_and(|s| !s.missing);
         let (progress, failure, downloading) = {
             let job = self.job();
-            (job.progress, job.failure.clone(), job.busy && !job.trial)
+            (job.progress, job.failure.clone(), job.busy && !job.adding)
         };
         let paused = chosen.paused.filter(|_| !downloading).map(|p| PausedView {
             id: p.id(),
@@ -456,7 +457,7 @@ impl LocalModel {
             label: p.target.label,
             kind: p.target.kind,
         });
-        // Every server, a candidate's under trial too.
+        // Every server a turn started.
         let states: Vec<State> = self.servers().values().map(|s| s.server.state()).collect();
         let failed = states.iter().find_map(|s| match s {
             State::Failed(message) => Some(message.clone()),
@@ -550,14 +551,14 @@ impl LocalModel {
         Ok(target)
     }
 
-    /// Takes the job, unless a download, removal or trial holds it — for a trial when `trial`, so
-    /// no turn starts the server from that moment on. A [`Claimed`] gives it back.
-    fn claim(&self, progress: Option<Progress>, trial: bool) -> Result<(), IpcError> {
+    /// Takes the job, unless a download, removal or addition holds it — `adding` when it only adds, which
+    /// the status does not show as a download. A [`Claimed`] gives it back.
+    fn claim(&self, progress: Option<Progress>, adding: bool) -> Result<(), IpcError> {
         let mut job = self.job();
         if job.busy {
             return Err(refused("BUSY", "내려받거나 지우거나 모델을 바꾸는 중입니다."));
         }
-        *job = Job { busy: true, progress, trial, failure: None };
+        *job = Job { busy: true, progress, adding, failure: None };
         self.cancel.store(false, Ordering::SeqCst);
         Ok(())
     }
@@ -681,8 +682,8 @@ impl LocalModel {
         })
     }
 
-    /// `localmodel_use`'s work: takes the job, fetches the engine when it is missing, and starts
-    /// `candidate` in the background. Only a healthy server adds it.
+    /// `localmodel_use`'s work: takes the job, fetches the engine when it is missing, and adds
+    /// `candidate` in the background. No server starts here: a turn starts it.
     pub fn start_use(self: &Arc<Self>, ctx: SharedRuntime, candidate: Selection) -> Result<(), IpcError> {
         let engine = catalog::engine(candidate.engine()).ok_or_else(|| refused("UNSUPPORTED", "이 컴퓨터에서는 이 모델을 돌리는 엔진을 쓸 수 없습니다."))?;
         let engine_missing = !self.layout.engine_installed_of(engine);
@@ -699,7 +700,7 @@ impl LocalModel {
                 Ok::<(), InstallError>(())
             };
             claimed.failure = match engine.await {
-                Ok(()) => this.trial(ctx.as_ref(), candidate).await.err(),
+                Ok(()) => this.adopt(ctx.as_ref(), candidate).await.err(),
                 Err(InstallError::Failed(message)) => Some(message),
                 Err(InstallError::Cancelled) => None,
             };
@@ -707,30 +708,21 @@ impl LocalModel {
         Ok(())
     }
 
-    /// Starts `candidate` beside what runs (stopping what it needs room from). Healthy: it is added
-    /// as the default, its record written, and it keeps running. Not: a model not added before is
-    /// stopped and the list stays as it was.
-    async fn trial(&self, ctx: &dyn RuntimeContext, mut candidate: Selection) -> Result<(), String> {
-        let added = self.chosen().get(&candidate.alias).is_some();
-        let server = self.slot(&candidate);
-        // A model that failed before is tried again.
-        if matches!(server.state(), State::Failed(_)) {
-            server.stop().await;
+    /// Adds `candidate` as the default and writes the record, once its file and engine check out
+    /// (`spec`) — without starting it: its server starts with the first turn that names it. A
+    /// model added before keeps what its server said of tools, unless its file changed; a server
+    /// of it that failed is stopped, so that turn tries again. Not: the list stays as it was.
+    async fn adopt(&self, ctx: &dyn RuntimeContext, mut candidate: Selection) -> Result<(), String> {
+        self.spec(&candidate).await?;
+        if let Some(before) = self.chosen().get(&candidate.alias).filter(|b| b.path == candidate.path && b.stamp == candidate.stamp) {
+            candidate.tools = candidate.tools.or(before.tools);
         }
-        let started = self.ensure(&candidate).await;
-        candidate.tools = server.loaded().filter(|(alias, _)| *alias == candidate.alias).map(|(_, tools)| tools);
-        let kept = match started {
-            Ok(_) if candidate.tools.is_none() => Err("서버를 띄우지 못했습니다".to_string()),
-            Ok(_) => self.update(|c| c.add(candidate.clone())),
-            Err(message) => Err(message),
-        };
-        if let Err(message) = kept {
-            if !added {
+        if let Some(server) = self.server_of(&candidate.alias) {
+            if matches!(server.state(), State::Failed(_)) {
                 server.stop().await;
-                self.servers().remove(&candidate.alias);
             }
-            return Err(message);
         }
+        self.update(|c| c.add(candidate))?;
         write_record(ctx, &self.aliases()).await
     }
 
@@ -1591,11 +1583,11 @@ mod tests {
         (md.len(), md.modified().unwrap())
     }
 
-    /// A picked file: listed with no path, started as a trial (no turn starts the server
-    /// meanwhile), selected once healthy with what its server said of tools, run where it is, and
-    /// only forgotten on removal.
+    /// A picked file: listed with no path, added without starting anything, started by the first
+    /// turn that names it — run where it is, its tools learned from its server — and only
+    /// forgotten on removal.
     #[tokio::test]
-    async fn a_picked_file_runs_in_place_once_healthy_and_removal_only_forgets_it() {
+    async fn a_picked_file_is_added_unstarted_runs_in_place_on_a_turn_and_removal_only_forgets_it() {
         let dir = tempfile::tempdir().unwrap();
         let state = installed(&dir.path().join("lm"), None);
         let store = tempfile::tempdir().unwrap();
@@ -1618,11 +1610,17 @@ mod tests {
         state.start_use(ctx.clone(), candidate).unwrap();
         assert_eq!(state.claim(None, false).unwrap_err().code, "BUSY");
         idle(&state).await;
-
         let status = serde_json::to_value(state.status(&mac(16))).unwrap();
-        assert_eq!(status["phase"], serde_json::json!({ "state": "running" }));
+        assert_eq!(status["phase"], serde_json::json!({ "state": "ready" }), "adding starts nothing");
+        assert_eq!((&status["selected"]["server"], &status["selected"]["tools"]), (&serde_json::json!("stopped"), &serde_json::json!("unknown")));
         let alias = status["selected"]["id"].as_str().unwrap().to_string();
         assert!(alias.starts_with("local-some-model-q4_k_m-"), "{alias}");
+        assert!(state.server_of(&alias).is_none() && !state.layout.slot_dir(EngineKind::Llama, &alias).join("seen").exists());
+
+        // A conversation's turn starts it.
+        state.resolve("anything").await.unwrap();
+        let status = serde_json::to_value(state.status(&mac(16))).unwrap();
+        assert_eq!(status["phase"], serde_json::json!({ "state": "running" }));
         assert_eq!(
             status["selected"],
             serde_json::json!({ "kind": "found", "id": alias, "label": "Some-Model-Q4_K_M", "bytes": before.0, "ctx": 8192,
@@ -1641,10 +1639,11 @@ mod tests {
         assert_eq!(file_as_it_was(&file), before, "not touched");
     }
 
-    /// A trial that fails leaves the selection it had; a found model whose server takes no tools
-    /// gets none, whatever model a conversation names; a found file that changed is not run.
+    /// A found file that changed is not added, and the list stays; a found model whose server takes
+    /// no tools gets none once a turn started it, whatever model a conversation names; a file that
+    /// changed after is not run.
     #[tokio::test]
-    async fn a_failed_trial_keeps_the_selection_and_a_changed_file_is_not_run() {
+    async fn a_changed_file_is_not_added_or_run_and_tools_are_learned_on_a_turn() {
         let dir = tempfile::tempdir().unwrap();
         let state = installed(&dir.path().join("lm"), Some(&MODELS[0]));
         let store = tempfile::tempdir().unwrap();
@@ -1668,8 +1667,11 @@ mod tests {
         state.start_use(ctx.clone(), state.candidate(&id, &mac(16)).unwrap()).unwrap();
         idle(&state).await;
         let status = state.status(&mac(16));
-        assert_eq!((status.phase, status.selected.as_ref().map(|s| s.tools)), (Phase::Running, Some("no")));
+        assert_eq!((status.phase, status.selected.as_ref().map(|s| s.tools)), (Phase::Ready, Some("unknown")), "added, not started");
         let found = status.selected.unwrap().id;
+        state.resolve(&found).await.unwrap();
+        let status = state.status(&mac(16));
+        assert_eq!((status.phase, status.selected.as_ref().map(|s| s.tools)), (Phase::Running, Some("no")));
         assert!(!state.takes_tools(&found) && !state.takes_tools("stale-name"), "a model whose server takes no tools gets none");
         assert!(state.takes_tools("gemma-4-e2b"), "each model its own");
         assert_eq!(status.added.iter().map(|a| a.id.as_str()).collect::<Vec<_>>(), [found.as_str(), "gemma-4-e2b"], "added beside it, the default");
@@ -1682,10 +1684,20 @@ mod tests {
         assert!(state.status(&mac(16)).selected.unwrap().missing);
         assert_eq!(state.resolve(&found).await.err().as_deref(), Some(GONE));
 
-        // A model added already: made the default and started.
+        // A model added already: made the default, and not started.
         state.start_use(ctx.clone(), state.candidate("gemma-4-e2b", &mac(16)).unwrap()).unwrap();
         idle(&state).await;
-        assert_eq!(state.status(&mac(16)).selected.map(|s| (s.id, s.tools)), Some(("gemma-4-e2b".to_string(), "no")));
+        let status = state.status(&mac(16));
+        assert_eq!(status.selected.map(|s| (s.id, s.server)), Some(("gemma-4-e2b".to_string(), "stopped")));
+        assert_eq!(status.phase, Phase::Ready);
+        // Added again from a fresh pick of the same file, it keeps what was learned of tools.
+        std::fs::File::options().write(true).open(&file).unwrap().set_modified(std::time::SystemTime::now()).unwrap();
+        let id = state.pick_file(picking(vec![file.clone()]), 16 * GIB).await.unwrap().entries[0].id.clone();
+        let again = state.candidate(&id, &mac(16)).unwrap();
+        assert_eq!(again.alias, found);
+        state.start_use(ctx.clone(), again).unwrap();
+        idle(&state).await;
+        assert_ne!(state.status(&mac(16)).selected.map(|s| s.tools), Some("no"), "a changed file is learned again");
         state.stop(None).await;
     }
 
@@ -1762,8 +1774,9 @@ mod tests {
         let id = state.pick_file(ctx.clone(), 16 * GIB).await.unwrap().entries[0].id.clone();
         state.start_use(ctx.clone(), state.candidate(&id, &mac(16)).unwrap()).unwrap();
         idle(&state).await;
-        assert_eq!(state.status(&mac(16)).phase, Phase::Running);
         let found = state.aliases()[0].clone();
+        state.resolve(&found).await.unwrap();
+        assert_eq!(state.status(&mac(16)).phase, Phase::Running);
 
         let (a, b) = (vec![1u8; 4000], vec![2u8; 5000]);
         download_hub(&state, &ctx, hub_model("ggml-org/M-GGUF", &a), &a).await;

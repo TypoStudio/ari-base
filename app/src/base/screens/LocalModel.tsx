@@ -365,8 +365,8 @@ export function LocalModel({ api, onChanged }: { api: AppApi; onChanged?: () => 
               <>
                 <Text type="supporting">
                   {w(
-                    '추가한 모델은 AI 에이전트 목록의 "내장 모델"에 모두 나오고, 대화마다 골라 쓸 수 있습니다. RAM이 허락하는 만큼 여러 모델이 함께 돌고, 모자라면 가장 오래 안 쓴 모델부터 멈춥니다. 맨 위가 기본 모델입니다.',
-                    'Every model added shows under "Built-in model" in the AI agent list, and each conversation can pick one. As many run at once as memory allows; when it runs short, the one used longest ago stops first. The top one is the default.',
+                    '추가한 모델은 AI 에이전트 목록의 "내장 모델"에 모두 나오고, 대화마다 골라 쓸 수 있습니다. 추가만 해서는 돌지 않고, 대화가 그 모델을 처음 부를 때 켜집니다. RAM이 허락하는 만큼 여러 모델이 함께 돌고, 모자라면 가장 오래 안 쓴 모델부터 멈춥니다. 맨 위가 기본 모델입니다.',
+                    'Every model added shows under "Built-in model" in the AI agent list, and each conversation can pick one. Adding one does not start it: it starts when a conversation first calls it. As many run at once as memory allows; when it runs short, the one used longest ago stops first. The top one is the default.',
                   )}
                 </Text>
                 <div className="aui-list lm-current">

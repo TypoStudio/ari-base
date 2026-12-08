@@ -669,16 +669,18 @@ export function createFakeApi(
     },
     localModelUse: async (id) => {
       record('localModelUse', id)
-      // A model added already becomes the default and runs; a found one is added, the default.
+      // A model added already becomes the default; a found one is added, the default. Nothing
+      // starts: a conversation's turn starts a model's server.
       const had = localModel.added.find((a) => a.id === id)
       const entry = found.entries.find((e) => e.id === id)
       if (!had && !entry) throw { code: 'UNKNOWN_MODEL', message: 'unknown' }
       if (entry && !entry.usable) throw { code: 'UNUSABLE', message: 'unusable' }
       const model: LocalModelAdded = had
-        ? { ...had, server: 'running', failure: null }
-        : { kind: 'found', id, label: entry!.label, bytes: entry!.bytes, ctx: entry!.ctx ?? 0, tools: 'unknown', source: entry!.source, missing: false, engine: entry!.engine, server: 'running', failure: null }
+        ? { ...had, server: had.server === 'failed' ? 'stopped' : had.server, failure: null }
+        : { kind: 'found', id, label: entry!.label, bytes: entry!.bytes, ctx: entry!.ctx ?? 0, tools: 'unknown', source: entry!.source, missing: false, engine: entry!.engine, server: 'stopped', failure: null }
       const added = [model, ...localModel.added.filter((a) => a.id !== id)]
-      localModel = { ...localModel, added, selected: model, phase: { state: 'running' } }
+      const phase: LocalModelStatus['phase'] = added.some((a) => a.server === 'running') ? { state: 'running' } : { state: 'ready' }
+      localModel = { ...localModel, added, selected: model, phase }
       return copy(localModel)
     },
     localModelHub: async (refresh) => {
