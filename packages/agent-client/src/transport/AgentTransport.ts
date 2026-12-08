@@ -85,6 +85,17 @@ export type CliType =
   | 'openhands'
   | 'gptme'
   | 'continue'
+  | 'opencode'
+  | 'qwen'
+  | 'cline'
+  | 'copilot'
+  | 'hermes'
+  | 'droid'
+  | 'omp'
+  | 'pool'
+  | 'dsh'
+  | 'openclaw'
+  | 'pi'
   | 'custom'
 
 export type HttpType =

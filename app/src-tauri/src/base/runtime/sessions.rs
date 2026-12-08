@@ -258,12 +258,46 @@ pub fn session_protocol(runner: &Runner) -> Option<Protocol> {
     match runner {
         Runner::Cli(r) => match r.r#type.as_str() {
             "claude" => Some(Protocol::StreamJson),
-            "gemini" => Some(Protocol::Acp),
             "codex" => Some(Protocol::AppServer),
+            t if acp_launch(t).is_some() => Some(Protocol::Acp),
             _ => None,
         },
         Runner::Http(_) => None,
     }
+}
+
+/// The words that start each ACP agent as an ACP server on stdio, by runner type. Where each comes
+/// from is on its preset (`runners::CLI_PRESETS`); gemini's was run against gemini-cli 0.54.4,
+/// the others are from each agent's documentation.
+pub const ACP_LAUNCH: &[(&str, &[&str])] = &[
+    ("gemini", &["--acp"]),
+    ("opencode", &["acp"]),
+    ("qwen", &["--acp"]),
+    ("cline", &["--acp"]),
+    ("copilot", &["--acp", "--stdio"]),
+    ("hermes", &["acp"]),
+    ("droid", &["exec", "--output-format", "acp"]),
+    ("omp", &["acp"]),
+    ("pool", &["acp"]),
+    ("dsh", &["--profile", "acp"]),
+    ("openclaw", &["acp"]),
+];
+
+/// How `cli_type` starts as an ACP server, if it is one.
+pub fn acp_launch(cli_type: &str) -> Option<&'static [&'static str]> {
+    ACP_LAUNCH.iter().find(|(t, _)| *t == cli_type).map(|(_, args)| *args)
+}
+
+/// Whether an ACP agent takes the app's MCP server in `session/new`. OpenClaw's bridge refuses
+/// per-session MCP servers (docs.openclaw.ai/cli/acp), so it is handed none.
+pub fn acp_takes_app_mcp(cli_type: &str) -> bool {
+    acp_launch(cli_type).is_some() && cli_type != "openclaw"
+}
+
+/// Whether the model goes on an ACP agent's command line. Only gemini's flag was checked; the
+/// others start on the model their own settings name.
+fn acp_model_flag(cli_type: &str) -> bool {
+    cli_type == "gemini"
 }
 
 /// How a conversation on a runner runs (plan P4 §3.1): a resident session in a protocol, or one
@@ -1175,7 +1209,8 @@ async fn launch(
     // every request, so a standalone that starts later gives this session its tools — and released
     // when the child exits. No gate (a harness that never wired one) means no capability.
     // The server's name in the config is new at every launch (plan P4 §1.7).
-    let mcp = match (connect_mcp, store.tool_gate()) {
+    let takes_mcp = meta.protocol != Protocol::Acp || acp_takes_app_mcp(&cli.r#type);
+    let mcp = match (connect_mcp && takes_mcp, store.tool_gate()) {
         (true, Some(gate)) => {
             let alias = mcp::server_alias();
             let url = mcp_proxy::register(ctx, server, &key.session_id, &alias, gate)?;
@@ -1337,6 +1372,7 @@ async fn launch(
 #[allow(clippy::too_many_arguments)]
 fn launch_args(
     protocol: Protocol,
+    cli_type: &str,
     model: &str,
     resume_session_id: Option<&str>,
     permission_mode: Option<&str>,
@@ -1358,14 +1394,19 @@ fn launch_args(
         ],
         // Everything else — session, permissions, cancellation — is negotiated over the
         // protocol itself, so no other launch flags apply.
-        Protocol::Acp => vec!["--acp".into()],
+        Protocol::Acp => acp_launch(cli_type).unwrap_or(&["--acp"]).iter().map(|a| a.to_string()).collect(),
         Protocol::AppServer => vec!["app-server".into()],
     };
     // app-server takes the model in `thread/start`, not on the command line. gemini's is one
     // word: its parser (yargs) reads a dash-led value after `-m` as an option of its own, so
     // `-m --yolo` was yolo mode (security review S-12). claude's (commander) takes the next word
     // whatever it is.
-    if !model.trim().is_empty() && protocol != Protocol::AppServer {
+    let model_on_line = match protocol {
+        Protocol::AppServer => false,
+        Protocol::Acp => acp_model_flag(cli_type),
+        Protocol::StreamJson => true,
+    };
+    if !model.trim().is_empty() && model_on_line {
         match protocol {
             Protocol::StreamJson => args.extend(["--model".to_string(), model.to_string()]),
             _ => args.push(format!("--model={model}")),
@@ -1461,6 +1502,7 @@ fn spawn_child(
 ) -> Result<tokio::process::Child, String> {
     let mut args = launch_args(
         protocol,
+        &cli.r#type,
         model,
         resume_session_id,
         permission_mode,
@@ -3758,6 +3800,24 @@ mod tests {
         );
     }
 
+    /// Each ACP agent starts with its own words, as the preset it is; only gemini is handed the
+    /// model on its command line, and OpenClaw is the one ACP agent handed no MCP server.
+    #[test]
+    fn every_acp_agent_starts_with_its_own_words() {
+        for (t, words) in ACP_LAUNCH {
+            assert!(super::super::runners::cli_preset(t).is_some(), "{t} is not a preset");
+            let runner = Runner::Cli(CliRunner { r#type: t.to_string(), binary: t.to_string(), ..Default::default() });
+            assert_eq!(session_protocol(&runner), Some(Protocol::Acp), "{t}");
+            let args = launch_args(Protocol::Acp, t, "some-model", None, None, None, None, false, false, None);
+            assert_eq!(&args[..words.len()], *words, "{t}");
+            assert_eq!(args.iter().any(|a| a.contains("some-model")), *t == "gemini", "{t}: {args:?}");
+            assert_eq!(super::super::runners::tools_of(&runner) == "always", *t != "openclaw", "{t}");
+        }
+        let copilot = launch_args(Protocol::Acp, "copilot", "", None, None, None, None, false, false, None);
+        assert_eq!(copilot, vec!["--acp", "--stdio"]);
+        assert!(!acp_takes_app_mcp("openclaw") && acp_takes_app_mcp("opencode") && !acp_takes_app_mcp("pi"));
+    }
+
     #[test]
     fn a_title_is_the_first_line_that_is_not_a_heading() {
         assert_eq!(derive_title("# h\n\n  real line\nmore"), Some("real line".into()));
@@ -3769,7 +3829,7 @@ mod tests {
     #[test]
     fn the_skip_permissions_flag_goes_only_to_an_elevated_launch() {
         let skip = |protocol, mode: Option<&str>, elevated| {
-            launch_args(protocol, "m", Some("sess-1"), mode, None, None, false, elevated, None)
+            launch_args(protocol, "claude", "m", Some("sess-1"), mode, None, None, false, elevated, None)
                 .iter()
                 .any(|a| a.contains("skip-permissions"))
         };
@@ -3781,7 +3841,7 @@ mod tests {
             assert!(!skip(protocol, Some("bypassPermissions"), true), "{protocol:?}");
         }
         // The flag never starts the session with every check off: the mode is still the one asked.
-        let args = launch_args(Protocol::StreamJson, "m", None, Some("default"), None, None, false, true, None);
+        let args = launch_args(Protocol::StreamJson, "claude", "m", None, Some("default"), None, None, false, true, None);
         assert!(!args.iter().any(|a| a == "--dangerously-skip-permissions"), "{args:?}");
         let mode = args.iter().position(|a| a == "--permission-mode").map(|i| args[i + 1].as_str());
         assert_eq!(mode, Some("default"));
@@ -3859,11 +3919,11 @@ mod tests {
     #[test]
     fn a_launch_with_no_mode_names_the_safe_mode() {
         for mode in [None, Some("")] {
-            let args = launch_args(Protocol::StreamJson, "m", None, mode, None, None, false, false, None);
+            let args = launch_args(Protocol::StreamJson, "claude", "m", None, mode, None, None, false, false, None);
             let named = args.iter().position(|a| a == "--permission-mode").map(|i| args[i + 1].as_str());
             assert_eq!(named, Some("default"), "{mode:?}: {args:?}");
         }
-        let args = launch_args(Protocol::StreamJson, "m", None, Some("plan"), None, None, false, false, None);
+        let args = launch_args(Protocol::StreamJson, "claude", "m", None, Some("plan"), None, None, false, false, None);
         let named = args.iter().position(|a| a == "--permission-mode").map(|i| args[i + 1].as_str());
         assert_eq!(named, Some("plan"), "a mode the page holds is passed as it is");
         assert_eq!(codex::thread_start("/w", "m", "", None)["params"]["approvalPolicy"], "on-request");

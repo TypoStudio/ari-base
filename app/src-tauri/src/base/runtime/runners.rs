@@ -235,7 +235,7 @@ pub struct CliRunner {
     #[serde(default)]
     pub id: String,
     #[serde(rename = "type")]
-    pub r#type: String, // "claude" | "codex" | "gemini" | "antigravity" | "cursor-agent" | "aider" | "q" | "goose" | "plandex" | "openhands" | "gptme" | "continue" | "custom"
+    pub r#type: String, // a `CLI_PRESETS` type, or "custom"
     pub name: String,
     pub binary: String,
     #[serde(default)]
@@ -499,6 +499,120 @@ pub const CLI_PRESETS: &[CliPreset] = &[
         cwd_required: true,
         native_session: None,
     },
+    // The agents below are the ones `ollama launch` offers (Ollama 0.40.21). Each but Pi runs
+    // resident over ACP: its launch words are `sessions::ACP_LAUNCH`, so the template here is never
+    // used and the prompt never stands in argv (S-36).
+    CliPreset {
+        // `opencode acp` (opencode.ai/docs/acp).
+        r#type: "opencode",
+        display_name: "OpenCode",
+        binary: "opencode",
+        stdin_mode: "stdin",
+        args_template: &[],
+        cwd_required: true,
+        native_session: None,
+    },
+    CliPreset {
+        // `qwen --acp` (the ACP child `qwen serve` runs, qwenlm.github.io/qwen-code-docs).
+        r#type: "qwen",
+        display_name: "Qwen Code",
+        binary: "qwen",
+        stdin_mode: "stdin",
+        args_template: &[],
+        cwd_required: true,
+        native_session: None,
+    },
+    CliPreset {
+        // `cline --acp` (docs.cline.bot/cli/acp-editor-integrations); auto-approve is off in ACP mode.
+        r#type: "cline",
+        display_name: "Cline",
+        binary: "cline",
+        stdin_mode: "stdin",
+        args_template: &[],
+        cwd_required: true,
+        native_session: None,
+    },
+    CliPreset {
+        // `copilot --acp --stdio` (docs.github.com, copilot-cli-reference/acp-server; public preview).
+        r#type: "copilot",
+        display_name: "GitHub Copilot CLI",
+        binary: "copilot",
+        stdin_mode: "stdin",
+        args_template: &[],
+        cwd_required: true,
+        native_session: None,
+    },
+    CliPreset {
+        // `hermes acp` (hermes-agent.nousresearch.com/docs/user-guide/features/acp). Hermes Desktop is the same `hermes`.
+        r#type: "hermes",
+        display_name: "Hermes Agent",
+        binary: "hermes",
+        stdin_mode: "stdin",
+        args_template: &[],
+        cwd_required: true,
+        native_session: None,
+    },
+    CliPreset {
+        // `droid exec --output-format acp`, as Zed's registry launches it; Factory's own docs name only stream-jsonrpc.
+        r#type: "droid",
+        display_name: "Droid (Factory)",
+        binary: "droid",
+        stdin_mode: "stdin",
+        args_template: &[],
+        cwd_required: true,
+        native_session: None,
+    },
+    CliPreset {
+        // `omp acp` (the `acp` command of @oh-my-pi/pi-coding-agent).
+        r#type: "omp",
+        display_name: "Oh My Pi",
+        binary: "omp",
+        stdin_mode: "stdin",
+        args_template: &[],
+        cwd_required: true,
+        native_session: None,
+    },
+    CliPreset {
+        // `pool acp` (docs.poolside.ai/cli/agent-client-protocol).
+        r#type: "pool",
+        display_name: "Poolside",
+        binary: "pool",
+        stdin_mode: "stdin",
+        args_template: &[],
+        cwd_required: true,
+        native_session: None,
+    },
+    CliPreset {
+        // `dsh --profile acp` (developer preview; the profile from package listings, not DeepSeek's docs).
+        r#type: "dsh",
+        display_name: "DeepSeek Harness",
+        binary: "dsh",
+        stdin_mode: "stdin",
+        args_template: &[],
+        cwd_required: true,
+        native_session: None,
+    },
+    CliPreset {
+        // `openclaw acp` (docs.openclaw.ai/cli/acp): a bridge to the OpenClaw Gateway, which has to be running. It refuses per-session MCP servers, so it gets no app tools.
+        r#type: "openclaw",
+        display_name: "OpenClaw",
+        binary: "openclaw",
+        stdin_mode: "stdin",
+        args_template: &[],
+        cwd_required: true,
+        native_session: None,
+    },
+    CliPreset {
+        // S-36: the prompt on stdin. Pi has no ACP of its own; print mode (`-p`) reads piped stdin
+        // as the prompt, answers once and exits (pi-coding-agent README, "Print mode").
+        r#type: "pi",
+        display_name: "Pi",
+        binary: "pi",
+        stdin_mode: "stdin",
+        args_template: &["-p"],
+        cwd_required: true,
+        native_session: None,
+    },
 ];
 
 /// How a CLI runner with no resident session is launched (plan P4 §3.3, S-11, review rule 5).
@@ -530,6 +644,8 @@ pub const ONESHOT_POLICIES: &[(&str, OneshotPolicy)] = &[
     ("openhands", OneshotPolicy::Unrestricted),
     ("gptme", OneshotPolicy::Unrestricted),
     ("continue", OneshotPolicy::Unrestricted),
+    // Print mode runs its tools without asking; no read-only form was run.
+    ("pi", OneshotPolicy::Unrestricted),
 ];
 
 /// aider's candidate restricted form (plan §3.3): ask mode never edits, nothing is committed, run,
@@ -1651,8 +1767,11 @@ pub fn tools_of(runner: &Runner) -> &'static str {
     match runner {
         Runner::Http(h) => super::toolloop::tools_projection(h),
         Runner::Cli(c) => match c.r#type.as_str() {
-            "claude" | "codex" | "gemini" => "always",
-            _ => "none",
+            "claude" | "codex" => "always",
+            t => match super::sessions::acp_launch(t) {
+                Some(_) if super::sessions::acp_takes_app_mcp(t) => "always",
+                _ => "none",
+            },
         },
     }
 }

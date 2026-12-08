@@ -136,6 +136,9 @@ fn package_manager_path(binary: &str) -> Option<std::path::PathBuf> {
         dirs.push(std::path::PathBuf::from("/usr/local/bin"));
         dirs.push(std::path::PathBuf::from("/opt/homebrew/bin"));
         dirs.push(home.join(".bun").join("bin"));
+        // npm's global folder when the user moved it out of a root-owned prefix (npm's own advice),
+        // where several agent CLIs install (qwen, cline, pi).
+        dirs.push(home.join(".npm-global").join("bin"));
     }
 
     // On Windows the runnable file is usually the `.cmd` shim rather than a bare executable.
