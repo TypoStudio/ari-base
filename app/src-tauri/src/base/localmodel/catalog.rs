@@ -1,10 +1,15 @@
-//! What the app downloads — one engine and four models — with every address, size and SHA-256
+//! What the app downloads — two engines and four models — with every address, size and SHA-256
 //! pinned here and nowhere else.
 //!
 //! The engine is llama.cpp release `b12844` (MIT): its macOS arm64 build, or on Windows x64 its Vulkan
-//! build, which offloads to any GPU with a Vulkan driver and runs on the CPU otherwise. The models are Google's
+//! build, which offloads to any GPU with a Vulkan driver and runs on the CPU otherwise. On a Mac with
+//! Apple Silicon a second engine, [`MLX_ENGINE`], runs the models Ollama keeps for its MLX runner
+//! (safetensors, one tensor a file), which llama.cpp cannot read: Ollama's own macOS release (MIT; MLX
+//! and mlx-c inside are MIT too, their licences in the archive). The models are Google's
 //! Gemma 4 QAT Q4_0 GGUFs (Apache-2.0). A model's address names a commit of its repository, so no
 //! other file of the same name can come instead.
+
+use serde::{Deserialize, Serialize};
 
 use crate::download::Pin;
 
@@ -17,10 +22,32 @@ pub enum Packing {
     TarGz,
     /// `.zip` with no top folder: its files go into `dir`.
     Zip,
+    /// `.tar.gz` with no top folder: its files go into `dir`.
+    FlatTarGz,
 }
 
-/// llama.cpp's `llama-server` build.
+/// Which program an engine is: how it is started, asked and confined (`server`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum EngineKind {
+    /// llama.cpp's `llama-server`: GGUF files.
+    Llama,
+    /// `ollama serve`: the MLX models of an Ollama store, read where they are.
+    Mlx,
+}
+
+impl EngineKind {
+    pub fn name(self) -> &'static str {
+        match self {
+            EngineKind::Llama => "llama",
+            EngineKind::Mlx => "mlx",
+        }
+    }
+}
+
+/// One engine build.
 pub struct Engine {
+    pub kind: EngineKind,
     pub tag: &'static str,
     /// The folder the engine lives in: the archive's one top folder (`TarGz`), or the one it is
     /// unpacked into (`Zip`).
@@ -31,6 +58,10 @@ pub struct Engine {
     pub bytes: u64,
     pub sha256: &'static str,
     pub license: &'static str,
+    /// The licence text, written as `LICENSE` beside the binary when the archive has none there.
+    pub license_text: &'static str,
+    /// The most it may unpack to. The real archive is smaller.
+    pub max_unpacked: u64,
 }
 
 impl Engine {
@@ -43,14 +74,17 @@ impl Packing {
     /// What the archive's file name ends in.
     pub fn extension(self) -> &'static str {
         match self {
-            Packing::TarGz => "tar.gz",
+            Packing::TarGz | Packing::FlatTarGz => "tar.gz",
             Packing::Zip => "zip",
         }
     }
 }
 
+const LLAMA_LICENSE: &str = include_str!("llama-cpp-LICENSE");
+
 #[cfg(not(windows))]
 pub const ENGINE: Engine = Engine {
+    kind: EngineKind::Llama,
     tag: "b12844",
     dir: "llama-b12844",
     packing: Packing::TarGz,
@@ -59,6 +93,8 @@ pub const ENGINE: Engine = Engine {
     bytes: 16_960_994,
     sha256: "755d6a9a449aa6463641030a78b1f2be038a02688ac343f4637188f263738cae",
     license: "MIT",
+    license_text: LLAMA_LICENSE,
+    max_unpacked: 512 << 20,
 };
 
 /// The Vulkan build: one engine for NVIDIA, AMD and Intel GPUs alike, falling back to the CPU
@@ -66,6 +102,7 @@ pub const ENGINE: Engine = Engine {
 /// runtime is a second download.
 #[cfg(windows)]
 pub const ENGINE: Engine = Engine {
+    kind: EngineKind::Llama,
     tag: "b12844",
     dir: "llama-b12844",
     packing: Packing::Zip,
@@ -74,7 +111,35 @@ pub const ENGINE: Engine = Engine {
     bytes: 39_399_634,
     sha256: "d8d16d9d2ab25972aaf0f5d71303b85e834ed3f5065c0bf62a9f546ff3102285",
     license: "MIT",
+    license_text: LLAMA_LICENSE,
+    max_unpacked: 512 << 20,
 };
+
+/// Ollama v0.40.21's macOS release: `ollama` (universal) with llama.cpp, MLX, mlx-c and their
+/// licences beside it, no top folder. Only `ollama serve` is run, and only for its MLX runner; its
+/// own licence is not in the archive and is written beside it.
+pub const MLX_ENGINE: Engine = Engine {
+    kind: EngineKind::Mlx,
+    tag: "ollama-v0.40.21",
+    dir: "ollama-v0.40.21",
+    packing: Packing::FlatTarGz,
+    binary: "ollama",
+    url: "https://github.com/ollama/ollama/releases/download/v0.40.21/ollama-darwin.tgz",
+    bytes: 191_122_583,
+    sha256: "f6eb3742fafa6ed9bfe337ddcb8047a4fc369bb75f4eb4097761624e19c012ac",
+    license: "MIT",
+    license_text: include_str!("ollama-LICENSE"),
+    max_unpacked: 1 << 30,
+};
+
+/// The engine of `kind` this build runs, when it has one: the MLX engine only on a Mac with Apple
+/// Silicon (MLX runs on nothing else).
+pub fn engine(kind: EngineKind) -> Option<&'static Engine> {
+    match kind {
+        EngineKind::Llama => Some(&ENGINE),
+        EngineKind::Mlx => cfg!(all(target_os = "macos", target_arch = "aarch64")).then_some(&MLX_ENGINE),
+    }
+}
 
 /// One model.
 #[derive(Debug, PartialEq, Eq)]
@@ -185,6 +250,13 @@ mod tests {
         assert_eq!(host(ENGINE.url), "github.com");
         assert!(hex64(ENGINE.sha256) && ENGINE.bytes > 0);
         assert!(ENGINE.url.contains(ENGINE.tag) && ENGINE.dir.ends_with(ENGINE.tag));
+        assert_eq!(host(MLX_ENGINE.url), "github.com");
+        assert!(hex64(MLX_ENGINE.sha256) && MLX_ENGINE.bytes > 0);
+        assert!(MLX_ENGINE.tag.ends_with(MLX_ENGINE.url.split('/').nth_back(1).unwrap()), "the tag is the release's");
+        for e in [&ENGINE, &MLX_ENGINE] {
+            assert!(e.license_text.contains("MIT License") || e.license_text.contains("Permission is hereby granted"), "{}", e.tag);
+        }
+        assert_ne!(ENGINE.tag, MLX_ENGINE.tag, "each engine has its own folder");
         for m in MODELS {
             assert_eq!(host(&m.url()), "huggingface.co", "{}", m.id);
             assert_eq!(host(&m.page()), "huggingface.co", "{}", m.id);

@@ -144,6 +144,8 @@ export interface LocalModelStatus {
   ramBytes: number
   freeDiskBytes: number | null
   engine: { tag: string; license: string; installed: boolean }
+  /** The MLX engine (Ollama's server), on a Mac with Apple Silicon only: it runs Ollama's MLX models. */
+  mlxEngine: { tag: string; license: string; installed: boolean } | null
   models: {
     id: string
     label: string
@@ -185,6 +187,8 @@ export interface LocalModelFoundEntry {
   reason: null | 'not_gguf' | 'ollama_tensors' | 'projector' | 'adapter' | 'embedding' | 'split' | 'too_large' | 'no_template' | 'small_context'
   ctx: number | null
   quant: string | null
+  /** Which engine runs it: `llama` (GGUF) or `mlx` (an Ollama MLX model). */
+  engine: 'llama' | 'mlx'
 }
 export interface LocalModelFound {
   scanned: boolean

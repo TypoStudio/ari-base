@@ -308,6 +308,7 @@ mod tests {
                 ..Default::default()
             }),
             socket: None,
+            served_model: None,
         })
     }
 

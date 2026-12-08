@@ -216,7 +216,7 @@ export function LocalModel({ api, onChanged }: { api: AppApi; onChanged?: () => 
                 <Row
                   key={m.id}
                   name={m.label}
-                  byline={sourceName('found', m.source)}
+                  byline={m.engine === 'mlx' ? `${sourceName('found', m.source)} · MLX` : sourceName('found', m.source)}
                   hint={m.quant}
                   bytes={m.bytes}
                   remark={!m.usable && m.reason && (unusable[m.reason] ?? m.reason)}
@@ -282,6 +282,7 @@ export function LocalModel({ api, onChanged }: { api: AppApi; onChanged?: () => 
             )}
           </Text>
           <Text type="supporting">{`llama.cpp — ${v.engine.license}`}</Text>
+          {v.mlxEngine && <Text type="supporting">{`Ollama (MLX) — ${v.mlxEngine.license}`}</Text>}
           {[...v.models, ...(hub?.entries ?? [])].map((m) => (
             <Button
               key={m.id}

@@ -33,6 +33,8 @@ pub(crate) struct HttpDialect {
     silence: Duration,
     /// The Unix socket of a server the app runs (`managed_http`); `base_url` then only names paths.
     socket: Option<std::path::PathBuf>,
+    /// The model every request names, for a server the app runs (`managed_http`).
+    served_model: Option<String>,
 }
 
 /// The dialect a runner of this type speaks — `sessions::run_path_of`'s answer, the one place it is
@@ -53,12 +55,14 @@ impl HttpDialect {
             api_key: api_key.filter(|k| !k.is_empty()).map(str::to_string),
             silence: limits::MODEL_SILENCE,
             socket: None,
+            served_model: None,
         }
     }
 
     pub(crate) fn of_runner(runner: &HttpRunner) -> HttpDialect {
         let mut http = HttpDialect::new(dialect_of(runner), &runner.base_url, runner.api_key.as_deref());
         http.socket = runner.socket.clone();
+        http.served_model = runner.served_model.clone();
         http
     }
 
@@ -68,11 +72,20 @@ impl HttpDialect {
         self
     }
 
+    /// The dialect's body, naming the served model when the server has one.
+    fn body(&self, req: &ModelRequest) -> serde_json::Value {
+        let mut body = self.dialect.body(req);
+        if let (Some(model), Some(slot)) = (&self.served_model, body.get_mut("model")) {
+            *slot = serde_json::Value::String(model.clone());
+        }
+        body
+    }
+
     fn request(&self, client: &reqwest::Client, req: &ModelRequest) -> reqwest::RequestBuilder {
         let mut request = client
             .post(self.dialect.endpoint(&self.base_url))
             .header(reqwest::header::CONTENT_TYPE, "application/json")
-            .json(&self.dialect.body(req));
+            .json(&self.body(req));
         match self.dialect {
             Dialect::Anthropic => {
                 request = request
@@ -241,6 +254,27 @@ mod tests {
     }
 
     const ALL: [Dialect; 3] = [Dialect::Anthropic, Dialect::OpenAiChat { include_usage: false }, Dialect::Ollama];
+
+    /// A server the app runs that knows its model by another name gets that name, whatever the
+    /// conversation picked; any other runner's request names the picked model.
+    #[tokio::test]
+    async fn a_served_model_name_replaces_the_picked_one() {
+        let dialect = Dialect::OpenAiChat { include_usage: false };
+        for (served, sent) in [(Some("qwen3.8:27b"), "qwen3.8:27b"), (None, "m")] {
+            let server = FakeModelServer::start().await;
+            server.push(script::text(dialect, &["ok"]));
+            let runner = HttpRunner {
+                r#type: "openai-compat".into(),
+                base_url: server.base_url(),
+                served_model: served.map(str::to_string),
+                ..Default::default()
+            };
+            let mut http = HttpDialect::of_runner(&runner);
+            http.dialect = dialect;
+            http.turn(&request(), &mut Collect::default(), &Cancel::new()).await.unwrap();
+            assert_eq!(server.seen()[0].body["model"], sent);
+        }
+    }
 
     /// Each dialect's text arrives at the sink as the server sends it, before the reply is whole.
     #[tokio::test]

@@ -485,6 +485,7 @@ async fn http_conversation(harness: &Harness, server: &FakeModelServer, host: Ar
             models: vec!["m".into()],
             account: None,
             socket: None,
+            served_model: None,
         })],
     )
     .await

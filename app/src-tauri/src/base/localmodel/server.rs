@@ -1,4 +1,7 @@
-//! The `llama-server` supervisor, after the Standalone one (`standalone/server.rs`).
+//! The supervisor of an engine's server, after the Standalone one (`standalone/server.rs`): one
+//! for `llama-server`, and on Apple Silicon one more for the MLX engine (`ollama serve`). Each has its
+//! own run folder, pid file and address (`install::Layout::run_dir_of`), so the two run side by side
+//! — in one app, or in several Ari apps at once — without meeting.
 //!
 //! The server starts the first time it is asked for (`ensure`): one at a time, one model. It
 //! listens on a Unix socket in a folder only this user can open — the module's own, or a private
@@ -28,6 +31,18 @@
 //! are the engine's. A launch that cannot be confined does not run. Once healthy, the server is asked what its chat template supports (`/props`): the
 //! run's `tools` is what decides whether turns are offered the app's tools.
 //!
+//! The MLX engine is Ollama's server, which listens on TCP only and takes no key. It is given a
+//! loopback port free a moment before (`OLLAMA_HOST`), and before anything is sent the port is
+//! looked up (`lsof`): the child's own pid must listen on it, or the server is not used. Its
+//! confinement is [`MLX_PROFILE`]: like the one above, but it may connect and bind on loopback only
+//! (its runner is a child of its own on another loopback port), run its own folder's programs, and
+//! write only its run folder, which is its `HOME` and `TMPDIR`. The models are the user's Ollama store
+//! (`OLLAMA_MODELS`), read in place and never written: no pruning (`OLLAMA_NOPRUNE`), no cloud
+//! (`OLLAMA_NO_CLOUD`), and the sandbox would refuse a write anyway. Any process of this computer
+//! could call that port while it runs, as it can Ollama's own: the platform's limit, in the
+//! developer guide. Once healthy, the model is loaded (`/api/generate` with no prompt), so a model
+//! that cannot load fails the start, and `/api/show` says whether it takes tools.
+//!
 //! On Windows there is neither a Unix socket the HTTP client can reach nor `sandbox-exec`. The
 //! server listens on `127.0.0.1` at a port free a moment before, and before the key is first sent
 //! — and again each time a running server is handed out — the port's listeners are looked up: only
@@ -51,6 +66,8 @@ use tokio::sync::watch;
 
 use crate::runtime::managed_http::Endpoint;
 use crate::runtime::transports::util::{kill_process_group, INHERITED_ENV};
+
+use super::catalog::EngineKind;
 
 #[cfg(windows)]
 use super::win;
@@ -103,6 +120,40 @@ pub const SANDBOX_PROFILE: &str = concat!(
     " (subpath (string-append (param \"HOME\") \"/Library/Keychains\"))",
     " (literal (string-append (param \"HOME\") \"/.cache/huggingface/token\")))",
 );
+/// What the MLX engine may do: [`SANDBOX_PROFILE`]'s rules, but loopback connections and binds
+/// (its runner listens on a port of its own), forks, and running the programs of its own folder
+/// (`ENGINEDIR`). `RUN` is its run folder (its `HOME` and `TMPDIR`), the one place it writes; `HOME`
+/// is the user's, whose credentials — Ollama's own key among them — it may not read.
+pub const MLX_PROFILE: &str = concat!(
+    "(version 1)",
+    "(allow default)",
+    "(deny network-outbound)",
+    "(allow network-outbound (remote ip \"localhost:*\"))",
+    "(deny network-bind)",
+    "(allow network-bind (local ip \"localhost:*\"))",
+    "(deny mach-lookup (global-name \"com.apple.dnssd.service\") (global-name \"com.apple.pasteboard.1\"))",
+    "(deny file-write*)",
+    "(allow file-write* (subpath (param \"RUN\")) (literal \"/dev/null\"))",
+    "(deny user-preference-write)",
+    "(deny process-exec*)",
+    "(allow process-exec* (subpath (param \"ENGINEDIR\")))",
+    "(deny job-creation)",
+    "(deny lsopen)",
+    "(deny appleevent-send)",
+    "(deny file-read*",
+    " (subpath (string-append (param \"HOME\") \"/.ssh\"))",
+    " (subpath (string-append (param \"HOME\") \"/.aws\"))",
+    " (subpath (string-append (param \"HOME\") \"/.gnupg\"))",
+    " (subpath (string-append (param \"HOME\") \"/.docker\"))",
+    " (subpath (string-append (param \"HOME\") \"/.config\"))",
+    " (subpath (string-append (param \"HOME\") \"/Library/Keychains\"))",
+    " (literal (string-append (param \"HOME\") \"/.ollama/id_ed25519\"))",
+    " (literal (string-append (param \"HOME\") \"/.cache/huggingface/token\")))",
+);
+/// How long the MLX engine may take to load its model once it answers.
+const LOAD_TIMEOUT: Duration = Duration::from_secs(600);
+#[cfg(target_os = "macos")]
+const LSOF: &str = "/usr/sbin/lsof";
 /// What llama.cpp prints when a GPU backend cannot allocate the model or its cache (Vulkan, and
 /// the generic buffer failure of every backend).
 const OUT_OF_DEVICE_MEMORY: [&str; 2] = ["ErrorOutOfDeviceMemory", "failed to allocate"];
@@ -112,6 +163,8 @@ const MAX_PROPS: usize = 4 << 20;
 /// What to run, and how.
 #[derive(Clone, Debug)]
 pub struct Spec {
+    /// Which engine `program` is.
+    pub engine: EngineKind,
     pub program: PathBuf,
     /// The engine folder: the child's working directory.
     pub dir: PathBuf,
@@ -126,6 +179,9 @@ pub struct Spec {
     /// short enough, and it is the child's `TMPDIR` and, with the socket's, the only place it may
     /// write. Nothing else may be under it.
     pub run_dir: PathBuf,
+    /// The MLX engine: the Ollama store it reads (`OLLAMA_MODELS`) and the model's name there.
+    pub store: Option<PathBuf>,
+    pub served: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -146,8 +202,7 @@ enum Addr {
     /// `run_dir`.
     #[cfg_attr(windows, allow(dead_code))]
     Socket { path: PathBuf, temp_dir: Option<PathBuf> },
-    /// A port on `127.0.0.1` (Windows).
-    #[cfg_attr(unix, allow(dead_code))]
+    /// A port on `127.0.0.1` (Windows, and the MLX engine).
     Tcp(u16),
 }
 
@@ -190,8 +245,13 @@ struct Run {
     pid: u32,
     addr: Addr,
     job: Holder,
-    key: String,
+    /// What the child takes requests with: none for the MLX engine, which takes no key.
+    key: Option<String>,
     alias: String,
+    /// The name requests give the model (the MLX engine's), when not the alias.
+    served: Option<String>,
+    /// macOS, a port: the child was seen listening on it (`listens`). It holds it while it runs.
+    held: bool,
     /// What it loaded, so another file or context under the same alias is no reuse.
     model: PathBuf,
     ctx_size: u32,
@@ -222,7 +282,7 @@ struct Inner {
     cpu_only: Option<PathBuf>,
 }
 
-/// The `llama-server` under this app: one at most.
+/// One engine's server under this app: one at most.
 pub struct Supervisor {
     inner: Mutex<Inner>,
     tail: Arc<Mutex<VecDeque<String>>>,
@@ -259,10 +319,14 @@ fn socket_place(run_dir: &Path, temp: &Path, nonce: &str) -> Result<(PathBuf, Op
     Err("내장 모델 서버의 소켓 경로가 너무 깁니다.".to_string())
 }
 
-/// Where a launch listens and what made it so (made here, removed by `Addr::remove`).
+/// Where a launch listens and what made it so (made here, removed by `Addr::remove`): a socket for
+/// `llama-server`, a port for the MLX engine, which listens on nothing else.
 #[cfg(unix)]
-fn place(run_dir: &Path) -> Result<Addr, String> {
-    let (path, temp_dir) = socket_place(run_dir, &std::env::temp_dir(), &random_hex(8))?;
+fn place(spec: &Spec) -> Result<Addr, String> {
+    if spec.engine == EngineKind::Mlx {
+        return free_port();
+    }
+    let (path, temp_dir) = socket_place(&spec.run_dir, &std::env::temp_dir(), &random_hex(8))?;
     if let Some(dir) = &temp_dir {
         use std::os::unix::fs::DirBuilderExt;
         std::fs::DirBuilder::new().mode(0o700).create(dir).map_err(|e| format!("소켓 폴더를 만들지 못했습니다: {e}"))?;
@@ -273,15 +337,21 @@ fn place(run_dir: &Path) -> Result<Addr, String> {
 }
 
 /// A loopback port nothing listened on a moment ago. Another program could take it meanwhile; the
-/// launch finds that out (`is_ours`) before the key goes anywhere.
-#[cfg(windows)]
-fn place(_run_dir: &Path) -> Result<Addr, String> {
+/// launch finds that out (`is_ours`) before anything is sent.
+fn free_port() -> Result<Addr, String> {
     let free = std::net::TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0)).and_then(|l| l.local_addr());
     free.map(|a| Addr::Tcp(a.port())).map_err(|e| format!("내장 모델 서버의 포트를 고르지 못했습니다: {e}"))
 }
 
+#[cfg(windows)]
+fn place(_spec: &Spec) -> Result<Addr, String> {
+    free_port()
+}
+
 /// Whether what answers at `run`'s address is `run`'s own process: always for a socket in a folder
-/// only this user can open; for a port, when every IPv4 listener on it is the child.
+/// only this user can open; for a port, when every IPv4 listener on it is the child (Windows), or
+/// when the child was seen listening on it (macOS: no other socket can share a port another holds
+/// on `127.0.0.1` without `SO_REUSEPORT` on both, which the engine does not set).
 fn is_ours(run: &Run) -> bool {
     match run.addr {
         Addr::Socket { .. } => true,
@@ -290,12 +360,30 @@ fn is_ours(run: &Run) -> bool {
             win::listeners(port).is_some_and(|l| !l.is_empty() && l.iter().all(|(ip, pid)| ip.is_loopback() && *pid == run.pid))
         }
         #[cfg(not(windows))]
-        Addr::Tcp(_) => false,
+        Addr::Tcp(_) => run.held,
     }
 }
 
+/// Whether `pid` listens on `127.0.0.1:port`, as `lsof` sees it.
+#[cfg(target_os = "macos")]
+async fn listens(pid: u32, port: u16) -> bool {
+    let mut lsof = Command::new(LSOF);
+    lsof.args(["-nP", "-a", "-p", &pid.to_string(), &format!("-iTCP@127.0.0.1:{port}"), "-sTCP:LISTEN", "-t"])
+        .env_clear()
+        .stdin(Stdio::null())
+        .stderr(Stdio::null())
+        .kill_on_drop(true);
+    let Ok(Ok(out)) = tokio::time::timeout(Duration::from_secs(5), lsof.output()).await else { return false };
+    String::from_utf8_lossy(&out.stdout).lines().any(|l| l.trim() == pid.to_string())
+}
+
+#[cfg(not(target_os = "macos"))]
+async fn listens(_pid: u32, _port: u16) -> bool {
+    false
+}
+
 fn endpoint(run: &Run) -> Endpoint {
-    Endpoint { base_url: run.addr.base(), api_key: Some(run.key.clone()), socket: run.addr.socket().map(Path::to_path_buf) }
+    Endpoint { base_url: run.addr.base(), api_key: run.key.clone(), socket: run.addr.socket().map(Path::to_path_buf), model: run.served.clone() }
 }
 
 /// What holds a launch's process besides its pid: on Windows its Job Object, which ending ends it.
@@ -459,7 +547,7 @@ impl Supervisor {
                 Ok(None) => return stopped(),
                 // A GPU without room for the model (an integrated one sharing a small RAM, say):
                 // once more on the CPU, and the CPU for this file from then on.
-                Err(_) if !cpu && self.out_of_device_memory() => {
+                Err(_) if !cpu && spec.engine == EngineKind::Llama && self.out_of_device_memory() => {
                     eprintln!("[localmodel] GPU 의 VRAM 이 모자라 CPU 로 다시 띄웁니다");
                     cpu = true;
                     self.lock().cpu_only = Some(spec.model.clone());
@@ -486,23 +574,42 @@ impl Supervisor {
     /// `cpu`: the model stays off every GPU.
     async fn start(self: &Arc<Self>, spec: &Spec, epoch: u64, cpu: bool) -> Result<Option<Endpoint>, String> {
         crate::storage::create_private_dir(&spec.run_dir).map_err(|e| format!("실행 폴더를 만들지 못했습니다: {e}"))?;
-        let addr = place(&spec.run_dir)?;
+        let addr = place(spec)?;
         let Some((serial, mut exited)) = self.spawn(spec, &addr, epoch, cpu)? else {
             addr.remove();
             return Ok(None);
         };
-        let mut health = wait_healthy(&addr, &mut exited, self.health_timeout).await;
+        let mut health = wait_healthy(&addr, health_path(spec.engine), &mut exited, self.health_timeout).await;
+        // macOS, a port: it is the child's before anything is sent there.
+        if let (Ok(()), Addr::Tcp(port)) = (&health, &addr) {
+            let pid = self.lock().run.as_ref().filter(|r| r.serial == serial).map(|r| r.pid);
+            if cfg!(target_os = "macos") && pid.is_some_and(|pid| pid != 0) && listens(pid.unwrap_or(0), *port).await {
+                if let Some(run) = self.lock().run.as_mut().filter(|r| r.serial == serial) {
+                    run.held = true;
+                }
+            }
+        }
         // Before the key is sent: the port is the child's.
         let ours = self.lock().run.as_ref().filter(|r| r.serial == serial).is_some_and(is_ours);
         if health.is_ok() && !ours {
             health = Err(Health::Taken);
+        }
+        // The MLX engine loads its model only when asked: asked now, so one that cannot load fails here.
+        if let (Ok(()), Some(served)) = (&health, &spec.served) {
+            if let Err(why) = load(&addr, served, &mut exited).await {
+                health = Err(Health::Load(why));
+            }
         }
         if health.is_err() {
             self.kill_current().await;
         }
         let key = self.lock().run.as_ref().filter(|r| r.serial == serial).map(|r| r.key.clone());
         let tools = match (&health, key) {
-            (Ok(()), Some(key)) => takes_tools(&addr, &key).await,
+            (Ok(()), Some(key)) => match (&spec.served, key) {
+                (Some(served), _) => shows_tools(&addr, served).await,
+                (None, Some(key)) => takes_tools(&addr, &key).await,
+                (None, None) => false,
+            },
             _ => false,
         };
         let mut inner = self.lock();
@@ -522,15 +629,17 @@ impl Supervisor {
             Err(Health::Exited) => Err("서버가 시작 중에 종료되었습니다".to_string()),
             Err(Health::Timeout) => Err("서버가 제한 시간 안에 시작하지 못했습니다".to_string()),
             Err(Health::Taken) => Err("다른 프로그램이 내장 모델 서버의 포트를 쓰고 있어 서버를 쓰지 않습니다".to_string()),
+            Err(Health::Load(why)) => Err(format!("모델을 올리지 못했습니다: {why}")),
         }
     }
 
     /// Spawns the child and watches it. Its launch number and what turns `true` when it is gone;
     /// `None` when a stop came before it could be registered (it is killed at once).
     fn spawn(self: &Arc<Self>, spec: &Spec, addr: &Addr, epoch: u64, cpu: bool) -> Result<Option<(u64, watch::Receiver<bool>)>, String> {
-        let key = random_hex(32);
-        let mut command = command(spec, addr, &key)?;
-        if cpu {
+        // The MLX engine takes no key: it gets none, and none is sent.
+        let key = (spec.engine == EngineKind::Llama).then(|| random_hex(32));
+        let mut command = command(spec, addr, key.as_deref().unwrap_or_default())?;
+        if cpu && spec.engine == EngineKind::Llama {
             command.args(["--device", "none"]);
         }
         command
@@ -590,6 +699,8 @@ impl Supervisor {
                     job,
                     key,
                     alias: spec.alias.clone(),
+                    served: spec.served.clone(),
+                    held: false,
                     model: spec.model.clone(),
                     ctx_size: spec.ctx_size,
                     tools: false,
@@ -623,6 +734,9 @@ impl Supervisor {
 /// The engine's command line under `sandbox-exec`, listening on its socket.
 #[cfg(unix)]
 fn command(spec: &Spec, addr: &Addr, key: &str) -> Result<Command, String> {
+    if spec.engine == EngineKind::Mlx {
+        return mlx_command(spec, addr);
+    }
     let socket = addr.socket().ok_or("내장 모델 서버는 소켓에서만 띄웁니다")?;
     // `sandbox-exec` would start and then fail to find it: said here, before anything runs. The
     // profile's paths are the real ones: the sandbox matches resolved paths.
@@ -657,6 +771,54 @@ fn command(spec: &Spec, addr: &Addr, key: &str) -> Result<Command, String> {
         .env("TMPDIR", &run_dir)
         .env("MTL_SHADER_CACHE_READ_ONLY", "1")
         .env("LLAMA_API_KEY", key);
+    command.process_group(0);
+    Ok(command)
+}
+
+/// `ollama serve` under `sandbox-exec` with [`MLX_PROFILE`], on its loopback port, reading the
+/// user's Ollama store and writing only its run folder (its `HOME` and `TMPDIR`).
+#[cfg(unix)]
+fn mlx_command(spec: &Spec, addr: &Addr) -> Result<Command, String> {
+    let Addr::Tcp(port) = addr else {
+        return Err("MLX 엔진은 루프백 포트에서만 띄웁니다".to_string());
+    };
+    let canonical = |p: &Path| p.canonicalize().map_err(|e| format!("서버를 실행하지 못했습니다: {}: {e}", p.display()));
+    let engine = canonical(&spec.program)?;
+    if !std::fs::metadata(&engine).is_ok_and(|md| md.is_file()) {
+        return Err(format!("서버를 실행하지 못했습니다: {} 가 파일이 아닙니다", spec.program.display()));
+    }
+    let engine_dir = canonical(&spec.dir)?;
+    if !engine.starts_with(&engine_dir) {
+        return Err("서버를 실행하지 못했습니다: 엔진이 엔진 폴더 밖에 있습니다".to_string());
+    }
+    let store = canonical(spec.store.as_deref().ok_or("MLX 모델의 Ollama 저장소를 모릅니다")?)?;
+    let run_dir = canonical(&spec.run_dir)?;
+    let home = canonical(&spec.home)?;
+    let mut command = Command::new(SANDBOX_EXEC);
+    command
+        .arg("-D")
+        .arg(param("RUN", &run_dir))
+        .arg("-D")
+        .arg(param("ENGINEDIR", &engine_dir))
+        .arg("-D")
+        .arg(param("HOME", &home))
+        .args(["-p", MLX_PROFILE])
+        .arg(&engine)
+        .arg("serve")
+        .current_dir(&engine_dir)
+        .env_clear()
+        .envs(INHERITED_ENV.iter().filter_map(|k| Some((*k, std::env::var_os(k)?))))
+        .env("HOME", &run_dir)
+        .env("TMPDIR", &run_dir)
+        .env("MTL_SHADER_CACHE_READ_ONLY", "1")
+        .env("OLLAMA_HOST", format!("127.0.0.1:{port}"))
+        .env("OLLAMA_MODELS", &store)
+        .env("OLLAMA_NOPRUNE", "1")
+        .env("OLLAMA_NO_CLOUD", "1")
+        .env("OLLAMA_KEEP_ALIVE", "-1")
+        .env("OLLAMA_MAX_LOADED_MODELS", "1")
+        .env("OLLAMA_NUM_PARALLEL", "1")
+        .env("OLLAMA_CONTEXT_LENGTH", spec.ctx_size.to_string());
     command.process_group(0);
     Ok(command)
 }
@@ -754,12 +916,22 @@ enum Health {
     Timeout,
     /// Healthy, but its port is not the child's alone.
     Taken,
+    /// Up, but its model did not load: what it said.
+    Load(String),
 }
 
-/// Until `/health` answers 200 at `addr` (503 while loading) — or at once, if the child exits.
-async fn wait_healthy(addr: &Addr, exited: &mut watch::Receiver<bool>, limit: Duration) -> Result<(), Health> {
+/// What answers 200 once the engine's server is up.
+fn health_path(engine: EngineKind) -> &'static str {
+    match engine {
+        EngineKind::Llama => "/health",
+        EngineKind::Mlx => "/api/version",
+    }
+}
+
+/// Until `path` answers 200 at `addr` (503 while loading) — or at once, if the child exits.
+async fn wait_healthy(addr: &Addr, path: &str, exited: &mut watch::Receiver<bool>, limit: Duration) -> Result<(), Health> {
     let client = addr.client(Duration::from_secs(2)).map_err(|_| Health::Exited)?;
-    let url = addr.url("/health");
+    let url = addr.url(path);
     let poll = async {
         loop {
             if *exited.borrow() {
@@ -807,6 +979,48 @@ async fn takes_tools(addr: &Addr, key: &str) -> bool {
     let Ok(props) = serde_json::from_slice::<serde_json::Value>(&body) else { return false };
     let caps = &props["chat_template_caps"];
     caps["supports_tools"] == true && caps["supports_tool_calls"] == true
+}
+
+/// The MLX engine's model loaded (`/api/generate`, no prompt, kept loaded): `Ok` once it says so,
+/// or what it said instead — at once, if the child exits.
+async fn load(addr: &Addr, served: &str, exited: &mut watch::Receiver<bool>) -> Result<(), String> {
+    let client = addr.client(LOAD_TIMEOUT).map_err(|e| e.to_string())?;
+    let body = serde_json::json!({ "model": served, "keep_alive": -1, "stream": false });
+    let asked = async {
+        let response = client.post(addr.url("/api/generate")).json(&body).send().await.map_err(|e| e.to_string())?;
+        let status = response.status();
+        let text = response.text().await.unwrap_or_default();
+        if status.is_success() {
+            return Ok(());
+        }
+        let said = serde_json::from_str::<serde_json::Value>(&text).ok().and_then(|v| v["error"].as_str().map(str::to_string));
+        Err(said.unwrap_or_else(|| format!("HTTP {status}")).chars().take(TAIL_LINE_CHARS).collect())
+    };
+    tokio::select! {
+        done = asked => done,
+        _ = exited.wait_for(|gone| *gone) => Err("서버가 모델을 올리다 종료되었습니다".to_string()),
+    }
+}
+
+/// Whether the MLX engine's `/api/show` lists `tools` among the model's capabilities. Anything else
+/// — no answer in 2 s, more than 4 MiB, no such field — is no tools.
+async fn shows_tools(addr: &Addr, served: &str) -> bool {
+    let Ok(client) = addr.client(PROPS_TIMEOUT) else { return false };
+    let Ok(mut response) = client.post(addr.url("/api/show")).json(&serde_json::json!({ "model": served })).send().await else {
+        return false;
+    };
+    if !response.status().is_success() {
+        return false;
+    }
+    let mut body = Vec::new();
+    while let Ok(Some(chunk)) = response.chunk().await {
+        if body.len() + chunk.len() > MAX_PROPS {
+            return false;
+        }
+        body.extend_from_slice(&chunk);
+    }
+    let Ok(show) = serde_json::from_slice::<serde_json::Value>(&body) else { return false };
+    show["capabilities"].as_array().is_some_and(|caps| caps.iter().any(|c| c == "tools"))
 }
 
 fn write_pidfile(path: &Path, pid: u32) {
@@ -1037,6 +1251,7 @@ int main(int argc, char **argv) {
         std::fs::write(&program, fake_bytes()).unwrap();
         std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o700)).unwrap();
         Spec {
+            engine: EngineKind::Llama,
             program,
             dir: dir.to_path_buf(),
             model: dir.join("m.gguf"),
@@ -1045,6 +1260,8 @@ int main(int argc, char **argv) {
             pidfile: dir.join("server.pid"),
             run_dir: dir.join("run"),
             home: dir.join("home"),
+            store: None,
+            served: None,
         }
     }
 
@@ -1447,6 +1664,7 @@ int main(int argc, char **argv) {
         let entry = super::super::catalog::model(&id).expect("a catalog id");
         let dir = tempfile::tempdir().unwrap();
         let spec = Spec {
+            engine: EngineKind::Llama,
             program: engine.join("llama-server"),
             dir: engine,
             model: gguf.into(),
@@ -1456,6 +1674,8 @@ int main(int argc, char **argv) {
             run_dir: dir.path().to_path_buf(),
             #[allow(deprecated)]
             home: std::env::home_dir().unwrap(),
+            store: None,
+            served: None,
         };
         let sup = Arc::new(Supervisor::new());
         // Whatever ends the test, the real server goes with it.
@@ -1505,6 +1725,192 @@ int main(int argc, char **argv) {
         println!("text: {:?}\nstop: {:?}\ncalls: {:?}", reply.text, reply.stop, reply.calls);
         println!("tool call came back: {}", !reply.calls.is_empty());
     }
+
+    /// `ollama serve` under the MLX profile, given its port, the store, its run folder as `HOME`
+    /// and `TMPDIR`, and no key; refused on a socket, or with a binary outside its folder.
+    #[test]
+    fn the_mlx_engine_is_given_its_port_store_and_run_folder_only() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().canonicalize().unwrap();
+        let engine = root.join("engine");
+        let (store, run, home) = (root.join("store"), root.join("run-mlx"), root.join("home"));
+        for d in [&engine, &store, &run, &home] {
+            std::fs::create_dir_all(d).unwrap();
+        }
+        std::fs::write(engine.join("ollama"), "").unwrap();
+        let spec = Spec {
+            engine: EngineKind::Mlx,
+            program: engine.join("ollama"),
+            dir: engine.clone(),
+            model: store.join("manifest"),
+            alias: "local-qwen".into(),
+            ctx_size: 8192,
+            pidfile: root.join("mlx.pid"),
+            home: home.clone(),
+            run_dir: run.clone(),
+            store: Some(store.clone()),
+            served: Some("qwen3.8:27b".into()),
+        };
+        let command = super::command(&spec, &Addr::Tcp(4242), "").unwrap();
+        let std = command.as_std();
+        assert_eq!(std.get_program(), SANDBOX_EXEC);
+        let args: Vec<String> = std.get_args().map(|a| a.to_string_lossy().into_owned()).collect();
+        let param = |name: &str, path: &Path| format!("{name}={}", path.display());
+        for want in [param("RUN", &run), param("ENGINEDIR", &engine), param("HOME", &home), MLX_PROFILE.into(), engine.join("ollama").display().to_string(), "serve".into()] {
+            assert!(args.contains(&want), "{want} in {args:?}");
+        }
+        let envs: std::collections::HashMap<String, String> = std
+            .get_envs()
+            .filter_map(|(k, v)| Some((k.to_string_lossy().into_owned(), v?.to_string_lossy().into_owned())))
+            .collect();
+        let run_text = run.display().to_string();
+        for (k, v) in [
+            ("OLLAMA_HOST", "127.0.0.1:4242"),
+            ("OLLAMA_MODELS", store.to_str().unwrap()),
+            ("HOME", run_text.as_str()),
+            ("TMPDIR", run_text.as_str()),
+            ("OLLAMA_NOPRUNE", "1"),
+            ("OLLAMA_NO_CLOUD", "1"),
+            ("OLLAMA_CONTEXT_LENGTH", "8192"),
+        ] {
+            assert_eq!(envs.get(k).map(String::as_str), Some(v), "{k}");
+        }
+        assert!(!envs.contains_key("LLAMA_API_KEY"));
+        assert!(envs.keys().all(|k| k.starts_with("OLLAMA_") || INHERITED_ENV.contains(&k.as_str()) || k == "MTL_SHADER_CACHE_READ_ONLY"), "{envs:?}");
+
+        let socket = Addr::Socket { path: run.join("l.sock"), temp_dir: None };
+        assert!(super::command(&spec, &socket, "").is_err(), "no socket: the engine listens on TCP only");
+        let outside = Spec { program: root.join("ollama"), ..spec.clone() };
+        std::fs::write(root.join("ollama"), "").unwrap();
+        assert!(super::command(&outside, &Addr::Tcp(4242), "").is_err(), "only its own folder's binary");
+    }
+
+    /// `lsof` sees a listener of this very process on its port, and on no other.
+    #[tokio::test]
+    async fn a_port_is_held_only_by_whoever_listens_on_it() {
+        let listener = std::net::TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0)).unwrap();
+        let port = listener.local_addr().unwrap().port();
+        assert!(listens(std::process::id(), port).await);
+        assert!(!listens(1, port).await, "another process does not hold it");
+        drop(listener);
+        assert!(!listens(std::process::id(), port).await, "nobody listens");
+    }
+
+    /// By hand, against the MLX engine and a model Ollama keeps for its MLX runner, beside the fake
+    /// `llama-server`: both run at once, each in its own folder with its own pid file and address;
+    /// the MLX one answers a chat by the model's Ollama name and writes nothing to the store.
+    /// `ARI_MLX_ENGINE_DIR` is the unpacked engine (default: the Ollama app's own `Resources`, the
+    /// same release); `ARI_MLX_MODEL` the Ollama name (default: the first MLX model found).
+    /// `cargo test --lib localmodel::server::tests::both_engines_run_at_once_without_meeting -- --ignored --nocapture`
+    #[tokio::test]
+    #[ignore]
+    async fn both_engines_run_at_once_without_meeting() {
+        use super::super::found;
+        let engine = PathBuf::from(std::env::var("ARI_MLX_ENGINE_DIR").unwrap_or_else(|_| "/Applications/Ollama.app/Contents/Resources".into()));
+        let home = found::home().unwrap();
+        let mut headers = found::Headers::new();
+        let models = found::scan(&found::places(&home, &found::env()), &[], 64 << 30, &mut headers);
+        let want = std::env::var("ARI_MLX_MODEL").ok();
+        let model = models
+            .into_iter()
+            .find(|f| f.ollama.as_ref().is_some_and(|o| want.as_deref().is_none_or(|w| w == o.name)) && f.reason.is_none())
+            .expect("an MLX model in an Ollama store");
+        let ollama = model.ollama.clone().unwrap();
+        println!("model: {} ({} bytes) in {}", ollama.name, model.bytes, ollama.store.display());
+        let snapshot = |store: &Path| -> Vec<(String, u64, std::time::SystemTime)> {
+            let mut out = Vec::new();
+            for sub in ["blobs", "manifests", "manifests-v2"] {
+                for e in walkdir(&store.join(sub)) {
+                    let md = std::fs::symlink_metadata(&e).unwrap();
+                    out.push((e.display().to_string(), md.len(), md.modified().unwrap()));
+                }
+            }
+            out.sort();
+            out
+        };
+        let before = snapshot(&ollama.store);
+
+        let dir = tempfile::tempdir().unwrap();
+        let llama = fake_engine(&dir.path().join("llama"));
+        let app = dir.path().join("app");
+        std::fs::create_dir_all(&app).unwrap();
+        let mlx = Spec {
+            engine: EngineKind::Mlx,
+            program: engine.join("ollama"),
+            dir: engine.clone(),
+            model: model.path.clone(),
+            alias: "local-mlx".into(),
+            ctx_size: model.ctx.unwrap_or(8192).min(8192),
+            pidfile: app.join("mlx.pid"),
+            run_dir: app.join("run-mlx"),
+            home: home.clone(),
+            store: Some(ollama.store.clone()),
+            served: Some(ollama.name.clone()),
+        };
+        let (a, b) = (Arc::new(Supervisor::new()), Arc::new(Supervisor::new()));
+        struct Stop(Vec<Arc<Supervisor>>);
+        impl Drop for Stop {
+            fn drop(&mut self) {
+                for s in &self.0 {
+                    if let Some(pid) = pid_of(s) {
+                        kill_process_group(pid);
+                    }
+                }
+            }
+        }
+        let _stop = Stop(vec![Arc::clone(&a), Arc::clone(&b)]);
+        let started = Instant::now();
+        let (up_llama, up_mlx) = tokio::join!(a.ensure(&llama), b.ensure(&mlx));
+        let (up_llama, up_mlx) = (up_llama.expect("llama-server up"), up_mlx.unwrap_or_else(|e| panic!("MLX up: {e}")));
+        println!("both up in {:?}; MLX at {}; tools: {:?}", started.elapsed(), up_mlx.base_url, b.loaded());
+        let (pid_llama, pid_mlx) = (pid_of(&a).unwrap(), pid_of(&b).unwrap());
+        assert_ne!(pid_llama, pid_mlx);
+        let read_pid = |p: &Path| std::fs::read_to_string(p).unwrap().trim().parse::<u32>().unwrap();
+        assert_eq!((read_pid(&llama.pidfile), read_pid(&mlx.pidfile)), (pid_llama, pid_mlx), "a pid file each");
+        assert!(up_llama.socket.is_some() && up_mlx.socket.is_none() && up_mlx.api_key.is_none());
+        assert_eq!(up_mlx.model.as_deref(), Some(ollama.name.as_str()));
+        let (sandboxed, tcp, binary) = confinement(pid_mlx);
+        println!("MLX: sandboxed {sandboxed}, TCP {tcp:?}, running {binary:?}");
+        assert!(sandboxed, "the MLX profile is in force");
+
+        let client = crate::http::builder().no_proxy().timeout(Duration::from_secs(300)).build().unwrap();
+        let asked = Instant::now();
+        let answer: serde_json::Value = client
+            .post(format!("{}/chat/completions", up_mlx.base_url))
+            .json(&serde_json::json!({ "model": ollama.name, "messages": [{ "role": "user", "content": "Reply with one word: hello." }], "max_tokens": 400 }))
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        println!("answer in {:?}: {}", asked.elapsed(), answer["choices"][0]["message"]);
+        assert!(answer["choices"][0]["message"].is_object(), "{answer}");
+        // The fake still answers on its own socket meanwhile.
+        let fake = Addr::Socket { path: up_llama.socket.clone().unwrap(), temp_dir: None };
+        assert!(fake.client(Duration::from_secs(2)).unwrap().get(fake.url("/health")).send().await.unwrap().status().is_success());
+
+        a.stop().await;
+        b.stop().await;
+        assert!(!llama.pidfile.exists() && !mlx.pidfile.exists(), "each pid file goes with its server");
+        assert_eq!(snapshot(&ollama.store), before, "nothing in the store was written");
+    }
+
+    /// Every file under `dir`, links not followed.
+    fn walkdir(dir: &Path) -> Vec<PathBuf> {
+        let mut out = Vec::new();
+        let mut queue = vec![dir.to_path_buf()];
+        while let Some(d) = queue.pop() {
+            for e in std::fs::read_dir(&d).into_iter().flatten().flatten() {
+                if e.file_type().is_ok_and(|t| t.is_dir()) {
+                    queue.push(e.path());
+                } else {
+                    out.push(e.path());
+                }
+            }
+        }
+        out
+    }
 }
 
 #[cfg(all(test, windows))]
@@ -1517,8 +1923,10 @@ mod windows_tests {
             pid,
             addr: Addr::Tcp(port),
             job: Arc::new(win::Job::new().unwrap()),
-            key: "k".into(),
+            key: Some("k".into()),
             alias: "a".into(),
+            served: None,
+            held: false,
             model: PathBuf::from("m.gguf"),
             ctx_size: 4096,
             tools: false,

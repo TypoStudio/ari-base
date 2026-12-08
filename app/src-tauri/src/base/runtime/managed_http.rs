@@ -31,12 +31,15 @@ use super::runners::HttpRunner;
 pub const PLACEHOLDER_BASE_URL: &str = "http://127.0.0.1:9/v1";
 
 /// Where the runner answers right now, and the key it wants. With `socket`, every request goes
-/// over that Unix socket and `base_url` only names the paths.
+/// over that Unix socket and `base_url` only names the paths. With `model`, every request names
+/// that model, whatever the conversation picked: the server knows the runner's one model by
+/// another name than the record's (an Ollama tag, which the record's name rules would not take).
 #[derive(Clone)]
 pub struct Endpoint {
     pub base_url: String,
     pub api_key: Option<String>,
     pub socket: Option<std::path::PathBuf>,
+    pub model: Option<String>,
 }
 
 /// A module's runner type.
@@ -81,7 +84,13 @@ pub async fn live(r: &HttpRunner) -> Result<Cow<'_, HttpRunner>, String> {
         return Ok(Cow::Borrowed(r));
     };
     let endpoint = source.resolve().await?;
-    Ok(Cow::Owned(HttpRunner { base_url: endpoint.base_url, api_key: endpoint.api_key, socket: endpoint.socket, ..r.clone() }))
+    Ok(Cow::Owned(HttpRunner {
+        base_url: endpoint.base_url,
+        api_key: endpoint.api_key,
+        socket: endpoint.socket,
+        served_model: endpoint.model,
+        ..r.clone()
+    }))
 }
 
 #[cfg(test)]
@@ -101,7 +110,7 @@ mod tests {
     impl ManagedHttp for Fake {
         fn resolve(&self) -> BoxFuture<'_, Result<Endpoint, String>> {
             self.resolved.fetch_add(1, Ordering::SeqCst);
-            Box::pin(async { Ok(Endpoint { base_url: self.base_url.clone(), api_key: Some(KEY.into()), socket: None }) })
+            Box::pin(async { Ok(Endpoint { base_url: self.base_url.clone(), api_key: Some(KEY.into()), socket: None, model: None }) })
         }
         fn takes_tools(&self, model: &str) -> bool {
             model == "with-tools"
@@ -124,6 +133,7 @@ mod tests {
             models: vec!["m".into()],
             account: None,
             socket: None,
+            served_model: None,
         }
     }
 

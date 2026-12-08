@@ -139,6 +139,7 @@ export function createFakeApi(
     ramBytes: 16 * gib,
     freeDiskBytes: 200 * gib,
     engine: { tag: 'b12844', license: 'MIT', installed: state === 'ready' || state === 'running' || state === 'error' },
+    mlxEngine: { tag: 'ollama-v0.40.21', license: 'MIT', installed: false },
     models: localModelModels,
     selected: ['ready', 'running', 'error'].includes(state)
       ? { kind: 'pinned', id: 'gemma-4-e4b', label: 'Gemma 4 E4B', bytes: 5.1 * gib, ctx: 32768, tools: 'yes', source: 'pinned', missing: false }
@@ -158,8 +159,9 @@ export function createFakeApi(
   }
   // Found models and the Hugging Face list: nothing is listed until a call asks for it (`rescan`/`refresh`).
   const foundSeed: LocalModelFound['entries'] = [
-    { id: 'f_llama', label: 'Llama 3.2 3B', source: 'lmstudio', bytes: 2 * gib, usable: true, reason: null, ctx: 8192, quant: 'Q4_K_M' },
-    { id: 'f_blob', label: 'qwen2.5:7b', source: 'ollama', bytes: 4.7 * gib, usable: false, reason: 'ollama_tensors', ctx: null, quant: null },
+    { id: 'f_llama', label: 'Llama 3.2 3B', source: 'lmstudio', bytes: 2 * gib, usable: true, reason: null, ctx: 8192, quant: 'Q4_K_M', engine: 'llama' },
+    { id: 'f_mlx', label: 'qwen3.8:27b', source: 'ollama', bytes: 17 * gib, usable: true, reason: null, ctx: 16384, quant: 'MLX', engine: 'mlx' },
+    { id: 'f_blob', label: 'qwen2.5:7b', source: 'ollama', bytes: 4.7 * gib, usable: false, reason: 'ollama_tensors', ctx: null, quant: null, engine: 'llama' },
   ]
   let found: LocalModelFound = { scanned: false, entries: [] }
   let foundSeen: LocalModelFound['entries'] = foundSeed
@@ -655,7 +657,7 @@ export function createFakeApi(
     },
     localModelPickFile: async () => {
       record('localModelPickFile')
-      const picked = { id: 'f_picked', label: 'my-model', source: 'picked' as const, bytes: 1 * gib, usable: true, reason: null, ctx: 4096, quant: 'Q8_0' }
+      const picked = { id: 'f_picked', label: 'my-model', source: 'picked' as const, bytes: 1 * gib, usable: true, reason: null, ctx: 4096, quant: 'Q8_0', engine: 'llama' as const }
       found = { scanned: true, entries: [...found.entries.filter((e) => e.id !== picked.id), picked] }
       return copy(found)
     },

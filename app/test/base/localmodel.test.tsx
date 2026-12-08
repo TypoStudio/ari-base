@@ -175,8 +175,8 @@ const open = async (f: Awaited<ReturnType<typeof settings>>) => {
 // One group of the model card shows at a time: switch to the one a test works in.
 const goTab = (name: 'Recommended' | 'Already on this computer' | 'More models') => fireEvent.click(screen.getAllByText(name)[0]!)
 const names = (f: { calls: { name: string }[] }) => f.calls.map((c) => c.name)
-const usable = { id: 'f_a', label: 'Llama 3.2 3B', source: 'lmstudio', bytes: 2e9, usable: true, reason: null, ctx: 8192, quant: 'Q4_K_M' } as const
-const tensors = { id: 'f_b', label: 'qwen2.5:7b', source: 'ollama', bytes: 4.7e9, usable: false, reason: 'ollama_tensors', ctx: null, quant: null } as const
+const usable = { id: 'f_a', label: 'Llama 3.2 3B', source: 'lmstudio', bytes: 2e9, usable: true, reason: null, ctx: 8192, quant: 'Q4_K_M', engine: 'llama' } as const
+const tensors = { id: 'f_b', label: 'qwen2.5:7b', source: 'ollama', bytes: 4.7e9, usable: false, reason: 'ollama_tensors', ctx: null, quant: null, engine: 'llama' } as const
 const selected = (kind: 'pinned' | 'found' | 'hub', patch: object = {}) => ({
   kind, id: 'x', label: 'Some model', bytes: 2e9, ctx: 4096, tools: 'unknown' as const, source: 'ollama', missing: false, ...patch,
 })
@@ -206,6 +206,16 @@ describe('found and hub models', () => {
     expect(screen.getByText(/Ollama’s own format/)).toBeTruthy()
     expect(screen.getAllByRole('button', { name: 'Use' })).toHaveLength(1)
     expect(screen.getByRole('button', { name: 'Search again' })).toBeTruthy()
+  })
+  it('marks an Ollama MLX model as such and lets it be used', async () => {
+    const f = await open(await settings('empty'))
+    f.setLocalModelFound([{ ...usable, id: 'f_m', label: 'qwen3.8:27b', source: 'ollama', quant: 'MLX', engine: 'mlx' }])
+    goTab('Already on this computer')
+    fireEvent.click(screen.getByRole('button', { name: 'Search' }))
+    await screen.findByText('qwen3.8:27b')
+    expect(screen.getByText('Ollama · MLX', { exact: false })).toBeTruthy()
+    fireEvent.click(screen.getByRole('button', { name: 'Use' }))
+    await waitFor(() => expect(f.calls).toContainEqual({ name: 'localModelUse', args: 'f_m' }))
   })
   it('says when nothing was found', async () => {
     const f = await open(await settings('empty'))

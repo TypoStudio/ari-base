@@ -4,7 +4,8 @@
 //!
 //! ```text
 //! <user data folder>/Ari/localmodel/  0700, shared (`SHARED_FOLDER`)
-//!   engine/<tag>/<top folder>/    the unpacked engine, LICENSE and all; moved in whole once unpacked
+//!   engine/<tag>/<top folder>/    an unpacked engine, LICENSE and all; moved in whole once unpacked
+//!                                 (llama.cpp's, and on Apple Silicon the MLX one beside it)
 //!   models/<file>                 downloaded models: catalog files, or `hub-<16 hex>.gguf`
 //!   users/<app id>.json           the model files each app uses; a file another app lists is not deleted
 //!
@@ -15,6 +16,8 @@
 //!   server.pid                    the running server's pid (`server::cleanup_orphan`)
 //!   run/                          the server's own folder: its socket while it runs, its TMPDIR —
 //!                                 the one place it may write (`server::SANDBOX_PROFILE`)
+//!   mlx.pid, run-mlx/             the same for the MLX engine, which may run beside it: its HOME and
+//!                                 TMPDIR (`server::MLX_PROFILE`)
 //! ```
 //!
 //! Each app keeps one downloaded model, but deletes a shared file only when no other app's
@@ -48,13 +51,7 @@ use serde::{Deserialize, Serialize};
 use crate::download::{self, DownloadError, Pin};
 use crate::storage::create_private_dir;
 
-use super::catalog::{Model, Packing, ENGINE, MODELS};
-
-/// The most the engine may unpack to. The real archive is far smaller.
-const MAX_UNPACKED_BYTES: u64 = 512 << 20;
-/// llama.cpp's licence at the pinned tag. Its Windows zip leaves it out; the module puts it beside
-/// the binaries, as the macOS archive has it.
-const ENGINE_LICENSE: &str = include_str!("llama-cpp-LICENSE");
+use super::catalog::{Engine, EngineKind, Model, Packing, ENGINE, MODELS};
 /// The shared folder, under the OS's per-user data folder: `%APPDATA%\Ari\localmodel` on
 /// Windows, `~/Library/Application Support/Ari/localmodel` on macOS, `~/.local/share/Ari/localmodel`
 /// on Linux.
@@ -100,11 +97,24 @@ impl Layout {
 
     /// Where the engine runs: `llama-server` with its libraries and LICENSE beside it.
     pub fn engine_home(&self) -> PathBuf {
-        self.engines().join(ENGINE.tag).join(ENGINE.dir)
+        self.engine_home_of(&ENGINE)
     }
 
     pub fn engine_bin(&self) -> PathBuf {
-        self.engine_home().join(ENGINE.binary)
+        self.engine_bin_of(&ENGINE)
+    }
+
+    /// Where `engine` runs: its binary with its libraries and LICENSE beside it.
+    pub fn engine_home_of(&self, engine: &Engine) -> PathBuf {
+        self.engines().join(engine.tag).join(engine.dir)
+    }
+
+    pub fn engine_bin_of(&self, engine: &Engine) -> PathBuf {
+        self.engine_home_of(engine).join(engine.binary)
+    }
+
+    pub fn engine_installed_of(&self, engine: &Engine) -> bool {
+        is_file(&self.engine_bin_of(engine))
     }
 
     /// Downloaded model files (catalog and hub ones), shared by every Ari app.
@@ -139,11 +149,26 @@ impl Layout {
     /// The running server's own folder: its socket and temporary files, and the only place under
     /// the module's folders it may write.
     pub fn run_dir(&self) -> PathBuf {
-        self.own.join("run")
+        self.run_dir_of(EngineKind::Llama)
     }
 
     pub fn pidfile(&self) -> PathBuf {
-        self.own.join("server.pid")
+        self.pidfile_of(EngineKind::Llama)
+    }
+
+    /// The run folder of `kind`'s server: one each, so both may run at once.
+    pub fn run_dir_of(&self, kind: EngineKind) -> PathBuf {
+        match kind {
+            EngineKind::Llama => self.own.join("run"),
+            EngineKind::Mlx => self.own.join("run-mlx"),
+        }
+    }
+
+    pub fn pidfile_of(&self, kind: EngineKind) -> PathBuf {
+        match kind {
+            EngineKind::Llama => self.own.join("server.pid"),
+            EngineKind::Mlx => self.own.join("mlx.pid"),
+        }
     }
 
     pub fn engine_installed(&self) -> bool {
@@ -422,25 +447,26 @@ fn failed(e: impl std::fmt::Display) -> InstallError {
     InstallError::Failed(e.to_string())
 }
 
-/// Downloads the engine into the shared `engine/<tag>/`; nothing when it is there already. Engines
-/// of other tags stay: another Ari app may pin another tag.
+/// Downloads `which` into the shared `engine/<tag>/`; nothing when it is there already. Engines
+/// of other tags stay: another Ari app may pin another tag, and the other engine has its own.
 pub async fn engine(
     client: &reqwest::Client,
+    which: &'static Engine,
     pin: &Pin<'_>,
     layout: &Layout,
     cancel: &AtomicBool,
     progress: &mut (dyn FnMut(u64, u64) + Send),
 ) -> Result<(), InstallError> {
-    if layout.engine_installed() {
+    if layout.engine_installed_of(which) {
         return Ok(());
     }
     create_private_dir(&layout.downloads()).map_err(failed)?;
     create_private_dir(&layout.engines()).map_err(failed)?;
-    let archive = layout.downloads().join(format!("{}.{}", ENGINE.dir, ENGINE.packing.extension()));
+    let archive = layout.downloads().join(format!("{}.{}", which.dir, which.packing.extension()));
     download::fetch(client, pin, &archive, cancel, progress).await?;
     let engines = layout.engines();
     let from = archive.clone();
-    let placed = tokio::task::spawn_blocking(move || place(&from, &engines)).await.map_err(failed)?;
+    let placed = tokio::task::spawn_blocking(move || place(&from, &engines, which)).await.map_err(failed)?;
     let _ = fs::remove_file(&archive);
     placed.map_err(InstallError::Failed)
 }
@@ -448,24 +474,28 @@ pub async fn engine(
 /// Unpacks the archive into `engine/.staging-<uuid>` (one per attempt: another app may be
 /// unpacking too) and, when it holds the engine, renames that to `engine/<tag>` — unless another
 /// app put the engine there meanwhile, when this copy goes.
-fn place(archive: &Path, engines: &Path) -> Result<(), String> {
+fn place(archive: &Path, engines: &Path, which: &Engine) -> Result<(), String> {
     let staging = engines.join(format!(".staging-{}", uuid::Uuid::new_v4()));
     create_private_dir(&staging).map_err(|e| e.to_string())?;
-    let target = engines.join(ENGINE.tag);
-    let there = || is_file(&target.join(ENGINE.dir).join(ENGINE.binary));
-    let unpacked = match ENGINE.packing {
-        Packing::TarGz => unpack(archive, &staging, ENGINE.dir, MAX_UNPACKED_BYTES),
-        Packing::Zip => unpack_zip(archive, &staging.join(ENGINE.dir), MAX_UNPACKED_BYTES).and_then(|()| {
-            let license = staging.join(ENGINE.dir).join("LICENSE");
-            if is_file(&license) {
-                return Ok(());
-            }
-            new_file(&license, false).and_then(|mut f| io::Write::write_all(&mut f, ENGINE_LICENSE.as_bytes())).map_err(|e| e.to_string())
-        }),
+    let target = engines.join(which.tag);
+    let there = || is_file(&target.join(which.dir).join(which.binary));
+    let unpacked = match which.packing {
+        Packing::TarGz => unpack(archive, &staging, which.dir, false, which.max_unpacked),
+        Packing::FlatTarGz => unpack(archive, &staging, which.dir, true, which.max_unpacked),
+        Packing::Zip => unpack_zip(archive, &staging.join(which.dir), which.max_unpacked),
     };
+    // The engine's licence goes beside it when its archive leaves it out (llama.cpp's Windows zip,
+    // Ollama's release).
+    let unpacked = unpacked.and_then(|()| {
+        let license = staging.join(which.dir).join("LICENSE");
+        if is_file(&license) {
+            return Ok(());
+        }
+        new_file(&license, false).and_then(|mut f| io::Write::write_all(&mut f, which.license_text.as_bytes())).map_err(|e| e.to_string())
+    });
     let result = unpacked.and_then(|()| {
-        if !is_file(&staging.join(ENGINE.dir).join(ENGINE.binary)) {
-            return Err(format!("엔진 묶음에 {} 가 없습니다", ENGINE.binary));
+        if !is_file(&staging.join(which.dir).join(which.binary)) {
+            return Err(format!("엔진 묶음에 {} 가 없습니다", which.binary));
         }
         if there() {
             return Ok(());
@@ -516,8 +546,9 @@ fn sibling_name(target: &Path) -> bool {
     matches!((parts.next(), parts.next()), (Some(Component::Normal(_)), None))
 }
 
-/// Unpacks `archive` (.tar.gz) into `into`. Every entry has to be under `top/`.
-fn unpack(archive: &Path, into: &Path, top: &str, cap: u64) -> Result<(), String> {
+/// Unpacks `archive` (.tar.gz) into `into`. Every entry has to be under `top/` — or, `flat`, the
+/// archive has no top folder and every entry goes under `top/`.
+fn unpack(archive: &Path, into: &Path, top: &str, flat: bool, cap: u64) -> Result<(), String> {
     let err = |e: io::Error| e.to_string();
     let reader = BufReader::with_capacity(1 << 20, File::open(archive).map_err(err)?);
     let mut tar = tar::Archive::new(flate2::read::GzDecoder::new(reader));
@@ -530,7 +561,8 @@ fn unpack(archive: &Path, into: &Path, top: &str, cap: u64) -> Result<(), String
             continue;
         }
         let path = entry.path().map_err(err)?.into_owned();
-        let dest = into.join(inside(&path, top).ok_or_else(|| refused(&path))?);
+        let placed = if flat { Path::new(top).join(&path) } else { path.clone() };
+        let dest = into.join(inside(&placed, top).ok_or_else(|| refused(&path))?);
         if kind.is_dir() {
             create_private_dir(&dest).map_err(err)?;
             continue;
@@ -885,7 +917,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let into = dir.path().join("into");
         fs::create_dir(&into).unwrap();
-        unpack(&write(dir.path(), &good_tar()), &into, TOP, 1 << 20).unwrap();
+        unpack(&write(dir.path(), &good_tar()), &into, TOP, false, 1 << 20).unwrap();
         let home = into.join(TOP);
         assert_eq!(fs::read_link(home.join("libllama.1.dylib")).unwrap(), Path::new("libllama.1.1.0.dylib"));
         assert_eq!(fs::read(home.join("libllama.1.dylib")).unwrap(), b"lib", "the link resolves beside it");
@@ -911,7 +943,7 @@ mod tests {
             let dir = tempfile::tempdir().unwrap();
             let into = dir.path().join("into");
             fs::create_dir(&into).unwrap();
-            assert!(unpack(&write(dir.path(), &bytes), &into, TOP, 1 << 20).is_err(), "{what}");
+            assert!(unpack(&write(dir.path(), &bytes), &into, TOP, false, 1 << 20).is_err(), "{what}");
             assert!(!dir.path().join("x").exists() && !Path::new("/tmp/llama-b12844/x").exists(), "{what}");
         }
     }
@@ -923,13 +955,49 @@ mod tests {
         let archive = tar_gz(&[Item::File("llama-b12844/a", &big, 0o644), Item::File("llama-b12844/b", &big, 0o644)]);
         let into = dir.path().join("into");
         fs::create_dir(&into).unwrap();
-        let err = unpack(&write(dir.path(), &archive), &into, TOP, 6000).unwrap_err();
+        let err = unpack(&write(dir.path(), &archive), &into, TOP, false, 6000).unwrap_err();
         assert!(err.contains("너무 큽니다"), "{err}");
+    }
+
+    /// Ollama's release: no top folder, a sub-folder of libraries, links beside their targets, and
+    /// no licence of its own — which `place` writes in.
+    #[test]
+    #[cfg(unix)]
+    fn a_flat_archive_goes_under_its_folder_and_gets_its_licence() {
+        use super::super::catalog::MLX_ENGINE;
+        let dir = tempfile::tempdir().unwrap();
+        let archive = tar_gz(&[
+            Item::File("ollama", b"#!/bin/sh\n", 0o755),
+            Item::File("libggml.1.1.1.dylib", b"lib", 0o755),
+            Item::Link("libggml.dylib", "libggml.1.1.1.dylib"),
+            Item::File("MLX_LICENSE", b"MIT", 0o644),
+            Item::Dir("mlx_metal_v3/"),
+            Item::File("mlx_metal_v3/libmlx.dylib", b"mlx", 0o755),
+        ]);
+        let engines = dir.path().join("engine");
+        fs::create_dir(&engines).unwrap();
+        place(&write(dir.path(), &archive), &engines, &MLX_ENGINE).unwrap();
+        let home = engines.join(MLX_ENGINE.tag).join(MLX_ENGINE.dir);
+        assert_eq!(mode(&home.join("ollama")), 0o700);
+        assert_eq!(fs::read(home.join("libggml.dylib")).unwrap(), b"lib");
+        assert_eq!(fs::read(home.join("mlx_metal_v3/libmlx.dylib")).unwrap(), b"mlx");
+        assert_eq!(fs::read_to_string(home.join("LICENSE")).unwrap(), MLX_ENGINE.license_text);
+        assert!(fs::read_dir(&engines).unwrap().all(|e| !e.unwrap().file_name().to_string_lossy().starts_with(".staging")));
+
+        for (what, bad) in [
+            ("dot-dot", tar_gz(&[Item::File("../x", b"x", 0o644)])),
+            ("absolute", tar_gz(&[Item::File("/tmp/x", b"x", 0o644)])),
+            ("escaping link", tar_gz(&[Item::Link("x", "../../x")])),
+        ] {
+            let into = dir.path().join(format!("into-{what}"));
+            fs::create_dir(&into).unwrap();
+            assert!(unpack(&write(dir.path(), &bad), &into, TOP, true, 1 << 20).is_err(), "{what}");
+        }
     }
 
     async fn install_engine(layout: &Layout, url: &str, archive: &[u8]) -> Result<(), InstallError> {
         let pin = Pin { url, bytes: archive.len() as u64, sha256: Some(&sha(archive)) };
-        engine(&download::client().unwrap(), &pin, layout, &AtomicBool::new(false), &mut |_, _| {}).await
+        engine(&download::client().unwrap(), &ENGINE, &pin, layout, &AtomicBool::new(false), &mut |_, _| {}).await
     }
 
     /// No unpacking folder is left in the shared `engine/`.
@@ -981,7 +1049,7 @@ mod tests {
         fs::create_dir_all(layout.engine_home()).unwrap();
         fs::write(layout.engine_bin(), "theirs").unwrap();
         let archive = write(dir.path(), &good());
-        place(&archive, &layout.engines()).unwrap();
+        place(&archive, &layout.engines(), &ENGINE).unwrap();
         assert_eq!(fs::read(layout.engine_bin()).unwrap(), b"theirs");
         assert!(no_staging(&layout));
     }
@@ -1000,7 +1068,7 @@ mod tests {
         let archive = good();
         let base = serve(archive.clone()).await;
         let pin = Pin { url: &format!("{base}/e.tar.gz"), bytes: archive.len() as u64, sha256: Some(&"0".repeat(64)) };
-        let err = engine(&download::client().unwrap(), &pin, &layout, &AtomicBool::new(false), &mut |_, _| {}).await.unwrap_err();
+        let err = engine(&download::client().unwrap(), &ENGINE, &pin, &layout, &AtomicBool::new(false), &mut |_, _| {}).await.unwrap_err();
         assert!(matches!(&err, InstallError::Failed(m) if m.contains("체크섬")), "{err:?}");
         assert!(!layout.engine_installed());
     }
@@ -1150,7 +1218,7 @@ mod tests {
     async fn the_real_engine_installs() {
         let dir = tempfile::tempdir().unwrap();
         let layout = Layout::in_dir(dir.path());
-        engine(&download::client().unwrap(), &ENGINE.pin(), &layout, &AtomicBool::new(false), &mut |_, _| {})
+        engine(&download::client().unwrap(), &ENGINE, &ENGINE.pin(), &layout, &AtomicBool::new(false), &mut |_, _| {})
             .await
             .unwrap();
         let home = layout.engine_home();

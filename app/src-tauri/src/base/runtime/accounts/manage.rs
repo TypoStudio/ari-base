@@ -181,6 +181,7 @@ pub(crate) async fn add_with(
             models: Vec::new(),
             account: None,
             socket: None,
+            served_model: None,
         })
     } else if let Some(preset) = runners::cli_preset(&input.provider) {
         let variable = credential_variable(preset.r#type).ok_or_else(|| {

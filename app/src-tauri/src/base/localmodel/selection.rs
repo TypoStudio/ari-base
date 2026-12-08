@@ -4,14 +4,16 @@
 //! Three kinds: `pinned` (a catalog entry, downloaded), `hub` (a Hugging Face file fetched on a
 //! click, downloaded against the size and SHA-256 the API gave for a fixed commit) and `found` (a
 //! GGUF another program keeps on this computer, or the user picked, run where it is: never copied,
-//! changed or deleted). The path of a found file is kept here and nowhere a page can read it.
+//! changed or deleted). The path of a found file is kept here and nowhere a page can read it. A found
+//! Ollama model in its MLX form keeps its manifest's path, its store and its name there, and runs
+//! on the MLX engine.
 
 use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
-use super::catalog::{self, Model};
+use super::catalog::{self, EngineKind, Model};
 use super::install::{self, Layout};
 use super::{hub, machine};
 
@@ -63,6 +65,39 @@ impl Stamp {
     }
 }
 
+/// An Ollama model the MLX engine runs: the store it is in (canonical) and the name Ollama knows it by.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct OllamaRef {
+    pub store: PathBuf,
+    pub name: String,
+}
+
+impl OllamaRef {
+    /// What Ollama's names are made of: `[host/][namespace/]model:tag`, no more than 300 characters.
+    fn shaped(&self) -> bool {
+        let name_shaped = (3..=300).contains(&self.name.len())
+            && self.name.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-' | b':' | b'/'))
+            && self.name.as_bytes()[0].is_ascii_alphanumeric()
+            && self.name.contains(':')
+            && !self.name.contains("..")
+            && !self.name.contains("//");
+        name_shaped && plain_absolute(&self.store)
+    }
+}
+
+/// An absolute path of plain parts: no `.`, `..` or NUL (on Windows, a drive first).
+fn plain_absolute(path: &Path) -> bool {
+    let mut parts = path.components().peekable();
+    let _drive = parts.next_if(|c| {
+        matches!(c, std::path::Component::Prefix(p) if matches!(p.kind(), std::path::Prefix::Disk(_) | std::path::Prefix::VerbatimDisk(_)))
+    });
+    path.is_absolute()
+        && !path.as_os_str().as_encoded_bytes().contains(&0)
+        && parts.next() == Some(std::path::Component::RootDir)
+        && parts.all(|c| matches!(c, std::path::Component::Normal(_)))
+}
+
 /// Where a hub file came from, as the API said at fetch time.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -98,6 +133,9 @@ pub struct Selection {
     /// Found: which program's store it is in (`ollama`, `lmstudio`, `huggingface`, `llamacpp`,
     /// `picked`); hub: the repository; pinned: `pinned`.
     pub source: String,
+    /// Found in Ollama's store in its MLX form: run by the MLX engine.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ollama: Option<OllamaRef>,
 }
 
 impl Selection {
@@ -114,7 +152,13 @@ impl Selection {
             stamp: None,
             hub: None,
             source: "pinned".into(),
+            ollama: None,
         }
+    }
+
+    /// The engine that runs it.
+    pub fn engine(&self) -> EngineKind {
+        if self.ollama.is_some() { EngineKind::Mlx } else { EngineKind::Llama }
     }
 
     /// Whether the file is in the module's own folder (it is deleted on removal).
@@ -133,7 +177,12 @@ impl Selection {
         let kind_shaped = match self.kind {
             Kind::Pinned => {
                 let model = catalog::model(&self.alias)?;
-                self.file.as_deref() == Some(model.file) && self.bytes == model.bytes && self.source == "pinned" && self.path.is_none() && self.hub.is_none()
+                self.file.as_deref() == Some(model.file)
+                    && self.bytes == model.bytes
+                    && self.source == "pinned"
+                    && self.path.is_none()
+                    && self.hub.is_none()
+                    && self.ollama.is_none()
             }
             Kind::Hub => {
                 let pin = self.hub.as_ref()?;
@@ -142,18 +191,12 @@ impl Selection {
                     && self.file.as_deref() == Some(hub_file(&pin.sha256).as_str())
                     && self.source == pin.repo
                     && self.path.is_none()
+                    && self.ollama.is_none()
             }
             Kind::Found => {
-                let path = self.path.as_deref()?;
-                let mut parts = path.components().peekable();
                 // On Windows a drive first (`C:` or, canonical, `\\?\C:`).
-                let _drive = parts.next_if(|c| {
-                    matches!(c, std::path::Component::Prefix(p) if matches!(p.kind(), std::path::Prefix::Disk(_) | std::path::Prefix::VerbatimDisk(_)))
-                });
-                path.is_absolute()
-                    && !path.as_os_str().as_encoded_bytes().contains(&0)
-                    && parts.next() == Some(std::path::Component::RootDir)
-                    && parts.all(|c| matches!(c, std::path::Component::Normal(_)))
+                plain_absolute(self.path.as_deref()?)
+                    && self.ollama.as_ref().is_none_or(|o| o.shaped() && self.source == "ollama")
                     && self.alias.starts_with("local-")
                     && self.stamp.is_some()
                     && self.file.is_none()
@@ -269,6 +312,13 @@ pub fn found_alias(path: &Path) -> String {
     format!("local-{}-{hex}", slug(&stem))
 }
 
+/// `local-<slug of the Ollama name>-<8 hex of the manifest's path>`: the alias of an Ollama MLX model.
+pub fn ollama_alias(name: &str, path: &Path) -> String {
+    let digest = Sha256::digest(path.as_os_str().as_encoded_bytes());
+    let hex: String = digest[..4].iter().map(|b| format!("{b:02x}")).collect();
+    format!("local-{}-{hex}", slug(name))
+}
+
 /// The state: `state.json` when there is one, else what an install from before it implies — a
 /// catalog file in `models/` — and nothing else is touched.
 pub fn load(layout: &Layout) -> Chosen {
@@ -374,6 +424,17 @@ mod tests {
             stamp: Some(Stamp { ino: 2, size: 3, mtime: 4, mtime_nsec: 5 }),
             hub: None,
             source: "picked".into(),
+            ollama: None,
+        }
+    }
+
+    fn mlx() -> Selection {
+        let store = if cfg!(windows) { r"\\?\C:\o" } else { "/o" };
+        Selection {
+            alias: ollama_alias("qwen3.8:27b", Path::new(ABSOLUTE)),
+            source: "ollama".into(),
+            ollama: Some(OllamaRef { store: store.into(), name: "qwen3.8:27b".into() }),
+            ..found()
         }
     }
 
@@ -391,6 +452,7 @@ mod tests {
             stamp: None,
             hub: Some(HubPin { repo: "ggml-org/Qwen3-4B-GGUF".into(), commit: "c".repeat(40), sha256: sha, license: "apache-2.0".into() }),
             source: "ggml-org/Qwen3-4B-GGUF".into(),
+            ollama: None,
         }
     }
 
@@ -405,6 +467,12 @@ mod tests {
             load(&layout).selected
         };
         assert!(kept(found()).is_some() && kept(hub()).is_some() && kept(Selection::pinned(&MODELS[0])).is_some());
+        assert_eq!(kept(mlx()).map(|s| s.engine()), Some(EngineKind::Mlx));
+        let with_name = |name: &str| {
+            let mut m = mlx();
+            m.ollama.as_mut().unwrap().name = name.into();
+            m
+        };
         let cases: Vec<(&str, Selection)> = vec![
             ("an alias starting with -", Selection { alias: "-local-x".into(), ..found() }),
             ("an alias in capitals", Selection { alias: "local-X".into(), ..found() }),
@@ -415,6 +483,16 @@ mod tests {
             ("no stamp", Selection { stamp: None, ..found() }),
             ("another source", Selection { source: "elsewhere".into(), ..found() }),
             ("a context of 0", Selection { ctx: 0, ..found() }),
+            ("an MLX model not from Ollama", Selection { source: "lmstudio".into(), ..mlx() }),
+            ("an MLX model with a relative store", {
+                let mut m = mlx();
+                m.ollama.as_mut().unwrap().store = "o".into();
+                m
+            }),
+            ("an Ollama name with ..", with_name("../x:1")),
+            ("an Ollama name with a space", with_name("a b:1")),
+            ("an Ollama name with no tag", with_name("qwen")),
+            ("an MLX pinned model", Selection { ollama: mlx().ollama, ..Selection::pinned(&MODELS[0]) }),
             ("a huge context", Selection { ctx: 1 << 20, ..found() }),
             ("a pinned file of another name", Selection { file: Some("../x.gguf".into()), ..Selection::pinned(&MODELS[0]) }),
             ("a pinned model of another size", Selection { bytes: 1, ..Selection::pinned(&MODELS[0]) }),

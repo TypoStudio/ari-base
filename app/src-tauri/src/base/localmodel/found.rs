@@ -13,6 +13,10 @@
 //! program wrote is untrusted: an Ollama manifest is read to at most [`MAX_MANIFEST`], and a blob
 //! is named only from a digest of the one shape `sha256:<64 hex>`.
 //!
+//! An Ollama model kept for its MLX runner (safetensors, one tensor a blob) is listed too, and on a
+//! Mac with Apple Silicon it runs on the MLX engine (`catalog::MLX_ENGINE`), which reads the store
+//! where it is: its path is the manifest's, and with it go the store and the name Ollama knows it by.
+//!
 //! A page gets ids (`f_<16 hex>`, new at each scan), labels, sizes and reasons — never a path.
 
 use std::collections::{HashMap, HashSet};
@@ -22,15 +26,20 @@ use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
+use super::catalog::{self, EngineKind};
 use super::gguf::{self, Header};
 use super::machine;
-use super::selection::Stamp;
+use super::selection::{OllamaRef, Stamp};
 
 const MAX_EXAMINED: usize = 500;
 const MAX_LISTED: usize = 200;
 /// Directory entries looked at in one scan, whatever they are.
 const MAX_ENTRIES_SEEN: usize = 20_000;
 const MAX_MANIFEST: u64 = 4 << 20;
+/// More than any model's `config.json` is read to.
+const MAX_MODEL_CONFIG: u64 = 1 << 20;
+/// What the found list says an MLX model's quantisation is: the engine, not a GGUF type.
+const MLX_QUANT: &str = "MLX";
 const MAX_LABEL: usize = 120;
 
 const OLLAMA_LAYER: &str = "application/vnd.ollama.image.";
@@ -261,6 +270,14 @@ pub struct Found {
     pub reason: Option<Reason>,
     pub ctx: Option<u32>,
     pub quant: Option<&'static str>,
+    /// An Ollama MLX model: its store and its name there. It runs on the MLX engine.
+    pub ollama: Option<OllamaRef>,
+}
+
+impl Found {
+    pub fn engine(&self) -> EngineKind {
+        if self.ollama.is_some() { EngineKind::Mlx } else { EngineKind::Llama }
+    }
 }
 
 #[derive(Debug, Serialize)]
@@ -274,6 +291,7 @@ pub struct FoundEntry {
     pub reason: Option<Reason>,
     pub ctx: Option<u32>,
     pub quant: Option<&'static str>,
+    pub engine: EngineKind,
 }
 
 #[derive(Debug, Serialize)]
@@ -310,6 +328,7 @@ impl Cache {
                 reason: f.reason,
                 ctx: f.ctx,
                 quant: f.quant,
+                engine: f.engine(),
             })
             .collect();
         FoundList { scanned: self.scanned, entries }
@@ -444,6 +463,9 @@ struct Layer {
     digest: String,
     #[serde(default)]
     size: u64,
+    /// A tensor's or a file's name, on the layers of an MLX model.
+    #[serde(default)]
+    name: String,
 }
 
 #[derive(Deserialize)]
@@ -452,6 +474,25 @@ struct Child {
     digest: String,
     #[serde(default)]
     format: String,
+    #[serde(default)]
+    runner: String,
+}
+
+/// The name Ollama knows a tag by: `model:tag` in its own library, `namespace/model:tag` elsewhere
+/// on its registry, `host/namespace/model:tag` on another host.
+fn ollama_name(host: &str, namespace: &str, model: &str, tag: &str) -> String {
+    match (host, namespace) {
+        ("registry.ollama.ai" | "ollama.com", "library") => format!("{model}:{tag}"),
+        ("registry.ollama.ai" | "ollama.com", _) => format!("{namespace}/{model}:{tag}"),
+        _ => format!("{host}/{namespace}/{model}:{tag}"),
+    }
+}
+
+/// The context an MLX model was made for, from its `config.json` (or its text model's).
+fn model_context(config: &[u8]) -> Option<u64> {
+    let config: serde_json::Value = serde_json::from_slice(config).ok()?;
+    let of = |v: &serde_json::Value| v["max_position_embeddings"].as_u64();
+    of(&config).or_else(|| of(&config["text_config"]))
 }
 
 /// `blobs/sha256-<hex>` for `sha256:<64 lowercase hex>`, nothing for any other digest.
@@ -495,6 +536,7 @@ impl Scan<'_> {
             reason: fit.err(),
             ctx: fit.ok(),
             quant: header.as_ref().and_then(Header::quant),
+            ollama: None,
         });
     }
 
@@ -520,6 +562,40 @@ impl Scan<'_> {
             reason: Some(reason),
             ctx: None,
             quant: None,
+            ollama: None,
+        });
+    }
+
+    /// An Ollama model in its MLX form: run by the MLX engine where there is one, at the context
+    /// its `config.json` and this computer allow; listed as Ollama's own format elsewhere.
+    #[allow(clippy::too_many_arguments)]
+    fn push_mlx(&mut self, root: &Path, real: PathBuf, md: &std::fs::Metadata, manifest: &Manifest, shown: &str, name: &str, total: u64) {
+        if catalog::engine(EngineKind::Mlx).is_none() {
+            return self.push_unusable(real, md, shown, total, Reason::OllamaTensors);
+        }
+        let config = manifest
+            .layers
+            .iter()
+            .find(|l| l.media_type.strip_prefix(OLLAMA_LAYER) == Some("json") && l.name == "config.json")
+            .and_then(|l| blob_path(root, &l.digest))
+            .and_then(|b| inside(&b, root))
+            .and_then(|(_, file, _)| read_bounded(&file, MAX_MODEL_CONFIG));
+        let model_ctx = config.as_deref().and_then(model_context);
+        if model_ctx.is_some_and(|c| c < machine::MIN_CONTEXT) {
+            return self.push_unusable(real, md, shown, total, Reason::SmallContext);
+        }
+        let fit = machine::fit_ctx(total, self.ram, model_ctx).ok_or(Reason::TooLarge);
+        self.out.push(Found {
+            id: new_id(),
+            label: label(shown),
+            source: Source::Ollama,
+            path: real,
+            stamp: Stamp::of(md),
+            bytes: total,
+            reason: fit.err(),
+            ctx: fit.ok(),
+            quant: Some(MLX_QUANT),
+            ollama: Some(OllamaRef { store: root.to_path_buf(), name: name.to_string() }),
         });
     }
 
@@ -538,35 +614,37 @@ impl Scan<'_> {
             for path in walk(&top, 4..=4, &|_, _| true, &|_| true, &mut self.seen) {
                 let parts: Vec<String> = path.strip_prefix(&top).map(|p| p.iter().map(|c| c.to_string_lossy().into_owned()).collect()).unwrap_or_default();
                 let [host, namespace, model, tag] = &parts[..] else { continue };
+                let name = ollama_name(host, namespace, model, tag);
                 let host = if host == "registry.ollama.ai" { "ollama.com" } else { host.as_str() };
                 if !tags.insert((host.to_string(), namespace.clone(), model.clone(), tag.clone())) || !self.examine() {
                     continue;
                 }
                 let shown = if namespace == "library" { format!("{model}:{tag}") } else { format!("{namespace}/{model}:{tag}") };
-                self.ollama_tag(root, &path, &shown);
+                self.ollama_tag(root, &path, &shown, &name);
             }
         }
     }
 
-    fn ollama_tag(&mut self, root: &Path, path: &Path, shown: &str) {
-        let Some((real, md, mut manifest)) = self.manifest(root, path) else { return };
+    /// One tag: its GGUF when it has one (`llama-server`), else its MLX form (the MLX engine).
+    fn ollama_tag(&mut self, root: &Path, path: &Path, shown: &str, name: &str) {
+        let Some((mut real, mut md, mut manifest)) = self.manifest(root, path) else { return };
         if manifest.media_type == OLLAMA_LIST {
-            let Some(child) = manifest.manifests.iter().find(|m| m.format == "gguf") else {
+            let pulled = |m: &&Child, want: &dyn Fn(&Child) -> bool| want(m) && blob_path(root, &m.digest).is_some_and(|b| std::fs::symlink_metadata(b).is_ok());
+            let gguf = manifest.manifests.iter().find(|m| pulled(m, &|c| c.format == "gguf"));
+            let mlx = manifest.manifests.iter().find(|m| pulled(m, &|c| c.runner == "mlx" || c.format == "safetensors"));
+            // Listed, but no form either engine runs was pulled.
+            let Some(child) = gguf.or(mlx) else {
                 return self.push_unusable(real, &md, shown, 0, Reason::OllamaTensors);
             };
             let Some(blob) = blob_path(root, &child.digest) else { return };
-            if std::fs::symlink_metadata(&blob).is_err() {
-                // Listed, but only another runner's form was pulled.
-                return self.push_unusable(real, &md, shown, 0, Reason::OllamaTensors);
-            }
-            let Some((_, _, inner)) = self.manifest(root, &blob) else { return };
-            manifest = inner;
+            let Some(inner) = self.manifest(root, &blob) else { return };
+            (real, md, manifest) = inner;
         }
         let is = |l: &&Layer, kind: &str| l.media_type.strip_prefix(OLLAMA_LAYER) == Some(kind);
         let models: Vec<&Layer> = manifest.layers.iter().filter(|l| is(l, "model")).collect();
         let total = manifest.layers.iter().fold(0u64, |sum, l| sum.saturating_add(l.size));
         if manifest.layers.iter().any(|l| is(&l, "tensor")) {
-            return self.push_unusable(real, &md, shown, total, Reason::OllamaTensors);
+            return self.push_mlx(root, real, &md, &manifest, shown, name, total);
         }
         match &models[..] {
             [] => self.push_unusable(real, &md, shown, total, Reason::NotGguf),
@@ -631,6 +709,7 @@ pub fn pick(path: &Path, own: &[PathBuf], ram: u64, headers: &mut Headers) -> Re
         reason: None,
         ctx: Some(ctx),
         quant: header.as_ref().and_then(Header::quant),
+        ollama: None,
     })
 }
 
@@ -783,6 +862,62 @@ mod tests {
         assert!(again.iter().zip(&found).all(|(a, b)| a.id != b.id), "new ids each scan");
         let shown = serde_json::to_string(&Cache { scanned: true, entries: found, ..Cache::default() }.list()).unwrap();
         assert!(!shown.contains(root.to_str().unwrap()) && !shown.contains("sha256-"), "{shown}");
+    }
+
+    /// An Ollama model in its MLX form — a v2 list whose MLX child was pulled, or an older manifest
+    /// of tensors — runs on the MLX engine on Apple Silicon, at the context its `config.json` and the
+    /// RAM allow, named as Ollama names it; its GGUF form, when pulled, still goes to `llama-server`.
+    #[test]
+    fn an_ollama_mlx_model_goes_to_the_mlx_engine() {
+        let home = tempfile::tempdir().unwrap();
+        let root = home.path().canonicalize().unwrap();
+        let store = root.join(".ollama/models");
+        let blob = |hex: &str| store.join("blobs").join(format!("sha256-{hex}"));
+        let tensors = |config: &str| {
+            serde_json::to_vec(&serde_json::json!({ "schemaVersion": 2, "layers": [
+                { "mediaType": format!("{OLLAMA_LAYER}tensor"), "digest": format!("sha256:{}", hex('b')), "size": 6 * GIB, "name": "lm_head.weight" },
+                { "mediaType": format!("{OLLAMA_LAYER}json"), "digest": format!("sha256:{config}"), "size": 50, "name": "config.json" },
+            ] }))
+            .unwrap()
+        };
+        // v2: a list with only the MLX child pulled; its config says 4096.
+        put(&blob(&hex('c')), br#"{"text_config":{"max_position_embeddings":4096}}"#);
+        put(&blob(&hex('d')), &tensors(&hex('c')));
+        let list = serde_json::to_vec(&serde_json::json!({ "mediaType": OLLAMA_LIST, "manifests": [
+            { "digest": format!("sha256:{}", hex('d')), "runner": "mlx", "format": "safetensors" },
+            { "digest": format!("sha256:{}", hex('e')), "runner": "llamacpp", "format": "gguf" },
+        ] }))
+        .unwrap();
+        put(&blob(&hex('1')), &list);
+        link(Path::new(&format!("../../../../blobs/sha256-{}", hex('1'))), &store.join("manifests-v2/ollama.com/library/qwen3.8/27b"));
+        // An older manifest of another namespace, no config: the RAM decides the context.
+        put(&store.join("manifests/registry.ollama.ai/someone/tiny/latest"), &tensors(&hex('f')));
+
+        let found = scan(&places(&root, &Env::new()), &[], 32 * GIB, &mut Headers::new());
+        let mut seen: Vec<_> = found.iter().map(|f| (f.label.clone(), f.reason, f.ctx, f.ollama.clone(), f.engine())).collect();
+        seen.sort_by(|a, b| a.0.cmp(&b.0));
+        let store_ref = |name: &str| Some(OllamaRef { store: store.clone(), name: name.into() });
+        if cfg!(all(target_os = "macos", target_arch = "aarch64")) {
+            assert_eq!(
+                seen,
+                vec![
+                    ("qwen3.8:27b".into(), None, Some(4096), store_ref("qwen3.8:27b"), EngineKind::Mlx),
+                    ("someone/tiny:latest".into(), None, machine::fit_ctx(6 * GIB + 50, 32 * GIB, None), store_ref("someone/tiny:latest"), EngineKind::Mlx),
+                ]
+            );
+            let qwen = found.iter().find(|f| f.label == "qwen3.8:27b").unwrap();
+            assert_eq!(qwen.path, blob(&hex('d')), "the MLX child's manifest, whose stamp a launch checks");
+            assert_eq!(qwen.quant, Some(MLX_QUANT));
+            assert_eq!(serde_json::to_value(Cache { entries: found.clone(), ..Default::default() }.list()).unwrap()["entries"][0]["engine"], "mlx");
+        } else {
+            assert!(seen.iter().all(|s| s.1 == Some(Reason::OllamaTensors) && s.3.is_none()), "{seen:?}");
+        }
+        // Too large for the RAM: listed, not run.
+        let small = scan(&places(&root, &Env::new()), &[], 8 * GIB, &mut Headers::new());
+        if cfg!(all(target_os = "macos", target_arch = "aarch64")) {
+            assert!(small.iter().all(|f| f.reason == Some(Reason::TooLarge)));
+        }
+        assert_eq!(ollama_name("hf.co", "org", "repo", "q4"), "hf.co/org/repo:q4");
     }
 
     /// Each program's folder where the person moved it: the variables, the Ollama app's setting,

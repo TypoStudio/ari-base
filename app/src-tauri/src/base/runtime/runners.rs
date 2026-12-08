@@ -291,6 +291,10 @@ pub struct HttpRunner {
     /// and nowhere else: never read from a page, never stored, never projected.
     #[serde(skip)]
     pub socket: Option<std::path::PathBuf>,
+    /// The name every request gives the model, set by `managed_http::live` the same way: a server
+    /// the app runs that knows its one model by another name than the record's.
+    #[serde(skip)]
+    pub served_model: Option<String>,
 }
 
 fn default_stdin_mode() -> String {
@@ -1915,6 +1919,7 @@ pub fn from_spec(spec: &super::protocol::RunnerSpec, id: Option<&str>) -> Runner
             models,
             account: spec_account(spec),
             socket: None,
+            served_model: None,
         });
     }
 
@@ -2274,6 +2279,7 @@ mod tests {
             models: vec![],
             account: None,
             socket: None,
+            served_model: None,
         })
     }
 
@@ -2780,6 +2786,7 @@ mod tests {
             models: vec![],
             account: None,
             socket: None,
+            served_model: None,
         })
     }
 

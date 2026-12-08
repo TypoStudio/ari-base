@@ -16,6 +16,12 @@
 //!
 //! A found model is selected only once it ran: `use` starts it, and only a healthy server makes it
 //! the selection (a trial); one that fails leaves the previous selection as it was.
+//!
+//! Two engines, each under its own supervisor: llama.cpp's `llama-server` for GGUF files, and on a
+//! Mac with Apple Silicon the MLX engine for the models Ollama keeps for its MLX runner (fetched on
+//! the first `use` of one). The selection's engine serves turns; a trial stops both first, so a
+//! model swap frees the memory of whichever ran. Their folders, pid files and addresses are apart
+//! (`install::Layout::run_dir_of`), so both can run at once without meeting.
 
 pub mod catalog;
 pub mod commands;
@@ -42,7 +48,7 @@ use crate::runtime::managed_http::{self, Endpoint, ManagedHttp, PLACEHOLDER_BASE
 use crate::runtime::runners::{self, HttpRunner, Runner};
 use crate::runtime::{RuntimeContext, SharedRuntime};
 
-use catalog::{ENGINE, MODELS};
+use catalog::{EngineKind, ENGINE, MLX_ENGINE, MODELS};
 use install::{InstallError, Layout};
 use machine::{Choice, Machine};
 use selection::{Chosen, HubPin, Kind, Paused, Selection, Stamp};
@@ -60,7 +66,10 @@ pub type SharedLocalModel = Arc<LocalModel>;
 
 pub struct LocalModel {
     layout: Layout,
+    /// `llama-server`'s.
     supervisor: Arc<Supervisor>,
+    /// The MLX engine's.
+    mlx: Arc<Supervisor>,
     job: Mutex<Job>,
     cancel: AtomicBool,
     chosen: Mutex<Chosen>,
@@ -118,6 +127,8 @@ pub struct Status {
     pub ram_bytes: u64,
     pub free_disk_bytes: Option<u64>,
     pub engine: EngineView,
+    /// The MLX engine, on a computer that can run it.
+    pub mlx_engine: Option<EngineView>,
     pub models: Vec<ModelView>,
     pub selected: Option<SelectedView>,
     /// This app's one downloaded file, in the shared `models/` folder.
@@ -234,6 +245,7 @@ impl LocalModel {
         LocalModel {
             layout,
             supervisor: Arc::new(Supervisor::new()),
+            mlx: Arc::new(Supervisor::new()),
             job: Mutex::default(),
             cancel: AtomicBool::new(false),
             chosen: Mutex::new(chosen),
@@ -241,6 +253,20 @@ impl LocalModel {
             hub: Mutex::default(),
             hub_fetch: tokio::sync::Mutex::new(()),
         }
+    }
+
+    /// The supervisor of `kind`'s server.
+    fn server(&self, kind: EngineKind) -> &Arc<Supervisor> {
+        match kind {
+            EngineKind::Llama => &self.supervisor,
+            EngineKind::Mlx => &self.mlx,
+        }
+    }
+
+    /// Both supervisors' servers stopped.
+    async fn stop_both(&self) {
+        self.supervisor.stop().await;
+        self.mlx.stop().await;
     }
 
     fn job(&self) -> MutexGuard<'_, Job> {
@@ -310,7 +336,9 @@ impl LocalModel {
             missing: self.missing(s),
         });
         let engine_installed = self.layout.engine_installed();
-        let ready = engine_installed && selected.as_ref().is_some_and(|s| !s.missing);
+        let kind = chosen.selected.as_ref().map_or(EngineKind::Llama, Selection::engine);
+        let selected_engine = catalog::engine(kind).is_some_and(|e| self.layout.engine_installed_of(e));
+        let ready = selected_engine && selected.as_ref().is_some_and(|s| !s.missing);
         let (progress, failure, downloading) = {
             let job = self.job();
             (job.progress, job.failure.clone(), job.busy && !job.trial)
@@ -323,7 +351,7 @@ impl LocalModel {
             kind: p.target.kind,
         });
         // A download that failed does not hide a server that works.
-        let phase = match (reason, progress, self.supervisor.state(), failure) {
+        let phase = match (reason, progress, self.server(kind).state(), failure) {
             (Some(_), ..) => Phase::Unsupported,
             (_, Some(p), ..) => Phase::Downloading { what: p.what, received: p.received, total: p.total },
             (_, _, State::Failed(message), _) => Phase::Failed { message },
@@ -339,6 +367,7 @@ impl LocalModel {
             ram_bytes: machine.ram,
             free_disk_bytes: machine::free_disk(self.layout.shared_root()),
             engine: EngineView { tag: ENGINE.tag, license: ENGINE.license, installed: engine_installed },
+            mlx_engine: catalog::engine(EngineKind::Mlx).map(|e| EngineView { tag: e.tag, license: e.license, installed: self.layout.engine_installed_of(e) }),
             models: MODELS
                 .iter()
                 .map(|m| ModelView {
@@ -391,6 +420,7 @@ impl LocalModel {
                 stamp: None,
                 hub: Some(HubPin { repo: m.repo.clone(), commit: m.commit.clone(), sha256: m.sha256.clone(), license: m.license.clone() }),
                 source: m.repo.clone(),
+                ollama: None,
             };
             Target { selection, fetch: Fetch { url: hub::file_url(&m.repo, &m.commit, &m.file), bytes: m.bytes, sha256: m.sha256.clone() }, remote: Some(m.file.clone()) }
         } else {
@@ -433,13 +463,14 @@ impl LocalModel {
     /// completes at the next launch.
     async fn download(&self, ctx: &dyn RuntimeContext, target: &Selection, engine: &Fetch, file: &Fetch) -> Result<(), InstallError> {
         let client = crate::download::client()?;
-        install::engine(&client, &engine.pin(), &self.layout, &self.cancel, &mut self.report(What::Engine)).await?;
+        install::engine(&client, &ENGINE, &engine.pin(), &self.layout, &self.cancel, &mut self.report(What::Engine)).await?;
         let name = target.file.as_deref().ok_or_else(|| InstallError::Failed("파일 이름이 없습니다".into()))?;
         let before = self.chosen().selected.as_ref().map(|s| s.alias.clone());
         install::model(&client, &file.pin(), &self.layout, name, &self.cancel, &mut self.report(What::Model)).await?;
+        // The MLX engine's model too, when that was the selection.
         let _block = match before {
             Some(alias) if alias == target.alias => None,
-            _ => Some(self.supervisor.block().await),
+            _ => Some((self.supervisor.block().await, self.mlx.block().await)),
         };
         self.update(|c| {
             c.selected = Some(target.clone());
@@ -527,7 +558,10 @@ impl LocalModel {
         };
         Ok(Selection {
             kind: Kind::Found,
-            alias: selection::found_alias(&found.path),
+            alias: match &found.ollama {
+                Some(o) => selection::ollama_alias(&o.name, &found.path),
+                None => selection::found_alias(&found.path),
+            },
             label: found.label.clone(),
             path: Some(found.path.clone()),
             file: None,
@@ -537,21 +571,23 @@ impl LocalModel {
             stamp: Some(found.stamp),
             hub: None,
             source: found.source.name().into(),
+            ollama: found.ollama.clone(),
         })
     }
 
     /// `localmodel_use`'s work: takes the job, fetches the engine when it is missing, and starts
     /// `candidate` in the background. Only a healthy server makes it the selection.
     pub fn start_use(self: &Arc<Self>, ctx: SharedRuntime, candidate: Selection) -> Result<(), IpcError> {
-        let engine_missing = !self.layout.engine_installed();
-        self.claim(engine_missing.then_some(Progress { what: What::Engine, received: 0, total: ENGINE.bytes }), true)?;
+        let engine = catalog::engine(candidate.engine()).ok_or_else(|| refused("UNSUPPORTED", "이 컴퓨터에서는 이 모델을 돌리는 엔진을 쓸 수 없습니다."))?;
+        let engine_missing = !self.layout.engine_installed_of(engine);
+        self.claim(engine_missing.then_some(Progress { what: What::Engine, received: 0, total: engine.bytes }), true)?;
         let this = Arc::clone(self);
         tauri::async_runtime::spawn(async move {
             let mut claimed = Claimed { state: &this, failure: None };
             let engine = async {
                 if engine_missing {
                     let client = crate::download::client()?;
-                    install::engine(&client, &ENGINE.pin(), &this.layout, &this.cancel, &mut this.report(What::Engine)).await?;
+                    install::engine(&client, engine, &engine.pin(), &this.layout, &this.cancel, &mut this.report(What::Engine)).await?;
                     this.job().progress = None;
                 }
                 Ok::<(), InstallError>(())
@@ -569,16 +605,18 @@ impl LocalModel {
     /// and it keeps running. Not: it is stopped, and the previous selection stays.
     async fn trial(&self, ctx: &dyn RuntimeContext, mut candidate: Selection) -> Result<(), String> {
         let spec = self.spec(&candidate).await?;
-        self.supervisor.stop().await;
-        let started = self.supervisor.ensure(&spec).await;
-        candidate.tools = self.supervisor.loaded().filter(|(alias, _)| *alias == candidate.alias).map(|(_, tools)| tools);
+        // Whichever engine ran the last model, its memory is given back first.
+        self.stop_both().await;
+        let server = self.server(candidate.engine());
+        let started = server.ensure(&spec).await;
+        candidate.tools = server.loaded().filter(|(alias, _)| *alias == candidate.alias).map(|(_, tools)| tools);
         let kept = match started {
             Ok(_) if candidate.tools.is_none() => Err("서버를 띄우지 못했습니다".to_string()),
             Ok(_) => write_record(ctx, &candidate.alias, &candidate.label).await,
             Err(message) => Err(message),
         };
         if let Err(message) = kept {
-            self.supervisor.stop().await;
+            server.stop().await;
             return Err(message);
         }
         self.update(|c| {
@@ -598,7 +636,7 @@ impl LocalModel {
     pub async fn remove(&self, ctx: &dyn RuntimeContext) -> Result<(), IpcError> {
         self.claim(None, false)?;
         let _claimed = Claimed { state: self, failure: None };
-        let _block = self.supervisor.block().await;
+        let _block = (self.supervisor.block().await, self.mlx.block().await);
         let result = async {
             let found = self.chosen().selected.as_ref().is_some_and(|s| !s.is_ours());
             if found {
@@ -615,7 +653,7 @@ impl LocalModel {
 
     /// Stops the server and clears a failure — the server's, and the last job's.
     pub async fn stop(&self) {
-        self.supervisor.stop().await;
+        self.stop_both().await;
         let mut job = self.job();
         if !job.busy {
             job.failure = None;
@@ -715,6 +753,9 @@ impl LocalModel {
     /// (same inode, size and time, opened without following a link or waiting on a FIFO) with a
     /// GGUF magic.
     fn spec_for(layout: &Layout, sel: &Selection) -> Result<Spec, String> {
+        if let Some(ollama) = &sel.ollama {
+            return Self::mlx_spec_for(layout, sel, ollama);
+        }
         if !layout.engine_installed() {
             return Err("내장 모델의 엔진이 설치되어 있지 않습니다".into());
         }
@@ -743,6 +784,7 @@ impl LocalModel {
             }
         };
         Ok(Spec {
+            engine: EngineKind::Llama,
             program: layout.engine_bin(),
             dir: layout.engine_home(),
             model,
@@ -751,12 +793,43 @@ impl LocalModel {
             pidfile: layout.pidfile(),
             run_dir: layout.run_dir(),
             home,
+            store: None,
+            served: None,
+        })
+    }
+
+    /// How an Ollama MLX model is launched: on the MLX engine, its manifest still the regular file
+    /// it was (same inode, size and time) inside the store it was found in.
+    fn mlx_spec_for(layout: &Layout, sel: &Selection, ollama: &selection::OllamaRef) -> Result<Spec, String> {
+        let engine = catalog::engine(EngineKind::Mlx).ok_or("이 컴퓨터에서는 MLX 엔진을 쓸 수 없습니다")?;
+        if !layout.engine_installed_of(engine) {
+            return Err("MLX 엔진이 설치되어 있지 않습니다".into());
+        }
+        let home = found::home().ok_or("홈 폴더를 찾지 못해 내장 모델을 가두지 못합니다")?;
+        let path = sel.path.as_ref().ok_or(GONE)?;
+        let in_store = ollama.store.canonicalize().ok().as_ref() == Some(&ollama.store) && path.starts_with(&ollama.store);
+        let opened = (in_store && path.canonicalize().ok().as_ref() == Some(path)).then(|| gguf::open_regular(path).ok()).flatten();
+        if !opened.is_some_and(|(_, md)| Some(Stamp::of(&md)) == sel.stamp) {
+            return Err(GONE.into());
+        }
+        Ok(Spec {
+            engine: EngineKind::Mlx,
+            program: layout.engine_bin_of(engine),
+            dir: layout.engine_home_of(engine),
+            model: path.clone(),
+            alias: sel.alias.clone(),
+            ctx_size: sel.ctx,
+            pidfile: layout.pidfile_of(EngineKind::Mlx),
+            run_dir: layout.run_dir_of(EngineKind::Mlx),
+            home,
+            store: Some(ollama.store.clone()),
+            served: Some(ollama.name.clone()),
         })
     }
 
     /// What the running server said of tools, into the selection.
-    fn learn(&self, alias: &str) {
-        let Some((loaded, tools)) = self.supervisor.loaded().filter(|(a, _)| a == alias) else { return };
+    fn learn(&self, kind: EngineKind, alias: &str) {
+        let Some((loaded, tools)) = self.server(kind).loaded().filter(|(a, _)| a == alias) else { return };
         if self.chosen().selected.as_ref().is_some_and(|s| s.alias == loaded && s.tools == Some(tools)) {
             return;
         }
@@ -789,8 +862,8 @@ impl ManagedHttp for LocalModel {
             }
             let selected = self.chosen().selected.clone().ok_or("내장 모델이 설치되어 있지 않습니다")?;
             let spec = self.spec(&selected).await?;
-            let up = self.supervisor.ensure(&spec).await?;
-            self.learn(&selected.alias);
+            let up = self.server(selected.engine()).ensure(&spec).await?;
+            self.learn(selected.engine(), &selected.alias);
             Ok(up)
         })
     }
@@ -799,7 +872,7 @@ impl ManagedHttp for LocalModel {
     /// name a turn sends: a conversation that names another model is still served by this one.
     fn takes_tools(&self, _model: &str) -> bool {
         let Some(selected) = self.chosen().selected.clone() else { return false };
-        match self.supervisor.loaded() {
+        match self.server(selected.engine()).loaded() {
             Some((alias, tools)) if alias == selected.alias => tools,
             _ => selected.takes_tools().unwrap_or(false),
         }
@@ -881,6 +954,7 @@ pub fn setup(app: &AppHandle) {
     let layout = Layout::new(shared, own, &app.config().identifier);
     // Before the engine may move: a server left from an earlier run may run the old one.
     server::cleanup_orphan(&layout.pidfile(), &layout.old_engine_bin().unwrap_or_else(|| layout.engine_bin()));
+    server::cleanup_orphan(&layout.pidfile_of(EngineKind::Mlx), &layout.engine_bin_of(&MLX_ENGINE));
     install::migrate(&layout);
     let state: SharedLocalModel = Arc::new(LocalModel::new(layout));
     managed_http::register(RUNNER_TYPE, state.clone());
@@ -1389,7 +1463,7 @@ mod tests {
         assert_eq!(
             shown["entries"][0],
             serde_json::json!({ "id": list.entries[0].id, "label": "Some-Model-Q4_K_M", "source": "picked", "bytes": before.0,
-                "usable": true, "reason": null, "ctx": 8192, "quant": "Q4_K_M" })
+                "usable": true, "reason": null, "ctx": 8192, "quant": "Q4_K_M", "engine": "llama" })
         );
         assert!(!shown.to_string().contains(store.path().to_str().unwrap()));
         assert_eq!(state.pick_file(ctx.clone(), 16 * GIB).await.unwrap().entries.len(), 1, "a cancelled dialog changes nothing");

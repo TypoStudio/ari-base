@@ -533,6 +533,7 @@ mod tests {
             models: vec![],
             account: None,
             socket: None,
+            served_model: None,
         })
     }
 
@@ -624,6 +625,7 @@ mod tests {
             models: vec![],
             account: None,
             socket: None,
+            served_model: None,
         }
     }
 

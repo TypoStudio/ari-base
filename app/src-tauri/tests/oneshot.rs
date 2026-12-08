@@ -511,6 +511,7 @@ mod http {
                     models: vec![],
                     account: None,
                     socket: None,
+                    served_model: None,
                 })],
             )
             .await
@@ -626,7 +627,7 @@ mod http {
         struct Live(String);
         impl ManagedHttp for Live {
             fn resolve(&self) -> futures::future::BoxFuture<'_, Result<Endpoint, String>> {
-                Box::pin(async { Ok(Endpoint { base_url: self.0.clone(), api_key: Some("live-key-123".into()), socket: None }) })
+                Box::pin(async { Ok(Endpoint { base_url: self.0.clone(), api_key: Some("live-key-123".into()), socket: None, model: None }) })
             }
             fn takes_tools(&self, _model: &str) -> bool {
                 false
@@ -645,6 +646,7 @@ mod http {
             models: vec![],
             account: None,
             socket: None,
+            served_model: None,
         });
         runners::save(http.ctx.as_ref(), std::slice::from_ref(&record)).await.expect("the module's record");
 
@@ -683,6 +685,7 @@ mod http {
                 models: models.iter().map(|m| m.to_string()).collect(),
                 account: None,
                 socket: None,
+                served_model: None,
             })
         };
 
@@ -842,6 +845,7 @@ mod http {
                 models: vec![],
                 account: Some(AccountOptions { managed: false, tools: Some(Tools::On), max_output_tokens: None, prices: Default::default(), ..Default::default() }),
                 socket: None,
+                served_model: None,
             })],
         )
         .await
@@ -1185,6 +1189,7 @@ mod unrestricted {
                 models: vec![],
                 account: None,
                 socket: None,
+                served_model: None,
             })],
         )
         .await
@@ -1217,6 +1222,7 @@ mod unrestricted {
                 models: vec![],
                 account: None,
                 socket: None,
+                served_model: None,
             })],
         )
         .await
@@ -1338,6 +1344,7 @@ mod unrestricted {
                     models: vec!["m".into()],
                     account: None,
                     socket: None,
+                    served_model: None,
                 }),
             ],
         )
