@@ -163,6 +163,24 @@ mod tests {
         assert!(crate::runtime::probe::http_models(&orphan).await.is_err());
     }
 
+    /// `runners.models` of a managed runner answers the models its record lists, and starts
+    /// nothing; one whose module is not here answers nothing, as any HTTP runner does.
+    #[tokio::test]
+    async fn the_models_of_a_managed_runner_are_its_records() {
+        use crate::runtime::test_ctx::InMemoryRuntimeContext;
+        let source = fake("test-managed-models", "http://127.0.0.1:4242/v1");
+        let mut managed = record("test-managed-models");
+        managed.models = vec!["a".into(), "b".into()];
+        let mut orphan = record("test-managed-models-orphan");
+        orphan.id = "rnr_orphan".into();
+        orphan.models = vec!["c".into()];
+        let ctx = InMemoryRuntimeContext::new();
+        runners::save(&ctx, &[Runner::Http(managed), Runner::Http(orphan)]).await.unwrap();
+        assert_eq!(runners::models_of(&ctx, "rnr_managed").await.unwrap(), ["a", "b"]);
+        assert_eq!(source.resolved.load(Ordering::SeqCst), 0, "nothing started");
+        assert!(runners::models_of(&ctx, "rnr_orphan").await.unwrap().is_empty());
+    }
+
     /// The socket is set by `live` only: a page's runner cannot carry one in, and neither the
     /// stored file nor a projection holds one.
     #[tokio::test]

@@ -286,7 +286,7 @@ means "keep the stored value").
   `secret_store_unavailable` — and **all three write nothing**. In `update`, omitting `apiKey` or sending an `env` value as
   an empty string keeps the stored value. A `runnerId` that does not exist gives `runner_not_found`.
 - The response of `runners.test` is `{ ok, message }`, and `message` is **a sentence the app wrote**.
-- The response of `runners.models` is `{ models }`.
+- The response of `runners.models` is `{ models }`: what codex and antigravity list, the models a runner the app runs itself lists in its record (the built-in model's added models — its address is a placeholder a page cannot ask), and an empty list for every other runner.
 - `runners.ask` asks once and receives an answer, without a conversation — it runs once with no tools, in a dedicated temporary folder, with a 240-second limit,
   and deletes the folder when it ends. The response is `{ text, truncated?, usage? }` — the answer is cut at 1 MiB and marked `truncated: true`.
   If `runnerId` is omitted, the role default is used (`roles.work`, else `roles.chat`, else `defaultRunnerId`), and if all three are

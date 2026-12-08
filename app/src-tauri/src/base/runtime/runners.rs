@@ -2006,7 +2006,8 @@ fn spec_account(
 /// that a settings dialog does not look hung.
 const MODEL_QUERY_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(25);
 
-/// What models this runner can be asked for (RLY-5-74).
+/// What models this runner can be asked for (RLY-5-74). A server the app runs answers the models its
+/// record lists.
 ///
 /// Only codex can answer today: `codex app-server` speaks `model/list`, which is the catalogue its
 /// own picker shows for the account it is logged in as. Every other CLI takes `--model <name>` and
@@ -2019,9 +2020,13 @@ const MODEL_QUERY_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(
 /// whatever is first on PATH.
 pub async fn models_of(ctx: &dyn RuntimeContext, id: &str) -> Result<Vec<String>, RunnerError> {
     let runner = find(ctx, id).await?;
-    let Runner::Cli(cli) = &runner else {
-        // An HTTP runner's models come from its endpoint, which `runners.probe` already reads.
-        return Ok(Vec::new());
+    let cli = match &runner {
+        Runner::Cli(cli) => cli,
+        // A server the app runs (`managed_http`, the built-in model): its record lists what it
+        // serves, kept by the module — the placeholder address has nothing a page could ask.
+        Runner::Http(h) if super::managed_http::is_managed(&runner) => return Ok(h.models.clone()),
+        // Any other HTTP runner's models come from its endpoint, which `runners.probe` already reads.
+        Runner::Http(_) => return Ok(Vec::new()),
     };
     let ask = match cli.r#type.as_str() {
         "codex" => ask_codex_models(cli),
