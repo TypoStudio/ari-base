@@ -63,6 +63,8 @@ export type UiUpdateState =
 
 export interface UpdateStatusView {
   appVersion: string
+  /** Which build of that version, shown beside it. */
+  buildId: string | null
   uiBuild: number
   /** Whether the screens on show came from a downloaded bundle rather than the executable. */
   uiDownloaded: boolean

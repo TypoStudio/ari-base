@@ -93,6 +93,7 @@ export function createFakeApi(
   }
   let updates: UpdateStatusView = {
     appVersion: '0.0.0',
+    buildId: 'preview',
     uiBuild: 0,
     uiDownloaded: false,
     checking: false,

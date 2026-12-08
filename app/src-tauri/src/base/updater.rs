@@ -314,6 +314,8 @@ impl UpdateStatusStore {
 #[serde(rename_all = "camelCase")]
 pub struct UpdateStatusView {
     pub app_version: String,
+    /// Which build of that version (`tray::build_id`), shown beside it.
+    pub build_id: Option<String>,
     pub ui_build: u64,
     /// Whether the screens on show came from a downloaded bundle rather than the executable.
     pub ui_downloaded: bool,
@@ -325,6 +327,7 @@ pub fn status_view(app: &AppHandle) -> UpdateStatusView {
     let (ui_build, ui_downloaded) = crate::ui_update::running(app);
     UpdateStatusView {
         app_version: app.package_info().version.to_string(),
+        build_id: crate::tray::build_id().map(str::to_string),
         ui_build,
         ui_downloaded,
         progress: app.state::<UpdateStatusStore>().read(),
@@ -859,6 +862,7 @@ mod tests {
     fn the_status_view_uses_the_screens_field_names() {
         let view = UpdateStatusView {
             app_version: "0.3.0".into(),
+            build_id: Some("251208.1545.56859b4".into()),
             ui_build: 2,
             ui_downloaded: true,
             progress: UpdateProgress { ui: UiUpdate::Ready { build: 3 }, ..Default::default() },
@@ -866,7 +870,7 @@ mod tests {
         assert_eq!(
             serde_json::to_value(&view).unwrap(),
             serde_json::json!({
-                "appVersion": "0.3.0", "uiBuild": 2, "uiDownloaded": true,
+                "appVersion": "0.3.0", "buildId": "251208.1545.56859b4", "uiBuild": 2, "uiDownloaded": true,
                 "checking": false, "checkedAt": null,
                 "app": { "state": "notChecked" }, "ui": { "state": "ready", "build": 3 },
             })

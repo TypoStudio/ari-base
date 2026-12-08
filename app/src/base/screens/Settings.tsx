@@ -143,7 +143,7 @@ function GeneralForm({ api, initial }: { api: AppApi; initial: SettingsView }) {
           )}
         </div>
       </Card>
-      <About api={api} version={value.appVersion} />
+      <About api={api} version={withBuild(value.appVersion, value.buildId)} />
     </div>
   )
 }
@@ -173,6 +173,11 @@ function GitHubMark() {
     </svg>
   )
 }
+/** The version with the build it is (`251208.1545.56859b4`): two builds of one version tell apart. */
+function withBuild(version: string, build: string | null | undefined) {
+  return build ? `${version} (${build})` : version
+}
+
 function About({ api, version }: { api: AppApi; version: string }) {
   const w = useWords()
   const [shown, setShown] = useState<'terms' | 'license' | null>(null)
@@ -1183,7 +1188,7 @@ function Updates({ api }: { api: AppApi }) {
         <Card>
           <div className="stack">
             <SectionTitle icon={Download}>{w('앱 업데이트', 'App update')}</SectionTitle>
-            <Text>{w('현재 버전', 'Current version')} {v.appVersion}</Text>
+            <Text>{w('현재 버전', 'Current version')} {withBuild(v.appVersion, v.buildId)}</Text>
             <Text role="status">{status}</Text>
             {v.checkedAt && <Text type="supporting">{new Date(v.checkedAt).toLocaleString(lang)}</Text>}
             <ErrorNotice error={v.app.state === 'failed' ? v.app.error : v.ui.state === 'failed' ? v.ui.error : null} />

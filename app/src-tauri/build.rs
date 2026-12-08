@@ -471,13 +471,20 @@ fn standalone_floor() {
 /// "is the app I am looking at the one I just built" has been an open question all through this
 /// work — twice a fix looked broken because the old bundle was still running.
 ///
-/// The value comes from `RELAY_BUILD_ID` when a build script or CI sets one, because only the
-/// caller knows *when* the build was started. Without it, git says what it can: the short commit
-/// and whether the tree had uncommitted changes. With neither, `unknown` — a guess dressed as a
-/// stamp would be worse than admitting it.
+/// The value comes from `RELAY_BUILD_ID` when a build script or CI sets one. Without it, the local
+/// time of the build and what git says: `<yyMMdd>.<HHmm>.<short commit>`, with `-dirty` when the
+/// tree had uncommitted changes. With no git either, `unknown` — a guess dressed as a stamp would be
+/// worse than admitting it.
+///
+/// Stamped again whenever git's HEAD, the branch it points at or the index changes — a commit, a
+/// checkout, a staged or (through `git status` refreshing the index) an edited file — so a stamp
+/// never outlives the commit it names.
 fn stamp_build() {
     // A changed value is a changed binary, so cargo has to look at it every time.
     println!("cargo:rerun-if-env-changed=RELAY_BUILD_ID");
+    for path in git_files() {
+        println!("cargo:rerun-if-changed={path}");
+    }
     let id = std::env::var("RELAY_BUILD_ID")
         .ok()
         .map(|id| id.trim().to_string())
@@ -487,11 +494,34 @@ fn stamp_build() {
     println!("cargo:rustc-env=RELAY_BUILD_ID={id}");
 }
 
-/// `<short sha>` or `<short sha>-dirty`, or `None` outside a checkout.
+/// `<yyMMdd>.<HHmm>.<short sha>`, `-dirty` added for a changed tree; `None` outside a checkout.
 fn git_stamp() -> Option<String> {
     let sha = run(&["rev-parse", "--short", "HEAD"])?;
     let dirty = run(&["status", "--porcelain"]).is_some_and(|out| !out.is_empty());
-    Some(if dirty { format!("{sha}-dirty") } else { sha })
+    let when = std::process::Command::new("date")
+        .arg("+%y%m%d.%H%M")
+        .output()
+        .ok()
+        .filter(|out| out.status.success())
+        .map(|out| String::from_utf8_lossy(&out.stdout).trim().to_string())
+        .filter(|s| !s.is_empty());
+    let id = match when {
+        Some(when) => format!("{when}.{sha}"),
+        None => sha,
+    };
+    Some(if dirty { format!("{id}-dirty") } else { id })
+}
+
+/// The files of git's that say which commit is checked out and what is staged.
+fn git_files() -> Vec<String> {
+    let mut paths = Vec::new();
+    for name in ["HEAD", "index", "packed-refs"] {
+        paths.extend(run(&["rev-parse", "--path-format=absolute", "--git-path", name]));
+    }
+    if let Some(branch) = run(&["symbolic-ref", "-q", "HEAD"]) {
+        paths.extend(run(&["rev-parse", "--path-format=absolute", "--git-path", &branch]));
+    }
+    paths
 }
 
 fn run(args: &[&str]) -> Option<String> {
