@@ -732,7 +732,7 @@ impl RuntimeModelRunner {
         // The address and key it answers at now, for a server the app runs (`managed_http`) —
         // which may have to start first, so raced with the cancel too.
         let live = tokio::select! {
-            live = super::managed_http::live(runner) => live.map_err(|e| TurnFailure::new(reject::MODEL_ERROR, e))?,
+            live = super::managed_http::live(runner, model) => live.map_err(|e| TurnFailure::new(reject::MODEL_ERROR, e))?,
             () = cancel.cancelled() => return Ok(TurnDone { usage: None }),
         };
         let runner: &super::runners::HttpRunner = &live;

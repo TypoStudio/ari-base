@@ -136,6 +136,22 @@ export interface StandaloneRelease {
 
 export type LocalModelTools = 'yes' | 'no' | 'unknown'
 
+/** A model added to the built-in model. `missing`: its file is gone or changed. `server`: its own server, started by the first conversation that asks for it. */
+export interface LocalModelAdded {
+  kind: 'pinned' | 'found' | 'hub'
+  id: string
+  label: string
+  bytes: number
+  ctx: number
+  tools: LocalModelTools
+  source: string
+  missing: boolean
+  engine: 'llama' | 'mlx'
+  server: 'stopped' | 'starting' | 'running' | 'failed'
+  /** Why its server failed. */
+  failure: string | null
+}
+
 /** The built-in model (`localmodel_status`): what this computer can run, and where the download is. */
 export interface LocalModelStatus {
   supported: boolean
@@ -156,19 +172,10 @@ export interface LocalModelStatus {
     fits: boolean
     recommended: boolean
   }[]
-  /** The model in use. `missing`: its file is gone or changed. */
-  selected: {
-    kind: 'pinned' | 'found' | 'hub'
-    id: string
-    label: string
-    bytes: number
-    ctx: number
-    tools: LocalModelTools
-    source: string
-    missing: boolean
-  } | null
-  /** The one file this app keeps in its own folder. */
-  downloaded: { id: string; label: string; bytes: number } | null
+  /** The default model: the first added. */
+  selected: LocalModelAdded | null
+  /** Every model added, the default first. Each runs on a server of its own, as many at once as RAM holds. */
+  added: LocalModelAdded[]
   /** A download stopped part-way (kept across restarts), while none runs: `localModelDownload(id)` goes on from `received`. */
   paused: { id: string; label: string; received: number; total: number; kind: 'pinned' | 'hub' } | null
   phase:

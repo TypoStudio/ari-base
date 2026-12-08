@@ -391,19 +391,20 @@ function BuiltInModelCard({ api, action, otherBusy }: { api: AppApi; action: Ret
         )}
       </Text>
     )
-    const downloaded = v.downloaded && v.downloaded.id !== v.selected?.id ? v.downloaded : null
-    if (downloaded) {
+    // Another model added earlier whose file is there: made the default and used, with no download.
+    const other = v.added.find((a) => !a.missing && a.id !== v.selected?.id) ?? null
+    if (other) {
       return (
         <>
           {failed}
           {missing}
           <Text>
-            <strong>{`${downloaded.label} · ${gb(downloaded.bytes)}`}</strong>
+            <strong>{`${other.label} · ${gb(other.bytes)}`}</strong>
           </Text>
           <Text>{w('이 컴퓨터에 받아 둔 모델이 있습니다. 다시 받지 않고 바로 씁니다.', 'A model downloaded earlier is on this computer. It is used as it is, with no new download.')}</Text>
           {caveat}
           <div className="actions">
-            <Button variant="primary" label={w('받아 둔 모델 쓰기', 'Use the downloaded model')} isDisabled={disabled} onClick={() => apply(() => api.localModelUse(downloaded.id), true)} />
+            <Button variant="primary" label={w('받아 둔 모델 쓰기', 'Use the downloaded model')} isDisabled={disabled} onClick={() => apply(() => api.localModelUse(other.id), true)} />
           </div>
         </>
       )

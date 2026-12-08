@@ -78,6 +78,20 @@ pub fn fit_ctx(file_bytes: u64, ram_bytes: u64, model_ctx: Option<u64>) -> Optio
         .map(|c| c as u32)
 }
 
+/// What a model of `file_bytes` run at a context of `ctx` takes of RAM, by the rule of [`fit_ctx`]:
+/// the file and its KV cache.
+pub fn need(file_bytes: u64, ctx: u32) -> u64 {
+    file_bytes.saturating_add(ctx as u64 * (8 << 20) / 100)
+}
+
+/// What the models running at once may take together on a computer of `ram_bytes`: 70 % of RAM —
+/// 75 % from 36 GiB, about what Metal lets the GPU hold on such a Mac — less 1.5 GiB for the rest,
+/// as in [`fit_ctx`].
+pub fn budget(ram_bytes: u64) -> u64 {
+    let share = if ram_bytes >= 36 << 30 { 75 } else { 70 };
+    (ram_bytes / 100 * share).saturating_sub(3 << 29)
+}
+
 /// This computer.
 #[cfg(not(windows))]
 pub fn this() -> Machine {
@@ -204,6 +218,22 @@ mod tests {
         assert_eq!(fit_ctx(u64::MAX, u64::MAX, None), None, "no overflow");
         assert_eq!(fit_ctx(GIB, u64::MAX, Some(u64::MAX)), Some(16384));
         assert_eq!(fit_ctx(1, 0, None), None);
+    }
+
+    /// A model that fits alone fits the budget alone, by the same rule.
+    #[test]
+    fn what_fits_alone_fits_the_budget_for_models_at_once() {
+        let ram = 48 * GIB;
+        for bytes in [GIB, 14 * GIB, 20 * GIB, 30 * GIB] {
+            if let Some(ctx) = fit_ctx(bytes, ram, None) {
+                assert!(need(bytes, ctx) <= budget(ram), "{bytes}");
+            }
+        }
+        // Gemma 4 26B (13.4 GiB) and an Ollama 27B in MLX form (16.9 GiB), both at 16384.
+        let (gemma, qwen) = (need(14_439_363_584, 16384), need(18_175_000_000, 16384));
+        assert!(gemma + qwen <= budget(48 * GIB), "both at once at 48 GiB");
+        assert!(gemma + qwen > budget(32 * GIB), "not at 32 GiB");
+        assert_eq!((budget(0), need(u64::MAX, 16384)), (0, u64::MAX), "no overflow");
     }
 
     #[test]

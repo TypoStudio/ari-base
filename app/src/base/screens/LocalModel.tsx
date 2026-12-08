@@ -1,5 +1,6 @@
-// The built-in model's section of the settings window: what this computer
-// can run, the download the user agrees to by one click, and the model once it is installed.
+// The built-in model's section of the settings window: what this computer can run, the download the
+// user agrees to by one click, and the models added — as many as the user likes, each picked per
+// conversation, several running at once as memory allows.
 import { useEffect, useRef, useState, type ReactNode } from 'react'
 import { AlertDialog } from '@astryxdesign/core/AlertDialog'
 import { Badge } from '@astryxdesign/core/Badge'
@@ -11,7 +12,7 @@ import { SegmentedControl, SegmentedControlItem } from '@astryxdesign/core/Segme
 import { ProgressBar } from '@astryxdesign/core/ProgressBar'
 import { Text } from '@astryxdesign/core/Text'
 import { Cpu, FolderOpen, Globe, Pause, Play, RotateCcw, Search, Square, Trash2 } from 'lucide-react'
-import type { AppApi, LocalModelFound, LocalModelHub, LocalModelStatus } from '../platform/api'
+import type { AppApi, LocalModelAdded, LocalModelFound, LocalModelHub, LocalModelStatus } from '../platform/api'
 import { ErrorNotice, Loading, SectionTitle, useAction, useResource, useWords } from '../ui'
 
 const SMALL = { fontSize: 'var(--font-size-sm)' } as const
@@ -25,7 +26,7 @@ export function LocalModel({ api, onChanged }: { api: AppApi; onChanged?: () => 
   const resource = useResource(api.localModelStatus, poll)
   const action = useAction()
   const [tab, setTab] = useState<'recommended' | 'local' | 'hub'>('recommended')
-  const [removing, setRemoving] = useState(false)
+  const [removing, setRemoving] = useState<LocalModelAdded | null>(null)
   const [replacing, setReplacing] = useState<string | null>(null)
   const [discarding, setDiscarding] = useState(false)
   const [found, setFound] = useState<LocalModelFound | null>(null)
@@ -51,13 +52,13 @@ export function LocalModel({ api, onChanged }: { api: AppApi; onChanged?: () => 
     api.localModelHub(false).then(setHub, () => {})
   }, [api])
   const locked = action.busy || phase === 'downloading' || phase === 'starting'
-  const sel = v?.selected ?? null
+  const added = v?.added ?? []
+  const addedIds = new Set(added.map((a) => a.id))
   const download = (id: string) => void apply(() => api.localModelDownload(id))
-  // This app keeps one downloaded file, and one paused download: another model replaces them, so ask first.
+  // This app keeps one paused download: another model's download discards it, so ask first.
   const paused = v?.paused ?? null
-  const replaces = (id: string | null) => !!(v?.downloaded && v.downloaded.id !== id)
   const drops = (id: string | null) => !!(paused && paused.id !== id)
-  const askDownload = (id: string) => (replaces(id) || drops(id) ? setReplacing(id) : download(id))
+  const askDownload = (id: string) => (drops(id) ? setReplacing(id) : download(id))
   const load = (which: 'found' | 'hub', read: () => Promise<void>) =>
     action.run(async () => {
       setLoadingList(which)
@@ -70,16 +71,7 @@ export function LocalModel({ api, onChanged }: { api: AppApi; onChanged?: () => 
   const scan = () => load('found', async () => setFound(await api.localModelFound(true)))
   const pick = () => load('found', async () => setFound(await api.localModelPickFile()))
   const fetchHub = () => load('hub', async () => setHub(await api.localModelHub(true)))
-  const ours = sel?.kind !== 'found'
-  const remove = (
-    <Button
-      label={ours ? w('지우기', 'Remove') : w('잊기', 'Forget')}
-      icon={<Icon icon={Trash2} />}
-      size="sm" style={SMALL}
-      isDisabled={action.busy || phase === 'starting'}
-      onClick={() => setRemoving(true)}
-    />
-  )
+  const ours = removing?.kind !== 'found'
   // Where a model comes from, readable: the built-in list, a store, or a Hugging Face repo.
   const sourceName = (kind: string, source: string) =>
     kind === 'pinned'
@@ -117,11 +109,10 @@ export function LocalModel({ api, onChanged }: { api: AppApi; onChanged?: () => 
     not_gguf: w('AI 모델 파일이 아닙니다.', 'Not an AI model file.'),
   }
   const hubLoaded = hub != null && (hub.fetchedAt != null || hub.failure != null)
-  const inUse = <Text type="supporting">{w('사용 중', 'In use')}</Text>
-  // A file this app downloaded earlier is used again in place, without another download.
-  const downloadedId = v?.downloaded?.id
-  const reuse = (id: string) => (
-    <Button label={w('사용', 'Use')} size="sm" style={SMALL} isDisabled={locked} onClick={() => void apply(() => api.localModelUse(id))} />
+  const isAdded = <Text type="supporting">{w('추가됨', 'Added')}</Text>
+  // A found model is tried, and added once it runs.
+  const add = (id: string) => (
+    <Button label={w('추가', 'Add')} size="sm" style={SMALL} isDisabled={locked} onClick={() => void apply(() => api.localModelUse(id))} />
   )
   const resume = (id: string, primary?: boolean) => (
     <Button
@@ -134,21 +125,20 @@ export function LocalModel({ api, onChanged }: { api: AppApi; onChanged?: () => 
     />
   )
   const getButton = (id: string, primary?: boolean) =>
-    paused?.id === id ? (
+    addedIds.has(id) ? (
+      isAdded
+    ) : paused?.id === id ? (
       resume(id, primary)
-    ) : downloadedId === id ? (
-      reuse(id)
     ) : (
       <Button label={w('내려받기', 'Download')} size="sm" style={SMALL} variant={primary ? 'primary' : undefined} isDisabled={locked} onClick={() => askDownload(id)} />
     )
-  const listedIds = new Set([...(v?.models ?? []).map((m) => m.id), ...(hub?.entries ?? []).map((m) => m.id)])
-  const orphan = v?.downloaded && sel?.id !== v.downloaded.id && !listedIds.has(v.downloaded.id) ? v.downloaded : null
-  const stateBadge =
-    v && v.phase.state !== 'failed' && sel && !sel.missing ? (
-      <Badge
-        variant={v.phase.state === 'running' ? 'success' : 'neutral'}
-        label={v.phase.state === 'running' ? w('실행 중', 'Running') : v.phase.state === 'starting' ? w('시작 중', 'Starting') : w('준비됨', 'Ready')}
-      />
+  const serverBadge = (a: LocalModelAdded) =>
+    a.missing ? null : a.server === 'running' ? (
+      <Badge variant="success" label={w('실행 중', 'Running')} />
+    ) : a.server === 'starting' ? (
+      <Badge variant="neutral" label={w('시작 중', 'Starting')} />
+    ) : a.server === 'failed' ? (
+      <Badge variant="error" label={w('멈춤', 'Stopped')} />
     ) : null
 
   const usable = !!v && v.supported && phase !== 'unsupported'
@@ -176,7 +166,7 @@ export function LocalModel({ api, onChanged }: { api: AppApi; onChanged?: () => 
                 badge={m.recommended && m.fits ? <Badge variant="blue" label={w('추천', 'Recommended')} /> : null}
                 bytes={m.bytes}
                 remark={!m.fits && w('너무 큼', 'Too large')}
-                action={m.fits && (sel?.id === m.id ? inUse : getButton(m.id, m.recommended))}
+                action={m.fits && getButton(m.id, m.recommended && added.length === 0)}
               />
             ))}
           </div>
@@ -220,7 +210,7 @@ export function LocalModel({ api, onChanged }: { api: AppApi; onChanged?: () => 
                   hint={m.quant}
                   bytes={m.bytes}
                   remark={!m.usable && m.reason && (unusable[m.reason] ?? m.reason)}
-                  action={m.usable && (sel?.id === m.id ? inUse : reuse(m.id))}
+                  action={m.usable && (addedIds.has(m.id) ? isAdded : add(m.id))}
                 />
               ))}
             </div>
@@ -262,7 +252,7 @@ export function LocalModel({ api, onChanged }: { api: AppApi; onChanged?: () => 
                   byline={m.publisher}
                   hint={m.quant}
                   bytes={m.bytes}
-                  action={sel?.id === m.id ? inUse : getButton(m.id)}
+                  action={getButton(m.id)}
                 />
               ))}
             </div>
@@ -314,8 +304,8 @@ export function LocalModel({ api, onChanged }: { api: AppApi; onChanged?: () => 
           <SectionTitle icon={Cpu} level={3}>{w('내장 모델', 'Built-in model')}</SectionTitle>
           <Text type="supporting">
             {w(
-              '인터넷 없이 이 컴퓨터 안에서 도는 AI 입니다. 한 번 내려받으면 계속 쓸 수 있고, 대화 내용이 밖으로 나가지 않습니다. 받은 모델은 위 AI 에이전트 목록에 나타납니다.',
-              'An AI that runs inside this computer, with no internet needed once it is downloaded. What you say never leaves this computer. A downloaded model appears in the AI agent list above.',
+              '인터넷 없이 이 컴퓨터 안에서 도는 AI 입니다. 한 번 내려받으면 계속 쓸 수 있고, 대화 내용이 밖으로 나가지 않습니다. 모델은 여러 개 추가할 수 있고, 위 AI 에이전트 목록에 나타납니다.',
+              'An AI that runs inside this computer, with no internet needed once it is downloaded. What you say never leaves this computer. You can add several models; they appear in the AI agent list above.',
             )}
           </Text>
         </div>
@@ -371,80 +361,82 @@ export function LocalModel({ api, onChanged }: { api: AppApi; onChanged?: () => 
                 </div>
               </div>
             )}
-            {(sel || orphan || v.phase.state === 'failed') && (
-              <div className="aui-list lm-current">
-                {sel && (
-                  <div className="aui-item">
-                    <div className="aui-item-main">
-                      <div className="aui-item-title">
-                        <Text weight="semibold">{sel.label}</Text>
-                        {stateBadge}
-                        {toolsBadge(sel.tools)}
+            {added.length > 0 && (
+              <>
+                <Text type="supporting">
+                  {w(
+                    '추가한 모델은 AI 에이전트 목록의 "내장 모델"에 모두 나오고, 대화마다 골라 쓸 수 있습니다. RAM이 허락하는 만큼 여러 모델이 함께 돌고, 모자라면 가장 오래 안 쓴 모델부터 멈춥니다. 맨 위가 기본 모델입니다.',
+                    'Every model added shows under "Built-in model" in the AI agent list, and each conversation can pick one. As many run at once as memory allows; when it runs short, the one used longest ago stops first. The top one is the default.',
+                  )}
+                </Text>
+                <div className="aui-list lm-current">
+                  {added.map((a, i) => (
+                    <div key={a.id} className="aui-item" role="group" aria-label={a.label}>
+                      <div className="aui-item-main">
+                        <div className="aui-item-title">
+                          <Text weight="semibold">{a.label}</Text>
+                          {i === 0 && <Badge variant="blue" label={w('기본', 'Default')} />}
+                          {serverBadge(a)}
+                          {toolsBadge(a.tools)}
+                        </div>
+                        <div className="aui-item-meta">
+                          <span>{gb(a.bytes)}</span>
+                          <span>{a.engine === 'mlx' ? `${sourceName(a.kind, a.source)} · MLX` : sourceName(a.kind, a.source)}</span>
+                        </div>
+                        {a.missing && (
+                          <Text role="status">
+                            {w(
+                              '파일이 없어졌거나 바뀌었습니다. 이 앱에서 잊고 다시 추가하십시오.',
+                              'The file is gone or has changed. Forget it here and add it again.',
+                            )}
+                          </Text>
+                        )}
+                        {a.failure && <Text role="status">{a.failure}</Text>}
                       </div>
-                      <div className="aui-item-meta">
-                        <span>{gb(sel.bytes)}</span>
-                        <span>{sourceName(sel.kind, sel.source)}</span>
-                      </div>
-                      {sel.missing && (
-                        <Text role="status">
-                          {w(
-                            '파일이 없어졌거나 바뀌었습니다. 이 앱에서 잊고 다른 모델을 고르십시오.',
-                            'The file is gone or has changed. Forget it here and pick another model.',
-                          )}
-                        </Text>
-                      )}
-                    </div>
-                    <div className="aui-item-side">
-                      {v.phase.state === 'failed' && (
+                      <div className="aui-item-side">
+                        {i > 0 && !a.missing && (
+                          <Button
+                            label={w('기본으로', 'Make default')}
+                            size="sm" style={SMALL}
+                            isDisabled={locked}
+                            onClick={() => void apply(() => api.localModelUse(a.id))}
+                          />
+                        )}
+                        {a.server === 'failed' && (
+                          <Button
+                            label={w('다시 시작', 'Start again')}
+                            icon={<Icon icon={RotateCcw} />}
+                            size="sm" style={SMALL}
+                            variant="primary"
+                            isDisabled={action.busy}
+                            onClick={() => void apply(() => api.localModelStop(a.id))}
+                          />
+                        )}
+                        {a.server === 'running' && (
+                          <Button
+                            label={w('중지', 'Stop')}
+                            icon={<Icon icon={Square} />}
+                            size="sm" style={SMALL}
+                            isDisabled={action.busy}
+                            onClick={() => void apply(() => api.localModelStop(a.id))}
+                          />
+                        )}
                         <Button
-                          label={w('다시 시작', 'Start again')}
-                          icon={<Icon icon={RotateCcw} />}
+                          label={a.kind === 'found' ? w('잊기', 'Forget') : w('지우기', 'Remove')}
+                          icon={<Icon icon={Trash2} />}
                           size="sm" style={SMALL}
-                          variant="primary"
-                          isDisabled={action.busy}
-                          onClick={() => void apply(api.localModelStop)}
+                          isDisabled={action.busy || a.server === 'starting'}
+                          onClick={() => setRemoving(a)}
                         />
-                      )}
-                      {v.phase.state === 'running' && (
-                        <Button
-                          label={w('중지', 'Stop')}
-                          icon={<Icon icon={Square} />}
-                          size="sm" style={SMALL}
-                          isDisabled={action.busy}
-                          onClick={() => void apply(api.localModelStop)}
-                        />
-                      )}
-                      {remove}
-                    </div>
-                  </div>
-                )}
-                {!sel && v.phase.state === 'failed' && (
-                  <div className="aui-item">
-                    <div className="aui-item-main" />
-                    <div className="aui-item-side">{remove}</div>
-                  </div>
-                )}
-                {orphan && (
-                  <div className="aui-item" role="group" aria-label={orphan.label}>
-                    <div className="aui-item-main">
-                      <Text weight="semibold">{orphan.label}</Text>
-                      <div className="aui-item-meta">
-                        <span>{w('내려받아 둔 모델', 'Downloaded earlier')}</span>
-                        <span>
-                          <span>{w('용량', 'Size')}</span> <span>{gb(orphan.bytes)}</span>
-                        </span>
                       </div>
                     </div>
-                    <div className="aui-item-side">
-                      <div className="aui-cell aui-cell-act">{reuse(orphan.id)}</div>
-                    </div>
-                  </div>
-                )}
-              </div>
+                  ))}
+                </div>
+              </>
             )}
             {phase !== 'downloading' &&
-              (sel ? (
-                <Collapsible defaultIsOpen={false} trigger={w('다른 모델 고르기', 'Choose another model')}>
+              (added.length > 0 ? (
+                <Collapsible defaultIsOpen={false} trigger={w('모델 추가', 'Add a model')}>
                   {picker}
                 </Collapsible>
               ) : (
@@ -454,9 +446,9 @@ export function LocalModel({ api, onChanged }: { api: AppApi; onChanged?: () => 
         ) : null}
       </div>
       <AlertDialog
-        isOpen={removing}
-        onOpenChange={setRemoving}
-        title={ours ? w('내장 모델을 지우시겠습니까?', 'Remove the built-in model?') : w('이 모델을 잊으시겠습니까?', 'Forget this model?')}
+        isOpen={removing != null}
+        onOpenChange={(open) => !open && setRemoving(null)}
+        title={ours ? w(`${removing?.label ?? ''} 모델을 지우시겠습니까?`, `Remove ${removing?.label ?? ''}?`) : w(`${removing?.label ?? ''} 모델을 잊으시겠습니까?`, `Forget ${removing?.label ?? ''}?`)}
         description={
           ours
             ? w(
@@ -471,8 +463,9 @@ export function LocalModel({ api, onChanged }: { api: AppApi; onChanged?: () => 
         actionLabel={ours ? w('지우기', 'Remove') : w('잊기', 'Forget')}
         cancelLabel={w('취소', 'Cancel')}
         onAction={() => {
-          setRemoving(false)
-          void apply(api.localModelRemove)
+          const id = removing?.id
+          setRemoving(null)
+          if (id) void apply(() => api.localModelRemove(id))
         }}
       />
       <AlertDialog
@@ -493,17 +486,8 @@ export function LocalModel({ api, onChanged }: { api: AppApi; onChanged?: () => 
       <AlertDialog
         isOpen={replacing != null}
         onOpenChange={(open) => !open && setReplacing(null)}
-        title={replaces(replacing) ? w('내려받은 모델을 바꾸시겠습니까?', 'Replace the downloaded model?') : w('다른 모델을 내려받으시겠습니까?', 'Download another model?')}
-        description={[
-          drops(replacing) && w(`받다 만 ${paused?.label ?? ''} 내려받기는 지워집니다.`, `The paused download of ${paused?.label ?? ''} is discarded.`),
-          replaces(replacing) &&
-            w(
-              `이 앱은 내려받은 모델을 하나만 둡니다. 다른 Ari 앱이 쓰지 않으면 ${v?.downloaded?.label ?? ''} 파일이 지워지고, 새 모델을 내려받습니다.`,
-              `This app keeps one downloaded model. ${v?.downloaded?.label ?? ''} is deleted unless another Ari app uses it, and the new one is downloaded.`,
-            ),
-        ]
-          .filter(Boolean)
-          .join(' ')}
+        title={w('다른 모델을 내려받으시겠습니까?', 'Download another model?')}
+        description={w(`받다 만 ${paused?.label ?? ''} 내려받기는 지워집니다.`, `The paused download of ${paused?.label ?? ''} is discarded.`)}
         actionLabel={w('내려받기', 'Download')}
         cancelLabel={w('취소', 'Cancel')}
         onAction={() => {

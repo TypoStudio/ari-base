@@ -7,6 +7,7 @@ import type {
   AgentSettingsView,
   ConfirmView,
   ExternalAgentsView,
+  LocalModelAdded,
   LocalModelFound,
   LocalModelHub,
   LocalModelStatus,
@@ -141,10 +142,16 @@ export function createFakeApi(
     engine: { tag: 'b12844', license: 'MIT', installed: state === 'ready' || state === 'running' || state === 'error' },
     mlxEngine: { tag: 'ollama-v0.40.21', license: 'MIT', installed: false },
     models: localModelModels,
-    selected: ['ready', 'running', 'error'].includes(state)
-      ? { kind: 'pinned', id: 'gemma-4-e4b', label: 'Gemma 4 E4B', bytes: 5.1 * gib, ctx: 32768, tools: 'yes', source: 'pinned', missing: false }
-      : null,
-    downloaded: ['ready', 'running', 'error'].includes(state) ? { id: 'gemma-4-e4b', label: 'Gemma 4 E4B', bytes: 5.1 * gib } : null,
+    selected: null,
+    added: ['ready', 'running', 'error'].includes(state)
+      ? [
+          {
+            kind: 'pinned', id: 'gemma-4-e4b', label: 'Gemma 4 E4B', bytes: 5.1 * gib, ctx: 32768, tools: 'yes', source: 'pinned', missing: false, engine: 'llama',
+            server: state === 'running' ? 'running' : state === 'error' ? 'failed' : 'stopped',
+            failure: state === 'error' ? (ko ? '서버를 시작하지 못했습니다.' : 'The server could not start.') : null,
+          },
+        ]
+      : [],
     paused: null,
     phase:
       state === 'installing'
@@ -157,6 +164,7 @@ export function createFakeApi(
               ? { state: 'ready' }
               : { state: 'absent' },
   }
+  localModel.selected = localModel.added[0] ?? null
   // Found models and the Hugging Face list: nothing is listed until a call asks for it (`rescan`/`refresh`).
   const foundSeed: LocalModelFound['entries'] = [
     { id: 'f_llama', label: 'Llama 3.2 3B', source: 'lmstudio', bytes: 2 * gib, usable: true, reason: null, ctx: 8192, quant: 'Q4_K_M', engine: 'llama' },
@@ -640,14 +648,12 @@ export function createFakeApi(
       localModel = { ...localModel, paused: null }
       return copy(localModel)
     },
-    localModelRemove: async () => {
-      record('localModelRemove')
-      localModel = {
-        ...localModel,
-        selected: null,
-        downloaded: localModel.selected?.kind === 'found' ? localModel.downloaded : null,
-        phase: { state: 'absent' },
-      }
+    localModelRemove: async (id) => {
+      record('localModelRemove', id)
+      if (!localModel.added.some((a) => a.id === id)) throw { code: 'UNKNOWN_MODEL', message: 'unknown' }
+      const added = localModel.added.filter((a) => a.id !== id)
+      const phase: LocalModelStatus['phase'] = added.some((a) => a.server === 'running') ? { state: 'running' } : added.length ? { state: 'ready' } : { state: 'absent' }
+      localModel = { ...localModel, added, selected: added[0] ?? null, phase }
       return copy(localModel)
     },
     localModelFound: async (rescan) => {
@@ -663,19 +669,16 @@ export function createFakeApi(
     },
     localModelUse: async (id) => {
       record('localModelUse', id)
-      const own = localModel.downloaded
-      if (own && own.id === id) {
-        localModel = { ...localModel, selected: { kind: 'pinned', id, label: own.label, bytes: own.bytes, ctx: 32768, tools: 'yes', source: 'pinned', missing: false }, phase: { state: 'ready' } }
-        return copy(localModel)
-      }
+      // A model added already becomes the default and runs; a found one is added, the default.
+      const had = localModel.added.find((a) => a.id === id)
       const entry = found.entries.find((e) => e.id === id)
-      if (!entry) throw { code: 'UNKNOWN_MODEL', message: 'unknown' }
-      if (!entry.usable) throw { code: 'UNUSABLE', message: 'unusable' }
-      localModel = {
-        ...localModel,
-        selected: { kind: 'found', id, label: entry.label, bytes: entry.bytes, ctx: entry.ctx ?? 0, tools: 'unknown', source: entry.source, missing: false },
-        phase: { state: 'ready' },
-      }
+      if (!had && !entry) throw { code: 'UNKNOWN_MODEL', message: 'unknown' }
+      if (entry && !entry.usable) throw { code: 'UNUSABLE', message: 'unusable' }
+      const model: LocalModelAdded = had
+        ? { ...had, server: 'running', failure: null }
+        : { kind: 'found', id, label: entry!.label, bytes: entry!.bytes, ctx: entry!.ctx ?? 0, tools: 'unknown', source: entry!.source, missing: false, engine: entry!.engine, server: 'running', failure: null }
+      const added = [model, ...localModel.added.filter((a) => a.id !== id)]
+      localModel = { ...localModel, added, selected: model, phase: { state: 'running' } }
       return copy(localModel)
     },
     localModelHub: async (refresh) => {
@@ -688,9 +691,11 @@ export function createFakeApi(
       }
       return copy(hub)
     },
-    localModelStop: async () => {
-      record('localModelStop')
-      localModel = { ...localModel, phase: { state: 'ready' } }
+    localModelStop: async (id) => {
+      record('localModelStop', id)
+      const added = localModel.added.map((a) => (!id || a.id === id ? { ...a, server: 'stopped' as const, failure: null } : a))
+      const phase: LocalModelStatus['phase'] = added.some((a) => a.server === 'running') ? { state: 'running' } : added.length ? { state: 'ready' } : { state: 'absent' }
+      localModel = { ...localModel, added, selected: added[0] ?? null, phase }
       return copy(localModel)
     },
     openLink: async (url) => {
@@ -792,6 +797,12 @@ export function createFakeApi(
     check,
     setLocalModel: (patch: Partial<LocalModelStatus>) => {
       localModel = { ...localModel, ...copy(patch) }
+      // `selected` is the first added: a patch of one keeps the other in line.
+      if (patch.added && !('selected' in patch)) localModel.selected = localModel.added[0] ?? null
+      if ('selected' in patch && !patch.added) {
+        const sel = localModel.selected
+        localModel.added = sel ? [sel, ...localModel.added.filter((a) => a.id !== sel.id)] : []
+      }
     },
     setLocalModelFound: (entries: LocalModelFound['entries'], scanned = true) => {
       foundSeen = copy(entries)

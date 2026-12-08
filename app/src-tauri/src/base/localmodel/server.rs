@@ -1,9 +1,9 @@
-//! The supervisor of an engine's server, after the Standalone one (`standalone/server.rs`): one
-//! for `llama-server`, and on Apple Silicon one more for the MLX engine (`ollama serve`). Each has its
-//! own run folder, pid file and address (`install::Layout::run_dir_of`), so the two run side by side
-//! — in one app, or in several Ari apps at once — without meeting.
+//! The supervisor of one model's server, after the Standalone one (`standalone/server.rs`): of
+//! `llama-server`, or on Apple Silicon of the MLX engine (`ollama serve`). The module keeps one a
+//! model it added; each has its own run folder, pid file and address (`install::Layout::slot_dir`),
+//! so any number run side by side — in one app, or in several Ari apps at once — without meeting.
 //!
-//! The server starts the first time it is asked for (`ensure`): one at a time, one model. It
+//! The server starts the first time it is asked for (`ensure`): one model each. It
 //! listens on a Unix socket in a folder only this user can open — the module's own, or a private
 //! one under the temp folder when that path would not fit in `sun_path` — never on a TCP port,
 //! which another local process could take first or share. Every launch also gets a new 32-byte
@@ -282,7 +282,7 @@ struct Inner {
     cpu_only: Option<PathBuf>,
 }
 
-/// One engine's server under this app: one at most.
+/// One server under this app, of one engine: one model at most. The module keeps one a model.
 pub struct Supervisor {
     inner: Mutex<Inner>,
     tail: Arc<Mutex<VecDeque<String>>>,
@@ -1651,7 +1651,7 @@ int main(int argc, char **argv) {
 
         struct Source(Arc<Supervisor>, Spec);
         impl ManagedHttp for Source {
-            fn resolve(&self) -> BoxFuture<'_, Result<Endpoint, String>> {
+            fn resolve<'a>(&'a self, _model: &'a str) -> BoxFuture<'a, Result<Endpoint, String>> {
                 Box::pin(self.0.ensure(&self.1))
             }
             fn takes_tools(&self, _model: &str) -> bool {

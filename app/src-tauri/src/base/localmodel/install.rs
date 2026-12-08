@@ -164,11 +164,30 @@ impl Layout {
         }
     }
 
+    /// The pid file of `kind`'s one server from before a server ran a model each.
     pub fn pidfile_of(&self, kind: EngineKind) -> PathBuf {
         match kind {
             EngineKind::Llama => self.own.join("server.pid"),
             EngineKind::Mlx => self.own.join("mlx.pid"),
         }
+    }
+
+    /// The run folder of model `alias`'s server: one a model, under its engine's, so any number run
+    /// at once. Named by a hash, so the socket's path stays short.
+    pub fn slot_dir(&self, kind: EngineKind, alias: &str) -> PathBuf {
+        self.run_dir_of(kind).join(slot_name(alias))
+    }
+
+    /// The pid file of model `alias`'s server, beside its run folder (which the child may write; this
+    /// it may not).
+    pub fn slot_pidfile(&self, kind: EngineKind, alias: &str) -> PathBuf {
+        self.run_dir_of(kind).join(format!("{}.pid", slot_name(alias)))
+    }
+
+    /// The pid files of `kind`'s servers a run left.
+    pub fn slot_pidfiles(&self, kind: EngineKind) -> Vec<PathBuf> {
+        let Ok(entries) = fs::read_dir(self.run_dir_of(kind)) else { return Vec::new() };
+        entries.flatten().map(|e| e.path()).filter(|p| p.extension().is_some_and(|x| x == "pid") && is_file(p)).collect()
     }
 
     pub fn engine_installed(&self) -> bool {
@@ -192,6 +211,12 @@ impl Layout {
     pub fn installed_model(&self) -> Option<&'static Model> {
         MODELS.iter().find(|m| has_size(&self.old_models_dir().join(m.file), m.bytes))
     }
+}
+
+/// 12 hex of the SHA-256 of a model's alias.
+fn slot_name(alias: &str) -> String {
+    use sha2::{Digest, Sha256};
+    Sha256::digest(alias.as_bytes())[..6].iter().map(|b| format!("{b:02x}")).collect()
 }
 
 /// A regular file, not a link.
@@ -676,7 +701,7 @@ fn relative(name: &str) -> Option<PathBuf> {
 /// Puts a model at the shared `models/<file>`: nothing to fetch when it is there already at its
 /// pinned size (another Ari app has it), and this app's partial download of it goes. Else it is
 /// downloaded into this app's `downloads/` (resuming a `.part`) and, once checked, moved in. Other
-/// model files stay until [`keep_only`].
+/// model files stay.
 pub async fn model(
     client: &reqwest::Client,
     pin: &Pin<'_>,
@@ -701,9 +726,14 @@ pub async fn model(
     tokio::task::spawn_blocking(move || move_file(&staged, &dest)).await.map_err(failed)?.map_err(failed)
 }
 
-/// Removes every shared model file but `file` that no other app uses: this app keeps one model.
-pub fn keep_only(layout: &Layout, file: &str) -> Result<(), String> {
-    remove_unused(layout, |name| name != file)
+/// Removes every shared model file but `files` that no other app uses.
+pub fn keep_only(layout: &Layout, files: &[&str]) -> Result<(), String> {
+    remove_unused(layout, |name| !files.contains(&name))
+}
+
+/// Removes the shared model file `file` unless another app uses it.
+pub fn remove_model(layout: &Layout, file: &str) -> Result<(), String> {
+    remove_unused(layout, |name| name == file)
 }
 
 /// Removes every shared model file no other app uses. The engine stays.
@@ -1097,7 +1127,7 @@ mod tests {
         let pin_b = Pin { url: &format!("{base_b}/b"), bytes: 2000, sha256: Some(&sha(&b)) };
         model(&client, &pin_b, &layout, "b.gguf", &never, &mut |_, _| {}).await.unwrap();
         assert!(layout.models_dir().join("a.gguf").exists(), "until the module swaps");
-        keep_only(&layout, "b.gguf").unwrap();
+        keep_only(&layout, &["b.gguf"]).unwrap();
         let left: Vec<_> = fs::read_dir(layout.models_dir()).unwrap().map(|e| e.unwrap().file_name()).collect();
         assert_eq!(left, vec![std::ffi::OsString::from("b.gguf")]);
 
@@ -1143,10 +1173,13 @@ mod tests {
         let theirs = Layout::new(ours.shared_root().to_path_buf(), dir.path().join("deck"), "com.example.deck");
         write_marker(&theirs, &["theirs.gguf"]).unwrap();
         write_marker(&ours, &["mine.gguf", "old.gguf"]).unwrap();
-        put(&ours, &["mine.gguf", "old.gguf", "theirs.gguf", "orphan.gguf"]);
+        put(&ours, &["mine.gguf", "old.gguf", "theirs.gguf", "orphan.gguf", "also.gguf"]);
 
-        keep_only(&ours, "mine.gguf").unwrap();
-        assert_eq!(left(&ours), ["mine.gguf", "theirs.gguf"]);
+        keep_only(&ours, &["mine.gguf", "also.gguf"]).unwrap();
+        assert_eq!(left(&ours), ["also.gguf", "mine.gguf", "theirs.gguf"]);
+        remove_model(&ours, "also.gguf").unwrap();
+        remove_model(&ours, "theirs.gguf").unwrap();
+        assert_eq!(left(&ours), ["mine.gguf", "theirs.gguf"], "one file, unless another app uses it");
         remove_models(&ours).unwrap();
         assert_eq!(left(&ours), ["theirs.gguf"]);
         remove_models(&theirs).unwrap();

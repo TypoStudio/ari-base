@@ -626,7 +626,7 @@ mod http {
         use ari_base_lib::runtime::managed_http::{self, Endpoint, ManagedHttp};
         struct Live(String);
         impl ManagedHttp for Live {
-            fn resolve(&self) -> futures::future::BoxFuture<'_, Result<Endpoint, String>> {
+            fn resolve<'a>(&'a self, _model: &'a str) -> futures::future::BoxFuture<'a, Result<Endpoint, String>> {
                 Box::pin(async { Ok(Endpoint { base_url: self.0.clone(), api_key: Some("live-key-123".into()), socket: None, model: None }) })
             }
             fn takes_tools(&self, _model: &str) -> bool {

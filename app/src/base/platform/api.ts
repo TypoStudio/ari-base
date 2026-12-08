@@ -9,8 +9,8 @@ import type {
 } from '@ari/agent-ui'
 import type { AgentSide, MiniChatTopic } from '@ari/agent-ui'
 import type { ConfirmView, DeploymentView, SettingsView, UpdateStatusView, LogLine } from './dto'
-import type { LocalModelFound, LocalModelHub, LocalModelStatus, StandaloneView } from './dto'
-export type { AgentSide, ConfirmView, DeploymentView, SettingsView, UpdateStatusView, LogLine, StandaloneView, LocalModelStatus, LocalModelFound, LocalModelHub, WorkspaceFolderView }
+import type { LocalModelAdded, LocalModelFound, LocalModelHub, LocalModelStatus, StandaloneView } from './dto'
+export type { AgentSide, ConfirmView, DeploymentView, SettingsView, UpdateStatusView, LogLine, StandaloneView, LocalModelStatus, LocalModelAdded, LocalModelFound, LocalModelHub, WorkspaceFolderView }
 export const BUNDLED_ORIGIN = 'app://bundled' as const
 export type Dispose = () => void
 export interface SubjectChat {
@@ -228,13 +228,15 @@ export interface AppApi {
   localModelCancel(): Promise<LocalModelStatus>
   /** Deletes what a paused download kept; refused (`BUSY`) while a download runs. */
   localModelDiscard(): Promise<LocalModelStatus>
-  localModelRemove(): Promise<LocalModelStatus>
-  localModelStop(): Promise<LocalModelStatus>
+  /** Takes added model `id` off the list: a downloaded file is deleted unless another Ari app uses it, a found one only forgotten. */
+  localModelRemove(id: string): Promise<LocalModelStatus>
+  /** Stops added model `id`'s server — every one with no id — and clears a failure. */
+  localModelStop(id?: string): Promise<LocalModelStatus>
   /** Model files other tools keep here; `rescan: false` returns the last list and never scans. */
   localModelFound(rescan: boolean): Promise<LocalModelFound>
   /** Opens the native file dialog; the list is unchanged when it is cancelled. */
   localModelPickFile(): Promise<LocalModelFound>
-  /** Tries a found model (poll the status). */
+  /** Tries a found model and adds it once it runs (poll the status); for a model added already, makes it the default and starts it. */
   localModelUse(id: string): Promise<LocalModelStatus>
   /** Hugging Face's recent models; `refresh: false` returns the cache and never uses the network. */
   localModelHub(refresh: boolean): Promise<LocalModelHub>

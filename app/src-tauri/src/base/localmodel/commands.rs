@@ -44,9 +44,9 @@ pub fn localmodel_status(app: AppHandle) -> Result<Status, IpcError> {
 }
 
 /// Downloads the engine (when missing) and model `id` — a catalog id, or a hub id of the last
-/// fetch — in the background, and selects it. Refused on a computer that is not supported, for a
-/// model it does not know or that does not fit in RAM, when the disk has less than what is needed
-/// plus 1 GiB, and while another job runs.
+/// fetch — in the background, and adds it as the default. Refused on a computer that is not
+/// supported, for a model it does not know or that does not fit in RAM, when the disk has less than
+/// what is needed plus 1 GiB, when the list is full, and while another job runs.
 #[tauri::command]
 pub fn localmodel_download(app: AppHandle, id: String) -> Result<Status, IpcError> {
     let (state, ctx) = (state_of(&app)?, runtime_of(&app)?);
@@ -74,21 +74,22 @@ pub fn localmodel_discard(app: AppHandle) -> Result<Status, IpcError> {
     Ok(state.status(&machine::this()))
 }
 
-/// Stops the server and removes the runner record and the selection: the module's own file is
-/// deleted, a found one only forgotten.
+/// Stops added model `id`'s server and takes it off the list (and the runner record with the last
+/// one): the module's own file is deleted unless another Ari app uses it, a found one only
+/// forgotten.
 #[tauri::command]
-pub async fn localmodel_remove(app: AppHandle) -> Result<Status, IpcError> {
+pub async fn localmodel_remove(app: AppHandle, id: String) -> Result<Status, IpcError> {
     let (state, ctx) = (state_of(&app)?, runtime_of(&app)?);
-    state.remove(ctx.as_ref()).await?;
+    state.remove(ctx.as_ref(), &id).await?;
     Ok(state.status(&machine::this()))
 }
 
-/// Stops the server and clears a failure, the server's or the last job's: the next conversation
-/// starts it again.
+/// Stops added model `id`'s server — every one when no id — and clears a failure, the server's or
+/// the last job's: the next conversation starts it again.
 #[tauri::command]
-pub async fn localmodel_stop(app: AppHandle) -> Result<Status, IpcError> {
+pub async fn localmodel_stop(app: AppHandle, id: Option<String>) -> Result<Status, IpcError> {
     let state = state_of(&app)?;
-    state.stop().await;
+    state.stop(id.as_deref()).await;
     Ok(state.status(&machine::this()))
 }
 
@@ -110,7 +111,8 @@ pub async fn localmodel_pick_file(app: AppHandle) -> Result<FoundList, IpcError>
     state.pick_file(ctx, supported()?.ram).await
 }
 
-/// Starts a found model (or the downloaded file) in the background and selects it once it runs.
+/// Starts a found model in the background and adds it as the default once it runs; for a model
+/// added already, makes it the default and starts it.
 #[tauri::command]
 pub fn localmodel_use(app: AppHandle, id: String) -> Result<Status, IpcError> {
     let (state, ctx) = (state_of(&app)?, runtime_of(&app)?);

@@ -30,10 +30,11 @@ use super::runners::HttpRunner;
 /// read it as a server on this computer. Nothing listens there; [`live`] replaces it.
 pub const PLACEHOLDER_BASE_URL: &str = "http://127.0.0.1:9/v1";
 
-/// Where the runner answers right now, and the key it wants. With `socket`, every request goes
-/// over that Unix socket and `base_url` only names the paths. With `model`, every request names
-/// that model, whatever the conversation picked: the server knows the runner's one model by
-/// another name than the record's (an Ollama tag, which the record's name rules would not take).
+/// Where the runner answers right now for one model, and the key it wants. With `socket`, every
+/// request goes over that Unix socket and `base_url` only names the paths. With `model`, every
+/// request names that model, whatever the conversation picked: the server knows the model by
+/// another name than the record's (an Ollama tag, which the record's name rules would not take),
+/// or the source serves another model than the one named.
 #[derive(Clone)]
 pub struct Endpoint {
     pub base_url: String,
@@ -44,8 +45,9 @@ pub struct Endpoint {
 
 /// A module's runner type.
 pub trait ManagedHttp: Send + Sync {
-    /// The address and key to call now. May start the server first.
-    fn resolve(&self) -> BoxFuture<'_, Result<Endpoint, String>>;
+    /// The address and key to call now for `model` (one of the record's, or what a turn named).
+    /// May start its server first.
+    fn resolve<'a>(&'a self, model: &'a str) -> BoxFuture<'a, Result<Endpoint, String>>;
     /// Whether `model` is offered the app's tools.
     fn takes_tools(&self, model: &str) -> bool;
 }
@@ -75,15 +77,16 @@ pub fn is_managed(runner: &super::runners::Runner) -> bool {
     matches!(runner, super::runners::Runner::Http(h) if source(&h.r#type).is_some())
 }
 
-/// The runner as it must be called right now: unchanged unless its type has a registered source.
-pub async fn live(r: &HttpRunner) -> Result<Cow<'_, HttpRunner>, String> {
+/// The runner as it must be called right now for `model`: unchanged unless its type has a
+/// registered source.
+pub async fn live<'r>(r: &'r HttpRunner, model: &str) -> Result<Cow<'r, HttpRunner>, String> {
     let Some(source) = source(&r.r#type) else {
         if r.base_url == PLACEHOLDER_BASE_URL {
             return Err("이 에이전트를 실행하는 모듈이 없습니다.".into());
         }
         return Ok(Cow::Borrowed(r));
     };
-    let endpoint = source.resolve().await?;
+    let endpoint = source.resolve(model).await?;
     Ok(Cow::Owned(HttpRunner {
         base_url: endpoint.base_url,
         api_key: endpoint.api_key,
@@ -108,7 +111,7 @@ mod tests {
     }
 
     impl ManagedHttp for Fake {
-        fn resolve(&self) -> BoxFuture<'_, Result<Endpoint, String>> {
+        fn resolve<'a>(&'a self, _model: &'a str) -> BoxFuture<'a, Result<Endpoint, String>> {
             self.resolved.fetch_add(1, Ordering::SeqCst);
             Box::pin(async { Ok(Endpoint { base_url: self.base_url.clone(), api_key: Some(KEY.into()), socket: None, model: None }) })
         }
@@ -141,14 +144,14 @@ mod tests {
     async fn only_a_registered_type_is_resolved() {
         let source = fake("test-managed-live", "http://127.0.0.1:4242/v1");
         let stored = record("test-managed-live");
-        let live = live(&stored).await.unwrap();
+        let live = live(&stored, "m").await.unwrap();
         assert_eq!((live.base_url.as_str(), live.api_key.as_deref()), ("http://127.0.0.1:4242/v1", Some(KEY)));
         assert_eq!(source.resolved.load(Ordering::SeqCst), 1);
         assert!(stored.api_key.is_none(), "the record itself is untouched");
 
         let mut other = record("test-managed-unregistered");
         other.base_url = "http://127.0.0.1:11434/v1".into();
-        assert!(matches!(super::live(&other).await.unwrap(), Cow::Borrowed(_)));
+        assert!(matches!(super::live(&other, "m").await.unwrap(), Cow::Borrowed(_)));
     }
 
     /// A placeholder record whose module is not here (an old data folder, a build without it, a
@@ -156,7 +159,7 @@ mod tests {
     #[tokio::test]
     async fn a_placeholder_without_its_module_is_refused() {
         let orphan = record("test-managed-no-module");
-        assert!(super::live(&orphan).await.is_err());
+        assert!(super::live(&orphan, "m").await.is_err());
         assert!(crate::runtime::probe::http_models(&orphan).await.is_err());
     }
 

@@ -3,25 +3,29 @@
 //! be the server's own (`server`) — offered as an HTTP runner through
 //! `runtime::managed_http`. Off by default; it needs no other module.
 //!
-//! One model is selected at a time (`selection`), of three kinds: a catalog entry (`catalog`) or a
-//! Hugging Face file from the live list (`hub`), downloaded into the folder every Ari app of this
-//! user shares (`install`),
-//! or a GGUF another program keeps on this computer or the user picked (`found`), run where it is.
-//! The settings window asks (`commands`); when a model is selected this module writes the one
-//! runner record of type `localmodel` — the placeholder address, no key, the selection's alias as
-//! its one model. When a conversation calls that runner, `managed_http::live` asks [`LocalModel`]
-//! for where it answers, which starts the server (`server`). This module is the only way such a
-//! record comes and goes: the pages' runner commands and the settings window's account commands
-//! can neither add, change nor remove one.
+//! The user adds models (`selection`) — as many as they like, the first the default — of three
+//! kinds: a catalog entry (`catalog`) or a Hugging Face file from the live list (`hub`), downloaded
+//! into the folder every Ari app of this user shares (`install`), or a GGUF another program keeps on
+//! this computer or the user picked (`found`), run where it is. The settings window asks
+//! (`commands`); while any model is added this module writes the one runner record of type
+//! `localmodel` — the placeholder address, no key, the added models' aliases as its models, so a
+//! conversation picks one like any runner's model. When a conversation calls that runner,
+//! `managed_http::live` asks [`LocalModel`] where the model it named answers, which starts that
+//! model's server (`server`). This module is the only way such a record comes and goes: the pages'
+//! runner commands and the settings window's account commands can neither add, change nor remove
+//! one.
 //!
-//! A found model is selected only once it ran: `use` starts it, and only a healthy server makes it
-//! the selection (a trial); one that fails leaves the previous selection as it was.
+//! A found model is added only once it ran: `use` starts it, and only a healthy server adds it (a
+//! trial); one that fails leaves the list as it was. `use` of a model already added makes it the
+//! default and starts it.
 //!
-//! Two engines, each under its own supervisor: llama.cpp's `llama-server` for GGUF files, and on a
-//! Mac with Apple Silicon the MLX engine for the models Ollama keeps for its MLX runner (fetched on
-//! the first `use` of one). The selection's engine serves turns; a trial stops both first, so a
-//! model swap frees the memory of whichever ran. Their folders, pid files and addresses are apart
-//! (`install::Layout::run_dir_of`), so both can run at once without meeting.
+//! Every added model has a server of its own (a [`Supervisor`] each, with its own run folder, pid
+//! file and address: `install::Layout::slot_dir`), so several run at once — two sizes of one family,
+//! one for a conversation and one for a helper, say. They start when a turn first asks for them,
+//! one start at a time, and as many run as RAM holds (`machine::budget`): before a model starts,
+//! the models asked for longest ago are stopped until it fits beside the rest. Two engines: llama.cpp's
+//! `llama-server` for GGUF files, and on a Mac with Apple Silicon the MLX engine for the models
+//! Ollama keeps for its MLX runner (fetched on the first `use` of one).
 
 pub mod catalog;
 pub mod commands;
@@ -35,8 +39,10 @@ pub mod server;
 #[cfg(windows)]
 mod win;
 
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::collections::HashMap;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
+use std::time::Instant;
 
 use futures::future::BoxFuture;
 use serde::Serialize;
@@ -56,9 +62,10 @@ use server::{Spec, State, Supervisor};
 
 /// This module's runner type.
 pub const RUNNER_TYPE: &str = "localmodel";
+/// Its record's name.
+const RECORD_NAME: &str = "내장 모델";
 /// What must still be free on the disk once a download is done.
 const SPARE_DISK: u64 = 1 << 30;
-const SWAPPING: &str = "내장 모델을 바꾸는 중입니다. 잠시 뒤에 다시 하십시오.";
 const GONE: &str = "모델 파일이 없어졌거나 바뀌었습니다 — 다시 찾으십시오.";
 const PICK_TITLE: &str = "내장 모델로 쓸 GGUF 파일 선택";
 
@@ -66,10 +73,12 @@ pub type SharedLocalModel = Arc<LocalModel>;
 
 pub struct LocalModel {
     layout: Layout,
-    /// `llama-server`'s.
-    supervisor: Arc<Supervisor>,
-    /// The MLX engine's.
-    mlx: Arc<Supervisor>,
+    /// A server each model, by alias: the added models' and a candidate's under trial.
+    servers: Mutex<HashMap<String, Slot>>,
+    /// One start at a time, so two never make room for themselves from the same free RAM.
+    starting: tokio::sync::Mutex<()>,
+    /// This computer's RAM, which the models running at once share (`machine::budget`).
+    ram: AtomicU64,
     job: Mutex<Job>,
     cancel: AtomicBool,
     chosen: Mutex<Chosen>,
@@ -79,6 +88,15 @@ pub struct LocalModel {
     hub_fetch: tokio::sync::Mutex<()>,
 }
 
+/// One model's server.
+struct Slot {
+    server: Arc<Supervisor>,
+    /// What it takes of RAM while it runs (`machine::need`).
+    need: u64,
+    /// When a turn last asked for it: the one asked for longest ago makes room first.
+    used: Instant,
+}
+
 /// One download, removal or trial at a time.
 #[derive(Default)]
 struct Job {
@@ -86,7 +104,7 @@ struct Job {
     progress: Option<Progress>,
     /// Why the last download or trial failed, until the next one or a stop.
     failure: Option<String>,
-    /// A candidate is being started (`use`): no turn starts the server meanwhile.
+    /// A candidate is being started (`use`), not downloaded.
     trial: bool,
 }
 
@@ -130,9 +148,10 @@ pub struct Status {
     /// The MLX engine, on a computer that can run it.
     pub mlx_engine: Option<EngineView>,
     pub models: Vec<ModelView>,
-    pub selected: Option<SelectedView>,
-    /// This app's one downloaded file, in the shared `models/` folder.
-    pub downloaded: Option<DownloadedView>,
+    /// The default model: the first added.
+    pub selected: Option<AddedView>,
+    /// Every model added, the default first.
+    pub added: Vec<AddedView>,
     /// A download stopped part-way, while no download runs.
     pub paused: Option<PausedView>,
     pub phase: Phase,
@@ -159,9 +178,9 @@ pub struct ModelView {
     pub recommended: bool,
 }
 
-#[derive(Debug, Serialize)]
+#[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
-pub struct SelectedView {
+pub struct AddedView {
     pub kind: Kind,
     pub id: String,
     pub label: String,
@@ -172,14 +191,11 @@ pub struct SelectedView {
     pub source: String,
     /// Its file is not there as it was chosen.
     pub missing: bool,
-}
-
-#[derive(Debug, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct DownloadedView {
-    pub id: String,
-    pub label: String,
-    pub bytes: u64,
+    pub engine: EngineKind,
+    /// Its server: `stopped`, `starting`, `running` or `failed`.
+    pub server: &'static str,
+    /// Why its server failed.
+    pub failure: Option<String>,
 }
 
 #[derive(Debug, Serialize)]
@@ -244,8 +260,9 @@ impl LocalModel {
         let chosen = selection::load(&layout);
         LocalModel {
             layout,
-            supervisor: Arc::new(Supervisor::new()),
-            mlx: Arc::new(Supervisor::new()),
+            servers: Mutex::default(),
+            starting: tokio::sync::Mutex::new(()),
+            ram: AtomicU64::new(machine::this().ram),
             job: Mutex::default(),
             cancel: AtomicBool::new(false),
             chosen: Mutex::new(chosen),
@@ -255,18 +272,90 @@ impl LocalModel {
         }
     }
 
-    /// The supervisor of `kind`'s server.
-    fn server(&self, kind: EngineKind) -> &Arc<Supervisor> {
-        match kind {
-            EngineKind::Llama => &self.supervisor,
-            EngineKind::Mlx => &self.mlx,
+    fn servers(&self) -> MutexGuard<'_, HashMap<String, Slot>> {
+        self.servers.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// The server of model `sel`, made when it has none, and marked as asked for now.
+    fn slot(&self, sel: &Selection) -> Arc<Supervisor> {
+        let mut servers = self.servers();
+        let slot = servers.entry(sel.alias.clone()).or_insert_with(|| Slot { server: Arc::new(Supervisor::new()), need: 0, used: Instant::now() });
+        slot.need = machine::need(sel.bytes, sel.ctx);
+        slot.used = Instant::now();
+        Arc::clone(&slot.server)
+    }
+
+    /// Model `alias`'s server, when it has one.
+    fn server_of(&self, alias: &str) -> Option<Arc<Supervisor>> {
+        self.servers().get(alias).map(|s| Arc::clone(&s.server))
+    }
+
+    /// Every server stopped.
+    async fn stop_all(&self) {
+        let all: Vec<Arc<Supervisor>> = self.servers().values().map(|s| Arc::clone(&s.server)).collect();
+        for server in all {
+            server.stop().await;
         }
     }
 
-    /// Both supervisors' servers stopped.
-    async fn stop_both(&self) {
-        self.supervisor.stop().await;
-        self.mlx.stop().await;
+    /// Stops the servers asked for longest ago until model `alias`'s, which takes `need`, fits beside
+    /// the rest in the budget — or no other runs.
+    async fn make_room(&self, alias: &str, need: u64) {
+        let budget = machine::budget(self.ram.load(Ordering::Relaxed));
+        loop {
+            let oldest = {
+                let servers = self.servers();
+                let others: Vec<(&String, &Slot)> =
+                    servers.iter().filter(|(a, s)| *a != alias && matches!(s.server.state(), State::Running | State::Starting)).collect();
+                let taken: u64 = others.iter().map(|(_, s)| s.need).fold(0, u64::saturating_add);
+                if taken.saturating_add(need) <= budget {
+                    return;
+                }
+                match others.into_iter().min_by_key(|(_, s)| s.used) {
+                    Some((a, s)) => (a.clone(), Arc::clone(&s.server)),
+                    None => return,
+                }
+            };
+            eprintln!("[localmodel] RAM 이 모자라 {} 의 서버를 멈춥니다", oldest.0);
+            oldest.1.stop().await;
+        }
+    }
+
+    /// Where `sel`'s server answers — started, after room is made for it, when it does not run —
+    /// with the name requests give the model.
+    async fn ensure(&self, sel: &Selection) -> Result<Endpoint, String> {
+        let spec = self.spec(sel).await?;
+        let server = self.slot(sel);
+        let running = server.state() == State::Running;
+        let _one = if running { None } else { Some(self.starting.lock().await) };
+        if !running {
+            self.make_room(&sel.alias, machine::need(sel.bytes, sel.ctx)).await;
+        }
+        let mut up = server.ensure(&spec).await?;
+        up.model.get_or_insert_with(|| sel.alias.clone());
+        self.learn(&sel.alias);
+        Ok(up)
+    }
+
+    /// The added model `model` names, else the default: a conversation that names a model since
+    /// removed is served by the default.
+    fn pick(&self, model: &str) -> Option<Selection> {
+        let chosen = self.chosen();
+        chosen.get(model).or(chosen.first()).cloned()
+    }
+
+    /// The added models' aliases, the default first.
+    fn aliases(&self) -> Vec<String> {
+        self.chosen().models.iter().map(|s| s.alias.clone()).collect()
+    }
+
+    /// Refused when `alias` is not added and the list is full.
+    fn room_for(&self, alias: &str) -> Result<(), IpcError> {
+        let chosen = self.chosen();
+        if chosen.get(alias).is_none() && chosen.models.len() >= selection::MAX_MODELS {
+            return Err(refused("TOO_MANY", "내장 모델은 32개까지 추가할 수 있습니다. 쓰지 않는 모델을 지우십시오."));
+        }
+        Ok(())
     }
 
     fn job(&self) -> MutexGuard<'_, Job> {
@@ -314,14 +403,10 @@ impl LocalModel {
             .unwrap_or(0)
     }
 
-    pub fn status(&self, machine: &Machine) -> Status {
-        let reason = machine::unsupported(machine);
-        let recommended = match machine::recommend(MODELS, machine) {
-            Choice::Pick(model) => Some(model.id),
-            _ => None,
-        };
-        let chosen = self.chosen().clone();
-        let selected = chosen.selected.as_ref().map(|s| SelectedView {
+    /// What the page shows of `s`, with its server as it is.
+    fn added_view(&self, s: &Selection) -> AddedView {
+        let state = self.server_of(&s.alias).map_or(State::Stopped, |server| server.state());
+        AddedView {
             kind: s.kind,
             id: s.alias.clone(),
             label: s.label.clone(),
@@ -334,11 +419,32 @@ impl LocalModel {
             },
             source: s.source.clone(),
             missing: self.missing(s),
-        });
+            engine: s.engine(),
+            server: match state {
+                State::Starting => "starting",
+                State::Running => "running",
+                State::Failed(_) => "failed",
+                State::Stopped | State::Crashed => "stopped",
+            },
+            failure: match state {
+                State::Failed(message) => Some(message),
+                _ => None,
+            },
+        }
+    }
+
+    pub fn status(&self, machine: &Machine) -> Status {
+        let reason = machine::unsupported(machine);
+        let recommended = match machine::recommend(MODELS, machine) {
+            Choice::Pick(model) => Some(model.id),
+            _ => None,
+        };
+        let chosen = self.chosen().clone();
+        let added: Vec<AddedView> = chosen.models.iter().map(|s| self.added_view(s)).collect();
+        let selected = added.first().cloned();
         let engine_installed = self.layout.engine_installed();
-        let kind = chosen.selected.as_ref().map_or(EngineKind::Llama, Selection::engine);
-        let selected_engine = catalog::engine(kind).is_some_and(|e| self.layout.engine_installed_of(e));
-        let ready = selected_engine && selected.as_ref().is_some_and(|s| !s.missing);
+        let ready = chosen.first().is_some_and(|s| catalog::engine(s.engine()).is_some_and(|e| self.layout.engine_installed_of(e)))
+            && selected.as_ref().is_some_and(|s| !s.missing);
         let (progress, failure, downloading) = {
             let job = self.job();
             (job.progress, job.failure.clone(), job.busy && !job.trial)
@@ -350,13 +456,19 @@ impl LocalModel {
             label: p.target.label,
             kind: p.target.kind,
         });
+        // Every server, a candidate's under trial too.
+        let states: Vec<State> = self.servers().values().map(|s| s.server.state()).collect();
+        let failed = states.iter().find_map(|s| match s {
+            State::Failed(message) => Some(message.clone()),
+            _ => None,
+        });
         // A download that failed does not hide a server that works.
-        let phase = match (reason, progress, self.server(kind).state(), failure) {
+        let phase = match (reason, progress, failed, failure) {
             (Some(_), ..) => Phase::Unsupported,
             (_, Some(p), ..) => Phase::Downloading { what: p.what, received: p.received, total: p.total },
-            (_, _, State::Failed(message), _) => Phase::Failed { message },
-            (_, _, State::Starting, _) => Phase::Starting,
-            (_, _, State::Running, _) => Phase::Running,
+            (_, _, Some(message), _) => Phase::Failed { message },
+            _ if states.contains(&State::Starting) => Phase::Starting,
+            _ if states.contains(&State::Running) => Phase::Running,
             (_, _, _, Some(message)) => Phase::Failed { message },
             _ if ready => Phase::Ready,
             _ => Phase::Absent,
@@ -382,7 +494,7 @@ impl LocalModel {
                 })
                 .collect(),
             selected,
-            downloaded: chosen.downloaded.map(|d| DownloadedView { id: d.alias, label: d.label, bytes: d.bytes }),
+            added,
             paused,
             phase,
         }
@@ -426,6 +538,7 @@ impl LocalModel {
         } else {
             return Err(unknown());
         };
+        self.room_for(&target.selection.alias)?;
         let there = target.selection.file.as_ref().is_some_and(|f| {
             std::fs::symlink_metadata(self.layout.models_dir().join(f)).is_ok_and(|md| md.is_file() && md.len() == target.fetch.bytes)
         });
@@ -457,29 +570,20 @@ impl LocalModel {
         }
     }
 
-    /// The engine, then the model. Once the model is checked, another model's server is stopped
-    /// and nothing starts (`Supervisor::block`) while the selection is saved, the other files go and
-    /// the runner record is written — in that order, so a crash between leaves a state `reconcile`
+    /// The engine, then the model; once the model is checked, it is added (the default) and the
+    /// runner record written — in that order, so a crash between leaves a state `reconcile`
     /// completes at the next launch.
     async fn download(&self, ctx: &dyn RuntimeContext, target: &Selection, engine: &Fetch, file: &Fetch) -> Result<(), InstallError> {
         let client = crate::download::client()?;
         install::engine(&client, &ENGINE, &engine.pin(), &self.layout, &self.cancel, &mut self.report(What::Engine)).await?;
         let name = target.file.as_deref().ok_or_else(|| InstallError::Failed("파일 이름이 없습니다".into()))?;
-        let before = self.chosen().selected.as_ref().map(|s| s.alias.clone());
         install::model(&client, &file.pin(), &self.layout, name, &self.cancel, &mut self.report(What::Model)).await?;
-        // The MLX engine's model too, when that was the selection.
-        let _block = match before {
-            Some(alias) if alias == target.alias => None,
-            _ => Some((self.supervisor.block().await, self.mlx.block().await)),
-        };
         self.update(|c| {
-            c.selected = Some(target.clone());
-            c.downloaded = Some(target.clone());
+            c.add(target.clone());
             c.paused = None;
         })
         .map_err(InstallError::Failed)?;
-        install::keep_only(&self.layout, name).map_err(InstallError::Failed)?;
-        write_record(ctx, &target.alias, &target.label).await.map_err(InstallError::Failed)
+        write_record(ctx, &self.aliases()).await.map_err(InstallError::Failed)
     }
 
     /// `localmodel_download`'s work: takes the job and downloads in the background. Progress is read
@@ -543,25 +647,27 @@ impl LocalModel {
         self.forget_paused(None).and_then(|()| self.update(|c| c.paused = None)).map_err(|e| refused("FAILED", &e))
     }
 
-    /// What `use` of `id` would select: a found file of the last scan (or a pick) that runs here,
-    /// or the file in `models/`.
+    /// What `use` of `id` would add: a found file of the last scan (or a pick) that runs here, or a
+    /// model added already (made the default).
     pub fn candidate(&self, id: &str, machine: &Machine) -> Result<Selection, IpcError> {
         unsupported(machine)?;
         let unknown = || refused("UNKNOWN_MODEL", "모르는 모델입니다. 다시 찾으십시오.");
         if !id.starts_with("f_") {
-            return self.chosen().downloaded.clone().filter(|d| d.alias == id).ok_or_else(unknown);
+            return self.chosen().get(id).cloned().ok_or_else(unknown);
         }
         let cache = self.found();
         let found = cache.get(id).ok_or_else(unknown)?;
         let Some(ctx) = found.ctx.filter(|_| found.reason.is_none()) else {
             return Err(refused("UNUSABLE", "이 파일은 내장 모델로 쓸 수 없습니다."));
         };
+        let alias = match &found.ollama {
+            Some(o) => selection::ollama_alias(&o.name, &found.path),
+            None => selection::found_alias(&found.path),
+        };
+        self.room_for(&alias)?;
         Ok(Selection {
             kind: Kind::Found,
-            alias: match &found.ollama {
-                Some(o) => selection::ollama_alias(&o.name, &found.path),
-                None => selection::found_alias(&found.path),
-            },
+            alias,
             label: found.label.clone(),
             path: Some(found.path.clone()),
             file: None,
@@ -576,7 +682,7 @@ impl LocalModel {
     }
 
     /// `localmodel_use`'s work: takes the job, fetches the engine when it is missing, and starts
-    /// `candidate` in the background. Only a healthy server makes it the selection.
+    /// `candidate` in the background. Only a healthy server adds it.
     pub fn start_use(self: &Arc<Self>, ctx: SharedRuntime, candidate: Selection) -> Result<(), IpcError> {
         let engine = catalog::engine(candidate.engine()).ok_or_else(|| refused("UNSUPPORTED", "이 컴퓨터에서는 이 모델을 돌리는 엔진을 쓸 수 없습니다."))?;
         let engine_missing = !self.layout.engine_installed_of(engine);
@@ -601,59 +707,74 @@ impl LocalModel {
         Ok(())
     }
 
-    /// Starts `candidate` in place of whatever runs. Healthy: its record and selection are written
-    /// and it keeps running. Not: it is stopped, and the previous selection stays.
+    /// Starts `candidate` beside what runs (stopping what it needs room from). Healthy: it is added
+    /// as the default, its record written, and it keeps running. Not: a model not added before is
+    /// stopped and the list stays as it was.
     async fn trial(&self, ctx: &dyn RuntimeContext, mut candidate: Selection) -> Result<(), String> {
-        let spec = self.spec(&candidate).await?;
-        // Whichever engine ran the last model, its memory is given back first.
-        self.stop_both().await;
-        let server = self.server(candidate.engine());
-        let started = server.ensure(&spec).await;
+        let added = self.chosen().get(&candidate.alias).is_some();
+        let server = self.slot(&candidate);
+        // A model that failed before is tried again.
+        if matches!(server.state(), State::Failed(_)) {
+            server.stop().await;
+        }
+        let started = self.ensure(&candidate).await;
         candidate.tools = server.loaded().filter(|(alias, _)| *alias == candidate.alias).map(|(_, tools)| tools);
         let kept = match started {
             Ok(_) if candidate.tools.is_none() => Err("서버를 띄우지 못했습니다".to_string()),
-            Ok(_) => write_record(ctx, &candidate.alias, &candidate.label).await,
+            Ok(_) => self.update(|c| c.add(candidate.clone())),
             Err(message) => Err(message),
         };
         if let Err(message) = kept {
-            server.stop().await;
+            if !added {
+                server.stop().await;
+                self.servers().remove(&candidate.alias);
+            }
             return Err(message);
         }
-        self.update(|c| {
-            if candidate.is_ours() {
-                c.downloaded = Some(candidate.clone());
-            }
-            c.selected = Some(candidate);
-        })
+        write_record(ctx, &self.aliases()).await
     }
 
     pub fn cancel(&self) {
         self.cancel.store(true, Ordering::SeqCst);
     }
 
-    /// Stops the server and removes the runner record and the selection: a downloaded file is
-    /// deleted unless another Ari app uses it, a found one is only forgotten. The engine stays.
-    pub async fn remove(&self, ctx: &dyn RuntimeContext) -> Result<(), IpcError> {
+    /// Stops model `alias`'s server and takes it off the list (and the runner record, which goes
+    /// with the last one): a downloaded file is deleted unless another Ari app uses it, a found one
+    /// is only forgotten. The engine stays.
+    pub async fn remove(&self, ctx: &dyn RuntimeContext, alias: &str) -> Result<(), IpcError> {
         self.claim(None, false)?;
         let _claimed = Claimed { state: self, failure: None };
-        let _block = (self.supervisor.block().await, self.mlx.block().await);
+        let sel = self.chosen().get(alias).cloned().ok_or_else(|| refused("UNKNOWN_MODEL", "모르는 모델입니다."))?;
+        let server = self.slot(&sel);
+        // No turn starts it while it goes.
+        let block = server.block().await;
         let result = async {
-            let found = self.chosen().selected.as_ref().is_some_and(|s| !s.is_ours());
-            if found {
-                self.update(|c| c.selected = None)?;
-            } else {
-                install::remove_models(&self.layout)?;
-                self.update(|c| *c = Chosen::default())?;
+            self.update(|c| c.models.retain(|s| s.alias != alias))?;
+            if let Some(file) = sel.file.as_deref().filter(|_| sel.is_ours()) {
+                install::remove_model(&self.layout, file)?;
             }
-            remove_record(ctx).await
+            write_record(ctx, &self.aliases()).await
         }
         .await;
+        if result.is_ok() {
+            self.servers().remove(alias);
+            let _ = std::fs::remove_dir_all(self.layout.slot_dir(sel.engine(), alias));
+        }
+        drop(block);
         result.map_err(|e| refused("FAILED", &e))
     }
 
-    /// Stops the server and clears a failure — the server's, and the last job's.
-    pub async fn stop(&self) {
-        self.stop_both().await;
+    /// Stops model `alias`'s server, or every one, and clears a failure — that server's, and the
+    /// last job's: the next turn starts it again.
+    pub async fn stop(&self, alias: Option<&str>) {
+        match alias {
+            Some(alias) => {
+                if let Some(server) = self.server_of(alias) {
+                    server.stop().await;
+                }
+            }
+            None => self.stop_all().await,
+        }
         let mut job = self.job();
         if !job.busy {
             job.failure = None;
@@ -790,8 +911,8 @@ impl LocalModel {
             model,
             alias: sel.alias.clone(),
             ctx_size: sel.ctx,
-            pidfile: layout.pidfile(),
-            run_dir: layout.run_dir(),
+            pidfile: layout.slot_pidfile(EngineKind::Llama, &sel.alias),
+            run_dir: layout.slot_dir(EngineKind::Llama, &sel.alias),
             home,
             store: None,
             served: None,
@@ -819,22 +940,22 @@ impl LocalModel {
             model: path.clone(),
             alias: sel.alias.clone(),
             ctx_size: sel.ctx,
-            pidfile: layout.pidfile_of(EngineKind::Mlx),
-            run_dir: layout.run_dir_of(EngineKind::Mlx),
+            pidfile: layout.slot_pidfile(EngineKind::Mlx, &sel.alias),
+            run_dir: layout.slot_dir(EngineKind::Mlx, &sel.alias),
             home,
             store: Some(ollama.store.clone()),
             served: Some(ollama.name.clone()),
         })
     }
 
-    /// What the running server said of tools, into the selection.
-    fn learn(&self, kind: EngineKind, alias: &str) {
-        let Some((loaded, tools)) = self.server(kind).loaded().filter(|(a, _)| a == alias) else { return };
-        if self.chosen().selected.as_ref().is_some_and(|s| s.alias == loaded && s.tools == Some(tools)) {
+    /// What model `alias`'s running server said of tools, into its entry.
+    fn learn(&self, alias: &str) {
+        let Some((_, tools)) = self.server_of(alias).and_then(|s| s.loaded()).filter(|(a, _)| a == alias) else { return };
+        if self.chosen().get(alias).is_none_or(|s| s.tools == Some(tools)) {
             return;
         }
         let saved = self.update(|c| {
-            for s in [&mut c.selected, &mut c.downloaded].into_iter().flatten().filter(|s| s.alias == loaded) {
+            for s in c.models.iter_mut().filter(|s| s.alias == alias) {
                 s.tools = Some(tools);
             }
         });
@@ -855,26 +976,20 @@ fn pick_refusal(code: &str) -> &'static str {
 }
 
 impl ManagedHttp for LocalModel {
-    fn resolve(&self) -> BoxFuture<'_, Result<Endpoint, String>> {
+    fn resolve<'a>(&'a self, model: &'a str) -> BoxFuture<'a, Result<Endpoint, String>> {
         Box::pin(async move {
-            if self.job().trial {
-                return Err(SWAPPING.into());
-            }
-            let selected = self.chosen().selected.clone().ok_or("내장 모델이 설치되어 있지 않습니다")?;
-            let spec = self.spec(&selected).await?;
-            let up = self.server(selected.engine()).ensure(&spec).await?;
-            self.learn(selected.engine(), &selected.alias);
-            Ok(up)
+            let sel = self.pick(model).ok_or("내장 모델이 설치되어 있지 않습니다")?;
+            self.ensure(&sel).await
         })
     }
 
-    /// What is loaded decides — the running server's answer, else the selection's — not the model
-    /// name a turn sends: a conversation that names another model is still served by this one.
-    fn takes_tools(&self, _model: &str) -> bool {
-        let Some(selected) = self.chosen().selected.clone() else { return false };
-        match self.server(selected.engine()).loaded() {
-            Some((alias, tools)) if alias == selected.alias => tools,
-            _ => selected.takes_tools().unwrap_or(false),
+    /// What is loaded decides — the model's running server's answer, else its entry's — for the
+    /// model a turn is served by (`pick`).
+    fn takes_tools(&self, model: &str) -> bool {
+        let Some(sel) = self.pick(model) else { return false };
+        match self.server_of(&sel.alias).and_then(|s| s.loaded()) {
+            Some((alias, tools)) if alias == sel.alias => tools,
+            _ => sel.takes_tools().unwrap_or(false),
         }
     }
 }
@@ -883,17 +998,21 @@ fn is_ours(runner: &Runner) -> bool {
     matches!(runner, Runner::Http(h) if h.r#type == RUNNER_TYPE)
 }
 
-/// Writes this type's one record for model `alias`, keeping the id and place of one already there.
-async fn write_record(ctx: &dyn RuntimeContext, alias: &str, label: &str) -> Result<(), String> {
+/// Writes this type's one record with `aliases` as its models, keeping the id and place of one
+/// already there — or removes it when there are none.
+async fn write_record(ctx: &dyn RuntimeContext, aliases: &[String]) -> Result<(), String> {
+    if aliases.is_empty() {
+        return remove_record(ctx).await;
+    }
     let _write = runners::write_lock().await;
     let mut list = runners::load(ctx).await?;
     let at = list.iter().position(is_ours);
     let mut record = Runner::Http(HttpRunner {
         id: at.map(|i| list[i].id().to_string()).unwrap_or_default(),
         r#type: RUNNER_TYPE.into(),
-        name: label.into(),
+        name: RECORD_NAME.into(),
         base_url: PLACEHOLDER_BASE_URL.into(),
-        models: vec![alias.into()],
+        models: aliases.to_vec(),
         ..Default::default()
     });
     record.ensure_id();
@@ -917,25 +1036,28 @@ async fn remove_record(ctx: &dyn RuntimeContext) -> Result<(), String> {
 }
 
 impl LocalModel {
-    /// Makes this app's marker, the runner record and the shared `models/` agree with the
-    /// selection, as a launch finds them after a crash or a damaged `state.json`: the marker names
-    /// the files the state does; a record only while a model is selected, naming it; in `models/`,
-    /// no file but the downloaded one, unless another Ari app uses it (a `.part` in `downloads/`
-    /// stays for its download to resume; the next finished download clears it).
+    /// Makes this app's marker, the runner record and the shared `models/` agree with the list, as
+    /// a launch finds them after a crash or a damaged `state.json`: the marker names the files the
+    /// state does; a record only while a model is added, naming them all; in `models/`, no file but
+    /// the added ones', unless another Ari app uses it (a `.part` in `downloads/` stays for its
+    /// download to resume). A list with no file of the module's deletes nothing: a damaged state
+    /// costs no download.
     pub async fn reconcile(&self, ctx: &dyn RuntimeContext) -> Result<(), String> {
         let chosen = self.chosen().clone();
         if let Err(e) = install::write_marker(&self.layout, &chosen.shared_files()) {
             eprintln!("[localmodel] {e}");
         }
-        if let Some(file) = chosen.downloaded.as_ref().and_then(|d| d.file.as_deref()) {
-            install::keep_only(&self.layout, file)?;
+        let own: Vec<&str> = chosen.models.iter().filter(|s| s.is_ours()).filter_map(|s| s.file.as_deref()).collect();
+        if !own.is_empty() {
+            install::keep_only(&self.layout, &own)?;
         }
-        let Some(selected) = chosen.selected else { return remove_record(ctx).await };
+        let aliases: Vec<String> = chosen.models.iter().map(|s| s.alias.clone()).collect();
         let list = runners::load(ctx).await?;
         let ours: Vec<&Runner> = list.iter().filter(|r| is_ours(r)).collect();
         match &ours[..] {
-            [Runner::Http(one)] if one.models == [selected.alias.clone()] && one.name == selected.label => Ok(()),
-            _ => write_record(ctx, &selected.alias, &selected.label).await,
+            [] if aliases.is_empty() => Ok(()),
+            [Runner::Http(one)] if one.models == aliases && one.name == RECORD_NAME => Ok(()),
+            _ => write_record(ctx, &aliases).await,
         }
     }
 }
@@ -955,6 +1077,11 @@ pub fn setup(app: &AppHandle) {
     // Before the engine may move: a server left from an earlier run may run the old one.
     server::cleanup_orphan(&layout.pidfile(), &layout.old_engine_bin().unwrap_or_else(|| layout.engine_bin()));
     server::cleanup_orphan(&layout.pidfile_of(EngineKind::Mlx), &layout.engine_bin_of(&MLX_ENGINE));
+    for (kind, program) in [(EngineKind::Llama, layout.engine_bin()), (EngineKind::Mlx, layout.engine_bin_of(&MLX_ENGINE))] {
+        for pidfile in layout.slot_pidfiles(kind) {
+            server::cleanup_orphan(&pidfile, &program);
+        }
+    }
     install::migrate(&layout);
     let state: SharedLocalModel = Arc::new(LocalModel::new(layout));
     managed_http::register(RUNNER_TYPE, state.clone());
@@ -969,10 +1096,10 @@ pub fn setup(app: &AppHandle) {
     app.manage(state);
 }
 
-/// The server ends with the app.
+/// The servers end with the app.
 pub fn stop_on_exit(app: &AppHandle) {
     if let Some(state) = app.try_state::<SharedLocalModel>() {
-        tauri::async_runtime::block_on(state.stop());
+        tauri::async_runtime::block_on(state.stop(None));
     }
 }
 
@@ -1004,7 +1131,16 @@ mod tests {
             std::fs::create_dir_all(layout.model_file(model).parent().unwrap()).unwrap();
             std::fs::File::create(layout.model_file(model)).unwrap().set_len(model.bytes).unwrap();
         }
-        Arc::new(LocalModel::new(layout))
+        let state = Arc::new(LocalModel::new(layout));
+        if let Some(model) = model {
+            state.update(|c| c.add(Selection::pinned(model))).unwrap();
+        }
+        state
+    }
+
+    /// Model `alias`'s server.
+    fn server(state: &LocalModel, alias: &str) -> Arc<Supervisor> {
+        state.server_of(alias).unwrap_or_else(|| panic!("no server for {alias}"))
     }
 
     fn fail_job(state: &LocalModel, message: &str) {
@@ -1047,7 +1183,7 @@ mod tests {
         );
         drop(Claimed { state: &state, failure: Some("HTTP 404".into()) });
         assert_eq!(state.status(&mac(16)).phase, Phase::Failed { message: "HTTP 404".into() });
-        futures::executor::block_on(state.stop());
+        futures::executor::block_on(state.stop(None));
         assert_eq!(state.status(&mac(16)).phase, Phase::Absent, "a stop clears the failure");
     }
 
@@ -1067,6 +1203,12 @@ mod tests {
         assert_eq!(code(state.check_download("gemma-4-e4b", &mac(16), Some(needed))), Ok("gemma-4-e4b".into()));
         assert_eq!(code(state.check_download("h_0011223344556677", &mac(16), plenty)), Err("UNKNOWN_MODEL".into()), "a stale hub id");
 
+        // A full list takes no new model, but one of its own again.
+        state.update(|c| c.models = (0..selection::MAX_MODELS).map(|i| Selection { alias: format!("m{i}"), ..Selection::pinned(e4b) }).collect()).unwrap();
+        assert_eq!(code(state.check_download("gemma-4-e4b", &mac(16), plenty)), Err("TOO_MANY".into()));
+        state.update(|c| c.models[0] = Selection::pinned(e4b)).unwrap();
+        assert_eq!(code(state.check_download("gemma-4-e4b", &mac(16), plenty)), Ok("gemma-4-e4b".into()));
+
         state.claim(None, false).unwrap();
         assert_eq!(state.claim(None, false).unwrap_err().code, "BUSY", "one download or removal at a time");
     }
@@ -1077,18 +1219,18 @@ mod tests {
         let other = Runner::Http(HttpRunner { id: "rnr_other".into(), r#type: "ollama".into(), name: "o".into(), base_url: "http://127.0.0.1:11434/v1".into(), ..Default::default() });
         runners::save(&ctx, std::slice::from_ref(&other)).await.unwrap();
 
-        write_record(&ctx, MODELS[0].id, MODELS[0].label).await.unwrap();
+        write_record(&ctx, &[MODELS[0].id.to_string()]).await.unwrap();
         let list = runners::load(&ctx).await.unwrap();
         let [_, Runner::Http(first)] = &list[..] else { panic!("{list:?}") };
-        assert_eq!((first.r#type.as_str(), first.name.as_str(), first.base_url.as_str()), (RUNNER_TYPE, "Gemma 4 E2B", PLACEHOLDER_BASE_URL));
+        assert_eq!((first.r#type.as_str(), first.name.as_str(), first.base_url.as_str()), (RUNNER_TYPE, RECORD_NAME, PLACEHOLDER_BASE_URL));
         assert_eq!((first.api_key.as_deref(), &first.models[..]), (None, &["gemma-4-e2b".to_string()][..]));
 
-        write_record(&ctx, MODELS[1].id, MODELS[1].label).await.unwrap();
+        write_record(&ctx, &[MODELS[1].id.to_string(), MODELS[0].id.to_string()]).await.unwrap();
         let list = runners::load(&ctx).await.unwrap();
         let [_, Runner::Http(second)] = &list[..] else { panic!("{list:?}") };
-        assert_eq!((second.id.as_str(), second.models[0].as_str()), (first.id.as_str(), "gemma-4-e4b"), "the same record, now the other model");
+        assert_eq!((second.id.as_str(), &second.models[..]), (first.id.as_str(), &["gemma-4-e4b".to_string(), "gemma-4-e2b".to_string()][..]), "the same record, both models");
 
-        remove_record(&ctx).await.unwrap();
+        write_record(&ctx, &[]).await.unwrap();
         let list = runners::load(&ctx).await.unwrap();
         assert!(matches!(&list[..], [Runner::Http(h)] if h.id == "rnr_other"));
     }
@@ -1110,14 +1252,15 @@ mod tests {
             ..Default::default()
         };
         assert_eq!(state.status(&mac(16)).phase, Phase::Ready);
-        assert!(!state.layout.pidfile().exists(), "nothing runs until a runner is called");
+        let pidfile = state.layout.slot_pidfile(EngineKind::Llama, "gemma-4-e2b");
+        assert!(!pidfile.exists(), "nothing runs until a runner is called");
 
         // A failed download does not hide the server that runs.
         fail_job(&state, "HTTP 404");
         let models = crate::runtime::probe::http_models(&record).await.unwrap();
         assert_eq!(models, vec!["gemma-4-e2b".to_string()]);
         assert_eq!(state.status(&mac(16)).phase, Phase::Running);
-        assert!(state.layout.pidfile().exists());
+        assert!(pidfile.exists());
 
         let req = ModelRequest {
             model: "gemma-4-e2b".into(),
@@ -1130,14 +1273,15 @@ mod tests {
         let reply = providers::complete(&record, &req, &crate::runtime::cancel::Cancel::new()).await.unwrap();
         assert_eq!(reply.text, "네.");
 
-        let live = managed_http::live(&record).await.unwrap();
-        assert_eq!(live.socket.as_deref(), Some(dir.path().join("run/l.sock").as_path()));
+        let live = managed_http::live(&record, "gemma-4-e2b").await.unwrap();
+        assert_eq!(live.socket.as_deref(), Some(state.layout.slot_dir(EngineKind::Llama, "gemma-4-e2b").join("l.sock").as_path()));
+        assert_eq!(live.served_model.as_deref(), Some("gemma-4-e2b"), "requests name the model served");
         let bare = crate::http::over_socket(crate::http::builder(), live.socket.as_deref()).build().unwrap();
         let answer = bare.get(format!("{}/models", live.base_url)).send().await.unwrap();
         assert_eq!(answer.status(), 401, "without the key nothing but /health answers");
 
-        assert!(state.takes_tools("gemma-4-e2b") && state.takes_tools("other"), "what is loaded decides, not the name a turn sends");
-        state.stop().await;
+        assert!(state.takes_tools("gemma-4-e2b") && state.takes_tools("other"), "a name not added is served by the default");
+        state.stop(None).await;
         assert_eq!(state.status(&mac(16)).phase, Phase::Ready);
     }
 
@@ -1145,7 +1289,7 @@ mod tests {
     fn without_an_installed_model_nothing_is_started() {
         let dir = tempfile::tempdir().unwrap();
         let state = installed(dir.path(), None);
-        let err = futures::executor::block_on(state.resolve()).err().unwrap();
+        let err = futures::executor::block_on(state.resolve("gemma-4-e2b")).err().unwrap();
         assert!(err.contains("설치되어 있지 않습니다"), "{err}");
     }
 
@@ -1295,11 +1439,12 @@ mod tests {
         let list = runners::load(ctx.as_ref()).await.unwrap();
         assert!(matches!(&list[..], [Runner::Http(h)] if h.r#type == RUNNER_TYPE && h.models == ["gemma-4-e2b"]));
         let status = state.status(&mac(16));
-        assert_eq!((status.selected.map(|s| s.id), status.downloaded.map(|d| d.id)), (Some("gemma-4-e2b".to_string()), Some("gemma-4-e2b".to_string())));
-        assert_eq!(selection::load(&state.layout).selected.map(|s| s.alias), Some("gemma-4-e2b".to_string()), "saved");
+        assert_eq!((status.selected.map(|s| s.id), status.added.len()), (Some("gemma-4-e2b".to_string()), 1));
+        assert_eq!(selection::load(&state.layout).models.first().map(|s| s.alias.clone()), Some("gemma-4-e2b".to_string()), "saved");
         assert!(state.status(&mac(16)).paused.is_none() && selection::load(&state.layout).paused.is_none(), "done, not paused");
 
-        state.remove(ctx.as_ref()).await.unwrap();
+        assert_eq!(state.remove(ctx.as_ref(), "gemma-4-e4b").await.unwrap_err().code, "UNKNOWN_MODEL");
+        state.remove(ctx.as_ref(), "gemma-4-e2b").await.unwrap();
         assert!(!state.layout.model_file(&MODELS[0]).exists());
         assert!(runners::load(ctx.as_ref()).await.unwrap().is_empty());
         assert!(state.layout.engine_installed(), "the engine stays");
@@ -1472,7 +1617,6 @@ mod tests {
         assert_eq!(state.candidate("f_0000000000000000", &mac(16)).unwrap_err().code, "UNKNOWN_MODEL");
         state.start_use(ctx.clone(), candidate).unwrap();
         assert_eq!(state.claim(None, false).unwrap_err().code, "BUSY");
-        assert_eq!(state.resolve().await.err().as_deref(), Some(SWAPPING), "no turn while it is tried");
         idle(&state).await;
 
         let status = serde_json::to_value(state.status(&mac(16))).unwrap();
@@ -1482,17 +1626,17 @@ mod tests {
         assert_eq!(
             status["selected"],
             serde_json::json!({ "kind": "found", "id": alias, "label": "Some-Model-Q4_K_M", "bytes": before.0, "ctx": 8192,
-                "tools": "yes", "source": "picked", "missing": false })
+                "tools": "yes", "source": "picked", "missing": false, "engine": "llama", "server": "running", "failure": null })
         );
-        assert_eq!(status["downloaded"], serde_json::Value::Null);
+        assert_eq!(status["added"], serde_json::json!([status["selected"]]));
         assert!(!status.to_string().contains(store.path().to_str().unwrap()), "no path in what a page reads");
-        let seen = std::fs::read_to_string(state.layout.run_dir().join("seen")).unwrap();
+        let seen = std::fs::read_to_string(state.layout.slot_dir(EngineKind::Llama, &alias).join("seen")).unwrap();
         assert!(seen.contains(&format!("--model {}", file.display())), "run where it is: {seen}");
         let list = runners::load(ctx.as_ref()).await.unwrap();
-        assert!(matches!(&list[..], [Runner::Http(h)] if h.models == [alias.clone()] && h.name == "Some-Model-Q4_K_M"));
+        assert!(matches!(&list[..], [Runner::Http(h)] if h.models == [alias.clone()] && h.name == RECORD_NAME));
         assert!(state.takes_tools("anything"));
 
-        state.remove(ctx.as_ref()).await.unwrap();
+        state.remove(ctx.as_ref(), &alias).await.unwrap();
         assert!(state.status(&mac(16)).selected.is_none() && runners::load(ctx.as_ref()).await.unwrap().is_empty());
         assert_eq!(file_as_it_was(&file), before, "not touched");
     }
@@ -1525,22 +1669,24 @@ mod tests {
         idle(&state).await;
         let status = state.status(&mac(16));
         assert_eq!((status.phase, status.selected.as_ref().map(|s| s.tools)), (Phase::Running, Some("no")));
-        assert!(!state.takes_tools("gemma-4-e2b"), "a stale conversation naming a model with tools gets none");
-        assert_eq!(status.downloaded.map(|d| d.id), Some("gemma-4-e2b".to_string()), "the downloaded file stays");
-        state.stop().await;
-        assert!(!state.takes_tools("gemma-4-e2b"), "learned, and kept");
-        assert_eq!(selection::load(&state.layout).selected.and_then(|s| s.tools), Some(false));
+        let found = status.selected.unwrap().id;
+        assert!(!state.takes_tools(&found) && !state.takes_tools("stale-name"), "a model whose server takes no tools gets none");
+        assert!(state.takes_tools("gemma-4-e2b"), "each model its own");
+        assert_eq!(status.added.iter().map(|a| a.id.as_str()).collect::<Vec<_>>(), [found.as_str(), "gemma-4-e2b"], "added beside it, the default");
+        state.stop(None).await;
+        assert!(!state.takes_tools(&found), "learned, and kept");
+        assert_eq!(selection::load(&state.layout).models[0].tools, Some(false));
 
         let later = std::time::SystemTime::now() + Duration::from_secs(5);
         std::fs::File::options().write(true).open(&file).unwrap().set_modified(later).unwrap();
         assert!(state.status(&mac(16)).selected.unwrap().missing);
-        assert_eq!(state.resolve().await.err().as_deref(), Some(GONE));
+        assert_eq!(state.resolve(&found).await.err().as_deref(), Some(GONE));
 
-        // The downloaded file is a candidate too.
+        // A model added already: made the default and started.
         state.start_use(ctx.clone(), state.candidate("gemma-4-e2b", &mac(16)).unwrap()).unwrap();
         idle(&state).await;
         assert_eq!(state.status(&mac(16)).selected.map(|s| (s.id, s.tools)), Some(("gemma-4-e2b".to_string(), "no")));
-        state.stop().await;
+        state.stop(None).await;
     }
 
     #[tokio::test]
@@ -1601,11 +1747,12 @@ mod tests {
         names
     }
 
-    /// A hub download, end to end, while a found model runs: the found server is stopped, the
-    /// selection switches, the module's earlier file goes and the found one stays. Another file of
-    /// the same repository is another model: its own alias, and the server is started on it.
+    /// Hub downloads, end to end, while a found model runs: each is added beside it as the default,
+    /// nothing is stopped or deleted, another file of the same repository is another model, and each
+    /// runs on its own server — at once while RAM holds them, and the one asked for longest ago
+    /// makes room when it does not. A removal takes one model's file and server only.
     #[tokio::test]
-    async fn a_hub_download_replaces_what_runs_and_each_file_is_its_own_model() {
+    async fn added_models_run_side_by_side_as_ram_allows() {
         let dir = tempfile::tempdir().unwrap();
         let state = installed(&dir.path().join("lm"), None);
         let store = tempfile::tempdir().unwrap();
@@ -1616,34 +1763,59 @@ mod tests {
         state.start_use(ctx.clone(), state.candidate(&id, &mac(16)).unwrap()).unwrap();
         idle(&state).await;
         assert_eq!(state.status(&mac(16)).phase, Phase::Running);
-        std::fs::create_dir_all(state.layout.models_dir()).unwrap();
-        std::fs::write(state.layout.models_dir().join("earlier.gguf"), "x").unwrap();
+        let found = state.aliases()[0].clone();
 
         let (a, b) = (vec![1u8; 4000], vec![2u8; 5000]);
         download_hub(&state, &ctx, hub_model("ggml-org/M-GGUF", &a), &a).await;
         let status = state.status(&mac(16));
-        assert_eq!(status.phase, Phase::Ready, "the found model's server was stopped");
+        assert_eq!(status.phase, Phase::Running, "the found model's server runs on");
         let first = status.selected.unwrap();
         assert_eq!((first.kind, first.source.as_str(), first.tools), (Kind::Hub, "ggml-org/M-GGUF", "unknown"));
-        assert_eq!(status.downloaded.map(|d| d.id), Some(first.id.clone()));
         let file_a = selection::hub_file(&hub_model("", &a).sha256);
-        assert_eq!(models_left(&state), [file_a.clone()]);
-        assert_eq!(file_as_it_was(&file), before, "the found file is not the module's");
-        assert!(LocalModel::spec_for(&state.layout, &state.chosen().selected.clone().unwrap()).is_ok());
-        state.resolve().await.unwrap();
-        let list = runners::load(ctx.as_ref()).await.unwrap();
-        assert!(matches!(&list[..], [Runner::Http(h)] if h.models == [first.id.clone()]));
-
         download_hub(&state, &ctx, hub_model("ggml-org/M-GGUF", &b), &b).await;
         let second = state.status(&mac(16)).selected.unwrap();
         assert_ne!(second.id, first.id, "same repository, another file, another alias");
         let file_b = selection::hub_file(&hub_model("", &b).sha256);
+        assert_eq!(models_left(&state), { let mut m = vec![file_a.clone(), file_b.clone()]; m.sort(); m });
+        assert_eq!(file_as_it_was(&file), before, "the found file is not the module's");
+        assert_eq!(state.aliases(), [second.id.clone(), first.id.clone(), found.clone()]);
+        let list = runners::load(ctx.as_ref()).await.unwrap();
+        assert!(matches!(&list[..], [Runner::Http(h)] if h.models == state.aliases()), "{list:?}");
+
+        // A conversation's model picks its server; all three run at once.
+        for (alias, file) in [(&first.id, &file_a), (&second.id, &file_b)] {
+            let up = state.resolve(alias).await.unwrap();
+            assert_eq!(up.model.as_deref(), Some(alias.as_str()));
+            let seen = std::fs::read_to_string(state.layout.slot_dir(EngineKind::Llama, alias).join("seen")).unwrap();
+            assert!(seen.contains(file.as_str()), "{seen}");
+        }
+        let running = |state: &LocalModel| {
+            let mut on: Vec<String> = state.status(&mac(16)).added.into_iter().filter(|a| a.server == "running").map(|a| a.id).collect();
+            on.sort();
+            on
+        };
+        let mut all = state.aliases();
+        all.sort();
+        assert_eq!(running(&state), all);
+        assert_ne!(server(&state, &first.id).loaded(), None);
+
+        // RAM for one at a time: the one asked for longest ago is stopped first.
+        state.stop(None).await;
+        state.ram.store(5 * GIB, Ordering::Relaxed);
+        state.resolve(&first.id).await.unwrap();
+        state.resolve(&second.id).await.unwrap();
+        assert_eq!(running(&state), [second.id.clone()]);
+        state.resolve(&first.id).await.unwrap();
+        assert_eq!(running(&state), [first.id.clone()]);
+
+        state.remove(ctx.as_ref(), &first.id).await.unwrap();
         assert_eq!(models_left(&state), [file_b.clone()]);
-        assert_eq!(state.status(&mac(16)).phase, Phase::Ready, "A's server did not outlive its file");
-        state.resolve().await.unwrap();
-        let seen = std::fs::read_to_string(state.layout.run_dir().join("seen")).unwrap();
-        assert!(seen.contains(&file_b) && !seen.contains(&file_a), "{seen}");
-        state.stop().await;
+        assert_eq!(state.aliases(), [second.id.clone(), found.clone()]);
+        assert!(state.server_of(&first.id).is_none() && running(&state).is_empty());
+        let list = runners::load(ctx.as_ref()).await.unwrap();
+        assert!(matches!(&list[..], [Runner::Http(h)] if h.models == [second.id.clone(), found.clone()]));
+        assert!(state.takes_tools(&first.id) == state.takes_tools(&second.id), "a removed model's name is served by the default");
+        state.stop(None).await;
     }
 
     /// A refresh that fails keeps the list and its ids; one within the minute is not made.
@@ -1689,7 +1861,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let root = dir.path().join("lm");
         let state = installed(&root, Some(&MODELS[0]));
-        write_record(&ctx, MODELS[0].id, MODELS[0].label).await.unwrap();
+        write_record(&ctx, &[MODELS[0].id.to_string()]).await.unwrap();
         std::fs::write(state.layout.root().join("state.json"), "{ not json").unwrap();
         let reopened = LocalModel::new(Layout::in_dir(&root));
         assert!(reopened.status(&mac(16)).selected.is_none());
@@ -1703,12 +1875,12 @@ mod tests {
         std::fs::create_dir_all(state.layout.downloads()).unwrap();
         std::fs::write(&part, "half").unwrap();
         let e4b = Selection::pinned(&MODELS[1]);
-        selection::save(&state.layout, &Chosen { selected: Some(e4b.clone()), downloaded: Some(e4b), paused: None }).unwrap();
-        write_record(&ctx, MODELS[0].id, MODELS[0].label).await.unwrap();
+        selection::save(&state.layout, &Chosen { models: vec![e4b], paused: None }).unwrap();
+        write_record(&ctx, &[MODELS[0].id.to_string()]).await.unwrap();
         let reopened = LocalModel::new(Layout::in_dir(&root));
         reopened.reconcile(&ctx).await.unwrap();
         let list = runners::load(&ctx).await.unwrap();
-        assert!(matches!(&list[..], [Runner::Http(h)] if h.models == ["gemma-4-e4b"] && h.name == "Gemma 4 E4B"));
+        assert!(matches!(&list[..], [Runner::Http(h)] if h.models == ["gemma-4-e4b"] && h.name == RECORD_NAME));
         assert_eq!(models_left(&reopened), [MODELS[1].file.to_string()]);
         assert!(part.exists(), "a download to resume stays");
         reopened.reconcile(&ctx).await.unwrap();
@@ -1727,12 +1899,13 @@ mod tests {
         let id = state.pick_file(ctx.clone(), 16 * GIB).await.unwrap().entries[0].id.clone();
         state.start_use(ctx.clone(), state.candidate(&id, &mac(16)).unwrap()).unwrap();
         idle(&state).await;
-        state.stop().await;
+        state.stop(None).await;
+        let alias = state.aliases()[0].clone();
         std::fs::remove_file(&file).unwrap();
         let c = std::ffi::CString::new(file.as_os_str().as_encoded_bytes()).unwrap();
         // SAFETY: a NUL-terminated path.
         assert_eq!(unsafe { libc::mkfifo(c.as_ptr(), 0o600) }, 0);
-        let answer = tokio::time::timeout(Duration::from_secs(3), state.resolve()).await.expect("no wait on a FIFO");
+        let answer = tokio::time::timeout(Duration::from_secs(3), state.resolve(&alias)).await.expect("no wait on a FIFO");
         assert_eq!(answer.err().as_deref(), Some(GONE));
     }
 
@@ -1800,7 +1973,6 @@ mod tests {
                 }
             }
         }
-        let _stop = Stop(Arc::clone(&state.supervisor));
         let before = file_as_it_was(&gguf);
         let ctx = picking(vec![gguf.clone()]);
         let here = machine::this();
@@ -1815,20 +1987,21 @@ mod tests {
         let status = state.status(&here);
         println!("after {:?}: {:?} selected {:?}", started.elapsed(), status.phase, status.selected);
         assert_eq!(status.phase, Phase::Running);
-        let selected = state.chosen().selected.clone().unwrap();
+        let selected = state.chosen().first().cloned().unwrap();
+        let _stop = Stop(server(&state, &selected.alias));
         assert_eq!(selected.tools, Some(true), "/props: the template takes tools");
 
-        let pid = server::tests::pid_of(&state.supervisor).unwrap();
+        let pid = server::tests::pid_of(&server(&state, &selected.alias)).unwrap();
         let (sandboxed, tcp, binary) = server::tests::confinement(pid);
         println!("sandboxed {sandboxed}, TCP {tcp:?}, binary {binary:?}");
         assert!(sandboxed && tcp.is_empty());
-        let pidfile = state.layout.pidfile();
+        let pidfile = state.layout.slot_pidfile(EngineKind::Llama, &selected.alias);
         assert!(binary.zip(state.layout.engine_bin().canonicalize().ok()).is_some_and(|(a, b)| a == b), "what cleanup_orphan matches");
         assert_eq!(std::fs::read_to_string(&pidfile).unwrap().trim(), pid.to_string());
-        let metal: Vec<String> = state.supervisor.tail_lines().into_iter().filter(|l| ["Metal", "MTL", "GPU", "offload"].iter().any(|w| l.contains(w))).collect();
+        let metal: Vec<String> = server(&state, &selected.alias).tail_lines().into_iter().filter(|l| ["Metal", "MTL", "GPU", "offload"].iter().any(|w| l.contains(w))).collect();
         println!("GPU lines in the tail: {metal:#?}");
         let engine = state.layout.engine_bin().canonicalize().unwrap();
-        let run = state.layout.run_dir().canonicalize().unwrap();
+        let run = state.layout.slot_dir(EngineKind::Llama, &selected.alias).canonicalize().unwrap();
         let devices = std::process::Command::new("/usr/bin/sandbox-exec")
             .args(["-D", &format!("RUN={}", run.display()), "-D", &format!("SOCKETS={}", run.display())])
             .args(["-D", &format!("ENGINE={}", engine.display()), "-D", &format!("HOME={}", found::home().unwrap().display())])
@@ -1873,8 +2046,8 @@ mod tests {
         let other = providers::complete(&record, &ask("not-the-alias", vec![]), &crate::runtime::cancel::Cancel::new()).await;
         println!("a model name other than --alias: {:?}", other.as_ref().map(|r| r.text.chars().take(80).collect::<String>()).map_err(|e| format!("{e:?}")));
 
-        state.remove(ctx.as_ref()).await.unwrap();
-        assert!(state.chosen().selected.is_none());
+        state.remove(ctx.as_ref(), &selected.alias).await.unwrap();
+        assert!(state.chosen().models.is_empty());
         assert_eq!(file_as_it_was(&gguf), before, "the file is where it was, as it was");
     }
 }
@@ -1897,8 +2070,7 @@ mod shared_tests {
         for name in [MODELS[1].file, "theirs.gguf", "orphan.gguf"] {
             std::fs::write(layout.models_dir().join(name), "m").unwrap();
         }
-        let e4b = Selection::pinned(&MODELS[1]);
-        selection::save(&layout, &Chosen { selected: Some(e4b.clone()), downloaded: Some(e4b), paused: None }).unwrap();
+        selection::save(&layout, &Chosen { models: vec![Selection::pinned(&MODELS[1])], paused: None }).unwrap();
         let ctx = InMemoryRuntimeContext::new();
         let state = LocalModel::new(layout);
         state.reconcile(&ctx).await.unwrap();
@@ -1916,9 +2088,9 @@ mod shared_tests {
     /// A paused download's file is named too, so no other app deletes it while it is fetched or
     /// once another app's copy is used in its place.
     #[test]
-    fn the_marker_names_the_selected_downloaded_and_paused_files() {
-        let (e2b, e4b) = (Selection::pinned(&MODELS[0]), Selection::pinned(&MODELS[1]));
-        let chosen = Chosen { selected: Some(e2b.clone()), downloaded: Some(e2b), paused: Some(selection::Paused { target: e4b, remote: None }) };
-        assert_eq!(chosen.shared_files(), [MODELS[0].file, MODELS[0].file, MODELS[1].file]);
+    fn the_marker_names_the_added_and_paused_files() {
+        let (e2b, e4b, e12b) = (Selection::pinned(&MODELS[0]), Selection::pinned(&MODELS[1]), Selection::pinned(&MODELS[2]));
+        let chosen = Chosen { models: vec![e2b, e4b], paused: Some(selection::Paused { target: e12b, remote: None }) };
+        assert_eq!(chosen.shared_files(), [MODELS[0].file, MODELS[1].file, MODELS[2].file]);
     }
 }

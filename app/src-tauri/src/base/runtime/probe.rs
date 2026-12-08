@@ -456,7 +456,8 @@ pub async fn test_runner(runner: &Runner) -> TestResult {
 /// No redirect is followed: the key goes to the runner's address only, and `x-api-key` is not a
 /// header the HTTP client drops when a redirect changes host.
 pub async fn http_models(r: &super::runners::HttpRunner) -> Result<Vec<String>, String> {
-    let live = super::managed_http::live(r).await?;
+    // A server the app runs is started for the record's first model.
+    let live = super::managed_http::live(r, r.models.first().map_or("", String::as_str)).await?;
     let r: &super::runners::HttpRunner = &live;
     let anthropic = r.r#type == "anthropic";
     let base = r.base_url.trim_end_matches('/');

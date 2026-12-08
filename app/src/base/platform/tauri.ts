@@ -150,8 +150,8 @@ export function createTauriApi(
     localModelDownload: (id) => ipc('localmodel_download', { id }), // New: a click is the consent to the download.
     localModelCancel: () => ipc('localmodel_cancel'), // New: pauses; what came is kept.
     localModelDiscard: () => ipc('localmodel_discard'), // New: deletes what a paused download kept.
-    localModelRemove: () => ipc('localmodel_remove'), // New: deletes the model file and the runner.
-    localModelStop: () => ipc('localmodel_stop'), // New.
+    localModelRemove: (id) => ipc('localmodel_remove', { id }), // New: takes one model off the list; its file goes unless another app uses it.
+    localModelStop: (id) => ipc('localmodel_stop', id ? { id } : {}), // New: one model's server, or every one.
     localModelFound: (rescan) => ipc('localmodel_found', { rescan }), // New: only a click scans.
     localModelPickFile: () => ipc('localmodel_pick_file'), // New: the file dialog is the app's; no path comes back.
     localModelUse: (id) => ipc('localmodel_use', { id }), // New.

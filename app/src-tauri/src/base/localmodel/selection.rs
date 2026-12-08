@@ -1,5 +1,7 @@
-//! Which model the module runs — one at a time — and which file this app downloaded into the shared
-//! `models/` folder, kept in this app's `localmodel/state.json` (0600, written whole to a temporary name and renamed).
+//! The models this app added — each one runs under its own server, as many at once as RAM holds —
+//! kept in this app's `localmodel/state.json` (0600, written whole to a temporary name and renamed).
+//! The first is the default: the runner's first model. A file the module downloaded into the shared
+//! `models/` folder belongs to the model it was downloaded for, and goes with it.
 //!
 //! Three kinds: `pinned` (a catalog entry, downloaded), `hub` (a Hugging Face file fetched on a
 //! click, downloaded against the size and SHA-256 the API gave for a fixed commit) and `found` (a
@@ -18,7 +20,10 @@ use super::install::{self, Layout};
 use super::{hub, machine};
 
 pub(crate) const STATE_FILE: &str = "state.json";
-const VERSION: u32 = 1;
+/// 1 held one `selected` model and one `downloaded` file; 2 holds the list.
+const VERSION: u32 = 2;
+/// More models than anyone keeps at hand.
+pub const MAX_MODELS: usize = 32;
 const MAX_SLUG: usize = 64;
 const MAX_LABEL: usize = 120;
 /// More than any state the module writes.
@@ -250,10 +255,8 @@ impl Paused {
 /// What `state.json` holds.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct Chosen {
-    /// The model that runs.
-    pub selected: Option<Selection>,
-    /// The one file in `models/`, which may not be the one selected.
-    pub downloaded: Option<Selection>,
+    /// The models added, one an alias, the default first.
+    pub models: Vec<Selection>,
     /// The download whose `.part` is in `models/`, once one started and until it is done or
     /// discarded.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -261,19 +264,70 @@ pub struct Chosen {
 }
 
 impl Chosen {
-    /// The shared model files this app uses — the selected one, the downloaded one and the one a
-    /// paused download makes — which its marker lists so no other app deletes them.
+    /// The default model: the runner's first.
+    pub fn first(&self) -> Option<&Selection> {
+        self.models.first()
+    }
+
+    pub fn get(&self, alias: &str) -> Option<&Selection> {
+        self.models.iter().find(|s| s.alias == alias)
+    }
+
+    /// `model` added — in place of one of the same alias — and made the default.
+    pub fn add(&mut self, model: Selection) {
+        self.models.retain(|s| s.alias != model.alias);
+        self.models.insert(0, model);
+        self.models.truncate(MAX_MODELS);
+    }
+
+    /// The shared model files this app uses — the added models' and the one a paused download
+    /// makes — which its marker lists so no other app deletes them.
     pub fn shared_files(&self) -> Vec<&str> {
         let paused = self.paused.as_ref().map(|p| &p.target);
-        [self.selected.as_ref(), self.downloaded.as_ref(), paused].into_iter().flatten().filter(|s| s.is_ours()).filter_map(|s| s.file.as_deref()).collect()
+        self.models.iter().chain(paused).filter(|s| s.is_ours()).filter_map(|s| s.file.as_deref()).collect()
     }
 }
 
-#[derive(Serialize, Deserialize)]
-struct Saved {
+#[derive(Serialize)]
+struct Saved<'a> {
     version: u32,
     #[serde(flatten)]
-    chosen: Chosen,
+    chosen: &'a Chosen,
+}
+
+/// `state.json` of either version.
+#[derive(Deserialize)]
+struct Read {
+    version: u32,
+    #[serde(default)]
+    models: Vec<Selection>,
+    /// Version 1.
+    #[serde(default)]
+    selected: Option<Selection>,
+    /// Version 1.
+    #[serde(default)]
+    downloaded: Option<Selection>,
+    #[serde(default)]
+    paused: Option<Paused>,
+}
+
+impl Read {
+    /// The list: version 1's selection first, then its downloaded file when that was another model.
+    /// Entries not of the module's shape are dropped, and a second one of an alias.
+    fn chosen(self) -> Option<Chosen> {
+        let listed = match self.version {
+            1 => self.selected.into_iter().chain(self.downloaded.filter(Selection::is_ours)).collect(),
+            VERSION => self.models,
+            _ => return None,
+        };
+        let mut models: Vec<Selection> = Vec::new();
+        for s in listed.into_iter().filter_map(Selection::checked) {
+            if models.len() < MAX_MODELS && models.iter().all(|m| m.alias != s.alias) {
+                models.push(s);
+            }
+        }
+        Some(Chosen { models, paused: self.paused.and_then(Paused::checked) })
+    }
 }
 
 /// `[a-z0-9._-]`, starting with a letter or digit, at most 64 characters; `model` when nothing is
@@ -325,24 +379,14 @@ pub fn load(layout: &Layout) -> Chosen {
     let path = layout.root().join(STATE_FILE);
     if let Ok(md) = std::fs::symlink_metadata(&path) {
         let read = (md.is_file() && md.len() <= MAX_STATE_BYTES).then(|| std::fs::read(&path).ok()).flatten();
-        match read.and_then(|bytes| serde_json::from_slice::<Saved>(&bytes).ok()).filter(|s| s.version == VERSION) {
-            Some(saved) => {
-                let Chosen { selected, downloaded, paused } = saved.chosen;
-                return Chosen {
-                    selected: selected.and_then(Selection::checked),
-                    downloaded: downloaded.and_then(Selection::checked).filter(Selection::is_ours),
-                    paused: paused.and_then(Paused::checked),
-                };
-            }
+        match read.and_then(|bytes| serde_json::from_slice::<Read>(&bytes).ok()).and_then(Read::chosen) {
+            Some(chosen) => return chosen,
             None => eprintln!("[localmodel] state.json 을 읽지 못해 아무 모델도 고르지 않은 것으로 봅니다"),
         }
         return Chosen::default();
     }
     match layout.installed_model() {
-        Some(model) => {
-            let selection = Selection::pinned(model);
-            Chosen { selected: Some(selection.clone()), downloaded: Some(selection), paused: None }
-        }
+        Some(model) => Chosen { models: vec![Selection::pinned(model)], paused: None },
         None => Chosen::default(),
     }
 }
@@ -350,7 +394,7 @@ pub fn load(layout: &Layout) -> Chosen {
 pub fn save(layout: &Layout, chosen: &Chosen) -> Result<(), String> {
     use std::io::Write;
     crate::storage::create_private_dir(layout.root()).map_err(|e| e.to_string())?;
-    let bytes = serde_json::to_vec_pretty(&Saved { version: VERSION, chosen: chosen.clone() }).map_err(|e| e.to_string())?;
+    let bytes = serde_json::to_vec_pretty(&Saved { version: VERSION, chosen }).map_err(|e| e.to_string())?;
     let temp = layout.root().join(format!(".{STATE_FILE}.{}", uuid::Uuid::new_v4()));
     let mut options = std::fs::OpenOptions::new();
     options.write(true).create_new(true);
@@ -396,7 +440,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let layout = Layout::in_dir(dir.path());
         assert_eq!(load(&layout), Chosen::default());
-        let chosen = Chosen { selected: Some(found()), downloaded: Some(Selection::pinned(&MODELS[1])), paused: Some(Paused { target: hub(), remote: Some("Qwen3-4B-Q4_K_M.gguf".into()) }) };
+        let chosen = Chosen { models: vec![found(), Selection::pinned(&MODELS[1]), mlx()], paused: Some(Paused { target: hub(), remote: Some("Qwen3-4B-Q4_K_M.gguf".into()) }) };
         save(&layout, &chosen).unwrap();
         assert_eq!(load(&layout), chosen);
         let path = layout.root().join(STATE_FILE);
@@ -463,8 +507,8 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let layout = Layout::in_dir(dir.path());
         let kept = |s: Selection| {
-            save(&layout, &Chosen { selected: Some(s), downloaded: None, paused: None }).unwrap();
-            load(&layout).selected
+            save(&layout, &Chosen { models: vec![s], paused: None }).unwrap();
+            load(&layout).models.pop()
         };
         assert!(kept(found()).is_some() && kept(hub()).is_some() && kept(Selection::pinned(&MODELS[0])).is_some());
         assert_eq!(kept(mlx()).map(|s| s.engine()), Some(EngineKind::Mlx));
@@ -515,9 +559,9 @@ mod tests {
         }
         let long = kept(Selection { label: format!("\u{202e}{}", "a".repeat(500)), ..found() }).unwrap();
         assert!(long.label.starts_with("⟨U+202E⟩") && long.label.chars().count() == MAX_LABEL, "{}", long.label);
-        // A downloaded entry is the module's own file.
-        save(&layout, &Chosen { selected: None, downloaded: Some(found()), paused: None }).unwrap();
-        assert_eq!(load(&layout).downloaded, None);
+        // One bad entry drops itself, not the list; a second of an alias is dropped.
+        save(&layout, &Chosen { models: vec![found(), Selection { ctx: 0, ..hub() }, Selection::pinned(&MODELS[0]), found()], paused: None }).unwrap();
+        assert_eq!(load(&layout).models.iter().map(|s| s.kind).collect::<Vec<_>>(), [Kind::Found, Kind::Pinned]);
     }
 
     /// A paused download read back: a pinned one by its catalog id, a hub one by the id of its
@@ -557,12 +601,32 @@ mod tests {
         std::fs::create_dir_all(old.parent().unwrap()).unwrap();
         std::fs::File::create(&old).unwrap().set_len(e2b.bytes).unwrap();
         let chosen = load(&layout);
-        assert_eq!(chosen.selected.as_ref().map(|s| (s.kind, s.alias.as_str())), Some((Kind::Pinned, "gemma-4-e2b")));
-        assert_eq!(chosen.downloaded, chosen.selected);
+        assert_eq!(chosen.models.iter().map(|s| (s.kind, s.alias.as_str())).collect::<Vec<_>>(), [(Kind::Pinned, "gemma-4-e2b")]);
         assert!(!layout.root().join(STATE_FILE).exists(), "nothing is written by reading");
         std::fs::create_dir_all(layout.models_dir()).unwrap();
         std::fs::rename(&old, layout.model_file(e2b)).unwrap();
         assert_eq!(load(&layout), Chosen::default(), "a file in the shared folder implies nothing: another app may have put it there");
-        assert_eq!(chosen.selected.unwrap().takes_tools(), Some(true), "the catalog's value until the server says");
+        assert_eq!(chosen.models[0].takes_tools(), Some(true), "the catalog's value until the server says");
+    }
+
+    /// Version 1's one selection and one downloaded file become the list, the selection first; a
+    /// downloaded file of the same model is one entry.
+    #[test]
+    fn a_state_of_version_1_becomes_the_list() {
+        let dir = tempfile::tempdir().unwrap();
+        let layout = Layout::in_dir(dir.path());
+        let write = |selected: &Selection, downloaded: &Selection| {
+            let v1 = serde_json::json!({ "version": 1, "selected": selected, "downloaded": downloaded });
+            std::fs::create_dir_all(layout.root()).unwrap();
+            std::fs::write(layout.root().join(STATE_FILE), v1.to_string()).unwrap();
+            load(&layout).models.into_iter().map(|s| s.alias).collect::<Vec<_>>()
+        };
+        let (e2b, e4b) = (Selection::pinned(&MODELS[0]), Selection::pinned(&MODELS[1]));
+        assert_eq!(write(&e2b, &e2b), ["gemma-4-e2b"]);
+        assert_eq!(write(&found(), &e4b), [found().alias, "gemma-4-e4b".to_string()]);
+        let mut chosen = load(&layout);
+        chosen.add(e4b.clone());
+        assert_eq!(chosen.models.iter().map(|s| s.alias.as_str()).collect::<Vec<_>>(), ["gemma-4-e4b", found().alias.as_str()], "added again: first, once");
+        assert_eq!(chosen.shared_files(), [MODELS[1].file]);
     }
 }

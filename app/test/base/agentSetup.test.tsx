@@ -20,7 +20,7 @@ const ollama = { kind: 'http' as const, type: 'ollama' as const, displayName: 'O
 const GIB = 2 ** 30
 const GET = 'Get the built-in model · 5.5 GB'
 const pinned = (patch: Partial<NonNullable<LocalModelStatus['selected']>> = {}): NonNullable<LocalModelStatus['selected']> => ({
-  kind: 'pinned', id: 'gemma-4-e4b', label: 'Gemma 4 E4B', bytes: 5.1 * GIB, ctx: 32768, tools: 'yes', source: 'pinned', missing: false, ...patch,
+  kind: 'pinned', id: 'gemma-4-e4b', label: 'Gemma 4 E4B', bytes: 5.1 * GIB, ctx: 32768, tools: 'yes', source: 'pinned', missing: false, engine: 'llama', server: 'stopped', failure: null, ...patch,
 })
 
 function show(page: ScreenName, options: { state?: FakeState; lang?: 'ko' | 'en'; before?: (f: Fake) => void } = {}) {
@@ -180,7 +180,7 @@ describe('run only on my computer', () => {
     await click(GET)
     await screen.findByRole('progressbar', { name: 'Downloading the AI engine' })
     expect(named(f, 'closeRunnerGuide')).toHaveLength(0)
-    act(() => f.setLocalModel({ selected: pinned(), downloaded: { id: 'gemma-4-e4b', label: 'Gemma 4 E4B', bytes: 5.1 * GIB }, phase: { state: 'ready' } }))
+    act(() => f.setLocalModel({ selected: pinned(), phase: { state: 'ready' } }))
     await waitFor(() => expect(named(f, 'closeRunnerGuide')).toHaveLength(1), poll)
     expect(named(f, 'useBuiltInModel')).toHaveLength(1)
   })
@@ -221,8 +221,8 @@ describe('run only on my computer', () => {
     await (await card()).findByText('Running')
   })
 
-  it('uses a model downloaded earlier without a new download', async () => {
-    const f = show('guide', { before: (f) => f.setLocalModel({ downloaded: { id: 'gemma-4-e4b', label: 'Gemma 4 E4B', bytes: 5.1 * GIB } }) })
+  it('uses a model added earlier without a new download when the default one is gone', async () => {
+    const f = show('guide', { before: (f) => f.setLocalModel({ added: [pinned({ id: 'gemma-4-e2b', label: 'Gemma 4 E2B', missing: true }), pinned()] }) })
     await click('Use the downloaded model')
     await waitFor(() => expect(named(f, 'closeRunnerGuide')).toHaveLength(1))
     expect(named(f, 'localModelUse').map((c) => c.args)).toEqual(['gemma-4-e4b'])
