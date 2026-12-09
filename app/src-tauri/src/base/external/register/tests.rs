@@ -334,3 +334,77 @@ fn claude_desktop_is_edited_in_place_and_an_invalid_file_is_left_alone() {
     assert_eq!(std::fs::read_to_string(&config).unwrap(), "{ broken", "not replaced");
     assert_eq!(run(status(&fake, Agent::ClaudeDesktop, NAME, &s)), Status::NotRegistered);
 }
+
+// ---------- At start ----------
+
+#[test]
+fn at_start_updates_a_gone_copy_always_and_another_copy_only_in_a_release_build() {
+    use AtStart::*;
+    use Status::*;
+    for debug in [false, true] {
+        for gone in [false, true] {
+            for status in [NotInstalled, NotRegistered, Registered] {
+                assert_eq!(at_start(status, gone, debug), Keep, "{status:?} gone={gone} debug={debug}");
+            }
+        }
+        assert_eq!(at_start(RegisteredElsewhere, true, debug), Update, "gone, debug={debug}");
+    }
+    assert_eq!(at_start(RegisteredElsewhere, false, false), Update, "release: the running copy wins");
+    assert_eq!(at_start(RegisteredElsewhere, false, true), LeaveForTheOtherCopy, "debug leaves the installed app's entry");
+}
+
+#[test]
+fn only_an_absolute_path_with_nothing_there_is_gone() {
+    let dir = tempfile::tempdir().unwrap();
+    let here = dir.path().join("probe");
+    std::fs::write(&here, "").unwrap();
+    let missing = dir.path().join("moved-away");
+    assert!(!registered_gone(None));
+    assert!(!registered_gone(Some(&Entry::default())), "unreadable command");
+    assert!(!registered_gone(Some(&entry("probe", &["--mcp"]))), "a bare name");
+    assert!(!registered_gone(Some(&entry(here.to_str().unwrap(), &["--mcp"]))));
+    assert!(registered_gone(Some(&entry(missing.to_str().unwrap(), &["--mcp"]))));
+}
+
+/// `~/.claude.json` with the app's entry pointing at `command`.
+fn claude_json_with(home: &Path, command: &Path) {
+    let root = serde_json::json!({ "mcpServers": { NAME: { "command": command, "args": ["--mcp"] } } });
+    std::fs::write(home.join(".claude.json"), root.to_string()).unwrap();
+}
+
+#[test]
+fn at_start_a_gone_copy_is_replaced_even_by_a_debug_build_and_a_present_one_only_by_a_release() {
+    let home = tempfile::tempdir().unwrap();
+    let s = shim();
+    // Gone: replaced, debug or not, and read back.
+    for debug in [true, false] {
+        claude_json_with(home.path(), &home.path().join("old/probe"));
+        let fake = Fake::new(home.path(), &["claude"], claude_cli);
+        let updated = run(update_at_start(&fake, NAME, &s, debug));
+        assert_eq!(updated, [Updated { agent: Agent::ClaudeCode, result: Ok(Status::Registered) }], "debug={debug}");
+        assert_eq!(run(status(&fake, Agent::ClaudeCode, NAME, &s)), Status::Registered);
+    }
+    // Still there: a debug build runs nothing; a release build replaces it.
+    let other = home.path().join("Other.app");
+    std::fs::write(&other, "").unwrap();
+    claude_json_with(home.path(), &other);
+    let fake = Fake::new(home.path(), &["claude"], claude_cli);
+    assert_eq!(run(update_at_start(&fake, NAME, &s, true)), []);
+    assert!(fake.calls().is_empty());
+    assert_eq!(run(status(&fake, Agent::ClaudeCode, NAME, &s)), Status::RegisteredElsewhere);
+    let updated = run(update_at_start(&fake, NAME, &s, false));
+    assert_eq!(updated, [Updated { agent: Agent::ClaudeCode, result: Ok(Status::Registered) }]);
+    // Already this copy: nothing.
+    let fake = Fake::new(home.path(), &["claude"], claude_cli);
+    assert_eq!(run(update_at_start(&fake, NAME, &s, false)), []);
+    assert!(fake.calls().is_empty());
+}
+
+#[test]
+fn at_start_a_failed_update_is_answered_for_a_notice() {
+    let home = tempfile::tempdir().unwrap();
+    claude_json_with(home.path(), &home.path().join("old/probe"));
+    let fake = Fake::new(home.path(), &["claude"], |_, _| Err(RunError::TimedOut));
+    let updated = run(update_at_start(&fake, NAME, &shim(), false));
+    assert_eq!(updated, [Updated { agent: Agent::ClaudeCode, result: Err(Refusal::TimedOut) }]);
+}

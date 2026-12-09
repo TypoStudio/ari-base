@@ -18,7 +18,8 @@
 //!
 //! An agent is pointed at the app's own binary in stdio mode ([`shim_invocation`], `--mcp`), which
 //! carries its messages to that URL ([`shim`]). Registering the server in each agent's config is
-//! the settings window's ([`register`]).
+//! the settings window's ([`register`]); a start of the app only brings an entry that points at
+//! another copy up to date ([`start`]), and says so with a notice when it cannot.
 //!
 //! The base never names the feature here: the tools are whatever `AppFeature::tools` lists.
 
@@ -104,12 +105,60 @@ pub fn set_enabled(app: &AppHandle, on: bool) -> Result<(), String> {
 /// At app setup, after the command core is attached: opens the endpoint when the preference is on.
 /// When it is off, a file a crashed run left is removed, so the shim never offers a dead URL as
 /// though the feature were on.
+///
+/// With the preference on, the agents' registrations are also brought up to date in the background
+/// ([`update_registrations`]). What the app cannot fix by itself — the endpoint did not open, an
+/// update failed — becomes a notice (`shell::notice`): the person is told to look at the settings.
 pub fn start(app: &AppHandle) {
     let Ok(ctx) = runtime(app) else { return };
-    let opened = if enabled(ctx.as_ref()) { open(app, &ctx) } else { close(app) };
+    let on = enabled(ctx.as_ref());
+    let opened = if on { open(app, &ctx) } else { close(app) };
     if let Err(e) = opened {
         eprintln!("[relay] external agents endpoint: {e}");
+        if on {
+            notice(
+                app,
+                "endpoint",
+                (
+                    "이 컴퓨터의 에이전트에 앱의 기능을 열지 못했습니다.",
+                    "Could not open the app's features to the agents on this computer.",
+                ),
+            );
+        }
     }
+    if on {
+        let app = app.clone();
+        tauri::async_runtime::spawn(async move { update_registrations(&app).await });
+    }
+}
+
+/// Each agent whose entry points at another copy of the app is registered again with this one, as
+/// `register::at_start` decides: always when that copy is gone, and in a release build also when
+/// it is still there (the running copy wins). One at a time with the settings window's presses.
+async fn update_registrations(app: &AppHandle) {
+    let (Some(computer), Ok(shim)) = (register::ThisComputer::new(), register::Shim::of_this_app()) else { return };
+    let updated = {
+        let _one = commands::changing().lock().await;
+        register::update_at_start(&computer, &server_name(), &shim, cfg!(debug_assertions)).await
+    };
+    for register::Updated { agent, result } in updated {
+        if result.is_err() {
+            let name = agent.display_name();
+            notice(
+                app,
+                agent.key(),
+                (
+                    &format!("{name}에 등록된 앱의 연결을 고치지 못했습니다."),
+                    &format!("Could not update the app's entry in {name}."),
+                ),
+            );
+        }
+    }
+}
+
+/// A notice that the settings' "AI 에이전트" section needs the person, once per `key` per run.
+fn notice(app: &AppHandle, key: &str, what: (&str, &str)) {
+    crate::shell::notice::settings_need_you(app, &format!("external-agents/{key}"), what, crate::shell::notice::Section::Agents);
 }
 
 /// The MCP server's name in each agent's config: `brand.json` `slug`.

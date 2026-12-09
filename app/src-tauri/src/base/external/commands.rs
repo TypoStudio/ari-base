@@ -85,9 +85,9 @@ impl From<Refusal> for IpcError {
     }
 }
 
-/// One change at a time, app-wide: two presses must not run two CLIs on the same settings file, or
-/// edit Claude Desktop's file twice from the same old copy.
-fn changing() -> &'static tokio::sync::Mutex<()> {
+/// One change at a time, app-wide: two presses (or a press and the update at start) must not run
+/// two CLIs on the same settings file, or edit Claude Desktop's file twice from the same old copy.
+pub(super) fn changing() -> &'static tokio::sync::Mutex<()> {
     static LOCK: std::sync::OnceLock<tokio::sync::Mutex<()>> = std::sync::OnceLock::new();
     LOCK.get_or_init(|| tokio::sync::Mutex::new(()))
 }

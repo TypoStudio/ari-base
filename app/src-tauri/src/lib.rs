@@ -303,6 +303,9 @@ pub fn run() {
         // The only way a tray app can ask the user anything. Design §8: 대상 컴퓨터의 네이티브
         // 확인이 필요한 동작은 원격 승인으로 우회하지 않는다 — see `runtime::native`.
         .plugin(tauri_plugin_dialog::init())
+        // OS notifications, from Rust only (`shell::notice`: something in the settings needs the
+        // person). No capability grants a page the plugin's commands.
+        .plugin(tauri_plugin_notification::init())
         // RLY-5-5. The endpoints are not configured here: each registered server publishes its own
         // builds, so `updater::check_now` assembles `latest-{{target}}.json` per origin at
         // check time. `tauri.conf.json` carries only the public key the signatures verify against.
@@ -844,8 +847,11 @@ pub fn run() {
             // Before the windows: a server a run that died left is ended, and the runner type is
             // known before any conversation can call it.
             localmodel::setup(app.handle());
-            // Agents on this computer (`external`): the endpoint opens when that setting is on. After
-            // the command core is attached, whose tool gate its grant answers from.
+            // A click on a notice (`shell::notice`) opens the settings window on its section.
+            shell::notice::install(app.handle());
+            // Agents on this computer (`external`): the endpoint opens when that setting is on, and
+            // the registrations are brought up to date in the background. After the command core
+            // is attached, whose tool gate its grant answers from.
             external::start(app.handle());
 
             // IST-86-3. The windows, last: nothing above needs them, and a store that refused has

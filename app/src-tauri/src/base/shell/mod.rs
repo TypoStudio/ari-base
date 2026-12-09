@@ -20,6 +20,7 @@ pub mod content_filter;
 #[cfg(feature = "servers")]
 pub mod login_vault;
 pub mod menu;
+pub mod notice;
 #[cfg(test)]
 pub(crate) mod page_tests;
 pub mod pages;

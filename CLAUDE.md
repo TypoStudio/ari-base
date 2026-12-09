@@ -115,6 +115,7 @@ They stay in the repository and are off in the default build. A module that is o
 ## Agents on this computer (`base/external/`)
 
 - Off by default (`settings.json` `externalAgents.enabled`). When on, agents the app did not launch (Claude Code, Codex, Gemini CLI, Claude Desktop) get the feature's tools over MCP: the app's own binary with `--mcp` is their stdio server and carries messages to an external grant on the MCP proxy (`<app data>/external-agents/endpoint.json`, 0600). The settings card "이 컴퓨터의 에이전트" registers it in each agent (`external_agents_*`, settings page only).
+- At start, with the setting on, entries pointing at another copy are re-registered in the background (always when that copy is gone; when it still exists, in a release build only — a debug run leaves it). A failure, or an endpoint that did not open, is an OS notice to check Settings › AI agents, once per key per run (`shell::notice`, the base's "settings need you" notification).
 - Origin `app://external-agents`: not T1/T2, gets one host and only while on: the in-app host, or the running standalone's when the feature lists no in-app tool (a `launch: "servers"` fork like the issue tracker). First use per app run and every write are asked in the confirmation window (`ToolGate::approve_here` — same gate). Under a session the app itself launched, the shim offers no tools.
 
 ## Agent runtime

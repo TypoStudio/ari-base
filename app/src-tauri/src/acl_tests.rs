@@ -89,6 +89,7 @@ const REMOTE_NEVER: &[&str] = &[
     // Plugins this app registers for its own screens.
     "plugin:dialog|open",
     "plugin:dialog|message",
+    "plugin:notification|notify",
     "plugin:opener|open_path",
     "plugin:opener|reveal_item_in_dir",
     "plugin:updater|check",

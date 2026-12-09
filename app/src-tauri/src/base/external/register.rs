@@ -25,8 +25,10 @@
 //! registration happened that the agent did not record.
 //!
 //! The press in the app's own settings window is the person's consent to change that agent's
-//! settings; nothing here runs on its own. Paths never go to the page: it gets the agent's key, its
-//! name and the status.
+//! settings. The one change made without a press is keeping the app's own entry current: while the
+//! setting is on, a start of the app registers this executable in place of an entry that points at
+//! another copy ([`update_at_start`], [`at_start`]). Paths never go to the page: it gets the agent's
+//! key, its name and the status.
 
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -617,6 +619,84 @@ pub async fn unregister(c: &dyn Computer, agent: Agent, name: &str, shim: &Shim)
         Status::NotRegistered => Ok(Status::NotRegistered),
         other => Err(Refusal::Failed(format!("after removing, its settings read {other:?}"))),
     }
+}
+
+// ---------- At start ----------
+
+/// What a start of the app does with one agent's registration, while the setting is on
+/// ([`at_start`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AtStart {
+    /// Nothing to do: registered with this executable, not registered, or not installed.
+    Keep,
+    /// Register this executable in its place ([`register`], read back as a press is).
+    Update,
+    /// A development build leaves another copy's entry as it is: a debug run must not take over
+    /// the installed app's registration. The settings window still offers to update it.
+    LeaveForTheOtherCopy,
+}
+
+/// The decision, from the agent's status, whether the registered command no longer exists
+/// ([`registered_gone`]) and whether this is a development build:
+///
+/// | status | registered command | release build | debug build |
+/// |---|---|---|---|
+/// | registered elsewhere | gone | update | update |
+/// | registered elsewhere | still there | update — the running copy wins | leave it |
+/// | anything else | — | keep | keep |
+pub fn at_start(status: Status, registered_gone: bool, debug: bool) -> AtStart {
+    match status {
+        Status::RegisteredElsewhere if registered_gone || !debug => AtStart::Update,
+        Status::RegisteredElsewhere => AtStart::LeaveForTheOtherCopy,
+        Status::NotInstalled | Status::NotRegistered | Status::Registered => AtStart::Keep,
+    }
+}
+
+/// Whether the entry's command is an absolute path where nothing is any more (the copy it pointed
+/// at was moved or deleted). A bare name, or a command this could not read, is not known to be
+/// gone.
+pub fn registered_gone(entry: Option<&Entry>) -> bool {
+    entry
+        .and_then(|e| e.command.as_deref())
+        .map(Path::new)
+        .filter(|p| p.is_absolute())
+        .is_some_and(|p| matches!(std::fs::symlink_metadata(p), Err(e) if e.kind() == std::io::ErrorKind::NotFound))
+}
+
+/// One agent the start of the app tried to update, and how it went.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Updated {
+    pub agent: Agent,
+    pub result: Result<Status, Refusal>,
+}
+
+/// At start, with the setting on: every agent whose entry points at another copy is handled as
+/// [`at_start`] says. Answers the ones it tried to update; each is logged.
+pub async fn update_at_start(c: &dyn Computer, name: &str, shim: &Shim, debug: bool) -> Vec<Updated> {
+    let mut updated = Vec::new();
+    for (agent, status) in statuses(c, name, shim).await {
+        if status != Status::RegisteredElsewhere {
+            continue;
+        }
+        let entry = read_entry(c.places(), agent, name).ok().flatten();
+        let gone = registered_gone(entry.as_ref());
+        match at_start(status, gone, debug) {
+            AtStart::Keep => {}
+            AtStart::LeaveForTheOtherCopy => {
+                eprintln!("[external] {} 에 다른 사본이 등록돼 있어 개발 빌드는 그대로 둡니다", agent.display_name());
+            }
+            AtStart::Update => {
+                let why = if gone { "등록된 실행 파일이 없어져" } else { "다른 사본이 등록돼 있어" };
+                let result = register(c, agent, name, shim).await;
+                match &result {
+                    Ok(_) => eprintln!("[external] {why} {} 에 이 앱을 다시 등록했습니다", agent.display_name()),
+                    Err(e) => eprintln!("[external] {why} {} 에 다시 등록하려 했지만 하지 못했습니다: {e:?}", agent.display_name()),
+                }
+                updated.push(Updated { agent, result });
+            }
+        }
+    }
+    updated
 }
 
 // ---------- This computer ----------

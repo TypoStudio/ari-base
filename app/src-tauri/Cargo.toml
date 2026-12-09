@@ -56,6 +56,9 @@ tauri-plugin-single-instance = { version = "2.4", features = ["deep-link"] }
 # put a prompt on, and design §8 forbids satisfying these remotely, so the OS dialog is the only
 # place these questions can be asked.
 tauri-plugin-dialog = "2"
+# OS notifications, from Rust only: something in the settings needs the person and no window asked
+# (`shell::notice`). No capability grants a page its commands.
+tauri-plugin-notification = "2"
 # ---- RLY-5-5 packaging. Same major versions as `desktop/src-tauri/Cargo.toml` for the updater, so
 # the two apps verify signatures with the same code path — and, since IST-86-2, read the same
 # manifests (`latest-*.json`), so an old desktop install updates into this app.
