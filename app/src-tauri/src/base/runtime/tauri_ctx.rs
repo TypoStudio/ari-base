@@ -33,6 +33,10 @@ pub struct TauriRuntimeContext {
     /// The in-app tool host over this store: the conversations of the app's own pages get it
     /// (design §5.3, r9). Its tools are the app's feature's (`feature::AppFeature::tools`).
     app_tools: Arc<dyn ToolHost>,
+    /// Whether the feature lists any in-app tool. A feature whose tools all live on its standalone
+    /// (one that launches into server windows) lists none, and agents on this computer then get the
+    /// running standalone's tools instead — see [`host_for`].
+    app_has_tools: bool,
     /// How the context reaches the standalone's supervisor for [`RuntimeContext::tool_host`].
     /// `runtime/` names no standalone type: the accessor hands back the trait object.
     #[cfg(feature = "standalone")]
@@ -45,6 +49,7 @@ impl TauriRuntimeContext {
             data_dir,
             secrets: KeyringSecretStore::new(),
             app_tools: super::toolhost::app::AppToolHost::new(storage.clone(), (crate::feature::app().tools)()),
+            app_has_tools: !(crate::feature::app().tools)().is_empty(),
             storage,
             events: EventSink::new(),
             ui: TauriNativeUi { app: app.clone() },
@@ -99,7 +104,13 @@ impl RuntimeContext for TauriRuntimeContext {
         };
         #[cfg(not(feature = "standalone"))]
         let standalone = |_: &str| None;
-        host_for(deployment_id, &self.app_tools, || crate::base::external::enabled(self), standalone)
+        // For agents on this computer when the feature has no in-app tool: the standalone running now.
+        #[cfg(feature = "standalone")]
+        let live = || crate::standalone::live_origin(&self.app).and_then(|o| crate::standalone::tool_host_for(&self.app, &o));
+        #[cfg(not(feature = "standalone"))]
+        let live = || None;
+        let external = ExternalHost { on: || crate::base::external::enabled(self), app_has_tools: self.app_has_tools, live };
+        host_for(deployment_id, &self.app_tools, external, standalone)
     }
 }
 
@@ -131,25 +142,45 @@ fn feature_folder(parent: &std::path::Path, folder: &str) -> PathBuf {
     parent.join(folder)
 }
 
+/// What [`host_for`] needs to answer for agents on this computer.
+struct ExternalHost<On, Live> {
+    /// Whether the setting is on — asked at every use, so turning it off takes the tools from the
+    /// next request.
+    on: On,
+    /// Whether the feature lists any in-app tool.
+    app_has_tools: bool,
+    /// The running standalone's host, when one runs (a build with the module).
+    live: Live,
+}
+
 /// Which host a conversation of `origin` gets: the in-app host `app` for the app's own pages
-/// ([`BUNDLED_ORIGIN`](super::origins::BUNDLED_ORIGIN), T1); the same host for agents on this
-/// computer ([`EXTERNAL_ORIGIN`](crate::base::external::EXTERNAL_ORIGIN)) only while `external_on`
-/// says the setting is on — asked at every use, so turning it off takes the tools from the next
-/// request; for any other origin whatever `standalone` answers — the running standalone's MCP host
-/// for its own origin (T2) in a build with that module, none otherwise. The bundled screen no longer
-/// borrows the standalone's tools (r9): both would offer the same writes, against two different
-/// stores. Nor does the external origin: it is never asked about.
-fn host_for(
+/// ([`BUNDLED_ORIGIN`](super::origins::BUNDLED_ORIGIN), T1); for agents on this computer
+/// ([`EXTERNAL_ORIGIN`](crate::base::external::EXTERNAL_ORIGIN)), only while the setting is on, the
+/// same in-app host — or, when the feature lists no in-app tool (its tools all live on its
+/// standalone), the standalone running now, so that such an app does not offer them an empty list;
+/// for any other origin whatever `standalone` answers — the running standalone's MCP host for its
+/// own origin (T2) in a build with that module, none otherwise. The bundled screen no longer borrows
+/// the standalone's tools (r9): both would offer the same writes, against two different stores. The
+/// external origin never gets both either: one store, picked by whether the feature has in-app tools.
+/// Every write of theirs is still asked in the confirmation window (`ToolGate::approve_here`).
+fn host_for<On, Live>(
     origin: &str,
     app: &Arc<dyn ToolHost>,
-    external_on: impl FnOnce() -> bool,
+    external: ExternalHost<On, Live>,
     standalone: impl FnOnce(&str) -> Option<Arc<dyn ToolHost>>,
-) -> Option<Arc<dyn ToolHost>> {
+) -> Option<Arc<dyn ToolHost>>
+where
+    On: FnOnce() -> bool,
+    Live: FnOnce() -> Option<Arc<dyn ToolHost>>,
+{
     if origin == super::origins::BUNDLED_ORIGIN {
         return Some(Arc::clone(app));
     }
     if origin == crate::base::external::EXTERNAL_ORIGIN {
-        return external_on().then(|| Arc::clone(app));
+        if !(external.on)() {
+            return None;
+        }
+        return if external.app_has_tools { Some(Arc::clone(app)) } else { (external.live)() };
     }
     standalone(origin)
 }
@@ -272,8 +303,28 @@ mod tests {
     fn resolve_with(origin: &str, live: Option<&str>, external_on: bool) -> Option<&'static str> {
         let app: Arc<dyn ToolHost> = FakeToolHost::new(Vec::new());
         let standalone: Arc<dyn ToolHost> = FakeToolHost::new(Vec::new());
-        let host = host_for(origin, &app, || external_on, |o| (Some(o) == live).then(|| Arc::clone(&standalone)))?;
+        let external = ExternalHost { on: || external_on, app_has_tools: true, live: || None };
+        let host = host_for(origin, &app, external, |o| (Some(o) == live).then(|| Arc::clone(&standalone)))?;
         Some(if Arc::ptr_eq(&host, &app) { "app" } else { "live" })
+    }
+
+    /// A feature with no in-app tool (its tools all live on its standalone): agents on this computer
+    /// get the standalone running now while the setting is on, none when it is off or none runs. A
+    /// feature with in-app tools never hands them the standalone's.
+    #[test]
+    fn external_agents_get_the_running_standalone_when_the_feature_has_no_in_app_tool() {
+        use crate::base::external::EXTERNAL_ORIGIN;
+        let app: Arc<dyn ToolHost> = FakeToolHost::new(Vec::new());
+        let standalone: Arc<dyn ToolHost> = FakeToolHost::new(Vec::new());
+        let pick = |on: bool, app_has_tools: bool, running: bool| {
+            let live = || running.then(|| Arc::clone(&standalone));
+            host_for(EXTERNAL_ORIGIN, &app, ExternalHost { on: || on, app_has_tools, live }, |_| None)
+                .map(|h| if Arc::ptr_eq(&h, &app) { "app" } else { "live" })
+        };
+        assert_eq!(pick(true, false, true), Some("live"));
+        assert_eq!(pick(true, false, false), None, "no standalone running: no tools");
+        assert_eq!(pick(false, false, true), None, "the setting is off");
+        assert_eq!(pick(true, true, true), Some("app"), "in-app tools win; never both stores");
     }
 
     /// Agents on this computer get the in-app host while the setting is on, and no host otherwise;
@@ -297,7 +348,10 @@ mod tests {
         use crate::runtime::test_ctx::InMemoryRuntimeContext;
         let ctx = InMemoryRuntimeContext::new();
         let app: Arc<dyn ToolHost> = FakeToolHost::new(Vec::new());
-        let ask = |ctx: &InMemoryRuntimeContext| host_for(EXTERNAL_ORIGIN, &app, || external::enabled(ctx), |_| None).is_some();
+        let ask = |ctx: &InMemoryRuntimeContext| {
+            let external = ExternalHost { on: || external::enabled(ctx), app_has_tools: true, live: || None };
+            host_for(EXTERNAL_ORIGIN, &app, external, |_| None).is_some()
+        };
         assert!(!ask(&ctx), "off by default");
         external::store_enabled(&ctx, true).unwrap();
         assert!(ask(&ctx));
