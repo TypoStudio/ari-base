@@ -37,17 +37,21 @@ when you run the app are at the top of that guide.
 
 ## Supported platforms
 
-**macOS only.** Releases are universal bundles for Apple silicon and Intel (`app/scripts/publish-github.sh` requires both architectures).
-The minimum macOS in the settings is 10.15, and the standalone package is built for `darwin-arm64` and `darwin-x64`. Running on an Intel Mac
-has not been verified.
+**macOS and Windows x64.**
 
-Windows and Linux are not targets. Windows-specific code is still there, but it has not been compiled on Windows since the code was carved out.
+- **macOS**: releases are universal bundles for Apple silicon and Intel (`app/scripts/publish-github.sh` requires both architectures).
+  The minimum macOS in the settings is 10.15, and the standalone package is built for `darwin-arm64` and `darwin-x64`. Running on an Intel Mac
+  has not been verified.
+- **Windows x64**: the app builds and runs, and its tests run. The built-in model uses llama.cpp's Vulkan engine (GPU when there is one, else CPU).
+  The Windows branches of the release scripts have not been verified.
+
+Linux is not a target. Its conditional code is still there, but it has not been built.
 
 ## Prerequisites
 
-- macOS with the Xcode command line tools
+- macOS with the Xcode command line tools, or Windows x64 with the Microsoft C++ build tools and WebView2
 - Node 22.18 or later, yarn classic 1.x
-- Rust 1.90 or later (release builds need both `aarch64-apple-darwin` and `x86_64-apple-darwin` targets)
+- Rust 1.90 or later (macOS release builds need both `aarch64-apple-darwin` and `x86_64-apple-darwin` targets)
 
 Details: development guide §5.1.
 
