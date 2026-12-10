@@ -86,6 +86,14 @@ Single commands: development guide §5.3. Running and building the app: §5.4. R
 - [Release procedure](app/README-release.md)
 - Code comments that cite "설계서 §…" (design document) or security findings such as "S-01" refer to internal documents that are not published in this repository.
 
+## Sponsor (후원)
+
+If Ari Base helps you, you can support its development. 아리베이스가 도움이 되었다면 후원으로 개발을 응원해 주세요.
+
+- [fairy.hada.io 에서 후원하기](https://fairy.hada.io/@ari-base)
+
+<a href="https://buymeacoffee.com/typ0s2d10"><img src="https://cdn.buymeacoffee.com/buttons/v2/default-yellow.png" alt="Buy Me a Coffee" height="44"></a>
+
 ## License
 
 [Ari Base License 1.0](LICENSE). You may use, modify, and distribute Ari Base, and you may sell your own works built on it.
