@@ -14,6 +14,21 @@
 제품은 이 저장소를 **포크**해 화면과 기능을 바꿔 쓴다. 제품 식별자(이름, 번들 ID, 키체인 서비스, 릴리스 저장소, 업데이터 공개키 등)는
 모두 루트의 `brand.json` 한 파일에서 나온다. 코어(`app/src-tauri`·`packages/agent-client`·`packages/agent-ui`)는 upstream 인 이 저장소에서 받는다.
 
+## Screenshots
+
+The app's own screens in English, with made-up sample notes and conversations.
+
+![The notes window with a product launch plan](docs/public/screenshots/01-notes.png)
+
+| | |
+|:-:|:-:|
+| ![Asking the agent from a line of a note: the small chat beside the notes window shows the change and waits for approval](docs/public/screenshots/02-ask-from-a-line.png) | ![The conversations window: the agent searches and reads notes, then saves the action items as a new note](docs/public/screenshots/03-conversations.png) |
+| **Ask from a line.** The agent edits the note from a small chat, and the change waits for approval. | **Conversations.** The agent works through the app's own tools and shows each step. |
+| ![Settings, AI agents: Claude Code, Codex, a built-in model, Ollama and an API account](docs/public/screenshots/04-ai-agents.png) | ![The setup window: the built-in model and the agents already on this computer](docs/public/screenshots/05-setup.png) |
+| **AI agents.** CLI agents on a subscription, an API key, Ollama, or the built-in model. | **Setup.** The built-in model, or an agent already on this computer, in one press. |
+
+![The same notes and small chat in dark mode](docs/public/screenshots/06-ask-from-a-line-dark.png)
+
 ## Status
 
 **Mid-conversion.** The code was carved out of another product and is still being reworked; no release has been made.
