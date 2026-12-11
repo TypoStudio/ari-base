@@ -17,6 +17,7 @@ import {
   PROTOCOL_VERSION,
   ProtocolError,
   isCommandType,
+  isFeatureType,
   parseFixture,
   type InnerCommand,
 } from './protocol'
@@ -188,5 +189,49 @@ describe('parseFixture rejects', () => {
   it('a non-object', () => {
     expect(() => parseFixture(null)).toThrow(ProtocolError)
     expect(() => parseFixture([])).toThrow(ProtocolError)
+  })
+})
+
+// README §3.8, §4.5 — the base's test feature's messages (`protocol/fixtures/feature/`), which the app's
+// own test decodes with the same feature's table.
+describe('feature messages', () => {
+  const FEATURE = join(FIXTURES, 'feature')
+  const featureFiles = readdirSync(FEATURE).filter((f) => f.endsWith('.json')).sort()
+  const readFeature = (file: string): unknown => JSON.parse(readFileSync(join(FEATURE, file), 'utf8'))
+
+  it('has fixtures to read', () => {
+    expect(featureFiles.length).toBeGreaterThan(0)
+  })
+
+  for (const file of featureFiles) {
+    it(`feature/${file} parses with the feature's prefix and not without it`, () => {
+      const { outer, inner } = parseFixture(readFeature(file), { featurePrefix: 'board' })
+      expect(`${inner.type}.json`).toBe(file)
+      expect(inner.conversationId).toBe(outer.conversationId)
+      if (outer.direction === 'browser-to-device') expect(typeof (inner as { commandId?: unknown }).commandId).toBe('string')
+      else expect(typeof (inner as { seq?: unknown }).seq).toBe('number')
+      expect(() => parseFixture(readFeature(file))).toThrow(ProtocolError)
+      expect(() => parseFixture(readFeature(file), { featurePrefix: 'cards' })).toThrow(ProtocolError)
+    })
+  }
+
+  it('a feature command without its commandId, or a feature event without its seq, is refused', () => {
+    const command = readFeature('board.card.move.json') as { inner: Record<string, unknown> }
+    delete command.inner['commandId']
+    expect(() => parseFixture(command, { featurePrefix: 'board' })).toThrow(ProtocolError)
+    const event = readFeature('board.card.moved.json') as { inner: Record<string, unknown> }
+    delete event.inner['seq']
+    expect(() => parseFixture(event, { featurePrefix: 'board' })).toThrow(ProtocolError)
+  })
+
+  it('a feature type is <prefix>.<name> and never a base type', () => {
+    expect(isFeatureType('board.card.move', 'board')).toBe(true)
+    expect(isFeatureType('board.', 'board')).toBe(false)
+    expect(isFeatureType('board', 'board')).toBe(false)
+    expect(isFeatureType('boards.card', 'board')).toBe(false)
+    expect(isFeatureType('board.card.move', undefined)).toBe(false)
+    // A label that is a base family does not make the base's names a feature's.
+    expect(isFeatureType('conversation.start', 'conversation')).toBe(false)
+    expect(isFeatureType('command.completed', 'command')).toBe(false)
   })
 })

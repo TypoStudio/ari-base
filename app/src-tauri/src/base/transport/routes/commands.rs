@@ -28,10 +28,11 @@
 //! reads with is `session.deployment_id` (D8) — so another server's command with the same id is
 //! simply absent. Within one deployment it does not narrow further by browser, and that is a
 //! decision rather than an omission: command ids are 22 base64url characters of randomness and the
-//! conversation routes beside it are already answerable by any session that server approved, so
+//! conversation routes beside it are answerable by any session of the conversation's account, so
 //! per-browser narrowing here would add no confidentiality that the neighbouring routes decline to
 //! add. Written down in README §8 as well, so that a later ticket adding a `browser_key_id` column
-//! to `commands` for some other reason does not read this route as a bug.
+//! to `commands` for some other reason does not read this route as a bug. It does narrow by account
+//! as they do: a command on another account's conversation answers `unknown`.
 
 use super::super::envelope::CONTROL_CONVERSATION_ID;
 use super::super::guard::Allowed;
@@ -61,6 +62,10 @@ pub fn status(transport: &LocalTransport, allowed: &Allowed, command_id: &str) -
     // `event` is the terminal event a resend would have been answered with, and it is present only
     // when there *is* one. An accepted-and-running command has no outcome yet, and reporting an
     // acknowledgement as one is how a running turn gets drawn as finished.
+    // Another account's command reads as one this app never saw.
+    let found = found.filter(|status| {
+        !core.hidden_from(&session.deployment_id, &status.conversation_id, &session.browser_key_id)
+    });
     let body = match found {
         None => serde_json::json!({ "commandId": command_id, "state": STATE_UNKNOWN, "event": null }),
         Some(status) => {

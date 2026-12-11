@@ -29,6 +29,7 @@ mod picker_tests;
 pub mod placement;
 pub mod claude_code_setup;
 pub mod runner_guide;
+pub mod server_trust;
 #[cfg(feature = "servers")]
 pub mod servers;
 #[cfg(feature = "servers")]
@@ -111,22 +112,31 @@ pub fn take_reopen_mark(data_dir: &Path) -> bool {
 /// exist only in a build with the module: `setup` grants these before any window opens, and the ACL
 /// tests add the same ones to the authority they resolve against. A module that is off is in neither.
 /// The built-in model's file (`modules/localmodel/`) is in every build: it is no longer optional.
-pub fn module_capabilities() -> Vec<&'static str> {
+pub fn module_capabilities() -> Vec<String> {
     #[allow(unused_mut)]
-    let mut list = Vec::new();
+    let mut list: Vec<String> = Vec::new();
     #[cfg(feature = "servers")]
-    list.extend([
-        include_str!("../../../modules/servers/capabilities/shell-picker.json"),
-        include_str!("../../../modules/servers/capabilities/bundled-opener.json"),
-        include_str!("../../../modules/servers/capabilities/agent-local.json"),
-        include_str!("../../../modules/servers/capabilities/ui-boot.json"),
-    ]);
+    list.extend(
+        [
+            include_str!("../../../modules/servers/capabilities/shell-picker.json"),
+            include_str!("../../../modules/servers/capabilities/bundled-opener.json"),
+            include_str!("../../../modules/servers/capabilities/agent-local.json"),
+            include_str!("../../../modules/servers/capabilities/ui-boot.json"),
+        ]
+        .map(str::to_string),
+    );
+    // The app feature's external-window commands, when it has any (none by default: S-27).
+    #[cfg(feature = "servers")]
+    list.extend(servers::external_capability().map(|capability| capability.to_string()));
     #[cfg(feature = "standalone")]
-    list.extend([
-        include_str!("../../../modules/standalone/capabilities/standalone.json"),
-        include_str!("../../../modules/standalone/capabilities/standalone-entry.json"),
-    ]);
-    list.push(include_str!("../../../modules/localmodel/capabilities/localmodel.json"));
+    list.extend(
+        [
+            include_str!("../../../modules/standalone/capabilities/standalone.json"),
+            include_str!("../../../modules/standalone/capabilities/standalone-entry.json"),
+        ]
+        .map(str::to_string),
+    );
+    list.push(include_str!("../../../modules/localmodel/capabilities/localmodel.json").to_string());
     list
 }
 
@@ -299,7 +309,12 @@ pub fn stop_all_work(app: &AppHandle) {
     };
     tauri::async_runtime::spawn(async move {
         let report = lifecycle.abort_all_work().await;
-        eprintln!("[relay] 전체 작업 중단: 세션 {}", report.sessions_stopped);
+        // The work the app's feature runs outside any conversation turn.
+        let feature_work = match crate::feature::app().protocol {
+            Some(feature) => feature.stop_all_work().await,
+            None => 0,
+        };
+        eprintln!("[relay] 전체 작업 중단: 세션 {}, 작업 {feature_work}", report.sessions_stopped);
     });
 }
 

@@ -1115,6 +1115,35 @@ fn origin_pattern(url: &Url) -> String {
 ///   site widget's notice was the one that did, and it went in P1 (security review S-27).
 /// - `opener:allow-open-url`: the system browser, for http(s) and mail links. No paths.
 /// - The app commands in `command_names::CONNECTED_SERVER`, all about the caller's own window.
+/// The capability of the app feature's external-window commands (`feature::AppFeature::external_commands`),
+/// or none when it has none — then an external window keeps no IPC at all (S-27). Remote pages of
+/// any site, in external windows only, and only the commands this build registered (S-57). Granted
+/// once at startup (`shell::module_capabilities`); the gate holds each call to the window's
+/// committed document and its own origin (`window_login::passes_gate_for`).
+pub fn external_capability() -> Option<serde_json::Value> {
+    // Only the command-name file's `EXTERNAL_COMMANDS` this build registered (`build.rs`) — never a
+    // command of the feature's own page or of the server windows, even if `AppFeature` lists one
+    // there by mistake (second security review L7).
+    let registered_for_external: Vec<&str> = env!("ARI_FEATURE_EXTERNAL_COMMANDS").split(',').collect();
+    let permissions: Vec<serde_json::Value> = crate::feature::app()
+        .external_commands
+        .iter()
+        .filter(|c| registered_for_external.contains(c) && !command_names::ALL.contains(c))
+        .map(|c| serde_json::Value::from(command_names::permission_of(c)))
+        .collect();
+    if permissions.is_empty() {
+        return None;
+    }
+    Some(serde_json::json!({
+        "identifier": "external-feature",
+        "description": "The app feature's commands for a page in an external window",
+        "windows": [format!("{EXTERNAL_WINDOW_PREFIX}*")],
+        "local": false,
+        "remote": { "urls": ["https://*:*", "http://*:*"] },
+        "permissions": permissions
+    }))
+}
+
 pub fn server_capability(url: &Url) -> serde_json::Value {
     let origin = url.origin().ascii_serialization();
     let pattern = origin_pattern(url);
@@ -1137,6 +1166,17 @@ pub fn server_capability(url: &Url) -> serde_json::Value {
         command_names::CONNECTED_SERVER
             .iter()
             .filter(|c| registered.contains(c))
+            .map(|c| serde_json::Value::from(command_names::permission_of(c))),
+    );
+    // The feature's own server-window commands (`feature::AppFeature::server_commands`), held to the
+    // committed document's origin by `window_login::passes_gate` as the gated ones above are — and,
+    // like them, only those this build registered (`build.rs` names them in `ARI_FEATURE_COMMANDS`).
+    let registered_by_the_feature: Vec<&str> = env!("ARI_FEATURE_COMMANDS").split(',').collect();
+    permissions.extend(
+        crate::feature::app()
+            .server_commands
+            .iter()
+            .filter(|c| registered_by_the_feature.contains(c))
             .map(|c| serde_json::Value::from(command_names::permission_of(c))),
     );
 
@@ -1676,6 +1716,36 @@ pub async fn open_deep_link(app: &tauri::AppHandle, target: &str) -> Result<(), 
     let _ = window.unminimize();
     let _ = window.set_focus();
     Ok(())
+}
+
+/// Show `target` without moving a page the user is working in, in answer to a link someone else's
+/// page may have made: a server window already on that address's origin and path, or the picker,
+/// takes it; otherwise it opens in a new tab beside the front window. Only confirmed servers, as
+/// for [`open_deep_link`]. Answers the label of the window it is shown in.
+pub async fn open_link_beside(app: &tauri::AppHandle, target: &str) -> Result<String, String> {
+    let (normalized, origin) = link_target(app, target).await?;
+    let path = Url::parse(&normalized).map(|u| u.path().to_string()).unwrap_or_default();
+    let reusable = shell_windows(app)
+        .into_iter()
+        .filter(|w| is_server_window(w.label()))
+        .find(|w| loaded_url(w).is_some_and(|u| u.origin().ascii_serialization() == origin && u.path() == path))
+        .or_else(|| app.get_webview_window(MAIN_LABEL).filter(|w| link_may_replace(loaded_url(w).as_ref())));
+    let window = match reusable {
+        Some(window) => {
+            connect(app, &window, &normalized).await?;
+            window
+        }
+        None => {
+            let group = front_server_window(app).and_then(|w| tab_group_of(&w));
+            let label = open_window(app, Some(normalized), group.is_some(), group).await?;
+            app.get_webview_window(&label)
+                .ok_or_else(|| format!("창을 찾을 수 없습니다: {label}"))?
+        }
+    };
+    let _ = window.show();
+    let _ = window.unminimize();
+    let _ = window.set_focus();
+    Ok(window.label().to_string())
 }
 
 /// The server a window is showing, or None while it is on the picker.

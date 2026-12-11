@@ -54,23 +54,27 @@ pub const SETTINGS_PAGE: &str = "/settings.html";
 
 /// The commands answered only to the committed document: the three that hand out or accept a
 /// window's token, and the app window's agent connection (IST-86-4, `shell::agent_window`).
-pub const GATED_COMMANDS: [&str; 7] = [
+pub const GATED_COMMANDS: [&str; 9] = [
     "save_auth_token",
     "resolve_window_login",
     "clear_auth_token",
     "agent_window_status",
     "agent_window_attach",
     "agent_loopback_frame",
+    "agent_window_enroll",
+    "agent_window_retry",
     "standalone_renew_login",
 ];
 
 /// The gated commands that run on a tokio task: everything after the gate is later than the gate, so
 /// the document it let through is captured there and handed to the body as [`CommittedDocument`]
 /// rather than read again once a commit may have happened. Each of these takes that argument.
-pub const DOCUMENT_BOUND_COMMANDS: [&str; 4] = [
+pub const DOCUMENT_BOUND_COMMANDS: [&str; 6] = [
     "agent_window_status",
     "agent_window_attach",
     "agent_loopback_frame",
+    "agent_window_enroll",
+    "agent_window_retry",
     "standalone_renew_login",
 ];
 
@@ -349,6 +353,24 @@ pub fn passes_gate(command: &str, label: &str, acl: &[ResolvedCommand]) -> bool 
 
 /// [`passes_gate`] for the app's feature `feature`.
 pub fn passes_gate_for(feature: &AppFeature, command: &str, label: &str, acl: &[ResolvedCommand]) -> bool {
+    if feature.server_commands.contains(&command) && !crate::command_names::ALL.contains(&command) {
+        // The feature's server-window commands: like the gated ones below, answered only to the
+        // committed server document's own origin, and only in a window that shows servers — and
+        // only on a secure origin whose server the feature holds a connection to now (security
+        // review M2): a plain-http server on the network, or one the feature does not trust, gets
+        // none of them however its page got into a server window.
+        return is_server_window(label)
+            && caller_is_on_committed_origin(acl, committed_url(label).as_ref())
+            && committed_origin(label).is_some_and(|origin| feature_server_live(feature, &origin));
+    }
+    if feature.external_commands.contains(&command)
+        && !crate::command_names::ALL.contains(&command)
+        && !feature.commands.contains(&command)
+    {
+        // The feature's external-window commands: answered only to an external window holding a
+        // committed document, from that document's own origin — which may be any site (S-72).
+        return is_external_window(label) && caller_is_on_committed_origin(acl, committed_url(label).as_ref());
+    }
     if !crate::command_names::ALL.contains(&command) || crate::command_names::CHAT_NAV.contains(&command) {
         // Every command that is not the base's is the app's feature's — whether or not the feature
         // listed it in `AppFeature::commands` — and so is the way from its page to the chat window:
@@ -419,7 +441,7 @@ where
             return true;
         }
         let command = invoke.message.command();
-        if DOCUMENT_BOUND_COMMANDS.contains(&command) {
+        if DOCUMENT_BOUND_COMMANDS.contains(&command) || is_feature_server_command(command) {
             // In the same turn as the gate above, on the thread commits are reported on.
             let label = invoke.message.webview_ref().label();
             let document = if crate::command_names::AGENT_LOCAL.contains(&command) {
@@ -437,6 +459,42 @@ where
         }
         handler(invoke)
     }
+}
+
+/// Whether `command` is one of the feature's server-window commands, which take the committed
+/// document the gate let through (`CommittedDocument`) like the document-bound ones.
+fn is_feature_server_command(command: &str) -> bool {
+    let feature = crate::feature::app();
+    (feature.server_commands.contains(&command) || feature.external_commands.contains(&command))
+        && !crate::command_names::ALL.contains(&command)
+}
+
+/// A window that shows an external page; none without the `servers` module.
+fn is_external_window(_label: &str) -> bool {
+    #[cfg(feature = "servers")]
+    return super::servers::is_external_window(_label);
+    #[cfg(not(feature = "servers"))]
+    false
+}
+
+/// Whether `origin` may get the feature's server-window commands: a secure origin
+/// (`agent_window::secure_origin`) whose server the feature holds a connection to now
+/// (`ServerTrust::live`). Asked at every call, from memory.
+fn feature_server_live(feature: &AppFeature, origin: &str) -> bool {
+    #[cfg(not(feature = "servers"))]
+    let _ = (feature, origin);
+    #[cfg(not(feature = "servers"))]
+    return false;
+    #[cfg(feature = "servers")]
+    return super::agent_window::secure_origin(origin) && feature.server_trust.is_some_and(|trust| trust.live(origin));
+}
+
+/// A window that shows servers; none without the `servers` module.
+fn is_server_window(_label: &str) -> bool {
+    #[cfg(feature = "servers")]
+    return super::servers::is_server_window(_label);
+    #[cfg(not(feature = "servers"))]
+    false
 }
 
 /// The token `label` may be handed while its committed document is on `origin`.
@@ -574,6 +632,76 @@ mod tests {
 
     fn commit(label: &str, u: &str) {
         record_commit(label, &url(u), false);
+    }
+
+    /// A feature's external-window command is answered only to an external window holding a
+    /// committed document, from that document's own origin — not a server window, not the feature's
+    /// own window, not another origin than the committed one. And none is granted by default.
+    #[cfg(feature = "servers")]
+    #[test]
+    fn a_features_external_commands_answer_only_an_external_windows_own_document() {
+        let feature = AppFeature { external_commands: &["board_peek"], ..crate::feature::TEST_FEATURE };
+        let remote = |origin: &str| [ResolvedCommand { context: ExecutionContext::Remote { url: format!("{origin}/*").parse().unwrap() }, ..ResolvedCommand::default() }];
+        let site = "https://widget.example.org";
+        let label = "ext-931";
+        commit(label, &format!("{site}/page"));
+        assert!(passes_gate_for(&feature, "board_peek", label, &remote(site)));
+        assert!(!passes_gate_for(&feature, "board_peek", label, &remote(B)), "another origin than the committed one");
+        commit("server-932", &format!("{site}/page"));
+        assert!(!passes_gate_for(&feature, "board_peek", "server-932", &remote(site)), "a server window");
+        assert!(!passes_gate_for(&feature, "board_peek", "ext-933", &remote(site)), "nothing committed");
+        assert!(crate::shell::servers::external_capability().is_none(), "the sample gives external windows nothing");
+        // A command of the feature's own page listed as an external one by mistake stays its page's
+        // (second security review L7).
+        let mistaken = AppFeature { commands: &["board_peek"], ..feature };
+        assert!(!passes_gate_for(&mistaken, "board_peek", label, &remote(site)));
+        forget_window(label);
+        forget_window("server-932");
+    }
+
+    /// Security review M2: a feature's server-window command is answered only to a server window's
+    /// committed document on a secure origin whose server the feature holds now — not on plain http
+    /// on the network, not on a server it does not hold, and not once that connection ended.
+    #[cfg(feature = "servers")]
+    #[test]
+    fn a_features_server_command_needs_a_secure_origin_the_feature_holds() {
+        use super::super::server_trust::{Answer, ServerGrant, ServerStep, ServerTrust, ServerWindow};
+        use std::sync::atomic::{AtomicBool, Ordering};
+        struct Holds(AtomicBool);
+        impl ServerTrust for Holds {
+            fn status<'a>(&'a self, _w: ServerWindow<'a>) -> Answer<'a, ServerStep> { Box::pin(async { Err("no") }) }
+            fn attach<'a>(&'a self, _w: ServerWindow<'a>) -> Answer<'a, ServerGrant> { Box::pin(async { Err("no") }) }
+            fn enroll<'a>(&'a self, _w: ServerWindow<'a>, _r: serde_json::Value) -> Answer<'a, serde_json::Value> { Box::pin(async { Err("no") }) }
+            fn retry<'a>(&'a self, _w: ServerWindow<'a>) -> Answer<'a, bool> { Box::pin(async { Ok(false) }) }
+            fn holds(&self, _o: &str, _p: &str) -> bool { false }
+            fn live(&self, origin: &str) -> bool {
+                self.0.load(Ordering::SeqCst) && (origin == A || origin == "http://192.168.0.7:8080")
+            }
+            fn active(&self, _o: &str, _p: Option<&str>) -> bool { true }
+            fn tool_host(&self, _a: &tauri::AppHandle, _o: &str) -> Option<std::sync::Arc<dyn crate::runtime::toolhost::ToolHost>> { None }
+            fn origin_removed(&self, _a: &tauri::AppHandle, _o: &str) {}
+        }
+        static HOLDS: Holds = Holds(AtomicBool::new(true));
+        let feature = AppFeature {
+            server_commands: &["fake_server_command"],
+            server_trust: Some(&HOLDS),
+            ..crate::feature::TEST_FEATURE
+        };
+        let remote = |origin: &str| [ResolvedCommand { context: ExecutionContext::Remote { url: origin.parse().unwrap() }, ..ResolvedCommand::default() }];
+        let asks = |label: &str, origin: &str| passes_gate_for(&feature, "fake_server_command", label, &remote(&format!("{origin}/*")));
+
+        let label = "server-931";
+        commit(label, &format!("{A}/workspace"));
+        assert!(asks(label, A), "held, secure, the committed origin");
+        assert!(!asks(label, B), "another origin than the committed one");
+        HOLDS.0.store(false, Ordering::SeqCst);
+        assert!(!asks(label, A), "the connection ended");
+        HOLDS.0.store(true, Ordering::SeqCst);
+        commit(label, &format!("{B}/workspace"));
+        assert!(!asks(label, B), "a server the feature does not hold");
+        commit(label, "http://192.168.0.7:8080/workspace");
+        assert!(!asks(label, "http://192.168.0.7:8080"), "plain http on the network, even held");
+        forget_window(label);
     }
 
     #[test]

@@ -92,10 +92,24 @@ impl RuntimeContext for TauriRuntimeContext {
         &self.ui
     }
 
+    #[cfg(feature = "standalone")]
+    fn standalone_live(&self, deployment_id: &str) -> bool {
+        crate::standalone::is_live_origin(&self.app, deployment_id)
+    }
+
+    /// The app's own account always; a server account while the feature holds its connection (T3,
+    /// none without `servers`) — the rule the guard answers a session with (`transport::account_live`).
+    fn account_live(&self, deployment_id: &str, account: &str) -> bool {
+        crate::transport::account_live(deployment_id, account, &|origin, principal| {
+            crate::feature::server_trust().is_some_and(|server| server.holds(origin, principal))
+        })
+    }
+
     /// Plan P4 §1.4, design §5.3 (r9): the app's own pages get the in-app host; with the
     /// `standalone` module, the running standalone's own pages get its MCP host; agents on this
-    /// computer (`base::external`) get the in-app host while that setting is on; nothing else gets
-    /// any. The app's decision alone, asked at every use.
+    /// computer (`base::external`) get the in-app host while that setting is on; a server the app's
+    /// feature trusts (T3) gets whatever the feature answers (`ServerTrust::tool_host`); nothing else
+    /// gets any. The app's decision alone, asked at every use.
     fn tool_host(&self, deployment_id: &str) -> Option<Arc<dyn ToolHost>> {
         #[cfg(feature = "standalone")]
         let standalone = |origin: &str| {
@@ -110,7 +124,10 @@ impl RuntimeContext for TauriRuntimeContext {
         #[cfg(not(feature = "standalone"))]
         let live = || None;
         let external = ExternalHost { on: || crate::base::external::enabled(self), app_has_tools: self.app_has_tools, live };
-        host_for(deployment_id, &self.app_tools, external, standalone)
+        let server = |origin: &str| {
+            crate::feature::server_trust().and_then(|server| server.tool_host(&self.ui.app, origin))
+        };
+        host_for(deployment_id, &self.app_tools, external, |origin| standalone(origin).or_else(|| server(origin)))
     }
 }
 

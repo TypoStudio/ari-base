@@ -287,6 +287,7 @@ impl TestBrowser {
             identity_public: *self.identity.verifying_key(),
             pairing_id: pairing_id.to_string(),
             device_id: device_id.to_string(),
+            principal: ari_base_lib::runtime::origins::LOCAL_ACCOUNT.to_string(),
         }
     }
 

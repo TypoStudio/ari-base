@@ -161,13 +161,31 @@ pub fn read(
 /// reaches here (dedupe answers first), but one retried with a *new* command id must not reset a
 /// conversation that is already running.
 pub fn create(ctx: &dyn RuntimeContext, row: &ConversationRow) -> Result<(), RuntimeError> {
+    create_with(ctx, row, None)
+}
+
+/// [`create`], with the start record (`conversations::StartMeta`, sealed as
+/// `conversations::save_start` seals it) in the same `INSERT` — so a conversation is never on record
+/// without the account it was started as (security review M3): a spawn still running, a start that
+/// failed later, or a start refused between the gate and the run leave a row its own account owns,
+/// not one the app's own account would read as its own.
+pub fn create_started(
+    ctx: &dyn RuntimeContext,
+    row: &ConversationRow,
+    start: &super::conversations::StartMeta,
+) -> Result<(), RuntimeError> {
+    let blob = super::conversations::seal_start(ctx, &row.deployment_id, &row.conversation_id, start)?;
+    create_with(ctx, row, Some(blob))
+}
+
+fn create_with(ctx: &dyn RuntimeContext, row: &ConversationRow, start_blob: Option<Vec<u8>>) -> Result<(), RuntimeError> {
     let storage = ctx.storage()?;
     storage
         .conn()
         .execute(
             "INSERT OR IGNORE INTO conversations
-                 (origin, conversation_id, run_path, revision, generation, created_at, updated_at)
-             VALUES (?1, ?2, ?3, ?4, ?5,
+                 (origin, conversation_id, run_path, revision, generation, start_blob, created_at, updated_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6,
                      strftime('%Y-%m-%dT%H:%M:%fZ', 'now'),
                      strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))",
             rusqlite::params![
@@ -176,6 +194,7 @@ pub fn create(ctx: &dyn RuntimeContext, row: &ConversationRow) -> Result<(), Run
                 row.run_path,
                 row.revision as i64,
                 row.generation as i64,
+                start_blob,
             ],
         )
         .map_err(|e| RuntimeError::Storage(crate::storage::StorageError::Sqlite {

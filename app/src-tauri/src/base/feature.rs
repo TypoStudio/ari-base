@@ -19,10 +19,18 @@
 //!   by number alone (`storage::db`). A product that drops or renumbers a feature's steps changes its
 //!   identifier, and so its data folder.
 //! - **Its tools**: the in-app tool host of the app's own conversations, behind the one tool gate.
+//! - **Its protocol** (optional): commands, events and capability rows of its own, every name
+//!   `label.<name>` (`runtime::feature_protocol`, protocol/README.md §3.8, §4.5). Its commands pass
+//!   the same gates as the base's; the base's own table does not change.
+//! - **Its servers** (optional, `servers` module): its rules for the windows of other servers, which
+//!   the base otherwise refuses `not_trusted` (`server_trust`, `shell::server_trust`, T3), and the
+//!   commands it gives a server window's committed document on its own origin (`server_commands`).
 
 use std::time::Duration;
 
+use crate::runtime::feature_protocol::FeatureProtocol;
 use crate::runtime::toolhost::app::AppTool;
+use crate::shell::server_trust::ServerTrust;
 use crate::storage::db::Migration;
 
 /// A text in the app's two languages: Korean when the OS is set to Korean, English otherwise.
@@ -127,11 +135,53 @@ pub struct AppFeature {
     /// The schema steps, in the store's one version sequence. A step's number never changes once it
     /// has run on an install.
     pub migrations: &'static [Migration],
+    /// The feature's own protocol commands, events and capability rows, or none. Every name starts
+    /// with `label` and a dot (a test holds it to that, `runtime::feature_protocol::validate`).
+    pub protocol: Option<&'static dyn FeatureProtocol>,
+    /// The feature's rules for the windows of other servers, or none: then every server but the
+    /// app's own Standalone is refused `not_trusted` (`shell::server_trust`, T3).
+    pub server_trust: Option<&'static dyn ServerTrust>,
+    /// Commands the feature gives the server windows (`servers` module): answered only to a server
+    /// window's committed document on its own origin, which they act for, and granted with the
+    /// connected server's capability (`shell::servers::server_capability`). Never a window of the
+    /// feature's own, never an external window. Distinct from `commands`, and from the base's.
+    pub server_commands: &'static [&'static str],
+    /// Commands the feature gives a **third-party page** in an external window (`ext-*`, `servers`
+    /// module) — a site widget handing something to the app, say. Empty by default, and then an
+    /// external window has no IPC at all (security review S-27). A command here is answered only to
+    /// the external window's committed document, from its own origin, and granted with
+    /// `shell::servers::external_capability` — to **every** site such a window shows: the feature
+    /// treats every argument as a stranger's (S-72). Also `EXTERNAL_COMMANDS` in the feature's
+    /// command-name file, registered under `#[cfg(feature = "servers")]`.
+    pub external_commands: &'static [&'static str],
+    /// Called after the event log records an event of any conversation (`outbox::EventLog`), outside
+    /// the storage lock, with the numbers the row was given — for a feature that copies some
+    /// conversations' events elsewhere (sharing a conversation, say). Must be cheap for the
+    /// conversations it does not copy, and cannot fail the event: the record is already written. It
+    /// sees every event of every origin and account, like `after_tool_call` sees every call (S-71).
+    /// `None` by default: nothing is told.
+    pub event_recorded: Option<crate::runtime::outbox::EventRecordedHook>,
+    /// Browser keys the feature approved **outside an app window** and keeps across restarts
+    /// (`transport::StoredBrowsers`), read beside the window approvals on every request. `None` by
+    /// default: window approvals only. Reopens design Q9 in part — the product decides how a key
+    /// gets in, and must have this computer's person confirm it (security review S-69).
+    pub stored_browsers: Option<&'static dyn crate::transport::StoredBrowsers>,
 }
 
 /// The feature this app is built with.
 pub fn app() -> &'static AppFeature {
     crate::APP_FEATURE
+}
+
+/// The feature's rules for other servers' windows (T3) — in a build with the `servers` module only.
+/// Every place that wires them (the guard's liveness, the lease gate, the tool host, the window
+/// attach) asks here, so a build without server windows never serves a server origin however the
+/// feature is filled in (security review L5).
+pub fn server_trust() -> Option<&'static dyn crate::shell::server_trust::ServerTrust> {
+    #[cfg(feature = "servers")]
+    return app().server_trust;
+    #[cfg(not(feature = "servers"))]
+    None
 }
 
 /// The feature's label is brand.json `appFeature`, which the page set (`scripts/modules.mjs`), the
@@ -162,6 +212,36 @@ const fn same(a: &str, b: &str) -> bool {
 }
 
 impl AppFeature {
+    /// Every field at its "nothing" value: no label, no commands, tools or steps, and every optional
+    /// seam (`protocol`, …) off. A feature writes its own window, commands, tools and steps and ends
+    /// its literal with `..AppFeature::NONE`, so a seam the base adds later arrives switched off
+    /// instead of breaking the literal. The empty label never reaches a build: the crate does not
+    /// compile unless `label` is brand.json `appFeature` (below).
+    pub const NONE: AppFeature = AppFeature {
+        label: "",
+        folder: None,
+        subject_chat: None,
+        name: Text { ko: "", en: "" },
+        size: (800.0, 600.0),
+        min_size: (400.0, 300.0),
+        max_windows: 1,
+        closes_after: Duration::from_secs(1),
+        tab_reads_page_title: false,
+        shortcut: "",
+        symbol: "",
+        new_window: Text { ko: "", en: "" },
+        in_menus: true,
+        commands: &[],
+        tools: Vec::new,
+        migrations: &[],
+        protocol: None,
+        server_trust: None,
+        server_commands: &[],
+        external_commands: &[],
+        event_recorded: None,
+        stored_browsers: None,
+    };
+
     /// The window's page: `label.html`.
     pub fn page(&self) -> String {
         format!("{}.html", self.label)
@@ -212,6 +292,12 @@ pub(crate) const TEST_FEATURE: AppFeature = AppFeature {
     commands: &["board_list", "board_add"],
     tools: Vec::new,
     migrations: &[Migration { version: 3, sql: "CREATE TABLE cards (origin TEXT NOT NULL, id TEXT NOT NULL, PRIMARY KEY (origin, id));" }],
+    protocol: Some(&crate::runtime::feature_protocol::test_feature::BOARD),
+    server_trust: None,
+    server_commands: &[],
+    external_commands: &[],
+    event_recorded: None,
+    stored_browsers: None,
 };
 
 #[cfg(test)]
@@ -295,11 +381,37 @@ mod tests {
     fn the_features_commands_are_what_the_build_registered_beyond_the_base() {
         let mut registered: Vec<&str> = env!("ARI_FEATURE_COMMANDS").split(',').filter(|c| !c.is_empty()).collect();
         let mut declared = app().commands.to_vec();
+        if cfg!(feature = "servers") {
+            declared.extend(app().server_commands);
+            declared.extend(app().external_commands);
+        }
         registered.sort_unstable();
         declared.sort_unstable();
         assert_eq!(registered, declared);
         for command in declared {
             assert!(!crate::command_names::ALL.contains(&command), "{command} is the base's");
+        }
+        for command in app().server_commands {
+            assert!(!app().commands.contains(command), "{command} is the feature page's too");
+        }
+    }
+
+    /// Second security review L7: `AppFeature::external_commands` is exactly the command-name file's
+    /// `EXTERNAL_COMMANDS` in a `servers` build (and nothing is granted to external windows without
+    /// one), and none of them is a command of the feature's page or of the server windows.
+    #[test]
+    fn the_features_external_commands_are_the_ones_its_command_name_file_registers() {
+        let mut registered: Vec<&str> =
+            env!("ARI_FEATURE_EXTERNAL_COMMANDS").split(',').filter(|c| !c.is_empty()).collect();
+        let mut declared = if cfg!(feature = "servers") { app().external_commands.to_vec() } else { Vec::new() };
+        registered.sort_unstable();
+        declared.sort_unstable();
+        assert_eq!(registered, declared);
+        for command in app().external_commands {
+            assert!(
+                !app().commands.contains(command) && !app().server_commands.contains(command),
+                "{command} is another group's too"
+            );
         }
     }
 
@@ -309,6 +421,17 @@ mod tests {
     fn the_apps_feature_steps_fit_the_base() {
         let steps = crate::storage::db::steps(app().migrations).expect("the feature's steps");
         assert_eq!(steps.len(), crate::storage::db::BASE_MIGRATIONS.len() + app().migrations.len());
+    }
+
+    /// The app's feature's protocol, when it has one, names everything under its label and declares
+    /// classes the core can hold it to.
+    #[test]
+    fn the_apps_feature_protocol_is_named_under_its_label() {
+        for f in [app(), &TEST_FEATURE] {
+            if let Some(protocol) = f.protocol {
+                assert_eq!(crate::runtime::feature_protocol::validate(f.label, protocol), Ok(()), "{}", f.label);
+            }
+        }
     }
 
     /// The app's feature has a window label that is a page name and none of the base's.

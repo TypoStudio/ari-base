@@ -46,8 +46,11 @@ export interface TargetMetrics {
 export interface TargetState {
   /** `pending` until the app has answered; `no` in an ordinary browser. */
   appWindow: 'pending' | 'yes' | 'no'
-  /** Why the window has no agent, in the app's words — null when it has one. */
-  appWindowReason: AppWindowReason | 'unknown' | null
+  /**
+   * Why the window has no agent, in the app's words — null when it has one. `needs_enrollment`: a T3
+   * window whose account this computer is not connected to yet (`enrollAppWindow`).
+   */
+  appWindowReason: AppWindowReason | 'needs_enrollment' | 'unknown' | null
   /** This document's approval, in memory only. */
   pairing: PairedDevice | null
   /** The app's feature table, once it has answered for it. */
@@ -337,7 +340,12 @@ export class TargetStore extends Store<TargetState> implements AgentTarget {
       .then((status) => {
         this.patch({
           appWindow: status ? 'yes' : 'no',
-          appWindowReason: status?.state === 'unavailable' ? asReason(status.reason) : null,
+          appWindowReason:
+            status?.state === 'unavailable'
+              ? asReason(status.reason)
+              : status?.state === 'needs_enrollment'
+                ? 'needs_enrollment'
+                : null,
         })
       })
       .catch(() => this.patch({ appWindow: 'no' }))

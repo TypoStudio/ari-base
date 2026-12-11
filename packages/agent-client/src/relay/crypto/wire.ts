@@ -7,37 +7,6 @@ export const SIGNATURE_LABEL = 'SITKRELAY-SIG-v1'
 export const KEY_INFO_DEVICE_TO_BROWSER = 'SITKRELAY-KEY-v1:device-to-browser'
 export const KEY_INFO_BROWSER_TO_DEVICE = 'SITKRELAY-KEY-v1:browser-to-device'
 
-/**
- * The short authentication string the user compares between the native window and this browser
- * (RLY-4-4, condition C3). Must match `SAS_LABEL` in `crypto/wire.rs`.
- */
-export const SAS_LABEL = 'SITKRELAY-SAS-v1'
-
-/** Associated data label for a record sealed with a record key (RLY-4-4). */
-export const RECORD_AAD_LABEL = 'SITKRELAY-REC-v1'
-
-/** HKDF info and salt label for wrapping a record key for one recipient browser (RLY-4-4). */
-export const RECORD_WRAP_LABEL = 'SITKRELAY-RECWRAP-v1'
-
-/** Associated data and signing label for a per-recipient key envelope (RLY-4-4). */
-export const RECORD_ENVELOPE_LABEL = 'SITKRELAY-RECENV-v1'
-
-/** What a browser signs to claim a record agreement public key (RLY-4-4). */
-export const RECORD_AGREEMENT_LABEL = 'SITKRELAY-RECAGREE-v1'
-
-/**
- * HKDF salt label for the pair of command keys derived from a record key (RLY-4-4, for RLY-4-5's
- * relayed path). See `deriveRecordCommandKeys` in `crypto/records.ts` for why commands get derived
- * keys rather than a third nonce tag.
- */
-export const RECORD_COMMAND_LABEL = 'SITKRELAY-RECCMD-v1'
-
-/**
- * Device enrollment proof, **v2** since RLY-4-4: the payload gained `lp(browserPub SEC1)`, so the
- * label moved with the layout. Mirrors `ENROLL_LABEL` in `crypto/wire.rs` and `relayDeviceService.js`.
- */
-export const ENROLL_LABEL = 'SITKRELAY-ENROLL-v2'
-
 export const MAX_FIELD_LEN = 0xffff
 
 const utf8 = new TextEncoder()

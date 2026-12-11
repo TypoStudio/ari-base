@@ -58,6 +58,11 @@ pub struct ToolCaller<'a> {
     /// `""` when the path cannot know it.
     pub turn_id: &'a str,
     pub path: CallPath,
+    /// The account the conversation runs as (`StartMeta::principal`; `None` — the app's own). The
+    /// gate fills it in from the conversation's start record before it asks a host anything, so a
+    /// host never takes a path's word for it (security review L6): a host that acts as an account
+    /// on a server uses this one, never "the origin's current account".
+    pub principal: Option<&'a str>,
 }
 
 /// Proof that a call to a host comes from [`gate::ToolGate`]. Only this module can make one, so
@@ -140,6 +145,8 @@ mod fake {
         pub conversation_id: String,
         pub turn_id: String,
         pub path: CallPath,
+        /// `ToolCaller::principal` as the host was handed it.
+        pub principal: Option<String>,
         pub name: String,
         pub args: Value,
     }
@@ -215,6 +222,7 @@ mod fake {
                     conversation_id: caller.conversation_id.to_string(),
                     turn_id: caller.turn_id.to_string(),
                     path: caller.path,
+                    principal: caller.principal.map(str::to_string),
                     name: name.as_str().to_string(),
                     args,
                 });
@@ -239,7 +247,7 @@ mod fake {
             let schema = json!({ "type": "object", "additionalProperties": false });
             let host = FakeToolHost::new(vec![FakeToolHost::tool("add_item", true, schema)]);
             let conversation: ConversationId = "conv_a".parse().expect("id");
-            let caller = ToolCaller { origin: "app://bundled", conversation_id: &conversation, turn_id: "turn_a", path: CallPath::Loop };
+            let caller = ToolCaller { origin: "app://bundled", conversation_id: &conversation, turn_id: "turn_a", path: CallPath::Loop, principal: None };
             assert_eq!(host.list(&caller).await.expect("list").len(), 1);
             host.script("add_item", Script::Answer(Err(ToolError::Timeout)));
             let name = ToolName::parse("add_item").expect("name");

@@ -8,6 +8,8 @@
 //! conflict. A new `tests/*.rs` is not picked up by itself (`autotests = false`);
 //! `every_test_file_is_built` fails until one of the two files, or a `[[test]]`, names it.
 
+#[path = "accounts_on_one_origin.rs"]
+mod accounts_on_one_origin;
 #[path = "app_schema.rs"]
 mod app_schema;
 #[path = "app_window.rs"]

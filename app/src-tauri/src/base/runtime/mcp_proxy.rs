@@ -440,7 +440,7 @@ async fn admit_external(grant: &Grant, external: &External, body: &[u8]) -> Resu
     if external.answered.load(Ordering::SeqCst) != seen {
         return Err(refused());
     }
-    let caller = ToolCaller { origin: &grant.origin, conversation_id: &external.conversation, turn_id: "", path: CallPath::Proxy };
+    let caller = ToolCaller { origin: &grant.origin, conversation_id: &external.conversation, turn_id: "", path: CallPath::Proxy, principal: None };
     let tools = grant.gate.list(&caller).await;
     if tools.is_empty() {
         return Ok(());
@@ -506,7 +506,7 @@ impl LaunchGate for Bound {
             let Some(conversation) = self.conversation() else {
                 return Vec::new();
             };
-            let caller = ToolCaller { origin: &self.0.origin, conversation_id: &conversation, turn_id: "", path: CallPath::Proxy };
+            let caller = ToolCaller { origin: &self.0.origin, conversation_id: &conversation, turn_id: "", path: CallPath::Proxy, principal: None };
             self.0.gate.list(&caller).await
         })
     }
@@ -516,7 +516,7 @@ impl LaunchGate for Bound {
             let Some(conversation) = self.conversation() else {
                 return Refusal::NoTools.outcome();
             };
-            let caller = ToolCaller { origin: &self.0.origin, conversation_id: &conversation, turn_id: "", path: CallPath::Proxy };
+            let caller = ToolCaller { origin: &self.0.origin, conversation_id: &conversation, turn_id: "", path: CallPath::Proxy, principal: None };
             self.0.gate.call(&caller, name, arguments, &self.0.cancel).await
         })
     }

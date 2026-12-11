@@ -44,7 +44,7 @@ export interface ConfirmView {
   deploymentId: string
   summary: string
   detail: string
-  /** S-01: a page asks to approve tools in one conversation; the summary is the question. */
+  /** S-01: a page asks to approve tools or run an agent unasked; the summary is the question. */
   isElevation: boolean
 }
 

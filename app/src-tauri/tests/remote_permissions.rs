@@ -38,6 +38,7 @@ use ari_base_lib::runtime::commands::{
     BackendFuture, BackendRequest, CommandBackend, CommandCore, InMemoryScope, ScopeCheck,
 };
 use ari_base_lib::runtime::context::RuntimeContext;
+use ari_base_lib::runtime::conversations::{self, StartMeta};
 use ari_base_lib::runtime::origins::{ensure_origin, TrustKind, BUNDLED_ORIGIN};
 use ari_base_lib::runtime::native::{NativeConfirmKind, NativeDecision};
 use ari_base_lib::runtime::outbox::CURSOR_START;
@@ -54,6 +55,8 @@ const DEVICE: &str = "dev_5BsJZSPshSbKBs11uZRzuQ";
 const BROWSER: &str = "brw_19CAqY3_VUp3r-nz-R9mxA";
 const CONV: &str = "conv_eBDSuDrJ2V6vMAmsykyHJg";
 const OTHER_CONV: &str = "conv_other___________w";
+const THIRD_CONV: &str = "conv_third___________w";
+const FOURTH_CONV: &str = "conv_fourth__________w";
 const GENERATION: u32 = 1;
 
 // ---------------------------------------------------------------------------
@@ -99,6 +102,13 @@ impl Harness {
         let ctx = Arc::new(InMemoryRuntimeContext::new());
         ctx.register_deployment(A);
         ctx.register_deployment(B);
+        Harness::with(ctx, A)
+    }
+
+    /// A session for a server page (T3): `A` filed as a `server` origin.
+    fn server() -> Harness {
+        let ctx = Arc::new(InMemoryRuntimeContext::new());
+        ensure_origin(ctx.as_ref(), A, TrustKind::Server, "A").expect("server row");
         Harness::with(ctx, A)
     }
 
@@ -179,6 +189,24 @@ impl Harness {
         .expect("create the conversation");
         self.scope
             .remember_conversation(deployment_id, conversation_id);
+    }
+
+    /// [`conversation`](Harness::conversation) with a start record naming `runner_id`: what a grant
+    /// is held for (S-01).
+    fn conversation_on(&self, deployment_id: &str, conversation_id: &str, runner_id: &str) {
+        self.conversation(deployment_id, conversation_id);
+        let start = StartMeta { runner_id: runner_id.to_string(), ..Default::default() };
+        conversations::save_start(self.ctx.as_ref(), deployment_id, conversation_id, &start).expect("save the start");
+    }
+
+    /// One `conversation.start` of `runner_id` in `mode`, sealed as a relayed frame.
+    fn start_frame(&self, command_id: &str, seq: u64, conversation_id: &str, runner_id: &str, mode: &str) -> Frame {
+        self.command_frame(
+            command_id,
+            seq,
+            conversation_id,
+            serde_json::json!({ "type": "conversation.start", "runnerId": runner_id, "model": "", "mode": mode }),
+        )
     }
 
     /// Raises a prompt the way `bridge.rs` does, and answers `(permissionId, requestHash)`.
@@ -578,13 +606,13 @@ fn decided_count(h: &Harness, deployment_id: &str, conversation_id: &str) -> usi
 }
 
 /// S-01, security review §4.1. A page of a server origin cannot approve a write or exec tool by
-/// itself: the approval asks this computer once for the conversation. Nobody to ask, a no, and a
-/// yes are three different outcomes; a refusal needs no window at all.
+/// itself: the approval asks this computer once for the conversation's runner. Nobody to ask, a no,
+/// and a yes are three different outcomes; a refusal needs no window at all.
 #[tokio::test]
 async fn a_write_tool_cannot_be_approved_by_the_page_until_this_computer_agrees() {
     let h = Harness::new();
-    h.conversation(A, CONV);
-    h.conversation(A, OTHER_CONV);
+    h.conversation_on(A, CONV, "rnr_one");
+    h.conversation_on(A, OTHER_CONV, "rnr_two");
     let asked = || h.ctx.ui_script().requests();
 
     // ---- nobody to ask: refused, and the prompt is still waiting.
@@ -606,7 +634,7 @@ async fn a_write_tool_cannot_be_approved_by_the_page_until_this_computer_agrees(
     assert_eq!(event["type"], "command.completed", "{event}");
     assert_eq!(asked().len(), 1);
 
-    // ---- yes, in another conversation: approved, and held for that conversation only.
+    // ---- yes, in another conversation: approved, and held for that conversation's runner only.
     let (third, third_hash) = h.raise(A, OTHER_CONV, Gate::Elevated);
     h.ctx.ui_script().push_decision(NativeDecision::Approved);
     let event = h
@@ -623,10 +651,10 @@ async fn a_write_tool_cannot_be_approved_by_the_page_until_this_computer_agrees(
     assert_eq!(event["type"], "command.completed", "{event}");
     assert_eq!(asked().len(), 2, "the elevation is held: no second window");
 
-    // ---- the elevation ends with the conversation's stop.
+    // ---- the grant is the runner's: the conversation's stop does not end it.
     let event = h
         .relay(&h.command_frame(
-            "cmd_stopEndsElevationA",
+            "cmd_stopKeepsElevation",
             5,
             OTHER_CONV,
             serde_json::json!({ "type": "conversation.stop", "reason": "user" }),
@@ -637,8 +665,8 @@ async fn a_write_tool_cannot_be_approved_by_the_page_until_this_computer_agrees(
     let event = h
         .relay(&h.respond_frame("cmd_afterTheStopAAAAAA", 6, OTHER_CONV, &fifth, &fifth_hash, "turn_1", "allow"))
         .await;
-    assert_eq!(event["code"], "native_confirm_required", "{event}");
-    assert_eq!(asked().len(), 3, "asked again after the stop");
+    assert_eq!(event["type"], "command.completed", "{event}");
+    assert_eq!(asked().len(), 2, "not asked again after the stop");
 
     // ---- no: refused, the prompt still waits, and asking again at once opens no window.
     let (second, second_hash) = h.raise(A, CONV, Gate::Elevated);
@@ -647,12 +675,12 @@ async fn a_write_tool_cannot_be_approved_by_the_page_until_this_computer_agrees(
         .relay(&h.respond_frame("cmd_thisComputerSaysNo", 7, CONV, &second, &second_hash, "turn_1", "allow"))
         .await;
     assert_eq!(event["code"], "native_denied", "{event}");
-    assert_eq!(asked().len(), 4);
+    assert_eq!(asked().len(), 3);
     let event = h
         .relay(&h.respond_frame("cmd_askingAgainAtOnceA", 8, CONV, &second, &second_hash, "turn_1", "allow"))
         .await;
     assert_eq!(event["code"], "native_denied", "{event}");
-    assert_eq!(asked().len(), 4, "a refused elevation is not asked again at once");
+    assert_eq!(asked().len(), 3, "a refused elevation is not asked again at once");
     assert!(h.core.permissions().pending(A, CONV).unwrap().contains(&second));
 }
 
@@ -710,8 +738,8 @@ async fn a_refusal_quiets_every_conversation_of_the_origin_for_a_while() {
 #[tokio::test]
 async fn one_elevation_question_at_a_time_per_origin() {
     let h = Harness::new();
-    h.conversation(A, CONV);
-    h.conversation(A, OTHER_CONV);
+    h.conversation_on(A, CONV, "rnr_one");
+    h.conversation_on(A, OTHER_CONV, "rnr_two");
     let (first, first_hash) = h.raise(A, CONV, Gate::Elevated);
     let (other, other_hash) = h.raise(A, OTHER_CONV, Gate::Elevated);
     let first_frame = h.respond_frame("cmd_firstQuestionUpAA", 1, CONV, &first, &first_hash, "turn_1", "allow");
@@ -743,7 +771,7 @@ async fn one_elevation_question_at_a_time_per_origin() {
 }
 
 /// S-01 review. The question names what set it off — the prompt's tool and its summary — and the
-/// origin whose screens a yes empowers, in this conversation, until the app quits.
+/// origin whose screens a yes empowers, for this agent's conversations, until the app quits.
 #[tokio::test]
 async fn the_elevation_question_names_the_tool_and_the_origin() {
     let h = Harness::new();
@@ -760,7 +788,7 @@ async fn the_elevation_question_names_the_tool_and_the_origin() {
     let meaning = detail.lines().last().unwrap_or_default();
     assert!(meaning.contains(A), "the sentence names the origin: {meaning}");
     assert!(meaning.contains("모든 화면"), "every screen of the origin, not one page: {meaning}");
-    assert!(meaning.contains("이 대화"), "{meaning}");
+    assert!(meaning.contains("이 에이전트") && meaning.contains("새 대화"), "{meaning}");
     assert!(meaning.contains("앱을 끝낼 때까지"), "{meaning}");
 }
 
@@ -830,40 +858,47 @@ async fn bundled_modes_apply_without_a_second_native_question() {
     assert!(h.ctx.ui_script().requests().is_empty());
 }
 
-/// The bundled page's mode choice asks nothing, but the elevation it hands on is still bound to the
-/// one mode chosen and ends when a safer mode is chosen — as `bypass_grants_name_one_mode_and_end_on_a_safer_change`
-/// proves where the question is asked.
+/// Owner decision 2026-12-01: the app's own screens hold `Bypass` from the start — the bundled
+/// page (T1) and the running Standalone server's (T2). Every mode, and a start in a bypass mode,
+/// runs with no question and hands the backend `Bypass`; nothing is recorded as a grant.
 #[tokio::test]
-async fn bundled_bypass_grants_name_one_mode_and_end_on_a_safer_change() {
-    let h = Harness::bundled();
-    h.conversation(BUNDLED_ORIGIN, CONV);
-    // What the conversation's grant would give a command under `mode`.
-    let held_for = |mode: &'static str| {
-        ari_base_lib::runtime::permissions::elevation_of(
-            h.ctx.as_ref(),
-            h.core.elevations(),
-            BUNDLED_ORIGIN,
-            CONV,
-            None,
-            Some(mode),
-        )
+async fn the_apps_own_screens_hold_bypass_without_a_question() {
+    let live_standalone = {
+        let ctx = Arc::new(InMemoryRuntimeContext::new());
+        ensure_origin(ctx.as_ref(), A, TrustKind::Standalone, "Standalone").expect("standalone row");
+        ctx.set_standalone_live(A, true);
+        Harness::with(ctx, A)
     };
-    for (seq, mode, other, expected) in [
-        (1, "bypassPermissions", "auto", Elevation::Bypass),
-        (2, "auto", "bypassPermissions", Elevation::Bypass),
-        (3, "plan", "auto", Elevation::Approve),
-    ] {
-        let id = format!("cmd_bundledBound{seq:0>9}");
-        let frame = h.command_frame(&id, seq, CONV, serde_json::json!({"type":"conversation.set-mode", "mode":mode}));
-        let event = h.relay(&frame).await;
-        assert_eq!(event["type"], "command.completed", "{event}");
-        // What the backend was actually handed with this mode change.
-        assert_eq!(h.handed.lock().unwrap().last().copied(), Some(expected), "mode {mode}");
-        assert_eq!(held_for(other).await, Elevation::Approve, "nothing granted for {mode} stands for {other}");
+    for (h, origin) in [(Harness::bundled(), BUNDLED_ORIGIN), (live_standalone, A)] {
+        h.conversation(origin, CONV);
+        for (seq, mode) in [(1, "bypassPermissions"), (2, "auto"), (3, "plan")] {
+            let id = format!("cmd_ownScreenMode{seq:0>6}");
+            let frame = h.command_frame(&id, seq, CONV, serde_json::json!({"type":"conversation.set-mode", "mode":mode}));
+            let event = h.relay(&frame).await;
+            assert_eq!(event["type"], "command.completed", "{origin} {mode}: {event}");
+            assert_eq!(h.handed.lock().unwrap().last().copied(), Some(Elevation::Bypass), "{origin} {mode}");
+        }
+        let event = h.relay(&h.start_frame("cmd_ownScreenStartBypa", 4, OTHER_CONV, "rnr_any", "bypassPermissions")).await;
+        assert_eq!(event["type"], "command.completed", "{origin}: {event}");
+        assert_eq!(h.handed.lock().unwrap().last().copied(), Some(Elevation::Bypass));
+        assert!(h.ctx.ui_script().requests().is_empty(), "{origin}: no confirm window");
+        assert!(!h.core.elevations().holds(origin), "{origin}: nothing granted");
     }
-    assert_eq!(h.handed.lock().unwrap().len(), 3);
-    assert!(!h.core.elevations().holds(BUNDLED_ORIGIN, CONV), "a safer mode ends the grant");
-    assert!(h.ctx.ui_script().requests().is_empty());
+}
+
+/// A Standalone origin is the app's own only while its server runs: once it stopped, a bypass mode
+/// is asked about like any server's.
+#[tokio::test]
+async fn a_standalone_origin_whose_server_stopped_is_asked() {
+    let ctx = Arc::new(InMemoryRuntimeContext::new());
+    ensure_origin(ctx.as_ref(), A, TrustKind::Standalone, "Standalone").expect("standalone row");
+    ctx.set_standalone_live(A, true);
+    let h = Harness::with(ctx, A);
+    assert_eq!(h.relay(&h.start_frame("cmd_whileLiveAAAAAAAAA", 1, CONV, "rnr_one", "auto")).await["type"], "command.completed");
+    h.ctx.set_standalone_live(A, false);
+    let event = h.relay(&h.start_frame("cmd_afterStoppedAAAAAA", 2, OTHER_CONV, "rnr_one", "auto")).await;
+    assert_eq!(event["code"], "native_confirm_required", "{event}");
+    assert_eq!(h.ctx.ui_script().requests().len(), 1);
 }
 
 #[tokio::test]
@@ -950,13 +985,15 @@ async fn a_stop_while_the_question_is_up_leaves_nothing_for_the_yes_to_grant() {
     assert_eq!(h.ctx.ui_script().requests().len(), 2, "asked again");
 }
 
-/// S-01 through the command core (P2 verify, over-claiming tests): a yes in one conversation is
-/// not held in another conversation of the same origin, which asks this computer for itself.
+/// S-01 through the command core, owner decision 2026-12-01: a yes on a server origin is the
+/// runner's — another conversation with the same runner is not asked again, one with another
+/// runner is.
 #[tokio::test]
-async fn an_elevation_granted_in_one_conversation_is_not_held_in_another() {
+async fn a_server_grant_is_the_runners_on_that_origin() {
     let h = Harness::new();
-    h.conversation(A, CONV);
-    h.conversation(A, OTHER_CONV);
+    h.conversation_on(A, CONV, "rnr_one");
+    h.conversation_on(A, OTHER_CONV, "rnr_one");
+    h.conversation_on(A, THIRD_CONV, "rnr_two");
     let asked = || h.ctx.ui_script().requests().len();
 
     let (first, first_hash) = h.raise(A, CONV, Gate::Elevated);
@@ -967,36 +1004,68 @@ async fn an_elevation_granted_in_one_conversation_is_not_held_in_another() {
     assert_eq!(event["type"], "command.completed", "{event}");
     assert_eq!(asked(), 1);
 
-    // Held in CONV: no window.
-    let (again, again_hash) = h.raise(A, CONV, Gate::Elevated);
+    // The same runner in another conversation: no window.
+    let (again, again_hash) = h.raise(A, OTHER_CONV, Gate::Elevated);
     let event = h
-        .relay(&h.respond_frame("cmd_heldInConvAAAAAAAA", 2, CONV, &again, &again_hash, "turn_1", "allow"))
+        .relay(&h.respond_frame("cmd_heldForTheRunnerAA", 2, OTHER_CONV, &again, &again_hash, "turn_1", "allow"))
         .await;
     assert_eq!(event["type"], "command.completed", "{event}");
     assert_eq!(asked(), 1);
 
-    // Not in OTHER_CONV: asked, nobody answers, refused.
-    let (other, other_hash) = h.raise(A, OTHER_CONV, Gate::Elevated);
+    // Another runner: asked, nobody answers, refused.
+    let (other, other_hash) = h.raise(A, THIRD_CONV, Gate::Elevated);
     let event = h
-        .relay(&h.respond_frame("cmd_notHeldInOtherAAAA", 3, OTHER_CONV, &other, &other_hash, "turn_1", "allow"))
+        .relay(&h.respond_frame("cmd_notHeldForOtherAAA", 3, THIRD_CONV, &other, &other_hash, "turn_1", "allow"))
         .await;
     assert_eq!(event["code"], "native_confirm_required", "{event}");
-    assert_eq!(asked(), 2, "the other conversation asks for itself");
-    assert!(h.core.permissions().pending(A, OTHER_CONV).unwrap().contains(&other));
+    assert_eq!(asked(), 2, "the other runner asks for itself");
+    assert!(h.core.permissions().pending(A, THIRD_CONV).unwrap().contains(&other));
 }
 
-/// A connected page, not the app's own: the bundled page's mode choice raises no native question
-/// (`bundled_modes_apply_without_a_second_native_question`), so the binding is proved where the
-/// question is still asked.
+/// The bypass question of a server origin (T3): asked once for a runner, then not for a second
+/// conversation of it; asked for another runner; and a no still quiets the origin for the cooldown.
 #[tokio::test]
-async fn bypass_grants_name_one_mode_and_end_on_a_safer_change() {
+async fn a_server_bypass_is_asked_once_per_runner_and_a_no_still_cools_down() {
+    let h = Harness::server();
+    let asked = || h.ctx.ui_script().requests().len();
+
+    h.ctx.ui_script().push_decision(NativeDecision::Approved);
+    let event = h.relay(&h.start_frame("cmd_firstStartBypassAA", 1, CONV, "rnr_one", "bypassPermissions")).await;
+    assert_eq!(event["type"], "command.completed", "{event}");
+    assert_eq!(asked(), 1);
+    assert_eq!(h.handed.lock().unwrap().last().copied(), Some(Elevation::Bypass));
+
+    let event = h.relay(&h.start_frame("cmd_secondStartSameAA", 2, OTHER_CONV, "rnr_one", "bypassPermissions")).await;
+    assert_eq!(event["type"], "command.completed", "{event}");
+    assert_eq!(asked(), 1, "the same runner on the same origin is not asked again");
+    assert_eq!(h.handed.lock().unwrap().last().copied(), Some(Elevation::Bypass));
+
+    h.ctx.ui_script().push_decision(NativeDecision::Denied);
+    let event = h.relay(&h.start_frame("cmd_otherRunnerStartA", 3, THIRD_CONV, "rnr_two", "bypassPermissions")).await;
+    assert_eq!(event["code"], "native_denied", "{event}");
+    assert_eq!(asked(), 2, "another runner is asked about");
+    let event = h.relay(&h.start_frame("cmd_otherRunnerAgainA", 4, FOURTH_CONV, "rnr_two", "bypassPermissions")).await;
+    assert_eq!(event["code"], "native_denied", "{event}");
+    assert_eq!(asked(), 2, "a refused elevation is not asked again at once");
+
+    let question = &h.ctx.ui_script().requests()[0];
+    assert_eq!(question.summary, "이 에이전트를 확인 없이 실행하도록 할까요?");
+    assert!(question.detail.contains("에이전트\trnr_one"), "no runner named rnr_one: the id: {}", question.detail);
+    assert!(question.detail.contains("작업 폴더\t"), "{}", question.detail);
+}
+
+/// A connected page, not the app's own: the app's own screens raise no native question
+/// (`the_apps_own_screens_hold_bypass_without_a_question`), so the binding is proved where the
+/// question is still asked. A grant names one mode; going back to a granted mode asks nothing.
+#[tokio::test]
+async fn bypass_grants_name_one_mode_and_stay_for_the_runner() {
     let h = Harness::new();
     h.conversation(A, CONV);
     for (seq, mode, approve, expected_questions) in [
         (1, "dontAsk", true, 1),
         (2, "bypassPermissions", true, 2),
         (3, "plan", false, 2),
-        (4, "bypassPermissions", true, 3),
+        (4, "bypassPermissions", false, 2),
     ] {
         if approve { h.ctx.ui_script().push_decision(NativeDecision::Approved); }
         let id = format!("cmd_modeBound{seq:0>12}");

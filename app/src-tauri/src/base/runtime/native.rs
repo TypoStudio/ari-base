@@ -35,6 +35,10 @@ pub enum NativeConfirmKind {
     /// (`base::external`). `write: false` is the first-use question (until the app quits);
     /// `write: true` approves one write call — there is no conversation to hold a permission box.
     ExternalAgent { write: bool },
+    /// A server window asks to connect this computer to the account it is signed in as, on that
+    /// server (`shell::server_trust`). After a yes the server may have this computer run its
+    /// account's work; the app's feature decides what that is.
+    ServerConnection,
 }
 
 /// One confirmation to put in front of the user.

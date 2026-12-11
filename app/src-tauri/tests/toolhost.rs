@@ -411,7 +411,7 @@ async fn a_page_without_elevation_cannot_approve_a_write_tool_from_the_loop() {
     let gate = Arc::clone(&harness.gate);
     let call = tokio::spawn(async move {
         let conversation: ConversationId = CONVERSATION.parse().expect("id");
-        let caller = ToolCaller { origin: DEPLOYMENT_A, conversation_id: &conversation, turn_id: "", path: CallPath::Loop };
+        let caller = ToolCaller { origin: DEPLOYMENT_A, conversation_id: &conversation, turn_id: "", path: CallPath::Loop, principal: None };
         gate.call(&caller, "add_item", serde_json::json!({ "title": "from the model" }), &Cancel::new()).await
     });
     the_page_alone_cannot_approve(&harness, &host, revision).await;

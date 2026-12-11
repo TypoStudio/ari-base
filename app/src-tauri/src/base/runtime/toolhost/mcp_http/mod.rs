@@ -25,25 +25,26 @@
 //! 2026-07-28), discovery rejects unsupported revisions, required metadata errors
 //! use HTTP 400, and modern clientInfo remains optional. Legacy ping is supported.
 
-// The client is the `standalone` module's: its server is the only upstream it is fixed on, so a build
-// without the module has no MCP client at all. The handler is the proxy's and stays.
-#[cfg(feature = "standalone")]
+// The client is the optional modules': the `standalone` module's server, and with the `servers` module
+// the servers the app's feature trusts (T3, `shell::server_trust`). A build with neither has no MCP
+// client at all. The handler is the proxy's and stays.
+#[cfg(any(feature = "standalone", feature = "servers"))]
 pub(crate) mod client;
 pub(crate) mod handler;
 mod types;
 mod wire;
 
 pub(crate) use super::types::{ToolError, ToolOutcome, ToolSpec};
-#[cfg(feature = "standalone")]
+#[cfg(any(feature = "standalone", feature = "servers"))]
 pub(crate) use super::types::ToolName;
-#[cfg(feature = "standalone")]
+#[cfg(any(feature = "standalone", feature = "servers"))]
 pub(crate) use client::TokenSource;
-#[cfg(feature = "standalone")]
+#[cfg(any(feature = "standalone", feature = "servers"))]
 pub(crate) use types::ListedTool;
 
 /// The host for the server at `origin`, under `tokens`: an MCP client fixed on `{origin}/api/mcp`
 /// (plan §1.3). `Err` for anything but a bare `http(s)` origin.
-#[cfg(feature = "standalone")]
+#[cfg(any(feature = "standalone", feature = "servers"))]
 pub(crate) fn host(
     origin: &str,
     tokens: std::sync::Arc<dyn TokenSource>,
@@ -51,7 +52,7 @@ pub(crate) fn host(
     Ok(std::sync::Arc::new(client::McpHttpHost::new(origin, tokens)?))
 }
 
-#[cfg(all(test, feature = "standalone"))]
+#[cfg(all(test, any(feature = "standalone", feature = "servers")))]
 mod client_tests;
 #[cfg(test)]
 mod handler_tests;

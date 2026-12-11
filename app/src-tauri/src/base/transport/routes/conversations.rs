@@ -4,7 +4,7 @@
 //! |---|---|
 //! | `GET /v1/conversations` | `{ conversations: [ … ] }` — this server's, masked to §4.2's field names |
 //! | `GET /v1/conversations/:id` | `{ snapshot: <conversation.snapshot>, cursor }` — §4.3's pair, read together |
-//! | `GET /v1/conversations/:id/events?after=<seq>` | `{ events: [ <inner event> … ], cursor, generation }` |
+//! | `GET /v1/conversations/:id/events?after=<seq>[&feature=<label>]` | `{ events: [ <inner event> … ], cursor, generation }` |
 //! | `GET /v1/conversations/:id/history?generation=<g>&seq=<s>` | `{ turns: [ … ], before }` — older turns (IST-26) |
 //!
 //! ## The snapshot and the cursor come out of one read
@@ -32,15 +32,23 @@
 //! A timeout answers `{ events: [] }` with the cursor unchanged, rather than 204 or a hanging
 //! connection: the browser's loop is "read, apply, ask again from the cursor I now hold", and an
 //! empty list is the answer that keeps that loop honest without a special case.
+//!
+//! ## An app feature's events go only to a reader that asked for them
+//!
+//! README §4.5. A page built before a feature existed refuses an event type it cannot name, and
+//! one refusal stops its whole feed. So the page carries the base's events only, unless the
+//! request names the app feature's label (`&feature=<label>`, the core's own label; any other value
+//! is no opt-in). The cursor still moves past every event read, a feature's included, so a reader
+//! that did not ask is not handed the same omitted events again.
 
 use std::time::Duration;
 
 use super::super::guard::Allowed;
 use super::super::local::{sealed_response, LocalTransport};
-use super::{context, not_found, Handled};
+use super::{context, not_found, visible, Handled};
 use crate::runtime::conversations as store;
 use crate::runtime::events::EventFilter;
-use crate::runtime::outbox::CURSOR_START;
+use crate::runtime::outbox::{is_base_kind, StoredEvent, CURSOR_START};
 use crate::runtime::protocol::HistoryCursor;
 
 /// How long an empty `?after=` waits before answering with nothing.
@@ -59,6 +67,14 @@ pub async fn list(transport: &LocalTransport, allowed: &Allowed) -> Handled {
 
     let mut records = store::list(core.ctx().as_ref(), &session.deployment_id)
         .map_err(|e| store_error(allowed, e))?;
+    // Only the conversations of the account this session's key acts as — the rule
+    // `ScopeCheck::visible_to` applies per conversation, read off the start records already loaded.
+    let principal = core.scope().principal(&session.deployment_id, &session.browser_key_id);
+    records.retain(|r| {
+        principal
+            .as_deref()
+            .is_some_and(|p| store::seen_by(r.start.principal.as_deref(), p))
+    });
     // The live half. A conversation whose child is running says so from the session store; one
     // whose child is gone keeps what the transcript implies.
     for record in &mut records {
@@ -94,6 +110,9 @@ pub async fn snapshot(
     conversation_id: &str,
 ) -> Handled {
     let (session, core) = context(transport, allowed)?;
+    if !visible(core, session, conversation_id) {
+        return Err(not_found(allowed));
+    }
     let (mut event, cursor) = store::snapshot(core.ctx(), &session.deployment_id, conversation_id)
         .map_err(|e| store_error(allowed, e))?
         .ok_or_else(|| not_found(allowed))?;
@@ -131,14 +150,18 @@ pub async fn events(
 ) -> Handled {
     let (session, core) = context(transport, allowed)?;
     let deployment_id = session.deployment_id.clone();
-    // Ownership first, so a conversation of another server is 404 before anything is read and
-    // before a subscription is taken out on a partition that is not this session's.
+    // Ownership first, so a conversation of another server, or of another account on this one, is
+    // 404 before anything is read and before a subscription is taken out on it.
+    if !visible(core, session, conversation_id) {
+        return Err(not_found(allowed));
+    }
     let row = crate::runtime::turns::read(core.ctx().as_ref(), &deployment_id, conversation_id)
         .map_err(|e| store_error(allowed, e))?
         .ok_or_else(|| not_found(allowed))?;
 
     let after = parse_after(query);
     let hold = parse_wait(query, transport.long_poll);
+    let feature = opted_in_feature(query, core.feature_label());
 
     // Subscribed before the first read — see the module documentation on the lost wake-up.
     let mut updates = core.ctx().events().subscribe(EventFilter::Conversation {
@@ -166,9 +189,9 @@ pub async fn events(
     }
     found.truncate(MAX_EVENTS_PER_PAGE);
 
-    let cursor = found.last().map(|e| e.seq as i64).unwrap_or(after);
+    let (events, cursor) = page_of(&found, after, feature);
     let body = serde_json::json!({
-        "events": found.iter().map(|e| e.payload.clone()).collect::<Vec<_>>(),
+        "events": events,
         "cursor": cursor,
         // §4.3 — "커서는 `(generation, seq)` 쌍으로 비교해야 하며 `seq` 만 비교하면 세대 교체 때
         // 과거 이벤트를 미래로 착각한다". The browser compares this with the generation its cursor
@@ -184,6 +207,29 @@ pub async fn events(
     )
 }
 
+/// One `?after=` page: the base's events, and the feature's when the reader named its label; the
+/// cursor is the last event read, shown or not (see the module documentation).
+fn page_of(found: &[StoredEvent], after: i64, feature: Option<&str>) -> (Vec<serde_json::Value>, i64) {
+    let shown = |kind: &str| {
+        is_base_kind(kind)
+            || feature.is_some_and(|label| kind.strip_prefix(label).is_some_and(|rest| rest.starts_with('.')))
+    };
+    let events = found.iter().filter(|e| shown(&e.kind)).map(|e| e.payload.clone()).collect();
+    let cursor = found.last().map(|e| e.seq as i64).unwrap_or(after);
+    (events, cursor)
+}
+
+/// `&feature=<label>`, when it names the core's own feature label (README §4.5). Any other value,
+/// or a core without a feature, is no opt-in: the reader gets the base's events.
+fn opted_in_feature<'a>(query: Option<&str>, label: Option<&'a str>) -> Option<&'a str> {
+    let label = label?;
+    query?
+        .split('&')
+        .filter_map(|pair| pair.split_once('='))
+        .any(|(key, value)| key == "feature" && value == label)
+        .then_some(label)
+}
+
 /// `GET /v1/conversations/:id/history?generation=<g>&seq=<s>` (IST-26)
 ///
 /// The turns recorded before `(generation, seq)` — the snapshot's `historyBefore`, then each
@@ -197,6 +243,9 @@ pub fn history(
     query: Option<&str>,
 ) -> Handled {
     let (session, core) = context(transport, allowed)?;
+    if !visible(core, session, conversation_id) {
+        return Err(not_found(allowed));
+    }
     let (turns, before) = store::history(
         core.ctx(),
         &session.deployment_id,
@@ -302,6 +351,51 @@ mod tests {
         // transcript the browser already has, and the events carry their own `seq`.
         assert_eq!(parse_after(Some("after=abc")), CURSOR_START);
         assert_eq!(parse_after(Some("after=-9")), CURSOR_START);
+    }
+
+    #[test]
+    fn only_the_cores_own_label_opts_in() {
+        assert_eq!(opted_in_feature(Some("after=3&feature=board"), Some("board")), Some("board"));
+        assert_eq!(opted_in_feature(Some("feature=board&after=3"), Some("board")), Some("board"));
+        assert_eq!(opted_in_feature(Some("after=3&feature=cards"), Some("board")), None);
+        assert_eq!(opted_in_feature(Some("after=3"), Some("board")), None);
+        assert_eq!(opted_in_feature(None, Some("board")), None);
+        assert_eq!(opted_in_feature(Some("feature=board"), None), None, "no feature, nothing to opt into");
+    }
+
+    /// README §4.5, from the fixture the browser's test serves too
+    /// (`protocol/fixtures/feature/pages/events-after.json`): a reader that did not name the feature
+    /// gets the base's events and a cursor past the feature's; one that did gets both.
+    #[test]
+    fn a_feature_event_reaches_only_a_reader_that_named_the_feature() {
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../protocol/fixtures/feature/pages/events-after.json");
+        let doc: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap();
+        let after = doc["after"].as_i64().unwrap();
+        let generation = doc["generation"].as_u64().unwrap() as u32;
+        let log: Vec<StoredEvent> = doc["log"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|event| StoredEvent {
+                seq: event["seq"].as_u64().unwrap(),
+                generation,
+                kind: event["type"].as_str().unwrap().to_string(),
+                payload: event.clone(),
+            })
+            .collect();
+        let body = |(events, cursor): (Vec<serde_json::Value>, i64)| {
+            serde_json::json!({ "events": events, "cursor": cursor, "generation": generation })
+        };
+        let label = doc["label"].as_str().unwrap();
+        assert_eq!(body(page_of(&log, after, None)), doc["plain"]);
+        assert_eq!(body(page_of(&log, after, Some(label))), doc["optedIn"]);
+        // A page of nothing but the feature's events still moves the cursor on.
+        let tail = &log[log.len() - 1..];
+        assert!(!is_base_kind(&tail[0].kind));
+        assert_eq!(page_of(tail, after, None), (Vec::new(), tail[0].seq as i64));
+        // Another label is not this feature's.
+        assert_eq!(body(page_of(&log, after, Some("cards"))), doc["plain"]);
     }
 
     #[test]

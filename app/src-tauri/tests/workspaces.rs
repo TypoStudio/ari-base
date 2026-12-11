@@ -254,6 +254,7 @@ async fn the_list_is_masked_and_carries_no_path() {
             default_model: Some("sonnet".into()),
             extra_prompt: Some("커밋 메시지는 한국어로".into()),
             default_effort: None,
+            owner: None,
         },
     )
     .await

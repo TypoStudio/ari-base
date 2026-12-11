@@ -67,6 +67,17 @@ pub struct StartMeta {
     /// `conversation.start.instructions`, beside `context`. Applied by each run path (`runtime::instructions`, plan P4 §4.4).
     #[serde(skip)]
     pub instructions: Option<super::protocol::Instructions>,
+    /// The account the page that started it acts as (`transport::ApprovedBrowser::principal`) — not
+    /// a `conversation.start` argument: the approval of the key that sent it says so. What the
+    /// conversation's tools act as on a server that has several accounts connected
+    /// (`shell::server_trust`). `None` for a conversation started before it was recorded.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub principal: Option<String>,
+    /// The app's feature runs this conversation itself (`FeatureProtocol::claims_context_kind`):
+    /// the base never launches a runner or a one-shot turn for it, and a build whose feature does
+    /// not claim it refuses its commands. Written with the row, in the same `INSERT`.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub run_by_feature: bool,
 }
 
 /// What `conversations.context_blob` holds: the page's own `context` and `instructions`.
@@ -94,6 +105,8 @@ impl StartMeta {
             title: start.title.clone(),
             context: start.context.clone(),
             instructions: start.instructions.clone(),
+            principal: None,
+            run_by_feature: false,
         }
     }
 
@@ -190,14 +203,8 @@ pub fn save_start(
     conversation_id: &str,
     start: &StartMeta,
 ) -> Result<(), RuntimeError> {
+    let blob = seal_start(ctx, deployment_id, conversation_id, start)?;
     let storage = ctx.storage()?;
-    let bytes = serde_json::to_vec(start).unwrap_or_else(|_| b"{}".to_vec());
-    let blob = storage.encrypt_blob(
-        CONVERSATIONS_TABLE,
-        "start_blob",
-        &[deployment_id, conversation_id],
-        &bytes,
-    )?;
     storage
         .conn()
         .execute(
@@ -207,6 +214,19 @@ pub fn save_start(
         )
         .map_err(|e| storage_error("save conversation start", e))?;
     Ok(())
+}
+
+/// `start` sealed as `conversations.start_blob` holds it (AAD: table, column, origin, id).
+pub(crate) fn seal_start(
+    ctx: &dyn RuntimeContext,
+    deployment_id: &str,
+    conversation_id: &str,
+    start: &StartMeta,
+) -> Result<Vec<u8>, RuntimeError> {
+    let bytes = serde_json::to_vec(start).unwrap_or_else(|_| b"{}".to_vec());
+    Ok(ctx
+        .storage()?
+        .encrypt_blob(CONVERSATIONS_TABLE, "start_blob", &[deployment_id, conversation_id], &bytes)?)
 }
 
 /// Seals the page's `context` and `instructions` into `context_blob`, once, at the start. `NULL`
@@ -438,6 +458,31 @@ pub fn exists(
         .optional()
         .map_err(|e| storage_error("conversation exists", e))?;
     Ok(found.is_some())
+}
+
+/// Whether a conversation recorded under `owner` is seen by a page acting as `principal`.
+///
+/// A conversation with an owner is seen by that account only. One with none — started before the
+/// account was recorded, when every window acted as the app's own account — is seen by the app's
+/// own account only (`origins::LOCAL_ACCOUNT`), so a server account never inherits it.
+pub fn seen_by(owner: Option<&str>, principal: &str) -> bool {
+    owner.filter(|o| !o.is_empty()).unwrap_or(super::origins::LOCAL_ACCOUNT) == principal
+}
+
+/// Whether this server has `conversation_id` **and** a page acting as `principal` may see it
+/// ([`seen_by`]). `false` for both a missing and a foreign conversation — the caller answers the two
+/// alike.
+pub fn visible_to(
+    ctx: &dyn RuntimeContext,
+    deployment_id: &str,
+    conversation_id: &str,
+    principal: &str,
+) -> Result<bool, RuntimeError> {
+    if !exists(ctx, deployment_id, conversation_id)? {
+        return Ok(false);
+    }
+    let start = load_start(ctx, deployment_id, conversation_id)?;
+    Ok(seen_by(start.principal.as_deref(), principal))
 }
 
 /// Forgets one conversation: its row, its recorded events and its permission prompts (RLY-3-11).
@@ -737,6 +782,8 @@ fn snapshot_at(
         seq: cursor.max(0) as u64,
         emitted_at_ms: ctx.now_ms(),
         revision: snapshot.revision,
+        // `recent` is the base's events only (`EventLog::snapshot`): a feature's event after a
+        // failure or a pending question leaves the state where the base left it (README §4.5).
         state: snapshot
             .recent
             .iter()
@@ -861,7 +908,8 @@ fn turns_of_page(
     Ok(turns_of(&events))
 }
 
-/// The `kind` of the newest event of a conversation's current generation.
+/// The `kind` of the newest base event of a conversation's current generation. An app feature's
+/// events (README §4.5) are passed over: they say nothing about where the turn is.
 ///
 /// `kind` is a plain column, so this costs one indexed row read and no decryption — which is why
 /// the list can afford it per conversation and why it does not go through `EventLog::snapshot`.
@@ -874,11 +922,15 @@ fn last_event_kind(
     let kind: Option<String> = storage
         .conn()
         .query_row(
-            "SELECT kind FROM events
-              WHERE origin = ?1 AND conversation_id = ?2
-                AND generation = (SELECT generation FROM conversations
-                                   WHERE origin = ?1 AND conversation_id = ?2)
-              ORDER BY seq DESC LIMIT 1",
+            &format!(
+                "SELECT kind FROM events
+                  WHERE origin = ?1 AND conversation_id = ?2
+                    AND generation = (SELECT generation FROM conversations
+                                       WHERE origin = ?1 AND conversation_id = ?2)
+                    AND kind IN ({})
+                  ORDER BY seq DESC LIMIT 1",
+                super::outbox::base_kinds_sql()
+            ),
             rusqlite::params![deployment_id, conversation_id],
             |row| row.get(0),
         )
@@ -944,6 +996,8 @@ mod tests {
             title: Some("토큰 만료".into()),
             context: None,
             instructions: None,
+            principal: None,
+            run_by_feature: false,
         }
     }
 
@@ -1211,6 +1265,31 @@ mod tests {
         assert_eq!(load_start(ctx.as_ref(), A, "conv_1").expect("load"), start());
     }
 
+    /// An owned conversation is its owner's only; one with no owner is the app's own
+    /// account's only; a missing one is no one's.
+    #[test]
+    fn a_conversation_is_visible_to_its_own_account_only() {
+        use super::super::origins::LOCAL_ACCOUNT;
+        let ctx = ctx();
+        conversation(&ctx, A, "conv_owned");
+        save_start(ctx.as_ref(), A, "conv_owned", &StartMeta { principal: Some("alice".into()), ..start() }).unwrap();
+        conversation(&ctx, A, "conv_legacy");
+        save_start(ctx.as_ref(), A, "conv_legacy", &StartMeta { principal: None, ..start() }).unwrap();
+        conversation(&ctx, A, "conv_bare");
+
+        let sees = |conversation: &str, principal: &str| visible_to(ctx.as_ref(), A, conversation, principal).unwrap();
+        assert!(sees("conv_owned", "alice"));
+        assert!(!sees("conv_owned", "bob"));
+        assert!(!sees("conv_owned", LOCAL_ACCOUNT));
+        for legacy in ["conv_legacy", "conv_bare"] {
+            assert!(sees(legacy, LOCAL_ACCOUNT), "{legacy}");
+            assert!(!sees(legacy, "alice"), "{legacy}");
+        }
+        assert!(!sees("conv_missing", "alice"));
+        assert!(!sees("conv_missing", LOCAL_ACCOUNT));
+        assert!(!seen_by(Some(""), "alice") && seen_by(Some(""), LOCAL_ACCOUNT), "an empty owner is no owner");
+    }
+
     #[test]
     fn a_conversation_without_a_start_row_reads_as_empty_rather_than_failing() {
         let ctx = ctx();
@@ -1294,6 +1373,43 @@ mod tests {
         assert_eq!(s.state, "new");
         assert!(s.truncated_before_seq.is_none());
         assert!(s.history_before.is_none(), "nothing older to page in");
+    }
+
+    /// README §4.5 — an app feature's events say nothing about where the turn is. After a failure or
+    /// a pending question, a feature event leaves the state the base's events give, in the snapshot
+    /// and in the list, as a restart reads it; and a run of them uses up none of the snapshot's
+    /// window of turns.
+    #[test]
+    fn a_feature_event_moves_neither_the_state_nor_the_turns() {
+        use crate::runtime::feature_protocol::test_feature::{BOARD, MOVED};
+        let base_event = |file: &str| -> InnerEvent {
+            let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../protocol/fixtures").join(file);
+            let mut inner = serde_json::from_str::<serde_json::Value>(&std::fs::read_to_string(path).unwrap()).unwrap()["inner"].clone();
+            inner["conversationId"] = "conv_1".into();
+            serde_json::from_value(inner).expect("a base event")
+        };
+        for (file, state) in [("runtime.error.json", "failed"), ("permission.requested.json", "awaiting_permission")] {
+            let ctx = ctx();
+            conversation(&ctx, A, "conv_1");
+            save_start(ctx.as_ref(), A, "conv_1", &start()).expect("save");
+            let shared: Arc<dyn RuntimeContext> = ctx.clone();
+            let log = EventLog::new(Arc::clone(&shared));
+            log.record(A, "conv_1", base_event("turn.started.json")).expect("record");
+            log.record(A, "conv_1", base_event("conversation.delta.json")).expect("record");
+            log.record(A, "conv_1", base_event(file)).expect("record");
+            for _ in 0..=SNAPSHOT_EVENTS {
+                log.record_feature(&BOARD, A, "conv_1", MOVED, serde_json::Map::new()).expect("feature event");
+            }
+
+            let (event, cursor) = snapshot(&shared, A, "conv_1").expect("snapshot").expect("some");
+            let InnerEvent::ConversationSnapshot(s) = &event else { panic!("a snapshot event") };
+            assert_eq!(s.state, state, "{file}");
+            assert_eq!(s.turns.len(), 1, "{file}: the turn is still in the window");
+            assert_eq!(cursor, SNAPSHOT_EVENTS as i64 + 3, "{file}: the cursor is past the feature's events");
+            assert!(s.truncated_before_seq.is_none(), "{file}: no base event was cut");
+            let listed = list(ctx.as_ref(), A).expect("list");
+            assert_eq!(listed[0].state.as_deref(), Some(state), "{file}");
+        }
     }
 
     /// A restart cleanup (or a resume) moves the conversation to a new generation, and the new

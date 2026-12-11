@@ -1,0 +1,67 @@
+{
+  "label": "board",
+  "after": 2,
+  "generation": 1,
+  "log": [
+    {
+      "type": "conversation.delta",
+      "conversationId": "conv_eBDSuDrJ2V6vMAmsykyHJg",
+      "generation": 1,
+      "seq": 3,
+      "emittedAtMs": 1789000130400,
+      "turnId": "turn_qfZyml9VRL9QpLdoQ0P5cQ",
+      "channel": "assistant",
+      "textDelta": " 확인하겠습니다."
+    },
+    {
+      "type": "board.card.moved",
+      "conversationId": "conv_eBDSuDrJ2V6vMAmsykyHJg",
+      "generation": 1,
+      "seq": 4,
+      "emittedAtMs": 1789000131000,
+      "cardId": "card-7",
+      "column": "done"
+    }
+  ],
+  "plain": {
+    "events": [
+      {
+        "type": "conversation.delta",
+        "conversationId": "conv_eBDSuDrJ2V6vMAmsykyHJg",
+        "generation": 1,
+        "seq": 3,
+        "emittedAtMs": 1789000130400,
+        "turnId": "turn_qfZyml9VRL9QpLdoQ0P5cQ",
+        "channel": "assistant",
+        "textDelta": " 확인하겠습니다."
+      }
+    ],
+    "cursor": 4,
+    "generation": 1
+  },
+  "optedIn": {
+    "events": [
+      {
+        "type": "conversation.delta",
+        "conversationId": "conv_eBDSuDrJ2V6vMAmsykyHJg",
+        "generation": 1,
+        "seq": 3,
+        "emittedAtMs": 1789000130400,
+        "turnId": "turn_qfZyml9VRL9QpLdoQ0P5cQ",
+        "channel": "assistant",
+        "textDelta": " 확인하겠습니다."
+      },
+      {
+        "type": "board.card.moved",
+        "conversationId": "conv_eBDSuDrJ2V6vMAmsykyHJg",
+        "generation": 1,
+        "seq": 4,
+        "emittedAtMs": 1789000131000,
+        "cardId": "card-7",
+        "column": "done"
+      }
+    ],
+    "cursor": 4,
+    "generation": 1
+  }
+}

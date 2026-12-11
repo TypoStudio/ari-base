@@ -1,0 +1,26 @@
+{
+  "outer": {
+    "protocolVersion": 2,
+    "deploymentId": "https://issue.example-a.test",
+    "keyGeneration": 0,
+    "senderId": "brw_19CAqY3_VUp3r-nz-R9mxA",
+    "targetId": "dev_5BsJZSPshSbKBs11uZRzuQ",
+    "conversationId": "conv_eBDSuDrJ2V6vMAmsykyHJg",
+    "seq": 4,
+    "expiresAtMs": 1789000030000,
+    "direction": "browser-to-device",
+    "ciphertext": "Qm9hcmQgY2FyZCBtb3ZlIOKAlCBhIHNjaGVtYSBleGFtcGxlLCBub3QgYSBjaXBoZXJ0ZXh0",
+    "signature": "1xFehXpKztfwzNei6v_L4HVYfdFvdoV-CiaMr_ISdimHYq_4Onl51Osip3TPdfmYls9q_N0Scqw6yFOL2Y7dWA"
+  },
+  "inner": {
+    "type": "board.card.move",
+    "commandId": "cmd_v1Hq0Wd3TnYb9KcXo2LmQa",
+    "clientRequestId": "req_Zt8uKe4PxR6sNw1yJb3VcA",
+    "conversationId": "conv_eBDSuDrJ2V6vMAmsykyHJg",
+    "generation": 1,
+    "issuedAtMs": 1789000004000,
+    "expectedRevision": 3,
+    "cardId": "card-7",
+    "column": "done"
+  }
+}

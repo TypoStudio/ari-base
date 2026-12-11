@@ -91,9 +91,18 @@ fn version_entry() -> MenuEntry {
     disabled(ID_VERSION, version_label())
 }
 
-/// PLACEHOLDER (RLY-1-1 only): there is no runtime yet, so nothing can be running. RLY-1-4 brings
-/// the session/runner modules across and this reads the real count.
-const RUNNING_JOBS: usize = 0;
+/// The work the app's feature runs outside any conversation turn right now
+/// (`FeatureProtocol::running_work`) — `0` for a feature that runs none.
+fn running_jobs() -> usize {
+    crate::feature::app().protocol.map_or(0, |feature| feature.running_work())
+}
+
+fn jobs_label(count: usize) -> String {
+    format!("실행 중 작업 {count}건")
+}
+
+/// The running-work row of the menu, kept so the busy indicator can update its count.
+static JOBS_ITEM: std::sync::OnceLock<tauri::menu::MenuItem<Wry>> = std::sync::OnceLock::new();
 
 /// One line of the tray menu, in reading order.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -139,7 +148,7 @@ fn servers_entry() -> MenuEntry {
 }
 
 fn jobs_entry() -> MenuEntry {
-    disabled(ID_JOBS_RUNNING, format!("실행 중 작업 {RUNNING_JOBS}건"))
+    disabled(ID_JOBS_RUNNING, jobs_label(running_jobs()))
 }
 
 fn stop_all_entry() -> MenuEntry {
@@ -221,7 +230,12 @@ fn build_menu(app: &AppHandle, state: &AppState) -> tauri::Result<tauri::menu::M
     let agent = to_item(app, &agent_entry())?;
     #[cfg(feature = "servers")]
     let servers = to_item(app, &servers_entry())?;
-    let jobs = to_item(app, &jobs_entry())?;
+    let jobs = {
+        let entry = jobs_entry();
+        let item = MenuItemBuilder::with_id(&entry.id, &entry.label).enabled(entry.enabled).build(app)?;
+        let _ = JOBS_ITEM.set(item.clone());
+        Box::new(item) as Box<dyn IsMenuItem<Wry>>
+    };
     let stop_all = to_item(app, &stop_all_entry())?;
     let update_check = to_item(app, &update_check_entry())?;
     let logs = to_item(app, &logs_entry())?;
@@ -333,12 +347,13 @@ const BUSY_ICONS: [tauri::image::Image<'static>; BUSY_FRAMES] = [
 ];
 
 /// Whether the app counts as working: any session starting or in a turn — on any server (D8),
-/// since there is one icon for all of them.
-fn is_busy(statuses: &[crate::runtime::sessions::SessionStatus]) -> bool {
+/// since there is one icon for all of them — or any work the feature is running.
+fn is_busy(statuses: &[crate::runtime::sessions::SessionStatus], running_work: usize) -> bool {
     use crate::runtime::sessions::SessionStatus;
-    statuses
-        .iter()
-        .any(|s| matches!(s, SessionStatus::Starting | SessionStatus::Running))
+    running_work > 0
+        || statuses
+            .iter()
+            .any(|s| matches!(s, SessionStatus::Starting | SessionStatus::Running))
 }
 
 /// The frame to show next: `None` is the idle (check) icon, `Some(n)` a spinner frame.
@@ -373,6 +388,7 @@ pub fn spawn_busy_indicator(app: &AppHandle, sessions: crate::runtime::sessions:
         let mut frame: Option<usize> = None;
         let mut busy = false;
         let mut checked_at: Option<std::time::Instant> = None;
+        let mut shown_jobs = 0usize;
         loop {
             if checked_at.is_none_or(|t| t.elapsed() >= BUSY_POLL) {
                 let statuses: Vec<_> = sessions
@@ -381,7 +397,16 @@ pub fn spawn_busy_indicator(app: &AppHandle, sessions: crate::runtime::sessions:
                     .into_iter()
                     .map(|s| s.status)
                     .collect();
-                busy = is_busy(&statuses);
+                let jobs = running_jobs();
+                if jobs != shown_jobs {
+                    if let Some(item) = JOBS_ITEM.get() {
+                        if let Err(e) = item.set_text(jobs_label(jobs)) {
+                            eprintln!("[relay] 트레이 메뉴를 바꾸지 못했습니다: {e}");
+                        }
+                    }
+                    shown_jobs = jobs;
+                }
+                busy = is_busy(&statuses, jobs);
                 checked_at = Some(std::time::Instant::now());
             }
             let next = next_frame(frame, busy);
@@ -625,10 +650,11 @@ mod tests {
     #[test]
     fn the_icon_spins_while_anything_runs_and_rests_when_nothing_does() {
         use crate::runtime::sessions::SessionStatus::*;
-        assert!(!is_busy(&[]));
-        assert!(!is_busy(&[Idle, Exited, Failed]), "an open but quiet session is not work");
-        assert!(is_busy(&[Idle, Running]), "one server's turn is enough (D8)");
-        assert!(is_busy(&[Starting]));
+        assert!(!is_busy(&[], 0));
+        assert!(!is_busy(&[Idle, Exited, Failed], 0), "an open but quiet session is not work");
+        assert!(is_busy(&[Idle, Running], 0), "one server's turn is enough (D8)");
+        assert!(is_busy(&[Starting], 0));
+        assert!(is_busy(&[Idle], 1), "work the feature runs counts");
 
         assert_eq!(next_frame(None, false), None);
         assert_eq!(next_frame(None, true), Some(0));
