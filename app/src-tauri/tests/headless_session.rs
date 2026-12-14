@@ -675,7 +675,7 @@ async fn a_disconnected_session_gets_mcp_and_a_double_resume_starts_one_child() 
         .expect("a url")
         .to_string();
     // Live, and listing nothing until there is a host for this origin.
-    let res = reqwest::Client::new()
+    let res = ari_base_lib::base::http::client()
         .post(&url)
         .header("content-type", "application/json")
         .body(r#"{"jsonrpc":"2.0","id":1,"method":"tools/list"}"#)

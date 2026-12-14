@@ -241,6 +241,9 @@ pub fn run() {
     // for the settings window's 활동 로그 (RLY-5-16). Started from Finder this process has no
     // terminal, so without it the account of what happened is lost.
     logbuf::install();
+    // Every TLS connection on aws-lc-rs, post-quantum key exchange first (`base::http`), before a
+    // plugin installs a provider of its own.
+    base::http::install_tls_provider();
     // Once, at the top of the log: a bare binary cannot receive a deep link, which makes an
     // `open` link fail in a way that looks like the browser's fault (RLY-5-89). Only for a brand
     // that has deep links.
