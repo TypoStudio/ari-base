@@ -1,7 +1,7 @@
 // The conversation rows, in the look of AgentLiveDialog.vue: the agent's text in bordered bubbles on
 // the left, the user's in tinted ones on the right, thinking as unboxed italic text, a tool call as a
 // filled row with its detail attached underneath, a run of finished calls folded into one dashed row,
-// and, where a turn ends, a small note under the answer with how long it worked. No sender names or
+// and, where a turn ends, a small line under the answer with how long it worked. No sender names or
 // avatars.
 import { memo, useEffect, useRef, useState, type ReactNode, type RefObject } from 'react'
 import { Button } from '@astryxdesign/core/Button'
@@ -67,12 +67,12 @@ function Row({ item, t, onResumeUnverified }: { item: TimelineItem; t: Translate
     case 'tool':
       return <ToolRow item={item} t={t} />
     case 'turnEnd': {
-      // No line: a small note under the bottom-left of the answer above — why the turn did not
+      // No divider: small text under the bottom-left of the answer above — why the turn did not
       // finish, if it did not, and how long it worked. A finished turn with no time leaves nothing.
       const why = item.outcome === 'interrupted' ? t('chat.turnInterrupted') : item.outcome === 'failed' ? t('chat.turnFailed') : null
       const took = item.durationMs === undefined ? null : t('chat.turnTook', { time: answerTime(item.durationMs, t) })
-      const note = [why, took].filter(Boolean).join(' · ')
-      return note ? <div className="aui-turn-took">{note}</div> : null
+      const caption = [why, took].filter(Boolean).join(' · ')
+      return caption ? <div className="aui-turn-took">{caption}</div> : null
     }
     case 'error':
       return (

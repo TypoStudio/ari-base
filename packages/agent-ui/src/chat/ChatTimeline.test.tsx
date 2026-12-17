@@ -78,7 +78,7 @@ test('messages are bubbles without a sender name, thinking is labelled, and a tu
   expect(screen.getByText('권한 거부').parentElement?.textContent).toBe('권한 거부Edit허용되지 않았습니다')
 })
 
-test('where a turn ends, a small note says why it did not finish and how long it worked; no line', () => {
+test('where a turn ends, a small line says why it did not finish and how long it worked; no line', () => {
   const items: TimelineItem[] = [
     { kind: 'assistant', key: 'a', text: '답' },
     { kind: 'turnEnd', key: 'e1', outcome: 'completed', durationMs: 4_230 },
