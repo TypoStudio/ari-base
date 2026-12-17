@@ -840,7 +840,7 @@ describe('runner guide window', () => {
   it('reads in Korean', async () => {
     show('guide', 'no-runner', 'ko')
     await screen.findByRole('heading', { name: 'AI 에이전트 준비하기' })
-    await screen.findByRole('button', { name: '내장 모델 받기 · 5.5 GB' })
+    await screen.findByRole('button', { name: '내장 모델 다운로드 · 5.5 GB' })
     expect(screen.getByRole('button', { name: '나중에' })).toBeTruthy()
   })
 })

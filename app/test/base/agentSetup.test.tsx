@@ -20,7 +20,7 @@ const ollama = { kind: 'http' as const, type: 'ollama' as const, displayName: 'O
 const GIB = 2 ** 30
 const GET = 'Get the built-in model · 5.5 GB'
 const pinned = (patch: Partial<NonNullable<LocalModelStatus['selected']>> = {}): NonNullable<LocalModelStatus['selected']> => ({
-  kind: 'pinned', id: 'gemma-4-e4b', label: 'Gemma 4 E4B', bytes: 5.1 * GIB, ctx: 32768, tools: 'yes', source: 'pinned', missing: false, engine: 'llama', server: 'stopped', failure: null, ...patch,
+  kind: 'pinned', id: 'gemma-4-e4b', label: 'Gemma 4 E4B', bytes: 5.1 * GIB, ctx: 32768, tools: 'yes', source: 'pinned', missing: false, engine: 'llama', server: 'stopped', failure: null, removal: 'deletes_file', ...patch,
 })
 
 function show(page: ScreenName, options: { state?: FakeState; lang?: 'ko' | 'en'; before?: (f: Fake) => void } = {}) {
@@ -111,7 +111,7 @@ describe('what is already on this computer', () => {
     })
     await screen.findByText('키가 있어야 쓸 수 있습니다')
     expect(screen.queryByRole('button', { name: '사용하기' })).toBeNull()
-    await click('설정에서 키 넣기')
+    await click('설정에서 키 입력')
     await waitFor(() => expect(named(f, 'closeRunnerGuide')).toHaveLength(1))
     expect(named(f, 'openWindow').map((c) => c.args)).toEqual([{ window: 'settings', section: 'accounts' }])
   })
@@ -248,7 +248,7 @@ describe('run only on my computer', () => {
     await screen.findByText('이 컴퓨터에서는 쓸 수 없습니다')
     expect(screen.getByText('이 컴퓨터는 Intel Mac 입니다.')).toBeTruthy()
     expect(screen.getByText('아래의 다른 방법을 쓰십시오.')).toBeTruthy()
-    expect(screen.queryByRole('button', { name: /내장 모델 받기/ })).toBeNull()
+    expect(screen.queryByRole('button', { name: /내장 모델 다운로드/ })).toBeNull()
     document.body.innerHTML = ''
 
     show('guide', { before: unsupported })
@@ -301,13 +301,13 @@ describe('run only on my computer', () => {
     const f = show('guide', { lang: 'ko' })
     await screen.findByRole('heading', { name: '내 컴퓨터에서만 돌리기' })
     await screen.findByText(/이 컴퓨터의 램\(RAM\)이 16 GB 라서/)
-    await click('내장 모델 받기 · 5.5 GB')
-    await screen.findByRole('progressbar', { name: 'AI 엔진을 받는 중' })
+    await click('내장 모델 다운로드 · 5.5 GB')
+    await screen.findByRole('progressbar', { name: 'AI 엔진 다운로드 중' })
     act(() => f.setLocalModel({ phase: { state: 'downloading', what: 'model', received: 2 * GIB, total: 5.1 * GIB } }))
-    await screen.findByRole('progressbar', { name: 'AI 모델을 받는 중: Gemma 4 E4B' }, poll)
+    await screen.findByRole('progressbar', { name: 'AI 모델 다운로드 중: Gemma 4 E4B' }, poll)
     await click('일시중지')
-    await screen.findByText('Gemma 4 E4B 받기를 2.1 GB / 5.5 GB 에서 멈췄습니다. 이어서 받으면 받던 곳부터 이어집니다.')
-    expect(screen.getByRole('button', { name: '이어서 받기' })).toBeTruthy()
+    await screen.findByText('Gemma 4 E4B 다운로드를 2.1 GB / 5.5 GB 에서 일시중지했습니다. 이어서 다운로드하면 멈춘 곳부터 이어집니다.')
+    expect(screen.getByRole('button', { name: '이어서 다운로드' })).toBeTruthy()
   })
 
   it('reads in Korean once the model is here', async () => {

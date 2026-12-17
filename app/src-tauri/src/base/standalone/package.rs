@@ -235,14 +235,14 @@ impl std::fmt::Display for PackageError {
             PackageError::SignatureMissing => write!(f, "패키지에 서명이 없어 설치하지 않습니다"),
             PackageError::NoRelease => write!(f, "아직 배포된 패키지가 없습니다"),
             PackageError::Offline(why) => write!(f, "인터넷에 연결할 수 없습니다: {why}"),
-            PackageError::Download(why) => write!(f, "패키지를 내려받지 못했습니다: {why}"),
+            PackageError::Download(why) => write!(f, "패키지를 다운로드하지 못했습니다: {why}"),
             PackageError::TooLarge => write!(f, "패키지가 허용된 크기보다 큽니다"),
-            PackageError::RedirectRefused => write!(f, "허용되지 않은 주소로 연결되어 내려받기를 멈췄습니다"),
+            PackageError::RedirectRefused => write!(f, "허용되지 않은 주소로 연결되어 다운로드를 중지했습니다"),
             PackageError::Downgrade { floor, offered } => write!(
                 f,
                 "설치했던 버전이나 이 앱이 아는 배포 버전({floor})보다 오래된 패키지({offered})는 설치하지 않습니다"
             ),
-            PackageError::Cancelled => write!(f, "내려받기를 취소했습니다"),
+            PackageError::Cancelled => write!(f, "다운로드를 취소했습니다"),
             PackageError::NoSpace { needed, available } => write!(
                 f,
                 "디스크 공간이 부족합니다 (필요 {} MB, 남은 공간 {} MB)",

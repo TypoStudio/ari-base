@@ -163,7 +163,31 @@ export function LocalModel({ api, onChanged }: { api: AppApi; onChanged?: () => 
   }, [tab, query, hubLoaded])
   const hubLoading = searching ? searchLoading : listLoading
   const shownHub = searching ? searched : hub
-  const ours = removing?.kind !== 'found'
+  // What 삭제 does to the model's file, said before it is done: deleted, or only taken off the list.
+  const removalText = (a: LocalModelAdded) => {
+    switch (a.removal) {
+      case 'deletes_file':
+        return w(
+          `모델 파일(${gb(a.bytes)})도 이 컴퓨터에서 삭제합니다. 다시 쓰려면 다시 다운로드해야 합니다.`,
+          `The model file (${gb(a.bytes)}) is deleted from this computer. To use it again, you would download it again.`,
+        )
+      case 'shared_file':
+        return w(
+          '다른 Ari 앱이 이 모델 파일을 쓰고 있어 목록에서만 삭제합니다. 파일은 그대로 남습니다.',
+          'Another Ari app uses this model file, so it is only removed from this list. The file stays.',
+        )
+      case 'found_file':
+        return w(
+          `이 컴퓨터에 있던 파일(${sourceName(a.kind, a.source)})을 그대로 쓴 모델이라 목록에서만 삭제합니다. 파일은 그대로 남습니다.`,
+          `This model used a file already on this computer (${sourceName(a.kind, a.source)}), so it is only removed from this list. The file stays.`,
+        )
+      default:
+        return w(
+          '다른 Ari 앱이 이 파일을 쓰는지 확인하지 못해 목록에서만 삭제합니다. 파일은 그대로 남습니다.',
+          'Whether another Ari app uses this file could not be checked, so it is only removed from this list. The file stays.',
+        )
+    }
+  }
   // Where a model comes from, readable: the built-in list, a store, or a Hugging Face repo.
   const sourceName = (kind: string, source: string) =>
     kind === 'pinned'
@@ -175,8 +199,8 @@ export function LocalModel({ api, onChanged }: { api: AppApi; onChanged?: () => 
             lmstudio: 'LM Studio',
             huggingface: w('Hugging Face 캐시', 'Hugging Face cache'),
             llamacpp: w('llama.cpp 캐시', 'llama.cpp cache'),
-            picked: w('고른 파일', 'Picked file'),
-            ari: w('다른 Ari 앱이 받은 모델', 'Downloaded by another Ari app'),
+            picked: w('선택한 파일', 'Picked file'),
+            ari: w('다른 Ari 앱이 다운로드한 모델', 'Downloaded by another Ari app'),
           } as Record<string, string>)[source] ?? source
   // Only what is known is said: no badge at all when the model's tool support is not.
   const toolsBadge = (tools: 'yes' | 'no' | 'hint' | 'unknown') =>
@@ -208,7 +232,7 @@ export function LocalModel({ api, onChanged }: { api: AppApi; onChanged?: () => 
   )
   const resume = (id: string, primary?: boolean) => (
     <Button
-      label={w('이어받기', 'Resume')}
+      label={w('이어서 다운로드', 'Resume')}
       icon={<Icon icon={Play} />}
       size="sm" style={SMALL}
       variant={primary ? 'primary' : undefined}
@@ -222,7 +246,7 @@ export function LocalModel({ api, onChanged }: { api: AppApi; onChanged?: () => 
     ) : paused?.id === id ? (
       resume(id, primary)
     ) : (
-      <Button label={w('내려받기', 'Download')} size="sm" style={SMALL} variant={primary ? 'primary' : undefined} isDisabled={locked} onClick={() => askDownload(id)} />
+      <Button label={w('다운로드', 'Download')} size="sm" style={SMALL} variant={primary ? 'primary' : undefined} isDisabled={locked} onClick={() => askDownload(id)} />
     )
   const serverBadge = (a: LocalModelAdded) =>
     a.missing ? null : a.server === 'running' ? (
@@ -230,24 +254,24 @@ export function LocalModel({ api, onChanged }: { api: AppApi; onChanged?: () => 
     ) : a.server === 'starting' ? (
       <Badge variant="neutral" label={w('시작 중', 'Starting')} />
     ) : a.server === 'failed' ? (
-      <Badge variant="error" label={w('멈춤', 'Stopped')} />
+      <Badge variant="error" label={w('중지됨', 'Stopped')} />
     ) : null
 
   const usable = !!v && v.supported && phase !== 'unsupported'
   // The lists to choose from: in the open while nothing is chosen, folded away once a model is.
   const picker = v && (
     <div className="stack">
-      <SegmentedControl label={w('모델 고르기', 'Choose a model')} value={tab} onChange={(t) => setTab(t as typeof tab)} size="sm" style={SMALL}>
+      <SegmentedControl label={w('모델 선택', 'Choose a model')} value={tab} onChange={(t) => setTab(t as typeof tab)} size="sm" style={SMALL}>
         <SegmentedControlItem value="recommended" label={w('추천', 'Recommended')} />
-        <SegmentedControlItem value="local" label={w('이미 받은 모델', 'Already on this computer')} />
+        <SegmentedControlItem value="local" label={w('이미 있는 모델', 'Already on this computer')} />
         <SegmentedControlItem value="hub" label={w('더 많은 모델', 'More models')} />
       </SegmentedControl>
 
       {tab === 'recommended' && (
         <>
           <Text type="supporting">
-            {w('추천은 이 컴퓨터에서 무리 없이 돌아가는 가장 큰 모델입니다. 잘 모르겠으면 추천을 받으십시오.', 'The recommended one is the largest that runs comfortably on this computer. If you are not sure, pick it.')}
-            {` ${w('내려받는 데 디스크 공간과 몇 분이 걸립니다. 도중에 일시중지했다가 나중에 이어받을 수 있고, 앱을 껐다 켜도 이어집니다.', 'Downloading takes disk space and a few minutes. You can pause it and continue later, even after quitting the app.')}`}
+            {w('추천은 이 컴퓨터에서 무리 없이 돌아가는 가장 큰 모델입니다. 잘 모르겠으면 추천 모델을 선택하십시오.', 'The recommended one is the largest that runs comfortably on this computer. If you are not sure, pick it.')}
+            {` ${w('다운로드에는 디스크 공간과 몇 분이 걸립니다. 도중에 일시중지했다가 나중에 이어서 다운로드할 수 있고, 앱을 껐다 켜도 이어집니다.', 'Downloading takes disk space and a few minutes. You can pause it and continue later, even after quitting the app.')}`}
             {v.freeDiskBytes != null && ` ${w('남은 디스크', 'Free disk')}: ${gb(v.freeDiskBytes)}`}
           </Text>
           <div className="aui-list">
@@ -269,18 +293,18 @@ export function LocalModel({ api, onChanged }: { api: AppApi; onChanged?: () => 
         <>
           <div className="lm-tab-head">
             <Text type="supporting">
-              {w('이 컴퓨터에 이미 있는 AI 모델을 찾아 그대로 씁니다. 다시 내려받지 않아도 됩니다.', 'Finds AI models already on this computer and uses them as they are. No new download is needed.')}
+              {w('이 컴퓨터에 이미 있는 AI 모델을 찾아 그대로 씁니다. 다시 다운로드하지 않아도 됩니다.', 'Finds AI models already on this computer and uses them as they are. No new download is needed.')}
             </Text>
             <div className="actions">
               <Button
-                label={found?.scanned ? w('다시 찾기', 'Search again') : w('찾기', 'Search')}
+                label={found?.scanned ? w('다시 검색', 'Search again') : w('검색', 'Search')}
                 icon={<Icon icon={Search} />}
                 size="sm" style={SMALL}
                 isDisabled={locked}
                 onClick={() => void scan()}
               />
               <Button
-                label={w('파일 고르기…', 'Pick a file…')}
+                label={w('파일 선택…', 'Pick a file…')}
                 icon={<Icon icon={FolderOpen} />}
                 size="sm" style={SMALL}
                 isDisabled={locked}
@@ -315,7 +339,7 @@ export function LocalModel({ api, onChanged }: { api: AppApi; onChanged?: () => 
           <div className="lm-tab-head">
             <Text type="supporting">
               {w(
-                'Hugging Face 에서 가져옵니다. 널리 알려진 게시자의 모델만 보이고(검색도 그 안에서 합니다), 내려받는 동안 파일이 맞는지 확인합니다. 이 앱에서 직접 써 본 모델은 아닙니다.',
+                'Hugging Face 에서 가져옵니다. 널리 알려진 게시자의 모델만 보이고(검색도 그 안에서 합니다), 다운로드하는 동안 파일이 맞는지 확인합니다. 이 앱에서 직접 써 본 모델은 아닙니다.',
                 'These come from Hugging Face. Only models from well-known publishers are listed (and searched), and each file is checked while it downloads. This app has not tried them itself.',
               )}
             </Text>
@@ -372,7 +396,7 @@ export function LocalModel({ api, onChanged }: { api: AppApi; onChanged?: () => 
         <div className="stack">
           <Text type="supporting">
             {w(
-              '모델과 엔진을 만든 곳이 정한 사용 조건입니다. 내려받기 전에 확인할 수 있습니다.',
+              '모델과 엔진을 만든 곳이 정한 사용 조건입니다. 다운로드하기 전에 확인할 수 있습니다.',
               'The terms of use set by whoever made the model and the engine. You can read them before downloading.',
             )}
           </Text>
@@ -395,7 +419,7 @@ export function LocalModel({ api, onChanged }: { api: AppApi; onChanged?: () => 
   )
   const progress = (received: number, total: number) => (
     <ProgressBar
-      label={w('내려받기 진행', 'Download progress')}
+      label={w('다운로드 진행', 'Download progress')}
       isLabelHidden
       value={received}
       max={Math.max(total, 1)}
@@ -411,7 +435,7 @@ export function LocalModel({ api, onChanged }: { api: AppApi; onChanged?: () => 
           <SectionTitle icon={Cpu} level={3}>{w('내장 모델', 'Built-in model')}</SectionTitle>
           <Text type="supporting">
             {w(
-              '인터넷 없이 이 컴퓨터 안에서 도는 AI 입니다. 한 번 내려받으면 계속 쓸 수 있고, 대화 내용이 밖으로 나가지 않습니다. 모델은 여러 개 추가할 수 있고, 위 AI 에이전트 목록에 나타납니다.',
+              '인터넷 없이 이 컴퓨터 안에서 도는 AI 입니다. 한 번 다운로드하면 계속 쓸 수 있고, 대화 내용이 밖으로 나가지 않습니다. 모델은 여러 개 추가할 수 있고, 위 AI 에이전트 목록에 나타납니다.',
               'An AI that runs inside this computer, with no internet needed once it is downloaded. What you say never leaves this computer. You can add several models; they appear in the AI agent list above.',
             )}
           </Text>
@@ -430,10 +454,10 @@ export function LocalModel({ api, onChanged }: { api: AppApi; onChanged?: () => 
               <div className="lm-block">
                 <Text role="status" weight="semibold">
                   {v.phase.checking
-                    ? w('이어받기 전에 받아 둔 부분을 확인하는 중입니다', 'Checking what was already downloaded before going on')
+                    ? w('이어서 다운로드하기 전에 다운로드한 부분을 확인하는 중입니다', 'Checking what was already downloaded before going on')
                     : v.phase.what === 'engine'
-                      ? w('AI 를 돌리는 프로그램을 내려받는 중입니다', 'Downloading the program that runs the AI')
-                      : w('모델을 내려받는 중입니다', 'Downloading the model')}
+                      ? w('AI 를 돌리는 프로그램을 다운로드하는 중입니다', 'Downloading the program that runs the AI')
+                      : w('모델을 다운로드하는 중입니다', 'Downloading the model')}
                 </Text>
                 {progress(v.phase.received, v.phase.total)}
                 <div className="lm-block-foot">
@@ -456,11 +480,11 @@ export function LocalModel({ api, onChanged }: { api: AppApi; onChanged?: () => 
                 {progress(paused.received, paused.total)}
                 <div className="lm-block-foot">
                   <Text role="status" type="supporting">
-                    {w('내려받기를 멈췄습니다', 'Download paused')} · {w(`${gb(paused.received)} / ${gb(paused.total)} 받음`, `${gb(paused.received)} / ${gb(paused.total)} received`)}
+                    {w('다운로드를 일시중지했습니다', 'Download paused')} · {w(`${gb(paused.received)} / ${gb(paused.total)} 다운로드됨`, `${gb(paused.received)} / ${gb(paused.total)} received`)}
                   </Text>
                   <div className="actions">
                     <Button
-                      label={w('받던 것 지우기', 'Discard')}
+                      label={w('삭제', 'Discard')}
                       variant="ghost"
                       size="sm" style={SMALL}
                       isDisabled={locked}
@@ -475,7 +499,7 @@ export function LocalModel({ api, onChanged }: { api: AppApi; onChanged?: () => 
               <>
                 <Text type="supporting">
                   {w(
-                    '추가한 모델은 AI 에이전트 목록의 "내장 모델"에 모두 나오고, 대화마다 골라 쓸 수 있습니다. 추가만 해서는 돌지 않고, 대화가 그 모델을 처음 부를 때 켜집니다. RAM이 허락하는 만큼 여러 모델이 함께 돌고, 모자라면 가장 오래 안 쓴 모델부터 멈춥니다. 맨 위가 기본 모델입니다.',
+                    '추가한 모델은 AI 에이전트 목록의 "내장 모델"에 모두 나오고, 대화마다 선택해 쓸 수 있습니다. 추가만 해서는 돌지 않고, 대화가 그 모델을 처음 부를 때 켜집니다. RAM이 허락하는 만큼 여러 모델이 함께 돌고, 모자라면 가장 오래 안 쓴 모델부터 멈춥니다. 맨 위가 기본 모델입니다.',
                     'Every model added shows under "Built-in model" in the AI agent list, and each conversation can pick one. Adding one does not start it: it starts when a conversation first calls it. As many run at once as memory allows; when it runs short, the one used longest ago stops first. The top one is the default.',
                   )}
                 </Text>
@@ -496,8 +520,8 @@ export function LocalModel({ api, onChanged }: { api: AppApi; onChanged?: () => 
                         {a.missing && (
                           <Text role="status">
                             {w(
-                              '파일이 없어졌거나 바뀌었습니다. 이 앱에서 잊고 다시 추가하십시오.',
-                              'The file is gone or has changed. Forget it here and add it again.',
+                              '파일이 없어졌거나 바뀌었습니다. 목록에서 삭제하고 다시 추가하십시오.',
+                              'The file is gone or has changed. Remove it from the list and add it again.',
                             )}
                           </Text>
                         )}
@@ -532,7 +556,7 @@ export function LocalModel({ api, onChanged }: { api: AppApi; onChanged?: () => 
                           />
                         )}
                         <Button
-                          label={a.kind === 'found' ? w('잊기', 'Forget') : w('지우기', 'Remove')}
+                          label={w('삭제', 'Remove')}
                           icon={<Icon icon={Trash2} />}
                           size="sm" style={SMALL}
                           isDisabled={action.busy || a.server === 'starting'}
@@ -558,19 +582,9 @@ export function LocalModel({ api, onChanged }: { api: AppApi; onChanged?: () => 
       <AlertDialog
         isOpen={removing != null}
         onOpenChange={(open) => !open && setRemoving(null)}
-        title={ours ? w(`${removing?.label ?? ''} 모델을 지우시겠습니까?`, `Remove ${removing?.label ?? ''}?`) : w(`${removing?.label ?? ''} 모델을 잊으시겠습니까?`, `Forget ${removing?.label ?? ''}?`)}
-        description={
-          ours
-            ? w(
-                '다른 Ari 앱이 쓰지 않으면 모델 파일을 지웁니다. 다시 쓰려면 다시 내려받아야 합니다.',
-                'The model file is deleted unless another Ari app uses it. You would have to download it again.',
-              )
-            : w(
-                '이 앱에서만 잊습니다 — 파일은 그대로 둡니다.',
-                'Only this app forgets it — the file stays where it is.',
-              )
-        }
-        actionLabel={ours ? w('지우기', 'Remove') : w('잊기', 'Forget')}
+        title={w(`${removing?.label ?? ''} 모델을 삭제하시겠습니까?`, `Remove ${removing?.label ?? ''}?`)}
+        description={removing ? removalText(removing) : ''}
+        actionLabel={w('삭제', 'Remove')}
         cancelLabel={w('취소', 'Cancel')}
         onAction={() => {
           const id = removing?.id
@@ -581,12 +595,12 @@ export function LocalModel({ api, onChanged }: { api: AppApi; onChanged?: () => 
       <AlertDialog
         isOpen={discarding}
         onOpenChange={setDiscarding}
-        title={w('받던 것을 지우시겠습니까?', 'Discard the paused download?')}
+        title={w('일시중지한 다운로드를 삭제하시겠습니까?', 'Discard the paused download?')}
         description={w(
-          '지금까지 받은 부분을 지워 디스크 공간을 비웁니다. 다음에 내려받으면 처음부터 다시 받습니다.',
+          '지금까지 다운로드한 부분을 삭제해 디스크 공간을 비웁니다. 다음에 다운로드하면 처음부터 다시 다운로드합니다.',
           'What was received so far is deleted, which frees the disk space. Next time, the download starts over.',
         )}
-        actionLabel={w('지우기', 'Discard')}
+        actionLabel={w('삭제', 'Discard')}
         cancelLabel={w('취소', 'Cancel')}
         onAction={() => {
           setDiscarding(false)
@@ -596,9 +610,9 @@ export function LocalModel({ api, onChanged }: { api: AppApi; onChanged?: () => 
       <AlertDialog
         isOpen={replacing != null}
         onOpenChange={(open) => !open && setReplacing(null)}
-        title={w('다른 모델을 내려받으시겠습니까?', 'Download another model?')}
-        description={w(`받다 만 ${paused?.label ?? ''} 내려받기는 지워집니다.`, `The paused download of ${paused?.label ?? ''} is discarded.`)}
-        actionLabel={w('내려받기', 'Download')}
+        title={w('다른 모델을 다운로드하시겠습니까?', 'Download another model?')}
+        description={w(`일시중지한 ${paused?.label ?? ''} 다운로드는 삭제됩니다.`, `The paused download of ${paused?.label ?? ''} is discarded.`)}
+        actionLabel={w('다운로드', 'Download')}
         cancelLabel={w('취소', 'Cancel')}
         onAction={() => {
           const id = replacing

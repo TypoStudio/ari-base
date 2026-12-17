@@ -42,7 +42,7 @@ describe('FloatingWindow', () => {
     const p = show()
     fireEvent.click(screen.getByRole('button', { name: '닫기' }))
     expect(p.onClose).toHaveBeenCalledTimes(1)
-    fireEvent.click(screen.getByRole('button', { name: '크게 보기' }))
+    fireEvent.click(screen.getByRole('button', { name: '최대화' }))
     fireEvent.doubleClick(screen.getByTestId('window-title'))
     expect(p.onToggleMaximize).toHaveBeenCalledTimes(2)
     // A double click on a button in the title bar is that button's, not the title's.
@@ -52,7 +52,7 @@ describe('FloatingWindow', () => {
 
   test('no maximise button when the owner gives no onToggleMaximize', () => {
     show({ onToggleMaximize: undefined })
-    expect(screen.queryByRole('button', { name: '크게 보기' })).toBeNull()
+    expect(screen.queryByRole('button', { name: '최대화' })).toBeNull()
     expect(screen.getByRole('button', { name: '닫기' })).toBeTruthy()
   })
 
@@ -104,7 +104,7 @@ describe('FloatingWindow', () => {
     fireEvent.pointerMove(title, { clientX: 300, clientY: 100 })
     fireEvent.pointerUp(title)
     expect(p.onRectChange).not.toHaveBeenCalled()
-    fireEvent.click(screen.getByRole('button', { name: '원래 크기로' }))
+    fireEvent.click(screen.getByRole('button', { name: '이전 크기로 복원' }))
     expect(p.onToggleMaximize).toHaveBeenCalledTimes(1)
   })
 })

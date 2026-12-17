@@ -13,7 +13,7 @@ describe('routes', () => {
     expect(screen.getByRole('heading', { name: '에이전트' })).toBeTruthy()
     expect(await screen.findByText('기능 카드')).toBeTruthy()
     // The seed has one conversation that ended today and one that ended yesterday.
-    expect(screen.getByRole('link', { name: '오늘 끝남 1' })).toBeTruthy()
+    expect(screen.getByRole('link', { name: '오늘 종료됨 1' })).toBeTruthy()
     expect(screen.getByRole('link', { name: '응답 필요 0' })).toBeTruthy()
   })
 
@@ -29,7 +29,7 @@ describe('routes', () => {
 
   test('a tile opens the list filtered to its state', async () => {
     renderApp(createFakeAgent({ stepMs: 0, seed: true }))
-    fireEvent.click(screen.getByRole('link', { name: '오늘 끝남 1' }))
+    fireEvent.click(screen.getByRole('link', { name: '오늘 종료됨 1' }))
     expect(location.pathname + location.search).toBe('/sessions?state=endedToday')
     const list = await screen.findByTestId('session-list')
     // Only today's: the ended group holds one row (the list collapses ended rows behind its header).

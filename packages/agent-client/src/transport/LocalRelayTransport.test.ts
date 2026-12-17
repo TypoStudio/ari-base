@@ -1195,7 +1195,7 @@ describe('LocalRelayTransport', () => {
     const device = await DeviceDouble.create()
     const transport = await transportOver(device)
     taskStub(device, () => ({
-      reject: { code: 'native_confirm_required', message: '폴더를 고르지 않았습니다' },
+      reject: { code: 'native_confirm_required', message: '폴더를 선택하지 않았습니다' },
     }))
 
     const error = await transport.registerWorkspaceRoot('docs').catch((e: unknown) => e)

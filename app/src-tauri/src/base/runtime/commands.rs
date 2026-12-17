@@ -3500,7 +3500,7 @@ async fn check_roles(
     let runners = super::runners::load(ctx).await?;
     for choice in [&roles.chat, &roles.work, &roles.screen].into_iter().flatten() {
         if !runners.iter().any(|r| r.id() == choice.runner_id.as_str()) {
-            return Err(coded_rejection(reject::RUNNER_NOT_FOUND, "역할에 고른 에이전트를 찾을 수 없습니다."));
+            return Err(coded_rejection(reject::RUNNER_NOT_FOUND, "역할에 선택한 에이전트를 찾을 수 없습니다."));
         }
         if choice.model.as_deref().is_some_and(|m| {
             m.trim().is_empty() || m.starts_with('-') || m.chars().any(char::is_control) || m.chars().count() > 128

@@ -285,7 +285,7 @@ pub fn write_marker(layout: &Layout, files: &[&str], hub: &[(&str, SharedHub)]) 
 }
 
 /// The model files other apps' markers name; `None` when one cannot be read, so nothing is deleted.
-fn used_by_others(layout: &Layout) -> Option<HashSet<String>> {
+pub fn used_by_others(layout: &Layout) -> Option<HashSet<String>> {
     let mut used = HashSet::new();
     let entries = match fs::read_dir(layout.users_dir()) {
         Ok(entries) => entries,

@@ -588,7 +588,7 @@ function EnvDialog({
                     width="100%"
                   />
                   <Button
-                    label={w('지우기', 'Remove')}
+                    label={w('삭제', 'Remove')}
                     icon={<Icon icon={Trash2} />}
                     size="sm"
                     variant="ghost"
@@ -676,7 +676,7 @@ function PricesDialog({
         {!known && (
           <Text>
             {w(
-              '앱이 저장된 가격을 알려 주지 않아 여기서는 저장할 수 없습니다. 저장하면 다른 모델의 가격이 지워집니다.',
+              '앱이 저장된 가격을 알려 주지 않아 여기서는 저장할 수 없습니다. 저장하면 다른 모델의 가격이 삭제됩니다.',
               'Prices cannot be saved here: the app does not report the stored prices, and saving would delete the other models’ prices.',
             )}
           </Text>
@@ -833,7 +833,7 @@ function ModelsDialog({
                 <Selector
                   label={w('기본 권한', 'Default permission')}
                   description={w(
-                    '대화를 시작할 때 권한을 고르지 않으면 이 권한으로 시작합니다.',
+                    '대화를 시작할 때 권한을 선택하지 않으면 이 권한으로 시작합니다.',
                     'A conversation started without a permission picked starts in this one.',
                   )}
                   value={mode}
@@ -844,7 +844,7 @@ function ModelsDialog({
               )}
               <Text>
                 {w(
-                  '대화에서 고를 수 있게 할 모델을 선택하십시오. 아무것도 고르지 않으면 에이전트의 기본 모델을 씁니다.',
+                  '대화에서 선택할 수 있게 할 모델을 선택하십시오. 아무것도 선택하지 않으면 에이전트의 기본 모델을 씁니다.',
                   'Choose the models conversations can pick from. With none chosen, the agent’s own default model is used.',
                 )}
               </Text>
@@ -1170,7 +1170,7 @@ function Updates({ api }: { api: AppApi }) {
   const canApply = v?.app.state === 'available' || v?.ui.state === 'ready'
   const status = !v ? ''
     : installing ? w('설치 중입니다', 'Installing')
-    : downloading ? w('내려받는 중입니다', 'Downloading')
+    : downloading ? w('다운로드하는 중입니다', 'Downloading')
     : v.checking ? w('업데이트를 확인하고 있습니다', 'Checking for updates')
     : v.app.state === 'available' ? w('업데이트가 있습니다', 'Update available')
     : v.ui.state === 'ready' ? w('다시 시작하면 적용됩니다', 'Ready after restart')
@@ -1284,7 +1284,7 @@ function Storage({ api }: { api: AppApi }) {
       <AlertDialog
         isOpen={open}
         onOpenChange={setOpen}
-        title={w('에이전트 저장소를 지우시겠습니까?', 'Delete agent storage?')}
+        title={w('에이전트 저장소를 삭제하시겠습니까?', 'Delete agent storage?')}
         description={w(
           '이 작업은 되돌릴 수 없습니다. 앱이 마지막으로 네이티브 확인을 요청합니다.',
           'This cannot be undone. The app will ask for final native confirmation.',

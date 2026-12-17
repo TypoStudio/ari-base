@@ -46,7 +46,7 @@ export function ExternalAgents({ api, active = true }: { api: AppApi; active?: b
     a.status === 'registered' ? (
       <Badge variant="success" label={w('추가됨', 'Added')} />
     ) : a.status === 'registered_elsewhere' ? (
-      <Badge variant="warning" label={w('고쳐야 함', 'Needs an update')} />
+      <Badge variant="warning" label={w('수정 필요', 'Needs an update')} />
     ) : null
   const statusLine = (a: ExternalAgentView) =>
     a.status === 'registered'
@@ -70,7 +70,7 @@ export function ExternalAgents({ api, active = true }: { api: AppApi; active?: b
     )
     const remove = (
       <Button
-        label={w('빼기', 'Remove')}
+        label={w('제거', 'Remove')}
         size="sm" style={SMALL}
         isLoading={pressed === `${a.agent}:remove`}
         isDisabled={action.busy}
@@ -88,7 +88,7 @@ export function ExternalAgents({ api, active = true }: { api: AppApi; active?: b
         </div>
         <div className="aui-item-side">
           {v?.enabled && a.status === 'not_registered' && add(w('추가', 'Add'))}
-          {v?.enabled && a.status === 'registered_elsewhere' && add(w('고치기', 'Update'))}
+          {v?.enabled && a.status === 'registered_elsewhere' && add(w('수정', 'Update'))}
           {listed(a) && remove}
         </div>
       </div>

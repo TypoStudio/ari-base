@@ -65,13 +65,13 @@ impl std::fmt::Display for DownloadError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             DownloadError::Cancelled => write!(f, "취소했습니다"),
-            DownloadError::Refused => write!(f, "https 가 아닌 주소로는 내려받지 않습니다"),
+            DownloadError::Refused => write!(f, "https 가 아닌 주소로는 다운로드하지 않습니다"),
             DownloadError::Offline(e) => write!(f, "연결하지 못했습니다: {e}"),
             DownloadError::Status(status) => write!(f, "HTTP {status}"),
             DownloadError::TooLarge => write!(f, "정해진 크기보다 큽니다"),
             DownloadError::SizeMismatch { expected, actual } => write!(f, "크기가 다릅니다: {actual} (정해진 크기 {expected})"),
             DownloadError::ChecksumMismatch { expected, actual } => write!(f, "체크섬이 다릅니다: {actual} (정해진 값 {expected})"),
-            DownloadError::Network(e) => write!(f, "내려받는 중 연결이 끊겼습니다: {e}"),
+            DownloadError::Network(e) => write!(f, "다운로드 중 연결이 끊겼습니다: {e}"),
             DownloadError::Io(e) => write!(f, "파일을 쓰지 못했습니다: {e}"),
         }
     }

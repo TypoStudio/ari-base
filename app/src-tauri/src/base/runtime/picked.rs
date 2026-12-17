@@ -276,7 +276,7 @@ pub fn accept_root(
         return Ok(resolved);
     }
     Err(format!(
-        "이 경로는 폴더 선택 창으로 고른 것이 아닙니다: {}\n폴더 선택 창으로 다시 고르세요.",
+        "이 경로는 폴더 선택 창으로 선택한 것이 아닙니다: {}\n폴더 선택 창으로 다시 선택하세요.",
         resolved.display()
     ))
 }

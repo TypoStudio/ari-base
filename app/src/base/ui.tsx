@@ -54,8 +54,8 @@ const known: Record<string, [string, string]> = {
     'AI 모델 파일이 아닙니다.',
     'That is not an AI model file.',
   ],
-  ONE_FILE: ['파일을 하나만 고르십시오.', 'Pick exactly one file.'],
-  OWN_FOLDER: ['이 앱의 폴더 안에 있는 파일은 고를 수 없습니다.', 'A file inside this app’s own folder cannot be picked.'],
+  ONE_FILE: ['파일을 하나만 선택하십시오.', 'Pick exactly one file.'],
+  OWN_FOLDER: ['이 앱의 폴더 안에 있는 파일은 선택할 수 없습니다.', 'A file inside this app’s own folder cannot be picked.'],
   OLLAMA_TENSORS: [
     'Ollama 전용 형식이라 여기서는 쓸 수 없습니다. Ollama 를 켜 두면 AI 에이전트 목록에 나타납니다.',
     'This is Ollama’s own format, so it cannot be used here. With Ollama running, it appears in the AI agent list.',

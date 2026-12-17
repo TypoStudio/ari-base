@@ -724,7 +724,7 @@ impl RuntimeModelRunner {
             "" => runner.models.first().map(String::as_str).ok_or_else(|| {
                 TurnFailure::new(
                     reject::MODEL_NOT_ALLOWED,
-                    "이 에이전트에 고른 모델이 없습니다. 설정의 모델 선택에서 모델을 고르거나, 대화에서 모델을 고른 뒤 다시 보내십시오.",
+                    "이 에이전트에 선택한 모델이 없습니다. 설정의 모델 선택에서 모델을 선택하거나, 대화에서 모델을 선택한 뒤 다시 보내십시오.",
                 )
             })?,
             named => named,

@@ -298,7 +298,7 @@ fn check_ceilings(
     };
     if files.max(0) as usize >= MAX_ORIGIN_FILES || bytes.max(0) as u64 + size > MAX_ORIGIN_BYTES {
         return Err(AttachmentError::Limit(
-            "이 화면의 첨부 용량이 가득 찼습니다. 쓰지 않는 대화를 지우세요.".to_string(),
+            "이 화면의 첨부 용량이 가득 찼습니다. 쓰지 않는 대화를 삭제하세요.".to_string(),
         ));
     }
     Ok(())
@@ -1184,7 +1184,7 @@ pub fn remove_conversation(
     let dir = conversation_dir(ctx, deployment_id, conversation_id);
     if dir.exists() {
         std::fs::remove_dir_all(&dir)
-            .map_err(|e| AttachmentError::Rejected(format!("첨부 폴더를 지우지 못했습니다: {e}")))?;
+            .map_err(|e| AttachmentError::Rejected(format!("첨부 폴더를 삭제하지 못했습니다: {e}")))?;
     }
     Ok(())
 }

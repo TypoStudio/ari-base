@@ -215,7 +215,7 @@ export function Agent({ api }: { api: AppApi }) {
             folderChanging={action.busy}
             onChangeFolder={(session, choice, draft) => {
               if (draftText.trim() || draftFiles.length) {
-                void action.run(async () => { throw new Error(w('기존 새 대화 초안을 보내거나 비운 뒤 폴더를 바꾸십시오.', 'Send or clear the existing new-conversation draft before changing folders.')) })
+                void action.run(async () => { throw new Error(w('기존 새 대화 초안을 보내거나 비운 뒤 폴더를 변경하십시오.', 'Send or clear the existing new-conversation draft before changing folders.')) })
                 return
               }
               setFolderChange({ session, choice, draft })
@@ -278,7 +278,7 @@ export function Agent({ api }: { api: AppApi }) {
         )}
       </section>
       <AlertDialog isOpen={folderChange !== null} onOpenChange={(open) => !open && setFolderChange(null)}
-        title={w('새 대화에서 폴더를 바꾸시겠습니까?', 'Change the folder in a new conversation?')}
+        title={w('새 대화에서 폴더를 변경하시겠습니까?', 'Change the folder in a new conversation?')}
         description={w('기존 대화는 그대로 보관됩니다.', 'The existing conversation will be kept.')}
         actionLabel={w('계속', 'Continue')} cancelLabel={w('취소', 'Cancel')}
         onAction={() => {
@@ -368,7 +368,7 @@ function Draft({
       runners={[...runners]}
       target={target}
       emptyState={w(
-        '메시지를 보내면 대화가 시작됩니다. 에이전트·모델·작업 폴더·권한은 아래에서 고르십시오.',
+        '메시지를 보내면 대화가 시작됩니다. 에이전트·모델·작업 폴더·권한은 아래에서 선택하십시오.',
         'Your first message starts the conversation. Choose the agent, model, work folder and permissions below.',
       )}
       draft={text}
@@ -528,11 +528,11 @@ function Conversation({
         folderId={view.session.workspaceId ?? ''}
         onPickFolder={(folder) => {
           if (folder === (view.session.workspaceId ?? '')) return
-          if (attachments.length) { setStartError(new Error(w('첨부파일을 보내거나 제거한 뒤 폴더를 바꾸십시오.', 'Send or remove attachments before changing folders.'))); return }
+          if (attachments.length) { setStartError(new Error(w('첨부파일을 보내거나 제거한 뒤 폴더를 변경하십시오.', 'Send or remove attachments before changing folders.'))); return }
           onChangeFolder(view.session, folder, draft)
         }}
         onChooseFolder={() => {
-          if (attachments.length) { setStartError(new Error(w('첨부파일을 보내거나 제거한 뒤 폴더를 바꾸십시오.', 'Send or remove attachments before changing folders.'))); return }
+          if (attachments.length) { setStartError(new Error(w('첨부파일을 보내거나 제거한 뒤 폴더를 변경하십시오.', 'Send or remove attachments before changing folders.'))); return }
           onChangeFolder(view.session, '__choose_folder__', draft)
         }}
         onGrantMode={(v) => api.agent.setMode(id, v)}

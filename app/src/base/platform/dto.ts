@@ -150,6 +150,11 @@ export interface LocalModelAdded {
   server: 'stopped' | 'starting' | 'running' | 'failed'
   /** Why its server failed. */
   failure: string | null
+  /**
+   * What 삭제 does to its file: `deletes_file`; or only the list loses it — `shared_file` (another
+   * Ari app uses the file), `found_file` (another program's file), `unsure` (could not tell; kept).
+   */
+  removal: 'deletes_file' | 'shared_file' | 'found_file' | 'unsure'
 }
 
 /** The built-in model (`localmodel_status`): what this computer can run, and where the download is. */

@@ -40,7 +40,7 @@ pub mod server;
 #[cfg(windows)]
 mod win;
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Instant;
@@ -67,7 +67,7 @@ pub const RUNNER_TYPE: &str = "localmodel";
 const RECORD_NAME: &str = "내장 모델";
 /// What must still be free on the disk once a download is done.
 const SPARE_DISK: u64 = 1 << 30;
-const GONE: &str = "모델 파일이 없어졌거나 바뀌었습니다 — 다시 찾으십시오.";
+const GONE: &str = "모델 파일이 없어졌거나 바뀌었습니다 — 다시 검색하십시오.";
 const PICK_TITLE: &str = "내장 모델로 쓸 GGUF 파일 선택";
 
 pub type SharedLocalModel = Arc<LocalModel>;
@@ -201,6 +201,23 @@ pub struct AddedView {
     pub server: &'static str,
     /// Why its server failed.
     pub failure: Option<String>,
+    /// What removing it does to its file, so the confirmation says so: [`Removal`].
+    pub removal: Removal,
+}
+
+/// What [`LocalModel::remove`] does to a model's file, as it stands now. The removal itself checks
+/// again, and keeps the file whenever it is unsure.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Removal {
+    /// The file is deleted with it.
+    DeletesFile,
+    /// Another Ari app uses the same file: only this app's list loses it.
+    SharedFile,
+    /// Another program's file, used in place: only the list loses it.
+    FoundFile,
+    /// The other apps' use could not be read: the file stays.
+    Unsure,
 }
 
 #[derive(Debug, Serialize)]
@@ -234,6 +251,18 @@ pub struct Target {
     selection: Selection,
     fetch: Fetch,
     remote: Option<String>,
+}
+
+/// What removing `s` does to its file, given the files other apps use (`None`: unreadable). The
+/// same rule as [`LocalModel::remove`] and `install::remove_model`.
+fn removal(s: &Selection, others: Option<&HashSet<String>>) -> Removal {
+    match (s.is_ours(), s.file.as_deref(), others) {
+        (false, ..) => Removal::FoundFile,
+        (true, None, _) => Removal::DeletesFile,
+        (true, Some(_), None) => Removal::Unsure,
+        (true, Some(file), Some(others)) if others.contains(file) => Removal::SharedFile,
+        (true, Some(_), Some(_)) => Removal::DeletesFile,
+    }
 }
 
 fn refused(code: &str, message: &str) -> IpcError {
@@ -355,15 +384,15 @@ impl LocalModel {
             return Ok(());
         }
         eprintln!("[localmodel] 엔진 {} 을 받습니다", engine.tag);
-        let client = crate::download::client().map_err(|e| format!("엔진을 받지 못했습니다: {e}"))?;
+        let client = crate::download::client().map_err(|e| format!("엔진을 다운로드하지 못했습니다: {e}"))?;
         let cancel = AtomicBool::new(false);
         match install::engine(&client, engine, &engine.pin(), &self.layout, &cancel, &mut |_, _, _| {}).await {
             Ok(()) => Ok(()),
             Err(InstallError::Failed(message)) => {
                 eprintln!("[localmodel] 엔진 {} 을 받지 못했습니다: {message}", engine.tag);
-                Err(format!("엔진을 받지 못했습니다: {message}"))
+                Err(format!("엔진을 다운로드하지 못했습니다: {message}"))
             }
-            Err(InstallError::Cancelled) => Err("엔진 받기가 멈췄습니다".into()),
+            Err(InstallError::Cancelled) => Err("엔진 다운로드가 중지되었습니다".into()),
         }
     }
 
@@ -383,7 +412,7 @@ impl LocalModel {
     fn room_for(&self, alias: &str) -> Result<(), IpcError> {
         let chosen = self.chosen();
         if chosen.get(alias).is_none() && chosen.models.len() >= selection::MAX_MODELS {
-            return Err(refused("TOO_MANY", "내장 모델은 32개까지 추가할 수 있습니다. 쓰지 않는 모델을 지우십시오."));
+            return Err(refused("TOO_MANY", "내장 모델은 32개까지 추가할 수 있습니다. 쓰지 않는 모델을 삭제하십시오."));
         }
         Ok(())
     }
@@ -434,7 +463,8 @@ impl LocalModel {
     }
 
     /// What the page shows of `s`, with its server as it is.
-    fn added_view(&self, s: &Selection) -> AddedView {
+    /// `others` is the files other apps use (`install::used_by_others`), read once for the list.
+    fn added_view(&self, s: &Selection, others: Option<&HashSet<String>>) -> AddedView {
         let state = self.server_of(&s.alias).map_or(State::Stopped, |server| server.state());
         AddedView {
             kind: s.kind,
@@ -460,6 +490,7 @@ impl LocalModel {
                 State::Failed(message) => Some(message),
                 _ => None,
             },
+            removal: removal(s, others),
         }
     }
 
@@ -470,7 +501,8 @@ impl LocalModel {
             _ => None,
         };
         let chosen = self.chosen().clone();
-        let added: Vec<AddedView> = chosen.models.iter().map(|s| self.added_view(s)).collect();
+        let others = chosen.models.iter().any(Selection::is_ours).then(|| install::used_by_others(&self.layout)).flatten();
+        let added: Vec<AddedView> = chosen.models.iter().map(|s| self.added_view(s, others.as_ref())).collect();
         let selected = added.first().cloned();
         let engine_installed = self.layout.engine_installed();
         let ready = chosen.first().is_some_and(|s| catalog::engine(s.engine()).is_some_and(|e| self.layout.engine_installed_of(e)))
@@ -535,7 +567,7 @@ impl LocalModel {
     /// no list fetched.
     pub fn check_download(&self, id: &str, machine: &Machine, free_disk: Option<u64>) -> Result<Target, IpcError> {
         unsupported(machine)?;
-        let unknown = || refused("UNKNOWN_MODEL", "모르는 모델입니다. 목록을 다시 받으십시오.");
+        let unknown = || refused("UNKNOWN_MODEL", "모르는 모델입니다. 목록을 새로 고치십시오.");
         let too_large = || refused("TOO_LARGE", "이 컴퓨터의 RAM 으로는 이 모델을 돌리기 어렵습니다.");
         let target = if let Some(model) = catalog::model(id) {
             if !machine::fits(model, machine) {
@@ -585,7 +617,7 @@ impl LocalModel {
     fn claim(&self, progress: Option<Progress>, adding: bool) -> Result<(), IpcError> {
         let mut job = self.job();
         if job.busy {
-            return Err(refused("BUSY", "내려받거나 지우거나 모델을 바꾸는 중입니다."));
+            return Err(refused("BUSY", "다운로드, 삭제 또는 모델 변경이 진행 중입니다."));
         }
         *job = Job { busy: true, progress, adding, failure: None };
         self.cancel.store(false, Ordering::SeqCst);
@@ -681,7 +713,7 @@ impl LocalModel {
     /// model added already (made the default).
     pub fn candidate(&self, id: &str, machine: &Machine) -> Result<Selection, IpcError> {
         unsupported(machine)?;
-        let unknown = || refused("UNKNOWN_MODEL", "모르는 모델입니다. 다시 찾으십시오.");
+        let unknown = || refused("UNKNOWN_MODEL", "모르는 모델입니다. 다시 검색하십시오.");
         if !id.starts_with("f_") {
             return self.chosen().get(id).cloned().ok_or_else(unknown);
         }
@@ -861,7 +893,7 @@ impl LocalModel {
             (entries, headers)
         })
         .await;
-        let (entries, headers) = scanned.map_err(|_| refused("FAILED", "찾지 못했습니다."))?;
+        let (entries, headers) = scanned.map_err(|_| refused("FAILED", "검색하지 못했습니다."))?;
         let mut cache = self.found();
         *cache = found::Cache { scanned: true, entries, picked: std::mem::take(&mut cache.picked), headers };
         Ok(cache.list())
@@ -878,11 +910,11 @@ impl LocalModel {
             match &ctx.ui().pick_files(PICK_TITLE)[..] {
                 [] => Ok(None),
                 [one] => found::pick(one, &own, ram, &mut found::Headers::new()).map(Some).map_err(|code| refused(code, pick_refusal(code))),
-                _ => Err(refused("ONE_FILE", "파일을 하나만 고르십시오.")),
+                _ => Err(refused("ONE_FILE", "파일을 하나만 선택하십시오.")),
             }
         })
         .await
-        .map_err(|_| refused("FAILED", "파일을 고르지 못했습니다."))??;
+        .map_err(|_| refused("FAILED", "파일을 선택하지 못했습니다."))??;
         let mut cache = self.found();
         if let Some(found) = picked {
             cache.picked.retain(|f| f.path != found.path);
@@ -1049,7 +1081,7 @@ impl LocalModel {
 
 fn pick_refusal(code: &str) -> &'static str {
     match code {
-        "OWN_FOLDER" => "Ari 앱이 내려받은 파일은 고를 수 없습니다.",
+        "OWN_FOLDER" => "Ari 앱이 다운로드한 파일은 선택할 수 없습니다.",
         "SPLIT" => "여러 조각으로 나뉜 모델은 쓸 수 없습니다.",
         "PROJECTOR" | "ADAPTER" | "EMBEDDING" => "대화 모델이 아닙니다.",
         "TOO_LARGE" => "이 컴퓨터의 RAM 으로는 이 모델을 돌리기 어렵습니다.",
@@ -2259,6 +2291,30 @@ mod shared_tests {
         let marker = std::fs::read_to_string(state.layout.shared_root().join("users").join("test.app.json")).unwrap();
         assert!(marker.contains(&file) && marker.contains("bartowski/Some-GGUF"), "{marker}");
         assert!(state.rescan_in(None, 16 << 30).await.unwrap().entries.is_empty(), "an added file is not listed again");
+    }
+
+    /// The list says what removing a model does to its file: deleted, kept for another Ari app
+    /// that uses it, kept as another program's file, or kept when the other apps' use is unknown.
+    #[test]
+    fn the_list_says_whether_removing_deletes_the_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let layout = Layout::in_dir(dir.path());
+        let theirs = Layout::new(layout.shared_root().to_path_buf(), dir.path().join("deck"), "com.example.deck");
+        install::write_marker(&theirs, &[MODELS[1].file], &[]).unwrap();
+        let state = LocalModel::new(layout);
+        let pinned = |i: usize| Selection::pinned(&MODELS[i]);
+        state.update(|c| {
+            c.add(pinned(0));
+            c.add(pinned(1));
+        })
+        .unwrap();
+        let machine = Machine { macos: true, arm64: true, windows: false, x64: false, ram: 16 << 30 };
+        let removal = |id: &str| state.status(&machine).added.iter().find(|a| a.id == id).map(|a| a.removal);
+        assert_eq!(removal(MODELS[0].id), Some(Removal::DeletesFile));
+        assert_eq!(removal(MODELS[1].id), Some(Removal::SharedFile));
+        let found = Selection { kind: Kind::Found, ..pinned(2) };
+        assert_eq!(super::removal(&found, None), Removal::FoundFile);
+        assert_eq!(super::removal(&pinned(0), None), Removal::Unsure);
     }
 
     /// A paused download's file is named too, so no other app deletes it while it is fetched or

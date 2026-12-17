@@ -39,7 +39,7 @@ export function Home({ api, onAgent }: { api: AppApi; onAgent: () => void }) {
             <Heading level={2}>{w('에이전트와 대화하기', 'Talk to your agent')}</Heading>
             <Text>
               {w(
-                '계정과 작업 폴더를 골라 이 앱에서 바로 대화할 수 있습니다.',
+                '계정과 작업 폴더를 선택해 이 앱에서 바로 대화할 수 있습니다.',
                 'Your conversations and work folders are here in the app.',
               )}
             </Text>

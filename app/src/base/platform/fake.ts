@@ -149,6 +149,7 @@ export function createFakeApi(
             kind: 'pinned', id: 'gemma-4-e4b', label: 'Gemma 4 E4B', bytes: 5.1 * gib, ctx: 32768, tools: 'yes', source: 'pinned', missing: false, engine: 'llama',
             server: state === 'running' ? 'running' : state === 'error' ? 'failed' : 'stopped',
             failure: state === 'error' ? (ko ? '서버를 시작하지 못했습니다.' : 'The server could not start.') : null,
+            removal: 'deletes_file',
           },
         ]
       : [],
@@ -677,7 +678,7 @@ export function createFakeApi(
       if (entry && !entry.usable) throw { code: 'UNUSABLE', message: 'unusable' }
       const model: LocalModelAdded = had
         ? { ...had, server: had.server === 'failed' ? 'stopped' : had.server, failure: null }
-        : { kind: 'found', id, label: entry!.label, bytes: entry!.bytes, ctx: entry!.ctx ?? 0, tools: 'unknown', source: entry!.source, missing: false, engine: entry!.engine, server: 'stopped', failure: null }
+        : { kind: 'found', id, label: entry!.label, bytes: entry!.bytes, ctx: entry!.ctx ?? 0, tools: 'unknown', source: entry!.source, missing: false, engine: entry!.engine, server: 'stopped', failure: null, removal: 'found_file' }
       const added = [model, ...localModel.added.filter((a) => a.id !== id)]
       const phase: LocalModelStatus['phase'] = added.some((a) => a.server === 'running') ? { state: 'running' } : { state: 'ready' }
       localModel = { ...localModel, added, selected: model, phase }

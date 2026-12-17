@@ -83,7 +83,7 @@ describe('built-in model settings section', () => {
     expect(f.calls).toContainEqual({ name: 'localModelStop', args: 'gemma-4-e4b' })
     fireEvent.click((await card()).getByRole('button', { name: 'Remove' }))
     await screen.findByText('Remove Gemma 4 E4B?')
-    expect(screen.getByText(/The model file is deleted/)).toBeTruthy()
+    expect(screen.getByText(/The model file \(5\.\d GB\) is deleted from this computer/)).toBeTruthy()
     expect(f.calls.map((c) => c.name)).not.toContain('localModelRemove')
     fireEvent.click(within(screen.getByRole('alertdialog')).getByRole('button', { name: 'Cancel' }))
     expect(f.calls.map((c) => c.name)).not.toContain('localModelRemove')
@@ -94,7 +94,7 @@ describe('built-in model settings section', () => {
     await screen.findAllByRole('button', { name: /^Download/ })
   })
   it('shows a failure with a way to retry and to remove', async () => {
-    const failed = { kind: 'pinned' as const, id: 'gemma-4-e4b', label: 'Gemma 4 E4B', bytes: 5.1e9, ctx: 32768, tools: 'yes' as const, source: 'pinned', missing: false, engine: 'llama' as const, server: 'failed' as const, failure: 'The server could not start.' }
+    const failed = { kind: 'pinned' as const, id: 'gemma-4-e4b', label: 'Gemma 4 E4B', bytes: 5.1e9, ctx: 32768, tools: 'yes' as const, source: 'pinned', missing: false, engine: 'llama' as const, server: 'failed' as const, failure: 'The server could not start.', removal: 'deletes_file' as const }
     const f = await settings('ready', { phase: { state: 'failed', message: 'The server could not start.' }, added: [failed] })
     await screen.findAllByText('The server could not start.')
     expect((await card()).getByRole('button', { name: 'Remove' })).toBeTruthy()
@@ -196,7 +196,8 @@ const usable = { id: 'f_a', label: 'Llama 3.2 3B', source: 'lmstudio', bytes: 2e
 const tensors = { id: 'f_b', label: 'qwen2.5:7b', source: 'ollama', bytes: 4.7e9, usable: false, reason: 'ollama_tensors', ctx: null, quant: null, engine: 'llama' } as const
 const selected = (kind: 'pinned' | 'found' | 'hub', patch: object = {}) => ({
   kind, id: 'x', label: 'Some model', bytes: 2e9, ctx: 4096, tools: 'unknown' as const, source: 'ollama', missing: false,
-  engine: 'llama' as const, server: 'stopped' as const, failure: null, ...patch,
+  engine: 'llama' as const, server: 'stopped' as const, failure: null,
+  removal: kind === 'found' ? ('found_file' as const) : ('deletes_file' as const), ...patch,
 })
 
 describe('found and hub models', () => {
@@ -310,15 +311,23 @@ describe('found and hub models', () => {
     await waitFor(() => expect(f.calls).toContainEqual({ name: 'localModelDownload', args: 'h_qwen' }))
     expect(screen.queryByRole('alertdialog')).toBeNull()
   })
-  it('words the removal by kind', async () => {
+  it('says whether removing deletes the file or only takes it off the list', async () => {
     await open(await settings('ready', { added: [selected('found')] }))
-    fireEvent.click((await card()).getByRole('button', { name: 'Forget' }))
-    await screen.findByText('Forget Some model?')
-    expect(screen.getByText(/the file stays where it is/)).toBeTruthy()
+    fireEvent.click((await card()).getByRole('button', { name: 'Remove' }))
+    await screen.findByText('Remove Some model?')
+    expect(screen.getByText(/already on this computer \(Ollama\), so it is only removed from this list/)).toBeTruthy()
     cleanup()
     await open(await settings('ready', { added: [selected('hub', { source: 'huggingface' })] }))
     fireEvent.click((await card()).getByRole('button', { name: 'Remove' }))
-    await screen.findByText(/The model file is deleted/)
+    await screen.findByText(/The model file \(2\.0 GB\) is deleted from this computer/)
+    cleanup()
+    await open(await settings('ready', { added: [selected('hub', { source: 'huggingface', removal: 'shared_file' })] }))
+    fireEvent.click((await card()).getByRole('button', { name: 'Remove' }))
+    await screen.findByText(/Another Ari app uses this model file, so it is only removed from this list/)
+    cleanup()
+    await open(await settings('ready', { added: [selected('pinned', { removal: 'unsure' })] }))
+    fireEvent.click((await card()).getByRole('button', { name: 'Remove' }))
+    await screen.findByText(/could not be checked, so it is only removed from this list/)
   })
   it('shows the tools badge per value', async () => {
     for (const [tools, text] of [['yes', 'Works with the app’s features'], ['no', 'Chat only'], ['unknown', null]] as const) {
@@ -394,10 +403,10 @@ describe('found and hub models', () => {
     await waitFor(() => expect(f.calls).toContainEqual({ name: 'localModelUse', args: 'gemma-4-e4b' }))
     await waitFor(() => expect(within(screen.getAllByRole('group', { name: 'Gemma 4 E4B' })[0]!).getByText('Default')).toBeTruthy())
   })
-  it('says a missing file is gone and offers to forget it', async () => {
+  it('says a missing file is gone and offers to remove it', async () => {
     await settings('ready', { added: [selected('found', { missing: true })] })
     await screen.findByText(/gone or has changed/)
-    expect((await card()).getByRole('button', { name: 'Forget' })).toBeTruthy()
+    expect((await card()).getByRole('button', { name: 'Remove' })).toBeTruthy()
   })
   it('disables row actions while a trial is starting', async () => {
     await settings('ready', { phase: { state: 'starting' }, added: [selected('pinned', { server: 'starting' })] })

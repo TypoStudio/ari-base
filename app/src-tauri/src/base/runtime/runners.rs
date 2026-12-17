@@ -130,7 +130,7 @@ impl std::fmt::Display for RunnerError {
             RunnerError::NotFound => write!(f, "에이전트를 찾을 수 없습니다."),
             RunnerError::NativeOnly => write!(
                 f,
-                "이 계정은 앱이 관리하는 계정이라 이 컴퓨터의 설정 창에서만 바꾸거나 지울 수 있습니다."
+                "이 계정은 앱이 관리하는 계정이라 이 컴퓨터의 설정 창에서만 변경하거나 삭제할 수 있습니다."
             ),
             RunnerError::Rejected(msg) | RunnerError::Failed(msg) => write!(f, "{msg}"),
         }

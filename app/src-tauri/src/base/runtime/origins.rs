@@ -226,7 +226,7 @@ impl std::fmt::Display for OriginError {
                 write!(f, "{deployment_id} 는 등록되지 않은 서버입니다")
             }
             OriginError::AppOwn => {
-                write!(f, "앱 자체 화면의 연결 정보는 지울 수 없습니다. 대화 기록 지우기를 쓰십시오")
+                write!(f, "앱 자체 화면의 연결 정보는 삭제할 수 없습니다. 대화 기록 삭제를 사용하십시오")
             }
             OriginError::Storage { message } => write!(f, "{message}"),
         }

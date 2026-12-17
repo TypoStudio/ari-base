@@ -109,7 +109,7 @@ pub async fn runner_for(
         .as_deref()
         .and_then(|id| RunnerId::parse(id).ok())
         .map(|id| (id, None))
-        .ok_or_else(|| coded_rejection(reject::RUNNER_REQUIRED, "물어볼 에이전트를 고르세요."))
+        .ok_or_else(|| coded_rejection(reject::RUNNER_REQUIRED, "물어볼 에이전트를 선택하세요."))
 }
 
 /// The model an ask names, checked (plan §4.1): a member of the runner's `models` when that list
@@ -125,7 +125,7 @@ pub fn model_for(runner: AskRunner<'_>, asked: Option<&str>) -> Result<String, S
                 .or_else(|| http.models.first())
                 .filter(|m| ModelName::parse(m).is_ok())
                 .cloned()
-                .ok_or_else(|| coded_rejection(reject::MODEL_NOT_ALLOWED, "물어볼 모델을 고르세요.")),
+                .ok_or_else(|| coded_rejection(reject::MODEL_NOT_ALLOWED, "물어볼 모델을 선택하세요.")),
         };
     };
     let name = ModelName::parse(asked).map_err(|_| refused())?;

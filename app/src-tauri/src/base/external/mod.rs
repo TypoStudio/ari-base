@@ -148,7 +148,7 @@ async fn update_registrations(app: &AppHandle) {
                 app,
                 agent.key(),
                 (
-                    &format!("{name}에 등록된 앱의 연결을 고치지 못했습니다."),
+                    &format!("{name}에 등록된 앱의 연결을 수정하지 못했습니다."),
                     &format!("Could not update the app's entry in {name}."),
                 ),
             );

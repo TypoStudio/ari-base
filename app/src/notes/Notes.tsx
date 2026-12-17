@@ -329,7 +329,7 @@ export function Notes({ api, notes }: { api: AppApi; notes: NotesApi }) {
           searched ? (
             <EmptyState
               icon={<Icon icon={NoMatchIcon} color="secondary" />}
-              title={w('찾는 메모가 없습니다', 'No matching notes')}
+              title={w('검색 결과가 없습니다', 'No matching notes')}
               description={w(`“${searched}” 이(가) 든 메모가 없습니다.`, `No note contains “${searched}”.`)}
               isCompact
             />
@@ -362,7 +362,7 @@ export function Notes({ api, notes }: { api: AppApi; notes: NotesApi }) {
                   <Text type="supporting" size="sm">{w('생성일', 'Created')} {new Date(draft.note.createdAt).toLocaleDateString(lang)}</Text>
                   {draft.note.fileMissing ? <Text type="supporting" size="sm">{w('파일 삭제됨', 'File deleted')}</Text> : held ? (
                     <span className="save-status" role="status">
-                      <Text type="supporting" size="sm">{w('에이전트가 이 메모를 고치는 중입니다', 'The agent is working on this note')}</Text>
+                      <Text type="supporting" size="sm">{w('에이전트가 이 메모를 수정하는 중입니다', 'The agent is working on this note')}</Text>
                     </span>
                   ) : <SaveStatus state={draft.state} />}
                 </div>
@@ -398,14 +398,14 @@ export function Notes({ api, notes }: { api: AppApi; notes: NotesApi }) {
                       }}
                       hasChevron={false}
                       items={[
-                        { label: w('폴더 바꾸기', 'Change folder'), icon: FolderOpenIcon, onClick: () => changeFolder('pick') },
+                        { label: w('폴더 변경', 'Change folder'), icon: FolderOpenIcon, onClick: () => changeFolder('pick') },
                         { label: w('폴더 해제', 'Clear folder'), icon: FolderClearIcon, onClick: () => changeFolder('clear') },
                       ]}
                     />
                   ) : (
                     <IconButton
-                      label={w('작업 폴더 고르기', 'Choose a work folder')}
-                      tooltip={w('작업 폴더 고르기', 'Choose a work folder')}
+                      label={w('작업 폴더 선택', 'Choose a work folder')}
+                      tooltip={w('작업 폴더 선택', 'Choose a work folder')}
                       icon={<Icon icon={FolderIcon} />}
                       size="sm"
                       variant="ghost"
@@ -470,8 +470,8 @@ export function Notes({ api, notes }: { api: AppApi; notes: NotesApi }) {
           <div className="note-pane-empty">
             <EmptyState
               icon={<Icon icon={NoteIcon} color="secondary" />}
-              title={rows.length ? w('메모를 고르십시오', 'Choose a note') : w('여기에 메모가 열립니다', 'Your note opens here')}
-              description={w('왼쪽 목록에서 고르거나 새 메모를 만드십시오.', 'Pick one on the left, or make a new one.')}
+              title={rows.length ? w('메모를 선택하십시오', 'Choose a note') : w('여기에 메모가 열립니다', 'Your note opens here')}
+              description={w('왼쪽 목록에서 선택하거나 새 메모를 만드십시오.', 'Pick one on the left, or make a new one.')}
             />
           </div>
         )}
@@ -485,7 +485,7 @@ export function Notes({ api, notes }: { api: AppApi; notes: NotesApi }) {
           description={
             startOver === 'pick'
               ? w(
-                  '대화는 다른 폴더로 옮길 수 없어, 이 메모는 고르신 폴더에서 새 대화로 이어집니다. 지금까지의 대화는 대화 창의 목록에 남고, 거기에서 전과 같이 이어 갈 수 있습니다.',
+                  '대화는 다른 폴더로 옮길 수 없어, 이 메모는 선택하신 폴더에서 새 대화로 이어집니다. 지금까지의 대화는 대화 창의 목록에 남고, 거기에서 전과 같이 이어 갈 수 있습니다.',
                   'A conversation cannot move to another folder, so the note goes on in a new conversation, in the folder you choose. The conversation so far stays in the conversation window’s list, and can be continued there as before.',
                 )
               : w(
@@ -504,7 +504,7 @@ export function Notes({ api, notes }: { api: AppApi; notes: NotesApi }) {
       <AlertDialog
         isOpen={removing !== null}
         onOpenChange={(o) => !o && setRemoving(null)}
-        title={w('이 메모를 지우시겠습니까?', 'Delete this note?')}
+        title={w('이 메모를 삭제하시겠습니까?', 'Delete this note?')}
         description={removing?.title ?? ''}
         actionLabel={w('삭제', 'Delete')}
         cancelLabel={w('취소', 'Cancel')}
