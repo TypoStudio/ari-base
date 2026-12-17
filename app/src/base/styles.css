@@ -407,7 +407,9 @@ dialog .actions {
   border: 1px solid var(--screen-border);
   border-radius: var(--radius-container);
   font-family: var(--screen-mono);
-  font-size: var(--text-code-size);
+  /* A log is read line by line, many at a time: the theme's small size, not its code size. */
+  font-size: var(--font-size-sm);
+  line-height: 1.5;
 }
 .log-line {
   display: grid;
