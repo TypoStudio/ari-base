@@ -23,6 +23,34 @@ export const SEARCH_DELAY_MS = 500
 
 /** Gigabytes as the download page counts them (10^9), one decimal. */
 export const gb = (bytes: number) => `${(bytes / 1e9).toFixed(1)} GB`
+/** Whole megabytes (10^6), grouped: a download of many gigabytes visibly moves. */
+export const mb = (bytes: number) => `${Math.floor(bytes / 1e6).toLocaleString('en-US')} MB`
+/** A rate in megabytes a second, one decimal. */
+export const mbps = (bytesPerSecond: number) => `${(bytesPerSecond / 1e6).toFixed(1)} MB/s`
+
+/**
+ * How fast `received` grows, in bytes a second, over the last few seconds of readings; `null`
+ * until two readings a second apart, and again from a reading that went back or while `active`
+ * is false (a pause, or a check of what an earlier run kept).
+ */
+export function useRate(received: number | null, active: boolean): number | null {
+  const samples = useRef<{ at: number; received: number }[]>([])
+  const [rate, setRate] = useState<number | null>(null)
+  useEffect(() => {
+    if (!active || received == null) {
+      samples.current = []
+      setRate(null)
+      return
+    }
+    const at = Date.now()
+    const kept = samples.current.filter((s) => at - s.at <= 5000 && s.received <= received)
+    samples.current = [...kept, { at, received }]
+    const first = samples.current[0]!
+    const seconds = (at - first.at) / 1000
+    setRate(seconds >= 1 ? (received - first.received) / seconds : null)
+  }, [received, active])
+  return rate
+}
 
 export function LocalModel({ api, onChanged }: { api: AppApi; onChanged?: () => void }) {
   const w = useWords()
@@ -47,6 +75,8 @@ export function LocalModel({ api, onChanged }: { api: AppApi; onChanged?: () => 
   const [loadingList, setLoadingList] = useState<'found' | null>(null)
   const v = resource.value
   const phase = v?.phase.state
+  const downloading = v?.phase.state === 'downloading' ? v.phase : null
+  const rate = useRate(downloading?.received ?? null, !!downloading && !downloading.checking)
   // No events: ask again once a second, only while a download or a start is under way.
   useEffect(() => setPoll(phase === 'downloading' || phase === 'starting' ? 1000 : 0), [phase])
   // A finished download or start adds or changes the runner in the accounts list.
@@ -407,7 +437,8 @@ export function LocalModel({ api, onChanged }: { api: AppApi; onChanged?: () => 
                 {progress(v.phase.received, v.phase.total)}
                 <div className="lm-block-foot">
                   <Text type="supporting">
-                    {gb(v.phase.received)} / {v.phase.total > 0 ? gb(v.phase.total) : '…'}
+                    {mb(v.phase.received)} / {v.phase.total > 0 ? mb(v.phase.total) : '…'}
+                    {rate != null && ` · ${mbps(rate)}`}
                   </Text>
                   <Button
                     label={w('일시중지', 'Pause')}

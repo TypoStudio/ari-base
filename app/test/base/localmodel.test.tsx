@@ -60,7 +60,7 @@ describe('built-in model settings section', () => {
     const f = await settings('installing')
     await screen.findByText('Downloading the model')
     expect(screen.getByText('39%')).toBeTruthy()
-    expect(screen.getByText(/2\.1 GB \/ 5\.5 GB/)).toBeTruthy()
+    expect(screen.getByText(/^2,147 MB \/ 5,476 MB/)).toBeTruthy()
     const status = f.status
     status.mockClear()
     await waitFor(() => expect(status.mock.calls.length).toBeGreaterThanOrEqual(1), { timeout: 2500 })
@@ -137,7 +137,7 @@ describe('a paused download', () => {
     await screen.findByRole('button', { name: 'Pause' })
     expect(f.calls).toContainEqual({ name: 'localModelDownload', args: 'gemma-4-e4b' })
     expect(screen.queryByRole('alertdialog')).toBeNull()
-    expect(screen.getByText(/3\.1 GB \/ 14\.4 GB/)).toBeTruthy()
+    expect(screen.getByText(/^3,100 MB \/ 14,400 MB/)).toBeTruthy()
   })
   it('asks before discarding it', async () => {
     const f = await settings('empty', { paused: e4b })
@@ -160,10 +160,22 @@ describe('a paused download', () => {
     fireEvent.click(within(screen.getByRole('alertdialog')).getByRole('button', { name: 'Download' }))
     await waitFor(() => expect(f.calls).toContainEqual({ name: 'localModelDownload', args: 'gemma-4-e2b' }))
   })
+  it('shows a download in whole megabytes and its speed once it moves', async () => {
+    const f = await settings('ready', { phase: { state: 'downloading', what: 'model', received: 1_000_000_000, total: 32_171_285_376 } })
+    await screen.findByText(/^1,000 MB \/ 32,171 MB$/)
+    vi.useFakeTimers({ shouldAdvanceTime: true, now: Date.now() + 2000 })
+    try {
+      act(() => f.setLocalModel({ phase: { state: 'downloading', what: 'model', received: 1_090_000_000, total: 32_171_285_376 } }))
+      await vi.advanceTimersByTimeAsync(1100)
+      await screen.findByText(/^1,090 MB \/ 32,171 MB · \d+\.\d MB\/s$/)
+    } finally {
+      vi.useRealTimers()
+    }
+  })
   it('says the kept bytes are being checked before a resumed download goes on', async () => {
     await settings('ready', { phase: { state: 'downloading', what: 'model', received: 6e9, total: 24e9, checking: true } })
     await screen.findByText('Checking what was already downloaded before going on')
-    expect(screen.getByText('6.0 GB / 24.0 GB')).toBeTruthy()
+    expect(screen.getByText(/^6,000 MB \/ 24,000 MB/)).toBeTruthy()
   })
   it('says Resume in the Hugging Face row of a paused hub download', async () => {
     await open(await settings('empty', { paused: { id: 'h_qwen', label: 'Qwen3 4B', received: 1e9, total: 2.7e9, kind: 'hub' } }))

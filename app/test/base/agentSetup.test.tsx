@@ -165,7 +165,7 @@ describe('run only on my computer', () => {
     await screen.findByRole('progressbar', { name: 'Downloading the AI engine' })
     act(() => f.setLocalModel({ phase: { state: 'downloading', what: 'model', received: 2 * GIB, total: 5.1 * GIB } }))
     await screen.findByRole('progressbar', { name: 'Downloading the model: Gemma 4 E4B' }, poll)
-    expect(screen.getByText('2.1 GB / 5.5 GB')).toBeTruthy()
+    expect(screen.getByText(/^2,147 MB \/ 5,476 MB/)).toBeTruthy()
     await click('Pause')
     await screen.findByText('The download of Gemma 4 E4B stopped at 2.1 GB of 5.5 GB. Continuing picks up where it stopped.')
     expect(named(f, 'localModelCancel')).toHaveLength(1)
