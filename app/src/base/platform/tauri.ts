@@ -155,7 +155,7 @@ export function createTauriApi(
     localModelFound: (rescan) => ipc('localmodel_found', { rescan }), // New: only a click scans.
     localModelPickFile: () => ipc('localmodel_pick_file'), // New: the file dialog is the app's; no path comes back.
     localModelUse: (id) => ipc('localmodel_use', { id }), // New.
-    localModelHub: (refresh) => ipc('localmodel_hub', { refresh }), // New: only a click uses the network.
+    localModelHub: (refresh, query) => ipc('localmodel_hub', { refresh, query: query ?? null }), // New: only `refresh` uses the network.
     openLink: async (url) => {
       // Exists today: opener plugin; requires http(s)-scoped capability on agent page.
       const parsed = new URL(url)

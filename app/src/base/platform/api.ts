@@ -238,8 +238,11 @@ export interface AppApi {
   localModelPickFile(): Promise<LocalModelFound>
   /** Adds a found model as the default without starting it (the status returned shows it; poll only while its engine downloads); for a model added already, makes it the default. A conversation starts a server. */
   localModelUse(id: string): Promise<LocalModelStatus>
-  /** Hugging Face's recent models; `refresh: false` returns the cache and never uses the network. */
-  localModelHub(refresh: boolean): Promise<LocalModelHub>
+  /**
+   * Hugging Face's popular models, or with `query` the ones whose name matches it (words of
+   * `[A-Za-z0-9._-]`); `refresh: false` returns the cache and never uses the network.
+   */
+  localModelHub(refresh: boolean, query?: string): Promise<LocalModelHub>
   openLink(url: string): Promise<void>
   openWindow(window: AppWindow, options?: OpenWindowOptions): Promise<void>
   /**

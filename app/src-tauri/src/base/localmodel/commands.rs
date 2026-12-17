@@ -122,11 +122,11 @@ pub async fn localmodel_use(app: AppHandle, id: String) -> Result<Status, IpcErr
     Ok(state.status(&here))
 }
 
-/// The live list from Hugging Face: fetched again when `refresh` (at most once a minute), else as
-/// last fetched — `false` never touches the network.
+/// The live list from Hugging Face, or with `query` a search of it: fetched again when `refresh`
+/// (at most once a minute for each), else as last fetched — `false` never touches the network.
 #[tauri::command]
-pub async fn localmodel_hub(app: AppHandle, refresh: bool) -> Result<HubList, IpcError> {
+pub async fn localmodel_hub(app: AppHandle, refresh: bool, query: Option<String>) -> Result<HubList, IpcError> {
     let state = state_of(&app)?;
     let here = if refresh { supported()? } else { machine::this() };
-    Ok(state.hub_list(refresh, here.ram).await)
+    Ok(state.hub_list(refresh, query.as_deref(), here.ram).await)
 }

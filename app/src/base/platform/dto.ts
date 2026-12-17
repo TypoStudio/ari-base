@@ -216,6 +216,8 @@ export interface LocalModelHubEntry {
   toolsHint: boolean | null
 }
 export interface LocalModelHub {
+  /** The search this answers; `null` for the list of what is popular. */
+  query: string | null
   fetchedAt: number | null
   failure: string | null
   skipped: number

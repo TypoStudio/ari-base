@@ -838,8 +838,35 @@ impl LocalModel {
 
     /// The live list for a computer of `ram` bytes; fetched again first when `refresh` asks and
     /// the last fetch is a minute old.
-    pub async fn hub_list(&self, refresh: bool, ram: u64) -> hub::HubList {
-        self.hub_list_from(hub::API, refresh, ram).await
+    /// The list of what is popular, or with `query` (as typed) a search's.
+    pub async fn hub_list(&self, refresh: bool, query: Option<&str>, ram: u64) -> hub::HubList {
+        match hub::query_of(query.unwrap_or("")) {
+            Ok(None) => self.hub_list_from(hub::API, refresh, ram).await,
+            Ok(Some(query)) => self.hub_search_from(hub::API, refresh, query, ram).await,
+            Err(why) => hub::HubList::failed(None, why),
+        }
+    }
+
+    /// A search, made when `refresh`, not within a minute of the last one of the same query, and
+    /// only while the budget of calls allows it.
+    async fn hub_search_from(&self, base: &str, refresh: bool, query: String, ram: u64) -> hub::HubList {
+        if refresh {
+            let _one = self.hub_fetch.lock().await;
+            if self.hub().search_due(&query) {
+                if self.hub().budget_left() < hub::SEARCH_CALLS {
+                    let mut list = self.hub().list_search(&query, ram);
+                    list.failure = Some("검색을 너무 자주 했습니다. 몇 분 뒤에 다시 검색하십시오.".into());
+                    return list;
+                }
+                let attempted = std::time::Instant::now();
+                let fetched = hub::fetch(base, ram, Some(&query)).await;
+                let mut cache = self.hub();
+                cache.spend(fetched.calls);
+                let search = hub::Search { query: query.clone(), attempted, fetched_at: Some(now_ms()), failure: fetched.failure, skipped: fetched.skipped, models: fetched.models };
+                cache.keep(search);
+            }
+        }
+        self.hub().list_search(&query, ram)
     }
 
     async fn hub_list_from(&self, base: &str, refresh: bool, ram: u64) -> hub::HubList {
@@ -848,8 +875,9 @@ impl LocalModel {
             if self.hub().due() {
                 let attempted = Some(std::time::Instant::now());
                 self.hub().attempted = attempted;
-                let fetched = hub::fetch(base, ram).await;
+                let fetched = hub::fetch(base, ram, None).await;
                 let mut cache = self.hub();
+                cache.spend(fetched.calls);
                 cache.fetched_at = Some(now_ms());
                 cache.failure = fetched.failure;
                 // A failed refresh keeps what the last one listed (and its ids, still valid).
@@ -1851,6 +1879,33 @@ mod tests {
         state.hub_list_from("http://127.0.0.1:9", true, 16 * GIB).await;
         assert_eq!(state.hub().attempted, at, "at most once a minute");
         assert!(state.hub_list_from("http://127.0.0.1:9", false, 16 * GIB).await.failure.is_some(), "false only reads");
+    }
+
+    /// A search keeps its models apart from the popular list, its ids download, a failed one keeps
+    /// what it found, and none is made past the budget or for a query out of shape.
+    #[tokio::test]
+    async fn a_search_is_kept_and_held_to_its_budget() {
+        let state = LocalModel::new(Layout::in_dir(&tempfile::tempdir().unwrap().path().join("lm")));
+        let model = hub_model("ggml-org/Found-GGUF", b"f");
+        state.hub().keep(hub::Search { query: "found".into(), attempted: std::time::Instant::now() - hub::MIN_REFRESH, fetched_at: Some(1), failure: None, skipped: 0, models: vec![model.clone()] });
+        assert!(state.hub().list(16 * GIB).entries.is_empty(), "the popular list is apart");
+        assert!(state.check_download(&model.id, &mac(16), Some(100 * GIB)).is_ok(), "a searched id downloads");
+        let base = serve(b"not json".to_vec(), None).await;
+        let list = state.hub_search_from(&base, true, "found".into(), 16 * GIB).await;
+        assert_eq!(list.query.as_deref(), Some("found"));
+        assert!(list.failure.is_some());
+        assert_eq!(list.entries.iter().map(|e| e.id.as_str()).collect::<Vec<_>>(), [model.id.as_str()], "a failed search keeps what it found");
+        assert!(state.hub().budget_left() < hub::BUDGET, "its calls are counted");
+        assert!(state.hub_search_from(&base, false, "other".into(), 16 * GIB).await.fetched_at.is_none(), "false only reads");
+        state.hub().spend(hub::BUDGET);
+        let asked = state.hub_search_from(&base, true, "other".into(), 16 * GIB).await;
+        assert!(asked.failure.is_some_and(|f| f.contains("너무 자주")));
+        assert!(state.hub().searches.iter().all(|s| s.query != "other"), "not made past the budget");
+        assert!(state.hub_list(true, Some("a&b"), 16 * GIB).await.failure.is_some());
+        for i in 0..hub::MAX_SEARCHES + 2 {
+            state.hub().keep(hub::Search { query: format!("q{i}"), attempted: std::time::Instant::now(), fetched_at: None, failure: None, skipped: 0, models: Vec::new() });
+        }
+        assert_eq!(state.hub().searches.len(), hub::MAX_SEARCHES);
     }
 
     #[tokio::test]
