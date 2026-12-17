@@ -60,7 +60,7 @@ test('two or more finished calls in a row fold into one row that opens into the 
   expect(screen.getByRole('button', { name: /Bash/ }).textContent).toContain('yarn test')
 })
 
-test('messages are bubbles without a sender name, thinking is labelled, and every turn ends with a separator', () => {
+test('messages are bubbles without a sender name, thinking is labelled, and a turn ends with no line', () => {
   const items: TimelineItem[] = [
     { kind: 'user', key: 'u', text: '고쳐 주세요' },
     { kind: 'thinking', key: 't', text: '먼저 읽어 봅니다' },
@@ -73,23 +73,29 @@ test('messages are bubbles without a sender name, thinking is labelled, and ever
   expect(container.querySelector('.aui-msg-user')?.textContent).toBe('고쳐 주세요')
   expect(container.querySelector('.aui-msg-assistant')?.textContent).toBe('고쳤습니다')
   expect(container.querySelector('.aui-thinking')?.textContent).toBe('생각 중먼저 읽어 봅니다')
-  const ends = screen.getAllByRole('separator')
-  expect(ends.map((e) => e.textContent)).toEqual(['', '중단됨'])
+  expect(screen.queryAllByRole('separator')).toEqual([])
+  expect([...container.querySelectorAll('.aui-turn-took')].map((e) => e.textContent)).toEqual(['중단됨'])
   expect(screen.getByText('권한 거부').parentElement?.textContent).toBe('권한 거부Edit허용되지 않았습니다')
 })
 
-test('how long a turn worked is a small line above the separator, which keeps only the reason a turn did not finish', () => {
+test('where a turn ends, a small note says why it did not finish and how long it worked; no line', () => {
   const items: TimelineItem[] = [
+    { kind: 'assistant', key: 'a', text: '답' },
     { kind: 'turnEnd', key: 'e1', outcome: 'completed', durationMs: 4_230 },
     { kind: 'turnEnd', key: 'e2', outcome: 'completed', durationMs: 65_400 },
     { kind: 'turnEnd', key: 'e3', outcome: 'interrupted', durationMs: 12_000 },
     { kind: 'turnEnd', key: 'e4', outcome: 'failed' },
   ]
   const { container } = renderUi(<ChatTimeline items={items} />)
-  expect(screen.getAllByRole('separator').map((e) => e.textContent)).toEqual(['', '', '중단됨', '이 턴은 실패했습니다'])
-  expect([...container.querySelectorAll('.aui-turn-took')].map((e) => e.textContent)).toEqual(['작업 시간 4.2초', '작업 시간 1분 5초', '작업 시간 12초'])
-  // Each sits just before its separator.
-  expect(container.querySelector('.aui-turn-took')?.nextElementSibling?.getAttribute('role')).toBe('separator')
+  expect(screen.queryAllByRole('separator')).toEqual([])
+  expect([...container.querySelectorAll('.aui-turn-took')].map((e) => e.textContent)).toEqual([
+    '작업 시간 4.2초',
+    '작업 시간 1분 5초',
+    '중단됨 · 작업 시간 12초',
+    '이 턴은 실패했습니다',
+  ])
+  // Right under the answer it belongs to.
+  expect(container.querySelector('.aui-msg-row')?.nextElementSibling?.className).toBe('aui-turn-took')
 })
 
 test('a person’s message keeps every line break they typed and is drawn as Markdown', () => {
