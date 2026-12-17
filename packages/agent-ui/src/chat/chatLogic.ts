@@ -1,4 +1,5 @@
 // Pure rules behind the chat window, ported from AgentLiveDialog.vue and agentSessionStore.ts.
+import type { Translate } from '../i18n/I18n'
 import type { ChatSessionView, SessionProtocol, TimelineItem } from '../types'
 
 // ── composer ────────────────────────────────────────────────────────────────────────────────
@@ -66,6 +67,19 @@ export function elapsed(ms: number): string {
   const m = Math.floor((s % 3600) / 60)
   const ss = String(s % 60).padStart(2, '0')
   return h ? `${h}:${String(m).padStart(2, '0')}:${ss}` : `${m}:${ss}`
+}
+
+/**
+ * How long an answer took, as the words the divider under it carries: tenths under ten seconds,
+ * whole seconds under a minute, then minutes and seconds, then hours and minutes.
+ */
+export function answerTime(ms: number, t: Translate): string {
+  const tenths = Math.round(Math.max(0, ms) / 100)
+  if (tenths < 100) return t('chat.time.s', { n: (tenths / 10).toFixed(1) })
+  const s = Math.round(tenths / 10)
+  if (s < 60) return t('chat.time.s', { n: s })
+  if (s < 3600) return t('chat.time.ms', { m: Math.floor(s / 60), s: s % 60 })
+  return t('chat.time.hm', { h: Math.floor(s / 3600), m: Math.floor((s % 3600) / 60) })
 }
 
 // ── tool rows ───────────────────────────────────────────────────────────────────────────────

@@ -82,7 +82,12 @@ export function toTimelineItems(items: readonly SessionItem[], t: Translate, run
           ...(it.resultOk !== undefined ? { resultOk: it.resultOk } : {}),
         }
       case 'result':
-        return { kind: 'turnEnd', key, ...(it.outcome ? { outcome: it.outcome } : {}) }
+        return {
+          kind: 'turnEnd',
+          key,
+          ...(it.outcome ? { outcome: it.outcome } : {}),
+          ...(it.durationMs !== undefined ? { durationMs: it.durationMs } : {}),
+        }
       case 'error':
         return {
           kind: 'error',

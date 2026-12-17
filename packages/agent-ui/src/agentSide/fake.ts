@@ -186,7 +186,8 @@ export function createFakeAgent(opts: FakeAgentOptions = {}): AgentSide {
     if (!l) throw new Error('no_session')
     l.stopped = false
     push(id, { kind: 'user', key: nextKey(), text, ...(shown?.length ? { attachments: shown } : {}) })
-    update(id, () => ({ session: { status: 'running', awaitingReply: true, turnStartedAt: Date.now() } }))
+    const askedAt = Date.now()
+    update(id, () => ({ session: { status: 'running', awaitingReply: true, turnStartedAt: askedAt } }))
     void (async () => {
       await pause(3)
       update(id, () => ({ session: { awaitingReply: false } }))
@@ -194,7 +195,7 @@ export function createFakeAgent(opts: FakeAgentOptions = {}): AgentSide {
       if (opts.reply)
         await opts.reply({ text, context, say: (t) => stream(id, t), call: (name, args, change) => callWithPermission(id, name, args, change), stopped: () => l.stopped })
       else await stream(id, context?.title ? (ko ? `"${context.title}"에 대해 말씀하셨습니다.` : `You asked about "${context.title}".`) : ko ? '네, 듣고 있습니다.' : "Yes, I'm listening.")
-      push(id, { kind: 'turnEnd', key: nextKey(), outcome: l.stopped ? 'interrupted' : 'completed' })
+      push(id, { kind: 'turnEnd', key: nextKey(), outcome: l.stopped ? 'interrupted' : 'completed', durationMs: Date.now() - askedAt })
       const ended = viewOf(id).getSnapshot()?.session.status === 'exited'
       update(id, () => ({ session: { status: ended ? 'exited' : 'idle', awaitingReply: false, turnStartedAt: null } }))
     })()

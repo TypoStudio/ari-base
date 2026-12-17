@@ -58,6 +58,7 @@ import {
   pathScope,
   sendWithAckRecovery,
   type RelayChannel,
+  type TurnClock,
 } from '../relay/transportShared'
 import {
   CONTROL_CONVERSATION_ID,
@@ -281,6 +282,10 @@ export class LocalRelayTransport implements AgentTransport {
    * scope like `cursors`: a reattach builds a new transport, and the timeline it pages is the same.
    */
   private readonly historyCursors: Map<string, HistoryCursor | null>
+  /** The first turn of the oldest page on screen; see `PathScope.pageHeads`. */
+  private readonly pageHeads: Map<string, string>
+  /** When each conversation's question and open turns started; see `PathScope.turnClocks`. */
+  private readonly turnClocks: Map<string, TurnClock>
   /** Conversations whose poll is being held right now (RLY-5-125); see `holdFor`. */
   private readonly heldPolls = new Set<string>()
   /** When this browser last sent each conversation a command (RLY-5-125). */
@@ -311,6 +316,8 @@ export class LocalRelayTransport implements AgentTransport {
     this.permissions = scope.permissions
     this.cursors = scope.cursors
     this.historyCursors = scope.historyCursors
+    this.pageHeads = scope.pageHeads
+    this.turnClocks = scope.turnClocks
     this.subscriptions = scope.subscriptions as Map<AgentEventChannel, Set<Subscription>>
   }
 
@@ -597,11 +604,13 @@ export class LocalRelayTransport implements AgentTransport {
   async readSessionTranscript(sessionId: string): Promise<string> {
     const { snapshot, cursor } = await this.snapshot(sessionId)
     this.historyCursors.set(sessionId, snapshot.historyBefore ?? null)
+    this.rememberPageHead(sessionId, snapshot.turns)
+    this.seedTurnClock(sessionId, snapshot.turns)
     // IST-69. The transcript covers everything up to `cursor`, so the live loop starts there.
     // Without it the loop started from the beginning after a reload and replayed the whole log as
     // live events — and the live path drops `user` deltas, so the replay appended answers only.
     void this.ensurePoller(sessionId, { generation: snapshot.generation, seq: cursor })
-    return transcriptOf(snapshot.turns)
+    return transcriptOf(snapshot.turns, { cutStart: !!snapshot.historyBefore })
   }
 
   /**
@@ -614,7 +623,45 @@ export class LocalRelayTransport implements AgentTransport {
     if (!before || !this.client.readHistory) return { text: '', more: false }
     const page = await this.guard(() => this.client.readHistory!(sessionId, before))
     this.historyCursors.set(sessionId, page.before)
-    return { text: transcriptOf(page.turns), more: page.before !== null }
+    // The page's last turn can be the newer page's first, cut in two: its end is drawn there.
+    const last = page.turns[page.turns.length - 1]
+    const openEnd = !!last && last.turnId === this.pageHeads.get(sessionId)
+    this.rememberPageHead(sessionId, page.turns)
+    return { text: transcriptOf(page.turns, { cutStart: page.before !== null, openEnd }), more: page.before !== null }
+  }
+
+  /** Remembers the first turn of the page just read, now the oldest on screen. */
+  private rememberPageHead(sessionId: string, turns: ConversationTurn[]): void {
+    const first = turns[0]
+    if (first) this.pageHeads.set(sessionId, first.turnId)
+  }
+
+  private clockOf(conversationId: string): TurnClock {
+    let clock = this.turnClocks.get(conversationId)
+    if (!clock) {
+      clock = { started: new Map() }
+      this.turnClocks.set(conversationId, clock)
+    }
+    return clock
+  }
+
+  /**
+   * A restored conversation whose answer is still running: its start is in the snapshot, not in any
+   * event the poll loop will see, so the clock is set from there — else its end would come untimed.
+   */
+  private seedTurnClock(sessionId: string, turns: ConversationTurn[]): void {
+    const clock: TurnClock = { started: new Map() }
+    const i = turns.length - 1
+    const last = turns[i]
+    if (last && last.endedAtMs === null) {
+      if (last.role === 'user') {
+        if (last.startedAtMs) clock.promptAt = last.startedAtMs
+      } else {
+        const at = answerStartOf(turns, i, !!this.historyCursors.get(sessionId))
+        if (at !== undefined) clock.started.set(last.turnId, at)
+      }
+    }
+    this.turnClocks.set(sessionId, clock)
   }
 
   /**
@@ -1339,6 +1386,8 @@ export class LocalRelayTransport implements AgentTransport {
     this.conversations.delete(conversationId)
     this.cursors.delete(conversationId)
     this.historyCursors.delete(conversationId)
+    this.pageHeads.delete(conversationId)
+    this.turnClocks.delete(conversationId)
     const poller = this.pollers.get(conversationId)
     if (!poller) return
     this.pollers.delete(conversationId)
@@ -1363,7 +1412,11 @@ export class LocalRelayTransport implements AgentTransport {
         // another tab's question live, and still does not; it appears on the next read of the
         // transcript. Making the event the single source and dropping the local draw is the tidier
         // end state and a change to the live path, so it is not smuggled in here.
-        if (event.channel === 'user') return
+        if (event.channel === 'user') {
+          // The answer is timed from here: the question is recorded just before the turn it starts.
+          if (event.emittedAtMs) this.clockOf(conversationId).promptAt = event.emittedAtMs
+          return
+        }
         // A delta is one token of one channel of one turn, and `normalizeEvent` merges
         // consecutive items sharing a `streamId` into a single growing row — so the stream id is
         // the turn and channel together. Without it every token would open a bubble of its own.
@@ -1425,6 +1478,12 @@ export class LocalRelayTransport implements AgentTransport {
         return
 
       case 'turn.started':
+        if (event.role !== 'user') {
+          const clock = this.clockOf(conversationId)
+          const at = clock.promptAt ?? event.emittedAtMs
+          clock.promptAt = undefined
+          if (at && !clock.started.has(event.turnId)) clock.started.set(event.turnId, at)
+        }
         state.turnId = event.turnId
         state.revision = event.revision
         if (alreadyReflected(state, event)) return
@@ -1445,19 +1504,28 @@ export class LocalRelayTransport implements AgentTransport {
         }
         // The turn boundary the timeline draws its divider on, and the one place a failed turn
         // says so in the conversation rather than only in the status chip.
-        this.emit('session/event', conversationId, {
-          sessionId: conversationId,
-          event: {
-            type: 'result',
-            is_error: event.outcome === 'failed',
-            subtype: event.outcome,
-            // Which turn ended (RLY-5-24). Without it a listener cannot tell an event belonging to
-            // the turn it has just finished from the start of somebody else's, and drew the answer
-            // a second time as another tab's.
-            turnId: event.turnId,
-          },
-          server: this.client.deploymentId,
-        })
+        {
+          const clock = this.clockOf(conversationId)
+          const startedAt = clock.started.get(event.turnId)
+          clock.started.delete(event.turnId)
+          const durationMs =
+            startedAt !== undefined && event.emittedAtMs >= startedAt ? event.emittedAtMs - startedAt : undefined
+          this.emit('session/event', conversationId, {
+            sessionId: conversationId,
+            event: {
+              type: 'result',
+              is_error: event.outcome === 'failed',
+              subtype: event.outcome,
+              // Which turn ended (RLY-5-24). Without it a listener cannot tell an event belonging to
+              // the turn it has just finished from the start of somebody else's, and drew the answer
+              // a second time as another tab's.
+              turnId: event.turnId,
+              // How long the answer took, by the app's clock; absent when its start was not seen.
+              ...(durationMs !== undefined ? { durationMs } : {}),
+            },
+            server: this.client.deploymentId,
+          })
+        }
         this.emit('session/update', conversationId, { ...state.session })
         return
 
@@ -1921,41 +1989,76 @@ export { COMMAND_TTL_MS }
  * (`<turnId>:<channel>`), so a turn split across two history pages — or still being streamed —
  * joins into one bubble in `push()` instead of showing as two (IST-26).
  */
-function transcriptOf(turns: ConversationTurn[]): string {
+function transcriptOf(turns: ConversationTurn[], page: { cutStart?: boolean; openEnd?: boolean } = {}): string {
   return turns
-    .flatMap((turn) => {
-      const channel = turn.role === 'user' ? 'user' : 'assistant'
-      const streamId = `${turn.turnId}:${channel}`
-      // IST-37. The pieces as the live view drew them: text split where a call came between, and
-      // each call as the line a live `conversation.tool-call` becomes. The text pieces keep one
-      // stream id — the call rows between them are what keeps them apart, as they do live. An
-      // older app sends only the joined `text`.
-      if (!turn.parts?.length) {
-        return [{ type: 'relay', channel, text: turn.text, streamId }]
-      }
-      return turn.parts.flatMap((part): Record<string, unknown>[] => {
-        if (part.kind === 'text') {
-          return part.text.trim() ? [{ type: 'relay', channel, text: part.text, streamId }] : []
-        }
-        const call = {
-          type: 'relay',
-          channel: 'tool-call',
-          toolUseId: part.toolUseId,
-          toolName: part.name,
-          input: part.input,
-          truncated: !!part.inputTruncated,
-          // P4 — as a live call carries it, so a host tool's result that arrives after a reload
-          // still reaches `onToolFinished` as the host's.
-          ...(part.source === 'host' ? { source: 'host' } : {}),
-        }
-        // The output is not in the snapshot, but whether there was one is: without it a finished
-        // conversation would show every call as still running.
-        if (part.ok === undefined) return [call]
-        return [call, { type: 'relay', channel: 'tool-result', toolUseId: part.toolUseId, ok: part.ok, text: '' }]
-      })
+    .flatMap((turn, i) => {
+      const lines = turnLines(turn)
+      // The divider a live `turn.ended` draws, with how long the answer took. Not for the last turn
+      // of an older page that the newer page continues: its end is drawn there, once.
+      const ended = turn.role !== 'user' && typeof turn.endedAtMs === 'number'
+      if (!ended || (page.openEnd && i === turns.length - 1)) return lines
+      const start = answerStartOf(turns, i, !!page.cutStart)
+      const durationMs = start !== undefined && turn.endedAtMs! >= start ? turn.endedAtMs! - start : undefined
+      const outcome = turn.outcome ?? 'completed'
+      return [
+        ...lines,
+        {
+          type: 'result',
+          is_error: outcome === 'failed',
+          subtype: outcome,
+          turnId: turn.turnId,
+          ...(durationMs !== undefined ? { durationMs } : {}),
+        },
+      ]
     })
     .map((line) => JSON.stringify(line))
     .join('\n')
+}
+
+/**
+ * When the answer in `turns[i]` started: its question's recording when the question is the turn
+ * right before, else the turn's own start. Unknown for a page's first turn when older events
+ * exist (`cutStart`): its `turn.started` may lie before the page, and its start is then a guess.
+ */
+function answerStartOf(turns: ConversationTurn[], i: number, cutStart: boolean): number | undefined {
+  const turn = turns[i]!
+  const prev = turns[i - 1]
+  if (prev?.role === 'user' && prev.startedAtMs && prev.startedAtMs <= turn.startedAtMs) return prev.startedAtMs
+  if (i === 0 && cutStart) return undefined
+  return turn.startedAtMs || undefined
+}
+
+/** One turn's own lines: its text and the calls between, as the live view drew them. */
+function turnLines(turn: ConversationTurn): Record<string, unknown>[] {
+  const channel = turn.role === 'user' ? 'user' : 'assistant'
+  const streamId = `${turn.turnId}:${channel}`
+  // IST-37. The pieces as the live view drew them: text split where a call came between, and
+  // each call as the line a live `conversation.tool-call` becomes. The text pieces keep one
+  // stream id — the call rows between them are what keeps them apart, as they do live. An
+  // older app sends only the joined `text`.
+  if (!turn.parts?.length) {
+    return [{ type: 'relay', channel, text: turn.text, streamId }]
+  }
+  return turn.parts.flatMap((part): Record<string, unknown>[] => {
+    if (part.kind === 'text') {
+      return part.text.trim() ? [{ type: 'relay', channel, text: part.text, streamId }] : []
+    }
+    const call = {
+      type: 'relay',
+      channel: 'tool-call',
+      toolUseId: part.toolUseId,
+      toolName: part.name,
+      input: part.input,
+      truncated: !!part.inputTruncated,
+      // P4 — as a live call carries it, so a host tool's result that arrives after a reload
+      // still reaches `onToolFinished` as the host's.
+      ...(part.source === 'host' ? { source: 'host' } : {}),
+    }
+    // The output is not in the snapshot, but whether there was one is: without it a finished
+    // conversation would show every call as still running.
+    if (part.ok === undefined) return [call]
+    return [call, { type: 'relay', channel: 'tool-result', toolUseId: part.toolUseId, ok: part.ok, text: '' }]
+  })
 }
 
 // Declared in `relay/transportShared.ts`; re-exported here so `transport/index.ts` and the tests import

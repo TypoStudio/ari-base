@@ -129,7 +129,8 @@ export type TimelineItem =
       resultTruncated?: boolean
       durationMs?: number
     }
-  | { kind: 'turnEnd'; key: string; outcome?: TurnOutcome }
+  /** `durationMs` — how long the answer took, from the question to the turn's end; absent when not known. */
+  | { kind: 'turnEnd'; key: string; outcome?: TurnOutcome; durationMs?: number }
   | { kind: 'error'; key: string; text: string }
   /** A stream-json call the CLI denied outright and reported afterwards. */
   | { kind: 'denied'; key: string; toolName: string; text: string }

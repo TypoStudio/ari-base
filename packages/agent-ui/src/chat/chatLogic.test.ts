@@ -1,7 +1,8 @@
 import { describe, expect, test } from 'vitest'
+import type { Translate } from '../i18n/I18n'
 import type { TimelineItem } from '../types'
 import { suggestedMode } from './AgentChatWindow'
-import { buildRows, compactTokens, contextLevel, effortLevelsFor, elapsed, formatToolInput, lastActivity, toolSubject } from './chatLogic'
+import { answerTime, buildRows, compactTokens, contextLevel, effortLevelsFor, elapsed, formatToolInput, lastActivity, toolSubject } from './chatLogic'
 
 const tool = (key: string, name: string, done = true, ok = true): TimelineItem => ({ kind: 'tool', key, name, input: {}, ...(done ? { result: 'r', resultOk: ok } : {}) })
 
@@ -40,6 +41,16 @@ describe('status helpers', () => {
     expect([950, 123_400, 1_250_000, 12_000_000].map(compactTokens)).toEqual(['950', '123k', '1.3M', '12M'])
     expect([contextLevel(100, 200), contextLevel(150, 200), contextLevel(190, 200), contextLevel(190)]).toEqual(['low', 'warn', 'high', 'low'])
     expect([elapsed(5_000), elapsed(65_000), elapsed(3_725_000)]).toEqual(['0:05', '1:05', '1:02:05'])
+    const t = (key: string, vars?: Record<string, string | number>) => `${key}:${Object.values(vars ?? {}).join(',')}`
+    expect([400, 9_960, 10_400, 59_600, 60_000, 3_599_000, 3_725_000].map((ms) => answerTime(ms, t as Translate))).toEqual([
+      'chat.time.s:0.4',
+      'chat.time.s:10',
+      'chat.time.s:10',
+      'chat.time.ms:1,0',
+      'chat.time.ms:1,0',
+      'chat.time.ms:59,59',
+      'chat.time.hm:1,2',
+    ])
   })
   test('last activity: the newest unfinished tool, else thinking', () => {
     expect(lastActivity([tool('a', 'Bash', false)])).toEqual({ kind: 'tool', name: 'Bash' })

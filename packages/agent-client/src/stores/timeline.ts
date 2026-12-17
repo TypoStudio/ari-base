@@ -48,6 +48,11 @@ export interface SessionItem {
   /** result only — which turn ended. */
   turnId?: string
   /**
+   * result only — how long the answer took, in ms: from the question being recorded to the turn's
+   * end, by the app's own clock. Absent when the start is not known (cut off, or an older app).
+   */
+  durationMs?: number
+  /**
    * error only — what kind of error, so a screen can say it in its own language: `rejected` is the
    * app refusing somebody's command (`code` is the refusal code), `sendFailed` is this window's
    * prompt not landing (`text` is the error's own message, `code` its refusal code when it has one).
@@ -222,7 +227,16 @@ export function normalizeEvent(ev: Record<string, unknown>): SessionItem[] {
     const subtype = typeof ev.subtype === 'string' && OUTCOMES.has(ev.subtype) ? ev.subtype : undefined
     const outcome = (subtype ?? (ev.is_error === true ? 'failed' : 'completed')) as SessionItem['outcome']
     // The final text was already streamed — this marks the turn boundary, and how the turn ended.
-    return [{ kind: 'result', text: '', outcome, ...(typeof ev.turnId === 'string' ? { turnId: ev.turnId } : {}) }]
+    const durationMs = typeof ev.durationMs === 'number' && Number.isFinite(ev.durationMs) && ev.durationMs >= 0 ? ev.durationMs : undefined
+    return [
+      {
+        kind: 'result',
+        text: '',
+        outcome,
+        ...(typeof ev.turnId === 'string' ? { turnId: ev.turnId } : {}),
+        ...(durationMs !== undefined ? { durationMs } : {}),
+      },
+    ]
   }
   return []
 }

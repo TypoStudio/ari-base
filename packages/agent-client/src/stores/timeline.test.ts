@@ -139,6 +139,10 @@ describe('the other events the transport publishes', () => {
       { kind: 'result', text: '', outcome: 'completed', turnId: 't1' },
     ])
     expect(normalizeEvent({ type: 'result', is_error: true, subtype: 'failed' })[0]!.outcome).toBe('failed')
+    // How long the answer took, when the transport knew its start; nonsense is dropped.
+    expect(normalizeEvent({ type: 'result', subtype: 'completed', turnId: 't1', durationMs: 4_200 })[0]!.durationMs).toBe(4_200)
+    expect(normalizeEvent({ type: 'result', subtype: 'completed', durationMs: -1 })[0]).not.toHaveProperty('durationMs')
+    expect(normalizeEvent({ type: 'result', subtype: 'completed', durationMs: '9' })[0]).not.toHaveProperty('durationMs')
   })
 
   it('keeps a refusal’s code for the screen to word', () => {

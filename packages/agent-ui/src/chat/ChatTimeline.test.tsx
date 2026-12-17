@@ -78,6 +78,17 @@ test('messages are bubbles without a sender name, thinking is labelled, and ever
   expect(screen.getByText('권한 거부').parentElement?.textContent).toBe('권한 거부Edit허용되지 않았습니다')
 })
 
+test('the separator says how long the answer took, after the reason when the turn did not finish', () => {
+  const items: TimelineItem[] = [
+    { kind: 'turnEnd', key: 'e1', outcome: 'completed', durationMs: 4_230 },
+    { kind: 'turnEnd', key: 'e2', outcome: 'completed', durationMs: 65_400 },
+    { kind: 'turnEnd', key: 'e3', outcome: 'interrupted', durationMs: 12_000 },
+    { kind: 'turnEnd', key: 'e4', outcome: 'failed' },
+  ]
+  renderUi(<ChatTimeline items={items} />)
+  expect(screen.getAllByRole('separator').map((e) => e.textContent)).toEqual(['응답 시간 4.2초', '응답 시간 1분 5초', '중단됨 · 12초', '이 턴은 실패했습니다'])
+})
+
 test('a person’s message keeps every line break they typed and is drawn as Markdown', () => {
   const items: TimelineItem[] = [{ kind: 'user', key: 'u', text: '첫 줄\n둘째 줄\n\n**굵게** 와 `코드`\n- 하나\n- 둘' }]
   const { container } = renderUi(<ChatTimeline items={items} />)

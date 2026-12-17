@@ -115,8 +115,24 @@ export interface PathScope<Conversation, Permission, Subscription> {
    * start is on screen). A rebuilt transport for the same machine still pages from there.
    */
   readonly historyCursors: Map<string, HistoryCursor | null>
+  /**
+   * `conversationId` → the first turn of the oldest transcript page on screen, so the next older
+   * page can tell whether its last turn is the same one cut in two (its end is drawn on the newer).
+   */
+  readonly pageHeads: Map<string, string>
+  /** `conversationId` → when its questions and turns started, to time the answer (`turn.ended`). */
+  readonly turnClocks: Map<string, TurnClock>
   /** `channel` → the store handlers listening. The new transport inherits them. */
   readonly subscriptions: Map<string, Set<Subscription>>
+}
+
+/**
+ * The app's clock readings an answer is timed by: when the last question was recorded (taken by the
+ * turn it starts) and when each open turn started — from its question when it had one.
+ */
+export interface TurnClock {
+  promptAt?: number
+  started: Map<string, number>
 }
 
 const PATH_SCOPES = new Map<string, PathScope<unknown, unknown, unknown>>()
@@ -141,6 +157,8 @@ export function pathScope<Conversation, Permission, Subscription>(
       permissions: new Map(),
       cursors: new Map(),
       historyCursors: new Map(),
+      pageHeads: new Map(),
+      turnClocks: new Map(),
       subscriptions: new Map(),
     }
     PATH_SCOPES.set(key, scope)

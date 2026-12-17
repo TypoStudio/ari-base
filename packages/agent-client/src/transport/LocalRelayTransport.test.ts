@@ -369,10 +369,16 @@ describe('LocalRelayTransport', () => {
     })
     const page1 = await transport.readOlderTranscript(conversationId)
     expect(page1.more).toBe(true)
-    expect(JSON.parse(page1.text)).toMatchObject({ text: '두 번째', streamId: 'turn_older2:assistant' })
+    const lines1 = page1.text.split('\n').map((line) => JSON.parse(line) as Record<string, unknown>)
+    expect(lines1[0]).toMatchObject({ text: '두 번째', streamId: 'turn_older2:assistant' })
+    // The divider a live end draws. Untimed: older events exist, so this turn's start may lie there.
+    expect(lines1[1]).toEqual({ type: 'result', is_error: false, subtype: 'completed', turnId: 'turn_older2' })
     const page2 = await transport.readOlderTranscript(conversationId)
     expect(page2.more).toBe(false)
-    expect(JSON.parse(page2.text)).toMatchObject({ text: '첫 번째' })
+    const lines2 = page2.text.split('\n').map((line) => JSON.parse(line) as Record<string, unknown>)
+    expect(lines2[0]).toMatchObject({ text: '첫 번째' })
+    // The start is on screen, so the answer is timed: from 1 to 2.
+    expect(lines2[1]).toMatchObject({ type: 'result', turnId: 'turn_older1', durationMs: 1 })
     expect(await transport.readOlderTranscript(conversationId)).toEqual({ text: '', more: false })
     expect(asked).toEqual([
       ['0', '412'],
@@ -456,6 +462,93 @@ describe('LocalRelayTransport', () => {
     // Every payload is stamped with the deployment, which is what the store filters on.
     expect(events.every((e) => e.server === device.deploymentId)).toBe(true)
     expect(updates.at(-1)).toMatchObject({ status: 'idle' })
+  })
+
+  // How long an answer took, by the app's clock: from the question being recorded (just before
+  // the turn it starts) to the turn's end. A turn with no question seen is timed from its own start.
+  it('times each answer from its question to the end of its turn', async () => {
+    const device = await DeviceDouble.create()
+    const transport = await transportOver(device)
+    const conversationId = 'conv_answer_time'
+    const base = { conversationId, generation: 1 }
+    const stream = [
+      { ...base, seq: 0, emittedAtMs: 1_000, type: 'conversation.delta', turnId: 'cmd_q', channel: 'user', textDelta: '물어볼게요' },
+      { ...base, seq: 1, emittedAtMs: 1_400, type: 'turn.started', turnId: 'turn_1', commandId: 'cmd_q', role: 'assistant', revision: 2 },
+      { ...base, seq: 2, emittedAtMs: 2_000, type: 'conversation.delta', turnId: 'turn_1', channel: 'assistant', textDelta: '답' },
+      { ...base, seq: 3, emittedAtMs: 13_600, type: 'turn.ended', turnId: 'turn_1', commandId: 'cmd_q', outcome: 'completed', revision: 3 },
+      { ...base, seq: 4, emittedAtMs: 20_000, type: 'turn.started', turnId: 'turn_2', commandId: 'cmd_r', role: 'assistant', revision: 4 },
+      { ...base, seq: 5, emittedAtMs: 20_500, type: 'turn.ended', turnId: 'turn_2', commandId: 'cmd_r', outcome: 'interrupted', revision: 5 },
+      // An end whose start this tab never saw comes untimed.
+      { ...base, seq: 6, emittedAtMs: 30_000, type: 'turn.ended', turnId: 'turn_0', commandId: 'cmd_s', outcome: 'completed', revision: 6 },
+    ]
+    let served = false
+    device.stub(`GET /v1/conversations/${conversationId}/events`, async () => {
+      if (served) return { body: await device.sealEventPage(conversationId, [], 6, 1) }
+      served = true
+      return { body: await device.sealEventPage(conversationId, stream, 6, 1) }
+    })
+    const ends: Record<string, unknown>[] = []
+    const stop = await transport.subscribe('session/event', conversationId, (e) => {
+      if (e?.event.type === 'result') ends.push(e.event)
+    })
+    for (let tick = 0; tick < 300 && ends.length < 3; tick++) {
+      await new Promise((resolve) => setTimeout(resolve, 1))
+    }
+    stop()
+    await transport.dispose()
+
+    expect(ends).toEqual([
+      { type: 'result', is_error: false, subtype: 'completed', turnId: 'turn_1', durationMs: 12_600 },
+      { type: 'result', is_error: false, subtype: 'interrupted', turnId: 'turn_2', durationMs: 500 },
+      { type: 'result', is_error: false, subtype: 'completed', turnId: 'turn_0' },
+    ])
+  })
+
+  it('draws a timed divider after each ended answer of a restored transcript, once per turn', async () => {
+    const device = await DeviceDouble.create()
+    const transport = await transportOver(device)
+    const { inner: fixture } = JSON.parse(
+      readFileSync(new URL('../../../../protocol/fixtures/conversation.snapshot.json', import.meta.url), 'utf8'),
+    ) as { inner: Record<string, unknown> }
+    const conversationId = fixture['conversationId'] as string
+    // The newest page starts in the middle of `turn_cut`, whose start is on the older page.
+    const inner = {
+      ...fixture,
+      historyBefore: { generation: 0, seq: 50 },
+      turns: [
+        { turnId: 'turn_cut', role: 'assistant', startedAtMs: 900, endedAtMs: 1_000, text: '끝', outcome: 'completed' },
+        { turnId: 'cmd_q', role: 'user', startedAtMs: 2_000, endedAtMs: 2_000, text: '질문' },
+        { turnId: 'turn_a', role: 'assistant', startedAtMs: 2_300, endedAtMs: 6_000, text: '답', outcome: 'failed' },
+        { turnId: 'cmd_r', role: 'user', startedAtMs: 7_000, endedAtMs: 7_000, text: '또 질문' },
+        { turnId: 'turn_b', role: 'assistant', startedAtMs: 7_100, endedAtMs: null, text: '쓰는 중' },
+      ],
+    }
+    device.stub(`GET /v1/conversations/${conversationId}`, async () => ({
+      body: await device.sealSnapshot(conversationId, inner, inner['seq'] as number),
+    }))
+    device.stub(`GET /v1/conversations/${conversationId}/history`, async () => ({
+      body: await device.seal(conversationId, {
+        turns: [
+          { turnId: 'cmd_p', role: 'user', startedAtMs: 100, endedAtMs: 100, text: '처음' },
+          { turnId: 'turn_cut', role: 'assistant', startedAtMs: 150, endedAtMs: 1_000, text: '시작', outcome: 'completed' },
+        ],
+        before: null,
+      }),
+    }))
+    const parse = (text: string) => text.split('\n').map((line) => JSON.parse(line) as Record<string, unknown>)
+
+    const newest = parse(await transport.readSessionTranscript(conversationId, 0)).filter((l) => l.type === 'result')
+    expect(newest).toEqual([
+      // Its start is before this page: a divider, untimed.
+      { type: 'result', is_error: false, subtype: 'completed', turnId: 'turn_cut' },
+      // From the question (2,000) to the end (6,000).
+      { type: 'result', is_error: true, subtype: 'failed', turnId: 'turn_a', durationMs: 4_000 },
+      // `turn_b` is still running: its end comes live.
+    ])
+    // The older page ends with the same turn cut in two; its divider is the newer page's, not drawn twice.
+    const older = parse((await transport.readOlderTranscript(conversationId)).text)
+    expect(older.filter((l) => l.type === 'result')).toEqual([])
+    await transport.dispose()
   })
 
   // P4 — the variant fixtures `conversation.tool-call.host` and `turn.ended.usage`, after the
