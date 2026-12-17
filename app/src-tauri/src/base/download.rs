@@ -160,8 +160,13 @@ impl Part {
     }
 }
 
-/// Downloads `pin` to `dest` through `client`, resuming a `.part` an earlier run left. `progress`
-/// gets (bytes there, pinned size) as they arrive.
+/// What `fetch` reports as it goes: `(done, of, checking)`. While `checking`, a `.part` an earlier
+/// run left is being read back through the hasher, and `done` of `of` is how much of it; after,
+/// `done` of `of` is the bytes there of the pinned size.
+pub type Report<'a> = dyn FnMut(u64, u64, bool) + Send + 'a;
+
+/// Downloads `pin` to `dest` through `client`, resuming a `.part` an earlier run left, reporting
+/// to `progress` as it goes ([`Report`]).
 ///
 /// A broken connection or a busy gateway is asked again after each of [`RETRY_DELAYS`]; an attempt
 /// that brought bytes starts that count over, so a long file survives any number of drops that each
@@ -171,7 +176,7 @@ pub async fn fetch(
     pin: &Pin<'_>,
     dest: &Path,
     cancel: &AtomicBool,
-    progress: &mut (dyn FnMut(u64, u64) + Send),
+    progress: &mut Report<'_>,
 ) -> Result<(), DownloadError> {
     let url = Url::parse(pin.url).map_err(|_| DownloadError::Refused)?;
     if !may_go(&url) {
@@ -218,10 +223,10 @@ async fn open_part(part: &Path) -> std::io::Result<tokio::fs::File> {
     options.open(part).await
 }
 
-/// What a `.part` left by an earlier run holds, run through the hasher once — its length is
-/// reported first, so a resume shows what it kept while the hash is taken. One longer than the pin
-/// is not this file, and goes.
-async fn resume_from(path: &Path, pin: &Pin<'_>, cancel: &AtomicBool, progress: &mut (dyn FnMut(u64, u64) + Send)) -> Result<Part, Failure> {
+/// What a `.part` left by an earlier run holds, run through the hasher once — reported as checked
+/// as it goes, so a resume of a large file shows it is moving. One longer than the pin is not this
+/// file, and goes.
+async fn resume_from(path: &Path, pin: &Pin<'_>, cancel: &AtomicBool, progress: &mut Report<'_>) -> Result<Part, Failure> {
     let mut part = Part::empty();
     let length = match tokio::fs::metadata(path).await {
         Ok(meta) => meta.len(),
@@ -232,10 +237,11 @@ async fn resume_from(path: &Path, pin: &Pin<'_>, cancel: &AtomicBool, progress: 
         tokio::fs::remove_file(path).await.map_err(io)?;
         return Ok(part);
     }
-    progress(length, pin.bytes);
     if pin.sha256.is_some() {
         let mut file = tokio::fs::File::open(path).await.map_err(io)?;
         let mut buf = vec![0u8; 1 << 20];
+        let mut checked = 0;
+        progress(0, length, true);
         loop {
             if cancel.load(Ordering::SeqCst) {
                 return Err(Failure::Stop(DownloadError::Cancelled));
@@ -245,8 +251,11 @@ async fn resume_from(path: &Path, pin: &Pin<'_>, cancel: &AtomicBool, progress: 
                 break;
             }
             part.hasher.update(&buf[..n]);
+            checked += n as u64;
+            progress(checked, length, true);
         }
     }
+    progress(length, pin.bytes, false);
     part.done = length;
     Ok(part)
 }
@@ -263,7 +272,7 @@ async fn attempt(
     path: &Path,
     part: &mut Part,
     cancel: &AtomicBool,
-    progress: &mut (dyn FnMut(u64, u64) + Send),
+    progress: &mut Report<'_>,
 ) -> Result<(), Failure> {
     let stopped = || Failure::Stop(DownloadError::Cancelled);
     if cancel.load(Ordering::SeqCst) {
@@ -300,7 +309,7 @@ async fn attempt(
         return Err(Failure::Stop(DownloadError::TooLarge));
     }
     let mut file = open_part(path).await.map_err(io)?;
-    progress(part.done, pin.bytes);
+    progress(part.done, pin.bytes, false);
     loop {
         let chunk = tokio::select! {
             chunk = response.chunk() => chunk,
@@ -325,7 +334,7 @@ async fn attempt(
         if pin.sha256.is_some() {
             part.hasher.update(&chunk);
         }
-        progress(part.done, pin.bytes);
+        progress(part.done, pin.bytes, false);
     }
     file.flush().await.map_err(io)?;
     drop(file);
@@ -488,7 +497,7 @@ mod tests {
 
     async fn get(url: &str, bytes: u64, sha256: Option<&str>, dest: &Path, cancel: &AtomicBool) -> Result<(), DownloadError> {
         let pin = Pin { url, bytes, sha256 };
-        fetch(&client().unwrap(), &pin, dest, cancel, &mut |_, _| {}).await
+        fetch(&client().unwrap(), &pin, dest, cancel, &mut |_, _, _| {}).await
     }
 
     fn ranges(server: &Server) -> Vec<Option<String>> {
@@ -503,7 +512,7 @@ mod tests {
         let dest = dir.path().join("f.bin");
         let mut seen = Vec::new();
         let pin = Pin { url: &format!("{}/f", server.base), bytes: data.len() as u64, sha256: Some(&sha(&data)) };
-        fetch(&client().unwrap(), &pin, &dest, &AtomicBool::new(false), &mut |done, total| seen.push((done, total)))
+        fetch(&client().unwrap(), &pin, &dest, &AtomicBool::new(false), &mut |done, total, checking| if !checking { seen.push((done, total)) })
             .await
             .unwrap();
         assert_eq!(std::fs::read(&dest).unwrap(), data);
@@ -540,11 +549,14 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let dest = dir.path().join("f.bin");
         std::fs::write(part_of(&dest), &data[..12_345]).unwrap();
-        get(&format!("{}/f", server.base), data.len() as u64, Some(&sha(&data)), &dest, &AtomicBool::new(false))
-            .await
-            .unwrap();
+        let pin = Pin { url: &format!("{}/f", server.base), bytes: data.len() as u64, sha256: Some(&sha(&data)) };
+        let mut seen = Vec::new();
+        fetch(&client().unwrap(), &pin, &dest, &AtomicBool::new(false), &mut |done, of, checking| seen.push((done, of, checking))).await.unwrap();
         assert_eq!(std::fs::read(&dest).unwrap(), data);
         assert_eq!(ranges(&server), vec![Some("bytes=12345-".to_string())]);
+        let total = data.len() as u64;
+        assert_eq!(seen[..3], [(0, 12_345, true), (12_345, 12_345, true), (12_345, total, false)], "the kept bytes are checked first, then the download goes on from them");
+        assert!(seen[3..].iter().all(|&(_, of, checking)| of == total && !checking));
     }
 
     #[tokio::test]
@@ -634,7 +646,7 @@ mod tests {
         let dest = dir.path().join("f.bin");
         let cancel = AtomicBool::new(false);
         let pin = Pin { url: &format!("{}/f", server.base), bytes: data.len() as u64, sha256: Some(&sha(&data)) };
-        let err = fetch(&client().unwrap(), &pin, &dest, &cancel, &mut |done, _| {
+        let err = fetch(&client().unwrap(), &pin, &dest, &cancel, &mut |done, _, _| {
             if done > 0 {
                 cancel.store(true, Ordering::SeqCst);
             }

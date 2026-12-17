@@ -180,7 +180,8 @@ export interface LocalModelStatus {
   paused: { id: string; label: string; received: number; total: number; kind: 'pinned' | 'hub' } | null
   phase:
     | { state: 'unsupported' | 'absent' | 'ready' | 'starting' | 'running' }
-    | { state: 'downloading'; what: 'engine' | 'model'; received: number; total: number }
+    /** `checking`: what an earlier run kept is read back before the download goes on — `received` of `total` of it. */
+    | { state: 'downloading'; what: 'engine' | 'model'; received: number; total: number; checking?: boolean }
     | { state: 'failed'; message: string }
 }
 

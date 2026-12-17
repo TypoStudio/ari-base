@@ -480,7 +480,7 @@ pub async fn engine(
     pin: &Pin<'_>,
     layout: &Layout,
     cancel: &AtomicBool,
-    progress: &mut (dyn FnMut(u64, u64) + Send),
+    progress: &mut download::Report<'_>,
 ) -> Result<(), InstallError> {
     if layout.engine_installed_of(which) {
         return Ok(());
@@ -708,7 +708,7 @@ pub async fn model(
     layout: &Layout,
     file: &str,
     cancel: &AtomicBool,
-    progress: &mut (dyn FnMut(u64, u64) + Send),
+    progress: &mut download::Report<'_>,
 ) -> Result<(), InstallError> {
     let dest = layout.models_dir().join(file);
     let staged = layout.downloads().join(file);
@@ -1027,7 +1027,7 @@ mod tests {
 
     async fn install_engine(layout: &Layout, url: &str, archive: &[u8]) -> Result<(), InstallError> {
         let pin = Pin { url, bytes: archive.len() as u64, sha256: Some(&sha(archive)) };
-        engine(&download::client().unwrap(), &ENGINE, &pin, layout, &AtomicBool::new(false), &mut |_, _| {}).await
+        engine(&download::client().unwrap(), &ENGINE, &pin, layout, &AtomicBool::new(false), &mut |_, _, _| {}).await
     }
 
     /// No unpacking folder is left in the shared `engine/`.
@@ -1098,7 +1098,7 @@ mod tests {
         let archive = good();
         let base = serve(archive.clone()).await;
         let pin = Pin { url: &format!("{base}/e.tar.gz"), bytes: archive.len() as u64, sha256: Some(&"0".repeat(64)) };
-        let err = engine(&download::client().unwrap(), &ENGINE, &pin, &layout, &AtomicBool::new(false), &mut |_, _| {}).await.unwrap_err();
+        let err = engine(&download::client().unwrap(), &ENGINE, &pin, &layout, &AtomicBool::new(false), &mut |_, _, _| {}).await.unwrap_err();
         assert!(matches!(&err, InstallError::Failed(m) if m.contains("체크섬")), "{err:?}");
         assert!(!layout.engine_installed());
     }
@@ -1112,7 +1112,7 @@ mod tests {
         let (a, b) = (vec![1u8; 1000], vec![2u8; 2000]);
         let (base_a, base_b) = (serve(a.clone()).await, serve(b.clone()).await);
         let pin_a = Pin { url: &format!("{base_a}/a"), bytes: 1000, sha256: Some(&sha(&a)) };
-        model(&client, &pin_a, &layout, "a.gguf", &never, &mut |_, _| {}).await.unwrap();
+        model(&client, &pin_a, &layout, "a.gguf", &never, &mut |_, _, _| {}).await.unwrap();
         assert_eq!(fs::read(layout.models_dir().join("a.gguf")).unwrap(), a);
         assert_eq!(fs::read_dir(layout.downloads()).unwrap().count(), 0, "moved out of this app's downloads");
         #[cfg(unix)]
@@ -1120,12 +1120,12 @@ mod tests {
 
         // A wrong file leaves the installed one where it is.
         let wrong = Pin { url: &format!("{base_b}/b"), bytes: 2000, sha256: Some(&"0".repeat(64)) };
-        assert!(model(&client, &wrong, &layout, "b.gguf", &never, &mut |_, _| {}).await.is_err());
+        assert!(model(&client, &wrong, &layout, "b.gguf", &never, &mut |_, _, _| {}).await.is_err());
         assert!(layout.models_dir().join("a.gguf").exists());
         assert!(!layout.models_dir().join("b.gguf").exists() && !layout.models_dir().join("b.gguf.part").exists());
 
         let pin_b = Pin { url: &format!("{base_b}/b"), bytes: 2000, sha256: Some(&sha(&b)) };
-        model(&client, &pin_b, &layout, "b.gguf", &never, &mut |_, _| {}).await.unwrap();
+        model(&client, &pin_b, &layout, "b.gguf", &never, &mut |_, _, _| {}).await.unwrap();
         assert!(layout.models_dir().join("a.gguf").exists(), "until the module swaps");
         keep_only(&layout, &["b.gguf"]).unwrap();
         let left: Vec<_> = fs::read_dir(layout.models_dir()).unwrap().map(|e| e.unwrap().file_name()).collect();
@@ -1146,7 +1146,7 @@ mod tests {
         fs::create_dir_all(layout.downloads()).unwrap();
         fs::write(layout.partial("a.gguf"), [1u8; 10]).unwrap();
         let pin = Pin { url: "http://127.0.0.1:9/never", bytes: 1000, sha256: Some(&"0".repeat(64)) };
-        model(&download::client().unwrap(), &pin, &layout, "a.gguf", &AtomicBool::new(false), &mut |_, _| {}).await.unwrap();
+        model(&download::client().unwrap(), &pin, &layout, "a.gguf", &AtomicBool::new(false), &mut |_, _, _| {}).await.unwrap();
         assert_eq!(fs::read(layout.models_dir().join("a.gguf")).unwrap(), vec![1u8; 1000]);
         assert!(!layout.partial("a.gguf").exists());
     }
@@ -1251,7 +1251,7 @@ mod tests {
     async fn the_real_engine_installs() {
         let dir = tempfile::tempdir().unwrap();
         let layout = Layout::in_dir(dir.path());
-        engine(&download::client().unwrap(), &ENGINE, &ENGINE.pin(), &layout, &AtomicBool::new(false), &mut |_, _| {})
+        engine(&download::client().unwrap(), &ENGINE, &ENGINE.pin(), &layout, &AtomicBool::new(false), &mut |_, _, _| {})
             .await
             .unwrap();
         let home = layout.engine_home();

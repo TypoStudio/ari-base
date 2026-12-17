@@ -255,7 +255,7 @@ function BuiltInModelCard({ api, action, otherBusy }: { api: AppApi; action: Ret
   const first = useRef<{ what: Downloading['what']; at: number; done: number } | null>(null)
   const [minutes, setMinutes] = useState<number | null>(null)
   useEffect(() => {
-    if (v?.phase.state !== 'downloading') {
+    if (v?.phase.state !== 'downloading' || v.phase.checking) {
       first.current = null
       setMinutes(null)
       return
@@ -305,11 +305,13 @@ function BuiltInModelCard({ api, action, otherBusy }: { api: AppApi; action: Ret
         <div className="stack">
           <ProgressBar
             label={
-              p.what === 'engine'
-                ? w('AI 엔진을 받는 중', 'Downloading the AI engine')
-                : startedLabel.current
-                  ? w(`AI 모델을 받는 중: ${startedLabel.current}`, `Downloading the model: ${startedLabel.current}`)
-                  : w('AI 모델을 받는 중', 'Downloading the model')
+              p.checking
+                ? w('받아 둔 부분을 확인하는 중', 'Checking what was already downloaded')
+                : p.what === 'engine'
+                  ? w('AI 엔진을 받는 중', 'Downloading the AI engine')
+                  : startedLabel.current
+                    ? w(`AI 모델을 받는 중: ${startedLabel.current}`, `Downloading the model: ${startedLabel.current}`)
+                    : w('AI 모델을 받는 중', 'Downloading the model')
             }
             value={p.received}
             max={Math.max(p.total, 1)}

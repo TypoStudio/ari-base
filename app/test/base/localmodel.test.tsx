@@ -160,6 +160,11 @@ describe('a paused download', () => {
     fireEvent.click(within(screen.getByRole('alertdialog')).getByRole('button', { name: 'Download' }))
     await waitFor(() => expect(f.calls).toContainEqual({ name: 'localModelDownload', args: 'gemma-4-e2b' }))
   })
+  it('says the kept bytes are being checked before a resumed download goes on', async () => {
+    await settings('ready', { phase: { state: 'downloading', what: 'model', received: 6e9, total: 24e9, checking: true } })
+    await screen.findByText('Checking what was already downloaded before going on')
+    expect(screen.getByText('6.0 GB / 24.0 GB')).toBeTruthy()
+  })
   it('says Resume in the Hugging Face row of a paused hub download', async () => {
     await open(await settings('empty', { paused: { id: 'h_qwen', label: 'Qwen3 4B', received: 1e9, total: 2.7e9, kind: 'hub' } }))
     goTab('More models')

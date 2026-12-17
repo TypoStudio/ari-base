@@ -121,6 +121,8 @@ struct Progress {
     what: What,
     received: u64,
     total: u64,
+    /// The bytes kept from an earlier run are being checked: `received` of `total` of them.
+    checking: bool,
 }
 
 /// Where the built-in model stands, for the settings window.
@@ -129,7 +131,9 @@ struct Progress {
 pub enum Phase {
     Unsupported,
     Absent,
-    Downloading { what: What, received: u64, total: u64 },
+    /// `checking`: what an earlier run kept is read back before the download goes on; `received`
+    /// of `total` of it.
+    Downloading { what: What, received: u64, total: u64, checking: bool },
     Ready,
     Starting,
     Running,
@@ -466,7 +470,7 @@ impl LocalModel {
         // A download that failed does not hide a server that works.
         let phase = match (reason, progress, failed, failure) {
             (Some(_), ..) => Phase::Unsupported,
-            (_, Some(p), ..) => Phase::Downloading { what: p.what, received: p.received, total: p.total },
+            (_, Some(p), ..) => Phase::Downloading { what: p.what, received: p.received, total: p.total, checking: p.checking },
             (_, _, Some(message), _) => Phase::Failed { message },
             _ if states.contains(&State::Starting) => Phase::Starting,
             _ if states.contains(&State::Running) => Phase::Running,
@@ -563,10 +567,10 @@ impl LocalModel {
         Ok(())
     }
 
-    fn report(&self, what: What) -> impl FnMut(u64, u64) + Send + '_ {
-        move |received: u64, total: u64| {
+    fn report(&self, what: What) -> impl FnMut(u64, u64, bool) + Send + '_ {
+        move |received: u64, total: u64, checking: bool| {
             if let Some(progress) = self.job().progress.as_mut() {
-                *progress = Progress { what, received, total };
+                *progress = Progress { what, received, total, checking };
             }
         }
     }
@@ -605,9 +609,9 @@ impl LocalModel {
         // What is fetched first: an engine already in place is not fetched again; a model's kept
         // bytes show at once.
         let first = if self.layout.engine_installed() {
-            Progress { what: What::Model, received: self.part_bytes(name.as_deref(), file.bytes), total: file.bytes }
+            Progress { what: What::Model, received: self.part_bytes(name.as_deref(), file.bytes), total: file.bytes, checking: false }
         } else {
-            Progress { what: What::Engine, received: 0, total: engine.bytes }
+            Progress { what: What::Engine, received: 0, total: engine.bytes, checking: false }
         };
         self.claim(Some(first), false)?;
         let this = Arc::clone(self);
@@ -694,7 +698,7 @@ impl LocalModel {
             claimed.failure = self.adopt(ctx.as_ref(), candidate).await.err();
             return Ok(());
         }
-        self.claim(engine_missing.then_some(Progress { what: What::Engine, received: 0, total: engine.bytes }), true)?;
+        self.claim(engine_missing.then_some(Progress { what: What::Engine, received: 0, total: engine.bytes, checking: false }), true)?;
         let this = Arc::clone(self);
         tauri::async_runtime::spawn(async move {
             let mut claimed = Claimed { state: &this, failure: None };
@@ -1203,10 +1207,10 @@ mod tests {
         assert_eq!(intel.phase, Phase::Unsupported);
         assert!(intel.reason.is_some() && intel.models.iter().all(|m| !m.recommended));
 
-        state.claim(Some(Progress { what: What::Model, received: 5, total: 10 }), false).unwrap();
+        state.claim(Some(Progress { what: What::Model, received: 5, total: 10, checking: false }), false).unwrap();
         assert_eq!(
             serde_json::to_value(state.status(&mac(16)).phase).unwrap(),
-            serde_json::json!({ "state": "downloading", "what": "model", "received": 5, "total": 10 })
+            serde_json::json!({ "state": "downloading", "what": "model", "received": 5, "total": 10, "checking": false })
         );
         drop(Claimed { state: &state, failure: Some("HTTP 404".into()) });
         assert_eq!(state.status(&mac(16)).phase, Phase::Failed { message: "HTTP 404".into() });
@@ -1447,7 +1451,7 @@ mod tests {
         state.start_job(ctx.clone(), pinned(&MODELS[0], stalled), engine).unwrap();
         assert!(matches!(state.status(&mac(16)).phase, Phase::Downloading { what: What::Engine, .. }));
         assert_eq!(state.claim(None, false).unwrap_err().code, "BUSY");
-        phase_becomes(&state, |p| matches!(p, Phase::Downloading { what: What::Model, received: 100_000, total: 300_000 })).await;
+        phase_becomes(&state, |p| matches!(p, Phase::Downloading { what: What::Model, received: 100_000, total: 300_000, checking: false })).await;
         assert!(state.layout.engine_installed());
         assert!(state.status(&mac(16)).paused.is_none(), "not while it runs");
         state.cancel();

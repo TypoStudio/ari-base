@@ -163,7 +163,7 @@ impl Release {
         // Never resumed: a `.part` a crashed run left may be another release's archive.
         let _ = tokio::fs::remove_file(download::part_of(dest)).await;
         let pin = download::Pin { url: &format!("{}/{}", self.base, info.file), bytes: info.size, sha256: None };
-        let mut progress = |done, total| (job.progress)(Progress { phase: Phase::Downloading, done, total });
+        let mut progress = |done, total, _checking| (job.progress)(Progress { phase: Phase::Downloading, done, total });
         download::fetch(&self.client, &pin, dest, &job.cancel, &mut progress).await.map_err(|e| match e {
             DownloadError::Cancelled => PackageError::Cancelled,
             DownloadError::Refused => PackageError::RedirectRefused,

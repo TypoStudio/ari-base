@@ -398,9 +398,11 @@ export function LocalModel({ api, onChanged }: { api: AppApi; onChanged?: () => 
             {v.phase.state === 'downloading' && (
               <div className="lm-block">
                 <Text role="status" weight="semibold">
-                  {v.phase.what === 'engine'
-                    ? w('AI 를 돌리는 프로그램을 내려받는 중입니다', 'Downloading the program that runs the AI')
-                    : w('모델을 내려받는 중입니다', 'Downloading the model')}
+                  {v.phase.checking
+                    ? w('이어받기 전에 받아 둔 부분을 확인하는 중입니다', 'Checking what was already downloaded before going on')
+                    : v.phase.what === 'engine'
+                      ? w('AI 를 돌리는 프로그램을 내려받는 중입니다', 'Downloading the program that runs the AI')
+                      : w('모델을 내려받는 중입니다', 'Downloading the model')}
                 </Text>
                 {progress(v.phase.received, v.phase.total)}
                 <div className="lm-block-foot">
