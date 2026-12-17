@@ -176,6 +176,7 @@ export function LocalModel({ api, onChanged }: { api: AppApi; onChanged?: () => 
             huggingface: w('Hugging Face 캐시', 'Hugging Face cache'),
             llamacpp: w('llama.cpp 캐시', 'llama.cpp cache'),
             picked: w('고른 파일', 'Picked file'),
+            ari: w('다른 Ari 앱이 받은 모델', 'Downloaded by another Ari app'),
           } as Record<string, string>)[source] ?? source
   // Only what is known is said: no badge at all when the model's tool support is not.
   const toolsBadge = (tools: 'yes' | 'no' | 'hint' | 'unknown') =>

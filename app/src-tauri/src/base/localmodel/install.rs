@@ -40,7 +40,7 @@
 //! drive or a root, and the same cap. The folder's access is the app data folder's, which is this
 //! user's; no zone mark is written, so no "downloaded from the internet" flag comes in either.
 
-use std::collections::HashSet;
+use std::collections::{BTreeMap, HashSet};
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, BufReader};
 use std::path::{Component, Path, PathBuf};
@@ -52,6 +52,7 @@ use crate::download::{self, DownloadError, Pin};
 use crate::storage::create_private_dir;
 
 use super::catalog::{Engine, EngineKind, Model, Packing, ENGINE, MODELS};
+use super::selection::HubPin;
 /// The shared folder, under the OS's per-user data folder: `%APPDATA%\Ari\localmodel` on
 /// Windows, `~/Library/Application Support/Ari/localmodel` on macOS, `~/.local/share/Ari/localmodel`
 /// on Linux.
@@ -246,18 +247,33 @@ fn marker_name(id: &str) -> String {
 struct Marker {
     version: u32,
     models: Vec<String>,
+    /// For each Hugging Face file of `models`, where it came from: another Ari app lists it in its
+    /// found list and adds it as the same shared file. Absent from markers of older apps, which
+    /// read a marker with it as before.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    hub: BTreeMap<String, SharedHub>,
 }
 
-/// Writes this app's marker: the shared model files it uses (`files`). Written whole to a
-/// temporary name and renamed.
-pub fn write_marker(layout: &Layout, files: &[&str]) -> Result<(), String> {
+/// What a marker says of a Hugging Face file it names.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SharedHub {
+    pub label: String,
+    pub bytes: u64,
+    pub hub: HubPin,
+}
+
+/// Writes this app's marker: the shared model files it uses (`files`), and what `hub` says of
+/// those of them from Hugging Face. Written whole to a temporary name and renamed.
+pub fn write_marker(layout: &Layout, files: &[&str], hub: &[(&str, SharedHub)]) -> Result<(), String> {
     use std::io::Write;
     let users = layout.users_dir();
     create_private_dir(&users).map_err(|e| e.to_string())?;
     let mut models: Vec<String> = files.iter().map(|f| f.to_string()).collect();
     models.sort();
     models.dedup();
-    let bytes = serde_json::to_vec_pretty(&Marker { version: MARKER_VERSION, models }).map_err(|e| e.to_string())?;
+    let hub = hub.iter().filter(|(f, _)| files.contains(f)).map(|(f, h)| (f.to_string(), h.clone())).collect();
+    let bytes = serde_json::to_vec_pretty(&Marker { version: MARKER_VERSION, models, hub }).map_err(|e| e.to_string())?;
     let temp = users.join(format!(".{}.{}", layout.app, uuid::Uuid::new_v4()));
     let written = new_file(&temp, false)
         .and_then(|mut f| f.write_all(&bytes).and_then(|()| f.sync_all()))
@@ -295,6 +311,44 @@ fn used_by_others(layout: &Layout) -> Option<HashSet<String>> {
         used.extend(marker.models);
     }
     Some(used)
+}
+
+/// The Hugging Face files other Ari apps use, as their markers describe them, by file name: each
+/// a well-formed entry of a file that marker names, its name the one its SHA-256 gives, and in
+/// `models/` a regular file of the size it says. A marker that cannot be read is passed over.
+pub fn shared_by_others(layout: &Layout) -> BTreeMap<String, SharedHub> {
+    let mut out = BTreeMap::new();
+    let Ok(entries) = fs::read_dir(layout.users_dir()) else { return out };
+    let own = format!("{}.json", layout.app);
+    for entry in entries.flatten() {
+        let name = entry.file_name().to_string_lossy().into_owned();
+        if name.starts_with('.') || !name.ends_with(".json") || name == own {
+            continue;
+        }
+        let path = layout.users_dir().join(&name);
+        let Ok(md) = fs::symlink_metadata(&path) else { continue };
+        if !md.is_file() || md.len() > MAX_MARKER_BYTES {
+            continue;
+        }
+        let Some(marker) = fs::read(&path).ok().and_then(|b| serde_json::from_slice::<Marker>(&b).ok()) else { continue };
+        if marker.version != MARKER_VERSION {
+            continue;
+        }
+        for (file, shared) in marker.hub {
+            let sha = &shared.hub.sha256;
+            let well_formed = sha.len() == 64
+                && sha.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+                && super::selection::hub_file(sha) == file
+                && marker.models.contains(&file)
+                && !shared.label.trim().is_empty()
+                && !shared.hub.repo.is_empty();
+            let in_place = || fs::symlink_metadata(layout.models_dir().join(&file)).is_ok_and(|m| m.is_file() && m.len() == shared.bytes);
+            if well_formed && !out.contains_key(&file) && in_place() {
+                out.insert(file, shared);
+            }
+        }
+    }
+    out
 }
 
 /// A model file name in the shared `models/`: not a temporary or partial file.
@@ -400,7 +454,7 @@ pub fn migrate(layout: &Layout) {
             }
         }
         // The marker first, so no other app deletes a file as it arrives.
-        if let Err(e) = write_marker(layout, &chosen.shared_files()) {
+        if let Err(e) = write_marker(layout, &chosen.shared_files(), &chosen.shared_hub()) {
             log("사용 표시", &e);
         }
         for entry in fs::read_dir(&old_models).into_iter().flatten().flatten() {
@@ -1171,8 +1225,8 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let ours = Layout::in_dir(dir.path());
         let theirs = Layout::new(ours.shared_root().to_path_buf(), dir.path().join("deck"), "com.example.deck");
-        write_marker(&theirs, &["theirs.gguf"]).unwrap();
-        write_marker(&ours, &["mine.gguf", "old.gguf"]).unwrap();
+        write_marker(&theirs, &["theirs.gguf"], &[]).unwrap();
+        write_marker(&ours, &["mine.gguf", "old.gguf"], &[]).unwrap();
         put(&ours, &["mine.gguf", "old.gguf", "theirs.gguf", "orphan.gguf", "also.gguf"]);
 
         keep_only(&ours, &["mine.gguf", "also.gguf"]).unwrap();

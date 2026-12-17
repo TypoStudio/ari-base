@@ -29,7 +29,7 @@ use serde::{Deserialize, Serialize};
 use super::catalog::{self, EngineKind};
 use super::gguf::{self, Header};
 use super::machine;
-use super::selection::{OllamaRef, Stamp};
+use super::selection::{HubPin, OllamaRef, Stamp};
 
 const MAX_EXAMINED: usize = 500;
 const MAX_LISTED: usize = 200;
@@ -54,6 +54,8 @@ pub enum Source {
     Huggingface,
     Llamacpp,
     Picked,
+    /// Another Ari app's download, in the module's shared folder.
+    Ari,
 }
 
 impl Source {
@@ -64,6 +66,7 @@ impl Source {
             Source::Huggingface => "huggingface",
             Source::Llamacpp => "llamacpp",
             Source::Picked => "picked",
+            Source::Ari => "ari",
         }
     }
 }
@@ -272,6 +275,15 @@ pub struct Found {
     pub quant: Option<&'static str>,
     /// An Ollama MLX model: its store and its name there. It runs on the MLX engine.
     pub ollama: Option<OllamaRef>,
+    /// Another Ari app's Hugging Face download: added as the same shared file, not run in place.
+    pub shared: Option<Shared>,
+}
+
+/// A Hugging Face file another Ari app downloaded into the shared `models/`.
+#[derive(Debug, Clone)]
+pub struct Shared {
+    pub file: String,
+    pub hub: HubPin,
 }
 
 impl Found {
@@ -537,6 +549,7 @@ impl Scan<'_> {
             ctx: fit.ok(),
             quant: header.as_ref().and_then(Header::quant),
             ollama: None,
+            shared: None,
         });
     }
 
@@ -563,6 +576,7 @@ impl Scan<'_> {
             ctx: None,
             quant: None,
             ollama: None,
+            shared: None,
         });
     }
 
@@ -596,6 +610,7 @@ impl Scan<'_> {
             ctx: fit.ok(),
             quant: Some(MLX_QUANT),
             ollama: Some(OllamaRef { store: root.to_path_buf(), name: name.to_string() }),
+            shared: None,
         });
     }
 
@@ -710,6 +725,30 @@ pub fn pick(path: &Path, own: &[PathBuf], ram: u64, headers: &mut Headers) -> Re
         ctx: Some(ctx),
         quant: header.as_ref().and_then(Header::quant),
         ollama: None,
+        shared: None,
+    })
+}
+
+/// `file` in the shared `models/` (`models`), which another Ari app downloaded and calls `shown`,
+/// classified as a found file is; `None` when it is not a regular file there.
+pub fn shared(models: &Path, file: &str, shown: &str, hub: HubPin, ram: u64, headers: &mut Headers) -> Option<Found> {
+    let path = models.join(file);
+    let (handle, md) = gguf::open_regular(&path).ok()?;
+    let real = path.canonicalize().ok()?;
+    let header = header_of(headers, &handle, &md);
+    let fit = classify(header.as_ref(), file, md.len(), ram);
+    Some(Found {
+        id: new_id(),
+        label: label(shown),
+        source: Source::Ari,
+        path: real,
+        stamp: Stamp::of(&md),
+        bytes: md.len(),
+        reason: fit.err(),
+        ctx: fit.ok(),
+        quant: header.as_ref().and_then(Header::quant),
+        ollama: None,
+        shared: Some(Shared { file: file.to_string(), hub }),
     })
 }
 

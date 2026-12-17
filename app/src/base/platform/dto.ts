@@ -189,7 +189,7 @@ export interface LocalModelStatus {
 export interface LocalModelFoundEntry {
   id: string
   label: string
-  source: 'ollama' | 'lmstudio' | 'huggingface' | 'llamacpp' | 'picked'
+  source: 'ollama' | 'lmstudio' | 'huggingface' | 'llamacpp' | 'picked' | 'ari'
   bytes: number
   usable: boolean
   reason: null | 'not_gguf' | 'ollama_tensors' | 'projector' | 'adapter' | 'embedding' | 'split' | 'too_large' | 'no_template' | 'small_context'

@@ -690,6 +690,24 @@ impl LocalModel {
         let Some(ctx) = found.ctx.filter(|_| found.reason.is_none()) else {
             return Err(refused("UNUSABLE", "이 파일은 내장 모델로 쓸 수 없습니다."));
         };
+        if let Some(shared) = &found.shared {
+            let alias = selection::hub_alias(&shared.hub.repo, &shared.hub.sha256);
+            self.room_for(&alias)?;
+            return Ok(Selection {
+                kind: Kind::Hub,
+                alias,
+                label: found.label.clone(),
+                path: None,
+                file: Some(shared.file.clone()),
+                bytes: found.bytes,
+                ctx,
+                tools: None,
+                stamp: None,
+                hub: Some(shared.hub.clone()),
+                source: shared.hub.repo.clone(),
+                ollama: None,
+            });
+        }
         let alias = match &found.ollama {
             Some(o) => selection::ollama_alias(&o.name, &found.path),
             None => selection::found_alias(&found.path),
@@ -828,10 +846,18 @@ impl LocalModel {
     async fn rescan_in(&self, home: Option<std::path::PathBuf>, ram: u64) -> Result<found::FoundList, IpcError> {
         let mut headers = std::mem::take(&mut self.found().headers);
         let own = self.own_folders();
+        let layout = self.layout.clone();
+        let added: Vec<String> = self.chosen().models.iter().filter_map(|s| s.file.clone()).collect();
         let scanned = tokio::task::spawn_blocking(move || {
-            let entries = home
-                .map(|home| found::scan(&found::places(&home, &found::env()), &own, ram, &mut headers))
-                .unwrap_or_default();
+            // Other Ari apps' Hugging Face downloads first: no download to add them.
+            let mut entries: Vec<found::Found> = install::shared_by_others(&layout)
+                .into_iter()
+                .filter(|(file, _)| !added.contains(file))
+                .filter_map(|(file, s)| found::shared(&layout.models_dir(), &file, &s.label, s.hub, ram, &mut headers))
+                .collect();
+            if let Some(home) = home {
+                entries.extend(found::scan(&found::places(&home, &found::env()), &own, ram, &mut headers));
+            }
             (entries, headers)
         })
         .await;
@@ -1100,7 +1126,7 @@ impl LocalModel {
     /// costs no download.
     pub async fn reconcile(&self, ctx: &dyn RuntimeContext) -> Result<(), String> {
         let chosen = self.chosen().clone();
-        if let Err(e) = install::write_marker(&self.layout, &chosen.shared_files()) {
+        if let Err(e) = install::write_marker(&self.layout, &chosen.shared_files(), &chosen.shared_hub()) {
             eprintln!("[localmodel] {e}");
         }
         let own: Vec<&str> = chosen.models.iter().filter(|s| s.is_ours()).filter_map(|s| s.file.as_deref()).collect();
@@ -2167,7 +2193,7 @@ mod shared_tests {
         let dir = tempfile::tempdir().unwrap();
         let layout = Layout::in_dir(dir.path());
         let theirs = Layout::new(layout.shared_root().to_path_buf(), dir.path().join("deck"), "com.example.deck");
-        install::write_marker(&theirs, &["theirs.gguf"]).unwrap();
+        install::write_marker(&theirs, &["theirs.gguf"], &[]).unwrap();
         std::fs::create_dir_all(layout.models_dir()).unwrap();
         for name in [MODELS[1].file, "theirs.gguf", "orphan.gguf"] {
             std::fs::write(layout.models_dir().join(name), "m").unwrap();
@@ -2185,6 +2211,54 @@ mod shared_tests {
         assert!(marker.contains(MODELS[1].file) && !marker.contains("theirs.gguf"), "{marker}");
         let list = runners::load(&ctx).await.unwrap();
         assert!(matches!(&list[..], [Runner::Http(h)] if h.models == [MODELS[1].id]));
+    }
+
+    /// A Hugging Face file another Ari app downloaded is listed by the scan as that app named it
+    /// and added as the same shared file (a hub model, no download), which this app's marker then
+    /// names too; a marker entry whose file is not in place lists nothing.
+    #[tokio::test]
+    async fn another_apps_hub_download_is_found_and_added_as_the_same_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let layout = Layout::in_dir(dir.path());
+        let theirs = Layout::new(layout.shared_root().to_path_buf(), dir.path().join("deck"), "com.example.deck");
+        let sha = "ab".repeat(32);
+        let file = selection::hub_file(&sha);
+        let pin = HubPin { repo: "bartowski/Some-GGUF".into(), commit: "c".repeat(40), sha256: sha.clone(), license: "apache-2.0".into() };
+        std::fs::create_dir_all(layout.models_dir()).unwrap();
+        let body = gguf::tests::write_gguf(&gguf::tests::model_kvs(8192));
+        std::fs::write(layout.models_dir().join(&file), &body).unwrap();
+        let hub = |bytes: u64| Selection {
+            kind: Kind::Hub,
+            alias: selection::hub_alias(&pin.repo, &sha),
+            label: "Some Model".into(),
+            path: None,
+            file: Some(file.clone()),
+            bytes,
+            ctx: 8192,
+            tools: None,
+            stamp: None,
+            hub: Some(pin.clone()),
+            source: pin.repo.clone(),
+            ollama: None,
+        };
+        // Their marker says a size the file is not: nothing is listed.
+        selection::save(&theirs, &Chosen { models: vec![hub(body.len() as u64 + 1)], paused: None }).unwrap();
+        let state = LocalModel::new(layout);
+        let list = state.rescan_in(None, 16 << 30).await.unwrap();
+        assert!(list.entries.is_empty(), "{:?}", list.entries.iter().map(|e| &e.label).collect::<Vec<_>>());
+
+        selection::save(&theirs, &Chosen { models: vec![hub(body.len() as u64)], paused: None }).unwrap();
+        let list = state.rescan_in(None, 16 << 30).await.unwrap();
+        let [entry] = &list.entries[..] else { panic!("one entry: {:?}", list.entries.len()) };
+        assert_eq!((entry.label.as_str(), entry.source, entry.usable), ("Some Model", found::Source::Ari, true));
+        let added = state.candidate(&entry.id, &Machine { macos: true, arm64: true, windows: false, x64: false, ram: 16 << 30 }).unwrap();
+        assert_eq!((added.kind, added.file.as_deref(), added.hub.as_ref()), (Kind::Hub, Some(file.as_str()), Some(&pin)));
+        assert_eq!(added.alias, hub(0).alias, "the alias their app gives it");
+        state.update(|c| c.add(added)).unwrap();
+
+        let marker = std::fs::read_to_string(state.layout.shared_root().join("users").join("test.app.json")).unwrap();
+        assert!(marker.contains(&file) && marker.contains("bartowski/Some-GGUF"), "{marker}");
+        assert!(state.rescan_in(None, 16 << 30).await.unwrap().entries.is_empty(), "an added file is not listed again");
     }
 
     /// A paused download's file is named too, so no other app deletes it while it is fetched or

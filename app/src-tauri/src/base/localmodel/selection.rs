@@ -286,6 +286,15 @@ impl Chosen {
         let paused = self.paused.as_ref().map(|p| &p.target);
         self.models.iter().chain(paused).filter(|s| s.is_ours()).filter_map(|s| s.file.as_deref()).collect()
     }
+
+    /// What the marker says of the added Hugging Face files, for other Ari apps to add them too.
+    pub fn shared_hub(&self) -> Vec<(&str, install::SharedHub)> {
+        self.models
+            .iter()
+            .filter(|s| s.kind == Kind::Hub)
+            .filter_map(|s| Some((s.file.as_deref()?, install::SharedHub { label: s.label.clone(), bytes: s.bytes, hub: s.hub.clone()? })))
+            .collect()
+    }
 }
 
 #[derive(Serialize)]
@@ -409,7 +418,7 @@ pub fn save(layout: &Layout, chosen: &Chosen) -> Result<(), String> {
     }
     written.map_err(|e| format!("내장 모델의 상태를 저장하지 못했습니다: {e}"))?;
     // The marker follows the state; one that could not be written leaves the state as saved.
-    if let Err(e) = install::write_marker(layout, &chosen.shared_files()) {
+    if let Err(e) = install::write_marker(layout, &chosen.shared_files(), &chosen.shared_hub()) {
         eprintln!("[localmodel] {e}");
     }
     Ok(())
