@@ -2,7 +2,7 @@
   "name": "@ari/agent-client",
   "private": true,
   "version": "0.0.0",
-  "license": "SEE LICENSE IN ../../LICENSE",
+  "license": "Apache-2.0",
   "type": "module",
   "exports": {
     ".": "./src/index.ts",

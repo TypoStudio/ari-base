@@ -186,12 +186,12 @@ The `--platform windows` branch only builds and has never been run.
 
 ## 5. License and third-party notices
 
-This repository's license is the template's own license, version 1.0 (`LICENSE` at the root — derivative works may be sold freely, but selling the template itself or a mere reskin of it is forbidden). A release also contains other people's code besides this repository's, and most of those licenses (MIT, BSD, Apache-2.0 and so on) require
+This repository's license is the Apache License 2.0 (`LICENSE` at the root, with `NOTICE` — every distribution carries both). A release also contains other people's code besides this repository's, and most of those licenses (MIT, BSD, Apache-2.0 and so on) require
 the copyright and license notices to be included when distributing. What the scripts include now, and what they do not:
 
 | Release | Other people's code inside | Notices included now |
 |---|---|---|
-| Standalone package | The Node executable (V8, OpenSSL, ICU and others inside it), the npm dependencies bundled into `web/dist` (React, Astryx and others) | The Node distribution's `LICENSE` (`node/LICENSE` — it holds Node's and its inner third-party notices), the repository's `LICENSE` |
+| Standalone package | The Node executable (V8, OpenSSL, ICU and others inside it), the npm dependencies bundled into `web/dist` (React, Astryx and others) | The Node distribution's `LICENSE` (`node/LICENSE` — it holds Node's and its inner third-party notices), the repository's `LICENSE` and `NOTICE` |
 | App (`.app`, dmg) | Rust crates (Tauri and others), the npm dependencies bundled into the screens | None |
 | Screen bundle | The npm dependencies bundled into the screens | None |
 

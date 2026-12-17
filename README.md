@@ -100,8 +100,7 @@ If Ari Base helps you, you can support its development. 아리베이스가 도�
 
 ## License
 
-[Ari Base License 1.0](LICENSE). You may use, modify, and distribute Ari Base, and you may sell your own works built on it.
-You may not sell Ari Base itself, or a version of it with only cosmetic changes (name, branding, icons, configuration, the sample feature),
-as a paid product or service. This is a source-available license, not an OSI-approved open source license.
+[Apache License 2.0](LICENSE) ([NOTICE](NOTICE); Korean summary: [LICENSE.ko.md](LICENSE.ko.md)). You may use, modify, distribute and sell Ari Base and works built on it.
+Keep the license and the NOTICE file with every copy, and mark the files you changed. The license gives no right to use the Ari names or logos (section 6).
 
 Notices for third-party code shipped in releases: [release procedure §5](app/README-release.md#5-license-and-third-party-notices).

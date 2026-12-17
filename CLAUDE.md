@@ -141,7 +141,7 @@ They stay in the repository and are off in the default build. A module that is o
 
 - Order: the core → Ari Base → Ari Deck. App first (r9): the default app has no server and the sample lives inside the app.
 - The issue tracker repository is the root fork of Ari Base (r14).
-- License: Ari Base License 1.0 — MIT terms, except that Ari Base itself, or a copy changed only on the surface (name, brand, icon, settings, `brand.json`, sample), may not be sold. A derivative with its own features may be sold on any terms. Not OSI open source.
+- License: Apache License 2.0 since 2026-12-17 (owner) — `LICENSE` (the unchanged Apache text), `NOTICE` (copyright line), `LICENSE.ko.md` (a Korean summary, shown first in Settings › About). It replaced the Ari Base License 1.0 and its no-resale clause.
 - Windows x64 builds again (`scripts/tauri.mjs`, the app manifest linked in `build.rs`), but Windows is not a target.
 
 ## Starting-point code

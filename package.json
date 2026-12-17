@@ -1,7 +1,7 @@
 {
   "name": "@ari/workspace",
   "private": true,
-  "license": "SEE LICENSE IN LICENSE",
+  "license": "Apache-2.0",
   "workspaces": [
     "app",
     "web",

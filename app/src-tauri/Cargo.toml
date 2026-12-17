@@ -3,7 +3,7 @@ name = "ari-base-desktop"
 version = "0.3.3"
 description = "Desktop app template: app windows and a host for local AI agents"
 authors = ["TypoStudio"]
-license-file = "../../LICENSE"
+license = "Apache-2.0"
 edition = "2021"
 rust-version = "1.90"
 # The integration tests are listed below, not found one binary per file (see `[[test]]`).

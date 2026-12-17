@@ -1,7 +1,7 @@
 {
   "name": "@ari/web",
   "private": true,
-  "license": "SEE LICENSE IN ../LICENSE",
+  "license": "Apache-2.0",
   "version": "0.0.0",
   "type": "module",
   "description": "Web app: dashboard and conversations, served by server/. The example every fork starts from.",

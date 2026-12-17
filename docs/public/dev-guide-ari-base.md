@@ -1059,7 +1059,7 @@ CLAUDE.md
 ```
 
 - **Root files you rewrite** — `README.md`, `CLAUDE.md`, `.github/` — belong in the list, so upstream's edits to them stay out.
-- **Do not list `LICENSE`.** The license requires its notice in every copy. Keep upstream's file, and put the terms for your own code in a file of its own.
+- **Do not list `LICENSE` or `NOTICE`.** The Apache License 2.0 requires both in every copy (section 4). Keep upstream's files; put the terms for your own code in a file of its own, and add your own attribution lines to `NOTICE` below upstream's if you want.
 - **Do not list `app/src-tauri/Cargo.toml` or `app/src-tauri/tests/integration.rs`.** They carry upstream's build settings (§5.6). Merge `Cargo.toml` and resolve its conflicts by hand instead; keep your test files in `tests/integration/local.rs`, which upstream never changes. If you list either one anyway, `merge-upstream.sh` warns when upstream changed it and prints the `git diff` that shows how.
 - **`yarn.lock`**: after a merge that touched it (or any `package.json`), run `yarn install` and commit the lockfile it writes, rather than merging the lockfile by hand.
 
