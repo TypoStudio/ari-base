@@ -8,8 +8,9 @@
 //
 // One level for the whole app rather than one per window — the reason to zoom is eyesight, not
 // this particular window — and it is remembered across restarts in the same `zoom.json` the old
-// desktop used. It applies to the app's main windows — the feature's, agent, and with `servers` the shell's;
-// the settings, confirmation and log windows keep 100%.
+// desktop used. It applies to the feature's windows, the agent module's three (대화, 설정, 활동 로그 —
+// tabs of one window on macOS) and with `servers` the shell's; the confirmation window, the runner
+// guide and the chat keep 100%.
 
 use std::sync::Mutex;
 
@@ -105,7 +106,8 @@ pub fn restore(app: &tauri::AppHandle) {
 
 fn apply_all(app: &tauri::AppHandle) {
     for (label, window) in app.webview_windows() {
-        if super::is_main_window(&label) {
+        let zooms = super::app_windows::AppWindow::from_label(&label).is_some_and(|w| w.zooms());
+        if zooms || super::is_shell_window(&label) {
             apply(&window);
         }
     }

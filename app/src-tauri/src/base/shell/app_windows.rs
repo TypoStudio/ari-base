@@ -146,6 +146,14 @@ impl AppWindow {
     pub fn is_main(self) -> bool {
         matches!(self, AppWindow::App | AppWindow::Agent)
     }
+
+    /// The windows that take the app's one zoom level (`shell::zoom`): the feature's, and the agent
+    /// module's three — 대화, 설정, 활동 로그 are tabs of one window (macOS), and one tab must not read
+    /// at another size than the tab beside it. The runner guide and the chat keep 100%: each is a
+    /// small window sized to what it holds.
+    pub fn zooms(self) -> bool {
+        matches!(self, AppWindow::App | AppWindow::Agent | AppWindow::Settings | AppWindow::Logs)
+    }
 }
 
 /// The chat window's inner size, logical.
@@ -730,7 +738,7 @@ fn show(app: &AppHandle, window: AppWindow, label: &str, signal: Option<Signal>,
         }
     });
 
-    if window.is_main() {
+    if window.zooms() {
         super::zoom::apply(&built);
     }
     #[cfg(target_os = "macos")]
@@ -883,6 +891,17 @@ mod tests {
         }
     }
 
+    /// 대화, 설정 and 활동 로그 are tabs of one window: all three take the app's zoom with the feature's
+    /// window, though only two of them are main windows.
+    #[test]
+    fn the_agent_modules_tabs_zoom_together() {
+        for window in [AppWindow::App, AppWindow::Agent, AppWindow::Settings, AppWindow::Logs] {
+            assert!(window.zooms(), "{window:?}");
+        }
+        assert!(!AppWindow::Guide.zooms());
+        assert!(!AppWindow::Settings.is_main() && !AppWindow::Logs.is_main(), "zooming does not make them main");
+    }
+
     /// The chat window is one window of its own: its own page, never a tab or a main window, and not
     /// one `open_app_window` opens — only `open_chat_window` does.
     #[test]
@@ -891,6 +910,7 @@ mod tests {
         assert_eq!(AppWindow::Chat.page(), "chat.html");
         assert_eq!(AppWindow::from_label("chat"), Some(AppWindow::Chat));
         assert!(!AppWindow::Chat.is_main());
+        assert!(!AppWindow::Chat.zooms());
         let (size, min) = AppWindow::Chat.size();
         assert_eq!((size, min), ((420.0, 600.0), (340.0, 380.0)));
         assert!(AppWindow::from_label("chat-2").is_none());
