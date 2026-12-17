@@ -460,7 +460,8 @@ fn dedupe(mut repos: Vec<Repo>) -> Vec<Repo> {
 
 /// The model of `repo` from its detail: `Ok(None)` when it is not a chat model on its own (no
 /// `gguf` summary, no chat template, an architecture of [`gguf::NOT_CHAT_ARCHS`], a file under
-/// [`MIN_FILE_BYTES`], a context under `machine::MIN_CONTEXT`) or does not fit `ram`.
+/// [`MIN_FILE_BYTES`], a context under `machine::MIN_CONTEXT`) or no file of it fits `ram`; the
+/// file is the best of [`QUANTS`] that fits.
 fn model_of(repo: &Repo, detail: Detail, ram: u64) -> Result<Option<HubModel>, String> {
     if detail.sha.as_deref().is_some_and(|s| s != repo.commit) {
         return Err("another commit".into());
@@ -470,21 +471,29 @@ fn model_of(repo: &Repo, detail: Detail, ram: u64) -> Result<Option<HubModel>, S
     let Some(template) = template.filter(|_| detail.gguf.is_object() && !super::gguf::NOT_CHAT_ARCHS.contains(&arch.as_str())) else {
         return Ok(None);
     };
-    let (rank, file) = detail
-        .siblings
-        .iter()
-        .filter_map(|s| Some((file_rank(&s.rfilename)?, s)))
-        .min_by(|(ra, a), (rb, b)| ra.cmp(rb).then(a.size.unwrap_or(u64::MAX).cmp(&b.size.unwrap_or(u64::MAX))).then(a.rfilename.cmp(&b.rfilename)))
-        .ok_or("no file")?;
-    let (bytes, lfs) = file.size.zip(file.lfs.as_ref()).ok_or("no size")?;
-    if !(1..=MAX_FILE_BYTES).contains(&bytes) || lfs.size != bytes || !lower_hex(&lfs.sha256, 64) {
-        return Err("a size or hash out of shape".into());
-    }
+    let mut files: Vec<(usize, &Sibling)> = detail.siblings.iter().filter_map(|s| Some((file_rank(&s.rfilename)?, s))).collect();
+    files.sort_by(|(ra, a), (rb, b)| ra.cmp(rb).then(a.size.unwrap_or(u64::MAX).cmp(&b.size.unwrap_or(u64::MAX))).then(a.rfilename.cmp(&b.rfilename)));
+    // A file whose size and hash have the shape this module downloads against.
+    let shaped = |file: &Sibling| -> Option<(u64, String)> {
+        let (bytes, lfs) = file.size.zip(file.lfs.as_ref())?;
+        ((1..=MAX_FILE_BYTES).contains(&bytes) && lfs.size == bytes && lower_hex(&lfs.sha256, 64)).then(|| (bytes, lfs.sha256.clone()))
+    };
+    let first = files.first().ok_or("no file")?;
+    let (first_bytes, _) = shaped(first.1).ok_or("a size or hash out of shape")?;
     let model_ctx = detail.gguf.get("context_length").and_then(serde_json::Value::as_u64);
     let small_context = model_ctx.is_some_and(|c| c < machine::MIN_CONTEXT);
-    if bytes < MIN_FILE_BYTES || small_context || machine::fit_ctx(bytes, ram, model_ctx).is_none() {
+    if first_bytes < MIN_FILE_BYTES || small_context {
         return Ok(None);
     }
+    // The best quantisation that fits: when the first does not, a smaller 4-bit file of the same
+    // repository may.
+    let Some((rank, file, bytes, sha256)) = files
+        .iter()
+        .filter_map(|(rank, file)| shaped(file).map(|(bytes, sha)| (*rank, *file, bytes, sha)))
+        .find(|(_, _, bytes, _)| *bytes >= MIN_FILE_BYTES && machine::fit_ctx(*bytes, ram, model_ctx).is_some())
+    else {
+        return Ok(None);
+    };
     Ok(Some(HubModel {
         id: id_of(&repo.repo, &repo.commit, &file.rfilename),
         repo: repo.repo.clone(),
@@ -492,7 +501,7 @@ fn model_of(repo: &Repo, detail: Detail, ram: u64) -> Result<Option<HubModel>, S
         commit: repo.commit.clone(),
         file: file.rfilename.clone(),
         bytes,
-        sha256: lfs.sha256.clone(),
+        sha256,
         license: repo.license.clone(),
         label: label(&repo.name),
         updated: repo.updated.clone(),
@@ -788,6 +797,23 @@ mod tests {
         assert_eq!(split_repo("ggml-org/.x"), None);
     }
 
+    #[tokio::test]
+    async fn a_smaller_quantisation_is_taken_when_the_first_does_not_fit() {
+        let h = "e".repeat(64);
+        let routes = vec![
+            (list_path("ggml-org", None), ok(Value::Array(vec![item("ggml-org/Big-GGUF", &sha('a'), "2026-11-20T00:00:00.000Z", "text-generation", &[], &["b-Q4_K_M.gguf", "b-Q4_0.gguf"])]))),
+            (at("ggml-org/Big-GGUF", &sha('a')), ok(detail(&sha('a'), &[("b-Q4_K_M.gguf", json!(35 * GIB), json!(35 * GIB), &h), ("b-Q4_0.gguf", json!(30 * GIB), json!(30 * GIB), &h)], "x"))),
+        ];
+        let (base, _) = serve(routes).await;
+        let got = |ram: u64| {
+            let base = base.clone();
+            async move { fetch(&base, ram * GIB, None).await.models.iter().map(|m| (m.file.clone(), m.quant)).collect::<Vec<_>>() }
+        };
+        assert_eq!(got(64).await, [("b-Q4_K_M.gguf".to_string(), "Q4_K_M")]);
+        assert_eq!(got(48).await, [("b-Q4_0.gguf".to_string(), "Q4_0")], "35 GiB is over 48 GiB's share, 30 GiB is not");
+        assert!(got(32).await.is_empty());
+    }
+
     #[test]
     fn a_query_takes_only_a_url_safe_shape() {
         assert_eq!(query_of("  qwen3   4B "), Ok(Some("qwen3 4B".into())));
@@ -839,12 +865,15 @@ mod tests {
         let all = cache.list(32 * GIB).entries;
         assert!(all.iter().all(|e| e.bytes >= MIN_FILE_BYTES && !e.label.to_ascii_lowercase().contains("flux") && !e.label.contains("DSpark")), "no image or draft model");
 
-        let searched = fetch(API, 32 * GIB, Some("qwen3 4b")).await;
-        println!("\nsearch \"qwen3 4b\": {} calls, {} skipped, failure {:?}", searched.calls, searched.skipped, searched.failure);
+        let query = std::env::var("HUB_QUERY").unwrap_or_else(|_| "qwen3 4b".into());
+        let ram = std::env::var("HUB_RAM_GIB").ok().and_then(|g| g.parse().ok()).unwrap_or(32) * GIB;
+        let searched = fetch(API, ram, Some(&query)).await;
+        println!("\nsearch {query:?} at {} GiB: {} calls, {} skipped, failure {:?}", ram / GIB, searched.calls, searched.skipped, searched.failure);
         for m in &searched.models {
             println!("  {:<44} {:<18} {:>6.2} GiB {:<10}", m.label, m.publisher, m.bytes as f64 / GIB as f64, m.quant);
         }
         assert!(searched.failure.is_none() && searched.calls <= SEARCH_CALLS);
-        assert!(searched.models.iter().all(|m| m.label.to_ascii_lowercase().contains("qwen")), "only what matches");
+        let first = query.split(' ').next().unwrap_or("").to_ascii_lowercase();
+        assert!(searched.models.iter().all(|m| m.label.to_ascii_lowercase().contains(&first)), "only what matches");
     }
 }
