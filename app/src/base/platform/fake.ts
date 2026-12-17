@@ -139,7 +139,7 @@ export function createFakeApi(
     reason: null,
     ramBytes: 16 * gib,
     freeDiskBytes: 200 * gib,
-    engine: { tag: 'b12844', license: 'MIT', installed: state === 'ready' || state === 'running' || state === 'error' },
+    engine: { tag: 'b13409', license: 'MIT', installed: state === 'ready' || state === 'running' || state === 'error' },
     mlxEngine: { tag: 'ollama-v0.40.21', license: 'MIT', installed: false },
     models: localModelModels,
     selected: null,

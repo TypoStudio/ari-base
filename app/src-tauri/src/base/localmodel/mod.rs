@@ -329,6 +329,7 @@ impl LocalModel {
     /// Where `sel`'s server answers — started, after room is made for it, when it does not run —
     /// with the name requests give the model.
     async fn ensure(&self, sel: &Selection) -> Result<Endpoint, String> {
+        self.engine_for(sel).await?;
         let spec = self.spec(sel).await?;
         let server = self.slot(sel);
         let running = server.state() == State::Running;
@@ -340,6 +341,30 @@ impl LocalModel {
         up.model.get_or_insert_with(|| sel.alias.clone());
         self.learn(&sel.alias);
         Ok(up)
+    }
+
+    /// Fetches `sel`'s engine when it is not in place: after an update pins a newer llama.cpp, the
+    /// models added before run on it from their next turn, with no step of the user's.
+    async fn engine_for(&self, sel: &Selection) -> Result<(), String> {
+        let Some(engine) = catalog::engine(sel.engine()) else { return Ok(()) };
+        if self.layout.engine_installed_of(engine) {
+            return Ok(());
+        }
+        let _one = self.starting.lock().await;
+        if self.layout.engine_installed_of(engine) {
+            return Ok(());
+        }
+        eprintln!("[localmodel] 엔진 {} 을 받습니다", engine.tag);
+        let client = crate::download::client().map_err(|e| format!("엔진을 받지 못했습니다: {e}"))?;
+        let cancel = AtomicBool::new(false);
+        match install::engine(&client, engine, &engine.pin(), &self.layout, &cancel, &mut |_, _, _| {}).await {
+            Ok(()) => Ok(()),
+            Err(InstallError::Failed(message)) => {
+                eprintln!("[localmodel] 엔진 {} 을 받지 못했습니다: {message}", engine.tag);
+                Err(format!("엔진을 받지 못했습니다: {message}"))
+            }
+            Err(InstallError::Cancelled) => Err("엔진 받기가 멈췄습니다".into()),
+        }
     }
 
     /// The added model `model` names, else the default: a conversation that names a model since
@@ -1189,7 +1214,7 @@ mod tests {
         assert_eq!(status["phase"], serde_json::json!({ "state": "absent" }));
         assert_eq!(status["selected"], serde_json::Value::Null);
         assert!(status.get("installed").is_none(), "the field is gone");
-        assert_eq!(status["engine"], serde_json::json!({ "tag": "b12844", "license": "MIT", "installed": false }));
+        assert_eq!(status["engine"], serde_json::json!({ "tag": "b13409", "license": "MIT", "installed": false }));
         assert!(status["freeDiskBytes"].as_u64().is_some_and(|b| b > 0));
         let models = status["models"].as_array().unwrap();
         assert_eq!(models.len(), MODELS.len());
@@ -2028,7 +2053,7 @@ mod tests {
     }
 
     /// By hand, against the real engine and a real model, run as a picked file:
-    /// `ARI_MODULES=localmodel ARI_LOCALMODEL_GGUF=/path/to.gguf ARI_LOCALMODEL_ENGINE_DIR=/path/to/llama-b12844
+    /// `ARI_MODULES=localmodel ARI_LOCALMODEL_GGUF=/path/to.gguf ARI_LOCALMODEL_ENGINE_DIR=/path/to/llama-b13409
     /// cargo test --features localmodel --lib localmodel::tests::a_found_file_runs_in_place -- --ignored --nocapture`.
     #[tokio::test]
     #[ignore]

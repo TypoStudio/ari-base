@@ -819,16 +819,16 @@ mod tests {
         builder.into_inner().unwrap().finish().unwrap()
     }
 
-    const TOP: &str = "llama-b12844";
+    const TOP: &str = "llama-b13409";
 
     #[cfg_attr(windows, allow(dead_code))]
     fn good_tar() -> Vec<u8> {
         tar_gz(&[
-            Item::Dir("llama-b12844/"),
-            Item::File("llama-b12844/llama-server", b"#!/bin/sh\n", 0o755),
-            Item::File("llama-b12844/libllama.1.1.0.dylib", b"lib", 0o644),
-            Item::Link("llama-b12844/libllama.1.dylib", "libllama.1.1.0.dylib"),
-            Item::File("llama-b12844/LICENSE", b"MIT License", 0o644),
+            Item::Dir("llama-b13409/"),
+            Item::File("llama-b13409/llama-server", b"#!/bin/sh\n", 0o755),
+            Item::File("llama-b13409/libllama.1.1.0.dylib", b"lib", 0o644),
+            Item::Link("llama-b13409/libllama.1.dylib", "libllama.1.1.0.dylib"),
+            Item::File("llama-b13409/LICENSE", b"MIT License", 0o644),
         ])
     }
 
@@ -853,7 +853,7 @@ mod tests {
     /// An archive with no engine binary in it.
     #[cfg(not(windows))]
     fn without_the_engine() -> Vec<u8> {
-        tar_gz(&[Item::File("llama-b12844/LICENSE", b"MIT", 0o644)])
+        tar_gz(&[Item::File("llama-b13409/LICENSE", b"MIT", 0o644)])
     }
 
     #[cfg(windows)]
@@ -959,22 +959,22 @@ mod tests {
     #[test]
     fn every_shape_outside_the_rules_is_refused() {
         let cases: Vec<(&str, Vec<u8>)> = vec![
-            ("absolute", tar_gz(&[Item::File("/tmp/llama-b12844/x", b"x", 0o644)])),
-            ("dot-dot", tar_gz(&[Item::File("llama-b12844/../x", b"x", 0o644)])),
+            ("absolute", tar_gz(&[Item::File("/tmp/llama-b13409/x", b"x", 0o644)])),
+            ("dot-dot", tar_gz(&[Item::File("llama-b13409/../x", b"x", 0o644)])),
             ("another top", tar_gz(&[Item::File("other/x", b"x", 0o644)])),
-            ("escaping link", tar_gz(&[Item::Link("llama-b12844/x", "../../etc/passwd")])),
-            ("absolute link", tar_gz(&[Item::Link("llama-b12844/x", "/etc/passwd")])),
-            ("link into a folder", tar_gz(&[Item::Link("llama-b12844/x", "sub/y")])),
-            ("link to the parent", tar_gz(&[Item::Link("llama-b12844/x", "..")])),
-            ("hard link", tar_gz(&[Item::File("llama-b12844/a", b"x", 0o644), Item::Hard("llama-b12844/b", "llama-b12844/a")])),
-            ("a name twice", tar_gz(&[Item::Link("llama-b12844/a", "b"), Item::File("llama-b12844/a", b"x", 0o644)])),
+            ("escaping link", tar_gz(&[Item::Link("llama-b13409/x", "../../etc/passwd")])),
+            ("absolute link", tar_gz(&[Item::Link("llama-b13409/x", "/etc/passwd")])),
+            ("link into a folder", tar_gz(&[Item::Link("llama-b13409/x", "sub/y")])),
+            ("link to the parent", tar_gz(&[Item::Link("llama-b13409/x", "..")])),
+            ("hard link", tar_gz(&[Item::File("llama-b13409/a", b"x", 0o644), Item::Hard("llama-b13409/b", "llama-b13409/a")])),
+            ("a name twice", tar_gz(&[Item::Link("llama-b13409/a", "b"), Item::File("llama-b13409/a", b"x", 0o644)])),
         ];
         for (what, bytes) in cases {
             let dir = tempfile::tempdir().unwrap();
             let into = dir.path().join("into");
             fs::create_dir(&into).unwrap();
             assert!(unpack(&write(dir.path(), &bytes), &into, TOP, false, 1 << 20).is_err(), "{what}");
-            assert!(!dir.path().join("x").exists() && !Path::new("/tmp/llama-b12844/x").exists(), "{what}");
+            assert!(!dir.path().join("x").exists() && !Path::new("/tmp/llama-b13409/x").exists(), "{what}");
         }
     }
 
@@ -982,7 +982,7 @@ mod tests {
     fn more_than_the_cap_is_refused() {
         let dir = tempfile::tempdir().unwrap();
         let big = vec![0u8; 4096];
-        let archive = tar_gz(&[Item::File("llama-b12844/a", &big, 0o644), Item::File("llama-b12844/b", &big, 0o644)]);
+        let archive = tar_gz(&[Item::File("llama-b13409/a", &big, 0o644), Item::File("llama-b13409/b", &big, 0o644)]);
         let into = dir.path().join("into");
         fs::create_dir(&into).unwrap();
         let err = unpack(&write(dir.path(), &archive), &into, TOP, false, 6000).unwrap_err();

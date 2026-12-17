@@ -1,7 +1,7 @@
 //! What the app downloads — two engines and four models — with every address, size and SHA-256
 //! pinned here and nowhere else.
 //!
-//! The engine is llama.cpp release `b12844` (MIT): its macOS arm64 build, or on Windows x64 its Vulkan
+//! The engine is llama.cpp release `b13409` (MIT): its macOS arm64 build, or on Windows x64 its Vulkan
 //! build, which offloads to any GPU with a Vulkan driver and runs on the CPU otherwise. On a Mac with
 //! Apple Silicon a second engine, [`MLX_ENGINE`], runs the models Ollama keeps for its MLX runner
 //! (safetensors, one tensor a file), which llama.cpp cannot read: Ollama's own macOS release (MIT; MLX
@@ -85,13 +85,13 @@ const LLAMA_LICENSE: &str = include_str!("llama-cpp-LICENSE");
 #[cfg(not(windows))]
 pub const ENGINE: Engine = Engine {
     kind: EngineKind::Llama,
-    tag: "b12844",
-    dir: "llama-b12844",
+    tag: "b13409",
+    dir: "llama-b13409",
     packing: Packing::TarGz,
     binary: "llama-server",
-    url: "https://github.com/ggml-org/llama.cpp/releases/download/b12844/llama-b12844-bin-macos-arm64.tar.gz",
-    bytes: 16_960_994,
-    sha256: "755d6a9a449aa6463641030a78b1f2be038a02688ac343f4637188f263738cae",
+    url: "https://github.com/ggml-org/llama.cpp/releases/download/b13409/llama-b13409-bin-macos-arm64.tar.gz",
+    bytes: 17_717_636,
+    sha256: "4f5254758a8109fe0fcd475e79ed8dfcef27e6823d1d0ded226cf460cbdc265e",
     license: "MIT",
     license_text: LLAMA_LICENSE,
     max_unpacked: 512 << 20,
@@ -103,13 +103,13 @@ pub const ENGINE: Engine = Engine {
 #[cfg(windows)]
 pub const ENGINE: Engine = Engine {
     kind: EngineKind::Llama,
-    tag: "b12844",
-    dir: "llama-b12844",
+    tag: "b13409",
+    dir: "llama-b13409",
     packing: Packing::Zip,
     binary: "llama-server.exe",
-    url: "https://github.com/ggml-org/llama.cpp/releases/download/b12844/llama-b12844-bin-win-vulkan-x64.zip",
-    bytes: 39_399_634,
-    sha256: "d8d16d9d2ab25972aaf0f5d71303b85e834ed3f5065c0bf62a9f546ff3102285",
+    url: "https://github.com/ggml-org/llama.cpp/releases/download/b13409/llama-b13409-bin-win-vulkan-x64.zip",
+    bytes: 30_858_482,
+    sha256: "11a99e65b80cf62eb4b69574a8a4c3314207a63f327ffa1cf2864c1224dae624",
     license: "MIT",
     license_text: LLAMA_LICENSE,
     max_unpacked: 512 << 20,

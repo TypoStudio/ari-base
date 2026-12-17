@@ -561,6 +561,9 @@ impl Supervisor {
             return stopped();
         }
         inner.state = State::Failed(message.clone());
+        drop(inner);
+        // The activity log is stderr's: a failed start shows there with what the server said.
+        eprintln!("[localmodel] {} 모델 서버를 띄우지 못했습니다: {message}", spec.alias);
         Err(message)
     }
 
@@ -866,8 +869,11 @@ impl Supervisor {
                 inner.last_crash = Some(Instant::now());
                 drop(inner);
                 let next = if again {
-                    State::Failed(self.with_tail("서버가 1 분 안에 두 번 예기치 않게 종료되었습니다"))
+                    let message = self.with_tail("서버가 1 분 안에 두 번 예기치 않게 종료되었습니다");
+                    eprintln!("[localmodel] 모델 서버가 멈췄습니다: {message}");
+                    State::Failed(message)
                 } else {
+                    eprintln!("[localmodel] 모델 서버가 예기치 않게 종료되어 다음 요청에서 다시 띄웁니다");
                     State::Crashed
                 };
                 self.lock().state = next;
@@ -1638,7 +1644,7 @@ int main(int argc, char **argv) {
     }
 
     /// By hand, against the real engine and a real model:
-    /// `ARI_MODULES=localmodel ARI_LOCALMODEL_GGUF=/path/to.gguf ARI_LOCALMODEL_ENGINE_DIR=/path/to/llama-b12844
+    /// `ARI_MODULES=localmodel ARI_LOCALMODEL_GGUF=/path/to.gguf ARI_LOCALMODEL_ENGINE_DIR=/path/to/llama-b13409
     /// cargo test --features localmodel --lib localmodel::server::tests::a_real_engine_answers_a_streamed_turn_with_a_tool
     /// -- --ignored --nocapture`. `ARI_LOCALMODEL_ID` names the catalog entry (default `gemma-4-e2b`).
     #[tokio::test]
@@ -1956,7 +1962,7 @@ mod windows_tests {
     }
 
     /// By hand, with a real engine and model:
-    /// `ARI_MODULES=localmodel ARI_LOCALMODEL_GGUF=C:\path\to.gguf ARI_LOCALMODEL_ENGINE_DIR=C:\path\to\llama-b12844
+    /// `ARI_MODULES=localmodel ARI_LOCALMODEL_GGUF=C:\path\to.gguf ARI_LOCALMODEL_ENGINE_DIR=C:\path\to\llama-b13409
     /// cargo test --features localmodel --lib localmodel::server::windows_tests -- --ignored --nocapture`.
     #[tokio::test]
     #[ignore]
