@@ -176,7 +176,7 @@ const PROMPT_CACHE: &str = "prompt-cache";
 /// Beside it: the model file, context and KV type it was written for.
 const PROMPT_CACHE_STAMP: &str = "prompt-cache.stamp";
 /// Its size limit in MiB, a model each; the oldest files go first. A prompt's state is large — on
-/// a 26B model with the 8-bit cache, about 200 KiB a token — so this holds a few long conversations.
+/// a 26B model with the 8-bit cache, about 370 MiB for 4,800 tokens — so this holds a few dozen conversations.
 const PROMPT_CACHE_MAX_MIB: u32 = 8192;
 /// How long a stopped server may take to end by itself: `llama-server` asked to end (SIGTERM) saves
 /// the prompts in its RAM cache to the disk cache first, which a kill would lose. Then it is killed.

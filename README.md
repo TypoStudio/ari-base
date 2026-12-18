@@ -47,6 +47,15 @@ when you run the app are at the top of that guide.
 
 Linux is not a target. Its conditional code is still there, but it has not been built.
 
+## Built-in model
+
+A local model that runs only on this computer is in every build (`localmodel`: llama.cpp `b13409`; on Apple silicon also an MLX engine for Ollama models).
+
+- **Download in place, or use what is already here**: pinned models, a fitting list from Hugging Face, or models found from Ollama, LM Studio and the Hugging Face cache. Model files are shared by every Ari app on the computer.
+- **Several models at once**, each in its own sandboxed server, within a RAM budget.
+- **8-bit KV cache**: about half the memory for the same context. A model or device that cannot use it starts with the 16-bit cache.
+- **Disk prompt cache**: a conversation taken up again, after a restart too, loads its saved state instead of reading its history through. On a 26B model on an M5 Pro, a 4,800-token conversation started answering in 0.46 s instead of 4.7 s. On Windows only prompts already dropped from RAM are kept across a restart.
+
 ## Prerequisites
 
 - macOS with the Xcode command line tools, or Windows x64 with the Microsoft C++ build tools and WebView2
