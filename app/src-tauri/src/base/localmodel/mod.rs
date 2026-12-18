@@ -1736,6 +1736,8 @@ mod tests {
             tools: vec![],
             choice: ToolChoice::Auto,
             max_output_tokens: 64,
+            pictures: Vec::new(),
+            result_pictures: Vec::new(),
         };
         let reply = providers::complete(&record, &req, &crate::runtime::cancel::Cancel::new()).await.unwrap();
         assert_eq!(reply.text, "네.");
@@ -2681,6 +2683,7 @@ mod tests {
             tools,
             choice: ToolChoice::Auto,
             max_output_tokens: 256,
+            pictures: Vec::new(),
         };
         let reply = providers::complete(&record, &ask(&selected.alias, vec![tool]), &crate::runtime::cancel::Cancel::new()).await.expect("a reply");
         println!("tool turn: text {:?} calls {:?}", reply.text, reply.calls);

@@ -259,6 +259,8 @@ mod tests {
             tools: vec![],
             choice: ToolChoice::Auto,
             max_output_tokens: 64,
+            pictures: Vec::new(),
+            result_pictures: Vec::new(),
         }
     }
 

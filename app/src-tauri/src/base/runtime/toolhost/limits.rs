@@ -114,7 +114,7 @@ impl Refusal {
     }
 
     pub(crate) fn outcome(&self) -> ToolOutcome {
-        ToolOutcome { ok: false, text: self.text(), truncated: false }
+        ToolOutcome { ok: false, text: self.text(), truncated: false, pictures: Vec::new() }
     }
 }
 
@@ -157,7 +157,7 @@ pub(crate) fn clip(text: &str, bytes: usize) -> (String, bool) {
 /// Gate step 9: what the model receives of a host's answer.
 pub(crate) fn bound_result(ok: bool, text: &str) -> ToolOutcome {
     let (text, truncated) = clip(text, RESULT_BYTES);
-    ToolOutcome { ok, text, truncated }
+    ToolOutcome { ok, text, truncated, pictures: Vec::new() }
 }
 
 /// Why a turn's budget is spent. Once it is, the loop makes one closing request without tools.
@@ -403,7 +403,7 @@ mod tests {
     #[test]
     fn a_result_is_cut_to_64_kib_on_a_character_boundary() {
         let small = bound_result(true, "ok");
-        assert_eq!(small, ToolOutcome { ok: true, text: "ok".into(), truncated: false });
+        assert_eq!(small, ToolOutcome { ok: true, text: "ok".into(), truncated: false, pictures: Vec::new() });
         let big = bound_result(true, &"가".repeat(40_000)); // 120,000 bytes
         assert!(big.truncated && big.text.len() <= RESULT_BYTES && big.text.len() > RESULT_BYTES - 3);
         assert!(big.text.chars().all(|c| c == '가'));

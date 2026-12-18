@@ -579,6 +579,8 @@ fn history() -> ModelRequest {
         tools: tools(),
         choice: ToolChoice::Auto,
         max_output_tokens: 8192,
+        pictures: Vec::new(),
+        result_pictures: Vec::new(),
     }
 }
 

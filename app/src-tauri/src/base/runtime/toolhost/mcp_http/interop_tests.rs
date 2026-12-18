@@ -46,6 +46,7 @@ async fn official_sdk_uses_the_pure_handler_in_both_protocol_eras() {
                     }
                     .into(),
                     truncated: false,
+                    pictures: Vec::new(),
                 }
             })
         }

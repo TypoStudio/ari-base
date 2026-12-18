@@ -47,8 +47,16 @@ pub(super) fn body(req: &ModelRequest, include_usage: bool) -> Value {
     if let Some(system) = req.system.as_deref().filter(|s| !s.is_empty()) {
         messages.push(json!({ "role": "system", "content": system }));
     }
-    for m in &req.messages {
+    let with_pictures = super::picture_message(&req.messages).filter(|_| !req.pictures.is_empty());
+    let with_result_pictures = super::result_picture_message(&req.messages).filter(|_| !req.result_pictures.is_empty());
+    for (i, m) in req.messages.iter().enumerate() {
         match m {
+            // The turn's pictures as `image_url` parts ahead of its prompt's text.
+            Message::User(text) if Some(i) == with_pictures => {
+                let mut content: Vec<Value> = req.pictures.iter().map(|p| p.openai_part()).collect();
+                content.push(json!({ "type": "text", "text": text }));
+                messages.push(json!({ "role": "user", "content": content }));
+            }
             Message::User(text) => messages.push(json!({ "role": "user", "content": text })),
             Message::Assistant { text, calls } => {
                 let mut message = json!({ "role": "assistant", "content": text });
@@ -63,9 +71,18 @@ pub(super) fn body(req: &ModelRequest, include_usage: bool) -> Value {
                 }
                 messages.push(message);
             }
-            Message::ToolResults(results) => messages.extend(
-                results.iter().map(|r| json!({ "role": "tool", "tool_call_id": r.call_id, "content": r.flagged_text() })),
-            ),
+            Message::ToolResults(results) => {
+                messages.extend(
+                    results.iter().map(|r| json!({ "role": "tool", "tool_call_id": r.call_id, "content": r.flagged_text() })),
+                );
+                // A `tool` message holds text only: the step's pictures follow the results as one
+                // user message of `image_url` parts under a fixed line.
+                if Some(i) == with_result_pictures {
+                    let mut content = vec![json!({ "type": "text", "text": super::RESULT_PICTURES_TEXT })];
+                    content.extend(req.result_pictures.iter().map(|p| p.picture.openai_part()));
+                    messages.push(json!({ "role": "user", "content": content }));
+                }
+            }
         }
     }
     let mut body = json!({ "model": req.model, "messages": messages, "stream": true, "max_tokens": req.max_output_tokens });

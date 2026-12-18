@@ -31,6 +31,7 @@ impl LaunchGate for Gate {
                 ok: false,
                 text: "The user did not allow this call.".into(),
                 truncated: false,
+                pictures: Vec::new(),
             }
         })
     }
@@ -527,6 +528,7 @@ async fn a_waiting_gate_is_not_bypassed_and_dropping_the_handler_drops_its_waite
                     ok: true,
                     text: "approved".into(),
                     truncated: false,
+                    pictures: Vec::new(),
                 }
             })
         }
@@ -564,4 +566,35 @@ async fn a_waiting_gate_is_not_bypassed_and_dropping_the_handler_drops_its_waite
             .is_err()
     );
     assert_eq!(gate.dropped.load(Ordering::SeqCst), 2);
+}
+
+/// A result's pictures follow its text as MCP image content — base64 and the media type its bytes
+/// say; a result without pictures is the one text item it always was.
+#[tokio::test]
+async fn a_results_pictures_follow_its_text_as_image_content() {
+    struct Pictured;
+    impl LaunchGate for Pictured {
+        fn list(&self) -> BoxFuture<'_, Vec<ToolSpec>> {
+            Box::pin(async { vec![] })
+        }
+        fn call<'a>(&'a self, name: &'a str, _: Value) -> BoxFuture<'a, ToolOutcome> {
+            Box::pin(async move {
+                let mut outcome = ToolOutcome::plain(true, "shown");
+                if name == "show" {
+                    outcome.pictures.push(crate::runtime::pictures::tool_picture(&crate::runtime::pictures::png(8, 6)).unwrap());
+                }
+                outcome
+            })
+        }
+    }
+    let reply = handler::handle(request("tools/call", json!({"name":"show"})), ProtocolHeaders::default(), &Pictured).await;
+    let content = reply.json.unwrap()["result"]["content"].clone();
+    let picture = crate::runtime::pictures::tool_picture(&crate::runtime::pictures::png(8, 6)).unwrap();
+    assert_eq!(
+        content,
+        json!([{"type":"text","text":"shown"}, {"type":"image","data":picture.data,"mimeType":"image/png"}])
+    );
+    // Negative control: no pictures, one text item.
+    let plain = handler::handle(request("tools/call", json!({"name":"other"})), ProtocolHeaders::default(), &Pictured).await;
+    assert_eq!(plain.json.unwrap()["result"]["content"], json!([{"type":"text","text":"shown"}]));
 }

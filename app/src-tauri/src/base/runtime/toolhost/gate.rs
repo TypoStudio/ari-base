@@ -279,6 +279,13 @@ impl ToolGate {
                 }
                 let mut bounded = limits::bound_result(outcome.ok, &outcome.text);
                 bounded.truncated |= outcome.truncated;
+                // Its pictures, checked again from their bytes: at most two, PNG or JPEG, within
+                // the size caps; a line says what was left out.
+                let (pictures, left_out) = crate::runtime::pictures::bound_tool_pictures(outcome.pictures);
+                bounded.pictures = pictures;
+                if let Some(line) = left_out {
+                    bounded.text = if bounded.text.is_empty() { line } else { format!("{}\n{line}", bounded.text) };
+                }
                 bounded
             }
         }
@@ -572,7 +579,7 @@ fn host_failed(error: &ToolError) -> ToolOutcome {
         ToolError::Timeout => "it did not answer in time",
         ToolError::Protocol(_) => "the tool server's answer could not be read",
     };
-    ToolOutcome { ok: false, text: format!("The tool could not be run: {why}."), truncated: false }
+    ToolOutcome { ok: false, text: format!("The tool could not be run: {why}."), truncated: false, pictures: Vec::new() }
 }
 
 /// The prompt's body (plan §1.5): one `key: value` line for **every** top-level argument — a
@@ -1088,6 +1095,23 @@ mod tests {
         assert!(f.pending(BUNDLED_ORIGIN).is_empty(), "no prompt raised");
     }
 
+    /// Step 9 for pictures: a host's pictures reach the caller checked from their bytes, at most two,
+    /// with a line for what was left out; a refusal carries none.
+    #[tokio::test]
+    async fn a_hosts_pictures_are_checked_and_capped() {
+        let f = fixture(BUNDLED_ORIGIN, "default");
+        let picture = crate::runtime::pictures::tool_picture(&crate::runtime::pictures::png(32, 20)).unwrap();
+        let mut answer = ToolOutcome::plain(true, "drawn");
+        answer.pictures = vec![picture.clone(), picture.clone(), picture.clone()];
+        f.host.script("list_items", Script::Answer(Ok(answer)));
+        let out = f.call_now(BUNDLED_ORIGIN, "list_items", json!({})).await;
+        assert_eq!(out.pictures, vec![picture.clone(), picture.clone()]);
+        assert!(out.text.starts_with("drawn\n[1 picture(s) from this tool were left out"), "{}", out.text);
+        // Negative control: a refused call has no pictures.
+        let refused = f.call_now(BUNDLED_ORIGIN, "no_such_tool", json!({})).await;
+        assert!(!refused.ok && refused.pictures.is_empty());
+    }
+
     /// Rule 2. Each limit is a bounded refusal, not a hang or a flood.
     #[tokio::test]
     async fn the_caps_hold() {
@@ -1096,7 +1120,7 @@ mod tests {
         assert_eq!(big.text, "Arguments must be one JSON object under 64 KiB.");
 
         // A result over 64 KiB reaches the model cut, and says so.
-        f.host.script("list_items", Script::Answer(Ok(ToolOutcome { ok: true, text: "y".repeat(100 * 1024), truncated: false })));
+        f.host.script("list_items", Script::Answer(Ok(ToolOutcome { ok: true, text: "y".repeat(100 * 1024), truncated: false, pictures: Vec::new() })));
         let long = f.call_now(BUNDLED_ORIGIN, "list_items", json!({})).await;
         assert!(long.truncated && long.text.len() == limits::RESULT_BYTES);
 
@@ -1106,7 +1130,7 @@ mod tests {
         slow.timeout = Duration::from_millis(300);
         f.host.set_tools(vec![slow, FakeToolHost::tool("list_items", false, quiet)]);
         f.host.script("slow", Script::Hang);
-        f.host.script("list_items", Script::Answer(Ok(ToolOutcome { ok: true, text: "ok".into(), truncated: false })));
+        f.host.script("list_items", Script::Answer(Ok(ToolOutcome { ok: true, text: "ok".into(), truncated: false, pictures: Vec::new() })));
         let hanging: Vec<_> = (0..4).map(|_| f.call(BUNDLED_ORIGIN, "slow", json!({}), Cancel::new())).collect();
         tokio::time::sleep(Duration::from_millis(100)).await;
         assert_eq!(f.call_now(BUNDLED_ORIGIN, "list_items", json!({})).await.text, "Too many tool calls.");

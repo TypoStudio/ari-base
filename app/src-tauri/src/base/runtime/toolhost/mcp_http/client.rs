@@ -136,6 +136,7 @@ impl McpHttpHost {
                         .take(400)
                         .collect(),
                         truncated: false,
+                        pictures: Vec::new(),
                     });
                 }
             }
@@ -392,5 +393,6 @@ pub(super) fn project_outcome(result: Value) -> Result<ToolOutcome, ToolError> {
         ok: result["isError"] != true,
         text: text.join("\n"),
         truncated: false,
+        pictures: Vec::new(),
     })
 }

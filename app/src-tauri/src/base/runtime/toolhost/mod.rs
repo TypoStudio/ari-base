@@ -230,7 +230,7 @@ mod fake {
                 match script {
                     Some(Script::Answer(answer)) => answer,
                     Some(Script::Hang) => std::future::pending().await,
-                    None => Ok(ToolOutcome { ok: true, text: format!("{}: done", name.as_str()), truncated: false }),
+                    None => Ok(ToolOutcome { ok: true, text: format!("{}: done", name.as_str()), truncated: false, pictures: Vec::new() }),
                 }
             })
         }

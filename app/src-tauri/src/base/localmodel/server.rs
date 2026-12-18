@@ -1927,6 +1927,8 @@ int main(int argc, char **argv) {
             tools: vec![tool],
             choice: ToolChoice::Auto,
             max_output_tokens: 512,
+            pictures: Vec::new(),
+            result_pictures: Vec::new(),
         };
         let reply = providers::complete(&record, &req, &crate::runtime::cancel::Cancel::new()).await;
         sup.stop().await;
