@@ -255,6 +255,7 @@ pub struct PausedView {
 }
 
 /// One file a job fetches, owned so the job's task can hold it.
+#[derive(Debug)]
 pub struct Fetch {
     url: String,
     bytes: u64,
