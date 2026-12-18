@@ -13,7 +13,7 @@
 //!
 //! The launch runs in a task of its own, so a turn that gives up waiting (a cancel) leaves it to
 //! finish; whoever asks meanwhile waits for the same launch. The child leads its own process group,
-//! and a stop kills the group. A start waits for `/health` to answer 200 (120 s; at once if the
+//! and a stop asks the group to end (SIGTERM) and kills it after `GRACE`. A start waits for `/health` to answer 200 (120 s; at once if the
 //! child exits). A server that exits while running is `Crashed`, and the next `ensure` starts it
 //! again; a second exit within 60 s is `Failed` until the user acts (`stop`). A stop — or a
 //! [`Block`] while the module swaps or removes the model — also ends a launch under way, whenever
@@ -175,8 +175,12 @@ const NO_QUANTIZED_KV: [&str; 2] = ["quantized V cache requires", "quantized V c
 const PROMPT_CACHE: &str = "prompt-cache";
 /// Beside it: the model file, context and KV type it was written for.
 const PROMPT_CACHE_STAMP: &str = "prompt-cache.stamp";
-/// Its size limit in MiB, a model each; the oldest files go first.
-const PROMPT_CACHE_MAX_MIB: u32 = 2048;
+/// Its size limit in MiB, a model each; the oldest files go first. A prompt's state is large — on
+/// a 26B model with the 8-bit cache, about 200 KiB a token — so this holds a few long conversations.
+const PROMPT_CACHE_MAX_MIB: u32 = 8192;
+/// How long a stopped server may take to end by itself: `llama-server` asked to end (SIGTERM) saves
+/// the prompts in its RAM cache to the disk cache first, which a kill would lose. Then it is killed.
+const GRACE: Duration = Duration::from_secs(3);
 const PROPS_TIMEOUT: Duration = Duration::from_secs(2);
 const MAX_PROPS: usize = 4 << 20;
 
@@ -437,6 +441,21 @@ fn end(pid: u32, _job: &Holder) {
 fn end(_pid: u32, job: &Holder) {
     job.terminate();
 }
+
+/// Asks a launch's process group to end (SIGTERM), so it can save what it would lose. On Windows
+/// nothing: a windowless child cannot be asked, and its job ends it at once.
+#[cfg(not(windows))]
+fn ask_to_end(pid: u32) {
+    if pid != 0 {
+        // SAFETY: a signal to the group the child leads; nothing is read or written.
+        unsafe {
+            libc::killpg(pid as libc::pid_t, libc::SIGTERM);
+        }
+    }
+}
+
+#[cfg(windows)]
+fn ask_to_end(_pid: u32) {}
 
 fn remove_socket(socket: &Path, temp_dir: Option<&Path>) {
     let _ = std::fs::remove_file(socket);
@@ -959,16 +978,24 @@ impl Supervisor {
         }
     }
 
-    /// Kills the running child's group, if there is one, and waits for it to be gone.
+    /// Ends the running child's group, if there is one, and waits for it to be gone: asked first and
+    /// given [`GRACE`] to save its prompt cache (not on Windows), then killed.
     async fn kill_current(&self) {
-        // Ended under the lock: a signal or a job's end, neither of which waits.
-        let Some(mut exited) = self.lock().run.as_mut().map(|r| {
+        // Signalled under the lock: neither a signal nor a job's end waits.
+        let Some((serial, mut exited)) = self.lock().run.as_mut().map(|r| {
             r.killed = true;
-            end(r.pid, &r.job);
-            r.exited.clone()
+            ask_to_end(r.pid);
+            (r.serial, r.exited.clone())
         }) else {
             return;
         };
+        if cfg!(not(windows)) && matches!(tokio::time::timeout(GRACE, exited.wait_for(|gone| *gone)).await, Ok(Ok(_))) {
+            return;
+        }
+        // Still the same launch: the exit has not been seen, so its pid is not yet another's.
+        if let Some(run) = self.lock().run.as_ref().filter(|r| r.serial == serial) {
+            end(run.pid, &run.job);
+        }
         let _ = tokio::time::timeout(Duration::from_secs(5), exited.wait_for(|gone| *gone)).await;
     }
 
@@ -1167,7 +1194,8 @@ pub(super) mod tests {
     /// unless `no-tools` is beside it), `/v1/models` and one streamed `/v1/chat/completions`. Like
     /// the real one it leaves its socket file behind. A file beside it changes its behaviour:
     /// `die-after-health` exits just after the first 200, `no-flash-attn` exits as the engine does
-    /// when asked for a quantized V cache it cannot have, `slow-start` waits 1.5 s before it
+    /// when asked for a quantized V cache it cannot have, `ignore-term` ignores SIGTERM (else it
+    /// writes `term-result` and exits), `slow-start` waits 1.5 s before it
     /// listens, `never-healthy` answers 503 for ever. Others try what the sandbox forbids and write
     /// how it went to the socket's folder: `try-tcp` (holding a port) connects to that port on
     /// 127.0.0.1 (`tcp-result`), `try-dns` looks up a name (`dns-result`), `try-prefs` writes a
@@ -1188,6 +1216,7 @@ pub(super) mod tests {
 #include <sys/stat.h>
 #include <sys/un.h>
 #include <sys/wait.h>
+#include <signal.h>
 #include <unistd.h>
 extern char **environ;
 static char out[1024];
@@ -1196,6 +1225,7 @@ static void result(const char *name, const char *text) {
   char p[1200]; snprintf(p, sizeof p, "%s/%s", out, name);
   FILE *f = fopen(p, "w"); if (f) { fputs(text, f); fclose(f); }
 }
+static void on_term(int s) { (void)s; result("term-result", "asked"); _exit(0); }
 static void failed(const char *name) { char m[300]; snprintf(m, sizeof m, "blocked: %s", strerror(errno)); result(name, m); }
 static const char *arg(int argc, char **argv, const char *name) {
   for (int i = 1; i < argc - 1; i++) if (!strcmp(argv[i], name)) return argv[i + 1];
@@ -1221,6 +1251,7 @@ int main(int argc, char **argv) {
   fprintf(seen, "\n");
   for (char **e = environ; *e; e++) { const char *eq = strchr(*e, '='); fprintf(seen, "ENV %.*s\n", (int)(eq ? eq - *e : (long)strlen(*e)), *e); }
   fclose(seen);
+  signal(SIGTERM, exists("ignore-term") ? SIG_IGN : on_term);
   if (!key || strlen(key) != 64) return 3;
   for (int i = 1; i < argc; i++) if (strstr(argv[i], key)) return 3;
   const char *ok[] = {"PATH", "HOME", "TMPDIR", "LANG", "USER", "LOGNAME", "SystemRoot", "TEMP", "USERPROFILE", "LLAMA_API_KEY", "MTL_SHADER_CACHE_READ_ONLY",
@@ -1504,6 +1535,31 @@ int main(int argc, char **argv) {
         sup.ensure(&spec).await.unwrap();
         assert!(!std::fs::read_to_string(run.join("seen")).unwrap().contains("q8_0"), "not tried again this run");
         sup.stop().await;
+    }
+
+    /// A stop asks the server to end first, so it can save its prompt cache; one that does not end
+    /// within the grace is killed.
+    #[tokio::test]
+    async fn a_stop_asks_first_and_then_kills() {
+        let dir = tempfile::tempdir().unwrap();
+        let spec = fake_engine(dir.path());
+        let run = dir.path().join("run");
+        let sup = Arc::new(Supervisor::new());
+        sup.ensure(&spec).await.unwrap();
+        let pid = pid_of(&sup).unwrap() as i32;
+        sup.stop().await;
+        assert_eq!(std::fs::read_to_string(run.join("term-result")).unwrap(), "asked");
+        assert!(!alive(pid));
+        std::fs::remove_file(run.join("term-result")).unwrap();
+
+        mark(&spec, "ignore-term");
+        sup.ensure(&spec).await.unwrap();
+        let pid = pid_of(&sup).unwrap() as i32;
+        let started = Instant::now();
+        sup.stop().await;
+        assert!(started.elapsed() >= GRACE && !alive(pid), "killed after {:?}", started.elapsed());
+        assert!(!run.join("term-result").exists());
+        assert_eq!(sup.state(), State::Stopped);
     }
 
     /// The child cannot reach an IP address — a listener on this computer's loopback included —
