@@ -12,7 +12,7 @@ import { SegmentedControl, SegmentedControlItem } from '@astryxdesign/core/Segme
 import { ProgressBar } from '@astryxdesign/core/ProgressBar'
 import { Text } from '@astryxdesign/core/Text'
 import { TextInput } from '@astryxdesign/core/TextInput'
-import { Cpu, FolderOpen, Globe, Pause, Play, RotateCcw, Search, Square, Trash2 } from 'lucide-react'
+import { Cpu, ExternalLink, FolderOpen, Globe, Pause, Play, RotateCcw, Search, Square, Trash2 } from 'lucide-react'
 import type { AppApi, LocalModelAdded, LocalModelFound, LocalModelHub, LocalModelStatus } from '../platform/api'
 import { ErrorNotice, Loading, SectionTitle, errorText, useAction, useLang, useResource, useWords } from '../ui'
 
@@ -357,7 +357,18 @@ export function LocalModel({ api, onChanged }: { api: AppApi; onChanged?: () => 
                   byline={m.publisher}
                   hint={m.quant}
                   bytes={m.bytes}
-                  action={getButton(m.id)}
+                  action={
+                    <div className="actions">
+                      <Button
+                        label={w('사이트 열기', 'Open site')}
+                        icon={<Icon icon={ExternalLink} />}
+                        variant="ghost"
+                        size="sm" style={SMALL}
+                        onClick={() => void action.run(() => api.openLink(m.page))}
+                      />
+                      {getButton(m.id)}
+                    </div>
+                  }
                 />
               ))}
             </div>
