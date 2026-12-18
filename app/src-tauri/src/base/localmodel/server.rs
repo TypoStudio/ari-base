@@ -31,6 +31,12 @@
 //! are the engine's. A launch that cannot be confined does not run. Once healthy, the server is asked what its chat template supports (`/props`): the
 //! run's `tools` is what decides whether turns are offered the app's tools.
 //!
+//! `llama-server` keeps its KV cache in 8 bits (`QUANTIZED_KV`; a model or device where flash
+//! attention cannot run starts again with 16) and a disk prompt cache in its run folder
+//! (`PROMPT_CACHE`, `--cache-disk`, at most `PROMPT_CACHE_MAX_MIB`): a conversation taken up again,
+//! after a restart too, loads its saved state instead of reading its history through. The cache is
+//! emptied when the model file, context or KV type it was written for changes.
+//!
 //! The MLX engine is Ollama's server, which listens on TCP only and takes no key. It is given a
 //! loopback port free a moment before (`OLLAMA_HOST`), and before anything is sent the port is
 //! looked up (`lsof`): the child's own pid must listen on it, or the server is not used. Its
@@ -157,6 +163,20 @@ const LSOF: &str = "/usr/sbin/lsof";
 /// What llama.cpp prints when a GPU backend cannot allocate the model or its cache (Vulkan, and
 /// the generic buffer failure of every backend).
 const OUT_OF_DEVICE_MEMORY: [&str; 2] = ["ErrorOutOfDeviceMemory", "failed to allocate"];
+/// The KV cache in 8 bits (`q8_0`) rather than 16: about half the memory for the same context.
+/// A quantized V cache needs flash attention, which the engine turns on for it.
+const QUANTIZED_KV: [&str; 4] = ["--cache-type-k", "q8_0", "--cache-type-v", "q8_0"];
+/// What llama.cpp prints when flash attention, and so a quantized V cache, cannot run for a model
+/// or device: such a launch is tried once more with the 16-bit cache.
+const NO_QUANTIZED_KV: [&str; 2] = ["quantized V cache requires", "quantized V cache was requested"];
+/// The disk prompt cache (`--cache-disk`), a folder in the server's run folder (the one place it
+/// may write): prompts dropped from its RAM cache are saved there and loaded back when needed,
+/// after a restart too, so a long conversation taken up again is not read through anew.
+const PROMPT_CACHE: &str = "prompt-cache";
+/// Beside it: the model file, context and KV type it was written for.
+const PROMPT_CACHE_STAMP: &str = "prompt-cache.stamp";
+/// Its size limit in MiB, a model each; the oldest files go first.
+const PROMPT_CACHE_MAX_MIB: u32 = 2048;
 const PROPS_TIMEOUT: Duration = Duration::from_secs(2);
 const MAX_PROPS: usize = 4 << 20;
 
@@ -280,6 +300,18 @@ struct Inner {
     /// The model file whose GPU launch ran out of device memory this app run: it starts on the CPU
     /// from then on, without trying the GPU again first.
     cpu_only: Option<PathBuf>,
+    /// The model file whose launch could not quantize its KV cache this app run: it starts with
+    /// the 16-bit cache from then on.
+    f16_kv: Option<PathBuf>,
+}
+
+/// How one launch runs the engine.
+#[derive(Clone, Copy, Debug, Default)]
+struct Mode {
+    /// The model stays off every GPU.
+    cpu: bool,
+    /// The KV cache stays 16-bit.
+    f16_kv: bool,
 }
 
 /// One server under this app, of one engine: one model at most. The module keeps one a model.
@@ -445,6 +477,7 @@ impl Supervisor {
                 launching: None,
                 launches: 0,
                 cpu_only: None,
+                f16_kv: None,
             }),
             tail: Arc::new(Mutex::new(VecDeque::new())),
             health_timeout: HEALTH_TIMEOUT,
@@ -539,18 +572,28 @@ impl Supervisor {
             }
             inner.state = State::Starting;
         }
-        let mut cpu = self.lock().cpu_only.as_ref() == Some(&spec.model);
+        let mut mode = {
+            let inner = self.lock();
+            Mode { cpu: inner.cpu_only.as_ref() == Some(&spec.model), f16_kv: inner.f16_kv.as_ref() == Some(&spec.model) }
+        };
         let why = loop {
             self.tail.lock().unwrap_or_else(|e| e.into_inner()).clear();
-            match self.start(spec, epoch, cpu).await {
+            match self.start(spec, epoch, mode).await {
                 Ok(Some(up)) => return Ok(up),
                 Ok(None) => return stopped(),
                 // A GPU without room for the model (an integrated one sharing a small RAM, say):
                 // once more on the CPU, and the CPU for this file from then on.
-                Err(_) if !cpu && spec.engine == EngineKind::Llama && self.out_of_device_memory() => {
+                Err(_) if !mode.cpu && spec.engine == EngineKind::Llama && self.said(&OUT_OF_DEVICE_MEMORY) => {
                     eprintln!("[localmodel] GPU 의 VRAM 이 모자라 CPU 로 다시 띄웁니다");
-                    cpu = true;
+                    mode.cpu = true;
                     self.lock().cpu_only = Some(spec.model.clone());
+                }
+                // No flash attention for this model or device, so no quantized V cache: once more
+                // with the 16-bit cache, and that for this file from then on.
+                Err(_) if !mode.f16_kv && spec.engine == EngineKind::Llama && self.said(&NO_QUANTIZED_KV) => {
+                    eprintln!("[localmodel] 이 모델은 KV 캐시를 8비트로 줄일 수 없어 16비트로 다시 띄웁니다");
+                    mode.f16_kv = true;
+                    self.lock().f16_kv = Some(spec.model.clone());
                 }
                 Err(why) => break why,
             }
@@ -567,18 +610,18 @@ impl Supervisor {
         Err(message)
     }
 
-    /// Whether the last launch's output says a GPU had no room for the model or its cache.
-    fn out_of_device_memory(&self) -> bool {
+    /// Whether the last launch's output has one of `words` (`OUT_OF_DEVICE_MEMORY`: a GPU had no
+    /// room for the model or its cache).
+    fn said(&self, words: &[&str]) -> bool {
         let tail = self.tail.lock().unwrap_or_else(|e| e.into_inner());
-        tail.iter().any(|l| OUT_OF_DEVICE_MEMORY.iter().any(|w| l.contains(w)))
+        tail.iter().any(|l| words.iter().any(|w| l.contains(w)))
     }
 
     /// Spawns the child and waits for it to be healthy. `Ok(None)` when a stop came meanwhile.
-    /// `cpu`: the model stays off every GPU.
-    async fn start(self: &Arc<Self>, spec: &Spec, epoch: u64, cpu: bool) -> Result<Option<Endpoint>, String> {
+    async fn start(self: &Arc<Self>, spec: &Spec, epoch: u64, mode: Mode) -> Result<Option<Endpoint>, String> {
         crate::storage::create_private_dir(&spec.run_dir).map_err(|e| format!("실행 폴더를 만들지 못했습니다: {e}"))?;
         let addr = place(spec)?;
-        let Some((serial, mut exited)) = self.spawn(spec, &addr, epoch, cpu)? else {
+        let Some((serial, mut exited)) = self.spawn(spec, &addr, epoch, mode)? else {
             addr.remove();
             return Ok(None);
         };
@@ -638,12 +681,24 @@ impl Supervisor {
 
     /// Spawns the child and watches it. Its launch number and what turns `true` when it is gone;
     /// `None` when a stop came before it could be registered (it is killed at once).
-    fn spawn(self: &Arc<Self>, spec: &Spec, addr: &Addr, epoch: u64, cpu: bool) -> Result<Option<(u64, watch::Receiver<bool>)>, String> {
+    fn spawn(self: &Arc<Self>, spec: &Spec, addr: &Addr, epoch: u64, mode: Mode) -> Result<Option<(u64, watch::Receiver<bool>)>, String> {
         // The MLX engine takes no key: it gets none, and none is sent.
         let key = (spec.engine == EngineKind::Llama).then(|| random_hex(32));
         let mut command = command(spec, addr, key.as_deref().unwrap_or_default())?;
-        if cpu && spec.engine == EngineKind::Llama {
-            command.args(["--device", "none"]);
+        if spec.engine == EngineKind::Llama {
+            if mode.cpu {
+                command.args(["--device", "none"]);
+            }
+            if !mode.f16_kv {
+                command.args(QUANTIZED_KV);
+            }
+            // Without it the server runs as before: the cache only spares time.
+            match ready_prompt_cache(spec, mode) {
+                Ok(cache) => {
+                    command.arg("--cache-disk").arg(cache).arg("--cache-disk-max-size").arg(PROMPT_CACHE_MAX_MIB.to_string());
+                }
+                Err(e) => eprintln!("[localmodel] 디스크 프롬프트 캐시 없이 띄웁니다: {e}"),
+            }
         }
         command
             .stdin(Stdio::null())
@@ -732,6 +787,27 @@ impl Supervisor {
         });
         Ok(serial.map(|serial| (serial, exited)))
     }
+}
+
+/// `spec`'s disk prompt cache, ready for a launch in `mode`: emptied first when it was written for
+/// another model file, context or KV type, whose saved states would not fit this one.
+fn ready_prompt_cache(spec: &Spec, mode: Mode) -> std::io::Result<PathBuf> {
+    let dir = spec.run_dir.join(PROMPT_CACHE);
+    let file = std::fs::metadata(&spec.model)?;
+    let modified = file.modified().ok().and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok()).map_or(0, |d| d.as_secs());
+    let kv = if mode.f16_kv { "f16" } else { "q8_0" };
+    let stamp = format!("{}\n{}\n{modified}\n{}\n{kv}\n", spec.model.display(), file.len(), spec.ctx_size);
+    let at = spec.run_dir.join(PROMPT_CACHE_STAMP);
+    if dir.is_dir() && std::fs::read_to_string(&at).is_ok_and(|s| s == stamp) {
+        return Ok(dir);
+    }
+    match std::fs::remove_dir_all(&dir) {
+        Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(e),
+        _ => {}
+    }
+    crate::storage::create_private_dir(&dir)?;
+    std::fs::write(&at, stamp)?;
+    Ok(dir)
 }
 
 /// The engine's command line under `sandbox-exec`, listening on its socket.
@@ -1090,14 +1166,15 @@ pub(super) mod tests {
     /// `--host` names and answers `/health` (503 once, then 200), and with the key `/props` (tools,
     /// unless `no-tools` is beside it), `/v1/models` and one streamed `/v1/chat/completions`. Like
     /// the real one it leaves its socket file behind. A file beside it changes its behaviour:
-    /// `die-after-health` exits just after the first 200, `slow-start` waits 1.5 s before it
+    /// `die-after-health` exits just after the first 200, `no-flash-attn` exits as the engine does
+    /// when asked for a quantized V cache it cannot have, `slow-start` waits 1.5 s before it
     /// listens, `never-healthy` answers 503 for ever. Others try what the sandbox forbids and write
     /// how it went to the socket's folder: `try-tcp` (holding a port) connects to that port on
     /// 127.0.0.1 (`tcp-result`), `try-dns` looks up a name (`dns-result`), `try-prefs` writes a
     /// preference (`prefs-result`), `try-read` (holding a path) reads that file and the one
     /// `may-read` names (`read-result`, `may-read-result`), `try-write` writes a file beside itself (`write-result`),
     /// `try-spawn` forks a `/bin/sh` (`spawn-result`), `try-exec` turns into `/bin/sh`
-    /// (`exec-result`).
+    /// (`exec-result`). Given `--cache-disk`, it writes a file there (`cache-result`).
     const FAKE_C: &str = r#"
 #include <CoreFoundation/CoreFoundation.h>
 #include <arpa/inet.h>
@@ -1154,6 +1231,13 @@ int main(int argc, char **argv) {
     if (!good) return 4;
   }
   if (has(argc, argv, "--port")) return 5;
+  const char *cv = arg(argc, argv, "--cache-type-v");
+  if (exists("no-flash-attn") && cv && strcmp(cv, "f16")) {
+    fprintf(stderr, "llama_init_from_model: quantized V cache requires flash_attn to be enabled\n");
+    return 8;
+  }
+  const char *cd = arg(argc, argv, "--cache-disk");
+  if (cd) { char q[1200]; snprintf(q, sizeof q, "%s/probe", cd); FILE *f = fopen(q, "w"); if (f) { fclose(f); result("cache-result", "written"); } else failed("cache-result"); }
   const char *need[] = {"--model", "--host", "--alias", "--jinja", "--ctx-size", "--parallel", "--no-ui", 0};
   for (int j = 0; need[j]; j++) if (!has(argc, argv, need[j])) return 6;
   if (exists("slow-start")) usleep(1500000);
@@ -1382,6 +1466,46 @@ int main(int argc, char **argv) {
         sup.stop().await;
     }
 
+    /// The KV cache is 8-bit and the disk prompt cache is in the run folder, where the confined child
+    /// can write it. What it saved stays for the same model file and goes for another; a model
+    /// whose V cache cannot be quantized starts again with the 16-bit cache, and keeps it.
+    #[tokio::test]
+    async fn the_kv_cache_is_8_bit_and_prompts_are_cached_on_disk() {
+        let dir = tempfile::tempdir().unwrap();
+        let spec = fake_engine(dir.path());
+        std::fs::write(&spec.model, "gguf").unwrap();
+        let run = dir.path().join("run");
+        let cache = run.join(PROMPT_CACHE);
+        let sup = Arc::new(Supervisor::new());
+
+        sup.ensure(&spec).await.unwrap();
+        let seen = std::fs::read_to_string(run.join("seen")).unwrap();
+        assert!(seen.contains("--cache-type-k q8_0 --cache-type-v q8_0"), "{seen}");
+        assert!(seen.contains(&format!("--cache-disk {} --cache-disk-max-size 2048", cache.display())), "{seen}");
+        assert_eq!(std::fs::read_to_string(run.join("cache-result")).unwrap(), "written", "the sandbox lets it write there");
+        sup.stop().await;
+
+        std::fs::write(cache.join("saved"), "").unwrap();
+        sup.ensure(&spec).await.unwrap();
+        sup.stop().await;
+        assert!(cache.join("saved").exists(), "the same model keeps what it saved");
+
+        std::fs::write(&spec.model, "another gguf").unwrap();
+        sup.ensure(&spec).await.unwrap();
+        sup.stop().await;
+        assert!(!cache.join("saved").exists(), "another file under the same name starts empty");
+
+        mark(&spec, "no-flash-attn");
+        sup.ensure(&spec).await.unwrap();
+        let seen = std::fs::read_to_string(run.join("seen")).unwrap();
+        assert!(!seen.contains("q8_0") && seen.contains("--cache-disk"), "{seen}");
+        assert_eq!(sup.lock().f16_kv.as_ref(), Some(&spec.model));
+        sup.stop().await;
+        sup.ensure(&spec).await.unwrap();
+        assert!(!std::fs::read_to_string(run.join("seen")).unwrap().contains("q8_0"), "not tried again this run");
+        sup.stop().await;
+    }
+
     /// The child cannot reach an IP address — a listener on this computer's loopback included —
     /// write outside its folders, or start another program, while its Unix socket works; a server
     /// whose template takes no tools is said to take none.
@@ -1569,7 +1693,7 @@ int main(int argc, char **argv) {
         assert!(launched.err().unwrap().contains("멈췄습니다"));
         assert_eq!(sup.state(), State::Stopped);
         std::fs::create_dir(&spec.run_dir).unwrap();
-        let started = sup.spawn(&spec, &Addr::Socket { path: spec.run_dir.join("l.sock"), temp_dir: None }, epoch, false).unwrap();
+        let started = sup.spawn(&spec, &Addr::Socket { path: spec.run_dir.join("l.sock"), temp_dir: None }, epoch, Mode::default()).unwrap();
         assert!(started.is_none() && pid_of(&sup).is_none(), "spawned, then killed at once");
     }
 
