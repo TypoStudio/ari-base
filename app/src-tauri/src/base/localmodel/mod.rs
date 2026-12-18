@@ -334,11 +334,16 @@ impl LocalModel {
         self.servers.lock().unwrap_or_else(|e| e.into_inner())
     }
 
-    /// The server of model `sel`, made when it has none, and marked as asked for now.
-    fn slot(&self, sel: &Selection) -> Arc<Supervisor> {
+    /// The server of model `sel`, made when it has none, and marked as asked for now. `ctx` is the
+    /// context it runs at (`Spec::ctx_size`), `None` to keep what the slot counts.
+    fn slot(&self, sel: &Selection, ctx: Option<u32>) -> Arc<Supervisor> {
         let mut servers = self.servers();
-        let slot = servers.entry(sel.alias.clone()).or_insert_with(|| Slot { server: Arc::new(Supervisor::new()), need: 0, used: Instant::now() });
-        slot.need = need_of(sel);
+        let slot = servers
+            .entry(sel.alias.clone())
+            .or_insert_with(|| Slot { server: Arc::new(Supervisor::new()), need: need_of(sel, sel.ctx), used: Instant::now() });
+        if let Some(ctx) = ctx {
+            slot.need = need_of(sel, ctx);
+        }
         slot.used = Instant::now();
         Arc::clone(&slot.server)
     }
@@ -384,11 +389,11 @@ impl LocalModel {
     async fn ensure(&self, sel: &Selection) -> Result<Endpoint, String> {
         self.engine_for(sel).await?;
         let spec = self.spec(sel).await?;
-        let server = self.slot(sel);
+        let server = self.slot(sel, Some(spec.ctx_size));
         let running = server.state() == State::Running;
         let _one = if running { None } else { Some(self.starting.lock().await) };
         if !running {
-            self.make_room(&sel.alias, need_of(sel)).await;
+            self.make_room(&sel.alias, need_of(sel, spec.ctx_size)).await;
         }
         let mut up = server.ensure(&spec).await?;
         up.model.get_or_insert_with(|| sel.alias.clone());
@@ -903,7 +908,7 @@ impl LocalModel {
         self.claim(None, false)?;
         let _claimed = Claimed { state: self, failure: None };
         let sel = self.chosen().get(alias).cloned().ok_or_else(|| refused("UNKNOWN_MODEL", "모르는 모델입니다."))?;
-        let server = self.slot(&sel);
+        let server = self.slot(&sel, None);
         // No turn starts it while it goes.
         let block = server.block().await;
         let result = async {
@@ -1067,15 +1072,17 @@ impl LocalModel {
 
     /// [`Self::spec_for`], off the async runtime: it opens and reads the model file.
     async fn spec(&self, sel: &Selection) -> Result<Spec, String> {
-        let (layout, sel) = (self.layout.clone(), sel.clone());
-        tokio::task::spawn_blocking(move || Self::spec_for(&layout, &sel)).await.map_err(|_| GONE.to_string())?
+        let (layout, sel, ram) = (self.layout.clone(), sel.clone(), self.ram.load(Ordering::Relaxed));
+        tokio::task::spawn_blocking(move || Self::spec_for(&layout, &sel, ram)).await.map_err(|_| GONE.to_string())?
     }
 
     /// How `sel` is launched — after the checks of its kind: a catalog file of its name and size,
     /// a hub file of the module's at its recorded size, a found file still the regular file it was
     /// (same inode, size and time, opened without following a link or waiting on a FIFO) with a
     /// GGUF magic.
-    fn spec_for(layout: &Layout, sel: &Selection) -> Result<Spec, String> {
+    /// The context is [`machine::run_ctx`]'s for a computer of `ram`, from the file's own
+    /// `context_length`.
+    fn spec_for(layout: &Layout, sel: &Selection, ram: u64) -> Result<Spec, String> {
         if let Some(ollama) = &sel.ollama {
             return Self::mlx_spec_for(layout, sel, ollama);
         }
@@ -1083,7 +1090,7 @@ impl LocalModel {
             return Err("내장 모델의 엔진이 설치되어 있지 않습니다".into());
         }
         let home = found::home().ok_or("홈 폴더를 찾지 못해 내장 모델을 가두지 못합니다")?;
-        let model = match sel.kind {
+        let (model, own_ctx) = match sel.kind {
             Kind::Pinned | Kind::Hub => {
                 let file = sel.file.as_deref().ok_or(GONE)?;
                 let named = match sel.kind {
@@ -1094,16 +1101,16 @@ impl LocalModel {
                 if !named || !std::fs::symlink_metadata(&path).is_ok_and(|md| md.is_file() && md.len() == sel.bytes) {
                     return Err(GONE.into());
                 }
-                path
+                let own = gguf::open_regular(&path).ok().and_then(|(file, _)| gguf::read_from(&file).ok()).and_then(|h| h.context_length);
+                (path, own)
             }
             Kind::Found => {
                 let path = sel.path.as_ref().ok_or(GONE)?;
                 let opened = (path.canonicalize().ok().as_ref() == Some(path)).then(|| gguf::open_regular(path).ok()).flatten();
-                let same = opened.is_some_and(|(mut file, md)| Some(Stamp::of(&md)) == sel.stamp && gguf::looks_like(&mut file));
-                if !same {
+                let Some(file) = opened.and_then(|(mut file, md)| (Some(Stamp::of(&md)) == sel.stamp && gguf::looks_like(&mut file)).then_some(file)) else {
                     return Err(GONE.into());
-                }
-                path.clone()
+                };
+                (path.clone(), gguf::read_from(&file).ok().and_then(|h| h.context_length))
             }
         };
         let loras = sel.adapters.iter().map(|a| Self::adapter_path(layout, a)).collect::<Result<Vec<_>, _>>()?;
@@ -1113,7 +1120,7 @@ impl LocalModel {
             dir: layout.engine_home(),
             model,
             alias: sel.alias.clone(),
-            ctx_size: sel.ctx,
+            ctx_size: machine::run_ctx(sel.bytes, ram, sel.ctx, own_ctx),
             pidfile: layout.slot_pidfile(EngineKind::Llama, &sel.alias),
             run_dir: layout.slot_dir(EngineKind::Llama, &sel.alias),
             home,
@@ -1404,10 +1411,11 @@ fn pick_refusal(code: &str) -> &'static str {
     }
 }
 
-/// What a model's server takes of RAM while it runs: its file and its adapters' (`machine::need`).
-fn need_of(sel: &Selection) -> u64 {
+/// What a model's server takes of RAM while it runs at context `ctx`: its file and its adapters'
+/// (`machine::need`).
+fn need_of(sel: &Selection, ctx: u32) -> u64 {
     let adapters = sel.adapters.iter().map(|a| a.bytes).fold(0, u64::saturating_add);
-    machine::need(sel.bytes.saturating_add(adapters), sel.ctx)
+    machine::need(sel.bytes.saturating_add(adapters), ctx)
 }
 
 /// The `lora` field of every request to a model with adapters: each adapter by its place, the one

@@ -9,6 +9,7 @@ use std::time::Instant;
 use serde_json::{Map, Value};
 
 use super::cancel::Cancel;
+use super::fit;
 use super::ids::ConversationId;
 use super::oneshot::ToolCallShown;
 use super::providers::{mint_id, ChatDialect, DeltaSink, Message, ModelError, ModelRequest, RawArguments, ToolCall, ToolChoice, ToolResult, Usage};
@@ -40,6 +41,8 @@ pub(crate) struct LoopTurn<'a> {
     pub max_output_tokens: u32,
     /// Whether this model may be offered tools at all (§2.2). `false` asks without tools.
     pub offer_tools: bool,
+    /// Whose context window the loop learns and fits to (`fit::known`): the runner and the model.
+    pub window_key: &'a str,
 }
 
 /// Where the loop reports as it goes. The loop records nothing itself.
@@ -120,17 +123,45 @@ pub(crate) async fn run(
             }
             return LoopOutcome { end: LoopEnd::OutOfTime, usage };
         }
-        let request = ModelRequest {
-            model: turn.model.to_string(),
-            system: Some(if closing { format!("{}\n\n{}", turn.system, limits::CLOSING_LINE) } else { turn.system.clone() }),
-            messages: messages.clone(),
-            tools: offered.clone(),
-            choice: if closing { ToolChoice::None } else { ToolChoice::Auto },
-            max_output_tokens: turn.max_output_tokens,
+        let system = if closing { format!("{}\n\n{}", turn.system, limits::CLOSING_LINE) } else { turn.system.clone() };
+        let fixed = fit::fixed_bytes(&system, &offered);
+        // Cut to the model's window once it is known (`fit`); a refusal for size teaches it, and the
+        // same step is asked again, smaller — while nothing was shown and it does get smaller.
+        let mut refits = 0;
+        let (reply, shown) = loop {
+            let sent = fit::room(fit::known(turn.window_key), fixed, turn.max_output_tokens)
+                .and_then(|room| fit::fit(&messages, room))
+                .unwrap_or_else(|| messages.clone());
+            let sent_bytes = fit::message_bytes(&sent);
+            let request = ModelRequest {
+                model: turn.model.to_string(),
+                system: Some(system.clone()),
+                messages: sent,
+                tools: offered.clone(),
+                choice: if closing { ToolChoice::None } else { ToolChoice::Auto },
+                max_output_tokens: turn.max_output_tokens,
+            };
+            let mut sink = Shown { events: &mut *events, text: String::new() };
+            let reply = dialect.turn(&request, &mut sink, cancel).await;
+            let shown = sink.text;
+            match &reply {
+                Ok(reply) => fit::learn_count(turn.window_key, reply.usage.input + reply.usage.cache_read + reply.usage.cache_write, fixed + sent_bytes),
+                Err(error) if shown.is_empty() && refits < 3 => {
+                    if let Some(over) = fit::overflow(error) {
+                        fit::learn_overflow(turn.window_key, over, fixed + sent_bytes);
+                        let smaller = fit::room(fit::known(turn.window_key), fixed, turn.max_output_tokens)
+                            .and_then(|room| fit::fit(&messages, room))
+                            .is_some_and(|next| fit::message_bytes(&next) < sent_bytes);
+                        if smaller {
+                            refits += 1;
+                            continue;
+                        }
+                    }
+                }
+                Err(_) => {}
+            }
+            break (reply, shown);
         };
-        let mut sink = Shown { events: &mut *events, text: String::new() };
-        let reply = dialect.turn(&request, &mut sink, cancel).await;
-        let shown = sink.text;
         let reply = match reply {
             Ok(reply) => reply,
             Err(error) => {
@@ -745,6 +776,8 @@ mod tests {
         host: Arc<FakeToolHost>,
         gate: UncheckedGate,
         conversation: ConversationId,
+        /// Each rig its own, so what one learns of a window does not reach another (`fit`).
+        window_key: String,
     }
 
     fn item_schema() -> Value {
@@ -765,6 +798,10 @@ mod tests {
             host,
             gate: UncheckedGate::new(shared),
             conversation: ConversationId::parse("conv_loop").expect("id"),
+            window_key: {
+                static RIGS: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+                format!("rig\u{1f}{}", RIGS.fetch_add(1, std::sync::atomic::Ordering::Relaxed))
+            },
         }
     }
 
@@ -782,6 +819,7 @@ mod tests {
                 system: system_text(None, None),
                 max_output_tokens: 256,
                 offer_tools,
+                window_key: &self.window_key,
             };
             let mut seen = Seen::default();
             let http = HttpDialect::new(dialect, &self.server.base_url(), Some("k")).with_silence(Duration::from_secs(5));
@@ -886,6 +924,53 @@ mod tests {
             assert!(seen.results[1].1.text.starts_with("Unknown tool: Add_Item."), "{}", seen.results[1].1.text);
             assert!(seen.results[2].1.text.starts_with("Invalid arguments: "), "{}", seen.results[2].1.text);
         }
+    }
+
+    /// A server that refuses a request for size (llama.cpp's words) is asked the same step again with
+    /// what the model read before shortened, the prompt whole; and the next turn is cut before it is
+    /// sent. The kept history is not cut.
+    #[tokio::test]
+    async fn a_request_over_the_window_is_shortened_and_sent_again() {
+        let dialect = Dialect::OpenAiChat { include_usage: true };
+        let rig = rig().await;
+        let big = "결과".repeat(6000);
+        let history = vec![
+            Message::User("make an app".into()),
+            Message::Assistant { text: String::new(), calls: vec![ToolCall { id: "c1".into(), name: "list_items".into(), arguments: RawArguments::Text("{}".into()) }] },
+            Message::ToolResults(vec![ToolResult { call_id: "c1".into(), name: "list_items".into(), text: big.clone(), is_error: false }]),
+            Message::Assistant { text: "done".into(), calls: Vec::new() },
+        ];
+        let refusal = r#"{"error":{"code":400,"message":"request (12000 tokens) exceeds the available context size (8192 tokens), try increasing it","type":"exceed_context_size_error"}}"#;
+        rig.server.push(Reply::status(400, refusal));
+        rig.server.push(script::text(dialect, &["fits now"]));
+        let (outcome, seen) = rig.run_with(dialect, history.clone(), "again", true, &Cancel::new()).await;
+        assert_eq!(outcome.end, LoopEnd::Completed);
+        assert_eq!(seen.text, "fits now");
+        let bodies = rig.bodies();
+        assert_eq!(bodies.len(), 2);
+        assert!(bodies[0].to_string().contains(&big), "the first request was whole");
+        let second = bodies[1].to_string();
+        assert!(!second.contains(&big) && second.len() < bodies[0].to_string().len() / 2, "{second}");
+        assert!(second.contains("shortened to fit") && second.contains("again"));
+        // The window is known now: the next turn is cut before it is sent.
+        rig.server.push(script::text(dialect, &["ok"]));
+        let (outcome, _) = rig.run_with(dialect, history, "and again", true, &Cancel::new()).await;
+        assert_eq!(outcome.end, LoopEnd::Completed);
+        assert!(!rig.bodies()[2].to_string().contains(&big));
+    }
+
+    /// A refusal for size that shortening cannot help — the prompt alone is over — fails the turn
+    /// once, in words a person reads.
+    #[tokio::test]
+    async fn a_prompt_over_the_window_fails_with_a_plain_message() {
+        let dialect = Dialect::OpenAiChat { include_usage: true };
+        let rig = rig().await;
+        let refusal = r#"{"error":{"code":400,"message":"request (9000 tokens) exceeds the available context size (4096 tokens), try increasing it"}}"#;
+        rig.server.push(Reply::status(400, refusal));
+        let (outcome, _) = rig.run(dialect, &"긴 설명 ".repeat(3000), &Cancel::new()).await;
+        let LoopEnd::Failed { error, .. } = outcome.end else { panic!("{:?}", outcome.end) };
+        assert!(error.message().contains("4,096토큰"), "{}", error.message());
+        assert_eq!(rig.bodies().len(), 1, "not sent again unchanged");
     }
 
     /// Rule 3. A tool result that tries to end the tool turn and open a user one reaches the model
