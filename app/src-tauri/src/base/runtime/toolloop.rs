@@ -83,7 +83,9 @@ const SHOWN_RESULT_CHARS: usize = 8_000;
 ///   append Assistant { text, calls }
 ///   each call (≤ 8 a step, ≤ 24 a turn): checked here, then put to the gate; a refusal is a result
 ///   append ToolResults — one per call, refused ones included
-/// spent (steps, calls, or 3 invalid in a row) → one closing request with tools forbidden
+/// spent (steps, calls, 3 invalid in a row, or one tool's same failure 3 times in a row)
+///   → one closing request with tools forbidden; its text is held, not streamed, and shown
+///     without any tool call the model wrote as text (`written_calls_removed`)
 /// ```
 ///
 /// A call exists only in the reply's native field (`ModelReply::calls`); the reply's text is never
@@ -128,9 +130,9 @@ pub(crate) async fn run(
             choice: if closing { ToolChoice::None } else { ToolChoice::Auto },
             max_output_tokens: turn.max_output_tokens,
         };
-        let mut sink = Shown { events: &mut *events, text: String::new() };
+        let mut sink = Shown { events: &mut *events, text: String::new(), hold: closing };
         let reply = dialect.turn(&request, &mut sink, cancel).await;
-        let shown = sink.text;
+        let shown = if closing { written_calls_removed(&sink.text) } else { sink.text };
         let reply = match reply {
             Ok(reply) => reply,
             Err(error) => {
@@ -150,10 +152,23 @@ pub(crate) async fn run(
         usage += reply.usage;
         let text = match &reply.refusal {
             Some(refusal) if reply.text.trim().is_empty() => {
-                events.delta(refusal);
+                if !closing {
+                    events.delta(refusal);
+                }
                 refusal.clone()
             }
             _ => reply.text.clone(),
+        };
+        // The closing reply was held: shown now, without a call it wrote as text — it cannot be run
+        // (rule 3), and shown it reads as the app's own garbage.
+        let text = if closing {
+            let text = written_calls_removed(&text);
+            if !text.is_empty() {
+                events.delta(&text);
+            }
+            text
+        } else {
+            text
         };
         // A closing reply's calls (a server that ignored the ban) are not run and not kept: kept,
         // they would need results.
@@ -189,6 +204,7 @@ pub(crate) async fn run(
                             let answered = gate.call(&caller, &call.name, Value::Object(arguments), cancel).await;
                             clock.resume(Instant::now());
                             budget.record(None);
+                            budget.record_answer(&call.name, answered.ok, &answered.text);
                             let bounded = limits::bound_result(answered.ok, &answered.text);
                             ToolOutcome { truncated: answered.truncated || bounded.truncated, ..bounded }
                         }
@@ -278,13 +294,40 @@ fn clip_chars(text: &str, max: usize) -> (String, bool) {
 struct Shown<'e> {
     events: &'e mut dyn LoopEvents,
     text: String,
+    /// Keep the text, show nothing yet (the closing reply).
+    hold: bool,
 }
 
 impl DeltaSink for Shown<'_> {
     fn text(&mut self, delta: &str) {
         self.text.push_str(delta);
-        self.events.delta(delta);
+        if !self.hold {
+            self.events.delta(delta);
+        }
     }
+}
+
+/// The markup chat templates use for a call, as a model writes it into its text when it is asked
+/// for no calls: each opening, and the closing that ends it (to the end of the text when missing).
+const WRITTEN_CALLS: [(&str, &str); 5] = [
+    ("<tool_call>", "</tool_call>"),
+    ("<function=", "</function>"),
+    ("<function_call>", "</function_call>"),
+    ("<|tool_call_start|>", "<|tool_call_end|>"),
+    ("<\u{ff5c}tool\u{2581}calls\u{2581}begin\u{ff5c}>", "<\u{ff5c}tool\u{2581}calls\u{2581}end\u{ff5c}>"),
+];
+
+/// `text` without the tool calls written in it ([`WRITTEN_CALLS`]), trimmed. Nothing is read
+/// from what is removed.
+fn written_calls_removed(text: &str) -> String {
+    let mut out = text.to_string();
+    loop {
+        let first = WRITTEN_CALLS.iter().filter_map(|(open, close)| out.find(open).map(|at| (at, *open, *close))).min_by_key(|(at, _, _)| *at);
+        let Some((at, open, close)) = first else { break };
+        let end = out[at + open.len()..].find(close).map_or(out.len(), |i| at + open.len() + i + close.len());
+        out.replace_range(at..end, "");
+    }
+    out.trim().to_string()
 }
 
 /// Whether a runner's turns are offered tools (plan §2.2).
@@ -1020,6 +1063,36 @@ mod tests {
             }
         }
         assert_eq!(outcome.usage.output, 4 * script::OUTPUT_TOKENS, "usage is summed over the steps");
+    }
+
+    /// A tool that answers the same failure three times in a row closes the turn after the third
+    /// step, not the twelfth; the closing reply is shown once, whole, without the call the model
+    /// wrote as text.
+    #[tokio::test]
+    async fn the_same_failure_three_times_closes_the_turn_and_a_call_written_as_text_is_not_shown() {
+        let rig = rig().await;
+        rig.host.script("list_items", Script::Answer(Ok(ToolOutcome { ok: false, text: "needs options".into(), truncated: false })));
+        let chat = Dialect::OpenAiChat { include_usage: false };
+        for i in 0..3 {
+            rig.server.push(script::calls(chat, "", &[(&format!("call_{i}"), "list_items", "{}")]));
+        }
+        rig.server.push(script::text(chat, &["I could not list them. ", "<tool_call> <function=list_items> </function> </tool_call>", " Sorry."]));
+        let (outcome, seen) = rig.run(chat, "go", &Cancel::new()).await;
+        assert_eq!(outcome.end, LoopEnd::Completed);
+        assert_eq!(rig.host.calls().len(), 3);
+        let bodies = rig.bodies();
+        assert_eq!(bodies.len(), 4, "three steps, then the closing request");
+        assert!(bodies[3].get("tools").is_none());
+        assert_eq!(seen.text, "I could not list them.  Sorry.");
+        assert!(matches!(seen.kept.last(), Some(Message::Assistant { text, .. }) if text == "I could not list them.  Sorry."));
+    }
+
+    #[test]
+    fn calls_written_as_text_are_removed_and_an_unclosed_one_runs_to_the_end() {
+        assert_eq!(written_calls_removed("a <tool_call>{\"name\":\"x\"}</tool_call> b"), "a  b");
+        assert_eq!(written_calls_removed("<function=ui_ask> <parameter=title> t </parameter> </function>"), "");
+        assert_eq!(written_calls_removed("ok <tool_call> <function=x> never closed"), "ok");
+        assert_eq!(written_calls_removed("plain <b>text</b>"), "plain <b>text</b>");
     }
 
     /// Twelve steps of one call each, then the closing request.
