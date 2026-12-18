@@ -1,5 +1,5 @@
 //! A product's own integration test files, as modules of the one test binary (`tests/integration.rs`).
-//! Ari Base ships this file with no modules and never changes it, so the list here is yours and an
+//! Upstream ships this file with no modules and never changes it, so the list here is yours and an
 //! upstream merge leaves it alone. Add each new `tests/*.rs` as
 //!
 //! ```text

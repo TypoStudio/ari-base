@@ -3,7 +3,7 @@
 //! copy). `m3_gaps`, `runner_env_vet` and `trust_attach` are separate `[[test]]` targets in
 //! `Cargo.toml`: they set `HOME` or the process-wide document-gone hook.
 //!
-//! A product's own test files go in `integration/local.rs`, not here: this list is Ari Base's, and
+//! A product's own test files go in `integration/local.rs`, not here: this list is upstream's, and
 //! a fork that keeps its additions in the other file takes upstream's changes to it without a
 //! conflict. A new `tests/*.rs` is not picked up by itself (`autotests = false`);
 //! `every_test_file_is_built` fails until one of the two files, or a `[[test]]`, names it.
