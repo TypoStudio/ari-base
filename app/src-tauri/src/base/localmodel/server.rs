@@ -1512,7 +1512,7 @@ int main(int argc, char **argv) {
         sup.ensure(&spec).await.unwrap();
         let seen = std::fs::read_to_string(run.join("seen")).unwrap();
         assert!(seen.contains("--cache-type-k q8_0 --cache-type-v q8_0"), "{seen}");
-        assert!(seen.contains(&format!("--cache-disk {} --cache-disk-max-size 2048", cache.display())), "{seen}");
+        assert!(seen.contains(&format!("--cache-disk {} --cache-disk-max-size {PROMPT_CACHE_MAX_MIB}", cache.display())), "{seen}");
         assert_eq!(std::fs::read_to_string(run.join("cache-result")).unwrap(), "written", "the sandbox lets it write there");
         sup.stop().await;
 
