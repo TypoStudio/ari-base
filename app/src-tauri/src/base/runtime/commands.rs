@@ -1122,9 +1122,11 @@ impl CommandCore {
     /// Whether `runner_id` names a one-shot CLI in its unrestricted form (plan §3.3). Read now, at
     /// every ask: a runner can be edited between two prompts.
     /// Plan §4.4: `instructions` on a runner that can take them only as an argument. Plan §3.2: a
-    /// one-shot conversation's `set-mode` — on an HTTP runner a safe mode or `bypassPermissions`
-    /// (it only moves the gate's approval rule; the latter is still asked about), on a one-shot CLI
-    /// nothing (its launch form is fixed at the start).
+    /// one-shot conversation's `set-mode` — on an HTTP runner a safe mode, an edit-tier mode
+    /// (`acceptEdits`) or `bypassPermissions` (each only moves the gate's approval rule,
+    /// `ToolGate::unasked`; the latter two are still asked about where the page does not hold
+    /// them), on a one-shot CLI nothing (its launch form is fixed at the start). `auto` and
+    /// `dontAsk` mean nothing to the gate, so they are refused rather than taken as the default.
     async fn refused_before_asking(
         &self,
         deployment_id: &str,
@@ -1150,15 +1152,13 @@ impl CommandCore {
                 let start = super::conversations::load_start(self.ctx.as_ref(), deployment_id, conversation_id).unwrap_or_default();
                 match super::runners::find(self.ctx.as_ref(), &start.runner_id).await {
                     Ok(super::runners::Runner::Http(_))
-                        if mode_needs(&set.mode) == Elevation::None || set.mode == BYPASS_MODE =>
+                        if mode_needs(&set.mode) <= Elevation::Approve || set.mode == BYPASS_MODE =>
                     {
                         None
                     }
                     Ok(super::runners::Runner::Http(_)) => Some((
                         reject::RUNTIME,
-                        format!(
-                            "HTTP 에이전트 대화는 기본·계획 모드와 {BYPASS_MODE} 만 쓸 수 있습니다."
-                        ),
+                        "HTTP 에이전트 대화는 기본·계획·파일 편집 허용·전체 허용 모드만 쓸 수 있습니다.".to_string(),
                     )),
                     _ => Some((
                         reject::RUNTIME,

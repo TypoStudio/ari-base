@@ -78,6 +78,8 @@ pub(crate) enum Refusal {
     /// The validator's first error. `name` is a listed tool's.
     InvalidArguments { name: String, error: String },
     NotAllowed,
+    /// A folder write in a conversation in plan mode, where the work folder is read-only.
+    PlanMode,
     ConversationEnded,
     TimedOut,
     Cancelled,
@@ -104,6 +106,9 @@ impl Refusal {
                 format!("Invalid arguments: {error}. Call {name} again with arguments that match its inputSchema.")
             }
             Refusal::NotAllowed => "The user did not allow this call.".into(),
+            Refusal::PlanMode => {
+                "Plan mode: the work folder is read-only. Describe the change instead; the person can switch the mode.".into()
+            }
             Refusal::ConversationEnded => "The conversation ended.".into(),
             Refusal::TimedOut => "The tool did not answer in time.".into(),
             Refusal::Cancelled => "Cancelled.".into(),

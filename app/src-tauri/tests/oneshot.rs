@@ -1506,8 +1506,9 @@ mod unrestricted {
     }
 
     /// Plan §3.2. A one-shot conversation's `set-mode`: on an HTTP runner a safe mode is taken
-    /// with no question, `bypassPermissions` is asked about and then taken, any other name is
-    /// refused without a question; on a one-shot CLI every change is refused without a question.
+    /// with no question, an edit-tier mode (`acceptEdits`) and `bypassPermissions` are asked about
+    /// and then taken, any other name is refused without a question; on a one-shot CLI every change
+    /// is refused without a question.
     #[tokio::test]
     async fn set_mode_on_a_one_shot_conversation_follows_its_runner() {
         let server = FakeModelServer::start().await;
@@ -1522,14 +1523,18 @@ mod unrestricted {
 
         set("plan").await.expect("a safe mode");
         assert_eq!((asked(), stored().as_str()), (0, "plan"));
-        for refused in ["acceptEdits", "dontAsk", "auto", "manual"] {
+        for refused in ["dontAsk", "auto", "manual"] {
             assert_eq!(set(refused).await.unwrap_err(), "runtime_error", "{refused}");
             assert_eq!(asked(), 0, "{refused}: refused without a question");
             assert_eq!(stored(), "plan");
         }
+        // The folder tools' file edits run unasked in it (`ToolGate::unasked`), so it is asked.
+        h.ctx.ui_script().push_decision(NativeDecision::Approved);
+        set("acceptEdits").await.expect("an edit-tier mode, agreed");
+        assert_eq!((asked(), stored().as_str()), (1, "acceptEdits"));
         h.ctx.ui_script().push_decision(NativeDecision::Denied);
         assert_eq!(set("bypassPermissions").await.unwrap_err(), "native_denied");
-        assert_eq!((asked(), stored().as_str()), (1, "plan"));
+        assert_eq!((asked(), stored().as_str()), (2, "acceptEdits"));
         let h = core("https://one.example-set-mode-http-yes.test", TrustKind::Standalone).await;
         with_http_runner(&h, &server).await;
         h.send("conversation.start", serde_json::json!({ "runnerId": "rnr_http", "model": "m", "mode": "" })).await.expect("start");

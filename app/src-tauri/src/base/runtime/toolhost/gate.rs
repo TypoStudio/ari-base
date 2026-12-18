@@ -14,8 +14,11 @@
 //!    asked about a call that could not run;
 //! 6. approval of a write tool: an ordinary prompt through [`PermissionTable::raise`] as
 //!    [`Gate::Elevated`], so who may approve is `PermissionTable::decide`'s answer and nobody
-//!    else's (review §4.1: no second gate). Skipped only when the conversation's mode is exactly
-//!    `bypassPermissions` **and** this computer granted [`Elevation::Bypass`] (owner question Q2).
+//!    else's (review §4.1: no second gate). Skipped ([`ToolGate::unasked`]) when the conversation's
+//!    mode is exactly `bypassPermissions` **and** this computer granted [`Elevation::Bypass`] (owner
+//!    question Q2) — and, for the folder tools' `edit_file` and `write_file` only, when it is an
+//!    edit-tier mode (`acceptEdits`) and this computer granted [`Elevation::Approve`]. In `plan`
+//!    the folder's writes are neither listed nor run (step 3 refuses them).
 //!    For [`EXTERNAL_ORIGIN`] — agents on this computer the app did not launch, which have no
 //!    conversation and no permission box — the question is this computer's confirmation window
 //!    instead (`approve_here`), never skipped;
@@ -71,6 +74,9 @@ const RATE_WINDOW: Duration = Duration::from_secs(60);
 /// native bypass grant. Not `permissions::mode_needs(..) == Bypass`, which also answers for
 /// `dontAsk`, `manual` and any unknown name.
 pub(crate) const BYPASS_MODE: &str = "bypassPermissions";
+/// The mode in which a conversation's work folder is read-only: the folder tools that write are
+/// neither listed nor run. The host's own tools are unchanged — a feature's write is still asked.
+pub(crate) const PLAN_MODE: &str = "plan";
 /// A prompt's summary: each argument's value clipped to this many characters…
 const SUMMARY_VALUE_CHARS: usize = 500;
 /// …and all of them together to this many.
@@ -236,10 +242,10 @@ impl ToolGate {
         };
         // 3. A listed name, compared exactly: the host's, or a folder tool the host does not list.
         // `target` is who runs it; `host` stays the origin's, for the recheck after a prompt.
-        let (target, spec) = match self.folder_tool(&host, caller, name).await {
-            Some(spec) => (Arc::clone(&self.folder) as Arc<dyn ToolHost>, spec),
+        let (target, spec, folder_tool) = match self.folder_tool(&host, caller, name).await {
+            Some(spec) => (Arc::clone(&self.folder) as Arc<dyn ToolHost>, spec, true),
             None => match self.find(&host, caller, name).await {
-                Ok(spec) => (Arc::clone(&host), spec),
+                Ok(spec) => (Arc::clone(&host), spec, false),
                 Err(mut known) => {
                     let mut offered = Vec::new();
                     self.add_folder_tools(caller, &mut offered).await;
@@ -253,6 +259,11 @@ impl ToolGate {
                 }
             },
         };
+        // In plan mode the folder is read-only: a folder write is refused, not asked about. Read
+        // now, so a mode changed mid-turn applies from the next call.
+        if folder_tool && spec.write && self.mode(caller) == PLAN_MODE {
+            return Refusal::PlanMode.outcome();
+        }
         // 4. One object within the limits.
         if let Err(refusal) = limits::check_arguments(&args) {
             return refusal.outcome();
@@ -265,7 +276,7 @@ impl ToolGate {
         // prompt can wait minutes, during which the standalone may have stopped or moved. An
         // external agent's write is asked in the confirmation window, always.
         let external = caller.origin == EXTERNAL_ORIGIN;
-        if spec.write && (external || !self.runs_unasked(caller).await) {
+        if spec.write && (external || !self.unasked(caller, &spec, folder_tool).await) {
             let approved = if external {
                 self.approve_here(&target, caller, &spec, &args, cancel).await
             } else {
@@ -344,12 +355,14 @@ impl ToolGate {
 
     /// Appends the folder tools for a tool-loop caller whose conversation has a usable work folder
     /// now, after `tools` (the host's) and never in place of one: a name the host lists is the
-    /// host's, said once in the log. Still capped at 64 in all.
+    /// host's, said once in the log. Still capped at 64 in all. In plan mode, the reads only.
     async fn add_folder_tools(&self, caller: &ToolCaller<'_>, tools: &mut Vec<ToolSpec>) {
         if caller.path != CallPath::Loop || self.folder.folder(caller).await.is_none() {
             return;
         }
-        for spec in folder::specs() {
+        // Plan mode offers the reads only: a model is not shown tools it may not use.
+        let read_only = self.mode(caller) == PLAN_MODE;
+        for spec in folder::specs().into_iter().filter(|spec| !(read_only && spec.write)) {
             if tools.iter().any(|t| t.name == spec.name) {
                 let key = (caller.origin.to_string(), spec.name.as_str().to_string());
                 if self.shadowed.lock().is_ok_and(|mut said| said.insert(key)) {
@@ -423,16 +436,38 @@ impl ToolGate {
             .ok_or_else(|| tools.iter().map(|t| t.name.as_str().to_string()).collect())
     }
 
-    /// Whether this conversation runs writes without asking: its mode is exactly
-    /// `bypassPermissions` and this computer granted bypass for it (in its current folder).
-    async fn runs_unasked(&self, caller: &ToolCaller<'_>) -> bool {
-        let conversation = caller.conversation_id.to_string();
-        let mode = crate::runtime::conversations::load_start(self.ctx.as_ref(), caller.origin, &conversation)
+    /// The conversation's permission mode as its start record holds it now — read at every list and
+    /// call, so a mode changed mid-turn applies from the next one.
+    fn mode(&self, caller: &ToolCaller<'_>) -> String {
+        crate::runtime::conversations::load_start(self.ctx.as_ref(), caller.origin, caller.conversation_id.as_str())
             .map(|start| start.mode)
-            .unwrap_or_default();
-        mode == BYPASS_MODE
-            && permissions::elevation_of(self.ctx.as_ref(), &self.elevations, caller.origin, &conversation, None, None).await
-                >= Elevation::Bypass
+            .unwrap_or_default()
+    }
+
+    /// Whether this write runs without asking, by the conversation's mode now, as Claude Code's own
+    /// modes do:
+    ///
+    /// - `bypassPermissions` with this computer's [`Elevation::Bypass`] for it (in its current
+    ///   folder): every write;
+    /// - an edit-tier mode (`acceptEdits`, `autoEdit` — [`permissions::mode_needs`] says
+    ///   [`Elevation::Approve`]) with at least that: the folder tools' file edits only
+    ///   ([`folder::edits_files`]). A command is not an edit, and neither is a host's write — a
+    ///   feature's tool changes the app's data, which the person did not hand over as files;
+    /// - anything else (`default`, `plan`, any other name): none.
+    ///
+    /// The level is the one the mode needed when it was set: the app's own screens hold it from the
+    /// start, another page got it through the confirmation window ([`permissions::elevation_of`]).
+    async fn unasked(&self, caller: &ToolCaller<'_>, spec: &ToolSpec, folder_tool: bool) -> bool {
+        let mode = self.mode(caller);
+        let needs = if mode == BYPASS_MODE {
+            Elevation::Bypass
+        } else if folder_tool && folder::edits_files(spec.name.as_str()) && permissions::mode_needs(&mode) == Elevation::Approve {
+            Elevation::Approve
+        } else {
+            return false;
+        };
+        let conversation = caller.conversation_id.to_string();
+        permissions::elevation_of(self.ctx.as_ref(), &self.elevations, caller.origin, &conversation, None, None).await >= needs
     }
 
     /// Step 6–7: raises the prompt and waits for its answer; `Ok` only for a yes given while the
@@ -1574,5 +1609,113 @@ mod tests {
         assert_eq!(f.prompt(BUNDLED_ORIGIN).await.tool_name, "run_command");
         call.abort();
         assert!(f.host.calls().is_empty(), "the origin's host ran none of it");
+    }
+
+    /// Moves the fixture's conversation to `mode`, as `set-mode` records it.
+    fn set_mode(f: &Fixture, mode: &str) {
+        let mut start = crate::runtime::conversations::load_start(f.ctx.as_ref(), BUNDLED_ORIGIN, CONV).expect("start");
+        start.mode = mode.into();
+        crate::runtime::conversations::save_start(f.ctx.as_ref(), BUNDLED_ORIGIN, CONV, &start).expect("start");
+    }
+
+    /// `acceptEdits`, as Claude Code's: the folder's file edits run unasked; a command is still
+    /// asked, and so is a host's write — it is not a file edit. Read at every call: back in the
+    /// default mode the next edit is asked again.
+    #[tokio::test]
+    async fn accept_edits_runs_the_file_edits_unasked_and_asks_the_rest() {
+        let f = fixture(BUNDLED_ORIGIN, "acceptEdits");
+        let (_dir, root) = with_work_folder(&f).await;
+        let out = loop_call(&f, "edit_file", json!({ "path": "a.txt", "old_text": "one", "new_text": "two" })).await.unwrap();
+        assert!(out.ok, "{out:?}");
+        let out = loop_call(&f, "write_file", json!({ "path": "b.txt", "content": "new\n" })).await.unwrap();
+        assert!(out.ok, "{out:?}");
+        assert_eq!(std::fs::read_to_string(root.join("a.txt")).unwrap(), "two\n");
+        assert_eq!(std::fs::read_to_string(root.join("b.txt")).unwrap(), "new\n");
+        assert!(f.pending(BUNDLED_ORIGIN).is_empty(), "no prompt for an edit");
+
+        let call = loop_call(&f, "run_command", json!({ "command": "echo hi" }));
+        assert_eq!(f.prompt(BUNDLED_ORIGIN).await.tool_name, "run_command");
+        call.abort();
+        let _ = call.await;
+        let call = loop_call(&f, "add_item", json!({ "title": "x" }));
+        assert_eq!(f.prompt(BUNDLED_ORIGIN).await.tool_name, "add_item");
+        call.abort();
+        let _ = call.await;
+        assert!(f.host.calls().is_empty());
+
+        // The alias is the same tier; `default` asks again at the very next call.
+        set_mode(&f, "autoEdit");
+        assert!(loop_call(&f, "write_file", json!({ "path": "c.txt", "content": "c" })).await.unwrap().ok);
+        set_mode(&f, "default");
+        let call = loop_call(&f, "edit_file", json!({ "path": "a.txt", "old_text": "two", "new_text": "three" }));
+        assert_eq!(f.prompt(BUNDLED_ORIGIN).await.tool_name, "edit_file");
+        call.abort();
+        assert_eq!(std::fs::read_to_string(root.join("a.txt")).unwrap(), "two\n");
+    }
+
+    /// An edit-tier mode skips the prompt only with the level it needs: a page that does not hold
+    /// [`Elevation::Approve`] for it is asked every time.
+    #[tokio::test]
+    async fn accept_edits_without_its_level_still_asks() {
+        let conversation: ConversationId = CONV.parse().unwrap();
+        let caller = ToolCaller { origin: SERVER, conversation_id: &conversation, turn_id: "", path: CallPath::Loop, principal: None };
+        let spec = folder::specs().into_iter().find(|t| t.name.as_str() == "edit_file").unwrap();
+        // A server's page in that mode, with nothing granted: `None`, below what the mode needs.
+        let g = fixture(SERVER, "acceptEdits");
+        assert!(!g.gate.unasked(&caller, &spec, true).await, "no grant, no skip");
+        let generation = g.elevations.generation(SERVER, CONV);
+        let grant = permissions::GrantKey::new(SERVER, None, "r", "기본 작업 폴더", "acceptEdits");
+        assert!(g.elevations.grant(&grant, CONV, Elevation::Approve, generation));
+        assert!(g.gate.unasked(&caller, &spec, true).await, "granted for the mode");
+        assert!(!g.gate.unasked(&caller, &spec, false).await, "a host's tool of the same name is not a file edit");
+        let command = folder::specs().into_iter().find(|t| t.name.as_str() == "run_command").unwrap();
+        assert!(!g.gate.unasked(&caller, &command, true).await, "a command is never an edit");
+    }
+
+    /// Plan mode: the folder is read-only. The writes are not offered, a call to one is refused
+    /// with a sentence the model can act on and changes nothing; reads run; the host's own write is
+    /// asked as in any mode.
+    #[tokio::test]
+    async fn plan_mode_offers_and_runs_only_the_folder_reads() {
+        let f = fixture(BUNDLED_ORIGIN, "plan");
+        let (_dir, root) = with_work_folder(&f).await;
+        assert_eq!(names(&f, CallPath::Loop).await, ["add_item", "list_items", "list_files", "search_files", "read_file"]);
+        for (name, args) in [
+            ("edit_file", json!({ "path": "a.txt", "old_text": "one", "new_text": "two" })),
+            ("write_file", json!({ "path": "b.txt", "content": "x" })),
+            ("run_command", json!({ "command": "touch c.txt" })),
+        ] {
+            let out = loop_call(&f, name, args).await.unwrap();
+            assert!(!out.ok, "{name}");
+            assert_eq!(out.text, "Plan mode: the work folder is read-only. Describe the change instead; the person can switch the mode.");
+        }
+        assert!(f.pending(BUNDLED_ORIGIN).is_empty(), "refused, not asked");
+        assert_eq!(std::fs::read_to_string(root.join("a.txt")).unwrap(), "one\n");
+        assert!(!root.join("b.txt").exists() && !root.join("c.txt").exists());
+        assert!(loop_call(&f, "read_file", json!({ "path": "a.txt" })).await.unwrap().ok);
+
+        let call = loop_call(&f, "add_item", json!({ "title": "x" }));
+        assert_eq!(f.prompt(BUNDLED_ORIGIN).await.tool_name, "add_item", "the host's tools are unchanged");
+        call.abort();
+        let _ = call.await;
+
+        // Out of plan mode, the writes are back at the next list.
+        set_mode(&f, "default");
+        assert!(names(&f, CallPath::Loop).await.iter().any(|n| n == "edit_file"));
+    }
+
+    /// `bypassPermissions` with the level for it (the app's own screens hold it): nothing is
+    /// asked — the folder's edits and commands, and the host's writes.
+    #[tokio::test]
+    async fn bypass_runs_every_write_unasked() {
+        let f = fixture(BUNDLED_ORIGIN, "bypassPermissions");
+        let (_dir, root) = with_work_folder(&f).await;
+        assert!(loop_call(&f, "edit_file", json!({ "path": "a.txt", "old_text": "one", "new_text": "two" })).await.unwrap().ok);
+        let out = loop_call(&f, "run_command", json!({ "command": "echo hi" })).await.unwrap();
+        assert!(out.ok && out.text.contains("hi"), "{out:?}");
+        assert!(loop_call(&f, "add_item", json!({ "title": "x" })).await.unwrap().ok);
+        assert!(f.pending(BUNDLED_ORIGIN).is_empty());
+        assert_eq!(std::fs::read_to_string(root.join("a.txt")).unwrap(), "two\n");
+        assert_eq!(f.host.calls().len(), 1);
     }
 }

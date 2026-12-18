@@ -3,9 +3,11 @@
 //! conversation's work folder, as a CLI runner works there with tools of its own.
 //!
 //! Six tools: `list_files`, `search_files`, `read_file` read; `edit_file`, `write_file`,
-//! `run_command` are writes, so the gate asks the person about every one of them (unless the
-//! conversation runs in `bypassPermissions` with this computer's grant), with what an edit would
-//! change shown as a diff ([`ToolHost::preview`]).
+//! `run_command` are writes, so the gate follows the conversation's permission mode, as Claude
+//! Code does: in the default mode it asks the person about every one of them, with what an edit
+//! would change shown as a diff ([`ToolHost::preview`]); in `acceptEdits` the two file edits run
+//! unasked and a command is still asked; in `bypassPermissions` (with this computer's grant)
+//! nothing is asked; in `plan` the writes are neither offered nor run (`ToolGate::unasked`).
 //!
 //! **Which conversations.** Only one in the app's own tool loop (`CallPath::Loop` — a CLI runner on
 //! the proxy has its own tools, and agents on this computer come only by the proxy) whose start
@@ -51,6 +53,12 @@ pub(crate) const NAMES: [&str; 6] = ["list_files", "search_files", "read_file", 
 /// Whether `name` is one of the folder tools.
 pub(crate) fn is_folder_tool(name: &str) -> bool {
     NAMES.contains(&name)
+}
+
+/// Whether `name` is one of the folder tools that only change files — what an edit-tier mode
+/// (`acceptEdits`) lets run unasked. `run_command` is not one: a command can do anything.
+pub(crate) fn edits_files(name: &str) -> bool {
+    matches!(name, "edit_file" | "write_file")
 }
 
 /// `run_command`'s own time, as the gate's timeout for it: past the longest `timeout_seconds` a
@@ -177,7 +185,7 @@ pub(crate) fn specs() -> Vec<ToolSpec> {
             "Change part of an existing file: replace old_text with new_text. old_text must be copied exactly \
              from the file (spaces and indentation included) and must occur exactly once — include a few \
              surrounding lines to make it unique, or set replace_all to change every occurrence. The user \
-             approves each edit.",
+             may be asked to approve it.",
             json!({ "type": "object", "properties": {
                 "path": path("File to change, relative to the work folder."),
                 "old_text": { "type": "string", "minLength": 1, "description": "The exact text to replace." },
@@ -189,7 +197,7 @@ pub(crate) fn specs() -> Vec<ToolSpec> {
         (
             "write_file",
             "Create a file, or replace a whole file, with content. Missing folders are created. Use it for new \
-             files; to change part of a file use edit_file. The user approves each write.",
+             files; to change part of a file use edit_file. The user may be asked to approve it.",
             json!({ "type": "object", "properties": {
                 "path": path("File to write, relative to the work folder."),
                 "content": { "type": "string", "description": "The file's whole new content." }
@@ -201,7 +209,7 @@ pub(crate) fn specs() -> Vec<ToolSpec> {
             "Run a shell command in the work folder (sh -c on macOS and Linux, cmd /C on Windows) and get its \
              exit code and output (start and end kept when long). No input can be typed. Use it for the \
              project's own build, test and lint commands. Do not start servers or watchers that never end. \
-             The user approves each command.",
+             The user approves each command unless they allowed everything.",
             json!({ "type": "object", "properties": {
                 "command": { "type": "string", "minLength": 1, "description": "The command line to run." },
                 "timeout_seconds": { "type": "integer", "minimum": 1, "maximum": 600, "description": "Stop it after this many seconds. Default 120." }
@@ -224,11 +232,18 @@ pub(crate) fn specs() -> Vec<ToolSpec> {
 /// What a model in a conversation with a work folder is told about working there, after the
 /// app's own system text. Short: a small local model has a small context. Names the folder by its
 /// last component only — the full path says where the person keeps things and helps nothing.
-pub(crate) fn coding_guide(root: &Path) -> String {
+/// `read_only` is plan mode, where the gate offers only the reads: the guide names those and asks
+/// for a proposal instead of a change.
+pub(crate) fn coding_guide(root: &Path, read_only: bool) -> String {
     let name = root.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| "the work folder".into());
+    let tools = if read_only {
+        "list_files, search_files, read_file"
+    } else {
+        "list_files, search_files, read_file, edit_file, write_file, run_command"
+    };
     let mut guide = format!(
-        "You are working in the folder \"{name}\". Your tools there: list_files, search_files, read_file, \
-         edit_file, write_file, run_command. Paths are relative to that folder.\n\
+        "You are working in the folder \"{name}\". Your tools there: {tools}. Paths are relative to that \
+         folder.\n\
          - Look before you change anything: list_files and search_files first, then read_file for only the \
          parts you need. Never guess what a file contains.\n\
          - Make the smallest change that does the job with edit_file. Copy old_text exactly from read_file \
@@ -239,6 +254,12 @@ pub(crate) fn coding_guide(root: &Path) -> String {
          - Do not run destructive commands, or long-running ones (servers, watchers), unless asked.\n\
          - Answer in the user's language. Finish by saying what you changed and how you checked it."
     );
+    if read_only {
+        guide.push_str(
+            "\n- Plan mode: you can only read here. Do not try to change files or run commands; propose the \
+             changes (which files, what and why) and the person can switch the mode to let you make them.",
+        );
+    }
     for file in ["AGENTS.md", "CLAUDE.md"] {
         if root.join(file).is_file() {
             guide.push_str(&format!("\n- This folder has {file}: read it first, and follow it."));
@@ -1402,12 +1423,28 @@ mod tests {
     #[test]
     fn the_guide_is_short_names_the_folder_only_and_points_at_agents_md() {
         let (_dir, root) = project();
-        let guide = coding_guide(&root);
+        let guide = coding_guide(&root, false);
         assert!(guide.contains("\"proj\"") && !guide.contains(&root.display().to_string()), "{guide}");
         assert!(guide.len() < 1300, "{}", guide.len());
-        assert!(!guide.contains("AGENTS.md"));
+        assert!(!guide.contains("AGENTS.md") && !guide.contains("Plan mode"));
         fs::write(root.join("AGENTS.md"), "x").unwrap();
-        assert!(coding_guide(&root).contains("This folder has AGENTS.md: read it first"));
+        assert!(coding_guide(&root, false).contains("This folder has AGENTS.md: read it first"));
+    }
+
+    /// Plan mode: the guide names only the reads the gate offers, and asks for a proposal.
+    #[test]
+    fn the_plan_mode_guide_names_the_reads_and_asks_for_a_proposal() {
+        let (_dir, root) = project();
+        let guide = coding_guide(&root, true);
+        assert!(guide.contains("Your tools there: list_files, search_files, read_file."), "{guide}");
+        assert!(guide.contains("Plan mode: you can only read here."), "{guide}");
+        assert!(guide.len() < 1500, "{}", guide.len());
+    }
+
+    #[test]
+    fn only_the_two_file_edits_are_edits() {
+        let edits: Vec<&str> = NAMES.into_iter().filter(|name| edits_files(name)).collect();
+        assert_eq!(edits, ["edit_file", "write_file"]);
     }
 
     #[test]

@@ -763,7 +763,9 @@ impl RuntimeModelRunner {
         let mut system = system_text(parts.extra_prompt.as_deref(), parts.instructions.as_deref());
         if let Some(folder) = folder {
             system.push_str("\n\n");
-            system.push_str(&super::toolhost::folder::coding_guide(folder));
+            // Plan mode as the turn began; the gate still reads the mode at every list and call.
+            let read_only = turn.mode == super::toolhost::gate::PLAN_MODE;
+            system.push_str(&super::toolhost::folder::coding_guide(folder, read_only));
         }
         let loop_turn = LoopTurn {
             origin,

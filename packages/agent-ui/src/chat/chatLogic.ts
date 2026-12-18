@@ -47,6 +47,16 @@ export function effortLevelsFor(protocol: SessionProtocol | null | undefined): s
 /** Launch-flag permission modes; '' is the CLI default. ACP sessions name their own modes instead. */
 export const PERMISSION_MODES = ['', 'plan', 'acceptEdits', 'auto', 'dontAsk', 'bypassPermissions'] as const
 
+/** The modes an HTTP runner's conversation takes — the ones the app's tool gate tells apart: '' asks
+ *  before every write, `plan` keeps the work folder read-only, `acceptEdits` runs file edits unasked
+ *  (commands are still asked), `bypassPermissions` asks nothing. Rust refuses the rest. */
+export const HTTP_PERMISSION_MODES = ['', 'plan', 'acceptEdits', 'bypassPermissions'] as const
+
+/** The fixed mode list for a runner of `kind` (when the session names no modes of its own). */
+export function permissionModesFor(kind: string | undefined): readonly (typeof PERMISSION_MODES)[number][] {
+  return kind === 'http' ? HTTP_PERMISSION_MODES : PERMISSION_MODES
+}
+
 /** `1.2M`, `123k`, `950`. */
 export function compactTokens(n: number): string {
   if (n >= 1_000_000) return `${(n / 1_000_000).toFixed(n >= 10_000_000 ? 0 : 1)}M`

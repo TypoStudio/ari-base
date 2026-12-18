@@ -558,8 +558,12 @@ async fn http_defaults_apply_to_new_conversations_and_explicit_choices_win() {
     set_defaults_with_model(f.ctx.as_ref(), account.id(), None, None, Some("fast".into())).await.unwrap();
     let previous = crate::runtime::conversations::load_start(f.ctx.as_ref(), BUNDLED_ORIGIN, "conv_aaaaaaaaaaaaaaaaaaaaaa").unwrap();
     assert_eq!((previous.model.as_str(), previous.mode.as_str()), ("careful", "bypassPermissions"));
-    for unsupported in ["auto", "dontAsk", "acceptEdits"] {
+    for unsupported in ["auto", "dontAsk", "manual"] {
         assert!(set_defaults(f.ctx.as_ref(), account.id(), None, Some(unsupported.into())).await.is_err());
+    }
+    // The modes the tool gate tells apart.
+    for supported in ["plan", "acceptEdits", "default"] {
+        set_defaults(f.ctx.as_ref(), account.id(), None, Some(supported.into())).await.expect(supported);
     }
 }
 
