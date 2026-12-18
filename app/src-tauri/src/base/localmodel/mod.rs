@@ -2090,7 +2090,7 @@ mod tests {
             status["selected"],
             serde_json::json!({ "kind": "found", "id": alias, "label": "Some-Model-Q4_K_M", "bytes": before.0, "ctx": 8192,
                 "tools": "yes", "source": "picked", "missing": false, "engine": "llama", "server": "running", "failure": null,
-                "arch": null, "adapters": [] })
+                "arch": null, "adapters": [], "removal": "found_file" })
         );
         assert_eq!(status["added"], serde_json::json!([status["selected"]]));
         assert!(!status.to_string().contains(store.path().to_str().unwrap()), "no path in what a page reads");
