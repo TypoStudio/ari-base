@@ -499,6 +499,9 @@ pub fn run() {
             localmodel::commands::localmodel_pick_file,
             localmodel::commands::localmodel_use,
             localmodel::commands::localmodel_hub,
+            localmodel::commands::localmodel_lora_download,
+            localmodel::commands::localmodel_lora_pick,
+            localmodel::commands::localmodel_lora_remove,
             // Agents on this computer using the feature's tools. Who may call them: `command_names::EXTERNAL_AGENTS`.
             base::external::commands::external_agents_status,
             base::external::commands::external_agents_set_enabled,

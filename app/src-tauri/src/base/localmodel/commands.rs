@@ -1,4 +1,4 @@
-//! The built-in model's ten commands (`command_names::LOCALMODEL_COMMANDS`), the settings window's
+//! The built-in model's thirteen commands (`command_names::LOCALMODEL_COMMANDS`), the settings window's
 //! bundled page's: the capability grants them to window `settings`, and
 //! `window_login::passes_gate` lets them through only while that window's committed document is
 //! `settings.html`. Four of them (`command_names::LOCALMODEL_GUIDE`: status, download, pause, use)
@@ -129,4 +129,36 @@ pub async fn localmodel_hub(app: AppHandle, refresh: bool, query: Option<String>
     let state = state_of(&app)?;
     let here = if refresh { supported()? } else { machine::this() };
     Ok(state.hub_list(refresh, query.as_deref(), here.ram).await)
+}
+
+/// Downloads LoRA adapter `lora` — a hub id of the last search — in the background and adds it to
+/// added model `model`: a conversation can then pick the model with it on. Refused for a model
+/// not added, of the MLX engine or of another architecture, for an adapter it does not know, when
+/// the disk is short, and while another job runs.
+#[tauri::command]
+pub async fn localmodel_lora_download(app: AppHandle, model: String, lora: String) -> Result<Status, IpcError> {
+    let (state, ctx) = (state_of(&app)?, runtime_of(&app)?);
+    let here = supported()?;
+    let (adapter, fetch) = state.check_lora(&model, &lora, machine::free_disk(state.layout.shared_root())).await?;
+    state.start_lora_download(ctx, model, adapter, fetch)?;
+    Ok(state.status(&here))
+}
+
+/// The file dialog of this computer, for one LoRA adapter GGUF of model `model`'s architecture,
+/// added to the model where it is. Nothing changes when the dialog is cancelled.
+#[tauri::command]
+pub async fn localmodel_lora_pick(app: AppHandle, model: String) -> Result<Status, IpcError> {
+    let (state, ctx) = (state_of(&app)?, runtime_of(&app)?);
+    let here = supported()?;
+    state.pick_lora(ctx, &model).await?;
+    Ok(state.status(&here))
+}
+
+/// Takes LoRA adapter `lora` off added model `model`: a downloaded file is deleted unless another
+/// model or Ari app uses it, a picked one only forgotten.
+#[tauri::command]
+pub async fn localmodel_lora_remove(app: AppHandle, model: String, lora: String) -> Result<Status, IpcError> {
+    let (state, ctx) = (state_of(&app)?, runtime_of(&app)?);
+    state.remove_lora(ctx.as_ref(), &model, &lora).await?;
+    Ok(state.status(&machine::this()))
 }

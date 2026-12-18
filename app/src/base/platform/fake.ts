@@ -149,7 +149,7 @@ export function createFakeApi(
             kind: 'pinned', id: 'gemma-4-e4b', label: 'Gemma 4 E4B', bytes: 5.1 * gib, ctx: 32768, tools: 'yes', source: 'pinned', missing: false, engine: 'llama',
             server: state === 'running' ? 'running' : state === 'error' ? 'failed' : 'stopped',
             failure: state === 'error' ? (ko ? '서버를 시작하지 못했습니다.' : 'The server could not start.') : null,
-            removal: 'deletes_file',
+            removal: 'deletes_file', arch: 'gemma4', adapters: [],
           },
         ]
       : [],
@@ -175,8 +175,9 @@ export function createFakeApi(
   let found: LocalModelFound = { scanned: false, entries: [] }
   let foundSeen: LocalModelFound['entries'] = foundSeed
   const hubSeed: LocalModelHub['entries'] = [
-    { id: 'h_qwen', label: 'Qwen3 4B', repo: 'example/Qwen3-4B-GGUF', publisher: 'example', bytes: 2.5 * gib, license: 'Apache-2.0', page: 'https://huggingface.co/example/Qwen3-4B-GGUF', updated: '2026-11-01', quant: 'Q4_K_M', toolsHint: true },
-    { id: 'h_phi', label: 'Phi 5 Mini', repo: 'example/Phi-5-mini-GGUF', publisher: 'example', bytes: 2.2 * gib, license: 'MIT', page: 'https://huggingface.co/example/Phi-5-mini-GGUF', updated: '2026-10-20', quant: 'Q5_K_M', toolsHint: null },
+    { id: 'h_qwen', label: 'Qwen3 4B', repo: 'example/Qwen3-4B-GGUF', publisher: 'example', bytes: 2.5 * gib, license: 'Apache-2.0', page: 'https://huggingface.co/example/Qwen3-4B-GGUF', updated: '2026-11-01', kind: 'model', quant: 'Q4_K_M', toolsHint: true, arch: 'gemma4', baseModel: null },
+    { id: 'h_phi', label: 'Phi 5 Mini', repo: 'example/Phi-5-mini-GGUF', publisher: 'example', bytes: 2.2 * gib, license: 'MIT', page: 'https://huggingface.co/example/Phi-5-mini-GGUF', updated: '2026-10-20', kind: 'model', quant: 'Q5_K_M', toolsHint: null, arch: 'gemma4', baseModel: null },
+    { id: 'h_lora', label: 'Gemma 4 Tone LoRA', repo: 'example/gemma4-tone-lora-GGUF', publisher: 'example', bytes: 0.2 * gib, license: 'Apache-2.0', page: 'https://huggingface.co/example/gemma4-tone-lora-GGUF', updated: '2026-11-15', kind: 'lora', quant: 'LoRA', toolsHint: null, arch: 'gemma4', baseModel: 'google/gemma-4-e4b' },
   ]
   let hubMode: 'ok' | 'empty' | 'offline' = 'ok'
   // Which model the download under way is of: a pause keeps it as `paused`.
@@ -678,7 +679,7 @@ export function createFakeApi(
       if (entry && !entry.usable) throw { code: 'UNUSABLE', message: 'unusable' }
       const model: LocalModelAdded = had
         ? { ...had, server: had.server === 'failed' ? 'stopped' : had.server, failure: null }
-        : { kind: 'found', id, label: entry!.label, bytes: entry!.bytes, ctx: entry!.ctx ?? 0, tools: 'unknown', source: entry!.source, missing: false, engine: entry!.engine, server: 'stopped', failure: null, removal: 'found_file' }
+        : { kind: 'found', id, label: entry!.label, bytes: entry!.bytes, ctx: entry!.ctx ?? 0, tools: 'unknown', source: entry!.source, missing: false, engine: entry!.engine, server: 'stopped', failure: null, removal: 'found_file', arch: null, adapters: [] }
       const added = [model, ...localModel.added.filter((a) => a.id !== id)]
       const phase: LocalModelStatus['phase'] = added.some((a) => a.server === 'running') ? { state: 'running' } : { state: 'ready' }
       localModel = { ...localModel, added, selected: model, phase }
@@ -704,6 +705,36 @@ export function createFakeApi(
             : { query: null, fetchedAt: Date.now(), failure: null, skipped: 0, entries: hubMode === 'ok' ? hubSeed : [] }
       }
       return copy(hub)
+    },
+    localModelLoraDownload: async (model, lora) => {
+      record('localModelLoraDownload', { model, lora })
+      const m = localModel.added.find((a) => a.id === model)
+      const entry = hubSeed.find((h) => h.id === lora && h.kind === 'lora')
+      if (!m) throw { code: 'UNKNOWN_MODEL', message: 'unknown' }
+      if (!entry) throw { code: 'UNKNOWN_LORA', message: 'unknown' }
+      if (m.arch && entry.arch && m.arch !== entry.arch) throw { code: 'MISMATCH', message: 'architecture differs' }
+      if (m.adapters.some((a) => a.id === `${m.id}.lora-${entry.id}`)) throw { code: 'ADDED', message: 'added' }
+      const adapter = { id: `${m.id}.lora-${entry.id}`, kind: 'hub' as const, label: entry.label, bytes: entry.bytes, source: entry.repo, missing: false }
+      localModel = { ...localModel, added: localModel.added.map((a) => (a.id === model ? { ...a, adapters: [...a.adapters, adapter] } : a)) }
+      localModel.selected = localModel.added[0] ?? null
+      return copy(localModel)
+    },
+    localModelLoraPick: async (model) => {
+      record('localModelLoraPick', model)
+      const m = localModel.added.find((a) => a.id === model)
+      if (!m) throw { code: 'UNKNOWN_MODEL', message: 'unknown' }
+      const adapter = { id: `${m.id}.lora-picked`, kind: 'found' as const, label: 'my-lora', bytes: 0.1 * gib, source: 'picked', missing: false }
+      localModel = { ...localModel, added: localModel.added.map((a) => (a.id === model ? { ...a, adapters: [...a.adapters.filter((x) => x.id !== adapter.id), adapter] } : a)) }
+      localModel.selected = localModel.added[0] ?? null
+      return copy(localModel)
+    },
+    localModelLoraRemove: async (model, lora) => {
+      record('localModelLoraRemove', { model, lora })
+      const m = localModel.added.find((a) => a.id === model)
+      if (!m || !m.adapters.some((x) => x.id === lora)) throw { code: 'UNKNOWN_MODEL', message: 'unknown' }
+      localModel = { ...localModel, added: localModel.added.map((a) => (a.id === model ? { ...a, adapters: a.adapters.filter((x) => x.id !== lora) } : a)) }
+      localModel.selected = localModel.added[0] ?? null
+      return copy(localModel)
     },
     localModelStop: async (id) => {
       record('localModelStop', id)

@@ -240,9 +240,16 @@ export interface AppApi {
   localModelUse(id: string): Promise<LocalModelStatus>
   /**
    * Hugging Face's popular models, or with `query` the ones whose name matches it (words of
-   * `[A-Za-z0-9._-]`); `refresh: false` returns the cache and never uses the network.
+   * `[A-Za-z0-9._-]`, or an `owner/name` repo id); a query searches every author on Hugging Face;
+   * `refresh: false` returns the cache and never uses the network.
    */
   localModelHub(refresh: boolean, query?: string): Promise<LocalModelHub>
+  /** Downloads a LoRA adapter (a `kind: 'lora'` hub entry `lora`) in the background and adds it to the added model `model`; poll the status like a model download. */
+  localModelLoraDownload(model: string, lora: string): Promise<LocalModelStatus>
+  /** Opens the native file dialog for a LoRA GGUF and adds it to `model`; unchanged when cancelled. */
+  localModelLoraPick(model: string): Promise<LocalModelStatus>
+  /** Takes the adapter `lora` (its id) off `model`: a downloaded file is deleted unless another model or app uses it; a picked file is only forgotten. */
+  localModelLoraRemove(model: string, lora: string): Promise<LocalModelStatus>
   openLink(url: string): Promise<void>
   openWindow(window: AppWindow, options?: OpenWindowOptions): Promise<void>
   /**

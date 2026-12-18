@@ -136,6 +136,16 @@ export interface StandaloneRelease {
 
 export type LocalModelTools = 'yes' | 'no' | 'unknown'
 
+/** A LoRA adapter added to a model: each shows as its own model in a conversation's model list. `source`: the Hugging Face repo, or `picked` for a file the user picked. */
+export interface LocalModelAdapter {
+  id: string
+  kind: 'hub' | 'found'
+  label: string
+  bytes: number
+  source: string
+  missing: boolean
+}
+
 /** A model added to the built-in model. `missing`: its file is gone or changed. `server`: its own server, started by the first conversation that asks for it. */
 export interface LocalModelAdded {
   kind: 'pinned' | 'found' | 'hub'
@@ -155,6 +165,10 @@ export interface LocalModelAdded {
    * Ari app uses the file), `found_file` (another program's file), `unsure` (could not tell; kept).
    */
   removal: 'deletes_file' | 'shared_file' | 'found_file' | 'unsure'
+  /** The GGUF `general.architecture`, when known: a LoRA fits a model of the same one. */
+  arch: string | null
+  /** Up to 8 LoRA adapters; each is its own model name in conversations. */
+  adapters: LocalModelAdapter[]
 }
 
 /** The built-in model (`localmodel_status`): what this computer can run, and where the download is. */
@@ -186,7 +200,7 @@ export interface LocalModelStatus {
   phase:
     | { state: 'unsupported' | 'absent' | 'ready' | 'starting' | 'running' }
     /** `checking`: what an earlier run kept is read back before the download goes on — `received` of `total` of it. */
-    | { state: 'downloading'; what: 'engine' | 'model'; received: number; total: number; checking?: boolean }
+    | { state: 'downloading'; what: 'engine' | 'model' | 'adapter'; received: number; total: number; checking?: boolean }
     | { state: 'failed'; message: string }
 }
 
@@ -208,7 +222,7 @@ export interface LocalModelFound {
   entries: LocalModelFoundEntry[]
 }
 
-/** A recent chat model on Hugging Face that fits this computer (`localmodel_hub`). */
+/** A chat model or LoRA adapter on Hugging Face (any publisher) that fits this computer (`localmodel_hub`). */
 export interface LocalModelHubEntry {
   id: string
   label: string
@@ -218,8 +232,14 @@ export interface LocalModelHubEntry {
   license: string
   page: string
   updated: string
+  /** `lora`: an adapter for a model (`quant` is "LoRA", listed whatever the RAM). */
+  kind: 'model' | 'lora'
   quant: string
   toolsHint: boolean | null
+  /** The GGUF `general.architecture`. */
+  arch: string | null
+  /** For a LoRA, the model it adapts. */
+  baseModel: string | null
 }
 export interface LocalModelHub {
   /** The search this answers; `null` for the list of what is popular. */
