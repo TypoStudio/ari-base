@@ -36,13 +36,17 @@ pub(crate) struct LoopTurn<'a> {
     pub turn_id: &'a str,
     pub model: &'a str,
     /// The app's system text (`providers::system_text`): its own line, `extraPrompt`,
-    /// `instructions`. Nothing from a tool or a model is ever added to it.
+    /// `instructions`, and in a coding turn the folder guide (`toolhost::folder::coding_guide`).
+    /// Nothing from a tool or a model is ever added to it.
     pub system: String,
     pub max_output_tokens: u32,
     /// Whether this model may be offered tools at all (§2.2). `false` asks without tools.
     pub offer_tools: bool,
     /// Whose context window the loop learns and fits to (`fit::known`): the runner and the model.
     pub window_key: &'a str,
+    /// A turn in a conversation with a chosen work folder, which gets the folder tools: the
+    /// coding budget (`limits::CODING_*`) instead of the ordinary one.
+    pub coding: bool,
 }
 
 /// Where the loop reports as it goes. The loop records nothing itself.
@@ -112,7 +116,7 @@ pub(crate) async fn run(
     messages.push(user.clone());
     // Kept only once something answers it, so a failed first request leaves the history as it was.
     let mut unsaved = vec![user];
-    let mut budget = TurnBudget::new();
+    let mut budget = if turn.coding { TurnBudget::coding() } else { TurnBudget::new() };
     let mut clock = TurnClock::start(Instant::now());
     let mut usage = Usage::default();
     let mut step = 0u32;
@@ -864,6 +868,7 @@ mod tests {
                 max_output_tokens: 256,
                 offer_tools,
                 window_key: &self.window_key,
+                coding: false,
             };
             let mut seen = Seen::default();
             let http = HttpDialect::new(dialect, &self.server.base_url(), Some("k")).with_silence(Duration::from_secs(5));

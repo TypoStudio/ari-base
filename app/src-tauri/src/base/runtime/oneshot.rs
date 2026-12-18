@@ -750,15 +750,31 @@ impl RuntimeModelRunner {
             TurnFailure::new(reject::STORAGE_UNAVAILABLE, format!("대화 지시를 읽지 못해 묻지 않았습니다: {e}"))
         })?;
         let window_key = format!("{}\u{1f}{model}", runner.id);
+        // A conversation in a work folder the person chose, on a model that takes tools, works there
+        // with the gate's folder tools (`toolhost::folder`): the coding budget, and a short guide
+        // after the app's own parts. The folder is the one `answer` derived for this turn; the
+        // gate derives it again at every list and call. Never the app's default folder.
+        let folder = turn
+            .workspace_id
+            .as_ref()
+            .and(turn.cwd.as_deref())
+            .filter(|_| support.offers())
+            .map(std::path::Path::new);
+        let mut system = system_text(parts.extra_prompt.as_deref(), parts.instructions.as_deref());
+        if let Some(folder) = folder {
+            system.push_str("\n\n");
+            system.push_str(&super::toolhost::folder::coding_guide(folder));
+        }
         let loop_turn = LoopTurn {
             origin,
             conversation_id: &conversation_id,
             turn_id: &turn.turn_id,
             model,
-            system: system_text(parts.extra_prompt.as_deref(), parts.instructions.as_deref()),
+            system,
             max_output_tokens: toolloop::max_output_tokens(runner),
             offer_tools: support.offers(),
             window_key: &window_key,
+            coding: folder.is_some(),
         };
         let dialect = HttpDialect::of_runner(runner).with_silence(self.silence);
         let mut events = LoopOut { out, ctx: self.ctx.as_ref(), origin, conversation };

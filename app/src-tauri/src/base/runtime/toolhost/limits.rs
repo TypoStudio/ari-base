@@ -20,6 +20,12 @@ use super::types::ToolOutcome;
 pub(crate) const STEPS_PER_TURN: u32 = 12;
 pub(crate) const CALLS_PER_STEP: u32 = 8;
 pub(crate) const CALLS_PER_TURN: u32 = 24;
+/// A turn in a conversation with a chosen work folder (the folder tools): coding is many small
+/// looks — list, search, read a part — then an edit and a run of the checks, so it needs more
+/// steps and calls than a turn over a feature's tools. The per-step cap stays.
+pub(crate) const CODING_STEPS_PER_TURN: u32 = 40;
+pub(crate) const CODING_CALLS_PER_STEP: u32 = 8;
+pub(crate) const CODING_CALLS_PER_TURN: u32 = 100;
 /// Unknown name, arguments that are not one JSON object, or arguments outside the schema.
 pub(crate) const INVALID_IN_A_ROW: u32 = 3;
 /// A tool that answered with the same failure — same tool, same text — this many times in a row: the
@@ -171,7 +177,7 @@ pub(crate) enum Spent {
 
 /// The counts of one turn. The loop asks it before each step and each call, and tells it how
 /// each call went.
-#[derive(Debug, Default)]
+#[derive(Debug)]
 pub(crate) struct TurnBudget {
     steps: u32,
     calls_in_step: u32,
@@ -181,11 +187,35 @@ pub(crate) struct TurnBudget {
     last_failure: Option<(String, String)>,
     same_failure_in_a_row: u32,
     spent: Option<Spent>,
+    /// The caps: steps a turn, calls a step, calls a turn.
+    max_steps: u32,
+    max_calls_in_step: u32,
+    max_calls: u32,
 }
 
 impl TurnBudget {
     pub(crate) fn new() -> Self {
-        Self::default()
+        Self::with_caps(STEPS_PER_TURN, CALLS_PER_STEP, CALLS_PER_TURN)
+    }
+
+    /// The budget of a coding turn (`CODING_*`).
+    pub(crate) fn coding() -> Self {
+        Self::with_caps(CODING_STEPS_PER_TURN, CODING_CALLS_PER_STEP, CODING_CALLS_PER_TURN)
+    }
+
+    fn with_caps(max_steps: u32, max_calls_in_step: u32, max_calls: u32) -> Self {
+        Self {
+            steps: 0,
+            calls_in_step: 0,
+            calls: 0,
+            invalid_in_a_row: 0,
+            last_failure: None,
+            same_failure_in_a_row: 0,
+            spent: None,
+            max_steps,
+            max_calls_in_step,
+            max_calls,
+        }
     }
 
     /// Before a model request that may offer tools. `Err` means: make the closing request instead.
@@ -193,7 +223,7 @@ impl TurnBudget {
         if let Some(spent) = self.spent {
             return Err(spent);
         }
-        if self.steps == STEPS_PER_TURN {
+        if self.steps == self.max_steps {
             self.spent = Some(Spent::Steps);
             return Err(Spent::Steps);
         }
@@ -205,8 +235,8 @@ impl TurnBudget {
     /// Before handing one of the model's calls to the gate. `Err` is the result the loop gives
     /// that call instead — never a silent drop, so every call still has a result.
     pub(crate) fn admit_call(&mut self) -> Result<(), Refusal> {
-        if self.spent.is_some() || self.calls_in_step == CALLS_PER_STEP || self.calls == CALLS_PER_TURN {
-            if self.calls == CALLS_PER_TURN {
+        if self.spent.is_some() || self.calls_in_step == self.max_calls_in_step || self.calls == self.max_calls {
+            if self.calls == self.max_calls {
                 self.spent.get_or_insert(Spent::Calls);
             }
             return Err(Refusal::BudgetSpent);
@@ -361,6 +391,31 @@ mod tests {
         budget.record_answer("ui_ask", false, "needs an action");
         assert_eq!(budget.spent(), Some(Spent::SameFailure));
         assert_eq!(budget.begin_step(), Err(Spent::SameFailure));
+    }
+
+    #[test]
+    fn a_coding_turn_has_forty_steps_and_a_hundred_calls() {
+        let mut budget = TurnBudget::coding();
+        for step in 1..=CODING_STEPS_PER_TURN {
+            assert_eq!(budget.begin_step(), Ok(step));
+            for _ in 0..(if step <= 12 { CODING_CALLS_PER_STEP } else { 0 }) {
+                assert_eq!(budget.admit_call(), Ok(()), "step {step}");
+                budget.record(None);
+            }
+            if step <= 12 {
+                assert_eq!(budget.admit_call(), Err(Refusal::BudgetSpent), "eight a step");
+            }
+        }
+        // 12 × 8 = 96 calls so far: four more, then the turn's are spent.
+        assert_eq!(budget.begin_step(), Err(Spent::Steps));
+        let mut budget = TurnBudget::coding();
+        for _ in 0..13 {
+            budget.begin_step().unwrap();
+            for _ in 0..CODING_CALLS_PER_STEP {
+                let _ = budget.admit_call();
+            }
+        }
+        assert_eq!(budget.spent(), Some(Spent::Calls), "a hundred calls in all");
     }
 
     #[test]

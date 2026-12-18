@@ -795,6 +795,61 @@ mod http {
         assert_eq!(ledger, ("rnr_http".to_string(), 2 * script::OUTPUT_TOKENS as i64));
     }
 
+    /// A conversation in a work folder the person chose gets the folder tools after the origin's
+    /// own, through the real gate, and the coding guide after the app's system text — naming the
+    /// folder, never its path. The model reads a file there; the next request carries its lines.
+    #[tokio::test]
+    async fn an_http_turn_in_a_chosen_work_folder_reads_there_through_the_real_gate() {
+        use ari_base_lib::runtime::permissions::Elevations;
+        use ari_base_lib::runtime::toolhost::gate::ToolGate;
+        use ari_base_lib::runtime::toolhost::{FakeToolHost, ToolHost};
+        let dir = tempfile::tempdir().expect("temp dir");
+        let root = dir.path().join("proj");
+        std::fs::create_dir_all(&root).expect("proj");
+        std::fs::write(root.join("a.txt"), "first line\n").expect("file");
+
+        let server = FakeModelServer::start().await;
+        server.push(script::calls(Dialect::Ollama, "", &[("", "read_file", r#"{"path":"a.txt"}"#)]));
+        server.push(script::text(Dialect::Ollama, &["읽었습니다."]));
+        server.route("/api/show", Reply::status(200, r#"{"capabilities":["completion","tools"]}"#));
+        let http = Http::new("ollama", &server).await;
+        let schema = serde_json::json!({ "type": "object", "additionalProperties": false });
+        let host = FakeToolHost::new(vec![FakeToolHost::tool("list_items", false, schema)]);
+        http.ctx.set_tool_host(ORIGIN, Some(host.clone() as Arc<dyn ToolHost>));
+        let workspace = ari_base_lib::runtime::workspaces::ensure(http.ctx.as_ref(), ORIGIN, "proj").await.expect("ensure");
+        http.ctx.ui_script().push_folder(Some(root.clone()));
+        ari_base_lib::runtime::workspaces::register_root(http.ctx.as_ref(), ORIGIN, &workspace.workspace_id).await.expect("register");
+        save_start(
+            http.ctx.as_ref(),
+            ORIGIN,
+            CONV,
+            &StartMeta { runner_id: "rnr_http".into(), model: "m".into(), workspace_id: workspace.workspace_id.clone(), ..Default::default() },
+        )
+        .expect("start record");
+        let shared: Arc<dyn RuntimeContext> = Arc::clone(&http.ctx) as Arc<dyn RuntimeContext>;
+        let gate = ToolGate::new(Arc::clone(&shared), Arc::new(Elevations::new()));
+        let runner = RuntimeModelRunner::new(Arc::clone(&shared), http.store.clone()).with_tool_access(Arc::new(gate));
+        let http = Http {
+            oneshot: Arc::new(Oneshot::new(shared, Arc::new(runner) as Arc<dyn ModelRunner>)),
+            ctx: Arc::clone(&http.ctx),
+            store: http.store.clone(),
+        };
+
+        http.ask("cmd_1", "a.txt 읽어줘").await;
+
+        let chats: Vec<serde_json::Value> = server.seen().into_iter().filter(|s| s.path == "/api/chat").map(|s| s.body).collect();
+        let first = &chats[0];
+        let tools: Vec<&str> = first["tools"].as_array().expect("tools").iter().filter_map(|t| t["function"]["name"].as_str()).collect();
+        assert_eq!(tools, ["list_items", "list_files", "search_files", "read_file", "edit_file", "write_file", "run_command"]);
+        let request = first.to_string();
+        assert!(request.contains("You are working in the folder \\\"proj\\\""), "{request}");
+        assert!(!request.contains(&root.display().to_string()), "the folder's path is not sent");
+        let second = chats[1].to_string();
+        assert!(second.contains("1│first line"), "{second}");
+        assert!(host.calls().is_empty(), "the folder tool ran, not the origin's host");
+        assert_eq!(http.of("turn.ended")[0]["outcome"], "completed");
+    }
+
     /// §2.2. An Ollama model whose server does not list `tools` among its capabilities is asked
     /// without tools — the host is not even listed — and the answer is remembered for the model.
     #[tokio::test]

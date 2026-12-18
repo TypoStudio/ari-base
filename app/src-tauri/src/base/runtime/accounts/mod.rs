@@ -178,7 +178,7 @@ impl SpawnEnv {
 
 /// Variables of the vendors and clouds an agent CLI can be pointed at. A managed account takes
 /// none of them from the app's environment; its own record may still set its key.
-fn inherited_vendor_variable(upper: &str) -> bool {
+pub(crate) fn inherited_vendor_variable(upper: &str) -> bool {
     const PREFIXES: &[&str] = &[
         "ANTHROPIC_",
         "CLAUDE_",

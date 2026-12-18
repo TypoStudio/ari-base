@@ -75,7 +75,7 @@ fn resolve(p: &Path) -> Result<PathBuf, SandboxError> {
 ///
 /// Component-wise rather than a string prefix: `/home/me/work-secrets` starts with
 /// `/home/me/work` as text but is not inside it.
-fn is_within(candidate: &Path, root: &Path) -> bool {
+pub(crate) fn is_within(candidate: &Path, root: &Path) -> bool {
     candidate == root || candidate.starts_with(root)
 }
 
