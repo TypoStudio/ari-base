@@ -86,6 +86,8 @@ pub mod instructions;
 pub mod usage;
 /// The tool loop of the HTTP runners and its sealed history (plan P4 §2.3–2.8).
 pub mod toolloop;
+/// Fitting the tool loop's requests into the model's context window.
+pub(crate) mod fit;
 
 // The in-memory `RuntimeContext`. `test-support` is a dev-only feature the self dev-dependency in
 // `Cargo.toml` turns on, so integration tests get the same fixture the unit tests use instead of

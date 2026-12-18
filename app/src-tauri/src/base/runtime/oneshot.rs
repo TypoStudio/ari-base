@@ -749,6 +749,7 @@ impl RuntimeModelRunner {
         let parts = super::instructions::parts_for(self.ctx.as_ref(), origin, conversation).map_err(|e| {
             TurnFailure::new(reject::STORAGE_UNAVAILABLE, format!("대화 지시를 읽지 못해 묻지 않았습니다: {e}"))
         })?;
+        let window_key = format!("{}\u{1f}{model}", runner.id);
         let loop_turn = LoopTurn {
             origin,
             conversation_id: &conversation_id,
@@ -757,6 +758,7 @@ impl RuntimeModelRunner {
             system: system_text(parts.extra_prompt.as_deref(), parts.instructions.as_deref()),
             max_output_tokens: toolloop::max_output_tokens(runner),
             offer_tools: support.offers(),
+            window_key: &window_key,
         };
         let dialect = HttpDialect::of_runner(runner).with_silence(self.silence);
         let mut events = LoopOut { out, ctx: self.ctx.as_ref(), origin, conversation };
@@ -789,8 +791,10 @@ impl RuntimeModelRunner {
             LoopEnd::OutOfTime => Err(TurnFailure::new(reject::MODEL_ERROR, "이 턴이 30분을 넘어 멈췄습니다.")),
             // A server that refuses the first request that offered tools, on an account whose tools
             // were only switched on (§2.2), has none.
+            // A refusal for size is not that (`fit::overflow`).
             LoopEnd::Failed { error: ModelError::Status { status: 400, message }, step: 1, tools_offered: true }
-                if support == toolloop::ToolSupport::OptIn =>
+                if support == toolloop::ToolSupport::OptIn
+                    && super::fit::overflow(&ModelError::Status { status: 400, message: message.clone() }).is_none() =>
             {
                 Err(TurnFailure::new(
                     reject::TOOLS_UNSUPPORTED,

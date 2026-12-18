@@ -226,6 +226,12 @@ pub(crate) enum ModelError {
 impl ModelError {
     /// What the person reads when a turn fails on this.
     pub(crate) fn message(&self) -> String {
+        if let Some(over) = crate::runtime::fit::overflow(self) {
+            return format!(
+                "대화가 길어져 모델이 한 번에 읽을 수 있는 양({}토큰)을 넘었습니다. 앞의 내용을 줄여도 들어가지 않았습니다. 새 대화에서 다시 시도하거나, 더 큰 모델이나 다른 에이전트를 쓰십시오.",
+                crate::runtime::fit::thousands(over.window)
+            );
+        }
         match self {
             ModelError::Vendor(m) => format!("모델이 오류를 보냈습니다: {m}"),
             ModelError::Framing(m) => format!("모델의 응답을 읽을 수 없습니다: {m}"),

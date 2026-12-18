@@ -78,6 +78,25 @@ pub fn fit_ctx(file_bytes: u64, ram_bytes: u64, model_ctx: Option<u64>) -> Optio
         .map(|c| c as u32)
 }
 
+/// The contexts a model is run at, over the one it was added with, when RAM allows: an app that
+/// gives the model many tools and long instructions (Ari Deck's maker) fills 16K in a few calls.
+const RUN_CONTEXTS: [u64; 2] = [65536, 32768];
+
+/// The context a model of `file_bytes`, added at `added` (its catalog `ctx_size` or [`fit_ctx`]'s
+/// pick), is run at on a computer of `ram_bytes`: the first of [`RUN_CONTEXTS`] within the model's
+/// own `context_length` that fits by the rule of [`fit_ctx`] — with the KV cache counted as f16, so
+/// the 8-bit cache the server asks for leaves more room — else `added`. A model whose own context
+/// is not known keeps `added`: run past what it was trained on, a model loses track.
+pub fn run_ctx(file_bytes: u64, ram_bytes: u64, added: u32, model_ctx: Option<u64>) -> u32 {
+    let Some(own) = model_ctx.filter(|c| *c > 0) else { return added };
+    let budget = 70 * ram_bytes as u128;
+    RUN_CONTEXTS
+        .into_iter()
+        .filter(|c| *c <= own && *c > added as u64)
+        .find(|&c| 100 * file_bytes as u128 + c as u128 * (8 << 20) + 150 * (1u128 << 30) <= budget)
+        .map_or(added, |c| c as u32)
+}
+
 /// What a model of `file_bytes` run at a context of `ctx` takes of RAM, by the rule of [`fit_ctx`]:
 /// the file and its KV cache.
 pub fn need(file_bytes: u64, ctx: u32) -> u64 {
@@ -218,6 +237,22 @@ mod tests {
         assert_eq!(fit_ctx(u64::MAX, u64::MAX, None), None, "no overflow");
         assert_eq!(fit_ctx(GIB, u64::MAX, Some(u64::MAX)), Some(16384));
         assert_eq!(fit_ctx(1, 0, None), None);
+    }
+
+    #[test]
+    fn a_model_runs_at_a_larger_context_when_ram_and_its_own_context_allow() {
+        let e4b = 5_154_941_280;
+        let b26 = 14_439_363_584;
+        assert_eq!(run_ctx(e4b, 16 * GIB, 16384, Some(131072)), 32768, "16 GiB: 32K, not 64K");
+        assert_eq!(run_ctx(e4b, 32 * GIB, 16384, Some(131072)), 65536);
+        assert_eq!(run_ctx(b26, 32 * GIB, 16384, Some(262144)), 65536);
+        assert_eq!(run_ctx(b26, 24 * GIB, 16384, Some(262144)), 16384, "no room: as added");
+        assert_eq!(run_ctx(e4b, 64 * GIB, 16384, Some(40960)), 32768, "never past the model's own");
+        assert_eq!(run_ctx(e4b, 64 * GIB, 16384, Some(16384)), 16384);
+        assert_eq!(run_ctx(e4b, 64 * GIB, 16384, None), 16384, "unknown: as added");
+        assert_eq!(run_ctx(e4b, 64 * GIB, 8192, Some(0)), 8192);
+        assert_eq!(run_ctx(u64::MAX, u64::MAX, 8192, Some(u64::MAX)), 8192, "no overflow");
+        assert_eq!(run_ctx(GIB, u64::MAX, 8192, Some(u64::MAX)), 65536);
     }
 
     /// A model that fits alone fits the budget alone, by the same rule.
