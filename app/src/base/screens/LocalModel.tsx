@@ -12,7 +12,7 @@ import { SegmentedControl, SegmentedControlItem } from '@astryxdesign/core/Segme
 import { ProgressBar } from '@astryxdesign/core/ProgressBar'
 import { Text } from '@astryxdesign/core/Text'
 import { TextInput } from '@astryxdesign/core/TextInput'
-import { Cpu, FolderOpen, Globe, Pause, Play, RotateCcw, Search, Square, Trash2 } from 'lucide-react'
+import { Cpu, ExternalLink, FolderOpen, Globe, Pause, Play, RotateCcw, Search, Square, Trash2 } from 'lucide-react'
 import type { AppApi, LocalModelAdded, LocalModelFound, LocalModelHub, LocalModelStatus } from '../platform/api'
 import type { LocalModelAdapter, LocalModelHubEntry } from '../platform/dto'
 import { ErrorNotice, Loading, SectionTitle, errorText, useAction, useLang, useResource, useWords } from '../ui'
@@ -435,7 +435,18 @@ export function LocalModel({ api, onChanged }: { api: AppApi; onChanged?: () => 
                         : w('모델에 덧붙여 쓰는 LoRA 입니다.', 'A LoRA that is added on top of a model.')
                       : undefined
                   }
-                  action={m.kind === 'lora' ? loraAction(m) : getButton(m.id)}
+                  action={
+                    <div className="actions">
+                      <Button
+                        label={w('사이트 열기', 'Open site')}
+                        icon={<Icon icon={ExternalLink} />}
+                        variant="ghost"
+                        size="sm" style={SMALL}
+                        onClick={() => void action.run(() => api.openLink(m.page))}
+                      />
+                      {m.kind === 'lora' ? loraAction(m) : getButton(m.id)}
+                    </div>
+                  }
                 />
               ))}
             </div>
