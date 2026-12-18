@@ -1,7 +1,8 @@
 //! The tool loop's and the gate's limits (P4 plan §2.5), as numbers and as a state machine with
 //! no clock of its own: every function that needs the time is handed an `Instant`.
 //!
-//! - [`TurnBudget`] — steps per turn, calls per step and per turn, invalid calls in a row.
+//! - [`TurnBudget`] — steps per turn, calls per step and per turn, invalid calls in a row, the
+//!   same failure in a row.
 //! - [`TurnClock`] — the 30-minute turn, with the time spent waiting for a person left out, and
 //!   the 300-second model silence.
 //! - [`check_arguments`] and [`clip`] — the argument and result sizes of gate steps 4 and 9.
@@ -21,6 +22,10 @@ pub(crate) const CALLS_PER_STEP: u32 = 8;
 pub(crate) const CALLS_PER_TURN: u32 = 24;
 /// Unknown name, arguments that are not one JSON object, or arguments outside the schema.
 pub(crate) const INVALID_IN_A_ROW: u32 = 3;
+/// A tool that answered with the same failure — same tool, same text — this many times in a row: the
+/// model is repeating a call that cannot work, so the turn closes instead of running to its twelve
+/// steps.
+pub(crate) const SAME_FAILURE_IN_A_ROW: u32 = 3;
 
 pub(crate) const ARGUMENT_BYTES: usize = 64 * 1024;
 pub(crate) const ARGUMENT_DEPTH: usize = 32;
@@ -52,8 +57,8 @@ pub(crate) const HISTORY_BYTES: usize = 2 * 1024 * 1024;
 /// What the loop sends as the last user-side text of a turn whose budget is spent, on the one
 /// closing request that offers no tools. The plan asks for "a fixed closing line" without
 /// wording it; this is the wording.
-pub(crate) const CLOSING_LINE: &str =
-    "No more tool calls can be made in this turn. Answer the user now with what you have.";
+pub(crate) const CLOSING_LINE: &str = "No more tool calls can be made in this turn, and a tool call written as text is not run. \
+     Answer the user now, in their language, with what you have: what you did, and what failed and why.";
 
 /// Every sentence the model reads instead of a tool's answer. Plan §1.5 and §2.3–2.4.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -161,6 +166,7 @@ pub(crate) enum Spent {
     Steps,
     Calls,
     InvalidCalls,
+    SameFailure,
 }
 
 /// The counts of one turn. The loop asks it before each step and each call, and tells it how
@@ -171,6 +177,9 @@ pub(crate) struct TurnBudget {
     calls_in_step: u32,
     calls: u32,
     invalid_in_a_row: u32,
+    /// The last failure a tool answered — its name and text — and how many times in a row.
+    last_failure: Option<(String, String)>,
+    same_failure_in_a_row: u32,
     spent: Option<Spent>,
 }
 
@@ -216,6 +225,25 @@ impl TurnBudget {
             }
         } else {
             self.invalid_in_a_row = 0;
+        }
+    }
+
+    /// After a tool answered an admitted call. [`SAME_FAILURE_IN_A_ROW`] answers that fail with
+    /// the same text from the same tool spend the budget; any other answer starts the count again.
+    pub(crate) fn record_answer(&mut self, name: &str, ok: bool, text: &str) {
+        if ok {
+            self.last_failure = None;
+            self.same_failure_in_a_row = 0;
+            return;
+        }
+        if self.last_failure.as_ref().is_some_and(|(n, t)| n == name && t == text) {
+            self.same_failure_in_a_row += 1;
+        } else {
+            self.last_failure = Some((name.to_string(), text.to_string()));
+            self.same_failure_in_a_row = 1;
+        }
+        if self.same_failure_in_a_row == SAME_FAILURE_IN_A_ROW {
+            self.spent.get_or_insert(Spent::SameFailure);
         }
     }
 
@@ -316,6 +344,23 @@ mod tests {
         assert_eq!(budget.admit_call(), Err(Refusal::BudgetSpent));
         assert_eq!(budget.spent(), Some(Spent::Calls));
         assert_eq!(budget.begin_step(), Err(Spent::Calls));
+    }
+
+    #[test]
+    fn the_same_failure_three_times_in_a_row_spends_the_turn_and_anything_else_resets_the_count() {
+        let mut budget = TurnBudget::new();
+        budget.record_answer("ui_ask", false, "needs options");
+        budget.record_answer("ui_ask", false, "needs options");
+        budget.record_answer("ui_ask", true, "answered");
+        budget.record_answer("ui_ask", false, "needs options");
+        budget.record_answer("ui_ask", false, "needs an action");
+        budget.record_answer("other", false, "needs an action");
+        budget.record_answer("ui_ask", false, "needs an action");
+        assert_eq!(budget.spent(), None, "a success, another text or another tool starts again");
+        budget.record_answer("ui_ask", false, "needs an action");
+        budget.record_answer("ui_ask", false, "needs an action");
+        assert_eq!(budget.spent(), Some(Spent::SameFailure));
+        assert_eq!(budget.begin_step(), Err(Spent::SameFailure));
     }
 
     #[test]
