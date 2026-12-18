@@ -9,7 +9,7 @@
 
 서버 모양의 것 — 홈 화면의 서버 목록(`servers`)과 앱이 띄우는 Node 서버·웹(단독버전, `standalone`) — 은 **선택 모듈**로 저장소에 남고 기본 빌드에서 빠진다.
 `brand.json` 의 `modules` 로 켠다.
-눌러서 내려받는 내장 로컬 모델(`localmodel`)은 선택 모듈이 아니라 모든 빌드에 들어 있다 (`modules` 에 적어도 무시된다).
+눌러서 다운로드하는 내장 로컬 모델(`localmodel`)은 선택 모듈이 아니라 모든 빌드에 들어 있다 (`modules` 에 적어도 무시된다).
 
 제품은 이 저장소를 **포크**해 화면과 기능을 바꿔 쓴다. 제품 식별자(이름, 번들 ID, 키체인 서비스, 릴리스 저장소, 업데이터 공개키 등)는
 모두 루트의 `brand.json` 한 파일에서 나온다. 코어(`app/src-tauri`·`packages/agent-client`·`packages/agent-ui`)는 upstream 인 이 저장소에서 받는다.
