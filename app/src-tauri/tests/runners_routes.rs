@@ -1225,6 +1225,7 @@ async fn an_http_ask_declares_no_tools() {
                 account: None,
                 socket: None,
                 served_model: None,
+                served_body: None,
             })],
         )
         .await
@@ -1272,6 +1273,7 @@ async fn two_accounts_of_one_provider_alternate() {
             account: None,
             socket: None,
             served_model: None,
+            served_body: None,
         })
     };
     runners::save(harness.ctx.as_ref(), &[account("rnr_one", "k-one-7f3a"), account("rnr_two", "k-two-91b2")]).await.expect("runners");

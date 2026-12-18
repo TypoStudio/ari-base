@@ -309,6 +309,7 @@ mod tests {
             }),
             socket: None,
             served_model: None,
+            served_body: None,
         })
     }
 

@@ -32,22 +32,23 @@ use super::machine;
 // ---------------------------------------------------------------------------
 
 pub const API: &str = "https://huggingface.co";
-/// Whose repositories are listed, in the order a model two of them publish is credited.
+/// Whose repositories the list of what is popular shows, in the order a model two of them publish
+/// is credited. A search asks the whole Hub, and credits these first.
 const PUBLISHERS: &[&str] = &["ggml-org", "google", "lmstudio-community", "unsloth", "bartowski", "LiquidAI"];
 /// Most new chat GGUFs are tagged the second.
 const PIPELINES: &[&str] = &["text-generation", "image-text-to-text"];
 /// `filter=gguf`, not `library=gguf` (which the API ignores); `full=true` brings `sha`, `gated`,
 /// `trendingScore`, `tags` and `siblings` (names only). Trending: popular lately, not merely new.
-/// With a query (from [`query_of`]: words of `[A-Za-z0-9._-]`, one space apart), only the
-/// repositories whose name matches it.
-fn list_path(publisher: &str, query: Option<&str>) -> String {
-    match query {
-        None => format!("/api/models?author={publisher}&filter=gguf&sort=trendingScore&direction=-1&limit=20&full=true"),
-        Some(q) => format!(
-            "/api/models?author={publisher}&search={}&filter=gguf&sort=trendingScore&direction=-1&limit={SEARCH_LIMIT}&full=true",
-            q.replace(' ', "%20")
-        ),
-    }
+fn list_path(publisher: &str) -> String {
+    format!("/api/models?author={publisher}&filter=gguf&sort=trendingScore&direction=-1&limit=20&full=true")
+}
+/// A search of every author's GGUF repositories whose id (`owner/name`) matches `query` (from
+/// [`query_of`]: words of `[A-Za-z0-9._/-]`, one space apart).
+fn search_path(query: &str) -> String {
+    format!(
+        "/api/models?search={}&filter=gguf&sort=trendingScore&direction=-1&limit={SEARCH_LIMIT}&full=true",
+        query.replace(' ', "%20").replace('/', "%2F")
+    )
 }
 /// One repository at one commit, with each file's size and LFS SHA-256 (and, on GGUF
 /// repositories, a `gguf` summary).
@@ -61,8 +62,9 @@ pub fn file_url(repo: &str, commit: &str, file: &str) -> String {
 pub fn page(repo: &str) -> String {
     format!("{API}/{repo}")
 }
-/// The quantisations a file is chosen from, best first.
-const QUANTS: &[&str] = &["Q4_K_M", "UD-Q4_K_XL", "Q4_0", "Q4_K_S", "IQ4_XS"];
+/// The quantisations a file is chosen from, best first: 4-bit, then — for a repository that has
+/// none — the larger ones.
+const QUANTS: &[&str] = &["Q4_K_M", "UD-Q4_K_XL", "Q4_0", "Q4_K_S", "IQ4_XS", "Q5_K_M", "Q6_K", "Q8_0"];
 /// Files (and, `draft`, repositories) that are not a chat model by themselves.
 const DROPPED: &[&str] = &["mmproj", "imatrix", "mtp-", "embed", "rerank", "lora", "draft"];
 /// Smaller is a draft model for speculative decoding, of no use on its own.
@@ -70,6 +72,8 @@ const MIN_FILE_BYTES: u64 = 6 * (1 << 30) / 10;
 const MAX_LISTED: usize = 30;
 const MAX_DETAILS: usize = 48;
 const MAX_FILE_BYTES: u64 = 64 << 30;
+/// A LoRA adapter is a small part of its model: more than this is not one.
+const MAX_ADAPTER_BYTES: u64 = 4 << 30;
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(5);
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(10);
 const OVERALL: Duration = Duration::from_secs(45);
@@ -77,11 +81,11 @@ const IN_FLIGHT: usize = 4;
 const MAX_BODY: usize = 2 << 20;
 /// The anonymous limit is 500 calls in 5 minutes per address; one refresh makes at most 54.
 pub const MIN_REFRESH: Duration = Duration::from_secs(60);
-/// A search asks each publisher for this many repositories and about at most [`SEARCH_DETAILS`]:
+/// A search asks the whole Hub for this many repositories and about at most [`SEARCH_DETAILS`]:
 /// at most [`SEARCH_CALLS`] calls.
-const SEARCH_LIMIT: usize = 10;
-const SEARCH_DETAILS: usize = 16;
-pub const SEARCH_CALLS: usize = PUBLISHERS.len() + SEARCH_DETAILS;
+const SEARCH_LIMIT: usize = 40;
+const SEARCH_DETAILS: usize = 20;
+pub const SEARCH_CALLS: usize = 1 + SEARCH_DETAILS;
 /// Calls this app makes in [`BUDGET_WINDOW`], well under the anonymous limit: a search that could
 /// go past it is not made.
 pub const BUDGET: usize = 300;
@@ -90,16 +94,25 @@ pub const MAX_SEARCHES: usize = 8;
 const MAX_QUERY: usize = 64;
 
 /// A search as typed, in the shape it may take in a URL: its words, one space apart — `Ok(None)`
-/// for no words, `Err` (readable) for a character other than `[A-Za-z0-9._-]` or too long a query.
+/// for no words, `Err` (readable) for a character other than `[A-Za-z0-9._/-]` or too long a query.
+/// A `/` lets a repository be found by its id (`owner/name`).
 pub fn query_of(typed: &str) -> Result<Option<String>, String> {
     let query = typed.split_whitespace().collect::<Vec<_>>().join(" ");
     if query.is_empty() {
         return Ok(None);
     }
-    if query.len() > MAX_QUERY || !query.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b' ' | b'.' | b'_' | b'-')) {
-        return Err(format!("검색어는 영문, 숫자, 공백과 . _ - 로 {MAX_QUERY}자까지 쓸 수 있습니다"));
+    if query.len() > MAX_QUERY || !query.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b' ' | b'.' | b'_' | b'-' | b'/')) {
+        return Err(format!("검색어는 영문, 숫자, 공백과 . _ - / 로 {MAX_QUERY}자까지 쓸 수 있습니다"));
     }
     Ok(Some(query))
+}
+
+/// What a list entry is: a model that runs by itself, or a LoRA adapter that runs on top of one.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub enum HubKind {
+    Model,
+    Lora,
 }
 
 // ---------------------------------------------------------------------------
@@ -107,9 +120,10 @@ pub fn query_of(typed: &str) -> Result<Option<String>, String> {
 /// One model of the list, with what a page is never sent: the commit, file and hash.
 #[derive(Debug, Clone)]
 pub struct HubModel {
+    pub kind: HubKind,
     pub id: String,
     pub repo: String,
-    pub publisher: &'static str,
+    pub publisher: String,
     pub commit: String,
     pub file: String,
     pub bytes: u64,
@@ -121,21 +135,28 @@ pub struct HubModel {
     pub tools_hint: Option<bool>,
     /// The model's own context length, when the API said.
     pub model_ctx: Option<u64>,
+    /// `general.architecture`, as the API said: a LoRA runs only on a model of the same.
+    pub arch: Option<String>,
+    /// A LoRA's base model, as its repository names it (`owner/name`).
+    pub base_model: Option<String>,
 }
 
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct HubEntry {
+    pub kind: HubKind,
     pub id: String,
     pub label: String,
     pub repo: String,
-    pub publisher: &'static str,
+    pub publisher: String,
     pub bytes: u64,
     pub license: String,
     pub page: String,
     pub updated: String,
     pub quant: &'static str,
     pub tools_hint: Option<bool>,
+    pub arch: Option<String>,
+    pub base_model: Option<String>,
 }
 
 #[derive(Debug, Serialize)]
@@ -173,22 +194,26 @@ pub struct Cache {
     pub spent: VecDeque<(Instant, usize)>,
 }
 
-/// The models of `models` that fit a computer of `ram` bytes, as a page sees them.
+/// The models of `models` that fit a computer of `ram` bytes, and the LoRA adapters, as a page
+/// sees them.
 fn entries(models: &[HubModel], ram: u64) -> Vec<HubEntry> {
     models
         .iter()
-        .filter(|m| machine::fit_ctx(m.bytes, ram, m.model_ctx).is_some())
+        .filter(|m| m.kind == HubKind::Lora || machine::fit_ctx(m.bytes, ram, m.model_ctx).is_some())
         .map(|m| HubEntry {
+            kind: m.kind,
             id: m.id.clone(),
             label: m.label.clone(),
             repo: m.repo.clone(),
-            publisher: m.publisher,
+            publisher: m.publisher.clone(),
             bytes: m.bytes,
             license: m.license.clone(),
             page: page(&m.repo),
             updated: m.updated.clone(),
             quant: m.quant,
             tools_hint: m.tools_hint,
+            arch: m.arch.clone(),
+            base_model: m.base_model.clone(),
         })
         .collect()
 }
@@ -323,8 +348,11 @@ struct Detail {
 struct Repo {
     repo: String,
     name: String,
-    publisher: &'static str,
+    publisher: String,
+    /// Where the publisher stands in [`PUBLISHERS`]; any other comes after them.
     priority: usize,
+    /// It holds a LoRA adapter, not a model.
+    lora: bool,
     commit: String,
     base: Option<String>,
     trending: f64,
@@ -344,11 +372,15 @@ fn name_like(s: &str, max: usize) -> bool {
         && !s.contains("..")
 }
 
-/// `owner/name` with the owner on [`PUBLISHERS`]: the owner and the name.
-fn split_repo(id: &str) -> Option<(&'static str, &str)> {
+/// `owner/name`, both of the shape the Hub gives them: the owner and the name.
+fn split_repo(id: &str) -> Option<(&str, &str)> {
     let (owner, name) = id.split_once('/')?;
-    let publisher = PUBLISHERS.iter().find(|p| **p == owner)?;
-    name_like(name, 96).then_some((publisher, name))
+    (name_like(owner, 96) && name_like(name, 96)).then_some((owner, name))
+}
+
+/// Whether `arch` has the shape of a `general.architecture` (`llama`, `qwen4exp`, `gemma3n`, …).
+pub fn arch_shaped(arch: &str) -> bool {
+    (1..=40).contains(&arch.len()) && arch.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || matches!(b, b'_' | b'-' | b'.'))
 }
 
 /// A date as the API writes it (`2026-11-20T09:15:00.000Z`), or nothing.
@@ -415,31 +447,69 @@ pub fn file_shaped(name: &str) -> bool {
     file_rank(name).is_some()
 }
 
+/// Whether `name` is a top-level LoRA adapter GGUF: its name says `lora` or `adapter`, and it is
+/// not a split part, a projector or an importance matrix.
+fn adapter_file(name: &str) -> bool {
+    let Some(stem) = name.strip_suffix(".gguf").or_else(|| name.strip_suffix(".GGUF")) else { return false };
+    let shaped = (1..=128).contains(&stem.len())
+        && stem.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'+' | b'-'))
+        && !stem.starts_with('.');
+    let lower = name.to_ascii_lowercase();
+    shaped
+        && (lower.contains("lora") || lower.contains("adapter"))
+        && !["mmproj", "imatrix"].iter().any(|d| lower.contains(d))
+        && !super::found::split_name(&lower)
+}
+
+/// Whether a repository's tags say it holds an adapter.
+fn adapter_tags(tags: &[String]) -> bool {
+    tags.iter().any(|t| t == "lora" || t == "peft" || t.starts_with("base_model:adapter:"))
+}
+
+/// The model a LoRA repository adapts, as it names it: the `base_model:adapter:` target, else the
+/// plain `base_model:` one.
+fn adapter_base_of(tags: &[String]) -> Option<String> {
+    let valid = |s: &str| s.split_once('/').is_some_and(|(o, n)| name_like(o, 96) && name_like(n, 96));
+    let adapter = tags.iter().filter_map(|t| t.strip_prefix("base_model:adapter:")).find(|s| valid(s));
+    let plain = tags.iter().filter_map(|t| t.strip_prefix("base_model:")).find(|s| !s.contains(':') && valid(s));
+    adapter.or(plain).map(str::to_string)
+}
+
 fn label(name: &str) -> String {
     let len = name.len();
     let shown = if len > 5 && name[len - 5..].eq_ignore_ascii_case("-gguf") { &name[..len - 5] } else { name };
     crate::runtime::confirm_window::visible(shown)
 }
 
-/// A list item worth asking about: on a publisher's list under its own name, at a commit, open,
-/// a chat model, with a file of one of [`QUANTS`].
-fn candidate(item: ListItem, priority: usize) -> Option<Repo> {
+/// A list item worth asking about: under its own author's name, at a commit, open, and either a
+/// chat model with a file of one of [`QUANTS`] or — in a search — a LoRA adapter with a GGUF of
+/// it. `curated`: the item is from the list of [`PUBLISHERS`]`[i]`, and must be that publisher's
+/// model; `None`: from a search of the whole Hub, where an item with no pipeline tag is asked
+/// about too (its detail says whether it chats).
+fn candidate(item: ListItem, curated: Option<usize>) -> Option<Repo> {
     let (publisher, name) = split_repo(&item.id)?;
+    let priority = match curated {
+        Some(i) if publisher == PUBLISHERS[i] => i,
+        Some(_) => return None,
+        None => PUBLISHERS.iter().position(|p| *p == publisher).unwrap_or(PUBLISHERS.len()),
+    };
     let open = item.gated == serde_json::Value::Bool(false) && item.private == Some(false) && item.disabled != Some(true);
     let commit = item.sha.filter(|s| lower_hex(s, 40))?;
-    let chat = item.pipeline_tag.as_deref().is_some_and(|p| PIPELINES.contains(&p));
+    let chat = item.pipeline_tag.as_deref().map_or(curated.is_none(), |p| PIPELINES.contains(&p));
     let has_file = item.siblings.iter().any(|s| file_rank(&s.rfilename).is_some());
+    let lora = curated.is_none() && !has_file && adapter_tags(&item.tags) && item.siblings.iter().any(|s| adapter_file(&s.rfilename));
     let draft = name.to_ascii_lowercase().contains("draft");
-    if publisher != PUBLISHERS[priority] || item.author.as_deref() != Some(publisher) || !open || !chat || !has_file || draft {
+    if item.author.as_deref() != Some(publisher) || !open || !(chat && has_file || lora) || draft {
         return None;
     }
     Some(Repo {
         name: name.to_string(),
         repo: item.id.clone(),
-        publisher,
+        publisher: publisher.to_string(),
         priority,
+        lora,
         commit,
-        base: base_of(&item.tags),
+        base: if lora { adapter_base_of(&item.tags) } else { base_of(&item.tags) },
         trending: item.trending_score.filter(|t| t.is_finite()).unwrap_or(0.0),
         created: date(item.created_at),
         updated: date(item.last_modified),
@@ -453,7 +523,8 @@ fn dedupe(mut repos: Vec<Repo>) -> Vec<Repo> {
     let order = |a: &Repo, b: &Repo| b.trending.total_cmp(&a.trending).then(b.created.cmp(&a.created));
     repos.sort_by(|a, b| a.priority.cmp(&b.priority).then(order(a, b)));
     let mut bases = std::collections::HashSet::new();
-    repos.retain(|r| r.base.as_ref().is_none_or(|b| bases.insert(b.clone())));
+    // Adapters of one base are different adapters, each kept.
+    repos.retain(|r| r.lora || r.base.as_ref().is_none_or(|b| bases.insert(b.clone())));
     repos.sort_by(order);
     repos
 }
@@ -495,9 +566,10 @@ fn model_of(repo: &Repo, detail: Detail, ram: u64) -> Result<Option<HubModel>, S
         return Ok(None);
     };
     Ok(Some(HubModel {
+        kind: HubKind::Model,
         id: id_of(&repo.repo, &repo.commit, &file.rfilename),
         repo: repo.repo.clone(),
-        publisher: repo.publisher,
+        publisher: repo.publisher.clone(),
         commit: repo.commit.clone(),
         file: file.rfilename.clone(),
         bytes,
@@ -508,6 +580,50 @@ fn model_of(repo: &Repo, detail: Detail, ram: u64) -> Result<Option<HubModel>, S
         quant: QUANTS[rank],
         tools_hint: Some(template.contains("tools")),
         model_ctx,
+        arch: arch_shaped(&arch).then_some(arch),
+        base_model: None,
+    }))
+}
+
+/// The LoRA adapter of `repo` from its detail: `Ok(None)` when the API gives no architecture of
+/// it or no adapter file of a size and hash this module downloads against. The smallest file
+/// (then by name) is taken.
+fn adapter_of(repo: &Repo, detail: Detail) -> Result<Option<HubModel>, String> {
+    if detail.sha.as_deref().is_some_and(|s| s != repo.commit) {
+        return Err("another commit".into());
+    }
+    let arch = detail.gguf.get("architecture").and_then(serde_json::Value::as_str).unwrap_or("").to_ascii_lowercase();
+    if !arch_shaped(&arch) {
+        return Ok(None);
+    }
+    let mut files: Vec<(&Sibling, u64, String)> = detail
+        .siblings
+        .iter()
+        .filter(|s| adapter_file(&s.rfilename))
+        .filter_map(|s| {
+            let (bytes, lfs) = s.size.zip(s.lfs.as_ref())?;
+            ((1..=MAX_ADAPTER_BYTES).contains(&bytes) && lfs.size == bytes && lower_hex(&lfs.sha256, 64)).then(|| (s, bytes, lfs.sha256.clone()))
+        })
+        .collect();
+    files.sort_by(|(a, ab, _), (b, bb, _)| ab.cmp(bb).then(a.rfilename.cmp(&b.rfilename)));
+    let Some((file, bytes, sha256)) = files.into_iter().next() else { return Ok(None) };
+    Ok(Some(HubModel {
+        kind: HubKind::Lora,
+        id: id_of(&repo.repo, &repo.commit, &file.rfilename),
+        repo: repo.repo.clone(),
+        publisher: repo.publisher.clone(),
+        commit: repo.commit.clone(),
+        file: file.rfilename.clone(),
+        bytes,
+        sha256,
+        license: repo.license.clone(),
+        label: label(&repo.name),
+        updated: repo.updated.clone(),
+        quant: "LoRA",
+        tools_hint: None,
+        model_ctx: None,
+        arch: Some(arch),
+        base_model: repo.base.clone(),
     }))
 }
 
@@ -543,9 +659,9 @@ async fn get_json<T: DeserializeOwned>(client: &reqwest::Client, url: String, de
 }
 
 /// The list from `base` (the API's address; a test server in the tests) for a computer of `ram`
-/// bytes: newest first, until [`MAX_LISTED`] fit or [`MAX_DETAILS`] repositories were asked about.
-/// With `query` (from [`query_of`]), only the repositories matching it, and at most
-/// [`SEARCH_DETAILS`] asked about.
+/// bytes: [`PUBLISHERS`]' models, newest first, until [`MAX_LISTED`] fit or [`MAX_DETAILS`]
+/// repositories were asked about. With `query` (from [`query_of`]), every author's repositories
+/// matching it — models and LoRA adapters — and at most [`SEARCH_DETAILS`] asked about.
 pub async fn fetch(base: &str, ram: u64, query: Option<&str>) -> Fetched {
     let failed = |message: String| Fetched { models: Vec::new(), skipped: 0, calls: 0, failure: Some(message) };
     if !url::Url::parse(base).is_ok_and(|u| crate::download::may_go(&u)) {
@@ -554,19 +670,24 @@ pub async fn fetch(base: &str, ram: u64, query: Option<&str>) -> Fetched {
     let Ok(client) = client() else { return failed("HTTP 클라이언트를 만들지 못했습니다".into()) };
     let deadline = Instant::now() + OVERALL;
     let calls = AtomicUsize::new(0);
-    let asks: Vec<_> = PUBLISHERS.iter().map(|publisher| get_json::<Vec<ListItem>>(&client, format!("{base}{}", list_path(publisher, query)), deadline, &calls)).collect();
+    let paths: Vec<String> = match query {
+        None => PUBLISHERS.iter().map(|publisher| list_path(publisher)).collect(),
+        Some(q) => vec![search_path(q)],
+    };
+    let asked = paths.len();
+    let asks: Vec<_> = paths.into_iter().map(|path| get_json::<Vec<ListItem>>(&client, format!("{base}{path}"), deadline, &calls)).collect();
     let lists: Vec<Result<Vec<ListItem>, String>> = futures::stream::iter(asks).buffered(IN_FLIGHT).collect().await;
     let (mut skipped, mut first_error, mut repos) = (0, None, Vec::new());
-    for (priority, list) in lists.into_iter().enumerate() {
+    for (i, list) in lists.into_iter().enumerate() {
         match list {
-            Ok(items) => repos.extend(items.into_iter().filter_map(|item| candidate(item, priority))),
+            Ok(items) => repos.extend(items.into_iter().filter_map(|item| candidate(item, query.is_none().then_some(i)))),
             Err(e) => {
                 skipped += 1;
                 first_error.get_or_insert(e);
             }
         }
     }
-    if skipped == PUBLISHERS.len() {
+    if skipped == asked {
         let why = first_error.unwrap_or_default();
         return Fetched { calls: calls.into_inner(), ..failed(format!("Hugging Face 에서 목록을 받지 못했습니다: {why}")) };
     }
@@ -579,7 +700,8 @@ pub async fn fetch(base: &str, ram: u64, query: Option<&str>) -> Fetched {
         }
         let details = futures::future::join_all(chunk.iter().map(|r| get_json::<Detail>(&client, format!("{base}{}", detail_path(&r.repo, &r.commit)), deadline, &calls))).await;
         for (repo, detail) in chunk.iter().zip(details) {
-            match detail.and_then(|d| model_of(repo, d, ram)) {
+            let model = detail.and_then(|d| if repo.lora { adapter_of(repo, d) } else { model_of(repo, d, ram) });
+            match model {
                 Ok(Some(model)) => models.push(model),
                 Ok(None) => {}
                 Err(_) => skipped += 1,
@@ -659,7 +781,7 @@ mod tests {
     }
 
     fn list_path_of(publisher: &str) -> String {
-        list_path(publisher, None)
+        list_path(publisher)
     }
 
     fn at(repo: &str, commit: &str) -> String {
@@ -801,7 +923,7 @@ mod tests {
     async fn a_smaller_quantisation_is_taken_when_the_first_does_not_fit() {
         let h = "e".repeat(64);
         let routes = vec![
-            (list_path("ggml-org", None), ok(Value::Array(vec![item("ggml-org/Big-GGUF", &sha('a'), "2026-11-20T00:00:00.000Z", "text-generation", &[], &["b-Q4_K_M.gguf", "b-Q4_0.gguf"])]))),
+            (list_path("ggml-org"), ok(Value::Array(vec![item("ggml-org/Big-GGUF", &sha('a'), "2026-11-20T00:00:00.000Z", "text-generation", &[], &["b-Q4_K_M.gguf", "b-Q4_0.gguf"])]))),
             (at("ggml-org/Big-GGUF", &sha('a')), ok(detail(&sha('a'), &[("b-Q4_K_M.gguf", json!(35 * GIB), json!(35 * GIB), &h), ("b-Q4_0.gguf", json!(30 * GIB), json!(30 * GIB), &h)], "x"))),
         ];
         let (base, _) = serve(routes).await;
@@ -818,31 +940,76 @@ mod tests {
     fn a_query_takes_only_a_url_safe_shape() {
         assert_eq!(query_of("  qwen3   4B "), Ok(Some("qwen3 4B".into())));
         assert_eq!(query_of(" \t "), Ok(None));
-        for bad in ["qwen&author=evil", "a/b", "a%20b", "a?b", "큐웬", "a#b"] {
+        assert_eq!(query_of("darkdarkcocoa/Qwen4-35B"), Ok(Some("darkdarkcocoa/Qwen4-35B".into())), "a repository id");
+        for bad in ["qwen&author=evil", "a%20b", "a?b", "큐웬", "a#b", "a\\b"] {
             assert!(query_of(bad).is_err(), "{bad}");
         }
         assert!(query_of(&"a".repeat(MAX_QUERY + 1)).is_err());
         assert_eq!(
-            list_path("unsloth", Some("qwen3 4B")),
-            "/api/models?author=unsloth&search=qwen3%204B&filter=gguf&sort=trendingScore&direction=-1&limit=10&full=true"
+            search_path("owner/qwen3 4B"),
+            "/api/models?search=owner%2Fqwen3%204B&filter=gguf&sort=trendingScore&direction=-1&limit=40&full=true"
         );
     }
 
     #[tokio::test]
     async fn a_search_asks_for_its_query_and_fewer_details() {
         let h = "e".repeat(64);
-        let items = (0..20).map(|i| item(&format!("ggml-org/Q{i}-GGUF"), &sha('a'), "2026-11-20T00:00:00.000Z", "text-generation", &[], &["q-Q4_K_M.gguf"])).collect();
-        let mut routes = vec![(list_path("ggml-org", Some("q 4b")), ok(Value::Array(items)))];
-        for i in 0..20 {
-            routes.push((at(&format!("ggml-org/Q{i}-GGUF"), &sha('a')), ok(detail(&sha('a'), &[("q-Q4_K_M.gguf", json!(GIB), json!(GIB), &h)], "x"))));
+        // Anyone's repositories, a curated publisher's among them.
+        let items = (0..30).map(|i| item(&format!("{}/Q{i}-GGUF", if i == 0 { "ggml-org" } else { "someone" }), &sha('a'), "2026-11-20T00:00:00.000Z", "text-generation", &[], &["q-Q4_K_M.gguf"])).collect();
+        let mut routes = vec![(search_path("q 4b"), ok(Value::Array(items)))];
+        for i in 0..30 {
+            let owner = if i == 0 { "ggml-org" } else { "someone" };
+            routes.push((at(&format!("{owner}/Q{i}-GGUF"), &sha('a')), ok(detail(&sha('a'), &[("q-Q4_K_M.gguf", json!(GIB), json!(GIB), &h)], "x"))));
         }
         let (base, asked) = serve(routes).await;
         let fetched = fetch(&base, 32 * GIB, Some("q 4b")).await;
         assert_eq!(fetched.failure, None);
         assert_eq!(fetched.models.len(), SEARCH_DETAILS);
         assert_eq!(fetched.calls, SEARCH_CALLS);
+        assert!(fetched.models.iter().any(|m| m.publisher == "someone"));
         let asked = asked.lock().unwrap();
-        assert!(asked.iter().filter(|p| p.starts_with("/api/models?")).all(|p| p.contains("&search=q%204b&") && p.contains("&limit=10&")), "{asked:?}");
+        let lists: Vec<&String> = asked.iter().filter(|p| p.starts_with("/api/models?")).collect();
+        assert_eq!(lists.len(), 1, "one search of the whole Hub");
+        assert!(lists.iter().all(|p| p.contains("?search=q%204b&") && p.contains("&limit=40&") && !p.contains("author=")), "{asked:?}");
+    }
+
+    #[tokio::test]
+    async fn a_search_finds_a_lora_adapter_of_anyone_and_says_what_it_runs_on() {
+        let (h, small) = ("e".repeat(64), json!(33 * (1u64 << 20)));
+        let tags = ["peft", "gguf", "lora", "base_model:Qwen/Qwen4-35B-A3B", "base_model:adapter:Qwen/Qwen4-35B-A3B", "license:apache-2.0"];
+        let routes = vec![
+            (search_path("kococoa"), ok(Value::Array(vec![
+                item("darkdarkcocoa/Qwen4-35B-A3B-KoCocoa-rsLoRA", &sha('a'), "2026-12-12T00:00:00.000Z", "text-generation", &tags,
+                    &["README.md", "peft/adapter_model.safetensors", "qwen4-35b-a3b-kococoa-rslora-f16.gguf"]),
+                // Not tagged as an adapter: a LoRA-named file alone is not enough.
+                item("someone/Untagged", &sha('b'), "2026-12-12T00:00:00.000Z", "text-generation", &[], &["x-lora-f16.gguf"]),
+                // A LoRA too big to be one.
+                item("someone/Huge-LoRA", &sha('c'), "2026-12-12T00:00:00.000Z", "text-generation", &["lora"], &["huge-lora.gguf"]),
+            ]))),
+            (at("darkdarkcocoa/Qwen4-35B-A3B-KoCocoa-rsLoRA", &sha('a')), ok(json!({
+                "sha": sha('a'),
+                "siblings": [{ "rfilename": "qwen4-35b-a3b-kococoa-rslora-f16.gguf", "size": small, "lfs": { "sha256": h, "size": small } }],
+                "gguf": { "architecture": "qwen4exp", "total": 17313792 },
+            }))),
+            (at("someone/Huge-LoRA", &sha('c')), ok(json!({
+                "sha": sha('c'),
+                "siblings": [{ "rfilename": "huge-lora.gguf", "size": 5 * GIB, "lfs": { "sha256": h, "size": 5 * GIB } }],
+                "gguf": { "architecture": "llama" },
+            }))),
+        ];
+        let (base, asked) = serve(routes).await;
+        let fetched = fetch(&base, 48 * GIB, Some("kococoa")).await;
+        assert_eq!(fetched.failure, None);
+        assert_eq!(fetched.models.len(), 1, "{:?}", fetched.models);
+        let lora = &fetched.models[0];
+        assert_eq!((lora.kind, lora.publisher.as_str(), lora.quant), (HubKind::Lora, "darkdarkcocoa", "LoRA"));
+        assert_eq!((lora.arch.as_deref(), lora.base_model.as_deref()), (Some("qwen4exp"), Some("Qwen/Qwen4-35B-A3B")));
+        assert_eq!((lora.file.as_str(), lora.bytes), ("qwen4-35b-a3b-kococoa-rslora-f16.gguf", 33 << 20));
+        assert!(!asked.lock().unwrap().iter().any(|p| p.contains("Untagged")));
+        let cache = Cache { searches: [Search { query: "kococoa".into(), attempted: Instant::now(), fetched_at: Some(1), failure: None, skipped: 0, models: fetched.models }].into(), ..Cache::default() };
+        let shown = serde_json::to_value(cache.list_search("kococoa", 8 * GIB)).unwrap();
+        assert_eq!(shown["entries"][0]["kind"], "lora", "an adapter is listed whatever the RAM: {shown}");
+        assert_eq!(shown["entries"][0]["baseModel"], "Qwen/Qwen4-35B-A3B");
     }
 
     /// By hand, with the network: `ARI_MODULES=localmodel cargo test --features localmodel --lib

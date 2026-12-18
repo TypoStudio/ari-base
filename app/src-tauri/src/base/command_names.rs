@@ -149,6 +149,9 @@ pub const ALL: &[&str] = &[
     "localmodel_pick_file",
     "localmodel_use",
     "localmodel_hub",
+    "localmodel_lora_download",
+    "localmodel_lora_pick",
+    "localmodel_lora_remove",
     "external_agents_status",
     "external_agents_set_enabled",
     "external_agents_register",
@@ -215,6 +218,9 @@ pub const LOCALMODEL_COMMANDS: &[&str] = &[
     "localmodel_pick_file",
     "localmodel_use",
     "localmodel_hub",
+    "localmodel_lora_download",
+    "localmodel_lora_pick",
+    "localmodel_lora_remove",
 ];
 
 /// The settings window's page alone: agents on this computer using the app's feature's tools

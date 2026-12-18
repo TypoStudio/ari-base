@@ -14,6 +14,7 @@ import { Text } from '@astryxdesign/core/Text'
 import { TextInput } from '@astryxdesign/core/TextInput'
 import { Cpu, FolderOpen, Globe, Pause, Play, RotateCcw, Search, Square, Trash2 } from 'lucide-react'
 import type { AppApi, LocalModelAdded, LocalModelFound, LocalModelHub, LocalModelStatus } from '../platform/api'
+import type { LocalModelAdapter, LocalModelHubEntry } from '../platform/dto'
 import { ErrorNotice, Loading, SectionTitle, errorText, useAction, useLang, useResource, useWords } from '../ui'
 
 const SMALL = { fontSize: 'var(--font-size-sm)' } as const
@@ -60,6 +61,9 @@ export function LocalModel({ api, onChanged }: { api: AppApi; onChanged?: () => 
   const action = useAction()
   const [tab, setTab] = useState<'recommended' | 'local' | 'hub'>('recommended')
   const [removing, setRemoving] = useState<LocalModelAdded | null>(null)
+  const [removingLora, setRemovingLora] = useState<{ model: LocalModelAdded; adapter: LocalModelAdapter } | null>(null)
+  // The model each Hugging Face LoRA row will be added to (by the entry's id); the first fit when not chosen.
+  const [loraChoice, setLoraChoice] = useState<Record<string, string>>({})
   const [replacing, setReplacing] = useState<string | null>(null)
   const [discarding, setDiscarding] = useState(false)
   const [found, setFound] = useState<LocalModelFound | null>(null)
@@ -257,6 +261,48 @@ export function LocalModel({ api, onChanged }: { api: AppApi; onChanged?: () => 
       <Badge variant="error" label={w('중지됨', 'Stopped')} />
     ) : null
 
+  // A LoRA adds to a llama.cpp model of its architecture; a model whose architecture is not known may be offered too.
+  const loraTargets = (m: LocalModelHubEntry) =>
+    added
+      .filter((a) => a.engine === 'llama' && (m.arch == null || a.arch == null || a.arch === m.arch))
+      .sort((x, y) => Number(y.arch === m.arch && m.arch != null) - Number(x.arch === m.arch && m.arch != null))
+  const loraAction = (m: LocalModelHubEntry) => {
+    const targets = loraTargets(m)
+    if (targets.length === 0) {
+      return (
+        <Text type="supporting">
+          {m.arch
+            ? w(`맞는 기반 모델(${m.arch})을 먼저 추가하십시오.`, `Add a matching base model (${m.arch}) first.`)
+            : w('맞는 기반 모델을 먼저 추가하십시오.', 'Add a matching base model first.')}
+        </Text>
+      )
+    }
+    const chosen = targets.find((t) => t.id === loraChoice[m.id])?.id ?? targets[0]!.id
+    const has = targets.find((t) => t.id === chosen)?.adapters.some((a) => a.source === m.repo)
+    return (
+      <div className="actions">
+        <select
+          aria-label={w('LoRA 를 추가할 모델', 'Model to add the LoRA to')}
+          value={chosen}
+          disabled={locked}
+          style={SMALL}
+          onChange={(e) => setLoraChoice((c) => ({ ...c, [m.id]: e.target.value }))}
+        >
+          {targets.map((t) => (
+            <option key={t.id} value={t.id}>
+              {t.label}
+            </option>
+          ))}
+        </select>
+        {has ? (
+          isAdded
+        ) : (
+          <Button label={w('추가', 'Add')} size="sm" style={SMALL} isDisabled={locked} onClick={() => void apply(() => api.localModelLoraDownload(chosen, m.id))} />
+        )}
+      </div>
+    )
+  }
+
   const usable = !!v && v.supported && phase !== 'unsupported'
   // The lists to choose from: in the open while nothing is chosen, folded away once a model is.
   const picker = v && (
@@ -339,8 +385,8 @@ export function LocalModel({ api, onChanged }: { api: AppApi; onChanged?: () => 
           <div className="lm-tab-head">
             <Text type="supporting">
               {w(
-                'Hugging Face 에서 가져옵니다. 널리 알려진 게시자의 모델만 보이고(검색도 그 안에서 합니다), 다운로드하는 동안 파일이 맞는지 확인합니다. 이 앱에서 직접 써 본 모델은 아닙니다.',
-                'These come from Hugging Face. Only models from well-known publishers are listed (and searched), and each file is checked while it downloads. This app has not tried them itself.',
+                'Hugging Face 에서 가져옵니다. 처음 목록은 널리 알려진 게시자의 모델이고, 검색하면 Hugging Face 전체에서 찾습니다(누가 올렸는지 확인하십시오). 다운로드하는 동안 파일이 맞는지 확인하지만, 이 앱에서 직접 써 본 모델은 아닙니다.',
+                'These come from Hugging Face. The first list is from well-known publishers; a search covers all of Hugging Face (check who published it). Each file is checked while it downloads, but this app has not tried them itself.',
               )}
             </Text>
             <div className="actions">
@@ -357,7 +403,7 @@ export function LocalModel({ api, onChanged }: { api: AppApi; onChanged?: () => 
             type="search"
             label={w('모델 검색', 'Search models')}
             isLabelHidden
-            placeholder={w('모델 이름으로 검색 (예: qwen, gemma)', 'Search by model name (e.g. qwen, gemma)')}
+            placeholder={w('Hugging Face 전체 검색 (예: qwen, 또는 owner/name)', 'Search all of Hugging Face (e.g. qwen, or owner/name)')}
             startIcon={Search}
             value={hubQuery}
             onChange={setHubQuery}
@@ -377,11 +423,19 @@ export function LocalModel({ api, onChanged }: { api: AppApi; onChanged?: () => 
                 <Row
                   key={m.id}
                   name={m.label}
-                  badge={toolsBadge(m.toolsHint === true ? 'hint' : 'unknown')}
+                  badge={m.kind === 'lora' ? <Badge variant="blue" label="LoRA" /> : toolsBadge(m.toolsHint === true ? 'hint' : 'unknown')}
                   byline={m.publisher}
                   hint={m.quant}
                   bytes={m.bytes}
-                  action={getButton(m.id)}
+                  headline={m.kind === 'lora' ? m.label : undefined}
+                  detail={
+                    m.kind === 'lora'
+                      ? m.baseModel
+                        ? w(`기반 모델: ${m.baseModel}`, `Base model: ${m.baseModel}`)
+                        : w('모델에 덧붙여 쓰는 LoRA 입니다.', 'A LoRA that is added on top of a model.')
+                      : undefined
+                  }
+                  action={m.kind === 'lora' ? loraAction(m) : getButton(m.id)}
                 />
               ))}
             </div>
@@ -435,8 +489,8 @@ export function LocalModel({ api, onChanged }: { api: AppApi; onChanged?: () => 
           <SectionTitle icon={Cpu} level={3}>{w('내장 모델', 'Built-in model')}</SectionTitle>
           <Text type="supporting">
             {w(
-              '인터넷 없이 이 컴퓨터 안에서 도는 AI 입니다. 한 번 다운로드하면 계속 쓸 수 있고, 대화 내용이 밖으로 나가지 않습니다. 모델은 여러 개 추가할 수 있고, 위 AI 에이전트 목록에 나타납니다.',
-              'An AI that runs inside this computer, with no internet needed once it is downloaded. What you say never leaves this computer. You can add several models; they appear in the AI agent list above.',
+              '인터넷 없이 이 컴퓨터 안에서 도는 AI 입니다. 한 번 다운로드하면 계속 쓸 수 있고, 대화 내용이 밖으로 나가지 않습니다. 모델은 여러 개 추가할 수 있고, 위 AI 에이전트 목록에 나타납니다. 모델마다 LoRA(모델에 덧붙이는 파일)를 최대 8개 추가할 수 있고, 각 LoRA 는 대화의 모델 목록에 별도의 모델로 나타납니다.',
+              'An AI that runs inside this computer, with no internet needed once it is downloaded. What you say never leaves this computer. You can add several models; they appear in the AI agent list above. Each model can take up to 8 LoRAs (add-on files); each LoRA shows as a separate model in a conversation’s model list.',
             )}
           </Text>
         </div>
@@ -457,7 +511,9 @@ export function LocalModel({ api, onChanged }: { api: AppApi; onChanged?: () => 
                     ? w('이어서 다운로드하기 전에 다운로드한 부분을 확인하는 중입니다', 'Checking what was already downloaded before going on')
                     : v.phase.what === 'engine'
                       ? w('AI 를 돌리는 프로그램을 다운로드하는 중입니다', 'Downloading the program that runs the AI')
-                      : w('모델을 다운로드하는 중입니다', 'Downloading the model')}
+                      : v.phase.what === 'adapter'
+                        ? w('LoRA 를 다운로드하는 중입니다', 'Downloading the LoRA')
+                        : w('모델을 다운로드하는 중입니다', 'Downloading the model')}
                 </Text>
                 {progress(v.phase.received, v.phase.total)}
                 <div className="lm-block-foot">
@@ -526,6 +582,26 @@ export function LocalModel({ api, onChanged }: { api: AppApi; onChanged?: () => 
                           </Text>
                         )}
                         {a.failure && <Text role="status">{a.failure}</Text>}
+                        {a.adapters.length > 0 && (
+                          <div className="stack" role="list" aria-label={w('LoRA', 'LoRA')}>
+                            {a.adapters.map((ad) => (
+                              <div key={ad.id} className="aui-item-meta" role="listitem">
+                                <Badge variant="neutral" label="LoRA" />
+                                <span>{ad.label}</span>
+                                <span>{gb(ad.bytes)}</span>
+                                <span>{ad.source === 'picked' ? w('선택한 파일', 'Picked file') : ad.source}</span>
+                                {ad.missing && <Text role="status">{w('파일 없음', 'File missing')}</Text>}
+                                <Button
+                                  label={w('삭제', 'Remove')}
+                                  aria-label={w(`${ad.label} LoRA 삭제`, `Remove LoRA ${ad.label}`)}
+                                  size="sm" style={SMALL}
+                                  isDisabled={locked}
+                                  onClick={() => setRemovingLora({ model: a, adapter: ad })}
+                                />
+                              </div>
+                            ))}
+                          </div>
+                        )}
                       </div>
                       <div className="aui-item-side">
                         {i > 0 && !a.missing && (
@@ -553,6 +629,15 @@ export function LocalModel({ api, onChanged }: { api: AppApi; onChanged?: () => 
                             size="sm" style={SMALL}
                             isDisabled={action.busy}
                             onClick={() => void apply(() => api.localModelStop(a.id))}
+                          />
+                        )}
+                        {a.engine === 'llama' && !a.missing && (
+                          <Button
+                            label={w('LoRA 파일 선택…', 'Pick a LoRA file…')}
+                            icon={<Icon icon={FolderOpen} />}
+                            size="sm" style={SMALL}
+                            isDisabled={locked || a.adapters.length >= 8}
+                            onClick={() => void apply(() => api.localModelLoraPick(a.id))}
                           />
                         )}
                         <Button
@@ -590,6 +675,26 @@ export function LocalModel({ api, onChanged }: { api: AppApi; onChanged?: () => 
           const id = removing?.id
           setRemoving(null)
           if (id) void apply(() => api.localModelRemove(id))
+        }}
+      />
+      <AlertDialog
+        isOpen={removingLora != null}
+        onOpenChange={(open) => !open && setRemovingLora(null)}
+        title={w(`${removingLora?.adapter.label ?? ''} LoRA 를 삭제하시겠습니까?`, `Remove the LoRA ${removingLora?.adapter.label ?? ''}?`)}
+        description={
+          removingLora?.adapter.kind === 'hub'
+            ? w(
+                '다운로드한 LoRA 파일은 이 컴퓨터에서 삭제합니다. 다른 모델이나 다른 Ari 앱이 쓰고 있으면 파일은 그대로 남습니다.',
+                'The downloaded LoRA file is deleted from this computer, unless another model or Ari app uses it, in which case the file stays.',
+              )
+            : w('선택한 파일이라 목록에서만 삭제합니다. 파일은 그대로 남습니다.', 'You picked this file, so it is only removed from this list. The file stays.')
+        }
+        actionLabel={w('삭제', 'Remove')}
+        cancelLabel={w('취소', 'Cancel')}
+        onAction={() => {
+          const r = removingLora
+          setRemovingLora(null)
+          if (r) void apply(() => api.localModelLoraRemove(r.model.id, r.adapter.id))
         }}
       />
       <AlertDialog
@@ -664,6 +769,8 @@ function Row({
   bytes,
   remark,
   action,
+  headline: headlineOverride,
+  detail: detailOverride,
 }: {
   name: string
   badge?: ReactNode
@@ -673,9 +780,14 @@ function Row({
   bytes: number
   remark?: ReactNode | false
   action?: ReactNode
+  /** Replaces the size-based headline and sentence (a LoRA is not described by its size). */
+  headline?: string
+  detail?: string
 }) {
   const w = useWords()
-  const { headline, detail } = suitedFor(bytes, name, w)
+  const suited = suitedFor(bytes, name, w)
+  const headline = headlineOverride ?? suited.headline
+  const detail = detailOverride ?? suited.detail
   return (
     <div role="group" aria-label={name} title={hint ?? undefined} className={remark ? 'aui-item aui-item-dim' : 'aui-item'}>
       <div className="aui-item-main">

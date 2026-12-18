@@ -206,6 +206,9 @@ pub struct Spec {
     /// The MLX engine: the Ollama store it reads (`OLLAMA_MODELS`) and the model's name there.
     pub store: Option<PathBuf>,
     pub served: Option<String>,
+    /// llama.cpp: the LoRA adapters loaded beside the model, in the order a request's `lora`
+    /// numbers them, each at scale 0 until a request turns it on (`--lora-init-without-apply`).
+    pub loras: Vec<PathBuf>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -279,6 +282,7 @@ struct Run {
     /// What it loaded, so another file or context under the same alias is no reuse.
     model: PathBuf,
     ctx_size: u32,
+    loras: Vec<PathBuf>,
     /// Whether its chat template takes tools (`/props`), once it is healthy.
     tools: bool,
     exited: watch::Receiver<bool>,
@@ -419,7 +423,7 @@ async fn listens(_pid: u32, _port: u16) -> bool {
 }
 
 fn endpoint(run: &Run) -> Endpoint {
-    Endpoint { base_url: run.addr.base(), api_key: run.key.clone(), socket: run.addr.socket().map(Path::to_path_buf), model: run.served.clone() }
+    Endpoint { base_url: run.addr.base(), api_key: run.key.clone(), socket: run.addr.socket().map(Path::to_path_buf), model: run.served.clone(), body: None }
 }
 
 /// What holds a launch's process besides its pid: on Windows its Job Object, which ending ends it.
@@ -546,7 +550,7 @@ impl Supervisor {
             let epoch = inner.epoch;
             // A launch begun before a stop is ending: it is not joined.
             let current = inner.launching.as_ref().filter(|(e, ..)| *e == epoch).map(|(_, _, launch)| launch.clone());
-            let loaded = |run: &Run| run.alias == spec.alias && run.model == spec.model && run.ctx_size == spec.ctx_size;
+            let loaded = |run: &Run| run.alias == spec.alias && run.model == spec.model && run.ctx_size == spec.ctx_size && run.loras == spec.loras;
             match (current, &inner.state, &inner.run) {
                 (Some(launch), ..) => launch,
                 // A port taken over by another program is no reuse: it is launched again.
@@ -711,6 +715,15 @@ impl Supervisor {
             if !mode.f16_kv {
                 command.args(QUANTIZED_KV);
             }
+            for lora in &spec.loras {
+                #[cfg(windows)]
+                command.arg("--lora").arg(win::plain(lora));
+                #[cfg(not(windows))]
+                command.arg("--lora").arg(lora);
+            }
+            if !spec.loras.is_empty() {
+                command.arg("--lora-init-without-apply");
+            }
             // Without it the server runs as before: the cache only spares time.
             match ready_prompt_cache(spec, mode) {
                 Ok(cache) => {
@@ -780,6 +793,7 @@ impl Supervisor {
                     held: false,
                     model: spec.model.clone(),
                     ctx_size: spec.ctx_size,
+                    loras: spec.loras.clone(),
                     tools: false,
                     exited: exited.clone(),
                     killed: false,
@@ -815,7 +829,14 @@ fn ready_prompt_cache(spec: &Spec, mode: Mode) -> std::io::Result<PathBuf> {
     let file = std::fs::metadata(&spec.model)?;
     let modified = file.modified().ok().and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok()).map_or(0, |d| d.as_secs());
     let kv = if mode.f16_kv { "f16" } else { "q8_0" };
-    let stamp = format!("{}\n{}\n{modified}\n{}\n{kv}\n", spec.model.display(), file.len(), spec.ctx_size);
+    let mut stamp = format!("{}\n{}\n{modified}\n{}\n{kv}\n", spec.model.display(), file.len(), spec.ctx_size);
+    // A request names an adapter by its place: states cached under another set of adapters are
+    // not used.
+    for lora in &spec.loras {
+        let md = std::fs::metadata(lora)?;
+        let modified = md.modified().ok().and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok()).map_or(0, |d| d.as_secs());
+        stamp.push_str(&format!("lora {} {} {modified}\n", lora.display(), md.len()));
+    }
     let at = spec.run_dir.join(PROMPT_CACHE_STAMP);
     if dir.is_dir() && std::fs::read_to_string(&at).is_ok_and(|s| s == stamp) {
         return Ok(dir);
@@ -1383,6 +1404,7 @@ int main(int argc, char **argv) {
             home: dir.join("home"),
             store: None,
             served: None,
+            loras: Vec::new(),
         }
     }
 
@@ -1862,6 +1884,7 @@ int main(int argc, char **argv) {
             home: std::env::home_dir().unwrap(),
             store: None,
             served: None,
+            loras: Vec::new(),
         };
         let sup = Arc::new(Supervisor::new());
         // Whatever ends the test, the real server goes with it.
@@ -1936,6 +1959,7 @@ int main(int argc, char **argv) {
             run_dir: run.clone(),
             store: Some(store.clone()),
             served: Some("qwen3.8:27b".into()),
+            loras: Vec::new(),
         };
         let command = super::command(&spec, &Addr::Tcp(4242), "").unwrap();
         let std = command.as_std();
@@ -2032,6 +2056,7 @@ int main(int argc, char **argv) {
             home: home.clone(),
             store: Some(ollama.store.clone()),
             served: Some(ollama.name.clone()),
+            loras: Vec::new(),
         };
         let (a, b) = (Arc::new(Supervisor::new()), Arc::new(Supervisor::new()));
         struct Stop(Vec<Arc<Supervisor>>);
@@ -2115,6 +2140,7 @@ mod windows_tests {
             held: false,
             model: PathBuf::from("m.gguf"),
             ctx_size: 4096,
+            loras: Vec::new(),
             tools: false,
             exited: watch::channel(false).1,
             killed: false,

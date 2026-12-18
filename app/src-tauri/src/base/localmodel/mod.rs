@@ -58,7 +58,7 @@ use crate::runtime::{RuntimeContext, SharedRuntime};
 use catalog::{EngineKind, ENGINE, MLX_ENGINE, MODELS};
 use install::{InstallError, Layout};
 use machine::{Choice, Machine};
-use selection::{Chosen, HubPin, Kind, Paused, Selection, Stamp};
+use selection::{Adapter, Chosen, HubPin, Kind, Paused, Selection, Stamp};
 use server::{Spec, State, Supervisor};
 
 /// This module's runner type.
@@ -69,6 +69,7 @@ const RECORD_NAME: &str = "내장 모델";
 const SPARE_DISK: u64 = 1 << 30;
 const GONE: &str = "모델 파일이 없어졌거나 바뀌었습니다 — 다시 검색하십시오.";
 const PICK_TITLE: &str = "내장 모델로 쓸 GGUF 파일 선택";
+const PICK_LORA_TITLE: &str = "모델에 추가할 LoRA 어댑터(GGUF) 파일 선택";
 
 pub type SharedLocalModel = Arc<LocalModel>;
 
@@ -87,6 +88,9 @@ pub struct LocalModel {
     hub: Mutex<hub::Cache>,
     /// One fetch of the live list at a time.
     hub_fetch: tokio::sync::Mutex<()>,
+    /// Each added model's `general.architecture` (`None`: unreadable), read once from its file: a
+    /// LoRA runs only on a model of its own.
+    archs: Mutex<HashMap<String, Option<String>>>,
 }
 
 /// One model's server.
@@ -114,6 +118,7 @@ struct Job {
 pub enum What {
     Engine,
     Model,
+    Adapter,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -203,6 +208,23 @@ pub struct AddedView {
     pub failure: Option<String>,
     /// What removing it does to its file, so the confirmation says so: [`Removal`].
     pub removal: Removal,
+    /// Its `general.architecture`, once read (llama.cpp models): which LoRA adapters fit it.
+    pub arch: Option<String>,
+    /// The LoRA adapters added to it; each is a model a conversation can pick.
+    pub adapters: Vec<AdapterView>,
+}
+
+/// A LoRA adapter of an added model, as the page sees it. No path.
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AdapterView {
+    /// The model name a conversation picks it by, and the id `localmodel_lora_remove` takes.
+    pub id: String,
+    pub kind: Kind,
+    pub label: String,
+    pub bytes: u64,
+    pub source: String,
+    pub missing: bool,
 }
 
 /// What [`LocalModel::remove`] does to a model's file, as it stands now. The removal itself checks
@@ -233,7 +255,8 @@ pub struct PausedView {
 }
 
 /// One file a job fetches, owned so the job's task can hold it.
-struct Fetch {
+#[derive(Debug)]
+pub struct Fetch {
     url: String,
     bytes: u64,
     sha256: String,
@@ -303,6 +326,7 @@ impl LocalModel {
             found: Mutex::default(),
             hub: Mutex::default(),
             hub_fetch: tokio::sync::Mutex::new(()),
+            archs: Mutex::default(),
         }
     }
 
@@ -314,7 +338,7 @@ impl LocalModel {
     fn slot(&self, sel: &Selection) -> Arc<Supervisor> {
         let mut servers = self.servers();
         let slot = servers.entry(sel.alias.clone()).or_insert_with(|| Slot { server: Arc::new(Supervisor::new()), need: 0, used: Instant::now() });
-        slot.need = machine::need(sel.bytes, sel.ctx);
+        slot.need = need_of(sel);
         slot.used = Instant::now();
         Arc::clone(&slot.server)
     }
@@ -364,7 +388,7 @@ impl LocalModel {
         let running = server.state() == State::Running;
         let _one = if running { None } else { Some(self.starting.lock().await) };
         if !running {
-            self.make_room(&sel.alias, machine::need(sel.bytes, sel.ctx)).await;
+            self.make_room(&sel.alias, need_of(sel)).await;
         }
         let mut up = server.ensure(&spec).await?;
         up.model.get_or_insert_with(|| sel.alias.clone());
@@ -396,16 +420,16 @@ impl LocalModel {
         }
     }
 
-    /// The added model `model` names, else the default: a conversation that names a model since
-    /// removed is served by the default.
-    fn pick(&self, model: &str) -> Option<Selection> {
+    /// The added model `model` names — itself, or one of its LoRA adapters (with its place) — else
+    /// the default: a conversation that names a model since removed is served by the default.
+    fn pick(&self, model: &str) -> Option<(Selection, Option<usize>)> {
         let chosen = self.chosen();
-        chosen.get(model).or(chosen.first()).cloned()
+        chosen.resolve(model).or(chosen.first().map(|s| (s, None))).map(|(s, at)| (s.clone(), at))
     }
 
-    /// The added models' aliases, the default first.
+    /// What a conversation may pick: the added models and their adapters, the default first.
     fn aliases(&self) -> Vec<String> {
-        self.chosen().models.iter().map(|s| s.alias.clone()).collect()
+        self.chosen().aliases()
     }
 
     /// Refused when `alias` is not added and the list is full.
@@ -451,6 +475,15 @@ impl LocalModel {
         }
     }
 
+    /// Whether adapter `a`'s file is not there as it was added: one `stat`.
+    fn adapter_missing(&self, a: &Adapter) -> bool {
+        match (a.kind, &a.path, &a.file) {
+            (Kind::Found, Some(path), _) => !std::fs::metadata(path).is_ok_and(|md| md.is_file() && Some(Stamp::of(&md)) == a.stamp),
+            (Kind::Hub, _, Some(file)) => !std::fs::symlink_metadata(self.layout.models_dir().join(file)).is_ok_and(|md| md.is_file() && md.len() == a.bytes),
+            _ => true,
+        }
+    }
+
     /// What `file`'s `.part` in this app's `downloads/` holds: one `stat`.
     /// The kept bytes of a download of `total` bytes. A part longer than that is not kept: the
     /// download deletes it and starts over, so it counts as nothing here.
@@ -491,6 +524,48 @@ impl LocalModel {
                 _ => None,
             },
             removal: removal(s, others),
+            arch: self.archs().get(&s.alias).cloned().flatten(),
+            adapters: s
+                .adapters
+                .iter()
+                .map(|a| AdapterView { id: a.alias.clone(), kind: a.kind, label: a.label.clone(), bytes: a.bytes, source: a.source.clone(), missing: self.adapter_missing(a) })
+                .collect(),
+        }
+    }
+
+    fn archs(&self) -> MutexGuard<'_, HashMap<String, Option<String>>> {
+        self.archs.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// Model `sel`'s `general.architecture`, lower case: read from its file once (off the async
+    /// runtime), then kept. `None` for a model of the MLX engine or a file that cannot be read.
+    async fn arch_of(&self, sel: &Selection) -> Option<String> {
+        if let Some(known) = self.archs().get(&sel.alias) {
+            return known.clone();
+        }
+        let path = match (&sel.ollama, sel.kind, &sel.path, &sel.file) {
+            (Some(_), ..) => None,
+            (None, Kind::Found, Some(path), _) => Some(path.clone()),
+            (None, Kind::Pinned | Kind::Hub, _, Some(file)) => Some(self.layout.models_dir().join(file)),
+            _ => None,
+        };
+        let read = match path {
+            Some(path) => tokio::task::spawn_blocking(move || header_arch(&path).map(|(_, arch)| arch)).await.ok().flatten(),
+            None => None,
+        };
+        self.archs().insert(sel.alias.clone(), read.clone());
+        read
+    }
+
+    /// Reads the architecture of every added model not read yet, so the page can say which
+    /// adapters fit which model.
+    async fn learn_archs(&self) {
+        let unread: Vec<Selection> = {
+            let archs = self.archs();
+            self.chosen().models.iter().filter(|s| !archs.contains_key(&s.alias)).cloned().collect()
+        };
+        for sel in unread {
+            self.arch_of(&sel).await;
         }
     }
 
@@ -580,7 +655,7 @@ impl LocalModel {
             Target { selection: target, fetch, remote: Some(remote) }
         } else if id.starts_with("h_") {
             let hub = self.hub();
-            let m = hub.get(id).ok_or_else(unknown)?;
+            let m = hub.get(id).filter(|m| m.kind == hub::HubKind::Model).ok_or_else(unknown)?;
             let ctx = machine::fit_ctx(m.bytes, machine.ram, m.model_ctx).ok_or_else(too_large)?;
             let selection = Selection {
                 kind: Kind::Hub,
@@ -595,6 +670,7 @@ impl LocalModel {
                 hub: Some(HubPin { repo: m.repo.clone(), commit: m.commit.clone(), sha256: m.sha256.clone(), license: m.license.clone() }),
                 source: m.repo.clone(),
                 ollama: None,
+                adapters: Vec::new(),
             };
             Target { selection, fetch: Fetch { url: hub::file_url(&m.repo, &m.commit, &m.file), bytes: m.bytes, sha256: m.sha256.clone() }, remote: Some(m.file.clone()) }
         } else {
@@ -640,6 +716,7 @@ impl LocalModel {
         install::engine(&client, &ENGINE, &engine.pin(), &self.layout, &self.cancel, &mut self.report(What::Engine)).await?;
         let name = target.file.as_deref().ok_or_else(|| InstallError::Failed("파일 이름이 없습니다".into()))?;
         install::model(&client, &file.pin(), &self.layout, name, &self.cancel, &mut self.report(What::Model)).await?;
+        self.archs().remove(&target.alias);
         self.update(|c| {
             c.add(target.clone());
             c.paused = None;
@@ -738,6 +815,7 @@ impl LocalModel {
                 hub: Some(shared.hub.clone()),
                 source: shared.hub.repo.clone(),
                 ollama: None,
+                adapters: Vec::new(),
             });
         }
         let alias = match &found.ollama {
@@ -758,6 +836,7 @@ impl LocalModel {
             hub: None,
             source: found.source.name().into(),
             ollama: found.ollama.clone(),
+            adapters: Vec::new(),
         })
     }
 
@@ -808,6 +887,7 @@ impl LocalModel {
                 server.stop().await;
             }
         }
+        self.archs().remove(&candidate.alias);
         self.update(|c| c.add(candidate))?;
         write_record(ctx, &self.aliases()).await
     }
@@ -831,11 +911,17 @@ impl LocalModel {
             if let Some(file) = sel.file.as_deref().filter(|_| sel.is_ours()) {
                 install::remove_model(&self.layout, file)?;
             }
+            // Its adapters' files, unless another model has the same adapter.
+            let kept: Vec<String> = self.chosen().shared_files().into_iter().map(str::to_string).collect();
+            for file in sel.adapters.iter().filter(|a| a.is_ours()).filter_map(|a| a.file.as_deref()).filter(|f| !kept.iter().any(|k| k == f)) {
+                install::remove_model(&self.layout, file)?;
+            }
             write_record(ctx, &self.aliases()).await
         }
         .await;
         if result.is_ok() {
             self.servers().remove(alias);
+            self.archs().remove(alias);
             let _ = std::fs::remove_dir_all(self.layout.slot_dir(sel.engine(), alias));
         }
         drop(block);
@@ -927,6 +1013,8 @@ impl LocalModel {
     /// the last fetch is a minute old.
     /// The list of what is popular, or with `query` (as typed) a search's.
     pub async fn hub_list(&self, refresh: bool, query: Option<&str>, ram: u64) -> hub::HubList {
+        // A search may list adapters: the page matches them to the added models by architecture.
+        self.learn_archs().await;
         match hub::query_of(query.unwrap_or("")) {
             Ok(None) => self.hub_list_from(hub::API, refresh, ram).await,
             Ok(Some(query)) => self.hub_search_from(hub::API, refresh, query, ram).await,
@@ -1018,6 +1106,7 @@ impl LocalModel {
                 path.clone()
             }
         };
+        let loras = sel.adapters.iter().map(|a| Self::adapter_path(layout, a)).collect::<Result<Vec<_>, _>>()?;
         Ok(Spec {
             engine: EngineKind::Llama,
             program: layout.engine_bin(),
@@ -1030,7 +1119,33 @@ impl LocalModel {
             home,
             store: None,
             served: None,
+            loras,
         })
+    }
+
+    /// Where adapter `a` is loaded from — after the checks of its kind, those of a model's file: a
+    /// hub file of the module's at its recorded size, a picked file still the regular GGUF it was.
+    fn adapter_path(layout: &Layout, a: &Adapter) -> Result<std::path::PathBuf, String> {
+        let gone = || format!("LoRA '{}' 의 파일이 없어졌거나 바뀌었습니다. 설정 › 내장 모델에서 이 LoRA 를 삭제하거나 다시 추가하십시오.", a.label);
+        match a.kind {
+            Kind::Hub => {
+                let file = a.file.as_deref().filter(|f| selection::is_hub_file(f)).ok_or_else(gone)?;
+                let path = layout.models_dir().join(file);
+                if !std::fs::symlink_metadata(&path).is_ok_and(|md| md.is_file() && md.len() == a.bytes) {
+                    return Err(gone());
+                }
+                Ok(path)
+            }
+            Kind::Found => {
+                let path = a.path.as_ref().ok_or_else(gone)?;
+                let opened = (path.canonicalize().ok().as_ref() == Some(path)).then(|| gguf::open_regular(path).ok()).flatten();
+                if !opened.is_some_and(|(mut file, md)| Some(Stamp::of(&md)) == a.stamp && gguf::looks_like(&mut file)) {
+                    return Err(gone());
+                }
+                Ok(path.clone())
+            }
+            Kind::Pinned => Err(gone()),
+        }
     }
 
     /// How an Ollama MLX model is launched: on the MLX engine, its manifest still the regular file
@@ -1059,7 +1174,207 @@ impl LocalModel {
             home,
             store: Some(ollama.store.clone()),
             served: Some(ollama.name.clone()),
+            loras: Vec::new(),
         })
+    }
+
+    /// Added model `model`, which may take one more adapter: refused for a model not added, one
+    /// of the MLX engine, or one with [`selection::MAX_ADAPTERS`] already.
+    fn lora_target(&self, model: &str) -> Result<Selection, IpcError> {
+        let sel = self.chosen().get(model).cloned().ok_or_else(|| refused("UNKNOWN_MODEL", "모르는 모델입니다."))?;
+        if sel.ollama.is_some() {
+            return Err(refused("UNSUPPORTED", "MLX 엔진으로 도는 모델에는 LoRA 를 추가할 수 없습니다."));
+        }
+        if sel.adapters.len() >= selection::MAX_ADAPTERS {
+            return Err(refused("TOO_MANY", "한 모델에는 LoRA 를 8개까지 추가할 수 있습니다."));
+        }
+        Ok(sel)
+    }
+
+    /// Refused when adapter `arch` is not model `sel`'s architecture, or that cannot be read.
+    async fn lora_fits(&self, sel: &Selection, arch: &str) -> Result<(), IpcError> {
+        match self.arch_of(sel).await {
+            Some(own) if own == arch => Ok(()),
+            Some(own) => Err(refused("MISMATCH", &format!("이 LoRA 는 {arch} 구조의 모델용이라 이 모델({own})에는 추가할 수 없습니다."))),
+            None => Err(refused("UNREADABLE", "모델 파일의 구조를 읽지 못해 LoRA 를 추가할 수 없습니다.")),
+        }
+    }
+
+    /// Whether `lora` — a hub id of the last search, a LoRA adapter — may be downloaded for added
+    /// model `model`; what it becomes when it may.
+    pub async fn check_lora(&self, model: &str, lora: &str, free_disk: Option<u64>) -> Result<(Adapter, Fetch), IpcError> {
+        let sel = self.lora_target(model)?;
+        let m = self.hub().get(lora).filter(|m| m.kind == hub::HubKind::Lora).cloned().ok_or_else(|| refused("UNKNOWN_LORA", "모르는 LoRA 입니다. 다시 검색하십시오."))?;
+        let arch = m.arch.clone().ok_or_else(|| refused("UNKNOWN_LORA", "모르는 LoRA 입니다. 다시 검색하십시오."))?;
+        self.lora_fits(&sel, &arch).await?;
+        let alias = selection::adapter_alias(&sel.alias, &m.label, m.sha256.as_bytes());
+        if sel.adapter(&alias).is_some() {
+            return Err(refused("ADDED", "이 모델에 이미 추가한 LoRA 입니다."));
+        }
+        let file = selection::hub_file(&m.sha256);
+        let there = std::fs::symlink_metadata(self.layout.models_dir().join(&file)).is_ok_and(|md| md.is_file() && md.len() == m.bytes);
+        let needed = if there { 0 } else { m.bytes - self.part_bytes(Some(&file), m.bytes) };
+        if free_disk.is_some_and(|free| free < needed + SPARE_DISK) {
+            return Err(refused("NO_SPACE", "디스크 공간이 모자랍니다."));
+        }
+        let adapter = Adapter {
+            kind: Kind::Hub,
+            alias,
+            label: m.label.clone(),
+            path: None,
+            file: Some(file),
+            bytes: m.bytes,
+            stamp: None,
+            hub: Some(HubPin { repo: m.repo.clone(), commit: m.commit.clone(), sha256: m.sha256.clone(), license: m.license.clone() }),
+            source: m.repo.clone(),
+            arch,
+        };
+        Ok((adapter, Fetch { url: hub::file_url(&m.repo, &m.commit, &m.file), bytes: m.bytes, sha256: m.sha256 }))
+    }
+
+    /// `localmodel_lora_download`'s work: takes the job and, in the background, downloads the
+    /// adapter into the shared `models/` (checked against its size and SHA-256), checks it is an
+    /// adapter of the model's architecture, and adds it to model `model`. Progress is read from
+    /// `status`. A pause or a failure adds nothing; a `.part` stays for the next try.
+    pub fn start_lora_download(self: &Arc<Self>, ctx: SharedRuntime, model: String, adapter: Adapter, fetch: Fetch) -> Result<(), IpcError> {
+        let name = adapter.file.clone().ok_or_else(|| refused("FAILED", "파일 이름이 없습니다."))?;
+        let first = Progress { what: What::Adapter, received: self.part_bytes(Some(&name), fetch.bytes), total: fetch.bytes, checking: false };
+        self.claim(Some(first), false)?;
+        let this = Arc::clone(self);
+        tauri::async_runtime::spawn(async move {
+            let mut claimed = Claimed { state: &this, failure: None };
+            let fetched = async {
+                let client = crate::download::client()?;
+                install::model(&client, &fetch.pin(), &this.layout, &name, &this.cancel, &mut this.report(What::Adapter)).await
+            };
+            claimed.failure = match fetched.await {
+                Ok(()) => {
+                    let path = this.layout.models_dir().join(&name);
+                    let read = tokio::task::spawn_blocking(move || header_arch(&path)).await.ok().flatten();
+                    if read.as_ref().is_some_and(|(kind, arch)| kind.as_deref() == Some("adapter") && *arch == adapter.arch) {
+                        this.attach(ctx.as_ref(), &model, adapter).await.err()
+                    } else {
+                        // Not what the list said: it goes, unless something else uses it.
+                        let in_use = this.chosen().shared_files().contains(&name.as_str());
+                        if !in_use {
+                            let _ = install::remove_model(&this.layout, &name);
+                        }
+                        Some("받은 파일이 이 모델의 LoRA 어댑터가 아닙니다.".into())
+                    }
+                }
+                Err(InstallError::Failed(message)) => Some(message),
+                Err(InstallError::Cancelled) => None,
+            };
+        });
+        Ok(())
+    }
+
+    /// `localmodel_lora_pick`'s work: the file dialog, from a blocking task, for one LoRA adapter
+    /// GGUF (`general.type` `adapter`) of model `model`'s architecture, outside the module's
+    /// folders; added to the model where it is. A cancel changes nothing.
+    pub async fn pick_lora(&self, ctx: SharedRuntime, model: &str) -> Result<(), IpcError> {
+        let sel = self.lora_target(model)?;
+        let own = self.own_folders();
+        let dialog = Arc::clone(&ctx);
+        let picked = tokio::task::spawn_blocking(move || {
+            let Some(_slot) = crate::runtime::picked::open_dialog(dialog.as_ref()) else {
+                return Err(refused("BUSY", "다른 선택 창이 열려 있습니다."));
+            };
+            let path = match &dialog.ui().pick_files(PICK_LORA_TITLE)[..] {
+                [] => return Ok(None),
+                [one] => one.clone(),
+                _ => return Err(refused("ONE_FILE", "파일을 하나만 선택하십시오.")),
+            };
+            let not_adapter = || refused("NOT_ADAPTER", "LoRA 어댑터 GGUF 파일이 아닙니다.");
+            let real = path.canonicalize().map_err(|_| not_adapter())?;
+            if own.iter().any(|o| real.starts_with(o)) {
+                return Err(refused("OWN_FOLDER", "Ari 앱이 다운로드한 파일은 선택할 수 없습니다."));
+            }
+            let (file, md) = gguf::open_regular(&real).map_err(|_| not_adapter())?;
+            let header = gguf::read_from(file).map_err(|_| not_adapter())?;
+            let arch = header.architecture.map(|a| a.to_ascii_lowercase()).filter(|a| hub::arch_shaped(a)).ok_or_else(not_adapter)?;
+            if header.kind.as_deref() != Some("adapter") || md.len() > (4 << 30) {
+                return Err(not_adapter());
+            }
+            Ok(Some((real, md, arch)))
+        })
+        .await
+        .map_err(|_| refused("FAILED", "파일을 선택하지 못했습니다."))??;
+        let Some((real, md, arch)) = picked else { return Ok(()) };
+        self.lora_fits(&sel, &arch).await?;
+        let stem = real.file_stem().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+        let alias = selection::adapter_alias(&sel.alias, &stem, real.as_os_str().as_encoded_bytes());
+        if sel.adapter(&alias).is_some() {
+            return Err(refused("ADDED", "이 모델에 이미 추가한 LoRA 입니다."));
+        }
+        let adapter = Adapter {
+            kind: Kind::Found,
+            alias,
+            label: crate::runtime::confirm_window::visible(&stem),
+            path: Some(real),
+            file: None,
+            bytes: md.len(),
+            stamp: Some(Stamp::of(&md)),
+            hub: None,
+            source: "picked".into(),
+            arch,
+        };
+        self.claim(None, true)?;
+        let mut claimed = Claimed { state: self, failure: None };
+        let result = self.attach(ctx.as_ref(), model, adapter).await;
+        claimed.failure = result.as_ref().err().cloned();
+        result.map_err(|e| refused("FAILED", &e))
+    }
+
+    /// Adds `adapter` to model `model` and writes the record (a conversation may pick it now). The
+    /// server loads its adapters when it starts, so a running one is stopped: the next turn starts
+    /// it with them.
+    async fn attach(&self, ctx: &dyn RuntimeContext, model: &str, adapter: Adapter) -> Result<(), String> {
+        let mut refusal = None;
+        self.update(|c| match c.models.iter_mut().find(|s| s.alias == model) {
+            None => refusal = Some("LoRA 를 추가할 모델이 목록에 없습니다."),
+            Some(s) if s.adapter(&adapter.alias).is_some() => refusal = Some("이 모델에 이미 추가한 LoRA 입니다."),
+            Some(s) if s.adapters.len() >= selection::MAX_ADAPTERS => refusal = Some("한 모델에는 LoRA 를 8개까지 추가할 수 있습니다."),
+            Some(s) => s.adapters.push(adapter),
+        })?;
+        if let Some(why) = refusal {
+            return Err(why.into());
+        }
+        if let Some(server) = self.server_of(model) {
+            server.stop().await;
+        }
+        write_record(ctx, &self.aliases()).await
+    }
+
+    /// `localmodel_lora_remove`'s work: takes adapter `lora` off model `model` (and off the
+    /// conversations' list); a downloaded file is deleted unless another model or Ari app uses it,
+    /// a picked one only forgotten. The model's server is stopped: the next turn starts it without.
+    pub async fn remove_lora(&self, ctx: &dyn RuntimeContext, model: &str, lora: &str) -> Result<(), IpcError> {
+        self.claim(None, false)?;
+        let _claimed = Claimed { state: self, failure: None };
+        let adapter = self
+            .chosen()
+            .get(model)
+            .and_then(|s| s.adapter(lora).map(|(_, a)| a.clone()))
+            .ok_or_else(|| refused("UNKNOWN_LORA", "모르는 LoRA 입니다."))?;
+        let result = async {
+            self.update(|c| {
+                if let Some(s) = c.models.iter_mut().find(|s| s.alias == model) {
+                    s.adapters.retain(|a| a.alias != lora);
+                }
+            })?;
+            if let Some(file) = adapter.file.as_deref().filter(|_| adapter.is_ours()) {
+                if !self.chosen().shared_files().contains(&file) {
+                    install::remove_model(&self.layout, file)?;
+                }
+            }
+            if let Some(server) = self.server_of(model) {
+                server.stop().await;
+            }
+            write_record(ctx, &self.aliases()).await
+        }
+        .await;
+        result.map_err(|e| refused("FAILED", &e))
     }
 
     /// What model `alias`'s running server said of tools, into its entry.
@@ -1089,18 +1404,48 @@ fn pick_refusal(code: &str) -> &'static str {
     }
 }
 
+/// What a model's server takes of RAM while it runs: its file and its adapters' (`machine::need`).
+fn need_of(sel: &Selection) -> u64 {
+    let adapters = sel.adapters.iter().map(|a| a.bytes).fold(0, u64::saturating_add);
+    machine::need(sel.bytes.saturating_add(adapters), sel.ctx)
+}
+
+/// The `lora` field of every request to a model with adapters: each adapter by its place, the one
+/// at `on` at full scale and the rest off — so the server, which loads them all at scale 0
+/// (`--lora-init-without-apply`), runs exactly what the conversation picked.
+fn lora_body(adapters: usize, on: Option<usize>) -> Option<serde_json::Map<String, serde_json::Value>> {
+    if adapters == 0 {
+        return None;
+    }
+    let list: Vec<serde_json::Value> = (0..adapters).map(|i| serde_json::json!({ "id": i, "scale": if Some(i) == on { 1.0 } else { 0.0 } })).collect();
+    let mut body = serde_json::Map::new();
+    body.insert("lora".into(), serde_json::Value::Array(list));
+    Some(body)
+}
+
+/// A GGUF's `general.type` and `general.architecture` (lower case), read through a handle opened
+/// on a regular file only.
+fn header_arch(path: &std::path::Path) -> Option<(Option<String>, String)> {
+    let (file, _) = gguf::open_regular(path).ok()?;
+    let header = gguf::read_from(file).ok()?;
+    let arch = header.architecture?.to_ascii_lowercase();
+    hub::arch_shaped(&arch).then_some((header.kind, arch))
+}
+
 impl ManagedHttp for LocalModel {
     fn resolve<'a>(&'a self, model: &'a str) -> BoxFuture<'a, Result<Endpoint, String>> {
         Box::pin(async move {
-            let sel = self.pick(model).ok_or("내장 모델이 설치되어 있지 않습니다")?;
-            self.ensure(&sel).await
+            let (sel, lora) = self.pick(model).ok_or("내장 모델이 설치되어 있지 않습니다")?;
+            let mut up = self.ensure(&sel).await?;
+            up.body = lora_body(sel.adapters.len(), lora);
+            Ok(up)
         })
     }
 
     /// What is loaded decides — the model's running server's answer, else its entry's — for the
-    /// model a turn is served by (`pick`).
+    /// model a turn is served by (`pick`); an adapter takes what its model takes.
     fn takes_tools(&self, model: &str) -> bool {
-        let Some(sel) = self.pick(model) else { return false };
+        let Some((sel, _)) = self.pick(model) else { return false };
         match self.server_of(&sel.alias).and_then(|s| s.loaded()) {
             Some((alias, tools)) if alias == sel.alias => tools,
             _ => sel.takes_tools().unwrap_or(false),
@@ -1161,11 +1506,11 @@ impl LocalModel {
         if let Err(e) = install::write_marker(&self.layout, &chosen.shared_files(), &chosen.shared_hub()) {
             eprintln!("[localmodel] {e}");
         }
-        let own: Vec<&str> = chosen.models.iter().filter(|s| s.is_ours()).filter_map(|s| s.file.as_deref()).collect();
+        let own: Vec<&str> = chosen.models.iter().filter(|s| s.is_ours()).filter_map(|s| s.file.as_deref()).chain(chosen.adapter_files()).collect();
         if !own.is_empty() {
             install::keep_only(&self.layout, &own)?;
         }
-        let aliases: Vec<String> = chosen.models.iter().map(|s| s.alias.clone()).collect();
+        let aliases: Vec<String> = chosen.aliases();
         let list = runners::load(ctx).await?;
         let ours: Vec<&Runner> = list.iter().filter(|r| is_ours(r)).collect();
         match &ours[..] {
@@ -1744,7 +2089,8 @@ mod tests {
         assert_eq!(
             status["selected"],
             serde_json::json!({ "kind": "found", "id": alias, "label": "Some-Model-Q4_K_M", "bytes": before.0, "ctx": 8192,
-                "tools": "yes", "source": "picked", "missing": false, "engine": "llama", "server": "running", "failure": null })
+                "tools": "yes", "source": "picked", "missing": false, "engine": "llama", "server": "running", "failure": null,
+                "arch": null, "adapters": [], "removal": "found_file" })
         );
         assert_eq!(status["added"], serde_json::json!([status["selected"]]));
         assert!(!status.to_string().contains(store.path().to_str().unwrap()), "no path in what a page reads");
@@ -1846,9 +2192,10 @@ mod tests {
         // Another file of the repository, another name — and so another id, as in the list.
         let file = format!("M-{}-Q4_K_M.gguf", &sha256[..8]);
         hub::HubModel {
+            kind: hub::HubKind::Model,
             id: hub::id_of(repo, &"c".repeat(40), &file),
             repo: repo.into(),
-            publisher: "ggml-org",
+            publisher: "ggml-org".into(),
             commit: "c".repeat(40),
             file,
             bytes: body.len() as u64,
@@ -1859,7 +2206,134 @@ mod tests {
             quant: "Q4_K_M",
             tools_hint: Some(true),
             model_ctx: Some(32768),
+            arch: Some("llama".into()),
+            base_model: None,
         }
+    }
+
+    /// A LoRA adapter's GGUF header for models of `arch`.
+    fn adapter_bytes(arch: &str) -> Vec<u8> {
+        use gguf::tests::V;
+        gguf::tests::write_gguf(&[("general.architecture", V::Str(arch)), ("general.type", V::Str("adapter")), ("adapter.type", V::Str("lora"))])
+    }
+
+    /// A found model added from `store`, with the context that adds it (and answers `files` to
+    /// the next file dialogs): its alias.
+    async fn found_model(state: &Arc<LocalModel>, store: &std::path::Path, dialogs: Vec<Vec<std::path::PathBuf>>) -> (String, SharedRuntime) {
+        let mem = InMemoryRuntimeContext::new();
+        mem.ui_script().push_files(vec![a_gguf(store, "Base-Q4_K_M.gguf")]);
+        for files in dialogs {
+            mem.ui_script().push_files(files);
+        }
+        let ctx: SharedRuntime = Arc::new(mem);
+        let list = state.pick_file(ctx.clone(), 16 * GIB).await.unwrap();
+        let candidate = state.candidate(&list.entries[0].id, &mac(16)).unwrap();
+        state.start_use(ctx.clone(), candidate).await.unwrap();
+        (state.status(&mac(16)).selected.unwrap().id, ctx)
+    }
+
+    /// A LoRA file the user picks is added to a model only when it is an adapter of the model's
+    /// architecture; it shows as a model of its own in the record, runs on the model's one server
+    /// (loaded at scale 0), and a turn naming it turns it alone on; a turn naming the model turns
+    /// every adapter off. Removing it forgets it, leaves the file, and the record loses it.
+    #[tokio::test]
+    async fn a_picked_lora_runs_on_its_models_server_when_a_turn_names_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let state = installed(&dir.path().join("lm"), None);
+        let store = tempfile::tempdir().unwrap();
+        let other = a_gguf(store.path(), "Other-Q4_K_M.gguf");
+        let wrong = store.path().join("qwen-lora.gguf");
+        std::fs::write(&wrong, adapter_bytes("qwen4exp")).unwrap();
+        let lora = store.path().join("Ko-LoRA-F16.gguf");
+        std::fs::write(&lora, adapter_bytes("llama")).unwrap();
+        let lora = lora.canonicalize().unwrap();
+        let (alias, ctx) = found_model(&state, store.path(), vec![vec![other], vec![wrong.clone()], vec![lora.clone()], vec![lora.clone()]]).await;
+
+        assert_eq!(state.pick_lora(ctx.clone(), &alias).await.unwrap_err().code, "NOT_ADAPTER", "a model is no adapter");
+        assert_eq!(state.pick_lora(ctx.clone(), &alias).await.unwrap_err().code, "MISMATCH");
+        assert_eq!(state.pick_lora(ctx.clone(), "nobody").await.unwrap_err().code, "UNKNOWN_MODEL");
+        state.pick_lora(ctx.clone(), &alias).await.unwrap();
+        assert_eq!(state.pick_lora(ctx.clone(), &alias).await.unwrap_err().code, "ADDED");
+        assert!(state.pick_lora(ctx.clone(), &alias).await.is_ok(), "a cancelled dialog changes nothing");
+
+        let status = serde_json::to_value(state.status(&mac(16))).unwrap();
+        let added = &status["selected"]["adapters"];
+        let lora_alias = added[0]["id"].as_str().unwrap().to_string();
+        assert!(lora_alias.starts_with(&format!("{alias}.lora-ko-lora-f16-")), "{lora_alias}");
+        assert_eq!(added[0]["source"], "picked");
+        assert_eq!(status["selected"]["arch"], "llama");
+        assert!(!status.to_string().contains(store.path().to_str().unwrap()), "no path in what a page reads");
+        let record = runners::load(ctx.as_ref()).await.unwrap();
+        assert!(matches!(&record[..], [Runner::Http(h)] if h.models == [alias.clone(), lora_alias.clone()]), "both are models a conversation picks");
+
+        let with = state.resolve(&lora_alias).await.unwrap();
+        assert_eq!(with.model.as_deref(), Some(alias.as_str()), "the request names the model the server loaded");
+        assert_eq!(with.body.map(serde_json::Value::Object), Some(serde_json::json!({ "lora": [{ "id": 0, "scale": 1.0 }] })));
+        let without = state.resolve(&alias).await.unwrap();
+        assert_eq!(without.body.map(serde_json::Value::Object), Some(serde_json::json!({ "lora": [{ "id": 0, "scale": 0.0 }] })));
+        assert_eq!(state.takes_tools(&lora_alias), state.takes_tools(&alias));
+        let seen = std::fs::read_to_string(state.layout.slot_dir(EngineKind::Llama, &alias).join("seen")).unwrap();
+        assert!(seen.contains(&format!("--lora {} --lora-init-without-apply", lora.display())), "{seen}");
+        assert!(state.server_of(&lora_alias).is_none(), "no server of its own");
+
+        state.remove_lora(ctx.as_ref(), &alias, &lora_alias).await.unwrap();
+        assert!(state.status(&mac(16)).selected.unwrap().adapters.is_empty());
+        assert_eq!(server(&state, &alias).state(), State::Stopped, "the next turn starts it without the adapter");
+        let record = runners::load(ctx.as_ref()).await.unwrap();
+        assert!(matches!(&record[..], [Runner::Http(h)] if h.models == [alias.clone()]));
+        assert!(lora.exists(), "a picked file is only forgotten");
+        assert!(state.resolve(&lora_alias).await.unwrap().body.is_none(), "a removed adapter's name gets the default, plain");
+    }
+
+    /// A LoRA from a search is downloaded into the shared folder, checked to be an adapter of the
+    /// model's architecture, and added; removing the model deletes it with the model's own files.
+    #[tokio::test]
+    async fn a_hub_lora_is_downloaded_checked_and_goes_with_its_model() {
+        let dir = tempfile::tempdir().unwrap();
+        let state = installed(&dir.path().join("lm"), None);
+        let store = tempfile::tempdir().unwrap();
+        let (alias, ctx) = found_model(&state, store.path(), Vec::new()).await;
+        let body = adapter_bytes("llama");
+        let sha256: String = Sha256::digest(&body).iter().map(|b| format!("{b:02x}")).collect();
+        let lora = hub::HubModel {
+            kind: hub::HubKind::Lora,
+            quant: "LoRA",
+            tools_hint: None,
+            model_ctx: None,
+            base_model: Some("acme/Base".into()),
+            file: "base-ko-lora-f16.gguf".into(),
+            sha256: sha256.clone(),
+            bytes: body.len() as u64,
+            label: "Base-Ko-LoRA".into(),
+            ..hub_model("someone/Base-Ko-LoRA", &body)
+        };
+        let mismatched = hub::HubModel { id: "h_0000000000000001".into(), arch: Some("qwen4exp".into()), ..lora.clone() };
+        let model_entry = hub_model("ggml-org/M-GGUF", b"m");
+        state.hub().models.extend([lora.clone(), mismatched.clone(), model_entry.clone()]);
+
+        assert_eq!(state.check_lora(&alias, &mismatched.id, None).await.unwrap_err().code, "MISMATCH");
+        assert_eq!(state.check_lora(&alias, &model_entry.id, None).await.unwrap_err().code, "UNKNOWN_LORA", "a model is no adapter");
+        assert_eq!(state.check_lora(&alias, &lora.id, Some(0)).await.unwrap_err().code, "NO_SPACE");
+        let (adapter, mut fetch) = state.check_lora(&alias, &lora.id, None).await.unwrap();
+        fetch.url = format!("{}/f", serve(body.clone(), None).await);
+        state.start_lora_download(ctx.clone(), alias.clone(), adapter, fetch).unwrap();
+        idle(&state).await;
+        let selected = state.status(&mac(16)).selected.unwrap();
+        assert_eq!(state.status(&mac(16)).phase, Phase::Ready, "{:?}", state.status(&mac(16)).phase);
+        let [added] = &selected.adapters[..] else { panic!("one adapter: {:?}", selected.adapters) };
+        assert_eq!((added.kind, added.source.as_str(), added.missing), (Kind::Hub, "someone/Base-Ko-LoRA", false));
+        let file = selection::hub_file(&sha256);
+        assert!(models_left(&state).contains(&file));
+        let marker = std::fs::read_to_string(state.layout.shared_root().join("users").join("test.app.json")).unwrap();
+        assert!(marker.contains(&file), "no other app deletes it: {marker}");
+        assert!(!marker.contains("someone/Base-Ko-LoRA"), "other apps do not list an adapter as a model: {marker}");
+
+        // A launch's cleanup keeps it.
+        state.reconcile(ctx.as_ref()).await.unwrap();
+        assert!(models_left(&state).contains(&file));
+
+        state.remove(ctx.as_ref(), &alias).await.unwrap();
+        assert!(!models_left(&state).contains(&file), "it goes with its model");
     }
 
     /// A hub model downloaded through its id from a test server in place of Hugging Face.
@@ -2272,6 +2746,7 @@ mod shared_tests {
             hub: Some(pin.clone()),
             source: pin.repo.clone(),
             ollama: None,
+            adapters: Vec::new(),
         };
         // Their marker says a size the file is not: nothing is listed.
         selection::save(&theirs, &Chosen { models: vec![hub(body.len() as u64 + 1)], paused: None }).unwrap();

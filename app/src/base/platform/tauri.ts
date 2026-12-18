@@ -156,6 +156,9 @@ export function createTauriApi(
     localModelPickFile: () => ipc('localmodel_pick_file'), // New: the file dialog is the app's; no path comes back.
     localModelUse: (id) => ipc('localmodel_use', { id }), // New.
     localModelHub: (refresh, query) => ipc('localmodel_hub', { refresh, query: query ?? null }), // New: only `refresh` uses the network.
+    localModelLoraDownload: (model, lora) => ipc('localmodel_lora_download', { model, lora }), // New: a click is the consent to the download.
+    localModelLoraPick: (model) => ipc('localmodel_lora_pick', { model }), // New: the file dialog is the app's; no path comes back.
+    localModelLoraRemove: (model, lora) => ipc('localmodel_lora_remove', { model, lora }), // New.
     openLink: async (url) => {
       // Exists today: opener plugin; requires http(s)-scoped capability on agent page.
       const parsed = new URL(url)

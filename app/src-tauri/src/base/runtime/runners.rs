@@ -295,6 +295,10 @@ pub struct HttpRunner {
     /// the app runs that knows its one model by another name than the record's.
     #[serde(skip)]
     pub served_model: Option<String>,
+    /// Top-level fields every request carries, set by `managed_http::live` the same way: what a
+    /// server the app runs needs to serve the model named (llama.cpp's `lora`, say).
+    #[serde(skip)]
+    pub served_body: Option<serde_json::Map<String, serde_json::Value>>,
 }
 
 fn default_stdin_mode() -> String {
@@ -1920,6 +1924,7 @@ pub fn from_spec(spec: &super::protocol::RunnerSpec, id: Option<&str>) -> Runner
             account: spec_account(spec),
             socket: None,
             served_model: None,
+            served_body: None,
         });
     }
 
@@ -2285,6 +2290,7 @@ mod tests {
             account: None,
             socket: None,
             served_model: None,
+            served_body: None,
         })
     }
 
@@ -2792,6 +2798,7 @@ mod tests {
             account: None,
             socket: None,
             served_model: None,
+            served_body: None,
         })
     }
 

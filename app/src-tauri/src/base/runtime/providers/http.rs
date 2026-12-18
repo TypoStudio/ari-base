@@ -35,6 +35,8 @@ pub(crate) struct HttpDialect {
     socket: Option<std::path::PathBuf>,
     /// The model every request names, for a server the app runs (`managed_http`).
     served_model: Option<String>,
+    /// Fields every request carries, for a server the app runs (`managed_http`).
+    served_body: Option<serde_json::Map<String, serde_json::Value>>,
 }
 
 /// The dialect a runner of this type speaks — `sessions::run_path_of`'s answer, the one place it is
@@ -56,6 +58,7 @@ impl HttpDialect {
             silence: limits::MODEL_SILENCE,
             socket: None,
             served_model: None,
+            served_body: None,
         }
     }
 
@@ -63,6 +66,7 @@ impl HttpDialect {
         let mut http = HttpDialect::new(dialect_of(runner), &runner.base_url, runner.api_key.as_deref());
         http.socket = runner.socket.clone();
         http.served_model = runner.served_model.clone();
+        http.served_body = runner.served_body.clone();
         http
     }
 
@@ -77,6 +81,11 @@ impl HttpDialect {
         let mut body = self.dialect.body(req);
         if let (Some(model), Some(slot)) = (&self.served_model, body.get_mut("model")) {
             *slot = serde_json::Value::String(model.clone());
+        }
+        if let (Some(extra), Some(fields)) = (&self.served_body, body.as_object_mut()) {
+            for (key, value) in extra {
+                fields.entry(key.clone()).or_insert_with(|| value.clone());
+            }
         }
         body
     }
@@ -274,6 +283,26 @@ mod tests {
             http.turn(&request(), &mut Collect::default(), &Cancel::new()).await.unwrap();
             assert_eq!(server.seen()[0].body["model"], sent);
         }
+    }
+
+    #[tokio::test]
+    async fn a_served_body_adds_its_fields_and_overrides_none() {
+        let dialect = Dialect::OpenAiChat { include_usage: false };
+        let server = FakeModelServer::start().await;
+        server.push(script::text(dialect, &["ok"]));
+        let extra = serde_json::json!({ "lora": [{ "id": 0, "scale": 1.0 }], "messages": "not this" });
+        let runner = HttpRunner {
+            r#type: "openai-compat".into(),
+            base_url: server.base_url(),
+            served_body: extra.as_object().cloned(),
+            ..Default::default()
+        };
+        let mut http = HttpDialect::of_runner(&runner);
+        http.dialect = dialect;
+        http.turn(&request(), &mut Collect::default(), &Cancel::new()).await.unwrap();
+        let body = &server.seen()[0].body;
+        assert_eq!(body["lora"], serde_json::json!([{ "id": 0, "scale": 1.0 }]));
+        assert!(body["messages"].is_array(), "a field of the request stays: {body}");
     }
 
     /// Each dialect's text arrives at the sink as the server sends it, before the reply is whole.

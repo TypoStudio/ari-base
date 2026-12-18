@@ -535,6 +535,7 @@ mod tests {
             account: None,
             socket: None,
             served_model: None,
+            served_body: None,
         })
     }
 
@@ -627,6 +628,7 @@ mod tests {
             account: None,
             socket: None,
             served_model: None,
+            served_body: None,
         }
     }
 

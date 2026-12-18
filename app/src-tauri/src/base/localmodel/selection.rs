@@ -27,7 +27,13 @@ pub const MAX_MODELS: usize = 32;
 const MAX_SLUG: usize = 64;
 const MAX_LABEL: usize = 120;
 /// More than any state the module writes.
-const MAX_STATE_BYTES: u64 = 64 << 10;
+const MAX_STATE_BYTES: u64 = 256 << 10;
+/// LoRA adapters on one model: more than anyone switches between.
+pub const MAX_ADAPTERS: usize = 8;
+/// An adapter's alias: its model's, then `.lora-<slug>-<8 hex>`. A new one is kept to
+/// [`NEW_ADAPTER_ALIAS`], what a model name may be elsewhere (`ids::ModelName`).
+const MAX_ADAPTER_ALIAS: usize = 160;
+const NEW_ADAPTER_ALIAS: usize = 127;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -141,6 +147,78 @@ pub struct Selection {
     /// Found in Ollama's store in its MLX form: run by the MLX engine.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ollama: Option<OllamaRef>,
+    /// The LoRA adapters added to it (llama.cpp only): its server loads them all, and a turn that
+    /// names an adapter's alias runs with that one on.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub adapters: Vec<Adapter>,
+}
+
+/// A LoRA adapter added to a model: a small GGUF (`general.type` `adapter`) of the model's
+/// architecture. `hub`: downloaded from Hugging Face into the shared `models/` like a model's file,
+/// and deleted with it unless another app or model uses it. `found`: a file the user picked, run
+/// where it is and never deleted.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Adapter {
+    pub kind: Kind,
+    /// The model name a conversation picks it by: [`adapter_alias`].
+    pub alias: String,
+    pub label: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub path: Option<PathBuf>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub file: Option<String>,
+    pub bytes: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stamp: Option<Stamp>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub hub: Option<HubPin>,
+    /// Hub: the repository; found: `picked`.
+    pub source: String,
+    /// Its `general.architecture`, which was the model's when it was added.
+    pub arch: String,
+}
+
+impl Adapter {
+    /// Whether the file is in the module's own folder.
+    pub fn is_ours(&self) -> bool {
+        self.kind == Kind::Hub
+    }
+
+    /// `self` as `state.json` may hold it for model `model`, or `None`.
+    fn checked(mut self, model: &str) -> Option<Adapter> {
+        let alias_shaped = self.alias.len() <= MAX_ADAPTER_ALIAS
+            && self.alias.strip_prefix(model).and_then(|rest| rest.strip_prefix(".lora-")).is_some_and(|rest| {
+                !rest.is_empty() && rest.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || matches!(b, b'.' | b'_' | b'-'))
+            });
+        let kind_shaped = match self.kind {
+            Kind::Hub => {
+                let pin = self.hub.as_ref()?;
+                hub::pin_shaped(&pin.repo, &pin.commit, &pin.sha256, &pin.license)
+                    && self.file.as_deref() == Some(hub_file(&pin.sha256).as_str())
+                    && self.source == pin.repo
+                    && self.path.is_none()
+                    && self.stamp.is_none()
+            }
+            Kind::Found => {
+                plain_absolute(self.path.as_deref()?) && self.stamp.is_some() && self.file.is_none() && self.hub.is_none() && self.source == "picked"
+            }
+            Kind::Pinned => false,
+        };
+        self.label = crate::runtime::confirm_window::visible(&self.label).chars().take(MAX_LABEL).collect();
+        (alias_shaped && kind_shaped && hub::arch_shaped(&self.arch) && self.bytes > 0 && !self.label.trim().is_empty()).then_some(self)
+    }
+}
+
+/// `<model>.lora-<slug of the adapter's name>-<8 hex of its SHA-256 (hub) or path (found)>`: the
+/// model's alias first, so a conversation's model list says what it runs on.
+pub fn adapter_alias(model: &str, name: &str, unique: &[u8]) -> String {
+    let digest = Sha256::digest(unique);
+    let hex: String = digest[..4].iter().map(|b| format!("{b:02x}")).collect();
+    let mut name = slug(name);
+    // `.lora-`, `-` and the hex take 15.
+    name.truncate(40.min(NEW_ADAPTER_ALIAS.saturating_sub(model.len() + 15)).max(1));
+    format!("{model}.lora-{}-{hex}", name.trim_end_matches(['.', '_', '-']))
 }
 
 impl Selection {
@@ -158,7 +236,13 @@ impl Selection {
             hub: None,
             source: "pinned".into(),
             ollama: None,
+            adapters: Vec::new(),
         }
+    }
+
+    /// Adapter `alias` of this model, with its place in the list (its number in a request's `lora`).
+    pub fn adapter(&self, alias: &str) -> Option<(usize, &Adapter)> {
+        self.adapters.iter().enumerate().find(|(_, a)| a.alias == alias)
     }
 
     /// The engine that runs it.
@@ -210,6 +294,15 @@ impl Selection {
             }
         };
         self.label = crate::runtime::confirm_window::visible(&self.label).chars().take(MAX_LABEL).collect();
+        // An adapter not of the module's shape is dropped, not the model; none on the MLX engine.
+        let alias = self.alias.clone();
+        let mut adapters: Vec<Adapter> = Vec::new();
+        for a in std::mem::take(&mut self.adapters).into_iter().filter_map(|a| a.checked(&alias)) {
+            if self.ollama.is_none() && adapters.len() < MAX_ADAPTERS && adapters.iter().all(|b| b.alias != a.alias) {
+                adapters.push(a);
+            }
+        }
+        self.adapters = adapters;
         (alias_shaped && ctx_shaped && kind_shaped && self.bytes > 0 && !self.label.trim().is_empty()).then_some(self)
     }
 
@@ -273,9 +366,30 @@ impl Chosen {
         self.models.iter().find(|s| s.alias == alias)
     }
 
-    /// `model` added — in place of one of the same alias — and made the default.
-    pub fn add(&mut self, model: Selection) {
-        self.models.retain(|s| s.alias != model.alias);
+    /// The model `alias` names — itself, or one of its adapters — and that adapter's place.
+    pub fn resolve(&self, alias: &str) -> Option<(&Selection, Option<usize>)> {
+        self.models.iter().find_map(|s| {
+            if s.alias == alias {
+                return Some((s, None));
+            }
+            s.adapter(alias).map(|(i, _)| (s, Some(i)))
+        })
+    }
+
+    /// Every name a conversation may pick: each model, then its adapters; the default first.
+    pub fn aliases(&self) -> Vec<String> {
+        self.models.iter().flat_map(|s| std::iter::once(s.alias.clone()).chain(s.adapters.iter().map(|a| a.alias.clone()))).collect()
+    }
+
+    /// `model` added — in place of one of the same alias, whose adapters it keeps — and made the
+    /// default.
+    pub fn add(&mut self, mut model: Selection) {
+        if let Some(before) = self.models.iter().position(|s| s.alias == model.alias) {
+            let before = self.models.remove(before);
+            if model.adapters.is_empty() && model.ollama.is_none() {
+                model.adapters = before.adapters;
+            }
+        }
         self.models.insert(0, model);
         self.models.truncate(MAX_MODELS);
     }
@@ -284,7 +398,13 @@ impl Chosen {
     /// makes — which its marker lists so no other app deletes them.
     pub fn shared_files(&self) -> Vec<&str> {
         let paused = self.paused.as_ref().map(|p| &p.target);
-        self.models.iter().chain(paused).filter(|s| s.is_ours()).filter_map(|s| s.file.as_deref()).collect()
+        let models = self.models.iter().chain(paused).filter(|s| s.is_ours()).filter_map(|s| s.file.as_deref());
+        models.chain(self.adapter_files()).collect()
+    }
+
+    /// The module's own adapter files the added models use.
+    pub fn adapter_files(&self) -> impl Iterator<Item = &str> {
+        self.models.iter().flat_map(|s| &s.adapters).filter(|a| a.is_ours()).filter_map(|a| a.file.as_deref())
     }
 
     /// What the marker says of the added Hugging Face files, for other Ari apps to add them too.
@@ -429,6 +549,69 @@ mod tests {
     use super::*;
     use crate::localmodel::catalog::MODELS;
 
+    /// A model's adapters are saved and read back with it — the module's own file named in the
+    /// marker, a picked one not — and an adapter not of the module's shape is dropped, not the model.
+    #[test]
+    fn adapters_are_kept_with_their_model_and_a_tampered_one_is_dropped() {
+        let dir = tempfile::tempdir().unwrap();
+        let layout = Layout::in_dir(dir.path());
+        let mut model = Selection::pinned(&MODELS[0]);
+        let sha = "ab".repeat(32);
+        let pin = HubPin { repo: "someone/Ko-LoRA".into(), commit: "c".repeat(40), sha256: sha.clone(), license: "apache-2.0".into() };
+        let hub_adapter = Adapter {
+            kind: Kind::Hub,
+            alias: adapter_alias(&model.alias, "Ko LoRA", sha.as_bytes()),
+            label: "Ko LoRA".into(),
+            path: None,
+            file: Some(hub_file(&sha)),
+            bytes: 10,
+            stamp: None,
+            hub: Some(pin.clone()),
+            source: pin.repo.clone(),
+            arch: "gemma3".into(),
+        };
+        let picked = Adapter {
+            kind: Kind::Found,
+            alias: adapter_alias(&model.alias, "mine", b"/x/mine.gguf"),
+            label: "mine".into(),
+            path: Some("/x/mine.gguf".into()),
+            file: None,
+            bytes: 10,
+            stamp: Some(Stamp { ino: 1, size: 10, mtime: 1, mtime_nsec: 0 }),
+            hub: None,
+            source: "picked".into(),
+            arch: "gemma3".into(),
+        };
+        let others = Adapter { alias: "someone-else.lora-mine-00000000".into(), ..picked.clone() };
+        let bad_arch = Adapter { alias: adapter_alias(&model.alias, "b", b"b"), arch: "Bad Arch".into(), ..picked.clone() };
+        let relative = Adapter { alias: adapter_alias(&model.alias, "c", b"c"), path: Some("../c.gguf".into()), ..picked.clone() };
+        assert!(hub_adapter.alias.starts_with(&format!("{}.lora-ko-lora-", model.alias)), "{}", hub_adapter.alias);
+        model.adapters = vec![hub_adapter.clone(), picked.clone(), others, bad_arch, relative];
+        save(&layout, &Chosen { models: vec![model.clone()], paused: None }).unwrap();
+
+        let chosen = load(&layout);
+        assert_eq!(chosen.models[0].adapters, [hub_adapter.clone(), picked.clone()]);
+        assert_eq!(chosen.aliases(), [model.alias.clone(), hub_adapter.alias.clone(), picked.alias.clone()]);
+        let (sel, at) = chosen.resolve(&picked.alias).unwrap();
+        assert_eq!((sel.alias.as_str(), at), (model.alias.as_str(), Some(1)));
+        assert_eq!(chosen.resolve(&model.alias).map(|(_, at)| at), Some(None));
+        assert!(chosen.resolve("nothing").is_none());
+        assert_eq!(chosen.shared_files(), [MODELS[0].file, hub_file(&sha).as_str()], "a picked file is no file of the module's");
+        assert!(chosen.shared_hub().iter().all(|(f, _)| *f != hub_file(&sha)), "other apps do not list an adapter as a model");
+
+        // The same model added again keeps its adapters.
+        let mut again = chosen.clone();
+        again.add(Selection::pinned(&MODELS[0]));
+        assert_eq!(again.models[0].adapters, chosen.models[0].adapters);
+
+        // However long the model's alias, a new adapter's is a model name elsewhere too.
+        let long = format!("local-{}-0123abcd", "x".repeat(64));
+        let alias = adapter_alias(&long, &"y".repeat(80), b"z");
+        assert!(alias.len() <= 127 && alias.starts_with(&format!("{long}.lora-")), "{alias}");
+        let adapter = Adapter { alias, ..picked.clone() };
+        assert!(adapter.clone().checked(&long).is_some());
+    }
+
     #[test]
     fn slugs_and_aliases_keep_to_their_alphabet() {
         assert_eq!(slug("ggml-org/Qwen3-4B-GGUF"), "ggml-org-qwen3-4b-gguf");
@@ -478,6 +661,7 @@ mod tests {
             hub: None,
             source: "picked".into(),
             ollama: None,
+            adapters: Vec::new(),
         }
     }
 
@@ -487,6 +671,7 @@ mod tests {
             alias: ollama_alias("qwen3.8:27b", Path::new(ABSOLUTE)),
             source: "ollama".into(),
             ollama: Some(OllamaRef { store: store.into(), name: "qwen3.8:27b".into() }),
+            adapters: Vec::new(),
             ..found()
         }
     }
@@ -506,6 +691,7 @@ mod tests {
             hub: Some(HubPin { repo: "ggml-org/Qwen3-4B-GGUF".into(), commit: "c".repeat(40), sha256: sha, license: "apache-2.0".into() }),
             source: "ggml-org/Qwen3-4B-GGUF".into(),
             ollama: None,
+            adapters: Vec::new(),
         }
     }
 

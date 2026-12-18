@@ -34,13 +34,16 @@ pub const PLACEHOLDER_BASE_URL: &str = "http://127.0.0.1:9/v1";
 /// request goes over that Unix socket and `base_url` only names the paths. With `model`, every
 /// request names that model, whatever the conversation picked: the server knows the model by
 /// another name than the record's (an Ollama tag, which the record's name rules would not take),
-/// or the source serves another model than the one named.
+/// or the source serves another model than the one named. With `body`, every request also
+/// carries those top-level fields — what the server needs to serve the model named, beyond the
+/// model's name — unless the request already has a field of that name.
 #[derive(Clone)]
 pub struct Endpoint {
     pub base_url: String,
     pub api_key: Option<String>,
     pub socket: Option<std::path::PathBuf>,
     pub model: Option<String>,
+    pub body: Option<serde_json::Map<String, serde_json::Value>>,
 }
 
 /// A module's runner type.
@@ -92,6 +95,7 @@ pub async fn live<'r>(r: &'r HttpRunner, model: &str) -> Result<Cow<'r, HttpRunn
         api_key: endpoint.api_key,
         socket: endpoint.socket,
         served_model: endpoint.model,
+        served_body: endpoint.body,
         ..r.clone()
     }))
 }
@@ -113,7 +117,7 @@ mod tests {
     impl ManagedHttp for Fake {
         fn resolve<'a>(&'a self, _model: &'a str) -> BoxFuture<'a, Result<Endpoint, String>> {
             self.resolved.fetch_add(1, Ordering::SeqCst);
-            Box::pin(async { Ok(Endpoint { base_url: self.base_url.clone(), api_key: Some(KEY.into()), socket: None, model: None }) })
+            Box::pin(async { Ok(Endpoint { base_url: self.base_url.clone(), api_key: Some(KEY.into()), socket: None, model: None, body: None }) })
         }
         fn takes_tools(&self, model: &str) -> bool {
             model == "with-tools"
@@ -137,6 +141,7 @@ mod tests {
             account: None,
             socket: None,
             served_model: None,
+            served_body: None,
         }
     }
 

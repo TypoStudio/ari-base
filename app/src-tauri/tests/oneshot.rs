@@ -512,6 +512,7 @@ mod http {
                     account: None,
                     socket: None,
                     served_model: None,
+                    served_body: None,
                 })],
             )
             .await
@@ -627,7 +628,7 @@ mod http {
         struct Live(String);
         impl ManagedHttp for Live {
             fn resolve<'a>(&'a self, _model: &'a str) -> futures::future::BoxFuture<'a, Result<Endpoint, String>> {
-                Box::pin(async { Ok(Endpoint { base_url: self.0.clone(), api_key: Some("live-key-123".into()), socket: None, model: None }) })
+                Box::pin(async { Ok(Endpoint { base_url: self.0.clone(), api_key: Some("live-key-123".into()), socket: None, model: None, body: None }) })
             }
             fn takes_tools(&self, _model: &str) -> bool {
                 false
@@ -647,6 +648,7 @@ mod http {
             account: None,
             socket: None,
             served_model: None,
+            served_body: None,
         });
         runners::save(http.ctx.as_ref(), std::slice::from_ref(&record)).await.expect("the module's record");
 
@@ -686,6 +688,7 @@ mod http {
                 account: None,
                 socket: None,
                 served_model: None,
+                served_body: None,
             })
         };
 
@@ -846,6 +849,7 @@ mod http {
                 account: Some(AccountOptions { managed: false, tools: Some(Tools::On), max_output_tokens: None, prices: Default::default(), ..Default::default() }),
                 socket: None,
                 served_model: None,
+                served_body: None,
             })],
         )
         .await
@@ -1200,6 +1204,7 @@ mod unrestricted {
                 account: None,
                 socket: None,
                 served_model: None,
+                served_body: None,
             })],
         )
         .await
@@ -1233,6 +1238,7 @@ mod unrestricted {
                 account: None,
                 socket: None,
                 served_model: None,
+                served_body: None,
             })],
         )
         .await
@@ -1355,6 +1361,7 @@ mod unrestricted {
                     account: None,
                     socket: None,
                     served_model: None,
+                    served_body: None,
                 }),
             ],
         )
