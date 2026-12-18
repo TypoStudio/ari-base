@@ -2,7 +2,7 @@ import { describe, expect, test } from 'vitest'
 import type { Translate } from '../i18n/I18n'
 import type { TimelineItem } from '../types'
 import { suggestedMode } from './AgentChatWindow'
-import { answerTime, buildRows, compactTokens, contextLevel, effortLevelsFor, elapsed, formatToolInput, lastActivity, toolSubject } from './chatLogic'
+import { answerTime, buildRows, compactTokens, contextLevel, effortLevelsFor, elapsed, formatToolInput, HTTP_PERMISSION_MODES, lastActivity, PERMISSION_MODES, permissionModesFor, toolSubject } from './chatLogic'
 
 const tool = (key: string, name: string, done = true, ok = true): TimelineItem => ({ kind: 'tool', key, name, input: {}, ...(done ? { result: 'r', resultOk: ok } : {}) })
 
@@ -61,5 +61,14 @@ describe('status helpers', () => {
     expect(suggestedMode(['Edit', 'Write'], '')).toBe('acceptEdits')
     expect(suggestedMode(['Bash'], '')).toBe('auto')
     expect(suggestedMode(['Bash'], 'auto')).toBe('bypassPermissions')
+  })
+})
+
+describe('permissionModesFor', () => {
+  test('an HTTP runner gets the four modes the tool gate tells apart; any other runner every launch mode', () => {
+    expect(permissionModesFor('http')).toEqual(['', 'plan', 'acceptEdits', 'bypassPermissions'])
+    expect(permissionModesFor('http')).toBe(HTTP_PERMISSION_MODES)
+    expect(permissionModesFor('cli')).toBe(PERMISSION_MODES)
+    expect(permissionModesFor(undefined)).toBe(PERMISSION_MODES)
   })
 })

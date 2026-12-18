@@ -7,7 +7,7 @@ import {
   AccountSettings,
   DetectedRunners,
   effortLevelsFor,
-  PERMISSION_MODES,
+  permissionModesFor,
   useLang,
   useT,
   type DetectedRunnerView,
@@ -837,7 +837,7 @@ function ModelsDialog({
                     'A conversation started without a permission picked starts in this one.',
                   )}
                   value={mode}
-                  options={(account.kind === 'http' ? ['', 'bypassPermissions'] : PERMISSION_MODES).map((m) => ({ value: m, label: m ? t(`mode.${m}` as MessageKey) : account.kind === 'http' ? w('쓰기 전 확인', 'Confirm writes') : w('CLI 기본값', 'The CLI’s default') }))}
+                  options={permissionModesFor(account.kind).map((m) => ({ value: m, label: m ? t(`mode.${m}` as MessageKey) : account.kind === 'http' ? w('쓰기 전 확인', 'Confirm writes') : w('CLI 기본값', 'The CLI’s default') }))}
                   onChange={setMode}
                   width="100%"
                 />

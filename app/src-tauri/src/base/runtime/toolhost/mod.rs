@@ -14,6 +14,7 @@
 //!   `protocol/schema-cases.json`.
 //! - `limits` — the loop's and the gate's limits, and the sentences the model reads when a call is
 //!   not run.
+//! - [`folder`] — the tools the gate adds for a tool-loop conversation with a chosen work folder.
 //! - `mcp_http` — the first host, an MCP client fixed on `{origin}/api/mcp`, and the MCP
 //!   termination the proxy serves from the gate.
 //! - [`FakeToolHost`] — a scripted host for tests (`test-support`).
@@ -24,6 +25,9 @@
 
 /// The in-app host: tools that live inside the app (the app's feature's, `feature::AppFeature::tools`).
 pub mod app;
+/// The folder tools: list, search, read, edit, write and run in a conversation's work folder, for
+/// the tool loop's runners.
+pub mod folder;
 pub mod gate;
 pub(crate) mod limits;
 pub(crate) mod mcp_http;

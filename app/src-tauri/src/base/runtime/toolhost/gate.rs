@@ -6,14 +6,19 @@
 //!
 //! 1. the host the app resolves for the origin now ([`resolve`](super::resolve)); none → no tools;
 //! 2. rate and concurrency for the conversation: 60 calls a minute, 4 in flight, 4 open prompts;
-//! 3. the name is in the host's list (cached per origin for 30 s, refetched once on a miss);
+//! 3. the name is in the host's list (cached per origin for 30 s, refetched once on a miss) — or,
+//!    for the tool loop in a conversation with a chosen work folder, one of the [folder
+//!    tools](super::folder) the host does not list itself; steps 4–9 are then the same for it;
 //! 4. the arguments are one JSON object, at most 64 KiB and 32 deep;
 //! 5. the arguments validate against the tool's schema — before any prompt, so a person is never
 //!    asked about a call that could not run;
 //! 6. approval of a write tool: an ordinary prompt through [`PermissionTable::raise`] as
 //!    [`Gate::Elevated`], so who may approve is `PermissionTable::decide`'s answer and nobody
-//!    else's (review §4.1: no second gate). Skipped only when the conversation's mode is exactly
-//!    `bypassPermissions` **and** this computer granted [`Elevation::Bypass`] (owner question Q2).
+//!    else's (review §4.1: no second gate). Skipped ([`ToolGate::unasked`]) when the conversation's
+//!    mode is exactly `bypassPermissions` **and** this computer granted [`Elevation::Bypass`] (owner
+//!    question Q2) — and, for the folder tools' `edit_file` and `write_file` only, when it is an
+//!    edit-tier mode (`acceptEdits`) and this computer granted [`Elevation::Approve`]. In `plan`
+//!    the folder's writes are neither listed nor run (step 3 refuses them).
 //!    For [`EXTERNAL_ORIGIN`] — agents on this computer the app did not launch, which have no
 //!    conversation and no permission box — the question is this computer's confirmation window
 //!    instead (`approve_here`), never skipped;
@@ -40,7 +45,7 @@
 //! the MCP proxy and the one-shot runner reach the same instance. The loop holds it as an
 //! `Arc<dyn ToolAccess>`, so that its tests can pass [`UncheckedGate`].
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -48,8 +53,9 @@ use futures::future::BoxFuture;
 use serde_json::Value;
 use tokio::sync::oneshot;
 
+use super::folder::{self, FolderTools};
 use super::limits::{self, Refusal};
-use super::{GateToken, ToolCaller, ToolError, ToolHost, ToolName, ToolOutcome, ToolSpec};
+use super::{CallPath, GateToken, ToolCaller, ToolError, ToolHost, ToolName, ToolOutcome, ToolSpec};
 use crate::base::external::EXTERNAL_ORIGIN;
 use crate::runtime::cancel::Cancel;
 use crate::runtime::events::{EventFilter, RuntimeEvent};
@@ -68,6 +74,9 @@ const RATE_WINDOW: Duration = Duration::from_secs(60);
 /// native bypass grant. Not `permissions::mode_needs(..) == Bypass`, which also answers for
 /// `dontAsk`, `manual` and any unknown name.
 pub(crate) const BYPASS_MODE: &str = "bypassPermissions";
+/// The mode in which a conversation's work folder is read-only: the folder tools that write are
+/// neither listed nor run. The host's own tools are unchanged — a feature's write is still asked.
+pub(crate) const PLAN_MODE: &str = "plan";
 /// A prompt's summary: each argument's value clipped to this many characters…
 const SUMMARY_VALUE_CHARS: usize = 500;
 /// …and all of them together to this many.
@@ -88,6 +97,12 @@ pub struct ToolGate {
     /// The app feature's protocol, told of every answered call (`FeatureProtocol::after_tool_call`).
     /// The app's own by default.
     feature: Option<&'static dyn crate::runtime::feature_protocol::FeatureProtocol>,
+    /// The folder tools, added for the tool loop where a conversation has a chosen work folder.
+    /// Never cached with a host's list: whether a conversation has a folder is its own, and is
+    /// derived at every list and call.
+    folder: Arc<FolderTools>,
+    /// `(origin, name)` of folder tools an origin's host lists itself, said once each.
+    shadowed: Mutex<HashSet<(String, String)>>,
 }
 
 struct Waiter {
@@ -175,12 +190,14 @@ impl ToolGate {
     pub fn new(ctx: SharedRuntime, elevations: Arc<Elevations>) -> ToolGate {
         ToolGate {
             permissions: PermissionTable::new(Arc::clone(&ctx)),
+            folder: FolderTools::new(Arc::clone(&ctx)),
             ctx,
             elevations,
             lists: Mutex::new(HashMap::new()),
             waiting: Mutex::new(HashMap::new()),
             usage: Mutex::new(HashMap::new()),
             feature: crate::feature::app().protocol,
+            shadowed: Mutex::new(HashSet::new()),
         }
     }
 
@@ -193,13 +210,19 @@ impl ToolGate {
         self
     }
 
-    /// The tools offered to this caller: the host's list, admitted and capped at 64 (plan §2.5).
-    /// Empty when the origin has no host or the host cannot list.
+    /// The tools offered to this caller: the host's list, admitted and capped at 64 (plan §2.5),
+    /// then — for the tool loop in a conversation with a chosen work folder — the folder tools the
+    /// host does not list itself. Empty when the origin has no host; the folder tools too, since an
+    /// origin the app gives no tools gets none of the app's.
     pub async fn list(&self, caller: &ToolCaller<'_>) -> Vec<ToolSpec> {
         let account = conversation_account(self.ctx.as_ref(), caller);
         let caller = &ToolCaller { principal: account.as_deref(), ..*caller };
         match super::resolve(self.ctx.as_ref(), caller.origin) {
-            Some(host) => self.listed(&host, caller, false).await,
+            Some(host) => {
+                let mut tools = self.listed(&host, caller, false).await;
+                self.add_folder_tools(caller, &mut tools).await;
+                tools
+            }
             None => Vec::new(),
         }
     }
@@ -217,11 +240,30 @@ impl ToolGate {
         let Some(_in_flight) = self.begin_call(caller) else {
             return Refusal::TooManyCalls.outcome();
         };
-        // 3. A listed name, compared exactly.
-        let spec = match self.find(&host, caller, name).await {
-            Ok(spec) => spec,
-            Err(known) => return Refusal::UnknownTool { name: name.to_string(), known }.outcome(),
+        // 3. A listed name, compared exactly: the host's, or a folder tool the host does not list.
+        // `target` is who runs it; `host` stays the origin's, for the recheck after a prompt.
+        let (target, spec, folder_tool) = match self.folder_tool(&host, caller, name).await {
+            Some(spec) => (Arc::clone(&self.folder) as Arc<dyn ToolHost>, spec, true),
+            None => match self.find(&host, caller, name).await {
+                Ok(spec) => (Arc::clone(&host), spec, false),
+                Err(mut known) => {
+                    let mut offered = Vec::new();
+                    self.add_folder_tools(caller, &mut offered).await;
+                    for tool in offered {
+                        let name = tool.name.as_str().to_string();
+                        if !known.contains(&name) {
+                            known.push(name);
+                        }
+                    }
+                    return Refusal::UnknownTool { name: name.to_string(), known }.outcome();
+                }
+            },
         };
+        // In plan mode the folder is read-only: a folder write is refused, not asked about. Read
+        // now, so a mode changed mid-turn applies from the next call.
+        if folder_tool && spec.write && self.mode(caller) == PLAN_MODE {
+            return Refusal::PlanMode.outcome();
+        }
         // 4. One object within the limits.
         if let Err(refusal) = limits::check_arguments(&args) {
             return refusal.outcome();
@@ -234,11 +276,11 @@ impl ToolGate {
         // prompt can wait minutes, during which the standalone may have stopped or moved. An
         // external agent's write is asked in the confirmation window, always.
         let external = caller.origin == EXTERNAL_ORIGIN;
-        if spec.write && (external || !self.runs_unasked(caller).await) {
+        if spec.write && (external || !self.unasked(caller, &spec, folder_tool).await) {
             let approved = if external {
-                self.approve_here(&host, caller, &spec, &args, cancel).await
+                self.approve_here(&target, caller, &spec, &args, cancel).await
             } else {
-                self.approve(&host, caller, &spec, &args, cancel).await
+                self.approve(&target, caller, &spec, &args, cancel).await
             };
             if let Err(refusal) = approved {
                 return refusal.outcome();
@@ -250,7 +292,7 @@ impl ToolGate {
         // 8. The call itself, within the tool's time and the turn's cancel.
         let token = GateToken::new();
         let heard = self.feature.map(|feature| (feature, args.clone()));
-        let run = tokio::time::timeout(spec.timeout, host.call(&token, caller, &spec.name, args));
+        let run = tokio::time::timeout(spec.timeout, target.call(&token, caller, &spec.name, args));
         let answer = tokio::select! {
             biased;
             () = cancel.cancelled() => return Refusal::Cancelled.outcome(),
@@ -311,6 +353,44 @@ impl ToolGate {
 
     // ---- steps
 
+    /// Appends the folder tools for a tool-loop caller whose conversation has a usable work folder
+    /// now, after `tools` (the host's) and never in place of one: a name the host lists is the
+    /// host's, said once in the log. Still capped at 64 in all. In plan mode, the reads only.
+    async fn add_folder_tools(&self, caller: &ToolCaller<'_>, tools: &mut Vec<ToolSpec>) {
+        if caller.path != CallPath::Loop || self.folder.folder(caller).await.is_none() {
+            return;
+        }
+        // Plan mode offers the reads only: a model is not shown tools it may not use.
+        let read_only = self.mode(caller) == PLAN_MODE;
+        for spec in folder::specs().into_iter().filter(|spec| !(read_only && spec.write)) {
+            if tools.iter().any(|t| t.name == spec.name) {
+                let key = (caller.origin.to_string(), spec.name.as_str().to_string());
+                if self.shadowed.lock().is_ok_and(|mut said| said.insert(key)) {
+                    eprintln!("[relay] {} lists {} itself; its own is offered, not the folder tool", caller.origin, spec.name.as_str());
+                }
+                continue;
+            }
+            if tools.len() >= limits::TOOLS_OFFERED {
+                break;
+            }
+            tools.push(spec);
+        }
+    }
+
+    /// Step 3 for a folder tool: its spec when `name` is one, the caller is the tool loop, the
+    /// origin's host does not list that name (from its cached list — a folder call never makes the
+    /// host list again), and the conversation has a usable work folder now.
+    async fn folder_tool(&self, host: &Arc<dyn ToolHost>, caller: &ToolCaller<'_>, name: &str) -> Option<ToolSpec> {
+        if caller.path != CallPath::Loop || !folder::is_folder_tool(name) {
+            return None;
+        }
+        if self.listed(host, caller, false).await.iter().any(|t| t.name.as_str() == name) {
+            return None;
+        }
+        self.folder.folder(caller).await?;
+        folder::specs().into_iter().find(|t| t.name.as_str() == name)
+    }
+
     /// The host's list, from the cache when it is the same host and fresh, else asked now.
     async fn listed(&self, host: &Arc<dyn ToolHost>, caller: &ToolCaller<'_>, fresh: bool) -> Vec<ToolSpec> {
         let now = Instant::now();
@@ -356,16 +436,38 @@ impl ToolGate {
             .ok_or_else(|| tools.iter().map(|t| t.name.as_str().to_string()).collect())
     }
 
-    /// Whether this conversation runs writes without asking: its mode is exactly
-    /// `bypassPermissions` and this computer granted bypass for it (in its current folder).
-    async fn runs_unasked(&self, caller: &ToolCaller<'_>) -> bool {
-        let conversation = caller.conversation_id.to_string();
-        let mode = crate::runtime::conversations::load_start(self.ctx.as_ref(), caller.origin, &conversation)
+    /// The conversation's permission mode as its start record holds it now — read at every list and
+    /// call, so a mode changed mid-turn applies from the next one.
+    fn mode(&self, caller: &ToolCaller<'_>) -> String {
+        crate::runtime::conversations::load_start(self.ctx.as_ref(), caller.origin, caller.conversation_id.as_str())
             .map(|start| start.mode)
-            .unwrap_or_default();
-        mode == BYPASS_MODE
-            && permissions::elevation_of(self.ctx.as_ref(), &self.elevations, caller.origin, &conversation, None, None).await
-                >= Elevation::Bypass
+            .unwrap_or_default()
+    }
+
+    /// Whether this write runs without asking, by the conversation's mode now, as Claude Code's own
+    /// modes do:
+    ///
+    /// - `bypassPermissions` with this computer's [`Elevation::Bypass`] for it (in its current
+    ///   folder): every write;
+    /// - an edit-tier mode (`acceptEdits`, `autoEdit` — [`permissions::mode_needs`] says
+    ///   [`Elevation::Approve`]) with at least that: the folder tools' file edits only
+    ///   ([`folder::edits_files`]). A command is not an edit, and neither is a host's write — a
+    ///   feature's tool changes the app's data, which the person did not hand over as files;
+    /// - anything else (`default`, `plan`, any other name): none.
+    ///
+    /// The level is the one the mode needed when it was set: the app's own screens hold it from the
+    /// start, another page got it through the confirmation window ([`permissions::elevation_of`]).
+    async fn unasked(&self, caller: &ToolCaller<'_>, spec: &ToolSpec, folder_tool: bool) -> bool {
+        let mode = self.mode(caller);
+        let needs = if mode == BYPASS_MODE {
+            Elevation::Bypass
+        } else if folder_tool && folder::edits_files(spec.name.as_str()) && permissions::mode_needs(&mode) == Elevation::Approve {
+            Elevation::Approve
+        } else {
+            return false;
+        };
+        let conversation = caller.conversation_id.to_string();
+        permissions::elevation_of(self.ctx.as_ref(), &self.elevations, caller.origin, &conversation, None, None).await >= needs
     }
 
     /// Step 6–7: raises the prompt and waits for its answer; `Ok` only for a yes given while the
@@ -1405,5 +1507,215 @@ mod tests {
             let _ = call.await;
             assert!(f.ctx.ui_script().requests().is_empty(), "{origin}");
         }
+    }
+
+    /// A work folder chosen for the fixture's conversation, through the picker as the app does it.
+    async fn with_work_folder(f: &Fixture) -> (tempfile::TempDir, std::path::PathBuf) {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let root = dir.path().join("proj");
+        std::fs::create_dir_all(&root).expect("proj");
+        std::fs::write(root.join("a.txt"), "one\n").expect("file");
+        let workspace = crate::runtime::workspaces::ensure(f.ctx.as_ref(), BUNDLED_ORIGIN, "proj").await.expect("ensure");
+        f.ctx.ui_script().push_folder(Some(root.clone()));
+        crate::runtime::workspaces::register_root(f.ctx.as_ref(), BUNDLED_ORIGIN, &workspace.workspace_id).await.expect("register");
+        let mut start = crate::runtime::conversations::load_start(f.ctx.as_ref(), BUNDLED_ORIGIN, CONV).expect("start");
+        start.workspace_id = workspace.workspace_id;
+        crate::runtime::conversations::save_start(f.ctx.as_ref(), BUNDLED_ORIGIN, CONV, &start).expect("start");
+        let canonical = root.canonicalize().expect("canonical");
+        (dir, canonical)
+    }
+
+    fn loop_call(f: &Fixture, name: &'static str, args: Value) -> tokio::task::JoinHandle<ToolOutcome> {
+        let gate = Arc::clone(&f.gate);
+        tokio::spawn(async move {
+            let conversation: ConversationId = CONV.parse().expect("id");
+            let caller = ToolCaller { origin: BUNDLED_ORIGIN, conversation_id: &conversation, turn_id: "", path: CallPath::Loop, principal: None };
+            gate.call(&caller, name, args, &Cancel::new()).await
+        })
+    }
+
+    async fn names(f: &Fixture, path: CallPath) -> Vec<String> {
+        let conversation: ConversationId = CONV.parse().unwrap();
+        let caller = ToolCaller { origin: BUNDLED_ORIGIN, conversation_id: &conversation, turn_id: "", path, principal: None };
+        f.gate.list(&caller).await.iter().map(|t| t.name.as_str().to_string()).collect()
+    }
+
+    /// The folder tools are the tool loop's, in a conversation with a work folder the person chose:
+    /// after the host's own, never for the proxy (a CLI runner has tools of its own), never without
+    /// a chosen folder, and gone as soon as the folder is.
+    #[tokio::test]
+    async fn the_folder_tools_are_listed_for_the_loop_in_a_chosen_work_folder_only() {
+        let f = fixture(BUNDLED_ORIGIN, "default");
+        assert_eq!(names(&f, CallPath::Loop).await, ["add_item", "list_items"], "no folder chosen: the host's alone");
+        let out = loop_call(&f, "read_file", json!({ "path": "a.txt" })).await.unwrap();
+        assert!(out.text.starts_with("Unknown tool: read_file."), "{out:?}");
+
+        let (dir, _root) = with_work_folder(&f).await;
+        let mut expected = vec!["add_item".to_string(), "list_items".to_string()];
+        expected.extend(folder::NAMES.iter().map(|n| n.to_string()));
+        assert_eq!(names(&f, CallPath::Loop).await, expected);
+        assert_eq!(names(&f, CallPath::Proxy).await, ["add_item", "list_items"], "a CLI runner has its own");
+        let proxied = f.call_now(BUNDLED_ORIGIN, "read_file", json!({ "path": "a.txt" })).await;
+        assert!(proxied.text.starts_with("Unknown tool: read_file."), "{proxied:?}");
+
+        // A read runs unasked, in the folder.
+        let read = loop_call(&f, "read_file", json!({ "path": "a.txt" })).await.unwrap();
+        assert!(read.ok && read.text.contains("     1│one"), "{read:?}");
+        assert!(f.pending(BUNDLED_ORIGIN).is_empty());
+
+        // A name the host lists is the host's.
+        f.host.set_tools(vec![FakeToolHost::tool("read_file", false, json!({ "type": "object", "additionalProperties": false }))]);
+        f.gate.lists.lock().unwrap().clear();
+        assert_eq!(names(&f, CallPath::Loop).await.iter().filter(|n| *n == "read_file").count(), 1);
+        assert!(loop_call(&f, "read_file", json!({})).await.unwrap().ok);
+        assert_eq!(f.host.calls().last().map(|c| c.name.as_str()), Some("read_file"), "the host ran it");
+
+        // The folder gone: the tools are too, at the very next list and call.
+        drop(dir);
+        assert!(!names(&f, CallPath::Loop).await.iter().any(|n| n == "list_files"));
+        assert!(!loop_call(&f, "list_files", json!({})).await.unwrap().ok);
+    }
+
+    /// A folder tool that writes is held for approval like any other: nothing changes while the
+    /// prompt is open, the prompt shows the change as a diff, a no changes nothing, a yes once.
+    #[tokio::test]
+    async fn a_folder_write_is_held_for_approval_with_its_diff() {
+        let f = fixture(BUNDLED_ORIGIN, "default");
+        let (_dir, root) = with_work_folder(&f).await;
+        let args = json!({ "path": "a.txt", "old_text": "one", "new_text": "two" });
+
+        let call = loop_call(&f, "edit_file", args.clone());
+        let record = f.prompt(BUNDLED_ORIGIN).await;
+        assert_eq!(record.tool_name, "edit_file");
+        assert_eq!(
+            serde_json::to_value(record.change.as_ref().expect("a diff")).unwrap(),
+            json!({ "tool": "edit", "path": "a.txt", "oldText": "one\n", "newText": "two\n" }),
+        );
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        assert_eq!(std::fs::read_to_string(root.join("a.txt")).unwrap(), "one\n", "nothing while the prompt is open");
+        f.respond(BUNDLED_ORIGIN, &record, &record.request_hash, Decision::Deny).await.unwrap();
+        assert!(!call.await.unwrap().ok);
+        assert_eq!(std::fs::read_to_string(root.join("a.txt")).unwrap(), "one\n", "a no changes nothing");
+
+        let call = loop_call(&f, "edit_file", args);
+        let record = f.prompt(BUNDLED_ORIGIN).await;
+        f.respond(BUNDLED_ORIGIN, &record, &record.request_hash, Decision::Allow).await.unwrap();
+        let out = call.await.unwrap();
+        assert!(out.ok, "{out:?}");
+        assert_eq!(std::fs::read_to_string(root.join("a.txt")).unwrap(), "two\n");
+
+        // A command is a write too.
+        let call = loop_call(&f, "run_command", json!({ "command": "echo hi" }));
+        assert_eq!(f.prompt(BUNDLED_ORIGIN).await.tool_name, "run_command");
+        call.abort();
+        assert!(f.host.calls().is_empty(), "the origin's host ran none of it");
+    }
+
+    /// Moves the fixture's conversation to `mode`, as `set-mode` records it.
+    fn set_mode(f: &Fixture, mode: &str) {
+        let mut start = crate::runtime::conversations::load_start(f.ctx.as_ref(), BUNDLED_ORIGIN, CONV).expect("start");
+        start.mode = mode.into();
+        crate::runtime::conversations::save_start(f.ctx.as_ref(), BUNDLED_ORIGIN, CONV, &start).expect("start");
+    }
+
+    /// `acceptEdits`, as Claude Code's: the folder's file edits run unasked; a command is still
+    /// asked, and so is a host's write — it is not a file edit. Read at every call: back in the
+    /// default mode the next edit is asked again.
+    #[tokio::test]
+    async fn accept_edits_runs_the_file_edits_unasked_and_asks_the_rest() {
+        let f = fixture(BUNDLED_ORIGIN, "acceptEdits");
+        let (_dir, root) = with_work_folder(&f).await;
+        let out = loop_call(&f, "edit_file", json!({ "path": "a.txt", "old_text": "one", "new_text": "two" })).await.unwrap();
+        assert!(out.ok, "{out:?}");
+        let out = loop_call(&f, "write_file", json!({ "path": "b.txt", "content": "new\n" })).await.unwrap();
+        assert!(out.ok, "{out:?}");
+        assert_eq!(std::fs::read_to_string(root.join("a.txt")).unwrap(), "two\n");
+        assert_eq!(std::fs::read_to_string(root.join("b.txt")).unwrap(), "new\n");
+        assert!(f.pending(BUNDLED_ORIGIN).is_empty(), "no prompt for an edit");
+
+        let call = loop_call(&f, "run_command", json!({ "command": "echo hi" }));
+        assert_eq!(f.prompt(BUNDLED_ORIGIN).await.tool_name, "run_command");
+        call.abort();
+        let _ = call.await;
+        let call = loop_call(&f, "add_item", json!({ "title": "x" }));
+        assert_eq!(f.prompt(BUNDLED_ORIGIN).await.tool_name, "add_item");
+        call.abort();
+        let _ = call.await;
+        assert!(f.host.calls().is_empty());
+
+        // The alias is the same tier; `default` asks again at the very next call.
+        set_mode(&f, "autoEdit");
+        assert!(loop_call(&f, "write_file", json!({ "path": "c.txt", "content": "c" })).await.unwrap().ok);
+        set_mode(&f, "default");
+        let call = loop_call(&f, "edit_file", json!({ "path": "a.txt", "old_text": "two", "new_text": "three" }));
+        assert_eq!(f.prompt(BUNDLED_ORIGIN).await.tool_name, "edit_file");
+        call.abort();
+        assert_eq!(std::fs::read_to_string(root.join("a.txt")).unwrap(), "two\n");
+    }
+
+    /// An edit-tier mode skips the prompt only with the level it needs: a page that does not hold
+    /// [`Elevation::Approve`] for it is asked every time.
+    #[tokio::test]
+    async fn accept_edits_without_its_level_still_asks() {
+        let conversation: ConversationId = CONV.parse().unwrap();
+        let caller = ToolCaller { origin: SERVER, conversation_id: &conversation, turn_id: "", path: CallPath::Loop, principal: None };
+        let spec = folder::specs().into_iter().find(|t| t.name.as_str() == "edit_file").unwrap();
+        // A server's page in that mode, with nothing granted: `None`, below what the mode needs.
+        let g = fixture(SERVER, "acceptEdits");
+        assert!(!g.gate.unasked(&caller, &spec, true).await, "no grant, no skip");
+        let generation = g.elevations.generation(SERVER, CONV);
+        let grant = permissions::GrantKey::new(SERVER, None, "r", "기본 작업 폴더", "acceptEdits");
+        assert!(g.elevations.grant(&grant, CONV, Elevation::Approve, generation));
+        assert!(g.gate.unasked(&caller, &spec, true).await, "granted for the mode");
+        assert!(!g.gate.unasked(&caller, &spec, false).await, "a host's tool of the same name is not a file edit");
+        let command = folder::specs().into_iter().find(|t| t.name.as_str() == "run_command").unwrap();
+        assert!(!g.gate.unasked(&caller, &command, true).await, "a command is never an edit");
+    }
+
+    /// Plan mode: the folder is read-only. The writes are not offered, a call to one is refused
+    /// with a sentence the model can act on and changes nothing; reads run; the host's own write is
+    /// asked as in any mode.
+    #[tokio::test]
+    async fn plan_mode_offers_and_runs_only_the_folder_reads() {
+        let f = fixture(BUNDLED_ORIGIN, "plan");
+        let (_dir, root) = with_work_folder(&f).await;
+        assert_eq!(names(&f, CallPath::Loop).await, ["add_item", "list_items", "list_files", "search_files", "read_file"]);
+        for (name, args) in [
+            ("edit_file", json!({ "path": "a.txt", "old_text": "one", "new_text": "two" })),
+            ("write_file", json!({ "path": "b.txt", "content": "x" })),
+            ("run_command", json!({ "command": "touch c.txt" })),
+        ] {
+            let out = loop_call(&f, name, args).await.unwrap();
+            assert!(!out.ok, "{name}");
+            assert_eq!(out.text, "Plan mode: the work folder is read-only. Describe the change instead; the person can switch the mode.");
+        }
+        assert!(f.pending(BUNDLED_ORIGIN).is_empty(), "refused, not asked");
+        assert_eq!(std::fs::read_to_string(root.join("a.txt")).unwrap(), "one\n");
+        assert!(!root.join("b.txt").exists() && !root.join("c.txt").exists());
+        assert!(loop_call(&f, "read_file", json!({ "path": "a.txt" })).await.unwrap().ok);
+
+        let call = loop_call(&f, "add_item", json!({ "title": "x" }));
+        assert_eq!(f.prompt(BUNDLED_ORIGIN).await.tool_name, "add_item", "the host's tools are unchanged");
+        call.abort();
+        let _ = call.await;
+
+        // Out of plan mode, the writes are back at the next list.
+        set_mode(&f, "default");
+        assert!(names(&f, CallPath::Loop).await.iter().any(|n| n == "edit_file"));
+    }
+
+    /// `bypassPermissions` with the level for it (the app's own screens hold it): nothing is
+    /// asked — the folder's edits and commands, and the host's writes.
+    #[tokio::test]
+    async fn bypass_runs_every_write_unasked() {
+        let f = fixture(BUNDLED_ORIGIN, "bypassPermissions");
+        let (_dir, root) = with_work_folder(&f).await;
+        assert!(loop_call(&f, "edit_file", json!({ "path": "a.txt", "old_text": "one", "new_text": "two" })).await.unwrap().ok);
+        let out = loop_call(&f, "run_command", json!({ "command": "echo hi" })).await.unwrap();
+        assert!(out.ok && out.text.contains("hi"), "{out:?}");
+        assert!(loop_call(&f, "add_item", json!({ "title": "x" })).await.unwrap().ok);
+        assert!(f.pending(BUNDLED_ORIGIN).is_empty());
+        assert_eq!(std::fs::read_to_string(root.join("a.txt")).unwrap(), "two\n");
+        assert_eq!(f.host.calls().len(), 1);
     }
 }

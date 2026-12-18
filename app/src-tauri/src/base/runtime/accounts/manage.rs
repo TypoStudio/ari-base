@@ -854,8 +854,16 @@ pub async fn set_defaults_with_model(
             cli.default_mode = mode;
         }
         Runner::Http(http) => {
-            if effort.is_some() || mode.as_deref().is_some_and(|mode| !matches!(mode, "default" | "bypassPermissions")) {
-                return Err(AccountError::Rejected("HTTP 계정은 기본 권한 또는 도구 확인 생략만 지원합니다.".into()));
+            // The modes the tool gate tells apart (`ToolGate::unasked`); the same list as a
+            // conversation's `set-mode` on an HTTP runner takes.
+            if effort.is_some()
+                || mode
+                    .as_deref()
+                    .is_some_and(|mode| !matches!(mode, "default" | "plan" | "acceptEdits" | "autoEdit" | "bypassPermissions"))
+            {
+                return Err(AccountError::Rejected(
+                    "HTTP 계정의 기본 권한은 기본·계획·파일 편집 허용·전체 허용만 쓸 수 있습니다.".into(),
+                ));
             }
             http.account.get_or_insert_with(Default::default).default_mode = mode;
         }

@@ -181,6 +181,21 @@ describe('AgentChatWindow', () => {
     expect(shape(screen.getByRole('combobox', { name: '모델: sonnet' }).closest('.astryx-selector')!)).toBe(chosenShape)
   })
 
+  test('the mode picker offers an HTTP runner only the modes its tool gate takes', async () => {
+    const options = async (kind: 'cli' | 'http') => {
+      const runners = [{ id: 'r', name: 'Agent', models: [], protocol: null, kind }]
+      const { unmount } = renderUi(<AgentChatWindow session={session({ protocol: undefined })} runners={runners} items={[]} onSend={() => {}} onPickMode={() => {}} />)
+      const box = screen.getByRole('combobox', { name: /^권한/ })
+      fireEvent.click(box)
+      await waitFor(() => expect(box.getAttribute('aria-expanded')).toBe('true'))
+      const names = within(document.getElementById(box.getAttribute('aria-controls')!)!).getAllByRole('option').map((o) => o.textContent)
+      unmount()
+      return names
+    }
+    expect(await options('http')).toEqual(['기본 권한', '계획만', '파일 편집 허용', '전체 허용'])
+    expect(await options('cli')).toEqual(['기본 권한', '계획만', '파일 편집 허용', '자동 판단', '묻지 않음', '전체 허용'])
+  })
+
   test('an ended, resumable session offers resume and keeps the composer disabled', () => {
     const onResume = vi.fn()
     const { container } = renderUi(<AgentChatWindow session={session({ status: 'exited', resumable: true })} items={items} onSend={() => {}} onResume={onResume} />)

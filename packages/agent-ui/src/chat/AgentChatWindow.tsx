@@ -23,7 +23,7 @@ import { TargetStatusChip, isOffline } from '../status/TargetStatusChip'
 import type { AttachmentChipView, ChatSessionView, PermissionRequestView, RunnerOption, TargetMetricsView, TargetStatus, TimelineItem } from '../types'
 import { AgentComposer } from './AgentComposer'
 import { ChatTimeline } from './ChatTimeline'
-import { canPromptSession, compactTokens, contextLevel, effortLevelsFor, elapsed, isAlive, lastActivity, PERMISSION_MODES } from './chatLogic'
+import { canPromptSession, compactTokens, contextLevel, effortLevelsFor, elapsed, isAlive, lastActivity, PERMISSION_MODES, permissionModesFor } from './chatLogic'
 
 export interface AgentChatWindowProps {
   session: ChatSessionView
@@ -436,7 +436,7 @@ function Pickers(props: AgentChatWindowProps & { canPrompt: boolean }) {
   const effortIcons: Record<string, IconType> = { low: Leaf, medium: Activity, high: BrainCircuit, xhigh: Zap, max: Flame }
   const effortChoices = choicesWithIcons([{ value: '', label: t('chat.effortDefault') }, ...efforts.map((e) => ({ value: e, label: effortLabel(e, t) }))], EffortIcon).map((o) => effortIcons[o.value] ? { ...o, icon: <Icon icon={effortIcons[o.value]!} size="sm" /> } : o)
   const modeIcons: Record<string, IconType> = { plan: ClipboardList, acceptEdits: Pencil, auto: ShieldCheck, dontAsk: ShieldOff, bypassPermissions: ShieldAlert }
-  const modes = session.modes?.length ? session.modes.map((m) => ({ value: m.id, label: m.name || m.id })) : PERMISSION_MODES.map((m) => ({ value: m, label: m ? t(`mode.${m}`) : t('mode.default') }))
+  const modes = session.modes?.length ? session.modes.map((m) => ({ value: m.id, label: m.name || m.id })) : permissionModesFor(runner?.kind).map((m) => ({ value: m, label: m ? t(`mode.${m}`) : t('mode.default') }))
   const modeChoices = choicesWithIcons(modes, ShieldIcon).map((o) => modeIcons[o.value] ? { ...o, icon: <Icon icon={modeIcons[o.value]!} size="sm" /> } : o)
   const canSetModel = canPrompt && (isDraft || protocol === 'stream-json' || !protocol) && !!props.onPickModel
   return (

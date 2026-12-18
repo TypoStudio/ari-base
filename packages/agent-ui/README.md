@@ -90,7 +90,8 @@ feature's `subject_chat` handler. The host then tells an open chat window with
 the call only while it shows the same subject (`context.kind` and `id`), keeping the quote it shows
 (the page sets `keepQuote`). A retarget that reaches a chat window whose page has not loaded yet
 is held (the last one) and handed over when it has. A CLI runner works in that folder with its own
-file tools; an HTTP runner gets only the app's tools and cannot read it. Keying a folder to a
+file tools; an HTTP runner gets the app's tools plus the base's six folder tools there (list,
+search and read; edits, writes and commands asked every time). Keying a folder to a
 subject is the feature's own rule: the app does not check workspace keys per window. The page
 neither chooses nor sends a path; the answers it gets carry the root, which the view model trims
 to its last name.
