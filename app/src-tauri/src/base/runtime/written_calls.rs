@@ -48,31 +48,28 @@ pub(crate) fn hold_from(text: &str, from: usize) -> usize {
         if let Some(i) = text.get(from..).and_then(|t| t.find(open)) {
             at = at.min(from + i);
         }
-    }
-    // `call:` only at a line's start (after spaces) — or a last line that may still become one.
-    let mut line = text[..from].rfind('\n').map_or(0, |i| i + 1);
-    loop {
-        let rest = &text[line..];
-        let start = line + (rest.len() - rest.trim_start_matches([' ', '\t']).len());
-        let head = &text[start..];
-        let ends = head.find('\n');
-        let head = &head[..ends.unwrap_or(head.len())];
-        if head.starts_with(GEMMA_CALL) || (ends.is_none() && !head.is_empty() && GEMMA_CALL.starts_with(head)) {
-            at = at.min(start.max(from));
-            break;
-        }
-        match ends {
-            Some(i) => line = start + i + 1,
-            None => break,
-        }
-    }
-    // A text that ends in the start of an opening.
-    for open in [GEMMA_OPEN, HERMES_OPEN, FUNCTION_OPEN] {
+        // A text that ends in the start of one.
         for n in (1..open.len()).rev() {
             if text.len() >= from + n && text.ends_with(&open[..n]) {
                 at = at.min(text.len() - n);
                 break;
             }
+        }
+    }
+    // `call:` after anything but a letter, a digit or `_`, followed by a name or by nothing yet.
+    let bytes = text.as_bytes();
+    for p in from..at {
+        if bytes[p] != b'c' || (p > 0 && (bytes[p - 1].is_ascii_alphanumeric() || bytes[p - 1] == b'_')) {
+            continue;
+        }
+        let rest = &text[p..];
+        let held = match rest.strip_prefix(GEMMA_CALL) {
+            Some(after) => after.is_empty() || after.starts_with(|c: char| c.is_ascii_alphabetic() || c == '_'),
+            None => GEMMA_CALL.starts_with(rest),
+        };
+        if held {
+            at = p;
+            break;
         }
     }
     at.max(from).min(text.len())
@@ -113,25 +110,68 @@ pub(crate) fn removed(text: &str, calls: &[Written]) -> String {
     out.trim().to_string()
 }
 
-/// A string parameter given a list, an object, a number or a yes/no (a model writes a file's JSON
-/// as JSON): written as the text it stands for. Nothing else is changed.
-pub(crate) fn strings_as_declared(arguments: &mut Map<String, Value>, spec: &ToolSpec) {
-    let properties = &spec.input_schema.raw()["properties"];
+/// Each argument as its schema declares it, where a model gave it in another type it plainly
+/// stands for: a string given a list, an object, a number or a yes/no (a file's JSON written as
+/// JSON) becomes that text; a yes/no given as `"true"`/`"false"` and a number given as digits
+/// become those — through objects and lists, as deep as the schema goes. Anything else is left for
+/// the schema check to refuse.
+pub(crate) fn as_declared(arguments: &mut Map<String, Value>, spec: &ToolSpec) {
+    let schema = spec.input_schema.raw();
     for (key, value) in arguments.iter_mut() {
-        let declared = &properties[key.as_str()]["type"];
-        let string_only = declared == "string";
-        if !string_only {
-            continue;
+        settle(value, &schema["properties"][key.as_str()]);
+    }
+}
+
+fn settle(value: &mut Value, schema: &Value) {
+    let declared: Vec<&str> = match &schema["type"] {
+        Value::String(one) => vec![one.as_str()],
+        Value::Array(list) => list.iter().filter_map(Value::as_str).collect(),
+        _ => return,
+    };
+    let takes = |t: &str| declared.contains(&t);
+    match value {
+        Value::Object(map) if takes("object") => {
+            for (key, item) in map.iter_mut() {
+                settle(item, &schema["properties"][key.as_str()]);
+            }
+            return;
         }
-        let text = match value {
-            Value::Object(_) | Value::Array(_) => serde_json::to_string_pretty(value).ok(),
-            Value::Number(n) => Some(n.to_string()),
-            Value::Bool(b) => Some(b.to_string()),
+        Value::Array(items) if takes("array") => {
+            for item in items.iter_mut() {
+                settle(item, &schema["items"]);
+            }
+            return;
+        }
+        Value::String(_) if takes("string") => return,
+        Value::Number(_) if takes("number") || takes("integer") => return,
+        Value::Bool(_) if takes("boolean") => return,
+        Value::Null => return,
+        _ => {}
+    }
+    let settled = if takes("string") {
+        match value {
+            Value::Object(_) | Value::Array(_) => serde_json::to_string_pretty(value).ok().map(Value::String),
+            Value::Number(n) => Some(Value::String(n.to_string())),
+            Value::Bool(b) => Some(Value::String(b.to_string())),
             _ => None,
-        };
-        if let Some(text) = text {
-            *value = Value::String(text);
         }
+    } else if let Value::String(text) = value {
+        let text = text.trim();
+        if takes("boolean") && matches!(text, "true" | "false") {
+            Some(Value::Bool(text == "true"))
+        } else if takes("number") || takes("integer") {
+            text.parse::<f64>().ok().and_then(serde_json::Number::from_f64).map(|n| {
+                // An integer as one.
+                if n.as_f64().is_some_and(|f| f.fract() == 0.0 && f.abs() < 9e15) { Value::from(n.as_f64().unwrap_or_default() as i64) } else { Value::Number(n) }
+            })
+        } else {
+            None
+        }
+    } else {
+        None
+    };
+    if let Some(settled) = settled {
+        *value = settled;
     }
 }
 
@@ -156,18 +196,18 @@ fn next_opening(text: &str, at: usize) -> Option<(usize, Form)> {
     consider(rest.find(GEMMA_OPEN), Form::Gemma);
     consider(rest.find(HERMES_OPEN), Form::Hermes);
     consider(rest.find(FUNCTION_OPEN), Form::Function);
-    // `call:` at a line's start (after spaces).
-    let mut line = text[..at].rfind('\n').map_or(0, |i| i + 1);
-    while line < text.len() {
-        let lead = text[line..].len() - text[line..].trim_start_matches([' ', '\t']).len();
-        let start = line + lead;
-        if start >= at && text[start..].starts_with(GEMMA_CALL) {
-            consider(Some(start - at), Form::Gemma);
-            break;
+    // `call:` at a line's start (after spaces), or within a line when the call's closing token
+    // follows it — never inside a word.
+    for (i, _) in rest.match_indices(GEMMA_CALL) {
+        let p = at + i;
+        let before = &text[..p];
+        if before.ends_with(|c: char| c.is_alphanumeric() || c == '_') {
+            continue;
         }
-        match text[line..].find('\n') {
-            Some(i) => line += i + 1,
-            None => break,
+        let line_start = before.trim_end_matches([' ', '\t']).is_empty() || before.trim_end_matches([' ', '\t']).ends_with('\n');
+        if line_start || text[p..].contains(GEMMA_CLOSE) {
+            consider(Some(i), Form::Gemma);
+            break;
         }
     }
     best
@@ -218,9 +258,8 @@ fn read_gemma(text: &str, start: usize, offered: &[ToolSpec]) -> Option<Written>
     let close = text[i..].find(GEMMA_CLOSE).map(|c| i + c);
     let body_end = close.unwrap_or(text.len());
     let end = close.map_or(text.len(), |c| c + GEMMA_CLOSE.len());
-    let keys: Vec<String> = spec.input_schema.raw()["properties"].as_object().map(|p| p.keys().cloned().collect()).unwrap_or_default();
-    let mut parser = Gemma { text: &text[..body_end], at: i, keys };
-    let arguments = parser.top().and_then(|map| {
+    let mut parser = Gemma { text: &text[..body_end], at: i };
+    let arguments = parser.top(spec.input_schema.raw()).and_then(|map| {
         let rest = parser.text[parser.at..].trim();
         if rest.is_empty() { Ok(map) } else { Err(format!("text after the call's closing brace: {:?}", clip(rest))) }
     });
@@ -311,12 +350,25 @@ fn clip(text: &str) -> String {
 }
 
 /// Gemma 4's call arguments: `{key:value,…}`, keys bare or quoted, values JSON, `<|"|>`-quoted
-/// strings, Gemma objects and lists, or — where the server dropped the quote tokens — bare text.
+/// strings, Gemma objects and lists, or — where the server dropped the quote tokens — bare text,
+/// which runs to the next key the tool's schema names there (`,<key>:`), or to the end of its
+/// object or list.
 struct Gemma<'t> {
     text: &'t str,
     at: usize,
-    /// The tool's parameter names: where a bare top-level value ends (`,<key>:`).
-    keys: Vec<String>,
+}
+
+/// Where a bare value stands: at the call's top (it runs at most to the call's last `}`), in an
+/// object (with its keys), or in a list.
+#[derive(Clone, Copy)]
+enum Within<'s> {
+    Top(usize, &'s Value),
+    Object(&'s Value),
+    List,
+}
+
+fn keys_of(schema: &Value) -> Vec<&str> {
+    schema["properties"].as_object().map(|p| p.keys().map(String::as_str).collect()).unwrap_or_default()
 }
 
 impl Gemma<'_> {
@@ -336,7 +388,7 @@ impl Gemma<'_> {
 
     /// The call's object: its top-level bare values end before `,<one of its keys>:` or at the
     /// last `}`.
-    fn top(&mut self) -> Result<Map<String, Value>, String> {
+    fn top(&mut self, schema: &Value) -> Result<Map<String, Value>, String> {
         self.space();
         if !self.eat("{") {
             return Err("the arguments do not begin with {".into());
@@ -355,7 +407,7 @@ impl Gemma<'_> {
                 return Err(format!("no : after {key}"));
             }
             self.space();
-            let value = self.value(Some(last))?;
+            let value = self.value(&schema["properties"][key.as_str()], Within::Top(last, schema))?;
             map.insert(key, value);
             self.space();
             if self.at >= last {
@@ -390,9 +442,9 @@ impl Gemma<'_> {
         Ok(key)
     }
 
-    /// One value. `top` is the call's last `}` for a top-level value (a bare one runs to the next
-    /// `,<key>:` or to it), `None` inside an object or a list.
-    fn value(&mut self, top: Option<usize>) -> Result<Value, String> {
+    /// One value, declared by `schema` (`Value::Null` when the schema says nothing), standing
+    /// `within` an object, a list or the call itself.
+    fn value(&mut self, schema: &Value, within: Within<'_>) -> Result<Value, String> {
         if self.eat(QUOTE) {
             let end = self.text[self.at..].find(QUOTE).ok_or("a string's quote is not closed")?;
             let value = self.text[self.at..self.at + end].to_string();
@@ -410,36 +462,34 @@ impl Gemma<'_> {
             }
         }
         if rest.starts_with('{') {
-            return self.object();
+            return self.object(schema);
         }
         if rest.starts_with('[') {
-            return self.list();
+            return self.list(schema);
         }
         // Bare text: the server dropped the quote tokens.
-        let end = match top {
-            Some(last) => {
-                let mut end = last - self.at;
-                for key in &self.keys {
-                    let mut from = 0;
-                    while let Some(i) = rest[from..end.min(rest.len())].find(',') {
-                        let after = rest[from + i + 1..].trim_start();
-                        if after.strip_prefix(key.as_str()).is_some_and(|a| a.trim_start().starts_with(':')) {
-                            end = end.min(from + i);
-                            break;
-                        }
-                        from += i + 1;
-                    }
+        let next_key = |keys: Vec<&str>, limit: usize| {
+            let mut end = limit;
+            for (i, _) in rest[..limit].match_indices(',') {
+                let after = rest[i + 1..].trim_start();
+                if keys.iter().any(|k| after.strip_prefix(k).is_some_and(|a| a.trim_start().starts_with(':'))) {
+                    end = end.min(i);
+                    break;
                 }
-                end
             }
-            None => rest.find([',', '}', ']']).unwrap_or(rest.len()),
+            end
+        };
+        let end = match within {
+            Within::Top(last, object) => next_key(keys_of(object), last - self.at),
+            Within::Object(object) => next_key(keys_of(object), rest.find('}').unwrap_or(rest.len())),
+            Within::List => rest.find([',', ']']).unwrap_or(rest.len()),
         };
         let value = rest[..end].trim().to_string();
         self.at += end;
         Ok(Value::String(value))
     }
 
-    fn object(&mut self) -> Result<Value, String> {
+    fn object(&mut self, schema: &Value) -> Result<Value, String> {
         self.eat("{");
         let mut map = Map::new();
         loop {
@@ -453,7 +503,7 @@ impl Gemma<'_> {
                 return Err(format!("no : after {key}"));
             }
             self.space();
-            let value = self.value(None)?;
+            let value = self.value(&schema["properties"][key.as_str()], Within::Object(schema))?;
             map.insert(key, value);
             self.space();
             if !self.eat(",") && !self.text[self.at..].starts_with('}') {
@@ -462,7 +512,7 @@ impl Gemma<'_> {
         }
     }
 
-    fn list(&mut self) -> Result<Value, String> {
+    fn list(&mut self, schema: &Value) -> Result<Value, String> {
         self.eat("[");
         let mut items = Vec::new();
         loop {
@@ -473,7 +523,7 @@ impl Gemma<'_> {
             if self.at >= self.text.len() {
                 return Err("a list is not closed".into());
             }
-            items.push(self.value(None)?);
+            items.push(self.value(&schema["items"], Within::List)?);
             self.space();
             if !self.eat(",") && !self.text[self.at..].starts_with(']') {
                 return Err(format!("expected , or ] at {:?}", clip(&self.text[self.at..])));

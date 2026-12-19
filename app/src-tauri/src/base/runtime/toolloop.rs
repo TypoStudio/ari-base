@@ -188,7 +188,7 @@ pub(crate) async fn run(
             // The request's own cancel: the turn's, and the sink's when the reply goes round in
             // circles (`Repetition`).
             let request_cancel = Cancel::new();
-            let mut sink = Shown { events: &mut *events, text: String::new(), hold: closing, reads_written: turn.reads_written_calls, streamed: 0, repetition: Repetition::default(), stop: request_cancel.clone() };
+            let mut sink = Shown { events: &mut *events, text: String::new(), hold: closing, reads_written: turn.reads_written_calls, streamed: 0, held: false, repetition: Repetition::default(), stop: request_cancel.clone() };
             let reply = {
                 let forward = async {
                     cancel.cancelled().await;
@@ -447,8 +447,8 @@ pub(crate) async fn run(
 
 /// The checks the loop makes before the gate, in the gate's order, so that the model's own mistakes
 /// count toward the three-in-a-row cap (§2.5). The gate makes them again.
-/// With `lenient` (the built-in model, `LoopTurn::reads_written_calls`), a string parameter given
-/// as a list, an object, a number or a yes/no is taken as its text first.
+/// With `lenient` (the built-in model, `LoopTurn::reads_written_calls`), an argument given in a
+/// type it plainly stands for is taken as the schema declares it first (`written_calls::as_declared`).
 fn admissible(call: &ToolCall, offered: &[ToolSpec], lenient: bool) -> Result<Map<String, Value>, Refusal> {
     // Exact: no case folding, no prefix stripping (§2.4).
     let Some(spec) = offered.iter().find(|t| t.name.as_str() == call.name) else {
@@ -459,7 +459,7 @@ fn admissible(call: &ToolCall, offered: &[ToolSpec], lenient: bool) -> Result<Ma
     };
     let mut arguments = call.arguments.parse().map_err(Refusal::ArgumentsNotJson)?;
     if lenient {
-        written_calls::strings_as_declared(&mut arguments, spec);
+        written_calls::as_declared(&mut arguments, spec);
     }
     let value = Value::Object(arguments);
     limits::check_arguments(&value)?;
@@ -512,6 +512,10 @@ fn clip_chars(text: &str, max: usize) -> (String, bool) {
     (text.chars().take(max).collect(), true)
 }
 
+/// How far past what was shown a reply's text may run, held, before it is held to the end without
+/// being looked at again for where a written call begins.
+const HELD_LOOKS: usize = 64;
+
 /// The dialect's text deltas onto the loop's events, keeping what was shown.
 struct Shown<'e> {
     events: &'e mut dyn LoopEvents,
@@ -522,6 +526,8 @@ struct Shown<'e> {
     reads_written: bool,
     /// How much of `text` was shown.
     streamed: usize,
+    /// Held well past where a call may begin: held to the reply's end, not looked at again.
+    held: bool,
     repetition: Repetition,
     /// Set when the text goes round in circles: the request stops there.
     stop: Cancel,
@@ -535,13 +541,15 @@ impl DeltaSink for Shown<'_> {
         self.text.push_str(delta);
         if self.hold {
         } else if self.reads_written {
-            let safe = written_calls::hold_from(&self.text, self.streamed);
+            // Held well past where a call may begin: held to the end, not looked at again.
+            let safe = if self.held { self.streamed } else { written_calls::hold_from(&self.text, self.streamed) };
             if safe > self.streamed {
                 self.events.delta(&self.text[self.streamed..safe]);
                 self.streamed = safe;
             } else if safe < self.text.len() {
                 self.events.alive();
             }
+            self.held = self.text.len() - self.streamed > HELD_LOOKS;
         } else {
             self.events.delta(delta);
             self.streamed = self.text.len();
