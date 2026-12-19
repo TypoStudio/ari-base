@@ -1459,6 +1459,16 @@ impl ManagedHttp for LocalModel {
             _ => sel.takes_tools().unwrap_or(false),
         }
     }
+
+    /// The name the settings card shows: the model's, and an adapter's after it.
+    fn label(&self, model: &str) -> Option<String> {
+        let chosen = self.chosen();
+        let (sel, at) = chosen.resolve(model)?;
+        Some(match at {
+            Some(i) => format!("{} + {}", sel.label, sel.adapters.get(i)?.label),
+            None => sel.label.clone(),
+        })
+    }
 }
 
 fn is_ours(runner: &Runner) -> bool {
@@ -2282,6 +2292,12 @@ mod tests {
         let without = state.resolve(&alias).await.unwrap();
         assert_eq!(without.body.map(serde_json::Value::Object), Some(serde_json::json!({ "lora": [{ "id": 0, "scale": 0.0 }] })));
         assert_eq!(state.takes_tools(&lora_alias), state.takes_tools(&alias));
+        // Shown by the names the settings card shows, never the made-up alias.
+        let model_label = status["selected"]["label"].as_str().unwrap().to_string();
+        let lora_label = added[0]["label"].as_str().unwrap().to_string();
+        assert_eq!(ManagedHttp::label(state.as_ref(), &alias), Some(model_label.clone()));
+        assert_eq!(ManagedHttp::label(state.as_ref(), &lora_alias), Some(format!("{model_label} + {lora_label}")));
+        assert_eq!(ManagedHttp::label(state.as_ref(), "stale-name"), None);
         let seen = std::fs::read_to_string(state.layout.slot_dir(EngineKind::Llama, &alias).join("seen")).unwrap();
         assert!(seen.contains(&format!("--lora {} --lora-init-without-apply", lora.display())), "{seen}");
         assert!(state.server_of(&lora_alias).is_none(), "no server of its own");

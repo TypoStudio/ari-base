@@ -53,6 +53,11 @@ pub trait ManagedHttp: Send + Sync {
     fn resolve<'a>(&'a self, model: &'a str) -> BoxFuture<'a, Result<Endpoint, String>>;
     /// Whether `model` is offered the app's tools.
     fn takes_tools(&self, model: &str) -> bool;
+    /// The name a person is shown for `model` (the one the module's own screen shows), when the
+    /// record's name for it is not one: an alias made up to be unique.
+    fn label(&self, _model: &str) -> Option<String> {
+        None
+    }
 }
 
 fn sources() -> &'static RwLock<HashMap<&'static str, Arc<dyn ManagedHttp>>> {
@@ -73,6 +78,11 @@ pub fn register(kind: &'static str, source: Arc<dyn ManagedHttp>) {
 /// The source of `kind`, when it is a managed type.
 pub fn source(kind: &str) -> Option<Arc<dyn ManagedHttp>> {
     sources().read().unwrap_or_else(|e| e.into_inner()).get(kind).cloned()
+}
+
+/// The name a person is shown for `model` of a runner of type `kind`: its module's, else none.
+pub fn label(kind: &str, model: &str) -> Option<String> {
+    source(kind).and_then(|s| s.label(model))
 }
 
 /// Whether `runner` is of a managed type: only its module writes, edits or removes its record.
