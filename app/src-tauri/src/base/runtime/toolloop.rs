@@ -480,6 +480,13 @@ impl Repetition {
     const SAME_LINE: usize = 8;
     /// Units kept to look back over.
     const KEPT: usize = Self::PERIOD * Self::CYCLES + 1;
+    /// A run-on cycle — text said again with no line break or sentence end between, as Gemma 4's
+    /// `call:thought{}<tool_call|>` written as text 8,192 tokens long: at most this many bytes…
+    const RUN_PERIOD: usize = 200;
+    /// …said back to back this many times…
+    const RUN_TIMES: usize = 12;
+    /// …over this many bytes at least, so a laugh or a row of one mark is not a circle.
+    const RUN_SPAN: usize = 120;
 
     /// Takes the next piece of the reply; `Some(offset)` once it goes round in circles: the reply
     /// is worth keeping up to `offset` (the end of the cycle's first time).
@@ -495,6 +502,10 @@ impl Repetition {
             self.pending.push(c);
             let ends = c == '\n' || (c.is_whitespace() && after_mark) || matches!(c, '。' | '！' | '？');
             if !ends {
+                if let Some(at) = self.run_on() {
+                    self.looped = Some(at);
+                    return self.looped;
+                }
                 continue;
             }
             let unit = std::mem::take(&mut self.pending);
@@ -530,6 +541,41 @@ impl Repetition {
             }
             if (start + period..n).all(|i| self.units[i].0 == self.units[i - period].0) {
                 return Some(self.units[start + period - 1].1);
+            }
+        }
+        None
+    }
+
+    /// Where the kept text ends when the unit not yet ended is one short piece said back to back
+    /// [`Self::RUN_TIMES`] times — a piece with two letters or more, so a rule of dashes or a row of
+    /// braces never trips it. Looked at as the unit grows, every 16 bytes.
+    fn run_on(&self) -> Option<usize> {
+        let bytes = self.pending.as_bytes();
+        if bytes.len() < 2 * Self::RUN_TIMES || bytes.len() % 16 != 0 {
+            return None;
+        }
+        let begins = self.seen - bytes.len();
+        for period in Self::RUN_SPAN.div_ceil(Self::RUN_TIMES)..=Self::RUN_PERIOD {
+            let span = period * Self::RUN_TIMES;
+            if span > bytes.len() {
+                break;
+            }
+            let tail = &bytes[bytes.len() - span..];
+            if tail[..period].iter().filter(|b| b.is_ascii_alphabetic() || **b >= 0x80).count() < 2 {
+                continue;
+            }
+            if (period..span).all(|i| tail[i] == tail[i - period]) {
+                // One short mark said again ("ㅋㅋㅋ…", "-----") is no circle of words.
+                let short = Self::RUN_SPAN.div_ceil(Self::RUN_TIMES);
+                if (1..short).any(|d| (d..span).all(|i| tail[i] == tail[i - d])) {
+                    return None;
+                }
+                // The circle's first time: back to where the run began.
+                let mut start = bytes.len() - span;
+                while start > 0 && bytes[start - 1] == bytes[start - 1 + period] {
+                    start -= 1;
+                }
+                return Some(begins + start + period);
             }
         }
         None
@@ -1518,6 +1564,19 @@ mod tests {
         let list: String = (1..=60).map(|i| format!("{i}. 항목 {i}을 확인합니다.\n")).collect();
         let prose = "재고가 부족하면 알려 줍니다. 입고와 출고를 기록합니다. 품목마다 최소 수량을 정합니다.\n".to_string();
         for text in [table, code, list, prose] {
+            assert_eq!(feed(&text), None, "{text}");
+        }
+        // Run-on: said again with no break between (Gemma 4's tool-call markup written as text).
+        let piece = "call:thought{}<tool_call|>";
+        let at = feed(&format!("call{}", piece.repeat(Repetition::RUN_TIMES + 20))).expect("a run-on circle");
+        assert_eq!(at, "call".len() + piece.len(), "kept up to the end of its first time");
+        assert_eq!(feed(&piece.repeat(Repetition::RUN_TIMES - 1)), None);
+        let one_line: String = (1..=80).map(|i| format!("항목 {i}, ")).collect();
+        let rule = format!("{}\n", "-".repeat(400));
+        let braces = "{}".repeat(300);
+        let laugh = "ㅋ".repeat(60);
+        let digits: String = (0..400).map(|i| char::from(b'a' + ((i * 7 + i / 13) % 26) as u8)).collect();
+        for text in [one_line, rule, braces, laugh, digits] {
             assert_eq!(feed(&text), None, "{text}");
         }
     }
