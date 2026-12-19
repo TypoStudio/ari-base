@@ -136,7 +136,7 @@ pub(crate) async fn run(
         // Cut to the model's window once it is known (`fit`); a refusal for size teaches it, and the
         // same step is asked again, smaller — while nothing was shown and it does get smaller.
         let mut refits = 0;
-        let (reply, shown) = loop {
+        let (reply, shown, looped) = loop {
             let sent = fit::room(fit::known(turn.window_key), fixed, turn.max_output_tokens)
                 .and_then(|room| fit::fit(&messages, room))
                 .unwrap_or_else(|| messages.clone());
@@ -149,9 +149,26 @@ pub(crate) async fn run(
                 choice: if closing { ToolChoice::None } else { ToolChoice::Auto },
                 max_output_tokens: turn.max_output_tokens,
             };
-            let mut sink = Shown { events: &mut *events, text: String::new(), hold: closing };
-            let reply = dialect.turn(&request, &mut sink, cancel).await;
+            // The request's own cancel: the turn's, and the sink's when the reply goes round in
+            // circles (`Repetition`).
+            let request_cancel = Cancel::new();
+            let mut sink = Shown { events: &mut *events, text: String::new(), hold: closing, repetition: Repetition::default(), stop: request_cancel.clone() };
+            let reply = {
+                let forward = async {
+                    cancel.cancelled().await;
+                    request_cancel.cancel();
+                    std::future::pending::<()>().await
+                };
+                tokio::select! {
+                    reply = dialect.turn(&request, &mut sink, &request_cancel) => reply,
+                    _ = forward => unreachable!("pending"),
+                }
+            };
+            let looped = sink.repetition.looped_at();
             let shown = sink.text;
+            if let (Some(_), false) = (looped, cancel.is_cancelled()) {
+                break (reply, shown, looped);
+            }
             match &reply {
                 Ok(reply) => fit::learn_count(turn.window_key, reply.usage.input + reply.usage.cache_read + reply.usage.cache_write, fixed + sent_bytes),
                 Err(error) if shown.is_empty() && refits < 3 => {
@@ -168,8 +185,21 @@ pub(crate) async fn run(
                 }
                 Err(_) => {}
             }
-            break (reply, shown);
+            break (reply, shown, None);
         };
+        // The reply went round in circles and was stopped: the text up to where it began repeating
+        // is kept, and the turn fails with a sentence the person reads.
+        if let Some(keep) = looped {
+            let kept = shown.get(..keep).unwrap_or_default().trim().to_string();
+            if !kept.is_empty() && !closing {
+                unsaved.push(Message::Assistant { text: kept, calls: Vec::new() });
+            }
+            if unsaved.iter().any(|m| !matches!(m, Message::User(_))) {
+                events.keep(&unsaved);
+            }
+            let _ = reply;
+            return LoopOutcome { end: LoopEnd::Failed { error: ModelError::Repeated, step, tools_offered: false }, usage };
+        }
         let shown = if closing { written_calls_removed(&shown) } else { shown };
         let reply = match reply {
             Ok(reply) => reply,
@@ -360,14 +390,110 @@ struct Shown<'e> {
     text: String,
     /// Keep the text, show nothing yet (the closing reply).
     hold: bool,
+    repetition: Repetition,
+    /// Set when the text goes round in circles: the request stops there.
+    stop: Cancel,
 }
 
 impl DeltaSink for Shown<'_> {
     fn text(&mut self, delta: &str) {
+        if self.stop.is_cancelled() {
+            return;
+        }
         self.text.push_str(delta);
         if !self.hold {
             self.events.delta(delta);
         }
+        if self.repetition.push(delta).is_some() {
+            self.stop.cancel();
+        }
+    }
+}
+
+/// Watches one reply's text for a model that goes round in circles — "Wait, I'll write it now." /
+/// "Actually, I'll write it." for minutes, never calling a tool: the same short cycle of lines or
+/// sentences, at most [`Repetition::PERIOD`] long, back to back [`Repetition::CYCLES`] times
+/// ([`Repetition::SAME_LINE`] times for one line said again and again). Only units with two letters
+/// or more count, compared with their spacing and case folded, so a table's rule, a list of empty
+/// cells or a code block's braces never trip it; a list whose lines differ never does.
+#[derive(Default)]
+struct Repetition {
+    /// The text not yet ended by a line break or a sentence's end.
+    pending: String,
+    /// The last units, folded, with the byte offset in the reply where each ends.
+    units: std::collections::VecDeque<(String, usize)>,
+    /// Bytes of the reply seen so far.
+    seen: usize,
+    /// Where the kept text ends, once the reply was found going round.
+    looped: Option<usize>,
+}
+
+impl Repetition {
+    /// The longest cycle looked for, in units.
+    const PERIOD: usize = 4;
+    /// How many times a cycle of two units or more must come back to back.
+    const CYCLES: usize = 6;
+    /// How many times one unit must come back to back.
+    const SAME_LINE: usize = 8;
+    /// Units kept to look back over.
+    const KEPT: usize = Self::PERIOD * Self::CYCLES + 1;
+
+    /// Takes the next piece of the reply; `Some(offset)` once it goes round in circles: the reply
+    /// is worth keeping up to `offset` (the end of the cycle's first time).
+    fn push(&mut self, delta: &str) -> Option<usize> {
+        if self.looped.is_some() {
+            return self.looped;
+        }
+        for c in delta.chars() {
+            // A sentence ends at the space after its mark ("strings.json" is one word), or at a
+            // full-width mark; a line at its break.
+            let after_mark = self.pending.ends_with(['.', '!', '?']);
+            self.seen += c.len_utf8();
+            self.pending.push(c);
+            let ends = c == '\n' || (c.is_whitespace() && after_mark) || matches!(c, '。' | '！' | '？');
+            if !ends {
+                continue;
+            }
+            let unit = std::mem::take(&mut self.pending);
+            let folded = unit.split_whitespace().collect::<Vec<_>>().join(" ").to_lowercase();
+            if folded.chars().filter(|c| c.is_alphabetic()).count() < 2 {
+                continue;
+            }
+            self.units.push_back((folded, self.seen));
+            if self.units.len() > Self::KEPT {
+                self.units.pop_front();
+            }
+            if let Some(at) = self.cycle() {
+                self.looped = Some(at);
+                return self.looped;
+            }
+        }
+        None
+    }
+
+    /// Where the kept text ends when the last units are one short cycle said back to back.
+    fn cycle(&self) -> Option<usize> {
+        let n = self.units.len();
+        for period in 1..=Self::PERIOD {
+            let times = if period == 1 { Self::SAME_LINE } else { Self::CYCLES };
+            let span = period * times;
+            if n < span {
+                continue;
+            }
+            let start = n - span;
+            // A cycle of two units or more is not one unit said again: that is `period == 1`'s.
+            if period > 1 && (1..period).all(|i| self.units[start + i].0 == self.units[start].0) {
+                continue;
+            }
+            if (start + period..n).all(|i| self.units[i].0 == self.units[i - period].0) {
+                return Some(self.units[start + period - 1].1);
+            }
+        }
+        None
+    }
+
+    fn looped_at(&self) -> Option<usize> {
+        self.looped
     }
 }
 
@@ -1189,6 +1315,58 @@ mod tests {
             let (outcome, _) = rig.run(dialect, "list", &Cancel::new()).await;
             assert!(matches!(&outcome.end, LoopEnd::Failed { error: ModelError::Cut, .. }), "{dialect:?}: {:?}", outcome.end);
             assert!(rig.host.calls().is_empty(), "{dialect:?}");
+        }
+    }
+
+    /// A model going round in circles is caught — the same two lines back to back, one line said
+    /// again and again — and the text is kept up to where the circle began; text that only looks
+    /// alike (a table's rule and empty rows, code's braces, a list whose lines differ) never trips it.
+    #[test]
+    fn going_round_in_circles_is_told_from_text_that_only_looks_alike() {
+        let feed = |text: &str| {
+            let mut r = Repetition::default();
+            // Streamed in small pieces, as a model sends it.
+            let chars: Vec<char> = text.chars().collect();
+            chars.chunks(3).find_map(|piece| r.push(&piece.iter().collect::<String>()))
+        };
+        let cycle = "Wait, I'll write strings.json now.\nActually, I'll write strings.json.\n";
+        let first = "Let me plan the screens.\n";
+        let at = feed(&format!("{first}{}", cycle.repeat(Repetition::CYCLES))).expect("two lines back to back");
+        assert_eq!(at, first.len() + cycle.len(), "kept up to the end of the circle's first time");
+        assert_eq!(feed(&cycle.repeat(Repetition::CYCLES - 1)), None);
+        let same = "I will now write the file.\n";
+        assert!(feed(&same.repeat(Repetition::SAME_LINE)).is_some());
+        assert_eq!(feed(&same.repeat(Repetition::SAME_LINE - 1)), None);
+        // Sentences on one line count as units too.
+        assert!(feed(&"Wait. I'll do it. ".repeat(Repetition::CYCLES + 1)).is_some());
+        // Alike, not in circles.
+        let table = format!("| 품목 | 수량 |\n|---|---|\n{}", "| | |\n".repeat(40));
+        let code = format!("{{\n{}}}\n", "  },\n  {\n".repeat(40));
+        let list: String = (1..=60).map(|i| format!("{i}. 항목 {i}을 확인합니다.\n")).collect();
+        let prose = "재고가 부족하면 알려 줍니다. 입고와 출고를 기록합니다. 품목마다 최소 수량을 정합니다.\n".to_string();
+        for text in [table, code, list, prose] {
+            assert_eq!(feed(&text), None, "{text}");
+        }
+    }
+
+    /// A reply going round in circles is stopped while it streams: the turn fails with the plain
+    /// sentence, the text up to the circle kept, and the rest never sent on.
+    #[tokio::test]
+    async fn a_reply_going_round_in_circles_is_stopped_and_fails_the_turn() {
+        for dialect in ALL {
+            let rig = self::rig().await;
+            let mut pieces = vec!["Let me start.\n"];
+            for _ in 0..40 {
+                pieces.push("Wait, I'll write strings.json now.\n");
+                pieces.push("Actually, I'll write strings.json.\n");
+            }
+            rig.server.push(script::text(dialect, &pieces));
+            let (outcome, seen) = rig.run(dialect, "make it", &Cancel::new()).await;
+            assert!(matches!(&outcome.end, LoopEnd::Failed { error: ModelError::Repeated, .. }), "{dialect:?}: {:?}", outcome.end);
+            assert!(ModelError::Repeated.message().contains("되풀이"));
+            assert!(seen.text.matches("Actually").count() <= Repetition::CYCLES, "{dialect:?}: stopped while streaming: {}", seen.text);
+            let kept = "Let me start.\nWait, I'll write strings.json now.\nActually, I'll write strings.json.";
+            assert!(seen.kept.iter().any(|m| matches!(m, Message::Assistant { text, .. } if text == kept)), "{dialect:?}: {:?}", seen.kept);
         }
     }
 

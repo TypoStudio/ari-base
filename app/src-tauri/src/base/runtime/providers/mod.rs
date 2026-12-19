@@ -224,6 +224,9 @@ pub(crate) enum ModelError {
     Cut,
     /// The reply ended normally with no text and no call: nothing to show and nothing to run.
     Empty,
+    /// The reply kept saying the same short thing over and over (`toolloop::Repetition`), and
+    /// was stopped.
+    Repeated,
     /// The turn's [`Cancel`] was set.
     Cancelled,
 }
@@ -247,6 +250,7 @@ impl ModelError {
             ModelError::Silent => "모델이 제한 시간 안에 응답하지 않았습니다.".into(),
             ModelError::Cut => "모델의 답이 길이 한도에 걸려 끊겼습니다. 다시 보내거나 문맥이 더 큰 모델을 선택해 주십시오.".into(),
             ModelError::Empty => "모델이 빈 답을 보냈습니다. 다시 보내 주십시오.".into(),
+            ModelError::Repeated => "모델이 같은 말을 되풀이해 멈췄습니다. 다시 보내거나 다른 모델을 선택해 주십시오.".into(),
             ModelError::Cancelled => "취소됨".into(),
         }
     }
