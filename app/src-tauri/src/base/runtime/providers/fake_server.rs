@@ -299,6 +299,24 @@ pub mod script {
         reply(dialect, &pieces, calls)
     }
 
+    /// A reply that thinks in `thoughts` pieces before its `text` — llama.cpp's and LM Studio's
+    /// `reasoning_content`, Ollama's `thinking`: streamed, never shown.
+    pub fn thinking(dialect: Dialect, thoughts: &[&str], text: &str) -> Reply {
+        let mut reply = reply(dialect, &[text], &[]);
+        let thought = |t: &str| match dialect {
+            Dialect::OpenAiChat { .. } => data(&[openai_chunk(json!({ "reasoning_content": t }), None)]).remove(0),
+            Dialect::Ollama => ndjson(&[json!({ "model": "m", "created_at": "2026-11-18T09:00:00Z",
+                "message": { "role": "assistant", "content": "", "thinking": t }, "done": false })])
+            .remove(0),
+            Dialect::Anthropic => panic!("not scripted for Anthropic"),
+        };
+        let at = usize::from(matches!(dialect, Dialect::OpenAiChat { .. }));
+        for (i, t) in thoughts.iter().enumerate() {
+            reply.chunks.insert(at + i, thought(t));
+        }
+        reply
+    }
+
     /// A reply the output limit cut: `text` (may be empty) and these calls, ending with the
     /// dialect's length signal — Anthropic `max_tokens`, OpenAI `length`, Ollama `done_reason: length`.
     pub fn cut(dialect: Dialect, text: &str, calls: &[(&str, &str, &str)]) -> Reply {

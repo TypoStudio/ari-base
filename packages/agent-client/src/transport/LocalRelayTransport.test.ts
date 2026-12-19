@@ -464,6 +464,46 @@ describe('LocalRelayTransport', () => {
     expect(updates.at(-1)).toMatchObject({ status: 'idle' })
   })
 
+  // A turn that failed (the model timed out, its answer was cut) is a row of the timeline, not an
+  // ended conversation: the chat must not say "이 세션은 끝났습니다" when the next message just works.
+  it('leaves the conversation idle after a failed turn, and ends it only on a fatal error', async () => {
+    const device = await DeviceDouble.create()
+    const transport = await transportOver(device)
+    const conversationId = 'conv_failed_turn_check'
+    const base = { conversationId, generation: 1, emittedAtMs: 1789000130400 }
+    const stream = [
+      { ...base, seq: 0, type: 'turn.started', turnId: 'turn_1', commandId: 'cmd_1', role: 'assistant', revision: 2 },
+      { ...base, seq: 1, type: 'runtime.error', code: 'model_error', message: '모델이 제한 시간 안에 응답하지 않았습니다.', fatal: false, commandId: 'cmd_1' },
+      { ...base, seq: 2, type: 'turn.ended', turnId: 'turn_1', commandId: 'cmd_1', outcome: 'failed', revision: 3 },
+    ]
+    let served = false
+    device.stub(`GET /v1/conversations/${conversationId}/events`, async () => {
+      if (served) return { body: await device.sealEventPage(conversationId, [], 2, 1) }
+      served = true
+      return { body: await device.sealEventPage(conversationId, stream, 2, 1) }
+    })
+    const events: SessionStreamEvent[] = []
+    const updates: AgentSession[] = []
+    const stopEvents = await transport.subscribe('session/event', conversationId, (e) => {
+      if (e) events.push(e)
+    })
+    const stopUpdates = await transport.subscribe('session/update', conversationId, (s) => {
+      if (s) updates.push(s)
+    })
+    for (let tick = 0; tick < 300 && events.length < 2; tick++) {
+      await new Promise((resolve) => setTimeout(resolve, 1))
+    }
+    stopEvents()
+    stopUpdates()
+    await transport.dispose()
+
+    expect(events.map((e) => e.event)).toMatchObject([
+      { type: 'raw', text: expect.stringContaining('모델이 제한 시간 안에 응답하지 않았습니다.') },
+      { type: 'result', is_error: true, subtype: 'failed', turnId: 'turn_1' },
+    ])
+    expect(updates.at(-1)).toMatchObject({ status: 'idle' })
+  })
+
   // How long an answer took, by the app's clock: from the question being recorded (just before
   // the turn it starts) to the turn's end. A turn with no question seen is timed from its own start.
   it('times each answer from its question to the end of its turn', async () => {

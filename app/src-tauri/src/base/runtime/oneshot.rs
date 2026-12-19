@@ -128,7 +128,7 @@ pub trait TurnOutput: Send + Sync {
     /// What it answered.
     fn tool_result(&self, tool_use_id: &str, ok: bool, text: &str, truncated: bool);
     /// The runner is working though it has nothing to show yet (a CLI writing output that is shown
-    /// only whole, at the end).
+    /// only whole, at the end; a model streaming its thinking or a tool call's arguments).
     fn alive(&self) {}
 }
 
@@ -172,8 +172,24 @@ pub trait ModelRunner: Send + Sync {
 struct ConversationState {
     /// The turn in flight's, set by `conversation.interrupt` (and stop, remove).
     cancel: Cancel,
+    /// A turn is in flight, or one is queued behind it.
     running: bool,
+    /// Prompts sent while a turn was in flight, run one after another when it ends — what the chat
+    /// promises ("handled after the current turn"). An interrupt cancels them with the turn in
+    /// flight: each then ends `interrupted` with nothing sent.
+    queued: std::collections::VecDeque<Queued>,
 }
+
+/// A prompt waiting for the turn in flight to end.
+struct Queued {
+    input: PromptInput,
+    copies: Option<super::attachments::TurnCopies>,
+    turn_id: String,
+    cancel: Cancel,
+}
+
+/// How many prompts may wait behind the turn in flight; one more is refused.
+pub const QUEUED_PROMPTS: usize = 4;
 
 /// The coordinator. One per app; the key is the `(origin, conversation)` pair.
 pub struct Oneshot {
@@ -272,10 +288,15 @@ impl Oneshot {
                 .entry(key(deployment_id, conversation_id))
                 .or_default();
             if entry.running {
-                return Err(coded_rejection(
-                    reject::PREEMPTED,
-                    "이 대화의 이전 질문이 아직 끝나지 않았습니다.",
-                ));
+                // Sent while a turn runs: it waits for that turn, as the chat says it will.
+                if entry.queued.len() >= QUEUED_PROMPTS {
+                    return Err(coded_rejection(
+                        reject::PREEMPTED,
+                        "앞선 메시지가 아직 처리되지 않았습니다. 지금 작업이 끝난 뒤 다시 보내 주십시오.",
+                    ));
+                }
+                entry.queued.push_back(Queued { input, copies, turn_id: turn_id.clone(), cancel: Cancel::new() });
+                return Ok(serde_json::json!({ "accepted": true, "turnId": turn_id, "queued": true }));
             }
             entry.running = true;
             // A fresh one per turn: an interrupt of the previous turn must not cancel this one.
@@ -286,18 +307,24 @@ impl Oneshot {
         let me = Arc::clone(self);
         let deployment = deployment_id.to_string();
         let conversation = conversation_id.to_string();
-        let started = turn_id.clone();
+        let mut next = Queued { input, copies, turn_id: turn_id.clone(), cancel };
         tokio::spawn(async move {
-            me.run_turn(&deployment, &conversation, input, &started, cancel)
-                .await;
-            drop(copies);
-            if let Some(entry) = me
-                .state
-                .lock()
-                .expect("oneshot lock")
-                .get_mut(&key(&deployment, &conversation))
-            {
-                entry.running = false;
+            loop {
+                let Queued { input, copies, turn_id, cancel } = next;
+                me.run_turn(&deployment, &conversation, input, &turn_id, cancel).await;
+                drop(copies);
+                let mut state = me.state.lock().expect("oneshot lock");
+                let Some(entry) = state.get_mut(&key(&deployment, &conversation)) else { break };
+                match entry.queued.pop_front() {
+                    Some(queued) => {
+                        entry.cancel = queued.cancel.clone();
+                        next = queued;
+                    }
+                    None => {
+                        entry.running = false;
+                        break;
+                    }
+                }
             }
         });
 
@@ -344,17 +371,20 @@ impl Oneshot {
         deployment_id: &str,
         conversation_id: &str,
     ) -> Result<serde_json::Value, String> {
-        let cancel = self
+        let cancels: Option<Vec<Cancel>> = self
             .state
             .lock()
             .expect("oneshot lock")
             .get(&key(deployment_id, conversation_id))
             .filter(|s| s.running)
-            .map(|s| s.cancel.clone());
-        let Some(cancel) = cancel else {
+            .map(|s| std::iter::once(s.cancel.clone()).chain(s.queued.iter().map(|q| q.cancel.clone())).collect());
+        let Some(cancels) = cancels else {
             return Ok(serde_json::json!({ "interrupted": false }));
         };
-        cancel.cancel();
+        // The prompts queued behind it too: each ends `interrupted` with nothing sent.
+        for cancel in cancels {
+            cancel.cancel();
+        }
         Ok(serde_json::json!({ "interrupted": true }))
     }
 
@@ -1034,6 +1064,10 @@ impl super::toolloop::LoopEvents for LoopOut<'_> {
 
     fn tool_result(&mut self, tool_use_id: &str, outcome: &super::toolhost::ToolOutcome) {
         self.out.tool_result(tool_use_id, outcome.ok, &outcome.text, outcome.truncated);
+    }
+
+    fn alive(&mut self) {
+        self.out.alive();
     }
 
     fn keep(&mut self, messages: &[super::providers::Message]) {

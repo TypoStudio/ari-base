@@ -162,6 +162,7 @@ impl HttpDialect {
                 },
             };
             let Some(bytes) = chunk else { break };
+            sink.alive();
             for Delta::Text(text) in decoder.push(&bytes)? {
                 sink.text(&text);
             }

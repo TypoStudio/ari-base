@@ -15,7 +15,7 @@ use std::time::Duration;
 
 use ari_base_lib::runtime::cancel::Cancel;
 use ari_base_lib::runtime::oneshot::{
-    ModelRunner, ModelTurn, Oneshot, OneshotConfig, OneshotFuture, PromptInput, TurnDone, TurnFailure, TurnOutput,
+    ModelRunner, ModelTurn, Oneshot, OneshotConfig, OneshotFuture, PromptInput, TurnDone, TurnFailure, TurnOutput, QUEUED_PROMPTS,
 };
 use ari_base_lib::runtime::outbox::{EventLog, CURSOR_START};
 use ari_base_lib::runtime::permissions::{Gate, PermissionTable, RaisedPermission};
@@ -236,27 +236,123 @@ async fn a_turn_is_one_model_call_and_records_its_events_in_order() {
     assert_eq!(harness.first("turn.ended")["outcome"], "completed");
 }
 
-/// A second prompt while the first is still answering is refused rather than queued behind it.
+fn input(command: &str, text: &str) -> PromptInput {
+    PromptInput { command_id: command.into(), text: text.into(), unrestricted_allowed: false, stop_epoch: 0 }
+}
+
+/// A prompt sent while a turn answers waits for that turn and runs next, as the chat promises
+/// ("handled after the current turn") — never refused for being early. Past
+/// [`QUEUED_PROMPTS`] waiting, one more is refused.
 #[tokio::test]
-async fn a_second_prompt_during_a_turn_is_refused() {
+async fn a_prompt_sent_during_a_turn_waits_for_it_and_runs_next() {
     let (release, gate) = tokio::sync::watch::channel(false);
     let harness = Harness::build(
         "https://one.example-2.test",
-        ScriptedModel::holding(&["답"], gate),
+        ScriptedModel::holding(&["첫 답", "둘째 답"], gate),
         OneshotConfig::default(),
     );
     harness.prompt("cmd_1", "첫 질문");
+    let queued = harness.oneshot.prompt(&harness.deployment, CONV, input("cmd_2", "그리고 있냐?")).expect("queued");
+    assert_eq!(queued["queued"], true);
+    for n in 3..=QUEUED_PROMPTS + 1 {
+        harness.oneshot.prompt(&harness.deployment, CONV, input(&format!("cmd_{n}"), "또")).expect("queued");
+    }
     let refused = harness
         .oneshot
-        .prompt(&harness.deployment, CONV, PromptInput { command_id: "cmd_2".into(), text: "둘째".into(), unrestricted_allowed: false, stop_epoch: 0 })
-        .expect_err("a turn is in flight");
+        .prompt(&harness.deployment, CONV, input("cmd_9", "하나 더"))
+        .expect_err("the queue is full");
     assert!(refused.contains("preempted"), "{refused}");
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    assert_eq!(harness.model.calls(), 1, "the queued prompts wait for the turn in flight");
+
     release.send(true).expect("release");
     assert!(harness.oneshot.wait_for_idle(&harness.deployment, CONV, Duration::from_secs(5)).await);
+    assert_eq!(harness.model.calls(), QUEUED_PROMPTS + 1);
+    assert_eq!(harness.model.seen.lock().expect("seen")[1].prompt, "그리고 있냐?", "in the order they were sent");
+    let turns: Vec<(String, String)> = harness
+        .events()
+        .into_iter()
+        .filter(|(k, _)| k == "turn.started" || k == "turn.ended")
+        .map(|(k, p)| (k, p["commandId"].as_str().unwrap_or_default().to_string()))
+        .collect();
+    assert_eq!(&turns[..4], &[
+        ("turn.started".to_string(), "cmd_1".to_string()),
+        ("turn.ended".to_string(), "cmd_1".to_string()),
+        ("turn.started".to_string(), "cmd_2".to_string()),
+        ("turn.ended".to_string(), "cmd_2".to_string()),
+    ], "one turn after the other, never two at once");
+    assert!(harness.events().iter().filter(|(k, _)| k == "turn.ended").all(|(_, p)| p["outcome"] == "completed"));
+}
+
+/// An interrupt stops the turn in flight and the prompts waiting behind it: each ends
+/// `interrupted`, and the model is not asked again.
+#[tokio::test]
+async fn an_interrupt_also_cancels_the_prompts_queued_behind_the_turn() {
+    let (release, gate) = tokio::sync::watch::channel(false);
+    let harness = Harness::build("https://one.example-2b.test", ScriptedModel::holding(&["답"], gate), OneshotConfig::default());
+    harness.prompt("cmd_1", "첫 질문");
+    harness.oneshot.prompt(&harness.deployment, CONV, input("cmd_2", "둘째")).expect("queued");
+    for _ in 0..500 {
+        if harness.model.calls() == 1 {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
+    let answer = harness.oneshot.interrupt(&harness.deployment, CONV).await.expect("interrupt");
+    assert_eq!(answer["interrupted"], true);
+    release.send(true).expect("release");
+    assert!(harness.oneshot.wait_for_idle(&harness.deployment, CONV, Duration::from_secs(5)).await);
+    assert_eq!(harness.model.calls(), 1, "the queued prompt was not sent");
+    let ended: Vec<serde_json::Value> = harness.events().into_iter().filter(|(k, _)| k == "turn.ended").map(|(_, p)| p).collect();
+    assert_eq!(ended.len(), 2);
+    assert!(ended.iter().all(|p| p["outcome"] == "interrupted"), "{ended:?}");
+    // A prompt after the interrupt runs as usual.
+    harness.ask("cmd_3", "다시").await;
+    assert_eq!(harness.model.calls(), 2);
+}
+
+/// A model that streams for longer than the model timeout without a word shown (thinking, a long
+/// tool call's arguments) is working, not silent: its signs of life keep the turn going.
+#[tokio::test]
+async fn a_model_streaming_nothing_shown_is_not_timed_out() {
+    struct Thinking;
+    impl ModelRunner for Thinking {
+        fn send<'a>(&'a self, _turn: ModelTurn, out: &'a dyn TurnOutput, _cancel: &'a Cancel) -> OneshotFuture<'a, Result<TurnDone, TurnFailure>> {
+            Box::pin(async move {
+                for _ in 0..30 {
+                    tokio::time::sleep(Duration::from_millis(10)).await;
+                    out.alive();
+                }
+                out.delta("다 생각했습니다.");
+                Ok(TurnDone::default())
+            })
+        }
+    }
+    let ctx = Arc::new(InMemoryRuntimeContext::new());
+    let deployment = "https://one.example-think.test";
+    ctx.register_deployment(deployment);
+    turns::create(
+        ctx.as_ref(),
+        &ConversationRow { deployment_id: deployment.into(), conversation_id: CONV.into(), run_path: "oneshot".into(), revision: 1, generation: 1 },
+    )
+    .expect("create");
+    let oneshot = Arc::new(Oneshot::with_config(
+        Arc::clone(&ctx) as Arc<dyn RuntimeContext>,
+        Arc::new(Thinking) as Arc<dyn ModelRunner>,
+        OneshotConfig { model_timeout: Duration::from_millis(60) },
+    ));
+    oneshot.prompt(deployment, CONV, input("cmd_1", "생각해 봐")).expect("accepted");
+    assert!(oneshot.wait_for_idle(deployment, CONV, Duration::from_secs(5)).await);
+    let events = EventLog::new(Arc::clone(&ctx) as Arc<dyn RuntimeContext>).events_after(deployment, CONV, 1, CURSOR_START).expect("events");
+    let kinds: Vec<&str> = events.iter().map(|e| e.kind.as_str()).collect();
+    assert!(!kinds.contains(&"runtime.error"), "{kinds:?}");
+    let ended = events.iter().find(|e| e.kind == "turn.ended").expect("ended");
+    assert_eq!(ended.payload["outcome"], "completed");
 }
 
 /// S-18. The plaintext copies of a turn's attachments live exactly as long as the turn: there while
-/// the model answers, gone once the turn ended — and a refused prompt's go at once.
+/// the model answers, gone once the turn ended — a queued prompt's until its own turn ends, and a
+/// refused prompt's at once.
 #[tokio::test]
 async fn a_turns_attachment_copies_go_when_the_turn_ends() {
     use ari_base_lib::runtime::attachments;
@@ -291,15 +387,23 @@ async fn a_turns_attachment_copies_go_when_the_turn_ends() {
     let copy = kept.paths()[0].clone();
     assert_eq!(std::fs::read(&copy).unwrap(), body);
     harness.oneshot.prompt_keeping(&harness.deployment, CONV, input("cmd_1"), Some(kept)).expect("accepted");
+    let waiting = copies();
+    let waiting_copy = waiting.paths()[0].clone();
+    harness.oneshot.prompt_keeping(&harness.deployment, CONV, input("cmd_2"), Some(waiting)).expect("queued behind the turn");
+    assert!(waiting_copy.exists(), "a queued prompt's copies wait with it");
+    for n in 3..=QUEUED_PROMPTS + 1 {
+        harness.oneshot.prompt_keeping(&harness.deployment, CONV, input(&format!("cmd_{n}")), None).expect("queued");
+    }
     let refused = copies();
     let refused_copy = refused.paths()[0].clone();
-    harness.oneshot.prompt_keeping(&harness.deployment, CONV, input("cmd_2"), Some(refused)).expect_err("a turn is in flight");
+    harness.oneshot.prompt_keeping(&harness.deployment, CONV, input("cmd_9"), Some(refused)).expect_err("the queue is full");
     assert!(!refused_copy.exists(), "a refused prompt's copies");
     assert!(copy.exists(), "the turn is still answering");
 
     release.send(true).expect("release");
     assert!(harness.oneshot.wait_for_idle(&harness.deployment, CONV, Duration::from_secs(5)).await);
     assert!(!copy.exists() && !copy.parent().unwrap().exists(), "the turn is over");
+    assert!(!waiting_copy.exists(), "the queued turn is over too");
 }
 
 #[tokio::test]

@@ -341,6 +341,9 @@ impl Dialect {
 /// an ask.
 pub(crate) trait DeltaSink: Send {
     fn text(&mut self, delta: &str);
+    /// Bytes of the reply arrived, shown or not — thinking, a tool call's arguments. A model that
+    /// streams for minutes before it writes a word is working, not silent.
+    fn alive(&mut self) {}
 }
 
 /// One model request of a turn, streamed (plan §2.2): send `req`, push each [`Delta`] into `sink`

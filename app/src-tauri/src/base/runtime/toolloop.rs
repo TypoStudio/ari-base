@@ -65,6 +65,9 @@ pub(crate) trait LoopEvents: Send {
     fn tool_result(&mut self, tool_use_id: &str, outcome: &ToolOutcome);
     /// Messages to append to the stored history, in order, as the turn proceeds.
     fn keep(&mut self, messages: &[Message]);
+    /// The model's reply is arriving though nothing of it is shown — thinking, a tool call's
+    /// arguments, the text the closing reply holds back. The turn's sign of life.
+    fn alive(&mut self) {}
 }
 
 #[derive(Debug, PartialEq)]
@@ -443,6 +446,10 @@ impl DeltaSink for Shown<'_> {
         if self.repetition.push(delta).is_some() {
             self.stop.cancel();
         }
+    }
+
+    fn alive(&mut self) {
+        self.events.alive();
     }
 }
 
@@ -992,6 +999,7 @@ mod tests {
         calls: Vec<ToolCallShown>,
         results: Vec<(String, ToolOutcome)>,
         kept: Vec<Message>,
+        alive: usize,
     }
 
     impl LoopEvents for Seen {
@@ -1006,6 +1014,9 @@ mod tests {
         }
         fn keep(&mut self, messages: &[Message]) {
             self.kept.extend_from_slice(messages);
+        }
+        fn alive(&mut self) {
+            self.alive += 1;
         }
     }
 
@@ -1529,6 +1540,22 @@ mod tests {
             assert!(seen.text.matches("Actually").count() <= Repetition::CYCLES, "{dialect:?}: stopped while streaming: {}", seen.text);
             let kept = "Let me start.\nWait, I'll write strings.json now.\nActually, I'll write strings.json.";
             assert!(seen.kept.iter().any(|m| matches!(m, Message::Assistant { text, .. } if text == kept)), "{dialect:?}: {:?}", seen.kept);
+        }
+    }
+
+    /// A reply that thinks before it writes — llama.cpp's `reasoning_content`, Ollama's `thinking`,
+    /// never shown — is a sign of life chunk by chunk, so the turn's model timeout counts real
+    /// silence only (a thinking Gemma 4 was ended as "did not answer in time" while it streamed).
+    #[tokio::test]
+    async fn a_reply_streaming_only_its_thinking_is_still_alive() {
+        for dialect in [Dialect::OpenAiChat { include_usage: false }, Dialect::Ollama] {
+            let rig = rig().await;
+            let thoughts = ["The user wants", " a stock app.", " First the", " data model."];
+            rig.server.push(script::thinking(dialect, &thoughts, "만들겠습니다.").paced(std::time::Duration::from_millis(5)));
+            let (outcome, seen) = rig.run(dialect, "make it", &Cancel::new()).await;
+            assert_eq!(outcome.end, LoopEnd::Completed, "{dialect:?}");
+            assert_eq!(seen.text, "만들겠습니다.", "{dialect:?}: the thinking is not shown");
+            assert!(seen.alive > thoughts.len(), "{dialect:?}: every chunk is a sign of life, the thinking ones too: {}", seen.alive);
         }
     }
 

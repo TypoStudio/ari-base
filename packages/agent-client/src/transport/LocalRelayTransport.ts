@@ -1493,8 +1493,10 @@ export class LocalRelayTransport implements AgentTransport {
 
       case 'turn.ended':
         state.revision = event.revision
+        // A failed turn is not an ended conversation: its error is a row of the timeline, and the next
+        // message is sent as any other. Only a fatal `runtime.error` (below) ends it.
         if (!alreadyReflected(state, event)) {
-          state.session.status = event.outcome === 'failed' ? 'failed' : 'idle'
+          state.session.status = 'idle'
         }
         {
           // The context occupancy the bridge reports (README §4.2) — not this turn's input tokens.
