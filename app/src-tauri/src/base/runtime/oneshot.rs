@@ -761,16 +761,22 @@ impl RuntimeModelRunner {
         };
         // The address and key it answers at now, for a server the app runs (`managed_http`) —
         // which may have to start first, so raced with the cancel too.
-        let live = tokio::select! {
+        let mut live = tokio::select! {
             live = super::managed_http::live(runner, model) => live.map_err(|e| TurnFailure::new(reject::MODEL_ERROR, e))?,
             () = cancel.cancelled() => return Ok(TurnDone { usage: None }),
         };
-        let runner: &super::runners::HttpRunner = &live;
         // Raced with the cancel: an interrupt does not wait out a slow probe.
         let support = tokio::select! {
-            support = toolloop::tool_support(runner, model) => support,
+            support = toolloop::tool_support(&live, model) => support,
             () = cancel.cancelled() => toolloop::ToolSupport::None,
         };
+        let built_in = super::managed_http::source(&live.r#type).is_some();
+        // The built-in model works with tools without thinking first: measured, it finishes the
+        // work sooner and more often so (the maker eval, 2026-12-19). Unless its source says.
+        if built_in && support.offers() {
+            no_thinking(&mut live.to_mut().served_body);
+        }
+        let runner: &super::runners::HttpRunner = &live;
         // Whether a tool's pictures go to this model: answered from the probe `tool_support` made.
         let takes_pictures = tokio::select! {
             takes = super::providers::capability::model_takes_pictures(runner, model) => takes,
@@ -815,7 +821,7 @@ impl RuntimeModelRunner {
             window_key: &window_key,
             coding: folder.is_some(),
             // The built-in model only (`written_calls` — an accepted risk): never another server.
-            reads_written_calls: support.offers() && super::managed_http::source(&runner.r#type).is_some(),
+            reads_written_calls: support.offers() && built_in,
         };
         let dialect = HttpDialect::of_runner(runner).with_silence(self.silence);
         let mut events = LoopOut { out, ctx: self.ctx.as_ref(), origin, conversation };
@@ -1076,6 +1082,15 @@ impl super::toolloop::LoopEvents for LoopOut<'_> {
         if let Err(e) = super::toolloop::history::append(self.ctx, self.origin, self.conversation, messages) {
             eprintln!("[relay] model history not stored: {e}");
         }
+    }
+}
+
+/// llama.cpp's switch for a model's thinking, off — unless the request's fields already set it.
+fn no_thinking(body: &mut Option<serde_json::Map<String, serde_json::Value>>) {
+    let fields = body.get_or_insert_with(serde_json::Map::new);
+    let kwargs = fields.entry("chat_template_kwargs").or_insert_with(|| serde_json::json!({}));
+    if let Some(kwargs) = kwargs.as_object_mut() {
+        kwargs.entry("enable_thinking").or_insert(serde_json::Value::Bool(false));
     }
 }
 

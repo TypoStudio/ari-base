@@ -770,6 +770,55 @@ mod http {
         assert!(!shown.contains("live-key-123") && !shown.contains(&server.base_url()), "{shown}");
     }
 
+    /// The built-in model's turn with tools asks it not to think first (llama.cpp's
+    /// `chat_template_kwargs.enable_thinking`), beside the source's own fields; without tools, or
+    /// when the source set it, nothing is added.
+    #[tokio::test]
+    async fn a_managed_runners_turn_with_tools_asks_for_no_thinking() {
+        use ari_base_lib::runtime::managed_http::{self, Endpoint, ManagedHttp};
+        struct Live(String, bool, Option<serde_json::Value>);
+        impl ManagedHttp for Live {
+            fn resolve<'a>(&'a self, _model: &'a str) -> futures::future::BoxFuture<'a, Result<Endpoint, String>> {
+                let body = self.2.clone().and_then(|b| b.as_object().cloned());
+                Box::pin(async move { Ok(Endpoint { base_url: self.0.clone(), api_key: None, socket: None, model: None, body }) })
+            }
+            fn takes_tools(&self, _model: &str) -> bool {
+                self.1
+            }
+        }
+        for (kind, tools, body, thinking) in [
+            ("test-managed-think-1", true, Some(serde_json::json!({ "lora": [{ "id": 0, "scale": 1.0 }] })), Some(serde_json::json!(false))),
+            ("test-managed-think-2", false, None, None),
+            ("test-managed-think-3", true, Some(serde_json::json!({ "chat_template_kwargs": { "enable_thinking": true } })), Some(serde_json::json!(true))),
+        ] {
+            let server = FakeModelServer::start().await;
+            server.push(script::text(Dialect::OpenAiChat { include_usage: false }, &["네."]));
+            managed_http::register(kind, Arc::new(Live(server.base_url(), tools, body.clone())));
+            let http = Http::new(kind, &server).await;
+            let record = Runner::Http(HttpRunner {
+                id: "rnr_http".into(),
+                r#type: kind.into(),
+                name: "local".into(),
+                base_url: managed_http::PLACEHOLDER_BASE_URL.into(),
+                api_key: None,
+                models: vec![],
+                account: None,
+                socket: None,
+                served_model: None,
+                served_body: None,
+            });
+            runners::save(http.ctx.as_ref(), std::slice::from_ref(&record)).await.expect("the module's record");
+            http.ask("cmd_1", "안녕").await;
+            let sent = server.seen_at("/chat/completions");
+            assert_eq!(sent.len(), 1, "{kind}: {:?}", http.events());
+            let sent = &sent[0].body;
+            assert_eq!(sent["chat_template_kwargs"].get("enable_thinking").cloned(), thinking, "{kind}: {sent}");
+            if kind.ends_with('1') {
+                assert_eq!(sent["lora"], serde_json::json!([{ "id": 0, "scale": 1.0 }]), "{sent}");
+            }
+        }
+    }
+
     /// A conversation started with no model picked ("기본 모델") still names one in its request:
     /// the first the agent lists. Sent empty, a proxy answers `unknown provider for model`, which
     /// is what a user of one met. With no model listed either, nothing is sent and the turn says
