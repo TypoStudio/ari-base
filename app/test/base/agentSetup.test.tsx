@@ -305,8 +305,8 @@ describe('run only on my computer', () => {
     await screen.findByRole('progressbar', { name: 'AI 엔진 다운로드 중' })
     act(() => f.setLocalModel({ phase: { state: 'downloading', what: 'model', received: 2 * GIB, total: 5.1 * GIB } }))
     await screen.findByRole('progressbar', { name: 'AI 모델 다운로드 중: Gemma 4 E4B' }, poll)
-    await click('일시중지')
-    await screen.findByText('Gemma 4 E4B 다운로드를 2.1 GB / 5.5 GB 에서 일시중지했습니다. 이어서 다운로드하면 멈춘 곳부터 이어집니다.')
+    await click('일시정지')
+    await screen.findByText('Gemma 4 E4B 다운로드를 2.1 GB / 5.5 GB 에서 일시정지했습니다. 이어서 다운로드하면 멈춘 곳부터 이어집니다.')
     expect(screen.getByRole('button', { name: '이어서 다운로드' })).toBeTruthy()
   })
 

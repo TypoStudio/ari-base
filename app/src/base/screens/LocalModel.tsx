@@ -317,7 +317,7 @@ export function LocalModel({ api, onChanged }: { api: AppApi; onChanged?: () => 
         <>
           <Text type="supporting">
             {w('추천은 이 컴퓨터에서 무리 없이 돌아가는 가장 큰 모델입니다. 잘 모르겠으면 추천 모델을 선택하십시오.', 'The recommended one is the largest that runs comfortably on this computer. If you are not sure, pick it.')}
-            {` ${w('다운로드에는 디스크 공간과 몇 분이 걸립니다. 도중에 일시중지했다가 나중에 이어서 다운로드할 수 있고, 앱을 껐다 켜도 이어집니다.', 'Downloading takes disk space and a few minutes. You can pause it and continue later, even after quitting the app.')}`}
+            {` ${w('다운로드에는 디스크 공간과 몇 분이 걸립니다. 도중에 일시정지했다가 나중에 이어서 다운로드할 수 있고, 앱을 껐다 켜도 이어집니다.', 'Downloading takes disk space and a few minutes. You can pause it and continue later, even after quitting the app.')}`}
             {v.freeDiskBytes != null && ` ${w('남은 디스크', 'Free disk')}: ${gb(v.freeDiskBytes)}`}
           </Text>
           <div className="aui-list">
@@ -533,7 +533,7 @@ export function LocalModel({ api, onChanged }: { api: AppApi; onChanged?: () => 
                     {rate != null && ` · ${mbps(rate)}`}
                   </Text>
                   <Button
-                    label={w('일시중지', 'Pause')}
+                    label={w('일시정지', 'Pause')}
                     icon={<Icon icon={Pause} />}
                     size="sm" style={SMALL}
                     onClick={() => void apply(api.localModelCancel)}
@@ -547,7 +547,7 @@ export function LocalModel({ api, onChanged }: { api: AppApi; onChanged?: () => 
                 {progress(paused.received, paused.total)}
                 <div className="lm-block-foot">
                   <Text role="status" type="supporting">
-                    {w('다운로드를 일시중지했습니다', 'Download paused')} · {w(`${gb(paused.received)} / ${gb(paused.total)} 다운로드됨`, `${gb(paused.received)} / ${gb(paused.total)} received`)}
+                    {w('다운로드를 일시정지했습니다', 'Download paused')} · {w(`${gb(paused.received)} / ${gb(paused.total)} 다운로드됨`, `${gb(paused.received)} / ${gb(paused.total)} received`)}
                   </Text>
                   <div className="actions">
                     <Button
@@ -711,7 +711,7 @@ export function LocalModel({ api, onChanged }: { api: AppApi; onChanged?: () => 
       <AlertDialog
         isOpen={discarding}
         onOpenChange={setDiscarding}
-        title={w('일시중지한 다운로드를 삭제하시겠습니까?', 'Discard the paused download?')}
+        title={w('일시정지한 다운로드를 삭제하시겠습니까?', 'Discard the paused download?')}
         description={w(
           '지금까지 다운로드한 부분을 삭제해 디스크 공간을 비웁니다. 다음에 다운로드하면 처음부터 다시 다운로드합니다.',
           'What was received so far is deleted, which frees the disk space. Next time, the download starts over.',
@@ -727,7 +727,7 @@ export function LocalModel({ api, onChanged }: { api: AppApi; onChanged?: () => 
         isOpen={replacing != null}
         onOpenChange={(open) => !open && setReplacing(null)}
         title={w('다른 모델을 다운로드하시겠습니까?', 'Download another model?')}
-        description={w(`일시중지한 ${paused?.label ?? ''} 다운로드는 삭제됩니다.`, `The paused download of ${paused?.label ?? ''} is discarded.`)}
+        description={w(`일시정지한 ${paused?.label ?? ''} 다운로드는 삭제됩니다.`, `The paused download of ${paused?.label ?? ''} is discarded.`)}
         actionLabel={w('다운로드', 'Download')}
         cancelLabel={w('취소', 'Cancel')}
         onAction={() => {

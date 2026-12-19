@@ -329,7 +329,7 @@ function BuiltInModelCard({ api, action, otherBusy }: { api: AppApi; action: Ret
                 : '')}
           </Text>
           <div className="actions">
-            <Button label={w('일시중지', 'Pause')} icon={<Icon icon={Pause} />} isDisabled={disabled} onClick={() => apply(api.localModelCancel)} />
+            <Button label={w('일시정지', 'Pause')} icon={<Icon icon={Pause} />} isDisabled={disabled} onClick={() => apply(api.localModelCancel)} />
           </div>
         </div>
       )
@@ -364,7 +364,7 @@ function BuiltInModelCard({ api, action, otherBusy }: { api: AppApi; action: Ret
           {failed}
           <Text role="status">
             {w(
-              `${paused.label} 다운로드를 ${gb(paused.received)} / ${gb(paused.total)} 에서 일시중지했습니다. 이어서 다운로드하면 멈춘 곳부터 이어집니다.`,
+              `${paused.label} 다운로드를 ${gb(paused.received)} / ${gb(paused.total)} 에서 일시정지했습니다. 이어서 다운로드하면 멈춘 곳부터 이어집니다.`,
               `The download of ${paused.label} stopped at ${gb(paused.received)} of ${gb(paused.total)}. Continuing picks up where it stopped.`,
             )}
           </Text>
@@ -452,7 +452,7 @@ function BuiltInModelCard({ api, action, otherBusy }: { api: AppApi; action: Ret
         </Text>
         <Text type="supporting">
           {w(
-            '다운로드 도중에 일시중지했다가 나중에 이어서 다운로드할 수 있고, 앱을 껐다 켜도 이어집니다.',
+            '다운로드 도중에 일시정지했다가 나중에 이어서 다운로드할 수 있고, 앱을 껐다 켜도 이어집니다.',
             'You can pause the download and continue it later, even after quitting the app.',
           )}
         </Text>
