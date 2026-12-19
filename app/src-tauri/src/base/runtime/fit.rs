@@ -7,7 +7,9 @@
 //! refused the same way. So the loop learns the window from the refusal (and how many tokens a byte
 //! of the request came to), and from then on sends each request cut to fit: what the model read
 //! earlier is shortened first, the newest results last. The kept history is never cut — only what
-//! one request carries.
+//! one request carries. Pictures a tool answered with are never in the messages: a request that
+//! carries them counts each as fixed room ([`picture_bytes`]), and goes without them when the
+//! messages do not fit beside them.
 
 use std::collections::HashMap;
 use std::sync::Mutex;
@@ -132,6 +134,16 @@ fn rate(tokens: u64, bytes: usize) -> u64 {
 /// The bytes a request spends on what is not cut: the system text and the tools offered.
 pub(crate) fn fixed_bytes(system: &str, tools: &[ToolSpec]) -> usize {
     system.len() + tools.iter().map(|t| t.name.as_str().len() + t.description.len() + t.input_schema.raw().to_string().len() + 40).sum::<usize>()
+}
+
+/// Tokens one tool picture is counted at: about what Claude reads a screen of 1568×1000 px as
+/// (width × height / 750); a local vision model reads one in fewer.
+const PICTURE_TOKENS: u64 = 2_000;
+
+/// The bytes `count` pictures are counted as, at `window`'s rate — so a request that carries a
+/// step's pictures (`ModelRequest::result_pictures`) leaves them room like fixed text.
+pub(crate) fn picture_bytes(count: usize, window: Window) -> usize {
+    (count as u64 * PICTURE_TOKENS * 1000 / window.per_kb.max(1)) as usize
 }
 
 /// The bytes `messages` come to as a request carries them, roughly.

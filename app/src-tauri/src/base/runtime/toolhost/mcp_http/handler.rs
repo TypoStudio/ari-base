@@ -208,7 +208,11 @@ pub(crate) async fn handle(
                 return invalid("Tool arguments must be an object");
             }
             let outcome = gate.call(name, arguments).await;
-            json!({"content":[{"type":"text", "text":outcome.text}], "isError":!outcome.ok})
+            // The text first, then each picture as MCP image content (base64, its media type
+            // as its bytes say — the gate checked them).
+            let mut content = vec![json!({"type":"text", "text":outcome.text})];
+            content.extend(outcome.pictures.iter().map(|p| json!({"type":"image", "data":p.data, "mimeType":p.media_type})));
+            json!({"content":content, "isError":!outcome.ok})
         }
         _ => {
             return error(

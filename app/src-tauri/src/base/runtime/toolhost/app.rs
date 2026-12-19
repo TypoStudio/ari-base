@@ -102,8 +102,8 @@ impl ToolHost for AppToolHost {
                 (tool.run)(&storage, caller, args)
             };
             Ok(match answer {
-                Ok(value) => ToolOutcome { ok: true, text: value.to_string(), truncated: false },
-                Err(why) => ToolOutcome { ok: false, text: why, truncated: false },
+                Ok(value) => ToolOutcome { ok: true, text: value.to_string(), truncated: false, pictures: Vec::new() },
+                Err(why) => ToolOutcome { ok: false, text: why, truncated: false, pictures: Vec::new() },
             })
         })
     }

@@ -389,6 +389,8 @@ async fn ask_http_with(
             .as_ref()
             .and_then(|a| a.max_output_tokens)
             .unwrap_or(super::toolhost::limits::DEFAULT_MAX_OUTPUT_TOKENS),
+        pictures: Vec::new(),
+        result_pictures: Vec::new(),
     };
     let cancel = Cancel::new();
     let reply = tokio::time::timeout(timeout, complete(http, &req, &cancel)).await;

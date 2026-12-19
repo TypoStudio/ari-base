@@ -40,8 +40,16 @@ pub(super) fn body(req: &ModelRequest) -> Value {
     if let Some(system) = req.system.as_deref().filter(|s| !s.is_empty()) {
         messages.push(json!({ "role": "system", "content": system }));
     }
-    for m in &req.messages {
+    let with_pictures = super::picture_message(&req.messages).filter(|_| !req.pictures.is_empty());
+    let with_result_pictures = super::result_picture_message(&req.messages).filter(|_| !req.result_pictures.is_empty());
+    for (i, m) in req.messages.iter().enumerate() {
         match m {
+            // Ollama takes a message's pictures as a list of bare base64 strings beside its text.
+            Message::User(text) if Some(i) == with_pictures => messages.push(json!({
+                "role": "user",
+                "content": text,
+                "images": req.pictures.iter().map(|p| p.data.as_str()).collect::<Vec<_>>(),
+            })),
             Message::User(text) => messages.push(json!({ "role": "user", "content": text })),
             Message::Assistant { text, calls } => {
                 let mut message = json!({ "role": "assistant", "content": text });
@@ -57,9 +65,17 @@ pub(super) fn body(req: &ModelRequest) -> Value {
                 }
                 messages.push(message);
             }
-            Message::ToolResults(results) => messages.extend(
-                results.iter().map(|r| json!({ "role": "tool", "tool_name": r.name, "content": r.flagged_text() })),
-            ),
+            Message::ToolResults(results) => {
+                messages.extend(results.iter().map(|r| json!({ "role": "tool", "tool_name": r.name, "content": r.flagged_text() })));
+                // The step's pictures follow the results as one user message under a fixed line.
+                if Some(i) == with_result_pictures {
+                    messages.push(json!({
+                        "role": "user",
+                        "content": super::RESULT_PICTURES_TEXT,
+                        "images": req.result_pictures.iter().map(|p| p.picture.data.as_str()).collect::<Vec<_>>(),
+                    }));
+                }
+            }
         }
     }
     let mut body = json!({

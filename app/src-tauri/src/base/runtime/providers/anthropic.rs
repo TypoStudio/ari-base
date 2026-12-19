@@ -51,7 +51,7 @@ pub(super) fn body(req: &ModelRequest) -> Value {
         "model": req.model,
         "max_tokens": req.max_output_tokens,
         "stream": true,
-        "messages": req.messages.iter().filter_map(message).collect::<Vec<_>>(),
+        "messages": messages(req),
     });
     if let Some(system) = req.system.as_deref().filter(|s| !s.is_empty()) {
         body["system"] = json!(system);
@@ -102,6 +102,47 @@ fn wire_id(id: &str) -> String {
     }
     let digest = Sha256::digest(id.as_bytes());
     format!("call_{}", digest[..16].iter().map(|b| format!("{b:02x}")).collect::<String>())
+}
+
+/// The request's messages, the turn's pictures as image blocks ahead of its prompt's text, and the
+/// newest step's tool pictures as image blocks inside their `tool_result`s, after the text.
+fn messages(req: &ModelRequest) -> Vec<Value> {
+    let with_pictures = super::picture_message(&req.messages).filter(|_| !req.pictures.is_empty());
+    let with_result_pictures = super::result_picture_message(&req.messages).filter(|_| !req.result_pictures.is_empty());
+    req.messages
+        .iter()
+        .enumerate()
+        .filter_map(|(i, m)| match m {
+            Message::User(text) if Some(i) == with_pictures => {
+                let mut content: Vec<Value> = req.pictures.iter().map(|p| p.anthropic_block()).collect();
+                content.push(json!({ "type": "text", "text": text }));
+                Some(json!({ "role": "user", "content": content }))
+            }
+            Message::ToolResults(_) if Some(i) == with_result_pictures => {
+                let mut message = message(m)?;
+                for block in message["content"].as_array_mut().into_iter().flatten() {
+                    let id = block["tool_use_id"].as_str().unwrap_or_default().to_string();
+                    let pictures: Vec<Value> = req
+                        .result_pictures
+                        .iter()
+                        .filter(|p| wire_id(&p.call_id) == id)
+                        .map(|p| p.picture.anthropic_block())
+                        .collect();
+                    if pictures.is_empty() {
+                        continue;
+                    }
+                    let mut content = match block.get("content").and_then(Value::as_str) {
+                        Some(text) => vec![json!({ "type": "text", "text": text })],
+                        None => Vec::new(),
+                    };
+                    content.extend(pictures);
+                    block["content"] = Value::Array(content);
+                }
+                Some(message)
+            }
+            m => message(m),
+        })
+        .collect()
 }
 
 /// One history entry as an Anthropic message; `None` for an assistant message with neither

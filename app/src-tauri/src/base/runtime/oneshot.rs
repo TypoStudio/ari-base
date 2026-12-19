@@ -741,6 +741,11 @@ impl RuntimeModelRunner {
             support = toolloop::tool_support(runner, model) => support,
             () = cancel.cancelled() => toolloop::ToolSupport::None,
         };
+        // Whether a tool's pictures go to this model: answered from the probe `tool_support` made.
+        let takes_pictures = tokio::select! {
+            takes = super::providers::capability::model_takes_pictures(runner, model) => takes,
+            () = cancel.cancelled() => false,
+        };
         let gate = self.tool_access();
         let history = toolloop::history::load(self.ctx.as_ref(), origin, conversation);
         // Plan §4.4: the workspace's `extraPrompt` and the conversation's `instructions`, after the
@@ -775,6 +780,8 @@ impl RuntimeModelRunner {
             system,
             max_output_tokens: toolloop::max_output_tokens(runner),
             offer_tools: support.offers(),
+            pictures: &[],
+            takes_pictures,
             window_key: &window_key,
             coding: folder.is_some(),
         };

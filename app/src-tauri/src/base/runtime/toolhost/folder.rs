@@ -303,7 +303,7 @@ impl ToolHost for FolderTools {
                 }
             };
             Ok(match answer {
-                Ok(text) => ToolOutcome { ok: true, text, truncated: false },
+                Ok(text) => ToolOutcome { ok: true, text, truncated: false, pictures: Vec::new() },
                 Err(why) => failed(&why),
             })
         })
@@ -311,7 +311,7 @@ impl ToolHost for FolderTools {
 }
 
 fn failed(why: &str) -> ToolOutcome {
-    ToolOutcome { ok: false, text: why.to_string(), truncated: false }
+    ToolOutcome { ok: false, text: why.to_string(), truncated: false, pictures: Vec::new() }
 }
 
 /// One of the five file tools, on a blocking thread. `Err` is a sentence for the model.

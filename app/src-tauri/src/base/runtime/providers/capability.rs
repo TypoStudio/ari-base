@@ -1,11 +1,14 @@
-//! Whether a local server's model was made for tools (plan P4 §2.2), asked of the server itself
-//! and remembered per `(runner, endpoint, model)` for the life of the process.
+//! Whether a local server's model was made for tools (plan P4 §2.2), and whether it sees pictures,
+//! asked of the server itself and remembered per `(runner, endpoint, model)` for the life of the
+//! process.
 //!
 //! - Ollama: `POST {root}/api/show { model }` → `capabilities` contains `"tools"`. Without it the
 //!   model is asked without tools — Ollama answers a tools request to such a model with a `400`.
+//!   Pictures: `"vision"`.
 //! - LM Studio: `GET {root}/api/v1/models` → the model's `capabilities.trained_for_tool_use`. A
 //!   model not trained for it gets no tools: LM Studio would otherwise inject a text format of its
-//!   own and turn `tool` messages into `user` ones, which rule 3 forbids.
+//!   own and turn `tool` messages into `user` ones, which rule 3 forbids. Pictures:
+//!   `capabilities.vision`.
 //!
 //! A probe that fails — the server down, an answer of another shape — is "no tools" for this turn
 //! and is not remembered, so the next turn asks again. Neither answer shape was confirmed against a
@@ -24,8 +27,15 @@ const PROBE_TIMEOUT: Duration = Duration::from_secs(5);
 /// What a probe reads of an answer.
 const PROBE_BYTES: usize = 1024 * 1024;
 
-fn cache() -> &'static Mutex<HashMap<(String, String, String), bool>> {
-    static CACHE: OnceLock<Mutex<HashMap<(String, String, String), bool>>> = OnceLock::new();
+/// What a probe found a model takes.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+struct Caps {
+    tools: bool,
+    pictures: bool,
+}
+
+fn cache() -> &'static Mutex<HashMap<(String, String, String), Caps>> {
+    static CACHE: OnceLock<Mutex<HashMap<(String, String, String), Caps>>> = OnceLock::new();
     CACHE.get_or_init(Default::default)
 }
 
@@ -37,8 +47,22 @@ fn root(base_url: &str) -> &str {
 
 /// Whether `model` on this Ollama or LM Studio runner takes tools. `false` for any other type.
 pub(crate) async fn model_takes_tools(runner: &HttpRunner, model: &str) -> bool {
+    caps(runner, model).await.tools
+}
+
+/// Whether `model` on this runner takes pictures as image input (`runtime::pictures`): every
+/// `anthropic` runner (each Claude model reads images); an Ollama or LM Studio model its server says
+/// sees them; no other type — an OpenAI-compatible server says nothing of it, and a model without
+/// vision answers an image with an error or ignores it.
+pub(crate) async fn model_takes_pictures(runner: &HttpRunner, model: &str) -> bool {
+    runner.r#type == "anthropic" || caps(runner, model).await.pictures
+}
+
+/// What `model` on an Ollama or LM Studio runner takes, asked once; nothing for any other type. A
+/// failed probe is nothing now and is not remembered.
+async fn caps(runner: &HttpRunner, model: &str) -> Caps {
     if model.trim().is_empty() || !matches!(runner.r#type.as_str(), "ollama" | "lmstudio") {
-        return false;
+        return Caps::default();
     }
     let key = (runner.id.clone(), runner.base_url.clone(), model.to_string());
     if let Some(known) = cache().lock().expect("capability cache").get(&key) {
@@ -49,11 +73,11 @@ pub(crate) async fn model_takes_tools(runner: &HttpRunner, model: &str) -> bool 
         _ => lmstudio(runner, model).await,
     };
     match answer {
-        Some(takes) => {
-            cache().lock().expect("capability cache").insert(key, takes);
-            takes
+        Some(caps) => {
+            cache().lock().expect("capability cache").insert(key, caps);
+            caps
         }
-        None => false,
+        None => Caps::default(),
     }
 }
 
@@ -80,17 +104,18 @@ fn client() -> Option<reqwest::Client> {
         .ok()
 }
 
-async fn ollama(runner: &HttpRunner, model: &str) -> Option<bool> {
+async fn ollama(runner: &HttpRunner, model: &str) -> Option<Caps> {
     let mut request = client()?.post(format!("{}/api/show", root(&runner.base_url))).json(&serde_json::json!({ "model": model }));
     if let Some(key) = runner.api_key.as_deref().filter(|k| !k.is_empty()) {
         request = request.bearer_auth(key);
     }
     let answer = fetch(request).await?;
     let capabilities = answer.get("capabilities")?.as_array()?;
-    Some(capabilities.iter().any(|c| c.as_str() == Some("tools")))
+    let has = |name: &str| capabilities.iter().any(|c| c.as_str() == Some(name));
+    Some(Caps { tools: has("tools"), pictures: has("vision") })
 }
 
-async fn lmstudio(runner: &HttpRunner, model: &str) -> Option<bool> {
+async fn lmstudio(runner: &HttpRunner, model: &str) -> Option<Caps> {
     let mut request = client()?.get(format!("{}/api/v1/models", root(&runner.base_url)));
     if let Some(key) = runner.api_key.as_deref().filter(|k| !k.is_empty()) {
         request = request.bearer_auth(key);
@@ -98,7 +123,8 @@ async fn lmstudio(runner: &HttpRunner, model: &str) -> Option<bool> {
     let answer = fetch(request).await?;
     let models = answer.get("models")?.as_array()?;
     let entry = models.iter().find(|m| m.get("key").and_then(Value::as_str) == Some(model))?;
-    Some(entry.get("capabilities").and_then(|c| c.get("trained_for_tool_use")).and_then(Value::as_bool) == Some(true))
+    let has = |name: &str| entry.get("capabilities").and_then(|c| c.get(name)).and_then(Value::as_bool) == Some(true);
+    Some(Caps { tools: has("trained_for_tool_use"), pictures: has("vision") })
 }
 
 #[cfg(test)]
@@ -150,6 +176,33 @@ mod tests {
         assert!(model_takes_tools(&lms, "qwen/qwen3-8b").await);
         assert!(!model_takes_tools(&lms, "google/gemma-3").await);
         assert!(!model_takes_tools(&lms, "not/listed").await);
+    }
+
+    /// Pictures: every Anthropic runner; an Ollama or LM Studio model its server says has vision;
+    /// no other type, and nothing for a model the server does not list.
+    #[tokio::test]
+    async fn pictures_go_to_a_model_that_sees_them() {
+        let server = FakeModelServer::start().await;
+        server.route("/api/show", Reply::status(200, r#"{"capabilities":["completion","vision"]}"#));
+        let ollama = runner("ollama", &server);
+        assert!(model_takes_pictures(&ollama, "gemma3:4b").await);
+        server.route("/api/show", Reply::status(200, r#"{"capabilities":["completion","tools"]}"#));
+        assert!(!model_takes_pictures(&ollama, "qwen3:4b").await);
+
+        let other = FakeModelServer::start().await;
+        other.route(
+            "/api/v1/models",
+            Reply::status(200, r#"{"models":[{"key":"google/gemma-3","capabilities":{"vision":true,"trained_for_tool_use":false}}]}"#),
+        );
+        let lms = runner("lmstudio", &other);
+        assert!(model_takes_pictures(&lms, "google/gemma-3").await);
+        assert!(!model_takes_tools(&lms, "google/gemma-3").await, "one probe answers both");
+        assert!(!model_takes_pictures(&lms, "not/listed").await);
+
+        assert!(model_takes_pictures(&runner("anthropic", &other), "").await, "no probe for Claude");
+        assert!(!model_takes_pictures(&runner("llamacpp", &other), "m").await);
+        assert!(!model_takes_pictures(&runner("openai-compat", &other), "m").await);
+        assert_eq!(other.seen_at("/api/v1/models").len(), 2, "the listed model once, the unlisted one");
     }
 
     /// A failed probe is "no tools" now and is asked again next time; another runner type is never

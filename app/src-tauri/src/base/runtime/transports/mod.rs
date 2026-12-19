@@ -134,6 +134,8 @@ async fn http_once(
         tools: Vec::new(),
         choice: ToolChoice::Auto,
         max_output_tokens: crate::runtime::toolloop::max_output_tokens(runner),
+        pictures: Vec::new(),
+        result_pictures: Vec::new(),
     };
     // The flag this entry point is handed, as the turn's `Cancel`.
     let turn_cancel = crate::runtime::cancel::Cancel::new();

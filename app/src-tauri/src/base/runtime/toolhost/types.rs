@@ -110,11 +110,23 @@ impl ToolSpec {
 }
 
 /// What the model reads back from a call — every refusal of the gate is one of these too.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct ToolOutcome {
     pub ok: bool,
     pub text: String,
     pub truncated: bool,
+    /// Pictures that go with the text — a screen the tool drew, say. None by default. A host makes
+    /// each with [`crate::runtime::pictures::tool_picture`]; the gate checks them again from their
+    /// bytes and keeps at most two (`pictures::bound_tool_pictures`). Each path writes them in its own
+    /// form, and no stored history keeps them (developer guide §6.2, "Pictures in a tool result").
+    pub pictures: Vec<crate::runtime::pictures::Picture>,
+}
+
+impl ToolOutcome {
+    /// A result of text alone.
+    pub fn plain(ok: bool, text: impl Into<String>) -> Self {
+        ToolOutcome { ok, text: text.into(), truncated: false, pictures: Vec::new() }
+    }
 }
 
 /// What a write tool would change, as its host describes it before the call (`ToolHost::preview`):

@@ -495,6 +495,13 @@ fn add_note(storage: &Storage, _caller: &ToolCaller<'_>, args: Value) -> Result<
 - **A write tool tells the windows itself.** The base does not know what a tool changed: the tool calls the feature's own hook after a write (notes: `super::changed()`, which runs what `lib.rs` set with `notes::on_change` — `tell_app_windows(…, notes::CHANGED_EVENT)`). Leave the call out and the screen keeps showing the old data.
 - `tell_app_windows(app, except, event)` drops, without an error, an event name that is not lowercase ASCII letters and `-` (no digits, no `_`, no `:`).
 
+**Pictures in a tool result.** A result is text and, optionally, pictures: `ToolOutcome.pictures` (empty by default — `ToolOutcome::plain(ok, text)` makes a text-only one). An `AppTool` answers text; a host of your own (`ToolHost::call`) adds a picture with `runtime::pictures::tool_picture(&bytes)` — say, a screen it drew — and it reaches the model like this:
+
+- **Checked at the gate** (step 9, `pictures::bound_tool_pictures`): PNG or JPEG known by its bytes (a declared type is never read), at most 4,000 px a side and 4 MB, at most two per result. Anything else is left out, and a line in the result's text says what and why. Scale a screen down before answering (a 1,600 px wide picture is plenty).
+- **MCP runners** (Claude Code and the other CLIs, through `mcp_proxy`): the `tools/call` result's `content` is the text, then one `{type: "image", data, mimeType}` item per picture. What the CLI does with it is its own — Claude Code shows it to the model and keeps it in its own session history.
+- **HTTP runners** (the tool loop): only when the model sees pictures (`capability::model_takes_pictures` — every Anthropic runner; an Ollama or LM Studio model whose server says `vision`). Anthropic gets them as image blocks inside the `tool_result`; OpenAI-compatible servers and Ollama, whose tool message holds only text, get one user message after the results with a fixed line and the pictures (`image_url` data URLs, Ollama `images`). They go with the requests that answer that step only, and count against the context window as fixed room (`fit::picture_bytes`) — a request with no room for them goes without. A model that cannot see pictures gets none, and the result's text says one was left out.
+- **History**: no stored history holds a tool picture. The kept result has a line for each — `[Picture 1 of this result (PNG) is attached for the next reply only; …]` — so later requests and turns still know one was there. The conversation's tool-result event (what a page shows) carries the text alone.
+
 **`subject_chat` — the conversation id and work-folder key a subject keeps** (`feature.rs`; the sample's handler is `subject_chat` in `app/src-tauri/src/notes/mod.rs`).
 
 ```rust
