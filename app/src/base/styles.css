@@ -207,6 +207,26 @@ dialog .actions {
 .astryx-collapsible-content {
   padding-block-start: var(--spacing-2);
 }
+/* Licenses: one line each, all from the same left edge. A model's line opens its page, so it is a
+   button, but drawn as text that underlines on hover rather than as a centred full-width bar. */
+.license-list {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: var(--spacing-2);
+}
+.license-list > .license-link {
+  justify-content: flex-start;
+  height: auto;
+  min-height: 0;
+  padding: 0;
+  max-width: 100%;
+  line-height: var(--text-supporting-leading);
+  background-image: none;
+}
+.license-list > .license-link:hover {
+  text-decoration: underline;
+}
 /* One environment variable: its name, its value, and the button that removes it. */
 .env-row {
   display: grid;
