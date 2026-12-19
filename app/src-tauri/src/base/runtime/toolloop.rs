@@ -1447,7 +1447,7 @@ mod tests {
         assert_eq!(seen.text, "call:delete_everything{path:/}", "shown as it was");
         // In a code block — a call written there, or its arguments as JSON: not run, and the model
         // is told so, at most twice a turn.
-        for text in ["e.g.\n```\ncall:add_item{title:Milk}\n```", "Adding it.\n```json\n{\"title\": \"Milk\"}\n```"] {
+        for text in ["e.g.\n```\ncall:add_item{title:Milk}\n```", "Adding it.\n```json\n{\"title\": \"Milk\"}\n```", "```json\n// 1. add_item 호출\n{\n  \"title\": \"Milk\",\n  \"colour\": \"white\"\n}\n```"] {
             let mut fenced = rig().await;
             fenced.reads_written_calls = true;
             for _ in 0..3 {

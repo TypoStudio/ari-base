@@ -112,8 +112,9 @@ pub(crate) fn removed(text: &str, calls: &[Written]) -> String {
 
 /// The offered tool a code block in `text` stands for a call of — never run (an example is not a
 /// call), only named, so the model can be told that it ran nothing: a block holding `call:<name>{`
-/// or `<tool_call>` naming one, a JSON object `{"<name>": {…}}`, or a JSON object whose keys are one
-/// tool's own and hold every key it requires.
+/// or `<tool_call>` naming one, a JSON object `{"<name>": {…}}`, a JSON object under a `//` comment
+/// naming the tool, or a JSON object whose keys are one tool's own and hold every key it requires
+/// (`//` comment lines left out).
 pub(crate) fn fenced(text: &str, offered: &[ToolSpec]) -> Option<String> {
     let mut blocks = Vec::new();
     let mut open: Option<usize> = None;
@@ -142,7 +143,14 @@ pub(crate) fn fenced(text: &str, offered: &[ToolSpec]) -> Option<String> {
                 }
             }
         }
-        let Ok(Value::Object(object)) = serde_json::from_str::<Value>(block) else { continue };
+        // JSON with comments ("// 1. write_spec 호출"): the comment may name the tool.
+        let comment = |line: &str| line.trim_start().starts_with("//");
+        let named = block.lines().filter(|line| comment(line)).find_map(|line| offered.iter().find(|s| line.contains(s.name.as_str())));
+        let json: String = block.lines().filter(|line| !comment(line)).collect::<Vec<_>>().join("\n");
+        let Ok(Value::Object(object)) = serde_json::from_str::<Value>(&json) else { continue };
+        if let Some(spec) = named {
+            return Some(spec.name.as_str().to_string());
+        }
         if object.len() == 1 {
             let (key, value) = object.iter().next().expect("one");
             if value.is_object() {
