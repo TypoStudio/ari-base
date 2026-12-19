@@ -1063,6 +1063,7 @@ mod http {
                 socket: None,
                 served_model: None,
                 served_body: None,
+                ..Default::default()
             })],
         )
         .await
