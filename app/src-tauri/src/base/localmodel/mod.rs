@@ -1690,7 +1690,7 @@ mod tests {
             serde_json::json!({
                 "id": "gemma-4-e4b", "label": "Gemma 4 E4B", "bytes": 5_154_941_280u64, "minRamBytes": 16 * GIB,
                 "license": "Apache-2.0", "page": "https://huggingface.co/google/gemma-4-E4B-it-qat-q4_0-gguf",
-                "fits": true, "recommended": true,
+                "quant": "Q4_0", "fits": true, "recommended": true,
             })
         );
         assert_eq!(models.iter().filter(|m| m["fits"] == true).count(), 2);
@@ -2156,7 +2156,7 @@ mod tests {
             status["selected"],
             serde_json::json!({ "kind": "found", "id": alias, "label": "Some-Model-Q4_K_M", "bytes": before.0, "ctx": 8192,
                 "tools": "yes", "source": "picked", "missing": false, "engine": "llama", "server": "running", "failure": null,
-                "arch": null, "adapters": [], "removal": "found_file" })
+                "arch": null, "quant": "Q4_K_M", "adapters": [], "removal": "found_file" })
         );
         assert_eq!(status["added"], serde_json::json!([status["selected"]]));
         assert!(!status.to_string().contains(store.path().to_str().unwrap()), "no path in what a page reads");
