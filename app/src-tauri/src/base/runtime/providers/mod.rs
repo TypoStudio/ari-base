@@ -219,6 +219,11 @@ pub(crate) enum ModelError {
     Transport(String),
     /// The model sent nothing for [`limits::MODEL_SILENCE`].
     Silent,
+    /// The reply stopped at the output limit (`max_tokens`, `length`) with nothing the turn can
+    /// use whole: no call, or calls cut while being written (once asked again, cut again).
+    Cut,
+    /// The reply ended normally with no text and no call: nothing to show and nothing to run.
+    Empty,
     /// The turn's [`Cancel`] was set.
     Cancelled,
 }
@@ -240,6 +245,8 @@ impl ModelError {
             ModelError::Status { status, message } => format!("모델 서버가 요청을 거절했습니다 (HTTP {status}): {message}"),
             ModelError::Transport(kind) => format!("모델 서버에 연결하지 못했습니다 ({kind})."),
             ModelError::Silent => "모델이 제한 시간 안에 응답하지 않았습니다.".into(),
+            ModelError::Cut => "모델의 답이 길이 한도에 걸려 끊겼습니다. 다시 보내거나 문맥이 더 큰 모델을 선택해 주십시오.".into(),
+            ModelError::Empty => "모델이 빈 답을 보냈습니다. 다시 보내 주십시오.".into(),
             ModelError::Cancelled => "취소됨".into(),
         }
     }

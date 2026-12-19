@@ -12,7 +12,7 @@ use super::cancel::Cancel;
 use super::fit;
 use super::ids::ConversationId;
 use super::oneshot::ToolCallShown;
-use super::providers::{mint_id, ChatDialect, DeltaSink, Message, ModelError, ModelRequest, RawArguments, ToolCall, ToolChoice, ToolResult, Usage};
+use super::providers::{mint_id, ChatDialect, DeltaSink, Message, ModelError, ModelRequest, RawArguments, Stop, ToolCall, ToolChoice, ToolResult, Usage};
 use super::runners::HttpRunner;
 use super::toolhost::gate::ToolAccess;
 use super::toolhost::limits::{self, Refusal, TurnBudget, TurnClock};
@@ -120,6 +120,8 @@ pub(crate) async fn run(
     let mut clock = TurnClock::start(Instant::now());
     let mut usage = Usage::default();
     let mut step = 0u32;
+    // A step whose calls were cut by the output limit is asked once more, whole, per turn.
+    let mut asked_again_after_cut = false;
     loop {
         let closing = budget.begin_step().is_err();
         step += 1;
@@ -186,6 +188,32 @@ pub(crate) async fn run(
             }
         };
         usage += reply.usage;
+        // The output limit cut the reply. Calls it was writing may be half there: asked again once
+        // (nothing kept, nothing shown yet), then the turn fails rather than run or keep them. Cut
+        // with no call, the turn has nothing to go on with: what was shown is kept, and it fails —
+        // never "completed" with an answer the person never got whole.
+        if reply.stop == Stop::Length && !closing {
+            if !reply.calls.is_empty() && shown.is_empty() && !asked_again_after_cut {
+                asked_again_after_cut = true;
+                continue;
+            }
+            if !shown.is_empty() {
+                unsaved.push(Message::Assistant { text: shown, calls: Vec::new() });
+            }
+            if unsaved.iter().any(|m| !matches!(m, Message::User(_))) {
+                events.keep(&unsaved);
+            }
+            return LoopOutcome { end: LoopEnd::Failed { error: ModelError::Cut, step, tools_offered: false }, usage };
+        }
+        // Nothing at all — no text, no call, no refusal: a reply the person would read as the agent
+        // stopping without a word.
+        if reply.calls.is_empty() && reply.text.trim().is_empty() && reply.refusal.as_deref().is_none_or(|r| r.trim().is_empty()) && shown.trim().is_empty() {
+            if unsaved.iter().any(|m| !matches!(m, Message::User(_))) {
+                events.keep(&unsaved);
+            }
+            let error = if reply.stop == Stop::Length { ModelError::Cut } else { ModelError::Empty };
+            return LoopOutcome { end: LoopEnd::Failed { error, step, tools_offered: false }, usage };
+        }
         let text = match &reply.refusal {
             Some(refusal) if reply.text.trim().is_empty() => {
                 if !closing {
@@ -1122,6 +1150,65 @@ mod tests {
     /// Limits (§2.5). A model that never stops calling gets at most eight calls a step and
     /// twenty-four a turn — each call beyond answered, not dropped — and then one closing request
     /// that forbids tools; its text is the answer.
+    /// A reply the output limit cut never ends the turn as completed: cut with no call (empty or
+    /// with text), the turn fails with the plain sentence — the text shown kept; cut while writing
+    /// calls, the step is asked once more, and cut again it fails without running them. Each
+    /// dialect's own length signal.
+    #[tokio::test]
+    async fn a_reply_cut_by_the_output_limit_fails_the_turn() {
+        for dialect in ALL {
+            // Nothing at all, cut.
+            let rig = self::rig().await;
+            rig.server.push(script::cut(dialect, "", &[]));
+            let (outcome, seen) = rig.run(dialect, "make it", &Cancel::new()).await;
+            assert!(matches!(&outcome.end, LoopEnd::Failed { error: ModelError::Cut, .. }), "{dialect:?}: {:?}", outcome.end);
+            assert!(seen.text.is_empty());
+            assert!(ModelError::Cut.message().contains("길이 한도"));
+
+            // Text, then cut: shown and kept, and still a failure.
+            let rig = self::rig().await;
+            rig.server.push(script::cut(dialect, "Here is the start", &[]));
+            let (outcome, seen) = rig.run(dialect, "make it", &Cancel::new()).await;
+            assert!(matches!(&outcome.end, LoopEnd::Failed { error: ModelError::Cut, .. }), "{dialect:?}: {:?}", outcome.end);
+            assert_eq!(seen.text, "Here is the start");
+            assert!(seen.kept.iter().any(|m| matches!(m, Message::Assistant { text, .. } if text == "Here is the start")), "{:?}", seen.kept);
+
+            // Cut while writing a call: asked again; whole the second time, it runs.
+            let rig = self::rig().await;
+            rig.server.push(script::cut(dialect, "", &[("call_1", "list_items", "{}")]));
+            rig.server.push(script::calls(dialect, "", &[("call_2", "list_items", "{}")]));
+            rig.server.push(script::text(dialect, &["Done."]));
+            let (outcome, seen) = rig.run(dialect, "list", &Cancel::new()).await;
+            assert_eq!(outcome.end, LoopEnd::Completed, "{dialect:?}");
+            assert_eq!((rig.host.calls().len(), seen.text.as_str(), rig.bodies().len()), (1, "Done.", 3), "{dialect:?}");
+
+            // Cut twice: fails, nothing run.
+            let rig = self::rig().await;
+            rig.server.push(script::cut(dialect, "", &[("call_1", "list_items", "{}")]));
+            rig.server.push(script::cut(dialect, "", &[("call_2", "list_items", "{}")]));
+            let (outcome, _) = rig.run(dialect, "list", &Cancel::new()).await;
+            assert!(matches!(&outcome.end, LoopEnd::Failed { error: ModelError::Cut, .. }), "{dialect:?}: {:?}", outcome.end);
+            assert!(rig.host.calls().is_empty(), "{dialect:?}");
+        }
+    }
+
+    /// A reply with no text, no call and no refusal ends the turn as a failure the person reads,
+    /// never as a completed turn with nothing in it — after tool steps too.
+    #[tokio::test]
+    async fn an_empty_reply_fails_the_turn() {
+        for dialect in ALL {
+            let rig = rig().await;
+            rig.server.push(script::calls(dialect, "", &[("call_1", "list_items", "{}")]));
+            rig.server.push(script::text(dialect, &[]));
+            let (outcome, seen) = rig.run(dialect, "list", &Cancel::new()).await;
+            assert!(matches!(&outcome.end, LoopEnd::Failed { error: ModelError::Empty, .. }), "{dialect:?}: {:?}", outcome.end);
+            assert_eq!(rig.host.calls().len(), 1);
+            // The step that ran is kept: the call and its result.
+            assert!(seen.kept.iter().any(|m| matches!(m, Message::ToolResults(_))), "{dialect:?}: {:?}", seen.kept);
+            assert!(ModelError::Empty.message().contains("빈 답"));
+        }
+    }
+
     #[tokio::test]
     async fn a_turn_that_spends_its_budget_still_ends_with_an_answer() {
         let rig = rig().await;

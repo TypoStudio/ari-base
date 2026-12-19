@@ -299,7 +299,18 @@ pub mod script {
         reply(dialect, &pieces, calls)
     }
 
+    /// A reply the output limit cut: `text` (may be empty) and these calls, ending with the
+    /// dialect's length signal — Anthropic `max_tokens`, OpenAI `length`, Ollama `done_reason: length`.
+    pub fn cut(dialect: Dialect, text: &str, calls: &[(&str, &str, &str)]) -> Reply {
+        let pieces: Vec<&str> = if text.is_empty() { vec![] } else { vec![text] };
+        reply_ending(dialect, &pieces, calls, true)
+    }
+
     fn reply(dialect: Dialect, pieces: &[&str], calls: &[(&str, &str, &str)]) -> Reply {
+        reply_ending(dialect, pieces, calls, false)
+    }
+
+    fn reply_ending(dialect: Dialect, pieces: &[&str], calls: &[(&str, &str, &str)], cut: bool) -> Reply {
         match dialect {
             Dialect::Anthropic => {
                 let mut events = vec![json!({ "type": "message_start", "message": { "id": "msg_1", "type": "message", "role": "assistant",
@@ -325,7 +336,7 @@ pub mod script {
                     events.push(json!({ "type": "content_block_stop", "index": index }));
                     index += 1;
                 }
-                let reason = if calls.is_empty() { "end_turn" } else { "tool_use" };
+                let reason = if cut { "max_tokens" } else if calls.is_empty() { "end_turn" } else { "tool_use" };
                 events.push(json!({ "type": "message_delta", "delta": { "stop_reason": reason }, "usage": { "output_tokens": OUTPUT_TOKENS } }));
                 events.push(json!({ "type": "message_stop" }));
                 Reply::raw("text/event-stream", sse(&events))
@@ -343,7 +354,7 @@ pub mod script {
                     ));
                     chunks.push(openai_chunk(json!({ "tool_calls": [{ "index": i, "function": { "arguments": b } }] }), None));
                 }
-                let reason = if calls.is_empty() { "stop" } else { "tool_calls" };
+                let reason = if cut { "length" } else if calls.is_empty() { "stop" } else { "tool_calls" };
                 chunks.push(openai_chunk(json!({}), Some(reason)));
                 chunks.push(json!({ "id": "chatcmpl-1", "object": "chat.completion.chunk", "choices": [],
                     "usage": { "prompt_tokens": INPUT_TOKENS, "completion_tokens": OUTPUT_TOKENS, "total_tokens": INPUT_TOKENS + OUTPUT_TOKENS } }));
@@ -358,7 +369,7 @@ pub mod script {
                         "tool_calls": [{ "type": "function", "function": { "index": i, "name": name, "arguments": arguments } }] })));
                 }
                 lines.push(json!({ "model": "m", "created_at": "2026-11-18T09:00:01Z", "message": { "role": "assistant", "content": "" },
-                    "done": true, "done_reason": "stop", "prompt_eval_count": INPUT_TOKENS, "eval_count": OUTPUT_TOKENS }));
+                    "done": true, "done_reason": if cut { "length" } else { "stop" }, "prompt_eval_count": INPUT_TOKENS, "eval_count": OUTPUT_TOKENS }));
                 Reply::raw("application/x-ndjson", ndjson(&lines))
             }
         }
