@@ -377,8 +377,13 @@ pub(crate) async fn run(
             return LoopOutcome { end: LoopEnd::Failed { error: ModelError::Cut, step, tools_offered: false }, usage };
         }
         // Nothing at all — no text, no call, no refusal: a reply the person would read as the agent
-        // stopping without a word.
+        // stopping without a word. The built-in model's empty step is asked again, told to go on.
         if reply.calls.is_empty() && reply.text.trim().is_empty() && reply.refusal.as_deref().is_none_or(|r| r.trim().is_empty()) && shown.trim().is_empty() {
+            if may_retry && reply.stop != Stop::Length {
+                retried_steps += 1;
+                again = Some(Again::Empty);
+                continue;
+            }
             if unsaved.iter().any(|m| !matches!(m, Message::User(_))) {
                 events.keep(&unsaved);
             }
@@ -584,6 +589,8 @@ enum Again {
     Repeated,
     /// The server could not read the model's own tool call (`server_misread_the_reply`).
     Misread,
+    /// The reply held nothing: no text, no call.
+    Empty,
 }
 
 impl Again {
@@ -592,6 +599,7 @@ impl Again {
         match self {
             Again::Cut => Some("(platform) Your last reply was cut off at the output limit, and nothing of it was kept or run. Do this step again in smaller pieces: fewer records per call and shorter text."),
             Again::Repeated => Some("(platform) Your last reply kept repeating itself and was stopped; nothing of it was kept or run. Do not repeat it: go on with the next step."),
+            Again::Empty => Some("(platform) Your last reply was empty. Go on with the work: call the next tool, or tell the person in a sentence what you did."),
             // A fresh sample is all it needs.
             Again::Misread => None,
         }
@@ -1987,6 +1995,31 @@ mod tests {
             let bodies = rig.bodies();
             assert_eq!(bodies.len(), 2, "{dialect:?}");
             assert!(body_text(&bodies[1]).contains("kept repeating itself"), "{dialect:?}: {}", bodies[1]);
+        }
+    }
+
+    /// The built-in model's empty reply is asked once more, told to go on; another runner's fails
+    /// the turn at once, as before.
+    #[tokio::test]
+    async fn the_built_in_models_empty_step_is_asked_again() {
+        for dialect in ALL {
+            let mut rig = self::rig().await;
+            rig.retries_failed_steps = true;
+            rig.server.push(script::text(dialect, &[]));
+            rig.server.push(script::text(dialect, &["Done."]));
+            let (outcome, seen) = rig.run(dialect, "make it", &Cancel::new()).await;
+            assert_eq!(outcome.end, LoopEnd::Completed, "{dialect:?}");
+            assert_eq!(seen.text, "Done.", "{dialect:?}");
+            let bodies = rig.bodies();
+            assert_eq!(bodies.len(), 2, "{dialect:?}");
+            assert!(body_text(&bodies[1]).contains("reply was empty"), "{dialect:?}: {}", bodies[1]);
+
+            let rig = self::rig().await;
+            rig.server.push(script::text(dialect, &[]));
+            rig.server.push(script::text(dialect, &["(never asked)"]));
+            let (outcome, _) = rig.run(dialect, "make it", &Cancel::new()).await;
+            assert!(matches!(&outcome.end, LoopEnd::Failed { error: ModelError::Empty, .. }), "{dialect:?}: {:?}", outcome.end);
+            assert_eq!(rig.bodies().len(), 1, "{dialect:?}");
         }
     }
 
