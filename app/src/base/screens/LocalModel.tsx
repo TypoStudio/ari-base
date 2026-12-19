@@ -326,6 +326,7 @@ export function LocalModel({ api, onChanged }: { api: AppApi; onChanged?: () => 
                 key={m.id}
                 name={m.label}
                 badge={m.recommended && m.fits ? <Badge variant="blue" label={w('추천', 'Recommended')} /> : null}
+                hint={m.quant}
                 bytes={m.bytes}
                 remark={!m.fits && w('너무 큼', 'Too large')}
                 action={m.fits && getButton(m.id, m.recommended && added.length === 0)}
@@ -583,6 +584,7 @@ export function LocalModel({ api, onChanged }: { api: AppApi; onChanged?: () => 
                         <div className="aui-item-meta">
                           <span>{gb(a.bytes)}</span>
                           <span>{a.engine === 'mlx' ? `${sourceName(a.kind, a.source)} · MLX` : sourceName(a.kind, a.source)}</span>
+                          {quantText(a.quant, w) && <span>{quantText(a.quant, w)}</span>}
                         </div>
                         {a.missing && (
                           <Text role="status">
@@ -771,6 +773,17 @@ export function suitedFor(bytes: number, label: string, w: (ko: string, en: stri
   return /cod(e|er)/i.test(label) ? { ...tier, headline: `${tier.headline} · ${w('코드 작업용', 'for coding')}` } : tier
 }
 
+/**
+ * A quantisation as a row shows it: `Q4_K_M · 4비트`. A name that says no bits (`MLX`, `LoRA`,
+ * an unknown one) as it is; nothing for none.
+ */
+function quantText(quant: string | null | undefined, w: (ko: string, en: string) => string): string | null {
+  if (!quant || quant === 'LoRA' || quant === 'MLX' || quant === 'other') return null
+  const upper = quant.toUpperCase()
+  const bits = upper === 'MXFP4' ? 4 : upper === 'F32' ? 32 : upper === 'F16' || upper === 'BF16' ? 16 : Number(/^(?:UD-)?[IT]?Q([1-8])(?:_|$)/.exec(upper)?.[1] ?? NaN)
+  return Number.isFinite(bits) ? `${quant} · ${w(`${bits}비트`, `${bits}-bit`)}` : quant
+}
+
 /** One model in a list: a plain headline (the strong text) and sentence, then its name and size as quiet facts, and one action. */
 function Row({
   name,
@@ -786,7 +799,7 @@ function Row({
   name: string
   badge?: ReactNode
   byline?: string
-  /** Developer detail (the file's quantisation): only in the row's tooltip. */
+  /** The file's quantisation (`Q4_K_M`), shown with its bits. */
   hint?: string | null
   bytes: number
   remark?: ReactNode | false
@@ -796,11 +809,12 @@ function Row({
   detail?: string
 }) {
   const w = useWords()
+  const quant = quantText(hint, w)
   const suited = suitedFor(bytes, name, w)
   const headline = headlineOverride ?? suited.headline
   const detail = detailOverride ?? suited.detail
   return (
-    <div role="group" aria-label={name} title={hint ?? undefined} className={remark ? 'aui-item aui-item-dim' : 'aui-item'}>
+    <div role="group" aria-label={name} className={remark ? 'aui-item aui-item-dim' : 'aui-item'}>
       <div className="aui-item-main">
         <div className="aui-item-title">
           <Text weight="semibold">{remark ? name : headline}</Text>
@@ -813,6 +827,7 @@ function Row({
           <span>
             <span>{w('용량', 'Size')}</span> <span>{gb(bytes)}</span>
           </span>
+          {quant && <span>{quant}</span>}
         </div>
       </div>
       <div className="aui-item-side">
