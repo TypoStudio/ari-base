@@ -50,6 +50,10 @@ pub struct InMemoryRuntimeContext {
     /// What [`tool_host`](RuntimeContext::tool_host) answers, per origin (plan P4 §1.4). Empty: no
     /// origin has a host, as in the app with no standalone running.
     tool_hosts: Mutex<std::collections::HashMap<String, Arc<dyn crate::runtime::toolhost::ToolHost>>>,
+    /// What [`session_rule`](RuntimeContext::session_rule) answers, per origin. Empty: the default.
+    session_rules: Mutex<std::collections::HashMap<String, SessionRuleFn>>,
+    /// What [`attachment_text`](RuntimeContext::attachment_text) answers, per origin. Empty: none.
+    attachment_texts: Mutex<std::collections::HashMap<String, crate::feature::AttachmentText>>,
     /// What [`standalone_live`](RuntimeContext::standalone_live) answers yes for. Empty: no
     /// Standalone server is running, so a `standalone` origin is not the app's own (T2).
     live_standalone: Mutex<std::collections::HashSet<String>>,
@@ -57,6 +61,9 @@ pub struct InMemoryRuntimeContext {
     /// answers ended. Empty: every account a test names is connected.
     ended_accounts: Mutex<std::collections::HashSet<(String, String)>>,
 }
+
+/// A test's session rule: the context in, the rule out.
+pub type SessionRuleFn = Arc<dyn Fn(Option<&super::protocol::ConversationContext>) -> crate::feature::SessionRule + Send + Sync>;
 
 impl InMemoryRuntimeContext {
     /// A context with an open store.
@@ -93,6 +100,8 @@ impl InMemoryRuntimeContext {
             clock_offset_ms: AtomicI64::new(0),
             refuse_secrets: std::sync::atomic::AtomicBool::new(false),
             tool_hosts: Mutex::new(std::collections::HashMap::new()),
+            session_rules: Mutex::new(std::collections::HashMap::new()),
+            attachment_texts: Mutex::new(std::collections::HashMap::new()),
             live_standalone: Mutex::new(std::collections::HashSet::new()),
             ended_accounts: Mutex::new(std::collections::HashSet::new()),
         }
@@ -105,6 +114,26 @@ impl InMemoryRuntimeContext {
         match host {
             Some(host) => hosts.insert(deployment_id.to_string(), host),
             None => hosts.remove(deployment_id),
+        };
+    }
+
+    /// Scripts [`session_rule`](RuntimeContext::session_rule) for one origin; `None` puts it back to
+    /// the default.
+    pub fn set_session_rule(&self, deployment_id: &str, rule: Option<SessionRuleFn>) {
+        let mut rules = self.session_rules.lock().expect("session rules");
+        match rule {
+            Some(rule) => rules.insert(deployment_id.to_string(), rule),
+            None => rules.remove(deployment_id),
+        };
+    }
+
+    /// Scripts [`attachment_text`](RuntimeContext::attachment_text) for one origin; `None` takes it
+    /// away.
+    pub fn set_attachment_text(&self, deployment_id: &str, reader: Option<crate::feature::AttachmentText>) {
+        let mut readers = self.attachment_texts.lock().expect("attachment readers");
+        match reader {
+            Some(reader) => readers.insert(deployment_id.to_string(), reader),
+            None => readers.remove(deployment_id),
         };
     }
 
@@ -244,6 +273,15 @@ impl RuntimeContext for InMemoryRuntimeContext {
 
     fn tool_host(&self, deployment_id: &str) -> Option<Arc<dyn crate::runtime::toolhost::ToolHost>> {
         self.tool_hosts.lock().expect("tool hosts").get(deployment_id).cloned()
+    }
+
+    fn session_rule(&self, deployment_id: &str, context: Option<&super::protocol::ConversationContext>) -> crate::feature::SessionRule {
+        let rule = self.session_rules.lock().expect("session rules").get(deployment_id).cloned();
+        rule.map(|rule| rule(context)).unwrap_or_default()
+    }
+
+    fn attachment_text(&self, deployment_id: &str) -> Option<crate::feature::AttachmentText> {
+        self.attachment_texts.lock().expect("attachment readers").get(deployment_id).copied()
     }
 
     fn standalone_live(&self, deployment_id: &str) -> bool {

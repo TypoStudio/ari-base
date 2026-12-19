@@ -701,6 +701,8 @@ export interface ConversationDeltaEvent extends EventBase {
   turnId: string
   channel: string
   textDelta: string
+  /** A `user` question the app's own code sent: `textDelta` is the plain line shown for it. */
+  fromApp?: boolean
 }
 
 /**

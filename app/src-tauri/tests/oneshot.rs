@@ -1787,4 +1787,54 @@ mod unrestricted {
         assert!(server.wait_for_requests(3).await);
         assert_eq!(server.seen_at("/api/chat").len(), 2, "no request for a refused prompt");
     }
+
+    /// A PNG's signature and header, `w`×`h`: known as one by its bytes.
+    fn png(w: u32, h: u32) -> Vec<u8> {
+        let mut b = b"\x89PNG\r\n\x1a\n\0\0\0\x0dIHDR".to_vec();
+        b.extend_from_slice(&w.to_be_bytes());
+        b.extend_from_slice(&h.to_be_bytes());
+        b.extend_from_slice(&[8, 6, 0, 0, 0]);
+        b
+    }
+
+    /// A picture goes to an HTTP model that sees pictures as the dialect's image input (Ollama's
+    /// `images`), with a line naming it in the text and no path; a model that does not see them
+    /// refuses it before any request, with a sentence that says so.
+    #[tokio::test]
+    async fn an_http_model_that_sees_pictures_gets_them_and_another_refuses_them() {
+        use base64::Engine;
+        let picture = png(640, 480);
+
+        let server = FakeModelServer::start().await;
+        let h = core("https://one.example-http-picture.test", TrustKind::Standalone).await;
+        with_http_runner(&h, &server).await;
+        server.route("/api/show", Reply::status(200, r#"{"capabilities":["completion","vision"]}"#));
+        server.push(script::text(Dialect::Ollama, &["보입니다."]));
+        h.send("conversation.start", serde_json::json!({ "runnerId": "rnr_http", "model": "m", "mode": "" })).await.expect("start");
+        attach(&h, "att_eBDSuDrJ2V6vMAmsykyHJA", "화면.png", "image/png", &picture).await;
+        h.send("conversation.prompt", serde_json::json!({ "text": "무엇이 보여?", "attachmentIds": ["att_eBDSuDrJ2V6vMAmsykyHJA"] }))
+            .await
+            .expect("a picture is taken");
+        for _ in 0..500 {
+            if !server.seen_at("/api/chat").is_empty() { break; }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        let chat = server.seen_at("/api/chat");
+        assert_eq!(chat.len(), 1);
+        let prompt = chat[0].body["messages"].as_array().unwrap().iter().find(|m| m["role"] == "user").unwrap().clone();
+        assert_eq!(prompt["images"], serde_json::json!([base64::engine::general_purpose::STANDARD.encode(&picture)]));
+        assert_eq!(prompt["content"], "[첨부 그림 1: 화면.png]\n\n무엇이 보여?");
+        let data = h.ctx.dir().display().to_string();
+        assert!(!chat[0].body.to_string().contains(&data), "a local path reached the request");
+
+        // The same picture to a model its server says has no vision.
+        let blind = FakeModelServer::start().await;
+        let h = core("https://one.example-http-blind.test", TrustKind::Standalone).await;
+        with_http_runner(&h, &blind).await;
+        h.send("conversation.start", serde_json::json!({ "runnerId": "rnr_http", "model": "m", "mode": "" })).await.expect("start");
+        attach(&h, "att_eBDSuDrJ2V6vMAmsykyHJA", "화면.png", "image/png", &picture).await;
+        let refused = h.send("conversation.prompt", serde_json::json!({ "text": "무엇이 보여?", "attachmentIds": ["att_eBDSuDrJ2V6vMAmsykyHJA"] })).await;
+        assert_eq!(refused.unwrap_err(), "attachment_unsupported");
+        assert!(blind.seen_at("/api/chat").is_empty(), "no request for a refused prompt");
+    }
 }

@@ -106,6 +106,8 @@ pub struct ModelTurn {
     pub unrestricted_allowed: bool,
     /// [`PromptInput::stop_epoch`].
     pub stop_epoch: u64,
+    /// [`PromptInput::pictures`].
+    pub pictures: Vec<super::pictures::Picture>,
 }
 
 /// One tool call as a turn reports it — the app's own id, the host's tool name, the arguments as
@@ -211,6 +213,9 @@ pub struct PromptInput {
     /// The origin's stop epoch (`SessionStore::stop_epoch`) when the prompt was accepted. A
     /// 전체 작업 중단 after that and before the turn runs is seen as a changed epoch: nothing is sent.
     pub stop_epoch: u64,
+    /// The prompt's attached pictures (`runtime::pictures`), for an HTTP model that sees them.
+    /// Empty for every other turn.
+    pub pictures: Vec<super::pictures::Picture>,
 }
 
 impl Oneshot {
@@ -446,13 +451,27 @@ impl Oneshot {
             super::conversations::load_start(self.ctx.as_ref(), deployment_id, conversation_id)
                 .unwrap_or_default();
         let workspace_id = start.workspace();
+        // The folder the app's rule names for this conversation, if it names one.
+        let rule = match super::sessions::stored_rule(self.ctx.as_ref(), deployment_id, conversation_id) {
+            Ok(rule) => rule,
+            Err(e) => {
+                self.fail(deployment_id, conversation_id, &input.command_id, reject::STORAGE_UNAVAILABLE, &e.to_string());
+                return ("failed", None);
+            }
+        };
         // Derived now (S-29): a workspace that is unknown, rootless, foreign or no longer allowed —
         // or no workspace, for an origin the default folder is not for — fails the turn before the
         // model is asked anything.
-        let cwd = match super::sandbox::cwd_for(self.ctx.as_ref(), deployment_id, workspace_id.as_deref()).await {
+        let cwd = match &rule.folder {
+            Some(folder) => super::sandbox::rule_folder(self.ctx.as_ref(), folder).map_err(|message| (reject::RUNTIME, message)),
+            None => super::sandbox::cwd_for(self.ctx.as_ref(), deployment_id, workspace_id.as_deref())
+                .await
+                .map_err(|e| (e.code(), e.message())),
+        };
+        let cwd = match cwd {
             Ok(cwd) => cwd.display().to_string(),
-            Err(e) => {
-                self.fail(deployment_id, conversation_id, &input.command_id, e.code(), &e.message());
+            Err((code, message)) => {
+                self.fail(deployment_id, conversation_id, &input.command_id, code, &message);
                 return ("failed", None);
             }
         };
@@ -486,6 +505,7 @@ impl Oneshot {
                         effort: start.effort.clone(),
                         unrestricted_allowed: input.unrestricted_allowed,
                         stop_epoch: input.stop_epoch,
+                        pictures: input.pictures.clone(),
                     },
                     &out,
                     cancel,
@@ -615,6 +635,7 @@ impl TurnOutput for Recorder<'_> {
                 turn_id: self.turn_id.to_string(),
                 channel: "assistant".into(),
                 text_delta: text.to_string(),
+                from_app: false,
             }),
         );
     }
@@ -794,12 +815,15 @@ impl RuntimeModelRunner {
         // A conversation in a work folder the person chose, on a model that takes tools, works there
         // with the gate's folder tools (`toolhost::folder`): the coding budget, and a short guide
         // after the app's own parts. The folder is the one `answer` derived for this turn; the
-        // gate derives it again at every list and call. Never the app's default folder.
+        // gate derives it again at every list and call. Never the app's default folder, and never a
+        // conversation the app holds to its own tools (`SessionRule::app_tools_only`): the gate
+        // gives it no folder tools, so it gets neither the guide nor the coding budget.
+        let confined = super::sessions::stored_rule(self.ctx.as_ref(), origin, conversation).map_or(true, |rule| rule.app_tools_only);
         let folder = turn
             .workspace_id
             .as_ref()
             .and(turn.cwd.as_deref())
-            .filter(|_| support.offers())
+            .filter(|_| support.offers() && !confined)
             .map(std::path::Path::new);
         let mut system = system_text(parts.extra_prompt.as_deref(), parts.instructions.as_deref());
         if let Some(folder) = folder {
@@ -816,7 +840,7 @@ impl RuntimeModelRunner {
             system,
             max_output_tokens: toolloop::max_output_tokens(runner),
             offer_tools: support.offers(),
-            pictures: &[],
+            pictures: &turn.pictures,
             takes_pictures,
             window_key: &window_key,
             coding: folder.is_some(),
@@ -920,10 +944,12 @@ impl RuntimeModelRunner {
                 .cloned()
                 .unwrap_or_default()
         };
-        // Derived at this spawn (S-29), not taken from the turn.
-        let cwd = super::sandbox::cwd_for(self.ctx.as_ref(), &turn.deployment_id, turn.workspace_id.as_deref())
-            .await
-            .map_err(|e| e.message())?
+        // Derived at this spawn (S-29), not taken from the turn: the app's rule's folder, else the
+        // workspace's or the default.
+        let rule = super::sessions::stored_rule(self.ctx.as_ref(), &turn.deployment_id, &turn.conversation_id)
+            .map_err(|e| format!("대화의 실행 규칙을 읽지 못해 실행하지 않았습니다: {e}"))?;
+        let cwd = super::sandbox::conversation_cwd(self.ctx.as_ref(), &turn.deployment_id, turn.workspace_id.as_deref(), &rule)
+            .await?
             .display()
             .to_string();
         // The child's stdout and stderr go to files (`transports::cli`), in a directory of this
@@ -1163,8 +1189,19 @@ impl ModelRunner for RuntimeModelRunner {
                     let super::runners::Runner::Http(http) = &runner else { unreachable!("an HTTP run path") };
                     self.http_turn(&turn, http, out, cancel).await
                 }
-                // A CLI with no resident-session protocol runs one process per turn (RLY-5-102).
+                // A CLI with no resident-session protocol runs one process per turn (RLY-5-102) —
+                // never for a conversation the app holds to its own tools: such a CLI's tools cannot
+                // be shown removed (`sessions::confinable`). Asked at every turn: the runner may have
+                // been edited into a CLI since the start.
                 super::sessions::RunPath::OneShot(super::sessions::OneShotKind::Cli) => {
+                    let rule = super::sessions::stored_rule(self.ctx.as_ref(), &turn.deployment_id, &turn.conversation_id)
+                        .map_err(|e| TurnFailure::new(reject::STORAGE_UNAVAILABLE, format!("대화의 실행 규칙을 읽지 못해 실행하지 않았습니다: {e}")))?;
+                    if rule.app_tools_only {
+                        return Err(TurnFailure::new(
+                            reject::APP_TOOLS_ONLY_UNSUPPORTED,
+                            "이 대화는 앱의 도구만 쓸 수 있는데, 이 에이전트는 자기 도구를 끌 수 없습니다.",
+                        ));
+                    }
                     let runner = launch_form(&runner, turn.unrestricted_allowed)?;
                     let text = self.ask_once(&turn, &runner, out, cancel).await?;
                     out.delta(&text);

@@ -82,6 +82,7 @@ impl Rig {
             isolated: false,
             connect_mcp: Some(false),
             allow_skip_permissions: false,
+            conversation_id: None,
         }
     }
 
@@ -254,7 +255,7 @@ async fn a_one_shot_cli_gets_the_frame_on_stdin_and_never_in_argv() {
     ));
     for (n, text) in ["첫", "둘"].into_iter().enumerate() {
         oneshot
-            .prompt(ORIGIN, CONV, PromptInput { command_id: format!("cmd_{n}"), text: text.into(), unrestricted_allowed: true, stop_epoch: 0 })
+            .prompt(ORIGIN, CONV, PromptInput { command_id: format!("cmd_{n}"), text: text.into(), unrestricted_allowed: true, stop_epoch: 0, pictures: Vec::new() })
             .expect("accepted");
         assert!(oneshot.wait_for_idle(ORIGIN, CONV, Duration::from_secs(10)).await);
     }
@@ -365,7 +366,7 @@ async fn a_one_shot_turn_whose_instructions_cannot_be_read_spawns_nothing() {
         Arc::new(RuntimeModelRunner::new(rig.shared.clone(), rig.store.clone())) as Arc<dyn ModelRunner>,
     ));
     oneshot
-        .prompt(ORIGIN, CONV, PromptInput { command_id: "cmd_0".into(), text: "첫".into(), unrestricted_allowed: true, stop_epoch: 0 })
+        .prompt(ORIGIN, CONV, PromptInput { command_id: "cmd_0".into(), text: "첫".into(), unrestricted_allowed: true, stop_epoch: 0, pictures: Vec::new() })
         .expect("accepted");
     assert!(oneshot.wait_for_idle(ORIGIN, CONV, Duration::from_secs(10)).await);
     assert!(!argv.exists(), "the CLI was spawned without its instructions");

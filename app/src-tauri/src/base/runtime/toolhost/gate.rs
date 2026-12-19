@@ -6,9 +6,10 @@
 //!
 //! 1. the host the app resolves for the origin now ([`resolve`](super::resolve)); none → no tools;
 //! 2. rate and concurrency for the conversation: 60 calls a minute, 4 in flight, 4 open prompts;
-//! 3. the name is in the host's list (cached per origin for 30 s, refetched once on a miss) — or,
-//!    for the tool loop in a conversation with a chosen work folder, one of the [folder
-//!    tools](super::folder) the host does not list itself; steps 4–9 are then the same for it;
+//! 3. the name is in the host's list for this conversation (cached per `(origin, conversation)` for
+//!    30 s, refetched once on a miss) — or, for the tool loop in a conversation with a chosen work
+//!    folder that the app does not hold to its own tools (`SessionRule::app_tools_only`), one of the
+//!    [folder tools](super::folder) the host does not list itself; steps 4–9 are then the same for it;
 //! 4. the arguments are one JSON object, at most 64 KiB and 32 deep;
 //! 5. the arguments validate against the tool's schema — before any prompt, so a person is never
 //!    asked about a call that could not run;
@@ -16,9 +17,10 @@
 //!    [`Gate::Elevated`], so who may approve is `PermissionTable::decide`'s answer and nobody
 //!    else's (review §4.1: no second gate). Skipped ([`ToolGate::unasked`]) when the conversation's
 //!    mode is exactly `bypassPermissions` **and** this computer granted [`Elevation::Bypass`] (owner
-//!    question Q2) — and, for the folder tools' `edit_file` and `write_file` only, when it is an
-//!    edit-tier mode (`acceptEdits`) and this computer granted [`Elevation::Approve`]. In `plan`
-//!    the folder's writes are neither listed nor run (step 3 refuses them).
+//!    question Q2) and the app does not hold the conversation to its own tools — and, for the folder
+//!    tools' `edit_file` and `write_file` only, when it is an edit-tier mode (`acceptEdits`) and this
+//!    computer granted [`Elevation::Approve`]. In `plan` the folder's writes are neither listed nor
+//!    run (step 3 refuses them).
 //!    For [`EXTERNAL_ORIGIN`] — agents on this computer the app did not launch, which have no
 //!    conversation and no permission box — the question is this computer's confirmation window
 //!    instead (`approve_here`), never skipped;
@@ -68,6 +70,9 @@ use crate::runtime::SharedRuntime;
 
 /// How long a host's list is reused before it is asked again.
 const LIST_TTL: Duration = Duration::from_secs(30);
+/// The most conversations whose list is held at once. Lists expire after [`LIST_TTL`] and are
+/// dropped then; this caps what a burst of conversations within one TTL can hold.
+const LIST_ENTRIES: usize = 256;
 /// The window of the per-conversation call rate.
 const RATE_WINDOW: Duration = Duration::from_secs(60);
 /// The mode under which a write tool runs without a prompt — exactly this name, and only with a
@@ -86,9 +91,11 @@ pub struct ToolGate {
     ctx: SharedRuntime,
     elevations: Arc<Elevations>,
     permissions: PermissionTable,
-    /// Per origin: which host answered (held, so its address cannot be reused by another), when,
-    /// and what it listed.
-    lists: Mutex<HashMap<String, (Arc<dyn ToolHost>, Instant, Vec<ToolSpec>)>>,
+    /// Per `(origin, conversation)`: which host answered (held, so its address cannot be reused by
+    /// another), when, and what it listed. Per conversation because a host may offer each
+    /// conversation its own tools (`ToolHost::list` is given the caller): one list per origin would
+    /// offer a conversation another's tools and admit a call against them.
+    lists: Mutex<HashMap<(String, String), (Arc<dyn ToolHost>, Instant, Vec<ToolSpec>)>>,
     /// The calls waiting on a prompt, by the id sealed in the prompt's `internal_ref`, with the
     /// `(origin, conversation)` the prompt was raised in.
     waiting: Mutex<HashMap<String, Waiter>>,
@@ -364,7 +371,7 @@ impl ToolGate {
     /// now, after `tools` (the host's) and never in place of one: a name the host lists is the
     /// host's, said once in the log. Still capped at 64 in all. In plan mode, the reads only.
     async fn add_folder_tools(&self, caller: &ToolCaller<'_>, tools: &mut Vec<ToolSpec>) {
-        if caller.path != CallPath::Loop || self.folder.folder(caller).await.is_none() {
+        if caller.path != CallPath::Loop || self.confined(caller) || self.folder.folder(caller).await.is_none() {
             return;
         }
         // Plan mode offers the reads only: a model is not shown tools it may not use.
@@ -384,11 +391,19 @@ impl ToolGate {
         }
     }
 
+    /// Whether the app holds this conversation to its own tools (`SessionRule::app_tools_only` — a
+    /// conversation whose instructions someone else wrote): such a conversation never gets the folder tools, whatever its
+    /// start record names, and never runs a write unasked by its mode. Unreadable counts as held.
+    fn confined(&self, caller: &ToolCaller<'_>) -> bool {
+        crate::runtime::sessions::stored_rule(self.ctx.as_ref(), caller.origin, caller.conversation_id.as_str())
+            .map_or(true, |rule| rule.app_tools_only)
+    }
+
     /// Step 3 for a folder tool: its spec when `name` is one, the caller is the tool loop, the
     /// origin's host does not list that name (from its cached list — a folder call never makes the
     /// host list again), and the conversation has a usable work folder now.
     async fn folder_tool(&self, host: &Arc<dyn ToolHost>, caller: &ToolCaller<'_>, name: &str) -> Option<ToolSpec> {
-        if caller.path != CallPath::Loop || !folder::is_folder_tool(name) {
+        if caller.path != CallPath::Loop || !folder::is_folder_tool(name) || self.confined(caller) {
             return None;
         }
         if self.listed(host, caller, false).await.iter().any(|t| t.name.as_str() == name) {
@@ -398,13 +413,16 @@ impl ToolGate {
         folder::specs().into_iter().find(|t| t.name.as_str() == name)
     }
 
-    /// The host's list, from the cache when it is the same host and fresh, else asked now.
+    /// The host's list for this caller's conversation, from the cache when it is the same host and
+    /// fresh, else asked now. Entries past [`LIST_TTL`] are dropped whenever one is written, and at
+    /// most [`LIST_ENTRIES`] are held, so conversations that come and go leave nothing behind.
     async fn listed(&self, host: &Arc<dyn ToolHost>, caller: &ToolCaller<'_>, fresh: bool) -> Vec<ToolSpec> {
         let now = Instant::now();
+        let key = (caller.origin.to_string(), caller.conversation_id.to_string());
         if !fresh {
             let cached = self.lists.lock().ok().and_then(|lists| {
                 lists
-                    .get(caller.origin)
+                    .get(&key)
                     .filter(|(held, at, _)| Arc::ptr_eq(held, host) && now.saturating_duration_since(*at) < LIST_TTL)
                     .map(|(_, _, tools)| tools.clone())
             });
@@ -416,7 +434,14 @@ impl ToolGate {
             Ok(mut tools) => {
                 tools.truncate(limits::TOOLS_OFFERED);
                 if let Ok(mut lists) = self.lists.lock() {
-                    lists.insert(caller.origin.to_string(), (Arc::clone(host), now, tools.clone()));
+                    lists.retain(|_, (_, at, _)| now.saturating_duration_since(*at) < LIST_TTL);
+                    if lists.len() >= LIST_ENTRIES && !lists.contains_key(&key) {
+                        let oldest = lists.iter().min_by_key(|(_, (_, at, _))| *at).map(|(k, _)| k.clone());
+                        if let Some(oldest) = oldest {
+                            lists.remove(&oldest);
+                        }
+                    }
+                    lists.insert(key, (Arc::clone(host), now, tools.clone()));
                 }
                 tools
             }
@@ -455,7 +480,9 @@ impl ToolGate {
     /// modes do:
     ///
     /// - `bypassPermissions` with this computer's [`Elevation::Bypass`] for it (in its current
-    ///   folder): every write;
+    ///   folder), in a conversation the app does not hold to its own tools
+    ///   (`SessionRule::app_tools_only`: one whose instructions someone else wrote is asked about
+    ///   every write, whatever its mode says): every write;
     /// - an edit-tier mode (`acceptEdits`, `autoEdit` — [`permissions::mode_needs`] says
     ///   [`Elevation::Approve`]) with at least that: the folder tools' file edits only
     ///   ([`folder::edits_files`]). A command is not an edit, and neither is a host's write — a
@@ -466,6 +493,9 @@ impl ToolGate {
     /// start, another page got it through the confirmation window ([`permissions::elevation_of`]).
     async fn unasked(&self, caller: &ToolCaller<'_>, spec: &ToolSpec, folder_tool: bool) -> bool {
         let mode = self.mode(caller);
+        if self.confined(caller) {
+            return false;
+        }
         let needs = if mode == BYPASS_MODE {
             Elevation::Bypass
         } else if folder_tool && folder::edits_files(spec.name.as_str()) && permissions::mode_needs(&mode) == Elevation::Approve {
@@ -1417,6 +1447,82 @@ mod tests {
         assert!(!call.await.unwrap().ok);
     }
 
+    /// A host that offers each conversation one tool of its own, named after the conversation, and
+    /// records who called what.
+    #[derive(Default)]
+    struct PerConversation {
+        calls: std::sync::Mutex<Vec<(String, String)>>,
+    }
+
+    fn own_tool(conversation: &ConversationId) -> String {
+        let id = conversation.to_string();
+        format!("own_{}", &id[id.len() - 8..])
+    }
+
+    impl ToolHost for PerConversation {
+        fn list<'a>(&'a self, caller: &'a ToolCaller<'a>) -> futures::future::BoxFuture<'a, Result<Vec<ToolSpec>, super::ToolError>> {
+            let name = own_tool(caller.conversation_id);
+            Box::pin(async move { Ok(vec![FakeToolHost::tool(&name, false, json!({ "type": "object", "additionalProperties": false }))]) })
+        }
+
+        fn call<'a>(&'a self, _: &'a super::GateToken, caller: &'a ToolCaller<'a>, name: &'a ToolName, _: Value) -> futures::future::BoxFuture<'a, Result<ToolOutcome, super::ToolError>> {
+            self.calls.lock().unwrap().push((caller.conversation_id.to_string(), name.as_str().to_string()));
+            Box::pin(async { Ok(ToolOutcome { ok: true, text: "done".into(), truncated: false, pictures: Vec::new() }) })
+        }
+    }
+
+    fn fresh_conversation() -> ConversationId {
+        use base64::Engine as _;
+        use rand_core::RngCore as _;
+        let mut raw = [0u8; 16];
+        rand_core::OsRng.fill_bytes(&mut raw);
+        format!("conv_{}", base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(raw)).parse().expect("id")
+    }
+
+    /// The list is the conversation's, not the origin's: within one TTL, two conversations of one
+    /// origin each see only their own tools, and a call naming the other's is refused before it
+    /// reaches the host.
+    #[tokio::test]
+    async fn each_conversation_sees_and_calls_only_its_own_tools() {
+        let f = fixture(BUNDLED_ORIGIN, "default");
+        let host = Arc::new(PerConversation::default());
+        f.ctx.set_tool_host(BUNDLED_ORIGIN, Some(host.clone() as Arc<dyn ToolHost>));
+        let (a, b): (ConversationId, ConversationId) = (CONV.parse().unwrap(), fresh_conversation());
+        let caller_a = ToolCaller { origin: BUNDLED_ORIGIN, conversation_id: &a, turn_id: "", path: CallPath::Proxy, principal: None };
+        let caller_b = ToolCaller { conversation_id: &b, ..caller_a };
+        let names = |tools: Vec<ToolSpec>| tools.iter().map(|t| t.name.as_str().to_string()).collect::<Vec<_>>();
+        assert_eq!(names(f.gate.list(&caller_a).await), [own_tool(&a)]);
+        assert_eq!(names(f.gate.list(&caller_b).await), [own_tool(&b)], "not the list cached for the other");
+        assert!(f.gate.call(&caller_a, &own_tool(&a), json!({}), &Cancel::new()).await.ok);
+        for (caller, other) in [(&caller_a, own_tool(&b)), (&caller_b, own_tool(&a))] {
+            let refused = f.gate.call(caller, &other, json!({}), &Cancel::new()).await;
+            assert!(!refused.ok && refused.text.starts_with("Unknown tool:"), "{refused:?}");
+        }
+        assert!(f.gate.call(&caller_b, &own_tool(&b), json!({}), &Cancel::new()).await.ok);
+        assert_eq!(
+            *host.calls.lock().unwrap(),
+            [(a.to_string(), own_tool(&a)), (b.to_string(), own_tool(&b))],
+            "each call reached the host as its own conversation's, and nothing else did"
+        );
+    }
+
+    /// Conversations come and go: the cache holds at most `LIST_ENTRIES` of them.
+    #[tokio::test]
+    async fn the_list_cache_does_not_grow_past_its_bound() {
+        let f = fixture(BUNDLED_ORIGIN, "default");
+        f.ctx.set_tool_host(BUNDLED_ORIGIN, Some(Arc::new(PerConversation::default()) as Arc<dyn ToolHost>));
+        let mut last = None;
+        for _ in 0..LIST_ENTRIES + 40 {
+            let conversation = fresh_conversation();
+            let caller = ToolCaller { origin: BUNDLED_ORIGIN, conversation_id: &conversation, turn_id: "", path: CallPath::Loop, principal: None };
+            assert_eq!(f.gate.list(&caller).await.len(), 1);
+            last = Some(conversation);
+        }
+        assert_eq!(f.gate.lists.lock().unwrap().len(), LIST_ENTRIES);
+        let last = last.unwrap();
+        assert!(f.gate.lists.lock().unwrap().contains_key(&(BUNDLED_ORIGIN.to_string(), last.to_string())), "the newest is kept");
+    }
+
     /// The host that runs an approved call is the one the app gives the origin after the yes: one
     /// taken away or replaced while the prompt was open runs nothing.
     #[tokio::test]
@@ -1598,6 +1704,24 @@ mod tests {
         drop(dir);
         assert!(!names(&f, CallPath::Loop).await.iter().any(|n| n == "list_files"));
         assert!(!loop_call(&f, "list_files", json!({})).await.unwrap().ok);
+    }
+
+    /// A conversation the app holds to its own tools (`SessionRule::app_tools_only`) gets no folder tools, even with a work folder chosen: not listed, not run.
+    #[tokio::test]
+    async fn a_conversation_held_to_the_apps_tools_gets_no_folder_tools() {
+        let f = fixture(BUNDLED_ORIGIN, "default");
+        let (_dir, _root) = with_work_folder(&f).await;
+        f.ctx.set_session_rule(
+            BUNDLED_ORIGIN,
+            Some(Arc::new(|_| crate::feature::SessionRule { app_tools_only: true, ..Default::default() })),
+        );
+        assert_eq!(names(&f, CallPath::Loop).await, ["add_item", "list_items"], "the host's alone");
+        let out = loop_call(&f, "read_file", json!({ "path": "a.txt" })).await.unwrap();
+        assert!(out.text.starts_with("Unknown tool: read_file."), "{out:?}");
+        assert!(!out.text.contains("list_files"), "no folder tool is named as known: {out:?}");
+
+        f.ctx.set_session_rule(BUNDLED_ORIGIN, None);
+        assert!(names(&f, CallPath::Loop).await.iter().any(|n| n == "read_file"), "the same conversation unheld has them");
     }
 
     /// A folder tool that writes is held for approval like any other: nothing changes while the

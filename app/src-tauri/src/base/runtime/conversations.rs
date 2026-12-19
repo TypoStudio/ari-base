@@ -229,8 +229,11 @@ pub(crate) fn seal_start(
         .encrypt_blob(CONVERSATIONS_TABLE, "start_blob", &[deployment_id, conversation_id], &bytes)?)
 }
 
-/// Seals the page's `context` and `instructions` into `context_blob`, once, at the start. `NULL`
-/// when both are absent.
+/// Seals the page's `context` and `instructions` into `context_blob`, **once**, at the start: a
+/// blob is written even when both are absent, and only where none is stored yet, so a conversation
+/// whose context was stored refuses a second write — nothing after its start (a later
+/// `conversation.start`, any other command) can change what the app's session rule reads. A row from
+/// before this rule with no blob reads as "none", as before.
 pub fn save_context(
     ctx: &dyn RuntimeContext,
     deployment_id: &str,
@@ -238,29 +241,25 @@ pub fn save_context(
     start: &StartMeta,
 ) -> Result<(), RuntimeError> {
     let storage = ctx.storage()?;
-    let blob = if start.context.is_none() && start.instructions.is_none() {
-        None
-    } else {
-        let bytes = serde_json::to_vec(&ContextBlob {
-            context: start.context.clone(),
-            instructions: start.instructions.clone(),
-        })
-        .unwrap_or_else(|_| b"{}".to_vec());
-        Some(storage.encrypt_blob(
-            CONVERSATIONS_TABLE,
-            "context_blob",
-            &[deployment_id, conversation_id],
-            &bytes,
-        )?)
-    };
-    storage
+    let bytes = serde_json::to_vec(&ContextBlob {
+        context: start.context.clone(),
+        instructions: start.instructions.clone(),
+    })
+    .unwrap_or_else(|_| b"{}".to_vec());
+    let blob = storage.encrypt_blob(CONVERSATIONS_TABLE, "context_blob", &[deployment_id, conversation_id], &bytes)?;
+    let written = storage
         .conn()
         .execute(
             "UPDATE conversations SET context_blob = ?3
-              WHERE origin = ?1 AND conversation_id = ?2",
+              WHERE origin = ?1 AND conversation_id = ?2 AND context_blob IS NULL",
             rusqlite::params![deployment_id, conversation_id, blob],
         )
         .map_err(|e| storage_error("save conversation context", e))?;
+    if written != 1 {
+        return Err(RuntimeError::Storage(crate::storage::StorageError::Schema(
+            "the conversation's context is already stored, or the conversation does not exist".into(),
+        )));
+    }
     Ok(())
 }
 
@@ -296,6 +295,25 @@ fn read_start(
     strict: bool,
 ) -> Result<StartMeta, RuntimeError> {
     let storage = ctx.storage()?;
+    Ok(read_start_in(&storage, deployment_id, conversation_id, strict)?.unwrap_or_default())
+}
+
+/// [`load_start_strict`] on a store already open — for a tool host, which holds the store and not
+/// the context. `None` when there is no such conversation.
+pub fn load_start_strict_in(
+    storage: &crate::storage::Storage,
+    deployment_id: &str,
+    conversation_id: &str,
+) -> Result<Option<StartMeta>, RuntimeError> {
+    read_start_in(storage, deployment_id, conversation_id, true)
+}
+
+fn read_start_in(
+    storage: &crate::storage::Storage,
+    deployment_id: &str,
+    conversation_id: &str,
+    strict: bool,
+) -> Result<Option<StartMeta>, RuntimeError> {
     let blobs: Option<(Option<Vec<u8>>, Option<Vec<u8>>)> = storage
         .conn()
         .query_row(
@@ -307,7 +325,7 @@ fn read_start(
         .optional()
         .map_err(|e| storage_error("read conversation start", e))?;
     let Some((start_blob, context_blob)) = blobs else {
-        return Ok(StartMeta::default());
+        return Ok(None);
     };
     let unreadable = |column: &str| RuntimeError::Storage(crate::storage::StorageError::Schema(format!("conversation {column} not readable")));
     let open = |column: &str, blob: Option<Vec<u8>>| -> Result<Option<Vec<u8>>, RuntimeError> {
@@ -334,7 +352,7 @@ fn read_start(
         Some(Err(_)) if strict => return Err(unreadable("context_blob")),
         _ => {}
     }
-    Ok(start)
+    Ok(Some(start))
 }
 
 /// Records which CLI session is running this conversation.
@@ -1444,6 +1462,7 @@ mod tests {
             turn_id: "turn_1".into(),
             channel: "assistant".into(),
             text_delta: "이전 답변".into(),
+            from_app: false,
         }));
         record(InnerEvent::TurnEnded(TurnEnded {
             conversation_id: "conv_1".into(),
@@ -1490,6 +1509,7 @@ mod tests {
                 turn_id: turn.into(),
                 channel: channel.into(),
                 text_delta: text,
+                from_app: false,
             })
         };
         log.record(A, "conv_1", delta("turn_q", "user", "첫 질문".into()))
@@ -1557,7 +1577,7 @@ mod tests {
         let delta = |turn: &str, channel: &str, text: String| {
             InnerEvent::ConversationDelta(ConversationDelta {
                 conversation_id: "conv_1".into(), generation: 0, seq: 0, emitted_at_ms: 0,
-                turn_id: turn.into(), channel: channel.into(), text_delta: text,
+                turn_id: turn.into(), channel: channel.into(), text_delta: text, from_app: false,
             })
         };
         record(delta("cmd_q", "user", "할 일 남겨줘".into()));

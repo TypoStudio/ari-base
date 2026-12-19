@@ -258,6 +258,7 @@ fn prompt(
         expected_revision,
         text: "토큰 만료 시 재로그인 흐름을 정리해줘.".into(),
         attachment_ids: None,
+        shown: None,
         // RLY-3-6's optional tab id. These tests are about the core, not about a quick chat, and
         // an issue conversation's prompt never carries one.
     })

@@ -50,6 +50,7 @@ use crate::auth::{AlwaysActive, LeaseGate};
 use crate::transport::PausedDeployments;
 
 use super::context::RuntimeContext;
+use super::ids::ConversationId;
 use super::feature_protocol::{FeatureCommand, FeatureProtocol, FeatureRequest, IncomingCommand};
 use super::dedupe::{Begin, CommandResult, CommandToken, Dedupe, DedupeError, Duplicate, RecordedResult};
 use super::outbox::{EventLog, Recorded};
@@ -123,6 +124,15 @@ pub trait ScopeCheck: Send + Sync {
     ///
     /// The default — for a scope that records no accounts — is ownership alone.
     fn visible_to(&self, deployment_id: &str, conversation_id: &str, _browser_key_id: &str) -> bool {
+        self.owns_conversation(deployment_id, conversation_id)
+    }
+
+    /// Whether the app's own code (`Sender::App` — [`CommandCore::app_prompt`]) may drive
+    /// `conversation_id`. It has no browser key, so [`visible_to`](ScopeCheck::visible_to) would
+    /// answer "no one": it acts as the app's own account (`origins::LOCAL_ACCOUNT`), the one its
+    /// own screens and [`CommandCore::app_start`] record. The default — for a scope that records no
+    /// accounts — is ownership alone.
+    fn app_may_drive(&self, deployment_id: &str, conversation_id: &str) -> bool {
         self.owns_conversation(deployment_id, conversation_id)
     }
 }
@@ -246,6 +256,12 @@ impl ScopeCheck for RegistryScope {
                 .unwrap_or(false)
         })
     }
+
+    fn app_may_drive(&self, deployment_id: &str, conversation_id: &str) -> bool {
+        // An unreadable store answers "not yours", as everywhere here.
+        super::conversations::visible_to(self.ctx.as_ref(), deployment_id, conversation_id, super::origins::LOCAL_ACCOUNT)
+            .unwrap_or(false)
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -302,6 +318,13 @@ pub trait CommandBackend: Send + Sync {
     ) -> BackendFuture<'a, Option<String>> {
         Box::pin(async { None })
     }
+
+    /// Whether a turn of this conversation is under way now, as the runtime itself holds it — the
+    /// same fact that decides whether a prompt sent now starts one. `None` (the default) when the
+    /// backend cannot say; the core then reads the transcript.
+    fn turn_running<'a>(&'a self, _deployment_id: &'a str, _conversation_id: &'a str) -> BackendFuture<'a, Option<bool>> {
+        Box::pin(async { None })
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -330,6 +353,110 @@ impl CommandOutcome {
 
     pub fn is_accepted(&self) -> bool {
         matches!(self.response, InnerEvent::CommandAccepted(_))
+    }
+}
+
+/// Who sent a command into [`CommandCore::run_gated`]. Private on purpose: only this module can
+/// say [`Sender::App`], and only [`CommandCore::app_prompt`], [`CommandCore::app_start`] and
+/// [`CommandCore::app_interrupt`] do.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Sender {
+    /// A page, through the transport: its browser key is checked (§5 step 9).
+    Browser,
+    /// The app's own code ([`CommandCore::app_prompt`], [`CommandCore::app_start`]).
+    App,
+}
+
+/// The longest text [`CommandCore::app_prompt`] sends, in bytes: a page's prompt is held to the
+/// transport's body limit, of which the sealed frame takes a share; this is no more.
+pub const APP_PROMPT_MAX_BYTES: usize = crate::transport::DEFAULT_MAX_BODY_BYTES;
+
+/// The longest line [`CommandCore::app_prompt_shown`] shows for a turn, in bytes.
+pub const APP_PROMPT_SHOWN_MAX_BYTES: usize = 2 * 1024;
+
+/// `line` as a shown question: control characters but `\n` dropped, cut at a character boundary
+/// to [`APP_PROMPT_SHOWN_MAX_BYTES`].
+fn shown_line(line: &str) -> String {
+    let mut out = String::new();
+    for c in line.chars().filter(|c| *c == '\n' || !c.is_control()) {
+        if out.len() + c.len_utf8() > APP_PROMPT_SHOWN_MAX_BYTES {
+            break;
+        }
+        out.push(c);
+    }
+    out
+}
+
+/// A turn [`CommandCore::app_prompt`] sent.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AppPromptAccepted {
+    /// The prompt's `commandId`: what `command.accepted`, `command.completed` and the turn's
+    /// `turn.started.commandId` carry, and the `turnId` of the question in the history.
+    pub command_id: String,
+    /// The conversation's revision once it was accepted.
+    pub revision: u32,
+}
+
+/// Why [`CommandCore::app_prompt`] sent nothing.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum AppPromptError {
+    /// No such conversation of the app's own screens.
+    NoSuchConversation,
+    /// The conversation is working (a turn in flight, a prompt open). Nothing was recorded; the
+    /// caller may send the text again once the turn ends.
+    TurnRunning,
+    /// Refused as a page's prompt would have been (`command.rejected`'s code and message), or not
+    /// a prompt (empty or over [`APP_PROMPT_MAX_BYTES`]).
+    Refused { code: String, message: String },
+}
+
+/// What [`CommandCore::app_start`] starts: a conversation of the app's own screens, as a page's
+/// `conversation.start` would — on `runner_id`, `model` (empty: the runner's default) and the
+/// runner's default mode, in the app's default folder, with `title`, `context` and `instructions`.
+#[derive(Debug, Clone)]
+pub struct AppStart {
+    pub conversation_id: ConversationId,
+    pub runner_id: String,
+    pub model: String,
+    pub title: Option<String>,
+    pub context: Option<super::protocol::ConversationContext>,
+    pub instructions: Option<super::protocol::Instructions>,
+}
+
+/// [`CommandCore::app_start`] on the app's running core, as [`app_prompt`] is for a prompt.
+pub async fn app_start(app: &tauri::AppHandle, start: AppStart) -> Result<(), AppPromptError> {
+    use tauri::Manager as _;
+    let core = app
+        .try_state::<crate::transport::LocalTransportHandle>()
+        .and_then(|handle| handle.transport().core().cloned());
+    match core {
+        Some(core) => core.app_start(start).await,
+        None => Err(AppPromptError::Refused { code: reject::RUNTIME.to_string(), message: "the app's runtime is not up".to_string() }),
+    }
+}
+
+/// [`CommandCore::app_interrupt`] on the app's running core. Refused while the core is not up yet.
+pub async fn app_interrupt(app: &tauri::AppHandle, conversation_id: &ConversationId) -> Result<(), AppPromptError> {
+    use tauri::Manager as _;
+    let core = app
+        .try_state::<crate::transport::LocalTransportHandle>()
+        .and_then(|handle| handle.transport().core().cloned());
+    match core {
+        Some(core) => core.app_interrupt(conversation_id).await,
+        None => Err(AppPromptError::Refused { code: reject::RUNTIME.to_string(), message: "the app's runtime is not up".to_string() }),
+    }
+}
+
+/// [`CommandCore::app_prompt_shown`] on the app's running core — for the app's feature, which holds an
+/// [`AppHandle`](tauri::AppHandle). Refused while the core is not up yet.
+pub async fn app_prompt(app: &tauri::AppHandle, conversation_id: &ConversationId, text: String, shown: Option<String>) -> Result<AppPromptAccepted, AppPromptError> {
+    use tauri::Manager as _;
+    let core = app
+        .try_state::<crate::transport::LocalTransportHandle>()
+        .and_then(|handle| handle.transport().core().cloned());
+    match core {
+        Some(core) => core.app_prompt_shown(conversation_id, text, shown).await,
+        None => Err(AppPromptError::Refused { code: reject::RUNTIME.to_string(), message: "the app's runtime is not up".to_string() }),
     }
 }
 
@@ -559,7 +686,233 @@ impl CommandCore {
         meta: CommandMeta,
         token: CommandToken,
     ) -> CommandOutcome {
-        self.run_gated(deployment_id, inner.into(), meta, token).await
+        self.run_gated(deployment_id, inner.into(), meta, token, Sender::Browser).await
+    }
+
+    /// The app's own code sends a user turn into a conversation of its own screens, as a page's
+    /// `conversation.prompt` would — the app as a client of its own runtime. The same pipeline: the
+    /// command is de-duplicated, the conversation must exist and be the bundled origin's, the pause
+    /// and lease gates and the generation apply, the question is recorded in the history,
+    /// `command.accepted` precedes the turn (whose `turn.started.commandId` is this command's id),
+    /// and the backend refuses what it refuses for a page. Only one thing differs: there is no
+    /// browser key to check, because no browser sent it.
+    ///
+    /// That is not a principal a page can claim: [`Sender::App`] is private to this module, and
+    /// the transport reaches the core only through [`handle`](Self::handle) and
+    /// [`handle_prepared`](Self::handle_prepared), which always pass [`Sender::Browser`]. No command,
+    /// route or window reaches this method; it names no origin — always the app's own.
+    ///
+    /// Refused with [`AppPromptError::TurnRunning`] while the conversation is working (a turn in
+    /// flight or a prompt open); the caller may queue the text and send it once the turn ends.
+    pub async fn app_prompt(&self, conversation_id: &ConversationId, text: String) -> Result<AppPromptAccepted, AppPromptError> {
+        self.app_prompt_shown(conversation_id, text, None).await
+    }
+
+    /// [`app_prompt`](Self::app_prompt), with what the conversation shows and records as the
+    /// question in place of `text` (`shown`, which the runner never gets): a plain line for the
+    /// person where `text` is framed for the model. Its control characters but the line break go,
+    /// and it is cut to [`APP_PROMPT_SHOWN_MAX_BYTES`]; an empty one shows `text`.
+    pub async fn app_prompt_shown(&self, conversation_id: &ConversationId, text: String, shown: Option<String>) -> Result<AppPromptAccepted, AppPromptError> {
+        let shown = shown.map(|line| shown_line(&line)).filter(|line| !line.trim().is_empty());
+        let origin = super::origins::BUNDLED_ORIGIN;
+        let conversation = conversation_id.to_string();
+        let refused = |code: &str, message: String| AppPromptError::Refused { code: code.to_string(), message };
+        if text.trim().is_empty() || text.len() > APP_PROMPT_MAX_BYTES {
+            return Err(refused(reject::RUNTIME, format!("a prompt is 1 to {APP_PROMPT_MAX_BYTES} bytes of text")));
+        }
+        let row = match turns::read(self.ctx.as_ref(), origin, &conversation) {
+            Ok(Some(row)) => row,
+            Ok(None) => return Err(AppPromptError::NoSuchConversation),
+            Err(e) => return Err(refused(reject::STORAGE_UNAVAILABLE, e.to_string())),
+        };
+        let minted = |prefix: &str| {
+            use base64::Engine as _;
+            use rand_core::RngCore as _;
+            let mut raw = [0u8; 16];
+            rand_core::OsRng.fill_bytes(&mut raw);
+            format!("{prefix}_{}", base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(raw))
+        };
+        let (Ok(command_id), Ok(client_request_id)) =
+            (super::ids::CommandId::parse(&minted("cmd")), super::ids::RequestId::parse(&minted("req")))
+        else {
+            return Err(refused(reject::RUNTIME, "no command id".into()));
+        };
+        let inner = InnerCommand::ConversationPrompt(super::protocol::ConversationPrompt {
+            command_id: command_id.clone(),
+            client_request_id: client_request_id.clone(),
+            conversation_id: conversation_id.clone(),
+            generation: row.generation,
+            issued_at_ms: self.ctx.now_ms(),
+            expected_revision: None,
+            text,
+            attachment_ids: None,
+            shown,
+        });
+        let meta = CommandMeta { browser_key_id: String::new(), device_id: String::new(), local: true };
+        // Decided in the conversation's lane, which every prompt runs in: no other prompt can start a
+        // turn between this look and the backend's, so a turn that cannot start now is
+        // `TurnRunning` with nothing recorded — never a question recorded and then refused. The
+        // look is the runtime's own (`CommandBackend::turn_running`), not the transcript, which
+        // says a turn ended a moment before the runtime lets go of it.
+        let lane = self.lanes.lane(&LaneKey::new(origin, &conversation));
+        let decided = lane
+            .run(command_id.as_str(), || async {
+                if self.turn_running(origin, &conversation).await {
+                    return Err(AppPromptError::TurnRunning);
+                }
+                let token = match self.dedupe.begin(origin, command_id.as_str(), &conversation, client_request_id.as_str()) {
+                    Ok(Begin::Fresh(token)) => token,
+                    Ok(Begin::Duplicate(_)) => return Err(refused(reject::RUNTIME, "the minted command id was taken".into())),
+                    Err(e) => return Err(refused(reject::STORAGE_UNAVAILABLE, e.to_string())),
+                };
+                Ok(self.run_gated(origin, inner.into(), meta, token, Sender::App).await)
+            })
+            .await;
+        let outcome = match decided {
+            Turn::Ran(outcome) => outcome?,
+            // An interrupt or a stop came while this waited for the lane: nothing was recorded.
+            Turn::Preempted => return Err(refused(reject::PREEMPTED, "an interrupt or a stop came first; nothing was sent".into())),
+        };
+        match outcome.response {
+            InnerEvent::CommandCompleted(done) => Ok(AppPromptAccepted { command_id: command_id.to_string(), revision: done.revision }),
+            InnerEvent::CommandRejected(no) if no.code == reject::NO_CONVERSATION || no.code == reject::SCOPE => {
+                Err(AppPromptError::NoSuchConversation)
+            }
+            InnerEvent::CommandRejected(no) => Err(AppPromptError::Refused { code: no.code, message: no.message }),
+            other => Err(refused(reject::RUNTIME, format!("unexpected answer {}", other.type_name()))),
+        }
+    }
+
+    /// The app's own code starts a conversation of its own screens, as a page's `conversation.start`
+    /// would ([`AppStart`]) — so that it can then send the first turn itself ([`app_prompt`]).
+    /// The same pipeline as a page's start: de-duplicated, the bundled origin's only, a conversation
+    /// id this server has already refused (`scope`, as [`AppPromptError::Refused`]), the feature's
+    /// rule for its `context` applied (a held conversation on a runner that cannot be held is
+    /// refused), the runner's refusals. As with [`app_prompt`], no browser key is checked because
+    /// no browser sent it, and no command, route or window reaches this method.
+    pub async fn app_start(&self, start: AppStart) -> Result<(), AppPromptError> {
+        let origin = super::origins::BUNDLED_ORIGIN;
+        let conversation = start.conversation_id.to_string();
+        let refused = |code: &str, message: String| AppPromptError::Refused { code: code.to_string(), message };
+        let minted = |prefix: &str| {
+            use base64::Engine as _;
+            use rand_core::RngCore as _;
+            let mut raw = [0u8; 16];
+            rand_core::OsRng.fill_bytes(&mut raw);
+            format!("{prefix}_{}", base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(raw))
+        };
+        let mut command = serde_json::json!({
+            "type": "conversation.start",
+            "commandId": minted("cmd"),
+            "clientRequestId": minted("req"),
+            "conversationId": conversation,
+            "generation": 1,
+            "issuedAtMs": self.ctx.now_ms(),
+            "expectedRevision": null,
+            "runnerId": start.runner_id,
+            "model": start.model,
+            "mode": "",
+        });
+        if let Some(title) = &start.title {
+            command["title"] = serde_json::json!(title);
+        }
+        if let Some(context) = &start.context {
+            command["context"] = serde_json::json!(context);
+        }
+        if let Some(instructions) = &start.instructions {
+            command["instructions"] = serde_json::json!(instructions.as_str());
+        }
+        let inner: InnerCommand = serde_json::from_value(command).map_err(|e| refused(reject::RUNTIME, format!("not a start: {e}")))?;
+        let (command_id, client_request_id) = {
+            let c = inner.common();
+            (c.command_id.to_string(), c.client_request_id.to_string())
+        };
+        let meta = CommandMeta { browser_key_id: String::new(), device_id: String::new(), local: true };
+        let lane = self.lanes.lane(&LaneKey::new(origin, &conversation));
+        let decided = lane
+            .run(&command_id, || async {
+                let token = match self.dedupe.begin(origin, &command_id, &conversation, &client_request_id) {
+                    Ok(Begin::Fresh(token)) => token,
+                    Ok(Begin::Duplicate(_)) => return Err(refused(reject::RUNTIME, "the minted command id was taken".into())),
+                    Err(e) => return Err(refused(reject::STORAGE_UNAVAILABLE, e.to_string())),
+                };
+                Ok(self.run_gated(origin, inner.into(), meta, token, Sender::App).await)
+            })
+            .await;
+        let outcome = match decided {
+            Turn::Ran(outcome) => outcome?,
+            Turn::Preempted => return Err(refused(reject::PREEMPTED, "an interrupt or a stop came first; nothing was started".into())),
+        };
+        match outcome.response {
+            InnerEvent::CommandCompleted(_) | InnerEvent::CommandAccepted(_) => Ok(()),
+            InnerEvent::CommandRejected(no) => Err(AppPromptError::Refused { code: no.code, message: no.message }),
+            other => Err(refused(reject::RUNTIME, format!("unexpected answer {}", other.type_name()))),
+        }
+    }
+
+    /// The app's own code stops the turn running in a conversation of its own screens, as a page's
+    /// `conversation.interrupt` would — for a feature whose subject is gone (removed, its data
+    /// deleted) while its agent works on it. The bundled origin's only, through the same gate (step 9:
+    /// a conversation the origin owns); it pre-empts what is queued and takes no lane. `Ok` also when
+    /// no turn was running.
+    pub async fn app_interrupt(&self, conversation_id: &ConversationId) -> Result<(), AppPromptError> {
+        let origin = super::origins::BUNDLED_ORIGIN;
+        let conversation = conversation_id.to_string();
+        let refused = |code: &str, message: String| AppPromptError::Refused { code: code.to_string(), message };
+        let row = match turns::read(self.ctx.as_ref(), origin, &conversation) {
+            Ok(Some(row)) => row,
+            Ok(None) => return Err(AppPromptError::NoSuchConversation),
+            Err(e) => return Err(refused(reject::STORAGE_UNAVAILABLE, e.to_string())),
+        };
+        let minted = |prefix: &str| {
+            use base64::Engine as _;
+            use rand_core::RngCore as _;
+            let mut raw = [0u8; 16];
+            rand_core::OsRng.fill_bytes(&mut raw);
+            format!("{prefix}_{}", base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(raw))
+        };
+        let command = serde_json::json!({
+            "type": "conversation.interrupt",
+            "commandId": minted("cmd"),
+            "clientRequestId": minted("req"),
+            "conversationId": conversation,
+            "generation": row.generation,
+            "issuedAtMs": self.ctx.now_ms(),
+            "expectedRevision": null,
+            "turnId": minted("turn"),
+            "reason": "app",
+        });
+        let inner: InnerCommand = serde_json::from_value(command).map_err(|e| refused(reject::RUNTIME, format!("not an interrupt: {e}")))?;
+        let (command_id, client_request_id) = {
+            let c = inner.common();
+            (c.command_id.to_string(), c.client_request_id.to_string())
+        };
+        let token = match self.dedupe.begin(origin, &command_id, &conversation, &client_request_id) {
+            Ok(Begin::Fresh(token)) => token,
+            Ok(Begin::Duplicate(_)) => return Err(refused(reject::RUNTIME, "the minted command id was taken".into())),
+            Err(e) => return Err(refused(reject::STORAGE_UNAVAILABLE, e.to_string())),
+        };
+        let meta = CommandMeta { browser_key_id: String::new(), device_id: String::new(), local: true };
+        let outcome = self.run_gated(origin, inner.into(), meta, token, Sender::App).await;
+        match outcome.response {
+            InnerEvent::CommandCompleted(_) | InnerEvent::CommandAccepted(_) => Ok(()),
+            InnerEvent::CommandRejected(no) if no.code == reject::NO_CONVERSATION || no.code == reject::SCOPE => Err(AppPromptError::NoSuchConversation),
+            InnerEvent::CommandRejected(no) => Err(AppPromptError::Refused { code: no.code, message: no.message }),
+            other => Err(refused(reject::RUNTIME, format!("unexpected answer {}", other.type_name()))),
+        }
+    }
+
+    /// Whether the conversation is working now: what the runtime holds when it can say (a one-shot
+    /// turn's slot, a live child's state — a dead child's transcript can end mid-turn), else what
+    /// its transcript says — a turn under way or a prompt waiting for an answer.
+    async fn turn_running(&self, deployment_id: &str, conversation_id: &str) -> bool {
+        if let Some(running) = self.backend.turn_running(deployment_id, conversation_id).await {
+            return running;
+        }
+        matches!(
+            super::conversations::snapshot(&self.ctx, deployment_id, conversation_id),
+            Ok(Some((InnerEvent::ConversationSnapshot(snapshot), _))) if matches!(snapshot.state.as_str(), "running" | "awaiting_permission")
+        )
     }
 
     /// Everything after the pair is reserved. Split out so that every exit finishes the token.
@@ -572,6 +925,7 @@ impl CommandCore {
         inner: IncomingCommand,
         meta: CommandMeta,
         token: CommandToken,
+        sender: Sender,
     ) -> CommandOutcome {
         // RLY-5-6 — where design §9's 명령부터 첫 이벤트까지의 지연 starts. Monotonic, like every
         // other interval in this app: a wall-clock correction must not be able to produce a
@@ -596,11 +950,22 @@ impl CommandCore {
         // has is refused the same way: it would bypass the visibility check, and re-run the
         // conversation in another folder under an elevation granted for the first (P2 verify P-1).
         let is_start = matches!(inner.base(), Some(InnerCommand::ConversationStart(_)));
-        if !self.scope.browser_approved(deployment_id, &meta.browser_key_id)
+        // The app's own prompt and start have no browser key; they are held to their own origin's
+        // conversations by `app_prompt` / `app_start`, and by the ownership half below like any
+        // command (a start, to an id the origin does not have yet).
+        let approved = match sender {
+            Sender::App => deployment_id == super::origins::BUNDLED_ORIGIN && !control,
+            Sender::Browser => self.scope.browser_approved(deployment_id, &meta.browser_key_id),
+        };
+        if !approved
             || (is_start && self.scope.owns_conversation(deployment_id, &conversation_id))
             || (!control
                 && !is_start
-                && !self.scope.visible_to(deployment_id, &conversation_id, &meta.browser_key_id))
+                && !match sender {
+                    // The app's own sends carry no key: they act as the app's own account.
+                    Sender::App => self.scope.app_may_drive(deployment_id, &conversation_id),
+                    Sender::Browser => self.scope.visible_to(deployment_id, &conversation_id, &meta.browser_key_id),
+                })
         {
             return self
                 .finish(
@@ -900,20 +1265,40 @@ impl CommandCore {
                 },
                 &self.started_as(deployment_id, &meta.browser_key_id, start),
             );
-            if let Err(e) = created {
-                return self
-                    .finish(
-                        token,
-                        deployment_id,
-                        &conversation_id,
-                        CommandResult::rejected(reject::STORAGE_UNAVAILABLE, e.to_string())
-                            .retryable(true),
-                        &command_id,
-                        &client_request_id,
-                        current_revision,
-                        false,
-                    )
-                    .await;
+            match created {
+                Ok(true) => {}
+                // Another start of this id made the row first (two at once both passed the check
+                // above): only that one runs. Refused like a start of an existing conversation,
+                // and nothing of this one is stored or launched.
+                Ok(false) => {
+                    return self
+                        .finish(
+                            token,
+                            deployment_id,
+                            &conversation_id,
+                            CommandResult::rejected(reject::SCOPE, "이 대화에 대한 권한이 없습니다."),
+                            &command_id,
+                            &client_request_id,
+                            0,
+                            false,
+                        )
+                        .await;
+                }
+                Err(e) => {
+                    return self
+                        .finish(
+                            token,
+                            deployment_id,
+                            &conversation_id,
+                            CommandResult::rejected(reject::STORAGE_UNAVAILABLE, e.to_string())
+                                .retryable(true),
+                            &command_id,
+                            &client_request_id,
+                            current_revision,
+                            false,
+                        )
+                        .await;
+                }
             }
             self.scope
                 .remember_conversation(deployment_id, &conversation_id);
@@ -1073,6 +1458,7 @@ impl CommandCore {
                 &inner,
                 &meta.browser_key_id,
                 meta.local,
+                sender,
             )
             .await;
 
@@ -1137,6 +1523,12 @@ impl CommandCore {
         match inner {
             InnerCommand::ConversationStart(start) => {
                 let runner = super::runners::find(self.ctx.as_ref(), &start.runner_id).await.ok()?;
+                // A conversation the feature holds to the app's tools, on a runner that cannot be.
+                if self.ctx.session_rule(deployment_id, start.context.as_ref()).app_tools_only
+                    && !super::sessions::confinable(super::sessions::run_path_of(&runner))
+                {
+                    return Some((reject::APP_TOOLS_ONLY_UNSUPPORTED, "이 대화는 앱의 도구만 쓸 수 있는데, 이 에이전트는 자기 도구를 끌 수 없습니다.".to_string()));
+                }
                 let meta = super::conversations::StartMeta::of(start);
                 let instructions = super::instructions::parts_of(self.ctx.as_ref(), deployment_id, &meta).text();
                 (instructions.is_some() && super::sessions::refuses_instructions(&runner)).then(|| {
@@ -1145,6 +1537,15 @@ impl CommandCore {
                         "이 에이전트는 질문을 실행 인자로만 받아 대화 지시를 안전하게 전할 수 없습니다.".to_string(),
                     )
                 })
+            }
+            // A conversation held to the app's tools has no mode that asks nothing (its CLI refuses it
+            // under `--restricted`, and the gate keeps asking): refused before this computer is asked.
+            InnerCommand::ConversationSetMode(set)
+                if set.mode == BYPASS_MODE
+                    && super::sessions::stored_rule(self.ctx.as_ref(), deployment_id, conversation_id)
+                        .map_or(true, |rule| rule.app_tools_only) =>
+            {
+                Some((reject::APP_TOOLS_ONLY_UNSUPPORTED, "앱의 도구만 쓰는 대화는 묻지 않는 모드로 바꿀 수 없습니다.".to_string()))
             }
             InnerCommand::ConversationSetMode(set)
                 if row.is_some_and(|r| r.run_path == super::oneshot::RUN_PATH_ONESHOT) =>
@@ -1317,6 +1718,7 @@ impl CommandCore {
         browser_key_id: &str,
         // Whether the asker is a browser on this computer — see `CommandMeta::local`.
         local: bool,
+        sender: Sender,
     ) -> Executed {
         let inner = match inner {
             IncomingCommand::Base(base) => base,
@@ -1374,6 +1776,10 @@ impl CommandCore {
             return self.call_backend(deployment_id, inner, browser_key_id, local).await;
         }
 
+        // The app's prompt and start already hold their lane (`app_prompt`, `app_start`).
+        if sender == Sender::App {
+            return self.call_backend(deployment_id, inner, browser_key_id, local).await;
+        }
         let lane = self.lanes.lane(&LaneKey::new(deployment_id, &conversation_id));
         match lane
             .run(&command_id, || {
@@ -2131,6 +2537,7 @@ impl RuntimeBackend {
         };
         // The replacement child gets the conversation's instructions as the first one did (§4.4).
         let instructions = super::instructions::parts_of(self.ctx.as_ref(), deployment_id, &start).text();
+        // …and runs under the rule its stored context gives (`sessions` reads it).
         let session = super::sessions::start_with(
             &self.ctx,
             &self.sessions,
@@ -2149,6 +2556,7 @@ impl RuntimeBackend {
                 isolated: false,
                 connect_mcp: None,
                 allow_skip_permissions: elevation >= Elevation::Bypass,
+                conversation_id: Some(conversation_id.to_string()),
             },
             instructions,
         )
@@ -2525,6 +2933,11 @@ impl CommandBackend for RuntimeBackend {
                     // Plan §4.4: the workspace's `extraPrompt` and the page's `instructions`, applied
                     // by the path itself; refused where the only way in is an argument.
                     let instructions = super::instructions::parts_of(self.ctx.as_ref(), &deployment, &recorded).text();
+                    // The page's `context` and `instructions`, sealed in a column of their own and
+                    // written once (plan P3 §2.2) — before the launch, which asks the app's rule
+                    // about the stored context. A context that is not stored starts nothing.
+                    super::conversations::save_context(self.ctx.as_ref(), &deployment, &conversation, &recorded)
+                        .map_err(|e| format!("대화의 맥락을 저장하지 못했습니다: {e}"))?;
                     let started = super::sessions::start_conversation(
                             &self.ctx,
                             &self.sessions,
@@ -2542,6 +2955,8 @@ impl CommandBackend for RuntimeBackend {
                                 isolated: false,
                                 connect_mcp: None,
                                 allow_skip_permissions: elevation >= Elevation::Bypass,
+                                // Its stored context is what the app's rule is asked about.
+                                conversation_id: Some(conversation.clone()),
                             },
                             instructions,
                         )
@@ -2575,16 +2990,61 @@ impl CommandBackend for RuntimeBackend {
                     ) {
                         eprintln!("[relay] conversation start arguments not stored: {e}");
                     }
-                    // The page's `context` and `instructions`, sealed in a column of their own and
-                    // written once (plan P3 §2.2).
-                    if let Err(e) =
-                        super::conversations::save_context(self.ctx.as_ref(), &deployment, &conversation, &recorded)
-                    {
-                        eprintln!("[relay] conversation context not stored: {e}");
-                    }
                     Ok(serde_json::json!({ "state": if oneshot { "idle" } else { "running" } }))
                 }
                 InnerCommand::ConversationPrompt(prompt) => {
+                    // RLY-3-5. The browser names attachment **ids**; the runner opens **paths**.
+                    // This is the one place the two meet, and it is the same shape the desktop app
+                    // sent: the staged files are listed above the question so the CLI reads them
+                    // itself (`agentAskStore`'s "[첨부 파일 …]" block). No new `sessions` entry
+                    // point — `send_prompt` is the path a prompt takes, attachments or not.
+                    // Resolved before the one-shot branch so a one-shot conversation gets them too,
+                    // and before the question is written down, so a refused attachment leaves none.
+                    //
+                    // S-18: the stored files are sealed, so the paths are of plaintext copies made
+                    // for this turn alone (`attachments::materialize`), which go when it ends.
+                    let mut copies = None;
+                    // The attached pictures of a conversation that gets its attachments in the
+                    // message — image input, never a path (`runtime::pictures`).
+                    let mut pictures = Vec::new();
+                    let text = match prompt.attachment_ids.as_deref() {
+                        None | Some([]) => prompt.text.clone(),
+                        // Plan §3.2: an HTTP model cannot open a path — text goes into the message.
+                        // Nor can a conversation held to the app's tools: it has no file tool, and
+                        // is never told a path of this disk. A rule that cannot be read counts as
+                        // held. Read in memory either way (S-18).
+                        Some(ids) => {
+                            let http = http_oneshot(self.ctx.as_ref(), &deployment, &conversation).await;
+                            let held = !http
+                                && super::sessions::stored_rule(self.ctx.as_ref(), &deployment, &conversation)
+                                    .map_or(true, |rule| rule.app_tools_only);
+                            if http || held {
+                                let rows = super::attachments::rows_for(self.ctx.as_ref(), &deployment, &conversation, ids)
+                                    .map_err(attachment_rejection)?;
+                                let limit = if http { HTTP_ATTACHMENT_BYTES } else { HELD_ATTACHMENT_BYTES };
+                                // A held conversation is Claude Code over stream-json
+                                // (`sessions::confinable`), which takes image blocks; an HTTP model
+                                // only when its runner says it sees them — asked only once a
+                                // picture, or a refusal's sentence, needs the answer.
+                                let ctx = self.ctx.as_ref();
+                                let takes_pictures = async { !http || http_takes_pictures(ctx, &deployment, &conversation).await };
+                                let inlined = inline_attachments(ctx, &deployment, &prompt.text, &rows, limit, takes_pictures).await?;
+                                pictures = inlined.pictures;
+                                inlined.text
+                            } else {
+                                let made = super::attachments::materialize(
+                                    self.ctx.as_ref(),
+                                    &deployment,
+                                    &conversation,
+                                    ids,
+                                )
+                                .map_err(attachment_rejection)?;
+                                let text = with_attachments(&prompt.text, made.paths());
+                                copies = Some(made);
+                                text
+                            }
+                        }
+                    };
                     // The question, written down (RLY-5-61).
                     //
                     // Nothing recorded it before: `command.accepted` carries ids and a revision,
@@ -2607,42 +3067,15 @@ impl CommandBackend for RuntimeBackend {
                                 emitted_at_ms: 0,
                                 turn_id: command_id.clone(),
                                 channel: "user".into(),
-                                text_delta: prompt.text.clone(),
+                                // The app's own turn shows its plain line (`app_prompt_shown`), marked
+                                // as the app's; the runner gets `text` below all the same.
+                                text_delta: prompt.shown.clone().unwrap_or_else(|| prompt.text.clone()),
+                                from_app: prompt.shown.is_some(),
                             }),
                         )
                         .map_err(|e| e.to_string())?;
-                    self.title_from_question(&deployment, &conversation, &prompt.text);
-                    // RLY-3-5. The browser names attachment **ids**; the runner opens **paths**.
-                    // This is the one place the two meet, and it is the same shape the desktop app
-                    // sent: the staged files are listed above the question so the CLI reads them
-                    // itself (`agentAskStore`'s "[첨부 파일 …]" block). No new `sessions` entry
-                    // point — `send_prompt` is the path a prompt takes, attachments or not.
-                    // Resolved before the one-shot branch so a one-shot conversation gets them too.
-                    //
-                    // S-18: the stored files are sealed, so the paths are of plaintext copies made
-                    // for this turn alone (`attachments::materialize`), which go when it ends.
-                    let mut copies = None;
-                    let text = match prompt.attachment_ids.as_deref() {
-                        None | Some([]) => prompt.text.clone(),
-                        // Plan §3.2: an HTTP model cannot open a path — text goes into the message.
-                        Some(ids) if http_oneshot(self.ctx.as_ref(), &deployment, &conversation).await => {
-                            let rows = super::attachments::rows_for(self.ctx.as_ref(), &deployment, &conversation, ids)
-                                .map_err(attachment_rejection)?;
-                            inline_attachments(self.ctx.as_ref(), &deployment, &prompt.text, &rows)?
-                        }
-                        Some(ids) => {
-                            let made = super::attachments::materialize(
-                                self.ctx.as_ref(),
-                                &deployment,
-                                &conversation,
-                                ids,
-                            )
-                            .map_err(attachment_rejection)?;
-                            let text = with_attachments(&prompt.text, made.paths());
-                            copies = Some(made);
-                            text
-                        }
-                    };
+                    self.title_from_question(&deployment, &conversation, prompt.shown.as_deref().unwrap_or(&prompt.text));
+
                     // The feature's own turn, with the question as a runner should read it.
                     if let Some(feature) = claimed {
                         return feature
@@ -2675,6 +3108,7 @@ impl CommandBackend for RuntimeBackend {
                                 text,
                                 unrestricted_allowed,
                                 stop_epoch: self.sessions.stop_epoch(&deployment),
+                                pictures,
                             },
                             copies,
                         );
@@ -2688,12 +3122,13 @@ impl CommandBackend for RuntimeBackend {
                     let token = copies.map(|copies| {
                         super::attachments::hold(self.ctx.as_ref(), &deployment, &conversation, &id, copies)
                     });
-                    let sent = super::sessions::send_prompt(
+                    let sent = super::sessions::send_prompt_with(
                         self.ctx.as_ref(),
                         &self.sessions,
                         &deployment,
                         &id,
                         &text,
+                        &pictures,
                     )
                     .await;
                     if let (Err(_), Some(token)) = (&sent, token) {
@@ -3295,6 +3730,19 @@ impl CommandBackend for RuntimeBackend {
         })
     }
 
+    /// A one-shot conversation's slot in its coordinator (what refuses a second prompt), else its
+    /// live session's status.
+    fn turn_running<'a>(&'a self, deployment_id: &'a str, conversation_id: &'a str) -> BackendFuture<'a, Option<bool>> {
+        Box::pin(async move {
+            if let Ok(Some(oneshot)) = self.oneshot_for(deployment_id, conversation_id) {
+                return Some(oneshot.is_running(deployment_id, conversation_id));
+            }
+            let session_id = self.session_id(deployment_id, conversation_id).ok()?;
+            let session = self.sessions.get(deployment_id, &session_id).await?;
+            Some(matches!(session.status, super::sessions::SessionStatus::Running | super::sessions::SessionStatus::Starting))
+        })
+    }
+
     fn conversation_state<'a>(
         &'a self,
         deployment_id: &'a str,
@@ -3402,11 +3850,30 @@ async fn http_oneshot(ctx: &dyn RuntimeContext, deployment_id: &str, conversatio
     matches!(super::runners::find(ctx, &start.runner_id).await, Ok(super::runners::Runner::Http(_)))
 }
 
+/// Whether the model of this HTTP conversation takes pictures (`capability::model_takes_pictures`):
+/// its start's model, or the runner's first as the turn would pick.
+async fn http_takes_pictures(ctx: &dyn RuntimeContext, deployment_id: &str, conversation_id: &str) -> bool {
+    let start = super::conversations::load_start(ctx, deployment_id, conversation_id).unwrap_or_default();
+    let Ok(super::runners::Runner::Http(runner)) = super::runners::find(ctx, &start.runner_id).await else {
+        return false;
+    };
+    let model = match start.model.as_str() {
+        "" => runner.models.first().cloned().unwrap_or_default(),
+        named => named.to_string(),
+    };
+    super::providers::capability::model_takes_pictures(&runner, &model).await
+}
+
 /// What an HTTP conversation's attachments may add to one message, in all (plan P4 §3.2).
 pub const HTTP_ATTACHMENT_BYTES: u64 = 256 * 1024;
 
-/// The types an HTTP conversation takes as text. The bytes must also be UTF-8 without a NUL —
-/// the type is the page's word, the content is checked.
+/// What a conversation held to the app's tools (`SessionRule::app_tools_only`) may get written into
+/// one message from its attachments, in all: it has no file tool, so the text is all it gets. More
+/// than an HTTP model's, whose window is usually smaller.
+pub const HELD_ATTACHMENT_BYTES: u64 = 512 * 1024;
+
+/// The types taken as text. The bytes must also be UTF-8 without a NUL — the type is the page's
+/// word, the content is checked.
 const TEXT_TYPES: &[&str] = &[
     "application/json",
     "application/xml",
@@ -3417,39 +3884,175 @@ const TEXT_TYPES: &[&str] = &[
     "application/x-sh",
 ];
 
-/// The prompt an HTTP model receives with attachments (plan P4 §3.2): each text file written into
-/// the user message under its name, 256 KiB in all; any other file is `attachment_unsupported`,
-/// and nothing of where a file lies on this disk is sent.
-fn inline_attachments(
+/// What a conversation that cannot open a path gets of its attachments: the text of the message
+/// and the pictures that go with it.
+#[derive(Debug)]
+pub(crate) struct Inlined {
+    pub text: String,
+    pub pictures: Vec<super::pictures::Picture>,
+}
+
+/// The prompt a conversation that cannot open a path receives with attachments — an HTTP model's
+/// (plan P4 §3.2) and one held to the app's tools: each file's text written into the user message
+/// under its name, `limit` bytes of text in all; a picture (PNG, JPEG, GIF, WebP — known by its
+/// bytes) as image input when `takes_pictures`, with a line naming it above the question; anything
+/// else that is neither text nor a document the feature reads (`feature::AttachmentText`) is
+/// `attachment_unsupported`, and nothing of where a file lies on this disk is sent. Every file is
+/// opened in memory (S-18).
+///
+/// `takes_pictures` is awaited only when a picture or a refusal's sentence needs the answer — for an
+/// HTTP model it asks the server (`capability::model_takes_pictures`).
+async fn inline_attachments(
     ctx: &dyn RuntimeContext,
     deployment_id: &str,
     text: &str,
     rows: &[super::attachments::Attachment],
-) -> Result<String, String> {
+    limit: u64,
+    takes_pictures: impl std::future::Future<Output = bool>,
+) -> Result<Inlined, String> {
+    use super::pictures;
     let unsupported = |why: String| coded_rejection(reject::ATTACHMENT_UNSUPPORTED, &why);
-    let total: u64 = rows.iter().map(|r| r.size).sum();
-    if total > HTTP_ATTACHMENT_BYTES {
-        return Err(unsupported("HTTP 에이전트 대화의 첨부는 텍스트 파일 256 KiB 까지입니다.".to_string()));
+    let too_much = || {
+        unsupported(format!(
+            "첨부 파일의 글은 한 번에 모두 합쳐 {} KiB 까지 넣을 수 있습니다. 파일을 줄이거나 나눠서 보내세요.",
+            limit / 1024
+        ))
+    };
+    let reader = ctx.attachment_text(deployment_id);
+    // Plain text goes in as it is, so files larger than all that fits are refused before any is
+    // opened. A document's text can be far smaller than its file: it is measured once read. A
+    // picture is not text — what the page calls an image is left to its own limits.
+    let picture_typed = |r: &super::attachments::Attachment| r.mime.trim().to_ascii_lowercase().starts_with("image/");
+    if reader.is_none() && rows.iter().filter(|r| !picture_typed(r)).map(|r| r.size).sum::<u64>() > limit {
+        return Err(too_much());
     }
+    let mut takes_pictures = AskedOnce::new(takes_pictures);
     let mut out = String::new();
+    let mut lines = String::new();
+    let mut taken = Vec::new();
+    let mut used = 0u64;
+    let mut picture_bytes = 0u64;
     for row in rows {
-        let mime = row.mime.split(';').next().unwrap_or("").trim().to_ascii_lowercase();
-        let typed_as_text = mime.is_empty() || mime.starts_with("text/") || TEXT_TYPES.contains(&mime.as_str());
-        // Opened in memory (S-18): nothing of it is written in the clear for an HTTP model.
+        let name = one_line(&row.name, 120);
+        if picture_typed(row) && row.size > pictures::PICTURE_BYTES && takes_pictures.answer().await {
+            return Err(unsupported(pictures::too_big(&name)));
+        }
         let bytes = super::attachments::read_whole(ctx, deployment_id, row)
             .map_err(|_| coded_rejection(reject::ATTACHMENT_NOT_FOUND, "첨부 파일을 읽을 수 없습니다."))?;
-        if bytes.len() as u64 > HTTP_ATTACHMENT_BYTES {
-            return Err(unsupported("HTTP 에이전트 대화의 첨부는 텍스트 파일 256 KiB 까지입니다.".to_string()));
+        // What the bytes are decides, not the page's type.
+        if let Some(media_type) = pictures::sniff(&bytes) {
+            if !takes_pictures.answer().await {
+                return Err(unsupported(format!(
+                    "{name}: 이 대화의 에이전트는 그림을 볼 수 없습니다. 그림을 볼 수 있는 모델을 고르거나 그림 없이 보내세요."
+                )));
+            }
+            picture_bytes = picture_bytes.saturating_add(bytes.len() as u64);
+            if taken.len() >= pictures::PICTURES_PER_TURN || picture_bytes > pictures::PICTURES_BYTES {
+                return Err(unsupported(pictures::too_many()));
+            }
+            let picture = pictures::read(&name, media_type, &bytes).map_err(&unsupported)?;
+            lines.push_str(&picture.line(taken.len() + 1));
+            lines.push('\n');
+            taken.push(picture);
+            continue;
         }
-        let content = match String::from_utf8(bytes) {
-            Ok(content) if typed_as_text && !content.contains('\0') => content,
-            _ => return Err(unsupported(format!("HTTP 에이전트 대화에는 텍스트 파일만 첨부할 수 있습니다: {}", one_line(&row.name, 120)))),
+        let content = match attachment_as_text(reader.as_ref(), &row.name, &row.mime, bytes) {
+            Ok(content) => content,
+            Err(Unread::Kind) => {
+                let kinds = attachable_kinds(reader.as_ref(), takes_pictures.answer().await);
+                return Err(unsupported(format!("첨부할 수 없는 파일입니다: {name}. {kinds}")));
+            }
+            Err(Unread::Said(why)) => return Err(unsupported(format!("{name}: {why}"))),
         };
-        let name = one_line(&row.name, 120);
+        used = used.saturating_add(content.len() as u64);
+        if used > limit {
+            return Err(too_much());
+        }
         out.push_str(&format!("[첨부 파일: {name}]\n{content}\n[첨부 파일 끝: {name}]\n\n"));
     }
+    if !lines.is_empty() {
+        out.push_str(&lines);
+        out.push('\n');
+    }
     out.push_str(text);
-    Ok(out)
+    Ok(Inlined { text: out, pictures: taken })
+}
+
+/// A yes-or-no question awaited at most once, and only when its answer is first wanted.
+struct AskedOnce<F> {
+    ask: Option<F>,
+    known: Option<bool>,
+}
+
+impl<F: std::future::Future<Output = bool>> AskedOnce<F> {
+    fn new(ask: F) -> Self {
+        AskedOnce { ask: Some(ask), known: None }
+    }
+
+    async fn answer(&mut self) -> bool {
+        if let Some(answer) = self.known {
+            return answer;
+        }
+        let answer = match self.ask.take() {
+            Some(ask) => ask.await,
+            None => false,
+        };
+        self.known = Some(answer);
+        answer
+    }
+}
+
+/// Why an attachment was not taken as text.
+#[derive(Debug, PartialEq, Eq)]
+enum Unread {
+    /// Not a kind taken.
+    Kind,
+    /// The feature's reader takes the kind and could not read this file; its sentence.
+    Said(String),
+}
+
+/// One attachment's text: the feature's reader first (a document it reads), then the base's own
+/// rule — a text type (or none known) whose bytes are UTF-8 without a NUL.
+fn attachment_as_text(
+    reader: Option<&crate::feature::AttachmentText>,
+    name: &str,
+    mime: &str,
+    bytes: Vec<u8>,
+) -> Result<String, Unread> {
+    let mime = mime.split(';').next().unwrap_or("").trim().to_ascii_lowercase();
+    if let Some(reader) = reader {
+        match (reader.read)(name, &mime, &bytes) {
+            Ok(Some(text)) => return Ok(text),
+            Err(why) => return Err(Unread::Said(why)),
+            Ok(None) => {}
+        }
+    }
+    // No type, or the store's word for one it would not repeat (`application/octet-stream`): the
+    // content alone decides.
+    let typed_as_text = mime.is_empty()
+        || mime == "application/octet-stream"
+        || mime.starts_with("text/")
+        || TEXT_TYPES.contains(&mime.as_str());
+    match String::from_utf8(bytes) {
+        Ok(content) if typed_as_text && !content.contains('\0') => Ok(content),
+        _ => Err(Unread::Kind),
+    }
+}
+
+/// The kinds of file a conversation that gets its attachments in the message takes, as a sentence:
+/// the base's own, then the feature's reader's, then pictures when its model sees them.
+fn attachable_kinds(reader: Option<&crate::feature::AttachmentText>, takes_pictures: bool) -> String {
+    let mut kinds = vec!["텍스트", "마크다운"];
+    kinds.extend(reader.map_or(&[][..], |r| r.kinds).iter().copied());
+    let kinds = kinds.join("·");
+    if takes_pictures {
+        format!(
+            "이 대화에는 {kinds} 파일과 그림({}) 파일을 첨부할 수 있고, 소리 파일은 아직 넣을 수 없습니다.",
+            super::pictures::KINDS
+        )
+    } else {
+        format!("이 대화에는 {kinds} 파일만 첨부할 수 있습니다. 이 에이전트는 그림을 볼 수 없고, 소리 파일은 아직 넣을 수 없습니다.")
+    }
 }
 
 /// `SessionSettings` as §3.2 puts it on the wire.
@@ -3981,6 +4584,7 @@ mod tests {
             expected_revision,
             text: "hello".into(),
             attachment_ids: None,
+            shown: None,
         })
     }
 
@@ -4220,6 +4824,213 @@ mod tests {
         // `prompt` names generation 1: stale until the page takes the value above.
         let outcome = core.handle(A, prompt("cmd_1", None), meta()).await;
         assert_eq!(outcome.rejected_code(), Some(reject::STALE_GENERATION));
+    }
+
+    /// Uploads `bytes` as one finished attachment of conversation `CONV` and gives back its row.
+    async fn stored(ctx: &InMemoryRuntimeContext, id: &str, name: &str, mime: &str, bytes: &[u8]) -> crate::runtime::attachments::Attachment {
+        stored_in(ctx, CONV, id, name, mime, bytes).await
+    }
+
+    /// [`stored`] in another conversation — one holds at most `attachments::MAX_FILES`.
+    async fn stored_in(
+        ctx: &InMemoryRuntimeContext,
+        conversation: &str,
+        id: &str,
+        name: &str,
+        mime: &str,
+        bytes: &[u8],
+    ) -> crate::runtime::attachments::Attachment {
+        use base64::engine::general_purpose::URL_SAFE_NO_PAD;
+        use base64::Engine;
+        use sha2::Digest;
+        let digest = URL_SAFE_NO_PAD.encode(sha2::Sha256::digest(bytes));
+        let chunks: Vec<&[u8]> = bytes.chunks(200 * 1024).collect();
+        for (i, part) in chunks.iter().enumerate() {
+            let chunk = crate::runtime::attachments::PutChunk {
+                attachment_id: id,
+                filename: name,
+                mime_type: mime,
+                byte_length: bytes.len() as u64,
+                sha256: &digest,
+                chunk_index: i as u32,
+                chunk_count: chunks.len() as u32,
+                data: &URL_SAFE_NO_PAD.encode(part),
+            };
+            crate::runtime::attachments::put(ctx, A, conversation, chunk).await.expect("put");
+        }
+        crate::runtime::attachments::get(ctx, A, id).expect("row")
+    }
+
+    const CONV: &str = "conv_eBDSuDrJ2V6vMAmsykyHJg";
+
+    /// A feature's reader as a test writes one: `.doc` files are its kind, `broken.doc` it cannot read.
+    const READER: crate::feature::AttachmentText = crate::feature::AttachmentText {
+        kinds: &["PDF", "Word(docx)"],
+        read: |name, mime, bytes| match (name, mime) {
+            ("broken.doc", _) => Err("파일을 읽지 못했습니다.".to_string()),
+            (_, "application/x-doc") => Ok(Some(format!("문서의 글 {}", bytes.len()))),
+            _ => Ok(None),
+        },
+    };
+
+    use std::future::ready;
+
+    /// The text a conversation gets, of what [`inline_attachments`] answered.
+    fn text_of(inlined: Result<Inlined, String>) -> Result<String, String> {
+        inlined.map(|i| i.text)
+    }
+
+    fn refusal(result: Result<String, String>) -> String {
+        let refused = result.expect_err("refused");
+        assert!(refused.contains(reject::ATTACHMENT_UNSUPPORTED), "{refused}");
+        refused
+    }
+
+    /// Text is written in under its name, a document through the feature's reader; nothing of where
+    /// the file lies on this disk is in it.
+    #[tokio::test]
+    async fn attachments_are_inlined_as_text_and_documents_through_the_features_reader() {
+        let ctx = InMemoryRuntimeContext::new();
+        ctx.register_deployment(A);
+        let text = stored(&ctx, "att_eBDSuDrJ2V6vMAmsykyHJA", "회의.md", "text/markdown", "회의 기록".as_bytes()).await;
+        let doc = stored(&ctx, "att_eBDSuDrJ2V6vMAmsykyHJB", "기획.doc", "application/x-doc", b"0123").await;
+        // Whether the model sees pictures is not asked when nothing needs the answer.
+        let not_asked = async { unreachable!("asked whether the model sees pictures") };
+        let prompt = text_of(inline_attachments(&ctx, A, "요약해 줘", &[text.clone()], HELD_ATTACHMENT_BYTES, not_asked).await).unwrap();
+        assert_eq!(prompt, "[첨부 파일: 회의.md]\n회의 기록\n[첨부 파일 끝: 회의.md]\n\n요약해 줘");
+        // No reader: the document is not a kind taken.
+        let refused = refusal(text_of(inline_attachments(&ctx, A, "봐 줘", &[doc.clone()], HELD_ATTACHMENT_BYTES, ready(true)).await));
+        assert!(refused.contains("기획.doc") && refused.contains("텍스트·마크다운 파일과 그림"), "{refused}");
+        ctx.set_attachment_text(A, Some(READER));
+        let prompt = text_of(inline_attachments(&ctx, A, "요약해 줘", &[text, doc.clone()], HELD_ATTACHMENT_BYTES, ready(true)).await).unwrap();
+        assert!(prompt.contains("[첨부 파일: 기획.doc]\n문서의 글 4\n"), "{prompt}");
+        assert!(!prompt.contains(&ctx.dir().display().to_string()), "{prompt}");
+    }
+
+    /// What is not a picture by its bytes, nor text, nor the reader's, is refused with the kinds that
+    /// work; a
+    /// file of the reader's kind it could not read, with its sentence.
+    #[tokio::test]
+    async fn other_kinds_are_refused_with_the_kinds_that_work() {
+        let ctx = InMemoryRuntimeContext::new();
+        ctx.register_deployment(A);
+        ctx.set_attachment_text(A, Some(READER));
+        let picture = stored(&ctx, "att_eBDSuDrJ2V6vMAmsykyHJA", "photo.png", "image/png", &[0x89, b'P', b'N', b'G', 0]).await;
+        let refused = refusal(text_of(inline_attachments(&ctx, A, "", &[picture.clone()], HELD_ATTACHMENT_BYTES, ready(true)).await));
+        assert!(
+            refused.contains("photo.png")
+                && refused.contains("텍스트·마크다운·PDF·Word(docx) 파일과 그림(PNG·JPEG·GIF·WebP) 파일을 첨부할 수 있고")
+                && refused.contains("소리 파일은 아직"),
+            "{refused}"
+        );
+        // A model that does not see pictures: the sentence says so.
+        let refused = refusal(text_of(inline_attachments(&ctx, A, "", &[picture], HTTP_ATTACHMENT_BYTES, ready(false)).await));
+        assert!(
+            refused.contains("Word(docx) 파일만 첨부할 수 있습니다. 이 에이전트는 그림을 볼 수 없고"),
+            "{refused}"
+        );
+        let nul = stored(&ctx, "att_eBDSuDrJ2V6vMAmsykyHJB", "fake.txt", "text/plain", b"a\0b").await;
+        refusal(text_of(inline_attachments(&ctx, A, "", &[nul], HELD_ATTACHMENT_BYTES, ready(true)).await));
+        // A type the page did not know: the content decides.
+        let untyped = stored(&ctx, "att_eBDSuDrJ2V6vMAmsykyHJD", "data.csv", "", "a,b\n1,2".as_bytes()).await;
+        assert_eq!(untyped.mime, "application/octet-stream");
+        assert!(text_of(inline_attachments(&ctx, A, "", &[untyped], HELD_ATTACHMENT_BYTES, ready(true)).await).unwrap().contains("a,b\n1,2"));
+        let binary = stored(&ctx, "att_eBDSuDrJ2V6vMAmsykyHJE", "blob.bin", "", &[0x00, 0xD8, 0xFF, 0xE0]).await;
+        refusal(text_of(inline_attachments(&ctx, A, "", &[binary], HELD_ATTACHMENT_BYTES, ready(true)).await));
+        let broken = stored(&ctx, "att_eBDSuDrJ2V6vMAmsykyHJC", "broken.doc", "application/x-doc", b"x").await;
+        let refused = refusal(text_of(inline_attachments(&ctx, A, "", &[broken], HELD_ATTACHMENT_BYTES, ready(true)).await));
+        assert!(refused.contains("broken.doc: 파일을 읽지 못했습니다."), "{refused}");
+    }
+
+    /// A picture — known by its bytes, whatever type the page gave — goes as image input with a
+    /// line naming it above the question; never a path, never its bytes in the text.
+    #[tokio::test]
+    async fn pictures_go_as_image_input_known_by_their_bytes() {
+        let ctx = InMemoryRuntimeContext::new();
+        ctx.register_deployment(A);
+        let png = crate::runtime::pictures::png(1440, 900);
+        let shot = stored(&ctx, "att_eBDSuDrJ2V6vMAmsykyHJA", "스크린샷.png", "image/png", &png).await;
+        let untyped = stored(&ctx, "att_eBDSuDrJ2V6vMAmsykyHJB", "붙인 것", "", &png).await;
+        let text = stored(&ctx, "att_eBDSuDrJ2V6vMAmsykyHJC", "참고.txt", "text/plain", "참고".as_bytes()).await;
+        let inlined = inline_attachments(&ctx, A, "이렇게 바꿔 줘", &[shot, text, untyped], HELD_ATTACHMENT_BYTES, ready(true)).await.unwrap();
+        assert_eq!(
+            inlined.text,
+            "[첨부 파일: 참고.txt]\n참고\n[첨부 파일 끝: 참고.txt]\n\n[첨부 그림 1: 스크린샷.png]\n[첨부 그림 2: 붙인 것]\n\n이렇게 바꿔 줘"
+        );
+        assert_eq!(inlined.pictures.len(), 2);
+        assert_eq!(inlined.pictures[0].media_type, "image/png");
+        assert_eq!(inlined.pictures[1].media_type, "image/png", "the bytes, not the missing type");
+        assert_eq!(inlined.pictures[0].data, base64::Engine::encode(&base64::engine::general_purpose::STANDARD, &png));
+        let dir = ctx.dir().display().to_string();
+        assert!(!inlined.text.contains(&dir) && !inlined.pictures.iter().any(|p| p.name.contains(&dir)));
+
+        // Negative control: a file the page calls a picture that is not one is not sent as one.
+        let liar = stored(&ctx, "att_eBDSuDrJ2V6vMAmsykyHJD", "가짜.png", "image/png", b"<svg/>").await;
+        let refused = refusal(text_of(inline_attachments(&ctx, A, "", &[liar], HELD_ATTACHMENT_BYTES, ready(true)).await));
+        assert!(refused.contains("첨부할 수 없는 파일입니다: 가짜.png"), "{refused}");
+        // A picture whose header does not parse, and a model that does not see pictures.
+        let mut cut = png.clone();
+        cut.truncate(20);
+        let cut = stored(&ctx, "att_eBDSuDrJ2V6vMAmsykyHJE", "잘린.png", "image/png", &cut).await;
+        let refused = refusal(text_of(inline_attachments(&ctx, A, "", &[cut], HELD_ATTACHMENT_BYTES, ready(true)).await));
+        assert!(refused.contains("잘린.png: 그림 파일이 손상"), "{refused}");
+        let shot = stored(&ctx, "att_eBDSuDrJ2V6vMAmsykyHJF", "화면.png", "image/png", &png).await;
+        let refused = refusal(text_of(inline_attachments(&ctx, A, "", &[shot], HTTP_ATTACHMENT_BYTES, ready(false)).await));
+        assert!(refused.contains("화면.png: 이 대화의 에이전트는 그림을 볼 수 없습니다"), "{refused}");
+    }
+
+    /// Pictures have their own limits, apart from the text's: ten a turn, 7 MB each, 20 MB in all.
+    #[tokio::test]
+    async fn pictures_are_capped_by_count_and_size() {
+        use crate::runtime::pictures::{PICTURES_PER_TURN, PICTURE_BYTES};
+        let ctx = InMemoryRuntimeContext::new();
+        ctx.register_deployment(A);
+        let png = crate::runtime::pictures::png(10, 10);
+        let mut rows = Vec::new();
+        for n in 0..=PICTURES_PER_TURN {
+            let id = format!("att_eBDSuDrJ2V6vMAmsykyH{n:02}");
+            // The store holds ten a conversation: the eleventh comes from another.
+            let conversation = if n < PICTURES_PER_TURN { CONV } else { "conv_eBDSuDrJ2V6vMAmsykyHJw" };
+            rows.push(stored_in(&ctx, conversation, &id, "p.png", "image/png", &png).await);
+        }
+        let ten = inline_attachments(&ctx, A, "", &rows[..PICTURES_PER_TURN], HELD_ATTACHMENT_BYTES, ready(true)).await.unwrap();
+        assert_eq!(ten.pictures.len(), PICTURES_PER_TURN, "the limit itself fits");
+        let refused = refusal(text_of(inline_attachments(&ctx, A, "", &rows, HELD_ATTACHMENT_BYTES, ready(true)).await));
+        assert!(refused.contains("10장"), "{refused}");
+
+        // Big pictures are not text: past the text limit, within their own.
+        const BIG: &str = "conv_eBDSuDrJ2V6vMAmsykyHKg";
+        let mut big = png.clone();
+        big.resize(PICTURE_BYTES as usize - 1024, 0);
+        let a = stored_in(&ctx, BIG, "att_eBDSuDrJ2V6vMAmsykyHJA", "a.png", "image/png", &big).await;
+        let b = stored_in(&ctx, BIG, "att_eBDSuDrJ2V6vMAmsykyHJB", "b.png", "image/png", &big).await;
+        let c = stored_in(&ctx, BIG, "att_eBDSuDrJ2V6vMAmsykyHJC", "c.png", "image/png", &big).await;
+        assert_eq!(inline_attachments(&ctx, A, "", &[a.clone(), b.clone()], HTTP_ATTACHMENT_BYTES, ready(true)).await.unwrap().pictures.len(), 2);
+        let refused = refusal(text_of(inline_attachments(&ctx, A, "", &[a, b, c], HELD_ATTACHMENT_BYTES, ready(true)).await));
+        assert!(refused.contains("20 MB"), "{refused}");
+        big.resize(PICTURE_BYTES as usize + 1, 0);
+        let huge = stored_in(&ctx, BIG, "att_eBDSuDrJ2V6vMAmsykyHJD", "huge.png", "image/png", &big).await;
+        let refused = refusal(text_of(inline_attachments(&ctx, A, "", &[huge], HELD_ATTACHMENT_BYTES, ready(true)).await));
+        assert!(refused.contains("huge.png: 그림 파일이 너무 큽니다") && refused.contains("7 MB"), "{refused}");
+    }
+
+    /// All the text written in counts against the limit: 512 KiB for a held conversation, 256 KiB for
+    /// an HTTP one; beyond it the sentence says what fits.
+    #[tokio::test]
+    async fn the_text_written_in_is_capped() {
+        let ctx = InMemoryRuntimeContext::new();
+        ctx.register_deployment(A);
+        let one = stored(&ctx, "att_eBDSuDrJ2V6vMAmsykyHJA", "a.txt", "text/plain", &vec![b'x'; 300 * 1024]).await;
+        let two = stored(&ctx, "att_eBDSuDrJ2V6vMAmsykyHJB", "b.txt", "text/plain", &vec![b'y'; 300 * 1024]).await;
+        assert!(text_of(inline_attachments(&ctx, A, "", &[one.clone()], HELD_ATTACHMENT_BYTES, ready(true)).await).is_ok());
+        let refused = refusal(text_of(inline_attachments(&ctx, A, "", &[one.clone()], HTTP_ATTACHMENT_BYTES, ready(true)).await));
+        assert!(refused.contains("256 KiB"), "{refused}");
+        let refused = refusal(text_of(inline_attachments(&ctx, A, "", &[one.clone(), two.clone()], HELD_ATTACHMENT_BYTES, ready(true)).await));
+        assert!(refused.contains("512 KiB 까지"), "{refused}");
+        // With a reader the text is measured once read, so the same files are refused there too.
+        ctx.set_attachment_text(A, Some(READER));
+        let refused = refusal(text_of(inline_attachments(&ctx, A, "", &[one, two], HELD_ATTACHMENT_BYTES, ready(true)).await));
+        assert!(refused.contains("512 KiB 까지"), "{refused}");
     }
 
     // ---- the feature seam (protocol/README.md §3.8, §4.5) ----

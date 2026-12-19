@@ -634,6 +634,7 @@ while IFS= read -r line; do :; done
                     isolated: true,
                     connect_mcp: Some(false),
                     allow_skip_permissions: false,
+                    conversation_id: None,
                 },
             )
             .await

@@ -246,6 +246,23 @@ pub trait RuntimeContext: Send + Sync {
         None
     }
 
+    /// How a conversation of this origin with this `context` must run (`feature::SessionRule`).
+    /// The default for every origin by default; the app answers its feature's rule for its own
+    /// screens' conversations and the default for every other origin, the test context what a test
+    /// set. Asked at every launch with the context read back from the store, never kept.
+    fn session_rule(&self, deployment_id: &str, context: Option<&super::protocol::ConversationContext>) -> crate::feature::SessionRule {
+        let _ = (deployment_id, context);
+        crate::feature::SessionRule::default()
+    }
+
+    /// How a conversation of this origin reads an attached document as text
+    /// (`feature::AttachmentText`), beyond the base's plain text. `None` by default; the app answers
+    /// its feature's for its own screens' conversations only, the test context what a test set.
+    fn attachment_text(&self, deployment_id: &str) -> Option<crate::feature::AttachmentText> {
+        let _ = deployment_id;
+        None
+    }
+
     /// Whether `deployment_id` is the origin of the Standalone server this app runs right now, and
     /// not stopping (T2, `standalone::is_live_origin`). What lets a Standalone origin hold the app's
     /// own screens' baseline (`permissions::baseline`). `false` by default: a context that runs no

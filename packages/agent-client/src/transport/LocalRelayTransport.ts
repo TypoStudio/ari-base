@@ -1591,10 +1591,12 @@ export class LocalRelayTransport implements AgentTransport {
 
       case 'runtime.error':
         // Shown rather than swallowed: `native_confirm_required` lands here, and the user has to
-        // read that the target computer is asking for something (README §3.4).
+        // read that the target computer is asking for something (README §3.4). The message is the
+        // sentence the app wrote for the person; the code is for the log, and only stands in when
+        // there is no sentence.
         this.emit('session/event', conversationId, {
           sessionId: conversationId,
-          event: { type: 'raw', text: `${event.code}: ${event.message}` },
+          event: { type: 'raw', text: event.message.trim() || event.code },
           server: this.client.deploymentId,
         })
         if (event.fatal) {

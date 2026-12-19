@@ -160,7 +160,11 @@ pub fn read(
 /// Idempotent on purpose: a `conversation.start` that is retried with the same `commandId` never
 /// reaches here (dedupe answers first), but one retried with a *new* command id must not reset a
 /// conversation that is already running.
-pub fn create(ctx: &dyn RuntimeContext, row: &ConversationRow) -> Result<(), RuntimeError> {
+///
+/// Answers whether this call made the row: `false` when the conversation already existed. That is
+/// how two `conversation.start`s of one id at once are told apart — only the one that made the row
+/// runs; the other is refused before anything of it is stored or launched.
+pub fn create(ctx: &dyn RuntimeContext, row: &ConversationRow) -> Result<bool, RuntimeError> {
     create_with(ctx, row, None)
 }
 
@@ -168,19 +172,20 @@ pub fn create(ctx: &dyn RuntimeContext, row: &ConversationRow) -> Result<(), Run
 /// `conversations::save_start` seals it) in the same `INSERT` — so a conversation is never on record
 /// without the account it was started as (security review M3): a spawn still running, a start that
 /// failed later, or a start refused between the gate and the run leave a row its own account owns,
-/// not one the app's own account would read as its own.
+/// not one the app's own account would read as its own. Answers whether this call made the row, as
+/// [`create`] does.
 pub fn create_started(
     ctx: &dyn RuntimeContext,
     row: &ConversationRow,
     start: &super::conversations::StartMeta,
-) -> Result<(), RuntimeError> {
+) -> Result<bool, RuntimeError> {
     let blob = super::conversations::seal_start(ctx, &row.deployment_id, &row.conversation_id, start)?;
     create_with(ctx, row, Some(blob))
 }
 
-fn create_with(ctx: &dyn RuntimeContext, row: &ConversationRow, start_blob: Option<Vec<u8>>) -> Result<(), RuntimeError> {
+fn create_with(ctx: &dyn RuntimeContext, row: &ConversationRow, start_blob: Option<Vec<u8>>) -> Result<bool, RuntimeError> {
     let storage = ctx.storage()?;
-    storage
+    let made = storage
         .conn()
         .execute(
             "INSERT OR IGNORE INTO conversations
@@ -201,7 +206,7 @@ fn create_with(ctx: &dyn RuntimeContext, row: &ConversationRow, start_blob: Opti
             context: "create conversation".into(),
             source: e,
         }))?;
-    Ok(())
+    Ok(made == 1)
 }
 
 /// §3.3 — "상태를 바꾸는 명령이 수락될 때마다 +1". Returns the new revision.

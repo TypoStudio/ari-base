@@ -19,6 +19,9 @@
 //!   by number alone (`storage::db`). A product that drops or renumbers a feature's steps changes its
 //!   identifier, and so its data folder.
 //! - **Its tools**: the in-app tool host of the app's own conversations, behind the one tool gate.
+//! - **How its conversations run** (`session`): from a conversation's `context`, whether the runner
+//!   gets the app's tools and nothing of its own, and the folder it runs in
+//!   (`runtime::sessions`). Asked at every launch, for conversations of the app's own screens only.
 //! - **Its protocol** (optional): commands, events and capability rows of its own, every name
 //!   `label.<name>` (`runtime::feature_protocol`, protocol/README.md §3.8, §4.5). Its commands pass
 //!   the same gates as the base's; the base's own table does not change.
@@ -73,6 +76,42 @@ pub struct SubjectChat {
 }
 
 pub type SubjectChatHandler = fn(&crate::storage::Storage, &SubjectRef, Option<&SubjectChatChange>) -> Result<SubjectChat, String>;
+
+/// How the feature wants one conversation of the app's own screens to run. `Default::default()` is
+/// how every conversation runs without a rule.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct SessionRule {
+    /// The runner gets the app's tool host and **nothing of its own**: no built-in tools, none of
+    /// the person's MCP servers, memory or instruction files, hooks, skills, plugins or slash
+    /// commands. For a conversation whose instructions someone else wrote. A runner that cannot be
+    /// held to this is refused (`app_tools_only_unsupported`), at the start and at every launch.
+    pub app_tools_only: bool,
+    /// Run in this folder instead of the default work folder or the conversation's workspace. It
+    /// must be **inside the app's own data directory** (`storage::data_dir`, not that directory
+    /// itself): absolute, no `.` or `..`, no symlink in it; created owner-only when missing; checked
+    /// again at every spawn (`runtime::sandbox::rule_folder`). Anything else refuses the launch.
+    pub folder: Option<std::path::PathBuf>,
+}
+
+/// The feature's [`SessionRule`] for a conversation, from the `context` it was started with — read
+/// back from the store at every launch, so a page cannot change it after the start.
+pub type SessionRules = fn(&tauri::AppHandle, Option<&crate::runtime::protocol::ConversationContext>) -> SessionRule;
+
+/// How the feature reads a document attached to a conversation as text, for a conversation that
+/// gets its attachments written into the message rather than as files: one on an HTTP runner, and
+/// one held to the app's tools (`SessionRule::app_tools_only`), which has no file tool. Asked only
+/// for the app's own screens' conversations, before the base's own rule (UTF-8 text of a text type).
+#[derive(Clone, Copy)]
+pub struct AttachmentText {
+    /// The kinds `read` turns into text, as the person calls them ("PDF", "Word(docx)"): the
+    /// sentence that refuses another kind lists them after the base's own (text, Markdown).
+    pub kinds: &'static [&'static str],
+    /// The text of one attachment, from its name, its type as the page gave it and its bytes (opened
+    /// in memory — nothing of it is on the disk in the clear). `Ok(None)`: not a kind it reads (the
+    /// base's rule is asked next); `Err`: a kind it reads that it could not read, with a sentence
+    /// for the person.
+    pub read: fn(name: &str, mime: &str, bytes: &[u8]) -> Result<Option<String>, String>,
+}
 
 /// A feature's own folder: `name` in the place `user_folders` gives that kind of folder — the
 /// applications folder for the apps a feature makes, the Documents folder for everything else.
@@ -132,6 +171,11 @@ pub struct AppFeature {
     pub commands: &'static [&'static str],
     /// The tools of the in-app tool host.
     pub tools: fn() -> Vec<AppTool>,
+    /// How the feature's conversations run, if any must run otherwise than by default.
+    pub session: Option<SessionRules>,
+    /// Documents beyond plain text that the feature's conversations take as attachments, read as
+    /// text ([`AttachmentText`]). `None`: plain text only.
+    pub attachment_text: Option<AttachmentText>,
     /// The schema steps, in the store's one version sequence. A step's number never changes once it
     /// has run on an install.
     pub migrations: &'static [Migration],
@@ -233,6 +277,8 @@ impl AppFeature {
         in_menus: true,
         commands: &[],
         tools: Vec::new,
+        session: None,
+        attachment_text: None,
         migrations: &[],
         protocol: None,
         server_trust: None,
@@ -291,6 +337,8 @@ pub(crate) const TEST_FEATURE: AppFeature = AppFeature {
     in_menus: true,
     commands: &["board_list", "board_add"],
     tools: Vec::new,
+    session: None,
+    attachment_text: None,
     migrations: &[Migration { version: 3, sql: "CREATE TABLE cards (origin TEXT NOT NULL, id TEXT NOT NULL, PRIMARY KEY (origin, id));" }],
     protocol: Some(&crate::runtime::feature_protocol::test_feature::BOARD),
     server_trust: None,

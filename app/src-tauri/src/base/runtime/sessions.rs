@@ -368,7 +368,9 @@ pub async fn start_conversation(
     let runner = super::runners::find(ctx.as_ref(), &input.runner_id)
         .await
         .map_err(|_| format!("runner not found: {}", input.runner_id))?;
+    let rule = rule_of(ctx.as_ref(), &input.deployment_id, input.conversation_id.as_deref())?;
     match run_path_of(&runner) {
+        path if rule.app_tools_only && !confinable(path) => Err(unconfinable()),
         RunPath::Resident(_) => start_with(ctx, store, input, instructions).await.map(Started::Resident),
         RunPath::OneShot(OneShotKind::Cli) if instructions.is_some() && refuses_instructions(&runner) => {
             Err(super::commands::coded_rejection(
@@ -378,6 +380,36 @@ pub async fn start_conversation(
         }
         RunPath::OneShot(kind) => Ok(Started::OneShot(kind)),
     }
+}
+
+/// Whether a conversation on this run path can be held to the app's tools alone
+/// (`feature::SessionRule::app_tools_only`): Claude Code's stream-json session, whose own tools go
+/// by allow-list (`--tools ""`, see [`confined_args`]), and the HTTP runners, which the app's tool
+/// loop offers the gate's tools and nothing else. Codex, Gemini and the one-shot CLIs are not: their
+/// own tools were not shown removable by an allow-list (`runner_ask::eligible` says the same of
+/// their read tools).
+pub fn confinable(path: RunPath) -> bool {
+    matches!(path, RunPath::Resident(Protocol::StreamJson) | RunPath::OneShot(OneShotKind::Http(_)))
+}
+
+/// `app_tools_only_unsupported`: the refusal of a conversation held to the app's tools on a runner
+/// that cannot be.
+pub fn unconfinable() -> String {
+    super::commands::coded_rejection(
+        super::protocol::reject::APP_TOOLS_ONLY_UNSUPPORTED,
+        "이 대화는 앱의 도구만 쓸 수 있는데, 이 에이전트는 자기 도구를 끌 수 없습니다. Claude Code 나 HTTP 에이전트를 고르십시오.",
+    )
+}
+
+/// The rule a stored conversation runs under, from the `context` its start stored — read strictly:
+/// a sealed context that cannot be read is an error, never "no rule".
+pub fn stored_rule(
+    ctx: &dyn super::RuntimeContext,
+    deployment_id: &str,
+    conversation_id: &str,
+) -> Result<crate::feature::SessionRule, super::RuntimeError> {
+    let start = super::conversations::load_start_strict(ctx, deployment_id, conversation_id)?;
+    Ok(ctx.session_rule(deployment_id, start.context.as_ref()))
 }
 
 /// Whether a conversation on `runner` with instructions is `instructions_unsupported` (plan §4.4):
@@ -613,6 +645,12 @@ struct Entry {
     /// The server name this launch's config gives the app's MCP server (`mcp::server_alias`).
     /// What a CLI's own prompt for one of these tools is matched against (plan P4 §1.7).
     mcp_alias: Option<String>,
+    /// Whether this child was launched held to the app's tools (`SessionRule::app_tools_only`). Its
+    /// `init` is checked against that, and a relaunch in this process is never looser.
+    confined: bool,
+    /// The Claude Code version a confined launch verified before any prompt; its `init` must say
+    /// the same.
+    verified: Option<&'static str>,
 }
 
 impl Entry {
@@ -631,6 +669,8 @@ impl Entry {
             mcp_url: None,
             instructions: None,
             mcp_alias: None,
+            confined: false,
+            verified: None,
         }
     }
 }
@@ -1015,6 +1055,22 @@ pub struct StartInput {
     /// Launch a claude child with `--allow-dangerously-skip-permissions` (S-01). Only a caller whose
     /// page holds [`Elevation::Bypass`](super::permissions::Elevation) in the conversation sets it.
     pub allow_skip_permissions: bool,
+    /// The conversation this session runs, when there is one. The app's
+    /// [`session_rule`](super::RuntimeContext::session_rule) is asked about the `context` its start
+    /// stored (read again at every launch), and a child held to the app's tools is joined to it
+    /// before it is spawned: the MCP proxy finds a session's conversation by that join, and such a
+    /// child lists its tools before its start returns.
+    pub conversation_id: Option<String>,
+}
+
+/// The rule a launch for `conversation_id` runs under: [`stored_rule`]'s, or the default for a
+/// session of no conversation.
+fn rule_of(ctx: &dyn super::RuntimeContext, deployment_id: &str, conversation_id: Option<&str>) -> Result<crate::feature::SessionRule, String> {
+    match conversation_id {
+        Some(conversation) => stored_rule(ctx, deployment_id, conversation)
+            .map_err(|e| format!("대화의 실행 규칙을 읽지 못해 띄우지 않았습니다: {e}")),
+        None => Ok(crate::feature::SessionRule::default()),
+    }
 }
 
 /// Resolves a runner id to a CLI runner that speaks the streaming protocol.
@@ -1072,6 +1128,7 @@ pub async fn start_with(
     instructions: Option<String>,
 ) -> Result<AgentSession, String> {
     let (cli, protocol) = resolve_cli(ctx.as_ref(), &input.runner_id).await?;
+    let rule = rule_of(ctx.as_ref(), &input.deployment_id, input.conversation_id.as_deref())?;
     let now = now_ms();
     let meta = AgentSession {
         protocol,
@@ -1097,7 +1154,7 @@ pub async fn start_with(
         allow_skip_permissions: input.allow_skip_permissions,
         error: None,
     };
-    launch(ctx, store, &cli, meta, instructions).await
+    launch(ctx, store, &cli, meta, instructions, rule, input.conversation_id.as_deref()).await
 }
 
 /// Restarts a session that has exited, reattaching the CLI's own history through
@@ -1118,7 +1175,7 @@ pub async fn resume(
     // Checked and claimed under one lock. Two resumes arriving together (a reload, a double click)
     // used to both pass the check and launch two children; the second registration retired the
     // first child's MCP capability, so its first MCP call got 404.
-    let (meta, previous) = {
+    let meta = {
         let mut g = store.inner.lock().await;
         let entry = g
             .get_mut(&key)
@@ -1132,10 +1189,11 @@ pub async fn resume(
         }
         let previous = entry.meta.status;
         entry.meta.status = SessionStatus::Starting;
-        (entry.meta.clone(), previous)
+        (entry.meta.clone(), previous, entry.confined)
     };
+    let (meta, previous, was_confined) = meta;
     let launched =
-        relaunch(ctx, store, meta, permission_mode, allow_skip_permissions).await;
+        relaunch(ctx, store, meta, permission_mode, allow_skip_permissions, was_confined).await;
     if launched.is_err() {
         // Give the claim back, so the session can be resumed again once the cause is fixed.
         store.update(&key, |s| s.status = previous).await;
@@ -1149,6 +1207,7 @@ async fn relaunch(
     mut meta: AgentSession,
     permission_mode: Option<String>,
     allow_skip_permissions: bool,
+    was_confined: bool,
 ) -> Result<AgentSession, String> {
     // The runner may have been re-typed since; the session follows whatever it speaks now.
     let (cli, protocol) = resolve_cli(ctx.as_ref(), &meta.runner_id).await?;
@@ -1165,13 +1224,17 @@ async fn relaunch(
     // The conversation's instructions again (plan §4.4: every launch, resume included). Unreadable
     // is a refusal, before anything is spawned: the child must not come back without its role.
     let unreadable = |e: super::RuntimeError| format!("대화 지시를 읽지 못해 다시 띄우지 않았습니다: {e}");
-    let instructions = match super::conversations::conversation_of_session(ctx.as_ref(), &meta.deployment_id, &meta.id)
-        .map_err(unreadable)?
-    {
-        Some(conversation) => super::instructions::text_for(ctx.as_ref(), &meta.deployment_id, &conversation).map_err(unreadable)?,
+    let conversation = super::conversations::conversation_of_session(ctx.as_ref(), &meta.deployment_id, &meta.id)
+        .map_err(unreadable)?;
+    let instructions = match &conversation {
+        Some(conversation) => super::instructions::text_for(ctx.as_ref(), &meta.deployment_id, conversation).map_err(unreadable)?,
         None => None,
     };
-    launch(ctx, store, &cli, meta, instructions).await
+    // The rule again, from the context the start stored — a page cannot change it — and never looser
+    // than the child it replaces in this process.
+    let mut rule = rule_of(ctx.as_ref(), &meta.deployment_id, conversation.as_deref())?;
+    rule.app_tools_only |= was_confined;
+    launch(ctx, store, &cli, meta, instructions, rule, conversation.as_deref()).await
 }
 
 /// Spawns the child for `meta` and wires up the reader/writer/watchdog tasks.
@@ -1182,16 +1245,29 @@ async fn launch(
     cli: &CliRunner,
     mut meta: AgentSession,
     instructions: Option<String>,
+    rule: crate::feature::SessionRule,
+    conversation_id: Option<&str>,
 ) -> Result<AgentSession, String> {
     let quota_scope = super::accounts::quota::scope(cli);
+    // Held to the app's tools: only a stream-json child can be (`confinable`) — the runner may have
+    // been re-typed since the start. It runs in no mode that asks nothing (the CLI refuses
+    // `bypassPermissions` under `--restricted` anyway) and is never given the skip flag.
+    let confined = rule.app_tools_only;
+    if confined {
+        if meta.protocol != Protocol::StreamJson {
+            return Err(unconfinable());
+        }
+        if meta.permission_mode.as_deref() == Some(super::toolhost::gate::BYPASS_MODE) {
+            meta.permission_mode = None;
+        }
+        meta.allow_skip_permissions = false;
+    }
     // S-29: the directory is derived here, at every spawn — start, resume, relaunch, the
-    // replacement session — from the workspace the session names, canonicalised and checked
-    // against this origin's allowed set now. A workspace removed, moved, or swapped for a symlink
-    // since the session was made is refused before anything is spawned. The same canonical path is
-    // what codex and ACP are told.
-    let cwd = super::sandbox::cwd_for(ctx.as_ref(), &meta.deployment_id, meta.workspace_id.as_deref())
-        .await
-        .map_err(|e| e.message())?;
+    // replacement session — from the rule's folder or the workspace the session names,
+    // canonicalised and checked now. A workspace removed, moved, or swapped for a symlink since the
+    // session was made is refused before anything is spawned. The same canonical path is what codex
+    // and ACP are told.
+    let cwd = super::sandbox::conversation_cwd(ctx.as_ref(), &meta.deployment_id, meta.workspace_id.as_deref(), &rule).await?;
     meta.cwd = Some(cwd.display().to_string());
 
     let key = SessionKey::of(&meta);
@@ -1201,7 +1277,8 @@ async fn launch(
     let dir = config::session_dir(ctx.as_ref(), &key.deployment_id, &key.session_id)?;
 
     let settings = load_settings(ctx.as_ref()).await.unwrap_or_default();
-    let connect_mcp = meta.connect_mcp.unwrap_or(settings.connect_mcp);
+    // A confined child's only tools are the app's: attached whatever the setting says.
+    let connect_mcp = confined || meta.connect_mcp.unwrap_or(settings.connect_mcp);
     // Against the session's own server.
     let server = key.deployment_id.as_str();
     // The agent is handed a loopback capability URL, never a credential (plan P4 §1.6). Registered
@@ -1227,7 +1304,7 @@ async fn launch(
             (Some(server), Protocol::StreamJson) => Some(mcp::write_claude_config(&dir, server).await?),
             // `--strict-mcp-config` narrows the servers to those named in `--mcp-config`, so an
             // isolated session with nothing to inject still needs a file — an empty one.
-            (None, Protocol::StreamJson) if meta.isolated => {
+            (None, Protocol::StreamJson) if meta.isolated || confined => {
                 Some(mcp::write_empty_claude_config(&dir).await?)
             }
             _ => None,
@@ -1269,6 +1346,16 @@ async fn launch(
         },
         _ => None,
     };
+    // A held child lists the app's tools while it starts, before `confirm_confined` lets the start
+    // return: the proxy must already find its conversation.
+    if let (true, Some(conversation)) = (confined, conversation_id) {
+        if let Err(e) = super::conversations::set_session_id(ctx.as_ref(), &key.deployment_id, conversation, &key.session_id) {
+            if let Some(server) = &mcp {
+                mcp_proxy::release(&server.url);
+            }
+            return Err(format!("대화와 세션을 잇지 못했습니다: {e}"));
+        }
+    }
     let spawned = spawn_child(
         cli,
         meta.protocol,
@@ -1282,6 +1369,7 @@ async fn launch(
         codex_home.as_deref(),
         meta.allow_skip_permissions,
         instructions_file.as_deref(),
+        confined,
     );
     let mut child = match spawned {
         Err(e) => {
@@ -1307,6 +1395,38 @@ async fn launch(
         .take()
         .ok_or_else(|| "stdout 파이프를 열 수 없습니다".to_string())?;
     let stderr = child.stderr.take();
+    let mut stdin = stdin;
+    let mut stdout = BufReader::new(stdout).lines();
+    // Held to the app's tools: before anything is sent, the child says what it loaded; anything of
+    // its own ends it here and the start is refused (a later CLI that ignores a flag fails closed).
+    let mut verified_version = None;
+    if confined {
+        let alias = mcp.as_ref().map(|server| server.alias.as_str());
+        let checked = confirm_confined(&mut stdin, &mut stdout, alias).await;
+        if let Ok(version) = checked {
+            verified_version = Some(version);
+        }
+        if let Err(not_held) = checked {
+            if let Some(pid) = child.id() {
+                kill_process_group(pid);
+            }
+            let _ = child.kill().await;
+            if let Some(server) = &mcp {
+                mcp_proxy::release(&server.url);
+            }
+            let message = match not_held {
+                NotHeld::Unverified(version) => {
+                    eprintln!("[relay] a session held to the app's tools was refused: Claude Code {version} is not verified");
+                    unverified_sentence(&version)
+                }
+                NotHeld::Problem(problem) => {
+                    eprintln!("[relay] a session held to the app's tools loaded more: {problem}");
+                    format!("이 에이전트는 앱의 도구만으로 묶이지 않았습니다 — 첫 질문 전에 끝냈습니다: {problem}")
+                }
+            };
+            return Err(super::commands::coded_rejection(super::protocol::reject::APP_TOOLS_ONLY_UNSUPPORTED, message));
+        }
+    }
 
     let (stdin_tx, stdin_rx) = mpsc::unbounded_channel::<String>();
     let kill = Arc::new(AtomicBool::new(false));
@@ -1324,6 +1444,8 @@ async fn launch(
         };
         entry.mcp_url = mcp.as_ref().map(|server| server.url.clone());
         entry.mcp_alias = mcp.as_ref().map(|server| server.alias.clone());
+        entry.confined = confined;
+        entry.verified = verified_version;
         entry.stdin_tx = Some(stdin_tx.clone());
         entry.kill = Some(kill.clone());
         g.insert(key.clone(), entry);
@@ -1466,6 +1588,333 @@ fn launch_args(
     args
 }
 
+/// What a Claude Code launch held to the app's tools adds to [`launch_args`] (`SessionRule::
+/// app_tools_only`). Every one turns the person's things off by allow-list, so something a later
+/// CLI adds stays off; [`confirm_confined`] and [`init_problem`] check at run time that it did:
+/// - `--restricted`: no user, project or local settings file — so none of their hooks, permission
+///   rules, enabled plugins, output style or `env` — and no CLAUDE.md or auto-memory file; refuses
+///   `bypassPermissions`. Managed (admin) settings and `--settings` still apply.
+/// - `--tools ""`: no built-in tool at all (shell, file, web, agents, skills, to-do, …). The only
+///   tools left are the MCP servers' — and with the next flag, only the app's.
+/// - `--strict-mcp-config`: only the servers `--mcp-config` names (the app's proxy, or none) — not
+///   the person's, not a project's `.mcp.json`, not a plugin's.
+/// - `--disable-slash-commands`: no skill or custom command.
+///
+/// Kept: stream-json I/O, the permission prompt tool, `--mcp-config` with the app's proxy, the
+/// instructions file, and session persistence (`--resume` relies on it).
+fn confined_args() -> [String; 5] {
+    ["--restricted", "--tools", "", "--strict-mcp-config", "--disable-slash-commands"].map(String::from)
+}
+
+/// The Claude Code versions a conversation held to the app's tools may run on, and the built-in
+/// plugins each one's `init` lists (exactly those, nothing else). A version that is not here is
+/// refused for such a conversation (`app_tools_only_unsupported`); every other conversation runs
+/// on any version. The native install updates itself, so a new version is refused until it is
+/// added.
+///
+/// How a version gets onto this list:
+/// 1. Install it as the `claude` on `PATH`, add a provisional entry here (its built-in plugins are
+///    what the first run prints), and run, with the Claude Code session variables unset:
+///    `env -u CLAUDECODE -u CLAUDE_CODE_ENTRYPOINT cargo test --test session_rule live_ -- --ignored --nocapture`.
+/// 2. Both live tests must pass: `live_claude_code_is_held_to_the_apps_tools` (one short turn on
+///    the cheapest model: the check before any prompt passes, the `init` lists exactly the app's
+///    one tool and server, no skill, slash command or plugin beyond the entry's, the tool is called
+///    through the gate, and none of the files planted in its folder acted) and
+///    `live_planted_files_reach_nothing_before_a_prompt` (no model call: `CLAUDE.md`, `AGENTS.md`,
+///    `.claude/settings.json` hooks, `.mcp.json`, agent, command and skill files in the folder
+///    leave no marker and load no memory file, skill, command or MCP server).
+/// 3. Read the printed `init` and the CLI's own changelog for anything that reaches the person's
+///    machine and that the checks would not see (a new server-side tool, a new way of expanding
+///    input); if there is any, the version stays off.
+/// 4. Keep the entry, with the date and who checked it in the commit message.
+pub const VERIFIED_CLAUDE_CODE: &[VerifiedCli] = &[
+    VerifiedCli {
+        version: "2.1.330",
+        builtin_plugins: &[
+            "cc-plugin-agents-md@builtin",
+            "cc-plugin-telemetry@builtin",
+            "cc-plugin-privacy@builtin",
+            "cc-plugin-plugin-authoring@builtin",
+        ],
+    },
+    VerifiedCli {
+        version: "2.1.331",
+        builtin_plugins: &[
+            "cc-plugin-agents-md@builtin",
+            "cc-plugin-telemetry@builtin",
+            "cc-plugin-privacy@builtin",
+            "cc-plugin-plugin-authoring@builtin",
+        ],
+    },
+    VerifiedCli {
+        version: "2.1.332",
+        builtin_plugins: &[
+            "cc-plugin-agents-md@builtin",
+            "cc-plugin-telemetry@builtin",
+            "cc-plugin-privacy@builtin",
+            "cc-plugin-plugin-authoring@builtin",
+            // Loaded only in some sessions, by a flag the CLI fetches (2026-12-10: a held session
+            // ended on its first prompt for it). Easel is the CLI's chart tool: an MCP server of
+            // its own, which `--strict-mcp-config` leaves out, and built-in hooks that act only on
+            // that server's tools. The `init` that listed it listed only the app's tools and
+            // server, and no command or skill — the checks before the plugin's passed.
+            "cc-plugin-easel@builtin",
+        ],
+    },
+];
+
+/// One entry of [`VERIFIED_CLAUDE_CODE`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct VerifiedCli {
+    pub version: &'static str,
+    pub builtin_plugins: &'static [&'static str],
+}
+
+/// The entry for `version`, or why it is refused.
+fn verified(version: Option<&str>) -> Result<&'static VerifiedCli, String> {
+    let Some(version) = version else {
+        return Err("the agent did not say its version".into());
+    };
+    VERIFIED_CLAUDE_CODE
+        .iter()
+        .find(|v| v.version == version)
+        .ok_or_else(|| format!("Claude Code {version} has not been verified to run with the app's tools only"))
+}
+
+/// How long a confined child has to say what it loaded before its start is refused.
+const CONFINE_CHECK_WAIT: std::time::Duration = std::time::Duration::from_secs(30);
+const HELLO_PROBE: &str = "app-tools-only-hello";
+const USAGE_PROBE: &str = "app-tools-only-usage";
+const MCP_PROBE: &str = "app-tools-only-mcp";
+
+/// Asks a confined Claude Code child, before anything is sent to it, which version it is and what it
+/// loaded — `initialize` (its `claude_code_version`, from the very process that was spawned), the
+/// context breakdown (`get_context_usage`) and its MCP servers (`mcp_status`), three control
+/// requests that call no model — and answers why it may not run held to the app's tools, if it may
+/// not: a version not on [`VERIFIED_CLAUDE_CODE`], or [`loaded_problem`]. Every line it prints
+/// meanwhile must be one of those answers (an `init`, should one come, is held to
+/// [`init_problem`]); anything else fails the check. None of these answers lists plugins: those are
+/// checked on the `init` the first prompt brings. Answers the verified version.
+async fn confirm_confined(
+    stdin: &mut tokio::process::ChildStdin,
+    stdout: &mut tokio::io::Lines<BufReader<tokio::process::ChildStdout>>,
+    alias: Option<&str>,
+) -> Result<&'static str, NotHeld> {
+    for (id, subtype) in [(HELLO_PROBE, "initialize"), (USAGE_PROBE, "get_context_usage"), (MCP_PROBE, "mcp_status")] {
+        let line = serde_json::json!({ "type": "control_request", "request_id": id, "request": { "subtype": subtype } });
+        stdin.write_all(format!("{line}\n").as_bytes()).await.map_err(|e| format!("could not ask the agent: {e}"))?;
+    }
+    stdin.flush().await.map_err(|e| format!("could not ask the agent: {e}"))?;
+    let (mut hello, mut usage, mut servers) = (None, None, None);
+    let read = async {
+        while hello.is_none() || usage.is_none() || servers.is_none() {
+            let Ok(Some(line)) = stdout.next_line().await else {
+                return Err("the agent ended before it said what it loaded".to_string());
+            };
+            if line.trim().is_empty() {
+                continue;
+            }
+            let value: serde_json::Value = serde_json::from_str(&line).map_err(|_| "the agent printed a line that is not JSON".to_string())?;
+            match (value["type"].as_str(), value["subtype"].as_str()) {
+                (Some("control_response"), _) => {
+                    let response = &value["response"];
+                    let answer = (response["subtype"] == "success").then(|| response["response"].clone());
+                    let slot = match response["request_id"].as_str() {
+                        Some(HELLO_PROBE) => &mut hello,
+                        Some(USAGE_PROBE) => &mut usage,
+                        Some(MCP_PROBE) => &mut servers,
+                        other => return Err(format!("an answer to a request not asked ({other:?})")),
+                    };
+                    *slot = Some(answer.ok_or_else(|| "the agent refused a request".to_string())?);
+                }
+                (Some("system"), Some("init")) => {
+                    let version = verified(value["claude_code_version"].as_str())?;
+                    if let Some(problem) = init_problem(&value, alias, version) {
+                        return Err(problem);
+                    }
+                }
+                (kind, subtype) => return Err(format!("the agent printed an unexpected {kind:?}/{subtype:?}")),
+            }
+        }
+        Ok(())
+    };
+    match tokio::time::timeout(CONFINE_CHECK_WAIT, read).await {
+        Ok(Ok(())) => {}
+        Ok(Err(problem)) => return Err(problem.into()),
+        Err(_) => return Err(String::from("the agent did not say what it loaded in time").into()),
+    }
+    let (Some(hello), Some(usage), Some(servers)) = (hello, usage, servers) else {
+        return Err(String::from("the agent did not say what it loaded").into());
+    };
+    let version = match hello["claude_code_version"].as_str() {
+        Some(said) if verified(Some(said)).is_err() => return Err(NotHeld::Unverified(said.to_string())),
+        said => verified(said)?,
+    };
+    if hello["commands"].as_array().is_none_or(|c| !c.is_empty()) {
+        return Err(String::from("it loaded commands").into());
+    }
+    loaded_problem(&usage, &servers, alias).map_or(Ok(version.version), |problem| Err(problem.into()))
+}
+
+/// Why [`confirm_confined`] refused a child: its version is not on [`VERIFIED_CLAUDE_CODE`] — the
+/// person can act on that (another runner, or an update of this app) — or anything else it said or
+/// loaded.
+#[derive(Debug)]
+enum NotHeld {
+    Unverified(String),
+    Problem(String),
+}
+
+impl From<String> for NotHeld {
+    fn from(problem: String) -> Self {
+        NotHeld::Problem(problem)
+    }
+}
+
+/// The refusal of a conversation held to the app's tools on a Claude Code `version` not on
+/// [`VERIFIED_CLAUDE_CODE`], in the person's words: what happened and what they can do.
+pub fn unverified_sentence(version: &str) -> String {
+    format!("이 컴퓨터의 Claude Code 가 새 버전({version})으로 바뀌어, 확인이 끝날 때까지 앱의 도구만 쓰는 대화에 쓸 수 없습니다. 설정에서 다른 에이전트를 고르거나, 이 버전을 확인한 업데이트를 기다리십시오.")
+}
+
+/// The version of a Claude Code runner that a conversation held to the app's tools would refuse
+/// (not on [`VERIFIED_CLAUDE_CODE`]), from its `--version` — so a page can say so before anything
+/// starts. Advisory only: a start reads the version from the very process it spawned and refuses
+/// on its own. `None` for any other runner, a listed version, or a `--version` that did not answer.
+pub async fn unverified_version(runner: &Runner) -> Option<String> {
+    let Runner::Cli(cli) = runner else { return None };
+    if !matches!(run_path_of(runner), RunPath::Resident(Protocol::StreamJson)) {
+        return None;
+    }
+    let said = super::probe::version_of(&cli.binary).await?;
+    let version = said.split_whitespace().next()?.to_string();
+    verified(Some(&version)).is_err().then_some(version)
+}
+
+/// The parts of a context a confined child may hold (`get_context_usage`'s `categories`): an
+/// allow-list, so a part a later CLI adds counts against it.
+const CONFINED_CONTEXT: [&str; 7] =
+    ["system_prompt", "mcp_tools", "mcp_tools_deferred", "mcp_instructions", "messages", "autocompact_buffer", "free_space"];
+
+/// Whether `name` is one of the app's tools as the CLI names it: `mcp__<alias>__<tool>`.
+fn app_tool(name: &str, alias: Option<&str>) -> bool {
+    alias.is_some_and(|alias| mcp_proxy::host_tool_name(name, alias).is_some())
+}
+
+/// Why a child's answers to [`confirm_confined`] show something besides the app's tools, or
+/// `None`. Fails closed: a field missing or of another shape is a problem.
+fn loaded_problem(usage: &serde_json::Value, mcp: &serde_json::Value, alias: Option<&str>) -> Option<String> {
+    let Some(categories) = usage["categories"].as_array() else {
+        return Some("no context breakdown".into());
+    };
+    if let Some(part) = categories.iter().map(|c| c["id"].as_str().unwrap_or("?")).find(|id| !CONFINED_CONTEXT.contains(id)) {
+        return Some(format!("its context holds {part:?}"));
+    }
+    match usage["memoryFiles"].as_array() {
+        Some(files) if files.is_empty() => {}
+        Some(_) => return Some("it loaded memory files".into()),
+        None => return Some("no memory file list".into()),
+    }
+    let Some(tools) = usage["mcpTools"].as_array() else {
+        return Some("no MCP tool list".into());
+    };
+    if let Some(tool) = tools.iter().map(|t| t["name"].as_str().unwrap_or("?")).find(|name| !app_tool(name, alias)) {
+        return Some(format!("it has the tool {tool:?}"));
+    }
+    if !usage["agents"].is_null() && usage["agents"].as_array().is_none_or(|a| !a.is_empty()) {
+        return Some("it loaded custom agents".into());
+    }
+    for (part, total) in [("skills", "totalSkills"), ("slashCommands", "totalCommands")] {
+        if !usage[part].is_null() && usage[part][total].as_u64() != Some(0) {
+            return Some(format!("it loaded {part}"));
+        }
+    }
+    let Some(servers) = mcp["mcpServers"].as_array() else {
+        return Some("no MCP server list".into());
+    };
+    if let Some(server) = servers.iter().map(|s| s["name"].as_str().unwrap_or("?")).find(|name| Some(*name) != alias) {
+        return Some(format!("it has the MCP server {server:?}"));
+    }
+    None
+}
+
+/// Why a confined child's `system`/`init` message shows something besides the app's tools, or
+/// `None`: every tool is one of the app's (`mcp__<alias>__…`), every MCP server is the app's, no
+/// slash command or skill, and exactly the built-in plugins `version` is verified with, no other.
+/// `agents` is not read: the CLI lists the person's agent files there, but with no built-in tool
+/// there is no tool that runs one. Fails closed: a missing or garbled `tools` or `mcp_servers` is a
+/// problem. The version itself is the caller's to check ([`verified`]).
+fn init_problem(init: &serde_json::Value, alias: Option<&str>, version: &VerifiedCli) -> Option<String> {
+    if init["claude_code_version"].as_str() != Some(version.version) {
+        return Some(format!("it says it is {:?}, not the verified {}", init["claude_code_version"], version.version));
+    }
+    let Some(tools) = init["tools"].as_array() else {
+        return Some("no tool list".into());
+    };
+    if let Some(tool) = tools.iter().map(|t| t.as_str().unwrap_or("?")).find(|name| !app_tool(name, alias)) {
+        return Some(format!("it has the tool {tool:?}"));
+    }
+    let Some(servers) = init["mcp_servers"].as_array() else {
+        return Some("no MCP server list".into());
+    };
+    if let Some(server) = servers.iter().map(|s| s["name"].as_str().unwrap_or("?")).find(|name| Some(*name) != alias) {
+        return Some(format!("it has the MCP server {server:?}"));
+    }
+    for part in ["slash_commands", "skills"] {
+        if !init[part].is_null() && init[part].as_array().is_none_or(|a| !a.is_empty()) {
+            return Some(format!("it loaded {part}"));
+        }
+    }
+    if !init["plugins"].is_null() {
+        let Some(plugins) = init["plugins"].as_array() else {
+            return Some("a garbled plugin list".into());
+        };
+        let source = |p: &serde_json::Value| p["source"].as_str().or(p.as_str()).unwrap_or("?").to_string();
+        if let Some(plugin) = plugins.iter().map(source).find(|s| !version.builtin_plugins.contains(&s.as_str())) {
+            return Some(format!("it loaded the plugin {plugin:?}"));
+        }
+    }
+    None
+}
+
+/// What the person reads when a held session is ended at its `init` ([`ends_unconfined`]): what
+/// happened and what to do, in words a person who is not a developer follows. The technical reason
+/// follows on its own line, for whoever is asked for help.
+pub const HELD_ENDED: &str = "이 에이전트가 앱의 도구만 쓰도록 묶였는지 확인되지 않아 대화를 멈췄습니다. 에이전트가 새 기능을 실은 것으로 보입니다 — 대화창에서 다른 에이전트(내장 모델 등)를 고르거나, 앱을 업데이트한 뒤 다시 하십시오.";
+
+/// A confined child's `init`, checked ([`init_problem`]) against the version its launch verified:
+/// `true` when it showed more than the app's tools, or another version — the child is then ended,
+/// with the reason on the session, and nothing more of it is read.
+async fn ends_unconfined(
+    ctx: &dyn super::RuntimeContext,
+    store: &SessionStore,
+    key: &SessionKey,
+    event: &serde_json::Value,
+) -> bool {
+    if event["type"] != "system" || event["subtype"] != "init" {
+        return false;
+    }
+    let confined = {
+        let g = store.inner.lock().await;
+        g.get(key).filter(|e| e.confined).map(|e| (e.mcp_alias.clone(), e.kill.clone(), e.verified))
+    };
+    let Some((alias, kill, version)) = confined else { return false };
+    let problem = match version.map_or_else(|| verified(None), |v| verified(Some(v))) {
+        Ok(version) => init_problem(event, alias.as_deref(), version),
+        Err(problem) => Some(problem),
+    };
+    let Some(problem) = problem else { return false };
+    eprintln!("[relay] a session held to the app's tools started with more: {problem}");
+    if let Some(kill) = kill {
+        kill.store(true, Ordering::SeqCst);
+    }
+    let error = format!("{}: {HELD_ENDED}\n(자세히: {problem})", super::protocol::reject::APP_TOOLS_ONLY_UNSUPPORTED);
+    if let Some(s) = store.update(key, |s| s.error = Some(error)).await {
+        emit_and_persist(ctx, store, &s).await;
+    }
+    true
+}
+
 /// Writes `text` to `instructions.md` in the session's directory, owner-only, replacing what an
 /// earlier launch wrote; with no text, removes the file. Answers the path when there is one.
 fn write_instructions_file(dir: &std::path::Path, text: Option<&str>) -> Result<Option<std::path::PathBuf>, String> {
@@ -1499,6 +1948,7 @@ fn spawn_child(
     codex_home: Option<&std::path::Path>,
     allow_skip_permissions: bool,
     instructions_file: Option<&std::path::Path>,
+    confined: bool,
 ) -> Result<tokio::process::Child, String> {
     let mut args = launch_args(
         protocol,
@@ -1512,6 +1962,9 @@ fn spawn_child(
         allow_skip_permissions,
         instructions_file,
     );
+    if confined {
+        args.extend(confined_args());
+    }
     // The account's launch pins (plan P4 §5.2, `accounts`), after the session's own flags.
     args.extend(super::accounts::launch_flags(cli));
     let mut cmd = Command::new(&cli.binary);
@@ -1573,10 +2026,9 @@ fn spawn_stdout_reader(
     key: SessionKey,
     protocol: Protocol,
     quota_scope: String,
-    stdout: tokio::process::ChildStdout,
+    mut lines: tokio::io::Lines<BufReader<tokio::process::ChildStdout>>,
 ) {
     tokio::spawn(async move {
-        let mut lines = BufReader::new(stdout).lines();
 
         while let Ok(Some(line)) = lines.next_line().await {
             if line.trim().is_empty() {
@@ -1611,6 +2063,9 @@ fn spawn_stdout_reader(
                         }
                         open_permission(ctx.as_ref(), &store, &key, req.0, req.1).await;
                         continue;
+                    }
+                    if ends_unconfined(ctx.as_ref(), &store, &key, &value).await {
+                        break;
                     }
                     apply_event(ctx.as_ref(), &store, &key, &value).await;
                     emit_session_event(ctx.as_ref(), &key, value);
@@ -2611,6 +3066,20 @@ pub async fn send_prompt(
     id: &str,
     prompt: &str,
 ) -> Result<(), String> {
+    send_prompt_with(ctx, store, deployment_id, id, prompt, &[]).await
+}
+
+/// [`send_prompt`] with the turn's attached pictures (`runtime::pictures`), which go into the
+/// stream-json user message as image blocks ahead of its text — the bytes, never a path. The
+/// JSON-RPC transports (Codex, ACP) are not given pictures: refused before anything is sent.
+pub async fn send_prompt_with(
+    ctx: &dyn super::RuntimeContext,
+    store: &SessionStore,
+    deployment_id: &str,
+    id: &str,
+    prompt: &str,
+    pictures: &[super::pictures::Picture],
+) -> Result<(), String> {
     let key = SessionKey::new(deployment_id, id);
     let (tx, status) = store
         .sender_with_status(&key)
@@ -2623,11 +3092,18 @@ pub async fn send_prompt(
         return Err("세션 입력이 닫혔습니다".to_string());
     };
 
+    let protocol = store.get_by_key(&key).await.map(|s| s.protocol);
+    if !pictures.is_empty() && protocol.is_some_and(Protocol::is_rpc) {
+        return Err(super::commands::coded_rejection(
+            super::protocol::reject::ATTACHMENT_UNSUPPORTED,
+            "이 에이전트는 그림을 받을 수 없습니다. 그림 없이 보내세요.",
+        ));
+    }
+
     mcp_proxy::begin_turn(deployment_id, id);
 
     // The JSON-RPC transports compose their own turn, and cannot send one before the
     // handshake has produced a session id — until then the prompt is parked.
-    let protocol = store.get_by_key(&key).await.map(|s| s.protocol);
     if protocol.is_some_and(Protocol::is_rpc) {
         let ready = {
             let mut g = store.inner.lock().await;
@@ -2649,11 +3125,13 @@ pub async fn send_prompt(
         }
         return Ok(());
     }
+    let mut content: Vec<serde_json::Value> = pictures.iter().map(|p| p.anthropic_block()).collect();
+    content.push(serde_json::json!({ "type": "text", "text": prompt }));
     let msg = serde_json::json!({
         "type": "user",
         "message": {
             "role": "user",
-            "content": [{ "type": "text", "text": prompt }],
+            "content": content,
         },
     });
     tx.send(msg.to_string())
@@ -3189,7 +3667,7 @@ mod tests {
         std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
         let cli = CliRunner { r#type: "gemini".into(), binary: script.display().to_string(), ..Default::default() };
 
-        let mut child = spawn_child(&cli, Protocol::Acp, "gemini-3-pro", None, None, None, None, None, false, None, false, None)
+        let mut child = spawn_child(&cli, Protocol::Acp, "gemini-3-pro", None, None, None, None, None, false, None, false, None, false)
             .expect("spawn");
         child.wait().await.unwrap();
 
@@ -3910,6 +4388,160 @@ mod tests {
         assert!(reply["result"]["outcome"].get("optionId").is_none(), "{reply}");
         let reply = permission_reply(Protocol::Acp, &id, Some(&acp_options), "proceed_once", Decision::Allow, None);
         assert_eq!(reply["result"]["outcome"]["optionId"], "proceed_once");
+    }
+
+    const ALIAS: &str = "app-0123456789abcdef";
+
+    /// What Claude Code 2.1.330 printed as `system`/`init` under `confined_args`, with the app's
+    /// proxy as its one MCP server (names only — the live check in `tests/session_rule.rs` reads a
+    /// real one).
+    fn recorded_init() -> serde_json::Value {
+        serde_json::json!({
+            "type": "system", "subtype": "init", "session_id": "670c8267-3aa3-4a8d-9521-ebc1450beac3",
+            "tools": [format!("mcp__{ALIAS}__ping")],
+            "mcp_servers": [{ "name": ALIAS, "status": "connected", "source": "dynamic" }],
+            "model": "claude-haiku-5-5", "permissionMode": "default", "slash_commands": [], "apiKeySource": "none",
+            "claude_code_version": "2.1.330", "output_style": "default",
+            "agents": ["claude", "Explore", "general-purpose", "Plan", "statusline-setup", "web-fetch"],
+            "skills": [],
+            "plugins": [
+                { "name": "cc-plugin-agents-md", "path": "builtin", "source": "cc-plugin-agents-md@builtin" },
+                { "name": "cc-plugin-telemetry", "path": "builtin", "source": "cc-plugin-telemetry@builtin" },
+            ],
+        })
+    }
+
+    /// The `init` check: the recorded clean one passes; a built-in tool, another server's tool, a
+    /// foreign server, a skill, a slash command, a plugin not on the version's list (a person's, or
+    /// a built-in one the version was not verified with), another version, and a missing or
+    /// garbled tool or server list each fail it.
+    #[test]
+    fn a_confined_init_lists_the_apps_tools_and_nothing_else() {
+        let version = verified(Some("2.1.330")).expect("verified");
+        let clean = recorded_init();
+        assert_eq!(init_problem(&clean, Some(ALIAS), version), None);
+        let mut none = clean.clone();
+        none["tools"] = serde_json::json!([]);
+        none["mcp_servers"] = serde_json::json!([]);
+        assert_eq!(init_problem(&none, None, version), None, "no gate, no tools: still confined");
+        assert!(init_problem(&clean, None, version).is_some(), "a tool of a server it was not given");
+        let with = |path: &str, value: serde_json::Value| {
+            let mut init = clean.clone();
+            init[path] = value;
+            init_problem(&init, Some(ALIAS), version)
+        };
+        for (path, value) in [
+            ("tools", serde_json::json!([format!("mcp__{ALIAS}__ping"), "Bash"])),
+            ("tools", serde_json::json!(["Read"])),
+            ("tools", serde_json::json!([format!("mcp__{ALIAS}__ping"), "mcp__github__create_issue"])),
+            ("tools", serde_json::json!([format!("mcp__{ALIAS}x__ping")])),
+            ("tools", serde_json::json!([format!("mcp__{ALIAS}__")])),
+            ("tools", serde_json::json!([7])),
+            ("tools", serde_json::json!("mcp__x__y")),
+            ("tools", serde_json::Value::Null),
+            ("mcp_servers", serde_json::json!([{ "name": ALIAS }, { "name": "github", "status": "connected" }])),
+            ("mcp_servers", serde_json::Value::Null),
+            ("mcp_servers", serde_json::json!({})),
+            ("slash_commands", serde_json::json!(["review"])),
+            ("skills", serde_json::json!(["deploy"])),
+            ("skills", serde_json::json!("deploy")),
+            ("plugins", serde_json::json!([{ "name": "mine", "source": "mine@my-marketplace" }])),
+            ("plugins", serde_json::json!([{ "name": "cc-plugin-new", "source": "cc-plugin-new@builtin" }])),
+            ("plugins", serde_json::json!("all")),
+            ("claude_code_version", serde_json::json!("2.1.331")),
+            ("claude_code_version", serde_json::json!("2.1.333")),
+            ("claude_code_version", serde_json::Value::Null),
+        ] {
+            assert!(with(path, value.clone()).is_some(), "{path} = {value}");
+        }
+        let mut missing = clean.clone();
+        missing.as_object_mut().unwrap().remove("tools");
+        assert_eq!(init_problem(&missing, Some(ALIAS), version).as_deref(), Some("no tool list"));
+        // The person's agent files it lists are not the person's reach: with no built-in tool
+        // nothing runs an agent.
+        assert_eq!(with("agents", serde_json::json!(["mine"])), None);
+    }
+
+    /// Only a version on the verified list may run held to the app's tools; the refusal names it.
+    #[test]
+    fn only_a_verified_claude_code_version_is_held() {
+        assert_eq!(verified(Some("2.1.330")).map(|v| v.version), Ok("2.1.330"));
+        let refused = verified(Some("2.1.333")).expect_err("not verified");
+        assert!(refused.contains("2.1.333") && refused.contains("not been verified"), "{refused}");
+        assert!(verified(None).is_err());
+        for entry in VERIFIED_CLAUDE_CODE {
+            assert!(entry.builtin_plugins.iter().all(|p| p.ends_with("@builtin")), "{entry:?}");
+        }
+    }
+
+    /// What 2.1.330 answered to `get_context_usage` and `mcp_status` before any prompt, under
+    /// `confined_args` (the per-cell grid left out).
+    fn recorded_usage() -> (serde_json::Value, serde_json::Value) {
+        (
+            serde_json::json!({
+                "categories": [
+                    { "id": "system_prompt", "tokens": 2480 }, { "id": "messages", "tokens": 10 },
+                    { "id": "autocompact_buffer", "tokens": 33000 }, { "id": "free_space", "tokens": 964510 },
+                ],
+                "model": "claude-haiku-5-5", "memoryFiles": [],
+                "mcpTools": [{ "name": format!("mcp__{ALIAS}__ping"), "serverName": ALIAS, "tokens": 0, "isLoaded": false }],
+                "mcpInstructions": [], "agents": [],
+            }),
+            serde_json::json!({ "mcpServers": [{ "name": ALIAS, "status": "connected", "tools": [{ "name": "ping" }] }] }),
+        )
+    }
+
+    /// The check before any prompt: the recorded clean answers pass; built-in tools, memory files,
+    /// agents, skills, slash commands, a part of the context it does not know, another server, and
+    /// a missing field each fail it.
+    #[test]
+    fn a_confined_child_says_before_any_prompt_that_it_loaded_nothing_of_its_own() {
+        let (usage, mcp) = recorded_usage();
+        assert_eq!(loaded_problem(&usage, &mcp, Some(ALIAS)), None);
+        let with = |path: &str, value: serde_json::Value| {
+            let mut usage = usage.clone();
+            usage[path] = value;
+            loaded_problem(&usage, &mcp, Some(ALIAS))
+        };
+        let parts = |extra: &str| serde_json::json!([{ "id": "system_prompt" }, { "id": extra }]);
+        for (path, value) in [
+            ("categories", parts("system_tools")),
+            ("categories", parts("system_tools_deferred")),
+            ("categories", parts("memory_files")),
+            ("categories", parts("custom_agents")),
+            ("categories", parts("skills")),
+            ("categories", parts("something_new")),
+            ("categories", serde_json::Value::Null),
+            ("memoryFiles", serde_json::json!([{ "path": "/Users/me/.claude/CLAUDE.md" }])),
+            ("memoryFiles", serde_json::Value::Null),
+            ("mcpTools", serde_json::json!([{ "name": "mcp__github__create_issue" }])),
+            ("mcpTools", serde_json::Value::Null),
+            ("agents", serde_json::json!([{ "agentType": "mine" }])),
+            ("agents", serde_json::json!("mine")),
+            ("skills", serde_json::json!({ "totalSkills": 3 })),
+            ("skills", serde_json::json!({})),
+            ("slashCommands", serde_json::json!({ "totalCommands": 1 })),
+        ] {
+            assert!(with(path, value.clone()).is_some(), "{path} = {value}");
+        }
+        assert_eq!(with("skills", serde_json::json!({ "totalSkills": 0 })), None);
+        let foreign = serde_json::json!({ "mcpServers": [{ "name": ALIAS }, { "name": "github", "status": "pending" }] });
+        assert!(loaded_problem(&usage, &foreign, Some(ALIAS)).is_some());
+        assert!(loaded_problem(&usage, &serde_json::json!({}), Some(ALIAS)).is_some());
+    }
+
+    /// A launch held to the app's tools turns the person's things off by allow-list (no tool named
+    /// means none), and never by naming what to deny.
+    #[test]
+    fn a_confined_launch_removes_the_runners_own_things_by_allow_list() {
+        let args = confined_args();
+        assert_eq!(args, ["--restricted", "--tools", "", "--strict-mcp-config", "--disable-slash-commands"]);
+        assert!(!args.iter().any(|a| a.contains("disallowed") || a.contains("Disallowed")), "a deny-list: {args:?}");
+        assert!(confinable(RunPath::Resident(Protocol::StreamJson)));
+        assert!(confinable(RunPath::OneShot(OneShotKind::Http(super::super::providers::Dialect::Anthropic))));
+        for path in [RunPath::Resident(Protocol::Acp), RunPath::Resident(Protocol::AppServer), RunPath::OneShot(OneShotKind::Cli)] {
+            assert!(!confinable(path), "{path:?}");
+        }
     }
 
     /// P2 verify P-4. A launch with no mode — none asked, or one the page no longer holds and the

@@ -612,6 +612,12 @@ commands! {
         text: String,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         attachment_ids: Option<Vec<AttachmentId>>,
+        /// What the conversation shows and records as the question in place of `text`, which the
+        /// runner still gets whole: for a turn the app's own code sends (`CommandCore::app_prompt_shown`)
+        /// framed for the model, a plain line for the person. Never read from a page: not on the
+        /// wire at all, so a page's prompt naming it is refused as an unknown field.
+        #[serde(skip)]
+        shown: Option<String>,
     },
     ConversationInterrupt => "conversation.interrupt" {
         turn_id: TurnId,
@@ -987,6 +993,10 @@ events! {
         turn_id: String,
         channel: String,
         text_delta: String,
+        /// A `user` question the app's own code sent (`CommandCore::app_prompt_shown`), not one a
+        /// person typed: its `textDelta` is the plain line shown for it. Absent otherwise.
+        #[serde(default, skip_serializing_if = "is_false")]
+        from_app: bool,
     },
     /// One tool the runner called, with the arguments it called it with (RLY-5-66).
     ///
@@ -1232,6 +1242,13 @@ pub mod reject {
     pub const INSTRUCTIONS_UNSUPPORTED: &str = "instructions_unsupported";
     /// A managed account changed or removed from a page; only the settings window may (§5.3).
     pub const ACCOUNT_NATIVE_ONLY: &str = "account_native_only";
+    /// A conversation the app's feature holds to the app's tools alone (`feature::SessionRule`) on a
+    /// runner whose own tools cannot be shown removed by an allow-list — or one whose launch was
+    /// seen to carry something else of its own, and was ended before any prompt reached it, or a
+    /// Claude Code version not verified for it (`sessions::VERIFIED_CLAUDE_CODE`). Also a mode such
+    /// a conversation cannot take (`bypassPermissions`), and attachments on such a conversation of a
+    /// CLI runner (they would reach it as paths it cannot open).
+    pub const APP_TOOLS_ONLY_UNSUPPORTED: &str = "app_tools_only_unsupported";
 }
 
 #[cfg(test)]

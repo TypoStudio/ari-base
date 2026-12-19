@@ -801,6 +801,30 @@ describe('LocalRelayTransport', () => {
     expect(device.received[0]!.path).toBe(`/v1/conversations/${conversationId}/commands`)
   })
 
+  // A runtime error shows the app's sentence, not its code: a held session the app ended said
+  // "app_tools_only_unsupported: …" to a person who does not read codes.
+  it('shows a runtime error as the sentence the app wrote', async () => {
+    const device = await DeviceDouble.create()
+    const transport = await transportOver(device)
+    const seen: unknown[] = []
+    await transport.subscribe('session/event', CONVERSATION_ID, (event) => seen.push(event))
+    for (const [seq, message] of [[1, '대화를 멈췄습니다. 다른 에이전트를 고르십시오.'], [2, '  ']] as const) {
+      transport.apply(CONVERSATION_ID, {
+        type: 'runtime.error',
+        conversationId: CONVERSATION_ID,
+        generation: 0,
+        seq,
+        emittedAtMs: seq,
+        code: 'app_tools_only_unsupported',
+        message,
+        fatal: false,
+      } as never)
+    }
+    const texts = seen.map((e) => (e as { event: { type: string; text: string } }).event).filter((e) => e.type === 'raw').map((e) => e.text)
+    expect(texts).toEqual(['대화를 멈췄습니다. 다른 에이전트를 고르십시오.', 'app_tools_only_unsupported'])
+    await transport.dispose()
+  })
+
   // RLY-5-61. The question is recorded so a reload can show it, but it must not be *streamed* into
   // the tab that asked — that tab drew its own bubble when it sent, and `normalizeEvent` renders a
   // `user` channel as one too, so forwarding it would show the question twice.

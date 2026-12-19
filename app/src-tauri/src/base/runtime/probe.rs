@@ -277,6 +277,11 @@ async fn run_version(binary_path: &str) -> Option<VersionRun> {
     }
 }
 
+/// What `binary --version` printed (trimmed), or `None` when it failed or did not answer in time.
+pub async fn version_of(binary: &str) -> Option<String> {
+    run_version(binary).await.filter(|r| r.success).map(|r| r.stdout)
+}
+
 /// Whether a `claude` candidate is known NOT to be the Claude Code CLI. Claude Desktop ships an
 /// executable with the same name that instantly answers `--version` with its bare app version
 /// (`1.32885.1`); the CLI tags its output (`2.1.227 (Claude Code)`). Only an actual answer without

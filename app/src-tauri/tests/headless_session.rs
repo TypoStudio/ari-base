@@ -353,6 +353,7 @@ async fn a_whole_session_runs_with_no_window_and_no_browser() {
             // No tracker to reach and no token to mint: the fake agent has no MCP either way.
             connect_mcp: Some(false),
             allow_skip_permissions: false,
+            conversation_id: None,
         },
     )
     .await
@@ -539,6 +540,7 @@ async fn only_an_elevated_launch_carries_the_skip_flag() {
                 isolated: false,
                 connect_mcp: Some(false),
                 allow_skip_permissions: elevated,
+                conversation_id: None,
             },
         )
         .await
@@ -644,6 +646,7 @@ async fn a_disconnected_session_gets_mcp_and_a_double_resume_starts_one_child() 
             isolated: false,
             connect_mcp: Some(true),
             allow_skip_permissions: false,
+            conversation_id: None,
         },
     )
     .await

@@ -10,6 +10,8 @@
 
 #[path = "accounts_on_one_origin.rs"]
 mod accounts_on_one_origin;
+#[path = "app_prompt.rs"]
+mod app_prompt;
 #[path = "app_schema.rs"]
 mod app_schema;
 #[path = "app_window.rs"]
@@ -44,6 +46,8 @@ mod remote_permissions;
 mod runners_routes;
 #[path = "security_local.rs"]
 mod security_local;
+#[path = "session_rule.rs"]
+mod session_rule;
 #[path = "standalone_lifecycle.rs"]
 mod standalone_lifecycle;
 #[path = "toolhost.rs"]

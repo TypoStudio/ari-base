@@ -220,6 +220,55 @@ pub async fn cwd_for(
         .map_err(|e| WorkspaceError::Rejected(e.message()))
 }
 
+/// The folder a [`SessionRule`](crate::feature::SessionRule) names, made ready and checked **now**,
+/// at every spawn as [`cwd_for`] is: absolute, with no `.` or `..` in it, **inside the app's own
+/// data directory** and not that directory itself; created owner-only when missing; and a directory
+/// whose canonical path is itself (no component a symlink — one swapped in since it was made
+/// resolves elsewhere and is refused). Nothing else on the computer can be a rule's folder: not
+/// `~/.ssh`, not `~/Library`, not a work folder of the person's.
+pub fn rule_folder(ctx: &dyn RuntimeContext, folder: &Path) -> Result<PathBuf, String> {
+    use std::path::Component;
+    let refused = |why: &str| format!("대화 폴더를 쓸 수 없습니다 ({why}): {}", folder.display());
+    let plain = folder.components().all(|c| matches!(c, Component::RootDir | Component::Normal(_) | Component::Prefix(_)));
+    if !folder.is_absolute() || !plain {
+        return Err(refused("절대 경로가 아니거나 . 또는 .. 이 있습니다"));
+    }
+    let Some(data) = picked::app_data_dir(ctx) else {
+        return Err(refused("앱 데이터 폴더를 찾을 수 없습니다"));
+    };
+    if folder == data || !folder.starts_with(&data) {
+        return Err(refused("앱 데이터 폴더 안이 아닙니다"));
+    }
+    // What exists of it is checked before anything is made: a missing folder below a symlink would
+    // otherwise be made wherever that symlink points.
+    let existing = folder.ancestors().find(|a| a.exists()).unwrap_or(&data);
+    if resolve(existing).ok().as_deref() != Some(existing) || !existing.starts_with(&data) {
+        return Err(refused("심볼릭 링크를 거칩니다"));
+    }
+    if !folder.exists() {
+        crate::storage::create_private_dir(folder).map_err(|e| refused(&e.to_string()))?;
+    }
+    let canonical = resolve(folder).map_err(|e| e.message())?;
+    if canonical != folder || !canonical.is_dir() || !canonical.starts_with(&data) {
+        return Err(refused("심볼릭 링크를 거치거나 폴더가 아닙니다"));
+    }
+    Ok(canonical)
+}
+
+/// Where a conversation's child is started: the rule's folder when it names one, else
+/// [`cwd_for`]'s answer for the workspace. Derived at every spawn.
+pub async fn conversation_cwd(
+    ctx: &dyn RuntimeContext,
+    origin: &str,
+    workspace_id: Option<&str>,
+    rule: &crate::feature::SessionRule,
+) -> Result<PathBuf, String> {
+    match &rule.folder {
+        Some(folder) => rule_folder(ctx, folder),
+        None => cwd_for(ctx, origin, workspace_id).await.map_err(|e| e.message()),
+    }
+}
+
 // AIW-5-9 — across platforms.
 //
 // `canonicalize` behaves differently enough between platforms that the check above depends on it
@@ -244,6 +293,50 @@ mod tests {
 
     const A: &str = "https://a.test";
     const B: &str = "https://b.test";
+
+    /// A rule's folder is inside the app's own data directory and nowhere else: made owner-only
+    /// when missing; refused when relative, escaping by `..` or a symlink, reached through a
+    /// symlink, not a folder, the data directory itself, or anywhere outside it — the person's
+    /// credentials folders included.
+    #[cfg(unix)]
+    #[test]
+    fn a_rule_folder_is_inside_the_apps_data_and_checked_at_every_use() {
+        use std::os::unix::fs::PermissionsExt;
+        let ctx = InMemoryRuntimeContext::new();
+        let data = picked::app_data_dir(&ctx).expect("data dir");
+        let folder = data.join("apps").join("one").join("work");
+        assert_eq!(rule_folder(&ctx, &folder).expect("made"), folder);
+        assert_eq!(std::fs::metadata(&folder).unwrap().permissions().mode() & 0o777, 0o700);
+        assert_eq!(rule_folder(&ctx, &folder).expect("again"), folder, "an existing one is used as it is");
+        #[allow(deprecated)]
+        let home = std::env::home_dir().unwrap().canonicalize().unwrap();
+        for outside in [
+            home.join(".ssh"),
+            home.join(".aws"),
+            home.join(".config").join("gh"),
+            home.join("Library").join("Keychains"),
+            home.clone(),
+            PathBuf::from("/"),
+            data.clone(),
+            data.join("..").join("elsewhere"),
+            data.join("apps").join("..").join("..").join("x"),
+            PathBuf::from("relative/one"),
+        ] {
+            assert!(rule_folder(&ctx, &outside).is_err(), "{}", outside.display());
+        }
+        let away = tempfile::tempdir().expect("dir");
+        let link = data.join("link");
+        std::os::unix::fs::symlink(away.path(), &link).expect("symlink");
+        assert!(rule_folder(&ctx, &link).is_err(), "a symlink out of the data directory");
+        assert!(rule_folder(&ctx, &link.join("below")).is_err(), "below such a symlink");
+        assert!(!away.path().join("below").exists(), "nothing made outside");
+        let inner = data.join("inner-link");
+        std::os::unix::fs::symlink(&folder, &inner).expect("symlink");
+        assert!(rule_folder(&ctx, &inner).is_err(), "a symlink, even to a folder inside");
+        let file = data.join("file");
+        std::fs::write(&file, "x").unwrap();
+        assert!(rule_folder(&ctx, &file).is_err(), "not a folder");
+    }
 
     #[test]
     fn a_sibling_with_a_shared_prefix_is_not_inside() {

@@ -279,7 +279,7 @@ impl Bridge {
                 })]
             }
             "idle" | "exited" | "failed" => match state.turn_id.take() {
-                Some(turn_id) => vec![InnerEvent::TurnEnded(TurnEnded {
+                Some(turn_id) => ended_by_platform(payload, conversation, &state.command_id).into_iter().chain([InnerEvent::TurnEnded(TurnEnded {
                     conversation_id: conversation.to_string(),
                     generation: 0,
                     seq: 0,
@@ -297,7 +297,7 @@ impl Bridge {
                     .into(),
                     revision,
                     usage: usage_of(payload),
-                })],
+                })]).collect(),
                 None => Vec::new(),
             },
             _ => Vec::new(),
@@ -370,6 +370,7 @@ impl Bridge {
                     turn_id,
                     channel,
                     text_delta: text,
+                    from_app: false,
                 }));
             }
         }
@@ -569,6 +570,26 @@ fn turn_id() -> String {
     let mut raw = [0u8; 16];
     OsRng.fill_bytes(&mut raw);
     format!("turn_{}", URL_SAFE_NO_PAD.encode(raw))
+}
+
+/// Why the platform ended a session mid-turn, as the conversation's `runtime.error`: a session held
+/// to the app's tools whose `init` showed more ([`sessions::HELD_ENDED`]) ends as a process that
+/// went away, and without this the person saw the turn end with no answer and no word. Only the
+/// platform's own codes: a child's own exit status is not a sentence for the person.
+fn ended_by_platform(payload: &serde_json::Value, conversation: &str, command_id: &str) -> Option<InnerEvent> {
+    let error = payload.get("error").and_then(|v| v.as_str())?;
+    let code = super::protocol::reject::APP_TOOLS_ONLY_UNSUPPORTED;
+    let message = error.strip_prefix(code)?.strip_prefix(": ")?;
+    Some(InnerEvent::RuntimeErrorEvent(super::protocol::RuntimeErrorEvent {
+        conversation_id: conversation.to_string(),
+        generation: 0,
+        seq: 0,
+        emitted_at_ms: 0,
+        code: code.to_string(),
+        message: message.to_string(),
+        fatal: false,
+        command_id: (!command_id.is_empty()).then(|| command_id.to_string()),
+    }))
 }
 
 /// `turn.ended.usage`, when the session reported one.

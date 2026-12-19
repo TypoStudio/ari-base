@@ -37,9 +37,9 @@ pub struct TauriRuntimeContext {
     /// (one that launches into server windows) lists none, and agents on this computer then get the
     /// running standalone's tools instead — see [`host_for`].
     app_has_tools: bool,
-    /// How the context reaches the standalone's supervisor for [`RuntimeContext::tool_host`].
-    /// `runtime/` names no standalone type: the accessor hands back the trait object.
-    #[cfg(feature = "standalone")]
+    /// How the context reaches the feature's session rules ([`RuntimeContext::session_rule`]) and,
+    /// with the module, the standalone's supervisor for [`RuntimeContext::tool_host`]. `runtime/`
+    /// names no standalone type: the accessor hands back the trait object.
     app: AppHandle,
 }
 
@@ -53,7 +53,6 @@ impl TauriRuntimeContext {
             storage,
             events: EventSink::new(),
             ui: TauriNativeUi { app: app.clone() },
-            #[cfg(feature = "standalone")]
             app: app.clone(),
         }
     }
@@ -129,6 +128,27 @@ impl RuntimeContext for TauriRuntimeContext {
         };
         host_for(deployment_id, &self.app_tools, external, |origin| standalone(origin).or_else(|| server(origin)))
     }
+
+    /// The feature's rule for the app's own screens' conversations; the default for every other
+    /// origin, whatever its context says.
+    fn session_rule(&self, deployment_id: &str, context: Option<&super::protocol::ConversationContext>) -> crate::feature::SessionRule {
+        rule_for(deployment_id, || crate::feature::app().session.map(|rule| rule(&self.app, context)))
+    }
+
+    /// The feature's reader for the app's own screens' conversations; nothing for another origin.
+    fn attachment_text(&self, deployment_id: &str) -> Option<crate::feature::AttachmentText> {
+        (deployment_id == super::origins::BUNDLED_ORIGIN).then(|| crate::feature::app().attachment_text).flatten()
+    }
+}
+
+/// The rule a conversation of `origin` runs under: what `feature` answers for the app's own screens
+/// ([`BUNDLED_ORIGIN`](super::origins::BUNDLED_ORIGIN)), the default otherwise. The feature is not
+/// even asked about another origin.
+fn rule_for(origin: &str, feature: impl FnOnce() -> Option<crate::feature::SessionRule>) -> crate::feature::SessionRule {
+    if origin != super::origins::BUNDLED_ORIGIN {
+        return crate::feature::SessionRule::default();
+    }
+    feature().unwrap_or_default()
 }
 
 /// The feature's own folder takes precedence over obsolete global preferences only for bundled
@@ -310,6 +330,19 @@ mod tests {
     }
 
     const LIVE: &str = "http://127.0.0.1:23456";
+
+    /// Only the app's own screens' conversations consult the feature's session rule; every other
+    /// origin runs by default and the feature is not asked.
+    #[test]
+    fn only_the_bundled_origin_gets_the_features_session_rule() {
+        use crate::feature::SessionRule;
+        let strict = SessionRule { app_tools_only: true, folder: Some(PathBuf::from("/tmp/x")) };
+        assert_eq!(rule_for(BUNDLED_ORIGIN, || Some(strict.clone())), strict);
+        assert_eq!(rule_for(BUNDLED_ORIGIN, || None), SessionRule::default());
+        for origin in [LIVE, "https://issue.example.com", "app://bundled/", "app://other", ""] {
+            assert_eq!(rule_for(origin, || panic!("asked for {origin}")), SessionRule::default(), "{origin}");
+        }
+    }
 
     /// Which host `origin` gets: `"app"`, `"live"` or none, with a standalone running at `live`
     /// and the external agents setting off.
