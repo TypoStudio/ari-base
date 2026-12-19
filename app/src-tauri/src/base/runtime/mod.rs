@@ -88,6 +88,7 @@ pub mod instructions;
 pub mod usage;
 /// The tool loop of the HTTP runners and its sealed history (plan P4 §2.3–2.8).
 pub mod toolloop;
+pub(crate) mod written_calls;
 /// Fitting the tool loop's requests into the model's context window.
 pub(crate) mod fit;
 

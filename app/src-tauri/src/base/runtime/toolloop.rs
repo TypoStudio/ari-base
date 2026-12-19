@@ -20,6 +20,7 @@ use super::runners::HttpRunner;
 use super::toolhost::gate::ToolAccess;
 use super::toolhost::limits::{self, Refusal, TurnBudget, TurnClock};
 use super::toolhost::{CallPath, ToolCaller, ToolOutcome, ToolSpec};
+use super::written_calls;
 
 /// The most output tokens one reply may have: the account's figure, else 8192 (plan §2.5).
 pub(crate) fn max_output_tokens(runner: &HttpRunner) -> u32 {
@@ -56,6 +57,11 @@ pub(crate) struct LoopTurn<'a> {
     /// A turn in a conversation with a chosen work folder, which gets the folder tools: the
     /// coding budget (`limits::CODING_*`) instead of the ordinary one.
     pub coding: bool,
+    /// The built-in model (`managed_http`) only: a tool call it wrote into its text is read and run
+    /// through the same checks and gate as a structured one (`written_calls`), and a string
+    /// parameter it gave as JSON is taken as that JSON's text. Its text is held from where such a
+    /// call may begin until the reply ends.
+    pub reads_written_calls: bool,
 }
 
 /// Where the loop reports as it goes. The loop records nothing itself.
@@ -108,7 +114,8 @@ const SHOWN_RESULT_CHARS: usize = 8_000;
 /// ```
 ///
 /// A call exists only in the reply's native field (`ModelReply::calls`); the reply's text is never
-/// read for one (rule 3, S-13). A result travels only as a [`Message::ToolResults`] the dialect
+/// read for one (rule 3, S-13) — except the built-in model's (`LoopTurn::reads_written_calls`, an
+/// accepted risk: `written_calls`), whose written calls then go through the same checks and gate. A result travels only as a [`Message::ToolResults`] the dialect
 /// writes as the vendor's own structure.
 pub(crate) async fn run(
     dialect: &dyn ChatDialect,
@@ -151,6 +158,9 @@ pub(crate) async fn run(
         // Cut to the model's window once it is known (`fit`); a refusal for size teaches it, and the
         // same step is asked again, smaller — while nothing was shown and it does get smaller.
         let mut refits = 0;
+        // How much of the reply's text was shown as it came, when the rest was held for a call
+        // written into it (`reads_written_calls`).
+        let mut held_from: Option<usize>;
         let (reply, shown, looped) = loop {
             // The step's pictures count against the window like fixed text; when the messages do not
             // fit beside them, they are left out of this request rather than the request failing.
@@ -178,7 +188,7 @@ pub(crate) async fn run(
             // The request's own cancel: the turn's, and the sink's when the reply goes round in
             // circles (`Repetition`).
             let request_cancel = Cancel::new();
-            let mut sink = Shown { events: &mut *events, text: String::new(), hold: closing, repetition: Repetition::default(), stop: request_cancel.clone() };
+            let mut sink = Shown { events: &mut *events, text: String::new(), hold: closing, reads_written: turn.reads_written_calls, streamed: 0, repetition: Repetition::default(), stop: request_cancel.clone() };
             let reply = {
                 let forward = async {
                     cancel.cancelled().await;
@@ -191,7 +201,17 @@ pub(crate) async fn run(
                 }
             };
             let looped = sink.repetition.looped_at();
+            let streamed = sink.streamed;
             let shown = sink.text;
+            // Text held for a call that may have been written (`reads_written_calls`) and was not
+            // shown: shown now unless the reply goes on to be read for calls below.
+            if turn.reads_written_calls && !closing && streamed < shown.len() {
+                let reads_on = matches!(&reply, Ok(reply) if reply.calls.is_empty()) && looped.is_none();
+                if !reads_on {
+                    events.delta(&shown[streamed..]);
+                }
+            }
+            held_from = if turn.reads_written_calls && !closing { Some(streamed) } else { None };
             if let (Some(_), false) = (looped, cancel.is_cancelled()) {
                 break (reply, shown, looped);
             }
@@ -244,6 +264,59 @@ pub(crate) async fn run(
             }
         };
         usage += reply.usage;
+        // The built-in model's calls written as text: read, their text not shown, and run below as
+        // the reply's calls — each through the same checks and gate. One cut by the output limit is
+        // a call that failed, answered so the model writes it again.
+        let mut reply = reply;
+        let mut unreadable: std::collections::HashMap<String, String> = std::collections::HashMap::new();
+        if let Some(streamed) = held_from {
+            let written = if reply.calls.is_empty() { written_calls::find(&reply.text, &offered) } else { Vec::new() };
+            let streamed = streamed.min(reply.text.len());
+            if written.is_empty() {
+                if streamed < reply.text.len() && looped.is_none() {
+                    // Held for nothing: it was not a call.
+                    if reply.calls.is_empty() {
+                        events.delta(&reply.text[streamed..]);
+                    }
+                }
+            } else {
+                let mut rest = String::new();
+                let mut from = streamed;
+                for call in &written {
+                    if call.start > from {
+                        rest.push_str(&reply.text[from..call.start]);
+                    }
+                    from = from.max(call.end);
+                }
+                if from < reply.text.len() {
+                    rest.push_str(&reply.text[from..]);
+                }
+                if !rest.trim().is_empty() {
+                    events.delta(rest.trim_end());
+                }
+                let text = written_calls::removed(&reply.text, &written);
+                let calls: Vec<ToolCall> = written
+                    .into_iter()
+                    .take(limits::CALLS_PER_STEP as usize)
+                    .map(|w| {
+                        let id = mint_id();
+                        let arguments = match w.arguments {
+                            Ok(map) => RawArguments::Object(map),
+                            Err(why) => {
+                                unreadable.insert(id.clone(), why);
+                                RawArguments::Object(Map::new())
+                            }
+                        };
+                        ToolCall { id, name: w.name, arguments }
+                    })
+                    .collect();
+                reply.text = text;
+                reply.calls = calls;
+                if reply.stop == Stop::Length {
+                    reply.stop = Stop::Done;
+                }
+            }
+        }
         // The output limit cut the reply. Calls it was writing may be half there: asked again once
         // (nothing kept, nothing shown yet), then the turn fails rather than run or keep them. Cut
         // with no call, the turn has nothing to go on with: what was shown is kept, and it fails —
@@ -311,10 +384,21 @@ pub(crate) async fn run(
             });
             let outcome = if cancel.is_cancelled() {
                 Refusal::Cancelled.outcome()
+            } else if let Some(why) = unreadable.get(&call.id) {
+                // A call written as text that could not be read: a failed call, never run.
+                let refusal = Refusal::ArgumentsNotJson(why.clone());
+                let _ = budget.admit_call();
+                budget.record(Some(&refusal));
+                ToolOutcome {
+                    ok: false,
+                    text: format!("The {} call you wrote as text could not be read ({}). Call {} again as a tool call, its arguments one valid JSON object.", call.name, limits::clip(why, 200).0, call.name),
+                    truncated: false,
+                    pictures: Vec::new(),
+                }
             } else {
                 match budget.admit_call() {
                     Err(refusal) => refusal.outcome(),
-                    Ok(()) => match admissible(&call, &offered) {
+                    Ok(()) => match admissible(&call, &offered, turn.reads_written_calls) {
                         Err(refusal) => {
                             budget.record(Some(&refusal));
                             refusal.outcome()
@@ -363,7 +447,9 @@ pub(crate) async fn run(
 
 /// The checks the loop makes before the gate, in the gate's order, so that the model's own mistakes
 /// count toward the three-in-a-row cap (§2.5). The gate makes them again.
-fn admissible(call: &ToolCall, offered: &[ToolSpec]) -> Result<Map<String, Value>, Refusal> {
+/// With `lenient` (the built-in model, `LoopTurn::reads_written_calls`), a string parameter given
+/// as a list, an object, a number or a yes/no is taken as its text first.
+fn admissible(call: &ToolCall, offered: &[ToolSpec], lenient: bool) -> Result<Map<String, Value>, Refusal> {
     // Exact: no case folding, no prefix stripping (§2.4).
     let Some(spec) = offered.iter().find(|t| t.name.as_str() == call.name) else {
         return Err(Refusal::UnknownTool {
@@ -371,7 +457,10 @@ fn admissible(call: &ToolCall, offered: &[ToolSpec]) -> Result<Map<String, Value
             known: offered.iter().map(|t| t.name.as_str().to_string()).collect(),
         });
     };
-    let arguments = call.arguments.parse().map_err(Refusal::ArgumentsNotJson)?;
+    let mut arguments = call.arguments.parse().map_err(Refusal::ArgumentsNotJson)?;
+    if lenient {
+        written_calls::strings_as_declared(&mut arguments, spec);
+    }
     let value = Value::Object(arguments);
     limits::check_arguments(&value)?;
     if let Some(error) = spec.input_schema.validate(&value, "arguments") {
@@ -429,6 +518,10 @@ struct Shown<'e> {
     text: String,
     /// Keep the text, show nothing yet (the closing reply).
     hold: bool,
+    /// Show the text only up to where a call written into it may begin (`written_calls::hold_from`).
+    reads_written: bool,
+    /// How much of `text` was shown.
+    streamed: usize,
     repetition: Repetition,
     /// Set when the text goes round in circles: the request stops there.
     stop: Cancel,
@@ -440,8 +533,18 @@ impl DeltaSink for Shown<'_> {
             return;
         }
         self.text.push_str(delta);
-        if !self.hold {
+        if self.hold {
+        } else if self.reads_written {
+            let safe = written_calls::hold_from(&self.text, self.streamed);
+            if safe > self.streamed {
+                self.events.delta(&self.text[self.streamed..safe]);
+                self.streamed = safe;
+            } else if safe < self.text.len() {
+                self.events.alive();
+            }
+        } else {
             self.events.delta(delta);
+            self.streamed = self.text.len();
         }
         if self.repetition.push(delta).is_some() {
             self.stop.cancel();
@@ -1077,6 +1180,8 @@ mod tests {
         takes_pictures: bool,
         /// Each rig its own, so what one learns of a window does not reach another (`fit`).
         window_key: String,
+        /// What [`LoopTurn::reads_written_calls`] says in the rig's turns.
+        reads_written_calls: bool,
     }
 
     fn item_schema() -> Value {
@@ -1099,6 +1204,7 @@ mod tests {
             conversation: ConversationId::parse("conv_loop").expect("id"),
             pictures: Vec::new(),
             takes_pictures: true,
+            reads_written_calls: false,
             window_key: {
                 static RIGS: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
                 format!("rig\u{1f}{}", RIGS.fetch_add(1, std::sync::atomic::Ordering::Relaxed))
@@ -1124,6 +1230,7 @@ mod tests {
                 takes_pictures: self.takes_pictures,
                 window_key: &self.window_key,
                 coding: false,
+                reads_written_calls: self.reads_written_calls,
             };
             let mut seen = Seen::default();
             let http = HttpDialect::new(dialect, &self.server.base_url(), Some("k")).with_silence(Duration::from_secs(5));
@@ -1153,6 +1260,57 @@ mod tests {
             assert_eq!(seen.text, PROSE_CALLS);
             assert_eq!(rig.bodies().len(), 1, "{dialect:?}: one request, no loop");
         }
+    }
+
+    /// The built-in model's call written as text (`reads_written_calls`): read, run through the
+    /// same checks and gate, its text never shown — in each dialect, the call split across deltas.
+    #[tokio::test]
+    async fn the_built_in_models_written_call_runs_through_the_same_gate() {
+        for dialect in ALL {
+            let mut rig = rig().await;
+            rig.reads_written_calls = true;
+            rig.server.push(script::text(dialect, &["Adding it.\n", "cal", "l:add_item{title:Milk}<tool_call|>"]));
+            rig.server.push(script::text(dialect, &["Added."]));
+            let (outcome, seen) = rig.run(dialect, "add milk", &Cancel::new()).await;
+            assert_eq!(outcome.end, LoopEnd::Completed, "{dialect:?}");
+            let calls = rig.host.calls();
+            assert_eq!(calls.len(), 1, "{dialect:?}");
+            assert_eq!(calls[0].args, json!({ "title": "Milk" }), "{dialect:?}");
+            assert_eq!(seen.calls.len(), 1);
+            assert!(!seen.text.contains("call:") && seen.text.contains("Adding it.") && seen.text.contains("Added."), "{dialect:?}: {:?}", seen.text);
+        }
+    }
+
+    /// What is not run: any runner but the built-in model's, a tool not offered, an example in a
+    /// code block, arguments the schema refuses, and a call that cannot be read — the last two a
+    /// failed result the model reads, never the host.
+    #[tokio::test]
+    async fn written_calls_that_are_not_run() {
+        let dialect = Dialect::Ollama;
+        // Another runner: text.
+        let other = rig().await;
+        other.server.push(script::text(dialect, &["call:add_item{title:Milk}"]));
+        let (_, seen) = other.run(dialect, "go", &Cancel::new()).await;
+        assert!(other.host.calls().is_empty() && seen.text.contains("call:add_item"), "{:?}", seen.text);
+        for text in ["call:delete_everything{path:/}", "e.g.\n```\ncall:add_item{title:Milk}\n```"] {
+            let mut rig = rig().await;
+            rig.reads_written_calls = true;
+            rig.server.push(script::text(dialect, &[text]));
+            let (outcome, seen) = rig.run(dialect, "go", &Cancel::new()).await;
+            assert_eq!(outcome.end, LoopEnd::Completed);
+            assert!(rig.host.calls().is_empty(), "{text}");
+            assert_eq!(seen.text, text, "shown as it was");
+        }
+        let mut rig = rig().await;
+        rig.reads_written_calls = true;
+        rig.server.push(script::text(dialect, &["call:add_item{colour:red}<tool_call|>"]));
+        rig.server.push(script::text(dialect, &["call:add_item{title:{\"a\": "]));
+        rig.server.push(script::text(dialect, &["sorry"]));
+        let (_, seen) = rig.run(dialect, "go", &Cancel::new()).await;
+        assert!(rig.host.calls().is_empty(), "{:?}", rig.host.calls());
+        assert!(seen.results[0].1.text.starts_with("Invalid arguments"), "{}", seen.results[0].1.text);
+        assert!(seen.results[1].1.text.contains("could not be read"), "{}", seen.results[1].1.text);
+        assert_eq!(seen.text, "sorry");
     }
 
     /// Rule 3. Arguments that are not one JSON object — trailing text, an array, a truncated

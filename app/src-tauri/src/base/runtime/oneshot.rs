@@ -814,6 +814,8 @@ impl RuntimeModelRunner {
             takes_pictures,
             window_key: &window_key,
             coding: folder.is_some(),
+            // The built-in model only (`written_calls` — an accepted risk): never another server.
+            reads_written_calls: support.offers() && super::managed_http::source(&runner.r#type).is_some(),
         };
         let dialect = HttpDialect::of_runner(runner).with_silence(self.silence);
         let mut events = LoopOut { out, ctx: self.ctx.as_ref(), origin, conversation };
