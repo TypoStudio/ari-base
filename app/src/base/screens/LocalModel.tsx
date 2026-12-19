@@ -465,19 +465,22 @@ export function LocalModel({ api, onChanged }: { api: AppApi; onChanged?: () => 
               'The terms of use set by whoever made the model and the engine. You can read them before downloading.',
             )}
           </Text>
-          <Text type="supporting">{`llama.cpp — ${v.engine.license}`}</Text>
-          {v.mlxEngine && <Text type="supporting">{`Ollama (MLX) — ${v.mlxEngine.license}`}</Text>}
-          {[...v.models, ...(hub?.entries ?? []), ...(searched?.entries ?? [])]
-            .filter((m, at, all) => all.findIndex((n) => n.id === m.id) === at)
-            .map((m) => (
-            <Button
-              key={m.id}
-              label={`${m.label} — ${m.license}`}
-              variant="ghost"
-              size="sm" style={SMALL}
-              onClick={() => void action.run(() => api.openLink(m.page))}
-            />
-          ))}
+          <div className="license-list">
+            <Text type="supporting">{`llama.cpp — ${v.engine.license}`}</Text>
+            {v.mlxEngine && <Text type="supporting">{`Ollama (MLX) — ${v.mlxEngine.license}`}</Text>}
+            {[...v.models, ...(hub?.entries ?? []), ...(searched?.entries ?? [])]
+              .filter((m, at, all) => all.findIndex((n) => n.id === m.id) === at)
+              .map((m) => (
+              <Button
+                key={m.id}
+                label={`${m.label} — ${m.license}`}
+                variant="ghost"
+                size="sm" style={SMALL}
+                className="license-link"
+                onClick={() => void action.run(() => api.openLink(m.page))}
+              />
+            ))}
+          </div>
         </div>
       </Collapsible>
     </div>
