@@ -145,3 +145,16 @@ fn arguments_are_settled_as_declared_through_lists_and_objects() {
     assert_eq!(args["jobs"], json!(["1", "{\n  \"a\": 1\n}"]));
     assert_eq!(args["data"][0]["fields"][0]["required"], json!(true));
 }
+
+#[test]
+fn a_call_in_a_code_block_is_named_never_read() {
+    let offered = offered();
+    assert!(find("```\ncall:write_spec{users:x}<tool_call|>\n```", &offered).is_empty());
+    assert_eq!(fenced("```\ncall:write_spec{users:x}\n```", &offered).as_deref(), Some("write_spec"));
+    assert_eq!(fenced("```json\n{\"write_spec\": {\"users\": \"x\"}}\n```", &offered).as_deref(), Some("write_spec"));
+    assert_eq!(fenced("Here:\n```json\n{\"users\": \"x\", \"jobs\": []}\n```", &offered).as_deref(), Some("write_spec"));
+    // A block of something else, or prose: nothing.
+    assert_eq!(fenced("```json\n{\"colour\": \"red\"}\n```", &offered), None);
+    assert_eq!(fenced("```\nlet x = 1;\n```", &offered), None);
+    assert_eq!(fenced("{\"users\": \"x\", \"jobs\": []}", &offered), None);
+}

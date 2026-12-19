@@ -144,6 +144,9 @@ pub(crate) async fn run(
     let mut step_pictures: Vec<ResultPicture> = Vec::new();
     // A step whose calls were cut by the output limit is asked once more, whole, per turn.
     let mut asked_again_after_cut = false;
+    // How many times this turn the built-in model was told that a call it wrote in a code block ran
+    // nothing.
+    let mut told_of_fenced = 0;
     loop {
         let closing = budget.begin_step().is_err();
         step += 1;
@@ -365,6 +368,20 @@ pub(crate) async fn run(
         };
         // A closing reply's calls (a server that ignored the ban) are not run and not kept: kept,
         // they would need results.
+        // The built-in model wrote a call in a code block — not run (an example is not a call): told
+        // so, and asked once more, at most `FENCED_TOLD` times a turn.
+        if reply.calls.is_empty() && !closing && turn.reads_written_calls && told_of_fenced < FENCED_TOLD {
+            if let Some(name) = written_calls::fenced(&text, &offered) {
+                told_of_fenced += 1;
+                let assistant = Message::Assistant { text, calls: Vec::new() };
+                let told = Message::User(format!("(platform) You wrote {name}'s call in a code block. Text never runs a tool, so nothing was done. Call {name} now as a tool call, with that object as its arguments."));
+                messages.push(assistant.clone());
+                messages.push(told.clone());
+                unsaved.push(assistant);
+                unsaved.push(told);
+                continue;
+            }
+        }
         if reply.calls.is_empty() || closing {
             unsaved.push(Message::Assistant { text, calls: Vec::new() });
             events.keep(&unsaved);
@@ -511,6 +528,9 @@ fn clip_chars(text: &str, max: usize) -> (String, bool) {
     }
     (text.chars().take(max).collect(), true)
 }
+
+/// How many times a turn the built-in model is told that a call it wrote in a code block ran nothing.
+const FENCED_TOLD: u32 = 2;
 
 /// How far past what was shown a reply's text may run, held, before it is held to the end without
 /// being looked at again for where a written call begins.
@@ -1300,15 +1320,35 @@ mod tests {
         other.server.push(script::text(dialect, &["call:add_item{title:Milk}"]));
         let (_, seen) = other.run(dialect, "go", &Cancel::new()).await;
         assert!(other.host.calls().is_empty() && seen.text.contains("call:add_item"), "{:?}", seen.text);
-        for text in ["call:delete_everything{path:/}", "e.g.\n```\ncall:add_item{title:Milk}\n```"] {
-            let mut rig = rig().await;
-            rig.reads_written_calls = true;
-            rig.server.push(script::text(dialect, &[text]));
-            let (outcome, seen) = rig.run(dialect, "go", &Cancel::new()).await;
+        let mut unknown = rig().await;
+        unknown.reads_written_calls = true;
+        unknown.server.push(script::text(dialect, &["call:delete_everything{path:/}"]));
+        let (outcome, seen) = unknown.run(dialect, "go", &Cancel::new()).await;
+        assert_eq!(outcome.end, LoopEnd::Completed);
+        assert!(unknown.host.calls().is_empty());
+        assert_eq!(seen.text, "call:delete_everything{path:/}", "shown as it was");
+        // In a code block — a call written there, or its arguments as JSON: not run, and the model
+        // is told so, at most twice a turn.
+        for text in ["e.g.\n```\ncall:add_item{title:Milk}\n```", "Adding it.\n```json\n{\"title\": \"Milk\"}\n```"] {
+            let mut fenced = rig().await;
+            fenced.reads_written_calls = true;
+            for _ in 0..3 {
+                fenced.server.push(script::text(dialect, &[text]));
+            }
+            let (outcome, seen) = fenced.run(dialect, "go", &Cancel::new()).await;
             assert_eq!(outcome.end, LoopEnd::Completed);
-            assert!(rig.host.calls().is_empty(), "{text}");
-            assert_eq!(seen.text, text, "shown as it was");
+            assert!(fenced.host.calls().is_empty(), "{text}");
+            assert_eq!(seen.text, text.repeat(3), "shown as it was");
+            let bodies = fenced.bodies();
+            assert_eq!(bodies.len(), 3, "told twice, then the turn ends");
+            let told = bodies[1]["messages"].as_array().unwrap().last().unwrap()["content"].as_str().unwrap().to_string();
+            assert!(told.contains("You wrote add_item's call in a code block"), "{told}");
         }
+        // Another runner is not told.
+        let other = rig().await;
+        other.server.push(script::text(dialect, &["```\ncall:add_item{title:Milk}\n```"]));
+        other.run(dialect, "go", &Cancel::new()).await;
+        assert_eq!(other.bodies().len(), 1);
         let mut rig = rig().await;
         rig.reads_written_calls = true;
         rig.server.push(script::text(dialect, &["call:add_item{colour:red}<tool_call|>"]));

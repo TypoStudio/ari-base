@@ -110,6 +110,60 @@ pub(crate) fn removed(text: &str, calls: &[Written]) -> String {
     out.trim().to_string()
 }
 
+/// The offered tool a code block in `text` stands for a call of — never run (an example is not a
+/// call), only named, so the model can be told that it ran nothing: a block holding `call:<name>{`
+/// or `<tool_call>` naming one, a JSON object `{"<name>": {…}}`, or a JSON object whose keys are one
+/// tool's own and hold every key it requires.
+pub(crate) fn fenced(text: &str, offered: &[ToolSpec]) -> Option<String> {
+    let mut blocks = Vec::new();
+    let mut open: Option<usize> = None;
+    let mut at = 0;
+    for line in text.split_inclusive('\n') {
+        let fence = line.trim_start().starts_with("```") || line.trim_start().starts_with("~~~");
+        if fence {
+            match open.take() {
+                Some(from) => blocks.push(&text[from..at]),
+                None => open = Some(at + line.len()),
+            }
+        }
+        at += line.len();
+    }
+    if let Some(from) = open {
+        blocks.push(&text[from..]);
+    }
+    for block in blocks {
+        let block = block.trim();
+        for opening in [GEMMA_CALL, HERMES_OPEN, FUNCTION_OPEN] {
+            if let Some(i) = block.find(opening) {
+                let rest = &block[i + opening.len()..];
+                let rest = rest.trim_start_matches(|c: char| c == '{' || c == '"' || c.is_whitespace()).trim_start_matches("\"name\"").trim_start_matches([':', ' ', '"']);
+                if let Some(spec) = offered.iter().find(|s| rest.starts_with(s.name.as_str())) {
+                    return Some(spec.name.as_str().to_string());
+                }
+            }
+        }
+        let Ok(Value::Object(object)) = serde_json::from_str::<Value>(block) else { continue };
+        if object.len() == 1 {
+            let (key, value) = object.iter().next().expect("one");
+            if value.is_object() {
+                if let Some(spec) = offered.iter().find(|s| s.name.as_str() == key.as_str()) {
+                    return Some(spec.name.as_str().to_string());
+                }
+            }
+        }
+        let shaped = offered.iter().find(|spec| {
+            let schema = spec.input_schema.raw();
+            let Some(properties) = schema["properties"].as_object() else { return false };
+            let required: Vec<&str> = schema["required"].as_array().map(|r| r.iter().filter_map(Value::as_str).collect()).unwrap_or_default();
+            !object.is_empty() && object.keys().all(|k| properties.contains_key(k)) && required.iter().all(|r| object.contains_key(*r)) && (!required.is_empty() || object.len() >= 2)
+        });
+        if let Some(spec) = shaped {
+            return Some(spec.name.as_str().to_string());
+        }
+    }
+    None
+}
+
 /// Each argument as its schema declares it, where a model gave it in another type it plainly
 /// stands for: a string given a list, an object, a number or a yes/no (a file's JSON written as
 /// JSON) becomes that text; a yes/no given as `"true"`/`"false"` and a number given as digits
