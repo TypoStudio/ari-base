@@ -83,7 +83,7 @@ impl Default for OneshotConfig {
 }
 
 /// What a turn hands the model.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct ModelTurn {
     pub deployment_id: String,
     pub conversation_id: String,
@@ -201,7 +201,7 @@ pub struct Oneshot {
 }
 
 /// What `conversation.prompt` carries into a one-shot conversation.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct PromptInput {
     pub command_id: String,
     pub text: String,
@@ -1334,6 +1334,7 @@ mod tests {
             effort: None,
             unrestricted_allowed: true,
             stop_epoch: 0,
+            ..Default::default()
         };
         let out = Collect::default();
         let cancel = Cancel::new();
@@ -1370,7 +1371,7 @@ mod tests {
             Arc::new(RuntimeModelRunner::new(ctx.clone(), super::super::sessions::SessionStore::new())),
             OneshotConfig { model_timeout: std::time::Duration::from_millis(6000) },
         ));
-        oneshot.prompt(SERVER, CONV, PromptInput { command_id: "cmd_t".into(), text: "질문".into(), unrestricted_allowed: true, stop_epoch: 0 }).expect("accepted");
+        oneshot.prompt(SERVER, CONV, PromptInput { command_id: "cmd_t".into(), text: "질문".into(), unrestricted_allowed: true, stop_epoch: 0, ..Default::default() }).expect("accepted");
         assert!(oneshot.wait_for_idle(SERVER, CONV, std::time::Duration::from_secs(20)).await);
         assert!(!still_alive(&pid_file).await, "the timed-out turn's CLI is still running");
         assert!(scratch_holding(&ctx, CANARY).is_empty(), "a timed-out turn left its answer in clear in scratch/");
@@ -1402,6 +1403,7 @@ mod tests {
                     effort: None,
                     unrestricted_allowed: true,
                     stop_epoch: accepted,
+                    ..Default::default()
                 },
                 &Collect::default(),
                 &Cancel::new(),
@@ -1543,6 +1545,7 @@ mod tests {
             // Granted, as the core's mode gate would have: the test is about the spawn, not the ask.
             unrestricted_allowed: true,
             stop_epoch: 0,
+            ..Default::default()
         };
 
         let first = model
@@ -1665,6 +1668,7 @@ mod tests {
                 effort: None,
                 unrestricted_allowed: true,
                 stop_epoch: 0,
+                ..Default::default()
             })
             .await
             .expect_err("an empty answer is not an answer");
@@ -1739,6 +1743,7 @@ mod tests {
                 effort: None,
                 unrestricted_allowed: true,
                 stop_epoch: 0,
+                ..Default::default()
             })
             .await
             .expect("the turn answers");

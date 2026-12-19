@@ -155,6 +155,7 @@ impl Harness {
                     text: text.into(),
                     unrestricted_allowed: false,
                     stop_epoch: 0,
+                    ..Default::default()
                 },
             )
             .expect("the prompt is accepted");
@@ -237,7 +238,7 @@ async fn a_turn_is_one_model_call_and_records_its_events_in_order() {
 }
 
 fn input(command: &str, text: &str) -> PromptInput {
-    PromptInput { command_id: command.into(), text: text.into(), unrestricted_allowed: false, stop_epoch: 0 }
+    PromptInput { command_id: command.into(), text: text.into(), unrestricted_allowed: false, stop_epoch: 0, ..Default::default() }
 }
 
 /// A prompt sent while a turn answers waits for that turn and runs next, as the chat promises
@@ -381,7 +382,7 @@ async fn a_turns_attachment_copies_go_when_the_turn_ends() {
     .await
     .expect("upload");
     let copies = || attachments::materialize(harness.ctx.as_ref(), &harness.deployment, CONV, std::slice::from_ref(&id)).expect("copies");
-    let input = |command: &str| PromptInput { command_id: command.into(), text: "봐 줘".into(), unrestricted_allowed: false, stop_epoch: 0 };
+    let input = |command: &str| PromptInput { command_id: command.into(), text: "봐 줘".into(), unrestricted_allowed: false, stop_epoch: 0, ..Default::default() };
 
     let kept = copies();
     let copy = kept.paths()[0].clone();
@@ -617,6 +618,7 @@ mod http {
                     socket: None,
                     served_model: None,
                     served_body: None,
+                    ..Default::default()
                 })],
             )
             .await
@@ -644,7 +646,7 @@ mod http {
 
         pub fn prompt(&self, command_id: &str, text: &str) {
             self.oneshot
-                .prompt(ORIGIN, CONV, PromptInput { command_id: command_id.into(), text: text.into(), unrestricted_allowed: false, stop_epoch: 0 })
+                .prompt(ORIGIN, CONV, PromptInput { command_id: command_id.into(), text: text.into(), unrestricted_allowed: false, stop_epoch: 0, ..Default::default() })
                 .expect("accepted");
         }
 
@@ -753,6 +755,7 @@ mod http {
             socket: None,
             served_model: None,
             served_body: None,
+            ..Default::default()
         });
         runners::save(http.ctx.as_ref(), std::slice::from_ref(&record)).await.expect("the module's record");
 
@@ -806,6 +809,7 @@ mod http {
                 socket: None,
                 served_model: None,
                 served_body: None,
+                ..Default::default()
             });
             runners::save(http.ctx.as_ref(), std::slice::from_ref(&record)).await.expect("the module's record");
             http.ask("cmd_1", "안녕").await;
@@ -842,6 +846,7 @@ mod http {
                 socket: None,
                 served_model: None,
                 served_body: None,
+                ..Default::default()
             })
         };
 
@@ -1413,6 +1418,7 @@ mod unrestricted {
                 socket: None,
                 served_model: None,
                 served_body: None,
+                ..Default::default()
             })],
         )
         .await
@@ -1447,6 +1453,7 @@ mod unrestricted {
                 socket: None,
                 served_model: None,
                 served_body: None,
+                ..Default::default()
             })],
         )
         .await
@@ -1570,6 +1577,7 @@ mod unrestricted {
                     socket: None,
                     served_model: None,
                     served_body: None,
+                    ..Default::default()
                 }),
             ],
         )
