@@ -182,6 +182,31 @@ dialog .actions {
 .astryx-alert-dialog button[data-autofocus] {
   order: 1;
 }
+/* A fold-out section's opener is a button, not a heading. The design system draws it as a bare row of
+   large bold text across the whole width, which on a white card reads as a label. It gets a secondary
+   button's fill, corners, size and text, hugs its words, and keeps the arrow beside them. */
+.astryx-collapsible-trigger {
+  width: fit-content;
+  max-width: 100%;
+  justify-content: flex-start;
+  gap: var(--spacing-1-5);
+  min-height: var(--size-element-md);
+  padding: var(--spacing-1-5) var(--spacing-3);
+  border-radius: var(--radius-element);
+  background-color: var(--color-neutral);
+  font-size: var(--text-label-size);
+  font-weight: var(--font-weight-medium);
+  line-height: var(--text-label-leading);
+}
+.astryx-collapsible-trigger:not([aria-disabled='true']):hover {
+  background-image: linear-gradient(var(--color-overlay-hover), var(--color-overlay-hover));
+}
+.astryx-collapsible-trigger:not([aria-disabled='true']):active {
+  background-image: linear-gradient(var(--color-overlay-pressed), var(--color-overlay-pressed));
+}
+.astryx-collapsible-content {
+  padding-block-start: var(--spacing-2);
+}
 /* One environment variable: its name, its value, and the button that removes it. */
 .env-row {
   display: grid;
