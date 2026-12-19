@@ -62,6 +62,12 @@ pub(crate) struct LoopTurn<'a> {
     /// parameter it gave as JSON is taken as that JSON's text. Its text is held from where such a
     /// call may begin until the reply ends.
     pub reads_written_calls: bool,
+    /// The built-in model (`managed_http`) only: a step that ended in an output-limit cut, a
+    /// repetition stop or the server failing to read the model's own tool call
+    /// ([`server_misread_the_reply`]) is asked once more, with a short platform note, before the
+    /// turn fails — at most [`RETRIED_STEPS`] steps a turn, and nothing of the failed attempt run
+    /// or kept.
+    pub retries_failed_steps: bool,
 }
 
 /// Where the loop reports as it goes. The loop records nothing itself.
@@ -144,12 +150,22 @@ pub(crate) async fn run(
     let mut step_pictures: Vec<ResultPicture> = Vec::new();
     // A step whose calls were cut by the output limit is asked once more, whole, per turn.
     let mut asked_again_after_cut = false;
+    // The built-in model's failed steps asked once more (`retries_failed_steps`): how many this
+    // turn, and why the step now being asked is asked again.
+    let mut retried_steps = 0;
+    let mut again: Option<Again> = None;
     // How many times this turn the built-in model was told that a call it wrote in a code block ran
     // nothing.
     let mut told_of_fenced = 0;
     loop {
-        let closing = budget.begin_step().is_err();
-        step += 1;
+        // A step asked again is the same step: no budget spent, no new number.
+        let retrying = again.take();
+        let closing = if retrying.is_some() { false } else { budget.begin_step().is_err() };
+        if retrying.is_none() {
+            step += 1;
+        }
+        // Whether a failure of this step may be asked again rather than fail the turn.
+        let may_retry = turn.retries_failed_steps && !closing && retrying.is_none() && retried_steps < RETRIED_STEPS;
         if clock.check(Instant::now()).is_err() {
             if unsaved.len() > 1 {
                 events.keep(&unsaved);
@@ -177,6 +193,10 @@ pub(crate) async fn run(
                 },
             };
             let fixed = if with_pictures { pictured } else { fixed };
+            let sent = match retrying {
+                Some(why) => with_note(sent, why.note()),
+                None => sent,
+            };
             let sent_bytes = fit::message_bytes(&sent);
             let request = ModelRequest {
                 model: turn.model.to_string(),
@@ -237,8 +257,14 @@ pub(crate) async fn run(
             break (reply, shown, None);
         };
         // The reply went round in circles and was stopped: the text up to where it began repeating
-        // is kept, and the turn fails with a sentence the person reads.
+        // is kept, and the turn fails with a sentence the person reads — after the built-in model's
+        // step was asked again (`retries_failed_steps`), nothing of it kept.
         if let Some(keep) = looped {
+            if may_retry {
+                retried_steps += 1;
+                again = Some(Again::Repeated);
+                continue;
+            }
             let kept = shown.get(..keep).unwrap_or_default().trim().to_string();
             if !kept.is_empty() && !closing {
                 unsaved.push(Message::Assistant { text: kept, calls: Vec::new() });
@@ -253,6 +279,11 @@ pub(crate) async fn run(
         let reply = match reply {
             Ok(reply) => reply,
             Err(error) => {
+                if may_retry && !cancel.is_cancelled() && server_misread_the_reply(&error) {
+                    retried_steps += 1;
+                    again = Some(Again::Misread);
+                    continue;
+                }
                 if !shown.is_empty() {
                     unsaved.push(Message::Assistant { text: shown, calls: Vec::new() });
                 }
@@ -323,9 +354,17 @@ pub(crate) async fn run(
         // The output limit cut the reply. Calls it was writing may be half there: asked again once
         // (nothing kept, nothing shown yet), then the turn fails rather than run or keep them. Cut
         // with no call, the turn has nothing to go on with: what was shown is kept, and it fails —
-        // never "completed" with an answer the person never got whole.
+        // never "completed" with an answer the person never got whole. The built-in model's cut step
+        // is asked again instead (`retries_failed_steps`), told to take smaller steps; what was
+        // shown stays shown and is not kept.
         if reply.stop == Stop::Length && !closing {
-            if !reply.calls.is_empty() && shown.is_empty() && !asked_again_after_cut {
+            if turn.retries_failed_steps {
+                if may_retry {
+                    retried_steps += 1;
+                    again = Some(Again::Cut);
+                    continue;
+                }
+            } else if !reply.calls.is_empty() && shown.is_empty() && !asked_again_after_cut {
                 asked_again_after_cut = true;
                 continue;
             }
@@ -531,6 +570,73 @@ fn clip_chars(text: &str, max: usize) -> (String, bool) {
 
 /// How many times a turn the built-in model is told that a call it wrote in a code block ran nothing.
 const FENCED_TOLD: u32 = 2;
+
+/// How many of a turn's steps the built-in model may have asked again after a failure
+/// (`LoopTurn::retries_failed_steps`); each step once.
+pub(crate) const RETRIED_STEPS: u32 = 2;
+
+/// Why the built-in model's step is asked again (`LoopTurn::retries_failed_steps`).
+#[derive(Clone, Copy, Debug)]
+enum Again {
+    /// The output limit cut the reply.
+    Cut,
+    /// The reply went round in circles and was stopped (`Repetition`).
+    Repeated,
+    /// The server could not read the model's own tool call (`server_misread_the_reply`).
+    Misread,
+}
+
+impl Again {
+    /// The platform's note sent with the step asked again, and kept nowhere.
+    fn note(self) -> Option<&'static str> {
+        match self {
+            Again::Cut => Some("(platform) Your last reply was cut off at the output limit, and nothing of it was kept or run. Do this step again in smaller pieces: fewer records per call and shorter text."),
+            Again::Repeated => Some("(platform) Your last reply kept repeating itself and was stopped; nothing of it was kept or run. Do not repeat it: go on with the next step."),
+            // A fresh sample is all it needs.
+            Again::Misread => None,
+        }
+    }
+}
+
+/// The request asked again, with the platform's note: added to the last message when that is the
+/// person's (two user messages in a row break some chat templates), else as a message of its own.
+/// Only this request carries it — the history the turn goes on with does not.
+fn with_note(mut sent: Vec<Message>, note: Option<&str>) -> Vec<Message> {
+    let Some(note) = note else { return sent };
+    match sent.last_mut() {
+        Some(Message::User(text)) => {
+            text.push_str("\n\n");
+            text.push_str(note);
+        }
+        _ => sent.push(Message::User(note.to_string())),
+    }
+    sent
+}
+
+/// The model server (llama.cpp) failed to read the model's own output as a tool call — mid-stream
+/// or as a status: a fresh sample of the same step usually reads. Only these sentences: a refusal
+/// for auth, size (`fit`) or a connection is never asked again.
+fn server_misread_the_reply(error: &ModelError) -> bool {
+    const MISREAD: [&str; 4] = [
+        // llama.cpp's streamed tool-call parser: "Invalid diff: now finding less tool calls!",
+        // "Invalid diff: tool call mismatch!".
+        "invalid diff:",
+        "tool call mismatch",
+        "failed to parse tool call arguments",
+        // Its JSON reader on the model's arguments: "input is nested more than 64 levels deep".
+        "input is nested more than",
+    ];
+    let message = match error {
+        ModelError::Vendor(message) => message,
+        ModelError::Status { message, .. } => message,
+        _ => return false,
+    };
+    if crate::runtime::fit::overflow(error).is_some() {
+        return false;
+    }
+    let message = message.to_lowercase();
+    MISREAD.iter().any(|m| message.contains(m))
+}
 
 /// How far past what was shown a reply's text may run, held, before it is held to the end without
 /// being looked at again for where a written call begins.
@@ -1210,6 +1316,8 @@ mod tests {
         window_key: String,
         /// What [`LoopTurn::reads_written_calls`] says in the rig's turns.
         reads_written_calls: bool,
+        /// What [`LoopTurn::retries_failed_steps`] says in the rig's turns.
+        retries_failed_steps: bool,
     }
 
     fn item_schema() -> Value {
@@ -1233,6 +1341,7 @@ mod tests {
             pictures: Vec::new(),
             takes_pictures: true,
             reads_written_calls: false,
+            retries_failed_steps: false,
             window_key: {
                 static RIGS: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
                 format!("rig\u{1f}{}", RIGS.fetch_add(1, std::sync::atomic::Ordering::Relaxed))
@@ -1259,6 +1368,7 @@ mod tests {
                 window_key: &self.window_key,
                 coding: false,
                 reads_written_calls: self.reads_written_calls,
+                retries_failed_steps: self.retries_failed_steps,
             };
             let mut seen = Seen::default();
             let http = HttpDialect::new(dialect, &self.server.base_url(), Some("k")).with_silence(Duration::from_secs(5));
@@ -1805,6 +1915,180 @@ mod tests {
             assert!(seen.text.matches("Actually").count() <= Repetition::CYCLES, "{dialect:?}: stopped while streaming: {}", seen.text);
             let kept = "Let me start.\nWait, I'll write strings.json now.\nActually, I'll write strings.json.";
             assert!(seen.kept.iter().any(|m| matches!(m, Message::Assistant { text, .. } if text == kept)), "{dialect:?}: {:?}", seen.kept);
+        }
+    }
+
+    /// A reply that goes round in circles, as the fake server streams it.
+    fn circling(dialect: Dialect) -> Reply {
+        let mut pieces = vec!["Let me start.\n"];
+        for _ in 0..40 {
+            pieces.push("Wait, I'll write strings.json now.\n");
+            pieces.push("Actually, I'll write strings.json.\n");
+        }
+        script::text(dialect, &pieces)
+    }
+
+    /// A request body as text, to look for the platform's note in it.
+    fn body_text(body: &Value) -> String {
+        body.to_string()
+    }
+
+    /// No message the turn keeps is the failed attempt's text or the platform's note.
+    fn nothing_of_the_failed_attempt_kept(seen: &Seen, failed: &str) {
+        for m in &seen.kept {
+            match m {
+                Message::User(text) => assert!(!text.contains("(platform)"), "the note is kept nowhere: {:?}", seen.kept),
+                Message::Assistant { text, .. } => assert!(!text.contains(failed), "the failed attempt is kept: {:?}", seen.kept),
+                Message::ToolResults(_) => {}
+            }
+        }
+    }
+
+    /// The built-in model's step cut by the output limit, text already shown, is asked once more
+    /// with a note to take smaller steps; the answer the second time ends the turn. What was shown
+    /// stays shown and is not kept; the note goes with that one request only.
+    #[tokio::test]
+    async fn the_built_in_models_cut_step_is_asked_again_with_a_note() {
+        for dialect in ALL {
+            let mut rig = self::rig().await;
+            rig.retries_failed_steps = true;
+            rig.server.push(script::cut(dialect, "Here is the start", &[]));
+            rig.server.push(script::calls(dialect, "", &[("call_1", "list_items", "{}")]));
+            rig.server.push(script::text(dialect, &["Done."]));
+            let (outcome, seen) = rig.run(dialect, "make it", &Cancel::new()).await;
+            assert_eq!(outcome.end, LoopEnd::Completed, "{dialect:?}");
+            assert_eq!(seen.text, "Here is the startDone.", "{dialect:?}");
+            assert_eq!(rig.host.calls().len(), 1, "{dialect:?}");
+            nothing_of_the_failed_attempt_kept(&seen, "Here is the start");
+            assert!(seen.kept.iter().any(|m| matches!(m, Message::Assistant { text, .. } if text == "Done.")), "{dialect:?}: {:?}", seen.kept);
+            let bodies = rig.bodies();
+            assert_eq!(bodies.len(), 3, "{dialect:?}");
+            assert!(!body_text(&bodies[0]).contains("output limit"));
+            assert!(body_text(&bodies[1]).contains("cut off at the output limit"), "{dialect:?}: {}", bodies[1]);
+            assert!(!body_text(&bodies[1]).contains("Here is the start"), "{dialect:?}: the cut text is not sent back");
+            assert!(!body_text(&bodies[2]).contains("(platform)"), "{dialect:?}: the note goes with the step asked again only");
+        }
+    }
+
+    /// The built-in model's reply going round in circles is stopped and the step asked once more,
+    /// told to go on; nothing of the circling reply is kept.
+    #[tokio::test]
+    async fn the_built_in_models_circling_step_is_asked_again() {
+        for dialect in ALL {
+            let mut rig = self::rig().await;
+            rig.retries_failed_steps = true;
+            rig.server.push(circling(dialect));
+            rig.server.push(script::text(dialect, &["Done."]));
+            let (outcome, seen) = rig.run(dialect, "make it", &Cancel::new()).await;
+            assert_eq!(outcome.end, LoopEnd::Completed, "{dialect:?}");
+            assert!(seen.text.ends_with("Done."), "{dialect:?}: {}", seen.text);
+            nothing_of_the_failed_attempt_kept(&seen, "Let me start.");
+            assert_eq!(seen.kept.len(), 2, "{dialect:?}: the prompt and the answer: {:?}", seen.kept);
+            let bodies = rig.bodies();
+            assert_eq!(bodies.len(), 2, "{dialect:?}");
+            assert!(body_text(&bodies[1]).contains("kept repeating itself"), "{dialect:?}: {}", bodies[1]);
+        }
+    }
+
+    /// llama.cpp failing to read the built-in model's own tool call — mid-stream ("Invalid diff")
+    /// or as a status ("nested more than 64 levels") — asks the step once more, without a note; a
+    /// refusal for anything else (a key) is never asked again.
+    #[tokio::test]
+    async fn the_built_in_models_misread_step_is_asked_again() {
+        for dialect in ALL {
+            let mut rig = self::rig().await;
+            rig.retries_failed_steps = true;
+            rig.server.push(script::error(dialect, "Invalid diff: now finding less tool calls!\n  Previous (1):\n    - name: 'add_records'"));
+            rig.server.push(script::calls(dialect, "", &[("call_1", "list_items", "{}")]));
+            rig.server.push(script::text(dialect, &["Done."]));
+            let (outcome, seen) = rig.run(dialect, "list", &Cancel::new()).await;
+            assert_eq!(outcome.end, LoopEnd::Completed, "{dialect:?}");
+            assert_eq!((rig.host.calls().len(), seen.text.as_str()), (1, "Done."), "{dialect:?}");
+            let bodies = rig.bodies();
+            assert_eq!(bodies.len(), 3, "{dialect:?}");
+            assert!(!body_text(&bodies[1]).contains("(platform)"), "{dialect:?}: a fresh sample, no note");
+        }
+        let mut rig = self::rig().await;
+        rig.retries_failed_steps = true;
+        rig.server.push(Reply::status(500, r#"{"error":{"code":500,"message":"input is nested more than 64 levels deep","type":"server_error"}}"#));
+        rig.server.push(script::text(Dialect::OpenAiChat { include_usage: false }, &["Done."]));
+        let (outcome, _) = rig.run(Dialect::OpenAiChat { include_usage: false }, "list", &Cancel::new()).await;
+        assert_eq!(outcome.end, LoopEnd::Completed);
+        assert_eq!(rig.bodies().len(), 2);
+        // Not the model's output: failed at once.
+        for (status, body) in [(401, r#"{"error":{"message":"Invalid API Key"}}"#), (500, r#"{"error":{"message":"failed to load model"}}"#)] {
+            let mut rig = self::rig().await;
+            rig.retries_failed_steps = true;
+            rig.server.push(Reply::status(status, body));
+            rig.server.push(script::text(Dialect::OpenAiChat { include_usage: false }, &["Done."]));
+            let (outcome, _) = rig.run(Dialect::OpenAiChat { include_usage: false }, "list", &Cancel::new()).await;
+            assert!(matches!(&outcome.end, LoopEnd::Failed { error: ModelError::Status { status: s, .. }, .. } if *s == status), "{status}: {:?}", outcome.end);
+            assert_eq!(rig.bodies().len(), 1, "{status}");
+        }
+        assert!(!server_misread_the_reply(&ModelError::Transport("connection refused".into())));
+        assert!(!server_misread_the_reply(&ModelError::Status {
+            status: 400,
+            message: "request (17225 tokens) exceeds the available context size (16384 tokens), try increasing it".into()
+        }));
+    }
+
+    /// At most `RETRIED_STEPS` steps a turn are asked again, each once: a step failing twice fails
+    /// the turn, and so does a third failed step after two were asked again — with that step's own
+    /// failure.
+    #[tokio::test]
+    async fn the_built_in_models_failed_steps_are_asked_again_at_most_twice_a_turn() {
+        assert_eq!(RETRIED_STEPS, 2);
+        for dialect in ALL {
+            // The same step twice.
+            let mut rig = self::rig().await;
+            rig.retries_failed_steps = true;
+            rig.server.push(script::cut(dialect, "", &[("call_1", "list_items", "{}")]));
+            rig.server.push(script::cut(dialect, "", &[("call_2", "list_items", "{}")]));
+            rig.server.push(script::text(dialect, &["(never asked)"]));
+            let (outcome, _) = rig.run(dialect, "list", &Cancel::new()).await;
+            assert!(matches!(&outcome.end, LoopEnd::Failed { error: ModelError::Cut, step: 1, .. }), "{dialect:?}: {:?}", outcome.end);
+            assert!(rig.host.calls().is_empty(), "{dialect:?}");
+            assert_eq!(rig.bodies().len(), 2, "{dialect:?}");
+
+            // Three steps failing once each: the third fails the turn.
+            let mut rig = self::rig().await;
+            rig.retries_failed_steps = true;
+            rig.server.push(script::cut(dialect, "", &[("call_1", "list_items", "{}")]));
+            rig.server.push(script::calls(dialect, "", &[("call_2", "list_items", "{}")]));
+            rig.server.push(script::error(dialect, "Invalid diff: now finding less tool calls!"));
+            rig.server.push(script::calls(dialect, "", &[("call_3", "list_items", "{}")]));
+            rig.server.push(circling(dialect));
+            rig.server.push(script::text(dialect, &["(never asked)"]));
+            let (outcome, _) = rig.run(dialect, "list", &Cancel::new()).await;
+            assert!(matches!(&outcome.end, LoopEnd::Failed { error: ModelError::Repeated, step: 3, .. }), "{dialect:?}: {:?}", outcome.end);
+            assert_eq!(rig.host.calls().len(), 2, "{dialect:?}");
+            assert_eq!(rig.bodies().len(), 5, "{dialect:?}");
+        }
+    }
+
+    /// Every other runner fails at once, as before: a misread call, a cut with text shown and a
+    /// circling reply each end the turn on the first request.
+    #[tokio::test]
+    async fn another_runners_failed_step_is_not_asked_again() {
+        for dialect in ALL {
+            for (first, failed) in [
+                (script::error(dialect, "Invalid diff: now finding less tool calls!"), "vendor"),
+                (script::cut(dialect, "Here is the start", &[]), "cut"),
+                (circling(dialect), "repeated"),
+            ] {
+                let rig = self::rig().await;
+                rig.server.push(first);
+                rig.server.push(script::text(dialect, &["(never asked)"]));
+                let (outcome, _) = rig.run(dialect, "make it", &Cancel::new()).await;
+                let LoopEnd::Failed { error, .. } = &outcome.end else { panic!("{dialect:?} {failed}: {:?}", outcome.end) };
+                let ok = match failed {
+                    "vendor" => matches!(error, ModelError::Vendor(m) if m.contains("Invalid diff")),
+                    "cut" => *error == ModelError::Cut,
+                    _ => *error == ModelError::Repeated,
+                };
+                assert!(ok, "{dialect:?} {failed}: {error:?}");
+                assert_eq!(rig.bodies().len(), 1, "{dialect:?} {failed}");
+            }
         }
     }
 

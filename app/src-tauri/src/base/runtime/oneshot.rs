@@ -846,6 +846,9 @@ impl RuntimeModelRunner {
             coding: folder.is_some(),
             // The built-in model only (`written_calls` — an accepted risk): never another server.
             reads_written_calls: support.offers() && built_in,
+            // The built-in model's cut, circling or misread step is asked once more: a small local
+            // model trips on these often, and a fresh sample usually goes on.
+            retries_failed_steps: built_in,
         };
         let dialect = HttpDialect::of_runner(runner).with_silence(self.silence);
         let mut events = LoopOut { out, ctx: self.ctx.as_ref(), origin, conversation };
