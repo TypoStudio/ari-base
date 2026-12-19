@@ -244,7 +244,7 @@ The receiver checks the following **at the decode step**, and if anything is off
 #### Runners
 
 **Every `runners.*` response passes through the same masking projection** — `{ runnerId, kind, type, name, models, protocol, hasApiKey,
-envCount, env?, billing, managed, tools, ask, prices, defaultEffort?, defaultMode?, defaultModel?, signedIn?, limited?,
+envCount, env?, billing, managed, tools, ask, prices, defaultEffort?, defaultMode?, defaultModel?, modelLabels?, signedIn?, limited?,
 quota?, oneshot?, promptInArgv? }`. The executable path, the arguments and the base URL appear in no
 response. `apiKey` only comes in and never goes out — it goes to the OS credential store, and the response has only
 `hasApiKey: bool`. For a CLI runner's environment variables (`env`), the names come back, and **the value of a key that looks like a credential is an empty string** (an empty value in `update`

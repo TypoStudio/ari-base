@@ -176,6 +176,8 @@ export interface RunnerAccount {
   ask?: boolean
   /** The stored prices by model. Absent when the app did not say — not the same as none (`{}`). */
   prices?: Record<string, ModelPrice>
+  /** The name a person is shown for a model whose stored name is a made-up alias, by model. */
+  modelLabels?: Record<string, string>
 }
 
 export interface HttpRunner extends RunnerAccount {

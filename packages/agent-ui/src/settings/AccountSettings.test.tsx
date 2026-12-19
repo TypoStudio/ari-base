@@ -51,6 +51,22 @@ describe('AccountSettings', () => {
     expect(screen.queryByText('질문이 이 컴퓨터의 다른 사용자에게 보임')).toBeNull()
   })
 
+  it('lists the models by the names a person is shown, and counts the ones past six', () => {
+    const models = ['hf-bartowski-qwen4-35b-a3b-gguf-b82f26f2', 'plain-model', 'c', 'd', 'e', 'f', 'g', 'h']
+    renderUi(
+      <AccountSettings
+        roleDefaults={{}}
+        accounts={[toAccountView({ kind: 'http', id: 'rnr_l', type: 'openai-compat', name: '내장 모델', baseUrl: '', models, modelLabels: { 'hf-bartowski-qwen4-35b-a3b-gguf-b82f26f2': 'Qwen4-35B-A3B' } })]}
+      />,
+    )
+    const list = within(screen.getByRole('list', { name: '모델 8개' }))
+    expect(list.getByText('Qwen4-35B-A3B')).toBeTruthy()
+    expect(list.getByText('plain-model')).toBeTruthy()
+    expect(list.queryByText('g')).toBeNull()
+    expect(list.getByText('외 2개')).toBeTruthy()
+    expect(document.body.textContent).not.toContain('hf-bartowski')
+  })
+
   it('says when a runner’s prompt is an argument other users of the computer can read (S-36)', () => {
     renderUi(
       <AccountSettings

@@ -249,6 +249,7 @@ button.aui-float-pill:focus-visible { outline: 2px solid var(--color-accent); ou
 .aui-item-title { display: flex; align-items: center; flex-wrap: wrap; gap: var(--spacing-2); min-width: 0; }
 .aui-item-meta { display: flex; flex-wrap: wrap; align-items: baseline; color: var(--color-text-secondary); font-size: var(--font-size-sm); min-width: 0; }
 .aui-item-meta > span + span::before { content: '·'; padding: 0 var(--spacing-1); }
+.aui-item-models { margin: 0; padding-left: var(--spacing-4); color: var(--color-text-secondary); font-size: var(--font-size-sm); overflow-wrap: anywhere; }
 .aui-item-side { display: flex; align-items: center; justify-content: flex-end; gap: var(--spacing-2); }
 .aui-cell { display: flex; align-items: center; justify-content: flex-end; }
 .aui-cell-state { min-width: 6.5rem; }

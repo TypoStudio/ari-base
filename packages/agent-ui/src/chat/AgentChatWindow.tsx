@@ -430,7 +430,7 @@ function Pickers(props: AgentChatWindowProps & { canPrompt: boolean }) {
     : (runner ? runners.filter((r) => r.protocol) : [{ id: session.runnerId, name: session.runnerId, models: [] }, ...runners.filter((r) => r.protocol)]).map((r) => ({ value: r.id, label: r.name }))
   const runnerChoices = runnerRows.map((row) => ({ ...row, icon: runnerIcon(runners.find((r) => r.id === row.value)) }))
   const models = [...new Set([...(runner?.models ?? []), ...(session.model ? [session.model] : [])])]
-  const modelChoices = choicesWithIcons([{ value: '', label: t('chat.modelDefault') }, ...models.map((m) => ({ value: m, label: m }))], SparkIcon, modelShapes)
+  const modelChoices = choicesWithIcons([{ value: '', label: t('chat.modelDefault') }, ...models.map((m) => ({ value: m, label: runner?.modelLabels?.[m] ?? m }))], SparkIcon, modelShapes)
   const folderChoices = choicesWithIcons([{ value: '', label: t('chat.folderDefault') }, ...(props.folders ?? []).map((f) => ({ value: f.id, label: f.label })), ...(props.onChooseFolder ? [{ value: '__choose_folder__', label: t('chat.chooseFolder') }] : [])], FolderIcon, folderShapes)
   const efforts = canPrompt ? [...new Set([...effortLevelsFor(protocol), ...(session.effort ? [session.effort] : [])])] : []
   const effortIcons: Record<string, IconType> = { low: Leaf, medium: Activity, high: BrainCircuit, xhigh: Zap, max: Flame }

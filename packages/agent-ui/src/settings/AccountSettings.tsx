@@ -93,6 +93,8 @@ export interface AccountSettingsProps {
 }
 
 /** The first few names of a list, and that there are more. */
+/** How many of an account's models its row lists by name; the rest are counted. */
+const MODELS_SHOWN = 6
 const preview = (names: string[], n: number) => names.slice(0, n).join(', ') + (names.length > n ? ' …' : '')
 
 
@@ -310,7 +312,7 @@ function AccountRow({ a, editable: can, onTestAccount, onEditModels, onEditEnv, 
   const kind = [a.kind === 'cli' ? 'CLI' : 'HTTP', a.provider, a.billing ? t(`billing.${a.billing}` as MessageKey) : null, a.managed || a.fixed ? t('settings.managed') : null].filter(Boolean) as string[]
   const meta = [
     a.endpoint,
-    a.models.length ? `${t('settings.modelsCount', { n: a.models.length })} (${preview(a.models, 4)})` : t('settings.noModels'),
+    a.models.length ? t('settings.modelsCount', { n: a.models.length }) : t('settings.noModels'),
     a.kind === 'cli' && a.envCount ? t('settings.envCount', { n: a.envCount }) : null,
     a.hasCredential ? t('settings.credentialSet') : null,
     a.tools ? t(`settings.tools.${a.tools}` as MessageKey) : null,
@@ -353,6 +355,12 @@ function AccountRow({ a, editable: can, onTestAccount, onEditModels, onEditEnv, 
         <Text type="supporting" maxLines={1}>
           {meta.join(' · ')}
         </Text>
+        {a.models.length ? (
+          <ul className="aui-item-models" aria-label={t('settings.modelsCount', { n: a.models.length })}>
+            {a.models.slice(0, MODELS_SHOWN).map((m) => <li key={m}>{a.modelLabels?.[m] ?? m}</li>)}
+            {a.models.length > MODELS_SHOWN ? <li>{t('settings.modelsMore', { n: a.models.length - MODELS_SHOWN })}</li> : null}
+          </ul>
+        ) : null}
         {a.billing === 'subscription' ? <SubscriptionQuota quota={a.quota} lang={lang} /> : null}
         {usage.length ? (
           <Text type="supporting" maxLines={1}>
