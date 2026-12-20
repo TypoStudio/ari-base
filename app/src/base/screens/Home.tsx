@@ -11,6 +11,7 @@ import { TextInput } from '@astryxdesign/core/TextInput'
 import { useLang } from '@ari/agent-ui'
 import { AppWindow, ExternalLink, Globe, MessagesSquare, Package, Plus, Server, Trash2 } from 'lucide-react'
 import type { AppApi } from '../platform/api'
+import { IconTile } from '../art'
 import { ErrorNotice, hasModule, Loading, PageHead, SectionTitle, useAction, useResource, useWords } from '../ui'
 export function Home({ api, onAgent }: { api: AppApi; onAgent: () => void }) {
   const w = useWords()
@@ -104,7 +105,7 @@ export function Home({ api, onAgent }: { api: AppApi; onAgent: () => void }) {
             </div>
           ) : !list.error ? (
             <EmptyState
-              icon={<Icon icon={Server} color="secondary" />}
+              icon={<IconTile icon={Server} tone="blue" size="md" />}
               title={w('저장된 서버가 없습니다', 'No saved servers')}
               description={w('아래에 주소를 입력하여 서버를 여십시오.', 'Enter an address below to open a server.')}
               isCompact

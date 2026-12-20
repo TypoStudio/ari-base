@@ -67,7 +67,7 @@ export function SessionList(props: SessionListProps) {
           {props.onRetry ? <Button label={t('common.retry')} size="sm" variant="ghost" onClick={props.onRetry} /> : null}
         </div>
       ) : null}
-      {!groups.length && !props.error ? <EmptyState icon={<Icon icon={ConversationsIcon} color="secondary" />} title={t('sessions.emptyTitle')} description={t('sessions.emptyHint')} isCompact /> : null}
+      {!groups.length && !props.error ? <EmptyState icon={<span className="aui-empty-art" data-size="sm" aria-hidden="true"><Icon icon={ConversationsIcon} color="inherit" /></span>} title={t('sessions.emptyTitle')} description={t('sessions.emptyHint')} isCompact /> : null}
       {groups.map((g) => {
         const isCollapsed = collapsed[g.key]
         return (

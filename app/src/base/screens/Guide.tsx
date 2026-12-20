@@ -4,18 +4,41 @@
 // run only on this computer — `localmodel`), what is already on this computer with one press, and
 // Claude Code for signing in (its installer, a window for its sign-in — `shell::claude_code_setup`).
 // It asks the app, not the agent: its page holds no agent connection.
-import { useCallback, useEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react'
+import { vendorOf } from '@ari/agent-ui'
 import { Badge } from '@astryxdesign/core/Badge'
 import { Banner } from '@astryxdesign/core/Banner'
 import { Button } from '@astryxdesign/core/Button'
 import { Card } from '@astryxdesign/core/Card'
 import { CodeBlock } from '@astryxdesign/core/CodeBlock'
-import { Icon } from '@astryxdesign/core/Icon'
+import { Heading } from '@astryxdesign/core/Heading'
+import { Icon, type IconType } from '@astryxdesign/core/Icon'
 import { ProgressBar } from '@astryxdesign/core/ProgressBar'
 import { Text } from '@astryxdesign/core/Text'
-import { Bot, Download, ExternalLink, HardDrive, LogIn, Pause, Play, RefreshCw } from 'lucide-react'
+import {
+  Bot,
+  CreditCard,
+  Download,
+  ExternalLink,
+  Gauge,
+  HardDrive,
+  KeyRound,
+  Lock,
+  LogIn,
+  MemoryStick,
+  Pause,
+  Play,
+  Radar,
+  RefreshCw,
+  Server,
+  Sparkles,
+  SquareTerminal,
+  UserRoundX,
+} from 'lucide-react'
 import type { AppApi, ClaudeCodeView, LocalModelStatus, SetupOffer, SetupStatusView } from '../platform/api'
-import { addErrorTexts, ErrorNotice, Loading, SectionTitle, useAction, useLang, useResource, useWords } from '../ui'
+import { IconRow, IconTile, VendorTile, type ArtTone } from '../art'
+import { NoticePoints } from '../notice'
+import { addErrorTexts, ErrorNotice, Loading, useAction, useLang, useResource, useWords } from '../ui'
 import { gb, mb, mbps, useRate } from './LocalModel'
 
 addErrorTexts({
@@ -101,15 +124,18 @@ export function Guide({ api }: { api: AppApi }) {
   return (
     <main className="page guide-page">
       <section className="runner-guide stack" aria-labelledby="setup-title">
-        <SectionTitle icon={Bot} id="setup-title">
-          {w('AI 에이전트 준비하기', 'Set up an AI agent')}
-        </SectionTitle>
-        <Text>
-          {w(
-            'AI 에이전트는 이 앱에서 부탁한 일을 알아듣고 대신 해 주는 AI 입니다. 한 번만 준비하면 됩니다.',
-            'An AI agent is the AI that understands what you ask for in this app and does it for you. You only need to set it up once.',
-          )}
-        </Text>
+        <div className="art-hero">
+          <IconTile icon={Bot} tone="blue" size="lg" />
+          <Heading level={2} id="setup-title">
+            {w('AI 에이전트 준비하기', 'Set up an AI agent')}
+          </Heading>
+          <Text color="secondary">
+            {w(
+              'AI 에이전트는 이 앱에서 부탁한 일을 알아듣고 대신 해 주는 AI 입니다. 한 번만 준비하면 됩니다.',
+              'An AI agent is the AI that understands what you ask for in this app and does it for you. You only need to set it up once.',
+            )}
+          </Text>
+        </div>
         <ErrorNotice error={action.error} />
 
         <BuiltInModelCard api={api} action={local} otherBusy={action.busy} />
@@ -117,13 +143,26 @@ export function Guide({ api }: { api: AppApi }) {
         {status.offers.length > 0 && (
           <Card>
             <div className="stack">
-              <SectionTitle icon={RefreshCw} level={3}>
-                {w('이 컴퓨터에 이미 있는 AI', 'Already on this computer')}
-              </SectionTitle>
+              <CardHead icon={Radar} tone="blue" title={w('이 컴퓨터에 이미 있는 AI', 'Already on this computer')} />
               <ul className="setup-offers" aria-label={w('이 컴퓨터에서 찾은 것', 'Found on this computer')}>
                 {status.offers.map((offer) => (
                   <li key={offer.key} className="setup-offer">
-                    <div className="stack">
+                    <IconRow
+                      art={<OfferArt offer={offer} />}
+                      end={
+                        offer.needsKey ? (
+                          <Button label={w('설정에서 키 입력', 'Add its key in Settings')} isDisabled={busy} onClick={toSettings} />
+                        ) : (
+                          <Button
+                            variant="primary"
+                            label={w('사용하기', 'Use this')}
+                            tooltip={offer.name}
+                            isDisabled={busy}
+                            onClick={() => useThis(offer)}
+                          />
+                        )
+                      }
+                    >
                       <Text>
                         <strong>{offer.name}</strong>{' '}
                         {offer.usedBefore && <Badge variant="neutral" label={w('전에 쓰던 것', 'Used before')} />}
@@ -138,18 +177,7 @@ export function Guide({ api }: { api: AppApi }) {
                                 ? `: ${offer.modelNames.join(', ')}${offer.modelNames.length < offer.models ? ', …' : ''}`
                                 : '')}
                       </Text>
-                    </div>
-                    {offer.needsKey ? (
-                      <Button label={w('설정에서 키 입력', 'Add its key in Settings')} isDisabled={busy} onClick={toSettings} />
-                    ) : (
-                      <Button
-                        variant="primary"
-                        label={w('사용하기', 'Use this')}
-                        tooltip={offer.name}
-                        isDisabled={busy}
-                        onClick={() => useThis(offer)}
-                      />
-                    )}
+                    </IconRow>
                   </li>
                 ))}
               </ul>
@@ -159,10 +187,11 @@ export function Guide({ api }: { api: AppApi }) {
 
         <Card>
           <div className="stack">
-            <SectionTitle icon={LogIn} level={3}>
-              {w('로그인해서 쓰기', 'Sign in and use')}
-            </SectionTitle>
-            <Text type="supporting">{w('Claude 구독으로 쓰기', 'Use your Claude subscription')}</Text>
+            <CardHead
+              art={<VendorTile vendor="claude" />}
+              title={w('로그인해서 쓰기', 'Sign in and use')}
+              line={w('Claude 구독으로 쓰기', 'Use your Claude subscription')}
+            />
             {status.claudeCodeFound ? (
               <>
                 <Text>
@@ -175,12 +204,26 @@ export function Guide({ api }: { api: AppApi }) {
               </>
             ) : (
               <>
-                <Text>
-                  {w(
-                    'Claude 의 유료 요금제(Pro 또는 Max)가 있어야 하고, Claude 를 만든 회사(Anthropic)에서 Claude Code 를 설치해야 합니다. 설치하고 로그인한 뒤 "다시 확인"을 누르면 위 목록에 나타납니다.',
-                    'This needs a paid Claude plan (Pro or Max) and Claude Code installed from Anthropic, the company that makes Claude. Once it’s installed and you’ve signed in, press “Check again” and it shows up above.',
-                  )}
-                </Text>
+                <NoticePoints
+                  label={w('필요한 것', 'What it needs')}
+                  points={[
+                    { icon: CreditCard, text: w('Claude 의 유료 요금제(Pro 또는 Max)가 필요합니다.', 'Needs a paid Claude plan (Pro or Max).') },
+                    {
+                      icon: Download,
+                      text: w(
+                        'Claude 를 만든 회사(Anthropic)에서 Claude Code 를 설치합니다.',
+                        'Install Claude Code from Anthropic, the company that makes Claude.',
+                      ),
+                    },
+                    {
+                      icon: RefreshCw,
+                      text: w(
+                        '설치하고 로그인한 뒤 "다시 확인"을 누르면 위 목록에 나타납니다.',
+                        'Once it’s installed and you’ve signed in, press “Check again” and it shows up above.',
+                      ),
+                    },
+                  ]}
+                />
                 <ClaudeCodeSetup api={api} view={status.claudeCode} onChange={() => void check()} />
                 <div className="actions">
                   <Button
@@ -208,6 +251,23 @@ export function Guide({ api }: { api: AppApi }) {
       </section>
     </main>
   )
+}
+
+/** A card's heading: its picture on a tile, the title, and a short line under it. */
+function CardHead({ icon, tone, art, title, line }: { icon?: IconType; tone?: ArtTone; art?: ReactNode; title: string; line?: string }) {
+  return (
+    <IconRow icon={icon} tone={tone} size="md" art={art}>
+      <Heading level={3}>{title}</Heading>
+      {line && <Text type="supporting">{line}</Text>}
+    </IconRow>
+  )
+}
+
+/** What a found agent looks like: its company's mark, else a program or a server. */
+function OfferArt({ offer }: { offer: SetupOffer }) {
+  const vendor = offer.kind === 'cli' ? vendorOf(offer.key.slice('cli:'.length)) : undefined
+  if (vendor) return <VendorTile vendor={vendor} />
+  return <IconTile icon={offer.needsKey ? KeyRound : offer.kind === 'cli' ? SquareTerminal : Server} size="md" />
 }
 
 /**
@@ -278,13 +338,14 @@ function BuiltInModelCard({ api, action, otherBusy }: { api: AppApi; action: Ret
       await api.useBuiltInModel()
       await api.closeRunnerGuide()
     })
+  const caveatText = w(
+    '이 컴퓨터에서 도는 작은 모델이라, 클라우드에서 도는 AI 보다 느리고 할 수 있는 일도 적습니다.',
+    'A small model running on this computer is slower and less capable than an AI running in the cloud.',
+  )
   const caveat = (
-    <Text type="supporting">
-      {w(
-        '이 컴퓨터에서 도는 작은 모델이라, 클라우드에서 도는 AI 보다 느리고 할 수 있는 일도 적습니다.',
-        'A small model running on this computer is slower and less capable than an AI running in the cloud.',
-      )}
-    </Text>
+    <ul className="hint-list">
+      <Hint icon={Gauge}>{caveatText}</Hint>
+    </ul>
   )
   const otherWays = <Text>{w('아래의 다른 방법을 쓰십시오.', 'Use one of the other ways below.')}</Text>
 
@@ -337,13 +398,12 @@ function BuiltInModelCard({ api, action, otherBusy }: { api: AppApi; action: Ret
     if (sel && (v.phase.state === 'ready' || v.phase.state === 'running' || v.phase.state === 'starting')) {
       return (
         <>
-          <Text>
-            <strong>{`${sel.label} · ${gb(sel.bytes)}`}</strong>{' '}
+          <ModelLine label={`${sel.label} · ${gb(sel.bytes)}`}>
             <Badge
               variant={v.phase.state === 'running' ? 'success' : 'neutral'}
               label={v.phase.state === 'running' ? w('실행 중', 'Running') : v.phase.state === 'starting' ? w('시작 중', 'Starting') : w('준비됨', 'Ready')}
             />
-          </Text>
+          </ModelLine>
           <Text>{w('이 컴퓨터에 다운로드한 내장 모델로 바로 대화할 수 있습니다.', 'The built-in model is on this computer, ready to talk.')}</Text>
           {caveat}
           <div className="actions">
@@ -379,9 +439,7 @@ function BuiltInModelCard({ api, action, otherBusy }: { api: AppApi; action: Ret
       return (
         <>
           {failed}
-          <Text>
-            <strong>{`${sel.label} · ${gb(sel.bytes)}`}</strong>
-          </Text>
+          <ModelLine label={`${sel.label} · ${gb(sel.bytes)}`} />
           <div className="actions">
             <Button variant="primary" label={w('다시 시도', 'Try again')} isDisabled={disabled} onClick={() => apply(() => api.localModelUse(sel.id), true)} />
           </div>
@@ -403,9 +461,7 @@ function BuiltInModelCard({ api, action, otherBusy }: { api: AppApi; action: Ret
         <>
           {failed}
           {missing}
-          <Text>
-            <strong>{`${other.label} · ${gb(other.bytes)}`}</strong>
-          </Text>
+          <ModelLine label={`${other.label} · ${gb(other.bytes)}`} />
           <Text>{w('이 컴퓨터에 다운로드한 모델이 있습니다. 다시 다운로드하지 않고 바로 씁니다.', 'A model downloaded earlier is on this computer. It is used as it is, with no new download.')}</Text>
           {caveat}
           <div className="actions">
@@ -440,23 +496,23 @@ function BuiltInModelCard({ api, action, otherBusy }: { api: AppApi; action: Ret
       <>
         {failed}
         {missing}
-        <Text>
-          <strong>{`${m.label} · ${gb(m.bytes)}`}</strong>
-        </Text>
-        <Text type="supporting">
-          {w(
-            `이 컴퓨터의 램(RAM)이 ${memory(v.ramBytes)} 라서, 이 컴퓨터에서 무리 없이 돌아가는 이 모델을 선택했습니다.`,
-            `This computer has ${memory(v.ramBytes)} of memory, so it picked this model, which runs comfortably on it.`,
-          )}
-          {v.freeDiskBytes != null && ` ${w('남은 디스크', 'Free disk')}: ${gb(v.freeDiskBytes)}.`}
-        </Text>
-        <Text type="supporting">
-          {w(
-            '다운로드 도중에 일시정지했다가 나중에 이어서 다운로드할 수 있고, 앱을 껐다 켜도 이어집니다.',
-            'You can pause the download and continue it later, even after quitting the app.',
-          )}
-        </Text>
-        {caveat}
+        <ModelLine label={`${m.label} · ${gb(m.bytes)}`} />
+        <ul className="hint-list">
+          <Hint icon={MemoryStick}>
+            {w(
+              `이 컴퓨터의 램(RAM)이 ${memory(v.ramBytes)} 라서, 이 컴퓨터에서 무리 없이 돌아가는 이 모델을 선택했습니다.`,
+              `This computer has ${memory(v.ramBytes)} of memory, so it picked this model, which runs comfortably on it.`,
+            )}
+            {v.freeDiskBytes != null && ` ${w('남은 디스크', 'Free disk')}: ${gb(v.freeDiskBytes)}.`}
+          </Hint>
+          <Hint icon={Pause}>
+            {w(
+              '다운로드 도중에 일시정지했다가 나중에 이어서 다운로드할 수 있고, 앱을 껐다 켜도 이어집니다.',
+              'You can pause the download and continue it later, even after quitting the app.',
+            )}
+          </Hint>
+          <Hint icon={Gauge}>{caveatText}</Hint>
+        </ul>
         <div className="actions">
           <Button
             variant="primary"
@@ -472,19 +528,40 @@ function BuiltInModelCard({ api, action, otherBusy }: { api: AppApi; action: Ret
   return (
     <Card>
       <div className="stack">
-        <SectionTitle icon={HardDrive} level={3}>
-          {w('내 컴퓨터에서만 돌리기', 'Run only on my computer')}
-        </SectionTitle>
-        <Text>
-          {w(
-            '이 앱이 내장 AI 모델을 이 컴퓨터에 다운로드합니다. 계정은 필요 없고, 대화는 이 컴퓨터 안에서만 처리됩니다.',
-            'The app downloads its built-in AI model to this computer. No account is needed, and your conversations are processed only on this computer.',
-          )}
-        </Text>
+        <CardHead icon={HardDrive} tone="teal" title={w('내 컴퓨터에서만 돌리기', 'Run only on my computer')} />
+        <NoticePoints
+          label={w('내장 모델', 'The built-in model')}
+          points={[
+            { icon: Download, text: w('이 앱이 내장 AI 모델을 이 컴퓨터에 다운로드합니다.', 'The app downloads its built-in AI model to this computer.') },
+            { icon: UserRoundX, text: w('계정은 필요 없습니다.', 'No account is needed.'), mood: 'good' },
+            { icon: Lock, text: w('대화는 이 컴퓨터 안에서만 처리됩니다.', 'Your conversations are processed only on this computer.'), mood: 'good' },
+          ]}
+        />
         <ErrorNotice error={action.error} />
         {body()}
       </div>
     </Card>
+  )
+}
+
+/** A model's name and size, after its picture; `children` beside it (a badge). */
+function ModelLine({ label, children }: { label: string; children?: ReactNode }) {
+  return (
+    <IconRow icon={Sparkles} tone="teal" size="sm">
+      <Text>
+        <strong>{label}</strong> {children}
+      </Text>
+    </IconRow>
+  )
+}
+
+/** A small line of advice with its icon (in a `ul.hint-list`). */
+function Hint({ icon, children }: { icon: IconType; children: ReactNode }) {
+  return (
+    <li className="hint">
+      <Icon icon={icon} size="sm" color="secondary" />
+      <Text type="supporting">{children}</Text>
+    </li>
   )
 }
 

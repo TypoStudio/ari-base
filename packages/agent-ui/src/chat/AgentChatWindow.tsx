@@ -24,6 +24,7 @@ import type { AttachmentChipView, ChatSessionView, PermissionRequestView, Runner
 import { AgentComposer } from './AgentComposer'
 import { ChatTimeline } from './ChatTimeline'
 import { canPromptSession, compactTokens, contextLevel, effortLevelsFor, elapsed, isAlive, lastActivity, PERMISSION_MODES, permissionModesFor } from './chatLogic'
+import { VendorMark, vendorOf } from './vendor'
 
 export interface AgentChatWindowProps {
   session: ChatSessionView
@@ -230,7 +231,9 @@ export function AgentChatWindow(props: AgentChatWindowProps) {
             <ChatTimeline items={items} onResumeUnverified={session.resumable ? () => void props.onResume?.() : undefined} />
           ) : (
             <div className="aui-empty">
-              <Icon icon={BotIcon} size="lg" color="secondary" />
+              <span className="aui-empty-art" aria-hidden="true">
+                <Icon icon={BotIcon} size="lg" color="inherit" />
+              </span>
               {props.emptyState ?? (
                 <>
                   <span className="aui-empty-title">{t('chat.emptyTitle')}</span>
@@ -376,20 +379,10 @@ function choicesWithIcons(options: Array<{ value: string; label: string }>, defa
   })
 }
 
-const vendorLogos = {
-  claude: new URL('./vendor-logos/claude.svg', import.meta.url).href,
-  openai: new URL('./vendor-logos/openai.svg', import.meta.url).href,
-  google: new URL('./vendor-logos/google.svg', import.meta.url).href,
-} as const
-
 function runnerIcon(runner: RunnerOption | undefined): ReactNode {
   // HTTP types describe a protocol, not necessarily the server's provider.
-  const vendor = runner?.kind === 'cli'
-    ? ({ claude: 'claude', codex: 'openai', gemini: 'google', antigravity: 'google' } as const)[runner.provider as 'claude' | 'codex' | 'gemini' | 'antigravity']
-    : undefined
-  if (!vendor) return <Icon icon={BotIcon} size="sm" />
-  const image = `url("${vendorLogos[vendor]}")`
-  return <span aria-hidden="true" data-vendor={vendor} className="aui-vendor-icon" style={{ maskImage: image, WebkitMaskImage: image }} />
+  const vendor = runner?.kind === 'cli' ? vendorOf(runner.provider) : undefined
+  return vendor ? <VendorMark vendor={vendor} /> : <Icon icon={BotIcon} size="sm" />
 }
 
 function ChipPicker({ label, value, options, onChange, isDisabled }: { label: string; value: string; options: Choice[]; onChange: (value: string) => void; isDisabled?: boolean }) {

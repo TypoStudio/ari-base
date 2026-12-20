@@ -7,8 +7,10 @@ import { Button } from '@astryxdesign/core/Button'
 import { Card } from '@astryxdesign/core/Card'
 import { Switch } from '@astryxdesign/core/Switch'
 import { Text } from '@astryxdesign/core/Text'
-import { Plug } from 'lucide-react'
+import { vendorOf } from '@ari/agent-ui'
+import { Bot, Plug } from 'lucide-react'
 import type { AppApi, ExternalAgentView, ExternalAgentsView } from '../platform/api'
+import { IconRow, IconTile, VendorTile } from '../art'
 import { ErrorNotice, Loading, SectionTitle, useAction, useResource, useWords } from '../ui'
 
 const SMALL = { fontSize: 'var(--font-size-sm)' } as const
@@ -80,11 +82,13 @@ export function ExternalAgents({ api, active = true }: { api: AppApi; active?: b
     return (
       <div className="aui-item" role="group" aria-label={a.name} key={a.agent}>
         <div className="aui-item-main">
-          <div className="aui-item-title">
-            <Text weight="semibold">{a.name}</Text>
-            {statusBadge(a)}
-          </div>
-          <Text type="supporting">{statusLine(a)}</Text>
+          <IconRow art={<AgentMark agent={a.agent} />} align="start">
+            <div className="aui-item-title">
+              <Text weight="semibold">{a.name}</Text>
+              {statusBadge(a)}
+            </div>
+            <Text type="supporting">{statusLine(a)}</Text>
+          </IconRow>
         </div>
         <div className="aui-item-side">
           {v?.enabled && a.status === 'not_registered' && add(w('추가', 'Add'))}
@@ -149,4 +153,10 @@ export function ExternalAgents({ api, active = true }: { api: AppApi; active?: b
       </div>
     </Card>
   )
+}
+
+/** An agent's picture: its company's mark on a tile. */
+function AgentMark({ agent }: { agent: ExternalAgentView['agent'] }) {
+  const vendor = vendorOf(agent)
+  return vendor ? <VendorTile vendor={vendor} /> : <IconTile icon={Bot} size="md" />
 }

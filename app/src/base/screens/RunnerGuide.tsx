@@ -7,9 +7,12 @@ import { Button } from '@astryxdesign/core/Button'
 import { Card } from '@astryxdesign/core/Card'
 import { Icon } from '@astryxdesign/core/Icon'
 import { Text } from '@astryxdesign/core/Text'
-import { Bot, Plug } from 'lucide-react'
+import { Heading } from '@astryxdesign/core/Heading'
+import { Check, KeyRound, MessageSquareOff, Plug, Settings } from 'lucide-react'
 import type { AppApi } from '../platform/api'
-import { ErrorNotice, SectionTitle, useAction, useWords } from '../ui'
+import { IconTile } from '../art'
+import { NoticePoints } from '../notice'
+import { ErrorNotice, useAction, useWords } from '../ui'
 
 // Probing finds the programs on this computer and the local model servers on their usual ports. An
 // HTTP runner (no session protocol) added by address and key is not something it can find, so a
@@ -52,35 +55,56 @@ function RunnerGuideText({ keyed }: { keyed: string | null }) {
   const w = useWords()
   return (
     <>
-      <SectionTitle icon={Bot} id="runner-guide-title">
-        {w('대화하려면 에이전트를 연결하십시오', 'Set up a runner to start talking')}
-      </SectionTitle>
-      <Text>
-        {w(
-          '에이전트는 실제로 대화를 맡는 AI 프로그램이나 모델 서버입니다. Claude Code, Codex, Gemini CLI, API 키, 또는 Ollama·LM Studio 같은 로컬 모델 서버를 쓸 수 있습니다.',
-          'A runner is the AI agent program or model server that does the talking: Claude Code, Codex, Gemini CLI, an API key, or a local model server such as Ollama or LM Studio.',
-        )}
-      </Text>
-      <Text>
-        {w(
-          'Claude 데스크톱 앱이나 Windows 의 Copilot 같은 채팅 앱은 다른 앱이 대화를 맡길 수 없어 여기서 쓸 수 없습니다. Claude 계정이 있으면 Claude Code 를 설치해 쓰십시오.',
-          'Chat apps such as the Claude desktop app or Copilot in Windows take no conversation from another app, so they cannot be used here. With a Claude account, install Claude Code.',
-        )}
-      </Text>
-      <Text>
-        {w(
-          '설정에서 이 컴퓨터에 있는 에이전트를 찾거나 새로 추가하십시오.',
-          'Settings finds the ones on this computer, or lets you add one.',
-        )}
-      </Text>
-      {keyed && (
-        <Text>
+      <div className="art-hero">
+        <IconTile icon={Plug} tone="blue" size="lg" />
+        <Heading level={2} id="runner-guide-title">
+          {w('대화하려면 에이전트를 연결하십시오', 'Set up a runner to start talking')}
+        </Heading>
+        <Text color="secondary">
           {w(
-            `이 컴퓨터에서 ${keyed} 를 찾았습니다 — 키가 필요합니다. 설정의 AI 에이전트 추가에서 "키와 함께 추가"를 누르십시오.`,
-            `Found ${keyed} on this computer — it needs a key. In Settings, under Add AI agent, press "Add with a key".`,
+            '에이전트는 실제로 대화를 맡는 AI 프로그램이나 모델 서버입니다.',
+            'A runner is the AI agent program or model server that does the talking.',
           )}
         </Text>
-      )}
+      </div>
+      <NoticePoints
+        points={[
+          {
+            icon: Check,
+            mood: 'good',
+            text: w(
+              'Claude Code, Codex, Gemini CLI, API 키, 또는 Ollama·LM Studio 같은 로컬 모델 서버를 쓸 수 있습니다.',
+              'Claude Code, Codex, Gemini CLI, an API key, or a local model server such as Ollama or LM Studio.',
+            ),
+          },
+          {
+            icon: MessageSquareOff,
+            mood: 'bad',
+            text: w(
+              'Claude 데스크톱 앱이나 Windows 의 Copilot 같은 채팅 앱은 다른 앱이 대화를 맡길 수 없어 여기서 쓸 수 없습니다. Claude 계정이 있으면 Claude Code 를 설치해 쓰십시오.',
+              'Chat apps such as the Claude desktop app or Copilot in Windows take no conversation from another app, so they cannot be used here. With a Claude account, install Claude Code.',
+            ),
+          },
+          {
+            icon: Settings,
+            text: w(
+              '설정에서 이 컴퓨터에 있는 에이전트를 찾거나 새로 추가하십시오.',
+              'Settings finds the ones on this computer, or lets you add one.',
+            ),
+          },
+          ...(keyed
+            ? [
+                {
+                  icon: KeyRound,
+                  text: w(
+                    `이 컴퓨터에서 ${keyed} 를 찾았습니다 — 키가 필요합니다. 설정의 AI 에이전트 추가에서 "키와 함께 추가"를 누르십시오.`,
+                    `Found ${keyed} on this computer — it needs a key. In Settings, under Add AI agent, press "Add with a key".`,
+                  ),
+                },
+              ]
+            : []),
+        ]}
+      />
     </>
   )
 }
@@ -122,7 +146,7 @@ export function RunnerGuide({ api }: { api: AppApi }) {
       <section className="runner-guide stack" aria-labelledby="runner-guide-title">
         <RunnerGuideText keyed={keyed} />
         <ErrorNotice error={action.error} />
-        <div className="actions">
+        <div className="actions art-hero-actions">
           <Button
             variant="primary"
             label={w('에이전트 연결하기', 'Set up a runner')}

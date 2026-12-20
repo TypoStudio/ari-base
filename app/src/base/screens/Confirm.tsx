@@ -4,8 +4,10 @@ import { Card } from '@astryxdesign/core/Card'
 import { EmptyState } from '@astryxdesign/core/EmptyState'
 import { Icon } from '@astryxdesign/core/Icon'
 import { Text } from '@astryxdesign/core/Text'
-import { Check, CircleCheck, Globe, X } from 'lucide-react'
+import { Check, CircleCheck, FileText, Globe, ShieldQuestion, X } from 'lucide-react'
 import type { AppApi, ConfirmView } from '../platform/api'
+import { IconTile } from '../art'
+import { NoticeArt } from '../notice'
 import { ErrorNotice, Loading, PageHead, useWords } from '../ui'
 export function validQuestion(q: ConfirmView): boolean {
   return (
@@ -85,11 +87,14 @@ export function Confirm({ api }: { api: AppApi }) {
         <Loading />
       ) : view ? (
         <>
-          <PageHead title={view.summary} />
+          <div className="confirm-head">
+            <NoticeArt tone="warning" icon={ShieldQuestion} size="sm" />
+            <PageHead title={view.summary} />
+          </div>
           <Card>
             <div className="stack">
               <div className="section-title">
-                <Icon icon={Globe} size="sm" color="secondary" />
+                <IconTile icon={Globe} tone="blue" size="xs" />
                 <Text weight="semibold">{w('요청 출처', 'Request origin')}</Text>
               </div>
               <pre data-testid="confirm-origin" className="exact-text">
@@ -98,14 +103,20 @@ export function Confirm({ api }: { api: AppApi }) {
             </div>
           </Card>
           <Card>
-            <pre data-testid="confirm-detail" className="exact-text">
-              {view.detail}
-            </pre>
+            <div className="stack">
+              <div className="section-title">
+                <IconTile icon={FileText} tone="purple" size="xs" />
+                <Text weight="semibold">{w('요청 내용', 'What is asked')}</Text>
+              </div>
+              <pre data-testid="confirm-detail" className="exact-text">
+                {view.detail}
+              </pre>
+            </div>
           </Card>
         </>
       ) : !error ? (
         <EmptyState
-          icon={<Icon icon={CircleCheck} color="secondary" />}
+          icon={<IconTile icon={CircleCheck} tone="success" size="lg" />}
           title={w('이미 처리된 확인입니다', 'This question is closed')}
           description={w('이 창을 닫아도 됩니다.', 'You can close this window.')}
         />

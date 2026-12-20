@@ -7,6 +7,7 @@ export { safeLinkHref, imageDecision, type ImageDecision, type UrlPolicyContext 
 export { StickToBottom } from './follow/stickToBottom'
 export { useStickToBottom } from './follow/useStickToBottom'
 export { AgentChatWindow, suggestedMode, type AgentChatWindowProps } from './chat/AgentChatWindow'
+export { VendorMark, vendorOf, type Vendor } from './chat/vendor'
 export { AgentComposer, type AgentComposerProps } from './chat/AgentComposer'
 export { ChatTimeline, type ChatTimelineProps } from './chat/ChatTimeline'
 export { composerMode, effortLevelsFor, PERMISSION_MODES, HTTP_PERMISSION_MODES, permissionModesFor, buildRows, toolKindOf } from './chat/chatLogic'
