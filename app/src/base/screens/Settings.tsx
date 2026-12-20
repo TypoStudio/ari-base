@@ -13,7 +13,6 @@ import {
   type DetectedRunnerView,
   type MessageKey,
 } from '@ari/agent-ui'
-import { AlertDialog } from '@astryxdesign/core/AlertDialog'
 import { Banner } from '@astryxdesign/core/Banner'
 import { Button } from '@astryxdesign/core/Button'
 import { Card } from '@astryxdesign/core/Card'
@@ -41,11 +40,15 @@ import {
   RefreshCw,
   Rocket,
   RotateCcw,
+  Save,
   Settings as SettingsIcon,
+  ShieldCheck,
   Trash2,
+  Undo2,
 } from 'lucide-react'
 import type { Account, AddAccount, AppApi, SettingsView } from '../platform/api'
 import { ErrorNotice, Loading, PageHead, SectionTitle, useAction, useResource, useWords } from '../ui'
+import { NoticeDialog } from '../notice'
 import { ExternalAgents } from './ExternalAgents'
 import { LocalModel } from './LocalModel'
 
@@ -1213,14 +1216,16 @@ function Updates({ api }: { api: AppApi }) {
           </div>
         </Card>
       ) : null}
-      <AlertDialog
+      <NoticeDialog
         isOpen={ask}
         onOpenChange={setAsk}
-        title={w('업데이트를 적용하시겠습니까?', 'Apply the update?')}
-        description={w(
-          '업데이트를 적용하려면 앱을 다시 시작합니다. 진행 중인 작업을 먼저 마치십시오.',
-          'The app will restart to apply the update. Finish your work first.',
-        )}
+        tone="question"
+        icon={Download}
+        title={w('업데이트를 적용할까요?', 'Apply the update?')}
+        points={[
+          { icon: RotateCcw, text: w('앱이 다시 시작됩니다.', 'The app restarts.') },
+          { icon: Save, text: w('하던 작업은 먼저 마쳐 주십시오.', 'Finish what you are doing first.') },
+        ]}
         actionLabel={w('적용', 'Apply')}
         cancelLabel={w('취소', 'Cancel')}
         onAction={() => {
@@ -1281,14 +1286,17 @@ function Storage({ api }: { api: AppApi }) {
           )}
         </div>
       </Card>
-      <AlertDialog
+      <NoticeDialog
         isOpen={open}
         onOpenChange={setOpen}
-        title={w('에이전트 저장소를 삭제하시겠습니까?', 'Delete agent storage?')}
-        description={w(
-          '이 작업은 되돌릴 수 없습니다. 앱이 마지막으로 네이티브 확인을 요청합니다.',
-          'This cannot be undone. The app will ask for final native confirmation.',
-        )}
+        tone="danger"
+        icon={KeyRound}
+        title={w('에이전트 저장소를 삭제할까요?', 'Delete agent storage?')}
+        points={[
+          { icon: Trash2, text: w('대화, 권한 기록, 저장된 비밀 값이 삭제됩니다.', 'Conversations, permission history and saved secrets are deleted.'), mood: 'bad' },
+          { icon: Undo2, text: w('되돌릴 수 없습니다.', 'This cannot be undone.'), mood: 'bad' },
+          { icon: ShieldCheck, text: w('마지막으로 시스템 확인 창이 한 번 더 뜹니다.', 'The system asks once more at the end.') },
+        ]}
         actionLabel={w('초기화 요청', 'Request reset')}
         cancelLabel={w('취소', 'Cancel')}
         onAction={() => {

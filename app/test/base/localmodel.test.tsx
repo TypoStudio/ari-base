@@ -143,7 +143,7 @@ describe('a paused download', () => {
     const f = await settings('empty', { paused: e4b })
     fireEvent.click(await screen.findByRole('button', { name: 'Discard' }))
     await screen.findByText('Discard the paused download?')
-    expect(screen.getByText(/frees the disk space/)).toBeTruthy()
+    expect(screen.getByText(/free disk space/)).toBeTruthy()
     fireEvent.click(within(screen.getByRole('alertdialog')).getByRole('button', { name: 'Cancel' }))
     expect(names(f)).not.toContain('localModelDiscard')
     fireEvent.click(screen.getByRole('button', { name: 'Discard' }))
