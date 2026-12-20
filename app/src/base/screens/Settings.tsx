@@ -135,6 +135,9 @@ function GeneralForm({ api, initial }: { api: AppApi; initial: SettingsView }) {
           <IconRow icon={Power} tone="green">
             <Switch
               label={w('로그인 시 자동 시작', 'Start at login')}
+              labelPosition="start"
+              labelSpacing="spread"
+              width="100%"
               value={value.autostart}
               isDisabled={action.busy}
               onChange={(v) => void action.run(async () => setValue({ ...value, autostart: await api.setAutostart(v) }))}
@@ -145,6 +148,9 @@ function GeneralForm({ api, initial }: { api: AppApi; initial: SettingsView }) {
             <IconRow icon={PanelTop} tone="purple">
               <Switch
                 label={w('창을 열지 않고 트레이에서 시작', 'Start in the tray')}
+                labelPosition="start"
+                labelSpacing="spread"
+                width="100%"
                 value={value.startInTray}
                 isDisabled={action.busy}
                 onChange={(v) =>

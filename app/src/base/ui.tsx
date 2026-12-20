@@ -2,7 +2,7 @@ import { createContext, useCallback, useContext, useEffect, useRef, useState, ty
 import { Banner } from '@astryxdesign/core/Banner'
 import { Button } from '@astryxdesign/core/Button'
 import { Heading } from '@astryxdesign/core/Heading'
-import type { IconType } from '@astryxdesign/core/Icon'
+import { Icon, type IconType } from '@astryxdesign/core/Icon'
 import { Spinner } from '@astryxdesign/core/Spinner'
 import { Text } from '@astryxdesign/core/Text'
 import { IconTile, type ArtTone } from './art'
@@ -145,7 +145,7 @@ export function SectionTitle({
   icon,
   level = 2,
   id,
-  tone = 'accent',
+  tone,
   children,
 }: {
   icon: IconType
@@ -154,9 +154,17 @@ export function SectionTitle({
   tone?: ArtTone
   children: ReactNode
 }) {
+  // A plain icon by default — the rows under a title carry the coloured tiles, so the title stays lighter
+  // than them; a tile only when a tone is asked for.
   return (
     <div className="section-title">
-      <IconTile icon={icon} tone={tone} size={level === 2 ? 'sm' : 'xs'} />
+      {tone ? (
+        <IconTile icon={icon} tone={tone} size={level === 2 ? 'sm' : 'xs'} />
+      ) : (
+        <span className="section-title-icon" aria-hidden="true">
+          <Icon icon={icon} size={level === 2 ? 'md' : 'sm'} color="inherit" />
+        </span>
+      )}
       <Heading level={level} id={id}>
         {children}
       </Heading>

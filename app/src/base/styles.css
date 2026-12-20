@@ -121,6 +121,11 @@ h3 {
   gap: var(--spacing-2);
   min-width: 0;
 }
+.section-title-icon {
+  flex: none;
+  display: inline-flex;
+  color: var(--color-icon-secondary, currentColor);
+}
 /* The built-in model's card (localmodel): its title over one line of what it is, a tab's sentence
    beside its buttons, and a download's progress as one framed block. */
 .lm-head {
