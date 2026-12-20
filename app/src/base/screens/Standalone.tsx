@@ -1,6 +1,5 @@
 import { useState } from 'react'
 import { useLang } from '@ari/agent-ui'
-import { AlertDialog } from '@astryxdesign/core/AlertDialog'
 import { Badge } from '@astryxdesign/core/Badge'
 import { Button } from '@astryxdesign/core/Button'
 import { Card } from '@astryxdesign/core/Card'
@@ -14,6 +13,7 @@ import { TextInput } from '@astryxdesign/core/TextInput'
 import { Download, ExternalLink, FileUp, FolderOpen, HardDrive, History, Play, RefreshCw, RotateCcw, Server, Square, Trash2, X } from 'lucide-react'
 import type { AppApi, StandaloneView } from '../platform/api'
 import { ErrorNotice, Loading, PageHead, SectionTitle, useAction, useResource, useWords } from '../ui'
+import { NoticeDialog } from '../notice'
 export function Standalone({ api }: { api: AppApi }) {
   const w = useWords()
   const lang = useLang()
@@ -259,21 +259,26 @@ export function Standalone({ api }: { api: AppApi }) {
           )}
         </>
       ) : null}
-      <AlertDialog
+      <NoticeDialog
         isOpen={remove !== null}
         onOpenChange={(open) => !open && setRemove(null)}
+        tone={remove === 'data' ? 'danger' : 'question'}
+        icon={Server}
         title={
           remove === 'data'
-            ? w('모든 서버 데이터를 삭제하시겠습니까?', 'Delete all server data?')
-            : w('단독버전을 제거하시겠습니까?', 'Remove Standalone?')
+            ? w('모든 서버 데이터를 삭제할까요?', 'Delete all server data?')
+            : w('단독버전을 제거할까요?', 'Remove Standalone?')
         }
-        description={
+        points={
           remove === 'data'
-            ? w('서버가 정지되고 데이터가 영구 삭제됩니다.', 'The server stops and its data is permanently deleted.')
-            : w(
-                '이 컴퓨터에서 단독버전 서버를 제거합니다. 데이터는 보관되며 다시 설치하면 사용할 수 있습니다.',
-                'The Standalone server is removed from this computer. Your data stays and will be available after reinstalling.',
-              )
+            ? [
+                { icon: Square, text: w('서버가 정지됩니다.', 'The server stops.') },
+                { icon: Trash2, text: w('데이터가 영구 삭제되어 되돌릴 수 없습니다.', 'Its data is deleted for good and cannot come back.'), mood: 'bad' },
+              ]
+            : [
+                { icon: Trash2, text: w('이 컴퓨터에서 단독버전 서버를 제거합니다.', 'The Standalone server is removed from this computer.') },
+                { icon: HardDrive, text: w('데이터는 남아 있어 다시 설치하면 쓸 수 있습니다.', 'Your data stays and works again after reinstalling.'), mood: 'good' },
+              ]
         }
         actionLabel={w('계속', 'Continue')}
         cancelLabel={w('취소', 'Cancel')}

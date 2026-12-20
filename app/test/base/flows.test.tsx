@@ -387,7 +387,7 @@ describe('bundled screen flows', () => {
     await screen.findByText('Ready after restart')
     expect(screen.queryByText(/987654/)).toBeNull()
     await click('Apply update')
-    await screen.findByText('The app will restart to apply the update. Finish your work first.')
+    await screen.findByText('The app restarts.')
     await click('Apply')
     await waitFor(() => expect(f.calls.some((c) => c.name === 'restartUi')).toBe(true))
     expect(f.calls.some((c) => c.name === 'installAppUpdate')).toBe(false)

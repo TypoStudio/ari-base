@@ -23,9 +23,8 @@
 // the agent module's windows. When a tool changes a note the app tells this page
 // (`app-notes-changed`), and the list and the open note are read again.
 import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from 'react'
-import { Bot } from 'lucide-react'
+import { Archive, Bot, FolderSync, MessageSquarePlus, StickyNote, Trash2 } from 'lucide-react'
 import { AgentLineButton, newConversationId, useAgentWorking, type AgentLine } from '@ari/agent-ui'
-import { AlertDialog } from '@astryxdesign/core/AlertDialog'
 import { Button } from '@astryxdesign/core/Button'
 import { DropdownMenu } from '@astryxdesign/core/DropdownMenu'
 import { EmptyState } from '@astryxdesign/core/EmptyState'
@@ -37,6 +36,7 @@ import type { AppApi, WorkspaceFolderView } from '../base/platform/api'
 import { changeSubjectFolder } from '../base/platform/subjectFolder'
 import type { Note, NoteSummary, NotesApi } from './api'
 import { addErrorTexts, ErrorNotice, Loading, useAction, useLang, useResource, useWords } from '../base/ui'
+import { NoticeDialog } from '../base/notice'
 import { FolderClearIcon, FolderIcon, FolderOpenIcon, ImportIcon, NoMatchIcon, NoteIcon, PinIcon, PinnedIcon, PlusIcon, SearchIcon, TrashIcon } from './icons'
 import { MarkdownEditor } from './MarkdownEditor'
 import { useDraft, type SaveState } from './useDraft'
@@ -478,21 +478,18 @@ export function Notes({ api, notes }: { api: AppApi; notes: NotesApi }) {
       </section>
       {/* Drawn only while asked: its words would be on the page otherwise. */}
       {startOver && (
-        <AlertDialog
+        <NoticeDialog
           isOpen
           onOpenChange={(o) => !o && setStartOver(null)}
-          title={w('이 메모의 대화를 새로 시작하시겠습니까?', 'Start this note’s conversation over?')}
-          description={
+          tone="question"
+          icon={FolderSync}
+          title={w('이 메모의 대화를 새로 시작할까요?', 'Start this note’s conversation over?')}
+          points={[
             startOver === 'pick'
-              ? w(
-                  '대화는 다른 폴더로 옮길 수 없어, 이 메모는 선택하신 폴더에서 새 대화로 이어집니다. 지금까지의 대화는 대화 창의 목록에 남고, 거기에서 전과 같이 이어 갈 수 있습니다.',
-                  'A conversation cannot move to another folder, so the note goes on in a new conversation, in the folder you choose. The conversation so far stays in the conversation window’s list, and can be continued there as before.',
-                )
-              : w(
-                  '폴더를 해제하면 이 메모는 폴더 없이 새 대화로 이어집니다. 지금까지의 대화는 대화 창의 목록에 남고, 거기에서 원래 폴더로 이어 갈 수 있습니다.',
-                  'With the folder cleared, the note goes on in a new conversation, without a folder. The conversation so far stays in the conversation window’s list, and can be continued there in its own folder.',
-                )
-          }
+              ? { icon: MessageSquarePlus, text: w('대화는 다른 폴더로 옮길 수 없어, 선택한 폴더에서 새 대화가 시작됩니다.', 'A conversation cannot move folders, so a new one starts in the folder you choose.') }
+              : { icon: MessageSquarePlus, text: w('폴더 없이 새 대화가 시작됩니다.', 'A new conversation starts, without a folder.') },
+            { icon: Archive, text: w('지금까지의 대화는 대화 창의 목록에 남아 이어 갈 수 있습니다.', 'The conversation so far stays in the conversation window’s list, to go on with there.'), mood: 'good' },
+          ]}
           actionLabel={w('새로 시작', 'Start over')}
           cancelLabel={w('취소', 'Cancel')}
           onAction={() => {
@@ -501,11 +498,14 @@ export function Notes({ api, notes }: { api: AppApi; notes: NotesApi }) {
           }}
         />
       )}
-      <AlertDialog
+      <NoticeDialog
         isOpen={removing !== null}
         onOpenChange={(o) => !o && setRemoving(null)}
-        title={w('이 메모를 삭제하시겠습니까?', 'Delete this note?')}
+        tone="danger"
+        icon={StickyNote}
+        title={w('이 메모를 삭제할까요?', 'Delete this note?')}
         description={removing?.title ?? ''}
+        points={[{ icon: Trash2, text: w('삭제한 메모는 되돌릴 수 없습니다.', 'A deleted note cannot come back.'), mood: 'bad' }]}
         actionLabel={w('삭제', 'Delete')}
         cancelLabel={w('취소', 'Cancel')}
         onAction={() => {

@@ -568,3 +568,100 @@ details > summary {
 .diagnostic-list dd {
   margin: 0;
 }
+/* Popups that warn or tell (`notice.tsx`): a picture first, a short title, then short points with an
+   icon each. The picture is the tone's soft colour with the icon in its strong colour, the tone's own
+   mark in a small circle at the corner. */
+.notice-body {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: var(--spacing-3);
+  text-align: center;
+  padding-top: var(--spacing-2);
+}
+.notice-body > .notice-text {
+  display: flex;
+  flex-direction: column;
+  gap: var(--spacing-3);
+  width: 100%;
+}
+.notice-body > *:not(.notice-art):not(h2):not(.notice-text) {
+  width: 100%;
+  text-align: start;
+}
+.notice-art {
+  position: relative;
+  display: inline-flex;
+  flex: none;
+  --notice-soft: var(--color-info-muted);
+  --notice-strong: var(--color-icon-info);
+}
+.notice-art[data-tone='warning'] { --notice-soft: var(--color-warning-muted); --notice-strong: var(--color-icon-warning); }
+.notice-art[data-tone='danger'] { --notice-soft: var(--color-error-muted); --notice-strong: var(--color-icon-error); }
+.notice-art[data-tone='success'] { --notice-soft: var(--color-success-muted); --notice-strong: var(--color-icon-success); }
+.notice-art[data-tone='question'] { --notice-soft: var(--color-accent-muted); --notice-strong: var(--color-icon-accent); }
+.notice-art-tile {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 64px;
+  height: 64px;
+  border-radius: 20px;
+  background: var(--notice-soft);
+  color: var(--notice-strong);
+}
+.notice-art-tile svg { width: 32px; height: 32px; }
+.notice-art[data-size='sm'] .notice-art-tile { width: 44px; height: 44px; border-radius: 14px; }
+.notice-art[data-size='sm'] .notice-art-tile svg { width: 22px; height: 22px; }
+.notice-art-mark {
+  position: absolute;
+  right: -6px;
+  bottom: -6px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 26px;
+  height: 26px;
+  border-radius: 50%;
+  background: var(--notice-strong);
+  color: var(--color-background-surface, #fff);
+  box-shadow: 0 0 0 3px var(--color-background-surface, #fff);
+}
+.notice-art-mark svg { width: 15px; height: 15px; }
+.notice-points {
+  list-style: none;
+  margin: 0;
+  padding: var(--spacing-3);
+  display: flex;
+  flex-direction: column;
+  gap: var(--spacing-2-5, 10px);
+  text-align: start;
+  border-radius: var(--radius-container);
+  background: var(--color-neutral);
+}
+.notice-points li {
+  display: flex;
+  align-items: flex-start;
+  gap: var(--spacing-2-5, 10px);
+}
+.notice-point-icon {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 24px;
+  height: 24px;
+  border-radius: 8px;
+  background: var(--color-background-surface, #fff);
+  color: var(--color-icon-secondary, currentColor);
+}
+.notice-points li[data-mood='good'] .notice-point-icon { color: var(--color-icon-success); }
+.notice-points li[data-mood='bad'] .notice-point-icon { color: var(--color-icon-error); }
+.notice-points li > :last-child { padding-top: 2px; }
+.notice-actions {
+  display: flex;
+  justify-content: flex-end;
+  flex-wrap: wrap;
+  gap: var(--spacing-2);
+  width: 100%;
+}

@@ -14,12 +14,12 @@ import {
   type WorkspaceFolderView,
 } from '@ari/agent-ui'
 import { Button } from '@astryxdesign/core/Button'
-import { AlertDialog } from '@astryxdesign/core/AlertDialog'
 import { EmptyState } from '@astryxdesign/core/EmptyState'
 import { Icon } from '@astryxdesign/core/Icon'
-import { MessagesSquare } from 'lucide-react'
+import { Archive, FolderSync, MessageSquarePlus, MessagesSquare } from 'lucide-react'
 import type { AppApi } from '../platform/api'
 import { ErrorNotice, errorText, useAction, useLang, useResource, useWords } from '../ui'
+import { NoticeDialog } from '../notice'
 import { RunnerGuide, useNoRunner } from './RunnerGuide'
 import { changeSubjectFolder } from '../platform/subjectFolder'
 
@@ -277,9 +277,13 @@ export function Agent({ api }: { api: AppApi }) {
           </div>
         )}
       </section>
-      <AlertDialog isOpen={folderChange !== null} onOpenChange={(open) => !open && setFolderChange(null)}
-        title={w('새 대화에서 폴더를 변경하시겠습니까?', 'Change the folder in a new conversation?')}
-        description={w('기존 대화는 그대로 보관됩니다.', 'The existing conversation will be kept.')}
+      <NoticeDialog isOpen={folderChange !== null} onOpenChange={(open) => !open && setFolderChange(null)}
+        tone="question" icon={FolderSync}
+        title={w('새 대화로 폴더를 변경할까요?', 'Change the folder in a new conversation?')}
+        points={[
+          { icon: MessageSquarePlus, text: w('바꾼 폴더에서 새 대화가 시작됩니다.', 'A new conversation starts in the new folder.') },
+          { icon: Archive, text: w('지금까지의 대화는 목록에 그대로 남습니다.', 'The conversation so far stays in the list.'), mood: 'good' },
+        ]}
         actionLabel={w('계속', 'Continue')} cancelLabel={w('취소', 'Cancel')}
         onAction={() => {
           const pending = folderChange

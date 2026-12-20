@@ -2,7 +2,6 @@
 // user agrees to by one click, and the models added — as many as the user likes, each picked per
 // conversation, several running at once as memory allows.
 import { useEffect, useRef, useState, type ReactNode } from 'react'
-import { AlertDialog } from '@astryxdesign/core/AlertDialog'
 import { Badge } from '@astryxdesign/core/Badge'
 import { Button } from '@astryxdesign/core/Button'
 import { Card } from '@astryxdesign/core/Card'
@@ -12,10 +11,11 @@ import { SegmentedControl, SegmentedControlItem } from '@astryxdesign/core/Segme
 import { ProgressBar } from '@astryxdesign/core/ProgressBar'
 import { Text } from '@astryxdesign/core/Text'
 import { TextInput } from '@astryxdesign/core/TextInput'
-import { Cpu, ExternalLink, FolderOpen, Globe, Pause, Play, RotateCcw, Search, Square, Trash2 } from 'lucide-react'
+import { Cpu, Download, ExternalLink, FileCheck, FolderOpen, Globe, HardDrive, Pause, Play, RotateCcw, Search, Square, Trash2 } from 'lucide-react'
 import type { AppApi, LocalModelAdded, LocalModelFound, LocalModelHub, LocalModelStatus } from '../platform/api'
 import type { LocalModelAdapter, LocalModelHubEntry } from '../platform/dto'
 import { ErrorNotice, Loading, SectionTitle, errorText, useAction, useLang, useResource, useWords } from '../ui'
+import { NoticeDialog } from '../notice'
 
 const SMALL = { fontSize: 'var(--font-size-sm)' } as const
 
@@ -678,11 +678,13 @@ export function LocalModel({ api, onChanged }: { api: AppApi; onChanged?: () => 
           </>
         ) : null}
       </div>
-      <AlertDialog
+      <NoticeDialog
         isOpen={removing != null}
         onOpenChange={(open) => !open && setRemoving(null)}
-        title={w(`${removing?.label ?? ''} 모델을 삭제하시겠습니까?`, `Remove ${removing?.label ?? ''}?`)}
-        description={removing ? removalText(removing) : ''}
+        tone={removing?.removal === 'deletes_file' ? 'danger' : 'question'}
+        icon={Cpu}
+        title={w(`${removing?.label ?? ''} 모델을 삭제할까요?`, `Remove ${removing?.label ?? ''}?`)}
+        points={removing ? [{ icon: removing.removal === 'deletes_file' ? Trash2 : FileCheck, text: removalText(removing), mood: removing.removal === 'deletes_file' ? 'bad' : 'good' }] : []}
         actionLabel={w('삭제', 'Remove')}
         cancelLabel={w('취소', 'Cancel')}
         onAction={() => {
@@ -691,17 +693,19 @@ export function LocalModel({ api, onChanged }: { api: AppApi; onChanged?: () => 
           if (id) void apply(() => api.localModelRemove(id))
         }}
       />
-      <AlertDialog
+      <NoticeDialog
         isOpen={removingLora != null}
         onOpenChange={(open) => !open && setRemovingLora(null)}
-        title={w(`${removingLora?.adapter.label ?? ''} LoRA 를 삭제하시겠습니까?`, `Remove the LoRA ${removingLora?.adapter.label ?? ''}?`)}
-        description={
+        tone="question"
+        icon={Cpu}
+        title={w(`${removingLora?.adapter.label ?? ''} LoRA 를 삭제할까요?`, `Remove the LoRA ${removingLora?.adapter.label ?? ''}?`)}
+        points={
           removingLora?.adapter.kind === 'hub'
-            ? w(
-                '다운로드한 LoRA 파일은 이 컴퓨터에서 삭제합니다. 다른 모델이나 다른 Ari 앱이 쓰고 있으면 파일은 그대로 남습니다.',
-                'The downloaded LoRA file is deleted from this computer, unless another model or Ari app uses it, in which case the file stays.',
-              )
-            : w('선택한 파일이라 목록에서만 삭제합니다. 파일은 그대로 남습니다.', 'You picked this file, so it is only removed from this list. The file stays.')
+            ? [
+                { icon: Trash2, text: w('다운로드한 LoRA 파일을 삭제합니다.', 'The downloaded LoRA file is deleted.'), mood: 'bad' },
+                { icon: FileCheck, text: w('다른 모델이나 다른 Ari 앱이 쓰고 있으면 파일은 남습니다.', 'If another model or Ari app uses it, the file stays.'), mood: 'good' },
+              ]
+            : [{ icon: FileCheck, text: w('직접 선택한 파일이라 목록에서만 삭제합니다. 파일은 그대로 남습니다.', 'You picked this file, so it only leaves the list. The file stays.'), mood: 'good' }]
         }
         actionLabel={w('삭제', 'Remove')}
         cancelLabel={w('취소', 'Cancel')}
@@ -711,14 +715,16 @@ export function LocalModel({ api, onChanged }: { api: AppApi; onChanged?: () => 
           if (r) void apply(() => api.localModelLoraRemove(r.model.id, r.adapter.id))
         }}
       />
-      <AlertDialog
+      <NoticeDialog
         isOpen={discarding}
         onOpenChange={setDiscarding}
-        title={w('일시정지한 다운로드를 삭제하시겠습니까?', 'Discard the paused download?')}
-        description={w(
-          '지금까지 다운로드한 부분을 삭제해 디스크 공간을 비웁니다. 다음에 다운로드하면 처음부터 다시 다운로드합니다.',
-          'What was received so far is deleted, which frees the disk space. Next time, the download starts over.',
-        )}
+        tone="question"
+        icon={Download}
+        title={w('일시정지한 다운로드를 삭제할까요?', 'Discard the paused download?')}
+        points={[
+          { icon: HardDrive, text: w('지금까지 받은 부분을 삭제해 디스크 공간을 비웁니다.', 'What was downloaded so far is deleted to free disk space.'), mood: 'good' },
+          { icon: RotateCcw, text: w('다음에는 처음부터 다시 다운로드합니다.', 'Next time, the download starts over.') },
+        ]}
         actionLabel={w('삭제', 'Discard')}
         cancelLabel={w('취소', 'Cancel')}
         onAction={() => {
@@ -726,11 +732,13 @@ export function LocalModel({ api, onChanged }: { api: AppApi; onChanged?: () => 
           void apply(api.localModelDiscard)
         }}
       />
-      <AlertDialog
+      <NoticeDialog
         isOpen={replacing != null}
         onOpenChange={(open) => !open && setReplacing(null)}
-        title={w('다른 모델을 다운로드하시겠습니까?', 'Download another model?')}
-        description={w(`일시정지한 ${paused?.label ?? ''} 다운로드는 삭제됩니다.`, `The paused download of ${paused?.label ?? ''} is discarded.`)}
+        tone="question"
+        icon={Download}
+        title={w('다른 모델을 다운로드할까요?', 'Download another model?')}
+        points={[{ icon: Trash2, text: w(`일시정지한 ${paused?.label ?? ''} 다운로드는 삭제됩니다.`, `The paused download of ${paused?.label ?? ''} is discarded.`), mood: 'bad' }]}
         actionLabel={w('다운로드', 'Download')}
         cancelLabel={w('취소', 'Cancel')}
         onAction={() => {

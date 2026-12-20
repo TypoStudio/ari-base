@@ -636,7 +636,7 @@ describe('a note’s work folder', () => {
 
     await click(FOLDER)
     const question = await screen.findByRole('alertdialog')
-    expect(question.textContent).toMatch(/in the folder you choose.*stays in the conversation window’s list, and can be continued there as before/)
+    expect(question.textContent).toMatch(/in the folder you choose.*stays in the conversation window’s list/)
     fireEvent.click(within(question).getByRole('button', { name: 'Cancel' }))
     expect(register).not.toHaveBeenCalled()
 
@@ -658,7 +658,7 @@ describe('a note’s work folder', () => {
     const remove = vi.spyOn(f.api, 'removeFolder')
     fireEvent.click(await screen.findByRole('button', { name: /^notes\/note_1\/conv_/ }))
     fireEvent.click(await screen.findByRole('menuitem', { name: 'Clear folder' }))
-    expect((await screen.findByRole('alertdialog')).textContent).toMatch(/without a folder.*can be continued there in its own folder/)
+    expect((await screen.findByRole('alertdialog')).textContent).toMatch(/without a folder.*stays in the conversation window’s list/)
     await startOver()
     await screen.findByRole('button', { name: FOLDER })
     expect(remove).not.toHaveBeenCalled()
