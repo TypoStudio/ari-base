@@ -121,7 +121,9 @@ describe('sign in and use', () => {
   it('says what it needs, offers the one-press install, opens the vendor’s page and looks again', async () => {
     let found: (typeof claude)[] = []
     const f = show('guide', { before: (f) => vi.spyOn(f.api.agent, 'probeRunners').mockImplementation(async () => found) })
-    await screen.findByText(/This needs a paid Claude plan \(Pro or Max\) and Claude Code installed from Anthropic/)
+    const needs = await screen.findByRole('list', { name: 'What it needs' })
+    expect(within(needs).getByText('Needs a paid Claude plan (Pro or Max).')).toBeTruthy()
+    expect(within(needs).getByText('Install Claude Code from Anthropic, the company that makes Claude.')).toBeTruthy()
     expect(screen.getByRole('button', { name: 'Install Claude Code' })).toBeTruthy()
     expect(document.body.textContent).toContain('claude.ai/install.sh')
     await click('Open the install page')

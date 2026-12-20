@@ -130,7 +130,7 @@ export function AccountSettings(props: AccountSettingsProps) {
             ))}
           </ul>
         ) : (
-          <EmptyState icon={<Icon icon={BotIcon} color="secondary" />} title={t('settings.noAccounts')} description={t('settings.noAccountsHint')} isCompact />
+          <EmptyState icon={<span className="aui-empty-art" data-size="sm" aria-hidden="true"><Icon icon={BotIcon} color="inherit" /></span>} title={t('settings.noAccounts')} description={t('settings.noAccountsHint')} isCompact />
         )}
       </SettingsSection>
 
@@ -231,7 +231,7 @@ export function AccountSettings(props: AccountSettingsProps) {
               })}
             </List>
           ) : (
-            <EmptyState icon={<Icon icon={FoldersIcon} color="secondary" />} title={t('settings.noFolders')} description={t('settings.noFoldersHint')} isCompact />
+            <EmptyState icon={<span className="aui-empty-art" data-size="sm" aria-hidden="true"><Icon icon={FoldersIcon} color="inherit" /></span>} title={t('settings.noFolders')} description={t('settings.noFoldersHint')} isCompact />
           )}
         </SettingsSection>
       ) : null}

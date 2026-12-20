@@ -7,6 +7,7 @@ import { Switch } from '@astryxdesign/core/Switch'
 import { TextInput } from '@astryxdesign/core/TextInput'
 import { Check, Copy, Eraser, RefreshCw, ScrollText, Search, SearchX } from 'lucide-react'
 import type { AppApi } from '../platform/api'
+import { IconTile } from '../art'
 import { ErrorNotice, Loading, PageHead, useAction, useResource, useWords } from '../ui'
 // A captured line names its level only in its words (the log is the app's stderr): an error or a
 // warning gets the theme's mark for it, the rest none.
@@ -79,7 +80,7 @@ export function Logs({ api }: { api: AppApi }) {
         <Loading />
       ) : !shown.length ? (
         <EmptyState
-          icon={<Icon icon={filter ? SearchX : ScrollText} color="secondary" />}
+          icon={<IconTile icon={filter ? SearchX : ScrollText} tone="neutral" size="lg" />}
           title={filter ? w('일치하는 로그가 없습니다', 'No matching logs') : w('아직 로그가 없습니다', 'No logs yet')}
         />
       ) : (

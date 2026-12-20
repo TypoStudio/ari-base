@@ -15,9 +15,10 @@ import {
 } from '@ari/agent-ui'
 import { Button } from '@astryxdesign/core/Button'
 import { EmptyState } from '@astryxdesign/core/EmptyState'
-import { Icon } from '@astryxdesign/core/Icon'
+import { Spinner } from '@astryxdesign/core/Spinner'
 import { Archive, FolderSync, MessageSquarePlus, MessagesSquare } from 'lucide-react'
 import type { AppApi } from '../platform/api'
+import { IconTile } from '../art'
 import { ErrorNotice, errorText, useAction, useLang, useResource, useWords } from '../ui'
 import { NoticeDialog } from '../notice'
 import { RunnerGuide, useNoRunner } from './RunnerGuide'
@@ -267,7 +268,7 @@ export function Agent({ api }: { api: AppApi }) {
         ) : (
           <div className="conversation-empty">
             <EmptyState
-              icon={<Icon icon={MessagesSquare} color="secondary" />}
+              icon={<IconTile icon={MessagesSquare} tone="blue" size="lg" />}
               title={w('무엇을 함께 하시겠습니까?', 'What would you like to work on?')}
               description={w(
                 '새 대화를 시작하거나 목록에서 대화를 여십시오.',
@@ -486,7 +487,7 @@ function Conversation({
   if (!view)
     return (
       <div className="conversation-empty">
-        <EmptyState title={w('대화를 불러오는 중입니다', 'Loading conversation')} />
+        <EmptyState icon={<Spinner />} title={w('대화를 불러오는 중입니다', 'Loading conversation')} />
       </div>
     )
   return (

@@ -121,6 +121,11 @@ h3 {
   gap: var(--spacing-2);
   min-width: 0;
 }
+.section-title-icon {
+  flex: none;
+  display: inline-flex;
+  color: var(--color-icon-secondary, currentColor);
+}
 /* The built-in model's card (localmodel): its title over one line of what it is, a tab's sentence
    beside its buttons, and a download's progress as one framed block. */
 .lm-head {
@@ -397,10 +402,27 @@ dialog .actions {
   gap: var(--spacing-3);
 }
 .setup-offer {
+  padding: var(--spacing-3);
+  border: 1px solid var(--screen-border);
+  border-radius: var(--radius-container);
+}
+/* Small lines of advice, each after its icon (the guide's built-in model card). */
+.hint-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
   display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: var(--spacing-3);
+  flex-direction: column;
+  gap: var(--spacing-2);
+}
+.hint {
+  display: flex;
+  align-items: flex-start;
+  gap: var(--spacing-2);
+}
+.hint > svg {
+  flex: none;
+  margin-top: 2px;
 }
 .guide-page .claude-code-setup {
   padding-top: var(--spacing-4);
@@ -497,6 +519,12 @@ dialog .actions {
   gap: var(--spacing-4);
   padding: var(--spacing-6);
 }
+.confirm-head {
+  display: flex;
+  align-items: center;
+  gap: var(--spacing-4);
+}
+.confirm-head > .screen-head { flex: 1; min-width: 0; }
 .confirm-page .screen-head h1 {
   font-size: var(--text-heading-2-size);
   white-space: pre-wrap;
@@ -664,4 +692,73 @@ details > summary {
   flex-wrap: wrap;
   gap: var(--spacing-2);
   width: 100%;
+}
+/* Small pictures (`art.tsx`): an icon on a soft tile of a colour, and a row that puts one before its
+   words. The tile's colour is the tone's muted background, the icon the tone's strong colour. */
+.icon-tile {
+  --tile-soft: var(--color-neutral);
+  --tile-strong: var(--color-icon-secondary, currentColor);
+  --tile-size: 32px;
+  --tile-icon: 18px;
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: var(--tile-size);
+  height: var(--tile-size);
+  border-radius: calc(var(--tile-size) * 0.3);
+  background: var(--tile-soft);
+  color: var(--tile-strong);
+}
+.icon-tile[data-size='xs'] { --tile-size: 24px; --tile-icon: 14px; }
+.icon-tile[data-size='md'] { --tile-size: 40px; --tile-icon: 22px; }
+.icon-tile[data-size='lg'] { --tile-size: 56px; --tile-icon: 30px; }
+.icon-tile > svg,
+.icon-tile > .aui-vendor-icon { width: var(--tile-icon); height: var(--tile-icon); }
+.icon-tile[data-tone='accent'] { --tile-soft: var(--color-accent-muted); --tile-strong: var(--color-icon-accent); }
+.icon-tile[data-tone='info'] { --tile-soft: var(--color-info-muted); --tile-strong: var(--color-icon-info); }
+.icon-tile[data-tone='success'] { --tile-soft: var(--color-success-muted); --tile-strong: var(--color-icon-success); }
+.icon-tile[data-tone='warning'] { --tile-soft: var(--color-warning-muted); --tile-strong: var(--color-icon-warning); }
+.icon-tile[data-tone='danger'] { --tile-soft: var(--color-error-muted); --tile-strong: var(--color-icon-error); }
+.icon-tile[data-tone='blue'] { --tile-soft: var(--color-background-blue); --tile-strong: var(--color-icon-blue); }
+.icon-tile[data-tone='teal'] { --tile-soft: var(--color-background-teal); --tile-strong: var(--color-icon-teal); }
+.icon-tile[data-tone='green'] { --tile-soft: var(--color-background-green); --tile-strong: var(--color-icon-green); }
+.icon-tile[data-tone='purple'] { --tile-soft: var(--color-background-purple); --tile-strong: var(--color-icon-purple); }
+.icon-tile[data-tone='orange'] { --tile-soft: var(--color-background-orange); --tile-strong: var(--color-icon-orange); }
+.icon-tile[data-tone='pink'] { --tile-soft: var(--color-background-pink); --tile-strong: var(--color-icon-pink); }
+.icon-row {
+  display: flex;
+  align-items: center;
+  gap: var(--spacing-3);
+  min-width: 0;
+}
+.icon-row[data-align='start'] { align-items: flex-start; }
+.icon-row-body {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: var(--spacing-0-5, 2px);
+}
+.icon-row-end {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: var(--spacing-2);
+}
+/* A window's opening picture: a large tile over the title, centred (the guide windows). */
+.art-hero {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: var(--spacing-3);
+  text-align: center;
+}
+.art-hero-actions { justify-content: center; }
+/* The app's own icon in Settings › About. */
+.app-icon {
+  flex: none;
+  width: 48px;
+  height: 48px;
+  border-radius: 12px;
 }

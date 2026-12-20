@@ -5,6 +5,7 @@ import { Heading } from '@astryxdesign/core/Heading'
 import { Icon, type IconType } from '@astryxdesign/core/Icon'
 import { Spinner } from '@astryxdesign/core/Spinner'
 import { Text } from '@astryxdesign/core/Text'
+import { IconTile, type ArtTone } from './art'
 /** Whether this build carries an optional module (scripts/modules.mjs). */
 export const hasModule = (name: 'servers' | 'standalone') => __MODULES__.includes(name)
 /** The screens' language, set once by `App`. The app's own: the app's screens need no agent package for it. */
@@ -136,11 +137,34 @@ export function PageHead({ title, description, action }: { title: string; descri
     </header>
   )
 }
-/** A card's heading after its icon. */
-export function SectionTitle({ icon, level = 2, id, children }: { icon: IconType; level?: 2 | 3; id?: string; children: ReactNode }) {
+/**
+ * A section's heading with its picture: the icon on a small tile of `tone`'s colour (`art.tsx`) —
+ * `accent` unless the section is about something else (`warning`, `danger`, a hue to tell sections apart).
+ */
+export function SectionTitle({
+  icon,
+  level = 2,
+  id,
+  tone,
+  children,
+}: {
+  icon: IconType
+  level?: 2 | 3
+  id?: string
+  tone?: ArtTone
+  children: ReactNode
+}) {
+  // A plain icon by default — the rows under a title carry the coloured tiles, so the title stays lighter
+  // than them; a tile only when a tone is asked for.
   return (
     <div className="section-title">
-      <Icon icon={icon} color="secondary" />
+      {tone ? (
+        <IconTile icon={icon} tone={tone} size={level === 2 ? 'sm' : 'xs'} />
+      ) : (
+        <span className="section-title-icon" aria-hidden="true">
+          <Icon icon={icon} size={level === 2 ? 'md' : 'sm'} color="inherit" />
+        </span>
+      )}
       <Heading level={level} id={id}>
         {children}
       </Heading>

@@ -13,6 +13,7 @@ import { EmptyState } from '@astryxdesign/core/EmptyState'
 import { Icon } from '@astryxdesign/core/Icon'
 import { Archive, Bot, FolderSync, MessageSquarePlus, Plus } from 'lucide-react'
 import type { AppApi } from '../platform/api'
+import { IconTile } from '../art'
 import { ErrorNotice, errorText, useAction, useLang, useWords } from '../ui'
 import { NoticeDialog } from '../notice'
 import { changeSubjectFolder } from '../platform/subjectFolder'
@@ -120,7 +121,7 @@ export function Chat({ api }: { api: AppApi }) {
         </>
       ) : (
         <EmptyState
-          icon={<Icon icon={Bot} color="secondary" />}
+          icon={<IconTile icon={Bot} tone="blue" size="lg" />}
           title={w('여기에 대화가 열립니다', 'The conversation opens here')}
           description={w('화면의 줄에서 에이전트를 부르십시오.', 'Ask the agent from a line on a screen.')}
         />

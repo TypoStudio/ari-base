@@ -2,6 +2,8 @@ import licenseOriginal from '../../../../LICENSE?raw'
 import licenseKorean from '../../../../LICENSE.ko.md?raw'
 import termsOriginal from '../../../../TERMS.md?raw'
 import termsKorean from '../../../../TERMS.ko.md?raw'
+// The app's own icon (the brand's, `src-tauri/icons`), shown in About.
+import appIcon from '../../../src-tauri/icons/128x128@2x.png'
 import { useCallback, useEffect, useRef, useState } from 'react'
 import {
   AccountSettings,
@@ -34,8 +36,10 @@ import {
   LifeBuoy,
   LogIn,
   MessagesSquare,
+  PanelTop,
   Pencil,
   Plus,
+  Power,
   Radar,
   RefreshCw,
   Rocket,
@@ -48,6 +52,7 @@ import {
 } from 'lucide-react'
 import type { Account, AddAccount, AppApi, SettingsView } from '../platform/api'
 import { ErrorNotice, Loading, PageHead, SectionTitle, useAction, useResource, useWords } from '../ui'
+import { IconRow } from '../art'
 import { NoticeDialog } from '../notice'
 import { ExternalAgents } from './ExternalAgents'
 import { LocalModel } from './LocalModel'
@@ -127,22 +132,32 @@ function GeneralForm({ api, initial }: { api: AppApi; initial: SettingsView }) {
       <Card>
         <div className="stack">
           <SectionTitle icon={Rocket}>{w('시작', 'Startup')}</SectionTitle>
-          <Switch
-            label={w('로그인 시 자동 시작', 'Start at login')}
-            value={value.autostart}
-            isDisabled={action.busy}
-            onChange={(v) => void action.run(async () => setValue({ ...value, autostart: await api.setAutostart(v) }))}
-          />
+          <IconRow icon={Power} tone="green">
+            <Switch
+              label={w('로그인 시 자동 시작', 'Start at login')}
+              labelPosition="start"
+              labelSpacing="spread"
+              width="100%"
+              value={value.autostart}
+              isDisabled={action.busy}
+              onChange={(v) => void action.run(async () => setValue({ ...value, autostart: await api.setAutostart(v) }))}
+            />
+          </IconRow>
           {/* Only a build with a tray (brand.json `tray`) has somewhere to start in. */}
           {__BRAND__.tray && (
-            <Switch
-              label={w('창을 열지 않고 트레이에서 시작', 'Start in the tray')}
-              value={value.startInTray}
-              isDisabled={action.busy}
-              onChange={(v) =>
-                void action.run(async () => setValue({ ...value, startInTray: await api.setStartInTray(v) }))
-              }
-            />
+            <IconRow icon={PanelTop} tone="purple">
+              <Switch
+                label={w('창을 열지 않고 트레이에서 시작', 'Start in the tray')}
+                labelPosition="start"
+                labelSpacing="spread"
+                width="100%"
+                value={value.startInTray}
+                isDisabled={action.busy}
+                onChange={(v) =>
+                  void action.run(async () => setValue({ ...value, startInTray: await api.setStartInTray(v) }))
+                }
+              />
+            </IconRow>
           )}
         </div>
       </Card>
@@ -190,10 +205,12 @@ function About({ api, version }: { api: AppApi; version: string }) {
     <Card>
       <div className="stack">
         <SectionTitle icon={Info}>{w('정보', 'About')}</SectionTitle>
-        <Text>
-          {__BRAND__.productName} · {w('버전', 'Version')} {version}
-        </Text>
-        <Text type="supporting">{__BRAND__.copyright}</Text>
+        <IconRow art={<img className="app-icon" src={appIcon} alt="" />}>
+          <Text>
+            {__BRAND__.productName} · {w('버전', 'Version')} {version}
+          </Text>
+          <Text type="supporting">{__BRAND__.copyright}</Text>
+        </IconRow>
         <div className="actions">
           <Button label={w('이용약관', 'Terms of use')} variant="ghost" onClick={() => setShown('terms')} />
           <Button label={w('라이선스', 'License')} variant="ghost" onClick={() => setShown('license')} />
