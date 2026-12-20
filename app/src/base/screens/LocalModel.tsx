@@ -244,9 +244,16 @@ export function LocalModel({ api, onChanged }: { api: AppApi; onChanged?: () => 
       onClick={() => download(id)}
     />
   )
-  const getButton = (id: string, primary?: boolean) =>
+  // A model already on this computer (another Ari app, or this one before, downloaded it): added without a download.
+  const addOnDisk = (id: string, primary?: boolean) => (
+    <Button label={w('추가', 'Add')} size="sm" style={SMALL} variant={primary ? 'primary' : undefined} isDisabled={locked} onClick={() => askDownload(id)} />
+  )
+  const onDiskText = w('이 컴퓨터에 이미 있습니다', 'Downloaded already')
+  const getButton = (id: string, primary?: boolean, onDisk?: boolean) =>
     addedIds.has(id) ? (
       isAdded
+    ) : onDisk ? (
+      addOnDisk(id, primary)
     ) : paused?.id === id ? (
       resume(id, primary)
     ) : (
@@ -304,6 +311,8 @@ export function LocalModel({ api, onChanged }: { api: AppApi; onChanged?: () => 
   }
 
   const usable = !!v && v.supported && phase !== 'unsupported'
+  // The catalog's models already in the shared folder and not added here: shown with what was found, no download needed.
+  const onDiskModels = v ? v.models.filter((m) => m.onDisk && m.fits && !addedIds.has(m.id)) : []
   // The lists to choose from: in the open while nothing is chosen, folded away once a model is.
   const picker = v && (
     <div className="stack">
@@ -326,9 +335,10 @@ export function LocalModel({ api, onChanged }: { api: AppApi; onChanged?: () => 
                 key={m.id}
                 name={m.label}
                 badge={m.recommended && m.fits ? <Badge variant="blue" label={w('추천', 'Recommended')} /> : null}
+                byline={m.onDisk && !addedIds.has(m.id) ? onDiskText : undefined}
                 bytes={m.bytes}
                 remark={!m.fits && w('너무 큼', 'Too large')}
-                action={m.fits && getButton(m.id, m.recommended && added.length === 0)}
+                action={m.fits && getButton(m.id, m.recommended && added.length === 0, m.onDisk)}
               />
             ))}
           </div>
@@ -358,8 +368,15 @@ export function LocalModel({ api, onChanged }: { api: AppApi; onChanged?: () => 
               />
             </div>
           </div>
+          {onDiskModels.length > 0 && (
+            <div className="aui-list">
+              {onDiskModels.map((m) => (
+                <Row key={m.id} name={m.label} byline={w('Ari 앱이 다운로드한 모델', 'Downloaded by an Ari app')} bytes={m.bytes} action={addOnDisk(m.id)} />
+              ))}
+            </div>
+          )}
           {loadingList === 'found' && <Loading />}
-          {found?.scanned && found.entries.length === 0 && loadingList !== 'found' && (
+          {found?.scanned && found.entries.length === 0 && onDiskModels.length === 0 && loadingList !== 'found' && (
             <Text type="supporting">{w('찾은 모델이 없습니다', 'No models found')}</Text>
           )}
           {found && found.entries.length > 0 && (

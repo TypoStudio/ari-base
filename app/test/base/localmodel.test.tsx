@@ -257,6 +257,18 @@ describe('found and hub models', () => {
     expect(f.calls).toContainEqual({ name: 'localModelUse', args: 'f_a' })
     expect(screen.queryByText('Not known yet')).toBeNull()
   })
+  it('offers a listed model another Ari app already downloaded as "Add", in both tabs, with no search', async () => {
+    const base = await createFakeApi({ lang: 'en', state: 'empty', stepMs: 0 }).api.localModelStatus()
+    const f = await open(await settings('empty', { models: base.models.map((m) => (m.id === 'gemma-4-e2b' ? { ...m, onDisk: true } : m)) }))
+    const row = within(await screen.findByRole('group', { name: 'Gemma 4 E2B' }))
+    expect(row.getByText('Downloaded already')).toBeTruthy()
+    expect(row.queryByRole('button', { name: 'Download' })).toBeNull()
+    goTab('Already on this computer')
+    const local = within(await screen.findByRole('group', { name: 'Gemma 4 E2B' }))
+    expect(local.getByText('Downloaded by an Ari app')).toBeTruthy()
+    fireEvent.click(local.getByRole('button', { name: 'Add' }))
+    await waitFor(() => expect(f.calls).toContainEqual({ name: 'localModelDownload', args: 'gemma-4-e2b' }))
+  })
   it('"Pick a file…" asks Rust and shows the new row', async () => {
     const f = await open(await settings('empty'))
     goTab('Already on this computer')

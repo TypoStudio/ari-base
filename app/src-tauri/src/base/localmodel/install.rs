@@ -127,6 +127,12 @@ impl Layout {
         self.models_dir().join(model.file)
     }
 
+    /// Whether `model` is in the shared `models/` at its pinned size (this app or another Ari app
+    /// downloaded it): adding it then fetches nothing.
+    pub fn model_on_disk(&self, model: &Model) -> bool {
+        has_size(&self.model_file(model), model.bytes)
+    }
+
     /// The apps' markers: `<app id>.json`, the model files each uses.
     fn users_dir(&self) -> PathBuf {
         self.shared.join("users")
