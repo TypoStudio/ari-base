@@ -190,6 +190,8 @@ export interface LocalModelStatus {
     page: string
     fits: boolean
     recommended: boolean
+    /** Already in the shared model folder (any Ari app downloaded it): adding it downloads nothing. */
+    onDisk?: boolean
   }[]
   /** The default model: the first added. */
   selected: LocalModelAdded | null

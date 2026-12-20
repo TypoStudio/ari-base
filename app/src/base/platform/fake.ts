@@ -131,8 +131,8 @@ export function createFakeApi(
   // `ready` has it installed, the rest have none. Tests drive it with `setLocalModel`.
   const gib = 1024 ** 3
   const localModelModels = [
-    { id: 'gemma-4-e2b', label: 'Gemma 4 E2B', bytes: 3.1 * gib, minRamBytes: 8 * gib, fits: true, recommended: false },
-    { id: 'gemma-4-e4b', label: 'Gemma 4 E4B', bytes: 5.1 * gib, minRamBytes: 16 * gib, fits: true, recommended: true },
+    { id: 'gemma-4-e2b', label: 'Gemma 4 E2B', bytes: 3.1 * gib, minRamBytes: 8 * gib, fits: true, recommended: false, onDisk: false },
+    { id: 'gemma-4-e4b', label: 'Gemma 4 E4B', bytes: 5.1 * gib, minRamBytes: 16 * gib, fits: true, recommended: true, onDisk: false },
   ].map((m) => ({ ...m, license: 'Apache-2.0', page: `https://huggingface.co/example/${m.id}` }))
   let localModel: LocalModelStatus = {
     supported: true,

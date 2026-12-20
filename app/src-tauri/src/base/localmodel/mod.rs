@@ -186,6 +186,8 @@ pub struct ModelView {
     pub page: String,
     pub fits: bool,
     pub recommended: bool,
+    /// In the shared model folder already: adding it downloads nothing.
+    pub on_disk: bool,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -633,6 +635,7 @@ impl LocalModel {
                     page: m.page(),
                     fits: machine::fits(m, machine),
                     recommended: recommended == Some(m.id),
+                    on_disk: self.layout.model_on_disk(m),
                 })
                 .collect(),
             selected,
@@ -1644,10 +1647,19 @@ mod tests {
             serde_json::json!({
                 "id": "gemma-4-e4b", "label": "Gemma 4 E4B", "bytes": 5_154_941_280u64, "minRamBytes": 16 * GIB,
                 "license": "Apache-2.0", "page": "https://huggingface.co/google/gemma-4-E4B-it-qat-q4_0-gguf",
-                "fits": true, "recommended": true,
+                "fits": true, "recommended": true, "onDisk": false,
             })
         );
         assert_eq!(models.iter().filter(|m| m["fits"] == true).count(), 2);
+        // A listed model another Ari app put in the shared folder, at its size, is on disk; adding it fetches nothing.
+        std::fs::create_dir_all(state.layout.models_dir()).unwrap();
+        let file = std::fs::File::create(state.layout.model_file(&MODELS[0])).unwrap();
+        file.set_len(MODELS[0].bytes - 1).unwrap();
+        assert!(!state.status(&mac(16)).models[0].on_disk, "a file of another size is not it");
+        file.set_len(MODELS[0].bytes).unwrap();
+        let on_disk: Vec<bool> = state.status(&mac(16)).models.iter().map(|m| m.on_disk).collect();
+        assert_eq!(on_disk[0], true);
+        assert!(on_disk[1..].iter().all(|d| !d));
 
         let intel = state.status(&Machine { arm64: false, ..mac(64) });
         assert_eq!(intel.phase, Phase::Unsupported);
