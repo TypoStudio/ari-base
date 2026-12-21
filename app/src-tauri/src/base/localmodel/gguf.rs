@@ -63,6 +63,29 @@ impl Header {
     }
 }
 
+/// The quantisation a file's name says (`Qwen4-35B-A3B-UD-Q4_K_XL.gguf` → `UD-Q4_K_XL`), the last
+/// one in it: a part between `-` or `.` (or after a `_`) shaped like `Q4_K_M`, `IQ4_XS`, `Q8_0`,
+/// `TQ1_0`, `BF16`, `F16`, `F32` or `MXFP4`. Upper case.
+pub fn quant_in_name(name: &str) -> Option<String> {
+    let stem = name.rsplit(['/', '\\']).next().unwrap_or(name);
+    let stem = stem.strip_suffix(".gguf").or_else(|| stem.strip_suffix(".GGUF")).unwrap_or(stem).to_ascii_uppercase();
+    let shaped = |q: &str| {
+        if matches!(q, "BF16" | "F16" | "F32" | "MXFP4") {
+            return true;
+        }
+        let rest = q.strip_prefix("IQ").or_else(|| q.strip_prefix("TQ")).or_else(|| q.strip_prefix('Q'));
+        let Some(rest) = rest.filter(|_| q.len() <= 10) else { return false };
+        let mut parts = rest.split('_');
+        let bits = parts.next().unwrap_or("");
+        bits.len() == 1 && matches!(bits.as_bytes()[0], b'1'..=b'8') && parts.all(|p| (1..=3).contains(&p.len()) && p.bytes().all(|b| b.is_ascii_alphanumeric()))
+    };
+    let parts: Vec<&str> = stem.split(['-', '.']).collect();
+    parts.iter().enumerate().rev().find_map(|(i, part)| {
+        let q = std::iter::once(0).chain(part.match_indices('_').map(|(at, _)| at + 1)).map(|at| &part[at..]).find(|q| shaped(q))?;
+        Some(if i > 0 && parts[i - 1] == "UD" && q.len() == part.len() { format!("UD-{q}") } else { q.to_string() })
+    })
+}
+
 /// Why a file is not read as GGUF. Every one is "not GGUF" to the module.
 pub type Refused = String;
 
@@ -390,6 +413,25 @@ pub(crate) mod tests {
         assert!(header.chat_template);
         assert_eq!(header.split_count, None, "a negative count is no count");
         assert_eq!(Header { file_type: Some(99), ..Header::default() }.quant(), Some("other"));
+    }
+
+    #[test]
+    fn a_name_says_its_quantisation() {
+        for (name, quant) in [
+            ("Qwen4-35B-A3B-Q4_K_M.gguf", Some("Q4_K_M")),
+            ("Qwen4-35B-A3B-UD-Q4_K_XL.gguf", Some("UD-Q4_K_XL")),
+            ("UD-Q4_K_XL/Qwen4-35B-A3B-UD-Q4_K_XL-00001-of-00002.gguf", Some("UD-Q4_K_XL")),
+            ("gemma-4-e4b-it-IQ4_XS.gguf", Some("IQ4_XS")),
+            ("model_q8_0.gguf", Some("Q8_0")),
+            ("Qwen4-35B-A3B-Q4_0-QAT-Pure-Q4_0.gguf", Some("Q4_0")),
+            ("llama-3.2-3b-instruct-bf16.gguf", Some("BF16")),
+            ("gpt-oss-20b-MXFP4.gguf", Some("MXFP4")),
+            ("Qwen4-35B-A3B.gguf", None),
+            ("sha256-0123abcd", None),
+            ("qwen3-4b.gguf", None),
+        ] {
+            assert_eq!(quant_in_name(name).as_deref(), quant, "{name}");
+        }
     }
 
     #[test]

@@ -167,6 +167,8 @@ export interface LocalModelAdded {
   removal: 'deletes_file' | 'shared_file' | 'found_file' | 'unsure'
   /** The GGUF `general.architecture`, when known: a LoRA fits a model of the same one. */
   arch: string | null
+  /** Its quantisation (`Q4_K_M`; `MLX` for the MLX engine), when its file's name or header says. */
+  quant: string | null
   /** Up to 8 LoRA adapters; each is its own model name in conversations. */
   adapters: LocalModelAdapter[]
 }
@@ -186,6 +188,8 @@ export interface LocalModelStatus {
     label: string
     bytes: number
     minRamBytes: number
+    /** As its file's name says (`Q4_K_M`). */
+    quant: string | null
     license: string
     page: string
     fits: boolean

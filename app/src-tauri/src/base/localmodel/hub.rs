@@ -11,11 +11,14 @@
 //! redirects are not followed, and a publisher or repository whose call fails is skipped and
 //! counted. A page gets ids (`h_<16 hex>`, new at each fetch) — never a URL.
 //!
-//! A search (`localmodel_hub { query }`) asks the same publishers for repositories whose name
-//! matches, with the same checks, fewer calls ([`SEARCH_LIMIT`], [`SEARCH_DETAILS`]) and a budget
-//! of calls over five minutes ([`BUDGET`]) so typing never runs into the API's limit. The query
-//! goes into the URL only in the shape [`query_of`] gives it. The last [`MAX_SEARCHES`] searches
-//! are kept, so their ids still download.
+//! A search (`localmodel_hub { query }`) asks the whole Hub for repositories whose id matches —
+//! by trend and by downloads, each of [`PUBLISHERS`] by itself (so their builds of a model are not
+//! crowded out by others' tuned copies), and for an `owner/name` also the quantisations of that
+//! model and its name alone ([`search_paths`]) — with the same checks, every repository once, a
+//! publisher's first ([`ranked`]), at most [`SEARCH_DETAILS`] asked about, and a budget of calls
+//! over five minutes ([`BUDGET`]) so typing never runs into the API's limit. The query goes into
+//! the URL only in the shape [`query_of`] gives it. The last [`MAX_SEARCHES`] searches are kept,
+//! so their ids still download.
 
 use std::collections::VecDeque;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -42,13 +45,38 @@ const PIPELINES: &[&str] = &["text-generation", "image-text-to-text"];
 fn list_path(publisher: &str) -> String {
     format!("/api/models?author={publisher}&filter=gguf&sort=trendingScore&direction=-1&limit=20&full=true")
 }
-/// A search of every author's GGUF repositories whose id (`owner/name`) matches `query` (from
-/// [`query_of`]: words of `[A-Za-z0-9._/-]`, one space apart).
-fn search_path(query: &str) -> String {
+/// `query` (from [`query_of`]: words of `[A-Za-z0-9._/-]`, one space apart) as it goes in a URL.
+fn encoded(query: &str) -> String {
+    query.replace(' ', "%20").replace('/', "%2F")
+}
+/// A search of GGUF repositories whose id (`owner/name`) matches `query`: every author's, or with
+/// `author` (one of [`PUBLISHERS`]) that publisher's; `sort` is `trendingScore` or `downloads`.
+fn search_path(query: &str, sort: &str, author: Option<&str>, limit: usize) -> String {
+    let author = author.map(|a| format!("author={a}&")).unwrap_or_default();
+    format!("/api/models?{author}search={}&filter=gguf&sort={sort}&direction=-1&limit={limit}&full=true", encoded(query))
+}
+/// The GGUF quantisations of the model `repo` (`owner/name`, as the Hub spells it: the tag is
+/// matched exactly).
+fn quantized_path(repo: &str) -> String {
     format!(
-        "/api/models?search={}&filter=gguf&sort=trendingScore&direction=-1&limit={SEARCH_LIMIT}&full=true",
-        query.replace(' ', "%20").replace('/', "%2F")
+        "/api/models?filter=gguf&filter=base_model%3Aquantized%3A{}&sort=trendingScore&direction=-1&limit={SEARCH_LIMIT}&full=true",
+        encoded(repo)
     )
+}
+/// What a search asks for, at most [`SEARCH_LISTS`] lists: `query` by trend and by downloads; for
+/// a query that is a repository id (`Qwen/Qwen4-35B-A3B` — mostly a model that is not a GGUF
+/// itself), that model's quantisations and its name alone; and the name of each of
+/// [`PUBLISHERS`].
+fn search_paths(query: &str) -> Vec<String> {
+    let model = split_repo(query).map(|(_, name)| name);
+    let name = model.unwrap_or(query);
+    let mut paths = vec![search_path(query, "trendingScore", None, SEARCH_LIMIT), search_path(query, "downloads", None, SEARCH_LIMIT)];
+    if let Some(name) = model {
+        paths.push(quantized_path(query));
+        paths.push(search_path(name, "trendingScore", None, SEARCH_LIMIT));
+    }
+    paths.extend(PUBLISHERS.iter().map(|p| search_path(name, "trendingScore", Some(p), PUBLISHER_SEARCH_LIMIT)));
+    paths
 }
 /// One repository at one commit, with each file's size and LFS SHA-256 (and, on GGUF
 /// repositories, a `gguf` summary).
@@ -79,16 +107,20 @@ const REQUEST_TIMEOUT: Duration = Duration::from_secs(10);
 const OVERALL: Duration = Duration::from_secs(45);
 const IN_FLIGHT: usize = 4;
 const MAX_BODY: usize = 2 << 20;
-/// The anonymous limit is 500 calls in 5 minutes per address; one refresh makes at most 54.
+/// The anonymous limit is 500 calls in 5 minutes per address (downloads are counted apart); one
+/// refresh makes at most 54.
 pub const MIN_REFRESH: Duration = Duration::from_secs(60);
-/// A search asks the whole Hub for this many repositories and about at most [`SEARCH_DETAILS`]:
-/// at most [`SEARCH_CALLS`] calls.
-const SEARCH_LIMIT: usize = 40;
-const SEARCH_DETAILS: usize = 20;
-pub const SEARCH_CALLS: usize = 1 + SEARCH_DETAILS;
-/// Calls this app makes in [`BUDGET_WINDOW`], well under the anonymous limit: a search that could
-/// go past it is not made.
-pub const BUDGET: usize = 300;
+/// A search asks the whole Hub for this many repositories in each of its lists, each publisher for
+/// [`PUBLISHER_SEARCH_LIMIT`], and about at most [`SEARCH_DETAILS`] (and lists as many): at most
+/// [`SEARCH_CALLS`] calls.
+const SEARCH_LIMIT: usize = 50;
+const PUBLISHER_SEARCH_LIMIT: usize = 10;
+const SEARCH_DETAILS: usize = 32;
+const SEARCH_LISTS: usize = 4 + PUBLISHERS.len();
+pub const SEARCH_CALLS: usize = SEARCH_LISTS + SEARCH_DETAILS;
+/// Calls this app makes in [`BUDGET_WINDOW`], under the anonymous limit: a search that could go
+/// past it is not made.
+pub const BUDGET: usize = 400;
 pub const BUDGET_WINDOW: Duration = Duration::from_secs(5 * 60);
 pub const MAX_SEARCHES: usize = 8;
 const MAX_QUERY: usize = 64;
@@ -529,6 +561,35 @@ fn dedupe(mut repos: Vec<Repo>) -> Vec<Repo> {
     repos
 }
 
+/// A search's repositories, each once: one whose id begins with the `owner/name` searched for
+/// first, then [`PUBLISHERS`]', then the rest. A publisher's build of the model the most found
+/// repositories are built on (mostly the original — `Qwen/Qwen4-35B-A3B`, not its tuned copies)
+/// comes before its other builds; otherwise the more trending, then the newest. Tuned copies of
+/// one model are each kept: a search shows them all.
+fn ranked(mut repos: Vec<Repo>, query: &str) -> Vec<Repo> {
+    let mut seen = std::collections::HashSet::new();
+    repos.retain(|r| seen.insert(r.repo.to_ascii_lowercase()));
+    let mut built_on = std::collections::HashMap::<String, usize>::new();
+    for base in repos.iter().filter_map(|r| r.base.as_ref()) {
+        *built_on.entry(base.to_ascii_lowercase()).or_default() += 1;
+    }
+    let named = split_repo(query).map(|_| query.to_ascii_lowercase());
+    let group = |r: &Repo| match &named {
+        Some(q) if r.repo.to_ascii_lowercase().starts_with(q.as_str()) => 0,
+        _ if r.priority < PUBLISHERS.len() => 1,
+        _ => 2,
+    };
+    // How many found repositories share this one's base: counted for a publisher's only.
+    let original = |r: &Repo| match (group(r), &r.base) {
+        (1, Some(base)) => built_on.get(&base.to_ascii_lowercase()).copied().unwrap_or(0),
+        _ => 0,
+    };
+    repos.sort_by(|a, b| {
+        group(a).cmp(&group(b)).then(original(b).cmp(&original(a))).then(b.trending.total_cmp(&a.trending)).then(b.created.cmp(&a.created))
+    });
+    repos
+}
+
 /// The model of `repo` from its detail: `Ok(None)` when it is not a chat model on its own (no
 /// `gguf` summary, no chat template, an architecture of [`gguf::NOT_CHAT_ARCHS`], a file under
 /// [`MIN_FILE_BYTES`], a context under `machine::MIN_CONTEXT`) or no file of it fits `ram`; the
@@ -661,7 +722,8 @@ async fn get_json<T: DeserializeOwned>(client: &reqwest::Client, url: String, de
 /// The list from `base` (the API's address; a test server in the tests) for a computer of `ram`
 /// bytes: [`PUBLISHERS`]' models, newest first, until [`MAX_LISTED`] fit or [`MAX_DETAILS`]
 /// repositories were asked about. With `query` (from [`query_of`]), every author's repositories
-/// matching it — models and LoRA adapters — and at most [`SEARCH_DETAILS`] asked about.
+/// matching it ([`search_paths`], [`ranked`]) — models and LoRA adapters — and at most
+/// [`SEARCH_DETAILS`] asked about.
 pub async fn fetch(base: &str, ram: u64, query: Option<&str>) -> Fetched {
     let failed = |message: String| Fetched { models: Vec::new(), skipped: 0, calls: 0, failure: Some(message) };
     if !url::Url::parse(base).is_ok_and(|u| crate::download::may_go(&u)) {
@@ -672,7 +734,7 @@ pub async fn fetch(base: &str, ram: u64, query: Option<&str>) -> Fetched {
     let calls = AtomicUsize::new(0);
     let paths: Vec<String> = match query {
         None => PUBLISHERS.iter().map(|publisher| list_path(publisher)).collect(),
-        Some(q) => vec![search_path(q)],
+        Some(q) => search_paths(q),
     };
     let asked = paths.len();
     let asks: Vec<_> = paths.into_iter().map(|path| get_json::<Vec<ListItem>>(&client, format!("{base}{path}"), deadline, &calls)).collect();
@@ -691,11 +753,14 @@ pub async fn fetch(base: &str, ram: u64, query: Option<&str>) -> Fetched {
         let why = first_error.unwrap_or_default();
         return Fetched { calls: calls.into_inner(), ..failed(format!("Hugging Face 에서 목록을 받지 못했습니다: {why}")) };
     }
-    let repos = dedupe(repos);
+    let repos = match query {
+        None => dedupe(repos),
+        Some(q) => ranked(repos, q),
+    };
     let mut models = Vec::new();
-    let max_details = if query.is_some() { SEARCH_DETAILS } else { MAX_DETAILS };
+    let (max_details, max_listed) = if query.is_some() { (SEARCH_DETAILS, SEARCH_DETAILS) } else { (MAX_DETAILS, MAX_LISTED) };
     for chunk in repos.chunks(IN_FLIGHT).take(max_details.div_ceil(IN_FLIGHT)) {
-        if models.len() >= MAX_LISTED {
+        if models.len() >= max_listed {
             break;
         }
         let details = futures::future::join_all(chunk.iter().map(|r| get_json::<Detail>(&client, format!("{base}{}", detail_path(&r.repo, &r.commit)), deadline, &calls))).await;
@@ -708,7 +773,7 @@ pub async fn fetch(base: &str, ram: u64, query: Option<&str>) -> Fetched {
             }
         }
     }
-    models.truncate(MAX_LISTED);
+    models.truncate(max_listed);
     Fetched { models, skipped, calls: calls.into_inner(), failure: None }
 }
 
@@ -946,31 +1011,99 @@ mod tests {
         }
         assert!(query_of(&"a".repeat(MAX_QUERY + 1)).is_err());
         assert_eq!(
-            search_path("owner/qwen3 4B"),
-            "/api/models?search=owner%2Fqwen3%204B&filter=gguf&sort=trendingScore&direction=-1&limit=40&full=true"
+            search_path("owner/qwen3 4B", "trendingScore", None, SEARCH_LIMIT),
+            "/api/models?search=owner%2Fqwen3%204B&filter=gguf&sort=trendingScore&direction=-1&limit=50&full=true"
         );
+        assert_eq!(
+            search_path("qwen4", "trendingScore", Some("unsloth"), PUBLISHER_SEARCH_LIMIT),
+            "/api/models?author=unsloth&search=qwen4&filter=gguf&sort=trendingScore&direction=-1&limit=10&full=true"
+        );
+        assert_eq!(
+            quantized_path("Qwen/Qwen4-35B-A3B"),
+            "/api/models?filter=gguf&filter=base_model%3Aquantized%3AQwen%2FQwen4-35B-A3B&sort=trendingScore&direction=-1&limit=50&full=true"
+        );
+    }
+
+    #[test]
+    fn a_search_asks_by_trend_downloads_and_publisher_and_a_model_id_also_for_its_quantisations() {
+        let words = search_paths("qwen4 35b");
+        assert_eq!(words.len(), 2 + PUBLISHERS.len());
+        assert!(words[1].contains("search=qwen4%2035b&") && words[1].contains("sort=downloads"));
+        assert!(!words.iter().any(|p| p.contains("base_model")));
+        assert!(PUBLISHERS.iter().all(|p| words.contains(&search_path("qwen4 35b", "trendingScore", Some(p), PUBLISHER_SEARCH_LIMIT))));
+
+        let id = search_paths("Qwen/Qwen4-35B-A3B");
+        assert_eq!(id.len(), SEARCH_LISTS);
+        assert!(id.contains(&quantized_path("Qwen/Qwen4-35B-A3B")), "the model's quantisations");
+        assert!(id.contains(&search_path("Qwen4-35B-A3B", "trendingScore", None, SEARCH_LIMIT)), "its name alone, any owner");
+        assert!(id.contains(&search_path("Qwen4-35B-A3B", "trendingScore", Some("unsloth"), PUBLISHER_SEARCH_LIMIT)), "a publisher, by the name");
+        // Not an id: a path, words.
+        assert_eq!(search_paths("a/b/c").len(), 2 + PUBLISHERS.len());
+        assert_eq!(search_paths("owner/qwen3 4B").len(), 2 + PUBLISHERS.len());
     }
 
     #[tokio::test]
     async fn a_search_asks_for_its_query_and_fewer_details() {
         let h = "e".repeat(64);
-        // Anyone's repositories, a curated publisher's among them.
-        let items = (0..30).map(|i| item(&format!("{}/Q{i}-GGUF", if i == 0 { "ggml-org" } else { "someone" }), &sha('a'), "2026-11-20T00:00:00.000Z", "text-generation", &[], &["q-Q4_K_M.gguf"])).collect();
-        let mut routes = vec![(search_path("q 4b"), ok(Value::Array(items)))];
-        for i in 0..30 {
-            let owner = if i == 0 { "ggml-org" } else { "someone" };
-            routes.push((at(&format!("{owner}/Q{i}-GGUF"), &sha('a')), ok(detail(&sha('a'), &[("q-Q4_K_M.gguf", json!(GIB), json!(GIB), &h)], "x"))));
+        // Anyone's repositories, of one base model each, a curated publisher's last by trend.
+        let owner = |i: usize| if i == 39 { "ggml-org" } else { "someone" };
+        let items = (0..40)
+            .map(|i| trending(item(&format!("{}/Q{i}-GGUF", owner(i)), &sha('a'), "2026-11-20T00:00:00.000Z", "text-generation", &["base_model:quantized:Org/Q"], &["q-Q4_K_M.gguf"]), (100 - i) as f64))
+            .collect();
+        let mut routes = vec![(search_path("q 4b", "trendingScore", None, SEARCH_LIMIT), ok(Value::Array(items)))];
+        for i in 0..40 {
+            routes.push((at(&format!("{}/Q{i}-GGUF", owner(i)), &sha('a')), ok(detail(&sha('a'), &[("q-Q4_K_M.gguf", json!(GIB), json!(GIB), &h)], "x"))));
         }
         let (base, asked) = serve(routes).await;
         let fetched = fetch(&base, 32 * GIB, Some("q 4b")).await;
         assert_eq!(fetched.failure, None);
-        assert_eq!(fetched.models.len(), SEARCH_DETAILS);
-        assert_eq!(fetched.calls, SEARCH_CALLS);
+        assert_eq!(fetched.models.len(), SEARCH_DETAILS, "tuned copies of one model are each listed");
+        let lists = 2 + PUBLISHERS.len();
+        assert_eq!(fetched.calls, lists + SEARCH_DETAILS);
+        assert!(fetched.calls <= SEARCH_CALLS);
+        assert_eq!(fetched.skipped, lists - 1, "the lists that did not answer");
+        assert_eq!(fetched.models[0].publisher, "ggml-org", "a publisher's build first");
         assert!(fetched.models.iter().any(|m| m.publisher == "someone"));
         let asked = asked.lock().unwrap();
-        let lists: Vec<&String> = asked.iter().filter(|p| p.starts_with("/api/models?")).collect();
-        assert_eq!(lists.len(), 1, "one search of the whole Hub");
-        assert!(lists.iter().all(|p| p.contains("?search=q%204b&") && p.contains("&limit=40&") && !p.contains("author=")), "{asked:?}");
+        let lists_asked: Vec<&String> = asked.iter().filter(|p| p.starts_with("/api/models?")).collect();
+        assert_eq!(lists_asked.len(), lists);
+        assert!(lists_asked.iter().all(|p| p.contains("search=q%204b&")), "{asked:?}");
+    }
+
+    #[tokio::test]
+    async fn a_search_for_a_model_id_finds_its_quantisations_by_anyone() {
+        let h = "e".repeat(64);
+        let tags = ["base_model:Org/M-7B", "base_model:quantized:Org/M-7B"];
+        let quant = |id: &str, score: f64| trending(item(id, &sha('a'), "2026-11-20T00:00:00.000Z", "text-generation", &tags, &["m-Q4_K_M.gguf"]), score);
+        let routes = vec![
+            // The id itself matches nothing that is a GGUF.
+            (search_path("Org/M-7B", "trendingScore", None, SEARCH_LIMIT), ok(json!([]))),
+            (quantized_path("Org/M-7B"), ok(json!([quant("someone/M-7B-GGUF", 50.0), quant("bartowski/Org_M-7B-GGUF", 5.0)]))),
+            // Named otherwise, found by its tag only.
+            (search_path("M-7B", "trendingScore", None, SEARCH_LIMIT), ok(json!([quant("someone/M-7B-GGUF", 50.0), quant("other/M-7B-Tuned-GGUF", 80.0)]))),
+            (search_path("M-7B", "trendingScore", Some("unsloth"), PUBLISHER_SEARCH_LIMIT), ok(json!([quant("unsloth/M-7B-GGUF", 1.0)]))),
+            // A publisher's build of a tuned copy, more trending: after its builds of the original.
+            (search_path("M-7B", "trendingScore", Some("bartowski"), PUBLISHER_SEARCH_LIMIT), ok(json!([
+                trending(item("bartowski/Tuner_M-7B-Fun-GGUF", &sha('a'), "2026-11-20T00:00:00.000Z", "text-generation", &["base_model:quantized:Tuner/M-7B-Fun"], &["m-Q4_K_M.gguf"]), 90.0),
+                quant("bartowski/Org_M-7B-GGUF", 5.0),
+            ]))),
+            (at("bartowski/Tuner_M-7B-Fun-GGUF", &sha('a')), ok(detail(&sha('a'), &[("m-Q4_K_M.gguf", json!(GIB), json!(GIB), &h)], "x"))),
+            (at("someone/M-7B-GGUF", &sha('a')), ok(detail(&sha('a'), &[("m-Q4_K_M.gguf", json!(GIB), json!(GIB), &h)], "x"))),
+            (at("bartowski/Org_M-7B-GGUF", &sha('a')), ok(detail(&sha('a'), &[("m-Q4_K_M.gguf", json!(GIB), json!(GIB), &h)], "x"))),
+            (at("other/M-7B-Tuned-GGUF", &sha('a')), ok(detail(&sha('a'), &[("m-Q4_K_M.gguf", json!(GIB), json!(GIB), &h)], "x"))),
+            (at("unsloth/M-7B-GGUF", &sha('a')), ok(detail(&sha('a'), &[("m-Q4_K_M.gguf", json!(GIB), json!(GIB), &h)], "x"))),
+        ];
+        let (base, asked) = serve(routes).await;
+        let fetched = fetch(&base, 32 * GIB, Some("Org/M-7B")).await;
+        assert_eq!(fetched.failure, None);
+        let repos: Vec<&str> = fetched.models.iter().map(|m| m.repo.as_str()).collect();
+        assert_eq!(
+            repos,
+            ["bartowski/Org_M-7B-GGUF", "unsloth/M-7B-GGUF", "bartowski/Tuner_M-7B-Fun-GGUF", "other/M-7B-Tuned-GGUF", "someone/M-7B-GGUF"],
+            "publishers' builds of the original first, then theirs of others, then the rest by trend, each once"
+        );
+        let asked = asked.lock().unwrap();
+        assert_eq!(asked.iter().filter(|p| p.contains("someone%2FM-7B") || p.starts_with("/api/models/someone/")).count(), 1, "asked about once: {asked:?}");
     }
 
     #[tokio::test]
@@ -978,7 +1111,7 @@ mod tests {
         let (h, small) = ("e".repeat(64), json!(33 * (1u64 << 20)));
         let tags = ["peft", "gguf", "lora", "base_model:Qwen/Qwen4-35B-A3B", "base_model:adapter:Qwen/Qwen4-35B-A3B", "license:apache-2.0"];
         let routes = vec![
-            (search_path("kococoa"), ok(Value::Array(vec![
+            (search_path("kococoa", "trendingScore", None, SEARCH_LIMIT), ok(Value::Array(vec![
                 item("darkdarkcocoa/Qwen4-35B-A3B-KoCocoa-rsLoRA", &sha('a'), "2026-12-12T00:00:00.000Z", "text-generation", &tags,
                     &["README.md", "peft/adapter_model.safetensors", "qwen4-35b-a3b-kococoa-rslora-f16.gguf"]),
                 // Not tagged as an adapter: a LoRA-named file alone is not enough.
@@ -1040,7 +1173,10 @@ mod tests {
             println!("  {:<44} {:<18} {:>6.2} GiB {:<10}", m.label, m.publisher, m.bytes as f64 / GIB as f64, m.quant);
         }
         assert!(searched.failure.is_none() && searched.calls <= SEARCH_CALLS);
-        let first = query.split(' ').next().unwrap_or("").to_ascii_lowercase();
-        assert!(searched.models.iter().all(|m| m.label.to_ascii_lowercase().contains(&first)), "only what matches");
+        // A model id also finds its quantisations, whatever their names.
+        if split_repo(&query).is_none() {
+            let first = query.split(' ').next().unwrap_or("").to_ascii_lowercase();
+            assert!(searched.models.iter().all(|m| m.label.to_ascii_lowercase().contains(&first)), "only what matches");
+        }
     }
 }

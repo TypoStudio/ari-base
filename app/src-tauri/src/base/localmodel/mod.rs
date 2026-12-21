@@ -91,6 +91,9 @@ pub struct LocalModel {
     /// Each added model's `general.architecture` (`None`: unreadable), read once from its file: a
     /// LoRA runs only on a model of its own.
     archs: Mutex<HashMap<String, Option<String>>>,
+    /// Each added model's quantisation as its file's header says, read with its architecture:
+    /// for a file whose name does not say it (an Ollama blob).
+    quants: Mutex<HashMap<String, &'static str>>,
 }
 
 /// One model's server.
@@ -182,6 +185,8 @@ pub struct ModelView {
     pub label: &'static str,
     pub bytes: u64,
     pub min_ram_bytes: u64,
+    /// As its file's name says (`Q4_K_M`).
+    pub quant: Option<String>,
     pub license: &'static str,
     pub page: String,
     pub fits: bool,
@@ -212,6 +217,9 @@ pub struct AddedView {
     pub removal: Removal,
     /// Its `general.architecture`, once read (llama.cpp models): which LoRA adapters fit it.
     pub arch: Option<String>,
+    /// Its quantisation (`Q4_K_M`): as its file's name says, else its header once read; `MLX` for
+    /// a model of the MLX engine.
+    pub quant: Option<String>,
     /// The LoRA adapters added to it; each is a model a conversation can pick.
     pub adapters: Vec<AdapterView>,
 }
@@ -329,6 +337,7 @@ impl LocalModel {
             hub: Mutex::default(),
             hub_fetch: tokio::sync::Mutex::new(()),
             archs: Mutex::default(),
+            quants: Mutex::default(),
         }
     }
 
@@ -532,12 +541,30 @@ impl LocalModel {
             },
             removal: removal(s, others),
             arch: self.archs().get(&s.alias).cloned().flatten(),
+            quant: self.quant_of(s),
             adapters: s
                 .adapters
                 .iter()
                 .map(|a| AdapterView { id: a.alias.clone(), kind: a.kind, label: a.label.clone(), bytes: a.bytes, source: a.source.clone(), missing: self.adapter_missing(a) })
                 .collect(),
         }
+    }
+
+    /// [`AddedView::quant`] of `s`.
+    fn quant_of(&self, s: &Selection) -> Option<String> {
+        if s.ollama.is_some() {
+            return Some("MLX".into());
+        }
+        let name = match (s.kind, &s.path, &s.file) {
+            (Kind::Found, Some(path), _) => path.file_name().and_then(|n| n.to_str()).map(str::to_string),
+            (_, _, Some(file)) => Some(file.clone()),
+            _ => None,
+        };
+        name.as_deref().and_then(gguf::quant_in_name).or_else(|| self.quants().get(&s.alias).map(|q| q.to_string()))
+    }
+
+    fn quants(&self) -> MutexGuard<'_, HashMap<String, &'static str>> {
+        self.quants.lock().unwrap_or_else(|e| e.into_inner())
     }
 
     fn archs(&self) -> MutexGuard<'_, HashMap<String, Option<String>>> {
@@ -557,9 +584,15 @@ impl LocalModel {
             _ => None,
         };
         let read = match path {
-            Some(path) => tokio::task::spawn_blocking(move || header_arch(&path).map(|(_, arch)| arch)).await.ok().flatten(),
+            Some(path) => tokio::task::spawn_blocking(move || header_facts(&path)).await.ok().flatten(),
             None => None,
         };
+        let read = read.and_then(|(arch, quant)| {
+            if let Some(quant) = quant {
+                self.quants().insert(sel.alias.clone(), quant);
+            }
+            arch
+        });
         self.archs().insert(sel.alias.clone(), read.clone());
         read
     }
@@ -631,6 +664,7 @@ impl LocalModel {
                     label: m.label,
                     bytes: m.bytes,
                     min_ram_bytes: m.min_ram,
+                    quant: gguf::quant_in_name(m.file),
                     license: m.license,
                     page: m.page(),
                     fits: machine::fits(m, machine),
@@ -725,6 +759,7 @@ impl LocalModel {
         let name = target.file.as_deref().ok_or_else(|| InstallError::Failed("파일 이름이 없습니다".into()))?;
         install::model(&client, &file.pin(), &self.layout, name, &self.cancel, &mut self.report(What::Model)).await?;
         self.archs().remove(&target.alias);
+        self.quants().remove(&target.alias);
         self.update(|c| {
             c.add(target.clone());
             c.paused = None;
@@ -896,6 +931,7 @@ impl LocalModel {
             }
         }
         self.archs().remove(&candidate.alias);
+        self.quants().remove(&candidate.alias);
         self.update(|c| c.add(candidate))?;
         write_record(ctx, &self.aliases()).await
     }
@@ -930,6 +966,7 @@ impl LocalModel {
         if result.is_ok() {
             self.servers().remove(alias);
             self.archs().remove(alias);
+            self.quants().remove(alias);
             let _ = std::fs::remove_dir_all(self.layout.slot_dir(sel.engine(), alias));
         }
         drop(block);
@@ -1443,6 +1480,15 @@ fn header_arch(path: &std::path::Path) -> Option<(Option<String>, String)> {
     hub::arch_shaped(&arch).then_some((header.kind, arch))
 }
 
+/// A model file's `general.architecture` (`None` when it has none of that shape) and quantisation
+/// (`None` when unknown), from its header; `None` when the file cannot be read.
+fn header_facts(path: &std::path::Path) -> Option<(Option<String>, Option<&'static str>)> {
+    let (file, _) = gguf::open_regular(path).ok()?;
+    let header = gguf::read_from(file).ok()?;
+    let arch = header.architecture.as_deref().map(str::to_ascii_lowercase).filter(|a| hub::arch_shaped(a));
+    Some((arch, header.quant().filter(|q| *q != "other")))
+}
+
 impl ManagedHttp for LocalModel {
     fn resolve<'a>(&'a self, model: &'a str) -> BoxFuture<'a, Result<Endpoint, String>> {
         Box::pin(async move {
@@ -1647,7 +1693,7 @@ mod tests {
             serde_json::json!({
                 "id": "gemma-4-e4b", "label": "Gemma 4 E4B", "bytes": 5_154_941_280u64, "minRamBytes": 16 * GIB,
                 "license": "Apache-2.0", "page": "https://huggingface.co/google/gemma-4-E4B-it-qat-q4_0-gguf",
-                "fits": true, "recommended": true, "onDisk": false,
+                "quant": "Q4_0", "fits": true, "recommended": true, "onDisk": false,
             })
         );
         assert_eq!(models.iter().filter(|m| m["fits"] == true).count(), 2);
@@ -2122,7 +2168,7 @@ mod tests {
             status["selected"],
             serde_json::json!({ "kind": "found", "id": alias, "label": "Some-Model-Q4_K_M", "bytes": before.0, "ctx": 8192,
                 "tools": "yes", "source": "picked", "missing": false, "engine": "llama", "server": "running", "failure": null,
-                "arch": null, "adapters": [], "removal": "found_file" })
+                "arch": null, "quant": "Q4_K_M", "adapters": [], "removal": "found_file" })
         );
         assert_eq!(status["added"], serde_json::json!([status["selected"]]));
         assert!(!status.to_string().contains(store.path().to_str().unwrap()), "no path in what a page reads");

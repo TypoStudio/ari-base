@@ -20,7 +20,7 @@ const ollama = { kind: 'http' as const, type: 'ollama' as const, displayName: 'O
 const GIB = 2 ** 30
 const GET = 'Get the built-in model · 5.5 GB'
 const pinned = (patch: Partial<NonNullable<LocalModelStatus['selected']>> = {}): NonNullable<LocalModelStatus['selected']> => ({
-  kind: 'pinned', id: 'gemma-4-e4b', label: 'Gemma 4 E4B', bytes: 5.1 * GIB, ctx: 32768, tools: 'yes', source: 'pinned', missing: false, engine: 'llama', server: 'stopped', failure: null, removal: 'deletes_file', arch: null, adapters: [], ...patch,
+  kind: 'pinned', id: 'gemma-4-e4b', label: 'Gemma 4 E4B', bytes: 5.1 * GIB, ctx: 32768, tools: 'yes', source: 'pinned', missing: false, engine: 'llama', server: 'stopped', failure: null, removal: 'deletes_file', arch: null, quant: 'Q4_K_M', adapters: [], ...patch,
 })
 
 function show(page: ScreenName, options: { state?: FakeState; lang?: 'ko' | 'en'; before?: (f: Fake) => void } = {}) {
@@ -266,8 +266,8 @@ describe('run only on my computer', () => {
         f.setLocalModel({
           ramBytes: 4 * GIB,
           models: [
-            { id: 'a', label: 'A', bytes: 3.1 * GIB, minRamBytes: 8 * GIB, fits: false, recommended: false, license: 'MIT', page: 'https://huggingface.co/x/a' },
-            { id: 'b', label: 'B', bytes: 5.1 * GIB, minRamBytes: 16 * GIB, fits: false, recommended: false, license: 'MIT', page: 'https://huggingface.co/x/b' },
+            { id: 'a', label: 'A', bytes: 3.1 * GIB, minRamBytes: 8 * GIB, quant: null, fits: false, recommended: false, license: 'MIT', page: 'https://huggingface.co/x/a' },
+            { id: 'b', label: 'B', bytes: 5.1 * GIB, minRamBytes: 16 * GIB, quant: null, fits: false, recommended: false, license: 'MIT', page: 'https://huggingface.co/x/b' },
           ],
         }),
     })

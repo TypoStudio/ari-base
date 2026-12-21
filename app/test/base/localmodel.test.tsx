@@ -94,7 +94,7 @@ describe('built-in model settings section', () => {
     await screen.findAllByRole('button', { name: /^Download/ })
   })
   it('shows a failure with a way to retry and to remove', async () => {
-    const failed = { kind: 'pinned' as const, id: 'gemma-4-e4b', label: 'Gemma 4 E4B', bytes: 5.1e9, ctx: 32768, tools: 'yes' as const, source: 'pinned', missing: false, engine: 'llama' as const, server: 'failed' as const, failure: 'The server could not start.', removal: 'deletes_file' as const, arch: null, adapters: [] }
+    const failed = { kind: 'pinned' as const, id: 'gemma-4-e4b', label: 'Gemma 4 E4B', bytes: 5.1e9, ctx: 32768, tools: 'yes' as const, source: 'pinned', missing: false, engine: 'llama' as const, server: 'failed' as const, failure: 'The server could not start.', removal: 'deletes_file' as const, arch: null, quant: 'Q4_K_M', adapters: [] }
     const f = await settings('ready', { phase: { state: 'failed', message: 'The server could not start.' }, added: [failed] })
     await screen.findAllByText('The server could not start.')
     expect((await card()).getByRole('button', { name: 'Remove' })).toBeTruthy()
@@ -197,7 +197,7 @@ const tensors = { id: 'f_b', label: 'qwen2.5:7b', source: 'ollama', bytes: 4.7e9
 const selected = (kind: 'pinned' | 'found' | 'hub', patch: object = {}) => ({
   kind, id: 'x', label: 'Some model', bytes: 2e9, ctx: 4096, tools: 'unknown' as const, source: 'ollama', missing: false,
   engine: 'llama' as const, server: 'stopped' as const, failure: null,
-  removal: kind === 'found' ? ('found_file' as const) : ('deletes_file' as const), arch: null as string | null, adapters: [] as LocalModelAdapter[], ...patch,
+  removal: kind === 'found' ? ('found_file' as const) : ('deletes_file' as const), arch: null as string | null, quant: null as string | null, adapters: [] as LocalModelAdapter[], ...patch,
 })
 
 describe('found and hub models', () => {
@@ -376,6 +376,20 @@ describe('found and hub models', () => {
       expect(screen.getAllByText(detail).length).toBeGreaterThan(0)
     }
     expect(screen.getByText(/general guidance based on model size/)).toBeTruthy()
+  })
+  it('shows each row’s quantisation with its bits, in the open', async () => {
+    await open(await settings('ready', { added: [selected('hub', { id: 'h_a', label: 'Added Q', quant: 'UD-Q4_K_XL' }), selected('found', { id: 'f_x', label: 'Blob', quant: null })] }))
+    expect(within(await screen.findByRole('group', { name: 'Added Q' })).getByText('UD-Q4_K_XL · 4-bit')).toBeTruthy()
+    expect(within(screen.getByRole('group', { name: 'Blob' })).queryByText(/-bit/)).toBeNull()
+  })
+  it('shows the quantisation of found and listed models in the row, not only in a tooltip', async () => {
+    const f = await open(await settings('empty'))
+    f.setLocalModelFound([{ ...usable, id: 'f_q', label: 'Eight', quant: 'Q8_0' }, { ...usable, id: 'f_m', label: 'Mlx one', source: 'ollama', quant: 'MLX', engine: 'mlx' }])
+    expect(screen.getAllByText('Q4_K_M · 4-bit').length).toBeGreaterThan(0)
+    goTab('Already on this computer')
+    fireEvent.click(screen.getByRole('button', { name: 'Search' }))
+    expect(within(await screen.findByRole('group', { name: 'Eight' })).getByText('Q8_0 · 8-bit')).toBeTruthy()
+    expect(within(screen.getByRole('group', { name: 'Mlx one' })).queryByText(/-bit/)).toBeNull()
   })
   it('keeps licenses out of rows and lists the listed models in a disclosure', async () => {
     const f = await open(await settings('empty'))
