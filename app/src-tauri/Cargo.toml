@@ -103,9 +103,19 @@ base64 = "0.22"
 uuid = { version = "1", features = ["v4", "serde"] }
 # Epoch-millis timestamps and RFC 3339 lease/expiry parsing (`jobguard`, `mcp`, `logins`).
 chrono = { version = "0.4", features = ["serde"] }
-# Minting and revoking the MCP API token on the deployment server (`mcp`). `rustls-tls` rather
-# than the system stack, as in `desktop/`, so the build does not need OpenSSL headers.
-reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "json"] }
+# Minting and revoking the MCP API token on the deployment server (`mcp`). rustls rather than the
+# system stack, as in `desktop/`, so the build does not need OpenSSL headers. `-no-provider`: reqwest
+# 0.12's `rustls-tls` would bring ring and use it; with this one every client takes the process's
+# default provider, which `base::http` makes aws-lc-rs (post-quantum key exchange first) before any
+# client is built. Mozilla's roots, as `rustls-tls` had.
+reqwest = { version = "0.12", default-features = false, features = ["rustls-tls-webpki-roots-no-provider", "json"] }
+# TLS for every connection the app makes: the aws-lc-rs provider, whose key exchange offers the
+# hybrid post-quantum group X25519MLKEM768 first (`prefer-post-quantum`), then X25519, P-256 and
+# P-384 for servers that do not speak it. TLS 1.2 stays. aws-lc-sys builds its C with the system
+# compiler (macOS: Xcode's clang; Windows: MSVC or cargo-xwin's clang-cl, NASM not needed —
+# `prebuilt-nasm`). `tauri-plugin-updater` still pulls ring in, but installs it only when no provider
+# is installed, and `lib.rs` installs this one first.
+rustls = { version = "0.23", default-features = false, features = ["aws_lc_rs", "prefer-post-quantum", "std", "tls12"] }
 # Scheme/host parsing for `mcp::reachable_base`. A hand-rolled check on a string that decides
 # where a bearer token may be sent is exactly the kind that gets a host wrong.
 url = "2"

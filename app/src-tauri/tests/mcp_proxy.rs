@@ -69,7 +69,7 @@ fn rpc(method: &str, params: serde_json::Value) -> String {
 }
 
 async fn post(url: &str, body: String) -> reqwest::Response {
-    reqwest::Client::new()
+    ari_base_lib::base::http::client()
         .post(url)
         .header("content-type", "application/json")
         .header("accept", "application/json, text/event-stream")
@@ -156,7 +156,7 @@ async fn only_the_tool_methods_are_served() {
     assert_eq!(batch.status(), 400);
     assert_eq!(json_of(batch).await["error"]["code"], -32600);
     for method in [reqwest::Method::GET, reqwest::Method::DELETE] {
-        let reply = reqwest::Client::new().request(method.clone(), &f.url).send().await.unwrap();
+        let reply = ari_base_lib::base::http::client().request(method.clone(), &f.url).send().await.unwrap();
         assert_eq!(reply.status(), 405, "{method}");
     }
     let huge = post(&f.url, format!("{{\"pad\":\"{}\"}}", "x".repeat(1024 * 1024 + 1))).await;
@@ -247,7 +247,7 @@ async fn unknown_capabilities_and_browsers_never_reach_the_gate() {
     assert_eq!(post(&format!("http://127.0.0.1:{port}/"), list()).await.status(), 404);
 
     // A page cannot use a capability it somehow learned: browsers always send `Origin`.
-    let res = reqwest::Client::new()
+    let res = ari_base_lib::base::http::client()
         .post(&f.url)
         .header("origin", "https://evil.example")
         .body(list())

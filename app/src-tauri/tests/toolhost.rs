@@ -384,7 +384,7 @@ async fn a_page_without_elevation_cannot_approve_a_write_tool_through_the_proxy(
         .to_string();
 
     let call = tokio::spawn(async move {
-        reqwest::Client::new()
+        ari_base_lib::base::http::client()
             .post(&url)
             .header("content-type", "application/json")
             .body(serde_json::json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/call",
@@ -429,7 +429,7 @@ async fn proxy_prompt_is_cancelled(action: &str) {
     let config: serde_json::Value = serde_json::from_slice(&std::fs::read(dir.join("mcp.json")).unwrap()).unwrap();
     let url = config["mcpServers"].as_object().unwrap().values().next().unwrap()["url"].as_str().unwrap().to_string();
     let call = tokio::spawn(async move {
-        reqwest::Client::new().post(url).json(&serde_json::json!({
+        ari_base_lib::base::http::client().post(url).json(&serde_json::json!({
             "jsonrpc": "2.0", "id": 1, "method": "tools/call",
             "params": { "name": "add_item", "arguments": { "title": "must not run" } }
         })).send().await.unwrap().json::<serde_json::Value>().await.unwrap()
@@ -730,7 +730,7 @@ async fn the_proxy_and_the_loop_refuse_the_same_calls_for_the_same_reasons() {
     let mut proxied = Vec::new();
     for (name, args) in REFUSED_CALLS {
         let arguments: serde_json::Value = serde_json::from_str(args).unwrap();
-        let reply: serde_json::Value = reqwest::Client::new()
+        let reply: serde_json::Value = ari_base_lib::base::http::client()
             .post(&url)
             .json(&serde_json::json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": { "name": name, "arguments": arguments } }))
             .send().await.unwrap().json().await.unwrap();

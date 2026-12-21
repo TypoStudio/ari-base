@@ -68,7 +68,7 @@ fn spec(data: &Path) -> ServerSpec {
 
 /// The status of one authenticated request. `/api/mcp` gets a JSON-RPC ping, as a client sends it.
 async fn call(origin: &str, path: &str, token: &str) -> reqwest::StatusCode {
-    let client = reqwest::Client::new();
+    let client = ari_base_lib::base::http::client();
     let request = if path == "/api/mcp" {
         client
             .post(format!("{origin}{path}"))
@@ -82,7 +82,7 @@ async fn call(origin: &str, path: &str, token: &str) -> reqwest::StatusCode {
 }
 
 async fn add_note(origin: &str, token: &str, title: &str) -> reqwest::StatusCode {
-    reqwest::Client::new()
+    ari_base_lib::base::http::client()
         .post(format!("{origin}/api/notes"))
         .bearer_auth(token)
         .json(&serde_json::json!({ "title": title }))
@@ -93,7 +93,7 @@ async fn add_note(origin: &str, token: &str, title: &str) -> reqwest::StatusCode
 }
 
 async fn note_titles(origin: &str, token: &str) -> Vec<String> {
-    let body: serde_json::Value = reqwest::Client::new()
+    let body: serde_json::Value = ari_base_lib::base::http::client()
         .get(format!("{origin}/api/notes"))
         .bearer_auth(token)
         .send()
@@ -154,7 +154,7 @@ async fn the_app_side_of_the_run_contract() {
     assert_eq!(manifest.json::<serde_json::Value>().await.unwrap()["mcp"], true);
 
     // The server refuses any other Host: the window must use `ready.origin` as it is.
-    let other_host = reqwest::Client::new()
+    let other_host = ari_base_lib::base::http::client()
         .get(format!("http://localhost:{}/api/health", ready.port))
         .bearer_auth(&web)
         .send()
