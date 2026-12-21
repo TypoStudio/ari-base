@@ -390,6 +390,11 @@ export interface RelayMaskedRunner {
   defaultEffort?: string | null
   defaultMode?: string | null
   defaultModel?: string | null
+  /**
+   * The name a person is shown for a model, by model, where the record's name is an alias made up
+   * to be unique (the built-in model's `hf-…`). Absent when every name is shown as it is.
+   */
+  modelLabels?: Record<string, string>
   /** A credential is configured. Never the credential. */
   hasApiKey: boolean
   envCount: number

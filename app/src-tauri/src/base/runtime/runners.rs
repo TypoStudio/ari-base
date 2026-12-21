@@ -1723,6 +1723,15 @@ pub fn masked(runner: &Runner) -> serde_json::Value {
     if super::accounts::limited(runner.id()) {
         fields.insert("limited".into(), serde_json::json!(true));
     }
+    // A managed runner's model names can be aliases made up to be unique (the built-in model's
+    // `hf-…`): the name a person is shown for each, as its module says. Absent when none.
+    if let Runner::Http(http) = runner {
+        let labels: serde_json::Map<String, serde_json::Value> =
+            http.models.iter().filter_map(|m| Some((m.clone(), super::managed_http::label(&http.r#type, m)?.into()))).collect();
+        if !labels.is_empty() {
+            fields.insert("modelLabels".into(), labels.into());
+        }
+    }
     row
 }
 

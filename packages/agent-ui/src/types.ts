@@ -94,6 +94,8 @@ export interface RunnerOption {
   id: string
   name: string
   models: string[]
+  /** The name shown for a model whose stored name is a made-up alias, by model. */
+  modelLabels?: Record<string, string>
   kind?: 'cli' | 'http'
   provider?: string
   protocol?: SessionProtocol | null
@@ -259,6 +261,8 @@ export interface AccountView {
   /** CLI command name, or the HTTP base URL. Never a credential. */
   endpoint?: string
   models: string[]
+  /** The name shown for a model whose stored name is a made-up alias (the built-in model's), by model. */
+  modelLabels?: Record<string, string>
   hasCredential?: boolean
   envCount?: number
   protocol?: SessionProtocol | null

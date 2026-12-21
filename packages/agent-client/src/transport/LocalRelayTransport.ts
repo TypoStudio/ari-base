@@ -1786,7 +1786,19 @@ function accountOf(row: RelayMaskedRunner): RunnerAccount {
   }
   const prices = pricesOf(row.prices)
   if (prices) account.prices = prices
+  const labels = labelsOf(row.modelLabels)
+  if (labels) account.modelLabels = labels
   return account
+}
+
+/** A row's `modelLabels`: only string names of a sane length; `undefined` when none is left. */
+function labelsOf(value: unknown): Record<string, string> | undefined {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return undefined
+  const labels: Record<string, string> = {}
+  for (const [model, label] of Object.entries(value)) {
+    if (typeof label === 'string' && label.trim() && label.length <= 300) labels[model] = label
+  }
+  return Object.keys(labels).length ? labels : undefined
 }
 
 /**

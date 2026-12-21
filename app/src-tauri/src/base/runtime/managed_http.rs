@@ -132,6 +132,9 @@ mod tests {
         fn takes_tools(&self, model: &str) -> bool {
             model == "with-tools"
         }
+        fn label(&self, model: &str) -> Option<String> {
+            (model == "hf-made-up-alias").then(|| "Qwen4 35B A3B".into())
+        }
     }
 
     fn fake(kind: &'static str, base_url: &str) -> Arc<Fake> {
@@ -305,6 +308,17 @@ mod tests {
         assert_eq!(row["hasApiKey"], false);
         let shown = format!("{}{}", runners::masked_list(std::slice::from_ref(&stored)), serde_json::to_string(&runners::redacted(&[stored])).unwrap());
         assert!(!shown.contains(KEY) && !shown.contains("4242"), "{shown}");
+    }
+
+    #[tokio::test]
+    async fn the_projection_names_a_made_up_alias_as_its_module_does() {
+        fake("test-managed-labels", "http://127.0.0.1:4242/v1");
+        let mut stored = record("test-managed-labels");
+        stored.models = vec!["hf-made-up-alias".into(), "plain".into()];
+        let row = runners::masked(&Runner::Http(stored.clone()));
+        assert_eq!(row["modelLabels"], serde_json::json!({ "hf-made-up-alias": "Qwen4 35B A3B" }), "only the names the module gives");
+        stored.models = vec!["plain".into()];
+        assert!(runners::masked(&Runner::Http(stored)).get("modelLabels").is_none(), "absent when none is named");
     }
 
     #[tokio::test]

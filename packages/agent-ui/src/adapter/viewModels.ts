@@ -176,6 +176,7 @@ export function toRunnerOptions(state: SessionState): RunnerOption[] {
     kind: r.kind,
     provider: r.type,
     models: [...r.models],
+    ...(r.modelLabels ? { modelLabels: { ...r.modelLabels } } : {}),
     protocol: r.kind === 'cli' ? (r.protocol ?? state.sessionRunners.find((s) => s.runnerId === r.id)?.protocol ?? null) : null,
   }))
 }
@@ -194,6 +195,7 @@ export function toAccountView(r: Runner): AccountView {
     kind: r.kind,
     label: r.name,
     models: [...r.models],
+    ...(r.modelLabels ? { modelLabels: { ...r.modelLabels } } : {}),
     ...(endpoint ? { endpoint } : {}),
     ...(r.hasApiKey !== undefined ? { hasCredential: r.hasApiKey } : {}),
     ...(r.kind === 'cli' && r.envCount !== undefined ? { envCount: r.envCount } : {}),
