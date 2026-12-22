@@ -384,7 +384,12 @@ button.aui-float-pill:focus-visible { outline: 2px solid var(--color-accent); ou
 .aui-workslot { display: flex; justify-content: flex-end; min-width: 0; }
 .aui-workslot:empty { display: none; }
 .aui-workbar { display: inline-flex; align-items: center; gap: var(--spacing-2); min-width: 0; max-width: 100%; padding-inline: var(--spacing-1); color: var(--color-text-accent); font-size: var(--font-size-sm); }
-.aui-workbar-text { flex: 0 1 auto; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
+/* One line, cut with an ellipsis. Breaking anywhere lets its smallest width be one letter, so the row
+   can take the words' room before it takes the pickers' (below). */
+.aui-workbar-text { flex: 0 1 auto; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 1; overflow: hidden; word-break: break-all; min-width: 0; }
+/* Astryx's footer shrinks both of its groups alike, and the pickers would wrap into a column beside a
+   long status: the status gives way first. */
+.aui-composer div:has(> .aui-workslot) { flex-shrink: 1000000; }
 .aui-workbar[data-state='blocked'] { color: var(--color-text-secondary); }
 .aui-wait-dot { flex: none; width: 8px; height: 8px; border-radius: 50%; background: var(--color-warning); }
 .aui-elapsed { flex: none; padding: 1px 6px; border-radius: var(--radius-full); background: var(--aui-tint-strong); color: var(--color-text-accent); font-family: var(--font-family-code); font-size: var(--font-size-xs); font-variant-numeric: tabular-nums; }
@@ -529,7 +534,7 @@ button.aui-float-pill:focus-visible { outline: 2px solid var(--color-accent); ou
 .aui-session-meta { flex: 0 1 auto; overflow: hidden; text-overflow: ellipsis; min-width: 0; white-space: nowrap; }
 .aui-session-meta * { white-space: nowrap; }
 .aui-session-meta[data-kind='time'] { flex: none; }
-.aui-session-meta[data-kind='where'] { flex-shrink: 1000; }
+.aui-session-meta[data-kind='where'] { flex-shrink: 1000000; }
 .aui-session-folder { font-family: var(--font-family-code); }
 .aui-session-meta::before { content: '·'; margin-inline-end: var(--spacing-1); }
 .aui-session-actions { display: inline-flex; align-items: center; gap: var(--spacing-1); margin-block: -2px; cursor: default; }
