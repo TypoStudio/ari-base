@@ -18,6 +18,7 @@ import {
 import type { AgentSession, SessionStreamEvent } from './AgentTransport'
 import { FakeTarget } from '../stores/fakeTarget'
 import { SessionStore, type ToolFinished } from '../stores/sessionStore'
+import { fold, itemsOf, normalizeEvent, type SessionItem } from '../stores/timeline'
 
 async function transportOver(device: DeviceDouble): Promise<LocalRelayTransport> {
   return new LocalRelayTransport(new RelayClient(device.pairing, device.clientDeps()))
@@ -913,6 +914,78 @@ describe('LocalRelayTransport', () => {
       ok: true,
       text: ' M web/src/stores/agentSessionStore.ts',
     })
+  })
+
+  // A sub-agent is one row holding what it did. Live, its calls and text carry the id of the call
+  // that started it; after a reload the snapshot's parts carry the same ids. Both roads must fold
+  // into the same rows.
+  it('gives a sub-agent the same rows live and from a snapshot', async () => {
+    const device = await DeviceDouble.create()
+    const transport = await transportOver(device)
+    const seen: { event: Record<string, unknown> }[] = []
+    await transport.subscribe('session/event', CONVERSATION_ID, (event) =>
+      seen.push(event as { event: Record<string, unknown> }),
+    )
+    let seq = 0
+    const base = () => ({ conversationId: CONVERSATION_ID, generation: 0, seq: ++seq, emittedAtMs: seq, turnId: 't1' })
+    const launcher = { description: 'Read two files', prompt: 'Read a.txt and b.txt.' }
+    transport.apply(CONVERSATION_ID, { ...base(), type: 'conversation.tool-call', toolUseId: 'A', name: 'Agent', input: launcher, subagent: true } as never)
+    transport.apply(CONVERSATION_ID, { ...base(), type: 'conversation.tool-call', toolUseId: 'R1', name: 'Read', input: { file_path: 'a.txt' }, parentToolUseId: 'A' } as never)
+    transport.apply(CONVERSATION_ID, { ...base(), type: 'conversation.tool-result', toolUseId: 'R1', ok: true, text: 'alpha' } as never)
+    transport.apply(CONVERSATION_ID, { ...base(), type: 'conversation.delta', channel: 'assistant', textDelta: 'Working in the background.' } as never)
+    transport.apply(CONVERSATION_ID, { ...base(), type: 'conversation.delta', channel: 'assistant', textDelta: 'Both ', parentToolUseId: 'A' } as never)
+    transport.apply(CONVERSATION_ID, { ...base(), type: 'conversation.delta', channel: 'assistant', textDelta: 'read.', parentToolUseId: 'A' } as never)
+    transport.apply(CONVERSATION_ID, { ...base(), type: 'conversation.tool-result', toolUseId: 'A', ok: true, text: 'Both read.' } as never)
+
+    // The sub-agent's text is a stream of its own: it does not merge into the main agent's.
+    const streams = seen.map((e) => e.event.streamId).filter(Boolean)
+    expect(streams).toEqual(['t1:assistant', 't1:assistant:A', 't1:assistant:A'])
+    expect(seen[0]!.event).toMatchObject({ subagent: true })
+    expect(seen[1]!.event).toMatchObject({ parentToolUseId: 'A' })
+
+    const key = (() => { let n = 0; return () => `k${++n}` })()
+    const live = fold([], seen.flatMap((e) => normalizeEvent(e.event)), key)
+
+    const { inner } = JSON.parse(
+      readFileSync(new URL('../../../../protocol/fixtures/conversation.snapshot.json', import.meta.url), 'utf8'),
+    ) as { inner: Record<string, unknown> }
+    const conversationId = inner['conversationId'] as string
+    const snapshot = {
+      ...inner,
+      turns: [
+        {
+          turnId: 't1',
+          role: 'assistant',
+          startedAtMs: 1,
+          endedAtMs: 9,
+          text: 'Working in the background.',
+          parts: [
+            { kind: 'toolCall', toolUseId: 'A', name: 'Agent', input: launcher, ok: true, subagent: true },
+            { kind: 'toolCall', toolUseId: 'R1', name: 'Read', input: { file_path: 'a.txt' }, ok: true, parentToolUseId: 'A' },
+            { kind: 'text', text: 'Working in the background.' },
+            { kind: 'text', text: 'Both read.', parentToolUseId: 'A' },
+          ],
+        },
+      ],
+    }
+    device.stub(`GET /v1/conversations/${conversationId}`, async () => ({
+      body: await device.sealSnapshot(conversationId, snapshot, inner['seq'] as number),
+    }))
+    const text = await transport.readSessionTranscript(conversationId, 0)
+    await transport.dispose()
+    const reloaded = fold([], itemsOf(text), key)
+
+    // What the snapshot does not keep (call output) aside, the two have one shape.
+    const shape = (rows: readonly SessionItem[]): unknown[] =>
+      rows
+        .filter((r) => r.kind !== 'result')
+        .map((r) => ({ kind: r.kind, toolUseId: r.toolUseId, subagent: r.subagent, text: r.text, children: r.children && shape(r.children) }))
+    const strip = (rows: unknown[]): unknown[] => JSON.parse(JSON.stringify(rows))
+    const wanted = (rows: unknown[]) => rows as { text: string }[]
+    expect(strip(shape(reloaded))).toEqual(strip(shape(live)))
+    expect(wanted(shape(live)).map((r) => r.text)).toEqual(['Read two files', 'Working in the background.'])
+    expect(live[0]!.children!.map((c) => c.kind)).toEqual(['tool', 'assistant'])
+    expect(live[0]!.children![1]!.text).toBe('Both read.')
   })
 
   // IST-69. After a reload the restored transcript already holds everything up to the snapshot's

@@ -385,6 +385,21 @@ describe('the timeline a tool call and its result produce', () => {
     ])
   })
 
+  it('tells a listener about a tool a sub-agent called, found inside the sub-agent’s row', async () => {
+    const s = store()
+    const finished: unknown[] = []
+    s.onToolFinished((e) => finished.push(e))
+    await s.init()
+
+    emit({ ...call, toolName: 'Agent', toolUseId: 'A', input: { description: 'x', prompt: 'y' }, subagent: true })
+    emit({ ...call, toolName: 'save_item', toolUseId: 'toolu_n', source: 'host', parentToolUseId: 'A' })
+    emit({ ...result, toolUseId: 'toolu_n', text: '{"id":2}' })
+
+    expect(finished).toEqual([{ sessionId: SESSION, name: 'save_item', source: 'host', ok: true, result: 'id: 2' }])
+    expect(timeline(s)).toHaveLength(1)
+    expect(timeline(s)[0]!.children![0]!.result).toBe('id: 2')
+  })
+
   it('keeps a row’s key while it grows and when its result folds in', async () => {
     const s = store()
     await s.init()

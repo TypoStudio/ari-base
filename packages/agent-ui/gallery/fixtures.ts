@@ -108,6 +108,67 @@ export function documentConversation(lang: Lang): TimelineItem[] {
   ]
 }
 
+/**
+ * A conversation in which the agent starts three sub-agents: one finished, with calls, text and a
+ * result; one still running, with its newest call as its current activity; one that failed.
+ */
+export function subagentConversation(lang: Lang): TimelineItem[] {
+  const report = L(
+    lang,
+    '한글 입력을 처리하는 곳은 두 군데입니다.\n\n- `useSubmit.ts` 의 `onKeyDown` — 조합 중인 Enter 를 걸러내지 않습니다\n- `Composer.tsx` — 같은 처리기를 그대로 씁니다\n\n고칠 곳은 `useSubmit.ts` 한 곳으로 충분합니다.',
+    'Korean input is handled in two places.\n\n- `onKeyDown` in `useSubmit.ts` — does not filter an Enter that commits a composition\n- `Composer.tsx` — uses the same handler as it is\n\nFixing `useSubmit.ts` alone is enough.',
+  )
+  const read = (key: string, file: string, result = 'ok'): TimelineItem => ({ kind: 'tool', key, name: 'Read', input: { file_path: file }, result, resultOk: true, durationMs: 40 })
+  return [
+    { kind: 'user', key: 'u1', text: L(lang, '로그인 화면에서 한글 입력 뒤 Enter 를 누르면 글자가 두 번 들어갑니다. 원인을 찾고, 테스트 상태도 같이 봐 주세요.', 'Pressing Enter after Korean input on the sign-in screen types the last character twice. Find the cause, and check the state of the tests too.') },
+    { kind: 'assistant', key: 'a1', text: L(lang, '두 가지를 나눠서 알아보겠습니다. 입력 처리부는 하위 에이전트에게 맡기고, 저는 테스트 쪽을 보겠습니다.', 'I will split this in two. A sub-agent looks at the input handling while I look at the tests.') },
+    {
+      kind: 'tool',
+      key: 's1',
+      name: 'Agent',
+      subagent: true,
+      input: { description: L(lang, '한글 입력 처리부 조사', 'Investigate the Korean input handling'), subagent_type: 'general-purpose', prompt: L(lang, '로그인 화면에서 Enter 로 제출하는 코드를 찾아, 조합 중인 입력을 어떻게 다루는지 알아보세요.\n파일은 고치지 말고, 찾은 곳과 원인만 짧게 보고하세요.', 'Find the code that submits with Enter on the sign-in screen and how it treats input that is mid-composition.\nDo not change any file; report only where it is and the cause, briefly.') },
+      children: [
+        { kind: 'assistant', key: 's1-t0', text: L(lang, '제출 처리부부터 찾습니다.', 'Starting with the submit handler.') },
+        { kind: 'tool', key: 's1-c1', name: 'Grep', input: { pattern: 'onKeyDown', path: 'src/login' }, result: 'src/login/useSubmit.ts:18\nsrc/login/Composer.tsx:42', resultOk: true, durationMs: 120 },
+        read('s1-c2', 'src/login/useSubmit.ts'),
+        read('s1-c3', 'src/login/Composer.tsx'),
+        { kind: 'tool', key: 's1-c4', name: 'Bash', input: { command: 'git log --oneline -5 -- src/login/useSubmit.ts' }, result: 'a1b2c3d fix submit on blur', resultOk: true, durationMs: 90 },
+        { kind: 'assistant', key: 's1-t1', text: report },
+      ],
+      result: report,
+      resultOk: true,
+      durationMs: 18_400,
+    },
+    { kind: 'assistant', key: 'a2', text: L(lang, '입력 처리부 조사는 끝났습니다. 그동안 테스트를 돌려 보았습니다.', 'The input handling is done. Meanwhile I ran the tests.') },
+    { kind: 'tool', key: 'c1', name: 'Bash', input: { command: 'yarn vitest run src/login' }, result: '3 passed', resultOk: true, durationMs: 4_200 },
+    {
+      kind: 'tool',
+      key: 's2',
+      name: 'Agent',
+      subagent: true,
+      input: { description: L(lang, '일본어 입력기에서도 같은 문제가 있는지 확인', 'Check whether a Japanese input method has the same problem'), subagent_type: 'general-purpose', prompt: L(lang, '일본어 입력기로 같은 경우를 만들어 보고, 같은 처리기가 어떻게 동작하는지 정리하세요.', 'Reproduce the same case with a Japanese input method and describe how the same handler behaves.') },
+      children: [
+        read('s2-c1', 'src/login/useSubmit.test.ts'),
+        { kind: 'assistant', key: 's2-t0', text: L(lang, '조합 이벤트를 흉내 내는 테스트가 이미 있는지 봅니다.', 'Checking whether a test already simulates composition events.') },
+        { kind: 'tool', key: 's2-c2', name: 'Grep', input: { pattern: 'compositionEnd', path: 'src' } },
+      ],
+    },
+    { kind: 'assistant', key: 'a3', text: L(lang, '일본어 쪽은 아직 확인 중입니다. 먼저 끝난 결과부터 정리하면, 고칠 곳은 `useSubmit.ts` 하나입니다.', 'The Japanese check is still running. With what is done: the only place to change is `useSubmit.ts`.') },
+    {
+      kind: 'tool',
+      key: 's3',
+      name: 'Agent',
+      subagent: true,
+      input: { description: L(lang, '배포 설정 파일 읽기', 'Read the deployment settings'), subagent_type: 'general-purpose', prompt: L(lang, 'deploy/settings.yml 을 읽고 로그인 화면과 관련된 설정을 알려 주세요.', 'Read deploy/settings.yml and tell me the settings that concern the sign-in screen.') },
+      children: [{ kind: 'tool', key: 's3-c1', name: 'Read', input: { file_path: 'deploy/settings.yml' }, result: 'No such file or directory', resultOk: false, durationMs: 12 }],
+      result: L(lang, 'deploy/settings.yml 이 없어 읽지 못했습니다.\n작업 폴더에는 deploy 폴더 자체가 없습니다.', 'Could not read deploy/settings.yml: the file does not exist.\nThere is no deploy folder in the work folder.'),
+      resultOk: false,
+      durationMs: 2_100,
+    },
+  ]
+}
+
 /** A turn in progress: a running tool after streamed text. */
 export function streamingTail(text: string): TimelineItem[] {
   return [

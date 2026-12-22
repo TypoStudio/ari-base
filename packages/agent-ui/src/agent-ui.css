@@ -302,6 +302,45 @@ button.aui-float-pill:focus-visible { outline: 2px solid var(--color-accent); ou
 .aui-tool-detail-label { font-size: var(--font-size-xs); color: var(--color-text-secondary); font-weight: var(--font-weight-semibold); letter-spacing: 0.04em; text-transform: uppercase; }
 .aui-tool-detail .aui-pre { max-height: 200px; font-size: var(--font-size-sm); border: 1px solid var(--color-border); border-radius: var(--radius-inner); background: var(--aui-fill); }
 
+/* A sub-agent is one row in the family of the tool-call list's rows (same height, gap, type scale and
+   icon size as Astryx's call row). Collapsed it is one line, and a second quiet line while it runs; the
+   second line is one line whatever the sub-agent writes, so the row does not grow as it works. */
+.aui-sub { box-sizing: border-box; width: 100%; min-width: 0; display: flex; flex-direction: column; }
+.aui-sub-head {
+  display: flex; align-items: center; gap: var(--spacing-1-5); box-sizing: border-box; width: auto; min-width: 0; min-height: 24px;
+  padding: var(--spacing-0-5) var(--spacing-1); margin-inline: calc(-1 * var(--spacing-1));
+  border: 0; border-radius: var(--radius-element); background: transparent; color: inherit; font: inherit; text-align: start; cursor: pointer;
+}
+.aui-sub-head:hover { background: var(--aui-fill); }
+.aui-sub-head:focus-visible { outline: 2px solid var(--color-accent); outline-offset: 1px; }
+.aui-sub-state { display: inline-flex; flex: none; align-items: center; justify-content: center; width: 16px; height: 16px; border-radius: var(--radius-full); }
+.aui-sub-state[data-status='running'] { color: var(--color-accent); }
+.aui-sub-state[data-status='complete'] { color: var(--color-icon-success); }
+.aui-sub-state[data-status='error'] { color: var(--color-icon-error); }
+.aui-sub-icon { flex: none; color: var(--color-text-secondary); }
+.aui-sub-label { flex: none; font-size: var(--text-supporting-size); line-height: var(--text-supporting-leading); font-weight: var(--font-weight-medium); color: var(--color-text-secondary); white-space: nowrap; }
+.aui-sub-subject { flex: 1 10 0; min-width: 4em; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: var(--text-supporting-size); line-height: var(--text-supporting-leading); color: var(--color-text-secondary); }
+.aui-sub-head > .aui-tool-why { flex: 0 20 auto; min-width: 5em; font-size: var(--text-supporting-size); line-height: var(--text-supporting-leading); vertical-align: baseline; }
+.aui-sub-meta { display: flex; flex: none; align-items: center; gap: var(--spacing-1-5); margin-inline-start: auto; font-size: var(--text-supporting-size); line-height: var(--text-supporting-leading); color: var(--color-text-secondary); white-space: nowrap; }
+.aui-sub-meta > span + span::before { content: '·'; margin-inline-end: var(--spacing-1-5); }
+/* In a narrow window the row keeps the count and drops how long it took, so nothing is pushed off its edge. */
+@container aui-chat (max-width: 560px) { .aui-sub-meta > span:not(:first-child) { display: none; } }
+.aui-sub-chevron { flex: none; color: var(--color-text-secondary); transition: transform 0.15s; }
+.aui-sub-chevron[data-open] { transform: rotate(180deg); }
+.aui-sub-now { box-sizing: border-box; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; padding-inline-start: calc(16px + var(--spacing-1-5)); font-size: var(--text-supporting-size); line-height: var(--text-supporting-leading); color: var(--color-text-secondary); opacity: 0.8; }
+/* Open: what the sub-agent was asked and what it did, set in from the row's text like a call's detail, with a rule beside it. */
+.aui-sub-body { display: flex; flex-direction: column; gap: var(--spacing-2); box-sizing: border-box; min-width: 0; margin-inline-start: 8px; padding: var(--spacing-1) 0 var(--spacing-2) calc(8px + var(--spacing-1-5)); border-inline-start: 1px solid var(--color-border); }
+.aui-sub-sec { display: flex; flex-direction: column; gap: var(--spacing-1); min-width: 0; }
+.aui-sub-task { font-size: var(--font-size-sm); line-height: 1.5; color: var(--color-text-secondary); white-space: pre-wrap; overflow-wrap: anywhere; }
+.aui-sub-task[data-clamped] { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 4; line-clamp: 4; overflow: hidden; }
+.aui-sub-more { align-self: flex-start; padding: 0; border: 0; background: transparent; color: var(--color-text-accent); font: inherit; font-size: var(--text-supporting-size); cursor: pointer; }
+.aui-sub-more:hover { text-decoration: underline; }
+.aui-sub-more:focus-visible { outline: 2px solid var(--color-accent); outline-offset: 1px; }
+.aui-sub-dropped { font-size: var(--text-supporting-size); color: var(--color-text-secondary); font-style: italic; }
+.aui-sub-text { min-width: 0; font-size: var(--font-size-sm); overflow-wrap: anywhere; }
+.aui-sub-thinking { padding: 0; }
+.aui-sub-body .aui-tools, .aui-sub-body .aui-sub { width: 100%; }
+
 /* ── artifacts ──────────────────────────────────────────────────────────── */
 /* The card in the transcript, and the same three parts in the panel's header: icon, name over kind, chevron. */
 .aui-artifact-card { display: flex; align-items: center; gap: var(--spacing-3); width: 100%; min-width: 0; text-align: start; }

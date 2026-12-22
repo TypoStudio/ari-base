@@ -3,7 +3,7 @@
 
 import { describe, expect, it } from 'vitest'
 
-import { normalizeEvent } from './timeline'
+import { fold, MAX_CHILD_ITEMS, normalizeEvent, trimMiddle, MAX_ITEMS, type SessionItem } from './timeline'
 
 function relay(channel: string, text: string, streamId?: string) {
   return normalizeEvent({ type: 'relay', channel, text, streamId })
@@ -159,5 +159,172 @@ describe('the other events the transport publishes', () => {
 
   it('ignores the old desktop shell’s CLI frames, which nothing sends any more', () => {
     expect(normalizeEvent({ type: 'assistant', message: { content: [{ type: 'text', text: 'hi' }] } })).toEqual([])
+  })
+})
+
+// A sub-agent is one row holding what it did. Its events interleave with the main agent's, several
+// run at once, and a child can arrive in a later turn than its call — so rows are grouped by the
+// parent id, never by adjacency.
+describe('a sub-agent', () => {
+  const launch = (id: string, extra: Record<string, unknown> = {}) => ({
+    type: 'relay',
+    channel: 'tool-call',
+    toolUseId: id,
+    toolName: 'Agent',
+    input: { description: `task ${id}`, prompt: `Do ${id}.\nSecond line.`, subagent_type: 'general-purpose' },
+    subagent: true,
+    ...extra,
+  })
+  const child = (id: string, parent: string, name = 'Read') => ({
+    type: 'relay',
+    channel: 'tool-call',
+    toolUseId: id,
+    toolName: name,
+    input: { file_path: `${id}.txt` },
+    parentToolUseId: parent,
+  })
+  const said = (text: string, parent?: string, turn = 't1') => ({
+    type: 'relay',
+    channel: 'assistant',
+    text,
+    streamId: parent ? `${turn}:assistant:${parent}` : `${turn}:assistant`,
+    ...(parent ? { parentToolUseId: parent } : {}),
+  })
+  const done = (id: string, text = 'ok', ok = true) => ({ type: 'relay', channel: 'tool-result', toolUseId: id, ok, text })
+  const counter = () => {
+    let n = 0
+    return () => `k${++n}`
+  }
+  const run = (events: Record<string, unknown>[], base: SessionItem[] = []) =>
+    fold(base, events.flatMap(normalizeEvent), counter())
+
+  it('reads the call: its label, and the marks of the contract', () => {
+    const [row] = normalizeEvent(launch('A'))
+    expect(row).toMatchObject({ kind: 'tool', subagent: true, toolUseId: 'A', text: 'task A' })
+    // No description: the first line of the task stands in.
+    const [bare] = normalizeEvent({ ...launch('B'), input: { prompt: 'Find the bug.\nThen fix it.' } })
+    expect(bare!.text).toBe('Find the bug.')
+    const [kid] = normalizeEvent(child('R1', 'A'))
+    expect(kid!.parentToolUseId).toBe('A')
+    expect(normalizeEvent(said('hi', 'A'))[0]!.parentToolUseId).toBe('A')
+    expect(normalizeEvent({ ...said('hm', 'A'), channel: 'thought' })[0]).toMatchObject({ kind: 'thinking', parentToolUseId: 'A' })
+  })
+
+  it('holds its calls and text while the main agent’s text goes on around it', () => {
+    const rows = run([
+      launch('A'),
+      child('R1', 'A'),
+      done('R1', 'alpha'),
+      said('The agent is working'),
+      said('Both files', 'A'),
+      said(' were read', 'A'),
+      said(' in the background.'),
+      done('A', 'Both files were read'),
+    ])
+
+    // The main agent's text is one row: the sub-agent's events between its tokens did not split it.
+    expect(rows.map((r) => [r.kind, r.text])).toEqual([
+      ['tool', 'task A'],
+      ['assistant', 'The agent is working in the background.'],
+    ])
+    const a = rows[0]!
+    expect(a.result).toBe('Both files were read')
+    expect(a.children!.map((c) => [c.kind, c.text, c.result])).toEqual([
+      ['tool', 'R1.txt', 'alpha'],
+      ['assistant', 'Both files were read', undefined],
+    ])
+  })
+
+  it('keeps two sub-agents running at once apart', () => {
+    const rows = run([launch('A'), launch('B'), child('a1', 'A'), child('b1', 'B'), said('from a', 'A'), said('from b', 'B'), child('a2', 'A')])
+
+    expect(rows).toHaveLength(2)
+    expect(rows[0]!.children!.map((c) => c.toolUseId ?? c.text)).toEqual(['a1', 'from a', 'a2'])
+    expect(rows[1]!.children!.map((c) => c.toolUseId ?? c.text)).toEqual(['b1', 'from b'])
+  })
+
+  it('takes a child that arrives after the turn ended, and the launcher’s late result', () => {
+    const rows = run([
+      launch('A'),
+      { type: 'result', subtype: 'completed', turnId: 't1' },
+      said('A new turn.', undefined, 't2'),
+      child('late', 'A'),
+      said('late words', 'A', 't2'),
+      done('late', 'x'),
+      done('A', 'report'),
+    ])
+
+    expect(rows.map((r) => r.kind)).toEqual(['tool', 'result', 'assistant'])
+    expect(rows[0]!.children!.map((c) => c.kind)).toEqual(['tool', 'assistant'])
+    expect(rows[0]!.children![0]!.result).toBe('x')
+    expect(rows[0]!.result).toBe('report')
+  })
+
+  it('finds the result of a nested call, and nests a sub-agent started by a sub-agent', () => {
+    const rows = run([
+      launch('A'),
+      launch('B', { parentToolUseId: 'A' }),
+      child('deep', 'B'),
+      said('deep text', 'B'),
+      done('deep', 'found it'),
+      done('B', 'inner report'),
+    ])
+
+    expect(rows).toHaveLength(1)
+    const b = rows[0]!.children![0]!
+    expect(b).toMatchObject({ subagent: true, toolUseId: 'B', result: 'inner report' })
+    expect(b.children!.map((c) => c.kind)).toEqual(['tool', 'assistant'])
+    expect(b.children![0]!.result).toBe('found it')
+  })
+
+  it('leaves an orphan call as a row of its own and drops an orphan’s text', () => {
+    const rows = run([child('R1', 'gone'), said('lost words', 'gone'), said('main')])
+
+    expect(rows.map((r) => [r.kind, r.toolUseId ?? r.text])).toEqual([
+      ['tool', 'R1'],
+      ['assistant', 'main'],
+    ])
+  })
+
+  it('copies only the rows on the way to a change', () => {
+    const before = run([launch('A'), child('a1', 'A'), launch('B'), child('b1', 'B'), said('main')])
+    const after = fold(before, normalizeEvent(child('a2', 'A')), counter())
+
+    expect(after[0]).not.toBe(before[0])
+    expect(after[0]!.children![0]).toBe(before[0]!.children![0])
+    expect(after[1]).toBe(before[1])
+    expect(after[2]).toBe(before[2])
+    // Keys survive the merge, so a row is not remounted as it grows.
+    expect(after[0]!.key).toBe(before[0]!.key)
+  })
+
+  it('keeps the newest steps at the cap, and counts the ones it dropped', () => {
+    const events: Record<string, unknown>[] = [launch('A')]
+    for (let i = 0; i < MAX_CHILD_ITEMS + 30; i++) events.push(child(`c${i}`, 'A'))
+    const [a] = run(events)
+
+    expect(a!.children).toHaveLength(MAX_CHILD_ITEMS)
+    expect(a!.childrenDropped).toBe(30)
+    expect(a!.children![0]!.toolUseId).toBe('c30')
+    expect(a!.children!.at(-1)!.toolUseId).toBe(`c${MAX_CHILD_ITEMS + 29}`)
+  })
+
+  it('counts only top-level rows against the timeline’s cap, and keeps what a kept row holds', () => {
+    const rows = run([launch('A'), ...Array.from({ length: 150 }, (_, i) => child(`c${i}`, 'A'))])
+    const filler: SessionItem[] = Array.from({ length: MAX_ITEMS }, (_, i) => ({ kind: 'assistant', text: `m${i}`, key: `f${i}` }))
+    const trimmed = trimMiddle([...filler, ...rows], counter())
+
+    expect(trimmed).toHaveLength(MAX_ITEMS)
+    expect(trimmed.at(-1)!.children).toHaveLength(150)
+  })
+
+  it('attaches a re-folded orphan to its call once the call is in the timeline', () => {
+    // An older page read later brings the call that an earlier page’s child was waiting for.
+    const orphans = run([child('R1', 'A')])
+    const older = run([launch('A')])
+    const joined = fold([], [...older, ...orphans], counter())
+
+    expect(joined).toHaveLength(1)
+    expect(joined[0]!.children!.map((c) => c.toolUseId)).toEqual(['R1'])
   })
 })

@@ -1430,10 +1430,14 @@ export class LocalRelayTransport implements AgentTransport {
             // merge, so the turn and channel are the right key for it. A tool call does not: each
             // one is a whole row, and sharing a key with the next glued every command of a turn
             // into a single paragraph. The sequence number makes each its own.
+            // A sub-agent's text is a stream of its own, so it never merges into the main agent's.
             streamId:
               event.channel === 'tool'
                 ? `${event.turnId}:tool:${event.seq}`
-                : `${event.turnId}:${event.channel}`,
+                : event.parentToolUseId
+                  ? `${event.turnId}:${event.channel}:${event.parentToolUseId}`
+                  : `${event.turnId}:${event.channel}`,
+            ...(event.parentToolUseId ? { parentToolUseId: event.parentToolUseId } : {}),
           },
           server: this.client.deploymentId,
         })
@@ -1455,6 +1459,8 @@ export class LocalRelayTransport implements AgentTransport {
             truncated: !!event.inputTruncated,
             // P4 — the app's tool host answered it, and `name` is the host's own on every runner.
             ...(event.source === 'host' ? { source: 'host' } : {}),
+            ...(event.subagent ? { subagent: true } : {}),
+            ...(event.parentToolUseId ? { parentToolUseId: event.parentToolUseId } : {}),
           },
           server: this.client.deploymentId,
         })
@@ -2057,7 +2063,14 @@ function turnLines(turn: ConversationTurn): Record<string, unknown>[] {
   }
   return turn.parts.flatMap((part): Record<string, unknown>[] => {
     if (part.kind === 'text') {
-      return part.text.trim() ? [{ type: 'relay', channel, text: part.text, streamId }] : []
+      if (!part.text.trim()) return []
+      // A sub-agent's text is a stream of its own, as it is live.
+      if (part.parentToolUseId) {
+        return [
+          { type: 'relay', channel, text: part.text, streamId: `${streamId}:${part.parentToolUseId}`, parentToolUseId: part.parentToolUseId },
+        ]
+      }
+      return [{ type: 'relay', channel, text: part.text, streamId }]
     }
     const call = {
       type: 'relay',
@@ -2069,6 +2082,8 @@ function turnLines(turn: ConversationTurn): Record<string, unknown>[] {
       // P4 — as a live call carries it, so a host tool's result that arrives after a reload
       // still reaches `onToolFinished` as the host's.
       ...(part.source === 'host' ? { source: 'host' } : {}),
+      ...(part.subagent ? { subagent: true } : {}),
+      ...(part.parentToolUseId ? { parentToolUseId: part.parentToolUseId } : {}),
     }
     // The output is not in the snapshot, but whether there was one is: without it a finished
     // conversation would show every call as still running.

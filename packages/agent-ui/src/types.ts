@@ -132,6 +132,12 @@ export type TimelineItem =
       resultOk?: boolean
       resultTruncated?: boolean
       durationMs?: number
+      /** This call started a sub-agent; its `input` has `description` and `prompt`. */
+      subagent?: boolean
+      /** Sub-agent call only: what that sub-agent did, in order (text, calls, sub-agents it started). */
+      children?: TimelineItem[]
+      /** Sub-agent call only: how many of its oldest steps were left out. */
+      childrenDropped?: number
     }
   /** `durationMs` — how long the answer took, from the question to the turn's end; absent when not known. */
   | { kind: 'turnEnd'; key: string; outcome?: TurnOutcome; durationMs?: number }

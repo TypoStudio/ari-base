@@ -55,6 +55,11 @@ const ENDED = new Set(['exited', 'failed'])
  * such row after the last turn boundary, while the session runs.
  */
 export function toTimelineItems(items: readonly SessionItem[], t: Translate, running = false): TimelineItem[] {
+  return mapRows(items, t, running, '')
+}
+
+/** `prefix` keeps the keys of a sub-agent's rows apart from every other row's, where a row has none of its own. */
+function mapRows(items: readonly SessionItem[], t: Translate, running: boolean, prefix: string): TimelineItem[] {
   let lastEnd = -1
   let lastText = -1
   items.forEach((it, i) => {
@@ -63,7 +68,7 @@ export function toTimelineItems(items: readonly SessionItem[], t: Translate, run
   })
   const streamingAt = running && lastText > lastEnd ? lastText : -1
   return items.map((it, i): TimelineItem => {
-    const key = it.key ?? `i${i}`
+    const key = it.key ?? `${prefix}i${i}`
     switch (it.kind) {
       case 'user':
         return { kind: 'user', key, text: it.text, ...(it.attachments?.length ? { attachments: it.attachments } : {}) }
@@ -80,6 +85,9 @@ export function toTimelineItems(items: readonly SessionItem[], t: Translate, run
           input: it.rawInput ?? (it.input || it.text || undefined),
           ...(it.result !== undefined ? { result: it.result } : {}),
           ...(it.resultOk !== undefined ? { resultOk: it.resultOk } : {}),
+          ...(it.subagent ? { subagent: true } : {}),
+          ...(it.children ? { children: mapRows(it.children, t, false, `${key}/`) } : {}),
+          ...(it.childrenDropped ? { childrenDropped: it.childrenDropped } : {}),
         }
       case 'result':
         return {

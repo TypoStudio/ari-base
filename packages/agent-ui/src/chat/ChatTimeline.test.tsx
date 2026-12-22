@@ -6,6 +6,7 @@ import { renderUi } from '../../test/render'
 import { translator } from '../i18n/I18n'
 import { toTimelineItems } from '../adapter/viewModels'
 import { ChatTimeline } from './ChatTimeline'
+import { localDocuments } from '../artifact/localDocuments'
 import type { TimelineItem } from '../types'
 
 const input = { file_path: '/w/a.ts', old_string: 'const a = 1\nconst b = 2', new_string: 'const a = 1\nconst b = 3' }
@@ -170,4 +171,164 @@ test('the copy button puts the rendered message on the clipboard as HTML, with t
 test('a streaming answer has no copy button until it is finished', () => {
   renderUi(<ChatTimeline items={[{ kind: 'assistant', key: 'a', text: '쓰는 중', streaming: true }]} />)
   expect(screen.queryByRole('button', { name: '복사' })).toBeNull()
+})
+
+// ── a sub-agent: one row holding what it did ────────────────────────────────────────────────
+
+const readCall = (key: string, file: string, over: Partial<Extract<TimelineItem, { kind: 'tool' }>> = {}): TimelineItem => ({
+  kind: 'tool',
+  key,
+  name: 'Read',
+  input: { file_path: file },
+  result: 'x',
+  resultOk: true,
+  ...over,
+})
+const sub = (over: Partial<Extract<TimelineItem, { kind: 'tool' }>> = {}): Extract<TimelineItem, { kind: 'tool' }> => ({
+  kind: 'tool',
+  key: 'sa',
+  name: 'Agent',
+  subagent: true,
+  input: { description: '파일 두 개 읽기', prompt: 'a.txt 와 b.txt 를 읽고 내용을 알려 주세요.', subagent_type: 'general-purpose' },
+  children: [readCall('r1', 'a.txt'), readCall('r2', 'b.txt'), { kind: 'assistant', key: 'tx', text: '두 파일 모두 읽었습니다.' }],
+  result: '두 파일 모두 읽었습니다.',
+  resultOk: true,
+  ...over,
+})
+const head = () => screen.getByRole('button', { name: /하위 에이전트/ })
+
+test('a sub-agent is one line: icon word, what it was asked, its state and how much it did; its steps are not drawn until it opens', () => {
+  const { container } = renderUi(<ChatTimeline items={[sub({ durationMs: 12_000 })]} />)
+  const row = head()
+  expect(row.getAttribute('aria-expanded')).toBe('false')
+  expect(row.textContent).toContain('파일 두 개 읽기')
+  expect(row.textContent).toContain('도구 2회')
+  expect(row.textContent).toContain('12s')
+  expect(within(row).getByText('완료')).toBeTruthy()
+  // Not a row of a tool list: it has no list header of its own and none of its calls is on screen.
+  expect(screen.queryByRole('button', { name: /Read/ })).toBeNull()
+  expect(container.querySelector('.aui-sub-body')).toBeNull()
+})
+
+test('opened, it shows the task, its steps in order — text as Markdown, its calls as a tool-call list — and the result once', () => {
+  const items = [
+    sub({
+      children: [
+        { kind: 'assistant', key: 't0', text: '먼저 **읽겠습니다**' },
+        readCall('r1', 'a.txt'),
+        readCall('r2', 'b.txt'),
+        { kind: 'assistant', key: 'tx', text: '두 파일 모두 읽었습니다.' },
+      ],
+    }),
+  ]
+  const { container } = renderUi(<ChatTimeline items={items} />)
+  fireEvent.click(head())
+  expect(head().getAttribute('aria-expanded')).toBe('true')
+  const body = container.querySelector('.aui-sub-body')!
+  expect(head().getAttribute('aria-controls')).toBe(body.id)
+  expect(body.textContent).toContain('a.txt 와 b.txt 를 읽고 내용을 알려 주세요.')
+  expect(body.querySelector('strong')?.textContent).toBe('읽겠습니다')
+  // Its two calls are the same list the main agent's are, and open into arguments and result.
+  const list = within(body as HTMLElement).getByRole('button', { name: /Read.*b\.txt.*2/ })
+  fireEvent.click(list)
+  const first = within(body as HTMLElement).getByRole('button', { name: /Read.*a\.txt/ })
+  fireEvent.click(first)
+  expect(body.querySelector('.aui-tool-detail')?.textContent).toContain('file_path: a.txt')
+  // The result equals its last text: said once, under the label.
+  expect(body.textContent?.split('두 파일 모두 읽었습니다.').length).toBe(2)
+  expect(within(body as HTMLElement).getByText('결과')).toBeTruthy()
+  expect(within(body as HTMLElement).getByText('작업')).toBeTruthy()
+})
+
+test('a result that is not its last text is shown under the label next to the text', () => {
+  const { container } = renderUi(<ChatTimeline items={[sub({ result: '최종 보고: 완료' })]} />)
+  fireEvent.click(head())
+  const body = container.querySelector('.aui-sub-body')!
+  expect(body.textContent).toContain('두 파일 모두 읽었습니다.')
+  expect(body.textContent).toContain('최종 보고: 완료')
+})
+
+test('a long task is clamped with a toggle; a short one has none', () => {
+  const long = 'x'.repeat(400)
+  const { container, rerender } = renderUi(<ChatTimeline items={[sub({ input: { description: 'd', prompt: long } })]} />)
+  fireEvent.click(head())
+  expect(container.querySelector('.aui-sub-task')?.hasAttribute('data-clamped')).toBe(true)
+  fireEvent.click(screen.getByRole('button', { name: '더 보기' }))
+  expect(container.querySelector('.aui-sub-task')?.hasAttribute('data-clamped')).toBe(false)
+  expect(screen.getByRole('button', { name: '접기' }).getAttribute('aria-expanded')).toBe('true')
+  rerender(<ChatTimeline items={[sub()]} />)
+  expect(screen.queryByRole('button', { name: '더 보기' })).toBeNull()
+})
+
+test('while it runs it says what it is doing now on a second line, and stays running after its turn ended', () => {
+  const running = sub({ result: undefined, resultOk: undefined, children: [readCall('r1', 'a.txt'), readCall('r2', 'b.txt', { result: undefined, resultOk: undefined })] })
+  const items: TimelineItem[] = [{ kind: 'assistant', key: 'm', text: '백그라운드에서 일하고 있습니다.' }, running, { kind: 'turnEnd', key: 'e', outcome: 'completed' }]
+  const { container, rerender } = renderUi(<ChatTimeline items={items} />)
+  expect(within(head()).getByText('실행 중')).toBeTruthy()
+  expect(container.querySelector('.aui-sub-now')?.textContent).toBe('Read · b.txt')
+  // Its newest text, when that is the newest thing.
+  rerender(<ChatTimeline items={[{ ...running, children: [...running.children!, { kind: 'assistant', key: 'n', text: '찾는 중\n거의 다 됐습니다' }] }]} />)
+  expect(container.querySelector('.aui-sub-now')?.textContent).toBe('거의 다 됐습니다')
+  // Open, the line is not repeated; done, there is none.
+  fireEvent.click(head())
+  expect(container.querySelector('.aui-sub-now')).toBeNull()
+  fireEvent.click(head())
+  rerender(<ChatTimeline items={[sub()]} />)
+  expect(container.querySelector('.aui-sub-now')).toBeNull()
+})
+
+test('a failed sub-agent says why in its row, is open from the start, and the person can fold it', () => {
+  const { container } = renderUi(<ChatTimeline items={[sub({ result: '권한이 없어 읽지 못했습니다\n자세한 내용', resultOk: false })]} />)
+  const row = head()
+  expect(row.getAttribute('aria-expanded')).toBe('true')
+  expect(row.textContent).toContain('권한이 없어 읽지 못했습니다')
+  expect(row.textContent).not.toContain('자세한 내용')
+  expect(within(row).getByText('실패: 권한이 없어 읽지 못했습니다')).toBeTruthy()
+  expect(container.querySelector('.aui-sub-body')?.textContent).toContain('자세한 내용')
+  fireEvent.click(row)
+  expect(row.getAttribute('aria-expanded')).toBe('false')
+})
+
+test('a sub-agent it started is the same row inside it, and a line says when earlier steps were left out', () => {
+  const inner = sub({ key: 'in', input: { description: '안쪽 일', prompt: 'p' }, children: [readCall('x', 'deep.txt')], result: '안쪽 보고', resultOk: true })
+  const { container } = renderUi(<ChatTimeline items={[sub({ children: [readCall('r1', 'a.txt'), inner], childrenDropped: 7 })]} />)
+  fireEvent.click(head())
+  const body = container.querySelector('.aui-sub-body') as HTMLElement
+  expect(body.textContent).toContain('앞쪽 7단계는 생략했습니다')
+  const nested = within(body).getAllByRole('button', { name: /하위 에이전트/ })
+  expect(nested).toHaveLength(1)
+  expect(nested[0]!.textContent).toContain('안쪽 일')
+  fireEvent.click(nested[0]!)
+  expect(body.querySelector('.aui-sub-body')?.textContent).toContain('안쪽 보고')
+})
+
+test('a sub-agent breaks a run of calls: those after it are a list of their own', () => {
+  renderUi(<ChatTimeline items={[readCall('a', 'a.ts'), readCall('b', 'b.ts'), sub({ children: [] }), readCall('c', 'c.ts')]} />)
+  // The run before it is folded under its newest call (two of them); the one after is a single row.
+  expect(screen.getByRole('button', { name: /Read.*b\.ts.*2/ })).toBeTruthy()
+  expect(screen.getByRole('button', { name: /Read.*c\.ts/ }).textContent).not.toMatch(/2/)
+  expect(screen.getAllByRole('button', { name: /하위 에이전트/ })).toHaveLength(1)
+})
+
+test('English words, and the mini chat’s compact density, show the same row', () => {
+  renderUi(<ChatTimeline items={[sub()]} density="compact" />, { lang: 'en' })
+  const row = screen.getByRole('button', { name: /Sub-agent/ })
+  expect(row.textContent).toContain('2 tool call(s)')
+  expect(within(row).getByText('Done')).toBeTruthy()
+})
+
+test('a file a sub-agent wrote is a card under the sub-agent’s row, not under a list inside it', () => {
+  const write = { kind: 'tool', key: 'w', name: 'Write', input: { file_path: '/w/report.md', content: '# 보고서' }, result: 'ok', resultOk: true } as const
+  const items: TimelineItem[] = [sub({ children: [readCall('r1', 'a.txt'), write] })]
+  const artifacts = localDocuments(items)
+  expect(artifacts.map((a) => a.callKey)).toEqual(['w'])
+  const open = vi.fn()
+  const { container } = renderUi(<ChatTimeline items={items} artifacts={artifacts} onOpenArtifact={open} />)
+  // Under the row, before it is opened; and only once, after.
+  expect(screen.getAllByTestId('artifact-card')).toHaveLength(1)
+  fireEvent.click(head())
+  expect(screen.getAllByTestId('artifact-card')).toHaveLength(1)
+  expect(container.querySelector('.aui-sub')?.lastElementChild?.contains(screen.getByTestId('artifact-card'))).toBe(true)
+  fireEvent.click(screen.getByTestId('artifact-card'))
+  expect(open).toHaveBeenCalledWith(artifacts[0])
 })
