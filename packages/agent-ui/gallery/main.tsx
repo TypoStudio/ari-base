@@ -53,11 +53,17 @@ function setQuery(k: string, v: string) {
 function Solo({ name, lang }: { name: string; lang: Lang }) {
   const noop = () => {}
   const compact = name === 'chat-compact'
-  const items = name === 'chat' ? [...fx.conversation(lang), ...fx.streamingTail(T(lang, '테스트를 고치고 있습니다.', 'Fixing the test.'))] : fx.documentConversation(lang)
+  const items =
+    name === 'chat'
+      ? [...fx.conversation(lang), ...fx.streamingTail(T(lang, '테스트를 고치고 있습니다.', 'Fixing the test.'))]
+      : name === 'chat-subagent'
+        ? fx.subagentConversation(lang)
+        : fx.documentConversation(lang)
+  const running = name === 'chat' || name === 'chat-subagent'
   return (
     <div style={{ height: '100dvh', display: 'flex', flexDirection: 'column' }}>
       <AgentChatWindow
-        session={fx.chatSession(lang, name === 'chat' ? { status: 'running', turnStartedAt: fx.NOW - 74_000 } : {})}
+        session={fx.chatSession(lang, running ? { status: 'running', turnStartedAt: fx.NOW - 74_000 } : {})}
         items={items}
         runners={fx.runners}
         target={{ status: 'direct' }}
@@ -305,6 +311,9 @@ function ChatSection({ lang }: { lang: Lang }) {
         </Frame>
         <Frame label={T(lang, '만든 문서 — 카드를 누르면 옆에 열립니다 (좁으면 창 전체로)', 'A document it wrote — the card opens it at the side (over the window when narrow)')} testId="chat-document">
           <AgentChatWindow session={fx.chatSession(lang)} items={fx.documentConversation(lang)} runners={fx.runners} target={{ status: 'direct' }} onSend={noop} onReadArtifact={readDocument(lang)} />
+        </Frame>
+        <Frame label={T(lang, '하위 에이전트 — 끝난 것, 도는 것, 실패한 것 (눌러서 펼침)', 'Sub-agents — one done, one running, one failed (press to open)')} testId="chat-subagent">
+          <AgentChatWindow session={fx.chatSession(lang, { status: 'running', turnStartedAt: fx.NOW - 74_000 })} items={fx.subagentConversation(lang)} runners={fx.runners} target={{ status: 'direct' }} onSend={noop} onInterrupt={noop} />
         </Frame>
         <Frame label={T(lang, '비어 있음 · 로그인 필요', 'Empty · sign-in required')} height={480} testId="chat-empty">
           <AgentChatWindow

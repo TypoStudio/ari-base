@@ -39,7 +39,7 @@ function editsOf(o: Record<string, unknown>): Edit[] | null {
 export function localDocuments(items: readonly TimelineItem[], isDocument: (path: string) => boolean = isDocumentPath): ChatArtifact[] {
   const out: ChatArtifact[] = []
   const known = new Map<string, { text?: string; partial?: boolean }>()
-  for (const it of items) {
+  for (const it of withSubagentCalls(items)) {
     if (it.kind !== 'tool' || it.result === undefined || it.resultOk === false) continue
     if (!it.input || typeof it.input !== 'object') continue
     const o = it.input as Record<string, unknown>
@@ -66,6 +66,14 @@ export function localDocuments(items: readonly TimelineItem[], isDocument: (path
     out.push({ id: path, callKey: it.key, title: nameOf(path), path, format: /\.txt$/i.test(path) ? 'text' : 'markdown', ...state })
   }
   return out
+}
+
+/**
+ * `items` with the rows a sub-agent holds taken out of it, each after the call that started the
+ * sub-agent: a file a sub-agent wrote is the conversation's as much as one the main agent wrote.
+ */
+function withSubagentCalls(items: readonly TimelineItem[]): TimelineItem[] {
+  return items.flatMap((it) => (it.kind === 'tool' && it.children?.length ? [it, ...withSubagentCalls(it.children)] : [it]))
 }
 
 /** The newest entry of each artifact among `artifacts`, in the order each was last made. */

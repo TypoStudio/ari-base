@@ -19,6 +19,12 @@ describe('localDocuments', () => {
     ])
   })
 
+  test('sees a file a sub-agent wrote, however deep, under the call that wrote it', () => {
+    const inner: TimelineItem = { kind: 'tool', key: 'in', name: 'Agent', subagent: true, children: [call('w2', 'Write', { file_path: 'deep.md', content: '# D' })] }
+    const outer: TimelineItem = { kind: 'tool', key: 'out', name: 'Agent', subagent: true, children: [call('w1', 'Write', { file_path: 'a.md', content: '# A' }), inner] }
+    expect(localDocuments([outer]).map((a) => [a.id, a.callKey])).toEqual([['a.md', 'w1'], ['deep.md', 'w2']])
+  })
+
   test('a call still running, a failed one, and one whose arguments are not an object make nothing', () => {
     expect(localDocuments([call('a', 'Write', { file_path: 'a.md', content: 'x' }, { result: undefined, resultOk: undefined }), call('b', 'Write', { file_path: 'a.md', content: 'x' }, { resultOk: false }), call('c', 'Write', 'file_path: a.md')])).toEqual([])
   })

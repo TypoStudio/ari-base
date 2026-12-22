@@ -2,7 +2,7 @@ import { describe, expect, test } from 'vitest'
 import type { Translate } from '../i18n/I18n'
 import type { TimelineItem } from '../types'
 import { suggestedMode } from './AgentChatWindow'
-import { answerTime, buildBlocks, toolsSummary, type ChatBlock, compactTokens, contextLevel, effortLevelsFor, elapsed, formatToolInput, HTTP_PERMISSION_MODES, lastActivity, PERMISSION_MODES, permissionModesFor, toolSubject } from './chatLogic'
+import { answerTime, buildBlocks, toolsSummary, type ChatBlock, compactTokens, contextLevel, effortLevelsFor, elapsed, formatToolInput, HTTP_PERMISSION_MODES, lastActivity, PERMISSION_MODES, permissionModesFor, subagentNow, subagentSubject, subagentToolCount, toolStatus, toolSubject } from './chatLogic'
 
 const tool = (key: string, name: string, done = true, ok = true): TimelineItem => ({ kind: 'tool', key, name, input: {}, ...(done ? { result: 'r', resultOk: ok } : {}) })
 
@@ -21,7 +21,7 @@ describe('buildBlocks', () => {
     expect(blocks.map((b) => `${b.type}:${b.key}`)).toEqual(['user:u1', 'agent:a:th', 'user:u2'])
     const turn = blocks[1] as Extract<ChatBlock, { type: 'agent' }>
     // A run of calls is one list, running ones included, keyed by its first call.
-    expect(turn.parts.map((p) => (p.type === 'tools' ? `${p.key}=${p.calls.map((c) => c.key).join('')}` : p.item.key))).toEqual(['th', 'g:a=ab', 't', 'g:d=d'])
+    expect(turn.parts.map((p) => (p.type === 'tools' ? `${p.key}=${p.calls.map((c) => c.key).join('')}` : p.type === 'item' ? p.item.key : p.key))).toEqual(['th', 'g:a=ab', 't', 'g:d=d'])
     expect(turn.end?.key).toBe('e')
   })
   test('a turn that ended with nothing said is a turn of its own, and a notice stands between turns', () => {
@@ -30,6 +30,50 @@ describe('buildBlocks', () => {
   })
   test('a run of calls in numbers', () => {
     expect(toolsSummary([tool('a', 'Read'), tool('b', 'Edit'), tool('c', 'Bash', true, false)] as never)).toEqual({ failed: 1, breakdown: [['edit', 1], ['run', 1], ['read', 1]] })
+  })
+})
+
+const sub = (key: string, extra: Partial<Extract<TimelineItem, { kind: 'tool' }>> = {}): Extract<TimelineItem, { kind: 'tool' }> => ({
+  kind: 'tool',
+  key,
+  name: 'Agent',
+  subagent: true,
+  input: { description: '파일 두 개 읽기', prompt: 'a.txt 와 b.txt 를 읽고\n알려 주세요.' },
+  ...extra,
+})
+
+describe('a sub-agent in the blocks', () => {
+  test('is a part of its own: it breaks a run of calls and is never folded into a list', () => {
+    const [turn] = buildBlocks([tool('a', 'Read'), tool('b', 'Read'), sub('s'), tool('c', 'Bash'), sub('s2'), sub('s3')]) as Extract<ChatBlock, { type: 'agent' }>[]
+    expect(turn!.parts.map((p) => (p.type === 'tools' ? `${p.key}=${p.calls.map((c) => c.key).join('')}` : p.type === 'subagent' ? p.key : p.item.key))).toEqual(['g:a=ab', 's:s', 'g:c=c', 's:s2', 's:s3'])
+  })
+  test('the subject is its description, else the first line of its task', () => {
+    expect(subagentSubject(sub('s'))).toBe('파일 두 개 읽기')
+    expect(subagentSubject(sub('s', { input: { prompt: '\n  a.txt 읽기\n그리고' } }))).toBe('a.txt 읽기')
+    expect(subagentSubject(sub('s', { input: undefined }))).toBe('')
+  })
+  test('counts the calls it made, those of a sub-agent it started included, not the sub-agents themselves', () => {
+    const inner = sub('in', { children: [tool('x', 'Read'), tool('y', 'Read')] })
+    expect(subagentToolCount(sub('s', { children: [tool('a', 'Read'), { kind: 'assistant', key: 't', text: 'hi' }, inner] }))).toBe(3)
+    expect(subagentToolCount(sub('s'))).toBe(0)
+  })
+  test('what it is doing now: its newest call, else the last line of its newest text', () => {
+    const call: TimelineItem = { kind: 'tool', key: 'r', name: 'Read', input: { file_path: 'b.txt' } }
+    expect(subagentNow(sub('s', { children: [{ kind: 'assistant', key: 't', text: 'x' }, call] }), '하위')).toBe('Read · b.txt')
+    expect(subagentNow(sub('s', { children: [call, { kind: 'assistant', key: 't', text: '첫 줄\n\n둘째 줄\n' }] }), '하위')).toBe('둘째 줄')
+    expect(subagentNow(sub('s', { children: [call, sub('in')] }), '하위')).toBe('하위 · 파일 두 개 읽기')
+    expect(subagentNow(sub('s'), '하위')).toBeNull()
+  })
+  test('is running until its own result arrives — the end of a turn after it changes nothing', () => {
+    const rows: TimelineItem[] = [sub('s'), { kind: 'turnEnd', key: 'e', outcome: 'completed' }]
+    expect(toolStatus(rows[0] as never)).toBe('running')
+    expect(toolStatus(sub('s', { result: 'report', resultOk: true }))).toBe('complete')
+    expect(toolStatus(sub('s', { result: 'boom', resultOk: false }))).toBe('error')
+  })
+  test('last activity looks into a running sub-agent for its call', () => {
+    expect(lastActivity([sub('s', { children: [tool('a', 'Read', false)] })])).toEqual({ kind: 'tool', name: 'Read' })
+    expect(lastActivity([sub('s', { children: [tool('a', 'Read')] })])).toEqual({ kind: 'tool', name: 'Agent' })
+    expect(lastActivity([sub('s', { result: 'r' })])).toBeNull()
   })
 })
 

@@ -38,6 +38,36 @@ describe('timeline rows', () => {
     ])
   })
 
+  it('maps a sub-agent with what it did, its children keyed apart from every other row', () => {
+    const items = [
+      {
+        kind: 'tool' as const,
+        key: 'a',
+        text: '읽기',
+        toolName: 'Agent',
+        subagent: true,
+        rawInput: { description: '읽기', prompt: 'p' },
+        childrenDropped: 4,
+        children: [
+          { kind: 'tool' as const, key: 'r', text: 'a.txt', toolName: 'Read', parentToolUseId: 'A', rawInput: { file_path: 'a.txt' }, result: 'x', resultOk: true },
+          { kind: 'assistant' as const, text: '보고', parentToolUseId: 'A' },
+          { kind: 'tool' as const, text: '', toolName: 'Agent', subagent: true, key: 'in', children: [{ kind: 'assistant' as const, text: '안쪽' }] },
+        ],
+      },
+    ]
+    const [row] = toTimelineItems(items, t, true)
+    expect(row).toMatchObject({ kind: 'tool', key: 'a', subagent: true, childrenDropped: 4 })
+    const kids = (row as { children: { key: string; kind: string; children?: { key: string }[] }[] }).children
+    expect(kids.map((c) => c.kind)).toEqual(['tool', 'assistant', 'tool'])
+    // A row with no key of its own gets one that cannot meet a top-level row's.
+    expect(kids[1]!.key).toBe('a/i1')
+    expect(kids[2]!.children![0]!.key).toBe('in/i0')
+    // Only the open turn's last text of the top level streams.
+    expect(kids.some((c) => 'streaming' in c)).toBe(false)
+    // A plain call carries none of the sub-agent's fields.
+    expect(toTimelineItems([{ kind: 'tool', key: 'b', text: '', toolName: 'Bash' }], t)[0]).not.toHaveProperty('children')
+  })
+
   it('marks the open turn’s last text row as streaming while the session runs, and nothing after a boundary', () => {
     const items = [
       { kind: 'assistant' as const, key: '1', text: 'a' },
