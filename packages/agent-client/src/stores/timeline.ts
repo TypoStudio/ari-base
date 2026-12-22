@@ -39,6 +39,17 @@ export interface SessionItem {
   result?: string
   /** tool only — false when the merged result reported an error. */
   resultOk?: boolean
+  /** tool only — this call started a sub-agent; `children` holds what that sub-agent did. */
+  subagent?: boolean
+  /**
+   * tool and text rows — a sub-agent made this: the `toolUseId` of the call that started it. A row
+   * that has one is kept in that call's `children`, wherever in the timeline the call is.
+   */
+  parentToolUseId?: string
+  /** Sub-agent call only — everything that sub-agent did, in order (the same row kinds, nested). */
+  children?: SessionItem[]
+  /** Sub-agent call only — how many of the oldest `children` were dropped at the cap. */
+  childrenDropped?: number
   /** Consecutive entries sharing one are appended to a single row (token deltas). */
   streamId?: string
   /** user only — files sent with the message, as this window attached them (IST-7). */
@@ -73,6 +84,8 @@ export interface SentAttachment {
 export const MAX_ITEMS = 2000
 /** Entries kept from the start when the cap is hit: the opening prompt says what the session was for. */
 export const HEAD_ITEMS = 20
+/** Cap on what one sub-agent keeps of its own work; the oldest steps go first. */
+export const MAX_CHILD_ITEMS = 200
 /** Cap on a single expanded tool input/result. */
 const MAX_DETAIL_CHARS = 20_000
 
@@ -116,6 +129,20 @@ function toolHint(input: unknown): string {
   const first = Array.isArray(o.questions) ? (o.questions[0] as Record<string, unknown>) : null
   const q = first && typeof first.question === 'string' ? first.question : ''
   if (q.trim()) return q.length > 120 ? `${q.slice(0, 120)}…` : q
+  return ''
+}
+
+/** A sub-agent call's short label (`description`), else the first line of its task. */
+function subagentLabel(input: unknown): string {
+  const o = decodeEmbedded(input)
+  if (!isRecord(o)) return ''
+  for (const key of ['description', 'prompt']) {
+    const v = o[key]
+    if (typeof v === 'string' && v.trim()) {
+      const line = v.trim().split('\n')[0] ?? ''
+      return line.length > 120 ? `${line.slice(0, 120)}…` : line
+    }
+  }
   return ''
 }
 
@@ -178,13 +205,17 @@ export function normalizeEvent(ev: Record<string, unknown>): SessionItem[] {
     // summary line is built from the arguments — so they are read before the empty-text guard.
     if (channel === 'tool-call') {
       const detail = toolInputText(ev.input)
+      const subagent = ev.subagent === true
       return [
         {
           kind: 'tool',
           toolName: typeof ev.toolName === 'string' ? ev.toolName : 'tool',
           toolUseId: typeof ev.toolUseId === 'string' ? ev.toolUseId : undefined,
           ...(ev.source === 'host' ? { source: 'host' as const } : {}),
-          text: toolHint(ev.input),
+          ...(subagent ? { subagent: true } : {}),
+          ...(typeof ev.parentToolUseId === 'string' && ev.parentToolUseId ? { parentToolUseId: ev.parentToolUseId } : {}),
+          // A sub-agent is told apart by its short label; its task text is the row's body.
+          text: (subagent && subagentLabel(ev.input)) || toolHint(ev.input),
           // The app trims before sending; `…` is what a trim looks like everywhere else here.
           input: ev.truncated === true && detail ? `${detail}…` : detail,
           // The arguments as they came, for a screen that draws a call by them (an Edit as its
@@ -205,8 +236,9 @@ export function normalizeEvent(ev: Record<string, unknown>): SessionItem[] {
       ]
     }
     if (!text) return []
+    const parent = typeof ev.parentToolUseId === 'string' && ev.parentToolUseId ? { parentToolUseId: ev.parentToolUseId } : {}
     if (channel === 'thinking' || channel === 'reasoning' || channel === 'thought') {
-      return [{ kind: 'thinking', text, streamId }]
+      return [{ kind: 'thinking', text, streamId, ...parent }]
     }
     if (channel === 'user') return [{ kind: 'user', text, streamId }]
     // RLY-5-64. What the runner is doing, on its own channel as `이름 · 인자`: a row, never the
@@ -215,7 +247,7 @@ export function normalizeEvent(ev: Record<string, unknown>): SessionItem[] {
       const [toolName, hint] = text.split(' · ')
       return [{ kind: 'tool', toolName: toolName || 'tool', text: hint ?? '', streamId }]
     }
-    return [{ kind: 'assistant', text, streamId }]
+    return [{ kind: 'assistant', text, streamId, ...parent }]
   }
   // The app restarted mid-turn and cannot say what happened (`turn.unverified`). Said, not hidden.
   if (type === 'unverified') {
@@ -257,23 +289,79 @@ export function itemsOf(transcript: string): SessionItem[] {
 }
 
 /**
+ * `rows` with the tool row `toolUseId` replaced by `change(row)`, found newest-first among the rows
+ * and, inside each sub-agent row, among what it did (to any depth). Only the rows on the way to it
+ * are copied, so every other row keeps its identity. `null` when no such row exists.
+ */
+function changeTool(
+  rows: readonly SessionItem[],
+  toolUseId: string,
+  change: (row: SessionItem) => SessionItem,
+): SessionItem[] | null {
+  for (let i = rows.length - 1; i >= 0; i--) {
+    const row = rows[i]!
+    if (row.kind !== 'tool') continue
+    if (row.toolUseId === toolUseId) {
+      const next = rows.slice()
+      next[i] = change(row)
+      return next
+    }
+    const inner = row.children?.length ? changeTool(row.children, toolUseId, change) : null
+    if (inner) {
+      const next = rows.slice()
+      next[i] = { ...row, children: inner }
+      return next
+    }
+  }
+  return null
+}
+
+/** `children` with `it` added under the merge rules of the top level, and the cap applied. */
+function addChild(row: SessionItem, it: SessionItem, key: () => string): SessionItem {
+  const kids = row.children ?? []
+  const last = kids[kids.length - 1]
+  if (it.streamId && last && last.streamId === it.streamId && last.kind === it.kind) {
+    const grown = kids.slice()
+    grown[grown.length - 1] = { ...last, text: last.text + it.text }
+    return { ...row, children: grown }
+  }
+  let next = [...kids, it.key ? it : { ...it, key: key() }]
+  let dropped = row.childrenDropped
+  if (next.length > MAX_CHILD_ITEMS) {
+    const over = next.length - MAX_CHILD_ITEMS
+    next = next.slice(over)
+    dropped = (dropped ?? 0) + over
+  }
+  return { ...row, children: next, ...(dropped ? { childrenDropped: dropped } : {}) }
+}
+
+/**
  * `base` with `items` appended under the live merge rules: a tool result folds into its call row,
  * and a streamed message grows the row it belongs to. `key` gives each new row its key.
+ *
+ * What a sub-agent did goes into the `children` of the call that started it (`parentToolUseId`),
+ * wherever that call is — events of several sub-agents and of the main agent interleave, and a
+ * child can arrive in a later turn than its call, so neither adjacency nor the turn tells. A child
+ * whose call is not in the timeline (trimmed, or outside the window read) is a tool call that stays
+ * a row of its own, and a text that is dropped: without its call it has no place to be read.
  */
 export function fold(base: readonly SessionItem[], items: readonly SessionItem[], key: () => string): SessionItem[] {
-  const next = base.slice()
+  let next = base.slice()
   for (const it of items) {
     if (it.kind === 'toolResult' && it.toolUseId) {
-      let merged = false
-      for (let i = next.length - 1; i >= 0; i--) {
-        const c = next[i]
-        if (c && c.kind === 'tool' && c.toolUseId === it.toolUseId) {
-          next[i] = { ...c, result: it.text, resultOk: it.ok }
-          merged = true
-          break
-        }
+      const merged = changeTool(next, it.toolUseId, (c) => ({ ...c, result: it.text, resultOk: it.ok }))
+      if (merged) {
+        next = merged
+        continue
       }
-      if (merged) continue
+    }
+    if (it.parentToolUseId && (it.kind === 'tool' || it.kind === 'assistant' || it.kind === 'thinking')) {
+      const placed = changeTool(next, it.parentToolUseId, (parent) => addChild(parent, it, key))
+      if (placed) {
+        next = placed
+        continue
+      }
+      if (it.kind !== 'tool') continue
     }
     const last = next[next.length - 1]
     if (it.streamId && last && last.streamId === it.streamId && last.kind === it.kind) {
@@ -283,6 +371,18 @@ export function fold(base: readonly SessionItem[], items: readonly SessionItem[]
     next.push(it.key ? it : { ...it, key: key() })
   }
   return next
+}
+
+/** The tool row `toolUseId`, newest-first through the rows and what sub-agents did (any depth). */
+export function findTool(rows: readonly SessionItem[], toolUseId: string): SessionItem | undefined {
+  for (let i = rows.length - 1; i >= 0; i--) {
+    const row = rows[i]!
+    if (row.kind !== 'tool') continue
+    if (row.toolUseId === toolUseId) return row
+    const inner = row.children?.length ? findTool(row.children, toolUseId) : undefined
+    if (inner) return inner
+  }
+  return undefined
 }
 
 /** Drops from the middle, so the opening prompt survives alongside the newest activity. */

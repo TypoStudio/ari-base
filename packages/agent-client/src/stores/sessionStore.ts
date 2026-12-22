@@ -34,7 +34,7 @@ import { AgentTransportUnavailableError } from '../transport/index'
 import { AgentFeatureUnsupportedError } from '../relay/transportShared'
 import type { AgentTarget } from './targetStore'
 import { Store, withEntry, withMember } from './store'
-import { fold, HEAD_ITEMS, itemsOf, MAX_ITEMS, normalizeEvent, trimMiddle, type SentAttachment, type SessionItem } from './timeline'
+import { findTool, fold, HEAD_ITEMS, itemsOf, MAX_ITEMS, normalizeEvent, trimMiddle, type SentAttachment, type SessionItem } from './timeline'
 
 export { normalizeEvent, itemsOf, type SessionItem, type SentAttachment } from './timeline'
 
@@ -563,7 +563,8 @@ export class SessionStore extends Store<SessionState> {
 
   private toolFinished(sessionId: string, result: SessionItem): void {
     if (!this.toolListeners.size) return
-    const call = [...this.timelineOf(sessionId)].reverse().find((i) => i.kind === 'tool' && i.toolUseId === result.toolUseId)
+    // A call a sub-agent made is nested in its row's `children`; it is a tool the app answered all the same.
+    const call = result.toolUseId ? findTool(this.timelineOf(sessionId), result.toolUseId) : undefined
     if (!call) return
     const event: ToolFinished = {
       sessionId,
