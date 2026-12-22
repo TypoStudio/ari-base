@@ -64,7 +64,7 @@ pub(crate) struct LoopTurn<'a> {
     pub reads_written_calls: bool,
     /// The built-in model (`managed_http`) only: a step that ended in an output-limit cut, a
     /// repetition stop or the server failing to read the model's own tool call
-    /// ([`server_misread_the_reply`]) is asked once more, with a short platform note, before the
+    /// ([`server_misread_the_reply`]) is asked once more, with a short platform hint, before the
     /// turn fails — at most [`RETRIED_STEPS`] steps a turn, and nothing of the failed attempt run
     /// or kept.
     pub retries_failed_steps: bool,
@@ -234,7 +234,7 @@ pub(crate) async fn run_on(
             };
             let fixed = if with_pictures { pictured } else { fixed };
             let sent = match retrying {
-                Some(why) => with_note(sent, why.note()),
+                Some(why) => with_hint(sent, why.hint()),
                 None => sent,
             };
             let sent_bytes = fit::message_bytes(&sent);
@@ -801,8 +801,8 @@ enum Again {
 }
 
 impl Again {
-    /// The platform's note sent with the step asked again, and kept nowhere.
-    fn note(self) -> Option<&'static str> {
+    /// The platform's hint sent with the step asked again, and kept nowhere.
+    fn hint(self) -> Option<&'static str> {
         match self {
             Again::Cut => Some("(platform) Your last reply was cut off at the output limit, and nothing of it was kept or run. Do this step again in smaller pieces: fewer records per call and shorter text."),
             Again::Repeated => Some("(platform) Your last reply kept repeating itself and was stopped; nothing of it was kept or run. Do not repeat it: go on with the next step."),
@@ -813,17 +813,17 @@ impl Again {
     }
 }
 
-/// The request asked again, with the platform's note: added to the last message when that is the
+/// The request asked again, with the platform's hint: added to the last message when that is the
 /// person's (two user messages in a row break some chat templates), else as a message of its own.
 /// Only this request carries it — the history the turn goes on with does not.
-fn with_note(mut sent: Vec<Message>, note: Option<&str>) -> Vec<Message> {
-    let Some(note) = note else { return sent };
+fn with_hint(mut sent: Vec<Message>, hint: Option<&str>) -> Vec<Message> {
+    let Some(hint) = hint else { return sent };
     match sent.last_mut() {
         Some(Message::User(text)) => {
             text.push_str("\n\n");
-            text.push_str(note);
+            text.push_str(hint);
         }
-        _ => sent.push(Message::User(note.to_string())),
+        _ => sent.push(Message::User(hint.to_string())),
     }
     sent
 }
@@ -2156,16 +2156,16 @@ mod tests {
         script::text(dialect, &pieces)
     }
 
-    /// A request body as text, to look for the platform's note in it.
+    /// A request body as text, to look for the platform's hint in it.
     fn body_text(body: &Value) -> String {
         body.to_string()
     }
 
-    /// No message the turn keeps is the failed attempt's text or the platform's note.
+    /// No message the turn keeps is the failed attempt's text or the platform's hint.
     fn nothing_of_the_failed_attempt_kept(seen: &Seen, failed: &str) {
         for m in &seen.kept {
             match m {
-                Message::User(text) => assert!(!text.contains("(platform)"), "the note is kept nowhere: {:?}", seen.kept),
+                Message::User(text) => assert!(!text.contains("(platform)"), "the hint is kept nowhere: {:?}", seen.kept),
                 Message::Assistant { text, .. } => assert!(!text.contains(failed), "the failed attempt is kept: {:?}", seen.kept),
                 Message::ToolResults(_) => {}
             }
@@ -2173,10 +2173,10 @@ mod tests {
     }
 
     /// The built-in model's step cut by the output limit, text already shown, is asked once more
-    /// with a note to take smaller steps; the answer the second time ends the turn. What was shown
-    /// stays shown and is not kept; the note goes with that one request only.
+    /// with a hint to take smaller steps; the answer the second time ends the turn. What was shown
+    /// stays shown and is not kept; the hint goes with that one request only.
     #[tokio::test]
-    async fn the_built_in_models_cut_step_is_asked_again_with_a_note() {
+    async fn the_built_in_models_cut_step_is_asked_again_with_a_hint() {
         for dialect in ALL {
             let mut rig = self::rig().await;
             rig.retries_failed_steps = true;
@@ -2194,7 +2194,7 @@ mod tests {
             assert!(!body_text(&bodies[0]).contains("output limit"));
             assert!(body_text(&bodies[1]).contains("cut off at the output limit"), "{dialect:?}: {}", bodies[1]);
             assert!(!body_text(&bodies[1]).contains("Here is the start"), "{dialect:?}: the cut text is not sent back");
-            assert!(!body_text(&bodies[2]).contains("(platform)"), "{dialect:?}: the note goes with the step asked again only");
+            assert!(!body_text(&bodies[2]).contains("(platform)"), "{dialect:?}: the hint goes with the step asked again only");
         }
     }
 
@@ -2244,7 +2244,7 @@ mod tests {
     }
 
     /// llama.cpp failing to read the built-in model's own tool call — mid-stream ("Invalid diff")
-    /// or as a status ("nested more than 64 levels") — asks the step once more, without a note; a
+    /// or as a status ("nested more than 64 levels") — asks the step once more, without a hint; a
     /// refusal for anything else (a key) is never asked again.
     #[tokio::test]
     async fn the_built_in_models_misread_step_is_asked_again() {
@@ -2259,7 +2259,7 @@ mod tests {
             assert_eq!((rig.host.calls().len(), seen.text.as_str()), (1, "Done."), "{dialect:?}");
             let bodies = rig.bodies();
             assert_eq!(bodies.len(), 3, "{dialect:?}");
-            assert!(!body_text(&bodies[1]).contains("(platform)"), "{dialect:?}: a fresh sample, no note");
+            assert!(!body_text(&bodies[1]).contains("(platform)"), "{dialect:?}: a fresh sample, no hint");
         }
         let mut rig = self::rig().await;
         rig.retries_failed_steps = true;
