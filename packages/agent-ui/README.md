@@ -15,7 +15,8 @@ import '@ari/agent-ui/agent-ui.css' // once, after Astryx's CSS
 
 | Export | What it is |
 |---|---|
-| `AgentChatWindow` | One conversation: header bar, transcript, permission box, composer. `aboveComposer` puts something right above the message box; `folderLabel` shows a work folder in the bar without letting it be changed (`onPickFolder` and `onChooseFolder` make it a picker); the bar's pickers are always icons alone, the value in each one's tooltip and accessible name (`iconPickers` is deprecated and changes nothing); `onComposerGrow(extra)` says how many CSS px taller than at rest the message box is. |
+| `AgentChatWindow` | One conversation, laid out as Astryx's AI chat template: header bar, transcript (the person's bubbles on the right; each turn of the agent under one avatar — text, tool-call lists, how long it worked), permission box, composer, and a panel at its side for what the conversation made ("What the conversation made", below). `aboveComposer` puts something right above the message box; `folderLabel` shows a work folder in the bar without letting it be changed (`onPickFolder` and `onChooseFolder` make it a picker); the bar's pickers are always icons alone, the value in each one's tooltip and accessible name (`iconPickers` is deprecated and changes nothing); `onComposerGrow(extra)` says how many CSS px taller than at rest the message box is. |
+| `localDocuments(items)`, `isDocumentPath`, `newestArtifacts` | The default artifact finder — the Markdown and text files the agent wrote with a file tool — and its parts, for a host that adds its own. |
 | `SessionList` | The list of conversations, grouped by state (needs an answer · running · idle · ended). |
 | `PermissionBox`, `AccountSettings`, `TargetStatusChip`, `Toasts` | The approval box, the account and runner settings, the connection chip, notices. |
 | `AgentLineButton` | The way into the agent from a text: hovering a line tints it and shows a button in the text's left gutter, level with the line; selecting text shows the same button level with the selection's first row. `onAsk(line)` says what was pointed at (`AgentLine = { text, element, selected }`, `text` at most `MAX_QUOTE_CHARS`). Nothing is put into the text's DOM. The gutter is the host's — see below. |
@@ -36,6 +37,43 @@ const id = await agent.start({ conversationId, context, instructions }) // → t
 await agent.send(id, text)
 const view = useStoreSnapshot(useMemo(() => agent.conversation(id), [agent, id])) // { session, items, permissions } | null
 ```
+
+## What the conversation made
+
+Under the tool call that made something, the transcript draws a card; the card opens the thing in a
+panel beside the conversation (a drag handle between them), or over the whole window when the
+window has one column (under 768 px). A thing made while a turn runs opens by itself, beside the
+conversation only. `AgentMiniChat` takes the same two props.
+
+```tsx
+<AgentChatWindow
+  …
+  // Which rows made what. Default: localDocuments. `false`: no cards, no panel.
+  artifacts={findArtifacts}
+  // A local file (`artifact.path`) as it is now. Without it the panel shows what the tool call
+  // carried, and the app cuts a long argument, so a long document shows only its start.
+  onReadArtifact={(artifact) => readMyFile(artifact.path!)} // → { text, partial? }
+/>
+
+// A stable function (module scope or useCallback), from the rows to `ChatArtifact`s:
+const findArtifacts = (items: readonly TimelineItem[]): ChatArtifact[] => [
+  ...localDocuments(items), // .md, .markdown, .mdx, .txt written by a file tool
+  ...items.flatMap((it) =>
+    it.kind === 'tool' && it.name === 'make_report' && it.resultOk !== false && it.result !== undefined
+      ? [{ id: 'report', callKey: it.key, title: 'Report', label: 'Report', text: it.result }]
+      : [],
+  ),
+]
+```
+
+| `ChatArtifact` field | |
+|---|---|
+| `id` | The same id is the same thing; the panel shows the newest entry of the one that is open. |
+| `callKey` | The `key` of the tool row it came from: where its card goes. |
+| `title`, `label` | The name, and the kind ("Document" by default). |
+| `text`, `format`, `partial` | What to draw — Markdown (default) or plain `text` — and whether it is only the start. Markdown goes through `AgentMarkdown`: no raw HTML, links and images by the page's policy. |
+| `path` | A local file as the tool call named it; with `onReadArtifact` the panel reads it, again for each newer entry. A failed read says so and falls back to `text`. |
+| `render` | Draw the panel's body yourself. |
 
 ## Ask the agent from a line
 

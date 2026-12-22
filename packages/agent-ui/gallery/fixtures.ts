@@ -85,6 +85,29 @@ export function conversation(lang: Lang): TimelineItem[] {
   ]
 }
 
+/** The document the agent writes in `documentConversation`, whole — what a host's file read gives the panel. */
+export const documentText = (lang: Lang) =>
+  L(
+    lang,
+    '# Enter 키와 한글 입력\n\n## 개요\n\n로그인 화면에서 한글을 입력하고 Enter 를 누르면 마지막 글자가 두 번 들어갔습니다. 이 문서는 원인과 고친 방법, 확인한 경우를 적습니다.\n\n## 원인\n\n`submitOnEnter` 가 **IME 조합을 확정하는 Enter** 까지 제출로 받아들였습니다.\n\n1. 조합 중에 Enter 를 누르면 브라우저가 글자를 확정합니다\n2. 같은 키 입력이 `keydown` 으로도 옵니다\n3. 처리기가 그것을 제출로 보고, 확정된 글자가 한 번 더 들어갑니다\n\n## 고친 방법\n\n조합 중인 키 입력은 건너뜁니다. WebKit 은 `isComposing` 을 늦게 세우기도 해서 `keyCode === 229` 도 함께 봅니다.\n\n```ts\nif (e.isComposing || e.keyCode === 229) return\n```\n\n- **보이지 않게** — 조합이 끝난 다음 Enter 는 그대로 제출됩니다\n- **작게** — 처리기 한 줄만 바뀝니다\n\n## 확인한 경우\n\n| 경우 | 결과 |\n|---|---|\n| 조합 중 Enter | 무시 |\n| 조합 끝난 뒤 Enter | 제출 |\n| 영문 입력 뒤 Enter | 제출 |\n| Shift+Enter | 줄바꿈 |\n\n## 남은 일\n\n- Safari 16 에서 한 번 더 확인\n- 일본어 입력기로 같은 경우 확인\n',
+    '# The Enter key and Korean input\n\n## Overview\n\nOn the sign-in screen, typing Korean and pressing Enter doubled the last character. This document records the cause, the fix, and the cases checked.\n\n## Cause\n\n`submitOnEnter` treated **the Enter that commits an IME composition** as a submit.\n\n1. Pressing Enter while composing makes the browser commit the character\n2. The same key press also arrives as a `keydown`\n3. The handler takes it for a submit, and the committed character goes in once more\n\n## The fix\n\nA key press that is mid-composition is skipped. WebKit sometimes sets `isComposing` late, so `keyCode === 229` is checked too.\n\n```ts\nif (e.isComposing || e.keyCode === 229) return\n```\n\n- **Invisible** — the Enter after composition ends still submits\n- **Small** — one line of the handler changes\n\n## Cases checked\n\n| Case | Result |\n|---|---|\n| Enter while composing | ignored |\n| Enter after composing | submits |\n| Enter after Latin text | submits |\n| Shift+Enter | line break |\n\n## Left to do\n\n- Check once more on Safari 16\n- Check the same cases with a Japanese input method\n',
+  )
+
+/** A conversation in which the agent writes a document: the card under the call, and the panel beside the conversation. */
+export function documentConversation(lang: Lang): TimelineItem[] {
+  const doc = documentText(lang)
+  return [
+    ...conversation(lang).slice(0, -1),
+    { kind: 'user', key: 'u2', text: L(lang, '좋아요. 팀이 볼 수 있게 원인과 고친 방법을 짧은 문서로 정리해 주세요.', 'Good. Write the cause and the fix up as a short document for the team.') },
+    { kind: 'assistant', key: 'a2', text: L(lang, '방금 고친 내용을 바탕으로 문서를 쓰겠습니다.', 'I will write it from the change we just made.') },
+    { kind: 'tool', key: 'c5', name: 'Read', input: { file_path: 'docs/README.md' }, result: '# docs', resultOk: true, durationMs: 30 },
+    // As the app sends it: a long argument cut to its start.
+    { kind: 'tool', key: 'c6', name: 'Write', input: { file_path: 'docs/enter-key.md', content: doc.slice(0, 420) }, inputTruncated: true, result: 'File created.', resultOk: true, durationMs: 85 },
+    { kind: 'assistant', key: 'a3', text: L(lang, '원인, 고친 방법, 확인한 경우를 담은 문서를 만들었습니다. 아래 문서를 열어 확인해 주세요. 더 넣을 부분이 있을까요?', 'I drafted a document covering the cause, the fix and the cases checked. Open it below to review. Anything to add?') },
+    { kind: 'turnEnd', key: 'e2', outcome: 'completed', durationMs: 38_400 },
+  ]
+}
+
 /** A turn in progress: a running tool after streamed text. */
 export function streamingTail(text: string): TimelineItem[] {
   return [

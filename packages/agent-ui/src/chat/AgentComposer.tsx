@@ -1,7 +1,8 @@
-// The message box, in the shape of AgentLiveDialog.vue's composer: one flat card holding the
-// attachment chips, the text, and one bar — attach, the pickers, what the agent is doing, send.
-// The text field is Astryx's ChatComposerInput and the button its ChatSendButton, each used on its
-// own; the card and the bar are this package's.
+// The message box: Astryx's ChatComposer — the raised, rounded card of its AI chat template — with
+// this package's parts in its slots. Above the text, the attach button; under it, the pickers on the
+// left and, on the right, what the agent is doing and the send button. In a small window (`compact`)
+// the attach button joins the pickers and the row above is not drawn. The attachment chips sit over
+// the text, and a message from the host or a failed send is the card's status strip.
 //  - Enter sends, Shift+Enter breaks the line; an Enter that commits an IME composition (Korean,
 //    Japanese) never sends — Astryx's input guards it and so does `blockEnter` below.
 //  - A new line is always a line break (`<br>`), never a paragraph: the field reads its text back
@@ -11,8 +12,8 @@
 //  - The draft is cleared when the send starts and put back if it fails, so a failed send is retried
 //    by pressing Enter again (AgentLiveDialog behaviour).
 //  - Files come in by the attach button, paste or drop; the host uploads them and reports progress.
-import { useCallback, useEffect, useRef, useState, type ClipboardEvent, type DragEvent, type KeyboardEvent, type MouseEvent, type ReactNode } from 'react'
-import { ChatComposerInput, ChatSendButton, type ChatComposerInputHandle } from '@astryxdesign/core/Chat'
+import { useCallback, useEffect, useRef, useState, type ClipboardEvent, type DragEvent, type KeyboardEvent, type ReactNode } from 'react'
+import { ChatComposer, ChatComposerInput, ChatSendButton } from '@astryxdesign/core/Chat'
 import { IconButton } from '@astryxdesign/core/IconButton'
 import { Icon } from '@astryxdesign/core/Icon'
 import { useT } from '../i18n/I18n'
@@ -33,9 +34,9 @@ export interface AgentComposerProps extends Omit<ComposerState, 'draft' | 'sendi
   canAttach?: boolean
   onAddFiles?: (files: File[]) => void
   onRemoveAttachment?: (key: string) => void
-  /** In the bar, after the attach button: runner, model, effort, permission pickers. */
+  /** Under the text, at the start: runner, model, effort, permission pickers. */
   pickers?: ReactNode
-  /** In the bar, before the send button: what the agent is doing, elapsed time. */
+  /** Before the send button: what the agent is doing, elapsed time. */
   workIndicator?: ReactNode
   /** The text field is `extra` CSS px taller than at rest (its minimum height), as its text takes more lines. */
   onInputGrow?: (extra: number) => void
@@ -43,6 +44,8 @@ export interface AgentComposerProps extends Omit<ComposerState, 'draft' | 'sendi
   status?: { type: 'error' | 'warning'; message: string }
   /** How a rejected send's error is worded. */
   formatError?: (e: unknown) => string
+  /** `compact`: for a small window — less padding, and no row above the text. */
+  density?: 'compact' | 'balanced'
 }
 
 const isImeEnter = (e: KeyboardEvent) => e.nativeEvent.isComposing || e.keyCode === 229
@@ -66,7 +69,6 @@ export function AgentComposer(props: AgentComposerProps) {
   const [sending, setSending] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const fileInput = useRef<HTMLInputElement>(null)
-  const input = useRef<ChatComposerInputHandle>(null)
   const inputBox = useRef<HTMLDivElement>(null)
   const onInputGrow = useRef(props.onInputGrow)
   onInputGrow.current = props.onInputGrow
@@ -160,67 +162,75 @@ export function AgentComposer(props: AgentComposerProps) {
         },
       }
     : {}
-  // A click on the card's empty space goes to the text, as it would in one big field.
-  const focusText = (e: MouseEvent) => {
-    if ((e.target as HTMLElement).closest('button, a, input, [role="combobox"], [role="listbox"], [role="option"], [contenteditable="true"]')) return
-    input.current?.focus()
-  }
-
   const chips = props.attachments ?? []
   const status = error ? { type: 'error' as const, message: error } : props.status
 
+  const compact = props.density === 'compact'
+  const attach = props.canAttach ? (
+    <>
+      <IconButton label={t('chat.attach')} tooltip={t('chat.attach')} icon={<Icon icon={PlusIcon} />} size="sm" variant="ghost" isDisabled={!canPrompt} onClick={() => fileInput.current?.click()} />
+      <input
+        ref={fileInput}
+        type="file"
+        multiple
+        hidden
+        data-testid="attach-input"
+        // The file dialog's own click is not a click on the card's empty space.
+        onClick={(e) => e.stopPropagation()}
+        onChange={(e) => {
+          addFiles(e.currentTarget.files)
+          e.currentTarget.value = ''
+        }}
+      />
+    </>
+  ) : null
+
   return (
-    <div className="aui-composer-wrap">
-      <div className="aui-composer" data-drag-over={dragOver > 0 || undefined} data-disabled={!canPrompt || undefined} onPaste={onPaste} onClick={focusText} {...dropHandlers}>
-        {chips.length ? (
-          <div className="aui-chips" role="group" aria-label={t('chat.attachments')}>
-            {chips.map((c) => (
-              <AttachmentChip key={c.key} chip={c} onRemove={props.onRemoveAttachment} />
-            ))}
-          </div>
-        ) : null}
-        <ChatComposerInput
-          className="aui-composer-input"
-          ref={inputBox}
-          handleRef={input}
-          value={draft}
-          onChange={(v) => {
-            if (error) setError(null)
-            onDraftChange(v)
-          }}
-          onSubmit={submit}
-          onKeyDown={blockEnter}
-          placeholder={props.placeholder ?? t('chat.placeholder')}
-          isDisabled={!canPrompt}
-        />
-        <div className="aui-composer-bar">
-          {props.canAttach ? (
-            <>
-              <IconButton label={t('chat.attach')} tooltip={t('chat.attach')} icon={<Icon icon={PlusIcon} />} size="sm" variant="ghost" style={{ width: 'var(--size-element-sm)', height: 'var(--size-element-sm)' }} isDisabled={!canPrompt} onClick={() => fileInput.current?.click()} />
-              <input
-                ref={fileInput}
-                type="file"
-                multiple
-                hidden
-                data-testid="attach-input"
-                onChange={(e) => {
-                  addFiles(e.currentTarget.files)
-                  e.currentTarget.value = ''
-                }}
-              />
-            </>
+    <ChatComposer
+      className="aui-composer"
+      data-drag-over={dragOver > 0 || undefined}
+      density={compact ? 'compact' : 'balanced'}
+      value={draft}
+      onChange={onDraftChange}
+      onSubmit={submit}
+      isDisabled={!canPrompt}
+      onPaste={onPaste}
+      {...dropHandlers}
+      headerActions={compact ? undefined : attach}
+      input={
+        <>
+          {chips.length ? (
+            <div className="aui-chips" role="group" aria-label={t('chat.attachments')}>
+              {chips.map((c) => (
+                <AttachmentChip key={c.key} chip={c} onRemove={props.onRemoveAttachment} />
+              ))}
+            </div>
           ) : null}
+          <ChatComposerInput
+            className="aui-composer-input"
+            ref={inputBox}
+            value={draft}
+            onChange={(v) => {
+              if (error) setError(null)
+              onDraftChange(v)
+            }}
+            onSubmit={submit}
+            onKeyDown={blockEnter}
+            placeholder={props.placeholder ?? t('chat.placeholder')}
+            isDisabled={!canPrompt}
+          />
+        </>
+      }
+      footerActions={
+        <>
+          {compact ? attach : null}
           {props.pickers}
-          <span className="aui-workslot">{props.workIndicator}</span>
-          <ChatSendButton isStopShown={stopMode} isDisabled={!canSend} onSend={() => submit(draft)} onStop={props.onInterrupt} />
-        </div>
-      </div>
-      {status ? (
-        <div className="aui-composer-status" data-type={status.type} role={status.type === 'error' ? 'alert' : 'status'}>
-          {status.message}
-        </div>
-      ) : null}
-    </div>
+        </>
+      }
+      sendActions={<span className="aui-workslot">{props.workIndicator}</span>}
+      sendButton={<ChatSendButton isStopShown={stopMode} isDisabled={!canSend} onSend={() => submit(draft)} onStop={props.onInterrupt} />}
+      status={status}
+    />
   )
 }
 

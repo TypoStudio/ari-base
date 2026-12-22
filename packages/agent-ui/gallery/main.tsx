@@ -49,10 +49,59 @@ function setQuery(k: string, v: string) {
   history.replaceState(null, '', `${location.pathname}?${p}${location.hash}`)
 }
 
+/** `?solo=<name>`: one conversation window filling the page, for a screenshot beside the template. */
+function Solo({ name, lang }: { name: string; lang: Lang }) {
+  const noop = () => {}
+  const compact = name === 'chat-compact'
+  const items = name === 'chat' ? [...fx.conversation(lang), ...fx.streamingTail(T(lang, '테스트를 고치고 있습니다.', 'Fixing the test.'))] : fx.documentConversation(lang)
+  return (
+    <div style={{ height: '100dvh', display: 'flex', flexDirection: 'column' }}>
+      <AgentChatWindow
+        session={fx.chatSession(lang, name === 'chat' ? { status: 'running', turnStartedAt: fx.NOW - 74_000 } : {})}
+        items={items}
+        runners={fx.runners}
+        target={{ status: 'direct' }}
+        density={compact ? 'compact' : undefined}
+        showTitle={!compact}
+        canAttach
+        attachments={[]}
+        onAddFiles={noop}
+        onSend={noop}
+        onInterrupt={noop}
+        onEndSession={noop}
+        onPickRunner={noop}
+        onPickModel={noop}
+        onPickEffort={noop}
+        onPickMode={noop}
+        onReadArtifact={readDocument(lang)}
+      />
+    </div>
+  )
+}
+
+/** What the app's file read does for the gallery: the whole document, a moment later. */
+const readers = new Map<Lang, () => Promise<{ text: string }>>()
+function readDocument(lang: Lang) {
+  let read = readers.get(lang)
+  if (!read) readers.set(lang, (read = () => new Promise((r) => setTimeout(() => r({ text: fx.documentText(lang) }), 300))))
+  return read
+}
+
 function Gallery() {
   const [lang, setLang] = useState<Lang>(initialLang)
   const [mode, setMode] = useState<'light' | 'dark'>(initialMode)
   const [opened, setOpened] = useState<string | null>(null)
+  const solo = q.get('solo')
+  if (solo)
+    return (
+      <Theme theme={neutralTheme} mode={mode}>
+        <AgentUiI18nProvider lang={lang}>
+          <AgentLinkPolicyProvider value={{}}>
+            <Solo name={solo} lang={lang} />
+          </AgentLinkPolicyProvider>
+        </AgentUiI18nProvider>
+      </Theme>
+    )
   return (
     <Theme theme={neutralTheme} mode={mode}>
       <AgentUiI18nProvider lang={lang}>
@@ -253,6 +302,9 @@ function ChatSection({ lang }: { lang: Lang }) {
             onGrantMode={() => new Promise((r) => setTimeout(r, 400))}
             onResume={noop}
           />
+        </Frame>
+        <Frame label={T(lang, '만든 문서 — 카드를 누르면 옆에 열립니다 (좁으면 창 전체로)', 'A document it wrote — the card opens it at the side (over the window when narrow)')} testId="chat-document">
+          <AgentChatWindow session={fx.chatSession(lang)} items={fx.documentConversation(lang)} runners={fx.runners} target={{ status: 'direct' }} onSend={noop} onReadArtifact={readDocument(lang)} />
         </Frame>
         <Frame label={T(lang, '비어 있음 · 로그인 필요', 'Empty · sign-in required')} height={480} testId="chat-empty">
           <AgentChatWindow

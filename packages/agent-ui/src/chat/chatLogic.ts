@@ -155,40 +155,67 @@ export function formatToolInput(input: unknown, limit = 20_000): string {
   return out.length > limit ? `${out.slice(0, limit)}…` : out
 }
 
-/** Rows to draw: runs of two or more finished tool calls fold into one group row. */
-export type ChatRow =
-  | { type: 'item'; item: TimelineItem }
-  | { type: 'toolGroup'; key: string; calls: ToolItem[]; failed: number; breakdown: Array<[ToolKind, number]> }
+/**
+ * What the transcript draws. The person's message; the agent's turn — everything from the end of one
+ * message of theirs to the turn's end, under one avatar: its text, its thinking, each run of tool
+ * calls as one list, what went wrong, and how the turn ended; and a line that belongs to neither.
+ */
+export type AgentPart =
+  | { type: 'item'; item: Extract<TimelineItem, { kind: 'assistant' | 'thinking' | 'error' | 'denied' | 'unverified' }> }
+  | { type: 'tools'; key: string; calls: ToolItem[] }
 
-export const GROUP_MIN = 2
-const KIND_ORDER: ToolKind[] = ['edit', 'run', 'mcp', 'read', 'other']
+export type ChatBlock =
+  | { type: 'user'; key: string; item: Extract<TimelineItem, { kind: 'user' }> }
+  | { type: 'agent'; key: string; parts: AgentPart[]; end?: Extract<TimelineItem, { kind: 'turnEnd' }> }
+  | { type: 'line'; key: string; item: Extract<TimelineItem, { kind: 'notice' | 'elided' }> }
 
-export function buildRows(items: readonly TimelineItem[]): ChatRow[] {
-  const rows: ChatRow[] = []
-  let run: ToolItem[] = []
-  const flush = () => {
-    if (run.length >= GROUP_MIN) {
-      const counts = new Map<ToolKind, number>()
-      for (const c of run) counts.set(toolKindOf(c.name), (counts.get(toolKindOf(c.name)) ?? 0) + 1)
-      rows.push({
-        type: 'toolGroup',
-        key: `g:${run[0]!.key}`, // the first call's key, so the group keeps its key as the run grows
-        calls: run,
-        failed: run.filter((c) => c.resultOk === false).length,
-        breakdown: KIND_ORDER.filter((k) => counts.has(k)).map((k) => [k, counts.get(k)!]),
-      })
-    } else for (const c of run) rows.push({ type: 'item', item: c })
-    run = []
+export function buildBlocks(items: readonly TimelineItem[]): ChatBlock[] {
+  const blocks: ChatBlock[] = []
+  let open: Extract<ChatBlock, { type: 'agent' }> | null = null
+  // Keyed by its first row, so a turn keeps its key (and what is open in it) as it grows.
+  const turn = (key: string) => {
+    if (!open) {
+      open = { type: 'agent', key: `a:${key}`, parts: [] }
+      blocks.push(open)
+    }
+    return open
   }
   for (const it of items) {
-    if (it.kind === 'tool' && it.result !== undefined) run.push(it)
-    else {
-      flush()
-      rows.push({ type: 'item', item: it })
+    switch (it.kind) {
+      case 'user':
+        open = null
+        blocks.push({ type: 'user', key: it.key, item: it })
+        break
+      case 'notice':
+      case 'elided':
+        open = null
+        blocks.push({ type: 'line', key: it.key, item: it })
+        break
+      case 'turnEnd':
+        turn(it.key).end = it
+        open = null
+        break
+      case 'tool': {
+        const parts = turn(it.key).parts
+        const last = parts[parts.length - 1]
+        if (last?.type === 'tools') last.calls.push(it)
+        else parts.push({ type: 'tools', key: `g:${it.key}`, calls: [it] })
+        break
+      }
+      default:
+        turn(it.key).parts.push({ type: 'item', item: it })
     }
   }
-  flush()
-  return rows
+  return blocks
+}
+
+const KIND_ORDER: ToolKind[] = ['edit', 'run', 'mcp', 'read', 'other']
+
+/** A run of calls in numbers: how many of each kind, in a fixed order, and how many failed. */
+export function toolsSummary(calls: readonly ToolItem[]): { failed: number; breakdown: Array<[ToolKind, number]> } {
+  const counts = new Map<ToolKind, number>()
+  for (const c of calls) counts.set(toolKindOf(c.name), (counts.get(toolKindOf(c.name)) ?? 0) + 1)
+  return { failed: calls.filter((c) => c.resultOk === false).length, breakdown: KIND_ORDER.filter((k) => counts.has(k)).map((k) => [k, counts.get(k)!]) }
 }
 
 /** What the work bar says the agent is doing: the newest unfinished tool, or thinking. */

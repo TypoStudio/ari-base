@@ -15,6 +15,7 @@ export {
   FolderOpen as FolderOpenIcon, // choosing a folder
   Folders as FoldersIcon, // the work folder list
   File as FileIcon,
+  FileText as DocumentIcon, // a document the agent wrote (an artifact)
   MessageSquare as ChatIcon, // the conversation role
   MessagesSquare as ConversationsIcon,
   Hammer as WorkIcon, // the work role
