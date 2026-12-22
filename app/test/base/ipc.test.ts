@@ -255,7 +255,7 @@ it('cross-checks each screen API reference against its native window command gro
   }
   visit(file)
   for (const [screen, groups] of Object.entries({
-    Home: ['PICKER', 'STANDALONE_ENTRY'], Agent: ['AGENT_LOCAL', 'APP_NAV'], Settings: ['APP_WINDOWS', 'APP_NAV'],
+    Home: ['PICKER', 'STANDALONE_ENTRY'], Agent: ['AGENT_LOCAL', 'APP_NAV', 'SUBJECT_CHAT'], Settings: ['APP_WINDOWS', 'APP_NAV'],
     Logs: ['LOGS'], Confirm: ['CONFIRM'], Standalone: ['STANDALONE_PAGE'],
     Chat: ['AGENT_LOCAL', 'CHAT_WINDOW', 'SUBJECT_CHAT'], RunnerGuide: ['APP_NAV'], Guide: ['RUNNER_GUIDE', 'APP_NAV', 'LOCALMODEL_GUIDE'],
   })) {

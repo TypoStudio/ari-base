@@ -6,6 +6,8 @@
 // records) and the relay protocol events, with issue fields replaced by an opaque `context`
 // (protocol v2, design §5.2). See `.omc/reports/p5a-agent-ui.md` for the field-by-field mapping.
 
+import type { ReactNode } from 'react'
+
 // ── sessions ────────────────────────────────────────────────────────────────────────────────
 
 export type SessionStatus = 'starting' | 'idle' | 'running' | 'exited' | 'failed'
@@ -141,6 +143,39 @@ export type TimelineItem =
   /** The middle of a long transcript was dropped. */
   | { kind: 'elided'; key: string }
   | { kind: 'notice'; key: string; text: string }
+
+// ── artifacts ───────────────────────────────────────────────────────────────────────────────
+
+/**
+ * Something a conversation made that is worth reading beside it — a document the agent wrote. The
+ * conversation window finds them with a function over its rows (`AgentChatWindowProps.artifacts`),
+ * draws a card under the tool call that made each, and opens the one clicked in a panel at its side.
+ */
+export interface ChatArtifact {
+  /** The same id is the same thing; a later one in the conversation is its newer state, and the panel shows the newest. */
+  id: string
+  /** The `key` of the tool row it came from: the card is drawn under that row. */
+  callKey: string
+  title: string
+  /** What kind of thing it is, in the reader's language. Default: "Document". */
+  label?: string
+  /** How `text` is drawn. Default `markdown` (through the safe Markdown: no raw HTML, links and images by the page's policy). */
+  format?: 'markdown' | 'text'
+  /** What the panel draws when nothing reads the thing itself. */
+  text?: string
+  /** `text` is only the start. */
+  partial?: boolean
+  /** A local file, as the tool call named it. With `onReadArtifact` the panel asks for the file as it is now. */
+  path?: string
+  /** Draw the panel's body yourself; `text`, `format` and `onReadArtifact` are then not used. */
+  render?: () => ReactNode
+}
+
+/** What a read of an artifact gave: its text now, and whether that is only the start. */
+export interface ArtifactText {
+  text: string
+  partial?: boolean
+}
 
 export type AttachmentState = 'uploading' | 'ready' | 'failed'
 

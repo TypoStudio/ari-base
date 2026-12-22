@@ -177,6 +177,7 @@ export function createTauriApi(
       await ipc('open_chat_window', { chat, retarget })
     }, // New: the chat window; Rust checks every field and hands them to that window's page.
     subjectChat: (subject, update) => ipc('subject_chat', { subject, update: update ?? null }),
+    readConversationDocument: (conversationId, path) => ipc('conversation_document', { conversationId, path }),
     growChatWindow: (extra) => ipc('chat_window_grow', { extra }), // New: the chat window's own height; Rust bounds it.
     closeRunnerGuide: () => ipc('runner_guide_close'), // New: the runner guide window's; closes that window.
     // The guide window's (`agent_setup`): Rust probes again for `useFound`, never trusting the key's target.

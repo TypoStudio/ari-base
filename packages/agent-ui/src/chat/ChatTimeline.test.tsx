@@ -29,35 +29,68 @@ test('a single call is a row with its name, subject and state; its detail opens 
   const row = screen.getByRole('button', { name: /Bash/ })
   expect(row.textContent).toContain('yarn test')
   expect(row.textContent).toContain('1.2s')
-  expect(within(row).getByText('완료')).toBeTruthy()
+  expect(within(row).getByText('완료')).toBeTruthy() // said to a screen reader; the eye has the row's icon
   expect(row.getAttribute('aria-expanded')).toBe('false')
   expect(container.querySelector('.aui-tool-detail')).toBeNull()
   fireEvent.click(row)
   expect(row.getAttribute('aria-expanded')).toBe('true')
   const detail = container.querySelector('.aui-tool-detail')!
-  // Attached to its row: the next thing in the same block.
-  expect(row.nextElementSibling).toBe(detail)
+  // Attached to its row: right under it.
+  expect(row.nextElementSibling?.contains(detail)).toBe(true)
   expect(detail.textContent).toContain('command: yarn test')
   expect(detail.textContent).toContain('ok 12 tests')
   // A failed call and one still running say so.
   rerender(<ChatTimeline items={[{ ...call, resultOk: false }]} />)
-  expect(screen.getByText('실패')).toBeTruthy()
+  expect(screen.getByText('오류: ok 12 tests')).toBeTruthy()
   rerender(<ChatTimeline items={[{ ...call, result: undefined, resultOk: undefined }]} />)
   expect(screen.getByText('실행 중')).toBeTruthy()
 })
 
-test('two or more finished calls in a row fold into one row that opens into the calls', () => {
-  const calls: TimelineItem[] = [
+test('a run of calls is one list: folded under its newest call, and open, headed by what they were, when one failed', () => {
+  const ok: TimelineItem[] = [
     { kind: 'tool', key: 'a', name: 'Read', input: { file_path: 'a.ts' }, result: 'x', resultOk: true },
-    { kind: 'tool', key: 'b', name: 'Bash', input: { command: 'yarn test' }, result: 'boom', resultOk: false },
+    { kind: 'tool', key: 'b', name: 'Bash', input: { command: 'yarn test' }, result: 'ok', resultOk: true },
   ]
-  renderUi(<ChatTimeline items={calls} />)
-  const group = screen.getByRole('button', { name: /명령 1개 실행 · 1번 읽기·검색/ })
-  expect(within(group).getByText('1개 실패')).toBeTruthy()
-  expect(screen.queryByText('yarn test')).toBeNull()
-  fireEvent.click(group)
-  expect(screen.getByRole('button', { name: /Read/ })).toBeTruthy()
-  expect(screen.getByRole('button', { name: /Bash/ }).textContent).toContain('yarn test')
+  const { rerender } = renderUi(<ChatTimeline items={ok} />)
+  // Folded: the newest call and how many there are.
+  const folded = screen.getByRole('button', { name: /Bash.*yarn test.*2/ })
+  expect(folded.getAttribute('aria-expanded')).toBe('false')
+  fireEvent.click(folded)
+  const open = screen.getByRole('button', { name: /명령 1개 실행 · 1번 읽기·검색/ })
+  expect(open.getAttribute('aria-expanded')).toBe('true')
+  expect(screen.getByRole('button', { name: /Read/ }).textContent).toContain('a.ts')
+
+  // A failure is not left folded away, and the row says why.
+  rerender(<ChatTimeline items={[ok[0]!, { ...ok[1]!, key: 'c', result: 'boom\nmore', resultOk: false } as TimelineItem]} />)
+  const failed = screen.getByRole('button', { name: /명령 1개 실행 · 1번 읽기·검색 · 1개 실패/ })
+  expect(failed.getAttribute('aria-expanded')).toBe('true')
+  const row = screen.getByRole('button', { name: /Bash/ })
+  expect(row.textContent).toContain('boom')
+  expect(row.textContent).not.toContain('more')
+  expect(within(row).getByText('오류: boom')).toBeTruthy()
+  // The person can still fold it.
+  fireEvent.click(failed)
+  expect(screen.getByRole('button', { name: /Bash.*yarn test.*2/ }).getAttribute('aria-expanded')).toBe('false')
+})
+
+test('a turn is one message: the agent’s text, its calls and how it ended under one avatar', () => {
+  const items: TimelineItem[] = [
+    { kind: 'user', key: 'u', text: '고쳐 주세요' },
+    { kind: 'assistant', key: 'a1', text: '읽어 봅니다' },
+    { kind: 'tool', key: 't', name: 'Read', input: { file_path: 'a.ts' }, result: 'x', resultOk: true },
+    { kind: 'assistant', key: 'a2', text: '고쳤습니다' },
+    { kind: 'turnEnd', key: 'e', outcome: 'completed', durationMs: 4_230 },
+  ]
+  const { container } = renderUi(<ChatTimeline items={items} avatar={<span data-testid="who" />} />)
+  const messages = [...container.querySelectorAll('article')]
+  expect(messages).toHaveLength(2)
+  expect(screen.getAllByTestId('who')).toHaveLength(1)
+  const turn = messages[1]!
+  expect(turn.contains(screen.getByTestId('who'))).toBe(true)
+  expect(turn.textContent).toContain('읽어 봅니다')
+  expect(turn.textContent).toContain('고쳤습니다')
+  expect(within(turn).getByRole('button', { name: /Read/ })).toBeTruthy()
+  expect(turn.querySelector('.aui-turn-took')?.textContent).toBe('작업 시간 4.2초')
 })
 
 test('messages are bubbles without a sender name, thinking is labelled, and a turn ends with no line', () => {
@@ -95,7 +128,7 @@ test('where a turn ends, a small line says why it did not finish and how long it
     '이 턴은 실패했습니다',
   ])
   // Right under the answer it belongs to.
-  expect(container.querySelector('.aui-msg-row')?.nextElementSibling?.className).toBe('aui-turn-took')
+  expect(container.querySelector('.aui-msg-row')?.nextElementSibling?.classList.contains('aui-turn-took')).toBe(true)
 })
 
 test('a person’s message keeps every line break they typed and is drawn as Markdown', () => {

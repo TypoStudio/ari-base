@@ -118,6 +118,7 @@ pub const ALL: &[&str] = &[
     "open_chat_window",
     "chat_window_grow",
     "subject_chat",
+    "conversation_document",
     "runner_guide_close",
     "setup_status",
     "setup_use_found",
@@ -416,5 +417,6 @@ pub const LOGS: &[&str] = &["logs_recent", "logs_clear"];
 /// Legacy handlers retained for the native shell; no page is granted these commands.
 pub const UNEXPOSED: &[&str] = &["app_version", "connect_server", "server_to_prefill", "standalone_card_state", "runners_authenticate"];
 
-/// Feature conversation metadata, limited to bundled feature/agent/chat documents.
-pub const SUBJECT_CHAT: &[&str] = &["subject_chat"];
+/// Feature conversation metadata, and a document a conversation's agent wrote in its folder (for the
+/// panel beside the conversation), limited to bundled feature/agent/chat documents.
+pub const SUBJECT_CHAT: &[&str] = &["subject_chat", "conversation_document"];

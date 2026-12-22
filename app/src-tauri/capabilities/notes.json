@@ -8,6 +8,7 @@
   ],
   "permissions": [
     "allow-subject-chat",
+    "allow-conversation-document",
     "allow-notes-list",
     "allow-notes-get",
     "allow-notes-add",

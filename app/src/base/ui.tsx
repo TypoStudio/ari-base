@@ -36,6 +36,14 @@ const known: Record<string, [string, string]> = {
   runner_required: ['먼저 설정에서 에이전트를 연결하십시오.', 'Set up a runner in Settings first.'],
   not_found: ['찾을 수 없습니다. 목록을 새로 고치십시오.', 'It is no longer there. Refresh the list.'],
   unavailable: ['저장소를 열 수 없습니다.', 'Storage cannot open.'],
+  // A document read for the panel beside a conversation (`conversation_document`).
+  document_not_found: ['파일이 그 자리에 없습니다.', 'The file is not there.'],
+  document_outside_folder: ['이 대화의 작업 폴더 밖에 있는 파일입니다.', "The file is outside this conversation's work folder."],
+  not_a_document: ['Markdown 이나 텍스트 문서가 아닙니다.', 'It is not a Markdown or text document.'],
+  document_not_text: ['텍스트 파일이 아닙니다.', 'It is not a text file.'],
+  document_unreadable: ['파일을 읽을 수 없습니다.', 'The file cannot be read.'],
+  document_no_folder: ['이 대화의 작업 폴더를 지금 쓸 수 없습니다.', "This conversation's work folder cannot be used now."],
+  document_no_conversation: ['이 대화를 찾을 수 없습니다.', 'The conversation is not there.'],
   UNSUPPORTED: ['이 컴퓨터에서는 내장 모델을 쓸 수 없습니다.', 'The built-in model cannot run on this computer.'],
   UNKNOWN_MODEL: ['알 수 없는 모델입니다. 목록을 새로 고치십시오.', 'Unknown model. Refresh the list.'],
   TOO_LARGE: [

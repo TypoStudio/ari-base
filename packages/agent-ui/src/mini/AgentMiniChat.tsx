@@ -17,7 +17,7 @@ import { Icon } from '@astryxdesign/core/Icon'
 import { IconButton } from '@astryxdesign/core/IconButton'
 import { useStoreSnapshot } from '../adapter/hooks'
 import type { AgentSide } from '../agentSide/agentSide'
-import { AgentChatWindow } from '../chat/AgentChatWindow'
+import { AgentChatWindow, type AgentChatWindowProps } from '../chat/AgentChatWindow'
 import { useT } from '../i18n/I18n'
 import type { AttachmentChipView, ConversationContext, WorkspaceFolderView } from '../types'
 
@@ -57,6 +57,10 @@ export interface AgentMiniChatProps {
   onGrow?: (extra: number) => void
   onChangeFolder?: (choice: 'choose' | 'default') => void
   folderChanging?: boolean
+  /** What the conversation made, as `AgentChatWindowProps.artifacts`: a card under the call, opened over this window. */
+  artifacts?: AgentChatWindowProps['artifacts']
+  /** Reads an artifact that names a local file, as `AgentChatWindowProps.onReadArtifact`. */
+  onReadArtifact?: AgentChatWindowProps['onReadArtifact']
 }
 
 /** The most the small chat asks its window to grow by: two lines of the message box (22 px each). */
@@ -87,7 +91,7 @@ interface Held {
   file: File
 }
 
-export function AgentMiniChat({ agent, topic, formatError, onGrow, onChangeFolder, folderChanging }: AgentMiniChatProps) {
+export function AgentMiniChat({ agent, topic, formatError, onGrow, onChangeFolder, folderChanging, artifacts, onReadArtifact }: AgentMiniChatProps) {
   const t = useT()
   const sessions = useStoreSnapshot(agent.sessions)
   const runners = useStoreSnapshot(agent.runners)
@@ -292,6 +296,8 @@ export function AgentMiniChat({ agent, topic, formatError, onGrow, onChangeFolde
           onDraft={setDraft}
           onSend={send}
           formatError={formatError}
+          artifacts={artifacts}
+          onReadArtifact={onReadArtifact}
           aboveComposer={pointed}
           folderLabel={folderLabel}
           folderId={topic.workspaceId}
@@ -344,6 +350,8 @@ function MiniConversation({
   onDraft,
   onSend,
   formatError,
+  artifacts,
+  onReadArtifact,
   aboveComposer,
   folderLabel,
   folderId,
@@ -363,6 +371,8 @@ function MiniConversation({
   onDraft: (text: string) => void
   onSend: (text: string) => Promise<void>
   formatError?: (e: unknown) => string
+  artifacts?: AgentChatWindowProps['artifacts']
+  onReadArtifact?: AgentChatWindowProps['onReadArtifact']
   aboveComposer: ReactNode
   folderLabel?: string
   folderId?: string
@@ -419,6 +429,8 @@ function MiniConversation({
       onReconnect={() => agent.reconnect()}
       onRespondPermission={(request, option, answers) => agent.respond(id, request, option, answers)}
       formatError={formatError}
+      artifacts={artifacts}
+      onReadArtifact={onReadArtifact}
     />
   )
 }

@@ -2,19 +2,34 @@ import { describe, expect, test } from 'vitest'
 import type { Translate } from '../i18n/I18n'
 import type { TimelineItem } from '../types'
 import { suggestedMode } from './AgentChatWindow'
-import { answerTime, buildRows, compactTokens, contextLevel, effortLevelsFor, elapsed, formatToolInput, HTTP_PERMISSION_MODES, lastActivity, PERMISSION_MODES, permissionModesFor, toolSubject } from './chatLogic'
+import { answerTime, buildBlocks, toolsSummary, type ChatBlock, compactTokens, contextLevel, effortLevelsFor, elapsed, formatToolInput, HTTP_PERMISSION_MODES, lastActivity, PERMISSION_MODES, permissionModesFor, toolSubject } from './chatLogic'
 
 const tool = (key: string, name: string, done = true, ok = true): TimelineItem => ({ kind: 'tool', key, name, input: {}, ...(done ? { result: 'r', resultOk: ok } : {}) })
 
-describe('buildRows', () => {
-  test('two or more finished calls in a row fold into one group keyed by the first call', () => {
-    const rows = buildRows([tool('a', 'Read'), tool('b', 'Edit'), tool('c', 'Bash', true, false), { kind: 'assistant', key: 't', text: 'x' }, tool('d', 'Read')])
-    expect(rows[0]).toMatchObject({ type: 'toolGroup', key: 'g:a', failed: 1, breakdown: [['edit', 1], ['run', 1], ['read', 1]] })
-    expect(rows.slice(1).map((r) => (r.type === 'item' ? r.item.key : r.key))).toEqual(['t', 'd'])
+describe('buildBlocks', () => {
+  test('everything the agent does between two messages of the person is one turn, keyed by its first row', () => {
+    const blocks = buildBlocks([
+      { kind: 'user', key: 'u1', text: 'q' },
+      { kind: 'thinking', key: 'th', text: '…' },
+      tool('a', 'Read'),
+      tool('b', 'Bash', false),
+      { kind: 'assistant', key: 't', text: 'x' },
+      tool('d', 'Read'),
+      { kind: 'turnEnd', key: 'e', outcome: 'completed', durationMs: 10 },
+      { kind: 'user', key: 'u2', text: 'q2' },
+    ])
+    expect(blocks.map((b) => `${b.type}:${b.key}`)).toEqual(['user:u1', 'agent:a:th', 'user:u2'])
+    const turn = blocks[1] as Extract<ChatBlock, { type: 'agent' }>
+    // A run of calls is one list, running ones included, keyed by its first call.
+    expect(turn.parts.map((p) => (p.type === 'tools' ? `${p.key}=${p.calls.map((c) => c.key).join('')}` : p.item.key))).toEqual(['th', 'g:a=ab', 't', 'g:d=d'])
+    expect(turn.end?.key).toBe('e')
   })
-  test('a running call breaks the run and shows on its own', () => {
-    const rows = buildRows([tool('a', 'Read'), tool('b', 'Bash', false), tool('c', 'Read')])
-    expect(rows.map((r) => r.type)).toEqual(['item', 'item', 'item'])
+  test('a turn that ended with nothing said is a turn of its own, and a notice stands between turns', () => {
+    const blocks = buildBlocks([{ kind: 'turnEnd', key: 'e1', outcome: 'interrupted' }, { kind: 'notice', key: 'n', text: 'x' }, { kind: 'assistant', key: 't', text: 'y' }])
+    expect(blocks.map((b) => `${b.type}:${b.key}`)).toEqual(['agent:a:e1', 'line:n', 'agent:a:t'])
+  })
+  test('a run of calls in numbers', () => {
+    expect(toolsSummary([tool('a', 'Read'), tool('b', 'Edit'), tool('c', 'Bash', true, false)] as never)).toEqual({ failed: 1, breakdown: [['edit', 1], ['run', 1], ['read', 1]] })
   })
 })
 

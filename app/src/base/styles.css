@@ -46,7 +46,7 @@ code,
 .aui-perm-section,
 .aui-perm-error,
 .aui-notice-text,
-.aui-composer-status,
+.aui-artifact-body,
 .aui-toast-text,
 .astryx-markdown,
 .astryx-code-block,
@@ -60,11 +60,6 @@ code,
 :is(.aui-timeline, .aui-perm-section, .aui-notice, .astryx-code-block, .astryx-banner) button {
   -webkit-user-select: none;
   user-select: none;
-}
-/* A tool row is a button when it has detail to open; the command or path in it is content all the same. */
-.aui-timeline button :is(.aui-tool-name, .aui-tool-hint) {
-  -webkit-user-select: text;
-  user-select: text;
 }
 button,
 input {

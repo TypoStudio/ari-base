@@ -1127,6 +1127,18 @@ mod tests {
     }
 }
 
+/// A document a conversation's agent wrote, as it is on this computer now, for the panel beside
+/// the conversation: a Markdown or text file inside the folder that conversation works in, and
+/// nothing else (`toolhost::folder::conversation_document`). For the bundled conversation and
+/// feature windows only (the gate), and only for the app's own conversations.
+#[tauri::command]
+pub async fn conversation_document(app: AppHandle, conversation_id: String, path: String) -> Result<crate::runtime::toolhost::folder::Document, String> {
+    let runtime = app.try_state::<crate::runtime::SharedRuntime>().ok_or("unavailable")?;
+    crate::runtime::toolhost::folder::conversation_document(runtime.inner().as_ref(), crate::runtime::origins::BUNDLED_ORIGIN, &conversation_id, &path)
+        .await
+        .map_err(str::to_string)
+}
+
 /// Feature metadata bridge for the bundled conversation and feature windows only.
 #[tauri::command]
 pub fn subject_chat(app: AppHandle, subject: feature::SubjectRef, update: Option<feature::SubjectChatChange>) -> Result<feature::SubjectChat,String> {

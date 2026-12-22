@@ -262,6 +262,15 @@ export interface AppApi {
   openChat(chat: MiniChatTopic, retarget?: boolean): Promise<void>
   subjectChat(subject: { kind: string; id: string }, update?: { expectedChatId?: string; chatId: string; workspaceKey: string }): Promise<SubjectChat>
   /**
+   * A document a conversation's agent wrote, as it is on this computer now — what the panel beside
+   * a conversation shows (`AgentChatWindow`'s `onReadArtifact`). `path` as the tool call named it,
+   * relative to the conversation's folder or absolute inside it. Markdown and text files only, in
+   * that folder only; `partial` when the file is longer than the app gives (1 MiB). Refused with a
+   * code: `document_not_found`, `document_outside_folder`, `not_a_document`, `document_not_text`,
+   * `document_no_folder`, `document_no_conversation`.
+   */
+  readConversationDocument(conversationId: string, path: string): Promise<{ text: string; partial: boolean }>
+  /**
    * The chat window's page: its message box takes `extra` CSS px more than at rest (0 to 44, two
    * lines), and the window is to be that much taller than the page has made it so far. The app
    * bounds it to the screen and the window's minimum height.

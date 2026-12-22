@@ -1,11 +1,12 @@
-// The conversation, laid out as AgentLiveDialog.vue is: a header bar (title, status pill, chips,
-// labelled buttons), the transcript on its own ground, and a footer holding what blocks or explains
-// (offline, sign-in, ended, denied tools), the pending approvals, and the composer with attachments
-// and runner / model / effort / permission pickers. Without the Vue dialog's issue header, issue side
-// panel, comments and plugin panel.
+// The conversation, laid out as Astryx's AI chat template is: the transcript in one column on the
+// window's surface, the composer docked under it, and, when something the conversation made is open,
+// a panel at its side (`artifact/ArtifactPanel`). What the template has no place for is kept from
+// AgentLiveDialog.vue: a header bar (title, status pill, chips, labelled buttons), and above the
+// composer what blocks or explains (offline, sign-in, ended, denied tools) and the pending approvals.
 //
-// Scrolling: our StickToBottom is the only follower, on the transcript's own scroller.
-import { useCallback, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react'
+// Not Astryx's ChatLayout: it follows the stream by itself, and our StickToBottom is the only
+// follower here, on the transcript's own scroller (older history is prepended under it).
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { Activity, Aperture, Atom, Blocks, BrainCircuit, Circle, CircleDot, ClipboardList, Diamond, Flame, FolderCheck, FolderClock, FolderClosed, FolderCog, FolderHeart, FolderInput, FolderKanban, FolderKey, FolderLock, FolderOpen, FolderSearch, FolderSymlink, FolderSync, FolderTree, FolderX, Gem, Hexagon, Leaf, Lightbulb, Moon, Orbit, Pencil, ShieldAlert, ShieldCheck, ShieldOff, Sparkle, Star, Sun, Triangle, Zap } from 'lucide-react'
 import { Badge } from '@astryxdesign/core/Badge'
 import { Button } from '@astryxdesign/core/Button'
@@ -20,7 +21,9 @@ import { SMALL, SMALL_DANGER } from '../buttonStyle'
 import { BotIcon, CompactIcon, EffortIcon, FolderIcon, OlderIcon, PowerIcon, RefreshIcon, ResumeIcon, ShieldIcon, SignInIcon, SparkIcon } from '../icons'
 import { PermissionBox } from '../permission/PermissionBox'
 import { TargetStatusChip, isOffline } from '../status/TargetStatusChip'
-import type { AttachmentChipView, ChatSessionView, PermissionRequestView, RunnerOption, TargetMetricsView, TargetStatus, TimelineItem } from '../types'
+import { ArtifactDialog, ArtifactPanel, useArtifactText } from '../artifact/ArtifactPanel'
+import { localDocuments } from '../artifact/localDocuments'
+import type { ArtifactText, AttachmentChipView, ChatArtifact, ChatSessionView, PermissionRequestView, RunnerOption, TargetMetricsView, TargetStatus, TimelineItem } from '../types'
 import { AgentComposer } from './AgentComposer'
 import { ChatTimeline } from './ChatTimeline'
 import { canPromptSession, compactTokens, contextLevel, effortLevelsFor, elapsed, isAlive, lastActivity, PERMISSION_MODES, permissionModesFor } from './chatLogic'
@@ -64,6 +67,18 @@ export interface AgentChatWindowProps {
   iconPickers?: boolean
   /** The message box is `extra` CSS px taller than at rest, for the lines of its text. */
   onComposerGrow?: (extra: number) => void
+  /**
+   * What the conversation made, for the cards in the transcript and the panel at its side: a
+   * function from the rows to the artifacts, each naming the tool row it came from. Default
+   * `localDocuments` — the Markdown and text files the agent wrote with a file tool. `false`: no
+   * cards and no panel. Give a stable function (not one made on every render).
+   */
+  artifacts?: false | ((items: readonly TimelineItem[]) => ChatArtifact[])
+  /**
+   * Reads an artifact that names a local file (`path`) as the file is now. Without it the panel shows
+   * what the tool call carried, which the app cuts when long.
+   */
+  onReadArtifact?: (artifact: ChatArtifact) => Promise<ArtifactText>
 
   onSend: (text: string) => Promise<void> | void
   onInterrupt?: () => void
@@ -87,6 +102,8 @@ export interface AgentChatWindowProps {
 }
 
 const NEAR_TOP_PX = 120
+/** Under this width there is one column: an artifact opens over the window instead of beside the conversation. Also in agent-ui.css. */
+const ONE_COLUMN_MAX_PX = 767
 
 export function AgentChatWindow(props: AgentChatWindowProps) {
   const t = useT()
@@ -150,6 +167,28 @@ export function AgentChatWindow(props: AgentChatWindowProps) {
     .slice(ackIndex < 0 && ack.after !== null ? items.length : ackIndex + 1)
     .filter((i): i is Extract<TimelineItem, { kind: 'denied' }> => i.kind === 'denied')
 
+  // What the conversation made. The panel shows the newest state of the one that is open, and opens
+  // by itself for one made while the person watches — a turn running, two columns of room — never for
+  // what was already there, or for another conversation's.
+  const rootRef = useRef<HTMLDivElement>(null)
+  const findArtifacts = props.artifacts === false ? null : (props.artifacts ?? localDocuments)
+  const artifacts = useMemo(() => (findArtifacts ? findArtifacts(items) : []), [findArtifacts, items])
+  const [opened, setOpened] = useState<{ sid: string; id: string; over: boolean } | null>(null)
+  const twoColumns = () => (rootRef.current?.offsetWidth ?? Infinity) > ONE_COLUMN_MAX_PX
+  const openArtifact = useCallback((a: ChatArtifact) => setOpened({ sid: session.id, id: a.id, over: !twoColumns() }), [session.id])
+  const seen = useRef<{ sid: string; keys: Set<string> } | null>(null)
+  useEffect(() => {
+    const keys = new Set(artifacts.map((a) => a.callKey))
+    const before = seen.current?.sid === session.id ? seen.current.keys : null
+    seen.current = { sid: session.id, keys }
+    if (!before || !running) return
+    const fresh = artifacts.filter((a) => !before.has(a.callKey))
+    if (fresh.length && twoColumns()) setOpened({ sid: session.id, id: fresh[fresh.length - 1]!.id, over: false })
+  }, [artifacts, session.id, running])
+  const shown = opened?.sid === session.id ? artifacts.filter((a) => a.id === opened.id).pop() : undefined
+  const artifactView = useArtifactText(shown, props.onReadArtifact, props.formatError)
+  const closeArtifact = () => setOpened(null)
+
   const activity = lastActivity(items)
 
   // What blocks or explains sits in the footer, above the composer: the newest thing asked of the
@@ -208,78 +247,108 @@ export function AgentChatWindow(props: AgentChatWindowProps) {
       </span>
     ) : null
 
+  const compact = props.density === 'compact'
+  // Beside each of the agent's turns: whose agent it is. A small window has no room for it. The same
+  // element from render to render, so the transcript is not drawn again for a tick of the clock.
+  const runner = (props.runners ?? []).find((r) => r.id === session.runnerId)
+  const avatar = useMemo(
+    () =>
+      compact ? undefined : (
+        <span className="aui-avatar" aria-hidden="true">
+          {runnerIcon(runner)}
+        </span>
+      ),
+    [compact, runner?.kind, runner?.provider],
+  )
+
   return (
-    <div className="aui-chat" data-testid="agent-chat" data-density={props.density} data-draft={props.isDraft || undefined}>
-      <ChatHead {...props} showTitle={props.showTitle ?? true} />
-      <div className="aui-chat-frame">
-        <div className="aui-chat-scroller" ref={scrollerRef} onScroll={onScroll} data-testid="chat-scroller">
-          {session.olderHistory === 'loading' ? (
-            <div className="aui-older">
-              <span className="aui-float-pill">
-                <Spinner size="sm" /> {t('chat.loadingOlder')}
-              </span>
-            </div>
-          ) : session.olderHistory === true && props.onLoadOlder ? (
-            <div className="aui-older">
-              <button type="button" className="aui-float-pill" onClick={loadOlder}>
-                <Icon icon={OlderIcon} size="xsm" color="inherit" />
-                {t('chat.loadOlder')}
+    <div className="aui-chat" ref={rootRef} data-testid="agent-chat" data-density={props.density} data-draft={props.isDraft || undefined}>
+      <div className="aui-chat-main">
+        <ChatHead {...props} showTitle={props.showTitle ?? true} />
+        <div className="aui-chat-frame">
+          <div className="aui-chat-scroller" ref={scrollerRef} onScroll={onScroll} data-testid="chat-scroller">
+            {session.olderHistory === 'loading' ? (
+              <div className="aui-older">
+                <span className="aui-float-pill">
+                  <Spinner size="sm" /> {t('chat.loadingOlder')}
+                </span>
+              </div>
+            ) : session.olderHistory === true && props.onLoadOlder ? (
+              <div className="aui-older">
+                <button type="button" className="aui-float-pill" onClick={loadOlder}>
+                  <Icon icon={OlderIcon} size="xsm" color="inherit" />
+                  {t('chat.loadOlder')}
+                </button>
+              </div>
+            ) : null}
+            {items.length ? (
+              <ChatTimeline
+                items={items}
+                density={compact ? 'compact' : 'spacious'}
+                avatar={avatar}
+                artifacts={artifacts}
+                onOpenArtifact={openArtifact}
+                onResumeUnverified={session.resumable ? () => void props.onResume?.() : undefined}
+              />
+            ) : (
+              <div className="aui-empty">
+                <span className="aui-empty-art" aria-hidden="true">
+                  <Icon icon={BotIcon} size="lg" color="inherit" />
+                </span>
+                {props.emptyState ?? (
+                  <>
+                    <span className="aui-empty-title">{t('chat.emptyTitle')}</span>
+                    {t('chat.emptyHint')}
+                  </>
+                )}
+              </div>
+            )}
+            {running && !blocked ? (
+              <div className="aui-pulse-row" aria-hidden>
+                <div className="aui-pulse" />
+              </div>
+            ) : null}
+          </div>
+          {!attached ? (
+            <div className="aui-jump">
+              <button type="button" className="aui-float-pill" onClick={jumpToBottom}>
+                <Icon icon="arrowDown" size="xsm" color="inherit" />
+                {t('chat.jumpToLatest')}
               </button>
             </div>
           ) : null}
-          {items.length ? (
-            <ChatTimeline items={items} onResumeUnverified={session.resumable ? () => void props.onResume?.() : undefined} />
-          ) : (
-            <div className="aui-empty">
-              <span className="aui-empty-art" aria-hidden="true">
-                <Icon icon={BotIcon} size="lg" color="inherit" />
-              </span>
-              {props.emptyState ?? (
-                <>
-                  <span className="aui-empty-title">{t('chat.emptyTitle')}</span>
-                  {t('chat.emptyHint')}
-                </>
-              )}
-            </div>
-          )}
-          {running && !blocked ? <div className="aui-pulse" aria-hidden /> : null}
         </div>
-        {!attached ? (
-          <div className="aui-jump">
-            <button type="button" className="aui-float-pill" onClick={jumpToBottom}>
-              <Icon icon="arrowDown" size="xsm" color="inherit" />
-              {t('chat.jumpToLatest')}
-            </button>
-          </div>
-        ) : null}
+        <div className="aui-foot">
+          {blockers.length ? (
+            <div className="aui-foot-blockers" data-testid="chat-blockers">
+              {blockers}
+            </div>
+          ) : null}
+          {props.aboveComposer}
+          <AgentComposer
+            key={session.id}
+            draft={draft}
+            onDraftChange={setDraft}
+            onSend={props.onSend}
+            onInterrupt={props.onInterrupt}
+            canPrompt={canPrompt}
+            offline={offline}
+            running={running}
+            placeholder={running ? t('chat.placeholderRunning') : undefined}
+            attachments={props.attachments}
+            canAttach={props.canAttach}
+            onAddFiles={props.onAddFiles}
+            onRemoveAttachment={props.onRemoveAttachment}
+            pickers={<Pickers {...props} canPrompt={canPrompt} />}
+            workIndicator={workBar}
+            onInputGrow={props.onComposerGrow}
+            formatError={props.formatError}
+            density={compact ? 'compact' : 'balanced'}
+          />
+        </div>
       </div>
-      <div className="aui-foot">
-        {blockers.length ? (
-          <div className="aui-foot-blockers" data-testid="chat-blockers">
-            {blockers}
-          </div>
-        ) : null}
-        {props.aboveComposer}
-        <AgentComposer
-          key={session.id}
-          draft={draft}
-          onDraftChange={setDraft}
-          onSend={props.onSend}
-          onInterrupt={props.onInterrupt}
-          canPrompt={canPrompt}
-          offline={offline}
-          running={running}
-          placeholder={running ? t('chat.placeholderRunning') : undefined}
-          attachments={props.attachments}
-          canAttach={props.canAttach}
-          onAddFiles={props.onAddFiles}
-          onRemoveAttachment={props.onRemoveAttachment}
-          pickers={<Pickers {...props} canPrompt={canPrompt} />}
-          workIndicator={workBar}
-          onInputGrow={props.onComposerGrow}
-          formatError={props.formatError}
-        />
-      </div>
+      {shown && !opened!.over ? <ArtifactPanel artifact={shown} view={artifactView} onClose={closeArtifact} /> : null}
+      {shown && opened!.over ? <ArtifactDialog artifact={shown} view={artifactView} onClose={closeArtifact} /> : null}
     </div>
   )
 }
@@ -433,7 +502,8 @@ function Pickers(props: AgentChatWindowProps & { canPrompt: boolean }) {
   const modeChoices = choicesWithIcons(modes, ShieldIcon).map((o) => modeIcons[o.value] ? { ...o, icon: <Icon icon={modeIcons[o.value]!} size="sm" /> } : o)
   const canSetModel = canPrompt && (isDraft || protocol === 'stream-json' || !protocol) && !!props.onPickModel
   return (
-    <div className="aui-pickers">
+    // A menu opens in a portal, and its clicks still bubble here: they are not clicks on the composer's empty space.
+    <div className="aui-pickers" onClick={(e) => e.stopPropagation()}>
       {runnerChoices.length > 1 && props.onPickRunner ? (
         <ChipPicker label={t('chat.runner')} value={session.runnerId} options={runnerChoices} onChange={props.onPickRunner} isDisabled={!canPrompt} />
       ) : runner ? (
