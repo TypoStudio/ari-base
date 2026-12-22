@@ -768,5 +768,8 @@ async fn the_proxy_and_the_loop_refuse_the_same_calls_for_the_same_reasons() {
         .collect();
     assert!(host.calls().is_empty());
     assert!(harness.ctx.ui_script().requests().is_empty(), "nothing was asked");
+    // The loop offers one tool of its own after the host's (`run_subagent`), so its list of the
+    // tools that exist names that one too; the reasons are otherwise word for word the proxy's.
+    let proxied: Vec<String> = proxied.iter().map(|text| text.replace("The tools are: add_item.", "The tools are: add_item, run_subagent.")).collect();
     assert_eq!(looped, proxied, "the two paths gave different reasons");
 }

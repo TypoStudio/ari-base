@@ -118,6 +118,10 @@ pub struct ToolCallShown {
     pub name: String,
     pub input: serde_json::Value,
     pub input_truncated: bool,
+    /// The call that started the sub-agent which made this call; `None` for the main agent's own.
+    pub parent: Option<String>,
+    /// This call starts a sub-agent (the tool loop's `run_subagent`).
+    pub subagent: bool,
 }
 
 /// Where a turn's output goes while it runs: the conversation's events. Each call is also the
@@ -125,6 +129,12 @@ pub struct ToolCallShown {
 pub trait TurnOutput: Send + Sync {
     /// Text of the answer, as it arrives.
     fn delta(&self, text: &str);
+    /// Text a sub-agent wrote, under the call that started it (`parent`). Not the answer: an
+    /// output that keeps only the answer takes it as a sign of life.
+    fn subagent_delta(&self, parent: &str, text: &str) {
+        let _ = (parent, text);
+        self.alive();
+    }
     /// A tool call the loop is about to put to the gate.
     fn tool_call(&self, call: &ToolCallShown);
     /// What it answered.
@@ -620,24 +630,11 @@ impl TurnOutput for Recorder<'_> {
     }
 
     fn delta(&self, text: &str) {
-        self.activity.touch();
-        if text.is_empty() || self.cancel.is_cancelled() {
-            return;
-        }
-        self.oneshot.record(
-            self.deployment_id,
-            self.conversation_id,
-            InnerEvent::ConversationDelta(ConversationDelta {
-                conversation_id: self.conversation_id.to_string(),
-                generation: 0,
-                seq: 0,
-                emitted_at_ms: 0,
-                turn_id: self.turn_id.to_string(),
-                channel: "assistant".into(),
-                text_delta: text.to_string(),
-                from_app: false,
-            }),
-        );
+        self.text(None, text);
+    }
+
+    fn subagent_delta(&self, parent: &str, text: &str) {
+        self.text(Some(parent), text);
     }
 
     fn tool_call(&self, call: &ToolCallShown) {
@@ -655,7 +652,11 @@ impl TurnOutput for Recorder<'_> {
                 name: call.name.clone(),
                 input: call.input.clone(),
                 input_truncated: call.input_truncated,
-                source: Some(TOOL_SOURCE_HOST.to_string()),
+                // The loop's own `run_subagent` is not a host's tool; every other call went to the
+                // gate.
+                source: (!call.subagent).then(|| TOOL_SOURCE_HOST.to_string()),
+                subagent: call.subagent,
+                parent_tool_use_id: call.parent.clone(),
             }),
         );
     }
@@ -675,6 +676,31 @@ impl TurnOutput for Recorder<'_> {
                 ok,
                 text: text.to_string(),
                 truncated,
+            }),
+        );
+    }
+}
+
+impl Recorder<'_> {
+    /// One piece of text: the answer's (`parent` `None`) or a sub-agent's.
+    fn text(&self, parent: Option<&str>, text: &str) {
+        self.activity.touch();
+        if text.is_empty() || self.cancel.is_cancelled() {
+            return;
+        }
+        self.oneshot.record(
+            self.deployment_id,
+            self.conversation_id,
+            InnerEvent::ConversationDelta(ConversationDelta {
+                conversation_id: self.conversation_id.to_string(),
+                generation: 0,
+                seq: 0,
+                emitted_at_ms: 0,
+                turn_id: self.turn_id.to_string(),
+                channel: "assistant".into(),
+                text_delta: text.to_string(),
+                from_app: false,
+                parent_tool_use_id: parent.map(str::to_string),
             }),
         );
     }
@@ -849,6 +875,9 @@ impl RuntimeModelRunner {
             // The built-in model's cut, circling or misread step is asked once more: a small local
             // model trips on these often, and a fresh sample usually goes on.
             retries_failed_steps: built_in,
+            // A model with tools may start a sub-agent (`run_subagent`) — never in a conversation
+            // held to the app's tools: that rule is the app's tools and nothing else.
+            subagents: support.offers() && !confined,
         };
         let dialect = HttpDialect::of_runner(runner).with_silence(self.silence);
         let mut events = LoopOut { out, ctx: self.ctx.as_ref(), origin, conversation };
@@ -1093,6 +1122,10 @@ struct LoopOut<'a> {
 impl super::toolloop::LoopEvents for LoopOut<'_> {
     fn delta(&mut self, text: &str) {
         self.out.delta(text);
+    }
+
+    fn subagent_delta(&mut self, parent: &str, text: &str) {
+        self.out.subagent_delta(parent, text);
     }
 
     fn tool_call(&mut self, call: &ToolCallShown) {
